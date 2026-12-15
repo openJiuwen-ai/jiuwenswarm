@@ -22,6 +22,7 @@ class SymphonyToolStreamHandler:
 
     COMPOSE_TOOL_NAME = "symphony_compose_graph"
     _PROGRESS_TOKEN_KEY = "_symphony_tool_progress_token"
+    _BEAM_SNAPSHOT_KEY = "_symphony_beam_snapshot"
     _RESULT_FIELDS = (
         "graph_status",
         "graph_build",
@@ -41,16 +42,50 @@ class SymphonyToolStreamHandler:
             return
 
         async def progress_callback(event: dict[str, Any]) -> None:
+            if ctx.extra.get(self._PROGRESS_TOKEN_KEY) is not token:
+                return
+            event_name = event.get("event")
+            if event_name in ("route_reconsidered", "plan_started", "started"):
+                ctx.extra.pop(self._BEAM_SNAPSHOT_KEY, None)
+            elif event_name == "completed":
+                ctx.extra[self._BEAM_SNAPSHOT_KEY] = self._beam_snapshot(event)
             await self._emit_progress(
                 session,
                 tool_call,
                 event,
             )
 
-        ctx.extra[self._PROGRESS_TOKEN_KEY] = bind_tool_progress(progress_callback)
+        token = bind_tool_progress(progress_callback)
+        ctx.extra[self._PROGRESS_TOKEN_KEY] = token
 
-    def reset_progress(self, ctx: AgentCallbackContext) -> None:
+    def finish_progress(self, ctx: AgentCallbackContext) -> dict[str, Any] | None:
+        """Release per-call progress and return its final display snapshot."""
+        snapshot = ctx.extra.pop(self._BEAM_SNAPSHOT_KEY, None)
         reset_tool_progress(ctx.extra.pop(self._PROGRESS_TOKEN_KEY, None))
+        return snapshot
+
+    @staticmethod
+    def _beam_snapshot(event: dict[str, Any]) -> dict[str, Any] | None:
+        graph = event.get("graph")
+        if not isinstance(graph, dict):
+            return None
+        nodes, edges = graph.get("nodes"), graph.get("edges")
+        if not isinstance(nodes, list) or not isinstance(edges, list):
+            return None
+        return {
+            "language": event.get("language", "cn"),
+            "round_index": event.get("round_index", 0),
+            "graph": {
+                "nodes": [
+                    {key: node[key] for key in ("id", "label", "status", "seed") if key in node}
+                    for node in nodes if isinstance(node, dict)
+                ],
+                "edges": [
+                    {key: edge[key] for key in ("source", "target", "status") if key in edge}
+                    for edge in edges if isinstance(edge, dict)
+                ],
+            },
+        }
 
     def enrich_result_payload(
         self,

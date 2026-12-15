@@ -26,6 +26,17 @@ test('does not match a name that is only a prefix of a longer word', () => {
   assert.deepEqual(findReferencedAssets('看 @狐狸。', [asset('狐狸')]).length, 1);
 });
 
+test('does not match a name embedded in an email address', () => {
+  assert.deepEqual(findReferencedAssets('把报价发到 team@fox.com 谢谢', [asset('fox')]), []);
+  assert.equal(
+    withAssetReferenceNote('把报价发到 team@fox.com 谢谢', [asset('fox', 'C:\\a\\fox.png')]),
+    '把报价发到 team@fox.com 谢谢',
+  );
+  assert.deepEqual(findReferencedAssets('mail fox@example.com', [asset('fox')]), []);
+  // 中文紧挨着 @ 时不加空格也能引用，左边界只拦 ASCII 邮箱形态
+  assert.deepEqual(findReferencedAssets('用@狐狸。画一张图', [asset('狐狸')]).length, 1);
+});
+
 test('no @ or no assets leaves the text untouched', () => {
   assert.equal(withAssetReferenceNote('plain text', [asset('fox')]), 'plain text');
   assert.equal(withAssetReferenceNote('hi @fox', []), 'hi @fox');
@@ -34,7 +45,21 @@ test('no @ or no assets leaves the text untouched', () => {
 
 test('appends a path note for each referenced asset once', () => {
   const text = withAssetReferenceNote('use @fox and @fox again', [asset('fox', 'C:\\a\\fox.png')]);
-  assert.equal(text, 'use @fox and @fox again\n\n[引用素材]\n@fox = C:\\a\\fox.png (image)');
+  assert.equal(text, 'use @fox and @fox again\n\n[Referenced assets]\n@fox = C:\\a\\fox.png (image)');
+});
+
+test('chinese query keeps the chinese asset-reference header', () => {
+  const text = withAssetReferenceNote('用一下 @fox', [asset('fox', 'C:\\a\\fox.png')]);
+  assert.equal(text, '用一下 @fox\n\n[引用素材]\n@fox = C:\\a\\fox.png (image)');
+});
+
+test('chinese query keeps the chinese header after an ascii upload block', () => {
+  const text = withAssetReferenceNote(
+    '用一下 @fox\n[Uploaded documents]\n@C:\\uploads\\report.pdf\n@C:\\uploads\\notes.txt',
+    [asset('fox', 'C:\\a\\fox.png')],
+  );
+  assert.match(text, /\[引用素材\]/);
+  assert.equal(text.includes('[Referenced assets]'), false);
 });
 
 test('validates asset names like the backend', () => {

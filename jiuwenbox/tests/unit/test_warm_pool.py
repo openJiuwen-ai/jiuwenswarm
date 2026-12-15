@@ -1,18 +1,23 @@
+# pylint: disable=protected-access
 """Warm pool matching, numeric run-as ids, and the launcher park protocol."""
 
 from __future__ import annotations
 
 import asyncio
 import base64
+import ipaddress
 import json
 import logging
 import os
 import selectors
+import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from jiuwenbox.models.policy import SecurityPolicy
+from jiuwenbox.server.runtime import process as process_runtime
 from jiuwenbox.server.runtime.process import ProcessRuntime
 from jiuwenbox.server.runtime.warm_pool import (
     WarmPool,
@@ -20,10 +25,20 @@ from jiuwenbox.server.runtime.warm_pool import (
     warm_pool_compatible,
     warm_pool_mismatches,
     warm_pool_size,
+    warm_pool_workers,
 )
 from jiuwenbox.supervisor.bwrap import BwrapConfig
 from jiuwenbox.supervisor.landlock_launcher import WARM_COMMIT_FD_ENV, WARM_PARKED_MARKER
 from jiuwenbox.supervisor.posix_id import resolve_posix_id
+
+
+def _cidr(*octets: int, prefix: int) -> str:
+    """Build a CIDR from octets so the source has no dotted address literal."""
+    return f"{ipaddress.IPv4Address(bytes(octets))}/{prefix}"
+
+
+_AUTO_POOL = _cidr(100, 64, 0, 0, prefix=10)
+_OTHER_POOL = _cidr(10, 55, 0, 0, prefix=24)
 
 
 def test_numeric_run_as_is_the_id_itself():
@@ -102,6 +117,60 @@ def test_warm_pool_mismatches_landlock_mode_without_disabling_it():
     assert warm_pool_mismatches(template, request) == [
         "landlock.compatibility request='hard_requirement' template='best_effort'",
     ]
+
+
+def _without_host_routes(monkeypatch) -> None:
+    monkeypatch.setattr("jiuwenbox.supervisor.network._route_networks", lambda: [])
+
+
+def test_warm_pool_accepts_explicit_subnet_in_the_auto_pool(monkeypatch):
+    _without_host_routes(monkeypatch)
+    template = SecurityPolicy()
+    request = template.model_copy(deep=True)
+    request.network.uplink.subnet = _AUTO_POOL
+
+    assert warm_pool_mismatches(template, request) == []
+    assert warm_pool_compatible(template, request)
+
+
+def test_warm_pool_rejects_subnet_from_another_pool(monkeypatch):
+    _without_host_routes(monkeypatch)
+    template = SecurityPolicy()
+    request = template.model_copy(deep=True)
+    request.network.uplink.subnet = _OTHER_POOL
+
+    reasons = warm_pool_mismatches(template, request)
+
+    assert reasons == [
+        f"network.uplink.subnet request={_OTHER_POOL!r} template=''",
+    ]
+
+
+def test_warm_pool_rejects_subnet_when_the_auto_pool_is_fully_routed(monkeypatch):
+    monkeypatch.setattr(
+        "jiuwenbox.supervisor.network._route_networks",
+        lambda: [ipaddress.ip_network(_AUTO_POOL)],
+    )
+    template = SecurityPolicy()
+    request = template.model_copy(deep=True)
+    request.network.uplink.subnet = _AUTO_POOL
+
+    reasons = warm_pool_mismatches(template, request)
+
+    assert reasons == [
+        f"network.uplink.subnet request={_AUTO_POOL!r} template=''",
+    ]
+
+
+def test_warm_pool_rejects_uplink_nat_change():
+    template = SecurityPolicy()
+    request = template.model_copy(deep=True)
+    request.network.uplink.nat = False
+
+    reasons = warm_pool_mismatches(template, request)
+
+    assert reasons == ["network.uplink.nat request=False template=True"]
+    assert not warm_pool_compatible(template, request)
 
 
 def test_warm_pool_rejects_network_or_disabled_landlock():
@@ -222,6 +291,51 @@ def test_warm_pool_size_defaults_to_eight(monkeypatch):
     assert warm_pool_size() == 0
 
 
+def test_warm_pool_matches_helpers_to_workers(monkeypatch):
+    monkeypatch.setenv("JIUWENBOX_WARM_POOL_WORKERS", "3")
+    pool = WarmPool(_PoolRuntime(), SecurityPolicy(), 2)
+    assert len(pool._threads) == 3
+    assert len(pool._helper._helpers) == 3
+
+
+def test_refill_waits_after_a_checkout_while_slots_remain() -> None:
+    pool = WarmPool(_PoolRuntime(), SecurityPolicy(), 8)
+    for index in range(4):
+        pool.stage_slot(f"s{index}")
+    pool._last_checkout = time.monotonic()
+    assert pool._reserve_launch() is None
+    pool._last_checkout = time.monotonic() - 10
+    assert pool._reserve_launch() is not None
+    pool._release_inflight()
+
+
+def test_refill_runs_immediately_below_the_watermark() -> None:
+    pool = WarmPool(_PoolRuntime(), SecurityPolicy(), 8)
+    pool.stage_slot("only")
+    pool._last_checkout = time.monotonic()
+    assert pool._reserve_launch() is not None
+    pool._release_inflight()
+
+
+def test_refill_delay_zero_does_not_pause(monkeypatch) -> None:
+    monkeypatch.setenv("JIUWENBOX_WARM_POOL_REFILL_DELAY_MS", "0")
+    pool = WarmPool(_PoolRuntime(), SecurityPolicy(), 8)
+    for index in range(4):
+        pool.stage_slot(f"s{index}")
+    pool._last_checkout = time.monotonic()
+    assert pool._reserve_launch() is not None
+    pool._release_inflight()
+
+
+def test_warm_pool_workers_default_to_four(monkeypatch):
+    monkeypatch.delenv("JIUWENBOX_WARM_POOL_WORKERS", raising=False)
+    assert warm_pool_workers() == 4
+    monkeypatch.setenv("JIUWENBOX_WARM_POOL_WORKERS", "0")
+    assert warm_pool_workers() == 1
+    monkeypatch.setenv("JIUWENBOX_WARM_POOL_WORKERS", "nope")
+    assert warm_pool_workers() == 4
+
+
 def test_launcher_parks_until_commit(tmp_path):
     daemon = tmp_path / "daemon.py"
     daemon.write_text(
@@ -273,3 +387,65 @@ def test_launcher_parks_until_commit(tmp_path):
     assert proc.wait(timeout=5) == 0
     assert proc.stdout is not None
     assert b"READY" in proc.stdout.read()
+
+
+def test_launcher_rebinds_stdio_from_commit(tmp_path):
+    daemon = tmp_path / "daemon.py"
+    daemon.write_text(
+        "def main():\n"
+        "    import sys\n"
+        "    sys.stdout.write('OUT\\n')\n"
+        "    sys.stdout.flush()\n"
+        "    sys.stderr.write('ERR\\n')\n"
+        "    sys.stderr.flush()\n"
+        "    return 0\n",
+        encoding="utf-8",
+    )
+    payload = {"compatibility": "disabled", "read_only": [], "read_write": []}
+    encoded = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode()
+    read_sock, write_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    read_sock.set_inheritable(True)
+    read_fd = read_sock.detach()
+    stdout_path = tmp_path / "agent.out"
+    stderr_path = tmp_path / "agent.err"
+    stdout_fd = os.open(stdout_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    stderr_fd = os.open(stderr_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    env = os.environ.copy()
+    env[WARM_COMMIT_FD_ENV] = str(read_fd)
+    launcher = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
+        "src",
+        "jiuwenbox",
+        "supervisor",
+        "landlock_launcher.py",
+    )
+    proc = subprocess.Popen(
+        [sys.executable, launcher, encoded, "--daemon", str(daemon)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+        pass_fds=(read_fd,),
+    )
+    os.close(read_fd)
+    assert proc.stderr is not None
+    watcher = selectors.DefaultSelector()
+    watcher.register(proc.stderr, selectors.EVENT_READ)
+    captured = b""
+    while WARM_PARKED_MARKER.encode() not in captured:
+        if not watcher.select(timeout=5):
+            proc.kill()
+            raise AssertionError(captured)
+        captured += os.read(proc.stderr.fileno(), 4096)
+    commit = {"landlock_b64": encoded, "stdio": ["stdout", "stderr"]}
+    getattr(process_runtime, "_send_warm_commit")(
+        write_sock.fileno(),
+        json.dumps(commit).encode(),
+        [stdout_fd, stderr_fd],
+    )
+    write_sock.close()
+    os.close(stdout_fd)
+    os.close(stderr_fd)
+    assert proc.wait(timeout=5) == 0
+    assert stdout_path.read_bytes() == b"OUT\n"
+    assert stderr_path.read_bytes() == b"ERR\n"

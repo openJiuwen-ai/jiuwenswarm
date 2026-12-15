@@ -48,7 +48,6 @@ export function JevKeySettings({ disabled }: SettingsCustomItemProps) {
       }, 'settingsPanel.browser.jevConfig');
       await saveConfigFields({
         [JEV_PRESETS[draft.provider].keyField]: '',
-        moa_jev_enabled: 'false',
       }, 'settingsPanel.browser.jevConfig');
       await refresh();
       window.dispatchEvent(new window.Event(SETTINGS_CONFIG_CHANGED_EVENT));

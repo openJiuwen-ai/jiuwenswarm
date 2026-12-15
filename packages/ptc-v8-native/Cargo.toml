@@ -1,0 +1,16 @@
+[package]
+name = "jiuwenswarm-ptc-v8"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "In-process rusty_v8 PyO3 native execution engine for JiuwenSwarm PTC mode"
+
+[lib]
+name = "jiuwenswarm_ptc_v8"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.24", features = ["extension-module", "abi3-py311"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+v8 = "=152.2.0"

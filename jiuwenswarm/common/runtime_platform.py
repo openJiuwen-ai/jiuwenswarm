@@ -7,6 +7,19 @@ from __future__ import annotations
 import os
 import sys
 
+RUNTIME_OS_BY_PLATFORM: dict[str, str] = {
+    "win32": "windows",
+    "cygwin": "windows",
+    "darwin": "macos",
+    "linux": "linux",
+    "linux2": "linux",
+}
+
+
+def get_runtime_os() -> str:
+    """Return the host operating system used by the current process."""
+    return RUNTIME_OS_BY_PLATFORM.get(sys.platform, "unknown")
+
 
 def is_harmony_runtime() -> bool:
     """Detect HarmonyOS even when its Python reports a Linux platform.

@@ -290,6 +290,9 @@ def build_sanitized_audit_fields(
         "tool_category": sanitize_audit_field("tool_category", facts.tool_category),
         "tool_name": sanitize_audit_field("tool_name", facts.tool_name),
     }
+    if facts.action_display is not None:
+        record["tool_category"] = sanitize_audit_field("tool_category", facts.action_display.category)
+        record["risk_tier"] = sanitize_audit_field("risk_tier", facts.action_display.risk_tier)
     if grant_id:
         record["grant_id"] = sanitize_audit_field("grant_id", grant_id)
     if grant_reason:

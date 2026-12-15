@@ -1,5 +1,6 @@
 import type { ApplicationPluginContribution, ApplicationPluginManifest } from './types';
 import { getGatewayApiRoot } from '../utils/env';
+import { gatewayFetch } from '../services/gatewayFetch';
 
 const GATEWAY_PLUGIN_PREFIX = '/api/application-plugins';
 
@@ -42,12 +43,16 @@ export function enabledApplicationPlugins(plugins: ApplicationPluginContribution
 }
 
 export async function fetchApplicationPlugins(signal?: AbortSignal): Promise<ApplicationPluginContribution[]> {
-  const response = await fetch(applicationPluginsBase(), {
+  // Gateway HTTP calls must use gatewayFetch so declared request bindings
+  // (for example an Authorization header) are applied before the request.
+  const response = await gatewayFetch(applicationPluginsBase(), {
     credentials: 'same-origin',
     signal,
   });
   if (!response.ok) {
-    throw new Error(`Application plugin manifest request failed (${response.status})`);
+    throw Object.assign(new Error(`Application plugin manifest request failed (${response.status})`), {
+      status: response.status,
+    });
   }
   return normalizeApplicationPluginManifest(await response.json());
 }

@@ -61,6 +61,7 @@ class SwarmSkillHubProvider(SkillSourceProvider):
         display_name: str = "SwarmSkillHub",
         timeout: float = 60.0,
         verify_ssl: bool = True,
+        allow_insecure_http: bool = False,
         trust_policy: HubTrustPolicy | None = None,
     ) -> None:
         self.source_id = _text(source_id)
@@ -70,6 +71,7 @@ class SwarmSkillHubProvider(SkillSourceProvider):
             raise ValueError("SwarmSkillHub base_url is required")
         self._timeout = timeout
         self.verify_ssl = verify_ssl
+        self.allow_insecure_http = bool(allow_insecure_http)
         self._trust_policy = trust_policy or HubTrustPolicy()
         self._client: httpx.AsyncClient | None = None
 

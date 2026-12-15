@@ -232,7 +232,8 @@ _TOOL_PARAM_BUILDERS: dict[name, (config) -> params]   # send_file / code_extra_
 
 有效分发模式为 `scheduled` 且 `spawn_mode: inprocess` 时，默认开启 `enable_fork`。模板可显式设置
 `enable_fork: false`。Leader 用 `spawn_expert(fork=true, fork_source="<成员名>")` 继承空闲原生队友最近
-完成的 Turn。
+完成的 Turn。Leader 运行在三方 harness（`leader.cli_agent`）上时同样默认开启，但它没有可继承的本地对话，
+`fork_source` 必须是进程内原生队友。
 
 1. `register_swarm_providers()`（幂等，把 manifest catalog 驱动注册进 openjiuwen 注册表）；
 2. 用 `get_config()` + 工作区路径 + 进程级 trajectory span processor 建 `SwarmBuildContext`；

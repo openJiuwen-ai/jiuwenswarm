@@ -61,7 +61,9 @@ def private_session(run, output):
 
 async def wait_worker(run, accepted):
     worker = run.manager.get_stream_task(private_session(run, accepted))
-    await asyncio.wait_for(asyncio.shield(worker), 2)
+    # A fast failure can finish and unregister before the test observes it.
+    if worker is not None:
+        await asyncio.wait_for(asyncio.shield(worker), 2)
     return run.store.get(accepted.data["execution_id"])
 
 
@@ -80,6 +82,7 @@ async def submit_private(child, *, task=False):
 
 
 @pytest.mark.asyncio
+@pytest.mark.timeout(30)
 async def test_background_proxy_remains_available_and_adjusts_same_execution(private_run, monkeypatch):
     run = private_run
     started = asyncio.Event()
@@ -93,7 +96,8 @@ async def test_background_proxy_remains_available_and_adjusts_same_execution(pri
         yield None
 
     monkeypatch.setattr(gc.Runner, "run_agent_team_streaming", stream)
-    accepted = await asyncio.wait_for(run.proxy.invoke({"run_id": "one", "task": "Research"}), 1)
+    # The release event verifies that acceptance precedes completion without a lock timing assumption.
+    accepted = await run.proxy.invoke({"run_id": "one", "task": "Research"})
     assert accepted.success and accepted.data["accepted"]
     await started.wait()
     key = accepted.data["execution_id"]
@@ -112,7 +116,7 @@ async def test_background_proxy_remains_available_and_adjusts_same_execution(pri
     assert repeat.data["execution_id"] == key and len(run.store.read()) == 1
     worker = run.manager.get_stream_task(private_session(run, accepted))
     release.set()
-    await asyncio.wait_for(asyncio.shield(worker), 2)
+    await worker
     assert run.store.get(key)["status"] == "completed"
     assert run.store.get(key)["presentation"] == "message"
 
@@ -1196,3 +1200,145 @@ async def test_retry_then_success_uses_only_recovered_reply(private_run, monkeyp
     record = await wait_worker(run, accepted)
     assert record['status'] == 'completed'
     assert record['result'] == 'Recovered final answer.'
+
+
+async def _until(condition, timeout: float = 10.0) -> None:
+    # group_lock takes a file lock in a worker thread, so poll a condition instead of yielding once.
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while not condition():
+        assert loop.time() < deadline, "condition not reached"
+        await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(30)
+@pytest.mark.parametrize("cancelled, batch", [
+    (["B"], False),
+    (["C"], False),
+    # Control case: cancelling the tail releases no one, so it also passes without the fix.
+    pytest.param(["D"], False, id="control-cancel-tail"),
+    (["B", "C"], True),
+    (["C", "B"], True),
+])
+async def test_cancelling_queued_continuations_keeps_the_rest_behind_the_running_one(
+    service, monkeypatch, cancelled, batch,
+):
+    """A run queued behind a cancelled one must still wait for the run that owns the session."""
+    from jiuwenswarm.agents.harness import team
+    import jiuwenswarm.server.runtime.group_execution as group_execution
+
+    team_key = "k" * 40
+    child_session = f"group-run-{team_key[:32]}"
+    records = {}
+    gates = {}
+    started = []
+
+    class Store:
+        def __init__(self, session_id):
+            pass
+
+        def get(self, execution_id):
+            if execution_id not in records:
+                raise ValueError("execution not found")
+            return dict(records[execution_id])
+
+        async def update(self, execution_id, **fields):
+            records[execution_id].update(fields)
+            return dict(records[execution_id])
+
+    class Manager:
+        def __init__(self):
+            self.streams = {}
+            # Workers that consulted or claimed the session owner, observed from inside the worker.
+            self.checked = set()
+
+        def register_stream_task(self, session, task):
+            self.checked.add(asyncio.current_task())
+            self.streams[session] = task
+
+        def get_stream_task(self, session):
+            self.checked.add(asyncio.current_task())
+            return self.streams.get(session)
+
+        def pop_stream_task(self, session):
+            return self.streams.pop(session, None)
+
+        async def stop_session_runtime(self, session, reason=""):
+            raise AssertionError("a queued run is cancelled without stopping the session")
+
+    async def run(self, key, task, *, execution=None, query=None):
+        started.append(execution["execution_id"])
+        await gates[execution["execution_id"]].wait()
+
+    manager = Manager()
+    monkeypatch.setattr(group_execution, "GroupExecutions", Store)
+    monkeypatch.setattr(gs, "read_group", lambda group_id: {"status": "active"})
+    monkeypatch.setattr(team, "get_team_manager", lambda *args: manager)
+    monkeypatch.setattr(gc.RunTeam, "_run", run)
+    tool = object.__new__(gc.RunTeam)
+    tool.context = SimpleNamespace(session_id="queued-cancel-group", channel_id="web")
+    tool.backend = SimpleNamespace(member_name="expert")
+
+    # Queue the workers the way RunTeam.invoke does: each waits for the previous tail.
+    workers = {}
+    predecessor = None
+    for execution_id in ("A", "B", "C", "D"):
+        records[execution_id] = {
+            "execution_id": execution_id, "member_name": "expert", "status": "running",
+            "phase": "executing", "team_session_id": child_session, "private_team_key": team_key,
+            "execution_kind": "team", "adjustments": [],
+        }
+        gates[execution_id] = asyncio.Event()
+        worker = asyncio.create_task(
+            tool._execute_background(execution_id, "task", records[execution_id], manager, after=predecessor),
+        )
+        gc._execution_workers[execution_id] = worker
+        gc._session_tails[child_session] = worker
+        if predecessor is None:
+            manager.register_stream_task(child_session, worker)
+        else:
+            gc._waiting_runs.add(execution_id)
+            records[execution_id]["phase"] = "waiting_for_team"
+        workers[execution_id] = predecessor = worker
+    order = ["A", *[execution_id for execution_id in ("B", "C", "D") if execution_id not in cancelled]]
+    queue = ["A", "B", "C", "D"]
+    # Survivors queued right behind a cancelled run are the ones its exit wakes up.
+    woken = [
+        workers[queue[index + 1]] for index, execution_id in enumerate(queue[:-1])
+        if execution_id in cancelled and queue[index + 1] not in cancelled
+    ]
+    try:
+        await _until(lambda: started == ["A"])
+        if batch:
+            await gc.cancel_waiting_runs(cancelled)
+        else:
+            for execution_id in cancelled:
+                output = await tool._adjust({"action": "cancel", "execution_id": execution_id})
+                assert output.success and output.data["status"] == "cancelled"
+        await _until(lambda: all(workers[execution_id].done() for execution_id in cancelled))
+        await _until(lambda: all(worker in manager.checked for worker in woken))
+        # The cancelled runs leave; the rest stay queued while A still owns the private session.
+        assert started == ["A"]
+        assert manager.get_stream_task(child_session) is workers["A"]
+        assert all(workers[execution_id].cancelled() for execution_id in cancelled)
+
+        # Each finished run hands the session to exactly the next surviving run, in order.
+        for index, current in enumerate(order):
+            assert started == order[: index + 1]
+            assert manager.get_stream_task(child_session) is workers[current]
+            gates[current].set()
+            await asyncio.wait_for(asyncio.shield(workers[current]), 2)
+            if index + 1 < len(order):
+                await _until(lambda: started == order[: index + 2])
+        assert started == order
+        assert manager.get_stream_task(child_session) is None
+        assert child_session not in gc._session_tails
+    finally:
+        for worker in workers.values():
+            worker.cancel()
+        await asyncio.gather(*workers.values(), return_exceptions=True)
+        for execution_id in workers:
+            gc._execution_workers.pop(execution_id, None)
+            gc._waiting_runs.discard(execution_id)
+        gc._session_tails.pop(child_session, None)

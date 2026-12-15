@@ -1577,12 +1577,15 @@ def test_session_tagging_patched_on_real_classes():
 def test_reapply_does_not_double_wrap_after_reset():
     """reset（_PATCHED=False）后再 apply：接缝不二次包装（标记判重）。"""
     from mcp.client.session import ClientSession
+    from openjiuwen.core.foundation.tool.mcp.client.mcp_client import McpClient
 
     apply_mcp_dynamic_token_patch()
     first = ClientSession.__init__
+    client_init = McpClient.__init__
     _reset_dynamic_token_state_for_tests()  # _PATCHED=False，但类包装仍在
     apply_mcp_dynamic_token_patch()
     assert ClientSession.__init__ is first  # 不叠加新包装层
+    assert McpClient.__init__ is client_init
 
 
 def test_unmark_evicts_all_session_providers():

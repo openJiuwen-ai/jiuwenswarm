@@ -2,6 +2,7 @@
 import asyncio
 import json
 import sys
+import threading
 import urllib.request
 import urllib.error
 from urllib.parse import urlsplit
@@ -487,3 +488,24 @@ def test_graceful_stop_reclaims_children_after_parent_exits(tmp_path, monkeypatc
             await manager.shutdown()
 
     asyncio.run(scenario())
+
+
+def test_force_kill_runs_taskkill_off_event_loop(monkeypatch):
+    from jiuwenswarm.extensions.app_market.app_market import process_supervisor
+
+    supervisor = ProcessSupervisor()
+    seen = {}
+
+    def fake_run(*args, **kwargs):
+        seen["thread"] = threading.current_thread()
+        seen["argv"] = args[0]
+        return None
+
+    monkeypatch.setattr(process_supervisor, "_is_windows", lambda: True)
+    monkeypatch.setattr(process_supervisor, "_HAS_WIN32JOB", False)
+    monkeypatch.setattr(process_supervisor.subprocess, "run", fake_run)
+
+    asyncio.run(supervisor.force_kill(4321))
+
+    assert seen["argv"][1:] == ["/F", "/T", "/PID", "4321"]
+    assert seen["thread"] is not threading.main_thread()

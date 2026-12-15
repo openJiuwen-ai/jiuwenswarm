@@ -30,6 +30,7 @@ from jiuwenswarm.server.runtime.designer.pipeline.content_language import (
     current_content_language,
     node_task,
 )
+from jiuwenswarm.server.runtime.designer.pipeline.reference_led import classified_image_slots
 from jiuwenswarm.server.runtime.designer.user_references import carry_user_references
 
 logger = logging.getLogger(__name__)
@@ -1881,23 +1882,10 @@ class Director:
             if isinstance(meta.get("script_analysis"), dict)
             else {}
         )
+        has_images = bool(classified_image_slots(analysis))
         shots = [s for s in (analysis.get("clips") or []) if isinstance(s, dict)]
         characters = list(analysis.get("characters") or [])
         user_prompt = str(graph.get("description") or meta.get("user_prompt") or "")
-        from jiuwenswarm.server.runtime.designer.pipeline.reference_led import (
-            reference_led_active,
-        )
-
-        if reference_led_active(analysis):
-            ack = {
-                "ok": True,
-                "source": "reference_led",
-                "notes": "Reference-led graph kept.",
-                "shot_count": len(shots),
-            }
-            meta["director_graph_ack"] = ack
-            graph["metadata"] = meta
-            return dict(ack)
         approved_brief = str(meta.get("approved_brief") or "")[:12000]
         approved_sb = str(meta.get("approved_storyboard") or "")[:16000]
         source = "storyboard"
@@ -1940,7 +1928,7 @@ class Director:
                 "cast_actions (composer decides who appears and what they are doing). "
                 "Later same setting: edit_prior_image (architecture locked). "
                 "offscreen stay out of frame. "
-                "Scene specs ARE required — environment-only Qwen images. "
+                "Generate environment-only scene specs for each declared place. "
                 "Each shot: clip_index, timeline, camera, action, on_screen, offscreen, "
                 "cast_actions, featured_cast_ids, ensemble_cast_ids, setting_id, "
                 "crowd_spec {present,density,placement}, "
@@ -1984,6 +1972,12 @@ class Director:
                 },
                 ensure_ascii=False,
             )
+            if has_images:
+                system += (
+                    " When nobody appears in the approved storyboard, return characters: []. "
+                    "If the upload supplies the entire setting, scenes may be empty. "
+                    "Keep existing cast ids for the same people."
+                )
             # Fail closed on undeclared settings: a shot in a scene-less setting
             # has no named place to build the scene plate from, so re-ask once
             # before failing the chain (mirrors script analysis strictness).
@@ -2002,7 +1996,7 @@ class Director:
                     )
                 named_scenes = _execution_graph_named_scenes(parsed, analysis)
                 undeclared = _shots_without_named_scene(parsed, named_scenes)
-                if not undeclared:
+                if not undeclared or (has_images and not named_scenes):
                     break
                 logger.info(
                     "Director execution graph placed shots in undeclared settings %s (attempt %d)",
@@ -2025,7 +2019,7 @@ class Director:
                 cleaned_chars.append(
                     _llm_character_card(raw, i, list(analysis.get("characters") or []))
                 )
-            if not cleaned_chars:
+            if not cleaned_chars and (characters or not has_images):
                 raise DesignerLlmError(
                     "Chat model did not return usable characters while designing "
                     "the execution graph.",
@@ -2768,10 +2762,9 @@ class Director:
                 notes.append("inject_this_clip_action")
                 changed = True
 
-            # Language / speech / BGM locks — Director enforces on every shot.
+            # Language / speech / diegetic audio fields — Director stamps structured config only.
+            # Film-wide BGM belongs exclusively to the music node and never enters clip prompts.
             from jiuwenswarm.server.runtime.designer.audio_locks import (
-                audio_lock_prompt_block,
-                resolve_audio_intent_flags,
                 stamp_audio_fields_on_clip_config,
             )
 
@@ -2815,43 +2808,6 @@ class Director:
                         changed = True
             except Exception:  # noqa: BLE001
                 pass
-            flags = resolve_audio_intent_flags(meta, cfg)
-            speech_line_now = str(cfg.get("speech_line") or flags.get("speech_line") or "").strip()
-            by_char_now = (
-                cfg.get("speech_by_character")
-                if isinstance(cfg.get("speech_by_character"), dict)
-                else {}
-            )
-            if not by_char_now:
-                by_char_now = flags.get("speech_by_character") or {}
-            include_speech = bool(speech_line_now or by_char_now) and not bool(
-                cfg.get("speech_continuation_only") and not speech_line_now and not by_char_now
-            )
-            block = audio_lock_prompt_block(
-                language_lock=str(flags.get("language_lock") or ""),
-                speech_by_character=by_char_now if include_speech else {},
-                speech_line=speech_line_now if include_speech else "",
-                bgm_lock=flags.get("bgm_lock") or {},
-                include_speech=include_speech,
-                include_music=bool(flags.get("include_music")),
-                clip_embedded=bool(flags.get("clip_embedded")),
-                can_music=bool(routing.get("can_music")),
-                sfx=list(cfg.get("sfx") or []),
-                silent=str(flags.get("policy") or cfg.get("audio_policy") or "") == "silent",
-            )
-            missing_lock = any(
-                lock not in prompt for lock in ("LANGUAGE LOCK", "SPEECH LOCK", "BGM LOCK")
-            )
-            if block and missing_lock:
-                # Replace soft fragments with full lock block once.
-                if "LANGUAGE LOCK" not in prompt:
-                    prompt = prompt + "\n" + block
-                    notes.append("inject_audio_locks")
-                    changed = True
-                elif "SPEECH LOCK" not in prompt or "BGM LOCK" not in prompt:
-                    prompt = prompt + "\n" + block
-                    notes.append("reinforce_audio_locks")
-                    changed = True
 
         # Soft anti-repeat for images only. Shot video calls stay positive — director
         # omits exited cast instead of appending forbid lines.
@@ -3019,7 +2975,7 @@ class Director:
             "prior_clip_node_id": prior_clip_id or None,
             "language_lock": cfg.get("language_lock") or meta.get("language_lock"),
             "speech_lock": bool(cfg.get("speech_line") or cfg.get("speech_by_character")),
-            "bgm_lock": bool(cfg.get("bgm_lock") or meta.get("bgm_lock")),
+            "bgm_lock": False if role == "clip" else bool(meta.get("bgm_lock")),
             "clip_embedded_audio": bool(cfg.get("clip_embedded_audio")),
             "video_audio": bool(cfg.get("video_audio") or cfg.get("prefer_wan3_clip_audio")),
             "time_of_day_lock": (
@@ -3772,8 +3728,8 @@ class Director:
             "(3) enough shots cover every major character and prompt shot, "
             "(4) brief/storyboard are comprehensive enough for clip and shot prompting, "
             "(5) SPATIAL CONSISTENCY: motion + geography — landmarks/layout/light must "
-            "match the master scene specs across shot views (edit/ref, not new buildings), "
-            "(6) IDENTITY CONSISTENCY: every clip/shot must reference canonical character "
+            "match the master scene specs across views when a scene card exists, "
+            "(6) IDENTITY CONSISTENCY: for each visible character use their canonical character "
             "specs (identity_refs.character_node_ids), not reinvent costumes, "
             "(7) GRAPH USEFULNESS: every node must be useful for the final compose shot — "
             "list prune_ids for unused/orphan nodes; after prune the remaining graph must stay "
@@ -3825,6 +3781,7 @@ class Director:
                 prompt=prompt,
                 system=system,
                 max_tokens=32768,
+                retry_if=lambda reply: not _extract_json_object(reply),
             )
             text = model_text_or_raise(result)
             parsed = _extract_json_object(text) or {}
@@ -4225,12 +4182,11 @@ def _shot_distinctness_patch(graph: DesignerExecutionGraph) -> list[str]:
             notes.append(f"{node.get('id')}: filled missing clip_action from time window")
         gen = dict(cfg.get("generate") or {}) if isinstance(cfg.get("generate"), dict) else {}
         prompt = str(gen.get("prompt") or "").strip()
-        marker = f"shot {idx}"
         cast_names = [str(x) for x in (cfg.get("cast_names") or []) if str(x).strip()]
         lock = cfg.get("continuity_lock") if isinstance(cfg.get("continuity_lock"), dict) else None
         if not lock and action:
             cfg["continuity_lock"] = _infer_continuity_lock(action)
-        if not prompt or (marker not in prompt.lower() and f"第{idx}镜" not in prompt):
+        if not prompt:
             gen["prompt"] = shot_brief_prompt(
                 idx,
                 camera=camera,
@@ -4239,7 +4195,7 @@ def _shot_distinctness_patch(graph: DesignerExecutionGraph) -> list[str]:
                 scene=clip_scene_label(cfg),
             )
             cfg["generate"] = gen
-            notes.append(f"{node.get('id')}: refreshed generate.prompt")
+            notes.append(f"{node.get('id')}: filled missing generate.prompt")
         if role == "clip":
             cfg["max_video_calls"] = 1
         node["config"] = cfg

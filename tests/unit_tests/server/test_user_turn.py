@@ -40,15 +40,33 @@ def test_render_carries_uploaded_files():
     assert json.loads(envelope["files_updated_by_user"]) == files
     assert envelope["content"] == "总结这份文档"
 
-    assert envelope["preferred_response_language"] == "match"
+    assert envelope["preferred_response_language"] == "auto"
 
 
-def test_user_turn_envelope_uses_match_even_when_ui_language_is_en():
+def test_user_turn_envelope_defaults_to_auto():
     rendered = _turn(language="en", text="用中文总结").render()
     envelope = _envelope(rendered)
 
-    assert envelope["preferred_response_language"] == "match"
+    assert envelope["preferred_response_language"] == "auto"
     assert rendered.startswith("You receive a new message:\n")
+
+
+def test_explicit_envelope_enters_user_turn():
+    rendered = _turn(
+        language="en", text="hello", envelope_response_language="zh",
+    ).render()
+    envelope = _envelope(rendered)
+
+    assert envelope["preferred_response_language"] == "zh"
+
+
+def test_with_language_keeps_envelope():
+    turn = _turn(envelope_response_language="zh").with_language("en")
+    envelope = _envelope(turn.render())
+
+    assert turn.language == "en"
+    assert envelope["preferred_response_language"] == "zh"
+    assert turn.render().startswith("You receive a new message:\n")
 
 
 def test_cron_envelope_keeps_configured_language():
@@ -323,6 +341,17 @@ def test_render_cross_session_message_as_untrusted_agent_content():
     assert envelope["preferred_response_language"] == "zh"
     assert "skills_to_use" not in envelope
     assert "files_updated_by_user" not in envelope
+    assert "reply" not in envelope
+
+
+def test_a_cross_session_message_whose_result_returns_tells_the_agent_not_to_send_it_back():
+    marker = {"message_id": "sm-1", "source_session_id": "source-1", "source_title": "Source", "reply_requested": True}
+
+    envelope = _envelope(_turn(text="read your sheet", metadata={"_jiuwenswarm_cross_session": marker}).render())
+
+    assert envelope["reply"] == (
+        "Your final answer of this turn goes back to the source session automatically; do not send it there yourself."
+    )
 
 
 def test_render_includes_trusted_dirs_and_skills():
@@ -406,7 +435,7 @@ def test_prefer_mcp_directive_follows_ui_language_en():
     assert "本次任务" not in envelope["prefer_mcp"]
 
 
-def test_prefer_mcp_directive_defaults_to_zh_when_language_missing():
+def test_prefer_mcp_directive_defaults_to_en_when_language_missing():
     envelope = _envelope(
         _turn(
             language=None,
@@ -414,5 +443,5 @@ def test_prefer_mcp_directive_defaults_to_zh_when_language_missing():
         ).render()
     )
 
-    assert "MCP「天气」" in envelope["prefer_mcp"]
-    assert 'MCP "Weather"' not in envelope["prefer_mcp"]
+    assert 'MCP "天气"' in envelope["prefer_mcp"]
+    assert "MCP「天气」" not in envelope["prefer_mcp"]

@@ -409,6 +409,38 @@ def test_strip_build_suffix_keeps_release_version(raw, expected):
     assert version_source.strip_build_suffix(raw) == expected
 
 
+def test_release_sort_key_classifies_pre_release_before_build_suffix():
+    """A daily build keeps its release's pre-release type, not the build's ``dev``."""
+    newer = version_source.release_sort_key("0.2.9.beta5.dev20261119")
+    assert newer > version_source.release_sort_key("0.2.9.beta4")
+    assert newer > version_source.release_sort_key("0.2.9.beta1")
+    # A daily build cut from the stable release still outranks its betas.
+    stable_build = version_source.release_sort_key("0.2.9.dev20261119")
+    assert stable_build > version_source.release_sort_key("0.2.9.beta5")
+
+
+def test_asset_version_fallback_keeps_daily_build_of_newer_beta():
+    """The no-tag fallback must not pick an older beta because of the build date."""
+    source = version_source.GitCodeReleasesSource(owner="openJiuwen", repo="jiuwenswarm")
+    release = source._parse_release({
+        "tag_name": "",
+        "name": "JiuwenSwarm",
+        "assets": [
+            {
+                "name": "JiuwenSwarm-0.2.9.beta1.exe",
+                "url": "https://example.test/old.exe",
+            },
+            {
+                "name": "JiuwenSwarm-0.2.9.beta5.dev20261119.exe",
+                "url": "https://example.test/new.exe",
+            },
+        ],
+    })
+
+    assert release is not None
+    assert release.version == "0.2.9.beta5.dev20261119"
+
+
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [

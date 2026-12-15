@@ -15,7 +15,39 @@
  *
  * Type-only imports keep the compiled module side-effect free.
  */
-import type { TeamTaskStatus, TeamTaskUpsert } from './sessionStore';
+import type { TeamTask, TeamTaskStatus, TeamTaskUpsert } from './sessionStore';
+
+type TaskProgress = Pick<TeamTask, 'progress_frozen' | 'progress_frozen_at' | 'progress_frozen_reason'>;
+
+/** A board snapshot repeats persisted status; only a task transition resumes work. */
+export function normalizeTeamTaskProgress(raw: Record<string, unknown>, frozenAt = Date.now()): TaskProgress {
+  if (raw.progress_frozen === true) {
+    return {
+      progress_frozen: true,
+      progress_frozen_at: typeof raw.progress_frozen_at === 'number' && Number.isFinite(raw.progress_frozen_at)
+        ? raw.progress_frozen_at : frozenAt,
+      progress_frozen_reason: raw.progress_frozen_reason === 'runtime_unavailable' ? 'runtime_unavailable' : undefined,
+    };
+  }
+  const observation = raw.type === 'team.task.status_snapshot'
+    || raw.type === 'team.task.updated' || raw.type === 'team.task.paused' || raw.type === 'team.task.interrupted';
+  if (!observation && (raw.progress_frozen === false || (typeof raw.status === 'string' && raw.status.trim()))) {
+    return { progress_frozen: false, progress_frozen_at: undefined, progress_frozen_reason: undefined };
+  }
+  return {};
+}
+
+/** Partial observations and ordinary pauses cannot discard a lost-execution freeze. */
+export function mergeTeamTaskProgress(incoming: TaskProgress, existing?: TaskProgress): TaskProgress {
+  return {
+    progress_frozen: incoming.progress_frozen === false && existing?.progress_frozen === undefined
+      ? undefined : incoming.progress_frozen ?? existing?.progress_frozen,
+    progress_frozen_at: incoming.progress_frozen === false
+      ? undefined : incoming.progress_frozen_at ?? existing?.progress_frozen_at,
+    progress_frozen_reason: incoming.progress_frozen === false
+      ? undefined : incoming.progress_frozen_reason ?? existing?.progress_frozen_reason,
+  };
+}
 
 const TEAM_TASK_STATUS_SET = new Set<TeamTaskStatus>([
   'pending',
@@ -106,5 +138,6 @@ export function normalizeTaskEvent(value: unknown): TeamTaskUpsert | null {
     title_original_size: pickFiniteSize(raw.title_original_size),
     content_truncated: pickTruncationFlag(raw.content_truncated),
     content_original_size: pickFiniteSize(raw.content_original_size),
+    ...normalizeTeamTaskProgress(raw),
   };
 }

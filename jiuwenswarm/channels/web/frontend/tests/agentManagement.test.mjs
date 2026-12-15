@@ -56,7 +56,7 @@ import {
   isAgentGroupSelected,
   resolveSelectedSkillsForRequest,
 } from '../node_modules/.cache/agent-management/port.js';
-import { isAgentUploadFilename } from '../node_modules/.cache/agent-management/upload.js';
+import { isAgentUploadFilename, mapLocalPackageImportError } from '../node_modules/.cache/agent-management/upload.js';
 import {
   agentManagementReducer,
   createInitialAgentManagementState,
@@ -470,11 +470,24 @@ test('Agent Group selection owns the Team skill slot across selection states', (
   );
 });
 
-test('Agent upload accepts only zip and tar archives', () => {
+test('Agent upload accepts only zip archives', () => {
   assert.equal(isAgentUploadFilename('agent.ZIP'), true);
-  assert.equal(isAgentUploadFilename('agent.tar'), true);
+  assert.equal(isAgentUploadFilename('agent.tar'), false);
   assert.equal(isAgentUploadFilename('agent.tar.gz'), false);
   assert.equal(isAgentUploadFilename('agent.rar'), false);
+});
+
+test('local package imports localize missing manifests and preserve field errors', () => {
+  const keys = {
+    readme: 'agentManagement.states.uploadMissingReadme',
+    manifest: 'agentManagement.states.uploadMissingManifest',
+  };
+  const mapError = message => mapLocalPackageImportError(message, key => key, keys);
+  assert.equal(mapError('agent_template package missing/corrupt manifest.json'), keys.manifest);
+  assert.equal(mapError('ZIP MUST CONTAIN MANIFEST.JSON'), keys.manifest);
+  assert.equal(mapError('Archive must contain a manifest.json at the package root'), keys.manifest);
+  const invalid = "manifest is invalid, reason='package.domain is required'";
+  assert.equal(mapError(invalid), invalid);
 });
 
 test('selection payload is restricted to ordinary Agent mode', () => {

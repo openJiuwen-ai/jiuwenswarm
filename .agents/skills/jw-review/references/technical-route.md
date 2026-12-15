@@ -14,14 +14,14 @@ These standards reflect repository source and maintained documents around commit
 | Runtime、Server、Gateway | [根规则](../../../../AGENTS.md)；[Runtime 公共入口](../../../../jiuwenswarm/runtime/__init__.py)；[运行代次与执行](../../../../jiuwenswarm/runtime/session)；[产品会话事务](../../../../jiuwenswarm/runtime/session_provisioner.py) | 核对产品生命周期所有权、状态/持久化、取消/恢复；没有独立模块规则或 spec 时明确记录，不能据目录名补造约束。 |
 | E2A 与跨端消息 | [中文协议](../../../../docs/zh/E2A-protocol.md)；[英文协议](../../../../docs/en/E2A-protocol.md)；[E2A 模型与 codec](../../../../jiuwenswarm/common/e2a)；[共享消息 schema](../../../../jiuwenswarm/common/schema) | 协议文档、生产方、Gateway/AgentServer 转换、各渠道和旧消费者一起核对。 |
 | Process CLI 与 SDK | [SDK 协议](../../../../sdks/PROTOCOL.md)；[机器可读 schema](../../../../jiuwenswarm/channels/process_cli/protocol/schema.json)；[Python SDK](../../../../sdks/python)；[TypeScript SDK](../../../../sdks/typescript) | 检查协议版本/能力、JSONL 分帧、请求/会话身份、sequence、唯一终态与退出码；不能把 chat.final、EOF 或 ACK 当作进程成功。 |
-| Web 与前端 | [Web 规则](../../../../jiuwenswarm/channels/web/AGENTS.md)；[前端规则](../../../../jiuwenswarm/channels/web/frontend/AGENTS.md)；[测试入口](../../../../jiuwenswarm/channels/web/frontend/package.json) | 核对 data-testid、浏览器兼容、中英文文案、主题/SVG 和真实交互；依适用规则只检查本次触及范围。 |
+| Web 与前端 | [Web 规则](../../../../jiuwenswarm/channels/web/AGENTS.md)；[前端规则](../../../../jiuwenswarm/channels/web/frontend/AGENTS.md)；[测试入口](../../../../jiuwenswarm/channels/web/frontend/package.json)；根 [AGENTS 国际化](../../../../AGENTS.md) | 核对 data-testid、浏览器兼容、主题/SVG 和真实交互；中英文文案按 [review-workflow](review-workflow.md) 国际化机械步骤与根 AGENTS 强制范围核对，不把 `test:i18n-locales` 当作全仓双语证明；依适用规则只检查本次触及范围。 |
 | 设置需求与目录外业务组件 | [Settings 规则](../../../../jiuwenswarm/channels/web/frontend/src/features/settings/AGENTS.md) | 规则可随设置需求覆盖目录外业务组件；核对字段/声明式设置/renderer/校验保存及运行时副作用，不能用 custom 绕过普通设置契约。 |
 | 共享 UI | [UI 规则](../../../../jiuwenswarm/channels/web/frontend/src/components/ui/AGENTS.md)；[公开导出](../../../../jiuwenswarm/channels/web/frontend/src/components/ui/index.ts) | 检查所有受影响调用方、键盘/焦点/无障碍/禁用与响应式行为；不把业务状态放入基础控件。 |
 | 轨迹查看器 | [轨迹规则](../../../../jiuwenswarm/channels/web/frontend/src/features/trajectory/AGENTS.md)；[应用观测实现](../../../../jiuwenswarm/observability) | 核对纯函数与 React 隔离、生成 semconv、上游许可/PROVENANCE、主题作用域、v2 回放向量与 core 读者；轨迹目录的版权规则不能被根通用约定覆盖。 |
 | 应用 Harness/Team 与 core 依赖 | [Swarm 装配](../../../../jiuwenswarm/agents/swarm/assembly.py)；[依赖声明](../../../../pyproject.toml)；[依赖锁](../../../../uv.lock) | 按基线/候选各自框架版本读取 core 模块规则/spec；保留本地 editable 与已提交依赖证据的区别，不直接套用 core 的全仓规则。 |
 | 沙箱、资源与交付 | [沙箱说明](../../../../jiuwenbox/README.md)；[运行时路径函数](../../../../jiuwenswarm/common/utils.py)；[部署目录](../../../../deploy) | 检查路径/进程/权限、配置模板与包资源；Windows/macOS/Linux 和源码/安装包路径按影响验证。 |
 
-集中规约入口为 [specs](../../../agent-docs/specs)；迁入历史资料从 [设计入口](../../../agent-docs/designs/README.md) 与 [迁移说明](../../../agent-docs/designs/migration-20261026.md) 定位。
+集中规约入口为 [specs](../../../agent-docs/specs)；迁入历史资料从 [设计入口](../../../agent-docs/designs/README.md) 与 [本仓迁移导航](../../../agent-docs/DOCUMENT_HISTORY_INDEX.md) 定位。
 历史设计描述当时方案和审批，不自动替代当前 spec/协议。遇到 AGENTS、协议、schema 与代码冲突时，区分文档漂移、实现回归和未确认契约变化，报告证据并交接开发。
 本地 AGENTS.local.md 的禁止格式化/静态检查约束仍适用；模块中的构建、类型检查或 diff 检查命令不构成执行这些检查的授权。
 

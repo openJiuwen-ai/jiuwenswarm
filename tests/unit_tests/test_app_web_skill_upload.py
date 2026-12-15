@@ -21,14 +21,21 @@ from jiuwenswarm.channels.web.app_web import _SpaStaticHandler
 from jiuwenswarm.server.runtime.skill import skill_manager as skill_manager_module
 from jiuwenswarm.server.runtime.skill.skill_manager import (
     ERROR_SKILL_ALREADY_EXISTS,
+    ERROR_SKILL_FILE_TOO_LARGE,
     ERROR_SKILL_INVALID_PACKAGE,
+    ERROR_SKILL_KNOWLEDGE_INPUT_CONFLICT,
+    ERROR_SKILL_UNSAFE_PATH,
     SkillManager,
     SkillRpcError,
 )
 from jiuwenswarm.server.runtime.skill.skills_multipart_http import (
+    KNOWLEDGE_UPLOAD_PREFIX,
+    SKILL_UPLOAD_DISCARD_MAX_REQUEST_BYTES,
     SKILL_UPLOAD_PREFIX,
     cleanup_stale_skill_uploads,
+    discard_knowledge_input_upload,
     discard_skill_upload,
+    handle_skills_create_from_knowledge_http,
 )
 
 
@@ -116,6 +123,22 @@ def _post_upload(
             endpoint,
             body=body,
             headers={"Content-Type": f'multipart/form-data; boundary="{boundary}"'},
+        )
+        response = connection.getresponse()
+        assert response.headers["Content-Type"].startswith("application/json")
+        return response.status, json.loads(response.read())
+    finally:
+        connection.close()
+
+
+def _post_discard(port: int, raw_body: bytes):
+    connection = HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        connection.request(
+            "POST",
+            "/file-api/skills/upload-discard",
+            body=raw_body,
+            headers={"Content-Type": "application/json"},
         )
         response = connection.getresponse()
         assert response.headers["Content-Type"].startswith("application/json")
@@ -242,6 +265,31 @@ def test_discard_rejects_path_outside_upload_root(upload_server, tmp_path):
     assert outside.is_file()
 
 
+def test_upload_discard_rejects_nul_path(upload_server):
+    port, _ = upload_server
+    invalid_path = f"{SKILL_UPLOAD_PREFIX}bad\x00path"
+
+    assert discard_skill_upload(invalid_path) is False
+    status, result = _post_discard(port, json.dumps({"path": invalid_path}).encode())
+    assert status == 200
+    assert result == {"ok": True, "discarded": False}
+
+
+def test_upload_discard_rejects_unprefixed_directory_in_upload_root(upload_server):
+    port, upload_root = upload_server
+    upload_dir = upload_root / "ordinary-directory"
+    upload_dir.mkdir()
+    uploaded = upload_dir / "keep.zip"
+    uploaded.write_bytes(b"keep")
+
+    assert discard_skill_upload(str(uploaded)) is False
+    assert uploaded.is_file()
+    status, result = _post_discard(port, json.dumps({"path": str(uploaded)}).encode())
+    assert status == 200
+    assert result == {"ok": True, "discarded": False}
+    assert uploaded.is_file()
+
+
 def test_stale_dangling_symlink_upload_dirs_are_cleaned(upload_server):
     _, upload_root = upload_server
     link = upload_root / f"{SKILL_UPLOAD_PREFIX}dangling"
@@ -340,3 +388,191 @@ def test_http_import_validates_before_installing(
         assert set(manager.skills_dir.rglob("*")) == before_dirs
         assert {path.relative_to(manager.skills_dir): path.read_bytes()
                 for path in manager.skills_dir.rglob("*") if path.is_file()} == before
+
+
+def test_upload_discard_removes_uploaded_path(upload_server):
+    port, _ = upload_server
+    status, payload = _post_upload(port, "temp.zip", b"zip-content")
+    assert status == 200, payload
+    uploaded = Path(payload["path"])
+    assert uploaded.is_file()
+
+    status, result = _post_discard(port, json.dumps({"path": str(uploaded)}).encode())
+    assert status == 200
+    assert result == {"ok": True, "discarded": True}
+    assert not uploaded.exists()
+    assert not uploaded.parent.exists()
+
+    # 幂等：重复释放仍返回成功
+    status, result = _post_discard(port, json.dumps({"path": str(uploaded)}).encode())
+    assert status == 200
+    assert result == {"ok": True, "discarded": False}
+
+
+def test_upload_discard_rejects_oversized_body(upload_server, monkeypatch):
+    port, _ = upload_server
+    status, payload = _post_upload(port, "keep.zip", b"zip-content")
+    assert status == 200, payload
+    uploaded = Path(payload["path"])
+
+    consumed: list[int] = []
+    original = _SpaStaticHandler._discard_request_body
+
+    def _record(self, length: int) -> None:
+        consumed.append(length)
+        original(self, length)
+
+    monkeypatch.setattr(_SpaStaticHandler, "_discard_request_body", _record)
+
+    oversized = b"{" + b" " * (SKILL_UPLOAD_DISCARD_MAX_REQUEST_BYTES + 1) + b"}"
+    status, result = _post_discard(port, oversized)
+    assert status == 413
+    assert result["code"] == ERROR_SKILL_FILE_TOO_LARGE
+    # 应答前先读完整段请求体，否则连接复位会让浏览器拿不到 413 JSON
+    assert consumed == [len(oversized)]
+    # 超限请求不产生任何删除副作用
+    assert uploaded.is_file()
+
+
+def test_upload_discard_rejects_malformed_payload(upload_server, tmp_path):
+    port, _ = upload_server
+
+    status, result = _post_discard(port, b"not-json")
+    assert status == 400
+    assert result["code"] == ERROR_SKILL_INVALID_PACKAGE
+
+    status, result = _post_discard(port, b'{"path": 1}')
+    assert status == 400
+    assert result["code"] == ERROR_SKILL_UNSAFE_PATH
+
+    outside = tmp_path / "outside.zip"
+    outside.write_bytes(b"keep")
+    status, result = _post_discard(port, json.dumps({"path": str(outside)}).encode())
+    assert status == 200
+    assert result["discarded"] is False
+    assert outside.is_file()
+
+
+def test_stale_knowledge_upload_dirs_are_cleaned(upload_server):
+    """知识转技能 HTTP 直传的目录前缀同样纳入 TTL 回收."""
+    _, upload_root = upload_server
+    fresh = upload_root / f"{KNOWLEDGE_UPLOAD_PREFIX}fresh"
+    stale = upload_root / f"{KNOWLEDGE_UPLOAD_PREFIX}stale"
+    for directory in (fresh, stale):
+        directory.mkdir()
+        (directory / "doc.md").write_bytes(b"doc")
+
+    expired = time.time() - 2 * 24 * 60 * 60
+    os.utime(stale, (expired, expired))
+    os.utime(stale / "doc.md", (expired, expired))
+
+    assert cleanup_stale_skill_uploads() == 1
+    assert fresh.is_dir()
+    assert not stale.exists()
+
+
+def test_discard_knowledge_input_upload_covers_both_prefixes(upload_server, tmp_path):
+    """Agent 侧回收兼容两种上传前缀；临时目录布局之外的路径一律拒绝."""
+    _, upload_root = upload_server
+    knowledge_dir = upload_root / f"{KNOWLEDGE_UPLOAD_PREFIX}direct"
+    knowledge_dir.mkdir()
+    doc = knowledge_dir / "doc.md"
+    doc.write_bytes(b"doc")
+
+    assert discard_knowledge_input_upload(str(doc)) is True
+    assert not knowledge_dir.exists()
+
+    # Web 前端复用 upload-temp 的落点：skill 前缀目录走 discard 兜底
+    skill_dir = upload_root / f"{SKILL_UPLOAD_PREFIX}ws"
+    skill_dir.mkdir()
+    skill_doc = skill_dir / "doc.md"
+    skill_doc.write_bytes(b"doc")
+    assert discard_knowledge_input_upload(str(skill_doc)) is True
+    assert not skill_dir.exists()
+
+    # 临时目录内无前缀目录拒绝
+    ordinary = upload_root / "ordinary"
+    ordinary.mkdir()
+    keep = ordinary / "keep.md"
+    keep.write_bytes(b"keep")
+    assert discard_knowledge_input_upload(str(keep)) is False
+    assert keep.is_file()
+
+    # 路径中段含 knowledge 前缀子串但不在临时目录布局内的路径同样拒绝
+    outside = tmp_path / f"keep_{KNOWLEDGE_UPLOAD_PREFIX}notes"
+    outside.mkdir()
+    outside_doc = outside / "note.md"
+    outside_doc.write_bytes(b"note")
+    assert discard_knowledge_input_upload(str(outside_doc)) is False
+    assert outside_doc.is_file()
+
+    assert discard_knowledge_input_upload("") is False
+    assert discard_knowledge_input_upload("bad\x00path") is False
+
+
+class _FakeKnowledgeManager:
+    def __init__(self):
+        self.last_params: dict | None = None
+        self.error: SkillRpcError | None = None
+
+    async def handle_skills_create_from_knowledge(self, params):
+        self.last_params = dict(params)
+        if self.error is not None:
+            raise self.error
+        return {"success": True, "skill_name": "knowledge-skill"}
+
+
+def test_http_create_from_knowledge_local_path_reclaims_upload_dir(
+    upload_server, monkeypatch,
+):
+    """HTTP 直传（本地准备路径）无论成败都在 finally 回收 knowledge 上传目录."""
+    _, upload_root = upload_server
+    fake = _FakeKnowledgeManager()
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.skill.skills_multipart_http.SkillManager",
+        lambda: fake,
+    )
+    boundary = "----PackagedSkillUploadBoundary"
+    body = (
+        f"--{boundary}\r\n"
+        'Content-Disposition: form-data; name="file"; filename="知识文档.md"\r\n'
+        "Content-Type: text/markdown\r\n\r\n"
+    ).encode("utf-8") + b"# doc" + f"\r\n--{boundary}--\r\n".encode()
+    content_type = f'multipart/form-data; boundary="{boundary}"'
+
+    status, payload = handle_skills_create_from_knowledge_http(
+        content_type=content_type, body=body, use_local_manager=True,
+    )
+    assert status == 200, payload
+    assert payload["success"] is True
+    assert fake.last_params is not None and "file_path" in fake.last_params
+    assert list(upload_root.iterdir()) == []
+
+    # 领域准备抛 SkillRpcError 时同样回收
+    fake.error = SkillRpcError(ERROR_SKILL_KNOWLEDGE_INPUT_CONFLICT, "prepare failed")
+    status, payload = handle_skills_create_from_knowledge_http(
+        content_type=content_type, body=body.replace(b"# doc", b"# doc2"),
+        use_local_manager=True,
+    )
+    assert status == 400, payload
+    assert payload["code"] == ERROR_SKILL_KNOWLEDGE_INPUT_CONFLICT
+    assert list(upload_root.iterdir()) == []
+
+
+def test_http_create_from_knowledge_write_failure_reclaims_upload_dir(upload_server):
+    """mkdtemp 成功但写文件失败时立即回收空目录，不滞留到 TTL."""
+    _, upload_root = upload_server
+    boundary = "----PackagedSkillUploadBoundary"
+    body = (
+        f"--{boundary}\r\n"
+        'Content-Disposition: form-data; name="file"; filename="bad\x00name.md"\r\n'
+        "Content-Type: text/markdown\r\n\r\n"
+    ).encode("utf-8") + b"# doc" + f"\r\n--{boundary}--\r\n".encode()
+    content_type = f'multipart/form-data; boundary="{boundary}"'
+
+    status, payload = handle_skills_create_from_knowledge_http(
+        content_type=content_type, body=body, use_local_manager=True,
+    )
+    assert status == 500, payload
+    assert payload["code"] == "SKILL_INVALID_PACKAGE"
+    assert list(upload_root.iterdir()) == []

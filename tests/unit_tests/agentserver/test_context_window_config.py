@@ -155,6 +155,7 @@ async def test_code_adapter_forwards_context_window_tokens(tmp_path, monkeypatch
         context = SimpleNamespace(
             tool_owner_id="code-window-test",
             artifacts=SimpleNamespace(tools=[]),
+            extras={},
         )
         return spec, context
 
@@ -230,6 +231,7 @@ async def test_code_adapter_forwards_model_tokenizer_spec_to_context(tmp_path, m
         context = SimpleNamespace(
             tool_owner_id="code-tokenizer-test",
             artifacts=SimpleNamespace(tools=[]),
+            extras={},
         )
         return spec, context
 

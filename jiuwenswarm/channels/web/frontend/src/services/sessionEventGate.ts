@@ -43,6 +43,7 @@ export function getEventSessionId(event: WsEvent): string | undefined {
 export interface SessionEventGate {
   dispatch(event: WsEvent): void;
   suspend(sessionId: string): () => void;
+  discard(sessionId: string): void;
 }
 
 export function createSessionEventGate(dispatchEvent: EventDispatcher): SessionEventGate {
@@ -100,6 +101,21 @@ export function createSessionEventGate(dispatchEvent: EventDispatcher): SessionE
           scheduleFlush(normalizedSessionId, suspended);
         }
       };
+    },
+
+    /**
+     * Throw away events buffered for a session instead of replaying them.
+     *
+     * Used when the account behind the session changed: the buffered events belong to the
+     * previous account, so flushing them would bring its content back after the store was reset.
+     */
+    discard(sessionId): void {
+      const normalizedSessionId = normalizeSessionId(sessionId);
+      if (!normalizedSessionId) return;
+      const suspended = suspendedSessions.get(normalizedSessionId);
+      if (!suspended) return;
+      suspendedSessions.delete(normalizedSessionId);
+      suspended.events.length = 0;
     },
   };
 }

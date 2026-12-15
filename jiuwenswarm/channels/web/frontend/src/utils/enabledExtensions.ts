@@ -1,6 +1,7 @@
 import { useSessionStore } from '../stores/sessionStore';
 import { usePluginPackageStore } from '../stores/pluginPackageStore';
 import { useConnectorStore } from '../stores/connectorStore';
+import { useAgentCatalogStore } from '../stores/agentCatalogStore';
 import { useWorkspaceStore } from '../stores/workspaceStore';
 import { isPluginBlockedInWorkMode } from '../features/equipmentMarketplace';
 
@@ -77,25 +78,69 @@ export function pruneEnabledExtensions(sessionId: string): { plugins: string[]; 
  */
 export function restoreSessionEquipment(
   sessionId: string,
-  equipment: { agent_template_name?: string; plugin_names?: string[]; mcp?: string[] },
+  equipment: {
+    agent_template_name?: string;
+    plugin_names?: string[];
+    mcp?: string[];
+    preset_mcp_applied?: string[];
+  },
 ): void {
   const sessionStore = useSessionStore.getState();
   sessionStore.restoreSessionEquipment(sessionId, equipment);
   pruneEnabledExtensions(sessionId);
   const agentName = equipment.agent_template_name?.trim();
   if (agentName && sessionStore.getRuntime(sessionId)?.agentSelectionIntent.kind === 'keep') {
-    sessionStore.setAgentSelectionIntent(sessionId, { kind: 'select', id: agentName });
+    // 快照里的专家可能已被删除：目录已加载时按专家是否仍存在分派——存在则按快照
+    // 恢复选择，已删除则写入待解绑意图（见下方 else 分支）。目录未加载
+    // （catalog 为 null，如刚刷新页面）时维持原行为，等输入区目录刷新兜底。
+    const knownCatalog = useAgentCatalogStore.getState().catalog;
+    const expertKnown = !knownCatalog
+      || knownCatalog.some((item) => item.id === agentName || item.runtimePackageName === agentName);
+    if (expertKnown) {
+      sessionStore.setAgentSelectionIntent(sessionId, { kind: 'select', id: agentName });
+    } else {
+      // 目录已加载但快照引用的专家已被删除：不能停留在 keep——发送契约会省略
+      // agent_template_name，服务端遇到缺失字段会从会话快照回填已删除的专家，
+      // 首条消息直接报错。仅在服务端保留绑定的历史会话（本地从未有过选择记录）
+      // 删除时的级联清理覆盖不到，只能在这里补上待解绑意图：落盘为哨兵活过刷新，
+      // 首条 chat.send 显式携带空串解除挂载，发送成功后由 clearAgentSelectionIntent
+      // 消费回 keep。
+      sessionStore.setAgentSelectionIntent(sessionId, { kind: 'clear' });
+    }
+  }
+}
+
+export const ENTERPRISE_PRESET_MCP_UNAVAILABLE = 'enterprise_preset_mcp_unavailable';
+
+/**
+ * Turn off session switches named by an enterprise preset registration failure.
+ *
+ * Personal and local-config failures use the same error text without this code,
+ * so they leave the session switches unchanged.
+ */
+export function disableUnavailableEnterprisePresets(
+  sessionId: string,
+  payload: { code?: unknown; mcp_names?: unknown },
+): void {
+  if (!sessionId || payload.code !== ENTERPRISE_PRESET_MCP_UNAVAILABLE) return;
+  if (!Array.isArray(payload.mcp_names)) return;
+  const store = useSessionStore.getState();
+  for (const name of payload.mcp_names) {
+    if (typeof name !== 'string') continue;
+    const normalized = name.trim();
+    if (normalized) store.removeEnabledMcp(sessionId, normalized);
   }
 }
 
 export function buildExtensionSendPayload(
   sessionId: string,
-): { plugin_names?: string[]; mcp?: string[] } {
+): { plugin_names?: string[]; mcp?: string[]; preset_mcp_applied?: string[] } {
   const runtime = useSessionStore.getState().runtimes[sessionId];
   if (!runtime?.extensionsHydrated) return {};
   const { plugins, mcps } = pruneEnabledExtensions(sessionId);
   return {
     plugin_names: plugins,
     mcp: mcps,
+    preset_mcp_applied: runtime.appliedPresetMcps ?? [],
   };
 }

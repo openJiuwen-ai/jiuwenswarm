@@ -316,10 +316,10 @@ class _QueueConn:
     def __init__(self, messages: list[dict]) -> None:
         self._messages = list(messages)
 
-    async def recv(self) -> dict:
+    async def recv_frame(self, *, forwarding: bool = False) -> tuple[dict, int]:
         if not self._messages:
             raise ConnectionError("ipc closed")
-        return self._messages.pop(0)
+        return self._messages.pop(0), 0
 
     async def close(self) -> None:
         return None
@@ -456,7 +456,7 @@ async def test_forward_queue_routes_duplicate_request_ids_and_acknowledges_deliv
     assert all(future.result()["ok"] for future in supervisor._pending.values())
     assert [frame["wire_id"] for frame in conn.sent] == ["dispatch-a", "dispatch-b"]
     assert all(frame["delivered"] is True for frame in conn.sent)
-    assert supervisor._forward_bytes == 0
+    assert supervisor._forward_queue is None
 
 
 def test_push_forward_failure_preserves_an_unrelated_pending_dispatch() -> None:
@@ -636,32 +636,56 @@ async def test_drain_timeout_skips_runtime_shutdown() -> None:
 
 
 @pytest.mark.asyncio
-async def test_worker_queue_rejects_when_full_and_cancel_drops_queued() -> None:
+async def test_worker_startup_uses_dispatch_limit_and_skips_cancelled_requests() -> None:
+    from unittest.mock import AsyncMock
+
     holder = ConnHolder()
     bridge = WorkerGatewayBridge(holder)
     dispatcher = WorkerDispatcher(bridge)
     conn = _RecordingConn()
     holder.open_session(conn)
-    from jiuwenswarm.server.worker.dispatcher import _MAX_QUEUED_REQUESTS
 
-    for index in range(_MAX_QUEUED_REQUESTS):
+    for index in range(256):
         request = _request(ReqMethod.CHAT_SEND)
         request.request_id = f"q{index}"
         await dispatcher._run_request(request, holder.generation)
-    assert len(dispatcher._queued) == _MAX_QUEUED_REQUESTS
+    assert len(dispatcher._queued) == 256
+    assert not conn.sent
     overflow = _request(ReqMethod.CHAT_SEND)
-    overflow.request_id = "overflow"
-    await dispatcher._run_request(overflow, holder.generation)
-    assert len(dispatcher._queued) == _MAX_QUEUED_REQUESTS
+    await dispatcher.handle({
+        "kind": KIND_REQUEST, "generation": holder.generation, "payload": dump_agent_request(overflow),
+    }, conn)
     assert conn.sent[-1]["kind"] == KIND_REQUEST_DONE
-    assert conn.sent[-1]["request_id"] == "overflow"
     assert conn.sent[-1]["ok"] is False
+    assert conn.sent[-1]["error"] == "worker dispatch limit reached"
+
     cancel = _request(ReqMethod.CHAT_CANCEL)
     cancel.request_id = "cancel-q0"
     cancel.session_id = None
     cancel.params = {"request_id": "q0"}
     assert await dispatcher._drop_queued_cancel(cancel) is True
-    assert all(item[1].request_id != "q0" for item in dispatcher._queued)
+    runtime = _FakeRuntime()
+    dispatch = AsyncMock()
+    runtime.dispatch_parsed_request = dispatch
+    await dispatcher.bind_runtime(runtime)
+    await dispatcher.mark_ready()
+    await asyncio.gather(*dispatcher._tasks)
+    assert not dispatcher._queued
+    assert dispatch.await_count == 255
+    assert {call.args[1].request_id for call in dispatch.await_args_list} == {f"q{i}" for i in range(1, 256)}
+
+
+@pytest.mark.asyncio
+async def test_worker_startup_failure_reaches_waiting_and_later_requests() -> None:
+    holder = ConnHolder()
+    dispatcher = WorkerDispatcher(WorkerGatewayBridge(holder))
+    conn = _RecordingConn()
+    holder.open_session(conn)
+    await dispatcher._run_request(_request(ReqMethod.CHAT_SEND), holder.generation)
+    await dispatcher.mark_failed("runtime initialization failed")
+    await dispatcher._run_request(_request(ReqMethod.CHAT_SEND), holder.generation)
+    assert not dispatcher._queued
+    assert [frame["error"] for frame in conn.sent] == ["runtime initialization failed"] * 2
 
 
 class _ScriptedConn:
@@ -693,6 +717,7 @@ async def test_bring_up_closes_conn_when_hello_is_rejected(
     match: str,
 ) -> None:
     conn = _ScriptedConn(message)
+    monkeypatch.setattr("jiuwenswarm.server.supervisor.runtime_supervisor.endpoint_is_listening", lambda _path: True)
 
     async def _try_connect(path: str, timeout: float = 0.5) -> _ScriptedConn:
         _ = path, timeout
@@ -715,6 +740,7 @@ async def test_bring_up_closes_conn_when_hello_times_out(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     conn = _ScriptedConn(hang=True)
+    monkeypatch.setattr("jiuwenswarm.server.supervisor.runtime_supervisor.endpoint_is_listening", lambda _path: True)
 
     async def _try_connect(path: str, timeout: float = 0.5) -> _ScriptedConn:
         _ = path, timeout
@@ -885,7 +911,8 @@ async def test_front_stop_leaves_spawned_worker_running() -> None:
     second: RuntimeSupervisor | None = None
     owned = None
     try:
-        await asyncio.wait_for(first.run_until_ipc_ready(), 5)
+        # Let the supervisor's startup timeout surface Worker diagnostics on a failed launch.
+        await asyncio.wait_for(first.run_until_ipc_ready(), 40)
         assert await first_ready.wait_agent_ready(2) is True
         assert first.owns_process is True
         assert first.runtime_loaded is False
@@ -912,6 +939,8 @@ async def test_front_stop_leaves_spawned_worker_running() -> None:
         assert not endpoint_is_listening(path)
         assert await owned.wait(timeout=2) == 0
     finally:
+        if not first._stopping:
+            await first.stop(terminate_worker=True)
         if second is not None and not second._stopping:
             await second.stop()
         if endpoint_is_listening(path):
@@ -1073,7 +1102,7 @@ def test_worker_lifecycle_owns_runtime_construct() -> None:
     text = (root / "jiuwenswarm/server/worker/lifecycle.py").read_text(encoding="utf-8")
     assert "bind_transport=False" in text
     bootstrap = (root / "jiuwenswarm/server/worker/runtime_bootstrap.py").read_text(encoding="utf-8")
-    assert "AgentWebSocketServer.get_instance" in bootstrap
+    assert "WorkerExecutionHost" in bootstrap
 
 
 @pytest.mark.asyncio

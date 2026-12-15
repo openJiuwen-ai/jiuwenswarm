@@ -1,5 +1,5 @@
 import { type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
-import { EntityHeader, type EntityHeaderAvatar } from '../EntityHeader/EntityHeader';
+import { EntityHeader, type EntityHeaderAvatar, type EntityHeaderTag } from '../EntityHeader/EntityHeader';
 import { useAdaptiveTooltip } from '../../../hooks/useAdaptiveTooltip';
 import './PageCard.css';
 
@@ -29,7 +29,9 @@ export interface PageCardProps {
   avatar: PageCardAvatar;
   title: string;
   titleEnd?: ReactNode;
-  label?: string[];
+  /** Optional control rendered before the avatar, e.g. a batch-selection checkbox. */
+  leading?: ReactNode;
+  label?: EntityHeaderTag[];
   action?: PageCardActionProps;
   actionSlot?: ReactNode;
   defaultButton?: PageCardDefaultButton;
@@ -50,6 +52,7 @@ export function PageCard({
   avatar,
   title,
   titleEnd,
+  leading,
   label,
   action,
   actionSlot,
@@ -138,6 +141,7 @@ export function PageCard({
         avatar={avatar}
         title={title}
         titleEnd={titleEnd}
+        leading={leading}
         tags={hasLabel ? label : undefined}
         actions={actionsHover ? <div className="page-card-actions-hover">{actionNode}</div> : actionNode}
       />

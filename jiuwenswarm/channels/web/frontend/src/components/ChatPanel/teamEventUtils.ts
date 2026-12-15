@@ -4,6 +4,7 @@ import { parseTeamHandoff, type TeamHandoff } from '../teamArea/groupChatTimelin
 export interface ParsedTeamEvent {
   type: string;
   messageId: string;
+  teamName?: string;
   fromMember: string;
   toMember?: string;
   content: string;
@@ -11,6 +12,8 @@ export interface ParsedTeamEvent {
   isP2P: boolean;
   isBroadcast: boolean;
   isLeaderToUser: boolean;
+  recipientIsHuman?: boolean;
+  isDisplayProjection?: boolean;
   /** 框架模板消息（调度器交接等）的展示描述；普通消息为 undefined。 */
   handoff?: TeamHandoff;
 }
@@ -51,7 +54,10 @@ export function parseTeamEventMessage(message: Message): ParsedTeamEvent | null 
     return {
       type,
       messageId,
+      teamName: typeof event.team_name === 'string' ? event.team_name : undefined,
       fromMember,
+      recipientIsHuman: event.recipient_is_human === true,
+      isDisplayProjection: event.projection_source === 'send_message' || messageId.startsWith('human-delivery:'),
       toMember,
       content: messageContent,
       timestamp,
@@ -92,7 +98,7 @@ export function mergeUniqueMessages(messages: Message[]): Message[] {
   return messages.filter((message) => {
     const event = parseTeamEventMessage(message);
     const key = event
-      ? ['team', message.sourceTeamId || '', event.type, event.messageId, event.fromMember, event.toMember || '', event.timestamp || '', event.content].join(':')
+      ? ['team', message.sourceTeamId || message.teamId || '', event.type, event.messageId || `${event.timestamp || ''}:${event.content}`, event.fromMember, event.toMember || ''].join(':')
       : `${message.id}:${message.content}`;
     if (seen.has(key)) return false;
     seen.add(key);
@@ -105,5 +111,5 @@ export function isTeamActivityMessage(message: Message): boolean {
 }
 
 export function isTeamP2PMessageToUser(event: ParsedTeamEvent): boolean {
-  return event.type === 'team.message.p2p' && event.toMember === 'user';
+  return event.type === 'team.message.p2p' && (event.toMember === 'user' || event.recipientIsHuman === true);
 }

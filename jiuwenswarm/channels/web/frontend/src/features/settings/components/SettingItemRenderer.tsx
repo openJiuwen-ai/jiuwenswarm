@@ -154,9 +154,10 @@ function SimpleSettingItem({
   }, [editingSubItems.size, item.component, item.id, onEditingChange]);
 
   const saving = source.savingKeys.has(item.key);
-  const controlDisabled = disabled || !isConnected || saving;
+  const controlDisabled = disabled || !isConnected || (saving && !(item.component === 'select' && item.interactiveWhileSaving));
   const title = t(settingFieldKey(item.key, 'title'));
   const description = t(settingFieldKey(item.key, 'description'));
+  const feedback = source.feedbackFor?.(item.key);
   let control;
 
   if (item.component === 'switch') {
@@ -244,6 +245,7 @@ function SimpleSettingItem({
       title: option.title ?? option.label,
       label: (
         <span className="settings-select__label" data-testid="settings-select-label">
+          {option.icon ? <span className="settings-select__icon">{option.icon}</span> : null}
           {option.label}
         </span>
       ),
@@ -252,8 +254,10 @@ function SimpleSettingItem({
     control = (
       <Select
         className="settings-select"
+        placeholder={source.loading ? t('common.loading') : item.placeholderKey ? t(item.placeholderKey) : undefined}
         aria-label={title}
         title={entries[selectedIndex]?.label}
+        allowReselect={item.allowReselect}
         value={String(selectedIndex)}
         disabled={controlDisabled}
         options={options}
@@ -277,10 +281,23 @@ function SimpleSettingItem({
     <>
       <SettingRow
         title={title}
-        description={description}
+        description={feedback ? (
+          <>
+            {description}
+            <span
+              className={feedback.error ? 'setting-row__error' : undefined}
+              role={feedback.error ? 'alert' : 'status'}
+              data-testid="settings-source-feedback"
+            >
+              <br />
+              {feedback.message}
+            </span>
+          </>
+        ) : description}
         className={item.component === 'select' ? 'setting-row--select' : undefined}
       >
         {control}
+        {item.component === 'select' && item.controlSuffix ? <item.controlSuffix /> : null}
       </SettingRow>
       {item.component === 'select' && configuring && item.configure ? (
         <item.configure onClose={() => setConfiguring(false)} />

@@ -85,6 +85,47 @@ async def _project_memory_body(agent: MagicMock, language: str = "en") -> str:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("has_provider", [False, True])
+async def test_normal_main_agent_project_memory_moves_file_content(tmp_path, has_provider):
+    from openjiuwen.harness.prompts import PromptSection, SystemPromptBuilder
+    from openjiuwen.harness.prompts.prompt_attachment_manager import PromptAttachmentManager
+
+    _touch(tmp_path, ".git/HEAD", "")
+    _touch(tmp_path, "JIUWENSWARM.md", "# Project\nProject-specific fact")
+    rail = ProjectMemoryRail(workspace=str(tmp_path), language="en", compact=True)
+    agent = _make_agent_with_builder()
+    builder = SystemPromptBuilder(language="en")
+    agent.system_prompt_builder = builder
+    agent.prompt_attachment_manager = PromptAttachmentManager()
+    agent.load_state.return_value = SimpleNamespace(plan_mode=SimpleNamespace(mode="normal"))
+    provider_section = PromptSection("memory_read_write", {"en": "Provider rules"}, priority=85)
+    if has_provider:
+        builder.add_section(provider_section)
+    rail.init(agent)
+    ctx = _make_ctx(agent)
+    ctx.session.get_session_id = lambda: "sess1"
+    await rail.before_model_call(ctx)
+
+    assert list(builder.get_all_sections()) == ["memory_read_write"]
+    body = builder.build()
+    assert "Project-specific fact" not in body
+    assert body.count("project_memory attachment") == 1
+    assert ("Provider rules" in body) is has_provider
+    (item,) = await agent.prompt_attachment_manager.collect_for_session("sess1")
+    assert item.section == "project_memory"
+    assert "Project-specific fact" in item.content
+
+    await rail.before_model_call(ctx)
+    assert builder.build() == body
+
+    (tmp_path / "JIUWENSWARM.md").unlink()
+    _files_mod.clear_project_memory_cache()
+    await rail.before_model_call(ctx)
+    assert not await agent.prompt_attachment_manager.collect_for_session("sess1")
+    assert builder.get_section("memory_read_write") is (provider_section if has_provider else None)
+
+
+@pytest.mark.asyncio
 async def test_loads_jiuwenswarm_md_from_root():
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)

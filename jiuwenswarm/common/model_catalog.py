@@ -11,7 +11,9 @@ from typing import Any
 
 from agent_gateway.common.model_selection import ModelSelection
 
+from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
 from jiuwenswarm.common.config import get_config, load_models_config
+from jiuwenswarm.common.edition import is_enterprise
 from jiuwenswarm.common.model_errors import MODEL_RUNTIME_UNAVAILABLE, MODEL_SELECTION_NOT_FOUND, ModelSelectionError
 
 logger = logging.getLogger(__name__)
@@ -241,7 +243,8 @@ class ModelCatalog:
         try:
             from jiuwenswarm.common.utils import get_cron_jobs_path
             path = get_cron_jobs_path()
-            data = json.loads(path.read_text(encoding="utf-8")) if include_cron and path.is_file() else []
+            use_file = include_cron and not (is_enterprise() or is_agentos_runtime())
+            data = json.loads(path.read_text(encoding="utf-8")) if use_file and path.is_file() else []
             items = data.get("jobs", []) if isinstance(data, dict) else data
             for item in items if isinstance(items, list) else []:
                 value = item.get("model_selection") if isinstance(item, dict) else None

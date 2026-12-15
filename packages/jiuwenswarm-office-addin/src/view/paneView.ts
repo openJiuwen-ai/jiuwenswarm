@@ -15,7 +15,8 @@ import { Tray, trayItems, type TrayItem } from './tray';
 
 type Controller = Pick<
   TaskPaneController, 'state' | 'subscribe' | 'send' | 'stop' | 'answer' | 'switchTo' | 'newConversation'
-  | 'continueHere' | 'chooseModel' | 'dismissAlert' | 'undo' | 'cancelUndo' | 'retry' | 'sendNow' | 'unqueue'>;
+  | 'continueHere' | 'chooseModel' | 'dismissAlert' | 'undo' | 'cancelUndo' | 'retry' | 'sendNow' | 'unqueue'
+  | 'loadModels' | 'loadEarlier'>;
 
 /** How long a running turn goes without news before the pane says it is still working. */
 const STALL_MS = 15_000;
@@ -55,7 +56,7 @@ export function mountPane(
   });
   const composer = new Composer(words.noun, {
     send: (text, files) => controller.send(text, files), stop: () => void controller.stop(),
-    chooseModel: model => controller.chooseModel(model),
+    chooseModel: model => controller.chooseModel(model), loadModels: () => void controller.loadModels(),
     sendNow: id => void controller.sendNow(id), unqueue: id => controller.unqueue(id),
   });
   const transcript = new Transcript(words, text => composer.fill(text), {
@@ -63,6 +64,7 @@ export function mountPane(
     cancelUndo: () => controller.cancelUndo(),
     retry: () => void controller.retry(),
     newConversation: () => void controller.newConversation(),
+    loadEarlier: () => void controller.loadEarlier(),
   }, cards);
   const tray = new Tray();
   const interactionSlot = h('div', { class: 'interaction-slot' });
@@ -120,8 +122,9 @@ export function mountPane(
       entries: conversation.entries, documents: state.documents, openReply: conversation.openReply,
       working: attached && conversation.turn === 'running' && !conversation.prompt,
       hint: conversation.compacting ? copy.compacting : stalled ? copy.stalled : undefined,
-      loadingHistory: state.loadingHistory, canSuggest: attached && !conversation.prompt, undo: state.undo,
-      retry: state.retry,
+      reasoningSince: conversation.reasoningSince,
+      loadingHistory: state.loadingHistory, earlier: state.earlier, canSuggest: attached && !conversation.prompt,
+      undo: state.undo, retry: state.retry,
     });
     if (state.connection !== last?.connection || attachment !== last?.attachment || state.alert !== last?.alert) {
       paintTray(state, clock.now());

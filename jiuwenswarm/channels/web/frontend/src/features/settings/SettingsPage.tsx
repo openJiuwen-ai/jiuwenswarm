@@ -11,7 +11,7 @@ import type {
 import type { ExternalCliInstallStatuses } from '../../components/ExternalCliInstallDialog';
 import { SettingsPageLayout, type SettingsSidebarControls } from './SettingsPageLayout';
 import { SettingsServicesProvider } from './services/SettingsServicesProvider';
-import type { SettingsPageDefinition } from './registry/types';
+import type { SettingsPageDefinition, SettingsSectionAccessNode } from './registry/types';
 import type { SettingsModuleTarget, SettingsNavigationTarget } from './settingsNavigation';
 
 export function SettingsPage({
@@ -35,6 +35,7 @@ export function SettingsPage({
   onExternalCliDetectResultsChange,
   onRecommendationEnabledChange,
   initialModuleId,
+  hiddenSections,
   navigationTarget,
   sidebar,
 }: {
@@ -72,6 +73,7 @@ export function SettingsPage({
   ) => void;
   onRecommendationEnabledChange?: (enabled: boolean) => void;
   initialModuleId?: SettingsModuleTarget;
+  hiddenSections?: readonly SettingsSectionAccessNode[];
   navigationTarget?: SettingsNavigationTarget;
   sidebar?: SettingsSidebarControls;
 }) {
@@ -97,7 +99,12 @@ export function SettingsPage({
       onExternalCliDetectResultsChange={onExternalCliDetectResultsChange}
       onRecommendationEnabledChange={onRecommendationEnabledChange}
     >
-      <SettingsPageLayout definition={definition} initialModuleId={initialModuleId} sidebar={sidebar} />
+      <SettingsPageLayout
+        definition={definition}
+        initialModuleId={initialModuleId}
+        hiddenSections={hiddenSections}
+        sidebar={sidebar}
+      />
     </SettingsServicesProvider>
   );
 }

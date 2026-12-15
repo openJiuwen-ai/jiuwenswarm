@@ -276,10 +276,10 @@ def test_terminal_plan_never_holds_later_organization(monkeypatch, status):
     assert not turns._unaccepted_organization(turns.GroupTurn("session", "business", "old", "organization"))
 
 
-def inbound(message_id):
+def inbound(message_id, sender='user'):
     from openjiuwen.agent_teams.inbound_render import render_inbound
 
-    return render_inbound(content='User request, not routing metadata', sender='user',
+    return render_inbound(content='User request, not routing metadata', sender=sender,
                           message_id=message_id, msg_type='broadcast', time_info='2026-11-09 16:05')
 
 
@@ -293,10 +293,10 @@ async def mailbox_backend(tmp_path, monkeypatch, rows):
     source.group_conversation = AsyncMock(return_value=conversation)
     source.team_name = 'outer-team'
     messages = [SimpleNamespace(
-        message_id=r['message_id'], team_name=source.team_name, from_member_name='user',
+        message_id=r['message_id'], team_name=source.team_name, from_member_name=r.get('sender', 'user'),
         broadcast=True, content='User request', timestamp=100 + i,
         meta=json.dumps(dict(type='group_chat', client_message_id=r['client_message_id'],
-                             mentions=r['mentions'], sender_name='user', attachments=[])),
+                             mentions=r['mentions'], sender_name=r.get('sender', 'user'), attachments=[])),
     ) for i, r in enumerate(rows)]
     source.db = SimpleNamespace(message=SimpleNamespace(
         get_message=AsyncMock(side_effect=lambda key: next((m for m in messages if m.message_id == key), None)),
@@ -450,3 +450,165 @@ def test_public_broadcast_is_verified_for_a_team_in_a_joint_decision(monkeypatch
     assert turns._verified_public_broadcast(message, meta, "plain", "architecture", "team", "session")
     assert not turns._verified_public_broadcast(message, meta, "plain", "writer", "team", "session")
     assert not turns._verified_public_broadcast(message, meta, "plain", "architecture", "team")
+
+
+@pytest.mark.asyncio
+async def test_group_member_mention_resolves_direct_and_never_forms_organization(tmp_path):
+    member_msg = {
+        "message_id": "m-peer",
+        "client_message_id": "client-peer",
+        "sender": "writer",
+        "mentions": ["business", "architecture"],
+    }
+    only_arch = {
+        "message_id": "m-only-arch",
+        "client_message_id": "client-only-arch",
+        "sender": "writer",
+        "mentions": ["architecture"],
+    }
+    self_mention = {
+        "message_id": "m-self",
+        "client_message_id": "client-self",
+        "sender": "writer",
+        "mentions": ["writer"],
+    }
+    outsider_msg = {
+        "message_id": "m-outsider",
+        "client_message_id": "client-outsider",
+        "sender": "team-leader",
+        "mentions": ["business"],
+    }
+    source = backend(tmp_path, [member_msg, only_arch, self_mention, outsider_msg])
+
+    for member in ("business", "architecture"):
+        turn = await turns.resolve_group_turn(source, "session", member, GROUP, [notice("m-peer")])
+        assert (turn.route, turn.client_message_id) == ("direct", "client-peer")
+    # Unmentioned third-party member (distinct from sender) must be rejected.
+    unmentioned = await turns.resolve_group_turn(source, "session", "business", GROUP, [notice("m-only-arch")])
+    assert unmentioned.route == "unknown"
+    # Self-mention must be rejected.
+    self_turn = await turns.resolve_group_turn(source, "session", "writer", GROUP, [notice("m-self")])
+    assert self_turn.route == "unknown"
+    # Non-member sender must be rejected.
+    outsider_turn = await turns.resolve_group_turn(source, "session", "business", GROUP, [notice("m-outsider")])
+    assert outsider_turn.route == "unknown"
+
+
+def test_public_broadcast_verification_accepts_explicit_group_member_mention_only(monkeypatch):
+    _joint(monkeypatch, ["business", "architecture"])
+    allowed = {"business", "architecture", "writer"}
+    mentioned = SimpleNamespace(team_name="team", from_member_name="writer", broadcast=True, message_id="plain")
+    meta_mentioned = {"type": "group_chat", "client_message_id": "client-plain", "mentions": ["business"]}
+    meta_unmentioned = {"type": "group_chat", "client_message_id": "client-plain", "mentions": []}
+
+    assert turns._verified_public_broadcast(
+        mentioned, meta_mentioned, "plain", "business", "team", "session", allowed_senders=allowed,
+    )
+    # Self-mention is rejected.
+    assert not turns._verified_public_broadcast(
+        mentioned, {"type": "group_chat", "client_message_id": "client-plain", "mentions": ["writer"]},
+        "plain", "writer", "team", "session", allowed_senders=allowed,
+    )
+    # Non-member sender (e.g. team-leader) is rejected.
+    leader_msg = SimpleNamespace(team_name="team", from_member_name="team-leader", broadcast=True, message_id="plain")
+    assert not turns._verified_public_broadcast(
+        leader_msg, meta_mentioned, "plain", "business", "team", "session", allowed_senders=allowed,
+    )
+    # Control: user sender without explicit mention IS accepted via the active notification/joint-decision stubs.
+    user_msg = SimpleNamespace(team_name="team", from_member_name="user", broadcast=True, message_id="plain")
+    assert turns._verified_public_broadcast(
+        user_msg, meta_unmentioned, "plain", "business", "team", "session", allowed_senders=allowed,
+    )
+    assert turns._verified_public_broadcast(
+        user_msg, meta_unmentioned, "plain", "architecture", "team", "session", allowed_senders=allowed,
+    )
+    # Member sender without explicit mention cannot ride on the same auto-reply or joint decision stubs.
+    assert not turns._verified_public_broadcast(
+        mentioned, meta_unmentioned, "plain", "business", "team", "session", allowed_senders=allowed,
+    )
+    assert not turns._verified_public_broadcast(
+        mentioned, meta_unmentioned, "plain", "architecture", "team", "session", allowed_senders=allowed,
+    )
+
+
+@pytest.mark.asyncio
+async def test_public_mailbox_envelope_expands_group_member_mention_and_rejects_non_member(tmp_path, monkeypatch):
+    peer_row = {
+        "message_id": "m-peer",
+        "client_message_id": "client-peer",
+        "sender": "writer",
+        "mentions": ["business", "architecture"],
+    }
+    spoofed_row = {
+        "message_id": "m-spoofed",
+        "client_message_id": "client-spoofed",
+        "sender": "team-leader",
+        "mentions": ["business"],
+    }
+    source, _ = await mailbox_backend(tmp_path, monkeypatch, [peer_row, spoofed_row])
+
+    # Positive path: group member broadcast expands via expand_public_group_inputs and resolves direct.
+    ctx = AgentCallbackContext(agent=None, inputs=UserMessageInputs(parts=[inbound("m-peer", sender="writer")]))
+    await turns.bind_consumed_group_turn(ctx, source, "session", "business", GROUP)
+    turn = ctx.extra[turns.TURN_KEY]
+    assert (turn.client_message_id, turn.route) == ("client-peer", "direct")
+    assert turns.is_group_notice(ctx.inputs.parts[0])
+
+    # Negative path: DB sender is a non-member (team-leader) even if the outer envelope names a member.
+    bad_ctx = AgentCallbackContext(agent=None, inputs=UserMessageInputs(parts=[inbound("m-spoofed", sender="writer")]))
+    await turns.bind_consumed_group_turn(bad_ctx, source, "session", "business", GROUP)
+    assert bad_ctx.extra[turns.TURN_KEY].route == "unknown"
+
+
+async def _delegated_rail(tmp_path, monkeypatch):
+    """A proxy whose first consumed group message was handed to its private team."""
+    from openjiuwen.core.foundation.tool import ToolOutput
+
+    source = backend(tmp_path, [row("a", ["business"]), row("b", ["business"])])
+    monkeypatch.setattr(policy, "read_group", lambda _: {**GROUP, "team_name": "outer-team"})
+    monkeypatch.setattr(policy, "get_team_backend", lambda _: source)
+    rail = policy.GroupTaskPolicyRail(SimpleNamespace(session_id="session", member_name="business"))
+    ctx = AgentCallbackContext(agent=None, inputs=UserMessageInputs(parts=[notice("a")]))
+    await rail.on_user_message(ctx)
+    first = ctx.extra[turns.TURN_KEY]
+    assert first.client_message_id == "client-a"
+    ctx.inputs = SimpleNamespace(tool_name="run_team", tool_result=ToolOutput(
+        success=True, data={"execution_id": "e1", "accepted": True, "posted_to_group": False}))
+    await rail.after_tool_call(ctx)
+    assert rail._delegated and rail._organization_decision
+    return rail, ctx, first
+
+
+async def _reply_rejection(rail, ctx):
+    ctx.extra.pop("_skip_tool", None)
+    ctx.inputs = SimpleNamespace(tool_name="group_send_message", tool_result=None, tool_call=SimpleNamespace(
+        id="c1", name="group_send_message", arguments={"content": "2 + 2 = 4"}))
+    await rail.before_tool_call(ctx)
+    rejected = ctx.extra.get("_skip_tool") and ctx.inputs.tool_result["error"]
+    await rail.on_tool_exception(ctx)
+    return rejected
+
+
+@pytest.mark.asyncio
+async def test_next_consumed_group_message_resets_per_message_policy_flags(tmp_path, monkeypatch):
+    rail, ctx, first = await _delegated_rail(tmp_path, monkeypatch)
+    # A second group message steered into the same invocation is a new turn.
+    ctx.inputs = UserMessageInputs(parts=[notice("b")], source="steering")
+    await rail.on_user_message(ctx)
+    assert ctx.extra[turns.TURN_KEY] is not first
+    assert ctx.extra[turns.TURN_KEY].client_message_id == "client-b"
+    assert not rail._delegated
+    assert not rail._organization_decision
+    assert not await _reply_rejection(rail, ctx)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["resume", "steering"])
+async def test_same_message_inputs_keep_per_message_policy_flags(tmp_path, monkeypatch, source):
+    rail, ctx, first = await _delegated_rail(tmp_path, monkeypatch)
+    # Interrupt answers and internal reminders belong to the message already being handled.
+    ctx.inputs = UserMessageInputs(parts=["approved, continue"], source=source)
+    await rail.on_user_message(ctx)
+    assert ctx.extra[turns.TURN_KEY] is first
+    assert rail._delegated and rail._organization_decision
+    assert await _reply_rejection(rail, ctx) == policy._DELEGATED_REPLY_ERROR

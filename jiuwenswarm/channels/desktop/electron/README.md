@@ -91,6 +91,11 @@ resources/backend/jiuwenswarm       # macOS/Linux
 resources/backend/jiuwenswarm.exe   # Windows
 ```
 
+Build Windows EXE and macOS DMG backends with the `openjiuwen` Git revision in the root `pyproject.toml` and `uv.lock`.
+By default, the PyPI `0.1.22` release gives two browser members the same tool ID. To package from PyPI, pin a release containing
+the tool isolation fix, verify it with the two-member regression test, and rebuild the backend with that lock.
+[Desktop packaging guide](../../../../docs/zh/desktop-electron-packaging.md)
+
 The executable must retain the existing `--desktop-run-app` and
 `--desktop-run-web` dispatch flags. The Electron build scripts are independent
 from the current pywebview build scripts. On macOS,

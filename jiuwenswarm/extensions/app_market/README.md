@@ -53,9 +53,9 @@ Text-only NPCs can create sessions with `execution_profile:"app_role"` and `role
 
 ## Hub 应用更新与二次开发 / Updates and local development
 
-在已安装的 Hub 应用卡片点击「转为本地应用」，即可在原目录编辑、运行或发布。转换保留同一张卡片、数据和 Git 历史。项目目录一致时保留原项目和编辑会话。项目目录不一致时，市场尝试为应用目录绑定独立项目，并停止使用旧绑定的运行实例。应用退出原 Hub 资产的更新流程。
+在已安装的 Hub 应用卡片点击「转为本地应用」，即可在原目录编辑、运行或发布。转换保留同一张卡片、数据和 Git 历史。项目目录一致时保留原项目和编辑会话。项目目录不一致时，市场尝试为应用目录绑定独立项目，并停止使用旧绑定的运行实例。应用退出原 Hub 资产的更新流程。此后可从 Hub 重新下载同一应用。请选择其他安装位置，确保新副本的目录与已有应用目录独立。
 
-Choose **Convert to Local App** on an installed Hub app to edit, run, or publish it from its current directory. The card, data, and Git history stay in place. A project rooted in the app directory keeps its editor sessions. If the directory differs, the market tries to bind an independent project and stops instances using the old binding. The app stops receiving updates for the original Hub asset.
+Choose **Convert to Local App** on an installed Hub app to edit, run, or publish it from its current directory. The card, data, and Git history stay in place. A project rooted in the app directory keeps its editor sessions. If the directory differs, the market tries to bind an independent project and stops instances using the old binding. The app stops receiving updates for the original Hub asset. You can download the same app from Hub again. Choose an install location that keeps the new copy's directory separate from existing apps.
 
 发布抽屉顶部预览应用图标、名称、版本和简介。停止、删除等市场操作的结果显示在右上角，卡片列表保持原位。
 
@@ -73,9 +73,9 @@ App Market opens to **My Apps** by default. Click a running app's card to open t
 
 All editor sessions linked to the app must be idle before updating. Updates replace the program files and package metadata and retain the app ID, pin, creation time, project, and editor bindings. Updates back up the entire previous working directory and report its location. The installed `data/` directory and Git repository are copied to the new release. Bundled Hub servers inherit only the system environment needed to launch. Execution defaults to enabled for loopback WebChannel bindings. Set `APP_MARKET_ALLOW_HUB_CODE=0` on shared deployments or opt in with `1` on trusted deployments.
 
-**下架并保留文件**停止实例并移除市场登记，保留程序目录、数据、项目和编辑会话。**删除并清理文件**在登记移除成功后归档 `data/` 和 `.git` 到 `.app-archive/`，再清理程序目录。市场会保留安装根、其他应用使用的目录，以及位于安装根外且缺少可核验安装凭据的本地目录，并提示检查保留位置。
+**下架并保留文件**停止实例并移除市场登记，保留程序目录和数据。**删除并清理文件**先下架，再将 `data/` 和 `.git` 归档到 `.app-archive/`，随后尝试清理应用目录。本地应用的客户端须在 `confirm_work_dir` 中回显该目录。Project 和编辑会话记录保留。市场保留文件系统根、用户主目录、JiuwenSwarm 数据目录、当前工作目录、安装根及其上级、归档目录，以及其他应用登记正在使用的目录。目录被占用或清理失败时，应用保持下架，右上角提示显示目录和原因。已有归档时，提示也会显示归档位置。
 
-**Remove and keep files** stops the app and removes its market registration while keeping the program directory, data, project, and editor sessions. **Delete and clean files** removes the registration, archives `data/` and `.git` under `.app-archive/`, and then cleans up the program directory. The market keeps the installation root, directories in use by another app, and local directories outside the installation root whose ownership it cannot verify. It reports the directory to check when cleanup is incomplete.
+**Remove and keep files** stops the app and removes its market registration while keeping the program directory and data. **Delete and clean files** removes the registration, archives `data/` and `.git` under `.app-archive/`, and then attempts to remove the application directory. For local apps, the caller must echo the directory in `confirm_work_dir`. Project and editor session records are retained. The market keeps filesystem roots, the user's home, the JiuwenSwarm data directory, the current working directory, the installation root and its parents, archive directories, and directories still used by another registration. If the filesystem reports that the directory is in use or cleanup fails for another reason, the app stays unlisted. The top-right notification shows the directory, the reason, and the archive location when available.
 
 ## 打开应用：Web 与桌面分开
 

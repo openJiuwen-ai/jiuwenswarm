@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import time
 from collections import deque
-from typing import Iterable
+from dataclasses import replace
+from typing import Callable, Iterable
 
 from jiuwenswarm.runtime.session.model import (
     SessionExecutionHandle,
@@ -16,7 +17,10 @@ from jiuwenswarm.runtime.session.model import (
 class SessionExecutionRegistry:
     """Indexes executions without becoming the durable Session repository."""
 
-    def __init__(self, *, terminal_capacity: int = 512, terminal_ttl: float = 900.0):
+    def __init__(
+        self, *, terminal_capacity: int = 512, terminal_ttl: float = 900.0,
+        before_change: Callable[[SessionExecutionSnapshot], None] | None = None,
+    ):
         if terminal_capacity < 0:
             raise ValueError("terminal_capacity must be non-negative")
         self._terminal_capacity = terminal_capacity
@@ -25,21 +29,38 @@ class SessionExecutionRegistry:
         self._by_session: dict[str, set[str]] = {}
         self._by_request: dict[tuple[str, str], set[str]] = {}
         self._terminal: deque[str] = deque()
+        self._before_change = before_change
+
+    def set_before_change(self, callback: Callable[[SessionExecutionSnapshot], None] | None) -> None:
+        """Install a durable commit boundary before an in-memory transition."""
+        self._before_change = callback
+
+    def _commit_before_change(
+        self, handle: SessionExecutionHandle, state: SessionExecutionState,
+        *, error: BaseException | str | None = None,
+    ) -> None:
+        if self._before_change is not None:
+            snapshot = handle.snapshot()
+            self._before_change(replace(
+                snapshot, state=state,
+                error=str(error) if error is not None else snapshot.error,
+            ))
 
     def register(self, handle: SessionExecutionHandle) -> None:
         self._evict_terminal()
         if handle.execution_id in self._executions:
             raise ValueError(f"duplicate execution_id: {handle.execution_id}")
+        self._commit_before_change(handle, handle.state)
         self._executions[handle.execution_id] = handle
         self._by_session.setdefault(handle.session_id, set()).add(handle.execution_id)
         self._by_request.setdefault(
             (handle.session_id, handle.request_id), set()
         ).add(handle.execution_id)
 
-    @staticmethod
-    def mark_running(handle: SessionExecutionHandle) -> None:
+    def mark_running(self, handle: SessionExecutionHandle) -> None:
         if handle.state is not SessionExecutionState.QUEUED:
             return
+        self._commit_before_change(handle, SessionExecutionState.RUNNING)
         handle.state = SessionExecutionState.RUNNING
         handle.started_at = time.monotonic()
 
@@ -50,18 +71,32 @@ class SessionExecutionRegistry:
         if not handle.state.terminal:
             handle.waiting_control_ids |= control_ids
 
-    @staticmethod
-    def mark_waiting(handle: SessionExecutionHandle) -> None:
+    def mark_waiting(self, handle: SessionExecutionHandle) -> None:
         if handle.state.terminal:
             return
+        self._commit_before_change(handle, SessionExecutionState.WAITING_FOR_CONTROL)
         handle.state = SessionExecutionState.WAITING_FOR_CONTROL
         if not handle.retain_owner_task:
             handle.task = None
 
-    @staticmethod
-    def resume_waiting(handle: SessionExecutionHandle) -> None:
+    def resume_waiting(self, handle: SessionExecutionHandle) -> None:
         if handle.state is SessionExecutionState.WAITING_FOR_CONTROL:
+            self._commit_before_change(handle, SessionExecutionState.RUNNING)
             handle.state = SessionExecutionState.RUNNING
+
+    def mark_waiting_for_input(self, handle: SessionExecutionHandle) -> None:
+        """Park a running persistent execution between Team rounds.
+
+        Commit-then-mutate like the other mark_* transitions: the park must go
+        through ``_commit_before_change`` so the durable execution fact is
+        written (revision bump → versioned idle frame). A direct ``handle.state``
+        assignment here would leave the fact ``running`` forever and the client
+        waiting on a versioned idle frame that never exists.
+        """
+        if handle.state is not SessionExecutionState.RUNNING:
+            return
+        self._commit_before_change(handle, SessionExecutionState.WAITING_FOR_INPUT)
+        handle.state = SessionExecutionState.WAITING_FOR_INPUT
 
     def mark_terminal(
         self,
@@ -75,6 +110,7 @@ class SessionExecutionRegistry:
         if handle.state.terminal:
             handle.terminal_event.set()
             return
+        self._commit_before_change(handle, state, error=error)
         handle.state = state
         handle.waiting_control_ids = frozenset()
         handle.agent = None

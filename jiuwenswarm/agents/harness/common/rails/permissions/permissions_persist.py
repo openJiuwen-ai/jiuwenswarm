@@ -207,6 +207,7 @@ def persist_exact_permission_allow_rule(
     auto_mode: bool = False,
     validate_only: bool = False,
     raise_on_invalid: bool = False,
+    session_profile: str | None = None,
     expected_global_permissions: dict[str, Any] | None = None,
 ) -> bool:
     """Validate one approval and save its standard User or Session increment."""
@@ -231,6 +232,11 @@ def persist_exact_permission_allow_rule(
         with layers.permission_storage_lock(session_id):
             global_perms, user, session = layers.read_permission_layers_locked(session_id)
             if expected_global_permissions is not None:
+                from jiuwenswarm.common.permission_mode import (
+                    project_permission_profile,
+                )
+
+                global_perms = project_permission_profile(global_perms, session_profile)
                 from jiuwenswarm.common.config import resolve_env_vars
                 global_perms = resolve_env_vars(global_perms)
                 if not validate_only and global_perms != expected_global_permissions:
@@ -257,6 +263,11 @@ def persist_exact_permission_allow_rule(
             _, target_asks = _check_approval_accesses(baseline, name, args, root)
             if not target_asks.issubset(set(accesses)):
                 raise PermissionApprovalInvalidated("approval_target_scope_changed")
+            from jiuwenswarm.agents.harness.common.rails.permissions.shell_path_context import current_shell_paths
+
+            shell_paths = current_shell_paths(name, args)
+            if shell_paths is not None and shell_paths.blocks_remember(target_asks):
+                raise PermissionRememberUnavailable("approval_rule_unavailable")
             current = session if session_only else user
             updated = deepcopy(current)
             level, _ = evaluate_tiered_policy(baseline, name, args)

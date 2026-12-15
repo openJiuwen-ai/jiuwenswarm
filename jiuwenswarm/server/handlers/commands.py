@@ -24,6 +24,7 @@ from jiuwenswarm.server.runtime.session.session_history import (
     append_history_record,
 )
 from jiuwenswarm.server.runtime.session.session_metadata import get_all_sessions_metadata
+from jiuwenswarm.server.utils.stream_utils import build_manual_compact_state
 from jiuwenswarm.server.wire_truncate import (
     _WORKFLOW_AGENT_DEFAULT_LIMIT,
     _WORKFLOW_AGENT_MAX_LIMIT,
@@ -158,19 +159,13 @@ def _build_simplify_prompt(target: str = "") -> str:
     return prompt
 
 
-def _extract_compact_summary_processor(summary: str) -> str:
-    for line in str(summary or "").splitlines():
-        key, sep, value = line.partition(":")
-        if sep and key.strip().lower() == "processor":
-            return value.strip()
-    return ""
-
-
-
 async def handle_command_workflows(ctx: RequestContext) -> None:
     """Handle command.workflows RPC — list summaries or get one workflow detail."""
     request = ctx.request
-    from jiuwenswarm.agents.harness.team import get_team_manager
+    from jiuwenswarm.server.management.workflow_reader import (
+        existing_workflow_handler,
+        restored_workflows,
+    )
 
     session_id = request.session_id or ""
     channel_id = request.channel_id or "web"
@@ -188,8 +183,7 @@ async def handle_command_workflows(ctx: RequestContext) -> None:
         wf_id_log,
     )
 
-    team_manager = get_team_manager(channel_id)
-    workflow_handler = team_manager.get_workflow_handler(session_id)
+    workflow_handler = existing_workflow_handler(session_id)
     source = "live" if workflow_handler is not None else "checkpoint"
     detail_raw_bytes: int | None = None
 
@@ -201,19 +195,7 @@ async def handle_command_workflows(ctx: RequestContext) -> None:
         # left ``running`` gets no more events and must read as ``paused``
         # + ``recovered`` (buttons grey, advisory lists it), not as live.
         try:
-            from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
-                _normalize_recovered_runs,
-                restore_workflow_runs,
-            )
-
-            restored = _normalize_recovered_runs(
-                restore_workflow_runs(session_id), session_id,
-            )
-            workflows = (
-                [run.to_workflow_run_dict() for run in restored.values()]
-                if restored
-                else []
-            )
+            workflows = restored_workflows(session_id)
         except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "[WF_DBG] command.workflows checkpoint_restore_failed session_id=%s error=%s",
@@ -581,49 +563,22 @@ async def handle_command_compact(ctx: RequestContext) -> None:
                 or ""
             ).strip()
 
-            if result == "compressed" and stats:
-                before_tokens = stats.get("raw_total_tokens", 0)
-                after_tokens = stats.get("total_tokens", 0)
-                if before_tokens > 0:
-                    rate = round((before_tokens - after_tokens) / before_tokens * 100, 1)
-                else:
-                    rate = 0
-                stats_summary = (
-                    f"\u2713 Context compacted: {after_tokens / 1000:.1f}K/"
-                    f"{before_tokens / 1000:.1f}K tokens ({rate:.1f}% saved)"
+            if result == "compressed" and summary:
+                append_compact_history_records(
+                    session_id=session_id,
+                    request_id=request.request_id,
+                    channel_id=channel_id,
+                    summary=summary,
+                    timestamp=_dt.datetime.now().timestamp(),
+                    trigger="manual",
+                    stats=stats,
+                    mode=params.get("mode", "agent"),
                 )
-
-                if summary:
-                    append_compact_history_records(
-                        session_id=session_id,
-                        request_id=request.request_id,
-                        channel_id=channel_id,
-                        summary=summary,
-                        timestamp=_dt.datetime.now().timestamp(),
-                        trigger="manual",
-                        stats=stats,
-                        mode=params.get("mode", "agent"),
-                    )
-                    compression_state_payload: dict[str, Any] = {
-                        **state,
-                        "event_type": "context.compression_state",
-                        "status": state.get("status") or "completed",
-                        "phase": state.get("phase") or "active_compress",
-                        "processor": state.get("processor") or _extract_compact_summary_processor(summary),
-                        "before": state.get("before") or {"tokens": before_tokens},
-                        "after": state.get("after") or {"tokens": after_tokens},
-                        "saved": state.get("saved") or {
-                            "tokens": before_tokens - after_tokens,
-                            "percent": rate,
-                        },
-                        "summary": stats_summary,
-                        "compact_summary": summary,
-                    }
-                    await ctx.services.send_push({
-                        "channel_id": channel_id,
-                        "session_id": session_id,
-                        "payload": compression_state_payload,
-                    })
+                await ctx.services.send_push({
+                    "channel_id": channel_id,
+                    "session_id": session_id,
+                    "payload": build_manual_compact_state(state, summary, stats),
+                })
 
             # /compact runs outside the normal model-call stream, so the
             # Core usage rail has no provider response from which to emit

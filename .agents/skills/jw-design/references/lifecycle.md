@@ -9,12 +9,12 @@
 新设计目录及 frontmatter `id` 均为 `D-YYYYMMDD-HHMM-<slug>`，例如
 `D-20261021-1530-message-routing`。使用 Asia/Singapore、精确到分钟，slug 为小写英文短横线主题。
 同一分钟不同主题各自独立；完整标识重名时确认是否同一设计，不能覆盖、分配递增号或修改历史编号。
-已有 `SDD-NNNN` 继续有效，文件名与引用保持不变，`REGISTRY.md` 仅保留旧编号台账。
+已有 `SDD-NNNN` 继续有效，文件名与引用保持不变，[sdd-id-registry.md](../../../agent-docs/history/document-governance/sdd-id-registry.md) 仅保留旧编号台账。
 按完整标识引用，索引提供当前路径，不以阶段路径作为永久标识。
 
 每个阶段目录下的设计文件夹含 `design.md` 和可选 `assets/`。
 设计文件之间标识唯一。
-旧格式散落资料保留原位置，见 designs 的 `legacy-documents.md`，不伪造状态或补造历史审批。
+旧格式资料保留原文和历史标识，由[文档总索引](../../../agent-docs/INDEX.md)定位；历史编号与来源见[本仓文档历史导航](../../../agent-docs/DOCUMENT_HISTORY_INDEX.md)。不扩展 designs/INDEX.md，不伪造状态或补造历史审批。
 
 ## Frontmatter
 
@@ -24,7 +24,7 @@
 | `title`、`slug` | 中文标题与英文主题；slug 对应目录主题 |
 | `stage` | 相对设计资产根目录的阶段：proposals / active / archive |
 | `status` | 与阶段对应的状态，见下表 |
-| `author` | 创建文档时的仓库 Git 账号，配套 author_email；历史未知作者须明确标注 |
+| `author` | 创建文档时的仓库 Git 账号，配套创建者邮箱 author_email（Git user.email）；历史未知作者须明确标注 |
 | `reviewers` | 真实参与者；进入评审时填写，未知时不得冒充已评审 |
 | `created`、`updated` | YYYY-MM-DD；updated 不早于 created |
 | 评审日期 | 正文按 YYYY-MM-DD 记录评审主题、真实参与者、结论及修改依据；同步 updated，不再递增版本 |

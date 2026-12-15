@@ -3,7 +3,7 @@
 import { useEffect } from 'react';
 import { conversationKey, useChatStore, useTeamSelectorStore } from '../../stores';
 import { webClient } from '../../services/webClient';
-import { normalizeToolCallPayload, normalizeToolResultPayload } from '../tool-events/toolEventNormalizer';
+import { normalizeToolCallPayload, normalizeToolResultPayload, normalizeToolUpdatePayload } from '../tool-events/toolEventNormalizer';
 import { expertTeamId, ownerTeamId } from './conversation';
 import { useTeamOrganizationUiEnabled } from './featureConfig';
 import { generateUuidV4 } from '../../utils/uuid';
@@ -15,6 +15,8 @@ import { toOwnerTeamMessage } from '../../components/ChatPanel/teamEventUtils';
 import type { Message } from '../../types';
 import { clearOrganizationRequests, setOrganizationOwnerStopped } from './processing';
 import { expertProcessingSnapshot, finishExpertRequest, organizationProcessingRevision, reconcileOrganizationRequests, replaceExpertRequests, startExpertRequest, type OrganizationRequest } from './processing';
+import { describeChatError } from '../free-models/chatError';
+import i18n from '../../i18n';
 
 interface OrganizationRequestSnapshot {
   organization_owner_stopped?: boolean;
@@ -109,6 +111,7 @@ export function useOrganizationEvents(): void {
       'chat.interrupt_result',
       'org.turn_completed',
       'chat.tool_call',
+      'chat.tool_update',
       'chat.tool_result',
       'team.task',
       'team.member',
@@ -242,6 +245,8 @@ export function useOrganizationEvents(): void {
           const call = normalizeToolCallPayload(payload);
           chat.addToolCall(key, call);
           memberTools.toolCall(key, payload, call);
+        } else if (event === 'chat.tool_update') {
+          memberTools.toolUpdate(key, payload, normalizeToolUpdatePayload(payload));
         } else if (event === 'chat.tool_result') {
           const result = normalizeToolResultPayload(payload);
           chat.addToolResult(key, result);
@@ -263,10 +268,12 @@ export function useOrganizationEvents(): void {
             }
           }
         } else if (event === 'chat.error') {
+          const rawError =
+            typeof payload.error === 'string' ? payload.error : i18n.t('network.supplementFailed');
           chat.addMessage(key, {
             id: generateUuidV4(),
             role: 'system',
-            content: String(payload.error ?? ''),
+            content: describeChatError(payload, rawError, (translationKey) => i18n.t(translationKey)),
             timestamp: new Date().toISOString(),
             teamId,
           });

@@ -120,7 +120,7 @@ def _resolve_request_owner_mode(
         if composed is not None:
             manager_mode, manager_sub_mode, _canonical_mode = composed
             return manager_mode, manager_sub_mode
-    if mode_text in {"agent", "code", "team"}:
+    if mode_text in {"agent", "code", "team", "ptc"}:
         return mode_text, sub_mode
     canonical = resolve_new_canonical_mode(deprecate_mode(mode_text))
     if canonical is not None:
@@ -137,11 +137,19 @@ def _resolve_request_owner_mode(
 _PLAN_SUB_MODE_ALIASES: dict[str, str] = {
     "agent": "",
     "code": "normal",
+    "ptc": "work",
+}
+
+_PTC_PLAN_SUB_MODE_COLLAPSE: dict[str, str] = {
+    "": "work",
+    "plan": "work",
+    "work.plan": "work",
+    "code.plan": "code",
 }
 
 
 def collapse_plan_sub_mode(mode: str | None, sub_mode: str | None) -> str:
-    """把单 agent 的 ``plan`` 子模式并回普通子模式。
+    """把单 agent / PTC 的 ``plan`` 子模式并回普通子模式。
 
     Args:
         mode: 归一化前后的 manager mode。
@@ -150,10 +158,13 @@ def collapse_plan_sub_mode(mode: str | None, sub_mode: str | None) -> str:
     Returns:
         并轨后的子模式；非单 agent plan 时原样返回。
     """
+    mode_key = _normalize_mode(mode)
     sub_mode_key = _normalize_sub_mode(sub_mode)
+    if mode_key == "ptc":
+        return _PTC_PLAN_SUB_MODE_COLLAPSE.get(sub_mode_key, sub_mode_key)
     if sub_mode_key != "plan":
         return sub_mode_key
-    return _PLAN_SUB_MODE_ALIASES.get(_normalize_mode(mode), sub_mode_key)
+    return _PLAN_SUB_MODE_ALIASES.get(mode_key, sub_mode_key)
 
 
 def _make_agent_cache_key(mode: str | None, sub_mode: str | None, project_dir: str | None) -> str:
@@ -169,8 +180,10 @@ def _matches_single_agent_owner(cache_key: str, mode: str | None) -> bool:
     parts = str(cache_key).split(":", 2)
     if len(parts) < 2 or parts[0] != _normalize_mode(mode):
         return False
+    if parts[0] == "ptc":
+        return parts[1] in {"", "work", "code", "work.plan", "code.plan"}
     allowed = {"", "normal", "plan", "fast"} if parts[0] == "agent" else {"", "normal", "plan"}
-    return parts[0] in {"agent", "code"} and parts[1] in allowed
+    return parts[0] in {"agent", "code", "minimal"} and parts[1] in allowed
 
 
 def _make_defined_agent_cache_key(
@@ -188,23 +201,18 @@ def _make_defined_agent_cache_key(
     return f"{_make_agent_cache_key(mode, sub_mode, project_dir)}:agent:{fingerprint}"
 
 
-def _build_acp_agent_config(extra_config: dict[str, Any] | None = None) -> dict[str, Any]:
+def _build_acp_agent_config() -> dict[str, Any]:
     """Return the dedicated ACP agent profile config.
 
     ACP sessions should use ACP-native filesystem/terminal tools instead of the
     default openjiuwen filesystem/bash toolchain.
     """
-    config: dict[str, Any] = {
+    return {
         "agent_name": "acp_agent",
         "channel_id": "acp",
         "tool_profile": "acp",
         "enable_filesystem_rail": True,
     }
-    if isinstance(extra_config, dict):
-        config.update(extra_config)
-    config["channel_id"] = "acp"
-    config["tool_profile"] = "acp"
-    return config
 
 
 class AgentManager:
@@ -226,6 +234,7 @@ class AgentManager:
         self._latest_env_overrides: dict[str, Any] = {}
         # reload 串行锁: 防止并发 reload 叠加导致内存爆炸
         self._reload_lock: asyncio.Lock = asyncio.Lock()
+        self._mcp_change_locks: dict[str, asyncio.Lock] = {}
         self._last_reload_fingerprint: str | None = None
         self._latest_effective_config: dict[str, Any] | None = None
         # A cached root may be returned before its first session processor or
@@ -238,6 +247,7 @@ class AgentManager:
         self._retirement_tasks: dict[int, asyncio.Task] = {}
         self._permissions_reload_tasks: set[asyncio.Task[None]] = set()
         self._permissions_reload_closing = False
+        self._cleanup_pending = False
         self._permissions_reload_tail: asyncio.Task[None] | None = None
         self._permissions_reload_schedule_failure: tuple[object, Exception] | None = None
         self._agent_create_locks: WeakValueDictionary[
@@ -251,14 +261,18 @@ class AgentManager:
         self._session_create_tokens_max = 8192
         self._session_create_tokens: dict[tuple[str, str], tuple[Any, Any]] = {}
         self._session_create_token_lock = asyncio.Lock()
+        self._preparation_admission: Any | None = None
+        self._foreground_preparation_tokens: list[tuple[Any, object]] = []
         from jiuwenswarm.server.runtime.agent_warm_pool import AgentWarmPool
 
-        self.warm_pool = AgentWarmPool(self)
+        from jiuwenswarm.enterprise.edition import is_enterprise
+
+        self.warm_pool = AgentWarmPool(self, default_web_work=not is_enterprise())
 
     def set_heartbeat_service(self, service: Any | None) -> None:
         """Inject the process-owned Heartbeat service into single and Team agents."""
         self._heartbeat_service = service
-        from jiuwenswarm.agents.swarm.context import set_heartbeat_job_service
+        from jiuwenswarm.common.heartbeat_service import set_heartbeat_job_service
 
         set_heartbeat_job_service(service)
         for agents in self.agents.values():
@@ -274,6 +288,7 @@ class AgentManager:
             # Smart grants/add-dir publish D only, without reloading ordinary owners.
             async with self._reload_lock:
                 desired = get_config()
+                self._notify_team_permissions(desired)
                 for agents in self.agents.values():
                     for agent in list(agents.values()):
                         if agent.has_smart_permission_lifecycle(desired):
@@ -288,8 +303,19 @@ class AgentManager:
         ):
             self._permissions_reload_schedule_failure = None
 
+    @staticmethod
+    def _notify_team_permissions(config: dict, session_id: str | None = None) -> None:
+        from jiuwenswarm.common.team_runtime_registry import get_existing_team_manager
+
+        manager = get_existing_team_manager()
+        if manager is not None:
+            manager.notify_permissions_changed(config.get("permissions", {}), session_id)
+
     def has_smart_permission_lifecycle(self, config: dict[str, Any]) -> bool:
-        return any(
+        from jiuwenswarm.common.team_runtime_registry import get_existing_team_manager
+
+        manager = get_existing_team_manager()
+        return (manager is not None and manager.has_smart_permission_sessions()) or any(
             agent.has_smart_permission_lifecycle(config)
             for agents in self.agents.values() for agent in agents.values()
         )
@@ -687,17 +713,23 @@ class AgentManager:
         mode_key = _normalize_mode(mode)
         from jiuwenswarm.server.runtime.agent_adapter.agent_adapters import resolve_sdk_choice
 
+        # 用并轨后的子模式装配实例，和缓存键保持同一套语义。
+        sub_mode_key = collapse_plan_sub_mode(mode_key, sub_mode)
         if resolve_sdk_choice() == "harness":
             # Import only the backend selected by this request. The adapter
             # factory and all loop-owned objects are still constructed below
             # on the Runtime loop after these synchronous imports complete.
+            use_code_adapter = mode_key == "code" or (
+                mode_key == "ptc" and sub_mode_key in {"code", "code.plan"}
+            )
             await asyncio.to_thread(
                 importlib.import_module,
-                "jiuwenswarm.server.runtime.agent_adapter.interface_code" if mode_key == "code"
+                "jiuwenswarm.server.runtime.agent_adapter.interface_minimal"
+                if mode_key == "minimal"
+                else "jiuwenswarm.server.runtime.agent_adapter.interface_code"
+                if use_code_adapter
                 else "jiuwenswarm.server.runtime.agent_adapter.interface_deep",
             )
-        # 用并轨后的子模式装配实例，和缓存键保持同一套语义。
-        sub_mode_key = collapse_plan_sub_mode(mode_key, sub_mode)
         raw_project_dir = str((config or {}).get("project_dir") or "").strip()
         project_dir = _normalize_project_dir(raw_project_dir)
         if project_dir:
@@ -813,16 +845,14 @@ class AgentManager:
     async def initialize(
         self, channel_id: str = "", extra_config: dict[str, Any] | None = None
     ) -> dict[str, Any] | None:
-        """初始化 AgentManager.
-
-        对于 ACP 通道，创建 agent 并返回 capabilities。
+        """Negotiate channel capabilities and ensure the default ACP agent exists.
 
         Args:
-            channel_id: 通道 ID
-            extra_config: 额外配置（如 protocol_version, client_capabilities）
+            channel_id: Channel being initialized.
+            extra_config: Handshake metadata, including client capabilities.
 
         Returns:
-            对于 ACP 通道，返回 capabilities；对于其他通道，返回 None
+            Server capabilities for ACP, or None for another channel.
         """
         channel_key = _normalize_channel_id(channel_id)
         if channel_key == "acp":
@@ -832,18 +862,9 @@ class AgentManager:
                 if isinstance(client_capabilities, dict):
                     self._client_capabilities_by_channel["acp"] = dict(client_capabilities)
 
-            if "acp" in self.agents:
-                logger.info("[AgentManager] Resetting ACP agent")
-                for agent in self.agents.get("acp", {}).values():
-                    if hasattr(agent, "cleanup"):
-                        try:
-                            await agent.cleanup()
-                        except Exception as e:
-                            logger.warning("[AgentManager] ACP agent cleanup failed: %s", e)
-                del self.agents["acp"]
-
-            config = _build_acp_agent_config(extra_config)
-            await self._create_agent("acp", "code", config)
+            # ACP clients can initialize again to load an existing session.
+            # Session agents belong to the runtime, not to the connection.
+            await self.get_agent("acp", "code")
 
             return ACP_DEFAULT_CAPABILITIES.copy()
         return None
@@ -1088,6 +1109,25 @@ class AgentManager:
             return agent
         return None
 
+    @asynccontextmanager
+    async def mcp_change_guard(self, name: str):
+        """Serialize lifecycle changes for one MCP connector."""
+
+        key = str(name or "").strip().casefold()
+        if not key:
+            yield
+            return
+        locks = getattr(self, "_mcp_change_locks", None)
+        if locks is None:
+            locks = {}
+            self._mcp_change_locks = locks
+        lock = locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            locks[key] = lock
+        async with lock:
+            yield
+
     async def apply_mcp_change(
         self, name: str, action: str, *, enabled: bool = True,
         target_channel_id: str | None = None,
@@ -1295,6 +1335,7 @@ class AgentManager:
         prewarm_eligible: bool = True,
         moa_enabled: bool = False,
         create_token: str | None = None,
+        permission_create_intent: tuple[str, str | None] | None = None,
         execution_profile: str = "default",
         role_instructions: str = "",
         npc_team: dict | None = None,
@@ -1312,6 +1353,8 @@ class AgentManager:
         # Session，避免为布尔开关复制预热槽。但它属于 session.create 的幂等
         # 身份，同一 create_token 不允许用不同值重试。
         create_signature = (key, bool(prewarm_eligible), bool(persist_session), bool(moa_enabled))
+        if permission_create_intent is not None:
+            create_signature += (permission_create_intent,)
         if npc_session:
             create_signature += ("npc_session",)
         if execution_profile != "default":
@@ -1361,11 +1404,31 @@ class AgentManager:
         if session_id:
             await self.warm_pool.wait_for_session(session_id)
 
+    def set_preparation_admission(self, admission: Any) -> None:
+        """Let the Worker pause its profile for the full Runtime chat turn."""
+        self._preparation_admission = admission
+
     async def begin_foreground_chat(self) -> None:
-        await self.warm_pool.begin_foreground()
+        admission = getattr(self, "_preparation_admission", None)
+        token = admission.pause_background() if admission is not None else None
+        try:
+            await self.warm_pool.begin_foreground()
+        except BaseException:
+            if admission is not None and token is not None:
+                admission.resume_background(token)
+            raise
+        if token is not None:
+            self._foreground_preparation_tokens.append((admission, token))
 
     async def end_foreground_chat(self) -> None:
-        await self.warm_pool.end_foreground()
+        tokens = getattr(self, "_foreground_preparation_tokens", [])
+        owner = tokens.pop() if tokens else None
+        try:
+            await self.warm_pool.end_foreground()
+        finally:
+            if owner is not None:
+                admission, token = owner
+                admission.resume_background(token)
 
     def activate_session_prewarm(self, session_id: str | None) -> None:
         """Mark a claimed prewarm workspace as a normal persisted session."""
@@ -1477,6 +1540,16 @@ class AgentManager:
             if callable(checker) and checker(session_id):
                 return True
         return False
+
+    def get_session_permission_status(self, channel_id: str, session_id: str) -> dict[str, Any] | None:
+        """Inspect the installed session graph without allocating or borrowing an executor."""
+        for facade in self.agents.get(_normalize_channel_id(channel_id), {}).values():
+            adapter = getattr(facade, "_adapter", None)
+            inspect = getattr(adapter, "session_permission_status", None)
+            status = inspect(session_id) if callable(inspect) else None
+            if status is not None:
+                return status
+        return None
 
     def get_agent_for_session_nowait(
         self,
@@ -1871,6 +1944,18 @@ class AgentManager:
                     effective_config = get_config()
                 except Exception:
                     effective_config = None
+            if not scope_set or "model" in scope_set:
+                from jiuwenswarm.server.runtime.managed_memory_http import (
+                    managed_memory_http,
+                )
+
+                try:
+                    managed_memory_http.schedule_default_model(effective_config or {})
+                except Exception as exc:
+                    logger.warning("Memory default model update failed (%s)", type(exc).__name__)
+            notify_permissions = permission_notification or not scope_set or "permissions" in scope_set
+            if notify_permissions and effective_config is not None and effective_target_channel in {None, "web"}:
+                self._notify_team_permissions(effective_config, target_session)
             fingerprint = self._reload_fingerprint(
                 effective_config,
                 self._latest_env_overrides,
@@ -2331,6 +2416,7 @@ class AgentManager:
 
     async def cleanup(self) -> None:
         """清理所有 agent 实例."""
+        self._cleanup_pending = True
         self._permissions_reload_closing = True
         reload_tasks = [
             task for task in self._permissions_reload_tasks
@@ -2353,14 +2439,26 @@ class AgentManager:
         ]
         if retirement_tasks:
             await asyncio.gather(*retirement_tasks, return_exceptions=True)
+        failures: list[BaseException] = []
         for key, agents in list(self.agents.items()):
-            for agent in agents.values():
+            for cache_key, agent in list(agents.items()):
                 if hasattr(agent, "cleanup"):
                     try:
                         await agent.cleanup()
-                    except Exception as e:
+                    except BaseException as e:
                         logger.warning("[AgentManager] Agent cleanup failed: %s", e)
-            del self.agents[key]
+                        failures.append(e)
+                        continue
+                if agents.get(cache_key) is agent:
+                    agents.pop(cache_key, None)
+                    self._agent_create_params.get(key, {}).pop(cache_key, None)
+            if not agents and self.agents.get(key) is agents:
+                self.agents.pop(key, None)
+        if failures:
+            # Failed facades still own their adapters, SDK tasks and leases.
+            # Keep them reachable for the same Runtime's next close attempt.
+            raise failures[0]
+        self._cleanup_pending = False
         self._agent_create_params.clear()
         self._client_capabilities_by_channel.clear()
         self._session_create_tokens.clear()

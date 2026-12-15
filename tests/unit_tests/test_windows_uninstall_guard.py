@@ -156,10 +156,7 @@ def test_main_keeps_mutex_until_process_exit_after_failure(exe_entry, monkeypatc
     monkeypatch.setattr(exe_entry, "_dispatch", fail_dispatch)
     monkeypatch.setattr(exe_entry, "_write_child_error", lambda exc: None)
 
-    with pytest.raises(SystemExit) as exc_info:
-        exe_entry.main()
-
-    assert exc_info.value.code == 1
+    assert exe_entry.main() == 1
     assert events == ["acquire", "dispatch"]
 
 

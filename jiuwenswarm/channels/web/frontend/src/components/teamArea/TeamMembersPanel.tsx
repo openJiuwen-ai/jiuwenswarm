@@ -1,3 +1,4 @@
+import { MessageDeliveryInfo } from './MessageDeliveryInfo';
 import { useOrganizationConversationKey } from '../../features/teamOrganization/conversation';
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { webRequest } from '../../services/webClient';
@@ -14,7 +15,12 @@ import { MarkdownMessageBody } from '../ChatPanel/MessageItem';
 import { parseTeamEventMessage, type ParsedTeamEvent } from '../ChatPanel/teamEventUtils';
 import { TeamMemberAvatar } from '../TeamMemberAvatar';
 import { isTeamLeaderMember, isUserMember } from '../../utils/teamMemberAvatar';
-import { contextCompressionElapsedText, contextCompressionRunningText } from '../../utils/contextCompression';
+import {
+  contextCompressionElapsedText,
+  contextCompressionRunningText,
+  contextCompressionTeamTitle,
+  contextCompressionTerminalText,
+} from '../../utils/contextCompression';
 import { useContextCompressionElapsed } from '../../hooks/useCompressionElapsed';
 import { getSkillAvatar } from '../../utils/skillAvatar';
 import teamIcon from '../../assets/team.svg';
@@ -45,6 +51,8 @@ import {
   CircleAlert,
   ClipboardList,
   Hand,
+  List as ListIcon,
+  MessagesSquare,
   LoaderCircle,
   RotateCcw,
   Send,
@@ -64,6 +72,12 @@ import {
 import { groupByWorkflowRun, type WorkflowRunGroup } from './runGrouping';
 import { isWorkflowRunEnded, type WorkflowStatus } from './workflowTypes';
 import { RunGroupHeader } from './RunGroupHeader';
+import { ChatTimelineList } from '../ChatPanel/MessageList';
+import { MemberChatComposer } from './MemberChatComposer';
+import { buildMemberConversationItems, escapeInlineMentions, type PendingMemberChatMessage } from './memberConversation';
+import { readMemberDetailViewMode, writeMemberDetailViewMode, type MemberDetailViewMode } from './memberDetailViewMode';
+import { isReachableTeamMemberStatus } from '../../features/teamMemberDeparture';
+import { generateUuidV4 } from '../../utils/uuid';
 
 type TeamMembersPanelProps = {
   variant: 'compact' | 'expanded';
@@ -78,11 +92,15 @@ type TeamMembersPanelProps = {
   onMemberClick?: (memberId: string) => void;
   onDetailTabChange?: (tab: TeamDetailTab) => void;
   onExpand?: () => void;
+  /** 成员对话模式输入栏的发送通道；未提供时对话模式只读。 */
+  onSendMemberMessage?: (memberId: string, text: string) => Promise<boolean>;
 };
 
 type GroupMessageItem = { message: Message; event: ParsedTeamEvent };
 
 const EMPTY_TIMELINE: TeamTaskTimelineEntry[] = [];
+const EMPTY_MESSAGES: Message[] = [];
+const EMPTY_PENDING: PendingMemberChatMessage[] = [];
 
 type TeamQuotaSnapshot = {
   teams?: { used?: number; limit?: number };
@@ -188,6 +206,7 @@ export function TeamMembersPanel({
   onSelectMember,
   onMemberClick,
   onDetailTabChange,
+  onSendMemberMessage,
 }: TeamMembersPanelProps) {
   const { t } = useTranslation();
   const quotaLabel = useTeamQuotaLabel();
@@ -369,6 +388,7 @@ export function TeamMembersPanel({
           tasks={tasks}
           historyMessages={historyMessages}
           onBack={() => onSelectMember?.('')}
+          onSendMessage={onSendMemberMessage}
         />
       ) : (
         <MemberOverviewPanel
@@ -511,6 +531,7 @@ function GroupChatMessage({ event, taskTitles }: { event: ParsedTeamEvent; taskT
               @{t('team.allMembers')}
             </span>
           )}
+          <MessageDeliveryInfo event={event} />
           <MarkdownMessageBody
             content={event.content}
             className="team-message-markdown team-message-markdown--inline"
@@ -781,13 +802,23 @@ function MemberTaskDetail({
   tasks = [],
   historyMessages = [],
   onBack,
+  onSendMessage,
 }: {
   member: TeamMember;
   tasks?: SessionTeamTask[];
   historyMessages?: Message[];
   onBack?: () => void;
+  onSendMessage?: (memberId: string, text: string) => Promise<boolean>;
 }) {
   const { t } = useTranslation();
+  const [viewMode, setViewMode] = useState<MemberDetailViewMode>(() => readMemberDetailViewMode());
+  const toggleViewMode = () => {
+    setViewMode((current) => {
+      const next: MemberDetailViewMode = current === 'chat' ? 'list' : 'chat';
+      writeMemberDetailViewMode(next);
+      return next;
+    });
+  };
   const [taskListExpanded, setTaskListExpanded] = useState(false);
   const [expandedProcessIds, setExpandedProcessIds] = useState<Set<string>>(new Set());
   const footerRef = useRef<HTMLDivElement>(null);
@@ -853,6 +884,29 @@ function MemberTaskDetail({
     });
   };
 
+  const footer = (
+    <div ref={footerRef} className="relative shrink-0 border-t border-border bg-card">
+      <TeamMemberContextCompressionBar
+        state={contextCompressionState}
+        onClose={() => {
+          if (activeSessionId) {
+            clearTeamMemberContextCompressionStatus(activeSessionId, member.member_id);
+          }
+        }}
+      />
+      {memberTasks.length > 0 ? (
+        <div data-testid="team-area-member-detail-footer">
+          <MemberTaskListBar
+            tasks={memberTasks}
+            expanded={taskListExpanded}
+            onToggle={() => setTaskListExpanded((expanded) => !expanded)}
+          />
+          {taskListExpanded && <MemberTaskListPanel tasks={memberTasks} />}
+        </div>
+      ) : null}
+    </div>
+  );
+
   return (
     <section className="flex min-w-0 flex-1 flex-col bg-card" data-testid="team-area-member-task-detail">
       <div className="flex shrink-0 items-center gap-2 bg-card pl-4 pt-6" data-testid="team-area-member-detail-section">
@@ -866,40 +920,149 @@ function MemberTaskDetail({
             <BackIcon className="text-text" />
           </button>
         )}
-        <div className="text-sm font-semibold text-text" data-testid="team-area-member-detail-title">
-          {t('team.memberTasksTitle', { member: displayName })}
+        <div className="min-w-0 flex-1 truncate text-sm font-semibold text-text" data-testid="team-area-member-detail-title">
+          {viewMode === 'chat'
+            ? t('team.memberChat.title', { member: displayName })
+            : t('team.memberTasksTitle', { member: displayName })}
         </div>
+        <button
+          type="button"
+          onClick={toggleViewMode}
+          className="mr-4 flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-text-muted hover:bg-[var(--color-tag-surface)] hover:text-text"
+          title={viewMode === 'chat' ? t('team.memberChat.switchToList') : t('team.memberChat.switchToChat')}
+          aria-label={viewMode === 'chat' ? t('team.memberChat.switchToList') : t('team.memberChat.switchToChat')}
+          aria-pressed={viewMode === 'chat'}
+          data-testid="team-area-member-detail-view-toggle"
+          data-variant={viewMode}
+        >
+          {viewMode === 'chat' ? <ListIcon size={14} /> : <MessagesSquare size={14} />}
+          <span>{viewMode === 'chat' ? t('team.memberChat.listMode') : t('team.memberChat.chatMode')}</span>
+        </button>
       </div>
 
-      <div
-        className="member-detail-body min-h-0 flex-1 overflow-y-auto px-12 pt-[26px] pb-7"
-        data-testid="team-area-member-detail-body"
-      >
-        <ProcessListCard items={processItems} expandedIds={expandedProcessIds} onToggle={toggleProcess} />
-        <FinalSummaryList events={finalEvents} />
-      </div>
-
-      <div ref={footerRef} className="relative shrink-0 border-t border-border bg-card">
-        <TeamMemberContextCompressionBar
-          state={contextCompressionState}
-          onClose={() => {
-            if (activeSessionId) {
-              clearTeamMemberContextCompressionStatus(activeSessionId, member.member_id);
-            }
-          }}
+      {viewMode === 'chat' ? (
+        <MemberConversation
+          member={member}
+          sessionKey={activeSessionId ?? ''}
+          messages={processMessages}
+          executionEvents={teamMemberExecutionEvents}
+          onSendMessage={onSendMessage}
+          footer={footer}
         />
-        {memberTasks.length > 0 ? (
-          <div data-testid="team-area-member-detail-footer">
-            <MemberTaskListBar
-              tasks={memberTasks}
-              expanded={taskListExpanded}
-              onToggle={() => setTaskListExpanded((expanded) => !expanded)}
-            />
-            {taskListExpanded && <MemberTaskListPanel tasks={memberTasks} />}
-          </div>
-        ) : null}
-      </div>
+      ) : (
+        <div
+          className="member-detail-body min-h-0 flex-1 overflow-y-auto px-12 pt-[26px] pb-7"
+          data-testid="team-area-member-detail-body"
+        >
+          <ProcessListCard items={processItems} expandedIds={expandedProcessIds} onToggle={toggleProcess} />
+          <FinalSummaryList events={finalEvents} />
+        </div>
+      )}
+
+      {viewMode === 'chat' ? null : footer}
     </section>
+  );
+}
+
+/**
+ * 成员对话模式：复用主对话时间线（ChatTimelineList + MessageItem + 工具组卡片）渲染
+ * 该成员收发的消息、工具调用与最终回复；底部输入栏以 user 身份 @ 该成员。
+ */
+function MemberConversation({
+  member,
+  sessionKey,
+  messages,
+  executionEvents,
+  onSendMessage,
+  footer,
+}: {
+  member: TeamMember;
+  sessionKey: string;
+  messages: Message[];
+  executionEvents: TeamMemberExecutionEvent[];
+  onSendMessage?: (memberId: string, text: string) => Promise<boolean>;
+  /** 上下文压缩状态与任务列表条，放在消息区和输入栏之间。 */
+  footer?: ReactNode;
+}) {
+  const { t } = useTranslation();
+  const memberId = member.member_id;
+  const [pendingByMember, setPendingByMember] = useState<Record<string, PendingMemberChatMessage[]>>({});
+  const pending = pendingByMember[memberId] ?? EMPTY_PENDING;
+  const memberRunning = getMemberStatusKey(member) === 'running';
+  const items = useMemo(
+    () => buildMemberConversationItems({ memberId, messages, executionEvents, pending, memberRunning, t }),
+    [executionEvents, memberId, memberRunning, messages, pending, t],
+  );
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const userScrolledUpRef = useRef(false);
+
+  useEffect(() => {
+    userScrolledUpRef.current = false;
+  }, [memberId]);
+
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el || userScrolledUpRef.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [items, memberId]);
+
+  const handleScroll = () => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    userScrolledUpRef.current = el.scrollHeight - el.scrollTop - el.clientHeight >= 40;
+  };
+
+  const reachable = isReachableTeamMemberStatus(member.status);
+  const displayName = getMemberDisplayName(member);
+  const send = async (text: string): Promise<boolean> => {
+    if (!onSendMessage) return false;
+    const entry: PendingMemberChatMessage = { id: generateUuidV4(), content: escapeInlineMentions(text.trim()), sentAt: Date.now() };
+    userScrolledUpRef.current = false;
+    setPendingByMember((prev) => ({ ...prev, [memberId]: [...(prev[memberId] ?? []), entry] }));
+    const sent = await onSendMessage(memberId, text);
+    if (!sent) {
+      setPendingByMember((prev) => ({
+        ...prev,
+        [memberId]: (prev[memberId] ?? []).filter((item) => item.id !== entry.id),
+      }));
+    }
+    return sent;
+  };
+
+  return (
+    <>
+      <div
+        ref={scrollContainerRef}
+        onScroll={handleScroll}
+        className="member-chat-body min-h-0 flex-1 overflow-y-auto px-8 pt-5 pb-4"
+        data-testid="team-area-member-chat-body"
+      >
+        {items.length === 0 ? (
+          <div className="flex h-full items-center justify-center text-sm text-text-muted" data-testid="team-area-member-chat-empty">
+            {t('team.memberChat.empty', { member: displayName })}
+          </div>
+        ) : (
+          <div className="mx-auto max-w-[860px]">
+            <ChatTimelineList
+              messages={EMPTY_MESSAGES}
+              workItems={items}
+              sessionId={`team-member-chat:${sessionKey}:${memberId}`}
+              virtualized={false}
+              mode="team"
+            />
+          </div>
+        )}
+      </div>
+      {footer}
+      {onSendMessage ? (
+        <MemberChatComposer
+          memberName={displayName}
+          disabled={!reachable}
+          disabledReason={t('team.memberChat.unreachable', { member: displayName })}
+          onSend={send}
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -924,23 +1087,20 @@ function TeamMemberContextCompressionBar({
   const status = runtime?.status;
   const isRunning = status === 'running';
   const isFailed = status === 'failed';
-  // 用户暂停/取消：SDK 发 cancelled/paused，按中性终态呈现（可关闭、不红色、无转圈）。
-  const isInterrupted = status === 'cancelled' || status === 'paused';
-  let statusTitle = t('team.contextCompression.completed', { count: summary?.count || 1 });
-  if (isRunning) {
-    statusTitle = t('team.contextCompression.running');
-  } else if (isFailed) {
-    statusTitle = t('team.contextCompression.failed');
-  } else if (isInterrupted) {
-    statusTitle = status === 'paused'
-      ? t('team.contextCompression.paused')
-      : t('team.contextCompression.cancelled');
-  }
+  const isBusy =
+    status === 'unchanged' &&
+    (runtime?.reason?.trim().toLowerCase() ?? '') === 'busy';
+  // 用户暂停/取消、busy 跳过均按中性终态呈现（可关闭、不红色、无转圈），标题与正文状态保持一致。
+  const statusTitle = contextCompressionTeamTitle(
+    t,
+    runtime?.status,
+    runtime?.reason,
+    summary?.count,
+  );
   const detailsTitle = showSummaryDetails
     ? summaryItems.map((item, index) => `${index + 1}. ${item}`).join('\n')
     : undefined;
 
-  const isComplete = !isRunning && !isFailed;
   let stateClass = 'is-complete';
   if (isFailed) {
     stateClass = 'is-failed';
@@ -952,6 +1112,14 @@ function TeamMemberContextCompressionBar({
   const activityClassName = isRunning
     ? 'team-event-group-summary__activity context-compression-running-text'
     : 'team-event-group-summary__activity';
+  const terminalText = !isRunning
+    ? contextCompressionTerminalText(t, runtime?.status, runtime?.reason)
+    : null;
+  const activityText = isRunning
+    ? (runtime?.summary ? contextCompressionRunningText(t, runtime?.processor, runtime.summary) : null)
+    : (isFailed || isBusy)
+      ? (terminalText ?? runtime?.summary ?? null)
+      : null;
 
   return (
     <div
@@ -980,9 +1148,9 @@ function TeamMemberContextCompressionBar({
             </span>
           )}
         </span>
-        {runtime?.summary && !isComplete && (
+        {activityText && (
           <span className={activityClassName} data-testid="team-area-context-compression-activity">
-            {isRunning ? contextCompressionRunningText(t, runtime?.processor, runtime.summary) : runtime.summary}
+            {activityText}
           </span>
         )}
         {isRunning && runningElapsedSeconds !== undefined && (

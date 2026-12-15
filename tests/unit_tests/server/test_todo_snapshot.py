@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 
+import pytest
+from filelock import FileLock, Timeout
 from openjiuwen.harness.schema.task import TodoStatus
 
 from jiuwenswarm.common.todo_snapshot import (
+    _todo_lock_path,
     format_todos_for_frontend,
     load_todo_snapshot_for_frontend,
     session_uses_project_todo_dir,
+    todo_storage_lock,
 )
 
 
@@ -101,6 +106,42 @@ def test_format_todos_for_frontend_drops_deleted():
     ]
 
     assert format_todos_for_frontend(raw) == []
+
+
+@pytest.mark.asyncio
+async def test_sandbox_writer_and_history_reader_share_todo_lock(tmp_path, monkeypatch):
+    monkeypatch.setattr("jiuwenswarm.common.todo_snapshot.get_runtime_state_dir", lambda: tmp_path)
+    path = tmp_path / "todo" / "session" / "todo.json"
+    lock_path = _todo_lock_path(path)
+
+    def take_history_lock():
+        with FileLock(str(lock_path), timeout=0):
+            pass
+
+    async with todo_storage_lock(str(path)):
+        with pytest.raises(Timeout):
+            await asyncio.to_thread(take_history_lock)
+    await asyncio.to_thread(take_history_lock)
+
+
+@pytest.mark.parametrize("has_project_file", [False, True])
+def test_busy_project_todo_does_not_restore_workspace_fallback(tmp_path, monkeypatch, has_project_file):
+    monkeypatch.setattr("jiuwenswarm.common.todo_snapshot.get_runtime_state_dir", lambda: tmp_path)
+    workspace_todo = tmp_path / "workspace" / "todo"
+    monkeypatch.setattr("jiuwenswarm.common.todo_snapshot.get_deepagent_todo_dir", lambda: workspace_todo)
+    project = tmp_path / "project"
+    project_file = project / "todo" / "session" / "todo.json"
+    workspace_file = workspace_todo / "session" / "todo.json"
+    workspace_file.parent.mkdir(parents=True)
+    workspace_file.write_text('[{"id":"old","content":"old task","status":"pending"}]', encoding="utf-8")
+    if has_project_file:
+        project_file.parent.mkdir(parents=True)
+        project_file.write_text("[]", encoding="utf-8")
+
+    with FileLock(str(_todo_lock_path(project_file)), timeout=0):
+        assert load_todo_snapshot_for_frontend(
+            "session", project_dir=str(project), work_mode="code", mode="agent.code.normal",
+        ) is None
 
 
 def test_load_todo_snapshot_for_frontend_reads_workspace_file(tmp_path, monkeypatch):

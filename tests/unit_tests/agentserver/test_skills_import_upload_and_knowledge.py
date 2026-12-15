@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 import zipfile
 from pathlib import Path
@@ -96,6 +97,60 @@ async def test_import_upload_zip_success(manager: SkillManager, tmp_path: Path) 
 
 
 @pytest.mark.asyncio
+async def test_import_upload_normalizes_skill_permissions(
+    manager: SkillManager, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """技能实体落地后必须归一化权限，否则沙箱 app(1000) 读取 SKILL.md 会 409."""
+    normalized: list[Path] = []
+
+    def _record(skill_dir: Path) -> None:
+        normalized.append(Path(skill_dir))
+
+    monkeypatch.setattr(
+        SkillManager,
+        "_normalize_skill_permissions",
+        staticmethod(_record),
+    )
+    zip_path = tmp_path / "document-review.zip"
+    zip_path.write_bytes(_zip_bytes("document-review"))
+    result = await manager.handle_skills_import_upload(
+        {"path": str(zip_path), "overwrite": False}
+    )
+    assert result["success"] is True
+    assert normalized == [Path(result["skill"]["workspace_path"])]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits only")
+def test_normalize_skill_permissions_makes_tree_sandbox_readable(
+    tmp_path: Path,
+) -> None:
+    skill_dir = tmp_path / "restricted-skill"
+    scripts = skill_dir / "scripts"
+    scripts.mkdir(parents=True)
+    skill_dir.chmod(0o700)
+    scripts.chmod(0o700)
+    skill_md = skill_dir / "SKILL.md"
+    skill_md.write_text("---\nname: restricted-skill\ndescription: demo\n---\n")
+    skill_md.chmod(0o600)
+    run_sh = scripts / "run.sh"
+    run_sh.write_text("#!/bin/sh\n")
+    run_sh.chmod(0o700)
+
+    SkillManager._normalize_skill_permissions(skill_dir)
+
+    # 只断言真实契约：目录对 others 可读可进入、普通文件对 others 可读，
+    # 且不放开组/其他可写；不把具体 mode 值（是否清 `+x`）绑进用例。
+    assert skill_dir.stat().st_mode & 0o005 == 0o005
+    assert scripts.stat().st_mode & 0o005 == 0o005
+    assert skill_md.stat().st_mode & 0o004 == 0o004
+    assert run_sh.stat().st_mode & 0o004 == 0o004
+    assert all(
+        path.stat().st_mode & 0o022 == 0
+        for path in (skill_dir, scripts, skill_md, run_sh)
+    )
+
+
+@pytest.mark.asyncio
 async def test_import_upload_rejects_skill_ext(manager: SkillManager, tmp_path: Path) -> None:
     path = tmp_path / "x.skill"
     path.write_bytes(_zip_bytes("x"))
@@ -138,7 +193,8 @@ async def test_import_upload_missing_file_has_detail_key(
 
 
 @pytest.mark.asyncio
-async def test_skills_request_propagates_detail_key() -> None:
+@pytest.mark.parametrize("detail_params", [{}, {"path": "missing.zip"}])
+async def test_skills_request_propagates_detail_key(detail_params: dict[str, str]) -> None:
     from jiuwenswarm.server.runtime.agent_adapter import interface as interface_module
 
     swarm = interface_module.JiuWenSwarm()
@@ -148,6 +204,7 @@ async def test_skills_request_propagates_detail_key() -> None:
             ERROR_SKILL_INVALID_PACKAGE,
             "缺少上传文件路径",
             detail_key="skills.errors.uploadMissingPath",
+            detail_params=detail_params,
         )
     )
     request = AgentRequest(
@@ -162,6 +219,10 @@ async def test_skills_request_propagates_detail_key() -> None:
     assert resp.ok is False
     assert resp.payload["code"] == ERROR_SKILL_INVALID_PACKAGE
     assert resp.payload["detail_key"] == "skills.errors.uploadMissingPath"
+    if detail_params:
+        assert resp.payload["detail_params"] == detail_params
+    else:
+        assert "detail_params" not in resp.payload
 
 
 def test_skill_rpc_error_defaults_keep_compat() -> None:

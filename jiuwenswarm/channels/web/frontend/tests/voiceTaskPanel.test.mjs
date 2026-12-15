@@ -1,3 +1,4 @@
+import { providerDiscoveryPlugin } from '../../../../extensions/video_duplex/tests/frontend/testSupport.mjs';
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -12,7 +13,7 @@ const outfile = resolve('node_modules/.cache/voice-task-panel/panel.mjs');
 await build({
   stdin: {
     contents: `export { VideoLivePanel } from ${JSON.stringify(`${panelRoot}/index.tsx`)};
-      export { RealtimeDuplexSession } from ${JSON.stringify(`${panelRoot}/qwenOmniSession.ts`)};
+      export { RealtimeDuplexSession } from ${JSON.stringify(`${panelRoot}/realtimeDuplexSession.ts`)};
       export { toastStore } from ${JSON.stringify(resolve('src/components/ui/Toast/toastStore.ts'))};`,
     resolveDir: process.cwd(),
     loader: 'tsx',
@@ -25,6 +26,7 @@ await build({
   jsx: 'automatic',
   loader: { '.css': 'empty' },
   plugins: [
+    providerDiscoveryPlugin(),
     {
       name: 'rpc-boundary',
       setup(builder) {
@@ -80,7 +82,7 @@ beforeEach(async () => {
     async request(method, args) {
       requests.push({ method, args });
       if (method === 'video.realtime.config') return { provider: 'qwen_omni', url: 'ws://127.0.0.1/realtime' };
-      if (method === 'video.qwen.tool') return new Promise((resolve) => pending.set(args.call_id, resolve));
+      if (method === 'video.realtime.tool') return new Promise((resolve) => pending.set(args.call_id, resolve));
       return {};
     },
   };
@@ -111,7 +113,8 @@ afterEach(async () => {
 });
 
 async function start() {
-  await act(async () => document.querySelector('[data-testid="video-live-session-toggle"]').click());
+  await act(async () => panel.current.startScreenDuplex(undefined, false));
+  assert.equal(document.querySelector('[data-testid="video-live-session-toggle"]'), null);
   assert.ok(session);
 }
 
@@ -124,7 +127,7 @@ async function call(name, args, id) {
       call_id: id,
     }),
   );
-  return requests.findLast((request) => request.method === 'video.qwen.tool').args;
+  return requests.findLast((request) => request.method === 'video.realtime.tool').args;
 }
 
 async function receipt(id, payload) {
@@ -209,13 +212,11 @@ test('observed question and spoken answer retain exact task and interaction iden
     questions: [{ question: '预算？' }],
   };
   await act(async () =>
-    listeners.get('video.search.progress')({
-      payload: {
+    panel.current.deliverQuestion({
         job_id: 'trip',
         search_session_id: args.search_session_id,
         status: 'waiting_user',
         interaction,
-      },
     }),
   );
   assert.ok(sent.some((event) => event.item?.content?.[0]?.text?.includes('interaction-a')));
@@ -225,7 +226,7 @@ test('observed question and spoken answer retain exact task and interaction iden
   await receipt('answer', { tool_result: { state: 'accepted', task_id: 'trip' } });
   await finishResponse();
   assert.equal(
-    requests.filter((request) => request.method === 'video.qwen.tool' && request.args.name === 'jiuwen_delegate')
+    requests.filter((request) => request.method === 'video.realtime.tool' && request.args.name === 'jiuwen_delegate')
       .length,
     0,
   );
@@ -236,7 +237,7 @@ test('headless panel receives information forms once and excludes permission app
   const args = await call('jiuwen_task_query', {}, 'query-form');
   await receipt('query-form', { tool_result: { jobs: [] } });
   await finishResponse();
-  await act(async () => root.render(createElement(VideoLivePanel, { ref: panel, headless: true })));
+  await act(async () => root.render(createElement(VideoLivePanel, { ref: panel })));
   const payload = { job_id: 'task-form', search_session_id: args.search_session_id, status: 'waiting_user',
     interaction: { id: 'form-a', request_id: 'request-a', source: 'ask_user_interrupt', state: 'pending',
       questions: [{ question: '时间？' }, { question: '内容？' }] } };
@@ -421,22 +422,37 @@ test('cancelling the screen picker still starts no voice session', async () => {
 });
 
 
-test('standalone reconnect recovers a missed terminal event without polling', async () => {
-  const args = await call('jiuwen_delegate', { task: '计算' }, 'recover');
-  await receipt('recover', { search_job: { id: 'recover-job', status: 'running',
-    search_session_id: args.search_session_id, question: '计算' } });
-  const request = globalThis.__panel.request;
-  globalThis.__panel.request = async (method, params) => {
-    if (method !== 'video.search.status') return request(method, params);
-    requests.push({ method, args: params });
-    return { job_id: 'recover-job', search_session_id: args.search_session_id,
-      status: 'completed', result: '恢复结果', realtime_brief: { status: 'completed', summary: '恢复结果' } };
-  };
-  await act(async () => listeners.get('connection-state')('reconnecting'));
-  assert.equal(requests.filter(r => r.method === 'video.search.status').length, 0);
-  await act(async () => listeners.get('connection-state')('ready'));
-  assert.equal(requests.filter(r => r.method === 'video.search.status').length, 1);
-  assert.match(document.body.textContent, /恢复结果/);
-  await act(async () => listeners.get('connection-state')('ready'));
-  assert.equal(requests.filter(r => r.method === 'video.search.status').length, 1);
+test('the first valid transcript binds the conversation before forwarding its tool call', async () => {
+  let release;
+  let binding;
+  const inputs = [];
+  const messages = [];
+  await act(async () => {
+    panel.current.stop();
+    root.render(createElement(VideoLivePanel, { ref: panel,
+      prepareConversation: (text) => {
+        if (text) {
+          inputs.push(text);
+          binding = new Promise(resolve => { release = resolve; });
+        }
+        return binding;
+      },
+      onConversationItem: (...args) => messages.push(args),
+    }));
+  });
+  await act(async () => panel.current.startScreenDuplex(undefined, false));
+  assert.deepEqual(inputs, []);
+  await act(async () => session.callbacks.onUserText(' ... ', true));
+  assert.deepEqual(inputs, []);
+  await act(async () => {
+    session.callbacks.onUserText('查询杭州天气', true);
+    session.callbacks.onFunctionCall({ name: 'jiuwen_delegate', callId: 'first-input',
+      arguments: JSON.stringify({ task: '查询杭州天气' }), originalInstruction: '查询杭州天气' });
+  });
+  assert.equal(requests.filter(({ method }) => method === 'video.realtime.tool').length, 0);
+  await act(async () => release('task-duplex:first-conversation'));
+  assert.deepEqual(inputs, ['查询杭州天气']);
+  assert.deepEqual(messages, [['user', '查询杭州天气', undefined]]);
+  assert.equal(requests.findLast(({ method }) => method === 'video.realtime.tool').args.search_session_id,
+    'task-duplex:first-conversation');
 });

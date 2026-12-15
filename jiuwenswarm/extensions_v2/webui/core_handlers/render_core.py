@@ -20,6 +20,7 @@ from jiuwenswarm.extensions_v2.webui.models import (
     RenderTarget,
     UiRenderInput,
     UiRenderOutput,
+    normalized_open_when,
 )
 from jiuwenswarm.extensions_v2.webui.registry import ActiveRenderRegistry, RenderInstance, log_eviction
 from jiuwenswarm.extensions_v2.webui.schema import apply_slot_scope, frame_payload_bytes, validate_request
@@ -34,6 +35,7 @@ def build_render_core_handler(
     *,
     on_delivered: Callable[[UiRenderInput, EventHandlerOps | None], Awaitable[None]] | None = None,
     on_dropped: Callable[[RenderTarget], None] | None = None,
+    reuse_frame: Callable[[RenderFrame, RenderInstance, EventHandlerOps | None], Awaitable[bool]] | None = None,
 ) -> EventHandler:
     """Build the single CORE handler for ui.render."""
 
@@ -95,6 +97,7 @@ def build_render_core_handler(
                 mode=request.mode,
                 root=request.root,
                 visible_when=request.visible_when,
+                open_when=normalized_open_when(request),
             )
             report = frame_payload_bytes(preview)
             if not report.ok:
@@ -107,6 +110,10 @@ def build_render_core_handler(
                     revision=preview.revision,
                 )
                 return UiRenderOutput(status=RenderStatus.REJECTED)
+
+            if reuse_frame is not None and previous.root is not None and request.mode is RenderMode.REPLACE:
+                if await reuse_frame(preview, claim.instance, ops):
+                    return UiRenderOutput(status=RenderStatus.DELIVERED, revision=previous.revision)
 
             registered = registry.get(request.target) is claim.instance
             frame = registry.commit(claim.instance, request)

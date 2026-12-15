@@ -26,6 +26,9 @@ export function WebUIIframe({ node, context, appearance }: WebUIAdapterProps) {
       minWidth={p.minWidth}
       permissions={p.permissions}
       active={active && context.connected}
+      packageId={context.packageId}
+      sessionId={context.sessionId}
+      messageBridge={context.messageBridge === true}
       className={appearance?.className}
       style={appearance?.style}
     />

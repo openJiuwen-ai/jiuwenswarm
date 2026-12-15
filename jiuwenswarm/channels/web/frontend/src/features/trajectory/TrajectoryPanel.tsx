@@ -746,7 +746,11 @@ export const TrajectoryPanel = memo(function TrajectoryPanel({
     publish(generation);
   }, [publish, sessionId]);
 
-  const clearPublishedWindow = useCallback(() => {
+  // Drop the reader cursors so the next load starts from the new epoch.
+  // The snapshot already on screen stays. A rebuild while the diagnosis tab
+  // is showing defers publish, and blanking the snapshot first would leave
+  // the analysis header at zero and keep the diagnose button disabled.
+  const resetTrajectoryReader = useCallback(() => {
     resetTrajectoryWindowState(windowStateRef.current);
     deferredPublishRef.current = false;
     subjectViewCacheRef.current.clear();
@@ -754,9 +758,14 @@ export const TrajectoryPanel = memo(function TrajectoryPanel({
     checkpointsRef.current = EMPTY_TRAJECTORY_CHECKPOINTS;
     sessionCumulativeUsageRef.current.clear();
     hintedFrameSeqRef.current = 0;
-    setPublishedWindow(EMPTY_PUBLISHED_WINDOW);
     initialLoadProgressRef.current = null;
     setInitialLoadProgress(null);
+    setInvalidRecordSeen(false);
+  }, []);
+
+  const clearPublishedWindow = useCallback(() => {
+    resetTrajectoryReader();
+    setPublishedWindow(EMPTY_PUBLISHED_WINDOW);
     setSelectedSubjectId(sessionTeamModeRef.current ? null : MAIN_TRAJECTORY_SUBJECT_ID);
     setLaneExpandedId(null);
     setInvalidRecordSeen(false);
@@ -766,7 +775,7 @@ export const TrajectoryPanel = memo(function TrajectoryPanel({
     setFetchedRaw(null);
     setRawLoading(false);
     setRawError(null);
-  }, []);
+  }, [resetTrajectoryReader]);
 
   useEffect(() => {
     if (!active || !deferredPublishRef.current) return;
@@ -901,7 +910,7 @@ export const TrajectoryPanel = memo(function TrajectoryPanel({
     if (rebuildPromiseRef.current !== null) return rebuildPromiseRef.current;
     const coordinator = operationCoordinatorRef.current;
     const generation = coordinator.invalidate();
-    clearPublishedWindow();
+    resetTrajectoryReader();
     setLoading(true);
     const operation = (async () => {
       try {
@@ -949,10 +958,17 @@ export const TrajectoryPanel = memo(function TrajectoryPanel({
         ]);
         if (signal.aborted || !coordinator.isCurrent(generation)) return false;
         setError(null);
+        // An empty epoch loads no subject page, so nothing else publishes.
+        // The retained snapshot must still be replaced, or records from the
+        // previous epoch stay on screen and keep the diagnose button enabled.
+        publish(generation);
         return true;
       } catch (rebuildError) {
         if (!signal.aborted && coordinator.isCurrent(generation)) {
           setError(errorMessage(rebuildError, chinese));
+          // The reader was already reset. Publish what this rebuild holds so
+          // the previous epoch is not left on screen as the current trajectory.
+          publish(generation);
         }
         return false;
       } finally {
@@ -971,10 +987,11 @@ export const TrajectoryPanel = memo(function TrajectoryPanel({
   }, [
     catchUpStreamFrames,
     chinese,
-    clearPublishedWindow,
     loadCheckpoints,
     loadSummaries,
+    publish,
     refreshSessionUsage,
+    resetTrajectoryReader,
     sessionId,
   ]);
 

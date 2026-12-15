@@ -94,6 +94,10 @@ After switching, the sidebar lists all your design projects. You can pin, rename
 3. (Optional) Pick the default model for this project in the bottom-right corner.
 4. Press Enter or click Send. The page shows "Thinking about how to build the design workflow…", and the canvas appears shortly after.
 
+A single reference image can supply several characters. Identify the people in your description, for example “Ada on the left and Ben on the right.” Each matched character sheet receives the original image. If the image service rejects it, the node reports the error and you can rerun it.
+
+You can also upload a product image or landscape for a video with no people. To use the image as the opening frame, ask to “animate this image.” To use it as a visual reference, ask to “make a video showcasing this product.”
+
 Each design project automatically creates **one project, one session, and one canvas**, bound together. The project name is generated from your description and can be renamed in the sidebar later.
 
 ### 4.2 Writing a better description

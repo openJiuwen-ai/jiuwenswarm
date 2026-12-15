@@ -17,13 +17,16 @@ from typing import Any
 from jiuwenswarm.common.schema.agent import AgentRef, AgentRequest, PermissionContext
 from jiuwenswarm.common.schema.message import ReqMethod
 
-PROTOCOL_VERSION = 2
+PROTOCOL_VERSION = 3
 HEADER = struct.Struct("!I")
 MAX_FRAME_BYTES = 32 * 1024 * 1024
 
 KIND_HELLO = "hello"
+KIND_STARTUP_ACCEPTED = "startup.accepted"
 KIND_REQUEST = "request"
 KIND_REQUEST_DONE = "request.done"
+KIND_REQUEST_DONE_ACK = "request.done.ack"
+KIND_STREAM_RETENTION = "execution.retention"
 KIND_WIRE = "wire"
 KIND_DELIVERY_ACK = "wire.ack"
 KIND_SUBSCRIBE = "execution.subscribe"
@@ -44,6 +47,20 @@ _READINESS_STATES = frozenset(
 
 class IpcError(Exception):
     """Broken or invalid IPC frame."""
+
+
+class IpcSendBusy(RuntimeError):
+    """Local admission refused this frame before any bytes were written."""
+
+
+def is_priority_message(message: dict[str, Any]) -> bool:
+    """Reserve bounded business capacity for cancellation and shutdown."""
+    kind = message.get("kind")
+    if kind in (KIND_CANCEL, KIND_SHUTDOWN, KIND_SHUTDOWN_DONE):
+        return True
+    payload = message.get("payload")
+    return (kind == KIND_REQUEST and isinstance(payload, dict)
+            and payload.get("req_method") == ReqMethod.CHAT_CANCEL.value)
 
 
 def encode_frame(message: dict[str, Any]) -> bytes:

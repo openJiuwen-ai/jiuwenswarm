@@ -541,3 +541,37 @@ test('task snapshots clear removed estimates without clearing application progre
     assert.deepEqual(store.getRuntime(sessionId).taskProgressEstimates, { 'application:job': 0.2 });
   });
 });
+
+
+test('an aborted member stops spinning and estimating while its teammate remains active, and resumes on runtime activity', async () => {
+  await withPanel(async ({ root, sessionId, setProcessing, advanceSeconds }) => {
+    await setProcessing(true);
+    const store = useSessionStore.getState();
+    const members = ['writer', 'reviewer'].map(member_id => ({ member_id, status: 'ready', execution_status: 'running' }));
+    store.setTeamMembers(sessionId, members);
+    for (const member of members) store.upsertTeamTask(sessionId, { ...task(member.member_id, 'in_progress'), assignee: member.member_id });
+    function ConnectedPanel() {
+      const { teamTasks, totalTasks, completedTasks } = useTaskPlanningMetrics();
+      return createElement(TaskPlanningPanel, { variant: 'expanded', tasks: teamTasks, metricTasks: teamTasks, members, totalTasks, completedTasks });
+    }
+    await act(async () => root.render(createElement(ConnectedPanel)));
+    await advanceSeconds(3);
+    assert.equal(document.querySelectorAll('.animate-spin').length, 2);
+    const before = store.getRuntime(sessionId).taskProgressEstimates.writer;
+    await act(async () => store.addTeamMember(sessionId, { ...members[0], execution_status: 'idle' }));
+    assert.equal(document.querySelectorAll('.animate-spin').length, 1);
+    assert.equal(document.querySelectorAll('[data-variant="paused"]').length, 1);
+    await advanceSeconds(3);
+    assert.equal(store.getRuntime(sessionId).taskProgressEstimates.writer, before);
+    assert.ok(store.getRuntime(sessionId).taskProgressEstimates.reviewer > before);
+    assert.equal(store.getRuntime(sessionId).teamTasks.find(item => item.task_id === 'writer').status, 'in_progress');
+    assert.equal(store.getRuntime(sessionId).teamTasks.find(item => item.task_id === 'writer').assignee, 'writer');
+    // Snapshot recovery must use the same activity rule as the live event.
+    await act(async () => store.setTeamMembers(sessionId, [{ ...members[0], execution_status: 'idle' }, members[1]]));
+    assert.equal(document.querySelectorAll('.animate-spin').length, 1);
+    await act(async () => store.addTeamMember(sessionId, members[0]));
+    assert.equal(document.querySelectorAll('.animate-spin').length, 2);
+    await advanceSeconds(2);
+    assert.ok(store.getRuntime(sessionId).taskProgressEstimates.writer > before);
+  });
+});

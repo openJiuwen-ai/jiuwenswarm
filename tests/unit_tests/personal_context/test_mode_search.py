@@ -10,7 +10,11 @@ from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
-from agent_gateway.common.mode_matrix import NEW_CANONICAL_MODES, NEW_TEAM_DESIGN
+from agent_gateway.common.mode_matrix import (
+    MINIMAL_MODE,
+    NEW_CANONICAL_MODES,
+    NEW_TEAM_DESIGN,
+)
 from openjiuwen.core.foundation.llm import AssistantMessage
 from openjiuwen.core.foundation.tool import LocalFunction, ToolCard
 from openjiuwen.core.single_agent.ability_manager import AbilityManager
@@ -27,9 +31,11 @@ from jiuwenswarm.server.runtime.agent_adapter.interface_code import JiuwenSwarmC
 from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
 
 
+# Design / minimal 不挂载 PCS（与 adapter supported_modes 对齐）；勿因
+# NEW_CANONICAL_MODES 扩容把无 PCS 模式扫进来。
 _MODE_ROLES = [
     (mode, role)
-    for mode in sorted(NEW_CANONICAL_MODES - {NEW_TEAM_DESIGN})
+    for mode in sorted(NEW_CANONICAL_MODES - {NEW_TEAM_DESIGN, MINIMAL_MODE})
     for role in (["leader", "teammate"] if mode.startswith("team.") else ["agent"])
 ]
 

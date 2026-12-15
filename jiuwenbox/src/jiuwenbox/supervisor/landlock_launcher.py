@@ -26,12 +26,15 @@ the daemon. That keeps per-sandbox cold-start overhead low.
 
 from __future__ import annotations
 
+import array
 import base64
 import ctypes
+import errno
 import json
 import logging
 import marshal
 import os
+import socket
 import sys
 import time
 import types
@@ -354,8 +357,73 @@ def _load_daemon_code(daemon_path: str) -> types.CodeType | None:
     return _load_daemon_code_from_path(daemon_path)
 
 
+def _received_fds(ancdata: list[tuple[int, int, bytes]]) -> list[int]:
+    """File descriptors carried with one ``recvmsg`` ancillary payload."""
+    received: list[int] = []
+    for level, kind, payload in ancdata:
+        if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS and payload:
+            received.extend(array.array("i", payload).tolist())
+    return received
+
+
+def _read_commit_blob(fd: int) -> tuple[bytes, list[int]]:
+    """Read the checkout bytes plus any descriptors passed with them.
+
+    A socket carries stdout/stderr descriptors. A plain pipe still carries
+    the checkout JSON, which is what older park paths and tests write.
+    """
+    duplicated = os.dup(fd)
+    try:
+        client = socket.socket(fileno=duplicated)
+    except OSError as exc:
+        try:
+            os.close(duplicated)
+        except OSError:
+            pass
+        if exc.errno == errno.ENOTSOCK:
+            return _read_fd(fd), []
+        raise
+    chunks: list[bytes] = []
+    received: list[int] = []
+    try:
+        while True:
+            data, ancdata, _flags, _addr = client.recvmsg(1024 * 1024, 256)
+            if not data and not ancdata:
+                return b"".join(chunks), received
+            if data:
+                chunks.append(data)
+            received.extend(_received_fds(ancdata))
+    finally:
+        client.close()
+
+
+def _bind_commit_stdio(message: dict, fds: list[int]) -> bool:
+    """Point this process at the stdout/stderr files supplied at checkout."""
+    names = message.get("stdio") or []
+    if not isinstance(names, list) or len(names) != len(fds):
+        logger.error("Warm commit stdio descriptors do not match the message")
+        for fd in fds:
+            os.close(fd)
+        return False
+    targets = {"stdout": 1, "stderr": 2}
+    for index, name in enumerate(names):
+        target = targets.get(name)
+        fd = fds[index]
+        if target is None:
+            logger.error("Warm commit stdio name %r is not stdout or stderr", name)
+            for extra in fds[index:]:
+                os.close(extra)
+            return False
+        try:
+            os.dup2(fd, target)
+        finally:
+            if fd != target:
+                os.close(fd)
+    return True
+
+
 def _read_warm_commit() -> dict:
-    """Read the checkout message and close the inherited pipe."""
+    """Read the checkout message, rebind stdio, and close the inherited fd."""
     raw_fd = os.environ.pop(WARM_COMMIT_FD_ENV, None)
     if raw_fd is None:
         logger.error("Warm launcher is missing %s", WARM_COMMIT_FD_ENV)
@@ -365,10 +433,13 @@ def _read_warm_commit() -> dict:
     except ValueError:
         logger.error("Invalid %s=%r", WARM_COMMIT_FD_ENV, raw_fd)
         return {}
+    received: list[int] = []
     try:
-        blob = _read_fd(fd)
+        blob, received = _read_commit_blob(fd)
     except OSError as exc:
         logger.error("Failed to read warm commit: %s", exc)
+        for extra in received:
+            os.close(extra)
         return {}
     finally:
         os.close(fd)
@@ -376,9 +447,15 @@ def _read_warm_commit() -> dict:
         message = json.loads(blob.decode())
     except (UnicodeError, json.JSONDecodeError) as exc:
         logger.error("Warm commit is not JSON: %s", exc)
+        for extra in received:
+            os.close(extra)
         return {}
     if not isinstance(message, dict):
         logger.error("Warm commit must be a JSON object")
+        for extra in received:
+            os.close(extra)
+        return {}
+    if not _bind_commit_stdio(message, received):
         return {}
     return message
 

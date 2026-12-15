@@ -9,8 +9,8 @@ without spawning bwrap per call.
 
 from __future__ import annotations
 
+import array
 import asyncio
-import base64
 import ctypes
 import dataclasses
 import errno
@@ -48,6 +48,7 @@ from jiuwenbox.models.sandbox import (
     ExecResult,
     KillBackgroundJobResult,
 )
+from jiuwenbox.server.runtime import errors as runtime_errors
 from jiuwenbox.server.runtime.base import (
     RuntimeAdapter,
     RuntimeBackgroundExecRequest,
@@ -55,6 +56,7 @@ from jiuwenbox.server.runtime.base import (
     RuntimeFileOpResult,
 )
 from jiuwenbox.server.runtime.errors import BackgroundJobNotFoundError
+from jiuwenbox.server.runtime.output import RuntimeOutput
 from jiuwenbox.server.workspace import SANDBOX_WORKSPACE
 from jiuwenbox.supervisor import cgroup as cgroup_module
 from jiuwenbox.supervisor import network as network_module
@@ -85,6 +87,8 @@ from jiuwenbox.supervisor.daemon_ipc import (
 )
 from jiuwenbox.supervisor.landlock import encode_landlock_payload
 from jiuwenbox.supervisor.seccomp import build_seccomp_filter
+from jiuwenbox.supervisor.environment import build_process_env
+from jiuwenbox.supervisor.filesystem import materialize_directories, materialize_files
 
 configure_logging()
 logger = logging.getLogger(__name__)
@@ -109,7 +113,6 @@ SERVER_PROTECT_PORTS_ENV = "JIUWENBOX_SERVER_PROTECT_PORTS"
 # explicitly accepted that the box-server has no host-level protection.
 LISTEN_URI_ENV = "JIUWENBOX_LISTEN"
 DEFAULT_SERVER_PROTECT_PORTS: tuple[int, ...] = (8321,)
-_API_TOKEN_ENV = "JIUWENBOX_API_TOKEN"
 
 
 def _sandbox_process_env(extra: dict[str, str] | None = None) -> dict[str, str]:
@@ -119,9 +122,7 @@ def _sandbox_process_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     then strips ``JIUWENBOX_API_TOKEN`` so the management Bearer credential
     never becomes visible inside the sandbox.
     """
-    process_env = {**os.environ, **(extra or {})}
-    process_env.pop(_API_TOKEN_ENV, None)
-    return process_env
+    return build_process_env(extra)
 
 
 def _derive_protect_ports_from_listen() -> tuple[int, ...]:
@@ -173,6 +174,11 @@ PERF_CHILD_ENV = "JIUWENBOX_PERF_CHILD"
 WARM_COMMIT_FD_ENV = "JIUWENBOX_WARM_COMMIT_FD"
 WARM_PARKED_MARKER = "JIUWENBOX_WARM_PARKED"
 CLONE_NEWNET = 0x40000000
+# Host iptables is one global xtables lock (~150ms). Two sandboxes may
+# program rules at once: the in-namespace restore does not share that lock,
+# and the host restore still queues inside ``_host_firewall_lock``. A wider
+# burst made every span include the queue and pushed average create time up.
+_firewall_slots = threading.Semaphore(2)
 _LIBC = ctypes.CDLL("libc.so.6", use_errno=True)
 _LIBC.setns.argtypes = [ctypes.c_int, ctypes.c_int]
 _LIBC.setns.restype = ctypes.c_int
@@ -463,6 +469,8 @@ class _DaemonBgExecCall:
     env: dict[str, str] | None
     workdir: str | None
     stdin_bytes: bytes | None
+    inherit_stdout: bool = False
+    inherit_stderr: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -779,6 +787,46 @@ def _safe_close_fd(fd: int) -> None:
         logger.debug("Failed to close fd %d", fd, exc_info=True)
 
 
+def _warm_commit_socketpair() -> tuple[int, int]:
+    """Return inheritable read and private write ends for a warm checkout."""
+    read_sock, write_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    read_sock.set_inheritable(True)
+    write_sock.set_inheritable(False)
+    return read_sock.detach(), write_sock.detach()
+
+
+def _send_warm_commit(fd: int, payload: bytes, pass_fds: list[int]) -> None:
+    """Write the checkout message and any stdout/stderr descriptors."""
+    client = socket.fromfd(fd, socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        view = memoryview(payload)
+        ancillary = []
+        if pass_fds:
+            ancillary = [(
+                socket.SOL_SOCKET,
+                socket.SCM_RIGHTS,
+                array.array("i", pass_fds).tobytes(),
+            )]
+        while view:
+            sent = client.sendmsg([view], ancillary)
+            if sent <= 0:
+                raise OSError("failed to send warm commit")
+            view = view[sent:]
+            ancillary = []
+    finally:
+        client.close()
+
+
+def _close_warm_capture(startup_log: Any, output: RuntimeOutput | None) -> None:
+    """Close the park log and any checkout output files."""
+    try:
+        startup_log.close()
+    except OSError:
+        pass
+    if output is not None:
+        output.close()
+
+
 def _netns_file(namespace: str) -> str:
     """Return the nsfs file for a named netns created by ``ip netns add``."""
     for root in ("/run/netns", "/var/run/netns"):
@@ -804,19 +852,26 @@ def _child_preexec(
     netns_name: str | None,
     cgroup_procs_paths: list[str],
     protect_oom: bool,
+    netns_fd: int | None = None,
 ):
     """Return the post-fork hook, or None when the child needs no setup.
 
     ``setns`` replaces ``ip netns exec``: the child joins the prepared
     netns and then execs bwrap directly. The parent stays in the host
-    netns. Cgroup migration stays in the same hook so it still happens
+    netns. ``netns_fd`` is an unshared namespace kept off ``/run/netns``.
+    Cgroup migration stays in the same hook so it still happens
     before bwrap clones.
     """
-    if not netns_name and not cgroup_procs_paths:
+    if not netns_name and netns_fd is None and not cgroup_procs_paths:
         return None
 
     def _preexec() -> None:
-        if netns_name:
+        if netns_fd is not None:
+            if _LIBC.setns(netns_fd, CLONE_NEWNET) != 0:
+                err = ctypes.get_errno()
+                raise OSError(err, os.strerror(err))
+            os.close(netns_fd)
+        elif netns_name:
             _enter_netns(netns_name)
         child_pid = os.getpid()
         for procs_path in cgroup_procs_paths:
@@ -889,18 +944,15 @@ def _summarize_command(command: list[str], max_length: int = 180) -> str:
 class ProcessRuntime(RuntimeAdapter):
     """Runtime that spawns supervisor as a local process.
 
-    Sandbox stdout/stderr (both the daemon and any background ``exec``)
-    is dropped at the kernel level via ``subprocess.DEVNULL``: the
-    historical ``runtime.log`` files were removed in favour of the
-    single structured ``audit.log`` written by :class:`AuditLogger`,
-    which already carries truncated stdout/stderr per command. Anyone
-    needing the raw byte stream should attach a debugger or run the
-    container with ``-it``; we no longer persist it to disk.
+    Creation-time process stdout/stderr paths opt into raw host logs.
+    Background commands inherit those streams; unspecified background
+    output is discarded. Synchronous exec captures its own response.
     """
 
     def __init__(self) -> None:
         self._processes: dict[str, subprocess.Popen] = {}
         self._policy_paths: dict[str, Path] = {}
+        self._output_paths: dict[str, tuple[str, str]] = {}
         self._runtime_policies: dict[str, SecurityPolicy] = {}
         self._policy_binds: dict[str, list[dict[str, str]]] = {}
         self._network_modes: dict[str, NetworkMode] = {}
@@ -1351,8 +1403,9 @@ class ProcessRuntime(RuntimeAdapter):
                 process_gid,
             )
         if warm_commit_fd is not None:
-            # Identity and Landlock arrive on this pipe at checkout. Start as
-            # root in the sandbox namespaces so setuid can still run then.
+            # Identity, Landlock, and optional stdio fds arrive on this socket
+            # at checkout. Start as root in the sandbox namespaces so setuid
+            # can still run then.
             config.uid = None
             config.gid = None
             config.env.pop(DROP_UID_ENV, None)
@@ -1367,6 +1420,12 @@ class ProcessRuntime(RuntimeAdapter):
                 str(id_map_block_fd),
             ]
         return args
+
+    def _uplink_netns_fd(self, sandbox_id: str) -> int | None:
+        handle = self._uplink_handles.get(sandbox_id)
+        if handle is None:
+            return None
+        return handle.netns_fd
 
     def _get_netns_name(self, sandbox_id: str) -> str:
         return self._netns_names.setdefault(
@@ -1389,6 +1448,24 @@ class ProcessRuntime(RuntimeAdapter):
                     exc_info=True,
                 )
 
+        if network_module.shared_firewall_covers(policy.network):
+            try:
+                uplink_handle = network_module.setup_fast_uplink(
+                    sandbox_id,
+                    policy.network.uplink,
+                    management_ports=self._server_protect_ports(),
+                )
+            except network_module.NetworkSetupError as exc:
+                if "outside the shared" not in str(exc):
+                    raise
+                logger.info(
+                    "Sandbox %s uplink is outside the shared NAT pools; using iptables",
+                    sandbox_id,
+                )
+            else:
+                self._uplink_handles[sandbox_id] = uplink_handle
+                return None
+
         namespace = self._get_netns_name(sandbox_id)
         if network_module.namespace_exists(namespace):
             network_module.delete_named_namespace(namespace)
@@ -1405,7 +1482,6 @@ class ProcessRuntime(RuntimeAdapter):
                 apply_firewall=False,
             )
             self._uplink_handles[sandbox_id] = uplink_handle
-            self._start_firewall_setup(sandbox_id, uplink_handle, policy, namespace)
         except Exception:
             if uplink_handle is not None:
                 network_module.teardown_network_uplink(uplink_handle)
@@ -1419,6 +1495,7 @@ class ProcessRuntime(RuntimeAdapter):
                 )
             raise
 
+        self._start_firewall_setup(sandbox_id, uplink_handle, policy, namespace)
         return namespace
 
     def _start_firewall_setup(
@@ -1438,6 +1515,10 @@ class ProcessRuntime(RuntimeAdapter):
         """
 
         def _program() -> None:
+            with _firewall_slots:
+                _program_body()
+
+        def _program_body() -> None:
             host_error: BaseException | None = None
             netns_error: BaseException | None = None
 
@@ -1508,48 +1589,6 @@ class ProcessRuntime(RuntimeAdapter):
         if thread is not None and thread is not threading.current_thread():
             thread.join()
         return self._firewall_errors.pop(sandbox_id, None)
-
-    @staticmethod
-    def _directory_spec(directory: object) -> tuple[str, str | None]:
-        if isinstance(directory, str):
-            return directory, None
-        return getattr(directory, "path"), getattr(directory, "permissions", None)
-
-    @staticmethod
-    def _file_spec(file: object) -> tuple[str, str | None]:
-        if isinstance(file, str):
-            return file, None
-        return getattr(file, "path"), getattr(file, "permissions", None)
-
-    @staticmethod
-    def _host_entry_name(sandbox_path: str) -> str:
-        encoded = base64.urlsafe_b64encode(sandbox_path.encode()).decode()
-        return encoded.rstrip("=")
-
-    @staticmethod
-    def _sandbox_root() -> Path:
-        return SANDBOX_WORKSPACE
-
-    @staticmethod
-    def _resolve_backing_identity(policy: SecurityPolicy) -> tuple[int, int]:
-        if policy.namespace.user:
-            # For unprivileged user namespaces, the server uid is mapped to the
-            # sandbox uid, so keeping the backing directory owned by the current
-            # process is the writable choice. When the server runs as root, bwrap
-            # can drop to the requested sandbox uid; root-owned 0755 directories
-            # would then reject writes such as uploads under /home.
-            if os.geteuid() != 0:
-                return os.getuid(), os.getgid()
-
-        try:
-            uid = resolve_posix_id(policy.process.run_as_user, kind="user")
-        except ValueError:
-            uid = 65534
-        try:
-            gid = resolve_posix_id(policy.process.run_as_group, kind="group")
-        except ValueError:
-            gid = 65534
-        return uid, gid
 
     @staticmethod
     def _resolve_process_uid(policy: SecurityPolicy) -> int:
@@ -1730,101 +1769,6 @@ class ProcessRuntime(RuntimeAdapter):
             self._remove_host_firewall_rule(uid, port)
 
     @staticmethod
-    def _apply_path_ownership(path: Path, uid: int, gid: int) -> bool:
-        try:
-            os.chown(path, uid, gid)
-            return True
-        except PermissionError:
-            logger.warning(
-                "Failed to chown policy path %s to %d:%d; keeping current owner",
-                path,
-                uid,
-                gid,
-            )
-            return False
-
-    @staticmethod
-    def _apply_path_permissions(path: Path, permissions: str | None) -> None:
-        if permissions is None:
-            return
-        os.chmod(path, int(permissions, 8))
-
-    @staticmethod
-    def _needs_userns_write_fallback(
-        policy: SecurityPolicy,
-        uid: int,
-        permissions: str | None,
-    ) -> bool:
-        if os.geteuid() != 0 or not policy.namespace.user or uid == 0:
-            return False
-        if permissions is None:
-            return True
-        mode = int(permissions, 8)
-        return (
-            bool(mode & 0o200)
-            and (mode & 0o005) == 0o005
-            and not bool(mode & 0o002)
-        )
-
-    @staticmethod
-    def _needs_userns_owner_access_fallback(
-        policy: SecurityPolicy,
-        uid: int,
-    ) -> bool:
-        return os.geteuid() == 0 and policy.namespace.user and uid != 0
-
-    @staticmethod
-    def _apply_userns_write_fallback(path: Path) -> None:
-        mode = path.stat().st_mode & 0o777
-        fallback_mode = mode | 0o003
-        if fallback_mode == mode:
-            return
-        logger.warning(
-            "Relaxing policy path %s permissions from %s to %s because "
-            "root-run user namespaces cannot map the sandbox uid onto the "
-            "bind-mounted backing path owner",
-            path,
-            oct(mode),
-            oct(fallback_mode),
-        )
-        os.chmod(path, fallback_mode)
-
-    @staticmethod
-    def _apply_userns_file_access_fallback(path: Path) -> None:
-        mode = path.stat().st_mode & 0o777
-        owner_bits = (mode & 0o700) >> 6
-        fallback_mode = mode | owner_bits
-        if fallback_mode == mode:
-            return
-        logger.warning(
-            "Relaxing policy file %s permissions from %s to %s because "
-            "root-run user namespaces cannot preserve owner-only file access",
-            path,
-            oct(mode),
-            oct(fallback_mode),
-        )
-        os.chmod(path, fallback_mode)
-
-    @staticmethod
-    def _ensure_writable_when_chown_unavailable(path: Path, owner_applied: bool) -> None:
-        if owner_applied:
-            return
-
-        if path.stat().st_uid == os.getuid():
-            return
-
-        mode = path.stat().st_mode & 0o777
-        if mode & 0o005 and not mode & 0o002:
-            fallback_mode = mode | 0o002
-            logger.warning(
-                "Relaxing policy path %s permissions from %s to %s because chown failed",
-                path,
-                oct(mode),
-                oct(fallback_mode),
-            )
-            os.chmod(path, fallback_mode)
-
-    @staticmethod
     def _needs_privdrop_for_process_identity(
         uid: int | None,
         *,
@@ -1841,6 +1785,31 @@ class ProcessRuntime(RuntimeAdapter):
         if use_user_namespace:
             return False
         return os.geteuid() == 0 and uid is not None and uid != 0
+
+    @staticmethod
+    def _sandbox_root() -> Path:
+        return SANDBOX_WORKSPACE
+
+    @staticmethod
+    def _resolve_backing_identity(policy: SecurityPolicy) -> tuple[int, int]:
+        if policy.namespace.user:
+            # For unprivileged user namespaces, the server uid is mapped to the
+            # sandbox uid, so keeping the backing directory owned by the current
+            # process is the writable choice. When the server runs as root, bwrap
+            # can drop to the requested sandbox uid; root-owned 0755 directories
+            # would then reject writes such as uploads under /home.
+            if os.geteuid() != 0:
+                return os.getuid(), os.getgid()
+
+        try:
+            uid = resolve_posix_id(policy.process.run_as_user, kind="user")
+        except ValueError:
+            uid = 65534
+        try:
+            gid = resolve_posix_id(policy.process.run_as_group, kind="group")
+        except ValueError:
+            gid = 65534
+        return uid, gid
 
     def _ensure_policy_directories(
         self,
@@ -1864,21 +1833,7 @@ class ProcessRuntime(RuntimeAdapter):
             directory_root.mkdir(parents=True, exist_ok=True)
 
         uid, gid = self._resolve_backing_identity(policy)
-        binds: list[dict[str, str]] = []
-        for directory in directories:
-            sandbox_path, permissions = self._directory_spec(directory)
-            host_path = directory_root / self._host_entry_name(sandbox_path)
-            host_path.mkdir(parents=True, exist_ok=True)
-            owner_applied = self._apply_path_ownership(host_path, uid, gid)
-            self._apply_path_permissions(host_path, permissions)
-            if self._needs_userns_write_fallback(policy, uid, permissions):
-                self._apply_userns_write_fallback(host_path)
-            self._ensure_writable_when_chown_unavailable(host_path, owner_applied)
-            binds.append({
-                "host_path": str(host_path),
-                "sandbox_path": sandbox_path,
-            })
-        return binds
+        return materialize_directories(directories, directory_root, policy, uid, gid)
 
     def _ensure_policy_files(
         self,
@@ -1902,24 +1857,7 @@ class ProcessRuntime(RuntimeAdapter):
             file_root.mkdir(parents=True, exist_ok=True)
 
         uid, gid = self._resolve_backing_identity(policy)
-        binds: list[dict[str, str]] = []
-        for file in files:
-            sandbox_path, permissions = self._file_spec(file)
-            host_path = file_root / self._host_entry_name(sandbox_path)
-            host_path.parent.mkdir(parents=True, exist_ok=True)
-            host_path.touch(exist_ok=True)
-            owner_applied = self._apply_path_ownership(host_path, uid, gid)
-            self._apply_path_permissions(host_path, permissions)
-            if self._needs_userns_owner_access_fallback(policy, uid):
-                self._apply_userns_file_access_fallback(host_path)
-            if self._needs_userns_write_fallback(policy, uid, permissions):
-                self._apply_userns_write_fallback(host_path)
-            self._ensure_writable_when_chown_unavailable(host_path, owner_applied)
-            binds.append({
-                "host_path": str(host_path),
-                "sandbox_path": sandbox_path,
-            })
-        return binds
+        return materialize_files(files, file_root, policy, uid, gid)
 
     def _policy_for_sandbox(self, sandbox_id: str, policy_path: Path) -> SecurityPolicy:
         policy = self._runtime_policies.get(sandbox_id)
@@ -2292,6 +2230,15 @@ class ProcessRuntime(RuntimeAdapter):
 
         if self._warm_pool is not None:
             return
+        try:
+            network_module.install_shared_host_firewall(
+                template.network,
+                self._server_protect_ports(),
+            )
+        except Exception:
+            logger.exception(
+                "Shared host firewall was not installed; creates keep per-sandbox iptables",
+            )
         size = warm_pool_size()
         if size <= 0:
             raw = os.environ.get(ENV_WARM_POOL, "")
@@ -2305,6 +2252,11 @@ class ProcessRuntime(RuntimeAdapter):
         self._warm_pool = pool
         pool.start()
         self._warm_pool_skip_reason = ""
+        logger.info(
+            "Warm pool is parking %d sandboxes in the background; "
+            "a create uses one when it is ready",
+            size,
+        )
 
     def stop_warm_pool(self) -> None:
         pool = self._warm_pool
@@ -2330,9 +2282,7 @@ class ProcessRuntime(RuntimeAdapter):
         policy = boot_policy(template)
         self._runtime_policies[slot_id] = policy
         self._network_modes[slot_id] = policy.network.mode
-        commit_r, commit_w = os.pipe()
-        os.set_inheritable(commit_w, False)
-        os.set_inheritable(commit_r, True)
+        commit_r, commit_w = _warm_commit_socketpair()
         self._warm_commits[slot_id] = commit_w
         try:
             self._spawn_parked_process(slot_id, policy, commit_r)
@@ -2382,14 +2332,21 @@ class ProcessRuntime(RuntimeAdapter):
         env: dict[str, str] | None = None,
     ) -> int | None:
         """Adopt a parked sandbox, or return None when create stays on the cold path."""
-        return await self._try_warm_adopt(sandbox_id, policy, policy_path, env)
+        return await asyncio.to_thread(
+            self._try_warm_adopt_blocking,
+            sandbox_id,
+            policy,
+            policy_path,
+            env,
+        )
 
-    async def _try_warm_adopt(
+    def _try_warm_adopt_blocking(
         self,
         sandbox_id: str,
         policy: SecurityPolicy,
-        policy_path: Path,
+        policy_path: Path | None,
         env: dict[str, str] | None,
+        policy_mode: str | None = None,
     ) -> int | None:
         pool = self._warm_pool
         if pool is None:
@@ -2417,13 +2374,13 @@ class ProcessRuntime(RuntimeAdapter):
                 )
                 return None
         try:
-            return await asyncio.to_thread(
-                self._adopt_warm_slot,
+            return self._adopt_warm_slot(
                 slot_id,
                 sandbox_id,
                 policy,
                 policy_path,
                 dict(env or {}),
+                policy_mode,
             )
         except Exception:
             logger.exception(
@@ -2437,8 +2394,9 @@ class ProcessRuntime(RuntimeAdapter):
         slot_id: str,
         sandbox_id: str,
         policy: SecurityPolicy,
-        policy_path: Path,
+        policy_path: Path | None,
         env: dict[str, str],
+        policy_mode: str | None = None,
     ) -> int:
         from jiuwenbox.server.runtime.warm_pool import mount_specs
 
@@ -2448,12 +2406,24 @@ class ProcessRuntime(RuntimeAdapter):
             moved = True
             self._runtime_policies[sandbox_id] = policy
             self._network_modes[sandbox_id] = policy.network.mode
-            self._policy_paths[sandbox_id] = policy_path
-            self._landlock_payloads[sandbox_id] = encode_landlock_payload(policy)
+            if policy_path is not None:
+                self._policy_paths[sandbox_id] = policy_path
             with perf_trace.span("pool.mount", sandbox_id):
                 self._policy_binds_for_sandbox(sandbox_id, policy)
-                specs = mount_specs(policy, self._policy_binds.get(sandbox_id, []))
-                self._mount_into_slot(sandbox_id, policy, specs)
+                binds = self._policy_binds.get(sandbox_id, [])
+                pool = self._warm_pool
+                incremental = (
+                    pool.checkout_mounts(policy, binds, policy_mode)
+                    if pool is not None else None
+                )
+                if incremental is None:
+                    specs = mount_specs(policy, binds)
+                    payload = encode_landlock_payload(policy)
+                else:
+                    specs, payload = incremental
+                self._landlock_payloads[sandbox_id] = payload
+                if specs:
+                    self._mount_into_slot(sandbox_id, policy, specs)
                 self._rename_slot_netns(sandbox_id)
             with perf_trace.span("pool.commit", sandbox_id):
                 self._commit_warm_slot(sandbox_id, policy, env)
@@ -2468,7 +2438,70 @@ class ProcessRuntime(RuntimeAdapter):
             self.destroy_warm_slot(sandbox_id if moved else slot_id)
             raise
 
+    def _release_sandbox_network(self, sandbox_id: str) -> None:
+        """Drop this sandbox's veth, netns fd, and named namespace.
+
+        Stop and a warm rekey both call this. The fast uplink keeps an
+        anonymous netns fd and a host veth; leaving them in place makes the
+        next create fail when it tries to add the same interface name.
+        """
+        self._reap_firewall_setup(sandbox_id)
+        uplink = self._uplink_handles.pop(sandbox_id, None)
+        if uplink is not None:
+            try:
+                network_module.teardown_network_uplink(uplink)
+            except Exception:
+                logger.warning(
+                    "Failed to tear down uplink for sandbox %s",
+                    sandbox_id,
+                    exc_info=True,
+                )
+        namespace = self._netns_names.pop(sandbox_id, None)
+        if namespace and network_module.namespace_exists(namespace):
+            try:
+                network_module.delete_named_namespace(namespace)
+            except Exception:
+                logger.warning(
+                    "Failed to delete network namespace %s for sandbox %s",
+                    namespace,
+                    sandbox_id,
+                    exc_info=True,
+                )
+        self._sandbox_ip_addresses.pop(sandbox_id, None)
+
+    def _apply_filter_in_netns_fd(
+        self,
+        netns_fd: int,
+        network_policy: NetworkPolicy,
+    ) -> None:
+        """Replace filter rules inside an anonymous netns.
+
+        ``setns`` sticks to the calling thread, so the thread-pool thread
+        must not enter the namespace. A private thread does, then exits.
+        """
+        duplicated = os.dup(netns_fd)
+        errors: list[BaseException] = []
+
+        def _body() -> None:
+            try:
+                if _LIBC.setns(duplicated, CLONE_NEWNET) != 0:
+                    err = ctypes.get_errno()
+                    raise OSError(err, os.strerror(err))
+                network_module.replace_network_isolation(network_policy)
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+            finally:
+                os.close(duplicated)
+
+        worker = threading.Thread(target=_body, name="jiuwenbox-netns-filter")
+        worker.start()
+        worker.join()
+        if errors:
+            raise errors[0]
+
     def _rekey_sandbox(self, old: str, new: str) -> None:
+        if old != new:
+            self._release_sandbox_network(new)
         names = (
             "_processes",
             "_policy_paths",
@@ -2551,31 +2584,45 @@ class ProcessRuntime(RuntimeAdapter):
     ) -> None:
         commit_fd = self._warm_commits.pop(sandbox_id)
         startup_log = self._warm_logs.pop(sandbox_id)
+        output: RuntimeOutput | None = None
         try:
             uid = resolve_posix_id(policy.process.run_as_user, kind="user")
             gid = resolve_posix_id(policy.process.run_as_group, kind="group")
-            message = json.dumps({
+            stdout, stderr = self._output_paths.get(sandbox_id, ("", ""))
+            message: dict[str, Any] = {
                 "uid": uid,
                 "gid": gid,
                 "landlock_b64": self._landlock_payloads[sandbox_id],
                 "env": env,
-            }).encode()
-            os.write(commit_fd, message)
+            }
+            pass_fds: list[int] = []
+            if stdout or stderr:
+                output = RuntimeOutput(stdout or None, stderr or None)
+                stdio: list[str] = []
+                if stdout:
+                    stdio.append("stdout")
+                    pass_fds.append(output.stdout.fileno())
+                if stderr:
+                    stdio.append("stderr")
+                    pass_fds.append(output.stderr.fileno())
+                message["stdio"] = stdio
+            _send_warm_commit(commit_fd, json.dumps(message).encode(), pass_fds)
+        except Exception:
+            _close_warm_capture(startup_log, output)
+            raise
         finally:
             _safe_close_fd(commit_fd)
         proc = self._processes[sandbox_id]
+        ready_log = output.startup_log if output is not None and stderr else startup_log
         try:
             self._wait_for_startup_marker(
                 sandbox_id,
                 proc,
-                startup_log,
+                ready_log,
                 DAEMON_READY_MARKER.encode(),
             )
         finally:
-            try:
-                startup_log.close()
-            except OSError:
-                pass
+            _close_warm_capture(startup_log, output)
         self._daemon_socket_ready[sandbox_id] = True
 
     def _wait_for_startup_marker(
@@ -2657,7 +2704,9 @@ class ProcessRuntime(RuntimeAdapter):
                 list(SANDBOX_DAEMON_COMMAND),
                 workdir=None,
                 sandbox_env=None,
-                netns_attached=netns_name is not None,
+                netns_attached=(
+                    netns_name is not None or self._uplink_netns_fd(slot_id) is not None
+                ),
                 seccomp_fd=seccomp_fd,
                 listener_fd=listener_fd,
                 sandbox_ip=sandbox_ip,
@@ -2687,16 +2736,17 @@ class ProcessRuntime(RuntimeAdapter):
                 _close_identity_map_pipes(
                     info_r, info_w, block_r, block_w, install=False,
                 )
-                raise RuntimeError(
-                    f"Failed to apply cgroup limits for warm slot {slot_id}: {exc}"
-                ) from exc
+                public_message = "Failed to apply Supervisor cgroup limits"
+                raise runtime_errors.SandboxCreateError(public_message, diagnostic=str(exc)) from exc
             cgroup_procs_paths = [
                 str(group_dir / "cgroup.procs") for group_dir in cgroup_handle.paths
             ]
+        warm_netns_fd = self._uplink_netns_fd(slot_id)
         preexec = _child_preexec(
-            netns_name,
+            None if warm_netns_fd is not None else netns_name,
             cgroup_procs_paths,
             policy.cgroup.memory_max is not None,
+            netns_fd=warm_netns_fd,
         )
         startup_log = tempfile.TemporaryFile(
             prefix=f"jiuwenbox-{slot_id}-startup-",
@@ -2704,6 +2754,8 @@ class ProcessRuntime(RuntimeAdapter):
         )
         self._warm_logs[slot_id] = startup_log
         pass_fds = [listener_fd, commit_read_fd]
+        if warm_netns_fd is not None:
+            pass_fds.append(warm_netns_fd)
         if seccomp_fd is not None:
             pass_fds.append(seccomp_fd)
         if code_fd is not None:
@@ -2755,15 +2807,58 @@ class ProcessRuntime(RuntimeAdapter):
             startup_log,
             WARM_PARKED_MARKER.encode(),
         )
+
+    def reap_warm_firewall(self, slot_id: str) -> None:
+        """Join the slot's firewall thread. The filler calls this before enqueue.
+
+        Parking returns while host and netns rules are still being programmed,
+        so the next slot can build its veth during this wait. A failure
+        destroys the slot.
+        """
         firewall_error = self._reap_firewall_setup(slot_id)
-        if firewall_error is not None:
-            raise firewall_error
+        if firewall_error is None:
+            return
+        self.destroy_warm_slot(slot_id)
+        raise firewall_error
 
     async def create(
         self,
         sandbox_id: str,
         policy_path: Path,
         env: dict[str, str] | None = None,
+        stdout: str = "",
+        stderr: str = "",
+        policy: SecurityPolicy | None = None,
+        policy_mode: str | None = None,
+    ) -> int:
+        """Start a sandbox off the event loop.
+
+        Network setup, ``Popen`` and the ready wait are synchronous. Running
+        them on the loop serializes every other create behind one cold start.
+        ``policy`` is the in-memory object from the manager. A restart must
+        not reload the policy file: that write is still in flight after create
+        returns.
+        """
+        return await asyncio.to_thread(
+            self.create_blocking,
+            sandbox_id,
+            policy_path,
+            env,
+            stdout,
+            stderr,
+            policy,
+            policy_mode,
+        )
+
+    def create_blocking(
+        self,
+        sandbox_id: str,
+        policy_path: Path | None,
+        env: dict[str, str] | None = None,
+        stdout: str = "",
+        stderr: str = "",
+        policy: SecurityPolicy | None = None,
+        policy_mode: str | None = None,
     ) -> int:
         existing = self._processes.get(sandbox_id)
         if existing is not None:
@@ -2771,19 +2866,31 @@ class ProcessRuntime(RuntimeAdapter):
                 raise RuntimeError(f"Sandbox {sandbox_id} already has a running process")
             self._processes.pop(sandbox_id, None)
 
-        with perf_trace.span("create.load_policy", sandbox_id):
-            policy = self._load_policy(policy_path)
-            self._runtime_policies[sandbox_id] = policy
-            self._network_modes[sandbox_id] = policy.network.mode
+        if policy is None:
+            if policy_path is None:
+                raise RuntimeError(f"Sandbox {sandbox_id} has no policy")
+            with perf_trace.span("create.load_policy", sandbox_id):
+                policy = self._load_policy(policy_path)
+        self._runtime_policies[sandbox_id] = policy
+        self._network_modes[sandbox_id] = policy.network.mode
+        if policy_path is not None:
             self._policy_paths[sandbox_id] = Path(policy_path)
-        adopted = await self._try_warm_adopt(sandbox_id, policy, Path(policy_path), env)
+        self._output_paths[sandbox_id] = (stdout, stderr)
+        adopted = self._try_warm_adopt_blocking(
+            sandbox_id,
+            policy,
+            Path(policy_path) if policy_path is not None else None,
+            env,
+            policy_mode,
+        )
         if adopted is not None:
             return adopted
         # A failed checkout destroys the id. Put the request policy back
         # before the cold path builds a new sandbox under the same id.
         self._runtime_policies[sandbox_id] = policy
         self._network_modes[sandbox_id] = policy.network.mode
-        self._policy_paths[sandbox_id] = Path(policy_path)
+        if policy_path is not None:
+            self._policy_paths[sandbox_id] = Path(policy_path)
 
         # A restart may be rebuilding a previously stopped lifecycle. Drop
         # its snapshot before network setup so a failed rebuild cannot expose
@@ -2795,9 +2902,7 @@ class ProcessRuntime(RuntimeAdapter):
             uplink_handle = self._uplink_handles.get(sandbox_id)
             sandbox_ip = uplink_handle.sandbox_ip if uplink_handle is not None else None
         elif policy.network.mode == NetworkMode.HOST:
-            sandbox_ip = await asyncio.to_thread(
-                network_module.resolve_host_egress_ipv4,
-            )
+            sandbox_ip = network_module.resolve_host_egress_ipv4()
         else:
             sandbox_ip = None
         self._sandbox_ip_addresses[sandbox_id] = sandbox_ip
@@ -2857,7 +2962,9 @@ class ProcessRuntime(RuntimeAdapter):
                     list(SANDBOX_DAEMON_COMMAND),
                     workdir=None,
                     sandbox_env=env,
-                    netns_attached=netns_name is not None,
+                    netns_attached=(
+                        netns_name is not None or self._uplink_netns_fd(sandbox_id) is not None
+                    ),
                     seccomp_fd=seccomp_fd,
                     listener_fd=listener_fd,
                     sandbox_ip=sandbox_ip,
@@ -2882,6 +2989,9 @@ class ProcessRuntime(RuntimeAdapter):
         logger.debug("Sandbox daemon bwrap command for %s: %s", sandbox_id, daemon_cmd)
 
         pass_fd_list: list[int] = [listener_fd]
+        create_netns_fd = self._uplink_netns_fd(sandbox_id)
+        if create_netns_fd is not None:
+            pass_fd_list.append(create_netns_fd)
         if seccomp_fd is not None:
             pass_fd_list.append(seccomp_fd)
         if code_fd is not None:
@@ -2928,10 +3038,8 @@ class ProcessRuntime(RuntimeAdapter):
                     info_r, info_w, block_r, block_w, install=False,
                 )
                 self._cleanup_sandbox_artifacts(sandbox_id, netns_name)
-                raise RuntimeError(
-                    f"Failed to apply cgroup limits for sandbox "
-                    f"{sandbox_id}: {exc}"
-                ) from exc
+                public_message = "Failed to apply Supervisor cgroup limits"
+                raise runtime_errors.SandboxCreateError(public_message, diagnostic=str(exc)) from exc
             cgroup_procs_paths = [
                 str(group_dir / "cgroup.procs") for group_dir in cgroup_handle.paths
             ]
@@ -2944,35 +3052,33 @@ class ProcessRuntime(RuntimeAdapter):
         # Descendants inherit the OOM score. User commands raise theirs
         # to +1000 before exec so the OOM killer prefers them even when
         # this write is rejected (no CAP_SYS_RESOURCE).
-        preexec = _child_preexec(netns_name, cgroup_procs_paths, protect_oom)
-
-        # Capture daemon stdout/stderr into an anonymous tempfile so that
-        # if the supervisor dies before becoming ready we can include the
-        # actual error (Python traceback, bwrap/seccomp/landlock message,
-        # missing binary, ...) in the ``RuntimeError`` surfaced upstream.
-        # The previous implementation routed both streams to ``DEVNULL``,
-        # which left operators with only ``exited with code 1`` to go on.
-        # The file is unlinked at create time so it cannot leak onto disk
-        # under any host path; the parent always closes its handle after
-        # startup verification, and the daemon's own fd is reaped by the
-        # kernel when the supervisor exits.
-        startup_log_file = tempfile.TemporaryFile(
-            prefix=f"jiuwenbox-{sandbox_id}-startup-",
-            suffix=".log",
+        preexec = _child_preexec(
+            None if create_netns_fd is not None else netns_name,
+            cgroup_procs_paths,
+            protect_oom,
+            netns_fd=create_netns_fd,
         )
+
+        # Open optional host logs before namespaces/privilege drop. Unspecified
+        # streams retain anonymous startup capture. The view reads only this
+        # launch's stderr, so old ready markers cannot admit an unready daemon.
+        output = None
         try:
+            output = RuntimeOutput(stdout or None, stderr or None)
+            startup_log_file = output.startup_log
             with perf_trace.span("create.popen", sandbox_id):
                 proc = subprocess.Popen(
                     daemon_cmd,
-                    stdout=startup_log_file,
-                    stderr=subprocess.STDOUT,
+                    stdout=output.stdout,
+                    stderr=output.stderr,
                     env=process_env,
                     pass_fds=pass_fds,
                     start_new_session=True,
                     preexec_fn=preexec,
                 )
         except Exception:
-            startup_log_file.close()
+            if output is not None:
+                output.close()
             if seccomp_fd is not None:
                 _safe_close_fd(seccomp_fd)
             if code_fd is not None:
@@ -3010,6 +3116,7 @@ class ProcessRuntime(RuntimeAdapter):
             _close_identity_map_pipes(info_r, info_w, block_r, block_w, install=True)
         except Exception:
             proc.kill()
+            output.close()
             self._cleanup_sandbox_artifacts(sandbox_id, netns_name)
             raise
 
@@ -3019,14 +3126,13 @@ class ProcessRuntime(RuntimeAdapter):
 
         try:
             with perf_trace.span("create.wait_ready", sandbox_id):
-                await self._wait_daemon_ready(
+                self._wait_daemon_ready_blocking(
                     sandbox_id, proc, netns_name, startup_log_file,
                 )
         finally:
-            # Parent no longer needs the fd; the daemon keeps writing into
-            # its own (kernel-anonymous) copy until it exits.
+            # Descendants keep their descriptors after the parent closes its copies.
             try:
-                startup_log_file.close()
+                output.close()
             except OSError:
                 pass
         logger.info("Sandbox daemon started for %s (pid=%d)", sandbox_id, proc.pid)
@@ -3039,13 +3145,30 @@ class ProcessRuntime(RuntimeAdapter):
         netns_name: str | None,
         startup_log_file: Any | None = None,
     ) -> None:
+        """Async wrapper around :meth:`_wait_daemon_ready_blocking`."""
+        await asyncio.to_thread(
+            self._wait_daemon_ready_blocking,
+            sandbox_id,
+            proc,
+            netns_name,
+            startup_log_file,
+        )
+
+    def _wait_daemon_ready_blocking(
+        self,
+        sandbox_id: str,
+        proc: subprocess.Popen,
+        netns_name: str | None,
+        startup_log_file: Any | None = None,
+    ) -> None:
         """Verify the daemon is in ``accept()`` and firewall setup finished.
 
         The daemon writes ``JIUWENBOX_DAEMON_READY`` once it has adopted the
         listener. Create polls that marker instead of sleeping a fixed grace
         period. Host and netns iptables run on a side thread started after
         the veth exists; this wait joins that thread before the sandbox is
-        reported ready.
+        reported ready. The poll sleeps on this worker thread so the event
+        loop can keep accepting other creates.
         """
         deadline = time.monotonic() + DAEMON_READY_TIMEOUT_SECONDS
         with perf_trace.span("daemon.wait_marker", sandbox_id):
@@ -3056,13 +3179,14 @@ class ProcessRuntime(RuntimeAdapter):
                     break
                 if time.monotonic() >= deadline:
                     self._abandon_unready_daemon(sandbox_id, proc, netns_name)
-                    raise RuntimeError(
-                        f"Sandbox daemon for {sandbox_id} did not become ready "
-                        f"within {DAEMON_READY_TIMEOUT_SECONDS}s."
+                    raise runtime_errors.SandboxCreateError(
+                        "Sandbox daemon did not become ready in time",
+                        diagnostic=f"Sandbox daemon for {sandbox_id} did not become ready "
+                                   f"within {DAEMON_READY_TIMEOUT_SECONDS}s.",
                     )
-                await asyncio.sleep(DAEMON_READY_POLL_SECONDS)
+                time.sleep(DAEMON_READY_POLL_SECONDS)
         with perf_trace.span("daemon.join_firewall", sandbox_id):
-            firewall_error = await asyncio.to_thread(self._reap_firewall_setup, sandbox_id)
+            firewall_error = self._reap_firewall_setup(sandbox_id)
         if firewall_error is not None:
             self._abandon_unready_daemon(sandbox_id, proc, netns_name)
             raise firewall_error
@@ -3126,7 +3250,10 @@ class ProcessRuntime(RuntimeAdapter):
                 f"{message} No stdout/stderr was captured before the "
                 f"daemon exited."
             )
-        raise RuntimeError(message)
+        public_message = f"Sandbox daemon exited during startup with code {proc.returncode}."
+        if proc.returncode == 126 and "landlock" in log_excerpt.lower():
+            public_message = "Sandbox daemon could not enforce the required Landlock policy."
+        raise runtime_errors.SandboxCreateError(public_message, diagnostic=message)
 
     @staticmethod
     def _read_daemon_startup_log(startup_log_file: Any | None) -> str:
@@ -3198,6 +3325,7 @@ class ProcessRuntime(RuntimeAdapter):
         self._network_modes.pop(sandbox_id, None)
         self._sandbox_ip_addresses.pop(sandbox_id, None)
         self._runtime_policies.pop(sandbox_id, None)
+        self._output_paths.pop(sandbox_id, None)
         self._policy_binds.pop(sandbox_id, None)
         self._seccomp_bpf.pop(sandbox_id, None)
         self._landlock_payloads.pop(sandbox_id, None)
@@ -3210,6 +3338,12 @@ class ProcessRuntime(RuntimeAdapter):
         self._teardown_cgroup(sandbox_id)
 
     async def stop(self, sandbox_id: str, timeout: float = 10.0) -> None:
+        try:
+            await self._stop_process(sandbox_id, timeout)
+        finally:
+            await asyncio.to_thread(self._release_sandbox_network, sandbox_id)
+
+    async def _stop_process(self, sandbox_id: str, timeout: float) -> None:
         await self._stop_background_processes(sandbox_id)
         proc = self._processes.get(sandbox_id)
         if proc is None:
@@ -3309,6 +3443,20 @@ class ProcessRuntime(RuntimeAdapter):
                 f"network.mode is '{network_policy.mode.value}' (requires isolated)"
             )
 
+        handle = self._uplink_handles.get(sandbox_id)
+        if handle is not None and handle.netns_fd is not None:
+            await asyncio.to_thread(
+                self._apply_filter_in_netns_fd,
+                handle.netns_fd,
+                network_policy,
+            )
+            cached = self._runtime_policies.get(sandbox_id)
+            if cached is not None:
+                self._runtime_policies[sandbox_id] = cached.model_copy(
+                    update={"network": network_policy},
+                )
+            return
+
         namespace = self._netns_names.get(
             sandbox_id,
             network_module.netns_name_for_sandbox(sandbox_id),
@@ -3336,11 +3484,8 @@ class ProcessRuntime(RuntimeAdapter):
     def get_exit_diagnostics(self, sandbox_id: str) -> str:
         """Return diagnostics for a sandbox whose lifecycle process is not running.
 
-        Per-sandbox runtime stdout/stderr is no longer captured to disk
-        (the legacy ``runtime.log`` was removed; audit.log carries the
-        per-command stdout/stderr instead). Callers should treat this
-        as a short "process gone" signal and rely on ``audit.log`` plus
-        the standard Python logger for context.
+        This is a short process-state signal. Raw output remains in optional
+        creation-time host files; synchronous commands use the audit channel.
         """
         proc = self._processes.get(sandbox_id)
         returncode = None if proc is None else proc.poll()
@@ -3509,6 +3654,8 @@ class ProcessRuntime(RuntimeAdapter):
             "job_id": call.job_id,
             "command": list(call.command),
             "stdin_size": len(call.stdin_bytes or b""),
+            "inherit_stdout": call.inherit_stdout,
+            "inherit_stderr": call.inherit_stderr,
         }
         if call.env:
             request_payload["env"] = dict(call.env)
@@ -4091,6 +4238,7 @@ class ProcessRuntime(RuntimeAdapter):
                 ),
             )
 
+        stdout, stderr = self._output_paths.get(sandbox_id, ("", ""))
         loop = asyncio.get_running_loop()
         try:
             response = await loop.run_in_executor(
@@ -4103,6 +4251,8 @@ class ProcessRuntime(RuntimeAdapter):
                     env=dict(request.env) if request.env else None,
                     workdir=request.workdir,
                     stdin_bytes=request.stdin_data,
+                    inherit_stdout=bool(stdout),
+                    inherit_stderr=bool(stderr),
                 ),
             )
         except (ConnectionError, ValueError) as exc:
@@ -4171,6 +4321,8 @@ class ProcessRuntime(RuntimeAdapter):
             command=list(request.command),
             running=running_bool,
             exit_code=exit_code_int,
+            stdout_redirected=response.get("stdout_redirected") is True,
+            stderr_redirected=response.get("stderr_redirected") is True,
         )
 
     async def get_background_job(
@@ -4283,6 +4435,7 @@ class ProcessRuntime(RuntimeAdapter):
         network_mode = self._network_modes.pop(sandbox_id, None)
         self._sandbox_ip_addresses.pop(sandbox_id, None)
         self._runtime_policies.pop(sandbox_id, None)
+        self._output_paths.pop(sandbox_id, None)
         self._policy_binds.pop(sandbox_id, None)
         self._seccomp_bpf.pop(sandbox_id, None)
         self._landlock_payloads.pop(sandbox_id, None)

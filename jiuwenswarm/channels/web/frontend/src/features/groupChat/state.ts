@@ -1,3 +1,4 @@
+import { generateUuidV4 } from '../../utils/uuid';
 import { resolveAgentGroupSelectionId } from '../agentManagement/port';
 import type { AgentCatalogItem, AgentGroupCatalogItem } from '../agentManagement/types';
 import type { GroupAutoReply, GroupRoute, GroupExecution, GroupMember, GroupMessage } from './client';
@@ -70,7 +71,7 @@ export function groupTimeline(messages: GroupMessage[], executions: GroupExecuti
 }
 
 export function newMember(kind: GroupMember['kind'], id: string, displayName: string, description?: string): GroupMember {
-  return { kind, id, display_name: displayName, member_name: `member-${crypto.randomUUID()}`, ...(description ? { description } : {}) };
+  return { kind, id, display_name: displayName, member_name: `member-${generateUuidV4()}`, ...(description ? { description } : {}) };
 }
 
 /** Case-insensitive, trimmed match for one displayed member label; an empty query matches everything. */
@@ -372,7 +373,8 @@ export function formatFileSize(bytes: number): string {
   const units = ['K', 'M', 'G'];
   let value = bytes / 1024;
   let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit += 1; }
+  // 按取整后的数值判断进位：1023.999K 会显示成 1024K，取整后进一级才是 1M。
+  while (unit < units.length - 1 && Number(value.toFixed(2)) >= 1024) { value /= 1024; unit += 1; }
   return `${Number(value.toFixed(2))}${units[unit]}`;
 }
 

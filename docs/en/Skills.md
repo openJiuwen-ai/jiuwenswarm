@@ -139,6 +139,8 @@ ClawHub URL: https://clawhub.ai/skills
 
 #### Import local skills
 
+Installs from every source, including local imports, marketplace installs, and built-in installs, reject skill names that match the installed built-in catalog or one of its members. The catalog entry itself can still be installed; use its members through the `workswarm-builtin` catalog instead of installing them separately.
+
 When importing a skill or installing one from a skill marketplace, fill in both `name` and `description` in the YAML frontmatter at the start of `SKILL.md`. Both must be non-empty strings. Leading blank lines are allowed; whitespace-only values, numbers, and lists are not accepted, and a missing name is not inferred from the filename. The same requirements apply to individual files, directories, ZIP files, and remote archives. Add a description to older remote packages that lack one before installing them.
 
 A ZIP containing member names with NUL characters, absolute paths, or `..` path traversal is rejected as a whole; correct the filenames and repackage it before retrying.
@@ -258,7 +260,7 @@ After installing skills, you can inspect, verify, and uninstall.
 
 **Method 1: Web UI**
 
-Left sidebar → **Skills** → **My Skills** to browse installed skills, where you can filter by "All / Enabled / Disabled" or search by name, description, and tags (same layout as the “skill list and search” screenshot above; no duplicate figure here).
+Left sidebar → **Skills** → **My Skills** to browse installed skills, where you can filter by "All / Enabled / Disabled" or search by name, description, and tags (same layout as the “skill list and search” screenshot above; no duplicate figure here). The page still loads the full `skills.list` result. To page through skills, search by name or description, filter by type and source, and sort by name, call `skills.list_page` (`GET /skills/query`).
 
 **Method 2: Chat**
 
@@ -306,11 +308,19 @@ Details include:
 
 #### Uninstall skill
 
-The uninstall entry is on the **skill detail page**:
+You can uninstall one skill, or uninstall several from the list. Built-in and prebuilt skills cannot be uninstalled.
+
+The single uninstall entry is on the **skill detail page**:
 
 1. In the **My Skills** list, click the target skill to open its detail page.
 2. Click the **Uninstall** button in the top-right of the detail page and confirm.
    ![Skill uninstall](../assets/images/current-ui-en/12-Skills-My-Skills.png)
+
+The batch uninstall entry is on the **My Skills** list:
+
+1. Click **Batch uninstall**.
+2. Select the skills to uninstall. Select all applies only to visible skills in the current filter and search that are allowed to be uninstalled. A single request removes at most 50 skills.
+3. Confirm to start. Uninstalled skills leave the list. Skills that were not uninstalled stay, with the reason shown.
 
 After uninstall:
 - Skill files are removed from the `skills` directory
@@ -750,5 +760,6 @@ The `origin` provenance marker is fixed server-side to `sync_client`; client-sup
 | `SKILL_ALREADY_EXISTS` | 409 | apply name conflict (whole batch in strict mode) |
 | `SKILL_OPERATION_UNSUPPORTED` | 400 | apply contains a skillpack |
 | `SKILL_BUILTIN_READ_ONLY` | 403 | builtin skill cannot be overwritten |
+| `SKILL_NAME_CONFLICT` | 409 | installation name matches the installed built-in catalog or one of its members |
 
 Other package-validation errors (`SKILL_INVALID_PACKAGE` / `SKILL_UNSAFE_PATH` / `SKILL_INVALID_METADATA` / `SKILL_RESERVED_PATH`, etc.) keep their existing semantics, all mapped to 400.

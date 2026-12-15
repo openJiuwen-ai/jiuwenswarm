@@ -3,15 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from copy import deepcopy
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from openjiuwen.core.foundation.llm import AssistantMessage
+from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
 from openjiuwen.core.runner import Runner
 from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
 from openjiuwen.core.single_agent import AgentCard
+from openjiuwen.core.single_agent.interrupt.state import ToolInterruptEntry, ToolInterruptionState
 from openjiuwen.core.single_agent.rail.base import AgentCallbackEvent
 from openjiuwen.harness import DeepAgent, DeepAgentConfig
+from openjiuwen.harness.rails import EvolutionInterruptRail, SkillEvolutionRail
+from openjiuwen.harness.rails.interrupt.interrupt_base import ApproveResult, InterruptResult, RejectResult
 from openjiuwen.harness.rails.security.tool_security_rail import PermissionInterruptRail
 
 from jiuwenswarm.agents.harness.common.rails.ask_user_rail import StructuredAskUserRail
@@ -27,6 +34,7 @@ from jiuwenswarm.agents.harness.common.rails.stream_event_rail import JiuSwarmSt
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.runtime.agent_adapter import interface_deep
+from jiuwenswarm.server.runtime.session import lifecycle as session_lifecycle
 
 
 class _Lifecycle:
@@ -45,8 +53,10 @@ class _Lifecycle:
         }}
         return self.desired
 
-    def capture(self):
-        global_layer = deepcopy(self.desired["permissions"])
+    def capture(self, profile=None):
+        from jiuwenswarm.common.permission_mode import project_permission_profile
+
+        global_layer = project_permission_profile(deepcopy(self.desired["permissions"]), profile)
         effective = compose_host_effective_permissions(
             global_permissions=global_layer, user_permissions={}, session_permissions={},
         )
@@ -79,6 +89,7 @@ class _Lifecycle:
 async def lifecycle(tmp_path, monkeypatch):
     adapter = interface_deep.JiuWenSwarmDeepAdapter()
     adapter.mark_as_session_scoped("lifecycle")
+    adapter._channel_id = "web"
     adapter._session_instance_mode = "agent"
     adapter._session_instance_sub_mode = ""
     adapter._workspace_dir = tmp_path
@@ -165,6 +176,93 @@ async def test_manual_smart_manual_replaces_complete_registered_group(lifecycle,
     for attr in ("_root_context_rail", "_root_permission_queue_rail", "_root_permission_completion_rail"):
         assert getattr(adapter, attr) is None
     await h.request()
+
+
+@pytest.mark.asyncio
+async def test_permission_profile_changes_evolution_approval_on_same_live_agent(lifecycle, monkeypatch, tmp_path):
+    h = lifecycle
+    adapter = h.adapter
+    monkeypatch.setattr(interface_deep, "get_agent_skills_dir", lambda: tmp_path / "skills")
+    adapter._config_base_cache["react"] = {"evolution": {"skill_evolution": True}}
+    await adapter._ensure_active_evolution_rails_registered()
+    evolution, = h.instance.find_rails_by_type((SkillEvolutionRail,))
+    interrupt, = h.instance.find_rails_by_type((EvolutionInterruptRail,))
+    monkeypatch.setattr(interrupt, "_preflight", AsyncMock(return_value=None))
+    read_config = Mock(wraps=interface_deep.get_config)
+    monkeypatch.setattr(interface_deep, "get_config", read_config)
+    # Permission group construction has a separate language-config lookup.
+    monkeypatch.setattr(adapter, "_resolve_user_facing_runtime_language", lambda: "cn")
+    read_config_file = Mock(side_effect=AssertionError("auto-save must use the existing config snapshot"))
+    monkeypatch.setattr("jiuwenswarm.common.config._read_with_retry", read_config_file)
+
+    for mode, permission_enabled, expected_decision in (
+        ("auto", True, InterruptResult),
+        ("manual", False, ApproveResult),
+        ("auto", True, InterruptResult),
+        ("manual", True, InterruptResult),
+    ):
+        h.change(mode)
+        h.desired["permissions"]["enabled"] = permission_enabled
+        h.desired["react"] = {"evolution": {"skill_evolution": True, "auto_save": not permission_enabled}}
+        await h.reload()
+        assert evolution.auto_save is interrupt.auto_save is (not permission_enabled)
+        # Slash commands reuse the registered rail stack through the SDK configurator.
+        await adapter._ensure_active_evolution_rails_registered()
+        assert h.instance.find_rails_by_type((SkillEvolutionRail,)) == [evolution]
+        assert h.instance.find_rails_by_type((EvolutionInterruptRail,)) == [interrupt]
+        assert h.instance.is_registered_rail(interrupt)
+        context = SimpleNamespace(inputs=SimpleNamespace(
+            tool_name="evolve_skill_experiences",
+            tool_args={"subject": {"kind": "skill", "name": "demo"}},
+        ))
+        decision = await interrupt.resolve_interrupt(context, None, None)
+        assert isinstance(decision, expected_decision)
+
+    read_config.assert_not_called()
+    read_config_file.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_full_access_preserves_rejection_of_pending_evolution_approval(lifecycle, monkeypatch, tmp_path):
+    h = lifecycle
+    adapter = h.adapter
+    monkeypatch.setattr(interface_deep, "get_agent_skills_dir", lambda: tmp_path / "skills")
+    adapter._config_base_cache["react"] = {"evolution": {"skill_evolution": True}}
+    await adapter._ensure_active_evolution_rails_registered()
+    interrupt, = h.instance.find_rails_by_type((EvolutionInterruptRail,))
+    monkeypatch.setattr(interrupt, "_preflight", AsyncMock(return_value=None))
+    tool = ToolCall(id="call-evolution", name="evolve_skill_experiences", arguments="{}", type="function")
+    context = SimpleNamespace(inputs=SimpleNamespace(
+        tool_name=tool.name,
+        tool_call=tool,
+        tool_args={"subject": {"kind": "skill", "name": "demo"}},
+    ))
+    question = await interrupt.resolve_interrupt(context, tool, None)
+    assert isinstance(question, InterruptResult)
+    interrupt.stamp_interrupt(question.request)
+    state = ToolInterruptionState(
+        ai_message=AssistantMessage(content="", tool_calls=[tool]),
+        iteration=1,
+        interrupted_tools={tool.id: ToolInterruptEntry(
+            tool_call=tool, interrupt_requests={tool.id: question.request},
+        )},
+    )
+    adapter._config_base_cache["permissions"] = {"enabled": False}
+    with monkeypatch.context() as patch:
+        patch.setattr(h.instance, "_loop_session", Mock(get_state=Mock(return_value=state)))
+        await adapter._ensure_active_evolution_rails_registered()
+        assert interrupt.auto_save is False
+
+    # The SDK clears the saved state before replaying the tool with the answer.
+    with monkeypatch.context() as patch:
+        patch.setattr(h.instance, "_invoke_active", True)
+        adapter._set_active_evolution_auto_save(True)
+        resumed = await interrupt.resolve_interrupt(context, tool, {"action": "reject"})
+        assert isinstance(resumed, RejectResult)
+
+    await h.request()
+    fresh = await interrupt.resolve_interrupt(context, tool, None)
+    assert isinstance(fresh, ApproveResult)
 
 
 async def test_pending_manual_owner_does_not_allocate_smart_binding(lifecycle, monkeypatch):
@@ -540,3 +638,167 @@ async def test_real_capture_overlay_changes_do_not_rebuild_graph(lifecycle, monk
     assert initial == user_epoch == session_epoch
     assert capture(h.adapter)[2]["tools"]["user_tool"] == "deny"
     assert capture(h.adapter)[2]["tools"]["session_tool"] == "allow"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prewarmed, selected", [("default", "full_access"), ("full_access", "default")])
+async def test_first_input_reconciles_prewarm_with_saved_profile(lifecycle, monkeypatch, prewarmed, selected):
+    adapter = lifecycle.adapter
+    monkeypatch.setattr(
+        session_lifecycle, "raw_metadata", lambda _sid: {
+            "channel_id": "web", "permission_selection": {"profile": selected, "revision": 0},
+        },
+    )
+
+    if prewarmed == "full_access":
+        await lifecycle.instance.unregister_rail(adapter._permission_rail)
+        adapter._permission_rail = None
+
+    request = AgentRequest(
+        request_id="first-input", session_id="lifecycle", channel_id="web",
+        req_method=ReqMethod.CHAT_SEND, params={"mode": "agent", "query": "inspect"},
+    )
+    async with adapter._permission_request_admission(request, {"query": "inspect"}):
+        assert adapter._installed_permission_profile() == selected
+        assert lifecycle.permissions() == ([adapter._permission_rail] if selected == "default" else [])
+
+
+@pytest.mark.asyncio
+async def test_enterprise_input_cannot_change_personal_session_permissions(lifecycle, monkeypatch):
+    from jiuwenswarm import enterprise
+
+    monkeypatch.setattr(enterprise, "is_enterprise", lambda: True)
+    adapter = lifecycle.adapter
+    installed = adapter._permission_rail
+    request = AgentRequest(
+        request_id="enterprise-input", session_id="lifecycle", channel_id="web",
+        req_method=ReqMethod.CHAT_SEND, params={"mode": "agent", "query": "inspect"},
+    )
+    async with adapter._permission_request_admission(request, {"query": "inspect"}) as selection:
+        assert selection is None
+    request.params["permission_selection"] = {"profile": "full_access", "revision": None}
+    with pytest.raises(ValueError, match="permission_control_required"):
+        async with adapter._permission_request_admission(request, {"query": "inspect"}):
+            pytest.fail("an unsupported permission change was admitted")
+    assert adapter._permission_rail is installed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy", ["team_name", "mode", "project_id"])
+async def test_first_input_migrates_raw_legacy_selection(lifecycle, monkeypatch, tmp_path, legacy):
+    from jiuwenswarm.server.runtime.session import session_metadata
+
+    sessions = tmp_path / "sessions"
+    monkeypatch.setattr(session_metadata, "get_agent_sessions_dir", lambda: sessions)
+    monkeypatch.setattr(session_lifecycle, "get_agent_sessions_dir", lambda: sessions)
+    monkeypatch.setattr(session_lifecycle, "get_agent_root_dir", lambda: tmp_path)
+    raw = {"session_id": "lifecycle", "channel_id": "web", "user_id": "",
+           "mode": "agent.work.normal", "team_name": "", "project_id": "", "work_mode": "work"}
+    if legacy == "mode":
+        raw[legacy] = "agent"
+    else:
+        raw.pop(legacy)
+    path = sessions / "lifecycle" / "metadata.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    await lifecycle.request()
+    session_metadata._METADATA_QUEUE.join()
+    saved = session_lifecycle.raw_metadata("lifecycle")
+    saved.pop("last_user_message_at", None)
+    if saved.get("mode") != raw["mode"]:
+        raw["mode"] = session_metadata.normalize_switchable_session_mode(raw["mode"])
+    assert saved == {**raw, "permission_selection": {"profile": "default", "revision": 1}}
+    assert lifecycle.observed and lifecycle.adapter._installed_permission_profile() == "default"
+
+
+@pytest.mark.asyncio
+async def test_same_profile_selection_refreshes_smart_epoch(lifecycle, monkeypatch):
+    lifecycle.change()
+    await lifecycle.reload()
+    old_rail = lifecycle.adapter._permission_rail
+    selection = {"profile": "automatic", "revision": 0}
+    monkeypatch.setattr(session_lifecycle, "raw_metadata", lambda *_a, **_kw: {
+        "channel_id": "web", "user_id": "owner", "permission_selection": selection,
+    })
+    lifecycle.change()
+    request = AgentRequest(
+        request_id="smart-refresh", session_id="lifecycle", channel_id="web", user_id="owner",
+        req_method=ReqMethod.CHAT_SEND,
+        params={"mode": "agent", "query": "inspect"},
+    )
+    async with lifecycle.adapter._permission_request_admission(request, {"query": "inspect"}) as committed:
+        assert committed is None
+        assert lifecycle.adapter._permission_rail is not old_rail
+        assert lifecycle.adapter._permission_state.permission_epoch == lifecycle.capture()[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel", ["tui", "acp"])
+@pytest.mark.parametrize("stale_selection", [False, True])
+async def test_non_web_config_tightens_graph_without_session_selection(
+    lifecycle, monkeypatch, channel, stale_selection,
+):
+    from openjiuwen.core.sys_operation.config import LocalWorkConfig
+    from openjiuwen.core.sys_operation.sys_operation import (
+        SysOperation,
+        SysOperationCard,
+    )
+
+    from jiuwenswarm.server.runtime.session import session_metadata
+
+    h, adapter = lifecycle, lifecycle.adapter
+    # Full non-Web config reload also rebuilds the model; isolate that unrelated
+    # dependency with the same validated, non-network model used by model tests.
+    model_entry = {"model_name": "test-model", "client_provider": "OpenAI",
+                   "api_base": "https://example.invalid/v1", "api_key": "test-only"}
+    model_catalog = {"default": {"model_client_config": model_entry}}
+    model = interface_deep.build_model_from_entry(model_entry, {})
+    adapter._model = model
+    adapter._default_model_name = "test-model"
+    h.desired["models"] = deepcopy(model_catalog)
+    adapter._config_base_cache["models"] = deepcopy(model_catalog)
+    monkeypatch.setattr(adapter, "_create_model", Mock(return_value=model))
+    adapter._sys_operation_card = SysOperationCard(
+        id=f"non-web-lifecycle-{channel}-{stale_selection}",
+        work_config=LocalWorkConfig(sandbox_root=[str(adapter._workspace_dir)]),
+    )
+    adapter._sys_operation = SysOperation(adapter._sys_operation_card)
+    adapter._channel_id = channel
+    metadata = {"channel_id": channel}
+    if stale_selection:
+        metadata["permission_selection"] = {"profile": "full_access", "revision": 1}
+    original = deepcopy(metadata)
+    monkeypatch.setattr(session_lifecycle, "raw_metadata", lambda *_a, **_k: metadata)
+    write = Mock(side_effect=AssertionError("non-Web input must not initialize a session selection"))
+    monkeypatch.setattr(session_metadata, "commit_session_permission_selection", write)
+    await h.instance.unregister_rail(adapter._permission_rail)
+    adapter._permission_rail = None
+    h.desired["permissions"]["enabled"] = False
+    terminal = AsyncMock(return_value={})
+    monkeypatch.setattr(adapter, "_process_message_impl", terminal)
+    request = AgentRequest(
+        request_id="non-web", session_id="lifecycle", channel_id=channel,
+        req_method=ReqMethod.CHAT_SEND, params={"mode": "agent", "query": "inspect"},
+    )
+    await adapter.process_message_impl(request, {"query": "inspect"})
+    assert adapter._installed_permission_profile() == "full_access"
+    h.change("manual")
+    h.desired["models"] = deepcopy(model_catalog)
+    await h.reload()
+    await adapter.process_message_impl(request, {"query": "inspect"})
+    assert adapter._installed_permission_profile() == "default"
+    installed = adapter._permission_rail
+    assert h.instance.is_registered_rail(installed)
+    assert all(rail is installed for rail in h.permissions())
+    assert installed._static_config["enabled"] is True
+    level, _ = installed._engine.evaluate_global_policy_directly("bash", {"command": "true"})
+    assert getattr(level, "value", level) == "ask"
+    event = h.instance.react_agent.agent_callback_manager._get_agent_event(AgentCallbackEvent.BEFORE_TOOL_CALL)
+    active = [info for info in Runner.callback_framework._callbacks.get(event, ())
+              if info.enabled and getattr(info.callback, "__self__", None) is installed]
+    # Both pinned pristine baselines register this legacy-reload hook twice.
+    # Require an active enforcing hook and forbid amplification of that debt.
+    assert 1 <= len(active) <= 2
+    assert terminal.await_count == 2
+    write.assert_not_called()
+    assert metadata == original

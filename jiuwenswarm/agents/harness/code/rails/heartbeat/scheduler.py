@@ -227,8 +227,15 @@ class HeartbeatSchedulerService:
 
     async def _loop(self) -> None:
         while self._running:
+            tick_start_ns = time.monotonic_ns()
             try:
-                await self._tick_once()
+                try:
+                    await self._tick_once()
+                except Exception:
+                    self._record_tick(tick_start_ns, failed=True)
+                    raise
+                else:
+                    self._record_tick(tick_start_ns, failed=False)
                 self._reload_event.clear()
                 try:
                     await asyncio.wait_for(
@@ -242,6 +249,21 @@ class HeartbeatSchedulerService:
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[HeartbeatScheduler] loop error: %s", exc, exc_info=True)
                 await asyncio.sleep(0.5)
+
+    @staticmethod
+    def _record_tick(start_ns: int, *, failed: bool) -> None:
+        """Record one tick span only when it was slow or failed."""
+        try:
+            from jiuwenswarm.runtime_trace.tasks import record_task
+
+            record_task(
+                "task.heartbeat_tick",
+                start_ns,
+                time.monotonic_ns(),
+                failed=failed,
+            )
+        except Exception:  # noqa: BLE001 - tracing never changes scheduling
+            return
 
     async def _tick_once(self) -> None:
         """扫描到期任务并逐个执行调度判断。"""
@@ -643,16 +665,16 @@ class HeartbeatSchedulerService:
         error: str | None = None,
         pause_schedule: bool = False,
         consume_queue: bool = True,
-        before_queue: Callable[[], Awaitable[None]] | None = None,
+        before_queue: Callable[[bool], Awaitable[None]] | None = None,
     ) -> bool:
-        """Complete the exact run reported by the AgentServer execution owner."""
+        """Complete the exact run and report whether it committed before promoting queued work."""
         job = await self._store.get_job(job_id)
         if job is None:
             return False
         if job.run_state.current_run_id != run_id:
             self._active_runs.pop(run_id, None)
             if before_queue is not None:
-                await before_queue()
+                await before_queue(False)
             if consume_queue and job.run_state.current_run_id is None:
                 if job.run_state.queued_run_id is not None and not job.is_terminal():
                     await self._consume_queued_run(job.id)
@@ -694,7 +716,7 @@ class HeartbeatSchedulerService:
         )
         self._active_runs.pop(run_id, None)
         if before_queue is not None:
-            await before_queue()
+            await before_queue(matched)
         if not matched or finished.is_terminal() or not consume_queue:
             return matched
         await self._consume_queued_run(job.id)

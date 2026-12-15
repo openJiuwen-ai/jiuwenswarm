@@ -34,7 +34,7 @@ class GenerateCharacter(Tool):
                     "required": ["shot_ticket", "prompt"],
                     "additionalProperties": False,
                 },
-                properties={"resilience": {"timeout_s": timeout_s}},
+                call_timeout=timeout_s,
                 parallel_safe=False,
             )
         )

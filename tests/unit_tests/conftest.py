@@ -32,6 +32,17 @@ import jiuwenswarm.common.utils as _utils
 
 
 @pytest.fixture
+def isolated_tenant_plane(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Isolate lazy tenant assembly when a test switches AgentServer editions."""
+    from jiuwenswarm.enterprise import plane
+    from jiuwenswarm.enterprise.tenant.tenant_agent_pool import TenantAgentPool
+
+    monkeypatch.setattr(plane, "_PLANE", None)
+    monkeypatch.setattr(plane, "_BUILD_ATTEMPTED", False)
+    monkeypatch.setattr(TenantAgentPool, "_instance", None)
+
+
+@pytest.fixture
 def ttse_plugin_source(tmp_path: Path) -> Path:
     """Copy the versioned contract fixture without requiring local plugin assets."""
     source = Path(__file__).resolve().parents[1] / "fixtures/ttse_plugin"
@@ -162,6 +173,19 @@ def _ensure_agent_checkpointer() -> None:
 @pytest.fixture(autouse=True)
 def _restore_inmemory_checkpointer():
     _ensure_agent_checkpointer()
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _ensure_open_process_kernel():
+    """xdist 同 worker 上若有用例关掉全局 process_kernel，后续 session_paths/canonical_path 会连环 Kernel is closed。
+
+    与 checkpointer 隔离同理：每个用例开始前若发现已关闭则换一个新的 ResourceKernel。
+    """
+    from jiuwenswarm.runtime import kernel as kernel_module
+
+    if getattr(kernel_module._PROCESS_KERNEL, "_closed", False):
+        kernel_module._PROCESS_KERNEL = kernel_module.ResourceKernel()
     yield
 
 

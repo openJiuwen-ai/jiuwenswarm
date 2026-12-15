@@ -30,8 +30,13 @@ import {
   webUIPluginPanelTabKey,
 } from '../node_modules/.cache/webui-plugin-panels/pluginPanelTabs.js';
 import {
+  activateDraftNativeWebUIPanel,
+  activateNativeWebUIPanel,
+  adoptConversationPanelState,
+  clearConversationPluginPanelTabs,
   createWebUIPluginPanelTabsStore,
   getWebUIPluginPanelTabsStore,
+  resetDraftConversationPanelState,
 } from '../node_modules/.cache/webui-plugin-panels/pluginPanelTabsStore.js';
 import {
   openSingleAgentPanel,
@@ -285,6 +290,28 @@ function activatePluginPanel() {
   return store;
 }
 
+test('promoting a draft transfers tabs and preferences and clears the next draft', () => {
+  const restoreDom = installPanelDom();
+  const draft = activatePluginPanel();
+  const before = draft.getState();
+  draft.setExpanded(true);
+  try {
+    adoptConversationPanelState('promoted-session');
+    const promoted = getWebUIPluginPanelTabsStore('conversation.panel.right', 'promoted-session');
+    assert.deepEqual(promoted.getState(), before);
+    assert.equal(promoted.getPreference().expanded, true);
+    assert.equal(createWebUIPluginPanelTabsStore('promoted-session').getPreference().panelId, 'pkg.a|files');
+    assert.deepEqual(draft.getState(), EMPTY_WEBUI_PLUGIN_PANEL_TABS);
+    assert.equal(draft.getPreference().expanded, undefined);
+    resetDraftConversationPanelState();
+    assert.deepEqual(draft.getState(), EMPTY_WEBUI_PLUGIN_PANEL_TABS);
+    promoted.reset();
+  } finally {
+    draft.reset();
+    restoreDom();
+  }
+});
+
 for (const mode of [
   {
     name: 'single agent',
@@ -293,6 +320,7 @@ for (const mode of [
     activeTab: 'singleAgentPanelActiveTab',
     setExpanded: 'setSingleAgentPanelExpanded',
     storageKey: 'jiuwenclaw_single_agent_panel_state',
+    openNative: () => openSingleAgentPanel('browser'),
   },
   {
     name: 'team',
@@ -301,6 +329,7 @@ for (const mode of [
     activeTab: 'teamAreaActiveTab',
     setExpanded: 'setTeamAreaExpanded',
     storageKey: 'jiuwenclaw_team_panel_state',
+    openNative: () => openTeamPanel('browser'),
   },
 ]) {
   for (const initialTab of ['planning', 'review']) {
@@ -350,6 +379,64 @@ for (const mode of [
       restoreDom();
     }
   });
+
+  test(`${mode.name}: opening a native page updates only the active conversation`, async () => {
+    const restoreDom = installPanelDom();
+    const root = createRoot(document.getElementById('root'));
+    const slotId = 'conversation.panel.right';
+    const sessionId = `${mode.name}-native-open`;
+    const activeStore = getWebUIPluginPanelTabsStore(slotId, sessionId);
+    const otherStore = getWebUIPluginPanelTabsStore(slotId, `${sessionId}-other`);
+    function Probe() {
+      mode.usePanelState(sessionId);
+      return null;
+    }
+    try {
+      for (const store of [activeStore, otherStore]) {
+        store.update((state) => chooseWebUIPluginPanel(state, '', 'pkg.a|files'));
+      }
+      await act(async () => root.render(createElement(Probe)));
+      await act(async () => mode.openNative());
+      assert.equal(activeStore.getState().activeId, null);
+      assert.equal(otherStore.getState().activeId, PLUGIN_A);
+      assert.deepEqual(createWebUIPluginPanelTabsStore(sessionId).getPreference(), {
+        expanded: true, panelId: null, panelIds: ['pkg.a|files'],
+      });
+      await act(async () => activeStore.collapseTemporarily());
+      assert.equal(activeStore.isTemporarilyCollapsed(), true);
+      assert.equal(createWebUIPluginPanelTabsStore(sessionId).getPreference().expanded, true);
+      await act(async () => mode.openNative());
+      assert.equal(activeStore.isTemporarilyCollapsed(), false);
+    } finally {
+      await act(async () => root.unmount());
+      activeStore.reset();
+      otherStore.reset();
+      restoreDom();
+    }
+  });
+
+  test(`${mode.name}: opening a native page activates ownership even when activeMode is false`, async () => {
+    const restoreDom = installPanelDom();
+    const root = createRoot(document.getElementById('root'));
+    const slotId = 'conversation.panel.right';
+    const sessionId = `${mode.name}-inactive-mode-open`;
+    const activeStore = getWebUIPluginPanelTabsStore(slotId, sessionId);
+    function Probe() {
+      mode.usePanelState(sessionId, false);
+      return null;
+    }
+    try {
+      activeStore.update((state) => chooseWebUIPluginPanel(state, '', 'pkg.a|files'));
+      await act(async () => root.render(createElement(Probe)));
+      await act(async () => mode.openNative());
+      assert.equal(activeStore.getState().activeId, null);
+      assert.equal(activeStore.getPreference().expanded, true);
+    } finally {
+      await act(async () => root.unmount());
+      activeStore.reset();
+      restoreDom();
+    }
+  });
 }
 
 for (const request of [
@@ -357,13 +444,13 @@ for (const request of [
   { name: 'team browser', open: () => openTeamPanel('browser') },
   { name: 'artifact', open: () => openArtifactPanel('artifact-1') },
 ]) {
-  test(`opening ${request.name} without a mounted host clears plugin selection`, () => {
+  test(`opening ${request.name} without a mounted host preserves the draft selection`, () => {
     const restoreDom = installPanelDom();
     const store = activatePluginPanel();
     const before = store.getState();
     try {
       request.open();
-      assert.equal(store.getState().activeId, null);
+      assert.equal(store.getState().activeId, PLUGIN_A);
       assert.deepEqual(store.getState().tabs, before.tabs);
     } finally {
       store.reset();
@@ -371,3 +458,65 @@ for (const request of [
     }
   });
 }
+
+test('activateNativeWebUIPanel requires a real sessionId and activateDraftNativeWebUIPanel targets the draft store', () => {
+  const restoreDom = installPanelDom();
+  const slotId = 'conversation.panel.right';
+  const draftStore = getWebUIPluginPanelTabsStore(slotId);
+  const sessionStore = getWebUIPluginPanelTabsStore(slotId, 'session-native-activate');
+  try {
+    draftStore.update((state) => chooseWebUIPluginPanel(state, '', 'pkg.a|files'));
+    sessionStore.update((state) => chooseWebUIPluginPanel(state, '', 'pkg.b|preview'));
+
+    activateNativeWebUIPanel(slotId, '');
+    activateNativeWebUIPanel(slotId, 'new');
+    assert.equal(draftStore.getState().activeId, PLUGIN_A);
+    assert.equal(sessionStore.getState().activeId, PLUGIN_B);
+
+    activateNativeWebUIPanel(slotId, 'session-native-activate', true);
+    assert.equal(sessionStore.getState().activeId, null);
+    assert.equal(sessionStore.getPreference().expanded, true);
+    assert.equal(draftStore.getState().activeId, PLUGIN_A);
+
+    activateDraftNativeWebUIPanel(slotId, true);
+    assert.equal(draftStore.getState().activeId, null);
+    assert.equal(draftStore.getPreference().expanded, true);
+  } finally {
+    draftStore.reset();
+    sessionStore.reset();
+    restoreDom();
+  }
+});
+
+test('panel preferences use localStorage in Electron and sessionStorage in browsers', () => {
+  const restoreDom = installPanelDom();
+  const browserSession = 'storage-browser-session';
+  const desktopSession = 'storage-electron-session';
+  const key = (id) => `jiuwenswarm:conversation-panel:state:${id}`;
+  try {
+    const browserStore = getWebUIPluginPanelTabsStore('conversation.panel.right', browserSession);
+    browserStore.update((state) => chooseWebUIPluginPanel(state, '', 'pkg.a|files'));
+    browserStore.setExpanded(true);
+    assert.ok(window.sessionStorage.getItem(key(browserSession)));
+    assert.equal(window.localStorage.getItem(key(browserSession)), null);
+    clearConversationPluginPanelTabs(browserSession);
+    assert.equal(window.sessionStorage.getItem(key(browserSession)), null);
+
+    window.jiuwenDesktop = { isElectron: true };
+    const desktopStore = getWebUIPluginPanelTabsStore('conversation.panel.right', desktopSession);
+    desktopStore.update((state) => chooseWebUIPluginPanel(state, '', 'pkg.b|preview'));
+    desktopStore.setExpanded(true);
+    assert.ok(window.localStorage.getItem(key(desktopSession)));
+    assert.equal(window.sessionStorage.getItem(key(desktopSession)), null);
+    assert.deepEqual(createWebUIPluginPanelTabsStore(desktopSession).getPreference(), {
+      expanded: true,
+      panelId: 'pkg.b|preview',
+      panelIds: ['pkg.b|preview'],
+    });
+    clearConversationPluginPanelTabs(desktopSession);
+    assert.equal(window.localStorage.getItem(key(desktopSession)), null);
+  } finally {
+    delete window.jiuwenDesktop;
+    restoreDom();
+  }
+});

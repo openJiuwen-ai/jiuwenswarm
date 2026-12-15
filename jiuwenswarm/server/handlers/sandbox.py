@@ -26,7 +26,7 @@ from jiuwenswarm.common.schema.agent import AgentResponse
 from jiuwenswarm.server.context import RequestContext
 from jiuwenswarm.server.runtime.agent_adapter.sysop_builder import (
     build_filesystem_policy,
-    build_yuanrong_sandbox_status_view,
+    build_adx_sandbox_status_view,
     effective_files_from_policy,
     find_auto_managed_match,
     find_nested_files_conflict,
@@ -154,8 +154,8 @@ async def handle_command_sandbox(ctx: RequestContext) -> None:
     其他写动作通过 ``adapter.apply_sandbox_runtime_patch()`` 立即热更,
     不重建 agent.
 
-    当 ``sandbox.type=yuanrong`` 时仅允许 ``status`` (裸 ``/sandbox`` 查看
-    enabled/executor/mounts); 任意子指令一律拒绝。
+    当 ``sandbox.type=adx-environment`` 时仅允许 ``status`` (裸 ``/sandbox`` 查看
+    enabled/runtime/mounts); 任意子指令一律拒绝。
     """
     request = ctx.request
     services = ctx.services
@@ -169,13 +169,13 @@ async def handle_command_sandbox(ctx: RequestContext) -> None:
         _require_sandbox_supported()
         endpoint = get_sandbox_endpoint()
         sandbox_type = str(endpoint.get("type") or "").strip().lower()
-        if sandbox_type == "yuanrong":
+        if sandbox_type == "adx-environment":
             if sub != "status":
                 raise ValueError(
-                    "sandbox.type=yuanrong: only /sandbox (view config) is "
+                    "sandbox.type=adx-environment: only /sandbox (view config) is "
                     "supported; subcommands are disabled"
                 )
-            payload = build_yuanrong_sandbox_status_view()
+            payload = build_adx_sandbox_status_view()
             resp = AgentResponse(
                 request_id=request.request_id,
                 channel_id=request.channel_id,
@@ -468,8 +468,8 @@ async def _handle_sandbox_files_set(
             bucket, path, canonical,
         )
         path = canonical
-    # 拒绝把"自动配置且不可变"的路径 (intrinsic AGENT.md / HEARTBEAT.md /...
-    # / daily_memory / 项目目录 / jiuwenswarm config.yaml) 再次写进
+    # 拒绝把"自动配置且不可变"的路径 (intrinsic AGENT.md / SOUL.md / IDENTITY.md /
+    # USER.md / daily_memory / 项目目录 / jiuwenswarm config.yaml) 再次写进
     # config.yaml::sandbox.files。 它们由 sysop_builder 在每次
     # build_filesystem_policy 时按需重建; 让用户能 add 只会污染配置, 而且
     # 若一个路径同时在 auto-allow 和用户-deny 里 (反之亦然), 实际行为难以

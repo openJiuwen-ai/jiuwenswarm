@@ -450,7 +450,10 @@ export class FakeDocument extends Loadable {
       this.spanOf(para.id)[0] + item.at))).filter(at => at >= start && at < end).map(() => ({}));
   }
 
-  /** Replace ``[start, end)`` of the body's text, as Word does: line breaks make paragraphs, ranges move along. */
+  /**
+   * Replace ``[start, end)`` of the body's text, as Word does: line breaks make paragraphs, ranges move along, and
+   * an empty range where the text goes ends up after it.
+   */
   edit(start: number, end: number, text: string, record = this.changeTrackingMode !== 'Off'): void {
     const removed = this.text.slice(start, end);
     const first = this.paragraphsIn(start, start)[0].spec;
@@ -463,6 +466,10 @@ export class FakeDocument extends Loadable {
     this.paras.splice(this.paras.indexOf(first), this.paras.indexOf(last) - this.paras.indexOf(first) + 1, ...made);
     const delta = text.length - (end - start);
     for (const range of this.ranges) {
+      if (range.start === start && range.end === start) {
+        range.start = range.end = start + text.length;
+        continue;
+      }
       const move = (at: number, side: 'start' | 'end') => {
         if (at < end || (start === end && at === start)) {
           return at > start ? (side === 'start' ? start : start + text.length) : at;

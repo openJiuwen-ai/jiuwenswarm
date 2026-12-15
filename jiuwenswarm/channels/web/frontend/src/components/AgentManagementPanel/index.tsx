@@ -14,6 +14,7 @@ import { DefinitionUploadDialog } from './AgentGroupUploadDialog';
 import { GroupCatalogPage } from './GroupCatalogPage';
 import { PendingConnectorModals, usePendingConnectorFlow } from '../ConnectorMarket/usePendingConnectorFlow';
 import { useConnectorStore } from '../../stores/connectorStore';
+import { useSessionStore } from '../../stores/sessionStore';
 import { seedAgentCatalog } from '../../stores/agentCatalogStore';
 import { seedSelectedAgentGroup } from '../../stores/agentGroupCatalogSeed';
 import {
@@ -54,7 +55,10 @@ import {
   mergeAgentGroupDetailWithCatalog,
 } from '../../features/agentManagement';
 import { agentAccessDeniedCopyKey } from '../../features/agentManagement/accessDenied';
+import { clearAgentGroupUnavailable } from '../../features/agentManagement/agentGroupAvailability';
+import { assetIssueKeyForKind, importAssetFromPath } from '../../features/assetTransfer';
 import { AGENT_TAG_OPTIONS } from '../../features/agentManagement/tagOptions';
+import { AGENT_CUSTOM_TAG_MAX_LENGTH } from '../../features/agentManagement/limits';
 import { findDefaultDefinitionFile } from './DefinitionFilePreview';
 import './agentManagement.css';
 import { equipmentListFilter } from '../../features/equipmentMarketplace';
@@ -278,6 +282,7 @@ export function AgentManagementPanel({
     createPendingInstallQueue(),
   );
   const [draft, setDraft] = useState<AgentDraft>(EMPTY_DRAFT);
+  const initialAgentDraft = useRef(EMPTY_DRAFT);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
@@ -311,6 +316,7 @@ export function AgentManagementPanel({
   const [groupUploadError, setGroupUploadError] = useState<string | null>(null);
   const [pendingUninstallGroup, setPendingUninstallGroup] = useState<{ id: string; name: string } | null>(null);
   const [pendingDeleteAgent, setPendingDeleteAgent] = useState<{ id: string; name: string } | null>(null);
+  const [pendingUninstallAgent, setPendingUninstallAgent] = useState<{ id: string; name: string } | null>(null);
   const catalogRevisionRef = useRef(0);
   const skillsRevisionRef = useRef(0);
   const panelMountedRef = useRef(false);
@@ -368,6 +374,19 @@ export function AgentManagementPanel({
       showActionNotice(message, true);
     }
   }, [showActionNotice]);
+  const showActionSuccess = useCallback((message: string) => {
+    toast.open({
+      id: 'agent-management-action-success',
+      content: message,
+      variant: 'success',
+      position: 'right',
+      // Match the established resource-action success toast surface (skill
+      // install/uninstall, settings save): light-green semantic background.
+      style: { backgroundColor: 'var(--color-feedback-success-toast)' },
+      testId: 'agent-management-action-notice',
+      dataVariant: 'success',
+    });
+  }, []);
   const markBusy = useCallback((id: string) => {
     setBusyIds((current) => {
       if (current.has(id)) return current;
@@ -943,7 +962,7 @@ export function AgentManagementPanel({
 
   const handleInstall = async (
     id: string,
-    options: { includeTeamCompatibility?: boolean; suppressInlineError?: boolean; onError?: (message: string) => void } = {},
+    options: { includeTeamCompatibility?: boolean; suppressInlineError?: boolean; suppressSuccessToast?: boolean; onError?: (message: string) => void } = {},
   ): Promise<InstallOutcome> => {
     markBusy(id);
     setActionNotice(null);
@@ -961,6 +980,13 @@ export function AgentManagementPanel({
         await loadCatalog({ includeTeamCompatibility: true });
       } else {
         await refreshAfterAction(id);
+      }
+      // 安装成功反馈：右上角浅绿底成功 toast（与创建/删除成功提示同一风格）。
+      // 创建/导入流程传入 suppressSuccessToast，避免与「已创建/已导入」提示重复；
+      // failed/uncertain 走错误反馈，queued 为挂起状态，均不弹成功提示。
+      if (!options.suppressSuccessToast) {
+        const installedAgent = catalogRef.current.find(item => item.id === id);
+        showActionSuccess(t('agentManagement.states.installSuccess', { name: installedAgent?.displayName ?? id }));
       }
       return 'installed';
     } catch (error) {
@@ -989,12 +1015,29 @@ export function AgentManagementPanel({
     }
   };
 
-  const handleUninstall = async (id: string) => {
+  const requestUninstallAgent = (id: string) => {
+    const before = state.detail?.id === id ? state.detail : catalogRef.current.find(item => item.id === id);
+    setPendingUninstallAgent({ id, name: before?.displayName ?? id });
+  };
+
+  const confirmUninstallAgent = async () => {
+    if (!pendingUninstallAgent) return;
+    const { id, name } = pendingUninstallAgent;
+    await handleUninstall(id, name);
+    setPendingUninstallAgent(current => (current?.id === id ? null : current));
+  };
+
+  const handleUninstall = async (id: string, name: string) => {
     markBusy(id);
     setActionNotice(null);
     try {
       const fromDetail = view === 'detail' && selectedId === id;
       const result = await client.uninstallDefinition(id);
+      // 卸载成功反馈：右上角浅绿底成功 toast（与安装/创建/删除成功提示同一风格）；
+      // 卸载失败走 catch 的错误提示，不弹成功提示。
+      // 名称直接取 pendingUninstallAgent.name（requestUninstallAgent 已含 detail 兜底），
+      // 不再从 catalogRef 查找——详情页卸载不在 catalog 列表中的专家时不会退化为内部 id
+      showActionSuccess(t('agentManagement.states.uninstallSuccess', { name }));
       if (fromDetail) {
         await loadCatalog();
         goBackToCatalog();
@@ -1022,6 +1065,14 @@ export function AgentManagementPanel({
     },
     [groupSelectedId, loadGroups, openGroupDetail, view],
   );
+
+  // A reinstall restores the AgentGroup for sessions that were blocked by
+  // AGENT_GROUP_NOT_INSTALLED. The chat surface is unmounted on this page, so
+  // release the store directly and then notify any mounted listeners.
+  const announceAgentGroupAvailability = (id: string) => {
+    clearAgentGroupUnavailable(id);
+    window.dispatchEvent(new CustomEvent('agent-group-availability-changed', { detail: { id } }));
+  };
 
   const getSelectableGroup = async (id: string) => {
     const item = [...groupCatalogRef.current, ...groupMineRef.current].find(candidate => candidate.id === id);
@@ -1062,12 +1113,17 @@ export function AgentManagementPanel({
     onUseGroupPrompt?.(item.name, prompt);
   };
 
-  const handleInstallGroup = async (id: string) => {
+  const handleInstallGroup = async (id: string, displayName: string) => {
     markBusy(id);
     setActionNotice(null);
     try {
       await groupClient.installGroup(id);
+      announceAgentGroupAvailability(id);
       await refreshAfterGroupAction(id);
+      // 专家团安装成功反馈：右上角浅绿底成功 toast（与专家安装/创建/删除成功提示同一风格）。
+      // 展示名由调用方（GroupCard/AgentGroupDetailPage）直接传入，不再从 refs 反查；
+      // 安装失败或刷新抛错均走 catch 的错误提示，不会与成功提示同屏
+      showActionSuccess(t('agentManagement.group.states.installSuccess', { name: displayName }));
     } catch (error) {
       showActionError(formatActionError(error, t('agentManagement.group.states.actionError')));
     } finally {
@@ -1082,7 +1138,7 @@ export function AgentManagementPanel({
 
   const confirmUninstallGroup = async () => {
     if (!pendingUninstallGroup) return;
-    const { id } = pendingUninstallGroup;
+    const { id, name } = pendingUninstallGroup;
     markBusy(id);
     setActionNotice(null);
     try {
@@ -1095,6 +1151,9 @@ export function AgentManagementPanel({
         setGroupSelectedId(null);
         setGroupDetail(null);
       }
+      // 专家团卸载成功反馈：右上角浅绿底成功 toast（与专家团安装/专家卸载成功提示同一风格）；
+      // 卸载失败或刷新抛错均走 catch 的错误提示，不会与成功提示同屏
+      showActionSuccess(t('agentManagement.group.states.uninstallSuccess', { name }));
       if (result.notice) { setActionNoticeError(false); setActionNotice(result.notice); }
     } catch (error) {
       showActionError(formatActionError(error, t('agentManagement.group.states.actionError')));
@@ -1114,9 +1173,12 @@ export function AgentManagementPanel({
         showActionError(t('agentManagement.states.connectionUnavailable'));
         return;
       }
+      // 请求指针只在 start 被单飞守卫接受后写入（2026-12-09 修指针残留）：被拒绝的点击
+      // 不得残留 reconnectFlowTargetRef/connectorFlowId，否则在途链的收尾回调会把它当成
+      // 这次请求消费（refreshAfterReconnect 刷错专家、finally 的 busy 判定失准卡死 busy）。
+      if (!reconnectFlow.start(detail.pendingConnectors)) return;
       reconnectFlowTargetRef.current = id;
       setConnectorFlowId(id);
-      reconnectFlow.start(detail.pendingConnectors);
     } catch (error) {
       showActionError(formatActionError(error, t('agentManagement.states.actionError')));
     } finally {
@@ -1128,6 +1190,7 @@ export function AgentManagementPanel({
     setCreateMenuOpen(false);
     setMineKind('agent');
     setDraft(EMPTY_DRAFT);
+    initialAgentDraft.current = EMPTY_DRAFT;
     setEditingId(null);
     setCreateError(null);
     setActionNotice(null);
@@ -1147,12 +1210,20 @@ export function AgentManagementPanel({
     void loadSkills({ includeTeamMarketplace: true });
   };
 
+  // Compare against the values actually loaded into the editor. A rejected
+  // confirmation leaves the current editor and its draft in place.
+  const confirmEditorSwitch = (dirty: boolean, proceed: () => void) => {
+    if (!dirty || window.confirm(t('agentManagement.form.unsavedTabConfirm'))) proceed();
+  };
+
   const handleEdit = async (id: string) => {
     setActionNotice(null);
     setCreateError(null);
     try {
       const detail = state.detail?.id === id ? state.detail : await client.getDefinition(id);
-      setDraft(detailToDraft(detail));
+      const loadedDraft = detailToDraft(detail);
+      initialAgentDraft.current = loadedDraft;
+      setDraft(loadedDraft);
       setEditingId(id);
       setView('create');
       if (state.skillsStatus === 'idle') void loadSkills();
@@ -1166,8 +1237,21 @@ export function AgentManagementPanel({
     setSaving(true);
     setCreateError(null);
     setActionNotice(null);
+    const isEdit = Boolean(editingId);
+    let installOutcome: InstallOutcome | undefined;
     try {
       if (editingId) {
+        // 历史兼容：已创建的超长自定义领域标签在展示与数据中继续保留，
+        // 但再次编辑保存时必须满足长度限制（需缩短或删除超长标签）；
+        // 新建表单的标签已由 AgentTagPicker 输入框 maxLength 限制
+        const overlongTags = draft.customTags.filter(tag => tag.length > AGENT_CUSTOM_TAG_MAX_LENGTH);
+        if (overlongTags.length > 0) {
+          setCreateError(t('agentManagement.form.customTagTooLong', {
+            tags: overlongTags.join('、'),
+            max: AGENT_CUSTOM_TAG_MAX_LENGTH,
+          }));
+          return;
+        }
         await client.updateAgent({ ...draft, id: editingId });
       } else {
         const existingAgents = await client.listCatalog({ filter: 'mine' });
@@ -1178,12 +1262,18 @@ export function AgentManagementPanel({
         }
         const id = draft.id || deriveAgentId(draft.name);
         await client.createAgent({ ...draft, id });
-        await handleInstall(id);
+        installOutcome = await handleInstall(id, { suppressSuccessToast: true });
       }
       await loadCatalog();
       setEditingId(null);
       setMineQuery('');
       setView('mine');
+      // handleInstall 内部捕获安装异常并以 failed/uncertain 返回（不抛出）；
+      // 这两种结果下不弹「已创建」成功提示，避免与错误 toast/内联错误同屏矛盾。
+      // 仅安装成功（installed）或排队挂起（queued）才提示创建成功。
+      if (!isEdit && installOutcome !== 'failed' && installOutcome !== 'uncertain') {
+        showActionSuccess(t('agentManagement.states.createSuccess', { name: draft.name.trim() }));
+      }
     } catch (error) {
       setCreateError(formatActionError(error, t('agentManagement.form.saveError')));
     } finally {
@@ -1208,6 +1298,7 @@ export function AgentManagementPanel({
         id: groupDraft.id || deriveAgentGroupId(groupDraft.name),
       });
       await groupClient.installGroup(result.id);
+      announceAgentGroupAvailability(result.id);
       await loadGroups('mine');
       setGroupMineQuery('');
       setMineKind('group');
@@ -1231,13 +1322,27 @@ export function AgentManagementPanel({
 
   const confirmDeleteAgent = async () => {
     if (!pendingDeleteAgent) return;
-    const { id } = pendingDeleteAgent;
+    const { id, name } = pendingDeleteAgent;
     markBusy(id);
     setActionNotice(null);
     try {
       await client.deleteDefinition(id);
+      // 会话页可能还选着这个专家：不清的话输入栏会一直挂着已删除的专家，发消息也会
+      // 因为携带不存在的专家 id 而报错。「使用/快捷输入」入口写入的是
+      // runtimePackageName，所以按定义 id + runtimePackageName 双标识匹配。
+      // 放在 loadCatalog 之前：删除成功即生效，不依赖目录刷新结果。
+      const deletedItem = catalogRef.current.find(
+        (entry) => entry.id === id || entry.runtimePackageName === id,
+      );
+      const identities = [...new Set(
+        [id, deletedItem?.runtimePackageName].filter(
+          (value): value is string => typeof value === 'string' && value.trim().length > 0,
+        ),
+      )];
+      useSessionStore.getState().clearAgentSelectionForAgent(identities);
       await loadCatalog();
       setView('mine');
+      showActionSuccess(t('agentManagement.states.deleteSuccess', { name }));
     } catch (error) {
       showActionError(formatActionError(error, t('agentManagement.states.actionError')));
     } finally {
@@ -1269,15 +1374,20 @@ export function AgentManagementPanel({
     setUploadError(null);
     setGroupUploadError(null);
     try {
-      const result = kind === 'group'
-        ? await groupClient.importGroup(path)
-        : await client.importAgentTemplate(path);
+      // Unified import entry (design contract: two-step import = staged path,
+      // then assets.import). Both dialog channels hand over a staged path:
+      // browser files via upload-temp, desktop local picks via
+      // assets.stage_local. An explicit kind skips server-side sniffing; the
+      // unified adapters delegate to the same package-manager functions the
+      // legacy per-kind methods used.
+      const result = await importAssetFromPath(path, kind === 'group' ? 'agent_group' : 'agent_template');
       let installFailed = false;
       let installOutcomeUnknown = false;
       let installErrorMessage = '';
       if (kind === 'group') {
         try {
           await groupClient.installGroup(result.id);
+          announceAgentGroupAvailability(result.id);
         } catch (installError) {
           // The package is already imported at this point; keep the imported
           // group visible and report "imported but install failed" instead of
@@ -1292,6 +1402,7 @@ export function AgentManagementPanel({
       } else {
         const outcome = await handleInstall(result.id, {
           suppressInlineError: true,
+          suppressSuccessToast: true,
           onError: (message) => { installErrorMessage = message; },
         });
         installFailed = outcome === 'failed';
@@ -1323,10 +1434,16 @@ export function AgentManagementPanel({
         setUploadError(null);
         setGroupUploadDialogOpen(false);
         setView('mine');
-        showActionNotice(t(kind === 'group' ? 'agentManagement.group.states.uploadSuccess' : 'agentManagement.states.uploadSuccess', { id: result.id }));
+        showActionSuccess(t(kind === 'group' ? 'agentManagement.group.states.uploadSuccess' : 'agentManagement.states.uploadSuccess', { id: result.id }));
       }
     } catch (error) {
-      const message = formatActionError(error, t(kind === 'group' ? 'agentManagement.group.states.uploadError' : 'agentManagement.states.uploadError'));
+      // Import failures carrying an ASSET_* contract code map to precise i18n
+      // guidance (e.g. ASSET_ALREADY_EXISTS tells the user to delete or rename
+      // first); anything else keeps the legacy generic fallback with details.
+      const issueKey = assetIssueKeyForKind(error, kind);
+      const message = issueKey === 'assetTransfer.errors.requestFailed'
+        ? formatActionError(error, t(kind === 'group' ? 'agentManagement.group.states.uploadError' : 'agentManagement.states.uploadError'))
+        : t(issueKey);
       if (kind === 'group') setGroupUploadError(message);
       else setUploadError(message);
     }
@@ -1615,7 +1732,7 @@ export function AgentManagementPanel({
           onUsePrompt={onUsePrompt}
           onReconnect={handleReconnect}
           onInstall={handleInstall}
-          onUninstall={handleUninstall}
+          onUninstall={requestUninstallAgent}
           onDelete={requestDeleteAgent}
           onEdit={handleEdit}
         />
@@ -1635,7 +1752,10 @@ export function AgentManagementPanel({
           onReloadMcps={loadMcps}
           onInstallSkill={(skill) => handleInstallSkill(skill, showActionError)}
           installingSkillId={busySkillId}
-          onCreateGroup={openGroupCreate}
+          onCreateGroup={() => confirmEditorSwitch(
+            JSON.stringify(draft) !== JSON.stringify(initialAgentDraft.current),
+            openGroupCreate,
+          )}
           onCancel={() => {
             setEditingId(null);
             setDraft(EMPTY_DRAFT);
@@ -1692,7 +1812,10 @@ export function AgentManagementPanel({
           installingSkillId={busySkillId}
           onInstallAgent={(id) => { void handleInstall(id, { includeTeamCompatibility: true }); }}
           installingAgentIds={busyIds}
-          onCreateAgent={openCreate}
+          onCreateAgent={() => confirmEditorSwitch(
+            JSON.stringify(groupDraft) !== JSON.stringify(EMPTY_GROUP_DRAFT),
+            openCreate,
+          )}
           onCancel={() => { setActionNotice(null); setView('mine'); setMineKind('group'); }}
           onSave={handleGroupCreate}
         />
@@ -1748,6 +1871,21 @@ export function AgentManagementPanel({
           }}
           onConfirm={() => {
             void confirmDeleteAgent();
+          }}
+        />
+      ) : null}
+      {pendingUninstallAgent ? (
+        <ConfirmDialog
+          title={t('agentManagement.confirm.uninstallTitle', { name: pendingUninstallAgent.name })}
+          message={t('agentManagement.confirm.uninstallMessage', { name: pendingUninstallAgent.name })}
+          confirmLabel={t('agentManagement.actions.uninstall')}
+          loading={busyIds.has(pendingUninstallAgent.id)}
+          loadingLabel={t('agentManagement.actions.uninstalling')}
+          onCancel={() => {
+            if (!busyIds.has(pendingUninstallAgent.id)) setPendingUninstallAgent(null);
+          }}
+          onConfirm={() => {
+            void confirmUninstallAgent();
           }}
         />
       ) : null}

@@ -18,11 +18,13 @@ from openjiuwen.core.extension.versions import parse_version
 
 from jiuwenswarm.common.paths import get_app_market_dir
 from jiuwenswarm.enterprise.edition import is_enterprise
+from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 from jiuwenswarm.extensions.app_market.app_market.models import AppManifest
 from jiuwenswarm.extensions.app_market.app_market.storage import MarketStorage
 
 from .asset_package_builder import PackageBuildError
 from .asset_publish_adapters import PublishValidationError
+from .asset_publish_context import KEYCLOAK_PUBLISH_KINDS, keycloak_hub_url, publish_token_expired
 from .asset_publish_models import PublishIdentity
 from .asset_publish_service import AssetPublishService
 from .asset_publish_store import PublishStore, PublishStoreError
@@ -117,15 +119,29 @@ def resolve_local_asset(kind: str, local_id: str):
         ]
         if not candidates:
             raise PublishAPIError("RESOURCE_NOT_FOUND")
-        record = ExtensionInstallState.for_install_dir(root).get(local_id)
+        state = ExtensionInstallState.for_install_dir(root)
+        record = state.get(local_id)
+        preferred = (
+            record.version if record is not None else _active_bundle_version(state, local_id)
+        )
         chosen = next(
-            (path for path in candidates if record is not None and path.name == record.version),
+            (path for path in candidates if preferred and path.name == preferred),
             None,
         ) or max(candidates, key=_version_key)
         if not chosen.resolve().is_relative_to(root.resolve()):
             raise PublishAPIError("RESOURCE_NOT_FOUND")
         return chosen
     raise PublishAPIError("INVALID_KIND")
+
+
+def _active_bundle_version(state, bundle_id: str) -> str:
+    """Prefer the loaded bundle version; fall back to the newest installed one."""
+
+    records = [record for record in state.bundles() if record.bundle_id == bundle_id]
+    if not records:
+        return ""
+    active = next((record for record in records if record.active), None)
+    return (active or records[0]).version
 
 
 def _version_key(path: Path) -> tuple[int, int, int, str]:
@@ -259,9 +275,14 @@ class AssetPublishAPI:
         resolver: Callable = resolve_local_asset,
         hub_url: str | None = None,
         skillpack_hub=None,
+        auth_mode: str = "gitcode",
     ):
         from .hub_client import HttpHubTransport
 
+        self.auth_mode = auth_mode
+        if auth_mode == "keycloak":
+            hub_url = keycloak_hub_url(hub_url)
+            state_root = Path(state_root) / "keycloak"
         self.root = Path(state_root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.root.chmod(0o700)
@@ -327,21 +348,25 @@ class AssetPublishAPI:
         return hmac.new(self._secret, value, hashlib.sha256).hexdigest()
 
     @staticmethod
-    def _auth(value: object) -> PublishAuth:
+    def _auth(value: object, *, auth_mode: str = "gitcode") -> PublishAuth:
+        error_code = "PUBLISH_CREDENTIAL_REQUIRED" if auth_mode == "keycloak" else "AUTH_REQUIRED"
         if not isinstance(value, dict):
-            raise PublishAPIError("AUTH_REQUIRED")
+            raise PublishAPIError(error_code)
         if (
             not isinstance(value.get("access_token"), str)
             or not value["access_token"]
             or len(value["access_token"]) > 8192
         ):
-            raise PublishAPIError("AUTH_REQUIRED")
-        if value.get("oauth_provider") not in {"gitcode", "github"}:
-            raise PublishAPIError("AUTH_REQUIRED")
+            raise PublishAPIError(error_code)
+        providers = ("keycloak",) if auth_mode == "keycloak" else ("gitcode", "github")
+        if value.get("oauth_provider") not in providers or (
+            auth_mode == "keycloak" and publish_token_expired(value["access_token"])
+        ):
+            raise PublishAPIError(error_code)
         try:
             return PublishAuth(value["access_token"], value["oauth_provider"])
         except ValueError:
-            raise PublishAPIError("AUTH_REQUIRED") from None
+            raise PublishAPIError(error_code) from None
 
     async def start(self):
         await self.service.start()
@@ -356,12 +381,31 @@ class AssetPublishAPI:
             return _resolve_local_app(local_id, str(gateway_user or ""))
         return self._resolver(kind, local_id)
 
-    async def call(self, method: str, params: dict, *, gateway_user: str) -> dict:
+    def _iam_scope(self, owner: str) -> str:
+        value = json.dumps([
+            "iam", str(self.root.resolve()), self.hub_url, TenantContext.current_tenant_key(), owner,
+        ]).encode()
+        return hmac.new(self._secret, value, hashlib.sha256).hexdigest()
+
+    async def call(
+        self, method: str, params: dict, *, gateway_user: str, iam_owner: str | None = None,
+    ) -> dict:
         forbidden_fields = (
             "path", "scope", "workspace", "hub_url", "market_url", "publisher_id", "user_id"
         )
         if not isinstance(params, dict) or any(k in params for k in forbidden_fields):
             raise PublishAPIError("INVALID_PARAMETERS")
+        keycloak = self.auth_mode == "keycloak"
+        if keycloak:
+            if not iam_owner:
+                raise PublishAPIError("AUTH_REQUIRED")
+            if method in {"describe", "prepare", "records", "local_status"}:
+                kind = params.get("kind")
+                if not isinstance(kind, str) or kind not in KEYCLOAK_PUBLISH_KINDS:
+                    raise PublishAPIError("INVALID_KIND")
+            owner_scope = self._iam_scope(iam_owner)
+        else:
+            owner_scope = None
         if method == "local_status":
             kind, local_id = params.get("kind"), _safe_id(params.get("local_id"))
             if not isinstance(kind, str) or kind not in _PUBLISH_KINDS:
@@ -369,20 +413,26 @@ class AssetPublishAPI:
             # Workspace access remains enforced by the Web/Gateway route and local
             # resolver. This read-only summary never grants Hub account access.
             self._resolve(kind, local_id, gateway_user)
-            return {"state": self.store.local_status(kind, local_id)}
+            return {"state": self.store.local_status(kind, local_id, scope=owner_scope)}
         # Local defaults use workspace access; account records still require Hub auth.
         auth_data = params.get("auth")
-        local_describe = method == "describe" and (
+        local_describe = not keycloak and method == "describe" and (
             auth_data is None
             or (isinstance(auth_data, dict) and auth_data.get("access_token") in (None, ""))
         )
-        auth = None if local_describe else self._auth(auth_data)
-        scope = None if local_describe else self.scope(str(gateway_user or ""), auth_data)
+        if keycloak:
+            auth = self._auth(auth_data, auth_mode=self.auth_mode) if method == "commit" else None
+            scope = owner_scope
+        else:
+            auth = None if local_describe else self._auth(auth_data)
+            scope = None if local_describe else self.scope(str(gateway_user or ""), auth_data)
         member_record_scope = scope
         try:
             pack_request = params.get("kind") == "skillpack" or self.skillpacks.owns(
                 params.get("draft_id") or params.get("operation_id")
             )
+            if keycloak and pack_request:
+                raise PublishAPIError("INVALID_KIND")
             publisher_id = None
             identity_errors = []
             if pack_request and auth is not None:
@@ -426,7 +476,7 @@ class AssetPublishAPI:
                             if pack_request
                             else self.service.records(scope, kind, local_id)
                         ),
-                        "identity_verified": False,
+                        "identity_verified": keycloak,
                     }
                 source = self._resolve(kind, local_id, gateway_user)
                 if method == "describe":
@@ -450,7 +500,7 @@ class AssetPublishAPI:
                             if pack_request
                             else self.service.records(scope, kind, local_id)
                         ),
-                        identity_verified=False,
+                        identity_verified=keycloak,
                     )
                 metadata = params.get("metadata")
                 if not isinstance(metadata, dict):
@@ -470,10 +520,16 @@ class AssetPublishAPI:
                     allowed_fields.add("requires_project")
                 if set(metadata) - allowed_fields:
                     raise PublishAPIError("INVALID_METADATA")
+                version = metadata.get("version", "")
+                if isinstance(source, AppManifest):
+                    # An app is published under the locally registered version.
+                    # The entry page declaration is aligned to it while packaging,
+                    # so the form value cannot change the distributed version.
+                    version = source.version
                 identity = PublishIdentity(
                     kind,
                     metadata.get("asset_name", ""),
-                    metadata.get("version", ""),
+                    version,
                     params.get("target_asset_id") or None,
                 )
                 force = params.get("force", False)

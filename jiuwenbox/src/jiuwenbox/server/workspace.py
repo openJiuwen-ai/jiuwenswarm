@@ -16,5 +16,13 @@ def _effective_user_home() -> Path:
         return Path.home()
 
 
-JIUWENBOX_HOME = _effective_user_home() / ".jiuwenbox"
+def _jiuwenbox_home() -> Path:
+    """Per-process state directory. ``JIUWENBOX_HOME`` isolates worker processes."""
+    override = os.environ.get("JIUWENBOX_HOME", "")
+    if override.strip():
+        return Path(override.strip()).expanduser()
+    return _effective_user_home() / ".jiuwenbox"
+
+
+JIUWENBOX_HOME = _jiuwenbox_home()
 SANDBOX_WORKSPACE = JIUWENBOX_HOME / "workspace"

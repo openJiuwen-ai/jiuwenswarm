@@ -10,8 +10,8 @@ conversation. This module owns only the design-specific seams around it:
   bind the execution context (StoreNodeSpawner, worker base spec, media
   root, channel) the leader's design tools need, plus the
   conversation-round guard for the ``node_run`` tool;
-* the canvas push helpers (``designer.leader.activity`` /
-  ``designer.graph.updated`` / ``designer.run.updated``) the design tools
+* the canvas push helpers (``designer.graph.updated`` /
+  ``designer.run.updated``) the design tools
   emit on the session's websocket.
 
 The designer AgentGroup package ships in-repo
@@ -126,14 +126,14 @@ async def _push_team_event(
     frame would render one bubble per character.
     """
     try:
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
+        from jiuwenswarm.runtime.host_services import send_runtime_push
 
         # Voice tasks execute on an internal channel; their saved Design canvas
         # is still observed through the normal Web session subscription.
         event_channel = channel_id
         if channel_id == "video_tool" and str(payload.get("event_type") or "").startswith("designer."):
             event_channel = "web"
-        await AgentWebSocketServer.get_instance().send_push(
+        await send_runtime_push(
             {
                 "request_id": request_id or f"design-{uuid.uuid4().hex}",
                 "channel_id": event_channel or "web",
@@ -146,28 +146,6 @@ async def _push_team_event(
         logger.debug(
             "[DesignTeamBridge] event push failed: session_id=%s", session_id, exc_info=True
         )
-
-
-async def push_leader_activity(
-    channel_id: str, session_id: str, kind: str, text: str, tool: str = ""
-) -> None:
-    """Push a designer.leader.activity frame (canvas peek contract)."""
-    import time as _time
-
-    await _push_team_event(
-        channel_id,
-        session_id,
-        {
-            "event_type": "designer.leader.activity",
-            "session_id": session_id,
-            "activity": {
-                "kind": kind,
-                "text": text,
-                "tool": tool,
-                "at": int(_time.time() * 1000),
-            },
-        },
-    )
 
 
 def push_graph_update(channel_id: str, session_id: str, graph: dict[str, Any]) -> None:
@@ -234,36 +212,15 @@ def _push_run_update(
     _spawn_push_task(_emit())
 
 
-def activity_text(event: dict[str, Any]) -> str:
-    tool = str(event.get("tool_name") or event.get("tool") or "")
-    if tool:
-        return f"调用 {tool}"
-    return str(event.get("content") or "")[:120]
-
-
 class _DesignRoundBindings:
     """Round-scoped design context bindings (see :meth:`DesignTeamBridge.bind_round`)."""
 
-    def __init__(self, context: Any, channel_id: str, session_id: str) -> None:
+    def __init__(self, context: Any) -> None:
         self._context = context
-        self._channel_id = channel_id
-        self._session_id = session_id
 
     def cleanup(self) -> None:
         """Release the conversation-round guard; the context stays bound."""
         self._context.spawner.conversation_round_active = False
-
-    def push_stage(self, kind: str, text: str, tool: str = "") -> None:
-        """Round-boundary canvas peek lines (the old chat path's progress pair)."""
-        import asyncio as _asyncio
-
-        try:
-            loop = _asyncio.get_running_loop()
-        except RuntimeError:
-            return
-        loop.create_task(
-            push_leader_activity(self._channel_id, self._session_id, kind, text, tool)
-        )
 
 
 class DesignTeamBridge:
@@ -340,12 +297,10 @@ class DesignTeamBridge:
 
             coordinator.media_root = canvas_output_dir(store.get_graph(graph_id))
         # Worker base for the TeamWorkerBackend: derive from the design team's
-        # teammate spec (same enriched-spec source the team chain uses;
-        # idempotent — same session/mode/agent_group inputs), cached on the
-        # design context for every later trigger.
-        await ensure_worker_base_spec(context, session_id)
+        # teammate spec. Refresh when the round's owner/equipment changes.
+        await ensure_worker_base_spec(context, session_id, request=request)
         # Channel binding for tool-emitted canvas events: the authoring tool
-        # (designer_graph_autorun) pushes its stage/graph frames on this
+        # (designer_graph_autorun) pushes its graph frames on this
         # channel so they ride the same websocket as the chat stream.
         context.channel_id = channel_id
         # Conversation-round guard for the leader's node_run tool: while this
@@ -355,31 +310,40 @@ class DesignTeamBridge:
         context.spawner.conversation_round_active = True
         # A user message ends any report-only round left by a finished run.
         context.spawner.report_pending = False
-        return _DesignRoundBindings(context, channel_id, session_id)
+        return _DesignRoundBindings(context)
 
 
-async def ensure_worker_base_spec(context: Any, session_id: str) -> None:
+async def ensure_worker_base_spec(context: Any, session_id: str, *, request: Any = None) -> None:
     """Derive the TeamWorkerBackend base spec onto a bound design context.
 
-    Idempotent — contexts that already carry a spec are left alone. Unit/ST
-    environments without a team manager simply keep the spec unset (the
-    worker path stays unavailable for that round).
+    Reuse a successful binding while owner/equipment remain unchanged. Build
+    replacements before publishing; failed changes cannot retain old tools.
     """
-    if context.worker_base_spec is not None:
+    if context.worker_base_spec is not None and request is None:
         return
     try:
+        from jiuwenswarm.agents.swarm.config import resolve_team_equipment
+        from jiuwenswarm.common.request_identity import web_routing_identity
         from jiuwenswarm.agents.harness.team import get_team_manager
 
+        config_key = (
+            web_routing_identity(getattr(request, "metadata", None) or {}),
+            await asyncio.to_thread(resolve_team_equipment, session_id, request),
+        )
+        if context.worker_base_spec is not None and getattr(context, "worker_config_key", None) == config_key:
+            return
         team_manager = get_team_manager()
         worker_spec = await team_manager.get_swarm_enriched_team_spec(
             session_id=session_id,
             mode=NEW_TEAM_DESIGN,
             agent_group_name=DESIGNER_AGENT_GROUP,
+            request=request,
         )
         context.worker_base_spec = (
             worker_spec.agents.get("teammate") or worker_spec.agents.get("leader")
         )
         context.worker_build_context = worker_spec.build_context
+        context.worker_config_key = config_key
         context.team_name = worker_spec.team_name
         # SDD-0030 expert table (2026-10-14): derived once from the
         # same enriched spec — bare member names resolve against it
@@ -409,6 +373,9 @@ async def ensure_worker_base_spec(context: Any, session_id: str) -> None:
             exc_info=True,
         )
         context.worker_base_spec = None
+        context.worker_build_context = None
+        context.worker_config_key = None
+        context.expert_specs = {}
 
 
 async def ensure_design_context(graph: Any) -> None:
@@ -450,10 +417,8 @@ async def ensure_design_context(graph: Any) -> None:
 
 __all__ = [
     "DESIGNER_AGENT_GROUP",
-    "activity_text",
     "DesignTeamBridge",
     "ensure_design_context",
     "ensure_designer_agent_group_installed",
     "push_graph_update",
-    "push_leader_activity",
 ]

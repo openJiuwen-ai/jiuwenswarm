@@ -45,6 +45,14 @@ export type FetchItemError = {
 
 /** 单服务采集进度（后端 get_fetch_run_status / status.fetch_run_progress[id]）。 */
 export type FetchRunProgress = {
+  vision_processing?: {
+    images_total: number;
+    images_succeeded: number;
+    images_failed: number;
+    images_skipped: number;
+    text_succeeded_image_failed_items?: number;
+    usage: { input_tokens: number; output_tokens: number; unknown_calls: number };
+  };
   service_id: string;
   run_state: FetchRunState;
   progress_percent: number;
@@ -63,6 +71,7 @@ export type FetchRunProgress = {
   created_node_count?: number;
   updated_node_count?: number;
   no_new_content?: boolean;
+  collection_coverage?: { pending_items: number; incomplete_lanes: string[]; speech_configuration_required?: boolean };
   capacity_maintenance?: {
     status: 'succeeded' | 'over_limit' | 'failed';
     limit_bytes?: number;
@@ -158,7 +167,8 @@ export type FetchProvider =
   | 'feishu'
   | 'browser_bookmarks'
   | 'zhihu_reader'
-  | 'toutiao_reader';
+  | 'toutiao_reader'
+  | 'bilibili';
 
 // 后端 _normalize_time_range 接受三种 mode：all（全量）/ recent（近 N 天）/ fixed（时间区间）。
 export type TimeRangeMode = 'all' | 'recent' | 'fixed';
@@ -195,6 +205,9 @@ export type FetchServicePatch = Partial<
 >;
 
 export type PersonalContextConfig = {
+  vision_mode?: 'auto' | 'off';
+  vision_model_ref?: string | null;
+  vision_resolution?: 'disabled' | 'native' | 'auxiliary' | 'text_only';
   configured: boolean;
   /** Read-only host OS metadata. Older servers may omit it. */
   host_platform?: string;
@@ -227,6 +240,19 @@ export type AuthorizationResult = {
   verification_url: string | null;
   expires_at: string | null;
   error: string | null;
+  account?: string | null;
+  error_reason?: string;
+  connection_exists?: boolean;
+  transcription?: {
+    state: 'not_installed' | 'downloading' | 'importing' | 'verifying' | 'ready' | 'failed' | 'cancelled' | 'unavailable';
+    model?: string;
+    local_selected?: boolean;
+    component?: 'model' | 'runtime';
+    downloaded_bytes?: number;
+    total_bytes?: number;
+    reason?: string;
+    import_id?: string;
+  };
 };
 
 // ── Context 图 ────────────────────────────────────────────────────────────
@@ -345,7 +371,7 @@ export const pcApi = {
   getConfig: () =>
     webRequest<PersonalContextConfig>('personal_context.runtime.get_config'),
 
-  patchConfig: (patch: { strategy_profile?: StrategyProfile; max_context_size_mb?: number }) =>
+  patchConfig: (patch: { strategy_profile?: StrategyProfile; max_context_size_mb?: number; vision_mode?: 'auto' | 'off'; vision_model_ref?: string | null }) =>
     webRequest<PersonalContextConfig>(
       'personal_context.runtime.patch_config',
       { patch },
@@ -425,7 +451,7 @@ export const pcApi = {
 
   authorizeProvider: (
     provider: string,
-    credentials?: Record<string, string>,
+    credentials?: Record<string, string> | { cancel: true },
     reauthorize?: boolean,
   ) =>
     webRequest<AuthorizationResult>(
@@ -549,6 +575,7 @@ export const PROVIDER_LABEL_KEYS: Record<FetchProvider, string> = {
   browser_bookmarks: 'personalContext.provider.browserBookmarks',
   zhihu_reader: 'personalContext.provider.zhihuReader',
   toutiao_reader: 'personalContext.provider.toutiaoReader',
+  bilibili: 'personalContext.provider.bilibili',
 };
 
 /**
@@ -561,6 +588,7 @@ export const PROVIDER_ORDER: readonly FetchProvider[] = [
   'browser_bookmarks',
   'zhihu_reader',
   'toutiao_reader',
+  'bilibili',
   'feishu',
   'github',
   'gitcode',

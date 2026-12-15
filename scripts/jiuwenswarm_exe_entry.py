@@ -70,11 +70,49 @@ def _email_mcp_cleanup_exit_code() -> int:
 
 _ENTRY_ARGV = tuple(sys.argv)
 
+
+def _dispatch_core_posix_command() -> str | None:
+    """Handle Core's isolated exec helper before changing the command's cwd."""
+    if os.name != "posix" or not getattr(sys, "frozen", False):
+        return None
+    if sys.argv[1:3] != ["-I", "-S"]:
+        return None
+    if len(sys.argv) < 4:
+        return "Core POSIX command helper path is missing"
+    requested_helper = Path(sys.argv[3])
+    if requested_helper.name != "_posix_command.py":
+        return None
+
+    bundle_dir = getattr(sys, "_MEIPASS", None)
+    if bundle_dir is None:
+        return "Bundle directory for Core POSIX command helper is missing"
+    helper = (Path(bundle_dir) / "openjiuwen/core/sys_operation" / requested_helper.name).resolve()
+    if requested_helper.resolve() != helper:
+        return "Unexpected path for bundled Core POSIX command helper"
+    if not helper.is_file():
+        return "Bundled Core POSIX command helper is missing"
+    if len(sys.argv) < 5 or not sys.argv[4]:
+        return "Core POSIX command helper requires an executable"
+
+    import runpy
+
+    sys.argv[:] = sys.argv[3:]
+    runpy.run_path(str(helper), run_name="__main__")
+    return "Core POSIX command helper returned without executing the command"
+
+
+_CORE_POSIX_HELPER_ERROR = _dispatch_core_posix_command() if __name__ == "__main__" else None
+
 # frozen（PyInstaller 打包）模式下，macOS 双击 .app 启动时 cwd 为 "/"，
 # 导致 openjiuwen 的默认日志路径 "./logs/" 解析为 "/logs/"（只读）。
 # 在任何业务 import 之前，将 cwd 切换到用户数据目录 ~/.jiuwenswarm，
 # 让 openjiuwen 的相对日志路径落到 <data>/logs/，与项目其它运行时数据同根。
-if getattr(sys, "frozen", False) and not is_windows_installer_restore() and not _IS_EMAIL_MCP_CLEANUP:
+_CONFIGURE_FROZEN_RUNTIME = (
+    getattr(sys, "frozen", False)
+    and not is_windows_installer_restore()
+    and not _IS_EMAIL_MCP_CLEANUP
+)
+if _CONFIGURE_FROZEN_RUNTIME and _CORE_POSIX_HELPER_ERROR is None:
     # Skills may need to run bundled Python scripts on machines without an
     # external Python installation.  The frozen executable already supports
     # `jiuwenswarm.exe script.py ...` via the runpy branch below.
@@ -414,12 +452,12 @@ def _show_already_running_message() -> None:
 
 
 
-def _write_child_error(exc: BaseException) -> None:
+def _write_child_error(failure: BaseException | int) -> None:
     """将子进程的未捕获异常写入日志文件。"""
     try:
         from jiuwenswarm.common.startup_diagnostics import write_startup_failure
 
-        write_startup_failure(exc, argv=_ENTRY_ARGV)
+        write_startup_failure(failure, argv=_ENTRY_ARGV)
     except Exception:
         pass
 
@@ -435,7 +473,8 @@ def _write_child_error(exc: BaseException) -> None:
             f.write(f"{'=' * 60}\n")
             f.write(f"argv: {list(_ENTRY_ARGV)}\n")
             # 异常消息可能包含特殊字符，用 replace 处理编码问题
-            error_msg = f"{type(exc).__name__}: {exc}"
+            error_type = "SystemExit" if isinstance(failure, int) else type(failure).__name__
+            error_msg = f"{error_type}: {failure}"
             f.write(f"error: {error_msg}\n")
             tb = traceback.format_exc()
             f.write(tb)
@@ -448,17 +487,6 @@ def _is_desktop_child_invocation() -> bool:
     return any(flag in _ENTRY_ARGV for flag in _CHILD_FLAGS)
 
 
-def _is_nonzero_exit_code(exc: BaseException) -> bool:
-    """Whether an exception carries a non-zero process exit code.
-
-    Accepts ``BaseException`` and inspects ``code`` via ``getattr`` so the
-    ``SystemExit`` symbol never appears in the signature (avoids the
-    ``avoid-using-exit`` check, G.ERR.11).
-    """
-    code = getattr(exc, "code", None)
-    return code not in (None, 0)
-
-
 def _pop_flag(flag: str) -> bool:
     if flag not in sys.argv:
         return False
@@ -466,35 +494,29 @@ def _pop_flag(flag: str) -> bool:
     return True
 
 
-def main() -> None:
+def main() -> int | str | None:
+    if _CORE_POSIX_HELPER_ERROR is not None:
+        return _CORE_POSIX_HELPER_ERROR
     if _IS_EMAIL_MCP_CLEANUP:
-        raise SystemExit(_email_mcp_cleanup_exit_code())
+        return _email_mcp_cleanup_exit_code()
 
     _acquire_windows_app_mutexes()
     try:
         code = _dispatch()
-    except SystemExit as exc:
-        # 被调用的业务模块自行 raise SystemExit（如 desktop_main）。
-        # 非零子进程退出也需要关联到本次桌面启动。正常 CLI 退出不记录。
-        if _is_desktop_child_invocation() and _is_nonzero_exit_code(exc):
-            _write_child_error(exc)
-        raise
-    except KeyboardInterrupt as e:
-        # Ctrl+C 也是正常退出
-        raise SystemExit(0) from e
+    except KeyboardInterrupt:
+        return 0
     except BaseException as exc:
-        # 其他未捕获异常：记录日志后静默退出，避免 PyInstaller exe 弹窗
+        # A child-requested process exit carries its status on a BaseException.
+        if not isinstance(exc, Exception) and hasattr(exc, "code"):
+            if _is_desktop_child_invocation() and getattr(exc, "code", None) not in (None, 0):
+                _write_child_error(exc)
+            raise
         _write_child_error(exc)
-        raise SystemExit(1) from None
+        return 1
 
-    if code is None:
-        return
-
-    # _dispatch 返回退出码，SystemExit 在此（主进程入口）统一 raise（G.ERR.11）。
-    # 与原 raise-SystemExit-in-_dispatch 语义一致：子进程非零退出需关联诊断记录。
     if code and _is_desktop_child_invocation():
-        _write_child_error(SystemExit(code))
-    raise SystemExit(code)
+        _write_child_error(code)
+    return code
 
 
 def _find_bundled_binary(name: str) -> str | None:
@@ -605,14 +627,7 @@ def _ensure_stdio() -> None:
 
 
 def _dispatch() -> int | None:
-    """Resolve the requested entrypoint and return its process exit code.
-
-    The exit code is raised as ``SystemExit`` by the single caller,
-    :func:`main`, so ``_dispatch`` itself never raises ``SystemExit``
-    (G.ERR.11). Branches that previously raised ``SystemExit`` return their
-    exit code; entrypoints that previously returned normally still return
-    ``None``.
-    """
+    """Resolve the requested entrypoint and return its process exit code."""
     # frozen exe (console=False) 主进程的 sys.stdout/stderr 可能为 None
     if getattr(sys, "frozen", False):
         _ensure_stdio()
@@ -680,9 +695,10 @@ def _dispatch() -> int | None:
     if _pop_flag(_DESKTOP_PREPARE_RUNTIME_WORKSPACE):
         # Electron 启动器（无 Python 宿主）用一次性进程完成工作区迁移/补齐，
         # 之后 agent/gateway 通过 JIUWENSWARM_RUNTIME_WORKSPACE_READY=1 跳过。
-        from jiuwenswarm.common.utils import prepare_runtime_workspace
+        from jiuwenswarm.common.utils import ensure_gateway_config, prepare_runtime_workspace
 
         prepare_runtime_workspace(cleanup_stale_descs=False)
+        ensure_gateway_config()
         return None
     if _pop_flag("--desktop-run-app"):
         from jiuwenswarm.app import main as app_main
@@ -726,7 +742,13 @@ def _dispatch() -> int | None:
             if script_abs.exists():
                 sys.argv.remove(script_path)
                 sys.argv[0] = str(script_abs)
-                runpy.run_path(str(script_abs), run_name="__main__")
+                # Match direct Python script execution for imports beside the script.
+                original_sys_path = sys.path
+                sys.path = [str(script_abs.parent), *original_sys_path]
+                try:
+                    runpy.run_path(str(script_abs), run_name="__main__")
+                finally:
+                    sys.path = original_sys_path
                 return 0
 
         if sys.argv[1] == "-m" and len(sys.argv) >= 3:
@@ -768,4 +790,4 @@ def _dispatch() -> int | None:
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

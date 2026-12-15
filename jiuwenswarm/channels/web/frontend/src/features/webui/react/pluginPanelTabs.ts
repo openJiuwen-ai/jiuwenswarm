@@ -9,8 +9,8 @@
  *   `plugin:<panelId>` and activates it.
  * - `plugin:<panelId>` — a tab owned by one discovered plugin; it can be closed like a draft.
  *
- * The state is host memory: conversation switches and panel unmounts keep it through the scoped
- * store, a page reload starts from an empty list because plugins are discovered again.
+ * The conversation store keeps this state through panel unmounts. After a page reload, the
+ * host starts with the remembered active plugin if there is one.
  */
 
 export interface WebUIPluginPanelTabsState {

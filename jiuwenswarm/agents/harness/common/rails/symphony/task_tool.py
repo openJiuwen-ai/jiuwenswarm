@@ -282,7 +282,7 @@ class _ExpertNodeTask(TaskTool):
         subagent.system_prompt_builder.add_section(PromptSection(
             name="symphony_task_assignment",
             content=_NODE_ASSIGNMENT_PROMPT,
-            priority=SystemPromptPriority.TASK_EXECUTION,
+            priority=SystemPromptPriority.TASK_EXECUTION_AND_VERIFICATION,
         ))
         result = await super()._invoke_subagent(
             subagent, subagent_inputs, parent_session_id=parent_session_id, session=session,

@@ -10,6 +10,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from e2a.wire_codec import parse_agent_server_wire_unary
+from jiuwenswarm.server.management import agents as agents_management_module
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server import agent_ws_server as agent_ws_server_module
@@ -622,14 +624,6 @@ async def test_agent_reload_config_preserves_agent_owned_a4p_config(monkeypatch)
         reconfigure,
     )
     monkeypatch.setattr(server._agent_manager, "reload_agents_config", fake_reload)
-    monkeypatch.setattr(
-        "jiuwenswarm.server.transports.ws_sink.encode_agent_response_for_wire",
-        lambda resp, response_id: {
-            "response_id": response_id,
-            "ok": resp.ok,
-            "payload": resp.payload,
-        },
-    )
     from jiuwenswarm.server.runtime import opencode_zen as _opencode_zen
 
     monkeypatch.setattr(_opencode_zen, "warm_zen_free_models", AsyncMock())
@@ -655,7 +649,7 @@ async def test_agent_reload_config_preserves_agent_owned_a4p_config(monkeypatch)
     assert order == ["reload"]
     reconfigure.assert_not_awaited()
     assert request.params["config"] == {"a4p": {"enabled": False}}
-    assert json.loads(ws.sent[-1])["ok"] is True
+    assert parse_agent_server_wire_unary(json.loads(ws.sent[-1])).ok is True
 
 
 @pytest.mark.asyncio
@@ -670,14 +664,6 @@ async def test_agent_reload_config_handler_skips_agent_manager_for_web_ui_scope(
         team_harness_module,
         "stop_all_paused_team_session_runtimes_across_managers",
         stop_paused,
-    )
-    monkeypatch.setattr(
-        "jiuwenswarm.server.transports.ws_sink.encode_agent_response_for_wire",
-        lambda resp, response_id: {
-            "response_id": response_id,
-            "ok": resp.ok,
-            "payload": resp.payload,
-        },
     )
 
     request = AgentRequest(
@@ -701,7 +687,7 @@ async def test_agent_reload_config_handler_skips_agent_manager_for_web_ui_scope(
 
     reload_agents.assert_not_awaited()
     stop_paused.assert_not_awaited()
-    assert json.loads(ws.sent[-1])["ok"] is True
+    assert parse_agent_server_wire_unary(json.loads(ws.sent[-1])).ok is True
 
 
 @pytest.mark.asyncio
@@ -1506,6 +1492,43 @@ async def test_session_admission_reservation_does_not_double_active_count():
 
     assert child._active_session_ids.get("session-a", 0) == 0
     assert child._is_session_active("session-a") is False
+
+
+@pytest.mark.asyncio
+async def test_smart_admission_does_not_conflict_with_own_equipment_change(monkeypatch):
+    from jiuwenswarm.server.runtime.agent_adapter import interface_deep
+
+    child = interface_deep.JiuWenSwarmDeepAdapter()
+    child._is_session_scoped_adapter = True
+    child._parent_session_id = "session-a"
+    child._enable_auto_permission = True
+    monkeypatch.setattr(interface_deep, "get_config", lambda: {})
+    monkeypatch.setattr(child, "_uses_smart_permission_lifecycle", lambda config: True)
+    monkeypatch.setattr(child, "_validate_auto_permission_workspace_request", MagicMock())
+    monkeypatch.setattr(
+        child, "_capture_permission_version", lambda: (child._permission_state.permission_epoch, {}, {})
+    )
+    request = AgentRequest(
+        request_id="first-with-expert", channel_id="web", req_method=ReqMethod.CHAT_SEND,
+        session_id="session-a", params={"agent_template_name": "hive"},
+    )
+
+    async def peer_observes_conflict():
+        return child._has_conflicting_inflight_turn("session-a")
+
+    async with child._permission_request_admission(request, {}):
+        assert child._is_session_active("session-a")
+        assert not child._has_conflicting_inflight_turn("session-a")
+        assert await asyncio.create_task(peer_observes_conflict())
+        child._mark_session_active("session-a")
+        try:
+            assert child._has_conflicting_inflight_turn("session-a")
+        finally:
+            child._unmark_session_active("session-a")
+
+    assert not child._is_session_active("session-a")
+    assert not child._has_conflicting_inflight_turn("session-a")
+    assert not child._permission_admission_reservations
 
 
 @pytest.mark.asyncio

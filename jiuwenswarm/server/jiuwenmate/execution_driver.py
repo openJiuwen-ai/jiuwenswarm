@@ -50,7 +50,7 @@ from jiuwenswarm.server.jiuwenmate.bash_runtime import (
     bind_bash_runtime, close_bash_runtime, shell_environment_guidance,
 )
 from jiuwenswarm.server.jiuwenmate.dropped_stream_retry import install_dropped_stream_retry
-from jiuwenswarm.server.jiuwenmate.vision_runtime import vision_guidance
+from jiuwenswarm.server.jiuwenmate.media.vision_runtime import vision_guidance
 from jiuwenswarm.server.jiuwenmate.lark_cli_runtime import FeishuCliRuntime
 from jiuwenswarm.server.jiuwenmate.agent_mail_runtime import AgentMailRuntimeService
 from jiuwenswarm.server.jiuwenmate.agent_mail_tool import prepare_agent_mail_invocation
@@ -67,6 +67,11 @@ from jiuwenswarm.server.jiuwenmate.permission_approval_repository import Permiss
 from jiuwenswarm.server.jiuwenmate.presentation_package import install_presentation_handoff
 from jiuwenswarm.server.jiuwenmate.workspace_relative_tools import install_office_relative_write_tools
 
+from jiuwenswarm.server.jiuwenmate.private_reasoning import (
+    PrivateReasoningEvent, install_private_reasoning, prepare_private_reasoning_invocation,
+)
+
+install_private_reasoning()
 install_dropped_stream_retry()
 install_office_relative_write_tools()
 install_presentation_handoff()
@@ -124,10 +129,16 @@ class ExecutionHandle:
         self._abort = abort
         self._context: core.PersistentBuildContext | None = None
         self.reason: AbortReason | None = None
+        self.media_tasks: set[asyncio.Task] = set()
 
     async def abort(self, reason: AbortReason) -> None:
         if self.reason is None:
             self.reason = reason
+        media_tasks = tuple(self.media_tasks)
+        for task in media_tasks:
+            task.cancel()
+        if media_tasks:
+            await asyncio.gather(*media_tasks, return_exceptions=True)
         if self._context is not None:
             await self._abort(self._context, reason=reason)
 
@@ -163,7 +174,9 @@ class ExecutionDriver:
         permission_approvals: PermissionApprovalRepository | None = None,
         group_sharing=None,
         swarmchat_service=None,
+        private_reasoning_observer: Callable[[PrivateReasoningEvent], None] | None = None,
     ) -> None:
+        self._private_reasoning_observer = private_reasoning_observer
         self._snapshots = snapshots
         self._swarmchat_service = swarmchat_service
         self._commit_port = commit_port
@@ -214,10 +227,17 @@ class ExecutionDriver:
             spec, context, self._dingtalk_cli_runtime,
             request_input=record.request_input, route_snapshot=record.route_snapshot,
         )
-        return prepare_welink_office_invocation(
+        spec = prepare_welink_office_invocation(
             spec, context, request_input=record.request_input, route_snapshot=record.route_snapshot,
             settings_path=self._windows.db_path,
         )
+        if self._sessions is not None:
+            session = await asyncio.to_thread(self._sessions.get_session, record.namespace_id, record.session_id)
+            if session.conversation.kind == "web_direct":
+                spec = prepare_private_reasoning_invocation(
+                    spec, context, self._sessions, self._private_reasoning_observer,
+                )
+        return spec
 
     async def permission_cleanup_fingerprint(self, record, approval) -> str:
         """Read durable identity; reconstruct legacy records through the same trusted preparation path."""
@@ -250,6 +270,7 @@ class ExecutionDriver:
     async def run(self, state: RequestState, execution: ExecutionRecord, handle: ExecutionHandle) -> str:
         record = state.record
         context = None
+        execution_media = None
         try:
             window_generation = ''
             if self._group_sharing is not None:
@@ -261,6 +282,13 @@ class ExecutionDriver:
                 record.namespace_id, record.agent_id, record.session_id
             )
             office = self._workspaces.path(record.namespace_id, record.agent_id)
+            from jiuwenswarm.server.jiuwenmate.media.execution_media import ExecutionMediaScope
+            inbound_directory = None
+            route = record.route_snapshot
+            if route is not None and route.channel == "welink" and route.source_message_id:
+                from jiuwenswarm.server.jiuwenmate.welink_inbound import welink_media_directory
+                inbound_directory = welink_media_directory(office, route.source_message_id)
+            execution_media = ExecutionMediaScope(session_workspace, inbound_directory=inbound_directory)
             output_dir = session_workspace / "output"
             snapshot = await asyncio.to_thread(
                 self._snapshots, record.namespace_id, record.agent_id, record.config_version
@@ -377,6 +405,8 @@ class ExecutionDriver:
                 ports=ports,
                 system_prompt_addendum="\n\n".join(addenda),
             )
+            from jiuwenswarm.server.jiuwenmate.media.execution_media import SCOPE_KEY as MEDIA_SCOPE_KEY
+            context.extras[MEDIA_SCOPE_KEY] = execution_media
             spec = await self._prepare_runtime_spec(spec, context, record)
             if self._sessions is not None:
                 await asyncio.to_thread(
@@ -410,6 +440,27 @@ class ExecutionDriver:
                 inputs = inputs.model_copy(update={"source": source,
                     "text": trigger.text or ("[附件消息]" if trigger.attachment_refs else "[群消息正文为空]"),
                     "attachment_refs": trigger.attachment_refs})
+                from dataclasses import replace
+                from jiuwenswarm.server.jiuwenmate.media.feishu_inbound_media import prepare_feishu_images
+
+                from jiuwenswarm.server.jiuwenmate.media.execution_media import run_media_stage
+                try:
+                    inbound_images = await run_media_stage(
+                        prepare_feishu_images(replace(record, request_input=inputs), session_workspace), handle)
+                except asyncio.CancelledError:
+                    if handle.reason is not None:
+                        return "cancelled" if handle.reason == "cancel" else "stopped"
+                    raise
+
+                async def check_image_source():
+                    current = await ports.group_chat.current_trigger(context.execution, inputs.trigger_message_id)
+                    if current is None or current.status in {"recalled", "unavailable"}:
+                        raise PersistentAgentError("图片原消息已不可读，请重新发送。", code="TRIGGER_UNAVAILABLE")
+                execution_media.source_guard = check_image_source
+                if inbound_images is not None:
+                    execution_media.inbound = inbound_images
+                    inbound_images.source_guard = check_image_source
+                    inputs = inputs.model_copy(update={"text": inputs.text + "\n\n" + inbound_images.guidance()})
             terminal = None
             approval = (
                 await asyncio.to_thread(
@@ -418,7 +469,7 @@ class ExecutionDriver:
                 if self._permission_approvals is not None
                 else None
             )
-            if approval is not None and handle.reason is not None:
+            if handle.reason is not None:
                 return "cancelled" if handle.reason == "cancel" else "stopped"
             if approval is not None and approval.execution_id != execution.recovery_ref:
                 raise PersistentAgentError("permission pause is not the continuation predecessor", code="CONFLICT")
@@ -456,7 +507,11 @@ class ExecutionDriver:
             return "failed"
         finally:
             try:
-                await close_bash_runtime(context)
+                try:
+                    await close_bash_runtime(context)
+                finally:
+                    if execution_media is not None:
+                        await execution_media.aclose()
             finally:
                 self._queue.forget(record.namespace_id, execution.execution_id)
                 try:

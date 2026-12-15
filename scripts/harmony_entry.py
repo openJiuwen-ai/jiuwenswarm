@@ -128,6 +128,33 @@ def handle_sigterm(signum: int, frame) -> None:
     sys.exit(0)
 
 
+def load_dotenv_with_fallback(dotenv_path: Path) -> None:
+    """Load a .env file, falling back to a handwritten parser.
+
+    Both branches must be BOM-tolerant. The fallback never reaches
+    python-dotenv's parser, so it strips the BOM itself by decoding with
+    ``utf-8-sig``; ``str.strip()`` alone leaves U+FEFF glued to the first key,
+    which silently drops that setting. See issue #7896.
+    """
+    try:
+        from dotenv import load_dotenv
+
+        # utf-8-sig strips a UTF-8 BOM if present; equivalent to plain utf-8 for
+        # BOM-less files.
+        load_dotenv(dotenv_path=dotenv_path, override=True, encoding="utf-8-sig")
+    except ImportError:
+        # Manual dotenv loading fallback.
+        with open(dotenv_path, encoding="utf-8-sig") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                key, _, value = line.partition("=")
+                key = key.strip()
+                value = value.strip().strip('"').strip("'")
+                os.environ[key] = value
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         prog="jiuwenswarm-harmony",
@@ -148,7 +175,10 @@ def main() -> None:
     args = parser.parse_args()
 
     # ─── Environment setup ───
-    home_dir = os.environ.get("JIUWENSWARM_HOME", os.environ.get("JWS_HOME", os.environ.get("HOME", "/storage/Users/currentUser")))
+    home_dir = os.environ.get(
+        "JIUWENSWARM_HOME",
+        os.environ.get("JWS_HOME", os.environ.get("HOME", "/storage/Users/currentUser")),
+    )
     os.environ["HOME"] = home_dir
     os.environ.setdefault("JIUWENSWARM_HOME", home_dir)
     os.environ["JIUWENSWARM_RUNTIME_PLATFORM"] = "harmony"
@@ -179,20 +209,7 @@ def main() -> None:
     if args.dotenv:
         dotenv_path = Path(args.dotenv)
         if dotenv_path.exists():
-            try:
-                from dotenv import load_dotenv
-                load_dotenv(dotenv_path=dotenv_path, override=True)
-            except ImportError:
-                # Manual dotenv loading fallback
-                with open(dotenv_path) as f:
-                    for line in f:
-                        line = line.strip()
-                        if not line or line.startswith("#"):
-                            continue
-                        key, _, value = line.partition("=")
-                        key = key.strip()
-                        value = value.strip().strip('"').strip("'")
-                        os.environ[key] = value
+            load_dotenv_with_fallback(dotenv_path)
 
     # ─── Workspace initialization ───
     print("HARMONY_STARTING:workspace")

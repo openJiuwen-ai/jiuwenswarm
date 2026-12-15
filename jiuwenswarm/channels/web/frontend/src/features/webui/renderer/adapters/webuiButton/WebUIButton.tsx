@@ -54,7 +54,7 @@ export function WebUIButton({ node, context, emit, appearance }: WebUIAdapterPro
   const disabled = p.disabled === true || !context.connected;
   const submit = async (data: Record<string, unknown>) => {
     const result = await emit('ui.click', data);
-    if (result.status === 'sent' && result.receipt?.accepted && typeof node.props.openPanel === 'string') {
+    if (result.status === 'sent' && result.receipt?.accepted === true && typeof node.props.openPanel === 'string') {
       context.openPanel?.(node.props.openPanel);
     }
   };

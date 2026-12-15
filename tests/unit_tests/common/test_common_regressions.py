@@ -353,7 +353,7 @@ async def test_clear_jev_retains_connection_and_other_credentials(tmp_path, monk
     key = JEV_PROVIDER_DEFAULTS[provider]["api_key_env"]
     cleared = await adapter.handle(AgentRequest(
         request_id="clear-key", channel_id="web", session_id="session", req_method=ReqMethod.CONFIG_SAVE_ALL,
-        params={"config": {f"jev_{provider}_api_key": "", "moa_jev_enabled": "false"}},
+        params={"config": {f"jev_{provider}_api_key": ""}},
     ))
     assert cleared.ok is True
     callback.assert_awaited_once()
@@ -364,10 +364,7 @@ async def test_clear_jev_retains_connection_and_other_credentials(tmp_path, monk
     expected_decision = {**original["browser"]["decision"], "mode": "llm", "display_name": ""}
     persisted = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     assert persisted["browser"] == {**original["browser"], "decision": expected_decision}
-    assert persisted["experimental"] == {
-        "multi_model_collaboration_enabled": True,
-        "multi_model_collaboration": {"jev_enabled": False, "verifier_interval": 5},
-    }
+    assert persisted["experimental"] == original["experimental"]
     restored = await adapter.handle(AgentRequest(
         request_id="read-browser", channel_id="web", session_id="session", req_method=ReqMethod.PATH_GET, params={},
     ))
@@ -425,6 +422,18 @@ def test_asr_saved_config_overrides_stale_process_environment(monkeypatch, tmp_p
         monkeypatch.setenv(env_key, 'stale-gateway-value')
     payload = config_service.get_panel()
     assert {key: payload[key] for key in saved} == saved
+
+
+def test_ptc_switch_is_exposed_to_front_panel(monkeypatch, tmp_path):
+    """The packaged front config must expose the PTC feature switch."""
+    monkeypatch.setenv("JIUWENSWARM_PTC_ENABLED", "true")
+    monkeypatch.setattr(config_service, "get_env_file", lambda: tmp_path / ".env")
+    monkeypatch.setattr(config_service, "_read_raw_config", lambda: {})
+
+    payload = config_service.get_panel()
+
+    assert payload["ptc_enabled"] == "true"
+    assert payload["ptc_requires_full_access"] == "true"
 
 @pytest.mark.parametrize("fails", [False, True])
 def test_asr_key_is_decrypted_at_config_owner(monkeypatch, tmp_path, fails):
@@ -530,3 +539,20 @@ def test_format_ws_exception_diagnostics_includes_close_fields():
     assert "rcvd=None" in text
     assert "sent=None" in text
 
+
+
+# --- swarmflow gate overlay lives in the server layer (gateway_adapter) ---
+# R1 零本仓引用不变量禁止 common 层 import enterprise，产键逻辑已迁到
+# server/runtime/gateway_adapter/config_adapter.overlay_swarmflow_gate
+# （用例见 tests/unit_tests/agentserver/test_config_panel_reads.py）。
+# 这里只锁：common handler 自身不产键，响应叠加是 server 层的职责。
+
+
+@pytest.mark.asyncio
+async def test_config_get_common_handler_does_not_emit_swarmflow_gate(panel_config, monkeypatch):
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    channel = SimpleNamespace(send_response=AsyncMock())
+    await handlers.config_get_handler(channel, None, "gate-read", {}, None)
+    payload = channel.send_response.call_args.kwargs["payload"]
+    assert "swarmflow_allowed" not in payload
+    assert "swarmflow_default_enabled" not in payload

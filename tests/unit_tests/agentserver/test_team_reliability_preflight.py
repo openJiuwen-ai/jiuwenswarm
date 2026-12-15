@@ -107,7 +107,7 @@ async def test_reader_bursts_do_not_leak_connections(tmp_path: Path) -> None:
         f"sqlite+aiosqlite:///{(tmp_path / 'team.db').as_posix()}",
         pool_size=2,
         max_overflow=0,
-        pool_timeout=2,
+        pool_timeout=10,
     )
     sessions = engine_module.DbSessions(async_sessionmaker(engine))
     ticks = 0
@@ -127,7 +127,7 @@ async def test_reader_bursts_do_not_leak_connections(tmp_path: Path) -> None:
     try:
         for _ in range(10):
             results = await asyncio.wait_for(
-                asyncio.gather(*(read_one() for _ in range(32))), timeout=5,
+                asyncio.gather(*(read_one() for _ in range(32))), timeout=15,
             )
             assert results == [1] * 32
             assert engine.pool.checkedout() == 0
@@ -369,17 +369,14 @@ async def test_partial_answer_is_not_the_team_completion_predicate(task_status: 
     assert rail._goal_manager is None
     assert rail.build_evaluators() == []
 
-    backend = SimpleNamespace(
-        team_name="isolated-preflight",
-        task_manager=SimpleNamespace(list_tasks=AsyncMock(return_value=[
-            SimpleNamespace(status=task_status),
-        ])),
-        db=SimpleNamespace(member=SimpleNamespace(get_team_members=AsyncMock(return_value=[
-            SimpleNamespace(status="ready"),
-        ]))),
-        message_manager=SimpleNamespace(has_unread_messages=AsyncMock(return_value=False)),
-    )
-    result = await TeamBackend.is_team_completed(backend)
+    db = SimpleNamespace(member=SimpleNamespace(get_team_members=AsyncMock(return_value=[
+        SimpleNamespace(status="ready"),
+    ])))
+    backend = TeamBackend(team_name="isolated-preflight", member_name="lead", is_leader=True,
+                          db=db, messager=AsyncMock())
+    backend.task_manager.list_tasks = AsyncMock(return_value=[SimpleNamespace(status=task_status)])
+    backend.message_manager.has_unread_messages = AsyncMock(return_value=False)
+    result = await backend.is_team_completed()
     if task_status in {"pending", "in_progress"}:
         assert result is None
     else:

@@ -1,6 +1,6 @@
 # WebUI 组件规则规约
 
-最近修订：2026-11-27。关联实现：[F_01](../features/F_01_antd-components.md)、[F_02](../features/F_02_client-capabilities.md)。
+最近修订：2026-12-01。关联实现：[F_01](../features/F_01_antd-components.md)、[F_02](../features/F_02_client-capabilities.md)。
 
 ## 范围与适用条件
 
@@ -39,7 +39,8 @@ Empty、Avatar、Image、Divider、Card、Tag、Panel、FileTree、FilePreview�
 - application.entry 始终保留消费者，首次欢迎 ui.ready 仍只按首访触发。有效 render 可随时显示，clear 关闭当前视图后可重入，渲染失败保持全屏错误；原生 modal dialog 和 inert 阻止底层交互。内容区铺满视口，宽度、背景和留白由插件的 Box 控制。
 - application.sidebar.footer 是应用级 list 槽位，不依赖聊天 session；最多显示 3 个实例，优先显示有效帧，在左侧图标栏底部排列，每个实例最大宽度与侧栏一致、最大高度为 48px，超出内容由实例自身裁剪，宿主为底部保留 12px 间距。侧栏导航区高度不足时独立滚动，footer 位于该滚动区之外，始终完整显示。
 - application.background 是 Gateway 应用级单实例槽位，只接受 MediaSurface 根（槽位规则 strictRoot）。WebUIBackgroundHost 在应用根部全窗口底层挂载该槽位，不接收输入与焦点；宿主策略与消息协议见 [Gateway S_07](../../../../../../../../gateway/extensions_v2/docs/specs/S_07_media-surface.md)。
-- application.splash 同样只接受 MediaSurface 根，由 WebUISplashGate 播放；门控开放前 application.entry 的对话框不弹出，见 [Gateway S_09](../../../../../../../../gateway/extensions_v2/docs/specs/S_09_startup-splash.md)。
+- `application.splash` 只接受 MediaSurface 根，由 WebUISplashGate 播放。每个启动标识最多自动尝试一次，门控开放前 `application.entry` 对话框不弹出。优先使用本轮 WebUI 发布清单，按 `order`、包 ID、视图 ID 升序选取第一项。只有未选中 WebUI 开场时才使用 Gateway 的有效提供者列表，保留停用、自定义顺序和无自定义时的配色优先规则，只取第一项。原有手动预览与主题规则不变。
+- 页面已有本轮索引地址时直接读取其声明。否则 `/extension-splash/hint` 的 `webuiCandidates` 只决定是否等待发布，明确无候选不等待，未知最多等待 3 秒，有候选的发现与准备阶段总计最多 30 秒。候选不授权加载未发布资源。选定前发布通知使旧查询失效，选定后失败、跳过、超时均结束本轮开场。选中包和依赖按发布顺序提前注册，同一激活的普通视图与设置项等配置就绪再开放，不重复注册。
 - application.appearance 只用于声明外观提供者，不渲染内容：WebUISplashGate 的外观准备挂载它并发送不指定包的 `ui.ready`，各包在回执前用 `ops.appearance.apply` 提交外观部件。快照格式、主页品牌位置与首帧记录见 agent-gateway 的 Extension V2 规约 S_08、S_09（EXTV2-GW-16，F_16）。
 - Gateway 包的设置与 AgentServer 包共用 application.settings 与设置目录（S_18、Gateway S_10 第 2 节），没有单独的设置槽位。FileImport 由宿主注入的导入服务（WebUIUploadContext）取得凭据并上传，完成后派发 `ui.change` 的 `upload_id`；没有导入服务时禁用。`webui.download` 由应用根交给桌面保存对话框或下载链接。见 [Gateway S_10](../../../../../../../../gateway/extensions_v2/docs/specs/S_10_application-settings.md)。
 
@@ -79,6 +80,8 @@ Box provides bounded dimensions, padding, background-image fitting and explicit 
 - C-09：`ui.ready` 通常使用空 payload，`application.entry` 接受 `{"reason": "first_visit"}`，均不要求实例已登记。普通交互在目标不存在时返回 `inactive/TARGET_INACTIVE`，
   版本不符返回 `stale/TARGET_INACTIVE`，动作或数据非法返回 `invalid_action/SCHEMA_ERROR`。
   适配器校验目标包的槽位贡献；包、实例、会话身份不做字符串强制转换。
+  同一宿主切换目标时，先释放旧挂载，再登记新挂载，随后才向匹配的插件发送 `ui.ready`。页内视图可以立即提交首帧。
+  Runtime 按槽位挂载记录校验页内绘制目标。视图地址只用于区分自身画面和插件新增实例，不授予绘制权限。
 - C-10：插件 registry 保留已下发树的只读快照，后续原始字典修改不改变已声明事件。
   门禁只保证进入事件链时有效，不锁住 Handler 的整个执行期。
 - C-11：独立前端协议管线只接受 events 节点，拒绝 action 和未知节点字段；规范化树与输入隔离并递归冻结。
@@ -93,7 +96,7 @@ Box provides bounded dimensions, padding, background-image fitting and explicit 
 - C-14：replace、clear、断连、渲染失败或所属消费者释放均使旧节点绑定失效。
   同 revision 重建也分配新的 localFrameId；旧显示确认和失败反馈不能作用于新代次。
 - C-15：每次合法组件回调独立发送，包括值相同且前一个请求未完成的回调。
-  等待回执期间绑定或代次失效时返回 `stale`，不表示服务端副作用已撤销。
+  等待回执期间绑定或代次失效时返回 `stale` 并保留已收到的回执，不表示服务端副作用已撤销。
 - C-16：渲染器只接受规范化节点，插件不能注入 className 或任意 style（Avatar 的受控 style 除外）；独立的宿主外观参数优先于组件默认样式。
   Box/Button 的 unstyled 外观使用原生元素，Button 仍保留禁用、可访问标签与事件派发语义。
 - C-17：WebUI 主题配置仅作用于 Provider 子树，使用宿主语义 token 和语言设置；
@@ -105,7 +108,8 @@ Box provides bounded dimensions, padding, background-image fitting and explicit 
   作为可访问名称及悬停提示；`type="text"` 使用无边框的 text 按钮，hover 背景使用宿主的
   `--color-action-secondary`。聊天头部保留插件声明的文字、图标和变体，不为所有按钮注入刷新图标。
 - C-18：Iframe 仅在内容激活且连接有效时持有浏览上下文；隐藏或断连时卸载 iframe，
-  重新激活或 src 改变后重新加载，不保留旧文档。
+  重新激活或文档地址改变后重新加载，不保留旧文档；仅片段（`#` 之后）变化的地址保持浏览上下文，
+  由浏览器执行同文档导航，插件页面可监听 hashchange 原地更新。
   相对路径与 HTTP(S) 来源均使用不含 `allow-same-origin` 的固定 sandbox；加载提示不覆盖整页、不拦截鼠标。
   插件通过 minWidth 声明最小视口宽度，默认为 0；容器较窄时由外层横向滚动容器承载，
   不再提供宽度模式切换，容器尺寸变化不重建文档；replace 仍整树重建。重新加载操作重建当前文档；新标签页入口打开配置的 src 并隔离 opener。
@@ -195,6 +199,8 @@ Select 与 TreeSelect 的 ui.change 用于承载整体选择值，ui.select 仍�
 和 `npm run test:webui-components`。
 
 ## 显式打开右侧面板
+
+页内插件的槽位声明、事件注册和完整可打包示例见[插件入门](../../../../../../../../extensions_v2/webui/README.md#编写页内-webui-插件)。
 
 Iframe.src、srcDoc、title 的完整多语言规则和 Button.openPanel 字段以 [S_17](../../../../../../../../extensions_v2/docs/specs/S_17_webui-component-props.md) 为准。Button 继续使用 ui.click；明确成功回执后，客户端依据可信源实例派生同包右侧目标。会话范围源使用源实例的会话；application 范围源使用宿主当前会话，没有当前会话时不导航。失活源实例、未渲染目标和拒绝/未知回执不触发导航。后台 replace 不产生导航意图，关闭的插件 Tab 仅在用户显式再次打开时恢复。
 

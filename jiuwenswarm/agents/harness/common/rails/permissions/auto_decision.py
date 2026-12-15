@@ -600,8 +600,11 @@ def terminal_internal_route(
     *,
     subagent_runtime_control_verified: bool = False,
     readonly_binding_verified: bool = False,
+    bound_internal_action: bool = False,
 ) -> DecisionRoute | None:
     """Return the allow route for closed canonical Host actions."""
+    if bound_internal_action and facts.arguments_valid_object and not facts.capability.alias_conflict:
+        return DecisionRoute(ALLOW_LEVEL, "canonical_internal_action_allow", "internal")
     observation_args_valid = (
         session_observation_args_valid(facts.tool_name, facts.untrusted_args)
         if facts.capability.operation_family == "internal_readonly" else None

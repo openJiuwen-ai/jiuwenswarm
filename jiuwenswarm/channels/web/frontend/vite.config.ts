@@ -6,6 +6,7 @@ import { spawn, spawnSync, type ChildProcess } from 'child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'http'
+import { createInterface } from 'node:readline'
 import { pipeline } from 'node:stream/promises'
 import path from 'path'
 import fs from 'fs'
@@ -1954,6 +1955,112 @@ function devFileContentApi(): Plugin {
   }
 }
 
+/** Start app_web for the routes delegated by Vite, or reuse the launcher's Web server. */
+function devWebAccess(): Plugin {
+  let stop: (() => Promise<void>) | undefined
+
+  return {
+    name: 'dev-web-access',
+    apply: 'serve',
+    async configureServer(server) {
+      const httpServer = server.httpServer
+      if (!httpServer) return
+      const webuiPrefix = '/webui/'
+      const splashHint = /^\/extension-splash\/hint(?:\?|$)/
+      const recovery = /^\/system-plugin-recovery(?:\/|\?|$)/
+      const configured = process.env.WORKSWARM_WEB_ACCESS_PORT?.trim()
+      let port: number | undefined
+      let exited = false
+
+      if (configured) {
+        port = Number(configured)
+        if (!/^\d+$/.test(configured) || port < 1 || port > 65535) {
+          await server.close()
+          throw new Error('WORKSWARM_WEB_ACCESS_PORT must be a port between 1 and 65535')
+        }
+      } else {
+        const webArgs = ['run', '--no-sync', 'python', '-m', 'jiuwenswarm.channels.web.app_web', '--vite']
+        const child = spawn('uv', webArgs, {
+          cwd: path.resolve(__dirname, '../../../..'),
+          stdio: ['pipe', 'pipe', 'inherit'],
+          windowsHide: true,
+        })
+        const closed = new Promise<void>((resolve) => child.once('close', () => resolve()))
+        let stopping = false
+        stop = () => {
+          if (!stopping) {
+            stopping = true
+            // Closing stdin also retires Python if Vite itself is interrupted.
+            child.stdin.end()
+            const timeout = setTimeout(() => child.kill('SIGKILL'), 3000)
+            void closed.then(() => clearTimeout(timeout))
+          }
+          return closed
+        }
+        const shutdown = () => { void stop?.() }
+        httpServer.once('close', shutdown)
+        httpServer.once('error', shutdown)
+        httpServer.once('listening', () => httpServer.off('error', shutdown))
+
+        const output = createInterface({ input: child.stdout })
+        try {
+          port = await new Promise<number>((resolve, reject) => {
+            const timeout = setTimeout(() => reject(new Error('app_web startup timed out')), 15000)
+            child.once('error', reject)
+            child.once('exit', (code, signal) => {
+              exited = true
+              const error = new Error(`app_web exited (${signal ?? code})`)
+              if (!stopping) {
+                child.stdin.end()
+                if (port) server.config.logger.error(error.message)
+              }
+              reject(error)
+            })
+            output.once('line', (line) => {
+              clearTimeout(timeout)
+              const boundPort = Number(line)
+              if (!/^\d+$/.test(line) || boundPort < 1 || boundPort > 65535) {
+                reject(new Error('Invalid app_web port'))
+              } else {
+                resolve(boundPort)
+              }
+            })
+            void closed.then(() => clearTimeout(timeout))
+          })
+        } catch (error) {
+          await server.close()
+          throw error
+        }
+      }
+      server.middlewares.use((req, res, next) => {
+        const url = req.url ?? ''
+        const isRecovery = recovery.test(url)
+        if (isRecovery) {
+          // Vite listens on all interfaces. Keep backend restart control on the development machine.
+          const peer = req.socket.remoteAddress
+          if (peer !== '127.0.0.1' && peer !== '::1' && peer !== '::ffff:127.0.0.1') {
+            res.writeHead(403, { 'Cache-Control': 'no-store' })
+            return res.end()
+          }
+        }
+        // A dead child's port can be reused. Fail only these requests, outside Vite's HMR error pipeline.
+        if (!exited || !(isRecovery || url.startsWith(webuiPrefix) || splashHint.test(url))) return next()
+        res.writeHead(503, { 'Cache-Control': 'no-store' })
+        res.end()
+      })
+      const resources = { target: `http://127.0.0.1:${port}` }
+      const proxy = server.config.server.proxy ??= {}
+      proxy[webuiPrefix] = resources
+      proxy[splashHint.source] = resources
+      // Preserve the browser Host for Origin checks and mark the request as proxied to keep the token in Python.
+      proxy[recovery.source] = { ...resources, changeOrigin: false, xfwd: true }
+    },
+    closeBundle() {
+      return stop?.()
+    },
+  }
+}
+
 // https://vitejs.dev/config/
 function portFromEnv(name: string, fallback: number): number {
   const value = Number.parseInt(process.env[name] ?? '', 10)
@@ -1966,11 +2073,13 @@ const webTarget = `http://127.0.0.1:${webPort}`
 // In Vite development, reuse the Python OAuth receiver instead of maintaining
 // a second in-memory handoff implementation.
 const hubOAuthBroker = process.env.JIUWENSWARM_HUB_OAUTH_BROKER_URL
+// Reuse the production Portal proxy when the frontend runs separately under Vite.
+const portalWebTarget = process.env.JIUWENSWARM_PORTAL_WEB_TARGET
 
 export default defineConfig({
   // Both Web editions use root URLs; Electron loads relative local assets.
   base: process.env.ELECTRON === 'true' ? './' : '/',
-  plugins: [suppressWsProxySocketErrors(), devWsTrafficLogger(), devFileContentApi(), react(), svgr()],
+  plugins: [suppressWsProxySocketErrors(), devWsTrafficLogger(), devFileContentApi(), react(), svgr(), devWebAccess()],
   build: {
     rollupOptions: {
       // 双入口：主应用 + 下载气泡页（Electron 以独立 WebContentsView 悬浮加载）。
@@ -2000,6 +2109,7 @@ export default defineConfig({
       allow: [
         searchForWorkspaceRoot(__dirname),
         __dirname,
+        path.resolve(__dirname, '../../../resources/webui'),
         // Full-duplex audio worklets live outside the web frontend root.
         path.resolve(__dirname, '../../../extensions/video_duplex/frontend'),
       ],
@@ -2008,6 +2118,9 @@ export default defineConfig({
     port: frontendPort,
     strictPort: true,
     proxy: {
+      ...(portalWebTarget ? Object.fromEntries(['/portal', '/v1'].map((prefix) => [
+        prefix, { target: portalWebTarget, changeOrigin: false, proxyTimeout: 310_000 },
+      ])) : {}),
       // Gateway platform routes: package assets, file imports and one-time exports (Gateway S_06, S_10).
       ...Object.fromEntries(['/extension-assets', '/extension-uploads', '/extension-downloads'].map((prefix) => [
         prefix, { target: webTarget, changeOrigin: true },

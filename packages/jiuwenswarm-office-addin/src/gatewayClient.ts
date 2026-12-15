@@ -41,9 +41,7 @@ export class GatewayClient {
   private everConnected = false;
   private stopped = false;
 
-  constructor(private readonly appId: string) {
-    window.addEventListener('beforeunload', () => this.disconnect(), { once: true });
-  }
+  constructor(private readonly appId: string) {}
 
   connect(): Promise<void> {
     if (this.stopped) return Promise.reject(new GatewayRequestError('Gateway client has stopped'));
@@ -126,7 +124,8 @@ export class GatewayClient {
   async request(
     method: string, params: JsonObject = {}, options: { stream?: boolean; timeoutMs?: number } = {},
   ): Promise<JsonObject> {
-    await this.connect();
+    // On an open socket the request goes out before this returns, so a page going away still sends its last one.
+    if (this.socket?.readyState !== WebSocket.OPEN) await this.connect();
     const socket = this.socket;
     if (socket?.readyState !== WebSocket.OPEN) throw new GatewayRequestError('Gateway connection is not open');
     const id = `office_${crypto.randomUUID()}`;

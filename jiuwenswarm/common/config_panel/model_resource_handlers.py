@@ -152,27 +152,42 @@ async def model_resource_handler(
         await channel.send_response(ws, req_id, ok=False, error=str(exc), code="BAD_REQUEST")
 
 
-async def session_selection_handler(channel, ws, req_id, params, session_id):
+async def session_selection_handler(
+    channel, ws, req_id, params, session_id, *, agent_request=None, selection_validator=None,
+):
+    from jiuwenswarm.common.model_selection_store import set_session_model_selection, validate_model_mode
     from jiuwenswarm.common.model_routing_registry import ModelSelectionResolver
-    from jiuwenswarm.common.model_selection_store import set_session_model_selection
 
     try:
         params = params or {}
         target = str(params.get("session_id") or session_id or "")
+        model_mode = params.get("model_mode")
         selection = ModelSelection.model_validate(params.get("model_selection"))
+        validate_model_mode(model_mode, selection.type)
         if selection.type == "model_group":
             from jiuwenswarm.common.external_providers import provider
 
             if (provider("session_metadata").get_session_metadata(target) or {}).get("cron_id"):
                 raise ValueError("Scheduled task sessions only support a single model")
-        ModelSelectionResolver().resolve(selection)
-        set_session_model_selection(target, selection)
-        await channel.send_response(ws, req_id, ok=True, payload={"model_selection": selection.model_dump()})
+        if selection_validator is None:
+            ModelSelectionResolver().resolve(selection)
+        else:
+            await selection_validator(selection, agent_request=agent_request)
+        payload = {"model_selection": selection.model_dump()}
+        if model_mode is None:
+            set_session_model_selection(target, selection)
+        else:
+            set_session_model_selection(target, selection, model_mode=model_mode)
+            payload["model_mode"] = model_mode
+        await channel.send_response(ws, req_id, ok=True, payload=payload)
     except Exception as exc:  # noqa: BLE001
         await channel.send_response(ws, req_id, ok=False, error=str(exc), code=getattr(exc, "code", "BAD_REQUEST"))
 
 
-def register_model_resource_handlers(channel, *, on_config_saved=None, agent_client=None, user_id=""):
+def register_model_resource_handlers(
+    channel, *, on_config_saved=None, agent_client=None, user_id="", agent_request=None,
+    selection_validator=None,
+):
     from functools import partial
 
     for method, operation in RESOURCE_OPERATIONS.items():
@@ -180,4 +195,9 @@ def register_model_resource_handlers(channel, *, on_config_saved=None, agent_cli
             model_resource_handler, channel, operation=operation,
             on_config_saved=on_config_saved, agent_client=agent_client, user_id=user_id,
         ))
-    channel.register_method("session.selection.set", partial(session_selection_handler, channel))
+    channel.register_method(
+        "session.selection.set",
+        partial(
+            session_selection_handler, channel, agent_request=agent_request, selection_validator=selection_validator,
+        ),
+    )

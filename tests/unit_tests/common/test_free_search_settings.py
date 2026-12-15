@@ -113,7 +113,7 @@ async def test_removed_flag_does_not_enable_sdk_or_legacy_tools(search_settings,
     from openjiuwen.harness.tools.web import _http, is_free_search_enabled
     from jiuwenswarm.agents.harness.common.tools import mcp_toolkits
     from jiuwenswarm.agents.harness.common.tools.trusted_search_tool_adapter import mcp_free_search
-    from jiuwenswarm.server.runtime.agent_adapter.trusted_web_search import TrustedWebFreeSearchTool
+    from jiuwenswarm.agents.harness.common.tools.trusted_web_search import TrustedWebFreeSearchTool
 
     monkeypatch.setenv(REMOVED_FLAG, "true")
     runner = AsyncMock(side_effect=AssertionError("disabled source dispatched"))

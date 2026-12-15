@@ -1,3 +1,4 @@
+import { withArtifactReferences } from '../features/humanMemberDeliveries';
 /**
  * 聊天状态管理（多 session 版本）
  *
@@ -15,7 +16,6 @@ import {
   ToolCall,
   ToolResult,
   ToolExecution,
-  ToolExecutionStatus,
   AutoReviewerMetadata,
   InterruptResultPayload,
   AskUserQuestionPayload,
@@ -29,10 +29,16 @@ import {
   MediaItem,
 } from '../types';
 import { useTodoStore } from './todoStore';
-import { findActiveTeamLeaderMessage } from '../features/teamLeaderMessages';
+import {
+  findActiveTeamLeaderMessage,
+  isTeamLeaderSegment,
+  reconcileTeamLeaderHistoryMessage,
+  retainLiveTeamLeaderSegments,
+} from '../features/teamLeaderMessages';
 import {
   mergeReviewerProgress,
   mergeToolResultProgress,
+  resolveExecutionStatus,
   shouldDropToolResult,
 } from './toolResultLifecycle';
 import { mergeFileDownloadItems } from '../utils/fileDownloadDedup';
@@ -115,16 +121,6 @@ function createReasoningSegmentId(): string {
 
 function computeTimeoutAt(baseIso: string): string {
   return new Date(Date.parse(baseIso) + TOOL_TIMEOUT_MS).toISOString();
-}
-
-function resolveExecutionStatus(result: ToolResult): ToolExecutionStatus {
-  if (result.pending) {
-    return 'pending';
-  }
-  if (result.timedOut) {
-    return 'timeout';
-  }
-  return result.success ? 'completed' : 'error';
 }
 
 type TaskInputStatus = 'queued' | 'sending' | 'failed' | 'unknown';
@@ -213,6 +209,7 @@ export interface ChatRuntime {
   isProcessing: boolean;
   foregroundIsProcessing: boolean;
   turnRevision: number;
+  /** Counts non-replayed idle updates, including those arriving after a segment final. */
   organizationIsProcessing: boolean;
   activeExecutionId: string | null;
   executionError: string | null;
@@ -226,6 +223,13 @@ export interface ChatRuntime {
   pausedTask: string | null;
   interruptResult: InterruptResultPayload | null;
   switchingMode: boolean;
+  /**
+   * An in-place `mode.set` for this Session is waiting for its outcome. Prompts
+   * wait in `taskQueue` and nothing leaves the queue until it settles, so a
+   * prompt cannot reach the server before the switch the user made first.
+   * Only the commit that set it clears it; runtime resets keep it.
+   */
+  modeSwitchPending: boolean;
   isNewSession: boolean;
   currentStreamContent: string;
   currentStreamId: string | null;
@@ -280,10 +284,11 @@ export interface ChatRuntime {
   /** interruptResult 自动清除定时器，按 session 隔离 */
   interruptResultClearTimer: ReturnType<typeof setTimeout> | null;
   /**
-   * Epoch of the last successful pause/cancel ack that settled this turn.
-   * While set, a lagging runtime-snapshot (session.get_metadata) or a synthetic
-   * resume processing event must not relight foreground processing; the next
-   * real processing_status(true) frame or a new user send clears it.
+   * Epoch of the last authoritative settlement (pause/cancel, lifecycle stop,
+   * Goal stream terminal, or completed live round) for this turn. While set,
+   * a lagging runtime snapshot or synthetic recovery event must not relight foreground
+   * processing; the next real processing_status(true), Goal command, or user
+   * send clears it.
    */
   interruptSettledEpoch: number | null;
 }
@@ -307,6 +312,7 @@ function createEmptyRuntime(): ChatRuntime {
     interruptResult: null,
     interruptSettledEpoch: null,
     switchingMode: false,
+    modeSwitchPending: false,
     isNewSession: false,
     currentStreamContent: '',
     currentStreamId: null,
@@ -353,7 +359,8 @@ function assignMessageRenderKeys(
 ): { messages: Message[]; messageRenderKeySeq: number } {
   let messageRenderKeySeq = runtime.messageRenderKeySeq;
   return {
-    messages: messages.map((message) => {
+    messages: messages.map((rawMessage) => {
+      const message = withArtifactReferences(rawMessage);
       if (message.renderKey) {
         return message;
       }
@@ -388,7 +395,7 @@ interface ChatState {
   removeRuntime: (sessionId: string) => void;
 
   addMessage: (sessionId: string, message: Message) => void;
-  replaceHistoryMessages: (sessionId: string, messages: Message[]) => void;
+  replaceHistoryMessages: (sessionId: string, messages: Message[], retainLiveTeamSegments?: boolean) => void;
   updateMessage: (sessionId: string, id: string, updates: Partial<Message>) => void;
   setLastFinalReply: (sessionId: string, content: string, requestId?: string) => void;
   appendStreamContent: (sessionId: string, content: string, streamKey?: string) => void;
@@ -428,7 +435,11 @@ interface ChatState {
   bumpThinkingAnchor: (sessionId: string) => void;
   setExecutionError: (sessionId: string, error: string | null) => void;
   setAgentGroupUnavailable: (sessionId: string, unavailable: boolean) => void;
-  setProcessing: (sessionId: string, status: boolean, options?: { newTurn?: boolean }) => void;
+  setProcessing: (
+    sessionId: string,
+    status: boolean,
+    options?: { newTurn?: boolean },
+  ) => void;
   setOrganizationProcessing: (sessionId: string, status: boolean) => void;
   setActiveExecutionId: (sessionId: string, executionId: string) => void;
   setThinking: (sessionId: string, status: boolean) => void;
@@ -453,8 +464,8 @@ interface ChatState {
    * 会话生命周期动作（归档/删除）已停掉本轮：后端不会补发终态线帧，
    * 需要在前端显式收尾，否则恢复会话后会一直显示执行中。
    */
-  settleLifecycleStoppedSession: (sessionId: string) => void;
   setSwitchingMode: (sessionId: string, switching: boolean) => void;
+  setModeSwitchPending: (sessionId: string, pending: boolean) => void;
   setNewSession: (sessionId: string, isNew: boolean) => void;
   addToolCall: (
     sessionId: string,
@@ -652,7 +663,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
     });
   },
 
-  replaceHistoryMessages: (sessionId, messages) => {
+  replaceHistoryMessages: (sessionId, messages, retainLiveTeamSegments = false) => {
     if (!sessionId.includes(CONVERSATION_KEY_SEPARATOR)) {
       const teams = new Map<string, Message[]>();
       for (const message of messages) {
@@ -663,7 +674,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
       }
       for (const [teamId, history] of teams) {
         useChatStore.getState().ensureTeamRuntime(sessionId, teamId);
-        useChatStore.getState().replaceHistoryMessages(conversationKey(sessionId, teamId), history);
+        useChatStore.getState().replaceHistoryMessages(conversationKey(sessionId, teamId), history, retainLiveTeamSegments);
       }
       messages = messages.flatMap((message) => {
         if (!message.teamId) return [message];
@@ -678,7 +689,12 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
         clearTimeout(runtime.evolutionStatusClearTimer);
       }
       const assigned = assignMessageRenderKeys(
-        runtime, omitLiveQuestionHistory(sessionId, messages, runtime.pendingQuestions),
+        runtime,
+        omitLiveQuestionHistory(
+          sessionId,
+          retainLiveTeamSegments ? retainLiveTeamLeaderSegments(messages, runtime.messages) : messages,
+          runtime.pendingQuestions,
+        ),
       );
       return {
         runtimes: {
@@ -730,7 +746,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
           [sessionId]: {
             ...runtime,
             messages: runtime.messages.map((msg) =>
-              msg.id === id ? { ...msg, ...updates } : msg
+              msg.id === id ? withArtifactReferences({ ...msg, ...updates }) : msg
             ),
           },
         },
@@ -981,9 +997,12 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
           ...state.runtimes,
           [sessionId]: {
             ...runtime,
-            messages: runtime.messages.map((msg) =>
-              msg.id === targetId ? { ...msg, isStreaming: false, teamStream: undefined } : msg
-            ),
+            messages: runtime.messages.map((msg): Message => msg.id === targetId ? {
+              ...msg,
+              isStreaming: false,
+              teamStream: undefined,
+              ...(isTeamLeaderSegment(msg) ? { teamOutput: { ...msg.teamOutput, state: 'closed' } } : {}),
+            } : msg),
             assistantStreamSplit: true,
           },
         },
@@ -1294,6 +1313,21 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
     });
   },
 
+  setModeSwitchPending: (sessionId, pending) => {
+    set((state) => {
+      const existing = state.runtimes[sessionId];
+      if (existing ? existing.modeSwitchPending === pending : !pending) return state;
+      // A pending switch is recorded even before the Session's runtime exists.
+      const runtime = existing ?? createEmptyRuntime();
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...runtime, modeSwitchPending: pending },
+        },
+      };
+    });
+  },
+
   setCanContinueQueuedSessionMessages: (sessionId, canContinue) => {
     set((state) => {
       const runtime = state.runtimes[sessionId] ?? createEmptyRuntime();
@@ -1424,7 +1458,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
       return {
         runtimes: {
           ...state.runtimes,
-          [sessionId]: { ...runtime, interruptSettledEpoch: Date.now() },
+          [sessionId]: { ...runtime, interruptSettledEpoch: Math.max(Date.now(), (runtime.interruptSettledEpoch ?? 0) + 1) },
         },
       };
     });
@@ -1441,38 +1475,6 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
         },
       };
     });
-  },
-
-  settleLifecycleStoppedSession: (sessionId) => {
-    // Archive/delete cancel the live turn inside the runtime without emitting
-    // the usual terminal frames (chat.processing_status(false) / chat.final).
-    // Close the local turn here, otherwise reopening a restored Session in the
-    // same page keeps its spinner, stop button and open tool cards running
-    // forever (GitCode #6533).
-    if (!get().runtimes[sessionId]) return;
-    // Keep lagging metadata snapshots from relighting the settled turn; the
-    // next real processing_status(true) frame or a new user send clears it.
-    get().markInterruptSettled(sessionId);
-    get().setPaused(sessionId, false);
-    get().setOrganizationProcessing(sessionId, false);
-    get().setProcessing(sessionId, false);
-    get().setThinking(sessionId, false);
-    get().closeReasoning(sessionId);
-    get().stopStreaming(sessionId);
-    // Team-leader bubbles stream outside currentStreamId; stopStreaming does
-    // not close them, so close their cursors explicitly.
-    const messages = get().runtimes[sessionId]?.messages ?? [];
-    for (const message of messages) {
-      if (message.id.startsWith('team-leader-') && message.isStreaming) {
-        get().updateMessage(sessionId, message.id, { isStreaming: false });
-      }
-    }
-    get().clearPermissionQuestions(sessionId);
-    get().clearPendingQuestions(sessionId);
-    // The stopped turn will never deliver a tool_result. Settle its orphan
-    // tool calls now (isProcessing is already false) so they stop rendering as
-    // "执行中"; the next history reload would do the same.
-    get().settleHistoricalToolExecutions(sessionId);
   },
 
   setSwitchingMode: (sessionId, switching) => {
@@ -1954,18 +1956,27 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
       const runtime = state.runtimes[sessionId];
       if (!runtime) return state;
       // History pages may overlap live Team events whose transport IDs differ.
-      const existing = new Set(runtime.messages);
       const history = omitLiveQuestionHistory(sessionId, olderFirst, runtime.pendingQuestions);
-      const incoming = mergeUniqueMessages([...runtime.messages, ...history])
+      const segments = new Map(history.filter(isTeamLeaderSegment).map((message) => [message.id, message]));
+      const matched = new Set<string>();
+      const current = runtime.messages.map((message) => {
+        const segment = segments.get(message.id);
+        if (!segment) return message;
+        matched.add(message.id);
+        // A live row remains visible while this page is still unpublished.
+        return reconcileTeamLeaderHistoryMessage(message, segment, message.historyBatchSeq ?? 0);
+      });
+      const existing = new Set(current);
+      const incoming = mergeUniqueMessages([...current, ...history.filter((message) => !matched.has(message.id))])
         .filter((message) => !existing.has(message));
-      if (!incoming.length) return state;
+      if (!incoming.length && !matched.size) return state;
       const assigned = assignMessageRenderKeys(runtime, incoming);
       return {
         runtimes: {
           ...state.runtimes,
           [sessionId]: {
             ...runtime,
-            messages: [...assigned.messages, ...runtime.messages],
+            messages: [...assigned.messages, ...current],
             messageRenderKeySeq: assigned.messageRenderKeySeq,
           },
         },
@@ -2051,6 +2062,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
         !runtime ||
         runtime.isProcessing ||
         runtime.isPaused ||
+        runtime.modeSwitchPending ||
         runtime.pendingQuestions.length ||
         runtime.taskQueue.some((task) => task.status === 'sending')
       )
@@ -2082,6 +2094,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
         runtime.isPaused ||
         runtime.isLoadingHistory ||
         runtime.switchingMode ||
+        runtime.modeSwitchPending ||
         runtime.pendingQuestions.length
       )
         return state;

@@ -44,7 +44,7 @@ async def test_only_summary_errors_notify_organization_runtime(monkeypatch, sour
     monkeypatch.setattr(team_helpers, "_is_leader_output", lambda chunk: False)
     monkeypatch.setattr(team_helpers, "_is_teammate_output", lambda chunk: True)
     monkeypatch.setattr(team_helpers, "_enrich_teammate_event", lambda parsed, chunk: parsed)
-    monkeypatch.setattr(stream_utils, "parse_stream_chunk", lambda chunk: {
+    monkeypatch.setattr(stream_utils, "decode_stream_chunk", lambda chunk: {
         "event_type": "chat.error", "member_name": "delivery-drafter", "error": "iteration limit",
     })
     org_runtime = SimpleNamespace(notify_summary_member_failure=AsyncMock())
@@ -418,11 +418,19 @@ async def test_expert_spec_snapshots_group_name_without_changing_team_alias(monk
     from jiuwenswarm.agents.harness.team.team_manager import TeamManager
     from jiuwenswarm.agents.swarm import assembly
     from jiuwenswarm.server.runtime import extension_package_manager as catalog
+    from jiuwenswarm.agents.swarm import config as team_config
 
     identity = {"id": "asset", "name": "expert-group", "display_name": "专家团"}
-    monkeypatch.setattr(TeamManager, "load_default_team_spec", lambda _: _FakeSpec("owner"))
+    snapshot = {"mcp": {"servers": [{"name": "enterprise"}]}}
+    resolve = AsyncMock(return_value=snapshot)
+    monkeypatch.setattr(team_config, "resolve_team_config", resolve)
+    def load(_, *, config_base):
+        assert config_base is snapshot
+        return _FakeSpec("owner")
+    monkeypatch.setattr(TeamManager, "load_default_team_spec", load)
     monkeypatch.setattr(catalog, "resolve_agent_group_display_identity", lambda _: identity)
-    monkeypatch.setattr(assembly, "enrich_team_spec_for_swarm", lambda *args, **kwargs: None)
+    enrich = Mock()
+    monkeypatch.setattr(assembly, "enrich_team_spec_for_swarm", enrich)
     spec = await JiuwenExpertTeamLauncher()._build_enriched_spec(
         team_id="expert", session_id="session", agent_group_name="expert-group",
         agent_group_package=SimpleNamespace(capabilities=("analysis",)),
@@ -432,6 +440,8 @@ async def test_expert_spec_snapshots_group_name_without_changing_team_alias(monk
     assert spec.metadata["agent_group_name"] == "expert-group"
     assert spec.metadata["display_name"] == "Team alias"
     assert spec.metadata["capabilities"] == ["analysis"]
+    resolve.assert_awaited_once_with("session")
+    assert enrich.call_args.kwargs["config_base"] is snapshot
 
 
 @pytest.mark.asyncio
@@ -936,7 +946,7 @@ async def test_build_preserves_bootstrap_capabilities_after_swarm_enrichment(
     monkeypatch.setattr(
         TeamManager,
         "load_default_team_spec",
-        lambda _session_id: _FakeSpec("default"),
+        lambda _session_id, **kwargs: _FakeSpec("default"),
     )
 
     def _fake_enrich(spec, **_kwargs):
@@ -969,7 +979,7 @@ async def test_group_lifecycle_rail_is_an_opt_in_leader_spec(monkeypatch, group_
     from jiuwenswarm.agents.swarm.group_org_lifecycle import organization_lifecycle_spec, POLICY
     from openjiuwen.harness.schema.deep_agent_spec import RailSpec
 
-    monkeypatch.setattr(TeamManager, "load_default_team_spec", lambda _: _FakeSpec("default"))
+    monkeypatch.setattr(TeamManager, "load_default_team_spec", lambda _, **kwargs: _FakeSpec("default"))
 
     def _enrich(spec, **_kwargs):
         spec.agents = {
@@ -1215,7 +1225,8 @@ async def test_org_turn_closes_only_owner_processing(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("ending", ["team.idle", "team.completed", "eof", "error"])
-async def test_summary_turn_closes_reasoning_after_an_earlier_final(ending):
+@pytest.mark.parametrize("finalize_fails", [False, True])
+async def test_summary_turn_closes_reasoning_after_an_earlier_final(ending, finalize_fails):
     """A report segment is not the end of a Summary Leader's tool loop."""
     from openjiuwen.agent_teams.runtime.dispatch import RunActionKind
     from openjiuwen.agent_teams.runtime.pool import RuntimeState
@@ -1234,17 +1245,21 @@ async def test_summary_turn_closes_reasoning_after_an_earlier_final(ending):
             if ending == "error":
                 raise RuntimeError("submission failed")
             if ending != "eof":
-                yield SimpleNamespace(payload={"event_type": ending})
+                try:
+                    yield SimpleNamespace(payload={"event_type": ending})
+                finally:
+                    runtime.finalize.assert_not_awaited()
 
     agent = Agent()
     entry = SimpleNamespace(agent=agent, current_session_id="session", state=RuntimeState.PAUSED)
+    entry.interact_gate = SimpleNamespace(close_and_drain=AsyncMock())
     runtime = SimpleNamespace(
         pool=SimpleNamespace(get=AsyncMock(return_value=entry)),
         activate=AsyncMock(return_value=SimpleNamespace(
             agent=agent, action=SimpleNamespace(kind=RunActionKind.RESUME_FROM_PAUSE),
             session=SimpleNamespace(post_run=AsyncMock()),
         )),
-        finalize=AsyncMock(),
+        finalize=AsyncMock(side_effect=RuntimeError("finalize failed") if finalize_fails else None),
     )
     transport = SimpleNamespace(send_push=AsyncMock(return_value=True))
     launcher = JiuwenExpertTeamLauncher(runtime_manager=runtime, push_transport=transport)
@@ -1280,6 +1295,7 @@ async def test_summary_turn_closes_reasoning_after_an_earlier_final(ending):
         channel._track_session_busy(message)
         assert channel.is_session_busy("session") is True
     runtime.finalize.assert_awaited_once()
+    entry.interact_gate.close_and_drain.assert_awaited_once()
     runtime.activate.return_value.session.post_run.assert_awaited_once()
 
 

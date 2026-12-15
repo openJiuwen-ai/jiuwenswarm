@@ -6,7 +6,6 @@ import { useChatStore } from '../../stores/chatStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import {
   formatContextPercent,
-  formatContextLimitTokens,
   formatContextTokens,
   getContextRingPercent,
 } from '../../features/contextUsage/contextUsageModel';
@@ -155,7 +154,7 @@ export function ContextUsageIndicator() {
   const displayRate = rate === null ? notReported : formatContextPercent(rate);
   const ringPercent = rate === null ? null : getContextRingPercent(rate);
   const overviewUsed = used === null ? notReported : formatContextTokens(used);
-  const overviewLimit = limit === null ? notReported : formatContextLimitTokens(limit);
+  const overviewLimit = limit === null ? notReported : formatContextTokens(limit);
   const displayCacheRate = cacheRate === null ? null : formatContextPercent(cacheRate);
   const categories = [
     ...CONTEXT_USAGE_CATEGORY_KEYS.flatMap((key) => {

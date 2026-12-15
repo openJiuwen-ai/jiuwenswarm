@@ -448,7 +448,7 @@ const RsiNodeCard = memo(function RsiNodeCard({
             {rootStageHint}
             <div className="rsi-node__score-line">
               <span className="rsi-node__score-num">--</span>
-              <span className="rsi-node__score-label">分数</span>
+              <span className="rsi-node__score-label">{t('rsi.detail.score')}</span>
             </div>
           </>
         ) : (
@@ -458,7 +458,7 @@ const RsiNodeCard = memo(function RsiNodeCard({
             {shown.map((sl, i) => (
               <div className="rsi-node__score-line" key={i}>
                 <span className="rsi-node__score-num">{sl.value}</span>
-                <span className="rsi-node__score-label">{sl.label}</span>
+                <span className="rsi-node__score-label">{sl.labelKey ? t(sl.labelKey) : sl.label}</span>
               </div>
             ))}
             {overLimit && (

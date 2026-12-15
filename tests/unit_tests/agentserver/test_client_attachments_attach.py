@@ -143,6 +143,12 @@ def test_a_client_whose_resource_another_client_attached_is_told_so_until_it_att
     assert answer(renew(attachment_id, socket="ws-2"))["payload"]["code"] == "NOT_ATTACHED"
 
 
+def test_an_attach_says_whether_it_took_the_resource_from_another_socket() -> None:
+    assert answer(request())["payload"]["took_over"] is False
+    assert answer(request())["payload"]["took_over"] is False  # attached again from the same socket, as on a rename
+    assert answer(request(socket="ws-2"))["payload"]["took_over"] is True  # another window, or a reloaded page
+
+
 def test_after_the_server_forgot_its_attachments_a_renew_is_refused_and_an_attach_works_again() -> None:
     attachment_id = answer(request())["payload"]["attachment_id"]
     get_attachment_directory().close()  # a restarted Worker
@@ -155,12 +161,49 @@ def test_after_the_server_forgot_its_attachments_a_renew_is_refused_and_an_attac
 def test_conversation_messages_are_owner_checked(monkeypatch) -> None:
     from jiuwenswarm.server.control import history_service
 
-    monkeypatch.setattr(history_service, "load_history_page", lambda sid, page: {"messages": [
-        {"role": "assistant", "content": "done", "reasoning_content": "secret"}]})
+    monkeypatch.setattr(history_service, "load_history_cursor_page", lambda sid, cursor: {
+        "messages": [{"role": "assistant", "content": "done", "reasoning_content": "secret"}],
+        "next_cursor": None, "has_more": False})
     page = answer(request(ReqMethod.CLIENT_CONVERSATION_MESSAGES, target_session_id="session-2"))["payload"]
     assert page["messages"][0]["has_reasoning"] is True and "reasoning_content" not in page["messages"][0]
     refused = answer(request(ReqMethod.CLIENT_CONVERSATION_MESSAGES, target_session_id="foreign"))
     assert refused["payload"]["code"] == "NOT_FOUND_OR_FORBIDDEN"
+
+
+def test_conversation_messages_page_back_from_the_cursor_oldest_first(monkeypatch) -> None:
+    from jiuwenswarm.server.control import history_service
+
+    pages = {
+        None: {"messages": [{"role": "assistant", "content": "c"}, {"role": "user", "content": "b"}],
+               "next_cursor": "k1", "has_more": True},
+        "k1": {"messages": [{"role": "user", "content": "a"}], "next_cursor": None, "has_more": False},
+    }
+    monkeypatch.setattr(history_service, "load_history_cursor_page", lambda sid, cursor: pages[cursor])
+    latest = answer(request(ReqMethod.CLIENT_CONVERSATION_MESSAGES, target_session_id="session-2"))["payload"]
+    assert latest == {"messages": [{"role": "user", "content": "b"}, {"role": "assistant", "content": "c"}],
+                      "next_cursor": "k1", "has_more": True}
+    earlier = answer(request(ReqMethod.CLIENT_CONVERSATION_MESSAGES, target_session_id="session-2", cursor="k1"))
+    assert earlier["payload"] == {
+        "messages": [{"role": "user", "content": "a"}], "next_cursor": None, "has_more": False}
+
+
+@pytest.mark.parametrize(("cursor", "failure", "code"), [
+    ("k1", "snapshot", "HISTORY_SNAPSHOT_CHANGED"),
+    ("garbled", "invalid", "INVALID_HISTORY_CURSOR"),
+    (7, None, "INVALID_HISTORY_CURSOR"),
+])
+def test_a_cursor_the_history_no_longer_reads_is_refused_with_its_code(monkeypatch, cursor, failure, code) -> None:
+    from jiuwenswarm.server.control import history_service
+    from jiuwenswarm.server.runtime.session.session_history import HistorySnapshotChanged, InvalidHistoryCursor
+
+    def page(sid, cursor):
+        if failure == "snapshot":
+            raise HistorySnapshotChanged("history was rewritten")
+        raise InvalidHistoryCursor("history cursor is invalid")
+
+    monkeypatch.setattr(history_service, "load_history_cursor_page", page)
+    refused = answer(request(ReqMethod.CLIENT_CONVERSATION_MESSAGES, target_session_id="session-2", cursor=cursor))
+    assert refused["ok"] is False and refused["payload"]["code"] == code
 
 
 @pytest.mark.parametrize("newest", ["session-1", "session-2"])

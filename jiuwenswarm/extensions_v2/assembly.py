@@ -16,6 +16,9 @@ from jiuwenswarm.extensions_v2 import bootstrap
 from jiuwenswarm.common.version import get_runtime_version
 from jiuwenswarm.extensions_v2.session_authorization.service import AuthorizationCaller, SessionAuthorizationService
 from jiuwenswarm.extensions_v2.session_compaction.service import SessionCompactionService
+from jiuwenswarm.extensions_v2.session_tags.dispatch import SessionTagService
+from jiuwenswarm.extensions_v2.event_types.session_queries import SessionQueryError
+from jiuwenswarm.server.runtime.session.query_state import SessionStateReader
 from jiuwenswarm.extensions_v2.config import (
     InstallReportSettings,
     resolve_install_dir, resolve_state_dir, resolve_store_dir,
@@ -41,6 +44,8 @@ class ExtensionAssembly:
     transport: RenderTransport
     compact: SessionCompactionService
     authorization: SessionAuthorizationService
+    tags: SessionTagService
+    state_reader: SessionStateReader | None = None
 
 
 _ASSEMBLY: ExtensionAssembly | None = None
@@ -63,6 +68,9 @@ async def install_extensions(server: Any = None) -> ExtensionAssembly | None:
             settings = await asyncio.to_thread(resolve_install_report_settings)
             store_dir = await asyncio.to_thread(resolve_store_dir)
             state_dir = await asyncio.to_thread(resolve_state_dir)
+            from agent_gateway.common.extension_workspace import prepare_copied_extension_workspace
+
+            await asyncio.to_thread(prepare_copied_extension_workspace, install_dir, report_path)
         except Exception:  # noqa: BLE001 - a broken install layout disables extensions, not the server
             logger.exception("[ExtensionsV2] extension assembly is unavailable")
             return None
@@ -104,13 +112,16 @@ async def install_extensions(server: Any = None) -> ExtensionAssembly | None:
                 assembly.bus,
                 host_version=_host_version(),
                 cleanup_callbacks=(cleanup_package_views, cleanup_package_authorization),
-                host_event_types=lambda bus: bootstrap.register_event_types(bus, assembly.webui),
+                host_event_types=lambda bus: bootstrap.register_event_types(
+                    bus, assembly.webui, state_reader=assembly.state_reader,
+                ),
                 host_handlers=lambda bus: bootstrap.register_handlers(
                     bus,
                     assembly.webui,
                     file_service=getattr(server, "session_workspace_files", None),
                     compact_service=assembly.compact,
                     authorization_service=assembly.authorization,
+                    tag_service=assembly.tags,
                 ),
             )
             if assembly.manager.state_store is not None and assembly.manager.state_dependencies is not None:
@@ -260,8 +271,26 @@ def _build_assembly(
         invocation_guard=lambda ops: manager.registry.is_ready and manager.registry.runtime.is_active_invocation(ops),
     )
     authorization = _build_authorization_service(bus, manager)
+    tags = SessionTagService(
+        bus, invocation_guard=lambda ops: manager.registry.is_ready
+        and manager.registry.runtime.is_active_invocation(ops),
+    )
+
+    def snapshot(session_id: str):
+        # Peek at the existing host runtime; _execution_runtime() may create one.
+        runtime = getattr(server, "_runtime", None)
+        getter = getattr(runtime, "get_session_snapshot", None)
+        current_manager = getattr(server, "_agent_manager", None)
+        if not callable(getter):
+            raise SessionQueryError("STATE_UNAVAILABLE")
+        if current_manager is not None and getattr(runtime, "agent_manager", None) is not current_manager:
+            # Never answer with a previous manager's runtime or create a new one.
+            raise SessionQueryError("STATE_UNAVAILABLE")
+        return getter(session_id)
+
     return ExtensionAssembly(bus=bus, manager=manager, webui=webui, transport=transport,
-                             compact=compact, authorization=authorization)
+                             compact=compact, authorization=authorization, tags=tags,
+                             state_reader=SessionStateReader(snapshot))
 
 
 def _build_authorization_service(bus: ExtensionEventBus, manager: ExtensionManager) -> SessionAuthorizationService:
@@ -307,6 +336,8 @@ async def _activate_installed(
         await manager.load_installed()
     except Exception:  # noqa: BLE001 - one bad package must not disable the rest
         logger.exception("[ExtensionsV2] failed to activate installed packages")
+    if manager.startup_pending:
+        return
     try:
         from jiuwenswarm.extensions_v2.management import containers
 

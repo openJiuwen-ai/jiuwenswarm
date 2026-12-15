@@ -16,9 +16,11 @@ from jiuwenswarm.extensions_v2.event_types.session_end import register_session_e
 from jiuwenswarm.extensions_v2.event_types.session_history import register_session_history_events
 from jiuwenswarm.extensions_v2.event_types.session_start import register_session_start_event
 from jiuwenswarm.extensions_v2.event_types.session_queries import register_session_query_events
+from jiuwenswarm.extensions_v2.event_types.session_state import register_session_state_event
 from jiuwenswarm.extensions_v2.event_types.session_receive import register_session_receive_event
 from jiuwenswarm.extensions_v2.event_types.session_compact import register_session_compact_event
 from jiuwenswarm.extensions_v2.event_types.session_authorize import register_session_authorize_event
+from jiuwenswarm.extensions_v2.event_types.session_tags import register_session_tag_events
 from jiuwenswarm.extensions_v2.event_types.server_run_command import register_server_run_command_event
 from jiuwenswarm.extensions_v2.event_types.session_send import register_session_send_event
 from jiuwenswarm.extensions_v2.event_handlers.session_queries import register_session_query_handlers
@@ -27,13 +29,16 @@ from jiuwenswarm.extensions_v2.handler_ops.session_ops import SessionFileService
 
 if TYPE_CHECKING:
     from openjiuwen.core.events import ExtensionEventBus
+    from jiuwenswarm.server.runtime.session.query_state import SessionStateReader
 
     from jiuwenswarm.extensions_v2.webui.runtime import WebUIRuntime
 
 logger = logging.getLogger(__name__)
 
 
-def register_event_types(bus: ExtensionEventBus, webui: WebUIRuntime) -> None:
+def register_event_types(
+    bus: ExtensionEventBus, webui: WebUIRuntime, *, state_reader: SessionStateReader | None = None,
+) -> None:
     """Register event types and their CORE handlers."""
 
     webui.register_event_types(bus)
@@ -46,10 +51,12 @@ def register_event_types(bus: ExtensionEventBus, webui: WebUIRuntime) -> None:
     register_session_attach_event(bus)
     register_session_detach_event(bus)
     register_session_query_events(bus)
+    register_session_state_event(bus, reader=state_reader)
     register_session_send_event(bus)
     register_session_receive_event(bus)
     register_session_compact_event(bus)
     register_session_authorize_event(bus)
+    register_session_tag_events(bus)
     register_server_run_command_event(bus)
     _register_team_event_types(bus)
 
@@ -61,13 +68,14 @@ def register_handlers(
     file_service: SessionFileService | None = None,
     compact_service=None,
     authorization_service=None,
+    tag_service=None,
 ) -> None:
     """Register BUILTIN handlers for existing event types."""
 
     webui.register_handlers(bus)
     register_session_query_handlers(bus)
     register_session_ops(bus, file_service=file_service, compact_service=compact_service,
-                         authorization_service=authorization_service)
+                         authorization_service=authorization_service, tag_service=tag_service)
     register_authorization_lifecycle_handlers(bus, authorization_service)
     _register_team_ops(bus)
 
@@ -94,16 +102,25 @@ def _register_team_ops(bus: ExtensionEventBus) -> None:
     The resolver answers from the team database via the host's shared
     singleton factory: ``ops.build`` runs at process start, long before
     any team exists, and teams stay queryable after they stop. Same
-    soft-gate as the team events.
+    soft-gate as the team events. ``hide_dm`` forwards the host's
+    configured visibility policy for the ops query surface — evaluated
+    once here, config changes need a restart. It is an independent
+    YAML-only source: it does not track the per-run ``/hide_dm`` chat
+    directive that drives the monitor surface.
     """
-
     try:
         from openjiuwen.agent_teams.extensions.resolver import DatabaseResolver
         from openjiuwen.extensions.ops_build_handlers import team as team_ops
+        from jiuwenswarm.agents.harness.team.config_loader import resolve_team_hide_dm
     except ImportError as exc:
         logger.warning("[ExtensionsV2] team ops unavailable (agent-core too old): %s", exc)
         return
-    team_ops.register(bus, DatabaseResolver(_team_db_factory))
+    hide_dm = resolve_team_hide_dm()
+    logger.info("[ExtensionsV2] team ops visibility: hide_dm=%s (config changes need a restart)", hide_dm)
+    team_ops.register(
+        bus,
+        DatabaseResolver(_team_db_factory, hide_dm=hide_dm),
+    )
 
 
 async def _team_db_factory():

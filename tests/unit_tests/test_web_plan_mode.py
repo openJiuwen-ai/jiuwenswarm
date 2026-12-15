@@ -46,6 +46,24 @@ def test_web_cluster_adapter_follows_work_mode(work_mode, expected_adapter):
 
 
 @pytest.mark.parametrize(
+    ("mode", "expected_mode", "expected_sub_mode"),
+    [
+        ("ptc.work.normal", "ptc", "work"),
+        ("ptc.code.normal", "ptc", "code"),
+        ("ptc", "ptc", "code"),
+    ],
+)
+def test_ptc_requests_preserve_ptc_adapter_composition(mode, expected_mode, expected_sub_mode):
+    """PTC requests must retain the PTC rail composition when adapters are lazy."""
+    request = _request({"mode": mode, "work_mode": expected_sub_mode})
+
+    assert JiuWenSwarm._adapter_kwargs_for_request(request) == {
+        "mode": expected_mode,
+        "sub_mode": expected_sub_mode,
+    }
+
+
+@pytest.mark.parametrize(
     ("raw_mode", "expected_adapter"),
     [
         ("agent", "agent"),
@@ -493,7 +511,7 @@ def test_plain_work_turn_without_plan_trace_skips_state_sync():
 
     request = _request({"mode": "agent", "work_mode": "work"})
 
-    assert AgentWebSocketServer._session_may_hold_plan_state(request, "s1") is False
+    assert object.__new__(AgentWebSocketServer)._session_may_hold_plan_state(request, "s1") is False
 
 
 def test_previous_plan_mode_in_metadata_still_triggers_state_sync():
@@ -511,7 +529,7 @@ def test_previous_plan_mode_in_metadata_still_triggers_state_sync():
         }
     )
 
-    assert AgentWebSocketServer._session_may_hold_plan_state(request, "s1") is True
+    assert object.__new__(AgentWebSocketServer)._session_may_hold_plan_state(request, "s1") is True
 
 
 def test_in_memory_plan_mark_triggers_state_sync():
@@ -523,7 +541,7 @@ def test_in_memory_plan_mark_triggers_state_sync():
     request = _request({"mode": "agent", "work_mode": "work"})
     _plan_active_sessions.add("s-marked")
     try:
-        assert AgentWebSocketServer._session_may_hold_plan_state(request, "s-marked") is True
+        assert object.__new__(AgentWebSocketServer)._session_may_hold_plan_state(request, "s-marked") is True
     finally:
         _plan_active_sessions.discard("s-marked")
 

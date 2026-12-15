@@ -382,6 +382,9 @@ class LocalAgentMailRuntime:
                 self._clear_auth(scope, operation_id)
                 raise RuntimeError('Agent Mail authorization could not be started') from exc
         pid_path.write_text(str(process.pid), encoding='utf-8')
+        from jiuwenswarm.common.owned_subprocess import register_popen
+
+        register_popen(process, process_group=os.name != 'nt', label='agent-mail-auth')
         deadline = time.monotonic() + 12
         while time.monotonic() < deadline:
             try:

@@ -1,0 +1,26 @@
+{
+  "W5_concurrent_sessions": {
+    "verdict": "FIXED",
+    "detail": "双会话并发各自收敛（busy→版本化 idle）"
+  },
+  "W6_rapid_double_send": {
+    "verdict": "REPRO",
+    "detail": "连发处理不完整: r1=False r2=False"
+  },
+  "W10_pause_resume_loop": {
+    "verdict": "FIXED",
+    "detail": "pause→resume 循环后收敛 idle rev4"
+  },
+  "W13_archive_during_round": {
+    "verdict": "ERROR",
+    "detail": "RuntimeError: session.get_metadata failed: \"session is archived\""
+  },
+  "W14_parallel_interrupts": {
+    "verdict": "FIXED",
+    "detail": "双 cancel 并发收敛 idle rev4"
+  },
+  "W15_nonexistent_session": {
+    "verdict": "OBSERVE",
+    "detail": "不存在会话被自动创建并执行（auto-create 设计行为）"
+  }
+}

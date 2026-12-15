@@ -7,6 +7,7 @@ import { containsIgnoredDirectory } from '../../features/fileTreeFilters';
 import { isHistoryPreviewFile } from '../../features/historyFilePreview';
 import { webRequest } from '../../services/webClient';
 import { getArchiveErrorCode, getArchiveErrorFinishingCause } from '../../features/workspace/archivedTaskClient';
+import { deleteSessionViewport } from '../../features/chatTimeline/sessionViewportCache';
 import { useChatStore } from '../../stores/chatStore';
 import { getWorkspaceModeRevision, useWorkspaceStore } from '../../stores/workspaceStore';
 import { isEnterprise } from '../../edition';
@@ -462,6 +463,15 @@ export function SessionsPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [t, workMode]);
 
+  // 登录态或账号切换后，列表里可能还留着上一个账号的会话，重新拉一次。
+  useEffect(() => {
+    const handler = () => {
+      void loadSessions();
+    };
+    window.addEventListener('jiuwen:sessions-refresh', handler);
+    return () => window.removeEventListener('jiuwen:sessions-refresh', handler);
+  }, [loadSessions]);
+
   // 聊天处理完成后刷新会话列表，拾取自动生成的标题
   const prevProcessingRef = useRef(false);
   useEffect(() => {
@@ -488,6 +498,7 @@ export function SessionsPanel({
     setDeletingSessionId(sessionId);
     try {
       await webRequest('session.delete', { session_id: sessionId });
+      deleteSessionViewport(sessionId);
       await loadSessions();
       if (selectedSessionId === sessionId) {
         setSelectedFile(null);

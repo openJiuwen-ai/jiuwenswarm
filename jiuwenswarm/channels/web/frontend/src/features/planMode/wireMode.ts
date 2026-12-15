@@ -28,8 +28,8 @@
  * `*.normal` 后 wire 层不再出现裸值。
  */
 
-/** UI 层的基础模式。agent 与 team 都支持 Plan。 */
-export type PlanBaseMode = 'agent' | 'team' | 'auto_harness';
+/** UI 层的基础模式。agent 与 team 支持 Plan；ptc 跟随 work/code profile 发送 ptc.{work,code}.normal（Plan 暂挂）。 */
+export type PlanBaseMode = 'agent' | 'team' | 'ptc' | 'auto_harness';
 
 /** Web profile 取值：`work` 走普通 Deep 通道，`code` 走 CodeAdapter。 */
 export type PlanWorkProfile = 'work' | 'code';
@@ -61,6 +61,15 @@ export function isTeamAgentMode(mode: string | undefined | null): boolean {
 }
 
 /**
+ * 判断 wire mode 是否属于 PTC 模式（`ptc` / `ptc.*`）。
+ */
+export function isPtcAgentMode(mode: string | undefined | null): boolean {
+  if (typeof mode !== 'string' || !mode) return false;
+  const normalized = mode.trim().toLowerCase();
+  return normalized === 'ptc' || normalized.startsWith('ptc.');
+}
+
+/**
  * 组合出发送给后端的 mode（统一新三段命名）。
  *
  * plan 开关关闭时也输出 `{base}.{profile}.normal`，不再回落到裸 `agent`/`team`，
@@ -79,8 +88,12 @@ export function resolvePlanWireMode(
   profile: PlanWorkProfile | string | null | undefined = 'work',
 ): string {
   const base = typeof baseMode === 'string' && baseMode ? baseMode : 'agent';
-  if (!supportsPlanMode(base)) return base;
   const env = profile === 'code' ? 'code' : 'work';
+  if (isPtcAgentMode(base)) {
+    // PTC follows workspace work/code profile; Plan linkage is suspended (I-10).
+    return `ptc.${env}.normal`;
+  }
+  if (!supportsPlanMode(base)) return base;
   const state = planActive ? 'plan' : 'normal';
   return `${base}.${env}.${state}`;
 }
@@ -96,8 +109,9 @@ export function isPlanWireMode(wireMode: string | undefined): boolean {
   );
 }
 
-/** 去掉 Plan 后缀 / 归一 `*.normal`，得到基础模式（`agent` / `team`）。 */
+/** 去掉 Plan 后缀 / 归一 `*.normal`，得到基础模式（`agent` / `team` / `ptc`）。 */
 export function stripPlanSuffix(wireMode: string | undefined): string {
+  if (isPtcAgentMode(wireMode)) return 'ptc';
   if (wireMode === 'agent.work.plan' || wireMode === 'agent.code.plan') return 'agent';
   if (wireMode === 'team.work.plan' || wireMode === 'team.code.plan') return 'team';
   if (wireMode === 'agent.work.normal' || wireMode === 'agent.code.normal') return 'agent';

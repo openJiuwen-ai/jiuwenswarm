@@ -66,10 +66,21 @@ def _mgr():
     return get_proxy_manager()
 
 
+_PROXY_NOT_STARTED = "Proxy service is not started"
+
+
+async def _require_proxy_service() -> None:
+    """Reject management calls until a proxy has been created."""
+    if await _mgr().service_started():
+        return
+    raise HTTPException(status_code=503, detail=_PROXY_NOT_STARTED)
+
+
 @router.post("/proxies", status_code=201)
 async def create_proxy(route: RouteRequest):
     """Create inference privacy proxy with a single route."""
-    
+    await _require_proxy_service()
+
     try:
         validated_entry = ProxyRouteEntry(
             path_prefix=route.path_prefix,
@@ -105,12 +116,14 @@ async def create_proxy(route: RouteRequest):
 @router.get("/proxies")
 async def list_proxies():
     """List all inference privacy proxies."""
+    await _require_proxy_service()
     return await _mgr().list_proxies()
 
 
 @router.get("/proxies/{proxy_name}")
 async def get_proxy(proxy_name: str):
     """Get a specific proxy's details."""
+    await _require_proxy_service()
     validated_name = _validate_proxy_name(proxy_name)
     result = await _mgr().get_proxy(validated_name)
     if result is None:
@@ -121,6 +134,7 @@ async def get_proxy(proxy_name: str):
 @router.delete("/proxies/{proxy_name}")
 async def delete_proxy(proxy_name: str):
     """Delete a proxy."""
+    await _require_proxy_service()
     validated_name = _validate_proxy_name(proxy_name)
     try:
         result = await _mgr().delete_proxy(validated_name)
@@ -132,6 +146,7 @@ async def delete_proxy(proxy_name: str):
 @router.post("/proxies/{proxy_name}/start")
 async def start_proxy(proxy_name: str):
     """Start a proxy."""
+    await _require_proxy_service()
     validated_name = _validate_proxy_name(proxy_name)
     try:
         result = await _mgr().start_proxy(validated_name)
@@ -145,6 +160,7 @@ async def start_proxy(proxy_name: str):
 @router.post("/proxies/{proxy_name}/stop")
 async def stop_proxy(proxy_name: str):
     """Stop a proxy."""
+    await _require_proxy_service()
     validated_name = _validate_proxy_name(proxy_name)
     try:
         result = await _mgr().stop_proxy(validated_name)
@@ -158,6 +174,7 @@ async def stop_proxy(proxy_name: str):
 @router.put("/proxies/{proxy_name}")
 async def update_proxy(proxy_name: str, route: RouteRequest):
     """Update proxy route."""
+    await _require_proxy_service()
     validated_name = _validate_proxy_name(proxy_name)
     
     try:
@@ -199,6 +216,7 @@ async def get_proxy_logs(
     lines: int | None = Query(None, description="Number of log lines to return")
 ):
     """Get logs for a proxy."""
+    await _require_proxy_service()
     validated_name = _validate_proxy_name(proxy_name)
     if lines is not None and (lines < 0 or lines > 10000):
         raise HTTPException(status_code=400, detail="lines must be between 0 and 10000")

@@ -78,6 +78,11 @@ class SystemPluginRecovery:
         self.data_dir = resolved_data_dir
         self.install_dir = self.install_dir.expanduser().resolve()
         self.data_dir = self.data_dir.expanduser().resolve()
+        # This can run in the launcher before either extension host starts.
+        # Convert inherited product records before recovery reads their paths.
+        from agent_gateway.common.extension_workspace import prepare_copied_extension_workspace
+
+        prepare_copied_extension_workspace(self.install_dir, self.data_dir / "extension_install_report.yaml")
         self.path = self.data_dir / _HISTORY_FILE
         self.endpoint_path = self.data_dir / _ENDPOINT_FILE
         self.restart_path = self.data_dir / _RESTART_FILE
@@ -875,9 +880,12 @@ def _resolve_directory(key: str, env_name: str, default: Path) -> Path:
 
 def _extension_config_value(key: str) -> str:
     try:
-        from jiuwenswarm.common.config import get_config
+        # Only ``extensions`` matters here. The full get_config() resolves the
+        # Symphony layer, which imports openjiuwen.symphony (~80 MB of heap) that
+        # neither the supervisor nor this recovery sidecar ever uses.
+        from jiuwenswarm.common.config import get_config_without_symphony
 
-        config = get_config()
+        config = get_config_without_symphony()
     except Exception:  # noqa: BLE001 - recovery must work with a damaged main configuration
         return ""
     extensions = config.get("extensions") if isinstance(config, Mapping) else None

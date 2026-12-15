@@ -15,6 +15,8 @@ The main configuration file is typically `~/.jiuwenswarm/config/config.yaml`; yo
 | **Policy mode** | When `permissions.schema: tiered_policy` (and compatible aliases), **tiered policy** is enabled; otherwise, legacy tool-level matching is used. |
 | **Channels subject to checks** | Only when `channel_id` belongs to the engine's约定 set (`web` / `acp` / `cli`, etc.) are tool permission checks performed; others may skip. |
 
+In a Web chat with manual approval enabled, a general-purpose subagent sends tool approval requests to the active parent chat. The subagent waits for each answer and checks the current permissions before executing an approved call. If the parent cannot display the request or the approval times out, the tool call is declined. When the parent turn ends, it withdraws its outstanding approval cards and cancels its queued approval requests.
+
 In digital persona and group chat scenarios, `ask` may be downgraded to `deny` — see [Channels](Channels.md) for `owner_scopes` details.
 
 ---
@@ -108,7 +110,15 @@ When a tool call involves **paths outside the agent workspace**, `ExternalDirect
   - **Shell**: `bash`, `mcp_exec_command`, `create_terminal` (path extraction from command strings per rules).
   - **Path tools**: same set as in tiered path-tool matching (`read_file`, `write_file`, `list_dir`, `grep`, etc. — paths collected from arguments).
 
+With a Core version that provides POSIX path analysis, Smart approval can show explicit
+path candidates for a local shell, including targets reachable only after a prior
+directory change fails. Native FileGuard checks confirmed candidates. When structured
+analysis is unavailable, Smart approval marks the compatibility evidence incomplete.
+
+
 Configuring `approval_overrides` without `external_directory` may still result in `ask` on the external-directory dimension; they are commonly used together.
+
+**Two accesses the path guard does not ask about.** A read of a file under a folder of the agent's loaded skills (the folders the skill rail lists), and a write to `/dev/null` (such as `ls 2>/dev/null`). Each is exempt only when the path guard would ask because no path rule matched it and it fell back to `file_guard.defaults`. A rule in `file_guard.paths` (such as `**/.env*` or `**/.ssh/**`) and every `deny` keep their answer, and so do writes and executions under a skill folder. Paths are resolved first, so `..` and a symbolic link that leaves a skill folder are not exempt. Manual and Smart (auto) modes behave the same.
 
 ---
 

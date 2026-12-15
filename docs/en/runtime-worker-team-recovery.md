@@ -15,6 +15,18 @@ Query team.list and team.snapshot with the same session_id/team_name. Snapshot f
 
 Persisted busy/running rows remain unchanged historical evidence, not proof of live execution. A live runtime with a DB board fallback can have runtime_available=true and members_live=false. recovery_required neither identifies a crash cause nor promises recoverability or initiates replay.
 
+While a Team is preparing without a monitor, `runtime_available` stays null. For the current turn's `WORKER_CLOSED` / `WORKER_UNSTABLE`, or an explicitly unavailable runtime during history restoration, Web closes the foreground and leader streams, freezes running tasks and stops member activity indicators. Persisted statuses and completed results remain intact. An older request error or a snapshot predating a new turn cannot stop that new turn. A normally paused Team remains resumable, and a successful resume restores task and member presentation.
+
+Member reconciliation handles an explicit `runtime_available=false` before rejecting a `db`/`empty` source or an empty roster. A local send records its request ID before `processing_status` acknowledgement. A request-less or differently attributed Worker error cannot settle an active request; that request's own error is still handled. Untracked historical presentation can still settle, and snapshot settlement checks the `turnRevision` captured when the probe started.
+
+When the replacement Worker has no old Agent, `chat.interrupt_result` echoes the requested `intent` with `has_active_task=false`, `work_stopped=true`, `resumable=false` and `outcome=already_idle`. This confirms that no old task is executing; it does not claim Team recovery.
+
+A resume acknowledgement restores running presentation only when `has_active_task=true`. With no active task, Web closes the old streams and keeps historical running tasks frozen.
+
+Tasks interrupted by Worker loss, a non-resumable cold stop, or a cold runtime replacement carry `progress_frozen_reason=runtime_unavailable`, separately from an ordinary pause. A new request, another task's activity, a repeated database status snapshot, or a content-only update carrying a copied database status cannot unfreeze them. Only a live state transition for that task restores its running presentation. Before the new leader starts, cold activation persists freeze events for historical running tasks. Reloading after a subsequent request therefore preserves the freeze even when a replacement Team monitor exists. Valid resumption of an ordinarily paused Team keeps its existing behavior. Lost-execution member hints likewise survive send acknowledgement and clear for the specific member when live member or task activity arrives. Roster snapshots, including rosters returned by a live monitor, preserve lost-execution member hints until activity from the corresponding member or task arrives. Ordinary connection-grace presentation still clears after roster reconciliation.
+
+The expanded Team member detail applies the current task's presentation freeze to process records, the member task footer, and its expanded list. Frozen running tasks show a static pause icon while historical event statuses remain unchanged. Actual task recovery restores running indicators, and freezing presentation does not change completed counts.
+
 ## Investigating a failure
 
 1. Inspect a bounded window from the last activity to the first missing observation for Supervisor warnings, worker PID/instance, exits and replacements. These events often have no session_id.

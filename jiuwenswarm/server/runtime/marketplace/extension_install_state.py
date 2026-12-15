@@ -11,14 +11,18 @@ member records are written by the host that loaded the member.
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+import logging
 import tempfile
 import time
+from collections import Counter
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
 import portalocker
+
+logger = logging.getLogger(__name__)
 
 _LOCK_TIMEOUT = 5.0
 _PACKAGE_STATUSES = {"pending", "active", "standby", "disabled", "failed", "uninstalling"}
@@ -44,6 +48,8 @@ class ExtensionInstallRecord:
     error: str = ""
     #: Content fingerprint used to reject the same id+version with different bytes.
     digest: str = ""
+    #: Hub content update time (Unix ms); 0 when unknown or locally installed.
+    update_time: int = 0
 
     @classmethod
     def from_dict(cls, value: dict) -> "ExtensionInstallRecord | None":
@@ -64,6 +70,7 @@ class ExtensionInstallRecord:
         active = value.get("active")
         enabled = value.get("enabled")
         status = value.get("status")
+        raw_update_time = value.get("update_time")
         return cls(
             package_id=package_id.strip(),
             version=version.strip(),
@@ -77,6 +84,7 @@ class ExtensionInstallRecord:
             status=status if status in _PACKAGE_STATUSES else "active",
             error=text("error"),
             digest=text("digest"),
+            update_time=raw_update_time if isinstance(raw_update_time, int) and raw_update_time > 0 else 0,
         )
 
 
@@ -184,6 +192,8 @@ class ExtensionBundleRecord:
     error: str = ""
     #: True for the one installed version whose members are loaded.
     active: bool = False
+    #: Hub content update time (Unix ms); 0 when unknown or locally installed.
+    update_time: int = 0
 
     @classmethod
     def from_dict(cls, value: dict) -> "ExtensionBundleRecord | None":
@@ -210,6 +220,7 @@ class ExtensionBundleRecord:
         installed_at = value.get("installed_at")
         error = value.get("error")
         active = value.get("active")
+        raw_update_time = value.get("update_time")
         raw_member_records = value.get("member_records")
         parsed_member_records: list[BundleMemberRecord] = []
         if isinstance(raw_member_records, list):
@@ -231,6 +242,7 @@ class ExtensionBundleRecord:
             error=error.strip() if isinstance(error, str) else "",
             # A record written before multi-version bundles existed is active.
             active=active if isinstance(active, bool) else True,
+            update_time=raw_update_time if isinstance(raw_update_time, int) and raw_update_time > 0 else 0,
         )
 
 
@@ -257,6 +269,65 @@ class ExtensionInstallState:
             / get_extension_data_dir().name
             / "system_plugin_install_state.json"
         )
+
+    # ── last active versions ──────────────────────────────────────────────
+    #
+    # The shared ledger cannot carry this hint: the Gateway rewrites the file
+    # with only ``packages`` and ``bundles``, so a per-package marker lives in
+    # its own sidecar file next to the ledger.
+
+    @property
+    def _last_active_path(self) -> Path:
+        return self.path.with_name("system_plugin_last_active.json")
+
+    def last_active_version(self, package_id: str) -> str:
+        """Return the version this host last activated for ``package_id``."""
+
+        if not package_id:
+            return ""
+        payload = self._read_last_active()
+        version = payload.get(package_id)
+        return version if isinstance(version, str) else ""
+
+    def _read_last_active(self) -> dict[str, str]:
+        try:
+            payload = json.loads(self._last_active_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(payload, dict):
+            return {}
+        return {
+            str(key): value
+            for key, value in payload.items()
+            if isinstance(value, str) and value
+        }
+
+    def _remember_last_active(self, package_id: str, version: str) -> None:
+        if not package_id or not version:
+            return
+        path = self._last_active_path
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            lock_path = path.with_suffix(path.suffix + ".lock")
+            with portalocker.Lock(
+                str(lock_path), mode="a+b", timeout=_LOCK_TIMEOUT, check_interval=0.05,
+            ):
+                payload = self._read_last_active()
+                if payload.get(package_id) == version:
+                    return
+                payload[package_id] = version
+                staging = path.with_name(f".{path.name}.{time.time_ns()}.tmp")
+                staging.write_text(
+                    json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
+                )
+                staging.replace(path)
+        except (OSError, portalocker.exceptions.LockException) as exc:
+            # The ledger mutation already committed; a hint failure must stay a
+            # hint and never surface as a failed management operation.
+            logger.warning(
+                "[ExtensionsV2] could not remember last active %s@%s: %s",
+                package_id, version, exc,
+            )
 
     # ── file access ───────────────────────────────────────────────────────
 
@@ -339,6 +410,12 @@ class ExtensionInstallState:
     # ── package records ───────────────────────────────────────────────────
 
     def get(self, package_id: str, version: str = "") -> ExtensionInstallRecord | None:
+        """Return the record that represents a package id.
+
+        Preference: the loaded copy, the enabled copy, the version this host
+        activated last (see ``last_active_version``), then the highest version.
+        """
+
         records = [
             record
             for record in self._load()[0].values()
@@ -346,7 +423,16 @@ class ExtensionInstallState:
         ]
         if not records:
             return None
-        return max(records, key=_record_preference)
+        last_active = self.last_active_version(package_id)
+        return max(
+            records,
+            key=lambda record: (
+                record.active,
+                record.enabled,
+                record.version == last_active,
+                _version_text_key(record.version),
+            ),
+        )
 
     def packages(self) -> list[ExtensionInstallRecord]:
         """Return every package record, including both host domains."""
@@ -364,9 +450,7 @@ class ExtensionInstallState:
 
     def upsert(self, record: ExtensionInstallRecord) -> None:
         def change(packages, bundles):
-            key = _key(record.package_id, record.version)
-            previous = packages.get(key)
-            packages[key] = _with_defaults(record) if previous is None else _updated(previous, record)
+            _upsert_record(packages, record)
             return None, True
 
         self._transaction(change)
@@ -379,15 +463,19 @@ class ExtensionInstallState:
 
         def change(packages, bundles):
             for record in records:
-                key = _key(record.package_id, record.version)
-                previous = packages.get(key)
-                packages[key] = _with_defaults(record) if previous is None else _updated(previous, record)
+                _upsert_record(packages, record)
             return None, True
 
         self._transaction(change)
 
     def activate(self, record: ExtensionInstallRecord) -> None:
         """Record one version as the loaded copy and retire the package's other versions."""
+        self.activate_with_updates(record, ())
+
+    def activate_with_updates(
+        self, record: ExtensionInstallRecord, related_updates: Sequence[ExtensionInstallRecord],
+    ) -> None:
+        """Activate a version and record other changes in the same WebUI publication."""
 
         def change(packages, bundles):
             for key, existing in list(packages.items()):
@@ -412,10 +500,14 @@ class ExtensionInstallState:
                 status="active",
                 error="",
                 digest=updated.digest or (previous.digest if previous else ""),
+                update_time=updated.update_time or (previous.update_time if previous else 0),
             )
+            for item in related_updates:
+                _upsert_record(packages, item)
             return None, True
 
         self._transaction(change)
+        self._remember_last_active(record.package_id, record.version)
 
     def mark(self, package_id: str, *, version: str = "", active: bool | None = None,
              enabled: bool | None = None, status: str = "", error: str = "") -> None:
@@ -437,6 +529,7 @@ class ExtensionInstallState:
                     status=status if status in _PACKAGE_STATUSES else record.status,
                     error=error,
                     digest=record.digest,
+                    update_time=record.update_time,
                 )
                 changed = True
             return None, changed
@@ -444,14 +537,23 @@ class ExtensionInstallState:
         self._transaction(change)
 
     def remove(self, package_id: str, version: str = "") -> None:
+        self.remove_with_updates(package_id, version, ())
+
+    def remove_with_updates(
+        self, package_id: str, version: str, related_updates: Sequence[ExtensionInstallRecord],
+    ) -> None:
+        """Remove selected copies and record other changes in the same WebUI publication."""
+
         def change(packages, bundles):
             kept = {
                 key: record
                 for key, record in packages.items()
                 if record.package_id != package_id or (version and record.version != version)
             }
-            if len(kept) == len(packages):
+            if len(kept) == len(packages) and not related_updates:
                 return None, False
+            for item in related_updates:
+                _upsert_record(kept, item)
             packages.clear()
             packages.update(kept)
             return None, True
@@ -671,9 +773,10 @@ class ExtensionInstallState:
     def reconcile_claims(self) -> None:
         """Demote duplicate active instances left by a crash or manual edit."""
 
-        package_ids = {record.package_id for record in self.packages() if record.active}
-        package_ids.update(member.package_id for member in self.bundle_members() if member.active)
-        for package_id in sorted(package_ids):
+        active_counts = Counter(record.package_id for record in self.packages() if record.active)
+        active_counts.update(member.package_id for member in self.bundle_members() if member.active)
+        # Reasserting a single active claim would demote a pending upgrade.
+        for package_id in sorted(key for key, count in active_counts.items() if count > 1):
             claim = self.active_instance(package_id)
             if claim is not None:
                 self.switch_active_instance(claim)
@@ -728,6 +831,7 @@ class ExtensionInstallState:
             return None, True
 
         self._transaction(change)
+        self._remember_last_active(claim.package_id, claim.version)
 
     def disable_instance(
         self,
@@ -800,6 +904,7 @@ class ExtensionInstallState:
                 installed_at=record.installed_at or (previous.installed_at if previous else "") or _timestamp(),
                 error=record.error,
                 active=record.active or (previous.active if previous else False),
+                update_time=record.update_time or (previous.update_time if previous else 0),
             )
             return None, True
 
@@ -883,6 +988,7 @@ def _with_defaults(record: ExtensionInstallRecord) -> ExtensionInstallRecord:
         status=record.status if record.status in _PACKAGE_STATUSES else "active",
         error=record.error,
         digest=record.digest,
+        update_time=record.update_time,
     )
 
 
@@ -897,10 +1003,17 @@ def _retired(record: ExtensionInstallRecord) -> ExtensionInstallRecord:
         enabled=False,
         installed_at=record.installed_at,
         domain=record.domain,
-        status=record.status,
+        status="failed" if record.status == "failed" else "disabled",
         error=record.error,
         digest=record.digest,
+        update_time=record.update_time,
     )
+
+
+def _upsert_record(packages: dict[str, ExtensionInstallRecord], record: ExtensionInstallRecord) -> None:
+    key = _key(record.package_id, record.version)
+    previous = packages.get(key)
+    packages[key] = _with_defaults(record) if previous is None else _updated(previous, record)
 
 
 def _updated(previous: ExtensionInstallRecord, record: ExtensionInstallRecord) -> ExtensionInstallRecord:
@@ -917,6 +1030,7 @@ def _updated(previous: ExtensionInstallRecord, record: ExtensionInstallRecord) -
         status=record.status if record.status in _PACKAGE_STATUSES else previous.status,
         error=record.error,
         digest=record.digest or previous.digest,
+        update_time=record.update_time or previous.update_time,
     )
 
 
@@ -932,6 +1046,33 @@ def _record_preference(record: ExtensionInstallRecord) -> tuple[bool, bool, str]
     """Prefer the loaded copy, then the enabled copy, then the newest record."""
 
     return record.active, record.enabled, record.installed_at
+
+
+def record_copy_exists(
+    record: ExtensionInstallRecord, install_dir: Path | None = None
+) -> bool:
+    """Return whether a package record still has its copied version on disk.
+
+    A manual delete or a moved data root leaves the ledger row behind; readers
+    that project install state must check the copy before trusting the record.
+    """
+
+    candidates = [Path(record.install_path)] if record.install_path else []
+    if install_dir is not None:
+        candidates.append(Path(install_dir) / record.package_id / record.version)
+    return not candidates or any(path.is_dir() for path in candidates)
+
+
+def bundle_copy_exists(
+    record: ExtensionBundleRecord, install_dir: Path | None = None
+) -> bool:
+    """Return whether a bundle record still has its version directory on disk."""
+
+    if install_dir is not None:
+        # Same layout as bundle_version_dir: <install>/<bundle_id>/<version>.
+        return (Path(install_dir) / record.bundle_id / record.version).is_dir()
+    roots = [Path(member.root) for member in record.member_records if member.root]
+    return not roots or any(root.is_dir() for root in roots)
 
 
 def _version_text_key(version: str) -> tuple[int, int, int, str]:

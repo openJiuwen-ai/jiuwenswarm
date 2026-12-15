@@ -85,6 +85,113 @@ def test_request_identity_reads_routing_triple():
     assert handlers.request_identity(req) == OWNER
 
 
+def test_request_identity_reads_agent_id_from_routing():
+    # agent_id is carried in metadata.routing (WEB_ROUTING_ID_FIELDS, issue
+    # #7427), never as a top-level metadata key. request_identity must read it
+    # via web_routing_identity, the same path as user_id/group_id/bot_id.
+    req = AgentRequest(
+        request_id="req-aid",
+        channel_id="web",
+        session_id=None,
+        req_method=ReqMethod.TEAM_GET,
+        params={},
+        metadata=apply_routing_metadata(
+            {}, {"user_id": "u1", "group_id": "g1", "bot_id": "b1", "agent_id": "agent-1"},
+        ),
+    )
+    ident = handlers.request_identity(req)
+    assert ident.agent_id == "agent-1"
+    assert ident.user_id == "u1"
+    assert ident.group_id == "g1"
+    assert ident.bot_id == "b1"
+
+
+def test_request_identity_ignores_top_level_agent_id():
+    # A top-level metadata.agent_id (outside routing) must NOT be picked up:
+    # gateway forwards agent_id only via routing, so a top-level value is
+    # untrusted and must not reach OwnerIdentity (issue #7427).
+    #
+    # Note: user_id/group_id/bot_id retain historical top-level metadata/params
+    # fallbacks (pre-existing behavior, not changed by issue #7427); only
+    # agent_id is restricted to routing-only (the new field added by #7427).
+    req = AgentRequest(
+        request_id="req-top",
+        channel_id="web",
+        session_id=None,
+        req_method=ReqMethod.TEAM_GET,
+        params={},
+        metadata={"agent_id": "evil-1", "user_id": "u1"},
+    )
+    ident = handlers.request_identity(req)
+    # agent_id: routing-only (issue #7427) — top-level value ignored.
+    assert ident.agent_id == ""
+
+
+def test_request_identity_prefers_agent_identity_agent_id():
+    # Gateway forwards the user-facing agent_id (agent_name) via
+    # X-Agent-Identity-Id → metadata.agent_identity.agent_id, while
+    # metadata.routing.agent_id carries the MD5-hashed invoke id
+    # (apply_invoke_ids_to_envelope). Quota ``agent_id in ('agent1')``
+    # expressions match the user-facing value, so request_identity must
+    # prefer metadata.agent_identity.agent_id over routing.agent_id (issue
+    # #7427).
+    req = AgentRequest(
+        request_id="req-aid-identity",
+        channel_id="web",
+        session_id=None,
+        req_method=ReqMethod.TEAM_GET,
+        params={},
+        metadata=apply_routing_metadata(
+            {"agent_identity": {"agent_id": "agent1"}},
+            {"user_id": "u1", "group_id": "g1", "bot_id": "b1", "agent_id": "02966e09hash"},
+        ),
+    )
+    ident = handlers.request_identity(req)
+    assert ident.agent_id == "agent1"
+    assert ident.user_id == "u1"
+    assert ident.group_id == "g1"
+    assert ident.bot_id == "b1"
+
+
+def test_request_identity_falls_back_to_routing_agent_id():
+    # When metadata.agent_identity is absent (e.g. personal edition or older
+    # gateway without X-Agent-Identity-Id), request_identity falls back to
+    # metadata.routing.agent_id (issue #7427).
+    req = AgentRequest(
+        request_id="req-aid-fallback",
+        channel_id="web",
+        session_id=None,
+        req_method=ReqMethod.TEAM_GET,
+        params={},
+        metadata=apply_routing_metadata(
+            {}, {"user_id": "u1", "group_id": "g1", "bot_id": "b1", "agent_id": "routing-aid"},
+        ),
+    )
+    ident = handlers.request_identity(req)
+    assert ident.agent_id == "routing-aid"
+
+
+def test_request_identity_agent_identity_empty_falls_back_to_routing():
+    # Empty agent_identity.agent_id falls back to routing.agent_id (issue #7427).
+    req = AgentRequest(
+        request_id="req-aid-empty",
+        channel_id="web",
+        session_id=None,
+        req_method=ReqMethod.TEAM_GET,
+        params={},
+        metadata=apply_routing_metadata(
+            {"agent_identity": {"agent_id": ""}},
+            {"user_id": "u1", "group_id": "g1", "bot_id": "b1", "agent_id": "routing-aid"},
+        ),
+    )
+    ident = handlers.request_identity(req)
+    assert ident.agent_id == "routing-aid"
+    # user_id: historical fallback to top-level metadata still applies
+    # (not in scope for issue #7427; documented here to make the trust-boundary
+    # asymmetry explicit rather than implicit).
+    assert ident.user_id == "u1"
+
+
 @pytest.mark.asyncio
 async def test_team_get_by_session_for_owner(store, entity):
     ok, payload = await _call(handlers.handle_team_get, _request(ReqMethod.TEAM_GET, OWNER, {}, session_id="sess-1"))

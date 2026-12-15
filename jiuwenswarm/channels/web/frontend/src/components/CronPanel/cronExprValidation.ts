@@ -2,6 +2,7 @@
 // i18n.errors.cron* key 沿用；周字段范围已按 croniter 实测结果修正（见下方说明）。
 
 // .js 扩展是 Node 原生 ESM 加载器（node --test 使用）的必需项；tsc --module ES2020 不会自动添加扩展名。
+import { normalizeMonthAlphas } from './cronMonthAlpha.js';
 import { normalizeWeekAlphas } from './cronWeekAlpha.js';
 
 // 步长（`*/N`）只要求是 ≥1 的整数，不要求能整除字段的取值范围（60/24 等）：croniter 对
@@ -17,6 +18,8 @@ function isValidCronField(value: string, min: number, max: number, allowQuestion
   if (allowLast && value === 'L') return { valid: true };
   const parts = value.split(',');
   for (const part of parts) {
+    // day 字段的 L 既可以是整值，也可以出现在列表里（如 1,L），croniter 两者都接受。
+    if (allowLast && part === 'L') continue;
     if (part.includes('/')) {
       const stepMatch = part.match(/^([^/]+)\/(\d+)$/);
       if (!stepMatch) return { valid: false, error: getFieldError(min, max) };
@@ -107,7 +110,9 @@ export function validateCronExpr(expr: string): { valid: boolean; error?: string
   // day 字段允许 'L'（月末最后一天，croniter 支持，见 plan.md §2.3.1 第3点）
   const dayResult = isValidCronField(day, 1, 31, true, true);
   if (!dayResult.valid) return { valid: false, error: dayResult.error };
-  const monthResult = isValidCronField(month, 1, 12);
+  // 月字段与周字段一样支持英文缩写（JAN-DEC，大小写不敏感），先归一化成数字再走通用校验，
+  // 与后端 croniter.is_valid 的接受范围保持一致。
+  const monthResult = isValidCronField(normalizeMonthAlphas(month), 1, 12);
   if (!monthResult.valid) return { valid: false, error: monthResult.error };
   // 周字段实测范围是 0-6（0=周日...6=周六），不是 Quartz 的 1-7；旧文案/校验此前写反了。
   // 用专门的 isValidWeekField（支持 ?/*、普通值、以及"每月第几周"的 #N / L 形状）

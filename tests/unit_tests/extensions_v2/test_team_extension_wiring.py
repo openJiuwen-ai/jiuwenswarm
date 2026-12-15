@@ -61,6 +61,9 @@ async def test_bootstrap_contributes_team_ops_namespace(tmp_path: Path, monkeypa
     # Keep the unit test off the real host config and database: wiring
     # only needs the namespace to exist and unknown teams to error.
     monkeypatch.setattr(bootstrap, "_team_db_factory", _no_database)
+    import jiuwenswarm.agents.harness.team.config_loader as team_config_loader
+
+    monkeypatch.setattr(team_config_loader, "resolve_team_hide_dm", lambda: False)
 
     from openjiuwen.agent_teams.extensions.models import TeamMonitorEventInput
     from openjiuwen.agent_teams.monitor.models import MonitorEvent, MonitorEventType
@@ -109,6 +112,29 @@ async def test_bootstrap_contributes_team_ops_namespace(tmp_path: Path, monkeypa
         SessionContext(session_id="session-1"),
     )
     assert isinstance(output, TeamMonitorEventOutput)
+
+
+def test_register_team_ops_forwards_the_host_hide_dm(monkeypatch) -> None:
+    """The host-level ``team_ops.hide_dm`` value reaches the resolver at assembly."""
+
+    captured: dict = {}
+
+    class _RecordingResolver:
+        """Stand-in resolver: only the constructor's visibility flag matters."""
+
+        def __init__(self, db_factory, *, hide_dm: bool = False) -> None:
+            del db_factory
+            captured["hide_dm"] = hide_dm
+
+    import jiuwenswarm.agents.harness.team.config_loader as team_config_loader
+    import openjiuwen.agent_teams.extensions.resolver as core_resolver
+
+    monkeypatch.setattr(core_resolver, "DatabaseResolver", _RecordingResolver)
+    monkeypatch.setattr(team_config_loader, "resolve_team_hide_dm", lambda: True)
+
+    _ready_bus()
+
+    assert captured["hide_dm"] is True
 
 
 @pytest.mark.asyncio
