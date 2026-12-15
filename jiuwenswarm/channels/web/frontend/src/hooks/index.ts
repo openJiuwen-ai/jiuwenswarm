@@ -8,6 +8,7 @@ export {
   resolveOutgoingMode,
   stampGoalObjectiveMessages,
 } from './useWebSocket';
+export { useNotificationSync } from './useNotificationSync';
 export { useSpeechRecognition, useSpeechSynthesis } from './useSpeech';
 export { useDesktopLocalFilePickerReady } from './useDesktopLocalFilePickerReady';
 export {

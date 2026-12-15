@@ -4,7 +4,20 @@
     "denied": "扩展拒绝了本次聊天请求：{{reason}}",
     "timeout": "聊天自定义参数处理超时。",
     "unavailable": "聊天自定义参数扩展服务暂不可用。",
-    "invalidResult": "聊天自定义参数扩展返回了无效结果。"
+    "invalidResult": "聊天自定义参数扩展返回了无效结果。"},
+  "notification": {
+    "title": "通知",
+    "delete": "删除",
+    "clearAll": "清空",
+    "markAllRead": "全部已读",
+    "empty": "暂无通知",
+    "today": "今天",
+    "earlier": "更早",
+    "justNow": "刚刚",
+    "minutesAgo": "{{count}} 分钟前",
+    "hoursAgo": "{{count}} 小时前",
+    "daysAgo": "{{count}} 天前",
+    "artifactCount": "{{count}} 个产物"
   },
   "webuiExtensions": {
     "startupFailed": "无法加载本次部署的工作台扩展。",
