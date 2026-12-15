@@ -1696,3 +1696,25 @@ test('uninstall success surfaces a top-right global toast (#7799)', () => {
     assert.match(messages.agentManagement.states.uninstallSuccess, /\{\{name\}\}/);
   }
 });
+
+test('plaza search isolates marketplace results from unfiltered mineCatalog and keeps query on refresh (#8230)', () => {
+  assert.match(
+    panelSource,
+    /const \{ catalog, lookupCatalog \} = combineLoadedAgentCatalogs\(\s*marketplaceCatalog,\s*mineCatalog,\s*options\.query,\s*\);/,
+  );
+  assert.match(panelSource, /catalogRef\.current = lookupCatalog;/);
+  assert.match(panelSource, /if \(!options\.query\) seedAgentCatalog\(lookupCatalog\);/);
+  assert.match(panelSource, /dispatch\(\{ type: 'catalog\.loaded', catalog, mineCatalog \}\);/);
+  assert.match(
+    panelSource,
+    /const nextCategory = resolveVisibleCategory\(category, categories\);\s*if \(nextCategory !== category\) setCategory\(nextCategory\);/,
+  );
+  assert.match(
+    panelSource,
+    /!isMine &&\s*!query\.trim\(\) &&\s*!state\.catalogError &&\s*catalogAwaitingItems/,
+  );
+  assert.match(
+    panelSource,
+    /const refreshAfterAction = useCallback\(\s*async \(id: string\) => \{\s*const activeQuery = view === 'catalog' \? query\.trim\(\) : '';\s*await loadCatalog\(activeQuery \? \{ query: activeQuery \} : \{\}\);/,
+  );
+});
