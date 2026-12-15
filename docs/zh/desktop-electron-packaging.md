@@ -50,6 +50,8 @@ Electron 启动时 `findAvailablePorts()` 按组扫描（最多 20 组），整�
 
 ### 客户版应用图标与启动画面
 
+[MindAgent 打包示例](../../scripts/mindagent/README.md)使用固定版本的内置插件构建一体机桌面工作台。
+
 使用 `python -m scripts.desktop_release 扩展仓目录 新暂存目录 --release 产品清单` 生成 Windows 打包所需的产品参数。macOS 追加 `--emit-shell`。空清单 `{}` 保留 WorkSwarm 默认名称、图标和安装标识。填写 `brand` 的 `id`、`version` 和 `sha256` 后，默认只提取名称、平台图标与静态开场素材，另行交付 ZIP。
 
 同时指定独立的 `installationId` 和 `"builtin": true` 时，打包器将已启用、无其他包依赖的品牌插件放入 `resources/app/webui-launch/product/`。它的品牌和已声明的入口在该产品中优先。首次启动无需手动导入，插件随应用更新，用户工作区安装记录保持不变。

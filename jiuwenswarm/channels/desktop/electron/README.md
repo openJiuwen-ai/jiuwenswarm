@@ -50,6 +50,8 @@ repository root and `npm run test:desktop-file-drop` from the frontend directory
 
 ## Package desktop launch artwork
 
+The [MindAgent example](../../../../scripts/mindagent/README.md) builds a desktop workbench with a pinned WebUI product.
+
 Run `python -m scripts.desktop_release EXTENSIONS_DIR STAGING_DIR --release MANIFEST` to prepare product metadata for the Windows packager. Add `--emit-shell` for the macOS builder. A manifest of `{}` keeps the WorkSwarm name, icons and installation identity. A `brand` reference pins the WebUI archive by `id`, `version` and `sha256`. By default the archive supplies only the static artwork and is also delivered separately.
 
 Set `builtin` to true and supply a distinct `installationId` to embed the entire enabled, self-contained brand package. The frozen backend publishes it from `resources/app/webui-launch/product/` without installing it into the user store. Its brand and declared entry take priority in this desktop product. Rebuild the application to update the bundled product.

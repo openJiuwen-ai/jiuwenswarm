@@ -15,6 +15,15 @@ const cookie = 'desktop=isolated';
 const current = '/webui/current.json';
 const indexUrl = '/webui/releases/' + 'a'.repeat(64) + '/index.json';
 
+test('MindAgent ships a pinned WebUI product under its own installation identity', () => {
+  const release = require('../../scripts/mindagent/desktop-release.json');
+  assert.equal(release.installationId, 'com.openjiuwen.mindagent.desktop');
+  assert.equal(release.builtin, true);
+  assert.equal(release.brand.id, 'mindagent.workbench');
+  assert.match(release.brand.version, /^\d+\.\d+\.\d+$/);
+  assert.match(release.brand.sha256, /^[a-f0-9]{64}$/);
+});
+
 async function check(t, descriptions) {
   let polls = 0;
   const server = http.createServer((request, response) => {
