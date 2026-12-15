@@ -216,3 +216,14 @@ def test_prompt_style_removes_default_menu_background_and_reverse() -> None:
 def test_non_tty_uses_plain_input_fallback() -> None:
     assert create_prompt_session(stdin=StringIO(), stdout=StringIO()) is None
     assert PROMPT_TEXT == "jiuwenswarm> "
+
+
+@pytest.mark.parametrize("role", ["agent", "team", "AGENT", "TEAM"])
+def test_minimal_role_alias_keeps_code_environment(role: str) -> None:
+    assert resolve_mode_target(role, "minimal") == f"{role.lower()}.code.normal"
+
+
+def test_role_alias_outside_minimal_retains_release_legacy_target() -> None:
+    assert resolve_mode_target("agent") == "agent.work.normal"
+    assert resolve_mode_target("agent", "agent.code.normal") == "agent.work.normal"
+    assert resolve_mode_target("team", "team.code.normal") == "team.work.normal"

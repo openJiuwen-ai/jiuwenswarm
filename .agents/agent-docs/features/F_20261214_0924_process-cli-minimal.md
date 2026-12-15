@@ -42,3 +42,10 @@ Core 源码、依赖 pin、pyproject.toml 和 uv.lock 均不修改。
 两个版本分别验证 CLI-only Minimal、optimization-only Code/原始 Minimal 透传、两类改动合用的 Minimal/Code，共 **10 次真实源码 CLI 子进程**；均向本地固定 HTTP/SSE 模型发出请求、收到正文且退出 0。每个案例使用独立 legacy profile。测试产品源码与独立候选逐字节核对；这是源码入口功能验收，不是新 WHL、真实外网模型或性能基准。
 
 配置/KV 提取函数与当前目标源码的结构对照一致；Core 和依赖声明保持。未运行格式化或静态检查；远端 CI 和维护者评审尚未纳入验收。
+
+## 2026-12-15 评审修订
+
+- 双索引既有 `jiuwenswarm/channels/process_cli` 模块分区与导航已核对，本分支无需调整登记形式；没有重排历史条目。
+- 非交互 Plan/Team 拒绝提示明确列出 Minimal 与普通单 Agent 模式；Minimal 中的裸 agent/team 别名保留 code 环境，develop 的普通模式/Plan 上下文与 work/code 会话边界保持，0.2.10 的其他历史别名行为保持。
+- `/mode` 用法从 MODE_ARGUMENTS 生成；中英文 Minimal 使用说明移到页脚之前。
+- 本轮完整 CLI 定向回归：**1021 passed, 2 skipped in 230.39s (0:03:50)**。覆盖大小写裸别名、Minimal 到编码 Agent/Team 的 worker 参数透传、原有模式/环境边界、启动 Runtime 前的 Plan/Team 拒绝提示；历史 12 月 14 日验证继续按原版本保留。Core、依赖声明和锁文件未改。

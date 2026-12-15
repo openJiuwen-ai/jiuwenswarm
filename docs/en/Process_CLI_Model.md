@@ -129,10 +129,6 @@ Official references: [CLI commands](https://learn.chatgpt.com/docs/developer-com
 [provider configuration](https://learn.chatgpt.com/docs/config-file/config-reference),
 [authentication](https://learn.chatgpt.com/docs/auth).
 
----
-
-[Documentation index](../README_EN.md) · [Project home](../../README.md)
-
 ## Minimal mode
 
 ```bat
@@ -141,3 +137,8 @@ jiuwenswarm-process "Reply with CLI_OK only" --mode minimal --timeout 120
 
 `minimal` uses the existing Minimal Agent and its bash, read_file and skill_tool tools. Permissions, history and session cleanup retain the Runtime contract. It is neither a Plan nor a Team mode; interactive `/plan` is unavailable in Minimal.
 Use `/mode minimal` in the interactive CLI. Its internal work environment is code while the displayed and forwarded mode remains minimal.
+In a Minimal session, `/mode agent` and `/mode team` select the code Agent and code Team while retaining the code work environment.
+
+---
+
+[Documentation index](../README_EN.md) · [Project home](../../README.md)

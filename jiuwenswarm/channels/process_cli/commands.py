@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from jiuwenswarm.channels.process_cli.display_context import resolve_cli_work_mode
+
 
 @dataclass(frozen=True, slots=True)
 class SlashCommand:
@@ -122,9 +124,13 @@ def parse_slash_command(value: str) -> ParsedSlashCommand | None:
     )
 
 
-def resolve_mode_target(value: str) -> str | None:
+def resolve_mode_target(value: str, current_mode: str | None = None) -> str | None:
     """Resolve normal profiles or Minimal to Runtime's canonical value."""
-    return _MODE_TARGETS.get(value.strip().lower())
+    token = value.strip().lower()
+    if current_mode == "minimal" and token in {"agent", "team"}:
+        environment = resolve_cli_work_mode(current_mode, "work")
+        return f"{token}.{environment}.normal"
+    return _MODE_TARGETS.get(token)
 
 
 def matching_slash_commands(prefix: str) -> tuple[SlashCommand, ...]:
