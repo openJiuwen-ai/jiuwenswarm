@@ -1162,6 +1162,7 @@ generated: true
 | [B_20261130_1156_design-mode-user-reference](jiuwenswarm/server/runtime/B_20261130_1156_design-mode-user-reference.md) | B | 设计模式下的用户参考图问题记录 | Huang, Zeyu | 无独立 D：按接手讨论沿用统一工作流，修复新建项目的参考图绑定、无人镜头、首帧及拒图错误处理。 |
 | [B_20261202_1753_plan-validation-retry](jiuwenswarm/server/runtime/designer/B_20261202_1753_plan-validation-retry.md) | B | 建图最终校验遇到残缺 JSON 后直接结束 | Huang, Zeyu | 无独立 D：沿用建图校验与模型调用的既有契约。 |
 | [B_20261210_1507_compose-audio-edges](jiuwenswarm/server/runtime/designer/B_20261210_1507_compose-audio-edges.md) | B | 修复断开音乐连线后成片仍混入 BGM | 一个不留意 | 无独立 D：用户明确要求以当前连边作为所有音乐来源参与成片的唯一拓扑依据，直接修复 Issue 8081，无独立设计。 |
+| [B_20261215_0710_cast-rename-duplicate-block](jiuwenswarm/server/runtime/designer/B_20261215_0710_cast-rename-duplicate-block.md) | B | 聊天改名产生重名角色，mention 折叠丢角色 | alexbhyeo | 无独立 D：直接修复 Issue 15016（GitCode 8066），无独立设计；范围仅限 revise_cast 的重名校验时机。 |
 
 <a id="module-jiuwenswarm-server-runtime-gateway_adapter"></a>
 
