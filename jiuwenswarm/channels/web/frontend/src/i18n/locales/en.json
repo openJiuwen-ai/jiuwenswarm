@@ -1081,6 +1081,7 @@
           "screen_permission": "Screen-sharing access was not granted. Check browser and system permissions, then select a source again.",
           "browser_audio_unsupported": "This browser lacks the audio capabilities required for real-time voice. Use a browser that supports them.",
           "model_image_unsupported": "The selected real-time model does not support shared-screen input. Select a real-time model with image input support.",
+          "model_image_disabled": "Image understanding is not enabled for the current real-time model. Enable it in model settings before sharing your screen.",
           "missing_address": "The real-time voice service address is missing. Enter its WebSocket address in the real-time model settings.",
           "missing_key": "The real-time voice service key is missing. Enter it in the real-time model settings.",
           "missing_model": "No real-time voice model is configured. Select or enter a real-time model in settings.",
@@ -1703,11 +1704,6 @@
       "vllmEndpoint": "WebSocket endpoint",
       "vllmModel": "Deployment model",
       "doubaoRequiredFields": "Enter a Doubao API key with realtime audio/video access. Leave other fields blank to use the defaults shown in gray.",
-      "replyLanguageLabel": "Reply language",
-      "replyLanguageDescription": "Controls the spoken and written reply language. Takes effect the next time Full-duplex starts.",
-      "replyLanguageMatch": "Match conversation",
-      "replyLanguageZhCN": "Simplified Chinese",
-      "replyLanguageEn": "English",
       "deleteTitle": "Delete full-duplex model settings",
       "deleteConfirm": "This clears the saved full-duplex endpoint, model, and API key.",
       "requiredFields": "Only the API key is required. Leave other fields blank to use the defaults shown in gray. Saved keys do not need to be entered again."
@@ -1717,11 +1713,6 @@
         "title": "Realtime model",
         "description": "",
         "placeholder": "Select a realtime model"
-      },
-      "realtime_reply_language": {
-        "title": "Reply language",
-        "description": "",
-        "placeholder": ""
       },
       "vision_model_ref": {
         "title": "Auxiliary vision model",

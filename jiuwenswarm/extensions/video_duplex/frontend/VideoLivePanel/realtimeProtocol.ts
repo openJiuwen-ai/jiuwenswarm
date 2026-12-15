@@ -97,18 +97,24 @@ export type RealtimeCallbacks = { onEvent: (event: RealtimeEvent) => void };
 export class RealtimeProtocol implements RealtimeSessionProtocol {
   private readonly model: ModelPort;
   private tools?:Array<Record<string,unknown>>;
+  private sessionOptions: RealtimeSessionOptions | null = null;
+  private sessionModel?: string;
+  private imagePromptUpdateAttempted = false;
   get connected(): boolean { return this.model.connected; }
   connect(options: RealtimeConnectionOptions, callbacks: RealtimeCallbacks): Promise<void> {
     this.restoring=Boolean(options.session.restoreInstructions);
     this.tools=options.session.tools;
-    return this.model.connect({ ...options, url: resolveRealtimeUrl(options.url), session: this.prepareSession(options.session) }, {
+    this.sessionOptions = options.session;
+    this.sessionModel = options.model;
+    this.imagePromptUpdateAttempted = false;
+    return this.model.connect({ ...options, url: resolveRealtimeUrl(options.url), session: this.prepareSession(options.session, false) }, {
       onResult: result => {
         const event = this.sessionEvent(result, this.tools);
         if (event) callbacks.onEvent(event);
       },
     });
   }
-  private prepareSession(options: RealtimeSessionOptions): ModelSessionOptions {
+  private prepareSession(options: RealtimeSessionOptions, hasReceivedImage = this.model.hasSentImage): ModelSessionOptions {
     return {
       voice: options.voice, tools: options.tools, inputRate: options.inputRate, outputRate: options.outputRate,
       fallbackSpeech: DEFAULT_RESULT_SPEECH,
@@ -116,8 +122,14 @@ export class RealtimeProtocol implements RealtimeSessionProtocol {
       instructions: realtimeInstructions({ ...options, extraInstructions: [options.extraInstructions,
         options.cards && pendingApprovalInstructions(options.cards.approvals),
         options.cards && pendingFormInstructions(options.cards.forms)].filter(Boolean).join('\n') }, true,
-        this.model.replaceDefaultInstructions(DEFAULT_REALTIME_INSTRUCTIONS.join('\n'))),
+        this.model.replaceDefaultInstructions(DEFAULT_REALTIME_INSTRUCTIONS.join('\n')), hasReceivedImage),
     };
+  }
+  private syncImageInstructions(): ModelTransmission | null {
+    if (!this.model.hasSentImage || this.imagePromptUpdateAttempted || !this.sessionOptions) return null;
+    const result = this.model.configure(this.prepareSession(this.sessionOptions, true), this.sessionModel);
+    if (result.status === 'sent') this.imagePromptUpdateAttempted = true;
+    return result;
   }
   private sessionEvent(result: ModelProtocolResult, tools?: Array<Record<string, unknown>> ): RealtimeEvent | null {
     switch (result.kind) {
@@ -154,6 +166,8 @@ export class RealtimeProtocol implements RealtimeSessionProtocol {
         + ` [stage=${result.stage}, name=${name}, call_id=${callId}, response_id=${result.responseId || ''}]` };
   }
   configure(options: RealtimeSessionOptions, model?: string): ModelTransmission {
+    this.sessionOptions = options;
+    this.sessionModel = model;
     const accepted=this.model.configure(this.prepareSession(options), model);
     if(accepted.status === 'sent') this.tools=options.tools;
     return accepted;
@@ -161,10 +175,14 @@ export class RealtimeProtocol implements RealtimeSessionProtocol {
   sendPlayback(responseId: string, playedMs: number, cleared: boolean): ModelTransmission {
     return this.model.sendPlayback(responseId, playedMs, cleared);
   }
-  sendVideo(frame: string | null): ModelTransmission { return this.model.sendVideo(frame); }
+  sendVideo(frame: string | null): ModelTransmission {
+    const result = this.model.sendVideo(frame);
+    return this.syncImageInstructions() || result;
+  }
   sendMute(muted: boolean): ModelTransmission { return this.model.sendMute(muted); }
   sendTextReply(text: string, frame?: string | null): ModelTransmission {
-    return this.model.sendTextReply(text, frame);
+    const result = this.model.sendTextReply(text, frame);
+    return this.syncImageInstructions() || result;
   }
   sendContext(intent: RealtimeContextIntent): ModelTransmission {
     const source = intent.context;
@@ -194,7 +212,8 @@ export class RealtimeProtocol implements RealtimeSessionProtocol {
     });
   }
   sendAudio(pcm: Int16Array, video: boolean, frame: string | null, speaking: boolean) {
-    return this.model.sendAudio(pcm, video, frame, speaking);
+    const result = this.model.sendAudio(pcm, video, frame, speaking);
+    return this.syncImageInstructions() || result;
   }
 
   constructor(provider: RealtimeProvider = 'qwen_omni', private restoring=false) {

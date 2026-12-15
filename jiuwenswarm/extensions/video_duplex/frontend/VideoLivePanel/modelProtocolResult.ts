@@ -121,6 +121,7 @@ export interface ModelPort {
   readonly name:string;
   readonly connected:boolean;
   readonly supportsImageInput:boolean;
+  readonly hasSentImage:boolean;
   readonly capabilities:Readonly<OmniCapabilities>;
   connect(options:ModelConnectionOptions, callbacks:ModelConnectionCallbacks):Promise<void>;
   close():void;

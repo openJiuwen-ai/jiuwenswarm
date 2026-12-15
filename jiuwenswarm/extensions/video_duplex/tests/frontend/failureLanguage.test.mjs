@@ -38,6 +38,7 @@ test('known device, configuration and startup causes produce actionable bilingua
     ['screen','permission','getDisplayMedia',new DOMException('Permission denied','NotAllowedError'),/屏幕共享许可/,/Screen-sharing access/],
     ['playback','initializing','initialize_playback','browser audio unsupported',/浏览器缺少.*音频能力/,/browser lacks the audio capabilities/],
     ['screen','capturing','configure_image','image input unsupported',/模型不支持共享画面输入/,/model does not support shared-screen/],
+    ['screen','stopped','configure_image','image not configured',/当前实时模型未启用图像理解/,/Image understanding is not enabled/],
   ];
   for (const language of ['zh','en']) {
     await i18n.changeLanguage(language);

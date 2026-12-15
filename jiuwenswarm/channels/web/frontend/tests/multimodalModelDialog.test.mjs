@@ -631,13 +631,13 @@ for (const language of ['zh', 'en']) {
     assert.equal(state.closed(),0);
   });
   for (const imageEnabled of [true, false]) {
-    test(`realtime uses shared fields and saves optional image capability (${language}, ${imageEnabled})`, async (t) => {
+    test(`realtime defaults to audio only and saves explicit image capability (${language}, ${imageEnabled})`, async (t) => {
       const state = await mountDialog(t, 'understanding', language, { add: true });
       await selectPurpose('realtime');
       assert.equal(document.querySelectorAll('.setting-row').length, 0);
       assert.ok(get('settings-multimodal-capabilities-select').textContent.includes(i18n.t('settingsPanel.multimodal.tools.realtime')));
-      assert.ok(get('settings-multimodal-capabilities-select').textContent.includes(i18n.t('settingsPanel.multimodal.tools.realtime_vision')));
-      if (!imageEnabled) await selectCapability('realtime_vision');
+      assert.ok(!get('settings-multimodal-capabilities-select').textContent.includes(i18n.t('settingsPanel.multimodal.tools.realtime_vision')));
+      if (imageEnabled) await selectCapability('realtime_vision');
       await inputField('api_key', 'realtime-key');
       await act(async () => fieldNode('api_key').querySelector('input').dispatchEvent(
         new dom.window.FocusEvent('focusout', { bubbles: true }),

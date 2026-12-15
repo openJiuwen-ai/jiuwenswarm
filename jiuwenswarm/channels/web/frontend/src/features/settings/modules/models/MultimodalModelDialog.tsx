@@ -39,7 +39,9 @@ export function MultimodalModelDialog({
   const form = useForm<Metadata>({ initialValues: {
     display_name: model?.display_name ?? '',
     purpose: model?.purpose ?? defaultPurpose ?? (defaultCapability ? multimodalPurpose(defaultCapability) : 'understanding'),
-    capabilities: model?.capabilities.length ? model.capabilities : (model?.purpose === 'realtime' || defaultPurpose === 'realtime' ? ['realtime', 'realtime_vision'] : defaultCapability ? [defaultCapability] : []),
+    capabilities: model?.capabilities.length ? model.capabilities
+      : model?.purpose === 'realtime' ? ['realtime', 'realtime_vision']
+        : defaultPurpose === 'realtime' ? ['realtime'] : defaultCapability ? [defaultCapability] : [],
   } });
   const { hasUnsavedChanges } = useFormState(form);
   const values = form.getValues();
@@ -79,7 +81,7 @@ export function MultimodalModelDialog({
         if (purpose === values.purpose) return;
         connection.current = {};
         nameSyncedFromModel.current = '';
-        form.setValues({ capabilities: purpose === 'realtime' ? ['realtime', 'realtime_vision'] : [], display_name: '' });
+        form.setValues({ capabilities: purpose === 'realtime' ? ['realtime'] : [], display_name: '' });
         form.clearValidate();
       },
     },

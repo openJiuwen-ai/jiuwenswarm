@@ -1081,6 +1081,7 @@
           "screen_permission": "浏览器未能获得屏幕共享许可，请检查浏览器和系统的屏幕共享权限后重新选择。",
           "browser_audio_unsupported": "当前浏览器缺少实时语音所需的音频能力，请使用支持该能力的浏览器。",
           "model_image_unsupported": "所选实时模型不支持共享画面输入，请选择支持图像输入的实时模型。",
+          "model_image_disabled": "当前实时模型未启用图像理解，请在模型设置中启用后再共享屏幕。",
           "missing_address": "尚未配置实时语音服务地址，请在实时模型设置中填写 WebSocket 地址。",
           "missing_key": "尚未配置实时语音服务密钥，请在实时模型设置中填写服务密钥。",
           "missing_model": "尚未配置实时语音模型，请在设置中选择或填写实时模型。",
@@ -1703,11 +1704,6 @@
       "vllmEndpoint": "WebSocket 地址",
       "vllmModel": "部署模型",
       "doubaoRequiredFields": "填写已开通实时音视频服务的豆包 API Key。其余字段留空时使用灰色显示的默认值。",
-      "replyLanguageLabel": "回复语言",
-      "replyLanguageDescription": "控制语音与文字回复使用的语言。下次启动全双工后生效。",
-      "replyLanguageMatch": "跟随对话",
-      "replyLanguageZhCN": "简体中文",
-      "replyLanguageEn": "英语",
       "deleteTitle": "删除全双工模型配置",
       "deleteConfirm": "删除后将清除已保存的全双工模型地址、模型和密钥。",
       "requiredFields": "只需填写 API Key。其余字段留空时使用灰色显示的默认值。已保存的密钥无需重新输入。"
@@ -1717,11 +1713,6 @@
         "title": "实时模型",
         "description": "",
         "placeholder": "选择实时模型"
-      },
-      "realtime_reply_language": {
-        "title": "回复语言",
-        "description": "",
-        "placeholder": ""
       },
       "vision_model_ref": {
         "title": "辅助视觉模型",
