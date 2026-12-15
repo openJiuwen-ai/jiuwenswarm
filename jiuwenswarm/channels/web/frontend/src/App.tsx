@@ -2658,7 +2658,20 @@ function AppContent({
               ? cfg.swarmflow_budget_cap
               : null,
           );
-          if (cfg.enable_swarmflow && cfg.swarmflow_allowed !== false) {
+          // swarmflow 是团队能力（开关入口 isTeamMode 门卫、后端执行在 team 侧），
+          // 快照恢复/镜像只在 team 会话生效：agent 会话恢复时不点亮开关、不置
+          // 表态，避免「动态工作流」标签出现在单 agent 会话并压制计划模式。
+          // mode 以 metadata 为准（后端权威，且与 swarmflow 快照出自同一份后端
+          // 状态，判定互洽）：非欢迎页 runtime 的暂存初值恒为 'agent'
+          // （createEmptyRuntime 对非欢迎页会话写死 DEFAULT_MODE），ws 事件/
+          // 路由恢复等入口会先于 setMode 建 runtime——此时读 runtime.mode 会把
+          // team 会话误判成 agent，丢掉快照恢复；仅 metadata 缺 mode 时回退。
+          const restoredSessionMode = (session as { mode?: string } | null)?.mode
+            ?? useSessionStore.getState().getRuntime(targetSessionId)?.mode;
+          const swarmflowTeamEligible = isTeamAgentMode(
+            typeof restoredSessionMode === 'string' ? restoredSessionMode : undefined,
+          );
+          if (swarmflowTeamEligible && cfg.enable_swarmflow && cfg.swarmflow_allowed !== false) {
             useSessionStore.getState().setSwarmflowActive(
               targetSessionId,
               true,
@@ -2675,7 +2688,8 @@ function AppContent({
             // 不论先后都收敛到「动态工作流开 → 计划灭」。
             enforceSwarmflowPlanPrecedence(targetSessionId);
           } else if (
-            cfg.swarmflow_default_enabled === true
+            swarmflowTeamEligible
+            && cfg.swarmflow_default_enabled === true
             && cfg.swarmflow_allowed !== false
           ) {
             // default_enabled 镜像态恢复：快照的镜像键（未表态回写，见后端
@@ -2859,10 +2873,14 @@ function AppContent({
         useSessionStore.getState().setSwarmflowAllowed(NEW_CONVERSATION_ID, false);
       } else if (
         swarmflowDefaultEnabled
+        && useSessionStore.getState().getRuntime(NEW_CONVERSATION_ID)?.mode === 'team'
         && useSessionStore.getState().getRuntime(NEW_CONVERSATION_ID)?.swarmflowTouched !== true
       ) {
         // 同一时序兜底：欢迎页 runtime 已存在且 default_enabled=true 时镜像为开。
         // 不置 touched——镜像态，chat.send 省略字段走后端 default_enabled 档。
+        // 仅 team 模式镜像（swarmflow 是团队能力，agent 模式不点亮，见
+        // ensureRuntime 同款守卫）；欢迎页在 agent 模式下切到 team 时由
+        // setMode 的进入镜像补上。
         // 用户已在欢迎页表态过（拨开或拨关）则跳过镜像：fetchConfig 不止启动跑
         // 一次（设置页保存/重连都会重跑），无此守卫会把显式拨关翻回开启。
         useSessionStore.getState().setSwarmflowActive(NEW_CONVERSATION_ID, true);
@@ -4424,7 +4442,9 @@ function AppContent({
         newSid,
         pendingRuntime?.agentSelectionIntent ?? { kind: 'keep' as const },
       );
-      if (pendingRuntime?.enableSwarmflow) {
+      // 仅 team 会话搬运启用态：swarmflow 是团队能力，欢迎页在 agent 模式下的
+      // 启用残留（镜像/历史状态）不应点亮单 agent 会话的开关。
+      if (pendingRuntime?.enableSwarmflow && runtimeSettings.mode === 'team') {
         sessionStore.setSwarmflowActive(newSid, true, pendingRuntime.swarmflowBudget);
       }
       // 表态标记无条件搬运：欢迎页拨开又关（touched=true、enable=false）也是
@@ -4705,8 +4725,9 @@ function AppContent({
         useSessionStore.getState().clearAgentGroupSelectionIntent(NEW_CONVERSATION_ID);
         // Swarmflow 开关同样按 session 存，必须在 removeRuntime('new') 之前搬到真实会话，
         // 否则 NEW_CONVERSATION_ID 的 runtime 被删后读到 undefined，chat.send 不带 enable_swarmflow=true。
+        // 仅 team 会话搬运启用态（同 ensureApplicationPluginSession 的守卫）。
         const newConvSwarmflow = useSessionStore.getState().getRuntime(NEW_CONVERSATION_ID);
-        if (newConvSwarmflow?.enableSwarmflow) {
+        if (newConvSwarmflow?.enableSwarmflow && runtimeSettings.mode === 'team') {
           useSessionStore.getState().setSwarmflowActive(newSid, true, newConvSwarmflow.swarmflowBudget);
         }
         // 表态标记无条件搬运（欢迎页拨开又关也是显式表态，见 ensureApplicationPluginSession）。
