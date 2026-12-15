@@ -4170,8 +4170,8 @@ class JiuWenSwarm:
                     item = await asyncio.wait_for(stream_queue.get(), timeout=0.1)
                 except asyncio.TimeoutError:
                     effective_stall_timeout = guard.effective_timeout()
-                    # HITL 等人工输入、同步委派等子代理期间都不计时：
-                    # 前者由人工决定，后者有子调用自己的 completion_timeout。
+                    # HITL 等人工输入期间不计时；同步委派期间改用更长的
+                    # delegation_timeout（子调用自身 completion_timeout 兜底）。
                     stall_armed = guard.stall_armed(enabled=stall_enabled)
                     if (
                         stall_armed
