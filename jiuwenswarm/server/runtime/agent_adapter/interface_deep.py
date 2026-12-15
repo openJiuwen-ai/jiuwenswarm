@@ -22539,19 +22539,8 @@ class JiuWenSwarmDeepAdapter:
             return str(error_type), str(message)
 
         if normalized_type == "controller_output" and payload is not None:
-            inner_t = _get("type")
-            inner_val = getattr(inner_t, "value", inner_t) if inner_t is not None else None
-            if inner_val == "task_failed":
-                data = _get("data") or []
-                msg = next(
-                    (
-                        item.get("text") if isinstance(item, dict) else getattr(item, "text", None)
-                        for item in data
-                    ),
-                    None,
-                )
-                return "task_failed", (msg or "task failed")
-            return None
+            error = task_failure_text(payload)
+            return ("task_failed", error) if error is not None else None
 
         if normalized_type == "answer" and _get("result_type") == "error":
             out = _get("output")
@@ -22632,11 +22621,9 @@ class JiuWenSwarmDeepAdapter:
         from jiuwenswarm.common.i18n import t
         from jiuwenswarm.enterprise.config.preferred_language import resolve_team_notice_language
 
-        kind = payload.get("type") if isinstance(payload, dict) else getattr(payload, "type", None)
-        if getattr(kind, "value", kind) != "task_failed":
+        text = task_failure_text(payload)
+        if text is None:
             return None
-        data = payload.get("data") if isinstance(payload, dict) else getattr(payload, "data", None)
-        text = task_failure_text(data or [])
         reason = model_failure_summary(text) or t("task.failure", language=resolve_team_notice_language())
         return {"event_type": "chat.error", "error": reason}
 

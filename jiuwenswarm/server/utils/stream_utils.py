@@ -270,26 +270,17 @@ def decode_stream_chunk(
     }
 
 
-def task_failure_text(data: list[Any]) -> str:
-    """Read the controller failure from SDK objects or serialized entries."""
-    error = next(
-        (
-            item.text
-            for item in data
-            if hasattr(item, "text") and str(item.text or "").strip()
-        ),
-        None,
-    )
-    if error is None:
-        error = next(
-            (
-                str(item.get("text"))
-                for item in data
-                if isinstance(item, dict) and str(item.get("text") or "").strip()
-            ),
-            "任务执行失败",
-        )
-    return error
+def task_failure_text(payload: Any) -> str | None:
+    """Read a task failure from either a Core object or a serialized payload."""
+    kind = payload.get("type") if isinstance(payload, dict) else getattr(payload, "type", None)
+    if getattr(kind, "value", kind) != "task_failed":
+        return None
+    data = payload.get("data") if isinstance(payload, dict) else getattr(payload, "data", None)
+    for item in data or ():
+        text = item.get("text") if isinstance(item, dict) else getattr(item, "text", None)
+        if isinstance(text, str) and text.strip():
+            return text
+    return "任务执行失败"
 
 
 def model_failure_summary(content: object) -> str | None:
@@ -298,12 +289,8 @@ def model_failure_summary(content: object) -> str | None:
     from jiuwenswarm.common.model_error_messages import classify_model_failure_reason
     from jiuwenswarm.enterprise.config.preferred_language import resolve_team_notice_language
 
-    if not isinstance(content, str):
-        return None
-    reason = classify_model_failure_reason(content)
-    if reason is None:
-        return None
-    return t(f"model_failure.{reason}", language=resolve_team_notice_language())
+    reason = classify_model_failure_reason(content) if isinstance(content, str) else None
+    return t(f"model_failure.{reason}", language=resolve_team_notice_language()) if reason else None
 
 
 def is_model_retry_payload(payload: Any) -> bool:
@@ -480,20 +467,12 @@ def _parse_typed_chunk(chunk: Any, _has_streamed_content: bool) -> dict[str, Any
             if len(interactions) == 1 and isinstance(interactions[0], list | tuple):
                 return _parse_interaction_payload(interactions[0])
             return _parse_interaction_payload(interactions)
-        inner_t = getattr(payload, "type", None)
-        if inner_t is None and isinstance(payload, dict):
-            inner_t = payload.get("type")
-        inner_val = (
-            getattr(inner_t, "value", inner_t) if inner_t is not None else None
-        )
-        if inner_val == "task_completion":
-            return None
-        if inner_val == "task_failed":
-            data = getattr(payload, "data", None)
-            if data is None and isinstance(payload, dict):
-                data = payload.get("data", [])
-            error = task_failure_text(data or [])
+        error = task_failure_text(payload)
+        if error is not None:
             return {"event_type": "chat.error", "error": error}
+        kind = payload.get("type") if isinstance(payload, dict) else getattr(payload, "type", None)
+        if getattr(kind, "value", kind) == "task_completion":
+            return None
 
     if chunk_type == "llm_output":
         retry_notice = parse_model_retry_notice(payload)
