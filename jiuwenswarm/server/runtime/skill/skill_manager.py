@@ -13764,6 +13764,17 @@ class SkillManager:
         if source:
             payload["source"] = source
 
+    @staticmethod
+    def _record_answers_to_name(record: dict[str, Any], name: str) -> bool:
+        """请求里的 name 是否描述这条记录：登记名、声明名或界面展示名。"""
+        target = str(name or "").strip()
+        if not target:
+            return False
+        for key in ("name", "declared_name", "display_name", "market_display_name"):
+            if str(record.get(key) or "").strip() == target:
+                return True
+        return False
+
     def _find_web_uninstall_installation(
         self,
         *,
@@ -13772,7 +13783,10 @@ class SkillManager:
     ) -> dict[str, Any] | None:
         """定位网页卸载要删的安装记录。
 
-        ``installed_plugins.origin`` 精确命中优先。旧 skillhub 记录把 origin
+        ``(name, origin)`` 精确命中优先。同一 origin 可以对应多条安装记录
+        （企业版多次上传都写 ``file-api:upload``），只按 origin 收窄无法唯一
+        命中，也不能把 origin 相同但 name 不同的记录当成目标删掉。
+        旧 skillhub 记录把 origin
         只写在 ``local_skills`` 上，插件行没有 origin；这时仅当本地记录的 name
         与请求一致、且插件行 origin 为空时才认领，并带上本地 origin 供后续按身份删除。
         半安装脏数据可能只有 ``local_skills``、没有 ``installed_plugins``：在
@@ -13781,18 +13795,35 @@ class SkillManager:
         """
         if not origin:
             return self._find_skill_installation(name=name)
-        matches = [
+        # 1. 先按 (name, origin) 精确匹配：name 才能区分同一 origin 下的多条记录。
+        exact = self._find_skill_installation(name=name, origin=origin)
+        if exact is not None:
+            return exact
+        # 2. 同一 origin 下按请求的 name 收窄；登记名之外，界面展示名（display_name /
+        #    market_display_name）也是合法的卸载入口。命中多条说明请求有歧义，
+        #    宁可不删，也不能按 origin 删掉另一条。
+        same_origin = [
             record for record in self.list_skill_installations()
             if str(record.get("origin") or "").strip() == origin
         ]
-        if len(matches) == 1:
-            return matches[0]
-        if matches:
+        if same_origin:
+            named = [
+                record for record in same_origin
+                if self._record_answers_to_name(record, name)
+            ]
+            if len(named) == 1:
+                return named[0]
             return None
+        # 3. 旧 skillhub 记录只在 local_skills 上写 origin，先按 name 收窄。
         local_matches = [
             record for record in self.get_local_skills()
             if isinstance(record, dict) and str(record.get("origin") or "").strip() == origin
         ]
+        if len(local_matches) > 1:
+            local_matches = [
+                record for record in local_matches
+                if str(record.get("name") or "").strip() == name
+            ]
         if len(local_matches) != 1:
             return None
         if str(local_matches[0].get("name") or "").strip() != name:
