@@ -247,6 +247,12 @@ Windows / Python 3.11 本轮回归 **784 项通过，无失败、错误或跳过
 
 三份索引逐行比较确认只有插入；本候选与 develop 的引用诊断同为 31 条，新增 0 条。完整文档 `--check` 仍由 develop 原有 MCP 文档缺少 design_note 阻断；该文件与目标分支相同，本 PR 不修改它。证据保存在本地 `D:\work_space\.codex-temp\request-method-20261214\conflict-codecheck-20261215\` 的 `verified/pytest.xml`、`verified/pytest.log`、`index-proof.json` 和 `references-proof.json`。本轮属于进程内真实插件安装、装配与 EventBus 验证，远端 CodeCheck/CI 结果以推送后的实际运行报告为准。
 
+## 8.3 适配扩展启动重试重构（2026-12-15）
+
+同步 develop `da15d3b2ae68cb7a1c6cfaca0f7f13da6e072d6a`。目标分支已将宿主注册回调提取到 `_host_registrations()`，并为安装目录竞争增加有界重试。保留目标分支的启动重试、每次重建 candidate、资源清理和状态绑定实现，将本特性的 `request_invocation_guard` 接入新的 Handler 注册函数。每次回调继续绑定该次 assembly，校验对应 Registry 就绪状态与活跃调用身份。
+
+三份索引相对新目标分支仍仅有本特性插入：根索引 +12/-0，features/specs 各 +1/-0；规约继续使用未冲突的 `S_25_request-method`。本轮只解决合并冲突并同步 PR，未重新执行 UT；第 8.2 节的 784 项结果对应当时的候选与基线，不代替本轮验证。独立排查中的团队测试超时调整未带入本次提交。
+
 ## 9. 交付范围与限制
 
 本期增加 Event、Ops、受信宿主分发 helper、输入输出校验、示例与测试。不改 Core / EventBus 接口、不升级依赖、不新增 UI、RPC 或网络服务。真实请求方法如何由未来 Web/CLI 客户端以独立 RPC 传输属于后续入口适配，不把当前内部调用链描述为外部通用 RPC 已开放。
