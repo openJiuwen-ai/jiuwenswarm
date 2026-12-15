@@ -185,6 +185,7 @@ def _coordination_display(name: str, args: dict, eligible: bool, member_level: s
 
 _TASK_EDIT_FIELDS = frozenset({"task_id", "title", "content", "change_note"})
 _BINDING = "_team_smart_permission_binding"
+_LOCK_OWNER = "_smart_lock_owner"
 _CURRENT_CALL: ContextVar[Any] = ContextVar("team_smart_permission_call", default=None)
 
 
@@ -650,27 +651,43 @@ def _local_lock_key(args: dict, root: str) -> bool:
     )
 
 
-def _check_lock_binding(scope: _MemberScope, binding: dict) -> None:
+def _has_exact_implementation(instance: Any, expected: type) -> bool:
+    """Only the registered implementation qualifies. Subclasses may replace execution."""
+    implementation = type(instance)
+    return implementation is expected
+
+
+def _bound_workspace(scope: _MemberScope, tool: WorkspaceMetaTool) -> TeamWorkspaceManager | None:
+    """The pinned SDK exposes no public accessor for these two executor bindings."""
+    manager = getattr(tool, "_ws", None)
+    if manager is None or manager is not getattr(scope.backend, "_workspace_manager", None):
+        return None
+    return manager
+
+
+def _check_lock_binding(scope: _MemberScope, binding: dict) -> str:
+    """Revalidate the owner and executor before using the bound workspace root."""
     tool = binding["target"][1]
     manager, member, invoke, root = binding["workspace_lock"]
-    if (tool.invoke is not invoke or tool._ws is not manager or manager is not scope.backend._workspace_manager
-            or manager.mode != WorkspaceMode.LOCAL or manager.team_name != scope.session.team_name
-            or manager.workspace_path != root
-            or member != scope.member_name or not member.strip() or member == "unknown"):
+    if tool.invoke is not invoke or _bound_workspace(scope, tool) is not manager:
         _stop("workspace_lock_binding_changed")
+    if (manager.mode != WorkspaceMode.LOCAL or manager.team_name != scope.session.team_name
+            or manager.workspace_path != root):
+        _stop("workspace_lock_binding_changed")
+    if member != scope.member_name or not member.strip() or member == "unknown":
+        _stop("workspace_lock_binding_changed")
+    return root
 
 
 def _bind_lock_owner(scope: _MemberScope, binding: dict) -> None:
     """Bind one native, member-owned tool. The SDK still arbitrates ownership under its mutex."""
     card, tool = binding["target"]
-    if type(tool) is not WorkspaceMetaTool:
+    if not _has_exact_implementation(tool, WorkspaceMetaTool) or card.stateless:
         return
-    manager = tool._ws
-    if type(manager) is not TeamWorkspaceManager or manager.mode != WorkspaceMode.LOCAL:
+    manager = _bound_workspace(scope, tool)
+    if not _has_exact_implementation(manager, TeamWorkspaceManager) or manager.mode != WorkspaceMode.LOCAL:
         return
-    if card.stateless or manager is not scope.backend._workspace_manager:
-        return
-    owner = getattr(tool, "_smart_lock_owner", None)
+    owner = getattr(tool, _LOCK_OWNER, None)
     if owner is None:
         original = tool.invoke
         member = scope.member_name
@@ -694,7 +711,7 @@ def _bind_lock_owner(scope: _MemberScope, binding: dict) -> None:
         # No await between lookup and installation. Never replace the shared SDK class.
         tool.invoke = invoke
         owner = (scope, manager, member, invoke)
-        tool._smart_lock_owner = owner
+        setattr(tool, _LOCK_OWNER, owner)
     if owner[0] is not scope:
         _stop("workspace_lock_owner_changed")
     binding.setdefault("workspace_lock", (*owner[1:], manager.workspace_path))
@@ -741,17 +758,15 @@ class _TeamPolicyEvaluator(OpenJiuwenPolicyEvaluator):
         if expected is None:
             return replace(result, level=level)
         _, tool = getattr(invocation.ctx, _BINDING)["target"]
-        # A subclass can replace execution, so only the registered implementation qualifies.
-        exact_tool = type(tool) is expected  # pylint: disable=huawei-unidiomatic-typecheck
-        if not exact_tool or not self._has_team_binding(tool, expected):
+        if not self.has_team_binding(tool, expected):
             return replace(result, level=level)
         eligible = self._fast_coordination_action(expected, execution_args)
         if expected is WorkspaceMetaTool and execution_args.get("action") in ("lock", "unlock"):
             binding = getattr(invocation.ctx, _BINDING)
             if "workspace_lock" in binding:
-                _check_lock_binding(self.scope, binding)
+                root = _check_lock_binding(self.scope, binding)
                 eligible = (
-                    _local_lock_key(execution_args, tool._ws.workspace_path)
+                    _local_lock_key(execution_args, root)
                     and result.source == "permission_engine" and result.matched_rule == "tiered_policy:defaults.*"
                     and not result.manual_approval_required and not result.external_paths
                 )
@@ -760,7 +775,10 @@ class _TeamPolicyEvaluator(OpenJiuwenPolicyEvaluator):
             eligible and level == "ask" and member_level == "allow"
         ))
 
-    def _has_team_binding(self, tool: Any, expected: type) -> bool:
+    def has_team_binding(self, tool: Any, expected: type) -> bool:
+        """Check the concrete executor and its binding to this team."""
+        if not _has_exact_implementation(tool, expected):
+            return False
         backend = self.scope.backend
         if expected in (ViewTaskToolV2, ClaimTaskTool, VerifyTaskTool):
             return tool.task_manager is backend.task_manager
@@ -790,7 +808,7 @@ class _TeamPolicyEvaluator(OpenJiuwenPolicyEvaluator):
                 )
             return tool._catalog is catalog  # pylint: disable=protected-access
         if expected is WorkspaceMetaTool:
-            return tool._ws is backend._workspace_manager  # pylint: disable=protected-access
+            return _bound_workspace(self.scope, tool) is not None
         return tool.team is backend
 
     def _fast_coordination_action(self, expected: type, args: dict[str, Any]) -> bool:
@@ -872,8 +890,9 @@ class _TeamPermissionBase(JiuwenSwarmPermissionInterruptRail):
         if scope.role != "teammate" or not self.reviewer_team_context(ctx):
             return None
         manager = getattr(scope.backend, "task_manager", None)
-        if (manager is None or get_session_id() != scope.session.session_id
-                or manager.team_name != scope.session.team_name or manager.member_name != scope.member_name):
+        if manager is None or get_session_id() != scope.session.session_id:
+            return None
+        if manager.team_name != scope.session.team_name or manager.member_name != scope.member_name:
             return None
         status = TaskStatus.IN_PROGRESS.value
         try:
@@ -891,9 +910,11 @@ class _TeamPermissionBase(JiuwenSwarmPermissionInterruptRail):
                 or scope.backend.task_manager is not manager):
             return None
         task = tasks[0]
-        if (task.team_name != scope.session.team_name or task.assignee != scope.member_name
-                or task.status != status or not task.task_id
-                or not isinstance(task.revision, int) or task.revision < 0
+        if task.team_name != scope.session.team_name or task.assignee != scope.member_name:
+            return None
+        if task.status != status or not task.task_id:
+            return None
+        if (not isinstance(task.revision, int) or task.revision < 0
                 or task.observed_revision != task.revision):
             return None
         title = _task_text(task.title, 256)
@@ -905,7 +926,9 @@ class _TeamPermissionBase(JiuwenSwarmPermissionInterruptRail):
         """Describe this verified invocation without deciding its permission scope."""
         scope = self.scope
         current = _CURRENT_CALL.get()
-        if ctx is None or current is None or current[0] is not scope or current[1] is not ctx:
+        if ctx is None or current is None:
+            return None
+        if current[0] is not scope or current[1] is not ctx:
             return None
         if not scope.verified or ctx.agent is not scope.agent.react_agent:
             return None
@@ -939,8 +962,9 @@ class _TeamPermissionBase(JiuwenSwarmPermissionInterruptRail):
         result["recipient"] = recipient
         tool = binding["target"][1]
         evaluator = scope.group.permission_rail.policy_evaluator
-        if (type(tool) is not SendMessageTool or type(evaluator) is not _TeamPolicyEvaluator
-                or evaluator.scope is not scope or not evaluator._has_team_binding(tool, SendMessageTool)):
+        if not _has_exact_implementation(evaluator, _TeamPolicyEvaluator) or evaluator.scope is not scope:
+            return result
+        if not evaluator.has_team_binding(tool, SendMessageTool):
             return result
         target = args.get("to")
         targets = args.get("targets")

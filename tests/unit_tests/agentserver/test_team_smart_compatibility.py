@@ -554,3 +554,30 @@ async def test_workspace_lock_exact_absolute_key_and_root_drift(tmp_path):
     finally:
         alice.abilities.teardown_tools()
         bob.abilities.teardown_tools()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replacement", ["tool", "manager"])
+async def test_workspace_lock_requires_native_implementation(tmp_path, monkeypatch, replacement):
+    from openjiuwen.agent_teams.team_workspace import manager, tools
+
+    class OtherTool(tools.WorkspaceMetaTool):
+        pass
+
+    class OtherManager(manager.TeamWorkspaceManager):
+        pass
+
+    if replacement == "tool":
+        monkeypatch.setattr(tools, "WorkspaceMetaTool", OtherTool)
+    else:
+        monkeypatch.setattr(manager, "TeamWorkspaceManager", OtherManager)
+    ws, alice, bob = _members(tmp_path)
+    try:
+        lock = {"action": "lock", "path": "item.md"}
+        decision, route = await alice.run(lock, execute=False)
+        assert not decision.bound_internal_action
+        assert route is None
+        assert ws.get_lock(lock["path"]) is None
+    finally:
+        alice.abilities.teardown_tools()
+        bob.abilities.teardown_tools()

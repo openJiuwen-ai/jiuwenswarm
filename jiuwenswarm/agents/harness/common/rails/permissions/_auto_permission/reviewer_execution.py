@@ -267,9 +267,11 @@ class AutoPermissionReviewerExecutionMixin:
             ),
         )
         assessment = await self.auto_reviewer.assess(request)
-        if (task is not None and assessment.outcome == ReviewerOutcome.ALLOW_ONCE
-                and "current_task" in request.review_evidence.get("team_context", {})
-                and await read_task(runtime_ctx) != task):
+        recheck_task = (
+            task is not None and assessment.outcome == ReviewerOutcome.ALLOW_ONCE
+            and "current_task" in request.review_evidence.get("team_context", {})
+        )
+        if recheck_task and await read_task(runtime_ctx) != task:
             assessment = AutoReviewAssessment(
                 outcome=ReviewerOutcome.MANUAL, status="manual", reason_code="team_task_unconfirmed",
                 reason_summary="The reviewed task assignment could not be reconfirmed.",
