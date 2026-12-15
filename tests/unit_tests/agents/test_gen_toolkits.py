@@ -1143,3 +1143,32 @@ async def test_openai_image_generations_and_edits(monkeypatch, tmp_path):
     assert b"800x1424" in raw_edit
     assert b"response_format" not in raw_edit
 
+
+@pytest.mark.asyncio
+async def test_openai_image_guards_non_string_b64_and_warns_on_skipped_ref(monkeypatch, tmp_path, caplog):
+    target = gt.GenerationTarget(gt.OPENAI, "sk-proxy", "https://az.gptplus5.com/v1", "gpt-image-2")
+    _patch_client(monkeypatch, lambda _req: httpx.Response(200, json={"data": [{"b64_json": 12345}]}))
+    bad_b64 = await gt.generate_image(target, "a fox", "1:1", str(tmp_path))
+    assert bad_b64.startswith("[ERROR]: OpenAI returned no images")
+
+    ref_ok = tmp_path / "ok.png"
+    ref_ok.write_bytes(_PNG)
+    _patch_client(
+        monkeypatch,
+        lambda req: (
+            httpx.Response(404)
+            if req.method == "GET"
+            else httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(_PNG).decode()}]})
+        ),
+    )
+    with caplog.at_level("WARNING"):
+        partial = await gt.generate_image(
+            target,
+            "edit",
+            "1:1",
+            str(tmp_path),
+            gt.ImageOptions(reference_image_uris=("https://cdn.example/missing.png", str(ref_ok))),
+        )
+    assert _saved_path(partial).read_bytes() == _PNG
+    assert "skipped unreadable reference" in caplog.text
+
