@@ -299,6 +299,24 @@ def test_allows_managed_roots_under_root_account_home(
     "relative",
     [
         pytest.param("repos/demo", id="unmanaged_home_child"),
+        pytest.param("Documents/JiuwenSwarm/sev_ws_ext/case1", id="issue_8349_case"),
+    ],
+)
+def test_allows_home_children_under_root_account_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, relative: str
+) -> None:
+    """root 账号主目录内的普通子目录与普通用户 home 子目录对称，可注册为项目。"""
+    home = tmp_path / "root"
+    _use_root_account_layout(monkeypatch, tmp_path)
+    project = home / relative
+    project.mkdir(parents=True)
+
+    assert resolve_project_dir(project) == project.resolve()
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
         pytest.param(".jiuwenswarm/profile/agent/workspace", id="agent_workspace"),
         pytest.param(".jiuwenswarm/profile/agent/workspace/work", id="mode_bucket_root"),
         pytest.param(".jiuwenswarm/config", id="data_config"),
@@ -307,7 +325,7 @@ def test_allows_managed_roots_under_root_account_home(
 def test_rejects_unmanaged_paths_under_root_account_home(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, relative: str
 ) -> None:
-    """root 账号主目录内，受管项目子树之外的路径仍不得注册为项目。"""
+    """root 账号主目录内，数据目录中的非受管路径仍不得注册为项目。"""
     home = tmp_path / "root"
     _use_root_account_layout(monkeypatch, tmp_path)
     outside = home / relative
@@ -315,6 +333,62 @@ def test_rejects_unmanaged_paths_under_root_account_home(
 
     with pytest.raises(ValueError):
         resolve_project_dir(outside)
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
+        pytest.param(".ssh", id="ssh_dir"),
+        pytest.param(".ssh/keys", id="inside_ssh_dir"),
+        pytest.param(".config", id="config_dir"),
+    ],
+)
+def test_rejects_credential_dirs_under_root_account_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, relative: str
+) -> None:
+    """root 账号主目录内的凭证目录不因 home 子树豁免而可注册。"""
+    home = tmp_path / "root"
+    _use_root_account_layout(monkeypatch, tmp_path)
+    sensitive = home / relative
+    sensitive.mkdir(parents=True)
+
+    with pytest.raises(ValueError):
+        resolve_project_dir(sensitive)
+
+
+def test_rejects_other_account_home_inside_system_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """系统树内的其他账号主目录不随当前账号 home 豁免，仍整体拒绝。"""
+    home = tmp_path / "Users" / "alice"
+    _use_installed_layout(monkeypatch, home)
+    monkeypatch.setattr(
+        path_boundaries, "_system_protected_roots", lambda: [tmp_path / "root"]
+    )
+    other_account = tmp_path / "root" / "repos" / "demo"
+    other_account.mkdir(parents=True)
+
+    with pytest.raises(ValueError):
+        resolve_project_dir(other_account)
+
+
+def test_allows_nested_account_home_inside_system_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """home 为系统树的子目录时（如 macOS /var/root），home 子树放行而同级系统子树仍拒。"""
+    home = tmp_path / "var" / "root"
+    _use_installed_layout(monkeypatch, home)
+    monkeypatch.setattr(
+        path_boundaries, "_system_protected_roots", lambda: [tmp_path / "var"]
+    )
+    own_project = home / "repos" / "demo"
+    own_project.mkdir(parents=True)
+    system_state = tmp_path / "var" / "log" / "app"
+    system_state.mkdir(parents=True)
+
+    assert resolve_project_dir(own_project) == own_project.resolve()
+    with pytest.raises(ValueError):
+        resolve_project_dir(system_state)
 
 
 def test_rejects_sensitive_dir_inside_default_project_under_root_account_home(
