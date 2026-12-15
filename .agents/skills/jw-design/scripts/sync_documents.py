@@ -63,6 +63,8 @@ def read_document(path: Path, root: Path) -> Document:
     body = text[match.end():] if match else text
     parts = path.relative_to(root).parts
     section = "testing" if "testing" in parts else (parts[0] if parts[0] in _SECTIONS else "reference")
+    if parts[0] == "designs" and lib_frontmatter.uses_display_layout(root / "designs"):
+        section = "designs" if path.name == "design.md" else "reference"
     if section == "designs" and len(parts) == 2 and data.get("type") == "reference":
         section = "reference"
     if section == "architecture" and path.name not in ("overview.md", "architecture.md"):
@@ -399,6 +401,11 @@ def planned_outputs(
             if identifier in designs:
                 raise ValueError(f"Duplicate design id: {identifier}")
             designs[identifier] = doc
+    for doc in list(designs.values()):
+        for alias in lib_frontmatter.legacy_identifiers(doc.metadata):
+            if alias in designs and designs[alias] is not doc:
+                raise ValueError(f"Ambiguous design alias: {alias}")
+            designs[alias] = doc
     def needs_index(section: str, path: Path, has_sources: bool) -> bool:
         # Preserve empty navigation targets on first creation, even for a scoped sync.
         return index_sections is None or section in index_sections or (not has_sources and not path.exists())
@@ -1107,9 +1114,12 @@ def design_index_findings(design_root: Path, content: str) -> list[str]:
 
 
 def source_document_paths(root: Path) -> list[Path]:
-    """Discover existing asset layouts; archived originals remain opaque evidence."""
+    """Discover managed sources while leaving evidence attachments opaque."""
     return [path for path in sorted(root.rglob("*"))
             if path.suffix.lower() == ".md" and path.name != "INDEX.md" and path.relative_to(root).parts[0] != "history"
+            and not (path.relative_to(root).parts[0] == "designs"
+                     and lib_frontmatter.uses_display_layout(root / "designs")
+                     and "assets" in path.relative_to(root).parts)
             and lib_frontmatter.is_file(path) and not path.is_symlink()
             and lib_frontmatter.resolve_path(path).is_relative_to(root)]
 
