@@ -525,6 +525,7 @@ from jiuwenswarm.common.mcp_config import (
     build_mcp_server_config,
     extract_enabled_mcp_server_entries,
     preflight_mcp_server_reachable,
+    stdio_command_missing_reason,
 )
 from jiuwenswarm.server.runtime.mcp.call_timeout_patch import apply_mcp_call_timeout_patch
 from jiuwenswarm.server.runtime.agent_adapter.task_tool_events import apply_task_tool_event_patch
@@ -6436,15 +6437,15 @@ class JiuWenSwarmDeepAdapter:
         try:
             # stdio: command 必须可执行（npx/uvx/node 等），否则 SDK 启动子进程会
             # 抛 OSError 但被 connect() 的 except 吞掉，前端只看到笼统失败。
-            # 提前 shutil.which 检查，缺失则直接报"命令不存在"，不发到 SDK。
+            # 提前检查命令可用性（含失效的 Windows 应用别名），缺失则直接报
+            # "命令不存在"，不发到 SDK。
             if str(cfg.client_type).strip().lower() == "stdio":
-                import shutil
-                cmd = str((cfg.params or {}).get("command", "")).strip()
-                if cmd and not shutil.which(cmd):
-                    raise RuntimeError(
-                        f"MCP '{cfg.server_name}' command '{cmd}' not found on PATH "
-                        f"(install it or add to PATH)"
-                    )
+                missing = await asyncio.to_thread(
+                    stdio_command_missing_reason,
+                    str((cfg.params or {}).get("command", "")),
+                )
+                if missing:
+                    raise RuntimeError(f"MCP '{cfg.server_name}' {missing}")
             # Pre-flight reachability check for HTTP-based MCP servers. If the host
             # is down we skip registration here instead of entering the mcp
             # streamable-http context — otherwise openjiuwen leaks orphaned anyio
@@ -25006,10 +25007,12 @@ class JiuWenSwarmDeepAdapter:
         if self._instance is None:
             return False
         if str(cfg.client_type).strip().lower() == "stdio":
-            import shutil
-            command = str((cfg.params or {}).get("command", "")).strip()
-            if command and not shutil.which(command):
-                raise RuntimeError(f"MCP '{cfg.server_name}' command '{command}' not found on PATH")
+            missing = await asyncio.to_thread(
+                stdio_command_missing_reason,
+                str((cfg.params or {}).get("command", "")),
+            )
+            if missing:
+                raise RuntimeError(f"MCP '{cfg.server_name}' {missing}")
         identity = getattr(self, "_kernel_identity", None)
         if identity is not None:
             from jiuwenswarm.runtime.kernel import ResourceKey, identity_reference, process_kernel
@@ -25056,15 +25059,15 @@ class JiuWenSwarmDeepAdapter:
             return True
         # stdio: command 必须可执行（npx/uvx/node 等），否则 SDK 启动子进程会
         # 抛 OSError 但被 connect() 的 except 吞掉，前端只看到笼统失败。
-        # 提前 shutil.which 检查，缺失则直接报"命令不存在"，不发到 SDK。
+        # 提前检查命令可用性（含失效的 Windows 应用别名），缺失则直接报
+        # "命令不存在"，不发到 SDK。
         if str(cfg.client_type).strip().lower() == "stdio":
-            import shutil
-            cmd = str((cfg.params or {}).get("command", "")).strip()
-            if cmd and not shutil.which(cmd):
-                raise RuntimeError(
-                    f"MCP '{cfg.server_name}' command '{cmd}' not found on PATH "
-                    f"(install it or add to PATH)"
-                )
+            missing = await asyncio.to_thread(
+                stdio_command_missing_reason,
+                str((cfg.params or {}).get("command", "")),
+            )
+            if missing:
+                raise RuntimeError(f"MCP '{cfg.server_name}' {missing}")
         # Pre-flight reachability check for HTTP-based MCP servers. If the host
         # is down we skip registration here instead of entering the mcp
         # streamable-http context — otherwise openjiuwen leaks orphaned anyio
