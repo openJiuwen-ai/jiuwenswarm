@@ -15,7 +15,7 @@ from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import 
 from jiuwenswarm.agents.harness.common.rails.permissions.root_context import (
     HOST_USER_ORIGIN_EXTERNAL,
 )
-from jiuwenswarm.common.schema.message import ReqMethod
+from jiuwenswarm.common.schema.message import TEAM_ATTACH_ONLY_PARAM, ReqMethod
 from jiuwenswarm.extensions_v2.event_types.prompt_context import (
     PROMPT_CONTEXT_EVENT,
     PromptContextInput,
@@ -96,6 +96,9 @@ def is_prompt_context_applicable(turn: UserTurn, request: AgentRequest) -> bool:
     if mode.startswith("auto_harness"):
         return False
     if params.get("is_supplement") is True:
+        return False
+    if params.get(TEAM_ATTACH_ONLY_PARAM) is True:
+        # An attach-only chat.send subscribes to Team events; it carries no user message.
         return False
     if is_interrupt_resume_payload(params):
         return False
