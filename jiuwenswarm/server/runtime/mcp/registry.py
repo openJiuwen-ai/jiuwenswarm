@@ -123,7 +123,7 @@ class McpRegistryError(ValueError):
 # NAME_MAX (255 bytes) minus the longest suffix we append: "<name>.json"
 # for credential files. Other uses are bare path components.
 _CUSTOM_MCP_NAME_MAX_BYTES = 255 - len(".json")
-_PATH_UNSAFE_CHARS = frozenset("/\\\0")
+_PATH_UNSAFE_CHARS = frozenset("/\\:\0")
 _INVALID_NAME_CHARS = _PATH_UNSAFE_CHARS | {":"}
 
 
