@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 
@@ -8,11 +9,15 @@ interface PermissionWarningDialogProps {
 
 export function PermissionWarningDialog({ onConfirm, onCancel }: PermissionWarningDialogProps) {
   const { t } = useTranslation();
+  const titleId = useId();
 
   return createPortal(
     <div className="perm-warning-backdrop" data-testid="chat-panel-perm-warning-backdrop" onClick={onCancel}>
       <div
         className="perm-warning-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
         data-testid="chat-panel-perm-warning-modal"
         onClick={(e) => e.stopPropagation()}
       >
@@ -26,7 +31,7 @@ export function PermissionWarningDialog({ onConfirm, onCancel }: PermissionWarni
               />
             </svg>
           </div>
-          <span className="perm-warning-title" data-testid="chat-panel-perm-warning-title">
+          <span id={titleId} className="perm-warning-title" data-testid="chat-panel-perm-warning-title">
             {t('chat.config.permission.fullAccessWarning.title')}
           </span>
           <button

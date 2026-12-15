@@ -38,6 +38,7 @@ const { AppMarketPage } = await import('../node_modules/.cache/app-market-panel/
 const { webClient } = await import('../node_modules/.cache/app-market-panel/services/webClient.mjs');
 const { WebHttpClient } = await import('../node_modules/.cache/app-market-panel/services/webHttpClient.mjs');
 const { AppMarketSessionPreview, AppMarketPreviewReload } = await import('../node_modules/.cache/app-market-panel/components/AppMarketPanel/AppMarketSessionPreview.mjs');
+const { PermissionWarningDialog } = await import('../node_modules/.cache/app-market-panel/components/ChatPanel/PermissionWarningDialog.mjs');
 const { useSessionStore } = await import('../node_modules/.cache/app-market-panel/stores/sessionStore.mjs');
 const { webAppViews } = await import('../node_modules/.cache/app-market-panel/components/AppMarketPanel/webAppViews.mjs');
 const { closeAppMarketView, trackAppMarketView, hasAppMarketView } = await import('../node_modules/.cache/app-market-panel/components/AppMarketPanel/appMarketViews.mjs');
@@ -1549,6 +1550,80 @@ test('Web embedded pane hides for modal overlays and restores without stealing f
     assert.ok(find('app-market-panel').classList.contains('app-market-layout-expanded'));
   } finally { await ctx.close(); webAppViews.setViewport = original; }
 });
+
+for (const desktop of [false, true]) {
+  test(`${desktop ? 'Electron' : 'Web'} app edit preview hides while PermissionWarningDialog is open and restores on close`, async () => {
+    const calls = [];
+    const originalWebSetViewport = webAppViews.setViewport;
+    let target;
+    if (desktop) {
+      window.jiuwenDesktop = {
+        isElectron: true,
+        openMarketApp: async () => true,
+        setMarketAppViewport: async (...args) => { calls.push(args); return true; },
+        closeMarketApp: async () => true,
+      };
+    } else {
+      webAppViews.setViewport = (...args) => { calls.push(args); return originalWebSetViewport(...args); };
+    }
+    const ctx = await mount(
+      method => method === 'app_market.list'
+        ? { apps: [{ ...app, entry_path: '/apps/gomoku/index.html' }] }
+        : { instances: [running] },
+      { onEdit: value => { target = value; } },
+    );
+    let root;
+    try {
+      await menuClick('app-market-edit');
+      assert.ok(target);
+      useSessionStore.getState().ensureRuntime('perm-edit');
+      useSessionStore.getState().setAppMarketPreview('perm-edit', target);
+      await ctx.unmount();
+      root = createRoot(document.getElementById('root'));
+      const renderTree = (showDialog) => act(async () => root.render(
+        React.createElement(
+          React.Fragment,
+          null,
+          React.createElement(AppMarketSessionPreview, { sessionId: 'perm-edit', preview: target }),
+          showDialog ? React.createElement(PermissionWarningDialog, { onConfirm: () => {}, onCancel: () => {} }) : null,
+        ),
+      ));
+      await renderTree(false);
+      await tick(); await tick();
+      const viewport = find('app-market-browser-viewport');
+      assert.ok(viewport);
+      viewport.getBoundingClientRect = () => ({ left: 480, top: 60, width: 520, height: 700 });
+      window.dispatchEvent(new dom.window.Event('resize'));
+      await tick(); await tick();
+      assert.ok(calls.at(-1)[1], 'preview viewport should be visible before permission dialog opens');
+      if (!desktop) assert.equal(find('app-market-web-view').style.visibility, 'visible');
+
+      await renderTree(true);
+      await tick(); await tick();
+      const modal = find('chat-panel-perm-warning-modal');
+      assert.ok(modal);
+      assert.equal(modal.getAttribute('role'), 'dialog');
+      assert.equal(modal.getAttribute('aria-modal'), 'true');
+      const title = find('chat-panel-perm-warning-title');
+      assert.ok(title?.id);
+      assert.equal(modal.getAttribute('aria-labelledby'), title.id);
+      assert.equal(calls.at(-1)[1], null, 'preview viewport should hide while permission dialog is open');
+      if (!desktop) assert.equal(find('app-market-web-view').style.visibility, 'hidden');
+
+      await renderTree(false);
+      await tick(); await tick();
+      assert.ok(calls.at(-1)[1], 'preview viewport should restore after permission dialog closes');
+      assert.equal(calls.at(-1)[2], false, 'restoring preview viewport must not steal focus');
+      if (!desktop) assert.equal(find('app-market-web-view').style.visibility, 'visible');
+    } finally {
+      if (root) await act(async () => root.unmount());
+      useSessionStore.getState().removeRuntime('perm-edit');
+      await ctx.close();
+      webAppViews.setViewport = originalWebSetViewport;
+      delete window.jiuwenDesktop;
+    }
+  });
+}
 
 test('desktop without its open API reports an update error instead of using Web embedding', async () => {
   window.jiuwenDesktop = { isElectron: true };

@@ -1498,6 +1498,11 @@ for (const action of ['cancel', 'confirm']) {
         byId('chat-panel-perm-warning-title').textContent,
         i18n.t('chat.config.permission.fullAccessWarning.title'),
       );
+      const modal = byId('chat-panel-perm-warning-modal');
+      assert.equal(modal.getAttribute('role'), 'dialog');
+      assert.equal(modal.getAttribute('aria-modal'), 'true');
+      assert.ok(byId('chat-panel-perm-warning-title').id);
+      assert.equal(modal.getAttribute('aria-labelledby'), byId('chat-panel-perm-warning-title').id);
       await click(byId(`chat-panel-perm-warning-${action}`));
       assert.deepEqual(saved, action === 'confirm' ? [{ permissions_profile: 'full_access' }] : []);
       assert.equal(document.querySelector('[data-testid="chat-panel-perm-warning-modal"]'), null);
