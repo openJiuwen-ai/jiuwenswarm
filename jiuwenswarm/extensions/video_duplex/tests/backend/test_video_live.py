@@ -895,7 +895,20 @@ async def test_execute_core_agent_uses_unary_content_without_custom_wrapper(monk
     monkeypatch.setattr(
         "jiuwenswarm.enterprise.config.preferred_language.resolve_preferred_language", lambda: "zh",
     )
-    client, requests = receipted_agent_client("香港今天有骤雨，外出建议带伞。")
+    requests = []
+
+    class FakeAgentClient:
+        async def send_request(self, envelope):
+            from jiuwenswarm.server.runtime.session.session_receipts import prepare_request
+
+            prepare_request(SimpleNamespace(
+                session_id=envelope.session_id, user_id=None, channel_id="video_tool", params=envelope.params,
+            ))
+            requests.append(envelope)
+            return SimpleNamespace(
+                ok=True,
+                payload={"content": "香港今天有骤雨，外出建议带伞。"},
+            )
 
     result = await video_search.execute_core_agent(
         FakeAgentClient(),

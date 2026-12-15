@@ -1562,7 +1562,7 @@ test('session.closed before session.created rejects startup with the backend rea
     },
   );
 
-  const opening = session.openSocket();
+  const opening = session.connectModel();
   socket.onmessage({ data: JSON.stringify({ type: 'session.closed', reason: 'backend_error' }) });
 
   await assert.rejects(opening, /Realtime 会话初始化失败：backend_error/);
@@ -1590,7 +1590,7 @@ test('upstream startup error is not overwritten by the relay normal close', asyn
       onFailure: failure => errors.push(failure.detail),
     },
   );
-  const opening = session.openSocket();
+  const opening = session.connectModel();
   socket.onopen();
   await opening;
   socket.onmessage({ data: JSON.stringify({
@@ -1630,7 +1630,7 @@ test('remote disconnect releases media resources and pending receipts without lo
       onState: (state) => states.push(state),
     },
   );
-  const opening = session.openSocket();
+  const opening = session.connectModel();
   socket.onopen();
   await opening;
   session.sessionReady = true;
