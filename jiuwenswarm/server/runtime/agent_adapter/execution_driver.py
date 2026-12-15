@@ -38,6 +38,16 @@ class ExecutionDriver:
             raise RuntimeError("execution producer already started")
         self._task = asyncio.create_task(self._run(), name="adapter-execution-producer")
 
+    def producer_active(self) -> bool:
+        """True while the producer task is still running.
+
+        Used by stream teardown that persists history *before* ``close()``: a
+        still-active producer means the consumer aborted mid-flight (stop /
+        disconnect), as opposed to a clean end or producer-side failure where
+        the task is already done.
+        """
+        return self._task is not None and not self._task.done()
+
     async def _run(self) -> None:
         stream = None
         try:
