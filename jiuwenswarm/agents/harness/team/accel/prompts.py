@@ -83,7 +83,8 @@ _COST_LEADER_CN = """\
 【最小交付】
 - 拆任务与写验收标准时：只要求用户原话（原始请求）/ 任务卡点名的产物与字段；禁止把「更完整 API」、
   题外自检报告、平行设计说明写进通过条件。
-- 验收以可见契约为准；契约须回指用户原话（原始请求），且不得超出用户原话（原始请求）范围。"""
+- 验收以可见契约为准；契约须回指用户原话（原始请求），且不得超出用户原话（原始请求）范围。
+- 交付默认倾向 `reviewed`；选 `multi` 须能说明多产物或多异构域；辩论/思辨不走 `topology`。"""
 
 _COST_LEADER_EN = """\
 # Team cost discipline (leader)
@@ -138,7 +139,9 @@ accept — do not finish the work yourself.
   named by the user's original request / task card; do not put "richer APIs",
   extra self-check reports, or parallel design docs into pass criteria.
 - Acceptance follows the visible contract; the contract must point back to the
-  user's original request and must not go beyond that request."""
+  user's original request and must not go beyond that request.
+- Default delivery prefers `reviewed`; choose `multi` only with a multi-product
+  or multi-domain reason; debate/brainstorm skips `topology`."""
 
 _COST_MEMBER_CN = """\
 # 团队成本意识（成员）
