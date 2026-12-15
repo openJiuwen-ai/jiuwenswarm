@@ -42,6 +42,7 @@ def test_model_retry_becomes_a_notice_without_provider_diagnostics(as_dict, monk
 
 @pytest.mark.parametrize(("detail", "reason"), [
     ("APITimeoutError: Request timed out", "模型请求超时"),
+    ("APIConnectionError caused by ReadTimeout", "模型请求超时"),
     ("[181001] model call failed, reason: connection refused", "无法连接模型服务"),
     ("RateLimitError: HTTP 429 insufficient_quota", "模型账户余额或额度不足"),
     ("Error code: 401", "模型服务认证失败或无访问权限"),

@@ -540,30 +540,18 @@ async def test_pause_on_tool_call_records_one_final_per_text_segment(monkeypatch
     assert finals == ["我先读取。"]
 
 
-def _retry_then_answer() -> list[SimpleNamespace]:
-    return [
-        SimpleNamespace(type="llm_output", payload={
-            "retrying": True, "attempt": 1, "max_attempts": 10,
-            "content": "[Retry 1/10] ReadTimeout: private diagnostic",
-        }),
-        SimpleNamespace(type="llm_output", payload={"content": "Recovered"}),
-    ]
+@pytest.fixture(params=["sdk", "dict"])
+def retry_then_answer(request):
+    retry = {"type": "llm_output", "payload": {
+        "retrying": True, "attempt": 1, "max_attempts": 10,
+        "content": "[Retry 1/10] ReadTimeout: private diagnostic",
+    }}
+    answer = SimpleNamespace(type="llm_output", payload={"content": "Recovered"})
+    return [SimpleNamespace(**retry) if request.param == "sdk" else retry, answer]
 
 
-async def test_deep_parser_preserves_retry_notice_for_both_core_formats():
-    retry, _ = _retry_then_answer()
-    notice = JiuWenSwarmDeepAdapter.parse_stream_chunk(retry)
-
-    assert notice["event_type"] == "chat.notice"
-    assert "private diagnostic" not in str(notice)
-    assert JiuWenSwarmDeepAdapter.parse_stream_chunk(vars(retry)) == notice
-
-
-@pytest.mark.parametrize("as_dict", [False, True])
-async def test_retry_notice_stays_out_of_streamed_answer_and_final(monkeypatch, as_dict):
-    retry, answer = _retry_then_answer()
-    chunks = [vars(retry) if as_dict else retry, answer]
-    events = await _run_stream(_adapter_ready(monkeypatch), chunks)
+async def test_retry_notice_stays_out_of_streamed_answer_and_final(monkeypatch, retry_then_answer):
+    events = await _run_stream(_adapter_ready(monkeypatch), retry_then_answer)
 
     notices = [event for event in events if event.get("notice_type") == "model_retry"]
     assert len(notices) == 1
@@ -572,12 +560,9 @@ async def test_retry_notice_stays_out_of_streamed_answer_and_final(monkeypatch, 
     assert [event["content"] for event in events if event.get("event_type") == "chat.final"] == ["Recovered"]
 
 
-@pytest.mark.parametrize("as_dict", [False, True])
-async def test_retry_stays_out_of_nonstreaming_answer(monkeypatch, as_dict):
-    retry, answer = _retry_then_answer()
-    chunks = [vars(retry) if as_dict else retry, answer]
+async def test_retry_stays_out_of_nonstreaming_answer(monkeypatch, retry_then_answer):
     adapter = _adapter_ready(monkeypatch)
-    _install_stream(adapter, chunks)
+    _install_stream(adapter, retry_then_answer)
     request = _chat_request()
     request.is_stream = False
 
