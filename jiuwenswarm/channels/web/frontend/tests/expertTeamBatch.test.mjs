@@ -104,11 +104,7 @@ test('the first selected group is previewed as owner and existing owners remain 
   const groups = ['a', 'b'].map((name) => ({ id: name, name, displayName: name }));
   const props = { sessionId: 'new', groups, loading: false, loadError: false,
     ensureSession: async () => 'real', onCancel: () => {} };
-  const actions = () => document.querySelector('[data-testid="chat-panel-expert-batch-actions"]');
-  await act(async () => root.render(React.createElement(Picker, { ...props, loading: true })));
-  assert.equal(actions(), null);
   await act(async () => root.render(React.createElement(Picker, props)));
-  assert.ok(actions());
   await act(async () => {
     store.getState().toggle('new', 'b');
     store.getState().toggle('new', 'a');

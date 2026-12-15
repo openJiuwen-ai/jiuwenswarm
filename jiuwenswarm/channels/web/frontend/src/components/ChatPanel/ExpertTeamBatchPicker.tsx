@@ -30,7 +30,7 @@ export function ExpertTeamBatchPicker({ sessionId, groups, loading, loadError, e
   const ownerGroup = teams?.find((team) => team.is_owner)?.agent_group_name || runtime.ownerGroup
     || ((sessionId === 'new' || (teamsLoaded && !teams?.length)) ? runtime.selected[0] : null);
   return (
-    <div data-testid="chat-panel-expert-batch-picker" aria-busy={loading || runtime.submitting}>
+    <div data-testid="chat-panel-expert-batch-picker" aria-busy={runtime.submitting}>
       {loading || loadError ? (
         <div role="status" data-testid="chat-panel-expert-batch-catalog-state">
           {t(loading ? 'common.loading' : 'agentManagement.group.states.loadError')}
@@ -69,12 +69,12 @@ export function ExpertTeamBatchPicker({ sessionId, groups, loading, loadError, e
           </button>
         );
       })}
-      {!loading && <div className="flex items-center justify-between gap-2 p-2" data-testid="chat-panel-expert-batch-actions">
+      <div className="flex items-center justify-between gap-2 p-2" data-testid="chat-panel-expert-batch-actions">
         <Button variant="secondary" disabled={runtime.submitting} data-testid="chat-panel-expert-batch-cancel"
           onClick={() => { useExpertTeamBatchStore.getState().clear(sessionId); onCancel(); }}>
           {t('common.cancel')}
         </Button>
-        <Button variant="primary" disabled={loadError || runtime.submitting || !runtime.selected.length}
+        <Button variant="primary" disabled={loading || loadError || runtime.submitting || !runtime.selected.length}
           data-testid="chat-panel-expert-batch-confirm"
           onClick={async () => {
             await useExpertTeamBatchStore.getState().submit(sessionId, ensureSession);
@@ -82,7 +82,7 @@ export function ExpertTeamBatchPicker({ sessionId, groups, loading, loadError, e
           }}>
           {runtime.submitting ? t('chat.expertBatchCreating') : t('chat.expertBatchConfirm', { count: runtime.selected.length })}
         </Button>
-      </div>}
+      </div>
     </div>
   );
 }
