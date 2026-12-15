@@ -1779,7 +1779,8 @@ function setBrowserPaneVisible(sessionId, visible, focus = true) {
 // ─── 浏览器端点发现文件（跨进程交接）──────────────────────────────────────
 // Electron 的 CDP 端口与 target resolver 端口每次启动随机分配，且只在
 // spawnService 里注入给亲自拉起的后端。FrontendOnly 场景后端由外部启动，
-// 因此把端点心跳写入用户数据目录的 runtime_state/ 下；外部后端必须设置
+// 因此把端点心跳写入数据根 profile/runtime_state/ 下（源数据端，与 backend
+// 读取侧 electron_sideview.py 同路径）；外部后端必须设置
 // JIUWENSWARM_ELECTRON_BROWSER=1 才能读取，不能覆盖已有 managed 配置。
 const BROWSER_ENDPOINTS_FILE_NAME = 'electron-browser-endpoints.json';
 const BROWSER_ENDPOINTS_HEARTBEAT_MS = 10_000;
@@ -1787,7 +1788,7 @@ let browserEndpointsTimer = null;
 
 function browserEndpointsFilePath() {
   const dataDir = process.env.JIUWENSWARM_DATA_DIR || path.join(app.getPath('home'), '.jiuwenswarm');
-  return path.join(dataDir, 'runtime_state', BROWSER_ENDPOINTS_FILE_NAME);
+  return path.join(dataDir, 'profile', 'runtime_state', BROWSER_ENDPOINTS_FILE_NAME);
 }
 
 function buildBrowserEndpointsPayload() {
