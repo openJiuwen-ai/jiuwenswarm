@@ -2503,7 +2503,7 @@
       "noExplicitMode": "Private message (source and mode unspecified)",
       "loading": "Loading",
       "refreshFailed": "Refresh failed; existing values are from the last observation",
-      "missingRecord": "Message record not found",
+      "missingRecord": "Delivery status unavailable. Any values shown are from the last update.",
       "requested": "Requested mode",
       "receipt": "Receipt",
       "receiverDecision": "Receiver decision",
