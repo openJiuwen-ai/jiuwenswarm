@@ -20,6 +20,7 @@ from jiuwenswarm.common.utils import get_workspace_dir  # re-export for test pat
 from jiuwenswarm.server.runtime.mcp.paths import (
     has_skill_file as _has_skill_file,
     load_json,
+    package_roots as _ordered_package_roots,
 )
 from jiuwenswarm.server.runtime.mcp.package_manifest import (
     McpPackageManifest,
@@ -185,7 +186,7 @@ def local_packages_dir() -> Path:
 
 
 def _package_roots() -> tuple[Path, Path, Path]:
-    return _packages_dir(), _hub_packages_dir(), _local_packages_dir()
+    return _ordered_package_roots(_mcp_root(), _packages_dir())
 
 
 def resolve_package(name: str) -> McpPackageManifest | None:

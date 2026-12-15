@@ -35,7 +35,7 @@ from typing import Any
 
 from jiuwenswarm.common.utils import get_workspace_dir
 
-from jiuwenswarm.server.runtime.mcp.paths import load_json
+from jiuwenswarm.server.runtime.mcp.paths import load_json, package_roots
 from jiuwenswarm.server.runtime.mcp.package_manifest import (
     McpPackageManifest,
     resolve_mcp_package,
@@ -177,13 +177,9 @@ def _packages_dir() -> Path:
     return _mcp_root() / "mcp_builtins"
 
 
-def _hub_packages_dir() -> Path:
-    return _mcp_root() / "mcp_hub"
-
-
 def _resolve_package(name: str) -> McpPackageManifest | None:
     return resolve_mcp_package(
-        str(name or "").strip(), _packages_dir(), _hub_packages_dir()
+        str(name or "").strip(), *package_roots(_mcp_root(), _packages_dir())
     )
 
 

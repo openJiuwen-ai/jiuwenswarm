@@ -463,3 +463,62 @@ async def test_real_sdk_blocks_oauth_redirects(tmp_path, monkeypatch, transport,
                 patch._reset_dynamic_token_state_for_tests()
     assert sent == ['Bearer synthetic-old']
     assert leaked == []
+
+
+@pytest.mark.parametrize('source', ['mcp_builtins', 'mcp_hub', 'mcp_local'])
+def test_oauth_package_resolution_matches_credentials(tmp_path, monkeypatch, source):
+    from tests.unit_tests.agentserver.mcp.manifest_helpers import write_manifest
+
+    for module in (credential, registry):
+        monkeypatch.setattr(module, 'get_workspace_dir', lambda: tmp_path)
+    folder = tmp_path / 'mcp' / source / 'example'
+    folder.mkdir(parents=True)
+    write_manifest(folder, 'remote-mcp', credentials_type='oauth')
+    path = folder / 'manifest.json'
+    manifest = json.loads(path.read_text(encoding='utf-8'))
+    manifest['oauth'] = {'client_name': 'Example MCP Client', 'scopes': ['mcp:tools']}
+    path.write_text(json.dumps(manifest), encoding='utf-8')
+    config = {'mcpServers': {'example': {'url': RESOURCE, 'type': 'streamable-http'}}}
+    (folder / 'mcp.json').write_text(json.dumps(config), encoding='utf-8')
+
+    assert credential.detect_credential_kind('example') == credential.KIND_OAUTH
+    assert oauth.is_host_oauth_mcp('example')
+    assert oauth.OAuthFlowManager._provider('example')['mcp_url'] == RESOURCE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('message', [
+    'OAuth callback must be a loopback base URL',
+    'OAuth resource discovery failed',
+    'OAuth client registration failed (403)',
+    'untrusted error: state=synthetic-secret',
+])
+async def test_oauth_start_failure_warning(monkeypatch, caplog, message):
+    import asyncio
+    from jiuwenswarm.server.management import mcp
+
+    def reject(name, callback_url):
+        raise oauth.McpOAuthError(message)
+
+    responses = []
+
+    async def capture(ws, wire):
+        responses.append(wire)
+
+    monkeypatch.setattr(oauth, 'start_oauth_flow', reject)
+    monkeypatch.setattr(mcp, 'encode_agent_response_for_wire', lambda resp, **kwargs: resp)
+    monkeypatch.setattr(mcp, 'send_wire_payload', capture)
+    request = SimpleNamespace(request_id='r', channel_id='c', params={
+        'name': 'example', 'callback_url': 'http://localhost:5173/?state=synthetic-secret',
+    })
+    with caplog.at_level('WARNING', logger=mcp.__name__):
+        await mcp.McpManagement(SimpleNamespace())._handle_mcp_oauth_start(None, request, asyncio.Lock())
+    assert not responses[0].ok
+    assert responses[0].payload == {
+        'type': 'connect_failed', 'name': 'example', 'error': message, 'code': 'MCP_AUTH_FAILED',
+    }
+    reason = 'OAuth startup rejected' if 'synthetic-secret' in message else message
+    assert any(r.levelname == 'WARNING' and f'mcp.oauth.start failed for example: {reason}' in r.message
+               for r in caplog.records)
+    assert 'synthetic-secret' not in caplog.text
+    assert 'localhost' not in caplog.text

@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import os
+import re
 import logging
 from typing import Any
 from typing import NamedTuple
@@ -30,6 +31,21 @@ from jiuwenswarm.common.config import set_mcp_server_enabled
 from jiuwenswarm.common.config import upsert_mcp_server
 
 logger = logging.getLogger(__name__)
+
+
+def _oauth_start_reason(message: str) -> str:
+    """Log only known diagnostics, never provider bodies or callback parameters."""
+    if message in {
+        "OAuth callback must be a loopback base URL",
+        "OAuth resource discovery failed",
+        "Advertised OAuth resource metadata is unavailable",
+        "OAuth resource metadata does not match the configured MCP URL",
+        "OAuth issuer mismatch",
+        "OAuth server does not support PKCE S256",
+        "OAuth client registration returned no client_id",
+    } or re.fullmatch(r"OAuth (?:metadata fetch|client registration) failed [(][0-9]{3}[)]", message):
+        return message
+    return "OAuth startup rejected"
 
 
 class McpUpsertTypes(NamedTuple):
@@ -2085,6 +2101,11 @@ class McpManagement:
                 payload=payload,
             )
         except McpOAuthError as exc:
+            logger.warning(
+                "[AgentWebSocketServer] mcp.oauth.start failed for %s: %s",
+                name if re.fullmatch(r"[\w.-]{1,128}", name) else "<invalid>",
+                _oauth_start_reason(str(exc)),
+            )
             resp = AgentResponse(
                 request_id=request.request_id,
                 channel_id=request.channel_id,
