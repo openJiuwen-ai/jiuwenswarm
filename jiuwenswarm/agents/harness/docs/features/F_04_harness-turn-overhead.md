@@ -7,7 +7,7 @@
 | 类型 | feature |
 | 编号 / slug | F_04 / harness-turn-overhead |
 | 日期 | 2026-12-03 |
-| 关联 spec | [[S_02]]（N9a / N11a 新增）、[[S_27]]（N1 限时等待）、[[S_16]]（update_config 跳过重复发布）、server/runtime [[S_02_prewarm-and-warm-pool]]（阶段 0.6） |
+| 关联 spec | [[S_02]]（N9a / N11a 新增）、[[S_28]]（N1 限时等待）、[[S_16]]（update_config 跳过重复发布）、server/runtime [[S_02_prewarm-and-warm-pool]]（阶段 0.6） |
 | 关联仓 | agent-core（回调链耗时汇总、ExternalMemoryRail、SkillUseRail、ToolSecurityRail）；relay-claw 零改动 |
 
 ## 动机
@@ -28,7 +28,7 @@ oa-flash 1.10.0 对比 deepseek-harness，同一道题的工具轮间隔：OA 0.
 
 其中三处由其他提交先合入 dev-stable，本特性在其基础上补充，不重复实现：
 
-- 画像空结果缓存、失败冷却、并发合并：[[S_27]] / B_18；
+- 画像空结果缓存、失败冷却、并发合并：[[S_28]] / B_18；
 - 水印改写后刷新读登记：[[S_02]] N15 / B_17；
 - 外部记忆首次最多等 0.3 s、后台重试：agent-core `39210817b`。
 
@@ -37,8 +37,8 @@ oa-flash 1.10.0 对比 deepseek-harness，同一道题的工具轮间隔：OA 0.
 1. **耗时统计**（agent-core `callback/framework.py`）：按 `(session_id, namespace)` 累计每个事件的回调链耗时，
    在 AFTER_INVOKE 输出一行 `[RailChainSummary]`（n / avg / p50 / p95 / max / 最慢的 5 个 rail）。
    短链也计入；累计表有上限（256 个 invoke × 每事件 2000 个样本），防泄漏。
-2. **用户画像限时等待**：在 [[S_27]] 上补充——有过期画像时先用旧的、后台刷新；本地没有画像时最多等 1 s；
-   云端无响应时只等一次，之后在后台重试（S_27 N1）。
+2. **用户画像限时等待**：在 [[S_28]] 上补充——有过期画像时先用旧的、后台刷新；本地没有画像时最多等 1 s；
+   云端无响应时只等一次，之后在后台重试（S_28 N1）。
 3. **外部记忆点卡后复用**：恢复请求（`InteractiveInput`）不带用户原文，agent-core `ExternalMemoryRail` 在中断时按会话
    记下问题原文和检索结果，恢复时直接使用（检索后 300 s 内有效，过期用原文重新检索）；任务最终完成后写入一次外部记忆，
    原来点过卡的任务整轮不写入。定时任务和心跳恢复后仍不写入。用户没有点卡而是发了新消息时，按新问题检索。

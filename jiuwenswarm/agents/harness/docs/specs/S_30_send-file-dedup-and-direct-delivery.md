@@ -5,7 +5,7 @@
 | 项 | 值 |
 |---|---|
 | 类型 | spec |
-| 编号 / slug | S_28 / send-file-dedup-and-direct-delivery |
+| 编号 / slug | S_30 / send-file-dedup-and-direct-delivery |
 | 关联模块 | `jiuwenswarm/agents/harness/common/tools/send_file_to_user.py`（`_SENT_FILE_PATHS_BY_SESSION` / `_partition_sent_files` / `resolve_delivery_candidates` / `send_files_directly`）、`jiuwenswarm/agents/harness/common/rails/turn_finalizer_rail.py`（`_delivery_candidates` / `_close_delivery`） |
 | 最近一次修订日期 | 2026-12-13 |
 | 关联 bugfix | [[B_21]]（文件身份去重 + 同请求单次投递闸） |

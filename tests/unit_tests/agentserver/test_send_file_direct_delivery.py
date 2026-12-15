@@ -100,7 +100,7 @@ async def test_candidates_exclude_delivered_version_and_missing_files(send_state
 
 @pytest.mark.asyncio
 async def test_candidates_release_rewritten_file_across_requests(send_state, tmp_path) -> None:
-    """跨请求的真实重生成：同请求闸不再命中，按版本三元组比对放行（S_28 不变量 3）。"""
+    """跨请求的真实重生成：同请求闸不再命中，按版本三元组比对放行（S_30 不变量 3）。"""
     delivered = tmp_path / "report.pptx"
     delivered.write_bytes(b"v1")
     _mark_files_sent(send_state, [str(delivered)], await capture_delivery([str(delivered)], send_state))
