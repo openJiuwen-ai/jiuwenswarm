@@ -3922,9 +3922,14 @@
       "presentationPptxPlaceholder": "选择本地 .pptx 文件",
       "presentationTemplateLabel": "模板（可选，PPT 或 HTML，用于版式和视觉）",
       "presentationTemplatePlaceholder": "选择本地模板 .pptx 或 .html 文件",
-      "presentationMaterialsLabel": "原材料（可选，PDF、Word 或图片所在文件夹）",
-      "presentationMaterialsPlaceholder": "选择原材料文件夹",
-      "presentationInfoBar": "演示文稿优化将以 PPTX 为产物。可提供优化指令、基线 PPTX，或两者都提供；模板 PPTX 与相关材料文件夹可选。创建后先进入意图洞察确认需求，再进入 PPT 工作台预览与迭代。"
+      "presentationMaterialsLabel": "原材料（可选，最多 5 个 PDF、Word、PPTX、Excel、文本或图片）",
+      "presentationMaterialsPlaceholder": "选择原材料文件",
+      "presentationMaterialsTooMany": "原材料最多 5 个文件",
+      "presentationMaterialsTooLarge": "单个原材料不能超过 20MB",
+      "presentationMaterialsTotal": "原材料合计不能超过 50MB",
+      "presentationMaterialsLegacy": "请将旧格式另存为 .docx、.pptx 或 .xlsx 后再上传",
+      "presentationMaterialsType": "只支持 PDF、DOCX、PPTX、XLSX、CSV、TXT、MD 和 PNG、JPG、WEBP",
+      "presentationInfoBar": "演示文稿优化将以 PPTX 为产物。可提供优化指令、基线 PPTX，或两者都提供；模板 PPTX 与原材料可选，原材料最多 5 个文件。创建后先进入意图洞察确认需求，再进入 PPT 工作台预览与迭代。"
     },
     "pptChat": {
       "title": "PPT Brief",

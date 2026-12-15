@@ -117,11 +117,41 @@ function defaultForm(): FormState {
   };
 }
 
+const MATERIAL_EXTENSIONS = new Set([
+  '.pdf', '.docx', '.pptx', '.xlsx', '.csv', '.txt', '.md', '.png', '.jpg', '.jpeg', '.webp',
+]);
+const LEGACY_MATERIAL_EXTENSIONS = new Set(['.doc', '.ppt', '.xls']);
+const MAX_MATERIAL_FILES = 5;
+const MAX_MATERIAL_FILE_BYTES = 20 * 1024 * 1024;
+const MAX_MATERIAL_TOTAL_BYTES = 50 * 1024 * 1024;
+
+function fileExtension(name: string): string {
+  const index = name.lastIndexOf('.');
+  return index >= 0 ? name.slice(index).toLowerCase() : '';
+}
+
+export function materialFileError(files: File[], translate: (key: string) => string): string {
+  if (files.length > MAX_MATERIAL_FILES) return translate('rsi.createDialog.presentationMaterialsTooMany');
+  if (files.some((file) => LEGACY_MATERIAL_EXTENSIONS.has(fileExtension(file.name)))) {
+    return translate('rsi.createDialog.presentationMaterialsLegacy');
+  }
+  if (files.some((file) => !MATERIAL_EXTENSIONS.has(fileExtension(file.name)))) {
+    return translate('rsi.createDialog.presentationMaterialsType');
+  }
+  if (files.some((file) => file.size > MAX_MATERIAL_FILE_BYTES)) {
+    return translate('rsi.createDialog.presentationMaterialsTooLarge');
+  }
+  const total = files.reduce((sum, file) => sum + file.size, 0);
+  if (total > MAX_MATERIAL_TOTAL_BYTES) return translate('rsi.createDialog.presentationMaterialsTotal');
+  return '';
+}
+
 export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExperimentDialogProps) {
   const { t } = useTranslation();
   const [form, setForm] = useState<FormState>(defaultForm);
   const [showErrors, setShowErrors] = useState(false);
   const [submitError, setSubmitError] = useState('');
+  const [materialError, setMaterialError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [datasetValid, setDatasetValid] = useState<null | { valid: boolean; count: number | null }>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -207,6 +237,7 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
   useEffect(() => {
     if (!open) {
       setForm(defaultForm());
+      setMaterialError('');
       setDatasetValid(null);
       setShowErrors(false);
       setSubmitError('');
@@ -382,6 +413,7 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
       onCreated(item);
       onClose();
       setForm(defaultForm());
+      setMaterialError('');
       setDatasetValid(null);
       setShowErrors(false);
     } catch (e) {
@@ -394,8 +426,7 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
 
   // 程序优化无"最大迭代轮次"字段（样式概要明确）
   const showMaxIterations = branch !== 'PROGRAM';
-  const firstMaterial = form.materialFiles[0];
-  const materialsName = firstMaterial ? firstMaterial.webkitRelativePath.split('/')[0] || firstMaterial.name : '';
+  const materialsName = form.materialFiles.map((file) => file.name).join('、');
 
   return (
     <dialog
@@ -658,23 +689,30 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
               <input
                 ref={(input) => {
                   materialsInputRef.current = input;
-                  input?.setAttribute('webkitdirectory', '');
                 }}
                 type="file"
+                accept=".pdf,.docx,.pptx,.xlsx,.csv,.txt,.md,.png,.jpg,.jpeg,.webp"
                 multiple
                 hidden
                 onChange={(event) => {
                   const files = Array.from(event.currentTarget.files ?? []);
-                  if (files.length) update('materialFiles', files);
                   event.currentTarget.value = '';
+                  if (!files.length) return;
+                  const error = materialFileError(files, t);
+                  setMaterialError(error);
+                  if (!error) update('materialFiles', files);
                 }}
               />
               <PathInput
                 value={materialsName}
                 placeholder={t('rsi.createDialog.presentationMaterialsPlaceholder')}
                 onPick={() => materialsInputRef.current?.click()}
-                onClear={() => update('materialFiles', [])}
+                onClear={() => {
+                  setMaterialError('');
+                  update('materialFiles', []);
+                }}
               />
+              {materialError && <Err text={materialError} />}
             </Field>
           </>
         )}

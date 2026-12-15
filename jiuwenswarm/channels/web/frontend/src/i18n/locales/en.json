@@ -3922,9 +3922,14 @@
       "presentationPptxPlaceholder": "Select a local .pptx file",
       "presentationTemplateLabel": "Template (optional; PPT or HTML for layout and visuals)",
       "presentationTemplatePlaceholder": "Select a local template .pptx or .html file",
-      "presentationMaterialsLabel": "Source materials (optional; folder of PDF, Word, or images)",
-      "presentationMaterialsPlaceholder": "Select a source-materials folder",
-      "presentationInfoBar": "Presentation optimization produces a PPTX artifact. Provide an instruction, a baseline PPTX, or both; template PPTX and related-materials folder are optional. After creation, confirm intent first, then open the PPT workbench to preview and iterate."
+      "presentationMaterialsLabel": "Source materials (optional, up to 5 PDF, Word, PPTX, Excel, text, or image files)",
+      "presentationMaterialsPlaceholder": "Select source files",
+      "presentationMaterialsTooMany": "At most 5 source files",
+      "presentationMaterialsTooLarge": "Each source file must be 20MB or smaller",
+      "presentationMaterialsTotal": "Source files must total 50MB or less",
+      "presentationMaterialsLegacy": "Save the old format as .docx, .pptx, or .xlsx before uploading",
+      "presentationMaterialsType": "Only PDF, DOCX, PPTX, XLSX, CSV, TXT, MD, PNG, JPG, and WEBP are supported",
+      "presentationInfoBar": "Presentation optimization produces a PPTX artifact. Provide an instruction, a baseline PPTX, or both; template PPTX and up to 5 source files are optional. After creation, confirm intent first, then open the PPT workbench to preview and iterate."
     },
     "pptChat": {
       "title": "PPT Brief",
