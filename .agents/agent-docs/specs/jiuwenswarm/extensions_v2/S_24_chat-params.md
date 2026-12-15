@@ -142,7 +142,8 @@ CHAT_PARAMS_UNAVAILABLE，不伪装成已执行插件策略。装配了事件但
 | CHAT_PARAMS_INVALID_RESULT | 事件分发失败或最终结果无效；不提交 |
 
 失败由 Runtime 返回 `chat.error`，含 code、error、detail_key、detail_params；
-Web 的 detail_key 有中英文文案。请求取消传播 CancelledError，不转成成功或普通超时。
+Web 的 detail_key 有中英文文案；CHAT_PARAMS_DENIED 的 detail_params.reason 是插件拒绝原因，
+错误展示须将该对象传给翻译函数进行插值。请求取消传播 CancelledError，不转成成功或普通超时。
 错误不承诺撤销入口此前的鉴权、会话路由、设备恢复或旧 Hook 副作用。
 
 后续 prompt.context 保留原有失败后继续原提示的行为；必须执行的拒绝策略放在 chat.params，

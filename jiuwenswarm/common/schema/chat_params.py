@@ -30,7 +30,7 @@ class ChatParamsError(ValueError):
             "CHAT_PARAMS_TIMEOUT": "chatParams.timeout",
             "CHAT_PARAMS_UNAVAILABLE": "chatParams.unavailable",
             "CHAT_PARAMS_INVALID_RESULT": "chatParams.invalidResult",
-        }[code]
+        }.get(code, "chatParams.invalid")
 
 
 def _json_copy(value: object, depth: int, budget: list[int]) -> Any:
@@ -66,7 +66,7 @@ def encode_chat_params(value: object) -> str:
     try:
         encoded = json.dumps(copied, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         size = len(encoded.encode("utf-8"))
-    except (ValueError, UnicodeError, OverflowError) as exc:
+    except (ValueError, OverflowError) as exc:
         raise ChatParamsError("CHAT_PARAMS_INVALID") from exc
     if size > CHAT_PARAMS_MAX_BYTES:
         raise ChatParamsError("CHAT_PARAMS_INVALID")

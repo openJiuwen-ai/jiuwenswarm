@@ -26,6 +26,8 @@ a candidate; the host binds the final result after the entire chain returns. The
 existing prompt.context USER reads the host-bound metadata.chat_params and adds a report
 prompt block. The block follows the current prompt language. Parameters are not arbitrary
 model API arguments and do not override the session, content, model or permissions.
+If another USER removes individual report fields after next returns, the prompt consumer
+uses the defaults above for missing fields. A removed or empty namespace adds no report block.
 
 `CHAT_PARAMS_READY session=... request=...` logs the USER invocation. Verify the final
 Adapter input as well: a log line alone does not prove the prompt was consumed.

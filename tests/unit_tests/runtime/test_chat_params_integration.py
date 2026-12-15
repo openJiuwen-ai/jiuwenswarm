@@ -10,11 +10,13 @@ from unittest.mock import AsyncMock
 from zipfile import ZipFile
 
 import pytest
+from openjiuwen.core.events import HandlerLevel
 
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse, AgentResponseChunk
 from jiuwenswarm.common.schema.chat_params import CHAT_PARAMS_RUN_KEY, read_chat_params
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.extensions_v2 import assembly
+from jiuwenswarm.extensions_v2.event_types.chat_params import ChatParamsResult
 from jiuwenswarm.runtime.hooks import ExtensionRequestHooks
 from jiuwenswarm.runtime.service import AgentRuntime
 from jiuwenswarm.server.runtime.agent_adapter import interface
@@ -133,6 +135,35 @@ async def test_default_next_turn_and_concurrent_sessions_use_their_own_final_par
     assert "at most 2 items" in probe.observed["report-a"]["query"]
     assert "at most 5 items" in probe.observed["report-a2"]["query"]
     assert "at most 7 items" in probe.observed["report-b"]["query"]
+
+
+@pytest.mark.parametrize("language", ["en", "zh"])
+@pytest.mark.parametrize("remaining", [
+    {"include_summary": False},
+    {"style": "detailed"},
+])
+async def test_example_uses_defaults_for_fields_removed_after_next(host, monkeypatch, language, remaining):
+    async def remove_fields(event, ops, next_handler):
+        await next_handler(event)
+        return ChatParamsResult({"example.report": remaining})
+
+    host.bus.register_event_handler("chat.params", remove_fields, {}, HandlerLevel.USER)
+    monkeypatch.setattr(interface, "get_config", lambda: {"preferred_language": language})
+    instance, probe = runtime()
+    value = request(custom={"example.report": {"style": "brief", "max_items": 3}})
+    value.params["query"] = "生成本周周报" if language == "zh" else "Generate this week's report"
+    events = await instance.invoke(value, trigger_hook=False)
+    assert events[-1].event_type == "chat.final"
+    inputs = probe.observed["report-a"]
+    assert inputs["run"]["context"]["extra"][CHAT_PARAMS_RUN_KEY] == {"example.report": remaining}
+    if language == "zh":
+        assert "最多 5 项" in inputs["query"]
+        assert ("详细风格" if "style" in remaining else "简短风格") in inputs["query"]
+        assert ("包含总结。" if "style" in remaining else "不附加总结。") in inputs["query"]
+    else:
+        assert "at most 5 items" in inputs["query"]
+        assert ("detailed report" if "style" in remaining else "brief report") in inputs["query"]
+        assert ("Include a summary." if "style" in remaining else "Do not add a summary.") in inputs["query"]
 
 
 async def test_closing_stream_revokes_snapshot_on_cloned_request(host, monkeypatch):

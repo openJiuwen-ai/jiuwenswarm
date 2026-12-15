@@ -54,14 +54,17 @@ class ChatParamsExample:
         report = metadata.get("chat_params", {}).get("example.report")
         if not report:
             return result
+        report_style = report.get("style", "brief")
+        max_items = report.get("max_items", 5)
+        include_summary = report.get("include_summary", True)
         if metadata.get("language") in ("zh", "cn"):
-            style = "简短" if report["style"] == "brief" else "详细"
-            summary = "包含总结。" if report["include_summary"] else "不附加总结。"
-            text = f"本次周报采用{style}风格，最多 {report['max_items']} 项；{summary}"
+            style = "简短" if report_style == "brief" else "详细"
+            summary = "包含总结。" if include_summary else "不附加总结。"
+            text = f"本次周报采用{style}风格，最多 {max_items} 项；{summary}"
         else:
-            style = "brief" if report["style"] == "brief" else "detailed"
-            summary = "Include a summary." if report["include_summary"] else "Do not add a summary."
-            text = f"Use a {style} report with at most {report['max_items']} items. {summary}"
+            style = "brief" if report_style == "brief" else "detailed"
+            summary = "Include a summary." if include_summary else "Do not add a summary."
+            text = f"Use a {style} report with at most {max_items} items. {summary}"
         return replace(result, blocks=[*result.blocks, PromptContextBlock(name="example.report", text=text)])
 
 

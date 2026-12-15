@@ -53,6 +53,20 @@ def test_depth_and_cycle_are_bounded():
         ChatParamsInput({"pkg": nested})
 
 
+def test_unencodable_unicode_is_rejected_as_invalid_params():
+    with pytest.raises(ChatParamsError, match="CHAT_PARAMS_INVALID") as captured:
+        encode_chat_params({"pkg": {"text": "\ud800"}})
+    assert isinstance(captured.value.__cause__, UnicodeEncodeError)
+
+
+def test_unknown_error_code_keeps_diagnostics_and_uses_generic_detail_key():
+    error = ChatParamsError("CHAT_PARAMS_FUTURE_FAILURE", "host diagnostics")
+    assert str(error) == "CHAT_PARAMS_FUTURE_FAILURE"
+    assert error.code == "CHAT_PARAMS_FUTURE_FAILURE"
+    assert error.reason == "host diagnostics"
+    assert error.detail_key == "chatParams.invalid"
+
+
 def test_event_collections_are_independent_and_deeply_readonly():
     original = {"pkg": {"items": [{"name": "one"}]}}
     frozen = ChatParamsInput(original)

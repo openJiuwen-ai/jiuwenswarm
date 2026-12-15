@@ -6,8 +6,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from jiuwenswarm.common.schema.chat_params import ChatParamsSnapshot
-
 from e2a.agent_models import (  # noqa: F401
     AgentRef,
     AgentRequest as ProtocolAgentRequest,
@@ -16,6 +14,7 @@ from e2a.agent_models import (  # noqa: F401
     PermissionContext,
 )
 
+from jiuwenswarm.common.schema.chat_params import ChatParamsSnapshot
 from jiuwenswarm.common.schema.message import ReqMethod
 
 

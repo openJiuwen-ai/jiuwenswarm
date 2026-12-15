@@ -27,6 +27,8 @@ HTTP 使用 `/api/v1/chat/completions`，上述对象为请求体；保留原有
 候选，宿主确认后绑定本次请求。随后插件订阅已有 `prompt.context`，从平台传来的
 `metadata.chat_params` 读取最终值，增加 `example.report` 提示 block，形成“简短、最多 3 项、
 不加总结”的本次生成规则。提示按本次 language 选择中文或英文。
+如果其他 USER 在 next 返回后移除了部分示例字段，提示消费者对缺失字段使用上述默认值；
+整个命名空间被移除或清空时，不添加示例提示块。
 
 日志 `CHAT_PARAMS_READY session=... request=...` 表示参数链已经过该 USER；确定性验收
 还需检查 Adapter 最终输入含规则，不能只以日志或模型回答为准。
