@@ -1999,7 +1999,7 @@
       },
       "team_message_delivery_enabled": {
         "title": "Enable team message delivery modes",
-        "description": "Enable private steer / follow_up / abort, Jev routing for broadcasts and group mentions, and pending-message context merging on steer. Off by default; when off, use the original interaction rules. Applies to new team sessions."
+        "description": "Enable steer / follow_up / abort for private messages within a team, Jev routing for broadcasts and group mentions, and pending-message context merging on steer. Off by default. Applies only to new team sessions. This version does not support these rules for messages between expert teams or for organization-level tasks."
       },
       "team_organization_ui_enabled": {
         "title": "Enable Swarm Organization UI",

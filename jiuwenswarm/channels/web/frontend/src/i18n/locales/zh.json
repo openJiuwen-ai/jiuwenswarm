@@ -1999,7 +1999,7 @@
       },
       "team_message_delivery_enabled": {
         "title": "启用团队消息投递模式",
-        "description": "统一启用私信 steer / follow_up / abort、广播与群聊的 Jev 路由，以及 steer 合并待处理消息上下文。默认关闭，关闭时使用原有交互规则。对新建团队会话生效。"
+        "description": "启用团内私信 steer / follow_up / abort、广播与群聊 @ 提及的 Jev 路由，以及 steer 合并待处理消息上下文。默认关闭，仅对新建团队会话生效。本版本暂不支持将这些规则用于专家团之间的消息或组织级任务。"
       },
       "team_organization_ui_enabled": {
         "title": "启用 Swarm Organization 界面",
