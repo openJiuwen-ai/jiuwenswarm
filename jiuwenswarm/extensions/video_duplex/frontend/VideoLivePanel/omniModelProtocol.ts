@@ -42,6 +42,7 @@ export abstract class OmniModelProtocol implements ModelPort {
   private readonly receiptRequests = new Map<string, string>();
   protected readonly supportsClientEventIds: boolean = false;
   private imageAttempted = false;
+  private imageSent = false;
   private imageRejected = false;
   private lastImageUnsupported = false;
   private imageWasEnabledBeforeLastError = false;
@@ -49,6 +50,7 @@ export abstract class OmniModelProtocol implements ModelPort {
   private diagnostic:(event:string,details:Record<string,unknown>)=>void = () => {};
 
   get connected(): boolean { return this.connection.isOpen; }
+  get hasSentImage(): boolean { return this.imageSent; }
   protected transmit(event: Record<string, unknown> | null): boolean {
     if (!event) return true;
     const reply = ['response.create', 'speech_text_buffer.commit', 'duplex.response'].includes(String(event.type));
@@ -121,6 +123,7 @@ export abstract class OmniModelProtocol implements ModelPort {
     this.diagnostic = callbacks.onDiagnostic;
     this.resetMedia();
     this.imageAttempted = this.imageRejected = false;
+    this.imageSent = false;
     const emitResult = (event: Record<string, unknown>) => {
       const result = this.receiveResult(event);
       if (result) callbacks.onResult(result);
@@ -558,6 +561,8 @@ export abstract class OmniModelProtocol implements ModelPort {
         return { status: sentPackets ? 'partial' : 'not_sent', sentPackets, awaitingAcknowledgement, detail: this.transmissionError };
       }
       sentPackets++;
+      if (event.type === 'input_image_buffer.append'
+        || (Array.isArray(event.video_frames) && event.video_frames.length > 0)) this.imageSent = true;
       awaitingAcknowledgement ||= this.awaitsAcknowledgement(event);
     }
     return { status: 'sent', sentPackets, awaitingAcknowledgement };

@@ -66,6 +66,16 @@ async def append(channel, role, content, event_id="first"):
             "content": content, "timestamp": 1_800_000_000,
         }, "transport-session",
     )
+
+
+@pytest.mark.parametrize("timestamp", [True, False, None, "1800000000", float("nan"), float("inf"), 0, -1])
+def test_invalid_timestamp_never_reaches_history(channel, timestamp):
+    session_metadata.init_session_metadata(session_id="title-test", channel_id="web", user_id="alice")
+    with pytest.raises(ValueError, match="Invalid Full-duplex conversation event"):
+        append_video_conversation(SimpleNamespace(session_id="title-test", user_id="alice", params={
+            "event_id": "invalid-time", "role": "user", "content": "hello", "timestamp": timestamp,
+        }))
+    assert channel.records == []
     session_metadata._METADATA_QUEUE.join()
 
 

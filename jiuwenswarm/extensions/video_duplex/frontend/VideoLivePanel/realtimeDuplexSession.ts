@@ -161,6 +161,7 @@ export class RealtimeDuplexSession {
   private latestInputId = '';
   private inputTexts = new Map<string, string>();
   private responseInputs = new Map<string, string>();
+  private pendingInputToolCalls = new Map<string, RealtimeToolCall[]>();
   private playbackOperation: Promise<void> = Promise.resolve();
   private playbackGeneration = 0;
   private queuedDrainResponseId: string | null = null;
@@ -426,6 +427,7 @@ export class RealtimeDuplexSession {
     this.latestInputId = '';
     this.inputTexts.clear();
     this.responseInputs.clear();
+    this.pendingInputToolCalls.clear();
     this.toolCalls.clear();
     this.resetToolBudget();
     this.activeUserTurnId = null;
@@ -489,7 +491,9 @@ export class RealtimeDuplexSession {
     const call = this.toolCalls.get(callId);
     this.toolCalls.delete(callId);
     const receipt = output as { state?: string; error?: string } | null;
-    if (call?.epoch === this.inputEpoch && receipt?.state === 'rejected') {
+    const retryable = receipt?.state === 'rejected' && (output as { retryable?: boolean } | null)?.retryable === true;
+    if (retryable) this.toolAttempts = Math.max(0, this.toolAttempts - 1);
+    if (call?.epoch === this.inputEpoch && receipt?.state === 'rejected' && !retryable) {
       this.toolFailures.set(call.target, (this.toolFailures.get(call.target) || 0) + 1);
       this.rejectedToolCalls.add(call.signature);
     }
@@ -1077,7 +1081,21 @@ export class RealtimeDuplexSession {
         }
         this.toolAttempts += 1;
         this.toolCalls.set(functionCall.callId, { epoch: this.inputEpoch, signature, target, responseId: eventResponseId || undefined });
-        const inputId = this.responseInputs.get(eventResponseId || this.responseId || '');
+        const correlatedInputId = this.responseInputs.get(eventResponseId || this.responseId || '');
+        const inputId = correlatedInputId || (!['jiuwen_form_answer', 'jiuwen_task_answer'].includes(functionCall.name)
+          && this.latestInputId
+          && !this.inputTexts.has(this.latestInputId)
+          && (this.providerSpeechActive || this.transcriptPending || this.awaitingProviderResponse)
+          ? this.latestInputId : '');
+        if (inputId && !this.inputTexts.has(inputId)) {
+          const pending = this.pendingInputToolCalls.get(inputId) || [];
+          pending.push(functionCall);
+          this.pendingInputToolCalls.set(inputId, pending);
+          this.emitDiagnostic('realtime_tool_call_waiting_for_transcript', {
+            name: functionCall.name, call_id: functionCall.callId, input_id: inputId,
+          });
+          return;
+        }
         this.forwardFunctionCall(inputId
           ? {...functionCall, inputId, originalInstruction: this.inputTexts.get(inputId)}
           : functionCall);
@@ -1196,10 +1214,15 @@ export class RealtimeDuplexSession {
     } else if (event.kind === 'transcript_delta') {
       this.callbacks.onUserText(event.text, false);
     } else if (event.kind === 'transcript_failed') {
-      if (event.quiet && this.sessionReady) { this.quietInput(event, event.quiet, true); return; }
+      if (event.quiet && this.sessionReady) {
+        this.dispatchPendingInputToolCalls(event.inputId || this.latestInputId, '');
+        this.quietInput(event, event.quiet, true);
+        return;
+      }
       this.providerSpeechActive = false;
       this.awaitingProviderResponse = false;
       this.cardTurn = false;
+      this.dispatchPendingInputToolCalls(event.inputId || this.latestInputId, '');
       this.flushPendingTranscriptText();
       this.reportError(event.detail, 'input', 'transcribe');
       this.failureState.transition('input', 'capturing');
@@ -1216,6 +1239,7 @@ export class RealtimeDuplexSession {
         has_transcript: Boolean(transcript.trim()),
       });
       this.callbacks.onUserText(transcript, true);
+      this.dispatchPendingInputToolCalls(inputId, transcript.trim());
       this.flushPendingTranscriptText();
       // With a card open the provider left this speech unanswered; reply with its words in the card notice.
       this.replyForCardTurn(transcript.trim());
@@ -1279,6 +1303,28 @@ export class RealtimeDuplexSession {
     this.playbackNode?.port.postMessage({type: 'clear', cancelResponse: false});
   }
 
+  private dispatchPendingInputToolCalls(inputId: string, transcript: string): void {
+    if (!inputId) return;
+    const calls = this.pendingInputToolCalls.get(inputId);
+    if (!calls) return;
+    this.pendingInputToolCalls.delete(inputId);
+    if (!transcript) {
+      for (const call of calls) {
+        this.sendToolOutput(call.callId, {
+          state: 'rejected', error: 'No valid user input was received; the tool call was not submitted.',
+        });
+      }
+      this.emitDiagnostic('realtime_tool_call_discarded_without_transcript', {
+        input_id: inputId, call_ids: calls.map(call => call.callId),
+      });
+      return;
+    }
+    this.inputTexts.set(inputId, transcript);
+    for (const call of calls) this.forwardFunctionCall({
+      ...call, inputId, originalInstruction: transcript,
+    });
+  }
+
   private interruptResponse(turnId: string, speechMs: number, level: number, threshold: number,
     source = 'silero-v5'): boolean {
     if (!this.responseActive && !this.assistantPlaying) return false;
@@ -1287,6 +1333,8 @@ export class RealtimeDuplexSession {
     if (interruptedResponseId && this.interruptedResponseIds.has(interruptedResponseId)) return false;
     if (interruptedResponseId) {
       this.interruptedResponseIds.add(interruptedResponseId);
+      const interruptedInputId = this.responseInputs.get(interruptedResponseId);
+      if (interruptedInputId) this.pendingInputToolCalls.delete(interruptedInputId);
       if (this.interruptedResponseIds.size > 64) {
         this.interruptedResponseIds.delete(this.interruptedResponseIds.values().next().value!);
       }

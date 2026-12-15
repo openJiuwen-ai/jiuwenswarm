@@ -43,6 +43,7 @@ function classify(text: string): FailureCode {
   if (/notallowederror|permission.denied|权限/i.test(text)) return 'permission';
   if (/aborterror|cancelled|canceled|取消.*共享/i.test(text)) return 'cancelled';
   if (/not.configured|missing.*(key|model|url|endpoint)|未配置|请配置/i.test(text)) return 'configuration';
+  if (/image not configured|image understanding.*not enabled|图像理解.*未启用/i.test(text)) return 'configuration';
   if (/not.support|unsupported|不支持/i.test(text)) return 'unsupported';
   if (/invalid.parameter|invalid_request|参数|invalid.voice/i.test(text)) return 'parameter';
   if (/ModelServingError|InternalError/i.test(text)) return 'service';
@@ -83,6 +84,7 @@ function specificReason(domain: DuplexDomain, from: string, operation: string, e
     return 'audio_format';
   if (code === 'unsupported' && operation === 'initialize_playback') return 'browser_audio_unsupported';
   if (code === 'unsupported' && operation === 'configure_image') return 'model_image_unsupported';
+  if (code === 'configuration' && operation === 'configure_image') return 'model_image_disabled';
   if (code === 'configuration' && domain === 'connection') {
     if (/(?:missing|not.configured|请配置|未配置).*(?:websocket|wss?:|地址|endpoint|url)/i.test(text)) return 'missing_address';
     if (/(?:missing|not.configured|未配置|请配置).*(?:api.?key|密钥)/i.test(text)) return 'missing_key';

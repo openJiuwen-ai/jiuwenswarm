@@ -43,14 +43,20 @@ export function createDoubaoContext(text: string) {
 
 export class DoubaoOmniProtocol extends OmniModelProtocol {
   readonly name = '豆包';
+  private configuredModel = '';
   readonly capabilities = {
     supportsTextInput: false, clientControlsReplies: false, directSpeech: true,
     immediateAudio: true, tickMs: DOUBAO_FRAME_INTERVAL_MS, frameIntervalMs: DOUBAO_FRAME_INTERVAL_MS,
     captureOptions: {processorOptions: {chunkMs: DOUBAO_AUDIO_CHUNK_MS}},
   };
 
+  get supportsImageInput(): boolean {
+    return this.configuredModel !== '1.2.6.1' && super.supportsImageInput;
+  }
+
   protected session(options: QwenOmniSessionOptions, model: string | undefined, ready: boolean) {
-    return { ...createDoubaoSession(options, model || '1.3.0.0'),
+    this.configuredModel = model?.trim() || '1.3.0.0';
+    return { ...createDoubaoSession(options, this.configuredModel),
       type: ready ? 'session.update' : 'session.create' };
   }
   waitForReady(_restore: boolean): boolean { return true; }

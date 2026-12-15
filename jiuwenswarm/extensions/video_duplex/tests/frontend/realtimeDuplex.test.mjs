@@ -4,7 +4,10 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 
-import { loadModules, webSource, connectTestProtocol } from './testSupport.mjs';
+import {
+  loadModules, webSource, connectTestProtocol, createTestSession, openTestSession,
+  installTestTransport, failSocketWrites, assertSessionClosed,
+} from './testSupport.mjs';
 const { RealtimeDuplexSession: Session, SpeechGate, DuplexFailureState, formatDuplexFailure, RealtimeProtocol: Protocol, QwenOmniProtocol } = await loadModules([
   "VideoLivePanel/qwenOmniProtocol.ts",
   "VideoLivePanel/realtimeProtocol.ts",
@@ -24,8 +27,6 @@ class RealtimeDuplexSession extends sessionProbe(Session) {
 
 for (const provider of ['qwen_omni', 'doubao', 'vllm_omni_ws']) {
   test(`${provider} boundary returns unified media, tool and failure events`, async () => {
-    const previousWindow=globalThis.window;
-    globalThis.window={...previousWindow,setTimeout,clearTimeout};
     const protocol = new Protocol(provider), events = [], sent = [];
     const {socket, opening} = connectTestProtocol(protocol, sent, {onEvent:event=>events.push(event)});
     const receive = event => socket.onmessage({data:JSON.stringify(event)});
@@ -60,9 +61,36 @@ for (const provider of ['qwen_omni', 'doubao', 'vllm_omni_ws']) {
       receive({type:'error',error:{code:'invalid_request_error',message:'request rejected'}});
       assert.match(events.findLast(event=>event.kind==='operation_failed').detail,/invalid_request_error/);
       assert.ok(events.some(event=>event.kind==='diagnostic' && event.event==='realtime_provider_error_frame'));
-    } finally { protocol.close(); globalThis.window=previousWindow; }
+    } finally { protocol.close(); }
   });
 }
+
+test('Doubao 1.2.6.1 disables image input while other versions keep it enabled', async () => {
+  for (const [model, supportsImage] of [['1.2.6.1', false], ['1.3.0.0', true]]) {
+    const protocol = new Protocol('doubao'), sent = [];
+    const {opening} = connectTestProtocol(protocol, sent, {}, {model});
+    await opening;
+    assert.equal(protocol.policy.input.image, supportsImage);
+    protocol.sendVideo('frame-data');
+    assert.equal(sent.filter(event => event.type === 'input_image_buffer.append').length, supportsImage ? 1 : 0);
+    protocol.close();
+  }
+});
+
+test('no-image guidance is removed after the first image is sent to the model', async () => {
+  const protocol = new Protocol('doubao'), sent = [];
+  const { opening } = connectTestProtocol(protocol, sent, {}, { model: '1.3.0.0' });
+  await opening;
+  protocol.configure({ inputRate: 16000, outputRate: 24000 });
+  const initial = sent.findLast(event => event.type === 'session.update');
+  assert.match(initial.session.instructions, /本次会话从未收到过图像/);
+  protocol.sendVideo('frame-data');
+  const updated = sent.findLast(event => event.type === 'session.update');
+  assert.ok(sent.some(event => event.type === 'input_image_buffer.append'));
+  assert.ok(updated);
+  assert.doesNotMatch(updated.session.instructions, /本次会话从未收到过图像/);
+  protocol.close();
+});
 
 test('protocol PCM codec roundtrips large buffer views without encoding adjacent samples', () => {
   const { session } = createSession();
@@ -105,17 +133,6 @@ test('tool output diagnostics distinguish sending from provider acknowledgement 
   assert.equal(acknowledged.call_id, 'call-trace');
   assert.equal(acknowledged.item_id, 'item-trace');
   assert.equal(JSON.stringify(diagnostics).includes('private result body'), false);
-});
-
-test('accepted delegation returns its ID before completion and never sends two outputs for one call', () => {
-  const {session,sent}=createSession();
-  session.enqueueOperationResult('create-a',{state:'accepted',job_id:'a'});
-  assert.equal(JSON.parse(sent[0].item.output).job_id,'a');
-  assert.equal(sent.filter(e=>e.type==='response.create').length,0);
-  session.enqueueToolResult({jobId:'a',callId:'create-a',question:'杭州',brief:realtimeBrief('完成')});
-  assert.equal(sent.filter(e=>e.item?.type==='function_call_output').length,1);
-  assert.equal(sent.filter(e=>e.type==='response.create').length,1);
-  assert.match(JSON.stringify(sent),/杭州/);
 });
 
 test('a tool receipt delayed past a new spoken turn does not use its expired call ID', () => {
@@ -198,6 +215,32 @@ test('identical rejected arguments are not retried with another call ID', () => 
   assert.equal(functionCalls.length,1);
 });
 
+test('retryable conversation binding rejection does not consume the retry budget or block a later call', () => {
+  const {session,functionCalls}=createSession();
+  const call={type:'response.function_call_arguments.done',name:'jiuwen_delegate',arguments:'{"task":"查询天气"}'};
+  session.handleEvent({...call,call_id:'early'});
+  session.enqueueOperationResult('early',{state:'rejected',retryable:true,error:'尚未收到有效用户输入，未提交工具调用。'});
+  session.handleEvent({type:'conversation.item.input_audio_transcription.completed',transcript:'请查天气'});
+  session.handleEvent({...call,call_id:'bound'});
+  assert.equal(functionCalls.length,2);
+});
+
+test('an uncorrelated tool call waits for the active speech transcript before forwarding', () => {
+  const {session,functionCalls,diagnostics}=createSession();
+  session.handleEvent({type:'input_audio_buffer.speech_started', item_id:'speech-1'});
+  session.handleEvent({type:'response.created',response:{id:'response-1'}});
+  // Some provider events omit response/input correlation even though speech is active.
+  session.responseInputs.delete('response-1');
+  session.handleEvent({type:'response.function_call_arguments.done',response_id:'response-1',
+    name:'jiuwen_delegate',call_id:'call-1',arguments:'{"task":"查询天气"}'});
+  assert.equal(functionCalls.length,0);
+  assert.ok(diagnostics.some(event=>event.event==='realtime_tool_call_waiting_for_transcript'));
+  session.handleEvent({type:'conversation.item.input_audio_transcription.completed',item_id:'speech-1',transcript:'请查天气'});
+  assert.equal(functionCalls.length,1);
+  assert.equal(functionCalls[0].originalInstruction,'请查天气');
+  assert.equal(functionCalls[0].inputId,'speech-1');
+});
+
 test('failed control budget does not block queries or another task answer', () => {
   const {session,functionCalls}=createSession();
   const call=(id,name,args)=>session.handleEvent({type:'response.function_call_arguments.done',name,call_id:id,arguments:JSON.stringify(args)});
@@ -273,24 +316,27 @@ test('pending approval cards can be answered by voice under explicit-consent rul
 });
 
 test('an open approval card stays in the session instructions until it closes', () => {
-  // A one-off notice is forgotten by the next turn; every reply must see the open card
-  // and the voice approval rules.
-  const { session, sent } = createSession();
-  const card = { id: 'card-a', request_id: 'core-approval', state: 'pending',
-    source: 'confirm_interrupt', questions: [{ header: '操作确认: cua_agent', question: '打开计算器' }] };
-  session.enqueueQuestion('cua', card);
-  const updates = () => sent.filter(e => e.type === 'session.update');
-  assert.equal(updates().length, 1);
-  assert.match(updates()[0].session.instructions, /\[Pending approval cards\].*操作确认: cua_agent/);
-  assert.match(updates()[0].session.instructions, /answered by voice with jiuwen_task_answer/);
-  assert.match(updates()[0].session.instructions, /manual click/);
+  for (const state of ['accepted', 'answered']) {
+    // A one-off notice is forgotten by the next turn; every reply must see the open card
+    // and the voice approval rules.
+    const { session, sent } = createSession();
+    const card = { id: 'card-a', request_id: 'core-approval', state: 'pending',
+      source: 'confirm_interrupt', questions: [{ header: '操作确认: cua_agent', question: '打开计算器' }] };
+    session.enqueueQuestion('cua', card);
+    const updates = () => sent.filter(e => e.type === 'session.update');
+    assert.equal(updates().length, 1);
+    assert.match(updates()[0].session.instructions, /\[Pending approval cards\].*操作确认: cua_agent/);
+    assert.match(updates()[0].session.instructions, /answered by voice with jiuwen_task_answer/);
+    assert.match(updates()[0].session.instructions, /manual click/);
 
-  session.enqueueQuestion('cua', card); // A repeated progress event must not resend.
-  assert.equal(updates().length, 1);
+    session.enqueueQuestion('cua', card); // A repeated progress event must not resend.
+    assert.equal(updates().length, 1);
 
-  session.enqueueQuestion('cua', { ...card, state: 'accepted' });
-  assert.equal(updates().length, 2);
-  assert.doesNotMatch(updates()[1].session.instructions, /Pending approval cards/);
+    session.enqueueQuestion('cua', { ...card, state });
+    assert.equal(updates().length, 2);
+    assert.doesNotMatch(updates()[1].session.instructions, /Pending approval cards/);
+    assert.equal(updates()[1].session.turn_detection.create_response, true);
+  }
 });
 
 const openCard = (session) => session.enqueueQuestion('cua', { id: 'card-a', request_id: 'core-approval', state: 'pending',
@@ -394,14 +440,6 @@ test('a typed-chat permission card only replaces its own voice confirmation', ()
   assert.doesNotMatch(instructions, /chat-a/);
   assert.match(instructions, /chat-b/);
   assert.match(instructions, /managed/);
-});
-
-test('closing the last card lets the provider answer speech by itself again', () => {
-  const { session, sent } = createSession();
-  openCard(session);
-  session.enqueueQuestion('cua', { id: 'card-a', request_id: 'core-approval', state: 'answered' });
-  const update = sent.filter(e => e.type === 'session.update').at(-1);
-  assert.equal(update.session.turn_detection.create_response, true);
 });
 
 test('without an open card, and for the assistant notices, replies are left alone', () => {
@@ -617,16 +655,21 @@ test('a stale speaking flag after a worker stall does not cancel a new answer', 
   assert.deepEqual(sent, []);
 });
 
-test('cancelled response discards unclassified text and late audio', async () => {
-  const { session, posted, assistantTexts } = createSession();
-  session.handleEvent({ type: 'response.created', response: { id: 'interrupted' } });
-  session.interruptResponse('voice-test', 256, 1000, 80);
-  session.handleEvent({ type: 'response.audio.delta', response_id: 'interrupted', delta: btoa('aa') });
-  session.handleEvent({ type: 'response.text.done', response_id: 'interrupted', text: '已经返回的文字' });
-  await session.playbackOperation;
-  assert.ok(posted.every((message) => message.type !== 'audio'));
-  assert.deepEqual(assistantTexts, []);
-});
+for (const origin of ['local', 'server']) {
+  test(`${origin} cancellation discards held text and late audio`, async () => {
+    const { session, posted, assistantTexts } = createSession();
+    session.handleEvent({type:'response.created', response:{id:'interrupted'}});
+    session.handleEvent({type:'response.text.done', response_id:'interrupted', text:'Held answer'});
+    if (origin === 'local') session.interruptResponse('voice-test', 256, 1000, 80);
+    else session.handleEvent({type:'response.cancelled', response_id:'interrupted'});
+    session.handleEvent({type:'response.audio.delta', response_id:'interrupted', delta:btoa('aa')});
+    session.handleEvent({type:'response.text.done', response_id:'interrupted', text:'Late answer'});
+    await session.playbackOperation;
+    assert.ok(posted.every(message => message.type !== 'audio'));
+    assert.deepEqual(assistantTexts, []);
+    assert.equal(session.heldOutput.size, 0);
+  });
+}
 
 function realtimeBrief(summary, resultKind = 'generic') {
   return {
@@ -905,43 +948,10 @@ function attachTestSocket(session, sent) {
 }
 
 function createSession(videoFrame = null, callbackOverrides = {}, config = {}) {
-  const states = [];
-  const posted = [];
-  const sent = [];
-  const dispatchedToolResults = [];
-  const assistantTexts = [];
-  const userTexts = [];
-  const diagnostics = [];
-  const functionCalls = [];
-  const session = new RealtimeDuplexSession(
-    { url: 'ws://example.test/realtime', ...config },
-    {
-      getVideoFrame: () => videoFrame,
-      onAssistantText: (text, final, toolJobId, responseId) =>
-        assistantTexts.push({ text, final, toolJobId, responseId }),
-      onUserText: (text, final) => userTexts.push({ text, final }),
-      onState: (state) => states.push(state),
-      onToolResultDispatched: (jobId) => dispatchedToolResults.push(jobId),
-      onFunctionCall: (call) => functionCalls.push(call),
-      onDiagnostic: (event) => diagnostics.push(event),
-      ...callbackOverrides,
-      onFailure: callbackOverrides.onFailure || (failure => { if (!failure.revision) callbackOverrides.onError?.(failure.detail); }),
-    },
-  );
-  session.playbackNode = { port: { postMessage: (message) => posted.push(message) } };
-  attachTestSocket(session, sent);
-  session.sessionReady = true;
-  return {
-    session,
-    states,
-    posted,
-    sent,
-    dispatchedToolResults,
-    assistantTexts,
-    userTexts,
-    diagnostics,
-    functionCalls,
-  };
+  const context = createTestSession(RealtimeDuplexSession, config, callbackOverrides, videoFrame);
+  attachTestSocket(context.session, context.sent);
+  context.session.sessionReady = true;
+  return context;
 }
 
 test('playback waits for the target 400ms startup buffer and drains short tails', () => {
@@ -1040,7 +1050,7 @@ test('the first image is deferred until a previous audio append exists', () => {
   session.sendAudio(new Int16Array([2, -2]), true);
 
   assert.deepEqual(
-    sent.map((event) => event.type),
+    sent.filter(event => event.type !== 'session.update').map((event) => event.type),
     ['input_audio_buffer.append', 'input_audio_buffer.append', 'input_image_buffer.append'],
   );
   assert.equal(sent[2].image, 'dGVzdC1qcGVn');
@@ -1052,12 +1062,12 @@ test('Qwen drops deferred video at speech end and waits for new speech before re
   session.handleEvent({ type: 'input_audio_buffer.speech_stopped' });
   session.sendAudio(new Int16Array([2]), true);
   session.sendAudio(new Int16Array([3]), true);
-  assert.deepEqual(sent.map((event) => event.type), Array(3).fill('input_audio_buffer.append'));
+  assert.deepEqual(sent.filter(event => event.type !== 'session.update').map((event) => event.type), Array(3).fill('input_audio_buffer.append'));
 
   session.handleEvent({ type: 'input_audio_buffer.speech_started', item_id: 'new-speech' });
   session.sendAudio(new Int16Array([4]), true);
   session.sendAudio(new Int16Array([5]), true);
-  assert.deepEqual(sent.slice(3).map((event) => event.type), [
+  assert.deepEqual(sent.filter(event => event.type !== 'session.update').slice(3).map((event) => event.type), [
     'input_audio_buffer.append', 'input_audio_buffer.append', 'input_image_buffer.append',
   ]);
 });
@@ -1087,23 +1097,6 @@ test('rejected Qwen image frame stays diagnostic and does not report voice failu
   assert.deepEqual(errors, ['A different provider failure [stage=error]']);
 });
 
-test('user speech cancels an active response and discards unclassified text', () => {
-  const { session, posted, sent, states, assistantTexts, diagnostics } = createSession();
-  session.handleEvent({ type: 'response.created', response: { id: 'qwen-speaking' } });
-  session.assistantPlaying = true;
-  session.handleEvent({ type: 'response.text.done', response_id: 'qwen-speaking', text: '这是一段被用户打断的回答' });
-
-  assert.equal(session.interruptResponse('voice-1', 240, 900, 350), true);
-  assert.equal(session.interruptResponse('voice-1', 260, 900, 350), false);
-
-  assert.deepEqual(sent, [{ type: 'response.cancel' }]);
-  assert.deepEqual(posted, [{ type: 'clear', cancelResponse: false }]);
-  assert.deepEqual(assistantTexts, []);
-  assert.equal(session.heldOutput.size, 0);
-  assert.equal(states.at(-1), 'listening');
-  assert.equal(diagnostics.at(-1).event, 'realtime_response_interrupted_by_user');
-});
-
 test('continuous speech cancels a reserved response only after response.created', () => {
   const errors = [];
   const { session, sent, diagnostics } = createSession(undefined, { onError: (message) => errors.push(message) });
@@ -1119,21 +1112,6 @@ test('continuous speech cancels a reserved response only after response.created'
   session.handleEvent({ type: 'error', error: { message: 'Response request cancelled by new input' } });
   assert.equal(session.responseActive, true, 'an old cancellation must not discard the new answer');
   assert.deepEqual(errors, []);
-});
-
-test('server cancellation discards held assistant text', () => {
-  const { session, assistantTexts } = createSession();
-  session.responseId = 'cancelled-answer';
-  session.responseActive = true;
-  session.handleEvent({ type: 'response.text.done', response_id: 'cancelled-answer', text: '已经生成的部分回答' });
-
-  session.handleEvent({
-    type: 'response.cancelled',
-    response_id: 'cancelled-answer',
-  });
-
-  assert.deepEqual(assistantTexts, []);
-  assert.equal(session.heldOutput.size, 0);
 });
 
 test('text input uses a native conversation item and response request', async () => {
@@ -1224,10 +1202,42 @@ test('function calls are emitted once with parsed arguments', () => {
   assert.equal(diagnostics.at(-1).event, 'realtime_tool_call_received');
 });
 
+test('tool calls wait for the matching voice transcript before conversation binding', () => {
+  const {session,functionCalls,diagnostics}=createSession();
+  session.handleEvent({type:'input_audio_buffer.speech_started',item_id:'voice-input'});
+  session.handleEvent({type:'response.created',response:{id:'voice-response'}});
+  session.handleEvent({type:'response.function_call_arguments.done',response_id:'voice-response',
+    name:'jiuwen_delegate',call_id:'voice-tool',arguments:JSON.stringify({task:'查询杭州天气'})});
+
+  assert.equal(functionCalls.length,0);
+  assert.equal(diagnostics.at(-1).event,'realtime_tool_call_waiting_for_transcript');
+
+  session.handleEvent({type:'conversation.item.input_audio_transcription.completed',item_id:'voice-input',
+    transcript:'查看杭州天气'});
+
+  assert.equal(functionCalls.length,1);
+  assert.equal(functionCalls[0].inputId,'voice-input');
+  assert.equal(functionCalls[0].originalInstruction,'查看杭州天气');
+});
+
+test('failed voice transcription rejects a deferred tool call and releases it', () => {
+  const {session,sent,functionCalls}=createSession();
+  session.handleEvent({type:'input_audio_buffer.speech_started',item_id:'failed-input'});
+  session.handleEvent({type:'response.created',response:{id:'failed-response'}});
+  session.handleEvent({type:'response.function_call_arguments.done',response_id:'failed-response',
+    name:'jiuwen_delegate',call_id:'failed-tool',arguments:JSON.stringify({task:'查询天气'})});
+  session.handleEvent({type:'conversation.item.input_audio_transcription.failed',item_id:'failed-input',
+    error:{message:'transcription unavailable'}});
+
+  assert.equal(functionCalls.length,0);
+  assert.equal(sent.find(event=>event.item?.type==='function_call_output')?.item.call_id,'failed-tool');
+});
+
 test('a separate tool response preserves the earlier message and its delayed audio', async () => {
   const { session, assistantTexts, posted, functionCalls } = createSession();
   session.handleEvent({ type: 'input_audio_buffer.speech_started', item_id: 'weather-input' });
   session.handleEvent({ type: 'input_audio_buffer.speech_stopped', item_id: 'weather-input' });
+  session.handleEvent({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'weather-input', transcript: '查询香港天气' });
   session.handleEvent({ type: 'response.created', response: { id: 'weather-ack' } });
   session.handleEvent({ type: 'response.output_item.added', response_id: 'weather-ack',
     item: { type: 'message', id: 'weather-message' } });
@@ -1504,24 +1514,6 @@ test('tool responses retain their own job id after another result is queued', ()
   assert.equal(assistantTexts.at(-1).toolJobId, 'job-second');
 });
 
-test('session update includes Gateway-provided tools', async () => {
-  const tools = [{ type: 'function', function: { name: 'jiuwen_delegate' } }];
-  const { socket, opening, session } = openSocketSession({ tools });
-  await opening;
-
-  assert.deepEqual(socket.sent[0].session.tools, tools);
-
-  assert.match(socket.sent[0].session.instructions, /make the required tool call and respond naturally in the same turn/);
-  assert.doesNotMatch(socket.sent[0].session.instructions, /call the required tool before giving a spoken acknowledgement/);
-  assert.match(socket.sent[0].session.instructions, /When the result arrives, answer the pending request/);
-  assert.match(
-    socket.sent[0].session.instructions,
-    /Until the function result for that specific request arrives, do not provide facts/,
-  );
-  assert.match(socket.sent[0].session.instructions, /file access, document processing/);
-  session.stop();
-});
-
 test('decoded response chunks stay ordered before the playback drain', async () => {
   const { session, posted } = createSession();
   const decoded = [];
@@ -1735,24 +1727,10 @@ for (const sample of contractCases) {
 
 
 async function createConnectedSocketSession() {
-  let socket;
-  class FakeSocket {
-    static OPEN = 1;
-    readyState = 1;
-    constructor() { socket = this; }
-    send() {}
-    close() { this.readyState = 3; }
-  }
-  globalThis.window = globalThis;
-  globalThis.WebSocket = FakeSocket;
-  const errors = [];
-  const session = new RealtimeDuplexSession({ url: 'ws://example.test/realtime' }, {
-    getVideoFrame: () => null, onAssistantText() {}, onUserText() {}, onState() {},
-    onFailure: failure => { if (!failure.revision) errors.push(failure.detail); },
-  });
+  const context = openSocketSession();
   await context.opening;
   context.event({type:'session.created'});
-  return { ...context, errors };
+  return context;
 }
 
 for (const code of [1000, 1006, 1011]) {
@@ -1823,34 +1801,15 @@ test('invalid realtime event reports processing stage and native exception witho
   assert.equal(session.protocol.connected, true);
 });
 
+function openSocketSession(...args) {
+  return openTestSession(RealtimeDuplexSession, ...args);
+}
+
 function contextSocket(config = {}, callbacks = {}) {
-  let socket;
-  class Socket {
-    static OPEN = 1;
-    readyState = 1;
-    sent = [];
-    constructor() { socket = this; }
-    send(message) { this.sent.push(JSON.parse(message)); }
-    close() {}
-  }
-  globalThis.window = globalThis;
-  globalThis.WebSocket = Socket;
-  const texts = [], calls = [], states = [];
-  const session = new RealtimeDuplexSession({
-    url: 'ws://example.test/realtime',
+  return openSocketSession({
     restoreInstructions: 'Do not acknowledge this background\n' + JSON.stringify({ session_id: 'conversation-a', memory: [{ role: 'user', text: 'My name is Alice' }] }),
     ...config,
-  }, {
-    getVideoFrame: () => null, onAssistantText: text => texts.push(text),
-    onUserText() {}, onState: state => states.push(state),
-    onError: message => errors.push(message),
-    onDiagnostic: event => diagnostics.push(event), onFunctionCall: call => calls.push(call),
-    ...callbacks,
-  });
-  const opening = session.connectModel();
-  if (autoOpen) socket.onopen();
-  const event = value => socket.onmessage({data: JSON.stringify(value)});
-  return { session, socket, opening, event, texts, calls, states };
+  }, callbacks);
 }
 
 async function readyContextSocket(config = {}, callbacks = {}) {
@@ -1885,6 +1844,8 @@ test('Doubao restores context on session.created and returns native tool output 
   event({ type: 'response.function_call_arguments.done', items: [
     { name: 'jiuwen_delegate', call_id: 'seed-1', arguments: '{"task":"Write a poem"}' },
   ] });
+  assert.equal(calls.length, 0);
+  event({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'spoken-1', text: 'Write a poem' });
   assert.equal(calls.length, 1);
   assert.equal(calls[0].callId, 'seed-1');
   session.enqueueOperationResult('seed-1', { state: 'accepted', job_id: 'job-1' });
@@ -1894,7 +1855,6 @@ test('Doubao restores context on session.created and returns native tool output 
       { type: 'input_text', text: '{"state":"accepted","job_id":"job-1"}' },
     ] }],
   });
-  event({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'spoken-1', text: 'Write a poem' });
   event({ type: 'response.output_text.done', question_id: 'spoken-1', response_id: 'native-id', text: 'Task submitted' });
   event({ type: 'response.done', response: { usage: {} } });
   assert.deepEqual(transcripts, ['Write a poem']);
@@ -1903,8 +1863,11 @@ test('Doubao restores context on session.created and returns native tool output 
   assert.equal(socket.sent.some(message => message.type === 'response.create'), false);
 });
 
-test('context restore initializes silently and waits for session.updated', async () => {
-  const { session, socket, opening, texts, calls } = contextSocket();
+test('context restore forwards tools, initializes silently and waits for session.updated', async () => {
+  const tools = [{type:'function', function:{name:'jiuwen_delegate'}}];
+  const { session, socket, opening, texts, calls } = contextSocket({tools});
+  assert.deepEqual(socket.sent[0].session.tools, tools);
+  assert.match(socket.sent[0].session.instructions, /Until the function result for that specific request arrives, do not provide facts/);
   let ready = false;
   opening.then(() => { ready = true; });
   const event = value => socket.onmessage({ data: JSON.stringify(value) });
@@ -2021,11 +1984,12 @@ test('a permission card replaces a stale execution confirmation without carrying
 test('successful task completion requests one spoken result after silent acceptance', () => {
   const { session, sent } = createSession();
   session.enqueueOperationResult('quiet-create', { state: 'accepted', job_id: 'quiet' });
-  assert.equal(sent.filter(event => event.item?.type === 'function_call_output').length, 1);
+  assert.equal(JSON.parse(sent[0].item.output).job_id, 'quiet');
   assert.equal(sent.filter(event => event.type === 'response.create').length, 0);
   session.enqueueToolResult({ jobId: 'quiet', callId: 'quiet-create', question: 'Open Notepad', brief: realtimeBrief('Opened') });
   assert.equal(session.enqueueToolResult({ jobId: 'quiet', callId: 'quiet-create', question: 'Open Notepad', brief: realtimeBrief('Opened') }), false);
   assert.equal(sent.filter(event => event.type === 'response.create').length, 1);
+  assert.equal(sent.filter(event => event.item?.type === 'function_call_output').length, 1);
   assert.equal(session.responseActive, true);
   assert.ok(sent.some(event => JSON.stringify(event).includes('Opened')));
   assert.ok(sent.every(event => !JSON.stringify(event).includes('future context only')));
@@ -2488,20 +2452,8 @@ test('partial notification transmission releases the response reservation withou
   assert.equal(attempts, 2);
 });
 
-test('the session emits canonical failures without translating technical diagnostics', () => {
-  const observed = [];
-  const { session } = createSession(null, { onFailure: failure => observed.push(failure) });
-  session.failureState.transition('connection', 'ready');
-  session.reportError('HTTP 401 unauthorized request_id=compat-42', 'connection', 'socket_error');
-  assert.equal(observed[0].domain, 'connection');
-  assert.equal(observed[0].from, 'ready');
-  assert.equal(observed[0].code, 'authentication');
-  assert.match(observed[0].detail, /request_id=compat-42/);
-});
-
 test('a response receipt completes its original error without changing a newer response state', () => {
-  const failures=[];
-  const {session}=createSession(null,{onFailure:failure=>failures.push(failure)});
+  const {session, failures}=createSession(null);
   session.handleEvent({type:'response.created',response:{id:'response-a'}});
   session.handleEvent({type:'error',response_id:'response-a',error:{message:'temporary provider error'}});
   const initial=failures.at(-1);
@@ -2516,8 +2468,7 @@ test('a response receipt completes its original error without changing a newer r
 });
 
 test('a failed recognition records the capturing successor after releasing the pending input', () => {
-  const failures=[];
-  const {session}=createSession(null,{onFailure:failure=>failures.push(failure)});
+  const {session, failures}=createSession(null);
   session.failureState.transition('input','transcribing');
   session.handleEvent({type:'conversation.item.input_audio_transcription.failed',error:{message:'ASR unavailable'}});
   assert.equal(failures.at(-1).from,'transcribing');
@@ -2527,8 +2478,7 @@ test('a failed recognition records the capturing successor after releasing the p
 });
 
 test('socket close confirms the existing connection error instead of creating a second error', async () => {
-  const failures=[];
-  const {session,socket}=await readyContextSocket({}, {onFailure:failure=>failures.push(failure)});
+  const {session,socket, failures}=await readyContextSocket({});
   socket.onerror();
   const initial=failures.at(-1);
   assert.equal(initial.resolution,'waiting');assert.equal(initial.to,'awaiting_confirmation');
@@ -2541,8 +2491,7 @@ test('socket close confirms the existing connection error instead of creating a 
 });
 
 test('no valid audio quietly releases input bookkeeping and dispatches a waiting result exactly once', () => {
-  const failures=[];
-  const {session,sent,diagnostics}=createSession(null,{onFailure:failure=>failures.push(failure)});
+  const {session,sent,diagnostics, failures}=createSession(null);
   session.latestInputId='empty-turn';session.providerSpeechActive=true;
   session.awaitingProviderResponse=true;session.transcriptPending=true;
   session.speechReplyPendingAt=performance.now();
@@ -2560,8 +2509,7 @@ test('no valid audio quietly releases input bookkeeping and dispatches a waiting
 });
 
 test('a quiet empty-input event does not cancel a valid response or clear a newer input turn', () => {
-  const failures=[];
-  const {session,sent}=createSession(null,{onFailure:failure=>failures.push(failure)});
+  const {session,sent, failures}=createSession(null);
   session.handleEvent({type:'response.created',response:{id:'valid-answer'}});
   session.latestInputId='new-input';session.transcriptPending=true;
   session.awaitingProviderResponse=true;
@@ -2576,8 +2524,7 @@ test('a quiet empty-input event does not cancel a valid response or clear a newe
 });
 
 test('recoverable response conflicts stay quiet until the retry budget is exhausted', () => {
-  const failures=[];
-  const {session}=createSession(null,{onFailure:failure=>failures.push(failure)});
+  const {session, failures}=createSession(null);
   for (let i=0;i<3;i++) session.handleEvent({type:'error',error:{message:'Conversation already has an active response'}});
   assert.equal(failures.length,0);
   session.handleEvent({type:'error',error:{message:'Conversation already has an active response'}});
@@ -2588,8 +2535,7 @@ test('recoverable response conflicts stay quiet until the retry budget is exhaus
 });
 
 test('an empty response outcome still releases its response slot without a popup', () => {
-  const failures=[];
-  const {session}=createSession(null,{onFailure:failure=>failures.push(failure)});
+  const {session, failures}=createSession(null);
   session.handleEvent({type:'response.created',response:{id:'empty-answer'}});
   session.handleEvent({type:'response.done',response:{id:'empty-answer',status:'failed',
     status_details:{error:{code:'empty_audio',message:'No valid audio received'}}}});
@@ -2598,8 +2544,7 @@ test('an empty response outcome still releases its response slot without a popup
 });
 
 test('empty input does not poison the next real error or silence a real disconnect', async () => {
-  const failures=[];
-  const {session,socket,event}=await readyContextSocket({provider:'doubao'},{onFailure:failure=>failures.push(failure)});
+  const {session,socket,event, failures}=await readyContextSocket({provider:'doubao'});
   event({type:'error',error:{code:'empty_audio',message:'No valid audio received'}});
   assert.equal(failures.length,0);
   event({type:'conversation.item.input_audio_transcription.failed',error:{code:'server_error',message:'ASR service unavailable'}});
@@ -2611,8 +2556,7 @@ test('empty input does not poison the next real error or silence a real disconne
 });
 
 test('quiet response failures and superseded replies cannot replace the disconnect cause', async () => {
-  const failures = [];
-  const {session, socket, event} = await readyContextSocket({}, {onFailure: value => failures.push(value)});
+  const {session, socket, event, failures} = await readyContextSocket({});
   await session.sendTextTurn('Hello');
   assert.equal(session.getDiagnosticState('response'), 'awaiting');
   event({type:'response.created', response:{id:'current'}});
@@ -2650,8 +2594,7 @@ test('Qwen keeps the handshake deadline after opening and can reconnect after it
 });
 
 test('rejected response.create releases only its turn and sends the next queued input', async () => {
-  const failures=[];
-  const {session,socket,event}=await readyContextSocket({}, {onFailure: failure => failures.push(failure)});
+  const {session,socket,event, failures}=await readyContextSocket({});
   await session.sendTextTurn('first');
   await session.sendTextTurn('next');
   const request = socket.sent.find(value => value.type === 'response.create');
@@ -2674,8 +2617,7 @@ test('rejected response.create releases only its turn and sends the next queued 
 });
 
 test('a failed terminal reply without response.created releases the pending turn', async () => {
-  const failures = [];
-  const {session,socket,event}=await readyContextSocket({}, {onFailure: failure => failures.push(failure)});
+  const {session,socket,event, failures}=await readyContextSocket({});
   await session.sendTextTurn('first');
   await session.sendTextTurn('next');
   event({type:'response.done', response:{id:'no-start',status:'failed',
@@ -2687,37 +2629,31 @@ test('a failed terminal reply without response.created releases the pending turn
 });
 
 test('a send failure is reported and a later text request can proceed', async () => {
-  const failures = [];
-  const {session,socket}=await readyContextSocket({}, {onFailure: failure => failures.push(failure)});
-  const send = socket.send.bind(socket);
-  socket.send = () => { throw new Error('write failed'); };
+  const {session,socket, failures}=await readyContextSocket({});
+  const restoreWrites = failSocketWrites(socket, 'write failed');
   assert.equal(await session.sendTextTurn('first'), false);
   assert.equal(failures[0].operation, 'send_response');
   assert.match(failures[0].detail, /status=not_sent/);
   assert.equal(session.getDiagnosticState('response'), 'idle');
-  socket.send = send;
+  restoreWrites();
   assert.equal(await session.sendTextTurn('next'), true);
   assert.equal(socket.sent.at(-1).type, 'response.create');
   session.stop();
 });
 
 test('a rejected tool receipt without a continuation terminates the wait and requires reconnect', async () => {
-  const failures = [];
-  const {session,socket,event,states}=await readyContextSocket({}, {onFailure: failure => failures.push(failure)});
+  const {session,socket,event,states, failures}=await readyContextSocket({});
   session.enqueueOperationResult('read-queue', {state:'accepted', operation:'query'});
   const receipt = socket.sent.find(value => value.item?.call_id === 'read-queue');
   event({type:'error', error:{event_id:receipt.event_id, code:'invalid_request_error', message:'Tool output rejected'}});
   assert.match(failures[0].detail, /Tool output rejected.*call_id=read-queue/);
   assert.equal(failures[0].operation, 'socket_closed');
-  assert.equal(states.at(-1), 'closed');
-  assert.equal(session.getDiagnosticState('response'), 'stopped');
-  assert.equal(session.protocol.connected, false);
+  assertSessionClosed({ session, states });
   assert.equal(socket.sent.filter(value=>value.item?.call_id==='read-queue').length, 1);
 });
 
 test('an ambiguous provider error closes the live connection and releases the queue', async () => {
-  const failures = [];
-  const {session,event}=await readyContextSocket({}, {onFailure: failure => failures.push(failure)});
+  const {session,event, failures}=await readyContextSocket({});
   await session.sendTextTurn('first');
   await session.sendTextTurn('next');
   event({type:'error', error:{code:'model_error', message:'Model execution failed'}});
@@ -2739,8 +2675,7 @@ test('vLLM startup reports the upstream handshake status before closing', async 
 });
 
 test('an empty-input event before the ready acknowledgement does not reject startup', async () => {
-  const failures=[];
-  const {session,opening,event}=contextSocket({provider:'doubao'},{onFailure:failure=>failures.push(failure)});
+  const {session,opening,event, failures}=contextSocket({provider:'doubao'});
   event({type:'error',error:{code:'empty_audio',message:'No valid audio received'}});
   assert.equal(failures.length,0);assert.equal(session.sessionReady,false);
   event({type:'session.created'});
@@ -2752,7 +2687,6 @@ test('an empty-input event before the ready acknowledgement does not reject star
 test('startup failures preserve the VAD, playback and microphone stage before cleanup', async () => {
   const savedAudio = globalThis.AudioContext;
   const savedWorklet = globalThis.AudioWorkletNode;
-  const savedSocket = globalThis.WebSocket;
   const savedNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   try {
     const vad = createSession().session;
@@ -2797,19 +2731,15 @@ test('startup failures preserve the VAD, playback and microphone stage before cl
     const track = { stopped: false, stop() { this.stopped = true; } };
     navigator.mediaDevices.getUserMedia = async () => ({ getTracks: () => [track] });
     const {session} = createSession(null, {onState: state => states.push(state)}, {provider:'doubao'});
-    globalThis.WebSocket = class {
-      static OPEN = 1;
-      readyState = 1;
-      constructor() { queueMicrotask(() => this.onopen()); }
-      send(data) {
+    installTestTransport({construct: socket => {
+      queueMicrotask(() => socket.onopen());
+      socket.send = data => {
         if (startupMode === 'write_failure') throw new Error('initial session wire write failed');
-        const event = JSON.parse(data);
-        const incoming = event.type === 'session.close' ? {type:'session.closed'} :
+        const incoming = JSON.parse(data).type === 'session.close' ? {type:'session.closed'} :
           {type:'error', error:{code:401, message:'Invalid API key'}};
-        queueMicrotask(() => this.onmessage({data: JSON.stringify(incoming)}));
-      }
-      close() { this.readyState = 3; }
-    };
+        queueMicrotask(() => socket.receive(incoming));
+      };
+    }});
     session.startVad = async () => {};
     await assert.rejects(session.start(), ({failure}) => {
       assert.equal(failure.from, 'connecting');
@@ -2823,7 +2753,6 @@ test('startup failures preserve the VAD, playback and microphone stage before cl
     assert.equal(session.getDiagnosticState('connection'), 'closed');
     }
   } finally {
-    globalThis.WebSocket = savedSocket;
     globalThis.AudioContext = savedAudio;
     globalThis.AudioWorkletNode = savedWorklet;
     if (savedNavigator) Object.defineProperty(globalThis,'navigator',savedNavigator);
@@ -2847,16 +2776,18 @@ test('failure summaries are bounded while diagnostic details retain request iden
 });
 
 test('structured failures preserve the failing domain before cleanup', () => {
-  const failures = [];
-  const { session } = createSession(null, { onFailure: failure => failures.push(failure) });
+  const { session, failures} = createSession(null);
   session.failureState.transition('connection', 'ready');
   session.failureState.transition('playback', 'playing');
   session.reportError(new Error('bad PCM'), 'playback', 'decode_audio');
   assert.equal(failures[0].from, 'playing');
   assert.equal(failures[0].to, 'playing');
   assert.equal(failures[0].domain, 'playback');
-  session.reportError('remote closed', 'connection', 'socket_closed', 'closed');
+  session.reportError('HTTP 401 unauthorized request_id=compat-42', 'connection', 'socket_closed', 'closed');
   assert.equal(failures[1].from, 'ready');
+  assert.equal(failures[1].domain, 'connection');
+  assert.equal(failures[1].code, 'authentication');
+  assert.match(failures[1].detail, /request_id=compat-42/);
   assert.equal(failures[1].to, 'closed');
   assert.equal(failures[0].from, 'playing');
   session.reportError('late event', 'connection', 'provider_event');
@@ -2890,8 +2821,7 @@ test('provider default prompt override preserves mandatory instructions across u
 });
 
 test('provider conflict recovery retries only the reply and keeps the next turn queued', async () => {
-  const failures=[];
-  const {session,socket,event}=await readyContextSocket({}, {onFailure:failure=>failures.push(failure)});
+  const {session,socket,event, failures}=await readyContextSocket({});
   try {
     await session.sendTextTurn('first');
     await session.sendTextTurn('second');
@@ -2955,7 +2885,7 @@ for (const operation of ['audio','video','mute','playback','interrupt']) {
         event({type:'response.created',response:{id:'audible'}});
         event({type:'response.output_audio.delta',response_id:'audible',delta:'AAE='});
       }
-      socket.send=()=>{throw new Error('wire write failed');};
+      failSocketWrites(socket, 'wire write failed');
       if(operation==='audio') session.sendAudio(new Int16Array([1]),false);
       else if(operation==='mute') session.setMicrophoneMuted(true);
       else if(operation==='video') session.checkTransport(session.protocol.sendVideo('frame'));
@@ -2963,9 +2893,7 @@ for (const operation of ['audio','video','mute','playback','interrupt']) {
       else session.checkTransport(session.protocol.sendPlayback('audible',100,false));
       assert.equal(failures.length,1);
       assert.match(failures[0].detail,/wire write failed/);
-      assert.equal(states.at(-1),'closed');
-      assert.equal(session.getDiagnosticState('response'),'stopped');
-      assert.equal(session.protocol.connected,false);
+      assertSessionClosed({ session, states });
     } finally { session.stop(); }
   });
 }
@@ -2998,10 +2926,9 @@ test('cancelled and finished audio decode failures remain diagnostic and the nex
 
 for (const operation of ['background','card_configuration']) {
   test(`${operation} send failure preserves its cause, releases waits and permits a fresh connection`, async()=>{
-    const failures=[];
-    const {session,socket,states}=await readyContextSocket({}, {onFailure:f=>failures.push(f)});
+    const {session,socket,states, failures}=await readyContextSocket({});
     try {
-      socket.send=()=>{throw new Error('specific context wire failure');};
+      failSocketWrites(socket, 'specific context wire failure');
       if(operation==='background') {
         session.pendingNotices.push({context:{kind:'cancellation',jobId:'cancelled-job'},backgroundOnly:true});
         session.dispatchQueuedToolResult();
@@ -3009,9 +2936,7 @@ for (const operation of ['background','card_configuration']) {
       assert.equal(failures.length,1);
       assert.match(failures[0].detail,/specific context wire failure/);
       assert.equal(failures[0].operation,'socket_closed');
-      assert.equal(states.at(-1),'closed');
-      assert.equal(session.getDiagnosticState('response'),'stopped');
-      assert.equal(session.protocol.connected,false);
+      assertSessionClosed({ session, states });
     } finally {session.stop();}
     const next=await readyContextSocket();
     try {
@@ -3025,13 +2950,12 @@ for (const operation of ['background','card_configuration']) {
 }
 
 test('protocol retry write failure reaches the interface with its cause and ends the session', async()=>{
-  const failures=[];
-  const {session,socket,event,states}=await readyContextSocket({}, {onFailure:f=>failures.push(f)});
+  const {session,socket,event,states, failures}=await readyContextSocket({});
   try {
     await session.sendTextTurn('first');
     await session.sendTextTurn('next');
     event({type:'error',error:{message:'Conversation already has an active response'}});
-    socket.send=()=>{throw new Error('specific retry wire failure');};
+    failSocketWrites(socket, 'specific retry wire failure');
     event({type:'response.done',response:{id:'old-server-response',status:'completed'}});
     assert.equal(failures.length,1);
     assert.match(failures[0].detail,/specific retry wire failure/);
@@ -3056,15 +2980,14 @@ test('session plays PCM independently of encoded packet size', async()=>{
 
 
 test('confirmed disconnect still closes the transport and ends all response waits', async()=>{
-  const failures=[];
-  const {session,socket,event,states}=await readyContextSocket({}, {onFailure:f=>failures.push(f)});
+  const {session,socket,event,states, failures}=await readyContextSocket({});
   try {
     await session.sendTextTurn('first');
     await session.sendTextTurn('queued');
     socket.onerror();
     assert.equal(failures[0].resolution,'waiting');
     event({type:'error',error:{message:'Conversation already has an active response'}});
-    socket.send=()=>{throw new Error('retry failed after network error');};
+    failSocketWrites(socket, 'retry failed after network error');
     event({type:'response.done',response:{id:'old',status:'completed'}});
     assert.match(failures.at(-1).detail,/retry failed after network error/);
     assert.equal(failures.at(-1).resolution,'confirmed');

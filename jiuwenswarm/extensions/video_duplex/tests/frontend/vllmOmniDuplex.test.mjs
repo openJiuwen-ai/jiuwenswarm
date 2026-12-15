@@ -1,7 +1,7 @@
 import { sessionProbe, inspectProtocol } from './protocolProbe.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { loadModules } from './testSupport.mjs';
+import { loadModules, installTestTransport, openTestSession, connectTestProtocol } from './testSupport.mjs';
 
 const { RealtimeProtocol: Protocol, RealtimeDuplexSession: Session, RealtimeConnection } = await loadModules([
   'VideoLivePanel/realtimeProtocol.ts', 'VideoLivePanel/qwenOmniSession.ts', 'VideoLivePanel/realtimeConnection.ts',
@@ -18,6 +18,20 @@ const RealtimeProtocol=class extends Protocol {
  }});}
 };
 const RealtimeDuplexSession=sessionProbe(Session);
+test('shared session fixtures close connections and restore browser globals after each case', async t => {
+  const previousWindow = globalThis.window, previousSocket = globalThis.WebSocket;
+  let context;
+  await t.test('use a connected session', async () => {
+    context = openTestSession(RealtimeDuplexSession);
+    context.event({type: 'session.updated'});
+    await context.opening;
+    assert.equal(context.session.protocol.connected, true);
+  });
+  assert.equal(context.session.protocol.connected, false);
+  assert.equal(context.socket.readyState, 3);
+  assert.equal(globalThis.window, previousWindow);
+  assert.equal(globalThis.WebSocket, previousSocket);
+});
 const pcm = value => Int16Array.from(value, character => character.charCodeAt(0));
 const encoded = value => btoa(String.fromCharCode(...new Uint8Array(pcm(value).buffer)));
 const ready = capabilities => ({ type: 'duplex.ready', session: { capabilities, generation: 'generation' } });
@@ -50,27 +64,15 @@ test('native input continues during silence and ACKs only rendered audio with it
 });
 
 test('shared session forwards a complete tool call once through the common callback', async () => {
-  const originalWindow = globalThis.window;
-  const originalSocket = globalThis.WebSocket;
-  let socket;
-  const sent = [], calls = [], diagnostics = [];
-  globalThis.window = { setTimeout, clearTimeout };
-  globalThis.WebSocket = class {
-    static OPEN = 1;
-    readyState = 1;
-    constructor() { socket = this; }
-    send(message) { sent.push(JSON.parse(message)); }
-  };
+  const {session, socket, opening, event: receive, calls, diagnostics} = openTestSession(
+    RealtimeDuplexSession,
+    {provider: 'vllm_omni_ws', url: 'ws://test/ws/video/vllm-omni?ticket=private'},
+    {getVideoFrame: () => 'jpeg', onError: assert.fail},
+  );
+  const sent = socket.sent;
   try {
-    const session = new RealtimeDuplexSession({ provider: 'vllm_omni_ws', url: 'ws://test/ws/video/vllm-omni?ticket=private' }, {
-      onFunctionCall: call => calls.push(call), onDiagnostic: event => diagnostics.push(event),
-      onState() {}, getVideoFrame: () => 'jpeg', onError: assert.fail,
-    });
-    const opening = session.connectModel();
-    socket.onopen();
     assert.equal(sent[0].type, 'duplex.configure');
     assert.equal(await session.sendTextTurn('before ready'), false);
-    const receive = event => socket.onmessage({ data: JSON.stringify(event) });
     receive(ready({ supports_text_only_turn: true }));
     await opening;
     assert.equal(await session.sendTextTurn('measure'), true);
@@ -90,8 +92,7 @@ test('shared session forwards a complete tool call once through the common callb
     assert.ok(sent.filter(event => event.type === 'duplex.configure').length >= 2);
     assert.doesNotMatch(JSON.stringify(diagnostics), /ticket=private/);
   } finally {
-    globalThis.window = originalWindow;
-    globalThis.WebSocket = originalSocket;
+    session.stop();
   }
 });
 
@@ -186,17 +187,8 @@ test('local interruption clears playback even when remote cancellation is unavai
 
 for (const provider of ['qwen_omni', 'doubao', 'vllm_omni_ws']) {
   test(`${provider} owns transport, rejects interrupted startup, and ignores replaced socket events`, async () => {
-    const originalWindow = globalThis.window, originalSocket = globalThis.WebSocket;
-    const sockets = [], events = [], errors = [];
-    globalThis.window = {setTimeout, clearTimeout};
-    globalThis.WebSocket = class {
-      static OPEN = 1;
-      readyState = 1;
-      sent = [];
-      constructor() { sockets.push(this); }
-      send(raw) { this.sent.push(JSON.parse(raw)); }
-      close() { this.readyState = 3; }
-    };
+    const {sockets} = installTestTransport();
+    const events = [], errors = [];
     const protocol = new RealtimeProtocol(provider);
     const options = {url:'ws://example.test/model?ticket=private',
       session:{inputRate:16000,outputRate:24000,restoreInstructions:'Old background'}};
@@ -244,24 +236,16 @@ for (const provider of ['qwen_omni', 'doubao', 'vllm_omni_ws']) {
       }
     } finally {
       protocol.close();
-      globalThis.window = originalWindow;
-      globalThis.WebSocket = originalSocket;
     }
   });
 }
 
 test('handshake timeout releases the provider connection and suppresses its late events', async () => {
-  const originalWindow = globalThis.window, originalSocket = globalThis.WebSocket;
-  let expire, socket, released = 0;
+  let expire, released = 0;
   const events = [];
-  globalThis.window = {setTimeout:callback=>{expire=callback;return 1;},clearTimeout() {}};
-  globalThis.WebSocket = class {
-    static OPEN = 1;
-    readyState = 1;
-    constructor() { socket=this; }
-    send() {}
-    close() { this.readyState=3; }
-  };
+  const {sockets} = installTestTransport({timers: {
+    setTimeout: callback => { expire = callback; return 1; }, clearTimeout() {},
+  }});
   const protocol = new RealtimeProtocol('doubao');
   try {
     const opening = protocol.connect({url:'ws://example.test/model',
@@ -269,6 +253,7 @@ test('handshake timeout releases the provider connection and suppresses its late
       onReady() {}, onClosed:()=>released++, onDiagnostic() {},onError:assert.fail,
       onEvent:event=>events.push(event),
     });
+    const socket = sockets.at(-1);
     socket.onopen();
     const timedOut = assert.rejects(opening, /初始化超时/);
     expire();
@@ -279,17 +264,11 @@ test('handshake timeout releases the provider connection and suppresses its late
     assert.deepEqual(events, []);
   } finally {
     protocol.close();
-    globalThis.window = originalWindow;
-    globalThis.WebSocket = originalSocket;
   }
 });
 
 
 test('Doubao correlates native response IDs inside communication and resets them on reconnect', async () => {
-  const previousWindow = globalThis.window, previousSocket = globalThis.WebSocket;
-  globalThis.window = {setTimeout,clearTimeout};
-  try {
-  const { connectTestProtocol } = await import('./testSupport.mjs');
   const protocol = new RealtimeProtocol('doubao');
   const events = [], sent = [];
   const {socket, opening} = connectTestProtocol(protocol, sent, {onEvent:event=>events.push(event)});
@@ -307,10 +286,6 @@ test('Doubao correlates native response IDs inside communication and resets them
   next.socket.onmessage({data:JSON.stringify({type:'response.output_audio.delta',response_id:'new-native',delta:'AAA='})});
   assert.equal(events.at(-1).responseId, 'new-native');
   protocol.close();
-  } finally {
-    globalThis.window = previousWindow;
-    globalThis.WebSocket = previousSocket;
-  }
 });
 
 test('video pause gates all providers including vLLM buffered frames without dropping audio', () => {
@@ -333,16 +308,8 @@ test('video pause gates all providers including vLLM buffered frames without dro
 
 
 test('transport passes opaque frames without interpreting model events and isolates replaced connections', () => {
-  const previousSocket = globalThis.WebSocket;
-  const sockets = [], frames = [];
-  globalThis.WebSocket = class {
-    static OPEN = 1;
-    readyState = 1;
-    sent = [];
-    constructor() { sockets.push(this); }
-    send(frame) { this.sent.push(frame); }
-    close() { this.readyState = 3; }
-  };
+  const {sockets} = installTestTransport({decode: frame => frame});
+  const frames = [];
   const transport = new RealtimeConnection();
   const callbacks = {onOpen() {},onError:assert.fail,onClose:assert.fail,onFrame:frame=>frames.push(frame)};
   try {
@@ -365,18 +332,15 @@ test('transport passes opaque frames without interpreting model events and isola
     assert.equal(transport.sendFrame('closed').sent, false);
   } finally {
     transport.close();
-    globalThis.WebSocket = previousSocket;
   }
 });
 
 test('provider startup releases its handshake timer when the transport cannot be created', async () => {
-  const previousWindow = globalThis.window, previousSocket = globalThis.WebSocket;
   let cleared = 0, released = 0;
-  globalThis.window = {setTimeout:()=>17,clearTimeout:id=>{assert.equal(id,17);cleared++;}};
-  globalThis.WebSocket = class {
-    static OPEN = 1;
-    constructor() { throw new Error('Transport unavailable'); }
-  };
+  installTestTransport({
+    timers: {setTimeout: () => 17, clearTimeout: id => { assert.equal(id, 17); cleared++; }},
+    construct: () => { throw new Error('Transport unavailable'); },
+  });
   const protocol = new RealtimeProtocol('doubao');
   try {
     await assert.rejects(protocol.connect({url:'ws://example.test/model',session:{inputRate:16000,outputRate:24000}}, {
@@ -387,7 +351,5 @@ test('provider startup releases its handshake timer when the transport cannot be
     assert.equal(released, 1);
   } finally {
     protocol.close();
-    globalThis.window = previousWindow;
-    globalThis.WebSocket = previousSocket;
   }
 });
