@@ -14,6 +14,8 @@ generated: true
 
 | 模块 |
 |---|
+| [agent-runtime](#module-agent-runtime) |
+| [extension-runtime](#module-extension-runtime) |
 | [agent-gateway/agent_gateway/channel_manager/web](#module-agent-gateway-agent_gateway-channel_manager-web) |
 | [gateway/channel_manager/web](#module-gateway-channel_manager-web) |
 | [jiuwenswarm/agents/harness/code](#module-jiuwenswarm-agents-harness-code) |
@@ -574,3 +576,20 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [S_01_multimodal-tool-loading](jiuwenswarm/server/runtime/agent_adapter/multimodal-tool-loading.md) | S | Work / Code 多模态工具加载契约 | 待确认 | — |
+
+<a id="module-agent-runtime"></a>
+
+## agent-runtime
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_24_chat-params](jiuwenswarm/extensions_v2/S_24_chat-params.md) | S | chat.params 聊天自定义参数契约 | 刘瑜 | — |
+
+
+<a id="module-extension-runtime"></a>
+
+## extension-runtime
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_24_chat-params](jiuwenswarm/extensions_v2/S_24_chat-params.md) | S | chat.params 聊天自定义参数契约 | 刘瑜 | — |

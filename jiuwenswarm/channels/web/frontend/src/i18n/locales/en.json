@@ -1,4 +1,11 @@
 {
+  "chatParams": {
+    "invalid": "Custom chat parameters are invalid or exceed the limit.",
+    "denied": "An extension rejected this chat request: {{reason}}",
+    "timeout": "Preparing custom chat parameters timed out.",
+    "unavailable": "The custom chat parameter extension service is unavailable.",
+    "invalidResult": "The custom chat parameter extension returned an invalid result."
+  },
   "webuiExtensions": {
     "startupFailed": "The workspace extensions could not be loaded.",
     "packageInUse": "A workspace extension is in use. The change is pending on this page.",
