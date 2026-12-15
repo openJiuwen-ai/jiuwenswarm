@@ -21,9 +21,12 @@ facade 消费者只看到父会话流。工具真正在跑时静默是预期行�
 
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Callable, Mapping
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 # 同步阻塞到子代理结束的工具：静默期间不算 stall，改走 delegation_timeout。
 DELEGATION_TOOL_NAMES = frozenset({"task_tool", "subagent_wait"})
@@ -139,8 +142,6 @@ class TurnStallGuard:
         name = _tool_field(payload, _TOOL_NAME_KEYS)
         if call_id:
             self._open_tools[call_id] = name
-            if call_id in self._anonymous_open:
-                self._anonymous_open.remove(call_id)
             return
         # 无 id 的调用用占位键，结果帧缺 id 时按开启顺序配对。
         self._anonymous_seq += 1
@@ -150,12 +151,12 @@ class TurnStallGuard:
 
     def _close_tool(self, payload: Mapping[str, Any]) -> None:
         call_id = _tool_field(payload, _TOOL_ID_KEYS)
-        if call_id:
-            self._open_tools.pop(call_id, None)
+        if call_id and self._open_tools.pop(call_id, None) is not None:
             if call_id in self._anonymous_open:
                 self._anonymous_open.remove(call_id)
             return
-        # 结果帧缺 id：先按工具名匹配未闭合调用，再按开启顺序兜底。
+        # id 缺失或与开启帧不一致（顶层/嵌套形状不同、build_tool_result_payload
+        # 写出 None 等）：先按工具名配对，再按唯一未闭合调用兜底，绝不静默 no-op。
         name = _tool_field(payload, _TOOL_NAME_KEYS)
         if name:
             matched = next(
@@ -163,9 +164,22 @@ class TurnStallGuard:
                 "",
             )
             if matched:
-                self._open_tools.pop(matched, None)
-                if matched in self._anonymous_open:
-                    self._anonymous_open.remove(matched)
+                self._close_key(matched)
                 return
-        if self._anonymous_open:
-            self._open_tools.pop(self._anonymous_open.pop(0), None)
+        if not name and len(self._open_tools) == 1:
+            self._close_key(next(iter(self._open_tools)))
+            return
+        if not call_id and self._anonymous_open:
+            self._close_key(self._anonymous_open[0])
+            return
+        logger.debug(
+            "turn stall guard: unmatched tool_result tool_call_id=%r tool_name=%r open=%s",
+            call_id,
+            name,
+            list(self._open_tools),
+        )
+
+    def _close_key(self, key: str) -> None:
+        self._open_tools.pop(key, None)
+        if key in self._anonymous_open:
+            self._anonymous_open.remove(key)

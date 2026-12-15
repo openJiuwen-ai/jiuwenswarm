@@ -10,7 +10,7 @@
 | 严重程度 | 高：大输出场景（长篇写作、批量成文）整轮被误判失败，前端只看到通用服务异常 |
 | 范围 | `jiuwenswarm/server/runtime/agent_adapter/interface.py`、`jiuwenswarm/server/runtime/agent_adapter/turn_stall_guard.py` |
 | 关联 spec | 无（看门狗口径原本只记在 `agents/harness/docs/bugfix/B_20_satisfied-tool-recall-turn-stall.md`） |
-| 测试基线 | `tests/unit_tests/agentserver/test_turn_stall_guard.py` 15 passed；`tests/unit/agentserver/test_interface_chat_error.py`、`tests/unit_tests/agentserver/test_interface_interrupts.py`、`tests/unit_tests/agentserver/test_interface_session_runtime_cleanup.py` 16 passed |
+| 测试基线 | `tests/unit_tests/agentserver/test_turn_stall_guard.py` 19 passed；`tests/unit/agentserver/test_interface_chat_error.py`、`tests/unit_tests/agentserver/test_interface_interrupts.py`、`tests/unit_tests/agentserver/test_interface_session_runtime_cleanup.py` 16 passed |
 
 ## 现象与影响
 
@@ -40,7 +40,7 @@
 
 修复决策：
 
-- 把看门狗的活动状态收进 `TurnStallGuard`：未闭合工具调用按集合记（`chat.tool_call` 与 `chat.tool_update` 按 `tool_call_id` 幂等入集合、`chat.tool_result` 按 id 出集合；id 缺失时按工具名匹配、再按开启顺序兜底；id 兼容顶层/嵌套与 `tool_call_id`/`tool_id`/`toolCallId` 别名）。有未闭合调用就按工具阈值算。
+- 把看门狗的活动状态收进 `TurnStallGuard`：未闭合工具调用按集合记（`chat.tool_call` 与 `chat.tool_update` 按 `tool_call_id` 幂等入集合、`chat.tool_result` 按 id 出集合；id 缺失或与开启帧不一致时按工具名匹配、唯一未闭合调用兜底；id 兼容顶层/嵌套与 `tool_call_id`/`tool_id`/`toolCallId` 别名，仍无法配对时打 debug 并保留条目）。有未闭合调用就按工具阈值算。
 - **委派在飞期间用有界的长阈值**：`DELEGATION_TOOL_NAMES = {task_tool, subagent_wait}` 在飞时改取 `delegation_timeout_seconds`（默认 7200s，须高于子代理 `completion_timeout`）。子调用自带完成超时（`subagent_executor/execution_timeout`），结束后父流收到 `chat.tool_result` 恢复推进；默认阈值不抢先于子寿限，同时保证结果帧丢失时看门狗不会整轮失效，仍能收成一次可诊断的 `TurnStalled`。
 - **外来帧的 HITL 例外**：镜像回来的子流帧只续期、不参与父回合工具记账，但 HITL 事件（`chat.ask_user_question` / `plan.approval_required`）例外——子流弹出人工问询时父回合同样在等人，必须暂停计时；其它外来帧不得翻掉父回合已有的 HITL 等待。
 
@@ -52,12 +52,12 @@
 
 ## 回归证据与适用范围
 
-- 单测 `tests/unit_tests/agentserver/test_turn_stall_guard.py`（15 passed）：
+- 单测 `tests/unit_tests/agentserver/test_turn_stall_guard.py`（19 passed）：
   - 快工具结果不清掉长工具，阈值保持工具阈值；
   - `task_tool` 在飞时取 `delegation_timeout`（有界、仍武装），返回后恢复回合阈值；非法配置回落到工具阈值；
   - 普通工具在飞仍按工具阈值计时，超时仍触发 `TurnStalled`；
   - 只有 `chat.tool_update` 的流也保持工具阈值；重复进度帧幂等；
-  - 结果帧 id 走嵌套/别名形状也能闭合；缺 id 时按工具名闭合；
+  - 结果帧 id 走嵌套/别名形状也能闭合；id 错配时按工具名闭合；无 id 无工具名但只有唯一未闭合调用时也可闭合，无法配对时不误关兄弟调用；
   - HITL 期间不武装；父回合与外来镜像帧的 HITL 语义分别覆盖；
   - 匿名 `tool_call` / `tool_result` 按开启顺序配对；
   - facade 端到端：`task_tool` + 快 `todo` 结果 + 600s 沉默不触发 `TurnStalled`；委派静默超过 `delegation_timeout` 仍触发；非委派工具沉默仍触发。

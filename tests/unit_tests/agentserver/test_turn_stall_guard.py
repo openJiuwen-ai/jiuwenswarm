@@ -151,6 +151,55 @@ def test_tool_result_without_id_closes_by_tool_name() -> None:
     assert guard.open_tool_count == 1
 
 
+def test_tool_result_id_mismatch_closes_by_name() -> None:
+    """call 带 id、result 的 id 对不上时按工具名闭合，不能泄漏条目。"""
+    clock = _Clock()
+    guard = _guard(clock)
+
+    guard.note_frame("chat.tool_call", _tool_call("z1", "task_tool"))
+    guard.note_frame(
+        "chat.tool_result",
+        {"event_type": "chat.tool_result", "tool_call_id": "other-id", "tool_name": "task_tool"},
+    )
+    assert guard.tool_in_flight is False
+
+
+def test_tool_result_with_no_identity_closes_single_open_call() -> None:
+    """result 既无 id 也无工具名时，唯一未闭合调用可无歧义地闭合。"""
+    clock = _Clock()
+    guard = _guard(clock)
+
+    guard.note_frame("chat.tool_call", _tool_call("z1", "task_tool"))
+    guard.note_frame("chat.tool_result", {"event_type": "chat.tool_result", "tool_call_id": None})
+    assert guard.tool_in_flight is False
+
+
+def test_anonymous_call_closes_on_result_with_id() -> None:
+    clock = _Clock()
+    guard = _guard(clock)
+
+    guard.note_frame("chat.tool_call", {"event_type": "chat.tool_call", "tool_call": {"name": "bash"}})
+    guard.note_frame(
+        "chat.tool_result",
+        {"event_type": "chat.tool_result", "tool_call_id": "z1", "tool_name": "bash"},
+    )
+    assert guard.tool_in_flight is False
+
+
+def test_unmatched_result_does_not_close_a_sibling() -> None:
+    """并行批里无法配对的结果帧不能误关另一个仍在跑的调用。"""
+    clock = _Clock()
+    guard = _guard(clock)
+
+    guard.note_frame("chat.tool_call", _tool_call("z1", "task_tool"))
+    guard.note_frame("chat.tool_call", _tool_call("z2", "bash"))
+    guard.note_frame(
+        "chat.tool_result",
+        {"event_type": "chat.tool_result", "tool_call_id": "unknown", "tool_name": "unknown"},
+    )
+    assert guard.open_tool_count == 2
+
+
 def test_foreign_hitl_frame_opens_parent_wait() -> None:
     """子流弹出人工问询时父回合同样在等人，不能继续武装看门狗。"""
     clock = _Clock()
