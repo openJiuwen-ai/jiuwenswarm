@@ -288,6 +288,25 @@ async def test_story_edit_blocks_a_cast_rename_that_duplicates_another_character
 
 
 @pytest.mark.asyncio
+async def test_story_edit_allows_a_name_unrelated_edit_despite_a_pre_existing_duplicate(workspace, llm_prompts):
+    """A graph that already has two same-named characters (e.g. from an earlier
+    unconstrained write path) must still accept edits that don't touch names --
+    the duplicate check should only fire on duplicates the edit itself introduces."""
+    two_characters = [
+        {**_DEFAULT_CHARACTERS[0]},
+        {"id": "char_2", "name": "店员", "description": "另一位男店员", "identity_attrs": {}, "reference_ids": []},
+    ]
+    store = DesignerGraphStore()
+    store.save_graph(_graph(characters=two_characters))
+
+    reply = json.loads(await _build_story_edit_tool(_spawner(store)).invoke({"edit": _EDIT}))
+
+    assert reply["revised"] == ["approved_brief", "approved_storyboard", "script_analysis"]
+    cast = store.get_graph("g_story")["metadata"]["script_analysis"]["characters"]
+    assert [c["name"] for c in cast] == ["店员", "店员"]
+
+
+@pytest.mark.asyncio
 async def test_story_edit_keeps_the_graph_when_the_storyboard_revision_drops_a_shot(workspace, monkeypatch):
     async def complete(prompt: str, *, delegate: str = "") -> str:
         if "Approved storyboard:\n" in prompt:

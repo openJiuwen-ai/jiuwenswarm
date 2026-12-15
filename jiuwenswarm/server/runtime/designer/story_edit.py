@@ -236,23 +236,27 @@ def _merge_cast(original: list[dict[str, Any]], revised: Any) -> list[dict[str, 
     return merged
 
 
-def _duplicate_cast_name(characters: list[dict[str, Any]]) -> str | None:
-    """The first name two different characters share (case-insensitive), else None.
+def _duplicate_cast_names(characters: list[dict[str, Any]]) -> dict[str, str]:
+    """Every name (case-insensitive) shared by two or more characters.
 
-    Canvas labels are ``Character {index}: {name}`` (``designer_node_labels.label_character``);
+    Maps the casefolded name to its original display form. Canvas labels are
+    ``Character {index}: {name}`` (``designer_node_labels.label_character``);
     two characters sharing a name still get distinct labels by index, but the
     mention list and chat-facing cast roster read by name alone, so a collision
     here would otherwise surface as "the same cast member twice" to the user.
     """
     seen: set[str] = set()
+    duplicates: dict[str, str] = {}
     for character in characters:
-        name = str(character.get("name") or "").strip().casefold()
+        display = str(character.get("name") or "").strip()
+        name = display.casefold()
         if not name:
             continue
         if name in seen:
-            return str(character.get("name") or "").strip()
-        seen.add(name)
-    return None
+            duplicates[name] = display
+        else:
+            seen.add(name)
+    return duplicates
 
 
 async def revise_cast(characters: list[dict[str, Any]], edit: str, *, delegate: str = "") -> list[dict[str, Any]]:
@@ -267,8 +271,14 @@ async def revise_cast(characters: list[dict[str, Any]], edit: str, *, delegate: 
     except json.JSONDecodeError as exc:
         raise RuntimeError(f"Chat model returned an unreadable revised cast: {exc}") from exc
     merged = _merge_cast(characters, revised)
-    duplicate = _duplicate_cast_name(merged)
-    if duplicate is not None:
+    pre_existing = _duplicate_cast_names(characters)
+    new_duplicates = {
+        name: display
+        for name, display in _duplicate_cast_names(merged).items()
+        if name not in pre_existing
+    }
+    if new_duplicates:
+        duplicate = next(iter(new_duplicates.values()))
         raise ValueError(
             f'名称 "{duplicate}" 已被另一个角色使用，无法重命名为重复名称，请换一个名称。'
         )
