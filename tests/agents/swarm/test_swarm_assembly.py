@@ -51,6 +51,7 @@ from openjiuwen.agent_teams.schema.deep_agent_spec import (
 from openjiuwen.agent_teams.schema.team import ExternalCliMemberSpec
 from openjiuwen.core.foundation.llm import ModelClientConfig
 from openjiuwen.core.foundation.tool import McpServerConfig
+from openjiuwen.core.runner import Runner
 from openjiuwen.core.single_agent.rail.base import (
     AgentCallbackContext,
     AgentCallbackEvent,
@@ -2941,6 +2942,16 @@ def test_member_spec_selects_event_tool_registration_when_core_supports_it(
     assert getattr(spec, "tool_registration_mode", "legacy") == expected
     if expected == registry.TOOL_REGISTRATION_MODE:
         assert spec.event_tool_types == list(registry.EVENT_TOOL_TYPES)
+
+
+def test_member_spec_keeps_legacy_tool_registration_without_extension_bus(monkeypatch) -> None:
+    """A Core event API alone must not opt in before the runtime bus exists."""
+    monkeypatch.setattr(Runner, "get_extension_bus", lambda: None)
+
+    spec = build_member_deep_agent_spec({}, "team", "teammate", DeepAgentSpec())
+
+    assert getattr(spec, "tool_registration_mode", "legacy") == "legacy"
+    assert getattr(spec, "event_tool_types", None) is None
 
 
 def test_member_spec_event_allowlist_excludes_swarm_owned_tools() -> None:
