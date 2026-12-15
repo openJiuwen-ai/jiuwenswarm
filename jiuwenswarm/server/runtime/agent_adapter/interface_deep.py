@@ -155,6 +155,12 @@ from agent_gateway.common.mode_matrix import (
 
 from jiuwenswarm.agents.harness.common.rails.subagent_tool_activity_rail import SubagentToolActivityRail
 from jiuwenswarm.agents.harness.common.rsi.errors import RsiError
+from jiuwenswarm.agents.harness.common.subagent_roster import (
+    SubagentRoster,
+    build_composed_roster,
+    compose_roster,
+    supports_subagent_events,
+)
 from jiuwenswarm.agents.harness.common.tools.tool_discovery_catalog import apply_discovery_metadata
 from jiuwenswarm.common.cua_config import is_cua_agent_enabled
 from jiuwenswarm.common.mcp_dynamic_token_patch import _registry_token_url
@@ -2943,6 +2949,7 @@ class JiuWenSwarmDeepAdapter:
         self._session_adapter_locks: dict[str, asyncio.Lock] = {}
         self._session_adapter_last_used: dict[str, float] = {}
         self._session_adapter_config_version: int = 0
+        self._session_package_reload_version: int = 0
         self._session_adapter_versions: dict[str, int] = {}
         self._session_adapter_reload_failures: dict[str, tuple[int, float, bool]] = {}
         self._pending_session_reload_config_base: dict[str, Any] | None = None
@@ -4277,6 +4284,8 @@ class JiuWenSwarmDeepAdapter:
                     continue
                 permission_only_children.append(sid)
         self._session_adapter_config_version += 1
+        if reload_scopes and "packages" in reload_scopes:
+            self._session_package_reload_version = self._session_adapter_config_version
         self._pending_session_reload_config_base = copy.deepcopy(config_base)
         self._pending_session_reload_config_stamp = self._current_config_file_stamp()
         self._pending_session_reload_env_overrides = (
@@ -4308,7 +4317,8 @@ class JiuWenSwarmDeepAdapter:
             self._session_adapter_versions[session_id] = current_version
             self._session_adapter_reload_failures.pop(session_id, None)
             return
-        if self._session_adapter_versions.get(session_id, 0) >= current_version:
+        applied_version = self._session_adapter_versions.get(session_id, 0)
+        if applied_version >= current_version:
             return
         config_base = self._pending_session_reload_config_base
         if isinstance(config_base, dict) and freshly_built:
@@ -4370,12 +4380,16 @@ class JiuWenSwarmDeepAdapter:
                 current_version,
             )
             return
+        # A later permission snapshot can replace the pending scopes before this session runs.
+        reload_scopes = self._pending_session_reload_scopes
+        if applied_version < self._session_package_reload_version:
+            reload_scopes = (reload_scopes or set()) | {"packages"}
         try:
             await adapter.reload_agent_config(
                 config_base,
                 self._pending_session_reload_env_overrides,
                 target_session_id=session_id,
-                reload_scopes=self._pending_session_reload_scopes,
+                reload_scopes=reload_scopes,
             )
         except asyncio.CancelledError:
             if smart_lifecycle:
@@ -6002,6 +6016,10 @@ class JiuWenSwarmDeepAdapter:
             return True  # no config → default enabled
         return subagent_cfg.get("enabled", True) is not False
 
+    def _allows_general_purpose(self) -> bool:
+        mode = self._session_instance_mode
+        return self._session_instance_sub_mode == "plan" or (isinstance(mode, str) and mode.startswith("agent"))
+
     def _build_subagents_with_general_purpose(
         self,
         model: Model,
@@ -6014,15 +6032,23 @@ class JiuWenSwarmDeepAdapter:
         sys_operation: SysOperation,
         reload: bool,
         allow_general: bool,
+        composed: tuple[list[Any] | None, bool] | None = None,
     ) -> list[Any] | None:
-        """Use develop's Core injector while keeping root permission owners out of children."""
+        """Use develop's Core injector while keeping root permission owners out of children.
+
+        ``composed`` is the result of ``_compose_configured_subagents``; when
+        given, the preset subagents are not built again.
+        """
 
         if self._leaves_out(Capability.SUBAGENTS):
             # Any subagent would make create_deep_agent() add its own SubagentRail.
             return []
-        subagents, add_general = self._build_configured_subagents(
-            model, config, config_base
-        )
+        if composed is not None:
+            subagents, add_general = composed
+        else:
+            subagents, add_general = self._build_configured_subagents(
+                model, config, config_base
+            )
         if reload and not self._general_purpose_rail_snapshot and not add_general:
             return subagents
         smart = self._auto_permission_enabled_for_config(
@@ -6130,7 +6156,100 @@ class JiuWenSwarmDeepAdapter:
         config: dict[str, Any],
         config_base: dict[str, Any] | None = None,
     ) -> tuple[list[Any] | None, bool]:
-        """Build configured code, research and browser subagents (agent 模式).
+        """Build every configured preset subagent.
+
+        声明（哪些预制 SubAgent 启用、各自怎么构建）在
+        ``_declare_configured_subagents``；这里把声明的全部构建出来。
+        """
+        roster, should_add_general_purpose = self._declare_configured_subagents(
+            model, config, config_base
+        )
+        return self._finalize_configured_subagents(
+            roster.build_all(model), should_add_general_purpose
+        )
+
+    async def _compose_configured_subagents(
+        self,
+        model: Model,
+        config: dict[str, Any],
+        config_base: dict[str, Any] | None = None,
+        *,
+        offload: bool = False,
+    ) -> tuple[list[Any] | None, bool] | None:
+        """Build the preset subagents after extension packages added or removed some.
+
+        Returns ``None`` when the two roster events are unavailable (older
+        agent-core, or no extension bus); the caller then builds as before.
+        ``offload`` runs the blocking declare/build steps off the event loop.
+        """
+        if self._leaves_out(Capability.SUBAGENTS) or not supports_subagent_events():
+            return None
+        try:
+            extension_bus = Runner.get_extension_bus()
+        except (AttributeError, RuntimeError):
+            extension_bus = None
+        if extension_bus is None:
+            return None
+
+        async def run(fn, *args, **kwargs):
+            if offload:
+                return await run_history_io(fn, *args, **kwargs)
+            return fn(*args, **kwargs)
+
+        language = self._resolve_runtime_language()
+        roster, should_add_general_purpose = await run(
+            self._declare_configured_subagents, model, config, config_base
+        )
+        # The SDK builds general-purpose later, once the parent tools and rails are ready.
+        reserve_general = should_add_general_purpose and self._allows_general_purpose()
+        composed = await compose_roster(
+            roster, bus=extension_bus, language=language,
+            reserved_names=("general-purpose",) if reserve_general else (),
+        )
+        subagents = await run(
+            build_composed_roster,
+            composed,
+            roster,
+            model=model,
+            bus=extension_bus,
+            language=language,
+        )
+        return self._finalize_configured_subagents(subagents, should_add_general_purpose)
+
+    def _finalize_configured_subagents(
+        self,
+        subagents: list[Any],
+        should_add_general_purpose: bool,
+    ) -> tuple[list[Any] | None, bool]:
+        """Apply the channel-wide tail every built subagent list goes through."""
+        logger.debug(
+            "[JiuWenSwarmDeepAdapter] react.subagents resolved specs=%s general_purpose=%s",
+            [
+                {
+                    "name": getattr(getattr(spec, "agent_card", None), "name", None),
+                    "max_iterations": getattr(spec, "max_iterations", None),
+                }
+                for spec in subagents
+            ],
+            should_add_general_purpose,
+        )
+        if getattr(self, "_channel_id", None) == "ag-ui":
+            from jiuwenswarm.runtime.client_tools import ApplicationInteractionRail
+            for spec in subagents:
+                if isinstance(spec, SubAgentConfig):
+                    spec.rails = [*(spec.rails or []), ApplicationInteractionRail()]
+        return subagents or None, should_add_general_purpose
+
+    def _declare_configured_subagents(
+        self,
+        model: Model,
+        config: dict[str, Any],
+        config_base: dict[str, Any] | None = None,
+    ) -> tuple[SubagentRoster, bool]:
+        """Declare configured code, research and browser subagents (agent 模式).
+
+        Declare enabled presets with deferred builders. ``subagent.dispose`` can
+        remove a preset before its builder runs.
 
         每个 spec 都带上主 Agent 的 ``sys_operation``，让子 Agent 与父 Agent 共享同一
         个文件系统边界；留空时 ``DeepAgent.create_subagent`` 会另建一个受
@@ -6143,7 +6262,7 @@ class JiuWenSwarmDeepAdapter:
         resolved_language = self._resolve_runtime_language()
         workspace = self._workspace_dir or "./"
         sys_operation = self._sys_operation
-        subagents: list[Any] = []
+        roster = SubagentRoster()
         should_add_general_purpose = False
 
         statusline_setup_cfg = (
@@ -6155,9 +6274,10 @@ class JiuWenSwarmDeepAdapter:
             statusline_setup_options = (
                 statusline_setup_cfg if isinstance(statusline_setup_cfg, dict) else {}
             )
-            subagents.append(
-                build_statusline_setup_agent_config(
-                    model,
+
+            def build_statusline_setup(parent_model: Model) -> Any:
+                return build_statusline_setup_agent_config(
+                    parent_model,
                     workspace=workspace,
                     sys_operation=sys_operation,
                     language=resolved_language,
@@ -6166,7 +6286,8 @@ class JiuWenSwarmDeepAdapter:
                         DEFAULT_STATUSLINE_SETUP_MAX_ITERATIONS,
                     ),
                 )
-            )
+
+            roster.add(STATUSLINE_SETUP_AGENT_TYPE, build_statusline_setup)
 
         if isinstance(subagents_cfg, dict):
             general_agent_cfg = subagents_cfg.get("general_agent")
@@ -6175,33 +6296,38 @@ class JiuWenSwarmDeepAdapter:
 
             code_agent_cfg = subagents_cfg.get("code_agent")
             if self._is_subagent_enabled(code_agent_cfg):
-                # The SDK accepts this AskUserRail subclass in place of the
-                # plain rail, so the code agent asks structured questions.
-                code_spec = build_code_agent_config(
-                    model,
-                    workspace=workspace,
-                    sys_operation=sys_operation,
-                    language=resolved_language,
-                    rails=[
-                        SysOperationRail(),
-                        StructuredAskUserRail(language=resolved_language),
-                    ],
-                    max_iterations=parse_int(
-                        code_agent_cfg.get("max_iterations"),
-                        parse_int(react_cfg.get("max_iterations"), 1000),
-                    ),
-                )
-                code_spec.factory_kwargs = {
-                    **(code_spec.factory_kwargs or {}),
-                    "auto_create_workspace": False,
-                }
-                subagents.append(code_spec)
+
+                def build_code_agent(parent_model: Model) -> Any:
+                    # The SDK accepts this AskUserRail subclass in place of the
+                    # plain rail, so the code agent asks structured questions.
+                    code_spec = build_code_agent_config(
+                        parent_model,
+                        workspace=workspace,
+                        sys_operation=sys_operation,
+                        language=resolved_language,
+                        rails=[
+                            SysOperationRail(),
+                            StructuredAskUserRail(language=resolved_language),
+                        ],
+                        max_iterations=parse_int(
+                            code_agent_cfg.get("max_iterations"),
+                            parse_int(react_cfg.get("max_iterations"), 1000),
+                        ),
+                    )
+                    code_spec.factory_kwargs = {
+                        **(code_spec.factory_kwargs or {}),
+                        "auto_create_workspace": False,
+                    }
+                    return code_spec
+
+                roster.add("code_agent", build_code_agent)
 
             research_agent_cfg = subagents_cfg.get("research_agent")
             if self._is_subagent_enabled(research_agent_cfg):
-                subagents.append(
-                    build_research_agent_config(
-                        model,
+
+                def build_research_agent(parent_model: Model) -> Any:
+                    return build_research_agent_config(
+                        parent_model,
                         workspace=workspace,
                         sys_operation=sys_operation,
                         language=resolved_language,
@@ -6210,57 +6336,67 @@ class JiuWenSwarmDeepAdapter:
                             parse_int(react_cfg.get("max_iterations"), 1000),
                         ),
                     )
-                )
+
+                roster.add("research_agent", build_research_agent)
 
         browser_agent_cfg = (
             subagents_cfg.get("browser_agent") if isinstance(subagents_cfg, dict) else {}
         )
 
         browser_enabled = self._browser_runtime_enabled()
-        # Swarm members and the main browser subagent read these variables when
-        # their browser runtimes are built. Runtime extraction stays lazy when
-        # browser support is disabled.
-        self._browser_runtime_settings = None
-        self._browser_runtime_security_profile = None
-        self._sync_browser_runtime_environment(
-            config_base,
-            runtime_enabled=browser_enabled,
-        )
-        # Skill-only MCPs' bundled scripts read tokens from os.environ (BashTool
-        # inherits it). Sync now so a freshly built agent process has the
-        # connected MCPs' tokens available before any skill runs.
-        self._sync_mcp_credentials_environment()
+
+        def sync_runtime_environment() -> None:
+            # Swarm members and the main browser subagent read these variables when
+            # their browser runtimes are built. Runtime extraction stays lazy when
+            # browser support is disabled.
+            self._browser_runtime_settings = None
+            self._browser_runtime_security_profile = None
+            self._sync_browser_runtime_environment(
+                config_base,
+                runtime_enabled=browser_enabled,
+            )
+            # Skill-only MCPs' bundled scripts read tokens from os.environ (BashTool
+            # inherits it). Sync now so a freshly built agent process has the
+            # connected MCPs' tokens available before any skill runs.
+            self._sync_mcp_credentials_environment()
+
+        roster.add_prelude(sync_runtime_environment)
 
         if browser_enabled:
-            if not str(os.getenv("BROWSER_DRIVER") or "").strip():
-                os.environ["BROWSER_DRIVER"] = "managed"
-                logger.info(
-                    "[JiuWenSwarmDeepAdapter] browser subagent enabled without BROWSER_DRIVER; "
-                    "defaulting to managed mode"
-                )
-            browser_spec = build_browser_agent_config(
-                model,
-                workspace=workspace,
-                sys_operation=sys_operation,
-                language=resolved_language,
-                max_iterations=parse_int(
-                    (
-                        browser_agent_cfg.get("max_iterations")
-                        if isinstance(browser_agent_cfg, dict)
-                        else None
-                    ),
-                    DEFAULT_BROWSER_AGENT_MAX_ITERATIONS,
-                ),
-                # Feeds the Web subagent panel's tool activity (issue #8637).
-                rails=[SubagentToolActivityRail()],
-            )
-            from jiuwenswarm.common.browser_config import (
-                apply_browser_decision_config,
-            )
 
-            apply_browser_decision_config(browser_spec, config_base)
-            if self._prepare_session_browser_runtime(browser_spec):
-                subagents.append(browser_spec)
+            def build_browser_agent(parent_model: Model) -> Any:
+                if not str(os.getenv("BROWSER_DRIVER") or "").strip():
+                    os.environ["BROWSER_DRIVER"] = "managed"
+                    logger.info(
+                        "[JiuWenSwarmDeepAdapter] browser subagent enabled without BROWSER_DRIVER; "
+                        "defaulting to managed mode"
+                    )
+                browser_spec = build_browser_agent_config(
+                    parent_model,
+                    workspace=workspace,
+                    sys_operation=sys_operation,
+                    language=resolved_language,
+                    max_iterations=parse_int(
+                        (
+                            browser_agent_cfg.get("max_iterations")
+                            if isinstance(browser_agent_cfg, dict)
+                            else None
+                        ),
+                        DEFAULT_BROWSER_AGENT_MAX_ITERATIONS,
+                    ),
+                    # Feeds the Web subagent panel's tool activity (issue #8637).
+                    rails=[SubagentToolActivityRail()],
+                )
+                from jiuwenswarm.common.browser_config import (
+                    apply_browser_decision_config,
+                )
+
+                apply_browser_decision_config(browser_spec, config_base)
+                if self._prepare_session_browser_runtime(browser_spec):
+                    return browser_spec
+                return None
+
+            roster.add("browser_agent", build_browser_agent)
         elif (
             isinstance(subagents_cfg, dict)
             and isinstance(browser_agent_cfg, dict)
@@ -6282,58 +6418,56 @@ class JiuWenSwarmDeepAdapter:
                 "and cua_agent sees the screen only through screenshots"
             )
         elif is_cua_agent_enabled(cua_agent_cfg):
-            cua_spec = build_cua_agent_config(
-                model,
-                card=build_cua_agent_card(resolved_language),
-                workspace=workspace,
-                sys_operation=sys_operation,
-                language=resolved_language,
-                max_iterations=parse_int(
-                    cua_agent_cfg.get("max_iterations"),
-                    DEFAULT_CUA_AGENT_MAX_ITERATIONS,
-                ),
-                rails=[SubagentToolActivityRail()],
-                **resolve_cua_factory_options(cua_agent_cfg),
-            )
-            if cua_spec is not None:
-                subagents.append(cua_spec)
+
+            def build_cua_agent(parent_model: Model) -> Any:
+                return build_cua_agent_config(
+                    parent_model,
+                    card=build_cua_agent_card(resolved_language),
+                    workspace=workspace,
+                    sys_operation=sys_operation,
+                    language=resolved_language,
+                    max_iterations=parse_int(
+                        cua_agent_cfg.get("max_iterations"),
+                        DEFAULT_CUA_AGENT_MAX_ITERATIONS,
+                    ),
+                    rails=[SubagentToolActivityRail()],
+                    **resolve_cua_factory_options(cua_agent_cfg),
+                )
+
+            roster.add("cua_agent", build_cua_agent)
 
         # ── 加载自定义 agent（.jiuwenswarm/agents/*.md）──
+        # Their names are only known once loaded, so they are loaded while
+        # declaring; an extension package may still remove one by name.
         try:
-            subagents.extend(
-                _load_custom_subagents(
-                    workspace_dir=self._workspace_dir,
-                    subagents_cfg=subagents_cfg,
-                    model=model,
-                    workspace=workspace,
-                    logger_name=__name__,
-                    model_cache=self._model_cache,
-                    sys_operation=sys_operation,
-                )
+            custom_subagents = _load_custom_subagents(
+                workspace_dir=self._workspace_dir,
+                subagents_cfg=subagents_cfg,
+                model=model,
+                workspace=workspace,
+                logger_name=__name__,
+                model_cache=self._model_cache,
+                sys_operation=sys_operation,
             )
         except Exception:
+            custom_subagents = []
             logger.warning(
                 "[JiuWenSwarmDeepAdapter] failed to load custom agents",
                 exc_info=True,
             )
+        for custom_spec in custom_subagents:
+            custom_name = getattr(getattr(custom_spec, "agent_card", None), "name", None)
+            if not custom_name:
+                custom_name = getattr(getattr(custom_spec, "card", None), "name", None)
+            if not custom_name or roster.has(custom_name):
+                logger.warning("Skipping custom subagent with missing or duplicate name: %r", custom_name)
+                continue
+            roster.add(
+                custom_name,
+                lambda _parent_model, loaded=custom_spec: loaded,
+            )
 
-        logger.debug(
-            "[JiuWenSwarmDeepAdapter] react.subagents resolved specs=%s general_purpose=%s",
-            [
-                {
-                    "name": getattr(getattr(spec, "agent_card", None), "name", None),
-                    "max_iterations": getattr(spec, "max_iterations", None),
-                }
-                for spec in subagents
-            ],
-            should_add_general_purpose,
-        )
-        if getattr(self, "_channel_id", None) == "ag-ui":
-            from jiuwenswarm.runtime.client_tools import ApplicationInteractionRail
-            for spec in subagents:
-                if isinstance(spec, SubAgentConfig):
-                    spec.rails = [*(spec.rails or []), ApplicationInteractionRail()]
-        return subagents or None, should_add_general_purpose
+        return roster, should_add_general_purpose
 
     @staticmethod
     def _build_mcp_server_config(entry: dict[str, Any]) -> McpServerConfig | None:
@@ -12450,6 +12584,7 @@ class JiuWenSwarmDeepAdapter:
         agent_card: AgentCard,
         tool_cards: list[Any],
         rails: list[Any] | None = None,
+        composed_subagents: tuple[list[Any] | None, bool] | None = None,
     ) -> DeepAgentConfig:
         """与 create_deep_agent() 中 DeepAgentConfig 构造保持一致."""
         resolved_language = self._resolve_runtime_language()
@@ -12470,10 +12605,8 @@ class JiuWenSwarmDeepAdapter:
             workspace=workspace_obj,
             sys_operation=self._sys_operation,
             reload=True,
-            allow_general=(
-                self._session_instance_sub_mode == "plan"
-                or self._session_instance_mode.startswith("agent")
-            ),
+            allow_general=self._allows_general_purpose(),
+            composed=composed_subagents,
         )
         subagent_registration_plan = resolve_subagent_registration_plan(
             configured_subagents,
@@ -14180,8 +14313,12 @@ class JiuWenSwarmDeepAdapter:
                 # Do not build delegates with a broader tool set than the root.
                 configured_subagents = []
             else:
+                composed_subagents = await self._compose_configured_subagents(
+                    model, config, config_base, offload=True
+                )
                 configured_subagents = await run_history_io(
                     self._build_subagents_with_general_purpose,
+                    composed=composed_subagents,
                     model=model,
                     config=config,
                     config_base=config_base,
@@ -14190,10 +14327,7 @@ class JiuWenSwarmDeepAdapter:
                     workspace=workspace_obj,
                     sys_operation=sys_operation,
                     reload=False,
-                    allow_general=(
-                        sub_mode == "plan"
-                        or (isinstance(mode, str) and mode.startswith("agent"))
-                    ),
+                    allow_general=self._allows_general_purpose(),
                 )
             subagent_registration_plan = resolve_subagent_registration_plan(
                 configured_subagents,
@@ -14540,8 +14674,9 @@ class JiuWenSwarmDeepAdapter:
                 raise RuntimeError("permission_session_isolated")
             if self._permission_work_pending(sid):
                 raise RuntimeError("permission_session_busy:retry_after_settlement")
-            only_permissions = scopes == {"permissions"} or self._is_permission_only_reload(
-                candidate, env_overrides,
+            # Package handlers can change the subagent roster without changing config or env.
+            only_permissions = scopes == {"permissions"} or (
+                "packages" not in scopes and self._is_permission_only_reload(candidate, env_overrides)
             )
             with self._permission_state.updating():
                 full_reload_started = False
@@ -14700,6 +14835,7 @@ class JiuWenSwarmDeepAdapter:
             self._model_request_config = model.model_config
             self._selected_model_context_window_tokens = getattr(model.model_config, "context_window", None)
 
+        composed_subagents = await self._compose_configured_subagents(model, config, config_base)
         deep_cfg = self._make_deep_agent_config(
             model=model,
             config=config,
@@ -14707,6 +14843,9 @@ class JiuWenSwarmDeepAdapter:
             agent_card=agent_card,
             tool_cards=self._tool_cards if self._tool_cards else [],
             rails=rails_list,
+            # Passed only when extension packages took part, so the call is
+            # unchanged for hosts without the roster events.
+            **({"composed_subagents": composed_subagents} if composed_subagents is not None else {}),
         )
         omitted_fields, reload_fingerprints = self._omit_unchanged_reload_fields(deep_cfg)
         if preserve_active_model:
@@ -26110,7 +26249,10 @@ def _load_custom_subagents(
     agent_service = AgentConfigService(workspace_dir)
     result: list[Any] = []
     for agent_def in agent_service.list_agents():
-        if agent_def.source == "builtin":
+        if agent_def.source == "builtin" or agent_def.shadowed_by is not None:
+            continue
+        if not isinstance(agent_def.name, str) or not agent_def.name.strip():
+            _logger.warning("Skipping custom subagent with invalid name in %s", agent_def.file_path)
             continue
         subagent_cfg = subagents_cfg.get(agent_def.name) if isinstance(subagents_cfg, dict) else None
         # 只有显式 enabled: true 才加载
