@@ -23,6 +23,31 @@ class ToolCallErrorCode(str, Enum):
     CANCELLED = "CANCELLED"
 
 
+class PTCStoreErrorCode(str, Enum):
+    """Stable error codes exposed by the PTC ``store``/``load`` primitives."""
+
+    INVALID_INPUT = "PTC_STORE_INVALID_INPUT"
+    QUOTA_EXCEEDED = "PTC_STORE_QUOTA_EXCEEDED"
+    STORAGE_FAILED = "PTC_STORE_STORAGE_FAILED"
+    SESSION_POISONED = "PTC_STORE_SESSION_POISONED"
+    CANCELLED = "PTC_STORE_CANCELLED"
+
+
+class PTCStoreError(Exception):
+    """Recoverable host-side store error projected to a JavaScript exception."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: PTCStoreErrorCode = PTCStoreErrorCode.STORAGE_FAILED,
+        error_name: str = "Error",
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.error_name = error_name
+
+
 class PTCSubCallError(Exception):
     """Structured recoverable sub-call error projected to JS ``ToolCallError``."""
 
@@ -67,6 +92,51 @@ class SessionMetrics:
 
 
 @dataclass(frozen=True, slots=True)
+class StoreIndexEntry:
+    """Lightweight metadata for one live stored key; never holds value bytes."""
+
+    key: str
+    value_type: str
+    value_bytes: int
+    desc: str = ""
+    run_id: str = ""
+    seq: int = 0
+    ts: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class StoreRunTelemetry:
+    """Store activity collected for one Script Run."""
+
+    writes: int = 0
+    write_keys: tuple[str, ...] = ()
+    write_bytes: int = 0
+    loads: int = 0
+    staged_hits: int = 0
+    rejected: int = 0
+    session_store_bytes: int = 0
+
+
+@runtime_checkable
+class PTCProgramStore(Protocol):
+    """Per-Script-Run transactional store seam."""
+
+    async def prepare(self) -> None: ...
+
+    def index(self) -> tuple[StoreIndexEntry, ...]: ...
+
+    async def read(self, key: str) -> tuple[bool, str | None]: ...
+
+    async def stage(self, key: str, value_json: str, desc: str | None = None) -> None: ...
+
+    async def commit(self) -> StoreRunTelemetry: ...
+
+    def discard(self) -> StoreRunTelemetry: ...
+
+    def telemetry(self) -> StoreRunTelemetry: ...
+
+
+@dataclass(frozen=True, slots=True)
 class ScriptExecutionRequest:
     """Immutable inputs for one isolated PTC script execution."""
 
@@ -77,6 +147,9 @@ class ScriptExecutionRequest:
     memory_limit_mb: int = 256
     oom_headroom_mb: int = 16
     max_tool_result_bytes: int = 4_194_304
+    store_enabled: bool = False
+    store_max_key_length: int = 256
+    store_max_value_bytes: int = 16_777_216
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,6 +161,7 @@ class ScriptExecutionOutcome:
     has_return_value: bool = False
     error: ScriptErrorInfo | None = None
     oom_terminated: bool = False
+    unawaited_store_ops: bool = False
     metrics: SessionMetrics = field(default_factory=SessionMetrics)
 
 
@@ -121,6 +195,7 @@ class PTCExecutionSession(Protocol):
         *,
         console_sink: ConsoleSink | None = None,
         yield_cb: YieldCallback | None = None,
+        store: PTCProgramStore | None = None,
     ) -> ScriptExecutionOutcome:
         """Run the script until completion, error, OOM, or cancellation."""
         ...
@@ -159,10 +234,15 @@ __all__ = [
     "PTCScriptRuntime",
     "PTCSubCallError",
     "PTCSubCallInvoker",
+    "PTCProgramStore",
+    "PTCStoreError",
+    "PTCStoreErrorCode",
     "ScriptErrorInfo",
     "ScriptExecutionOutcome",
     "ScriptExecutionRequest",
     "SessionMetrics",
+    "StoreIndexEntry",
+    "StoreRunTelemetry",
     "ToolCallErrorCode",
     "YieldCallback",
 ]

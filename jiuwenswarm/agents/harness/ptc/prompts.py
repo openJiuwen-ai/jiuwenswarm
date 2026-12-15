@@ -113,6 +113,22 @@ _ZH_RUN_CODE_HEADER = """在隔离的 V8 执行环境中执行纯 JavaScript（E
 {ts_declarations}
 ```"""
 
+_EN_STORE_GUIDANCE = (
+    "\n- `await store(key, value, desc?)` / `await load(key)`: persist JSON-serializable "
+    "intermediate results across `run_code` calls in this session (key <= 256 chars, "
+    "single value <= 16 MiB, session cap <= 128 MiB; `undefined` is rejected and "
+    "`load` returns `undefined` for a missing key). Writes commit on normal completion "
+    "or a guest script error, and are discarded on timeout, cancellation, OOM, or an "
+    "unawaited store/load promise. After editing a file, re-read it instead of relying "
+    "on a stale stored copy."
+)
+_ZH_STORE_GUIDANCE = (
+    "\n- `await store(key, value, desc?)` / `await load(key)`：在当前会话的多次 `run_code` "
+    "间持久化共享 JSON 可序列化中间结果（key ≤ 256 字符，单值 ≤ 16 MiB，会话总配额 ≤ "
+    "128 MiB；禁止存入 `undefined`，键不存在时 `load` 返回 `undefined`）。正常结束或脚本 "
+    "抛错时提交；超时、取消、OOM 或遗漏 await 时整批丢弃。修改磁盘文件后必须重新读取，勿依赖旧的存储副本。"
+)
+
 WAIT_CODE_DESCRIPTION_EN = (
     "Wait for the next incremental output slice of a running PTC script identified "
     "by run_id, or terminate it early with terminate=true."
@@ -133,11 +149,15 @@ def render_ptc_prompt_section(
     *,
     language: str = "en",
     profile: str = "work",
+    store_enabled: bool = True,
 ) -> str:
     """Render the ``ptc_programmatic_tools`` system prompt section body."""
     catalogue = PTCTypeDeclarationGenerator.render_deferred_catalogue(deferred_cards)
     template = _ZH_PROMPT_TEMPLATE if _is_zh(language, profile=profile) else _EN_PROMPT_TEMPLATE
-    return template.replace("{deferred_catalogue}", catalogue)
+    rendered = template.replace("{deferred_catalogue}", catalogue)
+    if store_enabled:
+        rendered += _ZH_STORE_GUIDANCE if _is_zh(language, profile=profile) else _EN_STORE_GUIDANCE
+    return rendered
 
 
 def render_run_code_description(
@@ -145,11 +165,15 @@ def render_run_code_description(
     *,
     language: str = "en",
     profile: str = "work",
+    store_enabled: bool = True,
 ) -> str:
     """Render ``run_code`` ToolCard description with同源 TS signatures."""
     ts_decl = PTCTypeDeclarationGenerator.render_ts_declarations(high_freq_cards)
     template = _ZH_RUN_CODE_HEADER if _is_zh(language, profile=profile) else _EN_RUN_CODE_HEADER
-    return template.replace("{ts_declarations}", ts_decl)
+    rendered = template.replace("{ts_declarations}", ts_decl)
+    if store_enabled:
+        rendered += _ZH_STORE_GUIDANCE if _is_zh(language, profile=profile) else _EN_STORE_GUIDANCE
+    return rendered
 
 
 def render_wait_code_description(*, language: str = "en", profile: str = "work") -> str:

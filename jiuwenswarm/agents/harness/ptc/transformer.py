@@ -134,6 +134,7 @@ class PTCActivityTransformer:
         duration_ms: int | None = None,
         chunk_text: str | None = None,
         approval_wait_ms: int | None = None,
+        store_stats: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Build and write a ``chat.ptc_activity`` payload to the session stream."""
         body: dict[str, Any] = {
@@ -161,6 +162,8 @@ class PTCActivityTransformer:
             body["approval_wait_ms"] = max(0, int(approval_wait_ms))
         if chunk_text is not None:
             body["chunk_text"] = truncate_summary(chunk_text)
+        if store_stats is not None:
+            body["store_stats"] = store_stats
 
         payload = {
             "event_type": PTC_ACTIVITY_EVENT_TYPE,

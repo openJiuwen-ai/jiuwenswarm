@@ -150,11 +150,15 @@ class RunCodeTool(Tool):
         description: str | None = None,
         language: str = "en",
         profile: str = "work",
+        store_enabled: bool = True,
     ) -> None:
         card = ToolCard(
             id="ptc_run_code",
             name="run_code",
-            description=description or render_run_code_description((), language=language, profile=profile),
+            description=description
+            or render_run_code_description(
+                (), language=language, profile=profile, store_enabled=store_enabled
+            ),
             exposure=ToolExposure.DIRECT,
             input_params=build_run_code_input_params(language=language, profile=profile),
         )

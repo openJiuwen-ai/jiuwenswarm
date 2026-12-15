@@ -36,6 +36,7 @@ from jiuwenswarm.agents.harness.ptc.declarations import (
     PTC_HIGH_FREQ_DIRECT_TOOLS,
     PTCTypeDeclarationGenerator,
 )
+from jiuwenswarm.agents.harness.ptc.config import PTCConfig
 from jiuwenswarm.agents.harness.ptc.rail import PTC_PROMPT_SECTION_NAME, PTCRail
 from jiuwenswarm.agents.harness.ptc.prompts import render_ptc_prompt_section, render_run_code_description
 from jiuwenswarm.agents.harness.ptc.tools import (
@@ -730,7 +731,7 @@ async def test_active_run_exists_error_guides_single_script_promise_all():
     gate = asyncio.Event()
 
     class _FakeSession:
-        async def start(self, request, bridge, *, console_sink=None, yield_cb=None):
+        async def start(self, request, bridge, *, console_sink=None, yield_cb=None, store=None):
             if yield_cb is not None:
                 yield_cb(1)
             await gate.wait()
@@ -772,3 +773,82 @@ async def test_active_run_exists_error_guides_single_script_promise_all():
     assert "wait_code(run_id)" in second.rendered_text
 
     await mgr.cleanup_session("sess-c6", reason="test_cleanup")
+def test_store_prompt_and_run_code_description_follow_the_feature_flag():
+    cards = _sample_tool_cards()
+    enabled_prompt = render_ptc_prompt_section(cards, language="en", store_enabled=True)
+    enabled_description = render_run_code_description(cards, language="en", store_enabled=True)
+    disabled_prompt = render_ptc_prompt_section(cards, language="en", store_enabled=False)
+    disabled_description = render_run_code_description(cards, language="en", store_enabled=False)
+
+    assert "await store(key, value, desc?)" in enabled_prompt
+    assert "await load(key)" in enabled_description
+    assert "store" not in disabled_prompt.lower()
+    assert "load" not in disabled_description.lower()
+
+
+@pytest.mark.asyncio
+async def test_compaction_store_reminder_is_emitted_once_per_window(tmp_path, monkeypatch):
+    from jiuwenswarm.agents.harness.ptc.store.program_store import ProgramStore
+    from jiuwenswarm.agents.harness.ptc.store.session_store import PTCSessionStore
+
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.ptc.store.session_store.get_agent_sessions_dir",
+        lambda: tmp_path / "sessions",
+    )
+    session_store = PTCSessionStore("sess-reminder")
+    program_store = ProgramStore(session_store=session_store, run_id="run-reminder")
+    await program_store.prepare()
+    await program_store.stage("scan", '{"hits":2}', "grep results")
+    await program_store.commit()
+
+    ability_mgr = _FakeAbilityManager(_sample_tool_cards())
+
+    class _Agent:
+        ability_manager = ability_mgr
+
+    class _Session:
+        session_id = "sess-reminder"
+
+        def __init__(self) -> None:
+            self.state: dict[str, Any] = {}
+
+        def get_session_id(self) -> str:
+            return self.session_id
+
+        def get_state(self, key: str) -> Any:
+            return self.state.get(key)
+
+        def update_state(self, values: dict[str, Any]) -> None:
+            self.state.update(values)
+
+    class _Context:
+        summary_compaction_id = "compact-1"
+
+        def __init__(self) -> None:
+            self.messages: list[Any] = []
+
+        def get_messages(self, *, with_history: bool = False) -> list[Any]:
+            return list(self.messages)
+
+        async def add_messages(self, message: Any) -> None:
+            self.messages.append(message)
+
+    session = _Session()
+    context = _Context()
+    rail = PTCRail(profile="work", language="en", config=PTCConfig(enabled=True))
+    rail.init(_Agent())
+    ctx = type(
+        "_Ctx",
+        (),
+        {"agent": _Agent(), "session": session, "context": context, "inputs": type("_Inputs", (), {"tools": []})()},
+    )()
+
+    await rail.before_model_call(ctx)  # type: ignore[arg-type]
+    await rail.before_model_call(ctx)  # type: ignore[arg-type]
+    assert len(context.messages) == 1
+    assert context.messages[0].metadata["ptc_store_compaction_reminder"] is True
+    assert "scan" in context.messages[0].content
+
+    context.summary_compaction_id = "compact-2"
+    await rail.before_model_call(ctx)  # type: ignore[arg-type]
+    assert len(context.messages) == 2
