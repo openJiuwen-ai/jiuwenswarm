@@ -14,7 +14,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import socket
+from collections.abc import Awaitable, Callable
 from typing import Any
+
+from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +87,7 @@ class AppServices:
         self.plan_controller: Any = None
         # WebSocket 入口注册的用户业务适配器。HTTP 专用网址复用同一份。
         self.adapter_registry: Any = None
+        self.asset_publish: Callable[[AgentRequest, Any], Awaitable[AgentResponse]] | None = None
 
     def execution_runtime(self) -> Any:
         """拿出会话和对话共用的运行时。还没有，或 Agent 管理器换过了，就现造一个。"""

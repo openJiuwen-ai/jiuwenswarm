@@ -215,6 +215,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             async with asyncio.timeout(5), db.connect() as connection:
                 for view in catalog.tables():
+                    # Require the deployed view to expose the columns used by the catalog.
                     await connection.execute(select(view).limit(0))
             response = await app.state.identity.get(f"{cfg.identity}/v1/auth/public_key")
             response.raise_for_status()

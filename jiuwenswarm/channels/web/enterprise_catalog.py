@@ -121,6 +121,7 @@ class Catalog:
             Column("ref_template_id", String),
             Column("upload_local_skill", Boolean),
             Column("allow_custom_connector", Boolean),
+            Column("allow_skill_publish", Boolean),
         )
         self.service_resources = Table(
             "user_access_instance_service_resource", metadata,
@@ -169,7 +170,7 @@ class Catalog:
             return [], 0
         instances = self.instances.c
         agents = self.agents.c
-        query = select(agents, instances.cluster_name).join(
+        query = select(self.agents, instances.cluster_name).join(
             self.instances, agents.cluster_id == instances.cluster_id,
         ).where(agents.cluster_id.in_(admitted), agents.enabled.is_(True))
         scopes = await self._runtime_scopes(db, admitted)
@@ -192,6 +193,7 @@ class Catalog:
                     "agent_template_id": agent_template_id,
                     "agent_name": agent_name,
                     "allow_local_skill_upload": bool(row.upload_local_skill),
+                    "allow_skill_publish": bool(row.allow_skill_publish),
                     "allow_custom_connector": bool(
                         getattr(row, "allow_custom_connector", False)
                     ),
