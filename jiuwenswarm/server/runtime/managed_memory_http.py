@@ -270,36 +270,6 @@ def _default_model_settings(host_config: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def session_memory_model(session_id: str) -> dict[str, str]:
-    """Resolve an explicit chat model for this capture. The service default stays global."""
-    from agent_gateway.common.model_selection import ResolvedModel
-    from jiuwenswarm.common.model_routing_registry import ModelSelectionResolver
-    from jiuwenswarm.common.model_selection_store import get_session_model_selection
-
-    selection = get_session_model_selection(session_id)
-    if selection is None:
-        return {}
-    result = ModelSelectionResolver().resolve(selection)
-    if not isinstance(result, ResolvedModel):
-        models = [route.model for route in result.routes if route.enabled]
-        if len(models) != 1:
-            return {}
-        result = models[0]
-    if "anthropic" in result.provider.lower() or not all(
-        (result.model_name, result.api_base, result.api_key)
-    ):
-        return {}
-    target = (
-        "dashscope" if "dashscope" in (result.api_base + result.provider).lower() else "openai"
-    )
-    return {
-        "llm.default.target": target,
-        "llm.default.params.llm_model": result.model_name,
-        "llm.default.params.llm_base_url": result.api_base,
-        "llm.default.params.llm_api_key": result.api_key,
-    }
-
-
 def _publish_model_defaults(server: Any, settings: dict[str, Any], org: str, user: str) -> bool:
     from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
         _build_security_provider,
@@ -792,6 +762,13 @@ def _bundled_memory_plugin_settings(host: dict[str, Any]) -> tuple[dict[str, Any
     if not isinstance(overrides, dict):
         raise ValueError("Plugin configuration must be a mapping")
     return package, overrides
+
+
+def bundled_memory_plugin_options(host: dict[str, Any]) -> dict[str, Any]:
+    """Resolve the same connection and identity options used by the bundled plugin."""
+    from jiuwenswarm.agents.harness.common.memory.plugin import resolve_memory_plugin_options
+
+    return resolve_memory_plugin_options(host, *_bundled_memory_plugin_settings(host))
 
 
 def bundled_memory_http_config() -> tuple[dict[str, Any], dict[str, Any]]:

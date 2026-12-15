@@ -263,3 +263,125 @@ def test_gateway_config_dir_honors_environment_override(
     monkeypatch.setenv("JIUWENSWARM_GATEWAY_CONFIG_DIR", str(custom))
 
     assert utils.get_gateway_config_file() == custom / "config-gateway.yaml"
+
+
+_UPDATER_DEFAULTS = {
+    "desktop_release_api_type": "gitcode",
+    "repo_owner": "openJiuwen",
+    "repo_name": "jiuwenswarm",
+    "release_api_url": "",
+    "timeout_seconds": 20,
+}
+
+
+def _updater_workspace(tmp_path, monkeypatch, gateway_overrides):
+    workspace = tmp_path / "workspace"
+    legacy = workspace / "config" / "config.yaml"
+    gateway = workspace / "config" / "config-gateway.yaml"
+    template = tmp_path / "gateway-template.yaml"
+    _write_yaml(template, {"updater": _UPDATER_DEFAULTS})
+    _write_yaml(legacy, {
+        "preferred_language": "zh",
+        "updater": {
+            **_UPDATER_DEFAULTS,
+            "repo_owner": "legacy",
+            "release_api_url": "https://legacy.example",
+            "timeout_seconds": 45,
+        },
+    })
+    if gateway_overrides is not None:
+        _write_yaml(gateway, {"updater": {**_UPDATER_DEFAULTS, **gateway_overrides}})
+    monkeypatch.setattr(utils, "get_gateway_config_template", lambda: template)
+    return workspace, legacy, gateway, template
+
+
+@pytest.mark.parametrize(
+    ("gateway_overrides", "expected_timeout"),
+    [
+        pytest.param(None, 45, id="new-gateway-config"),
+        pytest.param({}, 45, id="gateway-defaults"),
+        pytest.param({"timeout_seconds": 60}, 60, id="gateway-timeout-override"),
+        pytest.param(
+            {"repo_owner": None, "release_api_url": None, "timeout_seconds": None},
+            45,
+            id="null-gateway-fields",
+        ),
+        pytest.param({"repo_owner": "", "desktop_release_api_type": ""}, 45, id="empty-gateway-source"),
+    ],
+)
+def test_startup_migrates_legacy_release_source(tmp_path, monkeypatch, gateway_overrides, expected_timeout):
+    workspace, legacy, gateway, _ = _updater_workspace(tmp_path, monkeypatch, gateway_overrides)
+
+    assert utils.ensure_gateway_config(workspace)
+    assert yaml.safe_load(legacy.read_text()) == {"preferred_language": "zh"}
+    updater = yaml.safe_load(gateway.read_text())["updater"]
+    assert updater["repo_owner"] == "legacy"
+    assert updater["release_api_url"] == "https://legacy.example"
+    assert updater["timeout_seconds"] == expected_timeout
+
+
+def test_startup_keeps_custom_gateway_release_source(tmp_path, monkeypatch):
+    workspace, legacy, gateway, _ = _updater_workspace(tmp_path, monkeypatch, {"repo_owner": "gateway"})
+
+    assert utils.ensure_gateway_config(workspace)
+    assert "updater" not in yaml.safe_load(legacy.read_text())
+    updater = yaml.safe_load(gateway.read_text())["updater"]
+    assert updater["repo_owner"] == "gateway"
+    assert updater["release_api_url"] == ""
+    assert updater["timeout_seconds"] == 45
+
+
+@pytest.mark.parametrize("gateway_overrides", [None, {}])
+def test_restart_keeps_reset_source_after_legacy_cleanup_failure(tmp_path, monkeypatch, gateway_overrides):
+    from agent_gateway.common import config as gateway_config
+    from agent_gateway.common.updater import DEFAULT_SOURCE_CONFIG
+    from jiuwenswarm.common import config as swarm_config
+
+    workspace, legacy, gateway, _ = _updater_workspace(tmp_path, monkeypatch, gateway_overrides)
+
+    def fail_cleanup(*_):
+        raise OSError("test cleanup failure")
+
+    with monkeypatch.context() as context:
+        context.setattr(swarm_config, "dump_yaml_round_trip", fail_cleanup)
+        assert utils.ensure_gateway_config(workspace)
+
+    assert "updater" in yaml.safe_load(legacy.read_text())
+    assert yaml.safe_load(gateway.read_text())["updater"]["repo_owner"] == "legacy"
+    monkeypatch.setattr(gateway_config, "CONFIG_YAML_PATH", gateway)
+    gateway_config.update_updater_in_config(dict(DEFAULT_SOURCE_CONFIG))
+
+    assert utils.ensure_gateway_config(workspace)
+    assert "updater" not in yaml.safe_load(legacy.read_text())
+    updater = yaml.safe_load(gateway.read_text())["updater"]
+    assert updater["repo_owner"] == "openJiuwen"
+    assert updater["release_api_url"] == ""
+
+
+@pytest.mark.parametrize("malformed", ["- one\n- two\n", "'invalid'\n", "null\n"])
+def test_updater_migration_preserves_invalid_gateway_config(tmp_path, monkeypatch, malformed):
+    _, legacy, gateway, template = _updater_workspace(tmp_path, monkeypatch, {})
+    gateway.write_text(malformed)
+    original = legacy.read_bytes()
+
+    utils._migrate_legacy_updater_config(legacy, gateway, template)
+
+    assert gateway.read_text() == malformed
+    assert legacy.read_bytes() == original
+
+
+def test_updater_migration_keeps_legacy_source_if_gateway_write_fails(tmp_path, monkeypatch):
+    from agent_gateway.common import config as gateway_config
+
+    _, legacy, gateway, template = _updater_workspace(tmp_path, monkeypatch, {})
+    original_legacy = legacy.read_bytes()
+    original_gateway = gateway.read_bytes()
+
+    def fail_write(*_):
+        raise OSError("test Gateway write failure")
+
+    monkeypatch.setattr(gateway_config, "dump_yaml_round_trip", fail_write)
+    utils._migrate_legacy_updater_config(legacy, gateway, template)
+
+    assert legacy.read_bytes() == original_legacy
+    assert gateway.read_bytes() == original_gateway

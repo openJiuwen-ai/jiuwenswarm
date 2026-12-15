@@ -22,15 +22,15 @@ const resources = Object.fromEntries(['zh', 'en'].map(language => [language, {
 }]));
 await i18n.use(initReactI18next).init({ resources, lng: 'zh', interpolation: { escapeValue: false } });
 
-async function withPanel(status, language, check) {
+async function withPanel(status, language, check, request) {
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
-  const request = async method => method === 'updater.get_status' ? status : {};
+  const panelRequest = request ?? (async method => method === 'updater.get_status' ? status : {});
   try {
     await act(async () => {
       await i18n.changeLanguage(language);
-      root.render(createElement(UpdatePanel, { isConnected: true, request }));
+      root.render(createElement(UpdatePanel, { isConnected: true, request: panelRequest }));
     });
     await check(container);
   } finally {
@@ -85,6 +85,32 @@ test('release notifications keep the packaging date separate from the latest pub
   });
 });
 
+
+test('shows the Gateway config path and refreshes the source after a manual check', async () => {
+  const status = { current_version: '0.2.11', state: 'up_to_date', platform_supported: true };
+  const defaultUrl = 'https://api.gitcode.com/api/v5/repos/openJiuwen/jiuwenswarm/releases/latest';
+  let activeUrl = defaultUrl;
+  const request = async method => {
+    if (method === 'updater.get_status' || method === 'updater.check') return status;
+    if (method === 'updater.reset_source') activeUrl = defaultUrl;
+    return { release_api_type: 'gitcode', release_api_url: activeUrl };
+  };
+
+  await withPanel(status, 'zh', async container => {
+    const sourceInput = () => container.querySelector(
+      '[data-testid="update-panel-config-card-input"][data-variant="release_api_url"]',
+    );
+    assert.match(container.querySelector('[data-testid="update-panel-config-hint"]').textContent, /config-gateway/);
+    assert.equal(sourceInput().value, defaultUrl);
+
+    activeUrl = 'https://example.test/releases/latest';
+    await act(async () => container.querySelector('[data-testid="update-panel-check-btn"]').click());
+    assert.equal(sourceInput().value, activeUrl);
+
+    await act(async () => container.querySelector('[data-testid="update-panel-restore-defaults-btn"]').click());
+    assert.equal(sourceInput().value, defaultUrl);
+  }, request);
+});
 
 test('desktop install stays busy until the original request fails or the app restarts', async t => {
   const downloaded = {

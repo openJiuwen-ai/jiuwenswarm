@@ -841,6 +841,22 @@ class RuntimePromptRail(DeepAgentRail):
             )
             if request_timestamp:
                 runtime_content += f"\n- Current request time: {request_timestamp}"
+        if self._request_metadata.get("cron"):
+            cron_policy = (
+                "本轮是已创建的定时任务到点执行。立即完成任务描述中的动作。"
+                "如果描述是发出提醒，直接输出本次提醒正文。"
+                "定时任务执行期间无法创建新的定时任务。若收到此类请求，不要调用 ask_user 弹出澄清卡片，"
+                "也不要尝试通过其他工具创建。如果描述还包含其他独立动作，继续完成这些动作，"
+                "并在正文中说明创建限制和其余动作的结果。"
+                if chinese else
+                "This turn is a scheduled run of an existing task. Perform the action described now. "
+                "For a reminder, send the reminder text for this occurrence. "
+                "A scheduled task cannot create another scheduled task during its run. "
+                "If asked to create one, do not call ask_user or try to create it with other tools. "
+                "Continue with any other independent actions in the task, then explain the restriction "
+                "and report the results of those actions in the final text reply."
+            )
+            runtime_content += f"\n\n{cron_policy}"
         caps = await get_shell_capabilities(sys.platform)
         shell_facts = shell_capability_facts("cn" if chinese else "en", sys.platform, caps)
         platform_label = "当前平台" if chinese else "Platform"

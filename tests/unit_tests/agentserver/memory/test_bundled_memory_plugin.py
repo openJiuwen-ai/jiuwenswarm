@@ -143,6 +143,56 @@ def test_local_memory_plugin_resolution_and_public_settings(
             plugin.resolve_memory_plugin_options(host, package, {})
 
 
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        (None, "fresh"),
+        ("data/registry.db", "existing-without-config"),
+        ("installs/install.json", "existing-without-config"),
+        ("run/service.json", "existing-without-config"),
+        ("unknown", "existing-without-config"),
+    ],
+)
+def test_local_bootstrap_only_retries_an_empty_scaffold(tmp_path, payload, expected):
+    from jiuwen_memory_entry.local.home import MemoryHome
+
+    memory_home = MemoryHome(tmp_path)
+    for directory in (memory_home.data_dir, memory_home.installs_dir, memory_home.run_dir):
+        directory.mkdir()
+    if payload is not None:
+        (tmp_path / payload).touch()
+
+    assert jiuwen_rail_builder.local_memory_service_bootstrap_state(memory_home) == expected
+
+
+@pytest.mark.parametrize("preexisting_scaffold", [False, True])
+def test_local_bootstrap_defaults_to_lexical_index(tmp_path, monkeypatch, preexisting_scaffold):
+    import yaml
+    from jiuwen_memory_entry.local import home
+
+    memory_home = home.MemoryHome(tmp_path / "memory")
+    if preexisting_scaffold:
+        for directory in (memory_home.data_dir, memory_home.installs_dir, memory_home.run_dir):
+            directory.mkdir(parents=True)
+        assert jiuwen_rail_builder.local_memory_service_bootstrap_state(memory_home) == "fresh"
+
+    monkeypatch.setattr(home, "default_document_root", lambda: tmp_path / "documents")
+    jiuwen_rail_builder._initialize_local_memory_service_home(memory_home)
+    assert memory_home.service_config.is_file()
+    settings = yaml.safe_load(memory_home.service_config.read_text(encoding="utf-8"))
+    api = settings["memory_api"]
+    assert api["globals"]["vector_enabled"] is False
+    assert "embedder" not in api["shadow_index"]["default"]["params"]
+    assert api["embedder"]["default"]["target"] == "hashing"
+
+    # A later startup must preserve the user's explicit vector configuration.
+    api["globals"]["vector_enabled"] = True
+    memory_home.service_config.write_text(yaml.safe_dump(settings), encoding="utf-8")
+    jiuwen_rail_builder._initialize_local_memory_service_home(memory_home)
+    saved = yaml.safe_load(memory_home.service_config.read_text(encoding="utf-8"))
+    assert saved["memory_api"]["globals"]["vector_enabled"] is True
+
+
 @pytest.mark.parametrize("valid", [True, False])
 def test_local_startup_checks_configured_credential(monkeypatch, valid):
     monkeypatch.setattr(plugin, "is_enterprise", lambda: False)

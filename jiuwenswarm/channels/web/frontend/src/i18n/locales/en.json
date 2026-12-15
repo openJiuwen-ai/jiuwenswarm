@@ -1649,7 +1649,7 @@
       "kvCacheAffinity": "Compute affinity",
       "teamMessageDelivery": "Team message interaction",
       "teamOrganization": "Swarm Organization",
-      "teamScheduledDispatch": "Scheduled dispatch",
+      "teamCluster": "Cluster Mode",
       "skillPack": "Skill Packs",
       "toolOptimize": "Tool retrieval optimization",
       "designMode": "Design Mode",
@@ -2040,6 +2040,22 @@
       "team_code_todo_reminder_disabled": {
         "title": "Disable Code Todo reminders",
         "description": "Stop adding periodic Todo reminders to the context of Code agents in scheduled teams. Members can still use Todo tools."
+      },
+      "team_session_control_enabled": {
+        "title": "Session controls",
+        "description": "Offer per-session options in the Cluster Mode \"+\" menu, enabled one by one below. When off, all of them are hidden and the team runs with its default configuration."
+      },
+      "team_session_git_identity_enabled": {
+        "title": "Allow Git commit identity setting",
+        "description": "Show the Independent Git identity switch in Code mode so members sign Git commits with their own names."
+      },
+      "team_session_leader_harness_enabled": {
+        "title": "Allow Leader engine switching",
+        "description": "Show the Leader engine selector to run this conversation's Leader on Jiuwen, Claude, or Codex."
+      },
+      "team_session_hitt_enabled": {
+        "title": "Allow human members switch",
+        "description": "Show the Human members switch to decide whether the Leader can bring human members into the team."
       },
       "task_full_duplex_enabled": {
         "title": "Full-duplex realtime conversation",
@@ -3411,6 +3427,8 @@
     "executePrompt": "The plan is approved. Start executing it.",
     "approvalExecute": "Execute",
     "approvalSkip": "Skip",
+    "approvalDecision": "Plan approval",
+    "approvalRevise": "Request changes",
     "approvalNext": "Next",
     "approvalInputPlaceholder": "Add revision notes then click Next; leave empty and click Skip"
   },
@@ -6124,6 +6142,7 @@
     "title": "App Updates",
     "subtitle": "Check for new versions and download the installer.",
     "configTitle": "Update Source Config",
+    "configHint": "Config file: config/config-gateway.yaml (updater section)",
     "checkNow": "Check for updates",
     "checking": "Checking...",
     "downloadAndInstall": "Download update",

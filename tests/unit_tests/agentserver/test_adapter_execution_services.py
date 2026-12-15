@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -58,6 +59,48 @@ async def test_full_handoff_queue_cannot_block_producer_cleanup():
     assert driver.queue.get_nowait() == ("chunk", "first")
     with pytest.raises(asyncio.CancelledError):
         driver.raise_if_cancelled()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("late_error", [False, True], ids=["chunk", "error"])
+@pytest.mark.parametrize("capacity", [1, 2], ids=["full", "space"])
+async def test_close_rejects_output_after_stream_swallows_cancellation(
+    capacity: int, late_error: bool,
+) -> None:
+    reading, closed = asyncio.Event(), asyncio.Event()
+
+    async def produce() -> AsyncIterator[str]:
+        try:
+            yield "accepted"
+            reading.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                # The SDK may suppress cancellation while cleaning up a child.
+                if late_error:
+                    raise RuntimeError("late provider error") from None
+                yield "late"
+        finally:
+            closed.set()
+
+    driver = ExecutionDriver(produce, capacity=capacity)
+    driver.start()
+    await asyncio.wait_for(reading.wait(), 1)
+    closing = asyncio.create_task(driver.close())
+    try:
+        # wait_for(close()) would itself hang if close shields a blocked writer.
+        done, _ = await asyncio.wait({closing}, timeout=1)
+        assert closing in done
+        await closing
+        assert closed.is_set() and driver.done.is_set()
+        assert driver.queue.get_nowait() == ("chunk", "accepted")
+        assert driver.queue.empty()
+        with pytest.raises(asyncio.CancelledError):
+            driver.raise_if_cancelled()
+    finally:
+        if not closing.done():
+            driver.queue.get_nowait()
+            await closing
 
 
 @pytest.mark.asyncio

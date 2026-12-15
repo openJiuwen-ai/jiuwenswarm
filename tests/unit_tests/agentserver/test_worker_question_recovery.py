@@ -148,7 +148,10 @@ async def test_completed_questions_never_replay_but_current_continuation_does(re
     assert recovery.bridge.events.records[dispatch_id].last_execution_id == child.execution_id
     snapshot, questions, _ = await recovery.subscribe()
     assert [q["request_id"] for q in questions] == ["B"]
-    assert not [q for d in snapshot["dispatches"] for q in d["pending_interactions"]]
+    # The continuation question is genuinely unresolved: it stays pending
+    # until its own answer settles it.
+    pending = [q for d in snapshot["dispatches"] for q in d["pending_interactions"]]
+    assert [q["request_id"] for q in pending] == ["B"]
     await recovery.answer("B", unary=unary)
     snapshot, questions, replay = await recovery.subscribe()
     assert questions == []
