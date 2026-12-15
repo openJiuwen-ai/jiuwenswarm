@@ -409,8 +409,8 @@ def main() -> None:
             mode = resolve_display_mode(args.mode, args.work_mode)
             if is_plan_mode(mode) or is_team_mode(mode):
                 parser.error(
-                    "非交互式命令仅支持单 Agent 普通模式，不能通过 --mode 进入 Plan 或 Team 模式；"
-                    "请使用 agent.code.normal 或 agent.work.normal，或进入交互式 CLI"
+                    "非交互式命令支持 minimal 极简模式或单 Agent 普通模式，不能通过 --mode 进入 Plan 或 Team 模式；"
+                    "请使用 minimal、agent.code.normal 或 agent.work.normal，或进入交互式 CLI"
                 )
         _activate_requested_cwd(args, parser)
         if args.timeout is not None and args.timeout <= 0:

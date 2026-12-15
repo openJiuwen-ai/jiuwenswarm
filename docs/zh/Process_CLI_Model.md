@@ -145,10 +145,6 @@ Codex 的 `exec` 支持 `-m/--model` 和 `-c/--config key=value`；
 [提供方配置](https://learn.chatgpt.com/docs/config-file/config-reference)、
 [密钥环境变量](https://learn.chatgpt.com/docs/auth)。
 
----
-
-[返回文档导航](../README.md) · [返回项目首页](../../README_CN.md)
-
 ## 极简模式
 
 ```bat
@@ -158,3 +154,8 @@ jiuwenswarm-process "只回复 CLI_OK" --mode minimal --timeout 120
 `minimal` 使用已有极简 Agent，保留 bash、read_file、skill_tool 和当前项目指令工具 read_project_instructions；权限、历史与会话清理仍走现有 Runtime。它不是 Plan 或 Team 模式，交互式 `/plan` 在该模式下不可用。
 交互式可使用 `/mode minimal`；其内部工作环境为 code，模式仍显示和透传为 minimal。
 现有工作／编码会话环境边界继续有效：编码环境可切换到 minimal；通用工作环境请新建 `--mode minimal` 会话。
+在 Minimal 会话中，`/mode agent` 和 `/mode team` 分别切换到编码 Agent 和编码 Team，继续使用 code 工作环境。
+
+---
+
+[返回文档导航](../README.md) · [返回项目首页](../../README_CN.md)

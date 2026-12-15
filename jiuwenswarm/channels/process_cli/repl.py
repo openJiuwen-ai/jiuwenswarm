@@ -21,6 +21,7 @@ from prompt_toolkit import PromptSession
 
 from agent_gateway.common.mode_matrix import deprecate_mode
 from jiuwenswarm.channels.process_cli.commands import (
+    MODE_ARGUMENTS,
     ParsedSlashCommand,
     parse_slash_command,
     resolve_mode_target,
@@ -500,7 +501,8 @@ def _handle_mode_command(
         return display_mode
     next_mode = resolve_mode_target(arguments, args.mode or display_mode)
     if next_mode is None:
-        ui.notice("用法：/mode <agent.work|agent.code|team.work|team.code|minimal>")
+        options = "|".join(option.value for option in MODE_ARGUMENTS)
+        ui.notice(f"用法：/mode <{options}>")
         return display_mode
     next_work_mode = _resolve_cli_work_mode(next_mode, args.work_mode)
     if next_work_mode != _resolve_cli_work_mode(display_mode, args.work_mode):

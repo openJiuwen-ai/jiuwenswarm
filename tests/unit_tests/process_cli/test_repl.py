@@ -1338,3 +1338,34 @@ def test_mode_switch_rejects_cross_environment_and_keeps_binding() -> None:
     assert display_mode == "team.code"
     assert args.mode == "team.code.normal"
     assert args.work_mode == "code"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["agent", "team"])
+async def test_repl_role_alias_can_leave_minimal_in_code_environment(monkeypatch, capsys, role):
+    prompts = iter((f"/mode {role}", "hello", "/exit"))
+    calls = []
+
+    async def fake_read_prompt(_session):
+        return next(prompts)
+
+    async def fake_run_worker(args, *, prompt, session_id):
+        command = repl._worker_command(
+            args, prompt_file="prompt.txt", session_id=session_id,
+            session_result_file="session.txt",
+        )
+        parsed = build_parser().parse_args(command[3:])
+        calls.append((prompt, parsed.mode, resolve_cli_work_mode(parsed.mode, parsed.work_mode)))
+        return 0, session_id or "alias-session"
+
+    monkeypatch.setattr(repl, "_read_prompt", fake_read_prompt)
+    monkeypatch.setattr(repl, "_create_prompt_session", lambda: None)
+    monkeypatch.setattr(repl, "_run_worker", fake_run_worker)
+    monkeypatch.setattr(repl, "_resolve_configured_model_name", lambda: "model")
+    args = _args(mode="minimal", work_mode="code")
+
+    assert await repl.run_repl(args) == 0
+    assert calls == [("hello", f"{role}.code.normal", "code")]
+    assert args.mode == f"{role}.code.normal"
+    assert args.work_mode == "code"
+    assert "请新建对应工作／编码环境的会话后再切换" not in capsys.readouterr().out

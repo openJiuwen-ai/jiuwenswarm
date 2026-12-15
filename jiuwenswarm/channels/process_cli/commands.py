@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from agent_gateway.common.mode_matrix import is_code_profile_mode
+from jiuwenswarm.channels.process_cli.display_context import resolve_cli_work_mode
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,7 +128,7 @@ def resolve_mode_target(value: str, current_mode: str | None = None) -> str | No
     """Resolve role aliases within the current work/code environment."""
     token = value.strip().lower()
     if current_mode and token in {"agent", "team"}:
-        environment = "code" if is_code_profile_mode(current_mode) else "work"
+        environment = resolve_cli_work_mode(current_mode, "work")
         phase = "plan" if current_mode.endswith(".plan") else "normal"
         return f"{token}.{environment}.{phase}"
     return _MODE_TARGETS.get(token)
