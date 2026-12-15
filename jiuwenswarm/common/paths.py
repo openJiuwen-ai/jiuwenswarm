@@ -215,27 +215,6 @@ _ENTERPRISE_TENANT_DIR_PREFIX = "profile_"
 _PERSONAL_CONTEXT_DIR_NAME = ".personal_context"
 
 
-def _legacy_data_layout_enabled() -> bool:
-    """``JIUWENSWARM_DATA_LAYOUT=legacy`` → 旧布局开关，设置后业务路径回到老平铺布局。
-
-    仅供 develop 代码回合时的问题排查：须在**首次启动前**设置——一旦按
-    新布局迁移过（数据在 profile/、兼容链接已建），再设置本变量不会把数据搬回
-    旧位置。与 agent-gateway 仓同名开关语义一致，两进程必须同布局。
-    """
-    return os.getenv("JIUWENSWARM_DATA_LAYOUT", "").strip().lower() == "legacy"
-
-
-def _enterprise_tenant_dir_prefix() -> str:
-    """企业版租户目录前缀：legacy 布局沿用旧名 ``workspace_``，新布局 ``profile_``。
-
-    读取侧（租户路径解析）按布局开关取前缀；迁移侧目标命名固定
-    ``profile_``（迁移仅在非 legacy 布局下执行）。
-    """
-    if _legacy_data_layout_enabled():
-        return "workspace_"
-    return _ENTERPRISE_TENANT_DIR_PREFIX
-
-
 # --- 用户主目录与数据根 ---
 _user_home: Path | None = None
 
@@ -524,16 +503,9 @@ def get_profile_data_dir() -> Path:
     server 共享的数据一律经此派生；
     - 企业版挂共享卷（PVC/NFS，跨 Pod 存活）
     - 个人版为普通子目录。
-
-    ``JIUWENSWARM_DATA_LAYOUT=legacy``（旧布局回退开关）时返回数据根本身，
-    业务数据保持老平铺布局，不收敛进 profile/。
     """
 
-    root = get_user_workspace_dir()
-    if _legacy_data_layout_enabled():
-        # 旧布局：用户数据平铺在数据根
-        return root
-    return root / _PROFILE_DIR_NAME
+    return get_user_workspace_dir() / _PROFILE_DIR_NAME
 
 
 def get_application_plugins_dir() -> Path:
@@ -1570,13 +1542,6 @@ def migrate_profile_data_root_layout() -> None:
     由入口中止启动——绝不带病启动导致用户页面配置整体缺失。迁移幂等，
     修复外部条件后重启自动续跑。
     """
-
-    if _legacy_data_layout_enabled():
-        # 旧布局开关：不迁移、不建兼容链接，数据保持数据根平铺原位
-        logger.info(
-            "JIUWENSWARM_DATA_LAYOUT=legacy: skip profile layout migration"
-        )
-        return
 
     from jiuwenswarm.enterprise.edition import is_enterprise
 

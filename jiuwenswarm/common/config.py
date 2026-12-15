@@ -4338,8 +4338,6 @@ def _has_pre_profile_skill_binding(symphony: dict[str, Any]) -> bool:
         return False
     try:
         workspace = paths.get_user_workspace_dir()
-        if paths.get_profile_data_dir() == workspace:
-            return False
         root = Path(os.path.expandvars(override)).expanduser() if override else paths.get_symphony_dir() / "runtime"
         marker = root / "runtime.json"
         if marker.is_symlink() or not marker.is_file():
