@@ -56,6 +56,27 @@ test('a canvas upload is listed as uploaded, a generated output as generated', (
   assert.equal(materials.find((item) => item.nodeId === 'n_gen')?.source, 'generated');
 });
 
+test('a generated music node is listed under its canvas name', () => {
+  const music = {
+    id: 'n_music',
+    label: 'BGM: 档案钥匙',
+    type: 'audio',
+    config: { interaction_mode: 'generate', role: 'music' },
+    output_ref: {
+      kind: 'audio',
+      uri: 'file:///tmp/designer_music_run_1_n_music.wav',
+      mime_type: 'audio/wav',
+      label: 'BGM: 档案钥匙',
+    },
+  };
+
+  const [material] = collectDesignerMaterials(graphWith([music]), null);
+
+  assert.equal(material.label, 'BGM: 档案钥匙');
+  assert.equal(material.kind, 'audio');
+  assert.equal(material.source, 'generated');
+});
+
 test('an uploaded video keeps its uploaded source when the run store holds its output', () => {
   const node = {
     id: 'n_vid',
