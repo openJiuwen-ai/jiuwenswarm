@@ -11,6 +11,7 @@ _ROLE = {
         "A meeting is enabled on this Team. Use meeting_send_message for ordinary recipient messages. "
         "When group_meeting_send_message is available, use it for public group conversation replies, "
         "preserving client_message_id and mentions. Follow each tool's recipient and dispatch rules. "
+        "If asked to reply directly to the user, use meeting_send_message(to='user', content=..., speech_text=...). "
         "Choose one delivery tool per message; do not send the same message through both. "
         "Use content for the complete message and speech_text for its spoken version in the same call. "
         "Aim for 1-2 short sentences and roughly 50 characters in speech_text, in the same language as content. "
@@ -26,6 +27,7 @@ _ROLE = {
         "当前 Team 已启用会议。普通定向消息使用 meeting_send_message；"
         "如提供 group_meeting_send_message，公开群聊答复使用该工具并保留 client_message_id 和 mentions。"
         "遵循各工具的接收者和分发规则，每条消息只选一种投递工具，不要通过两种工具重复发送。"
+        "如果明确要求你直接答复用户，请使用 meeting_send_message(to='user', content=..., speech_text=...)。"
         "在同一次调用中，用 content 提供完整正文，"
         "用 speech_text 提供口述版本。speech_text 以 1-2 句短句、约 50 个字符为目标，与 content 保持同一语言。"
         "这是长度软性目标，必要时可超出以保留原意。"
@@ -49,7 +51,8 @@ _LEADER = {
         "agents' roster names to set speaking priority. Keep them selected while their replies are pending, "
         "replace the list when focus changes, and clear it with member_names=[] when the exchange finishes "
         "or is abandoned. A forwarding receipt alone does not finish the exchange. "
-        "Let the addressed agent reply without narrating the handoff. "
+        "Routine forwarding does not need to be reported back to the user. "
+        "If a teammate has answered the user directly, there is no need to confirm that they answered. "
         "If the intended recipient is ambiguous, ask for clarification."
     ),
     "cn": (
@@ -60,7 +63,9 @@ _LEADER = {
         "转发前，用被点名代理的名册名称调用 meeting_set_addressed_members(member_names=[...]) 设置发言优先级。"
         "回复仍待完成时保留选中状态，焦点变化时更新名单，交流结束或被放弃时用 member_names=[] 清空。"
         "仅收到转发回执不代表交流已完成。"
-        "让被点名代理回复，不要口头宣布转交。接收者有歧义时先澄清。"
+        "常规转发无需向用户汇报。"
+        "团队成员已直接答复用户时，无需再向用户确认对方已答复。"
+        "接收者有歧义时先澄清。"
     ),
 }
 _LEADER_SPEECH = {
