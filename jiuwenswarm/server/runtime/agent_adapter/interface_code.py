@@ -1377,17 +1377,30 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 browser_max_iterations = None
                 if isinstance(browser_agent_cfg, dict):
                     browser_max_iterations = browser_agent_cfg.get("max_iterations")
-                browser_spec = build_browser_agent_config(
-                    model,
-                    workspace=workspace,
-                    sys_operation=sys_operation,
-                    language=resolved_language,
-                    max_iterations=parse_int(
+                from jiuwenswarm.server.runtime.runtime_resource_lifecycle import (
+                    build_configured_browser_instance,
+                )
+
+                browser_instance = build_configured_browser_instance(
+                    config_base,
+                    parent_session_id=str(getattr(self, "_parent_session_id", "") or ""),
+                )
+                browser_cfg_kwargs: dict[str, Any] = {
+                    "workspace": workspace,
+                    "sys_operation": sys_operation,
+                    "language": resolved_language,
+                    "max_iterations": parse_int(
                         browser_max_iterations,
                         DEFAULT_BROWSER_AGENT_MAX_ITERATIONS,
                     ),
-                )
-                browser_spec.factory_kwargs = {"auto_create_workspace": False}
+                }
+                if browser_instance is not None:
+                    browser_cfg_kwargs["browser_instance"] = browser_instance
+                browser_spec = build_browser_agent_config(model, **browser_cfg_kwargs)
+                browser_spec.factory_kwargs = {
+                    **(browser_spec.factory_kwargs or {}),
+                    "auto_create_workspace": False,
+                }
                 subagents.append(browser_spec)
 
         # ── 自定义 agent 不加入 deep_config.subagents ──

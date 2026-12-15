@@ -5117,6 +5117,11 @@ class JiuWenSwarm:
                         exc_info=True,
                     )
         processor_cleaned = await self._session_manager.close_session(session_id)
+        from jiuwenswarm.server.runtime.runtime_resource_lifecycle import (
+            close_local_runtime_resources_for_session,
+        )
+
+        await close_local_runtime_resources_for_session(session_id)
         if adapter is None:
             return processor_cleaned
         cleanup_fn = getattr(adapter, "cleanup_session_adapter", None)

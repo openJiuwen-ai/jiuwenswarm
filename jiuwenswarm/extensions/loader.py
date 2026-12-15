@@ -143,12 +143,16 @@ class ExtensionLoader:
             pkg.__path__ = []
             sys.modules[parent] = pkg
 
-        spec = importlib.util.spec_from_file_location(full_name, entry)
+        root_str = str(root.resolve())
+        spec = importlib.util.spec_from_file_location(
+            full_name,
+            entry,
+            submodule_search_locations=[root_str],
+        )
         if spec is None or spec.loader is None:
             raise ImportError(f"无法加载扩展: {module_name}")
 
         module = importlib.util.module_from_spec(spec)
-        root_str = str(root.resolve())
         module.__path__ = [root_str]
         module.__package__ = full_name
         sys.modules[full_name] = module

@@ -2399,6 +2399,11 @@ class JiuWenSwarmDeepAdapter:
                 reason="session_adapter_cleanup",
             )
             await self.cleanup()
+            from jiuwenswarm.server.runtime.runtime_resource_lifecycle import (
+                close_local_runtime_resources_for_session,
+            )
+
+            await close_local_runtime_resources_for_session(sid)
             return True
 
         lock = (
@@ -2437,6 +2442,11 @@ class JiuWenSwarmDeepAdapter:
                             reason="session_adapter_cleanup",
                         )
                     await adapter.cleanup()
+                    from jiuwenswarm.server.runtime.runtime_resource_lifecycle import (
+                        close_local_runtime_resources_for_session,
+                    )
+
+                    await close_local_runtime_resources_for_session(sid)
                 except Exception as exc:
                     logger.warning(
                         "[JiuWenSwarmDeepAdapter] session adapter cleanup failed: session_id=%s error=%s",
@@ -3730,19 +3740,27 @@ class JiuWenSwarmDeepAdapter:
             browser_max_iterations = None
             if isinstance(browser_agent_cfg, dict):
                 browser_max_iterations = browser_agent_cfg.get("max_iterations")
-            subagents.append(
-                build_browser_agent_config(
-                    model,
-                    workspace=workspace,
-                    sys_operation=sys_operation,
-                    language=resolved_language,
-                    max_iterations=parse_int(
-                        browser_max_iterations,
-                        DEFAULT_BROWSER_AGENT_MAX_ITERATIONS,
-                    ),
-                    rails=subagent_rails,
-                )
+            from jiuwenswarm.server.runtime.runtime_resource_lifecycle import (
+                build_configured_browser_instance,
             )
+
+            browser_instance = build_configured_browser_instance(
+                config_base,
+                parent_session_id=str(getattr(self, "_parent_session_id", "") or ""),
+            )
+            browser_cfg_kwargs: dict[str, Any] = {
+                "workspace": workspace,
+                "sys_operation": sys_operation,
+                "language": resolved_language,
+                "max_iterations": parse_int(
+                    browser_max_iterations,
+                    DEFAULT_BROWSER_AGENT_MAX_ITERATIONS,
+                ),
+                "rails": subagent_rails,
+            }
+            if browser_instance is not None:
+                browser_cfg_kwargs["browser_instance"] = browser_instance
+            subagents.append(build_browser_agent_config(model, **browser_cfg_kwargs))
         elif (
             isinstance(subagents_cfg, dict)
             and isinstance(browser_agent_cfg, dict)

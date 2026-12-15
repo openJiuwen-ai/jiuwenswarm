@@ -1812,6 +1812,9 @@ browser:
   chrome_path: ""
   # true runs Chrome without a visible window; false opens a managed window.
   headless: true
+  # 留空沿用原有 managed/remote/extension 驱动；填已注册提供者名启用外部会话级资源扩展
+  # 环境变量 BROWSER_RESOURCE_PROVIDER 优先级高于本字段；插件私有配置放 browser.<name>
+  resource_provider: ""
 
 updater:
   enabled: true

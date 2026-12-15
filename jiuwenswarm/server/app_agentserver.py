@@ -428,6 +428,11 @@ async def _run(host: str, port: int) -> None:
         await _run_with_telemetry(host, port, telemetry_lifecycle)
     finally:
         await telemetry_lifecycle.stop()
+        from jiuwenswarm.server.runtime.runtime_resource_lifecycle import (
+            shutdown_runtime_resources,
+        )
+
+        await shutdown_runtime_resources()
 
 
 async def _run_with_telemetry(host: str, port: int, telemetry_lifecycle) -> None:
@@ -597,6 +602,11 @@ async def _run_with_telemetry(host: str, port: int, telemetry_lifecycle) -> None
         host=host,
         port=port
     )
+    from jiuwenswarm.server.runtime.runtime_resource_lifecycle import (
+        start_configured_runtime_resources,
+    )
+
+    await start_configured_runtime_resources()
     if link_mtls.enforced:
         await server.start(listen=False)
     else:
