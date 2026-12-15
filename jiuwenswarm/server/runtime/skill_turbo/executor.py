@@ -654,6 +654,7 @@ class SkillTurboExecutor:
             FallbackLimitExceededError: Fallback 次数超过限制
         """
         start = time.monotonic()
+        self.full_steps.clear()
         merged_inputs = self._merge_env_config_to_inputs(inputs)
         await self._env.register_tools(
             self._build_tool_loader_context(merged_inputs)

@@ -158,6 +158,23 @@ def _chat_error_early_exit_stream(error: str):
 
 
 @pytest.mark.asyncio
+async def test_non_streaming_full_steps_only_include_current_execution():
+    from jiuwenswarm.server.runtime.skill_turbo.executor import SkillTurboExecutor
+
+    env = MagicMock(skill_code_import_prefixes=[], skill_root="", skill_name="", register_tools=AsyncMock())
+    executor = SkillTurboExecutor(env)
+
+    async def run(inputs):
+        child = SimpleNamespace(depth=1, plan_name=inputs["node"])
+        await executor._after_subplan_execute(child, inputs, {"status": "ok"})
+
+    with patch.object(executor, "_prepare_root_node", return_value=SimpleNamespace(run=run)):
+        for node in ("draft", "publish"):
+            await executor.execute_plan("plan", {"node": node, "session_id": "same-session"})
+            assert executor.full_steps == [{"node": node, "status": "ok"}]
+
+
+@pytest.mark.asyncio
 async def test_full_steps_only_include_direct_node_names_and_execution_status():
     from jiuwenswarm.server.runtime.skill_turbo.executor import SkillTurboExecutor
 
