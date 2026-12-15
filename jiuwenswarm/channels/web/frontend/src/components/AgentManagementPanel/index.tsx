@@ -28,6 +28,7 @@ import {
   createAgentManagementClient,
   type AgentFileContent,
   enqueuePendingInstall,
+  extractPendingConnectors,
   type AgentCatalogItem,
   type AgentDetail,
   type AgentDraft,
@@ -172,6 +173,14 @@ function getFriendlyErrorMessage(
   if (code === 'WS_DISCONNECTED') return translate('network.connectionClosed');
   if (code === 'REQUEST_ABORTED') return translate('network.requestAborted');
   if (code === 'AGENT_GROUP_DUPLICATE') return translate('agentManagement.group.states.duplicateName');
+  if (error instanceof AgentManagementError) {
+    const payload = error.payload as { detail_key?: string; pending_connectors?: string[] } | undefined;
+    const key = 'agentManagement.group.states.connectorsPending';
+    if (code === 'AGENT_GROUP_CONNECTORS_PENDING' || payload?.detail_key === key) {
+      const pending = payload?.pending_connectors;
+      if (Array.isArray(pending) && pending.length) return translate(key, { connectors: pending.join(', ') });
+    }
+  }
   if (code === 'AGENT_GROUP_MEMBER_NOT_FOUND' || code === 'AGENT_GROUP_TEMPLATE_INVALID' || code === 'AGENT_GROUP_MEMBER_INCOMPATIBLE' || code === 'AGENT_GROUP_MEMBER_AGENT_MD') {
     return translate('agentManagement.group.states.memberUnavailable');
   }
@@ -1297,12 +1306,26 @@ export function AgentManagementPanel({
         ...groupDraft,
         id: groupDraft.id || deriveAgentGroupId(groupDraft.name),
       });
-      await groupClient.installGroup(result.id);
-      announceAgentGroupAvailability(result.id);
+      let pending: string[] | undefined;
+      try {
+        await groupClient.installGroup(result.id);
+      } catch (error) {
+        pending = extractPendingConnectors(error);
+        if (!pending) throw error;
+      }
+      if (!pending) announceAgentGroupAvailability(result.id);
       await loadGroups('mine');
       setGroupMineQuery('');
+      if (pending) setGroupInstallationFilter('all');
       setMineKind('group');
       setView('mine');
+      if (pending) {
+        showActionNotice(t('agentManagement.group.states.createdPending', {
+          name: displayName || result.id,
+          connectors: pending.join(', '),
+        }));
+        return;
+      }
       // Toast must use the user-facing display name, not package id (#5470).
       showActionNotice(
         t('agentManagement.group.states.createSuccess', {
@@ -1377,23 +1400,29 @@ export function AgentManagementPanel({
       // Unified import entry (design contract: two-step import = staged path,
       // then assets.import). Both dialog channels hand over a staged path:
       // browser files via upload-temp, desktop local picks via
-      // assets.stage_local. An explicit kind skips server-side sniffing; the
-      // unified adapters delegate to the same package-manager functions the
-      // legacy per-kind methods used.
+      // assets.stage_local. Import saves a definition. Installation is separate.
       const result = await importAssetFromPath(path, kind === 'group' ? 'agent_group' : 'agent_template');
       let installFailed = false;
       let installOutcomeUnknown = false;
       let installErrorMessage = '';
       if (kind === 'group') {
-        try {
-          await groupClient.installGroup(result.id);
-          announceAgentGroupAvailability(result.id);
-        } catch (installError) {
-          // The package is already imported at this point; keep the imported
-          // group visible and report "imported but install failed" instead of
-          // bubbling up as a misleading upload failure (#5431 PR review).
+        if (result.pending_connectors?.length) {
           installFailed = true;
-          installErrorMessage = formatActionError(installError, t('agentManagement.states.actionError'));
+          installErrorMessage = t('agentManagement.group.states.connectorsPending', {
+            connectors: result.pending_connectors.join(', '),
+          });
+        } else {
+          try {
+            await groupClient.installGroup(result.id);
+            announceAgentGroupAvailability(result.id);
+          } catch (installError) {
+            // Keep the imported group visible for a retry from its detail page.
+            installFailed = true;
+            installErrorMessage = formatActionError(installError, t('agentManagement.states.actionError'));
+          }
+        }
+        if (installFailed) {
+          setGroupInstallationFilter('all');
           showActionError(installErrorMessage, { inline: false });
         }
         await loadGroups('mine');
