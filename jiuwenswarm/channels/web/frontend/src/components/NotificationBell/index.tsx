@@ -4,6 +4,7 @@ import { AlarmClock, Bell, MessageSquare, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
 import { useNotificationStore, type NotificationItem } from '../../stores/notificationStore';
+import { isEnterprise } from '../../edition';
 import { useCronStore } from '../../stores/cronStore';
 import { requestOpenSession } from '../../features/notifications/sessionNav';
 
@@ -79,6 +80,9 @@ export function NotificationBell() {
     return { today, earlier };
   }, [items]);
 
+  // 通知存储是企业版专属（user_notification 表 + PG PersistentStore）；
+  // 个人版不渲染铃铛，避免空壳入口。
+  if (!isEnterprise()) return null;
   if (!available) return null;
 
   const openPanel = (next: boolean) => {

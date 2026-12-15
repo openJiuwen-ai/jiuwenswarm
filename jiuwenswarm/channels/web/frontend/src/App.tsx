@@ -847,7 +847,7 @@ function AppContent({
   // 通知铃铛：与业务形态解耦的通用能力——两种传输都轮询（WS 模式下
   // notification.* 方法经 WebChannel 派发同样可达）；旧网关由 store 的
   // 404/METHOD_NOT_FOUND 降级隐藏铃铛。
-  useNotificationSync(true);
+  useNotificationSync(isEnterprise());
 
   const [secondarySidebarCollapsed, setSecondarySidebarCollapsed] = useSecondarySidebarPreference();
   const [designSidebarCollapsed, setDesignSidebarCollapsed] = useState(true);
