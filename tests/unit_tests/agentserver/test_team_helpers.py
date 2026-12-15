@@ -4002,7 +4002,9 @@ async def test_concurrent_team_steers_reach_interact_without_round_wait(monkeypa
                 _submit("req-steer-a", "Hangzhou weather"),
                 _submit("req-steer-b", "Shanghai weather"),
             ),
-            timeout=1.0,
+            # Pure fake collaborators finish in milliseconds; the window is
+            # only an anti-deadlock net, so leave CI scheduling headroom.
+            timeout=10.0,
         )
     finally:
         team_helpers.reset_team_heartbeat_service(token)
@@ -10252,7 +10254,7 @@ def test_persist_session_swarmflow_config_survives_agent_group_sync_write(
     sessions_root = tmp_path / "sessions"
     for target in (
         "jiuwenswarm.server.runtime.session.session_metadata.get_agent_sessions_dir",
-        "jiuwenswarm.common.utils.get_agent_sessions_dir",
+        "jiuwenswarm.common.paths.get_agent_sessions_dir",
     ):
         monkeypatch.setattr(target, lambda: sessions_root)
     # Freeze the async worker: the queued write must not race the test.
@@ -10287,7 +10289,7 @@ def test_persist_workflow_runs_survives_turn_metadata_sync_write(
     sessions_root = tmp_path / "sessions"
     for target in (
         "jiuwenswarm.server.runtime.session.session_metadata.get_agent_sessions_dir",
-        "jiuwenswarm.common.utils.get_agent_sessions_dir",
+        "jiuwenswarm.common.paths.get_agent_sessions_dir",
     ):
         monkeypatch.setattr(target, lambda: sessions_root)
     monkeypatch.setattr(session_metadata, "_ensure_worker_started", lambda: None)

@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Verify JiuwenMemory SDK tools and the HTTP Portal in an isolated frozen backend."""
+"""Verify JiuwenMemory SDK tools, Portal and Local initialization in a frozen backend."""
 
 import argparse
 import asyncio
@@ -114,6 +114,22 @@ async def verify_memory_runtime(root: Path, *, check_portal: bool = False) -> No
             await provider.shutdown()
 
 
+def verify_local_memory_bundle(root: Path) -> None:
+    """Check that the frozen executable can render a fresh Local configuration."""
+    from jiuwen_memory_entry.local.home import MemoryHome, ModelSettings, init_home
+
+    # Discovery launches this module with the frozen executable's -m entry point.
+    import_module("jiuwen_memory_entry.local.service")
+    home = MemoryHome(root / "local")
+    init_home(
+        home,
+        document_root=root / "documents",
+        model=ModelSettings(use_hashing_embedder=True),
+    )
+    if not home.service_config.is_file():
+        raise RuntimeError("JiuwenMemory Local initialization did not create service.yaml")
+
+
 def run_isolated(executable: Path) -> int:
     """Set private paths before the executable imports user configuration."""
     executable = executable.resolve()
@@ -152,7 +168,9 @@ def main() -> int:
             # Check the HTTP entry's flat imports even when the SDK hosts Portal directly.
             import_module("jiuwen_memory_entry.http_server.__main__")
             with TemporaryDirectory(prefix="memory-profile-check-") as directory:
-                asyncio.run(verify_memory_runtime(Path(directory), check_portal=True))
+                root = Path(directory)
+                verify_local_memory_bundle(root)
+                asyncio.run(verify_memory_runtime(root, check_portal=True))
         except Exception:
             # Third-party imports can replace stderr and the exception hook.
             # Preserve diagnostics for the launcher independently of logging.

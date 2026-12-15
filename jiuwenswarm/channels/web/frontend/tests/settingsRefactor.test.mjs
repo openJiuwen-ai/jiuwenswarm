@@ -318,8 +318,9 @@ test('registry definition preserves module order and fails invalid registrations
   const definition = source('src/features/settings/registry/openSourceDefinition.ts');
   assert.match(
     definition,
-    /generalModule,\s*modelsModule,\s*voiceModule,\s*agentModule,\s*memoryModule,\s*browserModule,\s*channelsModule,\s*personalContextSettingsModule,\s*archivedTasksModule,\s*experimentalModule,\s*appearanceModule,\s*systemPluginRecoveryModule/,
+    /generalModule,\s*modelsModule,\s*voiceModule,\s*agentModule,\s*memoryModule,\s*browserModule,\s*channelsModule,\s*personalContextSettingsModule,\s*archivedTasksModule,\s*experimentalModule,[\s\S]*?systemPluginRecoveryModule/,
   );
+  assert.doesNotMatch(definition, /appearanceModule/);
   assert.doesNotMatch(definition, /securityModule/);
   assert.doesNotMatch(definition, /extensionsModule/);
   for (const removedPath of [

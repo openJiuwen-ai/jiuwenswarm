@@ -264,6 +264,9 @@ def _check_repo(records: list[lib.DocRecord], findings: list[Finding], root: Pat
 
 
 def run(root: Path | None, stage: str | None, document: Path | None = None):
+    if lib.uses_display_layout(root or lib.repo_root()):
+        import validate_feature_designs
+        return validate_feature_designs.run(root, stage, document)
     # 始终基于全仓扫描计算 id 集合与跨仓校验，避免 --stage 过滤导致误判
     all_records = lib.iter_docs(root, None)
     all_ids = {

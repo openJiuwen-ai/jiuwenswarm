@@ -9,7 +9,7 @@ from pathlib import Path
 from agent_gateway.common.model_selection import ModelSelection
 from agent_gateway.common.protocol_ids import is_valid_session_id
 from jiuwenswarm.common.model_errors import MODEL_GROUP_INVALID, ModelSelectionError
-from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 
 # The metadata writer publishes via tmp+rename and retries Windows sharing
 # violations up to this budget; a reader landing in that window gets Errno 13

@@ -33,7 +33,7 @@ from agent_gateway.common.mode_matrix import (
 )
 
 from jiuwenswarm.common.cron_session import cron_session_has_job_identity
-from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 from jiuwenswarm.server.runtime.debug_trace.directives import strip_debug_directive
 from jiuwenswarm.server.runtime.session.work_mode import (
     DEFAULT_WEB_WORK_MODE,
@@ -75,6 +75,7 @@ class _MetadataWriteOptions:
     replace_harness_checkpoint: bool = False
     # Capture caller ContextVars (TenantContext / sessions dir) for async writer.
     context: contextvars.Context = dataclass_field(default_factory=contextvars.copy_context, compare=False, repr=False)
+    owns_tags: bool = False
 
 
 # ---------- 异步写入队列(与 session_history 保持一致的模式) ----------
@@ -174,7 +175,7 @@ def _merge_pending_fields(metadata: dict[str, Any], pending: dict, cached: dict 
     merged = metadata.copy()
     revision = _history_revision(metadata)
     for field, value in pending.items():
-        if field == "history_revision":
+        if field in {"history_revision", "tags"}:
             continue
         field_revision = value[2] if len(value) > 2 else 0
         if field in _HISTORY_PROJECTION_FIELDS and field_revision < revision:
@@ -1096,6 +1097,18 @@ def _write_metadata_sync(
     return written
 
 
+def _atomic_write_metadata(fpath: Path, metadata: dict[str, Any]) -> None:
+    """Publish under the caller's file lock using the existing replacement retry."""
+    payload = json.dumps(metadata, ensure_ascii=False, indent=2)
+    tmp = fpath.with_name(f"{fpath.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(payload, encoding="utf-8")
+        _atomic_replace(tmp, fpath)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def _write_metadata_unfenced(
     session_id: str,
     metadata: dict[str, Any],
@@ -1119,6 +1132,8 @@ def _write_metadata_unfenced(
     options.merge_fields: 惰性迁移等只修改部分字段的写回集合。传入时仅将这些字段
         合并到磁盘当前值,避免旧快照覆盖其他并发更新;会话文件不存在时仍写入
         完整 metadata。
+    options.owns_tags: 仅替换最终重读对象的 tags，不执行其他字段的修复或推断；
+        未得到非空 metadata 对象时拒绝写入。
     """
     options = options or _MetadataWriteOptions()
     # Read-triggered migration must never recreate a deleted/moved directory.
@@ -1155,6 +1170,17 @@ def _write_metadata_unfenced(
             if not fpath.exists():
                 raise _ObsoleteMetadataMigration(f"metadata disappeared before migration: {session_id}")
             raise ValueError(f"invalid metadata before migration: {session_id}")
+        # A tags-only payload cannot create or repair a complete Session identity.
+        if options.owns_tags:
+            if not current:
+                raise ValueError("existing metadata required for tag update")
+            if options.merge_fields != frozenset({"tags"}) or set(metadata) != {"tags"}:
+                raise ValueError("tag update must only own tags")
+            # Use the locked disk version verbatim for every other field. A
+            # labels-only write must not migrate directories, type or NPC flags.
+            to_write = {**current, "tags": copy.deepcopy(metadata["tags"])}
+            _atomic_write_metadata(fpath, to_write)
+            return to_write
         if (options.permission_selection_write and options.expected_fields is not None
                 and any(expected != (key in current, current.get(key))
                         for key, expected in options.expected_fields.items())):
@@ -1256,6 +1282,14 @@ def _write_metadata_unfenced(
 
         if options.preserve_pin_fields and current is not None:
             to_write = _merge_pin_fields(current, to_write)
+        # Labels have their own fenced read-modify-write service. A queued chat
+        # snapshot, including one captured before the first label, never owns them.
+        if current is not None and not options.owns_tags:
+            to_write = dict(to_write)
+            if "tags" in current:
+                to_write["tags"] = copy.deepcopy(current["tags"])
+            else:
+                to_write.pop("tags", None)
         # Selection has its own authoritative field update. Queued history/title
         # snapshots must not roll a newer selection back (including a clear).
         owns_selection = options.merge_fields is not None and "model_selection" in options.merge_fields
@@ -1344,14 +1378,7 @@ def _write_metadata_unfenced(
         # Atomic write: write a temp file then rename, so that truncation by
         # write_text can never expose empty content to a concurrent reader
         # (precisely how session identity was being lost).
-        payload = json.dumps(to_write, ensure_ascii=False, indent=2)
-        tmp = fpath.with_name(f"{fpath.name}.{os.getpid()}.tmp")
-        try:
-            tmp.write_text(payload, encoding="utf-8")
-            _atomic_replace(tmp, fpath)
-        except Exception:
-            tmp.unlink(missing_ok=True)
-            raise
+        _atomic_write_metadata(fpath, to_write)
     return to_write
 
 
@@ -1629,7 +1656,15 @@ def _enqueue_write(  # pylint: disable=too-many-arguments,huawei-too-many-argume
         for field in merge_fields if merge_fields is not None else metadata:
             if field in metadata:
                 pending[field] = (revision, copy.deepcopy(metadata[field]), _history_revision(metadata))
-        cached = _merge_pending_fields(metadata, pending, _METADATA_CACHE.get(cache_key))
+        previous = _METADATA_CACHE.get(cache_key)
+        cached = _merge_pending_fields(metadata, pending, previous)
+        # A queued full snapshot does not own tags even before it reaches disk.
+        # Keep the last observed labels; an unknown view is refreshed from disk
+        # via the absent/old stamp on the next normal metadata read.
+        if previous is not None and "tags" in previous:
+            cached["tags"] = copy.deepcopy(previous["tags"])
+        else:
+            cached.pop("tags", None)
         _METADATA_CACHE[cache_key] = cached
         # An externally supplied snapshot is not bound to a fresh disk stamp.
         _CACHE_DISK_STAMPS.setdefault(cache_key, None)
@@ -2886,6 +2921,14 @@ def rebind_session_project(
         }),
     )
     return metadata
+
+
+def invalidate_session_metadata_view(session_id: str) -> None:
+    """Force a fresh disk view while retaining pending changes and rebind fences."""
+    with _CACHE_LOCK:
+        key = _metadata_cache_key(session_id)
+        _METADATA_CACHE.pop(key, None)
+        _CACHE_DISK_STAMPS.pop(key, None)
 
 
 def remove_session_metadata_cache(session_id: str) -> None:

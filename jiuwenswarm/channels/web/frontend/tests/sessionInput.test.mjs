@@ -1427,6 +1427,53 @@ test('the original final completes one task without duplicating text around the 
 });
 
 for (const language of ['zh', 'en']) {
+  for (const delivery of ['ordinary', 'queued', 'request-rejection']) {
+    test(`chat parameter rejection retains its ${language} reason (${delivery})`, async (context) => {
+      const c = await mount(context);
+      const previousLanguage = i18n.language;
+      try {
+        await act(async () => i18n.changeLanguage(language));
+        const payload = {
+          code: 'CHAT_PARAMS_DENIED', error: 'EXAMPLE_REPORT_INVALID_COUNT',
+          detail_key: 'chatParams.denied', detail_params: { reason: 'EXAMPLE_REPORT_INVALID_COUNT' },
+        };
+        const expected = language === 'zh'
+          ? '扩展拒绝了本次聊天请求：EXAMPLE_REPORT_INVALID_COUNT'
+          : 'An extension rejected this chat request: EXAMPLE_REPORT_INVALID_COUNT';
+        if (delivery === 'ordinary') {
+          c.receive('chat.error', { request_id: 'original', ...payload });
+          await c.flush();
+          assert.equal(c.runtime().executionError, expected);
+          assert.ok(document.body.textContent.includes(expected));
+        } else {
+          const id = c.queue('Generate a report');
+          await c.click(id, 'send');
+          const requestId = c.requests()[0].id;
+          if (delivery === 'request-rejection') {
+            act(() => c.socket.response(requestId, false, { error: payload.error, code: payload.code, payload }));
+          } else {
+            c.receive('chat.error', { request_id: requestId, ...payload });
+          }
+          await c.flush();
+          assert.equal(c.receipt(id).error, expected);
+          assert.ok(c.find(id, 'feedback').textContent.includes(expected));
+        }
+        for (const record of [payload, { event_payload: payload }]) {
+          const restored = parseHistoryJsonFileToPreviewMessages([{
+            id: 'chat-params-error', role: 'assistant', event_type: 'chat.error',
+            content: payload.error, timestamp: 1, ...record,
+          }], c.sid);
+          assert.equal(restored[0].content, expected);
+        }
+      } finally {
+        await act(async () => i18n.changeLanguage(previousLanguage));
+        await c.dispose();
+      }
+    });
+  }
+}
+
+for (const language of ['zh', 'en']) {
   for (const withImage of [false, true]) {
     test(`queue rejection shows its reason and allows manual retry (${language}, image=${withImage})`, async (context) => {
       const c = await mount(context);

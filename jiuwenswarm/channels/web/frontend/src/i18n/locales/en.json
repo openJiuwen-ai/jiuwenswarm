@@ -1,4 +1,17 @@
 {
+  "chatParams": {
+    "invalid": "Custom chat parameters are invalid or exceed the limit.",
+    "denied": "An extension rejected this chat request: {{reason}}",
+    "timeout": "Preparing custom chat parameters timed out.",
+    "unavailable": "The custom chat parameter extension service is unavailable.",
+    "invalidResult": "The custom chat parameter extension returned an invalid result."
+  },
+  "webuiExtensions": {
+    "startupFailed": "The workspace extensions could not be loaded.",
+    "packageInUse": "A workspace extension is in use. The change is pending on this page.",
+    "actionFailed": "The extension could not complete this action.",
+    "retry": "Retry"
+  },
   "pluginReplacement": {
     "title": "Plugin already exists",
     "message": "Local plugin {{id}} (version {{localVersion}}) already exists. Replace it with marketplace version {{hubVersion}}? Local changes will be overwritten.",
@@ -3941,6 +3954,8 @@
       "history": "Run history",
       "triggeredSessions": "Run history",
       "noTriggeredSessions": "No trigger records",
+      "sessionsLoadFailed": "Failed to load run history",
+      "retry": "Retry",
       "viewMore": "View more ({{count}} remaining)"
     },
     "empty": {
@@ -4052,7 +4067,12 @@
       },
       "wakeOffset": "Wake early",
       "wakeOffsetUnit": "minutes",
-      "wakeOffsetHelp": "Start the agent this many minutes before the scheduled push time; 0 means run at the scheduled time"
+      "wakeOffsetHelp": "Start the agent this many minutes before the scheduled push time; 0 means run at the scheduled time",
+      "timeout": "Execution timeout (seconds)",
+      "timeoutPlaceholder": "default 3600",
+      "timeoutHelp": "Range 60-259200 seconds; leave empty to use the default 3600",
+      "timeoutRangeError": "Value must be between {{min}} and {{max}} seconds (or leave empty to use the default)",
+      "timeoutPasteNotice": "Non-digit characters ignored (only digits kept)"
     },
     "timePicker": {
       "hour": "Hr",
@@ -5727,8 +5747,10 @@
         "memberUnavailable": "A selected Expert is unavailable or not Team-compatible.",
         "packageValidationError": "Expert Team package validation failed: {{reason}}",
         "createSuccess": "Expert Team \"{{name}}\" was created.",
+        "createdPending": "Created \"{{name}}\". Connect {{connectors}} in Extensions, then install from team details.",
         "installSuccess": "Expert Team \"{{name}}\" was installed.",
         "uploadSuccess": "Expert Team package {{id}} was imported. Review it in My Expert Teams.",
+        "connectorsPending": "Installation failed. Connect {{connectors}} in Extensions, then retry from team details.",
         "uploadError": "Unable to import the Expert Team package. Check the file and try again.",
         "catalogEmpty": "No Expert Teams to show",
         "mineEmpty": "You do not have any Expert Teams yet",
@@ -6177,6 +6199,7 @@
     "title": "App Updates",
     "subtitle": "Check for new versions and download the installer.",
     "configTitle": "Update Source Config",
+    "configHint": "Config file: config/config-gateway.yaml (updater section)",
     "checkNow": "Check for updates",
     "checking": "Checking...",
     "downloadAndInstall": "Download update",
@@ -6964,6 +6987,8 @@
       "batchConnectIncomplete": "Some connectors were not connected; they need authorization or credentials: {{names}}",
       "mcpCreated": "Connector created successfully.",
       "mcpCreatedAndConnected": "Connector created and connected successfully.",
+      "mcpUpdated": "Connector saved successfully.",
+      "mcpUpdatedAndConnected": "Connector saved and connected successfully.",
       "pluginInstalled": "Plugin installed successfully.",
       "pluginUninstalled": "Plugin uninstalled successfully.",
       "pluginUpdated": "Plugin updated."
@@ -7004,11 +7029,15 @@
       "key": "Key",
       "value": "Value",
       "bearerTokenEnvKey": "Bearer token env var",
+      "bearerTokenEnvKeyHint": "Automatically sent as Authorization: Bearer <resolved value> at connect time.",
       "headers": "Headers",
       "headersRequest": "Request headers",
       "headersHint": "Optional. Auth example: key Authorization, value Bearer ${MCP_BEARER_TOKEN}.",
       "headersFromEnv": "Headers from env var",
+      "headersFromEnvValuePlaceholder": "Env variable name, e.g. AUTH_TOKEN",
       "envPassthrough": "Env passthrough",
+      "envPassthroughHint": "Value is taken from the env var of the same name.",
+      "envPassthroughPlaceholder": "e.g. API_KEY",
       "envVarName": "Env var name",
       "timeoutS": "Timeout (seconds)",
       "timeoutSHint": "Optional",
@@ -7020,6 +7049,7 @@
       "addJson": "Add JSON config",
       "addJsonHint": "Copy the config JSON from the MCP server's docs (prefer NPX or UVX config) and paste it below.",
       "addJsonHintHttpOnly": "Paste a remote MCP Servers JSON config (must include url; streamable-http / sse supported; stdio / NPX / UVX are not supported).",
+      "optional": "(optional)",
       "removeRow": "Remove row",
       "addRow": "Add row"
     },
@@ -9168,6 +9198,119 @@
     },
     "summary": {
       "quotaExpand": "Requested quota {{size}}"
+    }
+  },
+  "toolRevert": {
+    "title": "Tool revert",
+    "busy": "The agent is running; revert after this round ends.",
+    "unavailable": "This session cannot revert: {{reason}}",
+    "workspaceAlreadyRecording": "Another session is recording changes in this workspace. You can continue editing, but operations from this session won’t appear in its revert history.",
+    "empty": "No operations yet. Send a message; after the round this lists what each tool call changed.",
+    "round": "Round {{round}}",
+    "revertRound": "Revert round",
+    "revertSelected": "Revert selected ({{count}})",
+    "noChanges": "Nothing changed in this round.",
+    "resumed": "(continued after a confirmation)",
+    "revertedBy": "Reverted by #{{id}}",
+    "revertedPartlyBy": "Partly reverted by #{{id}}",
+    "cannotRevert": "Cannot revert",
+    "interrupted": "Interrupted",
+    "interruptedReason": "Interrupted, outcome unknown: this {{tool}} call stopped before it returned, so what it changed is unknown and it cannot be reverted safely. Check the affected files yourself if needed.",
+    "running": "Running",
+    "runningReason": "This call is still running; what it changed is known once it ends.",
+    "byModel": "By the model",
+    "byHuman": "By a person",
+    "revertOf": "Revert of {{ids}}",
+    "summary": {
+      "createdEnvironment": "Created dependency environment {{path}}",
+      "changedPackages": "Changed packages in {{path}}",
+      "createdPath": "Created {{path}}",
+      "changedPath": "Changed {{path}}",
+      "changedPaths": "Changed {{count}} paths including {{path}}",
+      "startedProcess": "Started background process {{path}}",
+      "program": "Ran {{program}}",
+      "shell": "Ran a terminal command",
+      "code": "Ran code",
+      "tool": "Called {{tool}}"
+    },
+    "files": "Changed: {{files}}",
+    "how": "Revert: {{how}}",
+    "reason": "Reason: {{reason}}",
+    "partlyReason": "Stays after the revert: {{reason}}",
+    "plan": {
+      "title": "Revert {{count}} operations",
+      "hint": "Runs newest first; unchecked commands are not run. The chat is not rolled back; the model hears what was reverted at the next round.",
+      "loading": "Planning the revert…",
+      "pulledIn": "Taken along: it changed the same things later",
+      "pulledInBy": "Taken along: it changed {{objects}} after #{{id}}, so #{{id}} cannot be reverted without it",
+      "selectedTag": "Selected",
+      "pulledInTag": "Taken along",
+      "irreversible": "Cannot be reverted: its effect outside the workspace (such as a notice or request already sent) stays in effect; the revert only restores what it changed in the workspace",
+      "verified": "I verified that this command has taken effect. Mark it complete.",
+      "changedAfter": "Changed by someone after the agent; the revert overwrites or deletes: {{changes}}",
+      "unchecked": "Not recorded after the call, so later changes by someone else cannot be told; the revert still puts it back to before the call",
+      "blocker": "Cannot revert: {{reason}}",
+      "confirm": "Revert",
+      "refused": "Cannot revert"
+    },
+    "action": {
+      "stop": "Stop process",
+      "command": "Run command",
+      "remove_env": "Remove environment",
+      "restore_env": "Restore dependencies",
+      "write": "Write back",
+      "delete": "Delete",
+      "mode": "Restore permissions",
+      "external": "Write back outside path"
+    },
+    "outcome": {
+      "unknown": "Result unknown. Verify its effect manually.",
+      "reverted": "done",
+      "failed": "failed",
+      "pending": "submitted, not confirmed (the effect may still be there)",
+      "cancelled": "cancelled",
+      "skipped": "skipped (a revert of the same object failed)"
+    },
+    "later": {
+      "changed": "changed",
+      "added": "added",
+      "removed": "removed",
+      "item": "{{what}} ({{kind}})",
+      "package": "package {{name}} in {{env}}",
+      "separator": ", "
+    },
+    "done": {
+      "stop": "Stopped process",
+      "command": "Ran command",
+      "remove_env": "Removed environment",
+      "restore_env": "Restored dependencies",
+      "write": "Wrote back",
+      "delete": "Deleted",
+      "mode": "Restored permissions",
+      "external": "Wrote back outside path"
+    },
+    "mode": {
+      "plan": "Restore the permissions of {{path}}: {{change}}",
+      "done": "Restored the permissions of {{path}}: {{change}}"
+    },
+    "result": {
+      "verified": "Manually verified",
+      "title": "Revert result",
+      "completed": "Completed",
+      "partial": "Partly done",
+      "reverted": "reverted",
+      "partlyReverted": "partly reverted",
+      "notReverted": "not fully reverted",
+      "pulledInBy": " (taken along: it changed {{objects}} after #{{id}})",
+      "irreversible": "Still in effect, cannot be reverted: its effect outside the workspace was not undone ({{reason}})",
+      "blocker": "Not reverted: {{reason}}",
+      "overwrote": "Overwrote or deleted later changes by someone else: {{changes}}",
+      "unchecked": "Not recorded after the call, so whether this overwrote later changes by someone else is unknown",
+      "noteTitle": "At the next round the model gets this note:",
+      "modeOutcome": ", {{outcome}}",
+      "actionOutcome": ": {{outcome}}",
+      "message": " ({{message}})",
+      "reasonSeparator": "; "
     }
   }
 }

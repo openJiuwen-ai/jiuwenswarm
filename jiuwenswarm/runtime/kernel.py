@@ -41,7 +41,7 @@ class KernelIdentity:
     @classmethod
     def for_agent(cls, *, project_dir: str, work_mode: str, definition: Any,
                   capabilities: Any, configuration: Any) -> KernelIdentity:
-        from jiuwenswarm.common.utils import get_user_workspace_dir
+        from jiuwenswarm.common.paths import get_user_workspace_dir
         from jiuwenswarm.enterprise import is_enterprise
 
         data_root = get_user_workspace_dir()

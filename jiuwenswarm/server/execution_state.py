@@ -73,12 +73,12 @@ class SessionExecutionStateStore:
     @staticmethod
     def _iter_tenant_sessions() -> Iterator[tuple[str | None, str]]:
         """Yield (tenant_key, session_id) for every durable session resource."""
-        from jiuwenswarm.common.paths import get_profile_data_dir, _enterprise_tenant_dir_prefix
+        from jiuwenswarm.common.paths import _ENTERPRISE_TENANT_DIR_PREFIX, get_profile_data_dir
         from jiuwenswarm.enterprise import is_enterprise
 
         profile = get_profile_data_dir()
         if is_enterprise():
-            prefix = _enterprise_tenant_dir_prefix()
+            prefix = _ENTERPRISE_TENANT_DIR_PREFIX
             tenant_roots = (
                 (path.name[len(prefix):], path / "agent")
                 for path in profile.glob(f"{prefix}*")

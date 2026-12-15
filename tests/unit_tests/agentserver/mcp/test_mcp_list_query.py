@@ -169,6 +169,63 @@ async def test_execute_uninstall_forwards_source_id(monkeypatch) -> None:
 
 
 @pytest.mark.anyio
+async def test_execute_uninstall_cleans_leftover_package_dir(monkeypatch) -> None:
+    discarded: list[str] = []
+
+    def fake_uninstall(identifier, *, source_id=None):  # noqa: ANN001
+        return {
+            "id": identifier, "name": "pkg", "removed": True, "dir_pending": True,
+        }
+
+    async def fake_discard(name):  # noqa: ANN001
+        discarded.append(name)
+
+    monkeypatch.setattr(mcp_marketplace, "uninstall_hub_mcp", fake_uninstall)
+    monkeypatch.setattr(
+        mcp_marketplace, "cleanup_hub_mcp_package_dir", lambda name: True
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.common.mcp_config.discard_probed_mcp", fake_discard
+    )
+    monkeypatch.setattr(registry, "resolve_package", lambda name: None)
+
+    ok, payload = await marketplace_ops.execute_uninstall(object(), {"ids": ["asset"]})
+
+    assert ok is True
+    result = payload["results"][0]
+    assert result["ok"] is True
+    assert "applied" not in result
+    assert discarded == ["pkg"]
+
+
+@pytest.mark.anyio
+async def test_execute_uninstall_reports_package_dir_in_use(monkeypatch) -> None:
+    def fake_uninstall(identifier, *, source_id=None):  # noqa: ANN001
+        return {
+            "id": identifier, "name": "pkg", "removed": True, "dir_pending": True,
+        }
+
+    async def fake_discard(_name):  # noqa: ANN001
+        return None
+
+    monkeypatch.setattr(mcp_marketplace, "uninstall_hub_mcp", fake_uninstall)
+    monkeypatch.setattr(
+        mcp_marketplace, "cleanup_hub_mcp_package_dir", lambda name: False
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.common.mcp_config.discard_probed_mcp", fake_discard
+    )
+    monkeypatch.setattr(registry, "resolve_package", lambda name: None)
+
+    ok, payload = await marketplace_ops.execute_uninstall(object(), {"ids": ["asset"]})
+
+    assert ok is True
+    result = payload["results"][0]
+    assert result["applied"] is False
+    assert "still in use" in result["error"]
+
+
+@pytest.mark.anyio
 async def test_execute_uninstall_source_mismatch_is_not_found(monkeypatch) -> None:
     def fake_uninstall(identifier, *, source_id=None):  # noqa: ANN001
         return {"id": identifier, "name": identifier, "removed": False}

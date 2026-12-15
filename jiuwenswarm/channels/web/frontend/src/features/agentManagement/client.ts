@@ -106,7 +106,7 @@ function rethrowAgentError(error: unknown): never {
   throw new AgentManagementError(String(error));
 }
 
-function extractPendingConnectors(error: unknown): string[] | undefined {
+export function extractPendingConnectors(error: unknown): string[] | undefined {
   const payload = error instanceof AgentManagementError ? error.payload : undefined;
   if (payload && typeof payload === 'object') {
     const pending = (payload as { pending_connectors?: unknown }).pending_connectors;

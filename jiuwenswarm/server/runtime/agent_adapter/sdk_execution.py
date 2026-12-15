@@ -685,6 +685,7 @@ class SDKExecutionDriver:
             reset_for_new_task=(intent == "cancel"),
         )
         try:
+            await owner._stop_dll_guard(root_session_id)
             cancelled = await owner._instance.cancel_round(
                 reason="user_cancel",
             )

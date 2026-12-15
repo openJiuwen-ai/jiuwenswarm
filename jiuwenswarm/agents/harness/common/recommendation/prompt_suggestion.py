@@ -27,7 +27,7 @@ from openjiuwen.core.foundation.llm import ToolMessage, UserMessage
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, AgentRail
 
 from jiuwenswarm.common.schema.message import Message
-from jiuwenswarm.common.utils import get_agent_workspace_dir
+from jiuwenswarm.common.paths import get_agent_workspace_dir
 from jiuwenswarm.server.runtime.session.history_replay import latest_completed_request_bounded
 
 from .topic_starter import TopicStarterStore

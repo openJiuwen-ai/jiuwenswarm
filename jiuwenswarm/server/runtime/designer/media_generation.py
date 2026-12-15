@@ -82,32 +82,38 @@ class SlotSettings:
 _CAPABILITY: dict[Kind, str] = {"image": "visual_gen", "video": "video_gen"}
 
 
+def _resolve_backend(kind: Kind, protocol: str, api_base: str) -> str | None:
+    backend = (
+        gen_toolkits.image_backend_from_protocol(protocol, api_base)
+        if kind == "image"
+        else gen_toolkits.backend_from_protocol(protocol, api_base)
+    )
+    if backend is None and api_base and _is_openrouter(protocol, api_base):
+        backend = gen_toolkits.OPENROUTER
+    return backend
+
+
 def _env_slot_settings(kind: Kind) -> SlotSettings:
     prefix = _ENV_PREFIX[kind]
     api_base = os.environ.get(f"{prefix}_API_BASE", "").strip()
-    backend = gen_toolkits.detect_backend(f"{prefix}_PROTOCOL", api_base)
-    if backend is None and api_base and _is_openrouter(os.environ.get(f"{prefix}_PROTOCOL", ""), api_base):
-        backend = gen_toolkits.OPENROUTER
+    protocol = os.environ.get(f"{prefix}_PROTOCOL", "")
     return SlotSettings(
         api_key=os.environ.get(f"{prefix}_API_KEY", "").strip(),
         api_base=api_base,
         model=os.environ.get(f"{prefix}_MODEL_NAME", "").strip(),
-        backend=backend,
+        backend=_resolve_backend(kind, protocol, api_base),
     )
 
 
-def _slot_from_model(model: dict) -> SlotSettings:
+def _slot_from_model(model: dict, kind: Kind) -> SlotSettings:
     connection = model.get("connection") if isinstance(model.get("connection"), dict) else {}
     api_base = str(connection.get("api_base") or "").strip()
     protocol = str(connection.get("protocol") or "")
-    backend = gen_toolkits.backend_from_protocol(protocol, api_base)
-    if backend is None and api_base and _is_openrouter(protocol, api_base):
-        backend = gen_toolkits.OPENROUTER
     return SlotSettings(
         api_key=str(connection.get("api_key") or "").strip(),
         api_base=api_base,
         model=str(connection.get("model_name") or "").strip(),
-        backend=backend,
+        backend=_resolve_backend(kind, protocol, api_base),
     )
 
 
@@ -124,7 +130,7 @@ def slot_settings(kind: Kind) -> SlotSettings:
         return _env_slot_settings(kind)
     if found.model is None:
         return SlotSettings("", "", "", None)
-    return _slot_from_model(found.model)
+    return _slot_from_model(found.model, kind)
 
 
 def configured_model(kind: Kind) -> str:
@@ -174,9 +180,15 @@ def _endpoint_problem(kind: Kind, settings: SlotSettings, where: str) -> str | N
     if not settings.complete:
         return f"{label} is not configured: set the API URL, API key and model in Settings > {where}."
     if settings.backend is None:
+        supported = (
+            "MiniMax, BytePlus ModelArk / Volcengine, Alibaba DashScope, "
+            "vLLM-Omni, OpenRouter or OpenAI-compatible image"
+            if kind == "image"
+            else "MiniMax, BytePlus ModelArk / Volcengine, Alibaba DashScope, "
+            "vLLM-Omni or OpenRouter"
+        )
         return (
-            f"{label} for Design needs a MiniMax, BytePlus ModelArk / Volcengine, Alibaba DashScope, "
-            f"vLLM-Omni or OpenRouter endpoint; {settings.api_base} is not one of them. "
+            f"{label} for Design needs a {supported} endpoint; {settings.api_base} is not one of them. "
             f"Change it in Settings > {where}."
         )
     return None

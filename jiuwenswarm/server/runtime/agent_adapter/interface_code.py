@@ -58,6 +58,10 @@ from openjiuwen.harness.tools import (
 from openjiuwen.harness.tools.worktree import WorktreeConfig, WorktreeRail
 
 from jiuwenswarm.agents.harness.code import spec as code_agent_spec
+from jiuwenswarm.agents.harness.common.subagent_roster import (
+    SubagentRoster,
+    supports_subagent_events,
+)
 from jiuwenswarm.agents.harness.code.prompt.code_prompt_builder import (
     build_code_normal_sections,
     build_code_system_prompt,
@@ -126,9 +130,7 @@ from jiuwenswarm.common.tool_ownership import (
     register_tool,
     unregister_tool,
 )
-from jiuwenswarm.common.utils import (
-    get_agent_workspace_dir,
-)
+from jiuwenswarm.common.paths import get_agent_workspace_dir
 from jiuwenswarm.server.runtime.agent_adapter.code_agent_rail import CodeAgentRail
 from jiuwenswarm.server.runtime.agent_adapter.code_graph_flags import (
     CodeGraphFlags,
@@ -920,6 +922,18 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             cards = list(getattr(deep_config, "tools", None) or [])
         return [apply_discovery_metadata(card) for card in cards]
 
+    @staticmethod
+    async def _compose_code_spec_subagents(
+        spec: DeepAgentSpec,
+        context: code_agent_spec.CodeBuildContext,
+    ) -> DeepAgentSpec:
+        """Let extension packages add or remove the spec's sub-agents before it is built."""
+        if not supports_subagent_events():
+            return spec
+        from openjiuwen.harness.subagent_compose import compose_deep_agent_spec
+
+        return await compose_deep_agent_spec(spec, context)
+
     def _build_code_spec_snapshot(
         self,
         config_base: dict[str, Any],
@@ -1205,7 +1219,13 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 model_client_config=model.model_client_config,
                 model_request_config=model.model_config,
             )})
-        self._instance = self._code_agent_spec.build(self._code_build_context)
+        # The stored spec stays the declared one; only this build sees the
+        # sub-agents extension packages added or removed.
+        composed_spec = await self._compose_code_spec_subagents(
+            self._code_agent_spec, self._code_build_context
+        )
+        self._instance = composed_spec.build(self._code_build_context)
+        code_agent_spec.prepare_code_subagent_environment(self._code_build_context)
         if self._moa_runtime is not None:
             self._apply_model_to_react_agent(model, session_id=self._parent_session_id)
         if spec is not None and self._moa_runtime is None:
@@ -1722,7 +1742,9 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             )
             if self._moa_runtime is not None:
                 new_context.moa = self._moa_runtime.config
-            parts = new_spec.resolve_parts(new_context)
+            composed_spec = await self._compose_code_spec_subagents(new_spec, new_context)
+            parts = composed_spec.resolve_parts(new_context)
+            code_agent_spec.prepare_code_subagent_environment(new_context)
             candidate_rails = list(parts.rails)
             parts.config.tool_owner_id = new_context.tool_owner_id
             # DeepAgentSpec necessarily materializes its serializable ModelSpec;
@@ -1997,6 +2019,11 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 "_session_messaging_route_rail",
                 self._build_session_messaging_route_rail,
             ),
+            # cron budget rail（issue #5018 L3/L4）：code adapter 同样承接
+            # cron 会话（create_instance 解析 cron 执行标志），缺此条则 mode=code
+            # 的 cron run 无迭代/墙钟软收敛护栏，L3/L4 对该路径静默失效。
+            # rail 本体对交互请求恒 no-op。
+            _RailBuildInfo("_cron_budget_rail", self._build_cron_budget_rail),
             _RailBuildInfo("_lsp_rail", self._build_lsp_rail_via_config),
             _RailBuildInfo("_project_memory_rail", self._build_project_memory_rail, {
                 "compact": compact_prompt,
@@ -2466,7 +2493,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
 
     async def _reconcile_coding_memory(self) -> None:
         previous = self._coding_memory_rail
-        candidate = self._build_legacy_coding_memory_rail()
+        candidate = await asyncio.to_thread(self._build_legacy_coding_memory_rail)
         if previous is candidate:
             await self._prepare_coding_project_memory()
             return
@@ -2695,26 +2722,16 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
 
     # ─── Subagent 配置 ──────────────────────────
 
-    @staticmethod
-    def _subagent_list_has_name(subagents: list, name: str) -> bool:
-        """检查 subagents 列表中是否已包含指定名字的 subagent."""
-        for spec in subagents:
-            if isinstance(spec, SubAgentConfig):
-                if spec.agent_card.name == name:
-                    return True
-            else:
-                card = getattr(spec, "card", None)
-                if getattr(card, "name", None) == name:
-                    return True
-        return False
-
-    def _build_configured_subagents(
+    def _declare_configured_subagents(
             self,
             model: Model,
             config: dict[str, Any],
             config_base: dict[str, Any] | None = None,
-    ) -> tuple[list[Any] | None, bool]:
-        """Build subagents for code mode, including the built-in status-line setup agent.
+    ) -> tuple[SubagentRoster, bool]:
+        """Declare subagents for code mode, including the built-in status-line setup agent.
+
+        Declare builders up front. Only presets retained after ``subagent.dispose``
+        and additions from ``subagent.register`` are built.
 
         explore_agent / plan_agent 固定挂载（Code 模式核心子代理）。
         code_agent / browser_agent / cua_agent 按配置启用。
@@ -2741,14 +2758,18 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         resolved_language = self._resolve_runtime_language()
         workspace = self._workspace_dir or "./"
         sys_operation = self._sys_operation
-        subagents: list[Any] = []
+        roster = SubagentRoster()
         browser_enabled = self._browser_runtime_enabled()
-        self._browser_runtime_settings = None
-        self._browser_runtime_security_profile = None
-        self._sync_browser_runtime_environment(
-            config_base,
-            runtime_enabled=browser_enabled,
-        )
+
+        def sync_runtime_environment() -> None:
+            self._browser_runtime_settings = None
+            self._browser_runtime_security_profile = None
+            self._sync_browser_runtime_environment(
+                config_base,
+                runtime_enabled=browser_enabled,
+            )
+
+        roster.add_prelude(sync_runtime_environment)
 
         statusline_setup_cfg = (
             subagents_cfg.get(STATUSLINE_SETUP_AGENT_TYPE)
@@ -2759,9 +2780,10 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             statusline_setup_options = (
                 statusline_setup_cfg if isinstance(statusline_setup_cfg, dict) else {}
             )
-            subagents.append(
-                build_statusline_setup_agent_config(
-                    model,
+
+            def build_statusline_setup(parent_model: Model) -> Any:
+                return build_statusline_setup_agent_config(
+                    parent_model,
                     workspace=workspace,
                     sys_operation=sys_operation,
                     language=resolved_language,
@@ -2770,109 +2792,124 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                         DEFAULT_STATUSLINE_SETUP_MAX_ITERATIONS,
                     ),
                 )
-            )
+
+            roster.add(STATUSLINE_SETUP_AGENT_TYPE, build_statusline_setup)
 
         # ── explore_agent（Code 模式核心子代理，默认启用，可显式关闭）──
         explore_agent_cfg = subagents_cfg.get("explore_agent") if isinstance(subagents_cfg, dict) else None
-        if self._is_subagent_default_enabled(explore_agent_cfg) and not self._subagent_list_has_name(
-            subagents, "explore_agent"
-        ):
-            explore_spec = build_explore_agent_config(
-                model=model,
-                workspace=workspace,
-                sys_operation=sys_operation,
-                language=resolved_language,
-                max_iterations=parse_int(
-                    explore_agent_cfg.get("max_iterations") if isinstance(explore_agent_cfg, dict) else None,
-                    parse_int(react_cfg.get("max_iterations"), 1000),
-                ),
-            )
-            explore_spec.factory_kwargs = {"auto_create_workspace": False}
-            subagents.append(explore_spec)
+        if self._is_subagent_default_enabled(explore_agent_cfg) and not roster.has("explore_agent"):
+
+            def build_explore_agent(parent_model: Model) -> Any:
+                explore_spec = build_explore_agent_config(
+                    model=parent_model,
+                    workspace=workspace,
+                    sys_operation=sys_operation,
+                    language=resolved_language,
+                    max_iterations=parse_int(
+                        explore_agent_cfg.get("max_iterations") if isinstance(explore_agent_cfg, dict) else None,
+                        parse_int(react_cfg.get("max_iterations"), 1000),
+                    ),
+                )
+                explore_spec.factory_kwargs = {"auto_create_workspace": False}
+                return explore_spec
+
+            roster.add("explore_agent", build_explore_agent)
 
         # ── plan_agent（Code 模式核心子代理，默认启用，可显式关闭）──
         plan_agent_cfg = subagents_cfg.get("plan_agent") if isinstance(subagents_cfg, dict) else None
-        if self._is_subagent_default_enabled(plan_agent_cfg) and not self._subagent_list_has_name(
-            subagents, "plan_agent"
-        ):
-            plan_spec = build_plan_agent_config(
-                model=model,
-                workspace=workspace,
-                sys_operation=sys_operation,
-                language=resolved_language,
-                max_iterations=parse_int(
-                    plan_agent_cfg.get("max_iterations") if isinstance(plan_agent_cfg, dict) else None,
-                    parse_int(react_cfg.get("max_iterations"), 1000),
-                ),
-            )
-            plan_spec.factory_kwargs = {"auto_create_workspace": False}
-            subagents.append(plan_spec)
+        if self._is_subagent_default_enabled(plan_agent_cfg) and not roster.has("plan_agent"):
+
+            def build_plan_agent(parent_model: Model) -> Any:
+                plan_spec = build_plan_agent_config(
+                    model=parent_model,
+                    workspace=workspace,
+                    sys_operation=sys_operation,
+                    language=resolved_language,
+                    max_iterations=parse_int(
+                        plan_agent_cfg.get("max_iterations") if isinstance(plan_agent_cfg, dict) else None,
+                        parse_int(react_cfg.get("max_iterations"), 1000),
+                    ),
+                )
+                plan_spec.factory_kwargs = {"auto_create_workspace": False}
+                return plan_spec
+
+            roster.add("plan_agent", build_plan_agent)
 
         if isinstance(subagents_cfg, dict):
             # code_agent subagent — 按配置启用
             code_agent_cfg = subagents_cfg.get("code_agent")
-            if self._is_subagent_enabled(code_agent_cfg) or self._code_graph_flags(config_base).on_code_agent:
+            on_code_agent = self._code_graph_flags(config_base).on_code_agent
+            if self._is_subagent_enabled(code_agent_cfg) or on_code_agent:
                 if not isinstance(code_agent_cfg, dict):
                     code_agent_cfg = {}
-                code_agent_rails = None
-                # 复用主 Agent 已构建的 CodingMemoryRail
-                coding_memory_rail = self._coding_memory_rail
-                if coding_memory_rail is not None:
-                    # SysOperationRail is default rail for code_agent;
-                    # passing rails overrides defaults, must include it explicitly
-                    code_agent_rails = [SysOperationRail(), coding_memory_rail]
-                    if self.uses_jiuwen_coding_memory():
-                        guard = self._build_memory_forbidden_rail()
-                        if guard is not None:
-                            code_agent_rails.append(guard)
-                code_spec = build_code_agent_config(
-                    model,
-                    workspace=workspace,
-                    sys_operation=sys_operation,
-                    language=resolved_language,
-                    rails=code_agent_rails,
-                    max_iterations=parse_int(
-                        code_agent_cfg.get("max_iterations"),
-                        parse_int(react_cfg.get("max_iterations"), 1000),
-                    ),
-                    **self._code_agent_graph_kwargs(config_base),
-                )
-                if self._code_graph_flags(config_base).on_code_agent:
-                    code_spec.factory_kwargs["auto_create_workspace"] = False
-                else:
-                    code_spec.factory_kwargs = {"auto_create_workspace": False}
-                subagents.append(code_spec)
+
+                def build_code_agent(parent_model: Model) -> Any:
+                    code_agent_rails = None
+                    # 复用主 Agent 已构建的 CodingMemoryRail
+                    coding_memory_rail = self._coding_memory_rail
+                    if coding_memory_rail is not None:
+                        # SysOperationRail is default rail for code_agent;
+                        # passing rails overrides defaults, must include it explicitly
+                        code_agent_rails = [SysOperationRail(), coding_memory_rail]
+                        if self.uses_jiuwen_coding_memory():
+                            guard = self._build_memory_forbidden_rail()
+                            if guard is not None:
+                                code_agent_rails.append(guard)
+                    code_spec = build_code_agent_config(
+                        parent_model,
+                        workspace=workspace,
+                        sys_operation=sys_operation,
+                        language=resolved_language,
+                        rails=code_agent_rails,
+                        max_iterations=parse_int(
+                            code_agent_cfg.get("max_iterations"),
+                            parse_int(react_cfg.get("max_iterations"), 1000),
+                        ),
+                        **self._code_agent_graph_kwargs(config_base),
+                    )
+                    if on_code_agent:
+                        code_spec.factory_kwargs["auto_create_workspace"] = False
+                    else:
+                        code_spec.factory_kwargs = {"auto_create_workspace": False}
+                    return code_spec
+
+                roster.add("code_agent", build_code_agent)
 
             # browser_agent
             browser_agent_cfg = subagents_cfg.get("browser_agent")
 
             if browser_enabled:
-                if not str(os.getenv("BROWSER_DRIVER") or "").strip():
-                    os.environ["BROWSER_DRIVER"] = "managed"
-                    logger.info(
-                        "[JiuwenSwarmCodeAdapter] browser subagent enabled without BROWSER_DRIVER; "
-                        "defaulting to managed mode"
-                    )
-                browser_spec = build_browser_agent_config(
-                    model,
-                    workspace=workspace,
-                    sys_operation=sys_operation,
-                    language=resolved_language,
-                    max_iterations=parse_int(
-                        browser_agent_cfg.get("max_iterations") if isinstance(browser_agent_cfg, dict) else None,
-                        DEFAULT_BROWSER_AGENT_MAX_ITERATIONS,
-                    ),
-                    # Feeds the Web subagent panel's tool activity (issue #8637).
-                    rails=[SubagentToolActivityRail()],
-                )
-                from jiuwenswarm.common.browser_config import (
-                    apply_browser_decision_config,
-                )
 
-                apply_browser_decision_config(browser_spec, config_base)
-                if self._prepare_session_browser_runtime(browser_spec):
-                    browser_spec.factory_kwargs["auto_create_workspace"] = False
-                    subagents.append(browser_spec)
+                def build_browser_agent(parent_model: Model) -> Any:
+                    if not str(os.getenv("BROWSER_DRIVER") or "").strip():
+                        os.environ["BROWSER_DRIVER"] = "managed"
+                        logger.info(
+                            "[JiuwenSwarmCodeAdapter] browser subagent enabled without BROWSER_DRIVER; "
+                            "defaulting to managed mode"
+                        )
+                    browser_spec = build_browser_agent_config(
+                        parent_model,
+                        workspace=workspace,
+                        sys_operation=sys_operation,
+                        language=resolved_language,
+                        max_iterations=parse_int(
+                            browser_agent_cfg.get("max_iterations") if isinstance(browser_agent_cfg, dict) else None,
+                            DEFAULT_BROWSER_AGENT_MAX_ITERATIONS,
+                        ),
+                        # Feeds the Web subagent panel's tool activity (issue #8637).
+                        rails=[SubagentToolActivityRail()],
+                    )
+                    from jiuwenswarm.common.browser_config import (
+                        apply_browser_decision_config,
+                    )
+
+                    apply_browser_decision_config(browser_spec, config_base)
+                    if self._prepare_session_browser_runtime(browser_spec):
+                        browser_spec.factory_kwargs["auto_create_workspace"] = False
+                        return browser_spec
+                    return None
+
+                roster.add("browser_agent", build_browser_agent)
 
             # cua_agent (desktop automation via screenshots + real input) — 按配置启用
             cua_agent_cfg = subagents_cfg.get("cua_agent")
@@ -2883,28 +2920,38 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                     "and cua_agent sees the screen only through screenshots"
                 )
             elif is_cua_agent_enabled(cua_agent_cfg):
-                cua_spec = build_cua_agent_config(
-                    model,
-                    card=build_cua_agent_card(resolved_language),
-                    workspace=workspace,
-                    sys_operation=sys_operation,
-                    language=resolved_language,
-                    max_iterations=parse_int(
-                        cua_agent_cfg.get("max_iterations"),
-                        DEFAULT_CUA_AGENT_MAX_ITERATIONS,
-                    ),
-                    rails=[SubagentToolActivityRail()],
-                    **resolve_cua_factory_options(cua_agent_cfg),
-                )
-                if cua_spec is not None:
-                    cua_spec.factory_kwargs["auto_create_workspace"] = False
-                    subagents.append(cua_spec)
+
+                def build_cua_agent(parent_model: Model) -> Any:
+                    cua_spec = build_cua_agent_config(
+                        parent_model,
+                        card=build_cua_agent_card(resolved_language),
+                        workspace=workspace,
+                        sys_operation=sys_operation,
+                        language=resolved_language,
+                        max_iterations=parse_int(
+                            cua_agent_cfg.get("max_iterations"),
+                            DEFAULT_CUA_AGENT_MAX_ITERATIONS,
+                        ),
+                        rails=[SubagentToolActivityRail()],
+                        **resolve_cua_factory_options(cua_agent_cfg),
+                    )
+                    if cua_spec is not None:
+                        cua_spec.factory_kwargs["auto_create_workspace"] = False
+                    return cua_spec
+
+                roster.add("cua_agent", build_cua_agent)
 
         # ── 自定义 agent 不加入 deep_config.subagents ──
         # Code 模式下，自定义 agent 由 CodeAgentRail 的 Agent 工具管理，
         # 不走 SubagentRail 的 subagent_spawn / task_tool 路径。
         # （agent 模式仍由 interface_deep.py 的 _load_custom_subagents 管理）
+        return roster, False
 
+    def _finalize_configured_subagents(
+            self,
+            subagents: list[Any],
+            should_add_general_purpose: bool,
+    ) -> tuple[list[Any] | None, bool]:
         logger.debug(
             "[JiuwenSwarmCodeAdapter] react.subagents resolved specs=%s",
             [

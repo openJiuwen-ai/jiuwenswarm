@@ -403,7 +403,7 @@ class UserTurn:
         if self._prompt_channel() == "agent_session":
             return []
         from jiuwenswarm.common.builtin_skills import with_builtin_catalog
-        from jiuwenswarm.common.utils import get_agent_skills_dir
+        from jiuwenswarm.common.paths import get_agent_skills_dir
 
         if self.skills:
             return with_builtin_catalog(list(self.skills), get_agent_skills_dir())

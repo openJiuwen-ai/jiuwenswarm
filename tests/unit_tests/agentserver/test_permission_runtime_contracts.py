@@ -30,7 +30,6 @@ from openjiuwen.harness.rails.interrupt.interrupt_base import (
 from openjiuwen.harness.rails.security.tool_security_rail import (
     PermissionInterruptRail,
 )
-from openjiuwen.harness.security.core import PermissionEngine
 from openjiuwen.harness.security.host import ToolPermissionHost
 from openjiuwen.harness.security.models import PermissionLevel
 
@@ -327,19 +326,26 @@ async def test_latest_openjiuwen_file_guard_combines_native_path_matrix(
         workspace_root=workspace_root,
         denied_root=denied_root,
     )
-    engine = PermissionEngine(config=config, workspace_root=workspace_root)
+    # P4 后判定面由 agent_shield manager 承接；workspace_root 经 runtime.* 键发布。
+    config["runtime"] = {"workspace_root": workspace_root.as_posix()}
+    from agent_shield.tool_permission import get_permission_manager
 
-    workspace_result = await engine.check_permission(
+    manager = get_permission_manager()
+
+    workspace_result = await manager.check_permission(
         "write_file",
         {"path": (workspace_root / "report.md").as_posix(), "content": "ok"},
+        config=config,
     )
-    external_result = await engine.check_permission(
+    external_result = await manager.check_permission(
         "write_file",
         {"path": (tmp_path / "external" / "report.md").as_posix(), "content": "ask"},
+        config=config,
     )
-    denied_result = await engine.check_permission(
+    denied_result = await manager.check_permission(
         "write_file",
         {"path": (denied_root / "report.md").as_posix(), "content": "deny"},
+        config=config,
     )
 
     assert workspace_result.permission == PermissionLevel.ALLOW
@@ -408,10 +414,18 @@ async def test_failed_file_guard_persistence_rolls_back_live_engine(
         ),
     )
     args = {"path": external_path.as_posix(), "content": "blocked"}
-    before = await rail._engine.check_permission("write_file", args)
+    # P3-2：rail 不再持有 _engine；rollback 契约经 manager 按 rail key 判定。
+    from agent_shield.tool_permission import get_permission_manager
+
+    manager = get_permission_manager()
+
+    async def _check():
+        return await manager.check_permission("write_file", args, key=rail.permission_key)
+
+    before = await _check()
 
     persisted = rail._persist_allow_always("write_file", args)
-    after = await rail._engine.check_permission("write_file", args)
+    after = await _check()
 
     assert before.permission == PermissionLevel.ASK
     assert persisted is False

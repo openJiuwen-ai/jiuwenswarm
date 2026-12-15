@@ -21,6 +21,7 @@ from jiuwenswarm.runtime.mcp_references import (
     McpReferenceValidationError,
     validate_mcp_references,
 )
+from jiuwenswarm.common import paths
 
 
 PROJECT_ROOT = Path(__file__).parents[3]
@@ -164,7 +165,6 @@ def test_default_loaders_use_yaml_config_and_read_only_runtime_state(
     tmp_path: Path,
 ) -> None:
     from jiuwenswarm.common import config  # pylint: disable=import-outside-toplevel
-    from jiuwenswarm.common import utils  # pylint: disable=import-outside-toplevel
 
     calls: list[str] = []
 
@@ -173,7 +173,7 @@ def test_default_loaders_use_yaml_config_and_read_only_runtime_state(
         return ({"name": "default-source"},)
 
     monkeypatch.setattr(config, "get_config_yaml_mcp_servers", load_config)
-    monkeypatch.setattr(utils, "get_workspace_dir", lambda: tmp_path)
+    monkeypatch.setattr(paths, "get_workspace_dir", lambda: tmp_path)
     state_path = tmp_path / "mcp" / "state.json"
     state_path.parent.mkdir()
     state_path.write_text(
@@ -193,7 +193,6 @@ def test_default_state_loader_reports_corruption_without_leaking_path(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     from jiuwenswarm.common import config  # pylint: disable=import-outside-toplevel
-    from jiuwenswarm.common import utils  # pylint: disable=import-outside-toplevel
 
     secret_marker = "private-token-state-path"
     workspace = tmp_path / secret_marker
@@ -201,7 +200,7 @@ def test_default_state_loader_reports_corruption_without_leaking_path(
     state_path.parent.mkdir(parents=True)
     state_path.write_text("{not-json", encoding="utf-8")
     monkeypatch.setattr(config, "get_config_yaml_mcp_servers", lambda: ())
-    monkeypatch.setattr(utils, "get_workspace_dir", lambda: workspace)
+    monkeypatch.setattr(paths, "get_workspace_dir", lambda: workspace)
 
     with pytest.raises(McpReferenceInventoryError) as captured:
         validate_mcp_references(["known"])
@@ -220,14 +219,13 @@ def test_default_state_loader_reports_unreadable_state_without_leaking_path(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     from jiuwenswarm.common import config  # pylint: disable=import-outside-toplevel
-    from jiuwenswarm.common import utils  # pylint: disable=import-outside-toplevel
 
     secret_marker = "private-unreadable-state-path"
     workspace = tmp_path / secret_marker
     state_path = workspace / "mcp" / "state.json"
     state_path.mkdir(parents=True)
     monkeypatch.setattr(config, "get_config_yaml_mcp_servers", lambda: ())
-    monkeypatch.setattr(utils, "get_workspace_dir", lambda: workspace)
+    monkeypatch.setattr(paths, "get_workspace_dir", lambda: workspace)
 
     with pytest.raises(McpReferenceInventoryError) as captured:
         validate_mcp_references(["known"])

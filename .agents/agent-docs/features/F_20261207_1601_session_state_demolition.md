@@ -33,7 +33,7 @@ designs:
 
 ## 依据与关系
 
-本次按 [分层设计](../designs/active/D-20261207-1057-session-execution-state-boundaries/design.md) 开工。先复核了 `docs/session-processing-state-regression-review.md`、SDD-0029 和现有 Worker、Web 代码。历史文档中关于 `chat.final` 只是输出段、Team persistent stream 不等于 execution、客户端不得自己判断会话终态的边界仍有效；本记录续写本次实施过程，不改写历史故障档案。
+本次按 [分层设计](../designs/active/D_20261207_1057_session-execution-state-boundaries/design.md) 开工。先复核了 `docs/session-processing-state-regression-review.md`、SDD-0029 和现有 Worker、Web 代码。历史文档中关于 `chat.final` 只是输出段、Team persistent stream 不等于 execution、客户端不得自己判断会话终态的边界仍有效；本记录续写本次实施过程，不改写历史故障档案。
 
 ## 已实施的拆除
 

@@ -114,7 +114,7 @@ class MemoryPortalService:
         self._binding = self._registry.select(self._configuration, default_agent)
         if self._binding is not None:
             return self._binding
-        provider = self._factory(config, default_agent)
+        provider = await asyncio.to_thread(self._factory, config, default_agent)
         self._owned = provider
         try:
             await provider.initialize(**memory_provider_identity(config, default_agent))
@@ -216,7 +216,7 @@ _services: dict[str, MemoryPortalService] = {}
 
 
 def get_memory_portal_service() -> MemoryPortalService:
-    from jiuwenswarm.common.utils import get_user_workspace_dir
+    from jiuwenswarm.common.paths import get_user_workspace_dir
     from jiuwenswarm.server.runtime.managed_memory_http import open_bundled_memory_portal
 
     home = str(get_user_workspace_dir())
