@@ -2515,7 +2515,7 @@
         "follow_up": "follow_up: process after the current task",
         "abort": "abort: stop immediately",
         "drop": "drop: discard",
-        "legacy": "legacy: Jev unavailable; original behavior"
+        "legacy": "No Jev decision was available. Default delivery rules apply. Check your Jev configuration and remaining quota."
       }
     },
     "members": "Team Members",

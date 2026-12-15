@@ -44,8 +44,10 @@ test('broadcast preserves independent receiver decisions', () => {
     alice: { mode: 'steer', handled: true },
     bob: { mode: 'follow_up', handled: false },
     carol: { mode: 'drop', handled: true },
+    dana: { mode: 'legacy', handled: false },
   } } });
   for (const value of ['alice', 'bob', 'carol', 'steer', 'follow_up', 'drop']) assert.ok(html.includes(value));
+  assert.match(html, /dana: team.delivery.modes.legacy · team.delivery.pending/);
   assert.match(html, /team.delivery.pending/);
 });
 
