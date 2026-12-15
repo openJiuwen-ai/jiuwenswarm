@@ -14,6 +14,8 @@ generated: true
 
 | 模块 |
 |---|
+| [agent-runtime](#module-agent-runtime) |
+| [extension-runtime](#module-extension-runtime) |
 | [agent-gateway/agent_gateway/channel_manager/web](#module-agent-gateway-agent_gateway-channel_manager-web) |
 | [agent-runtime/applications/manager/identity_center](#module-agent-runtime-applications-manager-identity_center) |
 | [agent_gateway/channel_manager/web](#module-agent_gateway-channel_manager-web) |
@@ -23,7 +25,6 @@ generated: true
 | [deploy/yuanrong](#module-deploy-yuanrong) |
 | [docker/jiuwenswarm-ee](#module-docker-jiuwenswarm-ee) |
 | [docs](#module-docs) |
-| [extension-runtime](#module-extension-runtime) |
 | [gateway/channel_manager/web](#module-gateway-channel_manager-web) |
 | [jiuwenswarm](#module-jiuwenswarm) |
 | [jiuwenswarm/agents/harness](#module-jiuwenswarm-agents-harness) |
@@ -165,14 +166,6 @@ generated: true
 |---|---|---|---|---|
 | [F_20261104_1225_npc-team-member-sessions](F_20261104_1225_npc-team-member-sessions.md) | F | NPC 主从会话与成员咨询 | kdgmpw | [D-20261104-1141-npc-team-member-sessions](../designs/active/D-20261104-1141-npc-team-member-sessions/design.md) |
 | [F_20261120_1707_multica_acp](F_20261120_1707_multica_acp.md) | F | Multica 本地 ACP 运行时接入 | alan_cheng | 无独立 D：DEV-3 的首版接入方案记录在事项讨论中。 |
-
-<a id="module-extension-runtime"></a>
-
-## extension-runtime
-
-| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
-|---|---|---|---|---|
-| [F_20261214_1520_request-method](F_20261214_1520_request-method.md) | F | request.method / ops.request.method 自定义方法分发 | 刘瑜 | 无独立 D：用户明确要求在 develop 实现自定义方法命名空间；沿用既有 EventBus 与 Ops Builder，不另设独立架构设计或审批结论。 |
 
 <a id="module-gateway-channel_manager-web"></a>
 
@@ -371,6 +364,7 @@ generated: true
 |---|---|---|---|---|
 | [F_20261119_1624_beta3-extensions-develop-port](F_20261119_1624_beta3-extensions-develop-port.md) | F | beta3 扩展能力线性迁入 develop | lizhiyuan | 无独立 D：按用户明确确认的逐笔迁移、保留 develop 行为和 Gateway 跨仓边界执行；本次没有另立设计，原扩展契约沿用模块内规约。 |
 | [F_20261125_1245_memory-portal-team-migration](F_20261125_1245_memory-portal-team-migration.md) | F | 共享文档 Runtime 下的记忆 Portal 接入迁移 | Wang Tao | 无独立 D：无独立设计文档；本文记录 Portal 接入、页面开关及共享 Runtime 的设计取舍。 |
+| [F_20261130_1549_tool-undo-drawer](F_20261130_1549_tool-undo-drawer.md) | F | 工具撤销清单的摘要与命令详情 | Song Haoran | D-20261129-1937-tool-undo（非本仓或待定位） |
 | [F_20261201_1515_enterprise-link-mtls](F_20261201_1515_enterprise-link-mtls.md) | F | 企业 full 部署的内部链路 mTLS | Haoqiang Wang | 无独立 D：根据已确认的企业 full、HTTP/SSE 和共用 19000 范围迁移 dev-stable 的链路能力。 |
 | [F_20261205_1817_user-backend-passthrough](F_20261205_1817_user-backend-passthrough.md) | F | 企业版 user-backend 的数据路径改为原样转发 | yechenzhen | 无独立 D：依据跨仓设计实施，设计在 agent-gateway 仓库 D-20261205-1646-enterprise-user-plane-auth（.agents/agent-docs/designs/active/D-20261205-1646-enterprise-user-plane-auth/design.md）及其二期实现计划 G2 到 G6、W1，本仓不另建设计。 |
 
@@ -423,6 +417,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261209_1537_design-dead-code-cleanup](F_20261209_1537_design-dead-code-cleanup.md) | F | Design 废弃编排、旧入口与状态通信清理 | 一个不留意 | 无独立 D：用户明确授权分析、迭代清理 Design 死代码并推送分支；沿用现有运行契约，无独立设计。 |
+| [F_20261207_1220_webui-package-local-storage](F_20261207_1220_webui-package-local-storage.md) | F | 页内插件本地存储与设置项挂载 | xiaoyao42 | 无独立 D：延续 0.2.10 拆分方案 A9 和已有设置槽位规约，按 07 分块评审确认的职责实施。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-features-settings"></a>
 
@@ -571,6 +566,9 @@ generated: true
 |---|---|---|---|---|
 | [F_20261119_1624_beta3-extensions-develop-port](F_20261119_1624_beta3-extensions-develop-port.md) | F | beta3 扩展能力线性迁入 develop | lizhiyuan | 无独立 D：按用户明确确认的逐笔迁移、保留 develop 行为和 Gateway 跨仓边界执行；本次没有另立设计，原扩展契约沿用模块内规约。 |
 | [F_20261207_1540_session-state](F_20261207_1540_session-state.md) | F | session.state / ops.session.state 会话运行状态只读查询 | 刘瑜 | 无独立 D：用户已确认本地《会话状态查询方案.html》的 01、04、05、06、08 节并要求开发；没有独立 D 标识，不补造历史设计编号。 |
+| [F_20261207_1220_webui-package-local-storage](F_20261207_1220_webui-package-local-storage.md) | F | 页内插件本地存储与设置项挂载 | xiaoyao42 | 无独立 D：延续 0.2.10 拆分方案 A9 和已有设置槽位规约，按 07 分块评审确认的职责实施。 |
+| [F_20261208_1630_session-tag](F_20261208_1630_session-tag.md) | F | session.tag / ops.session.tag 当前会话标签写入与重命名 | 刘瑜 | 无独立 D：按 2026-12-08 用户确认的本地 HTML 方案实施；无独立编号 D 文档。添加、删除及用户后续追加的原子重命名共用一个带 action 的 Ops/Event，列表查询与筛选排除。 |
+| [F_20261208_1630_session-tags](F_20261208_1630_session-tags.md) | F | session.tags / ops.session.tags 当前会话标签查询 | 刘瑜 | 无独立 D：按 2026-12-08 用户确认的会话标签 HTML 方案实施；无独立编号 D 文档。范围为当前会话标签读取、添加、删除及用户追加的原子重命名。 |
 
 <a id="module-jiuwenswarm-extensions_v2-webui"></a>
 
@@ -663,6 +661,7 @@ generated: true
 | [F_20261202_1605_ptc-mode-p0](F_20261202_1605_ptc-mode-p0.md) | F | PTC 模式 P0 实施（I-01～I-04：模式矩阵、入口闸门、主进程内嵌 V8 运行时与双通道历史隔离） | yangzequ | [D-20261202-1105-ptc-mode](../designs/active/D-20261202-1105-ptc-mode/design.md) |
 | [F_20261205_0004_session-model-mode](F_20261205_0004_session-model-mode.md) | F | 会话 Auto/Manual 选模模式持久化 | slichengsong | 无独立 D：依据 spec-home 的 specs/2026-12-02/01-auto-model-routing.md 实施，该跨仓设计未分配 D 标识。 |
 | [F_20261207_1816_im-tui-document-memory](F_20261207_1816_im-tui-document-memory.md) | F | TUI 与 IM 适配 Jiuwen 文档记忆 | Wang Tao | 无独立 D：依据用户确认的 IM/TUI 接入方案；未另建受管 D 文档。IM 保留原能力，不扩展项目管理，TUI 不包含跨机器直连适配。 |
+| [F_20261208_1655_revert-session-purge](F_20261208_1655_revert-session-purge.md) | F | 永久删除聊天时清理撤销快照 | Song Haoran | D-20261129-1937-tool-undo（非本仓或待定位） |
 
 <a id="module-jiuwenswarm-runtime-tool_calls"></a>
 
@@ -745,9 +744,11 @@ generated: true
 | [F_20261121_0906_swarmchat-auto-reply](F_20261121_0906_swarmchat-auto-reply.md) | F | SwarmChat 群成员自动判断回复实施记录 | weichenhao | [D-20261120-1701-swarmchat-auto-reply](../designs/proposals/D-20261120-1701-swarmchat-auto-reply/design.md) |
 | [F_20261123_1801_team-worker-automatic-recovery](F_20261123_1801_team-worker-automatic-recovery.md) | F | Worker 换代后自动恢复原 Team 并补足事故取证 | MengHan18 | 无独立 D：按用户确认的故障恢复任务清单实施；沿用现有 Runtime、Session Coordinator、lifecycle 与 SDK 检查点，无独立 D 文档。 |
 | [F_20261125_1245_memory-portal-team-migration](F_20261125_1245_memory-portal-team-migration.md) | F | 共享文档 Runtime 下的记忆 Portal 接入迁移 | Wang Tao | 无独立 D：无独立设计文档；本文记录 Portal 接入、页面开关及共享 Runtime 的设计取舍。 |
+| [F_20261130_1549_tool-undo-drawer](F_20261130_1549_tool-undo-drawer.md) | F | 工具撤销清单的摘要与命令详情 | Song Haoran | D-20261129-1937-tool-undo（非本仓或待定位） |
 | [F_20261202_1605_ptc-mode-p0](F_20261202_1605_ptc-mode-p0.md) | F | PTC 模式 P0 实施（I-01～I-04：模式矩阵、入口闸门、主进程内嵌 V8 运行时与双通道历史隔离） | yangzequ | [D-20261202-1105-ptc-mode](../designs/active/D-20261202-1105-ptc-mode/design.md) |
 | [F_20261204_1150_tool-call-timeout](F_20261204_1150_tool-call-timeout.md) | F | Swarm 单工具超时配置接入 | lizhiyuan | 无独立 D：依据用户桌面 design.md 第二部分及会话最终确认实施；旧未提交提案不作为本次提交内容。 |
 | [F_20261209_1122_plugin-package-api-v2](F_20261209_1122_plugin-package-api-v2.md) | F | Agent 插件接口 v2 | ray_le | 无独立 D：接口契约整理，无独立设计文档；依据 2026-12-08 v2.4 接口文档并与实现核对。 |
+| [F_20261208_1655_revert-session-purge](F_20261208_1655_revert-session-purge.md) | F | 永久删除聊天时清理撤销快照 | Song Haoran | D-20261129-1937-tool-undo（非本仓或待定位） |
 
 <a id="module-jiuwenswarm-server-runtime-agent_adapter"></a>
 
@@ -836,6 +837,8 @@ generated: true
 | [F_20261208_1650_server-memory-equivalent-changes](F_20261208_1650_server-memory-equivalent-changes.md) | F | Server 首批等价内存优化 | kdgmpw | [D-20261208-1641-server-memory-optimization](../designs/proposals/D-20261208-1641-server-memory-optimization/design.md) |
 | [F_20261209_0920_committed-history-memory](F_20261209_0920_committed-history-memory.md) | F | 已提交会话历史的读取峰值优化 | kdgmpw | [D-20261208-1641-server-memory-optimization](../designs/proposals/D-20261208-1641-server-memory-optimization/design.md) |
 | [F_20261207_1540_session-state](F_20261207_1540_session-state.md) | F | session.state / ops.session.state 会话运行状态只读查询 | 刘瑜 | 无独立 D：用户已确认本地《会话状态查询方案.html》的 01、04、05、06、08 节并要求开发；没有独立 D 标识，不补造历史设计编号。 |
+| [F_20261208_1630_session-tag](F_20261208_1630_session-tag.md) | F | session.tag / ops.session.tag 当前会话标签写入与重命名 | 刘瑜 | 无独立 D：按 2026-12-08 用户确认的本地 HTML 方案实施；无独立编号 D 文档。添加、删除及用户后续追加的原子重命名共用一个带 action 的 Ops/Event，列表查询与筛选排除。 |
+| [F_20261208_1630_session-tags](F_20261208_1630_session-tags.md) | F | session.tags / ops.session.tags 当前会话标签查询 | 刘瑜 | 无独立 D：按 2026-12-08 用户确认的会话标签 HTML 方案实施；无独立编号 D 文档。范围为当前会话标签读取、添加、删除及用户追加的原子重命名。 |
 
 <a id="module-jiuwenswarm-server-runtime-skill"></a>
 
@@ -893,3 +896,21 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261113_1040_del-ut-slim](F_20261113_1040_del-ut-slim.md) | F | develop 测试库瘦身第一批：删除 agent-gateway 镜像测试层与死代码副本 | kdgmpw | 无独立 D：基于会话内对 develop 测试库的两轮静态扫描（10 个分组深扫 + 17,316 个用例级 AST 指纹比对）与上游 agent-gateway 仓的逐字节校验，用户在会话中直接确认执行，无独立设计编号。 |
+
+<a id="module-agent-runtime"></a>
+
+## agent-runtime
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261214_1520_request-method](F_20261214_1520_request-method.md) | F | request.method / ops.request.method 自定义方法分发 | 刘瑜 | 无独立 D：用户明确要求在 develop 实现自定义方法命名空间；沿用既有 EventBus 与 Ops Builder，不另设独立架构设计或审批结论。 |
+| [F_20261215_1040_chat-params](F_20261215_1040_chat-params.md) | F | chat.params 聊天自定义参数特性与实施 | 刘瑜 | 无独立 D：按 2026-12-15 会话确认的 chat.send 自定义参数 HTML 方案开发第一版，无独立 D 文档；只实现 Event，不增加读取 Ops。 |
+
+
+<a id="module-extension-runtime"></a>
+
+## extension-runtime
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261215_1040_chat-params](F_20261215_1040_chat-params.md) | F | chat.params 聊天自定义参数特性与实施 | 刘瑜 | 无独立 D：按 2026-12-15 会话确认的 chat.send 自定义参数 HTML 方案开发第一版，无独立 D 文档；只实现 Event，不增加读取 Ops。 |

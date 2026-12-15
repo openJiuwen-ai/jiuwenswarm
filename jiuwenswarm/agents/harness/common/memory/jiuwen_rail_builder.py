@@ -58,9 +58,10 @@ import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from importlib.util import find_spec
 from copy import deepcopy
 from dataclasses import dataclass, field
+from importlib.resources import files
+from importlib.util import find_spec
 from inspect import signature
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -185,9 +186,13 @@ def supports_local_memory() -> bool:
     """Check the installed adapter and service capabilities without starting memory."""
     try:
         from jiuwen_memory_adapter.jiuwenswarm.agent_memory_provider import AgentMemoryMemoryProvider
+        from jiuwen_memory_entry.local.install import swarm_installation_credentials_valid
+        from jiuwen_memory_entry.local.client import ServiceClient
 
         return (
             callable(getattr(AgentMemoryMemoryProvider, "local_collective_membership", None))
+            and callable(swarm_installation_credentials_valid)
+            and callable(getattr(ServiceClient, "update_model_defaults", None))
             and find_spec("jiuwen_memory_entry.local") is not None
         )
     except ImportError:
@@ -879,6 +884,7 @@ def _instantiate_memory_provider(
             return super()._ensure_client()
 
         async def initialize(self, **kwargs: Any) -> None:
+            was_initialized = self.is_initialized
             if markdown_root:
                 _archive_stock_memory_template(markdown_root)
             try:
@@ -887,6 +893,15 @@ def _instantiate_memory_provider(
                 if options.get("managed_http"):
                     await self.shutdown()
                 raise
+            if self.is_initialized and not was_initialized and options.get("connection") == "local":
+                from jiuwenswarm.common.config import get_config
+                from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
+
+                try:
+                    host_config = await asyncio.to_thread(get_config)
+                    managed_memory_http.schedule_default_model(host_config)
+                except Exception as exc:  # Model updates must not prevent memory use.
+                    logger.warning("Local memory model scheduling failed (%s)", type(exc).__name__)
             if self.is_initialized and scene != "team" and portal.get("enabled", True):
                 bound = self.bound_scope()
                 expected = get_jiuwen_memory_scope(config)
@@ -909,7 +924,27 @@ def _instantiate_memory_provider(
 
         def get_tool_schemas(self) -> list[dict[str, Any]]:
             schemas = deepcopy(super().get_tool_schemas())
+            continuity_guidance = ""
+            if options.get("connection") == "local":
+                try:
+                    continuity_guidance = files("jiuwenswarm").joinpath(
+                        "resources/agent/workspace/memory/continuity_task.md"
+                    ).read_text(encoding="utf-8").strip()
+                except (OSError, ModuleNotFoundError) as exc:
+                    logger.warning(
+                        "[JiuwenRailBuilder] continuity task guidance unavailable: %s",
+                        type(exc).__name__,
+                    )
+                    continuity_guidance = ""
             for schema in schemas:
+                if (
+                    continuity_guidance
+                    and schema.get("name") == "agent_memory_continuity_task"
+                ):
+                    description = schema.get("description", "").strip()
+                    if description:
+                        description += "\n\n"
+                    schema["description"] = f"{description}{continuity_guidance}"
                 project = schema.get("parameters", {}).get("properties", {}).get("project")
                 if schema.get("name") in _PROJECT_TOOLS and isinstance(project, dict):
                     project["description"] = (

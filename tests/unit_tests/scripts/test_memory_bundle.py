@@ -124,6 +124,7 @@ def test_collection_scope_covers_security_and_excludes_optional_model_backends()
     packages = memory_bundle.MEMORY_RUNTIME_PACKAGES
     modules = memory_bundle.MEMORY_RUNTIME_MODULES
     assert "jiuwen_memory.common.security" in packages
+    assert "jiuwen_memory_entry.local" in packages
     assert "jiuwen_memory.common.trace.trace_impl" in packages
     assert "jiuwen_memory.common.normalizer.normalizer_impl" in packages
     assert "jiuwen_memory.storage.shadow_impl.sqlite_shadow_index" in modules
@@ -132,6 +133,18 @@ def test_collection_scope_covers_security_and_excludes_optional_model_backends()
     assert "jiuwen_memory.storage.kv_impl.encrypted_kv_store" in modules
     assert "jiuwen_memory" not in packages
     assert not any("bge" in name or "spacy" in name or "milvus" in name for name in modules)
+
+
+def test_local_bundle_verifier_creates_config_without_starting_a_service(tmp_path, monkeypatch):
+    from jiuwen_memory_entry.local import discovery
+
+    def unexpected_start(*_args, **_kwargs):
+        raise AssertionError("Bundle verification must not start a Local service")
+
+    monkeypatch.setattr(discovery, "ensure_service", unexpected_start)
+    verifier.verify_local_memory_bundle(tmp_path)
+    assert (tmp_path / "local" / "service.yaml").is_file()
+    assert not (tmp_path / "local" / "run" / "service.json").exists()
 
 
 def test_frozen_failure_preserves_diagnostics_without_logging(monkeypatch, tmp_path):

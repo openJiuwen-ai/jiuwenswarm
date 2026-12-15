@@ -27,7 +27,7 @@ design_note: 用户明确要求在 develop 实现自定义方法命名空间；�
 
 ## 1. 范围、状态与依据
 
-基于 develop ab99d682106becb9128e29edd0e31f1274ae939c 开发。主责规约为 [S_24_request-method](../specs/jiuwenswarm/extensions_v2/S_24_request-method.md)。专项测试已执行，最终回归与证据在第 8 节维护。
+基于 develop ab99d682106becb9128e29edd0e31f1274ae939c 开发。主责规约为 [S_25_request-method](../specs/jiuwenswarm/extensions_v2/S_25_request-method.md)。专项测试已执行，最终回归与证据在第 8 节维护。
 
 交付一个事件 request.method 和一个异步 Ops：ops.request.method(method, args=None)。它们为插件自定义方法提供同一条分发链；不是将任意字符串转交现有宿主 RPC、Python 函数或系统命令。保持 Core、Gateway、前端与依赖不变。
 
@@ -229,11 +229,23 @@ python -m pytest tests/unit_tests/extensions_v2/test_request_method.py tests/uni
 
 ## 8.1 收敛索引范围并同步 develop（2026-12-14）
 
-按用户要求保留目标 develop `b202a324ecdcf777564289c0520d11923bde302e` 的全部原有索引内容，只登记本 PR 的 F_20261214_1520_request-method 和 S_24_request-method。根总索引新增 12 行，F/S 分类索引各新增 9 行，三份文件均无删除行、无既有行替换。新增条目使用仓库渲染函数从源 frontmatter 生成；保留原导航、模块分组、文档映射、条目顺序及署名，不把旧索引清理夹带到本特性。
+按用户要求保留目标 develop `b202a324ecdcf777564289c0520d11923bde302e` 的全部原有索引内容，只登记本 PR 的 F_20261214_1520_request-method 和 request.method 规约（本轮编号迁移见第 8.2 节）。根总索引新增 12 行，F/S 分类索引各新增 9 行，三份文件均无删除行、无既有行替换。新增条目使用仓库渲染函数从源 frontmatter 生成；保留原导航、模块分组、文档映射、条目顺序及署名，不把旧索引清理夹带到本特性。
 
 同步 develop 后，相关回归 **511 项通过，无失败、错误或跳过**，覆盖 18 个测试文件；包括初版 17 个文件以及已合入的 session.state 专项。依赖版本与第 8 节相同，方法/参数/结果公共契约不变。初版 464 项保留对应旧候选的含义，不代替本轮验证。
 
 索引逐行比较确认目标分支原内容完整保留；仓库引用检查与目标基线同为 29 条既有诊断，本次新增 0 条。完整 --check 仍被目标分支既有 design_note 缺失阻断；本次按用户要求保留布局，不执行整仓重生成。证据位于原工作区 `artifacts/index-scope-correction-20261214/request/` 的 index-proof.json、verified/pytest.xml、pytest.log 及 verification.json。
+
+## 8.2 适配最新 develop 与 CodeCheck（2026-12-15）
+
+同步 develop `7f2156e684041bc4179abb321d34f0853485bc8c`，合并启动装配与测试夹具中的参数冲突：同时保留 `request_invocation_guard` 与 `tag_service`，延续已合入的 chat.params 和会话标签装配。示例 ZIP 的安装测试夹具同样传递这两个参数。
+
+`normalize_request_output()` 将错误码校验和错误消息校验拆开，消除 G.CTL.03 单个 if 包含过多布尔条件的问题。仍要求错误码匹配原正则、消息为去除首尾空白后 1～512 字的字符串，保留额外字段拒绝和 `INVALID_METHOD_RESULT` 语义。新增 7 项错误码类型/长度、消息类型/长度及合法边界回归。
+
+develop 已使用 `S_24_chat-params`，因此本 PR 规约改为 `S_25_request-method`，文件名、frontmatter id、特性引用与索引条目一并更新。保留目标分支三份索引的所有原有行；根索引仅新增 12 行，features/specs 分类索引各新增 1 行，并复用现有 extension-runtime 分组，避免 union 合并后的重复锚点。
+
+Windows / Python 3.11 本轮回归 **784 项通过，无失败、错误或跳过**，覆盖 23 个测试文件；其中 request.method 与真实安装包专项为 65 项。范围包括装配、session.state/tag/authorize/start/compact、chat.params、七查询、历史/用量、斜杠命令和包管理。依赖源码按当前 develop 固定版本加载：Core `6b29a03ff3c294ea74aaf45187e7eb941ca40f7f`、Gateway `6c9e2921df5b5dbd01f09bcc8eb02781906d12e9`、协议 `908fe95eef6d43fcc702bb6ecada1845abfef01f`、Runtime foundation `70548ece15a0080da705237ae5900883678f1940`。使用隔离数据目录及 Windows 测试布局适配；相关 Web 依赖来自私有目录，未修改用户全局环境。
+
+三份索引逐行比较确认只有插入；本候选与 develop 的引用诊断同为 31 条，新增 0 条。完整文档 `--check` 仍由 develop 原有 MCP 文档缺少 design_note 阻断；该文件与目标分支相同，本 PR 不修改它。证据保存在本地 `D:\work_space\.codex-temp\request-method-20261214\conflict-codecheck-20261215\` 的 `verified/pytest.xml`、`verified/pytest.log`、`index-proof.json` 和 `references-proof.json`。本轮属于进程内真实插件安装、装配与 EventBus 验证，远端 CodeCheck/CI 结果以推送后的实际运行报告为准。
 
 ## 9. 交付范围与限制
 

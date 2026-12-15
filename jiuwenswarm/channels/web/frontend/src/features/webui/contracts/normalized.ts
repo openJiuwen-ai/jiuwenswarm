@@ -4,13 +4,22 @@
  */
 
 import type { WebUIPreferenceBinding } from './wire.ts';
+import type { WebUISlotScope } from '../catalog/types.ts';
 
 export interface WebUINormalizedTarget {
+  /** Runtime address: the chat id, the draft key, or empty for an application instance. */
   sessionId: string;
   slotId: string;
   packageId: string;
   instanceKey: string;
-  scope?: 'session' | 'application';
+  scope?: WebUISlotScope;
+  /** Set for an instance rendered by a package running in this page; absent for service frames. */
+  source?: 'page';
+  /**
+   * The declared view a page instance was rendered for. Two views of one package may use the same
+   * instance key in one slot; the view keeps their instances apart.
+   */
+  viewId?: string;
 }
 
 export interface WebUINormalizedAction {
@@ -61,9 +70,13 @@ export type WebUINormalizedFrame =
   | WebUINormalizedClearFrame
   | WebUINormalizedErrorFrame;
 
-/** 实例键：会话 × 槽位 × 包 × 实例，与后端 RenderTarget.key 的语义一致。 */
+/**
+ * 实例键：会话 × 槽位 × 包 × 实例，与后端 RenderTarget.key 的语义一致。
+ * 页内实例另带 page: 前缀和所属的声明视图，同名时也不与服务端帧或另一视图的实例共用一条记录。
+ */
 export function webUIInstanceKey(target: WebUINormalizedTarget): string {
-  return [target.sessionId, target.slotId, target.packageId, target.instanceKey].join('|');
+  const key = [target.sessionId, target.slotId, target.packageId, target.instanceKey].join('|');
+  return target.source === 'page' ? `page:${key}|${target.viewId ?? ''}` : key;
 }
 
 /** 槽位挂载键：会话 × 槽位。 */

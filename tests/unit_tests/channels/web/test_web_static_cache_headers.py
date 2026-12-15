@@ -10,8 +10,10 @@
 from __future__ import annotations
 
 import http.client
+import json
 import re
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -71,6 +73,120 @@ def test_hashed_assets_are_immutable(static_server: str) -> None:
     status, headers, _ = _request(static_server, "/assets/spreadsheetPreview.worker-CK4ZsbC3.js")
     assert status == 200
     assert headers["cache-control"] == "public, max-age=31536000, immutable"
+
+
+def test_webui_release_checks_package_resources_on_each_request(static_server, tmp_path, monkeypatch):
+    from jiuwenswarm.common import config, paths
+    from jiuwenswarm.extensions_v2.config import resolve_install_dir
+    from jiuwenswarm.extensions_v2.management.webui_package_manager import WebUIPackageManager
+
+    workspace = tmp_path / "workspace"
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(workspace))
+    monkeypatch.setattr(paths, "_workspace_base_dir", None)
+    monkeypatch.setattr(config, "get_config", lambda: {"extensions": {"install_dir": "custom/versions"}})
+    monkeypatch.setenv("EXTENSION_INSTALL_DIR", str(tmp_path / "unused"))
+    install_dir = resolve_install_dir()
+    assert install_dir == (workspace / "custom/versions").resolve()
+    publisher = WebUIPackageManager(workspace, host_version="0.2.10")
+    roots = {}
+    for package_id in ("demo.alpha", "demo.beta"):
+        root = install_dir / package_id / "1.0.0"
+        (root / "assets").mkdir(parents=True)
+        (root / "assets/main.mjs").write_bytes(b"export function register() {}")
+        (root / "assets/index.json").write_bytes(b'{"value":1}')
+        (root / "manifest.json").write_text(json.dumps({
+            "schemaVersion": 1, "package_type": "extension",
+            "package": {"id": package_id, "version": "1.0.0", "domain": "webui"},
+            "frontend": {"entry": "assets/main.mjs"},
+        }), encoding="utf-8")
+        roots[package_id] = root
+    publisher.publish_managed(roots, commit=lambda: None)
+    startup = json.loads(_request(static_server, "/webui/current.json")[2])
+    index_url = startup["indexUrl"]
+    assert "immutable" in _request(static_server, index_url)[1]["cache-control"]
+    alpha, beta = (index_url.removesuffix("index.json") + f"packages/{name}/1.0.0/assets/index.json"
+                   for name in roots)
+    status, headers, body = _request(static_server, alpha)
+    assert (status, headers["cache-control"], body) == (200, "no-store", b'{"value":1}')
+    alpha_root = roots["demo.alpha"]
+    (alpha_root / "assets/unlisted.json").write_bytes(b"{}")
+    assert _request(static_server, alpha.replace("index.json", "unlisted.json"))[0] == 404
+    (alpha_root / "assets/unlisted.json").unlink()
+    (alpha_root / "assets/index.json").write_bytes(b'{"value":2}')
+    assert _request(static_server, alpha)[0] == 404
+    legacy_copy = workspace / alpha.lstrip("/")
+    legacy_copy.parent.mkdir(parents=True)
+    legacy_copy.write_bytes(b'{"value":1}')
+    assert _request(static_server, alpha)[0] == 404
+
+    (alpha_root / "assets/index.json").write_bytes(b'{"value":1}')
+    assert _request(static_server, alpha)[0] == 200
+    publisher.publish_managed({"demo.beta": roots["demo.beta"]}, commit=lambda: None)
+    assert _request(static_server, alpha)[0] == 404
+    assert _request(static_server, beta)[0] == 200
+    assert legacy_copy.read_bytes() == b'{"value":1}'
+    assert not (workspace / beta.lstrip("/")).exists()
+
+
+def test_webui_startup_wait_returns_only_after_publication_commit(static_server, tmp_path, monkeypatch):
+    from watchdog import observers
+
+    from jiuwenswarm.extensions_v2.management.webui_package_manager import WebUIPackageManager
+
+    workspace = tmp_path / "new-workspace"
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(workspace))
+    watching = threading.Event()
+    committing = threading.Event()
+    release_commit = threading.Event()
+    observer_type = observers.Observer
+
+    class Observed(observer_type):
+        def start(self) -> None:
+            super().start()
+            watching.set()
+
+    def commit() -> None:
+        committing.set()
+        assert release_commit.wait(5)
+
+    monkeypatch.setattr(observers, "Observer", Observed)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        read = executor.submit(_request, static_server, "/webui/current.json", {"Prefer": "wait=15"})
+        assert watching.wait(5)
+        publish = executor.submit(WebUIPackageManager(workspace).publish_prepared, {}, commit=commit)
+        try:
+            assert committing.wait(5)
+            with pytest.raises(TimeoutError):
+                read.result(timeout=0.1)
+        finally:
+            release_commit.set()
+        assert publish.result(timeout=5)
+        status, headers, body = read.result(timeout=5)
+    assert status == 200
+    assert headers["cache-control"] == "no-store"
+    descriptor = json.loads(body)
+    assert descriptor["indexUrl"]
+    status, _, index = _request(static_server, descriptor["indexUrl"])
+    assert status == 200
+    assert json.loads(index)["packages"] == []
+
+
+def test_webui_startup_wait_can_return_pending_without_returning_an_empty_index(static_server, tmp_path, monkeypatch):
+    from jiuwenswarm.channels.web import webui_startup
+
+    workspace = tmp_path / "new-workspace"
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(workspace))
+    wait = webui_startup.wait_for_webui_startup
+    monkeypatch.setattr(webui_startup, "wait_for_webui_startup", lambda root, timeout: wait(root, timeout=0))
+
+    status, headers, body = _request(static_server, "/webui/current.json", {"Prefer": "wait=15"})
+
+    assert status == 204
+    assert headers["cache-control"] == "no-store"
+    assert not body
+    status, _, body = _request(static_server, "/webui/current.json")
+    assert status == 200
+    assert json.loads(body) == {"schemaVersion": 1, "indexUrl": None}
 
 
 def test_index_and_root_files_revalidate(static_server: str) -> None:

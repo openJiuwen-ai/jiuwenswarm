@@ -1527,24 +1527,6 @@ export class WebHttpClient {
     }
   }
 
-  private applyProcessingFromMetadata(sessionId: string, metadata: Record<string, unknown>): void {
-    const runtime = isRecord(metadata) ? metadata.runtime : undefined;
-    const processing = isRecord(runtime) && typeof runtime.is_processing === 'boolean'
-      ? runtime.is_processing
-      : (typeof metadata.is_processing === 'boolean' ? metadata.is_processing : null);
-    if (typeof processing !== 'boolean') return;
-    const turnRevision = useChatStore.getState().getRuntime(sessionId)?.turnRevision ?? 0;
-    this.dispatchEvent({
-      type: 'event',
-      event: 'chat.processing_status',
-      payload: {
-        session_id: sessionId,
-        is_processing: processing,
-        runtime_recovery_revision: turnRevision,
-      },
-    });
-  }
-
   private async recoverSessionLive(
     sessionId: string,
     controller: AbortController,
@@ -1561,7 +1543,21 @@ export class WebHttpClient {
       if (!isRecord(runtime) || runtime.recovery_pending !== true) break;
       if (attempt < 2) await new Promise((resolve) => window.setTimeout(resolve, 300));
     }
-    if (latest) this.applyProcessingFromMetadata(sessionId, latest);
+    if (controller.signal.aborted || generation !== this.sessionLiveGeneration) return;
+    // request() already published the authoritative runtime.snapshot. After a
+    // reload the original reply stream belongs to the previous page. Reuse the
+    // WebSocket history queue so it loads the saved answer once the turn settles.
+    const runtime = latest?.runtime;
+    if (!isRecord(runtime) || runtime.recovery_pending === true) return;
+    if (runtime.history_required !== true && runtime.is_processing !== true) return;
+    for (const stream of this.sseInflight.values()) {
+      if (stream.sessionId === sessionId && !stream.controller.signal.aborted) return;
+    }
+    this.dispatchEvent({
+      type: 'event',
+      event: 'runtime.history_required',
+      payload: { session_id: sessionId },
+    });
   }
 
   /** 把定时任务监听流上的帧送进现有 chat.* 处理。 */

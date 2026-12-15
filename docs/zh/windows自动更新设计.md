@@ -60,7 +60,7 @@ https://api.gitcode.com/api/v5/repos/{owner}/{repo}/releases
 
 ## 配置
 
-更新配置放在 `config.yaml` 的 `updater` 段：
+更新配置归属 Gateway 进程，位于 `config/config-gateway.yaml`（可由 `JIUWENSWARM_GATEWAY_CONFIG_DIR` 覆盖目录）的 `updater` 段；若旧版 `config/config.yaml` 中残留 `updater` 段，启动时会自动迁移并移除：
 
 ```yaml
 updater:
@@ -83,7 +83,9 @@ Windows / macOS 不再读取安装包命名模板；旧配置中的相关字段�
 - `updater.check` — 检查更新
 - `updater.download` — 下载安装包（desktop 模式）/ 执行 pip 升级（pip 模式）
 - `updater.upgrade` — 仅 pip 模式使用，执行升级并重启
+- `updater.get_conf` — 查询当前生效的更新源配置
 - `updater.set_conf` — 保存更新配置
+- `updater.reset_source` — 恢复默认更新源配置
 
 桌面模式下的安装由前端通过 pywebview API `install_update(installer_path)` 触发，由桌面进程直接执行（它持有窗口并能在安装前关闭窗口）。
 

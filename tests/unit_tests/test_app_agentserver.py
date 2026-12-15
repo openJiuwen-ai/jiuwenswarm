@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -19,13 +19,18 @@ class _FakeFront:
         self.port = port
         self.readiness = Readiness()
         self.forwarder = object()
+        self.router = object()
         self.events: list[str] = []
 
     async def start(self) -> None:
+        self.events.append("front_start")
+        self.activate_control()
+
+    def activate_control(self) -> None:
         self.readiness.mark_transport_ready()
         self.readiness.mark_control_ready()
         self.readiness.mark_runtime_warming()
-        self.events.append("front_start")
+        self.events.append("activate_control")
 
     async def stop(self) -> None:
         self.events.append("front_stop")
@@ -55,6 +60,9 @@ async def test_run_does_not_delete_agent_teams_directory(
 ) -> None:
     removed_paths: list[Path] = []
     fake_front = _FakeFront("127.0.0.1", 18092)
+    http_enabled = edition == "enterprise" and mtls_mode == "enforce"
+    start_http = AsyncMock(return_value=http_enabled)
+    monkeypatch.setattr("jiuwenswarm.server.agent_http_server.start_http_if_enabled", start_http)
     events = []
     caller = asyncio.current_task()
     info = Mock(wraps=app_agentserver.logger.info)
@@ -94,6 +102,8 @@ async def test_run_does_not_delete_agent_teams_directory(
 
     await app_agentserver._run("127.0.0.1", 18092)
 
+    start_http.assert_awaited_once_with(fake_front.router)
+    assert fake_front.events.count("activate_control") == int(should_listen or http_enabled)
     assert events == ["worker_started", "detached"]
     assert "attach" in fake_front.events
     assert "front_stop" in fake_front.events

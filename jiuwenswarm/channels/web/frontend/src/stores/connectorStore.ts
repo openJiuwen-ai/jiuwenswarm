@@ -2,7 +2,6 @@ import { scheduleCatalogRefresh, catalogScope, type CatalogItems } from '../feat
 import {
   equipmentListFilter,
   isMcpMineFilter,
-  isPresetConnectorSource,
   type McpListFilter,
 } from '../features/equipmentMarketplace';
 import type { CatalogListParams } from '../features/equipmentListParams';
@@ -20,26 +19,6 @@ import type {
   McpBusyKind,
 } from '../types/connector';
 import type { WebError } from '../types/websocket';
-import { presetMcpNamesToEnable } from '../utils/presetMcpDefaults';
-import { useSessionStore } from './sessionStore';
-
-/** Turn preset connectors on until this session has already decided that name. */
-export function seedDefaultPresetMcps(items: ConnectorSummary[]): void {
-  // Personal edition has no mcp_template presets — keep session equipment untouched.
-  if (!isEnterprise()) return;
-  const presets = items
-    .filter((item) => isPresetConnectorSource(item.source))
-    .map((item) => item.name);
-  if (!presets.length) return;
-  const sessionStore = useSessionStore.getState();
-  for (const [sessionId, runtime] of Object.entries(sessionStore.runtimes)) {
-    if (!runtime) continue;
-    for (const name of presetMcpNamesToEnable(presets, runtime.appliedPresetMcps)) {
-      sessionStore.markPresetMcpApplied(sessionId, name);
-      sessionStore.addEnabledMcp(sessionId, name, { hydrate: false });
-    }
-  }
-}
 
 export const CONNECTOR_ERROR_TOAST_ID = 'connector-market-action-error';
 
@@ -551,7 +530,6 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
         ) {
           // 早些时候的非静默请求可能已被本次静默请求顶掉，收尾它的 loading 态。
           if (get().isLoading) set({ isLoading: false });
-          if (!catalog) seedDefaultPresetMcps(current);
           return true;
         }
       }
@@ -573,7 +551,6 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
           isLoading: false,
         };
       });
-      if (!catalog) seedDefaultPresetMcps(fresh);
       return true;
     } catch (error) {
       if (listRequestSeq[bucket] !== mySeq) return true;
@@ -1092,9 +1069,13 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
     try {
       const response = await connectorApi.registerCustom(params);
       const connectResult = await get().connect(params.name);
-      set({
+      set((state) => ({
+        // invalidateDetail 的注释已把 registerCustom 列入"成功后必须失效 detail 缓存"的操作
+        // 清单，此前唯独这里漏调：connect() 只在 connected 分支失效缓存，编辑保存后若连接
+        // 未成功，旧缓存会让详情页与再次进入的编辑表单回填到修改前的数据。
+        detailCache: invalidateDetail(state.detailCache, params.name),
         successMessage: connectResult?.type === 'connected' ? successKey.mcpCreatedAndConnected : successKey.mcpCreated,
-      });
+      }));
       void get().loadList('mine', { reuseParams: true });
       return response;
     } catch (error) {

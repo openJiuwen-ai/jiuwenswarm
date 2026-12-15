@@ -14,8 +14,9 @@ generated: true
 
 | 模块 |
 |---|
-| [agent-gateway/agent_gateway/channel_manager/web](#module-agent-gateway-agent_gateway-channel_manager-web) |
+| [agent-runtime](#module-agent-runtime) |
 | [extension-runtime](#module-extension-runtime) |
+| [agent-gateway/agent_gateway/channel_manager/web](#module-agent-gateway-agent_gateway-channel_manager-web) |
 | [gateway/channel_manager/web](#module-gateway-channel_manager-web) |
 | [jiuwenswarm/agents/harness/code](#module-jiuwenswarm-agents-harness-code) |
 | [jiuwenswarm/agents/harness/common](#module-jiuwenswarm-agents-harness-common) |
@@ -78,14 +79,6 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [S_03_memory-portal](jiuwenswarm/server/runtime/S_03_memory-portal.md) | S | 记忆 Portal 页面开关契约 | Wang Tao | — |
-
-<a id="module-extension-runtime"></a>
-
-## extension-runtime
-
-| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
-|---|---|---|---|---|
-| [S_24_request-method](jiuwenswarm/extensions_v2/S_24_request-method.md) | S | 自定义方法命名空间与 request.method 分发规约 | 刘瑜 | — |
 
 <a id="module-gateway-channel_manager-web"></a>
 
@@ -365,6 +358,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [S_22_session-state](jiuwenswarm/extensions_v2/S_22_session-state.md) | S | session.state / ops.session.state 会话运行状态查询契约 | 刘瑜 | — |
+| [S_23_session-tags](jiuwenswarm/extensions_v2/S_23_session-tags.md) | S | 当前会话标签 Ops 与事件规约 | 刘瑜 | — |
 
 <a id="module-jiuwenswarm-instance_manager"></a>
 
@@ -526,6 +520,7 @@ generated: true
 | [S_01_ptc-runtime-contract](jiuwenswarm/agents/harness/ptc/S_01_ptc-runtime-contract.md) | S | PTC 模式主进程内嵌 V8 运行时、工具面与双通道历史契约 | yangzequ | — |
 | [S_02_app-role-npc-team](jiuwenswarm/server/runtime/agent_adapter/S_02_app-role-npc-team.md) | S | app_role 的团队 NPC 与轻量咨询契约 | kdgmpw | — |
 | [S_22_session-state](jiuwenswarm/extensions_v2/S_22_session-state.md) | S | session.state / ops.session.state 会话运行状态查询契约 | 刘瑜 | — |
+| [S_23_session-tags](jiuwenswarm/extensions_v2/S_23_session-tags.md) | S | 当前会话标签 Ops 与事件规约 | 刘瑜 | — |
 
 <a id="module-jiuwenswarm-server-runtime-skill"></a>
 
@@ -581,3 +576,21 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [S_01_multimodal-tool-loading](jiuwenswarm/server/runtime/agent_adapter/multimodal-tool-loading.md) | S | Work / Code 多模态工具加载契约 | 待确认 | — |
+
+<a id="module-agent-runtime"></a>
+
+## agent-runtime
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_24_chat-params](jiuwenswarm/extensions_v2/S_24_chat-params.md) | S | chat.params 聊天自定义参数契约 | 刘瑜 | — |
+| [S_25_request-method](jiuwenswarm/extensions_v2/S_25_request-method.md) | S | 自定义方法命名空间与 request.method 分发规约 | 刘瑜 | — |
+
+
+<a id="module-extension-runtime"></a>
+
+## extension-runtime
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_24_chat-params](jiuwenswarm/extensions_v2/S_24_chat-params.md) | S | chat.params 聊天自定义参数契约 | 刘瑜 | — |

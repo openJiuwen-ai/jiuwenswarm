@@ -103,6 +103,29 @@ class TestPathResolution:
         assert root1 == root2
 
 
+def test_session_paths_do_not_collide_after_sanitizing(tmp_path, monkeypatch):
+    """Different session ids must not share runtime state or workspace paths."""
+    monkeypatch.setattr(paths, "get_runtime_state_dir", lambda: tmp_path / "runtime")
+    monkeypatch.setattr(
+        paths, "get_default_project_workspace_dir", lambda: tmp_path / "projects"
+    )
+
+    assert paths.get_runtime_state_path("a/b") != paths.get_runtime_state_path("a:b")
+    assert paths.get_runtime_state_path("my_project") != paths.get_runtime_state_path(
+        "my/project"
+    )
+    assert paths.get_default_project_session_workspace_dir(
+        "a/b"
+    ) != paths.get_default_project_session_workspace_dir("a:b")
+    assert paths.get_default_project_session_workspace_dir(
+        "my_project"
+    ) != paths.get_default_project_session_workspace_dir("my/project")
+
+    # Ids that survive sanitizing unchanged keep their historical paths.
+    assert paths.get_runtime_state_path("abc-123").name == "abc-123.yaml"
+    assert paths.get_default_project_session_workspace_dir("abc-123").name == "abc-123"
+
+
 class TestPackageDetection:
     """Test package installation detection."""
 

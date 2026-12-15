@@ -1997,6 +1997,11 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 "_session_messaging_route_rail",
                 self._build_session_messaging_route_rail,
             ),
+            # cron budget rail（issue #5018 L3/L4）：code adapter 同样承接
+            # cron 会话（create_instance 解析 cron 执行标志），缺此条则 mode=code
+            # 的 cron run 无迭代/墙钟软收敛护栏，L3/L4 对该路径静默失效。
+            # rail 本体对交互请求恒 no-op。
+            _RailBuildInfo("_cron_budget_rail", self._build_cron_budget_rail),
             _RailBuildInfo("_lsp_rail", self._build_lsp_rail_via_config),
             _RailBuildInfo("_project_memory_rail", self._build_project_memory_rail, {
                 "compact": compact_prompt,
@@ -2466,7 +2471,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
 
     async def _reconcile_coding_memory(self) -> None:
         previous = self._coding_memory_rail
-        candidate = self._build_legacy_coding_memory_rail()
+        candidate = await asyncio.to_thread(self._build_legacy_coding_memory_rail)
         if previous is candidate:
             await self._prepare_coding_project_memory()
             return

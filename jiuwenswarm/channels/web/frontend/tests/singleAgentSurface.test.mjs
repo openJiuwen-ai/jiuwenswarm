@@ -109,6 +109,15 @@ test('trajectory host relies on native sidebar controls', () => {
   assert.match(panelSource, /createTrajectorySubjectViewCache/);
   assert.match(panelSource, /active=\{active && selected\}/);
   assert.match(panelSource, /deferredPublishRef\.current = true/);
+  // An epoch rebuild must not blank the published snapshot. The diagnosis tab
+  // defers publish, so an empty snapshot would leave the diagnose button disabled.
+  assert.match(panelSource, /resetTrajectoryReader\(\);\s*setLoading\(true\)/);
+  assert.doesNotMatch(panelSource, /clearPublishedWindow\(\);\s*setLoading\(true\)/);
+  // An empty epoch loads no subject page, so the rebuild itself must publish
+  // the retained snapshot away. A failed rebuild of the current generation
+  // must do the same, or the previous epoch stays on screen.
+  assert.match(panelSource, /setError\(null\);[\s\S]*?publish\(generation\);\s*return true;/);
+  assert.match(panelSource, /setError\(errorMessage\(rebuildError, chinese\)\);[\s\S]*?publish\(generation\);/);
   assert.match(panelSource, /setPublishedWindow\(\{/);
   assert.match(panelSource, /page\.items\.reduce\(\(count, summary\) => count \+ summary\.record_count, 0\)/);
   assert.match(panelSource, /role="progressbar"/);

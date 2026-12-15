@@ -8,6 +8,10 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from jiuwenswarm.clouddoc.providers.base import (
+    PRE_MUTATION_KINDS,
+    ProviderError,
+)
 from jiuwenswarm.clouddoc.tools.cards import (
     LocalFunction,
     Tool,
@@ -201,6 +205,30 @@ def _ok(**payload: Any) -> dict:
     return {"ok": True, "detail": "", **payload}
 
 
+def _write_refusal(exc: ProviderError) -> dict:
+    """A platform failure on a write, in the structured form every other refusal takes.
+
+    A failure the platform reported before acting (``PRE_MUTATION_KINDS``) means nothing
+    landed. Any other kind -- ``unknown``, or ``transport`` for a timeout or a dropped
+    connection -- means it may have landed, and a blind resend is how one edit becomes
+    two, so the refusal forbids it in words the model acts on.
+    """
+    if _outcome_unknown(exc):
+        return _fail(
+            f"写入结果未知：平台没有确认这批改动是否落地（{exc}）。"
+            "**不要原样重发**——先用 clouddoc_read 回读当前正文核对，"
+            "确认没有落地后再决定是否重写；回执账本里这笔写入以实际记录为准。",
+            status="unknown",
+            kind=exc.kind,
+        )
+    return _fail(f"写入失败（{exc.kind}）：{exc}。本批未落地。", status=exc.kind)
+
+
+def _outcome_unknown(exc: ProviderError) -> bool:
+    """Whether a failed write may still have landed on the platform."""
+    return exc.kind not in PRE_MUTATION_KINDS
+
+
 def _fail(detail: str, **payload: Any) -> dict:
     """A refusal, in both vocabularies.
 
@@ -260,6 +288,25 @@ EFFECT_CLASSES: dict[str, str] = {
 
 def _ellipsize(text: str, limit: int) -> str:
     return text if len(text) <= limit else f"{text[: limit - 1]}…"
+
+
+def _no_quote_detail(kind: str) -> str:
+    """Why a comment carries no quoted text, diagnosed per format.
+
+    On Google a comment on a **cell range** stores no ``quotedFileContent`` at all, and
+    its anchor's range id resolves through no public Sheets surface; a comment on a
+    **single cell** carries that cell's value. So on a spreadsheet an absent quote is
+    the platform's ordinary answer to a multi-cell selection, not an expired anchor,
+    and the detail points at what works: select one cell, or say which cells in chat,
+    where ``clouddoc_write_region`` addresses cells directly.
+    """
+    if kind == "spreadsheet":
+        return (
+            "这条批注没有可用的修改边界：Google 对表格的**多格选区**不保存引用文本，"
+            "区域锚点也无法解析成格子地址。请选中**单个格子**重新评论，"
+            "或到 Jiuwen chat 里说明要改哪些格子（chat 路径可逐格直改）。"
+        )
+    return "没有引用任何正文（锚点已失效）"
 
 
 DOC_ID_PARAM = {

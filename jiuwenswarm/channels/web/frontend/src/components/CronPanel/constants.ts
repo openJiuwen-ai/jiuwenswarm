@@ -21,6 +21,13 @@ export const SELECTABLE_TARGET_KEYS: readonly string[] = [
   'whatsapp',
 ];
 
+// 执行超时（秒）上下限，对齐后端 jiuwenswarm/runtime/cron/models.py 的
+// normalize_cron_job_timeout_seconds（min 60 / max 72h=259200）与默认 3600。
+// 前端留空(null)不下发，后端按默认 3600 生效。
+export const CRON_TIMEOUT_MIN_SECONDS = 60;
+export const CRON_TIMEOUT_DEFAULT_SECONDS = 3600;
+export const CRON_TIMEOUT_MAX_SECONDS = 72 * 60 * 60; // 259200
+
 // 沿用旧 CronPanel/index.tsx 的时区选项列表
 export const TIMEZONE_OPTIONS = [
   'Asia/Shanghai',

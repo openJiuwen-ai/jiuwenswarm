@@ -181,8 +181,12 @@ from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
     jiuwen_builtin_config_fingerprint,
 )
 from jiuwenswarm.agents.harness.common.tools.multimodal_config import MULTIMODAL_TOOL_GROUPS
+from jiuwenswarm.common.i18n import t as translate
 from jiuwenswarm.common.permission_mode import project_permission_profile
-from jiuwenswarm.common.scheduled_task_policy import is_scheduled_task_supported
+from jiuwenswarm.common.scheduled_task_policy import (
+    is_explicit_scheduled_task_creation,
+    is_scheduled_task_supported,
+)
 from jiuwenswarm.runtime.checkpointer import (
     ensure_persistent_checkpointer, close_persistent_checkpointer as close_persistent_checkpointer,
 )
@@ -6743,10 +6747,19 @@ class JiuWenSwarmDeepAdapter:
         request's disk-history boundary into context warmup.
 
         In enterprise mode, template MCP names from the routed Agent policy are
-        still loaded into the session adapter cache (for register_by_name). When
-        ``chat.send`` omits ``mcp``, those names are unioned with ``needed``
-        (default-on). When ``mcp`` is present (including ``[]``), the explicit
-        list wins so the session ``+`` panel can disable presets.
+        still loaded into the session adapter cache (for register_by_name).
+        They are not registered unless this turn's ``mcp`` list includes them.
+        Omitting ``mcp`` does not turn preset connectors on. An explicit list,
+        including ``[]``, is the session selection. Personal edition never
+        enters that branch. A name the caller listed in ``mcp`` that fails to
+        register stops this turn. An enterprise template preset with no local
+        config that arrived only from equipment connectors is skipped. Only a
+        caller-listed preset of that kind carries a code and name list so the
+        client can turn that switch off. Those names are
+        also removed from the persisted session snapshot. This turn stops
+        before equipment is saved, and a refresh would otherwise turn the
+        switches back on. Personal and local-config failures leave the
+        snapshot unchanged.
         """
         if (
             runtime_binding is not None
@@ -6774,11 +6787,12 @@ class JiuWenSwarmDeepAdapter:
             **({"moa_can_access": moa_can_access} if moa_can_access is not None else {}),
             **({"retain_moa_snapshot": True} if retain_moa_snapshot else {}),
         )
-        # Enterprise: refresh the routed Agent policy cache. Union template MCPs
-        # only when chat.send omitted ``mcp`` (default-on / non-web clients).
-        # An explicit ``mcp`` list (session + panel) is authoritative — including
-        # empty — so users can turn presets off for the session. Never write
-        # template entries into shared YAML or marketplace state.
+        # Enterprise: refresh the routed Agent policy cache so a preset the
+        # user turns on can register_by_name. Do not union template names into
+        # ``needed`` when chat.send omits ``mcp``. A preset registers only when
+        # the caller's list includes it. An explicit ``mcp`` list, including
+        # empty, stays authoritative. Never write template entries into shared
+        # YAML or marketplace state. Personal edition does not enter this branch.
         from jiuwenswarm.enterprise.config.config_provider import (
             ConfigSource, resolve_config_source,
         )
@@ -6792,21 +6806,13 @@ class JiuWenSwarmDeepAdapter:
                 if isinstance(getattr(execution_request, "params", None), dict)
                 else {}
             )
-            explicit_mcp = "mcp" in exec_params
-            if enterprise_names is not None and not explicit_mcp:
-                needed_set = needed_set | enterprise_names
+            if enterprise_names is not None:
                 logger.info(
-                    "[EnterpriseMCPReconcile] session=%s template=%s total=%s mode=union",
+                    "[EnterpriseMCPReconcile] session=%s template=%s selected=%s mode=%s",
                     session_id,
                     len(enterprise_names),
                     len(needed_set),
-                )
-            elif enterprise_names is not None:
-                logger.info(
-                    "[EnterpriseMCPReconcile] session=%s template=%s selected=%s mode=explicit",
-                    session_id,
-                    len(enterprise_names),
-                    len(needed_set),
+                    "explicit" if "mcp" in exec_params else "omit",
                 )
         if child._instance is None:  # pylint: disable=protected-access
             pending_holder = getattr(
@@ -6823,7 +6829,22 @@ class JiuWenSwarmDeepAdapter:
         )
         changed = False
         failed_names: set[str] = set()
-        skipped_names: set[str] = set()
+        skipped_equipment_preset = False
+        # None means this call has no chat.send params, so every failure still
+        # stops the turn. An empty set means the caller did not list that name.
+        caller_mcp: set[str] | None = None
+        if execution_request is not None:
+            raw_params = (
+                execution_request.params
+                if isinstance(getattr(execution_request, "params", None), dict)
+                else {}
+            )
+            raw_mcp = raw_params.get("mcp")
+            caller_mcp = set()
+            if isinstance(raw_mcp, list):
+                for item in raw_mcp:
+                    if isinstance(item, str) and item.strip():
+                        caller_mcp.add(item.strip())
         # Add: in needed but not yet self-loaded.
         for name in needed_set - selected:
             try:
@@ -6831,17 +6852,25 @@ class JiuWenSwarmDeepAdapter:
                 selected.add(name)
                 changed = True
             except Exception as exc:  # noqa: BLE001
+                # Equipment connectors are unioned into needed. An enterprise
+                # preset with no local config that the caller did not list is
+                # not a switch the client can turn off, so skip it and continue.
+                # Keep the if-condition to <=3 boolean expressions (G.CTL.03).
+                caller_did_not_list = (
+                    caller_mcp is not None and name not in caller_mcp
+                )
+                is_enterprise_preset = (
+                    enterprise_names is not None and name in enterprise_names
+                )
                 if (
-                    enterprise_names is not None
-                    and name in enterprise_names
+                    caller_did_not_list
+                    and is_enterprise_preset
                     and get_mcp_server_config(name) is None
                 ):
-                    # 企业模板 MCP 不可达：跳过该工具，保留健康工具继续回答。
-                    # 本地同名条目优先——上一条件不成立时仍按原规则抛错。
-                    skipped_names.add(name)
+                    skipped_equipment_preset = True
                     logger.warning(
-                        "Enterprise MCP '%s' unavailable; skipping for this turn: %s",
-                        name, mask_sensitive(str(exc) or repr(exc)),
+                        "[JiuWenSwarmDeepAdapter] reconcile skip equipment preset '%s': %s",
+                        name, exc,
                     )
                     continue
                 failed_names.add(name)
@@ -6882,18 +6911,80 @@ class JiuWenSwarmDeepAdapter:
                     "[JiuWenSwarmDeepAdapter] refresh_skill_rails after "
                     "reconcile failed: %s", exc,
                 )
-        if failed_names or skipped_names:
+        if failed_names or skipped_equipment_preset:
             # A construction-time MCP hint may put unavailable bundled Skills in
             # the immutable appendix. Keep the live-session freeze, but do not
             # persist that optimistic snapshot after a transient registration
             # failure. A restored profile remains the authoritative state.
+            # Unregister failures above stay non-fatal: turning a connector off
+            # must not block the chat.
             child.discard_transient_skill_retrieval_session_profile()
         if failed_names:
-            raise RuntimeError("Requested MCP capability unavailable: " + ", ".join(sorted(failed_names)))
-        if skipped_names:
+            # The failed name stays out of ``selected``. The session asked for
+            # this connector, so stop this turn. Enterprise template presets
+            # with no local config carry a code and name list so the client can
+            # turn those switches off. Personal and local-config failures use
+            # the same error without that code.
+            from jiuwenswarm.runtime.mcp_unavailable import RequestedMcpUnavailable
+
+            # G.EXP.04: 多条件过滤不用跨行生成器，改为显式循环。
+            preset_names: list[str] = []
+            if enterprise_names is not None:
+                for name in failed_names:
+                    if (
+                        name in enterprise_names
+                        and get_mcp_server_config(name) is None
+                    ):
+                        preset_names.append(name)
+            preset_names.sort()
+            if preset_names:
+                await self._drop_unavailable_enterprise_presets(session_id, preset_names)
+            raise RequestedMcpUnavailable(sorted(failed_names), preset_names)
+
+    async def _drop_unavailable_enterprise_presets(
+        self,
+        session_id: str | None,
+        preset_names: list[str],
+    ) -> None:
+        """Remove failed enterprise presets from the saved session MCP list.
+
+        The client only clears its in-memory switch. The previous successful
+        turn already stored these names, and this turn never reaches
+        ``save_session_equipment``. Keep the expert and plugin fields as they
+        are. A metadata failure must not replace the registration error.
+        """
+        if not isinstance(session_id, str) or not session_id.strip() or not preset_names:
+            return
+        sid = session_id.strip()
+        drop = set(preset_names)
+
+        def persist() -> None:
+            from jiuwenswarm.server.runtime.session.session_metadata import (
+                get_session_equipment,
+                save_session_equipment,
+            )
+
+            saved = get_session_equipment(sid, cache_bust=True)
+            current = saved.get("mcp")
+            if not isinstance(current, list) or not current:
+                return
+            kept = [name for name in current if name not in drop]
+            if len(kept) == len(current):
+                return
+            save_session_equipment(
+                sid,
+                agent_template_name=saved.get("agent_template_name", ""),
+                plugin_names=saved.get("plugin_names", []),
+                mcp=kept,
+            )
+
+        try:
+            await asyncio.to_thread(persist)
+        except Exception as exc:  # noqa: BLE001
             logger.warning(
-                "Enterprise MCP unavailable; continuing chat session_id=%s request_id=%s mcp_names=%s",
-                session_id, getattr(execution_request, "request_id", None), sorted(skipped_names),
+                "[JiuWenSwarmDeepAdapter] drop unavailable preset MCP failed session=%s: %s",
+                sid,
+                exc,
             )
 
     def _start_mcp_prewarm(self) -> None:
@@ -9064,14 +9155,32 @@ class JiuWenSwarmDeepAdapter:
             return hint.strip()[:500]
         return "该模型需要登录华为账号后使用（未登录或登录已过期），请登录后重试"
 
+    def _trace_resource_name(self, request: AgentRequest) -> str | None:
+        """Match the user catalog using only this session's trusted resource row."""
+        from jiuwenswarm.common.request_identity import web_routing_identity
+        from jiuwenswarm.enterprise import is_enterprise
+
+        if not self._is_session_scoped_adapter or not is_enterprise():
+            return None
+        policy = getattr(self, "_enterprise_config", None)
+        bot_id = web_routing_identity(getattr(request, "metadata", None)).get("bot_id")
+        if not bot_id or getattr(policy, "resource_id", None) != bot_id:
+            return None
+        resource = getattr(policy, "instance_agent_resource", None)
+        if not isinstance(resource, Mapping) or resource.get("resource_id") != bot_id:
+            return None
+        name = resource.get("resource_name")
+        if name is not None and not isinstance(name, str):
+            return None
+        return (name or "").strip() or bot_id
+
     def _set_main_agent_trace_name(self, request: AgentRequest, run_span: Span | None) -> None:
-        """Bind the matching session snapshot's template name to this recorded turn."""
+        """Bind the matching resource name to this recorded turn."""
         try:
-            if run_span is None or not self._is_session_scoped_adapter or not run_span.is_recording():
+            if run_span is None or not run_span.is_recording():
                 return
-            policy = self._enterprise_config
             params = request.params
-            if policy is None or not isinstance(params, dict):
+            if not isinstance(params, dict):
                 return
             if not is_single_agent_mode(deprecate_mode(params.get("mode", "agent"))) or is_team_params(params):
                 return
@@ -9082,21 +9191,16 @@ class JiuWenSwarmDeepAdapter:
             ):
                 return
             from jiuwenswarm.agents.harness.agent_observability import MainAgentObservabilityRail
-            from jiuwenswarm.common.request_identity import web_routing_identity
 
-            bot_id = web_routing_identity(request.metadata).get("bot_id")
-            if not bot_id or getattr(policy, "resource_id", None) != bot_id:
-                return
-            template = getattr(policy, "agent_template", None)
-            name = template.get("template_name") if isinstance(template, dict) else None
-            if not isinstance(name, str) or not name.strip():
+            name = self._trace_resource_name(request)
+            if not name:
                 return
             for rail in self._instance.configured_rails():
                 if isinstance(rail, MainAgentObservabilityRail):
-                    rail.bind_template_name(run_span, name.strip())
+                    rail.bind_template_name(run_span, name)
                     return
         except Exception:  # Telemetry must not interrupt a chat.
-            logger.warning("Could not set the Agent template name for tracing", exc_info=True)
+            logger.warning("Could not set the Agent resource name for tracing", exc_info=True)
 
     def _model_config_error(self, request: AgentRequest) -> tuple[str, str] | None:
         if _is_attach_only_subscription(request.params):
@@ -11523,6 +11627,27 @@ class JiuWenSwarmDeepAdapter:
 
         return build_model_anomaly_detection_rail(config_base)
 
+    @staticmethod
+    def _build_cron_budget_rail():
+        """Build the cron budget rail (issue #5018, L3/L4).
+
+        Always constructed when the package is importable; the rail itself is a
+        no-op for interactive requests and when ``cron_guard.enabled`` is false
+        (config is re-read per call, so the switch is hot).  Registration goes
+        through the adapter rail build list -> ``register_rail`` (no bypass).
+        """
+        try:
+            from jiuwenswarm.common.cron_guard.budget_rail import (
+                CronBudgetRail,
+            )
+
+            rail = CronBudgetRail()
+            logger.info("[JiuWenSwarmDeepAdapter] CronBudgetRail create success")
+            return rail
+        except Exception as exc:
+            logger.warning("[JiuWenSwarmDeepAdapter] CronBudgetRail create failed: %s", exc)
+            return None
+
     def _build_circuit_breaker_rail(self) -> CircuitBreakerRail | None:
         try:
             guard_cfg = (get_config() or {}).get("execution_guard") or {}
@@ -12052,6 +12177,7 @@ class JiuWenSwarmDeepAdapter:
                 self._build_session_messaging_route_rail,
             ),
             _RailBuildInfo("_circuit_breaker_rail", self._build_circuit_breaker_rail),
+            _RailBuildInfo("_cron_budget_rail", self._build_cron_budget_rail),
             _RailBuildInfo("_avatar_rail", self._build_avatar_rail),
             _RailBuildInfo("_memory_forbidden_rail", self._build_memory_forbidden_rail),
             _RailBuildInfo("_cron_storage_rail", self._build_cron_storage_rail),
@@ -17896,7 +18022,7 @@ class JiuWenSwarmDeepAdapter:
             )
 
             resolved = resolve_subagent_approval(
-                session_id=session_id, request_id=request_id, params=request.params,
+                session_id=session_id, request_id=request_id, params=request.params, channel_id=request.channel_id,
             )
         elif request_id.startswith("symphony_experience_"):
             response_payload = await self._handle_symphony_experience_answer(
@@ -20069,9 +20195,11 @@ class JiuWenSwarmDeepAdapter:
         from jiuwenswarm.runtime.client_tools import (
             APPLICATION_RUN_REF, _APPLICATION_RUNS, application_tool_cards, parse_client_tools,
         )
+        from jiuwenswarm.server.runtime.agent_adapter.application_stream import ApplicationTextStream
         from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
 
         reference = uuid.uuid4().hex
+        text_stream = ApplicationTextStream()
         data = None
         accepted = False
         try:
@@ -20102,6 +20230,9 @@ class JiuWenSwarmDeepAdapter:
             from jiuwenswarm.server.runtime.session.session_metadata import patch_session_metadata
             async with aclosing(self._process_message_stream_impl(request, inputs)) as stream:
                 async for chunk in stream:
+                    chunk = text_stream.project(chunk)
+                    if chunk is None:
+                        continue
                     payload = chunk.payload or {}
                     if payload.get("event_type") == "runtime.accepted" and not accepted:
                         accepted = True
@@ -20398,6 +20529,7 @@ class JiuWenSwarmDeepAdapter:
 
             from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
                 TEAM_PREPARED_TURN_KEY,
+                TRACE_AGENT_NAME_KEY,
                 bind_team_heartbeat_service,
                 process_team_message_stream,
                 reset_team_heartbeat_service,
@@ -20501,7 +20633,9 @@ class JiuWenSwarmDeepAdapter:
             )
             AUTHORIZATION_EXECUTION_CONTEXTS.activate(authorization_context)
             try:
-                team_stream = process_team_message_stream(request, inputs, self._instance)
+                # Always replace caller data, even when this turn has no matching resource.
+                team_inputs = {**inputs, TRACE_AGENT_NAME_KEY: self._trace_resource_name(request)}
+                team_stream = process_team_message_stream(request, team_inputs, self._instance)
                 async with aclosing(team_stream):
                     async for chunk in team_stream:
                         if (
@@ -20611,6 +20745,28 @@ class JiuWenSwarmDeepAdapter:
             async with aclosing(harness_stream):
                 async for chunk in harness_stream:
                     yield chunk
+            return
+
+        is_normal_scheduled_chat = (
+            deprecate_mode(mode) == NEW_AGENT_WORK_NORMAL
+            and request.req_method is ReqMethod.CHAT_SEND
+            and bool((request.metadata or {}).get("cron"))
+        )
+        if (
+            is_normal_scheduled_chat
+            and isinstance(query, str)
+            and is_explicit_scheduled_task_creation(query)
+        ):
+            content = translate(
+                "cron.nested_creation_unsupported",
+                language=self._resolve_user_facing_runtime_language(),
+            )
+            yield AgentResponseChunk(
+                request_id=rid,
+                channel_id=cid,
+                payload={"event_type": "chat.final", "content": content},
+                is_complete=True,
+            )
             return
 
         # 拦截斜杠命令 / 结构化 command.goal
@@ -22885,7 +23041,9 @@ class JiuWenSwarmDeepAdapter:
                         # 已经注册，且记忆类型与配置指纹均未变，无需其他操作
                         return
                 if self._memory_rail is None:
-                    self._memory_rail = self._build_memory_rail(mode, config, sdk_media_globals)
+                    self._memory_rail = await asyncio.to_thread(
+                        self._build_memory_rail, mode, config, sdk_media_globals,
+                    )
                 if self._memory_rail is not None:
                     # 重建（或首次注册）后记录新指纹，作为下次比对的基线
                     self._memory_embedding_fingerprint = new_embed_fp

@@ -560,7 +560,7 @@ async def test_slow_front_query_keeps_real_worker_stream_consuming(tmp_path, mon
         release.wait(20)
         return {"projects": [], "sessions": [], "total": 0}, None, None
 
-    def slow_sessions(limit=20, offset=0):
+    def slow_sessions(limit=20, offset=0, channel_id=None):
         started.set()
         release.wait(20)
         return [], 0

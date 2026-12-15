@@ -103,6 +103,11 @@ class AgentServerFront:
                 ping_timeout=self._ping_timeout,
                 max_size=AGENT_WS_MAX_MESSAGE_BYTES,
             )
+        self.activate_control()
+        logger.info("[Front] 已启动: ws://%s:%s", self._host, self._port)
+
+    def activate_control(self) -> None:
+        """Start control queries once the first Gateway transport is bound."""
         # A resident Worker can finish reattachment before Front's import/bind.
         # Only initialize Front state; never erase an already received ready,
         # degraded or capability-progress signal.
@@ -113,7 +118,6 @@ class AgentServerFront:
             self.readiness.mark_control_ready()
             self.readiness.mark_runtime_warming()
         self.router.start_control_warmup()
-        logger.info("[Front] 已启动: ws://%s:%s", self._host, self._port)
 
     def begin_drain(self) -> None:
         """Reject new execution while keeping transport/control responses."""
@@ -130,6 +134,9 @@ class AgentServerFront:
             return False
 
     async def stop(self) -> None:
+        from jiuwenswarm.server.agent_http_server import stop_http_server
+
+        await stop_http_server()
         await self.router.close_control_warmup()
         if self._server is None:
             return

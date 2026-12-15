@@ -247,7 +247,7 @@ def _person_drove_turn(request: AgentRequest, *, is_team_mode: bool) -> bool:
     """
     if request.channel_id == "ag-ui" or is_team_mode or _session_message_owns_completion(request):
         return False
-    if is_interrupt_resume_payload(request.params):
+    if is_interrupt_resume_payload(request.params, request.channel_id):
         return True
     return is_external_user_authored_dispatch(
         request.params, channel_id=request.channel_id, request_method=request.req_method, metadata=request.metadata,
@@ -614,7 +614,7 @@ def is_external_user_authored_dispatch(
         return False
     if params.get("attach_goal") is True:
         return False
-    if is_interrupt_resume_payload(params):
+    if is_interrupt_resume_payload(params, channel_id):
         return False
     if request_method == ReqMethod.COMMAND_GOAL:
         return False
@@ -623,7 +623,7 @@ def is_external_user_authored_dispatch(
     return not str(params.get("source") or "").strip()
 
 
-def _should_record_user_history(params: Any) -> bool:
+def _should_record_user_history(params: Any, channel_id: str = "") -> bool:
     # History visibility is not permission authority: retain Heartbeat turns.
     if not isinstance(params, dict):
         return True
@@ -636,7 +636,7 @@ def _should_record_user_history(params: Any) -> bool:
     # leave a dangling user turn that makes the frontend wait forever.
     if params.get(TEAM_ATTACH_ONLY_PARAM) is True:
         return False
-    if is_interrupt_resume_payload(params):
+    if is_interrupt_resume_payload(params, channel_id):
         return False
     return str(params.get("source") or "") != "proactive_recommendation"
 
@@ -673,7 +673,7 @@ async def _reload_workspace_quota_policies_if_enabled() -> None:
     await reload_quota_policies_from_gateway_db()
 
 
-def _is_ask_user_answer_resume(params: Any) -> bool:
+def _is_ask_user_answer_resume(params: Any, channel_id: str = "") -> bool:
     """问题澄清答案 resume：source=ask_user_interrupt 且带非空 answers 数组。
 
     这类 resume 被 _should_record_user_history 排除（不写 user 消息），但答案需要
@@ -685,7 +685,7 @@ def _is_ask_user_answer_resume(params: Any) -> bool:
         is_subagent_approval_answer,
     )
 
-    if is_subagent_approval_answer(params):
+    if is_subagent_approval_answer(params, channel_id):
         return True
     if str(params.get("source") or "").strip() != "ask_user_interrupt":
         return False
@@ -908,10 +908,19 @@ async def _team_preflight_failure_chunks(
         exc,
     )
     if not isinstance(exc, HistoryReplayError):
+        error_payload: dict[str, Any] = {
+            "event_type": "chat.error",
+            "error": mask_sensitive(str(exc)),
+        }
+        wire_fields = getattr(exc, "wire_fields", None)
+        if callable(wire_fields):
+            extra = wire_fields()
+            if isinstance(extra, dict):
+                error_payload.update(extra)
         yield AgentResponseChunk(
             request_id=request_id,
             channel_id=channel_id,
-            payload={"event_type": "chat.error", "error": mask_sensitive(str(exc))},
+            payload=error_payload,
             is_complete=False,
         )
     if not team_session_has_active_work(session_id):
@@ -943,7 +952,7 @@ async def _persist_ask_user_answer_history(
     params: dict[str, Any],
 ) -> None:
     """Persist an answered question under the original question request ID."""
-    if not _is_ask_user_answer_resume(params):
+    if not _is_ask_user_answer_resume(params, request.channel_id):
         return
     answer_request_id = str(params.get("request_id") or "").strip()
     if not answer_request_id:
@@ -2542,6 +2551,10 @@ class JiuWenSwarm:
         # Only Host-authenticated provenance may select Agent/tool input. Never
         # trust a client-supplied copy inside the SDK's extensible run context.
         run_extra = inputs["run"]["context"]["extra"]
+        from jiuwenswarm.common.schema.chat_params import CHAT_PARAMS_RUN_KEY, read_chat_params
+
+        # Replace even an empty snapshot so reused runs cannot inherit old values.
+        run_extra[CHAT_PARAMS_RUN_KEY] = read_chat_params(request)
         # Explicit selectors belong to this turn, not history or a reused run
         # context. Keep the prompt and routing on the same parsing rules, and
         # clear stale nested selections even when this turn selects nothing.
@@ -3706,7 +3719,7 @@ class JiuWenSwarm:
         await _reload_workspace_quota_policies_if_enabled()
         _a2ui_turn = None
         try:
-            if _should_record_user_history(request.params):
+            if _should_record_user_history(request.params, request.channel_id):
                 try:
                     await _check_user_input_guard(adapter, request, query)
                 except InputTooLongError:
@@ -3936,7 +3949,7 @@ class JiuWenSwarm:
         from jiuwenswarm.runtime.session_input import resolve_session_input_mode, validate_session_input
 
         input_mode = resolve_session_input_mode(request.params)
-        if is_interrupt_resume_payload(request.params) or input_mode is None:
+        if is_interrupt_resume_payload(request.params, request.channel_id) or input_mode is None:
             raise ValueError("supplemental input requires an explicit input mode")
         validate_session_input(request.params)
         adapter = self._adapter
@@ -3984,7 +3997,7 @@ class JiuWenSwarm:
         self, request: AgentRequest
     ) -> AsyncIterator[AgentResponseChunk]:
         """Inject an interaction answer into this Session's active execution."""
-        if not is_interrupt_resume_payload(request.params):
+        if not is_interrupt_resume_payload(request.params, request.channel_id):
             raise ValueError("control input must answer an active interaction")
         from jiuwenswarm.enterprise.capabilities.experts.request_packages import bind_request_subject
         from jiuwenswarm.enterprise.config.preferred_language import (
@@ -4696,7 +4709,7 @@ class JiuWenSwarm:
         )
 
         params = request.params if isinstance(request.params, dict) else {}
-        if is_subagent_approval_answer(params):
+        if is_subagent_approval_answer(params, request.channel_id):
             adapter = self._ensure_adapter(**self._adapter_kwargs_for_request(request))
             session_id = self._session_manager.get_session_id(request.session_id)
             response = await adapter.handle_user_answer(request)

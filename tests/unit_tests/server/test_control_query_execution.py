@@ -114,7 +114,7 @@ async def test_session_scan_and_projection_leave_front_loop_running(monkeypatch)
     scan_threads = []
     projection_threads = []
 
-    def scan(limit=20, offset=0):
+    def scan(limit=20, offset=0, channel_id=None):
         scan_threads.append(threading.get_ident())
         assert (limit, offset) == (7, 3)
         return [{"session_id": "one"}], 11

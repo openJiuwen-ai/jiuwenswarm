@@ -1174,6 +1174,477 @@ def _include_swarm_gateway_extensions(config: Any) -> bool:
     return True
 
 
+_LEGACY_UPDATER_MIGRATED_KEY = "_legacy_migrated"
+_DESKTOP_RELEASE_SOURCE_KEYS: frozenset[str] = frozenset({
+    "desktop_release_api_type",
+    "repo_owner",
+    "repo_name",
+    "release_api_url",
+})
+
+
+def _extract_updater_overrides(
+    section: Any,
+    template_updater: dict[str, Any],
+) -> tuple[dict[str, Any], list[str]]:
+    """Return known updater keys whose values differ from template defaults and any unknown keys."""
+    overrides: dict[str, Any] = {}
+    unknown_keys: list[str] = []
+    if not isinstance(section, dict):
+        return overrides, unknown_keys
+    unknown_keys = sorted(
+        str(key)
+        for key in section
+        if key not in template_updater and key != _LEGACY_UPDATER_MIGRATED_KEY
+    )
+    for key, default_value in template_updater.items():
+        if key in section and section[key] is not None and section[key] != default_value:
+            overrides[key] = deepcopy(section[key])
+    return overrides, unknown_keys
+
+
+def _is_updater_key_customized(
+    section: dict[str, Any],
+    key: str,
+    default_value: Any,
+) -> bool:
+    return key in section and section[key] is not None and section[key] != default_value
+
+
+def _compute_updater_merge(
+    legacy_overrides: dict[str, Any],
+    gateway_updater: dict[str, Any],
+    template_updater: dict[str, Any],
+) -> tuple[dict[str, Any], list[str]]:
+    """Compute per-key updater merge with coupled release-source group precedence.
+
+    Precedence rules:
+    - The desktop release-source fields (``desktop_release_api_type``,
+      ``repo_owner``, ``repo_name``, ``release_api_url``) are evaluated as a
+      coupled group: if Gateway already customizes any field in that group,
+      Gateway's release-source group wins as a whole so legacy source fields
+      are not mixed into a different Gateway release target.
+    - Independent settings (e.g. ``timeout_seconds``, ``pypi_mirror``,
+      ``enabled``, ``asset_name_pattern*``) merge per key: a non-conflicting
+      legacy override is preserved when Gateway still holds the template
+      default, while a conflicting Gateway customization wins with a warning.
+    """
+    release_source_keys = _DESKTOP_RELEASE_SOURCE_KEYS & template_updater.keys()
+    gateway_has_custom_release_source = any(
+        _is_updater_key_customized(gateway_updater, key, template_updater[key])
+        for key in release_source_keys
+    )
+    to_apply: dict[str, Any] = {}
+    skipped_conflicts: list[str] = []
+    for key, value in legacy_overrides.items():
+        if key in release_source_keys and gateway_has_custom_release_source:
+            if gateway_updater.get(key) != value:
+                skipped_conflicts.append(key)
+            continue
+        if _is_updater_key_customized(gateway_updater, key, template_updater[key]):
+            if gateway_updater.get(key) != value:
+                skipped_conflicts.append(key)
+            continue
+        to_apply[key] = deepcopy(value)
+    return to_apply, skipped_conflicts
+
+
+def _diff_updater_window_changes(
+    snapshot: dict[str, Any],
+    current: Any,
+    template_updater: dict[str, Any],
+) -> dict[str, Any]:
+    """Return known updater keys changed in ``current`` relative to ``snapshot``."""
+    if not isinstance(current, dict):
+        return {}
+    changes: dict[str, Any] = {}
+    for key in template_updater:
+        if key not in current or current[key] is None:
+            continue
+        if key not in snapshot or current[key] != snapshot[key]:
+            changes[key] = deepcopy(current[key])
+    return changes
+
+
+def _verify_gateway_updater_recoverable(
+    gateway_dest: Path,
+    expected_values: dict[str, Any],
+    *,
+    require_migrated_marker: bool,
+) -> bool:
+    """Verify persisted Gateway updater values and marker can be read back from disk."""
+    from ruamel.yaml.error import YAMLError
+
+    try:
+        persisted = _load_yaml_mapping(gateway_dest)
+    except (OSError, YAMLError) as exc:
+        logger.warning(
+            "Could not re-read Gateway config %s to verify migrated updater values: %s",
+            gateway_dest,
+            exc,
+        )
+        return False
+    persisted_updater = persisted.get("updater")
+    if not isinstance(persisted_updater, dict):
+        logger.warning(
+            "Gateway config %s is missing updater section after migration; keeping legacy section",
+            gateway_dest,
+        )
+        return False
+    if require_migrated_marker and persisted_updater.get(_LEGACY_UPDATER_MIGRATED_KEY) is not True:
+        logger.warning(
+            "Gateway config %s is missing updater migration marker after write; keeping legacy section",
+            gateway_dest,
+        )
+        return False
+    for key, expected in expected_values.items():
+        if persisted_updater.get(key) != expected:
+            logger.warning(
+                "Gateway config %s did not persist migrated updater key %r; keeping legacy section",
+                gateway_dest,
+                key,
+            )
+            return False
+    return True
+
+
+def _write_gateway_updater_updates(
+    gateway_dest: Path,
+    template_updater: dict[str, Any],
+    updates: dict[str, Any],
+    *,
+    mark_migrated: bool = True,
+) -> bool:
+    """Persist updater key updates into Gateway config under its write lock and verify."""
+    from ruamel.yaml.error import YAMLError
+    import portalocker
+    from agent_gateway.common.config import (
+        config_write_lock as gateway_config_write_lock,
+        dump_yaml_round_trip as gateway_dump_yaml_round_trip,
+        load_yaml_round_trip as gateway_load_yaml_round_trip,
+    )
+
+    try:
+        with gateway_config_write_lock(config_path=gateway_dest):
+            gateway_data = gateway_load_yaml_round_trip(gateway_dest)
+            if not isinstance(gateway_data, dict):
+                gateway_data = {}
+            gateway_updater = gateway_data.get("updater")
+            if not isinstance(gateway_updater, dict):
+                gateway_updater = deepcopy(template_updater)
+                gateway_data["updater"] = gateway_updater
+            for key, value in updates.items():
+                gateway_updater[key] = deepcopy(value)
+            if mark_migrated:
+                gateway_updater[_LEGACY_UPDATER_MIGRATED_KEY] = True
+            gateway_dump_yaml_round_trip(gateway_dest, gateway_data)
+            return _verify_gateway_updater_recoverable(
+                gateway_dest,
+                updates,
+                require_migrated_marker=mark_migrated,
+            )
+    except (OSError, YAMLError, portalocker.exceptions.LockException) as exc:
+        logger.warning(
+            "Could not reconcile legacy updater updates into %s: %s",
+            gateway_dest,
+            exc,
+        )
+        return False
+
+
+def _load_legacy_and_template_updater(
+    legacy_config: Path,
+    template_path: Path,
+) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """Load legacy config and Gateway template updater defaults, or None when skipped/unreadable."""
+    from ruamel.yaml.error import YAMLError
+
+    try:
+        legacy_raw = _load_yaml_mapping(legacy_config)
+    except (OSError, YAMLError) as exc:
+        logger.warning(
+            "Could not read legacy config %s for updater migration: %s",
+            legacy_config,
+            exc,
+        )
+        return None
+    if "updater" not in legacy_raw:
+        return None
+
+    try:
+        template_raw = _load_yaml_mapping(template_path)
+    except (OSError, YAMLError) as exc:
+        logger.warning(
+            "Could not read Gateway template %s for updater migration: %s",
+            template_path,
+            exc,
+        )
+        return None
+    template_updater = template_raw.get("updater")
+    if not isinstance(template_updater, dict):
+        return None
+    return legacy_raw, template_updater
+
+
+def _merge_legacy_overrides_locked(
+    legacy_config: Path,
+    gateway_dest: Path,
+    template_updater: dict[str, Any],
+    legacy_overrides: dict[str, Any],
+) -> bool:
+    """Apply legacy overrides into Gateway config while holding the Gateway write lock."""
+    from agent_gateway.common.config import (
+        dump_yaml_round_trip as gateway_dump_yaml_round_trip,
+        load_yaml_round_trip as gateway_load_yaml_round_trip,
+    )
+
+    gateway_data = gateway_load_yaml_round_trip(gateway_dest)
+    if not isinstance(gateway_data, dict):
+        gateway_data = {}
+    gateway_updater = gateway_data.get("updater")
+    if isinstance(gateway_updater, dict) and gateway_updater.get(_LEGACY_UPDATER_MIGRATED_KEY) is True:
+        logger.info(
+            "Skipping legacy updater re-migration for %s (already marked migrated in %s)",
+            legacy_config, gateway_dest,
+        )
+        return True
+    if not isinstance(gateway_updater, dict):
+        gateway_updater = deepcopy(template_updater)
+        gateway_data["updater"] = gateway_updater
+    to_apply, skipped_conflicts = _compute_updater_merge(
+        legacy_overrides, gateway_updater, template_updater,
+    )
+    if skipped_conflicts:
+        logger.warning(
+            "Preserving existing Gateway updater settings in %s over conflicting legacy keys from %s: %s",
+            gateway_dest, legacy_config, sorted(skipped_conflicts),
+        )
+    gateway_updater.update(to_apply)
+    gateway_updater[_LEGACY_UPDATER_MIGRATED_KEY] = True
+    gateway_dump_yaml_round_trip(gateway_dest, gateway_data)
+    if not _verify_gateway_updater_recoverable(gateway_dest, to_apply, require_migrated_marker=True):
+        return False
+    if to_apply:
+        logger.info(
+            "Migrated legacy updater settings from %s to %s: %s",
+            legacy_config, gateway_dest, sorted(to_apply),
+        )
+    return True
+
+
+def _apply_legacy_overrides_to_gateway(
+    legacy_config: Path,
+    gateway_dest: Path,
+    template_updater: dict[str, Any],
+    legacy_overrides: dict[str, Any],
+) -> bool:
+    """Merge non-conflicting legacy overrides into Gateway config with a completion marker."""
+    from ruamel.yaml.error import YAMLError
+    import portalocker
+    from agent_gateway.common.config import config_write_lock as gateway_config_write_lock
+
+    try:
+        with gateway_config_write_lock(config_path=gateway_dest):
+            return _merge_legacy_overrides_locked(
+                legacy_config,
+                gateway_dest,
+                template_updater,
+                legacy_overrides,
+            )
+    except (OSError, YAMLError, portalocker.exceptions.LockException) as exc:
+        logger.warning(
+            "Could not migrate legacy updater settings to %s: %s",
+            gateway_dest,
+            exc,
+        )
+        return False
+
+
+def _sync_legacy_updater_to_gateway(
+    legacy_config: Path,
+    gateway_dest: Path,
+    template_updater: dict[str, Any],
+    snapshot: dict[str, Any],
+    *,
+    prune_only: bool,
+) -> bool:
+    """Ensure legacy updater overrides are persisted and readable in Gateway config."""
+    overrides, unknown_legacy_keys = _extract_updater_overrides(snapshot, template_updater)
+    if prune_only:
+        if not overrides:
+            return True
+        return _verify_gateway_updater_recoverable(
+            gateway_dest,
+            overrides,
+            require_migrated_marker=True,
+        )
+    if unknown_legacy_keys:
+        logger.info(
+            "Dropping unrecognized legacy updater keys from %s: %s",
+            legacy_config,
+            unknown_legacy_keys,
+        )
+    if not overrides:
+        return True
+    return _apply_legacy_overrides_to_gateway(
+        legacy_config,
+        gateway_dest,
+        template_updater,
+        overrides,
+    )
+
+
+def _prune_legacy_updater_locked(
+    legacy_config: Path,
+    gateway_dest: Path,
+    template_updater: dict[str, Any],
+    snapshot: dict[str, Any],
+) -> bool:
+    """Reconcile concurrent legacy changes and remove ``updater`` while holding legacy lock."""
+    from jiuwenswarm.common.config import (
+        dump_yaml_round_trip as swarm_dump_yaml_round_trip,
+        load_yaml_round_trip as swarm_load_yaml_round_trip,
+    )
+
+    legacy_rt = swarm_load_yaml_round_trip(legacy_config)
+    if not isinstance(legacy_rt, dict) or "updater" not in legacy_rt:
+        return True
+    window_changes = _diff_updater_window_changes(
+        snapshot, legacy_rt.get("updater"), template_updater,
+    )
+    if window_changes:
+        logger.info(
+            "Reconciling concurrent legacy updater changes from %s into %s before cleanup: %s",
+            legacy_config,
+            gateway_dest,
+            sorted(window_changes),
+        )
+        if not _write_gateway_updater_updates(
+            gateway_dest, template_updater, window_changes, mark_migrated=True,
+        ):
+            return False
+    del legacy_rt["updater"]
+    swarm_dump_yaml_round_trip(legacy_config, legacy_rt)
+    logger.info(
+        "Removed deprecated updater section from %s (managed in %s)",
+        legacy_config,
+        gateway_dest,
+    )
+    return True
+
+
+def _reconcile_and_prune_legacy_updater(
+    legacy_config: Path,
+    gateway_dest: Path,
+    template_updater: dict[str, Any],
+    snapshot: dict[str, Any],
+) -> bool:
+    """Reconcile any concurrent legacy writes under lock, then remove legacy updater section."""
+    from ruamel.yaml.error import YAMLError
+    import portalocker
+    from jiuwenswarm.common.config import config_write_lock as swarm_config_write_lock
+
+    try:
+        with swarm_config_write_lock(config_path=legacy_config):
+            return _prune_legacy_updater_locked(
+                legacy_config,
+                gateway_dest,
+                template_updater,
+                snapshot,
+            )
+    except (OSError, YAMLError, portalocker.exceptions.LockException) as exc:
+        logger.warning(
+            "Could not remove deprecated updater section from %s: %s",
+            legacy_config,
+            exc,
+        )
+        return False
+
+
+def _migrate_legacy_updater_config(
+    legacy_config: Path | None,
+    gateway_dest: Path,
+    template_path: Path,
+    *,
+    prune_only: bool = False,
+    migrated_snapshot: dict[str, Any] | None = None,
+) -> bool:
+    """Move legacy ``updater`` settings from AgentServer config to Gateway config."""
+    if legacy_config is None or not legacy_config.is_file() or not gateway_dest.is_file():
+        return False
+    if legacy_config.resolve() == gateway_dest.resolve():
+        return False
+
+    loaded = _load_legacy_and_template_updater(legacy_config, template_path)
+    if loaded is None:
+        return False
+    legacy_raw, template_updater = loaded
+    raw_updater = legacy_raw.get("updater")
+    snapshot = (
+        deepcopy(migrated_snapshot)
+        if migrated_snapshot is not None
+        else (deepcopy(raw_updater) if isinstance(raw_updater, dict) else {})
+    )
+    if not _sync_legacy_updater_to_gateway(
+        legacy_config,
+        gateway_dest,
+        template_updater,
+        snapshot,
+        prune_only=prune_only,
+    ):
+        return False
+    return _reconcile_and_prune_legacy_updater(
+        legacy_config,
+        gateway_dest,
+        template_updater,
+        snapshot,
+    )
+
+
+def _mark_projected_legacy_updater(
+    generated: dict[str, Any],
+    template: dict[str, Any],
+    legacy_updater_snapshot: dict[str, Any] | None,
+    *,
+    overwrite: bool,
+) -> None:
+    """Record the migration completion marker when projecting legacy overrides on initial install."""
+    if overwrite or legacy_updater_snapshot is None:
+        return
+    template_updater = template.get("updater")
+    generated_updater = generated.get("updater")
+    if not isinstance(template_updater, dict) or not isinstance(generated_updater, dict):
+        return
+    projected_overrides, _ = _extract_updater_overrides(
+        legacy_updater_snapshot,
+        template_updater,
+    )
+    if projected_overrides:
+        generated_updater[_LEGACY_UPDATER_MIGRATED_KEY] = True
+
+
+def _build_initial_gateway_config(
+    template: dict[str, Any],
+    legacy: dict[str, Any],
+    legacy_updater_snapshot: dict[str, Any] | None,
+    *,
+    overwrite: bool,
+) -> dict[str, Any]:
+    """Assemble the initial personal-edition Gateway config mapping from template and legacy."""
+    generated = _project_gateway_config(template, legacy)
+    _merge_gateway_hooks(generated, legacy)
+    _copy_gateway_owned_config(generated, legacy)
+    _mark_projected_legacy_updater(
+        generated,
+        template,
+        legacy_updater_snapshot,
+        overwrite=overwrite,
+    )
+    if not (os.getenv(_GATEWAY_CONFIG_DIR_ENV) or "").strip():
+        _include_swarm_gateway_extensions(generated)
+    return generated
+
+
 def _install_gateway_config(
     workspace_dir: Path,
     legacy_config: Path | None,
@@ -1181,7 +1652,7 @@ def _install_gateway_config(
     overwrite: bool,
     cumulative_diff: CopyDiffResult,
 ) -> None:
-    """Create the personal-edition Gateway config without touching AS config."""
+    """Create or merge personal-edition Gateway config and migrate deprecated updater settings."""
     from ruamel.yaml import YAML
 
     if is_agentos_runtime():
@@ -1191,16 +1662,18 @@ def _install_gateway_config(
     template_path = get_gateway_config_template()
     if gateway_dest.exists() and not overwrite:
         _merge_existing_gateway_config(gateway_dest, template_path)
+        _migrate_legacy_updater_config(legacy_config, gateway_dest, template_path)
         return
 
     template = _load_yaml_mapping(template_path)
     legacy = _load_yaml_mapping(legacy_config) if legacy_config is not None else {}
-    generated = _project_gateway_config(template, legacy)
-    _merge_gateway_hooks(generated, legacy)
-    _copy_gateway_owned_config(generated, legacy)
-    if not (os.getenv(_GATEWAY_CONFIG_DIR_ENV) or "").strip():
-        _include_swarm_gateway_extensions(generated)
-
+    raw_legacy_updater = legacy.get("updater")
+    legacy_updater_snapshot = (
+        deepcopy(raw_legacy_updater) if isinstance(raw_legacy_updater, dict) else None
+    )
+    generated = _build_initial_gateway_config(
+        template, legacy, legacy_updater_snapshot, overwrite=overwrite,
+    )
     # 共享 config/ 目录可能尚未落位（prepare_workspace 先行创建是常规路径，
     # 但部署工具/迁移链路可能直呼本函数）
     gateway_dest.parent.mkdir(parents=True, exist_ok=True)
@@ -1214,6 +1687,15 @@ def _install_gateway_config(
         with gateway_dest.open("w", encoding="utf-8") as stream:
             yaml.dump(generated, stream)
 
+    if not overwrite and isinstance(template.get("updater"), dict):
+        _migrate_legacy_updater_config(
+            legacy_config,
+            gateway_dest,
+            template_path,
+            prune_only=True,
+            migrated_snapshot=legacy_updater_snapshot,
+        )
+
 
 def ensure_gateway_config(workspace_dir: Path | None = None) -> bool:
     """Ensure the personal Gateway config exists and has current template keys."""
@@ -1222,16 +1704,18 @@ def ensure_gateway_config(workspace_dir: Path | None = None) -> bool:
 
     workspace = Path(workspace_dir) if workspace_dir is not None else get_user_workspace_dir()
     gateway_dest = get_gateway_config_file(workspace_dir)
+    legacy = workspace / "config" / "config.yaml"
+    legacy_path = legacy if legacy.is_file() else None
     try:
         template_path = get_gateway_config_template()
         if gateway_dest.exists():
             _merge_existing_gateway_config(gateway_dest, template_path)
+            _migrate_legacy_updater_config(legacy_path, gateway_dest, template_path)
             return True
 
-        legacy = workspace / "config" / "config.yaml"
         _install_gateway_config(
             workspace,
-            legacy if legacy.is_file() else None,
+            legacy_path,
             overwrite=False,
             cumulative_diff=CopyDiffResult([], [], []),
         )

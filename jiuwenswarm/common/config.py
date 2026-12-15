@@ -46,6 +46,7 @@ from jiuwenswarm.common.runtime_model_config import apply_runtime_model_config
 from jiuwenswarm.common.utils import (
     get_config_dir,
     get_config_file,
+    get_gateway_config_file,
     refresh_external_cli_state_sidecar,
 )
 
@@ -565,6 +566,40 @@ def get_configured_read_image_multimodal(
 def get_config_raw():
     """读 config.yaml 原始内容（不解析环境变量），供局部更新后写回。"""
     return _read_with_retry(CONFIG_YAML_PATH)
+
+
+def _resolve_updater_config_path() -> Path:
+    """Resolve the active updater config file, preferring Gateway's config-gateway.yaml."""
+    gateway_config = get_gateway_config_file()
+    if gateway_config.is_file():
+        return gateway_config
+    return CONFIG_YAML_PATH
+
+
+def get_updater_config_raw() -> dict[str, Any]:
+    """Read raw config for updater settings from config-gateway.yaml when present.
+
+    Falls back to ``config/config.yaml`` if ``config-gateway.yaml`` exists but
+    omits or empties its ``updater`` mapping.
+    """
+    target = _resolve_updater_config_path()
+    if target == CONFIG_YAML_PATH:
+        return get_config_raw()
+    gateway_raw = _read_with_retry(target)
+    if (
+        isinstance(gateway_raw, dict)
+        and isinstance(gateway_raw.get("updater"), dict)
+        and gateway_raw["updater"]
+    ):
+        return gateway_raw
+    legacy_raw = get_config_raw()
+    if (
+        isinstance(legacy_raw, dict)
+        and isinstance(legacy_raw.get("updater"), dict)
+        and legacy_raw["updater"]
+    ):
+        return legacy_raw
+    return gateway_raw
 
 
 def get_default_model_provider(config: dict[str, Any] | None) -> str:
@@ -1503,6 +1538,19 @@ def update_team_organization_ui_in_config(enabled: bool) -> None:
     dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
 
+def update_acp_session_sidebar_enabled_in_config(enabled: bool) -> None:
+    """Persist the experimental ACP session sidebar switch."""
+    def mutate(data: dict[str, Any]) -> dict[str, Any]:
+        experimental = data.get("experimental")
+        if not isinstance(experimental, dict):
+            experimental = {}
+            data["experimental"] = experimental
+        experimental["acp_session_sidebar_enabled"] = enabled
+        return data
+
+    update_config(mutate)
+
+
 def update_comfyui_workflow_enabled_in_config(enabled: bool) -> None:
     """Persist the experimental ComfyUI workflow import switch."""
     data = load_yaml_round_trip(CONFIG_YAML_PATH)
@@ -1531,14 +1579,38 @@ def update_task_asr_in_config(enabled: bool) -> None:
 
 
 def update_updater_in_config(updates: dict[str, Any]) -> None:
-    """只更新 updater 段并写回。"""
-    data = load_yaml_round_trip(CONFIG_YAML_PATH)
-    if "updater" not in data:
-        data["updater"] = {}
-    section = data["updater"]
-    for key, value in updates.items():
-        section[key] = value
-    dump_yaml_round_trip(CONFIG_YAML_PATH, data)
+    """只更新 updater 段并写回（优先写入 Gateway 专属 config-gateway.yaml）。"""
+    target = _resolve_updater_config_path()
+    if target != CONFIG_YAML_PATH:
+        from agent_gateway.common.config import (
+            config_write_lock as gateway_config_write_lock,
+            dump_yaml_round_trip as gateway_dump_yaml_round_trip,
+            load_yaml_round_trip as gateway_load_yaml_round_trip,
+        )
+
+        lock_ctx = gateway_config_write_lock(config_path=target)
+        loader = gateway_load_yaml_round_trip
+        dumper = gateway_dump_yaml_round_trip
+    else:
+        lock_ctx = config_write_lock(config_path=target)
+        loader = load_yaml_round_trip
+        dumper = dump_yaml_round_trip
+
+    with lock_ctx:
+        data = loader(target)
+        if not isinstance(data, dict):
+            logger.warning(
+                "Config file %s had non-mapping root (%s); resetting to empty mapping before updating updater section",
+                target,
+                type(data).__name__,
+            )
+            data = {}
+        if "updater" not in data or not isinstance(data.get("updater"), dict):
+            data["updater"] = {}
+        section = data["updater"]
+        for key, value in updates.items():
+            section[key] = value
+        dumper(target, data)
 
 
 def update_memory_enabled_in_config(mode: str, value: bool) -> None:
@@ -4367,6 +4439,31 @@ def _backup_legacy_symphony_config(user_config_path: Path) -> None:
     )
 
 
+def _has_pre_profile_skill_binding(symphony: dict[str, Any]) -> bool:
+    """Keep same-version startups lightweight unless a moved Skill binding exists."""
+    from jiuwenswarm.common import paths
+
+    storage = symphony.get("storage", {})
+    if not isinstance(storage, dict):
+        return False
+    override = resolve_env_vars(storage.get("artifact_root"))
+    if override and not isinstance(override, str):
+        return False
+    try:
+        workspace = paths.get_user_workspace_dir()
+        if paths.get_profile_data_dir() == workspace:
+            return False
+        root = Path(os.path.expandvars(override)).expanduser() if override else paths.get_symphony_dir() / "runtime"
+        marker = root / "runtime.json"
+        if marker.is_symlink() or not marker.is_file():
+            return False
+        identity = json.loads(marker.read_text(encoding="utf-8"))
+        old_skills = workspace.resolve() / paths.PERSONAL_SKILLS_RELATIVE_PATH
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return isinstance(identity, dict) and identity.get("capability_root") == str(old_skills)
+
+
 def _migrate_symphony_graph_on_upgrade(
     user_data: dict[str, Any],
     previous_version: object,
@@ -4379,6 +4476,7 @@ def _migrate_symphony_graph_on_upgrade(
 
     pending = user_data.get(_SYMPHONY_GRAPH_MIGRATION_PENDING)
     pending_version = pending.get("version") if isinstance(pending, dict) else None
+    binding_only = False
     if isinstance(pending_version, str):
         if current_version != pending_version and not is_newer_runtime_version_label(current_version, pending_version):
             return 0
@@ -4388,6 +4486,10 @@ def _migrate_symphony_graph_on_upgrade(
             return 0
         old_graph_dir = None
     elif isinstance(previous_version, str) and is_newer_runtime_version_label(current_version, previous_version):
+        old_graph_dir = None
+    elif previous_version == current_version and _has_pre_profile_skill_binding(user_data["symphony"]):
+        # The layout may already have moved and config_version may already be current.
+        binding_only = True
         old_graph_dir = None
     else:
         return 0
@@ -4410,10 +4512,12 @@ def _migrate_symphony_graph_on_upgrade(
     else:
         try:
             source = Path(old_graph_dir).expanduser().resolve() if isinstance(old_graph_dir, str) else None
-            migrate_legacy_graph(load_symphony_config(user_data), legacy_graph_dir=source)
-        except (OSError, BaseError):
+            migrate_legacy_graph(load_symphony_config(user_data), legacy_graph_dir=source, binding_only=binding_only)
+        except (OSError, BaseError, json.JSONDecodeError, UnicodeDecodeError):
+            # A damaged runtime.json can be restored. Retain the import source until the binding is readable.
             logger.warning("Symphony graph upgrade did not finish; will retry on the next startup", exc_info=True)
-            next_pending = {"version": current_version, "legacy_graph_dir": old_graph_dir}
+            if not binding_only:
+                next_pending = {"version": current_version, "legacy_graph_dir": old_graph_dir}
         except ValueError:
             logger.warning("Symphony graph upgrade skipped: incompatible configuration or storage", exc_info=True)
 

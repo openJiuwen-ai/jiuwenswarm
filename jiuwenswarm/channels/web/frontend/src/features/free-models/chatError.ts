@@ -1,4 +1,4 @@
-type Translate = (key: string) => string;
+type Translate = (key: string, params?: Record<string, unknown>) => string;
 
 const UPSTREAM_HINT_KEYS: Record<string, string> = {
   login_required: 'auth.huawei.modelError.loginRequired',
@@ -57,12 +57,21 @@ export function describeChatError(
     error?: unknown;
     detail?: unknown;
     detail_key?: unknown;
+    detail_params?: unknown;
   },
   rawErrorMsg: string,
   t: Translate,
 ): string {
   const detailKey = typeof payload.detail_key === 'string' ? payload.detail_key.trim() : '';
-  if (detailKey) return t(detailKey);
+  if (detailKey) {
+    const params = payload.detail_params;
+    return t(
+      detailKey,
+      params && typeof params === 'object' && !Array.isArray(params)
+        ? (params as Record<string, unknown>)
+        : undefined,
+    );
+  }
   if (MODEL_OUTPUT_LIMIT_PATTERN.test(rawErrorMsg)) return t('chat.modelOutputLimit');
   const code = typeof payload.code === 'string' ? payload.code : '';
   if (code === 'model_not_configured') return t('chat.modelNotConfigured');

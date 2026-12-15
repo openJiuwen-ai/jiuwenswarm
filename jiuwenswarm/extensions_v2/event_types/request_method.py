@@ -133,9 +133,9 @@ def normalize_request_output(value: object) -> dict:
         error = value["error"]
         if isinstance(error, Mapping) and set(error) == {"code", "message"}:
             code, message = error["code"], error["message"]
-            if (isinstance(code, str) and _ERROR_CODE.fullmatch(code) is not None
-                    and isinstance(message, str) and 1 <= len(message.strip()) <= 512):
-                return {"error": {"code": code, "message": message.strip()}}
+            if isinstance(code, str) and _ERROR_CODE.fullmatch(code) is not None:
+                if isinstance(message, str) and 1 <= len(message.strip()) <= 512:
+                    return {"error": {"code": code, "message": message.strip()}}
     raise RequestMethodError("INVALID_METHOD_RESULT")
 
 

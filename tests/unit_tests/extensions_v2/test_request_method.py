@@ -63,12 +63,25 @@ def test_frozen_json_data_is_copied_without_losing_false_or_null():
 @pytest.mark.parametrize("result", [
     None, {}, {"value": 1, "error": {}}, {"value": object()}, {"value": float("nan")},
     {"error": {"code": "bad code", "message": "x"}},
+    {"error": {"code": None, "message": "x"}},
+    {"error": {"code": "A" * 65, "message": "x"}},
+    {"error": {"code": "DENIED", "message": None}},
     {"error": {"code": "DENIED", "message": " "}},
+    {"error": {"code": "DENIED", "message": "x" * 513}},
     {"error": {"code": "DENIED", "message": "x", "traceback": "private"}},
 ])
 def test_invalid_result_envelopes_are_rejected(result):
     with pytest.raises(RequestMethodError, match="INVALID_METHOD_RESULT"):
         normalize_request_output(result)
+
+
+@pytest.mark.parametrize("code,message", [
+    ("A", " x "), ("A" * 64, "x" * 512), ("METHOD_NOT_FOUND", "  方法不存在  "),
+])
+def test_business_error_code_and_trimmed_message_boundaries(code, message):
+    assert normalize_request_output({"error": {"code": code, "message": message}}) == {
+        "error": {"code": code, "message": message.strip()},
+    }
 
 
 @pytest.mark.parametrize("name", ["example.missing", "session.cwd", "session.delete", "os.system"])

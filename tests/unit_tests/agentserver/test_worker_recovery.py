@@ -230,7 +230,7 @@ async def test_persistent_subprocess_recovers_two_sessions_while_replaying_2048_
         supervisor._gateway_lock = asyncio.Lock()
         supervisor._forward_queue = asyncio.Queue(maxsize=queue_size)
         gateway_task = asyncio.create_task(
-            supervisor._forward_messages(supervisor._forward_queue, supervisor._generation)
+            supervisor._forward_messages(supervisor._forward_queue, supervisor._generation, conn)
         )
 
         async def receive():

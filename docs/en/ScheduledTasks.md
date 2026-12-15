@@ -190,6 +190,8 @@ Each cron execution creates a session. The following fields link tasks and sessi
 - Session → task: filter by `cron_id` via `project.get_cron_sessions`
 - Project view: `project.get_sessions` (regular) + `project.get_cron_sessions` (cron) are mutually exclusive
 
+A scheduled task cannot create another scheduled task during its run. In single-agent normal Work mode, the standalone instruction “Create a recurring reminder to remind me to drink water” gets a reply explaining the restriction. Create a separate task from the Scheduled Tasks page.
+
 ---
 
 ## Practical Examples

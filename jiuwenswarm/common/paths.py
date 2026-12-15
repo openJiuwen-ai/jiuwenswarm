@@ -50,7 +50,7 @@ PVC/NFS，跨 Pod 存活），系统数据留在数据根原位（企业版不�
     │   │           └── {built_in,local}/   内置/本地两个来源桶
     │   ├── .agent_teams/               【个人版专属】 团队名册/任务/工作区
     │   ├── .agent_history/             【个人版专属】 工具历史
-    │   ├── runtime_state/              【个人版专属】 每会话运行态快照
+    │   ├── runtime_state/              【通用】每会话运行态快照（<sid>.yaml）+ 【个人版专属】 Electron 壳心跳
     │   ├── profile_{tk}/               【企业版专属】 企业版租户工作空间（租户隔离，内含各自的：）
     │   │   ├── agent/                          agent 根（结构与个人版 profile/agent/ 相同）
     │   │   ├── .agent_teams/                   该租户的团队名册/任务/工作区
@@ -177,6 +177,7 @@ config/runtime_state 由 ensure_config_runtime_state_compat_link 单独
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import logging
 import os
 import re
@@ -204,6 +205,9 @@ _T = TypeVar("_T")
 # --- 目录名常量 ---
 # 统一用户数据目录与工作空间命名（布局契约与迁移规则见模块 docstring）
 _PROFILE_DIR_NAME = "profile"
+
+# Relative to the data root before profile migration and the profile root afterwards.
+PERSONAL_SKILLS_RELATIVE_PATH = Path("agent", "workspace", "skills")
 
 # 企业版租户工作空间目录名：profile/{profile_{tk}}（tk = 租户键）
 _ENTERPRISE_TENANT_DIR_PREFIX = "profile_"
@@ -751,7 +755,13 @@ def get_runtime_state_path(session_id: str | None = None) -> Path:
     - 会话态跟会话走（Pod 重建/重路由后可恢复）
     """
 
-    sid = re.sub(r"[^A-Za-z0-9_.-]", "_", (session_id or "").strip())[:128] or "default"
+    raw_sid = (session_id or "").strip()
+    sid = re.sub(r"[^A-Za-z0-9_.-]", "_", raw_sid)[:128] or "default"
+    if raw_sid and sid != raw_sid:
+        # 清洗是有损映射（``a/b`` 与 ``a:b`` 都会变成 ``a_b``），追加短哈希
+        # 保证不同 session 独占一份，避免运行态互相覆盖。
+        digest = hashlib.sha1(raw_sid.encode("utf-8")).hexdigest()[:8]
+        sid = f"{sid[:119]}-{digest}"
     return get_runtime_state_dir() / f"{sid}.yaml"
 
 
@@ -824,6 +834,10 @@ def get_default_project_session_workspace_dir(session_id: str | None = None) -> 
     if not safe_session:
         base.mkdir(parents=True, exist_ok=True)
         return base
+    if safe_session != raw_session:
+        # 同 runtime_state：清洗后可能与另一个 session 重名，追加短哈希避免共用工作区。
+        digest = hashlib.sha1(raw_session.encode("utf-8")).hexdigest()[:8]
+        safe_session = f"{safe_session}-{digest}"
     workspace = base / safe_session
     workspace.mkdir(parents=True, exist_ok=True)
     return workspace

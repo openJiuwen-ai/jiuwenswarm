@@ -1,4 +1,5 @@
 import type { CronSchedule } from '../../types/cron';
+import { normalizeMonthAlphas } from './cronMonthAlpha';
 import { normalizeWeekAlphas } from './cronWeekAlpha';
 
 // schedule ⇄ cron_expr（7段式：秒 分 时 日 月 周 年，croniter 语法）双向转换。
@@ -136,7 +137,11 @@ export function scheduleToCronExpr(schedule: CronSchedule): string {
 export function cronExprToSchedule(expr: string): CronSchedule | null {
   const parts = expr.trim().split(/\s+/);
   if (parts.length !== 7) return null;
-  const [second, minute, hour, day, month, weekRaw, year] = parts;
+  const [second, minute, hour, day, monthRaw, weekRaw, year] = parts;
+  // 月字段与周字段一样可能带英文缩写（JAN-DEC，大小写不敏感）。校验通过后要在这里解析成
+  // 可视化表单，如果不先归一化，parseSingleInt(month) 对 JAN 返回 null，编辑已有任务时会
+  // 退回"Cron表达式"原文 tab，列表的"计划于"也只剩原始表达式。
+  const month = normalizeMonthAlphas(monthRaw);
   // 周字段可能带英文缩写（SUN/MON/.../SAT，大小写不敏感，见 cronExprValidation.ts 里
   // isValidWeekField 的同款归一化——bugfix 2026072401/bug010 第 4 轮：cron 表达式校验那边已经
   // 支持缩写、能创建成功，但这里解析成"周期/按间隔/单次"可视化表单时如果不归一化，
