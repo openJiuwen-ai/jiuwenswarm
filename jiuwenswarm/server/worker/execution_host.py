@@ -1034,6 +1034,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
             wait_closed,
         )
 
+        websocket_deadline = asyncio.get_running_loop().time() + 10.0
         draining = self._server is not None and close_for_drain(self._server)
         # Runtime startup owns the preparation registry and heartbeat services.
         # Join it before releasing those resources, including a completed task
@@ -1067,7 +1068,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
             # spawn, forks, session messages, scheduler).  Waiting later would
             # only lengthen the stop path while the in-flight turn fails on a
             # half-closed dependency.
-            await drain_server(self._server)
+            await drain_server(self._server, deadline=websocket_deadline)
         close_client_attachments()
         recovery = getattr(self, "_team_recovery_service", None)
         if recovery is not None:
@@ -1202,7 +1203,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
             # needed as-is for the legacy bare close(), which only marks the
             # server closed on this call.
             self._server.close()
-            await wait_closed(self._server)
+            await wait_closed(self._server, deadline=websocket_deadline)
             self._server = None
     
         closing_runtime = self._runtime
