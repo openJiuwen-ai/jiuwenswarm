@@ -1,7 +1,7 @@
-id: microphone-streaming
-name: Microphone Streaming
+id: shared-voice
+name: Shared Voice
 version: 1.0.0
-description: Continuous microphone transcription
+description: Shared microphone streaming and speech synthesis
 author: JiuwenSwarm
 min_jiuwenswarm_version: "0.2.5"
 package_type: application

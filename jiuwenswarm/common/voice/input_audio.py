@@ -10,7 +10,7 @@ import wave
 
 import numpy as np
 
-from jiuwenswarm.common.meeting_speech_detection import speech_start_settings
+from .config import speech_start_settings
 
 SAMPLE_RATE = 16_000
 FRAME_SAMPLES = 512
