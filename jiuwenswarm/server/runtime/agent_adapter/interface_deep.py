@@ -19707,6 +19707,11 @@ class JiuWenSwarmDeepAdapter:
                         _parent_session_id=self._parent_session_id,
                     )
                     if parsed is not None:
+                        if parsed.get("notice_type") == "model_retry":
+                            continue
+                        if parsed.get("event_type") in ("chat.error", ERROR_EVENT_TYPE):
+                            error_text = parsed.get("error") or parsed.get("message") or error_text
+                            continue
                         if parsed.get("event_type") in USER_INTERACTION_EVENTS:
                             pending_interaction = parsed
                         text = parsed.get("content", "")
@@ -22336,11 +22341,15 @@ class JiuWenSwarmDeepAdapter:
         }
 
     @staticmethod
-    def _dict_task_failure(payload: dict[str, Any]) -> dict[str, str]:
+    def _task_failure(payload: Any) -> dict[str, str] | None:
         from jiuwenswarm.common.i18n import t
         from jiuwenswarm.enterprise.config.preferred_language import configured_preferred_language
 
-        text = task_failure_text(payload.get("data") or [])
+        kind = payload.get("type") if isinstance(payload, dict) else getattr(payload, "type", None)
+        if getattr(kind, "value", kind) != "task_failed":
+            return None
+        data = payload.get("data") if isinstance(payload, dict) else getattr(payload, "data", None)
+        text = task_failure_text(data or [])
         reason = model_failure_summary(text) or t("task.failure", language=configured_preferred_language())
         return {"event_type": "chat.error", "error": reason}
 
@@ -22389,8 +22398,9 @@ class JiuWenSwarmDeepAdapter:
                 if chunk_type == "controller_output" and payload is not None:
                     if contains_permission_interaction(payload):
                         return None
-                    if isinstance(payload, dict) and payload.get("type") == "task_failed":
-                        return JiuWenSwarmDeepAdapter._dict_task_failure(payload)
+                    failure = JiuWenSwarmDeepAdapter._task_failure(payload)
+                    if failure is not None:
+                        return failure
                     parsed_controller = parse_common_stream_chunk(chunk)
                     if isinstance(parsed_controller, dict) and parsed_controller.get(
                         "event_type"
@@ -22403,12 +22413,6 @@ class JiuWenSwarmDeepAdapter:
                     inner_val = getattr(inner_t, "value", inner_t) if inner_t is not None else None
                     if inner_val == "task_completion":
                         return None
-                    if inner_val == "task_failed":
-                        error = next(
-                            (item.text for item in payload.data if hasattr(item, "text")),
-                            "任务执行失败",
-                        )
-                        return {"event_type": "chat.error", "error": error}
 
                 if chunk_type == "llm_output":
                     retry_notice = parse_model_retry_notice(payload)
@@ -22746,9 +22750,9 @@ class JiuWenSwarmDeepAdapter:
                 if interaction_evt == ERROR_EVENT_TYPE:
                     return JiuWenSwarmDeepAdapter._execution_error_payload(chunk.get("payload"))
                 if interaction_evt == "controller_output":
-                    payload = chunk.get("payload")
-                    if isinstance(payload, dict) and payload.get("type") == "task_failed":
-                        return JiuWenSwarmDeepAdapter._dict_task_failure(payload)
+                    failure = JiuWenSwarmDeepAdapter._task_failure(chunk.get("payload"))
+                    if failure is not None:
+                        return failure
                 if chunk.get("result_type") == "error":
                     return {
                         "event_type": "chat.error",

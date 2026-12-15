@@ -559,8 +559,11 @@ async def test_deep_parser_preserves_retry_notice_for_both_core_formats():
     assert JiuWenSwarmDeepAdapter.parse_stream_chunk(vars(retry)) == notice
 
 
-async def test_retry_notice_stays_out_of_streamed_answer_and_final(monkeypatch):
-    events = await _run_stream(_adapter_ready(monkeypatch), _retry_then_answer())
+@pytest.mark.parametrize("as_dict", [False, True])
+async def test_retry_notice_stays_out_of_streamed_answer_and_final(monkeypatch, as_dict):
+    retry, answer = _retry_then_answer()
+    chunks = [vars(retry) if as_dict else retry, answer]
+    events = await _run_stream(_adapter_ready(monkeypatch), chunks)
 
     notices = [event for event in events if event.get("notice_type") == "model_retry"]
     assert len(notices) == 1
@@ -569,9 +572,12 @@ async def test_retry_notice_stays_out_of_streamed_answer_and_final(monkeypatch):
     assert [event["content"] for event in events if event.get("event_type") == "chat.final"] == ["Recovered"]
 
 
-async def test_retry_stays_out_of_nonstreaming_answer(monkeypatch):
+@pytest.mark.parametrize("as_dict", [False, True])
+async def test_retry_stays_out_of_nonstreaming_answer(monkeypatch, as_dict):
+    retry, answer = _retry_then_answer()
+    chunks = [vars(retry) if as_dict else retry, answer]
     adapter = _adapter_ready(monkeypatch)
-    _install_stream(adapter, _retry_then_answer())
+    _install_stream(adapter, chunks)
     request = _chat_request()
     request.is_stream = False
 
@@ -579,3 +585,16 @@ async def test_retry_stays_out_of_nonstreaming_answer(monkeypatch):
 
     assert result.ok
     assert result.payload["content"] == "Recovered"
+
+
+async def test_nonstreaming_failure_does_not_return_raw_dict_diagnostics(monkeypatch):
+    adapter = _adapter_ready(monkeypatch)
+    payload = {"type": "task_failed", "data": [{"text": "ReadTimeout: Bearer secret"}]}
+    _install_stream(adapter, [{"type": "controller_output", "payload": payload}])
+    request = _chat_request()
+    request.is_stream = False
+
+    result = await adapter.process_message_impl(request, {"query": "你好"})
+
+    assert not result.ok
+    assert result.payload["error"] in {"Model request timed out", "模型请求超时"}
