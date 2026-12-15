@@ -41,6 +41,7 @@ def test_model_retry_becomes_a_notice_without_provider_diagnostics(as_dict, monk
 
 
 @pytest.mark.parametrize(("detail", "reason"), [
+    ("[181001] upstream busy", "upstream busy"),
     ("[181001] model call failed, reason: upstream queue full", "upstream queue full"),
     ("ReadTimeout: waited 45s Authorization: Bearer secret", "ReadTimeout: waited 45s"),
     ("HTTP 429 - {'error': {'message': 'secret'}}", "HTTP 429"),

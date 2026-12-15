@@ -22330,17 +22330,6 @@ class JiuWenSwarmDeepAdapter:
         }
 
     @staticmethod
-    def _task_failure(payload: Any) -> dict[str, str] | None:
-        from jiuwenswarm.common.i18n import t
-        from jiuwenswarm.enterprise.config.preferred_language import configured_preferred_language
-
-        text = task_failure_text(payload)
-        if text is None:
-            return None
-        reason = model_failure_summary(text) or t("task.failure", language=configured_preferred_language())
-        return {"event_type": "chat.error", "error": reason}
-
-    @staticmethod
     def _parse_stream_chunk(
         chunk,
         *,
@@ -22385,15 +22374,13 @@ class JiuWenSwarmDeepAdapter:
                 if chunk_type == "controller_output" and payload is not None:
                     if contains_permission_interaction(payload):
                         return None
-                    failure = JiuWenSwarmDeepAdapter._task_failure(payload)
-                    if failure is not None:
-                        return failure
                     parsed_controller = parse_common_stream_chunk(chunk)
                     if isinstance(parsed_controller, dict) and parsed_controller.get(
                         "event_type"
                     ) in {
                         "chat.ask_user_question",
                         "harness.activate_interaction",
+                        "chat.error",
                     }:
                         return parsed_controller
                     inner_t = getattr(payload, "type", None)
@@ -22737,9 +22724,9 @@ class JiuWenSwarmDeepAdapter:
                 if interaction_evt == ERROR_EVENT_TYPE:
                     return JiuWenSwarmDeepAdapter._execution_error_payload(chunk.get("payload"))
                 if interaction_evt == "controller_output":
-                    failure = JiuWenSwarmDeepAdapter._task_failure(chunk.get("payload"))
-                    if failure is not None:
-                        return failure
+                    error = task_failure_text(chunk.get("payload"))
+                    if error is not None:
+                        return {"event_type": "chat.error", "error": error}
                 if chunk.get("result_type") == "error":
                     return {
                         "event_type": "chat.error",

@@ -1299,3 +1299,15 @@ def test_unrelated_timeout_is_not_a_model_failure(text):
     assert JiuWenSwarmDeepAdapter.parse_stream_chunk(frame)["error"] == text
     event = JiuWenSwarmDeepAdapter.parse_stream_chunk({"type": "execution.error", "payload": {"detail": text}})
     assert event["message"] == text
+
+
+@pytest.mark.parametrize(("language", "expected"), [("en", "Task failed"), ("zh", "任务执行失败")])
+def test_empty_task_failure_uses_configured_language(monkeypatch, language, expected):
+    from jiuwenswarm.enterprise.config import preferred_language
+    from jiuwenswarm.server.utils.stream_utils import parse_stream_chunk
+
+    monkeypatch.setattr(preferred_language, "configured_preferred_language", lambda: language)
+    frame = SimpleNamespace(type="controller_output", payload={"type": "task_failed", "data": []})
+    assert parse_stream_chunk(frame)["error"] == expected
+    assert JiuWenSwarmDeepAdapter.parse_stream_chunk(frame)["error"] == expected
+    assert JiuWenSwarmDeepAdapter.parse_stream_chunk(vars(frame))["error"] == expected
