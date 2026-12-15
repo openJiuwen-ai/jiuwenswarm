@@ -6,8 +6,7 @@ import { useChatStore } from '../stores/chatStore';
 /**
  * 通知铃铛的 30s 轮询（与 cron 运行态同步同一节奏）：
  * 页面可见时拉取，切后台暂停，回前台立即补一次。
- * 页面刚打开的首次拉取带 since（localStorage 记录的上次拉取时间），
- * 补齐关页期间错过的事件。
+ * 列表本身即最新 N 条（关页期间错过的事件已在其中），无需 since 增量。
  */
 export function useNotificationSync(enabled: boolean): void {
   const poll = useNotificationStore((s) => s.poll);

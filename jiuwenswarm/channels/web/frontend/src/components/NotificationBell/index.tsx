@@ -119,7 +119,7 @@ export function NotificationBell() {
       }
       const projectId = cron.jobs.find((job) => job.id === item.job_id)?.project_id;
       if (projectId) {
-        void cron.loadCronSessions(projectId, String(item.job_id || '') || 'default');
+        void cron.loadCronSessions(projectId, String(item.job_id));
       }
     }
     requestOpenSession({ sessionId });

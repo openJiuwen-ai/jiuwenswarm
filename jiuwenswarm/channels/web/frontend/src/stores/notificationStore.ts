@@ -8,7 +8,7 @@ export interface NotificationItem {
   nid: string;
   user_id: string;
   source: string; // cron_run | session_turn
-  result: string; // completed | aborted | failed
+  result: string; // completed | aborted | failed | awaiting_approval
   title: string;
   session_id: string;
   request_id?: string | null;
