@@ -962,6 +962,7 @@ function AppContent({
     historyRefreshQueueRef.current.request(targetSessionId);
     setHistoryRecoveryRevision((revision) => revision + 1);
   }), []);
+  const sessionSelectionRef = useRef(0);
   const sessionRestoreQueueRef = useRef<Promise<void>>(Promise.resolve());
   const sessionMetadataRequestsRef = useRef(new Map<string, Promise<Session | null>>());
   // 断线重连后的首次元数据快照允许纠正运行态：断线期间终态事件可能已经丢失。
@@ -5169,24 +5170,27 @@ function AppContent({
       targetMode?: string,
       targetSession?: Session,
       seedUserMessage?: string,
-      options?: { canActivate?: () => boolean; cronDeliveryChannel?: string },
+      options?: { canActivate?: () => boolean; cronDeliveryChannel?: string; coalesce?: boolean },
     ): Promise<void> => {
-      // WebSocket requests are processed concurrently by AgentServer. Queue
-      // navigation here so rapid A -> B -> C clicks cannot race and let an
-      // older response overwrite the latest selected session.
+      // Skip superseded clicks only before starting a switch. In-flight switches
+      // must finish so the next request sees the correct previous session.
+      const selection = options?.coalesce ? ++sessionSelectionRef.current : undefined;
       const queuedRestore = sessionRestoreQueueRef.current
         .catch(() => undefined)
-        .then(() => performSessionRestore(
-          targetSessionId,
-          targetMode,
-          targetSession,
-          seedUserMessage,
-          options,
-        ));
+        .then(() => {
+          if (selection !== undefined && selection !== sessionSelectionRef.current) return;
+          return performSessionRestore(targetSessionId, targetMode, targetSession, seedUserMessage, options);
+        });
       sessionRestoreQueueRef.current = queuedRestore.catch(() => undefined);
       return queuedRestore;
     },
     [performSessionRestore],
+  );
+
+  const handleSessionSelection = useCallback(
+    (id: string, targetMode?: string, session?: Session) =>
+      handleRestoreSession(id, targetMode, session, undefined, { coalesce: true }),
+    [handleRestoreSession],
   );
 
   const preparePresentationConversation = useCallback(async (conversation: PresentationConversation | null) => {
@@ -5347,14 +5351,14 @@ function AppContent({
       if (isToolPanelAutoHideViewport) {
         setToolPanelHidden(true);
       }
-      void handleRestoreSession(target.session_id, target.mode, target);
+      void handleSessionSelection(target.session_id, target.mode, target);
     },
     [
       confirmLeaveSettings,
       closeSidebarPeek,
       navigate,
       enterNewConversation,
-      handleRestoreSession,
+      handleSessionSelection,
       isToolPanelAutoHideViewport,
       mode,
       setToolPanelHidden,
@@ -6434,7 +6438,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                 isConnected={isConnected}
                 isProcessing={isProcessing}
                 mode={mode}
-                onRestoreSession={handleRestoreSession}
+                onRestoreSession={handleSessionSelection}
             />
           </div>
         )}
