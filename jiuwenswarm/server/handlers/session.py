@@ -501,8 +501,16 @@ async def handle_session_list(ctx: RequestContext) -> None:
     limit = max(1, min(limit, 200))
     offset = max(0, offset)
 
+    from jiuwenswarm.server.control.repositories.session_repository import (
+        parse_session_list_channel,
+    )
+
     try:
-        sessions, total = get_all_sessions_metadata(limit=limit, offset=offset)
+        sessions, total = get_all_sessions_metadata(
+            limit=limit,
+            offset=offset,
+            channel_id=parse_session_list_channel(params),
+        )
     except Exception as exc:
         logger.warning("[AgentWebSocketServer] 获取会话列表失败: %s", exc)
         sessions, total = [], 0

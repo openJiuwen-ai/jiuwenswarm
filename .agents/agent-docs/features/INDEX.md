@@ -414,6 +414,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261209_1537_design-dead-code-cleanup](F_20261209_1537_design-dead-code-cleanup.md) | F | Design 废弃编排、旧入口与状态通信清理 | 一个不留意 | 无独立 D：用户明确授权分析、迭代清理 Design 死代码并推送分支；沿用现有运行契约，无独立设计。 |
+| [F_20261207_1220_webui-package-local-storage](F_20261207_1220_webui-package-local-storage.md) | F | 页内插件本地存储与设置项挂载 | xiaoyao42 | 无独立 D：延续 0.2.10 拆分方案 A9 和已有设置槽位规约，按 07 分块评审确认的职责实施。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-features-settings"></a>
 
@@ -561,6 +562,8 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261119_1624_beta3-extensions-develop-port](F_20261119_1624_beta3-extensions-develop-port.md) | F | beta3 扩展能力线性迁入 develop | lizhiyuan | 无独立 D：按用户明确确认的逐笔迁移、保留 develop 行为和 Gateway 跨仓边界执行；本次没有另立设计，原扩展契约沿用模块内规约。 |
+| [F_20261207_1540_session-state](F_20261207_1540_session-state.md) | F | session.state / ops.session.state 会话运行状态只读查询 | 刘瑜 | 无独立 D：用户已确认本地《会话状态查询方案.html》的 01、04、05、06、08 节并要求开发；没有独立 D 标识，不补造历史设计编号。 |
+| [F_20261207_1220_webui-package-local-storage](F_20261207_1220_webui-package-local-storage.md) | F | 页内插件本地存储与设置项挂载 | xiaoyao42 | 无独立 D：延续 0.2.10 拆分方案 A9 和已有设置槽位规约，按 07 分块评审确认的职责实施。 |
 
 <a id="module-jiuwenswarm-extensions_v2-webui"></a>
 
@@ -792,6 +795,7 @@ generated: true
 | [F_20261209_1537_design-dead-code-cleanup](F_20261209_1537_design-dead-code-cleanup.md) | F | Design 废弃编排、旧入口与状态通信清理 | 一个不留意 | 无独立 D：用户明确授权分析、迭代清理 Design 死代码并推送分支；沿用现有运行契约，无独立设计。 |
 | [F_20261210_1050_deferred_tool_catalog_prefix](F_20261210_1050_deferred_tool_catalog_prefix.md) | F | 默认渐进式工具目录前置与短描述 | yanzhijun | 无独立 D：用户明确指定仅调整默认延迟工具的首份逐项目录，未独立建 D。 |
 | [F_20261210_1702_request-time-runtime-attachment](F_20261210_1702_request-time-runtime-attachment.md) | F | 用户请求时间移入运行时附件 | yanzhijun | 无独立 D：用户直接指定此次提示词投影调整，未单独建立设计文档。 |
+| [F_20261207_1540_session-state](F_20261207_1540_session-state.md) | F | session.state / ops.session.state 会话运行状态只读查询 | 刘瑜 | 无独立 D：用户已确认本地《会话状态查询方案.html》的 01、04、05、06、08 节并要求开发；没有独立 D 标识，不补造历史设计编号。 |
 
 <a id="module-jiuwenswarm-server-runtime-marketplace"></a>
 
@@ -824,6 +828,7 @@ generated: true
 | [F_20261205_0004_session-model-mode](F_20261205_0004_session-model-mode.md) | F | 会话 Auto/Manual 选模模式持久化 | slichengsong | 无独立 D：依据 spec-home 的 specs/2026-12-02/01-auto-model-routing.md 实施，该跨仓设计未分配 D 标识。 |
 | [F_20261208_1650_server-memory-equivalent-changes](F_20261208_1650_server-memory-equivalent-changes.md) | F | Server 首批等价内存优化 | kdgmpw | [D-20261208-1641-server-memory-optimization](../designs/proposals/D-20261208-1641-server-memory-optimization/design.md) |
 | [F_20261209_0920_committed-history-memory](F_20261209_0920_committed-history-memory.md) | F | 已提交会话历史的读取峰值优化 | kdgmpw | [D-20261208-1641-server-memory-optimization](../designs/proposals/D-20261208-1641-server-memory-optimization/design.md) |
+| [F_20261207_1540_session-state](F_20261207_1540_session-state.md) | F | session.state / ops.session.state 会话运行状态只读查询 | 刘瑜 | 无独立 D：用户已确认本地《会话状态查询方案.html》的 01、04、05、06、08 节并要求开发；没有独立 D 标识，不补造历史设计编号。 |
 
 <a id="module-jiuwenswarm-server-runtime-skill"></a>
 

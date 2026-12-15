@@ -45,6 +45,7 @@ generated: true
 | [jiuwenswarm/extensions/sdk](#module-jiuwenswarm-extensions-sdk) |
 | [jiuwenswarm/extensions/video_duplex](#module-jiuwenswarm-extensions-video_duplex) |
 | [jiuwenswarm/extensions/video_duplex/frontend](#module-jiuwenswarm-extensions-video_duplex-frontend) |
+| [jiuwenswarm/extensions_v2](#module-jiuwenswarm-extensions_v2) |
 | [jiuwenswarm/instance_manager](#module-jiuwenswarm-instance_manager) |
 | [jiuwenswarm/observability](#module-jiuwenswarm-observability) |
 | [jiuwenswarm/resources/agent/workspace/skills](#module-jiuwenswarm-resources-agent-workspace-skills) |
@@ -348,6 +349,13 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [S_01_failure_states](jiuwenswarm/video_duplex/S_01_failure_states.md) | S | 全双工状态与结构化错误契约 | yzdnh123 | — |
+<a id="module-jiuwenswarm-extensions_v2"></a>
+
+## jiuwenswarm/extensions_v2
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_22_session-state](jiuwenswarm/extensions_v2/S_22_session-state.md) | S | session.state / ops.session.state 会话运行状态查询契约 | 刘瑜 | — |
 
 <a id="module-jiuwenswarm-instance_manager"></a>
 
@@ -481,6 +489,7 @@ generated: true
 | [S_04_coding-document-memory](jiuwenswarm/server/runtime/agent_adapter/S_04_coding-document-memory.md) | S | Coding 文档记忆接入契约 | Wang Tao | — |
 | [S_05_managed-chat-browser](jiuwenswarm/server/runtime/agent_adapter/S_05_managed-chat-browser.md) | S | 单 Agent 会话的托管 Chrome | ShowHsiang | — |
 | [S_06_tool-call-timeouts](jiuwenswarm/server/runtime/agent_adapter/S_06_tool-call-timeouts.md) | S | 单工具与子任务超时配置 | lizhiyuan | — |
+| [S_22_session-state](jiuwenswarm/extensions_v2/S_22_session-state.md) | S | session.state / ops.session.state 会话运行状态查询契约 | 刘瑜 | — |
 
 <a id="module-jiuwenswarm-server-runtime-designer"></a>
 
@@ -507,6 +516,7 @@ generated: true
 |---|---|---|---|---|
 | [S_01_ptc-runtime-contract](jiuwenswarm/agents/harness/ptc/S_01_ptc-runtime-contract.md) | S | PTC 模式主进程内嵌 V8 运行时、工具面与双通道历史契约 | yangzequ | — |
 | [S_02_app-role-npc-team](jiuwenswarm/server/runtime/agent_adapter/S_02_app-role-npc-team.md) | S | app_role 的团队 NPC 与轻量咨询契约 | kdgmpw | — |
+| [S_22_session-state](jiuwenswarm/extensions_v2/S_22_session-state.md) | S | session.state / ops.session.state 会话运行状态查询契约 | 刘瑜 | — |
 
 <a id="module-jiuwenswarm-server-runtime-skill"></a>
 

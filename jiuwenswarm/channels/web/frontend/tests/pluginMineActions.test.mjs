@@ -611,7 +611,40 @@ test('system plugin marketplace installs directly when no plugin is enabled', as
   });
 });
 
-for (const [packageId, filename] of [['target-plugin', 'system-plugin.zip'], [null, 'agent-plugin.zip']]) {
+test('plugin ZIP upload localizes the missing root manifest error in Chinese and English', async () => {
+  await i18next.changeLanguage('zh');
+  resetState();
+  const prefix = "install source is invalid, reason='cannot open install source: manifest is invalid, reason='";
+  const error = prefix
+    + "zip must contain manifest.json at its root or below one or two unambiguous wrapper directories''";
+  const getError = () => document.querySelector('[data-testid="connector-market-upload-error"]')?.textContent;
+  await render(UploadFileCreateModal, { error, onCancel() {}, onConfirm() {} }, async () => {
+    assert.equal(getError(), '插件包缺少 manifest.json，或文件已损坏');
+    await act(async () => { await i18next.changeLanguage('en'); });
+    assert.equal(getError(), 'The plugin package is missing manifest.json, or the file is corrupt.');
+  });
+
+  for (const message of ['mcp package missing/corrupt manifest.json', error]) {
+    await i18next.changeLanguage('zh');
+    await render(UploadFileCreateModal, { kind: 'mcp', error: message, onCancel() {}, onConfirm() {} }, async () => {
+      assert.equal(getError(), '连接器包缺少 manifest.json，或文件已损坏');
+      await act(async () => { await i18next.changeLanguage('en'); });
+      assert.equal(getError(), 'The connector package is missing manifest.json, or the file is corrupt.');
+    });
+  }
+
+  await i18next.changeLanguage('zh');
+  const other = prefix + "enable must be a boolean''";
+  await render(UploadFileCreateModal, { error: other, onCancel() {}, onConfirm() {} }, async () => {
+    assert.equal(getError(), other);
+  });
+});
+
+for (const [preview, filename, shouldWarn] of [
+  [{ packageId: 'target-plugin', enabled: true }, 'system-plugin.zip', true],
+  [{ packageId: 'target-plugin', enabled: false }, 'disabled-system-plugin.zip', false],
+  [null, 'agent-plugin.zip', false],
+]) {
   test(`ZIP upload checks for enabled system plugins (${filename})`, async () => {
     await i18next.changeLanguage('zh');
     resetState();
@@ -623,7 +656,7 @@ for (const [packageId, filename] of [['target-plugin', 'system-plugin.zip'], [nu
     const inspected = [];
     globalThis.systemPluginActionApi.inspectImportPath = async filePath => {
       inspected.push(filePath);
-      return packageId;
+      return preview;
     };
     const catalog = globalThis.systemPluginActionApi.catalog;
     const catalogCalls = [];
@@ -643,7 +676,7 @@ for (const [packageId, filename] of [['target-plugin', 'system-plugin.zip'], [nu
       await act(async () => confirm.click());
       assert.deepEqual(inspected, [path]);
 
-      if (packageId === null) {
+      if (!shouldWarn) {
         assert.equal(getWarning(), null);
         assert.deepEqual(catalogCalls, []);
       } else {
@@ -960,6 +993,25 @@ test('system plugin uninstall keeps the active version when the chosen fallback 
       host.querySelector('[data-testid="connector-market-system-plugin-detail-error"]')?.textContent,
       'switch denied',
     );
+  });
+});
+
+test('system plugin detail releases a pending conflict switch without reloading the unchanged detail', async () => {
+  await i18next.changeLanguage('zh');
+  resetState();
+  const state = globalThis.systemPluginActionState;
+  state.detailCache['target-asset'] = { ...activeHandoverDetail(), active: false, enabled: false };
+  let loads = 0;
+  state.loadDetail = async () => { loads += 1; return true; };
+  state.setEnabled = async () => ({ ok: true, pendingConflict: true });
+  await render(SystemPluginDetailPage, { id: 'target-asset', onBack() {} }, async host => {
+    const toggle = host.querySelector('[data-testid="connector-market-system-plugin-detail-enabled"] [role="switch"]');
+    assert.ok(toggle);
+    const initialLoads = loads;
+    await act(async () => toggle.click());
+    assert.equal(loads, initialLoads);
+    assert.equal(toggle.getAttribute('aria-checked'), 'false');
+    assert.equal(toggle.disabled, false);
   });
 });
 

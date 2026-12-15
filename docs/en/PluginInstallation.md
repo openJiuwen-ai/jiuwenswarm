@@ -7,3 +7,7 @@ Replacement is rejected while the previous plugin is executing or closing resour
 Ordinary local and built-in plugin installs use existing definitions without querying the marketplace, so they remain available when the marketplace is offline. When a streaming consumer task ends or is cancelled, the host closes any abandoned streams and releases their plugin reservations after resource cleanup finishes.
 
 If a confirmation-required error appears without a dialog, ensure the frontend build is up to date and hard-refresh the browser page.
+
+## Uploading a disabled system plugin
+
+A system plugin with `enable=false` in its manifest stays off after upload. You will only see “Enable multiple system plugins” when you turn it on and another system plugin is already enabled. The same rule applies to bundles with all members turned off. Uploading a plugin that starts enabled still prompts for confirmation if another system plugin is already enabled.

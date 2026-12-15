@@ -65,7 +65,11 @@ import {
   PERMISSION_OPTIONS,
   PTC_MODE_OPTION,
 } from '../../config/chatConfig';
-import { effectivePermissionProfile, permissionOptionsForMode } from '../../config/permissionProfiles';
+import {
+  effectivePermissionProfile,
+  permissionOptionsForMode,
+  supportsSessionPermissionControl,
+} from '../../config/permissionProfiles';
 import clsx from 'clsx';
 import { PermissionWarningDialog } from './PermissionWarningDialog';
 import ChatModelSelector from './ChatModelSelector';
@@ -1282,10 +1286,9 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     NEW_CONVERSATION_ID,
   );
   // A conversation with history changes mode in place via mode.set (personal edition over WebSocket).
-  const inPlaceModeSwitchAllowed = allowsInPlaceModeSwitch({
-    enterprise,
-    transport: getWebTransport(),
-  });
+  const transport = getWebTransport();
+  const inPlaceModeSwitchAllowed = allowsInPlaceModeSwitch({ enterprise, transport });
+  const httpReadOnly = activeSessionId !== NEW_CONVERSATION_ID && !supportsSessionPermissionControl(enterprise, transport);
   // Upstream no longer locks enterprise outright: a conversation without history picks its mode
   // locally. In-place switching stays personal-only, so enterprise locks as soon as history exists.
   const modeLocked = isProcessing || modeSwitchPending || (hasHistory && !inPlaceModeSwitchAllowed);
@@ -5680,6 +5683,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                   <PermissionSelector
                     key={activeSessionId}
                     mode={mode}
+                    httpReadOnly={httpReadOnly}
                     teamStatusOnly={!!boundTeamPermission || (showTeamPermissionStatus && (
                       activeSessionId !== NEW_CONVERSATION_ID || teamDispatchScheduled || planActive
                     ))}
@@ -6788,6 +6792,7 @@ function ComposerSuggestionMenu({
 function PermissionSelector({
   teamSmartSupported = false,
   teamStatusOnly = false,
+  httpReadOnly = false,
   selectedTeamPermission = null,
   mode,
   permissionProfile,
@@ -6799,6 +6804,7 @@ function PermissionSelector({
   controlPending?: boolean;
   retryNeeded?: boolean;
   teamStatusOnly?: boolean;
+  httpReadOnly?: boolean;
   selectedTeamPermission?: Permission | null;
   mode: AgentMode;
   permissionProfile: Permission | null;
@@ -6807,6 +6813,7 @@ function PermissionSelector({
   ptcRequiresFullAccess?: boolean;
 }) {
   const { t } = useTranslation();
+  const readOnly = teamStatusOnly || httpReadOnly;
   const permission = teamStatusOnly
     ? selectedTeamPermission
     : permissionProfile === null && mode === 'agent'
@@ -6814,6 +6821,7 @@ function PermissionSelector({
       : effectivePermissionProfile(permissionProfile ?? 'default', mode, teamSmartSupported);
   const permissionOptions = permissionOptionsForMode(mode, teamSmartSupported || teamStatusOnly);
   const unavailableReason = controlPending ? t('chat.sessionModeSwitch.uncertain')
+    : httpReadOnly ? t('chat.config.permission.httpReadOnly')
     : teamStatusOnly ? t('chat.config.permission.teamStatusOnly') : undefined;
 
   const [isOpen, setIsOpen] = useState(false);
@@ -6836,22 +6844,22 @@ function PermissionSelector({
   const handleSelect = useCallback(
     (value: Permission) => {
       setIsOpen(false);
-      if (teamStatusOnly || controlPending || (value === permission && !retryNeeded)) return;
+      if (readOnly || controlPending || (value === permission && !retryNeeded)) return;
       if (value === 'full_access') {
         setPendingPermission('full_access');
       } else {
         onSavePermission({ permissions_profile: value });
       }
     },
-    [permission, onSavePermission, teamStatusOnly, controlPending, retryNeeded],
+    [permission, onSavePermission, readOnly, controlPending, retryNeeded],
   );
 
   const handleConfirm = useCallback(() => {
-    if (pendingPermission && !teamStatusOnly && !controlPending) {
+    if (pendingPermission && !readOnly && !controlPending) {
       onSavePermission({ permissions_profile: pendingPermission });
     }
     setPendingPermission(null);
-  }, [pendingPermission, onSavePermission, teamStatusOnly, controlPending]);
+  }, [pendingPermission, onSavePermission, readOnly, controlPending]);
 
   const currentPerm = PERMISSION_OPTIONS.find((o) => o.value === permission) ?? PERMISSION_OPTIONS[0];
 
@@ -6889,7 +6897,7 @@ function PermissionSelector({
               <currentPerm.icon className="w-4 h-4" />
             </span>
             <span className="chat-mode-select__label">
-              {permission ? t(currentPerm.i18nKey) : t(teamStatusOnly ? 'chat.config.permission.teamProfileLabel' : 'common.loading')}
+              {permission ? t(currentPerm.i18nKey) : t(readOnly ? 'chat.config.permission.teamProfileLabel' : 'common.loading')}
             </span>
           </span>
           <svg
@@ -6935,7 +6943,7 @@ function PermissionSelector({
                   )}
                   role="menuitemradio"
                   aria-checked={permission === opt.value}
-                  disabled={teamStatusOnly}
+                  disabled={readOnly}
                   data-testid="chat-panel-permission-selector-option"
                   data-variant={opt.value}
                 >
@@ -6971,7 +6979,7 @@ function PermissionSelector({
           )}
       </div>
 
-      {pendingPermission === 'full_access' && !teamStatusOnly && (
+      {pendingPermission === 'full_access' && !readOnly && (
         <PermissionWarningDialog onConfirm={handleConfirm} onCancel={() => setPendingPermission(null)} />
       )}
     </>

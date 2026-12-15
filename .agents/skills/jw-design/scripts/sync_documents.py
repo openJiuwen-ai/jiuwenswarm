@@ -63,6 +63,8 @@ def read_document(path: Path, root: Path) -> Document:
     body = text[match.end():] if match else text
     parts = path.relative_to(root).parts
     section = "testing" if "testing" in parts else (parts[0] if parts[0] in _SECTIONS else "reference")
+    if section == "designs" and len(parts) == 2 and data.get("type") == "reference":
+        section = "reference"
     if section == "architecture" and path.name not in ("overview.md", "architecture.md"):
         section = "reference"
     return Document(path, text, data, body, section)
@@ -407,7 +409,8 @@ def planned_outputs(
         if not needs_index(section, path, bool(section_docs)):
             continue
         writes[path] = render_index(path, _NAMES[section] + "索引", section_docs, designs, identity)
-    root_docs = [doc for doc in docs if doc.section != "testing"]
+    root_docs = [doc for doc in docs if doc.section != "testing"
+                 and not (doc.section == "reference" and doc.metadata.get("type") == "reference")]
     root_index = root / "INDEX.md"
     if needs_index("root", root_index, bool(root_docs)):
         if (root / "architecture/MODULES.yaml").is_file():

@@ -559,6 +559,56 @@ def test_register_custom_accepts_credential_safe_max_name(monkeypatch) -> None:
     assert result["name"] == name
 
 
+async def test_show_rejects_overlong_name_before_path_lookup() -> None:
+    """mcp.show rejects an over-long name before any package lookup."""
+    from jiuwenswarm.server.runtime.mcp import marketplace
+
+    with patch.object(registry, "get_mcp") as get:
+        with pytest.raises(ValueError, match="250 bytes"):
+            await marketplace.show_mcp_with_hub("x" * 1010)
+    get.assert_not_called()
+
+
+@pytest.mark.parametrize("name", ["../escape", "a/b", "a\\b", "a\0b", ".."])
+async def test_show_rejects_unsafe_path_name(name: str) -> None:
+    """Separators and dot segments are rejected before any filesystem access."""
+    from jiuwenswarm.server.runtime.mcp import marketplace
+
+    with patch.object(registry, "get_mcp") as get:
+        with pytest.raises(ValueError, match="invalid path characters"):
+            await marketplace.show_mcp_with_hub(name)
+    get.assert_not_called()
+
+
+def test_show_accepts_credential_safe_max_name(monkeypatch) -> None:
+    """The max name is still looked up normally (None when nothing matches)."""
+    from jiuwenswarm.server.runtime.mcp import state_store
+    name = "a" * registry._CUSTOM_MCP_NAME_MAX_BYTES
+    monkeypatch.setattr(state_store, "get_mcp_record", lambda *a, **kw: None)
+    with patch("jiuwenswarm.server.runtime.mcp.registry._resolve_package", return_value=None):
+        assert registry.get_mcp(name) is None
+
+
+def test_shared_name_validation_allows_colon() -> None:
+    """Hub package ids may contain ':'; shared lookups must not reject them."""
+    assert registry.validate_mcp_name_path("hub:name") == "hub:name"
+    with patch("jiuwenswarm.server.runtime.mcp.registry._resolve_package", return_value=None), \
+         patch(
+             "jiuwenswarm.server.runtime.mcp.state_store.get_mcp_record",
+             return_value=None,
+         ):
+        assert registry.get_mcp("hub:name") is None
+
+
+@pytest.mark.parametrize("entry", [registry.connect_mcp, registry.disconnect_mcp])
+def test_connect_disconnect_reject_overlong_name_before_path_lookup(entry) -> None:
+    """connect/disconnect reject an over-long name before the path lookup."""
+    with patch("jiuwenswarm.server.runtime.mcp.registry._resolve_package") as resolve:
+        with pytest.raises(ValueError, match="250 bytes"):
+            entry("x" * 1010)
+    resolve.assert_not_called()
+
+
 def _patch_custom_workspace(tmp_path: Path, monkeypatch) -> None:
     from jiuwenswarm.server.runtime.mcp import credential as cred_mod
     from jiuwenswarm.server.runtime.mcp import state_store

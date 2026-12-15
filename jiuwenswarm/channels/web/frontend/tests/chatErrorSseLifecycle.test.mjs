@@ -681,3 +681,35 @@ test('enterprise final after error preserves failure and waits for task end; oth
     assert.equal(h.calls.includes('drain'), !failedEnterprise);
   }
 });
+
+test('session live reuses history recovery only for replies without a local stream', async () => {
+  const client = new WebHttpClient();
+  const controller = new AbortController();
+  const history = [];
+  const statuses = [];
+  client.on('runtime.history_required', event => history.push(event.payload.session_id));
+  client.on('chat.processing_status', event => statuses.push(event));
+  const recover = () => client.recoverSessionLive('s1', controller, client.sessionLiveGeneration);
+
+  client.request = async () => ({ runtime: { revision: 3, is_processing: true } });
+  client.sseInflight.set('original', { sessionId: 's1', controller });
+  await recover();
+  assert.deepEqual(history, []);
+  client.sseInflight.clear();
+  await recover();
+  assert.deepEqual(history, ['s1']);
+
+  client.request = async () => ({ runtime: { revision: 4, is_processing: false } });
+  await recover();
+  assert.deepEqual(history, ['s1']);
+  client.request = async () => ({ runtime: { revision: 4, is_processing: false, history_required: true } });
+  await recover();
+  assert.deepEqual(history, ['s1', 's1']);
+  client.request = async () => {
+    controller.abort();
+    return { runtime: { revision: 5, is_processing: true } };
+  };
+  await recover();
+  assert.equal(history.length, 2);
+  assert.deepEqual(statuses, []);
+});

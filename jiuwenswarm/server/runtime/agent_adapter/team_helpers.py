@@ -98,6 +98,7 @@ from jiuwenswarm.server.utils.stream_utils import (
     decode_stream_chunk as parse_stream_chunk,
     normalize_occupancy_rate,
 )
+from jiuwenswarm.agents.harness.team.rails.team_leader_trace_name import TRACE_AGENT_NAME_KEY
 from jiuwenswarm.server.runtime.agent_adapter.user_turn import TEAM_USER_TURN_KEY, UserTurn
 from jiuwenswarm.common.schema.agent import AgentResponseChunk
 from jiuwenswarm.extensions_v2.event_types.context_usage import (
@@ -663,8 +664,18 @@ class _FollowupInteractBoundaryResult:
     first_request_ready: bool
 
 
-def _team_input_run_context(request: Any) -> dict[str, Any]:
+def _team_input_run_context(
+    request: Any, *, include_messaging_route: bool = True, trace_name: str | None = None,
+) -> dict[str, Any] | None:
     """Build the invocation-scoped context consumed by Team leader rails."""
+    context = _team_messaging_context(request) if include_messaging_route else None
+    if trace_name:
+        context = dict(context or {})
+        context["extra"] = {**context.get("extra", {}), TRACE_AGENT_NAME_KEY: trace_name}
+    return context
+
+
+def _team_messaging_context(request: Any) -> dict[str, Any]:
     inherited = session_messaging_route_context(request) or {}
     try:
         hop_count = max(0, int(inherited.get("hop_count") or 0))
@@ -5389,7 +5400,9 @@ async def _process_team_message_stream(
         else TeamWaiterKind.NONE
     )
     has_execution_context = isinstance(execution_context, TeamExecutionContext)
-    run_context = _team_input_run_context(request) if has_execution_context else None
+    run_context = _team_input_run_context(
+        request, include_messaging_route=has_execution_context, trace_name=inputs.get(TRACE_AGENT_NAME_KEY),
+    )
     from jiuwenswarm.agents.harness.common.rails.permissions.root_context import extract_permission_user_content
     from jiuwenswarm.common.team_memory_binding import team_memory_user_context
 
@@ -7218,8 +7231,8 @@ async def _finalize_org_bound_team_after_idle(
     """Pause org-bound teams after a chat stream ends so organization wakes can run.
 
     Org background turns (unclaimed revision/expired, parent review, ...) only
-    resume leaders in ``RuntimeState.PAUSED``. Call this from stream ``finally``
-    (and ``team.completed``), never from ``team.idle`` while the stream is open.
+    resume leaders in ``RuntimeState.PAUSED``. Only use this fallback
+    after stream exit when no terminal event was broadcast.
     """
     name = str(team_name or "").strip()
     sid = str(session_id or "").strip()
@@ -8094,10 +8107,8 @@ async def _consume_stream_with_query(
                         ),
                     )
                     terminal_broadcasted = True
-                    await _finalize_org_bound_team_after_idle(
-                        session_id=session_id,
-                        team_name=roster_team_name,
-                    )
+                    # Runner pauses the team after stream exit. Pausing here lets an
+                    # organization wake reuse the leader before its queue is cleared.
                     continue
                 elif parsed.get("event_type") == "team.idle":
                     # A swarmflow workflow may still be running while the leader
@@ -8179,7 +8190,7 @@ async def _consume_stream_with_query(
                     )
                     terminal_broadcasted = True
                     # Do not finalize here: the leader stream stays open after
-                    # idle. Org-bound pause happens in finally / team.completed.
+                    # idle. The open stream still owns the team.
                     continue
                 elif (
                     is_leader

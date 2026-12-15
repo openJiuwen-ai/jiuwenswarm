@@ -13,6 +13,7 @@ import { CRON_TEMPLATES, KNOWN_TARGET_KEYS, SELECTABLE_TARGET_KEYS } from './con
 import { isTeamCronModeValue } from './cronMode';
 import { cronModelPayloadFields } from './cronModelSelection';
 import { normalizeWakeOffsetSeconds } from './cronWakeOffset';
+import { buildCreateTimeoutPayload, buildUpdateTimeoutPayload, initTimeoutFormValue } from './cronTimeout';
 import { createSubmitGuard } from './drawerSubmitGuard';
 import { cronExprToSchedule, summarizeSchedule } from './scheduleConvert';
 import StatusBadge, { BoldRingIcon, RunningIcon } from './StatusBadge';
@@ -326,6 +327,7 @@ function cronJobToUI(job: CronJobDTO, projects: ProjectInfo[]): CronTaskUI {
     cronExpr: job.cron_expr,
     timezone: job.timezone,
     wakeOffsetSeconds: normalizeWakeOffsetSeconds(job.wake_offset_seconds),
+    timeoutSeconds: initTimeoutFormValue(job),
     enabled: job.enabled,
     expired: job.expired,
     deliveryChannel: job.targets,
@@ -817,6 +819,8 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
         targets: value.targets.trim() || 'web',
         enabled: value.enabled,
         wake_offset_seconds: normalizeWakeOffsetSeconds(value.wakeOffsetSeconds),
+        // 执行超时秒数（对应后端 CronJob.timeout_seconds）：留空(undefined)不下发，后端按默认 3600
+        timeout_seconds: buildCreateTimeoutPayload(value.timeoutSeconds),
         // 始终显式带上 project_dir（未选项目传空串），不能省略这个 key——后端
         // gateway/channel_manager/web/app_web_handlers.py 的 _cron_job_create 用
         // "key 是否存在"区分"用户显式选了默认项目"（key 存在、值为空串，不可覆盖）和
@@ -883,6 +887,7 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
         targets: value.targets.trim() || 'web',
         enabled: value.enabled,
         wake_offset_seconds: normalizeWakeOffsetSeconds(value.wakeOffsetSeconds),
+        timeout_seconds: buildUpdateTimeoutPayload(value.timeoutSeconds), // int=设置；null=清除覆盖回到后端默认 3600
         // 同 handleCreateSubmit：稳定选择随名称一并下发，避免重名模型执行期反查失败
         ...cronModelPayloadFields(value),
         mode: value.mode,

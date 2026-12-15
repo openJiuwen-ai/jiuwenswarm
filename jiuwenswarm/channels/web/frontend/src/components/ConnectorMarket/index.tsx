@@ -622,15 +622,13 @@ export function ConnectorMarketPanel({
             // 探测报错（RPC 超时、CONTEXT_CHANGED、该版本没有 extensions.v2）不能当成普通插件，
             // 否则系统插件页签的包会被投给 plugin_packages 并报一条与真实原因无关的错；此时沿用
             // 页签语义，与 UploadFileCreateModal 冲突检查“探测不可用保留原路径”的约定一致。
-            let inspectedPackageId: string | null = null;
-            let probeUnavailable = false;
+            let systemPackage: boolean;
             try {
-              inspectedPackageId = await systemPluginApi.inspectImportPath(filePath);
+              // A disabled package is still a system plugin and uses the same import endpoint.
+              systemPackage = (await systemPluginApi.inspectImportPath(filePath)) !== null;
             } catch {
-              probeUnavailable = true;
+              systemPackage = pluginKind === 'system';
             }
-            const systemPackage =
-              inspectedPackageId !== null || (probeUnavailable && pluginKind === 'system');
             const result = systemPackage
               ? await importPackagePath(filePath)
               : await importPluginLocal({ path: filePath });

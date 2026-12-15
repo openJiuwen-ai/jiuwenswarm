@@ -97,7 +97,15 @@ def notify_context_usage(
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return None
-    metadata: dict[str, object] = {"project_root": project_root} if project_root is not None else {}
+    from jiuwenswarm.server.runtime.session.history_context import bound_history_context
+
+    bound = bound_history_context(update.session_id)
+    metadata: dict[str, object] = {
+        name: bound.metadata[name] for name in ("channel_id", "user_id")
+        if bound is not None and name in bound.metadata
+    }
+    if project_root is not None:
+        metadata["project_root"] = project_root
     if model_info is not None:
         metadata[SESSION_MODEL_INFO_KEY] = sanitize_model_info(model_info)
     turn_usage = {

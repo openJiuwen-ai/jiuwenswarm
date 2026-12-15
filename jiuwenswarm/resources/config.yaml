@@ -736,6 +736,7 @@ trajectory_ui:
 
 experimental:
   team_message_delivery_enabled: false # Opt in to team message delivery, Jev routing and context merging
+  acp_session_sidebar_enabled: false # Show the ACP session list in the personal Web sidebar
   team_organization_ui_enabled: false # Team Organization 多团队视图；关闭后新建团队不挂载 org 工具
   comfyui_workflow_enabled: false
   task_full_duplex_enabled: false    # 在任务对话空输入框中显示全双工入口

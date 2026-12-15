@@ -546,6 +546,9 @@ Write-Host "PTC native packaging: $PtcBuildEnabled" -ForegroundColor Gray
 
 # ── 1. Install Python dependencies ────────────────────────────────────────────
 if (-not $FrontendOnly) {
+    Write-Host "`n[1/6] Refreshing JiuwenMemory from release/0.2.3..." -ForegroundColor Yellow
+    uv lock --upgrade-package jiuwenmemory --default-index https://repo.huaweicloud.com/repository/pypi/simple
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     Write-Host "`n[1/6] Installing Python dependencies for Windows x64..." -ForegroundColor Yellow
     uv sync --locked --extra dev --extra cua --python-platform x86_64-pc-windows-msvc
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

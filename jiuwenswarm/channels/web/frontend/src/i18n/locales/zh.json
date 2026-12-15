@@ -1,4 +1,10 @@
 {
+  "webuiExtensions": {
+    "startupFailed": "无法加载本次部署的工作台扩展。",
+    "packageInUse": "有工作台扩展正在使用，变更尚未在此页面生效。",
+    "actionFailed": "扩展未能完成此操作。",
+    "retry": "重试"
+  },
   "pluginReplacement": {
     "title": "插件已存在",
     "message": "本地已存在插件 {{id}}（版本 {{localVersion}}）。是否使用广场版本 {{hubVersion}} 替换？本地修改将被覆盖。",
@@ -63,6 +69,7 @@
     "packageIdHint": "package_id 是扩展包标识，可通过 /extension query 查看。",
     "installZipOnly": "安装只支持 ZIP 扩展包，请提供 .zip 文件的绝对路径。",
     "installSourceInvalid": "无法安装，请检查 .zip 文件是否存在、路径是否完整。目录不能作为安装来源。",
+    "conflictPending": "安装已暂停，请先在弹窗中处理插件冲突。",
     "packageIdRule": "请提供有效的 package_id：1～128 位，以英文字母或数字开头，只允许英文字母、数字、点、下划线和连字符，不能包含连续两个点。",
     "install": "安装",
     "query": "查询",
@@ -2003,6 +2010,10 @@
         "title": "启用 Swarm Organization 界面",
         "description": "显示实验性的多 Team 视图和组织任务池。"
       },
+      "acp_session_sidebar_enabled": {
+        "title": "显示 ACP 会话",
+        "description": "在个人版侧栏添加 ACP 入口，可查看外部客户端发起的会话和历史消息。"
+      },
       "comfyui_workflow_enabled": {
         "title": "ComfyUI 工作流集成",
         "description": "目前支持将 ComfyUI 的 vLLM-Omni 节点和 Workflow 导入到设计画布中"
@@ -3242,6 +3253,8 @@
       },
       "permission": {
         "teamProfileLabel": "档位未记录",
+        "httpReadOnly": "HTTP 连接下已有会话的权限只读。请在新建会话时选择权限。",
+        "reloadDraft": "权限变更尚未确认，请保留输入并刷新页面后重试。",
         "teamStatusOnly": "此团队暂不支持在此切换权限。",
         "default": "默认权限",
         "defaultDesc": "编辑外部文件和使用互联网时始终询问",
@@ -3409,6 +3422,8 @@
     "executePrompt": "计划已批准，请按计划开始执行。",
     "approvalExecute": "执行",
     "approvalSkip": "跳过",
+    "approvalDecision": "计划审批",
+    "approvalRevise": "修改计划",
     "approvalNext": "下一步",
     "approvalInputPlaceholder": "填写修改意见后点击「下一步」；留空点击「跳过」"
   },
@@ -4043,7 +4058,12 @@
       },
       "wakeOffset": "提前唤醒",
       "wakeOffsetUnit": "分钟",
-      "wakeOffsetHelp": "在计划推送时间前启动 Agent 准备结果；0 表示到点执行"
+      "wakeOffsetHelp": "在计划推送时间前启动 Agent 准备结果；0 表示到点执行",
+      "timeout": "超时时长（秒）",
+      "timeoutPlaceholder": "默认 3600",
+      "timeoutHelp": "范围60-259200秒；留空用默认3600秒",
+      "timeoutRangeError": "取值须在 {{min}}-{{max}} 秒之间（或留空用默认值）",
+      "timeoutPasteNotice": "已忽略非数字字符（仅保留数字）"
     },
     "timePicker": {
       "hour": "时",
@@ -6442,6 +6462,13 @@
   "multiSession": {
     "title": "工作",
     "conversations": "任务",
+    "acp": {
+      "label": "ACP",
+      "description": "查看外部客户端通过 ACP 发起的会话",
+      "sessions": "ACP 会话",
+      "empty": "暂无 ACP 会话",
+      "loadFailed": "ACP 会话加载失败"
+    },
     "newConversation": "新建任务",
     "empty": "暂无对话",
     "untitled": "未命名对话",
@@ -7030,6 +7057,23 @@
       "multiEnableTitle": "开启多个系统插件",
       "multiEnableMessage": "同时开启多个系统插件可能导致功能冲突，是否确认开启此插件？",
       "multiEnableConfirm": "确认开启",
+      "conflictStatus": "需要处理",
+      "conflictTitle": "检测到系统插件冲突",
+      "conflictInvolved": "涉及插件",
+      "conflictChoose": "选择要处理的插件",
+      "conflictDisableHint": "关闭会保留插件，卸载会移除冲突版本。",
+      "conflictBundle": "组合包「{{name}}」{{version}}",
+      "conflictBundleHint": "关闭只停用此插件。卸载会删除该版本的整个组合包。",
+      "conflictStagedBundleHint": "关闭只停用此插件。卸载会取消整个组合包的本次安装，保留已安装版本。",
+      "conflictRequired": "处理后会重新检测",
+      "conflictConfirm": "关闭插件",
+      "conflictUninstall": "卸载",
+      "conflictUninstallBundle": "卸载组合包",
+      "conflictProcessing": "处理中…",
+      "conflictRetry": "处理失败，请重试。",
+      "conflictInstallFailed": "冲突已处理，但插件安装失败，请重试安装。",
+      "conflictInstallCancelled": "已按你的选择取消安装。",
+      "conflictInstallTimeout": "仍在等待插件安装，请稍后在“我的扩展”中查看。",
       "enableFailedTitle": "无法更新系统插件状态",
       "enableFailedMessage": "操作失败，请稍后重试。插件开关状态未更改。",
       "disable": "禁用",

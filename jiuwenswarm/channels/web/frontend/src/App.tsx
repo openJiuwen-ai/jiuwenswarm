@@ -1,4 +1,4 @@
-import { resolveComposerPermissionProfile } from './config/permissionProfiles';
+import { resolveComposerPermissionProfile, supportsSessionPermissionControl } from './config/permissionProfiles';
 import { MemoryPage } from './features/memory/MemoryPage';
 import { applyMemorySnapshot, getMemoryRevision, useMemoryEnabled } from './features/memory/featureConfig';
 import { gatewayFetch } from './services/gatewayFetch';
@@ -6,7 +6,7 @@ import { dedupeSessionMetadataRequest, metadataRequestKey } from './services/ses
 import { browserClientCapabilities } from './features/webui/client/browserClient';
 import { SETTINGS_CONFIG_CHANGED_EVENT } from './features/settings/services/settingsContract';
 import { restoredGitIdentity } from './components/ChatPanel/executionSettings';
-import { HistoryRefreshQueue } from './features/historyRefreshQueue';
+import { hasPendingPlanApproval, HistoryRefreshQueue } from './features/historyRefreshQueue';
 import { ApplicationConversationRuntimes } from './applicationPlugins/ApplicationConversationRuntimes';
 import { AssetPublishHost } from './components/AssetPublishDrawer';
 import { PluginReplacementDialog } from './components/ConnectorMarket/PluginReplacementDialog';
@@ -99,6 +99,7 @@ import {
   type SettingsNavigationTarget,
 } from './features/settings/settingsNavigation';
 import { ConnectorMarketPanel } from './components/ConnectorMarket';
+import { SystemPluginConflictModal } from './components/ConnectorMarket/SystemPluginConflictModal';
 import { LoginDialog } from './components/LoginDialog';
 import { DesignerPage } from './features/designer/components/DesignerPage';
 import { createDesignerConversation, submitDesignComposer } from './features/designer/designerEntry';
@@ -222,6 +223,7 @@ import {
 } from './features/designer/designSessionModelRestore';
 import { chatRoutePath } from './multi-session/routing/route';
 import { ApplicationPresentationHost } from './features/webui/presentation/ApplicationPresentationHost';
+import { useWebUIPagePublication } from './features/webuiExtensionsV2/WebUIExtensionRoot';
 import type { PresentationConversation } from './features/webui/presentation/protocol';
 import { ConversationSidebar, type NewConversationOptions } from './multi-session/sidebar/ConversationSidebar';
 import {
@@ -312,6 +314,7 @@ import {
 } from './features/trajectory/diagnosis/diagnosisFeatureConfig';
 import './App.css';
 import { setComfyuiWorkflowEnabled } from './features/designer/comfyuiFeatureConfig';
+import { useAcpSessionStore } from './stores/acpSessionStore';
 import { setTeamOrganizationUiEnabled } from './features/teamOrganization/featureConfig';
 import { organizationOwnerStopTarget } from './features/teamOrganization/conversation';
 import {
@@ -762,7 +765,8 @@ function AppContent({
     renderPermissionDrafts(drafts);
   }, []);
   const savedPermission = useSessionStore((state) => state.runtimes[sessionId]?.permissionSelection);
-  const boundTeamPermission = savedPermission?.bound_team_name ? savedPermission.profile : undefined;
+  const canControlPermission = supportsSessionPermissionControl(isEnterprise(), getWebTransport());
+  const httpReadOnly = !isEnterprise() && !canControlPermission && sessionId !== NEW_CONVERSATION_ID;
   const pendingPermission = permissionDrafts[sessionId];
   const permissionDraft = pendingPermission && (
     savedPermission?.profile !== pendingPermission.profile
@@ -786,6 +790,9 @@ function AppContent({
   const configRequestRevisionRef = useRef(0);
   const modelsRequestRevisionRef = useRef(0);
   const [initialDataLoaded, setInitialDataLoaded] = useState(false);
+  useWebUIPagePublication(activeNav === 'webui' && webUIPage
+    ? JSON.stringify([activeNav, webUIPage.packageId, webUIPage.slotId, webUIPage.instanceKey])
+    : activeNav, initialDataLoaded);
   const clientRequestContext = useSyncExternalStore(
     browserClientCapabilities.subscribe,
     getClientRequestContextSnapshot,
@@ -1174,6 +1181,9 @@ function AppContent({
   } = useSessionStore.getState();
   const sessions = useSessionStore((s) => s.sessions);
   const currentSession = useSessionStore((s) => s.currentSession);
+  const teamName = currentSession?.session_id === sessionId ? currentSession.team_name : undefined;
+  const boundTeamPermission = savedPermission?.bound_team_name
+    && (!httpReadOnly || savedPermission.bound_team_name === teamName) ? savedPermission.profile : undefined;
   const routeSessionId = route.kind === 'chat-session' ? route.sessionId : null;
   useEffect(() => {
     if (activeNav !== 'chat' || !routeSessionId) return;
@@ -2728,6 +2738,7 @@ function AppContent({
       );
       setTeamOrganizationUiEnabled(config.team_organization_ui_enabled);
       setComfyuiWorkflowEnabled(config.comfyui_workflow_enabled);
+      useAcpSessionStore.getState().setEnabled(config.acp_session_sidebar_enabled);
       setTeamScheduledDispatchEnabled(config.team_scheduled_dispatch_enabled);
       setTeamLeaderHarnessConfig(config);
       // 企业门禁权威首屏信号：欢迎页（NEW_CONVERSATION_ID）没有 metadata 快照可读，
@@ -3116,7 +3127,7 @@ function AppContent({
 
   const savePermissionSilent = useCallback(async (updates: Record<string, string>) => {
     const profile = updates.permissions_profile;
-    if (sessionIdRef.current !== sessionId) return;
+    if (sessionIdRef.current !== sessionId || (sessionId !== NEW_CONVERSATION_ID && !canControlPermission)) return;
     if (permissionRequestsRef.current.has(sessionId)) {
       toast.open({ content: t('chat.sessionModeSwitch.uncertain'), variant: 'error' });
       return;
@@ -3127,10 +3138,10 @@ function AppContent({
       ...drafts, [sessionId]: { profile, revision: saved?.revision ?? null },
     }));
     if (sessionId !== NEW_CONVERSATION_ID) await commitPermissionDraft(sessionId);
-  }, [commitPermissionDraft, sessionId, setPermissionDrafts, t]);
+  }, [canControlPermission, commitPermissionDraft, sessionId, setPermissionDrafts, t]);
 
   useEffect(() => {
-    if (!isConnected || isProcessing || sessionId === NEW_CONVERSATION_ID) return;
+    if (!canControlPermission || !isConnected || isProcessing || sessionId === NEW_CONVERSATION_ID) return;
     let disposed = false;
     void request<{ permission_selection?: import('./types').PermissionSelection }>(
       'session.permission.get', { session_id: sessionId },
@@ -3143,7 +3154,7 @@ function AppContent({
       }
     }).catch(() => undefined);
     return () => { disposed = true; };
-  }, [isConnected, isProcessing, mode, request, sessionId]);
+  }, [canControlPermission, isConnected, isProcessing, mode, request, sessionId]);
 
   const applyConfigSaveUiState = useCallback((appliedWithoutRestart: boolean) => {
     setConfigError(null);
@@ -3317,48 +3328,54 @@ function AppContent({
     void loadSessionMetadata(routeSessionId);
   }, [clientRequestContext, clientRequestContextReady, isConnected, loadSessionMetadata, routeSessionId]);
 
-  // Refresh history after an explicit processing terminal.
+  // The final idle event can arrive before the approval ACK or expiration.
   useEffect(() => {
     if (!isConnected || !sessionId) return;
+    const queue = historyRefreshQueueRef.current;
     let refreshTimer: number | undefined;
+    const scheduleRefresh = () => {
+      if (!queue.has(sessionId)) return;
+      window.clearTimeout(refreshTimer);
+      const runtime = useChatStore.getState().getRuntime(sessionId);
+      if (hasPendingPlanApproval(runtime?.pendingQuestions)) return;
+      const turnRevision = runtime?.turnRevision;
+      refreshTimer = window.setTimeout(() => {
+        const current = useChatStore.getState().getRuntime(sessionId);
+        if (current?.turnRevision !== turnRevision || hasPendingPlanApproval(current?.pendingQuestions)) return;
+        setHistoryRecoveryRevision((revision) => revision + 1);
+      }, 500);
+    };
     const unsubscribe = webClient.on('chat.processing_status', ({ payload }) => {
       if (
         payload.session_id !== sessionId ||
         payload.is_processing !== false ||
-        typeof payload.runtime_recovery_revision === 'number' ||
-        !historyRefreshQueueRef.current.has(sessionId)
+        typeof payload.runtime_recovery_revision === 'number'
       ) return;
-      const turnRevision = useChatStore.getState().getRuntime(sessionId)?.turnRevision;
-      window.clearTimeout(refreshTimer);
-      refreshTimer = window.setTimeout(() => {
-        if (useChatStore.getState().getRuntime(sessionId)?.turnRevision !== turnRevision) return;
-        setHistoryRecoveryRevision((revision) => revision + 1);
-      }, 500);
+      scheduleRefresh();
+    });
+    const unsubscribeApprovals = useChatStore.subscribe((state, previous) => {
+      const runtime = state.runtimes[sessionId];
+      if (!runtime || runtime.isProcessing) return;
+      const before = previous.runtimes[sessionId]?.pendingQuestions;
+      // Give the resumed turn time to report processing before retrying a deferred refresh.
+      if (queue.shouldRetryAfterApproval(sessionId, before, runtime.pendingQuestions)) scheduleRefresh();
     });
     return () => {
       unsubscribe();
+      unsubscribeApprovals();
       window.clearTimeout(refreshTimer);
     };
   }, [isConnected, sessionId]);
 
   useEffect(() => {
     if (!isConnected || !sessionId) return;
-    // A recovered old request must not clear a newer turn's stream buffers.
     const currentRuntime = useChatStore.getState().getRuntime(sessionId);
-    if (!historyRefreshQueueRef.current.take(sessionId, (currentRuntime?.isProcessing ?? false) || isLoadingHistory)) return;
+    const busy = (currentRuntime?.isProcessing ?? false) || isLoadingHistory;
+    if (!historyRefreshQueueRef.current.take(sessionId, busy, currentRuntime?.pendingQuestions)) return;
     recoveryHistoryRefreshRef.current.add(sessionId);
-    disposeInFlightHistoryHandles(sessionId);
-    setHistoryPagerMeta(sessionId, null);
     forcedHistoryRefreshRef.current.add(sessionId);
     setHistoryBootstrapKey((key) => key + 1);
-  }, [
-    disposeInFlightHistoryHandles,
-    historyRecoveryRevision,
-    isConnected,
-    isLoadingHistory,
-    sessionId,
-    setHistoryPagerMeta,
-  ]);
+  }, [historyRecoveryRevision, isConnected, isLoadingHistory, sessionId]);
 
   // 连接成功后同步 preferred_language（个人版 yaml / 企业版 Gateway 用户习惯表）到前端显示
   useEffect(() => {
@@ -3389,6 +3406,13 @@ function AppContent({
     const contextEpoch = browserClientCapabilities.getEpoch();
     const forceRefresh = forcedHistoryRefreshRef.current.delete(sessionId);
     const recoveryRefresh = recoveryHistoryRefreshRef.current.delete(sessionId);
+    const existingRuntime = useChatStore.getState().getRuntime(sessionId);
+    // An approval may arrive after dequeueing but before the request starts.
+    if (recoveryRefresh && hasPendingPlanApproval(existingRuntime?.pendingQuestions)) {
+      historyRefreshQueueRef.current.request(sessionId);
+      releasePendingSessionEvents(sessionId);
+      return;
+    }
     const historyReason = recoveryRefresh ? 'recovery' : forceRefresh ? 'forced' : 'session_open';
     
     if (!forceRefresh && sessionIdsCreatedInThisPageRef.current.has(sessionId)) {
@@ -3411,7 +3435,6 @@ function AppContent({
 
     // 当前页面新建的会话已在上方复用实时内存数据；对于其他会话，
     // historyPagerMeta 表示已完成 history 首屏恢复，可直接复用并继续补齐剩余分页。
-    const existingRuntime = useChatStore.getState().getRuntime(sessionId);
     const subagentRuntime = useSubagentStore.getState().getRuntime(sessionId);
     const hasStorageOnlySubagentCache = Object.keys(subagentRuntime?.cacheOnlySubagentIds ?? {}).length > 0;
     // 只有“真的显示了内容”才能复用已恢复状态。登录回跳/断线重连时网关会丢弃没有
@@ -3520,7 +3543,9 @@ function AppContent({
       sessionId: sessionId,
       shouldApply: recoveryRefresh ? () => {
         const runtime = useChatStore.getState().getRuntime(sessionId);
-        return runtime?.turnRevision === recoveryTurnRevision && !runtime?.isProcessing;
+        return runtime?.turnRevision === recoveryTurnRevision
+          && !runtime?.isProcessing
+          && !hasPendingPlanApproval(runtime?.pendingQuestions);
       } : undefined,
       onDiscard: recoveryRefresh ? discardRecoveryHistory : undefined,
       requestNextBatch: (cursor) => requestWithClientContextRetry(request, HISTORY_GET_METHOD, {
@@ -4743,8 +4768,12 @@ function AppContent({
       return;
     }
     const permissionMode = useSessionStore.getState().getRuntime(currentSessionId)?.mode;
-    if (!isEnterprise() && (permissionMode === 'agent' || permissionMode === 'team')) {
-      const pending = permissionRequestsRef.current.get(currentSessionId);
+    const pending = permissionRequestsRef.current.get(currentSessionId);
+    if (!canControlPermission && (pending || permissionDraftsRef.current[currentSessionId])) {
+      toast.open({ content: t('chat.config.permission.reloadDraft'), variant: 'error' });
+      return;
+    }
+    if (canControlPermission && (permissionMode === 'agent' || permissionMode === 'team')) {
       if (pending && !(await pending)) {
         return;
       }
@@ -4782,7 +4811,10 @@ function AppContent({
       restoreUnsentInput(currentSessionId, content);
     }
     return sent === true ? currentSessionId : undefined;
-  }, [commitPermissionDraft, permissionDraft, disposeInFlightHistoryHandles, mode, navigate, request, route.kind, sendMessage, setGoalObjective, setPermissionDrafts, t]);
+  }, [
+    canControlPermission, commitPermissionDraft, permissionDraft, disposeInFlightHistoryHandles, mode,
+    navigate, request, route.kind, sendMessage, setGoalObjective, setPermissionDrafts, t,
+  ]);
 
   // 团队面板成员对话模式的输入栏：等同于在团队里 @ 这个成员，由团队消息系统以 user 身份直投。
   // 不走主输入栏的发送封装，失败时不把 @ 文本回填到主输入框。
@@ -5952,6 +5984,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
         if (handleNavigate('webui')) setWebUIPage(target);
       }}
     >
+    {webUIPanels.localViews}
     <div
       className={`shell shell--icon-rail ${activeNav === 'agents' ? 'shell--agent-management' : ''}`}
       data-testid="app-shell"
@@ -6197,7 +6230,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                         onNavigateToAgents={handleNavigateToAgentManagement}
                         onToggleTeamArea={handleToggleDetailPanel}
                         onOpenCodeReview={handleOpenCodeReview}
-                        permissionProfile={composerPermissionProfile}
+                        permissionProfile={httpReadOnly ? savedPermission?.profile ?? null : composerPermissionProfile}
                         boundTeamPermission={boundTeamPermission}
                         pendingPermissionChange={mode === 'agent' && !!permissionDraft}
                         permissionControlPending={permissionControlsPending.has(sessionId)}
@@ -6564,6 +6597,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
 
       {/* 全局命令式 toast 渲染出口（toast.open） */}
       <ToastStack />
+      <SystemPluginConflictModal isConnected={isConnected} />
 
       {saveToastVisible && (
         <div className="app-toast-wrapper app-toast-wrapper--top-center" data-testid="app-save-toast">

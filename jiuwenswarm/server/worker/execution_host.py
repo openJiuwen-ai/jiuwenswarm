@@ -1393,6 +1393,23 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
             )
         return runtime
 
+    async def send_push_wire(self, wire: dict[str, Any]) -> bool:
+        """Send an encoded push through the currently bound sink and its lock."""
+        sink, lock = self._current_ws, self._current_send_lock
+        if sink is None or lock is None:
+            return False
+        async with lock:
+            # The binding may have changed while this push waited for the lock.
+            if sink is not self._current_ws or lock is not self._current_send_lock:
+                return False
+            sent_original = await self.services.send(sink, wire)
+        if not sent_original:
+            logger.warning(
+                "[AgentWebSocketServer] send_push 内容过大已降级为错误帧: channel_id=%s",
+                wire.get("channel", ""),
+            )
+        return sent_original
+
     async def send_push(self, msg) -> bool:
         """AgentServer 主动向 Gateway 推送消息。
     
@@ -1413,20 +1430,11 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
             logger.warning("[AgentWebSocketServer] send_push 编码失败: %s", e)
             return False
 
-        delivered = False
-        if self._current_ws is not None and self._current_send_lock is not None:
-            try:
-                async with self._current_send_lock:
-                    sent_original = await self.services.send(self._current_ws, wire)
-                if sent_original:
-                    delivered = True
-                else:
-                    logger.warning(
-                        "[AgentWebSocketServer] send_push 内容过大已降级为错误帧: channel_id=%s",
-                        msg.get("channel_id", ""),
-                    )
-            except Exception as e:
-                logger.warning("[AgentWebSocketServer] send_push WS 失败: %s", e)
+        try:
+            delivered = await self.send_push_wire(wire)
+        except Exception as e:
+            logger.warning("[AgentWebSocketServer] send_push WS 失败: %s", e)
+            delivered = False
 
         try:
             from jiuwenswarm.server.gateway_push.http_hub import get_http_push_hub

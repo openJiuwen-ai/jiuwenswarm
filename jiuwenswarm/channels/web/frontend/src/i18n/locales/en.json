@@ -1,4 +1,10 @@
 {
+  "webuiExtensions": {
+    "startupFailed": "The workspace extensions could not be loaded.",
+    "packageInUse": "A workspace extension is in use. The change is pending on this page.",
+    "actionFailed": "The extension could not complete this action.",
+    "retry": "Retry"
+  },
   "pluginReplacement": {
     "title": "Plugin already exists",
     "message": "Local plugin {{id}} (version {{localVersion}}) already exists. Replace it with marketplace version {{hubVersion}}? Local changes will be overwritten.",
@@ -63,6 +69,7 @@
     "packageIdHint": "package_id identifies a package. Find it with /extension query.",
     "installZipOnly": "Only ZIP extension packages are supported. Provide an absolute .zip file path.",
     "installSourceInvalid": "Check that the .zip file exists and its path is absolute. Directories cannot be installed.",
+    "conflictPending": "Installation is paused. Resolve the plugin conflicts in the dialog first.",
     "packageIdRule": "Use a 1-128 character package_id: start with a letter or digit; use letters, digits, . _ -; no '..'.",
     "install": "installation",
     "query": "query",
@@ -2003,6 +2010,10 @@
         "title": "Enable Swarm Organization UI",
         "description": "Show experimental multi-Team views and the organization task pool."
       },
+      "acp_session_sidebar_enabled": {
+        "title": "Show ACP sessions",
+        "description": "Add an ACP entry to the personal sidebar to view sessions and message history from external clients."
+      },
       "comfyui_workflow_enabled": {
         "title": "ComfyUI workflow integration",
         "description": "Currently supports importing ComfyUI vLLM-Omni nodes and workflows into the design canvas."
@@ -3242,6 +3253,8 @@
       },
       "permission": {
         "teamProfileLabel": "Profile not recorded",
+        "httpReadOnly": "Permissions are read-only over HTTP for existing sessions. Choose a profile when starting a new session.",
+        "reloadDraft": "The permission change is unconfirmed. Save your input and reload before retrying.",
         "teamStatusOnly": "Changing permissions here is unavailable for this Team.",
         "default": "Default",
         "defaultDesc": "Always ask when editing external files or accessing the internet",
@@ -3409,6 +3422,8 @@
     "executePrompt": "The plan is approved. Start executing it.",
     "approvalExecute": "Execute",
     "approvalSkip": "Skip",
+    "approvalDecision": "Plan approval",
+    "approvalRevise": "Request changes",
     "approvalNext": "Next",
     "approvalInputPlaceholder": "Add revision notes then click Next; leave empty and click Skip"
   },
@@ -4043,7 +4058,12 @@
       },
       "wakeOffset": "Wake early",
       "wakeOffsetUnit": "minutes",
-      "wakeOffsetHelp": "Start the agent this many minutes before the scheduled push time; 0 means run at the scheduled time"
+      "wakeOffsetHelp": "Start the agent this many minutes before the scheduled push time; 0 means run at the scheduled time",
+      "timeout": "Execution timeout (seconds)",
+      "timeoutPlaceholder": "default 3600",
+      "timeoutHelp": "Range 60-259200 seconds; leave empty to use the default 3600",
+      "timeoutRangeError": "Value must be between {{min}} and {{max}} seconds (or leave empty to use the default)",
+      "timeoutPasteNotice": "Non-digit characters ignored (only digits kept)"
     },
     "timePicker": {
       "hour": "Hr",
@@ -6445,6 +6465,13 @@
   "multiSession": {
     "title": "Work",
     "conversations": "Tasks",
+    "acp": {
+      "label": "ACP",
+      "description": "Sessions started by external clients over ACP",
+      "sessions": "ACP sessions",
+      "empty": "No ACP sessions",
+      "loadFailed": "Failed to load ACP sessions"
+    },
     "newConversation": "New task",
     "empty": "No chat yet",
     "untitled": "Untitled conversation",
@@ -7033,6 +7060,23 @@
       "multiEnableTitle": "Enable multiple system plugins",
       "multiEnableMessage": "Enabling multiple system plugins at the same time may cause feature conflicts. Do you want to enable this plugin?",
       "multiEnableConfirm": "Enable anyway",
+      "conflictStatus": "Action required",
+      "conflictTitle": "System plugin conflict",
+      "conflictInvolved": "Plugins involved",
+      "conflictChoose": "Choose a plugin to resolve",
+      "conflictDisableHint": "Disable to keep the plugin, or uninstall to remove the conflicting version.",
+      "conflictBundle": "Bundle: {{name}} {{version}}",
+      "conflictBundleHint": "Disabling affects only this plugin. Uninstalling removes this entire bundle version.",
+      "conflictStagedBundleHint": "Disabling affects only this plugin. Uninstalling cancels this bundle installation and keeps any installed versions.",
+      "conflictRequired": "Plugins will be checked again",
+      "conflictConfirm": "Disable plugin",
+      "conflictUninstall": "Uninstall",
+      "conflictUninstallBundle": "Uninstall bundle",
+      "conflictProcessing": "Processing…",
+      "conflictRetry": "Could not resolve the conflict. Please try again.",
+      "conflictInstallFailed": "The conflict was resolved, but the plugin could not be installed. Please try installing it again.",
+      "conflictInstallCancelled": "Installation was cancelled as requested.",
+      "conflictInstallTimeout": "The plugin is still being installed. Check My Extensions shortly.",
       "enableFailedTitle": "Unable to update system plugin",
       "enableFailedMessage": "The operation failed. Please try again. The plugin switch has not changed.",
       "disable": "Disable",

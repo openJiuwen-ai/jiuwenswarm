@@ -10,6 +10,7 @@ from jiuwenswarm.common.config_panel.config_set_handlers import ConfigChangeSet
 from jiuwenswarm.server.control import config_service
 
 SWITCHES = [
+    ("acp_session_sidebar_enabled", config.update_acp_session_sidebar_enabled_in_config),
     ("comfyui_workflow_enabled", config.update_comfyui_workflow_enabled_in_config),
     ("team_organization_ui_enabled", config.update_team_organization_ui_in_config),
 ]
