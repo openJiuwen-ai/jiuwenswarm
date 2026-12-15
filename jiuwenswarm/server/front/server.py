@@ -155,10 +155,11 @@ class AgentServerFront:
         await self.router.close_control_warmup()
         if self._server is None:
             return
-        from jiuwenswarm.server.worker.websocket_drain import drain_server
+        from jiuwenswarm.server.worker.websocket_drain import drain_server, wait_closed
 
-        await drain_server(self._server, timeout=0.0)
+        deadline = asyncio.get_running_loop().time() + 2.5
+        await drain_server(self._server, timeout=0.0, deadline=deadline)
         self._server.close()
-        await self._server.wait_closed()
+        await wait_closed(self._server, deadline=deadline)
         self._server = None
         logger.info("[Front] 已停止")
