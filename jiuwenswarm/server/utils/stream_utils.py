@@ -298,6 +298,8 @@ def model_failure_summary(content: object) -> str | None:
     from jiuwenswarm.common.model_error_messages import classify_model_failure_reason
     from jiuwenswarm.enterprise.config.preferred_language import resolve_team_notice_language
 
+    if not isinstance(content, str):
+        return None
     reason = classify_model_failure_reason(content)
     if reason is None:
         return None

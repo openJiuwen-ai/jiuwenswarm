@@ -219,10 +219,8 @@ def _classify(text: str) -> str | None:
     return None
 
 
-def classify_model_failure_reason(content: object) -> str | None:
+def classify_model_failure_reason(content: str) -> str | None:
     """Return a safe category for Core failure notices, never provider text."""
-    if not isinstance(content, str):
-        return None
     text = content[:_MAX_ERROR_TEXT_CHARS].lower()
     kind = _classify(text)
     if kind in ("balance", "auth", "model", "rate"):
@@ -231,7 +229,13 @@ def classify_model_failure_reason(content: object) -> str | None:
         return "rate"
     if "authenticationerror" in text:
         return "auth"
-    if re.search(r"\b(?:api|read|connect|write|pool)?timeout(?:error)?\b|timed out|超时", text):
+    if re.search(
+        r"^\s*(?:\[retry \d+/\d+\]\s*)?timeout\s*$"
+        r"|\b(?:api|read|connect|write|pool)timeout(?:error)?\b"
+        r"|\b(?:model|request|read|connect|connection) (?:timed out|timeout)\b"
+        r"|模型(?:调用|请求|响应)?超时",
+        text,
+    ):
         return "timeout"
     if "apiconnectionerror" in text:
         return "network"

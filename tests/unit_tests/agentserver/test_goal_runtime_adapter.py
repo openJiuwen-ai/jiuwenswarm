@@ -1277,11 +1277,25 @@ def test_execution_error_preserves_message_and_omits_unrecognized_diagnostics():
     assert JiuWenSwarmDeepAdapter.parse_stream_chunk(frame)["message"] == "execution error"
 
 
-def test_task_failed_dictionary_reaches_chat_error():
-    payload = {"type": "task_failed", "data": [{"text": "RateLimitError"}]}
-    chunk = {"type": "controller_output", "payload": payload}
-
-    for frame in (chunk, SimpleNamespace(**chunk)):
+def test_task_failure_projects_the_same_safe_reason_for_sdk_and_dict_frames():
+    text = "RateLimitError: Authorization: Bearer secret"
+    payload = {"type": "task_failed", "data": [{"text": text}]}
+    sdk_payload = SimpleNamespace(type=SimpleNamespace(value="task_failed"), data=[SimpleNamespace(text=text)])
+    frames = [
+        {"type": "controller_output", "payload": payload},
+        SimpleNamespace(type="controller_output", payload=payload),
+        SimpleNamespace(type="controller_output", payload=sdk_payload),
+    ]
+    for frame in frames:
         event = JiuWenSwarmDeepAdapter.parse_stream_chunk(frame)
         assert event["event_type"] == "chat.error"
         assert event["error"] in {"Model rate limit reached", "模型请求受到限流"}
+
+
+@pytest.mark.parametrize("text", ["Tool execution timed out after 300s", "任务执行超时", "CLI timeout"])
+def test_unrelated_timeout_is_not_a_model_failure(text):
+    payload = SimpleNamespace(type="task_failed", data=[SimpleNamespace(text=text)])
+    frame = SimpleNamespace(type="controller_output", payload=payload)
+    assert JiuWenSwarmDeepAdapter.parse_stream_chunk(frame)["error"] in {"Task failed", "任务执行失败"}
+    event = JiuWenSwarmDeepAdapter.parse_stream_chunk({"type": "execution.error", "payload": {"detail": text}})
+    assert event["message"] == "execution error"
