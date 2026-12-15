@@ -10,6 +10,7 @@ import { ACP_SESSION_LIMIT_MAX, useAcpSessionStore } from '../../stores/acpSessi
 import { webClient } from '../../services/webClient';
 import { NotificationBell } from '../../components/NotificationBell';
 import { scheduleNotificationRefresh } from '../../stores/notificationStore';
+import { SESSION_UNREAD_CHANGED_EVENT } from '../../features/notifications/unreadDots';
 import {
   PROJECT_SESSION_PAGE_SIZE,
   useWorkspaceStore,
@@ -900,8 +901,8 @@ export function ConversationSidebar({
   // 通知删除/已读时同步清未读蓝点：外部改 localStorage 后派发事件，这里重读。
   useEffect(() => {
     const handler = () => setUnreadSessions(loadUnreadSessions());
-    window.addEventListener('jiuwenswarm:session-unread-changed', handler);
-    return () => window.removeEventListener('jiuwenswarm:session-unread-changed', handler);
+    window.addEventListener(SESSION_UNREAD_CHANGED_EVENT, handler);
+    return () => window.removeEventListener(SESSION_UNREAD_CHANGED_EVENT, handler);
   }, []);
 
   const viewedSessionId = getViewedSessionId(designCanvasOpen, activeSessionId, activeDesignSessionId);

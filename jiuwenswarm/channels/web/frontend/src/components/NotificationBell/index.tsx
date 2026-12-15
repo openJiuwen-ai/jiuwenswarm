@@ -122,12 +122,7 @@ export function NotificationBell() {
         void cron.loadCronSessions(projectId, String(item.job_id || '') || 'default');
       }
     }
-    requestOpenSession({
-      sessionId,
-      title: String(item.job_name || '').trim() || undefined,
-      plainTitle: true,
-      cronJobId: item.source === 'cron_run' ? String(item.job_id || '') || undefined : undefined,
-    });
+    requestOpenSession({ sessionId });
     openPanel(false);
   };
 
@@ -169,7 +164,7 @@ export function NotificationBell() {
             e.stopPropagation();
             void remove([item.nid]);
           }}
-          className="absolute right-1.5 top-1.5 hidden rounded p-1 text-text-muted hover:bg-bg-hover hover:text-text group-hover/item:block"
+          className="absolute right-1.5 top-1.5 rounded p-1 text-text-muted hover:bg-bg-hover hover:text-text opacity-100 transition-opacity md:opacity-0 md:group-hover/item:opacity-100 md:focus-visible:opacity-100"
           title={t('notification.delete')}
           aria-label={t('notification.delete')}
         >

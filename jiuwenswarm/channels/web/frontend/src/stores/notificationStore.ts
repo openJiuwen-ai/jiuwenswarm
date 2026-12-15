@@ -86,7 +86,9 @@ export const useNotificationStore = create<NotificationState>((set, get) => {
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         // 旧网关无此接口（HTTP 404 / WS 方法不存在）：隐藏铃铛，不报错刷屏。
-        if (/404|NOT_FOUND|METHOD_NOT_FOUND|not available/i.test(message)) {
+        // 优先读 WebError.code（结构化契约），文案正则兜底。
+        const code = String((err as { code?: unknown } | null | undefined)?.code ?? '');
+        if (/404|NOT_FOUND|METHOD_NOT_FOUND|not available/i.test(`${code} ${message}`)) {
           set({ available: false, loading: false });
           return;
         }
@@ -145,11 +147,13 @@ export const useNotificationStore = create<NotificationState>((set, get) => {
         /* best-effort */
       }
       clearUnreadDotsFor(affected);
+      // 角标用乐观递减而不是按截断列表重算：列表只存最新 20 条，
+      // 重算会把窗口外的未读丢掉导致角标跳变。
+      const removedUnread = affected.filter((item) => !item.read_at).length;
       set((state) => {
         const idSet = new Set(targets);
         const items = state.items.filter((item) => !idSet.has(item.nid));
-        const unreadCount = items.reduce((count, item) => count + (item.read_at ? 0 : 1), 0);
-        return { items, unreadCount };
+        return { items, unreadCount: Math.max(0, state.unreadCount - removedUnread) };
       });
     },
 
