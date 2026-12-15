@@ -21,6 +21,7 @@ from openjiuwen.harness.schema.build_context import parent_sys_operation
 from openjiuwen.harness.schema.deep_agent_spec import BuiltinToolSpec, register_tool_provider
 from openjiuwen.harness.tools.shell.bash import BashTool
 
+from jiuwenswarm.common.shell_sandbox_guard import install_local_shell_sandbox_guard
 from jiuwenswarm.server.jiuwenmate.models import PersistentAgentError
 from jiuwenswarm.server.jiuwenmate.lark_cli_runtime import _kill_children, _stop_process
 from jiuwenswarm.server.jiuwenmate.cli_group_commands import UnsafeGroupRead, parse_group_read
@@ -426,6 +427,9 @@ def build_bash_tool(params: dict[str, Any], context):
         config.restrict_to_sandbox = False
     elif config.shell_allowlist is not None:
         config.shell_allowlist = [*config.shell_allowlist, "lark-cli", "lark-cli.cmd"]
+    # JiuwenMate 的 LOCAL shell 继承父配置；父配置可能打开
+    # restrict_to_sandbox=True，构造 SysOperation 前安装加固版 shell。
+    install_local_shell_sandbox_guard()
     operation = SysOperation(SysOperationCard(id=f"jm-bash:{execution.execution_id}", work_config=config))
     shell = _Shell(_OwnedShell(config), session_workspace, output_dir, cli, execution)
     tool = _PersistentBash(
