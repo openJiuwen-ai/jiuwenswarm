@@ -22,7 +22,8 @@ async def test_request_tools_follow_lazy_registration_only_for_own_request(monke
     monkeypatch.setattr(mcp, "_live_request_scoped_mcp_registrations_by_session", {})
     monkeypatch.setattr(tools_loader, "load_all", AsyncMock(return_value=[]))
     monkeypatch.setattr(tools_loader, "load_send_file_tools", lambda ctx: [])
-    monkeypatch.setattr(environment.Runner.resource_mgr, "get_tool", {editor.id: tool}.get)
+    instances = {}
+    monkeypatch.setattr(environment.Runner.resource_mgr, "get_tool", instances.get)
     visible = {opener.name: opener}
     config = {"tool_cards": [opener], "lookup_tool_card": visible.get}
     env = environment.SkillTurboEnvironment(config)
@@ -33,7 +34,14 @@ async def test_request_tools_follow_lazy_registration_only_for_own_request(monke
     assert mcp.replace_request_scoped_mcp_registration(before, after)
     assert not env.has_tool(editor.name)
     visible[editor.name] = editor
+    assert env.get_tool_function(editor.name) is None
+    assert not env.has_tool(editor.name)
+    instances[editor.id] = SimpleNamespace(card=editor)
+    assert not env.has_tool(editor.name)
+    instances[editor.id] = tool
     assert env.has_tool(editor.name)
+    assert editor.name not in env.tool_names
+    assert editor.name not in {item["name"] for item in env.get_tool_info_list()}
     assert await env.get_tool_function(editor.name)(slideIndex=0) == "slide"
     tool.invoke.assert_awaited_once_with({"slideIndex": 0})
     export = environment.SkillTurboEnvironment(config)

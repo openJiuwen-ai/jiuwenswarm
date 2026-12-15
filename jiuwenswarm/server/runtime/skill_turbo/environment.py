@@ -481,7 +481,7 @@ class SkillTurboEnvironment:
         return card if card is not None and card.id in current.tool_ids else None
 
     def has_tool(self, name: str) -> bool:
-        return self._resolve_tool_card(name) is not None
+        return self.get_tool_function(name) is not None
 
     async def register_tools(self, context: "ToolLoaderContext | None" = None) -> None:
         """装载 jiuwenswarm + openjiuwen 工具到 environment。
