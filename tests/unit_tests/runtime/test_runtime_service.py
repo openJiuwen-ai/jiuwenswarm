@@ -2538,6 +2538,47 @@ async def test_team_pause_publication_failure_preserves_completed_cleanup(
 
 
 @pytest.mark.asyncio
+async def test_team_observer_alone_does_not_keep_session_running() -> None:
+    from contextlib import aclosing
+
+    from jiuwenswarm.runtime.session import RuntimeSessionCoordinator
+
+    coordinator = RuntimeSessionCoordinator()
+    runtime = AgentRuntime(
+        agent_manager=FakeAgentManager(),
+        initializer=AsyncMock(),
+        session_coordinator=coordinator,
+    )
+    sid = "observer-only"
+    await coordinator.register_session(sid, "web")
+
+    async def operation(context: TeamExecutionContext) -> AsyncIterator[str]:
+        yield "ready"
+        await asyncio.Event().wait()
+
+    def stream(request_id: str, observer: bool) -> AsyncIterator[str]:
+        return coordinator.run_team_stream(
+            sid, request_id, SessionWorkKind.TEAM_REQUEST, operation,
+            details=TeamExecutionDetails(
+                waiter_kind=TeamWaiterKind.PERSISTENT,
+                observation_only=observer,
+            ),
+        )
+
+    try:
+        async with aclosing(stream("attach", True)) as observer:
+            assert await anext(observer) == "ready"
+            assert not runtime.is_session_running(sid)
+            assert not runtime.is_session_running(sid, ignore_heartbeats=True)
+            async with aclosing(stream("owner", False)) as owner:
+                assert await anext(owner) == "ready"
+                assert runtime.is_session_running(sid)
+            assert not runtime.is_session_running(sid)
+    finally:
+        await coordinator.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("intent", ["pause", "cancel"])
 async def test_team_pause_retains_attach_for_later_mailbox_output(
     monkeypatch: pytest.MonkeyPatch,

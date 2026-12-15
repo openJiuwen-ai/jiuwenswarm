@@ -1203,7 +1203,12 @@ class RuntimeSessionCoordinator:
             generation=generation,
             active_only=True,
         ):
-            self._registry.resume_waiting_for_input(handle)
+            if (
+                handle.team is not None
+                and handle.team.waiter_kind is TeamWaiterKind.PERSISTENT
+                and not handle.team.observation_only
+            ):
+                self._registry.resume_waiting_for_input(handle)
         record = self._sessions.get(session_id)
         if record is not None and record.generation == generation:
             self._refresh_session_state(record)
