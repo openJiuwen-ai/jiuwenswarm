@@ -31,7 +31,9 @@ _READ_TIMEOUT = 5.0
 _SHUTDOWN_TIMEOUT = 5.0
 _REVOCATION_DB = "pending-revocations.sqlite3"
 _WRITE_TICKET_HEADER = "X-Jiuwen-Memory-Write-Ticket"
-_SCOPED_WRITE_PATHS = {"/v1/add", "/v1/batch_add", "/v1/edit_md_file"}
+_SCOPED_WRITE_PATHS = {"/v1/add", "/v1/batch_add", "/v1/edit_md_file", "/v1/delete_md_file"}
+# MD-file writes carry scope inside "context"; other write endpoints use top-level scope.
+_CONTEXT_SCOPED_WRITE_PATHS = {"/v1/edit_md_file", "/v1/delete_md_file"}
 
 
 def _memory_root() -> Path:
@@ -107,7 +109,9 @@ class _ScopedWriteClient:
         payload = kwargs.get("json")
         if target.path not in _SCOPED_WRITE_PATHS or not isinstance(payload, dict):
             return await self._client.post(url, **kwargs)
-        scope_container = payload.get("context") if target.path == "/v1/edit_md_file" else payload
+        scope_container = (
+            payload.get("context") if target.path in _CONTEXT_SCOPED_WRITE_PATHS else payload
+        )
         scope = scope_container.get("scope") if isinstance(scope_container, dict) else None
         if not isinstance(scope, dict):
             return await self._client.post(url, **kwargs)
