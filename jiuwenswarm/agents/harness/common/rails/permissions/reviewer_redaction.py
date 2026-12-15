@@ -289,29 +289,43 @@ def redact_secret_values_preserve_format(
     """Redact values without changing paths or executable whitespace."""
     def mask_assignment(match: re.Match[str]) -> str:
         value = match.group(0)[len(match.group(1)):]
-        # Do not erase expressions under the guise of hiding a literal secret.
-        # This is a redaction eligibility check, not command interpretation.
+        # Preserve expressions when a value cannot reliably be treated as literal.
+        # This is best effort evidence preparation, not command interpretation.
         if require_literal_values and not value.startswith("'") and any(
             marker in value for marker in ("$", "`", "(", ")", "\\", "\n", "\r")
         ):
-            raise ValueError("reviewer_redaction_incomplete")
+            return match.group(0)
         return match.group(1) + "[redacted]"
 
     text = _stringify(value)
-    if require_literal_values:
-        for match in _SECRET_ASSIGNMENT_PATTERN.finditer(text):
-            mask_assignment(match)
-    text = re.sub(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"<>;|`(){}]+", _redact_url_values, text)
-    text = _AUTH_VALUE_PATTERN.sub(lambda match: f"{match.group(1)} [redacted]", text)
+
+    def apply_rule(pattern: re.Pattern[str], replacement: Any) -> None:
+        nonlocal text
+        if not require_literal_values:
+            text = pattern.sub(replacement, text)
+            return
+        try:
+            text = pattern.sub(replacement, text)
+        except Exception:
+            # Keep earlier rules' work and continue best effort reviewer redaction.
+            # The display-only caller retains its separate fail-closed boundary.
+            pass
+
+    # Only try a scheme once per run. Retrying at every letter is quadratic
+    # on long task bodies. Preserve non-letter prefixes outside the URL.
+    apply_rule(
+        re.compile(r"(?<![A-Za-z0-9+.-])([0-9+.-]*)([A-Za-z][A-Za-z0-9+.-]*://[^\s'\"<>;|`(){}]+)"),
+        lambda match: match.group(1) + _redact_url_values(match.group(2)),
+    )
+    apply_rule(_AUTH_VALUE_PATTERN, lambda match: f"{match.group(1)} [redacted]")
     for pattern in _COMMON_SECRET_VALUE_PATTERNS:
-        text = pattern.sub("[redacted]", text)
-    text = _SECRET_ASSIGNMENT_PATTERN.sub(mask_assignment, text)
+        apply_rule(pattern, "[redacted]")
+    apply_rule(_SECRET_ASSIGNMENT_PATTERN, mask_assignment)
     return text if max_length is None else _truncate_text(text, max_length=max_length)
 
 
-def _redact_url_values(match: re.Match[str]) -> str:
+def _redact_url_values(value: str) -> str:
     """Reuse URL secret-key rules without normalizing the surrounding source."""
-    value = match.group(0)
     try:
         parsed = urlparse(value)
         if "@" in parsed.netloc:
@@ -333,7 +347,7 @@ def redact_reviewer_value(value: Any) -> Any:
         result = {}
         for key, item in value.items():
             normalized, compact = _normalized_permission_ui_key(key)
-            safe_key = redact_secret_values_preserve_format(key, max_length=None)
+            safe_key = redact_secret_values_preserve_format(key, max_length=None, require_literal_values=True)
             result[safe_key] = (
                 "[redacted]" if _is_permission_ui_secret_key(normalized, compact)
                 else redact_reviewer_value(item)

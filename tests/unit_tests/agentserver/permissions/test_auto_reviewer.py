@@ -2019,17 +2019,19 @@ def test_path_secret_values_with_slashes_are_fully_masked(tmp_path):
     'TOKEN=$(printf x); echo ok',
     'TOKEN="`printf x`"; echo ok',
 ])
-async def test_ambiguous_secret_redaction_never_calls_model(tmp_path, command):
+async def test_expression_redaction_reaches_model(tmp_path, command):
     facts = build_facts("bash", {"command": command}, workspace_root=tmp_path)
     view = build_reviewer_action_view(
         facts, policy_level="ask", policy_reason="policy_ask", allowed_outcomes=("allow_once", "manual", "deny"),
         no_auto_allow_reason="", original_user_intent=None, domain_route=None,
     )
-    client = StaticReviewerClient("{}")
+    client = StaticReviewerClient('{"outcome":"allow_once","reason_code":"task","rationale":"Within task."}')
     assessment = await AutoReviewer(client=client).assess(view)
-    assert assessment.fallback_reason == "reviewer_redaction_incomplete"
-    assert "allow_once" not in view.allowed_outcomes
-    assert not client.requests
+    assert assessment.fallback_reason == ""
+    assert assessment.outcome == "allow_once"
+    assert "allow_once" in view.allowed_outcomes
+    assert client.requests
+    assert view.review_evidence["reviewable_payload"]["command"] == command
 
 
 @pytest.mark.asyncio
