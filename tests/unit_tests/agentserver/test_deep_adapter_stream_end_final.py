@@ -538,3 +538,44 @@ async def test_pause_on_tool_call_records_one_final_per_text_segment(monkeypatch
         if r.get("event_type") == "chat.final" and str(r.get("content") or "").strip()
     ]
     assert finals == ["我先读取。"]
+
+
+def _retry_then_answer() -> list[SimpleNamespace]:
+    return [
+        SimpleNamespace(type="llm_output", payload={
+            "retrying": True, "attempt": 1, "max_attempts": 10,
+            "content": "[Retry 1/10] ReadTimeout: private diagnostic",
+        }),
+        SimpleNamespace(type="llm_output", payload={"content": "Recovered"}),
+    ]
+
+
+async def test_deep_parser_preserves_retry_notice_for_both_core_formats():
+    retry, _ = _retry_then_answer()
+    notice = JiuWenSwarmDeepAdapter.parse_stream_chunk(retry)
+
+    assert notice["event_type"] == "chat.notice"
+    assert "private diagnostic" not in str(notice)
+    assert JiuWenSwarmDeepAdapter.parse_stream_chunk(vars(retry)) == notice
+
+
+async def test_retry_notice_stays_out_of_streamed_answer_and_final(monkeypatch):
+    events = await _run_stream(_adapter_ready(monkeypatch), _retry_then_answer())
+
+    notices = [event for event in events if event.get("notice_type") == "model_retry"]
+    assert len(notices) == 1
+    assert notices[0]["event_type"] == "chat.notice"
+    assert "private diagnostic" not in str(events)
+    assert [event["content"] for event in events if event.get("event_type") == "chat.final"] == ["Recovered"]
+
+
+async def test_retry_stays_out_of_nonstreaming_answer(monkeypatch):
+    adapter = _adapter_ready(monkeypatch)
+    _install_stream(adapter, _retry_then_answer())
+    request = _chat_request()
+    request.is_stream = False
+
+    result = await adapter.process_message_impl(request, {"query": "你好"})
+
+    assert result.ok
+    assert result.payload["content"] == "Recovered"

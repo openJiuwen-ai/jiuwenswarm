@@ -27,6 +27,7 @@ from urllib.parse import urlparse
 
 __all__ = [
     "BALANCE_ERROR_CODE",
+    "classify_model_retry_reason",
     "humanize_model_error",
     "is_non_retryable_model_error",
     "user_facing_model_error",
@@ -216,6 +217,25 @@ def _classify(text: str) -> str | None:
         if _status_matches(text, codes, requires):
             return kind
     return None
+
+
+def classify_model_retry_reason(content: object) -> str | None:
+    """Return a safe category for Core retry notices, never provider text."""
+    if not isinstance(content, str):
+        return None
+    text = content[:_MAX_ERROR_TEXT_CHARS].lower()
+    kind = _classify(text)
+    if kind in ("balance", "auth", "model", "rate"):
+        return kind
+    if "ratelimiterror" in text:
+        return "rate"
+    if "authenticationerror" in text:
+        return "auth"
+    if re.search(r"\b(?:api|read|connect|write|pool)?timeout(?:error)?\b|timed out|超时", text):
+        return "timeout"
+    if "apiconnectionerror" in text:
+        return "network"
+    return kind
 
 
 def _balance_provider_hint(api_base: str) -> str:
