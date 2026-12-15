@@ -106,16 +106,8 @@ def _get_user_workspace_dir() -> Path:
 
 
 def _profile_data_root() -> Path:
-    """获取统一用户数据目录。
-
-    ``JIUWENSWARM_DATA_LAYOUT=legacy`` 旧布局开关，设置后业务路径回到老平铺布局。
-    """
-    from jiuwenswarm.common.paths import _legacy_data_layout_enabled
-
-    project_root = _get_user_workspace_dir()
-    if _legacy_data_layout_enabled():
-        return project_root
-    return project_root / "profile"
+    """获取统一用户数据目录。"""
+    return _get_user_workspace_dir() / "profile"
 
 
 #: Startup gate hint: splash candidates and appearance providers (Gateway S_09 section 4);
