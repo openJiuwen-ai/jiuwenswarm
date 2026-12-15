@@ -273,7 +273,7 @@ import {
 } from './features/a2ui/actionBridge';
 import { setMcpAppMessageHandler } from './features/mcpApps/mcpAppContext';
 import { executeDesktopSave } from './utils/desktopSave';
-import { restoreSessionEquipment } from './utils/enabledExtensions';
+import { restoreSessionEquipment, shouldApplyEquipmentSnapshot } from './utils/enabledExtensions';
 import { generateUuidV4 } from './utils/uuid';
 import { ApplicationPluginOutlet } from './applicationPlugins/ApplicationPluginOutlet';
 import { enabledApplicationPlugins } from './applicationPlugins/manifest';
@@ -2484,7 +2484,16 @@ function AppContent({
         stale_pause: stalePause,
       }));
       if (session.session_equipment && typeof session.session_equipment === 'object') {
-        restoreSessionEquipment(targetSessionId, session.session_equipment);
+        // This read can precede the equipment persist of a turn that just
+        // started (the first message of a conversation created from the
+        // connector market); see shouldApplyEquipmentSnapshot.
+        const localExtensionsHydrated =
+          useSessionStore.getState().getRuntime(targetSessionId)?.extensionsHydrated === true;
+        const turnInFlight = session.is_processing === true
+          || useChatStore.getState().getRuntime(targetSessionId)?.isProcessing === true;
+        if (shouldApplyEquipmentSnapshot({ turnInFlight, extensionsHydrated: localExtensionsHydrated })) {
+          restoreSessionEquipment(targetSessionId, session.session_equipment);
+        }
       }
       if (sessionIdRef.current === targetSessionId) {
         setMissingSessionId((current) => (current === targetSessionId ? null : current));

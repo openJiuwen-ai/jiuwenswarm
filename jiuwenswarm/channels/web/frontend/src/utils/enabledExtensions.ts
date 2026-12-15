@@ -66,6 +66,25 @@ export function pruneEnabledExtensions(sessionId: string): { plugins: string[]; 
 }
 
 /**
+ * Whether a metadata-provided equipment snapshot may replace local state.
+ *
+ * The backend persists the snapshot only after the turn's packages finish
+ * mounting, so a `session.get_metadata` issued right after `chat.send` (the
+ * route entry of a conversation created from the connector market) can return
+ * the create-time snapshot, which carries no `mcp` field yet. Applying it
+ * would clear the selection this client just hydrated and flip the extension
+ * switch off after the first answer. While a turn is in flight, a hydrated
+ * local selection is newer than that snapshot; the next restore outside the
+ * turn reads the persisted one.
+ */
+export function shouldApplyEquipmentSnapshot(params: {
+  turnInFlight: boolean;
+  extensionsHydrated: boolean;
+}): boolean {
+  return !(params.turnInFlight && params.extensionsHydrated);
+}
+
+/**
  * 组装 chat.send（含 resume/激活确认等同族请求）里 plugin_names/mcp 这两个字段——语义见上面
  * 未完成会话状态恢复时不发送装备字段；恢复完成或用户明确操作后，plugin_names/mcp 均发送
  * 当前快照（含空数组）。因此缺省表示"保留后端当前状态"，空数组表示"明确清空"。
