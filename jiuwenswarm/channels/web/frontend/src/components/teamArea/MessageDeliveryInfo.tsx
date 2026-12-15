@@ -12,6 +12,7 @@ export interface DeliveryState {
   observation?: 'missing' | 'error';
   meta: {
     private_delivery_mode?: string;
+    delivery_source?: 'system' | 'default';
     receiver_routed?: boolean;
     delivery_feedback?: Record<string, { mode?: string; handled?: boolean }>;
   };
@@ -34,6 +35,8 @@ function normalizeDeliveryMeta(raw: unknown): DeliveryState['meta'] {
     };
   }
   return {
+    delivery_source: raw.template || raw.delivery_source === 'system' ? 'system'
+      : raw.delivery_source === 'default' ? 'default' : undefined,
     private_delivery_mode: typeof raw.private_delivery_mode === 'string' ? raw.private_delivery_mode : undefined,
     receiver_routed: typeof raw.receiver_routed === 'boolean' ? raw.receiver_routed : undefined,
     delivery_feedback: feedback,
@@ -139,7 +142,8 @@ export function MessageDeliveryInfo({ event }: { event: ParsedTeamEvent }) {
 export function MessageDeliveryDetails({ event, state }: { event: ParsedTeamEvent; state?: DeliveryState }) {
   const { t } = useTranslation();
   const meta = normalizeDeliveryMeta(state?.meta);
-  const mode = isTeamP2PMessageToUser(event) ? 'to_user' : meta.private_delivery_mode;
+  const mode = isTeamP2PMessageToUser(event) ? 'to_user' : meta.private_delivery_mode
+    || (meta.delivery_source ? t(`team.delivery.${meta.delivery_source}`) : undefined);
   const feedback = Object.entries(meta.delivery_feedback ?? {});
   const observationKey = !state ? 'loading' : state.observation === 'error' ? 'refreshFailed'
     : state.observation === 'missing' ? 'missingRecord' : undefined;

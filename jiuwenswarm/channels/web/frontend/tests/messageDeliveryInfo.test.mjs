@@ -47,6 +47,15 @@ test('consumed abort is not reported as confirmed execution stop', () => {
   assert.doesNotMatch(html, /stopped|completed/);
 });
 
+test('notification and default delivery labels are independent of receipt status', () => {
+  for (const source of ['system', 'default']) {
+    const html = render(false, { meta: { delivery_source: source }, is_read: false });
+    assert.ok(html.includes('team.delivery.' + source));
+    assert.match(html, /team.delivery.pending/);
+  }
+  assert.match(render(false, { meta: { template: 'task_assigned' } }), /team.delivery.system/);
+});
+
 test('broadcast preserves independent receiver decisions', () => {
   const html = render(true, { meta: { delivery_feedback: {
     alice: { mode: 'steer', handled: true },
