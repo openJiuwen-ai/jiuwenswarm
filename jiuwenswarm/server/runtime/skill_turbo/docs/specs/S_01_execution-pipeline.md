@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_01 / execution-pipeline |
 | 关联模块 | `jiuwenswarm/server/runtime/skill_turbo/`（主战场：agent.py / executor.py / skill_turbo_tools.py；environment.py / planner.py 仅涉执行链一侧） |
-| 最近一次修订日期 | 2026-12-14 |
+| 最近一次修订日期 | 2026-12-15 |
 | 关联 feature | [[F_02]]（回调槽 12→11，后由 [[B_31]] 恢复横幅查询）；[[F_04]]（inputs 注入 python_cmd） |
 
 > 代码定位约定：本文一律用"文件 + 方法名"定位；随附行号必然随代码演进漂移，以方法名为准。
@@ -226,7 +226,7 @@ pending ──_before_subplan_execute──▶ in_progress ──_after_subplan_
 
 - **P1 工具触发**：外层 DeepAgent ReAct 主循环 LLM 自主调用 `skill_acceleration_exec`（skill_turbo_tools.py `skill_turbo`，`@tool stateless=True`）；`query` 为 LLM 对任务的忠实总结（不得扩写）。前置两块拦截：`[TEMP-TEMPLATE-BYPASS]` 正则（模板路径类请求引导走 skill_tool）、`[REGION-EDIT-BYPASS]` 关键词（PPT 选区/编辑语义，主防线在 SkillTurboPromptRail 排除提示词）。工具卡 `resilience.timeout_s=None` 豁免默认 300s 超时。
 - **P2 实例化**：`adapter.build_skill_turbo_config()`（tool_cards / model_client / fallback_handler / card / llm_concurrency_limit / vision / audio / sys_operation / permissions）→ `SkillTurbo(config)` → Environment → Planner → Executor（不传 trace_collector，evolver 预留未启用）。
-- **P3 Environment 装配**（environment.py `__init__` + `_load`）：`_resolve_skill_root`（config skills_dir → `resolve_agent_registered_skill_dirs()` 首目录 → 空串）→ `ensure_runtime_facade()`（幂等注册 `skill_turbo_runtime` 门面）→ 注册 model_client/tool_cards → `_scan_skills_dir` → `_scan_external_turbo_skills`（同名外部覆盖内置，N2）。
+- **P3 Environment 装配**（environment.py `__init__` + `_load`）：`_resolve_skill_root`（config skills_dir → `resolve_agent_registered_skill_dirs()` 首目录 → 空串）→ `ensure_runtime_facade()`（幂等注册 `skill_turbo_runtime` 门面）→ 注册 model_client/tool_cards → `_scan_skills_dir` → `_scan_external_turbo_skills`（同名外部覆盖内置，N2）。Full 与批次各段的 `has_tool`、`get_tool_function` 优先使用已装载工具。快照未命中时，仅查询父会话当前可见、且工具 ID 属于本会话本次请求 MCP 注册表的工具。动态结果不缓存，见 [[B_34]]。
 - **P4 inputs 组装**（skill_turbo_tools.py）：query / conversation_id / session_id / request_id / channel_id（读 ContextVar `get_current_request_metadata()`，防 adapter 实例属性并发覆盖）/ user_id / chat_id / effective_project_dir / workspace_base（仅 metadata.output_dir 非空时设置，N11）/ files（仅 metadata.files 非空时设置，[[S_09]] 4.7）/ metadata 整体。resume 场景补读 `get_skill_turbo_resume_answers()`。
 - **P5 plan 确定**：首跑 planner.py `plan`——`match_skill`（流式 LLM + 重试 1 次，confidence < 0.6 或未知 skill → None）→ `env.set_skill_name` → `build_plan_code`（入口文件四级优先级，收口于 skill_meta.find_skill_root_file）→ `from {module} import root` 字符串；无匹配 → agent.py 抛 `SkillTurboNotHandled` 上层降级。随后 `_sync_skill_name_to_inputs`。resume 不走 planner，直接用持久化 `resume_ctx["plan_code"]`。
 - **P6 执行入口分派**：`execute_plan`（非流式 wait_for 300s，生产不用）或 `execute_plan_stream`（流式无整体超时）。两入口共享 `_prepare_root_node`。
