@@ -962,6 +962,7 @@ from jiuwenswarm.common.utils import (
     fill_template_defaults,
     get_agent_evolution_trajectories_dir,
     get_agent_root_dir,
+    get_agent_sessions_relative_dir,
     get_agent_skills_dir,
     get_agent_workspace_dir,
     collapse_nested_agent_workspace_dir,
@@ -11438,6 +11439,89 @@ class JiuWenSwarmDeepAdapter:
         finally:
             self._reset_request_env_bindings(ns_token, overlay_token, wk_token)
 
+    _TENANT_TRIPLE_FIELDS = ("agent_id", "service_id", "workspace_key")
+
+    @classmethod
+    def _request_carries_tenant_triple(cls, request: Any) -> bool:
+        """True only when the request actually names a tenant scope.
+
+        ``TenantAgentPool.extract_ids`` normalizes missing/blank fields to
+        ``"default"``, and ``resolve_tenant_agent_root_dir`` only consults the
+        bound agent root when **all** scope fields are ``None``. So calling the
+        resolver for a request with no tenant fields would silently resolve the
+        ``default`` tenant instead of returning "unknown" — which would put
+        ``chat.file`` in a *different* tenant than the rest of the turn's events
+        (those read the bound ContextVar via ``get_agent_sessions_dir()``), i.e.
+        exactly the split this fix is meant to remove.
+        """
+        return any(
+            str(getattr(request, field, None) or "").strip()
+            for field in cls._TENANT_TRIPLE_FIELDS
+        )
+
+    def _resolve_tenant_sessions_root(self, request: Any | None = None) -> Path | None:
+        """Resolve the tenant sessions root that this request actually writes to.
+
+        Precedence mirrors the other in-file facts sources so a tool-side
+        ``chat.file`` history write lands in the same tree as the rest of the
+        turn's events:
+
+        1. ``resolve_tenant_sessions_dir(...)`` off the request's tenant triple —
+           the same authoritative resolver the team stream uses (see
+           ``process_team_message_stream``). This is the only branch that follows
+           team/project workspaces, which are resolved per request rather than
+           per adapter instance. **Only used when the request actually carries a
+           tenant triple** (see :meth:`_request_carries_tenant_triple`); a request
+           with no scope must not be resolved to the ``default`` tenant.
+        2. ``_user_workspace_dir`` (adapter instance tenant root), matching the
+           facade's ``_sessions_dir`` derivation for tenant-pool-owned managers.
+        3. ``Path(self._workspace_dir).parent / "sessions"`` — the in-file
+           convention for prewarm/standalone callers that have no bound paths.
+
+        Returns ``None`` when nothing is resolvable; callers then fall back to
+        ``get_agent_sessions_dir()``, which honours the bound agent root, so the
+        record still lands with the rest of the turn. Returning ``None`` is never
+        treated as "default tenant".
+        """
+        if request is not None and self._request_carries_tenant_triple(request):
+            try:
+                from jiuwenswarm.server.runtime.tenant_agent_pool import (
+                    TenantAgentPool,
+                )
+
+                agent_id, service_id, workspace_key = TenantAgentPool.extract_ids(
+                    request
+                )
+                return resolve_tenant_sessions_dir(
+                    workspace_key,
+                    service_id=service_id,
+                    agent_id=agent_id,
+                )
+            except Exception:  # noqa: BLE001 - never break request binding
+                logger.debug(
+                    "[JiuWenSwarmDeepAdapter] resolve tenant sessions root from request failed",
+                    exc_info=True,
+                )
+        user_ws = getattr(self, "_user_workspace_dir", None)
+        if user_ws:
+            try:
+                return Path(user_ws) / get_agent_sessions_relative_dir()
+            except Exception:  # noqa: BLE001 - never break request binding
+                logger.debug(
+                    "[JiuWenSwarmDeepAdapter] resolve tenant sessions root from workspace failed",
+                    exc_info=True,
+                )
+        workspace_dir = getattr(self, "_workspace_dir", None)
+        if workspace_dir:
+            try:
+                return Path(workspace_dir).parent / "sessions"
+            except Exception:  # noqa: BLE001 - never break request binding
+                logger.debug(
+                    "[JiuWenSwarmDeepAdapter] resolve tenant sessions root from _workspace_dir failed",
+                    exc_info=True,
+                )
+        return None
+
     def _bind_runtime_cron_context(
         self,
         *,
@@ -11449,6 +11533,7 @@ class JiuWenSwarmDeepAdapter:
         workspace_dir: str | None = None,
         project_dir: str | None = None,
         params: dict[str, Any] | None = None,
+        request: Any | None = None,
     ) -> _RuntimeCronContextTokens:
         from openjiuwen.core.sys_operation.shell_process_registry import (
             set_shell_session_id,
@@ -11545,6 +11630,11 @@ class JiuWenSwarmDeepAdapter:
                 channel_id=normalized_channel,
                 metadata=normalized_metadata,
                 session=getattr(getattr(self, "_instance", None), "_interaction_session", None),
+                # 租户 sessions 根目录随路由一起下发：chat.file 历史记录必须落在
+                # 真实租户下（如 agent_office）。缺失时 append_history_record 会
+                # 回退进程默认租户（agent_default），history.get 按真实会话目录
+                # 查询读不到该记录，刷新后文件卡无法恢复。
+                sessions_root=self._resolve_tenant_sessions_root(request),
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning(
@@ -17327,6 +17417,7 @@ class JiuWenSwarmDeepAdapter:
             workspace_dir=inputs.get("workspace_dir"),
             project_dir=(request.params.get("project_dir") if isinstance(request.params, dict) else None),
             params=request.params if isinstance(request.params, dict) else None,
+            request=request,
         )
         token_cid = None
         token_perm = None
@@ -18155,6 +18246,7 @@ class JiuWenSwarmDeepAdapter:
                     else None
                 ),
                 params=request.params if isinstance(request.params, dict) else None,
+                request=request,
             )
             set_perf_summary_context(
                 getattr(self, "_request_summary_rail", None),
@@ -18724,6 +18816,7 @@ class JiuWenSwarmDeepAdapter:
             workspace_dir=inputs.get("workspace_dir"),
             project_dir=(request.params.get("project_dir") if isinstance(request.params, dict) else None),
             params=request.params if isinstance(request.params, dict) else None,
+            request=request,
         )
         token_cid = None
         token_perm = None
