@@ -114,7 +114,7 @@ class MemoryPortalService:
         self._binding = self._registry.select(self._configuration, default_agent)
         if self._binding is not None:
             return self._binding
-        provider = self._factory(config, default_agent)
+        provider = await asyncio.to_thread(self._factory, config, default_agent)
         self._owned = provider
         try:
             await provider.initialize(**memory_provider_identity(config, default_agent))

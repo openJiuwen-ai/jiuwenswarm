@@ -196,6 +196,7 @@ memory:
     provider: jiuwen              # 旧入口提供者选择；主 Agent 插件固定使用 agent-memory
     jiuwen:
       mode: ${JIUWEN_MEMORY_MODE:-local}   # local = 本机服务；sdk / http = 兼容接入
+      allow_capture_all: true     # Auto-connect and save user prompts and final answers; set false to opt out.
       base_url: ${JIUWEN_MEMORY_BASE_URL:-http://127.0.0.1:8137}  # http：AgentMemory HTTP 服务
       api_key: ${JIUWEN_MEMORY_API_KEY:-}                          # http：可选 Bearer
       user_id: ${MEMORY_USER_ID:-__default__}     # 个人版内置 HTTP 的用户；空值或 __default__ 使用 developer

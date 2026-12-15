@@ -186,9 +186,13 @@ def supports_local_memory() -> bool:
     """Check the installed adapter and service capabilities without starting memory."""
     try:
         from jiuwen_memory_adapter.jiuwenswarm.agent_memory_provider import AgentMemoryMemoryProvider
+        from jiuwen_memory_entry.local.install import swarm_installation_credentials_valid
+        from jiuwen_memory_entry.local.client import ServiceClient
 
         return (
             callable(getattr(AgentMemoryMemoryProvider, "local_collective_membership", None))
+            and callable(swarm_installation_credentials_valid)
+            and callable(getattr(ServiceClient, "update_model_defaults", None))
             and find_spec("jiuwen_memory_entry.local") is not None
         )
     except ImportError:
@@ -880,6 +884,7 @@ def _instantiate_memory_provider(
             return super()._ensure_client()
 
         async def initialize(self, **kwargs: Any) -> None:
+            was_initialized = self.is_initialized
             if markdown_root:
                 _archive_stock_memory_template(markdown_root)
             try:
@@ -888,6 +893,15 @@ def _instantiate_memory_provider(
                 if options.get("managed_http"):
                     await self.shutdown()
                 raise
+            if self.is_initialized and not was_initialized and options.get("connection") == "local":
+                from jiuwenswarm.common.config import get_config
+                from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
+
+                try:
+                    host_config = await asyncio.to_thread(get_config)
+                    managed_memory_http.schedule_default_model(host_config)
+                except Exception as exc:  # Model updates must not prevent memory use.
+                    logger.warning("Local memory model scheduling failed (%s)", type(exc).__name__)
             if self.is_initialized and scene != "team" and portal.get("enabled", True):
                 bound = self.bound_scope()
                 expected = get_jiuwen_memory_scope(config)

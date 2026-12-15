@@ -614,7 +614,10 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                 await asyncio.gather(memory_start, return_exceptions=True)
                 raise
             except Exception as exc:  # noqa: BLE001
-                logger.warning("[AgentWebSocketServer] built-in memory HTTP startup failed (%s)", type(exc).__name__)
+                from jiuwenswarm.agents.harness.common.memory.local_connection import LocalMemoryConnectionError
+
+                diagnostic = str(exc) if isinstance(exc, LocalMemoryConnectionError) else type(exc).__name__
+                logger.warning("[AgentWebSocketServer] built-in memory startup failed: %s", diagnostic)
             retry_delay = 1.0
             while True:
                 try:
