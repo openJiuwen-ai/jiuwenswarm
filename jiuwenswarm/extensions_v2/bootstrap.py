@@ -7,6 +7,8 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+from jiuwenswarm.extensions_v2.event_types.chat_params import register_chat_params_events
+
 from jiuwenswarm.extensions_v2.event_types.context_usage import register_context_usage_events
 from jiuwenswarm.extensions_v2.event_types.package_events import register_package_lifecycle_events
 from jiuwenswarm.extensions_v2.event_types.prompt_context import register_prompt_context_events
@@ -42,6 +44,7 @@ def register_event_types(
     """Register event types and their CORE handlers."""
 
     webui.register_event_types(bus)
+    register_chat_params_events(bus)
     register_context_usage_events(bus)
     register_package_lifecycle_events(bus)
     register_prompt_context_events(bus)

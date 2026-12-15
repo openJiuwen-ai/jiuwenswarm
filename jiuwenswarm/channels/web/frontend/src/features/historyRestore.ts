@@ -1287,9 +1287,10 @@ function parseSessionHistoryTimelineEntry(
         code: record.code ?? payload.code,
         upstream: record.upstream ?? payload.upstream,
         detail_key: record.detail_key ?? payload.detail_key,
+        detail_params: record.detail_params ?? payload.detail_params,
       },
       errContent,
-      (key) => i18n.t(key),
+      (key, params) => i18n.t(key, params),
     );
     return {
       kind: 'message',

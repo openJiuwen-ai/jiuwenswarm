@@ -2551,6 +2551,10 @@ class JiuWenSwarm:
         # Only Host-authenticated provenance may select Agent/tool input. Never
         # trust a client-supplied copy inside the SDK's extensible run context.
         run_extra = inputs["run"]["context"]["extra"]
+        from jiuwenswarm.common.schema.chat_params import CHAT_PARAMS_RUN_KEY, read_chat_params
+
+        # Replace even an empty snapshot so reused runs cannot inherit old values.
+        run_extra[CHAT_PARAMS_RUN_KEY] = read_chat_params(request)
         # Explicit selectors belong to this turn, not history or a reused run
         # context. Keep the prompt and routing on the same parsing rules, and
         # clear stale nested selections even when this turn selects nothing.
