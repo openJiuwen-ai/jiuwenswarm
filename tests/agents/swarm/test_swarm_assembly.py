@@ -3034,6 +3034,57 @@ def test_code_runtime_language_by_mode_and_role() -> None:
     assert code_rails.code_runtime_language(code_team) == "en"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", [registry.CODE_RUNTIME_PROMPT, registry.RUNTIME_PROMPT])
+async def test_team_prompt_keeps_work_private_and_deliverables_shared(tmp_path: Path, provider: str) -> None:
+    from unittest.mock import AsyncMock
+
+    register_swarm_providers()
+    root = tmp_path / "task"
+    outputs = root / "outputs"
+    outputs.mkdir(parents=True)
+    for member in ("leader", "frontend", "qa"):
+        private = tmp_path / member
+        private.mkdir()
+        ctx = SwarmBuildContext(
+            mode="team.code.normal" if provider == registry.CODE_RUNTIME_PROMPT else "team.work.normal",
+            role="leader" if member == "leader" else "teammate", member_name=member,
+            channel="web", session_id="test-team", workspace=SimpleNamespace(root_path=str(private)),
+            task_workspace_root=str(root), team_outputs_dir=str(outputs),
+        )
+        rail = RailSpec(type=provider).build(language="en", context=ctx)
+        dirs = rail._conversation_dirs()
+        assert dirs["has_projectless_task"]
+        assert dirs["runtime_cwd"] == dirs["task_work_dir"] == str(root / "work" / member)
+        assert dirs["task_workspace_root"] == str(root)
+        assert dirs["task_outputs_dir"] == str(outputs)
+        assert rail._workspace_dir == str(private)
+        writer = AsyncMock()
+        rail.attachment_manager = SimpleNamespace(bind_context=lambda _: writer)
+        await rail._refresh_dynamic_attachments(SimpleNamespace(agent=None, session=None, extra={}, context=None))
+        paths = next(call.args[1] for call in writer.add_section.call_args_list if call.args[0] == "runtime.paths")
+        assert f"cwd / work: `{root / 'work' / member}`" in paths
+        assert f"outputs: `{outputs}`" in paths
+        assert str(private) in paths
+
+
+@pytest.mark.parametrize("project", [True, False])
+def test_code_prompt_skips_unbound_task_paths(tmp_path: Path, project: bool) -> None:
+    register_swarm_providers()
+    sdk = tmp_path / "internal"
+    sdk.mkdir()
+    ctx = SwarmBuildContext(
+        mode="team.code.normal", member_name="qa", role="teammate", channel="web",
+        project_dir=str(tmp_path) if project else None, workspace=SimpleNamespace(root_path=str(sdk)),
+        task_workspace_root=str(tmp_path / "unused") if project else None,
+    )
+    rail = RailSpec(type=registry.CODE_RUNTIME_PROMPT).build(language="en", context=ctx)
+    dirs = rail._conversation_dirs()
+    assert dirs["runtime_cwd"] == str(tmp_path if project else sdk)
+    assert not dirs["has_projectless_task"]
+    assert not (tmp_path / "unused").exists()
+
+
 def test_code_runtime_prompt_provider_carries_project_dir(tmp_path: Path) -> None:
     """code.team runtime prompts keep the user's project scope visible."""
     register_swarm_providers()
