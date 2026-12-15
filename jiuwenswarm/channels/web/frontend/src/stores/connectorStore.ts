@@ -1,4 +1,4 @@
-import { scheduleCatalogRefresh, catalogScope, type CatalogItems } from '../features/catalogCache';
+import { scheduleCatalogRefresh, catalogScope, withCatalogCache, type CatalogItems } from '../features/catalogCache';
 import {
   equipmentListFilter,
   isMcpMineFilter,
@@ -285,6 +285,37 @@ function mergeByName(existing: ConnectorSummary[], fresh: ConnectorSummary[]): C
   return Array.from(map.values());
 }
 
+// #8380：列表刷新时保留本地连接失败态（修 #8356 验证时发现的独立缺陷）。connect 失败后前端把卡片置 error（红点+「重试」），
+// 但后端 rollback_failed_connect 会把记录回滚成 registered，任何列表快照里它都只是
+// disconnected——直接整表替换会在失败后的一瞬间把错误态冲回「未连接」，重试按钮变回连接，
+// 失败反馈消失。刷新源很多且都正当（scheduleQuickRefresh、切 tab、webClient 重连、目录缓存
+// 后台轮询、扩展面板打开、注册/导入后回拉），逐个去堵是打地鼠，这里在写回口统一保护。
+// 规则是单向的：仅当本地为 error 且新快照仍为 disconnected 时保留 error；快照为
+// connecting/connected（真实状态推进）或本地没有该项时跟随快照。用户对该连接器的再操作
+// （重连/编辑/删除/启停）都走 action 直接写状态，不经过这里，失败态随之自然清除。
+// install() 早有"失败态保持到用户再次操作"的约定（失败后跳过自身回拉），本函数把那层
+// 保护扩展到所有外部刷新源。
+// 注意：列表数组对象上还挂着目录缓存元数据（.cache，见 CatalogItems），静默轮询的
+// "内容没变就保留原数组"判断依赖它做签名比较——map 替换时必须原样带上，否则 error
+// 卡片在场期间每轮轮询都会误判"缓存变了"而整表重写。
+function preserveFailureState(
+  previous: ConnectorSummary[],
+  fresh: CatalogItems<ConnectorSummary>,
+): CatalogItems<ConnectorSummary> {
+  const failedNames = new Set(
+    previous.filter((c) => c.connectionState === 'error').map((c) => c.name),
+  );
+  if (failedNames.size === 0) return fresh;
+  return withCatalogCache(
+    fresh.map((c) =>
+      failedNames.has(c.name) && c.connectionState === 'disconnected'
+        ? { ...c, connectionState: 'error' as const }
+        : c,
+    ),
+    fresh.cache,
+  );
+}
+
 // Enterprise catalogue show is scoped by source_id; same package name from two
 // sources must not share one cache slot. Personal / customize omit sourceId → bare name.
 export function detailCacheKey(name: string, sourceId?: string | null): string {
@@ -523,8 +554,11 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
       const nextMeta = metaFromResponse(response);
       if (silent && !append) {
         const current = catalog ? get().builtinConnectors : get().myConnectors;
+        // #8380：签名比较前先做失败态保留——否则 error 卡片在场时，每轮静默轮询都会因
+        // error≠disconnected 判定"内容有变"，反复整表写入同样的内容、白白重渲染。
+        const calibrated = preserveFailureState(current, fresh);
         if (
-          connectorListSignature(current) === connectorListSignature(fresh)
+          connectorListSignature(current) === connectorListSignature(calibrated)
           && connectorCacheSignature(current) === connectorCacheSignature(fresh)
           && metaSignature(get().listMeta[bucket]) === metaSignature(nextMeta)
         ) {
@@ -535,13 +569,17 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
       }
       set((state) => {
         const previous = catalog ? state.builtinConnectors : state.myConnectors;
-        const items = append
+        const mergedItems = append
           ? mergeCatalogPages(previous, fresh)
           : silent && requestParams.page && requestParams.page > 1
             ? replaceCatalogPage(previous, fresh, requestParams.page, requestParams.page_size ?? nextMeta.pageSize)
             : fresh;
+        // #8380：任何刷新源（快速刷新/切 tab/缓存轮询/重连重拉…）写回时都不得把本地的
+        // 连接失败态冲回 disconnected——卡片按钮的 error 态派生自合并视图 connectors，
+        // 两处都要用保留后的结果（详见 preserveFailureState 注释）。
+        const items = preserveFailureState(previous, mergedItems);
         return {
-          connectors: mergeByName(state.connectors, fresh),
+          connectors: mergeByName(state.connectors, items),
           ...(catalog ? { builtinConnectors: items } : { myConnectors: items }),
           listMeta: { ...state.listMeta, [bucket]: nextMeta },
           listParams: paged
@@ -830,12 +868,31 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
     }));
     try {
       const response = await connectorApi.connect(name);
+      // 探测失败时后端不抛异常而是正常返回 connect_failed 响应，结构化失败原因（code/command/
+      // status 等）都在响应里（#8356）。旧版把所有非 connected 一律当 credentials_required/
+      // auth_required 的"等授权"态静默翻回 disconnected：红色 Toast 不触发、卡片无重试入口，
+      // 用户分不清"没连过"还是"连失败了"。这里对齐 install() 内联 connect 的既有处理：
+      // 卡片置 error 态 + friendlyMcpFailure 映射友好文案写 error，走顶层红色 Toast 通道。
+      const connectFailed = response.type === 'connect_failed';
       if (response.type === 'connected') {
         set((state) => ({
           ...patchConnectionAll(state, name, 'connected'),
           detailCache: invalidateDetail(state.detailCache, name),
           busyMap: { ...state.busyMap, [name]: undefined },
           successMessage: successKey.mcpConnected,
+        }));
+      } else if (connectFailed) {
+        set((state) => ({
+          ...patchConnectionAll(state, name, 'error'),
+          busyMap: { ...state.busyMap, [name]: undefined },
+          error: friendlyMcpFailure({
+            code: response.code,
+            runtime: response.runtime,
+            installCmd: response.installCmd,
+            command: response.command,
+            status: response.status,
+            message: response.error,
+          }),
         }));
       } else {
         // credentials_required / auth_required 分支：连接未完成但非失败，回 idle 等用户走弹窗流程。
@@ -844,7 +901,11 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
           busyMap: { ...state.busyMap, [name]: undefined },
         }));
       }
-      scheduleQuickRefresh(get);
+      // 连接失败时保持 error 态（按钮「重试」）直到用户再次操作：立刻回拉列表会拿到后端的
+      // disconnected 快照，把刚写下的失败态覆盖掉，失败反馈就消失了（与 install() 同款处理）。
+      if (!connectFailed) {
+        scheduleQuickRefresh(get);
+      }
       return response;
     } catch (error) {
       set((state) => ({
@@ -1097,6 +1158,9 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
     try {
       await connectorApi.saveCredentials(name, tokens);
       const response = await connectorApi.connect(name);
+      // 探活失败返回 connect_failed 而非抛异常（与 connect() 同契约）：对齐其三件套
+      // ——error 态 + 友好文案 + 跳过快速刷新，否则提交 token 失败后零反馈（#8356）。
+      const connectFailed = response.type === 'connect_failed';
       if (response.type === 'connected') {
         set((state) => ({
           ...patchConnectionAll(state, name, 'connected'),
@@ -1104,13 +1168,28 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
           busyMap: { ...state.busyMap, [name]: undefined },
           successMessage: successKey.mcpConnected,
         }));
+      } else if (connectFailed) {
+        set((state) => ({
+          ...patchConnectionAll(state, name, 'error'),
+          busyMap: { ...state.busyMap, [name]: undefined },
+          error: friendlyMcpFailure({
+            code: response.code,
+            runtime: response.runtime,
+            installCmd: response.installCmd,
+            command: response.command,
+            status: response.status,
+            message: response.error,
+          }),
+        }));
       } else {
         set((state) => ({
           ...patchConnectionAll(state, name, 'disconnected'),
           busyMap: { ...state.busyMap, [name]: undefined },
         }));
       }
-      scheduleQuickRefresh(get);
+      if (!connectFailed) {
+        scheduleQuickRefresh(get);
+      }
       return response;
     } catch (error) {
       set((state) => ({
