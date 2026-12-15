@@ -1361,7 +1361,8 @@ class DesignerGraphToolkit:
             beat.cancel()
         self.completed = result
         ref = result.output_ref or {}
-        state = "music_placeholder" if is_silent_music_placeholder(ref.get("label")) else "music_ready"
+        # output_ref.label carries the canvas node name; the file token lives in the uri.
+        state = "music_placeholder" if is_silent_music_placeholder(ref.get("uri")) else "music_ready"
         return f"{state} uri={ref.get('uri') or ''} message={result.message}"
 
     async def ffmpeg_compose(self, *, prompt: str = "") -> str:
