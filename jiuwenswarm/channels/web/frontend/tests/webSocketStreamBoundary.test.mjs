@@ -643,6 +643,36 @@ test('single Agent cancel timeout waits for the committed idle frame', async (co
   } finally { await connection.dispose(); }
 });
 
+test('single Agent cancel timeout belongs to the targeted chat, not the interrupt RPC', async (context) => {
+  const sid = 'agent-cancel-new-turn';
+  const connection = await mountConnection(context, [sid]);
+  try {
+    const status = (id, busy, revision) => connection.receive('chat.processing_status', {
+      session_id: sid, request_id: id, is_processing: busy, is_complete: !busy, runtime_state_revision: revision,
+    });
+    status('old', true, 1);
+    status('old', false, 2);
+    status('new', true, 3);
+    const timeout = {
+      session_id: sid, intent: 'cancel', success: false, work_stopped: false, outcome: 'cancel_timeout',
+      request_id: 'interrupt-old', target_request_id: 'old',
+    };
+    connection.receive('chat.interrupt_result', { ...timeout, request_id: 'old', target_request_id: undefined });
+    assert.notEqual(connection.runtime().interruptResult?.outcome, 'cancel_timeout');
+    connection.receive('chat.interrupt_result', timeout);
+    assert.equal(connection.runtime().isProcessing, true);
+    assert.notEqual(connection.runtime().interruptResult?.outcome, 'cancel_timeout');
+    connection.receive('chat.interrupt_result', { ...timeout, intent: 'stop', request_id: 'stop-old' });
+    assert.notEqual(connection.runtime().interruptResult?.outcome, 'cancel_timeout');
+    connection.receive('chat.interrupt_result', {
+      ...timeout, request_id: 'interrupt-new', target_request_id: 'new',
+    });
+    assert.equal(connection.runtime().interruptResult?.request_id, 'interrupt-new');
+    assert.equal(connection.runtime().isProcessing, true);
+    assert.equal(connection.runtime().interruptSettledEpoch, null);
+  } finally { await connection.dispose(); }
+});
+
 for (const intent of ['pause', 'cancel', 'resume']) {
   test(`cold Team ${intent} acknowledgement settles the old execution`, async (context) => {
     const sid = `cold-team-${intent}`;

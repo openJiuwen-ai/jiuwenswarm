@@ -8,7 +8,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
-from jiuwenswarm.runtime.session.model import SessionExecutionHandle
+from jiuwenswarm.runtime.session.model import SessionExecutionHandle, SessionWorkKind
 
 logger = logging.getLogger(__name__)
 
@@ -81,8 +81,12 @@ class SessionWorkScheduler:
             current = lane.current
             if current is not None and current.handle.execution_id in execution_ids:
                 if lane.current_task is not None and not lane.current_task.done():
-                    lane.current_task.cancel()
-                    wait_targets[current.handle.execution_id] = lane.current_task
+                    task = lane.current_task
+                    # A repeated stop must join the first cancellation. Injecting
+                    # another CancelledError can interrupt the chat's teardown.
+                    if current.handle.work_kind is not SessionWorkKind.CHAT_STREAM or not task.cancelling():
+                        task.cancel()
+                    wait_targets[current.handle.execution_id] = task
         for handle in handles:
             if handle.execution_id not in wait_targets and handle.state.value == "queued":
                 target_lane = self._lanes.get(handle.session_id)

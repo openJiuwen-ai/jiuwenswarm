@@ -1661,7 +1661,16 @@ async def test_single_agent_cancel_still_cancels_coordinator_execution(
             session_id=session_id,
             generation=2,
             state=RuntimeSessionState.READY,
-            executions=(),
+            executions=(
+                SimpleNamespace(
+                    execution_id="still-running", request_id="old-chat",
+                    work_kind=SessionWorkKind.CHAT_STREAM,
+                ),
+                SimpleNamespace(
+                    execution_id="other", request_id="new-chat",
+                    work_kind=SessionWorkKind.CHAT_STREAM,
+                ),
+            ),
         ),
         cancel_execution=cancel_execution,
     )
@@ -1697,9 +1706,11 @@ async def test_single_agent_cancel_still_cancels_coordinator_execution(
         assert response.payload["has_active_task"] is True
         assert response.payload["work_stopped"] is False
         assert response.payload["outcome"] == "cancel_timeout"
+        assert response.payload["target_request_id"] == "old-chat"
         assert response.payload["message"] != "任务已取消"
     else:
         assert response.payload["message"] == "任务已取消"
+        assert "target_request_id" not in response.payload
     adapter_interrupt.assert_awaited_once()
     cancel_execution.assert_awaited_once()
 

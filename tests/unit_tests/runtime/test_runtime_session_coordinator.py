@@ -911,12 +911,54 @@ async def test_cancel_chat_releases_lane_without_consumer_drain(on_cancel: str) 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failures", [0, 1, 2])
+async def test_cancel_chat_retries_only_a_failed_close(failures: int) -> None:
+    coordinator = RuntimeSessionCoordinator(stream_buffer_size=1, cancel_timeout=0.2)
+    await _register(coordinator)
+    writing = asyncio.Event()
+
+    class AdapterStream:
+        def __init__(self) -> None:
+            self.items = 0
+            self.closes = 0
+
+        def __aiter__(self) -> AdapterStream:
+            return self
+
+        async def __anext__(self) -> int:
+            self.items += 1
+            if self.items == 3:
+                writing.set()
+            return self.items
+
+        async def aclose(self) -> None:
+            self.closes += 1
+            if self.closes <= failures:
+                raise RuntimeError("close failed")
+
+    adapter = AdapterStream()
+    stream = coordinator.run_stream("session-a", "old", SessionWorkKind.CHAT_STREAM, lambda: adapter)
+    try:
+        assert await anext(stream) == 1
+        await asyncio.wait_for(writing.wait(), 1)
+        result = await coordinator.cancel_execution("session-a", request_id="old")
+        assert result.cancelled == 1
+        assert adapter.closes == (2 if failures else 1)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(anext(stream), 1)
+    finally:
+        await stream.aclose()
+        await coordinator.close()
+
+
+@pytest.mark.asyncio
 async def test_chat_blocked_on_write_stays_busy_until_cleanup_exits() -> None:
     coordinator = RuntimeSessionCoordinator(stream_buffer_size=1, cancel_timeout=0.05)
     await _register(coordinator)
     writing = asyncio.Event()
     closing = asyncio.Event()
     release = asyncio.Event()
+    cleaned = asyncio.Event()
 
     async def chat():
         try:
@@ -927,6 +969,7 @@ async def test_chat_blocked_on_write_stays_busy_until_cleanup_exits() -> None:
         finally:
             closing.set()
             await release.wait()
+            cleaned.set()
 
     stream = coordinator.run_stream("session-a", "old", SessionWorkKind.CHAT_STREAM, chat)
     try:
@@ -937,9 +980,15 @@ async def test_chat_blocked_on_write_stays_busy_until_cleanup_exits() -> None:
         assert len(result.timed_out) == 1
         execution_id = result.timed_out[0]
         assert coordinator.get_execution(execution_id).state is SessionExecutionState.RUNNING
+        # A second stop must wait for the same cleanup, not cancel its await.
+        again = await coordinator.cancel_execution("session-a", request_id="old")
+        assert again.timed_out == (execution_id,)
+        assert again.cancelled == 0
+        assert coordinator.get_execution(execution_id).state is SessionExecutionState.RUNNING
         release.set()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(anext(stream), 1)
+        assert cleaned.is_set()
         assert coordinator.get_execution(execution_id).state is SessionExecutionState.CANCELLED
     finally:
         release.set()

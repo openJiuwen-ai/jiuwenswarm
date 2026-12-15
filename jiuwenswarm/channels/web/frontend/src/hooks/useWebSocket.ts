@@ -6209,16 +6209,25 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (shouldDropDuplicatedEvent('chat.interrupt_result', payload)) return;
         // 切换模式时忽略中断结果
         if (useChatStore.getState().getRuntime(sessionId)?.switchingMode) return;
-        flushPendingStreamDelta(sessionId);
         const resultPayload = payload as unknown as InterruptResultPayload;
-        // A timeout can arrive on either side of the committed idle frame.
-        // It must neither settle a running turn nor reopen a finished one.
-        if (resultPayload.intent === 'cancel' && !resultPayload.success && resultPayload.outcome === 'cancel_timeout') {
-          if (useChatStore.getState().getRuntime(sessionId)?.isProcessing) {
-            useChatStore.getState().setInterruptResult(sessionId, resultPayload);
-          }
+        // A delayed timeout must not affect a newer turn. The interrupt's
+        // request_id identifies the RPC, not necessarily the targeted chat.
+        if (
+          (payload.intent === 'cancel' || payload.intent === 'stop') &&
+          !resultPayload.success &&
+          resultPayload.outcome === 'cancel_timeout'
+        ) {
+          if (!useChatStore.getState().getRuntime(sessionId)?.isProcessing) return;
+          const target = pickString(payload.target_request_id, payload.turn_request_id);
+          const owner = processingRequestIdsRef.current.get(sessionId);
+          // Legacy replies may only carry the chat ID or no identity at all.
+          const chatId = target ?? getPayloadRequestId(payload);
+          if (chatId && chatId !== owner) return;
+          flushPendingStreamDelta(sessionId);
+          useChatStore.getState().setInterruptResult(sessionId, resultPayload);
           return;
         }
+        flushPendingStreamDelta(sessionId);
         useChatStore.getState().setInterruptResult(sessionId, resultPayload);
         // has_active_task 为 false 表示没有活跃任务（任务已完成）
         const hasActiveTask = resultPayload.has_active_task !== false;

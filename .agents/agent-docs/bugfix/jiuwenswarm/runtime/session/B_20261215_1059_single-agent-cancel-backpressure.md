@@ -10,6 +10,7 @@ modules:
   - jiuwenswarm/channels/web/frontend
 files:
   - jiuwenswarm/runtime/session/coordinator.py
+  - jiuwenswarm/runtime/session/work_scheduler.py
   - jiuwenswarm/runtime/service.py
   - jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts
   - tests/unit_tests/runtime/test_runtime_session_coordinator.py
@@ -36,8 +37,14 @@ design_note: 延续会话执行状态契约，修复现有单 Agent 取消和终
 正常流和失败流保留缓冲内容及顺序。运行时将未完成的取消标为 cancel_timeout，
 Web 等待权威终态，不因超时回执清除忙碌状态。保留团队、暂停和手动暂停消息队列的行为。
 
+重复停止时，调度器等待正在取消的 CHAT_STREAM，不向清理逻辑再次注入取消。
+若关闭抛出普通异常，在原执行内重试一次并记录日志，保留取消结果。
+从超时执行与会话快照提取唯一的聊天请求 ID 作为 `target_request_id`。
+Web 按该字段识别目标轮次，忽略已切到下一轮的停止提示。
+
 ## 验证
 
+- 追加检视回归覆盖二次停止、关闭成功与抛错、跨轮次迟到回执，以及停止操作和原聊天请求 ID 不同的情形。
 - 容量 1 的回归覆盖继续输出、吞掉取消直接返回、传播取消、关闭阻塞、正常结束及抛错。
   原代码在前三种情形均超时，另有取消超时误报成功和 Web 提前清除忙碌状态的失败用例。
 - Python 3.11、隔离 Core eefceab0 下，协调器、Runtime、适配器、控制输入、定时任务及国际化等 584 项通过。
