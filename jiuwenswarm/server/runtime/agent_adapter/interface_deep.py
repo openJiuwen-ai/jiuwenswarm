@@ -157,7 +157,6 @@ from jiuwenswarm.agents.harness.common.rails.subagent_tool_activity_rail import 
 from jiuwenswarm.agents.harness.common.rsi.errors import RsiError
 from jiuwenswarm.agents.harness.common.tools.tool_discovery_catalog import apply_discovery_metadata
 from jiuwenswarm.common.cua_config import is_cua_agent_enabled
-from jiuwenswarm.common.mcp_dynamic_token_patch import SSL_VERIFY_ENTRY_KEY
 from jiuwenswarm.common.mcp_dynamic_token_patch import _registry_token_url
 from jiuwenswarm.common.mcp_dynamic_token_patch import apply_mcp_dynamic_token_patch
 from jiuwenswarm.common.mcp_dynamic_token_patch import mark_dynamic_token_server
@@ -6404,6 +6403,25 @@ class JiuWenSwarmDeepAdapter:
             )
         return out
 
+    def _managed_user_gateway(self, cfg: McpServerConfig, marker: str) -> bool:
+        """Only forward user authorization to the endpoint selected by Manager."""
+        from jiuwenswarm.common.mcp_config import resolve_managed_mcp_url
+        from jiuwenswarm.enterprise.config.effective.apply_mcp import mcp_entity_to_server_entry
+
+        policy = getattr(self, "_enterprise_config", None)
+        for entity in getattr(policy, "mcp", None) or ():
+            entry = mcp_entity_to_server_entry(entity)
+            if not entry or entry["name"] != cfg.server_name:
+                continue
+            if entry.get("transport") not in ("sse", "streamable-http"):
+                continue
+            if str(entry.get("dynamic_token_url") or "").strip() != marker:
+                continue
+            url = resolve_managed_mcp_url(cfg.server_name, str(entry.get("url") or "").strip())
+            if url and url == cfg.server_path:
+                return True
+        return False
+
     async def _register_mcp_server(
         self,
         cfg: McpServerConfig,
@@ -6411,33 +6429,13 @@ class JiuWenSwarmDeepAdapter:
         tag: str,
         dynamic_token_url: str | None = None,
     ) -> bool:
-        if not dynamic_token_url:
+        if not dynamic_token_url or not self._managed_user_gateway(cfg, dynamic_token_url):
             return await self._register_static_mcp_server(cfg, tag=tag)
         if self._instance is None:
             return False
-        # 动态 token 作用域标记（refcount + 网关级 token_url，见
-        # mcp_dynamic_token_patch）：注册成功路径保持标记，TOOL_AUTH 策略按
-        # server_id 识别（call_tool 期自愈重连 / TTL 刷新重连均命中）；任何
-        # 失败出口由 finally 统一 unmark。条目未携带 dynamic_token_url 或
-        # 实例凭据未下发时 mark 是 no-op（该网关保持静态头）。
+        # dynamic_token_url remains an opt-in marker, never a token exchange target.
         server_id = str(getattr(cfg, "server_id", "") or "").strip()
-        # 条目级 ssl_verify：build_mcp_server_config 只在「dynamic_token_url +
-        # 显式 false」时写入 params；随 mark 登记，取 token 客户端按 server_id
-        # 现读（见 DynamicTokenAuthStrategy / preflight）。
-        ssl_verify = (getattr(cfg, "params", None) or {}).get(
-            SSL_VERIFY_ENTRY_KEY
-        ) is not False
-        marked = mark_dynamic_token_server(
-            server_id, dynamic_token_url, ssl_verify=ssl_verify
-        )
-        logger.debug(
-            "[JiuWenSwarmDeepAdapter] dynamic-token gateway marked: name=%s "
-            "server_id=%s marked=%s ssl_verify=%s dynamic_token_url=set",
-            cfg.server_name,
-            server_id,
-            marked,
-            ssl_verify,
-        )
+        marked = mark_dynamic_token_server(server_id, dynamic_token_url)
         ok_registered = False
         try:
             # stdio: command 必须可执行（npx/uvx/node 等），否则 SDK 启动子进程会
@@ -7069,7 +7067,7 @@ class JiuWenSwarmDeepAdapter:
                     entry.get("name", "<unknown>"),
                 )
                 continue
-            # 条目级动态 token 端点（存在 = 该网关需要动态 token，随 mark 登记）
+            # Only managed entries may opt into per-request user authorization.
             dynamic_token_url = str(entry.get("dynamic_token_url") or "").strip() or None
             server_name = str(getattr(cfg, "server_name", "") or "").strip()
             try:
@@ -7190,12 +7188,13 @@ class JiuWenSwarmDeepAdapter:
             server_id = current_by_name[server_name][0]
             await self._unregister_mcp_server(server_id)
 
-        # 条目级动态 token 端点（存在 = 该网关需要动态 token，随 mark 登记）
+        # Only managed entries may opt into per-request user authorization.
         dynamic_token_url_by_name: dict[str, str] = {}
         for entry in enabled_entries:
             name = str(entry.get("name") or "").strip()
             url = str(entry.get("dynamic_token_url") or "").strip()
-            if name and url:
+            cfg = desired_by_name.get(name)
+            if cfg and url and self._managed_user_gateway(cfg, url):
                 dynamic_token_url_by_name[name] = url
 
         for server_name in to_add:
@@ -7243,9 +7242,7 @@ class JiuWenSwarmDeepAdapter:
                 "auth_headers": getattr(desired_cfg, "auth_headers", None),
                 "auth_query_params": getattr(desired_cfg, "auth_query_params", None),
             }
-            # 签名一致还不够：dynamic_token_url 是条目级字段（不在
-            # McpServerConfig 上），单独热更它也必须触发重注册——否则注册表
-            # 里留旧端点，token 从错误地址获取。当前值从注册表读取。
+            # The user authorization marker is not part of McpServerConfig.
             if json.dumps(current_sig, sort_keys=True, default=str) == json.dumps(
                 desired_sig, sort_keys=True, default=str
             ) and _registry_token_url(server_id) == dynamic_token_url_by_name.get(
