@@ -1694,6 +1694,110 @@ async def test_single_agent_cancel_still_cancels_coordinator_execution(
 
 
 @pytest.mark.asyncio
+async def test_single_agent_cancel_timeout_reports_pending_not_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """取消超时不得声称已停止：响应必须携带 cancellation_pending（#12412）。"""
+    cancel_execution = AsyncMock(
+        return_value=CancelExecutionResult(matched=1, cancelled=0, timed_out=("exec-1",))
+    )
+    coordinator = SimpleNamespace(
+        snapshot_session=lambda session_id: SimpleNamespace(
+            session_id=session_id,
+            generation=2,
+            state=RuntimeSessionState.READY,
+            executions=(),
+        ),
+        cancel_execution=cancel_execution,
+    )
+    runtime = AgentRuntime(
+        agent_manager=FakeAgentManager(),
+        initializer=AsyncMock(),
+        session_coordinator=coordinator,
+    )
+    adapter_interrupt = AsyncMock(
+        return_value=AgentResponse(
+            request_id="cancel-request",
+            channel_id="web",
+            payload={
+                "event_type": "chat.interrupt_result",
+                "intent": "cancel",
+                "success": True,
+            },
+        )
+    )
+    request = AgentRequest(
+        request_id="cancel-request",
+        channel_id="web",
+        session_id="session-a",
+        req_method=ReqMethod.CHAT_CANCEL,
+        params={"mode": "agent", "intent": "cancel"},
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.runtime.request.cancel_request", adapter_interrupt,
+    )
+
+    response = await runtime.cancel_request(request)
+
+    assert response.ok is True
+    assert response.payload["success"] is False
+    assert response.payload["cancellation_pending"] is True
+    assert response.payload["has_active_task"] is True
+    assert "取消请求已受理" in response.payload["message"]
+
+
+@pytest.mark.asyncio
+async def test_single_agent_cancel_drained_keeps_adapter_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """取消已收敛时不得给响应附加 pending 语义。"""
+    cancel_execution = AsyncMock(
+        return_value=CancelExecutionResult(matched=1, cancelled=1, timed_out=())
+    )
+    coordinator = SimpleNamespace(
+        snapshot_session=lambda session_id: SimpleNamespace(
+            session_id=session_id,
+            generation=2,
+            state=RuntimeSessionState.READY,
+            executions=(),
+        ),
+        cancel_execution=cancel_execution,
+    )
+    runtime = AgentRuntime(
+        agent_manager=FakeAgentManager(),
+        initializer=AsyncMock(),
+        session_coordinator=coordinator,
+    )
+    adapter_interrupt = AsyncMock(
+        return_value=AgentResponse(
+            request_id="cancel-request",
+            channel_id="web",
+            payload={
+                "event_type": "chat.interrupt_result",
+                "intent": "cancel",
+                "success": True,
+            },
+        )
+    )
+    request = AgentRequest(
+        request_id="cancel-request",
+        channel_id="web",
+        session_id="session-a",
+        req_method=ReqMethod.CHAT_CANCEL,
+        params={"mode": "agent", "intent": "cancel"},
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.runtime.request.cancel_request", adapter_interrupt,
+    )
+
+    response = await runtime.cancel_request(request)
+
+    assert response.ok is True
+    assert response.payload["success"] is True
+    assert "cancellation_pending" not in response.payload
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("registered", "paused", "adapter_success", "timed_out", "expect_push"),
     [

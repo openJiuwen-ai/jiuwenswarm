@@ -634,6 +634,23 @@ for (const intent of ['pause', 'cancel', 'resume']) {
   });
 }
 
+test('a cancel acknowledgement with pending cancellation keeps processing until a real terminal frame', async (context) => {
+  const sid = 'cancel-pending-projection';
+  const connection = await mountConnection(context, [sid]);
+  try {
+    useChatStore.getState().setProcessing(sid, true);
+    // 取消已受理但执行仍在退出（#12412 权威状态投影）：不能置闲。
+    connection.receive('chat.interrupt_result', {
+      session_id: sid, intent: 'cancel', success: false,
+      cancellation_pending: true, has_active_task: true,
+    });
+    assert.equal(connection.runtime().isProcessing, true);
+
+    connection.receive('chat.processing_status', { session_id: sid, is_processing: false, runtime_state_revision: 2 });
+    assert.equal(connection.runtime().isProcessing, false);
+  } finally { await connection.dispose(); }
+});
+
 for (const queueState of ['ready', 'paused', 'switching']) {
   test(`cold Team resume preserves lost work while its queue is ${queueState}`, async (context) => {
     const sid = `cold-team-resume-queue-${queueState}`;
