@@ -68,20 +68,27 @@ export function pruneEnabledExtensions(sessionId: string): { plugins: string[]; 
 /**
  * Whether a metadata-provided equipment snapshot may replace local state.
  *
- * The backend persists the snapshot only after the turn's packages finish
- * mounting, so a `session.get_metadata` issued right after `chat.send` (the
- * route entry of a conversation created from the connector market) can return
- * the create-time snapshot, which carries no `mcp` field yet. Applying it
- * would clear the selection this client just hydrated and flip the extension
- * switch off after the first answer. While a turn is in flight, a hydrated
- * local selection is newer than that snapshot; the next restore outside the
- * turn reads the persisted one.
+ * The backend persists the snapshot only while handling `chat.send`
+ * (`_ensure_chat_extensions`), and the route entry of a conversation created
+ * from the connector market reads metadata around that send. A read served
+ * before the persist returns the create-time snapshot (no `mcp` field yet), so
+ * it is stale whenever a turn was in flight when the request was issued, a new
+ * turn started after it, or the snapshot's turn still runs when the response
+ * arrives. Applying it would clear the selection this client just hydrated;
+ * the next restore outside a turn reads the persisted one.
  */
 export function shouldApplyEquipmentSnapshot(params: {
+  /** A turn is processing when the response arrives. */
   turnInFlight: boolean;
+  /** A turn was processing when the metadata request was issued. */
+  turnInFlightAtRequest: boolean;
+  /** A new turn started after the request was issued. */
+  turnStartedSinceRequest: boolean;
   extensionsHydrated: boolean;
 }): boolean {
-  return !(params.turnInFlight && params.extensionsHydrated);
+  const snapshotMayPrecedeEquipmentPersist =
+    params.turnInFlight || params.turnInFlightAtRequest || params.turnStartedSinceRequest;
+  return !(snapshotMayPrecedeEquipmentPersist && params.extensionsHydrated);
 }
 
 /**

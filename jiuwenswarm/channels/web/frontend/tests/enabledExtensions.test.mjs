@@ -33,22 +33,85 @@ test('server equipment snapshot makes explicit empty and selected states disting
 test('equipment snapshot does not roll back a hydrated selection during a turn', () => {
   // The backend persists equipment only after the turn's packages mount; a
   // metadata read during that window still returns the create-time snapshot.
-  assert.equal(shouldApplyEquipmentSnapshot({ turnInFlight: true, extensionsHydrated: true }), false);
+  assert.equal(
+    shouldApplyEquipmentSnapshot({
+      turnInFlight: true,
+      turnInFlightAtRequest: false,
+      turnStartedSinceRequest: false,
+      extensionsHydrated: true,
+    }),
+    false,
+  );
 });
 
 test('equipment snapshot still hydrates a runtime that has no local selection', () => {
-  assert.equal(shouldApplyEquipmentSnapshot({ turnInFlight: true, extensionsHydrated: false }), true);
+  assert.equal(
+    shouldApplyEquipmentSnapshot({
+      turnInFlight: true,
+      turnInFlightAtRequest: false,
+      turnStartedSinceRequest: false,
+      extensionsHydrated: false,
+    }),
+    true,
+  );
 });
 
 test('equipment snapshot applies once no turn is in flight', () => {
-  assert.equal(shouldApplyEquipmentSnapshot({ turnInFlight: false, extensionsHydrated: true }), true);
-  assert.equal(shouldApplyEquipmentSnapshot({ turnInFlight: false, extensionsHydrated: false }), true);
+  assert.equal(
+    shouldApplyEquipmentSnapshot({
+      turnInFlight: false,
+      turnInFlightAtRequest: false,
+      turnStartedSinceRequest: false,
+      extensionsHydrated: true,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldApplyEquipmentSnapshot({
+      turnInFlight: false,
+      turnInFlightAtRequest: false,
+      turnStartedSinceRequest: false,
+      extensionsHydrated: false,
+    }),
+    true,
+  );
+});
+
+test('a late response for a snapshot requested before the turn does not apply', () => {
+  // The request was served before the turn persisted its equipment, and the
+  // response landed after it ended; the turn revision no longer matches.
+  assert.equal(
+    shouldApplyEquipmentSnapshot({
+      turnInFlight: false,
+      turnInFlightAtRequest: false,
+      turnStartedSinceRequest: true,
+      extensionsHydrated: true,
+    }),
+    false,
+  );
+});
+
+test('a response that arrives after the turn ends still does not apply a snapshot requested mid-turn', () => {
+  assert.equal(
+    shouldApplyEquipmentSnapshot({
+      turnInFlight: false,
+      turnInFlightAtRequest: true,
+      turnStartedSinceRequest: false,
+      extensionsHydrated: true,
+    }),
+    false,
+  );
 });
 
 test('connector enabled in the welcome draft survives the first-turn metadata read', () => {
   restoreSessionEquipment('market-session', { plugin_names: [], mcp: ['netease-mail'] });
   const createTimeSnapshot = { plugin_names: ['agent-memory-plugin'] };
-  const apply = shouldApplyEquipmentSnapshot({ turnInFlight: true, extensionsHydrated: true });
+  const apply = shouldApplyEquipmentSnapshot({
+    turnInFlight: true,
+    turnInFlightAtRequest: false,
+    turnStartedSinceRequest: false,
+    extensionsHydrated: true,
+  });
   if (apply) restoreSessionEquipment('market-session', createTimeSnapshot);
   assert.equal(apply, false);
   assert.deepEqual(buildExtensionSendPayload('market-session').mcp, ['netease-mail']);
