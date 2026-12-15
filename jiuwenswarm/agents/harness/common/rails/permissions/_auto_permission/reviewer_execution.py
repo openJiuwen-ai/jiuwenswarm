@@ -17,6 +17,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions._auto_permission.review
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.auto_decision import DENY_LEVEL
 from jiuwenswarm.agents.harness.common.rails.permissions.auto_reviewer import (
+    AutoReviewAssessment,
     ReviewerOutcome,
     build_reviewer_action_view,
 )
@@ -242,6 +243,14 @@ class AutoPermissionReviewerExecutionMixin:
                 "reviewer_unavailable",
             )
 
+        team_context_provider = getattr(self.base_rail, "reviewer_team_context", None)
+        team_context = team_context_provider(runtime_ctx) if callable(team_context_provider) else None
+        read_task = getattr(self.base_rail, "reviewer_current_task", None)
+        task = None
+        if team_context and callable(read_task) and ReviewerOutcome.ALLOW_ONCE in route.allowed_outcomes:
+            task = await read_task(runtime_ctx)
+            if task is not None:
+                team_context = {**team_context, "current_task": task.evidence}
         request = build_reviewer_action_view(
             facts,
             policy_level=policy_level,
@@ -251,12 +260,21 @@ class AutoPermissionReviewerExecutionMixin:
             original_user_intent=original_user_intent,
             domain_route=domain_route,
             request_channel=channel_kind if runtime_ctx is not None else "",
+            team_context=team_context,
             session_write_evidence=(
                 self.session_artifact_paths.evidence(facts, root_session_id=session_id)
                 if self.session_artifact_paths is not None else ()
             ),
         )
         assessment = await self.auto_reviewer.assess(request)
+        if (task is not None and assessment.outcome == ReviewerOutcome.ALLOW_ONCE
+                and "current_task" in request.review_evidence.get("team_context", {})
+                and await read_task(runtime_ctx) != task):
+            assessment = AutoReviewAssessment(
+                outcome=ReviewerOutcome.MANUAL, status="manual", reason_code="team_task_unconfirmed",
+                reason_summary="The reviewed task assignment could not be reconfirmed.",
+                recommendation=assessment.recommendation,
+            )
         local_details = self._local_audit_details(runtime_ctx, assessment.recommendation)
         audit_extra = {
             "action_summary": _reviewer_action_summary(facts),
