@@ -4850,7 +4850,7 @@ class AgentRuntime:
         return is_team_mode(canonical)
 
     @classmethod
-    def _is_passive_chat_attachment(cls, request: AgentRequest) -> bool:
+    def is_passive_chat_attachment(cls, request: AgentRequest) -> bool:
         params = request.params if isinstance(request.params, dict) else {}
         return (
             request.req_method is ReqMethod.CHAT_SEND
@@ -4890,7 +4890,7 @@ class AgentRuntime:
         params = request.params or {}
         if request.req_method != ReqMethod.CHAT_SEND or params.get("chat_surface") != "swarm":
             return None
-        if cls._is_passive_chat_attachment(request):
+        if cls.is_passive_chat_attachment(request):
             return None
         from jiuwenswarm.runtime.events import RuntimeEvent
 
@@ -4944,7 +4944,7 @@ class AgentRuntime:
         work_mode = metadata.get("work_mode")
         if not isinstance(work_mode, str) or work_mode.strip().lower() not in {"code", "work"}:
             work_mode = "code" if is_code_profile_mode(resolved_mode) else "work"
-        if cls._is_passive_chat_attachment(request) and is_app_role_team(metadata):
+        if cls.is_passive_chat_attachment(request) and is_app_role_team(metadata):
             # A passive observer inherits the NPC Team's locked mode. Composing
             # the legacy Web mode "team" can otherwise select "code.team".
             attachment_params = {**params, "mode": resolved_mode, "work_mode": work_mode}

@@ -219,6 +219,8 @@ class ExecutionRequests:
     _archive_service: Any
     _feishu_group_waiters: dict[str, Any]
     _thinking_notice_waiters: dict[str, Any]
+    _prompt_route_waits: dict[str, set[asyncio.Event]]
+    _prompt_route_round_ends: set[str]
 
     async def _dispatch_gateway_adapter_request(
         self,
@@ -647,7 +649,7 @@ class ExecutionRequests:
                 and request.session_id
                 # An empty Team attachment is a subscription. While it is
                 # setting up, it must not make a concurrent prompt's mode switch busy.
-                and not AgentRuntime._is_passive_chat_attachment(request)
+                and not AgentRuntime.is_passive_chat_attachment(request)
             ):
                 if request.req_method == ReqMethod.CHAT_SEND:
                     await self._wait_for_routed_prompts(request)
