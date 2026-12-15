@@ -218,6 +218,16 @@ async def install_extensions(server: Any = None) -> ExtensionAssembly | None:
         return assembly
 
 
+def assembly_starting() -> bool:
+
+    """True while a bootstrap holds the assembly lock."""
+
+
+
+    return _LOCK.locked()
+
+
+
 def get_extension_manager() -> ExtensionManager | None:
     return _ASSEMBLY.manager if _ASSEMBLY is not None else None
 
