@@ -47,7 +47,7 @@ from pathlib import Path
 from typing import Any
 
 from jiuwenswarm.common.config import coerce_config_bool
-from jiuwenswarm.common.utils import get_workspace_dir  # re-export for test patches
+from jiuwenswarm.common.paths import get_workspace_dir  # re-export for test patches
 
 logger = logging.getLogger(__name__)
 

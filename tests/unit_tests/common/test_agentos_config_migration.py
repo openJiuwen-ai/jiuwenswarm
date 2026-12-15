@@ -17,6 +17,7 @@ from tests.unit_tests.test_agentos_migration import _legacy_config, _read, _rend
 
 from jiuwenswarm.common import config as config_module
 from jiuwenswarm.common import utils as common_utils
+from jiuwenswarm.common import paths
 
 
 PACKAGE_ROOT = Path(common_utils.__file__).resolve().parent.parent
@@ -39,8 +40,8 @@ def runtime_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
     workspace = tmp_path / "runtime"
     (workspace / "config").mkdir(parents=True)
-    monkeypatch.setattr(common_utils, "_find_package_root", lambda: package_root)
-    monkeypatch.setattr(common_utils, "get_user_workspace_dir", lambda: workspace)
+    monkeypatch.setattr(paths, "find_package_root", lambda: package_root)
+    monkeypatch.setattr(paths, "get_user_workspace_dir", lambda: workspace)
     # profile 契约：paths 侧解析（get_agent_root_dir 链）同步重定向
     monkeypatch.setattr("jiuwenswarm.common.paths._workspace_base_dir", workspace)
     monkeypatch.setattr(common_utils, "_install_default_builtin_skills", lambda **_kwargs: None)
@@ -192,7 +193,7 @@ def test_runtime_workspace_retries_migration_after_mcp_repair_lock_error(
     config_path.write_text("operator_extra: keep\n", encoding="utf-8")
     warnings: list[str] = []
     monkeypatch.setattr(
-        common_utils.logger,
+        paths.logger,
         "warning",
         lambda message, error: warnings.append(message % error),
     )

@@ -20,7 +20,7 @@ from typing import Any, Callable, Mapping, MutableMapping, Sequence
 
 import portalocker
 
-from jiuwenswarm.common.utils import get_user_workspace_dir
+from jiuwenswarm.common.paths import get_user_workspace_dir
 
 
 logger = logging.getLogger(__name__)

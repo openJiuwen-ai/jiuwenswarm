@@ -33,7 +33,10 @@ from jiuwenswarm.common.team_leader_harness import NATIVE_LEADER_HARNESS, config
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.common.team_goal_config import leader_goal_enabled
-from jiuwenswarm.common.utils import get_config_file, get_env_file
+from jiuwenswarm.common.paths import (
+    get_config_file,
+    get_env_file,
+)
 from jiuwenswarm.common.kv_cache_affinity_config import get_affinity_status
 from jiuwenswarm.server.control.a2ui_config import get_a2ui_config
 from jiuwenswarm.server.control.responses import build_error_response

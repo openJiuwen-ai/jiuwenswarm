@@ -151,7 +151,7 @@ async def check_avatar_permission(
         load_session_permissions,
         load_user_permissions,
     )
-    from jiuwenswarm.common.utils import get_workspace_dir
+    from jiuwenswarm.common.paths import get_workspace_dir
 
     perm_ctx = TOOL_PERMISSION_CONTEXT.get()
     if perm_ctx is None or not perm_ctx.principal_user_id:

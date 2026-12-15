@@ -4,7 +4,8 @@ from datetime import datetime, timezone
 import logging
 import os
 
-from jiuwenswarm.common.utils import append_jsonl_log, get_user_workspace_dir
+from jiuwenswarm.common.paths import get_user_workspace_dir
+from jiuwenswarm.common.utils import append_jsonl_log
 
 logger = logging.getLogger(__name__)
 

@@ -30,7 +30,7 @@ def _write_active_upgrade_config(monkeypatch, tmp_path, raw, *, current_version=
     config_path.parent.mkdir()
     config_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
     monkeypatch.setattr("jiuwenswarm.common.config.get_config_file", lambda: config_path)
-    monkeypatch.setattr("jiuwenswarm.common.utils._find_config_template_path", lambda: template)
+    monkeypatch.setattr("jiuwenswarm.common.paths.find_config_template_path", lambda: template)
     monkeypatch.setattr("jiuwenswarm.common.version.get_runtime_version_label", lambda: current_version)
     monkeypatch.setattr(
         "jiuwenswarm.runtime.symphony.service.load_symphony_config",

@@ -30,7 +30,7 @@ from jiuwenswarm.common.config import (
 from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
 from jiuwenswarm.common.paths import get_profile_data_dir
 from jiuwenswarm.common.projectless_workspace import ProjectlessTaskWorkspace, get_projectless_tasks_dir
-from jiuwenswarm.common.utils import (
+from jiuwenswarm.common.paths import (
     get_agent_root_dir,
     get_agent_sessions_dir,
     get_agent_teams_dir,

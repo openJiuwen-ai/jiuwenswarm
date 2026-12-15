@@ -264,7 +264,7 @@ def persist_exact_permission_allow_rule(
 ) -> bool:
     """Validate one approval and save its standard User or Session increment."""
     from copy import deepcopy
-    from jiuwenswarm.common.utils import get_workspace_dir
+    from jiuwenswarm.common.paths import get_workspace_dir
     from jiuwenswarm.agents.harness.common.rails.permissions.permission_compose import (
         compose_host_effective_permissions,
     )

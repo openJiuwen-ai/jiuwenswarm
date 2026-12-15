@@ -180,7 +180,7 @@ def _workspace_root(ctx: SwarmBuildContext) -> str | None:
 
 def _skill_library_dir(ctx: SwarmBuildContext) -> Path:
     """Return the one physical Skill library this context reads."""
-    from jiuwenswarm.common.utils import get_agent_skills_dir
+    from jiuwenswarm.common.paths import get_agent_skills_dir
 
     raw = getattr(ctx, "global_skills_dir", None)
     return Path(raw).expanduser() if raw else get_agent_skills_dir()
@@ -365,7 +365,7 @@ def _build_skill_toolkit_tools() -> list[Any]:
     at the shared agent workspace rather than at the member workspace — a
     member workspace holds a visibility document, never Skill sources.
     """
-    from jiuwenswarm.common.utils import get_agent_workspace_dir
+    from jiuwenswarm.common.paths import get_agent_workspace_dir
 
     try:
         manager = SkillManager(workspace_dir=str(get_agent_workspace_dir()))

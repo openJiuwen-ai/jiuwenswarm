@@ -12,17 +12,17 @@ from types import SimpleNamespace
 
 import pytest
 
-from jiuwenswarm.common import utils
+from jiuwenswarm.common import paths
 
 
-CAPABILITIES = utils.get_builtin_skills_dir() / "workswarm-builtin" / "references" / "capabilities"
+CAPABILITIES = paths.get_builtin_skills_dir() / "workswarm-builtin" / "references" / "capabilities"
 
 
 def test_omni_scripts_write_and_finalize_in_the_host_library(tmp_path, monkeypatch):
     library = tmp_path / "skills"
     scripts = library / "workswarm-builtin" / "references" / "capabilities" / "skill-omni-creation" / "scripts"
     shutil.copytree(CAPABILITIES / "skill-omni-creation" / "scripts", scripts)
-    monkeypatch.setattr(utils, "get_agent_skills_dir", lambda: library)
+    monkeypatch.setattr(paths, "get_agent_skills_dir", lambda: library)
     spec = importlib.util.spec_from_file_location("common", scripts / "common.py")
     common = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(common)

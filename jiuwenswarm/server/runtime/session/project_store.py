@@ -38,7 +38,7 @@ from agent_gateway.common.work_mode import (
     normalize_work_mode,
     resolve_default_project_id,
 )
-from jiuwenswarm.common.utils import get_agent_root_dir
+from jiuwenswarm.common.paths import get_agent_root_dir
 from jiuwenswarm.server.runtime.session.work_mode import (
     infer_legacy_project_work_mode,
 )
