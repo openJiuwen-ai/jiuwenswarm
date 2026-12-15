@@ -18,6 +18,7 @@ from ._filters import install_proxy_filter
 from ._linux import (
     PROXY_PORT, PR_SET_DUMPABLE, close_extra, parent_death, prctl, receive_fd,
 )
+from ._policy import EgressRules
 
 _MAX_CONNECTIONS = 32
 _MAX_HEAD = 8192
@@ -174,11 +175,86 @@ class _Input:
             self.buffer.extend(data)
 
 
-def connect_endpoint(target: tuple[str, str, int], rules: frozenset, deadline: float) -> socket.socket:
-    # 检查目标地址是否符合网络策略，检查域名解析结果符合公网地址规则，建立TCP连接
-    if target not in rules:
-        raise PermissionError("endpoint_denied")
+@dataclass(frozen=True)
+class _ProxyRules:
+    """Union of the legacy endpoint whitelist and the Process-compatible egress snapshot.
+
+    Exactly one of ``endpoints`` or ``egress`` is populated:
+    - ``endpoints``: frozenset of ``(kind, address, port)`` tuples for direct
+      engine callers (E22). Exact-match whitelist checked before DNS.
+    - ``egress``: ``EgressRules`` snapshot for Lite Runtime YAML policy
+      (E01-E27). The §3 contract is applied to each candidate numeric IP
+      after the existing public-IP safety check.
+    """
+
+    endpoints: frozenset = frozenset()
+    egress: EgressRules | None = None
+
+
+def _ip_matches(target: str, entries: tuple[str, ...]) -> bool:
+    """Whether a numeric IP is covered by any CIDR/IP entry."""
+    try:
+        addr = ipaddress.ip_address(target)
+    except ValueError:
+        return False
+    for entry in entries:
+        try:
+            network = ipaddress.ip_network(entry, strict=False)
+        except ValueError:
+            continue
+        if addr.version == network.version and addr in network:
+            return True
+    return False
+
+
+def _egress_allows(ip: str, port: int, rules: EgressRules) -> bool:
+    """Apply the §3 contract (steps 1-6) to one numeric IP + port.
+
+    The caller must have already verified the IP passes the existing
+    public-IP safety check. Step 1 (blocked ports) is also checked before
+    DNS in :func:`connect_endpoint` for the E26 early-out; it is rechecked
+    here for the IP-target path.
+    """
+    # Step 1: blocked ports.
+    if port in rules.blocked_ports:
+        return False
+    # Step 2: TCP 53 exception under default_deny.
+    if rules.default_deny and port == 53:
+        return True
+    # Step 3: blocked IPs / blocked_domains resolved IPs.
+    if _ip_matches(ip, rules.blocked_ips):
+        return False
+    # Step 4: default allow — permit everything not explicitly blocked.
+    if not rules.default_deny:
+        return True
+    # Step 5: allowed IP/CIDR match with port gate.
+    if _ip_matches(ip, rules.allowed_ips):
+        if not rules.allowed_ports or port in rules.allowed_ports:
+            return True
+    # Step 6: deny.
+    return False
+
+
+def connect_endpoint(
+    target: tuple[str, str, int], rules: _ProxyRules, deadline: float,
+) -> socket.socket:
+    """Apply egress policy and connect to an allowed upstream.
+
+    For the endpoint whitelist path (E22) the target must be an exact member
+    of the set. For the egress rules path (E01-E27) the §3 contract is
+    applied to each candidate numeric IP after the existing public-IP safety
+    check. Blocked ports short-circuit before DNS (E26).
+    """
     kind, name, port = target
+
+    if rules.egress is not None:
+        # E26: reject blocked ports before any DNS lookup or dial.
+        if port in rules.egress.blocked_ports:
+            raise PermissionError("port_blocked")
+    else:
+        if target not in rules.endpoints:
+            raise PermissionError("endpoint_denied")
+
     if kind == "ip":
         family = socket.AF_INET6 if ":" in name else socket.AF_INET
         addresses = [(family, (name, port, 0, 0) if family == socket.AF_INET6 else (name, port))]
@@ -191,7 +267,6 @@ def connect_endpoint(target: tuple[str, str, int], rules: frozenset, deadline: f
                 name + ".", port, socket.AF_UNSPEC, socket.SOCK_STREAM, socket.IPPROTO_TCP,
             )
         finally:
-            # 恢复原定时器，并扣除DNS解析已消耗的时间
             remaining = max(0.001, previous - (time.monotonic() - started)) if previous else 0
             signal.setitimer(signal.ITIMER_REAL, remaining)
         if not 0 < len(results) <= 128:
@@ -202,6 +277,17 @@ def connect_endpoint(target: tuple[str, str, int], rules: frozenset, deadline: f
                 raise ValueError("invalid_dns_address")
             numeric = public_ip(address[0])
             addresses.append((family, (numeric, port, 0, 0) if family == socket.AF_INET6 else (numeric, port)))
+
+    if rules.egress is not None:
+        egress = rules.egress
+        allowed = [
+            (family, sockaddr) for family, sockaddr in addresses
+            if _egress_allows(sockaddr[0], port, egress)
+        ]
+        if not allowed:
+            raise PermissionError("endpoint_denied")
+        addresses = allowed
+
     for family, address in addresses:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -329,7 +415,7 @@ def _socks(source: _Input, first: bytes, head_deadline: float) -> tuple[str, str
     return endpoint("dns" if typ == 3 else "ip", name, port)
 
 
-def serve_client(client: socket.socket, rules: frozenset, run_deadline: float) -> None:
+def serve_client(client: socket.socket, rules: _ProxyRules, run_deadline: float) -> None:
     # 负责建链和转发
     start = time.monotonic()
     flow = ProxyFlow(min(run_deadline, start + 300))
@@ -376,12 +462,24 @@ def serve_client(client: socket.socket, rules: frozenset, run_deadline: float) -
 
 
 def serve(channel_fd: int, lifetime: int, payload: dict) -> None:
+    # E17: validate the rules payload before any process-level setup so an
+    # invalid payload cannot close file descriptors or alter process state.
+    # compile_plan ensures exactly one of endpoints/rules_json is populated;
+    # reject a missing snapshot (neither set) or a mixed payload (both set)
+    # so the proxy never starts with ambiguous authorization.
+    endpoints = frozenset(tuple(row) for row in payload.get("endpoints") or ())
+    rules_json = payload.get("rules_json") or ""
+    egress = EgressRules.from_json(rules_json) if rules_json else None
+    if egress is not None and endpoints:
+        raise ValueError("mixed_rules")
+    if egress is None and not endpoints:
+        raise ValueError("missing_rules")
+    rules = _ProxyRules(endpoints=endpoints, egress=egress)
     close_extra(channel_fd, lifetime)
     prctl(PR_SET_DUMPABLE, 0)
     limit = payload["startup"]
     deadline = payload["deadline"] or float("inf")
     listen_message = b"EL1/" + payload["id"].encode("ascii")
-    rules = frozenset(tuple(row) for row in payload["endpoints"])
     with socket.socket(fileno=channel_fd) as channel:
         channel.settimeout(limit)
         fd = receive_fd(channel, listen_message)
@@ -398,7 +496,7 @@ def serve(channel_fd: int, lifetime: int, payload: dict) -> None:
             _accept(listener, rules, deadline)
 
 
-def _accept(listener: socket.socket, rules: frozenset, deadline: float) -> None:
+def _accept(listener: socket.socket, rules: _ProxyRules, deadline: float) -> None:
     workers: set[int] = set()
     parent = os.getpid()
     while time.monotonic() < deadline:

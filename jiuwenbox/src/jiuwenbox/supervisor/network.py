@@ -18,6 +18,7 @@ import signal
 import socket
 import subprocess
 import threading
+import time
 from dataclasses import dataclass, field
 from functools import lru_cache
 
@@ -77,38 +78,90 @@ class ResolvedNetworkRules:
 _domain_ip_cache: dict[str, tuple[str, ...]] = {}
 
 
-def _resolve_one_domain(domain: str) -> tuple[str, ...]:
-    """Resolve one domain, reusing answers for later sandboxes."""
+@dataclass
+class ResolutionSession:
+    """Tracks whether a ``build_network_rules`` call is still wanted.
+
+    When DNS resolution runs in a background thread and the caller cancels
+    (e.g. the API event loop times out the create), late-arriving DNS
+    results must NOT pollute ``_domain_ip_cache`` — otherwise the next
+    generation would reuse a snapshot from a cancelled resolution. The
+    session's ``active`` flag is checked before any cache write.
+
+    ``timeout`` is the total wall-clock budget for one ``build_network_rules``
+    call. Once expired, remaining domains are skipped and no further cache
+    writes happen for this session.
+    """
+    cancelled: bool = False
+    started: float = field(default_factory=time.monotonic)
+    timeout: float = 30.0
+
+    @property
+    def expired(self) -> bool:
+        return time.monotonic() - self.started > self.timeout
+
+    @property
+    def active(self) -> bool:
+        return not self.cancelled and not self.expired
+
+
+def _resolve_one_domain(
+    domain: str, session: ResolutionSession | None = None,
+) -> tuple[str, ...]:
+    """Resolve one domain, reusing answers for later sandboxes.
+
+    When a *session* is provided, the result is only written to
+    ``_domain_ip_cache`` if the session is still ``active``. A cancelled or
+    expired session still returns the freshly resolved IPs to the caller
+    (which may choose to ignore them), but does not publish them to the
+    shared cache. This prevents late-arriving DNS results from a cancelled
+    ``build_network_rules`` call from being reused by a subsequent generation.
+    """
     clean = domain.lstrip("*.")
     cached = _domain_ip_cache.get(clean)
     if cached is not None:
         return cached
+    if session is not None and session.expired:
+        logger.warning("Skipping DNS resolution for %s: session budget exceeded", domain)
+        return ()
     found: list[str] = []
     try:
         results = socket.getaddrinfo(clean, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
     except socket.gaierror:
         logger.warning("Failed to resolve domain: %s", domain)
-        _domain_ip_cache[clean] = ()
+        # Only cache the empty result if the session is still active.
+        if session is None or session.active:
+            _domain_ip_cache[clean] = ()
         return ()
     for _family, _, _, _, sockaddr in results:
         ip = sockaddr[0]
         if ip not in found:
             found.append(ip)
     resolved = tuple(found)
-    _domain_ip_cache[clean] = resolved
+    # Only cache if the session is still active — late results from a
+    # cancelled or expired build_network_rules call must not pollute the
+    # cache for subsequent generations.
+    if session is None or session.active:
+        _domain_ip_cache[clean] = resolved
     logger.debug("Resolved %s -> %s", domain, resolved)
     return resolved
 
 
-def resolve_domains(domains: list[str]) -> list[str]:
+def resolve_domains(
+    domains: list[str], session: ResolutionSession | None = None,
+) -> list[str]:
     """Resolve domain names to IP addresses.
 
     Supports wildcard domains like '*.example.com' by stripping the
-    wildcard prefix and resolving the base domain.
+    wildcard prefix and resolving the base domain. When a *session* is
+    provided, resolution stops early once the session expires or is
+    cancelled.
     """
     ips: list[str] = []
     for domain in domains:
-        for ip in _resolve_one_domain(domain):
+        if session is not None and not session.active:
+            break
+        for ip in _resolve_one_domain(domain, session):
             if ip not in ips:
                 ips.append(ip)
     return ips
@@ -156,8 +209,16 @@ def policy_has_network_rules(policy: NetworkPolicy) -> bool:
     return not (_rule_policy_is_empty(policy.egress) and _rule_policy_is_empty(policy.ingress))
 
 
-def build_network_rules(policy: NetworkRulePolicy) -> ResolvedNetworkRules:
-    """Resolve domains/IPs and build a direction-agnostic network rule set."""
+def build_network_rules(
+    policy: NetworkRulePolicy,
+    session: ResolutionSession | None = None,
+) -> ResolvedNetworkRules:
+    """Resolve domains/IPs and build a direction-agnostic network rule set.
+
+    When a *session* is provided, DNS resolution respects the session's
+    timeout budget and cancellation flag. Late-arriving DNS results from a
+    cancelled session are not published to the shared cache.
+    """
     rules = ResolvedNetworkRules(
         default_deny=(policy.default == "deny"),
         allowed_ports=list(policy.allowed_ports),
@@ -166,14 +227,14 @@ def build_network_rules(policy: NetworkRulePolicy) -> ResolvedNetworkRules:
 
     rules.blocked_ips = [
         *normalize_ips(policy.blocked_ips),
-        *resolve_domains(policy.blocked_domains),
+        *resolve_domains(policy.blocked_domains, session),
     ]
     # ``default: allow`` never installs allowed_* entries. Skip that DNS
     # work so sandbox create does not block on unused domain lookups.
     if rules.default_deny:
         rules.allowed_ips = [
             *normalize_ips(policy.allowed_ips),
-            *resolve_domains(policy.allowed_domains),
+            *resolve_domains(policy.allowed_domains, session),
         ]
         blocked_set = set(rules.blocked_ips)
         rules.allowed_ips = [ip for ip in rules.allowed_ips if ip not in blocked_set]

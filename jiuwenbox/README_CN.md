@@ -676,9 +676,10 @@ network:
   维持存活的 daemon。
 - 文件持久：沙箱工作目录在宿主机上创建并跨命令复用，因此一条命令写入的
   文件对下一条命令可见；policy 未授权的路径在沙箱内不可见。
-- 网络：`network.mode` 原样透传。`isolated` 使用 policy 的出网允许列表；
-  `host` 与宿主机共享网络命名空间，此时不再在沙箱内安装出入站规则（与默认
-  运行时一致）。需要出网限制时应使用 `isolated`。
+- 网络：`network.mode` 原样透传。`isolated` 使用与 Process 一致的出站规则
+  （default allow/deny + allow/block IP/CIDR/域名/端口列表），由沙箱内的
+  HTTP/SOCKS5 代理执行；`host` 与宿主机共享网络命名空间，此时不再在沙箱内
+  安装出入站规则（与默认运行时一致）。需要出网限制时应使用 `isolated`。
 - capability 与 LSM：`lite` 运行时不申请额外 Linux capability。在容器部署
   中可能需要放宽 seccomp、AppArmor 和系统路径限制，嵌套隔离才能启动；
   容器侧配置见 [Lite 容器镜像](#lite-容器镜像)。

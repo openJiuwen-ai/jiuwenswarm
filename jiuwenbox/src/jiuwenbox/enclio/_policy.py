@@ -6,6 +6,7 @@ import math
 import os
 import posixpath
 import re
+import ipaddress
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal
@@ -27,6 +28,10 @@ PROXY_ENV = {
 }
 _ENV_KEY = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]*")
 
+# Budget for the egress rule snapshot: total IP/port entries and serialized size.
+_MAX_RULE_ENTRIES = 4096
+_MAX_RULES_JSON_BYTES = 256 * 1024
+
 
 @dataclass(frozen=True)
 class Mount:
@@ -44,9 +49,94 @@ class Endpoint:
 
 
 @dataclass(frozen=True)
+class EgressRules:
+    """Immutable Process-compatible egress rule snapshot.
+
+    Carries the resolved ``ResolvedNetworkRules`` output in a serializable,
+    frozen form. Empty collections are valid (e.g. ``default_deny=True`` with
+    all lists empty means "deny all"). The proxy applies the §3 contract
+    (port check → TCP 53 exception → blocked IPs → default → allowed IPs) to
+    each candidate numeric address after the existing public-IP safety check.
+    """
+
+    default_deny: bool = False
+    allowed_ips: tuple[str, ...] = ()
+    blocked_ips: tuple[str, ...] = ()
+    allowed_ports: tuple[int, ...] = ()
+    blocked_ports: tuple[int, ...] = ()
+
+    def to_json(self) -> str:
+        return json.dumps({
+            "default_deny": self.default_deny,
+            "allowed_ips": list(self.allowed_ips),
+            "blocked_ips": list(self.blocked_ips),
+            "allowed_ports": list(self.allowed_ports),
+            "blocked_ports": list(self.blocked_ports),
+        }, sort_keys=True)
+
+    @classmethod
+    def from_json(cls, data: str) -> "EgressRules":
+        """Reconstruct a rule snapshot from its JSON encoding.
+
+        Accepts only the object shape produced by ``to_json``; any structural
+        deviation (missing keys, wrong types, non-integer ports, invalid
+        CIDR/IP entries, or rule-budget overflow) is rejected so a corrupted
+        or truncated snapshot cannot loosen egress. This mirrors the
+        compile-time checks in :func:`_validate_egress_rules` so the proxy
+        rejects an invalid snapshot at startup before any connection.
+        """
+        import ipaddress
+
+        obj = json.loads(data)
+        if not isinstance(obj, dict):
+            raise ValueError("invalid_rules_json")
+        if set(obj.keys()) != {"default_deny", "allowed_ips", "blocked_ips",
+                                "allowed_ports", "blocked_ports"}:
+            raise ValueError("invalid_rules_json")
+        if not isinstance(obj["default_deny"], bool):
+            raise ValueError("invalid_rules_json")
+        for key in ("allowed_ips", "blocked_ips"):
+            raw = obj[key]
+            if not isinstance(raw, list) or any(not isinstance(v, str) for v in raw):
+                raise ValueError("invalid_rules_json")
+            # Validate every IP/CIDR entry at deserialization so an invalid
+            # entry is rejected at proxy startup, not silently skipped by
+            # _ip_matches at connection time.
+            for entry in raw:
+                try:
+                    ipaddress.ip_network(entry, strict=False)
+                except ValueError:
+                    raise ValueError("invalid_rules_json")
+        for key in ("allowed_ports", "blocked_ports"):
+            raw = obj[key]
+            if not isinstance(raw, list):
+                raise ValueError("invalid_rules_json")
+            for port in raw:
+                if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535:
+                    raise ValueError("invalid_rules_json")
+        # Rule-budget check: total entries must not exceed the limit so
+        # a corrupted or oversized snapshot cannot loosen egress.
+        total = (len(obj["allowed_ips"]) + len(obj["blocked_ips"])
+                 + len(obj["allowed_ports"]) + len(obj["blocked_ports"]))
+        if total > _MAX_RULE_ENTRIES:
+            raise ValueError("invalid_rules_json")
+        encoded = data.encode()
+        if len(encoded) > _MAX_RULES_JSON_BYTES:
+            raise ValueError("invalid_rules_json")
+        return cls(
+            default_deny=obj["default_deny"],
+            allowed_ips=tuple(obj["allowed_ips"]),
+            blocked_ips=tuple(obj["blocked_ips"]),
+            allowed_ports=tuple(obj["allowed_ports"]),
+            blocked_ports=tuple(obj["blocked_ports"]),
+        )
+
+
+@dataclass(frozen=True)
 class Network:
     mode: Literal["none", "host", "isolated"] = "none"
     endpoints: tuple[Endpoint, ...] = ()
+    rules: EgressRules | None = None
 
 
 @dataclass(frozen=True)
@@ -118,6 +208,10 @@ class Plan:
     filesystem_json: str
     environment: tuple[tuple[str, str], ...]
     identity: tuple[int, int]
+    # Serialized EgressRules for the Process-compatible proxy path. Empty
+    # when the plan uses the legacy exact-endpoint whitelist (direct engine
+    # callers, E22) or a non-isolated mode.
+    rules_json: str = ""
 
 
 def absolute(path: str) -> str:
@@ -222,15 +316,46 @@ def validate_filesystem(filesystem: FilesystemPolicy) -> None:
             raise ValueError("reserved_sandbox_path")
 
 
+def _validate_egress_rules(rules: EgressRules) -> str:
+    """Validate port values, IP/CIDR format and budget, returning the JSON encoding."""
+    for port in (*rules.allowed_ports, *rules.blocked_ports):
+        if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535:
+            raise ValueError("invalid_network_rules")
+    for ip in (*rules.allowed_ips, *rules.blocked_ips):
+        try:
+            ipaddress.ip_network(ip, strict=False)
+        except ValueError:
+            raise ValueError("invalid_network_rules")
+    total = (len(rules.allowed_ips) + len(rules.blocked_ips)
+             + len(rules.allowed_ports) + len(rules.blocked_ports))
+    if total > _MAX_RULE_ENTRIES:
+        raise ValueError("invalid_network_rules")
+    encoded = rules.to_json()
+    if len(encoded.encode()) > _MAX_RULES_JSON_BYTES:
+        raise ValueError("invalid_network_rules")
+    return encoded
+
+
 def compile_plan(policy: SandboxPolicy, deployment: dict) -> Plan:
     mode = policy.network.mode
     if mode not in ("none", "host", "isolated") or (mode == "host" and not deployment["allow_host_network"]):
         raise ValueError("network_mode_denied")
-    if len(policy.network.endpoints) > 256 or bool(policy.network.endpoints) != (mode == "isolated"):
+    # The endpoint whitelist (direct engine callers, E22) and the egress rule
+    # snapshot (Lite Runtime YAML, E01-E27) are mutually exclusive. Neither
+    # is carried for non-isolated modes.
+    has_endpoints = bool(policy.network.endpoints)
+    has_rules = policy.network.rules is not None
+    if mode != "isolated" and (has_endpoints or has_rules):
+        raise ValueError("invalid_network_rules")
+    if mode == "isolated" and has_endpoints == has_rules:
+        # Must carry exactly one of the two; both set or both empty is invalid.
+        raise ValueError("invalid_network_rules")
+    if has_endpoints and len(policy.network.endpoints) > 256:
         raise ValueError("invalid_network_rules")
     endpoints = tuple(sorted({
         endpoint(row.kind, row.address, row.port) for row in policy.network.endpoints
     }))
+    rules_json = _validate_egress_rules(policy.network.rules) if has_rules else ""
     if len(policy.mounts) > 128:
         raise ValueError("mount_budget")
     mounts = tuple(_mount(entry) for entry in policy.mounts)
@@ -271,6 +396,7 @@ def compile_plan(policy: SandboxPolicy, deployment: dict) -> Plan:
         filesystem.model_dump_json(),
         tuple(sorted(environment.items())),
         identity,
+        rules_json,
     )
 
 

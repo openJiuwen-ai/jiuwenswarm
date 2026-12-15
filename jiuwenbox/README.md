@@ -721,10 +721,12 @@ create request takes precedence over the policy field. Accepted values are
 - Persistent files: the sandbox workspace is created on the host and reused
   across commands, so file changes made by one command are visible to the next.
   Files outside the authorized policy are not visible inside the sandbox.
-- Network: `network.mode` is passed through unchanged. `isolated` uses the
-  policy's egress allow-list; `host` shares the host network namespace, in which
-  case in-sandbox egress/ingress rules are not installed (as with the default
-  runtime). Use `isolated` when you need egress restrictions.
+- Network: `network.mode` is passed through unchanged. `isolated` uses
+  Process-compatible egress rules (default allow/deny + allow/block
+  IP/CIDR/domain/port lists) applied by the in-sandbox HTTP/SOCKS5 proxy; `host`
+  shares the host network namespace, in which case in-sandbox egress/ingress
+  rules are not installed (as with the default runtime). Use `isolated` when you
+  need egress restrictions.
 - Capabilities and LSM: the lite runtime does not ask for extra Linux
   capabilities. In container deployments you may need to relax seccomp,
   AppArmor, and system-path restrictions so that the nested isolation can start;
