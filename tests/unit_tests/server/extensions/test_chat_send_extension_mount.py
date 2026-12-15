@@ -492,6 +492,13 @@ class TestChatSendMountAndGates:
         adapter._instance.unload_extension.assert_not_called()
 
 
+@pytest.mark.parametrize("method", [ReqMethod.SESSION_EQUIPMENT_DEFAULTS_GET, ReqMethod.SESSION_EQUIPMENT_DEFAULTS_SET])
+def test_equipment_defaults_skip_session_setup(method: ReqMethod) -> None:
+    request = AgentRequest(request_id="r", channel_id="web", session_id="sess_gateway", req_method=method)
+    assert AgentWebSocketServer._is_stateless_method_request(request) is True
+    assert AgentRuntime._is_stateless_method_request(request) is True
+
+
 class TestPackageCatalogReqMethodRouting:
     """Catalog RPCs are stateless; install pending payload; uninstall unloads first."""
 
