@@ -314,6 +314,20 @@ def test_discard_rejects_uuid_dir_itself(workspace):
     assert staged.is_file() and uuid_dir.is_dir()
 
 
+def test_discard_rejects_non_uuid_dir_name(workspace):
+    # 上传根直属子目录名非 uuid hex：即使满足两级布局也拒绝（删除面只认
+    # store_staged_package 的 uuid4().hex 落位命名）
+    odd_dir = staging.assets_upload_root() / "zzzz-not-a-uuid-dir"
+    odd_dir.mkdir(parents=True)
+    staged = odd_dir / "pack.zip"
+    staged.write_bytes(b"x")
+
+    status, result = _discard(json.dumps({"path": str(staged)}).encode("utf-8"))
+    assert status == 200
+    assert result == {"ok": True, "discarded": False}
+    assert staged.is_file() and odd_dir.is_dir()
+
+
 def test_discard_empty_and_missing_path_field(workspace):
     status, result = _discard(json.dumps({"path": ""}).encode("utf-8"))
     assert status == 200

@@ -111,7 +111,13 @@ def handle_assets_upload_discard_http(*, body: bytes) -> tuple[int, dict[str, An
         payload = json.loads(body.decode("utf-8") or "{}")
     except ValueError:
         return _reject(AssetErrorCode.INVALID_PACKAGE, "请求体不是合法 JSON")
-    path_value = payload.get("path") if isinstance(payload, dict) else None
-    if not isinstance(path_value, str):
-        return _reject(AssetErrorCode.UNSAFE_PATH, "缺少 path 字段")
-    return 200, {"ok": True, "discarded": discard_staged_package(path_value)}
+    try:
+        path_value = payload.get("path") if isinstance(payload, dict) else None
+        if not isinstance(path_value, str):
+            return _reject(AssetErrorCode.UNSAFE_PATH, "缺少 path 字段")
+        return 200, {"ok": True, "discarded": discard_staged_package(path_value)}
+    except (OSError, RuntimeError, TypeError) as exc:
+        # 与 upload-temp 同一外层兜底：discard_staged_package 已收敛路径
+        # 校验内的 OSError，此处覆盖上传根解析/建目录等环境侧故障。
+        logger.exception("[assets_upload_http] discard failed: %s", exc)
+        return 500, asset_http_error_body("INTERNAL_ERROR", str(exc))
