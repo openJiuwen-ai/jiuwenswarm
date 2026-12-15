@@ -152,7 +152,7 @@ export function MessageDeliveryDetails({ event, state }: { event: ParsedTeamEven
         <span>{t('team.delivery.receiverDecision')}:</span>
         {feedback.length ? feedback.map(([member, entry]) => (
           <span key={member} title={entry.mode ? t(`team.delivery.modes.${entry.mode}`, { defaultValue: entry.mode }) : t('team.delivery.unrecorded')}>
-            {member}: {entry.mode || t('team.delivery.unrecorded')} · {t(entry.handled === true ? 'team.delivery.handled' : entry.handled === false ? 'team.delivery.pending' : 'team.delivery.unavailable')}
+            {member}: {entry.mode === 'legacy' ? t('team.delivery.modes.legacy') : entry.mode || t('team.delivery.unrecorded')} · {t(entry.handled === true ? 'team.delivery.handled' : entry.handled === false ? 'team.delivery.pending' : 'team.delivery.unavailable')}
           </span>
         )) : <span>{t(`team.delivery.${observationKey || 'unrecorded'}`)}</span>}
       </>}
