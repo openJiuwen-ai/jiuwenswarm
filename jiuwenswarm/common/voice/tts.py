@@ -3,13 +3,6 @@
 ``TtsSession`` selects a provider from the dedicated TTS settings and exposes
 ``start``, ``synthesize(text, voice)`` and ``aclose`` to consumers. Protocol
 details and credentials never belong to meeting playback.
-
-Use ``await QwenOmniTts().synthesize(text, voice="Tina")``. Each call owns an
-isolated session and returns complete 24 kHz, mono, 16-bit PCM WAV audio. Cancel
-the calling task to stop synthesis. Playback and member/voice matching belong
-to consumers. Summaries longer than 800 characters must be chunked by callers.
-For repeated readings, use ``QwenOmniTtsSession`` and explicitly start/close its
-consumer-owned connection. It has no meeting, microphone, or playback policy.
 """
 
 from __future__ import annotations
@@ -116,7 +109,7 @@ def _read_item(text: str) -> dict:
 
 
 class _TtsResponse:
-    """Bounded response decoding shared by isolated and persistent synthesis."""
+    """Decode a single Qwen synthesis response within size limits."""
 
     def __init__(self, started: float):
         self.started = started
@@ -180,117 +173,7 @@ class _TtsResponse:
         return bytes(self.pcm), self.transcript, self.first_audio_ms
 
 
-class QwenOmniTts:
-    def __init__(
-        self, config: qwen_omni.QwenOmniRealtimeConfig | None = None, *,
-        timeout_seconds: float = 60,
-        closing_tasks: set[asyncio.Task] | None = None,
-    ) -> None:
-        if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
-            raise ValueError("TTS timeout must be a finite positive number")
-        self._config = config
-        self._timeout = timeout_seconds
-        self._closing_tasks = closing_tasks
-
-    async def synthesize(self, text: str, voice: str) -> TtsAudio:
-        """Synthesize one summary with an explicit provider voice ID.
-
-        No global voice setting is changed and no fallback voice is selected.
-        Configuration errors and invalid input raise ValueError; provider/audio
-        failures raise TtsError; cancellation propagates CancelledError.
-        With caller-owned ``closing_tasks``, completed audio is returned without
-        waiting for the connection close handshake. The caller must drain cleanup.
-        """
-        if not isinstance(text, str) or not 1 <= len(text.strip()) <= MAX_TTS_TEXT_CHARS:
-            raise ValueError(f"TTS text must contain 1-{MAX_TTS_TEXT_CHARS} characters")
-        if (
-            not isinstance(voice, str) or not 1 <= len(voice.strip()) <= 128
-            or any(unicodedata.category(char).startswith("C") for char in voice)
-        ):
-            raise ValueError("TTS requires an explicit provider voice ID")
-        text, voice = text.strip(), voice.strip()
-        config = self._config or qwen_omni.QwenOmniRealtimeConfig.from_environment()
-        config.validate()
-        started = time.perf_counter()
-        try:
-            async with asyncio.timeout(self._timeout):
-                pcm, transcript, first_audio_ms = await self._read(text, voice, config, started)
-        except asyncio.CancelledError:
-            raise
-        except TimeoutError:
-            raise TtsError("TIMEOUT", "Qwen Omni TTS timed out") from None
-        except TtsError:
-            raise
-        except QwenSessionError as exc:
-            raise TtsError(exc.code, str(exc)) from None
-        except Exception as exc:
-            message = qwen_omni._safe_upstream_error(exc, config.api_key)
-            raise TtsError("PROVIDER_ERROR", f"Qwen Omni TTS failed: {message}") from None
-        if _normalized_text(transcript) != _normalized_text(text):
-            raise TtsError(
-                "TEXT_MISMATCH", "Qwen Omni did not read the supplied text faithfully",
-                transcript=transcript,
-            )
-        buffer = io.BytesIO()
-        with wave.open(buffer, "wb") as wav:
-            wav.setnchannels(1)
-            wav.setsampwidth(2)
-            wav.setframerate(SAMPLE_RATE)
-            wav.writeframes(pcm)
-        return TtsAudio(
-            buffer.getvalue(), transcript, voice, config.model, first_audio_ms,
-            (time.perf_counter() - started) * 1000,
-        )
-
-    async def _read(
-        self, text: str, voice: str, config: qwen_omni.QwenOmniRealtimeConfig,
-        started: float,
-    ) -> tuple[bytes, str, float]:
-        response = _TtsResponse(started)
-        configured = requested = False
-        close_options = {} if self._closing_tasks is None else {"closing_tasks": self._closing_tasks}
-        async with qwen_omni.open_qwen_omni_connection(config, **close_options) as socket:
-            try:
-                async for raw in socket:
-                    try:
-                        event = json.loads(raw)
-                    except (ValueError, TypeError):
-                        raise TtsError("INVALID_RESPONSE", "Qwen Omni returned invalid JSON") from None
-                    if not isinstance(event, dict):
-                        raise TtsError("INVALID_RESPONSE", "Qwen Omni returned an invalid event")
-                    kind = event.get("type")
-                    if kind == "error":
-                        raise TtsError("PROVIDER_ERROR", "Qwen Omni rejected the TTS request; check model and voice")
-                    if kind == "session.created" and not configured:
-                        await socket.send(json.dumps({
-                            "type": "session.update", "session": _reading_session(voice, config.model),
-                        }))
-                        configured = True
-                    elif kind == "session.updated" and configured and not requested:
-                        session = event.get("session") or {}
-                        applied = (session.get("audio") or {}).get("output", {}).get("voice") or session.get("voice")
-                        if applied and applied != voice:
-                            raise TtsError("VOICE_MISMATCH", "Qwen Omni did not apply the requested voice")
-                        await socket.send(json.dumps(_read_item(text), ensure_ascii=False))
-                        await socket.send(json.dumps({"type": "response.create"}))
-                        requested = True
-                    elif str(kind or "").startswith("response.") or kind == "conversation.item.created":
-                        if not requested:
-                            raise TtsError("INVALID_RESPONSE", "Unexpected Qwen Omni response event")
-                        if response.consume(event):
-                            break
-            except asyncio.CancelledError:
-                if requested:
-                    try:
-                        async with asyncio.timeout(1):
-                            await socket.send(json.dumps({"type": "response.cancel"}))
-                    except Exception:
-                        pass
-                raise
-        return response.result()
-
-
-class QwenOmniTtsSession(QwenOmniTts):
+class QwenOmniTtsSession:
     """Persistent supplied-text reader; one instance belongs to one consumer.
 
     Start before publishing speech; close on consumer teardown. Input/output
@@ -300,7 +183,9 @@ class QwenOmniTtsSession(QwenOmniTts):
     """
 
     def __init__(self, config: qwen_omni.QwenOmniRealtimeConfig, *, timeout_seconds: float = 60):
-        super().__init__(config, timeout_seconds=timeout_seconds)
+        if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
+            raise ValueError("TTS timeout must be a finite positive number")
+        self._timeout = timeout_seconds
         self._session = QwenOmniSession(config)
         self._configured_generation = -1
         self._voice: str | None = None
@@ -352,7 +237,49 @@ class QwenOmniTtsSession(QwenOmniTts):
     async def aclose(self) -> None:
         await self._session.aclose()
 
-    async def _read(self, text, voice, config, started):
+    async def synthesize(self, text: str, voice: str) -> TtsAudio:
+        """Synthesize supplied text with an explicit provider voice ID.
+
+        No global voice setting is changed and no fallback voice is selected.
+        Configuration errors and invalid input raise ValueError; provider/audio
+        failures raise TtsError; cancellation propagates CancelledError.
+        """
+        if not isinstance(text, str) or not 1 <= len(text.strip()) <= MAX_TTS_TEXT_CHARS:
+            raise ValueError(f"TTS text must contain 1-{MAX_TTS_TEXT_CHARS} characters")
+        if (
+            not isinstance(voice, str) or not 1 <= len(voice.strip()) <= 128
+            or any(unicodedata.category(char).startswith("C") for char in voice)
+        ):
+            raise ValueError("TTS requires an explicit provider voice ID")
+        text, voice = text.strip(), voice.strip()
+        config = self._session.config
+        started = time.perf_counter()
+        try:
+            async with asyncio.timeout(self._timeout):
+                pcm, transcript, first_audio_ms = await self._read(text, voice, started)
+        except asyncio.CancelledError:
+            raise
+        except TimeoutError:
+            raise TtsError("TIMEOUT", "Qwen Omni TTS timed out") from None
+        except TtsError:
+            raise
+        except QwenSessionError as exc:
+            raise TtsError(exc.code, str(exc)) from None
+        except Exception as exc:
+            message = qwen_omni._safe_upstream_error(exc, config.api_key)
+            raise TtsError("PROVIDER_ERROR", f"Qwen Omni TTS failed: {message}") from None
+        buffer = io.BytesIO()
+        with wave.open(buffer, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(SAMPLE_RATE)
+            wav.writeframes(pcm)
+        return TtsAudio(
+            buffer.getvalue(), transcript, voice, config.model, first_audio_ms,
+            (time.perf_counter() - started) * 1000,
+        )
+
+    async def _read(self, text: str, voice: str, started: float) -> tuple[bytes, str, float]:
         async with self._session.transaction() as channel:
             await self._prepare(channel, voice)
             response = _TtsResponse(started)

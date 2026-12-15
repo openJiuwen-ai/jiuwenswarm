@@ -155,6 +155,7 @@ def _chat_request(request_id: str, session_id: str, params: dict) -> AgentReques
     )
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["agent.work.normal", "agent.code.normal", "team.work.normal", "team.code.normal"])
 async def test_private_meeting_input_only_selects_team_adapters(mode, sessions_dir):
     from jiuwenswarm.runtime.request import prepare_chat_turn

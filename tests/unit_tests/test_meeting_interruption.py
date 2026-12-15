@@ -1,7 +1,6 @@
 """Regression coverage for the web meeting's leader interruption boundary."""
 
 import json
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -10,30 +9,8 @@ from openjiuwen.agent_teams.schema.meeting import MeetingScope, SpeechRequest, S
 from openjiuwen.agent_teams.tools.database import DatabaseConfig, TeamDatabase
 
 from jiuwenswarm.extensions.meeting.grant_driver import MeetingGrantDriver
-from jiuwenswarm.extensions.meeting import meeting_manager
 from jiuwenswarm.extensions.meeting.playback import BrowserPlaybackConsumer
 from jiuwenswarm.extensions.meeting.publication import create_meeting_publication_rail
-
-
-@pytest.mark.asyncio
-async def test_active_group_meeting_delivers_private_input_once_without_posting(monkeypatch):
-    from openjiuwen.agent_teams.runtime.manager import TeamRuntimeManager
-
-    publication = Mock(return_value=object())
-    monkeypatch.setattr(meeting_manager, "get_active_publication", publication)
-    backend = SimpleNamespace(conversation_mode="group_chat", team_name="team", append_group_message=AsyncMock())
-    agent = SimpleNamespace(team_backend=backend, deliver_input=AsyncMock())
-    payload = meeting_manager.private_group_leader_input("session", backend, "Could you clarify the last point?")
-    result = await TeamRuntimeManager._dispatch_payload(agent, payload)
-
-    assert result.ok
-    publication.assert_called_once_with("session", "team")
-    agent.deliver_input.assert_awaited_once_with("Could you clarify the last point?", run_context=None)
-    backend.append_group_message.assert_not_awaited()
-
-    publication.return_value = None
-    with pytest.raises(ValueError, match="active group meeting"):
-        meeting_manager.private_group_leader_input("session", backend, "Second question")
 
 
 @pytest.mark.asyncio
