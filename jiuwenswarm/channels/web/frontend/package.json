@@ -304,6 +304,7 @@
     "test:connector-api-list-params": "node --test tests/connectorApiListParams.test.mjs",
     "test:connector-store-silent-refresh": "node --test tests/connectorStoreSilentRefresh.test.mjs",
     "test:connector-store-friendly-errors": "node --test tests/connectorStoreFriendlyErrors.test.mjs",
+    "test:connector-store-detail-cache": "node --test tests/connectorStoreDetailCache.test.mjs",
     "test:mcp-unbind-confirm": "node scripts/test-mcp-unbind-confirm.mjs",
     "test:host-oauth-connector-modal": "node --test tests/hostOAuthConnectorModal.test.mjs",
     "test:cli-auth-modal": "node --test tests/cliAuthModal.test.mjs",
