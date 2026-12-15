@@ -98,9 +98,6 @@ elif ! security find-identity -v -p codesigning | grep -q "$SIGN_IDENTITY"; then
 fi
 
 printf '[1/9] Install Python dependencies (uv sync --extra dev)...\n'
-echo "[build] Refreshing JiuwenMemory from release/0.2.3..."
-uv lock --upgrade-package jiuwenmemory \
-  --default-index https://repo.huaweicloud.com/repository/pypi/simple
 uv sync --extra dev
 
 printf '\n[2/9] Build frontend (jiuwenswarm/channels/web/frontend)...\n'
