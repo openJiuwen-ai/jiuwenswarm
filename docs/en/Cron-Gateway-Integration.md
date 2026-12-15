@@ -1,0 +1,9 @@
+# Scheduled execution and Gateway integration
+
+This integration is separate from the remaining fixes in [Swarm !12509](https://gitcode.com/openJiuwen/jiuwenswarm/merge_requests/12509). Merge that fix PR first, then integrate this dependency update. It also requires the producer fix in [Gateway !908](https://gitcode.com/openJiuwen/agent-gateway/merge_requests/908). It addresses !12161 item 2 and the corresponding missing timeout/trusted identity supplement in #8454.
+
+The formal Git dependency pins published `alan_cheng/agent-gateway` commit `d75cbc8900791d4330f2f9677e2a20e5afb68118`. Switch to an official revision containing the fix after Gateway integration. Deployments retain the previous Gateway dependency until this update is merged, allowing the other fixes to ship first.
+
+After allocating the execution session, Gateway includes the effective task `timeout_seconds` and job/run identity in both cron contexts. With the same `JIUWENSWARM_CRON_RUN_SECRET` configured on both services, the existing v1 HMAC binds run/job/session. Without a valid token, budgets may be tightened but checkpoints must not be mutated. The token does not authenticate arbitrary additional metadata; budgets remain capped by server policy.
+
+`tests/integration/agentserver/test_cron_gateway_transport.py` depends on the stream guard and test fixture in !12509 and must not merge before it. The real scheduler sends requests over loopback WS and enterprise REST/SSE into the actual Swarm decoder/facade. Tests verify trusted identity, a stricter server deadline, one terminal error, a tripped ledger, and SQLite quarantine retaining original data. The task budget is 60 seconds and the test server policy is 0.2 seconds. Auxiliary session allocation and model work use isolated doubles; this is not production model, remote database or mTLS deployment acceptance.

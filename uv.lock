@@ -98,7 +98,7 @@ wheels = [
 [[package]]
 name = "agent-gateway"
 version = "0.0.1"
-source = { git = "https://gitcode.com/openJiuwen/agent-gateway.git?rev=1c6d22c8b4a572534aa69452ad539ced1c22fad3#1c6d22c8b4a572534aa69452ad539ced1c22fad3" }
+source = { git = "https://gitcode.com/alan_cheng/agent-gateway.git?rev=d75cbc8900791d4330f2f9677e2a20e5afb68118#d75cbc8900791d4330f2f9677e2a20e5afb68118" }
 dependencies = [
     { name = "ag-ui-protocol" },
     { name = "aiohttp" },
@@ -7666,8 +7666,8 @@ requires-dist = [
     { name = "a2ui-agent-sdk", marker = "extra == 'harmony'", specifier = "==0.2.1" },
     { name = "a4p", specifier = "==0.1.0" },
     { name = "a4p", marker = "extra == 'harmony'", specifier = "==0.1.0" },
-    { name = "agent-gateway", git = "https://gitcode.com/openJiuwen/agent-gateway.git?rev=1c6d22c8b4a572534aa69452ad539ced1c22fad3" },
-    { name = "agent-gateway", marker = "extra == 'harmony'", git = "https://gitcode.com/openJiuwen/agent-gateway.git?rev=1c6d22c8b4a572534aa69452ad539ced1c22fad3" },
+    { name = "agent-gateway", git = "https://gitcode.com/alan_cheng/agent-gateway.git?rev=d75cbc8900791d4330f2f9677e2a20e5afb68118" },
+    { name = "agent-gateway", marker = "extra == 'harmony'", git = "https://gitcode.com/alan_cheng/agent-gateway.git?rev=d75cbc8900791d4330f2f9677e2a20e5afb68118" },
     { name = "aiosqlite", specifier = ">=0.22.1,<0.23" },
     { name = "aiosqlite", marker = "extra == 'harmony'", specifier = ">=0.22.1" },
     { name = "anthropic", specifier = ">=0.40.0,<1.0.0" },
