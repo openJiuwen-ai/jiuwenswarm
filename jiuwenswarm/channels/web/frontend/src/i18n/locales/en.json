@@ -6749,6 +6749,8 @@
       "connectTimeout": "Connection timed out. Check that the service is available",
       "unreachable": "Cannot reach the server. Check the address and network",
       "commandNotFound": "Startup command \"{{command}}\" was not found. Check the command or PATH",
+      "notFoundNamed": "Connector \"{{name}}\" was not found on this machine. It may have been removed",
+      "notFound": "The connector was not found on this machine. It may have been removed",
       "handshakeFailed": "MCP handshake failed. Check the connector configuration",
       "invalidConfig": "Invalid connector configuration. Check the address and required fields",
       "connectFailed": "Connection failed. Check the configuration and retry"

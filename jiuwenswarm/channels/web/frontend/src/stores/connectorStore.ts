@@ -93,6 +93,8 @@ interface ConnectorState {
   detailCache: Record<string, ConnectorDetail>;
   isLoading: boolean;
   error: string | null;
+  /** 最近一次 connect/installPackage 失败的原始 wire 错误码；供消费方按 installOutcome 策略判定结果是否未知。 */
+  errorCode: string | null;
   // 成功操作后的反馈文案（连接成功/删除成功等），顶层 index.tsx 订阅它弹绿色 Toast，
   // 和 error 对称——之前只有 error 没有 success，导致注册成功只能靠 UI 跳转暗示，没有明确提示。
   successMessage: string | null;
@@ -243,6 +245,8 @@ interface McpFailureFields {
   command?: string;
   status?: string;
   message?: string;
+  /** Connector name in scope at the failing call site (MCP_NOT_FOUND copy). */
+  name?: string;
 }
 
 function friendlyMcpFailure(fields: McpFailureFields): string {
@@ -280,10 +284,17 @@ function friendlyMcpFailure(fields: McpFailureFields): string {
   if (fields.code === 'MCP_HANDSHAKE_FAILED') return i18n.t('connectorMarket.errors.handshakeFailed');
   if (fields.code === 'MCP_INVALID_CONFIG') return i18n.t('connectorMarket.errors.invalidConfig');
   if (fields.code === 'MCP_CONNECT_FAILED') return i18n.t('connectorMarket.errors.connectFailed');
+  // A connector absent from this machine (e.g. a package references one that
+  // was never installed): the raw backend text is English, map to actionable copy.
+  if (fields.code === 'MCP_NOT_FOUND') {
+    return fields.name
+      ? i18n.t('connectorMarket.errors.notFoundNamed', { name: fields.name })
+      : i18n.t('connectorMarket.errors.notFound');
+  }
   return fields.message ?? ''; // 兜底：非 CLI 边界失败，展示原文
 }
 
-function friendlyCliError(error: unknown): string {
+function friendlyCliError(error: unknown, name?: string): string {
   if (!(error instanceof Error)) return String(error);
   const payload = (error as WebError).payload as
     | { runtime?: string; install_cmd?: string; command?: string; status?: string }
@@ -295,7 +306,14 @@ function friendlyCliError(error: unknown): string {
     command: payload?.command,
     status: payload?.status,
     message: error.message,
+    name,
   });
+}
+
+/** 取失败对象上的 wire 错误码；无码返回 null。settle 据此按 installOutcome 策略判定结果是否未知。 */
+function failureCodeOf(error: unknown): string | null {
+  const code = (error as WebError | undefined)?.code;
+  return typeof code === 'string' && code.trim() ? code.trim() : null;
 }
 
 // 连接、断开或删除完成后补一次快速刷新，将乐观更新校准为后端真实状态。
@@ -365,6 +383,7 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
   detailCache: {},
   isLoading: false,
   error: null,
+  errorCode: null,
   successMessage: null,
   noticeMessage: null,
   busyMap: {},
@@ -469,6 +488,7 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
     set((state) => ({
       busyMap: { ...state.busyMap, [assetId]: 'install' },
       error: null,
+      errorCode: null,
     }));
     try {
       const sourceId =
@@ -540,6 +560,7 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
                 command: connectResult.command,
                 status: connectResult.status,
                 message: connectResult.error,
+                name: runtimeName,
               }),
             }
           : {}),
@@ -554,7 +575,9 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
     } catch (error) {
       set((state) => ({
         busyMap: { ...state.busyMap, [assetId]: undefined },
-        error: error instanceof Error ? error.message : String(error),
+        // settle 直接消费 store.error：安装失败也必须写映射好的成品文案，不透后端原文。
+        error: friendlyCliError(error),
+        errorCode: failureCodeOf(error),
       }));
       scheduleQuickRefresh(get);
       return null;
@@ -618,6 +641,7 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
       ...patchConnectionAll(state, name, 'connecting'),
       busyMap: { ...state.busyMap, [name]: 'connect' },
       error: null,
+      errorCode: null,
     }));
     try {
       const response = await connectorApi.connect(name);
@@ -641,7 +665,8 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
       set((state) => ({
         ...patchConnectionAll(state, name, 'error'),
         busyMap: { ...state.busyMap, [name]: undefined },
-        error: friendlyCliError(error),
+        error: friendlyCliError(error, name),
+        errorCode: failureCodeOf(error),
       }));
       scheduleQuickRefresh(get);
       return null;
@@ -665,6 +690,7 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
       set((state) => ({
         busyMap: { ...state.busyMap, [name]: undefined },
         error: error instanceof Error ? error.message : String(error),
+        errorCode: failureCodeOf(error),
       }));
       scheduleQuickRefresh(get);
     }
@@ -691,6 +717,7 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
       set((state) => ({
         busyMap: { ...state.busyMap, [name]: undefined },
         error: error instanceof Error ? error.message : String(error),
+        errorCode: failureCodeOf(error),
       }));
       scheduleQuickRefresh(get);
       return false;
@@ -721,7 +748,7 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
       set((state) => ({
         ...patchConnectionAll(state, name, 'error'),
         busyMap: { ...state.busyMap, [name]: undefined },
-        error: friendlyCliError(error),
+        error: friendlyCliError(error, name),
       }));
       scheduleQuickRefresh(get);
       return null;
@@ -735,7 +762,7 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
       set((state) => ({
         ...patchConnectionAll(state, name, 'error'),
         busyMap: { ...state.busyMap, [name]: undefined },
-        error: friendlyCliError(error),
+        error: friendlyCliError(error, name),
       }));
       scheduleQuickRefresh(get);
       return null;
@@ -819,7 +846,7 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
       set((state) => ({
         connectors: patchConnection(state.connectors, params.name, 'error'),
         myConnectors: patchConnection(state.myConnectors, params.name, 'error'),
-        error: friendlyCliError(error),
+        error: friendlyCliError(error, params.name),
       }));
       void get().loadList('local');
       return null;
@@ -853,14 +880,14 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
       set((state) => ({
         ...patchConnectionAll(state, name, 'error'),
         busyMap: { ...state.busyMap, [name]: undefined },
-        error: friendlyCliError(error),
+        error: friendlyCliError(error, name),
       }));
       scheduleQuickRefresh(get);
       return null;
     }
   },
 
-  clearError: () => set({ error: null }),
+  clearError: () => set({ error: null, errorCode: null }),
   clearSuccess: () => set({ successMessage: null }),
   clearNotice: () => set({ noticeMessage: null }),
 }));
