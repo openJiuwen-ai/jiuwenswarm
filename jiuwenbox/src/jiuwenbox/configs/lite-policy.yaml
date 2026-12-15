@@ -126,12 +126,10 @@ namespace:
   # user:
   #   true: create a new user namespace
   #   false: reuse the current user namespace
-  # A user namespace lets bwrap set up the sandbox without SYS_ADMIN.
-  # On kernels with apparmor_restrict_unprivileged_userns=1 the sidecar
-  # must bind a confined AppArmor profile (see agent-runtime) so the
-  # namespace can be created. This is one of several required conditions,
-  # not the sole cause of the earlier setup failures.
-  user: true
+  # The one-shot engine builds its own namespace policy and always runs the
+  # sandbox in a user namespace; this field is not forwarded to the engine.
+  # Keep the enterprise default here.
+  user: false
 
   # pid:
   #   true: create a new PID namespace

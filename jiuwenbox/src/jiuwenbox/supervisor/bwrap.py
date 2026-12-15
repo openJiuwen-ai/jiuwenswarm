@@ -143,7 +143,9 @@ class BwrapConfig:
     remount_ro: list[str] = field(default_factory=list)
     dev_path: str = "/dev"
     proc_path: str = "/proc"
-    bind_proc: bool = False  # lite runtime: bind existing /proc instead of fresh procfs
+    # Generic mount option: bind an existing procfs instead of mounting a
+    # fresh one. Callers decide when to enable it; default keeps --proc.
+    bind_proc: bool = False
 
     # seccomp
     seccomp_fd: int | None = None
@@ -166,13 +168,6 @@ class BwrapConfig:
         cls._apply_filesystem(cfg, policy.filesystem_policy)
         cls._apply_process(cfg, policy.process)
         cls._apply_namespace(cfg, policy.namespace)
-        # A confined sidecar (no SYS_ADMIN, aa_restrict=1) cannot mount a
-        # fresh procfs in a nested user namespace. Reusing the container's
-        # /proc weakens process-view isolation, so scope it strictly to the
-        # lite runtime with an explicit user namespace. Requests cannot turn
-        # this on, there is no fallback if the bind fails, and every failure
-        # is surfaced. process/full sandboxes keep their native --proc.
-        cfg.bind_proc = cfg.unshare_user and policy.runtime == "lite"
         cls._apply_capabilities(cfg, policy.capabilities)
         cls._apply_network(cfg, policy.network)
         cls._apply_environment(cfg, policy.environment)
@@ -474,11 +469,8 @@ class BwrapConfig:
         for src, dst in root_rw_binds:
             args.extend(["--bind", src, dst])
 
-        # mount /proc and /dev
-        # Bind the container's existing /proc instead of a
-        # fresh procfs. A confined (non-SYS_ADMIN) sidecar cannot satisfy the
-        # kernel's masked-/proc check for a fresh proc mount in a nested userns;
-        # binding avoids that check (equivalent to weaker-nested-sandbox).
+        # mount /proc and /dev: bind_proc reuses an existing procfs (the
+        # caller's choice); otherwise bwrap mounts a fresh one.
         if self.bind_proc:
             args.extend(["--bind", self.proc_path, self.proc_path])
         else:

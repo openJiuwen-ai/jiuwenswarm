@@ -29,11 +29,8 @@ def build_mounts(config: dict, plan: dict) -> BwrapConfig:
     ]
     filesystem.bind_mounts = _unique_binds(filesystem.bind_mounts)
     uid, gid = plan["identity"]
-    # This exec path builds the policy by hand rather than loading the
-    # policy file. Keep the lite runtime identifier so BwrapConfig.from_policy
-    # applies the same scoped /proc decision as the warm-pool path.
     policy = SecurityPolicy(
-        name="lite", runtime="lite", filesystem_policy=filesystem,
+        name="lite", filesystem_policy=filesystem,
         process=ProcessPolicy(run_as_user=str(uid), run_as_group=str(gid)),
     )
     bwrap = BwrapConfig.from_policy(policy, [])
@@ -45,6 +42,11 @@ def build_mounts(config: dict, plan: dict) -> BwrapConfig:
     bwrap.uid, bwrap.gid = uid, gid
     bwrap.unshare_net = plan["mode"] != "host"
     bwrap.unshare_cgroup = False
+    # Reuse the container's procfs for userns sandboxes. A masked /proc can
+    # make the kernel reject a fresh proc mount in a nested user namespace;
+    # binding sidesteps that check but exposes other processes in this
+    # container, so it stays scoped to this enclio-built (userns) sandbox.
+    bwrap.bind_proc = bwrap.unshare_user
     bwrap.cap_drop = ["ALL"]
     bwrap.as_pid_1 = True
 
