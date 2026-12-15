@@ -71,36 +71,50 @@ export function PluginDetailPage({ id, onBack, fromMy, onDeleted, onUse, onUseEx
   const [uninstalling, setUninstalling] = useState(false);
   const [detailLoading, setDetailLoading] = useState(!detail);
   const [detailLoadFailed, setDetailLoadFailed] = useState(false);
-  const requestSeqRef = useRef(0);
-  const activeRequestIdRef = useRef<string | null>(null);
+  const detailRequestRef = useRef<{ seq: number; activeId: string | null }>({ seq: 0, activeId: null });
+  const hadDetailRef = useRef(Boolean(detail));
   const deletedRef = useRef(false);
 
   const requestDetail = useCallback(() => {
-    const seq = ++requestSeqRef.current;
-    activeRequestIdRef.current = id;
+    const seq = ++detailRequestRef.current.seq;
+    detailRequestRef.current.activeId = id;
     setDetailLoading(true);
     setDetailLoadFailed(false);
     void loadDetail(id).then((loaded) => {
-      if (requestSeqRef.current !== seq) return;
-      activeRequestIdRef.current = null;
+      if (detailRequestRef.current.seq !== seq) return;
+      detailRequestRef.current.activeId = null;
+      const populated = loaded && Boolean(usePluginPackageStore.getState().detailCache[id]);
       setDetailLoading(false);
-      setDetailLoadFailed(!loaded);
+      setDetailLoadFailed(!populated);
     });
   }, [id, loadDetail]);
 
   useEffect(() => {
     deletedRef.current = false;
+    hadDetailRef.current = Boolean(usePluginPackageStore.getState().detailCache[id]);
     requestDetail();
     return () => {
-      requestSeqRef.current += 1;
-      activeRequestIdRef.current = null;
+      detailRequestRef.current.seq += 1;
+      detailRequestRef.current.activeId = null;
     };
-  }, [requestDetail]);
+  }, [id, requestDetail]);
 
-  // Reload the active detail page when store actions (such as install or
-  // replacement confirmation) invalidate detailCache while the view stays open.
+  // Reload once when detail transitions from populated to missing because a store
+  // action (such as install or replacement confirmation) cleared detailCache.
   useEffect(() => {
-    if (!detail && !detailLoading && !detailLoadFailed && !uninstalling && !deletedRef.current && activeRequestIdRef.current !== id) {
+    if (detail) {
+      hadDetailRef.current = true;
+      return;
+    }
+    if (
+      hadDetailRef.current &&
+      !detailLoading &&
+      !detailLoadFailed &&
+      !uninstalling &&
+      !deletedRef.current &&
+      detailRequestRef.current.activeId !== id
+    ) {
+      hadDetailRef.current = false;
       requestDetail();
     }
   }, [detail, detailLoading, detailLoadFailed, uninstalling, id, requestDetail]);

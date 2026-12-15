@@ -259,3 +259,62 @@ test('从我的扩展卸载成功后不再对已删除插件重拉详情', async
   assert.equal(deleted, 1);
   assert.equal(showCalls, 1, '我的扩展卸载删除缓存后不应触发多余的 show 请求');
 });
+
+test('切换插件 id 时丢弃旧的在飞 show 失败回调，不误覆盖新详情页状态', async () => {
+  const firstGate = deferred();
+  let nextRejectFirst = true;
+  globalThis.__webRequestImpl = async (method, params) => {
+    if (method === 'plugin_packages.show') {
+      showCalls += 1;
+      if (params?.id === PLUGIN_ID) {
+        await firstGate.promise;
+        if (nextRejectFirst) {
+          nextRejectFirst = false;
+          throw new Error('stale failure');
+        }
+        return { package: DETAIL };
+      }
+      return { package: { ...DETAIL, id: params?.id, displayName: 'Plugin B' } };
+    }
+    return { success: true };
+  };
+
+  await act(async () => {
+    rootEl.render(React.createElement(PluginDetailPage, { id: PLUGIN_ID, onBack: () => {} }));
+  });
+  await act(async () => {
+    rootEl.render(React.createElement(PluginDetailPage, { id: 'plug-b', onBack: () => {} }));
+  });
+  await flush();
+  assert.equal(q('connector-market-plugin-detail-name')?.textContent, 'Plugin B');
+
+  await act(async () => { firstGate.resolve(); });
+  await flush();
+  assert.equal(q('connector-market-plugin-detail-state'), null, '陈旧请求的失败回调不得污染当前详情页');
+  assert.equal(q('connector-market-plugin-detail-name')?.textContent, 'Plugin B');
+});
+
+test('loadDetail 返回 true 但未写入 detailCache[id] 时落入失败态而不循环重发 show', async () => {
+  const originalLoadDetail = usePluginPackageStore.getState().loadDetail;
+  let customLoadCalls = 0;
+  usePluginPackageStore.setState({
+    loadDetail: async () => {
+      customLoadCalls += 1;
+      return true;
+    },
+  });
+  try {
+    await renderDetail();
+    await flush();
+    assert.equal(customLoadCalls, 1, '不得因 detailCache[id] 仍为空而陷入自激重发循环');
+    const stateBody = q('connector-market-plugin-detail-state-body');
+    assert.ok(stateBody);
+    assert.equal(
+      stateBody.querySelector('[role="alert"]')?.textContent,
+      i18next.t('connectorMarket.common.loadFailed'),
+    );
+    assert.ok(stateBody.querySelector('button'), '应展示可点击的重试按钮');
+  } finally {
+    usePluginPackageStore.setState({ loadDetail: originalLoadDetail });
+  }
+});
