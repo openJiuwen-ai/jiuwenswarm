@@ -1104,11 +1104,12 @@ function resolveLogoSvg() {
 }
 
 function resolveIconPath() {
-  const bundledIcon = path.join(__dirname, process.platform === 'win32' ? 'logo.ico' : 'logo.icns');
+  const iconFile = { win32: 'logo.ico', linux: 'logo.png', darwin: 'logo.icns' }[process.platform] || 'logo.ico';
+  const bundledIcon = path.join(__dirname, iconFile);
   if (fsSync.existsSync(bundledIcon)) return bundledIcon;
-  const publicIcon = path.join(__dirname, '..', '..', 'web', 'frontend', 'public', process.platform === 'win32' ? 'logo.ico' : 'logo.icns');
+  const publicIcon = path.join(frontendDir(), 'public', process.platform === 'linux' ? 'favicon.png' : iconFile);
   if (fsSync.existsSync(publicIcon)) return publicIcon;
-  const fallback = path.join(__dirname, '..', '..', 'web', 'frontend', 'public', 'logo.ico');
+  const fallback = path.join(frontendDir(), 'public', 'logo.ico');
   return fsSync.existsSync(fallback) ? fallback : undefined;
 }
 

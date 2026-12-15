@@ -696,6 +696,11 @@ jiuwenswarm/channels/desktop/ zhangxinchen
 jiuwenswarm/common/_build_config.py zhangxinchen
 scripts/build-electron-exe.ps1 zhangxinchen
 scripts/build-electron-exe.sh zhangxinchen
+scripts/build-electron-linux.sh zhangxinchen
+scripts/build-linux-deb.sh zhangxinchen
+scripts/electron-linux.Dockerfile zhangxinchen
+scripts/electron-linux.Dockerfile.dockerignore zhangxinchen
+scripts/linux/ zhangxinchen
 scripts/build-exe.bat zhangxinchen
 scripts/build-exe.ps1 zhangxinchen
 scripts/installer-electron.iss zhangxinchen
