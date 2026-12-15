@@ -1263,17 +1263,17 @@ def test_execution_error_recovers_safe_reason_from_provider_failure(field):
 
     for frame in (chunk, SimpleNamespace(**chunk)):
         event = JiuWenSwarmDeepAdapter.parse_stream_chunk(frame)
-        assert event["message"] in {"Model request timed out", "模型请求超时"}
+        assert event["message"] == "ReadTimeout"
         assert event["code"] == "round_execution_error"
         assert "secret" not in str(event)
 
 
-def test_execution_error_preserves_message_and_omits_unrecognized_diagnostics():
+def test_execution_error_preserves_message_and_omits_unsafe_diagnostics():
     payload = {"message": "Session expired", "detail": "ReadTimeout"}
     frame = SimpleNamespace(type="execution.error", payload=payload)
     assert JiuWenSwarmDeepAdapter.parse_stream_chunk(frame)["message"] == "Session expired"
 
-    frame.payload = {"detail": "private diagnostic"}
+    frame.payload = {"detail": "Bearer secret"}
     assert JiuWenSwarmDeepAdapter.parse_stream_chunk(frame)["message"] == "execution error"
 
 
@@ -1289,13 +1289,13 @@ def test_task_failure_projects_the_same_safe_reason_for_sdk_and_dict_frames():
     for frame in frames:
         event = JiuWenSwarmDeepAdapter.parse_stream_chunk(frame)
         assert event["event_type"] == "chat.error"
-        assert event["error"] in {"Model rate limit reached", "模型请求受到限流"}
+        assert event["error"] == "RateLimitError"
 
 
 @pytest.mark.parametrize("text", ["Tool execution timed out after 300s", "任务执行超时", "CLI timeout"])
 def test_unrelated_timeout_is_not_a_model_failure(text):
     payload = SimpleNamespace(type="task_failed", data=[SimpleNamespace(text=text)])
     frame = SimpleNamespace(type="controller_output", payload=payload)
-    assert JiuWenSwarmDeepAdapter.parse_stream_chunk(frame)["error"] in {"Task failed", "任务执行失败"}
+    assert JiuWenSwarmDeepAdapter.parse_stream_chunk(frame)["error"] == text
     event = JiuWenSwarmDeepAdapter.parse_stream_chunk({"type": "execution.error", "payload": {"detail": text}})
-    assert event["message"] == "execution error"
+    assert event["message"] == text

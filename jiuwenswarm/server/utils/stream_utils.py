@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -284,13 +285,23 @@ def task_failure_text(payload: Any) -> str | None:
 
 
 def model_failure_summary(content: object) -> str | None:
-    """Project only recognized diagnostics, never raw provider responses."""
-    from jiuwenswarm.common.i18n import t
-    from jiuwenswarm.common.model_error_messages import classify_model_failure_reason
-    from jiuwenswarm.enterprise.config.preferred_language import configured_preferred_language
+    """Keep the first diagnostic line, excluding headers and provider bodies."""
+    from jiuwenswarm.common.utils import mask_sensitive
 
-    reason = classify_model_failure_reason(content) if isinstance(content, str) else None
-    return t(f"model_failure.{reason}", language=configured_preferred_language()) if reason else None
+    if not isinstance(content, str):
+        return None
+    text = re.sub(r"^(?:\[Retry \d+/\d+\]\s*)+", "", content.strip(), flags=re.I)
+    text = re.sub(r"^(?:\[\d+\]\s*)?model call failed,\s*reason:\s*", "", text, flags=re.I)
+    # Drop the sensitive tail before truncation so partial credentials cannot survive.
+    reason = re.split(
+        r"[\r\n{<\[]|https?://|\b(?:authorization|bearer|cookie|password|secret|sk-[\w-]+)\b|"
+        r"\b(?:[\w-]+[_-])?(?:api[_ -]?key|(?:access[_ -]?)?token)\s*[:=]",
+        text, maxsplit=1, flags=re.I,
+    )[0].strip(" \t:-,;")
+    if not reason:
+        return None
+    reason = mask_sensitive(reason)
+    return reason if len(reason) <= 160 else reason[:159] + "…"
 
 
 def is_model_retry_payload(payload: Any) -> bool:
@@ -306,7 +317,6 @@ def parse_model_retry_notice(payload: Any) -> dict[str, Any] | None:
     from jiuwenswarm.common.i18n import t
     from jiuwenswarm.enterprise.config.preferred_language import configured_preferred_language
 
-    # Only send known categories and counters. Raw diagnostics may contain credentials.
     metadata = {
         key: payload[key]
         for key in ("attempt", "max_attempts", "error_code")

@@ -27,7 +27,6 @@ from urllib.parse import urlparse
 
 __all__ = [
     "BALANCE_ERROR_CODE",
-    "classify_model_failure_reason",
     "humanize_model_error",
     "is_non_retryable_model_error",
     "user_facing_model_error",
@@ -216,31 +215,6 @@ def _classify(text: str) -> str | None:
             return kind
         if _status_matches(text, codes, requires):
             return kind
-    return None
-
-
-def classify_model_failure_reason(content: str) -> str | None:
-    """Return a safe category for Core failure notices, never provider text."""
-    text = content[:_MAX_ERROR_TEXT_CHARS].lower()
-    kind = _classify(text)
-    if kind in (None, "network") and re.search(
-        r"^\s*(?:\[retry \d+/\d+\]\s*)?timeout\s*$"
-        r"|\b(?:api|read|connect|write|pool)timeout(?:error)?\b"
-        r"|\b(?:model|request|read|connect|connection) (?:timed out|timeout)\b"
-        r"|模型(?:调用|请求|响应)?超时",
-        text,
-    ):
-        return "timeout"
-    if kind:
-        return kind
-    # Core may emit an SDK exception name without an HTTP status.
-    for name, category in (
-        ("ratelimiterror", "rate"),
-        ("authenticationerror", "auth"),
-        ("apiconnectionerror", "network"),
-    ):
-        if name in text:
-            return category
     return None
 
 
