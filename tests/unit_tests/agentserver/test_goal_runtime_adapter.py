@@ -1254,3 +1254,34 @@ async def test_record_goal_completed_history_is_idempotent(monkeypatch: pytest.M
         goal_payload={"goal_id": "g2", "status": "active"},
     )
     assert captured == []
+
+
+@pytest.mark.parametrize("field", ["error", "detail"])
+def test_execution_error_recovers_safe_reason_from_provider_failure(field):
+    payload = {"code": "round_execution_error", field: "ReadTimeout: Authorization: Bearer secret"}
+    chunk = {"type": "execution.error", "payload": payload}
+
+    for frame in (chunk, SimpleNamespace(**chunk)):
+        event = JiuWenSwarmDeepAdapter.parse_stream_chunk(frame)
+        assert event["message"] in {"Model request timed out", "模型请求超时"}
+        assert event["code"] == "round_execution_error"
+        assert "secret" not in str(event)
+
+
+def test_execution_error_preserves_message_and_omits_unrecognized_diagnostics():
+    payload = {"message": "Session expired", "detail": "ReadTimeout"}
+    frame = SimpleNamespace(type="execution.error", payload=payload)
+    assert JiuWenSwarmDeepAdapter.parse_stream_chunk(frame)["message"] == "Session expired"
+
+    frame.payload = {"detail": "private diagnostic"}
+    assert JiuWenSwarmDeepAdapter.parse_stream_chunk(frame)["message"] == "execution error"
+
+
+def test_task_failed_dictionary_reaches_chat_error():
+    payload = {"type": "task_failed", "data": [{"text": "RateLimitError"}]}
+    chunk = {"type": "controller_output", "payload": payload}
+
+    for frame in (chunk, SimpleNamespace(**chunk)):
+        event = JiuWenSwarmDeepAdapter.parse_stream_chunk(frame)
+        assert event["event_type"] == "chat.error"
+        assert event["error"] in {"Model rate limit reached", "模型请求受到限流"}

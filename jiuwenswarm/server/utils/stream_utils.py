@@ -270,27 +270,74 @@ def decode_stream_chunk(
     }
 
 
-def _parse_model_retry_notice(payload: Any) -> dict[str, Any] | None:
+def task_failure_text(data: list[Any]) -> str:
+    """Read the controller failure from SDK objects or serialized entries."""
+    error = next(
+        (
+            item.text
+            for item in data
+            if hasattr(item, "text") and str(item.text or "").strip()
+        ),
+        None,
+    )
+    if error is None:
+        error = next(
+            (
+                str(item.get("text"))
+                for item in data
+                if isinstance(item, dict) and str(item.get("text") or "").strip()
+            ),
+            "任务执行失败",
+        )
+    return error
+
+
+def model_failure_summary(content: object) -> str | None:
+    """Project only recognized diagnostics, never raw provider responses."""
+    from jiuwenswarm.common.i18n import t
+    from jiuwenswarm.common.model_error_messages import classify_model_failure_reason
+    from jiuwenswarm.enterprise.config.preferred_language import configured_preferred_language
+
+    reason = classify_model_failure_reason(content)
+    if reason is None:
+        return None
+    return t(f"model_failure.{reason}", language=configured_preferred_language())
+
+
+def is_model_retry_payload(payload: Any) -> bool:
+    """Only Core's explicit retry flag identifies a synthetic llm_output."""
+    return isinstance(payload, dict) and payload.get("retrying") is True
+
+
+def parse_model_retry_notice(payload: Any) -> dict[str, Any] | None:
     """Project Core retry diagnostics as status, never assistant answer text."""
-    if not isinstance(payload, dict) or payload.get("retrying") is not True:
+    if not is_model_retry_payload(payload):
         return None
 
-    # Core logs the provider error before emitting this synthetic llm_output.
-    # Keep only numeric retry metadata on the wire; the raw error can contain
-    # a large provider response and is not part of the model's answer.
+    from jiuwenswarm.common.i18n import t
+    from jiuwenswarm.enterprise.config.preferred_language import configured_preferred_language
+
+    # Only send known categories and counters. Raw diagnostics may contain credentials.
     metadata = {
         key: payload[key]
         for key in ("attempt", "max_attempts", "error_code")
         if type(payload.get(key)) is int and payload[key] > 0
     }
-    content = "Model call failed; retrying"
+    count = ""
     if "attempt" in metadata and "max_attempts" in metadata:
-        content += f" ({metadata['attempt']}/{metadata['max_attempts']})"
+        count = f"{metadata['attempt']}/{metadata['max_attempts']}"
+    reason = model_failure_summary(payload.get("content"))
+    if reason:
+        language = configured_preferred_language()
+        counter = f"（{count}）" if language == "zh" else f" ({count})"
+        content = t("model_retry.notice", language=language, reason=reason, counter=counter if count else "")
+    else:
+        content = f"Model call failed; retrying ({count})." if count else "Model call failed; retrying."
     return {
         "event_type": "chat.notice",
         "notice_type": "model_retry",
         "level": "warning",
-        "content": content + ".",
+        "content": content,
         "retrying": True,
         **metadata,
     }
@@ -314,7 +361,7 @@ def _parse_dict_chunk(chunk: dict[str, Any], _has_streamed_content: bool) -> dic
     if "type" in chunk:
         event_type = chunk.get("type")
         if event_type == "llm_output":
-            retry_notice = _parse_model_retry_notice(chunk.get("payload"))
+            retry_notice = parse_model_retry_notice(chunk.get("payload"))
             if retry_notice is not None:
                 return retry_notice
         if event_type == "tool_call":
@@ -429,27 +476,11 @@ def _parse_typed_chunk(chunk: Any, _has_streamed_content: bool) -> dict[str, Any
             data = getattr(payload, "data", None)
             if data is None and isinstance(payload, dict):
                 data = payload.get("data", [])
-            error = next(
-                (
-                    item.text
-                    for item in data
-                    if hasattr(item, "text") and str(item.text or "").strip()
-                ),
-                None,
-            )
-            if error is None:
-                error = next(
-                    (
-                        str(item.get("text"))
-                        for item in data
-                        if isinstance(item, dict) and str(item.get("text") or "").strip()
-                    ),
-                    "任务执行失败",
-                )
+            error = task_failure_text(data or [])
             return {"event_type": "chat.error", "error": error}
 
     if chunk_type == "llm_output":
-        retry_notice = _parse_model_retry_notice(payload)
+        retry_notice = parse_model_retry_notice(payload)
         if retry_notice is not None:
             return retry_notice
         content = (
