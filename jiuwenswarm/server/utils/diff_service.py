@@ -259,7 +259,7 @@ class DiffService:
         while i < len(history):
             record = history[i]
 
-            if record["role"] == "user":
+            if record.get("role") == "user":
                 turn_start = record["timestamp"]
                 # Use next user message timestamp as turn end boundary.
                 # A turn logically spans from one user message to the next,
@@ -729,7 +729,7 @@ class DiffService:
     ) -> float | None:
         """查找下次用户消息时间."""
         for j in range(user_index + 1, len(history)):
-            if history[j]["role"] == "user":
+            if history[j].get("role") == "user":
                 return history[j]["timestamp"]
         return None
 
