@@ -60,6 +60,56 @@ _FILE_CONTENT_BLOCK_RE = re.compile(
 )
 _HISTORY_CURSOR_VERSION = 1
 _HISTORY_CURSOR_READ_BLOCK_BYTES = 64 * 1024
+# Turn-boundary absorb cap: a pathological single turn must not drag one page
+# into scanning the whole file. Pages still split normally above this budget.
+_HISTORY_TURN_ALIGN_MAX_RECORDS = 500
+
+
+def _is_turn_opening_user_record(record: dict[str, Any]) -> bool:
+    """True when a restorable history row opens a new conversation turn.
+
+    A page that stops in the middle of a turn leaves the frontend ``任务用时``
+    computed from a truncated span; scrolling up later reveals the turn head
+    and the displayed duration jumps. Pages therefore keep absorbing the
+    boundary turn until its opening user row joins the page. Supplemental
+    steering rows (supplemental inputs) belong to the running turn and do not
+    open one; they may be nested in the top-level record or its event payload.
+    """
+    role = record.get("role")
+    if role not in ("user", "human"):
+        return False
+    payload = record.get("event_payload") if isinstance(record.get("event_payload"), dict) else record
+    for source in (record, payload):
+        if source.get("supplemental_input") or source.get("is_supplemental_input"):
+            return False
+    return True
+
+
+_PROBE_TURN_OPENING_USER_ROW = {
+    "role": "user",
+    "content": "probe",
+    "event_type": "",
+    "channel_id": "web",
+}
+
+
+def _predicate_accepts_turn_opening_user_row(
+    is_restorable: Callable[[dict[str, Any]], bool],
+) -> bool:
+    """Whether ``is_restorable`` could ever accept a plain turn-opening user row.
+
+    Callers whose predicate structurally rejects user rows (session messaging's
+    assistant-only final-answer reader, subagent replay filters, ...) can never
+    close the boundary turn, so turn-boundary alignment would only burn its
+    absorb budget scanning rows they will drop. Probing a synthetic plain user
+    row up front lets such callers skip alignment entirely. The probe is
+    heuristic by design: a False answer only disables alignment (pre-change
+    pagination behavior), never changes which rows a page returns.
+    """
+    try:
+        return bool(is_restorable(_PROBE_TURN_OPENING_USER_ROW))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 class InvalidHistoryCursor(ValueError):
@@ -1299,12 +1349,22 @@ def read_history_cursor_page(
     is_restorable: Callable[[dict[str, Any]], bool],
     subagent_id: str | None = None,
     read_block_bytes: int = _HISTORY_CURSOR_READ_BLOCK_BYTES,
+    align_turn_boundaries: bool = False,
 ) -> dict[str, Any]:
     """Read one newest-to-oldest JSONL batch from a fixed file snapshot.
 
     The initial call drains already-enqueued writes before fixing ``snapshot_end``.
     Later calls validate the same file identity and never inspect appended bytes.
     Repeated calls with the same cursor are therefore idempotent.
+
+    ``align_turn_boundaries`` keeps absorbing the boundary turn after the
+    limit is reached until its opening user row joins the page, so each page
+    carries whole turns (the web frontend's per-turn「任务用时」is then stable
+    while older batches are revealed). It is opt-in: only interactive history
+    replay passes it; programmatic readers (session messaging) keep plain
+    limit pagination. When enabled, two guards bound the extra scan: the
+    caller's ``is_restorable`` must be able to accept a plain user row at all,
+    and the bytes scanned past the page limit stay within one read block.
     """
     normalized_session_id = (session_id or "").strip()
     normalized_subagent_id = (subagent_id or "").strip() or None
@@ -1379,6 +1439,30 @@ def read_history_cursor_page(
             next_position = start_position
             has_more = False
             bytes_read = [0]
+            # Alignment probe: the boundary turn can only be closed by a user
+            # row the caller's is_restorable would accept. Predicates that
+            # never do (e.g. session messaging's assistant-only final-answer
+            # reader) would otherwise absorb the full 500-record budget on
+            # every page while holding the module-level FILE_LOCK — an ~11x
+            # read/parse amplification for that caller — so skip alignment.
+            alignment_enabled = (
+                align_turn_boundaries
+                and _predicate_accepts_turn_opening_user_row(is_restorable)
+            )
+            align_bytes_budget = read_block_bytes
+            align_bytes_budget_base = -1
+
+            def _absorb(item: dict[str, Any]) -> None:
+                content = item.get("content")
+                if (
+                    item.get("role") in {"user", "human"}
+                    and isinstance(content, str)
+                    and "<file-content" in content
+                ):
+                    item = dict(item)
+                    item["content"] = collapse_file_content_blocks(content)
+                records.append(item)
+
             with path.open("rb") as fh:
                 for raw_line, line_start, line_end in _iter_reverse_jsonl_lines(
                     fh,
@@ -1402,19 +1486,41 @@ def read_history_cursor_page(
                     if not isinstance(item, dict) or not is_restorable(item):
                         continue
                     if len(records) >= limit:
+                        if align_bytes_budget_base < 0:
+                            # First row past the limit: budget the alignment
+                            # scan from the bytes consumed to reach the page.
+                            align_bytes_budget_base = bytes_read[0]
+                        # Turn-boundary alignment: a page whose oldest row is
+                        # not a turn-opening user row stops mid-turn, so the
+                        # frontend per-turn duration (「任务用时」) is computed
+                        # from a truncated span and jumps when the next batch
+                        # is revealed while scrolling. Keep absorbing rows of
+                        # the boundary turn until its user row joins the page.
+                        # Two guards bound the extra work: the predicate must
+                        # be able to accept a user row at all (probed up
+                        # front), and the scan increment past the limit must
+                        # stay within one read block so a turn whose opener is
+                        # unrestorable (e.g. filtered team-mode rows) or a
+                        # pathological turn cannot hold FILE_LOCK for an
+                        # unbounded scan.
+                        if records and _is_turn_opening_user_record(records[-1]):
+                            # Already aligned on a turn head: this older row
+                            # opens the next page instead.
+                            has_more = True
+                            next_position = line_end
+                            break
+                        if (
+                            alignment_enabled
+                            and len(records) < limit + _HISTORY_TURN_ALIGN_MAX_RECORDS
+                            and bytes_read[0] <= align_bytes_budget_base + align_bytes_budget
+                        ):
+                            _absorb(item)
+                            continue
                         has_more = True
                         next_position = line_end
                         break
 
-                    content = item.get("content")
-                    if (
-                        item.get("role") in {"user", "human"}
-                        and isinstance(content, str)
-                        and "<file-content" in content
-                    ):
-                        item = dict(item)
-                        item["content"] = collapse_file_content_blocks(content)
-                    records.append(item)
+                    _absorb(item)
 
             next_cursor = None
             if has_more:
