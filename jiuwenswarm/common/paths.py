@@ -50,7 +50,7 @@ PVC/NFS，跨 Pod 存活），系统数据留在数据根原位（企业版不�
     │   │           └── {built_in,local}/   内置/本地两个来源桶
     │   ├── .agent_teams/               【个人版专属】 团队名册/任务/工作区
     │   ├── .agent_history/             【个人版专属】 工具历史
-    │   ├── runtime_state/              【个人版专属】 每会话运行态快照
+    │   ├── runtime_state/              【通用】每会话运行态快照（<sid>.yaml）+ 【个人版专属】 Electron 壳心跳
     │   ├── profile_{tk}/               【企业版专属】 企业版租户工作空间（租户隔离，内含各自的：）
     │   │   ├── agent/                          agent 根（结构与个人版 profile/agent/ 相同）
     │   │   ├── .agent_teams/                   该租户的团队名册/任务/工作区
