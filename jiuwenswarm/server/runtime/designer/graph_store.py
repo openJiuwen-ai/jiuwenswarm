@@ -140,8 +140,10 @@ class DesignerGraphStore:
                         normalized = preserve_node_output_refs(normalized, existing)
                         from jiuwenswarm.server.runtime.designer.user_references import (
                             reapply_user_reference_routes,
+                            reconcile_user_reference_removals,
                         )
 
+                        normalized = reconcile_user_reference_removals(normalized, existing) or normalized
                         normalized = reapply_user_reference_routes(normalized, existing) or normalized
                 except (ValueError, OSError):
                     pass

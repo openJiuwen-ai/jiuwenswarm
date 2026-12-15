@@ -239,13 +239,17 @@ class MusicNodeHandler:
             user_reference_audio_path,
         )
 
-        user_audio = user_reference_audio_path(ctx.graph)
-        if user_audio is not None and user_audio.is_file():
-            suffix = user_audio.suffix.lower() or ".mp3"
-            dest = graph_workspace_dir(ctx.graph) / f"{_music_stem(ctx)}_{USER_MUSIC_TOKEN}{suffix}"
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(user_audio, dest)
-            return _audio_result(dest, "music from user audio reference")
+        cfg = node.get("config") if isinstance(node.get("config"), dict) else {}
+        # An explicit node prompt asks for newly generated music; the film's uploaded
+        # audio reference is only the default bed while the node has no prompt.
+        if not str(cfg.get("prompt") or "").strip():
+            user_audio = user_reference_audio_path(ctx.graph)
+            if user_audio is not None and user_audio.is_file():
+                suffix = user_audio.suffix.lower() or ".mp3"
+                dest = graph_workspace_dir(ctx.graph) / f"{_music_stem(ctx)}_{USER_MUSIC_TOKEN}{suffix}"
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(user_audio, dest)
+                return _audio_result(dest, "music from user audio reference")
         return await render_bgm(node, ctx)
 
 
