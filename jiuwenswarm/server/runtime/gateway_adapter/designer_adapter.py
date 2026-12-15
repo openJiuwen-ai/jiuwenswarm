@@ -29,7 +29,6 @@ from jiuwenswarm.common.schema.designer_graph import (
     GRAPH_SOURCE_MANUAL,
     SCHEMA_VERSION,
     DesignerGraphValidationError,
-    apply_graph_patch,
     new_graph_id,
     normalize_execution_graph,
     utc_now_ms,
@@ -1278,57 +1277,11 @@ def _patch_graph(params: dict[str, Any]) -> tuple[dict[str, Any] | None, str | N
                     node["config"] = cfg
                     stamped.append(node)
                 raw_patch = {**raw_patch, "upsert_nodes": stamped}
-        if isinstance(raw_patch, dict):
-            from jiuwenswarm.server.runtime.designer.user_references import (
-                remove_user_references,
-                user_reference_ids_for_node_ids,
-            )
+        from jiuwenswarm.server.runtime.designer.user_references import (
+            apply_reference_aware_patch,
+        )
 
-            raw_remove = raw_patch.get("remove_node_ids")
-            if not isinstance(raw_remove, list):
-                raw_remove = (
-                    raw_patch.get("remove_nodes")
-                    if isinstance(raw_patch.get("remove_nodes"), list)
-                    else []
-                )
-            remove_ids = {
-                str(item.get("id") if isinstance(item, dict) else item or "").strip()
-                for item in raw_remove
-            }
-            remove_ids.discard("")
-            ref_ids = user_reference_ids_for_node_ids(graph, remove_ids)
-            if ref_ids:
-                ref_node_ids = {
-                    str(node.get("id") or "").strip()
-                    for node in graph.get("nodes") or []
-                    if isinstance(node, dict)
-                    and str(node.get("id") or "").strip() in remove_ids
-                    and str(
-                        (
-                            node.get("config")
-                            if isinstance(node.get("config"), dict)
-                            else {}
-                        ).get("user_reference_id")
-                        or ""
-                    ).strip()
-                }
-                remove_user_references(graph, ref_ids=ref_ids)
-                cleaned = dict(raw_patch)
-                if isinstance(cleaned.get("remove_node_ids"), list):
-                    cleaned["remove_node_ids"] = [
-                        item
-                        for item in cleaned["remove_node_ids"]
-                        if str(item).strip() not in ref_node_ids
-                    ]
-                if isinstance(cleaned.get("remove_nodes"), list):
-                    cleaned["remove_nodes"] = [
-                        item
-                        for item in cleaned["remove_nodes"]
-                        if str(item.get("id") if isinstance(item, dict) else item or "").strip()
-                        not in ref_node_ids
-                    ]
-                raw_patch = cleaned
-        next_graph = apply_graph_patch(graph, raw_patch)
+        next_graph = apply_reference_aware_patch(graph, raw_patch)
         if video_patch is not None or image_patch is not None:
             update_media_settings(next_graph, video=video_patch, image=image_patch)
         try:

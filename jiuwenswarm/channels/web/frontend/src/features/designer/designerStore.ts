@@ -577,6 +577,8 @@ export const useDesignerStore = create<DesignerStore>((set, get) => ({
     ) {
       ui.closeViewer();
     }
+    // A pending drag or zoom must not turn a deletion into a layout-only save.
+    queuedSaveMode = 'full';
     void get().flushSave();
   },
 
@@ -742,6 +744,14 @@ export const useDesignerStore = create<DesignerStore>((set, get) => ({
       }
       // Edits made while this save was in flight are not in the response; keep them for the next save.
       if (live !== graph) {
+        // Two quick deletions can share a revision. Carry only the acknowledgement
+        // of our own full save forward, without replacing the newer local edits.
+        const revision = saved.metadata?.user_reference_revision;
+        if (mode === 'full' && typeof revision === 'number' &&
+            revision !== graph.metadata?.user_reference_revision &&
+            live.metadata?.user_reference_revision === graph.metadata?.user_reference_revision) {
+          set({ domainGraph: { ...live, metadata: { ...live.metadata, user_reference_revision: revision } } });
+        }
         set({ saveStatus: 'saved' });
         return;
       }

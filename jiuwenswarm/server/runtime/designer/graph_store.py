@@ -132,6 +132,9 @@ class DesignerGraphStore:
             if path.is_file():
                 try:
                     existing = normalize_execution_graph(_read_json(path))
+                except (ValueError, OSError):
+                    existing = None
+                if existing is not None:
                     if layout_only:
                         normalized = apply_incoming_layouts(normalized, existing)
                     else:
@@ -143,10 +146,8 @@ class DesignerGraphStore:
                             reconcile_user_reference_removals,
                         )
 
-                        normalized = reconcile_user_reference_removals(normalized, existing) or normalized
+                        reconcile_user_reference_removals(normalized, existing)
                         normalized = reapply_user_reference_routes(normalized, existing) or normalized
-                except (ValueError, OSError):
-                    pass
             normalized["updated_at"] = utc_now_ms()
             _atomic_write_json(path, dict(normalized))
         return normalized

@@ -18,7 +18,6 @@ from typing import Any
 from jiuwenswarm.common.schema.designer_graph import (
     RUN_TRIGGER_SOURCE_LEADER,
     DesignerExecutionGraph,
-    apply_graph_patch,
 )
 from jiuwenswarm.server.runtime.design.readiness import (
     BAD_REQUEST,
@@ -229,62 +228,15 @@ class StoreNodeSpawner:
         graph = self._store.get_graph(graph_id)
         if graph is None:
             raise ValueError(f"designer graph not found: {graph_id!r}")
-        if isinstance(patch, dict):
-            from jiuwenswarm.server.runtime.designer.user_references import (
-                remove_user_references,
-                user_reference_ids_for_node_ids,
-            )
-
-            raw_remove = patch.get("remove_node_ids")
-            if not isinstance(raw_remove, list):
-                raw_remove = (
-                    patch.get("remove_nodes")
-                    if isinstance(patch.get("remove_nodes"), list)
-                    else []
-                )
-            remove_ids = {
-                str(item.get("id") if isinstance(item, dict) else item or "").strip()
-                for item in raw_remove
-            }
-            remove_ids.discard("")
-            ref_ids = user_reference_ids_for_node_ids(graph, remove_ids)
-            if ref_ids:
-                ref_node_ids = {
-                    str(node.get("id") or "").strip()
-                    for node in graph.get("nodes") or []
-                    if isinstance(node, dict)
-                    and str(node.get("id") or "").strip() in remove_ids
-                    and str(
-                        (
-                            node.get("config")
-                            if isinstance(node.get("config"), dict)
-                            else {}
-                        ).get("user_reference_id")
-                        or ""
-                    ).strip()
-                }
-                remove_user_references(graph, ref_ids=ref_ids)
-                cleaned = dict(patch)
-                if isinstance(cleaned.get("remove_node_ids"), list):
-                    cleaned["remove_node_ids"] = [
-                        item
-                        for item in cleaned["remove_node_ids"]
-                        if str(item).strip() not in ref_node_ids
-                    ]
-                if isinstance(cleaned.get("remove_nodes"), list):
-                    cleaned["remove_nodes"] = [
-                        item
-                        for item in cleaned["remove_nodes"]
-                        if str(item.get("id") if isinstance(item, dict) else item or "").strip()
-                        not in ref_node_ids
-                    ]
-                patch = cleaned
         from jiuwenswarm.server.runtime.designer.story_edit import (
             mark_clip_prompt_edits,
             mark_story_prompt_edits,
         )
+        from jiuwenswarm.server.runtime.designer.user_references import (
+            apply_reference_aware_patch,
+        )
 
-        updated = apply_graph_patch(graph, patch)
+        updated = apply_reference_aware_patch(graph, patch)
         mark_story_prompt_edits(graph, updated)
         mark_clip_prompt_edits(graph, updated)
         return self._save_and_push(graph_id, updated)

@@ -169,7 +169,7 @@ def stamp_creative_intent(
     intent: dict[str, Any] = {
         "mode": MODE_REFERENCE,
         "slots": slots,
-        "video_binding": _video_binding_from_reads(reads),
+        "video_binding": video_binding_from_reads(reads),
     }
     out["creative_intent"] = intent
     return out
@@ -304,7 +304,7 @@ def _carry_intent_fields(target: dict[str, Any], item: dict[str, Any]) -> None:
         target["rationale"] = rationale[:280]
 
 
-def _video_binding_from_reads(reads: list[dict[str, Any]] | None) -> str:
+def video_binding_from_reads(reads: list[dict[str, Any]] | None) -> str:
     """Job-level video binding from classifier rows. Default is multi-ref story."""
     for read in reads or []:
         if not isinstance(read, dict):
