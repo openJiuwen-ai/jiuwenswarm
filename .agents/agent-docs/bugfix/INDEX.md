@@ -483,6 +483,7 @@ generated: true
 | [B_20261207_1500_updater-config-single-source](jiuwenswarm/common/B_20261207_1500_updater-config-single-source.md) | B | 自动更新源配置与恢复默认更新源失效（双份 config.yaml 割裂） | zhuxiangju | 无独立 D：常规缺陷修复，沿用个人版 Gateway 配置独立文件（config/config-gateway.yaml）的既有契约，无独立 D 文档。 |
 | [B_20261208_0917_design-landing-model-validation-draft](jiuwenswarm/channels/web/frontend/B_20261208_0917_design-landing-model-validation-draft.md) | B | 设计欢迎页在模型校验期间丢失编辑 | xiaoxd16 | 无独立 D：修复沿用设计欢迎页首条提示一次提交的既有交互约定。 |
 | [B_20261208_1109_skill-card-export-entry](jiuwenswarm/channels/web/frontend/B_20261208_1109_skill-card-export-entry.md) | B | 「我的技能」卡片缺少导出入口（仅详情页可导出） | zhuxiangju | 无独立 D：常规前端缺陷修复，复用既有统一资产导出（assets.export）与详情页菜单约定，无独立 D 文档。 |
+| [B_20261215_1436_agent-group-connector-install](jiuwenswarm/server/runtime/B_20261215_1436_agent-group-connector-install.md) | B | 专家团成员缺少连接器时导入仍显示已安装 | weichenhao | 无独立 D：依据 GitCode 8164 号工单修复既有导入与安装流程。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-components"></a>
 
@@ -1069,6 +1070,7 @@ generated: true
 | [B_20261203_2358_expert-batch-metadata-off-loop](jiuwenswarm/server/runtime/B_20261203_2358_expert-batch-metadata-off-loop.md) | B | 批量邀请专家团的会话元数据读写移出事件循环 | yuanyujie1993 | 无独立 D：只把 expert_team_batch.py 中已有的同步会话元数据读写移到工作线程（读用 asyncio.to_thread，写在取消时等待完成），不改 team_helpers、锁、协议与读写顺序。 |
 | [B_20261207_0902_swarm-request-latency](jiuwenswarm/server/runtime/session/B_20261207_0902_swarm-request-latency.md) | B | 修复请求中的重复记忆读取、会话装配与 checkpoint 等待 | kdgmpw | 无独立 D：Issue 7860 沿用输入接纳和原生 checkpoint 恢复契约，收缩前台工作量。 |
 | [B_20261210_2036_portal-local-operator-session](jiuwenswarm/server/runtime/B_20261210_2036_portal-local-operator-session.md) | B | 个人版 Local Portal 未签发本机 Operator 会话 | xwh | 无独立 D：修复个人版 Local 连接未按现有 Portal 契约签发本机 Operator 会话的局部缺陷。 |
+| [B_20261215_1436_agent-group-connector-install](jiuwenswarm/server/runtime/B_20261215_1436_agent-group-connector-install.md) | B | 专家团成员缺少连接器时导入仍显示已安装 | weichenhao | 无独立 D：依据 GitCode 8164 号工单修复既有导入与安装流程。 |
 
 <a id="module-jiuwenswarm-server-runtime-agent_adapter"></a>
 
