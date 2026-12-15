@@ -39,6 +39,19 @@ const render = (component, props) => new JSDOM(renderToStaticMarkup(createElemen
 const spinCount = (document) => document.querySelectorAll('.animate-spin').length;
 const pausedCount = (document) => document.querySelectorAll('[data-testid="team-area-task-status-icon"][data-variant="paused"]').length;
 
+test('member task list keeps the current board revision over an older event', () => {
+  const history = event('verify', 'in_progress', { title: 'Initial check', content: 'Budget 200' });
+  const current = task('verify', false, {
+    assignee: 'writer', title: 'Revised check', content: 'Budget 150', status: 'completed', timestamp: 200,
+  });
+  const tasks = buildTaskMap('writer', [], [history], '', [current]);
+  assert.equal(tasks.length, 1);
+  assert.equal(tasks[0].title, current.title);
+  assert.equal(tasks[0].detail, current.content);
+  assert.equal(tasks[0].status, 'completed');
+  assert.equal(spinCount(render(MemberTaskListPanel, { tasks })), 0);
+});
+
 test('member detail preserves the task freeze even when ownership only exists in history', () => {
   const tasks = buildTaskMap('writer', [], [event('write')], '', [task('write', true)]);
   assert.equal(tasks.length, 1);
