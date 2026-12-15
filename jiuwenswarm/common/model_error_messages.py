@@ -27,7 +27,7 @@ from urllib.parse import urlparse
 
 __all__ = [
     "BALANCE_ERROR_CODE",
-    "classify_model_retry_reason",
+    "classify_model_failure_reason",
     "humanize_model_error",
     "is_non_retryable_model_error",
     "user_facing_model_error",
@@ -219,8 +219,8 @@ def _classify(text: str) -> str | None:
     return None
 
 
-def classify_model_retry_reason(content: object) -> str | None:
-    """Return a safe category for Core retry notices, never provider text."""
+def classify_model_failure_reason(content: object) -> str | None:
+    """Return a safe category for Core failure notices, never provider text."""
     if not isinstance(content, str):
         return None
     text = content[:_MAX_ERROR_TEXT_CHARS].lower()
