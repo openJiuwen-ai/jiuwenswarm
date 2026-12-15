@@ -2,7 +2,7 @@
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -76,8 +76,10 @@ async def test_qwen_created_does_not_hide_later_untyped_access_denied(monkeypatc
     ("qwen_omni", "doubao"), ("doubao", "qwen_omni"), ("vllm_omni_ws", "qwen_omni"),
 ])
 async def test_missing_provider_does_not_disable_other_provider(monkeypatch, missing, remaining):
-    from jiuwenswarm.extensions.video_duplex.backend import realtime_gateway, video_live, settings
-    from jiuwenswarm.extensions.video_duplex.extension import VideoDuplexApplicationPlugin
+    from jiuwenswarm.extensions.video_duplex.backend import video_live
+    from jiuwenswarm.extensions.video_duplex.extension import (
+        VideoDuplexApplicationPlugin,
+    )
 
     original_import = realtime_gateway.importlib.import_module
     missing_module = realtime_gateway.__package__ + realtime_gateway.PROVIDER_MODULES[missing]
@@ -138,19 +140,23 @@ async def test_uniform_probe_ends_failed_wait_and_allows_retry(monkeypatch, prov
 
 @pytest.mark.parametrize("failing", [None, "qwen_omni", "doubao", "vllm_omni_ws"])
 async def test_shutdown_finishes_all_provider_cleanup_and_manager_even_after_failure(monkeypatch, failing):
-    from jiuwenswarm.extensions.video_duplex.extension import VideoDuplexApplicationPlugin
+    from jiuwenswarm.extensions.video_duplex.extension import (
+        VideoDuplexApplicationPlugin,
+    )
 
     providers = {name: SimpleNamespace(close=AsyncMock(
         side_effect=RuntimeError("cleanup failed") if name == failing else None,
     )) for name in realtime_gateway.PROVIDER_MODULES}
     monkeypatch.setattr(realtime_gateway, "available_providers", lambda: providers)
-    plugin = VideoDuplexApplicationPlugin(SimpleNamespace())
-    plugin._task_manager = SimpleNamespace(close=AsyncMock())
+    manager = SimpleNamespace(close=AsyncMock())
+    backend = SimpleNamespace(register_video_live_handler=Mock(return_value=manager))
+    plugin = VideoDuplexApplicationPlugin(backend)
+    plugin.bind_web_channel(Mock(), Mock())
     if failing:
         with pytest.raises(RuntimeError, match="cleanup failed"):
             await plugin.shutdown()
     else:
         await plugin.shutdown()
     for provider in providers.values():
-        provider.close.assert_awaited_once_with(plugin._task_manager)
-    plugin._task_manager.close.assert_awaited_once()
+        provider.close.assert_awaited_once_with(manager)
+    manager.close.assert_awaited_once()

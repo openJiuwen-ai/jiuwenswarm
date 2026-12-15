@@ -13,9 +13,15 @@ from typing import TYPE_CHECKING
 import websockets
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from jiuwenswarm.runtime.tool_calls import ToolCall, ToolCallCoordinator, ToolExecutionContext, ToolResult
-from .realtime_tools import qwen_omni_tools
+from jiuwenswarm.runtime.tool_calls import (
+    ToolCall,
+    ToolCallCoordinator,
+    ToolExecutionContext,
+    ToolResult,
+)
+
 from .realtime_gateway import realtime_upstream_error
+from .realtime_tools import qwen_omni_tools
 from .tool_adapters.vllm_omni import VllmOmniConfig, VllmOmniToolAdapter
 
 if TYPE_CHECKING:
@@ -87,14 +93,14 @@ def tools() -> tuple[dict, ...]:
 class ForwardedToolExecution:
     """Wait for a browser RPC receipt without owning its durable business task."""
 
-    def __init__(self, future: asyncio.Future, close: Callable[[], None]) -> None:
-        self.future, self.close = future, close
+    def __init__(self, future: asyncio.Future, remove_pending: Callable[[], None]) -> None:
+        self.future, self.remove_pending = future, remove_pending
 
     async def wait(self) -> ToolResult:
         return await self.future
 
     async def cancel(self, _reason: str) -> None:
-        self.close()
+        self.remove_pending()
         if not self.future.done():
             self.future.cancel()
 
@@ -155,7 +161,7 @@ class DuplexBridgeRegistry:
             await serve_session(
                 websocket, self.manager, ToolExecutionContext(ticket[1], ticket[2]), ticket[3],
             )
-        except (websockets.InvalidStatus, TimeoutError, OSError) as error:
+        except (websockets.InvalidStatus, OSError) as error:
             if isinstance(error, websockets.InvalidStatus):
                 status = error.response.status_code
                 logger.warning("vLLM rejected the upstream WebSocket handshake: HTTP %s", status)
@@ -282,7 +288,9 @@ async def serve_session(
                 # The shared browser session forwards business calls through authenticated task RPC.
                 is_call = (kind == "response.output_item.done"
                            and event.get("item", {}).get("type") == "function_call")
-                if configured and kind not in {"session.created", "session.updated"} and (not is_call or forward_call):
+                if not configured or kind in {"session.created", "session.updated"}:
+                    continue
+                if not is_call or forward_call:
                     await outgoing.put(event)
 
         async def browser_reader() -> None:

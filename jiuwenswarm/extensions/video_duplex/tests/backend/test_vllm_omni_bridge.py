@@ -4,7 +4,7 @@ import asyncio
 import json
 from http import HTTPStatus
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import websockets
@@ -187,12 +187,15 @@ async def test_typed_question_installs_current_camera_before_starting_response(m
 
 
 async def test_registry_shutdown_cancels_connection_and_waits_for_cleanup(monkeypatch):
-    from jiuwenswarm.extensions.video_duplex.extension import VideoDuplexApplicationPlugin
+    from jiuwenswarm.extensions.video_duplex.extension import (
+        VideoDuplexApplicationPlugin,
+    )
 
     manager = SimpleNamespace(scope=AsyncMock(return_value=("alice", "scope")))
     manager.close = AsyncMock()
-    plugin = VideoDuplexApplicationPlugin(SimpleNamespace())
-    plugin._task_manager = manager
+    backend = SimpleNamespace(register_video_live_handler=Mock(return_value=manager))
+    plugin = VideoDuplexApplicationPlugin(backend)
+    plugin.bind_web_channel(Mock(), Mock())
     registry = manager.duplex_bridges = DuplexBridgeRegistry(manager)
     url = await registry.issue(object(), "scope")
     started, cleaned = asyncio.Event(), asyncio.Event()
@@ -305,7 +308,9 @@ async def test_tool_result_is_accepted_before_continuation_and_media_keeps_flowi
 
 
 async def test_slow_browser_receives_a_burst_in_order(monkeypatch):
-    from jiuwenswarm.extensions.video_duplex.backend.tool_adapters.vllm_omni import VllmOmniToolAdapter
+    from jiuwenswarm.extensions.video_duplex.backend.tool_adapters.vllm_omni import (
+        VllmOmniToolAdapter,
+    )
 
     full_queue = asyncio.Event()
     release = asyncio.Event()
