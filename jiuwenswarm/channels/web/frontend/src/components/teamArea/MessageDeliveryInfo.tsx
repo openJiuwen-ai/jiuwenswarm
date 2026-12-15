@@ -4,7 +4,7 @@ import { useChatStore } from '../../stores/chatStore';
 import { ownerTeamSnapshotId, useOrganizationConversationKey } from '../../features/teamOrganization/conversation';
 import { parseConversationKey } from '../../stores/chatStore';
 import { webRequest } from '../../services/webClient';
-import type { ParsedTeamEvent } from '../ChatPanel/teamEventUtils';
+import { isTeamP2PMessageToUser, type ParsedTeamEvent } from '../ChatPanel/teamEventUtils';
 
 export interface DeliveryState {
   message_id: string;
@@ -139,7 +139,7 @@ export function MessageDeliveryInfo({ event }: { event: ParsedTeamEvent }) {
 export function MessageDeliveryDetails({ event, state }: { event: ParsedTeamEvent; state?: DeliveryState }) {
   const { t } = useTranslation();
   const meta = normalizeDeliveryMeta(state?.meta);
-  const mode = meta.private_delivery_mode;
+  const mode = isTeamP2PMessageToUser(event) ? 'to_user' : meta.private_delivery_mode;
   const feedback = Object.entries(meta.delivery_feedback ?? {});
   const observationKey = !state ? 'loading' : state.observation === 'error' ? 'refreshFailed'
     : state.observation === 'missing' ? 'missingRecord' : undefined;

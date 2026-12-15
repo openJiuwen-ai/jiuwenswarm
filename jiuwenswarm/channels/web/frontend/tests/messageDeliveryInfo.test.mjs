@@ -25,6 +25,14 @@ await build({
 const { MessageDeliveryDetails, subscribeDelivery } = await import('../node_modules/.cache/message-delivery/view.mjs');
 const render = (isBroadcast, state) => renderToStaticMarkup(createElement(MessageDeliveryDetails, { event: { isBroadcast }, state }));
 
+test('private replies to the user show to_user even without a stored mode', () => {
+  const event = { type: 'team.message.p2p', fromMember: 'alice', toMember: 'user' };
+  const html = renderToStaticMarkup(createElement(MessageDeliveryDetails, { event, state: { meta: {} } }));
+  assert.match(html, /team.delivery.requested: to_user/);
+  assert.doesNotMatch(html, /noExplicitMode/);
+  assert.doesNotMatch(render(false, { meta: {} }), /to_user/);
+});
+
 test('private follow_up remains visibly pending', () => {
   const html = render(false, { is_read: false, meta: { private_delivery_mode: 'follow_up' } });
   assert.match(html, /follow_up/);
