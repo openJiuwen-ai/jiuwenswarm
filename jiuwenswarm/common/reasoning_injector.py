@@ -9,6 +9,7 @@ from jiuwenswarm.common.reasoning_config import (
     ReasoningEffort,
     normalize_reasoning_level,
     resolve_reasoning_target,
+    resolve_sampling_override,
 )
 
 
@@ -84,6 +85,12 @@ def inject_reasoning_params(
     model_config_dict = _model_config_to_dict(model_config_obj)
     level = normalize_reasoning_level(model_config_dict.get("reasoning_level"))
     runtime_model_config = _runtime_config_copy(model_config_dict)
+    override = resolve_sampling_override(
+        model_client_config.get("api_base") or model_client_config.get("base_url"),
+        model_client_config.get("model_name") or model_client_config.get("model"),
+    )
+    if override:
+        runtime_model_config.update(override)
     if level is None:
         return runtime_model_config
 

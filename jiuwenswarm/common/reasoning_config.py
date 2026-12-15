@@ -1,6 +1,8 @@
 # coding: utf-8
 from __future__ import annotations
 
+import re
+
 from enum import Enum
 from typing import Any, Literal
 from urllib.parse import urlparse
@@ -40,6 +42,33 @@ def _parse_api_base(api_base: str | None):
     if value and "://" not in value:
         value = f"https://{value}"
     return urlparse(value)
+
+
+# Kimi models reject any other sampling values. Match both official endpoints
+# and the model ID because aggregators such as DashScope and Volcengine Ark
+# expose Kimi models under their own namespaces.
+SAMPLING_OVERRIDE_RULES: dict[str, dict[str, float]] = {
+    "api.moonshot.cn": {"temperature": 1.0, "top_p": 0.95},
+    "api.kimi.com": {"temperature": 1.0, "top_p": 0.95},
+}
+
+# Aggregators do not keep the official "kimi-" spelling: Volcengine Ark hosts
+# Kimi under IDs such as "kimi_k2.6", and platform catalogues use "Kimi_K25" /
+# "Kimi_K3.1_Pro". Accept "-", "_", "." and whitespace as the separator; the
+# host alone is not enough because Ark also serves non-Kimi models.
+_KIMI_MODEL_PATTERN = re.compile(r"^kimi(?:[-_.\s]|$)")
+
+
+def resolve_sampling_override(
+    api_base: str | None,
+    model_name: str | None = None,
+) -> dict[str, float] | None:
+    """Return the required sampling parameters for Kimi endpoints/models."""
+    host = (_parse_api_base(api_base).hostname or "").lower()
+    normalized_model = str(model_name or "").strip().lower().rsplit("/", 1)[-1]
+    if host in SAMPLING_OVERRIDE_RULES or _KIMI_MODEL_PATTERN.match(normalized_model):
+        return {"temperature": 1.0, "top_p": 0.95}
+    return None
 
 
 def resolve_reasoning_provider_kind(
@@ -99,6 +128,7 @@ def resolve_reasoning_target(
 __all__ = [
     "LEVEL_MAPPING",
     "OPENAI_SDK_REASONING_PROVIDERS",
+    "SAMPLING_OVERRIDE_RULES",
     "SUPPORTED_DEEPSEEK_V4_MODELS",
     "ReasoningEffort",
     "ReasoningLevel",
@@ -106,4 +136,5 @@ __all__ = [
     "normalize_reasoning_level",
     "resolve_reasoning_provider_kind",
     "resolve_reasoning_target",
+    "resolve_sampling_override",
 ]
