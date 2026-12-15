@@ -223,6 +223,47 @@ test('enterprise composer keeps only upload, skills and plan, with single Agent 
   }
 });
 
+test('precreated team session allows model and permission changes only before its first prompt', async (t) => {
+  await mount({ mode: 'team' }, async ({ sessionId, saved }) => {
+    const store = useSessionStore.getState();
+    const previous = store.currentSession;
+    const session = { session_id: sessionId, mode: 'team', message_count: 0 };
+    try {
+      await act(async () => {
+        useSessionStore.setState({
+          chatAvailableModels: [
+            { model_id: 'm1', model_name: 'first' },
+            { model_id: 'm2', model_name: 'second' },
+          ],
+        });
+        store.setCurrentSession(session);
+        store.setTeamDispatchMode(sessionId, 'autonomous');
+      });
+      const request = t.mock.method(webClient, 'request', async () => ({}));
+      await click(byId('chat-panel-model-selector-trigger'));
+      await click(byId('chat-panel-model-selector-option', 'm2'));
+      assert.ok(request.mock.calls.some(({ arguments: [method, params] }) =>
+        method === 'session.selection.set' && params.session_id === sessionId && params.model_selection.id === 'm2'
+      ));
+      await click(byId('chat-panel-permission-selector-trigger'));
+      await click(byId('chat-panel-permission-selector-option', 'full_access'));
+      assert.deepEqual(saved, []);
+      await click(byId('chat-panel-perm-warning-confirm'));
+      assert.deepEqual(saved, [{ permissions_profile: 'full_access' }]);
+      for (const patch of [{ message_count: 1 }, { team_name: 'bound' }]) {
+        await act(async () => store.setCurrentSession({ ...session, ...patch }));
+        assert.equal(byId('chat-panel-model-selector-trigger').disabled, true);
+        assert.equal(document.querySelector('[data-testid="chat-panel-permission-selector-trigger"]'), null);
+      }
+    } finally {
+      await act(async () => {
+        useSessionStore.setState({ chatAvailableModels: store.chatAvailableModels });
+        store.setCurrentSession(previous);
+      });
+    }
+  });
+});
+
 test('personal composer retains mode, permissions and extra menu entries', async () => {
   await mount({}, async ({ props, render }) => {
     props.onSetGoal = () => {};
