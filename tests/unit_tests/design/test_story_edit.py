@@ -288,6 +288,37 @@ async def test_story_edit_blocks_a_cast_rename_that_duplicates_another_character
 
 
 @pytest.mark.asyncio
+async def test_story_edit_allows_a_rename_to_a_genuinely_unique_name(workspace, monkeypatch):
+    """A rename that lands on a name no other character holds must go through --
+    the duplicate check must not confuse "introduces a collision" with "touches a name"."""
+    two_characters = [
+        *_DEFAULT_CHARACTERS,
+        {"id": "char_2", "name": "老板", "description": "中年男店长", "identity_attrs": {}, "reference_ids": []},
+    ]
+
+    async def complete(prompt: str, *, delegate: str = "") -> str:
+        if "\n\nCast:\n" in prompt:
+            cast = json.loads(prompt.split("\n\nCast:\n", 1)[1])
+            for character in cast:
+                if character.get("id") == "char_1":
+                    character["name"] = "张伟"
+            return json.dumps(cast, ensure_ascii=False)
+        if "Approved storyboard:\n" in prompt:
+            return prompt.split("Approved storyboard:\n", 1)[1]
+        return prompt.split("Approved Brief:\n", 1)[1]
+
+    monkeypatch.setattr(story_edit, "complete_designer_node_text", complete)
+    store = DesignerGraphStore()
+    store.save_graph(_graph(characters=two_characters))
+
+    reply = json.loads(await _build_story_edit_tool(_spawner(store)).invoke({"edit": "把店员改名叫张伟"}))
+
+    assert "script_analysis" in reply["revised"]
+    cast = store.get_graph("g_story")["metadata"]["script_analysis"]["characters"]
+    assert [c["name"] for c in cast] == ["张伟", "老板"]
+
+
+@pytest.mark.asyncio
 async def test_story_edit_allows_a_name_unrelated_edit_despite_a_pre_existing_duplicate(workspace, llm_prompts):
     """A graph that already has two same-named characters (e.g. from an earlier
     unconstrained write path) must still accept edits that don't touch names --
