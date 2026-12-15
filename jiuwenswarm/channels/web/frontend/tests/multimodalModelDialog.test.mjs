@@ -650,6 +650,31 @@ for (const language of ['zh', 'en']) {
       assert.equal(state.closed(), 1);
     });
   }
+
+  test(`Doubao 1.2.6.1 keeps image capability selected, reports the error and blocks save (${language})`, async (t) => {
+    const state = await mountDialog(t, 'understanding', language, { add: true });
+    await selectPurpose('realtime');
+    await act(async () => fieldNode('provider').querySelector('button').click());
+    await act(async () => document.querySelector('[role="option"][data-variant="doubao"]').click());
+    await inputField('model_name', '1.2.6.1');
+    await selectCapability('realtime_vision');
+
+    const capabilityField = fieldNode('capabilities');
+    assert.equal(capabilityField.querySelector('[role="alert"]')?.textContent,
+      i18n.t('settingsPanel.multimodal.realtimeImageUnsupported'));
+    assert.ok(capabilityField.textContent.includes(i18n.t('settingsPanel.multimodal.tools.realtime_vision')));
+    await inputField('api_key', 'realtime-key');
+    await act(async () => get('settings-realtime-model-dialog-save-btn').click());
+    assert.equal(state.writes.length, 0);
+    assert.equal(state.closed(), 0);
+
+    await inputField('model_name', '1.3.0.0');
+    assert.equal(capabilityField.querySelector('[role="alert"]'), null);
+    await act(async () => get('settings-realtime-model-dialog-save-btn').click());
+    assert.equal(state.writes.length, 1);
+    assert.deepEqual(state.writes[0].model.capabilities, ['realtime', 'realtime_vision']);
+    assert.equal(state.closed(), 1);
+  });
 }
 
 

@@ -1154,6 +1154,7 @@
       "generation": "Multimodal generation",
       "selectCapabilities": "Select model capabilities",
       "capabilityHint": "Select only capabilities that this model supports.",
+      "realtimeImageUnsupported": "Doubao realtime model 1.2.6.1 does not support image understanding. Clear this capability or choose another model version.",
       "displayName": "Model display name",
       "displayNamePlaceholder": "Defaults to the model name; you can change it",
       "nameInvalid": "Enter a model display name between 1 and 100 characters",
