@@ -435,6 +435,13 @@ class WebClient {
         reject(error);
       }
     }).then(async (value) => {
+      if (method === 'session.get_metadata' && typeof params?.session_id === 'string') {
+        const runtime = (value as RuntimeRecoveryMetadata | null)?.runtime;
+        // The snapshot is computed from live dispatch records and is delivered
+        // before this query's journal replay, so its cursor is the baseline that
+        // tells replayed state frames apart from state the snapshot replaced.
+        this.runtimeResume.adoptSnapshot(params.session_id, runtime?.worker_instance, runtime?.cursor);
+      }
       if (method === 'session.get_metadata' && !options.skipExecutionRecovery &&
           !params?.runtime_resume && typeof params?.session_id === 'string') {
         const metadata = value as RuntimeRecoveryMetadata | null;
@@ -638,6 +645,11 @@ class WebClient {
 
   isRecoveringExecution(sessionId: string): boolean {
     return this.resumeRequests.has(sessionId) || this.resumeRetryTimers.has(sessionId);
+  }
+
+  /** Whether a replayed frame only repeats state the last snapshot already projected. */
+  isSupersededReplayFrame(sessionId: string, marker: unknown): boolean {
+    return this.runtimeResume.superseded(sessionId, marker);
   }
 
   async reconcileIdleExecution(sessionId: string): Promise<void> {

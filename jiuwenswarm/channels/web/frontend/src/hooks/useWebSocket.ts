@@ -5459,6 +5459,16 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         // terminal replace the execution id used by steer/stop on the new turn.
         const sessionId = resolveEventSessionId({ ...payload, execution_id: undefined });
         if (!sessionId) return;
+        // A remount replays the session journal *after* the metadata snapshot has
+        // already projected the live state. Applying an older busy frame on top of
+        // that idle snapshot leaves a settled session — and the design canvas
+        // controls gated on its processing flag — stuck in "processing" until the
+        // session is cancelled.
+        if (
+          payload.is_processing === true
+          && isReplayedFrame(payload)
+          && webClient.isSupersededReplayFrame(sessionId, payload.runtime_event)
+        ) return;
         const recoveryRevision = payload.runtime_recovery_revision;
         if (
           typeof recoveryRevision === 'number' &&
