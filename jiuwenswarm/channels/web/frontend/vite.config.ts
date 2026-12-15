@@ -1963,6 +1963,7 @@ function devWebAccess(): Plugin {
       const httpServer = server.httpServer
       if (!httpServer) return
       const webuiPrefix = '/webui/'
+      const service = /^\/ws\/webui-service(?:\/|\?|$)/
       const splashHint = /^\/extension-splash\/hint(?:\?|$)/
       const recovery = /^\/system-plugin-recovery(?:\/|\?|$)/
       const configured = process.env.WORKSWARM_WEB_ACCESS_PORT?.trim()
@@ -1976,7 +1977,7 @@ function devWebAccess(): Plugin {
           throw new Error('WORKSWARM_WEB_ACCESS_PORT must be a port between 1 and 65535')
         }
       } else {
-        const webArgs = ['run', '--no-sync', 'python', '-m', 'jiuwenswarm.channels.web.app_web', '--vite']
+        const webArgs = ['run', '--no-sync', 'python', '-m', 'jiuwenswarm.channels.web.app_web', '--vite', '--ws-target', webTarget]
         const child = spawn('uv', webArgs, {
           cwd: path.resolve(__dirname, '../../../..'),
           stdio: ['pipe', 'pipe', 'inherit'],
@@ -2041,13 +2042,14 @@ function devWebAccess(): Plugin {
           }
         }
         // A dead child's port can be reused. Fail only these requests, outside Vite's HMR error pipeline.
-        if (!exited || !(isRecovery || url.startsWith(webuiPrefix) || splashHint.test(url))) return next()
+        if (!exited || !(isRecovery || service.test(url) || url.startsWith(webuiPrefix) || splashHint.test(url))) return next()
         res.writeHead(503, { 'Cache-Control': 'no-store' })
         res.end()
       })
       const resources = { target: `http://127.0.0.1:${port}` }
       const proxy = server.config.server.proxy ??= {}
       proxy[webuiPrefix] = resources
+      proxy[service.source] = { ...resources, ws: true }
       proxy[splashHint.source] = resources
       // Preserve the browser Host for Origin checks and mark the request as proxied to keep the token in Python.
       proxy[recovery.source] = { ...resources, changeOrigin: false, xfwd: true }
@@ -2135,7 +2137,7 @@ export default defineConfig({
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/skillhub-api/, '/api/v1'),
       },
-      '/ws': {
+      '^/ws(?!/webui-service(?:/|[?]|$))': {
         target: webTarget, 
         ws: true,
         changeOrigin: true,

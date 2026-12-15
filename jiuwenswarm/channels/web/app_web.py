@@ -1035,6 +1035,15 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         if self._pane_suite() == "wps" and self.office_addins is not None and not self.office_addins.registered("wps"):
             self.send_error(403, "the WPS add-in is removed")
             return
+
+        from jiuwenswarm.channels.web.service_tunnel import SERVICE_TUNNEL_PATH, serve_service_tunnel
+
+        if urlparse(self.path).path == SERVICE_TUNNEL_PATH:
+            if self._check_desktop_access():
+                return
+            serve_service_tunnel(self, _get_user_workspace_dir() / "webui", target)
+            return
+
         parsed = urlparse(target or self.ws_target)
         if parsed.scheme not in ("ws", "wss", "http", "https"):
             self.send_error(500, "ws proxy target must be ws/wss/http/https")
@@ -1579,6 +1588,53 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         """Apply the desktop access policy before forwarding a Portal request."""
         return self._check_desktop_access()
 
+    def _dispatch_webui_service(self) -> bool:
+        """Register native service connections, answer the service requests an extension makes itself, and
+        forward HTTP inside their declared routes."""
+        from jiuwenswarm.channels.web import service_tunnel
+        parsed = urlparse(self.path)
+        if not parsed.path.startswith(service_tunnel.SERVICE_TUNNEL_PATH + "/"):
+            return False
+        if self._check_desktop_access():
+            return True
+        rest = parsed.path[len(service_tunnel.SERVICE_TUNNEL_PATH):]
+        connection_id, _, tail = rest.removeprefix("/connections/").partition("/")
+        publication = _get_user_workspace_dir() / "webui"
+        error_source = "host.request"
+        try:
+            if rest == "/requests" and self.command == "POST":
+                service_tunnel.forward_request(self, publication)
+                return True
+            if rest == "/connections" and self.command == "POST":
+                status, payload = service_tunnel.register_connection(self, publication)
+            elif rest.startswith("/connections/") and tail == "models/import" and self.command == "POST":
+                from jiuwenswarm.channels.web.service_model_import import import_service_models
+
+                status, payload = import_service_models(self, publication, connection_id)
+            elif rest.startswith("/connections/") and tail == "" and self.command == "PUT":
+                status, payload = service_tunnel.update_connection(self, publication, connection_id)
+            elif rest.startswith("/connections/") and tail == "" and self.command == "DELETE":
+                status, payload = service_tunnel.revoke_connection(self, connection_id)
+            elif rest.startswith("/connections/") and tail.startswith("http/") and self.command in (
+                    "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"):
+                service_tunnel.forward_http(self, publication, connection_id, f"/{tail[len('http/'):]}",
+                                            parsed.query)
+                return True
+            else:
+                status, payload = 404, {"error": "NATIVE_SERVICE_NOT_FOUND"}
+        except service_tunnel.ServiceRequestDenied as exc:
+            status, payload = exc.status, {"error": exc.code}
+            error_source = exc.source
+        except (OSError, http.client.HTTPException):
+            self.log_error("native service http error: %s", parsed.path)
+            status, payload = 502, {"error": "NATIVE_SERVICE_UNAVAILABLE"}
+        headers = {
+            service_tunnel.SERVICE_ERROR_HEADER: payload["error"],
+            service_tunnel.SERVICE_ERROR_SOURCE_HEADER: error_source,
+        } if status != 200 else None
+        self._write_json(status, payload, headers)
+        return True
+
     def _dispatch_proxy(self) -> bool:
         from jiuwenswarm.channels.web.memory_portal_proxy import dispatch_portal_proxy
 
@@ -1899,10 +1955,12 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         except (OSError, ValueError) as exc:
             raise _BadRequestError("invalid_path") from exc
 
-    def _write_json(self, status: int, payload: dict | None) -> None:
+    def _write_json(self, status: int, payload: dict | None, headers: dict[str, str] | None = None) -> None:
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         if self.command != "HEAD":
@@ -3404,6 +3462,11 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             # A prefixed recovery path must not bypass Vite's loopback check.
             if path == self._SYSTEM_PLUGIN_RECOVERY_PATH + recovery and (read or self.command == "POST"):
                 return True
+        elif path.startswith("/ws/"):
+            from jiuwenswarm.channels.web.service_tunnel import SERVICE_TUNNEL_PATH
+
+            if path == SERVICE_TUNNEL_PATH or path.startswith(SERVICE_TUNNEL_PATH + "/"):
+                return True
         elif read and (path == SPLASH_HINT_PATH or path.startswith("/webui/")):
             return True
         self.send_error(404 if read else 405)
@@ -3411,6 +3474,8 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         if self._dispatch_enterprise():
+            return
+        if self._dispatch_webui_service():
             return
         parsed = urlparse(self.path)
         if self._dispatch_system_plugin_recovery(parsed):
@@ -3463,6 +3528,8 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         if self._dispatch_enterprise():
             return
+        if self._dispatch_webui_service():
+            return
         parsed = urlparse(self.path)
         if self._dispatch_system_plugin_recovery(parsed):
             return
@@ -3514,6 +3581,8 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
     def do_PUT(self) -> None:  # noqa: N802
         if self._dispatch_enterprise():
             return
+        if self._dispatch_webui_service():
+            return
         if self._dispatch_proxy():
             return
         self.send_error(405, "method not allowed")
@@ -3521,12 +3590,16 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
     def do_PATCH(self) -> None:  # noqa: N802
         if self._dispatch_enterprise():
             return
+        if self._dispatch_webui_service():
+            return
         if self._dispatch_proxy():
             return
         self.send_error(405, "method not allowed")
 
     def do_DELETE(self) -> None:  # noqa: N802
         if self._dispatch_enterprise():
+            return
+        if self._dispatch_webui_service():
             return
         if self._dispatch_proxy():
             return
@@ -3541,6 +3614,8 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
 
     def do_HEAD(self) -> None:  # noqa: N802
         if self._dispatch_enterprise():
+            return
+        if self._dispatch_webui_service():
             return
         parsed = urlparse(self.path)
         if self._dispatch_system_plugin_recovery(parsed):
@@ -4014,6 +4089,7 @@ def main() -> None:
     if args.vite:
         # Vite owns the public port and the Gateway proxy. Only bind the internal listener.
         _ConfiguredHandler.vite_managed = True
+        _ConfiguredHandler.ws_target = _normalize_ws_target(args.ws_target) if args.ws_target else ""
         server = ThreadingHTTPServer(("127.0.0.1", 0), _ConfiguredHandler)
         _ConfiguredHandler.desktop_cookie_name = f"__wsdt{server.server_port}"
         _serve_for_vite(server)

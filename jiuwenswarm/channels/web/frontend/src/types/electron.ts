@@ -63,6 +63,8 @@ export interface JiuwenElectronDesktopApi {
   getMarketAppResources?: () => Promise<import('./appMarketResources').MarketResources>;
   readonly isElectron: true;
   readonly presentation?: import('../features/webui/presentation/protocol').PresentationNativeApi;
+  readonly entryWindow?: import('../features/webuiExtensionsV2/entryWindow').EntryWindowNativeApi;
+  readonly entryGate?: import('../features/webuiExtensionsV2/entryWindow').EntryGateNativeApi;
   retryWebUIStartup?: () => Promise<void>;
   /** One identifier per application start, shared by its windows (Gateway S_09). */
   readonly launchId?: string;

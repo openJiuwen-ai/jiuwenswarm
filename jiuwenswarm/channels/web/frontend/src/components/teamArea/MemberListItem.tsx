@@ -50,6 +50,7 @@ export function MemberListItem({
       <div className="relative shrink-0" data-testid="team-area-member-item-avatar">
         <TeamMemberAvatar
           member={getMemberAvatarKey(member)}
+          memberId={member.member_id}
           identity={getMemberAvatarIdentity(member)}
           alt={displayName}
           className="h-8 w-8 rounded-full"

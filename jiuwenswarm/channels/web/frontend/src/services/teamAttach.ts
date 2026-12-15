@@ -1,6 +1,7 @@
 // Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-import { webClient } from './webClient';
+import { nativeConnections } from './webClient';
+import { isConversationDraft } from './serviceIdentity';
 import { getWebTransport } from '../utils/env';
 
 /**
@@ -32,20 +33,19 @@ export async function attachTeamSession(
   sessionId: string,
   mode?: string
 ): Promise<void> {
-  if (getWebTransport() !== 'websocket' || !sessionId || sessionId === 'new' || attachedSessions.has(sessionId)) {
+  if (getWebTransport() !== 'websocket' || !sessionId || isConversationDraft(sessionId) || attachedSessions.has(sessionId)) {
     return;
   }
   attachedSessions.add(sessionId);
   try {
-    await webClient.sendFireAndForget(
+    await nativeConnections.sendStream(
       'chat.send',
       {
         session_id: sessionId,
         query: '',
         ...(mode ? { mode } : {}),
         attach_only: true,
-      },
-      { isStream: true }
+      }
     );
   } catch (error) {
     attachedSessions.delete(sessionId);

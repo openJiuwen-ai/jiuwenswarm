@@ -313,7 +313,7 @@ test('session token totals are session-scoped and ignore older or malformed snap
 test('history restore accepts the full context usage event while live delivery stays unchanged', () => {
   const source = (file) => readFileSync(new URL('../src/' + file, import.meta.url), 'utf8');
   const hook = source('hooks/useWebSocket.ts');
-  assert.match(hook, /webClient.on\('context.usage', \(\{ payload \}\) => \{\s*receiveContextUsage\(payload\);/);
+  assert.match(hook, /\w+\.on\('context.usage', \(\{ payload \}\) => \{\s*receiveContextUsage\(payload\);/);
   for (const file of ['hooks/useWebSocket.ts', 'components/ChatPanel/ContextUsageIndicator.tsx']) {
     assert.doesNotMatch(
       source(file),

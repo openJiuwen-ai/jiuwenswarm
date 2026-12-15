@@ -26,12 +26,14 @@ let frameSequence = 0;
 let leaseSequence = 0;
 
 export function createWebUIInstance({
-  key, catalog, page, deliver, limits = DEFAULT_WEBUI_LIMITS,
+  key, catalog, page, styleScopeClass, deliver, limits = DEFAULT_WEBUI_LIMITS,
 }: {
   key: string;
   catalog: WebUICatalog;
   /** Set when a package in this page renders the instance: `declared` at the key its view declares, `chosen` at a key the package picked. */
   page?: WebUIInstanceSnapshot['page'];
+  /** Stylesheet scope of the page view that renders the instance; the host that shows it applies the class. */
+  styleScopeClass?: string;
   limits?: WebUILimits;
   deliver: (
     action: WebUIComponentAction, frame: WebUINormalizedRenderFrame, isBindingCurrent: () => boolean,
@@ -50,6 +52,7 @@ export function createWebUIInstance({
       displayedRevision: snapshot?.displayedRevision ?? 0, renderFailure: null,
       localFrameId, lifetimeId: snapshot?.lifetimeId ?? localFrameId, displayedLocalFrameId: null,
       ...(page ? { page } : {}),
+      ...(styleScopeClass ? { styleScopeClass } : {}),
     };
     notify();
   }
@@ -63,6 +66,7 @@ export function createWebUIInstance({
         key, target: frame.target, state: 'error', revision: frame.revision, frame: null, error, connected,
         displayedRevision: 0, renderFailure: null, localFrameId, lifetimeId: localFrameId, displayedLocalFrameId: null,
         ...(page ? { page } : {}),
+        ...(styleScopeClass ? { styleScopeClass } : {}),
       };
     }
     notify();
@@ -138,6 +142,7 @@ export function createWebUIInstance({
     if (snapshot?.frame?.revision !== revision || snapshot.localFrameId !== localFrameId || snapshot.renderFailure) return false;
     if (snapshot.displayedLocalFrameId !== localFrameId) {
       snapshot = { ...snapshot, displayedRevision: revision, displayedLocalFrameId: localFrameId };
+      if (page) notify();
     }
     return true;
   }

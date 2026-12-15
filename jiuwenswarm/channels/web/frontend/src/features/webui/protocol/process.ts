@@ -26,12 +26,18 @@ const MAX_OPEN_WHEN_ITEMS = 16;
 const OPEN_WHEN_TOKEN_RE =
   /^(?:file|(?:tool\.call|tool\.done|subagent):(?:\*|[A-Za-z0-9_.:/-]+\*?)|mode:[A-Za-z0-9_-]+)$/;
 
+/** Capabilities of a page frame inferred by the host, never from its payload. */
+interface FrameContext {
+  readonly source: 'page';
+  readonly localViewStyles?: boolean;
+}
+
 export interface WebUIProtocol {
   readonly catalog: WebUICatalog;
   readonly limits: WebUILimits;
-  processRenderFrame(input: unknown): WebUIProtocolResult<WebUINormalizedRenderFrame>;
-  processClearFrame(input: unknown): WebUIProtocolResult<WebUINormalizedClearFrame>;
-  processErrorFrame(input: unknown): WebUIProtocolResult<WebUINormalizedErrorFrame>;
+  processRenderFrame(input: unknown, context?: FrameContext): WebUIProtocolResult<WebUINormalizedRenderFrame>;
+  processClearFrame(input: unknown, context?: FrameContext): WebUIProtocolResult<WebUINormalizedClearFrame>;
+  processErrorFrame(input: unknown, context?: FrameContext): WebUIProtocolResult<WebUINormalizedErrorFrame>;
 }
 
 export function createProtocolPipeline(
@@ -41,9 +47,9 @@ export function createProtocolPipeline(
   return {
     catalog,
     limits,
-    processRenderFrame: (input) => processRenderFrame(input, catalog, limits),
-    processClearFrame: (input) => processClearFrame(input, catalog, limits),
-    processErrorFrame: (input) => processErrorFrame(input, catalog, limits),
+    processRenderFrame: (input, context) => processRenderFrame(input, catalog, limits, context),
+    processClearFrame: (input, context) => processClearFrame(input, catalog, limits, context),
+    processErrorFrame: (input, context) => processErrorFrame(input, catalog, limits, context),
   };
 }
 
@@ -51,6 +57,7 @@ export function processRenderFrame(
   input: unknown,
   catalog: WebUICatalog,
   limits: WebUILimits = DEFAULT_WEBUI_LIMITS,
+  context?: FrameContext,
 ): WebUIProtocolResult<WebUINormalizedRenderFrame> {
   if (!isRecord(input)) {
     return protocolReject('SCHEMA_ERROR', 'render frame must be an object');
@@ -60,7 +67,7 @@ export function processRenderFrame(
     return sizeFailure;
   }
 
-  const target = readTarget(input.target, catalog, limits);
+  const target = readTarget(input.target, catalog, limits, context);
   if (!target.ok) {
     return target;
   }
@@ -136,7 +143,7 @@ export function processRenderFrame(
       return undefined;
     }
     return 'ApplicationSurface must use its own package assets';
-  });
+  }, context?.localViewStyles);
   if (!tree.ok) return tree;
 
   return protocolOk({
@@ -175,6 +182,7 @@ export function processClearFrame(
   input: unknown,
   catalog: WebUICatalog,
   limits: WebUILimits = DEFAULT_WEBUI_LIMITS,
+  context?: FrameContext,
 ): WebUIProtocolResult<WebUINormalizedClearFrame> {
   if (!isRecord(input)) {
     return protocolReject('SCHEMA_ERROR', 'clear frame must be an object');
@@ -189,7 +197,7 @@ export function processClearFrame(
   if (sizeFailure) {
     return sizeFailure;
   }
-  const target = readTarget(input.target, catalog, limits);
+  const target = readTarget(input.target, catalog, limits, context);
   if (!target.ok) {
     return target;
   }
@@ -212,6 +220,7 @@ export function processErrorFrame(
   input: unknown,
   catalog: WebUICatalog,
   limits: WebUILimits = DEFAULT_WEBUI_LIMITS,
+  context?: FrameContext,
 ): WebUIProtocolResult<WebUINormalizedErrorFrame> {
   if (!isRecord(input)) {
     return protocolReject('SCHEMA_ERROR', 'error frame must be an object');
@@ -220,7 +229,7 @@ export function processErrorFrame(
   if (sizeFailure) {
     return sizeFailure;
   }
-  const target = readTarget(input.target, catalog, limits);
+  const target = readTarget(input.target, catalog, limits, context);
   if (!target.ok) {
     return target;
   }
@@ -275,6 +284,7 @@ function readTarget(
   raw: unknown,
   catalog: WebUICatalog,
   limits: WebUILimits,
+  context?: FrameContext,
 ): WebUIProtocolResult<WebUINormalizedTarget> {
   if (!isRecord(raw)) {
     return protocolReject('SCHEMA_ERROR', 'target is required');
@@ -290,7 +300,7 @@ function readTarget(
     return protocolReject('SCHEMA_ERROR', 'application targets are not supported');
   }
   const expectedScope = slot.scopes.find((scope) => scope === (raw.scope ?? slot.scopes[0]));
-  if (!expectedScope) {
+  if (!expectedScope || (expectedScope === 'draft' && context?.source !== 'page')) {
     return protocolReject('SCHEMA_ERROR', `target.scope does not match slot ${raw.slot_id}`);
   }
   if (expectedScope === 'application' && raw.session_id !== undefined && raw.session_id !== '') {

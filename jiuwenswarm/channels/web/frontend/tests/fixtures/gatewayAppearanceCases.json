@@ -57,6 +57,16 @@
       "accent": "#2f6fae",
       "surface": "translucent",
       "surfaceOpacity": 0.86,
+      "surfaces": {
+        "sidebar": {
+          "angle": 164,
+          "stops": [
+            { "color": "#edf6ff", "position": 0 },
+            { "color": "#c5dff9", "position": 100 }
+          ]
+        },
+        "newConversation": "#fbfbfc"
+      },
       "tokens": {
         "--color-scrollbar-thumb": "rgba(180, 83, 9, .3)",
         "--color-sidebar-nav-active": "rgba(214,140,30,0.14)",
@@ -172,6 +182,53 @@
     "appearance": {
       "surface": "translucent",
       "surfaceOpacity": "0.8"
+    },
+    "valid": false
+  },
+  {
+    "name": "regional image from an extension asset",
+    "appearance": {
+      "colors": {
+        "surfaces": { "sidebar": { "src": "/extension-assets/test.theme/gen/sidebar.png" } }
+      }
+    },
+    "valid": true
+  },
+  {
+    "name": "regional image cannot use an external URL",
+    "appearance": {
+      "colors": {
+        "surfaces": { "sidebar": { "src": "https://example.com/sidebar.png" } }
+      }
+    },
+    "valid": false
+  },
+  {
+    "name": "unknown background region",
+    "appearance": {
+      "surfaces": { "chat": "#ffffff" }
+    },
+    "valid": false
+  },
+  {
+    "name": "raw gradient expression as a surface",
+    "appearance": {
+      "surfaces": { "sidebar": "linear-gradient(180deg, #fff, #eee)" }
+    },
+    "valid": false
+  },
+  {
+    "name": "gradient positions out of order",
+    "appearance": {
+      "surfaces": {
+        "sidebar": {
+          "angle": 180,
+          "stops": [
+            { "color": "#fff", "position": 80 },
+            { "color": "#eee", "position": 40 }
+          ]
+        }
+      }
     },
     "valid": false
   },
@@ -701,12 +758,92 @@
     "valid": false
   },
   {
+    "name": "package mascot with a fourteen second hover",
+    "appearance": {
+      "mascot": {
+        "src": "/extension-assets/pkg.theme/g2/mascot/idle.webp",
+        "hoverSrc": "/extension-assets/pkg.theme/g2/mascot/fly.gif",
+        "hoverMs": 14000
+      }
+    },
+    "valid": true
+  },
+  {
+    "name": "mascot hover at the thirty second limit",
+    "appearance": {
+      "mascot": {
+        "src": "/extension-assets/pkg.theme/g2/mascot/idle.webp",
+        "hoverSrc": "/extension-assets/pkg.theme/g2/mascot/fly.gif",
+        "hoverMs": 30000
+      }
+    },
+    "valid": true
+  },
+  {
+    "name": "mascot plays on entry",
+    "appearance": {
+      "mascot": {
+        "src": "/extension-assets/pkg.theme/g2/mascot/idle.webp",
+        "hoverSrc": "/extension-assets/pkg.theme/g2/mascot/fly.gif",
+        "hoverMs": 600,
+        "playOn": "enter"
+      }
+    },
+    "valid": true
+  },
+  {
+    "name": "mascot explicit hover",
+    "appearance": {
+      "mascot": {
+        "src": "/extension-assets/pkg.theme/g2/mascot/idle.webp",
+        "hoverSrc": "/extension-assets/pkg.theme/g2/mascot/fly.gif",
+        "hoverMs": 600,
+        "playOn": "hover"
+      }
+    },
+    "valid": true
+  },
+  {
+    "name": "mascot unknown trigger",
+    "appearance": {
+      "mascot": {
+        "src": "/extension-assets/pkg.theme/g2/mascot/idle.webp",
+        "hoverSrc": "/extension-assets/pkg.theme/g2/mascot/fly.gif",
+        "hoverMs": 600,
+        "playOn": "load"
+      }
+    },
+    "valid": false
+  },
+  {
+    "name": "mascot non-string trigger",
+    "appearance": {
+      "mascot": {
+        "src": "/extension-assets/pkg.theme/g2/mascot/idle.webp",
+        "hoverSrc": "/extension-assets/pkg.theme/g2/mascot/fly.gif",
+        "hoverMs": 600,
+        "playOn": []
+      }
+    },
+    "valid": false
+  },
+  {
+    "name": "mascot trigger without animation",
+    "appearance": {
+      "mascot": {
+        "src": "/extension-assets/pkg.theme/g2/mascot/idle.webp",
+        "playOn": "enter"
+      }
+    },
+    "valid": false
+  },
+  {
     "name": "mascot hover too long",
     "appearance": {
       "mascot": {
         "src": "/extension-assets/pkg.theme/g2/mascot/idle.webp",
         "hoverSrc": "/extension-assets/pkg.theme/g2/mascot/fly.gif",
-        "hoverMs": 10001
+        "hoverMs": 30001
       }
     },
     "valid": false
@@ -871,6 +1008,144 @@
           "rgb(1, 2, 3)"
         ]
       }
+    },
+    "valid": false
+  },
+  {
+    "name": "all five reply avatar states",
+    "appearance": {
+      "replyAvatar": {
+        "generating": "/extension-assets/pkg.theme/g2/live.webp",
+        "done": "/extension-assets/pkg.theme/g2/done.png",
+        "error": "/extension-assets/pkg.theme/g2/fail.png",
+        "question": "/extension-assets/pkg.theme/g2/ask.png",
+        "cancelled": "/extension-assets/pkg.theme/g2/cancel.png"
+      }
+    },
+    "valid": true
+  },
+  {
+    "name": "one reply avatar state",
+    "appearance": {
+      "replyAvatar": {
+        "done": "/extension-assets/pkg.theme/g2/done.svg"
+      }
+    },
+    "valid": true
+  },
+  {
+    "name": "empty reply avatar",
+    "appearance": {
+      "replyAvatar": {}
+    },
+    "valid": false
+  },
+  {
+    "name": "paused is not a single-agent reply state",
+    "appearance": {
+      "replyAvatar": {
+        "paused": "/extension-assets/pkg.theme/g2/pause.png"
+      }
+    },
+    "valid": false
+  },
+  {
+    "name": "invalid reply avatar format",
+    "appearance": {
+      "replyAvatar": {
+        "done": "/extension-assets/pkg.theme/g2/done.mp4"
+      }
+    },
+    "valid": false
+  },
+  {
+    "name": "default reply portrait",
+    "appearance": {
+      "replyAvatar": {
+        "default": "/extension-assets/pkg.theme/g2/portrait.webp"
+      }
+    },
+    "valid": true
+  },
+  {
+    "name": "subagent static or state picture",
+    "appearance": {
+      "subagentAvatar": {
+        "default": "/extension-assets/pkg.theme/g2/portrait.webp",
+        "running": "/extension-assets/pkg.theme/g2/portrait.webp"
+      }
+    },
+    "valid": true
+  },
+  {
+    "name": "mixed named and unassigned member portraits",
+    "appearance": {
+      "teamMemberAvatars": [
+        {
+          "memberId": "user",
+          "default": "/extension-assets/pkg.theme/g2/portrait.webp"
+        },
+        {
+          "running": "/extension-assets/pkg.theme/g2/portrait.webp"
+        }
+      ]
+    },
+    "valid": true
+  },
+  {
+    "name": "empty pool is invalid",
+    "appearance": {
+      "teamMemberAvatars": []
+    },
+    "valid": false
+  },
+  {
+    "name": "no picture for ID",
+    "appearance": {
+      "teamMemberAvatars": [
+        {
+          "memberId": "user"
+        }
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "duplicate member ID",
+    "appearance": {
+      "teamMemberAvatars": [
+        {
+          "memberId": "user",
+          "default": "/extension-assets/pkg.theme/g2/portrait.webp"
+        },
+        {
+          "memberId": "user",
+          "default": "/extension-assets/pkg.theme/g2/portrait.webp"
+        }
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "blank member ID",
+    "appearance": {
+      "teamMemberAvatars": [
+        {
+          "memberId": " ",
+          "default": "/extension-assets/pkg.theme/g2/portrait.webp"
+        }
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "non-image member state",
+    "appearance": {
+      "teamMemberAvatars": [
+        {
+          "running": "/extension-assets/pkg.theme/g2/portrait.webp.mp4"
+        }
+      ]
     },
     "valid": false
   }

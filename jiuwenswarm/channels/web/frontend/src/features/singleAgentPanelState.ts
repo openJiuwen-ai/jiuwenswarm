@@ -1,3 +1,4 @@
+import { workspaceStorageKey } from '../services/nativeWorkspaceStorage';
 import { useCallback, useEffect, useState } from 'react';
 import { activateDraftNativeWebUIPanel, activateNativeWebUIPanel } from './webui/react/pluginPanelTabsStore';
 
@@ -43,7 +44,7 @@ function normalizeState(value: unknown): SingleAgentPanelState {
 
 function loadState(): SingleAgentPanelState {
   try {
-    const raw = window.localStorage.getItem(SINGLE_AGENT_PANEL_STATE_KEY);
+    const raw = window.localStorage.getItem(workspaceStorageKey(SINGLE_AGENT_PANEL_STATE_KEY));
     return raw ? normalizeState(JSON.parse(raw)) : { ...DEFAULT_STATE };
   } catch {
     return { ...DEFAULT_STATE };
@@ -52,7 +53,7 @@ function loadState(): SingleAgentPanelState {
 
 function publishState(state: SingleAgentPanelState, open = false): void {
   try {
-    window.localStorage.setItem(SINGLE_AGENT_PANEL_STATE_KEY, JSON.stringify(state));
+    window.localStorage.setItem(workspaceStorageKey(SINGLE_AGENT_PANEL_STATE_KEY), JSON.stringify(state));
   } catch {
     // Keep in-memory state usable when storage is unavailable.
   }

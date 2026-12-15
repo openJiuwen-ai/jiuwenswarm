@@ -1,3 +1,4 @@
+import type { TeamAvatarState, WebUIMemberAvatar, WebUITeamAvatar } from '../features/webui/appearance/appearance';
 import teamLeaderAvatar from '../assets/teamleader.svg';
 import userInTeamAvatar from '../assets/user-in-team.svg';
 import teamAvatar2 from '../assets/Team-2.svg';
@@ -199,4 +200,19 @@ export function getTeamMemberAvatarSrc(
   identity?: TeamMemberIdentity
 ): string {
   return resolveTeamMemberAvatar(member, identity).src;
+}
+
+/** Exact transport IDs take precedence; only unnamed profiles participate in allocation. */
+export function memberAvatarProfile(
+  profiles: readonly WebUIMemberAvatar[] | null, memberId: string | undefined, kind: TeamMemberAvatarKind,
+): WebUITeamAvatar | undefined {
+  if (!profiles || !memberId) return undefined;
+  const named = profiles.find((profile) => profile.memberId === memberId);
+  if (named || kind !== 'member') return named;
+  const pool = profiles.filter((profile) => profile.memberId === undefined);
+  return pool.length ? pool[hashMemberKey(memberId) % pool.length] : undefined;
+}
+
+export function avatarForState(profile: WebUITeamAvatar | null | undefined, state: TeamAvatarState): string | undefined {
+  return profile?.[state] ?? profile?.default;
 }

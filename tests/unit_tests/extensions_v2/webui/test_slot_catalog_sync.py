@@ -41,7 +41,8 @@ def test_frontend_slot_catalog_matches_backend_specs() -> None:
 
     missing = sorted(set(SLOT_SPECS) - set(rules))
     assert not missing, f"backend slots missing from frontend catalog: {missing}"
-    unexpected = sorted(set(rules) - set(SLOT_SPECS) - _GATEWAY_ONLY_SLOTS)
+    assert rules["conversation.input.footer.actions"]["scopes"] == ["draft"]
+    unexpected = sorted(set(rules) - set(SLOT_SPECS) - _GATEWAY_ONLY_SLOTS - {"conversation.input.footer.actions"})
     assert not unexpected, f"frontend slots missing from backend spec: {unexpected}"
 
     for slot_id, spec in SLOT_SPECS.items():
@@ -53,6 +54,8 @@ def test_frontend_slot_catalog_matches_backend_specs() -> None:
             f"{slot_id}: scope={rule['scopes'][0]!r}, expected={spec.scope.value!r}"
         )
         expected_scopes = {scope.value for scope in spec.additional_scopes}
+        if slot_id == "conversation.input.below":
+            expected_scopes.add("draft")  # The browser can mount a view before a session exists.
         assert set(rule["scopes"][1:]) == expected_scopes, (
             f"{slot_id}: additionalScopes={rule['scopes'][1:]!r}, expected={expected_scopes!r}"
         )

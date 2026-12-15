@@ -7,6 +7,7 @@ import {
 } from '../node_modules/.cache/sidebar-model/multi-session/sidebar/sidebarMenuSchema.js';
 import { getViewedSessionId } from '../node_modules/.cache/sidebar-model/multi-session/sidebar/sidebarModel.js';
 import {
+  compareRecentSessions,
   formatSessionTime,
   getSessionActivityAt,
   sortSessionsForSidebar,
@@ -90,13 +91,27 @@ test('invalid date strings fall through to the next candidate field', () => {
   assert.equal(getSessionActivityAt(session), NOW - 3 * 86_400_000);
 });
 
-test('sessions without usable time sort after sessions with time', () => {
+test('the merged task list uses the last user message and matches each service at the page boundary', () => {
+  const sessions = [
+    { session_id: 'missing-user-time', last_message_at: NOW },
+    { session_id: 'a', last_user_message_at: NOW / 1000 - 30 },
+    { session_id: 'cloud:same', last_user_message_at: NOW / 1000 - 30 },
+    { session_id: 'z', last_user_message_at: NOW - 30_000 },
+    { session_id: 'recent', last_user_message_at: NOW / 1000 - 1 },
+  ];
+  assert.deepEqual(sessions.sort(compareRecentSessions).map((s) => s.session_id), [
+    'recent', 'cloud:same', 'z', 'a', 'missing-user-time',
+  ]);
+});
+
+test('a single-service task list retains the legacy timestamp fallback and ordering', () => {
   const sessions = [
     { session_id: 'unknown' },
-    { session_id: 'old', last_message_at: NOW - 30 * 86_400_000 },
-    { session_id: 'recent', last_message_at: NOW - 60_000 },
+    { session_id: 'older', last_user_message_at: NOW / 1000 - 120, last_message_at: NOW },
+    { session_id: 'legacy', last_message_at: NOW - 30_000 },
+    { session_id: 'recent', last_user_message_at: NOW / 1000 - 10 },
   ];
-  assert.deepEqual(sortSessionsForSidebar(sessions).map((s) => s.session_id), ['recent', 'old', 'unknown']);
+  assert.deepEqual(sortSessionsForSidebar(sessions).map((s) => s.session_id), ['recent', 'legacy', 'older', 'unknown']);
 });
 
 test('relative time is used within seven days', () => {

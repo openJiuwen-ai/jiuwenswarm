@@ -1,7 +1,7 @@
 import { readOutputOrder, isSuppressedOutput } from './sessionOutput';
 import type { OutputOrder } from '../types/message';
 import { Message, MessageRole, UsageSummary, FileDownloadItem, MediaItem, WsEvent, ToolExecution, AskUserQuestionPayload, Question, UserAnswer, SessionTokenUsageSnapshot, parseSessionTokenUsageSnapshot } from '../types';
-import { webClient } from '../services/webClient';
+import { nativeConnections } from '../services/webClient';
 import { normalizeFinalContent } from '../utils/finalContent';
 import { describeChatError } from './free-models/chatError';
 import { mergeFileDownloadItems } from '../utils/fileDownloadDedup';
@@ -2438,7 +2438,7 @@ function readHistoryCursorMeta(
 export function beginHistoryRestore(options: BeginHistoryRestoreOptions): HistoryRestoreHandle {
   const requestKey = makeHistoryRestoreKey(options.sessionId, options.subagentId);
   const restorePendingAskUser = isEnterprise() && !options.subagentId && Boolean(options.onPendingQuestionReplay);
-  const releaseLiveEvents = webClient.suspendSessionEvents(options.sessionId);
+  const releaseLiveEvents = nativeConnections.suspendSessionEvents(options.sessionId);
   replaceActiveHistoryRequest(requestKey);
 
   const generation = restoreGeneration + 1;
@@ -2456,7 +2456,7 @@ export function beginHistoryRestore(options: BeginHistoryRestoreOptions): Histor
   const reassembler = new HistoryRecordReassembler();
   const appliedRecordFingerprints = new Set<string>();
 
-  const unsubscribe = webClient.on(HISTORY_MESSAGE_EVENT, (event: WsEvent) => {
+  const unsubscribe = nativeConnections.on(HISTORY_MESSAGE_EVENT, (event: WsEvent) => {
     if (disposed) {
       return;
     }
@@ -2772,7 +2772,7 @@ export function fetchHistoryCursorBatch(
   const reassembler = new HistoryRecordReassembler();
   const appliedRecordFingerprints = new Set<string>();
 
-  const unsubscribe = webClient.on(HISTORY_MESSAGE_EVENT, (event: WsEvent) => {
+  const unsubscribe = nativeConnections.on(HISTORY_MESSAGE_EVENT, (event: WsEvent) => {
     if (disposed) return;
     const payload = event.payload;
     if (!shouldProcessHistoryPayload(

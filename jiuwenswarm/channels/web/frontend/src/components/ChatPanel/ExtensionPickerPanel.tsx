@@ -21,7 +21,7 @@ import { Switch } from '../Switch';
 import { Tabs, toast } from '../ui';
 import { isPluginBlockedInWorkMode, resolvePluginPickerIdentifiers } from '../../features/equipmentMarketplace';
 import { pruneEnabledExtensions } from '../../utils/enabledExtensions';
-import { NEW_CONVERSATION_ID } from '../../multi-session/state/newConversationLifecycle';
+import { isConversationDraft } from '../../services/serviceIdentity';
 import PlusIcon from '../../assets/agent-management/agent-plus.svg?react';
 import { PickerSearchInput } from './PickerSearchInput';
 
@@ -54,12 +54,12 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
   const activeSessionId = useChatStore((s) => s.activeSessionId);
   const workMode = useWorkspaceStore((s) => s.workMode);
   const enabledPlugins = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.enabledPlugins ?? []);
-  const draftMode = useSessionStore((s) => s.runtimes[NEW_CONVERSATION_ID]?.mode);
-  const draftDisabledPlugins = useSessionStore((s) => s.runtimes[NEW_CONVERSATION_ID]?.draftDisabledPlugins);
+  const draftMode = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.mode);
+  const draftDisabledPlugins = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.draftDisabledPlugins);
   const extensionsHydrated = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.extensionsHydrated);
   const showDefaultSelection = workMode !== 'design' && (teamMemoryOnly
-    ? activeSessionId === NEW_CONVERSATION_ID || !extensionsHydrated
-    : activeSessionId === NEW_CONVERSATION_ID && draftMode === 'agent');
+    ? isConversationDraft(activeSessionId) || !extensionsHydrated
+    : isConversationDraft(activeSessionId) && draftMode === 'agent');
   const enabledMcps = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.enabledMcps ?? []);
   const [selectedTab, setTab] = useState<'plugin' | 'mcp'>(enterprise ? 'mcp' : 'plugin');
   const tab = teamMemoryOnly ? 'plugin' : selectedTab;
@@ -213,7 +213,7 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
       });
       return;
     }
-    if (sid === NEW_CONVERSATION_ID) store.setDraftPluginEnabled(id, !isEnabled);
+    if (isConversationDraft(sid)) store.setDraftPluginEnabled(id, !isEnabled, sid);
     else if (isEnabled && teamMemoryOnly && !extensionsHydrated) {
       // An older Team session can inherit the default before it has an equipment snapshot.
       store.restoreSessionEquipment(sid, { plugin_names: [], mcp: enabledMcps });

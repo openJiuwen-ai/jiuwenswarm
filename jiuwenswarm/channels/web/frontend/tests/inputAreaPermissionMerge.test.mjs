@@ -169,6 +169,7 @@ const { useChatStore, useSessionStore, useWorkspaceStore, usePlanStore, useTeamS
   await import('../node_modules/.cache/input-area-permission-merge/stores/index.js');
 const { default: i18n } = await import('../node_modules/.cache/input-area-permission-merge/i18n/index.js');
 const { setTeamOrganizationUiEnabled } = await import('../node_modules/.cache/input-area-permission-merge/features/teamOrganization/featureConfig.js');
+const { isConversationDraft, isNativeModelSelection } = await import('../node_modules/.cache/input-area-permission-merge/services/serviceIdentity.js');
 const { webClient } = await import('../node_modules/.cache/input-area-permission-merge/services/webClient.js');
 const { useGoalStore } = await import('../node_modules/.cache/input-area-permission-merge/stores/index.js');
 const { beginPromptSubmit, endPromptSubmit, isPromptSubmitInFlight, queueActionAfterModeCommit } =
@@ -237,6 +238,19 @@ test('personal new conversation retains the project directory selector', async (
   await mount({ sessionId: 'new' }, async () => {
     assert.ok(byId('chat-panel-work-select-trigger'));
     assert.equal(byId('chat-panel-input-container').classList.contains('chat-input-container--enterprise'), false);
+  });
+});
+
+test('personal new conversation closes its work bar with the draft extension slot and no built-in service selector', async () => {
+  await mount({ sessionId: 'new' }, async () => {
+    const row = byId('chat-panel-work-context-row');
+    const actions = byId('chat-panel-work-context-actions');
+    assert.equal(actions.parentElement, row);
+    // Contributions sit after the directory and branch selectors, at the trailing end of the bar.
+    assert.equal(row.lastElementChild, actions);
+    // Without a contribution the slot renders no placeholder inside the bar.
+    assert.equal(actions.childElementCount, 0);
+    assert.equal(document.querySelector('[data-testid="chat-panel-native-service"]'), null);
   });
 });
 
@@ -332,6 +346,41 @@ test('web plus opens browser picker directly without a server file dialog', asyn
     await click(byId('chat-panel-input-attach-menu-file'));
     assert.equal(opened, 1);
   });
+});
+
+test('desktop cloud composer sends the selected document bytes', { timeout: 5000 }, async () => {
+  window.pywebview = { api: { select_local_files: async () => assert.fail('The cloud cannot open a desktop path') } };
+  try {
+    await mount({ sessionId: 'cloud:attachment-session' }, async ({ props, render }) => {
+      let receiveDocuments;
+      const documents = new Promise((resolve) => { receiveDocuments = resolve; });
+      props.onPersistDocuments = async (_content, items) => {
+        receiveDocuments(items);
+        return { media_items: [{ type: 'document', filename: 'fixture.txt', path: '/cloud/uploads/fixture.txt' }] };
+      };
+      await render();
+      const input = byId('chat-panel-input-file-input');
+      let opened = false;
+      input.click = () => { opened = true; };
+      await click(byId('chat-panel-input-attach-trigger'));
+      await click(byId('chat-panel-input-attach-menu-file'));
+      assert.equal(opened, true);
+
+      const file = new dom.window.File(['cloud document'], 'fixture.txt', { type: 'text/plain' });
+      Object.defineProperty(file, 'path', { value: '/desktop/fixture.txt' });
+      Object.defineProperty(input, 'files', { value: [file] });
+      await act(async () => {
+        input.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+        const [upload] = await documents;
+        assert.equal(upload.path, undefined);
+        assert.equal(Buffer.from(upload.base64Data, 'base64').toString(), 'cloud document');
+      });
+    });
+  } finally {
+    delete window.pywebview;
+    delete window.__JIUWEN_DESKTOP__;
+    delete window.__JIUWEN_DESKTOP_DND__;
+  }
 });
 
 test('browser picker shows a preparing card until the picker returns or is cancelled', async () => {
@@ -1704,6 +1753,7 @@ test('actual Owner composer remains disabled after stop and metadata refresh whi
       onErrorRef: { current: error => assert.fail(error) }, t: key => key,
     });
     const handleCancel = loadCallback('App.tsx', 'handleCancel', {
+      isConversationDraft,
       sessionIdRef: { current: sessionId }, NEW_CONVERSATION_ID: 'new',
       useGoalStore: { getState: () => ({ runtimes: {} }) }, useChatStore,
       mode: 'team', organizationOwnerStopTarget, cancel, pause: () => assert.fail('Owner paused'),
@@ -2032,6 +2082,7 @@ test('a mode switch reports whether this Session switched in place', async () =>
   const chat = useChatStore.getState();
   chat.ensureRuntime(sessionId);
   const load = (overrides) => loadCallback('App.tsx', 'handleSwitchMode', {
+    isConversationDraft,
     sessionIdRef: { current: sessionId },
     useChatStore,
     isPromptSubmitInFlight,
@@ -2066,6 +2117,7 @@ test('a mode switch is refused from the moment a prompt is submitted', async () 
   chat.ensureRuntime(sessionId);
   const switches = [];
   const handleSwitchMode = loadCallback('App.tsx', 'handleSwitchMode', {
+    isConversationDraft,
     sessionIdRef: { current: sessionId },
     useChatStore,
     isPromptSubmitInFlight,
@@ -2326,7 +2378,7 @@ test('a synchronous second selection cannot create a stale draft while its own c
   const saved = [];
   const target = 'permission-pending-guard';
   const save = loadCallback('App.tsx', 'savePermissionSilent', {
-    sessionIdRef: { current: target }, sessionId: target, NEW_CONVERSATION_ID: 'new', canControlPermission: true,
+    sessionIdRef: { current: target }, sessionId: target, isConversationDraft, canControlPermission: true,
     permissionRequestsRef: { current: new Map([[target, Promise.resolve(true)]]) },
     setPermissionDrafts: () => assert.fail('a stale second draft must not be created'),
     commitPermissionDraft: () => assert.fail('no second control is queued'),
@@ -2350,7 +2402,8 @@ for (const [mode, transport, reason, allowed] of [
     const session = { session_id: id, mode };
     const submit = loadCallback('App.tsx', 'handleSendMessage', {
       normalizeComposerSkillOrder: content => content,
-      sessionIdRef: { current: id }, NEW_CONVERSATION_ID: 'new', isEnterprise: () => false,
+      sessionIdRef: { current: id }, isConversationDraft, isNativeModelSelection,
+      getWorkspaceContext: () => undefined, isEnterprise: () => false,
       canControlPermission: transport === 'websocket',
       route: { kind: 'chat-session' },
       useSessionStore: { getState: () => ({ currentSession: session, sessions: [session],
@@ -2376,19 +2429,33 @@ for (const [mode, transport, reason, allowed] of [
   });
 }
 
+test('a remote conversation draft keeps its permission choice separate until creation', async () => {
+  const sessionId = 'appliance:new';
+  const local = { profile: 'default', revision: null };
+  let drafts = { new: local };
+  const save = loadCallback('App.tsx', 'savePermissionSilent', {
+    sessionIdRef: { current: sessionId }, sessionId, isConversationDraft, canControlPermission: true,
+    permissionRequestsRef: { current: new Map() }, useSessionStore,
+    setPermissionDrafts: update => { drafts = update(drafts); },
+    commitPermissionDraft: () => assert.fail('a draft has no server session yet'),
+  });
+  await save({ permissions_profile: 'automatic' });
+  assert.deepEqual(drafts, { new: local, [sessionId]: { profile: 'automatic', revision: null } });
+});
+
 test('HTTP allows initial selection and makes saved permissions read-only', async () => {
   const previous = window.__JIUWEN_WEB_TRANSPORT__;
   window.__JIUWEN_WEB_TRANSPORT__ = 'http';
   try {
-    for (const sessionId of ['new', 'saved']) {
+    for (const [sessionId, draft] of [['new', true], ['appliance:new', true], ['saved', false], ['appliance:saved', false]]) {
       await mount({ sessionId, profile: 'automatic' }, async ({ saved }) => {
         const trigger = byId('chat-panel-permission-selector-trigger');
         assert.equal(trigger.dataset.variant, 'automatic');
         await click(trigger);
         const option = byId('chat-panel-permission-selector-option', 'default');
-        assert.equal(option.disabled, sessionId === 'saved');
+        assert.equal(option.disabled, !draft);
         await click(option);
-        assert.deepEqual(saved, sessionId === 'new' ? [{ permissions_profile: 'default' }] : []);
+        assert.deepEqual(saved, draft ? [{ permissions_profile: 'default' }] : []);
       });
     }
   } finally {
@@ -2402,6 +2469,7 @@ for (const accepted of [true, false]) {
     const id = 'queue-control-handoff';
     const submit = loadCallback('App.tsx', 'handleSendMessage', {
       normalizeComposerSkillOrder: content => content, // These lifecycle cases use plain text without skill markers.
+      getWorkspaceContext: () => undefined,
       sessionIdRef: { current: id }, useSessionStore: { getState: () => ({ currentSession: null }) },
       sendMessage: async () => accepted,
     });

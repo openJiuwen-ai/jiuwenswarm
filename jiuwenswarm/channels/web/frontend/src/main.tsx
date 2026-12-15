@@ -24,7 +24,9 @@ import './features/a2ui/a2ui.css'
 import { PresentationWindow } from './features/webui/presentation/PresentationWindow.tsx';
 import { WebUIExtensionRoot } from './features/webuiExtensionsV2/WebUIExtensionRoot';
 import { readWebUIStartup, type WebUIStartup } from './features/webuiExtensionsV2/readInstalledExtensions';
-import { webClient } from './services/webClient';
+import type { PrepareEntryServices } from './features/webuiExtensionsV2/entryServices';
+import { activateNativeWorkspace, releaseNativeWorkspace } from './features/webuiExtensionsV2/releaseNativeWorkspace';
+import { nativeConnections, webClient } from './services/webClient';
 
 // Durable desktop drop bridge — must exist before ChatPanel mounts / effect cleanup.
 installDesktopLocalFilesBridge();
@@ -86,7 +88,7 @@ const runnerJobId = window.location.pathname === '/share-export-runner'
   ? runnerQuery.get('job_id')?.trim() || null
   : null
 const enterpriseLogin = isEnterprise() && isUserLoginRoute(userWebPaths().route)
-let extensionStartup: WebUIStartup | null = null;
+let extensionStartup: WebUIStartup | null | undefined;
 try {
   extensionStartup = readWebUIStartup(document);
 } catch (error) {
@@ -94,6 +96,10 @@ try {
 }
 // Login and export runners have no startup gate to take over the first-paint layer.
 if (enterpriseLogin || browserRunner || runnerJobId || runnerSessionId) document.getElementById('workswarm-neutral')?.remove()
+// Entries that declare native services bind their connections before the workspace is activated.
+const prepareEntryServices: PrepareEntryServices = (...args) => nativeConnections.prepare(...args, {
+  activate: activateNativeWorkspace, release: releaseNativeWorkspace,
+})
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <A2UIProvider onAction={handleA2UIAction}>
@@ -108,7 +114,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
       <UserLoginPage />
     ) : (
       <WebUIExtensionRoot startup={extensionStartup} subscribePublicationChanged={subscribePublicationChanged}
-        subscribeConnectionReady={subscribeConnectionReady}>
+        subscribeConnectionReady={subscribeConnectionReady} prepareEntryServices={prepareEntryServices}>
         <WebUIAppRoot>
           <EnterpriseEntry>
             <App

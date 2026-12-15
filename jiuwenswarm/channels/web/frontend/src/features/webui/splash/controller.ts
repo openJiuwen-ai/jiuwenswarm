@@ -322,8 +322,12 @@ export function createSplashController(options: SplashControllerOptions): Splash
       : Promise.resolve(NO_REMOTE_HINT);
     if (!launch.completed && options.prepareLocal) {
       // A committed index is authoritative. Only an explicit absence permits a Gateway attempt.
-      let unknownDeadline: unknown;
+      // An embedded index can be slow even when it contains no splash. Until a declaration is
+      // selected, give discovery the same budget as an unknown hint, independently of module imports.
+      let unknownDeadline: unknown = timers.set(() => discovery.abort(), SPLASH_TIMEOUTS.connectUnknown);
       const localHint = async () => {
+        timers.clear(unknownDeadline);
+        unknownDeadline = undefined;
         const hint = await hintOnce();
         if (hint.webuiCandidates === undefined && !discovery.signal.aborted) {
           unknownDeadline = timers.set(() => discovery.abort(), SPLASH_TIMEOUTS.connectUnknown);

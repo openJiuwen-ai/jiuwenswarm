@@ -29,6 +29,8 @@ export interface WebUIWireAction {
 }
 
 export interface WebUIWireNode {
+  /** Style hook for a local extension view that declares a styleSheet. */
+  part?: string;
   component: string;
   props?: Record<string, unknown>;
   children?: WebUIWireNode[];
@@ -68,7 +70,7 @@ export const WEBUI_DISPATCH_METHOD = 'webui.dispatch';
 
 /** The component contract uses schema_version 1 across all render entry points. */
 export const WEBUI_COMPONENT_SCHEMA_VERSION = 1;
-export const WEBUI_COMPONENT_EVENTS = ['ui.click', 'ui.change', 'ui.press_enter', 'ui.search', 'ui.clear', 'ui.select'] as const;
+export const WEBUI_COMPONENT_EVENTS = ['ui.click', 'ui.cancel', 'ui.change', 'ui.press_enter', 'ui.search', 'ui.clear', 'ui.select'] as const;
 export type WebUIComponentEvent = (typeof WEBUI_COMPONENT_EVENTS)[number];
 
 export type WebUIWireComponentNode = WebUIWireNode;

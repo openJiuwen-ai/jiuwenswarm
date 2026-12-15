@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTeamSelectorStore } from '../../stores/teamSelectorStore';
-import { webClient } from '../../services/webClient';
+import { nativeConnections, webRequest } from '../../services/webClient';
+import { getWorkspaceContext } from '../../services/nativeWorkspaceStorage';
 import { useTeamOrganizationUiEnabled } from './featureConfig';
 
 const REFRESH_INTERVAL_MS = 10_000;
@@ -38,16 +39,17 @@ export function useOrganizationSnapshot<T>(sessionId: string | null) {
       loading: true,
       error: null,
     }));
+    const workspace = getWorkspaceContext();
     try {
-      const snapshot = await webClient.request<T>(
+      const snapshot = await webRequest<T>(
         'org.snapshot',
         { session_id: sessionId, team_id: teamId },
         { timeoutMs: 8000 },
       );
-      if (sequence.current !== requestSequence) return;
+      if (sequence.current !== requestSequence || workspace !== getWorkspaceContext()) return;
       setState({ key, snapshot: snapshot ?? null, loading: false, error: null });
     } catch (error) {
-      if (sequence.current !== requestSequence) return;
+      if (sequence.current !== requestSequence || workspace !== getWorkspaceContext()) return;
       setState((previous) => ({
         ...previous,
         loading: false,
@@ -76,7 +78,7 @@ export function useOrganizationSnapshot<T>(sessionId: string | null) {
     if (!enabled || !sessionId) return;
     let eventTimer: ReturnType<typeof setTimeout> | undefined;
     const unsubs = ['team.task', 'team.member', 'chat.tool_result', 'chat.final'].map((event) =>
-      webClient.on(event, ({ payload }) => {
+      nativeConnections.on(event, ({ payload }) => {
         if (String(payload.session_id ?? payload.product_session_id ?? '') !== sessionId) return;
         if (eventTimer !== undefined) clearTimeout(eventTimer);
         eventTimer = setTimeout(() => void refresh(), 200);

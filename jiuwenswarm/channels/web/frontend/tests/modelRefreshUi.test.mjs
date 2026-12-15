@@ -258,7 +258,7 @@ test('model group save shares background monitoring and uses a generic saved toa
   assert.equal(view.calls.filter(({ method }) => method === 'models.refresh_status').length, 2);
 });
 
-test('status retry recovers from unavailable to persistent applied feedback', async (t) => {
+test('status retry clears the card when the refresh is applied', async (t) => {
   let fail = true;
   const view = await mount(t, { refresh: () => {
     if (fail) throw new Error('private transport text');
@@ -269,14 +269,16 @@ test('status retry recovers from unavailable to persistent applied feedback', as
   fail = false;
   await view.click(view.find('settings-models-refresh-retry-btn'));
   await view.tick(10000);
-  assert.equal(view.find('settings-models-refresh-status')?.dataset.variant, 'applied');
+  assert.equal(Boolean(view.find('settings-models-refresh-status')), false);
 });
 
-test('applied generation zero after a Worker restart does not claim snapshots are ready', async (t) => {
-  const view = await mount(t, { refresh: () => ({ status: 'applied', generation: 0 }) });
-  assert.equal(Boolean(view.find('settings-models-refresh-status')), false);
-  assert.equal(Boolean(view.find('settings-models-toast')), false);
-});
+for (const generation of [0, 4]) {
+  test(`opening model settings hides an applied refresh at generation ${generation}`, async (t) => {
+    const view = await mount(t, { refresh: () => ({ status: 'applied', generation }) });
+    assert.equal(Boolean(view.find('settings-models-refresh-status')), false);
+    assert.equal(Boolean(view.find('settings-models-toast')), false);
+  });
+}
 
 for (const initialGeneration of [0, 4]) {
   test(`real free-model save resumes monitoring after applied generation ${initialGeneration}`, async (t) => {

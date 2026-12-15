@@ -32,8 +32,9 @@ export function normalizeSlotTree(
   limits: WebUILimits,
   slotId: string,
   validateRoot?: (tree: WebUINormalizedNode) => string | undefined,
+  localViewStyles = false,
 ): { result: WebUIProtocolResult<NormalizedTreeResult>; rootRejected?: true } {
-  const result = normalizeTree(root, catalog, limits);
+  const result = normalizeTree(root, catalog, limits, localViewStyles);
   if (!result.ok) return { result };
   const error = validateRoot?.(result.value.tree) ?? slotRootError(catalog.getSlot(slotId), result.value.tree.component);
   return error ? { result: protocolReject('SCHEMA_ERROR', error), rootRejected: true } : { result };
@@ -58,14 +59,16 @@ interface WalkContext {
   catalog: WebUICatalog;
   limits: WebUILimits;
   nodes: number;
+  localViewStyles: boolean;
 }
 
 export function normalizeTree(
   root: unknown,
   catalog: WebUICatalog,
   limits: WebUILimits,
+  localViewStyles = false,
 ): WebUIProtocolResult<NormalizedTreeResult> {
-  const context: WalkContext = { catalog, limits, nodes: 0 };
+  const context: WalkContext = { catalog, limits, nodes: 0, localViewStyles };
   const result = normalizeNode(root, '0', 1, context);
   if (!result.ok) {
     return result;
@@ -92,13 +95,18 @@ function normalizeNode(
   if (!isRecord(raw)) {
     return protocolReject('SCHEMA_ERROR', 'node must be an object');
   }
-  if (Object.keys(raw).some((name) => !['component', 'props', 'children', 'events'].includes(name))) {
+  if (Object.keys(raw).some((name) => !(context.localViewStyles && name === 'part')
+    && !['component', 'props', 'children', 'events'].includes(name))) {
     return protocolReject('SCHEMA_ERROR', 'unknown node field; use events to declare actions');
   }
 
   const component = readNonEmptyString(raw.component);
   if (!component) {
     return protocolReject('SCHEMA_ERROR', 'node.component is required');
+  }
+  if (raw.part !== undefined && (typeof raw.part !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(raw.part)
+    || !['Box', 'Text', 'Image', 'Modal', 'Form', 'Form.Item', 'Input', 'Button', 'Checkbox', 'Icon'].includes(component))) {
+    return protocolReject('SCHEMA_ERROR', 'invalid local view style part');
   }
   const rule = context.catalog.getComponent(component);
   if (!rule) {
@@ -175,6 +183,7 @@ function normalizeNode(
     key,
     component,
     props: props.value,
+    ...(typeof raw.part === 'string' ? { part: raw.part } : {}),
     children: children.value,
     events,
     contentGroups,

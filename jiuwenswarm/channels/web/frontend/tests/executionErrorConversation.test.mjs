@@ -9,10 +9,10 @@ import test from 'node:test';
 const source = readFileSync(new URL('../src/hooks/useWebSocket.ts', import.meta.url), 'utf8');
 
 function handlerBlock(eventName) {
-  const marker = `webClient.on('${eventName}'`;
+  const marker = `nativeConnections.on('${eventName}'`;
   const start = source.indexOf(marker);
   assert.ok(start >= 0, `handler for ${eventName} must exist`);
-  const next = source.indexOf("webClient.on(", start + marker.length);
+  const next = source.indexOf("nativeConnections.on(", start + marker.length);
   return source.slice(start, next === -1 ? source.length : next);
 }
 

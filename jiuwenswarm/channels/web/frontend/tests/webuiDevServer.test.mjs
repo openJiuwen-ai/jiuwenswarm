@@ -134,6 +134,11 @@ test('Vite serves WebUI resources through app_web and retires it on restart and 
   assert.equal(hint.status, 200);
   assert.match(hint.headers.get('content-type'), /application\/json/);
   assert.equal((await fetch(base + '/webui/unknown')).status, 404);
+  // The Python Web host owns native service connections. Other WebSocket traffic stays with the Gateway.
+  const denied = await fetch(base + '/ws/webui-service/connections', { method: 'POST', body: '{}' });
+  assert.equal(denied.status, 403);
+  assert.deepEqual(await denied.json(), { error: 'NATIVE_SERVICE_DENIED' });
+  assert.equal((await fetch(first + '/ws')).status, 404);
   assert.equal((await fetch(first + '/api/config')).status, 404);
   assert.equal((await fetch(first + '/webui/current.json', { method: 'POST' })).status, 405);
   assert.equal((await fetch(first + '/api/config', { method: 'POST' })).status, 405);

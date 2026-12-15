@@ -1,6 +1,7 @@
 [
   { "id": "conversation.input.above", "display": "list", "scopes": ["session"], "maxVisible": 3, "agentServer": {} },
-  { "id": "conversation.input.below", "display": "list", "scopes": ["session"], "maxVisible": 2, "agentServer": {} },
+  { "id": "conversation.input.below", "display": "list", "scopes": ["session", "draft"], "maxVisible": 2, "agentServer": {} },
+  { "id": "conversation.input.footer.actions", "display": "list", "scopes": ["draft"], "maxVisible": 3 },
   { "id": "conversation.panel.right", "display": "list", "scopes": ["session"], "rootComponents": ["Panel", "Iframe"], "strictRoot": true, "rerender": "keep-mounted", "agentServer": {} },
   { "id": "application.menu", "display": "list", "scopes": ["application"], "agentServer": {} },
   { "id": "application.menu.main", "display": "single", "scopes": ["application"], "rootComponents": ["Iframe"], "rerender": "keep-mounted", "agentServer": {} },

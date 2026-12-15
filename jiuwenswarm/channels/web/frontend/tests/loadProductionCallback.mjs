@@ -44,7 +44,7 @@ export function loadProcessingStatusHandler(bindings, full = false) {
   function visit(node) {
     if (
       ts.isCallExpression(node) &&
-      node.expression.getText(source) === 'webClient.on' &&
+      ['webClient.on', 'nativeConnections.on'].includes(node.expression.getText(source)) &&
       node.arguments[0]?.text === 'chat.processing_status'
     )
       callback = node.arguments[1];

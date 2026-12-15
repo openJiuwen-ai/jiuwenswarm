@@ -5,9 +5,11 @@ import { LoaderCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Message, ToolExecution } from '../../types';
 import { MessageItem } from './MessageItem';
+import type { TeamAvatarState } from '../../features/webui/appearance/appearance';
+import { useAppearancePart } from '../../features/webui/react/appearanceBrand';
 import { ToolGroupDisplay } from './ToolGroupDisplay';
 import { useNow, formatDurationPrecise } from './chatTimelineClock';
-import { TeamMemberAvatar } from '../TeamMemberAvatar';
+import { TeamLeaderAvatar, TimelineLeaderAvatarState } from '../TeamMemberAvatar';
 import WaitingStatusIcon from '../../assets/work-mode/status-waiting.svg?react';
 import FrameTimeIcon from '../../assets/work-mode/frame-time.svg?react';
 import { AgentAvatar } from '../AgentAvatar';
@@ -15,7 +17,7 @@ import { useChatStore, useSessionStore } from '../../stores';
 import { useOrganizationConversationKey } from '../../features/teamOrganization/conversation';
 import { useConversationLeaderIdentity } from '../../features/teamOrganization/leaderIdentity';
 import type { AgentGroupIdentity } from '../../features/agentManagement';
-import type { TeamLeaderIdentity } from '../../features/teamLeaderIdentity';
+import { resolveTeamLeaderDisplayName, type TeamLeaderIdentity } from '../../features/teamLeaderIdentity';
 import { resolveTeamGroupDisplayName } from '../../features/teamGroupIdentity';
 import type { ReasoningSegment } from '../../stores/chatStore';
 import { filterPublishedHistoryBatch } from '../../features/historyPagination';
@@ -140,13 +142,12 @@ function getExecutionList(executions: Map<string, ToolExecution>, order: string[
 }
 
 function TeamLeaderDisplay({ identity, className }: { identity?: TeamLeaderIdentity | null; className?: string }) {
-  if (identity) {
-    return <AgentAvatar identityOverride={identity} alt="" className={className} showName />;
-  }
+  const { i18n } = useTranslation();
   return (
     <>
-      <TeamMemberAvatar member="team_leader" className={className} />
-      <span className="chat-avatar-name">Jiuwen</span>
+      <TeamLeaderAvatar className={className}
+        originalFace={identity ? <AgentAvatar identityOverride={identity} alt="" className={className} /> : undefined} />
+      <span className="chat-avatar-name">{identity ? resolveTeamLeaderDisplayName(identity, i18n.language) : 'Jiuwen'}</span>
     </>
   );
 }
@@ -162,18 +163,11 @@ function TeamGroupDisplay({
 }) {
   const { i18n } = useTranslation();
   if (identity) {
-    return (
-      <AgentAvatar
-        identityOverride={{
-          agentTemplateId: identity.id,
-          displayName: resolveTeamGroupDisplayName(identity, i18n.language),
-          ...(identity.avatarUrl ? { avatar: identity.avatarUrl } : {}),
-        }}
-        alt=""
-        className={className}
-        showName
-      />
-    );
+    return <TeamLeaderDisplay identity={{
+      agentTemplateId: identity.id,
+      displayName: resolveTeamGroupDisplayName(identity, i18n.language),
+      ...(identity.avatarUrl ? { avatar: identity.avatarUrl } : {}),
+    }} className={className} />;
   }
   return <TeamLeaderDisplay identity={leaderIdentity} className={className} />;
 }
@@ -579,6 +573,9 @@ export function ChatTimelineList({
   const runtimeTeamLeaderIdentity = useConversationLeaderIdentity(activeSessionId);
   const teamLeaderIdentity = teamLeaderIdentityOverride ?? runtimeTeamLeaderIdentity;
   const teamGroupIdentity = teamGroupIdentityOverride;
+  const replyAvatars = useAppearancePart('replyAvatar');
+  const awaitingAnswer = useChatStore((s) =>
+    !staticTimeline && Boolean(s.runtimes[conversationId]?.pendingQuestions.length));
   const storeIsProcessing = useChatStore((s) => s.runtimes[conversationId]?.isProcessing ?? false);
   const isLoadingHistory = useChatStore((s) => workItems ? false : s.runtimes[s.activeSessionId ?? '']?.isLoadingHistory ?? false);
   const historyPagerMeta = useChatStore((s) => workItems ? null : s.runtimes[s.activeSessionId ?? '']?.historyPagerMeta ?? null);
@@ -604,6 +601,8 @@ export function ChatTimelineList({
     () => filterPublishedHistoryBatch(allReasoningSegments, publishedBatchSeq),
     [allReasoningSegments, publishedBatchSeq],
   );
+  // A pending question can arrive before the first output, while processing is already idle.
+  const hasOpenTurn = isProcessing || (!isTeamMode && Boolean(replyAvatars?.question ?? replyAvatars?.default) && awaitingAnswer);
   const derivationInput = useMemo<TimelineDerivationInput>(
     () => ({
       sessionId,
@@ -611,9 +610,9 @@ export function ChatTimelineList({
       executions: selectedExecutions,
       reasoningSegments,
       isTeamMode,
-      isProcessing,
+      isProcessing: hasOpenTurn,
     }),
-    [sessionId, selectedMessages, selectedExecutions, reasoningSegments, isTeamMode, isProcessing],
+    [sessionId, selectedMessages, selectedExecutions, reasoningSegments, isTeamMode, hasOpenTurn],
   );
   const renderItems = useMemo(() => workItems ?? deriveTimelineItems(derivationInput), [workItems, derivationInput]);
   const agentTemplateNameByTurn = useMemo(() => {
@@ -763,6 +762,18 @@ export function ChatTimelineList({
     return () => window.clearTimeout(timer);
   }, [liveStreakFp, liveStreaksByFirstKey, staticTimeline, timelineScope]);
 
+  const leaderStates = useMemo(() => {
+    const states = new Map<number, TeamAvatarState>();
+    if (isTeamMode) {
+      for (const item of renderItems) {
+        if (item.type !== 'turnSummary') continue;
+        const live = item.isLastTurn && !staticTimeline;
+        states.set(item.turnId, item.replyOutcome ?? (live && awaitingAnswer ? 'question' : live && isProcessing ? 'running' : 'done'));
+      }
+    }
+    return states;
+  }, [isTeamMode, renderItems, staticTimeline, awaitingAnswer, isProcessing]);
+
   if (renderItems.length === 0) {
     return null;
   }
@@ -781,7 +792,7 @@ export function ChatTimelineList({
     }));
   };
 
-  const renderTurnChip = (turnKey: string, meta: NonNullable<ReturnType<typeof turnWorkMeta.get>>) => (
+  const renderTurnChip = (turnKey: string, meta: NonNullable<ReturnType<typeof turnWorkMeta.get>>, showAvatar: boolean) => (
     <CompletedWorkChip
       key={`${timelineScope}/completed-work-${turnKey}`}
       variant="turn"
@@ -791,7 +802,7 @@ export function ChatTimelineList({
       elapsedMs={completedWorkDurationMs(meta)}
       startMs={turnElapsedRangeMs(meta).startMs}
       taskClock={taskClocks.get(meta.turnId)}
-      showAvatar
+      showAvatar={showAvatar}
       teamLayout={isTeamMode}
       agentTemplateName={agentTemplateNameByTurn.get(meta.turnId)}
       teamLeaderIdentity={teamLeaderIdentity}
@@ -916,13 +927,17 @@ export function ChatTimelineList({
     if (item.type === 'turnSummary') {
       const meta = turnWorkMeta.get(item.turnId);
       // 已完成工作条使用 summary 的顶部位置，避免补充消息或提前输出把折叠条挤到工作区中间。
-      if (meta?.completed && meta.hasWork) {
-        return renderTurnChip(turnKey, meta);
-      }
+      const live = item.isLastTurn && !staticTimeline;
+      const replyState = item.replyOutcome ?? (live && awaitingAnswer ? 'question'
+        : live && isProcessing ? 'generating' : 'done');
+      const isDefaultReply = !isTeamMode && !teamGroupIdentity && !teamLeaderIdentity
+        && !agentTemplateNameByTurn.has(item.turnId);
+      const src = isDefaultReply && (item.showAvatar || replyState !== 'done' || meta?.hasWork)
+        ? replyAvatars?.[replyState] ?? replyAvatars?.default : undefined;
       const range = meta
         ? turnElapsedRangeMs(meta)
         : { startMs: item.startMs, endMs: item.hasWork ? item.workEndMs : item.endMs };
-      return (
+      const header = meta?.completed && meta.hasWork ? renderTurnChip(turnKey, meta, !src) : (
         <TurnElapsed
           key={`${timelineScope}/${item.key}`}
           startMs={range.startMs}
@@ -931,16 +946,39 @@ export function ChatTimelineList({
           isLastTurn={item.isLastTurn}
           isProcessing={isProcessing}
           taskClock={taskClocks.get(item.turnId)}
-          showAvatar={item.showAvatar}
+          showAvatar={!src && item.showAvatar}
           agentTemplateName={agentTemplateNameByTurn.get(item.turnId)}
           teamLayout={isTeamMode}
           teamLeaderIdentity={teamLeaderIdentity}
           teamGroupIdentity={teamGroupIdentity}
         />
       );
+      if (!src) return header;
+      return (
+        <div className="completed-work-col" data-testid="chat-panel-reply-header">
+          <div className="completed-work-col__avatar">
+            <img src={src} alt="" className="h-7 w-7 object-contain" data-testid="chat-panel-reply-avatar"
+              data-variant={replyState} />
+            <span className="chat-avatar-name">Jiuwen</span>
+          </div>
+          {header}
+        </div>
+      );
     }
 
     return null;
+  };
+
+  const renderWithIdentity = (row: TimelineDisplayItem) => {
+    let state = leaderStates.get(row.item.turnId);
+    if (row.item.type === 'message' && (state === 'running' || state === 'done' || !state)) {
+      state = row.item.message.isStreaming ? 'running' : 'done';
+    }
+    return (
+      <TimelineLeaderAvatarState.Provider value={isTeamMode ? state ?? null : 'single'}>
+        {renderDisplayItem(row)}
+      </TimelineLeaderAvatarState.Provider>
+    );
   };
 
   if (virtualized) {
@@ -950,7 +988,7 @@ export function ChatTimelineList({
         items={displayItems}
         renderItem={(item) => (
           <TimelineRowStateProvider values={rowStateRef.current} prefix={`${timelineScope}/${item.item.key}`}>
-            {renderDisplayItem(item)}
+            {renderWithIdentity(item)}
           </TimelineRowStateProvider>
         )}
         initialState={viewportByScopeRef.current.get(timelineScope)}
@@ -970,7 +1008,7 @@ export function ChatTimelineList({
       }
     >
       {visibleRenderItems.map((item) => (
-        <Fragment key={`${timelineScope}/${item.key}`}>{renderDisplayItem(item)}</Fragment>
+        <Fragment key={`${timelineScope}/${item.key}`}>{renderWithIdentity(item)}</Fragment>
       ))}
     </div>
   );

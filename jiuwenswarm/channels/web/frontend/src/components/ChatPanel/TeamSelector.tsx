@@ -16,8 +16,8 @@ import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
 import { Users } from 'lucide-react';
 import { conversationKey, useSessionStore, useTeamSelectorStore, type RuntimeTeamInfo } from '../../stores';
-import { NEW_CONVERSATION_ID } from '../../multi-session/state/newConversationLifecycle';
-import { webClient } from '../../services/webClient';
+import { isConversationDraft } from '../../services/serviceIdentity';
+import { nativeConnections } from '../../services/webClient';
 import type { AgentGroupCatalogItem, AgentGroupIdentity } from '../../features/agentManagement/types';
 import { resolveTeamGroupDisplayName } from '../../features/teamGroupIdentity';
 import { resolveOrganizationTeamIdentity, resolveOrganizationTeamLabel } from '../../features/teamOrganization/teamIdentity';
@@ -85,7 +85,7 @@ export function TeamSelector({ sessionId, isProcessing = false, groups = [] }: T
 
   // 只有真正的会话才去问后端；新会话（NEW_CONVERSATION_ID）与空态直接跳过。
   const isRealSession = Boolean(
-    organizationUiEnabled && sessionId && sessionId !== 'new' && sessionId !== NEW_CONVERSATION_ID,
+    organizationUiEnabled && sessionId && !isConversationDraft(sessionId),
   );
 
   // 首次拿到 team 列表后，把默认项也真正"选中"一次：store 里 fetchTeams 已经根据
@@ -112,7 +112,7 @@ export function TeamSelector({ sessionId, isProcessing = false, groups = [] }: T
     if (!isRealSession || !sessionId) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const unsubs = ['team.member', 'team.task', 'chat.tool_result', 'chat.final'].map((event) =>
-      webClient.on(event, ({ payload }) => {
+      nativeConnections.on(event, ({ payload }) => {
         if (String(payload.session_id ?? payload.product_session_id ?? '') !== sessionId) return;
         if (timer !== undefined) clearTimeout(timer);
         timer = setTimeout(() => {

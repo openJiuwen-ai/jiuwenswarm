@@ -271,6 +271,8 @@ body.workspace-resize-active iframe {
 
 :root {
   --mode-rail-width: 72px;
+  --conversation-sidebar-width: 320px;
+  --workspace-sidebar-width: calc(var(--mode-rail-width) + var(--conversation-sidebar-width));
 }
 
 @media (max-width: 760px) {

@@ -3,11 +3,14 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 
 const componentCases = JSON.parse(readFileSync(new URL('./fixtures/webuiComponentCases.json', import.meta.url), 'utf8'));
+const browserExtensionCases = JSON.parse(readFileSync(new URL('./fixtures/webuiBrowserExtensionCases.json', import.meta.url), 'utf8'));
 const iconWhitelist = JSON.parse(readFileSync(new URL('../src/features/webui/icons/whitelist.json', import.meta.url), 'utf8'));
 import {
   checkPropValue,
   componentCatalog,
   createCatalog,
+  normalizeTree,
+  readViewStyles,
   DEFAULT_WEBUI_LIMITS,
   WEBUI_COMPONENT_EVENTS,
   WEBUI_COMPONENT_SCHEMA_VERSION,
@@ -25,8 +28,8 @@ function checkProps(name, input = {}) {
 
 test('catalog contains the supported components', () => {
   assert.deepEqual(componentCatalog.listComponents().map((rule) => rule.name).sort(), [
-    'ApplicationSurface', 'Avatar', 'Box', 'Button', 'Card', 'Divider', 'Dropdown', 'Empty', 'FileImport', 'FilePreview', 'FileTree', 'Form', 'Form.Item', 'Icon',
-    'Iframe', 'Image', 'Input', 'MediaSurface', 'Panel', 'Select', 'Slider', 'Switch', 'Tabs', 'Tag', 'Text', 'TreeSelect',
+    'ApplicationSurface', 'Avatar', 'Box', 'Button', 'Card', 'Checkbox', 'Divider', 'Dropdown', 'Empty', 'FileImport', 'FilePreview', 'FileTree', 'Form', 'Form.Item', 'Icon',
+    'Iframe', 'Image', 'Input', 'MediaSurface', 'Modal', 'Panel', 'Select', 'Slider', 'Switch', 'Tabs', 'Tag', 'Text', 'TreeSelect',
   ].sort());
   assert.deepEqual(componentCatalog.getSlot('application.entry'), {
     id: 'application.entry',
@@ -56,11 +59,18 @@ test('catalog contains the supported components', () => {
   assert.deepEqual(componentCatalog.getSlot('conversation.input.below'), {
     id: 'conversation.input.below',
     display: 'list',
-    scopes: ['session'],
+    scopes: ['session', 'draft'],
     maxVisible: 2,
   });
   assert.equal(componentCatalog.getSlot('conversation.header.title.after').maxVisible, 2);
   assert.equal(componentCatalog.getSlot('conversation.header.actions').maxVisible, 3);
+  // The work bar under the composer only exists for a draft, so its trailing slot is draft-only.
+  assert.deepEqual(componentCatalog.getSlot('conversation.input.footer.actions'), {
+    id: 'conversation.input.footer.actions',
+    display: 'list',
+    scopes: ['draft'],
+    maxVisible: 3,
+  });
   assert.deepEqual(componentCatalog.getSlot('application.splash'), {
     id: 'application.splash',
     display: 'single',
@@ -149,6 +159,24 @@ for (const [index, [name, props]] of valid.entries()) {
   });
 }
 
+test('browser extension trees accept their local component and form declarations', () => {
+  for (const [component, props] of browserExtensionCases.valid) {
+    assert.equal(normalizeTree({ component, props }, componentCatalog, DEFAULT_WEBUI_LIMITS).ok, true, component);
+  }
+  for (const [component, props] of browserExtensionCases.invalid) {
+    assert.equal(normalizeTree({ component, props }, componentCatalog, DEFAULT_WEBUI_LIMITS).ok, false, component);
+  }
+  for (const { name, root, valid } of browserExtensionCases.trees) {
+    assert.equal(normalizeTree(root, componentCatalog, DEFAULT_WEBUI_LIMITS).ok, valid, name);
+  }
+  for (const { component, props, event, data, allowed } of browserExtensionCases.events) {
+    const rule = componentCatalog.getComponent(component);
+    const error = checkPropValue(rule.events[event], data, DEFAULT_WEBUI_LIMITS)
+      ?? rule.validateEvent?.(event, data, props);
+    assert.equal(!error, allowed, JSON.stringify({ component, props, event, data }));
+  }
+});
+
 test('preparation preserves explicit false and empty values and uses source defaults', () => {
   assert.equal(checkProps('Switch', { checked: false, defaultChecked: true }).value.checked, false);
   assert.deepEqual(checkProps('TreeSelect', { treeData: [], multiple: true, value: [] }).value.value, []);
@@ -191,7 +219,7 @@ for (const [name, event, validData, invalidData] of eventCases) {
 }
 
 test('component event sets retain the source restrictions', () => {
-  assert.deepEqual(WEBUI_COMPONENT_EVENTS, ['ui.click', 'ui.change', 'ui.press_enter', 'ui.search', 'ui.clear', 'ui.select']);
+  assert.deepEqual(WEBUI_COMPONENT_EVENTS, ['ui.click', 'ui.cancel', 'ui.change', 'ui.press_enter', 'ui.search', 'ui.clear', 'ui.select']);
   assert.deepEqual(Object.keys(componentCatalog.getComponent('Select').events), ['ui.change', 'ui.select', 'ui.search', 'ui.clear']);
   assert.equal(componentCatalog.getComponent('Input').events['ui.clear'], undefined);
   assert.equal(componentCatalog.getComponent('Iframe').events, undefined);
@@ -226,4 +254,31 @@ test('FileImport change data carries only a host upload id', () => {
   for (const uploadId of ['A'.repeat(32), 'a'.repeat(31), '../x', 7]) {
     assert.notEqual(rule.validateEvent('ui.change', { upload_id: uploadId }, { label: 'Import' }), null);
   }
+});
+
+test('part is local to a styled view and accepts one semantic name on a supported atom', () => {
+  const tree = { component: 'Box', children: [{ component: 'Button', part: 'submit', props: { value: 'Submit' } }] };
+  assert.equal(normalizeTree(tree, componentCatalog, DEFAULT_WEBUI_LIMITS).ok, false);
+  const local = (node) => normalizeTree(node, componentCatalog, DEFAULT_WEBUI_LIMITS, true);
+  assert.equal(local(tree).value.tree.children[0].part, 'submit');
+  assert.equal(local({ component: 'Box', part: 'foo bar' }).ok, false);
+  assert.equal(local({ component: 'Box', part: '__proto__' }).ok, false);
+  assert.equal(local({ component: 'Card', part: 'unused' }).ok, false);
+});
+
+test('local view font aliases resolve versioned package resources once, with unique weights and valid names', () => {
+  const css = 'button {font-family:var(--webui-font-ui)}';
+  const face = { family: 'ui', src: 'assets/type.woff2', weight: 400 };
+  const urls = (path) => {
+    if (path !== face.src) throw new Error('unpublished');
+    return '/webui/revision/packages/test/1.0.0/' + path;
+  };
+  const styles = readViewStyles({ styleSheet: css, fonts: [face] }, urls);
+  assert.equal(styles.fonts[0].url, urls(face.src));
+  assert.ok(Object.isFrozen(styles.fonts[0]));
+  assert.throws(() => readViewStyles({ styleSheet: css, fonts: [face, face] }, urls), /Duplicate/);
+  assert.throws(() => readViewStyles({ styleSheet: css, fonts: [{ ...face, family: 'a;b' }] }, urls), /Invalid/);
+  assert.throws(() => readViewStyles({ styleSheet: css, fonts: [{ ...face, weight: 0 }] }, urls), /Invalid/);
+  assert.throws(() => readViewStyles({ styleSheet: css, fonts: [{ ...face, src: 'missing.woff2' }] }, urls), /unpublished/);
+  assert.equal(readViewStyles({}, urls), undefined);
 });
