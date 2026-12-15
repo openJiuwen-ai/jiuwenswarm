@@ -356,6 +356,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [S_22_session-state](jiuwenswarm/extensions_v2/S_22_session-state.md) | S | session.state / ops.session.state 会话运行状态查询契约 | 刘瑜 | — |
+| [S_23_session-tags](jiuwenswarm/extensions_v2/S_23_session-tags.md) | S | 当前会话标签 Ops 与事件规约 | 刘瑜 | — |
 
 <a id="module-jiuwenswarm-instance_manager"></a>
 
@@ -517,6 +518,7 @@ generated: true
 | [S_01_ptc-runtime-contract](jiuwenswarm/agents/harness/ptc/S_01_ptc-runtime-contract.md) | S | PTC 模式主进程内嵌 V8 运行时、工具面与双通道历史契约 | yangzequ | — |
 | [S_02_app-role-npc-team](jiuwenswarm/server/runtime/agent_adapter/S_02_app-role-npc-team.md) | S | app_role 的团队 NPC 与轻量咨询契约 | kdgmpw | — |
 | [S_22_session-state](jiuwenswarm/extensions_v2/S_22_session-state.md) | S | session.state / ops.session.state 会话运行状态查询契约 | 刘瑜 | — |
+| [S_23_session-tags](jiuwenswarm/extensions_v2/S_23_session-tags.md) | S | 当前会话标签 Ops 与事件规约 | 刘瑜 | — |
 
 <a id="module-jiuwenswarm-server-runtime-skill"></a>
 

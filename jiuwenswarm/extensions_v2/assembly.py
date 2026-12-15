@@ -16,6 +16,7 @@ from jiuwenswarm.extensions_v2 import bootstrap
 from jiuwenswarm.common.version import get_runtime_version
 from jiuwenswarm.extensions_v2.session_authorization.service import AuthorizationCaller, SessionAuthorizationService
 from jiuwenswarm.extensions_v2.session_compaction.service import SessionCompactionService
+from jiuwenswarm.extensions_v2.session_tags.dispatch import SessionTagService
 from jiuwenswarm.extensions_v2.event_types.session_queries import SessionQueryError
 from jiuwenswarm.server.runtime.session.query_state import SessionStateReader
 from jiuwenswarm.extensions_v2.config import (
@@ -43,6 +44,7 @@ class ExtensionAssembly:
     transport: RenderTransport
     compact: SessionCompactionService
     authorization: SessionAuthorizationService
+    tags: SessionTagService
     state_reader: SessionStateReader | None = None
 
 
@@ -119,6 +121,7 @@ async def install_extensions(server: Any = None) -> ExtensionAssembly | None:
                     file_service=getattr(server, "session_workspace_files", None),
                     compact_service=assembly.compact,
                     authorization_service=assembly.authorization,
+                    tag_service=assembly.tags,
                 ),
             )
             if assembly.manager.state_store is not None and assembly.manager.state_dependencies is not None:
@@ -268,6 +271,10 @@ def _build_assembly(
         invocation_guard=lambda ops: manager.registry.is_ready and manager.registry.runtime.is_active_invocation(ops),
     )
     authorization = _build_authorization_service(bus, manager)
+    tags = SessionTagService(
+        bus, invocation_guard=lambda ops: manager.registry.is_ready
+        and manager.registry.runtime.is_active_invocation(ops),
+    )
 
     def snapshot(session_id: str):
         # Peek at the existing host runtime; _execution_runtime() may create one.
@@ -282,7 +289,7 @@ def _build_assembly(
         return getter(session_id)
 
     return ExtensionAssembly(bus=bus, manager=manager, webui=webui, transport=transport,
-                             compact=compact, authorization=authorization,
+                             compact=compact, authorization=authorization, tags=tags,
                              state_reader=SessionStateReader(snapshot))
 
 
