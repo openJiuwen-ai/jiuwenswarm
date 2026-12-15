@@ -30,6 +30,7 @@ from jiuwenswarm.clouddoc.tools.common import (
 )
 from jiuwenswarm.clouddoc.tools.editing import EditingTools
 from jiuwenswarm.clouddoc.tools.reading import ReadingTools
+from jiuwenswarm.clouddoc.tools.regions import RegionTools
 
 __all__ = [
     "ALL_TOOL_NAMES",
@@ -61,7 +62,7 @@ _TOOL_ORDER = (
 )
 
 
-class CloudDocToolkit(ReadingTools, EditingTools, ApplyingTools):
+class CloudDocToolkit(ReadingTools, EditingTools, ApplyingTools, RegionTools):
     """One instance per session, caching the provider's revision so a read can be
     chained into an edit.
 
@@ -76,6 +77,7 @@ class CloudDocToolkit(ReadingTools, EditingTools, ApplyingTools):
             *self._reading_tools(),
             *self._editing_tools(),
             *self._applying_tools(),
+            *self._regions_tools(),
         ]
         rank = {name: i for i, name in enumerate(_TOOL_ORDER)}
         return sorted(tools, key=lambda tool: rank[tool.card.name])
