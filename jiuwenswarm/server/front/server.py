@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -122,7 +123,21 @@ class AgentServerFront:
     def begin_drain(self) -> None:
         """Reject new execution while keeping transport/control responses."""
         self.readiness.mark_draining()
-        self.admission.detach_backend()
+        from jiuwenswarm.server.worker.websocket_drain import close_for_drain
+
+        if self._server is not None:
+            close_for_drain(self._server)
+
+    async def drain(self, *, timeout: float = 5.0) -> None:
+        """Keep accepted requests and their reply transport alive until the deadline."""
+        self.begin_drain()
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + max(timeout, 0.0)
+        try:
+            while self.registry.snapshot() and loop.time() < deadline:
+                await asyncio.sleep(min(0.01, max(deadline - loop.time(), 0.0)))
+        finally:
+            self.admission.detach_backend()
 
     async def send_push(self, payload: dict[str, Any]) -> bool:
         """Encode a business push and report whether its original frame was sent."""
@@ -140,6 +155,9 @@ class AgentServerFront:
         await self.router.close_control_warmup()
         if self._server is None:
             return
+        from jiuwenswarm.server.worker.websocket_drain import drain_server
+
+        await drain_server(self._server, timeout=0.0)
         self._server.close()
         await self._server.wait_closed()
         self._server = None

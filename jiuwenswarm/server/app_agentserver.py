@@ -591,7 +591,11 @@ async def _run(host: str, port: int) -> None:
                     begin_drain = getattr(front, "begin_drain", None)
                     if callable(begin_drain):
                         begin_drain()
-                    await asyncio.sleep(0)
+                    drain = getattr(front, "drain", None)
+                    if callable(drain):
+                        await drain()
+                    else:
+                        await asyncio.sleep(0)
                 except BaseException:
                     _end_shutdown_step(
                         "shutdown.step.drain", drain_start_ns, "error"
