@@ -322,9 +322,8 @@ test('question answers resume through the owning group without exposing private 
   });
 });
 
-const executionBundlePath = 'node_modules/.cache/group-chat/ExecutionCard.mjs';
-await build({
-  entryPoints: ['src/features/groupChat/ExecutionCard.tsx'], outfile: executionBundlePath,
+const executionBuild = {
+  entryPoints: ['src/features/groupChat/ExecutionCard.tsx'],
   bundle: true, platform: 'node', format: 'esm', jsx: 'automatic', external: ['react', 'react/jsx-runtime', 'lucide-react'],
   plugins: [{ name: 'execution-translations', setup(plugin) {
     plugin.onResolve({ filter: /^react-i18next$/ }, () => ({ path: 'translations', namespace: 'execution-test' }));
@@ -332,8 +331,26 @@ await build({
       contents: 'export const useTranslation = () => ({ t: (key) => key });', loader: 'js',
     }));
   } }],
-});
-const { ExecutionCard } = await import(pathToFileURL(resolve(executionBundlePath)).href);
+};
+
+async function loadExecutionCard(taskControls) {
+  const outfile = `node_modules/.cache/group-chat/ExecutionCard-${taskControls}.mjs`;
+  await build({
+    ...executionBuild,
+    outfile,
+    plugins: [...executionBuild.plugins, {
+      name: 'task-controls',
+      setup(plugin) {
+        plugin.onLoad({ filter: /featureFlags\.ts$/ }, () => ({
+          contents: `export const FEATURE_GROUP_CHAT_TASK_CONTROLS_UI = ${taskControls};`,
+        }));
+      },
+    }],
+  });
+  return (await import(pathToFileURL(resolve(outfile)).href)).ExecutionCard;
+}
+
+const ExecutionCard = await loadExecutionCard(false);
 
 test('organization stages are isolated from ordinary cards and terminal states', () => {
   const render = (record) => renderToStaticMarkup(createElement(ExecutionCard, { execution: record }));
@@ -816,7 +833,24 @@ test('group chat workspace enables model groups in selector and forwards model_g
   assert.doesNotMatch(workspaceSource, /<ChatModelSelector[^>]*includeModelGroups=\{false\}/);
 });
 
-test('executionTaskAction and ExecutionCard render one card-level action button and exclude organization/uncontrollable cards', async () => {
+test('disabling task controls hides actions without hiding execution status or results', () => {
+  for (const kind of ['agent', 'team']) {
+    for (const status of ['running', 'pausing', 'paused', 'failed', 'completed']) {
+      const html = renderToStaticMarkup(createElement(ExecutionCard, {
+        execution: { ...execution('card', 1, status), execution_kind: kind },
+        result: status === 'completed' ? { message_id: 'result' } : undefined,
+        onControlTask: () => {},
+        pendingControls: status === 'paused' ? new Map([['card', 'resume']]) : undefined,
+      }));
+      assert.doesNotMatch(html, /data-testid="group-chat-task-action"/);
+      assert.match(html, /data-testid="group-chat-execution-status"/);
+      if (status === 'completed') assert.match(html, /href="#group-chat-message-result"/);
+    }
+  }
+});
+
+test('enabled task controls render one action and exclude organization and uncontrollable cards', async () => {
+  const ExecutionCard = await loadExecutionCard(true);
   const { executionTaskAction, taskCounts } = await import('../node_modules/.cache/group-chat/features/groupChat/state.js');
   assert.equal(executionTaskAction('in_progress'), 'stop');
   assert.equal(executionTaskAction('running'), 'stop');

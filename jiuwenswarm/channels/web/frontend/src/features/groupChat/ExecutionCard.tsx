@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { CheckCircle2, Circle, CircleAlert, CirclePause, Network, Pause, Play, RotateCcw, Users } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { FEATURE_GROUP_CHAT_TASK_CONTROLS_UI } from '../../featureFlags';
 import type { GroupExecution, GroupExpertTask, GroupMessage, GroupTaskControlAction } from './client';
 import { executionTaskAction, shortTaskName, taskCounts } from './state';
 
@@ -172,7 +173,7 @@ export function ExecutionCard({ execution, result, renderAvatar, onControlTask, 
           {t(`groupChat.counts.${key}`)} <b>{counts[key]}</b>
         </span>)}
       </div>}
-      {cardAction && onControlTask && <TaskActionButton
+      {FEATURE_GROUP_CHAT_TASK_CONTROLS_UI && cardAction && onControlTask && <TaskActionButton
         action={cardAction}
         pending={cardActionPending}
         labelOverride={cardActionLabel}
