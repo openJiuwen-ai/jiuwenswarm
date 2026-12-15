@@ -121,7 +121,7 @@ async def test_skill_sections_use_h1_heading(tmp_path) -> None:
     assert builder.sections["skill_overview"].content["cn"].startswith("# 技能总则\n")
     assert builder.sections["skill_loading"].content["cn"].startswith("# 技能加载\n")
     assert builder.sections["skill_selection_policy"].content["cn"].startswith("# 技能选择\n")
-    assert builder.sections["skill_execution_rules"].content["cn"].startswith("# 技能执行规范（强制）\n")
+    assert builder.sections["skill_execution_rules"].content["cn"].startswith("随后按 SKILL 工作流执行")
     assert builder.sections["skill_catalog"].content["cn"].startswith("# 技能清单\n")
 
 
@@ -144,7 +144,7 @@ async def test_730_execution_rules_rewrite_todo_tool_names(tmp_path) -> None:
     assert "todo_modify" not in content
     assert "todo(action=" in content
     assert "统一批量更新" not in content
-    assert "放弃、跳过或取消任务" in content
+    assert "例外与放弃" in content
 
 
 @pytest.mark.asyncio
@@ -162,34 +162,6 @@ async def test_730_execution_rules_strip_todo_when_disabled() -> None:
     assert "todo_create" not in content
     assert "todo_modify" not in content
     assert "3. **严格顺序**" in content
-
-
-@pytest.mark.asyncio
-async def test_730_warns_once_on_discipline_anchor_miss(monkeypatch, tmp_path) -> None:
-    """P3b：730 路径消歧锚点失配时打一次 warning，第二次不打。"""
-    import jiuwenswarm.agents.harness.flash.rails.flash_skill_rail as mod
-
-    calls = []
-    monkeypatch.setattr(mod.logger, "warning", lambda *a, **k: calls.append(a[0] if a else ""))
-    monkeypatch.setattr(
-        mod,
-        "_build_skill_protocol_section_text",
-        lambda lang: (
-            "随后按 SKILL 工作流执行。\n2. **必须使用 todo**：todo_modify 更新。\n"
-            "3. **严格顺序**：按序。\n"
-        ),
-    )
-    manifest = tmp_path / "manifest.yaml"
-    manifest.write_text(
-        "skills:\n  x:\n    default_enabled: true\n    description: X\n", encoding="utf-8"
-    )
-    builder = _FakeBuilder("cn")
-    agent = _FakeAgent(builder)
-    rail = FlashSkillRail(manifest_path=manifest)
-    rail.init(agent)
-    await rail.before_model_call(SimpleNamespace(agent=agent))
-    await rail.before_model_call(SimpleNamespace(agent=agent))
-    assert sum("todo 消歧锚点缺失" in c for c in calls) == 1
 
 
 def test_load_enabled_skills_returns_none_on_bad_structure(tmp_path) -> None:

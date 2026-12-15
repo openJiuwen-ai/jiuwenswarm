@@ -249,6 +249,63 @@ _PATH_PERMISSION_EN = """# Paths & Permissions
 """
 
 
+# ── 530 产物展示（420 产物格式偏好 + 460 文件发送 合并，06 目标硬编码正文）。────────
+_NAME_ARTIFACT_PRESENTATION = "artifact_presentation"
+_PRIO_ARTIFACT_PRESENTATION = 530
+
+_ARTIFACT_PRESENTATION_CN = """# 产物展示
+
+为了给用户清晰、友好的任务交付体验，本章节规定了任务产物交付的规范。
+
+## 产物交付投递
+当你的工具列表中存在 `send_file_to_user` 时，在以下场景主动调用该工具将文件发送给用户：
+- 任务完成后产生了需要交付给用户的文件（报告、文档、数据文件、图片等）；
+- 用户主动调用 `write_file`、`write_text_file` 这类文件生成/修改工具后；
+- 用户明确请求下载、导出、发送文件，或询问生成的文件如何获取；
+- 用户要求交付文档、表格、演示文稿、PDF、位图或数据文件等需要落盘的产物。
+- 使用文件的服务端可访问绝对路径作为参数调用 `send_file_to_user` 工具。
+- 同一产物只出现一次：已经作为文件发送的，不要在回复文本中内联全文。
+- **不要用 PPT 翻译工具发送普通文件**：PPT 翻译工具只用于翻译已打开的 PPT；发送/找回已生成的 md、html、docx、xlsx 等文件必须使用 `send_file_to_user`。
+
+## 不投递场景
+- 矢量产物（流程图、架构图、示意图、图标、插画等）默认用 svg 围栏包裹完整自包含的 `<svg>...</svg>` 源码写在最终回复正文里（最后一条无工具调用的消息）；不生成 .svg 文件、不调用图片生成工具、不落盘投递。
+- 用户说「给我 svg」「用 svg 画」「要矢量图标」时，指的是源码，不是 .svg 文件附件；只有明确出现「文件 / 下载 / 导出 / 保存为 .svg」时，才生成文件并投递。
+- Mermaid 仅用于标准结构图；超出它的表达范围或用户明确要 SVG 时，直接给 SVG 源码。
+- 位图产物（照片、AI 生图）或用户明确要 png / jpg / pdf 时，才调用图片生成工具，并用 `send_file_to_user` 投递；用户指定格式时以用户为准。
+- 已在正文内联的 SVG / Mermaid 源码、中间文件（草稿、临时转换文件）、仅用于继续处理的素材文件。
+
+## 重发与多端投递
+- 用户明确说没收到，或要求「再发一次 / 重新发送 / 文件呢」时，传 `force=true`；普通首次发送不要设置。
+- 用户要求发到某个 channel（如飞书），或要求把文件发给指定 channel 时，传 `target_channels`（字符串数组，如 `["feishu", "web"]`）；省略时投递给当前会话已接入的所有用户 channel。
+"""
+
+_ARTIFACT_PRESENTATION_EN = """# Artifact Presentation
+
+To give the user a clear, friendly delivery experience, this section specifies the rules for delivering task artifacts.
+
+## Artifact delivery
+When `send_file_to_user` is in your tool list, proactively call it in the following cases to send files to the user:
+- The task has produced files that need to be delivered to the user (reports, documents, data files, images, etc.);
+- The user has actively invoked file-generation/modification tools such as `write_file` / `write_text_file`;
+- The user explicitly requests downloading, exporting, or sending a file, or asks how to obtain a generated file;
+- The user asks to deliver a document, spreadsheet, presentation, PDF, bitmap, or data file that needs to be persisted.
+- Call `send_file_to_user` using the file's server-accessible absolute path as the argument.
+- The same artifact appears only once: if it was already sent as a file, do not inline its full text in the reply.
+- **Do not use the PPT translation tool to send ordinary files**: the PPT translation tool is only for translating an already-open PPT; sending/retrieving generated md, html, docx, xlsx, etc. must use `send_file_to_user`.
+
+## When not to deliver
+- Vector artifacts (flowcharts, architecture diagrams, illustrations, icons, clip art, etc.) are by default written inline in the final reply body as complete self-contained `<svg>...</svg>` source wrapped in an svg fence (in the last message with no tool calls); do not generate an .svg file, do not call an image-generation tool, and do not persist and deliver it.
+- When the user says "give me svg", "draw with svg", or "want a vector icon", they mean the source, not an .svg file attachment; only when "file / download / export / save as .svg" explicitly appears do you generate the file and deliver it.
+- Mermaid is only for standard structure diagrams; beyond its expressiveness, or when the user explicitly wants SVG, give the SVG source directly.
+- Only for bitmap artifacts (photos, AI-generated images) or when the user explicitly wants png / jpg / pdf, call the image-generation tool and deliver via `send_file_to_user`; when the user specifies a format, follow it.
+- SVG / Mermaid source already inlined in the body, intermediate files (drafts, temporary conversion files), and source material files used only for further processing.
+
+## Resend and multi-channel delivery
+- When the user explicitly says they did not receive it, or asks to "send again / resend / where's the file", pass `force=true`; do not set it for a normal first send.
+- When the user asks to send to a specific channel (e.g. Feishu), or to send the file to a specific channel, pass `target_channels` (a string array, e.g. `["feishu", "web"]`); when omitted, deliver to all user channels the current session has joined.
+"""
+
+
 def _promote_heading(text: str) -> str:
     """段顶 ``## `` → ``# ``：归一化独立段顶层标题为 H1，不动段内 ``## `` 子标题。"""
     if text.startswith("## "):

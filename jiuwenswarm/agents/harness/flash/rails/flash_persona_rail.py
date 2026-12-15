@@ -10,11 +10,15 @@ from openjiuwen.harness.prompts import PromptSection
 from openjiuwen.harness.rails.base import DeepAgentRail
 
 from jiuwenswarm.agents.harness.flash.prompt.content.persona import (
+    _ARTIFACT_PRESENTATION_CN,
+    _ARTIFACT_PRESENTATION_EN,
     _IDENTITY_BLOCKS_CN,
     _IDENTITY_BLOCKS_EN,
     _INTRO_NAME,
     _INTRO_TITLE_CN,
     _INTRO_TITLE_EN,
+    _NAME_ARTIFACT_PRESENTATION,
+    _PRIO_ARTIFACT_PRESENTATION,
     _PRIO_ENV_RESIDUAL,
     _SECTION_IDENTITY,
     _build_env_residual_entity,
@@ -37,8 +41,7 @@ _PERSONA_PRODUCED_NAMES: tuple[str, ...] = (
     "workspace_model",       # 200
     "output_placement",      # 220
     "execution_principles",  # 400
-    "artifact_format",       # 420
-    "file_delivery",         # 460
+    "artifact_presentation",  # 530（420 + 460 合并）
     "runtime_environment",   # 1001（Python 库与权限）
 )
 
@@ -127,11 +130,22 @@ class FlashPersonaRail(DeepAgentRail):
             elif name == "runtime_environment":
                 text = _build_env_residual_entity(text, language)
                 priority = _PRIO_ENV_RESIDUAL
+            # 420 产物格式偏好 / 460 文件发送 → 已并入 530 产物展示，不再单独注入。
+            elif name in ("artifact_format", "file_delivery"):
+                continue
             builder.add_section(PromptSection(
                 name=name,
                 content={language: text},
                 priority=priority,
             ))
+        # 530 产物展示：420 + 460 合并后的硬编码正文（独立于 identity 拆分内容）。
+        builder.add_section(PromptSection(
+            name=_NAME_ARTIFACT_PRESENTATION,
+            content={
+                language: _ARTIFACT_PRESENTATION_CN if language == "cn" else _ARTIFACT_PRESENTATION_EN,
+            },
+            priority=_PRIO_ARTIFACT_PRESENTATION,
+        ))
         # 静态段从 registry 拿：020/210 无条件注入；200/220/400 依赖 identity 拆分，
         # 源段存在才 add（保留 _rewrite_workspace 的存在性守卫语义）。
         ctx = PromptRenderContext(lang=language)
