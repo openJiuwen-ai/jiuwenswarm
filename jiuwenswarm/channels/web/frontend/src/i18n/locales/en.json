@@ -1848,6 +1848,16 @@
         "description": "Model used for general speech transcription.",
         "placeholder": "e.g. FunAudioLLM/SenseVoiceSmall"
       },
+      "meeting_vad_start_threshold": {
+        "title": "Speech-start confidence",
+        "description": "0-1, default 0.5. Lower values are more sensitive. Restart voice streaming to apply.",
+        "placeholder": "0.5"
+      },
+      "meeting_vad_start_frames": {
+        "title": "Speech-start confirmation frames",
+        "description": "1-10, default 5. Fewer frames respond faster. Restart voice streaming to apply.",
+        "placeholder": "5"
+      },
       "task_asr_enabled": {
         "title": "Speech transcription",
         "description": "Enable microphone speech transcription in task conversations."
@@ -9303,6 +9313,29 @@
       "actionOutcome": ": {{outcome}}",
       "message": " ({{message}})",
       "reasonSeparator": "; "
+    }
+  },
+  "voiceStreaming": {
+    "settingsTitle": "Microphone streaming",
+    "start": "Start voice streaming",
+    "stop": "Stop voice streaming",
+    "pause": "Pause microphone and finish the current utterance",
+    "resume": "Resume microphone",
+    "states": {
+      "starting": "Starting voice input…",
+      "listening": "Voice input listening",
+      "paused": "Microphone paused"
+    },
+    "errors": {
+      "unsupported": "Voice streaming requires a supported browser and a secure connection.",
+      "microphoneFailed": "Could not access the microphone. Check browser permissions.",
+      "microphoneEnded": "The microphone was disconnected.",
+      "disconnected": "Voice input stopped because the connection was lost.",
+      "inputStreamFailed": "Voice input could not keep up with the connection. Start it again.",
+      "recordingFailed": "Could not capture microphone audio.",
+      "transcriptionFailed": "Could not transcribe this utterance.",
+      "deliveryFailed": "Could not submit the transcript. Check the chat for details.",
+      "deliveryBacklog": "Too many transcripts are waiting for delivery. Start voice input again."
     }
   }
 }

@@ -33,6 +33,14 @@ export const experimentalModule: SettingsModuleDefinition = {
       items: [{ id: 'external-cli-custom-agents', component: 'custom', render: ExternalCliCustomAgentsItem }],
     },
     {
+      id: 'microphone-streaming',
+      titleKey: 'voiceStreaming.settingsTitle',
+      items: [
+        { id: 'meeting-vad-start-threshold', component: 'input', key: 'meeting_vad_start_threshold' },
+        { id: 'meeting-vad-start-frames', component: 'input', key: 'meeting_vad_start_frames' },
+      ],
+    },
+    {
       id: 'rsi',
       titleKey: 'settingsPanel.experimental.rsi',
       items: [{ id: 'rsi-enabled', component: 'custom', render: RSISetting }],

@@ -206,6 +206,8 @@ export const SETTINGS_CONFIG_FIELDS: readonly ConfigFieldContract[] = [
   yamlField('task_full_duplex_enabled', 'experimental', 'boolean', 'experimental.task_full_duplex_enabled'),
   yamlField('task_asr_enabled', 'experimental', 'boolean', 'experimental.task_asr_enabled'),
   yamlField('symphony_evolution_enabled', 'experimental', 'boolean', 'symphony.orchestration.experience.enabled'),
+  envField('meeting_vad_start_threshold', 'experimental', 'text', 'MEETING_VAD_START_THRESHOLD'),
+  envField('meeting_vad_start_frames', 'experimental', 'text', 'MEETING_VAD_START_FRAMES'),
   envField('asr_api_base', 'experimental', 'text', 'ASR_API_BASE'),
   envField('asr_api_key', 'experimental', 'text', 'ASR_API_KEY'),
   envField('asr_model', 'experimental', 'text', 'ASR_MODEL_NAME'),

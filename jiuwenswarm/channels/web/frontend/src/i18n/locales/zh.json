@@ -1848,6 +1848,16 @@
         "description": "用于通用语音转写的模型名称。",
         "placeholder": "例如：FunAudioLLM/SenseVoiceSmall"
       },
+      "meeting_vad_start_threshold": {
+        "title": "语音起始置信度",
+        "description": "0-1，默认 0.5。值越低越灵敏。重启麦克风流式输入后生效。",
+        "placeholder": "0.5"
+      },
+      "meeting_vad_start_frames": {
+        "title": "语音起始确认帧数",
+        "description": "1-10，默认 5。帧数越少响应越快。重启麦克风流式输入后生效。",
+        "placeholder": "5"
+      },
       "task_asr_enabled": {
         "title": "语音转写",
         "description": "开启后，任务对话可以使用麦克风进行语音转写。"
@@ -9302,6 +9312,29 @@
       "actionOutcome": "：{{outcome}}",
       "message": "（{{message}}）",
       "reasonSeparator": "；"
+    }
+  },
+  "voiceStreaming": {
+    "settingsTitle": "麦克风流式输入",
+    "start": "开始语音流式输入",
+    "stop": "停止语音流式输入",
+    "pause": "暂停麦克风并发送当前语句",
+    "resume": "恢复麦克风",
+    "states": {
+      "starting": "正在启动语音输入…",
+      "listening": "正在聆听语音输入",
+      "paused": "麦克风已暂停"
+    },
+    "errors": {
+      "unsupported": "语音流式输入需要支持的浏览器和安全连接。",
+      "microphoneFailed": "无法访问麦克风，请检查浏览器权限。",
+      "microphoneEnded": "麦克风已断开。",
+      "disconnected": "连接已断开，语音输入已停止。",
+      "inputStreamFailed": "连接无法继续处理语音流，请重新开始。",
+      "recordingFailed": "无法采集麦克风音频。",
+      "transcriptionFailed": "无法转写当前语句。",
+      "deliveryFailed": "无法提交语音转写内容，请查看聊天中的错误信息。",
+      "deliveryBacklog": "等待发送的语音转写过多，请重新开始语音输入。"
     }
   }
 }

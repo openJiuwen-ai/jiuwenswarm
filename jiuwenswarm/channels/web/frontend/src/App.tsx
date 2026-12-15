@@ -4459,6 +4459,7 @@ function AppContent({
       adoptConversationPanelState(newSid);
       sessionIdRef.current = newSid;
       setSessionId(newSid);
+      useChatStore.getState().setActiveSessionId(newSid);
       navigate({ kind: 'chat-session', sessionId: newSid }, { replace: true });
       newConversationPreviousSessionRef.current = null;
       return newSid;
@@ -4505,6 +4506,7 @@ function AppContent({
       return sent ? currentSessionId : undefined;
     }
     const provenance = options && 'input_origin' in options ? options : undefined;
+    const sendOptions = options && !('input_origin' in options) ? options : undefined;
     const isDesignLanding = !isEnterprise() && route.kind === 'chat-new' && currentSessionId === NEW_CONVERSATION_ID
       && useWorkspaceStore.getState().workMode === 'design';
     if (currentSessionId === NEW_CONVERSATION_ID) {
@@ -4749,7 +4751,7 @@ function AppContent({
           queueOrAddGoalObjectiveMessage(newSid, messageContent);
           setGoalObjective(newSid, messageContent);
         } else {
-          chatSent = await sendMessage(messageContent, newSid, mediaItems, undefined, provenance);
+          chatSent = await sendMessage(messageContent, newSid, mediaItems, sendOptions, provenance);
           if (chatSent !== true) {
             restoreUnsentInput(newSid, messageContent);
           }
@@ -4815,7 +4817,7 @@ function AppContent({
       }
     }
     disposeInFlightHistoryHandles(currentSessionId);
-    const sent = await sendMessage(content, currentSessionId, mediaItems, undefined, provenance);
+    const sent = await sendMessage(content, currentSessionId, mediaItems, sendOptions, provenance);
     if (sent === true) {
       const sessionState = useSessionStore.getState();
       const session =

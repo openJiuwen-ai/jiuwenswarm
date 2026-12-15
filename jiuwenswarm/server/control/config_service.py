@@ -31,6 +31,7 @@ from jiuwenswarm.common.permission_mode import canonical_permission_facade, perm
 from jiuwenswarm.common.runtime_platform import get_runtime_os
 from jiuwenswarm.common.team_leader_harness import NATIVE_LEADER_HARNESS, configured_leader_harness
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
+from jiuwenswarm.common.meeting_speech_detection import SPEECH_START_ENV, speech_start_settings
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.common.team_goal_config import leader_goal_enabled
 from jiuwenswarm.common.utils import get_config_file, get_env_file
@@ -108,6 +109,7 @@ def resolve_symphony_evolution_enabled(value: Any) -> bool:
     return resolve(value)
 
 _CONFIG_SET_ENV_MAP = {
+    **SPEECH_START_ENV,
     "jev_openrouter_api_key": "OPENROUTER_API_KEY",
     "jev_typesafe_api_key": "TYPESAFE_API_KEY",
     "jev_custom_api_key": "JEV_CUSTOM_API_KEY",
@@ -547,6 +549,9 @@ def get_panel() -> dict[str, Any]:
     runtime_platform = (
         (os.getenv("JIUWENSWARM_RUNTIME_PLATFORM") or "").strip().lower() or "default"
     )
+    speech_start = speech_start_settings(environment)
+    payload["meeting_vad_start_threshold"] = str(speech_start["startThreshold"])
+    payload["meeting_vad_start_frames"] = str(speech_start["startFrames"])
     payload["runtime_platform"] = runtime_platform
     payload["runtime_os"] = get_runtime_os()
     payload["external_cli_agents_supported"] = "false" if runtime_platform == "harmony" else "true"

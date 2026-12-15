@@ -38,6 +38,9 @@ from openjiuwen.core.foundation.llm import ProviderType
 
 from jiuwenswarm.common.external_cli_runtime import missing_external_cli_sdk_modules
 from jiuwenswarm.common.login_model_name import strip_login_model_suffix
+from jiuwenswarm.common.meeting_speech_detection import (
+    SPEECH_START_ENV, speech_start_settings, validate_speech_start_setting,
+)
 from jiuwenswarm.common.permission_mode import canonical_permission_facade, permission_profile
 from jiuwenswarm.common.runtime_platform import get_runtime_os
 from jiuwenswarm.common.team_goal_config import leader_goal_enabled, resolve_leader_goal_update
@@ -211,6 +214,7 @@ MULTIMODAL_RELOAD_ENV_KEYS = {
     "MUSIC_GEN_PROTOCOL",
 }
 ASR_ENV_KEYS = {
+    *SPEECH_START_ENV.values(),
     "ASR_API_BASE",
     "ASR_API_KEY",
     "ASR_MODEL_NAME",
@@ -306,6 +310,7 @@ ENV_FILE = get_env_file()
 # 配置信息：config.get 返回、config.set 可修改的键（前端 param 名 -> 环境变量名）
 # default 模型 + video/audio/vision 多模型
 CONFIG_SET_ENV_MAP = {
+    **SPEECH_START_ENV,
     # default 模型（主对话）
     "model_provider": "MODEL_PROVIDER",
     "model": "MODEL_NAME",
@@ -1614,6 +1619,12 @@ def apply_config_payload(
     except ValueError as exc:
         raise ConfigPanelBadRequest(str(exc)) from exc
     params = {key: value for key, value in params.items() if key not in MEMORY_FIELDS}
+    params = dict(params)
+    for key in SPEECH_START_ENV.keys() & params.keys():
+        try:
+            params[key] = validate_speech_start_setting(key, params[key])
+        except ValueError as exc:
+            raise ConfigPanelBadRequest(str(exc)) from exc
     moa_params = {key: value for key, value in params.items() if key in MOA_CONFIG_KEYS}
     if moa_params:
         try:
@@ -2045,6 +2056,9 @@ async def config_get_handler(
     }
     payload["app_version"] = get_runtime_version()
     runtime_platform = (os.getenv("JIUWENSWARM_RUNTIME_PLATFORM") or "").strip().lower() or "default"
+    speech_start = speech_start_settings()
+    payload["meeting_vad_start_threshold"] = str(speech_start["startThreshold"])
+    payload["meeting_vad_start_frames"] = str(speech_start["startFrames"])
     payload["runtime_platform"] = runtime_platform
     payload["runtime_os"] = get_runtime_os()
     payload["external_cli_agents_supported"] = "false" if runtime_platform == "harmony" else "true"

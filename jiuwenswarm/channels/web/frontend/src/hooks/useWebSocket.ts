@@ -2324,7 +2324,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
                 ?? normalizePreferenceLanguage(i18n.resolvedLanguage ?? i18n.language),
             );
           }
-          return (await sendExpertMessage(query, sessionId, mediaItems, attachments)) ?? false;
+          return (await sendExpertMessage(query, sessionId, mediaItems, attachments, options?.onRequestId)) ?? false;
         } catch (error) {
           onErrorRef.current?.((error as WebError).message || t('network.sendMessageFailed'));
           return false;
@@ -2692,6 +2692,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           // 登记乐观 user 气泡的单号：runtime.accepted 到达时按单号回填服务端权威
           // 时间戳（见 optimisticUserBubblesRef 注释与 runtime.accepted 处理器）。
           onRequestId: (requestId) => {
+            options?.onRequestId?.(requestId);
             localSendPendingRef.current.set(sessionId, requestId);
             useChatStore.getState().updateMessage(sessionId, userMessageId, { inputRequestId: requestId });
             const registry = optimisticUserBubblesRef.current;
