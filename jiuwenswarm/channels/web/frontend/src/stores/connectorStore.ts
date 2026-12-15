@@ -202,7 +202,7 @@ interface ConnectorState {
     ids: string[],
     options?: { sourceId?: string },
   ) => Promise<ConnectorUninstallResult[]>;
-  connect: (name: string) => Promise<ConnectorConnectResponse | null>;
+  connect: (name: string, options?: { silentSuccess?: boolean }) => Promise<ConnectorConnectResponse | null>;
   disconnect: (name: string) => Promise<void>;
   /** Batch enable: connect each name sequentially, skipping already-connected ones. */
   connectMany: (names: string[]) => Promise<ConnectorBatchResult[]>;
@@ -854,13 +854,15 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
     }
   },
 
-  connect: async (name: string) => {
+  connect: async (name: string, options?: { silentSuccess?: boolean }) => {
     // 发请求前先翻 connecting + 置 busy，让卡片层立刻看到"连接中"占位（基于 connectionState
     // 或 busy 都能判出来，见 mcpState.ts deriveCardState）。旧版只置 busyName 且不翻 connecting，
     // 卡片层读不到中间态。失败时翻 error 让"连失败"可见（旧版静默回到原态，用户分不出没连过 vs 连失败）。
     // 2026-08-21：真正连接成功（本方法/waitAuth/saveCredentialsAndConnect 三处 response.type===
     // 'connected' 分支）都统一 set successMessage，让卡片网格快速连接、Token/CLI授权弹窗、
     // 详情页安装按钮这几个各自独立的调用方不用各自维护本地 toast，一次覆盖全部入口。
+    // （#8191 例外：注册后的后台 connect 传 silentSuccess，成功文案由 registerCustom 按
+    // 最终结果统一弹一条，避免两条绿 Toast 快速相继弹出、前一条没看清就被顶掉。）
     set((state) => ({
       ...patchConnectionAll(state, name, 'connecting'),
       busyMap: { ...state.busyMap, [name]: 'connect' },
@@ -879,7 +881,8 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
           ...patchConnectionAll(state, name, 'connected'),
           detailCache: invalidateDetail(state.detailCache, name),
           busyMap: { ...state.busyMap, [name]: undefined },
-          successMessage: successKey.mcpConnected,
+          // silentSuccess：注册后台连接（#8191）的成功文案由 registerCustom 统一弹，避免闪烁顶替。
+          ...(options?.silentSuccess ? {} : { successMessage: successKey.mcpConnected }),
         }));
       } else if (connectFailed) {
         set((state) => ({
@@ -1129,18 +1132,35 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
     //   大字符串（两条 Toast 各管各的，成功/失败原因分别展示更清楚）。
     try {
       const response = await connectorApi.registerCustom(params);
-      const connectResult = await get().connect(params.name);
-      // 编辑与创建共用本 action（#8214）：成功文案按场景区分，编辑保存不再提示
-      // "已创建成功"，改为"已保存成功"（连接成功与否两个变体与创建场景对齐）。
-      set((state) => ({
-        // invalidateDetail 的注释已把 registerCustom 列入"成功后必须失效 detail 缓存"的操作
-        // 清单，此前唯独这里漏调：connect() 只在 connected 分支失效缓存，编辑保存后若连接
-        // 未成功，旧缓存会让详情页与再次进入的编辑表单回填到修改前的数据。
-        detailCache: invalidateDetail(state.detailCache, params.name),
-        successMessage: options?.isEdit
-          ? (connectResult?.type === 'connected' ? successKey.mcpUpdatedAndConnected : successKey.mcpUpdated)
-          : (connectResult?.type === 'connected' ? successKey.mcpCreatedAndConnected : successKey.mcpCreated),
-      }));
+      // 12422：保存成功即改变连接器配置，立刻失效 detail 缓存——connect 已后台化（#8191），
+      // 不能再等连接结果；且连接未成功时旧缓存也会让详情页与编辑表单回填到修改前的数据。
+      set((state) => ({ detailCache: invalidateDetail(state.detailCache, params.name) }));
+      // #8191：connect 后台化——保存路径只 await register_custom（仅落盘、百毫秒级秒回）。
+      // 旧版在这里同步 await connect()：stdio 握手超时最长 60s、CLI OAuth hold-open 最长
+      // 10min，期间注册页确认按钮一直"创建中"且吞点击，用户感知"保存不起"。后台化后：
+      // 保存成功的即时反馈由"返回列表页 + 占位卡连接中"承担（connect() 同步段随即置
+      // busyMap，卡片无缝显示"连接中"）；绿 Toast 只弹一条、延迟到后台连接出结果再定
+      // 文案——快连场景（http 秒连）若保存时先弹"已创建成功"，会立刻被"连接成功"顶掉，
+      // 第一条根本看不清。silentSuccess 抑制 connect() 自带的成功 Toast，由这里按结果
+      // 统一弹：connected → "已创建/已更新并连接成功"；等授权/凭证（秒回但未连上）→
+      // "已创建/已保存成功"（编辑与创建共用本 action，文案按 isEdit 区分，#8214）；
+      // connect_failed / cancelled → 不弹绿 Toast（失败已有红 Toast + error 态"重试"，
+      // #8356/#8380；取消是用户主动行为）。Token/CLI 授权弹窗由列表页本地 state 驱动、
+      // 卡片"连接"按钮触发，注册路径本就不驱动它，行为不变。
+      void get()
+        .connect(params.name, { silentSuccess: true })
+        .then((connectResult) => {
+          if (!connectResult) return; // 传输层异常：connect() 已写红 Toast
+          if (connectResult.type === 'connected') {
+            set({ successMessage: options?.isEdit ? successKey.mcpUpdatedAndConnected : successKey.mcpCreatedAndConnected });
+          } else if (connectResult.type !== 'connect_failed' && connectResult.type !== 'cancelled') {
+            set({ successMessage: options?.isEdit ? successKey.mcpUpdated : successKey.mcpCreated });
+          }
+        })
+        // connect() 自身全捕获、不会 reject（异常返回 null）；这里只兜底 then 回调内的意外异常，避免未处理拒绝。
+        .catch((err) => {
+          console.error('[registerCustom] background connect failed', err);
+        });
       void get().loadList('mine', { reuseParams: true });
       return response;
     } catch (error) {

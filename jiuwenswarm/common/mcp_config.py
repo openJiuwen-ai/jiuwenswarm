@@ -58,9 +58,10 @@ def build_mcp_credential_resolver(name: str) -> Callable[[str], str | None] | No
     """Build a ``${VAR}`` resolver for an MCP: ``CredentialStore(name)`` ∪ ``os.environ``.
 
     Shared by the single-agent and team assembly paths so both resolve
-    placeholders identically. Returns ``None`` when no credentials are stored
-    for ``name`` (placeholders stay literal, matching
-    :func:`build_mcp_server_config`'s default ``credential_resolver=None``).
+    placeholders identically. Returns ``None`` only for an empty ``name`` or
+    an unavailable store. An empty store still yields a resolver so
+    ``os.environ`` keeps working — connect_mcp's precheck counts env vars as
+    provisioned (#8477); keys found nowhere stay literal.
     """
     name = str(name or "").strip()
     if not name:
@@ -69,8 +70,6 @@ def build_mcp_credential_resolver(name: str) -> Callable[[str], str | None] | No
         store = _credential_store()
         stored = store.get_all(name)
     except Exception:  # noqa: BLE001 — no store / not an MCP → leave as-is
-        return None
-    if not stored:
         return None
 
     def resolver(key: str) -> str | None:
@@ -853,7 +852,11 @@ async def fetch_mcp_tools_via_temp_connection(entry: dict[str, Any]) -> list[dic
     except Exception as resolve_exc:  # noqa: BLE001
         logger.debug("[mcp-config] placeholder resolve failed: %s", resolve_exc)
 
-    cfg = build_mcp_server_config(entry, resolve_node_launcher=True)
+    # The store-only resolve above leaves env-backed ${VAR} for the resolver.
+    cfg = build_mcp_server_config(
+        entry, credential_resolver=build_mcp_credential_resolver(name),
+        resolve_node_launcher=True,
+    )
     if cfg is None:
         logger.debug("[mcp-config] fetch skipped: invalid entry name=%r", name)
         return []
@@ -971,16 +974,7 @@ async def probe_mcp_live_connection(name: str) -> tuple[bool, str]:
     if entry is None:
         # No MCP server entry (skill-only / pure-CLI) — nothing to connect.
         return True, ""
-    resolver = None
-    try:
-        stored = _credential_store().get_all(n)
-        if stored:
-            def resolver(key: str) -> str | None:  # noqa: B023
-                if key in stored:
-                    return stored[key]
-                return os.environ.get(key)
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("[mcp-config] probe resolver build for '%s' failed: %s", n, exc)
+    resolver = build_mcp_credential_resolver(n)
     cfg = build_mcp_server_config(
         entry, server_id_scope="jiuwenswarm", credential_resolver=resolver,
         resolve_node_launcher=True,
