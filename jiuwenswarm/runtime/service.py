@@ -3947,6 +3947,7 @@ class AgentRuntime:
         snapshot = self._session_coordinator.snapshot_session(session_id)
         if snapshot and any(
             execution.state is SessionExecutionState.RUNNING
+            and not (execution.team is not None and execution.team.observation_only)
             and not (
                 ignore_heartbeats
                 and execution.work_kind is SessionWorkKind.HEARTBEAT
