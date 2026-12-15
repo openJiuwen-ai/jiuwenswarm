@@ -15,6 +15,7 @@ from openjiuwen.core.events import ExtensionEventBus
 from openjiuwen.core.extension import ExtensionFailure, PackageResourceCleanup
 
 from jiuwenswarm.extensions_v2 import bootstrap
+from jiuwenswarm.extensions_v2.execution import ExecutionHost
 from jiuwenswarm.common.version import get_runtime_version
 from jiuwenswarm.extensions_v2.session_authorization.service import AuthorizationCaller, SessionAuthorizationService
 from jiuwenswarm.extensions_v2.session_compaction.service import SessionCompactionService
@@ -48,6 +49,7 @@ class ExtensionAssembly:
     authorization: SessionAuthorizationService
     tags: SessionTagService
     state_reader: SessionStateReader | None = None
+    execution: ExecutionHost | None = None
 
 
 _ASSEMBLY: ExtensionAssembly | None = None
@@ -169,12 +171,15 @@ async def install_extensions(server: Any = None) -> ExtensionAssembly | None:
                     store_dir=store_dir,
                     state_dir=state_dir,
                 )
-                views_cleanup, authorization_cleanup = _package_cleanup_callbacks(candidate)
+                cleanup = _package_cleanup_callbacks(candidate)
+                if candidate.execution is not None and candidate.execution.package:
+                    candidate.execution.register_handlers(candidate.bus)
+                    cleanup = (*cleanup, candidate.execution.cleanup)
                 host_event_types, host_handlers = _host_registrations(candidate, server)
                 await candidate.manager.init(
                     candidate.bus,
                     host_version=_host_version(),
-                    cleanup_callbacks=(views_cleanup, authorization_cleanup),
+                    cleanup_callbacks=cleanup,
                     host_event_types=host_event_types,
                     host_handlers=host_handlers,
                 )
@@ -216,6 +221,12 @@ async def install_extensions(server: Any = None) -> ExtensionAssembly | None:
             logger.exception("[ExtensionsV2] local CLI unavailable")
         logger.info("[ExtensionsV2] assembly ready")
         return assembly
+
+
+def prepare_execution(owner, request, inputs):
+    if _ASSEMBLY is None or _ASSEMBLY.execution is None:
+        return inputs
+    return _ASSEMBLY.execution.prepare(owner, request, inputs)
 
 
 def get_extension_manager() -> ExtensionManager | None:
@@ -355,6 +366,7 @@ def _build_assembly(
         return getter(session_id)
 
     return ExtensionAssembly(bus=bus, manager=manager, webui=webui, transport=transport,
+                             execution=ExecutionHost(manager, server),
                              compact=compact, authorization=authorization, tags=tags,
                              state_reader=SessionStateReader(snapshot))
 
