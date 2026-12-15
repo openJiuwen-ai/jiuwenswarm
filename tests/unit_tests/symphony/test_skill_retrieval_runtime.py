@@ -664,6 +664,7 @@ async def test_adapter_disabled_tools_are_closed_and_joined_during_cleanup(tmp_p
     write_skill(root, "alpha")
     toolkit = SkillRetrievalToolkit(skill_directories=[str(root)], config_base=config)
     adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter._idle_eviction_task = None
     adapter._skill_retrieval_toolkit = toolkit
     adapter._skill_retrieval_environment = toolkit.environment
     adapter._skill_retrieval_tools = toolkit.get_tools()

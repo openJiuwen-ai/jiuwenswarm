@@ -129,6 +129,9 @@ export interface InterruptResultPayload {
   merged_input?: string;
   paused_task?: string;
   has_active_task?: boolean; // 是否有活跃任务，false 表示任务已完成
+  /** Cancel accepted but the execution is still active (#12412): keep the
+   *  authoritative processing projection instead of forcing idle. */
+  cancellation_pending?: boolean;
   /** Team pause: safe to clear processing / freeze board / markInterruptSettled. */
   work_stopped?: boolean;
   /** Team pause: enter resumable paused UI (setPaused). */
