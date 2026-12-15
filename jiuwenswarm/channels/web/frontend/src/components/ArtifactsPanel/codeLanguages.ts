@@ -1,6 +1,7 @@
 import type { Extension } from '@codemirror/state';
 import { StreamLanguage } from '@codemirror/language';
 import { fileExtension, isCodeLanguageExtension, type CodeLanguageExtension } from './codeLanguageExtensions';
+import { normalizePreviewMimeType } from './filePreviewModel';
 
 type LanguageLoader = () => Promise<Extension>;
 
@@ -50,7 +51,7 @@ export async function loadCodeLanguage(name: string, mimeType?: string): Promise
   const extension = fileExtension(name);
   if (isCodeLanguageExtension(extension)) return LANGUAGE_LOADERS[extension]();
 
-  const mime = (mimeType ?? '').toLowerCase();
+  const mime = normalizePreviewMimeType(mimeType);
   if (mime === 'application/typescript') return LANGUAGE_LOADERS.ts();
   if (mime === 'application/javascript' || mime === 'text/javascript') return LANGUAGE_LOADERS.js();
   throw new Error(`unsupported_code_language:${extension || mime || 'unknown'}`);

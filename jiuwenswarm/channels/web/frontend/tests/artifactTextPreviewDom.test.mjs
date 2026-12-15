@@ -120,10 +120,12 @@ test('gbk artifact renders readable text in the preview pane', async () => {
 });
 
 test('message file artifacts select the formatted preview using media types with parameters', async () => {
-  const dom = new JSDOM('<div id="root"></div>', { url: 'https://example.test/' });
+  const dom = new JSDOM('<div id="root"></div>', { url: 'https://example.test/', pretendToBeVisual: true });
   const restoreGlobals = installGlobals({
     Event: dom.window.Event,
     HTMLElement: dom.window.HTMLElement,
+    MutationObserver: dom.window.MutationObserver,
+    Window: dom.window.Window,
     Node: dom.window.Node,
     document: dom.window.document,
     navigator: dom.window.navigator,
@@ -141,22 +143,31 @@ test('message file artifacts select the formatted preview using media types with
     { mime: 'Text/JSON ; charset=UTF-8', ...json },
     { mime: 'text/markdown; charset=utf-8', source: '# Quarterly report',
       selector: '[data-testid="artifact-markdown-preview"] h1', expected: 'Quarterly report' },
+    { name: 'script', mime: 'application/javascript; charset=utf-8', source: 'const answer = 42;',
+      selector: '[data-testid="artifact-code-preview"] .cm-content', expected: 'const answer = 42;' },
+    { mime: 'Application/TypeScript ; charset=UTF-8', source: 'const answer: number = 42;',
+      selector: '[data-testid="artifact-code-preview"] .cm-content', expected: 'const answer: number = 42;' },
   ];
   const originalFetch = globalThis.fetch;
   const container = dom.window.document.querySelector('#root');
   const i18n = createI18n();
   const root = createRoot(container);
   try {
-    for (const { mime, source, selector, expected } of cases) {
+    for (const { name = 'result.data', mime, source, selector, expected } of cases) {
       const [artifact] = buildArtifacts([{
         timestamp: '2026-01-01T00:00:00Z',
-        fileItems: [{ name: 'result.data', mime_type: mime, download_url: '/files/result.data' }],
+        fileItems: [{ name, mime_type: mime, download_url: `/files/${name}` }],
       }]);
       globalThis.fetch = async () => new Response(source, { headers: { 'Content-Type': mime } });
       await act(async () => {
         root.render(createElement(I18nextProvider, { i18n }, createElement(FilePreview, { key: mime, artifact })));
       });
       await settle();
+      // CodeMirror loads its language module asynchronously on the first preview.
+      const loading = '[data-testid="artifact-code-preview-overlay"][data-variant="loading"]';
+      for (let attempt = 0; attempt < 40 && container.querySelector(loading); attempt += 1) {
+        await settle();
+      }
       assert.equal(container.querySelector(selector)?.textContent, expected, mime);
     }
   } finally {
