@@ -21,7 +21,7 @@ from jiuwenswarm.common.design_generation_selection import (
 from jiuwenswarm.common.multimodal_models import CAPABILITIES
 from jiuwenswarm.common.multimodal_projection import ALIASES, FIELDS
 from jiuwenswarm.common.multimodal_store import MultimodalStore
-from jiuwenswarm.common.utils import get_config_file
+from jiuwenswarm.common.paths import get_config_file
 from jiuwenswarm.server.runtime.designer import media_generation as mg
 
 

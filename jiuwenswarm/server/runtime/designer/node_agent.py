@@ -28,7 +28,7 @@ from jiuwenswarm.common.schema.designer_graph import (
     node_pipeline,
     node_role,
 )
-from jiuwenswarm.common.utils import get_agent_workspace_dir
+from jiuwenswarm.common.paths import get_agent_workspace_dir
 from jiuwenswarm.server.runtime.designer.ffmpeg_runner import run_off_loop
 from jiuwenswarm.server.runtime.designer.handlers.common import (
     file_output_ref,

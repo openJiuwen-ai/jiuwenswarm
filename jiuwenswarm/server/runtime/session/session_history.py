@@ -27,7 +27,7 @@ from agent_gateway.common.mode_matrix import is_team_mode
 from agent_gateway.common.protocol_ids import is_valid_session_id
 from agent_gateway.common.session_message import SESSION_MESSAGE_ORIGIN
 from jiuwenswarm.common.schema.message import SESSION_REQUEST_COMPLETED_EVENT
-from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 
 logger = logging.getLogger(__name__)
 FILE_LOCK = threading.Lock()

@@ -21,7 +21,10 @@ from typing import Any, TYPE_CHECKING
 from agent_gateway.common.session_message import SESSION_MESSAGE_ORIGIN
 
 from jiuwenswarm.common.stage_timer import async_stage
-from jiuwenswarm.common.utils import get_agent_sessions_dir, get_agent_workspace_dir
+from jiuwenswarm.common.paths import (
+    get_agent_sessions_dir,
+    get_agent_workspace_dir,
+)
 from jiuwenswarm.server.runtime.session import lifecycle as lc
 from jiuwenswarm.server.runtime.session.history_io import run_history_io
 from jiuwenswarm.server.runtime.session.history_replay import (

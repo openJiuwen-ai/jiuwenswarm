@@ -53,6 +53,7 @@ from jiuwenswarm.runtime.session_provisioner import (
     SessionProvisionState,
     SessionSwitchResult,
 )
+from jiuwenswarm.common import paths
 
 test_logger = logging.getLogger("tests.runtime_service")
 
@@ -1299,7 +1300,6 @@ async def test_describe_session_returns_transport_neutral_persisted_facts(
     monkeypatch,
     tmp_path: Path,
 ) -> None:
-    from jiuwenswarm.common import utils
     from jiuwenswarm.server.runtime.session import session_metadata
 
     sessions_root = tmp_path / "sessions"
@@ -1315,7 +1315,7 @@ async def test_describe_session_returns_transport_neutral_persisted_facts(
         }""",
         encoding="utf-8",
     )
-    monkeypatch.setattr(utils, "get_agent_sessions_dir", lambda: sessions_root)
+    monkeypatch.setattr(paths, "get_agent_sessions_dir", lambda: sessions_root)
     monkeypatch.setattr(
         session_metadata,
         "get_agent_sessions_dir",

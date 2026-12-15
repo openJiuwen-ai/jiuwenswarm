@@ -216,7 +216,7 @@ _services: dict[str, MemoryPortalService] = {}
 
 
 def get_memory_portal_service() -> MemoryPortalService:
-    from jiuwenswarm.common.utils import get_user_workspace_dir
+    from jiuwenswarm.common.paths import get_user_workspace_dir
     from jiuwenswarm.server.runtime.managed_memory_http import open_bundled_memory_portal
 
     home = str(get_user_workspace_dir())

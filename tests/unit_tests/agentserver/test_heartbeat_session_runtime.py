@@ -1740,7 +1740,7 @@ def delete_chain(make_chain, tmp_path, monkeypatch):
         monkeypatch.setattr(module, "get_agent_root_dir", lambda: root)
     for module in (lc, sm, session_archive):
         monkeypatch.setattr(module, "get_agent_sessions_dir", lambda: active)
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_agent_sessions_dir", lambda: active)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_agent_sessions_dir", lambda: active)
     # This fixture owns metadata synchronously; legacy read migrations must
     # not enqueue background writes racing the direct Runtime delete tests.
     monkeypatch.setattr(

@@ -21,7 +21,7 @@ import httpx
 
 from jiuwenswarm.common.config import get_config
 from jiuwenswarm.common.memory_portal_endpoint import PortalEndpoint, publish_portal_endpoint
-from jiuwenswarm.common.utils import get_agent_root_dir
+from jiuwenswarm.common.paths import get_agent_root_dir
 from jiuwenswarm.enterprise import is_enterprise
 
 logger = logging.getLogger(__name__)

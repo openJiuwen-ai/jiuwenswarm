@@ -24,7 +24,7 @@ from jiuwenswarm.common.schema.agent import AgentResponse
 from jiuwenswarm.common.schema.agent import AgentResponseChunk
 from jiuwenswarm.runtime.events import RuntimeEvent
 from jiuwenswarm.server.runtime.session.session_history import append_history_record
-from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 from jiuwenswarm.common.config import get_config
 from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
 from jiuwenswarm.server.utils.utils import is_team_params

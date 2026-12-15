@@ -213,7 +213,7 @@ def persist_exact_permission_allow_rule(
     from copy import deepcopy
     from openjiuwen.harness.security.models import PermissionLevel
     from openjiuwen.harness.security.tiered_policy import evaluate_tiered_policy
-    from jiuwenswarm.common.utils import get_workspace_dir
+    from jiuwenswarm.common.paths import get_workspace_dir
     from jiuwenswarm.agents.harness.common.rails.permissions.permission_compose import (
         compose_host_effective_permissions,
     )

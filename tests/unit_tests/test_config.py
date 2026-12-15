@@ -1693,7 +1693,7 @@ react:
         )
 
         monkeypatch.setattr(
-            "jiuwenswarm.common.utils._find_config_template_path",
+            "jiuwenswarm.common.paths.find_config_template_path",
             lambda: template_path,
         )
 
@@ -1725,7 +1725,7 @@ react:
         original_config = "user_value: keep\n"
         config_path.write_text(original_config, encoding="utf-8")
         monkeypatch.setattr(
-            "jiuwenswarm.common.utils._find_config_template_path",
+            "jiuwenswarm.common.paths.find_config_template_path",
             lambda: template_path,
         )
 
@@ -1771,7 +1771,7 @@ react:
             encoding="utf-8",
         )
         monkeypatch.setattr(
-            "jiuwenswarm.common.utils._find_config_template_path",
+            "jiuwenswarm.common.paths.find_config_template_path",
             lambda: template_path,
         )
 

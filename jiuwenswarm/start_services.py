@@ -34,13 +34,15 @@ from jiuwenswarm.dotenv_early import parse_dotenv_early
 parse_dotenv_early("jiuwenswarm-start")
 
 # --- Now safe to import jiuwenswarm modules ---
-from jiuwenswarm.common.utils import (
+from jiuwenswarm.common.paths import (
     get_env_file,
     get_root_dir,
     get_user_workspace_dir,
+    migrate_profile_data_root_layout,
+)
+from jiuwenswarm.common.utils import (
     is_package_installation,
     is_windows_installer_restore,
-    migrate_profile_data_root_layout,
 )
 from jiuwenswarm.common.process_supervision import application_shutdown, terminate_service_tree
 from jiuwenswarm.common.process_identity import ProcessIdentity, read_process_identity

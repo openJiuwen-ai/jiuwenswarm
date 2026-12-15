@@ -42,7 +42,7 @@ _mark_startup_import_phase("dotenv_parsed")
 # it before spawning us and pass the marker to avoid duplicate disk work.
 # OpenJiuwen-touching prep (stale desc cleanup, config migrate) waits until
 # the Runtime backend starts, so Front can listen without importing it.
-from jiuwenswarm.common.utils import (
+from jiuwenswarm.common.paths import (
     get_env_file,
     logger,
 )

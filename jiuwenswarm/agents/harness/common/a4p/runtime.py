@@ -39,7 +39,10 @@ from jiuwenswarm.agents.harness.common.a4p.file_scope import (
 )
 from jiuwenswarm.agents.harness.common.a4p.token_expiry import token_expired
 from jiuwenswarm.common.permission_mode import is_auto_permission_mode
-from jiuwenswarm.common.utils import get_config_dir, logger
+from jiuwenswarm.common.paths import (
+    get_config_dir,
+    logger,
+)
 
 
 INTERNAL_A4P_USER_ID = "jiuwenswarm-local-user"
