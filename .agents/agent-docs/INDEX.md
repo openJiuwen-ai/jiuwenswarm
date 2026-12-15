@@ -407,8 +407,8 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
-| [S_06_tool-call-timeouts](specs/jiuwenswarm/server/runtime/agent_adapter/S_06_tool-call-timeouts.md) | S | 单工具与子任务超时配置 | lizhiyuan | — |
 | [S_01_multimodal-tool-loading](specs/jiuwenswarm/server/runtime/agent_adapter/S_01_multimodal-tool-loading.md) | S | Work / Code 多模态工具加载契约 | 待确认 | — |
+| [S_06_tool-call-timeouts](specs/jiuwenswarm/server/runtime/agent_adapter/S_06_tool-call-timeouts.md) | S | 单工具与子任务超时配置 | lizhiyuan | — |
 
 <a id="module-jiuwenswarm-agents-harness-code-rails-heartbeat"></a>
 
@@ -464,9 +464,9 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261202_1605_ptc-mode-p0](features/F_20261202_1605_ptc-mode-p0.md) | F | PTC 模式 P0 实施（I-01～I-04：模式矩阵、入口闸门、主进程内嵌 V8 运行时与双通道历史隔离） | yangzequ | [D-20261202-1105-ptc-mode](designs/active/D-20261202-1105-ptc-mode/design.md) |
-| [B_20261128_1501_thinking-language-match-content](bugfix/jiuwenswarm/agents/harness/common/prompt/B_20261128_1501_thinking-language-match-content.md) | B | 思考过程语言不跟随 match / 输出语言规则 | whds5279 | 无独立 D：无独立 D；对既有 preferred_response_language（en/zh/match）输出语言契约的小范围补强，使可见思考叙述与最终回复同语。 |
 | [F_20261210_1050_deferred_tool_catalog_prefix](features/F_20261210_1050_deferred_tool_catalog_prefix.md) | F | 默认渐进式工具目录前置与短描述 | yanzhijun | 无独立 D：用户明确指定仅调整默认延迟工具的首份逐项目录，未独立建 D。 |
 | [F_20261210_1702_request-time-runtime-attachment](features/F_20261210_1702_request-time-runtime-attachment.md) | F | 用户请求时间移入运行时附件 | yanzhijun | 无独立 D：用户直接指定此次提示词投影调整，未单独建立设计文档。 |
+| [B_20261128_1501_thinking-language-match-content](bugfix/jiuwenswarm/agents/harness/common/prompt/B_20261128_1501_thinking-language-match-content.md) | B | 思考过程语言不跟随 match / 输出语言规则 | whds5279 | 无独立 D：无独立 D；对既有 preferred_response_language（en/zh/match）输出语言契约的小范围补强，使可见思考叙述与最终回复同语。 |
 | [B_20261130_2035_native-image-input-sdk-context](bugfix/jiuwenswarm/server/runtime/agent_adapter/B_20261130_2035_native-image-input-sdk-context.md) | B | 原生图片输入在 SDK 常驻任务交接时丢失 | 刘瑜 | 无独立 D：恢复已有原生图片输入契约，使用当前 SDK 的公开 RunContext 传递本轮资源，不新增配置、协议或独立设计。 |
 | [B_20261214_1944_user-origin-after-compaction](bugfix/jiuwenswarm/agents/harness/common/prompt/B_20261214_1944_user-origin-after-compaction.md) | B | 修复压缩后用户来源附件被清除 | yanzhijun | 无独立 D：沿用现行模型请求中的用户消息契约。本次修复压缩窗口中的消息识别。 |
 | [S_01_multimodal-tool-loading](specs/jiuwenswarm/server/runtime/agent_adapter/S_01_multimodal-tool-loading.md) | S | Work / Code 多模态工具加载契约 | 待确认 | — |
@@ -491,9 +491,9 @@ generated: true
 | [B_20261128_1816_ask-user-disposition-sentinel](bugfix/jiuwenswarm/agents/harness/common/B_20261128_1816_ask-user-disposition-sentinel.md) | B | ask_user Skip/Cancel 改为语言无关 disposition 哨兵 | whds5279 | 无独立 D：无独立 D；对既有 ask_user 答案协议做语言解耦：Skip/Cancel 从写入中英固定文案改为 disposition 字段 + 裸哨兵，legacy 短语仅识别兼容。 |
 | [B_20261130_2035_native-image-input-sdk-context](bugfix/jiuwenswarm/server/runtime/agent_adapter/B_20261130_2035_native-image-input-sdk-context.md) | B | 原生图片输入在 SDK 常驻任务交接时丢失 | 刘瑜 | 无独立 D：恢复已有原生图片输入契约，使用当前 SDK 的公开 RunContext 传递本轮资源，不新增配置、协议或独立设计。 |
 | [B_20261201_1127_subagent-dispatch-registration-order](bugfix/jiuwenswarm/agents/harness/common/rails/B_20261201_1127_subagent-dispatch-registration-order.md) | B | 恢复晚注册浏览器的同步派发 | ShowHsiang | 无独立 D：恢复已约定的同步子代理与专家计划共用 task_tool 的行为，不增加工具或模型协议。 |
-| [B_20261214_1544_subagent-parent-permission-approval](bugfix/jiuwenswarm/agents/harness/common/rails/B_20261214_1544_subagent-parent-permission-approval.md) | B | 子代理工具审批改由父会话弹卡 | cycong_1 | 无独立 D：沿用现有子代理审批注册表和父会话卡片通道，不新增独立设计。 |
 | [B_20261202_1418_cron-local-tool-calls](bugfix/jiuwenswarm/agents/harness/common/rails/B_20261202_1418_cron-local-tool-calls.md) | B | 恢复 LOCAL 定时任务会话的工具调用 | XinchenZzz | 无独立 D：恢复 LOCAL 会话已有的工具调用语义，延续原有沙箱保护。 |
 | [B_20261203_1126_symphony-beam-history](bugfix/jiuwenswarm/agents/harness/common/rails/B_20261203_1126_symphony-beam-history.md) | B | 恢复 Symphony Beam 编排卡片的历史回放 | lin-xiaoyu | 无独立 D：恢复现有工具结果和历史回放契约，修复方案在 Issue 排查中确认。 |
+| [B_20261214_1544_subagent-parent-permission-approval](bugfix/jiuwenswarm/agents/harness/common/rails/B_20261214_1544_subagent-parent-permission-approval.md) | B | 子代理工具审批改由父会话弹卡 | cycong_1 | 无独立 D：沿用现有子代理审批注册表和父会话卡片通道，不新增独立设计。 |
 | [S_01_multimodal-tool-loading](specs/jiuwenswarm/server/runtime/agent_adapter/S_01_multimodal-tool-loading.md) | S | Work / Code 多模态工具加载契约 | 待确认 | — |
 | [S_01_tool-discovery-language](specs/jiuwenswarm/agents/harness/common/tools/S_01_tool-discovery-language.md) | S | 渐进式工具发现语言与原始执行契约 | MengHan18 | — |
 | [S_02_web-retrieval](specs/jiuwenswarm/server/runtime/agent_adapter/S_02_web-retrieval.md) | S | SDK Web 检索接入与免费来源配置 | ShowHsiang | — |
@@ -616,6 +616,7 @@ generated: true
 | [B_20261130_1717_group-turn-member-mentions](bugfix/jiuwenswarm/agents/swarm/B_20261130_1717_group-turn-member-mentions.md) | B | 群聊轮次校验放行合法群成员显式 @ 走 direct 路由 | weichenhao | 无独立 D：无独立 D：日常明确缺陷修复，对齐 S_02_colleague-swarmchat.md 与 group_role.md 允许群成员通过结构化 mentions 互相唤醒协作的既有契约，同时保持“仅用户消息可触发 Team Organization”的不变量。 |
 | [B_20261202_1029_team-mcp-round-auth](bugfix/jiuwenswarm/common/B_20261202_1029_team-mcp-round-auth.md) | B | 企业专家团调用 MCP 时传递本轮用户和 Agent 身份 | Haoqiang Wang | 无独立 D：沿用单 Agent 的 MCP 双令牌协议。 |
 | [B_20261203_2247_policy-flags-per-message](bugfix/jiuwenswarm/agents/swarm/B_20261203_2247_policy-flags-per-message.md) | B | 群聊策略 Rail 的委派与组织决策标志按群消息重置 | yuanyujie1993 | 无独立 D：局部缺陷修复。_deliver_pending_owner_answer 的 docstring 与委派拒绝语义本就按“当前消息”定义，修复只让标志的作用域与之一致，不改变契约。 |
+| [B_20261215_1420_tool-registration-bus-availability](bugfix/jiuwenswarm/agents/swarm/B_20261215_1420_tool-registration-bus-availability.md) | B | Swarm 事件注册在扩展总线不可用时降级到 legacy | yangzequ | 无独立 D：局部缺陷修复。现有事件注册能力探测只需收紧运行时总线前置条件，不改变已确认的 Swarm 装配契约。 |
 | [S_01_process-identity](specs/jiuwenswarm/common/S_01_process-identity.md) | S | 受限系统进程身份与 PID 重用校验 | 刘瑜 | — |
 | [S_02_app-role-npc-team](specs/jiuwenswarm/server/runtime/agent_adapter/S_02_app-role-npc-team.md) | S | app_role 的团队 NPC 与轻量咨询契约 | kdgmpw | — |
 | [S_02_colleague-swarmchat](specs/jiuwenswarm/server/runtime/S_02_colleague-swarmchat.md) | S | SwarmChat AI 同事接入契约 | weichenhao | — |
@@ -743,9 +744,6 @@ generated: true
 | [F_20261204_1551_skills-list-page](features/F_20261204_1551_skills-list-page.md) | F | 技能列表分页查询实施记录 | william9200000 | [D-20261204-1537-skills-list-page](designs/active/D-20261204-1537-skills-list-page/design.md) |
 | [F_20261205_1755_session-leader-harness](features/F_20261205_1755_session-leader-harness.md) | F | 会话级 Leader 引擎（harness）选择 | alan_cheng | 无独立 D：沿用会话级调度模式 / 人类成员开关的既有链路，落到 core 已有的 LeaderSpec.cli_agent，无独立设计文档。 |
 | [F_20261207_0143_external-cli-history-and-hint-fixes](features/F_20261207_0143_external-cli-history-and-hint-fixes.md) | F | 三方 CLI 路径历史与落闸提示修复（#6753 六笔） | yuhaiquan | 无独立 D：#6753 的系列缺陷修复（需求来自用户实测反馈），无独立设计文档；行为目标以既有 spec 槽位（external_cli 扁平投影/保存管线/前端设置组件）与用户确认为准。 |
-| [F_20261209_1122_mcp-api-v2](features/F_20261209_1122_mcp-api-v2.md) | F | 连接器（MCP）接口 v2 | ray_le | 无独立 D：接口契约整理，无独立设计文档；依据 2026-12-08 v2.4 接口文档并与实现核对。 |
-| [F_20261209_1122_plugin-package-api-v2](features/F_20261209_1122_plugin-package-api-v2.md) | F | Agent 插件接口 v2 | ray_le | 无独立 D：接口契约整理，无独立设计文档；依据 2026-12-08 v2.4 接口文档并与实现核对。 |
-| [F_20261210_1701_web-project-workspace-snapshot](features/F_20261210_1701_web-project-workspace-snapshot.md) | F | Web 项目多目录与聊天目录快照 | zhongxiaotian | D-20261208-1508-multi-root-workspace（非本仓或待定位） |
 | [F_20261207_1601_session_state_demolition](features/F_20261207_1601_session_state_demolition.md) | F | 会话执行态旧代偿拆除与权威状态重建 | douran | [D-20261207-1057-session-execution-state-boundaries](designs/active/D-20261207-1057-session-execution-state-boundaries/design.md) |
 | [B_20261030_1250_org-snapshot-removes-mirrored-workers](bugfix/jiuwenswarm/channels/web/frontend/B_20261030_1250_org-snapshot-removes-mirrored-workers.md) | B | 组织 UI 快照投影整表覆盖导致镜像 workflow worker 从成员面板消失 | xiajing | 无独立 D：对既有"快照完整替换"契约（跨 Team 切换不串数据）的成员级例外修复，属 F_20261027_1026 特性线的验证期 bugfix，无独立设计文档。 |
 | [B_20261103_1112_raw-file-range-seek](bugfix/jiuwenswarm/channels/web/B_20261103_1112_raw-file-range-seek.md) | B | /file-api/raw-file 不支持 Range 请求导致 design 模式视频预览进度条不可快进 | openjiuwen_ai | 无独立 D：根因与修法均为标准 HTTP 单区间 Range 语义（对齐 gateway 既有 serve_file_chunks 实现），无独立设计。 |
@@ -807,6 +805,7 @@ generated: true
 | [S_01_app-agent-interaction](specs/mcpApps/S_01_app-agent-interaction.md) | S | MCP App 到 Agent 交互规约 | LI Jinyang | — |
 | [S_01_iframe-message-bridge](specs/jiuwenswarm/channels/web/frontend/webui/S_01_iframe-message-bridge.md) | S | 插件 Iframe 消息桥与轨迹选区归属规约 | wangcan103 | — |
 | [S_01_plugin-marketplace](specs/jiuwenswarm/server/runtime/S_01_plugin-marketplace.md) | S | 插件市场列表归属与操作契约 | lizhiyuan | — |
+| [S_01_session-execution-state-contract](specs/jiuwenswarm/server/runtime/session/S_01_session-execution-state-contract.md) | S | 会话执行状态权威契约 | douran | — |
 | [S_02_app-market-stop-and-page-lifecycle](specs/jiuwenswarm/extensions/app_market/app-market-lifecycle.md) | S | 应用停止协议与页面联动 | kdgmpw | — |
 | [S_02_colleague-swarmchat](specs/jiuwenswarm/server/runtime/S_02_colleague-swarmchat.md) | S | SwarmChat AI 同事接入契约 | weichenhao | — |
 | [S_02_skill-batch-uninstall](specs/jiuwenswarm/server/runtime/skill/S_02_skill-batch-uninstall.md) | S | 技能批量卸载规约 | william9200000 | — |
@@ -1545,6 +1544,7 @@ generated: true
 | [B_20261127_1718_rea-live-mcp-availability](bugfix/jiuwenswarm/channels/web/B_20261127_1718_rea-live-mcp-availability.md) | B | REA 能力状态必须以 Workswarm 实际 MCP 可调用为准 | zhongxiaotian | 无独立 D：修复现有 REA 安装与状态展示契约，不改变组件清单、可安装分类或卡片分组。 |
 | [B_20261130_1225_team-worker-interruption](bugfix/jiuwenswarm/runtime/B_20261130_1225_team-worker-interruption.md) | B | Worker 退出后 Team 运行展示与停止确认收尾 | 刘瑜 | 无独立 D：修正既有中断、停止确认与快照可用性契约，不新增自动任务重放设计。 |
 | [B_20261207_0902_swarm-request-latency](bugfix/jiuwenswarm/server/runtime/session/B_20261207_0902_swarm-request-latency.md) | B | 修复请求中的重复记忆读取、会话装配与 checkpoint 等待 | kdgmpw | 无独立 D：Issue 7860 沿用输入接纳和原生 checkpoint 恢复契约，收缩前台工作量。 |
+| [S_01_session-execution-state-contract](specs/jiuwenswarm/server/runtime/session/S_01_session-execution-state-contract.md) | S | 会话执行状态权威契约 | douran | — |
 
 <a id="module-jiuwenswarm-server-control"></a>
 
@@ -1659,7 +1659,7 @@ generated: true
 | [B_20261202_0735_bundled-memory-plugin-uninstall-persistence](bugfix/jiuwenswarm/agents/harness/common/memory/B_20261202_0735_bundled-memory-plugin-uninstall-persistence.md) | B | 卸载内置 Agent Memory 插件后重启被自动重装 | CharlesWang2030 | 无独立 D：无独立设计文档；修复沿用内置 AgentGroup 的 .builtin_seeded 播种契约。 |
 | [B_20261203_2358_expert-batch-metadata-off-loop](bugfix/jiuwenswarm/server/runtime/B_20261203_2358_expert-batch-metadata-off-loop.md) | B | 批量邀请专家团的会话元数据读写移出事件循环 | yuanyujie1993 | 无独立 D：只把 expert_team_batch.py 中已有的同步会话元数据读写移到工作线程（读用 asyncio.to_thread，写在取消时等待完成），不改 team_helpers、锁、协议与读写顺序。 |
 | [B_20261207_0902_swarm-request-latency](bugfix/jiuwenswarm/server/runtime/session/B_20261207_0902_swarm-request-latency.md) | B | 修复请求中的重复记忆读取、会话装配与 checkpoint 等待 | kdgmpw | 无独立 D：Issue 7860 沿用输入接纳和原生 checkpoint 恢复契约，收缩前台工作量。 |
-| [B_20261210_2036_portal-local-operator-session](bugfix/jiuwenswarm/server/runtime/B_20261210_2036_portal-local-operator-session.md) | B | 个人版 Local Portal 未签发本机 Operator 会话 | xwh | 无独立 D：修复个人版 Local 连接未按现有 Portal 契约签发本机 Operator 会话的局部缺陷。 |
+| [B_20261210_2036_portal-local-operator-session](bugfix/jiuwenswarm/server/runtime/B_20261210_2036_portal-local-operator-session.md) | B | 个人版 Local Portal 未签发本机 Operator 会话 | xwh | 无独立 D：无独立 D；修复个人版 Local 连接未按现有 Portal 契约签发本机 Operator 会话的局部缺陷。 |
 | [S_01_plugin-marketplace](specs/jiuwenswarm/server/runtime/S_01_plugin-marketplace.md) | S | 插件市场列表归属与操作契约 | lizhiyuan | — |
 | [S_01_ptc-runtime-contract](specs/jiuwenswarm/agents/harness/ptc/S_01_ptc-runtime-contract.md) | S | PTC 模式主进程内嵌 V8 运行时、工具面与双通道历史契约 | yangzequ | — |
 | [S_02_app-role-npc-team](specs/jiuwenswarm/server/runtime/agent_adapter/S_02_app-role-npc-team.md) | S | app_role 的团队 NPC 与轻量咨询契约 | kdgmpw | — |
@@ -1726,8 +1726,8 @@ generated: true
 | [B_20261210_1554_ag-ui-synthetic-final](bugfix/jiuwenswarm/server/runtime/agent_adapter/B_20261210_1554_ag-ui-synthetic-final.md) | B | AG-UI 客户端工具等待时的文本收尾冲突 | yukuanj | 无独立 D：局部修复，沿用宿主通过 execution.status 确认执行结果的契约。 |
 | [B_20261214_1650_stream-cancel-late-output](bugfix/jiuwenswarm/server/runtime/agent_adapter/B_20261214_1650_stream-cancel-late-output.md) | B | 单 Agent 停止后迟到的输出阻塞生产者退出 | zhongxiaotian | 无独立 D：修复已有的流式执行清理逻辑，沿用 ExecutionDriver 的取消和输出所有权约定。 |
 | [S_01_app-agent-interaction](specs/mcpApps/S_01_app-agent-interaction.md) | S | MCP App 到 Agent 交互规约 | LI Jinyang | — |
-| [S_01_ptc-runtime-contract](specs/jiuwenswarm/agents/harness/ptc/S_01_ptc-runtime-contract.md) | S | PTC 模式主进程内嵌 V8 运行时、工具面与双通道历史契约 | yangzequ | — |
 | [S_01_multimodal-tool-loading](specs/jiuwenswarm/server/runtime/agent_adapter/S_01_multimodal-tool-loading.md) | S | Work / Code 多模态工具加载契约 | 待确认 | — |
+| [S_01_ptc-runtime-contract](specs/jiuwenswarm/agents/harness/ptc/S_01_ptc-runtime-contract.md) | S | PTC 模式主进程内嵌 V8 运行时、工具面与双通道历史契约 | yangzequ | — |
 | [S_01_team-goal-config](specs/jiuwenswarm/agents/harness/team/S_01_team-goal-config.md) | S | Swarm 团队 Goal 配置契约 | alan_cheng | — |
 | [S_01_tool-discovery-language](specs/jiuwenswarm/agents/harness/common/tools/S_01_tool-discovery-language.md) | S | 渐进式工具发现语言与原始执行契约 | MengHan18 | — |
 | [S_02_app-role-npc-team](specs/jiuwenswarm/server/runtime/agent_adapter/S_02_app-role-npc-team.md) | S | app_role 的团队 NPC 与轻量咨询契约 | kdgmpw | — |
@@ -1832,6 +1832,7 @@ generated: true
 | [B_20261208_1431_session-list-prewarm](bugfix/jiuwenswarm/server/runtime/session/B_20261208_1431_session-list-prewarm.md) | B | 预热标记目录进入会话列表 | kdgmpw | 无独立 D：恢复现有会话 ID 契约的小范围修复。 |
 | [B_20261214_1425_session-burst-backpressure](bugfix/jiuwenswarm/server/ipc/B_20261214_1425_session-burst-backpressure.md) | B | 多会话冷恢复与响应转发突发拥塞 | douran | 无独立 D：复用现有 Worker 准入和 IPC 接收窗口，删除启动、冷恢复与转发阶段的重复限制，未单独立项设计。 |
 | [S_01_ptc-runtime-contract](specs/jiuwenswarm/agents/harness/ptc/S_01_ptc-runtime-contract.md) | S | PTC 模式主进程内嵌 V8 运行时、工具面与双通道历史契约 | yangzequ | — |
+| [S_01_session-execution-state-contract](specs/jiuwenswarm/server/runtime/session/S_01_session-execution-state-contract.md) | S | 会话执行状态权威契约 | douran | — |
 | [S_02_app-role-npc-team](specs/jiuwenswarm/server/runtime/agent_adapter/S_02_app-role-npc-team.md) | S | app_role 的团队 NPC 与轻量咨询契约 | kdgmpw | — |
 
 <a id="module-jiuwenswarm-server-runtime-skill"></a>
@@ -1882,6 +1883,7 @@ generated: true
 | [B_20261214_1425_session-burst-backpressure](bugfix/jiuwenswarm/server/ipc/B_20261214_1425_session-burst-backpressure.md) | B | 多会话冷恢复与响应转发突发拥塞 | douran | 无独立 D：复用现有 Worker 准入和 IPC 接收窗口，删除启动、冷恢复与转发阶段的重复限制，未单独立项设计。 |
 | [S_01_control-thread-isolation](specs/jiuwenswarm/server/ipc/S_01_control-thread-isolation.md) | S | IPC 控制流线程隔离与业务接收容量 | 刘瑜 | — |
 | [S_01_process-identity](specs/jiuwenswarm/common/S_01_process-identity.md) | S | 受限系统进程身份与 PID 重用校验 | 刘瑜 | — |
+| [S_01_session-execution-state-contract](specs/jiuwenswarm/server/runtime/session/S_01_session-execution-state-contract.md) | S | 会话执行状态权威契约 | douran | — |
 | [S_02_stream-completion-retention](specs/jiuwenswarm/server/ipc/S_02_stream-completion-retention.md) | S | 驻留 Worker 流完成确认与恢复记录回收 | 刘瑜 | — |
 
 <a id="module-jiuwenswarm-server-utils"></a>
@@ -1913,6 +1915,7 @@ generated: true
 | [B_20261214_1425_session-burst-backpressure](bugfix/jiuwenswarm/server/ipc/B_20261214_1425_session-burst-backpressure.md) | B | 多会话冷恢复与响应转发突发拥塞 | douran | 无独立 D：复用现有 Worker 准入和 IPC 接收窗口，删除启动、冷恢复与转发阶段的重复限制，未单独立项设计。 |
 | [S_01_control-thread-isolation](specs/jiuwenswarm/server/ipc/S_01_control-thread-isolation.md) | S | IPC 控制流线程隔离与业务接收容量 | 刘瑜 | — |
 | [S_01_process-identity](specs/jiuwenswarm/common/S_01_process-identity.md) | S | 受限系统进程身份与 PID 重用校验 | 刘瑜 | — |
+| [S_01_session-execution-state-contract](specs/jiuwenswarm/server/runtime/session/S_01_session-execution-state-contract.md) | S | 会话执行状态权威契约 | douran | — |
 | [S_02_stream-completion-retention](specs/jiuwenswarm/server/ipc/S_02_stream-completion-retention.md) | S | 驻留 Worker 流完成确认与恢复记录回收 | 刘瑜 | — |
 | [S_04_team-automatic-recovery](specs/jiuwenswarm/server/runtime/S_04_team-automatic-recovery.md) | S | 普通持久 Team 的 Worker 换代自动续跑 | MengHan18 | — |
 
@@ -2077,3 +2080,6 @@ generated: true
 | [B_20261026_2035_gateway-contract-collection](bugfix/tests/unit_tests/common/B_20261026_2035_gateway-contract-collection.md) | B | Gateway 拆包后协议契约测试无法收集 | 待确认 | 待核实 |
 | [B_20261026_2035_gateway-contract-collection](bugfix/tests/unit_tests/common/gateway-contract-collection.md) | B | Gateway 拆包后协议契约测试无法收集 | 待确认 | 待核实 |
 | [S_01_multimodal-tool-loading](specs/jiuwenswarm/server/runtime/agent_adapter/multimodal-tool-loading.md) | S | Work / Code 多模态工具加载契约 | 待确认 | — |
+| [B_20261209_team-idle-marker-lost-finalize-race](bugfix/openjiuwen-core/B_20261209_team-idle-marker-lost-finalize-race.md) | 说明 | — | 待确认 | 待核实 |
+| [D_gateway-tenant-scoped-push-routing](specs/gateway/D_gateway-tenant-scoped-push-routing.md) | 说明 | — | 待确认 | — |
+| [RECHECK_20261209_live-stack-bugs](bugfix/RECHECK_20261209_live-stack-bugs.md) | 说明 | — | 待确认 | 待核实 |
