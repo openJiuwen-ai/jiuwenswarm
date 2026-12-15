@@ -259,7 +259,14 @@ datas += collect_data_files(
 datas += collect_data_files("jiuwenswarm.common.i18n", includes=["catalog/*.yaml"])
 datas += collect_data_files("agent_gateway", include_py_files=False)
 # PromptRegistry and Portal read these resources through importlib.resources.
-datas += collect_data_files("jiuwen_memory.construction", includes=["prompts.yaml"])
+memory_prompt_datas = collect_data_files("jiuwen_memory.construction", includes=["prompts.yaml"])
+if not memory_prompt_datas:
+    # Older SDKs read prompts from configuration only and ship no YAML.
+    from jiuwen_memory.construction.prompt_registry import PromptRegistry
+
+    if hasattr(PromptRegistry, "get_or_default"):
+        raise SystemExit("PyInstaller could not collect jiuwen_memory/construction/prompts.yaml")
+datas += memory_prompt_datas
 datas += collect_data_files("jiuwen_memory_entry.portal", include_py_files=False)
 # Local initialization reads this template from disk beside the frozen module.
 local_memory_datas = collect_data_files("jiuwen_memory_entry.local", includes=["service_template.yaml"])
