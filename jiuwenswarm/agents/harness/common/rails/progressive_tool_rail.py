@@ -129,6 +129,23 @@ def _try_parse_json_dict(value: Any) -> dict | None:
     return parsed if isinstance(parsed, dict) else None
 
 
+# 重试标记键：仅顶层 requestId 是幂等重试标记——同一操作重试时会重新生成，
+# 纳入计数指纹会让同形态重试永远换键。嵌套字段（如 target.clientRef）可能是
+# 操作对象身份，剔除会把"不同对象的同错误失败"折叠成同一次调用，故不递归。
+_VOLATILE_ARGUMENT_KEYS = frozenset({"requestId"})
+
+
+def _strip_volatile_argument_keys(arguments: Any) -> Any:
+    """只在顶层去掉重试标记键，嵌套结构原样保留。"""
+    if not isinstance(arguments, dict):
+        return arguments
+    return {
+        key: value
+        for key, value in arguments.items()
+        if key not in _VOLATILE_ARGUMENT_KEYS
+    }
+
+
 def _react_iteration_of(ctx: Any) -> Any:
     """Current ReAct iteration, preferring the framework field.
 
@@ -1168,7 +1185,12 @@ class ProgressiveToolRail(DeepAgentRail):
         """Return (target_tool_name, canonical_arguments) for this call.
 
         ``invoke_tool`` calls are keyed by the deferred target they proxy;
-        direct calls are keyed by the tool that ran.
+        direct calls are keyed by the tool that ran. The top-level
+        ``requestId`` is dropped from the digest: it is an idempotency marker
+        that is regenerated on every retry, so keeping it would make each
+        retry a new call and the streak would never reach the threshold.
+        Nested references (``target.clientRef`` etc.) stay in the digest
+        because they can identify the operated object.
         """
         inputs = getattr(ctx, "inputs", None)
         tool_call = getattr(inputs, "tool_call", None)
@@ -1187,6 +1209,13 @@ class ProgressiveToolRail(DeepAgentRail):
         if tool_name == "invoke_tool" and isinstance(arguments, dict):
             target_name = str(arguments.get("tool_name") or tool_name).strip()
             target_arguments = arguments.get("arguments") or {}
+        if isinstance(target_arguments, str):
+            # invoke_tool 的内层参数可能是 JSON 文本；先解析再剥标记，
+            # 否则字符串比对会让每次重试都成为新参数。
+            parsed_target = _try_parse_json_dict(target_arguments)
+            if parsed_target is not None:
+                target_arguments = parsed_target
+        target_arguments = _strip_volatile_argument_keys(target_arguments)
         try:
             digest = json.dumps(
                 target_arguments,

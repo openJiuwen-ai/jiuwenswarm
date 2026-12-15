@@ -8,7 +8,7 @@
 | 编号 / slug | S_08 / tool-loop-circuit-breaking |
 | 关联模块（jiuwenswarm 仓） | `jiuwenswarm/agents/harness/common/rails/execution_guard/circuit_breaker_rail.py`（rail + `ToolResultErrorDetector` + 三 dataclass）；装配点 `jiuwenswarm/server/runtime/agent_adapter/interface_deep.py`（`_build_circuit_breaker_rail` / `_circuit_breaker_config_from_mapping` / `_coerce_circuit_breaker_threshold`）；同域快停链 `jiuwenswarm/agents/harness/common/rails/progressive_tool_rail.py`（`tool_failure_loop` / `terminal_result_loop`）与终态契约 `jiuwenswarm/agents/harness/common/tools/tool_result_contract.py`（`jiuwenswarm.terminal.v1`） |
 | 关联模块（agent-core 仓，跨仓契约） | `openjiuwen.harness.rails.base.DeepAgentRail`、`openjiuwen.core.single_agent.rail.base.AgentCallbackContext / InvokeInputs`、`openjiuwen.harness.agent_ras.window.stable_result_hash`（空视图回退时的完整载荷哈希，N11）；互斥方 `agent_ras`（RAS 检测器族，`repeat_tool` / `llm_thinking_loop`） |
-| 最近一次修订日期 | 2026-12-12 |
+| 最近一次修订日期 | 2026-12-15 |
 | 关联 feature | 暂无 |
 
 ## 范围 / 边界
@@ -52,8 +52,8 @@
 
 与四检测器不同的一条**失败专用**快停链，配置在 `execution_guard.tool_failure_loop`：
 
-- 计数键 = 目标工具名 + 规范化参数（`invoke_tool` 取内层目标，直接调用取工具名）；只统计**失败**结果（`_unwrap_tool_failure` 先查 `business_failure_signal`，再经 `normalize_tool_result`，最后剥 `result` / JSON 信封，逐层递归）。
-- 错误判等用全文 sha256，展示/日志只用前 300 字符；错误变化、换工具/参数或中途成功都会重置。
+- 计数键 = 目标工具名 + 规范化参数（`invoke_tool` 取内层目标，直接调用取工具名）；指纹只剔除**顶层**重试标记键 `requestId`，嵌套字段（如 `target.clientRef`）原样保留——它可能是操作对象身份，剔除会把不同对象的同错误折叠成同一次调用；只换 `requestId` 的重试仍计同参失败；只统计**失败**结果（`_unwrap_tool_failure` 先查 `business_failure_signal`，再经 `normalize_tool_result`，最后剥 `result` / JSON 信封，逐层递归）。
+- 错误判等用全文 sha256，展示/日志只用前 300 字符；错误变化、换工具或实质参数变化、中途成功都会重置（顶层 `requestId` 不参与指纹，见上条）。
 - 达到 `threshold`（默认 3）后 `ctx.request_force_finish({"result_type": "answer"})`，本轮结束。守卫整体 try/except fail-open，且放在 DeepResearch binding 释放之后，永不阻断工具生命周期。
 - **与 N1 的关系**：本链（`tool_failure_loop`）只对失败计数，不参与成功重复 / ping-pong / 无进展判定，通常先于 `agent_ras.repeat_tool` 的通用阈值触发并直接收轮，不构成同一循环的双重 force-finish；因此默认开，不受 N1「断路器默认关」约束。成功重复由同 rail 的 `terminal_result_loop` 单独处理（见下节），两条链按"失败 / 终态成功"结果语义互斥。
 
@@ -62,7 +62,7 @@
 覆盖"工具已满足、但模型重复调用同一工具同一参数"的**成功重复**。典型形态：`send_file_to_user` 去重命中后返回终态结果，模型仍反复调用，烧尽 ReAct 迭代且不给终态帧（[[B_20]]）。
 
 - 触发条件：`inputs.tool_result` 满足 `is_terminal_tool_result`（契约 `jiuwenswarm.terminal.v1`：`success: true / retryable: false / terminal: true`）。
-- 计数键 = 目标工具名 + 规范化参数（复用 `_failure_loop_key`，`invoke_tool` 取内层目标）；同一 ReAct 迭代（`ctx.inputs.react_iteration`，缺省回退 `ctx.extra["_react_iteration"]`）内的并行批只计 1 次；跨迭代再次命中才 +1。
+- 计数键 = 目标工具名 + 规范化参数（复用 `_failure_loop_key`，`invoke_tool` 取内层目标；与 `tool_failure_loop` 共用同一规范化口径，含顶层 `requestId` 剔除）；同一 ReAct 迭代（`ctx.inputs.react_iteration`，缺省回退 `ctx.extra["_react_iteration"]`）内的并行批只计 1 次；跨迭代再次命中才 +1。
 - 达到 `threshold`（默认 2，配置下限 2）后 `ctx.request_force_finish({"result_type": "answer"})`，本轮结束；`_TERMINAL_LOOP_TRIPPED_KEY` 保证幂等，只触发一次。
 - 守卫整体 try/except fail-open；非终态结果（普通成功文本、失败结果）不计数。
 - **与 `tool_failure_loop` 的关系**：按结果语义互斥（失败 vs 终态成功），不会对同一结果双重 force-finish；两条链都默认开，均不受 N1 约束。
@@ -227,6 +227,7 @@ list 口径三处统一（`business_failure_signal` / `_unwrap_tool_failure` /
 - 改 force-finish payload 结构 → 前端 answer 消费方同步
 - 改 N1 互斥关系（如默认开）→ 必须同步关 agent_ras 或重叠检测器，`test_dest_agent_ras_passthrough_is_not_disabled` 重估
 - 改 `terminal_result_loop` 阈值 / 计数键 / 迭代字段 → 与 `tool_failure_loop` 的批合并语义对齐（共用 `_react_iteration_of`），4 条 terminal 用例回归
+- 改 `_VOLATILE_ARGUMENT_KEYS` / `_strip_volatile_argument_keys` → 只允许"顶层、纯重试标记"的键；嵌套字段可能是操作对象身份，加入剔除会折叠不同对象导致误快停；`tool_failure_loop` 与 `terminal_result_loop` 共用同一指纹，改动同时影响两条链
 - 改 `jiuwenswarm.terminal.v1` 契约 → `send_file_to_user` 去重分支与 `is_terminal_tool_result` 同步，避免模型侧/帧侧口径分叉
 
 ## 与其它 spec 的关系
