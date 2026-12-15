@@ -830,6 +830,7 @@ generated: true
 | [B_20261214_2132_connector-connect-failure-visibility](bugfix/jiuwenswarm/channels/web/frontend/B_20261214_2132_connector-connect-failure-visibility.md) | B | 连接器连接失败可见化三连修复（失败红提示/探测期卡片可见/失败态不被刷新冲掉） | joker320 | 无独立 D：对齐 install() 既有失败态约定与后端 connect_failed 响应契约的局部修复。 |
 | [B_20261215_0852_connector-detail-cache-after-save](bugfix/jiuwenswarm/channels/web/frontend/B_20261215_0852_connector-detail-cache-after-save.md) | B | 自定义连接器保存后 detail 缓存不失效，详情页与编辑表单回填旧值 | joker320 | 无独立 D：补齐 invalidateDetail 注释既有操作清单在 registerCustom 的漏调，无独立设计。 |
 | [B_20261215_1436_agent-group-connector-install](bugfix/jiuwenswarm/server/runtime/B_20261215_1436_agent-group-connector-install.md) | B | 专家团成员缺少连接器时导入仍显示已安装 | weichenhao | 无独立 D：依据 GitCode 8164 号工单修复既有导入与安装流程。 |
+| [B_20261215_1612_connector-edit-success-toast](bugfix/jiuwenswarm/channels/web/frontend/B_20261215_1612_connector-edit-success-toast.md) | B | 自定义连接器编辑保存成功 Toast 恒提示"已创建成功"，文案不分编辑/创建场景 | joker320 | 无独立 D：对齐 successKey 常量表既有分场景 i18n 文案键惯例的局部修复，无独立设计。 |
 | [S_01_app-agent-interaction](specs/mcpApps/S_01_app-agent-interaction.md) | S | MCP App 到 Agent 交互规约 | LI Jinyang | — |
 | [S_01_iframe-message-bridge](specs/jiuwenswarm/channels/web/frontend/webui/S_01_iframe-message-bridge.md) | S | 插件 Iframe 消息桥与轨迹选区归属规约 | wangcan103 | — |
 | [S_01_plugin-marketplace](specs/jiuwenswarm/server/runtime/S_01_plugin-marketplace.md) | S | 插件市场列表归属与操作契约 | lizhiyuan | — |

@@ -352,7 +352,8 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
     }
 
     setCreating(true);
-    await registerCustom(registerParams);
+    // 编辑模式传入场景标识，成功 Toast 区分"已创建"/"已保存"（#8214）。
+    await registerCustom(registerParams, { isEdit: Boolean(editName) });
     setCreating(false);
     onRegistered();
   }

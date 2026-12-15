@@ -6984,6 +6984,8 @@
       "batchConnectIncomplete": "部分连接器未能连接，需要授权或凭据：{{names}}",
       "mcpCreated": "连接器已创建成功。",
       "mcpCreatedAndConnected": "连接器已创建并连接成功。",
+      "mcpUpdated": "连接器已保存成功。",
+      "mcpUpdatedAndConnected": "连接器已保存并连接成功。",
       "pluginInstalled": "插件安装成功。",
       "pluginUninstalled": "插件卸载成功。",
       "pluginUpdated": "插件已更新。"
