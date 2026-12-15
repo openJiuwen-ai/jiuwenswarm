@@ -415,6 +415,26 @@ async def _handle_session_lifecycle_action(
                         await run_team_store(purge_team_for_deleted_session, session_id=sid)
                     except Exception:
                         logger.exception("team quota purge after session.delete failed")
+                    try:
+                        from jiuwenswarm.agents.harness.common.tools.background_notifier import (
+                            cleanup_background_tasks,
+                        )
+
+                        removed_tasks = await cleanup_background_tasks(sid)
+                        if removed_tasks:
+                            logger.info(
+                                "[AgentWebSocketServer] session.delete: removed %d background "
+                                "task(s) session=%s",
+                                removed_tasks,
+                                sid,
+                            )
+                    except Exception:
+                        logger.debug(
+                            "[AgentWebSocketServer] session.delete: background task cleanup "
+                            "failed session=%s",
+                            sid,
+                            exc_info=True,
+                        )
                 results.append(result)
             except lc.LifecycleError as exc:
                 results.append(
