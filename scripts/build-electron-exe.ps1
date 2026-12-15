@@ -1,10 +1,12 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 # JiuwenSwarm Electron 打包脚本 (Windows)
 # 用法:
+# 变更版本后，先在仓库根目录执行 python scripts/build_config.py --sync 和 uv lock，核对锁文件后再打包。
 #   正式版:  .\scripts\build-electron-exe.ps1
 #   测试版:  .\scripts\build-electron-exe.ps1 -Test
 #   前端测试: .\scripts\build-electron-exe.ps1 -Test -FrontendOnly
 #   仅目录包: .\scripts\build-electron-exe.ps1 -NoSign -SkipInstaller
+#   外层已锁定、安装并校验依赖: .\scripts\build-electron-exe.ps1 -UsePreparedDependencies
 #   复用后端: .\scripts\build-electron-exe.ps1 -NoSign -SkipInstaller -ReuseBackend
 #
 # 打包流程:
@@ -27,7 +29,8 @@ param(
     [switch]$Test,
     [switch]$FrontendOnly,
     [switch]$SkipInstaller,
-    [switch]$ReuseBackend
+    [switch]$ReuseBackend,
+    [switch]$UsePreparedDependencies
 )
 
 $ErrorActionPreference = "Stop"
@@ -546,11 +549,13 @@ Write-Host "PTC native packaging: $PtcBuildEnabled" -ForegroundColor Gray
 
 # ── 1. Install Python dependencies ────────────────────────────────────────────
 if (-not $FrontendOnly) {
-    Write-Host "`n[1/6] Refreshing JiuwenMemory from release/0.2.3..." -ForegroundColor Yellow
-    uv lock --upgrade-package jiuwenmemory --default-index https://repo.huaweicloud.com/repository/pypi/simple
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    Write-Host "`n[1/6] Installing Python dependencies for Windows x64..." -ForegroundColor Yellow
-    uv sync --locked --extra dev --extra cua --python-platform x86_64-pc-windows-msvc
+    if ($UsePreparedDependencies) {
+        Write-Host "`n[1/6] Using prepared Python dependencies..." -ForegroundColor Yellow
+        uv run --no-sync python -c "from importlib.metadata import version; print('JiuwenMemory', version('jiuwenmemory'))"
+    } else {
+        Write-Host "`n[1/6] Installing Python dependencies for Windows x64..." -ForegroundColor Yellow
+        uv sync --locked --extra dev --extra cua --python-platform x86_64-pc-windows-msvc
+    }
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     if ($PtcBuildEnabled) {
         $PtcPythonPath = (uv run --no-sync python -c "import sys; print(sys.executable)").Trim()
