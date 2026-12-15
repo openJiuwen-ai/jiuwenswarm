@@ -265,14 +265,19 @@ export async function discardAssetPackage(path: string, deps: AssetTransferDeps 
 }
 
 /** 上传 + 导入：本地选包 → upload-temp → assets.import；kind 缺省时由服务端嗅探。
+ *  导入终态（成功或失败）后回收暂存包，避免失败路径残留到 TTL（#8399）；
  *  当前无调用方（两阶段导入 UI 均拆步走 uploadAssetPackage/stageLocalAssetPackage
- *  + importAssetFromPath）。未来接入本组合函数时须同步补导入终态（成功或失败）
- *  的 discardAssetPackage 回收，否则导入失败路径会残留暂存包到 TTL（#8399）。 */
+ *  + importAssetFromPath，终态回收由 AgentGroupUploadDialog finally 显式完成）。 */
 export async function importAssetFromFile(
   file: File,
   kind?: AssetKind,
   deps: AssetTransferDeps = {},
 ): Promise<AssetImportResult> {
   const path = await uploadAssetPackage(file, deps);
-  return importAssetFromPath(path, kind, deps);
+  try {
+    return await importAssetFromPath(path, kind, deps);
+  } finally {
+    // best-effort 且幂等：与 UI 层的显式回收重复调用返回 discarded=false，无副作用
+    void discardAssetPackage(path, deps);
+  }
 }
