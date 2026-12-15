@@ -3,9 +3,7 @@
 """agent_template / agent_group 适配器单测。
 
 走真实扩展包管理存储链路（全局 conftest 已把数据目录隔离到测试临时
-目录）：定位、导入落库、冲突判定、市场登记均为真实行为。仅置换
-openjiuwen 的专家团包校验器——其结构校验由 openjiuwen 自身测试覆盖，
-不属于本模块的被测行为。
+目录）：定位、导入落库、冲突判定、市场登记均为真实行为。
 """
 
 from __future__ import annotations
@@ -48,14 +46,6 @@ def template_adapter():
 @pytest.fixture
 def group_adapter():
     return adapters.AgentGroupAdapter()
-
-
-@pytest.fixture
-def stub_group_validator(monkeypatch):
-    """置换 openjiuwen 专家团包校验器；导入与安装链路各调用一次。"""
-    from openjiuwen.agent_teams import experts
-
-    monkeypatch.setattr(experts, "load_agent_group_package", lambda pkg_dir: None)
 
 
 # -------------------------------------------------------------------- helpers
@@ -111,8 +101,8 @@ def _build_group_package(
     member_connectors: tuple[str, ...] = (),
 ) -> Path:
     """构造最小专家团包：leader + 一个成员，成员包为完整专家包结构。"""
-    members = ("leader", "member.a")
-    member_templates = {"leader": f"{name}.leader", "member.a": f"{name}.member"}
+    members = ("leader", "member_a")
+    member_templates = {"leader": f"{name}.leader", "member_a": f"{name}.member"}
     pkg_dir = _write_manifest(
         base,
         {
@@ -127,7 +117,7 @@ def _build_group_package(
     for member in members:
         extra = (
             {"mcps": [{"connector": connector} for connector in member_connectors]}
-            if member == "member.a" and member_connectors
+            if member == "member_a" and member_connectors
             else {}
         )
         member_dir = _write_manifest(
@@ -135,7 +125,7 @@ def _build_group_package(
             _template_manifest(member_templates[member], **extra),
         )
         _write_persona(member_dir)
-    (pkg_dir / "agents" / "leader" / "AGENTS.md").write_text("# leader\n", encoding="utf-8")
+    (pkg_dir / "agents" / "leader" / "AGENT.md").write_text("# leader\n", encoding="utf-8")
     return pkg_dir
 
 
@@ -344,7 +334,7 @@ def test_template_import_rejects_bad_packages(tmp_path, template_adapter, build)
 # ------------------------------------------------------------ group import
 
 
-def test_group_import_renames_and_installs(tmp_path, group_adapter, stub_group_validator):
+def test_group_import_renames_without_installing(tmp_path, group_adapter):
     pkg = _build_group_package(tmp_path / "upload" / "team.a", "team.a", member_connectors=("demo-connector",))
     # 模拟 zip 根目录名与 manifest name 不一致：导入前重命名为规范名
     odd_root = pkg.with_name("odd-root")
@@ -354,15 +344,65 @@ def test_group_import_renames_and_installs(tmp_path, group_adapter, stub_group_v
     assert outcome.asset_id == "team.a"
     assert outcome.pending_connectors == ("demo-connector",)
 
-    installed = package_manager.get_local_root("agent_groups") / "team.a"
-    assert (installed / "manifest.json").is_file()
-    assert (installed / "agents" / "leader" / "AGENTS.md").is_file()
+    imported = package_manager.get_local_root("agent_groups") / "team.a"
+    assert (imported / "manifest.json").is_file()
+    assert (imported / "agents" / "leader" / "AGENT.md").is_file()
     assert not odd_root.exists()
-    # 导入即安装：resolve_agent_group_dir 仅对已安装专家团成功
-    assert package_manager.resolve_agent_group_dir("team.a") == installed
+    assert not package_manager.is_agent_group_installed("team.a")
+    with pytest.raises(package_manager.AgentGroupPackageError) as exc:
+        package_manager.resolve_agent_group_dir("team.a")
+    assert exc.value.code == "AGENT_GROUP_NOT_INSTALLED"
 
 
-def test_group_import_duplicate_is_conflict(tmp_path, group_adapter, stub_group_validator):
+@pytest.mark.asyncio
+async def test_group_upload_checks_connectors_again_before_install(tmp_path, monkeypatch):
+    name = "pending-team"
+    pkg = _build_group_package(tmp_path / name, name, member_connectors=("crm", "chat"))
+    for folder, connector in [(pkg, "crm"), (pkg / "agents" / "leader", "mail")]:
+        manifest = package_manager.read_package_manifest(folder)
+        manifest["mcps"] = [{"connector": connector}]
+        _write_manifest(folder, manifest)
+    records = {"mail": {"state": "connecting"}, "chat": {"state": "connected"}}
+    monkeypatch.setattr(package_manager, "get_mcp_record", records.get)
+    archive = shutil.make_archive(str(assets_upload_root() / name), "zip", tmp_path, name)
+
+    result = service.import_asset({"path": archive, "kind": "agent_group"})
+    assert result == {"kind": "agent_group", "id": name, "pending_connectors": ["crm", "mail"]}
+    mine = await package_manager.list_agent_groups_with_hub({"filter": "mine"})
+    card = next(item for item in mine if item["id"] == name)
+    assert not card["installed"] and not card["capabilities"]["canUse"]
+
+    records["mail"]["state"] = "connected"
+    with pytest.raises(package_manager.AgentGroupConnectorsPending) as exc:
+        await package_manager.install_agent_group_with_hub({"id": name})
+    assert exc.value.code == "AGENT_GROUP_CONNECTORS_PENDING"
+    assert exc.value.pending_connectors == ["crm"]
+    assert not package_manager.is_agent_group_installed(name)
+
+    records["crm"] = {"state": "connected"}
+    await package_manager.install_agent_group_with_hub({"id": name})
+    assert package_manager.is_agent_group_installed(name)
+
+
+def test_legacy_group_import_cannot_bypass_member_connector_check(tmp_path):
+    name = "legacy-team"
+    pkg = _build_group_package(tmp_path / name, name, member_connectors=("connector-not-exist-demo",))
+    with pytest.raises(package_manager.AgentGroupConnectorsPending) as exc:
+        package_manager.import_agent_group({"path": str(pkg)})
+    assert exc.value.pending_connectors == ["connector-not-exist-demo"]
+    assert not package_manager.is_agent_group_installed(name)
+
+
+def test_group_import_without_dependencies_waits_for_explicit_install(tmp_path, group_adapter):
+    pkg = _build_group_package(tmp_path / "ready-team", "ready-team")
+    outcome = group_adapter.import_package(pkg)
+    assert outcome.pending_connectors == ()
+    assert not package_manager.is_agent_group_installed(outcome.asset_id)
+    package_manager.install_agent_group({"id": outcome.asset_id})
+    assert package_manager.is_agent_group_installed(outcome.asset_id)
+
+
+def test_group_import_duplicate_is_conflict(tmp_path, group_adapter):
     _build_group_package(tmp_path / "first" / "team.b", "team.b")
     group_adapter.import_package(tmp_path / "first" / "team.b")
     second = _build_group_package(
@@ -392,7 +432,7 @@ def test_group_import_rejects_unsafe_name(tmp_path, group_adapter):
 # ----------------------------------------------------------- group locate
 
 
-def test_group_locate_export(tmp_path, group_adapter, stub_group_validator):
+def test_group_locate_export(tmp_path, group_adapter):
     _build_group_package(tmp_path / "g" / "team.c", "team.c")
     group_adapter.import_package(tmp_path / "g" / "team.c")
     source = group_adapter.locate_export("team.c", None)
@@ -428,7 +468,7 @@ def test_group_import_tenant_required_stays_internal(tmp_path, group_adapter, mo
             "agent_group requires a bound tenant", "AGENT_GROUP_TENANT_REQUIRED"
         )
 
-    monkeypatch.setattr(package_manager, "import_agent_group", _raise_tenant)
+    monkeypatch.setattr(package_manager, "import_agent_group_definition", _raise_tenant)
     with pytest.raises(package_manager.AgentGroupPackageError):
         group_adapter.import_package(pkg)
 

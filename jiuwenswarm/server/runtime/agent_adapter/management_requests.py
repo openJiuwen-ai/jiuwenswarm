@@ -842,7 +842,13 @@ class ManagementRequests:
             from jiuwenswarm.server.runtime.marketplace.hub_client import (
                 HubNotFoundError,
             )
-            error_payload = {"error": "安装超时，请稍后重试" if isinstance(exc, asyncio.TimeoutError) else str(exc)}
+            error_payload: dict[str, Any] = {
+                "error": "安装超时，请稍后重试" if isinstance(exc, asyncio.TimeoutError) else str(exc),
+            }
+            if isinstance(exc, package_manager.AgentGroupConnectorsPending):
+                error_payload["pending_connectors"] = exc.pending_connectors
+                error_payload["detail_key"] = exc.detail_key
+                error_payload["detail_params"] = {"connectors": ", ".join(exc.pending_connectors)}
             if isinstance(exc, HubNotFoundError):
                 kind = "agent_template" if method.value.startswith("agent_templates.") else "plugin"
                 invalidate_hub_catalog(kind)
