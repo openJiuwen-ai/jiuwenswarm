@@ -1247,6 +1247,15 @@ execution_guard:
     enabled: true
     timeout_seconds: 600
     tool_timeout_seconds: 1800
+  # 工具参数守卫，契约见 B_22：只读不写 tool_call.arguments——无法解析为 JSON 的
+  # 参数直接否决并要求重新生成（TOOL_ARGS_INVALID_JSON）；语法合法的参数按形态
+  # 统计下游失败，累计达 threshold 后后续同形态调用直接否决
+  # （TOOL_ARGS_REPEATED_FAILURE），成功即清除记录。
+  tool_args_guard:
+    # 总开关。关闭后 rail 仍装配但 no-op
+    enabled: true
+    # 同形态参数失败累计达到该次数后，后续同形态调用直接否决（<1 按 1 处理）
+    threshold: 1
   # develop 防死循环 rail：重复调用 / ping-pong / 未知工具打断（force-finish）。
   # 默认关闭，避免和 dest-stable 已开启的 agent_ras.repeat_tool 双挂。
   # 不是 issue 级 OPEN/HALF_OPEN 恢复型熔断；
