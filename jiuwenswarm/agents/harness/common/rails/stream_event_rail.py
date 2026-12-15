@@ -24,6 +24,7 @@ from openjiuwen.core.foundation.llm import (
 from openjiuwen.core.session.agent import Session
 from openjiuwen.core.session.checkpointer import CheckpointerFactory
 from openjiuwen.core.session.stream import OutputSchema
+from openjiuwen.core.single_agent.interrupt.state import RESUME_USER_INPUT_KEY
 from openjiuwen.core.single_agent.rail.base import (
     AgentCallbackContext,
     InvokeInputs,
@@ -536,6 +537,7 @@ from jiuwenswarm.agents.harness.common.skip_tool_compat import mark_skipped, was
 from jiuwenswarm.server.runtime.skill_turbo.context_binding import (  # noqa: E402
     bind_skill_turbo_context,
     reset_skill_turbo_context,
+    skill_turbo_resume_answers,
 )
 
 
@@ -1657,11 +1659,16 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         self._rebind_runtime_cwd(replace=False)
 
         session = ctx.session
-        if session is not None and isinstance(ctx.inputs, ToolCallInputs):
+        extra = getattr(ctx, "extra", None)
+        _resume_answers = extra.get(RESUME_USER_INPUT_KEY) if isinstance(extra, dict) else None
+        if isinstance(ctx.inputs, ToolCallInputs):
             tc = ctx.inputs.tool_call
             tool_name = str(
                 getattr(ctx.inputs, "tool_name", "") or getattr(tc, "name", "") or ""
             )
+            if tool_name == "skill_acceleration_exec":
+                _resume_answers = skill_turbo_resume_answers(_resume_answers, getattr(tc, "id", ""))
+        if session is not None and isinstance(ctx.inputs, ToolCallInputs):
             if tool_name in ("write_file", "edit_file"):
                 self._rebase_user_artifact_path_args(tc, tool_name)
             if tool_name in WHITESPACE_FIX_TOOL_NAMES:
@@ -1800,16 +1807,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                         exc,
                     )
                 ctx.inputs.tool_args = cleaned_args
-            extra = getattr(ctx, "extra", None)
-            if not isinstance(extra, dict):
-                extra = {}
-            from openjiuwen.core.single_agent.interrupt.state import (
-                RESUME_USER_INPUT_KEY,
-            )
-            skip_resume_tool_call = (
-                tool_name == "skill_acceleration_exec"
-                and extra.get(RESUME_USER_INPUT_KEY) is not None
-            )
+            skip_resume_tool_call = tool_name == "skill_acceleration_exec" and _resume_answers is not None
             if not skip_resume_tool_call and not is_todo_close_nudge(tc):
                 await self._emit_tool_call(session, tc, model_display_name=model_display)
                 if not was_skipped(ctx):
@@ -1830,14 +1828,6 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         # 共 10 个，条件语义与绑定实现见
         # context_binding.bind_skill_turbo_context）
         try:
-            _resume_answers = None
-            extra = getattr(ctx, "extra", None)
-            if isinstance(extra, dict):
-                from openjiuwen.core.single_agent.interrupt.state import (
-                    RESUME_USER_INPUT_KEY,
-                )
-
-                _resume_answers = extra.get(RESUME_USER_INPUT_KEY)
             _outer_todo_active = None
             _outer_todo_pending = None
             _outer_todo_completed_before = None

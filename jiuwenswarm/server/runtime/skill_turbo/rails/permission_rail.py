@@ -18,6 +18,7 @@ from openjiuwen.harness.security.permission_checks import fail_closed_permission
 from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization_permission_rail import (
     SkillAuthorizationPermissionRail,
 )
+from jiuwenswarm.server.runtime.skill_turbo.context_binding import skill_turbo_resume_answers
 
 # skill_turbo 外层统一审批：通用兜底描述 + 工具清单
 SKILL_TURBO_APPROVAL_DESCRIPTION = (
@@ -99,15 +100,8 @@ class SkillTurboPermissionRail(SkillAuthorizationPermissionRail):
         raw = extra.get(RESUME_USER_INPUT_KEY)
         if raw is None:
             return False
-        # 解包 InteractiveInput.user_inputs（外层 HITL 当前仅一个 interrupt，取首个
-        # value）或原样透传（dict/list 形态），判别口径与
-        # _skill_turbo_answers_to_confirm_payload 一致。
-        user_inputs = getattr(raw, "user_inputs", None)
-        payload = (
-            next(iter(user_inputs.values()))
-            if isinstance(user_inputs, dict) and user_inputs
-            else raw
-        )
+        tool_call = getattr(inputs, "tool_call", None)
+        payload = skill_turbo_resume_answers(raw, getattr(tool_call, "id", ""))
         return SkillTurboPermissionRail._is_structured_ask_user_payload(payload)
 
     @staticmethod

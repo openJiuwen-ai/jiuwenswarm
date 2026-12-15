@@ -6,6 +6,9 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from openjiuwen.core.runner.callback import AbortError
+from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
+from openjiuwen.core.single_agent.interrupt.state import RESUME_USER_INPUT_KEY
+from openjiuwen.core.single_agent.rail.base import ToolCallInputs
 
 from _segment_fixture import segment, storage, isolated
 from test_accelerator_manifest import make_skill
@@ -13,6 +16,7 @@ from test_batch_execution import batch_fixture
 from jiuwenswarm.server.runtime.skill_turbo import agent, skill_turbo_tools as tools
 from jiuwenswarm.server.runtime.skill_turbo.context_binding import bind_skill_turbo_context, reset_skill_turbo_context
 from jiuwenswarm.agents.harness.common.tool_result_schema import normalize_tool_result, render_tool_result_for_llm
+from jiuwenswarm.agents.harness.common.rails.stream_event_rail import JiuSwarmStreamEventRail
 
 
 @pytest.fixture
@@ -164,6 +168,36 @@ async def test_sdk_explicit_list_is_not_expanded(batch_fixture, invoke_segment, 
     assert result['status'] == 'ok' and result['mode'] == 'batch', result
     assert batch_fixture.calls['prep'] == 1 and batch_fixture.calls['outline'] == 0
     assert result['ledger']['revision'] == 1
+
+
+async def test_approved_auto_batch_starts_then_resumes_review(batch_fixture, invoke_segment, monkeypatch):
+    batch_fixture.specs[0]['batch'] = {'auto_next': 'outline'}
+    batch_fixture.save()
+    monkeypatch.setattr(agent, 'SkillTurbo', lambda config: batch_fixture.new())
+    rail = JiuSwarmStreamEventRail()
+    session = SimpleNamespace(write_stream=AsyncMock())
+    call = SimpleNamespace(id='outer', name='skill_acceleration_exec', arguments={})
+    arguments = {'query': 'original', 'skill': 'demo-craft', 'accelerator': 'prep',
+                 'params': {'pause': True}, 'auto_batch': True}
+    for payload in (
+        {'approved': True, 'auto_confirm': False, 'feedback': ''},
+        {'status': 'answered', 'answers': [{'question': 'Review prep?', 'selected_options': ['yes']}]},
+    ):
+        interactive = InteractiveInput()
+        interactive.update(call.id, payload)
+        ctx = SimpleNamespace(session=session, extra={RESUME_USER_INPUT_KEY: interactive}, exception=None,
+                              inputs=ToolCallInputs(tool_call=call, tool_name=call.name, tool_args={}))
+        await rail.before_tool_call(ctx)
+        try:
+            result = await invoke_segment.invoke(arguments)
+            ctx.inputs.tool_result = result
+            if 'approved' in payload:
+                assert '__skill_turbo_hitl__' in result
+                assert not batch_fixture.calls['outline']
+        finally:
+            await rail.after_tool_call(ctx)
+    assert result['status'] == 'ok', result
+    assert batch_fixture.calls['leaf:prep'] == batch_fixture.calls['prep'] == batch_fixture.calls['outline'] == 1
 
 
 @pytest.mark.parametrize('mode', [{}, {'auto_batch': None}])

@@ -794,7 +794,7 @@ def _resume_user_input_from_raw(
     """把 handle_resume 的 InteractiveInput / 原始 answers 转成内层 rail 的 user_input。
 
     InteractiveInput.user_inputs 的 key 是 interaction / 外层 tool_call_id，
-    value 是该次中断的完整 payload。此处取任意一个 value，因为外层 HITL 当前只有一个 skill_acceleration_exec interrupt。
+    事件链按当前 tool_call_id 提取回答。此处兼容仍传入单个回答的 InteractiveInput。
     resume_stream 的形态是单次中断的 payload。
     """
     user_inputs = getattr(raw, "user_inputs", None)
@@ -1419,7 +1419,8 @@ async def skill_turbo(
             true（将丢弃旧产物记录并从头执行）；默认 false。若调用被拒绝并提示"存在已完成节点产物"，
             继续旧任务应改用 skill_tool，不要靠本参数重试。
         skill: 精确技能名；与 accelerator 指定起始段，或与 accelerators 执行显式批次。
-        accelerator: 普通阶段 id 按 auto_batch 规则执行；__full__ 执行指定技能整流程，任务要求全部写入 query，省略 params（含空对象）、accelerators \
+        accelerator: 用户明确要求执行技能完整流程时用__full__，优先于默认组批。普通阶段 id 按 auto_batch 规则执行。\
+__full__ 的任务要求全部写入 query，省略 params（含空对象）、accelerators \
 和 auto_batch=true。仅传 skill 是能力查询，fresh_start 不选择入口。重试保留用户限定的执行方式，不能满足时如实说明。
         params: 仅用于普通单段、自动组批起始段，或显式 accelerators 批次中各段均合法的共享参数。__full__ 模式必须省略，包括空对象 {}；任务要求写入 query。
         accelerators: 同技能1至8段串行列表，元素仅含id、params、严格布尔force；与accelerator互斥。
