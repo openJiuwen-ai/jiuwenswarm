@@ -245,6 +245,7 @@ def supports_subagent_registration_event() -> bool:
             AgentRegisterInput,
             AgentRegisterTriggerContext,
         )
+        from openjiuwen.core.runner import Runner
         from openjiuwen.harness.deep_agent import DeepAgent
 
         fields = getattr(DeepAgentSpec, "model_fields", {})
@@ -259,8 +260,9 @@ def supports_subagent_registration_event() -> bool:
             and callable(getattr(DeepAgent, "_flush_subagent_registrations", None))
             and callable(getattr(DeepAgent, "load_subagent_config", None))
             and "trigger_context" in trigger_params
+            and Runner.get_extension_bus() is not None
         )
-    except (AttributeError, ImportError, TypeError, ValueError):
+    except (AttributeError, ImportError, RuntimeError, TypeError, ValueError):
         return False
 
 

@@ -1129,9 +1129,22 @@ def build_member_deep_agent_spec(
     if registry.supports_tool_registration_event():
         update["tool_registration_mode"] = registry.TOOL_REGISTRATION_MODE
         update["event_tool_types"] = list(registry.EVENT_TOOL_TYPES)
+    elif {"tool_registration_mode", "event_tool_types"}.issubset(
+        getattr(base_spec, "model_fields", {})
+    ):
+        # Re-normalize a spec restored from a process where the event bus was
+        # available. The receiving process owns the live bus and must not keep
+        # a serialized event mode when that bus is unavailable.
+        update["tool_registration_mode"] = "legacy"
+        update["event_tool_types"] = None
     if registry.supports_subagent_registration_event():
         update["subagent_registration_mode"] = registry.SUBAGENT_REGISTRATION_MODE
         update["event_subagent_types"] = list(registry.EVENT_SUBAGENT_TYPES)
+    elif {"subagent_registration_mode", "event_subagent_types"}.issubset(
+        getattr(base_spec, "model_fields", {})
+    ):
+        update["subagent_registration_mode"] = "legacy"
+        update["event_subagent_types"] = None
     if role == "leader":
         # Leaders use the team task board (create_task / view_task / update_task).
         # Force off agent-core's enable_task_planning auto-inject path so a YAML
