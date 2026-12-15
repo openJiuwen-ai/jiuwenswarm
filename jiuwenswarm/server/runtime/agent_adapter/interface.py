@@ -75,6 +75,7 @@ from jiuwenswarm.common.chat_final import (
     reasoning_only_empty_reply_fallback_text,
     turn_stalled_fallback_text,
 )
+from jiuwenswarm.server.runtime.agent_adapter.turn_stall_guard import TurnStallGuard
 from jiuwenswarm.server.utils.stream_utils import MODEL_EMPTY_RESPONSE_CODE
 from jiuwenswarm.extensions.hook_event import AgentServerHookEvents
 from jiuwenswarm.extensions.hooks_context import MemoryHookContext
@@ -4129,18 +4130,31 @@ class JiuWenSwarm:
                 tool_stall_timeout = 1800.0
             if tool_stall_timeout < stall_timeout:
                 tool_stall_timeout = stall_timeout
+            try:
+                delegation_timeout = float(
+                    _stall_policy.get("delegation_timeout_seconds", 7200.0)
+                )
+            except (TypeError, ValueError):
+                delegation_timeout = 7200.0
+            if delegation_timeout < tool_stall_timeout:
+                delegation_timeout = tool_stall_timeout
             if stall_timeout <= 0:
                 stall_enabled = False
         except Exception:
             stall_enabled, stall_timeout, tool_stall_timeout = True, 600.0, 1800.0
-        last_progress_at = time.monotonic()
-        hitl_waiting = False
-        tool_in_flight = False
+            delegation_timeout = 7200.0
+        # 未闭合工具调用按集合记：并行批里快工具先返回，不能让仍在跑的长
+        # 工具跟着退回回合阈值（见 turn_stall_guard）。
+        guard = TurnStallGuard(
+            stall_timeout=stall_timeout,
+            tool_timeout=tool_stall_timeout,
+            delegation_timeout=delegation_timeout,
+        )
 
         def _recover_missing_final() -> AgentResponseChunk | None:
             if pending_answer_event != "usage" or not durable_pending_final_chunks:
                 return None
-            if hitl_waiting or suppress_a2ui_stream or facade_emitted_terminal_chunk:
+            if guard.hitl_waiting or suppress_a2ui_stream or facade_emitted_terminal_chunk:
                 return None
             logger.warning("missing terminal final in adapter history request_id=%s", rid)
             _persist_pending_final_text()
@@ -4155,23 +4169,22 @@ class JiuWenSwarm:
                 try:
                     item = await asyncio.wait_for(stream_queue.get(), timeout=0.1)
                 except asyncio.TimeoutError:
-                    effective_stall_timeout = (
-                        tool_stall_timeout if tool_in_flight else stall_timeout
-                    )
-                    # HITL 等待期间看门狗不计时
-                    stall_armed = stall_enabled and not hitl_waiting
+                    effective_stall_timeout = guard.effective_timeout()
+                    # HITL 等人工输入期间不计时；同步委派期间改用更长的
+                    # delegation_timeout（子调用自身 completion_timeout 兜底）。
+                    stall_armed = guard.stall_armed(enabled=stall_enabled)
                     if (
                         stall_armed
                         and not stream_done.is_set()
-                        and time.monotonic() - last_progress_at >= effective_stall_timeout
+                        and guard.elapsed() >= effective_stall_timeout
                     ):
                         logger.error(
                             "[JiuWenSwarm] turn stalled %.1fs without progress "
                             "(hitl_waiting=%s tool_in_flight=%s); "
                             "cancelling producer: request_id=%s",
                             effective_stall_timeout,
-                            hitl_waiting,
-                            tool_in_flight,
+                            guard.hitl_waiting,
+                            guard.tool_in_flight,
                             rid,
                         )
                         stream_task.cancel()
@@ -4206,7 +4219,6 @@ class JiuWenSwarm:
                         break
                     continue
 
-                last_progress_at = time.monotonic()
                 event_type, data = item
                 frame_et = ""
                 if isinstance(data, AgentResponseChunk) and isinstance(
@@ -4215,6 +4227,11 @@ class JiuWenSwarm:
                     frame_et = str(data.payload.get("event_type") or "")
                 # A usage frame only closes a pending main-stream text segment.
                 payload = data.payload if isinstance(data, AgentResponseChunk) else data
+                guard.note_frame(
+                    frame_et,
+                    payload if isinstance(payload, dict) else None,
+                    foreign=_is_foreign_stream_source(payload),
+                )
                 if event_type == "error":
                     pending_answer_event = ""
                 elif isinstance(payload, dict) and not _is_foreign_stream_source(payload):
@@ -4228,15 +4245,6 @@ class JiuWenSwarm:
                         "chat.ask_user_question", "plan.approval_required", "chat.invocation_paused",
                     ) or payload.get("awaiting_user_input"):
                         pending_answer_event = ""
-                if frame_et in ("chat.ask_user_question", "plan.approval_required"):
-                    # 生产者阻塞等待人工输入，静默是预期行为，不按 stall 处理。
-                    hitl_waiting = True
-                    tool_in_flight = False
-                elif frame_et:
-                    hitl_waiting = False
-                    # 工具执行期间单独用更长阈值，避免把长工具误判成卡死。
-                    # tool_update 是工具执行中的进度帧，同样算"在执行"。
-                    tool_in_flight = frame_et in ("chat.tool_call", "chat.tool_update")
                 _yielded_from_queue += 1
                 if _yielded_from_queue <= 3:
                     _pl = getattr(data, "payload", None) if event_type == "chunk" else None
