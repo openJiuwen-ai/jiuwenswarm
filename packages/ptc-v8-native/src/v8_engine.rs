@@ -200,15 +200,14 @@ const HELPERS_BOOTSTRAP_JS: &str = r#"
     const parsed = Number(value);
     return Number.isFinite(parsed) ? Math.max(1, Math.min(maximum, Math.floor(parsed))) : fallback;
   };
-  const compactError = (error) => ({
-    name: String(error && error.name || 'Error'),
-    message: String(error && error.message || error),
-    ...(error && error.code !== undefined ? {code: String(error.code)} : {}),
-    ...(error && error.retryable !== undefined ? {retryable: Boolean(error.retryable)} : {}),
-  });
+  const compactError = (error) => {
+    const code = error && error.code !== undefined ? `${String(error.code)}: ` : '';
+    const message = String(error && error.message || error);
+    return `${code}${message}`;
+  };
   const mapConcurrent = async (items, fn, concurrency = 8) => {
-    if (!Array.isArray(items)) throw new TypeError('helpers.mapConcurrent items must be an array');
-    if (typeof fn !== 'function') throw new TypeError('helpers.mapConcurrent fn must be a function');
+    if (!Array.isArray(items)) throw new TypeError('PTC_HELPERS_INVALID_ITEMS');
+    if (typeof fn !== 'function') throw new TypeError('PTC_HELPERS_INVALID_FN');
     const limit = clamp(concurrency, 8, 8);
     const ok = [];
     const failed = [];
@@ -220,18 +219,21 @@ const HELPERS_BOOTSTRAP_JS: &str = r#"
         try {
           ok.push({index, value: await fn(items[index], index)});
         } catch (error) {
-          failed.push({index, item: items[index], error: compactError(error)});
+          failed.push({index, item: items[index], error});
         }
       }
     };
     await Promise.all(Array.from({length: Math.min(limit, items.length)}, worker));
     ok.sort((left, right) => left.index - right.index);
     failed.sort((left, right) => left.index - right.index);
-    return {ok: ok.map(entry => entry.value), failed};
+    return {
+      ok: ok.map(entry => ({index: entry.index, item: items[entry.index], value: entry.value})),
+      failed: failed.map(entry => ({...entry, error: compactError(entry.error)})),
+    };
   };
   const firstSuccess = async (fns) => {
     if (!Array.isArray(fns) || fns.length === 0) {
-      throw new TypeError('helpers.firstSuccess requires at least one function');
+      throw new TypeError('PTC_HELPERS_INVALID_CANDIDATES');
     }
     const errors = [];
     for (let index = 0; index < fns.length; index += 1) {
@@ -240,14 +242,12 @@ const HELPERS_BOOTSTRAP_JS: &str = r#"
         continue;
       }
       try {
-        return await fns[index]();
+        return {ok: true, index, value: await fns[index]()};
       } catch (error) {
         errors.push({index, error: compactError(error)});
       }
     }
-    const aggregate = new Error('All helpers.firstSuccess candidates failed');
-    Object.defineProperty(aggregate, 'errors', {value: errors, enumerable: true, writable: false, configurable: false});
-    throw aggregate;
+    return {ok: false, errors};
   };
   const parseResult = (raw) => {
     let current = raw;
@@ -269,7 +269,7 @@ const HELPERS_BOOTSTRAP_JS: &str = r#"
     return current;
   };
   const paginate = async (fetchPage, maxPages = 50) => {
-    if (typeof fetchPage !== 'function') throw new TypeError('helpers.paginate fetchPage must be a function');
+    if (typeof fetchPage !== 'function') throw new TypeError('PTC_HELPERS_INVALID_FETCH_PAGE');
     const limit = Math.max(1, Math.min(50, Math.floor(Number(maxPages) || 50)));
     const items = [];
     let cursor;
@@ -309,10 +309,10 @@ const HELPERS_BOOTSTRAP_JS: &str = r#"
     const limit = Math.max(64, Math.min(12000, Math.floor(Number(maxChars) || 1200)));
     const seen = new WeakSet();
     const compact = (item, depth) => {
-      if (depth > 3) return '[depth truncated]';
+      if (depth > 3) return '[PTC_HELPERS_DEPTH_TRUNCATED]';
       if (typeof item === 'string') return item.length > limit ? `${item.slice(0, limit - 1)}…` : item;
       if (item === null || typeof item !== 'object') return item;
-      if (seen.has(item)) return '[circular]';
+      if (seen.has(item)) return '[PTC_HELPERS_CIRCULAR]';
       seen.add(item);
       if (Array.isArray(item)) {
         return {length: item.length, sample: item.slice(0, 3).map(entry => compact(entry, depth + 1))};
@@ -325,7 +325,7 @@ const HELPERS_BOOTSTRAP_JS: &str = r#"
     };
     const result = compact(value, 0);
     let encoded;
-    try { encoded = JSON.stringify(result); } catch (_) { return '[unserializable]'; }
+    try { encoded = JSON.stringify(result); } catch (_) { return '[PTC_HELPERS_UNSERIALIZABLE]'; }
     if (encoded.length <= limit) return result;
     return {preview: encoded.slice(0, limit - 1), truncated: true};
   };

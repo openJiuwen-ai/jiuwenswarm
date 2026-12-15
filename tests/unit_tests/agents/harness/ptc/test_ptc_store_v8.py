@@ -193,6 +193,10 @@ async def test_frozen_helpers_cover_common_ptc_control_flow():
             async () => { throw new Error("first failed"); },
             async () => 42,
         ]);
+        const allFailed = await helpers.firstSuccess([
+            async () => { throw Object.assign(new Error("fallback one"), {code: "ONE"}); },
+            async () => { throw new Error("fallback two"); },
+        ]);
         const parsed = helpers.parseResult({result: '{"ok":true}'});
         const pages = await helpers.paginate(async (_cursor, pageIndex) =>
             pageIndex === 0 ? {items: [1, 2], next: "next"} : {items: [3], done: true}
@@ -203,6 +207,7 @@ async def test_frozen_helpers_cover_common_ptc_control_flow():
         return {
             mapped,
             first,
+            allFailed,
             parsed,
             pages,
             urls,
@@ -216,9 +221,10 @@ async def test_frozen_helpers_cover_common_ptc_control_flow():
         ctx=_ctx("helpers-v1", PTCConfig(enabled=True, store_enabled=False)),
     )
     assert result.ok is True
-    assert '"ok": [2, 6]' in result.rendered_text
-    assert '"message": "bad item"' in result.rendered_text
-    assert '"first": 42' in result.rendered_text
+    assert '"ok": [{"index": 0, "item": 1, "value": 2}, {"index": 2, "item": 3, "value": 6}]' in result.rendered_text
+    assert '"error": "ITEM_BAD: bad item"' in result.rendered_text
+    assert '"first": {"ok": true, "index": 1, "value": 42}' in result.rendered_text
+    assert '"allFailed": {"ok": false, "errors": [{"index": 0, "error": "ONE: fallback one"}, {"index": 1, "error": "fallback two"}]}' in result.rendered_text
     assert '"parsed": {"ok": true}' in result.rendered_text
     assert '"pages": {"items": [1, 2, 3], "pages": 2, "truncated": false}' in result.rendered_text
     assert '"urls": ["https://example.com/a"]' in result.rendered_text

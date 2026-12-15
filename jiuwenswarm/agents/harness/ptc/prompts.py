@@ -157,10 +157,13 @@ _ZH_STORE_GUIDANCE = (
 
 _HELPERS_DECLARATIONS = """declare namespace helpers {
   function mapConcurrent<T, R>(items: T[], fn: (item: T, index: number) => Promise<R>, concurrency?: number): Promise<{
-    ok: R[];
-    failed: Array<{ index: number; item: T; error: { name: string; message: string; code?: string; retryable?: boolean } }>;
+    ok: Array<{ index: number; item: T; value: R }>;
+    failed: Array<{ index: number; item: T; error: string }>;
   }>;
-  function firstSuccess<T>(fns: Array<() => Promise<T>>): Promise<T>;
+  function firstSuccess<T>(fns: Array<() => Promise<T>>): Promise<
+    | { ok: true; index: number; value: T }
+    | { ok: false; errors: Array<{ index: number; error: string }> }
+  >;
   function parseResult(raw: unknown): unknown;
   function paginate<T>(fetchPage: (cursor: unknown, pageIndex: number) => Promise<{ items?: T[]; next?: unknown; done?: boolean }>, maxPages?: number): Promise<{
     items: T[];

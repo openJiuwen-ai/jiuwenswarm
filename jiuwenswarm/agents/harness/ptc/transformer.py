@@ -87,8 +87,7 @@ def _truncate_console_output(console_delta: str, max_bytes: int) -> tuple[str, b
     if len(raw) <= max_bytes:
         return console_delta, False
     marker = (
-        f"\n... [console output truncated at {max_bytes} bytes; use return for the compact result "
-        "and store/load for large data.] ..."
+        f"\n... [PTC_CONSOLE_TRUNCATED bytes={max_bytes}; use=return; large_data=store/load] ..."
     )
     keep_bytes = max(0, max_bytes - len(marker.encode("utf-8")))
     return f"{_truncate_utf8_prefix(raw, keep_bytes)}{marker}", True

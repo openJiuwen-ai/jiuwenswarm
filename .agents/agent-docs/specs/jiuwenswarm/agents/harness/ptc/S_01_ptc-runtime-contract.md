@@ -63,6 +63,7 @@ files:
   - `console.log` / `info` / `warn` / `error`：写入会话增量输出缓冲区。
   - `yield_control()`：主动让出检查点。
   - 冻结的 `helpers`：提供 `mapConcurrent`（上限 8、逐项容错）、`firstSuccess`、`parseResult`、`paginate`（最多 50 页）、`extractUrls` 与 `preview`；helpers 只提供纯机制，不吞掉错误，逐项失败通过 `failed` 或聚合错误显式返回。
+  - `helpers.mapConcurrent` 返回 `{ ok: [{ index, item, value }], failed: [{ index, item, error }] }`，保留成功项与原始输入的对应关系；`helpers.firstSuccess` 返回 `{ ok: true, index, value }` 或 `{ ok: false, errors }`，候选失败不得依赖异常属性向外传递。
 - 三层内存防御：
   1. `v8::HeapLimits`：`initial=0`（V8 默认初始堆），`max=256 MB`（可配范围 `64–1024 MB`），配置 `add_near_heap_limit_callback`（默认 `+16 MB` 缓冲，可配 `4–64 MB`，触发时立即 `IsolateHandle::terminate_execution()`），OOM 返回 `MemoryLimitError` 而非中止宿主进程。
   2. `BoundedArrayBufferAllocator`：所有 `ArrayBuffer` / `TypedArray` 外部内存累计上限默认与 Isolate 内存上限对齐（可独立配置 `max_array_buffer_bytes`）；超限拒绝时返回空指针并经 `quota_rejected` 协同标志由 V8 抛可捕获的 JS `RangeError`（重复恶意分配超阈值仍由软终止拦截）。

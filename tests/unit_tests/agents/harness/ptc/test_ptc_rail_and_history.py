@@ -817,7 +817,7 @@ def test_transformer_separates_console_budget_and_deduplicates_return(tmp_path, 
         return_value={"count": 1},
     )
     assert "Console Output (truncated)" in bounded
-    assert "use return for the compact result" in bounded
+    assert "PTC_CONSOLE_TRUNCATED" in bounded
     assert '"count": 1' in bounded
     assert bounded_truncated is False
     assert bounded_spill is None
