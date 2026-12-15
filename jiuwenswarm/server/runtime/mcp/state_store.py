@@ -248,13 +248,19 @@ def connected_mcp_skill_dirs() -> list[dict[str, str]]:
 
 
 def list_registered_mcps() -> list[dict[str, Any]]:
-    """All custom MCPs with state in {registered, connected}.
+    """All custom MCP records, regardless of lifecycle state.
 
-    Used by mcp.list so both registered (not yet connected) and connected
-    custom MCPs surface — the user needs to see a registered one to click
-    connect. Marketplace MCPs aren't returned here (they're discovered by
-    scanning the package dir); this only returns custom MCPs whose definition
-    lives in state.json because they have no package on disk.
+    Used by mcp.list so custom MCPs surface in every state — the user needs
+    to see a registered one to click connect, a connecting one must keep its
+    card visible (with the "connecting" badge) instead of vanishing mid-probe
+    (#8368: any concurrent mine-list refresh during the up-to-60s connecting
+    window used to drop the record and make the card disappear), and a
+    connected/disconnected one is plainly part of "mine". The consumer
+    (registry.list_marketplace_mcps) maps every state — including the
+    connecting branch and an else fallback to disconnected — so no state may
+    be filtered out here. Marketplace MCPs aren't returned here (they're
+    discovered by scanning the package dir); this only returns custom MCPs
+    whose definition lives in state.json because they have no package on disk.
     """
     with _lock:
         cons = _load().get("mcp", {})
@@ -262,11 +268,9 @@ def list_registered_mcps() -> list[dict[str, Any]]:
     for name, c in cons.items():
         if not isinstance(c, dict):
             continue
-        st = str(c.get("state", "") or "").strip()
-        if st in ("registered", "connected"):
-            rec = dict(c)
-            rec["name"] = name
-            out.append(rec)
+        rec = dict(c)
+        rec["name"] = name
+        out.append(rec)
     return out
 
 

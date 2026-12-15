@@ -352,3 +352,16 @@ def test_settle_connecting_mcp_promotes_or_degrades(tmp_path: Path, monkeypatch)
     assert ss.get_mcp_record("hub-fail")["state"] == "disconnected"
     registry.settle_connecting_mcp("custom-mcp", probe_ok=False)
     assert ss.get_mcp_record("custom-mcp")["state"] == "registered"
+
+
+def test_list_registered_mcps_returns_every_state(tmp_path: Path) -> None:
+    """#8368: no state filtering — a connecting record must survive the probe
+    window and disconnected records belong to "mine" too."""
+    with patch("jiuwenswarm.server.runtime.mcp.state_store.get_workspace_dir", return_value=tmp_path):
+        ss.upsert_mcp_record("conn", _mk_entry("conn"), state="connected")
+        ss.upsert_mcp_record("ing", _mk_entry("ing"), state="connecting")
+        ss.upsert_mcp_record("reg", _mk_entry("reg"), state="registered")
+        ss.upsert_mcp_record("off", _mk_entry("off"), state="disconnected")
+        got = {c["name"]: c["state"] for c in ss.list_registered_mcps()}
+        assert got == {"conn": "connected", "ing": "connecting",
+                       "reg": "registered", "off": "disconnected"}
