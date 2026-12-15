@@ -1087,7 +1087,11 @@ async def test_hosted_permission_rail_hook_registry_emit_resolve_roundtrip(
         async def _approve_when_pending() -> None:
             for _ in range(50):
                 pending = SubagentApprovalRegistry.get_instance().pending_requests()
-                if pending:
+                # 必须等卡片真正下发后再应答：注册表在拿 session 锁之前就把
+                # 请求登记为 pending（同 scope 排队，见 openjiuwen #2751），
+                # 若 pending 一出现就 resolve，会走「已应答 → 不再发卡」分支
+                # （py3.11 的 asyncio.wait_for 会多让出一次事件循环，CI 上必现）。
+                if pending and emitted:
                     rid = pending[0].approval_id
                     ok = resolve_subagent_approval(
                         request_id=rid,

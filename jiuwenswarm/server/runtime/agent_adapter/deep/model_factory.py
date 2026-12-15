@@ -294,6 +294,9 @@ def _model_reload_fingerprint(deep_cfg: Any | None) -> str | None:
             },
             "enable_task_loop": getattr(deep_cfg, "enable_task_loop", False),
             "max_iterations": getattr(deep_cfg, "max_iterations", None),
+            "max_iterations_hard_limit": getattr(
+                deep_cfg, "max_iterations_hard_limit", None
+            ),
             "context_engine_config": getattr(deep_cfg, "context_engine_config", None),
         }
     )

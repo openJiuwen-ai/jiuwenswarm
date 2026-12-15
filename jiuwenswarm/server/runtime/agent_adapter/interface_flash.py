@@ -149,6 +149,7 @@ from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
     generate_image,
     get_config,
     is_skill_retrieval_enabled,
+    parse_int,
     SkillToolkit,
     SymphonyToolkit,
     video_understanding,
@@ -1662,12 +1663,8 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
 
     # ── 工具面覆盖（rail 构建 / 工具卡注册） ──────────────────────
 
-    def _flash_general_agent_enabled(self) -> bool:
-        """react.subagents.general_agent.enabled 显式 true 才注入（对齐 stock 门控语义）。
-
-        flash 冷启动门控（interface_deep 的 mode 检查）不含 flash，工厂不注入
-        general-purpose 子代理；此开关交由 FlashSubagentRail 自注入 spec。
-        """
+    def _flash_general_agent_cfg(self) -> dict[str, Any]:
+        """读取 react.subagents.general_agent 配置（缺失时返回空 dict）。"""
         react_cfg = getattr(self, "_config_cache", None)
         if not isinstance(react_cfg, dict):
             try:
@@ -1682,7 +1679,24 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
             if isinstance(subagents_cfg, dict)
             else None
         )
-        return isinstance(general_cfg, dict) and bool(general_cfg.get("enabled", False))
+        return general_cfg if isinstance(general_cfg, dict) else {}
+
+    def _flash_general_agent_enabled(self) -> bool:
+        """react.subagents.general_agent.enabled 显式 true 才注入（对齐 stock 门控语义）。
+
+        flash 冷启动门控（interface_deep 的 mode 检查）不含 flash，工厂不注入
+        general-purpose 子代理；此开关交由 FlashSubagentRail 自注入 spec。
+        """
+        return bool(self._flash_general_agent_cfg().get("enabled", False))
+
+    def _flash_general_agent_max_iterations(self) -> int | None:
+        """general-purpose 子代理轮次上限，跟随 react.subagents.general_agent。
+
+        与 deep 路径共用 ``parse_int``：环境变量占位符展开后是字符串
+        （如 ``${JW_TEST_GP_BUDGET:-37}`` → ``"37"``），只认 int 会让冷启动
+        回落到继承父级上限，与热更新路径行为分叉。
+        """
+        return parse_int(self._flash_general_agent_cfg().get("max_iterations"), None)
 
     def _build_subagent_rail(
         self, config_base: dict[str, Any] | None = None
@@ -1698,6 +1712,7 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
         try:
             rail = FlashSubagentRail(
                 inject_general_purpose=self._flash_general_agent_enabled(),
+                general_purpose_max_iterations=self._flash_general_agent_max_iterations(),
             )
             logger.info("[JiuwenSwarmFlashAdapter] FlashSubagentRail create success")
         except Exception as exc:

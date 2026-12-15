@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -112,6 +113,29 @@ async def test_last_react_iteration_does_not_attach_nudge() -> None:
     )
     ctx = _text_ctx("最后一轮正文")
     ctx.inputs.react_iteration = 15
+
+    await rail.before_model_call(ctx)
+    await rail.after_model_call(ctx)
+
+    assert ctx.inputs.response.tool_calls == []
+    assert rail._todo_close_nudge_used is False
+    assert ctx.session.events == []
+
+
+@pytest.mark.asyncio
+async def test_task_loop_last_iteration_uses_hard_limit() -> None:
+    """task loop 下 max_iterations 被覆盖为 sys.maxsize，最后一轮应按 hard limit 判定。"""
+    rail = _rail_with_open_task()
+    rail._deep_agent = SimpleNamespace(
+        _react_agent=SimpleNamespace(
+            _config=SimpleNamespace(
+                max_iterations=sys.maxsize,
+                max_iterations_hard_limit=1000,
+            ),
+        ),
+    )
+    ctx = _text_ctx("最后一轮正文")
+    ctx.inputs.react_iteration = 1000
 
     await rail.before_model_call(ctx)
     await rail.after_model_call(ctx)

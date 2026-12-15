@@ -712,7 +712,12 @@ react:
   completion_timeout: 21600.0
   # TaskExecutionRail: 发送 task.start/task.complete/task.update 生命周期事件。
   enable_task_execution_rail: true
-  max_iterations: 120
+  max_iterations: 1000
+  # Task loop 模式下内层 ReAct 的 max_iterations 会被覆盖为 sys.maxsize，
+  # 此处是主 agent 真正生效的硬上限。
+  # 子代理默认不启用 task loop（SubAgentConfig.enable_task_loop=False），
+  # 其 max_iterations 直接生效，在 subagents 段各自配置。
+  max_iterations_hard_limit: 1000
   model_name: ${MODEL_NAME}
   # 原生图片输入没有 react 级开关：是否走原生看图由每个模型条目自己的
   # modalities 是否含 image 决定（含 image 才开启，其余一律走 VQA 工具链，见 models.defaults）。
@@ -879,18 +884,24 @@ react:
   subagents:
     general_agent:
       enabled: true
+      max_iterations: 100
     code_agent:
       enabled: false
-      # max_iterations: 15
+      max_iterations: 100
     research_agent:
       enabled: false
-      # max_iterations: 15
+      max_iterations: 100
     browser_agent:
       enabled: true
-      # max_iterations: 100
+      max_iterations: 100
     statusline-setup:
       enabled: true
-      # max_iterations: 15
+      max_iterations: 100
+    # Code 模式固定挂载的两个子代理
+    explore_agent:
+      max_iterations: 100
+    plan_agent:
+      max_iterations: 100
   # ============ SkillTurbo 配置 ============
   skill_turbo:
     enabled: true                    # 总开关（未配置时默认 false）

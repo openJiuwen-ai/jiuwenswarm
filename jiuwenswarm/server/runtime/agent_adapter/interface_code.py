@@ -63,6 +63,7 @@ from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
     _deep_agent_kv_cache_affinity_config,
     _optional_enable_subagent_runtime,
     _resolve_instance_config_base,
+    _resolve_iteration_budget,
     build_progressive_tool_rail_from_config,
     parse_int,
 )
@@ -640,6 +641,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             description="Coding Agent 记忆模块",
         )
 
+        _iteration_budget = _resolve_iteration_budget(config)
         self._instance = create_deep_agent(
             model=model,
             card=agent_card,
@@ -649,7 +651,8 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             subagents=configured_subagents,
             rails=rails_list if rails_list else [],
             enable_task_loop=config.get("enable_task_loop", True),
-            max_iterations=config.get("max_iterations", 15),
+            max_iterations=_iteration_budget[0],
+            max_iterations_hard_limit=_iteration_budget[1],
             workspace=workspace,
             sys_operation=sys_operation,
             language=self._resolve_runtime_language(),
