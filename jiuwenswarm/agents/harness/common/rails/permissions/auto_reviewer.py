@@ -130,7 +130,8 @@ ISOLATED_AUTO_REVIEWER_PROMPT = (
     "Markdown, code fences, or explanatory text. Return only outcome, "
     "reason_code, and rationale. outcome must be allow_once, manual, or deny "
     "and must be listed in request.allowed_outcomes. Use manual when evidence "
-    "is insufficient to resolve a material risk or authorization boundary. All three fields must be non-empty strings; reason_code "
+    "is insufficient to resolve a material risk or authorization boundary. "
+    "All three fields must be non-empty strings; reason_code "
     "identifies the decision basis, and rationale explains the evidence and "
     "any unresolved concern. "
     "Choose manual or deny when the evidence shows unrelated scope, "
@@ -608,9 +609,10 @@ def _add_task_if_fits(context: dict, task: dict[str, str], raw_size: int, safe_s
     if not body:
         return
     safe_body = redact_reviewer_value(body)
-    if (len(body) <= raw_room and len(safe_body) <= _TASK_CONTENT_BYTES
-            and len(safe_body.encode("utf-8")) <= _TASK_CONTENT_BYTES
-            and _task_cost({**title, "content": body}) <= raw_room
+    # Bound encoding and serialization work before measuring the exact JSON sizes.
+    body_fits = (len(body) <= raw_room and len(safe_body) <= _TASK_CONTENT_BYTES
+                 and len(safe_body.encode("utf-8")) <= _TASK_CONTENT_BYTES)
+    if (body_fits and _task_cost({**title, "content": body}) <= raw_room
             and _task_cost({**safe_title, "content": safe_body}) <= safe_room):
         context["current_task"] = {**safe_title, "content": safe_body}
         return
