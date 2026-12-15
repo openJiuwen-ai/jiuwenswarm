@@ -279,9 +279,14 @@ def task_failure_text(payload: Any) -> str | None:
     data = payload.get("data") if isinstance(payload, dict) else getattr(payload, "data", None)
     for item in data or ():
         text = item.get("text") if isinstance(item, dict) else getattr(item, "text", None)
-        if isinstance(text, str) and text.strip():
-            return text
-    return "任务执行失败"
+        reason = model_failure_summary(text)
+        if reason:
+            return reason
+
+    from jiuwenswarm.common.i18n import t
+    from jiuwenswarm.enterprise.config.preferred_language import resolve_team_notice_language
+
+    return t("task.failure", language=resolve_team_notice_language())
 
 
 def model_failure_summary(content: object) -> str | None:
@@ -291,7 +296,8 @@ def model_failure_summary(content: object) -> str | None:
     if not isinstance(content, str):
         return None
     text = re.sub(r"^(?:\[Retry \d+/\d+\]\s*)+", "", content.strip(), flags=re.I)
-    text = re.sub(r"^(?:\[\d+\]\s*)?model call failed,\s*reason:\s*", "", text, flags=re.I)
+    text = re.sub(r"^\[\d+\]\s*", "", text)
+    text = re.sub(r"^model call failed,\s*reason:\s*", "", text, flags=re.I)
     # Drop the sensitive tail before truncation so partial credentials cannot survive.
     reason = re.split(
         r"[\r\n{<\[]|https?://|\b(?:authorization|bearer|cookie|password|secret|sk-[\w-]+)\b|"
