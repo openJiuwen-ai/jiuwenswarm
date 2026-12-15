@@ -16,6 +16,8 @@
 
 import type { SettingsLocation } from './pluginLocations';
 import { WEBUI_ICON_NAMES } from '../../webui/icons/names';
+import { componentCatalog } from '../../webui/catalog/componentCatalog';
+import { validDeclaredInstanceKey } from '../../webui/protocol/utils';
 
 export type Translation = { zh: string; en: string };
 export type Declaration = {
@@ -114,12 +116,8 @@ export function readSettingsCatalog(value: unknown): Catalog {
       throw new Error('Invalid settings declaration');
     if (
       item.kind === 'item' &&
-      (!['session', 'application'].includes(item.scope ?? '') ||
-        typeof item.instance_key !== 'string' ||
-        !item.instance_key.trim() ||
-        item.instance_key !== item.instance_key.trim() ||
-        item.instance_key.includes('|') ||
-        new TextEncoder().encode(item.instance_key).length > 200 ||
+      (!item.scope || !componentCatalog.getSlot('application.settings')?.scopes.includes(item.scope) ||
+        !validDeclaredInstanceKey(item.instance_key) ||
         !['row', 'content'].includes(item.presentation ?? '') ||
         (item.presentation === 'row') !== (item.title !== undefined))
     )
