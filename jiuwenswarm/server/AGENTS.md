@@ -119,7 +119,7 @@ server/
 ├── sandbox_config_rpc.py             # sandbox 配置 RPC（同步 handler 在工作线程调 run_coroutine_threadsafe）
 ├── sandbox_policy_render.py          # Windows sandbox policy runtime 副本（ensure_copy_exists）
 ├── tool_concurrency.py               # 工具并发门禁（React.concurrency AbilityManager hook）
-├── event_loop_monitor.py             # 事件循环 lag 观测（sleep(1) 唤醒延迟 >1s 警告 >5s ERROR）
+├── event_loop_monitor.py             # 事件循环停摆探针 + watchdog：进程运行期间心跳停 120s 落盘并 _exit(70)，宿主休眠不计入
 ├── file_transfer_manager.py          # Gateway↔AgentServer 分块文件传输管理
 │
 ├── gateway_push/                     # Gateway 下行推送专用 wire

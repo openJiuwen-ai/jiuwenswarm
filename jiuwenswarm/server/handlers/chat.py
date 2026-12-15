@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import AsyncExitStack
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from weakref import WeakValueDictionary
@@ -42,6 +43,7 @@ from jiuwenswarm.server.handlers.team import _create_generated_team_binding
 from jiuwenswarm.server.utils.utils import is_team_params
 
 logger = logging.getLogger(__name__)
+_STREAM_CANCEL_WAIT_SECONDS = 5.0
 
 
 def _is_client_disconnect_cancel_request(request: AgentRequest) -> bool:
@@ -134,29 +136,20 @@ def _build_interrupt_result_response(
     )
 
 
-async def _send_interrupt_result(
-    ctx: RequestContext,
-    request: AgentRequest,
-    *,
-    intent: str,
-    success: bool,
-    message: str,
-    code: str = "",
-    has_active_task: bool | None = None,
-) -> AgentResponse:
-    """下发 ``chat.interrupt_result`` 并返回同一响应对象。"""
-    response = _build_interrupt_result_response(
-        request,
-        intent=intent,
-        success=success,
-        message=message,
-        code=code,
-        has_active_task=has_active_task,
-    )
+async def _send_dispatched_interrupt(
+    ctx: RequestContext, request: AgentRequest, intent: str, response: AgentResponse,
+) -> None:
+    """Keep adapter success separate from the final ACK consumed by Relay."""
+    if (
+        intent in ("cancel", "supplement")
+        and isinstance(response.payload, dict)
+        and response.payload.get("success") is False
+    ):
+        # Existing Relay versions inspect only the wire-level ok flag.
+        response = replace(response, ok=False)
     await ctx.sink.send_wire(
         encode_agent_response_for_wire(response, response_id=request.request_id)
     )
-    return response
 
 
 def _build_team_interrupt_response(
@@ -478,8 +471,7 @@ async def handle_chat_cancel_dispatch(ctx: RequestContext) -> None:
                     sorted(cancel_targets),
                     sorted(entry.request_id for _, entry in live_entries),
                 )
-                await _send_interrupt_result(
-                    ctx,
+                response = _build_interrupt_result_response(
                     request,
                     intent=intent,
                     success=False,
@@ -487,6 +479,7 @@ async def handle_chat_cancel_dispatch(ctx: RequestContext) -> None:
                     code="TARGET_NOT_RUNNING",
                     has_active_task=True,
                 )
+                await _send_dispatched_interrupt(ctx, request, intent, response)
                 return
             # 无命中且登记表为空：没有可误伤的已登记执行，回落 _handle_cancel。
             # 非流式 unary、流式请求登记前的窗口都不在表里，只凭表判定
@@ -516,6 +509,7 @@ async def handle_chat_cancel_dispatch(ctx: RequestContext) -> None:
             stream_tasks.append(stream_task)
 
     cancel_response: AgentResponse | None = None
+    pending: set[asyncio.Task] = set()
     try:
         if allow_session_cancel:
             # 专门处理 cancel，复用已有 agent（不再 fallthrough 到 _handle_unary）
@@ -523,14 +517,13 @@ async def handle_chat_cancel_dispatch(ctx: RequestContext) -> None:
             cancel_response = await _handle_cancel(
                 ctx,
                 allow_create=False,
-                send_response=not cleanup_after_cancel,
+                send_response=False,
             )
         else:
             # 只取消了命中目标的执行；同 session 仍有非目标的存活执行，
             # 不能做会话级清理，直接回执目标已取消。带 TARGET_CANCEL_PARTIAL
             # 让调用方知道这不是会话级取消（team/adapter 层 round 不在此中断）。
-            cancel_response = await _send_interrupt_result(
-                ctx,
+            cancel_response = _build_interrupt_result_response(
                 request,
                 intent=intent,
                 success=True,
@@ -540,7 +533,12 @@ async def handle_chat_cancel_dispatch(ctx: RequestContext) -> None:
             )
     finally:
         if stream_tasks:
-            results = await asyncio.gather(*stream_tasks, return_exceptions=True)
+            if cleanup_after_cancel:
+                # Preserve disconnect ordering: join the streams before releasing runtime.
+                results = await asyncio.gather(*stream_tasks, return_exceptions=True)
+            else:
+                done, pending = await asyncio.wait(stream_tasks, timeout=_STREAM_CANCEL_WAIT_SECONDS)
+                results = [task.exception() for task in done if not task.cancelled()]
             for result in results:
                 if isinstance(result, Exception) and not isinstance(result, asyncio.CancelledError):
                     logger.warning(
@@ -550,6 +548,16 @@ async def handle_chat_cancel_dispatch(ctx: RequestContext) -> None:
                         intent,
                         result,
                     )
+        if pending and cancel_response is not None:
+            logger.warning("Stream cancellation not confirmed: session=%s pending=%d", sid, len(pending))
+            original = cancel_response.payload if isinstance(cancel_response.payload, dict) else {}
+            if cancel_response.ok and original.get("success") is not False:
+                cancel_response = replace(cancel_response, ok=False, payload={
+                    **original,
+                    "event_type": "chat.interrupt_result", "intent": intent,
+                    "success": False, "code": "CANCEL_CLEANUP_PENDING",
+                    "message": "取消已请求，旧执行仍在清理，尚未确认停止", "has_active_task": True,
+                })
         if cleanup_after_cancel and intent in ("cancel", "supplement"):
             cleanup_succeeded = (
                 await _cleanup_client_disconnect_session_runtime(ctx, request)
@@ -562,11 +570,8 @@ async def handle_chat_cancel_dispatch(ctx: RequestContext) -> None:
                         "success": False,
                         "error": "session runtime cleanup failed",
                     }
-                wire = encode_agent_response_for_wire(
-                    cancel_response,
-                    response_id=request.request_id,
-                )
-                await ctx.sink.send_wire(wire)
+        if cancel_response is not None:
+            await _send_dispatched_interrupt(ctx, request, intent, cancel_response)
 
 
 #: 按 session 串行化自动建队。弱引用持有，一次性会话不累积进程级状态。

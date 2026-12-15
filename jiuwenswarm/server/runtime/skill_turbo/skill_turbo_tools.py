@@ -794,7 +794,7 @@ def _resume_user_input_from_raw(
     """把 handle_resume 的 InteractiveInput / 原始 answers 转成内层 rail 的 user_input。
 
     InteractiveInput.user_inputs 的 key 是 interaction / 外层 tool_call_id，
-    value 是该次中断的完整 payload。此处取任意一个 value，因为外层 HITL 当前只有一个 skill_acceleration_exec interrupt。
+    事件链按当前 tool_call_id 提取回答。此处兼容仍传入单个回答的 InteractiveInput。
     resume_stream 的形态是单次中断的 payload。
     """
     user_inputs = getattr(raw, "user_inputs", None)

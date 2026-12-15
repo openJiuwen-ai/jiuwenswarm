@@ -29,37 +29,93 @@ def _reset_watchdog_state(monkeypatch):
     monkeypatch.setattr(m, "_sampler_thread", None)
     monkeypatch.setattr(m, "_watchdog_logs_dir", None)
     monkeypatch.setattr(m, "_watchdog_fault_fh", None)
+    monkeypatch.setattr(m, "_stall_clock", m._AwakeStallClock())
     yield
 
 
-def test_stall_exceeded_false_when_disabled():
-    assert m._stall_exceeded(1000.0, 0.0, 0.0) is False
-    assert m._stall_exceeded(1000.0, 0.0, -1.0) is False
+class _Sampler:
+    """按假时钟逐拍驱动 watchdog，模拟采样线程。"""
+
+    def __init__(self, start: float = 1000.0) -> None:
+        self.now = start
+        self.dumped: list[float] = []
+        self.exited: list[int] = []
+
+    def tick(self, elapsed: float = m._SAMPLE_INTERVAL_S) -> bool:
+        self.now += elapsed
+        return m._watchdog_check(
+            self.now, dump_fn=self.dumped.append, exit_fn=self.exited.append
+        )
+
+    def run(self, seconds: float) -> bool:
+        """连续正常采样 seconds 秒；触发即停。"""
+        return any(self.tick() for _ in range(int(seconds / m._SAMPLE_INTERVAL_S)))
 
 
-def test_stall_exceeded_false_without_heartbeat():
-    assert m._stall_exceeded(1000.0, None, 120.0) is False
-
-
-def test_stall_exceeded_at_threshold_is_true():
-    assert m._stall_exceeded(1120.0, 1000.0, 120.0) is True
-    assert m._stall_exceeded(1119.9, 1000.0, 120.0) is False
-
-
-def test_watchdog_check_exits_when_beat_stale(monkeypatch):
+def test_watchdog_disabled_never_exits(monkeypatch):
+    monkeypatch.setattr(m, "_WATCHDOG_THRESHOLD_S", 0.0)
     monkeypatch.setattr(m, "_last_heartbeat", 1000.0)
-    dumped: list[float] = []
-    exited: list[int] = []
+    sampler = _Sampler()
 
-    triggered = m._watchdog_check(
-        1121.0,
-        dump_fn=dumped.append,
-        exit_fn=exited.append,
-    )
+    assert sampler.run(1000.0) is False
+    assert sampler.exited == []
 
-    assert triggered is True
-    assert dumped == [pytest.approx(121.0)]
-    assert exited == [m._WATCHDOG_EXIT_CODE]
+
+def test_watchdog_exits_when_loop_stalls_while_process_runs(monkeypatch):
+    """真卡死：采样线程照常走、心跳不动，到阈值判死。"""
+    monkeypatch.setattr(m, "_last_heartbeat", 1000.0)
+    sampler = _Sampler()
+
+    assert sampler.run(119.5) is False
+    assert sampler.tick() is True
+    assert sampler.dumped == [pytest.approx(120.0)]
+    assert sampler.exited == [m._WATCHDOG_EXIT_CODE]
+
+
+def test_watchdog_survives_host_suspend(monkeypatch):
+    """issue 现场：休眠 692.9s，唤醒时采样线程先于心跳协程运行，不得判死。"""
+    monkeypatch.setattr(m, "_last_heartbeat", 1000.0)
+    sampler = _Sampler()
+    sampler.tick()
+
+    assert sampler.tick(692.9) is False
+    assert sampler.tick() is False
+    monkeypatch.setattr(m, "_last_heartbeat", sampler.now)  # 心跳恢复
+
+    assert sampler.run(1.0) is False
+    assert sampler.exited == []
+
+
+def test_watchdog_survives_suspend_at_minimum_threshold(monkeypatch):
+    """阈值调到下限 2s：心跳已旧 1s 时入睡，唤醒后仍要给心跳一拍机会。"""
+    monkeypatch.setattr(m, "_WATCHDOG_THRESHOLD_S", 2.0)
+    monkeypatch.setattr(m, "_last_heartbeat", 1000.0)
+    sampler = _Sampler()
+    sampler.run(1.0)
+
+    assert sampler.tick(692.9) is False
+
+
+def test_watchdog_still_catches_deadlock_across_suspend(monkeypatch):
+    """休眠前后都卡死：休眠不清零已累计的停摆，醒来继续累计到阈值。"""
+    monkeypatch.setattr(m, "_last_heartbeat", 1000.0)
+    sampler = _Sampler()
+
+    assert sampler.run(60.0) is False
+    assert sampler.tick(600.0) is False
+    assert sampler.run(59.0) is False
+    assert sampler.tick() is True
+    assert sampler.exited == [m._WATCHDOG_EXIT_CODE]
+
+
+def test_watchdog_restarts_count_after_heartbeat(monkeypatch):
+    monkeypatch.setattr(m, "_last_heartbeat", 1000.0)
+    sampler = _Sampler()
+
+    assert sampler.run(119.0) is False
+    monkeypatch.setattr(m, "_last_heartbeat", sampler.now)
+    assert sampler.run(119.0) is False
+    assert sampler.exited == []
 
 
 def test_watchdog_check_skips_when_beat_fresh(monkeypatch):
@@ -95,6 +151,7 @@ def test_watchdog_check_skips_without_heartbeat():
 
 def test_watchdog_exits_even_if_dump_fails(monkeypatch):
     monkeypatch.setattr(m, "_last_heartbeat", 1000.0)
+    monkeypatch.setattr(m, "_WATCHDOG_THRESHOLD_S", m._SAMPLE_INTERVAL_S)
     exited: list[int] = []
 
     def boom(_gap: float) -> None:
@@ -123,6 +180,7 @@ def test_dump_loop_stall_writes_jsonl_and_fault_log(tmp_path, monkeypatch):
     assert record["event"] == "loop_stall_watchdog"
     assert record["pid"] == os.getpid()
     assert record["gap_s"] == pytest.approx(121.5)
+    assert record["awake_stall_s"] == pytest.approx(0.0)
     assert record["threshold_s"] == pytest.approx(120.0)
     assert record["rss_mb"] == pytest.approx(321.0)
     assert record["main_thread_stack"]
@@ -229,6 +287,24 @@ def test_sampler_thread_invokes_watchdog(monkeypatch):
             m._sampler_thread = None
 
     assert calls
+
+
+def test_sampler_marks_whole_process_freeze_in_ring(monkeypatch):
+    """采样线程自己也断拍时留下标记，日志才分得清休眠与主循环停摆。"""
+    real_sleep = time.sleep
+    monkeypatch.setattr(m, "_SAMPLE_INTERVAL_S", 0.01)
+    monkeypatch.setattr(m, "_STALL_THRESHOLD_S", 0.1)
+    monkeypatch.setattr(m, "_ring", m.deque(maxlen=m._RING_SIZE))
+    naps = iter([0.01, 0.2])
+    monkeypatch.setattr(m.time, "sleep", lambda _s: real_sleep(next(naps, 0.01)))
+
+    m.StackSampler.start()
+    real_sleep(0.4)
+    m._stop_sampler.set()
+    m._sampler_thread.join(timeout=2)
+
+    marks = [sig for _ts, sig in m._ring if "进程整体冻结" in sig]
+    assert len(marks) == 1
 
 
 def test_arm_faulthandler_watchdog_uses_margin(monkeypatch):

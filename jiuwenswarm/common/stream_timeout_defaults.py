@@ -8,14 +8,16 @@ copied raw MCC and fell through to the SDK defaults (idle 60s / first_chunk 300s
 This module is the shared setdefault so every assembly path stays consistent
 without mutating the caller's shared config tree.
 
-``stream_first_chunk_timeout`` defaults to 180s so a no-first-token hang raises
-``LLM stream timeout`` and enters ``LLMRetryRail`` before the relay team stall
-watchdog (default 300s) cancels the round with non-retryable ``CancelledError``.
+``stream_first_chunk_timeout`` defaults to 180s so a no-first-token hang surfaces
+its model timeout before the relay team stall watchdog (default 300s). Retry
+policy is owned by the installed SDK rail, not by these assembly defaults.
 """
 
 from __future__ import annotations
 
 import logging
+import sys
+from functools import lru_cache
 from typing import Any, Mapping, MutableMapping
 
 logger = logging.getLogger(__name__)
@@ -37,6 +39,13 @@ _STREAM_FIRST_CHUNK_TIMEOUT_KEY = "stream_first_chunk_timeout"
 _legacy_first_chunk_logged: set[str] = set()
 
 
+@lru_cache(maxsize=128)
+def _warn_timeout_conflict(transport: float, key: str, value: float, model_name: str) -> None:
+    logger.warning(
+        "Model transport timeout=%gs is not greater than %s=%gs (model=%s)", transport, key, value, model_name
+    )
+
+
 def _needs_host_default(value: Any) -> bool:
     """True when the field is missing-equivalent (absent key or explicit null)."""
     return value is None
@@ -48,7 +57,7 @@ def _is_legacy_first_chunk_default(value: Any) -> bool:
         return False
     try:
         return float(value) == LEGACY_STREAM_FIRST_CHUNK_TIMEOUT_SECONDS
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return False
 
 
@@ -81,7 +90,7 @@ def apply_stream_timeout_defaults(
     normalized to the current default (B_14). Other explicit numeric values
     are preserved.
 
-    *model_name* only labels the normalization log; pass it when the caller has
+    *model_name* labels normalization and conflict logs; pass it when the caller has
     already stripped ``model_name`` out of the client config.
     """
     out = dict(model_client_config or {})
@@ -93,4 +102,15 @@ def apply_stream_timeout_defaults(
     elif _is_legacy_first_chunk_default(first_chunk):
         _log_legacy_first_chunk_once(out, model_name)
         out[_STREAM_FIRST_CHUNK_TIMEOUT_KEY] = DEFAULT_STREAM_FIRST_CHUNK_TIMEOUT_SECONDS
+    # Diagnose an explicitly shorter transport timeout without changing the
+    # caller's policy, provider semantics, or the established null defaults.
+    transport = out.get("timeout")
+    for key in (_STREAM_FIRST_CHUNK_TIMEOUT_KEY, _STREAM_IDLE_TIMEOUT_KEY):
+        value = out.get(key)
+        if (isinstance(transport, (int, float)) and not isinstance(transport, bool)
+                and isinstance(value, (int, float)) and not isinstance(value, bool)
+                and 0 < transport <= value <= sys.float_info.max):
+            _warn_timeout_conflict(
+                float(transport), key, float(value), str(model_name or out.get("model_name") or "-")
+            )
     return out

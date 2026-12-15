@@ -83,8 +83,8 @@ Use skill_acceleration_exec(query=faithful_goal, skill=exact_name, accelerator=s
  agent for inspection or edits at each chain end. Use 1–{min(max_batch_steps, 8)} stages per batch.
 """
         if ppt_segmented:
-            text += f"""For a new complete deck with no execution mode specified, \
-default to auto-batch with one call running prep→outline→generate→export.\
+            text += f"""For a new complete deck with no execution mode specified,\
+ default to auto-batch with one call running prep→outline→generate→export.\
  Keep one outer todo per deliverable until delivery_confirmed. Your own stage-by-stage plan, todo split or\
  routine checks are not reasons to interrupt this chain. outline_review defaults to false: set it to true ONLY\
  when the user explicitly asks to personally review, approve or edit the outline before generation. Routine\

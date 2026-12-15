@@ -214,6 +214,111 @@ async def test_false_success_wrapper_still_counts_as_failure():
     assert "switch_file" in ctx.force_finish_calls[0]["output"]
 
 
+@pytest.mark.asyncio
+async def test_retry_marker_change_still_counts_as_same_failure():
+    """同形态重试只换 requestId 时仍计同参失败，三笔触发快停。"""
+    rail = _rail()
+    ctx = _fake_ctx(
+        "apply_ops",
+        {},
+        {"status": "error", "success": False, "error_message": "unknown key el"},
+    )
+
+    def _arguments(request_id: str) -> dict:
+        return {
+            "ops": [{"op": "setText", "target": {"slide": "s_1", "el": "e_9"}}],
+            "requestId": request_id,
+            "unit": "canvas_px",
+        }
+
+    for iteration, request_id in enumerate(("toc-01", "toc-02"), start=1):
+        ctx.inputs.tool_call.arguments = json.dumps(_arguments(request_id), ensure_ascii=False)
+        ctx.inputs.react_iteration = iteration
+        await rail.after_tool_call(ctx)
+
+    assert ctx.force_finish_calls == []
+
+    ctx.inputs.tool_call.arguments = json.dumps(_arguments("toc-03"), ensure_ascii=False)
+    ctx.inputs.react_iteration = 3
+    await rail.after_tool_call(ctx)
+
+    assert len(ctx.force_finish_calls) == 1
+    assert "apply_ops" in ctx.force_finish_calls[0]["output"]
+
+
+@pytest.mark.asyncio
+async def test_invoke_tool_inner_request_id_is_ignored():
+    """``invoke_tool`` 内层顶层的 requestId 变化不算新参数。"""
+    rail = _rail()
+    ctx = _fake_ctx(
+        "invoke_tool",
+        {},
+        {"status": "error", "success": False, "error_message": "unknown key el"},
+    )
+    ops = [{"op": "addElement", "target": {"slide": "s_1"}, "clientRef": "card-a"}]
+
+    for iteration in (1, 2, 3):
+        ctx.inputs.tool_call.arguments = json.dumps(
+            _invoke_arguments("apply_ops", ops=ops, requestId=f"req-{iteration}"),
+            ensure_ascii=False,
+        )
+        ctx.inputs.react_iteration = iteration
+        await rail.after_tool_call(ctx)
+
+    assert len(ctx.force_finish_calls) == 1
+    assert "apply_ops" in ctx.force_finish_calls[0]["output"]
+
+
+@pytest.mark.asyncio
+async def test_nested_object_reference_stays_in_the_key():
+    """嵌套的 target.clientRef 是操作对象身份，换对象不能被折叠成同一次调用。"""
+    rail = _rail()
+    ctx = _fake_ctx(
+        "apply_ops",
+        {},
+        {"status": "error", "success": False, "error_message": "unknown key el"},
+    )
+
+    for iteration, ref in enumerate(("card-a", "card-b", "card-c"), start=1):
+        ctx.inputs.tool_call.arguments = json.dumps(
+            {
+                "ops": [{"op": "deleteElement", "target": {"clientRef": ref}}],
+                "requestId": "p2",
+            },
+            ensure_ascii=False,
+        )
+        ctx.inputs.react_iteration = iteration
+        await rail.after_tool_call(ctx)
+
+    assert ctx.force_finish_calls == []
+    assert _failure_counts(ctx) == [1, 1, 1]
+
+
+@pytest.mark.asyncio
+async def test_different_slide_is_a_new_operation():
+    """换页是不同操作，不能因为错误相同被快停。"""
+    rail = _rail()
+    ctx = _fake_ctx(
+        "apply_ops",
+        {},
+        {"status": "error", "success": False, "error_message": "unknown key el"},
+    )
+
+    for iteration, slide in enumerate(("s_1", "s_2", "s_3"), start=1):
+        ctx.inputs.tool_call.arguments = json.dumps(
+            {
+                "ops": [{"op": "setText", "target": {"slide": slide, "el": "e_9"}}],
+                "requestId": "p2",
+            },
+            ensure_ascii=False,
+        )
+        ctx.inputs.react_iteration = iteration
+        await rail.after_tool_call(ctx)
+
+    assert ctx.force_finish_calls == []
+    assert _failure_counts(ctx) == [1, 1, 1]
+
+
 # ---------------------------------------------------------------------------
 # terminal-result loop guard
 # ---------------------------------------------------------------------------
