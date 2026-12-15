@@ -254,24 +254,6 @@ documents:
         targets:
         - agent-server
         reason: 仓库根名不是逻辑模块。正文及 files 已明确本篇功能，可关联既有模块；这是文档级收窄，不建立 jiuwenswarm 根目录的全局别名。
-  bugfix/jiuwenswarm/B_20261207_1815_file-project-rail-boundaries.md:
-    source_sha256: e695d32e134369d227634f56420cfa04d685906ba014587b3a04dc2f0454f0ad
-    references:
-      jiuwenswarm/common:
-        targets:
-        - session-management
-        reason: 复核：新增默认项目目录与受管根授权修正，仍由 common/path_boundaries.py、project_store 和项目绑定承担；按本文实际职责关联 session-management，不按 common 父目录推广。
-        disposition: mapped
-      jiuwenbox:
-        disposition: mapped
-        targets:
-        - sandbox-service
-        reason: 新增顶层 sandbox-service，承接本仓 jiuwenbox 沙箱服务的生命周期、隔离执行、文件和命令接口及部署；与 Core sandbox 调用侧适配分别登记，privacyproxy 单独确认。
-      jiuwenswarm/agents/harness/common/plugins:
-        disposition: mapped
-        targets:
-        - agent-plugin-runtime
-        reason: OPT-04-C：按本文实际 Agent 插件运行服务、Rail 挂载和资源生命周期范围归入 agent-plugin-runtime；原 SDK/适配器声明保留，不据父目录推断其他文档。
   bugfix/jiuwenswarm/B_20261207_2317_ptc-ci-runtime-boundaries.md:
     source_sha256: 26231d552ecd04bb10459857f21ee271cefb0557001344b57603e435cbf23bc7
     references:
