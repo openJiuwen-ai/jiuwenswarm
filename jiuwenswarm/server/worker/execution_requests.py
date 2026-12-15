@@ -2042,6 +2042,22 @@ class ExecutionRequests:
                         }
                     )
 
+    async def push_heartbeat_run_finished(self, request: AgentRequest) -> bool:
+        """Notify the Web task panel after the scheduler commits the run result."""
+        return await self.send_push(
+            {
+                "request_id": request.request_id,
+                "channel_id": request.channel_id,
+                "session_id": request.session_id,
+                "payload": {
+                    "event_type": "heartbeat.run.finished",
+                    "session_id": request.session_id,
+                    "request_id": request.request_id,
+                },
+                "metadata": request.metadata,
+            }
+        )
+
     async def _push_session_message_status(self, record: SessionMessageRecord) -> None:
         """Push a mailbox status hint using the target Session's saved route."""
 
