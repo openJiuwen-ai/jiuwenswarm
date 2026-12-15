@@ -5341,6 +5341,26 @@ class AgentWebSocketServer:
                             target,
                             exc_info=True,
                         )
+                    try:
+                        from jiuwenswarm.agents.harness.common.tools.background_notifier import (
+                            cleanup_background_tasks,
+                        )
+
+                        removed_tasks = await cleanup_background_tasks(target)
+                        if removed_tasks:
+                            logger.info(
+                                "[AgentWebSocketServer] session.delete: removed %d background "
+                                "task(s) session=%s",
+                                removed_tasks,
+                                target,
+                            )
+                    except Exception:
+                        logger.debug(
+                            "[AgentWebSocketServer] session.delete: background task cleanup "
+                            "failed session=%s",
+                            target,
+                            exc_info=True,
+                        )
                     runtime_error = ""
                     try:
                         if is_team_mode:

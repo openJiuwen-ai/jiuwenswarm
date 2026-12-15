@@ -77,6 +77,23 @@ def test_resolve_uses_invocation_not_toolkit_fallback():
         reset_current_invocation_context(token)
 
 
+def test_resolve_empty_fallback_uses_invocation_channel():
+    token = set_current_invocation_context(
+        _invocation(request_id=PC_UUID, session_id=DESKTOP_SESSION, channel_id="desktop")
+    )
+    try:
+        delivery = resolve_artifact_delivery(
+            fallback_request_id=None,
+            fallback_session_id=DESKTOP_SESSION,
+            fallback_channel_id="",
+            metadata=None,
+        )
+        assert delivery.turn_request_id == PC_UUID
+        assert delivery.channel_id == "desktop"
+    finally:
+        reset_current_invocation_context(token)
+
+
 def test_resolve_without_invocation_uses_fallback():
     delivery = resolve_artifact_delivery(
         fallback_request_id=PC_UUID,
@@ -87,6 +104,22 @@ def test_resolve_without_invocation_uses_fallback():
     assert delivery.turn_request_id == PC_UUID
     assert delivery.channel_id == "desktop"
     assert "xiaoyi_task_id" not in delivery.metadata
+
+
+def test_resolve_nonempty_fallback_keeps_precedence_over_invocation():
+    token = set_current_invocation_context(
+        _invocation(request_id=PC_UUID, session_id=DESKTOP_SESSION, channel_id="desktop")
+    )
+    try:
+        delivery = resolve_artifact_delivery(
+            fallback_request_id=PC_UUID,
+            fallback_session_id=DESKTOP_SESSION,
+            fallback_channel_id="xiaoyi",
+            metadata=None,
+        )
+        assert delivery.channel_id == "xiaoyi"
+    finally:
+        reset_current_invocation_context(token)
 
 
 def test_resolve_desktop_channel_with_sticky_task_forces_xiaoyi():

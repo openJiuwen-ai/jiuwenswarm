@@ -67,10 +67,12 @@ def resolve_artifact_delivery(
 ) -> ArtifactDelivery:
     """Build history / send_push identity from the current invocation.
 
-    Does not compare against ``xiaoyi_task_id``. Channel is not taken from
-    invocation; overlay may still read live ``desktop``. After metadata merge,
-    a sticky Xiaoyi identity forces ``send_push`` onto ``xiaoyi`` so ChannelManager
-    does not drop PC-continuation artifacts.
+    Does not compare against ``xiaoyi_task_id``. A non-empty toolkit fallback
+    channel keeps precedence; when it is empty (for example inside a background
+    tool task) the invocation channel is used so ``send_push`` can still route
+    to the originating desktop/channel. After metadata merge, a sticky Xiaoyi
+    identity forces ``send_push`` onto ``xiaoyi`` so ChannelManager does not
+    drop PC-continuation artifacts.
     """
     invocation = None
     try:
@@ -82,11 +84,13 @@ def resolve_artifact_delivery(
 
     turn_request_id = ""
     session_id = _strip(fallback_session_id)
+    invocation_channel = ""
     if invocation is not None:
         turn_request_id = _strip(getattr(invocation, "request_id", None))
         invocation_session = _strip(getattr(invocation, "session_id", None))
         if invocation_session:
             session_id = invocation_session
+        invocation_channel = _strip(getattr(invocation, "channel_id", None))
     else:
         logger.info(
             "[artifact-identity] invocation missing; falling back to toolkit identity "
@@ -100,6 +104,8 @@ def resolve_artifact_delivery(
         turn_request_id = _strip(fallback_request_id)
 
     channel_id = _strip(fallback_channel_id)
+    if not channel_id and invocation_channel:
+        channel_id = invocation_channel
     merged: dict[str, Any] = dict(metadata) if isinstance(metadata, dict) else {}
     if turn_request_id:
         merged["request_id"] = turn_request_id
