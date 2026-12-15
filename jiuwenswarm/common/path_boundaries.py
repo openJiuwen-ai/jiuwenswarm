@@ -133,12 +133,15 @@ def resolve_project_dir(project_dir: str | Path) -> Path:
         (market_apps_root, *_default_project_roots()), resolved
     )
 
-    protected: list[Path] = []
     if managed_root is None:
-        protected.append(get_user_workspace_dir())
-    protected.extend(_system_protected_roots())
+        try:
+            data_root = get_user_workspace_dir().expanduser().resolve(strict=False)
+        except (OSError, RuntimeError, ValueError):
+            data_root = None
+        if data_root is not None and path_contains(data_root, resolved):
+            raise ValueError("project_dir must not be a home, system, credential, or application data directory")
 
-    for root in protected:
+    for root in _system_protected_roots():
         try:
             protected_root = root.expanduser().resolve(strict=False)
         except (OSError, RuntimeError, ValueError):
@@ -150,7 +153,14 @@ def resolve_project_dir(project_dir: str | Path) -> Path:
             # that root is a fixed subtree of the data directory, so nothing
             # beyond the managed subtree is exposed.
             continue
-        if path_contains(protected_root, resolved):
+        if path_contains(protected_root, resolved) and not path_contains(home, resolved):
+            # The current account's own home subtree stays registrable: only
+            # the home directory itself is account-wide (rejected above), and
+            # credential directories inside it keep their dedicated checks.
+            # This keeps a root account's home usable even though it sits
+            # inside a hardcoded system tree (/root on Linux, /var/root on
+            # macOS), while another account's home inside such a tree stays
+            # protected because it is not this account's home.
             raise ValueError("project_dir must not be a home, system, credential, or application data directory")
 
     # Wide roots host one subtree per account or per installed application.
