@@ -49,6 +49,7 @@ import {
   buildCatalogViewModel,
   buildGroupCatalogViewModel,
   collectCategories,
+  combineLoadedAgentCatalogs,
   initialAgentManagementState,
   isPreviewableFile,
   mergeAgentDetailWithCatalog,
@@ -507,16 +508,18 @@ export function AgentManagementPanel({
       ]);
       if (requestScope !== catalogScope()) return;
       const cache = scheduleCatalogRefresh('agent-catalog', marketplaceCatalog.cache, () => { void loadCatalog(options); }, () => catalogRevisionRef.current === revision);
-      const catalog = Array.from(
-        new Map([...mineCatalog, ...marketplaceCatalog].map(item => [item.id, item])).values(),
+      const { plazaCatalog: catalog, lookupCatalog } = combineLoadedAgentCatalogs(
+        marketplaceCatalog,
+        mineCatalog,
+        options.query,
       );
       if (revision !== catalogRevisionRef.current) return;
       withCatalogCache(catalog, cache);
-      catalogRef.current = catalog;
+      catalogRef.current = lookupCatalog;
       setCatalogPodStarting(false);
       if (options.includeTeamCompatibility) dispatch({ type: 'catalog.compatibility.loaded' });
       // 回填共享目录缓存：聊天输入区的专家 tag 依赖它首帧解析 displayName/头像。
-      if (!options.query) seedAgentCatalog(catalog);
+      if (!options.query) seedAgentCatalog(lookupCatalog);
       dispatch({ type: 'catalog.loaded', catalog, mineCatalog });
     } catch (error) {
       if (revision !== catalogRevisionRef.current) return;
@@ -857,10 +860,11 @@ export function AgentManagementPanel({
 
   const refreshAfterAction = useCallback(
     async (id: string) => {
-      await loadCatalog();
+      const activeQuery = view === 'catalog' ? query.trim() : '';
+      await loadCatalog(activeQuery ? { query: activeQuery } : {});
       if (selectedId === id && view === 'detail') await openDetail(id);
     },
-    [loadCatalog, openDetail, selectedId, view],
+    [loadCatalog, openDetail, query, selectedId, view],
   );
 
   const retryInstallAfterConnect = useCallback(

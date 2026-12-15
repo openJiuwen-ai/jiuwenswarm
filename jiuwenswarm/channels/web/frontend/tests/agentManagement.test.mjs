@@ -76,6 +76,7 @@ import {
   buildCatalogViewModel,
   buildGroupCatalogViewModel,
   collectCategories,
+  combineLoadedAgentCatalogs,
   findFirstPreviewableFile,
   mergeAgentDetailWithCatalog,
 } from '../node_modules/.cache/agent-management/viewModel.js';
@@ -852,4 +853,90 @@ test('Agent admission denial maps to the plaza copy key', () => {
   assert.equal(agentAccessDeniedCopyKey('  Agent access denied  '), 'agentManagement.states.agentAccessDenied');
   assert.equal(agentAccessDeniedCopyKey('Agent routing identity is required'), null);
   assert.equal(agentAccessDeniedCopyKey('agent_template package not found: demo'), null);
+});
+
+test('plaza search keeps only server-filtered marketplace hits without leaking unrelated installed experts (#8230)', () => {
+  const installedUnrelatedHub = normalizeAgentTemplateListItem({
+    id: 'hub-installed-unrelated',
+    displayName: '理财专家',
+    category: 'Finance',
+    source: 'hub',
+    installed: true,
+  }, 'zh');
+  const installedUnrelatedBuiltin = normalizeAgentTemplateListItem({
+    id: 'builtin-installed-unrelated',
+    displayName: '官方助手',
+    category: 'General',
+    source: 'builtin',
+    installed: true,
+  }, 'zh');
+  const installedMatchingHub = normalizeAgentTemplateListItem({
+    id: 'hub-installed-match',
+    displayName: 'Python 代码审查专家',
+    category: 'Engineering',
+    source: 'hub',
+    installed: true,
+  }, 'zh');
+  const uninstalledMatchingHub = normalizeAgentTemplateListItem({
+    id: 'hub-uninstalled-match',
+    displayName: 'Python 测试专家',
+    category: 'Engineering',
+    source: 'hub',
+    installed: false,
+  }, 'zh');
+  const localExpert = normalizeAgentTemplateListItem({
+    id: 'local-custom',
+    displayName: '自定义专家',
+    category: 'Custom',
+    source: 'local',
+    installed: true,
+  }, 'zh');
+
+  const mineCatalog = [installedUnrelatedHub, installedUnrelatedBuiltin, installedMatchingHub, localExpert];
+  const matchedMarketplace = [installedMatchingHub, uninstalledMatchingHub];
+
+  const duringSearch = combineLoadedAgentCatalogs(matchedMarketplace, mineCatalog, 'Python');
+  const searchView = buildCatalogViewModel(duringSearch.plazaCatalog, {
+    scope: 'catalog',
+    category: '',
+    query: '',
+  });
+  assert.deepEqual(
+    searchView.items.map((item) => item.id),
+    ['hub-installed-match', 'hub-uninstalled-match'],
+    'only server-matched marketplace results appear in plaza search',
+  );
+  assert.deepEqual(
+    collectCategories(duringSearch.plazaCatalog.map((item) => item.category)),
+    ['Engineering'],
+    'plaza categories during search reflect only matching experts',
+  );
+  assert.ok(
+    duringSearch.lookupCatalog.some((item) => item.id === 'local-custom')
+      && duringSearch.lookupCatalog.some((item) => item.id === 'hub-installed-unrelated'),
+    'lookupCatalog keeps mineCatalog entries for detail/action lookups',
+  );
+
+  const noMatchSearch = combineLoadedAgentCatalogs([], mineCatalog, 'nonexistent-keyword');
+  const emptyView = buildCatalogViewModel(noMatchSearch.plazaCatalog, {
+    scope: 'catalog',
+    category: '',
+    query: '',
+  });
+  assert.deepEqual(emptyView.items, [], 'empty marketplace search does not show unrelated installed experts');
+
+  const withoutSearch = combineLoadedAgentCatalogs(
+    [installedUnrelatedHub, installedUnrelatedBuiltin, installedMatchingHub, uninstalledMatchingHub],
+    mineCatalog,
+    '   ',
+  );
+  const fullView = buildCatalogViewModel(withoutSearch.plazaCatalog, {
+    scope: 'catalog',
+    category: '',
+    query: '',
+  });
+  assert.deepEqual(
+    fullView.items.map((item) => item.id).sort(),
+    ['builtin-installed-unrelated', 'hub-installed-match', 'hub-installed-unrelated', 'hub-uninstalled-match'],
+  );
 });

@@ -101,6 +101,33 @@ export function mergeAgentGroupDetailWithCatalog(
   };
 }
 
+/**
+ * Combine marketplace and "my agents" list responses for AgentManagementPanel.
+ *
+ * - `lookupCatalog` merges both sources so detail lookups, card actions, and
+ *   team member pickers can resolve both marketplace and local experts.
+ * - `plazaCatalog` keeps only server-filtered marketplace hits while a plaza
+ *   search query is active, preventing unrelated installed built-in/Hub experts
+ *   from `mineCatalog` from leaking into plaza search results.
+ */
+export function combineLoadedAgentCatalogs(
+  marketplaceCatalog: AgentCatalogItem[],
+  mineCatalog: AgentCatalogItem[],
+  query?: string,
+): {
+  plazaCatalog: AgentCatalogItem[];
+  lookupCatalog: AgentCatalogItem[];
+} {
+  const lookupCatalog = Array.from(
+    new Map([...mineCatalog, ...marketplaceCatalog].map((item) => [item.id, item])).values(),
+  );
+  const hasQuery = Boolean(query?.trim());
+  return {
+    plazaCatalog: hasQuery ? [...marketplaceCatalog] : lookupCatalog,
+    lookupCatalog,
+  };
+}
+
 export function buildCatalogViewModel(
   catalog: AgentCatalogItem[],
   options: {
