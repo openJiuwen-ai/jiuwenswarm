@@ -175,3 +175,161 @@ def test_posix_keeps_process_group_kill(monkeypatch, kill_paths) -> None:
     install_shell_tool_safety_hooks()
 
     assert kill_paths.handler_cls._kill_process_tree is original
+
+
+@pytest.mark.asyncio
+async def test_bash_wrapper_preserves_background_inputs(monkeypatch, tmp_path) -> None:
+    calls = []
+
+    class Parsed:
+        command = "sleep 5"
+        workdir = ""
+        timeout = 120
+
+    class Tool:
+        def _parse_inputs(self, inputs):
+            return Parsed()
+
+    async def original(self, inputs, **kwargs):
+        calls.append(inputs)
+        return "ok"
+
+    monkeypatch.setattr(
+        bash_tool_safety,
+        "_background_output_paths",
+        lambda session_id, task_id: (
+            str(tmp_path / "out.log"),
+            str(tmp_path / "err.log"),
+        ),
+    )
+    wrapped = bash_tool_safety._wrap_invoke(original, "bash")
+    result = await wrapped(
+        Tool(), {"command": "sleep 5", "run_in_background": True, "background": True}
+    )
+
+    assert result == "ok"
+    assert calls[0]["shell_type"] == "bash"
+    assert calls[0]["run_in_background"] is True
+    assert calls[0]["background"] is True
+    assert calls[0]["_task_id"].startswith("cmd_")
+    assert calls[0]["_stdout_path"] == str(tmp_path / "out.log")
+    assert calls[0]["_stderr_path"] == str(tmp_path / "err.log")
+
+
+@pytest.mark.asyncio
+async def test_bash_wrapper_registers_background_task(monkeypatch, tmp_path) -> None:
+    from openjiuwen.harness.tools.base_tool import ToolOutput
+
+    from jiuwenswarm.agents.harness.common.tools.background_tasks import (
+        get_background_task,
+        reset_background_tasks,
+    )
+
+    class Parsed:
+        command = "sleep 5"
+        workdir = ""
+        timeout = 120
+
+    class Tool:
+        def _parse_inputs(self, inputs):
+            return Parsed()
+
+    async def original(self, inputs, **kwargs):
+        return ToolOutput(
+            success=True,
+            data={
+                "task_id": inputs["_task_id"],
+                "pid": 123,
+                "status": "started",
+                "stdout_path": inputs["_stdout_path"],
+                "stderr_path": inputs["_stderr_path"],
+            },
+        )
+
+    from jiuwenswarm.agents.harness.common.tools import background_notifier
+
+    monkeypatch.setattr(
+        bash_tool_safety,
+        "_background_output_paths",
+        lambda session_id, task_id: (
+            str(tmp_path / "out.log"),
+            str(tmp_path / "err.log"),
+        ),
+    )
+    monkeypatch.setattr(background_notifier, "start_background_monitor", lambda task_id: None)
+    reset_background_tasks()
+    try:
+        wrapped = bash_tool_safety._wrap_invoke(original, "bash")
+        result = await wrapped(Tool(), {"command": "sleep 5", "run_in_background": True})
+
+        assert result.data["status"] == "background"
+        assert result.data["kind"] == "background_task"
+        assert result.data["is_complete"] is False
+        assert result.data["session_id"] == "default"
+        assert result.data["output_file"] == str(tmp_path / "out.log")
+        assert result.data["output_stderr_file"] == str(tmp_path / "err.log")
+        task = get_background_task(result.data["task_id"])
+        assert task is not None
+        assert task.pid == 123
+        assert task.stdout_path == str(tmp_path / "out.log")
+        assert task.stderr_path == str(tmp_path / "err.log")
+    finally:
+        reset_background_tasks()
+
+
+@pytest.mark.asyncio
+async def test_bash_wrapper_registers_detached_timeout(monkeypatch, tmp_path) -> None:
+    from openjiuwen.harness.tools.base_tool import ToolOutput
+
+    from jiuwenswarm.agents.harness.common.tools.background_tasks import (
+        get_background_task,
+        reset_background_tasks,
+    )
+
+    class Parsed:
+        command = "sleep 30"
+        workdir = ""
+        timeout = 1
+
+    class Tool:
+        def _parse_inputs(self, inputs):
+            return Parsed()
+
+    async def original(self, inputs, **kwargs):
+        return ToolOutput(
+            success=True,
+            data={
+                "task_id": "cmd_detached",
+                "pid": 456,
+                "status": "running",
+                "timed_out": True,
+                "partial_stdout": "partial\n",
+                "stdout_path": str(tmp_path / "out.log"),
+                "stderr_path": str(tmp_path / "err.log"),
+            },
+        )
+
+    from jiuwenswarm.agents.harness.common.tools import background_notifier
+
+    monkeypatch.setattr(
+        bash_tool_safety,
+        "_background_output_paths",
+        lambda session_id, task_id: (
+            str(tmp_path / "out.log"),
+            str(tmp_path / "err.log"),
+        ),
+    )
+    monkeypatch.setattr(background_notifier, "start_background_monitor", lambda task_id: None)
+    reset_background_tasks()
+    try:
+        wrapped = bash_tool_safety._wrap_invoke(original, "bash")
+        result = await wrapped(Tool(), {"command": "sleep 30", "timeout": 1})
+
+        assert result.data["status"] == "detached"
+        assert result.data["timed_out"] is True
+        assert result.data["foreground_budget_seconds"] == 1
+        assert result.data["kind"] == "background_task"
+        assert result.data["partial_stdout"] == "partial\n"
+        assert get_background_task(result.data["task_id"]) is not None
+    finally:
+        reset_background_tasks()

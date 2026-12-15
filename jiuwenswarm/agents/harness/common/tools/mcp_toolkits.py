@@ -9,6 +9,7 @@ from weakref import WeakSet
 from openjiuwen.core.foundation.tool import Tool
 from openjiuwen.core.runner import Runner
 
+from jiuwenswarm.agents.harness.common.tools.background_tools import bash_kill, bash_output
 from jiuwenswarm.agents.harness.common.tools.command_tools import mcp_exec_command
 from jiuwenswarm.agents.harness.common.tools.trusted_search_tool_adapter import (
     mcp_free_search,
@@ -63,7 +64,7 @@ def _is_free_search_enabled() -> bool:
     )
 
 
-def get_mcp_tools() -> list[Tool]:
+def get_mcp_tools(*, sys_operation=None, agent_id: str = "") -> list[Tool]:
     """Return all MCP toolkit tools for registration in Runner."""
     tools = []
     refresh_paid_search_metadata()
@@ -72,10 +73,15 @@ def get_mcp_tools() -> list[Tool]:
     if _is_free_search_enabled():
         tools.append(mcp_free_search)
     tools.extend([mcp_fetch_webpage, mcp_exec_command])
+    if sys_operation is not None:
+        tools.append(bash_output)
+        tools.append(bash_kill)
     return tools
 
 
 __all__ = [
+    "bash_kill",
+    "bash_output",
     "mcp_free_search",
     "mcp_paid_search",
     "mcp_fetch_webpage",
