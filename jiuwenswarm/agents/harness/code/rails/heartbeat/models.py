@@ -178,7 +178,7 @@ class HeartbeatSchedule:
         return d
 
     @staticmethod
-    def from_dict(data: dict[str, Any], *, default_timezone: str = DEFAULT_TIMEZONE) -> "HeartbeatSchedule":
+    def from_dict(data: dict[str, Any], *, default_timezone: str = DEFAULT_TIMEZONE, check_calendar: bool = True) -> "HeartbeatSchedule":
         if not isinstance(data, dict):
             raise ValueError("schedule must be object")
         stype = str(data.get("type") or "").strip()
@@ -213,7 +213,7 @@ class HeartbeatSchedule:
                 default=default_timezone,
             )
             # 与普通 Cron 任务保持一致，支持 5 字段和 7 字段，并保留原表达式。
-            validate_cron_expression(cron_expr, timezone=tz)
+            validate_cron_expression(cron_expr, timezone=tz, check_calendar=check_calendar)
             return HeartbeatSchedule(
                 type=SCHEDULE_CRON,
                 cron_expr=cron_expr,
@@ -433,6 +433,7 @@ class HeartbeatJob:
         schedule = HeartbeatSchedule.from_dict(
             data.get("schedule") or {},
             default_timezone=job_timezone,
+            check_calendar=False,
         )
 
         enabled = _persisted_bool(data, "enabled", default=True)
