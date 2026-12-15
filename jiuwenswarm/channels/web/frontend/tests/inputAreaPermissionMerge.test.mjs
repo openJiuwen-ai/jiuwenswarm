@@ -1464,6 +1464,10 @@ for (const action of ['cancel', 'confirm']) {
         byId('chat-panel-perm-warning-title').textContent,
         i18n.t('chat.config.permission.fullAccessWarning.title'),
       );
+      // The app-market pane hides its surface for any open modal via
+      // `[role="dialog"][aria-modal="true"], dialog[open]`; the warning must stay
+      // discoverable to that detector or the right-side app covers the dialog (#8406).
+      assert.ok(byId('chat-panel-perm-warning-modal').matches('[role="dialog"][aria-modal="true"]'));
       await click(byId(`chat-panel-perm-warning-${action}`));
       assert.deepEqual(saved, action === 'confirm' ? [{ permissions_profile: 'full_access' }] : []);
       assert.equal(document.querySelector('[data-testid="chat-panel-perm-warning-modal"]'), null);
