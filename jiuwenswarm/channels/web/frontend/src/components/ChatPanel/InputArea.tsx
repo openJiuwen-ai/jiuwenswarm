@@ -1261,6 +1261,12 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const isInterruptible = isProcessing || isPaused || isGoalActive;
   const isAgentMode = mode === 'agent';
   const isTeamMode = mode === 'team';
+  // App editing creates a real session before the first prompt builds the team.
+  const canConfigureTeam = activeSessionId === NEW_CONVERSATION_ID || (
+    isTeamMode && activeSession?.message_count === 0 && loadedMsgLen === 0 &&
+    !activeSession.team_name && !activeSession.cron_id && !activeSession.agent_group_name &&
+    !organizationTeam && !isProcessing
+  );
   const isPtcMode = mode === 'ptc';
   const modeOptions = useMemo(() => getAgentModeOptions(ptcEnabled), [ptcEnabled]);
   const ptcDisabledReadOnly = isPtcMode && !ptcEnabled;
@@ -5687,7 +5693,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                   </span>
                 ) : null}
                 {!enterprise && (
-                  !isTeamMode || (activeSessionId === NEW_CONVERSATION_ID && !teamDispatchScheduled && !planActive)
+                  !isTeamMode || (canConfigureTeam && !teamDispatchScheduled && !planActive)
                 ) && (
                   <PermissionSelector
                     mode={mode}
@@ -5963,7 +5969,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                     disabled={isProcessing || composerDisabled} readOnly={!isDesignLanding} />
                 ) : <ChatModelSelector
                   disabled={
-                    isProcessing || composerDisabled || (!isAgentMode && activeSessionId !== NEW_CONVERSATION_ID)
+                    isProcessing || composerDisabled || (!isAgentMode && !canConfigureTeam)
                   }
                   includeModelGroups={!isDesignLanding}
                 />}
