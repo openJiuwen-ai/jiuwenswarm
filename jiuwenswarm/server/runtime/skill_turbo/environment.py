@@ -463,10 +463,13 @@ class SkillTurboEnvironment:
 
     def _resolve_tool_card(self, name: str) -> Any | None:
         card = self._tools.get(name)
+        if card is not None:
+            return card
+
         lookup = self._config.get("lookup_tool_card")
         session_id, request_id = self._mcp_request
-        if card is not None or not lookup or not session_id or not request_id:
-            return card
+        if not lookup or not session_id or not request_id:
+            return None
 
         from jiuwenswarm.common.mcp_config import get_request_scoped_mcp_registration
 
