@@ -316,7 +316,8 @@ def _mask_reviewer_assignment(match: re.Match[str], *, nested: bool = False) -> 
     value = match.group(0)[len(prefix):]
     if value == '"':
         return match.group(0)
-    if literal := _SINGLE_QUOTED.match(value):
+    literal = _SINGLE_QUOTED.match(value)
+    if literal is not None:
         # Single-quoted text is literal. A substitution after the quote can still run.
         value = "[redacted]" + value[literal.end():]
     quoted = value.startswith('"') and value.endswith('"')
