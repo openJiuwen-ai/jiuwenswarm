@@ -190,21 +190,25 @@ def _music_stem(ctx: NodeExecutionContext) -> str:
     return f"designer_music_{ctx.run_id}_{ctx.node_id}"
 
 
-def _audio_result(path: Path, message: str) -> NodeResult:
+def _audio_result(path: Path, message: str, *, warning: str = "") -> NodeResult:
     mime = _AUDIO_MIME.get(path.suffix.lower(), "audio/mpeg")
     return NodeResult(
         output_ref=file_output_ref(path, kind=NODE_TYPE_AUDIO, mime_type=mime),
         message=message,
+        warning=warning,
     )
 
 
 async def _silent_placeholder(ctx: NodeExecutionContext, *, duration: float, warning: str = "") -> NodeResult:
     reason = f"WARNING: {warning}" if warning else "no music API"
+    # A failed backend is a non-fatal fallback, not a completed generation:
+    # carry it on NodeResult.warning so the run record and canvas report it.
+    caveat = f"BGM generation failed: {warning} - using a silent track" if warning else ""
     dest = graph_workspace_dir(ctx.graph) / f"{_music_stem(ctx)}_{SILENT_MUSIC_PLACEHOLDER_TOKEN}.m4a"
     if await run_off_loop(partial(_synthesize_bed, dest, duration=duration, kind="music")):
-        return _audio_result(dest, f"music placeholder silent {duration:.0f}s ({reason})")
+        return _audio_result(dest, f"music placeholder silent {duration:.0f}s ({reason})", warning=caveat)
     _write_empty_music_placeholder(dest)
-    return _audio_result(dest, f"music placeholder empty file ({reason}; no ffmpeg)")
+    return _audio_result(dest, f"music placeholder empty file ({reason}; no ffmpeg)", warning=caveat)
 
 
 async def render_bgm(
