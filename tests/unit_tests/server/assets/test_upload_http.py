@@ -301,6 +301,19 @@ def test_discard_rejects_deeper_layout(workspace):
     assert nested.is_file()
 
 
+def test_discard_rejects_uuid_dir_itself(workspace):
+    # path 指向 uuid 子目录本身（而非其内的包文件）：拒绝且不删除目录内容
+    uuid_dir = staging.assets_upload_root() / "00000000000000000000000000000003"
+    uuid_dir.mkdir(parents=True)
+    staged = uuid_dir / "pack.zip"
+    staged.write_bytes(b"x")
+
+    status, result = _discard(json.dumps({"path": str(uuid_dir)}).encode("utf-8"))
+    assert status == 200
+    assert result == {"ok": True, "discarded": False}
+    assert staged.is_file() and uuid_dir.is_dir()
+
+
 def test_discard_empty_and_missing_path_field(workspace):
     status, result = _discard(json.dumps({"path": ""}).encode("utf-8"))
     assert status == 200
