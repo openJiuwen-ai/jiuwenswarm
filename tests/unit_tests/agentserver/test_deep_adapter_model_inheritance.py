@@ -93,18 +93,3 @@ def test_switching_model_does_not_change_existing_children_or_shared_cache(tmp_p
     assert third._react_agent._config.model_name == "think"
     assert initial.model_config.model_name == "think"
 
-
-def test_per_turn_override_reapplies_kimi_sampling(tmp_path):
-    adapter, initial, _, _ = _adapter(tmp_path)
-    selected = adapter._resolve_model_for_request(
-        SimpleNamespace(params={"model_name": "Kimi_K3.1_Pro_VE"})
-    )
-    adapter._apply_model_to_react_agent(
-        selected, model_name_override="Kimi_K3.1_Pro_VE"
-    )
-    effective = adapter._instance._deep_config.model
-    assert effective.model_config.model_name == "Kimi_K3.1_Pro_VE"
-    assert effective.model_config.temperature == 1.0
-    assert effective.model_config.top_p == 0.95
-    assert initial.model_config.temperature == 0.2
-

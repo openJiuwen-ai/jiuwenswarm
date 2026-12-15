@@ -354,7 +354,9 @@ from jiuwenswarm.common.mcp_config import (
 )
 from jiuwenswarm.common.mcp_call_timeout_patch import apply_mcp_call_timeout_patch
 from jiuwenswarm.common.mcp_register_failsoft_patch import apply_mcp_register_failsoft_patch
-from jiuwenswarm.common.reasoning_config import resolve_sampling_override
+from jiuwenswarm.common.kimi_sampling_patch import (
+    install_kimi_sampling_omission_patch,
+)
 from jiuwenswarm.common.reasoning_injector import build_reasoning_model_request_kwargs
 from jiuwenswarm.server.runtime.agent_adapter.sysop_builder import (
     build_filesystem_policy,
@@ -4185,6 +4187,7 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
         react_agent = getattr(self._instance, "_react_agent", None)
         if react_agent is None:
             return model
+        install_kimi_sampling_omission_patch()
         override = (model_name_override or "").strip() or None
         base_name = getattr(model.model_config, "model_name", None)
         effective_name = override or base_name
@@ -4192,17 +4195,6 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
         if override and override != base_name and request_config is not None:
             request_config = copy.copy(request_config)
             request_config.model_name = override
-            # Per-turn model selection bypasses build_reasoning_model_request_kwargs,
-            # so re-apply endpoint/model-specific sampling rules for the effective
-            # model instead of inheriting the base model's sampling values.
-            sampling = resolve_sampling_override(
-                getattr(model.model_client_config, "api_base", "")
-                or getattr(model.model_client_config, "base_url", ""),
-                effective_name,
-            )
-            if sampling:
-                request_config.temperature = sampling["temperature"]
-                request_config.top_p = sampling["top_p"]
             model = TraceAwareModel(
                 model_client_config=model.model_client_config,
                 model_config=request_config,

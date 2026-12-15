@@ -4,12 +4,14 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from jiuwenswarm.common.kimi_sampling_patch import (
+    install_kimi_sampling_omission_patch,
+)
 from jiuwenswarm.common.reasoning_config import (
     LEVEL_MAPPING,
     ReasoningEffort,
     normalize_reasoning_level,
     resolve_reasoning_target,
-    resolve_sampling_override,
 )
 
 
@@ -85,12 +87,6 @@ def inject_reasoning_params(
     model_config_dict = _model_config_to_dict(model_config_obj)
     level = normalize_reasoning_level(model_config_dict.get("reasoning_level"))
     runtime_model_config = _runtime_config_copy(model_config_dict)
-    override = resolve_sampling_override(
-        model_client_config.get("api_base") or model_client_config.get("base_url"),
-        model_client_config.get("model_name") or model_client_config.get("model"),
-    )
-    if override:
-        runtime_model_config.update(override)
     if level is None:
         return runtime_model_config
 
@@ -135,6 +131,7 @@ def build_reasoning_model_request_kwargs(
     model_config_obj: Any,
     model_name: str,
 ) -> dict[str, Any]:
+    install_kimi_sampling_omission_patch()
     effective_model_name = _resolve_model_name(model_name, model_config_obj)
     reasoning_client_config = dict(model_client_config or {})
     if effective_model_name:

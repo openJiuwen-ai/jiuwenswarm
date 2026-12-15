@@ -44,9 +44,9 @@ def _parse_api_base(api_base: str | None):
     return urlparse(value)
 
 
-# Kimi models reject any other sampling values. Match both official endpoints
-# and the model ID because aggregators such as DashScope and Volcengine Ark
-# expose Kimi models under their own namespaces.
+# Kimi models pin or reject sampling values. Omit temperature/top_p entirely
+# for official endpoints and for aggregators that expose Kimi under their own
+# model IDs; the backend then applies its own sampling defaults.
 SAMPLING_OVERRIDE_RULES: dict[str, dict[str, float]] = {
     "api.moonshot.cn": {"temperature": 1.0, "top_p": 0.95},
     "api.kimi.com": {"temperature": 1.0, "top_p": 0.95},
@@ -59,16 +59,17 @@ SAMPLING_OVERRIDE_RULES: dict[str, dict[str, float]] = {
 _KIMI_MODEL_PATTERN = re.compile(r"^kimi(?:[-_.\s]|$)")
 
 
-def resolve_sampling_override(
+def is_kimi_sampling_target(
     api_base: str | None,
     model_name: str | None = None,
-) -> dict[str, float] | None:
-    """Return the required sampling parameters for Kimi endpoints/models."""
+) -> bool:
+    """Return whether temperature/top_p must be omitted for this request."""
     host = (_parse_api_base(api_base).hostname or "").lower()
     normalized_model = str(model_name or "").strip().lower().rsplit("/", 1)[-1]
-    if host in SAMPLING_OVERRIDE_RULES or _KIMI_MODEL_PATTERN.match(normalized_model):
-        return {"temperature": 1.0, "top_p": 0.95}
-    return None
+    return (
+        host in SAMPLING_OVERRIDE_RULES
+        or _KIMI_MODEL_PATTERN.match(normalized_model) is not None
+    )
 
 
 def resolve_reasoning_provider_kind(
@@ -136,5 +137,5 @@ __all__ = [
     "normalize_reasoning_level",
     "resolve_reasoning_provider_kind",
     "resolve_reasoning_target",
-    "resolve_sampling_override",
+    "is_kimi_sampling_target",
 ]
