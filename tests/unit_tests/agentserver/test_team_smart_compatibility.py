@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 from openjiuwen.agent_teams.runtime.gate import InteractGate
 from openjiuwen.agent_teams.spawn.inprocess_handle import InProcessSpawnHandle
+from openjiuwen.harness.security.permission_engine.core import PermissionEngine
 
 from jiuwenswarm.agents.harness.team.team_manager import TeamManager
 from jiuwenswarm.agents.harness.team.rails.team_smart_permission_rail import TeamSmartPermissionSession
@@ -422,7 +423,6 @@ class _LockMember:
         import json
         from openjiuwen.core.foundation.llm import ToolCall
         from openjiuwen.core.single_agent.rail.base import ToolCallInputs
-        from openjiuwen.harness.security import PermissionEngine
 
         from jiuwenswarm.agents.harness.common.rails.permissions.auto_decision import terminal_internal_route
         from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue_rail import (
