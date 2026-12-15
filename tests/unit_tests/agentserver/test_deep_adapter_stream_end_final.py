@@ -544,7 +544,7 @@ async def test_pause_on_tool_call_records_one_final_per_text_segment(monkeypatch
 def retry_then_answer(request):
     retry = {"type": "llm_output", "payload": {
         "retrying": True, "attempt": 1, "max_attempts": 10,
-        "content": "[Retry 1/10] ReadTimeout: private diagnostic",
+        "content": "[Retry 1/10] ReadTimeout: waited 45s\nprivate diagnostic",
     }}
     answer = SimpleNamespace(type="llm_output", payload={"content": "Recovered"})
     return [SimpleNamespace(**retry) if request.param == "sdk" else retry, answer]
@@ -582,4 +582,4 @@ async def test_nonstreaming_failure_does_not_return_raw_dict_diagnostics(monkeyp
     result = await adapter.process_message_impl(request, {"query": "你好"})
 
     assert not result.ok
-    assert result.payload["error"] in {"Model request timed out", "模型请求超时"}
+    assert result.payload["error"] == "ReadTimeout"
