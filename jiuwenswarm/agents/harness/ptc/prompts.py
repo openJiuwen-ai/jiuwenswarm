@@ -30,12 +30,14 @@ This session runs in **PTC mode**. Instead of invoking individual tools one roun
 
 ## 2. Script Execution Strategy
 - **Batch full phases into one script**: Avoid using `run_code` as a single-step REPL with 1–2 tool calls per turn. Chain fetch → parse → filter → compute → aggregate inside one script so each turn completes a meaningful phase.
-- **Parallelize independent I/O with `Promise.all` (cap 8)**: Never loop sequentially (`for (...) { await tools... }`) over multiple independent files, URLs, or MCP/API requests. Process them in concurrent batches of up to 8:
+- **Parallelize independent I/O with `helpers.mapConcurrent` (cap 8)**: Use the frozen helper for bounded, fault-isolated fan-out instead of handwritten `for` + `Promise.all` loops:
   ```js
-  const out = [];
-  for (let i = 0; i < items.length; i += 8) {
-    out.push(...await Promise.all(items.slice(i, i + 8).map(item => tools.read_file({ file_path: item }))));
-  }
+  const { ok, failed } = await helpers.mapConcurrent(
+    items,
+    item => tools.read_file({ file_path: item }),
+    8
+  );
+  return { count: ok.length, failed, sample: helpers.preview(ok[0]?.value) };
   ```
 - **Filter and aggregate inside JS (never dump raw payloads)**: Do NOT `console.log` raw full files, raw HTML, long directory listings, or raw `tool_search` outputs. Extract only matched lines, counts, or compact JSON summaries before printing or returning (outer return budget: 24 KB; single tool result cap: 4 MB — paginate large file reads). If an earlier run spilled to `ptc_outputs/*.log`, read and extract only the needed fields inside JS rather than printing the log back verbatim.
 - **Use `yield_control()` for long workflows**: After completing a major phase, `console.log` a concise checkpoint and call `await yield_control()`, then continue or abort early with `wait_code(run_id)`.
@@ -61,12 +63,14 @@ _ZH_PROMPT_TEMPLATE = """# 程序化工具调用（PTC）
 
 ## 2. 脚本执行策略
 - **单脚本完成完整阶段**：避免把 `run_code` 当成每轮只调 1–2 个工具的单步 REPL；尽量在同一脚本内串完「获取 → 解析 → 过滤 → 计算 → 汇总」，减少无谓的 LLM 往返轮次。
-- **独立 I/O 务必用 `Promise.all` 分批并发（上限 8）**：对多个独立文件、URL 或 MCP/API 查询，**禁止**用 `for (...) { await tools... }` 逐个串行等待；按每批 ≤8 并发执行：
+- **独立 I/O 务必使用 `helpers.mapConcurrent`（上限 8）**：对多个独立文件、URL 或 MCP/API 查询，优先使用冻结 helper 做有界、逐项容错的并发，不要手写 `for` + `Promise.all` 样板：
   ```js
-  const out = [];
-  for (let i = 0; i < items.length; i += 8) {
-    out.push(...await Promise.all(items.slice(i, i + 8).map(item => tools.read_file({ file_path: item }))));
-  }
+  const { ok, failed } = await helpers.mapConcurrent(
+    items,
+    item => tools.read_file({ file_path: item }),
+    8
+  );
+  return { count: ok.length, failed, sample: helpers.preview(ok[0]?.value) };
   ```
 - **在 JS 内过滤与汇总（严禁打印原始大包）**：切勿把整份源码/日志文件、完整网页 HTML、长目录列表或 `tool_search` 原始结果直接 `console.log`；请先在脚本中提取命中行、计数或紧凑 JSON 摘要再打印或 `return`（外层返回预算 `24 KB`；单条工具返回上限 `4 MB`，大文件请按行号分页读取）。若前一次输出触发截断并落盘到 `ptc_outputs/*.log`，请在脚本中读取并仅提取所需字段，不要整文件原样打印回上下文。
 - **长流程善用 `yield_control()`**：完成一个阶段后 `console.log` 简明进度并调用 `await yield_control()`，随后通过 `wait_code(run_id)` 续等或早停纠偏。
@@ -145,6 +149,16 @@ _EN_STORE_GUIDANCE = (
     "on a stale stored copy. Keep this channel separate from `return` and `console.*`: "
     "only store values that a later script will load. Do not store values that no later "
     "script will load; return compact conclusions and never print the same raw data."
+    "\nExample when a later run needs the raw pages:\n"
+    "```js\n"
+    "const { ok, failed } = await helpers.mapConcurrent(\n"
+    "  urls,\n"
+    "  url => tools.fetch_webpage({ url }),\n"
+    "  8\n"
+    ");\n"
+    "await store(\"pages\", ok, \"load in a later run\");\n"
+    "return { fetched: ok.length, failed, sample: helpers.preview(ok[0]?.value, 400) };\n"
+    "```"
 )
 _ZH_STORE_GUIDANCE = (
     "\n- `await store(key, value, desc?)` / `await load(key)`：在当前会话的多次 `run_code` "
@@ -153,6 +167,16 @@ _ZH_STORE_GUIDANCE = (
     "抛错时提交；超时、取消、OOM 或遗漏 await 时整批丢弃。修改磁盘文件后必须重新读取，勿依赖旧的存储副本。"
     "该通道必须与 `return`、`console.*` 分离：只存储后续脚本会 `load` 的值；不要存储后续脚本不会 `load` 的值；"
     "`return` 紧凑结论，不要把同一份原始数据再次打印。"
+    "\n如果后续脚本需要原始网页，可按下面方式保存全量结果并仅返回样本：\n"
+    "```js\n"
+    "const { ok, failed } = await helpers.mapConcurrent(\n"
+    "  urls,\n"
+    "  url => tools.fetch_webpage({ url }),\n"
+    "  8\n"
+    ");\n"
+    "await store(\"pages\", ok, \"供后续脚本 load\");\n"
+    "return { fetched: ok.length, failed, sample: helpers.preview(ok[0]?.value, 400) };\n"
+    "```"
 )
 
 _HELPERS_DECLARATIONS = """declare namespace helpers {

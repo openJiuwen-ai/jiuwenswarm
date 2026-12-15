@@ -683,11 +683,13 @@ def test_ptc_prompts_enforce_batching_concurrency_session_discovery_and_single_r
     en_desc = render_run_code_description(partition.high_freq_direct_cards, language="en")
     zh_desc = render_run_code_description(partition.high_freq_direct_cards, language="zh")
 
-    # C3: Promise.all concurrency batching guidance (cap 8)
+    # C3: Promise.all remains a runtime primitive, while the prompt steers models to frozen helpers.
     for text in (en_prompt, zh_prompt, en_desc, zh_desc):
         assert "Promise.all" in text
-    assert "items.slice(i, i + 8)" in en_prompt
-    assert "items.slice(i, i + 8)" in zh_prompt
+    assert "helpers.mapConcurrent" in en_prompt
+    assert "helpers.mapConcurrent" in zh_prompt
+    assert "items.slice(i, i + 8)" not in en_prompt
+    assert "items.slice(i, i + 8)" not in zh_prompt
 
     # C4: Coarse-grained phases & anti-raw-dump / spill extraction rules
     assert "single-step REPL" in en_prompt
@@ -699,6 +701,8 @@ def test_ptc_prompts_enforce_batching_concurrency_session_discovery_and_single_r
     for text in (en_prompt, zh_prompt, en_desc, zh_desc):
         assert "helpers.mapConcurrent" in text
         assert "helpers.preview" in text
+    assert "await store(\"pages\"" in en_prompt
+    assert "await store(\"pages\"" in zh_prompt
     assert "Do not store values that no later script will load" in en_prompt
     assert "不要存储后续脚本不会 `load` 的值" in zh_prompt
     assert "Never print raw tool/file/web data" in en_desc
