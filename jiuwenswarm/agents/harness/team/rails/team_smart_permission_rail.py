@@ -17,10 +17,14 @@ from typing import Any
 from uuid import uuid4
 
 from openjiuwen.agent_teams.constants import USER_PSEUDO_MEMBER_NAME
+from openjiuwen.agent_teams.context import get_session_id
 from openjiuwen.agent_teams.experts import get_process_expert_catalog
 from openjiuwen.agent_teams.harness import HarnessState, NativeHarness
+from openjiuwen.agent_teams.interaction.router import parse_mention
+from openjiuwen.agent_teams.schema.status import TaskStatus
 from openjiuwen.agent_teams.spawn.inprocess_handle import InProcessSpawnHandle
 from openjiuwen.agent_teams.team_workspace.models import WorkspaceMode
+from openjiuwen.agent_teams.team_workspace.session_file_store import CONTENT_IN_FILE
 from openjiuwen.agent_teams.team_workspace.tools import WorkspaceMetaTool
 from openjiuwen.agent_teams.tools.tool_async import AsyncTaskCancelTool, AsyncTaskOutputTool, AsyncTasksListTool
 from openjiuwen.agent_teams.tools.tool_expert import (
@@ -730,6 +734,33 @@ class _TeamPolicyEvaluator(OpenJiuwenPolicyEvaluator):
         return True
 
 
+@dataclass(frozen=True)
+class _ReviewerTask:
+    """Keep the task identity local to this approval attempt."""
+
+    task_id: str
+    revision: int
+    title: str
+    content: str
+
+    @property
+    def evidence(self) -> dict[str, str]:
+        result = {"title": self.title}
+        if self.content:
+            result["content"] = self.content
+        return result
+
+
+def _task_text(value: Any, limit: int | None = None) -> str:
+    if not isinstance(value, str) or not value.strip() or value == CONTENT_IN_FILE:
+        return ""
+    try:
+        size = len(value.encode("utf-8"))
+        return value if limit is None or size <= limit else ""
+    except UnicodeError:
+        return ""
+
+
 class _TeamPermissionBase(JiuwenSwarmPermissionInterruptRail):
     def __init__(self, *, config: dict, tool_names: Any, llm: Any, model_name: Any,
                  host: Any, exact_persist_callback: Any, scope: _MemberScope) -> None:
@@ -746,6 +777,97 @@ class _TeamPermissionBase(JiuwenSwarmPermissionInterruptRail):
             config=config, tool_names=tool_names, llm=llm, model_name=model_name,
             host=replace(host, permission_scene_hook=scene), exact_persist_callback=exact_persist_callback,
         )
+
+    async def reviewer_current_task(self, ctx: Any) -> _ReviewerTask | None:
+        """Read a single observed assignment from the verified member's own board."""
+        scope = self.scope
+        if scope.role != "teammate" or not self.reviewer_team_context(ctx):
+            return None
+        manager = getattr(scope.backend, "task_manager", None)
+        if (manager is None or get_session_id() != scope.session.session_id
+                or manager.team_name != scope.session.team_name or manager.member_name != scope.member_name):
+            return None
+        status = TaskStatus.IN_PROGRESS.value
+        try:
+            tasks = await asyncio.wait_for(
+                manager.get_tasks_by_assignee(scope.member_name, status=status), timeout=0.2,
+            )
+        except AbortError:
+            raise
+        except Exception:
+            # A board read is optional. Binding errors outside this read must propagate.
+            tasks = []
+        if not self.reviewer_team_context(ctx):
+            _stop("member_binding_invalid")
+        if (len(tasks) != 1 or get_session_id() != scope.session.session_id
+                or scope.backend.task_manager is not manager):
+            return None
+        task = tasks[0]
+        if (task.team_name != scope.session.team_name or task.assignee != scope.member_name
+                or task.status != status or not task.task_id
+                or not isinstance(task.revision, int) or task.revision < 0
+                or task.observed_revision != task.revision):
+            return None
+        title = _task_text(task.title, 256)
+        if not title:
+            return None
+        return _ReviewerTask(task.task_id, task.revision, title, _task_text(task.content))
+
+    def reviewer_team_context(self, ctx: Any) -> dict[str, Any] | None:
+        """Describe this verified invocation without deciding its permission scope."""
+        scope = self.scope
+        current = _CURRENT_CALL.get()
+        if ctx is None or current is None or current[0] is not scope or current[1] is not ctx:
+            return None
+        if not scope.verified or ctx.agent is not scope.agent.react_agent:
+            return None
+        binding = getattr(ctx, _BINDING, None)
+        if not isinstance(binding, dict):
+            return None
+        name = ctx.inputs.tool_name
+        if ctx.inputs.tool_call.name != name:
+            return None
+        scope.check_binding(binding, name)
+        args = extract_call_goal(self.parse_tool_args(ctx.inputs.tool_call))[1]
+        scope.freeze(ctx, name, args)
+        names = {member.member_name for member in scope.session.members.values()}
+        context = scope.session.context
+        hints = []
+        for index, turn in enumerate(context.trusted_turns):
+            addressed_to = "unspecified"
+            if turn.request_id == context.request_id and turn.kind != RootIntentTurnKind.ASK_USER_CLARIFICATION:
+                mention = parse_mention(turn.text)
+                if (mention is not None and mention[0] in names
+                        and parse_mention(mention[1]) is None):
+                    addressed_to = mention[0]
+            hints.append({"turn_index": index, "addressed_to": addressed_to})
+        result = {
+            "execution_member": {"name": scope.member_name, "role": scope.role},
+            "trusted_turn_delivery_hints": hints,
+        }
+        if name != "send_message":
+            return result
+        recipient = {"kind": "unresolved"}
+        result["recipient"] = recipient
+        tool = binding["target"][1]
+        evaluator = scope.group.permission_rail.policy_evaluator
+        if (type(tool) is not SendMessageTool or type(evaluator) is not _TeamPolicyEvaluator
+                or evaluator.scope is not scope or not evaluator._has_team_binding(tool, SendMessageTool)):
+            return result
+        target = args.get("to")
+        targets = args.get("targets")
+        if target is not None:
+            if targets is not None and not _targets_repeat_to(target, targets):
+                return result
+            targets = [target]
+        if not isinstance(targets, list) or len(targets) != 1:
+            return result
+        target = targets[0]
+        if target == USER_PSEUDO_MEMBER_NAME:
+            recipient.update(kind="current_team_user")
+        elif isinstance(target, str) and target in names:
+            recipient.update(kind="named_team_member", targets=[target])
+        return result
 
     async def _first_permission_check(self, tool_name: str, normalized_name: str,
                                       tool_args: dict, session_id: str | None) -> Any:
