@@ -2,6 +2,8 @@
 
 A2UI is an optional generated UI capability in JiuwenSwarm, natively supported only by the Web channel. It lets an agent return standardized UI messages for forms, confirmations, structured details, comparisons, and similar workflows, then lets the Web frontend render those messages as interactive components.
 
+> **Audience**: end users only need the [Configuration](#configuration) section; module layout, end-to-end flow, dependency, and test sections are for developers.
+
 ## Module Location
 
 Backend A2UI code lives under `jiuwenswarm/server/runtime/a2ui/`. The capability belongs to the AgentServer runtime response path and is not a top-level shared package under `jiuwenswarm/`.
@@ -15,7 +17,7 @@ Frontend rendering code lives under `jiuwenswarm/channels/web/frontend/src/featu
 | `server/runtime/a2ui` | Backend A2UI implementation | Config parsing, Web channel policy, protocol prompts, response parsing, schema validation, repair/finalization |
 | `agents/harness/common/rails` | Response prompt rail | Inject the A2UI runtime prompt only for Web channel requests when enabled; remove it for non-Web channels or when disabled |
 | `server/runtime/agent_adapter` | Agent input/output adapter | Convert A2UI client events into model-readable prompts and finalize complete assistant responses only for the Web channel |
-| `gateway/message_handler` | Message output path | Keep a compatibility hook; non-Web channels do not run A2UI fallback or renderer logic |
+| `agent_gateway/message_handler` (agent-gateway repo) | Message output path | Keep a compatibility hook; non-Web channels do not run A2UI fallback or renderer logic |
 | `gateway/channel_manager/web` | Web config API | Expose the A2UI top-level toggle without exposing protocol internals |
 | `channels/web/frontend/src/features/a2ui` | Web A2UI feature | Parse `<a2ui-json>` blocks, register renderers, render components, wrap action events, fill visible choice defaults |
 | `channels/web/frontend/src/hooks/useWebSocket.ts` | Generic transport hook | Provide `sendStructuredChatContent` without importing A2UI feature code |
@@ -54,7 +56,7 @@ A2UI is disabled by default. It must be explicitly enabled before the Web channe
 
 `non_web_fallback_enabled` is kept only for compatibility with older configs. A2UI is currently Web-only, so non-Web channels always bypass A2UI.
 
-Legacy `JIUWENCLAW_A2UI_*` environment variables are not supported after this PR update on June 4, 2026. Use the `JIUWENSWARM_A2UI_*` prefix for all A2UI runtime overrides.
+Legacy `JIUWENCLAW_A2UI_*` environment variables have been removed; use the `JIUWENSWARM_A2UI_*` prefix for all A2UI runtime overrides.
 
 ## Dependency Versioning
 
