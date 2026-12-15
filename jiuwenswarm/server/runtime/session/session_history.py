@@ -78,8 +78,11 @@ def _is_turn_opening_user_record(record: dict[str, Any]) -> bool:
     role = record.get("role")
     if role not in ("user", "human"):
         return False
-    payload = record.get("event_payload") if isinstance(record.get("event_payload"), dict) else record
-    for source in (record, payload):
+    payload = record.get("event_payload")
+    sources = [record]
+    if isinstance(payload, dict) and payload is not record:
+        sources.append(payload)
+    for source in sources:
         if source.get("supplemental_input") or source.get("is_supplemental_input"):
             return False
     return True
