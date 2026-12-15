@@ -42,7 +42,12 @@ _COST_LEADER_CN = """\
    关键节点（初稿、提交前）再集中校验，不为每次小改全量重验。
 4. 汇总只基于成员摘要与文件路径合并，不重读全量原文；非关键缺口不追加新检索。
 5. 启人或做高成本动作前默想：必须？输入最小？输出限短？是否重复？并行是否值得？过程不输出。
-   计划里可用一行：「成本策略：最小拆分/最小上下文/短回传/避免重复」。"""
+   计划里可用一行：「成本策略：最小拆分/最小上下文/短回传/避免重复」。
+
+【最小交付】
+- 拆任务与写 DoD 时：只要求用户原始需求 / 任务卡点名的产物与字段；禁止把「更完整 API」、
+  题外 validation_report、平行设计说明写进通过条件。
+- 验收以可见契约为准；契约须回指用户原始需求，且契约 ⊆ 真源。"""
 
 _COST_LEADER_EN = """\
 # Team cost discipline (leader)
@@ -90,7 +95,14 @@ accept — do not finish the work yourself.
 5. Before starting a member or a high-cost action, silently ask: necessary?
    minimal input? short output? duplicate? is parallel worth it? Do not print
    the checklist. Optionally one plan line: "cost strategy: minimal split /
-   minimal context / short returns / no duplication"."""
+   minimal context / short returns / no duplication".
+
+【Minimal delivery】
+- When splitting work and writing DoD: require only paths/fields named by the
+  user request / task card; do not put "richer APIs", extra validation_report,
+  or parallel design docs into pass criteria.
+- Acceptance follows the visible contract; the contract must point back to the
+  user request and stay a subset of that request."""
 
 _COST_MEMBER_CN = """\
 # 团队成本意识（成员）
@@ -110,7 +122,12 @@ _COST_MEMBER_CN = """\
 2. 新建优先一次 write_file；多处修改先收齐再一次 edit_file（hunks）或 write_file。
    无新任务/新证据时，不对同一文件反复 read/edit 打磨。
 3. 复用已有材料；失败只带短诊断再试，有上限；不要把全量失败输出透传给 leader
-   或其他人。"""
+   或其他人。
+
+【最小交付】
+- 只实现本任务 content 约定的路径与字段；交付集合 ⊆ 题面/契约。
+- 禁止另起平行 API、题外报告或自造评分文件当作交付；无新要求不扩 scope。
+- 需要「额外文件」须 Leader 改任务契约后再做。"""
 
 _COST_MEMBER_EN = """\
 # Team cost discipline (member)
@@ -136,7 +153,14 @@ the coordinator, but you own this loop's cost.
    edit_file (hunks) or write_file. Without a new task or new evidence, do not
    repeatedly read/edit the same file for polish.
 3. Reuse existing materials; on failure retry with a short diagnosis and a
-   bound; do not forward full failure dumps to the leader or others."""
+   bound; do not forward full failure dumps to the leader or others.
+
+【Minimal delivery】
+- Implement only paths and fields in this task's content; deliverable set ⊆
+  the user request / contract.
+- Do not invent parallel APIs, extra reports, or grader files as deliverables;
+  do not expand scope without a new requirement.
+- Extra files require the Leader to revise the task contract first."""
 
 
 def normalize_team_role(role: str | None) -> str:
