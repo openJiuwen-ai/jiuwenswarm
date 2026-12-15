@@ -79,6 +79,7 @@ import {
   combineLoadedAgentCatalogs,
   findFirstPreviewableFile,
   mergeAgentDetailWithCatalog,
+  resolveVisibleCategory,
 } from '../node_modules/.cache/agent-management/viewModel.js';
 import {
   advancePendingInstallQueue,
@@ -896,20 +897,26 @@ test('plaza search keeps only server-filtered marketplace hits without leaking u
   const matchedMarketplace = [installedMatchingHub, uninstalledMatchingHub];
 
   const duringSearch = combineLoadedAgentCatalogs(matchedMarketplace, mineCatalog, 'Python');
-  const searchView = buildCatalogViewModel(duringSearch.plazaCatalog, {
+  const searchCategories = collectCategories(duringSearch.catalog.map((item) => item.category));
+  assert.deepEqual(
+    searchCategories,
+    ['Engineering'],
+    'plaza categories during search reflect only matching experts',
+  );
+  // User previously selected "Finance", then searched "Python" (only "Engineering" matches):
+  // stale category must reset so matching search hits are not filtered out to an empty list.
+  const effectiveCategory = resolveVisibleCategory('Finance', searchCategories);
+  assert.equal(effectiveCategory, '');
+  assert.equal(resolveVisibleCategory('Engineering', searchCategories), 'Engineering');
+  const searchView = buildCatalogViewModel(duringSearch.catalog, {
     scope: 'catalog',
-    category: '',
+    category: effectiveCategory,
     query: '',
   });
   assert.deepEqual(
     searchView.items.map((item) => item.id),
     ['hub-installed-match', 'hub-uninstalled-match'],
     'only server-matched marketplace results appear in plaza search',
-  );
-  assert.deepEqual(
-    collectCategories(duringSearch.plazaCatalog.map((item) => item.category)),
-    ['Engineering'],
-    'plaza categories during search reflect only matching experts',
   );
   assert.ok(
     duringSearch.lookupCatalog.some((item) => item.id === 'local-custom')
@@ -918,7 +925,7 @@ test('plaza search keeps only server-filtered marketplace hits without leaking u
   );
 
   const noMatchSearch = combineLoadedAgentCatalogs([], mineCatalog, 'nonexistent-keyword');
-  const emptyView = buildCatalogViewModel(noMatchSearch.plazaCatalog, {
+  const emptyView = buildCatalogViewModel(noMatchSearch.catalog, {
     scope: 'catalog',
     category: '',
     query: '',
@@ -930,7 +937,7 @@ test('plaza search keeps only server-filtered marketplace hits without leaking u
     mineCatalog,
     '   ',
   );
-  const fullView = buildCatalogViewModel(withoutSearch.plazaCatalog, {
+  const fullView = buildCatalogViewModel(withoutSearch.catalog, {
     scope: 'catalog',
     category: '',
     query: '',

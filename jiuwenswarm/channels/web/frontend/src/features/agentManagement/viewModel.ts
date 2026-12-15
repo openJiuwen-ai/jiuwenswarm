@@ -106,16 +106,16 @@ export function mergeAgentGroupDetailWithCatalog(
  *
  * - `lookupCatalog` merges both sources so detail lookups, card actions, and
  *   team member pickers can resolve both marketplace and local experts.
- * - `plazaCatalog` keeps only server-filtered marketplace hits while a plaza
- *   search query is active, preventing unrelated installed built-in/Hub experts
- *   from `mineCatalog` from leaking into plaza search results.
+ * - `catalog` keeps only server-filtered marketplace hits while a plaza search
+ *   query is active, preventing unrelated installed built-in/Hub experts from
+ *   `mineCatalog` from leaking into plaza search results.
  */
 export function combineLoadedAgentCatalogs(
   marketplaceCatalog: AgentCatalogItem[],
   mineCatalog: AgentCatalogItem[],
   query?: string,
 ): {
-  plazaCatalog: AgentCatalogItem[];
+  catalog: AgentCatalogItem[];
   lookupCatalog: AgentCatalogItem[];
 } {
   const lookupCatalog = Array.from(
@@ -123,9 +123,18 @@ export function combineLoadedAgentCatalogs(
   );
   const hasQuery = Boolean(query?.trim());
   return {
-    plazaCatalog: hasQuery ? [...marketplaceCatalog] : lookupCatalog,
+    catalog: hasQuery ? [...marketplaceCatalog] : lookupCatalog,
     lookupCatalog,
   };
+}
+
+/**
+ * Reset a selected category filter when narrowed catalog results (for example,
+ * during plaza search) no longer include that category tab.
+ */
+export function resolveVisibleCategory(selectedCategory: string, availableCategories: string[]): string {
+  if (!selectedCategory) return '';
+  return availableCategories.includes(selectedCategory) ? selectedCategory : '';
 }
 
 export function buildCatalogViewModel(

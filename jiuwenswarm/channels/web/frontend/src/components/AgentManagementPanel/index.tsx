@@ -54,6 +54,7 @@ import {
   isPreviewableFile,
   mergeAgentDetailWithCatalog,
   mergeAgentGroupDetailWithCatalog,
+  resolveVisibleCategory,
 } from '../../features/agentManagement';
 import { agentAccessDeniedCopyKey } from '../../features/agentManagement/accessDenied';
 import { clearAgentGroupUnavailable } from '../../features/agentManagement/agentGroupAvailability';
@@ -430,6 +431,11 @@ export function AgentManagementPanel({
     () => collectCategories(plazaCatalog.map((item) => item.category)),
     [plazaCatalog],
   );
+  useEffect(() => {
+    if (state.catalogStatus !== 'success') return;
+    const nextCategory = resolveVisibleCategory(category, categories);
+    if (nextCategory !== category) setCategory(nextCategory);
+  }, [categories, category, state.catalogStatus]);
   // 组目录侧 groupCatalog 已是 builtin+hub（buildGroupCatalogViewModel 在 catalog 作用域过滤），
   // 直接统计全部分类，保持与市场一致。
   const groupCategories = useMemo(
@@ -508,7 +514,7 @@ export function AgentManagementPanel({
       ]);
       if (requestScope !== catalogScope()) return;
       const cache = scheduleCatalogRefresh('agent-catalog', marketplaceCatalog.cache, () => { void loadCatalog(options); }, () => catalogRevisionRef.current === revision);
-      const { plazaCatalog: catalog, lookupCatalog } = combineLoadedAgentCatalogs(
+      const { catalog, lookupCatalog } = combineLoadedAgentCatalogs(
         marketplaceCatalog,
         mineCatalog,
         options.query,
@@ -1682,6 +1688,7 @@ export function AgentManagementPanel({
               installation={installationFilter}
               status={
                 !isMine &&
+                !query.trim() &&
                 !state.catalogError &&
                 catalogAwaitingItems(catalogView.totalItems, catalogCacheOf(state.catalog))
                   ? 'loading'
