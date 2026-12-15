@@ -194,6 +194,151 @@ const STORE_BOOTSTRAP_JS: &str = r#"
 })()
 "#;
 
+const HELPERS_BOOTSTRAP_JS: &str = r#"
+(function () {
+  const clamp = (value, fallback, maximum) => {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? Math.max(1, Math.min(maximum, Math.floor(parsed))) : fallback;
+  };
+  const compactError = (error) => ({
+    name: String(error && error.name || 'Error'),
+    message: String(error && error.message || error),
+    ...(error && error.code !== undefined ? {code: String(error.code)} : {}),
+    ...(error && error.retryable !== undefined ? {retryable: Boolean(error.retryable)} : {}),
+  });
+  const mapConcurrent = async (items, fn, concurrency = 8) => {
+    if (!Array.isArray(items)) throw new TypeError('helpers.mapConcurrent items must be an array');
+    if (typeof fn !== 'function') throw new TypeError('helpers.mapConcurrent fn must be a function');
+    const limit = clamp(concurrency, 8, 8);
+    const ok = [];
+    const failed = [];
+    let next = 0;
+    const worker = async () => {
+      while (true) {
+        const index = next++;
+        if (index >= items.length) return;
+        try {
+          ok.push({index, value: await fn(items[index], index)});
+        } catch (error) {
+          failed.push({index, item: items[index], error: compactError(error)});
+        }
+      }
+    };
+    await Promise.all(Array.from({length: Math.min(limit, items.length)}, worker));
+    ok.sort((left, right) => left.index - right.index);
+    failed.sort((left, right) => left.index - right.index);
+    return {ok: ok.map(entry => entry.value), failed};
+  };
+  const firstSuccess = async (fns) => {
+    if (!Array.isArray(fns) || fns.length === 0) {
+      throw new TypeError('helpers.firstSuccess requires at least one function');
+    }
+    const errors = [];
+    for (let index = 0; index < fns.length; index += 1) {
+      if (typeof fns[index] !== 'function') {
+        errors.push({index, error: {name: 'TypeError', message: 'Candidate is not a function'}});
+        continue;
+      }
+      try {
+        return await fns[index]();
+      } catch (error) {
+        errors.push({index, error: compactError(error)});
+      }
+    }
+    const aggregate = new Error('All helpers.firstSuccess candidates failed');
+    Object.defineProperty(aggregate, 'errors', {value: errors, enumerable: true, writable: false, configurable: false});
+    throw aggregate;
+  };
+  const parseResult = (raw) => {
+    let current = raw;
+    for (let depth = 0; depth < 4; depth += 1) {
+      if (typeof current === 'string') {
+        try {
+          current = JSON.parse(current);
+          continue;
+        } catch (_) {
+          return current;
+        }
+      }
+      if (current && typeof current === 'object' && typeof current.result === 'string') {
+        current = current.result;
+        continue;
+      }
+      return current;
+    }
+    return current;
+  };
+  const paginate = async (fetchPage, maxPages = 50) => {
+    if (typeof fetchPage !== 'function') throw new TypeError('helpers.paginate fetchPage must be a function');
+    const limit = Math.max(1, Math.min(50, Math.floor(Number(maxPages) || 50)));
+    const items = [];
+    let cursor;
+    let pages = 0;
+    let hasNext = true;
+    while (hasNext && pages < limit) {
+      const page = await fetchPage(cursor, pages);
+      pages += 1;
+      if (page && Array.isArray(page.items)) items.push(...page.items);
+      hasNext = Boolean(page && page.next !== undefined && page.next !== null && page.done !== true);
+      cursor = hasNext ? page.next : undefined;
+    }
+    return {items, pages, truncated: hasNext};
+  };
+  const extractUrls = (raw, limit = 10) => {
+    const maximum = Math.max(0, Math.min(1000, Math.floor(Number(limit) || 10)));
+    if (maximum === 0) return [];
+    let text;
+    if (typeof raw === 'string') text = raw;
+    else {
+      try { text = JSON.stringify(raw); } catch (_) { text = String(raw); }
+    }
+    const found = [];
+    const seen = new Set();
+    const matches = String(text || '').match(/https?:\/\/[^\s"'<>]+/g) || [];
+    for (const match of matches) {
+      const url = match.replace(/[),.;!?]+$/g, '');
+      if (!seen.has(url)) {
+        seen.add(url);
+        found.push(url);
+        if (found.length >= maximum) break;
+      }
+    }
+    return found;
+  };
+  const preview = (value, maxChars = 1200) => {
+    const limit = Math.max(64, Math.min(12000, Math.floor(Number(maxChars) || 1200)));
+    const seen = new WeakSet();
+    const compact = (item, depth) => {
+      if (depth > 3) return '[depth truncated]';
+      if (typeof item === 'string') return item.length > limit ? `${item.slice(0, limit - 1)}…` : item;
+      if (item === null || typeof item !== 'object') return item;
+      if (seen.has(item)) return '[circular]';
+      seen.add(item);
+      if (Array.isArray(item)) {
+        return {length: item.length, sample: item.slice(0, 3).map(entry => compact(entry, depth + 1))};
+      }
+      const keys = Object.keys(item);
+      const result = {};
+      for (const key of keys.slice(0, 20)) result[key] = compact(item[key], depth + 1);
+      if (keys.length > 20) result.__truncated_keys = keys.length - 20;
+      return result;
+    };
+    const result = compact(value, 0);
+    let encoded;
+    try { encoded = JSON.stringify(result); } catch (_) { return '[unserializable]'; }
+    if (encoded.length <= limit) return result;
+    return {preview: encoded.slice(0, limit - 1), truncated: true};
+  };
+  const helpers = Object.freeze({mapConcurrent, firstSuccess, parseResult, paginate, extractUrls, preview});
+  Object.defineProperty(globalThis, 'helpers', {
+    value: helpers,
+    writable: false,
+    enumerable: true,
+    configurable: false,
+  });
+})()
+"#;
+
 fn throw_type_error<'s>(scope: &mut v8::PinScope<'s, '_>, msg: &str) {
     if let Some(text) = v8::String::new(scope, msg) {
         let err = v8::Exception::type_error(scope, text);
@@ -904,7 +1049,14 @@ where
         }
     }
 
-    // 4. Install frozen `console.{log,info,warn,error}`.
+    // 4. Install the frozen pure-JS helper namespace.
+    {
+        let source = v8::String::new(scope, HELPERS_BOOTSTRAP_JS).unwrap();
+        let script = v8::Script::compile(scope, source, None).unwrap();
+        let _ = script.run(scope);
+    }
+
+    // 5. Install frozen `console.{log,info,warn,error}`.
     {
         let console_obj = v8::Object::new(scope);
         for (idx, method) in [(0i32, "log"), (0i32, "info"), (1i32, "warn"), (2i32, "error")] {
@@ -924,7 +1076,7 @@ where
         }
     }
 
-    // 5. Install `yield_control()`.
+    // 6. Install `yield_control()`.
     {
         let tmpl = v8::FunctionTemplate::builder(yield_control_callback).build(scope);
         if let (Some(func), Some(key)) = (
@@ -938,7 +1090,7 @@ where
     let v8_init_ms = init_started.elapsed().as_secs_f64() * 1000.0;
     control.set_v8_init_ms(v8_init_ms);
 
-    // 6. Compile and evaluate the user body in the runtime-owned async wrapper.
+    // 7. Compile and evaluate the user body in the runtime-owned async wrapper.
     // If a model supplied another async IIFE, await it so its sub-calls remain
     // live until the returned promise settles.
     let wrapped = build_wrapped_script(code);

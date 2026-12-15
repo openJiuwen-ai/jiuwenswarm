@@ -180,6 +180,54 @@ async def test_store_disabled_does_not_create_store_directory(tmp_path, monkeypa
 
 
 @pytest.mark.asyncio
+async def test_frozen_helpers_cover_common_ptc_control_flow():
+    manager = PTCScriptRunManager(runtime=InProcessV8Runtime())
+    result = await manager.start_run(
+        "helpers-v1",
+        code="""
+        const mapped = await helpers.mapConcurrent([1, 2, 3], async (item) => {
+            if (item === 2) throw Object.assign(new Error("bad item"), {code: "ITEM_BAD"});
+            return item * 2;
+        }, 2);
+        const first = await helpers.firstSuccess([
+            async () => { throw new Error("first failed"); },
+            async () => 42,
+        ]);
+        const parsed = helpers.parseResult({result: '{"ok":true}'});
+        const pages = await helpers.paginate(async (_cursor, pageIndex) =>
+            pageIndex === 0 ? {items: [1, 2], next: "next"} : {items: [3], done: true}
+        );
+        const urls = helpers.extractUrls({text: "See https://example.com/a and https://example.com/b."}, 1);
+        const preview = helpers.preview({items: [1, 2, 3, 4, 5]}, 80);
+        const descriptor = Object.getOwnPropertyDescriptor(globalThis, "helpers");
+        return {
+            mapped,
+            first,
+            parsed,
+            pages,
+            urls,
+            preview,
+            frozen: Object.isFrozen(helpers),
+            writable: descriptor.writable,
+            configurable: descriptor.configurable,
+        };
+        """,
+        description="exercise frozen PTC helpers",
+        ctx=_ctx("helpers-v1", PTCConfig(enabled=True, store_enabled=False)),
+    )
+    assert result.ok is True
+    assert '"ok": [2, 6]' in result.rendered_text
+    assert '"message": "bad item"' in result.rendered_text
+    assert '"first": 42' in result.rendered_text
+    assert '"parsed": {"ok": true}' in result.rendered_text
+    assert '"pages": {"items": [1, 2, 3], "pages": 2, "truncated": false}' in result.rendered_text
+    assert '"urls": ["https://example.com/a"]' in result.rendered_text
+    assert '"frozen": true' in result.rendered_text
+    assert '"writable": false' in result.rendered_text
+    assert '"configurable": false' in result.rendered_text
+
+
+@pytest.mark.asyncio
 async def test_store_error_code_is_read_only(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "jiuwenswarm.agents.harness.ptc.store.session_store.get_agent_sessions_dir",

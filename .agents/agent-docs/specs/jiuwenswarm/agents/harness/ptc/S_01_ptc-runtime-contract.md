@@ -44,7 +44,7 @@ files:
 
 # PTC 模式主进程内嵌 V8 运行时、工具面与双通道历史契约
 
-最近一次修订：2026-12-14（对应设计 `D-20261202-1105-ptc-mode` P0 阶段实施及基准评测暴露的提示词/协议优化）。
+最近一次修订：2026-12-15（对应设计 `D-20261202-1105-ptc-mode` P0 阶段实施及基准评测暴露的提示词/协议优化）。
 
 ## 1. 模式矩阵与入口闸门
 
@@ -56,12 +56,13 @@ files:
 
 ## 2. 主进程内嵌 V8 运行时契约
 
-- 原生扩展模块为 `jiuwenswarm_ptc_v8`（源码位于 `packages/ptc-v8-native/`，基于 PyO3 + `rusty_v8`）。进程内仅初始化一次 V8 Platform，每次脚本执行在独立专用线程内创建独立 `v8::Isolate` 与 `v8::Context`，执行结束后彻底销毁 Isolate，脚本间不共享状态。
+- 原生扩展模块为 `jiuwenswarm_ptc_v8`（源码位于 `packages/ptc-v8-native/`，基于 PyO3 + `rusty_v8`）。进程内仅初始化一次 V8 Platform，每次脚本执行在独立专用线程内创建独立 `v8::Isolate` 与 `v8::Context`，执行结束后彻底销毁 Isolate，脚本间不共享用户局部状态。
 - 所有 `v8::Isolate` 执行、微任务泵送和等待均通过 `py.allow_threads` 释放 Python GIL，禁止阻塞宿主 `asyncio` 事件循环；原生与 Python 通过 `asyncio.Loop.call_soon_threadsafe` 异步桥接 `tools.*` 子调用。
 - 沙箱不注入 `require` / `import` / `process` / `fs` / `fetch` / `setTimeout` / `setInterval` / `WebAssembly` 等宿主 I/O 原语，仅暴露：
   - `tools.<name>(args)`：统一 `FunctionTemplate` 绑定，返回 JS `Promise`，底层通过 `Global<PromiseResolver>` 在宿主子调用完成后 resolve/reject；失败抛出带 `code` / `toolName` / `retryable` 属性的 `ToolCallError`。
   - `console.log` / `info` / `warn` / `error`：写入会话增量输出缓冲区。
   - `yield_control()`：主动让出检查点。
+  - 冻结的 `helpers`：提供 `mapConcurrent`（上限 8、逐项容错）、`firstSuccess`、`parseResult`、`paginate`（最多 50 页）、`extractUrls` 与 `preview`；helpers 只提供纯机制，不吞掉错误，逐项失败通过 `failed` 或聚合错误显式返回。
 - 三层内存防御：
   1. `v8::HeapLimits`：`initial=0`（V8 默认初始堆），`max=256 MB`（可配范围 `64–1024 MB`），配置 `add_near_heap_limit_callback`（默认 `+16 MB` 缓冲，可配 `4–64 MB`，触发时立即 `IsolateHandle::terminate_execution()`），OOM 返回 `MemoryLimitError` 而非中止宿主进程。
   2. `BoundedArrayBufferAllocator`：所有 `ArrayBuffer` / `TypedArray` 外部内存累计上限默认与 Isolate 内存上限对齐（可独立配置 `max_array_buffer_bytes`）；超限拒绝时返回空指针并经 `quota_rejected` 协同标志由 V8 抛可捕获的 JS `RangeError`（重复恶意分配超阈值仍由软终止拦截）。
@@ -87,4 +88,5 @@ files:
   1. `jiuwenswarm/server/runtime/session/session_history.py::_has_persistable_assistant_payload` 允许携带 dict `ptc_activity` 的 `chat.ptc_activity` 落盘，拒绝空壳事件。
   2. `jiuwenswarm/server/wire_truncate.py::_HISTORY_RESTORABLE_ASSISTANT_EVENT_TYPES` 包含 `chat.ptc_activity`，保障前端刷新可还原活动轨迹。
   3. `jiuwenswarm/server/runtime/session/query_messages.py::_NON_MESSAGES` 包含 `chat.ptc_activity`，且 `jiuwenswarm/agents/harness/common/session_ops_service.py::_build_context_messages_from_history` 冷恢复不注入 `chat.ptc_activity`，保证子调用细节零污染主对话 LLM 上下文。
-- 外层 `run_code` / `wait_code` 输出超过 `24 KB`（`24576` 字节）时自动落盘至 `<sessions_dir>/<session_id>/ptc_outputs/<run_id>.log`，外层结果仅返回头尾预览、落盘路径指引及防整文件原样回读提示（引导模型在脚本内只提取所需字段/命中行）。
+- 外层 `run_code` / `wait_code` 将 `store`/`load`、`return`、`console.*` 视为正交通道：大体积或跨脚本中间态只存储后续脚本会读取的数据，`return` 只返回紧凑结构化结论，`console.*` 只用于单行进度/短告警。模型可见 console 输出独立限制为默认 `3072` 字节；超过后先在 console 通道内截断并保留 `return`，若 console 与 return 经空白归一化或 JSON 规范化后等价则省略重复的 console 段。
+- 外层总输出超过 `24 KB`（`24576` 字节）时自动落盘至 `<sessions_dir>/<session_id>/ptc_outputs/<run_id>.log`，外层结果仅返回头尾预览、落盘路径指引及防整文件原样回读提示（引导模型在脚本内只提取所需字段/命中行）。

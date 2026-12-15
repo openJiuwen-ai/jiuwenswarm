@@ -695,6 +695,15 @@ def test_ptc_prompts_enforce_batching_concurrency_session_discovery_and_single_r
     assert "ptc_outputs/*.log" in en_prompt
     assert "ptc_outputs/*.log" in zh_prompt
 
+    # C8: store/load, return, and console are separate channels; helpers reduce fragile script boilerplate.
+    for text in (en_prompt, zh_prompt, en_desc, zh_desc):
+        assert "helpers.mapConcurrent" in text
+        assert "helpers.preview" in text
+    assert "Do not store values that no later script will load" in en_prompt
+    assert "不要存储后续脚本不会 `load` 的值" in zh_prompt
+    assert "Never print raw tool/file/web data" in en_desc
+    assert "严禁打印原始大包" in zh_desc
+
     # C5: Session-scoped discovery reuse (no mandatory same-script re-search)
     assert "In the **same script**, first call" not in en_prompt
     assert "必须在**同一脚本内**先调用" not in zh_prompt
@@ -773,17 +782,61 @@ async def test_active_run_exists_error_guides_single_script_promise_all():
     assert "wait_code(run_id)" in second.rendered_text
 
     await mgr.cleanup_session("sess-c6", reason="test_cleanup")
+
+
+def test_transformer_separates_console_budget_and_deduplicates_return(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.ptc.transformer.get_agent_sessions_dir",
+        lambda: tmp_path / "sessions",
+    )
+    transformer = PTCActivityTransformer(max_output_bytes=8_192, max_console_output_bytes=64)
+
+    duplicate, duplicate_truncated, duplicate_spill = transformer.format_outer_result(
+        status_label="Completed",
+        run_id="ptc_duplicate",
+        session_id="sess-output",
+        duration_seconds=0.1,
+        subcall_count=0,
+        console_delta='{"items":[1,2,3]}',
+        has_return_value=True,
+        return_value={"items": [1, 2, 3]},
+    )
+    assert "Console Output" not in duplicate
+    assert '"items": [1, 2, 3]' in duplicate
+    assert duplicate_truncated is False
+    assert duplicate_spill is None
+
+    bounded, bounded_truncated, bounded_spill = transformer.format_outer_result(
+        status_label="Completed",
+        run_id="ptc_console_cap",
+        session_id="sess-output",
+        duration_seconds=0.1,
+        subcall_count=0,
+        console_delta="x" * 1024,
+        has_return_value=True,
+        return_value={"count": 1},
+    )
+    assert "Console Output (truncated)" in bounded
+    assert "use return for the compact result" in bounded
+    assert '"count": 1' in bounded
+    assert bounded_truncated is False
+    assert bounded_spill is None
 def test_store_prompt_and_run_code_description_follow_the_feature_flag():
     cards = _sample_tool_cards()
     enabled_prompt = render_ptc_prompt_section(cards, language="en", store_enabled=True)
     enabled_description = render_run_code_description(cards, language="en", store_enabled=True)
     disabled_prompt = render_ptc_prompt_section(cards, language="en", store_enabled=False)
     disabled_description = render_run_code_description(cards, language="en", store_enabled=False)
+    disabled_input_description = build_run_code_input_params(
+        language="en", store_enabled=False
+    )["properties"]["code"]["description"]
 
     assert "await store(key, value, desc?)" in enabled_prompt
     assert "await load(key)" in enabled_description
     assert "store" not in disabled_prompt.lower()
     assert "load" not in disabled_description.lower()
+    assert "store only values" not in disabled_input_description.lower()
+    assert "script will load" not in disabled_input_description.lower()
 
 
 @pytest.mark.asyncio
