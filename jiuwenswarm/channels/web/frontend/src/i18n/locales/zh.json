@@ -1152,6 +1152,7 @@
       "generation": "多模态生成",
       "selectCapabilities": "请选择模型能力",
       "capabilityHint": "请仅勾选该模型实际支持的能力。",
+      "realtimeImageUnsupported": "豆包实时模型 1.2.6.1 不支持图像理解，请取消勾选该能力或选择其他模型版本。",
       "displayName": "模型展示名称",
       "displayNamePlaceholder": "默认使用模型名称，可自行修改",
       "nameInvalid": "请输入 1–100 个字符的模型展示名称",
