@@ -56,6 +56,8 @@ design_note: 让用户参考音频与普通画布节点一样可删除，并在 
 
 ## 验证
 
-- Backend checks passed on both branches (298 per branch with `--asyncio-mode=auto`). Regression cases cover repeated removal, edits to a survivor in the same patch, scene routing after portrait deletion, stale full saves, layout-only saves and music prompt precedence.
-- 前端：`npm run test:designer-store-save` 7/7（新增「删除参考节点清理其元数据与 Brief reference id」）、`npm run test:designer-materials` 6/6；`npm run test:designer-mentions` develop 7/7、0.2.11 6/6；两分支 `npm run build` 均通过。
-- 实机（MiniMax H3 实例 7366，分别以 `develop-UserAudioRefFix` 与 `UserAudioRefFix-0.2.11` 构建运行）：打开含 `bgm-15s.mp3` 参考的画布，初始画布参考节点与素材面板均显示上传音频；未填提示词重新生成仍复用上传音频（字节一致，保持默认契约）；通过节点工具栏写入提示词后重新生成得到新的 `designer_music_run_1fa943096672_n_music.wav`；手动删除参考节点并确认后，`metadata.user_references`、`user_reference_nodes`、参考节点/边、Brief `user_reference_ids` 与素材面板上传音频项全部清除，重载后仍保持删除；清空提示词再次生成仍得到新音乐而非上传音频拷贝。两分支探针 10 项检查全部通过。
+- The Designer unit suites passed on develop (306 backend, 27 frontend) and releases/0.2.11 (302 backend, 20 frontend). Both production frontend builds passed.
+- The focused music, composition and reference handler checks passed separately (59 develop, 55 release). They overlap the backend totals. Cases include mixed edits, repeated deletion, both deletion field names, stale saves and preserving scene routing after deleting a portrait.
+- The store forces a full save after deletion even if a layout save was queued. A regression test covers dragging a node and deleting two references in quick succession while the first save is pending.
+- Two fresh Design projects used an MP3 followed by a photo. The empty prompt reused the six-second upload. An explicit prompt produced a playable WAV while the MP3 was still attached. Deletion via chat with a retry (develop) and via the canvas (release) removed only the MP3. After reload the materials panel still showed the photo, the photo kept its original node ID and clearing the prompt produced another WAV.
+- MiniMax H3 generated three clips on develop and five on release. The music endpoint was a local vLLM-Omni mock. Both recomposed MP4s played to completion on their canvases. This verifies music routing and playback, not production music quality.
