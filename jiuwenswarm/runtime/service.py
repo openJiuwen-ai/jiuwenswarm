@@ -1903,6 +1903,17 @@ class AgentRuntime:
                             language=session_turn_language() or resolve_preferred_language(),
                         ),
                     )
+                    # The interrupt RPC has its own ID. Attribute the timeout
+                    # only to a chat actually reported as still running.
+                    if snapshot is not None:
+                        chat_ids = {
+                            item.request_id for item in snapshot.executions
+                            if item.execution_id in cancellation.timed_out
+                            and item.work_kind is SessionWorkKind.CHAT_STREAM
+                            and item.request_id
+                        }
+                        if len(chat_ids) == 1:
+                            payload["target_request_id"] = next(iter(chat_ids))
                     response = replace(response, payload=payload)
                 if team_paused and not cancellation_drained:
                     logger.warning(

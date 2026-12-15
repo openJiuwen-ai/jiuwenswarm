@@ -81,6 +81,19 @@ async def _close_stream(stream: AsyncIterator[Any] | None) -> None:
         await close()
 
 
+async def _close_cancelled_chat(stream: AsyncIterator[Any] | None, execution_id: str) -> None:
+    """Finish teardown before publishing cancellation, preserving the original error."""
+    try:
+        await _close_stream(stream)
+    except Exception:
+        # Retry a failed close once while the execution still owns the lane.
+        logger.warning("[Coordinator] retrying chat close: execution_id=%s", execution_id, exc_info=True)
+        try:
+            await _close_stream(stream)
+        except Exception:
+            logger.exception("[Coordinator] chat close failed: execution_id=%s", execution_id)
+
+
 class RuntimeSessionCoordinator:
     """Owns ephemeral execution state, not durable Session metadata/history."""
 
@@ -905,9 +918,10 @@ class RuntimeSessionCoordinator:
                     if agent_chat:
                         # A cancelled chat still owns its lane during adapter
                         # teardown. Publish idle only after that cleanup exits.
-                        closing, stream = stream, None
-                        await _close_stream(closing)
+                        await _close_cancelled_chat(stream, handle.execution_id)
                 finally:
+                    if agent_chat:
+                        stream = None
                     self._registry.mark_terminal(
                         handle, SessionExecutionState.CANCELLED, error=exc
                     )

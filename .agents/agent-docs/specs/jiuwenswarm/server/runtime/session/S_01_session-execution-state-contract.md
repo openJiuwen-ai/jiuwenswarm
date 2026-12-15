@@ -11,6 +11,10 @@ modules:
   - jiuwenswarm/server/supervisor
   - jiuwenswarm/channels/web/frontend
 files:
+  - jiuwenswarm/runtime/session/coordinator.py
+  - jiuwenswarm/runtime/session/work_scheduler.py
+  - jiuwenswarm/runtime/service.py
+  - jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts
   - jiuwenswarm/server/execution_state.py
   - jiuwenswarm/server/runtime/session/lifecycle.py
   - jiuwenswarm/server/runtime/session/session_history.py
@@ -109,7 +113,11 @@ Worker 实例，遵守 owner 围栏）对 active RUNNING 执行补投 waiting_fo
 **单 Agent 停止**。普通会话取消时，如果协调器仍有执行超时未退出，
 `chat.interrupt_result` 返回 `success=false`、`work_stopped=false`、
 `has_active_task=true` 和 `outcome=cancel_timeout`。Web 保留现有忙闲状态，
-由后续已提交的状态帧收尾。若空闲帧先到，延迟的超时回执不得重新开启本轮。
+由后续已提交的状态帧收尾。若超时执行能唯一定位到聊天请求，回执的
+`target_request_id` 标识该请求，和停止操作自身的 `request_id` 分开。
+空闲后或下一轮开始后，旧轮次的超时回执不得重新开启本轮或污染新轮提示。
+再次停止同一条正在取消的单 Agent 聊天流时，调度器继续等待原执行退出，
+不再次打断适配器清理，等待超时也不得提前宣布空闲。
 已取消的聊天流不得继续投递缓存或迟到的输出。清理完成后，即使读端停读且
 缓冲区已满，投递结束通知也不能占住会话执行通道。正常结束和失败仍按顺序
 交付先前已缓冲的内容和终止结果。
