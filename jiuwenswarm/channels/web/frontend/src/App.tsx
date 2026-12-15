@@ -135,6 +135,7 @@ import { normalizeTeamLeaderIdentity } from './features/teamLeaderIdentity';
 import { normalizeTeamGroupIdentity } from './features/teamGroupIdentity';
 import { useWebSocket, mergePersistedGoalCompletionMessages, resolveOutgoingMode, stampGoalObjectiveMessages, useResponsiveLayout, useResponsivePanelResize } from './hooks';
 import { webClient, webRequest } from './services/webClient';
+import { MODEL_LIST_RECOVERY_CODES, MODEL_LIST_RECOVERY_DELAYS_MS } from './services/modelCatalogRecovery';
 import { attachTeamSession, resetTeamAttachments } from './services/teamAttach';
 import type { WorkflowRun } from './components/teamArea/workflowTypes';
 import { useTeamPanelState } from './features/teamPanelState';
@@ -2660,16 +2661,30 @@ function AppContent({
   const handleModelsRefresh = useCallback(async () => {
     const revision = ++modelsRequestRevisionRef.current;
     const contextEpoch = browserClientCapabilities.getEpoch();
-    try {
-      const resp = await request<{ models: ModelEntry[]; active_model: string; model_groups?: unknown }>('models.list');
-      if (revision !== modelsRequestRevisionRef.current || contextEpoch !== browserClientCapabilities.getEpoch()) return;
-      if (resp?.models) {
-        setAvailableModels(resp.models, resp.active_model);
-      }
-      setAvailableModelGroups(parseModelGroups(resp?.model_groups));
-    } catch (error) {
-      if (revision === modelsRequestRevisionRef.current && contextEpoch === browserClientCapabilities.getEpoch()) {
-        console.warn('Failed to refresh models list:', error);
+    const isCurrent = () =>
+      revision === modelsRequestRevisionRef.current && contextEpoch === browserClientCapabilities.getEpoch();
+
+    for (let attempt = 0; isCurrent(); attempt += 1) {
+      try {
+        const resp = await request<{ models: ModelEntry[]; active_model: string; model_groups?: unknown }>('models.list');
+        if (!isCurrent()) return;
+        if (resp?.models) {
+          setAvailableModels(resp.models, resp.active_model);
+        }
+        setAvailableModelGroups(parseModelGroups(resp?.model_groups));
+        return;
+      } catch (error) {
+        if (!isCurrent()) return;
+        const code = (error as WebError | null)?.code;
+        const retryable = code === 'REQUEST_TIMEOUT' || (code !== undefined && MODEL_LIST_RECOVERY_CODES.has(code));
+        const delay = MODEL_LIST_RECOVERY_DELAYS_MS[attempt];
+        if (useSessionStore.getState().modelsLoaded || !retryable || delay === undefined) {
+          console.warn('Failed to refresh models list:', error);
+          return;
+        }
+        // Cold startup can time out before the Worker can answer model requests.
+        await new Promise<void>((resolve) => window.setTimeout(resolve, delay));
+        if (useSessionStore.getState().modelsLoaded) return;
       }
     }
   }, [request, setAvailableModelGroups, setAvailableModels]);
