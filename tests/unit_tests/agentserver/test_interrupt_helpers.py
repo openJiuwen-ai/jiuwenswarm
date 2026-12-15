@@ -19,7 +19,7 @@ from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import 
     merge_permission_trusted_dirs,
     resolve_permission_workspace_dir,
 )
-from jiuwenswarm.common.utils import (
+from jiuwenswarm.common.paths import (
     get_agent_workspace_dir,
     get_default_project_session_workspace_dir,
     get_default_project_workspace_dir,

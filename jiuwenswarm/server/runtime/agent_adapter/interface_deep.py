@@ -579,14 +579,16 @@ from jiuwenswarm.common.playwright_mcp_runtime import (
     resolve_playwright_mcp_launch,
     serialize_playwright_mcp_args,
 )
-from jiuwenswarm.common.utils import (
-    apply_free_search_runtime_defaults,
+from jiuwenswarm.common.paths import (
     get_agent_skills_dir,
     get_agent_workspace_dir,
     get_default_project_session_workspace_dir,
     get_env_file,
     get_project_skills_dirs,
     get_runtime_state_path,
+)
+from jiuwenswarm.common.utils import (
+    apply_free_search_runtime_defaults,
     mask_sensitive,
 )
 from jiuwenswarm.dotenv_early import load_dotenv_runtime
@@ -12673,7 +12675,7 @@ class JiuWenSwarmDeepAdapter:
     @staticmethod
     def _current_config_file_stamp() -> tuple[int, int] | None:
         """Return the on-disk config identity captured with a pending reload."""
-        from jiuwenswarm.common.utils import get_config_file
+        from jiuwenswarm.common.paths import get_config_file
 
 
         try:
@@ -13284,7 +13286,10 @@ class JiuWenSwarmDeepAdapter:
             configure_shared_skill_authorization,
         )
         from jiuwenswarm.agents.harness.common.rails.skill_authorization_rail import SkillAuthorizationRail
-        from jiuwenswarm.common.utils import get_agent_sessions_dir, get_builtin_skills_dir
+        from jiuwenswarm.common.paths import (
+            get_agent_sessions_dir,
+            get_builtin_skills_dir,
+        )
         from jiuwenswarm.runtime.run_permissions import overlay_run_permissions
 
         store = configure_shared_skill_authorization({})
@@ -24666,7 +24671,7 @@ class JiuWenSwarmDeepAdapter:
             return
         try:
             from jiuwenswarm.agents.harness.common.memory.dreaming import start_dreaming
-            from jiuwenswarm.common.utils import get_agent_sessions_dir
+            from jiuwenswarm.common.paths import get_agent_sessions_dir
 
             sessions_dir = str(get_agent_sessions_dir() or "")
             mode = getattr(self, "_dreaming_mode", "agent")

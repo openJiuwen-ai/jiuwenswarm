@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_gateway.common.protocol_ids import validate_session_id
-from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 
 
 def session_dir(session_id: str) -> Path:
@@ -27,7 +27,7 @@ def asset_roots(session_id: str) -> tuple[Path, ...]:
     The conversation's project, the agent workspace, and the conversation's
     uploads (images the user attached in the task pane).
     """
-    from jiuwenswarm.common.utils import get_agent_workspace_dir
+    from jiuwenswarm.common.paths import get_agent_workspace_dir
     from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
 
     metadata = get_session_metadata(session_id, enable_writeback=False) or {}

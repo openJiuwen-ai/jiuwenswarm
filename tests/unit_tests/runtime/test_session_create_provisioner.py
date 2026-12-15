@@ -14,6 +14,7 @@ from typing import Any, cast
 
 import pytest
 
+from jiuwenswarm.common import paths
 from jiuwenswarm.runtime import AgentRuntime, RuntimeStateError
 from jiuwenswarm.runtime.session_provisioner import (
     RuntimeSessionProvisioner,
@@ -115,10 +116,9 @@ def _install_product_hooks(
     target_is_team: bool = False,
     dispatch_error: BaseException | None = None,
 ) -> None:
-    from jiuwenswarm.common import utils
     from jiuwenswarm.server.runtime.session import session_metadata
 
-    monkeypatch.setattr(utils, "get_agent_sessions_dir", lambda: tmp_path)
+    monkeypatch.setattr(paths, "get_agent_sessions_dir", lambda: tmp_path)
     monkeypatch.setattr(
         session_metadata,
         "get_agent_sessions_dir",

@@ -258,7 +258,7 @@ def main() -> None:
         # The selected instance owns the data root; do not let a stale .env
         # redirect this stop command into another instance's workspace.
         os.environ["JIUWENSWARM_DATA_DIR"] = str(workspace)
-        from jiuwenswarm.common.utils import get_env_file
+        from jiuwenswarm.common.paths import get_env_file
 
         load_dotenv_runtime(get_env_file(), override=True)
         os.environ["JIUWENSWARM_DATA_DIR"] = str(workspace)

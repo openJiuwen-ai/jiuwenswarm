@@ -13,12 +13,12 @@ import pytest
 import pytest_asyncio
 from openjiuwen.core.events import Event, HandlerLevel, PackageMetadata, SessionContext
 
-from jiuwenswarm.common import utils
 from jiuwenswarm.extensions_v2 import assembly
 from jiuwenswarm.extensions_v2.event_types.session_queries import SESSION_QUERY_EVENTS, SessionQueryError
 from jiuwenswarm.extensions_v2.query_dispatch import current_query_origin
 from jiuwenswarm.server.runtime.session import session_history as history
 from .management.support import write_package
+from jiuwenswarm.common import paths
 
 USER_CODE = '''
 from jiuwenswarm.extensions_v2.event_types.session_queries import SessionQueryError
@@ -77,7 +77,7 @@ async def query_host(tmp_path, monkeypatch):
     monkeypatch.setattr(assembly, "resolve_install_dir", lambda: tmp_path / "installed")
     sessions = tmp_path / "sessions"
     sessions.mkdir()
-    monkeypatch.setattr(utils, "get_agent_sessions_dir", lambda: sessions)
+    monkeypatch.setattr(paths, "get_agent_sessions_dir", lambda: sessions)
     monkeypatch.setattr(history, "get_agent_sessions_dir", lambda: sessions)
     project = tmp_path / "project"
     project.mkdir()

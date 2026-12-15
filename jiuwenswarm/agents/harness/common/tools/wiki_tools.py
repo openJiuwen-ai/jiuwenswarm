@@ -34,7 +34,7 @@ from jiuwenswarm.common.kv_cache_affinity_config import (
     model_provider,
 )
 from jiuwenswarm.common.reasoning_injector import build_reasoning_model_request_kwargs
-from jiuwenswarm.common.utils import get_agent_workspace_dir
+from jiuwenswarm.common.paths import get_agent_workspace_dir
 
 
 logger = logging.getLogger(__name__)

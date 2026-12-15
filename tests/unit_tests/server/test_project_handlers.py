@@ -249,7 +249,7 @@ async def _drain_project_stops() -> None:
 def sessions_dir(tmp_path, monkeypatch):
     d = tmp_path / "sessions"
     d.mkdir()
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_agent_sessions_dir", lambda: d)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_agent_sessions_dir", lambda: d)
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.session.session_metadata.get_agent_sessions_dir",
         lambda: d,

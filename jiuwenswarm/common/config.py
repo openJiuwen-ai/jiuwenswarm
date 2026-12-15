@@ -44,12 +44,12 @@ from jiuwenswarm.common.model_config_validation import (
 from jiuwenswarm.common.observability_config import migrate_legacy_observability_config
 from jiuwenswarm.common.security.base_crypto import get_crypto_provider
 from jiuwenswarm.common.runtime_model_config import apply_runtime_model_config
-from jiuwenswarm.common.utils import (
+from jiuwenswarm.common.paths import (
     get_config_dir,
     get_config_file,
     get_gateway_config_file,
-    refresh_external_cli_state_sidecar,
 )
+from jiuwenswarm.common.utils import refresh_external_cli_state_sidecar
 
 logger = logging.getLogger(__name__)
 

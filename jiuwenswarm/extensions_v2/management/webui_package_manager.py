@@ -29,7 +29,7 @@ from jiuwenswarm.channels.web.webui_startup import (
     read_current_publication,
     read_publication_entries,
 )
-from jiuwenswarm.common.utils import get_user_workspace_dir
+from jiuwenswarm.common.paths import get_user_workspace_dir
 from jiuwenswarm.common.version import get_runtime_version
 from jiuwenswarm.extensions_v2.manifest_io import DOMAIN_WEBUI
 from jiuwenswarm.extensions_v2.webui.constants import SLOT_CATALOG

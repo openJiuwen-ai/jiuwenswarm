@@ -24,7 +24,7 @@ class AssetsManagement:
         host = self.host
         async with host._asset_publish_lock:
             if host._asset_publish_api is None:
-                from jiuwenswarm.common.utils import get_workspace_dir
+                from jiuwenswarm.common.paths import get_workspace_dir
                 from jiuwenswarm.server.runtime.marketplace.asset_publish_api import (
                     AssetPublishAPI,
                 )
@@ -54,7 +54,7 @@ class AssetsManagement:
             )
             available = False
         try:
-            from jiuwenswarm.common.utils import get_agent_workspace_dir
+            from jiuwenswarm.common.paths import get_agent_workspace_dir
             from jiuwenswarm.server.runtime.marketplace.hub_catalog_cache import (
                 start_hub_catalog_preload,
             )

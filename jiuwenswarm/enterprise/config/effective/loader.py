@@ -10,7 +10,7 @@ from typing import Any
 
 from jiuwenswarm.enterprise import is_enterprise
 from jiuwenswarm.common.schema.agent import AgentRequest
-from jiuwenswarm.common.utils import logger
+from jiuwenswarm.common.paths import logger
 
 from . import db_queries
 from .schemas import (

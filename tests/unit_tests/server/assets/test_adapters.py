@@ -34,7 +34,7 @@ def isolated_registry(monkeypatch):
 def workspace(tmp_path, monkeypatch):
     root = tmp_path / "ws"
     root.mkdir()
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_workspace_dir", lambda: root)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_workspace_dir", lambda: root)
     return root
 
 

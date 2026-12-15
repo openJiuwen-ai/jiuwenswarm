@@ -130,9 +130,7 @@ from jiuwenswarm.common.tool_ownership import (
     register_tool,
     unregister_tool,
 )
-from jiuwenswarm.common.utils import (
-    get_agent_workspace_dir,
-)
+from jiuwenswarm.common.paths import get_agent_workspace_dir
 from jiuwenswarm.server.runtime.agent_adapter.code_agent_rail import CodeAgentRail
 from jiuwenswarm.server.runtime.agent_adapter.code_graph_flags import (
     CodeGraphFlags,

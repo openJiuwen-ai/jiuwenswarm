@@ -39,7 +39,7 @@ from agent_gateway.common.mode_matrix import (
 )
 
 from jiuwenswarm.agents.swarm.context import SwarmBuildContext
-from jiuwenswarm.common.utils import get_agent_workspace_dir
+from jiuwenswarm.common.paths import get_agent_workspace_dir
 
 logger = logging.getLogger(__name__)
 

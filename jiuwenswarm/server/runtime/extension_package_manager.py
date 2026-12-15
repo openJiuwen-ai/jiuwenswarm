@@ -29,11 +29,11 @@ import yaml
 
 from jiuwenswarm.common.filesystem_paths import extended_path
 from jiuwenswarm.common.paths import get_workspace_root_dir
-from jiuwenswarm.common.utils import (
+from jiuwenswarm.common.paths import (
     get_agent_skills_dir,
     get_agent_workspace_dir,
-    mask_sensitive,
 )
+from jiuwenswarm.common.utils import mask_sensitive
 from jiuwenswarm.server.runtime.mcp.state_store import get_mcp_record
 from jiuwenswarm.server.runtime.package_avatars import resolve_package_avatar_url
 from jiuwenswarm.server.runtime.marketplace.hub_asset_installer import (

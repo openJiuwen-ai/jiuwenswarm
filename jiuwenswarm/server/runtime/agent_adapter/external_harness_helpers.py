@@ -43,10 +43,8 @@ from jiuwenswarm.common.schema.agent import (
     AgentResponse,
     AgentResponseChunk,
 )
-from jiuwenswarm.common.utils import (
-    get_default_project_session_workspace_dir,
-    mask_sensitive,
-)
+from jiuwenswarm.common.paths import get_default_project_session_workspace_dir
+from jiuwenswarm.common.utils import mask_sensitive
 from jiuwenswarm.server.runtime import extension_package_manager as equipment
 from jiuwenswarm.server.runtime.session.session_metadata import (
     get_session_metadata,
