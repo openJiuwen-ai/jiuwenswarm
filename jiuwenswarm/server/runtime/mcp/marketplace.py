@@ -25,7 +25,7 @@ from typing import Any, Mapping
 from urllib.parse import urlparse
 from uuid import uuid4
 
-from jiuwenswarm.common.utils import get_workspace_dir
+from jiuwenswarm.common.paths import get_workspace_dir
 from jiuwenswarm.extensions.sdk.connector_source import (
     ConnectorCandidate,
     ConnectorRef,

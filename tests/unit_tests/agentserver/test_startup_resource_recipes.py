@@ -49,7 +49,7 @@ def test_skill_discovery_reads_header_and_persistent_index_keeps_full_detail(
 
 
 def test_corrupt_skill_index_rebuilds_and_results_are_independent(monkeypatch, tmp_path, isolated_kernel):
-    from jiuwenswarm.common.utils import get_user_workspace_dir
+    from jiuwenswarm.common.paths import get_user_workspace_dir
 
     skill = tmp_path / "SKILL.md"
     skill.write_text("---\nname: alpha\ntags: [one]\n---\nbody", encoding="utf-8")

@@ -12,7 +12,7 @@ from agent_gateway.common.request_identity import read_agent_identity
 
 from jiuwenswarm.enterprise import is_enterprise
 from jiuwenswarm.common.schema.agent import AgentRequest
-from jiuwenswarm.common.utils import logger
+from jiuwenswarm.common.paths import logger
 
 from . import db_queries
 from .agent_credentials import MANAGED_CLIENTS, select_agent_credentials

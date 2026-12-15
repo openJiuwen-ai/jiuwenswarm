@@ -28,7 +28,7 @@ from jiuwenswarm.server.runtime.session.session_metadata import (
     get_all_sessions_metadata,
 )
 from jiuwenswarm.common.config import get_config
-from jiuwenswarm.common.utils import get_config_file
+from jiuwenswarm.common.paths import get_config_file
 from jiuwenswarm.common.config import get_default_models
 from jiuwenswarm.common.config import get_mcp_servers
 from jiuwenswarm.common.version import get_runtime_version

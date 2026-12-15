@@ -19,7 +19,7 @@ def test_gateway_uses_local_instance_config_and_extension_dirs(tmp_path: Path, m
     dotenv = config_dir / ".env"
     dotenv.write_text(f'EXTENSION_DIRS="{extension_dirs}"\nUNRELATED_SETTING=yes\n', encoding="utf-8")
     monkeypatch.setattr(paths, "get_user_workspace_dir", lambda: tmp_path)
-    monkeypatch.setattr(utils, "get_config_dir", lambda: config_dir)
+    monkeypatch.setattr(paths, "get_config_dir", lambda: config_dir)
     monkeypatch.setattr(paths, "get_config_dir", lambda: config_dir)
     monkeypatch.setattr(utils, "is_agentos_runtime", lambda: False)
 
@@ -119,7 +119,7 @@ def test_desktop_gateway_prepares_config_before_import(tmp_path, monkeypatch, ex
     monkeypatch.setattr(sys, "argv", ["gateway_entry"])
     monkeypatch.setenv("JIUWENSWARM_GATEWAY_CONFIG_DIR", "")
     monkeypatch.setattr(utils, "is_agentos_runtime", lambda: False)
-    monkeypatch.setattr(utils, "get_config_dir", lambda: swarm_dir)
+    monkeypatch.setattr(paths, "get_config_dir", lambda: swarm_dir)
     monkeypatch.setattr(paths, "get_config_dir", lambda: swarm_dir)
     monkeypatch.setattr(paths, "get_user_workspace_dir", lambda: tmp_path)
     gateway = ModuleType("agent_gateway.app_gateway")

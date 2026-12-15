@@ -23,7 +23,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from jiuwenswarm.common.utils import get_workspace_dir  # re-export for test patches
+from jiuwenswarm.common.paths import get_workspace_dir  # re-export for test patches
 
 from jiuwenswarm.server.runtime.mcp.paths import has_skill_file as _has_skill_file
 from jiuwenswarm.server.runtime.mcp.package_manifest import (

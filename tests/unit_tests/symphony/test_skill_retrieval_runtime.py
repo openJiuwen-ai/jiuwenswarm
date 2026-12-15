@@ -16,6 +16,7 @@ from jiuwenswarm.agents.harness.common.tools.skill_retrieval_toolkits import (
 )
 from jiuwenswarm.common.symphony_config import load_symphony_config
 from jiuwenswarm.runtime.symphony.skill_retrieval import SkillTaxonomyRuntime
+from jiuwenswarm.common import paths
 
 
 def config_for(tmp_path, *, context=200):
@@ -924,7 +925,7 @@ def test_explicit_library_state_is_read_only_and_default_install_semantics_are_p
         "skill_configs": {"configured-skill": {"enabled": False}, "unregistered-skill": {"enabled": False}},
     }))
     monkeypatch.setattr(state_utils, "get_state_file", lambda: default / "skills_state.json")
-    monkeypatch.setattr(state_utils, "get_agent_skills_dir", lambda: default)
+    monkeypatch.setattr(paths, "get_agent_skills_dir", lambda: default)
     assert state_utils.load_execution_disabled_skills() == ["default-skill"]
     assert state_utils.load_execution_disabled_skills(skills_dir=configured) == ["configured-skill", "unregistered-skill"]
     assert skill_sources_from_directories([configured]) == {"configured-skill": "custom"}

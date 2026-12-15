@@ -188,7 +188,7 @@ class RecommendationHost:
             TopicStarterStore,
         )
         from jiuwenswarm.common.schema.message import TOPIC_STARTERS_READY_EVENT
-        from jiuwenswarm.common.utils import get_agent_workspace_dir
+        from jiuwenswarm.common.paths import get_agent_workspace_dir
 
         if self.store is None:
             self.store = TopicStarterStore(get_agent_workspace_dir() / "recommendation.db")

@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from jiuwenswarm.common.config import get_config, update_external_cli_builtin_models_in_config
-from jiuwenswarm.common.utils import get_user_workspace_dir
+from jiuwenswarm.common.paths import get_user_workspace_dir
 
 logger = logging.getLogger(__name__)
 

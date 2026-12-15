@@ -2648,7 +2648,7 @@ class TestDefaultInstanceStatusPersistedPorts:
             env_file.parent.mkdir(parents=True)
             env_file.write_text(f"GATEWAY_PORT={port}\n", encoding="utf-8")
             monkeypatch.setattr(
-                "jiuwenswarm.common.utils.get_user_workspace_dir", lambda: tmp_path
+                "jiuwenswarm.common.paths.get_user_workspace_dir", lambda: tmp_path
             )
             monkeypatch.setattr(
                 "jiuwenswarm.common.paths.get_env_file", lambda: env_file
@@ -2707,7 +2707,7 @@ class TestDefaultInstanceStatusPersistedPorts:
             monkeypatch.setattr(config_mod, "compute_auto_port", _fake_auto)
             monkeypatch.setattr(status_mod, "compute_auto_port", _fake_auto)
             monkeypatch.setattr(
-                "jiuwenswarm.common.utils.get_user_workspace_dir", lambda: tmp_path
+                "jiuwenswarm.common.paths.get_user_workspace_dir", lambda: tmp_path
             )
             env_file = tmp_path / "config" / ".env"
             env_file.parent.mkdir(parents=True)
@@ -2726,7 +2726,7 @@ class TestDefaultInstanceStatusPersistedPorts:
     @staticmethod
     def test_status_without_env_keeps_base_formula(tmp_path, monkeypatch):
         monkeypatch.setattr(
-            "jiuwenswarm.common.utils.get_user_workspace_dir", lambda: tmp_path
+            "jiuwenswarm.common.paths.get_user_workspace_dir", lambda: tmp_path
         )
         monkeypatch.setattr(
             "jiuwenswarm.common.paths.get_env_file",
@@ -2757,7 +2757,7 @@ class TestDefaultInstanceStatusPersistedPorts:
             "GATEWAY_PORT=20001\nAGENT_SERVER_PORT=19093\n", encoding="utf-8"
         )
         monkeypatch.setattr(
-            "jiuwenswarm.common.utils.get_user_workspace_dir", lambda: tmp_path
+            "jiuwenswarm.common.paths.get_user_workspace_dir", lambda: tmp_path
         )
         monkeypatch.setattr(
             "jiuwenswarm.start_services.get_user_workspace_dir", lambda: tmp_path

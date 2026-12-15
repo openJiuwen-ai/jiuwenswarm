@@ -2920,9 +2920,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                 from jiuwenswarm.agents.harness.common.tools.web_file_download import (
                     validate_file_download_token,
                 )
-                from jiuwenswarm.common.utils import (
-                    get_user_workspace_dir as _get_user_workspace_dir,
-                )
+                from jiuwenswarm.common.paths import get_user_workspace_dir as _get_user_workspace_dir
 
                 payload = validate_file_download_token(token)
                 target_rel_path = str((payload or {}).get("path") or "").strip()

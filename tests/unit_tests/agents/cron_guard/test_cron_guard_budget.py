@@ -502,13 +502,12 @@ def test_lazy_facade_missing_module_raises_attribute_error(monkeypatch):
 def test_default_ledger_path_shares_checkpoint_root(tmp_path, monkeypatch):
     """MF-2: ledger path resolves through the checkpointer's own chain."""
     from jiuwenswarm.common import paths as cw_paths
-    from jiuwenswarm.common import utils as cw_utils
     from jiuwenswarm.common.cron_guard import ledger as ledger_mod
 
     # paths refactor: _workspace_base_dir moved utils -> paths
     monkeypatch.setattr(cw_paths, "_workspace_base_dir", tmp_path)
     path = ledger_mod.default_ledger_path()
-    assert path == cw_utils.get_checkpoint_dir() / "cron_run_ledger.db"
+    assert path == cw_paths.get_checkpoint_dir() / "cron_run_ledger.db"
 
 
 def test_mark_orphans_spares_current_process_rows(tmp_path):

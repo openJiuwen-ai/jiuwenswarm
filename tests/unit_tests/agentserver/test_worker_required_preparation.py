@@ -230,7 +230,7 @@ def test_worker_configuration_does_not_write_legacy_switches_before_full_migrati
     env_file = tmp_path / ".env"
     monkeypatch.setenv("JIUWENSWARM_RUNTIME_WORKSPACE_READY", "1")
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise" if enterprise else "personal")
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_env_file", lambda: env_file)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_env_file", lambda: env_file)
     legacy = Mock(side_effect=lambda path: events.append(("legacy", path)))
     monkeypatch.setattr("jiuwenswarm.common.media_capability_config.migrate_media_capability_switches", legacy)
     monkeypatch.setattr("jiuwenswarm.common.config.migrate_model_business_ids", lambda: events.append("model-ids"))

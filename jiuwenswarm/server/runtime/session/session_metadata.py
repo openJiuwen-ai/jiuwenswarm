@@ -33,7 +33,7 @@ from agent_gateway.common.mode_matrix import (
 )
 
 from jiuwenswarm.common.cron_session import cron_session_has_job_identity
-from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 from jiuwenswarm.server.runtime.debug_trace.directives import strip_debug_directive
 from jiuwenswarm.server.runtime.session.work_mode import (
     DEFAULT_WEB_WORK_MODE,

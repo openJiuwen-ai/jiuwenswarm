@@ -39,7 +39,7 @@ from urllib.parse import urlsplit
 
 import portalocker
 
-from jiuwenswarm.common.utils import get_workspace_dir
+from jiuwenswarm.common.paths import get_workspace_dir
 
 REA_PACKAGE_NAME = "rea-agents"
 REA_PACKAGE_VERSION = "6.8.0"

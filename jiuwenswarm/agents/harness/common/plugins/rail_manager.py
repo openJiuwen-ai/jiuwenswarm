@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, List
 from uuid import uuid4
 
-from jiuwenswarm.common.utils import get_agent_workspace_dir
+from jiuwenswarm.common.paths import get_agent_workspace_dir
 
 logger = logging.getLogger(__name__)
 

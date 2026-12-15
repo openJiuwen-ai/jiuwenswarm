@@ -41,7 +41,7 @@ class Provider:
 
 @pytest.fixture
 def config(tmp_path, monkeypatch):
-    monkeypatch.setattr('jiuwenswarm.common.utils.get_user_workspace_dir', lambda: tmp_path)
+    monkeypatch.setattr('jiuwenswarm.common.paths.get_user_workspace_dir', lambda: tmp_path)
     monkeypatch.setattr(
         'jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder._inject_sdk_creds_and_root',
         lambda sdk, _: sdk,
