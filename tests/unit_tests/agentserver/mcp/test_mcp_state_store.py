@@ -276,6 +276,28 @@ def test_record_to_mcp_entry_carries_enabled_when_present(tmp_path: Path) -> Non
         assert "enabled" not in entry3
 
 
+@pytest.mark.parametrize("raw,expected", [
+    ("false", False), (" OFF ", False), ("0", False), ("no", False),
+    ("unrecognized", False), ("true", True), (" On ", True), ("1", True),
+    (True, True), (False, False),
+])
+def test_stored_enabled_agrees_with_tui_selection(tmp_path: Path, raw, expected: bool) -> None:
+    """Quoted state flags must agree in the merged list and the TUI loader."""
+    with patch.object(ss, "get_workspace_dir", return_value=tmp_path):
+        directory = tmp_path / "mcp"
+        directory.mkdir()
+        record = {**_mk_entry(), "state": "connected", "enabled": raw}
+        path = directory / "state.json"
+        original = json.dumps({"version": 1, "mcp": {"baidu": record}})
+        path.write_text(original, encoding="utf-8")
+
+        entry = ss.record_to_mcp_entry("baidu", ss.get_mcp_record("baidu"))
+        assert entry["enabled"] is expected
+        assert [r["name"] for r in ss.list_tui_enabled_mcps()] == (["baidu"] if expected else [])
+        assert len(ss.list_connected_mcps()) == 1
+        assert path.read_text(encoding="utf-8") == original
+
+
 def test_list_default_mcps_filters_to_live_states(tmp_path: Path) -> None:
     """Only connected/connecting defaults are effective; a default flag on a
     disconnected or registered record is inert but still visible via

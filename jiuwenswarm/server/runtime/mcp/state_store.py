@@ -46,6 +46,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from jiuwenswarm.common.config import coerce_config_bool
 from jiuwenswarm.common.utils import get_workspace_dir  # re-export for test patches
 
 logger = logging.getLogger(__name__)
@@ -218,7 +219,7 @@ def list_tui_enabled_mcps() -> list[dict[str, Any]]:
     """
     out: list[dict[str, Any]] = []
     for rec in list_connected_mcps():
-        if rec.get("enabled") is True:
+        if coerce_config_bool(rec.get("enabled"), False):
             out.append(rec)
     return out
 
@@ -424,7 +425,7 @@ def record_to_mcp_entry(name: str, record: dict[str, Any]) -> dict[str, Any] | N
     # enabled is TUI-only; carry it through so TUI's loader can filter on it.
     # Absent (legacy record) reads as False via .get default at the call site.
     if "enabled" in record:
-        entry["enabled"] = bool(record["enabled"])
+        entry["enabled"] = coerce_config_bool(record["enabled"], False)
     return entry
 
 
