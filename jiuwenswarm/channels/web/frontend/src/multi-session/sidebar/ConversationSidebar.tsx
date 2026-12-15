@@ -1378,12 +1378,12 @@ export function ConversationSidebar({
                     {selectedMode === 'acp' ? <Check size={16} /> : null}
                   </button>
                 )}
+              </div>
+            ) : null}
             {/* 顶行右端：通知铃铛（完成/中止/失败通知入口，面板向下弹出） */}
             <div className="conversation-sidebar__mode-bell">
               <NotificationBell />
             </div>
-              </div>
-            ) : null}
             {onToggleCollapse && !hideCollapseButton && (
               <button
                 type="button"

@@ -1217,6 +1217,11 @@
   color: var(--color-feedback-danger);
 }
 /* 侧栏顶行右端的通知铃铛：与工作模式下拉同一行，触发按钮用侧栏配色，面板向下弹出。 */
+/* 铃铛后紧跟的收起按钮让出 auto 推位：铃铛贴右、按钮紧随（双 auto 会平分空隙把铃铛顶到行中）。 */
+.conversation-sidebar__mode-bell + .conversation-sidebar__mode-collapse {
+  margin-left: 0;
+}
+
 .conversation-sidebar__mode-bell {
   position: relative;
   margin-left: auto;
@@ -1229,10 +1234,10 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
+  width: 32px;
+  height: 32px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 4px;
   background: transparent;
   color: var(--color-text-primary);
   cursor: pointer;
@@ -1240,6 +1245,7 @@
 
 .notification-bell-trigger:hover {
   background: var(--color-sidebar-action-hover);
+  border-radius: 10.67px;
 }
 
 /* 未读数徽标与会话未读小蓝点同色（复用同一主题变量）。 */
