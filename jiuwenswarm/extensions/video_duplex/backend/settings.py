@@ -27,11 +27,9 @@ SETTING_ENV_KEYS = {
     "doubao_model": "DOUBAO_REALTIME_MODEL",
     "doubao_voice": "DOUBAO_REALTIME_VOICE",
     "doubao_api_key": "DOUBAO_REALTIME_API_KEY",
-    "reply_language": "VIDEO_DUPLEX_REPLY_LANGUAGE",
 }
 
 SECRET_SETTINGS = {"qwen_omni_api_key", "doubao_api_key", "vllm_omni_api_key"}
-ALLOWED_REPLY_LANGUAGES = frozenset({"match", "zh-CN", "en"})
 DEFAULTS = {
     "vllm_omni_realtime_url": "",
     "vllm_omni_model": "",
@@ -45,7 +43,6 @@ DEFAULTS = {
     "doubao_model": "",
     "doubao_voice": "",
     "doubao_api_key": "",
-    "reply_language": "match",
 }
 
 
@@ -111,8 +108,6 @@ def settings_payload(*, enabled: bool) -> dict[str, Any]:
             values[key] = ""
         else:
             values[key] = raw.strip()
-    if values["reply_language"] not in ALLOWED_REPLY_LANGUAGES:
-        values["reply_language"] = DEFAULTS["reply_language"]
     return {
         "enabled": enabled,
         "values": values,
@@ -134,14 +129,12 @@ def _validated_values(values: Mapping[str, Any]) -> dict[str, str]:
             raise ValueError(f"setting {key!r} must be a string")
         normalized[key] = value.strip()
 
+    model_id = normalized.get("realtime_model_id")
+    if model_id:
+        normalized["video_live_provider"] = _selected_model(model_id)["connection"]["provider"]
     provider = normalized.get("video_live_provider", os.getenv("VIDEO_REALTIME_PROVIDER", "qwen_omni"))
     if provider not in {"qwen_omni", "doubao", "vllm_omni_ws"}:
         raise ValueError("video_live_provider must be qwen_omni, doubao or vllm_omni_ws")
-    if "reply_language" in normalized:
-        if not normalized["reply_language"]:
-            normalized["reply_language"] = DEFAULTS["reply_language"]
-        elif normalized["reply_language"] not in ALLOWED_REPLY_LANGUAGES:
-            raise ValueError("reply_language must be match, zh-CN, or en")
     for key, value in normalized.items():
         if len(value) > 4096:
             raise ValueError(f"setting {key!r} is too long")
@@ -150,9 +143,6 @@ def _validated_values(values: Mapping[str, Any]) -> dict[str, str]:
 
 def update_settings(values: Mapping[str, Any], *, clear_secrets: bool = False) -> None:
     normalized = _validated_values(values)
-    model_id = normalized.get("realtime_model_id")
-    if model_id:
-        _selected_model(model_id)
     provider = normalized.pop("video_live_provider", os.getenv("VIDEO_REALTIME_PROVIDER", "qwen_omni"))
     updates = {
         "VIDEO_REALTIME_PROVIDER": provider,
@@ -199,8 +189,7 @@ def _apply_selected_model() -> None:
 
 
 def reply_language() -> str:
-    raw = (os.getenv(SETTING_ENV_KEYS["reply_language"]) or "").strip()
-    return raw if raw in ALLOWED_REPLY_LANGUAGES else DEFAULTS["reply_language"]
+    return tool_language()
 
 
 
