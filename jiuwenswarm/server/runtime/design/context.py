@@ -18,7 +18,6 @@ from typing import Any
 from jiuwenswarm.common.schema.designer_graph import (
     RUN_TRIGGER_SOURCE_LEADER,
     DesignerExecutionGraph,
-    apply_graph_patch,
 )
 from jiuwenswarm.server.runtime.design.readiness import (
     BAD_REQUEST,
@@ -233,8 +232,11 @@ class StoreNodeSpawner:
             mark_clip_prompt_edits,
             mark_story_prompt_edits,
         )
+        from jiuwenswarm.server.runtime.designer.user_references import (
+            apply_reference_aware_patch,
+        )
 
-        updated = apply_graph_patch(graph, patch)
+        updated = apply_reference_aware_patch(graph, patch)
         mark_story_prompt_edits(graph, updated)
         mark_clip_prompt_edits(graph, updated)
         return self._save_and_push(graph_id, updated)
