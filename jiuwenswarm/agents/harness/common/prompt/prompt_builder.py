@@ -214,7 +214,7 @@ def _output_prompt(
 
 ## 输出语言
 
-- 最终回复的语言看 `preferred_response_language`：非 `auto` 时用该语种，不要跟随 `content`；为 `auto` 或未提供该字段时跟随 `content`。`en` 用英文，`zh` 用简体中文。
+- 最终回复的语言看 `preferred_response_language`；字段缺省等同于 `auto`。为 `zh` / `en` 时用该语种，不要跟随 `content`。为 `auto` 时，最终回复使用本轮用户指令的语言；指令明确要求某种语言时服从该要求。被分析、被翻译、被引用的材料不决定回复语言。`en` 用英文，`zh` 用简体中文。
 - 技术术语、代码标识符、路径和工具名称保持原本的语言。
 - 思考与推理不必与最终回复使用同一语言。
 
@@ -228,9 +228,12 @@ def _output_prompt(
             (
                 '# Output Rules\n- Deliver the complete result in the final message with no tool calls; '
                 'do not replace it with "done"/"see above". Notify the user after system tasks. '
-                'The final reply follows `preferred_response_language`: when it is not `auto`, use that '
-                'language and do not follow `content`; when it is `auto` or a missing field, follow '
-                '`content`. `en` for English, `zh` for Simplified Chinese; keep '
+                'The final reply follows `preferred_response_language`; an absent field means `auto`. '
+                'For `zh` / `en`, use that language and do not follow `content`. '
+                "For `auto`, use the language of the user's instruction on this turn. "
+                'Honor an explicit language request in that instruction. '
+                'Material being analyzed, translated, or quoted does not set the reply language. '
+                '`en` for English, `zh` for Simplified Chinese; keep '
                 'identifiers/paths/tool names unchanged.\n- Deliver requested/generated files with '
                 'send_file_to_user using server-accessible absolute paths; honor target_channels and '
                 'its schema/default routing.\n- Render vector cards as complete self-contained '
@@ -249,9 +252,12 @@ def _output_prompt(
             (
                 '# Output Rules\n- Deliver the complete result in the final tool-free reply, not a '
                 'completion notice or reference to earlier messages. Notify the user after system '
-                'tasks. The final reply follows `preferred_response_language`: when it is not `auto`, '
-                'use that language and do not follow `content`; when it is `auto` or a missing field, '
-                'follow `content`. `en` for English, `zh` for Simplified Chinese; preserve technical '
+                'tasks. The final reply follows `preferred_response_language`; an absent field means '
+                '`auto`. For `zh` / `en`, use that language and do not follow `content`. '
+                "For `auto`, use the language of the user's instruction on this turn. "
+                'Honor an explicit language request in that instruction. '
+                'Material being analyzed, translated, or quoted does not set the reply language. '
+                '`en` for English, `zh` for Simplified Chinese; preserve technical '
                 'terms, tool names, identifiers and paths in their original language.\n- This channel '
                 'cannot deliver files: never promise downloads, exports or attachments; explain the '
                 'limit and provide the complete content inline, including raster results when '

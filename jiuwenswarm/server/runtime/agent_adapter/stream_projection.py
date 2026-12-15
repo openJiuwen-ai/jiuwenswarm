@@ -255,10 +255,18 @@ class StreamResponsePipeline:
                 if self.history_committer.saw_goal_stream_output:
                     await self.history_committer.persist_pending_final_text()
                 else:
-                    # 非 Goal 异常结束（LLM 错误/断连，或流结束无收尾事件）时，pending
-                    # reasoning 不会随 tool_call/final 落盘；补落一条，刷新后思考内容
-                    # 与耗时终点（末帧时刻）都能恢复。正文 final 故意不落——半截回答
-                    # 不该当 chat.final 写进历史。
+                    # Non-Goal: mid-flight abort (stop / disconnect) leaves the
+                    # producer still running before close(); persist a partial
+                    # final so refresh restore matches what was shown (#7693).
+                    # Producer already done (clean end / LLM error): keep
+                    # reasoning only — do not promote half body to chat.final
+                    # (!4703). Do not use driver.cancellation here: that is set
+                    # in close(), which runs after this persist block.
+                    pending_body = "".join(self.history_committer.pending_final_chunks)
+                    if self.driver.producer_active() and pending_body:
+                        await self.history_committer.persist_pending_final_text(
+                            partial=True,
+                        )
                     await self.history_committer.persist_pending_reasoning()
             finally:
                 # The adapter producer owns RuntimeOutputStream.  Cancelling and
