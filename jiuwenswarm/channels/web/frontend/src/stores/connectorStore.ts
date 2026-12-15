@@ -241,7 +241,7 @@ interface ConnectorState {
     dynamicTokenUrl?: string | null;
     sslVerify?: boolean | null;
     serverTlsVerify?: boolean | null;
-  }) => Promise<ConnectorConnectResponse | null>;
+  }, options?: { isEdit?: boolean }) => Promise<ConnectorConnectResponse | null>;
   saveCredentialsAndConnect: (name: string, tokens: Record<string, string>) => Promise<ConnectorConnectResponse | null>;
   clearError: () => void;
   clearSuccess: () => void;
@@ -1026,7 +1026,7 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
     scheduleQuickRefresh(get);
   },
 
-  registerCustom: async (params) => {
+  registerCustom: async (params, options) => {
     // 1) 立即插一张"连接中"占位卡片（同步，函数是 async 但这段跑在第一个 await 之前，调用方
     // 哪怕不 await 这个 Promise 也能马上看到）。占位卡只填得出 name/displayName（=name），其他
     // 字段后端还没下发，用合理默认值占位：source=customize（自定义注册的必然归属"我的"）、
@@ -1069,12 +1069,16 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
     try {
       const response = await connectorApi.registerCustom(params);
       const connectResult = await get().connect(params.name);
+      // 编辑与创建共用本 action（#8214）：成功文案按场景区分，编辑保存不再提示
+      // "已创建成功"，改为"已保存成功"（连接成功与否两个变体与创建场景对齐）。
       set((state) => ({
         // invalidateDetail 的注释已把 registerCustom 列入"成功后必须失效 detail 缓存"的操作
         // 清单，此前唯独这里漏调：connect() 只在 connected 分支失效缓存，编辑保存后若连接
         // 未成功，旧缓存会让详情页与再次进入的编辑表单回填到修改前的数据。
         detailCache: invalidateDetail(state.detailCache, params.name),
-        successMessage: connectResult?.type === 'connected' ? successKey.mcpCreatedAndConnected : successKey.mcpCreated,
+        successMessage: options?.isEdit
+          ? (connectResult?.type === 'connected' ? successKey.mcpUpdatedAndConnected : successKey.mcpUpdated)
+          : (connectResult?.type === 'connected' ? successKey.mcpCreatedAndConnected : successKey.mcpCreated),
       }));
       void get().loadList('mine', { reuseParams: true });
       return response;
@@ -1143,4 +1147,6 @@ const successKey = {
   mcpConnected: 'connectorMarket.toast.mcpConnected',
   mcpCreated: 'connectorMarket.toast.mcpCreated',
   mcpCreatedAndConnected: 'connectorMarket.toast.mcpCreatedAndConnected',
+  mcpUpdated: 'connectorMarket.toast.mcpUpdated',
+  mcpUpdatedAndConnected: 'connectorMarket.toast.mcpUpdatedAndConnected',
 };

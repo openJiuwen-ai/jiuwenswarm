@@ -6978,6 +6978,8 @@
       "batchConnectIncomplete": "Some connectors were not connected; they need authorization or credentials: {{names}}",
       "mcpCreated": "Connector created successfully.",
       "mcpCreatedAndConnected": "Connector created and connected successfully.",
+      "mcpUpdated": "Connector saved successfully.",
+      "mcpUpdatedAndConnected": "Connector saved and connected successfully.",
       "pluginInstalled": "Plugin installed successfully.",
       "pluginUninstalled": "Plugin uninstalled successfully.",
       "pluginUpdated": "Plugin updated."
