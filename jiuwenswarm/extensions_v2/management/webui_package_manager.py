@@ -24,7 +24,9 @@ from openjiuwen.core.extension.schema.manifest import Manifest
 from openjiuwen.core.extension.selection import resolve_install_set
 
 from jiuwenswarm.channels.web.webui_startup import (
+    desktop_product_root,
     desktop_publication_session,
+    webui_publication_dir,
     publication_lock,
     read_current_publication,
     read_publication_entries,
@@ -402,7 +404,7 @@ class WebUIPackageManager:
     """Publish the WebUI roots selected by V2 without executing their entries."""
 
     def __init__(self, workspace: Path | None = None, *, host_version: str | None = None) -> None:
-        self.publication = (workspace or get_user_workspace_dir()).resolve() / "webui"
+        self.publication = webui_publication_dir(workspace or get_user_workspace_dir())
         self.host_version = get_runtime_version() if host_version is None else host_version
 
     @staticmethod
@@ -452,6 +454,16 @@ class WebUIPackageManager:
         self, prepared: dict[str, PreparedWebUIPackage], current: dict, installed: Sequence[str],
         *, reactivate: str | None = None,
     ) -> dict:
+        # Project the read-only product into every release, including after a user package changes.
+        # Never insert it into the managed install records or mutate the caller's selected packages.
+        product = desktop_product_root()
+        product_id = None
+        if product is not None:
+            bundled = prepare_webui_package(product)
+            if not bundled.package.brand:
+                raise WebUIPackageError("Desktop product requires a brand")
+            product_id = bundled.package.manifest.package_id
+            prepared = {**prepared, product_id: bundled}
         packages = {package_id: item.package for package_id, item in prepared.items()}
         ordered = self.order_packages(packages)
         # Keep package positions across upgrades, disable and removal of an old version.
@@ -460,10 +472,12 @@ class WebUIPackageManager:
         present = dict.fromkeys([*installed, *packages])
         appearance_order = dict.fromkeys(key for key in current.get("_appearanceOrder", []) if key in present)
         appearance_order.update(dict.fromkeys(key for key in present if key in packages))
-        brand_id = next((key for key in reversed(appearance_order) if key in packages and packages[key].brand), None)
+        brand_id = product_id or next((key for key in reversed(appearance_order) if key in packages and packages[key].brand), None)
         brand = packages.get(brand_id)
         entries = [pkg for pkg in ordered if pkg.frontend.get("entryGate")]
         entry = entries[0] if len(entries) == 1 else None
+        if product_id and packages[product_id].frontend.get("entryGate"):
+            entry = packages[product_id]
         startup_fields = {}
         if entry is not None:
             required = {"packageId": entry.manifest.package_id, "id": entry.frontend["entryGate"],

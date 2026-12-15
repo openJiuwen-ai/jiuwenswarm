@@ -1037,11 +1037,12 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             return
 
         from jiuwenswarm.channels.web.service_tunnel import SERVICE_TUNNEL_PATH, serve_service_tunnel
+        from jiuwenswarm.channels.web.webui_startup import webui_publication_dir
 
         if urlparse(self.path).path == SERVICE_TUNNEL_PATH:
             if self._check_desktop_access():
                 return
-            serve_service_tunnel(self, _get_user_workspace_dir() / "webui", target)
+            serve_service_tunnel(self, webui_publication_dir(_get_user_workspace_dir()), target)
             return
 
         parsed = urlparse(target or self.ws_target)
@@ -1592,6 +1593,8 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         """Register native service connections, answer the service requests an extension makes itself, and
         forward HTTP inside their declared routes."""
         from jiuwenswarm.channels.web import service_tunnel
+        from jiuwenswarm.channels.web.webui_startup import webui_publication_dir
+
         parsed = urlparse(self.path)
         if not parsed.path.startswith(service_tunnel.SERVICE_TUNNEL_PATH + "/"):
             return False
@@ -1599,7 +1602,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             return True
         rest = parsed.path[len(service_tunnel.SERVICE_TUNNEL_PATH):]
         connection_id, _, tail = rest.removeprefix("/connections/").partition("/")
-        publication = _get_user_workspace_dir() / "webui"
+        publication = webui_publication_dir(_get_user_workspace_dir())
         error_source = "host.request"
         try:
             if rest == "/requests" and self.command == "POST":

@@ -133,4 +133,7 @@ def test_bundle_renames_electron_executable_and_updates_plist(tmp_path):
     assert result.returncode == 0, result.stderr
     assert not executable.exists()
     assert (executable.parent / "workswarm").is_file()
-    assert plistlib.loads(plist.read_bytes())["CFBundleExecutable"] == "workswarm"
+    info = plistlib.loads(plist.read_bytes())
+    assert info["CFBundleExecutable"] == "workswarm"
+    assert info["CFBundleName"] == info["CFBundleDisplayName"] == "WorkSwarm"
+    assert info["CFBundleIdentifier"] == "com.workswarm.desktop"

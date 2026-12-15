@@ -8,6 +8,7 @@ import mimetypes
 import os
 import re
 import stat
+import sys
 import time
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
@@ -48,6 +49,25 @@ def resolve_release_path(url: str) -> Path | None:
 def is_release_index(url: str) -> bool:
     """Distinguish immutable indexes from resources that require reauthorization."""
     return _INDEX.fullmatch(unquote(url)) is not None
+
+
+def desktop_product_root() -> Path | None:
+    """Use the product shipped beside this frozen Electron backend, never the user's install store."""
+    if os.environ.get(ELECTRON_ENV_FLAG) != "1" or not getattr(sys, "frozen", False):
+        return None
+    root = Path(sys.executable).resolve().parent.parent / "app/webui-launch/product"
+    return root if root.is_dir() else None
+
+
+def webui_publication_dir(workspace: Path) -> Path:
+    """A desktop product must not publish its login entry to a stock client using the same workspace."""
+    product = desktop_product_root()
+    if product is None:
+        return workspace.resolve() / "webui"
+    identity = json.loads(_read_scoped_file(product, Path("manifest.json")))["package"]["id"]
+    if not isinstance(identity, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", identity):
+        raise ValueError("Invalid desktop product identity")
+    return workspace.resolve() / "webui-products" / identity
 
 
 def publication_lock(publication: Path) -> FileLock:
@@ -124,7 +144,6 @@ def _read_package_asset(publication: Path, relative: Path) -> bytes | None:
     package_id, version = relative.parts[3:5]
     resource = Path(*relative.parts[5:])
     key = resource.as_posix()
-    install_dir = resolve_install_dir()
     with publication_lock(publication):
         current = read_current_publication(publication)
         if not current:
@@ -141,7 +160,11 @@ def _read_package_asset(publication: Path, relative: Path) -> bytes | None:
         digest = _resource_hash(requested, key)
         if not digest or digest != _resource_hash(active, key):
             return None
-        data = _read_scoped_file(install_dir, Path(package_id, version) / resource)
+        product = desktop_product_root()
+        if product is not None and current.get("brandPackage") == package_id:
+            data = _read_scoped_file(product, resource)
+        else:
+            data = _read_scoped_file(resolve_install_dir(), Path(package_id, version) / resource)
         return data if hashlib.sha256(data).hexdigest() == digest else None
 
 
@@ -150,7 +173,7 @@ def published_resource(root: Path, url: str) -> tuple[bytes, str] | None:
     relative = resolve_release_path(url)
     if relative is None:
         return None
-    publication = root.resolve() / "webui"
+    publication = webui_publication_dir(root)
     try:
         if len(relative.parts) == 3:
             return _read_scoped_file(publication, relative), "application/json"
@@ -194,7 +217,7 @@ def desktop_publication_session() -> str | None:
 
 def read_webui_startup(root: Path) -> dict:
     """Read the complete startup descriptor from the committed WebUI publication."""
-    publication = root.resolve() / "webui"
+    publication = webui_publication_dir(root)
     try:
         if not publication.is_dir():
             raise FileNotFoundError(publication)
@@ -232,7 +255,7 @@ def wait_for_webui_startup(root: Path, timeout: float) -> dict | None:
     from watchdog.events import FileSystemEvent, FileSystemEventHandler
     from watchdog.observers import Observer
 
-    pointer = root.resolve() / "webui" / "current.json"
+    pointer = webui_publication_dir(root) / "current.json"
 
     class PublicationChange(FileSystemEventHandler):
         def __init__(self, entry: Path, changed: Event) -> None:
@@ -313,7 +336,7 @@ def webui_splash_candidates(root: Path) -> bool | None:
         index_url = current.get("indexUrl")
         if index_url:
             index = Path(index_url.removeprefix("/webui/"))
-            packages = read_publication_entries(root.resolve() / "webui", index)
+            packages = read_publication_entries(webui_publication_dir(root), index)
             return any(view.get("splash") for package in packages for view in package["views"])
         install_dir = resolve_install_dir()
         if not install_dir.is_dir():

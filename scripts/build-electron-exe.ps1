@@ -22,6 +22,7 @@ param(
     [string]$SigningCertificateThumbprint = "",
     [string]$SignToolPath = "",
     [string]$TimestampUrl = "http://time.certum.pl",
+    [string]$ProductMetadataFile = "",
     [switch]$NoSign,
     [switch]$RequireSigning,
     [switch]$Test,
@@ -31,6 +32,22 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+$ProductMetadata = $null
+$InstallerId = $null
+if ($ProductMetadataFile) {
+    $ProductMetadata = Get-Content -LiteralPath $ProductMetadataFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    if (-not $ProductMetadata.name -or -not $ProductMetadata.windowsIcon) {
+        throw "Invalid Windows product metadata."
+    }
+    if ($ProductMetadata.PSObject.Properties['installationId']) {
+        $InstallerId = $ProductMetadata.installationId
+        if ($InstallerId -isnot [string] -or $InstallerId -cnotmatch '^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$' -or
+            $InstallerId.Length -gt 127) {
+            throw "Invalid Windows installer ID."
+        }
+    }
+}
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -519,8 +536,10 @@ $DesktopDir = Join-Path $ProjectRoot "jiuwenswarm\channels\desktop\electron"
 # Resolve and synchronize the canonical build metadata before any dependency
 # synchronization or npm installation, matching scripts/build-exe.ps1. The
 # FrontendOnly path also needs these values for package.json and installer names.
+$ProductBuildArguments = @()
+if ($ProductMetadata) { $ProductBuildArguments += "--display-name=$($ProductMetadata.name)" }
 $BuildConfigJson = uv run --no-project --python 3.11 python `
-    "$ProjectRoot\scripts\build_config.py" --sync --emit-json
+    "$ProjectRoot\scripts\build_config.py" --sync --emit-json @ProductBuildArguments
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $BuildConfig = $BuildConfigJson | ConvertFrom-Json
 $BuildDistDirName = [string]$BuildConfig.dist_dir_name
@@ -751,7 +770,7 @@ Remove-Item (Join-Path $ElectronAppDir "resources\default_app.asar") -Force -Err
 Rename-Item (Join-Path $ElectronAppDir "electron.exe") $ShellExeName -Force
 
 # Set the executable icon and Windows version resources before signing.
-$LogoIco = Join-Path $FrontendDir "public\logo.ico"
+$LogoIco = if ($ProductMetadata) { $ProductMetadata.windowsIcon } else { Join-Path $FrontendDir "public\logo.ico" }
 if (-not (Test-Path -LiteralPath $LogoIco -PathType Leaf)) {
     throw "Required Windows icon is missing: $LogoIco"
 }
@@ -795,6 +814,10 @@ Copy-Item -Path (Join-Path $DesktopDir "desktop_webui_brand.cjs") -Destination $
 Copy-Item -Path (Join-Path $DesktopDir "entry_windows.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "entry_credentials.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "entry_gate.cjs") -Destination $AppDir -Force
+if ($ProductMetadata -and $ProductMetadata.PSObject.Properties['launchDirectory']) {
+    & node (Join-Path $PSScriptRoot "copy-desktop-brand.cjs") $ProductMetadata.launchDirectory (Join-Path $AppDir "webui-launch")
+    if ($LASTEXITCODE -ne 0) { throw "Could not copy desktop startup branding." }
+}
 Copy-Item -Path (Join-Path $DesktopDir "update_shutdown.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "cdp_port.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "browser_panels.cjs") -Destination $AppDir -Force
@@ -813,7 +836,7 @@ Copy-Item -Path (Join-Path $DesktopDir "presentation_preload.cjs") -Destination 
 Copy-Item -Path (Join-Path $DesktopDir "target_mcp_wrapper.cjs") -Destination $AppDir -Force
 
 # Copy logo for window icon
-Copy-Item -Path $LogoIco -Destination (Join-Path $AppDir "logo.ico") -Force
+Copy-Item -LiteralPath $LogoIco -Destination (Join-Path $AppDir "logo.ico") -Force
 
 # Copy logo.svg for loading page
 $LogoSvg = Join-Path $FrontendDir "public\logo.svg"
@@ -874,6 +897,7 @@ $AppPackageJsonObject = @{
     version = $BuildVersion
     main = "main.cjs"
 }
+if ($ProductMetadata) { $AppPackageJsonObject.productName = $BuildDisplayName }
 # 内置 MCP 运行时：@playwright/mcp 及其依赖装进 resources/app/node_modules，
 # wrapper 与其同级（require.resolve 命中），打包版浏览器 Agent 不依赖用户
 # 机器的 Node.js/npx，也无需首启联网下载。版本从 main.cjs 的固定 pin 解析，
@@ -922,6 +946,7 @@ $RequiredFiles = @(
     (Join-Path $AppDir "display_media_picker.cjs"),
     (Join-Path $AppDir "media_device_permissions.cjs"),
     (Join-Path $AppDir "preload.cjs"),
+    (Join-Path $AppDir "logo.ico"),
     (Join-Path $AppDir "application_presentation.cjs"),
     (Join-Path $AppDir "application_presentation_children.cjs"),
     (Join-Path $AppDir "application_transition.cjs"),
@@ -1058,6 +1083,9 @@ $IsccArguments = @(
 )
 if ($FrontendOnly) { $IsccArguments += "/DELECTRON_FRONTEND_ONLY" }
 elseif ($Test) { $IsccArguments += "/DELECTRON_TEST_BUILD" }
+if ($InstallerId) {
+    $IsccArguments += "/DBuildInstallerId=$InstallerId"
+}
 if ($DoSign) {
     $IsccArguments += "/DBuildSignToolName=certumsha256"
     $InnoSignCommand = '$q' + $ResolvedSignToolPath + '$q sign' +

@@ -48,6 +48,14 @@ and update helper scripts are retained.
 Regression checks: `node --test tests/electron/file_transfer.test.cjs` from the
 repository root and `npm run test:desktop-file-drop` from the frontend directory.
 
+## Package desktop launch artwork
+
+Run `python -m scripts.desktop_release EXTENSIONS_DIR STAGING_DIR --release MANIFEST` to prepare product metadata for the Windows packager. Add `--emit-shell` for the macOS builder. A manifest of `{}` keeps the WorkSwarm name, icons and installation identity. A `brand` reference pins the WebUI archive by `id`, `version` and `sha256`. By default the archive supplies only the static artwork and is also delivered separately.
+
+Set `builtin` to true and supply a distinct `installationId` to embed the entire enabled, self-contained brand package. The frozen backend publishes it from `resources/app/webui-launch/product/` without installing it into the user store. Its brand and declared entry take priority in this desktop product. Rebuild the application to update the bundled product.
+
+Branded builds use the same local data root as WorkSwarm, normally `~/.jiuwenswarm`. Fully quit one application before opening the other to continue using the same projects, conversations, and local model settings.
+
 ## Development
 
 From this directory:

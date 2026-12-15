@@ -272,6 +272,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261119_1624_beta3-extensions-develop-port](F_20261119_1624_beta3-extensions-develop-port.md) | F | beta3 扩展能力线性迁入 develop | lizhiyuan | 无独立 D：按用户明确确认的逐笔迁移、保留 develop 行为和 Gateway 跨仓边界执行；本次没有另立设计，原扩展契约沿用模块内规约。 |
+| [F_20261215_1623_desktop-builtin-webui](F_20261215_1623_desktop-builtin-webui.md) | F | 桌面产品内置 WebUI 包与发布隔离 | xiaoyao42 | 无独立 D：沿用既有桌面品牌清单和 WebUI 发布事务，按产品首次启动无需手工导入的明确需求扩展。 |
 
 <a id="module-jiuwenswarm-channels-desktop-electron"></a>
 
@@ -298,6 +299,7 @@ generated: true
 |---|---|---|---|---|
 | [F_20261119_1624_beta3-extensions-develop-port](F_20261119_1624_beta3-extensions-develop-port.md) | F | beta3 扩展能力线性迁入 develop | lizhiyuan | 无独立 D：按用户明确确认的逐笔迁移、保留 develop 行为和 Gateway 跨仓边界执行；本次没有另立设计，原扩展契约沿用模块内规约。 |
 | [F_20261125_1245_memory-portal-team-migration](F_20261125_1245_memory-portal-team-migration.md) | F | 共享文档 Runtime 下的记忆 Portal 接入迁移 | Wang Tao | 无独立 D：无独立设计文档；本文记录 Portal 接入、页面开关及共享 Runtime 的设计取舍。 |
+| [F_20261215_1623_desktop-builtin-webui](F_20261215_1623_desktop-builtin-webui.md) | F | 桌面产品内置 WebUI 包与发布隔离 | xiaoyao42 | 无独立 D：沿用既有桌面品牌清单和 WebUI 发布事务，按产品首次启动无需手工导入的明确需求扩展。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend"></a>
 
@@ -431,6 +433,7 @@ generated: true
 |---|---|---|---|---|
 | [F_20261119_1624_beta3-extensions-develop-port](F_20261119_1624_beta3-extensions-develop-port.md) | F | beta3 扩展能力线性迁入 develop | lizhiyuan | 无独立 D：按用户明确确认的逐笔迁移、保留 develop 行为和 Gateway 跨仓边界执行；本次没有另立设计，原扩展契约沿用模块内规约。 |
 | [F_20261207_1220_webui-package-local-storage](F_20261207_1220_webui-package-local-storage.md) | F | 页内插件本地存储与设置项挂载 | xiaoyao42 | 无独立 D：延续 0.2.10 拆分方案 A9 和已有设置槽位规约，按 07 分块评审确认的职责实施。 |
+| [F_20261215_1623_desktop-builtin-webui](F_20261215_1623_desktop-builtin-webui.md) | F | 桌面产品内置 WebUI 包与发布隔离 | xiaoyao42 | 无独立 D：沿用既有桌面品牌清单和 WebUI 发布事务，按产品首次启动无需手工导入的明确需求扩展。 |
 
 <a id="module-jiuwenswarm-extensions_v2-webui"></a>
 
