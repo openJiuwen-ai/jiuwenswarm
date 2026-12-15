@@ -1880,6 +1880,9 @@ false只执行指定单段。仅适用于已声明的分段；无分段技能仅
             "result": "流程执行结束" if full_policy else "任务已完成",
             'results': [{'accelerator': step['id'], 'status': 'ok'} for step in full_policy['steps']]
                        if full_policy else []}, full_policy)
+        if skill and accelerator == '__full__':
+            completed.pop('results')
+            completed.update(mode='full', accelerator=accelerator, steps=skill_turbo_inst.full_steps)
         return _wrap_skill_turbo_result(
             completed,
             artifact_holder=skill_turbo_inst.artifact_holder,

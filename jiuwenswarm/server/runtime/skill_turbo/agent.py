@@ -76,6 +76,10 @@ class SkillTurbo:
             yield chunk
 
     @property
+    def full_steps(self) -> list[dict[str, str]]:
+        return self._executor.full_steps
+
+    @property
     def artifact_holder(self) -> dict[str, dict[str, Any]]:
         """返回 executor 的节点产物 holder，供外部构建产物摘要。"""
         return self._executor.node_artifacts
