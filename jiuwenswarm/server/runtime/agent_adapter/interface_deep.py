@@ -4328,7 +4328,14 @@ class JiuWenSwarmDeepAdapter:
             logger.info("[latency] stage=2 name=mcp request_id=%s", request.request_id)
             mark_request_stage(request.request_id, "mcp")
             return registration
-        except (asyncio.CancelledError, McpRegistryChatError, UnknownMcpServerError, DisabledMcpServerError):
+        except (asyncio.CancelledError, McpRegistryChatError, UnknownMcpServerError, DisabledMcpServerError) as exc:
+            if not isinstance(exc, asyncio.CancelledError):
+                # fail-closed 前留痕：server.log 里此前没有对应错误记录，线上只能靠 session history 反推。
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] chat MCP snapshot failed; aborting request (fail-closed): "
+                    "request_id=%s session_id=%s servers=%s error=%s",
+                    request.request_id, request.session_id, server_names, exc,
+                )
             await self.cleanup_request_scoped_office_claw_mcp(registration or _registration())
             revoke_request_scoped_mcp_registration(generation)
             raise
