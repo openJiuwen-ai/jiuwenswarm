@@ -2,7 +2,7 @@ import { useCallback, useContext, useEffect, useId, useState, useSyncExternalSto
 import { useTranslation } from 'react-i18next';
 import { Button, FieldError, Input, Select, Switch, toast, type SelectOption } from '../../../components/ui';
 import { useAdaptiveTooltip } from '../../../hooks/useAdaptiveTooltip';
-import type { SettingItemDefinition } from '../registry/types';
+import type { SettingItemDefinition, SettingValue } from '../registry/types';
 import { parseConfigBoolean } from '../services/settingsContract';
 import { useSettingsServices } from '../services/SettingsServicesProvider';
 import { formatSettingsSaveError, InlineSaveFeedbackContext } from '../services/settingsSaveFeedback';
@@ -97,7 +97,7 @@ function InlineSettingInput({
           <Button
             size="sm"
             variant="primary"
-            disabled={disabled || saving || !hasChanges}
+            disabled={disabled || saving || !hasChanges || (item.required === true && !draft.trim())}
             onClick={() => void save().catch((cause) => {
               if (item.errorDisplay === 'inline') setError(cause instanceof Error ? cause.message : t('common.error'));
             })}
@@ -137,6 +137,7 @@ function SimpleSettingItem({
   const source = useSettingsSource();
   const [editingSubItems, setEditingSubItems] = useState<ReadonlySet<string>>(() => new Set());
   const [configuring, setConfiguring] = useState(false);
+  const [pendingSelection, setPendingSelection] = useState<SettingValue | null>(null);
   const reportSubItemEditing = useCallback<EditingChange>((id, editing) => {
     setEditingSubItems((current) => {
       if (editing === current.has(id)) return current;
@@ -147,11 +148,11 @@ function SimpleSettingItem({
     });
   }, []);
   useEffect(() => {
-    if (item.component !== 'switch') return undefined;
-    const editing = editingSubItems.size > 0;
+    if (item.component !== 'switch' && item.component !== 'select') return undefined;
+    const editing = item.component === 'switch' ? editingSubItems.size > 0 : pendingSelection !== null;
     onEditingChange?.(item.id, editing);
     return () => onEditingChange?.(item.id, false);
-  }, [editingSubItems.size, item.component, item.id, onEditingChange]);
+  }, [editingSubItems.size, item.component, item.id, onEditingChange, pendingSelection]);
 
   const saving = source.savingKeys.has(item.key);
   const controlDisabled = disabled || !isConnected || (saving && !(item.component === 'select' && item.interactiveWhileSaving));
@@ -238,7 +239,8 @@ function SimpleSettingItem({
   if (item.component === 'select') {
     if (item.optionsFromSource && !source.optionsFor) throw new Error(`Settings source has no options for ${item.key}`);
     const entries: readonly SettingsSourceOption[] = item.optionsFromSource ? source.optionsFor!(item.key)
-      : item.options.map((option) => ({ ...option, label: t(option.labelKey) }));
+      : (typeof item.options === 'function' ? item.options(source.values) : item.options)
+        .map((option) => ({ ...option, label: option.labelKey ? t(option.labelKey) : option.label ?? '' }));
     const selectedIndex = entries.findIndex((option) => Object.is(option.value, source.values[item.key]));
     const options: SelectOption[] = entries.map((option, index) => ({
       value: String(index),
@@ -259,7 +261,7 @@ function SimpleSettingItem({
         title={entries[selectedIndex]?.label}
         allowReselect={item.allowReselect}
         value={String(selectedIndex)}
-        disabled={controlDisabled}
+        disabled={controlDisabled || pendingSelection !== null || (entries.length === 0 && !item.configure)}
         options={options}
         onChange={(index) => {
           if (index === 'configure') {
@@ -267,7 +269,12 @@ function SimpleSettingItem({
             return;
           }
           const option = entries[Number(index)];
-          if (option) void source.save({ [item.key]: option.value }, item.id).catch(() => undefined);
+          if (!option || (!item.allowReselect && Object.is(option.value, source.values[item.key]))) return;
+          if (item.configureSelection) setPendingSelection(option.value);
+          else {
+            const updates = item.buildUpdates?.(option.value, source.values) ?? { [item.key]: option.value };
+            void source.save(updates, item.id).catch(() => undefined);
+          }
         }}
         data-testid="settings-select"
         data-variant={item.id}
@@ -277,6 +284,7 @@ function SimpleSettingItem({
     control = <InlineSettingInput item={item} disabled={disabled || !isConnected} onEditingChange={onEditingChange} />;
   }
 
+  const Configuration = item.component === 'select' ? item.configureSelection : undefined;
   return (
     <>
       <SettingRow
@@ -301,6 +309,16 @@ function SimpleSettingItem({
       </SettingRow>
       {item.component === 'select' && configuring && item.configure ? (
         <item.configure onClose={() => setConfiguring(false)} />
+      ) : null}
+      {Configuration && pendingSelection !== null ? (
+        <Configuration
+          value={pendingSelection}
+          onSave={async (updates) => {
+            await source.save(updates, item.id, { optimistic: false });
+            setPendingSelection(null);
+          }}
+          onClose={() => setPendingSelection(null)}
+        />
       ) : null}
     </>
   );
