@@ -299,6 +299,10 @@ async def _run(host: str, port: int) -> None:
                 exc_info=True,
             )
 
+    from jiuwenswarm.extensions_v2.installation import prepare_packages
+
+    await prepare_packages()
+
     # Runtime trace is assembled before the Front import so a WS bind failure
     # still leaves a startup root on disk. Disabled settings load nothing heavy.
     trace_recorder = None

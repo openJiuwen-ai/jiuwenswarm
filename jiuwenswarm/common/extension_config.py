@@ -56,6 +56,26 @@ def resolve_install_dir(config: Mapping[str, Any] | None = None) -> Path:
     )
 
 
+def get_builtin_package_dirs(config: Mapping[str, Any] | None = None) -> tuple[Path, Path | None]:
+    """Resolve the shipped directory (source folders or ZIPs) and an optional ZIP-only directory."""
+    source = config if config is not None else _read_config()
+    package_root = _paths.find_package_root()
+    if package_root is None:
+        raise RuntimeError("package root not found")
+    shipped = (package_root / "resources" / "builtin_extension_pks").resolve()
+    if not (_configured_value(source, "builtin_dir") or os.getenv("EXTENSION_BUILTIN_DIR", "").strip()):
+        return shipped, None
+    extra = _resolve_configured_dir(source, key="builtin_dir", env_name="EXTENSION_BUILTIN_DIR", default="")
+    return shipped, None if extra == shipped else extra
+
+
+def builtin_exclusions(config: Mapping[str, Any] | None = None) -> frozenset[str]:
+    """Exclude only top-level packages shipped by JiuwenSwarm."""
+    source = config if config is not None else _read_config()
+    raw = _configured_value(source, "builtin_exclude") or os.getenv("EXTENSION_BUILTIN_EXCLUDE", "")
+    return frozenset(item.strip() for item in raw.split(",") if item.strip())
+
+
 def resolve_store_dir(config: Mapping[str, Any] | None = None) -> Path:
     """Resolve ``extensions.store_dir`` to an absolute directory."""
     return _resolve_configured_dir(
@@ -138,9 +158,10 @@ def _resolve_configured_dir(
 
 def _read_config() -> Mapping[str, Any]:
     try:
-        from jiuwenswarm.common.config import get_config
+        # The launchers and Python Web do not need the agent's Symphony runtime.
+        from jiuwenswarm.common.config import get_config_without_symphony
 
-        value = get_config()
+        value = get_config_without_symphony()
     except Exception:  # noqa: BLE001 - a broken config only disables the feature
         logger.warning(
             "[Extensions] cannot read the configuration; falling back to environment and default directories",
