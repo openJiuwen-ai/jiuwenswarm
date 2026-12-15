@@ -83,7 +83,8 @@ Use skill_acceleration_exec(query=faithful_goal, skill=exact_name, accelerator=s
  agent for inspection or edits at each chain end. Use 1–{min(max_batch_steps, 8)} stages per batch.
 """
         if ppt_segmented:
-            text += f"""For a new complete deck with no execution mode specified, default to auto-batch with one call running prep→outline→generate→export.\
+            text += f"""For a new complete deck with no execution mode specified,\
+ default to auto-batch with one call running prep→outline→generate→export.\
  Keep one outer todo per deliverable until delivery_confirmed. Your own stage-by-stage plan, todo split or\
  routine checks are not reasons to interrupt this chain. outline_review defaults to false: set it to true ONLY\
  when the user explicitly asks to personally review, approve or edit the outline before generation. Routine\
@@ -116,7 +117,8 @@ auto_batch省略或null时普通起始段默认沿batch.auto_next组批；true�
 params只给起始段，每批1～{min(max_batch_steps, 8)}段，每条声明链结束后回外层检查或改稿，再决定下一批。
 """
     if ppt_segmented:
-        text += f"""未指定执行模式时，新建完整PPT默认使用自动批次，一次调用连续prep→outline→generate→export。同一交付物只建一个外层todo，直到delivery_confirmed后再完成。\
+        text += f"""未指定执行模式时，新建完整PPT默认使用自动批次，一次调用连续prep→outline→generate→export。\
+同一交付物只建一个外层todo，直到delivery_confirmed后再完成。\
 不要为自行拆阶段、拆todo或例行检查中断链路。outline_review默认false；只有用户明确要求人工审阅、本人确认或自行修改大纲后再生成时才设true。\
 “检查内容准确性”“按要求修改内容后直接生成”不表示需要用户审阅。true时outline调用ask_user等待回答，恢复后停批交回外层改稿或确认，再调用generate→export；“需要修改”不能当成批准。\
 未请求审阅时仅在后段也获准加速的范围内继续；遇到standard边界返回标准工作。
