@@ -118,6 +118,20 @@ def test_tool_update_only_keeps_tool_timeout() -> None:
     assert guard.open_tool_count == 1
 
 
+def test_tool_update_without_name_keeps_delegation_name() -> None:
+    """进度帧只带 id 不带工具名时，不能把委派调用名覆盖成空串。"""
+    clock = _Clock()
+    guard = _guard(clock)
+
+    guard.note_frame("chat.tool_call", _tool_call("c-task", "task_tool"))
+    guard.note_frame(
+        "chat.tool_update",
+        {"event_type": "chat.tool_update", "tool_call_id": "c-task"},
+    )
+    assert guard.delegation_in_flight is True
+    assert guard.effective_timeout() == 7200.0
+
+
 def test_tool_result_id_shapes_close_the_entry() -> None:
     clock = _Clock()
     guard = _guard(clock)

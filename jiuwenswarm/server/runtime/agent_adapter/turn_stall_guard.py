@@ -42,7 +42,7 @@ _TOOL_NAME_KEYS = ("tool_name", "name")
 def _tool_field(payload: Mapping[str, Any], keys: tuple[str, ...]) -> str:
     """Read a field from the frame or its nested ``tool_call`` / ``tool_result``."""
     nested = []
-    for key in ("tool_call", "tool_result"):
+    for key in ("tool_call", "tool_update", "tool_result"):
         value = payload.get(key)
         if isinstance(value, Mapping):
             nested.append(value)
@@ -141,7 +141,10 @@ class TurnStallGuard:
         call_id = _tool_field(payload, _TOOL_ID_KEYS)
         name = _tool_field(payload, _TOOL_NAME_KEYS)
         if call_id:
-            self._open_tools[call_id] = name
+            # 进度帧可能只带 id 不带工具名：不能把已登记的调用名覆盖成空串，
+            # 否则委派会被降级成普通工具阈值。
+            if name or call_id not in self._open_tools:
+                self._open_tools[call_id] = name
             return
         # 无 id 的调用用占位键，结果帧缺 id 时按开启顺序配对。
         self._anonymous_seq += 1

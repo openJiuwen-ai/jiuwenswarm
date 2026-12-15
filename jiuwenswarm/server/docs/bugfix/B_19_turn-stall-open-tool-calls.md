@@ -10,7 +10,7 @@
 | 严重程度 | 高：大输出场景（长篇写作、批量成文）整轮被误判失败，前端只看到通用服务异常 |
 | 范围 | `jiuwenswarm/server/runtime/agent_adapter/interface.py`、`jiuwenswarm/server/runtime/agent_adapter/turn_stall_guard.py` |
 | 关联 spec | 无（看门狗口径原本只记在 `agents/harness/docs/bugfix/B_20_satisfied-tool-recall-turn-stall.md`） |
-| 测试基线 | `tests/unit_tests/agentserver/test_turn_stall_guard.py` 19 passed；`tests/unit/agentserver/test_interface_chat_error.py`、`tests/unit_tests/agentserver/test_interface_interrupts.py`、`tests/unit_tests/agentserver/test_interface_session_runtime_cleanup.py` 16 passed |
+| 测试基线 | `tests/unit_tests/agentserver/test_turn_stall_guard.py` 20 passed；`tests/unit/agentserver/test_interface_chat_error.py`、`tests/unit_tests/agentserver/test_interface_interrupts.py`、`tests/unit_tests/agentserver/test_interface_session_runtime_cleanup.py` 16 passed |
 
 ## 现象与影响
 
@@ -52,11 +52,11 @@
 
 ## 回归证据与适用范围
 
-- 单测 `tests/unit_tests/agentserver/test_turn_stall_guard.py`（19 passed）：
+- 单测 `tests/unit_tests/agentserver/test_turn_stall_guard.py`（20 passed）：
   - 快工具结果不清掉长工具，阈值保持工具阈值；
   - `task_tool` 在飞时取 `delegation_timeout`（有界、仍武装），返回后恢复回合阈值；非法配置回落到工具阈值；
   - 普通工具在飞仍按工具阈值计时，超时仍触发 `TurnStalled`；
-  - 只有 `chat.tool_update` 的流也保持工具阈值；重复进度帧幂等；
+  - 只有 `chat.tool_update` 的流也保持工具阈值；重复进度帧幂等；进度帧只带 id 不带工具名时不覆盖已登记的委派名；
   - 结果帧 id 走嵌套/别名形状也能闭合；id 错配时按工具名闭合；无 id 无工具名但只有唯一未闭合调用时也可闭合，无法配对时不误关兄弟调用；
   - HITL 期间不武装；父回合与外来镜像帧的 HITL 语义分别覆盖；
   - 匿名 `tool_call` / `tool_result` 按开启顺序配对；
