@@ -19,6 +19,18 @@ function boundedJSON(value) {
   }
 }
 
+function publishedAssetFromWindow(source, resource, owner) {
+  const path = source.split(/[?#]/, 1)[0];
+  if (!/^(?:\/[\w.-]+)*\/webui\/releases\/[a-f0-9]{64}\/packages\/[\w.-]+\/[\w.%+-]+\/assets\/(?:[\w.-]+\/)*[\w.-]+$/.test(path)
+    || path.split('/').some(segment => segment === '.' || segment === '..') || typeof resource !== 'string') return false;
+  try {
+    const base = new URL(owner.webContents.getURL());
+    return (base.protocol === 'http:' || base.protocol === 'https:') && new URL(source, base).href === resource;
+  } catch {
+    return false;
+  }
+}
+
 function clampBounds(bounds, area) {
   const width = Math.min(bounds.width, area.width);
   const height = Math.min(bounds.height, area.height);
@@ -91,14 +103,17 @@ function createApplicationPresentation({ BrowserWindow, ipcMain, screen, getMain
   }
 
   register('open', 'main', async config => {
+    const owner = main();
+    const allowedResource = config && typeof config.src === 'string' && (
+      /^\/extension-assets\/[^/]+\/[^/]+\//.test(config.src) || publishedAssetFromWindow(config.src, config.resourceUrl, owner)
+    );
     if (!config || (config.mode !== undefined && config.mode !== 'desktop') || typeof config.key !== 'string' || !config.key || config.key.length > 800
-      || typeof config.src !== 'string' || !/^\/extension-assets\/[^/]+\/[^/]+\//.test(config.src)
+      || !allowedResource
       || typeof config.resourceUrl !== 'string' || !/^https?:\/\//.test(config.resourceUrl)
       || typeof config.title !== 'string' || !config.title.trim() || config.title.length > 200
       || !boundedInteger(config.width, 160, 960) || !boundedInteger(config.height, 120, 960)
       || !boundedJSON(config)) throw new Error('Invalid application presentation');
     close('replaced', false);
-    const owner = main();
     const area = screen.getDisplayMatching(owner.getBounds()).workArea;
     const bounds = clampBounds({
       x: area.x + area.width - config.width - 40,

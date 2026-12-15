@@ -4,7 +4,7 @@ type EventDispatcher = (event: WsEvent) => void;
 
 interface SuspendedSessionEvents {
   depth: number;
-  events: WsEvent[];
+  events: { event: WsEvent; source?: AbortSignal }[];
   flushScheduled: boolean;
 }
 
@@ -41,13 +41,17 @@ export function getEventSessionId(event: WsEvent): string | undefined {
 }
 
 export interface SessionEventGate {
-  dispatch(event: WsEvent): void;
+  dispatch(event: WsEvent, source?: AbortSignal): void;
   suspend(sessionId: string): () => void;
   discard(sessionId: string): void;
 }
 
 export function createSessionEventGate(dispatchEvent: EventDispatcher): SessionEventGate {
   const suspendedSessions = new Map<string, SuspendedSessionEvents>();
+
+  function deliver(event: WsEvent, source?: AbortSignal): void {
+    if (!source?.aborted) dispatchEvent(event);
+  }
 
   function flush(sessionId: string, suspended: SuspendedSessionEvents): void {
     suspended.flushScheduled = false;
@@ -56,8 +60,8 @@ export function createSessionEventGate(dispatchEvent: EventDispatcher): SessionE
     }
 
     suspendedSessions.delete(sessionId);
-    for (const event of suspended.events) {
-      dispatchEvent(event);
+    for (const { event, source } of suspended.events) {
+      deliver(event, source);
     }
   }
 
@@ -68,14 +72,14 @@ export function createSessionEventGate(dispatchEvent: EventDispatcher): SessionE
   }
 
   return {
-    dispatch(event): void {
+    dispatch(event, source): void {
       const sessionId = getEventSessionId(event);
       const suspended = sessionId ? suspendedSessions.get(sessionId) : undefined;
       if (!suspended || IMMEDIATE_SESSION_EVENTS.has(event.event)) {
-        dispatchEvent(event);
+        deliver(event, source);
         return;
       }
-      suspended.events.push(event);
+      suspended.events.push({ event, source });
     },
 
     suspend(sessionId): () => void {

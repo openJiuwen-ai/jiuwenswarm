@@ -1,14 +1,16 @@
 /**
  * 主页欢迎区的品牌位置：欢迎语与吉祥物（Gateway S_08 第 3.3 节）。
- * 外观插件可以替换品牌名、后半句与吉祥物；没有提供者或图片加载失败时显示宿主默认。
+ * 外观插件可以设置欢迎语、品牌和吉祥物。
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useSplashGateOpen } from '../../features/webui/react/splashGateContext';
+import { useContentActivity } from '../../features/webui/renderer/ContentActivity';
 import beeFlyingIcon from '../../assets/bee-flying.webp';
 import beeStaticIcon from '../../assets/bee-static.png';
 import {
-  DEFAULT_BRAND_NAME, parseColor, readableHighlight, useAppearancePart, useBrandIdentity, welcomeSuffix,
+  DEFAULT_BRAND_NAME, localizedText, parseColor, readableHighlight, useAppearancePart, useBrandIdentity, welcomeSuffix,
 } from '../../features/webui';
 
 export const BEE_ANIMATION_DURATION = 4536;
@@ -48,16 +50,20 @@ function useHighlightStyle(highlight: readonly string[] | undefined): CSSPropert
   }, [highlight, background]);
 }
 
-/** Brand name plus a per-mode suffix; packages may replace either part (Gateway S_08 section 3.3). */
+/** A package heading, or a brand name and a per-mode suffix. */
 export function WelcomeHeading({ workMode }: { workMode: string }) {
   const { t, i18n } = useTranslation();
   const identity = useBrandIdentity();
   const welcome = useAppearancePart('welcome');
+  const highlight = useHighlightStyle(welcome?.highlight);
+  const lineHighlight = welcome?.highlightScope === 'line' ? highlight : undefined;
+  const heading = localizedText(welcome?.heading, i18n.language);
+  if (heading !== null) {
+    return <span data-testid="chat-panel-welcome-heading-line" style={lineHighlight}>{heading}</span>;
+  }
+
   const suffix = welcomeSuffix(welcome ?? undefined, workMode, i18n.language)
     ?? t(workMode === 'design' ? 'chat.welcomeSuffix.design' : 'chat.welcomeSuffix.work');
-  const highlight = useHighlightStyle(welcome?.highlight);
-  // The second half takes the same colour only when the package asks for the whole line.
-  const suffixStyle = welcome?.highlightScope === 'line' ? highlight : undefined;
 
   return (
     <>
@@ -65,8 +71,8 @@ export function WelcomeHeading({ workMode }: { workMode: string }) {
         data-variant={highlight ? 'custom' : 'default'} style={highlight}>
         {identity?.name ?? DEFAULT_BRAND_NAME}
       </span>
-      <span data-testid="chat-panel-welcome-heading-suffix" data-variant={suffixStyle ? 'custom' : 'default'}
-        style={suffixStyle}>{suffix}</span>
+      <span data-testid="chat-panel-welcome-heading-suffix" data-variant={lineHighlight ? 'custom' : 'default'}
+        style={lineHighlight}>{suffix}</span>
     </>
   );
 }
@@ -91,32 +97,28 @@ export function WelcomeMascot({
   const custom = mascot && failedMascot !== mascot.src ? mascot : null;
   const hoverMs = custom ? custom.hoverMs ?? 0 : BEE_ANIMATION_DURATION;
 
-  const handleMouseEnter = useCallback(() => {
-    if (timerRef.current) {
-      clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
-    onTrigger();
+  const gateOpen = useSplashGateOpen();
+  const contentActive = useContentActivity();
+  const welcomeVisible = gateOpen && contentActive;
+  const playOn = custom?.playOn ?? 'hover';
+  const play = useCallback(() => {
+    if (timerRef.current !== null) clearTimeout(timerRef.current);
     if (hoverMs <= 0) return;
     setIsPlaying(true);
     timerRef.current = setTimeout(() => {
       setIsPlaying(false);
       timerRef.current = null;
     }, hoverMs);
-  }, [onTrigger, hoverMs]);
+  }, [hoverMs]);
 
   useEffect(() => {
+    if (welcomeVisible && playOn === 'enter') play();
+    else setIsPlaying(false);
     return () => {
-      if (timerRef.current) clearTimeout(timerRef.current);
+      if (timerRef.current !== null) clearTimeout(timerRef.current);
+      timerRef.current = null;
     };
-  }, []);
-
-  // A different mascot starts still, whatever the previous one was doing.
-  useEffect(() => {
-    if (timerRef.current) clearTimeout(timerRef.current);
-    timerRef.current = null;
-    setIsPlaying(false);
-  }, [custom?.src, custom?.hoverSrc]);
+  }, [welcomeVisible, playOn, play, custom?.src, custom?.hoverSrc]);
 
   const src = custom
     ? (isPlaying && custom.hoverSrc ? custom.hoverSrc : custom.src)
@@ -128,7 +130,10 @@ export function WelcomeMascot({
       alt={altText}
       data-testid="chat-panel-welcome-banner"
       data-variant={custom ? 'custom' : 'default'}
-      onMouseEnter={handleMouseEnter}
+      onMouseEnter={() => {
+        onTrigger();
+        if (playOn === 'hover') play();
+      }}
       onMouseLeave={onLeave}
       onError={custom ? () => setFailedMascot(custom.src) : undefined}
     />

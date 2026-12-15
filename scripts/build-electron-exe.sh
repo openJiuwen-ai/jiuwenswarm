@@ -287,6 +287,10 @@ mkdir -p "$APP_DIR"
 # Copy the mature Electron desktop shell (main.cjs, preload.cjs, target_mcp_wrapper.cjs)
 echo "  Copying Electron desktop shell..."
 cp "$DESKTOP_DIR/main.cjs" "$APP_DIR/"
+cp "$DESKTOP_DIR/desktop_webui_brand.cjs" "$APP_DIR/"
+cp "$DESKTOP_DIR/entry_windows.cjs" "$APP_DIR/"
+cp "$DESKTOP_DIR/entry_credentials.cjs" "$APP_DIR/"
+cp "$DESKTOP_DIR/entry_gate.cjs" "$APP_DIR/"
 cp "$DESKTOP_DIR/update_shutdown.cjs" "$APP_DIR/"
 cp "$DESKTOP_DIR/cdp_port.cjs" "$APP_DIR/"
 cp "$DESKTOP_DIR/browser_panels.cjs" "$APP_DIR/"
@@ -380,7 +384,7 @@ if [ ! -d "$APP_DIR/node_modules/@playwright/mcp" ]; then
     exit 1
 fi
 
-REQUIRED_FILES=(main.cjs update_shutdown.cjs cdp_port.cjs preload.cjs application_presentation.cjs application_presentation_children.cjs application_transition.cjs presentation_preload.cjs browser_panels.cjs
+REQUIRED_FILES=(main.cjs desktop_webui_brand.cjs entry_windows.cjs entry_credentials.cjs entry_gate.cjs update_shutdown.cjs cdp_port.cjs preload.cjs application_presentation.cjs application_presentation_children.cjs application_transition.cjs presentation_preload.cjs browser_panels.cjs
     app_market_windows.cjs app_market_resources.cjs share_image_export.cjs display_media_picker.cjs target_mcp_wrapper.cjs
     media_device_permissions.cjs browser_downloads.cjs browser_download_bubble.cjs dist/bubble.html
     macos_update.cjs install_macos_update.sh package.json dist/index.html

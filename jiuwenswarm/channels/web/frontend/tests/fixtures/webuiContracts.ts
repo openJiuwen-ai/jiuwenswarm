@@ -6,3 +6,5 @@ export {
   WEBUI_COMPONENT_EVENTS,
   WEBUI_COMPONENT_SCHEMA_VERSION,
 } from '../../src/features/webui/contracts/wire.ts';
+export { normalizeTree } from '../../src/features/webui/protocol/normalizeTree.ts';
+export { readViewStyles } from '../../src/features/webuiExtensionsV2/viewStyles.ts';

@@ -4,8 +4,8 @@ import { WEBUI_COMPONENT_EVENTS } from '../webui/contracts/wire';
 import type { WebUINormalizedTarget } from '../webui/contracts/normalized';
 import { emitBrowserEvent, type BrowserEvent } from '../webui/host/browserEvents';
 import type {
-  EventHandler, ExtensionHandlerLevel, ExtensionView,
-  Locale, WebUIEvents, WebUIRegistrar, WebUIRenderRequest,
+  EntryCloseBehavior, EventHandler, JsonValue, ExtensionEntry, ExtensionHandlerLevel,
+  ExtensionView, Locale, WebUIEvents, WebUIRegistrar, WebUIRenderRequest, WebUIWsFrame,
 } from './extensionSdkTypes';
 import { ExtensionEventBus } from './extensionEventBus';
 import type { HandlerOwner } from './extensionEventBus';
@@ -15,7 +15,7 @@ import {
 } from './readInstalledExtensions';
 import {
   componentEvent, contributionUnavailable, OPS_BUILD_EVENT,
-  privateEvents, publicEvents, renderEvent,
+  privateEvents, publicEvents, renderEvent, WS_FRAME_EVENT,
 } from './webuiEvents';
 import {
   registerWebUICapabilityProvider, WebUIOpsBuilder, WebUIOpsFactory,
@@ -23,18 +23,24 @@ import {
 } from './webuiOps';
 import { combineSignals } from './combineSignals';
 import type { Declaration as SettingsDeclaration } from '../settings/registry/pluginSettingsCatalog';
+import { readViewStyles, type ViewStyles } from './viewStyles';
 
 export interface RegisteredView {
   readonly activation: ExtensionActivation;
   readonly id: string;
   readonly kind: 'view' | 'entry';
+  readonly styles?: ViewStyles;
+  readonly wsEventTypes: readonly string[];
   readonly declaration?: ViewDeclaration;
+  readonly closeBehavior?: EntryCloseBehavior;
 }
 
 interface ActivePackage {
   activation: ExtensionActivation;
   controller: AbortController;
+  wsLifetime: AbortController;
   handlers: number[];
+  entry?: RegisteredView;
   views: RegisteredView[];
 }
 
@@ -63,10 +69,12 @@ export interface WebUIRegistrySnapshot {
   readonly startup?: WebUIStartup;
   readonly unavailableRelease?: WebUIStartup;
   readonly errors: ReadonlyMap<string, string>;
+  readonly entry: RegisteredView | undefined;
   readonly views: readonly RegisteredView[];
   readonly settings: readonly SettingsDeclaration[];
 }
 
+const wsTarget = (type: string, viewId: string) => JSON.stringify(['ws', type, viewId]);
 const readyTarget = (id: string) => JSON.stringify(['ui.ready', id]);
 const closedTarget = (id: string) => JSON.stringify(['ui.closed', id]);
 const componentTarget = (type: string, actionId: string) => JSON.stringify([type, actionId]);
@@ -87,6 +95,14 @@ function splashPackages(packages: InstalledWebUIExtension[], owner: string) {
   return packages.filter((pkg) => required.has(pkg.id));
 }
 
+export function replacingRequiredEntry(
+  previous: WebUIStartup | undefined, next: WebUIStartup,
+): boolean {
+  const before = previous?.requiredEntry;
+  const after = next.requiredEntry;
+  return before?.packageId !== after?.packageId || before?.id !== after?.id || before?.version !== after?.version
+    || before?.activation !== after?.activation;
+}
 
 export class WebUIRegistry {
   private readonly listeners = new Set<() => void>();
@@ -102,7 +118,7 @@ export class WebUIRegistry {
     errors: Map<string, string>;
   };
   private pending: { startup: WebUIStartup; busy: Set<HandlerOwner> } | undefined;
-  private snapshot: WebUIRegistrySnapshot = { ready: false, errors: new Map(), views: [], settings: [] };
+  private snapshot: WebUIRegistrySnapshot = { ready: false, errors: new Map(), entry: undefined, views: [], settings: [] };
   /** Interface language of this page; instances without a mount answer component events in it. */
   locale: Locale = 'en';
 
@@ -251,7 +267,7 @@ export class WebUIRegistry {
   }
 
   private deferIfBusy({ request, retiring, errors }: ReleasePlan): boolean {
-    if (!this.snapshot.ready) return false;
+    if (!this.snapshot.ready || replacingRequiredEntry(this.snapshot.startup, request.startup)) return false;
     const busy = new Set<HandlerOwner>();
     for (const { activation } of retiring) {
       // Only a replacement waits for the old activation. Removed handlers no longer own the package.
@@ -270,11 +286,21 @@ export class WebUIRegistry {
     const { request, packages, retained, retiring, errors } = plan;
     const { startup, signal } = request;
     signal.throwIfAborted();
+    // Revoke queued/running messages before waiting for a replacement module to load.
+    for (const active of retiring) active.wsLifetime.abort();
+    for (const active of retained.values()) {
+      if (active.wsLifetime.signal.aborted) active.wsLifetime = new AbortController();
+    }
     // A splash plan is only a subset. Only a complete index can revoke a package before imports.
     if (!request.opening && retiring.length) {
       const removed = this.releaseRemoved(plan);
       if (this.deferIfBusy(plan)) return;
-      if (removed && this.snapshot.ready && packages.length > retained.size) this.publish(startup, new Map(errors));
+      // The entry gate already covers a replacement. Publishing a partial registry would open
+      // the local workspace before the new entry has had a chance to register.
+      if (removed && this.snapshot.ready && packages.length > retained.size
+        && !replacingRequiredEntry(this.snapshot.startup, startup)) {
+        this.publish(startup, new Map(errors));
+      }
       signal.throwIfAborted();
     }
     const entries = new Map<string, unknown>();
@@ -324,12 +350,19 @@ export class WebUIRegistry {
     this.pending = undefined;
     for (const value of [...this.active.values()].reverse()) this.release(value);
     this.active.clear();
-    this.snapshot = { ready: false, errors: new Map(), views: [], settings: [] };
+    this.snapshot = { ready: false, errors: new Map(), entry: undefined, views: [], settings: [] };
     this.notify();
   }
 
   async ready(view: RegisteredView, invocation: Invocation): Promise<void> {
-    await this.emitViewEvent(view, { kind: 'ui.ready', payload: {} }, invocation);
+    const credentials = invocation.entryCredentials;
+    await this.emitViewEvent(view, { kind: 'ui.ready', payload: {} }, {
+      ...invocation, resetConfigureServices: undefined, presentEntryWindow: undefined, controlEntryWindow: undefined,
+      entryCredentials: credentials && ((request) => {
+        if (request.operation !== 'list') throw new Error('The entry render can only list remembered accounts');
+        return credentials(request);
+      }),
+    });
   }
 
   async closed(view: RegisteredView, reason: string, locale: Invocation['locale'],
@@ -352,6 +385,20 @@ export class WebUIRegistry {
     }
   }
 
+  wsDeliverySignal(view: RegisteredView): AbortSignal | undefined {
+    const active = this.active.get(view.activation.packageId);
+    return active?.activation === view.activation && !active.wsLifetime.signal.aborted ? active.wsLifetime.signal : undefined;
+  }
+
+  async dispatchWsMessage(view: RegisteredView, frame: WebUIWsFrame, invocation: Invocation): Promise<void> {
+    const ownerSignal = this.wsDeliverySignal(view);
+    if (!ownerSignal) throw new DOMException('WebUI WS target is inactive', 'AbortError');
+    const signal = combineSignals(invocation.signal, ownerSignal);
+    const render = invocation.render;
+    await this.call(view, wsTarget(frame.event, view.id), frame, {
+      ...invocation, signal, render: render && ((request) => { signal.throwIfAborted(); render(request); }),
+    });
+  }
 
   hasAction(view: RegisteredView, type: string, actionId: string): boolean {
     return this.bus.hasTarget(view.activation, componentTarget(type, actionId));
@@ -378,9 +425,30 @@ export class WebUIRegistry {
     }, event, isBindingCurrent);
   }
 
+  async serviceMessage(
+    view: RegisteredView, invocation: Invocation, name: 'webui.service.failed' | 'webui.service.authRejected',
+    payload: JsonValue,
+  ): Promise<void> {
+    const lifetime = new AbortController();
+    try {
+      await this.bus.trigger({
+        type: 'extension.message', input: { sourcePackageId: 'workswarm.builtin', name, payload },
+      }, {
+        ...this.ops.scope({ ...invocation, signal: combineSignals(combineSignals(invocation.signal, view.activation.signal), lifetime.signal) }),
+        acceptsOwner: (owner) => owner === view.activation,
+      });
+    } finally {
+      lifetime.abort();
+    }
+  }
 
   private async call(view: RegisteredView, operation: string, input: unknown, invocation: Invocation): Promise<unknown> {
-    const bindings = invocation;
+    const bindings = view === this.snapshot.entry ? invocation : {
+      ...invocation,
+      importModels: undefined,
+      readEntryWindow: undefined, presentEntryWindow: undefined, controlEntryWindow: undefined,
+      entryCredentialSupport: undefined, entryCredentials: undefined,
+    };
     return await this.bus.invokeTarget(view.activation, operation, input, this.ops.scope(bindings));
   }
 
@@ -402,6 +470,7 @@ export class WebUIRegistry {
 
   private release(value: ActivePackage): void {
     value.controller.abort();
+    value.wsLifetime.abort();
     value.handlers.forEach((id) => this.bus.unregisterEventHandler(id));
   }
 
@@ -419,11 +488,19 @@ export class WebUIRegistry {
   }
 
   private publish(startup: WebUIStartup, errors: Map<string, string>, opening?: ViewDeclaration): void {
+    const requiredEntry = opening ? undefined : startup.requiredEntry;
+    const candidate = requiredEntry && this.active.get(requiredEntry.packageId)?.entry;
+    const entry = requiredEntry && candidate && candidate.id === requiredEntry.id
+      && (!requiredEntry.version || candidate.activation.extension.version === requiredEntry.version)
+      && (!requiredEntry.activation || candidate.activation.extension.activation === requiredEntry.activation)
+      ? candidate : undefined;
+    if (requiredEntry && !entry) errors.set(requiredEntry.packageId, 'REQUIRED_ENTRY_UNAVAILABLE');
     const packages = [...this.active.values()];
     this.snapshot = Object.freeze({
       ready: !opening,
       startup,
       errors,
+      entry,
       settings: Object.freeze(opening ? [] : packages.flatMap((pkg) => pkg.activation.extension.settings ?? [])),
       views: Object.freeze(packages.flatMap((pkg) => pkg.views)
         .filter((view) => !opening || view.declaration === opening)
@@ -449,9 +526,11 @@ export class WebUIRegistry {
       extension: pkg,
       assetUrl: (path: string) => packageResourceUrl(indexUrl, pkg, path),
     });
-    const state: ActivePackage = { activation, controller, handlers: [], views: [] };
+    const state: ActivePackage = { activation, controller, wsLifetime: new AbortController(), handlers: [], views: [] };
     const views = new Map<string, ExtensionView>();
-    const viewIds = new Set([...pkg.views.map(({ id }) => id)]);
+    const wsTypesByView = new Map<string, string[]>();
+    let entry: ExtensionEntry | undefined;
+    const viewIds = new Set([...pkg.views.map(({ id }) => id), ...(pkg.entryGate ? [pkg.entryGate] : [])]);
     let collecting = true;
     const assertCollecting = () => {
       if (!collecting) throw new Error('WebUI package registration has closed');
@@ -460,9 +539,39 @@ export class WebUIRegistry {
       view: (id, view) => {
         assertCollecting();
         if (!pkg.views.some((item) => item.id === id) || views.has(id)) throw new Error(`Unexpected WebUI view: ${id}`);
-        // A declared view takes no options: it is notified when its slot mounts, and its first frame creates its instance.
-        if (!isRecord(view) || Object.keys(view).length !== 0) throw new Error(`Invalid WebUI view declaration: ${id}`);
+        // A view can configure its styles; it draws an instance only when it submits a frame.
+        if (!isRecord(view) || Object.keys(view).some((key) => key !== 'styleSheet' && key !== 'fonts')) {
+          throw new Error(`Invalid WebUI view declaration: ${id}`);
+        }
         views.set(id, view);
+      },
+      entry: (id, value) => {
+        assertCollecting();
+        // The runtime shape check runs on an unknown copy so the declared entry type stays intact below.
+        const source: unknown = value;
+        if (id !== pkg.entryGate || entry || !isRecord(source)
+          || 'check' in source) throw new Error(`Unexpected WebUI entry: ${id}`);
+        if (value.closeBehavior !== undefined && !['host', 'hide', 'close', 'quit'].includes(value.closeBehavior)) {
+          throw new Error('Invalid WebUI entry close behavior');
+        }
+        entry = value;
+      },
+      registerWsEventHandler: (type, handler, pattern) => {
+        assertCollecting();
+        if (typeof type !== 'string' || !type.trim() || typeof handler !== 'function'
+          || !isRecord(pattern) || Object.keys(pattern).length !== 1 || !Object.hasOwn(pattern, 'viewId')
+          || !pkg.views.some((view) => view.id === pattern.viewId && view.scope === 'session')) {
+          throw new Error(`Invalid WebUI WS subscription: ${type}`);
+        }
+        const id = this.bus.registerTarget(activation, WS_FRAME_EVENT, wsTarget(type, pattern.viewId), (event, ops) => {
+          if (!ops) throw new Error('WebUI WS delivery requires a mounted view');
+          return handler(event.input as WebUIWsFrame, Object.freeze({ page: ops.page, ui: ops.ui }));
+        });
+        state.handlers.push(id);
+        const types = wsTypesByView.get(pattern.viewId) ?? [];
+        types.push(type);
+        wsTypesByView.set(pattern.viewId, types);
+        return id;
       },
       registerEventHandler: (type: string, handler: unknown, pattern: Record<string, unknown>, level: ExtensionHandlerLevel = 'user') => {
         assertCollecting();
@@ -515,13 +624,20 @@ export class WebUIRegistry {
         throw new Error('WebUI registration must complete synchronously');
       }
       collecting = false;
+      if (Boolean(entry) !== Boolean(pkg.entryGate)
+        || (pkg.entryGate && pkg.views.some(({ id }) => id === pkg.entryGate))) {
+        throw new Error('WebUI registrations do not match the package');
+      }
       for (const declaration of pkg.views) {
         if (!componentCatalog.getSlot(declaration.slot)?.scopes.includes(declaration.scope)) {
           throw new Error(`WebUI extension slot is not available: ${declaration.slot}`);
         }
         state.views.push(this.registerView(
-          state, declaration.id, 'view', views.get(declaration.id) ?? {}, declaration,
+          state, declaration.id, 'view', views.get(declaration.id) ?? {}, declaration, wsTypesByView.get(declaration.id),
         ));
+      }
+      if (entry && pkg.entryGate) {
+        state.entry = this.registerView(state, pkg.entryGate, 'entry', entry);
       }
       return state;
     } catch (error) {
@@ -534,8 +650,8 @@ export class WebUIRegistry {
   }
 
   private registerView(
-    state: ActivePackage, id: string, kind: RegisteredView['kind'], view: ExtensionView,
-    declaration?: ViewDeclaration,
+    state: ActivePackage, id: string, kind: RegisteredView['kind'], view: ExtensionView & Pick<ExtensionEntry, 'closeBehavior'>,
+    declaration?: ViewDeclaration, wsEventTypes: string[] = [],
   ): RegisteredView {
     const { activation } = state;
     const contribution: unknown = view;
@@ -544,7 +660,12 @@ export class WebUIRegistry {
       || !this.bus.hasTarget(activation, readyTarget(id))) {
       throw new Error(`Invalid WebUI view: ${id}`);
     }
-    return Object.freeze({ activation, id, kind, declaration });
+    const closeBehavior = kind === 'entry' ? view.closeBehavior : undefined;
+    const styles = readViewStyles(view, activation.assetUrl);
+    return Object.freeze({
+      activation, id, kind, declaration, styles, closeBehavior,
+      wsEventTypes: Object.freeze(wsEventTypes),
+    });
   }
 
 }

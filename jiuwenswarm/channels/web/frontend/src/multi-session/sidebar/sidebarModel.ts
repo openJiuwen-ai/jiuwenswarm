@@ -1,5 +1,6 @@
 import type { Message } from '../../types/message';
 import type { Session } from '../../types';
+import { parseEntityKey } from '../../services/serviceIdentity.js';
 
 export type SessionIndicator = 'waiting' | 'processing' | 'unread' | 'error' | 'time';
 
@@ -47,6 +48,23 @@ export function getSessionActivityAt(session: Pick<SessionLike, 'last_user_messa
     // 与 stores/workspaceStore.ts 的同名函数保持一致：无法确定时间时返回 0，
     // 由排序与展示两侧各自处理"未知时间"，避免同一会话在两处排序结果相反。
     ?? 0;
+}
+
+export function getLastUserMessageAt(session: Pick<SessionLike, 'last_user_message_at'>): number {
+  return normalizeActivityTime(session.last_user_message_at) ?? 0;
+}
+
+/** Match the project query's order within a service and break cross-service ties consistently. */
+export function compareRecentSessions(left: SessionLike, right: SessionLike): number {
+  const byUserMessage = getLastUserMessageAt(right) - getLastUserMessageAt(left);
+  if (byUserMessage) return byUserMessage;
+  const a = parseEntityKey(left.session_id);
+  const b = parseEntityKey(right.session_id);
+  const leftSource = a.serviceId ?? 'local';
+  const rightSource = b.serviceId ?? 'local';
+  if (leftSource !== rightSource) return leftSource < rightSource ? -1 : 1;
+  if (a.rawId === b.rawId) return 0;
+  return a.rawId > b.rawId ? -1 : 1;
 }
 
 /**

@@ -1,4 +1,4 @@
-import { gatewayFetch } from '../../services/gatewayFetch';
+import { fetchSessionFile } from '../../services/sessionFile';
 import { useEffect, useRef, useState } from 'react';
 import { LoaderCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -7,7 +7,7 @@ type DocxPreviewState = 'loading' | 'ready' | 'error';
 
 const DOCX_PAGE_CLASS = 'docx-artifact-page';
 
-export function DocxPreview({ url, title }: { url: string; title: string }) {
+export function DocxPreview({ url, title, sessionKey }: { url: string; title: string; sessionKey?: string | null }) {
   const { t } = useTranslation();
   const bodyRef = useRef<HTMLDivElement>(null);
   const styleRef = useRef<HTMLDivElement>(null);
@@ -43,7 +43,7 @@ export function DocxPreview({ url, title }: { url: string; title: string }) {
     };
     body.addEventListener('click', handleLinkClick);
 
-    void gatewayFetch(url, { cache: 'no-store', signal: abortController.signal })
+    void fetchSessionFile(sessionKey, url, { cache: 'no-store', signal: abortController.signal })
       .then(async response => {
         const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
         if (!response.ok || contentType.includes('text/html')) {
@@ -95,7 +95,7 @@ export function DocxPreview({ url, title }: { url: string; title: string }) {
       body.replaceChildren();
       styleHost.replaceChildren();
     };
-  }, [url]);
+  }, [url, sessionKey]);
 
   return (
     <div className="relative flex h-full min-h-0 w-full flex-col" aria-label={title} data-testid="artifact-docx-preview">

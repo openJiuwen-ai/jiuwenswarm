@@ -312,7 +312,7 @@ const { usePromptSuggestionBox } = await import(`${CACHE}/hooks/usePromptSuggest
 const { ensureSessionRuntimes, resolveEffectiveModel, useChatStore, useSessionStore, useWorkspaceStore } = await import(`${CACHE}/stores/index.js`);
 
 const { A2UIProvider } = await import('@a2ui/react');
-const { webClient } = await import(`${CACHE}/services/webClient.js`);
+const { nativeConnections, webClient } = await import(`${CACHE}/services/webClient.js`);
 const { SettingsPage } = await import(`${CACHE}/features/settings/SettingsPage.js`);
 const { openSourceSettingsPageDefinition } = await import(`${CACHE}/features/settings/registry/openSourceDefinition.js`);
 
@@ -1363,6 +1363,58 @@ test('only the first suggestion is shown in the composer and no reply chip is re
   } finally {
     await panel.unmount();
   }
+});
+
+
+test('pushed suggestions follow the active remote conversation when the raw session and request IDs match', async (t) => {
+  const local = 'same';
+  const remote = 'device:same';
+  const targeted = ['chat.final', 'chat.processing_status', 'prompt_suggestion.ready'];
+  const originalOn = nativeConnections.on.bind(nativeConnections);
+  const originalRequest = nativeConnections.request.bind(nativeConnections);
+  const events = new Map();
+  t.mock.method(nativeConnections, 'on', (event, callback) => {
+    if (!targeted.includes(event)) return originalOn(event, callback);
+    const group = events.get(event) ?? new Set();
+    group.add(callback);
+    events.set(event, group);
+    return () => group.delete(callback);
+  });
+  t.mock.method(nativeConnections, 'request', (method, params, options) => {
+    if (params?.session_id !== remote) return originalRequest(method, params, options);
+    return Promise.resolve(method === 'prompt_suggestion.get' ? { enabled: true, suggestions: [] } : {});
+  });
+  const panel = await mountConversation({ completeInitial: false });
+  try {
+    openConversation(remote);
+    await panel.navigate(remote);
+    const send = async (sessionId, suggestionId, text) => {
+      await react.act(async () => {
+        const payload = { session_id: sessionId, request_id: 'matching-request' };
+        for (const callback of events.get('chat.final') ?? []) callback({ payload });
+        for (const callback of events.get('prompt_suggestion.ready') ?? []) {
+          callback({ payload: { ...payload, suggestion_id: suggestionId, text } });
+        }
+        await settle();
+      });
+    };
+    await send(local, 'local-suggestion', 'Wrong location');
+    assert.equal(editor().getAttribute('data-placeholder').includes('Wrong location'), false);
+    await send(remote, 'device-suggestion', 'Next question on device');
+    assert.ok(editor().getAttribute('data-placeholder').includes('Next question on device'));
+  } finally {
+    await panel.unmount();
+  }
+});
+
+test('a remote project welcome uses the service-local scope and project ID for recorded events', () => {
+  const request = buildTopicStarterRequest('device:new', 'device:project-7', 'code');
+  assert.equal(request.session_id, 'device:new');
+  assert.equal(request.project_id, 'device:project-7');
+  assert.equal(request.context_scope, 'project:project-7');
+  const event = buildPageLeftEvent({ topics: [], sessionId: 'device:new', projectId: 'device:project-7', contextScope: request.context_scope });
+  assert.equal(event.session_id, 'device:new');
+  assert.equal(event.payload.project_id, 'project-7');
 });
 
 for (const args of cases) registerTest(...args);

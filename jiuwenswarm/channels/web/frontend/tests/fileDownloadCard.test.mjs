@@ -65,24 +65,27 @@ await i18n.init({
   resources: { zh: { translation: JSON.parse(readFileSync(new URL('../src/i18n/locales/zh.json', import.meta.url), 'utf8')) } },
 });
 
-async function withCard(edition, status, run) {
+async function withCard(edition, status, run, props = {}) {
   window.__JIUWENSWARM_EDITION__ = edition;
   let currentStatus = status;
   let downloads = 0;
+  let requests = 0;
   const anchorClick = dom.window.HTMLAnchorElement.prototype.click;
   dom.window.HTMLAnchorElement.prototype.click = () => { downloads += 1; };
   globalThis.fetch = async () => {
+    requests++;
     if (currentStatus === 'network') throw new TypeError('Failed to fetch');
     return new Response(null, { status: currentStatus });
   };
   const root = createRoot(document.getElementById('root'));
   const files = [{ name: '报告.docx', download_url: '/file-api/download?url=signed', size: 42 }];
   const render = () => act(async () => root.render(createElement(I18nextProvider, { i18n },
-    createElement(FileDownloadList, { files: [...files] }))));
+    createElement(FileDownloadList, { files: [...files], ...props }))));
   const byId = id => document.querySelector(`[data-testid="${id}"]`);
   try {
     await render();
-    await run({ byId, render, setStatus: value => { currentStatus = value; }, downloads: () => downloads });
+    await run({ byId, render, setStatus: value => { currentStatus = value; }, downloads: () => downloads,
+      requests: () => requests });
   } finally {
     await act(async () => root.unmount());
     dom.window.HTMLAnchorElement.prototype.click = anchorClick;
@@ -125,6 +128,17 @@ test('skill card save state follows the current download token', async () => {
     localStorage.removeItem('saved_skill_tokens');
     delete window.__JIUWENSWARM_EDITION__;
   }
+});
+
+test('a remote session file accepts a preview click without probing its URL', async () => {
+  const previews = [];
+  await withCard('personal', 403, async ({ byId, requests }) => {
+    const preview = byId('chat-panel-file-download-preview');
+    assert.equal(requests(), 0);
+    assert.equal(preview.disabled, false);
+    await act(async () => preview.click());
+    assert.deepEqual(previews, [0]);
+  }, { sessionKey: 'work:web_abc', onPreview: index => previews.push(index) });
 });
 
 for (const edition of ['enterprise', 'personal']) {

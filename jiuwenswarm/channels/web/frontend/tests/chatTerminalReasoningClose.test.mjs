@@ -12,10 +12,12 @@ import test from 'node:test';
 const source = readFileSync(new URL('../src/hooks/useWebSocket.ts', import.meta.url), 'utf8');
 
 function handlerBlock(eventName) {
-  const marker = `webClient.on('${eventName}'`;
-  const start = source.indexOf(marker);
-  assert.ok(start >= 0, `handler for ${eventName} must exist`);
-  const next = source.indexOf("webClient.on(", start + marker.length);
+  // 事件接收者（webClient / nativeConnections）是实现细节，只锚定事件名与同一接收者的下一个处理器。
+  const opening = new RegExp(`(\\w+)\\.on\\('${eventName.replace(/\./g, () => '\\.')}'`);
+  const matched = opening.exec(source);
+  assert.ok(matched, `handler for ${eventName} must exist`);
+  const start = matched.index;
+  const next = source.indexOf(`${matched[1]}.on(`, start + matched[0].length);
   return source.slice(start, next === -1 ? source.length : next);
 }
 

@@ -265,6 +265,16 @@ test('/persist is registered and delegates new-session creation to the existing 
   assert.deepEqual(state.messages, []);
 });
 
+test('/persist submits scoped drafts through the same path as the standalone draft', async () => {
+  const command = findSlashCommand('persist');
+  for (const scope of ['a'.repeat(64), 'b'.repeat(64)]) {
+    const state = createContext(`${scope}:new`, '/persist task');
+    await command.execute(state.context, 'task');
+    assert.deepEqual(state.submissions, ['/persist task']);
+    assert.deepEqual(state.messages, []);
+  }
+});
+
 test('/persist requires a task on the new-session page', async () => {
   const command = findSlashCommand('persist');
   assert.ok(command);

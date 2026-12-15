@@ -23,6 +23,9 @@ export interface WebUIInstanceViewProps {
   registry: WebUIRendererRegistry;
   instanceKey: string;
   mountLeaseId?: number;
+  keepMounted?: boolean;
+  /** The containing view already carries the stylesheet scope. */
+  styleScopeWrapped?: boolean;
   styles?: WebUIStyleOverrides;
   selected?: boolean;
   /** Current chat session, used by application-scope sources to open a session right panel. */
@@ -32,7 +35,7 @@ export interface WebUIInstanceViewProps {
 }
 
 export function WebUIInstanceView({
-  runtime, registry, instanceKey, mountLeaseId, styles, selected, hostSessionId, onFrameStatus,
+  runtime, registry, instanceKey, mountLeaseId, styles, selected, hostSessionId, onFrameStatus, keepMounted, styleScopeWrapped = false,
 }: WebUIInstanceViewProps) {
   useSyncExternalStore(
     (listener) => runtime.subscribeInstance(instanceKey, listener),
@@ -43,6 +46,7 @@ export function WebUIInstanceView({
   const frame = instance?.frame;
   // An instance a package renders in this page follows its record, not a consumer of the slot.
   const page = instance?.target.source === 'page';
+  const { t } = useTranslation();
   const onScreen = useOnScreen();
   const bindNode = useCallback((frameId: number, key: string) => (page
     ? runtime.bindPageNode(instanceKey, frameId, key, onScreen)
@@ -58,8 +62,9 @@ export function WebUIInstanceView({
     if (runtime.reportDisplayed(instanceKey, revision, frameId)) onFrameStatus?.('displayed');
   }, [runtime, instanceKey, onFrameStatus]);
   const onFailure = useCallback((revision: number, frameId: number, error: Error) => {
-    if (runtime.reportRenderFailure(instanceKey, revision, error.message, frameId)) onFrameStatus?.('failed');
-  }, [runtime, instanceKey, onFrameStatus]);
+    const message = page ? t('webuiExtensions.actionFailed') : error.message;
+    if (runtime.reportRenderFailure(instanceKey, revision, message, frameId)) onFrameStatus?.('failed');
+  }, [runtime, instanceKey, onFrameStatus, page, t]);
   const openPanel = useCallback((key: string) => {
     if (frame && runtime.getInstance(instanceKey)?.lifetimeId === instance?.lifetimeId) {
       requestPanelOpen(runtime, frame.target, key, hostSessionId);
@@ -69,17 +74,21 @@ export function WebUIInstanceView({
     runtime.reportPageClosed(instanceKey, reason, revision, presentationId);
   }, [runtime, instanceKey]);
   if (!clientFrameActive) return null;
+  // A view with a stylesheet scopes it to what shows its frames: the wrapper carries the scope, and
+  // its marked parts and modal portals carry it where they render.
+  const styleScopeClass = page ? instance?.styleScopeClass : undefined;
+  const content = (instance?.frame || !page) && <WebUIInstanceContent
+    instance={instance}
+    // A page frame was checked against the component catalog, so it renders with that catalog's adapters.
+    registry={page ? componentRendererRegistry : registry}
+    styles={styles} selected={selected} styleScopeClass={styleScopeClass}
+    keepMounted={keepMounted ?? (!!frame && runtime.getCatalog().getSlot(frame.target.slotId)?.rerender === 'keep-mounted')}
+    bindNode={bindNode} onDisplay={onDisplay} onFailure={onFailure} openPanel={openPanel}
+    onPresentationClosed={page ? presentationClosed : undefined}
+  />;
   return <>
     {/* A page instance reports a failed first frame itself; the alert below then stands in for the tree. */}
-    {(instance?.frame || !page) && <WebUIInstanceContent
-      instance={instance}
-      // A page frame was checked against the component catalog, so it renders with that catalog's adapters.
-      registry={page ? componentRendererRegistry : registry}
-      styles={styles} selected={selected}
-      keepMounted={!!frame && runtime.getCatalog().getSlot(frame.target.slotId)?.rerender === 'keep-mounted'}
-      bindNode={bindNode} onDisplay={onDisplay} onFailure={onFailure} openPanel={openPanel}
-      onPresentationClosed={page ? presentationClosed : undefined}
-    />}
+    {styleScopeClass && !styleScopeWrapped && content ? <div className={styleScopeClass}>{content}</div> : content}
     {page && instance?.actionFailed && <PageActionFailure />}
   </>;
 }
@@ -110,6 +119,7 @@ interface WebUIInstanceContentProps {
   keepMounted?: boolean;
   styles?: WebUIStyleOverrides;
   selected?: boolean;
+  styleScopeClass?: string;
   bindNode(frameId: number, nodeKey: string): WebUINodeBinding;
   onDisplay(revision: number, frameId: number): void;
   onFailure(revision: number, frameId: number, error: Error): void;
@@ -123,6 +133,7 @@ export function WebUIInstanceContent({
   keepMounted,
   styles,
   selected,
+  styleScopeClass,
   bindNode,
   onDisplay,
   onFailure,
@@ -156,7 +167,7 @@ export function WebUIInstanceContent({
         registry={registry}
         context={{
           instanceKey: instance.key,
-          sessionId: frame.target.sessionId,
+          sessionId: frame.target.scope === 'draft' ? '' : frame.target.sessionId,
           packageId: frame.target.packageId,
           messageBridge: allowsIframeMessageBridge(frame.target.packageId, frame.target.slotId),
           renderRevision: frame.revision,
@@ -165,6 +176,7 @@ export function WebUIInstanceContent({
           componentState,
           styles,
           selected,
+          styleScopeClass,
           openPanel,
           onPresentationClosed,
         }}
@@ -181,6 +193,7 @@ export function WebUIInstanceContent({
     componentState,
     styles,
     selected,
+    styleScopeClass,
     openPanel,
     onPresentationClosed,
     bindNode,

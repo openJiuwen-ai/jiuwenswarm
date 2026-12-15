@@ -4,12 +4,14 @@
  * 不考虑作为通用 UI 组件复用。
  */
 
+import type { MouseEvent } from 'react';
 import { Button as AntButton, type ButtonProps } from 'antd';
 import type { WebUIAdapterProps } from '../../types.ts';
 import { buttonIcon } from './buttonIcon.tsx';
-import { useWebUIForms } from '../webuiForm/WebUIForm.tsx';
+import { useWebUIForm } from '../webuiForm/WebUIForm.tsx';
 import type { LocalizedText } from '../../../catalog/components/localizedText.ts';
 import { useLocalizedText } from '../../useLocalizedText.ts';
+import { useGatewayResource } from '../../../client/GatewayResources.tsx';
 
 const SIZE_MAP: Readonly<Record<string, ButtonProps['size']>> = {
   sm: 'small',
@@ -44,36 +46,43 @@ export function WebUIButton({ node, context, emit, appearance }: WebUIAdapterPro
     value?: LocalizedText;
     form?: string;
     icon?: string;
+    iconSrc?: string;
     'aria-label'?: LocalizedText;
   };
-  const forms = useWebUIForms();
+  const { registered, getForm } = useWebUIForm(p.form);
+  const iconSrc = useGatewayResource(p.iconSrc);
   const label = useLocalizedText(p.value) ?? '';
   // antd Button 没有 ariaLabel 属性；纯图标按钮的可访问名来自 HTML aria-label。
   const ariaLabel = useLocalizedText(p['aria-label'])?.trim() || undefined;
   const size = typeof p.size === 'string' ? (SIZE_MAP[p.size] ?? 'medium') : 'medium';
-  const disabled = p.disabled === true || !context.connected;
+  const disabled = p.disabled === true || !context.connected || (p.form !== undefined && !registered?.canSubmit);
   const submit = async (data: Record<string, unknown>) => {
     const result = await emit('ui.click', data);
     if (result.status === 'sent' && result.receipt?.accepted === true && typeof node.props.openPanel === 'string') {
       context.openPanel?.(node.props.openPanel);
     }
   };
-  const onClick = node.events?.['ui.click'] ? async () => {
-      if (typeof p.form !== 'string') {
-        await submit({});
-        return;
-      }
-    const form = forms?.get(p.form);
-    if (!form) return;
+  const onClick = node.events?.['ui.click'] ? async (event: MouseEvent<HTMLElement>) => {
+    if (registered?.htmlId) event.preventDefault();
+    if (p.form === undefined) {
+      await submit({});
+      return;
+    }
+    const current = getForm();
+    if (!current?.canSubmit) return;
+    let values: Record<string, unknown>;
     try {
-      const values = await form.validateFields();
-      await submit(values);
+      values = await current.form.validateFields();
     } catch {
       // AntD Form.Item presents local validation errors; no event is sent.
+      return;
     }
+    await submit(values);
   } : undefined;
   const className = [appearance?.className, context.selected ? appearance?.activeClassName : undefined].filter(Boolean).join(' ');
-  const artwork = appearance?.icon ?? buttonIcon(p.icon);
+  const artwork = appearance?.icon ?? (iconSrc
+    ? <img src={iconSrc} width={16} height={16} style={{ objectFit: 'contain' }} alt="" data-testid="webui-button-icon-image" />
+    : buttonIcon(p.icon));
   const icon = artwork && <span className={appearance?.iconClassName} aria-hidden="true">{artwork}</span>;
   const hideLabel = appearance?.hideLabel ?? label.length === 0;
   const accessibleLabel = ariaLabel ?? (hideLabel && label ? label : undefined);
@@ -86,7 +95,8 @@ export function WebUIButton({ node, context, emit, appearance }: WebUIAdapterPro
   if (appearance?.unstyled) {
     return (
       <button
-        type="button"
+        type={registered?.htmlId ? 'submit' : 'button'}
+        form={registered?.htmlId}
         className={className}
         style={appearance.style}
         disabled={disabled}
@@ -103,6 +113,8 @@ export function WebUIButton({ node, context, emit, appearance }: WebUIAdapterPro
   return (
     <AntButton
       type={p.type}
+      htmlType={registered?.htmlId ? 'submit' : 'button'}
+      form={registered?.htmlId}
       color={p.color ?? (p.variant && p.variant !== 'solid' ? 'default' : undefined)}
       variant={p.variant ?? (p.color ? TYPE_VARIANT[p.type ?? 'default'] : undefined)}
       shape={p.shape}

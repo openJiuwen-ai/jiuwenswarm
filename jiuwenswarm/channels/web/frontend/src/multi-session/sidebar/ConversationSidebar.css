@@ -1,6 +1,4 @@
 .conversation-sidebar {
-  --conversation-sidebar-width: 320px;
-
   display: flex;
   width: var(--conversation-sidebar-width);
   min-width: var(--conversation-sidebar-width);
@@ -8,7 +6,7 @@
   min-height: 0;
   flex-direction: column;
   padding: 0;
-  background: var(--color-sidebar-surface);
+  background: var(--color-sidebar-surface) right top / var(--workspace-sidebar-width) 100% no-repeat border-box;
   overflow: hidden;
   box-sizing: border-box;
   transition: transform 0.25s ease;
@@ -40,7 +38,7 @@
 /* Floating over content: its own surface, optionally frosted. The blur sits on a pseudo-element so
    fixed-position menus inside the sidebar keep the viewport as their containing block. */
 .conversation-sidebar.is-floating {
-  background: var(--color-surface-floating);
+  background: var(--color-conversation-sidebar-floating-surface) right top / var(--workspace-sidebar-width) 100% no-repeat border-box;
   isolation: isolate;
 }
 

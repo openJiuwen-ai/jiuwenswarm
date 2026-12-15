@@ -41,7 +41,7 @@ export interface WebUIComponentRule {
   prepare?: (props: Record<string, unknown>) => Record<string, unknown>;
 }
 
-export type WebUISlotScope = 'session' | 'application';
+export type WebUISlotScope = 'draft' | 'session' | 'application';
 
 export interface WebUISlotRule {
   id: string;

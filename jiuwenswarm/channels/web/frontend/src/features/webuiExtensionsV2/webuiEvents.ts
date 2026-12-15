@@ -13,6 +13,7 @@ export interface EventDefinition {
 }
 
 export const OPS_BUILD_EVENT = 'ops.build';
+export const WS_FRAME_EVENT = 'view.ws.frame';
 
 interface ExtensionSubscription {
   pattern(value: unknown): boolean;
@@ -35,7 +36,7 @@ export const publicEvents: Readonly<Record<keyof WebUIEvents, EventDefinition & 
   },
 };
 
-const RENDER_FIELDS = ['root', 'mode', 'target', 'visibleWhen'];
+const RENDER_FIELDS = ['root', 'mode', 'target', 'visibleWhen', 'windowRole'];
 
 /** A render address names one declared view of the calling package and one of its instance keys. */
 const isRenderTarget = (value: unknown): boolean => isRecord(value) && Object.keys(value).length === 2
@@ -48,13 +49,17 @@ const optionalField = (input: Record<string, unknown>, field: string, valid: (va
 export const renderEvent: EventDefinition = {
   input: ({ input }) => isRecord(input) && Object.keys(input).every((key) => RENDER_FIELDS.includes(key))
     && (input.mode === 'clear'
-      // Clearing takes an address and nothing else: no frame and no visibility condition.
-      ? !Object.hasOwn(input, 'root') && !Object.hasOwn(input, 'visibleWhen') && optionalField(input, 'target', isRenderTarget)
+      // Clearing takes an address and nothing else: no frame, no visibility condition and no window role.
+      ? !['root', 'visibleWhen', 'windowRole'].some((field) => Object.hasOwn(input, field))
+        && optionalField(input, 'target', isRenderTarget)
       : Object.hasOwn(input, 'root') && isRecord(input.root)
         && (input.mode === undefined || input.mode === 'replace')
         && optionalField(input, 'target', isRenderTarget)
         // The same binding rule as `visible_when` on a service frame.
-        && optionalField(input, 'visibleWhen', (value) => readPreferenceBinding(value) !== null)),
+        && optionalField(input, 'visibleWhen', (value) => readPreferenceBinding(value) !== null)
+        // A window role belongs to the frame of the calling entry; an instance named by a target has none.
+        && optionalField(input, 'windowRole', (value) => typeof value === 'string')
+        && (input.windowRole === undefined || input.target === undefined)),
   output: (value) => value === null,
   match: () => false,
 };
@@ -64,6 +69,13 @@ export const privateEvents = {
   'ui.ready': directedEvent(({ input }) => isRecord(input) && nonempty(input.viewId), (result) => result === undefined),
   'ui.closed': directedEvent(({ input }) => isRecord(input) && nonempty(input.viewId) && nonempty(input.reason),
     (result) => result === undefined),
+  [WS_FRAME_EVENT]: {
+    ...directedEvent(({ input }) => isRecord(input) && input.type === 'event'
+      && typeof input.event === 'string' && isRecord(input.payload), (result) => result === undefined),
+    // The inbox already captures a frozen copy before session buffering.
+    freezeInput: false,
+    cancelOnUnload: true,
+  },
 };
 
 function directedEvent(input: EventDefinition['input'], output: EventDefinition['output']): EventDefinition {

@@ -127,7 +127,11 @@ in a second terminal in the frontend directory. For a custom workspace, set the 
 Vite starts a Python process on a dynamically assigned port on `127.0.0.1` for `/webui/current.json`,
 `/webui/releases/...`, and `/extension-splash/hint`. The page checks for a splash at startup, loads ordinary plugins
 after initial configuration, and checks for changes after plugin actions and workspace page changes. Vite stops the
-process when it restarts or exits. To use an existing local Web server, set `WORKSWARM_WEB_ACCESS_PORT`
+process when it restarts or exits.
+The same Python Web process handles HTTP requests and WebSocket connections under `/ws/webui-service`
+for local and device services declared by the entry plugin. Local connections use the Gateway on `WEB_PORT`.
+Vite still forwards ordinary `/ws` connections directly to that Gateway.
+To use an existing local Web server, set `WORKSWARM_WEB_ACCESS_PORT`
 before starting Vite to forward these requests to that port. If the managed process exits unexpectedly,
 these requests return HTTP 503. Restart Vite to start a new resource process.
 

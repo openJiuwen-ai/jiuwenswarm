@@ -342,7 +342,7 @@ export const getMemberStatusLabel = (member: TeamMember): string => {
   return i18n.t(`team.memberStatus.${key}`);
 };
 
-export const getMemberStatusKey = (member: TeamMember): string => {
+export const getMemberStatusKey = (member: TeamMember) => {
   const status = normalizeMemberRuntimeState(member);
   if (status.includes('execut') || status.includes('running') || status.includes('busy') || status.includes('working')) return 'running';
   if (status.includes('ready') || status.includes('idle')) return 'idle';

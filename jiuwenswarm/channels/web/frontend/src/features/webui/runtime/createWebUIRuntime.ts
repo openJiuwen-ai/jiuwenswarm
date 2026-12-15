@@ -70,7 +70,7 @@ type PageFrameSource = WebUIPageSource & { readonly viewId: string };
 
 interface MountedOwner extends WebUIMountOptions {
   id: number;
-  scope: 'session' | 'application';
+  scope: NonNullable<WebUIMountOptions['scope']>;
   sessionId: string;
   slotId: string;
   instanceKey?: string;
@@ -89,7 +89,8 @@ function wireTarget(target: WebUINormalizedTarget): Record<string, string> {
     slot_id: target.slotId,
     package_id: target.packageId,
     instance_key: target.instanceKey,
-    ...(target.scope === 'application' ? { scope: 'application' } : { session_id: target.sessionId }),
+    ...(target.scope !== undefined ? { scope: target.scope } : {}),
+    ...(target.scope !== 'application' ? { session_id: target.sessionId } : {}),
   };
 }
 
@@ -231,6 +232,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
     const instance = createWebUIInstance({
       key, catalog: page?.catalog ?? catalog, limits,
       page: page ? (page.declared ? 'declared' : 'chosen') : undefined,
+      styleScopeClass: page?.binding.styleScopeClass,
       deliver(action: WebUIComponentAction, frame, isBindingCurrent) {
         // A page instance is answered by its package in this page; a service instance over the connection.
         return page
@@ -356,11 +358,9 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
 
   /**
    * The one inlet of the instance table. A frame arrives over the connection, or a package of this page
-   * submits it: both pass the validation of the protocol and the commit below it. A frame reaches the table
-   * only while the position it goes to is shown, and leaves the table when that position leaves. A frame of
-   * the connection that is not valid, or that arrives for a position nobody shows, is dropped. A frame of the
-   * page that is not valid, arrives too late, or whose new instance has no place, throws so that its package
-   * learns why.
+   * submits it: both pass the validation of the protocol and the commit below it. A page render also needs
+   * a position that is shown. As before, service frames for a conversation can arrive ahead of its mount.
+   * The runtime drops invalid service frames and reports invalid page frames to the calling package.
    */
   function receiveFrame(kind: WebUINormalizedFrame['kind'], payload: unknown, page?: PageFrameSource): void {
     // A page frame satisfies the catalog of the page package that submitted it; a service frame the catalog
@@ -370,8 +370,9 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
       check = protocols.get(page.catalog) ?? createProtocolPipeline(page.catalog, options.limits);
       protocols.set(page.catalog, check);
     }
-    const result = kind === 'render' ? check.processRenderFrame(payload)
-      : kind === 'clear' ? check.processClearFrame(payload) : check.processErrorFrame(payload);
+    const context = page && { source: 'page' as const, localViewStyles: page.localViewStyles };
+    const result = kind === 'render' ? check.processRenderFrame(payload, context)
+      : kind === 'clear' ? check.processClearFrame(payload, context) : check.processErrorFrame(payload, context);
     if (!result.ok) {
       if (page) throw new Error(result.failure.message);
       return;
@@ -477,17 +478,18 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
   function heldByConsumer(target: WebUINormalizedTarget): boolean {
     return [...owners.values()].some((owner) => owner.sessionId === target.sessionId
       && owner.slotId === target.slotId
+      && owner.scope === (target.scope ?? 'session')
       && !owner.closed
       && (owner.instanceKey === undefined || owner.instanceKey === target.instanceKey)
       && (owner.packageId === undefined || owner.packageId === target.packageId));
   }
 
   function acceptsTarget(target: WebUINormalizedTarget): boolean {
-    if (target.scope === 'application' && connectionState !== 'connected') return false;
+    if (target.scope !== undefined && target.scope !== 'session' && connectionState !== 'connected') return false;
     // One service entry at a time; a page entry is placed by the slot's display order instead.
     if (!entryContextChanged && target.slotId === 'application.entry' && [...records.values()].some((record) =>
       !record.page && record.target.slotId === target.slotId && record.key !== webUIInstanceKey(target))) return false;
-    if (target.scope !== 'application') {
+    if (target.scope === undefined || target.scope === 'session') {
       return true;
     }
     // An application frame names the browser connection, and reaches only a slot that a consumer shows.
@@ -498,7 +500,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
     onPackagesChanged(packageIds, sessionId) {
       const targets = new Set<string>();
       for (const owner of owners.values()) {
-        if (owner.closed || (sessionId !== undefined && owner.sessionId !== sessionId)) continue;
+        if (owner.closed || owner.notifyReady === false || (sessionId !== undefined && owner.sessionId !== sessionId)) continue;
         for (const packageId of packageIds) {
           if (!packageId || (owner.packageId !== undefined && owner.packageId !== packageId)) continue;
           const instances = owner.ready.size ? owner.ready : new Set([owner.instanceKey ?? '']);
@@ -660,7 +662,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
         slotId: owner.slotId,
         packageId: packageId ?? owner.packageId ?? '',
         instanceKey,
-        ...(owner.scope === 'application' ? { scope: 'application' } : {}),
+        ...(owner.scope !== 'session' ? { scope: owner.scope } : {}),
       };
       const result = await emitBrowserEvent(
         { kind: 'remote', transport, target },
@@ -695,9 +697,8 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
     if (!slot) {
       throw new Error(`WebUI slot is not registered: ${slotId}`);
     }
-    const defaultScope = slot.scopes[0];
-    const scope = mountOptions.scope ?? defaultScope;
-    if (!slot.scopes.includes(scope)) {
+    const scope = mountOptions.scope ?? (sessionId === '' && slot.scopes.includes('application') ? 'application' : slot.scopes[0]);
+    if (!slot.scopes.includes(scope) || (scope === 'draft' && mountOptions.notifyReady !== false)) {
       throw new Error(`WebUI scope does not match slot: ${slotId}`);
     }
     if (scope === 'application' && sessionId !== '') {
@@ -821,7 +822,8 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
 
   /** Confirm display of the current frame; false when the frame was replaced or already failed. */
   function reportDisplayed(instanceKey: string, revision: number, localFrameId: number): boolean {
-    return records.get(instanceKey)?.instance.reportDisplayed(revision, localFrameId) ?? false;
+    const record = records.get(instanceKey);
+    return record?.instance.reportDisplayed(revision, localFrameId) ?? false;
   }
 
   function reportRenderFailure(instanceKey: string, revision: number, message: string, localFrameId: number): boolean {
@@ -963,7 +965,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
     const tasks: Array<Promise<void>> = [];
     const targets = new Set<string>();
     for (const owner of owners.values()) {
-      if (owner.closed || owner.sessionId !== sessionId || owner.slotId !== slotId) continue;
+      if (owner.closed || owner.notifyReady === false || owner.sessionId !== sessionId || owner.slotId !== slotId) continue;
       if (owner.packageId !== undefined && owner.packageId !== packageId) continue;
       const instances = owner.ready.size ? owner.ready : new Set([owner.instanceKey ?? '']);
       for (const instanceKey of instances) {

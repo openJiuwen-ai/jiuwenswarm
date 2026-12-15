@@ -18,6 +18,7 @@ import { WebUIHost } from '../../src/features/webui/react/WebUIHost.tsx';
 import { WebUIPageHost } from '../../src/features/webui/react/WebUINavigation.tsx';
 import { WebUIEntryHost } from '../../src/features/webui/react/WebUIEntryHost.tsx';
 import { WebUIProvider } from '../../src/features/webui/react/WebUIProvider.tsx';
+import { WebUISlotProvider } from '../../src/features/webui/react/WebUISlotProvider.tsx';
 import { createWebUIRuntime } from '../../src/features/webui/runtime/index.ts';
 import { WebUIPageInstanceError } from '../../src/features/webui/runtime/types.ts';
 import { createMockTransport } from '../../src/features/webui/transport/index.ts';
@@ -61,4 +62,5 @@ export {
   WebUIPageHost,
   WebUIProvider,
   WebUIRegistry,
+  WebUISlotProvider,
 };

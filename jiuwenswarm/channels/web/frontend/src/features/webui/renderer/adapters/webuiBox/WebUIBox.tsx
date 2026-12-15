@@ -96,6 +96,7 @@ export function WebUIBox({ node, children, appearance }: WebUIAdapterProps) {
     minWidth: 0, boxSizing: 'border-box', width: p.width as CSSProperties['width'], height: p.height as CSSProperties['height'],
     minHeight: p.minHeight as CSSProperties['minHeight'], maxWidth: p.maxWidth as CSSProperties['maxWidth'],
     marginInline: p.marginInline as CSSProperties['marginInline'],
+    backgroundColor: p.backgroundColor as CSSProperties['backgroundColor'],
     padding: padding[p.padding as keyof typeof padding],
     ...(background ? { backgroundImage: `url(${JSON.stringify(background)})`, backgroundSize: (p.backgroundFit ?? 'cover') as string,
       backgroundRepeat: 'no-repeat', backgroundPosition: 'center' } : {}),

@@ -1,3 +1,4 @@
+import { workspaceStorageKey } from '../services/nativeWorkspaceStorage';
 import { create } from 'zustand';
 import type { Subagent, SubagentActivity, SubagentEvent, SubagentResult, SubagentTurn, SubagentUpdatedEvent } from '../types/subagent';
 
@@ -69,7 +70,7 @@ function getStorage(): Storage | null {
 }
 
 function storageKey(sessionId: string): string {
-  return `${PERSISTED_RUNTIME_PREFIX}${encodeURIComponent(sessionId)}`;
+  return workspaceStorageKey(`${PERSISTED_RUNTIME_PREFIX}${encodeURIComponent(sessionId)}`, sessionId);
 }
 
 function readPersistedRuntime(sessionId: string): PersistedSubagentRuntime | null {

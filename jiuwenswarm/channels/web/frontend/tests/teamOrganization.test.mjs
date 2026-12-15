@@ -75,6 +75,8 @@ const {
   useSessionStore,
   useTeamSelectorStore,
   applyTeamSnapshotToSession,
+  conversationKey, getWorkspaceContext, setWorkspaceContext,
+  nativeConnections,
   webClient,
   OrgInfoPanel,
   OrganizationTeamsList,
@@ -216,7 +218,7 @@ test('ordinary Team result callback merges review transitions that share the gen
     readFileSync(new URL('../src/hooks/useWebSocket.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
   let callback;
   function visit(node) {
-    if (ts.isCallExpression(node) && node.expression.getText(source) === 'webClient.on'
+    if (ts.isCallExpression(node) && node.expression.getText(source) === 'nativeConnections.on'
         && node.arguments[0]?.text === 'chat.tool_result') {
       callback = node.arguments[1].getText(source);
     }
@@ -441,7 +443,7 @@ for (const scenario of [
       useChatStore,
       closeActiveTeamLeaderMessages() {},
       sendExpertMessage,
-      request: loadCallback('hooks/useWebSocket.ts', 'request', { webClient }),
+      request: loadCallback('hooks/useWebSocket.ts', 'request', { nativeConnections: webClient }),
       useSessionStore,
       getSessionWorkContext: () => ({}),
       resolveOutgoingMode: (_sessionId, mode) => mode,
@@ -465,6 +467,7 @@ for (const scenario of [
     const onCancel = loadCallback('App.tsx', 'handleCancel', {
       sessionIdRef: { current: 'session' },
       NEW_CONVERSATION_ID: 'new',
+      isConversationDraft: (id) => id === 'new',
       useGoalStore: { getState: () => ({ runtimes: {} }) },
       useChatStore,
       mode: scenario.mode,
@@ -1238,12 +1241,17 @@ test('composer rejects new input for an unavailable selected team without affect
   assert.equal(evaluate(true, 'expert'), true);
   assert.equal(evaluate(true, 'owner'), false);
   assert.equal(evaluate(false, 'expert'), false);
-  const bindings = { agentGroupUnavailable: false, organizationTeamUnavailable: true, isCompactRunning: false,
-    hasPendingQuestion: false, hasRunningAgent: false, designLandingSubmitting: false };
+  const bindings = {
+    service: { state: 'ready' }, agentGroupUnavailable: false, organizationTeamUnavailable: true, isCompactRunning: false,
+    hasPendingQuestion: false, hasRunningAgent: false, designLandingSubmitting: false,
+  };
   Object.assign(bindings, { submittingSessions: new Set(), activeSessionId: 'session', NEW_CONVERSATION_ID: 'new' });
   const isDisabled = () => new Function(...Object.keys(bindings), `return ${disabled};`)(...Object.values(bindings));
   assert.equal(isDisabled(), true);
   bindings.organizationTeamUnavailable = false;
+  bindings.service.state = 'connecting';
+  assert.equal(isDisabled(), true, 'the owning service is not ready');
+  bindings.service.state = 'ready';
   assert.equal(isDisabled(), false);
   bindings.submittingSessions.add('another-session');
   assert.equal(isDisabled(), false, 'another conversation handoff does not lock this composer');
@@ -2197,8 +2205,9 @@ function loadActivityHandler(eventName) {
     ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   let body;
   function visit(node) {
-    if (ts.isCallExpression(node) && node.expression.getText(source) === 'webClient.on' &&
-      node.arguments[0]?.text === eventName) {
+    // The event receiver (webClient / nativeConnections) is incidental; anchor on the subscription itself.
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === 'on' && node.arguments[0]?.text === eventName) {
       const statements = node.arguments[1].body.statements;
       const boundary = statements.findIndex((statement) => ts.isVariableStatement(statement) &&
         statement.declarationList.declarations.some((declaration) =>
@@ -3088,6 +3097,103 @@ test('live expert responses reach Owner once and history restore uses the same m
     dom.window.close();
     delete globalThis.window;
     delete globalThis.document;
+  }
+});
+
+test('Team conversations use the owning service for list, snapshot and refresh', async (t) => {
+  const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost' });
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const root = createRoot(document.getElementById('root'));
+  const listeners = new Map();
+  const calls = [];
+  t.mock.method(nativeConnections, 'on', (event, callback) => {
+    const group = listeners.get(event) ?? new Set();
+    listeners.set(event, group);
+    group.add(callback);
+    return () => group.delete(callback);
+  });
+  t.mock.method(nativeConnections, 'request', async (method, params) => {
+    calls.push([method, params.session_id]);
+    return method === 'team.list' ? { teams: [], default_team_id: null } : {};
+  });
+  t.mock.method(webClient, 'request', async () => assert.fail('Bound conversation used management transport'));
+  const emit = (event, payload) => { for (const listener of listeners.get(event) ?? []) listener({ payload }); };
+  setTeamOrganizationUiEnabled(true);
+  const id = 'appliance:same';
+  function Probe() {
+    useOrganizationEvents();
+    return React.createElement(TeamSelector, { sessionId: id });
+  }
+  try {
+    await act(async () => root.render(React.createElement(Probe)));
+    assert.ok(calls.some(([method, key]) => method === 'team.list' && key === id));
+    const store = useTeamSelectorStore.getState();
+    await act(async () => { await store.selectTeam(id, 'ordinary-team'); });
+    assert.ok(calls.some(([method, key]) => method === 'team.snapshot' && key === id));
+    calls.length = 0;
+    await act(async () => {
+      emit('team.member', { session_id: 'same' });
+      await new Promise(resolve => setTimeout(resolve, 250));
+    });
+    assert.deepEqual(calls, []);
+    await act(async () => {
+      emit('team.member', { product_session_id: id });
+      await new Promise(resolve => setTimeout(resolve, 250));
+    });
+    assert.deepEqual(calls, [['team.list', id]]);
+    calls.length = 0;
+    await act(async () => { emit('team.model_changed', { session_id: 'same' }); });
+    await act(async () => { emit('team.model_changed', { session_id: id }); });
+    assert.deepEqual(calls, [['team.list', 'same'], ['team.list', id]]);
+  } finally {
+    await act(async () => root.unmount());
+    useTeamSelectorStore.getState().removeRuntime(id);
+    useTeamSelectorStore.getState().removeRuntime('same');
+    setTeamOrganizationUiEnabled(false);
+    globalThis.window = previousWindow;
+    globalThis.document = previousDocument;
+    dom.window.close();
+  }
+});
+
+test('late roster and snapshots cannot recreate a conversation after a workspace replacement', async (t) => {
+  const previousWorkspace = getWorkspaceContext();
+  const id = 'device:matching';
+  const team = 'child';
+  const childKey = conversationKey(id, team);
+  const workspace = (accountId) => ({ owner: { packageId: 'entry', accountId, services: [] }, defaultConnection: 'device' });
+  const waits = [];
+  const deferredRequest = () => new Promise((resolve, reject) => waits.push({ resolve, reject }));
+  t.mock.method(nativeConnections, 'request', deferredRequest);
+  const teams = useTeamSelectorStore.getState();
+  const sessions = useSessionStore.getState();
+  try {
+    setWorkspaceContext(workspace('old'));
+    const older = teams.fetchTeams(id);
+    const rejected = teams.fetchTeams(id);
+    const snapshot = teams.selectTeam(id, team);
+    while (waits.length < 3) await new Promise(resolve => setImmediate(resolve));
+    teams.removeRuntime(id);
+    sessions.removeRuntime(childKey);
+    setWorkspaceContext(workspace('new'));
+    waits[0].resolve({ teams: [{ team_id: 'old' }] });
+    waits[1].reject(new Error('Disconnected old account'));
+    await Promise.all([older, rejected]);
+    assert.equal(useTeamSelectorStore.getState().runtimes[id], undefined);
+    const currentSelection = teams.selectTeam(id, team);
+    while (waits.length < 4) await new Promise(resolve => setImmediate(resolve));
+    waits[2].resolve({ members: [], tasks: [] });
+    await snapshot;
+    assert.equal(useSessionStore.getState().runtimes[childKey], undefined);
+    waits[3].resolve({ members: [], tasks: [] });
+    await currentSelection;
+    assert.ok(useSessionStore.getState().runtimes[childKey]);
+  } finally {
+    teams.removeRuntime(id);
+    sessions.removeRuntime(childKey);
+    setWorkspaceContext(previousWorkspace);
   }
 });
 

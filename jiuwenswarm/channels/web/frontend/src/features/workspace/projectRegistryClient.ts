@@ -1,4 +1,4 @@
-import { webRequest } from '../../services/webClient';
+import { nativeConnections, webRequest } from '../../services/webClient';
 import type { Session } from '../../types';
 import type { ProjectInfo, WorkMode } from './projectTypes';
 
@@ -18,11 +18,11 @@ export interface ProjectRemoveResult {
 }
 
 export const projectRegistryClient = {
-  list: (filter: 'all' | 'pinned' | 'unpinned' = 'all', workMode?: WorkMode) =>
-    webRequest<{ projects: ProjectInfo[] }>('project.list', {
+  list: (filter: 'all' | 'pinned' | 'unpinned' = 'all', workMode?: WorkMode, serviceId?: string) =>
+    nativeConnections.request<{ projects: ProjectInfo[] }>('project.list', {
       filter,
       ...(workMode ? { work_mode: workMode } : {}),
-    }),
+    }, undefined, serviceId),
   getSessions: (projectId: string, limit?: number, workMode?: WorkMode) =>
     webRequest<{ sessions: Session[]; total: number }>('project.get_sessions', {
       project_id: projectId,
@@ -36,15 +36,15 @@ export const projectRegistryClient = {
       ...(limit !== undefined ? { limit } : {}),
       ...(offset !== undefined ? { offset } : {}),
     }),
-  create: (name: string, projectDir: string, workMode: WorkMode) =>
-    webRequest<{
+  create: (name: string, projectDir: string, workMode: WorkMode, serviceId?: string) =>
+    nativeConnections.request<{
       project_id: string;
       project_dir: string;
       restored: boolean;
       work_mode: WorkMode;
       git: ProjectInfo['git'];
       project: ProjectInfo;
-    }>('project.create', { name, project_dir: projectDir, work_mode: workMode }),
+    }>('project.create', { name, project_dir: projectDir, work_mode: workMode }, undefined, serviceId),
   rename: (projectId: string, name: string) => webRequest<Record<string, never>>('project.rename', { project_id: projectId, name }),
   pin: (projectId: string, pinned: boolean) => webRequest<{ pinned: boolean; pin_order: number }>('project.pin', { project_id: projectId, pinned }),
   // 移除要先停用并停止该项目下全部定时任务（在途执行最长等待 10s），
@@ -53,7 +53,9 @@ export const projectRegistryClient = {
   restore: (projectId: string) => webRequest<{ project_id: string; restored: boolean; work_mode: WorkMode; affected_sessions: number }>('project.restore', { project_id: projectId }, { timeoutMs: 30000 }),
   archiveSessions: (projectId: string) => webRequest<ProjectSessionBatchResult>('project.sessions.archive', { project_id: projectId }, { timeoutMs: 120000 }),
   deleteArchivedSessions: (projectId: string) => webRequest<ProjectSessionBatchResult>('project.sessions.delete_archived', { project_id: projectId }, { timeoutMs: 120000 }),
-  pinnedSessions: () => webRequest<{ sessions: Session[] }>('project.pinned_sessions'),
+  pinnedSessions: (serviceId?: string) => nativeConnections.request<{ sessions: Session[] }>(
+    'project.pinned_sessions', {}, undefined, serviceId,
+  ),
   getSessionMetadata: (sessionId: string) => webRequest<Session>('session.get_metadata', { session_id: sessionId }),
   pinSession: (sessionId: string, pinned: boolean) => webRequest<{ pinned: boolean; pin_order: number }>('session.pin', { session_id: sessionId, pinned }),
   renameSession: (sessionId: string, title: string) => webRequest<{ session_id: string; title: string }>('session.rename', { session_id: sessionId, title }),

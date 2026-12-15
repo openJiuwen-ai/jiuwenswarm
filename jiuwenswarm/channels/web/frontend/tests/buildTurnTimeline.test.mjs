@@ -502,7 +502,7 @@ test('assistant 早于折叠工作时，任务用时条仍由顶部 summary 锚�
     .at(-1)
     .split("if (item.type === 'turnSummary') {")[0];
   const summaryRenderBranch = source.split("if (item.type === 'turnSummary') {").at(-1);
-  assert.match(summaryRenderBranch, /return renderTurnChip\(turnKey, meta\)/);
+  assert.match(summaryRenderBranch, /renderTurnChip\(turnKey, meta, !src\)/);
   assert.doesNotMatch(workRenderBranch, /renderTurnChip/);
 });
 

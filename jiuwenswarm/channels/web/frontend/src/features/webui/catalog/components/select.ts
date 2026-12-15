@@ -26,7 +26,7 @@ export const selectRule = component('Select', {
   options: array(object({ value: optionValue, label: localizedTextRule, disabled: bool }, ['value', 'label'])),
   value: selection, defaultValue: selection,
   placeholder: text, allowClear: bool, mode: token('multiple', 'tags'), maxCount: integer(1),
-  maxTagCount: union(integer(), token('responsive')), showSearch: bool,
+  maxTagCount: union(integer(), token('responsive')), showSearch: bool, popupMatchSelectWidth: union(bool, number),
 }, {
   required: ['options'], defaults: { size: 'medium', variant: 'outlined' },
   events: {

@@ -1021,7 +1021,7 @@ export class WebHttpClient {
     );
   }
 
-  private async ensureReady(): Promise<void> {
+  async ensureReady(): Promise<void> {
     if (this.state === 'ready') {
       return;
     }
@@ -1302,7 +1302,7 @@ export class WebHttpClient {
   }
 
   /** 企业版团队页订上这个会话。同一会话已在订就不动。 */
-  ensureSessionLive(sessionId: string): void {
+  ensureSessionLive(sessionId: string, runtimeKey = sessionId): void {
     const current = this.sessionLive;
     if (current && current.sessionId === sessionId && !current.controller.signal.aborted) {
       return;
@@ -1311,8 +1311,8 @@ export class WebHttpClient {
     const generation = ++this.sessionLiveGeneration;
     const controller = new AbortController();
     this.sessionLive = { sessionId, controller };
-    setTeamSessionLive(sessionId, false);
-    void this.pumpSessionLive(sessionId, controller, generation);
+    setTeamSessionLive(runtimeKey, false);
+    void this.pumpSessionLive(sessionId, runtimeKey, controller, generation);
   }
 
   closeSessionLive(): void {
@@ -1324,6 +1324,7 @@ export class WebHttpClient {
 
   private async pumpSessionLive(
     sessionId: string,
+    runtimeKey: string,
     controller: AbortController,
     generation: number,
   ): Promise<void> {
@@ -1348,7 +1349,7 @@ export class WebHttpClient {
         if (!response.ok || !response.body) {
           throw new Error('session live failed');
         }
-        setTeamSessionLive(sessionId, true);
+        setTeamSessionLive(runtimeKey, true);
         if (connectedOnce) {
           // Live SSE reconnects independently of the control connection. Read
           // the current execution so a missed start cannot leave it behind the
@@ -1378,9 +1379,9 @@ export class WebHttpClient {
         if (controller.signal.aborted || generation !== this.sessionLiveGeneration) return;
       }
       if (controller.signal.aborted || generation !== this.sessionLiveGeneration) return;
-      setTeamSessionLive(sessionId, false);
+      setTeamSessionLive(runtimeKey, false);
       if (latestProcessing !== false) {
-        turnOffLiveLamp(sessionId);
+        turnOffLiveLamp(runtimeKey);
       }
       await new Promise((resolve) => window.setTimeout(resolve, 1000));
     }

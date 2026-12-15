@@ -23,6 +23,7 @@ export interface WsResponse {
   payload?: unknown;
   error?: string;
   code?: string;
+  rawCode?: string;
 }
 
 export interface WsEvent {
@@ -62,6 +63,7 @@ export interface WebConnectOptions {
 }
 
 export interface WebError extends Error {
+  rawCode?: string | number;
   code?: string;
   requestId?: string;
   retriable?: boolean;

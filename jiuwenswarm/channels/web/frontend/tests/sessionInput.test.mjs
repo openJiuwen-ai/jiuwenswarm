@@ -13,7 +13,7 @@ import { A2UIProvider } from '@a2ui/react';
 const frontendRoot = fileURLToPath(new URL('..', import.meta.url));
 let parseHistoryJsonFileToPreviewMessages, i18n;
 let useWebSocket, useChatStore, useSessionStore, useGoalStore, webClient, TaskQueue, ChatTimelineList, buildTimelineItems;
-let useAgentCatalogStore;
+let useAgentCatalogStore, isConversationDraft;
 
 before(async () => {
   const outdir = join(frontendRoot, 'node_modules/.cache/session-input');
@@ -25,6 +25,7 @@ before(async () => {
       goalStore: 'src/stores/goalStore.ts',
       agentCatalog: 'src/stores/agentCatalogStore.ts',
       webClient: 'src/services/webClient.ts',
+      serviceIdentity: 'src/services/serviceIdentity.ts',
       timeline: 'src/features/chatTimeline/buildTurnTimeline.ts',
       history: 'src/features/historyRestore.ts',
       i18n: 'src/i18n/index.ts',
@@ -68,6 +69,7 @@ before(async () => {
   ({ useGoalStore } = await load('goalStore'));
   ({ useAgentCatalogStore } = await load('agentCatalog'));
   ({ webClient } = await load('webClient'));
+  ({ isConversationDraft } = await load('serviceIdentity'));
   ({ buildTimelineItems } = await load('timeline'));
   ({ parseHistoryJsonFileToPreviewMessages } = await load('history'));
   ({ default: i18n } = await load('i18n'));
@@ -369,7 +371,8 @@ test('duplicate execution.error adds only one conversation error', async (contex
     const error = { request_id: 'original', execution_id: 'execution-A', message: 'round failed' };
     c.receive('execution.error', error);
     const messages = c.runtime().messages;
-    assert.ok(messages.some(message => message.role === 'system' && message.content.includes(error.message)));
+    assert.ok(messages.some(message => message.role === 'system' && message.content.includes(error.message)
+      && message.turnError === error.message));
     c.receive('execution.error', error);
     assert.equal(c.runtime().messages, messages);
   } finally {
@@ -3204,6 +3207,7 @@ test('team mode Stop pauses the queue instead of sending the next prompt', async
     act(() => useSessionStore.getState().setMode(c.sid, 'team'));
     const paused = [];
     const handleCancel = loadCallback('App.tsx', 'handleCancel', {
+      isConversationDraft,
       sessionIdRef: { current: c.sid },
       NEW_CONVERSATION_ID: 'new',
       useGoalStore,

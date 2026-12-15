@@ -1,4 +1,4 @@
-import { gatewayFetch } from '../../services/gatewayFetch';
+import { fetchSessionFile } from '../../services/sessionFile';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { AlertCircle, ChevronLeft, ChevronRight, LoaderCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -38,12 +38,14 @@ function PreviewMessage({ children, danger = false }: { children: string; danger
 
 export function PresentationPreview({
   artifactId,
+  sessionKey,
   url,
   title,
   size,
   onStructureInvalidChange,
 }: {
   artifactId: string;
+  sessionKey?: string | null;
   url: string;
   title: string;
   size?: number;
@@ -88,7 +90,7 @@ export function PresentationPreview({
       }
       worker.terminate();
     };
-    void gatewayFetch(url, { cache: 'no-store', signal: controller.signal })
+    void fetchSessionFile(sessionKey, url, { cache: 'no-store', signal: controller.signal })
       .then(async response => {
         const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
         const contentLength = Number(response.headers.get('content-length'));
@@ -122,7 +124,7 @@ export function PresentationPreview({
       controller.abort();
       worker.terminate();
     };
-  }, [artifactId, onStructureInvalidChange, size, url]);
+  }, [artifactId, onStructureInvalidChange, size, url, sessionKey]);
 
   if (state === 'loading') {
     return (
