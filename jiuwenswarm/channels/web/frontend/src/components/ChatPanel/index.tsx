@@ -7,7 +7,7 @@ import { humanMemberDeliveries, withArtifactReferences } from '../../features/hu
 
 import React, { useRef, useEffect, useLayoutEffect, useCallback, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { VoiceStreamingRuntime } from '../../features/voice/VoiceStreamingRuntime';
+import { VoiceStreamingRuntime, type VoiceSubmissionContext } from '../../features/voice/VoiceStreamingRuntime';
 import {
   Activity,
   CheckCircle2,
@@ -2114,24 +2114,35 @@ export const ChatPanel = React.memo(function ChatPanel({
   );
 
   const handleSendMessage = useCallback(
-    async (content: string, mediaItems?: MediaItem[], options?: ChatSendOptions | ChatInputProvenance) => {
+    async (
+      content: string,
+      mediaItems?: MediaItem[],
+      options?: ChatSendOptions | ChatInputProvenance,
+      voiceSubmission?: VoiceSubmissionContext,
+    ) => {
+      if (voiceSubmission && !voiceSubmission.isCurrent()) return false;
       const queued = options && 'queuedTaskId' in options;
-      // Capture submission provenance before awaiting the history flush.
-      const nextInput = queued ? null : takeNextInputSubmission(content);
+      // Capture composer provenance before flushing history. Voice input does
+      // not consume a pending composer suggestion.
+      const nextInput = queued || voiceSubmission ? null : takeNextInputSubmission(content);
       // From here the prompt counts as sent: a mode switch must not overtake it
       // while the flush below is awaited. The send path sets the processing
       // flag synchronously, which takes over once the marker ends.
-      const submittingSessionId = activeSessionId;
+      const submittingSessionId = voiceSubmission?.sessionId ?? activeSessionId;
       beginPromptSubmit(submittingSessionId);
       try {
-        if (activeSessionId) await flushApplicationConversationHistory(activeSessionId);
+        if (submittingSessionId) await flushApplicationConversationHistory(submittingSessionId);
       } catch (error) {
         endPromptSubmit(submittingSessionId);
         nextInput?.settle(false);
         toast.open({ content: error instanceof Error ? error.message : t('network.requestFailed'), variant: 'error' });
         return false;
       }
-      if (queued || !nextInput) {
+      if (voiceSubmission && !voiceSubmission.isCurrent()) {
+        endPromptSubmit(submittingSessionId);
+        return false;
+      }
+      if (!nextInput) {
         setIsSending(true);
         try {
           return Boolean(await onSendMessage(content, mediaItems, options));
@@ -2388,7 +2399,7 @@ export const ChatPanel = React.memo(function ChatPanel({
     >
       <VoiceStreamingRuntime
         sessionId={activeSessionId}
-        send={async (text, options) => Boolean(await onSendMessage(text, [], options))}
+        send={(text, options, context) => handleSendMessage(text, [], options, context)}
       />
       {turnChangeNotice ? (
         <div

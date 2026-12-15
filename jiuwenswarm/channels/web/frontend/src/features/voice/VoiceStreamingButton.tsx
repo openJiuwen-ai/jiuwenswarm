@@ -49,19 +49,24 @@ export function VoiceStreamingButton({
       return;
     }
     const token = ++attempt.current;
+    let targetSessionId = sessionId;
     setCreating(true);
     try {
       const id = await ensureSession();
-      if (!id || token !== attempt.current || useChatStore.getState().activeSessionId !== id) return;
+      if (!id || !mounted.current || token !== attempt.current || useChatStore.getState().activeSessionId !== id) return;
+      targetSessionId = id;
       await startVoiceStreaming(id);
     } catch (error) {
+      if (!mounted.current || token !== attempt.current || useChatStore.getState().activeSessionId !== targetSessionId) {
+        return;
+      }
       publishVoiceStreaming({
-        sessionId,
+        sessionId: targetSessionId,
         state: 'failed',
         error: error instanceof Error ? error.message : 'inputStreamFailed',
       });
     } finally {
-      if (mounted.current) setCreating(false);
+      if (mounted.current && token === attempt.current) setCreating(false);
     }
   };
   const label = t(`voiceStreaming.${active ? 'stop' : 'start'}`);

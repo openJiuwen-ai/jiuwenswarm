@@ -222,6 +222,7 @@ class VoiceInputStream:
             self.queue.task_done()
         self.results.clear()
 
+
 async def start_voice_input(channel, ws, req_id, params, session_id, user_id=None):
     from agent_gateway.common.protocol_ids import is_valid_session_id
 

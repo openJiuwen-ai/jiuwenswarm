@@ -5,12 +5,17 @@ import type { ChatSendOptions } from '../../types';
 import { VoiceStreamingSession } from './streamingSession';
 import { publishVoiceStreaming, registerVoiceStreaming } from './streamingStore';
 
+export type VoiceSubmissionContext = {
+  sessionId: string;
+  isCurrent: () => boolean;
+};
+
 export function VoiceStreamingRuntime({
   sessionId,
   send,
 }: {
   sessionId: string | null;
-  send: (text: string, options?: ChatSendOptions) => void | Promise<boolean | void>;
+  send: (text: string, options: ChatSendOptions, context: VoiceSubmissionContext) => void | Promise<boolean | void>;
 }) {
   const sender = useRef(send);
   sender.current = send;
@@ -37,12 +42,11 @@ export function VoiceStreamingRuntime({
           if (current.current?.stream === stream) publishVoiceStreaming({ state });
         },
         transcript: async (text) => {
-          if (
-            input.signal.aborted ||
-            current.current?.stream !== stream ||
-            useChatStore.getState().activeSessionId !== id
-          )
-            return;
+          const isCurrent = () =>
+            !input.signal.aborted &&
+            current.current?.stream === stream &&
+            useChatStore.getState().activeSessionId === id;
+          if (!isCurrent()) return;
           publishVoiceStreaming({ transcript: text });
           const sent = await sender.current(text, {
             onRequestId: (requestId) => {
@@ -51,7 +55,7 @@ export function VoiceStreamingRuntime({
               if (active.requests.size >= 64) active.requests.delete(active.requests.values().next().value!);
               active.requests.add(requestId);
             },
-          });
+          }, { sessionId: id, isCurrent });
           if (sent === false) throw new Error('deliveryFailed');
         },
         error: (error) => {
