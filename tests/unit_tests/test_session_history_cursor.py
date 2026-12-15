@@ -120,21 +120,20 @@ def test_cursor_skips_non_restorable_records_without_losing_boundary(tmp_path, m
         cursor=None,
         limit=2,
         is_restorable=predicate,
-        read_block_bytes=32,
     )
     second = session_history.read_history_cursor_page(
         session_id,
         cursor=first["next_cursor"],
         limit=2,
         is_restorable=predicate,
-        read_block_bytes=32,
     )
 
-    # Rows without a role cannot open a turn, so turn-boundary alignment
-    # absorbs the whole restorable file into one page here.
-    assert [record["id"] for record in first["messages"]] == ["keep-3", "keep-2", "keep-1"]
-    assert first["has_more"] is False
-    assert first["next_cursor"] is None
+    # This predicate rejects the synthetic plain user probe row, so alignment
+    # is skipped and the page breaks at the ordinary limit (probe outcome only
+    # disables alignment; which rows a page returns is unchanged).
+    assert [record["id"] for record in first["messages"]] == ["keep-3", "keep-2"]
+    assert first["has_more"] is True
+    assert [record["id"] for record in second["messages"]] == ["keep-1"]
     assert second["has_more"] is False
     assert second["next_cursor"] is None
 
@@ -214,14 +213,14 @@ def test_cursor_aligns_page_to_turn_boundary(tmp_path, monkeypatch):
         cursor=None,
         limit=2,
         is_restorable=_all_records,
-        read_block_bytes=32,
+        align_turn_boundaries=True,
     )
     second = session_history.read_history_cursor_page(
         session_id,
         cursor=first["next_cursor"],
         limit=2,
         is_restorable=_all_records,
-        read_block_bytes=32,
+        align_turn_boundaries=True,
     )
 
     # The boundary turn is absorbed whole: its user opener joins page 1, so
@@ -259,7 +258,7 @@ def test_cursor_alignment_ignores_supplemental_user_rows(tmp_path, monkeypatch):
         cursor=None,
         limit=2,
         is_restorable=_all_records,
-        read_block_bytes=32,
+        align_turn_boundaries=True,
     )
 
     assert [record["id"] for record in first["messages"]] == [
@@ -290,6 +289,7 @@ def test_cursor_alignment_stops_at_absorb_budget(tmp_path, monkeypatch):
             cursor=cursor,
             limit=limit,
             is_restorable=_all_records,
+            align_turn_boundaries=True,
         )
         seen.extend(record["id"] for record in page["messages"])
         cursor = page["next_cursor"]
@@ -299,6 +299,128 @@ def test_cursor_alignment_stops_at_absorb_budget(tmp_path, monkeypatch):
     assert len(seen) == len(set(seen)), "分页不得重复或丢失记录"
     assert set(seen) == {row["id"] for row in rows}
     assert seen[0] == f"a-{len(rows) - 2}", "最旧方向最后读到 user 开场行"
+
+
+def test_cursor_alignment_opt_in_only_default_off(tmp_path, monkeypatch):
+    monkeypatch.setattr(session_history, "get_agent_sessions_dir", lambda: tmp_path)
+    session_id = "cursor_align_default_off"
+    path = tmp_path / session_id / "history.jsonl"
+    # Same shape as session messaging read_session: user+assistant rows, no
+    # explicit opt-in. Plain limit pagination must be unchanged — the absorb
+    # scan is reserved for interactive history replay.
+    _write_jsonl(
+        path,
+        [
+            {"id": "u-old", "role": "user", "content": "old question"},
+            {"id": "u-new", "role": "user", "content": "new question"},
+            {"id": "a-1", "role": "assistant", "event_type": "chat.reasoning", "content": "think"},
+            {"id": "a-2", "role": "assistant", "event_type": "chat.final", "content": "answer"},
+        ],
+    )
+
+    def user_or_assistant(record: dict) -> bool:
+        return record.get("role") in {"user", "assistant"}
+
+    first = session_history.read_history_cursor_page(
+        session_id,
+        cursor=None,
+        limit=2,
+        is_restorable=user_or_assistant,
+    )
+    second = session_history.read_history_cursor_page(
+        session_id,
+        cursor=first["next_cursor"],
+        limit=2,
+        is_restorable=user_or_assistant,
+    )
+
+    assert [record["id"] for record in first["messages"]] == ["a-2", "a-1"]
+    assert first["has_more"] is True
+    assert [record["id"] for record in second["messages"]] == ["u-new", "u-old"]
+    assert second["has_more"] is False
+
+
+def test_cursor_alignment_skipped_for_user_rejecting_predicate(tmp_path, monkeypatch):
+    monkeypatch.setattr(session_history, "get_agent_sessions_dir", lambda: tmp_path)
+    session_id = "cursor_align_probe"
+    path = tmp_path / session_id / "history.jsonl"
+    # Same shape as the final-answer reader (session_message_service):
+    # a predicate that structurally rejects user rows can never close the
+    # boundary turn. Alignment must be skipped instead of burning the absorb
+    # budget on every page while holding FILE_LOCK.
+    rows: list[dict] = [{"id": "u-1", "role": "user", "content": "q"}]
+    rows.extend(
+        {"id": f"f-{index}", "role": "assistant", "event_type": "chat.final", "content": f"a{index}"}
+        for index in range(30)
+    )
+    _write_jsonl(path, rows)
+
+    def final_only(record: dict) -> bool:
+        return (
+            record.get("role") == "assistant"
+            and record.get("event_type") == "chat.final"
+            and bool(str(record.get("content") or "").strip())
+        )
+
+    first = session_history.read_history_cursor_page(
+        session_id,
+        cursor=None,
+        limit=5,
+        is_restorable=final_only,
+        align_turn_boundaries=True,
+    )
+
+    # No alignment: the page stops at the plain limit, extra rows are left
+    # for the next page instead of being absorbed.
+    assert [record["id"] for record in first["messages"]] == [
+        f"f-{index}" for index in reversed(range(25, 30))
+    ]
+    assert first["has_more"] is True
+
+
+def test_cursor_alignment_stops_at_bytes_budget(tmp_path, monkeypatch):
+    monkeypatch.setattr(session_history, "get_agent_sessions_dir", lambda: tmp_path)
+    session_id = "cursor_align_bytes_budget"
+    path = tmp_path / session_id / "history.jsonl"
+    # A boundary turn whose opener is unrestorable for this predicate (the
+    # user row is filtered out): alignment scans past the limit but must
+    # stop within one read block of extra bytes and break the page normally.
+    rows: list[dict] = [{"id": "u-1", "role": "user", "content": "q"}]
+    rows.extend(
+        {"id": f"a-{index}", "role": "assistant", "event_type": "chat.tool_call",
+         "content": "x" * 200}
+        for index in range(40)
+    )
+    _write_jsonl(path, rows)
+
+    def assistant_only(record: dict) -> bool:
+        return record.get("role") == "assistant"
+
+    limit = 2
+    block = 2048
+    seen: list[str] = []
+    cursor = None
+    pages = 0
+    while True:
+        page = session_history.read_history_cursor_page(
+            session_id,
+            cursor=cursor,
+            limit=limit,
+            is_restorable=assistant_only,
+            read_block_bytes=block,
+            align_turn_boundaries=True,
+        )
+        seen.extend(record["id"] for record in page["messages"])
+        pages += 1
+        cursor = page["next_cursor"]
+        if not page["has_more"]:
+            break
+
+    assert len(seen) == len(set(seen)), "分页不得重复或丢失记录"
+    assert set(seen) == {row["id"] for row in rows if row["role"] == "assistant"}
+    # The record-count budget (limit + 500) alone would absorb the whole
+    # file in one page; the bytes budget must keep pages small.
+    assert pages > 1, "字节预算必须生效：不得一页吸收整份文件"
 
 
 def test_cursor_migrates_legacy_json_once(tmp_path, monkeypatch):

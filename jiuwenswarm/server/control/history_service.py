@@ -90,6 +90,7 @@ def load_history_cursor_page(
         limit=limit,
         is_restorable=_is_restorable_history_record,
         subagent_id=normalized_subagent_id,
+        align_turn_boundaries=True,
     )
     if normalized_subagent_id:
         result["subagent_id"] = normalized_subagent_id
