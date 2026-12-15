@@ -320,11 +320,9 @@ def test_rule1_declares_indexed_format_with_no_todo_fallback() -> None:
 
 
 def test_flash_execution_rules_keep_indexed_declaration() -> None:
-    """flash 730 段从同一源文本截取，规则 1 的新格式必须一并带到。"""
+    """flash 730 段硬编码正文，规则 1 的序号声明格式已并入。"""
     from jiuwenswarm.agents.harness.flash.rails.flash_skill_rail import (
-        _extract_execution_rules,
+        _EXECUTION_RULES_CN,
     )
 
-    rules = _extract_execution_rules(_protocol_text("cn"), "cn")
-    assert rules is not None
-    assert "`[当前步骤: <序号> <步骤名称>]`" in rules
+    assert "`[当前步骤: <序号> <步骤名称>]`" in _EXECUTION_RULES_CN
