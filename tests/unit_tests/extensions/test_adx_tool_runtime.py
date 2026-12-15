@@ -11,10 +11,12 @@ def test_adx_tool_card_uses_shared_agentos_workspace(monkeypatch, tmp_path, runt
     home = tmp_path / 'agentos'
     workspace = home / '.jiuwenswarm/agent/workspace'
     tasks = home / 'Documents/JiuwenSwarm'
+    agent_teams = home / '.jiuwenswarm/profile/.agent_teams'
     monkeypatch.setenv('JIUWENSWARM_RUNTIME_PROFILE', 'agentos')
     monkeypatch.setenv('JIUWENSWARM_USER_DIRECTORY', '/home/agentos/users/alice')
     monkeypatch.setenv('HOME', str(home))
     monkeypatch.setattr(builder, '_resolve_workspace_dir', lambda: workspace)
+    monkeypatch.setattr(builder, 'get_agent_teams_dir', lambda: agent_teams)
     monkeypatch.setattr(builder, 'get_projectless_tasks_dir', lambda: tasks)
     source = {'type': 'adx-environment', 'url': 'https://adx.example', 'image': 'tools:v1',
               'runtime': runtime, 'idle_timeout': 60, 'user': '1000', 'group': '1000',
@@ -45,6 +47,8 @@ def test_adx_tool_card_uses_shared_agentos_workspace(monkeypatch, tmp_path, runt
     assert launch.extra_params['mounts'] == [
         {'host_path': '/home/agentos/users/alice/.jiuwenswarm/agent/workspace',
          'target': str(workspace), 'options': ['rw']},
+        {'host_path': '/home/agentos/users/alice/.jiuwenswarm/profile/.agent_teams',
+         'target': str(agent_teams), 'options': ['rw']},
         {'host_path': '/home/agentos/users/alice/Documents/JiuwenSwarm',
          'target': str(tasks), 'options': ['rw']},
     ]
@@ -74,12 +78,15 @@ def test_adx_tool_rejects_invalid_workspace_source(monkeypatch, user_dir):
         builder._build_adx_extra_params()
 
 
-def test_adx_tool_rejects_workspace_mount_override(monkeypatch):
+def test_adx_tool_rejects_workspace_mount_override(monkeypatch, tmp_path):
     from jiuwenswarm.server.runtime.agent_adapter import sysop_builder as builder
 
     monkeypatch.setenv('JIUWENSWARM_RUNTIME_PROFILE', 'agentos')
+    home = tmp_path / 'home'
+    monkeypatch.setenv('HOME', str(home))
     monkeypatch.setenv('JIUWENSWARM_USER_DIRECTORY', '/home/agentos/users/alice')
     monkeypatch.setattr(builder, '_resolve_workspace_dir', lambda: Path('/home/agentos/.jiuwenswarm/agent/workspace'))
+    monkeypatch.setattr(builder, 'get_agent_teams_dir', lambda: home / '.jiuwenswarm/profile/.agent_teams')
     monkeypatch.setattr(builder, 'get_sandbox_endpoint', lambda: {
         'type': 'adx-environment',
         'mounts': [{'host_path': '/other', 'target': '/home/agentos/.jiuwenswarm/agent/workspace'}],

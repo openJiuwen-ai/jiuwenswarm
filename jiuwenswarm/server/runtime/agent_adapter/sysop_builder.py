@@ -35,6 +35,7 @@ from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
 from jiuwenswarm.common.projectless_workspace import get_projectless_tasks_dir
 from jiuwenswarm.common.utils import (
     get_agent_root_dir,
+    get_agent_teams_dir,
     get_agent_workspace_dir,
     get_config_file,
     get_user_workspace_dir,
@@ -411,6 +412,29 @@ def _build_agentos_workspace_mounts() -> tuple[list[dict[str, Any]], str]:
         }
     ]
 
+    # Team roster, tasks and member workspaces. Target is the directory the
+    # server already resolves; the host source keeps that path with the
+    # process home rewritten to JIUWENSWARM_USER_DIRECTORY.
+    home = Path.home()
+    agent_teams = Path(get_agent_teams_dir()).expanduser().resolve()
+    if agent_teams == Path(agent_teams.anchor):
+        logger.warning(
+            "[sysop_builder] refusing to mount filesystem root %s as agent_teams",
+            agent_teams,
+        )
+    else:
+        agent_teams.mkdir(parents=True, exist_ok=True)
+        real_agent_teams = agent_teams
+        if user_dir and agent_teams.is_relative_to(home):
+            real_agent_teams = Path(user_dir) / agent_teams.relative_to(home)
+        agent_teams_str = str(agent_teams)
+        if agent_teams_str not in {entry["target"] for entry in mounts}:
+            mounts.append({
+                "source": str(real_agent_teams),
+                "target": agent_teams_str,
+                "readonly": False,
+            })
+
     if real_project is not None:
         if project.is_dir():
             mounts.append({
@@ -428,7 +452,6 @@ def _build_agentos_workspace_mounts() -> tuple[list[dict[str, Any]], str]:
     tasks = get_projectless_tasks_dir()
     tasks.mkdir(parents=True, exist_ok=True)
     real_tasks = tasks
-    home = Path.home()
     if user_dir and tasks.is_relative_to(home):
         real_tasks = Path(user_dir) / tasks.relative_to(home)
     if str(tasks) not in {entry["target"] for entry in mounts}:
