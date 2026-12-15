@@ -20,7 +20,7 @@ function deferredSaves() {
   const calls = [];
   designerGraphClient.save = (sent, options) =>
     new Promise((resolve) => {
-      calls.push({ sent, options, resolve: () => resolve({ graph: sent }) });
+      calls.push({ sent, options, resolve: (saved = sent) => resolve({ graph: saved }) });
     });
   return calls;
 }
@@ -174,6 +174,41 @@ test('removing one duplicate edge keeps the remaining audio dependency', async (
   store.removeEdges(['second']);
   await store.flushSave();
   assert.deepEqual(useDesignerStore.getState().domainGraph.nodes[1].config.inputs, []);
+  store.reset();
+});
+
+test('a queued drag and two rapid reference deletions save both removals in order', async () => {
+  const calls = deferredSaves();
+  const store = useDesignerStore.getState();
+  store.applyGraph({
+    ...graph('room'),
+    nodes: [
+      ...graph('room').nodes,
+      { id: 'n_ref_01', type: 'audio', config: { user_reference_id: 'ref_01' } },
+      { id: 'n_ref_02', type: 'image', config: { user_reference_id: 'ref_02' } },
+    ],
+    metadata: {
+      user_references: [{ id: 'ref_01', kind: 'audio' }, { id: 'ref_02', kind: 'image' }],
+      user_reference_nodes: ['n_ref_01', 'n_ref_02'],
+    },
+  });
+  store.persistReactFlowLayout({
+    nodes: [{ id: 'n_character', position: { x: 120, y: 80 } }],
+    edges: [],
+  });
+  store.removeNodes(['n_ref_01']);
+  store.removeNodes(['n_ref_02']);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].options?.layoutOnly, undefined);
+  const first = calls[0].sent;
+  assert.deepEqual(first.metadata.user_reference_nodes, ['n_ref_02']);
+  calls[0].resolve({ ...first, metadata: { ...first.metadata, user_reference_revision: 1 } });
+  await settle();
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].sent.metadata.user_reference_revision, 1);
+  assert.deepEqual(calls[1].sent.metadata.user_references, []);
+  calls[1].resolve();
+  await settle();
   store.reset();
 });
 

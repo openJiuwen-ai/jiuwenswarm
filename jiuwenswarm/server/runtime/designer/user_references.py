@@ -27,6 +27,8 @@ from jiuwenswarm.common.schema.designer_graph import (
     NODE_TYPE_AUDIO,
     NODE_TYPE_IMAGE,
     NODE_TYPE_VIDEO,
+    DesignerGraphValidationError,
+    apply_graph_patch,
     node_pipeline,
 )
 from jiuwenswarm.server.runtime.attachments.upload_storage import (
@@ -510,6 +512,8 @@ def carry_user_references(
     """
     if not isinstance(rebuilt, dict):
         return []
+    if isinstance(source_meta, dict) and "user_reference_revision" in source_meta:
+        rebuilt.setdefault("metadata", {})["user_reference_revision"] = source_meta["user_reference_revision"]
     refs = (source_meta or {}).get("user_references") if isinstance(source_meta, dict) else None
     refs = [item for item in refs if isinstance(item, dict)] if isinstance(refs, list) else []
     if not refs:
@@ -653,6 +657,21 @@ def _image_destinations(
     return []
 
 
+def _reference_node_ids(graph: dict[str, Any]) -> dict[str, str]:
+    return {
+        node["config"]["user_reference_id"]: node["id"]
+        for node in graph.get("nodes") or [] if is_user_reference_node(node)
+    }
+
+
+def _reference_node_id(item: dict[str, Any], order: int) -> str:
+    node_id = str(item.get("node_id") or "")
+    if re.fullmatch(r"n_ref_[0-9]+", node_id):
+        return node_id
+    ref_id = str(item.get("id") or "")
+    return f"n_{ref_id}" if re.fullmatch(r"ref_[0-9]+", ref_id) else f"{REFERENCE_NODE_PREFIX}{order:02d}"
+
+
 def attach_user_reference_nodes(graph: dict[str, Any]) -> list[str]:
     """Show each upload as its own canvas node.
 
@@ -668,6 +687,7 @@ def attach_user_reference_nodes(graph: dict[str, Any]) -> list[str]:
     nodes = [n for n in (graph.get("nodes") or []) if isinstance(n, dict)]
     edges = [e for e in (graph.get("edges") or []) if isinstance(e, dict)]
     existing = {str(n.get("id") or "") for n in nodes}
+    node_ids = _reference_node_ids(graph)
     edge_ids = {str(e.get("id") or "") for e in edges}
     brief_ids = [
         str(n.get("id"))
@@ -706,7 +726,8 @@ def attach_user_reference_nodes(graph: dict[str, Any]) -> list[str]:
         if node_type is None or path is None:
             continue
         ref_id = str(item.get("id") or f"ref_{order:02d}")
-        node_id = f"{REFERENCE_NODE_PREFIX}{order:02d}"
+        # Display slots can move. Patches and saved runs address the original node.
+        node_id = node_ids.get(ref_id) or _reference_node_id(item, order)
         subject = ""
         route: dict[str, Any] = {}
         if kind == KIND_IMAGE:
@@ -915,212 +936,143 @@ def _refresh_brief_reference_roster(graph: dict[str, Any], refs: list[dict[str, 
         break
 
 
-def _prune_reference_config_refs(
-    graph: dict[str, Any],
-    *,
-    kept_ref_ids: set[str],
-    dropped_node_ids: set[str],
-    id_map: dict[str, str],
+def _remap_image_slots(
+    meta: dict[str, Any], before: list[dict[str, Any]], kept: list[dict[str, Any]],
 ) -> None:
-    for node in graph.get("nodes") or []:
-        if not isinstance(node, dict):
-            continue
-        cfg = node.get("config")
-        if not isinstance(cfg, dict):
-            continue
-        new_cfg = dict(cfg)
-        changed = False
-        if isinstance(new_cfg.get("user_reference_ids"), list):
-            previous = [str(item) for item in new_cfg["user_reference_ids"]]
-            filtered = [item for item in previous if item in kept_ref_ids]
-            if filtered != previous:
-                new_cfg["user_reference_ids"] = filtered
-                changed = True
-        if isinstance(new_cfg.get("inputs"), list):
-            previous_inputs = [str(item) for item in new_cfg["inputs"]]
-            inputs: list[str] = []
-            for item in previous_inputs:
-                if item in dropped_node_ids or item not in id_map:
-                    continue
-                mapped = id_map[item]
-                if mapped not in inputs:
-                    inputs.append(mapped)
-            if inputs != previous_inputs:
-                new_cfg["inputs"] = inputs
-                changed = True
-        source_ref = str(new_cfg.get("character_source_reference") or "").strip()
-        if source_ref and source_ref not in kept_ref_ids:
-            new_cfg.pop("character_source_reference", None)
-            changed = True
-        if changed:
-            node["config"] = new_cfg
+    """Classifier slots count images only, independently of canvas node IDs."""
+    old = [ref for ref in before if ref.get("kind") == KIND_IMAGE]
+    images = [ref for ref in kept if ref.get("kind") == KIND_IMAGE]
+    if [r.get("id") for r in old] == [r.get("id") for r in images]:
+        return
+    if not isinstance(meta.get("script_analysis"), dict):
+        return
+    analysis = dict(meta["script_analysis"])
+    positions = {item.get("id"): i for i, item in enumerate(images, 1)}
 
-
-def _sync_user_reference_nodes(graph: dict[str, Any]) -> None:
-    """Align n_ref_XX nodes, edges, and Brief slots with metadata.user_references order."""
-    refs = graph_user_references(graph)
-    for order, item in enumerate(refs, start=1):
-        if not str(item.get("id") or "").strip():
-            item["id"] = f"ref_{order:02d}"
-    ref_ids = [str(item["id"]).strip() for item in refs]
-    kept = set(ref_ids)
-    target = {
-        ref_id: f"{REFERENCE_NODE_PREFIX}{order:02d}"
-        for order, ref_id in enumerate(ref_ids, start=1)
-    }
-    nodes = [node for node in graph.get("nodes") or [] if isinstance(node, dict)]
-    chosen: dict[str, dict[str, Any]] = {}
-    for node in nodes:
-        cfg = node.get("config") if isinstance(node.get("config"), dict) else {}
-        ref_id = str(cfg.get("user_reference_id") or "").strip()
-        if not ref_id or ref_id not in kept:
-            continue
-        current = chosen.get(ref_id)
-        if current is None or str(node.get("id") or "") == target[ref_id]:
-            chosen[ref_id] = node
-    chosen_objects = {id(node) for node in chosen.values()}
-    id_map: dict[str, str] = {}
-    dropped_ids: set[str] = set()
-    next_nodes: list[dict[str, Any]] = []
-    for node in nodes:
-        old_id = str(node.get("id") or "")
-        cfg = node.get("config") if isinstance(node.get("config"), dict) else {}
-        ref_id = str(cfg.get("user_reference_id") or "").strip()
-        if ref_id:
-            if id(node) in chosen_objects:
-                new_id = target[ref_id]
-                renamed = dict(node)
-                renamed["id"] = new_id
-                id_map[old_id] = new_id
-                next_nodes.append(renamed)
-            else:
-                dropped_ids.add(old_id)
-            continue
-        id_map[old_id] = old_id
-        next_nodes.append(node)
-    next_edges: list[dict[str, Any]] = []
-    for edge in graph.get("edges") or []:
-        if not isinstance(edge, dict):
-            continue
-        old_source = str(edge.get("source") or "")
-        old_target = str(edge.get("target") or "")
-        if old_source not in id_map or old_target not in id_map:
-            continue
-        new_source = id_map[old_source]
-        new_target = id_map[old_target]
-        edge_id = str(edge.get("id") or "")
-        if (
-            old_source.startswith(REFERENCE_NODE_PREFIX)
-            and new_source != old_source
-            and edge_id == f"e_{old_source}_{old_target}"
-        ):
-            edge_id = f"e_{new_source}_{new_target}"
-        mapped_edge = dict(edge)
-        mapped_edge["id"] = edge_id
-        mapped_edge["source"] = new_source
-        mapped_edge["target"] = new_target
-        next_edges.append(mapped_edge)
-    graph["nodes"] = next_nodes
-    graph["edges"] = next_edges
-    _prune_reference_config_refs(
-        graph,
-        kept_ref_ids=kept,
-        dropped_node_ids=dropped_ids,
-        id_map=id_map,
-    )
-    _refresh_brief_reference_roster(graph, refs)
-    if refs:
-        attach_user_reference_nodes(graph)
-        by_id = {
-            str(node.get("id") or ""): node
-            for node in graph.get("nodes") or []
-            if isinstance(node, dict)
-        }
-        for order, item in enumerate(refs, start=1):
-            node = by_id.get(f"{REFERENCE_NODE_PREFIX}{order:02d}")
-            if node is None:
+    def remap(rows: list, *, intent: bool = False) -> list[dict]:
+        result = []
+        for row in rows:
+            if not isinstance(row, dict):
                 continue
-            filename = str(item.get("filename") or "").strip()
-            if not filename:
-                filename = Path(str(item.get("path") or item.get("uri") or "")).name
-            if filename:
-                node["label"] = f"Reference {order}: {filename}"
-    meta = dict(graph.get("metadata") or {})
-    meta["user_references"] = refs
-    meta["user_reference_nodes"] = user_reference_node_ids(graph)
-    graph["metadata"] = meta
+            try:
+                slot = int(row.get("slot") or 0)
+            except (TypeError, ValueError):
+                continue
+            if not 1 <= slot <= len(old):
+                continue
+            new_slot = positions.get(old[slot - 1].get("id"))
+            if new_slot is None:
+                continue
+            updated = {**row, "slot": new_slot}
+            if intent:
+                updated["node_id"] = images[new_slot - 1]["node_id"]
+            result.append(updated)
+        return result
 
+    reads = remap(analysis.get("reference_reads") or [])
+    analysis["reference_reads"] = reads
+    intent = analysis.get("creative_intent")
+    if isinstance(intent, dict) and isinstance(intent.get("slots"), list):
+        slots = remap(intent["slots"], intent=True)
+        if slots:
+            from jiuwenswarm.server.runtime.designer.pipeline.reference_led import (
+                video_binding_from_reads,
+            )
 
-def user_reference_ids_for_node_ids(
-    graph: dict[str, Any] | None,
-    node_ids: Any = (),
-) -> set[str]:
-    """Uploaded reference ids behind the given canvas node ids."""
-    wanted = {str(nid).strip() for nid in (node_ids or ()) if str(nid).strip()}
-    found: set[str] = set()
-    if not isinstance(graph, dict) or not wanted:
-        return found
-    for node in graph.get("nodes") or []:
-        if not isinstance(node, dict) or str(node.get("id") or "") not in wanted:
-            continue
-        cfg = node.get("config") if isinstance(node.get("config"), dict) else {}
-        ref_id = str(cfg.get("user_reference_id") or "").strip()
-        if ref_id:
-            found.add(ref_id)
-    return found
+            analysis["creative_intent"] = {
+                **intent, "slots": slots, "video_binding": video_binding_from_reads(reads),
+            }
+        else:
+            analysis.pop("creative_intent", None)
+    meta["script_analysis"] = analysis
 
 
 def remove_user_references(
-    graph: dict[str, Any] | None,
-    *,
-    ref_ids: Any = (),
+    graph: dict[str, Any] | None, *, ref_ids: set[str], previous: dict[str, Any] | None = None,
 ) -> list[str]:
-    """Remove uploaded reference records and their canvas nodes, renumbering survivors.
-
-    Deleting an n_ref_XX node used to leave metadata.user_references in place:
-    the material panel kept listing the file, the music handler kept using it,
-    and the next save re-created the node.
-    """
-    if not isinstance(graph, dict):
+    """Remove only the requested uploads. Never recycle a surviving node's ID."""
+    if not graph or not ref_ids:
         return []
-    wanted = {str(rid).strip() for rid in (ref_ids or ()) if str(rid).strip()}
-    if not wanted:
+    source = previous or graph
+    refs = graph_user_references(source)
+    removed = [r["id"] for r in refs if r.get("id") in ref_ids]
+    if not removed:
         return []
-    refs = graph_user_references(graph)
-    removed = [
-        str(item.get("id") or "").strip()
-        for item in refs
-        if str(item.get("id") or "").strip() in wanted
+    # Canvas edits may already have pruned the deleted nodes and metadata.
+    # Read their identities and the old image ordering from the stored graph.
+    ids = _reference_node_ids(source)
+    dropped = {
+        ids.get(item["id"]) or _reference_node_id(item, index)
+        for index, item in enumerate(refs, 1) if item.get("id") in ref_ids
+    }
+    kept = []
+    for item in graph_user_references(graph):
+        ref_id = item.get("id")
+        if ref_id in ref_ids:
+            continue
+        node_id = ids.get(ref_id) or _reference_node_id(item, len(kept) + 1)
+        kept.append({**item, "node_id": node_id, "order": len(kept) + 1})
+    nodes = graph.get("nodes") or []
+    graph["nodes"] = [n for n in nodes if n["id"] not in dropped]
+    graph["edges"] = [
+        edge for edge in graph.get("edges") or []
+        if edge["source"] not in dropped and edge["target"] not in dropped
     ]
-    kept = [item for item in refs if str(item.get("id") or "").strip() not in wanted]
-    meta = dict(graph.get("metadata") or {})
+    for node in graph["nodes"]:
+        cfg = node.get("config") or {}
+        for key, deleted in (("inputs", dropped), ("user_reference_ids", ref_ids)):
+            if isinstance(cfg.get(key), list):
+                cfg[key] = [entry for entry in cfg[key] if not isinstance(entry, str) or entry not in deleted]
+        if str(cfg.get("character_source_reference") or "") in ref_ids:
+            cfg.pop("character_source_reference")
+    meta = graph["metadata"]
     meta["user_references"] = kept
-    graph["metadata"] = meta
-    _sync_user_reference_nodes(graph)
+    meta["user_reference_nodes"] = user_reference_node_ids(graph)
+    _remap_image_slots(meta, refs, kept)
+    _refresh_brief_reference_roster(graph, kept)
     return removed
 
 
-def reconcile_user_reference_removals(
-    graph: dict[str, Any] | None,
-    previous: dict[str, Any] | None,
-) -> dict[str, Any] | None:
-    """Apply reference-record removals when a saved graph dropped metadata entries."""
-    if not isinstance(graph, dict) or not isinstance(previous, dict):
-        return graph
-    previous_ids = {
-        str(item.get("id") or "").strip()
-        for item in graph_user_references(previous)
-        if str(item.get("id") or "").strip()
-    }
-    incoming_ids = {
-        str(item.get("id") or "").strip()
-        for item in graph_user_references(graph)
-        if str(item.get("id") or "").strip()
-    }
-    removed = previous_ids - incoming_ids
+def apply_reference_aware_patch(graph: dict[str, Any], patch: Any) -> dict[str, Any]:
+    """Validate and apply the whole patch before pruning removed uploads on save."""
+    if isinstance(patch, dict):
+        entries = patch.get("remove_node_ids", patch.get("remove_nodes"))
+        if isinstance(entries, list):
+            ids = [entry.get("id") if isinstance(entry, dict) else entry for entry in entries]
+            patch = {**patch, "remove_node_ids": ids}
+    updated = apply_graph_patch(graph, patch)
+    removed = set((patch or {}).get("remove_node_ids") or [])
     if removed:
-        remove_user_references(graph, ref_ids=removed)
-    return graph
+        removed = {nid.strip() for nid in removed}
+        ref_ids = {
+            n["config"]["user_reference_id"] for n in graph["nodes"]
+            if n["id"] in removed and is_user_reference_node(n)
+        }
+        if ref_ids:
+            updated["metadata"]["user_references"] = [
+                r for r in graph_user_references(graph) if r.get("id") not in ref_ids
+            ]
+    return updated
+
+
+def reconcile_user_reference_removals(graph: dict[str, Any], previous: dict[str, Any]) -> None:
+    """Reconcile patch and canvas edits once, under the graph store lock."""
+    before = graph_user_references(previous)
+    incoming = graph_user_references(graph)
+    meta = graph["metadata"]
+    revision = previous["metadata"].get("user_reference_revision", 0)
+    old_ids = [r.get("id") for r in before if r.get("id")]
+    new_ids = [r.get("id") for r in incoming if r.get("id")]
+    if old_ids != new_ids:
+        # Client timestamps can advance on an unrelated edit to a stale snapshot.
+        if meta.get("user_reference_revision", 0) != revision or (before and "user_references" not in meta):
+            raise DesignerGraphValidationError("Reference list changed. Reload the canvas before saving.")
+        revision += 1
+        removed = set(old_ids) - set(new_ids)
+        if removed:
+            remove_user_references(graph, ref_ids=removed, previous=previous)
+    if revision:
+        meta["user_reference_revision"] = revision
 
 
 def reapply_user_reference_routes(
@@ -1166,7 +1118,7 @@ def reapply_user_reference_routes(
     meta["user_references"] = refs
     analysis = meta.get("script_analysis") if isinstance(meta.get("script_analysis"), dict) else {}
     analysis = dict(analysis)
-    if not analysis.get("reference_reads"):
+    if "reference_reads" not in analysis and list(previous_refs) == [r.get("id") for r in refs if isinstance(r, dict)]:
         prev_meta = previous.get("metadata") if isinstance(previous, dict) else {}
         prev_analysis = (
             prev_meta.get("script_analysis") if isinstance(prev_meta, dict) else {}
@@ -1323,6 +1275,8 @@ def _public_record(item: dict[str, Any], index: int) -> dict[str, Any]:
         "size_bytes": int(item.get("size_bytes") or 0),
         "order": index,
     }
+    if re.fullmatch(r"n_ref_[0-9]+", str(item.get("node_id") or "")):
+        record["node_id"] = item["node_id"]
     subject = str(item.get("subject") or "").strip().lower()
     if subject in {"character", "scene", "object"}:
         record["subject"] = subject
