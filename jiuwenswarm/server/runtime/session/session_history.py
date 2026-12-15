@@ -60,6 +60,29 @@ _FILE_CONTENT_BLOCK_RE = re.compile(
 )
 _HISTORY_CURSOR_VERSION = 1
 _HISTORY_CURSOR_READ_BLOCK_BYTES = 64 * 1024
+# Turn-boundary absorb cap: a pathological single turn must not drag one page
+# into scanning the whole file. Pages still split normally above this budget.
+_HISTORY_TURN_ALIGN_MAX_RECORDS = 500
+
+
+def _is_turn_opening_user_record(record: dict[str, Any]) -> bool:
+    """True when a restorable history row opens a new conversation turn.
+
+    A page that stops in the middle of a turn leaves the frontend ``任务用时``
+    computed from a truncated span; scrolling up later reveals the turn head
+    and the displayed duration jumps. Pages therefore keep absorbing the
+    boundary turn until its opening user row joins the page. Supplemental
+    steering rows (supplemental inputs) belong to the running turn and do not
+    open one; they may be nested in the top-level record or its event payload.
+    """
+    role = record.get("role")
+    if role not in ("user", "human"):
+        return False
+    payload = record.get("event_payload") if isinstance(record.get("event_payload"), dict) else record
+    for source in (record, payload):
+        if source.get("supplemental_input") or source.get("is_supplemental_input"):
+            return False
+    return True
 
 
 class InvalidHistoryCursor(ValueError):
@@ -1379,6 +1402,18 @@ def read_history_cursor_page(
             next_position = start_position
             has_more = False
             bytes_read = [0]
+
+            def _absorb(item: dict[str, Any]) -> None:
+                content = item.get("content")
+                if (
+                    item.get("role") in {"user", "human"}
+                    and isinstance(content, str)
+                    and "<file-content" in content
+                ):
+                    item = dict(item)
+                    item["content"] = collapse_file_content_blocks(content)
+                records.append(item)
+
             with path.open("rb") as fh:
                 for raw_line, line_start, line_end in _iter_reverse_jsonl_lines(
                     fh,
@@ -1402,19 +1437,28 @@ def read_history_cursor_page(
                     if not isinstance(item, dict) or not is_restorable(item):
                         continue
                     if len(records) >= limit:
+                        # Turn-boundary alignment: a page whose oldest row is
+                        # not a turn-opening user row stops mid-turn, so the
+                        # frontend per-turn duration (「任务用时」) is computed
+                        # from a truncated span and jumps when the next batch
+                        # is revealed while scrolling. Keep absorbing rows of
+                        # the boundary turn until its user row joins the page
+                        # (bounded so a pathological turn cannot drag in the
+                        # whole file).
+                        if records and _is_turn_opening_user_record(records[-1]):
+                            # Already aligned on a turn head: this older row
+                            # opens the next page instead.
+                            has_more = True
+                            next_position = line_end
+                            break
+                        if len(records) < limit + _HISTORY_TURN_ALIGN_MAX_RECORDS:
+                            _absorb(item)
+                            continue
                         has_more = True
                         next_position = line_end
                         break
 
-                    content = item.get("content")
-                    if (
-                        item.get("role") in {"user", "human"}
-                        and isinstance(content, str)
-                        and "<file-content" in content
-                    ):
-                        item = dict(item)
-                        item["content"] = collapse_file_content_blocks(content)
-                    records.append(item)
+                    _absorb(item)
 
             next_cursor = None
             if has_more:
