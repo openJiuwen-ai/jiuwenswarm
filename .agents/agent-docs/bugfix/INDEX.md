@@ -121,6 +121,7 @@ generated: true
 | [jiuwenswarm/server/worker](#module-jiuwenswarm-server-worker) |
 | [packages/jiuwenswarm-office-addin](#module-packages-jiuwenswarm-office-addin) |
 | [scripts](#module-scripts) |
+| [session-management](#module-session-management) |
 | [tests/fixtures/ttse_plugin](#module-tests-fixtures-ttse_plugin) |
 | [tests/unit_tests/agentserver](#module-tests-unit_tests-agentserver) |
 | [tests/unit_tests/common](#module-tests-unit_tests-common) |
@@ -128,6 +129,7 @@ generated: true
 | [tests/unit_tests/personal_context](#module-tests-unit_tests-personal_context) |
 | [tests/unit_tests/server](#module-tests-unit_tests-server) |
 | [tests/unit_tests/server/extensions](#module-tests-unit_tests-server-extensions) |
+| [web-ui](#module-web-ui) |
 | [未分类](#module-unclassified) |
 
 <a id="module-agent-gateway-channel_manager-web"></a>
@@ -153,6 +155,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261214_1650_stream-cancel-late-output](jiuwenswarm/server/runtime/agent_adapter/B_20261214_1650_stream-cancel-late-output.md) | B | 单 Agent 停止后迟到的输出阻塞生产者退出 | zhongxiaotian | 无独立 D：修复已有的流式执行清理逻辑，沿用 ExecutionDriver 的取消和输出所有权约定。 |
+| [B_20261215_1059_single-agent-cancel-backpressure](jiuwenswarm/runtime/session/B_20261215_1059_single-agent-cancel-backpressure.md) | B | 单 Agent 取消时输出积压阻塞后续执行并提前返回成功 | zhongxiaotian | 无独立 D：延续会话执行状态契约，修复现有单 Agent 取消和终止通知的时序。 |
 
 <a id="module-agent_gateway-channel_manager-im_platforms-xiaoyi"></a>
 
@@ -1321,6 +1324,14 @@ generated: true
 | [B_20261202_1713_frozen-management-adapter-imports](scripts/B_20261202_1713_frozen-management-adapter-imports.md) | B | 修复冻结包缺失按模块名加载的管理适配器 | jackma547 | 无独立 D：打包配置遗漏动态导入模块的缺陷修复，沿用既有 hidden imports 契约，无独立设计文档。 |
 | [B_20261203_1908_frozen-python-script-import](jiuwenswarm/channels/desktop/B_20261203_1908_frozen-python-script-import.md) | B | 桌面 EXE 启动 Python 脚本时恢复同目录导入 | kdgmpw | 无独立 D：局部修复使现有冻结脚本执行入口沿用 Python 的脚本目录搜索行为。 |
 
+<a id="module-session-management"></a>
+
+## session-management
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261215_1059_single-agent-cancel-backpressure](jiuwenswarm/runtime/session/B_20261215_1059_single-agent-cancel-backpressure.md) | B | 单 Agent 取消时输出积压阻塞后续执行并提前返回成功 | zhongxiaotian | 无独立 D：延续会话执行状态契约，修复现有单 Agent 取消和终止通知的时序。 |
+
 <a id="module-tests-fixtures-ttse_plugin"></a>
 
 ## tests/fixtures/ttse_plugin
@@ -1382,6 +1393,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261031_1006_ttse-runtime-fixture](tests/unit_tests/agentserver/B_20261031_1006_ttse-runtime-fixture.md) | B | TTSE runtime UT 使用版本化夹具修复整批 setup error | xinyang_bali | 无独立 D：修复用户报告的 CI 测试数据缺失，保持现有 plugin_runtime v1 与生产默认打包路径，无独立 D。 |
+
+<a id="module-web-ui"></a>
+
+## web-ui
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261215_1059_single-agent-cancel-backpressure](jiuwenswarm/runtime/session/B_20261215_1059_single-agent-cancel-backpressure.md) | B | 单 Agent 取消时输出积压阻塞后续执行并提前返回成功 | zhongxiaotian | 无独立 D：延续会话执行状态契约，修复现有单 Agent 取消和终止通知的时序。 |
 
 <a id="module-unclassified"></a>
 

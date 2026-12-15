@@ -75,6 +75,12 @@ class _StreamItem:
     done: bool = False
 
 
+async def _close_stream(stream: AsyncIterator[Any] | None) -> None:
+    close = getattr(stream, "aclose", None)
+    if callable(close):
+        await close()
+
+
 class RuntimeSessionCoordinator:
     """Owns ephemeral execution state, not durable Session metadata/history."""
 
@@ -851,8 +857,11 @@ class RuntimeSessionCoordinator:
         )
         queue: asyncio.Queue[_StreamItem] = asyncio.Queue(self._stream_buffer_size)
         self._stream_queues[handle.execution_id] = queue
+        agent_chat = work_kind is SessionWorkKind.CHAT_STREAM
+        pending_terminal: _StreamItem | None = None
 
         async def produce() -> None:
+            nonlocal pending_terminal
             self._registry.mark_running(handle)
             record.state = RuntimeSessionState.ACTIVE
             stream: AsyncIterator[T] | None = None
@@ -863,6 +872,10 @@ class RuntimeSessionCoordinator:
                 candidate = operation(handle)
                 stream = await candidate if inspect.isawaitable(candidate) else candidate
                 async for item in stream:
+                    # An adapter can consume Task.cancel() during cleanup. Do not
+                    # let its late output re-enter a backpressured chat stream.
+                    if agent_chat and handle.cancellation_requested:
+                        raise asyncio.CancelledError
                     if work_kind is SessionWorkKind.TEAM_CONTROL and control_outcome is not None:
                         outcome = control_outcome(item)
                         # An accepted answer stays delivered even if later work fails.
@@ -884,11 +897,20 @@ class RuntimeSessionCoordinator:
                         self._registry.mark_awaiting_control(handle, control_ids)
                         self._refresh_control_gate(record)
                     await queue.put(_StreamItem(value=item))
+                if agent_chat and handle.cancellation_requested:
+                    raise asyncio.CancelledError
             except asyncio.CancelledError as exc:
-                self._registry.mark_terminal(
-                    handle, SessionExecutionState.CANCELLED, error=exc
-                )
                 terminal_item = _StreamItem(error=exc, done=True)
+                try:
+                    if agent_chat:
+                        # A cancelled chat still owns its lane during adapter
+                        # teardown. Publish idle only after that cleanup exits.
+                        closing, stream = stream, None
+                        await _close_stream(closing)
+                finally:
+                    self._registry.mark_terminal(
+                        handle, SessionExecutionState.CANCELLED, error=exc
+                    )
                 raise
             except BaseException as exc:
                 self._registry.mark_terminal(
@@ -913,18 +935,17 @@ class RuntimeSessionCoordinator:
                     )
                 terminal_item = _StreamItem(done=True)
             finally:
-                if stream is not None:
-                    close = getattr(stream, "aclose", None)
-                    if callable(close):
-                        await close()
+                await _close_stream(stream)
                 if handle.task is asyncio.current_task():
                     handle.task = None
                 self._refresh_session_state(record)
-                # A terminal marker must not be dropped when
-                # the bounded buffer is full, otherwise the consumer can wait
-                # forever after draining the final data item.
                 if terminal_item is not None:
-                    await queue.put(terminal_item)
+                    # A full buffer already wakes the reader. Keep its terminal
+                    # out of band so a stalled reader cannot hold the chat lane.
+                    if agent_chat and queue.full():
+                        pending_terminal = terminal_item
+                    else:
+                        await queue.put(terminal_item)
 
         # Streamed mailbox work already owns host admission. Scheduling it in
         # the chat lane can deadlock behind a user turn waiting for that admission.
@@ -938,12 +959,17 @@ class RuntimeSessionCoordinator:
         completed_normally = False
         try:
             while True:
-                item = await queue.get()
+                if pending_terminal is not None and queue.empty():
+                    item = pending_terminal
+                else:
+                    item = await queue.get()
                 if item.error is not None:
                     raise item.error
                 if item.done:
                     completed_normally = True
                     break
+                if agent_chat and handle.cancellation_requested:
+                    continue
                 yield item.value
             await scheduled
         finally:
