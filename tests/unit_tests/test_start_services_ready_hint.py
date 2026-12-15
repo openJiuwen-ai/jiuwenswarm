@@ -18,6 +18,10 @@ from jiuwenswarm.start_services import (
     _start_process,
     _wait_for_services_ready,
 )
+from jiuwenswarm.common.python_process import (
+    HEADLESS_PROCESS_ENV_VAR,
+    resolve_python_command,
+)
 
 
 def _open_ports(*open_ports: int):
@@ -118,6 +122,66 @@ def test_start_process_passes_resolved_ports_to_child(
     assert child_env["FRONTEND_PORT"] == "6173"
     # Stale URL from parent shell must not override the remapped agent port.
     assert "AGENT_SERVER_URL" not in child_env
+
+
+def test_start_process_hides_windows_python_service_console(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+):
+    captured: dict[str, object] = {}
+
+    def fake_popen(cmd, *, cwd, env, **kwargs):
+        captured.update({"cmd": cmd, "cwd": cwd, "env": env, **kwargs})
+        return MagicMock()
+
+    monkeypatch.setattr(start_services.sys, "platform", "win32")
+    monkeypatch.setattr(start_services.subprocess, "Popen", fake_popen)
+    monkeypatch.setenv(HEADLESS_PROCESS_ENV_VAR, "1")
+
+    _start_process("app", ["python.exe", "-m", "jiuwenswarm.app"], tmp_path)
+
+    assert captured["creationflags"] == getattr(
+        start_services.subprocess, "CREATE_NO_WINDOW", 0
+    )
+
+
+def test_start_process_keeps_foreground_windows_python_console(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+):
+    captured: dict[str, object] = {}
+
+    def fake_popen(cmd, *, cwd, env, **kwargs):
+        captured.update({"cmd": cmd, "cwd": cwd, "env": env, **kwargs})
+        return MagicMock()
+
+    monkeypatch.setattr(start_services.sys, "platform", "win32")
+    monkeypatch.setattr(start_services.subprocess, "Popen", fake_popen)
+    monkeypatch.delenv(HEADLESS_PROCESS_ENV_VAR, raising=False)
+
+    _start_process("app", ["python.exe", "-m", "jiuwenswarm.app"], tmp_path)
+
+    assert "creationflags" not in captured
+
+
+def test_resolve_python_launcher_preserves_virtualenv(tmp_path):
+    launcher = tmp_path / "Scripts" / "python.exe"
+    base = tmp_path / "uv-python.exe"
+    launcher.parent.mkdir()
+    launcher.write_bytes(b"launcher")
+    base.write_bytes(b"base")
+    env: dict[str, str] = {}
+
+    command = resolve_python_command(
+        [str(launcher), "-m", "jiuwenswarm.app"],
+        env,
+        windows=True,
+        executable=str(launcher),
+        base_executable=str(base),
+    )
+
+    assert command == [str(base), "-m", "jiuwenswarm.app"]
+    assert env["__PYVENV_LAUNCHER__"] == str(launcher)
 
 
 def test_service_stop_uses_the_existing_worker_preserving_service_helper(monkeypatch):

@@ -14,11 +14,14 @@ import tempfile
 from typing import TYPE_CHECKING, Any
 
 from filelock import FileLock
+from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
 from openjiuwen.harness.moa.builtin_skills import get_builtin_skill_dir
+from openjiuwen.harness.rails.base import DeepAgentRail
 
 from jiuwenswarm.common.utils import get_user_workspace_dir
 
 if TYPE_CHECKING:
+    from openjiuwen.core.session.agent import Session
     from openjiuwen.harness.moa.skillopt import PolicyEdit
 
 SKILL_NAME = "consult-reference-models"
@@ -83,6 +86,39 @@ def is_legacy_policy_directory(directory: Path) -> bool:
         and directory.parent.parent == legacy_policy_root().resolve()
         and _LEGACY_VERSION.fullmatch(directory.parent.name) is not None
     )
+
+
+class PolicyBaselineRail(DeepAgentRail):
+    """Rebind a persisted consultation entry before the native MoA rail validates it."""
+
+    inherit_to_subagents = False
+    priority = 20
+
+    def __init__(self, skill_dir: Path) -> None:
+        super().__init__()
+        self._skill_dir = skill_dir
+
+    async def before_invoke(self, ctx: AgentCallbackContext) -> None:
+        self._migrate_skill_baseline(ctx.session)
+
+    def _migrate_skill_baseline(self, session: Session | None) -> None:
+        if session is None:
+            return
+        state = session.get_state("skill_use")
+        if not isinstance(state, dict) or state.get("schema_version") != 1:
+            return
+        baseline = state.get("baseline_skills")
+        if not isinstance(baseline, list):
+            return
+        for index, entry in enumerate(baseline):
+            if not isinstance(entry, dict) or entry.get("name") != SKILL_NAME:
+                continue
+            directory = entry.get("directory")
+            if isinstance(directory, str) and is_legacy_policy_directory(Path(directory)):
+                updated = list(baseline)
+                updated[index] = {**entry, "directory": str(self._skill_dir)}
+                session.update_state({"skill_use": {**state, "baseline_skills": updated}})
+                return
 
 
 class ConsultationPolicyStore:

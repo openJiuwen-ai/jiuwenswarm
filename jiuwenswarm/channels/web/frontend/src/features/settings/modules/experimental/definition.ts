@@ -9,7 +9,6 @@ import {
   RSISetting,
   TrajectoryDiagnosisSetting,
 } from './ExperimentalSettings';
-import { CollaborationVerifierInterval } from './MultiModelCollaborationSettings';
 import { A4PSettings } from './A4PSettings';
 import { MusicGenSettings } from '../agent/AgentSettings';
 
@@ -19,6 +18,15 @@ export const experimentalModule: SettingsModuleDefinition = {
   icon: settingsNavigationIcons.experimental,
   source: 'config',
   sections: [
+    {
+      id: 'acp-session-sidebar',
+      items: [{
+        id: 'acp-session-sidebar-enabled',
+        component: 'switch',
+        key: 'acp_session_sidebar_enabled',
+        optimistic: false,
+      }],
+    },
     {
       id: 'external-cli-custom-agents',
       titleKey: 'settingsPanel.experimental.externalCliAgents',
@@ -107,22 +115,6 @@ export const experimentalModule: SettingsModuleDefinition = {
             ],
           },
         },
-      ],
-    },
-    {
-      id: 'multi-model-collaboration',
-      titleKey: 'settingsPanel.experimental.multiModelCollaboration',
-      items: [
-        {
-          id: 'moa-execution-score-threshold', component: 'input',
-          key: 'moa_execution_score_threshold', errorDisplay: 'inline',
-        },
-        {
-          id: 'moa-proposal-score-threshold', component: 'input',
-          key: 'moa_proposal_score_threshold', errorDisplay: 'inline',
-        },
-        { id: 'moa-persist-reference-proposals', component: 'switch', key: 'moa_persist_reference_proposals' },
-        { id: 'multi-model-verification', component: 'custom', render: CollaborationVerifierInterval },
       ],
     },
     {

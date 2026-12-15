@@ -74,8 +74,20 @@ async def test_request_handoffs_and_ack_are_correlated_without_payloads(monkeypa
     await asyncio.wait_for(router.dispatch(SimpleNamespace(send=gateway_send), _request(), asyncio.Lock()), 2)
     await asyncio.gather(*list(dispatcher._tasks))
 
-    assert len(frames) == 1
-    assert frames[0]["body"]["content"] == "private-response-body"
+    # The turn's own delivery is exactly one raw response frame; the committed
+    # projection adds versioned state pushes on the same connection (S_01 §4):
+    # admission busy (rev 1), settle idle (rev 2; repeated until the client's
+    # monotonic revision gate dedupes it). State frames never carry payloads.
+    pushes = [frame for frame in frames
+              if frame.get("metadata", {}).get("_jiuwenswarm_server_push") is True]
+    assert [frame["metadata"]["runtime_state_revision"] for frame in pushes] == [1, 2, 2]
+    assert all(frame["body"]["event_type"] == "chat.processing_status" for frame in pushes)
+    assert pushes[0]["body"]["delta"]["is_processing"] is True
+    assert all(frame["body"]["delta"]["is_processing"] is False for frame in pushes[1:])
+    response_frames = [frame for frame in frames
+                       if isinstance(frame.get("body"), dict) and "content" in frame["body"]]
+    assert response_frames == [{"request_id": "delivery-request", "session_id": "delivery-session",
+                                "body": {"content": "private-response-body"}}]
     for event in (
         "[Front] request_routed", "[Front] request_forwarding", "[Supervisor] request_received",
         "[Supervisor] request_sent", "[Worker] request_received", "[Worker] runtime_dispatch_started",
@@ -91,6 +103,8 @@ async def test_request_handoffs_and_ack_are_correlated_without_payloads(monkeypa
                for record in caplog.records)
     assert "private-request-body" not in caplog.text
     assert "private-response-body" not in caplog.text
+    assert "private-request-body" not in json.dumps(frames)
+    assert sum('private-response-body' in json.dumps(frame) for frame in frames) == 1
 
 
 @pytest.mark.asyncio

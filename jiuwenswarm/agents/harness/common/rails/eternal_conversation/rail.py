@@ -16,6 +16,11 @@ from openjiuwen.harness.rails.base import DeepAgentRail
 from jiuwenswarm.agents.harness.common.prompt.priority_registry import (
     SystemPromptPriority,
 )
+from jiuwenswarm.agents.harness.common.rails.workspace_instruction_memory import (
+    INSTRUCTION_SOURCE,
+    filter_instruction_matches,
+    filter_instruction_snapshot,
+)
 from jiuwenswarm.common.utils import get_agent_sessions_dir
 
 from .coordinator import SessionCoordinator
@@ -61,6 +66,7 @@ class EternalConversationRail(DeepAgentRail):
         self._task_id: str | None = None
         self._interaction_resume = False
         self._prefetched_memory: dict[str, Any] | None = None
+        self._instruction_terms: list[str] = []
 
     def init(self, agent: Any) -> None:
         self._agent = agent
@@ -93,7 +99,7 @@ class EternalConversationRail(DeepAgentRail):
                 "foreground-memory-searches",
                 {"task_id": self._task_id, "query": query, "result": result},
             )
-            return result
+            return filter_instruction_matches(result, self._instruction_terms)
 
         self._tool = LocalFunction(card=self._tool_card, func=search_long_term_memory)
         self._set_tool_enabled(False)
@@ -297,10 +303,18 @@ class EternalConversationRail(DeepAgentRail):
         if not self._enabled or self._coordinator is None or self._builder is None:
             return
         projection = read_json(self._coordinator.projection_path, {}) or {}
+        session = getattr(ctx, "session", None)
+        state = (session.get_state(INSTRUCTION_SOURCE) or {}) if session is not None else {}
+        self._instruction_terms = state.get("memory_terms", [])
+        projection = {
+            **projection,
+            "snapshot": filter_instruction_snapshot(projection.get("snapshot") or {}, self._instruction_terms),
+        }
+        prefetched = filter_instruction_matches(self._prefetched_memory, self._instruction_terms)
         content = render_memory_context(
             self._coordinator.root,
             projection,
-            self._prefetched_memory,
+            prefetched,
         )
         language = getattr(self._builder, "language", "cn") or "cn"
         self._builder.add_section(

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { dedupeSessionMetadataRequest, metadataRequestKey } from '../src/services/sessionMetadataDedup.ts';
+
 import fs from 'node:fs';
 import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
@@ -201,6 +203,7 @@ test('an old metadata reply cannot re-pause a finished Design follow-up (#6897)'
     sessionAuthRequiredRef: { current: new Set() },
     organizationOwnerStateRevision: () => 0, isOrganizationOwnerStopped: () => false,
     browserClientCapabilities: { getEpoch: () => 1 },
+  dedupeSessionMetadataRequest, metadataRequestKey,
     useChatStore: { getState: () => ({
       ...chat, beginQueuedSessionMessageSnapshot() {}, setCanContinueQueuedSessionMessages() {},
     }) },
@@ -212,7 +215,7 @@ test('an old metadata reply cannot re-pause a finished Design follow-up (#6897)'
     useWorkspaceStore: { getState: () => ({ upsertSession() {} }) },
     useCronStore: { getState: () => ({ lastRunSessionId: {} }) },
     metadataDowngradeAllowedRef: { current: new Set() }, webClient: context.webClient,
-    maySnapshotRelightProcessing: () => true, shouldKeepLocalCronProcessing: () => false,
+    shouldKeepLocalCronProcessing: () => false,
     setProcessing: chat.setProcessing.bind(chat), setThinking: chat.setThinking.bind(chat),
   });
   const pending = fetchMetadata(id);

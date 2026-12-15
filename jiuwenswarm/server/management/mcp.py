@@ -20,6 +20,7 @@ from e2a.wire_codec import encode_agent_response_for_wire
 from jiuwenswarm.server.ws_send import send_wire_payload
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.agent import AgentResponse
+from jiuwenswarm.common.config import coerce_config_bool
 from jiuwenswarm.common.config import get_config
 from jiuwenswarm.common.config import get_config_yaml_mcp_servers
 from jiuwenswarm.common.config import get_mcp_server_config
@@ -250,7 +251,9 @@ class McpManagement:
             raise ValueError("transport must be one of stdio|sse|http")
         payload: dict[str, Any] = {
             "name": name,
-            "enabled": bool(merged.get("enabled", True)),
+            # Missing key keeps the historical default (enabled); an explicit
+            # null stays disabled, matching the old bool() semantics.
+            "enabled": coerce_config_bool(merged.get("enabled", True), False),
             "transport": transport,
         }
         if transport == "stdio":
@@ -479,7 +482,7 @@ class McpManagement:
                         logger.debug(
                             "[command.mcp] show tool_count from ToolMgr failed: %s", exc
                         )
-                    if tool_count == 0 and bool(item.get("enabled", True)):
+                    if tool_count == 0 and coerce_config_bool(item.get("enabled", True), False):
                         try:
                             tools = await host._fetch_mcp_tools_from_config(item)
                             tool_count = len(tools)
@@ -499,7 +502,7 @@ class McpManagement:
                     enabled_items = [
                         host._mask_sensitive_fields(item)
                         for item in get_mcp_servers()
-                        if bool(item.get("enabled", True))
+                        if coerce_config_bool(item.get("enabled", True), False)
                     ]
                     resp = AgentResponse(
                         request_id=request.request_id,
@@ -510,7 +513,7 @@ class McpManagement:
             elif action == "add":
                 server_payload = host._normalize_mcp_add_payload(params)
                 pre_check_failed = False
-                if bool(server_payload.get("enabled", True)):
+                if coerce_config_bool(server_payload.get("enabled", True), False):
                     _need_pre_check = False
                     _transport = (
                         str(server_payload.get("transport", "") or "").strip().lower()
@@ -568,7 +571,7 @@ class McpManagement:
                 try:
                     old_item = get_mcp_server_config(name)
                     if old_item is not None:
-                        old_enabled = bool(old_item.get("enabled", True))
+                        old_enabled = coerce_config_bool(old_item.get("enabled", True), False)
                 except Exception:
                     old_enabled = None
                 item = set_mcp_server_enabled(name, enabled)
@@ -641,7 +644,7 @@ class McpManagement:
             elif action == "update":
                 normalized = host._normalize_mcp_update_payload(params)
                 pre_check_failed = False
-                if bool(normalized.get("enabled", True)):
+                if coerce_config_bool(normalized.get("enabled", True), False):
                     _transport = (
                         str(normalized.get("transport", "") or "").strip().lower()
                     )
@@ -738,7 +741,7 @@ class McpManagement:
                 if not tools_info:
                     try:
                         config_entry = get_mcp_server_config(name)
-                        if config_entry and bool(config_entry.get("enabled", True)):
+                        if config_entry and coerce_config_bool(config_entry.get("enabled", True), False):
                             tools_info = await host._fetch_mcp_tools_from_config(
                                 config_entry
                             )
@@ -1254,13 +1257,14 @@ class McpManagement:
         """
         host = self.host
         from jiuwenswarm.server.runtime.mcp.oauth_flow import is_host_oauth_mcp
-        from jiuwenswarm.server.runtime.mcp.registry import CliConnectError
+        from jiuwenswarm.server.runtime.mcp.registry import (
+            CliConnectError,
+            validate_mcp_name_path,
+        )
 
         try:
             params = request.params or {}
-            name = str(params.get("name", "")).strip()
-            if not name:
-                raise ValueError("mcp name is required")
+            name = validate_mcp_name_path(str(params.get("name", "")))
             step_index = int(params.get("step_index", 0) or 0)
             if is_host_oauth_mcp(name):
                 result = await host._await_host_oauth_auth(name)
@@ -1957,7 +1961,9 @@ class McpManagement:
                 )
                 return _ok({"record": record})
             if action == "state_set_enabled":
-                state_store.set_mcp_enabled(name, enabled=bool(params.get("enabled")))
+                state_store.set_mcp_enabled(
+                    name, enabled=coerce_config_bool(params.get("enabled"), False)
+                )
                 return _ok({})
             if action == "state_remove":
                 return _ok({"record": state_store.remove_mcp_record(name)})

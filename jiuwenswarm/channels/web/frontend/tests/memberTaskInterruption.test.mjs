@@ -51,7 +51,7 @@ test('member detail preserves the task freeze even when ownership only exists in
   const document = render(ProcessListCard, { items, expandedIds: new Set([items[0].id]), onToggle: noop });
   assert.equal(spinCount(document), 0);
   assert.equal(pausedCount(document), 1);
-  assert.match(document.body.textContent, /in_progress|进行中/);
+  assert.match(document.body.textContent, /paused|已暂停|暂停/);
 });
 
 test('member footer and expanded task list stop frozen tasks and preserve completed counts', () => {

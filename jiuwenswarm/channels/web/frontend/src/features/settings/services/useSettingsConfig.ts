@@ -12,6 +12,7 @@ import { setComfyuiWorkflowEnabled } from '../../designer/comfyuiFeatureConfig';
 import { setTeamOrganizationUiEnabled } from '../../teamOrganization/featureConfig';
 import { buildConfigSavePayload, parseConfigBoolean, SETTINGS_CONFIG_CHANGED_EVENT } from './settingsContract';
 import { useSettingsServices } from './SettingsServicesProvider';
+import { useAcpSessionStore } from '../../../stores/acpSessionStore';
 
 export function useSettingsConfig() {
   const { t } = useTranslation();
@@ -56,6 +57,7 @@ export function useSettingsConfig() {
         setConfig(visible);
         setTeamOrganizationUiEnabled(visible.team_organization_ui_enabled);
         setComfyuiWorkflowEnabled(visible.comfyui_workflow_enabled);
+        useAcpSessionStore.getState().setEnabled(visible.acp_session_sidebar_enabled);
         setTeamScheduledDispatchEnabled(visible.team_scheduled_dispatch_enabled);
         setTeamLeaderHarnessConfig(visible);
       }
@@ -95,6 +97,9 @@ export function useSettingsConfig() {
       }
       if ('comfyui_workflow_enabled' in payload.config) {
         setComfyuiWorkflowEnabled(payload.config.comfyui_workflow_enabled);
+      }
+      if ('acp_session_sidebar_enabled' in payload.config) {
+        useAcpSessionStore.getState().setEnabled(payload.config.acp_session_sidebar_enabled);
       }
       if ('team_scheduled_dispatch_enabled' in payload.config) {
         setTeamScheduledDispatchEnabled(payload.config.team_scheduled_dispatch_enabled);

@@ -1,4 +1,10 @@
 {
+  "webuiExtensions": {
+    "startupFailed": "The workspace extensions could not be loaded.",
+    "packageInUse": "A workspace extension is in use. The change is pending on this page.",
+    "actionFailed": "The extension could not complete this action.",
+    "retry": "Retry"
+  },
   "pluginReplacement": {
     "title": "Plugin already exists",
     "message": "Local plugin {{id}} (version {{localVersion}}) already exists. Replace it with marketplace version {{hubVersion}}? Local changes will be overwritten.",
@@ -63,6 +69,7 @@
     "packageIdHint": "package_id identifies a package. Find it with /extension query.",
     "installZipOnly": "Only ZIP extension packages are supported. Provide an absolute .zip file path.",
     "installSourceInvalid": "Check that the .zip file exists and its path is absolute. Directories cannot be installed.",
+    "conflictPending": "Installation is paused. Resolve the plugin conflicts in the dialog first.",
     "packageIdRule": "Use a 1-128 character package_id: start with a letter or digit; use letters, digits, . _ -; no '..'.",
     "install": "installation",
     "query": "query",
@@ -1649,7 +1656,6 @@
       "teamOrganization": "Swarm Organization",
       "teamScheduledDispatch": "Scheduled dispatch",
       "skillPack": "Skill Packs",
-      "multiModelCollaboration": "Multi-model collaboration",
       "toolOptimize": "Tool retrieval optimization",
       "designMode": "Design Mode",
       "computerControl": "Computer control"
@@ -2004,6 +2010,10 @@
         "title": "Enable Swarm Organization UI",
         "description": "Show experimental multi-Team views and the organization task pool."
       },
+      "acp_session_sidebar_enabled": {
+        "title": "Show ACP sessions",
+        "description": "Add an ACP entry to the personal sidebar to view sessions and message history from external clients."
+      },
       "comfyui_workflow_enabled": {
         "title": "ComfyUI workflow integration",
         "description": "Currently supports importing ComfyUI vLLM-Omni nodes and workflows into the design canvas."
@@ -2070,24 +2080,6 @@
       "external_cli_agent_codex_cli_path": {
         "title": "Codex CLI path"
       },
-      "moa_execution_score_threshold": {
-        "title": "Execution quality threshold",
-        "description": "Consult reference models when execution quality is below this value. Range: 0–1; default: 0.5.",
-        "placeholder": "0.5"
-      },
-      "moa_proposal_score_threshold": {
-        "title": "Reference proposal quality threshold",
-        "description": "Keep proposals at or above this value and sort by quality. Range: 0–1; default: 0.7.",
-        "placeholder": "0.7"
-      },
-      "moa_persist_reference_proposals": {
-        "title": "Save reference proposals in conversation history",
-        "description": "Enabled by default. Active consultation returns tool results; periodic consultation appends internal messages. Disable for temporary injection; existing history is retained."
-      },
-      "moa_verifier_interval": {
-        "title": "Verification interval (rounds)",
-        "description": "Run a periodic check every 10 complete tool rounds by default. Active consultation does not wait for this interval."
-      },
       "moa_jev_api_base": {
         "title": "API URL",
         "description": "The independent JEV service URL.",
@@ -2120,8 +2112,7 @@
       "clearKeyConfirm": "Clear the JEV key and turn off JEV decision? Subsequent verification will use the model group’s default model.",
       "errors": {
         "apiBaseInvalid": "Enter a valid HTTP or HTTPS URL without login credentials.",
-        "scoreInvalid": "Enter a finite number between 0 and 1.",
-        "intervalInvalid": "Enter an integer greater than 0."
+        "scoreInvalid": "Enter a finite number between 0 and 1."
       }
     }
   },
@@ -2639,6 +2630,7 @@
       "running": "Compressing context",
       "completed": "Context compression completed {{count}} time(s)",
       "failed": "Context compression failed",
+      "busy": "Context compression already in progress",
       "cancelled": "Context compression cancelled",
       "paused": "Context compression paused",
       "close": "Close context compression notice"
@@ -2940,6 +2932,7 @@
     "placeholder": "What can I do for you? Type \"/\" to quickly reference skills and commands",
     "placeholderCompacting": "Context compression in progress. Messages are temporarily disabled",
     "modelNotConfigured": "No model is configured yet. Configure one in Settings → Models, or sign in to get the limited-time free models.",
+    "modelOutputLimit": "The model reached its output limit before completing the response. In Settings → Models, check and increase the model's maximum output per request, then try again.",
     "modelNameAmbiguousHint": "Multiple model entries share this name, so the target model cannot be determined. For a conversation, re-select a specific model in the model picker. For a scheduled task, edit the task and re-pick its model, or delete and recreate the task (changing the model inside the run session does not update the task).",
     "sessionArchived": "This session has been archived. Restore it or start a new session to continue.",
     "sessionDeleted": "This session has been deleted and can no longer be used.",
@@ -3205,6 +3198,8 @@
     },
     "contextCompressionCancelled": "Context compression cancelled; it will be re-evaluated on the next request",
     "contextCompressionPaused": "Context compression paused; it will be re-evaluated when the task resumes",
+    "contextCompressionFailed": "Context compression failed; it will be re-evaluated on the next request",
+    "contextCompressionBusy": "Context compression is already in progress; please wait",
     "historyPager": {
       "loadedOfTotal": "Loaded {{loaded}} / {{total}} pages",
       "loadingMore": "Loading...",
@@ -3258,6 +3253,8 @@
       },
       "permission": {
         "teamProfileLabel": "Profile not recorded",
+        "httpReadOnly": "Permissions are read-only over HTTP for existing sessions. Choose a profile when starting a new session.",
+        "reloadDraft": "The permission change is unconfirmed. Save your input and reload before retrying.",
         "teamStatusOnly": "Changing permissions here is unavailable for this Team.",
         "default": "Default",
         "defaultDesc": "Always ask when editing external files or accessing the internet",
@@ -3425,6 +3422,8 @@
     "executePrompt": "The plan is approved. Start executing it.",
     "approvalExecute": "Execute",
     "approvalSkip": "Skip",
+    "approvalDecision": "Plan approval",
+    "approvalRevise": "Request changes",
     "approvalNext": "Next",
     "approvalInputPlaceholder": "Add revision notes then click Next; leave empty and click Skip"
   },
@@ -3948,6 +3947,8 @@
       "history": "Run history",
       "triggeredSessions": "Run history",
       "noTriggeredSessions": "No trigger records",
+      "sessionsLoadFailed": "Failed to load run history",
+      "retry": "Retry",
       "viewMore": "View more ({{count}} remaining)"
     },
     "empty": {
@@ -4059,7 +4060,12 @@
       },
       "wakeOffset": "Wake early",
       "wakeOffsetUnit": "minutes",
-      "wakeOffsetHelp": "Start the agent this many minutes before the scheduled push time; 0 means run at the scheduled time"
+      "wakeOffsetHelp": "Start the agent this many minutes before the scheduled push time; 0 means run at the scheduled time",
+      "timeout": "Execution timeout (seconds)",
+      "timeoutPlaceholder": "default 3600",
+      "timeoutHelp": "Range 60-259200 seconds; leave empty to use the default 3600",
+      "timeoutRangeError": "Value must be between {{min}} and {{max}} seconds (or leave empty to use the default)",
+      "timeoutPasteNotice": "Non-digit characters ignored (only digits kept)"
     },
     "timePicker": {
       "hour": "Hr",
@@ -4243,6 +4249,37 @@
       "textSucceededImageFailed": "Text succeeded, images failed",
       "imagesSucceeded": "Understood {{count}} images",
       "imagesFailed": "{{count}} images could not be processed"
+    },
+    "bilibili": {
+      "speechRequired": "Videos without subtitles need speech recognition settings. Available content has been kept.",
+      "localSpeechRequired": "Local transcription is unavailable. Prepare the component again in the Bilibili connection settings. Available content has been kept.",
+      "speechSettings": "Set up speech recognition",
+      "pendingItems": "{{count}} works pending",
+      "discoveryIncomplete": "Some feeds are not fully collected",
+      "prepareLocal": "Enable local transcription",
+      "prepareTitle": "Prepare Bilibili collection",
+      "prepareHint": "Download the video transcription component before connecting. Audio stays on this computer. No model configuration is needed.",
+      "downloadContinue": "Download and continue",
+      "downloading": "Preparing video transcription",
+      "verifying": "Verifying components",
+      "downloadProgress": "Video transcription download progress",
+      "downloadSize": "{{downloaded}} / {{total}} MB",
+      "cancelDownload": "Cancel download",
+      "downloadFailed": "Preparation failed. Retry or import the Tiny model file.",
+      "importModel": "Import model file",
+      "scanTitle": "Connect a Bilibili account",
+      "scanHint": "Scan with the Bilibili app and confirm login. The QR code expires in three minutes.",
+      "connected": "Connected",
+      "close": "Close connection dialog",
+      "expired": "The QR code expired. Please generate a new one.",
+      "verificationRequired": "Bilibili requires verification. Complete it on Bilibili before retrying.",
+      "coreUpgradeRequired": "The installed Core does not support Bilibili yet. Update to the matching release.",
+      "failed": "Connection could not be completed. Please try again later.",
+      "retry": "Generate another QR code",
+      "connectionHint": "Share this connection across UP profiles. Collection does not post comments or messages.",
+      "profileLabel": "UP profile",
+      "profileHint": "Enter an UP profile URL on space.bilibili.com.",
+      "sourceHint": "Videos, articles and posts share one source. Videos without subtitles use your speech settings; incomplete content will be retried."
     },
     "intro": {
       "title": "Personal Context — weaving knowledge into a network",
@@ -4561,6 +4598,7 @@
       }
     },
     "provider": {
+      "bilibili": "Bilibili",
       "localFiles": "Local files",
       "github": "GitHub",
       "gitcode": "GitCode",
@@ -4759,6 +4797,14 @@
       "gitcodeLogin": "Login with GitCode",
       "githubLogin": "Login with GitHub",
       "loading": "Logging in..."
+    },
+    "uploadProgress": {
+      "reading": "Reading file…",
+      "uploading": "Uploading ({{percent}}%)…",
+      "uploadingLabel": "Uploading",
+      "staging": "Server is receiving the file…",
+      "installing": "Installing skill…",
+      "cancel": "Cancel"
     },
     "uploadSkillModal": {
       "title": "Upload Skill",
@@ -5294,6 +5340,8 @@
       "knowledgeSkillExists": "Skill \"{{name}}\" already exists. Use another name or uninstall it first.",
       "knowledgeSkillExistsGeneric": "A skill with this name already exists. Use another name or uninstall it first.",
       "uploadFailed": "File upload failed. Please try again.",
+      "uploadTimeout": "Upload timed out. Check your network and try again.",
+      "uploadInterrupted": "Upload interrupted. Please try again.",
       "uploadUnsafePath": "The filename contains disallowed characters or uses a reserved system name. Rename the file and upload it again.",
       "uploadInvalidRequest": "The upload request is invalid or missing a file. Select the file again and upload it.",
       "uploadMissingPath": "Upload file path is required",
@@ -5313,6 +5361,9 @@
       "invalidMetadataDescription": "SKILL.md YAML must include a non-empty string description",
       "invalidMetadata": "Invalid skill metadata: {{error}}",
       "invalidMetadataUnparsable": "Could not parse SKILL.md",
+      "frontmatterMissingHeader": "SKILL.md must start with --- frontmatter (only leading blank lines allowed)",
+      "frontmatterInvalidYaml": "SKILL.md frontmatter is not valid YAML",
+      "frontmatterNotObject": "SKILL.md frontmatter must be a YAML mapping",
       "reservedArchivePath": "Skill packages must not include a root-level .archive/ directory",
       "skillPackageTooLarge": "The skill package is {{sizeMB}}MB, exceeding the {{limitMB}}MB limit. Reduce its size and upload it again.",
       "skillPackageSingleFileTooLarge": "The file \"{{fileName}}\" in the skill package is {{sizeMB}}MB after extraction, exceeding the {{limitMB}}MB per-file limit. Remove or split it, then upload the package again.",
@@ -6139,6 +6190,7 @@
     "title": "App Updates",
     "subtitle": "Check for new versions and download the installer.",
     "configTitle": "Update Source Config",
+    "configHint": "Config file: config/config-gateway.yaml (updater section)",
     "checkNow": "Check for updates",
     "checking": "Checking...",
     "downloadAndInstall": "Download update",
@@ -6416,6 +6468,13 @@
   "multiSession": {
     "title": "Work",
     "conversations": "Tasks",
+    "acp": {
+      "label": "ACP",
+      "description": "Sessions started by external clients over ACP",
+      "sessions": "ACP sessions",
+      "empty": "No ACP sessions",
+      "loadFailed": "Failed to load ACP sessions"
+    },
     "newConversation": "New task",
     "empty": "No chat yet",
     "untitled": "Untitled conversation",
@@ -7004,6 +7063,23 @@
       "multiEnableTitle": "Enable multiple system plugins",
       "multiEnableMessage": "Enabling multiple system plugins at the same time may cause feature conflicts. Do you want to enable this plugin?",
       "multiEnableConfirm": "Enable anyway",
+      "conflictStatus": "Action required",
+      "conflictTitle": "System plugin conflict",
+      "conflictInvolved": "Plugins involved",
+      "conflictChoose": "Choose a plugin to resolve",
+      "conflictDisableHint": "Disable to keep the plugin, or uninstall to remove the conflicting version.",
+      "conflictBundle": "Bundle: {{name}} {{version}}",
+      "conflictBundleHint": "Disabling affects only this plugin. Uninstalling removes this entire bundle version.",
+      "conflictStagedBundleHint": "Disabling affects only this plugin. Uninstalling cancels this bundle installation and keeps any installed versions.",
+      "conflictRequired": "Plugins will be checked again",
+      "conflictConfirm": "Disable plugin",
+      "conflictUninstall": "Uninstall",
+      "conflictUninstallBundle": "Uninstall bundle",
+      "conflictProcessing": "Processing…",
+      "conflictRetry": "Could not resolve the conflict. Please try again.",
+      "conflictInstallFailed": "The conflict was resolved, but the plugin could not be installed. Please try installing it again.",
+      "conflictInstallCancelled": "Installation was cancelled as requested.",
+      "conflictInstallTimeout": "The plugin is still being installed. Check My Extensions shortly.",
       "enableFailedTitle": "Unable to update system plugin",
       "enableFailedMessage": "The operation failed. Please try again. The plugin switch has not changed.",
       "disable": "Disable",
@@ -9106,6 +9182,119 @@
     },
     "summary": {
       "quotaExpand": "Requested quota {{size}}"
+    }
+  },
+  "toolRevert": {
+    "title": "Tool revert",
+    "busy": "The agent is running; revert after this round ends.",
+    "unavailable": "This session cannot revert: {{reason}}",
+    "workspaceAlreadyRecording": "Another session is recording changes in this workspace. You can continue editing, but operations from this session won’t appear in its revert history.",
+    "empty": "No operations yet. Send a message; after the round this lists what each tool call changed.",
+    "round": "Round {{round}}",
+    "revertRound": "Revert round",
+    "revertSelected": "Revert selected ({{count}})",
+    "noChanges": "Nothing changed in this round.",
+    "resumed": "(continued after a confirmation)",
+    "revertedBy": "Reverted by #{{id}}",
+    "revertedPartlyBy": "Partly reverted by #{{id}}",
+    "cannotRevert": "Cannot revert",
+    "interrupted": "Interrupted",
+    "interruptedReason": "Interrupted, outcome unknown: this {{tool}} call stopped before it returned, so what it changed is unknown and it cannot be reverted safely. Check the affected files yourself if needed.",
+    "running": "Running",
+    "runningReason": "This call is still running; what it changed is known once it ends.",
+    "byModel": "By the model",
+    "byHuman": "By a person",
+    "revertOf": "Revert of {{ids}}",
+    "summary": {
+      "createdEnvironment": "Created dependency environment {{path}}",
+      "changedPackages": "Changed packages in {{path}}",
+      "createdPath": "Created {{path}}",
+      "changedPath": "Changed {{path}}",
+      "changedPaths": "Changed {{count}} paths including {{path}}",
+      "startedProcess": "Started background process {{path}}",
+      "program": "Ran {{program}}",
+      "shell": "Ran a terminal command",
+      "code": "Ran code",
+      "tool": "Called {{tool}}"
+    },
+    "files": "Changed: {{files}}",
+    "how": "Revert: {{how}}",
+    "reason": "Reason: {{reason}}",
+    "partlyReason": "Stays after the revert: {{reason}}",
+    "plan": {
+      "title": "Revert {{count}} operations",
+      "hint": "Runs newest first; unchecked commands are not run. The chat is not rolled back; the model hears what was reverted at the next round.",
+      "loading": "Planning the revert…",
+      "pulledIn": "Taken along: it changed the same things later",
+      "pulledInBy": "Taken along: it changed {{objects}} after #{{id}}, so #{{id}} cannot be reverted without it",
+      "selectedTag": "Selected",
+      "pulledInTag": "Taken along",
+      "irreversible": "Cannot be reverted: its effect outside the workspace (such as a notice or request already sent) stays in effect; the revert only restores what it changed in the workspace",
+      "verified": "I verified that this command has taken effect. Mark it complete.",
+      "changedAfter": "Changed by someone after the agent; the revert overwrites or deletes: {{changes}}",
+      "unchecked": "Not recorded after the call, so later changes by someone else cannot be told; the revert still puts it back to before the call",
+      "blocker": "Cannot revert: {{reason}}",
+      "confirm": "Revert",
+      "refused": "Cannot revert"
+    },
+    "action": {
+      "stop": "Stop process",
+      "command": "Run command",
+      "remove_env": "Remove environment",
+      "restore_env": "Restore dependencies",
+      "write": "Write back",
+      "delete": "Delete",
+      "mode": "Restore permissions",
+      "external": "Write back outside path"
+    },
+    "outcome": {
+      "unknown": "Result unknown. Verify its effect manually.",
+      "reverted": "done",
+      "failed": "failed",
+      "pending": "submitted, not confirmed (the effect may still be there)",
+      "cancelled": "cancelled",
+      "skipped": "skipped (a revert of the same object failed)"
+    },
+    "later": {
+      "changed": "changed",
+      "added": "added",
+      "removed": "removed",
+      "item": "{{what}} ({{kind}})",
+      "package": "package {{name}} in {{env}}",
+      "separator": ", "
+    },
+    "done": {
+      "stop": "Stopped process",
+      "command": "Ran command",
+      "remove_env": "Removed environment",
+      "restore_env": "Restored dependencies",
+      "write": "Wrote back",
+      "delete": "Deleted",
+      "mode": "Restored permissions",
+      "external": "Wrote back outside path"
+    },
+    "mode": {
+      "plan": "Restore the permissions of {{path}}: {{change}}",
+      "done": "Restored the permissions of {{path}}: {{change}}"
+    },
+    "result": {
+      "verified": "Manually verified",
+      "title": "Revert result",
+      "completed": "Completed",
+      "partial": "Partly done",
+      "reverted": "reverted",
+      "partlyReverted": "partly reverted",
+      "notReverted": "not fully reverted",
+      "pulledInBy": " (taken along: it changed {{objects}} after #{{id}})",
+      "irreversible": "Still in effect, cannot be reverted: its effect outside the workspace was not undone ({{reason}})",
+      "blocker": "Not reverted: {{reason}}",
+      "overwrote": "Overwrote or deleted later changes by someone else: {{changes}}",
+      "unchecked": "Not recorded after the call, so whether this overwrote later changes by someone else is unknown",
+      "noteTitle": "At the next round the model gets this note:",
+      "modeOutcome": ", {{outcome}}",
+      "actionOutcome": ": {{outcome}}",
+      "message": " ({{message}})",
+      "reasonSeparator": "; "
     }
   }
 }

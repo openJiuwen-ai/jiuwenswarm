@@ -8,6 +8,8 @@ import threading
 from functools import partial
 from http.server import ThreadingHTTPServer
 
+import pytest
+
 from jiuwenswarm.channels.web import app_web
 from jiuwenswarm.channels.web.app_web import _SpaStaticHandler
 from agent_gateway.extensions_v2.config import GatewayExtensionConfig, load_gateway_config
@@ -87,6 +89,8 @@ def test_an_unreadable_install_counts_as_no_appearance(monkeypatch):
 
 
 def test_hint_is_served_by_the_web_server(tmp_path, monkeypatch):
+    monkeypatch.setenv("EXTENSION_INSTALL_DIR", str(tmp_path / "no-packages"))
+    monkeypatch.setattr(app_web, "_get_user_workspace_dir", lambda: tmp_path)
     monkeypatch.setattr(app_web, "_splash_candidates", lambda: True)
     monkeypatch.setattr(app_web, "_appearance_providers", lambda: False)
 
@@ -103,9 +107,65 @@ def test_hint_is_served_by_the_web_server(tmp_path, monkeypatch):
         conn.request("GET", app_web.SPLASH_HINT_PATH)
         response = conn.getresponse()
         assert response.status == 200
-        assert json.loads(response.read()) == {"candidates": True, "appearance": False}
+        assert json.loads(response.read()) == {"candidates": True, "appearance": False, "webuiCandidates": False}
         conn.close()
     finally:
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_webui_hint_uses_the_current_publication_before_looking_at_installed_copies(tmp_path, monkeypatch):
+    from jiuwenswarm.channels.web import webui_startup
+
+    publication = tmp_path / "webui"
+    index = publication / "releases" / ("a" * 64) / "index.json"
+    index.parent.mkdir(parents=True)
+    (publication / "current.json").write_text(json.dumps({
+        "schemaVersion": 1, "indexUrl": "/webui/releases/" + "a" * 64 + "/index.json",
+    }))
+    monkeypatch.delenv(webui_startup.ELECTRON_ENV_FLAG, raising=False)
+    monkeypatch.setattr(webui_startup, "resolve_install_dir", lambda *_: pytest.fail("must not rescan"))
+    assert webui_startup.webui_splash_candidates(tmp_path) is None
+    for views, expected in [([], False), ([{"slot": "application.splash", "splash": {"skippable": False}}], True)]:
+        index.write_text(json.dumps({"schemaVersion": 1, "packages": [{"views": views}]}))
+        assert webui_startup.webui_splash_candidates(tmp_path) is expected
+
+
+def test_webui_hint_before_publication_only_reads_eligible_manifests(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from jiuwenswarm.channels.web import webui_startup
+    from jiuwenswarm.server.runtime.marketplace.extension_install_state import ExtensionInstallRecord, ExtensionInstallState
+
+    install_dir = tmp_path / "custom"
+    monkeypatch.setenv("EXTENSION_INSTALL_DIR", str(install_dir))
+    monkeypatch.setenv(webui_startup.ELECTRON_ENV_FLAG, "1")
+    monkeypatch.setenv("JIUWENSWARM_RECOVERY_SESSION_ID", "new")
+    publication = tmp_path / "webui"
+    publication.mkdir()
+    (publication / "current.json").write_text(json.dumps({
+        "schemaVersion": 1, "indexUrl": "/webui/releases/" + "b" * 64 + "/index.json", "_desktopSession": "old",
+    }))
+    store = ExtensionInstallState.for_install_dir(install_dir)
+    for version, slot in [("1.0.0", "application.menu"), ("2.0.0", "application.splash")]:
+        directory = install_dir / "demo" / version
+        directory.mkdir(parents=True)
+        (directory / "manifest.json").write_text(json.dumps({
+            "schemaVersion": 1, "package_type": "extension", "enable": True,
+            "package": {"id": "demo", "domain": "webui", "version": version},
+            "frontend": {"entry": "assets/main.js"},
+            "ui": {"items": [_slot(slot, scope="application", renderer={"kind": "webui-tree"})]},
+        }))
+    monkeypatch.setattr(Path, "rglob", lambda *_: pytest.fail("must not enumerate assets"))
+    assert webui_startup.webui_splash_candidates(tmp_path) is True
+    assert not store.path.exists()
+    for version in ("1.0.0", "2.0.0"):
+        store.upsert(ExtensionInstallRecord(
+            package_id="demo", version=version, domain="webui", origin="user", active=version == "1.0.0", enabled=True,
+        ))
+    assert webui_startup.webui_splash_candidates(tmp_path) is False
+    store.mark("demo", version="1.0.0", enabled=False, active=False, status="disabled")
+    assert webui_startup.webui_splash_candidates(tmp_path) is True
+    store.mark("demo", version="2.0.0", enabled=False, active=False, status="disabled")
+    assert webui_startup.webui_splash_candidates(tmp_path) is False

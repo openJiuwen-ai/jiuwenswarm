@@ -1,4 +1,10 @@
 {
+  "webuiExtensions": {
+    "startupFailed": "无法加载本次部署的工作台扩展。",
+    "packageInUse": "有工作台扩展正在使用，变更尚未在此页面生效。",
+    "actionFailed": "扩展未能完成此操作。",
+    "retry": "重试"
+  },
   "pluginReplacement": {
     "title": "插件已存在",
     "message": "本地已存在插件 {{id}}（版本 {{localVersion}}）。是否使用广场版本 {{hubVersion}} 替换？本地修改将被覆盖。",
@@ -63,6 +69,7 @@
     "packageIdHint": "package_id 是扩展包标识，可通过 /extension query 查看。",
     "installZipOnly": "安装只支持 ZIP 扩展包，请提供 .zip 文件的绝对路径。",
     "installSourceInvalid": "无法安装，请检查 .zip 文件是否存在、路径是否完整。目录不能作为安装来源。",
+    "conflictPending": "安装已暂停，请先在弹窗中处理插件冲突。",
     "packageIdRule": "请提供有效的 package_id：1～128 位，以英文字母或数字开头，只允许英文字母、数字、点、下划线和连字符，不能包含连续两个点。",
     "install": "安装",
     "query": "查询",
@@ -1649,7 +1656,6 @@
       "teamOrganization": "Swarm Organization",
       "teamScheduledDispatch": "调度模式",
       "skillPack": "技能包",
-      "multiModelCollaboration": "多模型协同",
       "toolOptimize": "工具检索优化",
       "designMode": "设计模式",
       "computerControl": "电脑操控"
@@ -2004,6 +2010,10 @@
         "title": "启用 Swarm Organization 界面",
         "description": "显示实验性的多 Team 视图和组织任务池。"
       },
+      "acp_session_sidebar_enabled": {
+        "title": "显示 ACP 会话",
+        "description": "在个人版侧栏添加 ACP 入口，可查看外部客户端发起的会话和历史消息。"
+      },
       "comfyui_workflow_enabled": {
         "title": "ComfyUI 工作流集成",
         "description": "目前支持将 ComfyUI 的 vLLM-Omni 节点和 Workflow 导入到设计画布中"
@@ -2070,24 +2080,6 @@
       "external_cli_agent_codex_cli_path": {
         "title": "Codex CLI 路径"
       },
-      "moa_execution_score_threshold": {
-        "title": "执行质量阈值",
-        "description": "执行质量分低于此值时咨询参考模型，范围为 0–1，默认 0.5。",
-        "placeholder": "0.5"
-      },
-      "moa_proposal_score_threshold": {
-        "title": "参考建议质量阈值",
-        "description": "保留达到此分数的建议并按质量排序，范围为 0–1，默认 0.7。",
-        "placeholder": "0.7"
-      },
-      "moa_persist_reference_proposals": {
-        "title": "将参考建议保存到历史上下文",
-        "description": "默认开启。主动咨询通过工具结果返回，周期咨询通过内部消息追加。关闭后仅临时注入；已保存的历史仍保留。"
-      },
-      "moa_verifier_interval": {
-        "title": "验证间隔（轮）",
-        "description": "默认每 10 个完整工具轮次进行一次周期检查，可自定义间隔；主动咨询不受此间隔限制。"
-      },
       "moa_jev_api_base": {
         "title": "API 地址",
         "description": "独立的 JEV 服务地址。",
@@ -2120,8 +2112,7 @@
       "clearKeyConfirm": "清除 JEV 密钥并关闭 JEV 决策？后续验证将使用模型组的组内默认模型。",
       "errors": {
         "apiBaseInvalid": "请输入有效的 HTTP 或 HTTPS 地址，且不包含登录凭据。",
-        "scoreInvalid": "请输入 0 到 1 之间的有限数值。",
-        "intervalInvalid": "请输入大于 0 的整数。"
+        "scoreInvalid": "请输入 0 到 1 之间的有限数值。"
       }
     }
   },
@@ -2639,6 +2630,7 @@
       "running": "正在压缩上下文",
       "completed": "上下文压缩完成 {{count}} 次",
       "failed": "上下文压缩失败",
+      "busy": "上下文压缩已在进行中",
       "cancelled": "上下文压缩已取消",
       "paused": "上下文压缩已暂停",
       "close": "关闭上下文压缩提示"
@@ -2940,6 +2932,7 @@
     "placeholder": "需要帮你做些什么？输入“/”快速引用技能及指令",
     "placeholderCompacting": "压缩进行中，暂时无法发送消息",
     "modelNotConfigured": "还没有配置可用的模型。请在「设置 → 模型」里配置一个模型，或登录获取限时免费模型。",
+    "modelOutputLimit": "模型输出达到单次上限，回答未能完成。请在「设置 → 模型」中检查并适当调大该模型的「单次最大输出」，然后重试。",
     "modelNameAmbiguousHint": "模型目录中存在多条同名配置，无法确定要使用哪一条。聊天会话：在模型选择器中重新选择具体模型即可恢复；定时任务：请编辑该任务并重新选择模型，或删除后重新创建（在执行会话里换模型不会更新任务配置）。",
     "sessionArchived": "该会话已归档，无法继续对话。请恢复会话或新建会话。",
     "sessionDeleted": "该会话已被删除，无法继续对话。",
@@ -3205,6 +3198,8 @@
     },
     "contextCompressionCancelled": "上下文压缩已取消，将在下次请求时重新评估",
     "contextCompressionPaused": "上下文压缩已暂停，恢复任务后将重新评估",
+    "contextCompressionFailed": "上下文压缩失败，将在下次请求时重新评估",
+    "contextCompressionBusy": "上下文压缩已在进行中，请稍候",
     "historyPager": {
       "loadedOfTotal": "历史已加载 {{loaded}} / {{total}} 页",
       "loadingMore": "加载中…",
@@ -3258,6 +3253,8 @@
       },
       "permission": {
         "teamProfileLabel": "档位未记录",
+        "httpReadOnly": "HTTP 连接下已有会话的权限只读。请在新建会话时选择权限。",
+        "reloadDraft": "权限变更尚未确认，请保留输入并刷新页面后重试。",
         "teamStatusOnly": "此团队暂不支持在此切换权限。",
         "default": "默认权限",
         "defaultDesc": "编辑外部文件和使用互联网时始终询问",
@@ -3425,6 +3422,8 @@
     "executePrompt": "计划已批准，请按计划开始执行。",
     "approvalExecute": "执行",
     "approvalSkip": "跳过",
+    "approvalDecision": "计划审批",
+    "approvalRevise": "修改计划",
     "approvalNext": "下一步",
     "approvalInputPlaceholder": "填写修改意见后点击「下一步」；留空点击「跳过」"
   },
@@ -3948,6 +3947,8 @@
       "history": "运行历史",
       "triggeredSessions": "执行记录",
       "noTriggeredSessions": "暂无触发记录",
+      "sessionsLoadFailed": "执行记录加载失败",
+      "retry": "重试",
       "viewMore": "查看更多（剩余 {{count}} 条）"
     },
     "empty": {
@@ -4059,7 +4060,12 @@
       },
       "wakeOffset": "提前唤醒",
       "wakeOffsetUnit": "分钟",
-      "wakeOffsetHelp": "在计划推送时间前启动 Agent 准备结果；0 表示到点执行"
+      "wakeOffsetHelp": "在计划推送时间前启动 Agent 准备结果；0 表示到点执行",
+      "timeout": "超时时长（秒）",
+      "timeoutPlaceholder": "默认 3600",
+      "timeoutHelp": "范围60-259200秒；留空用默认3600秒",
+      "timeoutRangeError": "取值须在 {{min}}-{{max}} 秒之间（或留空用默认值）",
+      "timeoutPasteNotice": "已忽略非数字字符（仅保留数字）"
     },
     "timePicker": {
       "hour": "时",
@@ -4240,6 +4246,37 @@
       "textSucceededImageFailed": "文字成功，图像失败",
       "imagesSucceeded": "已理解 {{count}} 张图片",
       "imagesFailed": "{{count}} 张图片处理失败"
+    },
+    "bilibili": {
+      "speechRequired": "无字幕视频需要语音识别配置，已有内容已保留。",
+      "localSpeechRequired": "本地转写组件不可用，请在 B站连接中重新准备。已有内容已保留。",
+      "speechSettings": "配置语音识别",
+      "pendingItems": "{{count}} 条内容待补",
+      "discoveryIncomplete": "部分栏目尚未采完",
+      "prepareLocal": "启用本地转写",
+      "prepareTitle": "准备 B站采集",
+      "prepareHint": "使用 B站采集前，请先下载视频转写组件。音频在本机处理，无需配置模型。",
+      "downloadContinue": "下载并继续",
+      "downloading": "正在准备视频转写组件",
+      "verifying": "正在校验组件",
+      "downloadProgress": "视频转写组件下载进度",
+      "downloadSize": "{{downloaded}} / {{total}} MB",
+      "cancelDownload": "取消下载",
+      "downloadFailed": "组件准备失败，请重试或导入 Tiny 模型文件。",
+      "importModel": "导入模型文件",
+      "scanTitle": "连接 B站账号",
+      "scanHint": "请用 B站 App 扫码并确认登录。二维码三分钟内有效。",
+      "connected": "已连接",
+      "close": "关闭连接窗口",
+      "expired": "二维码已过期，请重新生成。",
+      "verificationRequired": "B站要求安全验证，请先在 B站完成验证后重试。",
+      "coreUpgradeRequired": "当前 Core 版本尚不支持 B站，请等待配套版本更新。",
+      "failed": "连接未完成，请稍后重试。",
+      "retry": "重新生成二维码",
+      "connectionHint": "同一连接可供多个 UP 主使用，采集不会发送评论或私信。",
+      "profileLabel": "UP 主主页",
+      "profileHint": "请填写 space.bilibili.com 下的 UP 主主页链接。",
+      "sourceHint": "视频、专栏和动态共用一个源。缺少字幕时复用语音设置，未完成内容会继续补采。"
     },
     "intro": {
       "title": "个人上下文，让知识自动交织成网",
@@ -4558,6 +4595,7 @@
       }
     },
     "provider": {
+      "bilibili": "B站",
       "localFiles": "本地文件夹",
       "github": "GitHub",
       "gitcode": "GitCode",
@@ -4756,6 +4794,14 @@
       "gitcodeLogin": "使用 GitCode 登录",
       "githubLogin": "使用 GitHub 登录",
       "loading": "登录中..."
+    },
+    "uploadProgress": {
+      "reading": "正在读取文件…",
+      "uploading": "正在上传（{{percent}}%）…",
+      "uploadingLabel": "正在上传",
+      "staging": "服务器正在接收文件…",
+      "installing": "正在安装技能…",
+      "cancel": "取消"
     },
     "uploadSkillModal": {
       "title": "上传技能",
@@ -5291,6 +5337,8 @@
       "knowledgeSkillExists": "技能「{{name}}」已存在，请更换名称或先卸载后再试",
       "knowledgeSkillExistsGeneric": "同名技能已存在，请更换名称或先卸载后再试",
       "uploadFailed": "文件上传失败，请重试",
+      "uploadTimeout": "上传超时，请检查网络后重试",
+      "uploadInterrupted": "上传已中断，请重试",
       "uploadUnsafePath": "文件名包含不允许的字符或使用了系统保留名称，请重命名后上传",
       "uploadInvalidRequest": "上传请求无效或缺少文件，请重新选择文件后上传",
       "uploadMissingPath": "缺少上传文件路径",
@@ -5310,6 +5358,9 @@
       "invalidMetadataDescription": "SKILL.md YAML 须明确包含非空字符串 description",
       "invalidMetadata": "技能元数据无效: {{error}}",
       "invalidMetadataUnparsable": "无法解析 SKILL.md",
+      "frontmatterMissingHeader": "SKILL.md 开头必须是 --- frontmatter（仅允许前置空行）",
+      "frontmatterInvalidYaml": "SKILL.md frontmatter YAML 无效",
+      "frontmatterNotObject": "SKILL.md frontmatter 必须是 YAML 对象",
       "reservedArchivePath": "Skill 包不得包含根级 .archive/",
       "skillPackageTooLarge": "技能包为 {{sizeMB}}MB，超过 {{limitMB}}MB 上限。请压缩文件体积后重新上传。",
       "skillPackageSingleFileTooLarge": "技能包内单个文件「{{fileName}}」解压后为 {{sizeMB}}MB，超过 {{limitMB}}MB 上限。请从技能包中移除或拆分该文件后重新上传。",
@@ -6136,6 +6187,7 @@
     "title": "应用更新",
     "subtitle": "检查新版本并下载安装包。",
     "configTitle": "更新源配置",
+    "configHint": "配置文件：config/config-gateway.yaml（updater 配置段）",
     "checkNow": "检查更新",
     "checking": "检查中...",
     "downloadAndInstall": "下载更新",
@@ -6413,6 +6465,13 @@
   "multiSession": {
     "title": "工作",
     "conversations": "任务",
+    "acp": {
+      "label": "ACP",
+      "description": "查看外部客户端通过 ACP 发起的会话",
+      "sessions": "ACP 会话",
+      "empty": "暂无 ACP 会话",
+      "loadFailed": "ACP 会话加载失败"
+    },
     "newConversation": "新建任务",
     "empty": "暂无对话",
     "untitled": "未命名对话",
@@ -7001,6 +7060,23 @@
       "multiEnableTitle": "开启多个系统插件",
       "multiEnableMessage": "同时开启多个系统插件可能导致功能冲突，是否确认开启此插件？",
       "multiEnableConfirm": "确认开启",
+      "conflictStatus": "需要处理",
+      "conflictTitle": "检测到系统插件冲突",
+      "conflictInvolved": "涉及插件",
+      "conflictChoose": "选择要处理的插件",
+      "conflictDisableHint": "关闭会保留插件，卸载会移除冲突版本。",
+      "conflictBundle": "组合包「{{name}}」{{version}}",
+      "conflictBundleHint": "关闭只停用此插件。卸载会删除该版本的整个组合包。",
+      "conflictStagedBundleHint": "关闭只停用此插件。卸载会取消整个组合包的本次安装，保留已安装版本。",
+      "conflictRequired": "处理后会重新检测",
+      "conflictConfirm": "关闭插件",
+      "conflictUninstall": "卸载",
+      "conflictUninstallBundle": "卸载组合包",
+      "conflictProcessing": "处理中…",
+      "conflictRetry": "处理失败，请重试。",
+      "conflictInstallFailed": "冲突已处理，但插件安装失败，请重试安装。",
+      "conflictInstallCancelled": "已按你的选择取消安装。",
+      "conflictInstallTimeout": "仍在等待插件安装，请稍后在“我的扩展”中查看。",
       "enableFailedTitle": "无法更新系统插件状态",
       "enableFailedMessage": "操作失败，请稍后重试。插件开关状态未更改。",
       "disable": "禁用",
@@ -9105,6 +9181,119 @@
     },
     "summary": {
       "quotaExpand": "申请配额 {{size}}"
+    }
+  },
+  "toolRevert": {
+    "title": "工具撤销",
+    "busy": "智能体正在运行，这一轮结束后才能撤销。",
+    "unavailable": "这个会话不能撤销：{{reason}}",
+    "workspaceAlreadyRecording": "另一个会话正在记录这个工作区的改动。你可以继续编辑，但本会话的操作不会出现在撤销看板中。",
+    "empty": "还没有操作。发一条消息，一轮结束后这里会列出这一轮每次工具调用改了什么。",
+    "round": "第 {{round}} 轮",
+    "revertRound": "撤销本轮",
+    "revertSelected": "撤销所选（{{count}}）",
+    "noChanges": "这一轮没有改动。",
+    "resumed": "（确认后继续）",
+    "revertedBy": "已被 #{{id}} 撤销",
+    "revertedPartlyBy": "已被 #{{id}} 部分撤销",
+    "cannotRevert": "不可撤销",
+    "interrupted": "执行中断",
+    "interruptedReason": "执行中断，改动结果未知：这次 {{tool}} 调用没来得及返回结果，系统不知道它改了什么，无法安全撤销。需要时请自己检查相关文件。",
+    "running": "执行中",
+    "runningReason": "这次调用还在运行，结束后才知道它改了什么。",
+    "byModel": "模型发起",
+    "byHuman": "人发起",
+    "revertOf": "撤销 {{ids}}",
+    "summary": {
+      "createdEnvironment": "创建依赖环境 {{path}}",
+      "changedPackages": "变更 {{path}} 中的依赖包",
+      "createdPath": "新建 {{path}}",
+      "changedPath": "变更 {{path}}",
+      "changedPaths": "变更 {{path}} 等 {{count}} 项",
+      "startedProcess": "启动后台进程 {{path}}",
+      "program": "运行 {{program}}",
+      "shell": "运行终端命令",
+      "code": "运行代码",
+      "tool": "调用 {{tool}} 工具"
+    },
+    "files": "改动：{{files}}",
+    "how": "撤销：{{how}}",
+    "reason": "原因：{{reason}}",
+    "partlyReason": "撤销后仍会留下：{{reason}}",
+    "plan": {
+      "title": "撤销 {{count}} 项操作",
+      "hint": "从新到旧执行；取消勾选的命令不执行。对话不会回退，撤了什么会在下一轮告诉模型。",
+      "loading": "正在生成撤销单…",
+      "pulledIn": "连带：它之后改了相同的东西，一起撤销",
+      "pulledInBy": "连带：它在 #{{id}} 之后也改了 {{objects}}，撤销 #{{id}} 必须先撤销它",
+      "selectedTag": "已选",
+      "pulledInTag": "连带",
+      "irreversible": "撤不回：它在工作区外的效果（如已发出的通知、请求）确认后仍然有效，撤销只恢复它在工作区里的改动",
+      "verified": "我已核实这条命令的效果已完成，按完成记录",
+      "changedAfter": "有人为改动，撤销会覆盖或删除：{{changes}}",
+      "unchecked": "调用后的状态没有记下，无法确认之后有没有人改动；撤销仍会恢复到调用前",
+      "blocker": "撤不了：{{reason}}",
+      "confirm": "确认撤销",
+      "refused": "无法撤销"
+    },
+    "action": {
+      "stop": "停止进程",
+      "command": "执行命令",
+      "remove_env": "删除环境",
+      "restore_env": "恢复依赖",
+      "write": "写回",
+      "delete": "删除",
+      "mode": "恢复权限",
+      "external": "写回外部路径"
+    },
+    "outcome": {
+      "unknown": "执行结果未知，等待人工核实",
+      "reverted": "已完成",
+      "failed": "失败",
+      "pending": "已提交，待确认（效果可能还在）",
+      "cancelled": "已取消",
+      "skipped": "跳过（同一对象的撤销失败）"
+    },
+    "later": {
+      "changed": "改过",
+      "added": "新加",
+      "removed": "删过",
+      "item": "{{what}}（{{kind}}）",
+      "package": "{{env}} 中的包 {{name}}",
+      "separator": "、"
+    },
+    "done": {
+      "stop": "已停止进程",
+      "command": "已执行命令",
+      "remove_env": "已删除环境",
+      "restore_env": "已恢复依赖",
+      "write": "已写回",
+      "delete": "已删除",
+      "mode": "已恢复权限",
+      "external": "已写回外部路径"
+    },
+    "mode": {
+      "plan": "恢复 {{path}} 权限：{{change}}",
+      "done": "已恢复 {{path}} 权限：{{change}}"
+    },
+    "result": {
+      "verified": "已由人工核实",
+      "title": "撤销结果",
+      "completed": "全部完成",
+      "partial": "部分完成",
+      "reverted": "已撤销",
+      "partlyReverted": "部分撤销",
+      "notReverted": "未完全撤销",
+      "pulledInBy": "（连带：它在 #{{id}} 之后也改了 {{objects}}）",
+      "irreversible": "仍然有效、撤不回：它在工作区外的效果没有撤销（{{reason}}）",
+      "blocker": "没有撤销：{{reason}}",
+      "overwrote": "覆盖或删除了之后的人为改动：{{changes}}",
+      "unchecked": "调用后的状态没有记下，无法确认是否覆盖了之后的人为改动",
+      "noteTitle": "下一轮开始时，模型会收到这段说明：",
+      "modeOutcome": "，{{outcome}}",
+      "actionOutcome": "：{{outcome}}",
+      "message": "（{{message}}）",
+      "reasonSeparator": "；"
     }
   }
 }

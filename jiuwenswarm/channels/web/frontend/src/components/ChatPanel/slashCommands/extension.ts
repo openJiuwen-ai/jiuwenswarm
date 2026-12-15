@@ -56,6 +56,7 @@ interface PackageState {
 
 export interface ExtensionManagementResult {
   reports?: PackageReport[];
+  pending_conflict?: boolean;
   installed_packages?: InstalledPackage[];
   state?: PackageState;
 }
@@ -223,6 +224,9 @@ function formatReports(
   intent: ExtensionSlashIntent,
   t: ExtensionCommandTranslate,
 ): string {
+  if (intent.action === 'install' && result.pending_conflict) {
+    return t('extensionCommand.conflictPending');
+  }
   if (!Array.isArray(result.reports) || !result.reports.length) {
     return `${t('extensionCommand.invalidResponse')}\n${queryHint(intent, t)}`;
   }
@@ -297,6 +301,7 @@ export async function runExtensionCommand(
   sessionId: string | undefined,
   request: ExtensionCommandRequest,
   t: ExtensionCommandTranslate,
+  locale: 'zh' | 'en' = 'zh',
 ): Promise<string> {
   const intent = parseExtensionSlashArgs(args);
   if (!intent) {
@@ -307,10 +312,13 @@ export async function runExtensionCommand(
   }
   if (intent.action === 'help') return usage(t);
   const params: Record<string, unknown> = sessionId ? { session_id: sessionId } : {};
-  if (intent.action === 'install') params.paths = [intent.path];
+  if (intent.action === 'install') {
+    params.paths = [intent.path];
+    params.locale = locale;
+  }
   else if (intent.packageId) params.package_id = intent.packageId;
   try {
-    // Default dependency wait is 300 seconds; leave time to return the operation result.
+    // Allow time for archive downloads and loading. A conflict returns a pending result immediately.
     const result = await request(`extensions.v2.${intent.action}`, params, { timeoutMs: 330_000 });
     if (intent.action === 'query') {
       return validState(result?.state)

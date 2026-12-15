@@ -160,7 +160,7 @@ def test_local_identity_and_scope_follow_the_configured_install(environment, mon
     })
     scope = rpc.resolve_document_scope({"session_id": "tui", "project": "untrusted", "team": "untrusted"})
     assert scope.root == tmp_path / "local-documents"
-    assert any("/agents/fixed-agent/" in str(path) for path, _ in scope.documents)
+    assert any("/agents/fixed-agent/" in path.as_posix() for path, _ in scope.documents)
     assert scope.project != "untrusted" and scope.team != "untrusted"
     home = tmp_path / "local-home"
     (home / "installs/swarm-test/token").unlink()

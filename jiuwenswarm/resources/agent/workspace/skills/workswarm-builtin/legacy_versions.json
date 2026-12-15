@@ -85,6 +85,10 @@
     {
       "digest": "5e785a1f588781366cb40e6d27fddce6f8fea9430636895c6a4e39e8ad6688f3",
       "revision": "54b1a83736a5bc358417be6b539b785d84d95515"
+    },
+    {
+      "digest": "9806597e3af7848e1badf2b89a5fc18c7cc8cc47acd690a9721263acc3e092dc",
+      "revision": "b83ab2c2e6ba30d98c781cd9852b5f6e08c3b3df"
     }
   ],
   "huawei-cloud-maas-setup": [
@@ -113,6 +117,10 @@
     {
       "digest": "13bb81e8aaa78f4276a1701f94d29b3cb99e666548f1156da02f745040270f85",
       "revision": "54b1a83736a5bc358417be6b539b785d84d95515"
+    },
+    {
+      "digest": "db36b7b00f8750c009eff431bd236ee069f4e4539404f0533afadd93e1f07f46",
+      "revision": "b83ab2c2e6ba30d98c781cd9852b5f6e08c3b3df"
     }
   ],
   "plugin-creator": [

@@ -201,7 +201,7 @@ def legacy_module_mappings(path: Path, registry: ModuleRegistry) -> tuple[dict, 
     except FileNotFoundError:
         return {}, {}, {}
     except OSError as exc:
-        raise ValueError(f"cannot read LEGACY_MODULE_MAP.yaml: {exc}") from exc
+        raise ValueError(f"cannot read DOCUMENT_MODULE_MAP.yaml: {exc}") from exc
     required = {"version", "repository", "sources", "mappings"}
     if not isinstance(data, dict) or not required.issubset(data) or set(data) - (required | {"documents", "module_renames"}) or type(data["version"]) is not int or data["version"] != 1 or data["repository"] != registry.repository:
         raise ValueError(f"{path}: invalid legacy mapping version or repository")

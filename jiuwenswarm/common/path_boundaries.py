@@ -42,6 +42,29 @@ def _default_project_roots() -> list[Path]:
     return roots
 
 
+def _system_protected_roots() -> list[Path]:
+    """Return OS-owned trees that must never become a project root.
+
+    Extracted so tests can point the system trees at a temporary layout that
+    mirrors deployments where the data directory lives under one of them, for
+    example a root account's ``/root`` home on servers and CI runners.
+    """
+    roots: list[Path] = []
+    for variable in ("SystemRoot", "WINDIR", "ProgramData", "ProgramFiles", "ProgramFiles(x86)"):
+        value = os.environ.get(variable, "").strip()
+        if value:
+            roots.append(Path(value))
+    if os.name != "nt":
+        for item in (
+            "/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/proc",
+            "/root", "/run", "/sbin", "/sys", "/usr", "/var",
+        ):
+            roots.append(Path(item))
+    else:
+        roots.append(Path("C:/Windows"))
+    return roots
+
+
 def _strict_descendant_root(roots: Iterable[Path], resolved: Path) -> Path | None:
     """Return the first root that strictly contains *resolved*, if any."""
     for root in roots:
@@ -110,28 +133,34 @@ def resolve_project_dir(project_dir: str | Path) -> Path:
         (market_apps_root, *_default_project_roots()), resolved
     )
 
-    protected: list[Path] = []
     if managed_root is None:
-        protected.append(get_user_workspace_dir())
-    for variable in ("SystemRoot", "WINDIR", "ProgramData", "ProgramFiles", "ProgramFiles(x86)"):
-        value = os.environ.get(variable, "").strip()
-        if value:
-            protected.append(Path(value))
-    if os.name != "nt":
-        for item in (
-            "/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/proc",
-            "/root", "/run", "/sbin", "/sys", "/usr", "/var",
-        ):
-            protected.append(Path(item))
-    else:
-        protected.append(Path("C:/Windows"))
+        try:
+            data_root = get_user_workspace_dir().expanduser().resolve(strict=False)
+        except (OSError, RuntimeError, ValueError):
+            data_root = None
+        if data_root is not None and path_contains(data_root, resolved):
+            raise ValueError("project_dir must not be a home, system, credential, or application data directory")
 
-    for root in protected:
+    for root in _system_protected_roots():
         try:
             protected_root = root.expanduser().resolve(strict=False)
         except (OSError, RuntimeError, ValueError):
             continue
-        if path_contains(protected_root, resolved):
+        if managed_root is not None and path_contains(protected_root, managed_root):
+            # The data directory itself can sit inside a system tree, for
+            # example a root account's /root home on servers and CI runners.
+            # resolved is a strict descendant of a managed project root, and
+            # that root is a fixed subtree of the data directory, so nothing
+            # beyond the managed subtree is exposed.
+            continue
+        if path_contains(protected_root, resolved) and not path_contains(home, resolved):
+            # The current account's own home subtree stays registrable: only
+            # the home directory itself is account-wide (rejected above), and
+            # credential directories inside it keep their dedicated checks.
+            # This keeps a root account's home usable even though it sits
+            # inside a hardcoded system tree (/root on Linux, /var/root on
+            # macOS), while another account's home inside such a tree stays
+            # protected because it is not this account's home.
             raise ValueError("project_dir must not be a home, system, credential, or application data directory")
 
     # Wide roots host one subtree per account or per installed application.

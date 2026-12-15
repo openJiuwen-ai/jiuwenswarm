@@ -146,6 +146,7 @@ class SessionCreateInput:
     requested_session_id: str | None = None
     previous_session_id: str = ""
     create_token: str = ""
+    permissions_profile: str | None = None
     persist_session: bool = False
     persist_session_supplied: bool = False
     mode: str = "agent"
@@ -245,6 +246,7 @@ class SessionCreateResult:
     prewarm_status: str
     created: bool
     canonical_mode: str
+    permission_selection: dict[str, Any] | None = None
     explicit_id_compatibility: bool = False
     moa_enabled: bool = False
     execution_profile: str = "default"
@@ -932,6 +934,20 @@ class RuntimeSessionProvisioner:
                 create_token = str(provision_input.create_token or "").strip()
                 if not create_token:
                     raise SessionProvisionError("create_token is required")
+                from jiuwenswarm.common.permission_mode import PERMISSION_PROFILES
+                from jiuwenswarm.enterprise import is_enterprise
+
+                chosen = provision_input.permissions_profile
+                permission_session = (
+                    channel_id == "web" and final_work_mode in {"work", "code"}
+                    and execution_profile == "default" and not is_enterprise()
+                )
+                valid_profile = permission_session and isinstance(chosen, str) and chosen in PERMISSION_PROFILES
+                if chosen is not None and not valid_profile:
+                    raise SessionProvisionError("invalid permissions_profile for this session")
+                profile_claim = {
+                    "permission_create_intent": (str(provision_input.user_id or ""), chosen)
+                } if permission_session else {}
                 claim = await self._agent_manager.claim_prewarmed_session(
                     channel_id=channel_id,
                     project_id=project_id,
@@ -946,6 +962,7 @@ class RuntimeSessionProvisioner:
                     npc_team=npc_team,
                     npc_session=npc_session,
                     **({"moa_enabled": True} if moa_enabled else {}),
+                    **profile_claim,
                 )
                 session_id = claim.session_id
                 claimed_session_id = session_id
@@ -984,6 +1001,7 @@ class RuntimeSessionProvisioner:
                     moa_enabled=stored.get("moa_enabled") is True,
                     execution_profile=execution_profile,
                     npc_session=npc_session,
+                    permission_selection=stored.get("permission_selection"),
                     session_equipment=get_session_equipment(session_id) or None,
                 )
                 return self._stage_create_result(
@@ -1005,6 +1023,13 @@ class RuntimeSessionProvisioner:
                     if execution_profile == "default" and (not is_swarm or resolved.is_team)
                     and memory_plugin_selected_by_default(memory_params) else {}
                 )
+                permission_selection = None
+                if not explicit_tui_session and permission_session:
+                    from jiuwenswarm.common.config import get_config
+                    from jiuwenswarm.common.permission_mode import permission_profile
+
+                    profile = chosen if chosen is not None else permission_profile(get_config().get("permissions"))
+                    permission_selection = {"profile": profile, "revision": 0}
                 channel_metadata = None
                 if channel_id.lower() == "tui":
                     workspace = str(provision_input.cwd or project_dir or "").strip()
@@ -1057,6 +1082,7 @@ class RuntimeSessionProvisioner:
                         npc_team=npc_team,
                         npc_member_sessions=member_sessions,
                         npc_session=npc_session,
+                        permission_selection=permission_selection,
                         **initial_equipment,
                     )
                     if member_sessions:
@@ -1120,6 +1146,7 @@ class RuntimeSessionProvisioner:
                 prewarm_status=prewarm_status,
                 created=session_created,
                 canonical_mode=canonical_mode,
+                permission_selection=get_session_metadata(session_id).get("permission_selection"),
                 explicit_id_compatibility=explicit_tui_session,
                 moa_enabled=moa_enabled,
                 execution_profile=execution_profile,

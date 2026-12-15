@@ -170,6 +170,80 @@ async def test_memo_binding_keeps_configured_preference(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# resolve_team_notice_language：配额 notice 跟 UI / 偏好，不跟回合 memo
+# ---------------------------------------------------------------------------
+
+
+def test_team_notice_language_prefers_ui_language_over_turn_memo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Turn memo may be en while the user-facing Web UI is zh."""
+    from types import SimpleNamespace
+
+    from jiuwenswarm.common.i18n import t
+    from jiuwenswarm.enterprise.team.member_limits import (
+        requested_team_size_user_message,
+        teammate_quota_user_message,
+    )
+
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.edition.is_enterprise",
+        lambda: True,
+    )
+    request = SimpleNamespace(params={"ui_language": "zh", "content": "Please run."})
+    with pref.bind_preferred_language_memo(
+        user_id="alice",
+        language="en",
+        session_language="en",
+    ):
+        assert pref.resolve_preferred_language() == "en"
+        assert pref.resolve_team_notice_language(request) == "zh"
+        assert teammate_quota_user_message(
+            3, language=pref.resolve_team_notice_language(request)
+        ) == t("enterprise.team.teammate_full", language="zh", limit=3)
+        assert requested_team_size_user_message(
+            4, 3, language=pref.resolve_team_notice_language(request)
+        ) == t(
+            "enterprise.team.requested_size_over",
+            language="zh",
+            requested=4,
+            limit=3,
+        )
+
+
+def test_team_notice_language_falls_back_to_configured_preference(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.edition.is_enterprise",
+        lambda: True,
+    )
+    request = SimpleNamespace(params={"content": "Please run the demo."})
+    with pref.bind_preferred_language_memo(
+        user_id="alice",
+        language="en",
+        session_language="en",
+        preference_language="zh",
+    ):
+        assert pref.resolve_preferred_language() == "en"
+        assert pref.configured_preferred_language() == "zh"
+        assert pref.resolve_team_notice_language(request) == "zh"
+        assert pref.resolve_team_notice_language(None) == "zh"
+
+
+def test_team_notice_language_ignores_invalid_ui_language(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(pref, "configured_preferred_language", lambda: "en")
+    request = SimpleNamespace(params={"ui_language": "fr"})
+    assert pref.resolve_team_notice_language(request) == "en"
+
+
+# ---------------------------------------------------------------------------
 # resolve_turn_language_state：会话语言跟随 query
 # ---------------------------------------------------------------------------
 
@@ -289,3 +363,26 @@ def test_turn_language_state_locks_language_for_omitted_and_auto():
     assert (fresh.language, fresh.session, fresh.envelope, fresh.source) == (
         "zh", "zh", "auto", "detected",
     )
+
+
+@pytest.mark.parametrize(
+    ("content", "session"),
+    [
+        ("analysis this text" + ("雨" * 116), "en"),
+        ("帮我翻译 agent", "zh"),
+    ],
+)
+def test_unlocked_omitted_language_locks_session_to_instruction_span(content, session):
+    """无锁且省略 preferred_response_language：会话锁跟指令段，信封仍是 auto。"""
+    from types import SimpleNamespace
+
+    from jiuwenswarm.enterprise.config.preferred_language import resolve_turn_language_state
+
+    request = SimpleNamespace(params={"content": content})
+    preferred = "zh" if session == "en" else "en"
+    state = resolve_turn_language_state(request, preferred)
+    assert state.session == session
+    assert state.language == session
+    assert state.envelope == "auto"
+    assert state.source == "detected"
+    assert "preferred_response_language" not in request.params

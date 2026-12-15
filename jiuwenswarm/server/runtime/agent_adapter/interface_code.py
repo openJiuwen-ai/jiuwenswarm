@@ -655,9 +655,10 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         if cleanup_failed:
             self._permission_state.finish_cleanup(complete=False)
 
-    async def _replace_permission_group(self, config_base, *, snapshot=None):
+    async def _replace_permission_group(self, config_base, *, snapshot=None, profile=None):
         previous = {id(rail) for rail in self._code_spec_rails}
-        await super()._replace_permission_group(config_base, snapshot=snapshot)
+        kwargs = {"profile": profile} if profile is not None else {}
+        await super()._replace_permission_group(config_base, snapshot=snapshot, **kwargs)
         self._code_spec_rails = [
             rail for rail in self._instance.configured_rails()
             if id(rail) in previous or isinstance(rail, PERMISSION_GROUP_TYPES)
@@ -797,6 +798,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         if build_context is None:
             return code_agent_spec.CodeBuildContext(
                 adapter=self,
+                mode=getattr(self, "_session_instance_mode", None) or "code",
                 config_base=deepcopy(config_base),
                 react_config=deepcopy(react_config),
                 tool_owner_id=self._tool_owner_id(),
@@ -819,6 +821,9 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             context.tool_owner_id = self._tool_owner_id()
             context.session_id = str(self._parent_session_id or "")
             context.channel_id = self._channel_id
+            context.mode = (
+                getattr(self, "_session_instance_mode", None) or context.mode
+            )
             context.artifacts = code_agent_spec.CodeBuildArtifacts()
         return context
 
@@ -970,6 +975,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             session_id=str(self._parent_session_id or ""),
             channel_id=self._channel_id,
             sys_operation_card=self._sys_operation_card,
+            mode=self._session_instance_mode,
         )
         if self._uses_direct_code_base_prompt():
             build_context.extras[SYSTEM_PROMPT_SECTIONS_EXTRAS_KEY] = build_code_normal_sections(
@@ -1080,6 +1086,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         if "moa_enabled" in self._instance_overrides and not isinstance(self._instance_overrides["moa_enabled"], bool):
             raise ValueError("moa_enabled must be a boolean")
         config_base = get_config()
+        config_base = self._session_permission_config(config_base)
         if self._instance_overrides.get("run_permissions_enabled"):
             config_base = deepcopy(config_base)
             config_base["permissions"] = {
@@ -1922,6 +1929,14 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
 
     # ─── Rails 构建 ──────────────────────────
 
+    @staticmethod
+    def _is_compact_code_prompt_mode(mode: str) -> bool:
+        """Keep Code prompt compaction enabled for both Code and PTC Code."""
+        return mode == "ptc" or deprecate_mode(mode) in (
+            NEW_AGENT_CODE_NORMAL,
+            NEW_AGENT_CODE_PLAN,
+        )
+
     def _build_agent_rails(
             self,
             config: dict[str, Any],
@@ -1955,7 +1970,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             self._root_permission_completion_rail = None
         # Fixed Code rails retain their existing ownership and order.
         compact_prompt = (
-            deprecate_mode(mode) in (NEW_AGENT_CODE_NORMAL, NEW_AGENT_CODE_PLAN)
+            self._is_compact_code_prompt_mode(mode)
             and not getattr(self, "_code_team_member", False)
             and not getattr(self, "_custom_code_spec_active", False)
             and getattr(self, "_session_instance_agent_definition", None) is None
@@ -1982,6 +1997,11 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 "_session_messaging_route_rail",
                 self._build_session_messaging_route_rail,
             ),
+            # cron budget rail（issue #5018 L3/L4）：code adapter 同样承接
+            # cron 会话（create_instance 解析 cron 执行标志），缺此条则 mode=code
+            # 的 cron run 无迭代/墙钟软收敛护栏，L3/L4 对该路径静默失效。
+            # rail 本体对交互请求恒 no-op。
+            _RailBuildInfo("_cron_budget_rail", self._build_cron_budget_rail),
             _RailBuildInfo("_lsp_rail", self._build_lsp_rail_via_config),
             _RailBuildInfo("_project_memory_rail", self._build_project_memory_rail, {
                 "compact": compact_prompt,
@@ -2451,7 +2471,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
 
     async def _reconcile_coding_memory(self) -> None:
         previous = self._coding_memory_rail
-        candidate = self._build_legacy_coding_memory_rail()
+        candidate = await asyncio.to_thread(self._build_legacy_coding_memory_rail)
         if previous is candidate:
             await self._prepare_coding_project_memory()
             return
@@ -3553,7 +3573,12 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         tool_cards = self.build_code_tool_cards(agent_id)
         added_tools = _merge_tool_cards(agent, tool_cards)
 
-        rails = self._build_agent_rails(react_config, config_base, mode="code")
+        rail_mode = (
+            "ptc"
+            if getattr(self, "_session_instance_mode", None) == "ptc"
+            else "code"
+        )
+        rails = self._build_agent_rails(react_config, config_base, mode=rail_mode)
         # AgentSSAS backend 初始化 Task 收口(团队子代理路径): 本方法为同步契约
         # 无法 await。backend 按(事件循环, ssas 配置指纹)进程级复用, 仅首次装配
         # 派发初始化 Task; 在途初始化由 rail 的 report_event 入口 _ensure_initialized

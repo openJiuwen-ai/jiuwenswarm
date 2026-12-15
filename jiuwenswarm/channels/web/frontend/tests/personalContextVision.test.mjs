@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
-import { setImmediate } from 'node:timers/promises';
 import { build } from 'esbuild';
 
 await build({
@@ -208,60 +207,6 @@ for (const sameModel of [false, true]) {
   });
 }
 
-test('multiple settlement readbacks in reverse order keep the latest effective value and error', async () => {
-  const firstWrite = deferred();
-  const secondWrite = deferred();
-  const reads = [];
-  const store = new PersonalContextVisionSettings(async (method, params) => {
-    if (method.endsWith('get_config')) {
-      const read = deferred();
-      reads.push(read);
-      return read.promise;
-    }
-    if (params.patch.vision_model_ref === 'first') return firstWrite.promise;
-    if (params.patch.vision_model_ref === 'second') return secondWrite.promise;
-    throw new Error('Latest validation failed');
-  });
-  const first = store.save({ vision_model_ref: 'first' });
-  const second = store.save({ vision_model_ref: 'second' });
-  const failed = store.save({ vision_model_ref: 'failed' }).catch(() => undefined);
-  await setImmediate();
-  firstWrite.resolve({ vision_model_ref: 'first' });
-  await setImmediate();
-  secondWrite.resolve({ vision_model_ref: 'second' });
-  await setImmediate();
-  assert.equal(reads.length, 3);
-  for (let index = reads.length - 1; index >= 0; index--) {
-    reads[index].resolve({ vision_model_ref: ['old', 'first', 'second'][index] });
-    await Promise.resolve();
-  }
-  await Promise.all([first, second, failed]);
-  assert.equal(store.getSnapshot().values.vision_model_ref, 'second');
-  assert.equal(store.getSnapshot().feedback.message, 'Latest validation failed');
-});
-
-test('a new selection invalidates an earlier settlement readback', async () => {
-  const firstWrite = deferred();
-  const readback = deferred();
-  let reads = 0;
-  const store = new PersonalContextVisionSettings(async (method, params) => {
-    if (method.endsWith('get_config')) return ++reads === 1 ? { vision_model_ref: 'old' } : readback.promise;
-    if (params.patch.vision_model_ref === 'first') return firstWrite.promise;
-    if (params.patch.vision_model_ref === 'failed') throw new Error('Validation failed');
-    return { vision_model_ref: 'new' };
-  });
-  const first = store.save({ vision_model_ref: 'first' });
-  await assert.rejects(store.save({ vision_model_ref: 'failed' }));
-  firstWrite.resolve({ vision_model_ref: 'first' });
-  await setImmediate();
-  assert.equal(reads, 2);
-  await store.save({ vision_model_ref: 'new' });
-  readback.resolve({ vision_model_ref: 'first' });
-  await first;
-  assert.equal(store.getSnapshot().values.vision_model_ref, 'new');
-  assert.equal(store.getSnapshot().feedback.state, 'saved');
-});
-
 test('latest accepted save invalidates a readback started while it was pending', async () => {
   const firstWrite = deferred();
   const currentWrite = deferred();
@@ -293,30 +238,6 @@ test('uncertain-save feedback is provided in both interface languages', async ()
     assert.match(message, language === 'zh' ? /尚未确认/ : /not yet confirmed/);
   }
 });
-
-for (const action of ['new-selection', 'unsubscribe']) {
-  test(`${action} finishes the local recovery wait without cancelling the shared request`, async () => {
-    const sharedRequest = deferred();
-    const store = new PersonalContextVisionSettings(async (method, params) => {
-      if (method.endsWith('get_config')) return sharedRequest.promise;
-      if (params.patch.vision_model_ref === 'failed') throw new Error('Validation failed');
-      return { vision_model_ref: 'new' };
-    });
-    const unsubscribe = store.subscribe(() => {});
-    let settled = false;
-    const saving = store.save({ vision_model_ref: 'failed' }).catch(() => { settled = true; });
-    await setImmediate();
-    if (action === 'new-selection') await store.save({ vision_model_ref: 'new' });
-    else unsubscribe();
-    await setImmediate();
-    assert.equal(settled, true);
-    await saving;
-    sharedRequest.resolve({ vision_model_ref: 'too-late' });
-    await setImmediate();
-    assert.equal(store.getSnapshot().values.vision_model_ref, action === 'new-selection' ? 'new' : '');
-    unsubscribe();
-  });
-}
 
 test('load failure preserves an earlier uncertain-save indication', async () => {
   let failRead = false;

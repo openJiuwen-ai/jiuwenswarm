@@ -64,6 +64,9 @@ class _MetadataWriteOptions:
     owns_moa_enabled: bool = False
     lifecycle_generation: int | None = None
     # Inference owns only fields that have not changed since the read snapshot.
+    permission_selection_initialize: bool = False
+    permission_selection_write: bool = False
+    expected_permission_route: tuple[Any, Any, Any] | None = None
     expected_fields: dict[str, tuple[bool, Any]] | None = None
     migration_key: tuple[str, str] | None = None
     write_revision: int = 0
@@ -72,6 +75,7 @@ class _MetadataWriteOptions:
     replace_harness_checkpoint: bool = False
     # Capture caller ContextVars (TenantContext / sessions dir) for async writer.
     context: contextvars.Context = dataclass_field(default_factory=contextvars.copy_context, compare=False, repr=False)
+    owns_tags: bool = False
 
 
 # ---------- 异步写入队列(与 session_history 保持一致的模式) ----------
@@ -171,7 +175,7 @@ def _merge_pending_fields(metadata: dict[str, Any], pending: dict, cached: dict 
     merged = metadata.copy()
     revision = _history_revision(metadata)
     for field, value in pending.items():
-        if field == "history_revision":
+        if field in {"history_revision", "tags"}:
             continue
         field_revision = value[2] if len(value) > 2 else 0
         if field in _HISTORY_PROJECTION_FIELDS and field_revision < revision:
@@ -1093,6 +1097,18 @@ def _write_metadata_sync(
     return written
 
 
+def _atomic_write_metadata(fpath: Path, metadata: dict[str, Any]) -> None:
+    """Publish under the caller's file lock using the existing replacement retry."""
+    payload = json.dumps(metadata, ensure_ascii=False, indent=2)
+    tmp = fpath.with_name(f"{fpath.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(payload, encoding="utf-8")
+        _atomic_replace(tmp, fpath)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def _write_metadata_unfenced(
     session_id: str,
     metadata: dict[str, Any],
@@ -1116,6 +1132,8 @@ def _write_metadata_unfenced(
     options.merge_fields: 惰性迁移等只修改部分字段的写回集合。传入时仅将这些字段
         合并到磁盘当前值,避免旧快照覆盖其他并发更新;会话文件不存在时仍写入
         完整 metadata。
+    options.owns_tags: 仅替换最终重读对象的 tags，不执行其他字段的修复或推断；
+        未得到非空 metadata 对象时拒绝写入。
     """
     options = options or _MetadataWriteOptions()
     # Read-triggered migration must never recreate a deleted/moved directory.
@@ -1139,10 +1157,34 @@ def _write_metadata_unfenced(
                     ) from exc
                 logger.warning("failed to read metadata.json: %s", exc)
 
+        route = options.expected_permission_route
+        if route is not None and (
+            current is None or (
+                normalize_switchable_session_mode(current.get("mode")) or current.get("mode"),
+                current.get("mode_revision"), current.get("team_name"),
+            ) != (normalize_switchable_session_mode(route[0]) or route[0], *route[1:])
+        ):
+            raise RuntimeError("permission_selection_route_changed")
+
         if options.expected_fields is not None and current is None:
             if not fpath.exists():
                 raise _ObsoleteMetadataMigration(f"metadata disappeared before migration: {session_id}")
             raise ValueError(f"invalid metadata before migration: {session_id}")
+        # A tags-only payload cannot create or repair a complete Session identity.
+        if options.owns_tags:
+            if not current:
+                raise ValueError("existing metadata required for tag update")
+            if options.merge_fields != frozenset({"tags"}) or set(metadata) != {"tags"}:
+                raise ValueError("tag update must only own tags")
+            # Use the locked disk version verbatim for every other field. A
+            # labels-only write must not migrate directories, type or NPC flags.
+            to_write = {**current, "tags": copy.deepcopy(metadata["tags"])}
+            _atomic_write_metadata(fpath, to_write)
+            return to_write
+        if (options.permission_selection_write and options.expected_fields is not None
+                and any(expected != (key in current, current.get(key))
+                        for key, expected in options.expected_fields.items())):
+            raise RuntimeError("permission_selection_conflict")
         # 读路径的惰性迁移只拥有少数字段的更新权。若直接替换整份快照,
         # 异步 worker 可能把较新的 message_count 等字段回滚到读取时的旧值。
         if options.merge_fields is not None and current is not None:
@@ -1171,6 +1213,16 @@ def _write_metadata_unfenced(
                 "has no session_id, restored %d field(s) from disk: %s",
                 session_id, len(recovered), sorted(recovered),
             )
+
+        preserve_selection = not options.permission_selection_write
+        if options.permission_selection_initialize and current and "permission_selection" in current:
+            preserve_selection = True
+        if preserve_selection:
+            to_write = to_write.copy()
+            if current and "permission_selection" in current:
+                to_write["permission_selection"] = current["permission_selection"]
+            else:
+                to_write.pop("permission_selection", None)
 
         # The display snapshot is frozen at first binding. Queued metadata
         # captured before uninstall must not remove the persisted identity.
@@ -1230,6 +1282,14 @@ def _write_metadata_unfenced(
 
         if options.preserve_pin_fields and current is not None:
             to_write = _merge_pin_fields(current, to_write)
+        # Labels have their own fenced read-modify-write service. A queued chat
+        # snapshot, including one captured before the first label, never owns them.
+        if current is not None and not options.owns_tags:
+            to_write = dict(to_write)
+            if "tags" in current:
+                to_write["tags"] = copy.deepcopy(current["tags"])
+            else:
+                to_write.pop("tags", None)
         # Selection has its own authoritative field update. Queued history/title
         # snapshots must not roll a newer selection back (including a clear).
         owns_selection = options.merge_fields is not None and "model_selection" in options.merge_fields
@@ -1318,15 +1378,41 @@ def _write_metadata_unfenced(
         # Atomic write: write a temp file then rename, so that truncation by
         # write_text can never expose empty content to a concurrent reader
         # (precisely how session identity was being lost).
-        payload = json.dumps(to_write, ensure_ascii=False, indent=2)
-        tmp = fpath.with_name(f"{fpath.name}.{os.getpid()}.tmp")
-        try:
-            tmp.write_text(payload, encoding="utf-8")
-            _atomic_replace(tmp, fpath)
-        except Exception:
-            tmp.unlink(missing_ok=True)
-            raise
+        _atomic_write_metadata(fpath, to_write)
     return to_write
+
+
+def commit_session_permission_selection(
+    session_id: str, profile: str, previous: dict[str, Any] | None, metadata: dict[str, Any],
+    *, bound_team_name: str | None = None,
+) -> dict[str, Any]:
+    """CAS one selection, optionally publishing its first Team binding together."""
+    from jiuwenswarm.common.permission_mode import read_permission_selection
+    from jiuwenswarm.server.runtime.session import lifecycle as lc
+
+    field = "permission_selection"
+    selection = {"profile": profile, "revision": previous["revision"] + 1 if previous else 1}
+    fields = {field: selection, "project_id": lc.project_id_for(metadata)}
+    expected = {field: (previous is not None, previous)}
+    for identity in ("channel_id", "user_id", "project_id", "project_dir", "work_mode"):
+        expected[identity] = (identity in metadata, metadata.get(identity))
+    if bound_team_name is not None:
+        selection["bound_team_name"] = bound_team_name
+        fields["team_name"] = bound_team_name
+        expected["team_name"] = ("team_name" in metadata, metadata.get("team_name"))
+    read_permission_selection({field: selection})
+    current = _write_metadata_sync(
+        session_id, fields,
+        _MetadataWriteOptions(
+            merge_fields=frozenset({field, "team_name"} if bound_team_name is not None else {field}),
+            expected_fields=expected, permission_selection_write=True,
+            expected_permission_route=(metadata.get("mode"), metadata.get("mode_revision"), metadata.get("team_name")),
+        ),
+    )
+    remove_session_metadata_cache(session_id)
+    if current.get(field) != selection:
+        raise RuntimeError("permission_selection_conflict")
+    return selection
 
 
 def update_session_model_selection(
@@ -1570,7 +1656,15 @@ def _enqueue_write(  # pylint: disable=too-many-arguments,huawei-too-many-argume
         for field in merge_fields if merge_fields is not None else metadata:
             if field in metadata:
                 pending[field] = (revision, copy.deepcopy(metadata[field]), _history_revision(metadata))
-        cached = _merge_pending_fields(metadata, pending, _METADATA_CACHE.get(cache_key))
+        previous = _METADATA_CACHE.get(cache_key)
+        cached = _merge_pending_fields(metadata, pending, previous)
+        # A queued full snapshot does not own tags even before it reaches disk.
+        # Keep the last observed labels; an unknown view is refreshed from disk
+        # via the absent/old stamp on the next normal metadata read.
+        if previous is not None and "tags" in previous:
+            cached["tags"] = copy.deepcopy(previous["tags"])
+        else:
+            cached.pop("tags", None)
         _METADATA_CACHE[cache_key] = cached
         # An externally supplied snapshot is not bound to a fresh disk stamp.
         _CACHE_DISK_STAMPS.setdefault(cache_key, None)
@@ -1706,6 +1800,7 @@ def init_session_metadata(
     npc_member: dict[str, Any] | None = None,
     npc_member_sessions: dict[str, str] | None = None,
     npc_session: bool = False,
+    permission_selection: dict[str, Any] | None = None,
     session_equipment: dict[str, Any] | None = None,
     workspace_snapshot: dict[str, Any] | None = None,
 ) -> None:
@@ -1810,14 +1905,24 @@ def init_session_metadata(
                 "[workspace.quota] init_session_metadata precheck skipped",
                 exc_info=True,
             )
+    if permission_selection is not None:
+        metadata["permission_selection"] = permission_selection
     if model_mode is None:
-        _write_metadata_sync(session_id, metadata)
+        _write_metadata_sync(
+            session_id, metadata,
+            _MetadataWriteOptions(permission_selection_initialize=True,
+                                  permission_selection_write=permission_selection is not None),
+        )
     else:
         # Publish the full metadata on first write. If another writer has already
         # initialized it, merge only the explicitly supplied model policy.
         _write_metadata_sync(
             session_id, metadata,
-            _MetadataWriteOptions(merge_fields=frozenset({"model_mode", "model_selection"})),
+            _MetadataWriteOptions(
+                merge_fields=frozenset({"model_mode", "model_selection", "permission_selection"}),
+                permission_selection_initialize=True,
+                permission_selection_write=permission_selection is not None,
+            ),
         )
 
 
@@ -2818,6 +2923,14 @@ def rebind_session_project(
     return metadata
 
 
+def invalidate_session_metadata_view(session_id: str) -> None:
+    """Force a fresh disk view while retaining pending changes and rebind fences."""
+    with _CACHE_LOCK:
+        key = _metadata_cache_key(session_id)
+        _METADATA_CACHE.pop(key, None)
+        _CACHE_DISK_STAMPS.pop(key, None)
+
+
 def remove_session_metadata_cache(session_id: str) -> None:
     """Remove cached session metadata after the session directory is deleted."""
     with _CACHE_LOCK:
@@ -3069,9 +3182,18 @@ def _resolve_legacy_work_mode(
 def get_all_sessions_metadata(
     limit: int = 20,
     offset: int = 0,
+    *,
+    channel_id: str | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """
     获取所有会话的元数据。
+
+    Args:
+        limit: Page size.
+        offset: Page start.
+        channel_id: When given, keep only sessions whose metadata ``channel_id``
+            equals it. Filtering happens before pagination so ``total`` and
+            ``offset`` stay channel-local.
 
     Returns:
         (sessions, total): 当前页的会话列表 和 会话总数
@@ -3158,6 +3280,8 @@ def get_all_sessions_metadata(
             )
 
         if metadata.get("ephemeral") is True or conversation_app(metadata) is not None:
+            continue
+        if channel_id is not None and metadata.get("channel_id") != channel_id:
             continue
         _apply_batch_projection(metadata, session_id, state, project_states,
                                 (dir_to_projects, id_to_work_mode))

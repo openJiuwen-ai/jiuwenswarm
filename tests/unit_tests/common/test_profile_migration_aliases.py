@@ -80,7 +80,7 @@ def test_profile_migration_preserves_prepared_log_directories(tmp_path, monkeypa
     monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: False)
     # Compatibility aliases must not be needed to recreate another process's
     # already prepared logging directories after migration.
-    monkeypatch.setattr(paths, "_ensure_legacy_compat_symlinks", lambda _root: None)
+    monkeypatch.setattr(paths, "_ensure_legacy_compat_dir_links", lambda _root: None)
 
     paths.migrate_profile_data_root_layout()
 

@@ -8,11 +8,16 @@ existing memories are retained.
 ## Default Personal Edition connection
 
 When the installed JiuwenMemory supports the Portal, it uses the same built-in HTTP listener and store as the memory plugin, even when the legacy built-in mode is set to `sdk`.
-The locked JiuwenMemory `0.2.1` supports memory reads and writes over that listener, but does not provide the Portal or its model settings.
+JiuwenMemory is pinned to commit `4455e918216da24173f9b88f05a33a5b13d17fc6`, which provides the Portal, Local credential repair and model synchronization. See [Coding Memory](CodingMemory.md#configuration) for automatic Local connection and capture consent.
+Earlier `0.2.1` builds only supported memory reads and writes through that listener.
 No separate memory service, Portal API key configuration, or iframe origin list is needed. The page, assets and API calls use
 the Swarm Web same-origin proxy. The browser only needs the Swarm Web address; do not expose or map the Memory loopback port.
 The Web service and managed Memory listener must run on the same machine. If the listener is unavailable, the Portal does not fall back to a separate SDK store.
 The page shows personal memories permitted by Memory; it does not bypass project or team access rules.
+For a Personal Edition Local connection, WorkSwarm issues the local Operator session so the Portal can scan
+and connect local Agents. Like other Personal Edition connections, the page uses the Swarm Web same-origin
+proxy and initially shows the memory overview. This session is limited to the browser Portal and grants no
+local management access to chat Agents.
 
 The following configuration explicitly enables the management page:
 

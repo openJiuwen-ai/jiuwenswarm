@@ -69,6 +69,32 @@ def test_invalid_m_owner_or_parent_chain_prevents_writes(sync_module, tmp_path, 
     assert source.read_bytes() == original and not list(tmp_path.rglob("INDEX.md"))
 
 
+def test_reference_navigation_does_not_become_a_design_or_refresh_unrelated_indexes(sync_module, tmp_path):
+    registry(tmp_path, imports={"peer": "missing-peer.yaml"})
+    design = document(tmp_path, "designs/proposals/D-20261214-0900-sample/design.md", {
+        "id": "D-20261214-0900-sample", "type": "D", "modules": ["runtime"],
+        "stage": "proposals", "status": "draft",
+    })
+    identity = sync_module.GitIdentity("Creator", "creator@example.invalid")
+    sync_module.synchronize(tmp_path, identity)
+    unrelated = tmp_path / "features/INDEX.md"
+    unrelated.write_text(unrelated.read_text(encoding="utf-8") + "\nUnrelated existing drift.\n", encoding="utf-8")
+    before = unrelated.read_bytes()
+    navigation = document(tmp_path, "designs/README.md", {"type": "reference", "modules": []})
+    entrypoint = document(tmp_path, "DOCUMENT_HISTORY_INDEX.md", {"type": "reference", "modules": []})
+    sources = {path: path.read_bytes() for path in (navigation, entrypoint, design)}
+
+    sync_module.synchronize(tmp_path, identity, paths=["designs/README.md", "DOCUMENT_HISTORY_INDEX.md"])
+
+    catalog = (tmp_path / "INDEX.md").read_text(encoding="utf-8")
+    assert "D-20261214-0900-sample" in catalog
+    assert "designs/README.md" not in catalog and "DOCUMENT_HISTORY_INDEX.md" not in catalog
+    assert unrelated.read_bytes() == before
+    assert sources == {path: path.read_bytes() for path in sources}
+    assert sync_module.read_document(design, tmp_path).section == "designs"
+    assert not sync_module.reference_findings(tmp_path, [sync_module.read_document(design, tmp_path)])[2]
+
+
 def test_registry_reads_peer_only_for_an_actual_peer_reference(sync_module, tmp_path):
     module_registry = importlib.import_module("module_registry")
     path = registry(tmp_path, imports={"peer": "missing-peer.yaml"})
@@ -224,7 +250,7 @@ def test_root_keeps_historical_anchors_even_when_the_original_sources_are_absent
 
 def legacy_map(root, mappings, *, peer=False):
     owners = ("local", "peer") if peer else ("local",)
-    path = root / "architecture/LEGACY_MODULE_MAP.yaml"
+    path = root / "architecture/DOCUMENT_MODULE_MAP.yaml"
     path.write_text(yaml.safe_dump({
         "version": 1, "repository": "local",
         "sources": {owner: {"revision": "a" * 40, "path": ".agents/agent-docs/architecture/MODULES.yaml", "sha256": "b" * 64} for owner in owners},
@@ -316,7 +342,7 @@ def test_root_reuses_legacy_mapping_without_rewriting_original_declarations(sync
     row = next(line for line in text.splitlines() if "S_01_old.md)" in line)
     assert "`runtime/session`（历史登记映射）" in row and "待映射" not in row
     assert "`src/session`（历史模块声明）" in row and "`src/session/state.py`（files）" in row
-    assert "architecture/LEGACY_MODULE_MAP.yaml" in text
+    assert "architecture/DOCUMENT_MODULE_MAP.yaml" in text
     assert source.read_bytes() == before
     sync_module.synchronize(tmp_path, identity)
     assert (tmp_path / "INDEX.md").read_text(encoding="utf-8") == text

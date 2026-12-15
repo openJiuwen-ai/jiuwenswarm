@@ -89,6 +89,7 @@ const {
   ApplicationPresentationHost, SystemPluginRecoverySettings,
   setFavicon, WebUIAppearanceHost, appearanceModule, splashModule, brandModule, WebUISplashGate, SplashGateContext,
   WelcomeHeading, WelcomeMascot, BEE_ANIMATION_DURATION, SidebarBrandLogo,
+  WebUIExtensionView, WebUIRegistry, useChatStore, SidebarFooterProvider,
 } = await import('../node_modules/.cache/webui-components/components.mjs');
 
 const target = {
@@ -597,6 +598,39 @@ test('a confirmed restore in settings removes the application presentation launc
   }
 });
 
+test('restore confirmation is positioned before it opens at the current scroll position', async (t) => {
+  const origin = 'http://127.0.0.1:8765';
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ url: origin + '/system-plugin-recovery' }));
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(createElement(SystemPluginRecoverySettings)));
+    const iframe = container.querySelector('iframe');
+    const source = iframe.contentWindow;
+    const messages = [];
+    t.mock.method(source, 'postMessage', (data, targetOrigin) => messages.push({ data, targetOrigin }));
+    await act(async () => window.dispatchEvent(new window.MessageEvent('message', {
+      origin, source,
+      data: { type: 'jiuwenswarm.system-plugin-recovery.selected-record', recordId: 'record', restoreLabel: 'Restore' },
+    })));
+    for (const top of [-100, -2000]) {
+      iframe.getBoundingClientRect = () => ({ top, bottom: top + 5000 });
+      messages.length = 0;
+      await click(container.querySelector('[data-testid="settings-system-plugin-recovery-restore"]'));
+      assert.deepEqual(messages.map(item => item.data.type), [
+        'jiuwenswarm.system-plugin-recovery.dialog-position',
+        'jiuwenswarm.system-plugin-recovery.open-confirm',
+      ]);
+      assert.equal(messages[0].data.centerY, Math.round(window.innerHeight / 2 - top));
+      assert.ok(messages.every(item => item.targetOrigin === origin));
+    }
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 test('Button opens only its own live panel after an accepted receipt; renders never navigate', async () => {
   const app = await setup(
     {
@@ -619,6 +653,11 @@ test('Button opens only its own live panel after an accepted receipt; renders ne
     assert.equal(navigation.getSnapshot(), null, 'no navigation while the action is unresolved');
     await act(async () => app.transport.resolveNextDispatch({ accepted: false, status: 'rejected' }));
     assert.equal(navigation.getSnapshot(), null);
+    await click(app.container.querySelector('button'));
+    await app.replace({ component: 'Button', props: { value: 'Details', openPanel: 'details' },
+      events: { 'ui.click': { id: 'details', args: {} } } });
+    await act(async () => app.transport.resolveNextDispatch({ accepted: true, status: 'delivered' }));
+    assert.equal(navigation.getSnapshot(), null, 'a receipt for the retired source frame cannot navigate');
     await click(app.container.querySelector('button'));
     await act(async () => app.transport.resolveNextDispatch({ accepted: true, status: 'delivered' }));
     const request = navigation.getSnapshot();
@@ -3017,6 +3056,43 @@ test('keep-mounted panel resets form fields to the new frame before submission',
   } finally { await app.close(); }
 });
 
+async function localExtensionFixture(t, register, extra = {}, registrationError) {
+  const startup = { schemaVersion: 1, indexUrl: '/webui/releases/' + 'b'.repeat(64) + '/index.json' };
+  const descriptor = {
+    id: 'pkg.local', domain: 'webui', activation: 'c'.repeat(32), version: '1.0.0',
+    entry: 'assets/index.js', resources: ['assets/index.js'], dependencies: [],
+    views: [{ id: 'sample', slot: 'conversation.header.title.after', scope: 'session', order: 0 }], ...extra,
+  };
+  let packages = [descriptor];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (url, options) => url === startup.indexUrl
+    ? Promise.resolve(Response.json({ schemaVersion: 1, packages })) : originalFetch(url, options);
+  const registry = new WebUIRegistry(async () => ({ register }));
+  t.after(() => { globalThis.fetch = originalFetch; registry.dispose(); });
+  await registry.loadInstalled(startup);
+  const view = registry.getSnapshot().views[0];
+  assert.equal(registry.getSnapshot().errors.get(descriptor.id), registrationError);
+  assert.equal(Boolean(view), !registrationError);
+  return {
+    registry, view,
+    async disable() { packages = []; await registry.loadInstalled(startup); },
+    async retain() { packages = [descriptor]; await registry.loadInstalled(startup); },
+  };
+}
+
+for (const [description, config, registerReady] of [
+  ['callback-only view', { render: noop }, false],
+  ['render callback alongside ui.ready', { render: noop }, true],
+  ['actions dictionary alongside ui.ready', { actions: { save: noop } }, true],
+]) {
+  test(`local view registration rejects a ${description}`, async (t) => {
+    await localExtensionFixture(t, (registrar) => {
+      if (registerReady) registrar.registerEventHandler('ui.ready', noop, { viewId: 'sample' });
+      registrar.view('sample', config);
+    }, {}, 'REGISTRATION_FAILED');
+  });
+}
+
 test('Form validates on blur and click locally, then sends exactly its current fields', async () => {
   const app = await setup(formTree());
   try {
@@ -4415,7 +4491,8 @@ const providerList = (...entries) => ({ providers: entries.map(([packageId, skip
 const startupHint = (hint, appearance = null) => (typeof hint === 'string' ? { splash: hint, appearance } : hint);
 
 function splashSetup({
-  answers = {}, providers = providerList(), hint = 'candidates', launch = splashLaunch(), preferred, connected, appearance = false,
+  answers = {}, providers = providerList(), hint = 'candidates', launch = splashLaunch(), preferred, connected,
+  appearance = false, prepareLocal,
 } = {}) {
   const transport = splashTransport(answers, { connected });
   const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
@@ -4424,7 +4501,7 @@ function splashSetup({
   const requests = [];
   const preparation = appearance ? appearanceModule.createAppearancePreparation({ runtime, timers }) : undefined;
   const controller = splashModule.createSplashController({
-    runtime, launch, timers, reducedMotion: () => false, appearance: preparation,
+    runtime, launch, timers, reducedMotion: () => false, appearance: preparation, prepareLocal,
     preferredProvider: typeof preferred === 'function' ? preferred : preferred === undefined ? undefined : () => preferred,
     hint: async () => startupHint(hint),
     requestProviders: async () => { requests.push('providers'); return providers; },
@@ -4487,7 +4564,7 @@ test('after a "none" hint a splash the Gateway lists waits for the next start', 
   window.localStorage.removeItem('workswarm.splash.expected');
 });
 
-test('splash queue plays providers in order, skips non-players and closes each played splash once', async () => {
+test('startup attempts only the preferred Gateway splash and closes it once', async () => {
   const app = splashSetup({
     answers: { 'pkg.a': 'play', 'pkg.b': 'play', 'pkg.skip': 'skip', 'pkg.none': 'unhandled' },
     providers: providerList(['pkg.a', true], ['pkg.skip'], ['pkg.b', false], ['pkg.none']),
@@ -4506,14 +4583,10 @@ test('splash queue plays providers in order, skips non-players and closes each p
   assert.equal(app.controller.getState().provider.packageId, 'pkg.b', 'a non-skippable splash ignores skip');
   app.controller.surfaceEvent('ready');
   app.controller.surfaceEvent('complete');
-  await settle();
-  assert.deepEqual(app.readies(), ['pkg.b', 'pkg.a']);
-  app.controller.surfaceEvent('ready');
-  app.controller.skip();
   await done;
-  assert.deepEqual(app.readies(), ['pkg.b', 'pkg.a', 'pkg.skip', 'pkg.none']);
+  assert.deepEqual(app.readies(), ['pkg.b']);
   const closes = app.closes();
-  assert.deepEqual(closes.map(([packageId, reason]) => [packageId, reason]), [['pkg.b', 'complete'], ['pkg.a', 'skip']]);
+  assert.deepEqual(closes.map(([packageId, reason]) => [packageId, reason]), [['pkg.b', 'complete']]);
   assert.ok(closes.every(([, , revision]) => Number.isInteger(revision) && revision > 0));
   assert.equal(app.controller.getState().phase, 'open');
   assert.equal(app.launch.marks, 1);
@@ -4522,39 +4595,121 @@ test('splash queue plays providers in order, skips non-players and closes each p
   app.runtime.dispose();
 });
 
-test('splash time limits end preparation and playback without blocking the gate', async () => {
-  window.localStorage.removeItem('workswarm.splash.played');
+test('a skipped, failed, cleared or timed-out first splash never falls through to another one', async () => {
+  for (const scenario of ['skip', 'unhandled', 'hang', 'slow', 'silent', 'long', 'cleared', 'error', 'user-skip']) {
+    window.localStorage.removeItem('workswarm.splash.played');
+    const answer = ['skip', 'unhandled', 'hang'].includes(scenario) ? scenario : 'play';
+    const app = splashSetup({
+      answers: { first: answer, other: 'play' },
+      providers: providerList(['first', true, scenario === 'long' ? 4000 : 60000], ['other']),
+    });
+    const done = app.controller.start();
+    await settle();
+    if (scenario === 'hang') await app.timers.advance(splashModule.SPLASH_TIMEOUTS.answer);
+    if (scenario === 'slow') await app.timers.advance(splashModule.SPLASH_TIMEOUTS.mediaReady);
+    if (scenario === 'silent' || scenario === 'long') {
+      app.controller.surfaceEvent('ready');
+      await app.timers.advance(3000);
+      app.controller.surfaceEvent('heartbeat');
+      await app.timers.advance(scenario === 'long' ? 1000 : 3000);
+      if (scenario === 'silent') {
+        assert.equal(app.controller.getState().phase, 'playing');
+        await app.timers.advance(splashModule.SPLASH_TIMEOUTS.heartbeat);
+      }
+    }
+    if (scenario === 'cleared') app.transport.clear('first');
+    if (scenario === 'error') app.controller.surfaceEvent('error');
+    if (scenario === 'user-skip') app.controller.skip();
+    await done;
+    assert.deepEqual(app.readies(), ['first'], scenario);
+    assert.equal(app.controller.getState().phase, 'open');
+    assert.equal(app.launch.marks, 1);
+    const reason = scenario === 'error' ? 'error' : scenario === 'user-skip' ? 'skip' : 'timeout';
+    assert.deepEqual(app.closes().map(([id, result]) => [id, result]),
+      answer === 'play' && scenario !== 'cleared' ? [['first', reason]] : []);
+    assert.equal(window.localStorage.getItem('workswarm.splash.played'), scenario === 'user-skip' ? '1' : null);
+    app.controller.dispose();
+    app.runtime.dispose();
+  }
+});
+
+test('a selected WebUI splash never waits for Gateway or hands off after failure, skip, or timeout', async () => {
+  const local = {
+    packageId: 'page', localView: { id: 'welcome', instanceKey: 'welcome' }, skippable: true, maxDurationMs: 3000,
+  };
+  for (const result of ['failed', 'timeout', 'removed', 'skipped', 'complete']) {
+    const app = splashSetup({
+      providers: providerList(['gateway']), connected: false, appearance: true,
+      prepareLocal: async () => {
+        if (result === 'failed') throw new Error('failed to register splash');
+        return local;
+      },
+    });
+    const done = app.controller.start();
+    await settle();
+    if (result !== 'failed') {
+      assert.equal(app.controller.getState().provider, local);
+      if (result === 'timeout') await app.timers.advance(splashModule.SPLASH_TIMEOUTS.answer);
+      else {
+        app.controller.localFrame('html');
+        await settle();
+        if (result === 'removed') app.controller.localFrame(null);
+        else if (result === 'skipped') app.controller.skip();
+        else app.controller.surfaceEvent('complete');
+      }
+    }
+    await done;
+    app.transport.setConnectionState('connected');
+    await app.controller.start();
+    assert.deepEqual([app.readies(), app.requests], [[], []], result);
+    assert.equal(app.controller.getState().phase, 'open');
+    assert.equal(app.launch.marks, 1);
+    app.controller.dispose(); app.preparation.dispose(); app.runtime.dispose();
+  }
+});
+
+test('an absent WebUI declaration allows Gateway selection; a late result cannot restart a launch', async () => {
+  const none = splashSetup({
+    prepareLocal: async () => null, providers: providerList(['first'], ['second']), answers: { first: 'skip' },
+  });
+  await none.controller.start();
+  assert.deepEqual(none.readies(), ['first']);
+  none.controller.dispose(); none.runtime.dispose();
+  let complete;
+  let signal;
+  const late = splashSetup({ prepareLocal: (_, lifetime) => {
+    signal = lifetime;
+    return new Promise((resolve) => { complete = resolve; });
+  } });
+  const started = late.controller.start();
+  await late.timers.advance(splashModule.SPLASH_TIMEOUTS.connectHinted);
+  await started;
+  assert.equal(signal.aborted, true);
+  complete({ packageId: 'late', localView: { id: 'splash', instanceKey: 'main' } });
+  await settle();
+  assert.equal(late.controller.getState().phase, 'open');
+  assert.equal(late.launch.marks, 1);
+  assert.deepEqual(late.requests, []);
+  late.controller.dispose(); late.runtime.dispose();
+});
+
+test('unknown WebUI candidates get the short discovery deadline, independently of appearance', async () => {
   const app = splashSetup({
-    answers: { 'pkg.hang': 'hang', 'pkg.slow': 'play', 'pkg.silent': 'play', 'pkg.long': 'play', 'pkg.cleared': 'play' },
-    providers: providerList(['pkg.hang'], ['pkg.slow'], ['pkg.silent'], ['pkg.long', false, 4000], ['pkg.cleared']),
+    hint: 'none',
+    prepareLocal: async (hint, signal) => {
+      assert.equal((await hint()).webuiCandidates, undefined);
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    },
   });
   const done = app.controller.start();
   await settle();
-  assert.equal(app.controller.getState().phase, 'preparing');
-  await app.timers.advance(splashModule.SPLASH_TIMEOUTS.answer);      // no answer from pkg.hang
-  assert.equal(app.controller.getState().provider.packageId, 'pkg.slow');
-  await app.timers.advance(splashModule.SPLASH_TIMEOUTS.mediaReady);  // pkg.slow never became ready
-  assert.equal(app.controller.getState().provider.packageId, 'pkg.silent');
-  app.controller.surfaceEvent('ready');
-  await app.timers.advance(4000);
-  app.controller.surfaceEvent('heartbeat');
-  await app.timers.advance(4000);
-  assert.equal(app.controller.getState().provider.packageId, 'pkg.silent', 'heartbeats keep a splash alive');
-  await app.timers.advance(splashModule.SPLASH_TIMEOUTS.heartbeat);  // heartbeats stopped
-  assert.equal(app.controller.getState().provider.packageId, 'pkg.long');
-  app.controller.surfaceEvent('ready');
-  for (let elapsed = 0; elapsed < 4000; elapsed += 1000) {
-    app.controller.surfaceEvent('heartbeat');
-    await app.timers.advance(1000);                                   // reaches the declared maximum
-  }
-  assert.equal(app.controller.getState().provider.packageId, 'pkg.cleared');
-  app.transport.clear('pkg.cleared');                                 // the provider ends its own splash
+  await app.timers.advance(splashModule.SPLASH_TIMEOUTS.connectUnknown - 1);
+  assert.equal(app.controller.getState().phase, 'deciding');
+  await app.timers.advance(1);
   await done;
-  assert.deepEqual(app.closes().map(([packageId, reason]) => [packageId, reason]),
-    [['pkg.slow', 'timeout'], ['pkg.silent', 'timeout'], ['pkg.long', 'timeout']]);
   assert.equal(app.controller.getState().phase, 'open');
-  assert.equal(window.localStorage.getItem('workswarm.splash.played'), null, 'no splash was watched to its end');
-  app.runtime.dispose();
+  assert.deepEqual(app.readies(), []);
+  app.controller.dispose(); app.runtime.dispose();
 });
 
 test('splash gate stops waiting for an unreachable Gateway', async () => {
@@ -4755,17 +4910,21 @@ async function mounted(element) {
   const root = createRoot(container);
   await act(async () => root.render(element));
   await act(async () => settle());
-  return { container, async unmount() { await act(async () => root.unmount()); container.remove(); } };
+  return {
+    container,
+    async render(next) { await act(async () => root.render(next)); },
+    async unmount() { await act(async () => root.unmount()); container.remove(); },
+  };
 }
 
-test('a saved splash order plays as saved instead of putting the appearance provider first', async () => {
+test('a saved Gateway order selects only its first provider even when the appearance provider differs', async () => {
   const app = splashSetup({
     answers: { 'pkg.a': 'skip', 'pkg.b': 'skip' },
     providers: { ...providerList(['pkg.a'], ['pkg.b']), customized: true },
     preferred: 'pkg.b',
   });
   await app.controller.start();
-  assert.deepEqual(app.readies(), ['pkg.a', 'pkg.b']);
+  assert.deepEqual(app.readies(), ['pkg.a']);
   assert.equal(splashModule.parseCustomized({ customized: 'yes' }), false);
   assert.equal(splashModule.parseCustomized({ customized: true }), true);
   app.runtime.dispose();
@@ -5057,6 +5216,12 @@ async function withBrandRecords(run) {
 
 test('the startup hint reads splash candidates and appearance providers', async () => {
   const respond = (body, ok = true) => async () => ({ ok, json: async () => body });
+  for (const webuiCandidates of [true, false]) {
+    assert.deepEqual(await splashModule.fetchStartupHint(respond({ candidates: false, webuiCandidates })),
+      { splash: 'none', appearance: null, webuiCandidates });
+  }
+  assert.deepEqual(await splashModule.fetchStartupHint(respond({ candidates: true, webuiCandidates: null })),
+    { splash: 'candidates', appearance: null });
   assert.deepEqual(await splashModule.fetchStartupHint(respond({ candidates: true, appearance: true })),
     { splash: 'candidates', appearance: true });
   assert.deepEqual(await splashModule.fetchStartupHint(respond({ candidates: false })),
@@ -5246,7 +5411,7 @@ test('with a splash the appearance is prepared after the connection and before t
     await done;
     const order = app.transport.dispatches.filter((request) => request.event === 'ui.ready')
       .map((request) => (request.target.slotId === 'application.appearance' ? 'appearance' : request.target.packageId));
-    assert.deepEqual(order, ['appearance', 'pkg.a', 'pkg.b']);
+    assert.deepEqual(order, ['appearance', 'pkg.a']);
     assert.equal(app.controller.getState().phase, 'open');
     app.preparation.dispose(); app.runtime.dispose();
   });
@@ -5297,10 +5462,10 @@ test('WebUISplashGate shows the recorded brand, then the providers\' parts, and 
 
       await act(async () => transport.setConnectionState('connected'));
       await act(async () => settle());
-      assert.equal(overlay(), null, 'both splashes were skipped');
+      assert.equal(overlay(), null, 'the selected splash was skipped');
       const order = transport.dispatches.filter((request) => request.event === 'ui.ready'
         && request.target.slotId === 'application.splash').map((request) => request.target.packageId);
-      assert.deepEqual(order, ['pkg.b', 'pkg.a'], 'the current colors provider plays first, not the recorded one');
+      assert.deepEqual(order, ['pkg.b'], 'only the current colors provider is selected');
       assert.equal(document.title, 'Acme');
       assert.deepEqual(probe(), ['Acme', 'gets it done', mascot.src]);
       assert.equal(window.localStorage.getItem(splashModule.APPEARANCE_PROVIDER_KEY), 'pkg.b');

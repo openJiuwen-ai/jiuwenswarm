@@ -51,7 +51,7 @@ description: 在 JiuwenSwarm 项目中分析需求、制定架构或特性方案
 - 新文档的 `modules` 填已登记的逻辑模块 ID，外仓使用 `<repository>/<module-id>`；
   实际代码范围填 `files`。旧目录声明随对应类型批次迁移，分类索引继续兼容原有模块与生命周期展示；
   总索引显式保留待映射及历史声明，`domain` 不代替逻辑模块。
-- 已有 SDD 编号及历史文件名保持不变。`REGISTRY.md` 仅是历史台账，新设计不登记、不取号。
+- 已有 SDD 编号及历史文件名保持不变。[sdd-id-registry.md](../../agent-docs/history/document-governance/sdd-id-registry.md) 仅是历史台账，新设计不登记、不取号。
 - 本阶段管理 `draft → in-review ⇄ changes-requested → approved / rejected`。
   评审与设计修订按实际日期追加记录并更新 `updated`，不维护递增 `version`；历史版本字段保留兼容。
 - 设计文档是开发前的方案资产，仅包含设计与验证计划。实际实施、决策、偏差、验证结果和遗留
@@ -85,7 +85,7 @@ MODULES.yaml 只定义逻辑模块名称、职责、父链及必要的跨仓 imp
 overview 与 architecture 固定维护于 architecture/<模块父链>/，不进入 D 生命周期。
 模块文档的 modules[0] 是本仓所属模块，其他项表达真实协作关系。
 总索引每篇文档只列一次，展示逻辑模块、代码路径及来源和文档的对应关系；分类索引保留既有分组。
-旧声明复用带固定 Git 来源的 LEGACY_MODULE_MAP.yaml，注明历史登记映射；仅未覆盖或有歧义时保留待映射。
+旧声明复用带固定 Git 来源的 DOCUMENT_MODULE_MAP.yaml，注明历史登记映射；仅未覆盖或有歧义时保留待映射。
 不修改原声明，不从 files 或当前目录猜测 modules；不额外生成每模块 INDEX.md。
 已核实文档可在过渡映射 documents 记录限定路径/原声明的关联或不适用结论，保留代码路径与原文指纹，不建立目录全局别名。
 混合文档的企业部分可用 associations 叠加本仓企业子模块关联，保留公共模块与原声明。外仓未登记的业务范围用 external 明示来源，不伪造逻辑模块或移转实现归属；新跨仓模块按已核实的旧登记指纹兼容分步合入。

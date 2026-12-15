@@ -165,6 +165,15 @@ datas = webview_datas + [
     (os.path.join(project_root, "jiuwenswarm", "channels", "web", "frontend", "dist"), "jiuwenswarm/channels/web/frontend/dist"),
 ]
 datas += computer_use_datas
+# Bilibili's native CPU engine is prepared at build time; Tiny stays on demand.
+try:
+    _bilibili_builder = runpy.run_path(os.path.join(project_root, "scripts", "prepare_bilibili_transcription.py"))
+    _bilibili_wheel = _bilibili_builder["prepare"](Path(project_root))
+    datas.append((str(_bilibili_wheel), "jiuwenswarm/resources/bilibili-transcription"))
+except (OSError, ValueError) as _bilibili_error:
+    import logging
+
+    logging.getLogger(__name__).warning("Bilibili native runtime was not bundled: %s", _bilibili_error)
 if sys.platform in ("darwin", "win32"):
     datas += collect_data_files("computer_use", includes=["*.pyi", "py.typed"])
 if sys.platform == "darwin":
@@ -251,6 +260,11 @@ datas += collect_data_files("jiuwenswarm.common.i18n", includes=["catalog/*.yaml
 datas += collect_data_files("agent_gateway", include_py_files=False)
 # Portal HTML is read through importlib.resources and is not a Python import.
 datas += collect_data_files("jiuwen_memory_entry.portal", include_py_files=False)
+# Local initialization reads this template from disk beside the frozen module.
+local_memory_datas = collect_data_files("jiuwen_memory_entry.local", includes=["service_template.yaml"])
+if not local_memory_datas:
+    raise SystemExit("PyInstaller could not collect the JiuwenMemory Local service template")
+datas += local_memory_datas
 # The HTTP entry adds core to sys.path and imports files such as config_loader by bare name.
 datas += collect_data_files("jiuwen_memory_entry.core", include_py_files=True, includes=["**/*.py"])
 # Gateway reads the product version from the frozen WorkSwarm distribution metadata.
@@ -410,6 +424,20 @@ hiddenimports = collect_submodules("jiuwenswarm.server.worker") + lazy_runtime_s
     "jiuwenswarm.common.system_plugin_recovery_sidecar",
 ] + openjiuwen_submodules + symphony_submodules + gateway_adapter_submodules + runtime_worker_submodules + cli_channel_submodules
 hiddenimports += gateway_submodules
+
+if sys.platform == "win32":
+    # portalocker 的 Windows 计时锁（LockFileEx 路径）在运行期延迟导入
+    # pywin32 的纯 Python 引导模块；pywintypes/winerror/win32con 经
+    # pywin32 的 .pth 路径（win32\lib\）挂载，PyInstaller 的模块图可能
+    # 无法自动发现（DLL 已由二进制收集，模块缺进 PYZ 会在迁移文件锁处
+    # 抛 ModuleNotFoundError 并导致迁移 300s 超时），显式声明兜底。
+    hiddenimports += [
+        "pywintypes",
+        "winerror",
+        "win32con",
+        "win32api",
+        "win32file",
+    ]
 
 # 排除不需要的模块以减小体积（pandas 为 pymilvus/openjiuwen 所需，不可排除）
 excludes = [

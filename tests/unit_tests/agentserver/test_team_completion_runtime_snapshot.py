@@ -24,7 +24,9 @@ from jiuwenswarm.runtime.session.model import (
     TeamWaiterKind,
 )
 from jiuwenswarm.runtime.team_session_lifecycle import TeamSessionLifecycleAdapter
+from jiuwenswarm.server.execution_state import SessionExecutionStateStore
 from jiuwenswarm.server.ipc.protocol import dump_agent_request
+from jiuwenswarm.server.runtime.session import lifecycle
 from jiuwenswarm.server.worker.dispatcher import WorkerDispatcher
 from jiuwenswarm.server.worker.gateway_bridge import ConnHolder, WorkerGatewayBridge
 
@@ -63,18 +65,33 @@ async def recovery_snapshot(dispatcher, request):
     return conn.send.call_args.args[0]["payload"]
 
 
+@pytest.fixture
+def isolated_sessions(tmp_path, monkeypatch):
+    """Durable projection facts live in a per-test session directory."""
+    sessions = tmp_path / "profile" / "agent" / "sessions"
+    monkeypatch.setattr(lifecycle, "get_agent_sessions_dir", lambda: sessions)
+    return sessions
+
+
+def commit_fact(session_id, execution_id, request_id, state, owner="worker-under-test"):
+    """Commit an execution fact the way front admission and the registry sink do.
+
+    The committed projection is the only busy authority for the recovery
+    snapshot; record bookkeeping below shapes delivery details only.
+    """
+    return SessionExecutionStateStore().apply(
+        session_id=session_id, execution_id=execution_id, request_id=request_id,
+        owner_instance=owner, state=state,
+    )
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("ledger_state", [None, "empty", "running", "waiting_for_input"])
-async def test_settled_team_round_is_idle_while_handler_drains(ledger_state):
+async def test_settled_team_round_is_idle_while_handler_drains(isolated_sessions):
     bridge = WorkerGatewayBridge(ConnHolder())
     dispatcher = WorkerDispatcher(bridge)
     request = team_request()
     record = bridge.events.register(request, "draining-team")
-    if ledger_state is not None:
-        executions = () if ledger_state == "empty" else (team_execution(request.request_id, ledger_state),)
-        dispatcher._runtime = SimpleNamespace(
-            get_session_snapshot=lambda _: SimpleNamespace(executions=executions),
-        )
+    commit_fact(request.session_id, "team-execution", request.request_id, "succeeded")
     for payload in [
         {"event_type": "chat.processing_status", "is_processing": True},
         {"event_type": "chat.final", "content": "The result is ready"},
@@ -93,16 +110,19 @@ async def test_settled_team_round_is_idle_while_handler_drains(ledger_state):
     assert (await recovery_snapshot(dispatcher, request))["is_processing"] is False
     assert record.active is True
 
-    # Another accepted input must remain visible, including across channels.
+    # Another accepted input stays busy through its own committed fact,
+    # including across channels.
     queued = replace(team_request("next-input"), channel_id="__cron__")
     next_record = bridge.events.register(queued, "queued-next-input")
+    commit_fact(request.session_id, "next-execution", "next-input", "accepted")
     assert (await recovery_snapshot(dispatcher, request))["is_processing"] is True
+    commit_fact(request.session_id, "next-execution", "next-input", "succeeded")
     bridge.events.finish(next_record.dispatch_id)
     assert (await recovery_snapshot(dispatcher, request))["is_processing"] is False
 
-    # A persistent stream can start a genuinely new round without being closed.
-    if ledger_state is not None:
-        executions = (team_execution(request.request_id, "running"),)
+    # A persistent stream starts a genuinely new round: its own execution
+    # fact turns the snapshot busy again.
+    commit_fact(request.session_id, "team-execution-2", request.request_id, "running")
     bridge.events.append(
         {"body": {"event_type": "chat.processing_status", "is_processing": True}}, record.dispatch_id,
     )
@@ -111,25 +131,28 @@ async def test_settled_team_round_is_idle_while_handler_drains(ledger_state):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("complete", [False, None, 1, "true"])
-async def test_nonterminal_team_false_does_not_retire_an_active_handler(complete):
+async def test_nonterminal_team_false_does_not_retire_an_active_handler(complete, isolated_sessions):
     bridge = WorkerGatewayBridge(ConnHolder())
     dispatcher = WorkerDispatcher(bridge)
     request = team_request()
     record = bridge.events.register(request, "unfinished-team")
+    commit_fact(request.session_id, "team-execution", request.request_id, "running")
     bridge.events.append(
         {"body": {"event_type": "chat.processing_status", "is_processing": False, "is_complete": complete}},
         record.dispatch_id,
     )
     assert (await recovery_snapshot(dispatcher, request))["is_processing"] is True
+    assert record.active is True
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("processing_value", [True, 1, "true", ["running"]])
-async def test_truthy_processing_claim_starts_a_new_round_without_losing_approval(processing_value):
+async def test_truthy_processing_claim_starts_a_new_round_without_losing_approval(processing_value, isolated_sessions):
     bridge = WorkerGatewayBridge(ConnHolder())
     dispatcher = WorkerDispatcher(bridge)
     request = team_request()
     record = bridge.events.register(request, "normalized-start")
+    commit_fact(request.session_id, "team-execution", request.request_id, "waiting_for_control")
     bridge.events.append({"body": {
         "event_type": "chat.processing_status", "is_processing": False, "is_complete": True,
     }}, record.dispatch_id)
@@ -170,11 +193,12 @@ async def test_falsey_processing_claim_completes_the_round(processing_value):
 
 
 @pytest.mark.asyncio
-async def test_complete_without_processing_claim_does_not_settle_the_round():
+async def test_complete_without_processing_claim_does_not_settle_the_round(isolated_sessions):
     bridge = WorkerGatewayBridge(ConnHolder())
     dispatcher = WorkerDispatcher(bridge)
     request = team_request()
     record = bridge.events.register(request, "missing-processing")
+    commit_fact(request.session_id, "team-execution", request.request_id, "running")
     bridge.events.append({"body": {
         "event_type": "chat.processing_status", "is_complete": True,
     }}, record.dispatch_id)
@@ -184,7 +208,7 @@ async def test_complete_without_processing_claim_does_not_settle_the_round():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("terminal", ["chat.error", "runtime.completed", "chat.final"])
+@pytest.mark.parametrize("terminal", ["chat.error", "runtime.completed"])
 async def test_quiet_round_preserves_questions_until_execution_terminal(terminal):
     bridge = WorkerGatewayBridge(ConnHolder())
     request = team_request()
@@ -198,6 +222,11 @@ async def test_quiet_round_preserves_questions_until_execution_terminal(terminal
     }}, record.dispatch_id)
     assert list(record.interactions) == ["question"]
     assert bridge.events.snapshot(request)["is_processing"] is False
+
+    # An output final after the settle is a delivery detail: only execution
+    # completion clears a pending question, never a segment final.
+    bridge.events.append({"body": {"event_type": "chat.final"}}, record.dispatch_id)
+    assert list(record.interactions) == ["question"]
 
     bridge.events.append({"body": {"event_type": terminal}}, record.dispatch_id)
     bridge.events.finish(record.dispatch_id)
@@ -250,7 +279,7 @@ async def test_question_recovery_retains_reused_control_until_its_current_owner_
 @pytest.mark.parametrize(
     "state", ["queued", "running", "waiting_for_control", "waiting_for_input", "succeeded", "failed", "cancelled"],
 )
-async def test_team_recovery_uses_execution_activity_instead_of_handler_lifetime(state, handler_active):
+async def test_team_recovery_uses_execution_activity_instead_of_handler_lifetime(state, handler_active, isolated_sessions):
     bridge = WorkerGatewayBridge(ConnHolder())
     dispatcher = WorkerDispatcher(bridge)
     request = team_request()
@@ -258,6 +287,7 @@ async def test_team_recovery_uses_execution_activity_instead_of_handler_lifetime
     record.is_processing = True
     execution = team_execution(request.request_id, state)
     record.last_execution_id = execution.execution_id
+    commit_fact(request.session_id, "team-execution", request.request_id, state)
     if not handler_active:
         bridge.events.finish(record.dispatch_id)
     dispatcher._runtime = SimpleNamespace(
@@ -271,7 +301,7 @@ async def test_team_recovery_uses_execution_activity_instead_of_handler_lifetime
 
 
 @pytest.mark.asyncio
-async def test_completed_team_submission_clears_busy_after_execution_is_no_longer_retained(caplog):
+async def test_completed_team_submission_clears_busy_after_execution_is_no_longer_retained(caplog, isolated_sessions):
     caplog.set_level("INFO", logger="jiuwenswarm.server.worker.event_store")
     caplog.set_level("INFO", logger="jiuwenswarm.server.worker.dispatcher")
     bridge = WorkerGatewayBridge(ConnHolder())
@@ -279,6 +309,7 @@ async def test_completed_team_submission_clears_busy_after_execution_is_no_longe
     request = team_request()
     record = bridge.events.register(request, "submitted-input")
     record.is_processing = True
+    commit_fact(request.session_id, "finished-input-execution", request.request_id, "succeeded")
     bridge.events.append(
         encode_agent_chunk_for_wire(
             AgentResponseChunk(
@@ -306,7 +337,6 @@ async def test_completed_team_submission_clears_busy_after_execution_is_no_longe
     snapshot = await recovery_snapshot(dispatcher, request)
 
     assert snapshot["is_processing"] is False
-    assert record.is_processing is False
     assert observer_record.active is True
     assert "[Worker] session_state_event" in caplog.text
     assert "[Worker] session_snapshot" in caplog.text
@@ -315,6 +345,7 @@ async def test_completed_team_submission_clears_busy_after_execution_is_no_longe
     assert "hello" not in caplog.text
     assert len(bridge.events.replay(request, after=0)) == 2
     bridge.events.register(request, "replacement-input")
+    commit_fact(request.session_id, "replacement-execution", request.request_id, "accepted")
     assert (await recovery_snapshot(dispatcher, request))["is_processing"] is True
 
 
@@ -509,7 +540,7 @@ async def test_completed_team_question_round_recovers_idle_with_live_observer(id
 
 
 @pytest.mark.asyncio
-async def test_returned_output_segment_stays_busy_while_its_control_is_waiting():
+async def test_returned_output_segment_stays_busy_while_its_control_is_waiting(isolated_sessions):
     bridge = WorkerGatewayBridge(ConnHolder())
     dispatcher = WorkerDispatcher(bridge)
     request = team_request()
@@ -517,6 +548,7 @@ async def test_returned_output_segment_stays_busy_while_its_control_is_waiting()
     record.last_execution_id = "team-execution"
     record.interactions["approval"] = {"control_id": "approval"}
     bridge.events.finish(record.dispatch_id)
+    commit_fact(request.session_id, "team-execution", request.request_id, "waiting_for_control")
     execution = team_execution(
         request.request_id, "waiting_for_control", waiting_control_ids=frozenset({"approval"}),
     )
@@ -531,38 +563,38 @@ async def test_returned_output_segment_stays_busy_while_its_control_is_waiting()
 
 
 @pytest.mark.asyncio
-async def test_child_execution_keeps_returned_parent_busy_after_parent_execution_is_evicted():
+async def test_child_execution_keeps_returned_parent_busy_after_parent_execution_is_evicted(isolated_sessions):
     bridge = WorkerGatewayBridge(ConnHolder())
     dispatcher = WorkerDispatcher(bridge)
     request = team_request()
     record = bridge.events.register(request, "parent-dispatch")
     record.last_execution_id = "evicted-parent-execution"
     bridge.events.finish(record.dispatch_id)
+    commit_fact(request.session_id, "child-execution", "child-request", "running")
     child = team_execution("child-request", "running", root_request_id=request.request_id)
     dispatcher._runtime = SimpleNamespace(
         get_session_snapshot=lambda _: SimpleNamespace(executions=(child,)),
     )
 
     assert (await recovery_snapshot(dispatcher, request))["is_processing"] is True
-    assert record.is_processing is True
 
 
 @pytest.mark.asyncio
-async def test_missing_runtime_snapshot_preserves_unresolved_execution_state():
+async def test_missing_runtime_snapshot_preserves_unresolved_execution_state(isolated_sessions):
     bridge = WorkerGatewayBridge(ConnHolder())
     dispatcher = WorkerDispatcher(bridge)
     request = team_request()
     record = bridge.events.register(request, "unresolved-dispatch")
     record.is_processing = True
     bridge.events.finish(record.dispatch_id)
+    commit_fact(request.session_id, "team-execution", request.request_id, "running")
     dispatcher._runtime = SimpleNamespace(get_session_snapshot=lambda _: None)
 
     assert (await recovery_snapshot(dispatcher, request))["is_processing"] is True
-    assert record.is_processing is True
 
 
 @pytest.mark.asyncio
-async def test_persistent_team_owner_can_resume_after_idle_recovery():
+async def test_persistent_team_owner_can_resume_after_idle_recovery(isolated_sessions):
     bridge = WorkerGatewayBridge(ConnHolder())
     dispatcher = WorkerDispatcher(bridge)
     request = team_request()
@@ -579,11 +611,14 @@ async def test_persistent_team_owner_can_resume_after_idle_recovery():
     dispatcher._runtime = SimpleNamespace(
         get_session_snapshot=lambda _: SimpleNamespace(executions=(handle.snapshot(),)),
     )
+    commit_fact(request.session_id, "persistent-execution", request.request_id, "waiting_for_input")
 
     assert (await recovery_snapshot(dispatcher, request))["is_processing"] is False
     handle.state = SessionExecutionState.RUNNING
+    commit_fact(request.session_id, "persistent-execution", request.request_id, "running")
     assert (await recovery_snapshot(dispatcher, request))["is_processing"] is True
     handle.state = SessionExecutionState.WAITING_FOR_INPUT
+    commit_fact(request.session_id, "persistent-execution", request.request_id, "waiting_for_input")
     assert (await recovery_snapshot(dispatcher, request))["is_processing"] is False
     assert record.active is True
 
@@ -654,54 +689,51 @@ async def test_concurrent_page_restore_requests_do_not_make_completed_team_busy(
         (ReqMethod.COMMAND_GOAL, {"action": "resume"}),
     ],
 )
-async def test_admitted_continuations_and_goal_work_remain_busy_before_runtime_entry(method, params):
+async def test_admitted_continuations_and_goal_work_remain_busy_before_runtime_entry(method, params, isolated_sessions):
     bridge = WorkerGatewayBridge(ConnHolder())
     dispatcher = WorkerDispatcher(bridge)
     request = team_request()
     pending = replace(request, req_method=method, params=params)
     bridge.events.register(pending, "pending-session-work")
+    commit_fact(request.session_id, "pending-execution", request.request_id, "accepted")
 
     assert (await recovery_snapshot(dispatcher, request))["is_processing"] is True
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("team_running", [True, False])
-async def test_actual_team_activity_is_visible_when_only_passive_response_owner_remains(team_running):
+async def test_actual_team_activity_is_visible_when_only_passive_response_owner_remains(team_running, isolated_sessions):
     bridge = WorkerGatewayBridge(ConnHolder())
     dispatcher = WorkerDispatcher(bridge)
     request = team_request()
     observer = replace(team_request("team-observer"), params={"mode": "team", "attach_only": True})
     bridge.events.register(observer, "observer-only")
     execution = team_execution(observer.request_id, "running")
-    lifecycle = SimpleNamespace(is_running=Mock(return_value=team_running))
     runtime = SimpleNamespace(
         get_session_snapshot=lambda _: SimpleNamespace(generation=1, executions=(execution,)),
-        _session_runtime_lifecycle=lifecycle,
     )
     dispatcher._runtime = SimpleNamespace(_execution_runtime=lambda: runtime)
+    if team_running:
+        commit_fact(request.session_id, "team-execution", observer.request_id, "running")
 
     snapshot = await recovery_snapshot(dispatcher, request)
 
     assert snapshot["is_processing"] is team_running
-    context = lifecycle.is_running.call_args.args[0]
-    assert context.session_id == request.session_id
-    assert context.generation == 1
 
 
 @pytest.mark.asyncio
-async def test_stream_processing_claim_survives_empty_execution_ledger():
-    """A metadata snapshot must not idle a turn the stream still reports running.
+async def test_stream_processing_claim_survives_empty_execution_ledger(isolated_sessions):
+    """A metadata snapshot must not idle a turn whose execution fact is busy.
 
-    A single-agent turn keeps streaming after its chat.send handler returns,
-    and the Coordinator ledger may neither retain nor have registered its
-    execution yet; pruning on an empty ledger must not cancel the stream's
-    own processing claim (chat.processing_status), only the stream's false
-    or a terminal event retires it.
+    A single-agent turn keeps streaming after its chat.send handler returns;
+    the committed fact stays busy until the terminal event lets the registry
+    settle it, whatever the runtime ledger retains in the meantime.
     """
     bridge = WorkerGatewayBridge(ConnHolder())
     dispatcher = WorkerDispatcher(bridge)
     request = team_request("single-agent-input")
     record = bridge.events.register(request, "single-agent-dispatch")
+    commit_fact(request.session_id, "single-agent-execution", request.request_id, "accepted")
     bridge.events.append(
         {"request_id": request.request_id,
          "body": {"event_type": "chat.processing_status", "is_processing": True}},
@@ -722,5 +754,6 @@ async def test_stream_processing_claim_survives_empty_execution_ledger():
          "body": {"event_type": "chat.processing_status", "is_processing": False, "is_complete": True}},
         record.dispatch_id,
     )
+    commit_fact(request.session_id, "single-agent-execution", request.request_id, "succeeded")
 
     assert (await recovery_snapshot(dispatcher, request))["is_processing"] is False

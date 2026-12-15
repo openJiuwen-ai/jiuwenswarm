@@ -614,7 +614,10 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                 await asyncio.gather(memory_start, return_exceptions=True)
                 raise
             except Exception as exc:  # noqa: BLE001
-                logger.warning("[AgentWebSocketServer] built-in memory HTTP startup failed (%s)", type(exc).__name__)
+                from jiuwenswarm.agents.harness.common.memory.local_connection import LocalMemoryConnectionError
+
+                diagnostic = str(exc) if isinstance(exc, LocalMemoryConnectionError) else type(exc).__name__
+                logger.warning("[AgentWebSocketServer] built-in memory startup failed: %s", diagnostic)
             retry_delay = 1.0
             while True:
                 try:
@@ -1085,6 +1088,18 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
 
     async def _stop_main_services(self) -> None:
         """Stop AgentServer-owned services before optional host cleanup."""
+        # Restarts used to drop in-flight turns: the websocket server's close()
+        # tears down established connections too, so the gateway reported
+        # "AgentServer WebSocket connection closed" mid-request. Close the
+        # listener first thing here, while the services an open turn still
+        # needs are alive, and drain below before those services go down.
+        from jiuwenswarm.server.worker.websocket_drain import (
+            close_for_drain,
+            drain_server,
+            wait_closed,
+        )
+
+        draining = self._server is not None and close_for_drain(self._server)
         # Runtime startup owns the preparation registry and heartbeat services.
         # Join it before releasing those resources, including a completed task
         # whose exception still needs to be retrieved.
@@ -1110,6 +1125,14 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                 pass
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[AgentWebSocketServer] memory warm-up stop failed: %s", exc)
+        if draining:
+            # The listener is already closed, so nothing new arrives; wait for
+            # the accepted turns before any of the services they still need is
+            # torn down below (client attachments, memory portal, background
+            # spawn, forks, session messages, scheduler).  Waiting later would
+            # only lengthen the stop path while the in-flight turn fails on a
+            # half-closed dependency.
+            await drain_server(self._server)
         close_client_attachments()
         recovery = getattr(self, "_team_recovery_service", None)
         if recovery is not None:
@@ -1240,8 +1263,11 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
         had_server = self._server is not None
         runtime_only = self._runtime_services_started and not had_server
         if had_server:
+            # Idempotent when close_for_drain already created the close task;
+            # needed as-is for the legacy bare close(), which only marks the
+            # server closed on this call.
             self._server.close()
-            await self._server.wait_closed()
+            await wait_closed(self._server)
             self._server = None
     
         closing_runtime = self._runtime
@@ -1393,6 +1419,23 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
             )
         return runtime
 
+    async def send_push_wire(self, wire: dict[str, Any]) -> bool:
+        """Send an encoded push through the currently bound sink and its lock."""
+        sink, lock = self._current_ws, self._current_send_lock
+        if sink is None or lock is None:
+            return False
+        async with lock:
+            # The binding may have changed while this push waited for the lock.
+            if sink is not self._current_ws or lock is not self._current_send_lock:
+                return False
+            sent_original = await self.services.send(sink, wire)
+        if not sent_original:
+            logger.warning(
+                "[AgentWebSocketServer] send_push 内容过大已降级为错误帧: channel_id=%s",
+                wire.get("channel", ""),
+            )
+        return sent_original
+
     async def send_push(self, msg) -> bool:
         """AgentServer 主动向 Gateway 推送消息。
     
@@ -1413,20 +1456,11 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
             logger.warning("[AgentWebSocketServer] send_push 编码失败: %s", e)
             return False
 
-        delivered = False
-        if self._current_ws is not None and self._current_send_lock is not None:
-            try:
-                async with self._current_send_lock:
-                    sent_original = await self.services.send(self._current_ws, wire)
-                if sent_original:
-                    delivered = True
-                else:
-                    logger.warning(
-                        "[AgentWebSocketServer] send_push 内容过大已降级为错误帧: channel_id=%s",
-                        msg.get("channel_id", ""),
-                    )
-            except Exception as e:
-                logger.warning("[AgentWebSocketServer] send_push WS 失败: %s", e)
+        try:
+            delivered = await self.send_push_wire(wire)
+        except Exception as e:
+            logger.warning("[AgentWebSocketServer] send_push WS 失败: %s", e)
+            delivered = False
 
         try:
             from jiuwenswarm.server.gateway_push.http_hub import get_http_push_hub

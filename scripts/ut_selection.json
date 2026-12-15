@@ -37,7 +37,8 @@
       "jiuwenswarm/channels/web/frontend/src/features/webui/docs/": [".md"],
       ".doc_project_maintainer/": [".md"],
       "docs/": [".png", ".jpg", ".svg", ".mp4"],
-      ".agents/agent-docs/": [".png", ".jpg", ".svg", ".mp4"]
+      ".agents/agent-docs/": [".png", ".jpg", ".svg", ".mp4"],
+      "jiuwenswarm/channels/browser/frontend/": [".ts", ".tsx", ".js", ".jsx", ".mjs", ".css", ".html", ".json"]
     }
   },
   "worker_groups": {},
@@ -439,6 +440,10 @@
         "jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/references/capabilities/advanced-daily-report/"
       ],
       "tests": ["tests/unit_tests/resources/test_advanced_daily_report_skill.py"]
+    },
+    "ut-selection": {
+      "sources": ["scripts/ut_selection.json"],
+      "tests": ["tests/unit_tests/scripts/test_ut_imports.py", "tests/unit_tests/scripts/test_ut_schedule.py"]
     }
   }
 }

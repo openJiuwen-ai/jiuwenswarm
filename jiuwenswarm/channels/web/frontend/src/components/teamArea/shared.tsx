@@ -606,7 +606,7 @@ export function buildProcessItems(
 
   // 处理所有 execution 事件
   executionEvents
-    .filter(event => event.member_id === memberId && event.kind !== 'final')
+    .filter(event => event.member_id === memberId && event.kind !== 'final' && !event.tool_update_only)
     .forEach(event => {
       // 如果是 tool_call，尝试关联其 tool_result
       if (event.kind === 'tool_call' && event.tool_call_id) {

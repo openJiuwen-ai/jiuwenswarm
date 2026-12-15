@@ -14,6 +14,22 @@ import sys
 
 RESTORE_CONFIG_FLAG = "--desktop-restore-upgrade-config"
 
+# 卸载器 [UninstallRun] 拉起的收尾清理进程（外部 CLI 配置重置、Office 加载项
+# 注销）。它们只做各自的清理动作，不涉及数据根，不得触发数据布局迁移：
+# 迁移在卸载上下文无意义，且可能因数据根中兼容链接的遍历失败而阻断卸载
+# （如 Win11 24H2 对不受信任装入点的防护，WinError 448）。
+_WINDOWS_UNINSTALL_HELPER_FLAGS = (
+    "--desktop-reset-external-cli-config",
+    "--desktop-remove-office-addins",
+)
+
+
+def is_windows_uninstall_helper() -> bool:
+    """Whether this frozen process is a Windows uninstaller helper step."""
+    return os.name == "nt" and getattr(sys, "frozen", False) and any(
+        flag in sys.argv[1:] for flag in _WINDOWS_UNINSTALL_HELPER_FLAGS
+    )
+
 
 def is_windows_installer_restore() -> bool:
     """The frozen installer helper only needs the config transaction and its locks."""

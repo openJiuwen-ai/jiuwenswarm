@@ -66,6 +66,7 @@ class CodeBuildContext(BuildContext):
     """Non-serializable runtime values used while materializing a code spec."""
 
     adapter: Any = None
+    mode: str = "code"
     config_base: dict[str, Any] = field(default_factory=dict)
     react_config: dict[str, Any] = field(default_factory=dict)
     tool_owner_id: str = ""
@@ -115,7 +116,7 @@ def _build_code_rail_bundle(
         rails = ctx.adapter._build_agent_rails(  # pylint: disable=protected-access
             dict(ctx.react_config),
             config_snapshot,
-            mode="code",
+            mode="ptc" if ctx.mode == "ptc" else "code",
         )
     ctx.artifacts.rails = list(rails or [])
     return ctx.artifacts.rails
@@ -273,6 +274,7 @@ def convert_code_config_to_deep_agent_spec(
     completion_timeout: float | None,
     session_id: str = "",
     channel_id: str | None = None,
+    mode: str = "code",
 ) -> tuple[DeepAgentSpec, CodeBuildContext]:
     """Convert one resolved ``config.yaml`` snapshot into a standard spec."""
     register_code_spec_providers()
@@ -293,6 +295,7 @@ def convert_code_config_to_deep_agent_spec(
         subagent_factory_kwargs["max_iterations"] = max_iterations
     context = CodeBuildContext(
         adapter=adapter,
+        mode=mode,
         config_base=config_snapshot,
         react_config=react_snapshot,
         tool_owner_id=adapter._tool_owner_id(),  # pylint: disable=protected-access
