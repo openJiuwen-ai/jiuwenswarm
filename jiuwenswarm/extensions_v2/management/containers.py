@@ -59,6 +59,10 @@ from jiuwenswarm.extensions_v2.manifest_io import (
     DOMAIN_WEBUI,
     WebUIStartupCandidates,
 )
+from jiuwenswarm.extensions_v2.management.package_digest import (
+    SymlinkInPackage,
+    digest_of,
+)
 from jiuwenswarm.server.runtime.marketplace.extension_install_state import (
     ActiveInstance,
     BundleMemberRecord,
@@ -2344,23 +2348,13 @@ def _claim_owns_member(
 def _package_digest(root: Path) -> str:
     """Fingerprint a package's manifest and Python sources for identity checks."""
 
-    digest = hashlib.sha256()
-    root = Path(root)
-    for path in sorted(root.rglob("*")):
-        if path.is_symlink():
-            raise ExtensionFailure(
-                StatusCode.EXTENSION_INSTALL_COPY_FAILED,
-                reason=f"symbolic links are not allowed in a package: {path}",
-            )
-        if not path.is_file():
-            continue
-        if path.name != "manifest.json" and path.suffix != ".py":
-            continue
-        digest.update(path.relative_to(root).as_posix().encode("utf-8"))
-        digest.update(b"\x00")
-        digest.update(path.read_bytes())
-        digest.update(b"\x00")
-    return digest.hexdigest()
+    try:
+        return digest_of(root)
+    except SymlinkInPackage as exc:
+        raise ExtensionFailure(
+            StatusCode.EXTENSION_INSTALL_COPY_FAILED,
+            reason=f"symbolic links are not allowed in a package: {exc.path}",
+        ) from exc
 
 
 def _reject_digest_conflict(
@@ -2386,6 +2380,11 @@ def _reject_digest_conflict(
         root = Path(record.install_path) if record.install_path else target
         existing = record.digest or (_package_digest(root) if root.is_dir() else "")
         different = bool(existing and existing != digest)
+        if different and root.is_dir():
+            # A restart scan can record the digest of the installed copy, whose
+            # manifest.json carries the installer-owned loading flag. Recompute the
+            # normalized content before rejecting unchanged bytes (#8446).
+            different = _package_digest(root) != digest
     if different:
         raise ExtensionFailure(
             StatusCode.EXTENSION_PACKAGE_EXISTS,
