@@ -29,10 +29,12 @@ from __future__ import annotations
 
 import base64
 import logging
+import mimetypes
 import os
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlparse
 
 import httpx
 from openjiuwen.core.foundation.tool import tool
@@ -99,12 +101,50 @@ def _extension_for_mime(mime: str) -> str:
     return "jpg"
 
 
+def _reference_to_uri(value: str) -> tuple[str | None, str | None]:
+    """Normalize a local image path, file:// URI, data: URI, or http(s) URL."""
+    raw = str(value or "").strip()
+    if not raw:
+        return None, None
+    if raw.startswith(("http://", "https://", "data:")):
+        return raw, None
+    if raw.startswith("file:"):
+        local_str = unquote(urlparse(raw).path)
+        if len(local_str) >= 3 and local_str[0] == "/" and local_str[2] == ":":
+            local_str = local_str[1:]
+        candidate = Path(local_str)
+    else:
+        candidate = Path(raw).expanduser()
+    if not candidate.is_file():
+        return None, f"[ERROR]: reference_images {raw!r} is not a URL/data URI and no such file exists."
+    try:
+        data = candidate.read_bytes()
+    except OSError as exc:
+        return None, f"[ERROR]: failed to read reference_images {raw!r}: {exc}"
+    mime, _ = mimetypes.guess_type(str(candidate))
+    if not mime or not mime.startswith("image/"):
+        mime = "image/png"
+    return f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}", None
+
+
+def _resolve_reference_uris(reference_images: list[str] | None) -> tuple[tuple[str, ...], str | None]:
+    uris: list[str] = []
+    for item in reference_images or []:
+        uri, err = _reference_to_uri(item)
+        if err:
+            return (), err
+        if uri:
+            uris.append(uri)
+    return tuple(dict.fromkeys(uris)), None
+
+
 @tool(
     name="generate_visual",
     description=(
-        "Generate an image from a text prompt using AI image generation models. "
-        "Use this tool when the user wants to create or generate an image based "
-        "on a text description. Returns the path to the saved generated image file."
+        "Generate an image from a text prompt, or edit/combine existing images when "
+        "reference_images are provided, using AI image generation models. Use this tool "
+        "when the user wants to create, edit, or restyle an image. Returns the path to "
+        "the saved generated image file."
     ),
 )
 async def generate_visual(
@@ -112,16 +152,19 @@ async def generate_visual(
     aspect_ratio: str = "16:9",
     resolution: str = "512",
     save_dir: str | None = None,
+    reference_images: list[str] | None = None,
 ) -> str:
     """
-    Generate an image from a text prompt.
+    Generate or edit an image from a text prompt (and optional reference images).
 
     Args:
-        prompt: Text description of the image to generate.
+        prompt: Text description of the image to generate or edit instructions.
         aspect_ratio: e.g. "16:9", "9:16", "1:1".
         resolution: e.g. "512", "1024" (short-edge pixel size).
         save_dir: Optional directory to save the image (defaults to the agent
             workspace's generated_images/ folder).
+        reference_images: Optional list of local image paths, data: URIs, or
+            http(s) image URLs for image-to-image generation / image editing.
 
     Returns:
         Path to the generated image file, or an error message.
@@ -136,28 +179,42 @@ async def generate_visual(
     if not prompt:
         return "[ERROR]: prompt is required."
 
-    # MiniMax (H3 /v1/images/generations or /edits), BytePlus ModelArk (Seedream), DashScope
-    # (Qwen-Image) and vLLM-Omni are not OpenAI-compatible, so they have their own backends.
-    backend = gen_toolkits.detect_backend("VISUAL_GEN_PROTOCOL", api_base)
+    refs, ref_error = _resolve_reference_uris(reference_images)
+    if ref_error:
+        return ref_error
+
+    # MiniMax, BytePlus ModelArk (Seedream), DashScope (Qwen-Image), vLLM-Omni,
+    # and standard OpenAI Images (/images/generations & /images/edits) are handled
+    # by gen_toolkits rather than OpenRouter's /chat/completions modality path.
+    backend = gen_toolkits.detect_image_backend("VISUAL_GEN_PROTOCOL", api_base)
     if backend:
         target = gen_toolkits.GenerationTarget(backend, api_key, api_base, model)
-        return await gen_toolkits.generate_image(target, prompt, aspect_ratio, save_dir)
+        options = gen_toolkits.ImageOptions(reference_image_uris=refs) if refs else None
+        return await gen_toolkits.generate_image(target, prompt, aspect_ratio, save_dir, options)
 
     # Not every provider/model honors aspect_ratio/resolution as separate
     # request-body fields, so the hint is also folded into the prompt text
     # itself as a best-effort fallback the model can act on directly.
     full_prompt = f"{prompt}\n\n(Aspect ratio: {aspect_ratio}, resolution: {resolution}px)"
+    user_content: Any = (
+        [
+            *({"type": "image_url", "image_url": {"url": uri}} for uri in refs),
+            {"type": "text", "text": full_prompt},
+        ]
+        if refs
+        else full_prompt
+    )
     body: dict[str, Any] = {
         "model": model,
         "modalities": ["image", "text"],
-        "messages": [{"role": "user", "content": full_prompt}],
+        "messages": [{"role": "user", "content": user_content}],
         "aspect_ratio": aspect_ratio,
         "resolution": resolution,
     }
     headers = {"Authorization": f"Bearer {api_key}"}
     logger.info(
-        "[generate_visual] using model: %s (api_base: %s, aspect_ratio: %s, resolution: %s)",
-        model, api_base, aspect_ratio, resolution,
+        "[generate_visual] using model: %s (api_base: %s, aspect_ratio: %s, resolution: %s, refs: %d)",
+        model, api_base, aspect_ratio, resolution, len(refs),
     )
 
     try:

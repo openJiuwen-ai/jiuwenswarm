@@ -1,4 +1,11 @@
 {
+  "chatParams": {
+    "invalid": "聊天自定义参数格式错误或超过限制。",
+    "denied": "扩展拒绝了本次聊天请求：{{reason}}",
+    "timeout": "聊天自定义参数处理超时。",
+    "unavailable": "聊天自定义参数扩展服务暂不可用。",
+    "invalidResult": "聊天自定义参数扩展返回了无效结果。"
+  },
   "webuiExtensions": {
     "startupFailed": "无法加载本次部署的工作台扩展。",
     "packageInUse": "有工作台扩展正在使用，变更尚未在此页面生效。",
@@ -7031,6 +7038,7 @@
       "addJson": "添加JSON代码",
       "addJsonHint": "请从 MCP Servers 的介绍页面复制配置 JSON（优先使用 NPX 或 UVX 配置），并粘贴到输入框中。",
       "addJsonHintHttpOnly": "请粘贴远程 MCP Servers 配置 JSON（需含 url；可含 streamable-http / sse；不支持 stdio / NPX / UVX）。",
+      "optional": "（可选）",
       "removeRow": "移除该行",
       "addRow": "添加一行"
     },

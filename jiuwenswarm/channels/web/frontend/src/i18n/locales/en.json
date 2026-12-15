@@ -1,4 +1,11 @@
 {
+  "chatParams": {
+    "invalid": "Custom chat parameters are invalid or exceed the limit.",
+    "denied": "An extension rejected this chat request: {{reason}}",
+    "timeout": "Preparing custom chat parameters timed out.",
+    "unavailable": "The custom chat parameter extension service is unavailable.",
+    "invalidResult": "The custom chat parameter extension returned an invalid result."
+  },
   "webuiExtensions": {
     "startupFailed": "The workspace extensions could not be loaded.",
     "packageInUse": "A workspace extension is in use. The change is pending on this page.",
@@ -7034,6 +7041,7 @@
       "addJson": "Add JSON config",
       "addJsonHint": "Copy the config JSON from the MCP server's docs (prefer NPX or UVX config) and paste it below.",
       "addJsonHintHttpOnly": "Paste a remote MCP Servers JSON config (must include url; streamable-http / sse supported; stdio / NPX / UVX are not supported).",
+      "optional": "(optional)",
       "removeRow": "Remove row",
       "addRow": "Add row"
     },
