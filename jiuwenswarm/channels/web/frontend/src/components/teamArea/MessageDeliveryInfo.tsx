@@ -46,6 +46,9 @@ function normalizeDeliveryMeta(raw: unknown): DeliveryState['meta'] {
 // Visible cards share one bounded request per conversation, not one request per message.
 type Watch = { ids: Map<string, number>; listeners: Set<() => void>; data: Map<string, DeliveryState>; cursor: number; timer?: ReturnType<typeof setTimeout> };
 const watches = new Map<string, Watch>();
+export function getDeliverySnapshot(sessionId: string, teamName: string | undefined, id: string) {
+  return watches.get(JSON.stringify([sessionId, teamName]))?.data.get(id);
+}
 export function subscribeDelivery(sessionId: string, teamName: string | undefined, id: string, listener: () => void) {
   if (!sessionId || !id) return () => {};
   const key = JSON.stringify([sessionId, teamName]);
@@ -88,11 +91,11 @@ export function subscribeDelivery(sessionId: string, teamName: string | undefine
         }
         for (const id of batch) {
           if (!current.ids.has(id) || returned.has(id)) continue;
-          const state: DeliveryState = { message_id: id, meta: {}, observation: 'missing' };
-          if (JSON.stringify(current.data.get(id)) !== JSON.stringify(state)) {
-            current.data.set(id, state);
-            changed = true;
-          }
+          // Older cores and unavailable readers can omit rows even for known messages.
+          const previous = current.data.get(id);
+          if (previous?.observation === 'missing') continue;
+          current.data.set(id, { ...(previous ?? { message_id: id, meta: {} }), observation: 'missing' });
+          changed = true;
         }
         if (changed) current.listeners.forEach(notify => notify());
       }
@@ -133,7 +136,7 @@ export function MessageDeliveryInfo({ event }: { event: ParsedTeamEvent }) {
   const teamName = event.teamName || teamId || (sessionId ? ownerTeamSnapshotId(sessionId) : undefined);
   const id = event.handoff || event.isDisplayProjection ? '' : event.messageId;
   const listen = useCallback((notify: () => void) => subscribeDelivery(sessionId, teamName, id, notify), [sessionId, teamName, id]);
-  const snapshot = useCallback(() => watches.get(JSON.stringify([sessionId, teamName]))?.data.get(id), [sessionId, teamName, id]);
+  const snapshot = useCallback(() => getDeliverySnapshot(sessionId, teamName, id), [sessionId, teamName, id]);
   const state = useSyncExternalStore(listen, snapshot, () => undefined);
   if (!id) return null;
   return <MessageDeliveryDetails event={event} state={state} />;

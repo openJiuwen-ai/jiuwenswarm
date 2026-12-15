@@ -2503,7 +2503,7 @@
       "noExplicitMode": "普通私信（未标注来源和模式）",
       "loading": "正在获取",
       "refreshFailed": "更新失败，已有值为上次记录",
-      "missingRecord": "未找到消息记录",
+      "missingRecord": "本次未获取到投递状态，已有值为上次记录",
       "requested": "发送模式",
       "receipt": "接收处理",
       "receiverDecision": "接收方决策",

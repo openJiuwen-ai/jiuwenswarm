@@ -22,7 +22,7 @@ await build({
     ` }));
   } }],
 });
-const { MessageDeliveryDetails, subscribeDelivery } = await import('../node_modules/.cache/message-delivery/view.mjs');
+const { MessageDeliveryDetails, subscribeDelivery, getDeliverySnapshot } = await import('../node_modules/.cache/message-delivery/view.mjs');
 const render = (isBroadcast, state) => renderToStaticMarkup(createElement(MessageDeliveryDetails, { event: { isBroadcast }, state }));
 
 test('private replies to the user show to_user even without a stored mode', () => {
@@ -100,6 +100,7 @@ test('polling caps each cycle, rotates IDs, deduplicates, avoids unchanged notif
     requests.push(params.message_ids);
     if (outcome === 'error') throw new Error('offline');
     if (outcome === 'missing') return { message_deliveries: [] };
+    if (outcome === 'omitted') return {};
     const a = { mode: 'steer', handled: true };
     const b = { handled: false, mode: 'drop' };
     const feedback = requests.length > 3
@@ -131,15 +132,29 @@ test('polling caps each cycle, rotates IDs, deduplicates, avoids unchanged notif
     outcome = 'error';
     await tick();
     assert.ok(notifications > before);
-    const failed = notifications;
+    const firstFailure = notifications;
     await tick(); // Next batch also becomes stale.
+    assert.ok(notifications > firstFailure);
+    const failed = notifications;
     outcome = 'missing';
     await tick();
     assert.ok(notifications > failed);
-    outcome = 'success';
+    const snapshot = () => getDeliverySnapshot('session', 'team', 'm0');
+    assert.equal(snapshot().observation, 'missing');
+    assert.deepEqual(snapshot().meta.delivery_feedback.alice, { mode: 'steer', handled: true });
+    outcome = 'omitted';
+    await tick();
+    await tick();
     const missing = notifications;
     await tick();
+    assert.equal(notifications, missing);
+    assert.equal(snapshot().meta.delivery_feedback.alice.handled, true);
+    outcome = 'success';
+    await tick();
     assert.ok(notifications > missing);
+    await tick();
+    await tick();
+    assert.equal(snapshot().observation, undefined);
     for (const stop of stops) stop();
     assert.equal(timers.size, 0);
     const stop = subscribeDelivery('session', 'team', 'm0', () => notifications++);
