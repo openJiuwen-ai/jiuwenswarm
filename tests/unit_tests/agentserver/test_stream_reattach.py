@@ -9,6 +9,7 @@ import pytest
 import pytest_asyncio
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
+from websockets.exceptions import ConnectionClosedError
 
 from jiuwenswarm.common.e2a.wire_codec import parse_agent_server_wire_unary
 from jiuwenswarm.common.schema.agent import AgentResponse, AgentResponseChunk
@@ -197,6 +198,53 @@ async def test_repeated_takeover_and_late_disconnect(scenario):
     await registry.streams["run"].task
     assert [f["recovery_seq"] for f in third.frames[1:]] == [2, 3]
     assert progress.calls == 1 and len(first.frames) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [ConnectionClosedError(None, None), ConnectionResetError()])
+async def test_raw_extension_disconnect_keeps_agent_running(scenario, monkeypatch, error):
+    server, registry, progress = scenario
+
+    def map_frame(wire, ctx):
+        if wire["body"].get("delta") == "second":
+            return [{"type": "raw", "data": {"text": "second"}}]
+        return [wire]
+
+    extension = SimpleNamespace(map_frame=map_frame, on_open=lambda ctx: None, on_close=lambda ctx: None)
+    monkeypatch.setattr(pipeline, "resolve_outbound_stream", lambda req: extension if req.is_stream else None)
+    socket = Socket()
+    await server._handle_message(socket, message(), asyncio.Lock())
+    await asyncio.wait_for(progress.started.wait(), 2)
+    stream = registry.streams["run"]
+    task = stream.task
+    socket.send = AsyncMock(side_effect=error)
+    progress.proceed.set()
+    await asyncio.wait_for(progress.waiting.wait(), 2)
+    assert stream.subscriber is None and not task.done()
+    progress.finish.set()
+    await asyncio.wait_for(task, 5)
+    socket.send.assert_awaited_once()
+    assert json.loads(socket.send.await_args.args[0]) == {"text": "second"}
+    assert progress.artifact.read_text(encoding="utf-8") == "done"
+    assert progress.calls == 1 and stream.status == "completed"
+    gap = await Socket().request(server, "chat.reattach", cursor=1)
+    assert not gap.ok and gap.payload["code"] == "REPLAY_GAP"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["chat.status", "chat.reattach"])
+async def test_control_requires_original_workspace_and_user(scenario, method):
+    server, _, progress = scenario
+    identity = {"workspace_key": "workspace", "metadata": {"user_id": "user"}}
+    await server._handle_message(Socket(), message(**identity), asyncio.Lock())
+    await asyncio.wait_for(progress.started.wait(), 2)
+    for missing in identity:
+        partial = identity.copy()
+        del partial[missing]
+        denied = await Socket().request(server, method, **partial)
+        assert not denied.ok and denied.payload["code"] == "NOT_FOUND"
+    result = await Socket().request(server, method, workspace_key="workspace", user_id="user")
+    assert result.ok and result.payload["status"] == "running"
 
 
 @pytest.mark.asyncio
