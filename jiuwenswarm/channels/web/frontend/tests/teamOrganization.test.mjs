@@ -1899,6 +1899,31 @@ test('periodic refresh is deduplicated while pending and timers are removed when
   }
 });
 
+for (const persistent of [false, true]) {
+  test(`organization snapshot timeout retries once, persistent=${persistent}`, async () => {
+    let attempts = 0;
+    await withOrganizationPanel(
+      (method) => {
+        if (method === 'team.list') return ownerList;
+        if (method !== 'org.snapshot') return { agentGroups: [] };
+        attempts += 1;
+        if (attempts === 1 || persistent) throw Object.assign(new Error('timeout'), { code: 'REQUEST_TIMEOUT' });
+        return boundSnapshot;
+      },
+      async () => {
+        assert.equal(attempts, 2);
+        const error = document.querySelector('[data-testid="team-area-org-info-error"]');
+        if (persistent) {
+          assert.equal(error?.textContent, 'timeout');
+        } else {
+          assert.equal(error, null);
+          assert.ok(document.querySelector('[data-testid="team-area-org-info-org-name"]'));
+        }
+      },
+    );
+  });
+}
+
 test('periodic refresh after an error keeps the error banner visible until retry succeeds', async () => {
   const originalInterval = globalThis.setInterval;
   const originalClearInterval = globalThis.clearInterval;
