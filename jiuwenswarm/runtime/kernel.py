@@ -357,6 +357,13 @@ class ResourceKernel:
             await self._drain_disposals()
         return lease
 
+    @property
+    def closed(self) -> bool:
+        """Whether ``close()`` already retired this kernel for good."""
+
+        return self._closed
+
+
     async def close(self) -> None:
         """Called by the application owner after all session leases drain."""
         with self._lock:
@@ -426,10 +433,26 @@ class ResourceKernel:
 
 
 _PROCESS_KERNEL = ResourceKernel()
+_PROCESS_KERNEL_LOCK = threading.Lock()
 
 
 def process_kernel() -> ResourceKernel:
-    return _PROCESS_KERNEL
+    """Return the process kernel, replacing one a shutdown already closed.
+
+    ``close()`` is terminal for a kernel instance, and the worker shutdown path
+    closes this process-wide singleton. A shutdown inside a live process (a
+    restarted worker, or one test draining a worker another test still shares)
+    used to leave every later caller with ``RuntimeError: Kernel is closed`` for
+    the rest of the process (#8014).
+    """
+    global _PROCESS_KERNEL
+    kernel = _PROCESS_KERNEL
+    if not kernel.closed:
+        return kernel
+    with _PROCESS_KERNEL_LOCK:
+        if _PROCESS_KERNEL.closed:
+            _PROCESS_KERNEL = ResourceKernel()
+        return _PROCESS_KERNEL
 
 
 def canonical_path(path: str | os.PathLike[str]) -> str:
