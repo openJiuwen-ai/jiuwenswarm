@@ -1089,6 +1089,7 @@ generated: true
 | [B_20261214_1931_session-equipment-stateless](runtime/B_20261214_1931_session-equipment-stateless.md) | B | 默认 MCP 配置查询产生未命名会话 | kdgmpw | 无独立 D：恢复默认配置接口已有的无状态语义。 |
 
 <a id="module-jiuwenswarm-runtime-session"></a>
+| [B_20261216_1159_team-request-stream-outcome](jiuwenswarm/server/runtime/session/B_20261216_1159_team-request-stream-outcome.md) | B | 团队业务请求交付终止性错误后误记成功 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D-20261207-1057-session-execution-state-boundaries/design.md) |
 
 ## jiuwenswarm/runtime/session
 
@@ -1255,6 +1256,7 @@ generated: true
 | [B_20261211_1518_auto-follows-instruction-span](jiuwenswarm/enterprise/config/B_20261211_1518_auto-follows-instruction-span.md) | B | auto 跟随本轮指令段，材料不决定回复语言 | whds5279 | 无独立 D：无独立 D。接替 B_20261209_2119 中 auto 跟随 content 的现行语义；25% 检测规则仍以 B_20261201_2100 为准，本记录只改无锁调用方传入的字符串。 |
 | [B_20261212_1634_ptc-code-adapter-composition](jiuwenswarm/B_20261212_1634_ptc-code-adapter-composition.md) | B | PTC Code 模式懒初始化丢失 PTCRail | yangzequ | [D-20261202-1105-ptc-mode](../designs/active/D-20261202-1105-ptc-mode/design.md) |
 
+| [B_20261216_1159_team-request-stream-outcome](jiuwenswarm/server/runtime/session/B_20261216_1159_team-request-stream-outcome.md) | B | 团队业务请求交付终止性错误后误记成功 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D-20261207-1057-session-execution-state-boundaries/design.md) |
 <a id="module-jiuwenswarm-server-runtime-assets"></a>
 
 ## jiuwenswarm/server/runtime/assets
