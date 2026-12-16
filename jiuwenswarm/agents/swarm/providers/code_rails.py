@@ -151,6 +151,15 @@ class CodeRuntimePromptInput(ConstructionInput):
         attr="project_dir",
         description="Resolved user project directory.",
     )
+    task_workspace_root: str | None = context_field(
+        attr="task_workspace_root", description="Shared task root for a projectless team.",
+    )
+    team_outputs_dir: str | None = context_field(
+        attr="team_outputs_dir", description="Final deliverables shared by the team.",
+    )
+    member_workspace_root: str | None = context_field(
+        resolver=_workspace_root, description="Member-private SDK workspace.",
+    )
 
 
 @harness_element(
@@ -173,7 +182,16 @@ def build_code_runtime_prompt(params: dict[str, Any], ctx: SwarmBuildContext) ->
         # regular team profile; otherwise mode falls back to "unknown".
         rail.set_mode(ctx.mode)
         rail.set_session_id(ctx.session_id)
-        rail.set_runtime_paths(cwd=inp.project_dir, project_dir=inp.project_dir)
+        # Match the SDK's default shell cwd. Its private workspace remains separate.
+        work = None if inp.project_dir else ctx.resolve_member_work_dir()
+        rail.set_runtime_paths(
+            cwd=inp.project_dir or work or inp.member_workspace_root,
+            project_dir=inp.project_dir,
+            workspace_dir=inp.member_workspace_root,
+            task_workspace_root=inp.task_workspace_root if work else None,
+            task_work_dir=work,
+            task_outputs_dir=inp.team_outputs_dir if work else None,
+        )
         return rail
     except Exception as exc:
         logger.warning("[swarm.code_runtime_prompt] create failed: %s", exc)
