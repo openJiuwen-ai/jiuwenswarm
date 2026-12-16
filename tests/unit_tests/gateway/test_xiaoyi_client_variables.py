@@ -750,7 +750,7 @@ async def test_ask_user_question_prompt_and_resume(cfg_file, workspace):
         assert q["multi_select"] is False
         assert q["text_input"] == {
             "enabled": True,
-            "placeholder": "也可输入其他内容",
+            "placeholder": "其他补充…",
             "required": False,
         }
         assert q["options"][0] == {"label": "本次允许"}
@@ -2166,7 +2166,7 @@ def test_build_ask_user_command_payload_shape():
     # 有选项 → 自由文本为选填补充
     assert q["text_input"] == {
         "enabled": True,
-        "placeholder": "也可输入其他内容",
+        "placeholder": "其他补充…",
         "required": False,
     }
 
@@ -2212,7 +2212,7 @@ def test_build_ask_user_command_payload_shape():
     assert questions[0]["options"] == []
     assert questions[0]["text_input"] == {
         "enabled": True,
-        "placeholder": "请输入内容",
+        "placeholder": "请输入…",
         "required": True,
     }
     assert questions[0]["question_id"] == "call_001"

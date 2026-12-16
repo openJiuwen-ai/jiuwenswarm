@@ -445,6 +445,11 @@ def test_build_multi_questions_ignores_string_options():
 
     assert len(questions) == 1
     assert questions[0]["options"] == []
+    assert questions[0]["text_input"] == {
+        "enabled": True,
+        "placeholder": "请输入…",
+        "required": True,
+    }
 
 
 def test_task_tool_resume_interrupt_is_not_rendered_as_ask_user_question():
@@ -497,7 +502,7 @@ def test_ask_user_plain_query_without_tool_context_still_converts():
     assert result["questions"][0]["question"] == "请选择语言"
 
 
-def test_build_multi_questions_appends_other_for_valid_options():
+def test_build_multi_questions_moves_other_into_text_input():
     from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
         _build_multi_questions,
     )
@@ -510,12 +515,18 @@ def test_build_multi_questions_appends_other_for_valid_options():
                 "options": [
                     {"label": "A", "description": "opt a"},
                     {"label": "B", "description": "opt b"},
+                    {"label": "Other", "description": "Custom input"},
                 ],
             }
         ]
     )
 
-    assert [opt["label"] for opt in questions[0]["options"]] == ["A", "B", "Other"]
+    assert [opt["label"] for opt in questions[0]["options"]] == ["A", "B"]
+    assert questions[0]["text_input"] == {
+        "enabled": True,
+        "placeholder": "其他补充…",
+        "required": False,
+    }
 
 
 def test_build_multi_questions_preserves_tool_metadata_for_permission_cards():
