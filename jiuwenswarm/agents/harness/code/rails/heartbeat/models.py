@@ -178,7 +178,12 @@ class HeartbeatSchedule:
         return d
 
     @staticmethod
-    def from_dict(data: dict[str, Any], *, default_timezone: str = DEFAULT_TIMEZONE, check_calendar: bool = True) -> "HeartbeatSchedule":
+    def from_dict(
+        data: dict[str, Any],
+        *,
+        default_timezone: str = DEFAULT_TIMEZONE,
+        check_calendar: bool = True,
+    ) -> "HeartbeatSchedule":
         if not isinstance(data, dict):
             raise ValueError("schedule must be object")
         stype = str(data.get("type") or "").strip()
