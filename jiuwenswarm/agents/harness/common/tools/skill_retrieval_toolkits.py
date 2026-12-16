@@ -301,8 +301,14 @@ class SkillRetrievalToolkit:
             layout=self._environment.artifact.layout, index_state=self._frozen_prompt_snapshot.index_state,
         )
         self._auto_build_result: dict[str, Any] | None = None
-        if auto_build_index and consume_index and self._candidate_scale == "large":
-            self._start_background_index_build()
+        self._auto_build_check: asyncio.Task | None = None
+        if auto_build_index and self._index_enabled:
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                logger.warning("Unable to schedule Skill taxonomy without a host event loop")
+            else:
+                self._auto_build_check = loop.create_task(self._start_background_index_build())
 
     @property
     def runtime(self) -> SymphonyRuntime:
@@ -402,41 +408,46 @@ class SkillRetrievalToolkit:
         manager = self._ability_manager() if self._ability_manager is not None else None
         return await mcp_candidates(self._config, self._environment, manager)
 
-    def _start_background_index_build(self) -> None:
+    async def _start_background_index_build(self) -> None:
         from jiuwenswarm.runtime.symphony.service import get_swarm_symphony_service
         from jiuwenswarm.runtime.symphony.skill_retrieval import SkillTaxonomyRuntime
 
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            logger.warning("Unable to schedule Skill taxonomy without a host event loop")
-            return
-        model = None
-        try:
-            model = get_swarm_symphony_service().runtime().model
-        except (RuntimeError, ValueError) as exc:
-            if not self._config.retrieval.index_build.task.allow_fallback_tree:
-                self._auto_build_result = {"success": False, "result": str(exc),
-                                           "data": {"state": "failed"}}
-                logger.warning("Unable to resolve the host model for Skill taxonomy: %s", exc)
-                return
         roots = configured_skill_roots(self._config)
-        runtime = SkillTaxonomyRuntime(
-            config=self._config, model=model,
-            disabled_capability_ids=lambda: disabled_skills_from_directories(roots),
-            source_by_id=lambda: skill_sources_from_directories(roots),
-        )
-        if runtime.status().get("fresh"):
-            return
+
+        def taxonomy_runtime(model=None):
+            return SkillTaxonomyRuntime(
+                config=self._config, model=model,
+                disabled_capability_ids=lambda: disabled_skills_from_directories(roots),
+                source_by_id=lambda: skill_sources_from_directories(roots),
+            )
+
         try:
+            status = await asyncio.to_thread(taxonomy_runtime().status)
+            if not status.get("build_supported") or status.get("status") == "running":
+                return
+            model = None
+            try:
+                model = get_swarm_symphony_service().runtime().model
+            except (RuntimeError, ValueError):
+                if not self._config.retrieval.index_build.task.allow_fallback_tree:
+                    raise
+            runtime = taxonomy_runtime(model)
+            if status.get("fresh"):
+                # A model-free status only compares inventory and configuration.
+                if model is None or (await asyncio.to_thread(runtime.status)).get("fresh"):
+                    return
             self._auto_build_result = runtime.start_build()
-        except RuntimeError:
-            logger.warning("Unable to schedule Skill taxonomy on a host event loop", exc_info=True)
+        except Exception as exc:
+            logger.warning("Unable to schedule Skill taxonomy: %s", exc)
+            self._auto_build_result = {"success": False, "result": str(exc),
+                                       "data": {"state": "failed"}}
 
     def close(self) -> None:
         if self._closed:
             return
         self._closed = True
+        if self._auto_build_check is not None and not self._auto_build_check.done():
+            self._auto_build_check.cancel()
         self.runtime.retrieval.close_search()
         try:
             loop = asyncio.get_running_loop()

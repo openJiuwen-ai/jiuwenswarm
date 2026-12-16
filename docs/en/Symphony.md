@@ -152,31 +152,17 @@ See [Skills](Skills.md) for installation methods.
 
 ### 2. Enable Skill Retrieval
 
-Open:
+In **Settings → Agent → Skills**, enable **Automatic Skill Retrieval**, save your settings, and start a new session. The corresponding setting is `symphony.retrieval.enabled`.
 
-```text
-Left sidebar -> Configuration -> Skill Retrieval
-```
-
-Enable **Skill Retrieval** and save the configuration.
-
-When the switch is disabled, JiuwenSwarm does not register retrieval tools or inject skill-tree guidance. The system returns to the original skill workflow.
+Turning off this switch disables classification index builds. To stop new sessions from using the index, set `symphony.retrieval.use_existing_index` to `false`. This also disables automatic builds in sessions. Graph builds can still trigger an index build.
 
 ### 3. Build the skill index
 
-Open:
+The system estimates the combined token count of the names and descriptions of skills and available experts in the configured inventory. Index builds become eligible when that total reaches the candidate budget (1% of the context window by default). Empty expert directories add no tokens. Experts can bring the total to the threshold even when every skill fits in the session prompt.
 
-```text
-Left sidebar -> Skills -> Skill Index -> Build Index
-```
+In the personal edition, choose **Incremental build** or **Full build** under **Skills → Skill Graph**. Below the budget, both actions build the graph, skip the classification index, and preserve any existing index. When index use is enabled, new sessions also check the same budget in the background and build or reuse the index as needed.
 
-The build scans installed skills, reads names, descriptions, and `SKILL.md`, then writes a local skill-tree index. After a successful build, the same index is reused; it does not need to be rebuilt on every startup.
-
-Rebuild when:
-
-- Skills were installed, uninstalled, or heavily modified.
-- The UI reports that the index is missing, stale, or failed.
-- Build settings such as root categories or max tree depth changed.
+Consider rebuilding after installing, removing, or extensively editing skills, or changing settings such as tree depth. The build reads skill names, descriptions, and `SKILL.md` files. Subsequent sessions can reuse the local index.
 
 ### 4. Build the skill graph
 
@@ -432,15 +418,9 @@ Possible reasons:
 
 You can make the intent explicit: "Please prioritize currently installed skills for this task."
 
-### Why does the tool say the index is missing?
+### Why is the classification index missing after a graph build?
 
-Open:
-
-```text
-Skills -> Skill Index -> Build Index
-```
-
-Retry the task after the build finishes.
+Check whether **Automatic Skill Retrieval** is enabled. If the combined skill and expert metadata falls below the budget, the system skips the index even for a full graph build.
 
 ### Why does the skill index build take time?
 

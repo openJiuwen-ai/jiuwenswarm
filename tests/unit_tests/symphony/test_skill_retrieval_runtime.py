@@ -252,7 +252,77 @@ def test_actual_model_supplies_only_missing_context_defaults(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_mixed_taxonomy_build_and_discovery_use_installed_manifest_paths(tmp_path, monkeypatch):
+@pytest.mark.parametrize("expert_count", [0, 1])
+async def test_small_shared_taxonomy_skips_models_and_publication(tmp_path, monkeypatch, expert_count):
+    from jiuwenswarm.common import config as common_config
+    from jiuwenswarm.runtime.symphony import service
+    from jiuwenswarm.server.runtime.skill.skill_manager import SkillManager
+
+    config = config_for(tmp_path, context=100_000)
+    skills, experts = tmp_path / "skills", tmp_path / "experts"
+    write_skill(skills, "ledger")
+    experts.mkdir()
+    if expert_count:
+        package = experts / "audit"
+        package.mkdir()
+        (package / "manifest.json").write_text(json.dumps({
+            "package_type": "agent_template", "name": "audit", "description": "Audit ledgers",
+        }))
+    config["symphony"]["capability"]["sources"].append({"type": "expert", "root": str(experts)})
+    monkeypatch.setattr(common_config, "get_config", lambda: config)
+    monkeypatch.setattr(service, "get_swarm_symphony_service", lambda: pytest.fail("unexpected build model lookup"))
+    manager = SkillManager(workspace_dir=str(tmp_path))
+    current = await manager.handle_skills_retrieval_status({})
+    assert current["candidate_scale"] == "small" and not current["build_supported"]
+    assert (await manager.handle_skills_retrieval_index_build({}))["error_code"] == "skill_index_not_needed"
+    params = {"_session_profile": {"enabled": True, "candidate_scale": "large"}}
+    status = await manager.handle_skills_retrieval_status(params)
+    assert status["candidate_scale"] == "large" and not status["build_supported"]
+    for force in (False, True):
+        result = await manager.handle_skills_retrieval_index_build({**params, "force": force})
+        assert result["error_code"] == "skill_index_not_needed" and not result["success"]
+        assert result["effective_strategy"] == status["effective_strategy"]
+
+    toolkit = SkillRetrievalToolkit(skill_directories=[skills], config_base=config, auto_build_index=True)
+    try:
+        await toolkit._auto_build_check
+        assert toolkit.auto_build_result is None
+        assert manager._skill_taxonomy_runtime().status()["status"] == "idle"
+        assert not (tmp_path / "runtime").exists()
+    finally:
+        await toolkit.aclose()
+
+
+@pytest.mark.asyncio
+async def test_closing_toolkit_during_budget_check_skips_build(tmp_path, monkeypatch):
+    from jiuwenswarm.runtime.symphony import service
+
+    config = config_for(tmp_path)
+    skills = tmp_path / "skills"
+    write_skill(skills, "ledger")
+    checking, release = Event(), Event()
+
+    def status(_runtime):
+        checking.set()
+        assert release.wait(5)
+        return {"build_supported": True, "fresh": False}
+
+    monkeypatch.setattr(SkillTaxonomyRuntime, "status", status)
+    monkeypatch.setattr(service, "get_swarm_symphony_service", lambda: pytest.fail("unexpected build model lookup"))
+    toolkit = SkillRetrievalToolkit(skill_directories=[skills], config_base=config, auto_build_index=True)
+    try:
+        assert await asyncio.to_thread(checking.wait, 5)
+        await toolkit.aclose()
+        assert toolkit._auto_build_check.cancelled()
+        assert toolkit.auto_build_result is None
+    finally:
+        release.set()
+        await toolkit.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("automatic", [False, True])
+async def test_mixed_taxonomy_build_and_discovery_use_installed_manifest_paths(tmp_path, monkeypatch, automatic):
     from openjiuwen.core.runner import Runner
     from openjiuwen.core.single_agent.ability_manager import AbilityManager
 
@@ -261,7 +331,7 @@ async def test_mixed_taxonomy_build_and_discovery_use_installed_manifest_paths(t
     from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
     from jiuwenswarm.server.runtime.skill.skill_manager import SkillManager
 
-    config = config_for(tmp_path, context=100_000)
+    config = config_for(tmp_path, context=2_000)
     config["symphony"]["retrieval"]["use_existing_index"] = True
     skills, configured, outside = (tmp_path / name for name in ("skills", "configured-experts", "outside"))
     write_skill(skills, "ledger")
@@ -300,12 +370,27 @@ async def test_mixed_taxonomy_build_and_discovery_use_installed_manifest_paths(t
     manager = SkillManager(workspace_dir=str(tmp_path))
     status = await manager.handle_skills_retrieval_status({})
     assert status["candidate_scale"] == "small" and status["build_supported"]
-    started = await manager.handle_skills_retrieval_index_build({})
-    assert started["success"] and started["background"]
     runtime = manager._skill_taxonomy_runtime()
+    if automatic:
+        trigger = SkillRetrievalToolkit(skill_directories=[skills], config_base=config, auto_build_index=True)
+        try:
+            await trigger._auto_build_check
+            assert trigger.auto_build_result["success"]
+            build_id = trigger.auto_build_result["data"]["build_id"]
+        finally:
+            await trigger.aclose()
+    else:
+        started = await manager.handle_skills_retrieval_index_build({})
+        assert started["success"] and started["background"]
+        build_id = started["build_id"]
     assert (await finished(runtime))["status"] == "success"
-    status = await manager.handle_skills_retrieval_status({"build_id": started["build_id"]})
+    status = await manager.handle_skills_retrieval_status({"build_id": build_id})
     assert status["fresh"] and status["indexed_count"] == 1
+
+    config["symphony"]["retrieval"]["prompt"]["context_window_tokens"] = 100_000
+    skipped = await manager.handle_skills_retrieval_index_build({"force": True})
+    assert skipped["error_code"] == "skill_index_not_needed"
+    assert (await manager.handle_skills_retrieval_status({}))["version"] == status["version"]
 
     abilities = AbilityManager()
     toolkit = SkillRetrievalToolkit(skill_directories=[skills], config_base=config, session_scope="mixed-taxonomy-test")
@@ -417,7 +502,6 @@ async def test_global_build_excludes_session_overlay_and_session_revision_stays_
     from jiuwenswarm.runtime.symphony import service
 
     config = config_for(tmp_path)
-    config["symphony"]["retrieval"]["prompt"] = {}
     root = tmp_path / "skills"
     overlay = tmp_path / "session-skills"
     write_skill(root, "alpha", "Alpha display name")
@@ -443,6 +527,7 @@ async def test_global_build_excludes_session_overlay_and_session_revision_stays_
     runtime = SkillTaxonomyRuntime(config=load_symphony_config(config), source_by_id={"alpha": "installed-local"})
     new_toolkit = None
     try:
+        await toolkit._auto_build_check
         assert toolkit.auto_build_result["success"]
         assert toolkit.settings.prompt.context_window_tokens == 200
         assert toolkit.candidate_budget_tokens == 2
@@ -999,6 +1084,7 @@ async def test_auto_build_never_publishes_session_overlay_denials_or_provenance(
     try:
         expected = {"beta"} if overlay_disabled else {"alpha", "beta", "overlay-only"}
         assert {item.worker_id for item in toolkit.current_records()} == expected
+        await toolkit._auto_build_check
         assert toolkit.auto_build_result["success"]
         assert (await finished(runtime))["status"] == "success"
         manifest = json.loads((tmp_path / "runtime" / "tree" / "index" / "manifest.json").read_text())
