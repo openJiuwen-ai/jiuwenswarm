@@ -73,6 +73,10 @@
   background-color: var(--color-surface-workspace-layer);
 }
 
+.chat-workspace .chat-layout__surface--draft {
+  background: var(--effect-new-conversation-background) center / 100% 100% no-repeat;
+}
+
 .single-agent-surface {
   position: relative;
   display: flex;

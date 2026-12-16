@@ -53,6 +53,8 @@ try {
     vite.ssrLoadModule('/src/components/ui/Toast/toastStore.ts'),
     vite.ssrLoadModule('/src/features/designer/designerStore.ts'),
     vite.ssrLoadModule('/src/assets/providers/index.ts'),
+    vite.ssrLoadModule('/src/services/nativeWorkspaceStorage.ts'),
+    vite.ssrLoadModule('/src/multi-session/state/modelSelectionActions.ts'),
   ]);
 } finally {
   await vite.close();
@@ -70,7 +72,7 @@ const [
   { useAuthStore },
   { useChatStore },
   { default: CronPanel },
-  { webClient },
+  { nativeConnections, webClient },
   { buildConversationModelPayload },
   { registerCreatedConversation, resetNewConversationRuntime, forgetCreatedConversation },
   {
@@ -95,6 +97,8 @@ const [
   { toast, toastStore, TOAST_EXIT_ANIMATION_MS },
   { useDesignerStore },
   { getModelLogoUrl },
+  { setWorkspaceContext },
+  { selectConversationModel },
 ] = modules;
 
 const resources = Object.fromEntries(
@@ -127,7 +131,7 @@ const initialForm = {
   enabled: true,
 };
 
-async function withFixture(run, language = 'en') {
+async function withFixture(run, language = 'en', translations = resources) {
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
     url: 'http://localhost/',
   });
@@ -172,7 +176,7 @@ async function withFixture(run, language = 'en') {
   // 需要活动开着的用例在 run 里自己改。
   useAuthStore.setState({ initialized: true, enabled: false, islogin: false, campaignState: 'off' });
   const i18n = i18next.createInstance();
-  await i18n.init({ lng: language, resources, initImmediate: false, showSupportNotice: false });
+  await i18n.init({ lng: language, resources: translations, initImmediate: false, showSupportNotice: false });
   const root = createRoot(document.getElementById('root'));
   const byId = (id) => document.querySelector(`[data-testid="${id}"]`);
   const mount = async (...children) =>
@@ -338,6 +342,259 @@ for (const props of [{ includeModelGroups: false }, { allowModelGroups: false, i
     });
   });
 }
+
+test('chat selector separates matching model IDs and preserves an unavailable local inference choice', async () => {
+  await withFixture(async ({ mount, click, byId }) => {
+    const shared = { model_id: 'same', model_name: 'same', alias: 'Example' };
+    const reference = 'native_' + 'a'.repeat(64);
+    const local = { id: 'local', transport: 'local', models: [shared], modelGroups: [] };
+    const remote = { id: 'device', transport: 'ws', modelGroups: [],
+      models: [{ ...shared, local_model_id: reference }, { model_id: 'other', model_name: 'other' }] };
+    const original = { serviceFor: nativeConnections.serviceFor, modelMenuSources: nativeConnections.modelMenuSources };
+    nativeConnections.serviceFor = (key) => key === 'device:new' ? remote : local;
+    nativeConnections.modelMenuSources = (key) => key === 'device:new'
+      ? [remote, { ...local, disabledReason: 'differentLocation' }] : [remote, local];
+    const trigger = () => byId('chat-panel-model-selector-trigger');
+    const label = () => byId('chat-panel-model-selector-label').textContent;
+    const menu = () => byId('chat-panel-model-selector-menu');
+    const headers = () => [...menu().querySelectorAll('.model-select__section-header')].map((node) => node.textContent);
+    const expected = ['Limited-time Free Models', 'Configured Models', 'Remote · device'];
+    useAuthStore.setState({ enabled: true, initialized: true, islogin: false, campaignState: 'active' });
+    const store = useSessionStore.getState();
+    try {
+      store.ensureRuntime('new');
+      store.ensureRuntime('device:new');
+      await mount(createElement(ChatModelSelector, { sessionId: 'new' }));
+      assert.equal(label(), 'Example');
+      await click(trigger());
+      assert.deepEqual(headers(), expected);
+      assert.equal(byId('chat-panel-model-selector-free-cta').disabled, false);
+      assert.equal(menu().querySelector('[data-source="device"][data-variant="other"]').disabled, true);
+      await click(menu().querySelector('[data-source="device"]'));
+      assert.equal(label(), 'Remote · Example');
+      const selection = { type: 'model', id: reference };
+      assert.deepEqual(store.getOutgoingModelParams('new'), { model_selection: selection });
+      await mount(createElement(ChatModelSelector, { sessionId: 'device:new' }));
+      await click(trigger());
+      assert.deepEqual(headers(), expected);
+      assert.deepEqual([...menu().querySelectorAll('[aria-checked="true"]')].map((node) => node.dataset.source), ['device']);
+      assert.equal(menu().querySelector('[data-source="local"]').disabled, true);
+      let requested = false;
+      window.addEventListener('jiuwen:auth-required', () => { requested = true; }, { once: true });
+      await click(byId('chat-panel-model-selector-free-cta'));
+      assert.equal(requested, true);
+      await click(trigger());
+      let settings;
+      window.addEventListener('jiuwen:settings-module', (event) => { settings = event.detail; }, { once: true });
+      await click(byId('chat-panel-model-selector-add'));
+      assert.equal(settings, 'models');
+      await click(trigger());
+      await click(menu().querySelector('[data-source="device"]'));
+      assert.deepEqual(store.getOutgoingModelParams('device:new'), { model_selection: { type: 'model', id: 'same' } });
+      nativeConnections.modelMenuSources = () => [local, { ...remote, disabledReason: 'offline' }];
+      await act(async () => store.refreshDraftModels('new', local.models, []));
+      await mount(createElement(ChatModelSelector, { sessionId: 'new' }));
+      assert.equal(label(), 'Remote model unavailable');
+      assert.deepEqual(store.getRuntime('new').selectedModelSelection, selection);
+      assert.throws(() => store.getOutgoingModelParams('new'));
+      await click(trigger());
+      assert.equal(headers().at(-1), 'Remote · device · Disconnected');
+      assert.equal(menu().querySelector('[data-source="device"]').disabled, true);
+      await click(menu().querySelector('[data-source="local"]'));
+      assert.deepEqual(store.getOutgoingModelParams('new'), { model_selection: { type: 'model', id: 'same' } });
+    } finally {
+      Object.assign(nativeConnections, original);
+    }
+  });
+});
+
+test('explicit choices on a saved chat become the next draft preference, including name-only free models', async (t) => {
+  await withFixture(async ({ mount, click, byId }) => {
+    const reference = 'native_' + 'c'.repeat(64);
+    const local = { id: 'local', transport: 'local', modelGroups: [], models: [
+      { model_id: 'one', model_name: 'configured' }, { model_name: 'free', is_free: true },
+    ] };
+    const remote = { id: 'device', modelGroups: [], models: [
+      { model_id: 'one', model_name: 'configured', local_model_id: reference },
+    ] };
+    t.mock.method(nativeConnections, 'serviceFor', () => local);
+    t.mock.method(nativeConnections, 'modelMenuSources', () => [remote, local]);
+    t.mock.method(webClient, 'request', async () => ({}));
+    await mount(createElement(ChatModelSelector, { sessionId }));
+    const store = useSessionStore.getState();
+    for (const [selector, expected] of [
+      ['[data-source="device"]', { model_selection: { type: 'model', id: reference } }],
+      ['[data-source="local"][data-variant="free"]', { model_name: 'free' }],
+      ['[data-source="local"][data-variant="one"]', { model_selection: { type: 'model', id: 'one' } }],
+    ]) {
+      await click(byId('chat-panel-model-selector-trigger'));
+      await click(byId('chat-panel-model-selector-menu').querySelector(selector));
+      await act(() => {
+        store.removeRuntime('new');
+        store.ensureRuntime('new');
+      });
+      assert.deepEqual(store.getOutgoingModelParams('new'), expected);
+    }
+  });
+});
+
+test('one manual model preference follows both draft locations without remembering automatic choices', async (t) => {
+  await withFixture(async ({ mount, click, byId }) => {
+    const reference = 'native_' + 'd'.repeat(64);
+    const local = { id: 'local', transport: 'local', modelGroups: [], models: [
+      { model_id: 'same', model_name: 'name', alias: 'Configured' },
+      { model_name: 'name', alias: 'Free', is_free: true },
+    ] };
+    const device = { id: 'device', modelGroups: [], models: [
+      { model_id: 'first', model_name: 'name' },
+      { model_id: 'same', model_name: 'name', local_model_id: reference },
+    ] };
+    t.mock.method(nativeConnections, 'serviceFor', (id) => id.startsWith('device:') ? device : local);
+    t.mock.method(nativeConnections, 'modelMenuSources', (id) => id.startsWith('device:')
+      ? [device, { ...local, disabledReason: 'differentLocation' }] : [device, local]);
+    const store = useSessionStore.getState();
+    const signIn = (accountId) => setWorkspaceContext({
+      owner: { packageId: 'test', accountId, services: [{ id: 'local' }, { id: 'device', endpoint: 'one' }] },
+      defaultConnection: 'device',
+    });
+    const start = async (id) => {
+      await act(() => resetNewConversationRuntime({ mode: 'agent' }, id));
+      await mount(createElement(ChatModelSelector, { sessionId: id }));
+    };
+    const pick = async (source, id) => {
+      await click(byId('chat-panel-model-selector-trigger'));
+      await click(byId('chat-panel-model-selector-menu').querySelector(
+        `[data-source="${source}"][data-variant="${id}"]`,
+      ));
+    };
+    const chosen = (id) => store.getOutgoingModelParams(id).model_selection?.id;
+    const remote = 'device:new';
+    t.after(() => setWorkspaceContext());
+    signIn('A');
+    await start('new');
+    await pick('local', 'same');
+    device.disabledReason = 'catalogPending';
+    await start(remote);
+    assert.throws(() => chosen(remote));
+    delete device.disabledReason;
+    await act(() => store.refreshDraftModels(remote, device.models, []));
+    assert.equal(chosen(remote), 'first');
+    await start('new');
+    assert.equal(chosen('new'), 'same');
+    await pick('local', 'name');
+    await start(remote);
+    await start('new');
+    assert.equal(byId('chat-panel-model-selector-label').textContent, 'Free');
+    assert.deepEqual(store.getOutgoingModelParams('new'), { model_name: 'name' });
+    await start(remote);
+    await pick('device', 'same');
+    await start('new');
+    assert.equal(chosen('new'), reference);
+    device.disabledReason = 'catalogFailed';
+    await start('new');
+    assert.throws(() => chosen('new'));
+    delete device.disabledReason;
+    await act(() => store.refreshDraftModels('new', local.models, []));
+    assert.equal(chosen('new'), reference);
+    await act(() => store.setSelectedModelSelection(sessionId, { type: 'model', id: 'same' }));
+    await start(remote);
+    assert.equal(chosen(remote), 'same');
+    signIn('B');
+    await start(remote);
+    assert.equal(chosen(remote), 'first');
+    signIn('A');
+    await start('new');
+    assert.equal(chosen('new'), reference);
+  });
+});
+
+test('a rejected picker action leaves the saved chat and new draft on the accepted model', async (t) => {
+  await withFixture(async ({ mount, click, byId }) => {
+    const local = { id: 'local', modelGroups: [], models: [{ model_id: 'l1', model_name: 'one' }] };
+    const remote = { id: 'device', modelGroups: [], models: [
+      { model_id: 'r1', model_name: 'one', local_model_id: 'native_' + 'e'.repeat(64) },
+    ] };
+    t.mock.method(nativeConnections, 'serviceFor', () => local);
+    t.mock.method(nativeConnections, 'modelMenuSources', () => [remote, local]);
+    t.mock.method(webClient, 'request', async () => { throw new Error('CONVERSATION_BUSY'); });
+    const store = useSessionStore.getState();
+    store.setSelectedModelSelection(sessionId, { type: 'model', id: 'l1' });
+    await mount(createElement(ChatModelSelector, { sessionId }));
+    await click(byId('chat-panel-model-selector-trigger'));
+    await click(byId('chat-panel-model-selector-menu').querySelector('[data-source="device"]'));
+    assert.ok(byId('chat-panel-model-selector-error'));
+    await act(() => resetNewConversationRuntime({ mode: 'agent' }));
+    for (const id of [sessionId, 'new']) assert.equal(store.getOutgoingModelParams(id).model_selection.id, 'l1');
+  });
+});
+
+test('late model receipts respect manual pick order, rejection and workspace changes', async (t) => {
+  await withFixture(async () => {
+    const local = { id: 'local', modelGroups: [], models: ['a', 'b', 'c'].map((id) =>
+      ({ model_id: id, model_name: id })) };
+    t.mock.method(nativeConnections, 'serviceFor', () => local);
+    t.mock.method(nativeConnections, 'modelMenuSources', () => [local]);
+    const replies = [];
+    t.mock.method(webClient, 'request', () => new Promise((resolve, reject) => {
+      replies.push({ resolve, reject });
+    }));
+    const store = useSessionStore.getState();
+    const pick = (id) => selectConversationModel(sessionId, { type: 'model', id });
+    const verify = (expected) => {
+      resetNewConversationRuntime({ mode: 'agent' });
+      for (const id of [sessionId, 'new']) assert.equal(store.getOutgoingModelParams(id).model_selection.id, expected);
+    };
+    const slow = pick('b');
+    const fast = pick('c');
+    replies[1].resolve({});
+    await fast;
+    replies[0].resolve({});
+    await slow;
+    verify('c');
+
+    const accepted = pick('b');
+    const rejected = pick('a');
+    replies[2].resolve({});
+    await accepted;
+    replies[3].reject(new Error('CONVERSATION_BUSY'));
+    await assert.rejects(rejected, /CONVERSATION_BUSY/);
+    verify('b');
+
+    const oldAccount = pick('c');
+    t.after(() => setWorkspaceContext());
+    setWorkspaceContext({ owner: { packageId: 'test', accountId: 'new', services: [] }, defaultConnection: 'local' });
+    store.setSelectedModelSelection(sessionId, { type: 'model', id: 'a' });
+    replies[4].resolve({});
+    await oldAccount;
+    verify('a');
+  });
+});
+
+test('multiple remote menus keep visible order and only the conversation owner can select its namesake', async () => {
+  await withFixture(async ({ mount, click, byId }) => {
+    const model = { model_id: 'shared', model_name: 'shared' };
+    const local = { id: 'local', modelGroups: [], models: [
+      { model_name: 'free', is_free: true },
+      { ...model, plan: 'coding_plan', vendor_key: 'zhipu' },
+    ], disabledReason: 'differentLocation' };
+    const a = { id: 'a', modelGroups: [], models: [model] };
+    const b = { ...a, id: 'b', disabledReason: 'differentLocation' };
+    await mount(createElement(ModelPicker, { catalog: a, menuSources: [b, local, a],
+      value: 'shared', selection: { type: 'model', id: 'shared' }, onChange() {} }));
+    assert.equal(byId('model-picker-label').textContent, 'a · shared');
+    await click(byId('model-picker-trigger'));
+    const menu = byId('model-picker-menu');
+    assert.deepEqual([...menu.querySelectorAll('.model-select__section-header')].map((node) => node.textContent),
+      ['限时免费模型', '已配置模型', '远端 · b', '远端 · a']);
+    assert.equal(byId('model-picker-free-cta'), null);
+    assert.equal(menu.querySelector('[data-variant="free"][role="menuitemradio"]').disabled, true);
+    assert.equal(menu.querySelector('[data-source="b"]').disabled, true);
+    assert.deepEqual([...menu.querySelectorAll('[aria-checked="true"]')].map((node) => node.dataset.source), ['a']);
+    await click(byId('model-picker-plan-option'));
+    assert.equal(byId('model-picker-plan-model-option').disabled, true);
+    assert.equal(byId('model-picker-plan-model-option').getAttribute('aria-checked'), 'false');
+  }, 'zh');
+});
 
 test('chat and scheduled tasks share the ordinary model catalog', async () => {
   await withFixture(async ({ mount, click, byId }) => {
@@ -1888,6 +2145,10 @@ for (const language of ['zh', 'en']) {
     const video = generationModel('video', 'video_gen');
     installGenerationApi(t, [video, generationModel('image', 'visual_gen')]);
     const copy = generationCopy(language);
+    const translations = structuredClone(resources);
+    // These two actions may have the same localized label; distinguish their keys in this fixture.
+    const chatLabel = 'chat-only model action';
+    translations[language].translation.chat.modelSelector.addModel = chatLabel;
     await withFixture(async ({ mount, click, byId }) => {
       resetGenerationStore();
       const targets = [];
@@ -1903,7 +2164,7 @@ for (const language of ['zh', 'en']) {
         assert.equal(byId('designer-model-selector-add'), null);
         assert.equal(byId('designer-generation-model-description'), null);
         assert.equal(add.textContent, copy.designer.modelConfiguration.addModel);
-        assert.notEqual(add.textContent, copy.chat.modelSelector.addModel);
+        assert.notEqual(add.textContent, chatLabel);
         assert.ok(add.classList.contains('model-select__add-btn'));
         assert.equal(add.getAttribute('data-variant'), tab);
         await click(add);
@@ -1911,7 +2172,7 @@ for (const language of ['zh', 'en']) {
         assert.deepEqual(targets.at(-1), tab === 'chat' ? 'models' : { moduleId: 'models', tabId: 'multimodal' });
         await click(byId('designer-model-selector-trigger'));
       }
-    }, language);
+    }, language, translations);
   });
 }
 
@@ -1934,4 +2195,39 @@ test('OpenCode Go endpoints stay out of the free Zen classifier and remain group
   ]).map((model) => model.model_id);
 
   assert.deepEqual(candidates, ['mdl_go']);
+});
+
+test('only the failed catalog offers retry and the recovered models appear in the open menu', async (t) => {
+  await withFixture(async ({ mount, click, byId }) => {
+    const local = { id: 'local', transport: 'local', models: [catalog[0]], modelGroups: [] };
+    const remote = { id: 'device', models: [], modelGroups: [], disabledReason: 'catalogFailed' };
+    const offline = { ...remote, id: 'other', disabledReason: 'offline' };
+    t.mock.method(nativeConnections, 'serviceFor', () => local);
+    t.mock.method(nativeConnections, 'modelMenuSources', () => [remote, offline, local]);
+    const load = t.mock.method(nativeConnections, 'loadModels', async () => {
+      remote.disabledReason = 'catalogPending';
+    });
+    const render = () => mount(createElement(ChatModelSelector, { sessionId: 'new' }));
+    const retry = () => byId('chat-panel-model-selector-retry-catalog');
+    const menu = () => byId('chat-panel-model-selector-menu');
+    await render();
+    await click(byId('chat-panel-model-selector-trigger'));
+    assert.equal(menu().querySelectorAll('[data-testid$="-retry-catalog"]').length, 1);
+    assert.equal(retry().textContent, 'Retry');
+    assert.equal(retry().getAttribute('aria-label'), 'Retry loading models for Remote · device');
+    await click(retry());
+    assert.deepEqual(load.mock.calls[0].arguments, ['device']);
+    await render();
+    assert.equal(retry(), null);
+    assert.match(menu().textContent, /Loading models/);
+    remote.disabledReason = 'catalogFailed';
+    await render();
+    await click(retry());
+    assert.deepEqual(load.mock.calls[1].arguments, ['device']);
+    remote.disabledReason = undefined;
+    remote.models = [{ model_id: 'one', model_name: 'one', local_model_id: 'native_' + 'd'.repeat(64) }];
+    await render();
+    assert.equal(retry(), null);
+    assert.equal(menu().querySelector('[data-source="device"][role="menuitemradio"]').disabled, false);
+  });
 });

@@ -19,8 +19,19 @@ const launchId = (() => {
   }
 })();
 
+const entryWindows = ipcRenderer.sendSync('desktop:has-entry-windows');
+const entryGate = !frontendOnly && ipcRenderer.sendSync('desktop:entry-gate:support');
 const desktopApi = Object.freeze({
   isElectron: true,
+  ...(entryWindows && { entryWindow: Object.freeze({
+    present: (target, lease) => invoke('desktop:entry-window:present', target, lease),
+  }) }),
+  ...(entryGate && { entryGate: Object.freeze({
+    activate: (target, behavior) => invoke('desktop:entry-gate:activate', target, behavior),
+    release: lease => invoke('desktop:entry-gate:release', lease),
+    control: (lease, action) => invoke('desktop:entry-gate:control', lease, action),
+    credentials: (lease, request) => invoke('desktop:entry-gate:credentials', lease, request),
+  }) }),
   presentation: Object.freeze({
     open: config => invoke('desktop:presentation:open', config),
     update: (key, payload) => invoke('desktop:presentation:update', key, payload),
@@ -45,6 +56,7 @@ const desktopApi = Object.freeze({
   launchId,
   apiBase: frontendOnly ? 'http://127.0.0.1:19000' : '',
   wsBase: frontendOnly ? 'ws://127.0.0.1:19000' : '',
+  retryWebUIStartup: frontendOnly ? undefined : () => invoke('desktop:retry-webui-startup'),
   minimizeWindow: () => invoke('desktop:minimize-window'),
   toggleFullscreenWindow: () => invoke('desktop:toggle-fullscreen-window'),
   closeWindow: () => invoke('desktop:close-window'),

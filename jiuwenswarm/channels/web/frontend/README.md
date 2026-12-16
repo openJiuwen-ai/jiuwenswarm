@@ -128,6 +128,17 @@ cd jiuwenswarm
 PORT=19000 python -m jiuwenswarm.api.app
 ```
 
+开发 WebUI 插件时，在仓库根目录运行 `uv run jiuwenswarm-app`，在前端目录的另一个终端运行 `npm run dev`。
+使用自定义工作区时，两个终端设置相同的 `JIUWENSWARM_DATA_DIR` 或 `JIUWENSWARM_HOME`。
+
+Vite 自动启动一个绑定到 `127.0.0.1` 动态端口的 Python 进程，提供 `/webui/current.json`、
+`/webui/releases/...` 和 `/extension-splash/hint`。页面在开场阶段检查候选，普通插件在首次配置就绪后加载。
+安装、启停插件或切换工作台页面时，页面重新检查当前清单。Vite 重启或退出时会关闭它启动的资源进程。
+入口插件通过 `/ws/webui-service` 登记本机和设备连接，这些 HTTP 请求和 WebSocket 连接由同一个 Python Web 进程处理。
+本机连接使用 `WEB_PORT` 指定的 Gateway，普通 `/ws` 连接仍由 Vite 直接转发到该 Gateway。
+如果已经单独运行 Web 服务，可在启动 Vite 前设置 `WORKSWARM_WEB_ACCESS_PORT`，由 Vite 将这些请求转发到指定的本机端口。
+自动启动的资源进程意外退出后，相关请求返回 HTTP 503。重启 Vite 可重新启动资源进程。
+
 ## 后端 API 要求
 
 前端依赖以下后端接口：

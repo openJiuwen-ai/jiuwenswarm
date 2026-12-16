@@ -36,6 +36,7 @@ function fixture(platform, frontendOnly = false) {
   const context = vm.createContext({
     app, path, fs: { mkdir: async () => {}, unlink: async () => {} }, mainWindow: null, applicationPresentation: null, isFrontendOnly: frontendOnly, VITE_DEV_MODE: false, hasCdp: false,
     browserTargetResolver: null, forceManagedBrowser: false, startupDiagnosticsDir: null,
+    entryWindows: null, restartRequested: false,
     desktopLockToken: 'isolated', BACKEND_HOST: '127.0.0.1', FRONTEND_HOST: '127.0.0.1',
     process: { platform, argv: ['workswarm'], execPath: 'workswarm',
       env: { JIUWENSWARM_DATA_DIR: 'isolated' }, kill(group, signal) {
@@ -87,12 +88,13 @@ function fixture(platform, frontendOnly = false) {
   });
   vm.runInContext([
     section('function serviceCommand(', 'function waitForTcp('),
-    section('function runToExit(', 'function prepareRuntimeWorkspace('),
+    section('function userWorkspaceDir()', 'function desktopWindowPreferencesPath()'),
+    section('function runToExit(', 'function watchBackendPair('),
     section('async function startBackendServices(', 'function forceStopServices('),
     section('async function restartBackendServices(', 'function watchRecoveryRestartRequests('),
     section("app.on('before-quit'", "app.on('activate'"),
   ].join('\n'), context);
-  context.prepareRuntimeWorkspace = () => context.runToExit('backend', ['--desktop-prepare-runtime-workspace']);
+  context.process.resourcesPath = '/package/resources';
   const quit = () => app.emit('before-quit', { preventDefault() {} });
   return { context, launches, helpers, exits, errors, quit, events,
     refuseWorker() { workerExit = 1; }, failGatewayStart() { gatewayStartFails = true; },
@@ -109,6 +111,95 @@ test('Electron selects the Swarm Gateway entry for development and packaged star
   const command = context.serviceCommand('gateway');
   assert.equal(command.command, 'uv');
   assert.deepEqual(Array.from(command.args), ['run', 'python', '-m', 'jiuwenswarm.channels.desktop.gateway_entry']);
+});
+
+test('The desktop and its services share the original WorkSwarm workspace', () => {
+  const { context } = fixture('darwin');
+  context.app.getPath = name => { assert.equal(name, 'home'); return '/system/home'; };
+  delete context.process.env.JIUWENSWARM_DATA_DIR;
+  assert.equal(context.userWorkspaceDir(), path.join('/system/home', '.jiuwenswarm'));
+  context.process.env.JIUWENSWARM_HOME = '/test/home';
+  assert.equal(context.userWorkspaceDir(), path.join('/test/home', '.jiuwenswarm'));
+  for (const override of [undefined, '/test/selected']) {
+    if (override) context.process.env.JIUWENSWARM_DATA_DIR = override;
+    assert.equal(context.userWorkspaceDir(), override || path.join('/test/home', '.jiuwenswarm'));
+    for (const service of ['web', 'agent', 'gateway']) {
+      const env = context.spawnService(service, ports).spawnEnvironment;
+      assert.equal(env.JIUWENSWARM_DATA_DIR, override);
+      assert.equal(env.JIUWENSWARM_HOME, '/test/home');
+    }
+  }
+});
+
+test('The packaged application prepares the WorkSwarm workspace', async () => {
+  const f = fixture('darwin');
+  const preparation = f.context.prepareRuntimeWorkspace();
+  f.context.serviceProcesses.get('workspace-prepare').emit('exit', 0);
+  await preparation;
+  assert.deepEqual(Array.from(f.launches[0].args), ['--desktop-prepare-runtime-workspace']);
+});
+
+test('First navigation waits for the scan, or opens the WebUI retry screen when it times out', async () => {
+  async function launch(running, outcome = 'ready') {
+    const { context } = fixture('win32');
+    const events = [];
+    Object.assign(context, {
+      URL, STARTUP_TIMEOUT_MS: 120000, AbortSignal: {
+        timeout: () => ({ aborted: outcome === 'timeout', reason: new Error('publication timed out') }),
+      },
+      launchBrand: { splash: true },
+      mainWindow: { async loadURL() { events.push('navigate'); }, show() {}, focus() {} },
+      loadLoadingPage: async () => {}, preflightGatewaySingleton: async () => {}, initializeBrowserCdp: async () => {},
+      startWebService: async onReady => {
+        events.push('web');
+        onReady?.('http://127.0.0.1:5173/');
+        return { ports };
+      },
+      startBackendServices: async () => {
+        events.push('backend');
+        if (running) context.serviceProcesses.set('agent', {});
+      },
+      waitForEntryPublication: async (_url, _token, signal) => {
+        events.push('publication');
+        if (signal.aborted) throw signal.reason;
+        if (outcome === 'error') throw Error('authorization failed');
+      },
+      desktopEntryUrl: base => base,
+    });
+    vm.runInContext('async function open() {\n'
+      + section('  let navigated = false;', 'function configureEntryReopen('), context);
+    if (outcome === 'error') await assert.rejects(context.open(), /authorization failed/);
+    else await context.open();
+    return events;
+  }
+  assert.deepEqual(await launch(true), ['web', 'backend', 'publication', 'navigate']);
+  assert.deepEqual(await launch(true, 'timeout'), ['web', 'backend', 'publication', 'navigate']);
+  assert.deepEqual(await launch(true, 'error'), ['web', 'backend', 'publication']);
+  assert.deepEqual(await launch(false), ['web', 'backend', 'navigate']);
+});
+
+test('An explicit WebUI retry retires a surviving Worker and relaunches the desktop once', async () => {
+  const f = fixture('darwin');
+  const url = 'http://127.0.0.1:5173/';
+  const sender = { mainFrame: { url } };
+  let retry;
+  let relaunches = 0;
+  f.context.app.relaunch = () => { relaunches += 1; };
+  Object.assign(f.context, {
+    setImmediate, currentFrontendUrl: url, mainWindow: { webContents: sender, isDestroyed: () => false, hide() {} },
+    entryUrlMatches: require('../../jiuwenswarm/channels/desktop/electron/entry_windows.cjs').entryUrlMatches,
+    ipcMain: { handle: (_name, callback) => { retry = callback; } }, requestShutdown: f.quit,
+  });
+  vm.runInContext(section("  ipcMain.handle('desktop:retry-webui-startup'", "  registerHandler('desktop:open-market-app'"), f.context);
+  assert.throws(() => retry({ sender, senderFrame: { url } }), /Untrusted/);
+  assert.equal(f.workerAlive, true);
+  const event = { sender, senderFrame: sender.mainFrame };
+  retry(event);
+  retry(event);
+  await new Promise(resolve => setImmediate(resolve));
+  await f.context.finalShutdownPromise;
+  assert.equal(f.workerAlive, false);
+  assert.equal(relaunches, 1);
 });
 
 for (const platform of ['darwin', 'win32']) {
@@ -218,8 +309,8 @@ for (const platform of ['darwin', 'win32']) {
   });
 }
 
-function windowFixture() {
-  const f = fixture('win32', true);
+function windowFixture(platform = 'win32') {
+  const f = fixture(platform, true);
   const window = new EventEmitter();
   Object.assign(window, {
     visible: true, shows: 0,
@@ -228,7 +319,7 @@ function windowFixture() {
     restore() {}, maximize() {}, focus() {},
   });
   Object.assign(f.context, {
-    mainWindow: window, tray: null, resolveIconPath: () => 'logo.ico',
+    mainWindow: window, tray: null, reopenEntryWindow: null, resolveIconPath: () => 'logo.ico',
     Tray: class extends EventEmitter {
       destroyed = false;
       isDestroyed() { return this.destroyed; }
@@ -242,17 +333,32 @@ function windowFixture() {
   });
   vm.runInContext([
     section('function showAndMaximizeMainWindow()', 'async function promptCloseAction('),
-    section('async function handleMainWindowCloseRequest()', 'function loadingHtml('),
+    section('async function handleMainWindowCloseRequest(', 'function loadingHtml('),
+    section('function reopenClosedMainWindow()', 'if (!app.requestSingleInstanceLock())'),
     section("  app.on('second-instance'", '  app.whenReady()'),
     section("app.on('activate'", "app.on('window-all-closed'"),
-    section("  mainWindow.once('ready-to-show'", '  applicationPresentation = createApplicationPresentation('),
+    section("    mainWindow.once('ready-to-show'", '  } else {'),
   ].join('\n'), f.context);
   return { ...f, window };
 }
 
+test('macOS activate reopens the closed entry window once while the application remains running', () => {
+  const { context, window } = windowFixture('darwin');
+  context.mainWindow = null;
+  let opened = 0;
+  context.reopenEntryWindow = async () => {
+    opened++;
+    context.mainWindow = window;
+  };
+  context.app.emit('activate');
+  context.app.emit('second-instance');
+  assert.equal(opened, 1);
+  assert.equal(context.shuttingDown, false);
+});
+
 test('hide to tray keeps services running and supports tray restoration', async () => {
   const f = windowFixture();
-  await f.context.handleMainWindowCloseRequest();
+  await f.context.handleMainWindowCloseRequest(f.window, () => !f.context.quitRequested);
   const tray = f.context.tray;
   assert.equal(f.window.visible, false);
   assert.equal(f.context.shuttingDown, false);
@@ -304,7 +410,7 @@ test('a pending close choice cannot recreate tray after Quit', async () => {
   let finishChoice;
   f.context.loadCloseAction = () => 'ask';
   f.context.promptCloseAction = () => new Promise(resolve => { finishChoice = resolve; });
-  const closing = f.context.handleMainWindowCloseRequest();
+  const closing = f.context.handleMainWindowCloseRequest(f.window, () => !f.context.quitRequested);
   f.quit();
   finishChoice({ action: 'hide', remember: false });
   await Promise.all([closing, f.context.finalShutdownPromise]);

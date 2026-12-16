@@ -363,3 +363,37 @@ for (const cachedKind of ['legacy', 'model_group']) {
     });
   }
 }
+
+test('new local and remote drafts restore their own last choice when catalogs arrive after navigation', () => {
+  const previousStorage = globalThis.localStorage;
+  const values = new Map();
+  globalThis.localStorage = {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, String(value)),
+    removeItem: (key) => values.delete(key),
+  };
+  const store = useSessionStore.getState();
+  const local = 'new';
+  const remote = 'work:new';
+  const group = { model_group_id: 'grp', enabled: true, is_default: true, routes: [{ model_id: models[0].model_id }] };
+  const ordinary = { type: 'model', id: models[1].model_id };
+  const grouped = { type: 'model_group', id: group.model_group_id };
+  try {
+    for (const draft of [local, remote]) store.ensureRuntime(draft);
+    store.refreshDraftModels(remote, models, [group]);
+    assert.deepEqual(store.getRuntime(remote).selectedModelSelection, grouped);
+    store.setSelectedModelSelection(local, ordinary);
+    store.setSelectedModelSelection(remote, grouped);
+    for (const draft of [local, remote]) {
+      store.removeRuntime(draft);
+      store.ensureRuntime(draft);
+      store.refreshDraftModels(draft, models, [group]);
+    }
+    assert.deepEqual(store.getRuntime(local).selectedModelSelection, ordinary);
+    assert.deepEqual(store.getRuntime(remote).selectedModelSelection, grouped);
+  } finally {
+    for (const draft of [local, remote]) store.removeRuntime(draft);
+    if (previousStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = previousStorage;
+  }
+});

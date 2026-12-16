@@ -11,6 +11,7 @@ import {
   registerApplicationTaskController,
   useApplicationTaskStore,
 } from "../../../channels/web/frontend/src/applicationPlugins/taskProgressStore";
+import { entityServiceId } from "../../../channels/web/frontend/src/services/serviceIdentity";
 import { useSessionStore } from "../../../channels/web/frontend/src/stores/sessionStore";
 import { useChatStore } from "../../../channels/web/frontend/src/stores/chatStore";
 import { APPROVAL_SOURCES } from "./VideoLivePanel/taskPrompts";
@@ -663,7 +664,7 @@ export function TaskFullDuplexRuntime({
   }, [handleCoreAgentProgress]);
 
   useEffect(() => {
-    if (!sessionId || sessionId === "new") return;
+    if (!sessionId || sessionId === "new" || entityServiceId(sessionId) !== "local") return;
     let disposed = false;
     let loading = false;
     let refreshPending = false;

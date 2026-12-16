@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { beforeEach } from 'node:test';
+import { JSDOM } from 'jsdom';
 import { createServer } from 'vite';
 
 const vite = await createServer({
@@ -15,11 +16,24 @@ try {
     vite.ssrLoadModule('/src/features/workspace/projectRegistryClient.ts'),
     vite.ssrLoadModule('/src/stores/cronStore.ts'),
     vite.ssrLoadModule('/src/stores/sessionStore.ts'),
+    vite.ssrLoadModule('/src/stores/chatStore.ts'),
+    vite.ssrLoadModule('/src/services/webClient.ts'),
+    vite.ssrLoadModule('/src/features/webuiExtensionsV2/releaseNativeWorkspace.ts'),
+    vite.ssrLoadModule('/src/services/nativeWorkspaceStorage.ts'),
+    vite.ssrLoadModule('/src/stores/goalStore.ts'),
+    vite.ssrLoadModule('/src/features/sessionAssets/attachmentDraftRegistry.ts'),
+    vite.ssrLoadModule('/src/features/designer/designerChatHistory.ts'),
+    vite.ssrLoadModule('/src/features/teamConnectionPresentation.ts'),
   ]);
 } finally {
   await vite.close();
 }
-const [{ useWorkspaceStore }, { projectRegistryClient }, { useCronStore }, { useSessionStore }] = modules;
+const [
+  { useWorkspaceStore }, { projectRegistryClient }, { useCronStore }, { useSessionStore },
+  { useChatStore, conversationKey }, { nativeConnections }, { activateNativeWorkspace, releaseNativeWorkspace },
+  { getWorkspaceContext, setWorkspaceContext }, { useGoalStore }, { attachmentDraftsBySession },
+  { readPersistedDesignerChat, persistDesignerChat }, { loadTeamConnectionPresentation, saveTeamConnectionPresentation },
+] = modules;
 const initialState = useWorkspaceStore.getState();
 const initialSessionState = useSessionStore.getState();
 const initialCronState = useCronStore.getState();
@@ -45,7 +59,105 @@ beforeEach((t) => {
   t.mock.method(useCronStore.getState(), 'loadJobs', async () => {});
 });
 
-test('a late pre-creation list cannot clear the newly created project selection', async (t) => {
+test('blank projects belong to the current service and selected directories belong to the workstation', async (t) => {
+  const local = 'local', cloud = 'work';
+  const snapshot = { defaultConnection: local, visible: [local, cloud],
+    services: [{ id: local, transport: 'local' }, { id: cloud, transport: 'ws' }] };
+  t.mock.method(nativeConnections, 'getSnapshot', () => snapshot);
+  const calls = [];
+  t.mock.method(nativeConnections, 'request', async (method, params, _options, scope) => {
+    const row = { ...project, project_id: scope === 'local' ? '42' : `${scope}:42` };
+    if (method === 'project.list') return { projects: [row] };
+    assert.equal(method, 'project.create');
+    calls.push([scope, params.project_dir]);
+    return row;
+  });
+  const previous = useChatStore.getState().activeSessionId;
+  try {
+    useChatStore.getState().setActiveSessionId(`${cloud}:new`);
+    const cloudProject = await useWorkspaceStore.getState().createProject('cloud project', '');
+    assert.equal(cloudProject.project_id, `${cloud}:42`);
+    useWorkspaceStore.getState().setSelectedProject(cloudProject);
+    const localProject = await useWorkspaceStore.getState().createProject('existing local directory', '/local/folder');
+    assert.equal(localProject.project_id, '42');
+    assert.equal(useWorkspaceStore.getState().selectedProject.project_id, cloudProject.project_id);
+    useChatStore.getState().setActiveSessionId('new');
+    await useWorkspaceStore.getState().createProject('local project', '');
+    assert.deepEqual(calls, [[cloud, ''], [local, '/local/folder'], [local, '']]);
+  } finally {
+    useChatStore.setState({ activeSessionId: previous });
+  }
+});
+
+test('opening a local conversation only updates its own project when the cloud default comes first', () => {
+  const cloud = { ...project, project_id: 'cloud:default', is_default: true, work_mode: 'work' };
+  const local = { ...cloud, project_id: 'default' };
+  const session = { session_id: 'same-id', project_id: local.project_id, title: 'Local history', work_mode: 'work' };
+  const remoteSession = { ...session, session_id: 'cloud:same-id', project_id: cloud.project_id, title: 'Cloud history' };
+  useWorkspaceStore.setState({
+    workMode: 'work',
+    projects: [cloud, local],
+    projectSessions: { [cloud.project_id]: [remoteSession], [local.project_id]: [session] },
+  });
+
+  useWorkspaceStore.getState().upsertSession({ ...session, title: 'Opened history' });
+  useWorkspaceStore.getState().upsertSession({ ...session, title: 'Opened history again' });
+  assert.deepEqual(useWorkspaceStore.getState().projectSessions, {
+    [cloud.project_id]: [remoteSession],
+    [local.project_id]: [{ ...session, title: 'Opened history again' }],
+  });
+});
+
+test('default session requests share the task list limit and reset together on a mode switch', async (t) => {
+  const makeDefault = (workMode, serviceId) => {
+    const id = workMode === 'code' ? 'default_code' : 'default';
+    return {
+      ...project, work_mode: workMode, is_default: true,
+      project_id: serviceId === 'local' ? id : `${serviceId}:${id}`,
+    };
+  };
+  const snapshot = { visible: ['cloud', 'local'] };
+  t.mock.method(nativeConnections, 'getSnapshot', () => snapshot);
+  t.mock.method(projectRegistryClient, 'list', async (_filter, mode, service) => ({
+    projects: [makeDefault(mode, service)],
+  }));
+  t.mock.method(projectRegistryClient, 'pinnedSessions', async () => ({ sessions: [] }));
+  const requests = t.mock.method(projectRegistryClient, 'getSessions', async () => ({ sessions: [], total: 0 }));
+  const store = useWorkspaceStore.getState();
+  await store.setWorkMode('work');
+  await store.setConversationLimit(20);
+  assert.equal(useWorkspaceStore.getState().conversationLimit, 20);
+  await store.setWorkMode('code');
+  await store.refreshWorkspaceData();
+  assert.equal(useWorkspaceStore.getState().conversationLimit, 10);
+  assert.deepEqual(requests.mock.calls.map(({ arguments: args }) => args), [
+    ['cloud:default', 20, 'work'], ['default', 20, 'work'],
+    ['cloud:default_code', 10, 'code'], ['default_code', 10, 'code'],
+  ]);
+
+  store.upsertSession({ session_id: 'late-work-session', project_id: 'default', work_mode: 'work' });
+  assert.equal(useWorkspaceStore.getState().projectSessions.default, undefined);
+});
+
+test('single-service pagination uses its project limit and keeps the standalone activity order', async (t) => {
+  const local = { ...project, project_id: 'default', is_default: true, work_mode: 'work' };
+  const current = { session_id: 'recent', last_user_message_at: 10, project_id: 'default', work_mode: 'work' };
+  const legacy = { ...current, session_id: 'legacy', last_user_message_at: null, last_message_at: 20 };
+  t.mock.method(nativeConnections, 'getSnapshot', () => ({ visible: ['local'] }));
+  const reads = t.mock.method(projectRegistryClient, 'getSessions', async () => ({ sessions: [current, legacy], total: 2 }));
+  useWorkspaceStore.setState({ workMode: 'work', projects: [local], conversationLimit: 40 });
+  const state = useWorkspaceStore.getState();
+  await state.loadProjectSessions('default');
+  await state.showMoreSessions('default');
+  await state.collapseSessions('default');
+  assert.deepEqual(reads.mock.calls.map(({ arguments: args }) => args), [
+    ['default', 10, 'work'], ['default', 20, 'work'], ['default', 10, 'work'],
+  ]);
+  state.upsertSession(legacy);
+  assert.deepEqual(useWorkspaceStore.getState().projectSessions.default, [legacy, current]);
+});
+
+test('a late pre-creation list cannot remove the newly created project from the catalogue', async (t) => {
   const oldList = deferred();
   let calls = 0;
   t.mock.method(projectRegistryClient, 'list', () => (
@@ -56,12 +168,12 @@ test('a late pre-creation list cannot clear the newly created project selection'
   const pending = useWorkspaceStore.getState().loadProjects();
   const created = await useWorkspaceStore.getState().createProject(project.name, project.project_dir);
   assert.equal(created.project_id, project.project_id);
-  assert.equal(useWorkspaceStore.getState().selectedProject?.project_id, project.project_id);
+  assert.equal(useWorkspaceStore.getState().expandedProjectIds[project.project_id], true);
 
   oldList.resolve({ projects: [] });
   await pending;
   assert.deepEqual(useWorkspaceStore.getState().projects.map((item) => item.project_id), [project.project_id]);
-  assert.equal(useWorkspaceStore.getState().selectedProject?.project_id, project.project_id);
+  assert.equal(useWorkspaceStore.getState().expandedProjectIds[project.project_id], true);
 });
 
 test('an older list failure cannot overwrite a newer successful refresh', async (t) => {
@@ -257,11 +369,11 @@ test('createProject can finish its refresh while a later list request is still p
   createdList.resolve({ projects: [project] });
   const created = await creation;
   assert.equal(created.project_id, project.project_id);
-  assert.equal(useWorkspaceStore.getState().selectedProject?.project_id, project.project_id);
+  assert.equal(useWorkspaceStore.getState().expandedProjectIds[project.project_id], true);
   assert.equal(useWorkspaceStore.getState().isLoadingProjects, true);
   laterList.resolve({ projects: [project] });
   await later;
-  assert.equal(useWorkspaceStore.getState().selectedProject?.project_id, project.project_id);
+  assert.equal(useWorkspaceStore.getState().expandedProjectIds[project.project_id], true);
   assert.equal(useWorkspaceStore.getState().isLoadingProjects, false);
 });
 
@@ -404,12 +516,16 @@ test('a workspace refresh retains a pending load-more limit', async (t) => {
   const older = deferred();
   let calls = 0;
   const limits = [];
-  t.mock.method(projectRegistryClient, 'list', async () => ({ projects: [{ ...project, is_default: true }] }));
+  t.mock.method(projectRegistryClient, 'list', async () => ({ projects: [project] }));
   t.mock.method(projectRegistryClient, 'getSessions', (_id, limit) => {
     limits.push(limit);
     return ++calls === 1 ? older.promise : Promise.resolve({ sessions: sessionRows(limit), total: 30 });
   });
-  useWorkspaceStore.setState({ projects: [project], projectSessions: { [project.project_id]: sessionRows(10) } });
+  useWorkspaceStore.setState({
+    projects: [project],
+    expandedProjectIds: { [project.project_id]: true },
+    projectSessions: { [project.project_id]: sessionRows(10) },
+  });
   const more = useWorkspaceStore.getState().showMoreSessions(project.project_id);
   await useWorkspaceStore.getState().refreshWorkspaceData();
   older.resolve({ sessions: sessionRows(20), total: 30 });
@@ -443,5 +559,148 @@ for (const target of ['project', 'pinned']) {
     await refresh;
     assert.deepEqual(projectRows, {});
     assert.deepEqual(pins, []);
+  });
+}
+
+function nativeWorkspace(accountId, endpoint) {
+  return {
+    packageId: 'qa.native',
+    accountId,
+    services: [{ id: 'local', accountId }, { id: 'cloud', accountId, endpoint }],
+  };
+}
+
+function workspaceBrowser(t) {
+  const dom = new JSDOM('', { url: 'https://workspace.test/' });
+  const previous = {};
+  for (const key of ['window', 'localStorage', 'sessionStorage']) {
+    previous[key] = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value: dom.window[key] });
+  }
+  const goal = useGoalStore.getState();
+  const chat = useChatStore.getState();
+  t.after(() => {
+    setWorkspaceContext();
+    useGoalStore.setState(goal, true);
+    useChatStore.setState(chat, true);
+    for (const key of Object.keys(previous)) {
+      if (previous[key]) Object.defineProperty(globalThis, key, previous[key]);
+      else delete globalThis[key];
+    }
+    dom.window.close();
+  });
+}
+
+test('releasing an owner clears only its stored history and service records for the same raw IDs', (t) => {
+  workspaceBrowser(t);
+  const first = nativeWorkspace('a', 'wss://service.test:8130');
+  const second = nativeWorkspace('b', 'wss://service.test:8130');
+  const moved = nativeWorkspace('a', 'wss://service.test:8131');
+  const sessionId = 'cloud:same-raw-id';
+
+  function writeHistory(label) {
+    useGoalStore.getState().recordCompletedGoalMessage({
+      id: 'same-goal', sessionId, timestamp: '2026-11-29T08:00:00Z', content: label,
+    });
+    persistDesignerChat({ graph: [{ id: 'same-msg', kind: 'user', role: 'user', content: label, createdAt: 1 }] });
+    saveTeamConnectionPresentation(sessionId, { memberIds: [label] });
+  }
+
+  function restoredHistory() {
+    return [
+      useGoalStore.getState().getCompletedGoalMessagesForSession(sessionId)[0]?.content,
+      readPersistedDesignerChat().graph?.[0].content,
+      loadTeamConnectionPresentation(sessionId)?.memberIds[0],
+    ];
+  }
+
+  writeHistory('ordinary local');
+  // These persistent records can coexist after independent tabs or browser refreshes.
+  for (const [owner, label] of [[first, 'A'], [second, 'B'], [moved, 'A on a different port']]) {
+    activateNativeWorkspace(owner, 'cloud');
+    assert.deepEqual(restoredHistory(), [undefined, undefined, undefined]);
+    writeHistory(label);
+  }
+  activateNativeWorkspace(first, 'cloud');
+  assert.deepEqual(restoredHistory(), ['A', 'A', 'A']);
+  releaseNativeWorkspace(first);
+  assert.equal(getWorkspaceContext(), undefined);
+  assert.deepEqual(restoredHistory(), Array(3).fill('ordinary local'));
+  for (const [owner, label] of [[second, 'B'], [moved, 'A on a different port'], [first, undefined]]) {
+    activateNativeWorkspace(owner, 'cloud');
+    assert.deepEqual(restoredHistory(), Array(3).fill(label));
+  }
+});
+
+test('logout drops the selected session, team history, text and attachment drafts before another account reuses the IDs', (t) => {
+  workspaceBrowser(t);
+  const first = nativeWorkspace('a', 'wss://service.test');
+  const next = nativeWorkspace('b', 'wss://service.test');
+  const owned = ['same', 'cloud:same', 'new', 'cloud:new', conversationKey('cloud:same', 'team-1')];
+  const other = 'other:same';
+  t.after(() => { for (const key of [...owned, other]) attachmentDraftsBySession.delete(key); });
+  activateNativeWorkspace(first, 'cloud');
+  const chat = useChatStore.getState();
+  for (const key of [...owned, other]) {
+    chat.ensureRuntime(key);
+    chat.replaceHistoryMessages(key, [{ id: 'message', role: 'user', content: key, timestamp: 1 }]);
+    chat.setInputValue(key, 'draft ' + key);
+    attachmentDraftsBySession.set(key, [{ id: 'attachment ' + key }]);
+    useGoalStore.getState().ensureRuntime(key);
+    useSessionStore.getState().ensureRuntime(key);
+  }
+  chat.setActiveSessionId('cloud:same');
+  const sessions = ['same', 'cloud:same', other].map((session_id) => ({ session_id }));
+  useSessionStore.setState({ currentSession: sessions[1], sessions });
+  releaseNativeWorkspace(first);
+  activateNativeWorkspace(next, 'cloud');
+  for (const key of owned) {
+    assert.equal(chat.getRuntime(key), undefined, key);
+    assert.equal(useGoalStore.getState().getRuntime(key), undefined, key);
+    assert.equal(useSessionStore.getState().getRuntime(key), undefined, key);
+    assert.equal(attachmentDraftsBySession.has(key), false, key);
+  }
+  assert.equal(useChatStore.getState().activeSessionId, null);
+  assert.equal(useSessionStore.getState().currentSession, null);
+  assert.deepEqual(useSessionStore.getState().sessions, [sessions[2]]);
+  assert.equal(chat.getRuntime(other).messages[0].content, other);
+  assert.equal(chat.getRuntime(other).inputValue, 'draft ' + other);
+  assert.deepEqual(attachmentDraftsBySession.get(other), [{ id: 'attachment ' + other }]);
+  assert.equal(chat.ensureRuntime('cloud:same').inputValue, '');
+  assert.deepEqual(chat.getRuntime('cloud:same').messages, []);
+});
+
+for (const outcome of ['success', 'failure']) {
+  test('late project, pinned and project-session ' + outcome + ' cannot repopulate the next account', async (t) => {
+    workspaceBrowser(t);
+    t.mock.method(console, 'error', () => {});
+    const first = nativeWorkspace('a', 'wss://service.test');
+    const next = nativeWorkspace('b', 'wss://service.test');
+    const projectId = 'cloud:project';
+    const reads = [deferred(), deferred(), deferred()];
+    t.mock.method(projectRegistryClient, 'list', () => reads[0].promise);
+    t.mock.method(projectRegistryClient, 'pinnedSessions', () => reads[1].promise);
+    t.mock.method(projectRegistryClient, 'getSessions', () => reads[2].promise);
+    activateNativeWorkspace(first, 'cloud');
+    const store = useWorkspaceStore.getState();
+    const pending = [store.loadProjects(), store.loadPinnedSessions(), store.loadProjectSessions(projectId, 10)];
+    releaseNativeWorkspace(first);
+    activateNativeWorkspace(next, 'cloud');
+    const oldProject = { ...project, project_id: projectId, name: 'account A' };
+    const oldSession = { ...sessionRows(1)[0], project_id: projectId, session_id: 'cloud:same', title: 'account A' };
+    const responses = [{ projects: [oldProject] }, { sessions: [oldSession] }, { sessions: [oldSession], total: 1 }];
+    for (const [index, read] of reads.entries()) {
+      if (outcome === 'success') read.resolve(responses[index]);
+      else read.reject(new Error('account A request failed'));
+    }
+    await Promise.all(pending);
+    const after = useWorkspaceStore.getState();
+    assert.deepEqual(after.projects, []);
+    assert.deepEqual(after.pinnedSessions, []);
+    assert.deepEqual(after.projectSessions, {});
+    assert.deepEqual(after.projectSessionTotals, {});
+    assert.deepEqual(after.sessionVisibility, {});
+    assert.equal(after.isLoadingProjects, false);
+    assert.equal(after.error, null);
   });
 }

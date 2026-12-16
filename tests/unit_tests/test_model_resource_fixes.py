@@ -16,7 +16,7 @@ from jiuwenswarm.server.runtime.model_routing_registry import ModelSelectionReso
 
 
 @pytest.mark.asyncio
-async def test_legacy_models_list_keeps_editable_key_but_hides_login_key(monkeypatch):
+async def test_legacy_models_list_keeps_editable_key_but_hides_login_and_imported_keys(monkeypatch):
     from jiuwenswarm.common.auth.model_catalog import LOGIN_MODEL_SOURCE
     from jiuwenswarm.common.config_panel import models_handlers
 
@@ -33,6 +33,12 @@ async def test_legacy_models_list_keeps_editable_key_but_hides_login_key(monkeyp
             "api_key": "test-login-key", "client_provider": "OpenAI",
             "custom_headers": {"Authorization": "test-login-header"},
         },
+    }, {
+        "model_id": "mdl_imported", "imported_model": True,
+        "model_client_config": {
+            "model_name": "imported", "api_base": "https://example.com/v1",
+            "api_key": "test-imported-key", "client_provider": "OpenAI",
+        },
     }]
     monkeypatch.setattr(models_handlers, "get_config", lambda: {"models": {"defaults": [], "groups": []}})
     monkeypatch.setattr(models_handlers, "get_default_models", lambda config: models)
@@ -40,7 +46,7 @@ async def test_legacy_models_list_keeps_editable_key_but_hides_login_key(monkeyp
     await models_handlers.models_list_handler(channel, SimpleNamespace(), "r", {}, "s")
     response = channel.send_response.call_args.kwargs
     assert response["ok"]
-    local, login = response["payload"]["models"]
+    local, login, imported = response["payload"]["models"]
     # Fields consumed by the unchanged frontend parser and connection-test payload.
     for row in (local, login):
         for field in ("model_name", "api_base", "api_key", "model_provider", "reasoning_level"):
@@ -52,6 +58,8 @@ async def test_legacy_models_list_keeps_editable_key_but_hides_login_key(monkeyp
     assert login["read_only"]
     assert "custom_headers" not in login
     assert "test-login-key" not in str(response)
+    assert imported["imported_model"] and imported["api_key"] == ""
+    assert "test-imported-key" not in str(response)
 
 
 @pytest.fixture
@@ -93,6 +101,28 @@ def test_upsert_preserves_omitted_secret_and_encrypts_rotation(catalog_state, mo
     assert saved["model_client_config"]["api_key"] == "enc:new"
     saved = config_module.upsert_model_resource({"model_id": "mdl_a", "model_client_config": {"api_key": "enc:new"}})
     assert saved["model_client_config"]["api_key"] == "enc:new"
+
+
+def test_imported_model_updates_by_id_and_keeps_local_default(catalog_state, monkeypatch):
+    monkeypatch.setattr(config_module, "get_crypto_provider", lambda: None)
+    original = deepcopy(catalog_state["models"]["defaults"][0])
+    original["is_default"] = True
+    catalog_state["models"]["defaults"][0] = deepcopy(original)
+    model_id = "native_" + "1" * 64
+    for endpoint in ("https://example.test/first", "https://example.test/second"):
+        config_module.upsert_model_resource({
+            "model_id": model_id, "imported_model": True, "is_default": False,
+            "model_client_config": {
+                "model_name": "same", "client_provider": "OpenAI", "api_base": endpoint,
+                "api_key": "appliance-key",
+            },
+        })
+    defaults = catalog_state["models"]["defaults"]
+    assert defaults[0] == original and [row["model_id"] for row in defaults] == ["mdl_a", "mdl_b", model_id]
+    assert not defaults[2]["is_default"] and defaults[2]["imported_model"] is True
+    assert "api_key" not in ModelCatalog().get_public_model_detail(model_id, include_api_key=True)["model_client_config"]
+    selected = ModelSelectionResolver(ModelCatalog()).resolve(ModelSelection(type="model", id=model_id))
+    assert selected.api_base == "https://example.test/second" and selected.api_key == "appliance-key"
 
 
 @pytest.mark.asyncio

@@ -4,7 +4,7 @@
  */
 
 import type { WebUICatalog } from '../catalog/types.ts';
-import { WEBUI_COMPONENT_SCHEMA_VERSION } from '../contracts/wire.ts';
+import { WEBUI_COMPONENT_SCHEMA_VERSION, type WebUIPreferenceBinding } from '../contracts/wire.ts';
 import type {
   WebUINormalizedClearFrame,
   WebUINormalizedErrorFrame,
@@ -18,19 +18,26 @@ import {
   type WebUIProtocolResult,
 } from '../contracts/results.ts';
 import { DEFAULT_WEBUI_LIMITS, type WebUILimits } from './limits.ts';
-import { normalizeTree, ROOT_ONLY_COMPONENTS } from './normalizeTree.ts';
+import { normalizeSlotTree } from './normalizeTree.ts';
+import { publishedWebUIAssetPackage } from '../../webuiExtensionsV2/packagePaths.ts';
 import { freezeJSON, isJSONData, isRecord, jsonByteLength, readNonEmptyString, utf8ByteLength } from './utils.ts';
 
 const MAX_OPEN_WHEN_ITEMS = 16;
 const OPEN_WHEN_TOKEN_RE =
   /^(?:file|(?:tool\.call|tool\.done|subagent):(?:\*|[A-Za-z0-9_.:/-]+\*?)|mode:[A-Za-z0-9_-]+)$/;
 
+/** Capabilities of a page frame inferred by the host, never from its payload. */
+interface FrameContext {
+  readonly source: 'page';
+  readonly localViewStyles?: boolean;
+}
+
 export interface WebUIProtocol {
   readonly catalog: WebUICatalog;
   readonly limits: WebUILimits;
-  processRenderFrame(input: unknown): WebUIProtocolResult<WebUINormalizedRenderFrame>;
-  processClearFrame(input: unknown): WebUIProtocolResult<WebUINormalizedClearFrame>;
-  processErrorFrame(input: unknown): WebUIProtocolResult<WebUINormalizedErrorFrame>;
+  processRenderFrame(input: unknown, context?: FrameContext): WebUIProtocolResult<WebUINormalizedRenderFrame>;
+  processClearFrame(input: unknown, context?: FrameContext): WebUIProtocolResult<WebUINormalizedClearFrame>;
+  processErrorFrame(input: unknown, context?: FrameContext): WebUIProtocolResult<WebUINormalizedErrorFrame>;
 }
 
 export function createProtocolPipeline(
@@ -40,9 +47,9 @@ export function createProtocolPipeline(
   return {
     catalog,
     limits,
-    processRenderFrame: (input) => processRenderFrame(input, catalog, limits),
-    processClearFrame: (input) => processClearFrame(input, catalog, limits),
-    processErrorFrame: (input) => processErrorFrame(input, catalog, limits),
+    processRenderFrame: (input, context) => processRenderFrame(input, catalog, limits, context),
+    processClearFrame: (input, context) => processClearFrame(input, catalog, limits, context),
+    processErrorFrame: (input, context) => processErrorFrame(input, catalog, limits, context),
   };
 }
 
@@ -50,6 +57,7 @@ export function processRenderFrame(
   input: unknown,
   catalog: WebUICatalog,
   limits: WebUILimits = DEFAULT_WEBUI_LIMITS,
+  context?: FrameContext,
 ): WebUIProtocolResult<WebUINormalizedRenderFrame> {
   if (!isRecord(input)) {
     return protocolReject('SCHEMA_ERROR', 'render frame must be an object');
@@ -59,7 +67,7 @@ export function processRenderFrame(
     return sizeFailure;
   }
 
-  const target = readTarget(input.target, catalog, limits);
+  const target = readTarget(input.target, catalog, limits, context);
   if (!target.ok) {
     return target;
   }
@@ -83,19 +91,14 @@ export function processRenderFrame(
   }
   if (!isJSONData(input)) return protocolReject('SCHEMA_ERROR', 'frame must contain only plain JSON data');
 
-  const visibility = input.visible_when;
-  if (
-    visibility !== undefined &&
-    (!isRecord(visibility) ||
-      Object.keys(visibility).length !== 2 ||
-      typeof visibility.key !== 'string' ||
-      !visibility.key.trim() ||
-      utf8ByteLength(visibility.key) > 128 ||
-      /[\uD800-\uDFFF]/u.test(visibility.key) ||
-      typeof visibility.default !== 'boolean' ||
-      !target.value.packageId)
-  ) {
-    return protocolReject('SCHEMA_ERROR', 'invalid visible_when preference binding');
+  const visibleWhen = input.visible_when;
+  let visibility: WebUIPreferenceBinding | null = null;
+  if (visibleWhen !== undefined) {
+    visibility = readPreferenceBinding(visibleWhen);
+    // The preference is stored under the trusted package of the target, so that identity is required.
+    if (!visibility || !target.value.packageId) {
+      return protocolReject('SCHEMA_ERROR', 'invalid visible_when preference binding');
+    }
   }
 
   if (input.activation_generation !== undefined && (typeof input.activation_generation !== 'string'
@@ -135,27 +138,13 @@ export function processRenderFrame(
     return protocolReject('SCHEMA_ERROR', 'render tree is required');
   }
   const root: unknown = JSON.parse(JSON.stringify(input.root));
-  const tree = normalizeTree(root, catalog, limits);
-  if (!tree.ok) {
-    return tree;
-  }
-  const rootComponent = tree.value.tree.component;
-  if (rootComponent === 'ApplicationSurface' && (!target.value.packageId
-    || !(tree.value.tree.props.src as string).startsWith(`/extension-assets/${target.value.packageId}/`))) {
-    return protocolReject('SCHEMA_ERROR', 'ApplicationSurface must use its own package assets');
-  }
-  const slot = catalog.getSlot(target.value.slotId);
-  const slotRootComponents: readonly string[] = slot?.rootComponents ?? [];
-  if (slot?.strictRoot) {
-    if (!slotRootComponents.includes(rootComponent)) {
-      return protocolReject('SCHEMA_ERROR', `${slot.id} requires one of: ${slotRootComponents.join(', ')}`);
+  const { result: tree } = normalizeSlotTree(root, catalog, limits, target.value.slotId, (node) => {
+    if (node.component !== 'ApplicationSurface' || showsOwnPage(node.props.src, target.value.packageId)) {
+      return undefined;
     }
-  } else if (ROOT_ONLY_COMPONENTS.includes(rootComponent) && !slotRootComponents.includes(rootComponent)) {
-    return protocolReject(
-      'SCHEMA_ERROR',
-      `${rootComponent} is only allowed in slots that accept it as the render root`,
-    );
-  }
+    return 'ApplicationSurface must use its own package assets';
+  }, context?.localViewStyles);
+  if (!tree.ok) return tree;
 
   return protocolOk({
     kind: 'render',
@@ -165,17 +154,35 @@ export function processRenderFrame(
     schemaVersion: input.schema_version,
     tree: freezeJSON(tree.value.tree),
     nodeCount: tree.value.nodeCount,
-    ...(isRecord(visibility)
-      ? { visibleWhen: freezeJSON({ key: visibility.key as string, default: visibility.default as boolean }) }
-      : {}),
+    ...(visibility ? { visibleWhen: freezeJSON(visibility) } : {}),
     ...(openWhen !== undefined ? { openWhen } : {}),
   });
+}
+
+/**
+ * The one rule for an instance visibility binding. Service frames carry it as `visible_when`; a render
+ * from a page package passes the same structure as `visibleWhen`. Null when the value is not a binding.
+ */
+export function readPreferenceBinding(value: unknown): WebUIPreferenceBinding | null {
+  if (
+    !isRecord(value) ||
+    Object.keys(value).length !== 2 ||
+    typeof value.key !== 'string' ||
+    !value.key.trim() ||
+    utf8ByteLength(value.key) > 128 ||
+    /[\uD800-\uDFFF]/u.test(value.key) ||
+    typeof value.default !== 'boolean'
+  ) {
+    return null;
+  }
+  return { key: value.key, default: value.default };
 }
 
 export function processClearFrame(
   input: unknown,
   catalog: WebUICatalog,
   limits: WebUILimits = DEFAULT_WEBUI_LIMITS,
+  context?: FrameContext,
 ): WebUIProtocolResult<WebUINormalizedClearFrame> {
   if (!isRecord(input)) {
     return protocolReject('SCHEMA_ERROR', 'clear frame must be an object');
@@ -190,7 +197,7 @@ export function processClearFrame(
   if (sizeFailure) {
     return sizeFailure;
   }
-  const target = readTarget(input.target, catalog, limits);
+  const target = readTarget(input.target, catalog, limits, context);
   if (!target.ok) {
     return target;
   }
@@ -213,6 +220,7 @@ export function processErrorFrame(
   input: unknown,
   catalog: WebUICatalog,
   limits: WebUILimits = DEFAULT_WEBUI_LIMITS,
+  context?: FrameContext,
 ): WebUIProtocolResult<WebUINormalizedErrorFrame> {
   if (!isRecord(input)) {
     return protocolReject('SCHEMA_ERROR', 'error frame must be an object');
@@ -221,7 +229,7 @@ export function processErrorFrame(
   if (sizeFailure) {
     return sizeFailure;
   }
-  const target = readTarget(input.target, catalog, limits);
+  const target = readTarget(input.target, catalog, limits, context);
   if (!target.ok) {
     return target;
   }
@@ -251,6 +259,17 @@ export function processErrorFrame(
   });
 }
 
+/**
+ * Whether an ApplicationSurface shows a page published for the package of its frame. The service publishes
+ * the pages of a package under a path of its own, and a package that runs in this page publishes its pages
+ * with itself. A frame never shows a page of another package, whichever side it comes from.
+ */
+function showsOwnPage(src: unknown, packageId: string): boolean {
+  if (typeof src !== 'string' || !packageId) return false;
+  const path = src.split(/[?#]/, 1)[0];
+  return path.startsWith(`/extension-assets/${packageId}/`) || publishedWebUIAssetPackage(path) === packageId;
+}
+
 function checkFrameSize(
   input: Record<string, unknown>,
   limits: WebUILimits,
@@ -265,6 +284,7 @@ function readTarget(
   raw: unknown,
   catalog: WebUICatalog,
   limits: WebUILimits,
+  context?: FrameContext,
 ): WebUIProtocolResult<WebUINormalizedTarget> {
   if (!isRecord(raw)) {
     return protocolReject('SCHEMA_ERROR', 'target is required');
@@ -279,20 +299,16 @@ function readTarget(
   if (raw.application_id !== undefined) {
     return protocolReject('SCHEMA_ERROR', 'application targets are not supported');
   }
-  const defaultScope = slot.scope ?? 'session';
-  const expectedScope = raw.scope ?? defaultScope;
-  if (
-    (expectedScope !== 'session' && expectedScope !== 'application') ||
-    (expectedScope !== defaultScope && !slot.additionalScopes?.includes(expectedScope))
-  ) {
+  const expectedScope = slot.scopes.find((scope) => scope === (raw.scope ?? slot.scopes[0]));
+  if (!expectedScope || (expectedScope === 'draft' && context?.source !== 'page')) {
     return protocolReject('SCHEMA_ERROR', `target.scope does not match slot ${raw.slot_id}`);
   }
-  if (expectedScope === 'application') {
-    if (raw.session_id !== undefined && raw.session_id !== '') {
-      return protocolReject('SCHEMA_ERROR', 'application slot target must not include session_id');
-    }
-  } else if (typeof raw.session_id !== 'string' || raw.session_id.trim().length === 0) {
-    return protocolReject('SCHEMA_ERROR', 'target.session_id is required');
+  if (expectedScope === 'application' && raw.session_id !== undefined && raw.session_id !== '') {
+    return protocolReject('SCHEMA_ERROR', `${expectedScope} slot target must not include session_id`);
+  }
+  const address = expectedScope === 'application' ? '' : raw.session_id;
+  if (typeof address !== 'string' || (expectedScope !== 'application' && !address.trim())) {
+    return protocolReject('SCHEMA_ERROR', `${expectedScope} target requires an address`);
   }
   if (typeof raw.package_id !== 'string' || typeof raw.instance_key !== 'string') {
     return protocolReject('SCHEMA_ERROR', 'target.package_id and target.instance_key are required');
@@ -306,11 +322,11 @@ function readTarget(
     }
   }
   return protocolOk({
-    sessionId: expectedScope === 'application' ? '' : (raw.session_id as string),
+    sessionId: address,
     slotId: raw.slot_id,
     packageId: raw.package_id,
     instanceKey: raw.instance_key,
-    ...(expectedScope === 'application' ? { scope: 'application' as const } : {}),
+    ...(expectedScope !== 'session' ? { scope: expectedScope } : {}),
   });
 }
 

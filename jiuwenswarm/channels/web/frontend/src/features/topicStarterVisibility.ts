@@ -1,3 +1,5 @@
+import { rawServiceId } from '../services/serviceIdentity';
+
 export interface TopicStarterTopic {
   id: string;
   card_revision_id?: string;
@@ -98,7 +100,7 @@ export function buildTopicStarterRequest(
   return {
     session_id: sessionId,
     policy_id: TOPIC_STARTER_POLICY_ID,
-    context_scope: normalizedProjectId ? `project:${normalizedProjectId}` : 'global_new_chat',
+    context_scope: normalizedProjectId ? `project:${rawServiceId(normalizedProjectId)}` : 'global_new_chat',
     project_id: normalizedProjectId,
     work_mode: normalizeTopicWorkMode(workMode),
   };
@@ -195,7 +197,7 @@ function dynamicBatchPayload(slate: TopicStarterVisibleSlate): Record<string, un
     manifest_id: slate.manifestId,
     generation_batch_id: slate.generationBatchId,
     context_scope: slate.contextScope,
-    project_id: slate.projectId,
+    project_id: slate.projectId ? rawServiceId(slate.projectId) : slate.projectId,
     work_mode: slate.workMode,
     short_intent_version: slate.shortIntentVersion,
     exposure_slice_id: slate.exposureSliceId,
@@ -262,7 +264,7 @@ export function buildSessionBoundEvent(slate: TopicStarterVisibleSlate, realSess
   event.payload = {
     ...dynamicBatchPayload(slate),
     card_revision_id: cardRevisionId,
-    visit_session_id: slate.sessionId,
+    visit_session_id: rawServiceId(slate.sessionId),
   };
   return event;
 }

@@ -1,0 +1,43 @@
+{
+  "valid": [
+    ["Modal", {"open": false, "title": "Server"}],
+    ["Modal", {"open": true, "title": {"zh": "连接", "en": "Connect"}, "closable": false, "keyboard": true}],
+    ["Checkbox", {"label": "Remember this account", "checked": true}],
+    ["Box", {"backgroundColor": "#123abc"}],
+    ["Text", {"value": "Login", "heading": 2}],
+    ["Button", {"value": "Connect", "iconSrc": "/connect.svg"}],
+    ["Input", {"type": "password", "autoFocus": true, "status": "error", "passwordIcons": {"visible": "/show.svg", "hidden": "/hide.svg"}}]
+  ],
+  "invalid": [
+    ["Modal", {"title": "Server"}],
+    ["Modal", {"open": "true", "title": "Server"}],
+    ["Modal", {"open": true, "title": {"zh": "连接"}}],
+    ["Modal", {"open": true, "title": {"zh": "连接", "en": " "}}],
+    ["Modal", {"open": true, "title": "Server", "maskClosable": true}],
+    ["Input", {"shape": "round"}],
+    ["Input", {"statusForValue": "old"}]
+  ],
+  "events": [
+    {"component": "Modal", "props": {"title": "Connect", "open": true}, "event": "ui.cancel", "data": {}, "allowed": true},
+    {"component": "Modal", "props": {"title": "Connect", "open": true, "closable": false}, "event": "ui.cancel", "data": {}, "allowed": true},
+    {"component": "Modal", "props": {"title": "Connect", "open": false}, "event": "ui.cancel", "data": {}, "allowed": false},
+    {"component": "Modal", "props": {"title": "Connect", "open": true, "closable": false, "keyboard": false}, "event": "ui.cancel", "data": {}, "allowed": false},
+    {"component": "Modal", "props": {"title": "Connect", "open": true}, "event": "ui.cancel", "data": {"value": "extra"}, "allowed": false},
+    {"component": "Checkbox", "event": "ui.change", "props": {"label": "Remember this account"}, "data": {"checked": true}, "allowed": true},
+    {"component": "Checkbox", "event": "ui.change", "props": {"label": "Remember this account"}, "data": {"value": true}, "allowed": false},
+    {"component": "Form", "event": "ui.change", "props": {"name": "f"}, "data": {"values": {"account": "alice"}}, "allowed": true},
+    {"component": "Form", "event": "ui.change", "props": {"name": "f"}, "data": {"values": {"account": 1}}, "allowed": false},
+    {"component": "Form", "event": "ui.change", "props": {"name": "f"}, "data": {"values": {"account": "alice"}, "changed": {"account": "a"}}, "allowed": false}
+  ],
+  "trees": [
+    {"name": "opt-in Enter uses an associated form button", "root": {"component": "Box", "children": [{"component": "Form", "props": {"name": "f", "submitOnEnter": true}, "children": [{"component": "Form.Item", "props": {"name": "field"}, "children": [{"component": "Input", "props": {"autoFocus": true, "status": "error"}}]}]}, {"component": "Button", "props": {"form": "f", "value": "Submit"}, "events": {"ui.click": {"id": "submit"}}}]}, "valid": true},
+    {"name": "Form change binding is a directed in-page event", "root": {"component": "Form", "props": {"name": "f"}, "events": {"ui.change": {"id": "edit"}}, "children": [{"component": "Form.Item", "props": {"name": "field"}, "children": [{"component": "Input"}]}]}, "valid": true},
+    {"name": "Form rejects events other than ui.change", "root": {"component": "Form", "props": {"name": "f"}, "events": {"ui.click": {"id": "submit"}}, "children": [{"component": "Form.Item", "props": {"name": "field"}, "children": [{"component": "Input"}]}]}, "valid": false},
+    {"name": "Form rejects validateOnChangeAfterSubmit", "root": {"component": "Form", "props": {"name": "f", "validateOnChangeAfterSubmit": true}, "children": [{"component": "Form.Item", "props": {"name": "field"}, "children": [{"component": "Input"}]}]}, "valid": false},
+    {"name": "Form rejects disableSubmitWhenInvalid", "root": {"component": "Form", "props": {"name": "f", "disableSubmitWhenInvalid": true}, "children": [{"component": "Form.Item", "props": {"name": "field"}, "children": [{"component": "Input"}]}]}, "valid": false},
+    {"name": "Enter form requires a submitter", "root": {"component": "Form", "props": {"name": "f", "submitOnEnter": true}, "children": [{"component": "Form.Item", "props": {"name": "field"}, "children": [{"component": "Input", "props": {"autoFocus": true, "status": "error"}}]}]}, "valid": false},
+    {"name": "Enter form rejects two competing submitters", "root": {"component": "Box", "children": [{"component": "Form", "props": {"name": "f", "submitOnEnter": true}, "children": [{"component": "Form.Item", "props": {"name": "field"}, "children": [{"component": "Input", "props": {"autoFocus": true, "status": "error"}}]}]}, {"component": "Button", "props": {"form": "f", "value": "Submit"}, "events": {"ui.click": {"id": "submit"}}}, {"component": "Button", "props": {"form": "f", "value": "Submit"}, "events": {"ui.click": {"id": "submit"}}}]}, "valid": false},
+    {"name": "Enter form requires a click action", "root": {"component": "Box", "children": [{"component": "Form", "props": {"name": "f", "submitOnEnter": true}, "children": [{"component": "Form.Item", "props": {"name": "field"}, "children": [{"component": "Input", "props": {"autoFocus": true, "status": "error"}}]}]}, {"component": "Button", "props": {"form": "f", "value": "Submit"}}]}, "valid": false},
+    {"name": "Enter form rejects a link submitter", "root": {"component": "Box", "children": [{"component": "Form", "props": {"name": "f", "submitOnEnter": true}, "children": [{"component": "Form.Item", "props": {"name": "field"}, "children": [{"component": "Input", "props": {"autoFocus": true, "status": "error"}}]}]}, {"component": "Button", "props": {"form": "f", "value": "Submit", "href": "/about"}, "events": {"ui.click": {"id": "submit"}}}]}, "valid": false}
+  ]
+}

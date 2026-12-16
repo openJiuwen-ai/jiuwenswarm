@@ -2601,6 +2601,15 @@
   min-width: 0;
 }
 
+/* 工作栏右端的草稿插件槽位（conversation.input.footer.actions）；没有贡献时容器宽为 0，不占位。 */
+.chat-work-context-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-left: auto;
+}
+
 .chat-work-select__trigger {
   position: relative;
   display: inline-flex;
@@ -4165,6 +4174,10 @@
   width: min(620px, calc(100% - 32px));
   transform: translateX(-50%);
   pointer-events: none;
+}
+
+.chat-input-webui-below:not(:has(.chat-input-webui-content:not(:empty))) {
+  display: none;
 }
 
 .chat-input-webui-above {

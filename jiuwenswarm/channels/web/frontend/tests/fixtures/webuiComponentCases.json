@@ -1,5 +1,6 @@
 {
   "invalid": [
+    ["Select", {"options": [], "popupMatchSelectWidth": "false"}],
     ["Avatar", {"style": {"position": "fixed"}}],
     ["Avatar", {"style": {"backgroundColor": "url(https://example.test)"}}],
     ["Avatar", {"style": {"color": "invalid"}}],
@@ -755,6 +756,8 @@
     ]
   ],
   "valid": [
+    ["Select", {"options": [], "popupMatchSelectWidth": false}],
+    ["Select", {"options": [], "popupMatchSelectWidth": 240}],
     ["Avatar", {}],
     ["Avatar", {"children": "AB"}],
     ["Avatar", {"children": "张", "size": 20, "style": {"backgroundColor": "#89D7D8", "color": "#fff", "fontSize": 10}}],

@@ -7,7 +7,7 @@ export { useChatStore, conversationKey } from '../../src/stores/chatStore';
 export { useSessionStore } from '../../src/stores/sessionStore';
 export { useTeamSelectorStore } from '../../src/stores/teamSelectorStore';
 export { applyTeamSnapshotToSession } from '../../src/stores/teamSliceApply';
-export { webClient } from '../../src/services/webClient';
+export { nativeConnections, webClient } from '../../src/services/webClient';
 export { useOrganizationSnapshot } from '../../src/features/teamOrganization/useOrganizationSnapshot';
 export { OrgInfoPanel } from '../../src/components/teamArea/OrgInfoPanel';
 export { OrganizationTeamsList } from '../../src/components/teamArea/OrganizationTeamsList';
@@ -25,3 +25,5 @@ export { loadTeamHistoryPanelState } from '../../src/features/teamHistoryPanelRe
 export { mergeUniqueMessages, toOwnerTeamMessage } from '../../src/components/ChatPanel/teamEventUtils';
 
 export { readComposerText } from '../../src/components/ChatPanel/composerDraftHydrate';
+
+export { getWorkspaceContext, setWorkspaceContext } from '../../src/services/nativeWorkspaceStorage';

@@ -18,6 +18,8 @@ const DEFAULT_FAVICON = '/favicon.png';
 export interface WebUIAppearanceHostProps {
   /** 测试或特殊宿主的注入点；生产环境由 WebUIProvider 提供。 */
   runtime?: WebUIRuntime;
+  defaultTitle?: string;
+  defaultIcon?: string;
 }
 
 /** Point the tab icon at `href`, or at the host icon when the image cannot be loaded. */
@@ -48,12 +50,12 @@ export function setFavicon(doc: Document, href: string): () => void {
 }
 
 /** Show the host brand in the tab; index.html may have applied a recorded identity. */
-export function resetTabBrand(doc: Document): void {
-  doc.title = DEFAULT_BRAND_NAME;
-  setFavicon(doc, DEFAULT_FAVICON);
+export function resetTabBrand(doc: Document, title = DEFAULT_BRAND_NAME, icon = DEFAULT_FAVICON): void {
+  doc.title = title;
+  setFavicon(doc, icon);
 }
 
-export function WebUIAppearanceHost({ runtime: runtimeOverride }: WebUIAppearanceHostProps) {
+export function WebUIAppearanceHost({ runtime: runtimeOverride, defaultTitle = DEFAULT_BRAND_NAME, defaultIcon = DEFAULT_FAVICON }: WebUIAppearanceHostProps) {
   const context = useOptionalWebUIAppContext();
   const runtime = runtimeOverride ?? context?.runtime;
   const snapshot = useSyncExternalStore(
@@ -81,11 +83,11 @@ export function WebUIAppearanceHost({ runtime: runtimeOverride }: WebUIAppearanc
   }, [colors]);
 
   useEffect(() => {
-    if (branded) document.title = identity?.name ?? DEFAULT_BRAND_NAME;
-  }, [branded, identity?.name]);
+    if (branded) document.title = identity?.name ?? defaultTitle;
+  }, [branded, identity?.name, defaultTitle]);
   useEffect(
-    () => (branded ? setFavicon(document, identity?.favicon ?? DEFAULT_FAVICON) : undefined),
-    [branded, identity?.favicon],
+    () => (branded ? setFavicon(document, identity?.favicon ?? defaultIcon) : undefined),
+    [branded, identity?.favicon, defaultIcon],
   );
 
   useEffect(() => () => {

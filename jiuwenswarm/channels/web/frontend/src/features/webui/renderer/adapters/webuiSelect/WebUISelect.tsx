@@ -12,7 +12,7 @@ const DEFAULT_SELECT_WIDTH = 180;
 export function WebUISelect({ node, context, emit, appearance }: WebUIAdapterProps) {
   const { i18n } = useTranslation();
   const p = node.props as Pick<SelectProps<Selection>, 'value' | 'defaultValue' | 'mode' | 'disabled'
-    | 'placeholder' | 'allowClear' | 'size' | 'maxCount' | 'variant' | 'status' | 'maxTagCount'>
+    | 'placeholder' | 'allowClear' | 'size' | 'maxCount' | 'variant' | 'status' | 'maxTagCount' | 'popupMatchSelectWidth'>
     & { showSearch: boolean; ariaLabel?: LocalizedText; options: { value: string | number; label: LocalizedText; disabled?: boolean }[] };
   const ariaLabel = useLocalizedText(p.ariaLabel);
   const options = p.options.map(option => ({ ...option, label: resolveLocalizedText(option.label, i18n.resolvedLanguage ?? i18n.language) }));
@@ -40,7 +40,7 @@ export function WebUISelect({ node, context, emit, appearance }: WebUIAdapterPro
     className={appearance?.className} style={{ width: DEFAULT_SELECT_WIDTH, maxWidth: '100%', ...appearance?.style }}
     data-testid="webui-select" aria-label={ariaLabel} options={options} value={value} mode={p.mode}
     disabled={disabled} placeholder={p.placeholder} allowClear={p.allowClear} size={p.size} maxCount={p.maxCount}
-    variant={p.variant} status={p.status} maxTagCount={p.maxTagCount}
+    variant={p.variant} status={p.status} maxTagCount={p.maxTagCount} popupMatchSelectWidth={p.popupMatchSelectWidth}
     showSearch={p.showSearch ? { optionFilterProp: 'label', onSearch: (searchValue) => {
       if (!disabled && node.events['ui.search']) void emit('ui.search', { searchValue });
     } } : false}

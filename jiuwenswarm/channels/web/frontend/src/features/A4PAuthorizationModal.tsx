@@ -3,8 +3,8 @@ import { FileText, ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useChatStore, useSessionStore } from '../stores';
 import type { A4PAuthorizationRequest } from '../stores/chatStore';
-import { NEW_CONVERSATION_ID } from '../multi-session/state/newConversationLifecycle';
-import { webClient } from '../services/webClient';
+import { isConversationDraft } from '../services/serviceIdentity';
+import { nativeConnections } from '../services/webClient';
 import './a4p/authorizationCard.css';
 
 const ACTION_DISPLAY_CONFIG: Record<string, { labelKey: string; primaryParam: string }> = {
@@ -58,12 +58,12 @@ export function A4PAuthorizationCard() {
   const error = errorState?.requestId === pending?.requestId ? errorState?.message : null;
 
   useEffect(() => {
-    if (!activeSessionId || activeSessionId === NEW_CONVERSATION_ID || !isConnected) {
+    if (!activeSessionId || isConversationDraft(activeSessionId) || !isConnected) {
       return;
     }
     let cancelled = false;
     const requestAtStart = useChatStore.getState().runtimes[activeSessionId]?.pendingA4PAuthorization?.requestId;
-    void webClient
+    void nativeConnections
       .request<{ pending?: A4PAuthorizationRequest | null }>('a4p.authorization.pending', {
         session_id: activeSessionId,
       })
@@ -201,7 +201,7 @@ export function A4PAuthorizationCard() {
     let requestId = pending.requestId;
     try {
       if (changed) {
-        const result = await webClient.request<{ pending: A4PAuthorizationRequest }>(
+        const result = await nativeConnections.request<{ pending: A4PAuthorizationRequest }>(
           'a4p.authorization.reprepare',
           { requestId, session_id: activeSessionId, selectedActionIndexes: selectedIndexes },
           { timeoutMs: 300000 },
@@ -218,7 +218,7 @@ export function A4PAuthorizationCard() {
         requestId = result.pending.requestId;
         if (useChatStore.getState().runtimes[activeSessionId]?.pendingA4PAuthorization?.requestId !== requestId) return;
       }
-      await webClient.request(
+      await nativeConnections.request(
         'a4p.authorization.complete',
         {
           requestId,
@@ -242,7 +242,7 @@ export function A4PAuthorizationCard() {
     setBusy(true);
     setError(null);
     try {
-      await webClient.request(
+      await nativeConnections.request(
         'a4p.authorization.reject',
         {
           requestId: pending.requestId,

@@ -1,3 +1,4 @@
+import { workspaceStorageKey } from '../services/nativeWorkspaceStorage';
 import { useCallback, useEffect, useState } from 'react';
 import { activateDraftNativeWebUIPanel, activateNativeWebUIPanel } from './webui/react/pluginPanelTabsStore';
 import type { TabType, TeamDetailTab } from '../components/teamArea/shared';
@@ -28,7 +29,7 @@ interface UseTeamPanelStateResult {
 
 function loadTeamPanelState(): TeamPanelState {
   try {
-    return parseTeamPanelStateRaw(window.localStorage.getItem(TEAM_PANEL_STATE_KEY));
+    return parseTeamPanelStateRaw(window.localStorage.getItem(workspaceStorageKey(TEAM_PANEL_STATE_KEY)));
   } catch {
     // localStorage may be unavailable (private mode / blocked storage).
     return { ...DEFAULT_TEAM_PANEL_STATE };
@@ -37,7 +38,7 @@ function loadTeamPanelState(): TeamPanelState {
 
 function saveTeamPanelState(nextState: TeamPanelState): void {
   try {
-    window.localStorage.setItem(TEAM_PANEL_STATE_KEY, JSON.stringify(nextState));
+    window.localStorage.setItem(workspaceStorageKey(TEAM_PANEL_STATE_KEY), JSON.stringify(nextState));
   } catch {
     // Ignore quota / unavailable storage errors; in-memory state still works.
   }

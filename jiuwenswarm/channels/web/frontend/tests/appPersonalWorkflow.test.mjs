@@ -35,6 +35,124 @@ function effect(containing, context) {
   return evaluate(node.arguments[0], context);
 }
 
+test('importing a local project changes the current cloud draft before attaching the project', async () => {
+  const route = { kind: 'chat-new', serviceId: 'cloud' };
+  const project = { project_id: 'proj_12345678', project_dir: '/work/project' };
+  const workspace = { workMode: 'work', createProject: async () => project };
+  const calls = [];
+  const context = {
+    route, activeProjectViewRef: { current: { route, nav: 'chat' } },
+    sessionId: 'cloud:new', sessionIdRef: { current: 'cloud:new' },
+    workspaceWorkMode: 'work', creatingSessionRef: { current: false },
+    getWorkspaceContext: () => workspace, useWorkspaceStore: { getState: () => workspace },
+    isConversationDraft: id => id === 'cloud:new',
+    entityServiceId: id => id === 'cloud:new' ? 'cloud' : 'local',
+    nativeConnections: { defaultDraft: () => 'new' },
+    preserveSelectedProjectOnChatNewRef: { current: false },
+    newConversationPreviousSessionRef: { current: { sessionId: 'cloud:previous', mode: 'agent' } },
+    setSessionId: id => calls.push(['draft', id]),
+    navigate: (next, options) => calls.push(['navigate', next, options]),
+    setSelectedProject: value => calls.push(['project', value]),
+  };
+  const create = await callback('handleCreateDraftProject', context);
+  assert.equal(await create('Project', project.project_dir), project);
+  assert.equal(context.sessionIdRef.current, 'new');
+  assert.equal(context.preserveSelectedProjectOnChatNewRef.current, true);
+  assert.equal(context.newConversationPreviousSessionRef.current, null);
+  assert.deepEqual(calls, [
+    ['draft', 'new'],
+    ['navigate', { kind: 'chat-new', serviceId: 'local' }, { replace: true }],
+    ['project', project],
+  ]);
+
+  context.sessionIdRef.current = 'cloud:new';
+  calls.length = 0;
+  let completeImport;
+  workspace.createProject = () => new Promise(resolve => { completeImport = resolve; });
+  const pending = create('Project', project.project_dir);
+  context.activeProjectViewRef.current = { route, nav: 'chat' };
+  completeImport(project);
+  assert.equal(await pending, project);
+  assert.deepEqual(calls, [], 'an import started from another draft visit cannot change the current draft');
+});
+
+test('a project created from an existing chat is selected only in the initiating view and workspace', async () => {
+  const route = { kind: 'chat-session', sessionId: 'old-session' };
+  const activeProjectViewRef = { current: { route, nav: 'chat' } };
+  const originalWorkspace = { owner: { accountId: 'same-account' } };
+  let workspace = originalWorkspace;
+  let complete;
+  const created = { project_id: 'new-project', project_dir: '/work/new' };
+  const selected = [];
+  const store = { workMode: 'work', createProject: () => new Promise((resolve) => { complete = resolve; }) };
+  const create = await callback('handleCreateDraftProject', {
+    activeProjectViewRef, sessionId: route.sessionId, sessionIdRef: { current: route.sessionId },
+    getWorkspaceContext: () => workspace, useWorkspaceStore: { getState: () => store }, workspaceWorkMode: 'work',
+    creatingSessionRef: { current: false }, entityServiceId: (id) => id.split(':').length === 2 ? id.split(':')[0] : 'local',
+    isConversationDraft: () => false, setSelectedProject: (project) => selected.push(project),
+  });
+  const first = create('new', '/work/new');
+  complete(created);
+  assert.equal(await first, created);
+  assert.deepEqual(selected, [created]);
+  const late = create('another', '/work/another');
+  workspace = { owner: { accountId: originalWorkspace.owner.accountId } };
+  complete({ ...created, project_dir: '/work/another' });
+  await late;
+  assert.deepEqual(selected, [created]);
+});
+
+test('first opening an unrecognized URL starts a chat and history navigation still reports not found', async () => {
+  const { createServer } = await import('vite');
+  const { createElement } = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const vite = await createServer({ configFile: false, define: { 'import.meta.env.DEV': false }, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, watch: null } });
+  const oldWindow = globalThis.window;
+  try {
+    const { restoreWorkspaceRoute, useChatRoute } = await vite.ssrLoadModule('/src/multi-session/routing/useChatRoute.ts');
+    globalThis.window = { location: { pathname: '/absent/path' } };
+    function RouteKind() { return useChatRoute().route.kind; }
+    assert.equal(renderToStaticMarkup(createElement(RouteKind)), 'chat-new');
+    assert.deepEqual(restoreWorkspaceRoute(), { kind: 'not-found', pathname: '/absent/path' });
+  } finally {
+    if (oldWindow === undefined) delete globalThis.window;
+    else globalThis.window = oldWindow;
+    await vite.close();
+  }
+});
+
+test('a response from a replaced workspace cannot refresh or expand a same-ID project for the next account binding', async (t) => {
+  const { createServer } = await import('vite');
+  const vite = await createServer({ configFile: false, define: { 'import.meta.env.DEV': false }, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, watch: null } });
+  const [{ useWorkspaceStore }, { useCronStore }, { projectRegistryClient }, { getWorkspaceContext, setWorkspaceContext }] =
+    await Promise.all(['/src/stores/workspaceStore.ts', '/src/stores/cronStore.ts', '/src/features/workspace/projectRegistryClient.ts',
+      '/src/services/nativeWorkspaceStorage.ts'].map((path) => vite.ssrLoadModule(path)));
+  const project = { project_id: 'id-used-by-both', name: 'Created in first workspace', project_dir: '/work/original' };
+  const first = { owner: { packageId: 'ordinary.plugin', accountId: 'same-account', services: [] }, defaultConnection: 'local' };
+  const initial = getWorkspaceContext();
+  let complete;
+  const request = new Promise((resolve) => { complete = resolve; });
+  const other = { ...project, name: 'New workspace project with same ID' };
+  const refresh = t.mock.method(useWorkspaceStore.getState(), 'loadProjects', async () => true);
+  const cron = t.mock.method(useCronStore.getState(), 'loadJobs', async () => {});
+  t.mock.method(projectRegistryClient, 'create', () => request);
+  try {
+    setWorkspaceContext(first);
+    const pending = useWorkspaceStore.getState().createProject(project.name, '');
+    setWorkspaceContext({ ...first });
+    useWorkspaceStore.setState({ projects: [other], selectedProject: other, expandedProjectIds: {} });
+    complete({ project_id: project.project_id, project });
+    assert.equal(await pending, project);
+    assert.equal(useWorkspaceStore.getState().selectedProject, other);
+    assert.deepEqual(useWorkspaceStore.getState().expandedProjectIds, {});
+    assert.equal(refresh.mock.callCount(), 0);
+    assert.equal(cron.mock.callCount(), 0);
+  } finally {
+    setWorkspaceContext(initial);
+    await vite.close();
+  }
+});
+
 function designFixture(enterprise = false) {
   const calls = { design: [], ordinary: [], navigations: [], errors: [], processing: [] };
   const runtime = { mode: 'agent', agentGroupSelectionIntent: { kind: 'keep' } };
@@ -45,13 +163,18 @@ function designFixture(enterprise = false) {
   const noop = () => {};
   const context = {
     isEnterprise: () => enterprise,
-    route: { kind: 'chat-new' },
+    route: { kind: 'chat-new' }, sessionId: 'new', isComposerSessionCurrent: () => true,
     sessionIdRef: { current: 'new' }, creatingSessionRef: { current: false }, NEW_CONVERSATION_ID: 'new',
+    isConversationDraft: id => id === 'new',
+    getWorkspaceContext: () => undefined, requestForDraft: (_id, request) => request,
+    isWorkspaceQuotaError: () => false, setCreateErrorNotice: noop,
+    nativeConnections: { isCurrent: () => true, getSnapshot: () => ({}), modelMenuSources: () => [] },
     useSessionStore: { getState: () => ({ getRuntime: () => runtime, sessions: [], getEffectiveModelName: () => 'test-model' }) },
     useChatStore: { getState: () => ({ getRuntime: () => ({}),
       setProcessing: (...args) => calls.processing.push(args), setThinking: noop }) },
     useWorkspaceStore: { getState: () => workspace },
     usePlanStore: { getState: () => ({ isActive: () => false }) },
+    normalizeComposerSkillOrder: content => content,
     parsePersistSessionCommand: content => ({ content, persistSession: false }),
     submitDesignComposer: async input => {
       calls.design.push(input);
@@ -105,11 +228,11 @@ test('enterprise does not enter Design creation even with a stale design workspa
 
 test('Team attachment waits for connection and restored Team metadata', async () => {
   const calls = [];
-  const context = { isConnected: false, mode: 'agent', sessionId: 'team-session',
+  const context = { conversationConnected: false, mode: 'agent', sessionId: 'team-session',
     isTeamAgentMode: mode => mode === 'team', attachTeamSession: async (...args) => calls.push(args) };
   const attach = await effect('void attachTeamSession(', context);
   attach();
-  context.isConnected = true;
+  context.conversationConnected = true;
   attach();
   assert.deepEqual(calls, []);
   context.mode = 'team';
@@ -136,12 +259,13 @@ function shareFixture() {
   const status = { job_id: 'a'.repeat(32), state: 'queued', renderer: 'browser', filename: 'share.png', client_token: 'b'.repeat(64) };
   const context = {
     isEnterprise: () => false, sessionIdRef: { current: 'share-session' }, NEW_CONVERSATION_ID: 'new',
+    isConversationDraft: id => id === 'new',
     shareExportMonitorTokensRef: { current: new Map() }, waitingBrowserExportsRef: { current: new Map() },
     isProcessing: false, isPaused: false, setShareExportSessionActive() {}, setShareExportProgress() {},
     findShareImageJobForSession: async () => null, readShareImageJobResponse: async () => status,
     rememberPendingShareImageJob: (...args) => calls.remembered.push(args),
     monitorAndSaveShareImageJob: async (...args) => calls.monitored.push(args),
-    window: { sessionStorage: {}, alert() {} }, fetch: async (...args) => { calls.requests.push(args); return {}; },
+    window: { sessionStorage: {}, alert() {} }, gatewayFetch: async (...args) => { calls.requests.push(args); return {}; },
     t: text => text, i18n: { language: 'en', resolvedLanguage: 'en' },
   };
   return { calls, status, context };

@@ -144,3 +144,5 @@ WebUI 组件的完整属性、默认值、嵌套结构与事件以
   不假定已有测试覆盖新增入口。
 - 纯文档修改检查内容、链接和差异，无需运行业务测试。分别运行 `git diff --check` 和
   `git diff --cached --check`，并单独检查这两条命令不覆盖的未跟踪新文件；`CLAUDE.md` 仅保留 `@AGENTS.md`。
+
+页内 WebUI 插件的最小清单、槽位挂载和打包流程见[插件入门](webui/README.md#编写页内-webui-插件)。

@@ -19,3 +19,7 @@ export function resolvePreviewableArtifact(id: string | undefined): ArtifactItem
   if (!id) return null;
   return previewableById.get(id) ?? null;
 }
+
+export function clearPreviewableArtifacts(): void {
+  previewableById.clear();
+}
