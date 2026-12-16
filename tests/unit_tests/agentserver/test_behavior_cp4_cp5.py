@@ -3,7 +3,6 @@
 import asyncio
 import io
 import json
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -293,7 +292,12 @@ async def test_cp5_legacy_switches_do_not_change_mode_or_local_snapshot(wait, cl
         assert requests[0]["stage"] == "tool.exec"
         assert requests[0]["body"]["events"][0]["localResult"] == {
             "allow": "accept", "ask": "clarify", "deny": "reject", "undetermined": "unknown"}[level.value]
-        expected = PermissionLevel.DENY if level == PermissionLevel.DENY else PermissionLevel.ALLOW
+        if level == PermissionLevel.DENY:
+            expected = PermissionLevel.DENY
+        elif level == PermissionLevel.ASK:
+            expected = PermissionLevel.ASK
+        else:
+            expected = PermissionLevel.ALLOW
         assert result.permission == expected
     finally:
         await bridge.close()
@@ -305,7 +309,7 @@ async def test_cp5_legacy_switches_do_not_change_mode_or_local_snapshot(wait, cl
     (PermissionLevel.ALLOW, "allow", PermissionLevel.ALLOW),
     (PermissionLevel.ALLOW, "clarify", PermissionLevel.ASK),
     (PermissionLevel.ALLOW, "deny", PermissionLevel.DENY),
-    (PermissionLevel.ASK, "allow", PermissionLevel.ALLOW),
+    (PermissionLevel.ASK, "allow", PermissionLevel.ASK),
     (PermissionLevel.ASK, "clarify", PermissionLevel.ASK),
     (PermissionLevel.ASK, "deny", PermissionLevel.DENY),
     (PermissionLevel.UNDETERMINED, "allow", PermissionLevel.ALLOW),
