@@ -923,75 +923,21 @@ class McpManagement:
         self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock
     ) -> None:
         """Download, install, and connect a Hub MCP in one interaction."""
-        host = self.host
-        try:
-            from jiuwenswarm.server.runtime.mcp.marketplace import install_hub_mcp
-            from jiuwenswarm.server.runtime.mcp.registry import CliConnectError
+        from jiuwenswarm.server.context import AgentServerServices
+        from jiuwenswarm.server.runtime.mcp.marketplace_ops import execute_install
 
-            params = request.params or {}
-            asset_id = str(params.get("id") or "").strip()
-            item = await install_hub_mcp(
-                asset_id,
-                source_id=str(params.get("source_id") or "").strip() or None,
-                version_id=str(params.get("version_id") or "").strip() or None,
-                package_name=str(params.get("package_name") or "").strip() or None,
-                metadata=request.metadata if isinstance(request.metadata, dict) else None,
-            )
-            name = str(item.get("name") or "").strip()
-            try:
-                connect = await host._run_mcp_connect_flow(
-                    name, rollback_on_probe_failure=False
-                )
-            except CliConnectError as cli_exc:
-                connect = {
-                    "type": "connect_failed",
-                    "error": str(cli_exc),
-                    "code": cli_exc.code,
-                    "runtime": cli_exc.runtime,
-                    "install_cmd": cli_exc.install_cmd,
-                    "name": name,
-                }
-            except Exception as connect_exc:
-                logger.warning(
-                    "[AgentWebSocketServer] mcp.install connect step failed for '%s': %s",
-                    name,
-                    connect_exc,
-                )
-                connect = {
-                    "type": "connect_failed",
-                    "error": str(connect_exc),
-                    "code": "MCP_INTERNAL",
-                    "name": name,
-                }
-            resp = AgentResponse(
-                request_id=request.request_id,
-                channel_id=request.channel_id,
-                ok=True,
-                payload={"type": "installed", "item": item, "connect": connect},
-            )
-        except (KeyError, ValueError) as exc:
-            resp = AgentResponse(
-                request_id=request.request_id,
-                channel_id=request.channel_id,
-                ok=False,
-                payload={
-                    "type": "install_failed",
-                    "error": str(exc),
-                    "code": "MCP_BAD_REQUEST",
-                },
-            )
-        except Exception as exc:
-            logger.exception("[AgentWebSocketServer] mcp.install failed: %s", exc)
-            resp = AgentResponse(
-                request_id=request.request_id,
-                channel_id=request.channel_id,
-                ok=False,
-                payload={
-                    "type": "install_failed",
-                    "error": str(exc),
-                    "code": "MCP_INTERNAL",
-                },
-            )
+        host = self.host
+        ok, payload = await execute_install(
+            AgentServerServices(host),
+            request.params or {},
+            metadata=request.metadata if isinstance(request.metadata, dict) else None,
+        )
+        resp = AgentResponse(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            ok=ok,
+            payload=payload,
+        )
         wire = host.services.encode_response(resp, response_id=request.request_id)
         async with send_lock:
             await host.services.send(ws, wire)
