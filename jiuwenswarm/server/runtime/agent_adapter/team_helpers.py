@@ -8212,7 +8212,14 @@ async def _consume_stream_with_query(
                     )
                     continue
                 elif parsed.get("event_type") == "chat.error":
-                    if is_rejected_model_api_key(str(parsed.get("error") or "")):
+                    error = parsed.get("error")
+                    if isinstance(error, str) and is_rejected_model_api_key(error):
+                        logger.warning(
+                            "[TeamStream] Model API key rejected (HTTP 401, SDK 181001) "
+                            "session_id=%s round_id=%s",
+                            session_id,
+                            round_id,
+                        )
                         parsed["detail_key"] = "chat.modelApiKeyRejected"
                         parsed["error"] = "The model provider rejected the API key."
                     await _deliver(parsed)

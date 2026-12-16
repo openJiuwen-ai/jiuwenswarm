@@ -16,6 +16,7 @@ import pytest
 from jiuwenswarm.common.model_error_messages import (
     humanize_model_error,
     is_non_retryable_model_error,
+    is_rejected_model_api_key,
     user_facing_model_error,
 )
 
@@ -27,6 +28,24 @@ BALANCE_ERROR = (
     "'code': 'invalid_request_error'}}"
 )
 DEEPSEEK_BASE = "https://api.deepseek.com/v1"
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        ("[181001] Error code: 401 - Incorrect API key provided", True),
+        ("[181001] Error code: 401 - invalid_api_key", True),
+        ("[181001] Error code: 401 - invalidapikey", True),
+        ("[181001] Error code: 401 - API key was revoked", True),
+        ("[181001] Error code: 401 - APIG.1009: Invalid API key", False),
+        ("[181001] Error code: 401 - APIG.0305: Unauthorized", False),
+        ("[181001] Error code: 402 - Insufficient Balance", False),
+        ("[181001] Error code: 503 - Invalid API key", False),
+        ("Error code: 401 - Invalid API key", False),
+    ],
+)
+def test_is_rejected_model_api_key(error: str, expected: bool) -> None:
+    assert is_rejected_model_api_key(error) is expected
 
 
 class TestHumanizeModelError:
