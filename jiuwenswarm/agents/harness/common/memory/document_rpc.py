@@ -85,7 +85,9 @@ def _document_scope(session: SessionScope) -> DocumentScope:
     ]
     for kind, key in (("agent", agent), ("project", project), ("team", team)):
         if key:
-            documents.append((root / collective_document_path(kind, key), "document_" + kind))
+            parent_project = project if kind == "team" else ""
+            path = collective_document_path(kind, key, project=parent_project)
+            documents.append((root / path, "document_" + kind))
     return DocumentScope(session.session_id, session.mode, session.project_dir, session.agent_group,
                          project, team, root, tuple(documents))
 
