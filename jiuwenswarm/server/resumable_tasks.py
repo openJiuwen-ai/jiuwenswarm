@@ -159,9 +159,15 @@ class RecoverableStream(E2AResponseSink):
             self.sequence += 1
             while self.frames:
                 self.evict()
-            if self.subscriber:
-                return await self.subscriber.send_raw(data)
-            return True
+            subscriber = self.subscriber
+            if subscriber is None:
+                return True
+            try:
+                return await subscriber.send_raw(data)
+            except (ConnectionClosed, OSError):
+                if self.subscriber is subscriber:
+                    self.detach(self.connection_id)
+                return True
 
     def matches(self, ctx: RequestContext) -> bool:
         return (self.digest is not None and isinstance(ctx.sink, WSSink)
