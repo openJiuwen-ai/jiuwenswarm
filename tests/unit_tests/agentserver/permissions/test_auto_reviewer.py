@@ -2035,9 +2035,7 @@ async def test_expression_redaction_reaches_model(tmp_path, command):
     expected = command.replace("printf x", "printf [redacted]")
     assert view.review_evidence["reviewable_payload"]["command"] == expected
     assert view.review_evidence["command"]["summary"] == expected
-    assert view.to_json_dict()["review_evidence"]["redaction"] == {
-        "method": "best_effort", "coverage": "not_guaranteed",
-    }
+    assert "redaction" not in view.to_json_dict()["review_evidence"]
 
 
 @pytest.mark.asyncio
@@ -2108,7 +2106,8 @@ async def test_host_team_context_reaches_transport_without_argument_spoofing(tmp
     request = json.loads(model.calls[0][0][1]["content"])["request"]
     assert request["review_evidence"]["team_context"] == context
     assert request["review_evidence"]["reviewable_payload"]["team_context"] == {"execution_member": "forged"}
-    assert request["review_evidence"]["redaction"]["method"] == "best_effort"
+    assert "redaction" not in request["review_evidence"]
+    assert request["review_evidence"]["reviewable_payload"]["redaction"] == "forged"
     assert request["allowed_outcomes"] == ["manual", "deny"]
     assert request["no_auto_allow_reason"] == "user_confirmation_required"
 
@@ -2221,7 +2220,7 @@ def test_optional_task_never_displaces_action_or_member(tmp_path, monkeypatch, e
         )
 
     before = project(member).review_evidence
-    bounded = {key: before[key] for key in ("reviewable_payload", "user_intent", "team_context", "redaction")}
+    bounded = {key: before[key] for key in ("reviewable_payload", "user_intent", "team_context")}
     monkeypatch.setattr(module, "AUTO_REVIEW_PAYLOAD_MAX_BYTES", len(json.dumps(bounded).encode()) + extra)
     view = project({**member, "current_task": {"title": "QA", "content": "x" * 100}})
     assert not view.payload_error
@@ -2313,8 +2312,10 @@ async def test_scope_reduction_prompt_is_local_and_respects_host_ceiling(languag
     assert json.loads(messages[1]["content"])["request"] == request.to_json_dict()
 
 
+@pytest.mark.parametrize("language", ["zh", "en"])
+@pytest.mark.parametrize("team", [False, True])
 @pytest.mark.parametrize("tool", ["bash", "read_file", "write_file"])
-async def test_reviewer_masks_literal_across_serialized_evidence(tmp_path, tool):
+async def test_reviewer_masks_literal_across_serialized_evidence(tmp_path, tool, team, language):
     assignment = 'password="SAMPLE_Q1$tail"'
     args = {
         "bash": {"command": f"echo ok; {assignment}; echo DONE"},
@@ -2327,16 +2328,30 @@ async def test_reviewer_masks_literal_across_serialized_evidence(tmp_path, tool)
         facts, policy_level="ask", policy_reason="policy_ask", allowed_outcomes=("allow_once", "manual", "deny"),
         no_auto_allow_reason="", domain_route=None,
         original_user_intent=OriginalUserIntentEvidence(source=UserIntentSource.HOST_USER_MESSAGE, text=assignment),
-        team_context={"current_task": {"title": "Check", "content": assignment}},
+        team_context={"current_task": {"title": "Check", "content": assignment}} if team else None,
     )
     model = AsyncMock()
     model.ainvoke.return_value = '{"outcome":"manual","reason_code":"check","rationale":"Check."}'
-    await IsolatedModelReviewerClient(model=model).assess(request)
-    wire = model.ainvoke.call_args.args[0][1]["content"]
+    await IsolatedModelReviewerClient(model=model, display_language_getter=lambda: language).assess(request)
+    system, message = model.ainvoke.call_args.args[0]
+    prompt = system["content"]
+    assert prompt.count("[redacted]") == 1
+    if language == "zh":
+        assert "标记本身不代表证据不完整，也不应影响审批判断" in prompt
+    else:
+        assert "does not indicate incomplete evidence and should not affect your decision" in prompt
+    assert "best effort" not in prompt.lower().replace("-", " ")
+    assert "coverage is not guaranteed" not in prompt
+    assert "可能存在未覆盖内容" not in prompt
+    wire = message["content"]
     evidence = json.loads(wire)["request"]["review_evidence"]
     assert "SAMPLE_Q1" not in wire
-    for key in ("reviewable_payload", "user_intent", "team_context"):
+    assert "redaction" not in evidence
+    assert ("team_context" in evidence) is team
+    for key in ("reviewable_payload", "user_intent"):
         assert "[redacted]" in json.dumps(evidence[key])
+    if team:
+        assert "[redacted]" in json.dumps(evidence["team_context"])
     if tool == "bash":
         assert evidence["command"]["summary"].endswith("password=[redacted]; echo DONE")
     if tool == "read_file":
