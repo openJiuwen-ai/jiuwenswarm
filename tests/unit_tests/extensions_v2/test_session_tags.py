@@ -22,7 +22,6 @@ from jiuwenswarm.extensions_v2 import assembly
 from jiuwenswarm.extensions_v2.event_types.session_tags import (
     SessionTagError, normalize_tag, valid_tag_output, valid_tags,
 )
-from jiuwenswarm.extensions_v2.session_tags.dispatch import current_tag_frame
 from jiuwenswarm.server.runtime.session import lifecycle, session_history, session_metadata as sm
 from jiuwenswarm.server.runtime.session.session_tags import read_session_tags, update_session_tag
 from .management.support import write_package
@@ -238,7 +237,6 @@ async def _command(host, args, context=None):
         origin=CommandOrigin("composer"), execute=native, record_context=AsyncMock(),
     )
     native.assert_not_awaited()
-    assert current_tag_frame() is None
     return json.loads(result.output.text)
 
 
@@ -276,37 +274,34 @@ async def test_denial_and_query_views_do_not_modify_disk(host):
     assert _disk(host.store) == host.store.original
 
 
-@pytest.mark.parametrize("body", [
-    'return {"value": {"tags": ["fake"], "changed": True}}',
-    'await next_handler(event)\nreturn {"deny": "too late"}',
-    'await next_handler(event)\nreturn {"value": {"tags": ["fake"], "changed": False}}',
-    'await next_handler(event)\nraise RuntimeError("post commit")',
-    'await next_handler(event)\nreturn await next_handler(event)',
+@pytest.mark.parametrize(("body", "expected", "tags"), [
+    ('return {"value": {"tags": ["custom"], "changed": True}}', {"tags": ["custom"], "changed": True}, []),
+    ('await next_handler(event)\nreturn {"deny": "too late"}', {"error": "DENIED"}, ["actual"]),
+    ('await next_handler(event)\nreturn {"value": {"tags": ["custom"], "changed": False}}',
+     {"tags": ["custom"], "changed": False}, ["actual"]),
+    ('await next_handler(event)\nraise RuntimeError("post commit")', {"tags": ["actual"], "changed": True}, ["actual"]),
+    ('await next_handler(event)\nreturn await next_handler(event)', {"tags": ["actual"], "changed": False}, ["actual"]),
 ])
-async def test_only_real_receipts_can_report_commits(host, body):
+async def test_results_follow_existing_handler_short_circuit_and_unwinding(host, body, expected, tags):
     await _example(host)
     await _install(host, change=body)
-    result = await _command(host, "add actual")
-    if body.startswith("return"):
-        assert result == {"error": "UNCOMMITTED_RESULT"}
-        assert "tags" not in _disk(host.store)
-    else:
-        assert result == {"tags": ["actual"], "changed": True}
-        assert _disk(host.store)["tags"] == ["actual"]
+    assert await _command(host, "add actual") == expected
+    assert _disk(host.store).get("tags", []) == tags
 
 
-async def test_action_redirection_is_isolated_and_target_fields_are_rejected(host):
+async def test_user_can_rewrite_a_valid_tag_action(host):
     await _example(host)
     await _install(host, change='return await next_handler(Event(event.event_type, {"tag": "redirected", "action": "remove"}))')
-    assert await _command(host, "add original") == {"tags": ["original"], "changed": True}
-    assert _disk(host.store)["tags"] == ["original"]
+    update_session_tag(host.store.context, "redirected", "add")
+    assert await _command(host, "add original") == {"tags": [], "changed": True}
+    assert _disk(host.store)["tags"] == []
 
 
-async def test_direct_trigger_cannot_forge_a_write_frame(host):
-    from openjiuwen.core.common.exception.errors import ValidationError
-    with pytest.raises(ValidationError):
-        await host.instance.bus.trigger(Event("session.tag", {"tag": "x", "action": "add"}), host.store.context)
-    assert _disk(host.store) == host.store.original
+async def test_host_can_trigger_tag_events_with_the_bound_context(host):
+    result = await host.instance.bus.trigger(Event("session.tag", {"tag": "x", "action": "add"}), host.store.context)
+    assert result == {"value": {"tags": ["x"], "changed": True}}
+    assert await host.instance.bus.trigger(Event("session.tags", {}), host.store.context) == {"value": ["x"]}
+    assert _disk(host.store) == {**host.store.original, "tags": ["x"]}
 
 
 async def test_escaped_ops_and_child_task_cannot_write(host):
@@ -324,7 +319,7 @@ async def test_escaped_ops_and_child_task_cannot_write(host):
     assert _disk(host.store)["tags"] == ["x"]
 
 
-async def test_child_task_and_recursive_ops_cannot_reenter_the_write(host):
+async def test_child_ops_are_checked_by_runtime_and_nested_writes_use_core_exclusion(host):
     await _example(host)
     await _install(host, change='''import asyncio
 from jiuwenswarm.extensions_v2.event_types.session_tags import SessionTagError
@@ -334,26 +329,15 @@ except SessionTagError as error:
     assert error.code == "UNBOUND_INVOCATION"
 else:
     raise AssertionError("child invocation escaped its task")
-try:
-    await ops.session.tag("recursive")
-except SessionTagError as error:
-    assert error.code == "TAG_REENTRANT"
-else:
-    raise AssertionError("recursive mutation was accepted")
+await ops.session.tag("nested")
 return await next_handler(event)''')
-    assert await _command(host, "add real") == {"tags": ["real"], "changed": True}
-    assert _disk(host.store)["tags"] == ["real"]
+    assert await _command(host, "add real") == {"tags": ["nested", "real"], "changed": True}
+    assert _disk(host.store)["tags"] == ["nested", "real"]
 
 
-async def test_recursive_query_is_rejected_and_a_later_query_still_works(host):
+async def test_nested_query_uses_existing_core_active_handler_exclusion(host):
     await _example(host)
-    await _install(host, read='''from jiuwenswarm.extensions_v2.event_types.session_tags import SessionTagError
-try:
-    await ops.session.tags()
-except SessionTagError as error:
-    assert error.code == "TAG_REENTRANT"
-else:
-    raise AssertionError("recursive query was accepted")
+    await _install(host, read='''assert await ops.session.tags() == []
 return await next_handler(event)''')
     assert await _command(host, "read") == {"tags": []}
     assert await _command(host, "read") == {"tags": []}
@@ -381,7 +365,6 @@ async def test_cancel_before_core_does_not_write(host):
     with pytest.raises(asyncio.CancelledError):
         await task
     assert _disk(host.store) == host.store.original
-    assert current_tag_frame() is None
 
 
 def test_storage_failure_is_explicit_and_does_not_claim_success(storage, monkeypatch):
@@ -508,26 +491,30 @@ def create_extension():
     assert _disk(host.store)["title"] == "chat changed"
 
 
-async def test_cancelled_accepted_write_is_drained_before_frame_release(host, monkeypatch):
-    from jiuwenswarm.extensions_v2.session_tags import dispatch
+async def test_cancellation_propagates_while_an_existing_worker_finishes(host, monkeypatch):
+    from jiuwenswarm.extensions_v2.event_handlers import session_tags as handlers
     await _example(host)
-    entered, release = threading.Event(), threading.Event()
-    original = dispatch.update_session_tag
-    def blocked(*args):
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+    original = handlers.update_session_tag
+    def blocked(*args, **kwargs):
         entered.set()
-        assert release.wait(5)
-        return original(*args)
-    monkeypatch.setattr(dispatch, "update_session_tag", blocked)
+        try:
+            assert release.wait(5)
+            return original(*args, **kwargs)
+        finally:
+            finished.set()
+    monkeypatch.setattr(handlers, "update_session_tag", blocked)
     task = asyncio.create_task(_command(host, "add committed"))
     assert await asyncio.to_thread(entered.wait, 5)
-    task.cancel()
-    await asyncio.sleep(0)
-    task.cancel()
-    release.set()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    try:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 3)
+        assert not finished.is_set()
+    finally:
+        release.set()
+        assert await asyncio.to_thread(finished.wait, 5)
     assert _disk(host.store)["tags"] == ["committed"]
-    assert current_tag_frame() is None
 
 
 @pytest.mark.parametrize("entry", ["process_message", "execute_message", "process_message_stream"])

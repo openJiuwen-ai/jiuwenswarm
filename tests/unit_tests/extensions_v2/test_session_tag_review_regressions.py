@@ -11,11 +11,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from openjiuwen.core.events import Event, HandlerLevel
+from openjiuwen.core.events import Event
 from jiuwenswarm.extensions_v2 import assembly
 from jiuwenswarm.extensions_v2.event_types import context_usage
 from jiuwenswarm.extensions_v2.event_types.session_tags import SessionTagError
-from jiuwenswarm.extensions_v2.session_tags import dispatch
+from jiuwenswarm.extensions_v2.event_handlers import session_tags as handlers
 from jiuwenswarm.runtime.service import AgentRuntime
 from jiuwenswarm.runtime.session import RuntimeSessionCoordinator
 from jiuwenswarm.server.runtime.session import history_context, session_metadata as sm
@@ -248,7 +248,7 @@ async def test_installed_plugin_never_publishes_partial_tags_when_metadata_rerea
 
 @pytest.mark.parametrize("command", ["add added", "remove old", "rename old renamed"])
 @pytest.mark.parametrize("code", ["TAG_WRITE_FAILED", "TAG_LIFECYCLE_BLOCKED"])
-async def test_cancelled_plugin_write_failure_preserves_original_cancellation_and_releases_frame(
+async def test_cancelled_plugin_write_failure_preserves_normal_cancellation(
     host, monkeypatch, command, code,
 ):
     store = host.store
@@ -256,7 +256,6 @@ async def test_cancelled_plugin_write_failure_preserves_original_cancellation_an
     before = store.path.read_bytes()
     await _example(host)
     entered, release, finished = threading.Event(), threading.Event(), threading.Event()
-    frames = []
 
     def blocked(*args, **kwargs):
         entered.set()
@@ -266,32 +265,20 @@ async def test_cancelled_plugin_write_failure_preserves_original_cancellation_an
         finally:
             finished.set()
 
-    async def capture(event, ops, next_handler):
-        frames.append(dispatch.current_tag_frame())
-        return await next_handler(event)
-
-    monkeypatch.setattr(dispatch, "update_session_tag", blocked)
-    host.instance.bus.register_event_handler("session.tag", capture, {}, HandlerLevel.BUILTIN)
+    monkeypatch.setattr(handlers, "update_session_tag", blocked)
     task = asyncio.create_task(_command(host, command))
     try:
         assert await asyncio.to_thread(entered.wait, 5)
         task.cancel("requested cancellation")
-        await asyncio.sleep(0)
-        task.cancel("repeated cancellation")
-        await asyncio.sleep(0)
-        assert not task.done()
-        assert frames[0].active
-        release.set()
         with pytest.raises(asyncio.CancelledError, match="requested cancellation"):
             await asyncio.wait_for(task, 3)
+        assert not finished.is_set()
     finally:
         release.set()
         if not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+        assert await asyncio.to_thread(finished.wait, 5)
     assert task.cancelled()
     assert finished.is_set()
-    assert not frames[0].active
-    assert isinstance(frames[0].failure, asyncio.CancelledError)
-    assert frames[0].receipt is None
     assert store.path.read_bytes() == before

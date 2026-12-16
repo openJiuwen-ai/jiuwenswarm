@@ -158,7 +158,7 @@ async def test_example_rejects_ambiguous_or_missing_rename_arguments(host, args)
     assert _disk(host.store) == host.store.original
 
 
-async def test_policy_can_adjust_the_new_name_but_cannot_change_the_source(host):
+async def test_policy_can_adjust_the_new_name(host):
     _seed(host.store, ["old", "other"])
     await _example(host)
     await _install(host, change='return await next_handler(Event(event.event_type, {**event.event_input, "new_tag": "canonical"}))')
@@ -166,51 +166,57 @@ async def test_policy_can_adjust_the_new_name_but_cannot_change_the_source(host)
     assert _disk(host.store)["tags"] == ["canonical", "other"]
 
 
-@pytest.mark.parametrize("rewritten", [
-    '{**event.event_input, "tag": "other"}',
-    '{**event.event_input, "action": "remove"}',
-    '{**event.event_input, "session_id": "session-b"}',
+@pytest.mark.parametrize(("rewritten", "tags"), [
+    ('{**event.event_input, "tag": "other"}', ["old", "new"]),
+    ('{"tag": event.event_input["tag"], "action": "remove"}', ["other"]),
+    ('{**event.event_input, "session_id": "session-b"}', ["new", "other"]),
 ])
-async def test_protected_rename_fields_follow_core_user_fault_isolation(host, rewritten):
+async def test_valid_rename_rewrites_and_invalid_fields_use_existing_core_rules(host, rewritten, tags):
     _seed(host.store, ["old", "other"])
     await _example(host)
     await _install(host, change='return await next_handler(Event(event.event_type, ' + rewritten + '))')
-    assert await _command(host, "rename old new") == {"tags": ["new", "other"], "changed": True}
-    assert _disk(host.store)["tags"] == ["new", "other"]
+    assert await _command(host, "rename old new") == {"tags": tags, "changed": True}
+    assert _disk(host.store)["tags"] == tags
 
 
-@pytest.mark.parametrize(("body", "result"), [
-    ('return {"deny": "reserved"}', {"error": "DENIED"}),
-    ('return {"value": {"tags": ["fake"], "changed": True}}', {"error": "UNCOMMITTED_RESULT"}),
-    ('await next_handler(event)\nreturn {"deny": "too late"}', {"tags": ["new"], "changed": True}),
-    ('await next_handler(event)\nreturn await next_handler(event)', {"tags": ["new"], "changed": True}),
+@pytest.mark.parametrize(("body", "result", "tags"), [
+    ('return {"deny": "reserved"}', {"error": "DENIED"}, ["old"]),
+    ('return {"value": {"tags": ["custom"], "changed": True}}', {"tags": ["custom"], "changed": True}, ["old"]),
+    ('await next_handler(event)\nreturn {"deny": "too late"}', {"error": "DENIED"}, ["new"]),
+    ('await next_handler(event)\nreturn await next_handler(event)', {"error": "TAG_NOT_FOUND"}, ["new"]),
 ])
-async def test_rename_uses_only_real_commit_receipts(host, body, result):
+async def test_rename_results_follow_normal_handler_control_flow(host, body, result, tags):
     _seed(host.store, ["old"])
     await _example(host)
     await _install(host, change=body)
     assert await _command(host, "rename old new") == result
-    assert _disk(host.store)["tags"] == (["old"] if "error" in result else ["new"])
+    assert _disk(host.store)["tags"] == tags
 
 
-async def test_cancellation_after_rename_acceptance_drains_the_atomic_write(host, monkeypatch):
-    from jiuwenswarm.extensions_v2.session_tags import dispatch
+async def test_cancelled_rename_can_finish_in_the_existing_worker(host, monkeypatch):
+    from jiuwenswarm.extensions_v2.event_handlers import session_tags as handlers
     _seed(host.store, ["old"])
     await _example(host)
-    original = dispatch.update_session_tag
-    entered, release = threading.Event(), threading.Event()
-    def blocked(context, tag, action, generation, *, new_tag):
+    original = handlers.update_session_tag
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+    def blocked(*args, **kwargs):
         entered.set()
-        assert release.wait(5)
-        return original(context, tag, action, generation, new_tag=new_tag)
-    monkeypatch.setattr(dispatch, "update_session_tag", blocked)
+        try:
+            assert release.wait(5)
+            return original(*args, **kwargs)
+        finally:
+            finished.set()
+    monkeypatch.setattr(handlers, "update_session_tag", blocked)
     task = asyncio.create_task(_command(host, "rename old new"))
     assert await asyncio.to_thread(entered.wait, 5)
     assert _disk(host.store)["tags"] == ["old"]
-    task.cancel()
-    release.set()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    try:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 3)
+    finally:
+        release.set()
+        assert await asyncio.to_thread(finished.wait, 5)
     assert _disk(host.store)["tags"] == ["new"]
 
 
@@ -286,7 +292,7 @@ def create_extension():
             assert value == ({"tags": labels, "changed": True} if args.startswith("rename") else {"tags": labels})
             expected[session] = labels
         else:
-            assert len(trace) == 1 and value == {"error": "TAG_ACCESS_DENIED"}
+            assert len(trace) == 2 and value == {"error": "TAG_ACCESS_DENIED"}
         snapshots = {sid: json.loads((host.store.root / sid / "metadata.json").read_text(encoding="utf-8")) for sid in originals}
         assert all(snapshots[sid] == {**originals[sid], "tags": expected[sid]} for sid in originals)
         assert bound_history_context(session) is None
