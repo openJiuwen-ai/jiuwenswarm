@@ -668,7 +668,7 @@ def _dispatch() -> int | None:
         if len(sys.argv) != 2:
             raise ValueError("office add-in removal does not accept arguments")
         from jiuwenswarm.channels.desktop.office_addins import remove_all
-        from jiuwenswarm.common.utils import get_user_workspace_dir
+        from jiuwenswarm.common.paths import get_user_workspace_dir
 
         return 0 if remove_all(get_user_workspace_dir()) else 1
     if RESTORE_CONFIG_FLAG in sys.argv[1:]:
@@ -700,7 +700,10 @@ def _dispatch() -> int | None:
     if _pop_flag(_DESKTOP_PREPARE_RUNTIME_WORKSPACE):
         # Electron 启动器（无 Python 宿主）用一次性进程完成工作区迁移/补齐，
         # 之后 agent/gateway 通过 JIUWENSWARM_RUNTIME_WORKSPACE_READY=1 跳过。
-        from jiuwenswarm.common.utils import ensure_gateway_config, prepare_runtime_workspace
+        from jiuwenswarm.common.utils import (
+            ensure_gateway_config,
+            prepare_runtime_workspace,
+        )
 
         prepare_runtime_workspace(cleanup_stale_descs=False)
         ensure_gateway_config()

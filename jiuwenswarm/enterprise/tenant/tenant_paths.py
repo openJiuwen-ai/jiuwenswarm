@@ -98,11 +98,13 @@ def seed_tenant_agent_workspace(tenant_root: Path) -> None:
     首次进入某租户请求时调用本函数补齐，使 write_memory/read_memory 等记忆工具
     有完整的工作区骨架。
     """
+    from jiuwenswarm.common.paths import (
+        find_package_root,
+        get_config_file,
+    )
     from jiuwenswarm.common.utils import (
-        _find_package_root,
         _resolve_preferred_language,
         _uses_jiuwen_memory,
-        get_config_file,
     )
 
 
@@ -110,7 +112,7 @@ def seed_tenant_agent_workspace(tenant_root: Path) -> None:
     memory_dir = workspace / "memory"
     memory_dir.mkdir(parents=True, exist_ok=True)
 
-    package_root = _find_package_root()
+    package_root = find_package_root()
     if package_root is None:
         logger.warning("seed_tenant_agent_workspace: package root not found, skip seeding")
         return

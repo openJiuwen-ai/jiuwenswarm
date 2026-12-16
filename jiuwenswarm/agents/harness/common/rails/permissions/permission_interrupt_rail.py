@@ -42,7 +42,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions.path_guard_exemptions i
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.shell_path_context import shell_path_digest
 from jiuwenswarm.agents.harness.common.rails.permissions.subagent_approval import SubagentToolApprovals
-from jiuwenswarm.common.utils import logger
+from jiuwenswarm.common.paths import logger
 
 ExactPermissionPersistCallback = Callable[..., bool]
 

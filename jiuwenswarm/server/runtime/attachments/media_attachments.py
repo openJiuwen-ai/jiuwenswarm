@@ -18,6 +18,7 @@ from jiuwenswarm.agents.harness.common.recommendation.topic_url_safety import (
     public_fetch_url_rejection_reason_sync,
 )
 from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 from jiuwenswarm.server.runtime.attachments.upload_storage import (
     atomic_write_unique,
     safe_session_dirname,

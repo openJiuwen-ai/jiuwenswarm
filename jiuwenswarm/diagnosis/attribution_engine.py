@@ -336,7 +336,7 @@ def _default_workspace_resolver(session_id: str) -> str:
     workspace points there first; sessions without one fall back to the
     per-session project dir (same rule as the jiuwenswarm-new prototype).
     """
-    from jiuwenswarm.common.utils import get_default_project_session_workspace_dir
+    from jiuwenswarm.common.paths import get_default_project_session_workspace_dir
     from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
 
     default = str(get_default_project_session_workspace_dir(session_id))

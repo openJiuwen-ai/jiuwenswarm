@@ -74,6 +74,10 @@ async def test_dynamic_mcp_token_registration_survives_until_unregister(monkeypa
     adapter._safe_remove_mcp_server = AsyncMock()
     cfg = SimpleNamespace(server_id="dynamic-tenant", server_name="dynamic",
                           client_type="sse", server_path="http://mcp.invalid")
+    adapter._enterprise_config = SimpleNamespace(mcp=[{"mcp_entry": {
+        "name": cfg.server_name, "transport": cfg.client_type, "url": cfg.server_path,
+        "dynamic_token_url": "http://token.invalid",
+    }}])
     preflight = AsyncMock(return_value=(reachable, "probe"))
     monkeypatch.setattr(module, "preflight_mcp_server_reachable", preflight)
     registry = SimpleNamespace(add_mcp_server=AsyncMock(return_value=True))

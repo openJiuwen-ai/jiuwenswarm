@@ -47,7 +47,7 @@ from e2a.constants import (
 )
 from e2a.hooks import AgentServerHookEvents
 from e2a.hooks import MemoryHookContext
-from jiuwenswarm.common.utils import get_agent_home_dir
+from jiuwenswarm.common.paths import get_agent_home_dir
 from jiuwenswarm.common.utils import mask_sensitive
 from jiuwenswarm.enterprise import is_enterprise
 from jiuwenswarm.runtime.client_tools import client_tool_answers
@@ -129,11 +129,11 @@ from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.runtime.agent_adapter.prompt_context import prepare_prompt_context
 from jiuwenswarm.server.runtime.skill.skill_manager import SkillRpcError
 from jiuwenswarm.common.input_guard import InputTooLongError
-from jiuwenswarm.common.utils import (
-    apply_free_search_runtime_defaults,
+from jiuwenswarm.common.paths import (
     get_agent_workspace_dir,
     get_env_file,
 )
+from jiuwenswarm.common.utils import apply_free_search_runtime_defaults
 from jiuwenswarm.server.runtime.agent_adapter.deferred_capabilities import deferred
 from jiuwenswarm.agents.harness.common.auto_memory import (
     _execute_auto_memory_extraction,

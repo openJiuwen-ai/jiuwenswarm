@@ -24,7 +24,7 @@ files:
 
 本规约负责 Swarm 的设置、配置装配与 Web 终态适配。目标持久化、评估、次数统计及恢复由 agent-core 的 `openjiuwen.agent_teams` 负责，不在 Swarm 另建目标管理器。
 
-设计依据：[D-20261111-1722-team-goal-config](../../../../../designs/active/D-20261111-1722-team-goal-config/design.md)。实施与证据：[F_20261111_1755_team-leader-goal](../../../../../features/F_20261111_1755_team-leader-goal.md)。
+设计依据：[D-20261111-1722-team-goal-config](../../../../../designs/active/D_20261111_1722_team-goal-config/design.md)。实施与证据：[F_20261111_1755_team-leader-goal](../../../../../features/F_20261111_1755_team-leader-goal.md)。
 
 ## 配置与设置接口
 

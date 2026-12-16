@@ -90,7 +90,7 @@ class ManagementRequests:
             return self._host._skilldev_service
 
         from jiuwenswarm.agents.harness.common.tools.mcp_toolkits import get_mcp_tools
-        from jiuwenswarm.common.utils import get_workspace_dir
+        from jiuwenswarm.common.paths import get_workspace_dir
         from jiuwenswarm.server.runtime.skill.skilldev import (
             SkillDevDeps,
             SkillDevService,

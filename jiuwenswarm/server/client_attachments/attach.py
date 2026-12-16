@@ -52,7 +52,7 @@ from e2a.wire_codec import encode_agent_response_for_wire
 from jiuwenswarm.server.client_attachments.errors import ClientAttachError, ClientAttachErrorCode
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
-from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 from jiuwenswarm.server.client_attachments.directory import (
     LEASE_SECONDS,
     RENEW_EVERY_SECONDS,

@@ -1,24 +1,4 @@
-# coding: utf-8
-"""企业级 MCP 双令牌端到端验证（Keycloak Client Credentials + 用户令牌）。
-
-与 ``tests/unit_tests/common/test_mcp_dynamic_token_patch.py`` 的分工：
-
-- 单测用 monkeypatch 替换 ``_request_token``，聚焦补丁内部状态机；
-- 本文件**不替换**取 token 实现，而是运行两个真实 HTTP 服务：
-  1. **Fake Keycloak**：按 ``application/x-www-form-urlencoded`` 校验
-     ``grant_type=client_credentials`` + 实例凭据，签发短时效 actor token；
-  2. **真实 MCP 网关**（streamable-http / SSE）：逐个 HTTP 请求校验
-     ``Authorization``（用户授权）与 ``X-Actor-Token``（智能体负载授权），
-     并把请求方身份回显到工具结果里。
-
-覆盖的企业场景：
-- Agent registration credentials → entry ``dynamic_token_url``
-  → 适配器注册 mark / 真实 preflight → 真实 MCP 客户端连接与工具调用
-  → 注销 unmark 的完整链路；
-- 逐轮换用户、无令牌轮次回退静态、并发会话隔离、actor token 每请求刷新
-  与过期、多网关各自 token 端点、token 服务故障降级 / 负缓存 / 恢复、
-  SSE 重连换人、请求头注入防御、企业配置合并接线。
-"""
+"""Exercise real HTTP/SSE MCP connections with user-only authorization."""
 
 from __future__ import annotations
 
@@ -35,9 +15,7 @@ from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from urllib.parse import parse_qs
 
-import httpx
 import pytest
 
 from openjiuwen.core.foundation.tool import McpServerConfig
@@ -47,7 +25,6 @@ from jiuwenswarm.enterprise.config import config_provider
 from jiuwenswarm.common import mcp_dynamic_token_patch as dt
 from jiuwenswarm.common.mcp_config import (
     build_mcp_server_config,
-    preflight_mcp_server_reachable,
 )
 from jiuwenswarm.common.request_ext import lift_from_metadata, reset_ext
 
@@ -74,37 +51,6 @@ def _turn_ext(ext: dict[str, Any] | None):
         yield
     finally:
         reset_ext(token)
-
-
-# ---------------------------------------------------------------------------
-# Fake Keycloak：真实 HTTP、真实 form 校验、真实签发/过期
-# ---------------------------------------------------------------------------
-
-
-class TokenAuthority:
-    def __init__(self, client_id: str, client_secret: str) -> None:
-        self.registrations = {client_id: client_secret}
-        self.token_clients: dict[str, str] = {}
-        self.mode = "ok"
-        self.ttl = 300.0
-        self.delay = 0.0
-        self.fetches: list[dict[str, Any]] = []
-        self.issued: dict[str, float] = {}
-        self._seq = 0
-
-    def issue(self, audience: str) -> str:
-        self._seq += 1
-        token = f"actor-{audience}-{self._seq}"
-        self.issued[token] = time.monotonic() + self.ttl
-        return token
-
-    def validate(self, token: str, audience: str) -> bool:
-        expires_at = self.issued.get(token)
-        return (
-            token.startswith(f"actor-{audience}-")
-            and expires_at is not None
-            and expires_at > time.monotonic()
-        )
 
 
 async def _capture_body(receive):
@@ -147,67 +93,19 @@ async def _respond(
     await send({"type": "http.response.body", "body": body})
 
 
-def build_keycloak_app(authority: TokenAuthority):
-    """``POST /token/<audience>``：Keycloak Client Credentials 形态。"""
+@contextlib.asynccontextmanager
+async def _unused_token_endpoint():
+    calls = []
 
-    async def app(scope, receive, send):
-        if scope["type"] != "http":
-            return
-        body, _ = await _capture_body(receive)
-        form = {k: v[0] for k, v in parse_qs(body.decode("utf-8")).items()}
-        audience = str(scope.get("path", "")).rstrip("/").rsplit("/", 1)[-1]
-        authority.fetches.append(
-            {"audience": audience, "form": dict(form), "at": time.monotonic()}
-        )
-        if authority.delay:
-            await asyncio.sleep(authority.delay)
-        try:
-            mode = authority.mode
-            if mode == "http_500":
-                await _respond(send, 500, b'{"error":"server_error"}')
-                return
-            if mode == "html":
-                await _respond(
-                    send, 200, b"<html><body>proxy error</body></html>", "text/html"
-                )
-                return
-            if mode == "empty_json":
-                await _respond(send, 200, b"{}")
-                return
-            if mode == "nested_token":
-                await _respond(send, 200, b'{"access_token": {"nested": "x"}}')
-                return
-            client_id = form.get("client_id", "")
-            expected_secret = authority.registrations.get(client_id)
-            if (
-                form.get("grant_type") != "client_credentials"
-                or not expected_secret
-                or form.get("client_secret") != expected_secret
-            ):
-                await _respond(send, 401, b'{"error":"invalid_client"}')
-                return
-            token = authority.issue(audience)
-            authority.token_clients[token] = client_id
-            await _respond(
-                send,
-                200,
-                json.dumps(
-                    {
-                        "access_token": token,
-                        "token_type": "Bearer",
-                        "expires_in": int(authority.ttl),
-                    }
-                ).encode(),
-            )
-        except Exception:  # noqa: BLE001 - 客户端超时断开后 ASGI send 会失败
-            return
+    async def reject(scope, receive, send):
+        if scope["type"] == "http":
+            calls.append(scope["path"])
+            await _respond(send, 400, b"{}")
 
-    return app
+    async with _serve(reject) as issuer:
+        yield issuer
+    assert not calls, "MCP must not request an Agent Token"
 
-
-# ---------------------------------------------------------------------------
-# 真实 MCP 网关：逐请求双令牌鉴权 + 身份回显
-# ---------------------------------------------------------------------------
 
 _GATEWAY_IDENTITY: contextvars.ContextVar[str] = contextvars.ContextVar(
     "e2e_gateway_identity", default="anonymous"
@@ -257,21 +155,15 @@ class GatewayState:
     def __init__(
         self,
         name: str,
-        authority: TokenAuthority,
-        audience: str,
         *,
         accepted_users: set[str] | None = None,
-        require_actor: bool = True,
     ) -> None:
         self.name = name
-        self.authority = authority
-        self.audience = audience
         self.accepted_users = accepted_users or {
             "Bearer user-A",
             "Bearer user-B",
             "Bearer static",
         }
-        self.require_actor = require_actor
         self.records: list[dict[str, Any]] = []
         self.rejections: list[dict[str, Any]] = []
 
@@ -280,12 +172,8 @@ class GatewayState:
         actor = headers.get("x-actor-token")
         if authorization not in self.accepted_users:
             return False, f"user auth rejected: {authorization!r}", ""
-        if self.require_actor:
-            if not actor or not actor.startswith("Bearer "):
-                return False, f"actor token missing: {actor!r}", ""
-            token = actor[len("Bearer ") :]
-            if not self.authority.validate(token, self.audience):
-                return False, f"actor token invalid/expired: {actor!r}", ""
+        if actor is not None:
+            return False, "unexpected X-Actor-Token header", ""
         return True, "", _identity_from_authorization(authorization)
 
 
@@ -514,21 +402,6 @@ def _cfg(entry: dict[str, Any]) -> McpServerConfig:
     return cfg
 
 
-def _enterprise(client_id: str, client_secret: str) -> Any:
-    return SimpleNamespace(
-        agent_client_credentials={"client_id": client_id, "client_secret": client_secret},
-        resource_id="e2e-bot",
-        ref_template_id="e2e-template",
-    )
-
-
-def _enable_enterprise(
-    client_id: str = "e2e-agent", client_secret: str = "e2e-secret"
-) -> None:
-    dt.apply_dispatched_credentials(_enterprise(client_id, client_secret))
-    dt.apply_mcp_dynamic_token_patch()
-
-
 @contextlib.contextmanager
 def _turn(token: str | None):
     with _turn_ext({"X-User-Token": token} if token else None):
@@ -552,20 +425,6 @@ def _bare_adapter():
     return adapter
 
 
-def _valid_actors(
-    state: GatewayState, *, jsonrpc_method: str | None = None
-) -> list[tuple[str, str]]:
-    """返回 ``[(authorization, actor_token)]``（可限定 JSON-RPC 方法）。"""
-    out: list[tuple[str, str]] = []
-    for record in state.records:
-        if not record["authorized"]:
-            continue
-        if jsonrpc_method and record["jsonrpc_method"] != jsonrpc_method:
-            continue
-        out.append((record["authorization"], record["actor"]))
-    return out
-
-
 def _last_tool_call(state: GatewayState) -> dict[str, Any]:
     calls = [
         record
@@ -582,8 +441,7 @@ def _last_tool_call(state: GatewayState) -> dict[str, Any]:
 
 
 async def _scenario_full_chain():
-    """Enterprise chain: Agent registration → dynamic_token_url → mark/preflight →
-    真实 MCP 连接调用 → unmark。"""
+    """Load a managed connector, inspect its tools and call it with two users."""
     from openjiuwen.core.foundation.tool.mcp.client.streamable_http_client import (
         StreamableHttpClient,
     )
@@ -591,14 +449,11 @@ async def _scenario_full_chain():
 
     from jiuwenswarm.server.runtime.mcp.marketplace import _attach_preset_connector_tools
 
-    authority = TokenAuthority("e2e-agent", "e2e-secret")
     state = GatewayState(
         "e2e-stream",
-        authority,
-        "aud-1",
         accepted_users={"Bearer user-A", "Bearer user-B"},
     )
-    async with _serve(build_keycloak_app(authority)) as keycloak_url, _serve(
+    async with _unused_token_endpoint() as keycloak_url, _serve(
         build_streamable_gateway(state)
     ) as gateway_url:
         entry = _entry(
@@ -651,27 +506,28 @@ async def _scenario_full_chain():
             loader.invalidate_enterprise_config_caches()
             try:
                 loaded = await loader.load_effective_enterprise_config(
-                    SimpleNamespace(metadata=metadata), [loader.TemplateRefSlot.MCP],
+                    SimpleNamespace(metadata=metadata, params={}), [loader.TemplateRefSlot.MCP],
                 )
                 merged = config_provider._apply_enterprise_policy({}, loaded)
             finally:
                 loader.invalidate_enterprise_config_caches()
         assert loaded.agent_template["data"] == {"custom_config": custom}
-        assert loaded.agent_client_credentials == {"client_id": "e2e-agent", "client_secret": "e2e-secret"}
         card = {}
         with _turn("Bearer user-A"):
             await _attach_preset_connector_tools(card, loaded.mcp[0])
         assert "whoami" in [tool["name"] for tool in card["tools"]]
         for method in ("initialize", "tools/list"):
-            observed = _valid_actors(state, jsonrpc_method=method)
-            assert observed
-            assert all(
-                user == "Bearer user-A" and authority.token_clients[actor.removeprefix("Bearer ")] == "e2e-agent"
-                for user, actor in observed
-            )
+            observed = [r for r in state.records if r["jsonrpc_method"] == method]
+            assert observed and all(r["authorization"] == "Bearer user-A" for r in observed)
         dt.apply_mcp_dynamic_token_patch()
         cfg = _cfg(merged["mcp"]["servers"][0])
         adapter = _bare_adapter()
+        marker = entry["dynamic_token_url"]
+        assert not adapter._managed_user_gateway(cfg, marker)
+        adapter._enterprise_config = loaded
+        assert adapter._managed_user_gateway(cfg, marker)
+        other = cfg.model_copy(update={"server_path": "https://other.invalid/mcp"})
+        assert not adapter._managed_user_gateway(other, marker)
 
         added: list[Any] = []
 
@@ -696,12 +552,8 @@ async def _scenario_full_chain():
         assert added and added[0] is cfg
         assert dt.is_dynamic_token_server("e2e-stream")
         assert dt._registry_token_url("e2e-stream") == entry["dynamic_token_url"]
-        # 真实 preflight 已带用户令牌 + actor token 通过网关鉴权
         preflight = [r for r in state.records if r["jsonrpc_method"] == "initialize"]
         assert preflight and preflight[0]["authorization"] == "Bearer user-A"
-        assert authority.validate(
-            preflight[0]["actor"][len("Bearer ") :], "aud-1"
-        )
 
         client = StreamableHttpClient(cfg)
         try:
@@ -717,13 +569,8 @@ async def _scenario_full_chain():
         finally:
             await client.disconnect(timeout=5)
 
-        calls = _valid_actors(state, jsonrpc_method="tools/call")
-        assert calls
-        actors = [actor for _authorization, actor in calls]
-        # 每个出网请求都实时取 token（唯一值），且全部由本网关的 token 端点签发
-        assert len(set(actors)) == len(actors)
-        assert all(authority.validate(a[len("Bearer ") :], "aud-1") for a in actors)
-        assert {f["audience"] for f in authority.fetches} == {"aud-1"}
+        assert not state.rejections
+        assert all(r["actor"] is None for r in state.records)
 
         await adapter._unregister_mcp_server("e2e-stream")
         assert not dt.is_dynamic_token_server("e2e-stream")
@@ -749,11 +596,9 @@ async def _scenario_team_rounds(transport: str, *, url_path: str | None = None):
     from jiuwenswarm.server.runtime.agent_adapter import team_helpers
     from jiuwenswarm.common.team_mcp_auth import team_mcp_turn_from_config, team_mcp_worker
 
-    authority = TokenAuthority("agent-A", "fixture-A")
-    authority.registrations["agent-B"] = "fixture-B"
-    state = GatewayState("team-gateway", authority, "team", accepted_users={"Bearer user-A", "Bearer user-B"})
+    state = GatewayState("team-gateway", accepted_users={"Bearer user-A", "Bearer user-B"})
     serve_gateway = build_sse_gateway if transport == "sse" else build_streamable_gateway
-    async with _serve(build_keycloak_app(authority)) as issuer, _serve(serve_gateway(state)) as gateway:
+    async with _unused_token_endpoint() as issuer, _serve(serve_gateway(state)) as gateway:
         path = "/sse" if transport == "sse" else "/mcp"
         entry = _entry(
             name="team-gateway", transport=transport, url=gateway + (url_path or path),
@@ -772,7 +617,7 @@ async def _scenario_team_rounds(transport: str, *, url_path: str | None = None):
         manager = TeamManager()
 
         def admit(label):
-            policy = _enterprise("agent-" + label, "fixture-" + label)
+            policy = SimpleNamespace()
             policy.mcp = [{"mcp_entry": entry}]
             from jiuwenswarm.enterprise.config.effective.apply_mcp import apply_enterprise_mcp_to_config
 
@@ -837,21 +682,17 @@ async def _scenario_team_rounds(transport: str, *, url_path: str | None = None):
                 assert await submit(lambda: client.reconnect(timeout=10))
                 assert await submit(lambda: call("teammate")) == "user-B"
                 calls = [r for r in state.records if r["jsonrpc_method"] == "tools/call"]
-                actual = [(r["authorization"], authority.token_clients[r["actor"].removeprefix("Bearer ")])
-                          for r in calls]
-                assert actual == [("Bearer user-A", "agent-A")] * 2 + [("Bearer user-B", "agent-B")] * 3
+                assert [r["authorization"] for r in calls] == ["Bearer user-A"] * 2 + ["Bearer user-B"] * 3
+                assert all(r["actor"] is None for r in state.records)
                 assert not state.rejections
                 assert {r["authorization"] for r in state.records if r["jsonrpc_method"] == "initialize"} == {
                     "Bearer user-A", "Bearer user-B",
                 }
 
                 await manager.release_round(sid, "B")
-                count = len(authority.fetches)
                 # Observe the outgoing headers even when the caller has no live round.
-                state.require_actor = False
                 state.accepted_users.add("Bearer static")
                 await submit(lambda: call("leader"))
-                assert len(authority.fetches) == count
                 final_call = _last_tool_call(state)
                 assert not final_call["actor"]
                 assert final_call["authorization"] == "Bearer static"
@@ -861,15 +702,11 @@ async def _scenario_team_rounds(transport: str, *, url_path: str | None = None):
                 if transport == "streamable-http":
                     closed = [r for r in state.records if r["method"] == "DELETE"][-1]
                     assert closed["authorization"] == "Bearer user-B"
-                    assert authority.token_clients[closed["actor"].removeprefix("Bearer ")] == "agent-B"
-                    assert len(authority.fetches) == count + 1
-                else:
-                    assert len(authority.fetches) == count
-                state.require_actor = True
+                    assert closed["actor"] is None
                 admit("A")
                 assert await submit(lambda: call("leader")) == "user-A"
                 resumed = _last_tool_call(state)
-                assert authority.token_clients[resumed["actor"].removeprefix("Bearer ")] == "agent-A"
+                assert resumed["actor"] is None
                 await manager.release_round(sid, "A")
             finally:
                 await Runner.resource_mgr.remove_mcp_server(cfg.server_id)
@@ -892,12 +729,11 @@ async def _scenario_multiturn():
         StreamableHttpClient,
     )
 
-    authority = TokenAuthority("e2e-agent", "e2e-secret")
-    state = GatewayState("gw-switch", authority, "aud-switch")
-    async with _serve(build_keycloak_app(authority)) as keycloak_url, _serve(
+    state = GatewayState("gw-switch")
+    async with _unused_token_endpoint() as keycloak_url, _serve(
         build_streamable_gateway(state)
     ) as gateway_url:
-        _enable_enterprise()
+        dt.apply_mcp_dynamic_token_patch()
         entry = _entry(
             name="gw-switch",
             url=gateway_url + "/mcp",
@@ -945,13 +781,11 @@ async def _scenario_concurrent():
         StreamableHttpClient,
     )
 
-    authority = TokenAuthority("agent-A", "secret-A")
-    authority.registrations["agent-B"] = "secret-B"
-    state = GatewayState("gw-concurrent", authority, "aud-c")
-    async with _serve(build_keycloak_app(authority)) as keycloak_url, _serve(
+    state = GatewayState("gw-concurrent")
+    async with _unused_token_endpoint() as keycloak_url, _serve(
         build_streamable_gateway(state)
     ) as gateway_url:
-        _enable_enterprise()
+        dt.apply_mcp_dynamic_token_patch()
         entry = _entry(
             name="gw-concurrent",
             url=gateway_url + "/mcp",
@@ -971,8 +805,6 @@ async def _scenario_concurrent():
         ready = asyncio.Barrier(2)
 
         async def session(client, label: str, user: str) -> None:
-            suffix = label[-1]
-            dt.apply_dispatched_credentials(_enterprise(f"agent-{suffix}", f"secret-{suffix}"))
             await ready.wait()
             with _turn(user):
                 assert await client.connect(timeout=10) is True
@@ -1000,8 +832,7 @@ async def _scenario_concurrent():
         for record in state.records:
             if not record["authorized"] or record["jsonrpc_method"] != "tools/call":
                 continue
-            client_id = authority.token_clients[record["actor"].removeprefix("Bearer ")]
-            assert client_id == record["authorization"].replace("Bearer user-", "agent-")
+            assert record["actor"] is None
             session = record["session"]
             by_session.setdefault(session, set()).add(record["authorization"])
         assert len(by_session) == 2
@@ -1012,311 +843,14 @@ async def _scenario_concurrent():
         }
 
 
-# ---------------------------------------------------------------------------
-# 4. actor token 每请求实时刷新 + 短时效过期
-# ---------------------------------------------------------------------------
-
-
-async def _scenario_expiry():
-    from openjiuwen.core.foundation.tool.mcp.client.streamable_http_client import (
-        StreamableHttpClient,
-    )
-
-    authority = TokenAuthority("e2e-agent", "e2e-secret")
-    authority.ttl = 0.2
-    state = GatewayState("gw-expiry", authority, "aud-exp")
-    async with _serve(build_keycloak_app(authority)) as keycloak_url, _serve(
-        build_streamable_gateway(state)
-    ) as gateway_url:
-        _enable_enterprise()
-        entry = _entry(
-            name="gw-expiry",
-            url=gateway_url + "/mcp",
-            transport="streamable-http",
-            dynamic_token_url=keycloak_url + "/token/aud-exp",
-        )
-        cfg = _cfg(entry)
-        assert dt.mark_dynamic_token_server("gw-expiry", entry["dynamic_token_url"])
-
-        client = StreamableHttpClient(cfg)
-        try:
-            with _turn("Bearer user-A"):
-                assert await client.connect(timeout=10) is True
-                assert await client.call_tool("whoami", {}, timeout=10) == "user-A"
-                first_actor = _last_tool_call(state)["actor"]
-                first_token = first_actor[len("Bearer ") :]
-                # 模拟短时效过期（不走真实 sleep，避免测试环境跨 loop 污染）
-                authority.issued[first_token] = 0.0
-                assert not authority.validate(first_token, "aud-exp")
-                # 每请求实时取 → 第二个请求自动拿到新 token，调用不失败
-                assert await client.call_tool("whoami", {}, timeout=10) == "user-A"
-                second_actor = _last_tool_call(state)["actor"]
-                assert second_actor != first_actor
-                assert authority.validate(second_actor[len("Bearer ") :], "aud-exp")
-        finally:
-            await client.disconnect(timeout=5)
-        dt.unmark_dynamic_token_server("gw-expiry")
-
-        # 顺序工具调用各取各的 token（并发请求允许 single-flight 合并，
-        # 因此不要求所有 HTTP 请求的 token 全局唯一）。
-        tool_actors = [
-            record["actor"]
-            for record in state.records
-            if record["jsonrpc_method"] == "tools/call" and record["authorized"]
-        ]
-        assert len(tool_actors) == 2
-        assert len(set(tool_actors)) == 2
-
-
-# ---------------------------------------------------------------------------
-# 5. token 服务故障：不阻断请求 + 负缓存
-# ---------------------------------------------------------------------------
-
-
-async def _scenario_degrade():
-    from openjiuwen.core.foundation.tool.mcp.client.streamable_http_client import (
-        StreamableHttpClient,
-    )
-
-    authority = TokenAuthority("e2e-agent", "e2e-secret")
-    authority.mode = "http_500"
-    # 网关允许空 actor（由网关决定放行/401），验证客户端侧"失败不阻断"
-    state = GatewayState("gw-degrade", authority, "aud-deg", require_actor=False)
-    async with _serve(build_keycloak_app(authority)) as keycloak_url, _serve(
-        build_streamable_gateway(state)
-    ) as gateway_url:
-        _enable_enterprise()
-        entry = _entry(
-            name="gw-degrade",
-            url=gateway_url + "/mcp",
-            transport="streamable-http",
-            dynamic_token_url=keycloak_url + "/token/aud-deg",
-        )
-        cfg = _cfg(entry)
-        assert dt.mark_dynamic_token_server("gw-degrade", entry["dynamic_token_url"])
-
-        client = StreamableHttpClient(cfg)
-        try:
-            with _turn("Bearer user-A"):
-                assert await client.connect(timeout=10) is True
-                fetches_after_connect = len(authority.fetches)
-                assert fetches_after_connect <= 2  # single-flight / 负缓存
-                for _ in range(5):
-                    assert await client.call_tool("whoami", {}, timeout=10) == "user-A"
-                # 负缓存窗口内不再打 token 服务
-                assert len(authority.fetches) == fetches_after_connect
-        finally:
-            await client.disconnect(timeout=5)
-
-        # 每个请求都照常发出，动态头为空字符串
-        assert state.rejections == []
-        assert all(record["actor"] == "" for record in state.records)
-        assert all(record["authorization"] == "Bearer user-A" for record in state.records)
-        tool_calls = [
-            r for r in state.records if r["jsonrpc_method"] == "tools/call"
-        ]
-        assert len(tool_calls) == 5
-        assert all(f["form"]["grant_type"] == "client_credentials" for f in authority.fetches)
-
-
-async def _scenario_recover():
-    from openjiuwen.core.foundation.tool.mcp.client.streamable_http_client import (
-        StreamableHttpClient,
-    )
-
-    authority = TokenAuthority("e2e-agent", "e2e-secret")
-    authority.mode = "http_500"
-    state = GatewayState("gw-recover", authority, "aud-rec", require_actor=False)
-    async with _serve(build_keycloak_app(authority)) as keycloak_url, _serve(
-        build_streamable_gateway(state)
-    ) as gateway_url:
-        _enable_enterprise()
-        entry = _entry(
-            name="gw-recover",
-            url=gateway_url + "/mcp",
-            transport="streamable-http",
-            dynamic_token_url=keycloak_url + "/token/aud-rec",
-        )
-        cfg = _cfg(entry)
-        assert dt.mark_dynamic_token_server("gw-recover", entry["dynamic_token_url"])
-
-        client = StreamableHttpClient(cfg)
-        try:
-            with _turn("Bearer user-A"):
-                assert await client.connect(timeout=10) is True
-                assert await client.call_tool("whoami", {}, timeout=10) == "user-A"
-                assert _last_tool_call(state)["actor"] == ""
-
-                authority.mode = "ok"
-                # 直接把负缓存窗口拨到已结束（等价于窗口自然到期，避免真实 sleep）
-                client._session._write_stream._provider._negative_until = 0.0
-                assert await client.call_tool("whoami", {}, timeout=10) == "user-A"
-                recovered = _last_tool_call(state)["actor"]
-                assert recovered
-                assert authority.validate(recovered[len("Bearer ") :], "aud-rec")
-        finally:
-            await client.disconnect(timeout=5)
-
-
-async def _scenario_hard_failure():
-    """网关要求 actor：token 服务 500 时建连应快速失败（返回 False），不挂死。"""
-    from openjiuwen.core.foundation.tool.mcp.client.streamable_http_client import (
-        StreamableHttpClient,
-    )
-
-    authority = TokenAuthority("e2e-agent", "e2e-secret")
-    authority.mode = "http_500"
-    state = GatewayState("gw-hard", authority, "aud-hard", require_actor=True)
-    async with _serve(build_keycloak_app(authority)) as keycloak_url, _serve(
-        build_streamable_gateway(state)
-    ) as gateway_url:
-        _enable_enterprise()
-        entry = _entry(
-            name="gw-hard",
-            url=gateway_url + "/mcp",
-            transport="streamable-http",
-            dynamic_token_url=keycloak_url + "/token/aud-hard",
-        )
-        cfg = _cfg(entry)
-        assert dt.mark_dynamic_token_server("gw-hard", entry["dynamic_token_url"])
-
-        client = StreamableHttpClient(cfg)
-
-        async def _attempt_connect():
-            with _turn("Bearer user-A"):
-                return await client.connect(timeout=10)
-
-        started = time.monotonic()
-        task = asyncio.create_task(_attempt_connect())
-        try:
-            connected = await asyncio.wait_for(asyncio.shield(task), timeout=15)
-        except BaseException:  # noqa: BLE001 - 建连失败（含 SDK cancel scope）即"未连上"
-            connected = False
-        elapsed = time.monotonic() - started
-        with contextlib.suppress(BaseException):
-            await client.disconnect(timeout=5)
-        assert connected is False
-        assert elapsed < 8  # token 5s 超时之内，而不是 MCP 30s 挂死
-        assert state.rejections
-        assert all(r["actor"] == "" for r in state.rejections)
-
-
-async def _scenario_bad_responses(mode: str):
-    """坏 token 响应（5xx / HTML / 空 JSON / 非字符串 access_token）统一降级。"""
-    from openjiuwen.core.foundation.tool.mcp.client.streamable_http_client import (
-        StreamableHttpClient,
-    )
-
-    authority = TokenAuthority("e2e-agent", "e2e-secret")
-    authority.mode = mode
-    state = GatewayState(f"gw-{mode}", authority, "aud-bad", require_actor=False)
-    async with _serve(build_keycloak_app(authority)) as keycloak_url, _serve(
-        build_streamable_gateway(state)
-    ) as gateway_url:
-        _enable_enterprise()
-        entry = _entry(
-            name=f"gw-{mode}",
-            url=gateway_url + "/mcp",
-            transport="streamable-http",
-            dynamic_token_url=keycloak_url + "/token/aud-bad",
-        )
-        cfg = _cfg(entry)
-        assert dt.mark_dynamic_token_server(f"gw-{mode}", entry["dynamic_token_url"])
-        client = StreamableHttpClient(cfg)
-        try:
-            with _turn("Bearer user-A"):
-                assert await client.connect(timeout=10) is True
-                assert await client.call_tool("whoami", {}, timeout=10) == "user-A"
-        finally:
-            await client.disconnect(timeout=5)
-        assert all(r["actor"] == "" for r in state.records)
-
-
-# ---------------------------------------------------------------------------
-# 6. 多网关：各自 token 端点 / audience，不交叉复用
-# ---------------------------------------------------------------------------
-
-
-async def _scenario_multi_gateway():
-    from openjiuwen.core.foundation.tool.mcp.client.streamable_http_client import (
-        StreamableHttpClient,
-    )
-
-    authority = TokenAuthority("e2e-agent", "e2e-secret")
-    state_1 = GatewayState("gw-one", authority, "aud-one")
-    state_2 = GatewayState("gw-two", authority, "aud-two")
-    async with _serve(build_keycloak_app(authority)) as keycloak_url, _serve(
-        build_streamable_gateway(state_1)
-    ) as url_1, _serve(build_streamable_gateway(state_2)) as url_2:
-        _enable_enterprise()
-        entry_1 = _entry(
-            name="gw-one",
-            url=url_1 + "/mcp",
-            transport="streamable-http",
-            dynamic_token_url=keycloak_url + "/token/aud-one",
-        )
-        entry_2 = _entry(
-            name="gw-two",
-            url=url_2 + "/mcp",
-            transport="streamable-http",
-            dynamic_token_url=keycloak_url + "/token/aud-two",
-        )
-        cfg_1, cfg_2 = _cfg(entry_1), _cfg(entry_2)
-        assert dt.mark_dynamic_token_server("gw-one", entry_1["dynamic_token_url"])
-        assert dt.mark_dynamic_token_server("gw-two", entry_2["dynamic_token_url"])
-
-        # 两个网关的客户端各自在独立任务里持有完整生命周期：anyio cancel
-        # scope 必须 LIFO 退出，不能在同一个任务里交错 connect/disconnect
-        # 两个 SDK 客户端。
-        results: list[str] = []
-
-        async def gateway_session(cfg, label: str) -> None:
-            client = StreamableHttpClient(cfg)
-            with _turn("Bearer user-A"):
-                assert await client.connect(timeout=10) is True
-            try:
-                with _turn("Bearer user-A"):
-                    results.append(
-                        f"{label}={await client.call_tool('whoami', {}, timeout=10)}"
-                    )
-            finally:
-                await client.disconnect(timeout=5)
-
-        await asyncio.gather(
-            gateway_session(cfg_1, "one"), gateway_session(cfg_2, "two")
-        )
-        assert sorted(results) == ["one=user-A", "two=user-A"]
-
-        # 每个网关收到的 actor token 只能由自己的 audience 端点签发
-        for record in state_1.records:
-            if not record["authorized"]:
-                continue
-            token = record["actor"][len("Bearer ") :]
-            assert authority.validate(token, "aud-one")
-            assert not authority.validate(token, "aud-two")
-        for record in state_2.records:
-            if not record["authorized"]:
-                continue
-            token = record["actor"][len("Bearer ") :]
-            assert authority.validate(token, "aud-two")
-            assert not authority.validate(token, "aud-one")
-        assert {f["audience"] for f in authority.fetches} == {"aud-one", "aud-two"}
-
-
-# ---------------------------------------------------------------------------
-# 7. SSE：建连 / 重连换人 / 无令牌回退
-# ---------------------------------------------------------------------------
-
-
 async def _scenario_sse():
     from openjiuwen.core.foundation.tool.mcp.client.sse_client import SseClient
 
-    authority = TokenAuthority("e2e-agent", "e2e-secret")
-    state = GatewayState("gw-sse", authority, "aud-sse")
-    async with _serve(build_keycloak_app(authority)) as keycloak_url, _serve(
+    state = GatewayState("gw-sse")
+    async with _unused_token_endpoint() as keycloak_url, _serve(
         build_sse_gateway(state)
     ) as gateway_url:
-        _enable_enterprise()
+        dt.apply_mcp_dynamic_token_patch()
         entry = _entry(
             name="gw-sse",
             url=gateway_url + "/sse",
@@ -1355,12 +889,7 @@ async def _scenario_sse():
             "Bearer user-B",
             "Bearer static",
         ]
-        # SSE 的每个请求（GET /sse、initialize、通知、tools/call）都带有效 actor
-        assert all(
-            authority.validate(r["actor"][len("Bearer ") :], "aud-sse")
-            for r in state.records
-            if r["authorized"]
-        )
+        assert all(r["actor"] is None for r in state.records)
 
 
 # ---------------------------------------------------------------------------
@@ -1373,12 +902,11 @@ async def _scenario_injection():
         StreamableHttpClient,
     )
 
-    authority = TokenAuthority("e2e-agent", "e2e-secret")
-    state = GatewayState("gw-inject", authority, "aud-inj")
-    async with _serve(build_keycloak_app(authority)) as keycloak_url, _serve(
+    state = GatewayState("gw-inject")
+    async with _unused_token_endpoint() as keycloak_url, _serve(
         build_streamable_gateway(state)
     ) as gateway_url:
-        _enable_enterprise()
+        dt.apply_mcp_dynamic_token_patch()
         entry = _entry(
             name="gw-inject",
             url=gateway_url + "/mcp",
@@ -1404,143 +932,20 @@ async def _scenario_injection():
         assert all("x-evil" not in r for r in state.records)
 
 
-# ---------------------------------------------------------------------------
-# 9. preflight 与运行时同源
-# ---------------------------------------------------------------------------
-
-
-async def _scenario_preflight():
-    authority = TokenAuthority("e2e-agent", "e2e-secret")
-    state = GatewayState(
-        "gw-preflight",
-        authority,
-        "aud-pf",
-        accepted_users={"Bearer user-A"},
-    )
-    async with _serve(build_keycloak_app(authority)) as keycloak_url, _serve(
-        build_streamable_gateway(state)
-    ) as gateway_url:
-        _enable_enterprise()
-        entry = _entry(
-            name="gw-preflight",
-            url=gateway_url + "/mcp",
-            transport="streamable-http",
-            dynamic_token_url=keycloak_url + "/token/aud-pf",
-        )
-        cfg = _cfg(entry)
-
-        with _turn("Bearer user-A"):
-            ok, reason = await preflight_mcp_server_reachable(
-                cfg, dynamic_token_url=entry["dynamic_token_url"]
-            )
-        assert ok, reason
-        assert state.records[-1]["authorization"] == "Bearer user-A"
-        assert authority.validate(
-            state.records[-1]["actor"][len("Bearer ") :], "aud-pf"
-        )
-
-        # 无用户令牌 → 静态头不被网关接受 → 探活失败（与真实调用一致）
-        ok, reason = await preflight_mcp_server_reachable(
-            cfg, dynamic_token_url=entry["dynamic_token_url"]
-        )
-        assert ok is False
-        assert "401" in reason
-
-        # token 服务失败不判不可达：网关放行空 actor 时仍可达
-        authority.mode = "http_500"
-        state_2 = GatewayState(
-            "gw-preflight-2",
-            authority,
-            "aud-pf",
-            accepted_users={"Bearer static"},
-            require_actor=False,
-        )
-        async with _serve(build_streamable_gateway(state_2)) as gateway_url_2:
-            entry_2 = _entry(
-                name="gw-preflight-2",
-                url=gateway_url_2 + "/mcp",
-                transport="streamable-http",
-                dynamic_token_url=keycloak_url + "/token/aud-pf",
-            )
-            ok, _ = await preflight_mcp_server_reachable(
-                _cfg(entry_2), dynamic_token_url=entry_2["dynamic_token_url"]
-            )
-            assert ok is True
-            assert state_2.records[-1]["actor"] == ""
-
-
-# ---------------------------------------------------------------------------
-# 10. 企业配置合并接线 / 凭据热更 / 注销逐出
-# ---------------------------------------------------------------------------
-
-
-def _scenario_config_wiring():
-    import jiuwenswarm.agents.harness.common.memory.config as memory_config
-
-    mp = pytest.MonkeyPatch()
-    mp.setattr(
-        config_provider,
-        "apply_enterprise_models_and_mcp",
-        lambda base, loaded: (base, False, False),
-    )
-    mp.setattr(
-        memory_config,
-        "merge_memory_config_into_config",
-        lambda merged: merged,
-    )
-
-    merged = config_provider._apply_enterprise_policy(
-        {"mcp": {"servers": []}}, _enterprise("agent-merge", "secret-merge")
-    )
-    assert merged["mcp"] == {"servers": []}
-    assert "secret-merge" not in json.dumps(merged)
-    creds = dt.read_instance_credentials()
-    assert creds is not None
-    assert (creds.client_id, creds.client_secret) == ("agent-merge", "secret-merge")
-
-    # 下一次合并不携带合法凭据对 → 清除（不能沿用旧实例身份）
-    config_provider._apply_enterprise_policy(
-        {}, SimpleNamespace(agent_template={"data": {"custom_config": []}})
-    )
-    assert dt.read_instance_credentials() is None
-    mp.undo()
-
-
-def _scenario_extract():
-    enterprise = SimpleNamespace(
-        agent_client_credentials={"client_id": " agent-1 ", "client_secret": " secret-1 "},
-        agent_template={
-            "data": {
-                "custom_config": [
-                    {"client_id": "ordinary", "client_secret": "ordinary-data"},
-                ]
-            }
-        }
-    )
-    assert dt.extract_dispatched_credentials(enterprise) == {
-        "client_id": "agent-1",
-        "client_secret": "secret-1",
-    }
-
-
 async def _scenario_unregister():
     from openjiuwen.core.foundation.tool.mcp.client.streamable_http_client import (
         StreamableHttpClient,
     )
 
-    authority = TokenAuthority("e2e-agent", "e2e-secret")
     state = GatewayState(
         "gw-evict",
-        authority,
-        "aud-ev",
         accepted_users={"Bearer user-A", "Bearer static"},
         # 注销后该网关按普通 MCP 服务工作（无 actor token）
-        require_actor=False,
     )
-    async with _serve(build_keycloak_app(authority)) as keycloak_url, _serve(
+    async with _unused_token_endpoint() as keycloak_url, _serve(
         build_streamable_gateway(state)
     ) as gateway_url:
-        _enable_enterprise()
+        dt.apply_mcp_dynamic_token_patch()
         entry = _entry(
             name="gw-evict",
             url=gateway_url + "/mcp",
@@ -1591,19 +996,14 @@ async def _scenario_sse_concurrent_reconnect():
     """
     from openjiuwen.core.foundation.tool.mcp.client.sse_client import SseClient
 
-    authority = TokenAuthority("e2e-agent", "e2e-secret")
-    # 让 C 的重连在途足够久，D 能稳定加入等待而不是另起一次重连
-    authority.delay = 0.15
     state = GatewayState(
         "gw-sse-concurrent",
-        authority,
-        "aud-sse-c",
         accepted_users={"Bearer user-C"},
     )
-    async with _serve(build_keycloak_app(authority)) as keycloak_url, _serve(
+    async with _unused_token_endpoint() as keycloak_url, _serve(
         build_sse_gateway(state)
     ) as gateway_url:
-        _enable_enterprise()
+        dt.apply_mcp_dynamic_token_patch()
         entry = _entry(
             name="gw-sse-concurrent",
             url=gateway_url + "/sse",
@@ -1661,12 +1061,11 @@ async def _scenario_provider_lifecycle():
     """连接 + 两次重连 + 断开：每个旧 provider 随会话关闭即回收。"""
     from openjiuwen.core.foundation.tool.mcp.client.sse_client import SseClient
 
-    authority = TokenAuthority("e2e-agent", "e2e-secret")
-    state = GatewayState("gw-lifecycle", authority, "aud-life")
-    async with _serve(build_keycloak_app(authority)) as keycloak_url, _serve(
+    state = GatewayState("gw-lifecycle")
+    async with _unused_token_endpoint() as keycloak_url, _serve(
         build_sse_gateway(state)
     ) as gateway_url:
-        _enable_enterprise()
+        dt.apply_mcp_dynamic_token_patch()
         entry = _entry(
             name="gw-lifecycle",
             url=gateway_url + "/sse",
@@ -1693,7 +1092,7 @@ async def _scenario_provider_lifecycle():
                 assert len(live) == 1
                 assert len({id(p) for p in providers}) == 3
                 for old in providers[:-1]:
-                    assert old._client is None  # token HTTP 客户端已关闭
+                    assert not old._pending_turn_tokens
         finally:
             await client.disconnect(timeout=5)
 
@@ -1702,7 +1101,7 @@ async def _scenario_provider_lifecycle():
         ]
         assert all(provider.server_id != "gw-lifecycle" for provider in dt._ACTIVE_PROVIDERS)
         for provider in providers:
-            assert provider._client is None
+            assert not provider._pending_turn_tokens
 
 
 # ---------------------------------------------------------------------------
@@ -1728,20 +1127,8 @@ SCENARIOS: dict[str, tuple[Any, bool]] = {
     "team_placeholder_sse": (partial(_scenario_team_placeholder, "sse"), True),
     "multiturn_user_switch": (_scenario_multiturn, True),
     "concurrent_sessions": (_scenario_concurrent, True),
-    "actor_token_refresh": (_scenario_expiry, True),
-    "token_service_degrade": (_scenario_degrade, True),
-    "token_service_recover": (_scenario_recover, True),
-    "token_service_hard_failure": (_scenario_hard_failure, True),
-    "bad_token_http_500": (partial(_scenario_bad_responses, "http_500"), True),
-    "bad_token_html": (partial(_scenario_bad_responses, "html"), True),
-    "bad_token_empty_json": (partial(_scenario_bad_responses, "empty_json"), True),
-    "bad_token_nested_field": (partial(_scenario_bad_responses, "nested_token"), True),
-    "multi_gateway_endpoints": (_scenario_multi_gateway, True),
     "sse_reconnect": (_scenario_sse, True),
     "user_token_injection": (_scenario_injection, True),
-    "preflight_dual_auth": (_scenario_preflight, True),
-    "enterprise_config_wiring": (_scenario_config_wiring, False),
-    "credential_extraction": (_scenario_extract, False),
     "unregister_eviction": (_scenario_unregister, True),
     "sse_concurrent_reconnect": (_scenario_sse_concurrent_reconnect, True),
     "provider_lifecycle": (_scenario_provider_lifecycle, True),

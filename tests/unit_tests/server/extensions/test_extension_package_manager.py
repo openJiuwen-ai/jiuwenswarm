@@ -36,6 +36,7 @@ from tests.unit_tests.server.extensions.conftest import (
     point_resources_shelf,
     seed_package,
 )
+from jiuwenswarm.common import paths
 
 _KINDS = (AGENT_TEMPLATES, PLUGIN_PACKAGES)
 
@@ -979,7 +980,7 @@ class TestAgentGroupLifecycle:
 
         catalog.uninstall_agent_group({"id": "delivery-review-team"})
 
-        sessions = utils.get_agent_sessions_dir()
+        sessions = paths.get_agent_sessions_dir()
         def read(sid):
             return json.loads((sessions / sid / "metadata.json").read_text())
         assert read("legacy-bound") == {**original, "team_group_identity": identity}

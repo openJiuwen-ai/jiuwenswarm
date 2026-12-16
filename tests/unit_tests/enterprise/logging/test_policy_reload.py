@@ -10,7 +10,10 @@ from pathlib import Path
 import pytest
 
 import jiuwenswarm.enterprise.capabilities.logging.policy_reload as policy_reload
-from jiuwenswarm.common.utils import SafeRotatingFileHandler, _FILE_HANDLER_LEVEL_MAP
+from jiuwenswarm.common.utils import (
+    SafeRotatingFileHandler,
+    _FILE_HANDLER_LEVEL_MAP,
+)
 from jiuwenswarm.enterprise.capabilities.logging import (
     reload_logging_levels_from_gateway_db,
 )

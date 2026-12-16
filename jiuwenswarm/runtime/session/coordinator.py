@@ -1203,8 +1203,7 @@ class RuntimeSessionCoordinator:
             generation=generation,
             active_only=True,
         ):
-            if handle.state is SessionExecutionState.WAITING_FOR_INPUT:
-                handle.state = SessionExecutionState.RUNNING
+            self._registry.resume_waiting_for_input(handle)
         record = self._sessions.get(session_id)
         if record is not None and record.generation == generation:
             self._refresh_session_state(record)

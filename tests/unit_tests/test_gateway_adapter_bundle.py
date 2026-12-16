@@ -203,7 +203,7 @@ def test_launcher_isolates_before_windows_entry_imports(tmp_path, monkeypatch, c
         "    import traceback\n"
         "    Path(os.environ['JIUWENSWARM_DATA_DIR'], 'probe-error.log').write_text(traceback.format_exc(), encoding='utf-8')\n"
         "    raise\n"
-        "from jiuwenswarm.common.utils import get_user_workspace_dir\n"
+        "from jiuwenswarm.common.paths import get_user_workspace_dir\n"
         "from agent_gateway.common.paths import get_config_dir\n"
         "root = Path(os.environ['JIUWENSWARM_DATA_DIR'])\n"
         "assert get_user_workspace_dir() == root\n"
