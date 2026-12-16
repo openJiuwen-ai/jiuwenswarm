@@ -621,10 +621,13 @@ _ROUND_TERMINAL_CHUNK_TYPES = frozenset(
 _ROUND_VISIBLE_TEXT_MAX_CHARS = 256 * 1024
 
 # TTSE Auto-dream knobs are Host-fixed (not user yaml).
+# Self-check cadence is user yaml: ``react.ttse.review_interval``.
+_TTSE_REVIEW_INTERVAL_DEFAULT = 5
 _TTSE_DREAM_INTERVAL = 50
 _TTSE_DREAM_MIN_HOURS = 24.0
 _TTSE_DREAM_TTL_DAYS = 90
 _TTSE_CONSULT_TOOL_NAME = "ttse_consult"
+_TTSE_COMMIT_TOOL_NAME = "commit_ttse_induction"
 
 
 def _merge_ttse_config(runtime_config: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -11057,6 +11060,17 @@ class JiuWenSwarmDeepAdapter:
             ttse_cfg.get("consult_retrieve_mode")
         )
 
+    @staticmethod
+    def _ttse_review_interval(ttse_cfg: dict[str, Any]) -> int:
+        """Parse ``react.ttse.review_interval``; non-positive values fall back to 5."""
+        try:
+            review_interval = int(ttse_cfg.get("review_interval", _TTSE_REVIEW_INTERVAL_DEFAULT))
+        except (TypeError, ValueError):
+            return _TTSE_REVIEW_INTERVAL_DEFAULT
+        if review_interval < 1:
+            return _TTSE_REVIEW_INTERVAL_DEFAULT
+        return review_interval
+
     def _build_ttse_rail(self, config: dict[str, Any]) -> Any | None:
         """Build TTSERail for FACT/TIP dual-track self-evolution.
 
@@ -11089,6 +11103,7 @@ class JiuWenSwarmDeepAdapter:
             evolve_enabled = coerce_config_bool(ttse_cfg.get("evolve_enabled"), True)
             inject_enabled = coerce_config_bool(ttse_cfg.get("inject_enabled"), True)
             dream_enabled = coerce_config_bool(ttse_cfg.get("dream_enabled"), True)
+            review_interval = self._ttse_review_interval(ttse_cfg)
             consult_top_k, consult_retrieve_mode = self._ttse_consult_knobs(ttse_cfg)
             try:
                 consult_rrf_k = int(ttse_cfg.get("consult_rrf_k", 60) or 60)
@@ -11129,6 +11144,7 @@ class JiuWenSwarmDeepAdapter:
                 "store_path": store_path,
                 "evolve_enabled": evolve_enabled,
                 "inject_enabled": inject_enabled,
+                "trigger_mode": "review",
                 "embedding": embedding,
                 "dream_enabled": bool(dream_enabled),
                 "dream_interval": _TTSE_DREAM_INTERVAL,
@@ -11163,14 +11179,17 @@ class JiuWenSwarmDeepAdapter:
                 llm=self._model,
                 model=self._resolve_model_name(),
                 ttse_config=TTSEConfig(**ttse_kwargs),
+                review_trigger=True,
+                review_interval=review_interval,
                 trajectory_span_processor=trajectory_span_processor,
             )
             logger.info(
                 "[JiuWenSwarmDeepAdapter] TTSERail create success, "
-                "store_path=%s evolve_enabled=%s inject_enabled=%s has_embedding=%s",
+                "store_path=%s evolve_enabled=%s inject_enabled=%s review_interval=%s has_embedding=%s",
                 store_path,
                 evolve_enabled,
                 inject_enabled,
+                review_interval,
                 embedding is not None,
             )
         except Exception as exc:
@@ -11188,6 +11207,15 @@ class JiuWenSwarmDeepAdapter:
         evolve_enabled = coerce_config_bool(ttse_cfg.get("evolve_enabled"), True)
         inject_enabled = coerce_config_bool(ttse_cfg.get("inject_enabled"), True)
         dream_enabled = coerce_config_bool(ttse_cfg.get("dream_enabled"), True)
+        review_interval = self._ttse_review_interval(ttse_cfg)
+        # The pinned TTSERail stores the cadence on init and has no public setter.
+        # A later agent-core may add set_review_interval; until then write the field.
+        setter = getattr(rail, "set_review_interval", None)
+        interval_field = "_review_interval"
+        if callable(setter):
+            setter(review_interval)
+        elif hasattr(rail, interval_field):
+            setattr(rail, interval_field, review_interval)
         apply_config = getattr(rail, "apply_runtime_config", None)
         if callable(apply_config):
             # Older agent-core apply_runtime_config only accepts store/evolve/inject.
@@ -11239,27 +11267,15 @@ class JiuWenSwarmDeepAdapter:
                     cfg_obj.embedding = embedding
         logger.info(
             "[JiuWenSwarmDeepAdapter] TTSERail config synced: "
-            "store_path=%s evolve_enabled=%s inject_enabled=%s",
+            "store_path=%s evolve_enabled=%s inject_enabled=%s review_interval=%s",
             store_path,
             evolve_enabled,
             inject_enabled,
+            review_interval,
         )
 
-    def _mark_ttse_consult_direct_exposure(self) -> None:
-        """Keep ``ttse_consult`` visible under ProgressiveToolRail when inject is on.
-
-        This repo's ProgressiveToolRail filters by ToolCard exposure rather than
-        an eager_tools list. Mark the consult tool DIRECT after rail register.
-        """
-        if self._instance is None or self._ttse_rail is None:
-            return
-        inject_enabled = _ttse_consult_should_be_eager(self._config_base_cache or self._config_cache)
-        if not inject_enabled:
-            return
-        if not get_progressive_tool_enabled(
-            self._config_base_cache or get_config()
-        ):
-            return
+    def _mark_named_tool_direct(self, tool_name: str) -> None:
+        """Force one registered tool to stay in the model's direct tool list."""
         ability_manager = getattr(getattr(self, "_instance", None), "ability_manager", None)
         if ability_manager is None:
             return
@@ -11267,7 +11283,7 @@ class JiuWenSwarmDeepAdapter:
         get_ability = getattr(ability_manager, "get_ability", None)
         if callable(get_ability):
             try:
-                card = get_ability(_TTSE_CONSULT_TOOL_NAME)
+                card = get_ability(tool_name)
             except Exception:
                 card = None
         if card is None:
@@ -11278,7 +11294,7 @@ class JiuWenSwarmDeepAdapter:
                         name = getattr(item, "name", None) or getattr(
                             getattr(item, "card", None), "name", None
                         )
-                        if name == _TTSE_CONSULT_TOOL_NAME:
+                        if name == tool_name:
                             card = getattr(item, "card", item)
                             break
                 except Exception:
@@ -11292,14 +11308,36 @@ class JiuWenSwarmDeepAdapter:
                 set_declared(True)
             logger.info(
                 "[JiuWenSwarmDeepAdapter] marked %s as DIRECT for progressive tools",
-                _TTSE_CONSULT_TOOL_NAME,
+                tool_name,
             )
         except Exception as exc:
             logger.debug(
                 "[JiuWenSwarmDeepAdapter] failed to mark %s DIRECT: %s",
-                _TTSE_CONSULT_TOOL_NAME,
+                tool_name,
                 exc,
             )
+
+    def _mark_ttse_consult_direct_exposure(self) -> None:
+        """Keep TTSE tools visible under ProgressiveToolRail.
+
+        This repo's ProgressiveToolRail filters by ToolCard exposure rather than
+        an eager_tools list. ``ttse_consult`` stays direct while inject is on.
+        ``commit_ttse_induction`` stays direct while evolution is on, because the
+        self-check calls it in the same turn.
+        """
+        if self._instance is None or self._ttse_rail is None:
+            return
+        if not get_progressive_tool_enabled(
+            self._config_base_cache or get_config()
+        ):
+            return
+        config = self._config_base_cache or self._config_cache
+        if _ttse_consult_should_be_eager(config):
+            self._mark_named_tool_direct(_TTSE_CONSULT_TOOL_NAME)
+        merged = _merge_ttse_config(config if isinstance(config, dict) else None)
+        evolve_enabled = coerce_config_bool(merged.get("evolve_enabled"), True)
+        if get_ttse_enabled({"ttse": merged}) and evolve_enabled:
+            self._mark_named_tool_direct(_TTSE_COMMIT_TOOL_NAME)
 
     async def _ensure_ttse_rail_registered(self) -> None:
         """Build and register TTSERail when missing; else refresh flags from yaml."""
