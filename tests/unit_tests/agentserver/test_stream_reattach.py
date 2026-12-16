@@ -85,6 +85,35 @@ async def scenario(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_heartbeat_stops_when_final_send_yields(scenario, monkeypatch):
+    server, registry, progress = scenario
+    monkeypatch.setattr(_default, "_STREAM_HEARTBEAT_INTERVAL_SECONDS", 0.05)
+    keepalive = asyncio.Event()
+
+    class YieldingSocket(Socket):
+        async def send(self, payload):
+            await super().send(payload)
+            frame = self.frames[-1]
+            if frame["body"].get("event_type") == "keepalive":
+                keepalive.set()
+            if frame["is_final"]:
+                # 让心跳等待者收到终帧通知，紧接着由流收尾取消心跳。
+                await asyncio.sleep(0)
+
+    socket = YieldingSocket()
+    progress.proceed.set()
+    await server._handle_message(socket, message(), asyncio.Lock())
+    task = registry.streams["run"].task
+    await asyncio.wait_for(keepalive.wait(), 2)
+    progress.finish.set()
+    done, _ = await asyncio.wait([task], timeout=2)
+    assert task in done
+    task.result()
+    assert socket.frames[-1]["is_final"]
+    assert not server._session_stream_tasks
+
+
+@pytest.mark.asyncio
 async def test_real_ws_disconnect_replay_then_live(scenario):
     server, registry, progress = scenario
     async with asyncio.timeout(12), serve(server._connection_handler, "127.0.0.1", 0) as listener:

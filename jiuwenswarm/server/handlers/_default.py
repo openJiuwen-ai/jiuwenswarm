@@ -1118,10 +1118,9 @@ async def _handle_stream_impl(
             while True:
                 # 等待心跳间隔，如果期间有真实 chunk 发送则 heartbeat_event 被设置，重置等待
                 try:
-                    await asyncio.wait_for(
-                        heartbeat_event.wait(),
-                        timeout=_STREAM_HEARTBEAT_INTERVAL_SECONDS,
-                    )
+                    # Python 3.11 的 wait_for 在事件就绪与流收尾同时发生时可能吞掉取消。
+                    async with asyncio.timeout(_STREAM_HEARTBEAT_INTERVAL_SECONDS):
+                        await heartbeat_event.wait()
                     # 有真实 chunk 发送，重置 event 继续等待
                     heartbeat_event.clear()
                 except TimeoutError:
