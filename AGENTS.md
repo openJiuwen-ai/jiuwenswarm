@@ -1,5 +1,11 @@
 # Repository Guidelines
 
+## AgentServer 执行状态变更
+
+开发或检视 AgentServer、公共 Runtime、Team、Adapter、队列、取消、恢复、资源回收或 Gateway/Web 会话状态消费时，涉及执行生命周期的改动必须先读[架构与检视清单](.agents/agent-docs/architecture/agent-server/architecture.md)和[会话执行状态契约](.agents/agent-docs/specs/jiuwenswarm/server/runtime/session/S_01_session-execution-state-contract.md)。跨目录修改同样适用。
+
+修改前识别涉及的 AS 编号、事实生产者、提交点和消费者。修改后按架构清单验证相关路径并说明未覆盖项。现有实现与契约冲突时先核对证据，不得用超时推断、局部强制空闲或放宽测试掩盖问题。改变不变量前须说明替代理由、影响、兼容和回归方案，经确认后同步文档。
+
 ## 项目结构
 
 JiuwenSwarm 是多智能体协作系统，Python 包发布名为 `workswarm`。
