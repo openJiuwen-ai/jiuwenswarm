@@ -112,6 +112,14 @@ _FAILURE_LOOP_ERROR_MAX_CHARS = 300
 _FAILURE_LOOP_EXCLUDED_ERROR_CODES = frozenset(
     {"permission_denied", "permission_rejected"}
 )
+# 跨会话凭证不匹配不是用户交互拒绝：必须计失败，否则陈旧工具引用可反复
+# 重置失败计数、拖到步数上限。独立错误码避免被上面的交互拒绝白名单吞掉。
+OFFICE_CLAW_CREDENTIAL_REFUSED_ERROR_CODE = "credential_refused"
+OFFICE_CLAW_CREDENTIAL_REFUSED_MESSAGE = (
+    "OfficeClaw MCP tool credentials belong to another request; refusing "
+    "cross-session invoke. Please call discover_tools to refresh this "
+    "session's tool ids."
+)
 # Terminal-result repeat guard. An already-satisfied tool (for example a
 # deduplicated send_file_to_user) keeps returning the same terminal result,
 # which is a *success*, so the failure-loop guard above cannot see it. Repeating
@@ -2823,11 +2831,8 @@ class ProgressiveToolRail(DeepAgentRail):
                     )
                     return _invoke_failure_result(
                         tool_name,
-                        (
-                            "OfficeClaw MCP tool credentials belong to another "
-                            "request; refusing cross-session invoke"
-                        ),
-                        error_code="permission_denied",
+                        OFFICE_CLAW_CREDENTIAL_REFUSED_MESSAGE,
+                        error_code=OFFICE_CLAW_CREDENTIAL_REFUSED_ERROR_CODE,
                     )
 
         pinned_thread = str(self._office_claw_delivery_thread_id or "").strip()

@@ -1538,7 +1538,9 @@ def _tool_stats_empty() -> dict[str, Any]:
 #   3: the prefix set is delegated to tool_result_schema (adds
 #      ``[PERMISSION_REJECTED]`` and structured business rejections), keeping
 #      tool_stats / stream frame / perf on one predicate.
-_TOOL_STATS_RULES_VERSION = 3
+#   4: unified predicate also covers cancelled status, schema ``error_message``
+#      keys, and lying-success ToolOutput payloads.
+_TOOL_STATS_RULES_VERSION = 4
 
 
 def _tool_stats_reset_state() -> dict[str, Any]:

@@ -84,6 +84,7 @@ from jiuwenswarm.agents.harness.common.tool_result_schema import (
     business_failure_signal,
     clip_tool_text,
     plain_text_failure_signal,
+    tool_failure_signal,
 )
 from jiuwenswarm.agents.harness.common.tools.todo_resume import (
     filter_todos_for_display,
@@ -465,6 +466,11 @@ def _infer_tool_result_error(value: Any) -> bool | None:
         # 不等于业务成功，见 tool_result_schema.business_failure_signal。
         business_failed, _ = business_failure_signal(value)
         if business_failed:
+            return True
+        # 统一 schema 的其余失败信号（error_message / ToolOutput 说谎 success /
+        # JSON 字符串 data 等）委托唯一判定器，避免流帧与 invoke/统计分叉。
+        schema_failed, _, _ = tool_failure_signal(value)
+        if schema_failed:
             return True
         # 嵌套信封：外层 success=True 只说明"包装调用"成功，内层失败仍然优先。
         # 这段递归此前永远走不到——success 为真时在上方提前 return False，

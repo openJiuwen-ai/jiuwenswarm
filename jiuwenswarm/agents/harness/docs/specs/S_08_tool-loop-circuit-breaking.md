@@ -8,7 +8,7 @@
 | 编号 / slug | S_08 / tool-loop-circuit-breaking |
 | 关联模块（jiuwenswarm 仓） | `jiuwenswarm/agents/harness/common/rails/execution_guard/circuit_breaker_rail.py`（rail + `ToolResultErrorDetector` + 三 dataclass）；装配点 `jiuwenswarm/server/runtime/agent_adapter/interface_deep.py`（`_build_circuit_breaker_rail` / `_circuit_breaker_config_from_mapping` / `_coerce_circuit_breaker_threshold`）；同域快停链 `jiuwenswarm/agents/harness/common/rails/progressive_tool_rail.py`（`tool_failure_loop` / `terminal_result_loop`）与终态契约 `jiuwenswarm/agents/harness/common/tools/tool_result_contract.py`（`jiuwenswarm.terminal.v1`） |
 | 关联模块（agent-core 仓，跨仓契约） | `openjiuwen.harness.rails.base.DeepAgentRail`、`openjiuwen.core.single_agent.rail.base.AgentCallbackContext / InvokeInputs`、`openjiuwen.harness.agent_ras.window.stable_result_hash`（空视图回退时的完整载荷哈希，N11）；互斥方 `agent_ras`（RAS 检测器族，`repeat_tool` / `llm_thinking_loop`） |
-| 最近一次修订日期 | 2026-12-15 |
+| 最近一次修订日期 | 2026-12-16 |
 | 关联 feature | 暂无 |
 
 ## 范围 / 边界
@@ -53,7 +53,7 @@
 与四检测器不同的一条**失败专用**快停链，配置在 `execution_guard.tool_failure_loop`：
 
 - 计数键 = 目标工具名 + 规范化参数（`invoke_tool` 取内层目标，直接调用取工具名）；指纹只剔除**顶层**重试标记键 `requestId`，嵌套字段（如 `target.clientRef`）原样保留——它可能是操作对象身份，剔除会把不同对象的同错误折叠成同一次调用；只换 `requestId` 的重试仍计同参失败；只统计**失败**结果（`_unwrap_tool_failure` 委托 `tool_failure_signal`：结构化失败 → 业务拒绝态 → 纯文本前缀 → `result` / JSON 信封逐层递归）。
-- **权限拒绝不计入本链**：`_unwrap_tool_failure` 过滤 `permission_denied` / `permission_rejected`——用户拒绝是交互决策，不是工具执行错误；否则用户连续点几次拒绝就会触发"同错误连续 N 次"force-finish。帧 / 历史统计 / `invoke_tool` 仍按 `status=error` 上报，两层语义分离。`invalid_argument` / `tool_error` / `tool_timeout` 等执行侧错误仍正常计数。
+- **权限拒绝不计入本链**：`_unwrap_tool_failure` 过滤 `permission_denied` / `permission_rejected`——用户主动拒绝是交互决策，不是工具执行错误；否则用户连续点几次拒绝就会触发"同错误连续 N 次"force-finish。帧 / 历史统计 / `invoke_tool` 仍按 `status=error` 上报，两层语义分离。**跨会话凭证不匹配**（`credential_refused`）不是交互拒绝，使用独立错误码且不被过滤，重复陈旧引用照常计入失败循环。`invalid_argument` / `tool_error` / `tool_timeout` 等执行侧错误仍正常计数。
 - 错误判等用全文 sha256，展示/日志只用前 300 字符；错误变化、换工具或实质参数变化、中途成功都会重置（顶层 `requestId` 不参与指纹，见上条）。
 - 达到 `threshold`（默认 3）后 `ctx.request_force_finish({"result_type": "answer"})`，本轮结束。守卫整体 try/except fail-open，且放在 DeepResearch binding 释放之后，永不阻断工具生命周期。
 - **与 N1 的关系**：本链（`tool_failure_loop`）只对失败计数，不参与成功重复 / ping-pong / 无进展判定，通常先于 `agent_ras.repeat_tool` 的通用阈值触发并直接收轮，不构成同一循环的双重 force-finish；因此默认开，不受 N1「断路器默认关」约束。成功重复由同 rail 的 `terminal_result_loop` 单独处理（见下节），两条链按"失败 / 终态成功"结果语义互斥。
@@ -108,11 +108,15 @@
 失败的业务态"——这类载荷没有通用错误键，且业务状态**不得**写进工具级 `status`（S1，见
 `tool_result_schema` 模块文档），所以既不进 `normalize_tool_result` 的 status 映射，也不能扩进
 `has_failure_signal`（后者与 `_dict_has_error` 逐字同源，扩了会同时改熔断器口径）。判定口径
-（三选一即失败）：
+（四选一即失败）：
 
-- `status ∈ {rejected, denied, blocked}`；
+- `status ∈ {rejected, denied, blocked, cancelled}`（`cancelled` 顶层显式状态对齐
+  perf/历史统计的取消失败口径；同一层显式 `success=true` 仍优先，归一后的
+  `biz_status ∈` 上述集合则在 `success` 之前判定）；
 - `failures` / `errors` 列表非空；
-- `applied=false` 且非 dry-run（`dryRun` / `dry_run` 为真时 `applied:false` 是正常结果）。
+- `applied=false` 且非 dry-run（`dryRun` / `dry_run` 为真时 `applied:false` 是正常结果）；
+- 统一 schema 的 `error_message` / `errorMessage` 非空（经 `_is_failure_payload`，
+  不改动与熔断器同源的 `has_failure_signal`）。
 
 字符串入参先尝试 JSON 解析，解析不成走 `normalize_tool_result`（覆盖
 `tool_result_schema.PLAIN_TEXT_FAILURE_PREFIXES` 准入表：`[TOOL_NOT_AVAILABLE]` /
@@ -122,8 +126,11 @@
 4 层。**同一层显式 `success=true` 优先**（与 `has_failure_signal` / `_dict_has_error`
 的 success 优先序一致，避免把 `{"success": true, "errors": [...]}` 这类成功载荷误判成
 失败）；**例外**：归一器按 S1 把业务 `status` 改名为 `biz_status` 并补写
-`success=true`，`biz_status ∈ {rejected, denied, blocked}` 必须在 `success` 之前判定
-——synthetic success 不得掩盖原始业务态。包装器自己的 `success` 不掩盖内层失败——
+`success=true`，`biz_status ∈ {rejected, denied, blocked, cancelled}` 必须在 `success` 之前判定
+——synthetic success 不得掩盖原始业务态。归一结果本身对业务拒绝态仍保持
+`status=success`（S1：业务态不写工具级 status）；**消费方不得只看归一后的
+`status`，一律委托 `tool_failure_signal`**（技能状态 / 授权 / 睡眠 / 子代理授权
+等 after_tool_call rail 已收敛）。包装器自己的 `success` 不掩盖内层失败——
 `tool_failure_signal` / `_infer_tool_result_error` 都逐层下探同一组键 `result` /
 `data` / `raw_output` / `rawOutput`（两处必须保持一致，否则模型侧结论与 `tool_result`
 帧会分叉），且**任一键命中失败即失败**：多键载荷可能同时带一个干净的 `result` 与一个

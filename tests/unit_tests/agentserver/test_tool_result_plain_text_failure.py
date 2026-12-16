@@ -21,6 +21,8 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from jiuwenswarm.agents.harness.common.rails.progressive_tool_rail import (
+    OFFICE_CLAW_CREDENTIAL_REFUSED_ERROR_CODE,
+    OFFICE_CLAW_CREDENTIAL_REFUSED_MESSAGE,
     ProgressiveToolRail,
     _unwrap_tool_failure,
     _unwrap_tool_failure_detail,
@@ -196,3 +198,91 @@ def test_perf_and_history_stats_agree_with_the_schema(
     assert _tool_stats_is_failed(text, None) is True
     assert _tool_stats_is_failed({"success": True, "result": text}, None) is True
     assert _tool_stats_is_failed("已创建 3 个任务", None) is False
+
+
+def _assert_failure_everywhere(payload, error_code: str = "") -> dict:
+    normalized = normalize_tool_result(payload)
+    failed, _, actual_code = tool_failure_signal(payload)
+    assert failed is True
+    if error_code:
+        assert actual_code == error_code
+    if isinstance(payload, (dict, list, str)):
+        assert _infer_tool_result_error(payload) is True
+        assert tool_status_from_result(payload) == "error"
+        assert _tool_stats_is_failed(payload, None) is True
+    else:
+        assert tool_status_from_result(payload) == "error"
+    assert _infer_tool_result_error(normalized) is True
+    assert tool_status_from_result(normalized) == "error"
+    assert _tool_stats_is_failed(normalized, None) is True
+    return normalized
+
+
+def test_cancelled_status_is_failure_in_frame_perf_and_stats() -> None:
+    raw = {"status": "cancelled", "message": "user cancelled"}
+    normalized = _assert_failure_everywhere(raw, "tool_cancelled")
+
+    # 归一产物保留 S1/S2 的业务态语义（不伪造工具级 cancelled），但统一
+    # 判定器必须经 biz_status 识别失败，确保归一 rail 先跑的路径口径一致。
+    assert normalized["status"] == STATUS_SUCCESS
+    assert normalized["biz_status"] == "cancelled"
+    assert tool_failure_signal(normalized)[:1] == (True,)
+    assert tool_failure_signal(normalized)[2] == "tool_cancelled"
+    assert _infer_tool_result_error(normalized) is True
+    assert tool_status_from_result(normalized) == "error"
+    assert _tool_stats_is_failed(normalized, None) is True
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"error_message": "boom"},
+        {"errorMessage": "boom"},
+    ],
+)
+def test_schema_error_message_keys_are_failure_everywhere(payload: dict) -> None:
+    normalized = _assert_failure_everywhere(payload, "tool_error")
+    assert normalized["status"] == STATUS_ERROR
+    assert normalized["error_message"] == "boom"
+    assert normalized["error"] == "boom"
+
+
+@pytest.mark.parametrize(
+    ("result", "expected_message"),
+    [
+        (SimpleNamespace(success=True, data={"content": "ok"}, error="boom"), "boom"),
+        (
+            SimpleNamespace(
+                success=True,
+                data='{"success": false, "error": "inner failed"}',
+                error=None,
+            ),
+            "inner failed",
+        ),
+    ],
+)
+def test_tool_output_lying_success_is_failure_everywhere(
+    result: SimpleNamespace, expected_message: str
+) -> None:
+    normalized = _assert_failure_everywhere(result)
+    assert normalized["status"] == STATUS_ERROR
+    assert normalized["error_message"] == expected_message
+    assert tool_status_from_result(result) == "error"
+
+
+def test_credential_refusal_is_not_exempt_from_failure_loop_guard() -> None:
+    payload = {
+        "status": "error",
+        "success": False,
+        "error_code": OFFICE_CLAW_CREDENTIAL_REFUSED_ERROR_CODE,
+        "error_message": OFFICE_CLAW_CREDENTIAL_REFUSED_MESSAGE,
+    }
+    failed, message, code = _unwrap_tool_failure_detail(payload)
+    assert failed is True
+    assert code == OFFICE_CLAW_CREDENTIAL_REFUSED_ERROR_CODE
+    assert "another request" in message
+    assert "discover_tools" in message
+    # 与用户主动拒绝（permission_denied / permission_rejected）不同：
+    # 陈旧跨会话引用重复调用必须继续计入失败循环守卫。
+    assert _unwrap_tool_failure(payload)[0] is True
+    assert _infer_tool_result_error(payload) is True

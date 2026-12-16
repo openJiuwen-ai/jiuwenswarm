@@ -21,7 +21,7 @@ from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import 
     is_interrupt_resume_source,
 )
 from jiuwenswarm.agents.harness.common.skip_tool_compat import was_skipped
-from jiuwenswarm.agents.harness.common.tool_result_schema import normalize_tool_result
+from jiuwenswarm.agents.harness.common.tool_result_schema import tool_failure_signal
 from jiuwenswarm.common.utils import is_valid_session_id
 
 logger = logging.getLogger(__name__)
@@ -642,14 +642,15 @@ class SkillActiveStateRail(DeepAgentRail):
         self._bind_session_id(ctx, session_id)
         if tool_name not in {"skill_tool", "skill_complete"}:
             return
-        result = normalize_tool_result(getattr(inputs, "tool_result", None))
-        if result["status"] == "error":
+        raw_result = getattr(inputs, "tool_result", None)
+        failed, _, _ = tool_failure_signal(raw_result)
+        if failed:
             return
 
         skill_name = ""
         if tool_name == "skill_tool":
             meta = getattr(tool_msg, "metadata", None) or {}
-            if meta.get("is_directory_listing") or not result["success"] or was_skipped(ctx):
+            if meta.get("is_directory_listing") or was_skipped(ctx):
                 return
             skill_name = (
                 meta.get("skill_name") or _get_arg(tool_call, "skill_name", "") or ""

@@ -100,6 +100,9 @@ _FAILURE_FLAG_KEYS = ("is_error", "isError")
 _FAILURE_TYPE_KEYS = ("result_type", "kind")
 
 _ERROR_TEXT_KEYS = ("error", "error_summary", "error_msg", "errMessage")
+# 统一 schema 字段名：与熔断器同源的 ``_ERROR_TEXT_KEYS`` 分开维护，
+# 避免扩展 ``has_failure_signal`` 改变熔断器语义（parity 约束）。
+_SCHEMA_ERROR_TEXT_KEYS = ("error_message", "errorMessage")
 # 渲染视图里不应作为"业务兄弟键"重复输出的 schema 键
 _RENDER_SCHEMA_KEYS = frozenset(
     {"status", "success", "error_code", "error_message", "error", "display", "data"}
@@ -239,6 +242,10 @@ def error_text_from_payload(payload: dict) -> str:
         value = payload.get(key)
         if isinstance(value, str) and _is_failure_error_value(value):
             return value
+    for key in _SCHEMA_ERROR_TEXT_KEYS:
+        value = payload.get(key)
+        if isinstance(value, str) and _is_failure_error_value(value):
+            return value
     if has_failure_signal(payload):
         for key in ("message", "content"):
             value = payload.get(key)
@@ -251,9 +258,15 @@ def _is_failure_payload(payload: dict) -> bool:
     """载荷整体是否为失败：结构化失败信号或显式 ``success=false``。
 
     不能直接扩展 ``has_failure_signal``（它与熔断器逐字同源）；嵌套 data 的
-    ``success=false`` 只在归一判定里按失败处理。
+    ``success=false`` 与统一 schema 的 ``error_message`` 键只在归一判定里按
+    失败处理。
     """
-    return has_failure_signal(payload) or boolish_false(payload.get("success"))
+    if has_failure_signal(payload) or boolish_false(payload.get("success")):
+        return True
+    return any(
+        _is_failure_error_value(payload.get(key))
+        for key in _SCHEMA_ERROR_TEXT_KEYS
+    )
 
 
 # 业务态失败：部分 MCP 服务把"操作被拒绝"表达为一次**成功**的 RPC——
@@ -263,10 +276,11 @@ def _is_failure_payload(payload: dict) -> bool:
 # 会把它当成功。但"成功的 RPC + 失败的业务态"绝不能上报为 tool success：
 # 模型据此误以为改动已生效，前端也不会提示。
 # 这里只认三种高置信信号，且 dry-run 显式排除（dryRun 下 applied=false 是正常的）：
-#   1. status ∈ {rejected, denied, blocked}
+#   1. status ∈ {rejected, denied, blocked, cancelled}（cancelled 顶层对齐
+#      perf/stats 基线；归一后为 biz_status，先于伪造的 success=true 判定）
 #   2. failures / errors 列表非空
 #   3. applied=false（非 dry-run）
-_BUSINESS_FAILURE_STATUSES = frozenset({"rejected", "denied", "blocked"})
+_BUSINESS_FAILURE_STATUSES = frozenset({"rejected", "denied", "blocked", STATUS_CANCELLED})
 _DRY_RUN_KEYS = ("dry_run", "dryRun")
 _FAILURE_LIST_KEYS = ("failures", "errors")
 _BUSINESS_FAILURE_TEXT_KEYS = ("error", "error_message", "message", "reason", "detail", "content")
@@ -302,8 +316,8 @@ def business_failure_signal(value: Any, *, _depth: int = 0) -> tuple[bool, str]:
     """识别"成功的 RPC + 失败的业务态"载荷，返回 ``(failed, error_text)``。
 
     与 ``has_failure_signal`` 互补、不重叠：后者判通用错误标记（且与熔断器逐字
-    同源，不可扩展），本函数只判业务拒绝态。判定口径（三选一即失败）：
-    ``status ∈ {rejected, denied, blocked}`` / ``failures`` 非空 /
+    同源，不可扩展），本函数只判业务拒绝态与顶层取消态。判定口径（四选一即失败）：
+    ``status ∈ {rejected, denied, blocked, cancelled}`` / ``failures`` 非空 /
     ``applied=false 且非 dry-run``。同一层显式 ``success=true`` 优先（与
     ``has_failure_signal`` 的 success 优先序一致）；包装器的 success 不掩盖内层失败，
     由调用方逐层下探。
@@ -460,7 +474,12 @@ def tool_failure_signal(
         )
     business_failed, business_text = business_failure_signal(value)
     if business_failed:
-        return True, business_text, "business_failure"
+        cancelled = isinstance(value, dict) and any(
+            isinstance(value.get(key), str)
+            and value.get(key).strip().lower() == STATUS_CANCELLED
+            for key in ("status", "biz_status")
+        )
+        return True, business_text, "tool_cancelled" if cancelled else "business_failure"
     if isinstance(value, dict):
         for key in _ENVELOPE_KEYS:
             inner = value.get(key)
@@ -585,10 +604,27 @@ def _normalize_tool_output(result: Any) -> dict[str, Any]:
     success = getattr(result, "success", None)
     data = getattr(result, "data", None)
     error = getattr(result, "error", None)
+    parsed_data = (
+        _parse_json_object(data) if isinstance(data, str) and data.lstrip()[:1] in "{[" else None
+    )
+    data_failure = False
+    detail_source: dict[str, Any] | None = None
+    if isinstance(data, dict):
+        data_failure = _is_failure_payload(data)
+        detail_source = data
+    elif isinstance(parsed_data, dict):
+        data_failure = _is_failure_payload(parsed_data)
+        if data_failure:
+            detail_source = parsed_data
+    elif isinstance(parsed_data, list) and parsed_data:
+        data_failure = all(_list_item_failed(item) for item in parsed_data)
     failure = boolish_false(success)
-    if boolish_true(success) and isinstance(data, dict) and _is_failure_payload(data):
-        # 说谎 success：data 携带失败信号（含 success=false）时按失败
-        # （与 skill_turbo get_tool_success 同语义）
+    if (
+        boolish_true(success)
+        and (data_failure or _is_failure_error_value(error))
+    ):
+        # 说谎 success：data 携带失败信号（含 success=false）或 error 携带
+        # 错误文本时按失败（与 skill_turbo get_tool_success 同语义）。
         failure = True
     normalized: dict[str, Any] = {"data": data}
     if isinstance(error, str) and error.strip():
@@ -598,11 +634,11 @@ def _normalize_tool_output(result: Any) -> dict[str, Any]:
         # 失败详情可能只在 data 里（如 SearchOutput(data={"status": ..., "message": ...})，
         # error 默认 None）：不回退会退化成通用文案，模型看不到真实原因。
         message = error if isinstance(error, str) and error.strip() else ""
-        if not message and isinstance(data, dict):
-            message = error_text_from_payload(data)
+        if not message and detail_source is not None:
+            message = _failure_detail_text(detail_source, allow_text_fallback=True)
             if not message:
                 for key in ("message", "content"):
-                    value = data.get(key)
+                    value = detail_source.get(key)
                     if isinstance(value, str) and value.strip():
                         message = value
                         break
@@ -622,7 +658,7 @@ def _normalize_dict(result: dict) -> dict[str, Any]:
         nested = result.get("data")
         nested_failure = isinstance(nested, dict) and _is_failure_payload(nested)
         if status in (STATUS_ERROR, STATUS_SUCCESS) and (
-            has_failure_signal({k: v for k, v in result.items() if k != "status"})
+            _is_failure_payload({k: v for k, v in result.items() if k != "status"})
             or nested_failure
         ):
             status = STATUS_ERROR
@@ -719,7 +755,7 @@ def _list_item_failed(item: Any) -> bool:
     """list 结果的单项是否为失败项（boolish success=false 或结构化失败信号）。"""
     if not isinstance(item, dict):
         return False
-    return boolish_false(item.get("success")) or has_failure_signal(item)
+    return _is_failure_payload(item)
 
 
 def normalize_tool_result(result: Any) -> dict[str, Any]:

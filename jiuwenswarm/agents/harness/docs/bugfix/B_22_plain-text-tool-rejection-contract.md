@@ -4,10 +4,10 @@
 
 | 项 | 值 |
 |---|---|
-| 日期 | 2026-12-14 |
+| 日期 | 2026-12-16（初版 2026-12-14） |
 | 严重程度 | 高：权限拒绝 / 参数非法被上报为 `success=true`，模型据此认为工具已执行；前端与统计又按失败处理，口径分裂 |
-| 范围 | `agents/harness/common/tool_result_schema.py`、`common/rails/progressive_tool_rail.py`、`common/rails/stream_event_rail.py`、`common/tools/invoke_tool_tool.py`、`server/runtime/session/session_history.py`、`perf/extract.py`（仅 agent server；TUI / Web 前端代码不在本仓职责范围） |
-| 测试基线 | Python 3.13；定向 196 项与扩展回归 724 项通过；`rails/` 下 10 项失败为本地 openjiuwen 文件系统锁版本不匹配（`_configure_and_begin() got an unexpected keyword argument 'operation'`），与本次改动无关 |
+| 范围 | `agents/harness/common/tool_result_schema.py`、`common/rails/progressive_tool_rail.py`、`common/rails/stream_event_rail.py`、`common/rails/skill_active_state.py`、`common/rails/skill_authorization_rail.py`、`common/rails/skill_sleep_rail.py`、`common/rails/subagent_skill_authorization_rail.py`、`common/tools/invoke_tool_tool.py`、`server/runtime/session/session_history.py`、`perf/extract.py`（仅 agent server；TUI / Web 前端代码不在本仓职责范围） |
+| 测试基线 | Python 3.13；定向 198 项通过，扩展回归见「验证」；TUI/Web 前端未改 |
 | 关联 spec | S_08_tool-loop-circuit-breaking.md（失败判定边界）、S_20_stream-event-emission-channel.md（`tool_result` 帧） |
 
 ## 现象
@@ -100,9 +100,40 @@
 
 ### 4. 历史统计重算
 
-`_TOOL_STATS_RULES_VERSION` 从 2 升到 3：`[PERMISSION_REJECTED]`、结构化业务拒绝
-与包装信封现在计入失败，旧 `tool_stats.json` 的 offset/累计值必须从头重扫，否则
-同一历史在有无缓存时给出不同成功率。
+`_TOOL_STATS_RULES_VERSION` 从 2 升到 3（检视补丁再升到 4）：`[PERMISSION_REJECTED]`、
+结构化业务拒绝、包装信封、取消态、`error_message` / 说谎 success ToolOutput
+现在计入失败，旧 `tool_stats.json` 的 offset/累计值必须从头重扫，否则同一历史
+在有无缓存时给出不同成功率。
+
+### 6. 检视收敛补丁（2026-12-16）
+
+PR 12434 复查发现统一判定器仍有 false-success 缺口，且归一中间态与判定器
+契约未写明，逐项收敛：
+
+- **取消态对齐**：`status=cancelled` 顶层（归一后 `biz_status=cancelled`）纳入
+  `business_failure_signal`，判定顺序仍在伪造 `success=true` 之前；`tool_failure_signal`
+  返回 `error_code=tool_cancelled`。修复 perf 把已取消结果记 `ok`、而历史统计记
+  失败的回归；显式 `{"status":"cancelled","success":true}` 保持 `success=true` 优先，
+  与既有熔断器/基线口径一致。归一结果仍不改工具级 status（S1/S2）。
+- **schema 错误键补齐**：新增 `_SCHEMA_ERROR_TEXT_KEYS=("error_message","errorMessage")`
+  仅参与 `_is_failure_payload` / 错误文本提取，不扩张与熔断器逐字同源的
+  `has_failure_signal` / `_ERROR_TEXT_KEYS`（parity 约束不变）。`{"error_message":"boom"}`
+  归一为 `status=error`、文本 `boom`。
+- **ToolOutput 说谎 success**：`success=true` 且带非空 `error`，或 `data` 为
+  `{"success":false,...}` / JSON 字符串形态失败载荷时判失败；`data` 失败详情
+  优先于通用兜底文案。
+- **帧侧收口**：`_infer_tool_result_error` 的 dict 分支在业务拒绝之后委托
+  `tool_failure_signal`，消除 `error_message` / ToolOutput 形态在帧上 `None` 的
+  分叉；原有三态语义（未知载荷 `None` / 成功 `False`）保持不变。
+- **归一消费方收敛**：`normalize_tool_result` 对业务拒绝保持 S1 `status=success`，
+  因此直接读归一 `status` 的四个技能 rail after_tool_call 改委托
+  `tool_failure_signal`（`skill_active_state` / `skill_authorization_rail` /
+  `skill_sleep_rail` / `subagent_skill_authorization_rail`），统一判定器成为
+  唯一失败入口。
+- **跨会话凭证拒绝计失败**：OfficeClaw 凭证不匹配改用独立错误码
+  `credential_refused`（`OFFICE_CLAW_CREDENTIAL_REFUSED_ERROR_CODE`），不再复用被
+  失败循环守卫白名单过滤的 `permission_denied`；陈旧引用重复调用照常累计失败，
+  连续达到阈值触发收轮。
 
 ### 5. 范围边界：前端不改
 
@@ -135,6 +166,9 @@ TUI / Web 继续按既有字段消费，不在本仓改前端判定逻辑。前�
 - 扩展回归 724 项通过；10 项失败集中在 `rails/test_artifact_state_sync.py`、
   `test_concurrent_safe_todo_lifecycle.py`、`test_stream_rail_step_resume_todo.py`，
   错误均为本地 openjiuwen 文件系统锁版本不匹配，改动前即存在。
+- 检视补丁（2026-12-16）新增 `cancelled` / `error_message` / `errorMessage` /
+  ToolOutput 说谎 success / 跨会话凭证拒绝用例；受影响域 519 项通过（含技能
+  active-state / sleep / 授权 / stream rail）。
 
 ## 已知遗留
 
