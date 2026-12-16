@@ -12,7 +12,7 @@ import {
   type LocalFilePick,
 } from '../../features/workspace/localFilePicker';
 import { isAgentGroupUploadFilename, isAgentUploadFilename } from '../../features/agentManagement';
-import { assetIssueKey, discardAssetPackage, stageLocalAssetPackage, uploadAssetPackage } from '../../features/assetTransfer';
+import { assetIssueKey, stageLocalAssetPackage, uploadAssetPackage } from '../../features/assetTransfer';
 import { useDesktopLocalFilePickerReady } from '../../hooks';
 import { useDialogFocusTrap } from '../ui';
 
@@ -230,12 +230,11 @@ export function DefinitionUploadDialog({
       // 自行捕获并按页签细化文案（assetIssueKeyForKind）经 error 属性回传；
       // 此处不 catch，避免通用映射的 pickerError 覆盖细化文案（渲染时
       // pickerError 优先于 error 属性）。
+      // 暂存包回收也由父组件负责：只有 import RPC 收到明确响应（成功或业务
+      // 失败）后才能释放；父组件吞掉异常，本层无法区分 REQUEST_TIMEOUT/WS
+      // 断连等不确定终态，无条件 discard 会删掉服务端可能仍在读取的暂存包。
       await onConfirm(stagedPath, kind);
     } finally {
-      // 导入终态（成功或失败）后暂存包均不再复用：显式回收避免失败路径
-      // 残留到 TTL（#8399）；discard 自身失败静默，由服务端 TTL 兜底。
-      // 重试确认会重新上传换取新暂存路径，不影响再次导入。
-      void discardAssetPackage(stagedPath);
       setSubmitting(false);
     }
   };
