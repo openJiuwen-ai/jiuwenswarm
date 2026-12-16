@@ -112,8 +112,11 @@ async def test_trusted_completion_prevents_retry_when_diagnostics_fail(events, m
 
     model = _model(invoke)
     model.supports_reference_streaming = lambda: True
+    # The provider's error must come straight back, so the deadline only has to stay
+    # out of the way. A loaded CI worker spent 2 s in this test: a 0.5 s deadline
+    # expired first and the call raised TimeoutError in place of the error.
     with pytest.raises(ConnectionError) as caught:
-        await ReferenceProgressModel(model, reference_timeout=0.5).invoke([])
+        await ReferenceProgressModel(model, reference_timeout=30).invoke([])
     assert caught.value is original and calls == 1
 
 
