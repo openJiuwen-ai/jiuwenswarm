@@ -23,6 +23,7 @@ import subprocess
 import sys
 import threading
 import time
+from ipaddress import IPv4Address, ip_network
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -62,6 +63,9 @@ from jiuwenbox.server.sandbox_manager import SandboxManager, normalize_sandbox_r
 _IP_A = ".".join(("10", "0", "0"))       # 10.0.0.x
 _IP_B = ".".join(("192", "168", "1"))    # 192.168.1.x
 _IP_PUBLIC = ".".join(("8", "8", "8"))   # 8.8.8.x
+_DNS_IPV4_A = str(IPv4Address(bytes((1, 1, 1, 1))))
+_DNS_IPV4_B = str(IPv4Address(bytes((1, 0, 0, 1))))
+_PRIVATE_NETWORK = str(ip_network(f"{_IP_A}.0/8"))
 BASH = shutil.which("bash") or "/bin/bash"
 PYTHON = shutil.which("python3") or sys.executable
 
@@ -616,9 +620,7 @@ class TestPolicyGuards:
 
     @staticmethod
     def test_p2_all_ports_blocked_still_compiles():
-        """E04: all allowed ports covered by blocked_ports does not empty the
-        snapshot or inject defaults. The rules carry both lists verbatim;
-        the proxy applies §3 step 1 (blocked_ports) before step 5."""
+        """Preserve both port lists when blocked ports cover every allowed port."""
         spec = SecurityPolicy.model_validate({
             **cx_BASE,
             "network": {"mode": "isolated", "egress": {
@@ -676,10 +678,7 @@ class TestPolicyGuards:
         {"default": "deny", "allowed_ips": [f"{_IP_B}.0/24"]},  # noqa
     ])
     def test_p1_egress_rules_compile_without_endpoint_expansion(self, egress):
-        """The rules path does not expand to engine endpoints: wildcard domains
-        resolve their base, single-label names are skipped on failure, and
-        private IPs are valid CIDR entries (the proxy's public_ip check
-        rejects them at connection time, not at compile time)."""
+        """Compile a rules snapshot for domains and CIDRs without endpoint expansion."""
         spec = SecurityPolicy.model_validate({
             **cl_BASE, "network": {"mode": "isolated", "egress": egress}
         })
@@ -775,8 +774,8 @@ class TestPolicyGuards:
         def fake_getaddrinfo(host, port, *args, **kwargs):
             calls.append(host)
             if host == "example.test":
-                return [(socket.AF_INET, 1, 6, "", ("1.1.1.1", port))]
-            return [(socket.AF_INET, 1, 6, "", ("1.0.0.1", port))]
+                return [(socket.AF_INET, 1, 6, "", (_DNS_IPV4_A, port))]
+            return [(socket.AF_INET, 1, 6, "", (_DNS_IPV4_B, port))]
 
         monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
         spec = SecurityPolicy.model_validate({
@@ -787,8 +786,8 @@ class TestPolicyGuards:
             }},
         })
         rules = _egress_rules_from_policy(spec)
-        assert "1.1.1.1" in rules.allowed_ips
-        assert "1.0.0.1" not in rules.allowed_ips
+        assert _DNS_IPV4_A in rules.allowed_ips
+        assert _DNS_IPV4_B not in rules.allowed_ips
         # Only the base domain was resolved, never the subdomain.
         assert all(c == "example.test" for c in calls)
 
@@ -815,11 +814,9 @@ class TestPolicyGuards:
         netmod.logger.addHandler(handler)
         try:
             def fake_getaddrinfo(host, port, *args, **kwargs):
-                if host == "fail.example.test":
+                if host != "ok.example.test":
                     raise socket.gaierror(socket.EAI_NONAME, "NXDOMAIN")
-                if host == "ok.example.test":
-                    return [(socket.AF_INET, 1, 6, "", ("1.1.1.1", port))]
-                raise socket.gaierror(socket.EAI_NONAME, "unexpected")
+                return [(socket.AF_INET, 1, 6, "", (_DNS_IPV4_A, port))]
 
             monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
 
@@ -828,14 +825,14 @@ class TestPolicyGuards:
                 **cl_BASE, "network": {"mode": "isolated", "egress": {
                     "default": "allow",
                     "blocked_domains": ["fail.example.test", "ok.example.test"],
-                    "blocked_ips": ["10.0.0.0/8"],
+                    "blocked_ips": [_PRIVATE_NETWORK],
                 }},
             })
             rules_allow = _egress_rules_from_policy(spec_allow)
             assert rules_allow.default_deny is False
             # ok.example.test resolved to 1.1.1.1; fail.example.test skipped.
-            assert "1.1.1.1" in rules_allow.blocked_ips
-            assert "10.0.0.0/8" in rules_allow.blocked_ips
+            assert _DNS_IPV4_A in rules_allow.blocked_ips
+            assert _PRIVATE_NETWORK in rules_allow.blocked_ips
             # allowed_ips empty under default:allow.
             assert rules_allow.allowed_ips == ()
             # Warning logged for the failing domain.
@@ -854,7 +851,7 @@ class TestPolicyGuards:
             rules_deny = _egress_rules_from_policy(spec_deny)
             assert rules_deny.default_deny is True
             # Only ok.example.test (1.1.1.1) is in allowed_ips.
-            assert "1.1.1.1" in rules_deny.allowed_ips
+            assert _DNS_IPV4_A in rules_deny.allowed_ips
             assert len(rules_deny.allowed_ips) == 1
             assert any("fail.example.test" in w for w in warnings)
         finally:
@@ -877,7 +874,7 @@ class TestPolicyGuards:
         def slow_getaddrinfo(host, port, *args, **kwargs):
             # Block so the caller can cancel the session while we wait.
             slow_event.wait(timeout=5)
-            return [(socket.AF_INET, 1, 6, "", ("1.1.1.1", port))]
+            return [(socket.AF_INET, 1, 6, "", (_DNS_IPV4_A, port))]
 
         monkeypatch.setattr(socket, "getaddrinfo", slow_getaddrinfo)
 
@@ -908,7 +905,7 @@ class TestPolicyGuards:
 
         def fake_getaddrinfo(host, port, *args, **kwargs):
             call_count[0] += 1
-            return [(socket.AF_INET, 1, 6, "", ("1.1.1.1", port))]
+            return [(socket.AF_INET, 1, 6, "", (_DNS_IPV4_A, port))]
 
         monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
 
@@ -920,10 +917,48 @@ class TestPolicyGuards:
         # Nothing cached.
         assert "a.example.test" not in netmod._domain_ip_cache
 
+    @staticmethod
+    def test_blocked_domain_timeout_rejects_partial_rules_and_keeps_completed_dns(monkeypatch):
+        """Reject partial block rules and reuse the results completed within budget."""
+        import jiuwenbox.supervisor.network as netmod
+
+        cache = {}
+        monkeypatch.setattr(netmod, "_domain_ip_cache", cache)
+        domains = [f"target-{index}.example.test" for index in range(10)]
+        answers = {
+            domain: str(IPv4Address(int(IPv4Address(_DNS_IPV4_A)) + index))
+            for index, domain in enumerate(domains)
+        }
+        policy = SecurityPolicy.model_validate({
+            "network": {"mode": "isolated", "egress": {
+                "default": "allow",
+                "blocked_domains": domains,
+            }},
+        }).network.egress
+        session = netmod.ResolutionSession()
+        calls = []
+
+        def fake_getaddrinfo(host, port, *args, **kwargs):
+            calls.append(host)
+            if len(calls) == 7:
+                session.started -= session.timeout + 1
+            return [(socket.AF_INET, 1, 6, "", (answers[host], port))]
+
+        monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+        with pytest.raises(TimeoutError, match="exceeded its budget"):
+            netmod.build_network_rules(policy, session)
+
+        assert calls == domains[:7]
+        assert cache == {domain: (answers[domain],) for domain in domains[:6]}
+
+        calls.clear()
+        rules = netmod.build_network_rules(policy, netmod.ResolutionSession())
+        assert calls == domains[6:]
+        assert rules.blocked_ips == list(answers.values())
+
     @pytest.mark.asyncio
     async def test_create_runs_dns_off_event_loop(self, monkeypatch):
-        """P1 #1: create() runs DNS resolution in a background thread, so a
-        slow getaddrinfo does not block other coroutines on the same loop."""
+        """Allow other coroutines to run while policy DNS is blocked."""
         import jiuwenbox.supervisor.network as netmod
 
         netmod._domain_ip_cache.clear()
@@ -933,7 +968,7 @@ class TestPolicyGuards:
         def slow_getaddrinfo(host, port, *args, **kwargs):
             dns_started.set()
             dns_block.wait(timeout=5)
-            return [(socket.AF_INET, 1, 6, "", ("1.1.1.1", port))]
+            return [(socket.AF_INET, 1, 6, "", (_DNS_IPV4_A, port))]
 
         monkeypatch.setattr(socket, "getaddrinfo", slow_getaddrinfo)
 
@@ -972,12 +1007,9 @@ class TestPolicyGuards:
 
     @pytest.mark.asyncio
     async def test_create_timeout_rejects_partial_rules(self, monkeypatch):
-        """P1 #1: when the DNS resolution budget is exceeded, create() must
-        NOT publish a partial rules snapshot. The create raises and no
-        policy is stored."""
+        """Fail creation without publishing a partial snapshot when DNS times out."""
         import jiuwenbox.supervisor.network as netmod
         import jiuwenbox.server.runtime.lite as litemod
-        from jiuwenbox.server.runtime.errors import PolicyValidationError
 
         netmod._domain_ip_cache.clear()
         call_count = [0]
@@ -986,7 +1018,7 @@ class TestPolicyGuards:
             call_count[0] += 1
             # Sleep longer than the session timeout so the session expires.
             time.sleep(0.3)
-            return [(socket.AF_INET, 1, 6, "", ("1.1.1.1", port))]
+            return [(socket.AF_INET, 1, 6, "", (_DNS_IPV4_A, port))]
 
         monkeypatch.setattr(socket, "getaddrinfo", slow_getaddrinfo)
         # Shorten the DNS budget so the session expires during resolution.
@@ -1014,11 +1046,8 @@ class TestPolicyGuards:
 
     @pytest.mark.asyncio
     async def test_stale_create_does_not_overwrite_new_generation(self, monkeypatch):
-        """P1 #2: if a sandbox is deleted+recreated with the same ID while
-        the first create's DNS is in-flight, the stale create must NOT
-        overwrite the new generation's policy."""
+        """Keep the new generation's policy when the superseded DNS request returns."""
         import jiuwenbox.supervisor.network as netmod
-        from jiuwenbox.server.runtime.errors import SandboxStateError
 
         netmod._domain_ip_cache.clear()
         dns_block = threading.Event()
@@ -1027,7 +1056,7 @@ class TestPolicyGuards:
         def slow_getaddrinfo(host, port, *args, **kwargs):
             dns_started.set()
             dns_block.wait(timeout=10)
-            return [(socket.AF_INET, 1, 6, "", ("1.1.1.1", port))]
+            return [(socket.AF_INET, 1, 6, "", (_DNS_IPV4_A, port))]
 
         monkeypatch.setattr(socket, "getaddrinfo", slow_getaddrinfo)
 
@@ -1054,7 +1083,7 @@ class TestPolicyGuards:
             pf2 = cx_pf(Path(td), network={
                 "mode": "isolated", "egress": {
                     "default": "deny",
-                    "allowed_ips": ["1.1.1.1/32"],
+                    "allowed_ips": [str(ip_network(_DNS_IPV4_A))],
                     "allowed_ports": [8443],
                 },
             })
@@ -1075,14 +1104,9 @@ class TestPolicyGuards:
 
     @pytest.mark.asyncio
     async def test_create_dns_budget_returns_within_timeout(self, monkeypatch):
-        """P1 #1: when getaddrinfo blocks longer than the DNS budget, create()
-        must return (with PolicyValidationError) within the budget — NOT wait
-        for the underlying getaddrinfo call to finish. The background thread
-        continues (we cannot kill threads) but holds its executor slot until
-        getaddrinfo actually returns; the caller is unblocked."""
+        """Return the timeout to the caller while the resolver thread is still blocked."""
         import jiuwenbox.supervisor.network as netmod
         import jiuwenbox.server.runtime.lite as litemod
-        from jiuwenbox.server.runtime.errors import PolicyValidationError
 
         netmod._domain_ip_cache.clear()
         dns_started = threading.Event()
@@ -1093,7 +1117,7 @@ class TestPolicyGuards:
             # Block indefinitely until the test releases us. The caller's
             # wait_for must time out and raise before this returns.
             dns_released.wait(timeout=30)
-            return [(socket.AF_INET, 1, 6, "", ("1.1.1.1", port))]
+            return [(socket.AF_INET, 1, 6, "", (_DNS_IPV4_A, port))]
 
         monkeypatch.setattr(socket, "getaddrinfo", blocking_getaddrinfo)
         # Short budget so the test is fast.

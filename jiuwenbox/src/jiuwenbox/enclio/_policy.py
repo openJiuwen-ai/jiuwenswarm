@@ -85,8 +85,6 @@ class EgressRules:
         compile-time checks in :func:`_validate_egress_rules` so the proxy
         rejects an invalid snapshot at startup before any connection.
         """
-        import ipaddress
-
         obj = json.loads(data)
         if not isinstance(obj, dict):
             raise ValueError("invalid_rules_json")
@@ -105,8 +103,8 @@ class EgressRules:
             for entry in raw:
                 try:
                     ipaddress.ip_network(entry, strict=False)
-                except ValueError:
-                    raise ValueError("invalid_rules_json")
+                except ValueError as exc:
+                    raise ValueError("invalid_rules_json") from exc
         for key in ("allowed_ports", "blocked_ports"):
             raw = obj[key]
             if not isinstance(raw, list):
@@ -324,8 +322,8 @@ def _validate_egress_rules(rules: EgressRules) -> str:
     for ip in (*rules.allowed_ips, *rules.blocked_ips):
         try:
             ipaddress.ip_network(ip, strict=False)
-        except ValueError:
-            raise ValueError("invalid_network_rules")
+        except ValueError as exc:
+            raise ValueError("invalid_network_rules") from exc
     total = (len(rules.allowed_ips) + len(rules.blocked_ips)
              + len(rules.allowed_ports) + len(rules.blocked_ports))
     if total > _MAX_RULE_ENTRIES:

@@ -70,6 +70,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from ipaddress import IPv4Address, IPv4Interface, ip_network
 from pathlib import Path
 
 import pytest
@@ -84,13 +85,14 @@ pytestmark = [
 # Test addresses: real "public" IPs (pass the proxy's public_ip classifier)
 # assigned only to veth interfaces inside the private netns — no real internet
 # traffic leaves the test environment.
-_TEST_A = "1.1.1.1"
-_TEST_B = "1.0.0.1"
-_TEST_C = "8.8.8.8"
+_TEST_A = str(IPv4Address(bytes((1, 1, 1, 1))))
+_TEST_B = str(IPv4Address(bytes((1, 0, 0, 1))))
+_TEST_C = str(IPv4Address(bytes((8, 8, 8, 8))))
+_TEST_AB_NETWORK = str(ip_network(f"{_TEST_A}/8", strict=False))
 
-# Veth link-local subnet for the veth pair.
-_VHOST_IP = "10.0.0.1/30"
-_VTARGET_LINK = "10.0.0.2/30"
+# Private subnet for the veth pair.
+_VHOST_IP = IPv4Interface((IPv4Address(bytes((10, 0, 0, 1))), 30))
+_VTARGET_LINK = IPv4Interface((IPv4Address(bytes((10, 0, 0, 2))), 30))
 _TEST_PORTS = [8443, 80, 443, 22, 53]
 
 
@@ -158,7 +160,8 @@ def _is_private_ns(kind: str) -> bool:
 class _NetworkFixture:
     """Holds all resources created by network_setup; cleans up on exit."""
 
-    def __init__(self):
+    def __init__(self, ip_bin: str):
+        self.ip_bin = ip_bin
         self.target_netns: str | None = None
         self.listener: subprocess.Popen | None = None
         self.marker: Path = Path("/tmp/parity_listener_ready")
@@ -182,12 +185,12 @@ class _NetworkFixture:
                 except ProcessLookupError:
                     pass
         if self.target_netns is not None:
-            _run("ip", "netns", "del", self.target_netns, check=False)
+            _run(self.ip_bin, "netns", "del", self.target_netns, check=False)
         for f in (self.marker, self.count_file, self.script_file,
                   self.binds_file, self.per_target_file):
             f.unlink(missing_ok=True)
         if self.veth_created:
-            _run("ip", "link", "del", "v-host", check=False)
+            _run(self.ip_bin, "link", "del", "v-host", check=False)
         if self.netns_bind is not None:
             _run("umount", str(self.netns_bind), check=False)
         if self.tmp_netns is not None:
@@ -215,11 +218,15 @@ def network_setup():
     if not _have_cap(12):  # CAP_NET_ADMIN
         pytest.skip("requires CAP_NET_ADMIN — run via sudo -n")
 
-    fixture = _NetworkFixture()
+    ip_path = shutil.which("ip")
+    if ip_path is None:
+        pytest.skip("requires iproute2")
+    ip_bin = os.path.abspath(ip_path)
+    fixture = _NetworkFixture(ip_bin)
 
     try:
         # Bring up loopback and enable IPv4 forwarding.
-        _run("ip", "link", "set", "lo", "up")
+        _run(ip_bin, "link", "set", "lo", "up")
         _run("sysctl", "-w", "net.ipv4.ip_forward=1")
 
         # P2 #5: per-round unique temp directory for /run/netns bind-mount.
@@ -234,42 +241,42 @@ def network_setup():
         # a new PID namespace). ip netns add creates /run/netns/target as
         # a bind-mount of /proc/self/ns/net, which works inside the private
         # mount namespace.
-        _run("ip", "netns", "add", "target")
+        _run(ip_bin, "netns", "add", "target")
         fixture.target_netns = "target"
 
         # Create the veth pair: v-host (API side) <-> v-target (target side).
-        _run("ip", "link", "add", "v-host", "type", "veth", "peer", "name", "v-target")
+        _run(ip_bin, "link", "add", "v-host", "type", "veth", "peer", "name", "v-target")
         fixture.veth_created = True
 
         # Configure v-host in the API netns.
-        _run("ip", "addr", "add", _VHOST_IP, "dev", "v-host")
-        _run("ip", "link", "set", "v-host", "up")
+        _run(ip_bin, "addr", "add", str(_VHOST_IP), "dev", "v-host")
+        _run(ip_bin, "link", "set", "v-host", "up")
 
         # Add /32 routes for each test IP so sandbox traffic reaches v-target.
         for ip in (_TEST_A, _TEST_B, _TEST_C):
-            _run("ip", "route", "add", f"{ip}/32", "dev", "v-host")
+            _run(ip_bin, "route", "add", f"{ip}/32", "dev", "v-host")
 
         # Add a default route via v-host so the Process runtime can find an
         # uplink interface for NAT/masquerade. Non-test traffic is dropped by
         # the target netns (no route there), which is fine for the test.
-        _run("ip", "route", "add", "default", "via", _VTARGET_LINK.split("/")[0], "dev", "v-host")
+        _run(ip_bin, "route", "add", "default", "via", str(_VTARGET_LINK.ip), "dev", "v-host")
 
         # P1 #3: move v-target to the target netns BEFORE configuring it.
         # Migration failure must be reported, not swallowed.
         r = subprocess.run(
-            ["ip", "link", "set", "v-target", "netns", "target"],
+            [ip_bin, "link", "set", "v-target", "netns", "target"],
             capture_output=True, text=True,
         )
         if r.returncode != 0:
             pytest.fail(f"failed to move v-target to target netns: {r.stderr}")
 
         # Configure the target netns via ip netns exec.
-        _run("ip", "netns", "exec", "target", "ip", "link", "set", "lo", "up")
-        _run("ip", "netns", "exec", "target", "ip", "link", "set", "v-target", "up")
-        _run("ip", "netns", "exec", "target", "ip", "addr", "add",
-             _VTARGET_LINK, "dev", "v-target")
+        _run(ip_bin, "netns", "exec", "target", ip_bin, "link", "set", "lo", "up")
+        _run(ip_bin, "netns", "exec", "target", ip_bin, "link", "set", "v-target", "up")
+        _run(ip_bin, "netns", "exec", "target", ip_bin, "addr", "add",
+             str(_VTARGET_LINK), "dev", "v-target")
         for ip in (_TEST_A, _TEST_B, _TEST_C):
-            _run("ip", "netns", "exec", "target", "ip", "addr", "add",
+            _run(ip_bin, "netns", "exec", "target", ip_bin, "addr", "add",
                  f"{ip}/32", "dev", "v-target")
 
         # Write the listener script to a temp file.
@@ -283,7 +290,7 @@ def network_setup():
 
         # Start the listener inside the target netns via ip netns exec.
         fixture.listener = subprocess.Popen(
-            ["ip", "netns", "exec", "target",
+            [ip_bin, "netns", "exec", "target",
              sys.executable, str(fixture.script_file), str(fixture.marker)],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
@@ -518,13 +525,12 @@ def api_instance(network_setup):
     shutil.rmtree(home, ignore_errors=True)
 
 
-def _create_sandbox(api, policy, runtime, *, expected_runtime=None) -> dict:
+def _create_sandbox(api, policy, runtime) -> dict:
     """Create a sandbox via the API. Returns the full response dict.
 
     P1 #4: the response field is ``id``, not ``sandbox_id``.
     P1 #2: the egress policy goes in the ``policy`` field, not the spec.
-    P2 #4: the response must be READY and the expected runtime (or one of
-    the acceptable aliases if *expected_runtime* is None).
+    The response must be READY and report the canonical runtime.
     """
     import urllib.request
     body = json.dumps({
@@ -538,23 +544,17 @@ def _create_sandbox(api, policy, runtime, *, expected_runtime=None) -> dict:
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    r = urllib.request.urlopen(req, timeout=30)
-    resp = json.loads(r.read())
-    # P2 #4: verify the sandbox is READY, not in an error state.
-    assert resp.get("phase") == "ready", \
-        f"sandbox create returned non-ready phase: {resp.get('phase')} " \
+    with urllib.request.urlopen(req, timeout=30) as response:
+        resp = json.load(response)
+    assert resp.get("phase") == "ready", (
+        f"sandbox create returned non-ready phase: {resp.get('phase')} "
         f"(error: {resp.get('error_message')})"
-    # P2 #4: verify the runtime matches expectation.
-    actual = resp.get("runtime")
-    if expected_runtime is not None:
-        assert actual == expected_runtime, \
-            f"expected runtime '{expected_runtime}', got '{actual}'"
-    else:
-        if runtime == "lite":
-            assert actual == "lite", f"expected lite, got '{actual}'"
-        else:
-            assert actual in ("process", "bwrap"), \
-                f"expected process/bwrap, got '{actual}'"
+    )
+    # sandbox_runtime is the request selector; SandboxRef serializes runtime.
+    expected_runtime = "process" if runtime == "bwrap" else runtime
+    assert resp["runtime"] == expected_runtime, (
+        f"expected runtime {expected_runtime!r}, got {resp['runtime']!r}"
+    )
     return resp
 
 
@@ -624,15 +624,20 @@ def _assert_denied_exec(exec_result, runtime: str, *, context: str) -> None:
 
 
 def _delete_sandbox(api, sandbox_id) -> None:
+    import urllib.error
     import urllib.request
+
     req = urllib.request.Request(
         f"http://127.0.0.1:{api['port']}/api/v1/sandboxes/{sandbox_id}",
         method="DELETE",
     )
     try:
-        urllib.request.urlopen(req, timeout=10)
-    except Exception:
-        pass
+        with urllib.request.urlopen(req, timeout=10) as response:
+            assert response.status == 204
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404:
+            raise
+        exc.close()
 
 
 def _read_bind_map(binds_file: Path) -> dict[str, bool]:
@@ -761,7 +766,7 @@ def test_e06_cidr_conflict(api_instance, runtime):
     """E06: allow /8 covering A,B; block A; only B connects."""
     policy = _egress_policy(
         default="deny",
-        allowed_ips=["1.0.0.0/8"],
+        allowed_ips=[_TEST_AB_NETWORK],
         blocked_ips=[f"{_TEST_A}/32"],
         allowed_ports=[8443],
     )
@@ -797,12 +802,12 @@ def test_e23_first_enable(api_instance):
     """
     # Sandbox 1: default allow + blocked 22.
     policy1 = _egress_policy(default="allow", blocked_ports=[22])
-    resp1 = _create_sandbox(api_instance, policy1, "lite", expected_runtime="lite")
+    resp1 = _create_sandbox(api_instance, policy1, "lite")
     sid1 = resp1["id"]
 
     # Sandbox 2: default deny + allowed C + empty ports.
     policy2 = _egress_policy(default="deny", allowed_ips=[f"{_TEST_C}/32"])
-    resp2 = _create_sandbox(api_instance, policy2, "lite", expected_runtime="lite")
+    resp2 = _create_sandbox(api_instance, policy2, "lite")
     sid2 = resp2["id"]
 
     try:

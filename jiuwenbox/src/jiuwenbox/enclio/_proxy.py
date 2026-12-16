@@ -256,6 +256,7 @@ def connect_endpoint(
             raise PermissionError("endpoint_denied")
 
     if kind == "ip":
+        name = public_ip(name)
         family = socket.AF_INET6 if ":" in name else socket.AF_INET
         addresses = [(family, (name, port, 0, 0) if family == socket.AF_INET6 else (name, port))]
     else:

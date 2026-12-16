@@ -328,13 +328,13 @@ class LiteRuntime(RuntimeAdapter):
                 # keeps running (we cannot kill threads) but holds its slot in
                 # the bounded executor until getaddrinfo actually returns.
                 rules = await asyncio.wait_for(resolve_future, timeout=DNS_RESOLUTION_BUDGET)
-            except asyncio.TimeoutError:
+            except asyncio.TimeoutError as exc:
                 session.cancelled = True
                 _rollback_generation()
                 raise PolicyValidationError(
                     "Lite egress rule compilation exceeded the DNS resolution budget; "
                     "retry or reduce the number of domains in the policy"
-                )
+                ) from exc
             except BaseException:
                 session.cancelled = True
                 _rollback_generation()

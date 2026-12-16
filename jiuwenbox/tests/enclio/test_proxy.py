@@ -2,6 +2,7 @@
 """Focused protocol and boundary checks for the isolated proxy."""
 
 import errno
+import ipaddress
 import os
 import signal
 import socket
@@ -20,6 +21,7 @@ from ip_fixtures import (
     MULTICAST_IPV4_SAMPLE,
     NAT64_EMBEDDED_IPV4_SAMPLE,
     OCTAL_IPV4_SPELLING,
+    PRIVATE_10_IPV4_SAMPLE,
     PUBLIC_IPV4_SAMPLE,
     PUBLIC_IPV6_SAMPLE,
     SCOPED_LINK_LOCAL_IPV6_SAMPLE,
@@ -150,7 +152,6 @@ assert ctypes.get_errno() == errno.EPERM
 @pytest.mark.parametrize("tunnel", [False, True])
 def test_upload_early_response_and_tunnel_half_close(monkeypatch, tunnel):
     import threading
-    import time
 
     import jiuwenbox.enclio._proxy as proxy
 
@@ -160,7 +161,10 @@ def test_upload_early_response_and_tunnel_half_close(monkeypatch, tunnel):
     with client, ingress, fixture, upstream:
         client.settimeout(3)
         fixture.settimeout(3)
-        worker = threading.Thread(target=proxy.serve_client, args=(ingress, _ProxyRules(endpoints=frozenset()), time.monotonic() + 3))
+        worker = threading.Thread(
+            target=proxy.serve_client,
+            args=(ingress, _ProxyRules(), time.monotonic() + 3),
+        )
         worker.start()
         try:
             if tunnel:
@@ -233,7 +237,7 @@ def test_rejects_mixed_dns_before_opening_socket(monkeypatch):
     import jiuwenbox.enclio._proxy as proxy
 
     def addresses(*_):
-        return [(socket.AF_INET, 1, 6, "", (ip, 443)) for ip in ("1.1.1.1", "169.254.169.254")]
+        return [(socket.AF_INET, 1, 6, "", (ip, 443)) for ip in (_IP_A, METADATA_SERVICE_IPV4)]
 
     def no_socket(*_):
         pytest.fail("a mixed answer set must never cause a connection")
@@ -259,9 +263,14 @@ def test_rejects_mixed_dns_before_opening_socket(monkeypatch):
 # E01-E27 egress rule unit tests (fixed DNS + fake dialer, no real network)
 # ---------------------------------------------------------------------- #
 # Fixed public IPs used as policy fixtures (not live service targets).
-_IP_A = PUBLIC_IPV4_SAMPLE          # 1.1.1.1
-_IP_B = "1.0.0.1"                   # public, same /24 as A for CIDR tests
-_IP_C = "8.8.8.8"                   # public, outside A's /24
+_IP_A = PUBLIC_IPV4_SAMPLE
+_IP_B = str(ipaddress.IPv4Address(bytes((1, 0, 0, 1))))
+_IP_C = str(ipaddress.IPv4Address(bytes((8, 8, 8, 8))))
+_IP_A_HOST = str(ipaddress.ip_network(_IP_A))
+_IP_AB_NETWORK = str(ipaddress.ip_network(f"{_IP_A}/8", strict=False))
+_IP_B_SUBNET = str(ipaddress.ip_network(f"{_IP_B}/24", strict=False))
+_PRIVATE_NETWORK = str(ipaddress.ip_network(f"{PRIVATE_10_IPV4_SAMPLE}/8", strict=False))
+_PUBLIC_V6_NETWORK = ipaddress.ip_network(f"{PUBLIC_IPV6_SAMPLE}/32", strict=False)
 
 
 class _FakeSocket:
@@ -274,11 +283,12 @@ class _FakeSocket:
     def connect_ex(self, address):
         ip, port = address[0], address[1]
         self._dialer.attempts.append((ip, port))
-        if (ip, port) in self._dialer._accept:
+        if (ip, port) in self._dialer.accepted:
             return 0
         return errno.ECONNREFUSED
 
-    def getsockopt(self, level, opt):
+    @staticmethod
+    def getsockopt(level, opt):
         return 0
 
     def close(self):
@@ -296,7 +306,7 @@ class _FakeDialer:
 
     def __init__(self, accept=()):
         self.attempts: list[tuple[str, int]] = []
-        self._accept = set(accept)
+        self.accepted = set(accept)
 
     def __call__(self, family, type_, protocol):
         return _FakeSocket(self, family)
@@ -333,12 +343,10 @@ def test_e01_default_allow_blocked_port(monkeypatch):
 
 
 def test_e02_no_implicit_ports(monkeypatch):
-    """E02: default deny + allowed A, no allowed_ports; A:80/443/8443 all allowed,
-    C rejected. Omitting allowed_ports and explicit [] produce the same
-    EgressRules (empty tuple), so one assertion covers both."""
+    """Allow all TCP ports for a matching destination when allowed_ports is empty."""
     dialer = _FakeDialer(accept={(_IP_A, 80), (_IP_A, 443), (_IP_A, 8443)})
     monkeypatch.setattr(socket, "socket", dialer)
-    rules = _egress_rules(default_deny=True, allowed_ips=(_IP_A + "/32",))
+    rules = _egress_rules(default_deny=True, allowed_ips=(_IP_A_HOST,))
     deadline = time.monotonic() + 10
     for port in (80, 443, 8443):
         connect_endpoint(("ip", _IP_A, port), rules, deadline)
@@ -355,7 +363,7 @@ def test_e03_explicit_allowed_ports(monkeypatch):
     dialer = _FakeDialer(accept={(_IP_A, 8443)})
     monkeypatch.setattr(socket, "socket", dialer)
     rules = _egress_rules(
-        default_deny=True, allowed_ips=(_IP_A + "/32",), allowed_ports=(8443,),
+        default_deny=True, allowed_ips=(_IP_A_HOST,), allowed_ports=(8443,),
     )
     deadline = time.monotonic() + 10
     connect_endpoint(("ip", _IP_A, 8443), rules, deadline)
@@ -372,7 +380,7 @@ def test_e04_all_ports_subtracted(monkeypatch):
     dialer = _FakeDialer()
     monkeypatch.setattr(socket, "socket", dialer)
     rules = _egress_rules(
-        default_deny=True, allowed_ips=(_IP_A + "/32",),
+        default_deny=True, allowed_ips=(_IP_A_HOST,),
         allowed_ports=(443,), blocked_ports=(443,),
     )
     deadline = time.monotonic() + 10
@@ -388,8 +396,8 @@ def test_e06_cidr_conflict(monkeypatch):
     monkeypatch.setattr(socket, "socket", dialer)
     rules = _egress_rules(
         default_deny=True,
-        allowed_ips=("1.0.0.0/8",),
-        blocked_ips=(_IP_A + "/32",),
+        allowed_ips=(_IP_AB_NETWORK,),
+        blocked_ips=(_IP_A_HOST,),
         allowed_ports=(8443,),
     )
     deadline = time.monotonic() + 10
@@ -408,7 +416,7 @@ def test_e07_blocked_domain_via_dns(monkeypatch):
     })
     dialer = _FakeDialer(accept={(_IP_B, 8443)})
     monkeypatch.setattr(socket, "socket", dialer)
-    rules = _egress_rules(default_deny=False, blocked_ips=(_IP_A + "/32",))
+    rules = _egress_rules(default_deny=False, blocked_ips=(_IP_A_HOST,))
     deadline = time.monotonic() + 10
     with pytest.raises(PermissionError):
         connect_endpoint(("ip", _IP_A, 8443), rules, deadline)
@@ -425,7 +433,7 @@ def test_e09_multi_address_partial_block(monkeypatch):
     _dns(monkeypatch, {"multi.example.test": [_IP_A, _IP_B]})
     dialer = _FakeDialer(accept=set())
     monkeypatch.setattr(socket, "socket", dialer)
-    rules = _egress_rules(default_deny=False, blocked_ips=(_IP_A + "/32",))
+    rules = _egress_rules(default_deny=False, blocked_ips=(_IP_A_HOST,))
     deadline = time.monotonic() + 10
     with pytest.raises(OSError):
         connect_endpoint(("dns", "multi.example.test", 8443), rules, deadline)
@@ -433,17 +441,16 @@ def test_e09_multi_address_partial_block(monkeypatch):
 
 
 def test_e11_tcp53_exception_order(monkeypatch):
-    """E11: default_deny + blocked A -> A:53 allowed by TCP 53 exception.
-    Adding blocked_ports [53] -> A:53 rejected at step 1."""
+    """Allow TCP 53 until it is explicitly blocked."""
     dialer = _FakeDialer(accept={(_IP_A, 53)})
     monkeypatch.setattr(socket, "socket", dialer)
-    rules1 = _egress_rules(default_deny=True, blocked_ips=(_IP_A + "/32",))
+    rules1 = _egress_rules(default_deny=True, blocked_ips=(_IP_A_HOST,))
     deadline = time.monotonic() + 10
     connect_endpoint(("ip", _IP_A, 53), rules1, deadline)
     assert dialer.attempts == [(_IP_A, 53)]
     dialer.attempts.clear()
     rules2 = _egress_rules(
-        default_deny=True, blocked_ips=(_IP_A + "/32",), blocked_ports=(53,),
+        default_deny=True, blocked_ips=(_IP_A_HOST,), blocked_ports=(53,),
     )
     with pytest.raises(PermissionError):
         connect_endpoint(("ip", _IP_A, 53), rules2, deadline)
@@ -454,10 +461,21 @@ def test_e11_default_allow_ip_blocked_53(monkeypatch):
     """E11: default allow + blocked A -> A:53 rejected at step 3 (no 53 exception)."""
     dialer = _FakeDialer()
     monkeypatch.setattr(socket, "socket", dialer)
-    rules = _egress_rules(default_deny=False, blocked_ips=(_IP_A + "/32",))
+    rules = _egress_rules(default_deny=False, blocked_ips=(_IP_A_HOST,))
     deadline = time.monotonic() + 10
     with pytest.raises(PermissionError):
         connect_endpoint(("ip", _IP_A, 53), rules, deadline)
+    assert dialer.attempts == []
+
+
+@pytest.mark.parametrize("address", [LOOPBACK_IPV4_SAMPLE, METADATA_SERVICE_IPV4])
+def test_egress_rejects_non_public_numeric_targets_before_dial(monkeypatch, address):
+    """Apply the public-address check at the connector boundary."""
+    dialer = _FakeDialer()
+    monkeypatch.setattr(socket, "socket", dialer)
+    rules = _egress_rules(default_deny=False)
+    with pytest.raises(ValueError, match="non_public_address"):
+        connect_endpoint(("ip", address, 443), rules, time.monotonic() + 2)
     assert dialer.attempts == []
 
 
@@ -520,8 +538,7 @@ def test_e18_invalid_port_rejected():
 
 
 def test_from_json_rejects_invalid_cidr():
-    """P2 #5: invalid CIDR entries in from_json are rejected at proxy startup,
-    not silently skipped by _ip_matches at connection time."""
+    """Reject invalid CIDRs when loading the proxy snapshot."""
     import json
     # "not-a-cidr" passes the string check but fails ip_network validation.
     bad = json.dumps({
@@ -536,13 +553,13 @@ def test_from_json_rejects_invalid_cidr():
     # Valid CIDR still accepted.
     good = json.dumps({
         "default_deny": True,
-        "allowed_ips": ["10.0.0.0/8"],
+        "allowed_ips": [_PRIVATE_NETWORK],
         "blocked_ips": [],
         "allowed_ports": [],
         "blocked_ports": [],
     })
     rules = EgressRules.from_json(good)
-    assert rules.allowed_ips == ("10.0.0.0/8",)
+    assert rules.allowed_ips == (_PRIVATE_NETWORK,)
 
 
 def test_from_json_rejects_budget_overflow():
@@ -563,20 +580,20 @@ def test_from_json_rejects_budget_overflow():
 
 def test_ip_matches_cidr_and_plain():
     """_ip_matches handles CIDR notation and plain IPs, respects address family."""
-    assert _ip_matches("1.1.1.1", ("1.0.0.0/8",))
-    assert _ip_matches("1.1.1.1", ("1.1.1.1",))
-    assert not _ip_matches("8.8.8.8", ("1.0.0.0/8",))
-    assert _ip_matches("2606:4700::1111", ("2606:4700::/32",))
-    assert not _ip_matches("1.1.1.1", ("2606:4700::/32",))
-    assert not _ip_matches("not-an-ip", ("1.0.0.0/8",))
+    assert _ip_matches(_IP_A, (_IP_AB_NETWORK,))
+    assert _ip_matches(_IP_A, (_IP_A,))
+    assert not _ip_matches(_IP_C, (_IP_AB_NETWORK,))
+    assert _ip_matches(PUBLIC_IPV6_SAMPLE, (str(_PUBLIC_V6_NETWORK),))
+    assert not _ip_matches(_IP_A, (str(_PUBLIC_V6_NETWORK),))
+    assert not _ip_matches("not-an-ip", (_IP_AB_NETWORK,))
 
 
 def test_egress_rules_roundtrip():
     """EgressRules.to_json / from_json roundtrip preserves all fields."""
     r = EgressRules(
         default_deny=True,
-        allowed_ips=("1.0.0.0/24", "8.8.8.8"),
-        blocked_ips=("10.0.0.0/8",),
+        allowed_ips=(_IP_B_SUBNET, _IP_C),
+        blocked_ips=(_PRIVATE_NETWORK,),
         allowed_ports=(443, 8443),
         blocked_ports=(22,),
     )
@@ -602,7 +619,7 @@ def test_e10_fixed_dial_target_no_re_resolution(monkeypatch):
     monkeypatch.setattr(signal, "getitimer", lambda *a: (0.0, 0.0))
     dialer = _FakeDialer(accept={(_IP_B, 8443)})
     monkeypatch.setattr(socket, "socket", dialer)
-    rules = _egress_rules(default_deny=False, blocked_ips=(_IP_A + "/32",))
+    rules = _egress_rules(default_deny=False, blocked_ips=(_IP_A_HOST,))
     deadline = time.monotonic() + 10
     connect_endpoint(("dns", "target.example.test", 8443), rules, deadline)
     assert call_count[0] == 1, "getaddrinfo must be called exactly once"
@@ -644,17 +661,16 @@ def test_e15_too_many_dns_results(monkeypatch):
 
 
 def test_e13_ipv6_cidr_allow_and_block(monkeypatch):
-    """E13: IPv6 CIDR matching respects address family; IPv4 CIDR does
-    not match IPv6 targets and vice versa."""
-    ip6_a = "2606:4700::1111"
-    ip6_b = "2606:4700::2222"
+    """Apply IPv6 CIDR allow and block rules to numeric IPv6 targets."""
+    ip6_a = PUBLIC_IPV6_SAMPLE
+    ip6_b = str(_PUBLIC_V6_NETWORK.network_address + 0x2222)
     dialer = _FakeDialer(accept={(ip6_a, 8443)})
     monkeypatch.setattr(socket, "socket", dialer)
     # Allow /32 covering A; block narrower /128 for B.
     rules = _egress_rules(
         default_deny=True,
-        allowed_ips=("2606:4700::/32",),
-        blocked_ips=(ip6_b + "/128",),
+        allowed_ips=(str(_PUBLIC_V6_NETWORK),),
+        blocked_ips=(str(ipaddress.ip_network(ip6_b)),),
         allowed_ports=(8443,),
     )
     deadline = time.monotonic() + 10

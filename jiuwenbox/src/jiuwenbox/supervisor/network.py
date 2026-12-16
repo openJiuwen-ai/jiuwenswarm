@@ -239,6 +239,10 @@ def build_network_rules(
         blocked_set = set(rules.blocked_ips)
         rules.allowed_ips = [ip for ip in rules.allowed_ips if ip not in blocked_set]
 
+    # A partial result may omit blocked domains under default allow.
+    if session is not None and session.expired:
+        raise TimeoutError("Network rule DNS resolution exceeded its budget")
+
     return rules
 
 
