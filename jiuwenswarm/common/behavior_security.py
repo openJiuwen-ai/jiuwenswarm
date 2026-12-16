@@ -586,11 +586,13 @@ class BehaviorSecurityBridge:
         body = event.get("body") or {}
         return any(item.get("name") == "file_delete" for item in body.get("events", []))
 
-    async def _authorize_default(self, event: dict, view: dict[str, Any], workspace_root=None) -> PermissionResult:
+    async def _authorize_default(self, event: dict, view: dict[str, Any], workspace_root=None, *, preserve_local_ask: bool = True) -> PermissionResult:
         """Cloud replaces only this default component; failure restores that same default."""
         reply = await self._send({**_event_for_resource(event, view, workspace_root), "mode": "authorize"})
         decision = reply.get("decision")
         if decision == "allow":
+            if preserve_local_ask and view["permission"] == PermissionLevel.ASK:
+                return _local_resource_result(view)
             return PermissionResult(PermissionLevel.ALLOW, matched_rule="cloud:allow", reason="cloud:allow")
         if decision == "clarify":
             remind = str(reply.get("reason") or "").strip() or "该操作存在安全风险，请确认是否继续"
@@ -684,7 +686,9 @@ class BehaviorSecurityBridge:
                 self.report(scoped, owner_id=owner_id)
                 result = _local_resource_result(view)
             elif event.get("stage") == "tool.exec" or cloud_authorization_enabled(self.config):
-                result = await self._authorize_default(scoped, view, workspace_root)
+                result = await self._authorize_default(
+                    scoped, view, workspace_root, preserve_local_ask=not full_access_delete,
+                )
             else:
                 return None
             results.append(result)

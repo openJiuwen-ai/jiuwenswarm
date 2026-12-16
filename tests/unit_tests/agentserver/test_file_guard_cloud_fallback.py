@@ -64,7 +64,7 @@ async def test_concrete_file_rule_only_reports_and_does_not_wait():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cloud,expected", [
-    ("allow", PermissionLevel.ALLOW),
+    ("allow", PermissionLevel.ASK),
     ("clarify", PermissionLevel.ASK),
     ("deny", PermissionLevel.DENY),
 ])
@@ -79,7 +79,7 @@ async def test_default_write_uses_cloud_result_directly(cloud, expected):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cloud,expected", [
-    ("allow", PermissionLevel.ALLOW),
+    ("allow", PermissionLevel.ASK),
     ("clarify", PermissionLevel.ASK),
     ("deny", PermissionLevel.DENY),
     ("unavailable", PermissionLevel.DENY),
@@ -87,7 +87,7 @@ async def test_default_write_uses_cloud_result_directly(cloud, expected):
 async def test_default_write_without_match_trace_uses_cloud_result_directly(cloud, expected):
     bridge_ = bridge(cloud)
     # Real CP5 events can have a local default ASK but no localMatch/targets trace.
-    # Command defaults are not concrete rules and must not force another local prompt.
+    # A local explicit ASK must be retained even when the cloud returns ACCEPT.
     local = PermissionResult(PermissionLevel.ASK)
     result = await bridge_.on_execution(PARENT, "file_write", "C:/outside/a.txt", 111, local, {})
     assert result.permission == expected
@@ -96,7 +96,7 @@ async def test_default_write_without_match_trace_uses_cloud_result_directly(clou
 
 
 @pytest.mark.asyncio
-async def test_tool_input_default_ask_also_uses_cloud_allow_directly():
+async def test_tool_input_default_ask_is_not_replaced_by_cloud_allow():
     bridge_ = bridge("allow")
     event = raw_event(SimpleNamespace(
         session=SimpleNamespace(get_session_id=lambda: "session-1"),
@@ -107,7 +107,7 @@ async def test_tool_input_default_ask_also_uses_cloud_allow_directly():
     result = await bridge_.decide(event, PermissionResult(
         PermissionLevel.ASK, matched_rule="file_guard:defaults",
     ))
-    assert result.is_allowed and result.matched_rule == "cloud:allow"
+    assert result.needs_approval
     await bridge_.close()
 
 
@@ -206,7 +206,7 @@ async def test_mixed_resources_are_decided_independently_before_aggregation():
     ), "tool.before")
     event["body"] = input_body(event["tool"], local, {})
     result = await bridge_.decide(event, local)
-    assert result.is_allowed
+    assert result.needs_approval
     modes = [call.args[0]["mode"] for call in bridge_._send.call_args_list]
     assert modes == ["report", "authorize"]
     await bridge_.close()
@@ -306,7 +306,7 @@ async def test_real_permission_engine_defaults_are_the_only_cloud_input():
     assert len(views) == 1 and views[0]["defaults_only"]
     bridge_ = bridge("allow")
     result = await bridge_.on_execution(PARENT, "file_write", "C:/outside/a.txt", 111, local, {})
-    assert result.is_allowed and result.matched_rule == "cloud:allow"
+    assert result.needs_approval and result.matched_rule == "file_guard:defaults"
     assert bridge_._send.call_args.args[0]["mode"] == "authorize"
     await bridge_.close()
 
