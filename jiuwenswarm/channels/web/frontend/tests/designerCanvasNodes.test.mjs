@@ -90,6 +90,11 @@ test('library asset becomes an upload node of matching modality', () => {
   assert.equal(video.config.interaction_mode, 'upload');
   assert.equal(video.config.upload.filename, 'walk.mp4');
   assert.equal(video.output_ref.uri, 'blob:walk');
+  // The @ mention list and the assets panel must read the same name
+  // (GitCode #8066 follow-up): a library asset's canvas label is its own
+  // filename, not the generic "Video 1" counter buildManualDesignerNode
+  // uses for a blank/manual node.
+  assert.equal(video.label, 'walk.mp4');
 });
 
 test('positionRightOfNode stacks below an occupied successor slot', () => {

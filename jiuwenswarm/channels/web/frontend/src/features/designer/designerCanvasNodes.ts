@@ -791,9 +791,11 @@ export function buildManualDesignerNode(params: {
   position: { x: number; y: number };
   upload?: { filename: string; asset_id?: string; mime_type?: string };
   outputRef?: DesignerGraphNode['output_ref'];
+  /** Overrides the generic "{Type} N" label (used for an upload: keep the asset's own name). */
+  label?: string;
 }): DesignerGraphNode {
   const index = nextTypeIndex(params.existing, params.template.type);
-  const label = `${params.template.label} ${index}`;
+  const label = params.label ?? `${params.template.label} ${index}`;
   const interactionMode = params.upload
     ? 'upload'
     : params.template.type === DESIGNER_NODE_TYPE_TEXT || params.template.type === DESIGNER_NODE_TYPE_TABLE
@@ -845,6 +847,7 @@ export function buildNodeFromLibraryAsset(params: {
     template,
     existing: params.existing,
     position: params.position,
+    label: params.asset.filename,
     upload: {
       filename: params.asset.filename,
       asset_id: params.asset.id,

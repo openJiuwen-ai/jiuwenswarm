@@ -46,6 +46,22 @@ function newAssetId(): string {
   return `asset_${generateUuidV4().replace(/-/g, '').slice(0, 12)}`;
 }
 
+/** ``filename``, suffixed "-1", "-2", ... before the extension if already taken. */
+export function uniqueAssetFilename(filename: string, existing: DesignerLibraryAsset[]): string {
+  const taken = new Set(existing.map((asset) => asset.filename.toLowerCase()));
+  if (!taken.has(filename.toLowerCase())) return filename;
+  const dot = filename.lastIndexOf('.');
+  const stem = dot > 0 ? filename.slice(0, dot) : filename;
+  const ext = dot > 0 ? filename.slice(dot) : '';
+  let index = 1;
+  let candidate = `${stem}-${index}${ext}`;
+  while (taken.has(candidate.toLowerCase())) {
+    index += 1;
+    candidate = `${stem}-${index}${ext}`;
+  }
+  return candidate;
+}
+
 export const useDesignerAssetLibraryStore = create<DesignerAssetLibraryStore>((set, get) => ({
   assets: [],
 
@@ -54,7 +70,7 @@ export const useDesignerAssetLibraryStore = create<DesignerAssetLibraryStore>((s
     const mime = file.type || 'application/octet-stream';
     const asset: DesignerLibraryAsset = {
       id: newAssetId(),
-      filename: file.name,
+      filename: uniqueAssetFilename(file.name, get().assets),
       mime_type: mime,
       kind: kindFromMime(mime),
       source: 'uploaded',
