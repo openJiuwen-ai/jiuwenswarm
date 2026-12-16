@@ -267,6 +267,14 @@ Windows / Python 3.11，本轮相关回归 790 项通过，覆盖 23 个测试�
 
 本轮调整不恢复私有帧、方法锁定、回执缓存或额外重入限制。Windows / Python 3.11 回归 878 项通过，覆盖 26 个文件，其中 request.method 与真实安装包 66 项、标签专项 141 项。包含 Manager 未初始化返回 False、真实 Handler 内校验、调用结束/子任务/停机后拒绝，以及团队 bootstrap 调用方。依赖沿用分支锁定的 Core 6b29a03ff3c294ea74aaf45187e7eb941ca40f7f。证据位于本地 `D:\work_space\.codex-temp\request-method-20261214\acceptance-20261216\guard-facade-20261216\` 的 pytest.xml、pytest.log 和 runtime-cleanup.json。全仓文档检查仍被既有 MCP 文档缺少 design_note 阻断；未重跑整仓 UT 或全服务，远端门禁以新提交实际结果为准。
 
+### 8.6 最小功能测试（2026-12-16）
+
+按用户要求收敛专项测试：request.method 保留 7 项，验证未找到错误、业务错误、USER 改写参数与会话绑定、USER/BUILTIN/CORE 返回顺序、真实 ZIP 中的求和和回显，以及独立插件之间的方法调用。移除大批非法字段枚举、JSON 极限、循环/深度、并发、取消、嵌套排除及升级矩阵，不重复验证 Core/Runtime 的通用机制。安装包夹具直接使用生产 Assembly，不再为抓取 Ops 注入额外命名空间。
+
+标签保留 9 项基本功能和集成测试；另保留原文件中与本次精简无关的 6 项用量身份测试。五个专项文件共 22 项通过，Windows / Python 3.11.15，耗时 10.39 秒，使用分支固定的 Core `6b29a03ff3c294ea74aaf45187e7eb941ca40f7f`。证据位于本地 `D:\work_space\.codex-temp\request-method-20261214\acceptance-20261216\minimal-functional-tests-20261216\` 的 pytest.xml、pytest.log 和 runtime-cleanup.json。
+
+本轮只修改测试和覆盖范围说明，产品实现、公开契约、依赖与索引不变；前面各节的较大测试集数量保留历史含义，不代表当前保留的用例数。未重新执行整仓 UT、跨进程服务或远端 CI。
+
 ## 9. 交付范围与限制
 
 本期增加 Event、Ops、受信宿主分发 helper、输入输出校验、示例与测试。不改 Core / EventBus 接口、不升级依赖、不新增 UI、RPC 或网络服务。真实请求方法如何由未来 Web/CLI 客户端以独立 RPC 传输属于后续入口适配，不把当前内部调用链描述为外部通用 RPC 已开放。
