@@ -426,6 +426,7 @@ generated: true
 | [B_20261203_0854_team-reply-history](jiuwenswarm/server/B_20261203_0854_team-reply-history.md) | B | 修复集群模式历史恢复丢失轮内回复 | kdgmpw | 无独立 D：沿用既有模型调用和历史恢复协议，补齐团队回复的分段身份。 |
 | [B_20261203_1615_rea-linux-runtime-and-entry](jiuwenswarm/common/B_20261203_1615_rea-linux-runtime-and-entry.md) | B | REA 在 Linux 使用兼容的受管 Node 运行时并隐藏未验证入口 | zhongxiaotian | 无独立 D：小范围修复现有 REA 安装清单、宿主平台配置契约与入口可见性，无独立设计。 |
 | [B_20261203_1615_team-round-status-owner](jiuwenswarm/channels/web/frontend/B_20261203_1615_team-round-status-owner.md) | B | Team 终态恢复与下一轮状态归属修复 | 刘瑜 | 无独立 D：修复既有轮次状态契约的竞态，无独立 D；延续 session.get_metadata、processing_status 和按事件身份恢复的现有约定。 |
+| [B_20261216_1506_skill-detail-limit](jiuwenswarm/server/runtime/marketplace/B_20261216_1506_skill-detail-limit.md) | B | Skill 发布时缺少 SkillHub 具体上传错误的中英文提示 | waunlee | 无独立 D：发布记录新增可选的错误原因和参数，复用现有发布流程与网页语言包。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-components"></a>
 
@@ -1038,6 +1039,7 @@ generated: true
 | [B_20261116_2059_hub-package-root](jiuwenswarm/server/runtime/B_20261116_2059_hub-package-root.md) | B | Hub 安装把包内子资产 manifest 误判为多个包根 | openjiuwen_ai | 无独立 D：仅修正包根识别的深度判定，不改变 Hub 包格式、安装状态机与 marketplace 契约；无独立设计。 |
 | [B_20261130_1519_app-publish-version-authority](jiuwenswarm/extensions/app_market/B_20261130_1519_app-publish-version-authority.md) | B | 应用发布版本与入口声明的归属 | kdgmpw | 无独立 D：沿用 S_03 的应用分发与安装契约，补充 #7389 的版本归属规则。 |
 | [B_20261201_1050_hub-install-state-lock](jiuwenswarm/server/runtime/marketplace/B_20261201_1050_hub-install-state-lock.md) | B | Hub 安装账本读-改-写缺乏跨进程锁导致安装记录丢失 | openjiuwen_ai | 无独立 D：复用同目录 extension_install_state 已有的事务与 portalocker 锁实现，属缺陷修复，无独立设计文档。 |
+| [B_20261216_1506_skill-detail-limit](jiuwenswarm/server/runtime/marketplace/B_20261216_1506_skill-detail-limit.md) | B | Skill 发布时缺少 SkillHub 具体上传错误的中英文提示 | waunlee | 无独立 D：发布记录新增可选的错误原因和参数，复用现有发布流程与网页语言包。 |
 
 <a id="module-jiuwenswarm-server-runtime-session"></a>
 
