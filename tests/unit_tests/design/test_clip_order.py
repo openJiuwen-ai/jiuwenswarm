@@ -24,6 +24,19 @@ def _graph(*clips: dict[str, Any]) -> dict[str, Any]:
     return {"graph_id": "g_clips", "nodes": list(clips), "edges": []}
 
 
+@pytest.mark.parametrize(("language", "rule"), [("cn", "禁止在镜头之间新增连线"), ("en", "Never link clips")])
+def test_leader_keeps_numbering_separate_from_clip_links(
+    monkeypatch: pytest.MonkeyPatch, language: str, rule: str,
+) -> None:
+    from jiuwenswarm.agents.swarm.assembly import _design_leader_system_prompt
+
+    monkeypatch.setattr("jiuwenswarm.common.i18n.resolved_runtime_language", lambda: language)
+    prompt = _design_leader_system_prompt()
+    assert "config.clip_index" in prompt and "clip_order_warning" in prompt
+    assert rule in prompt
+    assert "上一镜→下一镜" not in prompt
+
+
 def test_built_clip_chain_has_no_problems() -> None:
     graph = _graph(
         _clip("n_clip_1", 1),
