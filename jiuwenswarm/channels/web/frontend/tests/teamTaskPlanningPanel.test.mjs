@@ -575,3 +575,81 @@ test('an aborted member stops spinning and estimating while its teammate remains
     assert.ok(store.getRuntime(sessionId).taskProgressEstimates.writer > before);
   });
 });
+
+test('top stats and board separate failed workflow phases and failed app tasks from cancelled tasks', async () => {
+  await withPanel(async ({ render, click, sessionId }) => {
+    const store = useSessionStore.getState();
+    store.applyWorkflowUpdate(sessionId, {
+      id: 'wf-mix',
+      name: 'Mixed',
+      status: 'failed',
+      agent_count: 1,
+      completed_agent_count: 1,
+      phases: [
+        { id: 'p1', name: 'Prepare', status: 'completed', agent_count: 0, completed_agent_count: 0, agents: [] },
+        { id: 'p2', name: 'Compute', status: 'failed', agent_count: 1, completed_agent_count: 1, agents: [] },
+        { id: 'p3', name: 'Report', status: 'planned', agent_count: 0, completed_agent_count: 0, agents: [] },
+      ],
+    });
+    const tasks = [
+      { ...task('wf-mix:p1', 'completed'), workflow_run_id: 'wf-mix' },
+      { ...task('wf-mix:p2', 'cancelled'), workflow_run_id: 'wf-mix' },
+      { ...task('wf-mix:p3', 'cancelled'), workflow_run_id: 'wf-mix' },
+      { ...task('application:p:fail', 'cancelled'), failure: { code: 'failed', message: 'boom' } },
+      task('application:p:cancel', 'cancelled'),
+    ];
+    await render({ tasks, metricTasks: tasks.slice(0, 3), totalTasks: 3, completedTasks: 1 });
+
+    const statCount = (variant) => document.querySelector(
+      `[data-testid="team-area-task-planning-column-stat"][data-variant="${variant}"] [data-testid="team-area-task-planning-column-count"]`,
+    )?.textContent;
+    const statLabel = (variant) => document.querySelector(
+      `[data-testid="team-area-task-planning-column-stat"][data-variant="${variant}"] [data-testid="team-area-task-planning-column-label"]`,
+    )?.textContent;
+
+    assert.equal(statLabel('failed'), i18n.t('team.planning.columns.failed'));
+    assert.equal(statLabel('cancelled'), i18n.t('team.planning.columns.cancelled'));
+    assert.equal(statCount('completed'), '1');
+    assert.equal(statCount('failed'), '1');
+    assert.equal(statCount('cancelled'), '1');
+
+    await click('team-area-task-planning-view-board-button');
+    assert.equal(statCount('failed'), '2');
+    assert.equal(statCount('cancelled'), '2');
+    assert.equal(
+      document.querySelector('[data-testid="team-area-task-planning-board-column"][data-variant="failed"] [data-testid="team-area-task-planning-board-column-task-list"]')?.children.length,
+      2,
+    );
+    assert.equal(
+      document.querySelector('[data-testid="team-area-task-planning-board-column"][data-variant="cancelled"] [data-testid="team-area-task-planning-board-column-task-list"]')?.children.length,
+      2,
+    );
+  });
+});
+
+test('stopped workflow phases and unreached skipped phases count as cancelled rather than failed', async () => {
+  await withPanel(async ({ render, sessionId }) => {
+    const store = useSessionStore.getState();
+    store.applyWorkflowUpdate(sessionId, {
+      id: 'wf-stop',
+      name: 'Stopped',
+      status: 'stopped',
+      agent_count: 1,
+      completed_agent_count: 1,
+      phases: [
+        { id: 'p1', name: 'Prepare', status: 'stopped', agent_count: 1, completed_agent_count: 1, agents: [] },
+        { id: 'p2', name: 'Report', status: 'planned', agent_count: 0, completed_agent_count: 0, agents: [] },
+      ],
+    });
+    const tasks = [
+      { ...task('wf-stop:p1', 'cancelled'), workflow_run_id: 'wf-stop' },
+      { ...task('wf-stop:p2', 'cancelled'), workflow_run_id: 'wf-stop' },
+    ];
+    await render({ tasks, metricTasks: tasks, totalTasks: 2, completedTasks: 0 });
+    const statCount = (variant) => document.querySelector(
+      `[data-testid="team-area-task-planning-column-stat"][data-variant="${variant}"] [data-testid="team-area-task-planning-column-count"]`,
+    )?.textContent;
+    assert.equal(statCount('failed'), '0');
+    assert.equal(statCount('cancelled'), '2');
+  });
+});

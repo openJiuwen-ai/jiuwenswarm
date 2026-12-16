@@ -36,9 +36,11 @@ import { Pause } from 'lucide-react';
 import { LoadingSpinner } from '../ui/LoadingSpinner/LoadingSpinner';
 import StatusSuccessIcon from '../../assets/work-mode/status-success.svg?react';
 import FrameTimeIcon from '../../assets/work-mode/frame-time.svg?react';
+import WarningCircleIcon from '../../assets/work-mode/warning-circle.svg?react';
 import CancelledIcon from '../../assets/work-mode/已取消.svg?react';
 import { UnassignedTeamAvatar } from './UnassignedTeamAvatar';
 import { getBoardTaskTitle, getMemberDisplayName, getTaskColumnKey, isKnownTaskAssignee, type TeamMember } from './shared';
+import { resolveBoardTaskColumn } from './taskProgress';
 import { workflowAgentAvatarName, workflowAgentDisplayName, workflowAgentIdentity, workflowPhaseForTask, workflowPhaseWorkers, type WorkflowAgent, type WorkflowRun } from './workflowTypes';
 import { useEnsurePhaseAgents } from './useEnsurePhaseAgents';
 
@@ -98,7 +100,7 @@ export function CompactTaskList({
         const assigneeExists = isKnownTaskAssignee(task.assignee, members);
         const assigneeName = getMemberDisplayName(task.assignee || '');
         const title = getBoardTaskTitle(task);
-        const columnKey = getTaskColumnKey(task);
+        const columnKey = resolveBoardTaskColumn(task, workflowRuns ?? [], getTaskColumnKey);
         // 镜像的 workflow phase 任务无 assignee：按 run 的 phase agents 渲染色块头像栈。
         const workers = task.workflow_run_id ? workflowPhaseWorkers(task, workflowRuns ?? []) : [];
         const phase = workflowPhaseForTask(task, workflowRuns ?? [])?.phase;
@@ -132,6 +134,13 @@ export function CompactTaskList({
             data-testid="team-area-task-planning-task-status-icon"
           >
             <FrameTimeIcon className="h-4 w-4 shrink-0 text-text-meta" aria-hidden="true" />
+          </span>
+        ) : columnKey === 'failed' ? (
+          <span
+            className="flex h-4 w-4 shrink-0 items-center justify-center overflow-hidden"
+            data-testid="team-area-task-planning-task-status-icon"
+          >
+            <WarningCircleIcon className="h-4 w-4 shrink-0 text-danger" aria-hidden="true" />
           </span>
         ) : columnKey === 'cancelled' ? (
           <span
