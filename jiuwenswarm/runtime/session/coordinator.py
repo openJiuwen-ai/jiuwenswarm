@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Awaitable, Callable, TypeVar
 
 from jiuwenswarm.common.schema.agent import AgentRequest
+from jiuwenswarm.runtime.events import RuntimeEvent
 
 logger = logging.getLogger(__name__)
 
@@ -598,6 +599,19 @@ class RuntimeSessionCoordinator:
         root = None if parent is None else self._ancestor_of_kind(parent, SessionWorkKind.HEARTBEAT)
         return root.work_kind if root is not None else None
 
+    def _record_stream_controls(
+        self, handle: SessionExecutionHandle, control_ids: frozenset[str], item: object,
+    ) -> None:
+        self._registry.mark_awaiting_control(handle, control_ids)
+        if (
+            (handle.root_work_kind or handle.work_kind) is SessionWorkKind.CHAT_STREAM
+            and isinstance(item, RuntimeEvent)
+            and item.waits_for_user_input
+        ):
+            handle.user_input_ids |= control_ids
+        else:
+            handle.user_input_ids -= control_ids
+
     async def deliver_control_stream(
         self,
         session_id: str,
@@ -641,7 +655,7 @@ class RuntimeSessionCoordinator:
                         control_ids = interaction_ids(item) if interaction_ids else frozenset()
                         if control_ids:
                             reissued.update(control_ids)
-                            self._registry.mark_awaiting_control(handle, control_ids)
+                            self._record_stream_controls(handle, control_ids, item)
                             self._refresh_control_gate(record)
                         yield item
                 finally:
@@ -931,7 +945,7 @@ class RuntimeSessionCoordinator:
                     if control_ids and not (
                         handle.team is not None and handle.team.observation_only
                     ):
-                        self._registry.mark_awaiting_control(handle, control_ids)
+                        self._record_stream_controls(handle, control_ids, item)
                         self._refresh_control_gate(record)
                     await queue.put(_StreamItem(value=item))
             except asyncio.CancelledError as exc:
