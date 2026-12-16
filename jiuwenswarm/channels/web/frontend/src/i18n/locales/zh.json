@@ -6887,6 +6887,8 @@
       "connectTimeout": "连接超时，请检查服务是否可用后重试",
       "unreachable": "无法连接到服务器，请检查地址与网络",
       "commandNotFound": "启动命令「{{command}}」不存在，请检查命令或 PATH",
+      "notFoundNamed": "连接器「{{name}}」在本机不存在或已被移除",
+      "notFound": "连接器在本机不存在或已被移除",
       "handshakeFailed": "服务握手失败，请检查连接器配置后重试",
       "invalidConfig": "连接器配置有误，请检查地址与必填参数",
       "connectFailed": "连接失败，请检查配置后重试"

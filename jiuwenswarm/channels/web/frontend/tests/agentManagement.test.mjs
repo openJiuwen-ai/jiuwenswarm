@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import vm from 'node:vm';
 
 import {
   isPreviewableFile,
@@ -84,7 +86,7 @@ import {
   createPendingInstallQueue,
   enqueuePendingInstall,
 } from '../node_modules/.cache/agent-management/pendingInstallQueue.js';
-import { isUncertainInstallError } from '../node_modules/.cache/agent-management/installOutcome.js';
+import { isUncertainInstallError, isUncertainTransportCode } from '../node_modules/.cache/agent-management/installOutcome.js';
 import { agentAccessDeniedCopyKey } from '../node_modules/.cache/agent-management/accessDenied.js';
 
 test('pending Expert installs keep target identity while connector flows run serially', () => {
@@ -111,6 +113,160 @@ test('pending Expert installs keep target identity while connector flows run ser
   assert.deepEqual(afterSecond.finished, second);
   assert.equal(afterSecond.queue.active, null);
   assert.deepEqual(afterSecond.queue.waiting, []);
+});
+
+const panelSource = readFileSync(
+  new URL('../src/components/AgentManagementPanel/index.tsx', import.meta.url),
+  'utf8',
+);
+
+test('upload-origin pending installs keep origin through the queue (#8103)', () => {
+  const job = {
+    id: 'expert-a', mode: 'catalog', origin: 'upload', pendingConnectors: ['connector-a'],
+  };
+  const queued = enqueuePendingInstall(createPendingInstallQueue(), job);
+  assert.deepEqual(queued.active, job);
+  // origin 原样保留到落定，面板据此把结果接回上传对话框
+  const advanced = advancePendingInstallQueue(queued);
+  assert.deepEqual(advanced.finished, job);
+});
+
+test('queued upload installs settle back to the dialog with rollback (#8103)', async () => {
+  const settleSource = panelSource
+    .slice(
+      panelSource.indexOf('  /** 连接续跑装成后收口上传对话框'),
+      panelSource.indexOf('  const retryInstallAfterConnect ='),
+    )
+    .replace('(id: string) => {', '(id) => {')
+    .replace('async (job: PendingInstallJob, message: string, uncertain: boolean) => {', 'async (job, message, uncertain) => {');
+  assert.ok(settleSource.includes('const finishUploadSuccess ='));
+  assert.ok(settleSource.includes('const failQueuedUploadInstall ='));
+
+  const calls = [];
+  const context = {
+    useCallback: fn => fn,
+    setUploadDialogOpen: value => calls.push(['setUploadDialogOpen', value]),
+    setGroupUploadDialogOpen: value => calls.push(['setGroupUploadDialogOpen', value]),
+    setUploadError: value => calls.push(['setUploadError', value]),
+    setView: value => calls.push(['setView', value]),
+    showActionSuccess: message => calls.push(['showActionSuccess', message]),
+    loadCatalog: async () => calls.push(['loadCatalog']),
+    t: (key, params) => (params && params.id ? `${key}:${params.id}` : key),
+    client: { deleteDefinition: async id => calls.push(['deleteDefinition', id]) },
+  };
+  const { finishUploadSuccess, failQueuedUploadInstall } = vm.runInNewContext(
+    `${settleSource}\n;({ finishUploadSuccess, failQueuedUploadInstall })`,
+    context,
+  );
+
+  // 连接续跑装成：关窗、清错、回「我的专家」并弹上传成功提示
+  calls.length = 0;
+  finishUploadSuccess('expert-a');
+  assert.deepEqual(calls, [
+    ['setUploadDialogOpen', false],
+    ['setUploadError', null],
+    ['setGroupUploadDialogOpen', false],
+    ['setView', 'mine'],
+    ['showActionSuccess', 'agentManagement.states.uploadSuccess:expert-a'],
+  ]);
+
+  // 确定失败：回滚导入 + 精确原因写进对话框，窗口保持打开
+  calls.length = 0;
+  await failQueuedUploadInstall({ id: 'expert-a', origin: 'upload' }, 'connector crm connect failed', false);
+  assert.deepEqual(calls, [
+    ['deleteDefinition', 'expert-a'],
+    ['setUploadError', 'connector crm connect failed'],
+    ['loadCatalog'],
+  ]);
+
+  // 结果未知：保留导入，窗内提示结果未确认
+  calls.length = 0;
+  await failQueuedUploadInstall({ id: 'expert-a', origin: 'upload' }, 'ignored', true);
+  assert.deepEqual(calls, [
+    ['setUploadError', 'agentManagement.states.installOutcomeUnknown'],
+    ['loadCatalog'],
+  ]);
+
+  // 回滚失败不阻断收口：deleteDefinition 拒绝被吞掉，原因照常写进窗内
+  context.client = { deleteDefinition: async () => { throw new Error('gone'); } };
+  calls.length = 0;
+  await failQueuedUploadInstall({ id: 'expert-a', origin: 'upload' }, 'connector crm connect failed', false);
+  assert.deepEqual(calls, [
+    ['setUploadError', 'connector crm connect failed'],
+    ['loadCatalog'],
+  ]);
+});
+
+test('settle passes the mapped connector-store copy through untouched (#8103)', async () => {
+  const settleSource = panelSource
+    .slice(
+      panelSource.indexOf('  const settlePendingInstall ='),
+      panelSource.indexOf('  const installFlow ='),
+    )
+    .replace(
+      "async (connected: boolean, reason?: 'failed' | 'cancelled') => {",
+      'async (connected, reason) => {',
+    );
+  assert.ok(settleSource.includes('const { error, errorCode } = useConnectorStore.getState();'));
+
+  const mapped = '连接器「connector-not-exist-demo」在本机不存在或已被移除';
+  const calls = [];
+  let storeError = mapped;
+  let storeErrorCode = 'MCP_NOT_FOUND';
+  const context = {
+    useCallback: fn => fn,
+    isUncertainTransportCode,
+    pendingInstallQueueRef: { current: { active: { id: 'expert-a', origin: 'upload' } } },
+    clearBusy: id => calls.push(['clearBusy', id]),
+    retryInstallAfterConnect: async () => calls.push(['retryInstallAfterConnect']),
+    useConnectorStore: { getState: () => ({ error: storeError, errorCode: storeErrorCode }) },
+    t: key => key,
+    showActionError: (message, options) => calls.push(['showActionError', message, options?.inline]),
+    failQueuedUploadInstall: async (job, message, uncertain) => calls.push(['failQueuedUploadInstall', message, uncertain]),
+    setUploadDialogOpen: value => calls.push(['setUploadDialogOpen', value]),
+    setGroupUploadDialogOpen: value => calls.push(['setGroupUploadDialogOpen', value]),
+    loadCatalog: async () => calls.push(['loadCatalog']),
+    updatePendingInstallQueue: () => calls.push(['updatePendingInstallQueue']),
+    advancePendingInstallQueue: queue => ({ queue }),
+  };
+  const { settlePendingInstall } = vm.runInNewContext(
+    `${settleSource}\n;({ settlePendingInstall })`,
+    context,
+  );
+
+  // 硬失败：store 里已映射好的文案原样进 Toast 与对话框，不再被面板正则过滤器吞回通用兜底；
+  // 上传来源跳过面板内联通知（对话框已承载，避免三处重复）
+  await settlePendingInstall(false, 'failed');
+  assert.deepEqual(calls, [
+    ['clearBusy', 'expert-a'],
+    ['showActionError', mapped, false],
+    ['failQueuedUploadInstall', mapped, false],
+    ['updatePendingInstallQueue'],
+  ]);
+
+  // store.error 为空时才落通用兜底文案
+  calls.length = 0;
+  storeError = null;
+  storeErrorCode = null;
+  await settlePendingInstall(false, 'failed');
+  assert.deepEqual(calls, [
+    ['clearBusy', 'expert-a'],
+    ['showActionError', 'agentManagement.states.actionError', false],
+    ['failQueuedUploadInstall', 'agentManagement.states.actionError', false],
+    ['updatePendingInstallQueue'],
+  ]);
+
+  // 传输层瞬断（WS_CLOSED）：结果未知，uncertain 透传——保留导入不回滚
+  calls.length = 0;
+  storeError = '网络连接已关闭';
+  storeErrorCode = 'WS_CLOSED';
+  await settlePendingInstall(false, 'failed');
+  assert.deepEqual(calls, [
+    ['clearBusy', 'expert-a'],
+    ['showActionError', '网络连接已关闭', false],
+    ['failQueuedUploadInstall', '网络连接已关闭', true],
+    ['updatePendingInstallQueue'],
+  ]);
 });
 
 test('selection pickers share installed-first and label sorting', () => {
@@ -825,8 +981,11 @@ test('in-flight transport deaths are the only uncertain install outcomes', () =>
   // still complete the install, so the just-imported package must be kept.
   for (const code of ['REQUEST_TIMEOUT', 'WS_DISCONNECTED', 'WS_CLOSED', 'WS_ERROR', 'REQUEST_ABORTED']) {
     assert.equal(isUncertainInstallError({ code }), true, code);
+    assert.equal(isUncertainTransportCode(code), true, code);
   }
   assert.equal(isUncertainInstallError({ code: 'WS_NOT_READY' }), false);
+  assert.equal(isUncertainTransportCode('WS_NOT_READY'), false);
+  assert.equal(isUncertainTransportCode(null), false);
 });
 
 test('backend verdicts without a code stay definite so the upload rollback fires', () => {
