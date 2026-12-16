@@ -4916,6 +4916,22 @@ def _bound_spec_permission_profile(spec: dict[str, Any]) -> str:
     return "default"
 
 
+def _is_unstarted_group(
+    session_id: str, metadata: dict[str, Any], selection: dict[str, Any] | None,
+) -> bool:
+    """Group creation reserves a team name before the first runtime binds its permissions."""
+    if metadata.get("type") != "group_chat" or metadata.get("round_id") != 0:
+        return False
+    if selection is None or selection["revision"] != 0:
+        return False
+    from jiuwenswarm.server.runtime.group_metadata import read_group
+
+    group = read_group(session_id)
+    if not group or group["status"] != "ready" or group["session_id"] != session_id:
+        return False
+    return all(group[key] == metadata.get(key) for key in ("team_name", "channel_id", "user_id"))
+
+
 async def resolve_team_permission_selection(
     session_id: str, manager: Any, team_name: str | None = None, *, bound_only: bool = False,
 ) -> dict[str, Any] | None:
@@ -4946,6 +4962,8 @@ async def resolve_team_permission_selection(
         from openjiuwen.core.session.checkpointer import CheckpointerFactory
 
         if not await CheckpointerFactory.get_checkpointer().session_exists(session_id):
+            if spec is None and _is_unstarted_group(session_id, metadata, selected):
+                return None if bound_only else selected
             raise RuntimeError("team_permission_checkpoint_missing")
         checkpoint = create_agent_team_session(session_id=session_id)
         await checkpoint.pre_run()
@@ -5063,7 +5081,7 @@ async def process_team_message_stream(
                     state = manager.accept_smart_permission_turn(
                         session_id, request.request_id, original_user_turn, permissions=permissions,
                     )
-                    if team_name:
+                    if team_name and selection and selection.get("bound_team_name") == team_name:
                         state.team_name = team_name
                         state.recover_checkpoints = True
                         state.context = replace(
