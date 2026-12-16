@@ -199,6 +199,46 @@ def is_skill_turbo_thinking_param_error(exc: BaseException) -> bool:
     return any(n in msg for n in needles)
 
 
+def _resolve_skill_turbo_sessions_root() -> Path | None:
+    """Resolve the tenant sessions root for this skill_turbo execution.
+
+    Used when binding the request-scoped ``send_file`` routing context so a
+    ``chat.file`` history write lands in the same tenant tree as the rest of the
+    turn's events. Without it, ``append_history_record`` falls back to
+    ``get_agent_sessions_dir()`` (process-default tenant), splitting the record
+    into ``agent_default`` while the session lives in e.g. ``agent_office``;
+    ``history.get`` then cannot find it and the file card disappears on reload.
+
+    Returns ``None`` when no tenant is bound: ``resolve_tenant_sessions_dir()``
+    would otherwise fall back to the ``default`` workspace key and we would write
+    a real ``default``-tenant path, which both violates the B_07 contract
+    ("``None`` means tenant unknown, never ``default``") and puts ``chat.file``
+    in a different tenant than the rest of the turn. ``None`` keeps the
+    historical ``get_agent_sessions_dir()`` fallback, which honours the bound
+    agent root.
+    """
+    try:
+        from jiuwenswarm.server.runtime.tenant_context import (
+            get_bound_agent_root,
+            get_bound_workspace_key,
+        )
+    except ImportError:
+        return None
+    # No tenant scope bound -> "unknown", not "default".
+    if get_bound_agent_root() is None and get_bound_workspace_key() is None:
+        return None
+    try:
+        from jiuwenswarm.common.utils import resolve_tenant_sessions_dir
+
+        return resolve_tenant_sessions_dir()
+    except Exception:  # noqa: BLE001 - never break request binding
+        logger.debug(
+            "[SkillTurboExecutor] resolve tenant sessions root failed",
+            exc_info=True,
+        )
+        return None
+
+
 # ──────────────────────── 全局上下文变量 ────────────────────────
 # Session管理（用于发送事件）
 _session_var: ContextVar[Session | None] = ContextVar("skill_turbo_session", default=None)
@@ -1169,6 +1209,10 @@ class SkillTurboExecutor:
         # 绑定 send_file 路由上下文（请求级，按 async 上下文隔离）。
         # send_file_to_user 工具按全局名注册成单例，并发请求会互相覆盖实例字段；
         # 工具执行时优先读此 ContextVar，避免会话串扰。
+        #
+        # 注意：parent session（镜像回退的来源）由 context_binding 按调用方传入的
+        # parent_session 绑定，这里不要重复绑定——无条件绑定会让所有 skill_turbo
+        # 执行都多出一个 parent session，改变镜像回退的可见性语义。
         try:
             metadata = inputs.get("metadata")
             tokens["send_file_ctx"] = set_send_file_request_context(
@@ -1176,6 +1220,14 @@ class SkillTurboExecutor:
                 session_id=session_id,
                 channel_id=channel_id,
                 metadata=metadata if isinstance(metadata, dict) else None,
+                # 租户 sessions 根随路由一并下发：skill_turbo 环境真实注册
+                # send_file_to_user，缺省时 chat.file 历史会回退进程默认租户
+                # （agent_default），与真实租户（如 agent_office）分裂，
+                # history.get 读不到该记录、刷新后文件卡无法恢复。
+                # 未绑租户时返回 None，保持历史回退（不冒充 default）。
+                sessions_root=_resolve_skill_turbo_sessions_root(),
+                # 写进 session 镜像，供 ContextVar 不可见时的回退路径读取。
+                session=session,
             )
         except Exception as exc:
             logger.warning(

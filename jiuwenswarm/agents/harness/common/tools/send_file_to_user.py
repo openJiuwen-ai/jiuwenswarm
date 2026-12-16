@@ -107,6 +107,7 @@ def set_send_file_request_context(
     channel_id: str | None = None,
     metadata: dict[str, Any] | None = None,
     session: Any = None,
+    sessions_root: str | Path | None = None,
 ) -> Token:
     """Bind send_file routing context for the current async request.
 
@@ -116,6 +117,9 @@ def set_send_file_request_context(
     ``session`` 是回合实际读取的运行时 session：原生交互模式下回合任务不继承
     请求任务的上下文，回合收尾钩子里的系统直发读不到这里绑定的 ContextVar，
     路由同时写进会话态供 :func:`send_files_directly` 回读。
+
+    ``sessions_root`` 是请求所属租户的 sessions 根目录。缺失时 chat.file 历史
+    记录会退回 ``get_agent_sessions_dir()`` 的进程默认租户，写进错误目录。
     """
     ctx: dict[str, Any] = {}
     if request_id is not None:
@@ -126,6 +130,8 @@ def set_send_file_request_context(
         ctx["channel_id"] = channel_id
     if metadata is not None:
         ctx["metadata"] = dict(metadata)
+    if sessions_root is not None and str(sessions_root).strip():
+        ctx["sessions_root"] = str(sessions_root)
     updater = getattr(session, "update_state", None)
     if callable(updater):
         try:
@@ -419,6 +425,11 @@ class SendFileRoute:
     session_id: str
     channel_id: str
     metadata: dict[str, Any] | None
+    # 租户 sessions 根目录。chat.file 历史记录必须落在这里，否则会按
+    # get_agent_sessions_dir() 的进程默认值写到 agent_default，与真实租户
+    # （如 agent_office）分裂——history.get 按真实会话目录查询读不到该记录，
+    # 刷新后文件卡无法恢复。由适配层在绑定请求路由时一并带入。
+    sessions_root: str | None = None
 
 
 class SendFileToolkit:
@@ -504,12 +515,37 @@ class SendFileToolkit:
                 )
         else:
             metadata = self._request_metadata
+        sessions_root = (
+            str(ctx.get("sessions_root")).strip() if ctx.get("sessions_root") else None
+        )
+        if not sessions_root:
+            # 原生交互模式下回合任务不继承请求任务的上下文：本工具执行时
+            # ContextVar 可能已不可见（只留实例字段），而租户根只写在
+            # ContextVar 里。此时回退读适配层写进运行时 session 的同一份
+            # 路由镜像——否则 chat.file 会退回进程默认租户（agent_default），
+            # 与真实租户分裂，history.get 读不到该记录、刷新后文件卡丢失。
+            mirrored = self._mirror_route_from_session()
+            if mirrored and mirrored.get("sessions_root"):
+                sessions_root = str(mirrored["sessions_root"]).strip() or None
         return SendFileRoute(
             request_id=request_id,
             session_id=session_id,
             channel_id=channel_id,
             metadata=dict(metadata) if metadata else None,
+            sessions_root=sessions_root,
         )
+
+    @staticmethod
+    def _mirror_route_from_session() -> dict[str, Any] | None:
+        """Best-effort read of the request route mirrored into the runtime session."""
+        try:
+            from jiuwenswarm.agents.harness.common.tools.subagent_executor.context_vars import (
+                get_subagent_parent_session,
+            )
+
+            return _send_file_route_from_session(get_subagent_parent_session())
+        except Exception:  # noqa: BLE001 - route mirroring must never break delivery
+            return None
 
     @staticmethod
     def _normalize_target_channels(target_channels: Any) -> list[str]:
@@ -814,6 +850,11 @@ class SendFileToolkit:
                     content="",
                     timestamp=time.time(),
                     extra={"files": files_payload},
+                    # 必须显式带租户根：缺省会按 get_agent_sessions_dir() 的进程默认
+                    # 租户落盘，把 chat.file 写进 agent_default，而该会话其余事件在
+                    # agent_office。history.get 按真实会话目录查询，读不到这条记录，
+                    # 刷新（F5）后文件卡无法恢复。
+                    sessions_root=route.sessions_root,
                 )
             except Exception:
                 logger.warning(
