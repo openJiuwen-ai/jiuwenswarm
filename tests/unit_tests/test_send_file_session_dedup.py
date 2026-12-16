@@ -894,6 +894,11 @@ def test_same_request_cross_call_same_content_copy_skipped(tmp_path, monkeypatch
     assert "成功发送 1 个文件" in first
     assert "已检测到同内容副本" in second
     assert "已检测到同内容副本" in third
+    second_payload = json.loads(second)
+    third_payload = json.loads(third)
+    assert second_payload["contract"] == "jiuwenswarm.terminal.v1"
+    assert second_payload["terminal"] is True
+    assert third_payload["terminal"] is True
     assert server.send_push.await_count == 1
 
 
@@ -993,7 +998,7 @@ def test_empty_request_id_does_not_build_cross_call_content_gate(tmp_path, monke
     assert [item["path"] for item in second_files] == [p3]
 
 
-def test_content_fingerprint_table_replaced_on_new_request_and_cleared(tmp_path, monkeypatch):
+def test_content_fingerprint_table_keeps_request_slots_and_cleared(tmp_path, monkeypatch):
     import hashlib
     from pathlib import Path
 
@@ -1022,14 +1027,38 @@ def test_content_fingerprint_table_replaced_on_new_request_and_cleared(tmp_path,
         data = Path(path).read_bytes()
         return (len(data), hashlib.sha256(data).hexdigest())
 
-    entry = sender._SENT_CONTENT_BY_SESSION[session_id]
-    assert entry[0] == "r-table-2"
-    assert entry[1] == {_fp(second)}
-    assert _fp(first) not in entry[1]
+    entries = sender._SENT_CONTENT_BY_SESSION[session_id]
+    assert entries["r-table-1"] == {_fp(first)}
+    assert entries["r-table-2"] == {_fp(second)}
+    assert _fp(first) not in entries["r-table-2"]
     sender._INFLIGHT_CONTENT_BY_SESSION[session_id] = {_fp(first): "r-table-2"}
     sender.clear_sent_files_for_session(session_id)
     assert session_id not in sender._SENT_CONTENT_BY_SESSION
     assert session_id not in sender._INFLIGHT_CONTENT_BY_SESSION
+
+
+def test_content_fingerprint_ledger_preserves_interleaved_requests(tmp_path, monkeypatch):
+    p1, p2 = _same_content_files(tmp_path, payload=b"interleaved-content")
+    other = tmp_path / "other.pptx"
+    other.write_bytes(b"interleaved-other-content")
+    server = _install_push_server(monkeypatch)
+    session_id = "sess-interleaved"
+    toolkit_r1 = SendFileToolkit(
+        request_id="r-interleaved-1", session_id=session_id, channel_id="web"
+    )
+    toolkit_r2 = SendFileToolkit(
+        request_id="r-interleaved-2", session_id=session_id, channel_id="web"
+    )
+
+    with patch("jiuwenswarm.server.runtime.session.session_history.append_history_record"):
+        first = asyncio.run(toolkit_r1.send_file(p1))
+        second = asyncio.run(toolkit_r2.send_file(str(other)))
+        copy_attempt = asyncio.run(toolkit_r1.send_file(p2))
+
+    assert "成功发送 1 个文件" in first
+    assert "成功发送 1 个文件" in second
+    assert "已检测到同内容副本" in copy_attempt
+    assert server.send_push.await_count == 2
 
 
 def test_parallel_send_file_same_content_alias_only_one_delivered(tmp_path, monkeypatch):

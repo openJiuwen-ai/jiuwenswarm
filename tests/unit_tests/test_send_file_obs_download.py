@@ -367,3 +367,48 @@ def test_obs_copy_skip_notice_on_write_stream_failure_allows_retry(tmp_path, mon
     assert upload.call_count == 2
     mock_session.write_stream.assert_awaited()
     assert mock_session.write_stream.await_count == 2
+
+
+def test_distributed_partial_failure_releases_inflight_for_retry(tmp_path, monkeypatch):
+    from jiuwenswarm.agents.harness.common.tools import send_file_to_user as sender
+    from jiuwenswarm.server import file_transfer_manager
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "personal")
+    monkeypatch.delenv("JIUWENSWARM_FILE_DOWNLOAD_VIA_PUSH", raising=False)
+    first = tmp_path / "partial-first.bin"
+    second = tmp_path / "partial-second.bin"
+    first.write_bytes(b"partial-first-content")
+    second.write_bytes(b"partial-second-content")
+    toolkit = SendFileToolkit(
+        request_id="r-partial-inflight",
+        session_id="sess-partial-inflight",
+        channel_id="web",
+    )
+    manager = MagicMock()
+    manager.send_file = AsyncMock(
+        side_effect=[
+            {"success": True, "transfer_id": "transfer-first"},
+            {"success": False, "error": "transport unavailable"},
+            {"success": True, "transfer_id": "transfer-retry"},
+        ]
+    )
+
+    with (
+        patch(
+            "jiuwenswarm.common.file_transfer_config.get_file_transfer_config",
+            return_value=types.SimpleNamespace(enabled=True),
+        ),
+        patch.object(file_transfer_manager, "get_file_transfer_manager", return_value=manager),
+        patch(
+            "jiuwenswarm.server.runtime.skill_turbo.execution_contract.record_delivery",
+            new_callable=AsyncMock,
+        ),
+    ):
+        failed = asyncio.run(toolkit.send_file([str(first), str(second)]))
+        assert not sender._INFLIGHT_CONTENT_BY_SESSION.get("sess-partial-inflight")
+        retried = asyncio.run(toolkit.send_file(str(second)))
+
+    assert "成功发送 1 个文件" in failed
+    assert "发送失败 1 个文件" in failed
+    assert "成功发送 1 个文件" in retried
+    assert manager.send_file.await_count == 3

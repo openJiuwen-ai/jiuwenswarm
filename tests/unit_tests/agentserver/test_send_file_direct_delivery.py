@@ -261,6 +261,58 @@ async def test_delivery_candidates_exclude_same_content_copy_in_current_request(
 
 
 @pytest.mark.asyncio
+async def test_delivery_candidates_are_read_only_for_content_ledger(
+    send_state, tmp_path
+) -> None:
+    import hashlib
+
+    from jiuwenswarm.agents.harness.common.tools import send_file_to_user as sender
+
+    first = tmp_path / "readonly-first.pptx"
+    second = tmp_path / "readonly-second.pptx"
+    payload = b"readonly-content"
+    first.write_bytes(payload)
+    second.write_bytes(payload)
+    fingerprint = (len(payload), hashlib.sha256(payload).hexdigest())
+
+    candidates = await resolve_delivery_candidates([str(first), str(second)])
+    assert candidates == [str(first)]
+    assert not sender._INFLIGHT_CONTENT_BY_SESSION.get(send_state)
+    assert not sender._SENT_CONTENT_BY_SESSION.get(send_state)
+
+    sender._INFLIGHT_CONTENT_BY_SESSION[send_state] = {fingerprint: "req-direct"}
+    candidates = await resolve_delivery_candidates([str(first), str(second)])
+    assert candidates == []
+    assert sender._INFLIGHT_CONTENT_BY_SESSION[send_state] == {fingerprint: "req-direct"}
+
+
+@pytest.mark.asyncio
+async def test_delivery_candidates_preserve_interleaved_request_content(
+    send_state, tmp_path
+) -> None:
+    original = tmp_path / "interleaved-original.pptx"
+    copy = tmp_path / "interleaved-copy.pptx"
+    other = tmp_path / "interleaved-other.pptx"
+    original.write_bytes(b"interleaved-candidate")
+    copy.write_bytes(b"interleaved-candidate")
+    other.write_bytes(b"other-candidate-content")
+    _mark_files_sent(
+        send_state, [str(original)], await capture_delivery([str(original)], send_state)
+    )
+    token = set_send_file_request_context(
+        request_id="req-interleaved-2", session_id=SESSION, channel_id="web"
+    )
+    try:
+        _mark_files_sent(
+            send_state, [str(other)], await capture_delivery([str(other)], send_state)
+        )
+    finally:
+        reset_send_file_request_context(token)
+
+    assert await resolve_delivery_candidates([str(original), str(copy)]) == []
+
+
+@pytest.mark.asyncio
 async def test_delivery_candidates_collapse_same_content_candidates(
     send_state, tmp_path
 ) -> None:

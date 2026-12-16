@@ -105,10 +105,12 @@ _SENT_FILE_DELIVERY_TARGETS_BY_SESSION: dict[str, dict[str, tuple[str, ...]]] = 
 # 以主表的 rp 键为键：回合收尾时看到的文件版本。产物 hook 会在投递之后改写文件
 # （如打标记），回执只有投递时的版本，之后改名就对不上；重新投递时作废。
 _SENT_FILE_LAST_VERSIONS_BY_SESSION: dict[str, dict[str, dict[str, Any]]] = {}
-# 每个会话最近一次成功投递的内容指纹集合：session_id -> (request_id, fingerprints)。
-# 内容指纹 = (size, sha256)，仅在 size > 0 且 sha256 非空时参与比对；同一调用内
-# 收敛同内容异名副本，同一请求跨调用复用本表，跨请求放行（只比对当前 request_id）。
-_SENT_CONTENT_BY_SESSION: dict[str, tuple[str, set[tuple[int, str]]]] = {}
+# 每个会话按请求保存最近成功投递的内容指纹集合：
+# session_id -> {request_id: fingerprints}。只保留最近
+# _SENT_CONTENT_MAX_REQUESTS_PER_SESSION 个请求槽（超出按插入序淘汰最旧请求），
+# 同一请求跨调用复用；同会话请求交错时互不覆盖；跨请求不做内容比对（放行）。
+_SENT_CONTENT_MAX_REQUESTS_PER_SESSION = 128
+_SENT_CONTENT_BY_SESSION: dict[str, dict[str, set[tuple[int, str]]]] = {}
 # 进行中的内容预占：session_id -> {fingerprint: request_id}。
 # 判定 + 预占是原子短临界区，覆盖上传/推送 await 期间的并发同内容调用。
 _INFLIGHT_CONTENT_BY_SESSION: dict[str, dict[tuple[int, str], str]] = {}
@@ -445,10 +447,11 @@ def _collapse_same_content_paths(
 ) -> tuple[list[str], list[str], list[tuple[int, str]]]:
     """按内容指纹收敛同内容异名副本，同一调用内只保留一份。
 
-    跨调用/并发维度复用会话内容账本：``_SENT_CONTENT_BY_SESSION`` 只比对当前
-    request_id（跨请求放行）；``_INFLIGHT_CONTENT_BY_SESSION`` 阻止同请求并行
-    调用同时下发同一内容。``force`` 只放行“当前请求已登记身份的同一路径重发”，
-    不放行同内容异名副本。整个判定在 ``_CONTENT_LEDGER_LOCK`` 内同步完成。
+    跨调用/并发维度复用会话内容账本：``_SENT_CONTENT_BY_SESSION`` 按 request_id 分槽
+    （每会话保留最近若干请求），只比对当前 request_id 对应槽（跨请求放行、请求交错
+    互不覆盖）；``_INFLIGHT_CONTENT_BY_SESSION`` 阻止同请求并行调用同时下发同一内容。
+    ``force`` 只放行“当前请求已登记身份的同一路径重发”，不放行同内容异名副本。
+    整个判定在 ``_CONTENT_LEDGER_LOCK`` 内同步完成。
     """
     records = _records_by_resolved_path(receipt)
     path_fps: dict[str, tuple[int, str] | None] = {}
@@ -472,10 +475,10 @@ def _collapse_same_content_paths(
     with _CONTENT_LEDGER_LOCK:
         selected_rep: dict[tuple[int, str], str] = {}
         skipped_fps: set[tuple[int, str]] = set()
-        sent_entry = _SENT_CONTENT_BY_SESSION.get(sid)
+        session_content = _SENT_CONTENT_BY_SESSION.get(sid)
         sent_fps: set[tuple[int, str]] = set()
-        if effective_request_id and sent_entry is not None and sent_entry[0] == effective_request_id:
-            sent_fps = sent_entry[1]
+        if effective_request_id and session_content:
+            sent_fps = session_content.get(effective_request_id) or set()
         inflight = _INFLIGHT_CONTENT_BY_SESSION.get(sid) or {}
         for fp in group_order:
             group = groups[fp]
@@ -547,11 +550,14 @@ def _register_content_fingerprints(
             fps.add(fp)
     sid = _session_ledger_key(session_id)
     with _CONTENT_LEDGER_LOCK:
-        existing = _SENT_CONTENT_BY_SESSION.get(sid)
-        if existing is not None and existing[0] == effective_request_id:
-            existing[1].update(fps)
-        else:
-            _SENT_CONTENT_BY_SESSION[sid] = (effective_request_id, set(fps))
+        if fps:
+            session_map = _SENT_CONTENT_BY_SESSION.setdefault(sid, {})
+            request_fps = session_map.pop(effective_request_id, set())
+            request_fps.update(fps)
+            session_map[effective_request_id] = request_fps
+            while len(session_map) > _SENT_CONTENT_MAX_REQUESTS_PER_SESSION:
+                oldest_request = next(iter(session_map))
+                session_map.pop(oldest_request, None)
         release_fps = set(fps)
         release_fps.update(reserved_fps or ())
         inflight = _INFLIGHT_CONTENT_BY_SESSION.get(sid)

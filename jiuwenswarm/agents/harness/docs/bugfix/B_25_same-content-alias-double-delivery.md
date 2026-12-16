@@ -8,7 +8,7 @@
 | 归档日期 | 2026-12-16 |
 | 关联 spec | [[S_30]]（内容指纹维度、force 边界、并发预占与结果语义） |
 | 外部材料 | 问题单 BUG20261215440078（26.12.1 / OfficeAce / 云端 / APP）；证据包 `证据/对话导出/conversation.jsonl`、`证据/全量日志/e54a588808634413bcdfc6b5d1f6083c.log` |
-| 测试基线 | 本地 Python 3.11 + pytest；新增/扩展用例全绿，send_file / TurnFinalizer / execution_contract / 提示词 / 渠道 fanout 合并回归 320 passed；灰度 APP 端到端待发布前执行 |
+| 测试基线 | 本地 Python 3.11 + pytest；新增/扩展用例全绿，send_file / TurnFinalizer / execution_contract / 提示词 / 渠道 fanout 合并回归 324 passed；灰度 APP 端到端待发布前执行 |
 
 ## 现象与影响
 
@@ -47,7 +47,7 @@
 
 ### 修复决策
 
-1. **工具层内容指纹收敛**：新增 `_SENT_CONTENT_BY_SESSION`（每会话当前 `request_id` + 指纹集合）、
+1. **工具层内容指纹收敛**：新增 `_SENT_CONTENT_BY_SESSION`（每会话 `request_id -> 指纹集合` 多请求槽，保留最近 128 个请求槽）、
    `_INFLIGHT_CONTENT_BY_SESSION`（进行中预占）与 `_collapse_same_content_paths` 公共同步 helper；
    指纹仅取 `(int(size), sha256)` 且要求 `size > 0` 与 `sha256` 非空，不包含 `mtime_ns`/路径。
    同一调用内先分组收敛，再进入三条投递分支（OBS/分布式/push）；`send_file` 无条件执行，
@@ -100,20 +100,34 @@
 4. **补充回归**：push 失败（`send_push` 返回 0）与 OBS 写入对话流失败场景覆盖“含副本跳过 +
    首份失败”的文案与首份重试成功。
 
+### 交错请求内容表修复（2026-12-16 检视）
+
+- **检视问题**：原 `_SENT_CONTENT_BY_SESSION` 每会话只存单槽 `(request_id, fps)`，R1 投递后
+  R2 同会话投递另一文件会覆盖 R1 槽；R1 在同请求生命周期内再发同内容异名副本或收尾
+  `resolve_delivery_candidates` 时查不到自己的 fp，会重复下发（team/共享会话、连发消息交错）。
+- **修复口径**：改为 `session_id -> {request_id: 指纹集合}` 多请求槽；`_collapse_same_content_paths`
+  只取当前 `request_id` 槽；`_register_content_fingerprints` 更新当前请求槽并保留其它请求槽，
+  每会话最多保留 `_SENT_CONTENT_MAX_REQUESTS_PER_SESSION=128` 个请求槽（按插入序淘汰最旧）。
+- **回归**：新增 `test_content_fingerprint_ledger_preserves_interleaved_requests`（send_file 路径）
+  与 `test_delivery_candidates_preserve_interleaved_request_content`（收尾候选集路径）；
+  原单槽替换断言改为多请求槽断言。
+
 ## 回归证据与适用范围
 
 - **候选**：分支 `fix_bug20261215440078`，基线 `upstream/dev-stable` `d0bab8aecf`（本地工作区改动，
   尚未提交）。
 - **新增/扩展单测**：
   - `tests/unit_tests/test_send_file_session_dedup.py`：同调用同内容收敛（含/不含 force）、
-    同请求跨调用跳过（含 force 副本）、跨请求放行、force 混合组优先已登记身份、不同内容多文件、
-    0 字节不参与去重、空 request_id 不建跨调用闸、内容表替换与清理、并行 inflight 单发 +
-    跨事件循环锁 + wait_for 超时保护、失败释放（push=0/异常）、含副本跳过时 push 失败中性提示
-    与首份重试成功、request_id 会话镜像一致性、混合身份/副本跳过终态。
+    同请求跨调用跳过（含 force 副本，断言终态 JSON）、跨请求放行、force 混合组优先已登记身份、
+    不同内容多文件、0 字节不参与去重、空 request_id 不建跨调用闸、内容表按请求分槽保留与清理、
+    请求交错内容表不覆盖、并行 inflight 单发 + 跨事件循环锁 + wait_for 超时保护、失败释放
+    （push=0/异常）、含副本跳过时 push 失败中性提示与首份重试成功、request_id 会话镜像一致性、
+    混合身份/副本跳过终态。
   - `tests/unit_tests/agentserver/test_send_file_direct_delivery.py`：候选集排除当前请求同内容副本、
-    候选内部同内容异名收敛、inflight 同内容候选排除。
+    候选内部同内容异名收敛、inflight 同内容候选排除、请求交错后的同内容候选排除、
+    `resolve_delivery_candidates` 只读不写 inflight/内容表。
   - `tests/unit_tests/test_send_file_obs_download.py`：OBS 分支上传前收敛、分布式分支发送前收敛、
-    OBS 写入对话流失败时的中性提示与首份重试成功。
+    OBS 写入对话流失败时的中性提示与首份重试成功、分布式部分失败后 inflight 释放与失败文件重试成功。
   - 既有用例回归；为适配新契约调整测试隔离与夹具：
     `test_turn_finalizer_rail.py` 的 `send_state`、`test_send_file_history_tenant_root.py` 清理内容账本；
     `test_punctuation_body_with_ambiguous_artifacts_does_not_deliver` 两个同类型产物改为不同字节
@@ -132,7 +146,7 @@
     `tests/unit_tests/gateway/test_channel_manager_file_fanout.py`、
     `tests/unit_tests/agentserver/test_system_prompt_restructure.py`
     -o addopts="--asyncio-mode=auto" -o log_cli=false --tb=short --show-capture=no -q
-    → **320 passed**（1 条既有第三方 authlib 弃用 warning）。
+    → **324 passed**（1 条既有第三方 authlib 弃用 warning）。
 - **覆盖范围**：工具层 push/OBS/分布式三条分支、TurnFinalizer 候选集、会话去重、执行契约记账、
   并发预占与失败释放、请求上下文/会话镜像一致性。
 - **未验证范围**：灰度 26.12.1 APP 的端到端验收（同一轮 1 张卡片、仅 1 条新文件
