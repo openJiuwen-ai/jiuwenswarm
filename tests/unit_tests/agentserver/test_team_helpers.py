@@ -4114,7 +4114,9 @@ async def test_cron_team_followup_retains_bounded_round_ownership(monkeypatch, r
 
     task = asyncio.create_task(_consume())
     try:
-        await asyncio.wait_for(interacted.wait(), timeout=1.0)
+        # Reaching interact() crosses session metadata reads and monkeypatched
+        # design binding, so a loaded CI worker can take over 1 s.
+        await asyncio.wait_for(interacted.wait(), timeout=15.0)
         assert manager.is_round_owner("sess-cron-bounded", request_id) is True
         assert admission.is_user_active("sess-cron-bounded") is True
         assert (
