@@ -213,6 +213,63 @@ test('normalized content is detached and immutable, including action arguments',
   assert.throws(() => { result.value.tree.events['ui.select'].args.allowed.push('c'); });
 });
 
+test('direct nodes use the declared prop name, leaving ordinary arrays as data', () => {
+  const rule = {
+    name: 'Example',
+    allowChildren: false,
+    props: { actions: { kind: 'nodes' }, tags: { kind: 'string-list' } },
+  };
+  const pipeline = createProtocolPipeline({
+    ...componentCatalog,
+    getComponent: (name) => (name === rule.name ? rule : componentCatalog.getComponent(name)),
+  });
+  const parse = (actions) =>
+    pipeline.processRenderFrame(componentMockFrame({ component: 'Example', props: { actions, tags: ['a'] } }));
+  const result = parse([input()]);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.value.tree.props, { tags: ['a'] });
+  assert.equal(findNormalizedNode(result.value.tree, '0.actions.0').component, 'Input');
+  assert.equal(parse(null).ok, false);
+  assert.equal(parse([{ component: 'Unknown' }]).ok, false);
+});
+
+test('Modal footer paths, child validation and tree budgets include direct node props', () => {
+  const button = { component: 'Button', props: { value: 'Save' }, events: { 'ui.click': { id: 'save' } } };
+  const root = {
+    component: 'Modal',
+    props: { open: true, footer: [button, { component: 'Box', children: [input()] }] },
+    children: [input()],
+  };
+  const result = protocol.processRenderFrame(componentMockFrame(root));
+  assert.equal(result.ok, true);
+  const { tree, nodeCount } = result.value;
+  assert.equal(nodeCount, 5);
+  assert.equal(tree.props.footer, undefined);
+  assert.equal(findNormalizedNode(tree, '0.0').component, 'Input');
+  assert.equal(findNormalizedNode(tree, '0.footer.0').events['ui.click'].id, 'save');
+  assert.equal(findNormalizedNode(tree, '0.footer.1.0').component, 'Input');
+  assert.equal(findNormalizedNode(tree, '0.footer.01'), null);
+  assert.equal(root.props.footer[0], button);
+  for (const child of [
+    null,
+    { component: 'Unknown' },
+    { component: 'Panel', props: { title: 'title' } },
+    { ...button, events: { 'ui.cancel': { id: 'no' } } },
+    { ...button, props: { onClick: 'no' } },
+  ]) {
+    const result = protocol.processRenderFrame(componentMockFrame({ component: 'Modal', props: { footer: [child] } }));
+    assert.equal(result.ok, false);
+  }
+  for (const limits of [{ maxDepth: 2 }, { maxNodes: 4 }]) {
+    const limited = createProtocolPipeline(componentCatalog, { ...DEFAULT_WEBUI_LIMITS, ...limits });
+    assert.equal(limited.processRenderFrame(componentMockFrame(root)).ok, false);
+  }
+  const tabs = { component: 'Tabs', props: { items: [{ key: 'k', label: 'Details', children: [root] }] } };
+  const nested = protocol.processRenderFrame(componentMockFrame(tabs));
+  assert.equal(nested.ok, true);
+  assert.equal(findNormalizedNode(nested.value.tree, '0.items.0.children.0.footer.0').events['ui.click'].id, 'save');
+});
+
 test('Tabs hidden content shares node and depth budgets and can be located by node key', () => {
   const root = { component: 'Tabs', props: { items: [
     { key: 'a.b', label: 'A' },

@@ -1729,6 +1729,167 @@ test('WebUIHost inherits the slot session and applies the requested layout', asy
   }
 });
 
+test('Modal distinguishes omitted, null and custom footers and dispatches each button once', async () => {
+  const action = (id, props = {}) => ({
+    component: 'Button',
+    props: { value: id, ...props },
+    events: { 'ui.click': { id } },
+  });
+  const modal = (props) => ({
+    component: 'Modal',
+    props: { open: true, ...props },
+    children: [action('body')],
+    events: { 'ui.ok': { id: 'ok' }, 'ui.cancel': { id: 'cancel' } },
+  });
+  const app = await setup(
+    modal({
+      footer: [action('back'), { component: 'Box', children: [action('save'), action('later', { disabled: true })] }],
+    }),
+  );
+  const dialog = () => document.querySelector('[data-testid="webui-modal"]');
+  const foot = () => dialog().querySelector('.ant-modal-footer');
+  const buttons = () => foot().querySelectorAll('button');
+  try {
+    assert.equal(buttons().length, 3);
+    await click(dialog().querySelector('.ant-modal-body button'));
+    await click(buttons()[0]);
+    await click(buttons()[1]);
+    assert.ok(buttons()[2].disabled);
+    await click(buttons()[2]);
+    await click(dialog().querySelector('.ant-modal-close'));
+    assert.deepEqual(
+      app.business().map(({ event, payload }) => [event, payload.node_key, payload.action_id]),
+      [
+        ['ui.click', '0.0', 'body'],
+        ['ui.click', '0.footer.0', 'back'],
+        ['ui.click', '0.footer.1.0', 'save'],
+        ['ui.cancel', '0', 'cancel'],
+      ],
+    );
+    await app.replace(modal({ footer: null }));
+    assert.equal(foot(), null);
+    await app.replace(modal({ footer: [] }), 3);
+    assert.equal(dialog().querySelectorAll('.ant-modal-footer button').length, 0);
+    await app.replace(
+      modal({
+        okText: { zh: '保存更改', en: 'Save changes' },
+        cancelText: 'Back',
+        okButtonProps: { disabled: true },
+        closable: false,
+        centered: true,
+        width: 610,
+      }),
+      4,
+    );
+    assert.equal(buttons().length, 2);
+    assert.equal(buttons()[0].textContent, 'Back');
+    assert.ok(buttons()[1].disabled);
+    assert.equal(dialog().querySelector('.ant-modal-close'), null);
+    assert.equal(dialog().querySelector('[role="dialog"]').style.width, '610px');
+    const lang = i18n.language;
+    try {
+      await act(async () => i18n.changeLanguage('en'));
+      assert.equal(buttons()[1].textContent, 'Save changes');
+      await act(async () => i18n.changeLanguage('zh'));
+      assert.equal(buttons()[1].textContent, '保存更改');
+    } finally {
+      await act(async () => i18n.changeLanguage(lang));
+    }
+    await app.replace(modal({ confirmLoading: true }), 5);
+    await click(buttons()[0]);
+    await click(dialog().querySelector('.ant-modal-close'));
+    assert.equal(app.business().length, 4);
+  } finally {
+    await app.close();
+  }
+});
+
+test('Modal retains children on open changes in a retained page', async () => {
+  const transport = createMockTransport();
+  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+  runtime.start();
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  const page = {
+    slotId: 'application.menu.main',
+    packageId: 'pkg.test',
+    instanceKey: 'main',
+    sessionId: '',
+    scope: 'application',
+  };
+  const target = {
+    slot_id: page.slotId,
+    package_id: page.packageId,
+    instance_key: page.instanceKey,
+    scope: 'application',
+  };
+  const modal = {
+    component: 'Modal',
+    props: { open: true },
+    events: { 'ui.cancel': { id: 'dismiss' } },
+    children: [{ component: 'Checkbox' }],
+  };
+  try {
+    await act(async () =>
+      root.render(
+        createElement(
+          WebUIProvider,
+          { runtime, registry: componentRendererRegistry },
+          createElement(WebUIPageHost, { target: page }),
+        ),
+      ),
+    );
+    await act(async () => transport.injectRenderFrame(frame(modal, 1, target)));
+    const checkbox = document.querySelector('.ant-modal-body input');
+    await act(async () => checkbox.click());
+    assert.equal(checkbox.checked, true);
+    await act(async () => transport.injectRenderFrame(frame({ ...modal, props: { open: false } }, 2, target)));
+    assert.equal(document.querySelector('.ant-modal-wrap').style.display, 'none');
+    await act(async () => transport.injectRenderFrame(frame(modal, 3, target)));
+    assert.equal(document.querySelector('.ant-modal-body input'), checkbox);
+    assert.equal(checkbox.checked, true);
+    assert.equal(transport.dispatches.filter((request) => request.event !== 'ui.ready').length, 0);
+  } finally {
+    await act(async () => root.unmount());
+    runtime.dispose();
+    container.remove();
+  }
+});
+
+test('Modal notifies the plugin without closing or sending browser events', async () => {
+  const modal = {
+    component: 'Modal',
+    props: { open: true, title: { zh: '提示', en: 'Notice' } },
+    events: { 'ui.ok': { id: 'accept' }, 'ui.cancel': { id: 'dismiss' } },
+    children: [{ component: 'Text', props: { value: 'Body' } }],
+  };
+  const app = await setup({ component: 'Modal' });
+  const dialog = () => document.querySelector('[data-testid="webui-modal"]');
+  try {
+    assert.equal(dialog(), null);
+    await app.replace(modal);
+    assert.ok(dialog().textContent.includes('Body'));
+    await click(dialog().querySelector('.ant-btn-primary'));
+    await click(dialog().querySelector('.ant-modal-close'));
+    assert.deepEqual(
+      app.business().map(({ event, payload }) => [event, payload.action_id, payload.data]),
+      [
+        ['ui.ok', 'accept', {}],
+        ['ui.cancel', 'dismiss', {}],
+      ],
+    );
+    await app.replace({ component: 'Modal', props: { open: true } }, 3);
+    await click(dialog().querySelector('.ant-modal-close'));
+    assert.ok(dialog());
+    await app.replace({ component: 'Modal', props: { open: false } }, 4);
+    assert.equal(dialog(), null);
+    assert.equal(app.business().length, 2);
+  } finally {
+    await app.close();
+  }
+});
+
 test('Checkbox reports the requested value and waits for controlled renders', async () => {
   const label = { zh: '选项', en: 'Option' };
   const tree = (props) => ({

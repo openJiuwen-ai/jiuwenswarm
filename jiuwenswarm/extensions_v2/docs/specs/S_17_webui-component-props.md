@@ -13,7 +13,7 @@ Ant Design 文档、示例插件、前后端规则表和已经安装的插件副
 后端负责最终拒绝非法输入，但“后端负责校验”不代表后端可以脱离本文件修改契约。
 
 当前字段表覆盖前端组件目录（包括 Icon、Form、Form.Item、MediaSurface、FileImport、ApplicationSurface）。
-AgentServer 支持其中的 22 个组件；Gateway 使用独立校验器，支持 Form / Form.Item、MediaSurface、FileImport、Button.form、
+AgentServer 支持其中的 23 个组件；Gateway 使用独立校验器，支持 Form / Form.Item、MediaSurface、FileImport、Button.form、
 Box 扩展布局、Input.autoComplete、Image.fit、Dropdown 富菜单及 ApplicationSurface，暂不支持独立 Icon 节点和 Dropdown.icon。
 Gateway 与 AgentServer 共同支持的属性使用相同名称和语义；宿主支持范围不同不代表可以恢复旧版 Button、Text 或 Avatar 属性。
 本文是人工维护的规范，当前没有从本文自动生成规则的能力。修改本文后，开发者或编码代理必须按第 7 章完成实现、调用方和验证同步；只改本文不代表运行行为已经改变。
@@ -54,6 +54,10 @@ Gateway 与 AgentServer 共同支持的属性使用相同名称和语义；宿�
 `Tag.props.children`、`Divider.props.children`、`Avatar.props.children` 是各自声明的字符串属性，继续保留。
 `Tabs.props.items[].children` 是页签内容节点，`TreeSelect` / `FileTree` 数据项里的 children 是各自的数据子项，不能混为一类。
 
+当一级属性的规则为 `nodes` 或 `null | nodes` 时，数组内的每个组件与正文共用白名单、深度和节点总数限制。
+事件路径由父节点路径、属性名和从零开始的下标组成。例如，根弹窗正文的首个节点为 `0.0`，底栏的首个节点为 `0.footer.0`。
+普通数据数组不参与组件路径解析。
+
 Python `RenderNode.children=()` 是模型默认值，序列化时省略；直接构造 JSON 时，叶子组件应省略节点级 children，不能传 `children: []`。
 不接受任意 `className`、`style`、`onClick`、`srcdoc` 或 ReactNode；Avatar 仅开放第 4.19 节登记的三个 style 字段。
 宿主的 `appearance`、主题 token、连接状态和本地交互状态也不是插件 props。
@@ -91,6 +95,7 @@ Tabs 隐藏页签的节点也计入整树预算。更小的组件字段限制优
 | 组件 | 节点级 children | 限制 |
 | --- | --- | --- |
 | Box、Card | 允许 | 普通组合布局 |
+| Modal | 允许 | 普通节点组成弹窗正文，可省略 |
 | Panel | 必须非空 | 只能作为树根；不能嵌套其他专用根组件 |
 | Divider | 允许 | 只能包含 Text；不能同时提供 props.children；vertical 时不能包含非空标题 |
 | Dropdown | 与 icon 二选一 | 自定义触发区恰有一个展示型子树；Gateway 只支持此方式，其他宿主提供 icon 时不得再提供子节点 |
@@ -703,6 +708,54 @@ desktop 页面可通过形态协议申请通用窗口过渡。宿主仅提供当
 叶子节点。点击标签与操作复选框效果相同。受控时插件通过重绘更新选中状态，未绑定事件时仍可聚焦。
 不使用 Switch 的偏好存储。Gateway 插件本轮未接入。
 
+### 4.28 Modal（页内插件与 AgentServer）
+
+插件通过 `open` 显示或隐藏弹窗，正文放在节点级 `children`。确定和取消操作只发送事件。
+插件可以保持弹窗打开，也可以将 `open` 改为 false 或移除节点。省略事件绑定时，点击按钮不会自动关闭弹窗。
+
+#### 显示与布局
+
+| 属性 | 类型 | 必填 | 默认值 | 说明 |
+| --- | --- | --- | --- | --- |
+| `open` | boolean | 否 | — | true 时显示，省略时隐藏。父内容停用或连接断开期间隐藏并停止交互 |
+| `title` | LocalizedText | 否 | — | 省略时无标题 |
+| `width` | number、string 或断点对象 | 否 | — | AntD 默认 520。断点对象支持 xs、sm、md、lg、xl、xxl、xxxl，各值为数字或字符串 |
+| `centered` | boolean | 否 | — | 控制垂直居中 |
+| `destroyOnHidden` | boolean | 否 | — | AntD 默认 false。设为 true 时，隐藏动画结束后销毁内容。槽位重绘仍遵循第 2.6 节 |
+
+#### 底栏与按钮
+
+`footer` 可省略，取值为 `null` 或组件节点数组。底栏的组件路径和校验规则见第 2.1 节。
+
+| `footer` 的取值 | 显示内容 | 按钮触发的事件 |
+| --- | --- | --- |
+| 省略 | 默认确定和取消按钮 | Modal 的 `ui.ok` 和 `ui.cancel`，两者的 `data` 均为 `{}` |
+| `null` | 无底栏 | 无底栏按钮事件 |
+| 组件节点数组 | 数组中的组件替换默认按钮，空数组不显示默认按钮 | 各组件独立绑定事件。Button 只发送自己的 `ui.click` |
+
+以下属性只配置默认按钮。自定义按钮通过自身的属性控制外观和行为。
+
+| 属性 | 类型 | 必填 | 默认值 | 说明 |
+| --- | --- | --- | --- | --- |
+| `okText`、`cancelText` | LocalizedText | 否 | — | 分别设置确定和取消文案，省略时随 AntD 界面语言切换 |
+| `okType` | default、primary、dashed、link、text、danger | 否 | — | 确定按钮类型，AntD 默认 primary |
+| `okButtonProps`、`cancelButtonProps` | 按钮属性对象 | 否 | — | 分别设置确定和取消按钮的属性 |
+
+按钮属性对象支持第 4.3 节中 `type`、`shape`、`color`、`variant`、`danger`、`ghost`、`disabled`、`block`、`loading` 的取值，
+以及原生 `size`（small、medium、large、middle）。所有字段可选。按钮自身的 `loading` 优先决定加载显示。
+
+#### 取消方式与保存中状态
+
+| 属性 | 类型 | 必填 | 默认值 | 说明 |
+| --- | --- | --- | --- | --- |
+| `closable` | boolean | 否 | — | 控制右上角关闭按钮，默认显示 |
+| `keyboard` | boolean | 否 | — | 控制 Esc 取消，默认开启。应用入口页会拦截 Esc，需提供可点击的关闭方式 |
+| `mask` | boolean 或对象 | 否 | — | 布尔值控制遮罩显示。对象仅允许可选布尔字段 `enabled`、`closable`、`blur`，分别控制显示、点击外侧取消和模糊效果 |
+| `confirmLoading` | boolean | 否 | — | 设为 true 时，默认确定按钮显示加载状态，AntD 同时阻止 Modal 的取消回调 |
+
+保存期间若允许取消，只设置 `okButtonProps.loading`。若只需禁用底栏的取消按钮，设置 `cancelButtonProps.disabled`，
+右上角关闭按钮、遮罩和 Esc 仍按各自配置生效。自定义底栏或移除底栏时，这些取消入口仍可触发 `ui.cancel`。
+
 ## 5. 事件、状态与错误
 
 **P-05：事件名放在节点的 events，不是 props。** 只有下表列出的组件事件可以绑定；其余组件不得声明事件。
@@ -714,6 +767,8 @@ desktop 页面可通过形态协议申请通用窗口过渡。宿主仅提供当
 | Input | ui.click | value: string（必填） | 当前编辑值；readOnly 仍允许 click |
 | Input | ui.change | value: string、isComposing: boolean（均必填） | readOnly 禁止；maxLength 按 UTF-16 长度检查；组合输入期间标识为 true |
 | Input | ui.press_enter | value: string（必填） | readOnly 和输入法组合期间不派发 |
+| Modal | ui.ok | {} | 点击默认确定按钮且已绑定 |
+| Modal | ui.cancel | {} | 取消按钮、右上角关闭按钮、遮罩或 Esc 触发原生 onCancel，且已绑定 |
 | Checkbox | ui.change | checked: boolean（必填） | 仅用户操作且已绑定时发送新值，禁用、断连或重绘不发送 |
 | Switch | ui.click、ui.change | checked: boolean（必填） | loading / disabled 禁止；初始化不派发 |
 | Select | ui.select | value: OptionValue（必填） | 本次单个选项；普通模式不得选择禁用项；tags 允许非空新字符串 |
@@ -779,6 +834,7 @@ desktop 页面可通过形态协议申请通用窗口过渡。宿主仅提供当
 | Text | basic.ts | webuiText：文案、语义色与排版 | 工作台文字、Token Weather、Tabs / Divider 内容 |
 | Button | basic.ts | webuiButton：标签、图标、链接、loading、点击 | 侧栏入口、任务入口、聊天头部、轮次用量与操作、登录 / 登出视图 |
 | Input | input.ts | webuiInput：编辑、输入法组合、Enter | 插件输入与参数编辑 |
+| Modal | [共享规则](../../../resources/extensions_v2/webui/components/modal.json) | webuiModal：标题、正文、显隐和确定、取消事件 | 页内插件、AgentServer |
 | Checkbox | [共享规则](../../../resources/extensions_v2/webui/components/checkbox.json) | webuiCheckbox：标签、选中状态与 change | 页内插件、AgentServer |
 | Switch | switch.ts | webuiSwitch：开关状态与 click / change | 插件设置与工作台切换 |
 | Select | select.ts | webuiSelect：选择、tags、搜索与清空 | 插件选项与整体选择更新 |
@@ -801,7 +857,7 @@ desktop 页面可通过形态协议申请通用窗口过渡。宿主仅提供当
 | FileImport | fileImport.ts | webuiFileImport：系统文件选择、经导入凭据上传、进度与错误提示 | 外观插件导入主题与恢复备份 |
 | ApplicationSurface | applicationSurface.ts | webuiApplicationSurface 与 presentation：原生形态入口、受控会话桥接与沙箱 | Gateway 应用形态插件、WebUI 域页内包 |
 
-除 Checkbox 的共享规则外，上述规则文件均位于前端 catalog/components，适配器目录均位于 renderer/adapters。
+除 Checkbox 和 Modal 的共享规则外，上述规则文件均位于前端 catalog/components，适配器目录均位于 renderer/adapters。
 修改专用根组件 title、生命周期或布局时，要同时核对这些入口；修改某个普通文案字段不要求重写网关和所有宿主。
 
 ### 6.3 页面宿主与全部槽位

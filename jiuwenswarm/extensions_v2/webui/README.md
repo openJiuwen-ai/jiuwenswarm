@@ -16,7 +16,7 @@ RenderNode(
 ```
 
 这只声明视图与动作，组件是否能显示取决于宿主是否已接入对应渲染器。
-插件端校验支持 22 种目录组件（含 `Avatar`、`FileTree`、`FilePreview`、`Dropdown` 与 `Icon`）。
+AgentServer 支持的组件见 S_17（含 `Avatar`、`FileTree`、`FilePreview`、`Dropdown` 与 `Icon`）。
 组件字段见上述权威规约；运行和交互约束见 [组件规约](../../channels/web/frontend/src/features/webui/docs/specs/S_01_components.md)。
 
 无边框的文字按钮使用 `type="text"`，hover 背景由宿主主题统一提供。Button、Dropdown 与 Icon 共用约 100 个 Lucide 图标及兼容别名 `refresh`，
@@ -93,6 +93,19 @@ RenderNode(
 点击“选项”或聚焦后按空格，插件会收到 `data.checked`。传了 `checked` 时，插件用新值重绘才会改变勾选状态。
 页内插件再次收到 `ui.ready` 时也应使用当前值。省略 `checked` 时由 AntD 在本次挂载期间管理勾选。
 可用 `disabled=True` 禁用。无需接收变化时省略整个 `events` 字段。
+
+页内插件和 AgentServer 插件可用 `Modal` 显示弹窗。`open` 为 true 时显示，`title` 可省略或使用中英文对象，
+正文放在节点的 `children` 中。默认按钮随界面语言切换。确定触发 `ui.ok`，取消、右上角关闭按钮、遮罩和 Esc
+触发 `ui.cancel`，两者的 `data` 都是空对象。插件需要关闭弹窗时，重新渲染并将 `open` 设为 false 或移除该节点。
+未绑定取消事件时，点击关闭按钮也不会自动关闭。`application.entry` 拦截键盘事件，入口内请提供可点击的关闭方式。
+
+省略 `footer` 使用默认底栏，可用 `okText` 和 `cancelText` 自定义双语文字。
+`confirmLoading` 会同时阻止取消，若仍允许取消，可单独设置 `okButtonProps.loading`。
+要移除底栏，页内插件传 `null`，Python 插件传 `None`。要自定义按钮，将组件节点数组放入 `props.footer`。
+底栏按钮各自绑定 `ui.click`，宿主不会再发送一次 `ui.ok` 或 `ui.cancel`。
+
+需要在放弃修改前确认时，插件可以通过 Input 的 `ui.change` 保存草稿，再显示第二个 Modal。
+在会重建组件的槽位中，重绘时要把最新草稿传回 Input 的 `value`。
 
 开关可声明为：
 
@@ -184,7 +197,7 @@ RenderNode(
 禁用页签与断连时不可切换，页签内容同样计入层级与节点预算。
 
 旧 action 组件与旧事件名（`ui.press`、`ui.toggle`、`ui.input`）已移除：节点只接受目录内的组件，
-交互只通过 `events` 声明 `ui.click`、`ui.change`、`ui.press_enter`、`ui.select`、`ui.search`、`ui.clear`。
+交互只通过 `events` 声明 `ui.click`、`ui.change`、`ui.press_enter`、`ui.select`、`ui.search`、`ui.clear`、`ui.ok`、`ui.cancel`。
 Handler 从 `payload["data"]` 读取事件数据；单个节点不再支持 action 声明。
 下行帧的 schema_version 为 1。
 

@@ -24,10 +24,42 @@ function checkProps(name, input = {}) {
 }
 
 test('catalog contains the supported components', () => {
-  assert.deepEqual(componentCatalog.listComponents().map((rule) => rule.name).sort(), [
-    'ApplicationSurface', 'Avatar', 'Box', 'Button', 'Card', 'Checkbox', 'Divider', 'Dropdown', 'Empty', 'FileImport', 'FilePreview', 'FileTree', 'Form', 'Form.Item', 'Icon',
-    'Iframe', 'Image', 'Input', 'MediaSurface', 'Panel', 'Select', 'Slider', 'Switch', 'Tabs', 'Tag', 'Text', 'TreeSelect',
-  ].sort());
+  assert.deepEqual(
+    componentCatalog
+      .listComponents()
+      .map((rule) => rule.name)
+      .sort(),
+    [
+      'ApplicationSurface',
+      'Avatar',
+      'Box',
+      'Button',
+      'Card',
+      'Checkbox',
+      'Divider',
+      'Dropdown',
+      'Empty',
+      'FileImport',
+      'FilePreview',
+      'FileTree',
+      'Form',
+      'Form.Item',
+      'Icon',
+      'Iframe',
+      'Image',
+      'Input',
+      'MediaSurface',
+      'Modal',
+      'Panel',
+      'Select',
+      'Slider',
+      'Switch',
+      'Tabs',
+      'Tag',
+      'Text',
+      'TreeSelect',
+    ].sort(),
+  );
   assert.deepEqual(componentCatalog.getSlot('application.entry'), {
     id: 'application.entry',
     display: 'single',
@@ -191,7 +223,16 @@ for (const [name, event, validData, invalidData] of eventCases) {
 }
 
 test('component event sets retain the source restrictions', () => {
-  assert.deepEqual(WEBUI_COMPONENT_EVENTS, ['ui.click', 'ui.change', 'ui.press_enter', 'ui.search', 'ui.clear', 'ui.select']);
+  assert.deepEqual(WEBUI_COMPONENT_EVENTS, [
+    'ui.click',
+    'ui.change',
+    'ui.press_enter',
+    'ui.search',
+    'ui.clear',
+    'ui.select',
+    'ui.ok',
+    'ui.cancel',
+  ]);
   assert.deepEqual(Object.keys(componentCatalog.getComponent('Select').events), ['ui.change', 'ui.select', 'ui.search', 'ui.clear']);
   assert.equal(componentCatalog.getComponent('Input').events['ui.clear'], undefined);
   assert.equal(componentCatalog.getComponent('Iframe').events, undefined);

@@ -1,4 +1,14 @@
 [
+  { "component": "Modal", "props": { "open": true }, "event": "ui.ok", "data": {}, "allowed": true },
+  { "component": "Modal", "props": { "open": true }, "event": "ui.cancel", "data": {}, "allowed": true },
+  { "component": "Modal", "props": { "open": true }, "event": "ui.ok", "data": { "open": false }, "allowed": false },
+  {
+    "component": "Modal",
+    "props": { "open": true },
+    "event": "ui.cancel",
+    "data": { "reason": "esc" },
+    "allowed": false
+  },
   {"component": "Checkbox", "props": {"label": "Option"}, "event": "ui.change", "data": {"checked": false}, "allowed": true},
   {"component": "Checkbox", "props": {"label": "Option"}, "event": "ui.change", "data": {}, "allowed": false},
   {"component": "Checkbox", "props": {"label": "Option"}, "event": "ui.change", "data": {"checked": 1}, "allowed": false},

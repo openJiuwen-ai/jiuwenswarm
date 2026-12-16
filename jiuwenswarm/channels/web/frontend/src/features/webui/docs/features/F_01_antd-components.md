@@ -1,17 +1,17 @@
 # WebUI 组件目录与渲染适配
 
 建档日期：2026-10-30。最近修订：2026-12-16。关联契约：[S_01 组件规则](../specs/S_01_components.md)。
-Props 统一规范建设：新增扩展 V2 的 [S_17 Props 权威规约](../../../../../../../../extensions_v2/docs/specs/S_17_webui-component-props.md)，作为插件侧、后端和前端共同遵循的属性定义；
-本次核对完整字段、嵌套结构、事件、默认值和功能影响，并将后续变更顺序写入仓库规则。
-实施及验证记录在本文件维护；属性清单只在 S_17 维护，现有规则代码继续负责执行，尚无自动生成链路。
-本文件说明组件目录、属性校验器与渲染适配器的职责；整体运行时与页面渲染见
-[F_08 前端渲染](../../../../../../../../extensions_v2/docs/features/F_08_frontend-render.md)。
+
+本文说明组件目录、属性校验器与渲染适配器如何协作，以及各项设计取舍的验证依据。
+插件可用的属性、默认值和事件见 [S_17 组件属性规约](../../../../../../../../extensions_v2/docs/specs/S_17_webui-component-props.md)。
+页面挂载和实例生命周期见 [F_08 前端渲染](../../../../../../../../extensions_v2/docs/features/F_08_frontend-render.md)。
 
 ## 背景与范围
 
-组件目录集中描述组件属性、事件数据和槽位规则，供校验器及其他消费者查询。
-目录包含 27 个组件（包括 `Avatar`、`FileTree`、`FilePreview`、`Dropdown`、`Icon`、`Form`、`Form.Item`、`MediaSurface`、`FileImport` 与 `ApplicationSurface`），并登记应用范围的 `application.entry`、`application.sidebar.footer`、`application.menu`、`application.menu.main`、`application.background`、`application.splash`、`application.appearance`、`application.presentation`、`task.function` 与 `task.function.main`，其余 9 个位置默认使用会话范围，设置槽位也允许显式应用范围。登记组件或槽位只表示可查询其规则，
-实际显示仍取决于渲染器注册和页面挂载。
+[组件目录](../../catalog/componentCatalog.ts) 定义插件可以声明的组件、属性和事件。
+[槽位目录](../../../../../../../../resources/extensions_v2/webui/slots.json) 定义组件可以出现的位置、作用范围和根节点限制。
+例如，`application.entry` 属于整个应用，`conversation.input.below` 随会话切换。
+组件能否显示还取决于宿主是否注册对应的渲染适配器并挂载目标槽位。
 
 ## 方案与取舍
 
@@ -246,7 +246,53 @@ Dropdown 使用 Ant Design Dropdown 渲染触发区与菜单，触发区由子�
 缺失的 token 使用库默认值。语言设置决定库内置文案，主题与语言配置只作用于 WebUI 子树。
 主题初始化保持 Provider 子树挂载，不释放已有实例或重复上报 ready。
 
+## 弹窗与自定义底栏
+
+### 显隐与编辑状态
+
+用户在编辑时点击关闭，插件可能需要保留草稿，询问是否放弃修改。因此，插件通过 `open` 控制显隐，
+[Modal 适配器](../../renderer/adapters/webuiModal/WebUIModal.tsx) 只把用户的操作通知插件。
+保存失败时，插件可以保持弹窗打开并显示错误。需要二次确认时，插件可同时显示编辑窗和确认窗。
+
+槽位重绘可能重建整个编辑窗。插件可以通过 Input 的 `ui.change` 保存草稿，并在重绘时用 `value` 回填最新内容。
+这能恢复字段值，不能保证恢复光标和滚动位置。弹窗自身的 `destroyOnHidden` 只控制隐藏后的内容销毁。
+
+### 底栏按钮的事件归属
+
+默认底栏由 Ant Design 提供，弹窗接收确定和取消请求。自定义底栏中的按钮可以表示“上一步”“保存草稿”等不同操作，
+每个按钮绑定自己的事件。宿主按按钮的实际位置派发，避免一次点击同时触发按钮和弹窗两个处理器。
+
+Web Client 和 AgentServer 共用 [Modal 组件定义](../../../../../../../../resources/extensions_v2/webui/components/modal.json)。
+其中 `footer` 允许组件数组。前端把数组中的节点归入 `contentGroups.footer`，交给已有的组件渲染器。
+AgentServer 按同一份规则校验节点和定位事件来源。正文和底栏即使都包含一个保存按钮，也能通过各自的节点路径区分。
+底栏的可选形式和事件约定见 S_17 第 4.28 节。
+
+### 应用入口页的浮层
+
+[应用入口页](../../react/WebUIEntryHost.tsx) 使用原生对话框隔离工作台。浏览器会阻止用户操作对话框外的内容，
+包括 Ant Design 默认挂到 `document.body` 的下拉菜单和弹窗。入口宿主通过 `getPopupContainer` 将浮层挂到当前对话框内，
+使用户可以操作浮层，同时保持工作台不可交互。其他槽位的挂载容器不变。
+
+入口页会拦截键盘事件，因此 Ant Design 在 `window` 上注册的监听器收不到 Esc。
+入口页中的弹窗需要提供可点击的退出方式。交互边界见 [S_01](../specs/S_01_components.md)。
+
 ## 验证入口
+
+### 弹窗、底栏与应用入口
+
+| 验证场景 | 观察结果 |
+| --- | --- |
+| 普通页面的确认与取消 | 插件可在确认后保持弹窗打开或关闭。取消按钮、关闭按钮、遮罩和 Esc 均可发出取消请求。 |
+| 编辑与二次确认 | 继续编辑时保留插件回填的草稿，放弃修改后恢复原值。模拟保存失败后可原地重试。 |
+| 自定义底栏 | 每次点击只触发对应按钮的操作，正文和底栏的事件来源可区分。 |
+| 显示与生命周期 | 按钮文字随界面语言切换。断连时弹窗隐藏，重绘或隐藏不会额外发出取消请求。 |
+| 应用入口页 | Select、TreeSelect、Dropdown 的选项可点击，Modal 可点击确认和关闭。入口可清空和重新打开，工作台快捷键保持隔离。 |
+
+浏览器验证使用 Chrome 159。编辑流程使用临时页内插件和经测试通道连接的 Python `WebUIRuntime`，
+入口页使用模拟 WebSocket。验证未覆盖真实登录服务、Gateway 转发和持久化写入。
+
+仓库内的自动化回归覆盖组件和事件清单、属性白名单、正文与底栏的节点定位、无效输入和重绘行为。
+Node.js 24 的七组 WebUI 测试通过 943 项，Python 3.11 的 WebUI 与插件包槽位测试通过 748 项。
 
 ### 2026-11-03 组件接口修复
 

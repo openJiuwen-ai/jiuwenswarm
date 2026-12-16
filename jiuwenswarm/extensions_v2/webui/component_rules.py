@@ -7,14 +7,14 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
 from jiuwenswarm.extensions_v2.webui.constants import MAX_LIST_ITEMS, MAX_PROP_DEPTH, MAX_TEXT_BYTES, WEBUI_RESOURCES
 from jiuwenswarm.extensions_v2.webui.appearance import PREFERENCE
 from jiuwenswarm.extensions_v2.webui.icon_whitelist_generated import WEBUI_ICON_NAMES
-from jiuwenswarm.extensions_v2.webui.models import effective_render_props
+from jiuwenswarm.extensions_v2.webui.models import RenderNode, effective_render_props
 
 
 def token(*values: str) -> dict[str, Any]:
@@ -64,7 +64,15 @@ _FILE_NODE: dict[str, Any] = obj({
     "loaded": BOOL, "truncated": BOOL,
 }, "key", "title", "path", "kind")
 
-_CHECKBOX = json.loads(WEBUI_RESOURCES.joinpath("components", "checkbox.json").read_text(encoding="utf-8"))
+
+def _load_component_rule(filename: str) -> dict[str, Any]:
+    rule = json.loads(WEBUI_RESOURCES.joinpath("components", filename).read_text(encoding="utf-8"))
+    rule["children"] = rule.pop("allowChildren")
+    return rule
+
+
+_CHECKBOX = _load_component_rule("checkbox.json")
+_MODAL = _load_component_rule("modal.json")
 
 # The same rule vocabulary as catalog/types.ts, without UI adapters or callbacks.
 COMPONENT_RULES: dict[str, dict[str, Any]] = {
@@ -101,6 +109,7 @@ COMPONENT_RULES: dict[str, dict[str, Any]] = {
         "ui.press_enter": VALUE_TEXT,
     }},
     _CHECKBOX["name"]: _CHECKBOX,
+    _MODAL["name"]: _MODAL,
     "Switch": {"props": {
         "checked": BOOL, "defaultChecked": BOOL, "loading": BOOL, "disabled": BOOL,
         "preference": PREFERENCE,
@@ -265,8 +274,6 @@ def check_value(rule: Mapping[str, Any], value: Any, *, depth: int = 0) -> bool:
         if not isinstance(value, (list, tuple)) or len(value) > MAX_LIST_ITEMS:
             return False
         if kind == "nodes":
-            from jiuwenswarm.extensions_v2.webui.models import RenderNode
-
             return all(isinstance(item, RenderNode) for item in value)
         return all(check_value(rule["item"], item, depth=depth + 1) for item in value)
     if kind in ("object", "record"):
@@ -281,6 +288,21 @@ def check_value(rule: Mapping[str, Any], value: Any, *, depth: int = 0) -> bool:
         return (not (set(value) - fields.keys()) and set(rule["required"]) <= value.keys()
                 and all(check_value(fields[key], item, depth=depth + 1) for key, item in value.items()))
     return False
+
+
+def node_prop_children(node: RenderNode, name: str) -> Sequence[RenderNode]:
+    """Return direct node arrays only at positions declared by the component rule."""
+    value = node.props.get(name)
+    if not isinstance(value, (list, tuple)):
+        return ()
+    rule = COMPONENT_RULES[node.component]["props"].get(name)
+    if not rule:
+        return ()
+    if rule["kind"] == "nodes" or (
+        rule["kind"] == "union" and any(choice["kind"] == "nodes" for choice in rule["choices"])
+    ):
+        return value
+    return ()
 
 
 def _unique(values: list[Any]) -> bool:

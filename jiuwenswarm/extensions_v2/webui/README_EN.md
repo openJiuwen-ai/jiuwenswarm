@@ -15,7 +15,7 @@ RenderNode(
 )
 ```
 
-Declaring a component does not enable its browser renderer. Plugin validation covers 22 catalog components (including `Avatar`, `FileTree`, `FilePreview`, `Dropdown` and `Icon`).
+Declaring a component does not enable its browser renderer. See S_17 for the AgentServer component list (including `Avatar`, `FileTree`, `FilePreview`, `Dropdown` and `Icon`).
 See the [component contract](../../channels/web/frontend/src/features/webui/docs/specs/S_01_components.md).
 
 All browser interactions use `webui.dispatch`. The host takes the node path and revision from the displayed instance:
@@ -73,6 +73,22 @@ Click the label or focus the checkbox and press Space to send the new boolean in
 When the plugin supplies `checked`, it must render again with the new value to update the check mark.
 Page plugins should render the current value each time they receive `ui.ready`. Omit `checked` to let AntD manage
 the state for the lifetime of the mounted control. Set `disabled=True` to disable it. Omit `events` to skip notifications.
+
+Page and AgentServer plugins can show a `Modal` by setting `open` to true. Supply an optional localized
+`title` and put the body in the node's `children`. The default buttons follow the interface language.
+OK triggers `ui.ok`. Cancel, the close button, a mask click and Escape trigger `ui.cancel`. Both send empty
+`data` objects. To close the dialog, render again with `open` set to false or remove the node.
+Without a cancel handler, even the close button leaves the dialog open. In `application.entry`, provide a clickable
+way to close the dialog because the entry intercepts keyboard events before Escape can reach AntD.
+
+Omit `footer` for the default buttons and use `okText` and `cancelText` for localized labels.
+`confirmLoading` also blocks cancellation. To keep cancellation available, set only `okButtonProps.loading`.
+Use `null` in a page plugin or `None` in Python to remove the footer. To replace the default buttons, pass
+a list of component nodes in `props.footer`. Each custom Button sends its own `ui.click` without an extra
+`ui.ok` or `ui.cancel` from the Modal.
+
+To confirm before discarding edits, keep the draft from Input's `ui.change` and show a second Modal.
+In slots that rebuild the tree, pass the latest draft back as the Input's `value` on each render.
 
 Declare a switch as follows:
 
@@ -169,7 +185,7 @@ Disabled tabs and disconnected sessions cannot switch, and tab content also coun
 
 Legacy action components and legacy event names (`ui.press`, `ui.toggle`, `ui.input`) are removed:
 nodes only accept catalog components, and interactions are declared through `events` with `ui.click`,
-`ui.change`, `ui.press_enter`, `ui.select`, `ui.search` and `ui.clear`.
+`ui.change`, `ui.press_enter`, `ui.select`, `ui.search`, `ui.clear`, `ui.ok` and `ui.cancel`.
 Handlers read event data from `payload["data"]`; action declarations are no longer supported.
 Downstream frames use schema_version=1.
 

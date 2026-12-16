@@ -1,4 +1,5 @@
 import checkboxRule from '@webui-resources/components/checkbox.json';
+import modalRule from '@webui-resources/components/modal.json';
 import { createCatalog, type WebUIComponentRule } from './types.ts';
 import { basicComponentRules } from './components/basic.ts';
 import { webUISlots } from './slots.ts';
@@ -29,9 +30,30 @@ import { applicationSurfaceRule } from './components/applicationSurface.ts';
 export const componentCatalog = createCatalog({
   components: [
     ...basicComponentRules,
-    inputRule, checkboxRule as WebUIComponentRule, switchRule, selectRule, treeSelectRule,
-    sliderRule, tabsRule, emptyRule, imageRule, dividerRule, cardRule, tagRule, panelRule, fileTreeRule, filePreviewRule,
-    iframeRule, avatarRule, formRule, formItemRule, dropdownRule, iconRule, mediaSurfaceRule, fileImportRule,
+    inputRule,
+    checkboxRule as WebUIComponentRule,
+    modalRule as WebUIComponentRule,
+    switchRule,
+    selectRule,
+    treeSelectRule,
+    sliderRule,
+    tabsRule,
+    emptyRule,
+    imageRule,
+    dividerRule,
+    cardRule,
+    tagRule,
+    panelRule,
+    fileTreeRule,
+    filePreviewRule,
+    iframeRule,
+    avatarRule,
+    formRule,
+    formItemRule,
+    dropdownRule,
+    iconRule,
+    mediaSurfaceRule,
+    fileImportRule,
     applicationSurfaceRule,
   ],
   slots: webUISlots,

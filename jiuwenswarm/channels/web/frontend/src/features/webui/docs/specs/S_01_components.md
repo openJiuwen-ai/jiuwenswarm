@@ -8,7 +8,7 @@
 宿主负责插槽位置、基础留白、主题与生命周期；插件通过已开放的 AntD 组件属性及原生布局属性声明具体页面样式。宿主负责通用白名单校验和属性适配，不增加登录页面专用的样式分支。
 目录登记与页面渲染是独立职责；登记规则不等于已启用对应组件或槽位。
 
-`componentCatalog` 声明 Box、Text、Button、Input、Checkbox、Switch、Select、TreeSelect、Slider、Tabs、
+`componentCatalog` 声明 Box、Text、Button、Input、Checkbox、Modal、Switch、Select、TreeSelect、Slider、Tabs、
 Empty、Avatar、Image、Divider、Card、Tag、Panel、FileTree、FilePreview、Iframe、Form、Form.Item、Dropdown、Icon、MediaSurface、FileImport。字段、默认值、必填与事件数据统一遵循
 [S_17 Props 权威规约](../../../../../../../../extensions_v2/docs/specs/S_17_webui-component-props.md)。
 [`catalog/components/`](../../catalog/components/) 和后端规则是该规范的实现；本文维护运行与交互不变量，不复制完整属性表。
@@ -36,7 +36,11 @@ Empty、Avatar、Image、Divider、Card、Tag、Panel、FileTree、FilePreview�
   可选 destroyOnHidden 直接传给 AntD；插件可声明 true，在关闭时销毁菜单，重新展开时不保留先前的焦点高亮。
   可选 placement 使用 AntD 的 12 种非 Center 方位；可选 align 复用其锚点对齐，points 为两个 tl/tc/tr/cl/cc/cr/bl/bc/br，依次指定菜单与触发器的锚点，offset 为可选的两个有界数值（-128 到 128px）。
   右上方示例为 placement=topLeft、align.points=[bl,tr]、align.offset=[0,0]，将菜单左下角对齐头像触发器右上角。上述字段直接传给 AntD，不增加位置别名或自定义定位算法。
-- application.entry 始终保留消费者，首次欢迎 ui.ready 仍只按首访触发。有效 render 可随时显示，clear 关闭当前视图后可重入，渲染失败保持全屏错误；原生 modal dialog 和 inert 阻止底层交互。内容区铺满视口，宽度、背景和留白由插件的 Box 控制。
+- `application.entry` 在首次访问时发送欢迎页的 `ui.ready`。宿主持续接收入口内容，收到有效渲染帧时显示入口，
+  收到 `clear` 时关闭，后续有效帧可再次打开。渲染失败时保留全屏错误视图。
+  - 入口占满视口，插件通过 Box 控制内容宽度、背景和留白。
+  - 入口内的下拉菜单和弹窗挂载在当前原生对话框内，可以接收点击和焦点。
+  - 入口打开时，原生对话框与 `inert` 阻止用户操作工作台。入口拦截键盘事件，内层 Modal 无法通过 Esc 请求取消。
 - application.sidebar.footer 是应用级 list 槽位，不依赖聊天 session；最多显示 3 个实例，优先显示有效帧，在左侧图标栏底部排列，每个实例最大宽度与侧栏一致、最大高度为 48px，超出内容由实例自身裁剪，宿主为底部保留 12px 间距。侧栏导航区高度不足时独立滚动，footer 位于该滚动区之外，始终完整显示。
 - application.background 是 Gateway 应用级单实例槽位，只接受 MediaSurface 根（槽位规则 strictRoot）。WebUIBackgroundHost 在应用根部全窗口底层挂载该槽位，不接收输入与焦点；宿主策略与消息协议见 [Gateway S_07](../../../../../../../../gateway/extensions_v2/docs/specs/S_07_media-surface.md)。
 - `application.splash` 只接受 MediaSurface 根，由 WebUISplashGate 播放。每个启动标识最多自动尝试一次，门控开放前 `application.entry` 对话框不弹出。优先使用本轮 WebUI 发布清单，按 `order`、包 ID、视图 ID 升序选取第一项。只有未选中 WebUI 开场时才使用 Gateway 的有效提供者列表，保留停用、自定义顺序和无自定义时的配色优先规则，只取第一项。原有手动预览与主题规则不变。
@@ -63,7 +67,7 @@ Box provides bounded dimensions, padding, background-image fitting and explicit 
 槽位重渲染策略影响 replace 语义：`application.menu.main`、`task.function.main` 与 `conversation.panel.right` 使用 `keep-mounted`，实例存活期内新帧保留仍然匹配的组件；其余槽位默认整树重建。下文“合法 replace 重新初始化/重置”的通用规则适用于 rebuild 槽位。`keep-mounted` 中的独立 Input 按 [S_17](../../../../../../../../extensions_v2/docs/specs/S_17_webui-component-props.md#44-input) 判断字段是否变化。需要由服务端决定跨帧值时，使用受控属性并处理对应事件。
 
 - C-01：`createCatalog` 拒绝重复组件、重复槽位、未声明的默认属性和白名单之外的组件事件。
-- C-02：组件事件白名单为 ui.click、ui.change、ui.press_enter、ui.search、ui.clear、ui.select。
+- C-02：组件事件白名单为 ui.click、ui.change、ui.press_enter、ui.search、ui.clear、ui.select、ui.ok、ui.cancel。
   组件只能声明自身规则中的事件，不因事件名在白名单中就自动支持该事件。
 - C-03：`checkPropValue(rule, value, limits, depth?)` 校验单项属性或事件数据，合法时返回 `null`，
   非法时返回字符串；它不执行组件 `validate`、`prepare`，也不发送请求。
@@ -180,6 +184,10 @@ Box provides bounded dimensions, padding, background-image fitting and explicit 
   传入 checked 时以插件最新帧为准，省略时由 AntD 管理当前挂载期间的勾选状态。
   禁用或断连时不可操作。仅为绑定的 ui.change 发送用户操作后的布尔值，未绑定不额外禁用。
   页内视图随界面语言重新挂载时，插件在 ui.ready 中决定重新绘制的值。
+- C-36：插件通过 `open` 控制 Modal 的显隐。用户操作只触发已绑定的回调，弹窗不会自行关闭。
+  - 默认按钮触发 Modal 的 `ui.ok` 或 `ui.cancel`。自定义底栏按钮只触发自己的 `ui.click`。
+  - 父内容停用或连接断开时，弹窗隐藏，正文和底栏停止交互。重绘、隐藏和卸载均不触发确定或取消。
+  - 显示条件恢复后按插件当前声明渲染。组件重建与状态保留遵循所在槽位的规则。
 
 例如 Input 的 `ui.change` 接受 `{value: "北京", isComposing: false}`，
 缺少 `isComposing` 或传入额外字段时，事件数据规则返回错误。
