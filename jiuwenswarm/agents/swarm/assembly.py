@@ -201,6 +201,23 @@ def _with_project_skill_dirs(member_spec: Any, skills_dirs: list[str]) -> Any:
     return member_spec.model_copy(update={"rails": rails})
 
 
+_TASK_REVISION_PROMPT = {
+    "cn": (
+        "用户明确改变已有任务的目标、约束（如预算）或验收标准时，主动同步任务看板。"
+        "用 view_task 核对受影响的任务，调用 update_task 沿用原 task_id，"
+        "在 content 中保留仍有效的要求并写入新要求，必要时修改 title，用 change_note 简述变化。"
+        "核对更新结果，失败时说明原因。私信不能替代看板更新。仅询问进度或重复原要求时无需修改。"
+    ),
+    "en": (
+        "When the user changes an existing task's goal, constraints (such as budget), or acceptance criteria, "
+        "update the board proactively. Check affected tasks with view_task and call update_task with the original "
+        "task_id. Keep valid requirements alongside the new ones in content, revise title if needed, and summarize "
+        "the change in change_note. Check the result and report any failure. A private message alone does not "
+        "update the board. Skip edits for progress queries or unchanged requirements."
+    ),
+}
+
+
 def _merge_team_prompt(existing: str | None, expert_prompt: str) -> str:
     """Append an expert prompt without discarding an existing Team prompt."""
     return "\n\n".join(
@@ -779,6 +796,13 @@ def enrich_team_spec_for_swarm(
         else:
             _apply_agent_group(spec, agent_group_name, agent_group_package)
             base.memory_experts = tuple(spec.metadata.pop("memory_experts", ()))
+
+    if "leader" in spec.agents and not _is_design_team_mode(mode):
+        revision_prompt = _TASK_REVISION_PROMPT["en" if spec.language == "en" else "cn"]
+        if revision_prompt not in (spec.leader.prompt or ""):
+            spec.leader = spec.leader.model_copy(
+                update={"prompt": _merge_team_prompt(spec.leader.prompt, revision_prompt)}
+            )
 
     project_skills_dirs = get_project_skills_dirs(project_dir)
     if project_skills_dirs:
