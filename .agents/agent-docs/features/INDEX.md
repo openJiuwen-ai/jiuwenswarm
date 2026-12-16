@@ -283,6 +283,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261210_1135_eval-mode-assembly-trim](F_20261210_1135_eval-mode-assembly-trim.md) | F | 评测模式装配裁剪（复用 JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY） | kdgmpw | 无独立 D：按用户确认的三项决策实施：复用 JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY、激进裁剪、三模式覆盖；无独立设计文档。 |
+| [F_20261216_1439_normal-file-tools](F_20261216_1439_normal-file-tools.md) | F | normal 补充文件编辑与搜索工具 | MengHan18 | 无独立 D：用户明确授权在最新 releases/0.2.10 的 normal 模式补充四个现有文件工具，不另建方案。 |
 
 <a id="module-jiuwenswarm-agents-harness-team"></a>
 
@@ -621,6 +622,7 @@ generated: true
 | [F_20261210_1702_request-time-runtime-attachment](F_20261210_1702_request-time-runtime-attachment.md) | F | 用户请求时间移入运行时附件 | yanzhijun | 无独立 D：用户直接指定此次提示词投影调整，未单独建立设计文档。 |
 | [F_20261213_1214_first-turn-read-dedup](F_20261213_1214_first-turn-read-dedup.md) | F | 首轮会话读取、共享工具注册与项目记忆 Git 查询去重 | kdgmpw | 无独立 D：沿用现有生命周期、注册互斥与项目记忆契约，合并重复读取和相邻的注册锁申请，无独立设计。 |
 | [F_20261214_2023_normal-evaluation](F_20261214_2023_normal-evaluation.md) | F | Normal 一次性评测与并发开销优化 | kdgmpw | 无独立 D：用户明确要求在现有评测开关下实现一次性 Normal 会话，沿用已实测的优化方案。 |
+| [F_20261216_1439_normal-file-tools](F_20261216_1439_normal-file-tools.md) | F | normal 补充文件编辑与搜索工具 | MengHan18 | 无独立 D：用户明确授权在最新 releases/0.2.10 的 normal 模式补充四个现有文件工具，不另建方案。 |
 
 <a id="module-jiuwenswarm-server-runtime-marketplace"></a>
 

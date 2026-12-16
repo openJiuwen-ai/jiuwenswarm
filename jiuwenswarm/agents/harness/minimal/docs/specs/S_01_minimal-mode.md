@@ -16,7 +16,7 @@ files:
 
 # normal 服务端评测运行契约
 
-修订日期为 2026-12-14。
+修订日期为 2026-12-16。
 
 ## 范围与边界
 
@@ -25,7 +25,7 @@ files:
 ## 不变量
 
 1. `normal` 与 `agent`、`team` 并列，`work_mode` 和 Plan 状态不改变其路由。服务端将旧请求或会话元数据中的 `minimal` 归一为 `normal`。评测模式不再按通道拦截，Web 对话、会话创建、会话切换均按同一模式解析处理。此模式不提供自定义 Agent 定义、Team、MCP、子 Agent 或额外后台任务管理工具。
-2. 系统提示词固定为 `You are JiuwenSwarm, an interactive coding agent that helps users understand, modify, and test software.`；模型只看到 bash、read_file、skill_tool。三项工具的参数结构与执行行为直接复用 SDK，不删参数或增加前台执行限制；Bash 保留既有 `run_in_background` 能力。Bash 说明按可用工具适配：允许 Shell 搜索及修改文件，保留工作目录、实际 Shell、路径引用、输出范围、针对性测试、并行与依赖顺序、超时、后台结果获取和避免长等待等必要指导，删除未提供工具的要求及冗长示例、通用 Git 工作流。read_file 的工具说明和 limit 参数说明也在本模式的 prompt.py 中维护，强调按需读取、通过 Bash 搜索；skill_tool 说明强调按已知名称读取技能，已有附件正文直接使用，缺失或需要刷新时才重新读取，通过 relative_file_path 获取补充文件或子技能。说明覆盖只作用于 minimal 的工具实例；read_file 的绝对行号、按需分页和图片限制修复继续使用公共 SDK 实现，两个图片输入开关均为 True。
+2. 系统提示词固定为 `You are JiuwenSwarm, an interactive coding agent that helps users understand, modify, and test software.`；基础工具为 bash、read_file、edit_file、glob、write_file，AgentServer 在非 Windows 系统上额外提供 grep；非评测态额外提供 skill_tool。工具的参数结构与执行行为直接复用 SDK，不删参数或增加前台执行限制；Bash 保留既有 `run_in_background` 能力。Bash 说明按可用工具适配：通过 grep 搜索内容（Windows 使用 bash）、glob 定位文件、edit_file 编辑和 write_file 新建文件，Bash 用于构建、测试、Git 及其他 Shell 操作；保留工作目录、实际 Shell、路径引用、输出范围、针对性测试、并行与依赖顺序、超时、后台结果获取和避免长等待等必要指导，删除未提供工具的要求及冗长示例、通用 Git 工作流。read_file 的工具说明和 limit 参数说明也在本模式的 prompt.py 中维护，强调按需读取、通过 grep 搜索内容（Windows 使用 bash）和 glob 定位文件；skill_tool 说明强调按已知名称读取技能，已有附件正文直接使用，缺失或需要刷新时才重新读取，通过 relative_file_path 获取补充文件或子技能。说明覆盖只作用于 minimal 的工具实例；read_file 的绝对行号、按需分页和图片限制修复继续使用公共 SDK 实现，两个图片输入开关均为 True。
 3. 用户任务保持原文。选中 Skill 经启用状态校验后，完整读取 SKILL.md，包括 YAML；以 `<skill>`、`<name>`、`<path>` 和英文用途说明组成补充 user 消息，位于本轮任务之后。多个 Skill 合成一条补充消息，本轮工具循环只加入一次。未选中的全量技能目录不注入。
    附件由宿主在调用模型前组装，不经过 skill_tool。模型随后调用 skill_tool 读取的内容作为普通 tool 消息进入下一次请求，不自动转成附件；该工具不提供按任务搜索全局技能的能力。
 4. cwd、平台及实际 shell 选择说明经现有环境 attachment 提供。沙箱启用但不可用时失败，不回落宿主执行。会话绑定项目根后，后续请求不能静默换根；允许根内 cwd。
@@ -39,7 +39,7 @@ files:
 
 ## 接口与状态
 
-`JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY=1` 独立控制裁剪。开启时，`normal` 暴露 `bash` 和 `read_file`，保留原有图片读取、显式 Skill 附件、上下文压缩与流式事件。权限审批在创建会话和切换模型时均跳过。开关关闭时额外提供 `skill_tool`，并按配置装配权限审批。
+`JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY=1` 独立控制裁剪。开启时，`normal` 暴露当前平台的基础工具，保留原有图片读取、显式 Skill 附件、上下文压缩与流式事件。权限审批在创建会话和切换模型时均跳过。开关关闭时额外提供 `skill_tool`，并按配置装配权限审批。
 
 评测态 Normal 使用一次性会话，整轮跳过历史写入、检查点和恢复。输入校验仍在推理前执行。工具结果在同轮内回填，最终回复和用量通过实时响应交付。新一条用户消息需要新的会话。
 

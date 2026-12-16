@@ -237,18 +237,27 @@ class _FakeTool:
         self.card = _FakeCard()
 
 
-def test_minimal_tools_drop_skill_tool_in_eval_mode(monkeypatch):
+@pytest.mark.parametrize(("platform", "search_tool", "base_count"), [("nt", "bash", 5), ("posix", "grep", 6)])
+def test_minimal_tools_drop_skill_tool_in_eval_mode(monkeypatch, platform, search_tool, base_count):
+    monkeypatch.setattr(minimal_module, "os", SimpleNamespace(name=platform))
     monkeypatch.setattr(minimal_module, "BashTool", _FakeTool)
     monkeypatch.setattr(minimal_module, "ReadFileTool", _FakeTool)
     monkeypatch.setattr(minimal_module, "SkillTool", _FakeTool)
+    monkeypatch.setattr(minimal_module, "EditFileTool", _FakeTool)
+    monkeypatch.setattr(minimal_module, "GrepTool", _FakeTool)
+    monkeypatch.setattr(minimal_module, "GlobTool", _FakeTool)
+    monkeypatch.setattr(minimal_module, "WriteFileTool", _FakeTool)
 
     monkeypatch.delenv(EVAL_ENV, raising=False)
     full = minimal_module._build_session_tools(object(), lambda: [])
     monkeypatch.setenv(EVAL_ENV, "1")
     trimmed = minimal_module._build_session_tools(object(), lambda: [])
 
-    assert len(full) == 3
-    assert len(trimmed) == 2
+    assert len(full) == base_count + 1
+    assert len(trimmed) == base_count
+    for tools in (full, trimmed):
+        assert f"{search_tool} for content search" in tools[0].card.description
+        assert f"Use {search_tool} for content searches" in tools[1].card.description
 
 
 def test_eval_disables_smart_permission_during_session_preparation(monkeypatch):
