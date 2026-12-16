@@ -1435,3 +1435,302 @@ async def test_image_rejection_reports_error_without_retry(
     with pytest.raises(RuntimeError, match=error):
         await image_nodes._require_image(prompt="portrait", stem="bride", reference_images=[str(photo)])
     assert calls == [[str(photo.resolve())]]
+
+
+def test_remove_user_audio_reference_clears_metadata_node_and_brief_slot(tmp_path: Path) -> None:
+    from jiuwenswarm.server.runtime.designer.user_references import (
+        remove_user_references,
+        user_reference_audio_path,
+    )
+
+    song = tmp_path / "bgm-15s.mp3"
+    song.write_bytes(b"ID3" + b"\0" * 64)
+    refs = normalize_user_references(
+        [{"kind": "audio", "path": str(song), "filename": "bgm-15s.mp3", "mime_type": "audio/mpeg"}],
+        dest_dir=tmp_path / "refs",
+    )
+    graph = attach_user_references_to_graph(
+        {
+            "nodes": [
+                {"id": "n_brief", "type": "text", "config": {"role": "brief", "inputs": []}},
+                {
+                    "id": "n_music",
+                    "type": "audio",
+                    "config": {"role": "music", "pipeline": "music", "inputs": ["n_brief"]},
+                },
+            ],
+            "edges": [],
+            "metadata": {},
+        },
+        refs,
+    )
+    assert user_reference_audio_path(graph) is not None
+    assert any(node["id"] == "n_ref_01" for node in graph["nodes"])
+    brief = next(node for node in graph["nodes"] if node["id"] == "n_brief")
+    assert brief["config"]["user_reference_ids"] == ["ref_01"]
+    assert "bgm-15s.mp3" in str(brief["config"]["director_task"])
+
+    removed = remove_user_references(graph, ref_ids={"ref_01"})
+
+    assert removed == ["ref_01"]
+    assert graph["metadata"]["user_references"] == []
+    assert graph["metadata"]["user_reference_nodes"] == []
+    assert not any(str(node["id"]).startswith("n_ref_") for node in graph["nodes"])
+    assert "user_reference_ids" not in brief["config"]
+    assert "User attached reference media" not in str(brief["config"].get("director_task") or "")
+    assert not any(
+        "n_ref_01" in [str(item) for item in (node["config"].get("inputs") or [])]
+        for node in graph["nodes"]
+    )
+    assert user_reference_audio_path(graph) is None
+
+
+def test_removing_first_reference_keeps_surviving_node_and_edges(tmp_path: Path) -> None:
+    from jiuwenswarm.server.runtime.designer.user_references import remove_user_references
+
+    audio = tmp_path / "bgm.mp3"
+    audio.write_bytes(b"ID3" + b"\0" * 64)
+    photo = tmp_path / "girl.png"
+    photo.write_bytes(_png_bytes())
+    refs = normalize_user_references(
+        [
+            {"kind": "audio", "path": str(audio), "filename": "bgm.mp3", "mime_type": "audio/mpeg"},
+            {"kind": "image", "path": str(photo), "filename": "girl.png", "mime_type": "image/png"},
+        ],
+        dest_dir=tmp_path / "refs",
+    )
+    graph = attach_user_references_to_graph(
+        {
+            "nodes": [
+                {"id": "n_brief", "type": "text", "config": {"role": "brief", "inputs": []}},
+                {"id": "n_character", "type": "image", "config": {"role": "character", "inputs": []}},
+            ],
+            "edges": [],
+            "metadata": {},
+        },
+        refs,
+    )
+
+    remove_user_references(graph, ref_ids={"ref_01"})
+
+    ref_nodes = [node for node in graph["nodes"] if str(node.get("id") or "").startswith("n_ref_")]
+    assert [node["id"] for node in ref_nodes] == ["n_ref_02"]
+    assert ref_nodes[0]["config"]["user_reference_id"] == "ref_02"
+    assert ref_nodes[0]["label"] == "Reference 2: girl.png"
+    assert graph["metadata"]["user_reference_nodes"] == ["n_ref_02"]
+    assert [item["id"] for item in graph["metadata"]["user_references"]] == ["ref_02"]
+    assert "e_n_ref_02_n_brief" in {edge["id"] for edge in graph["edges"]}
+    assert not any(edge["source"] == "n_ref_01" for edge in graph["edges"])
+    brief = next(node for node in graph["nodes"] if node["id"] == "n_brief")
+    assert brief["config"]["user_reference_ids"] == ["ref_02"]
+    assert brief["config"]["inputs"] == ["n_ref_02"]
+
+
+def test_save_graph_drops_removed_reference_and_does_not_reattach(
+    tmp_path: Path, designer_store: DesignerGraphStore
+) -> None:
+    import json
+
+    from jiuwenswarm.common.schema.designer_graph import SCHEMA_VERSION
+    from jiuwenswarm.server.runtime.designer.user_references import user_reference_audio_path
+
+    song = tmp_path / "bgm.mp3"
+    song.write_bytes(b"ID3" + b"\0" * 64)
+    refs = normalize_user_references(
+        [{"kind": "audio", "path": str(song), "filename": "bgm.mp3", "mime_type": "audio/mpeg"}],
+        dest_dir=tmp_path / "refs",
+    )
+    graph = attach_user_references_to_graph(
+        {
+            "schema_version": SCHEMA_VERSION,
+            "graph_id": "graph_ref_remove",
+            "project_id": "proj_ref_remove",
+            "title": "ref remove",
+            "nodes": [
+                {"id": "n_brief", "type": "text", "config": {"role": "brief", "inputs": []}},
+                {
+                    "id": "n_music",
+                    "type": "audio",
+                    "config": {"role": "music", "pipeline": "music", "inputs": ["n_brief"]},
+                },
+            ],
+            "edges": [],
+            "metadata": {},
+        },
+        refs,
+    )
+    saved = designer_store.save_graph(graph)
+    assert saved["metadata"]["user_reference_nodes"] == ["n_ref_01"]
+
+    incoming = json.loads(json.dumps(saved))
+    incoming["nodes"] = [node for node in incoming["nodes"] if node["id"] != "n_ref_01"]
+    incoming["edges"] = [edge for edge in incoming["edges"] if edge["source"] != "n_ref_01"]
+    incoming["metadata"]["user_references"] = []
+    incoming["metadata"]["user_reference_nodes"] = []
+    incoming["updated_at"] = int(saved["updated_at"]) + 1
+    resaved = designer_store.save_graph(incoming)
+
+    assert resaved["metadata"]["user_references"] == []
+    assert resaved["metadata"]["user_reference_nodes"] == []
+    assert not any(node["id"] == "n_ref_01" for node in resaved["nodes"])
+    assert not any(edge["source"] == "n_ref_01" for edge in resaved["edges"])
+    assert user_reference_audio_path(resaved) is None
+    brief = next(node for node in resaved["nodes"] if node["id"] == "n_brief")
+    assert "user_reference_ids" not in brief["config"]
+    assert "n_ref_01" not in (brief["config"].get("inputs") or [])
+
+
+@pytest.fixture()
+def mixed_uploads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, designer_store: DesignerGraphStore):
+    from jiuwenswarm.common.schema.designer_graph import SCHEMA_VERSION
+    from jiuwenswarm.server.runtime.gateway_adapter import designer_adapter as adapter
+
+    monkeypatch.setattr(adapter, "_store", designer_store)
+    audio = tmp_path / "bgm.mp3"
+    audio.write_bytes(b"ID3" + b"\0" * 64)
+    photo = tmp_path / "girl.png"
+    photo.write_bytes(_png_bytes())
+    refs = normalize_user_references(
+        [
+            {"kind": "audio", "path": str(audio), "filename": "bgm.mp3", "mime_type": "audio/mpeg"},
+            {"kind": "image", "path": str(photo), "filename": "girl.png", "mime_type": "image/png"},
+        ],
+        dest_dir=tmp_path / "refs",
+    )
+    graph = attach_user_references_to_graph(
+        {
+            "schema_version": SCHEMA_VERSION,
+            "graph_id": "graph_ref_patch_remove",
+            "project_id": "proj_ref_patch_remove",
+            "title": "ref patch remove",
+            "nodes": [
+                {"id": "n_brief", "type": "text", "config": {"role": "brief", "inputs": []}},
+                {"id": "n_character", "type": "image", "config": {"role": "character", "inputs": []}},
+            ],
+            "edges": [],
+            "metadata": {},
+        },
+        refs,
+    )
+    saved = designer_store.save_graph(graph)
+    assert [node["id"] for node in saved["nodes"] if str(node["id"]).startswith("n_ref_")] == [
+        "n_ref_01",
+        "n_ref_02",
+    ]
+
+    return saved
+
+
+@pytest.mark.parametrize("via_agent", [False, True])
+@pytest.mark.parametrize("removal", [
+    {"remove_node_ids": ["n_ref_01"]},
+    {"remove_node_ids": [{"id": "n_ref_01"}]},
+    {"remove_nodes": [{"id": "n_ref_01"}]},
+])
+def test_delete_and_edit_survivor_is_safe_to_retry(mixed_uploads, designer_store, via_agent, removal):
+    from types import SimpleNamespace
+
+    from jiuwenswarm.server.runtime.design.context import StoreNodeSpawner
+    from jiuwenswarm.server.runtime.gateway_adapter import designer_adapter as adapter
+
+    graph_id = mixed_uploads["graph_id"]
+    spawner = StoreNodeSpawner(designer_store, graph_id, lambda: SimpleNamespace(is_active=lambda: False))
+
+    def apply(patch):
+        if via_agent:
+            return spawner.apply_agent_graph_patch(graph_id, patch)
+        payload, error, code = adapter._patch_graph({"graph_id": graph_id, "patch": patch})
+        assert (error, code) == (None, None)
+        return payload["graph"]
+
+    patch = {
+        **removal,
+        "upsert_nodes": [{"id": "n_ref_02", "layout": {"x": 55, "y": 75}}],
+    }
+    for graph in (apply(patch), apply(patch), designer_store.get_graph(graph_id)):
+        assert [r["id"] for r in graph["metadata"]["user_references"]] == ["ref_02"]
+        assert graph["metadata"]["user_reference_nodes"] == ["n_ref_02"]
+        survivor = next(n for n in graph["nodes"] if n["id"] == "n_ref_02")
+        assert survivor["config"]["user_reference_id"] == "ref_02"
+        assert survivor["layout"]["x"] == 55
+        assert not any(n["id"] == "n_ref_01" for n in graph["nodes"])
+        assert any(e["source"] == "n_ref_02" and e["target"] == "n_brief" for e in graph["edges"])
+
+
+def test_stale_full_save_cannot_restore_removed_audio(mixed_uploads, designer_store):
+    from jiuwenswarm.server.runtime.gateway_adapter import designer_adapter as adapter
+
+    graph_id = mixed_uploads["graph_id"]
+    payload, error, _ = adapter._patch_graph(
+        {"graph_id": graph_id, "patch": {"remove_node_ids": ["n_ref_01"]}}
+    )
+    assert error is None
+    saved = payload["graph"]
+    # An old tab can have a newer wall clock after an unrelated local edit.
+    for timestamp in (1, saved["updated_at"] + 1000):
+        stale = {**mixed_uploads, "updated_at": timestamp}
+        _, error, code = adapter._save_graph({"graph": stale})
+        assert code == "BAD_REQUEST" and "Reload" in error
+        assert designer_store.get_graph(graph_id)["metadata"]["user_reference_nodes"] == ["n_ref_02"]
+    payload, error, _ = adapter._save_graph({"graph": mixed_uploads, "layout_only": True})
+    assert error is None
+    assert payload["graph"]["metadata"]["user_reference_nodes"] == ["n_ref_02"]
+    # A subsequent edit from a fresh graph must still succeed.
+    updated, error, _ = adapter._save_graph({"graph": {**saved, "title": "fresh"}})
+    assert error is None
+    assert updated["graph"]["title"] == "fresh"
+
+
+@pytest.mark.parametrize("canvas", [True, False])
+def test_deleting_portrait_keeps_scene_classification(tmp_path, designer_store, monkeypatch, canvas):
+    from jiuwenswarm.common.schema.designer_graph import SCHEMA_VERSION
+    from jiuwenswarm.server.runtime.gateway_adapter import designer_adapter as adapter
+
+    monkeypatch.setattr(adapter, "_store", designer_store)
+    paths = [tmp_path / "person.png", tmp_path / "place.png"]
+    for path in paths:
+        path.write_bytes(_png_bytes())
+    refs = normalize_user_references(
+        [{"kind": "image", "path": str(path), "filename": path.name} for path in paths],
+        dest_dir=tmp_path / "refs",
+    )
+    graph = attach_user_references_to_graph(
+        {
+            "schema_version": SCHEMA_VERSION, "graph_id": "two_images", "project_id": "p", "title": "Still",
+            "nodes": [
+                {"id": "n_brief", "type": "text", "config": {"role": "brief"}},
+                {"id": "n_character", "type": "image", "config": {"role": "character", "character_ids": ["c"]}},
+                {"id": "n_scene", "type": "image", "config": {"role": "scene", "setting_id": "s"}},
+            ],
+            "edges": [],
+            "metadata": {"script_analysis": {
+                "reference_reads": [
+                    {"slot": 1, "subject": "character", "character_id": "c"},
+                    {"slot": 2, "subject": "scene", "setting_id": "s"},
+                ],
+                "creative_intent": {"mode": "reference_led", "slots": [
+                    {"slot": 1, "node_id": "n_ref_01", "path": refs[0]["path"]},
+                    {"slot": 2, "node_id": "n_ref_02", "path": refs[1]["path"]},
+                ]},
+            }},
+        }, refs,
+    )
+    saved = designer_store.save_graph(graph)
+    if canvas:
+        saved["nodes"] = [n for n in saved["nodes"] if n["id"] != "n_ref_01"]
+        saved["edges"] = [e for e in saved["edges"] if e["source"] != "n_ref_01"]
+        saved["metadata"]["user_references"] = saved["metadata"]["user_references"][1:]
+        saved["metadata"]["user_reference_nodes"] = ["n_ref_02"]
+        payload, error, _ = adapter._save_graph({"graph": saved})
+    else:
+        payload, error, _ = adapter._patch_graph(
+            {"graph_id": saved["graph_id"], "patch": {"remove_node_ids": ["n_ref_01"]}}
+        )
+    assert error is None
+    reloaded = designer_store.save_graph(payload["graph"])
+    analysis = reloaded["metadata"]["script_analysis"]
+    assert analysis["reference_reads"] == [{"slot": 1, "subject": "scene", "setting_id": "s"}]
+    assert analysis["creative_intent"]["slots"] == [{"slot": 1, "node_id": "n_ref_02", "path": refs[1]["path"]}]
+    assert {e["target"] for e in reloaded["edges"] if e["source"] == "n_ref_02"} == {"n_brief", "n_scene"}
+    assert reloaded["metadata"]["user_references"][0]["subject"] == "scene"
+    assert "character_source_reference" not in next(n for n in reloaded["nodes"] if n["id"] == "n_character")["config"]
