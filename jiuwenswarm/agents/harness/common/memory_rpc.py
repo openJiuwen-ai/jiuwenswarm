@@ -580,7 +580,7 @@ async def handle_memory_toggle(
 
 
 def _update_mode_memory_config(mode: str, field: str, value: bool) -> None:
-    from jiuwenswarm.common.config import _load_yaml_round_trip, _dump_yaml_round_trip, _CONFIG_YAML_PATH
+    from jiuwenswarm.common.config import update_config
 
     if _is_code_mode(mode):
         target = "code"
@@ -593,12 +593,17 @@ def _update_mode_memory_config(mode: str, field: str, value: bool) -> None:
         )
         return
 
-    data = _load_yaml_round_trip(_CONFIG_YAML_PATH)
-    modes = data.setdefault("modes", {})
-    node = modes.setdefault(target, {})
-    memory = node.setdefault("memory", {})
-    memory[field] = value
-    _dump_yaml_round_trip(_CONFIG_YAML_PATH, data)
+    def _mutate(data: dict[str, Any]) -> dict[str, Any]:
+        modes = data.setdefault("modes", {})
+        node = modes.setdefault(target, {})
+        memory = node.setdefault("memory", {})
+        memory[field] = value
+        return data
+
+    # Route through the global write boundary: an unlocked load→mutate→dump
+    # races other config writers and the last dump silently drops every
+    # update written before it.
+    update_config(_mutate)
 
 
 async def handle_memory_open(
