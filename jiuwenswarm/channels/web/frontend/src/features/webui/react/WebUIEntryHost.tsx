@@ -122,7 +122,7 @@ export function WebUIEntryHost({
     latestInstance && latestInstance.state === 'active' && latestInstance.frame && !latestInstance.error && !latestInstance.renderFailure,
   );
   // A local entry that the slot host shows ends the first visit, as an entry the service accepted does.
-  const localEntryShown = Boolean(firstVisit && hasActiveTree && latestInstance?.page === 'view');
+  const localEntryShown = firstVisit && hasActiveTree && latestInstance?.page !== undefined;
   useLayoutEffect(() => {
     if (localEntryShown) markVisited();
   }, [localEntryShown]);

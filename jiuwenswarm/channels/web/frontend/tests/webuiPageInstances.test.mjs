@@ -1188,7 +1188,8 @@ test('an instance with a visibility condition follows the client preference with
 
 test('the welcome page is registered from the lab, opens the entry dialog, and its own button closes the dialog', async (t) => {
   const dom = installDom(t);
-  const runtime = createWebUIRuntime({ transport: createMockTransport(), catalog: componentCatalog });
+  const transport = createMockTransport({ connectionState: 'disconnected' });
+  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
   runtime.start();
   t.after(() => runtime.dispose());
   const source = `
@@ -1228,11 +1229,13 @@ export function register(registrar) {
   // The welcome view is notified like every view, and answers without drawing: the workspace starts without a dialog.
   assert.equal(dialog().hasAttribute('open'), false);
   assert.equal(entryCount(), 0);
+  assert.equal(dom.window.localStorage.getItem('workswarm.webui.entry.visited'), null);
 
   await open();
   await until(() => dialog().hasAttribute('open'), 'registering the welcome page opens the entry dialog');
   assert.equal(entryCount(), 1);
   assert.match(dialog().textContent, /Enter workspace/);
+  assert.equal(dom.window.localStorage.getItem('workswarm.webui.entry.visited'), '1');
   assert.equal(runtime.countOccupiedPlaces('', 'application.entry'), 1);
 
   await act(async () => buttonIn(dialog(), 'Enter workspace').click());
