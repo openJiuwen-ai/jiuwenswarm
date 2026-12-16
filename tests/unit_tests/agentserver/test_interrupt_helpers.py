@@ -447,7 +447,7 @@ def test_build_multi_questions_ignores_string_options():
     assert questions[0]["options"] == []
     assert questions[0]["text_input"] == {
         "enabled": True,
-        "placeholder": "请输入内容",
+        "placeholder": "请输入…",
         "required": True,
     }
 
@@ -524,7 +524,7 @@ def test_build_multi_questions_moves_other_into_text_input():
     assert [opt["label"] for opt in questions[0]["options"]] == ["A", "B"]
     assert questions[0]["text_input"] == {
         "enabled": True,
-        "placeholder": "也可输入其他内容",
+        "placeholder": "其他补充…",
         "required": False,
     }
 

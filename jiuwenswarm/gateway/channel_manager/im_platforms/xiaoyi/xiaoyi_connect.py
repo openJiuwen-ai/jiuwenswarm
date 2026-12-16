@@ -189,7 +189,7 @@ def _build_ask_user_command_payload(payload: dict[str, Any]) -> dict[str, Any]:
         # placeholder 为端侧输入框占位文案。
         question_out["text_input"] = {
             "enabled": True,
-            "placeholder": "请输入内容" if not options_out else "也可输入其他内容",
+            "placeholder": "请输入…" if not options_out else "其他补充…",
             "required": not options_out,
         }
         questions_out.append(question_out)

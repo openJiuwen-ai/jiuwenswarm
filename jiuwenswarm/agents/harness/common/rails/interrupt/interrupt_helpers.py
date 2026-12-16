@@ -1108,7 +1108,7 @@ def _is_other_option_label(label: str) -> bool:
 def _text_input_payload(options: list) -> dict:
     return {
         "enabled": True,
-        "placeholder": "也可输入其他内容" if options else "请输入内容",
+        "placeholder": "其他补充…" if options else "请输入…",
         "required": not options,
     }
 
