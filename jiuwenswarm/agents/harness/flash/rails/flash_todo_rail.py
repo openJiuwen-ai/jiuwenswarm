@@ -10,6 +10,7 @@ import logging
 import re
 import time
 from collections.abc import Sequence
+from contextvars import ContextVar
 from typing import Any, NamedTuple
 
 from openjiuwen.core.foundation.llm import ToolMessage
@@ -31,12 +32,18 @@ from openjiuwen.harness.tools.todo_store import (
 from jiuwenswarm.agents.harness.common.rails.task_execution_rail import (
     is_todo_close_nudge,
 )
-from jiuwenswarm.agents.harness.common.rails.todo_close_gate import TodoCloseGate
-from jiuwenswarm.agents.harness.common.skip_tool_compat import mark_skipped
+from jiuwenswarm.agents.harness.flash.rails.flash_close_gate import (
+    DeliveryReview, FlashCloseGate, delivery_query, review_delivery,
+)
+from jiuwenswarm.agents.harness.common.skip_tool_compat import mark_skipped, was_skipped
 from jiuwenswarm.agents.harness.common.tools.todo_resume import (
     is_persistent_todo,
+    get_todo_generation_token,
+    has_pending_step_resume,
     is_resume_user_query,
 )
+from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import get_turn_request
+from jiuwenswarm.agents.harness.flash.rails.flash_task_plan import FlashTaskPlan
 from jiuwenswarm.agents.harness.flash.prompt.content.todo import (
     _TODO_DISCIPLINE_CN,
     _TODO_DISCIPLINE_EN,
@@ -171,7 +178,17 @@ class FlashTodoRail(DeepAgentRail):
         self._disabled_tools: set[str] = set(disabled_tools or [])
         self.engines: dict = {}
         self._agent: Any = None
-        self._close_gate = TodoCloseGate(_UNIFIED_TODO_NAME)
+        self._publish_tasks = None
+        self._stream_request_id = ""
+        self._runtime_request_id = ""
+        self._task_lock = asyncio.Lock()
+        self._plan: FlashTaskPlan | None = None
+        self._invocation = ContextVar("flash_task_invocation", default=None)
+        self._task_events_enabled = None
+        self._has_candidates = self._pending_delivery = None
+        self._delivery_feedback = ""
+        self._nudge_id = None
+        self._close_gate = FlashCloseGate()
         self._refusal_scrub = RefusalScrubGate()
         self._open_todos: list[tuple[str, dict[str, Any]]] = []
         self._unfinished_todos: list[tuple[str, dict[str, Any]]] = []
@@ -278,6 +295,88 @@ class FlashTodoRail(DeepAgentRail):
         except Exception as exc:
             logger.warning("[FlashTodoRail] uninit failed: %s", exc)
 
+    def bind_task_outputs(self, publisher, delivery=None) -> None:
+        """Called after assembly. Standalone legacy instances have no adapter binding."""
+        enabled = _UNIFIED_TODO_NAME not in self._disabled_tools
+        if enabled and not callable(publisher):
+            raise RuntimeError("Flash Todo requires a bound task publisher")
+        self._task_events_enabled = enabled
+        self._publish_tasks = publisher if enabled else None
+        self._has_candidates = getattr(delivery, "has_candidates", None)
+        self._pending_delivery = getattr(delivery, "pending_delivery", None)
+
+    def set_runtime_request(self, request_id) -> None:
+        self._runtime_request_id = request_id or ""
+
+    def set_streaming(self, streaming: bool, request_id: str = "") -> None:
+        if not streaming and request_id and request_id != self._stream_request_id:
+            return
+        self._stream_request_id = request_id if streaming else ""
+        self._close_gate.streaming = streaming
+
+    def confirm_answer_drop(self, ticket: str, armed: bool) -> bool:
+        return self._close_gate.consume_drop(ticket, armed)
+
+    def stop_tasks(self, session_id: str) -> bool:
+        if not self._plan or self._plan.session_id != session_id:
+            return False
+        self._plan.active = False
+        return True
+
+    def was_stopped(self, request_id: str) -> bool:
+        return bool(self._plan and self._plan.request_id == request_id and not self._plan.active)
+
+    def task_summary(self, request_id: str):
+        plan = self._plan
+        if plan is None or plan.request_id != request_id:
+            return None
+        return plan.summary()
+
+    def _expired(self, ctx) -> bool:
+        if self._task_events_enabled is None:
+            return False
+        plan = self._plan
+        return (plan is None or not plan.owns(getattr(ctx, "session", None))
+                or self._invocation.get() is not plan)
+
+    async def _recover_plan(self, session):
+        items = await self._load_todo_items(session)
+        return getattr(items, "snapshot", None)
+
+    def _accept_rows(self, rows, revision, origin):
+        self._todo_revision = revision
+        self._todo_rows = rows
+        self._rows_loaded = True
+        self._refresh_unfinished(rows)
+        self._open_todos = [] if origin == "restore" else [
+            (row["id"], {"content": row["content"]}) for row in rows if row["status"] == "in_progress"
+        ]
+        if self._consistent_open_id and not any(key == self._consistent_open_id for key, _ in self._open_todos):
+            self._forget_declaration_verdict()
+        if origin == "create":
+            self._forget_declaration_verdict()
+            self._step_warned.clear()
+            self._stale_warned.clear()
+            self._clear_step_warning()
+
+    async def _accept_commit(self, session, result, origin, iteration=0):
+        plan = self._invocation.get()
+        if plan is None or plan is not self._plan or not plan.owns(session):
+            return False
+        state = getattr(result, "tool_commit_state", None)
+        if state != "committed":
+            if state == "unknown":
+                plan.reliable = False
+            return False
+        try:
+            snapshot = snapshot_from_result(result)
+        except (ValueError, TypeError):
+            plan.reliable = False
+            logger.warning("Invalid Flash task receipt", exc_info=True)
+            return False
+        return await plan.accept(session, snapshot, origin=origin, iteration=iteration,
+                                 on_accept=self._accept_rows, recover=lambda: self._recover_plan(session))
+
     async def before_invoke(self, ctx) -> None:
         reset_todo_binding()
         # HITL 交互续跑（InteractiveInput 且 raw_inputs is None）在前端属于同一条回复气泡，
@@ -291,8 +390,23 @@ class FlashTodoRail(DeepAgentRail):
             and not is_hitl_resume
         ):
             self.engines["create"].reset_invoke_marker(ctx.session.get_session_id())
-        self._close_gate.reset()
-        self._refusal_scrub.reset()
+        self._delivery_feedback = ""
+        self._nudge_id = None
+        request = get_turn_request(ctx) or {}
+        request_id = request.get("request_id") or self._runtime_request_id or self._stream_request_id
+        continued = bool(self._plan and request_id and self._plan.request_id == request_id and self._plan.active)
+        if self._plan:
+            self._plan.active = False
+        used = continued and self._close_gate.used
+        if self._task_events_enabled is not None:
+            gate = FlashCloseGate()
+            gate.streaming = self._close_gate.streaming
+            self._close_gate = gate
+        else:
+            self._close_gate.reset()
+        self._close_gate.used = used
+        self._hold_failed = False
+        self._refusal_scrub = RefusalScrubGate()
         self._open_todos = []
         self._unfinished_todos = []
         self._todo_revision = -1
@@ -302,12 +416,46 @@ class FlashTodoRail(DeepAgentRail):
         # 只有续跑类请求（卡片作答 / 权限确认后的恢复 / 「继续」类消息）才把上一轮留下的
         # 任务当作当前工作：新问题不重开旧任务卡，也不因旧任务被催办。
         self._resume_turn = _is_resume_turn(getattr(ctx, "inputs", None))
+        if self._task_events_enabled is not None:
+            session = getattr(ctx, "session", None)
+            if session is None:
+                return
+            token = get_todo_generation_token(session) if callable(getattr(session, "get_state", None)) else None
+            plan = FlashTaskPlan(session.get_session_id(), request_id, token, self._publish_tasks, lock=self._task_lock)
+            self._plan = plan
+            binding = self._invocation.set(plan)
+            if isinstance(getattr(ctx, "extra", None), dict):
+                ctx.extra["_flash_task_owner_token"] = binding
+            run = getattr(getattr(ctx, "inputs", None), "run_context", None)
+            raw = (getattr(run, "extra", None) or {}).get("raw_query")
+            pending = has_pending_step_resume(session)
+            self._resume_turn = bool(self._resume_turn or continued or request.get("is_supplement")
+                                     or pending or (isinstance(raw, str) and is_resume_user_query(raw)))
+            if self._resume_turn and self._task_events_enabled:
+                self._rows_loaded = True
+                snapshot = await self._recover_plan(session)
+                if snapshot is None:
+                    plan.reliable = False
+                elif pending or any(row.get("status") in ("pending", "in_progress")
+                                    and not is_persistent_todo(row) for row in snapshot.todos):
+                    await plan.accept(session, snapshot, origin="restore", on_accept=self._accept_rows,
+                                      recover=lambda: self._recover_plan(session))
+            return
         if self._resume_turn and getattr(ctx, "session", None) is not None:
             # 续跑请求一开始就读取未完成清单：模型首轮直接用文字收尾时也要能催办，
             # 不能等到首个工作工具或步骤声明之后。
             await self._ensure_rows_loaded(ctx.session)
 
+    async def after_invoke(self, ctx) -> None:
+        # Keep the immutable result available to the request adapter, not the binding.
+        extra = getattr(ctx, "extra", None)
+        binding = extra.pop("_flash_task_owner_token", None) if isinstance(extra, dict) else None
+        if binding is not None:
+            self._invocation.reset(binding)
+
     async def before_model_call(self, ctx) -> None:
+        if self._expired(ctx):
+            return
         # 每轮从 ctx.agent 现取活 builder（评审 D3）：热重载重建 builder 时用旧实例会把
         # todo@430 写进旧 builder。
         builder = getattr(getattr(ctx, "agent", None), "system_prompt_builder", None) or self.system_prompt_builder
@@ -317,14 +465,22 @@ class FlashTodoRail(DeepAgentRail):
         if self._waiting_or_stopped(ctx):
             return
         self._inject_step_warning()
+        self._delivery_candidate = False
+        if (self._has_candidates and self._task_events_enabled and not self._close_gate.used
+                and self._has_rounds_to_close_and_reply(ctx)):
+            self._delivery_candidate = bool(await delivery_query(self._has_candidates))
         can_nudge = self._can_nudge(ctx)
         await self._close_gate.arm(ctx.session, can_nudge=can_nudge)
+        self._hold_failed = bool(self._task_events_enabled and can_nudge and not self._close_gate.used
+                                 and not self._close_gate.can_replace_text)
         # 待办 hold 会吞掉整段正文。它没挂上时（不能催办，或催办已经用过），
         # 只挂住仍可能是拒答的短前缀，避免原文和停止提示拼在一起。
         if not can_nudge or self._close_gate.used:
             await self._refusal_scrub.arm(ctx.session)
 
     async def after_model_call(self, ctx) -> None:
+        if self._expired(ctx):
+            return
         prepare_todo_batch(ctx)
         if self._waiting_or_stopped(ctx):
             await self._close_gate.finish(ctx.session, dropped=False)
@@ -338,25 +494,52 @@ class FlashTodoRail(DeepAgentRail):
             await self._close_open_task_segment(ctx.session)
             await self._emit_refusal_body(ctx.session)
             return
+        if getattr(self, "_hold_failed", False):
+            await self._close_gate.finish(ctx.session, dropped=False)
+            return
+        gate = self._close_gate
+        scrub = self._refusal_scrub
+        response = getattr(ctx.inputs, "response", None)
+        review = DeliveryReview()
+        if (response is not None and not getattr(response, "tool_calls", None)
+                and getattr(response, "finish_reason", "") != "length"
+                and str(getattr(response, "content", "") or "").strip()):
+            review = await review_delivery(self._pending_delivery, response)
         dropped = False
         try:
-            dropped = self._close_gate.attach(
-                getattr(ctx.inputs, "response", None), can_nudge=self._can_nudge(ctx)
-            )
+            if self._expired(ctx) or self._waiting_or_stopped(ctx):
+                return
+            if self._task_events_enabled is None:
+                dropped = self._close_gate.attach(response, can_nudge=self._can_nudge(ctx))
+            else:
+                can_nudge = (self._task_events_enabled and bool(self._unfinished_todos or review.pending)
+                             and self._has_rounds_to_close_and_reply(ctx))
+                feedback = "\n".join(review.pending)
+                attempted = (can_nudge and gate.can_replace_text and response is not None
+                             and not getattr(response, "tool_calls", None)
+                             and bool(str(getattr(response, "content", "") or "").strip())
+                             and getattr(response, "finish_reason", None) != "length")
+                dropped = await gate.commit_nudge(ctx.session, response, can_nudge)
+                if attempted and not dropped:
+                    return
+                if dropped:
+                    self._delivery_feedback = feedback
+                    self._nudge_id = response.tool_calls[0].id
             if dropped:
                 logger.info(
                     "[FlashTodoRail] todo close nudge: unfinished=%s",
                     [todo_id for todo_id, _ in self._unfinished_todos],
                 )
         finally:
-            await self._close_gate.finish(ctx.session, dropped=dropped)
-            await self._refusal_scrub.finish(ctx.session, dropped=False)
-        if not dropped and ctx.session is not None:
+            await gate.finish(ctx.session, dropped=dropped)
+            await scrub.finish(ctx.session, dropped=False)
+        if not dropped and ctx.session is not None and self._task_events_enabled is not False:
             await self._track_step_declaration(ctx)
         response = getattr(ctx.inputs, "response", None)
         if dropped or ctx.session is None:
             return
-        if int(getattr(ctx.inputs, "react_iteration", 0) or 0) <= 0 or not self._unfinished_todos:
+        missing = (*review.pending, *review.unconfirmed)
+        if int(getattr(ctx.inputs, "react_iteration", 0) or 0) <= 0 or not (self._unfinished_todos or missing):
             return
         if response is None or getattr(response, "tool_calls", None):
             return
@@ -365,12 +548,20 @@ class FlashTodoRail(DeepAgentRail):
             return
         remaining = ", ".join(f"{todo_id} ({meta['status']})" for todo_id, meta in self._unfinished_todos)
         suffix = f"\n\n本轮仍未完成的待办：{remaining}。这些待办尚未确认完成，本轮执行已结束。"
+        if not remaining:
+            suffix = ""
+        if missing:
+            suffix += "\n\n尚未确认交付的文件：" + "、".join(missing) + "。"
         response.content += suffix
         await self._write_control(ctx.session, "llm_output", {"content": suffix, "result_type": "answer"})
 
     async def before_tool_call(self, ctx) -> None:
+        if self._expired(ctx) or self._task_events_enabled is False:
+            return
         bind_todo_batch(ctx, self.engines.get("modify"))
         if not isinstance(ctx.inputs, ToolCallInputs) or not is_todo_close_nudge(ctx.inputs.tool_call):
+            return
+        if self._task_events_enabled and (not self._nudge_id or self._nudge_id != ctx.inputs.tool_call.id):
             return
         remaining = "\n".join(
             f"- id={todo_id} status={meta['status']} content={meta.get('content', '')}"
@@ -383,6 +574,10 @@ class FlashTodoRail(DeepAgentRail):
             "这次只提醒一次。上一轮正文未送达用户，下一轮应完整回复，不能引用它。\n"
             + remaining
         )
+        if self._delivery_feedback:
+            msg += "\n[DELIVERY_REQUIRED] 核对最终版本，使用 send_file_to_user 仅发送以下尚未交付的成果：" + self._delivery_feedback
+        self._delivery_feedback = ""
+        self._nudge_id = None
         mark_skipped(ctx)
         ctx.inputs.tool_result = msg
         ctx.inputs.tool_msg = ToolMessage(
@@ -390,6 +585,26 @@ class FlashTodoRail(DeepAgentRail):
         )
 
     async def after_tool_call(self, ctx) -> None:
+        if self._expired(ctx) or self._task_events_enabled is False:
+            return
+        if self._task_events_enabled and isinstance(ctx.inputs, ToolCallInputs):
+            error = getattr(ctx, "exception", None)
+            if error is not None or was_skipped(ctx):
+                if getattr(error, "tool_commit_state", None) == "unknown":
+                    self._plan.reliable = False
+                return
+            if ctx.inputs.tool_name != _UNIFIED_TODO_NAME:
+                if not self._waiting_or_stopped(ctx) and ctx.inputs.tool_result is not None:
+                    await self._plan.work(ctx.session, getattr(ctx.inputs, "react_iteration", 0))
+                    if not self._expired(ctx):
+                        self._track_work_tool()
+                return
+            action = _todo_action(ctx.inputs.tool_args)
+            if action in ("create", "modify") and not is_todo_close_nudge(ctx.inputs.tool_call):
+                if await self._accept_commit(ctx.session, ctx.inputs.tool_result, action,
+                                             getattr(ctx.inputs, "react_iteration", 0)):
+                    self._work_tool_streak = 0
+            return
         if not isinstance(ctx.inputs, ToolCallInputs) or ctx.inputs.tool_name != _UNIFIED_TODO_NAME:
             if isinstance(ctx.inputs, ToolCallInputs):
                 # 首个工作工具补发任务段 start（create 轮自动置进行中的首项、续跑会话都走这里）。
@@ -800,6 +1015,8 @@ class FlashTodoRail(DeepAgentRail):
         except Exception as exc:
             logger.warning("[FlashTodoRail] step guard auto-advance failed: %s", exc)
             return False
+        if self._task_events_enabled:
+            return await self._accept_commit(session, result, "step")
         snapshot = snapshot_from_result(result)
         if snapshot is None or snapshot.revision < self._todo_revision:
             logger.info("[FlashTodoRail] step guard auto-advance skipped: no committed snapshot")
@@ -944,6 +1161,14 @@ class FlashTodoRail(DeepAgentRail):
     async def _close_open_task_segment(self, session: Any) -> None:
         if session is None:
             return
+        if self._task_events_enabled:
+            if not self._open_todos:
+                await self._plan.close_segments(session)
+            else:
+                result = await self._persist_cancel_open_todos(session, list(self._open_todos))
+                if result is not None:
+                    await self._accept_commit(session, result, "refusal")
+            return
         if not self._open_todos:
             # 续跑会话的任务段由懒启动打开，没有经 todo 回执确认的进行中项可取消：只关
             # 闭任务段、不改写任务文件，停止提示才不会被收进任务卡。
@@ -998,6 +1223,8 @@ class FlashTodoRail(DeepAgentRail):
         except Exception as exc:
             logger.warning("[FlashTodoRail] refusal cancel failed: %s", exc)
             return None
+        if self._task_events_enabled:
+            return result
         message = str(result.get("message") or "") if isinstance(result, dict) else ""
         if not message.startswith("Successfully cancelled"):
             logger.warning("[FlashTodoRail] refusal cancel rejected: %s", message)
@@ -1051,7 +1278,9 @@ class FlashTodoRail(DeepAgentRail):
 
     def _can_nudge(self, ctx) -> bool:
         return (not self._waiting_or_stopped(ctx) and ctx.session is not None
-                and bool(self._unfinished_todos) and self._has_rounds_to_close_and_reply(ctx))
+                and self._task_events_enabled is not False
+                and bool(self._unfinished_todos or getattr(self, "_delivery_candidate", False))
+                and self._has_rounds_to_close_and_reply(ctx))
 
     @staticmethod
     def _waiting_or_stopped(ctx) -> bool:
@@ -1073,6 +1302,9 @@ class FlashTodoRail(DeepAgentRail):
                     max_iterations,
                 )
             return False
+        limit = getattr(getattr(react, "_config", None), "max_iterations_hard_limit", None)
+        if isinstance(limit, int) and limit > 0:
+            max_iterations = min(max_iterations, limit)
         return iteration <= max_iterations - 2
 
     def _inject_todo_section(self) -> None:

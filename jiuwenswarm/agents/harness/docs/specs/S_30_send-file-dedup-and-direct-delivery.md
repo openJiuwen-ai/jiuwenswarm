@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_30 / send-file-dedup-and-direct-delivery |
 | 关联模块 | `jiuwenswarm/agents/harness/common/tools/send_file_to_user.py`（`_SENT_FILE_PATHS_BY_SESSION` / `_partition_sent_files` / `resolve_delivery_candidates` / `send_files_directly`）、`jiuwenswarm/agents/harness/common/rails/turn_finalizer_rail.py`（`_delivery_candidates` / `_close_delivery`） |
-| 最近一次修订日期 | 2026-12-13 |
+| 最近一次修订日期 | 2026-12-16 |
 | 关联 bugfix | [[B_21]]（文件身份去重 + 同请求单次投递闸） |
 
 ## 范围 / 边界
@@ -58,3 +58,7 @@ receipt 缺失（无法验版本）  → 跳过（保守去重，沿用历史行
 - 跨回合文件真实重生成（同路径新内容，无论原地写还是替换式写）：身份命中 + 版本变化 → 放行重发。
 - 文件已删除：`capture_delivery` 无法取记录 → 不进候选集（既有行为，不变）。
 - stat 失败（文件此刻不存在但注册表有历史项）：身份键组只剩 realpath 键，按键比对。
+
+## Flash 文件过渡路径
+
+Flash 的 _FlashFileTransitionRail 在迁移期间仅复用文件登记、文件候选核对和已授权的原补发逻辑。旧收尾读取的任务集合为空，没有修改引擎，也不再对外发布任务列表或终态。文件发送结果仅作为适配器只读汇总的附属信息。真实交付 Rail 入表时移除过渡实例和旧后处理，不能双重发送。公共 TurnFinalizerRail 的其他调用方不变。

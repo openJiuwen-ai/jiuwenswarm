@@ -571,6 +571,11 @@ def _parse_typed_chunk(
     if chunk_type == "chat.ask_user_question":
         return parse_ask_user_question_payload(payload)
 
+    if (chunk_type in ("task.start", "task.complete", "task.update")
+            and isinstance(payload, dict) and payload.get("source") == "todo"):
+        from jiuwenswarm.common.flash_task_snapshot import flash_task_payload
+        return flash_task_payload(chunk_type, payload)
+
     if chunk_type == "task.start":
         if isinstance(payload, dict):
             return {

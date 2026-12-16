@@ -524,3 +524,41 @@ async def test_history_tenant_failure_keeps_messages_without_using_default_manag
     await session_handlers.handle_history_get_stream(RequestContext(ctx.request, sink, "test", services))
     native_lookup.assert_not_called()
     assert sink.sent and all(frame["payload"]["event_type"] == "history.message" for frame in sink.sent)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel,expected", [("officeclaw", "task.update"), ("web", "todo.updated")])
+async def test_flash_history_uses_one_projection_for_each_channel(channel, expected, _history):
+    from unittest.mock import AsyncMock
+
+    from openjiuwen.harness.tools.todo_store import TodoSnapshot
+
+    from jiuwenswarm.server.runtime.agent_adapter.interface_flash import JiuwenSwarmFlashAdapter
+
+    ctx, sink = _context(1)
+    ctx.request.channel_id = channel
+    snapshot = TodoSnapshot([
+        {"id": "A", "content": "A", "status": "pending"},
+        {"id": "memo", "content": "personal", "status": "pending", "meta_data": {"persistent": True}},
+        {"id": "B", "content": "B", "status": "completed"},
+        {"id": "C", "content": "C", "status": "cancelled"},
+    ], "P", 8)
+    adapter = object.__new__(JiuwenSwarmFlashAdapter)
+    adapter.read_todo_snapshot = AsyncMock(return_value=(snapshot, None))
+    manager = SimpleNamespace(get_agent_for_session_nowait=lambda **_: object())
+    services = SimpleNamespace(
+        agent_manager=manager,
+        tenant_pool=lambda: SimpleNamespace(get_agent_manager=AsyncMock(return_value=manager)),
+        resolve_adapter=lambda agent: adapter,
+    )
+    await session_handlers.handle_history_get_stream(RequestContext(ctx.request, sink, "test", services))
+    assert [frame["payload"]["event_type"] for frame in sink.sent] == ["history.message", expected, "history.message"]
+    payload = sink.sent[1]["payload"]
+    rows = payload["tasks"] if channel == "officeclaw" else payload["todos"]
+    assert [row["status"] for row in rows] == ["pending", "completed", "cancelled"]
+    if channel == "officeclaw":
+        assert payload["todo_meta"] == {"plan_id": "P", "revision": 8}
+        assert payload["cancelled_tasks"] == 1
+        assert [row["task_index"] for row in rows] == [0, 1, 2]
+    else:
+        assert "todo_meta" not in payload
