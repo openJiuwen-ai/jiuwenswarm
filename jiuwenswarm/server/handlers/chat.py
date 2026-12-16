@@ -431,8 +431,9 @@ async def _handle_cancel(
 
 async def handle_stream_control(ctx: RequestContext) -> None:
     original = ctx.params.get("original_request_id")
-    if (not ctx.recovery_digest or ctx.request.is_stream or not ctx.request_id
-            or not isinstance(original, str) or original == ctx.request_id):
+    invalid_control = not ctx.recovery_digest or ctx.request.is_stream or not ctx.request_id
+    invalid_original = not isinstance(original, str) or original == ctx.request_id
+    if invalid_control or invalid_original:
         await ctx.sink.send_error(ctx.request_id, "Invalid stream request", code="INVALID_RECOVERY")
         return
     stream = ctx.services.recoverable_streams.streams.get(original)

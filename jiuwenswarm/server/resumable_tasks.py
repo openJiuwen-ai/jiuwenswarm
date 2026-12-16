@@ -9,7 +9,7 @@ import hmac
 import json
 import logging
 from collections import OrderedDict
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from websockets.exceptions import ConnectionClosed, ConnectionClosedOK
 
@@ -17,7 +17,7 @@ from jiuwenswarm.common.schema.agent import AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.extensions.identity_provider import IdentityStore
 from jiuwenswarm.server.context import RequestContext
-from jiuwenswarm.server.transports.sink import WSSink
+from jiuwenswarm.server.transports.sink import E2AResponseSink, WSSink
 from jiuwenswarm.server.ws_send import SendBudgetStatus, enforce_send_budget
 
 RETENTION_SECONDS = 300
@@ -26,16 +26,34 @@ TOTAL_BYTES = 64 * 1024 * 1024
 logger = logging.getLogger(__name__)
 
 
-def _owner(ctx: RequestContext) -> tuple:
+@dataclass(frozen=True)
+class StreamOwner:
+    principal: tuple[str | None, str | None, str | None] | None
+    channel_id: str
+    session_id: str | None
+    service_id: str | None
+    agent_id: str | None
+    workspace_key: str | None
+    user_id: str | None
+
+
+def _owner(ctx: RequestContext) -> StreamOwner:
     identity = IdentityStore.get_identity()
     principal = (identity.domain_id, identity.app_id, identity.user_id) if identity else None
     req = ctx.request
-    return (principal, req.channel_id, req.session_id, req.service_id, req.agent_id,
-            req.workspace_key, (req.metadata or {}).get("user_id"))
+    return StreamOwner(
+        principal=principal,
+        channel_id=req.channel_id,
+        session_id=req.session_id,
+        service_id=req.service_id,
+        agent_id=req.agent_id,
+        workspace_key=req.workspace_key,
+        user_id=(req.metadata or {}).get("user_id"),
+    )
 
 
-class RecoverableStream(WSSink):
-    """Reuse WSSink's chunk/unary encoding. Only the subscriber owns a socket."""
+class RecoverableStream(E2AResponseSink):
+    """Only the subscriber owns a socket."""
 
     def __init__(self, registry: StreamRegistry, ctx: RequestContext):
         self.registry = registry
@@ -197,8 +215,9 @@ class StreamRegistry:
     async def start(self, ctx: RequestContext) -> None:
         from jiuwenswarm.server.pipeline import dispatch_parsed_request
 
-        if (ctx.recovery_digest == b"" or (ctx.recovery_digest is not None and not ctx.session_id)
-                or not isinstance(ctx.request_id, str) or not ctx.request_id):
+        invalid_request_id = not isinstance(ctx.request_id, str) or not ctx.request_id
+        invalid_recovery = ctx.recovery_digest == b"" or (ctx.recovery_digest is not None and not ctx.session_id)
+        if invalid_recovery or invalid_request_id:
             await ctx.sink.send_error(ctx.request_id, "Missing stream identity", code="INVALID_RECOVERY")
             return
         if ctx.request_id in self.streams:

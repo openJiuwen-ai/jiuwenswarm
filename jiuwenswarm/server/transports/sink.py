@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from abc import ABC, abstractmethod
 from typing import Any, Protocol, runtime_checkable
 
 from jiuwenswarm.common.e2a.wire_codec import (
@@ -115,18 +116,12 @@ def _error_response(request_id: str, message: str, code: str, channel_id: str) -
     )
 
 
-class WSSink:
-    """WebSocket 实现：编码后经 ``send_wire_payload`` 写 socket。
+class E2AResponseSink(ABC):
+    __slots__ = ()
 
-    ``send_lock`` 是**连接级**共享锁（同一 socket 上多请求复用），因此本 sink
-    每请求构造、但持有连接的锁引用，保证写不交错。
-    """
-
-    __slots__ = ("_ws", "_send_lock")
-
-    def __init__(self, ws: Any, send_lock: asyncio.Lock) -> None:
-        self._ws = ws
-        self._send_lock = send_lock
+    @abstractmethod
+    async def send_wire(self, wire: dict[str, Any]) -> bool:
+        ...
 
     async def send_unary(self, resp: AgentResponse, *, response_id: str | None = None) -> bool:
         wire = encode_agent_response_for_wire(
@@ -146,6 +141,20 @@ class WSSink:
         self, request_id: str, message: str, *, code: str = "INTERNAL_ERROR", channel_id: str = ""
     ) -> bool:
         return await self.send_unary(_error_response(request_id, message, code, channel_id))
+
+
+class WSSink(E2AResponseSink):
+    """WebSocket 实现：编码后经 ``send_wire_payload`` 写 socket。
+
+    ``send_lock`` 是**连接级**共享锁（同一 socket 上多请求复用），因此本 sink
+    每请求构造、但持有连接的锁引用，保证写不交错。
+    """
+
+    __slots__ = ("_ws", "_send_lock")
+
+    def __init__(self, ws: Any, send_lock: asyncio.Lock) -> None:
+        self._ws = ws
+        self._send_lock = send_lock
 
     async def send_wire(self, wire: dict[str, Any]) -> bool:
         # 增量帧的背压在写出路径统一做：send_chunk 与扩展改写后的 send_wire 都经过这里，
