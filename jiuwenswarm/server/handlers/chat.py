@@ -429,6 +429,20 @@ async def _handle_cancel(
     return resp
 
 
+async def handle_stream_control(ctx: RequestContext) -> None:
+    original = ctx.params.get("original_request_id")
+    invalid_control = not ctx.recovery_digest or ctx.request.is_stream or not ctx.request_id
+    invalid_original = not isinstance(original, str) or original == ctx.request_id
+    if invalid_control or invalid_original:
+        await ctx.sink.send_error(ctx.request_id, "Invalid stream request", code="INVALID_RECOVERY")
+        return
+    stream = ctx.services.recoverable_streams.streams.get(original)
+    if not stream or not stream.matches(ctx):
+        await ctx.sink.send_error(ctx.request_id, "Stream not found", code="NOT_FOUND")
+        return
+    await stream.control(ctx)
+
+
 async def handle_chat_cancel_dispatch(ctx: RequestContext) -> None:
     """处理 chat.interrupt：按 intent 决定是否取消流式任务。"""
     request = ctx.request

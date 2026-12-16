@@ -7,8 +7,14 @@
 | 类型 | spec |
 | 编号 / slug | S_03 / schema-data-models |
 | 关联模块 | jiuwenswarm/common/schema/（7 文件） |
-| 最近一次修订日期 | 2026-11-17 |
+| 最近一次修订日期 | 2026-12-16 |
 | 关联 feature | 窗口选用字段见 server `F_03_context-window-effective-denominator`；思考透传见 [[F_02_thinking-passthrough-no-rewrite]] |
+
+## OfficeAce 流恢复
+
+`CHAT_STATUS` 和 `CHAT_REATTACH` 仅用于 Relay 直连 AgentServer 的 WS 控制请求。
+两者均使用独立请求 ID，由 server 注册表处理，无 HTTP 路由。业务层 `CHAT_RESUME` 语义保持不变。
+协议见 [请求流水线与分发注册表](../../../server/docs/specs/S_02_request-pipeline-dispatch.md#officeace-可恢复流)。
 
 ## 范围 / 边界
 
