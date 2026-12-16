@@ -20,7 +20,7 @@ from agent_gateway.common.work_mode import (
     DEFAULT_PROJECT_ID_WORK,
 )
 
-from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 from jiuwenswarm.server.runtime.session import project_store
 
 if TYPE_CHECKING:

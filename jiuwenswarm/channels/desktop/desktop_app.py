@@ -54,12 +54,13 @@ from jiuwenswarm.common.paths import (
     get_gateway_config_dir,
     get_updates_dir,
 )
-from jiuwenswarm.common.utils import (
-    ensure_gateway_config,
+from jiuwenswarm.common.paths import (
     get_user_workspace_dir,
     get_config_dir,
-    get_infra_data_dir,
     get_logs_dir,
+)
+from jiuwenswarm.common.utils import (
+    ensure_gateway_config,
     prepare_local_gateway_config,
     prepare_runtime_workspace,
     wait_for_pid_exit,

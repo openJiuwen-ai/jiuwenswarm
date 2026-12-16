@@ -54,7 +54,10 @@ def _safe_id(value: object) -> str:
 
 def resolve_local_asset(kind: str, local_id: str):
     """Only installed roots of this AgentServer; no request path or workspace override."""
-    from jiuwenswarm.common.utils import get_agent_skills_dir, get_workspace_dir
+    from jiuwenswarm.common.paths import (
+        get_agent_skills_dir,
+        get_workspace_dir,
+    )
 
     local_id = _safe_id(local_id)
     if kind in {"skill", "skillpack"}:

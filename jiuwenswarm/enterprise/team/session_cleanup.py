@@ -511,7 +511,7 @@ def _session_id_is_safe(session_id: str) -> bool:
 
 def _owner_session_dir(owner: OwnerIdentity, session_id: str) -> Path:
     """Session directory for this owner, using the same root as session writes."""
-    from jiuwenswarm.common.utils import get_agent_root_dir
+    from jiuwenswarm.common.paths import get_agent_root_dir
     from jiuwenswarm.enterprise.tenant.tenant_paths import build_tenant_key
 
     key = build_tenant_key(owner.group_id, owner.bot_id, owner.user_id)
@@ -544,7 +544,7 @@ def reconcile_teams_with_sessions(*, identity: OwnerIdentity | None = None) -> i
     the scan to that owner; ``None`` scans every team. Returns how many session
     ids were purged.
     """
-    from jiuwenswarm.common.utils import get_user_workspace_dir
+    from jiuwenswarm.common.paths import get_user_workspace_dir
 
     volume = get_user_workspace_dir()
     if not volume.is_dir():

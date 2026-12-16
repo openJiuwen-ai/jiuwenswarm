@@ -1637,7 +1637,7 @@ async def test_team_round_park_commits_waiting_for_input_fact() -> None:
     await _register(coordinator)
     release = asyncio.Event()
     observed: list[SessionExecutionState] = []
-    coordinator._registry.set_before_change(observed.append)
+    coordinator._registry.set_before_change(lambda snapshot: observed.append(snapshot.state))
 
     async def operation(context: TeamExecutionContext):
         del context
@@ -1655,13 +1655,17 @@ async def test_team_round_park_commits_waiting_for_input_fact() -> None:
     assert await anext(stream) == "accepted"
 
     coordinator.mark_session_waiting_for_input("session-a", 1)
-    assert observed[-1].state is SessionExecutionState.WAITING_FOR_INPUT
+    assert observed[-1] is SessionExecutionState.WAITING_FOR_INPUT
 
     # A repeated park (team.idle followed by the EOF fallback) must be a
     # no-op: already parked, no second fact commit, no extra revision bump.
     observed.clear()
     coordinator.mark_session_waiting_for_input("session-a", 1)
     assert observed == []
+
+    coordinator.resume_waiting_for_input("session-a", 1)
+    coordinator.resume_waiting_for_input("session-a", 1)
+    assert observed == [SessionExecutionState.RUNNING]
 
     release.set()
     await stream.aclose()
