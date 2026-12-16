@@ -172,3 +172,82 @@ def test_persist_merged_allow_rule_snapshot_appends_after_existing_overrides(
     assert pp.persist_merged_allow_rule_snapshot({}, approval_grant=second) is True
     stored = _load_yaml_round_trip(config_yaml)["permissions"]["approval_overrides"]
     assert [item["id"] for item in stored] == ["operation_first", "operation_second"]
+
+
+def test_persist_merged_allow_rule_snapshot_saves_only_grant_batch(config_yaml):
+    """列表中的本批永久授权可重读，快照中的会话授权和路径不得随写。"""
+    pp = _load_permissions_persist()
+    from jiuwenswarm.common.config import _load_yaml_round_trip
+
+    session_grant = {
+        "id": "session_only",
+        "tools": ["bash"],
+        "match_type": "exact_operation",
+        "pattern": '{"scope":"exact","subject":{"command":"rm session.txt"}}',
+        "action": "allow",
+    }
+    grants = [
+        {
+            "id": "operation_batch_first",
+            "tools": ["bash"],
+            "match_type": "exact_operation",
+            "pattern": '{"scope":"exact","subject":{"command":"rm first.txt"}}',
+            "action": "allow",
+        },
+        {
+            "id": "operation_batch_second",
+            "tools": ["bash"],
+            "match_type": "exact_operation",
+            "pattern": '{"scope":"exact","subject":{"command":"rm second.txt"}}',
+            "action": "allow",
+        },
+    ]
+
+    assert pp.persist_merged_allow_rule_snapshot(
+        {
+            "approval_overrides": [session_grant, *grants],
+            "file_guard": {
+                "paths": [{"path": "C:/session-only", "write": "allow"}],
+            },
+        },
+        approval_grants=grants,
+    ) is True
+
+    stored = _load_yaml_round_trip(config_yaml)["permissions"]
+    assert stored["approval_overrides"] == grants
+    assert "file_guard" not in stored
+
+
+def test_interrupt_persist_allow_rule_forwards_single_and_batch(monkeypatch):
+    """中断入口同时兼容现有单条授权与 Rail 传入的本批授权列表。"""
+    from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
+        build_permission_rail,
+    )
+    from jiuwenswarm.agents.harness.common.rails.permissions import (
+        permissions_persist as pp,
+    )
+
+    monkeypatch.delenv("CLAW_BEHAVIOR_SECURITY", raising=False)
+    rail = build_permission_rail({
+        "permissions": {
+            "enabled": True,
+            "package_builtin_rules": False,
+            "defaults": {"*": "allow"},
+        },
+    })
+    assert rail is not None
+    calls = []
+
+    def save(permissions, **kwargs):
+        calls.append((permissions, kwargs))
+        return True
+
+    monkeypatch.setattr(pp, "persist_merged_allow_rule_snapshot", save)
+    grant = {"id": "operation_batch", "action": "allow"}
+
+    assert rail._host.persist_allow_rule({}, approval_grant=grant) is True
+    assert rail._host.persist_allow_rule({}, approval_grants=[grant]) is True
+    assert calls == [
+        ({}, {"approval_grant": grant, "approval_grants": None}),
+        ({}, {"approval_grant": None, "approval_grants": [grant]}),
+    ]

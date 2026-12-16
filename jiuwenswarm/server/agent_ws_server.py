@@ -30,7 +30,7 @@ from jiuwenswarm.common.device_rpc.models import DeviceCommandResponse
 from jiuwenswarm.common.gui_rpc.models import GuiRpcResponse
 from jiuwenswarm.common.billing_client import ROUTING_INJECTED_METADATA_KEY
 from jiuwenswarm.server.gateway_push.wire import build_server_push_wire
-from jiuwenswarm.server.ws_send import send_wire_payload
+from jiuwenswarm.server.ws_send import send_wire_frame, send_wire_payload
 from jiuwenswarm.server.e2a_transports import (
     TRANSPORT_CLOSED_ERRORS,
     TRANSPORT_PROTOCOL_ERRORS,
@@ -2079,9 +2079,15 @@ class AgentWebSocketServer:
 
     def _unbind_channel_conns(self, transport: Any) -> None:
         """连接断开时清掉它占用的渠道映射，避免 push 继续指向死连接。"""
+        streams = sys.modules.get("jiuwenswarm.server.runtime.runtime_guard_stream")
+        if streams is not None:
+            streams.close_transport(transport)
         for channel, (bound, _lock) in list(self._channel_conns.items()):
             if bound is transport:
                 self._channel_conns.pop(channel, None)
+                bridge = sys.modules.get("jiuwenswarm.server.runtime.runtime_guard_bridge")
+                if bridge is not None:
+                    bridge.APPROVALS.cancel_channel(channel)
 
     async def run_connection(self, transport: Any, *, remote: Any = None) -> None:
         """处理单条 E2A 连接（同一连接可并发处理多个请求）.
@@ -2308,8 +2314,67 @@ class AgentWebSocketServer:
                 preview_text(_request_query_text(request)),
             )
 
+        runtime_request_id = (request.params or {}).get("request_id")
+        runtime_reply = (
+            request.req_method == ReqMethod.CHAT_SEND
+            and isinstance(runtime_request_id, str)
+            and runtime_request_id.startswith("dll-runtime:")
+        )
+        if runtime_reply:
+            from jiuwenswarm.server.runtime import runtime_guard_stream as streams
+        else:
+            streams = sys.modules.get("jiuwenswarm.server.runtime.runtime_guard_stream")
+            if (
+                request.req_method == ReqMethod.CHAT_SEND
+                and streams is not None
+                and streams.is_duplicate_request(ws, request)
+            ):
+                return
+
         invocation_token = set_current_invocation_context(build_invocation_context(request))
+        runtime_stream = None
         try:
+            # Reserve the output owner before admission work or agent dispatch.
+            if (
+                request.req_method == ReqMethod.CHAT_SEND
+                and request.channel_id == "desktop"
+                and request.is_stream
+                and not runtime_reply
+            ):
+                from jiuwenswarm.common.config import is_dll_sandbox_enabled
+
+                if is_dll_sandbox_enabled():
+                    from jiuwenswarm.server.runtime import runtime_guard_stream
+
+                    runtime_stream = runtime_guard_stream.begin(ws, request, send_lock)
+            security_error = await self._ensure_startup_security_ready(request.req_method)
+            if security_error is not None:
+                response = AgentResponse(
+                    request_id=request.request_id,
+                    channel_id=request.channel_id,
+                    ok=False,
+                    payload={"code": "SECURITY_STARTUP_RECOVERY_REQUIRED", "error": security_error},
+                    metadata=request.metadata,
+                )
+                async with send_lock:
+                    if runtime_reply and streams.is_duplicate_request(ws, request):
+                        return
+                    await send_wire_payload(
+                        ws, encode_agent_response_for_wire(response, response_id=request.request_id),
+                    )
+                return
+            if runtime_reply:
+                await self._handle_runtime_approval_reply(ws, request, send_lock, runtime_request_id)
+                return
+            if request.req_method == ReqMethod.CHAT_CANCEL and streams is not None:
+                target = (request.params or {}).get("request_id")
+                owner = None
+                if isinstance(target, str) and target:
+                    owner = streams.cancel_stream(ws, request.session_id, target)
+                if owner is not None:
+                    request.params["request_id"] = owner.request_id
+                    request._guard_resume_request_ids = frozenset(owner.deferred_resume_ids)
+
             if request.channel_id == "acp" and request.req_method != ReqMethod.INITIALIZE:
                 metadata = dict(request.metadata or {})
                 ws_caps = self._get_ws_acp_client_capabilities(ws)
@@ -2726,7 +2791,68 @@ class AgentWebSocketServer:
                     ),
                 )
         finally:
+            if runtime_stream is not None:
+                runtime_guard_stream.close(runtime_stream)
             reset_current_invocation_context(invocation_token)
+
+    async def _ensure_startup_security_ready(self, _req_method) -> str | None:
+        """toc-stable has no separate startup recovery gate; hosts may override it."""
+        return None
+
+    async def _handle_runtime_approval_reply(
+        self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock, card_id: str,
+    ) -> None:
+        """Resolve a native approval without restarting or re-admitting the agent."""
+        from jiuwenswarm.server.runtime import runtime_guard_stream as streams
+        from jiuwenswarm.server.runtime.runtime_guard_dispatch import RuntimeReplyStatus, resolve_runtime_reply
+
+        async with send_lock:
+            if streams.is_duplicate_request(ws, request):
+                return
+            payload = {"event_type": "chat.runtime_approval_result", "accepted": False}
+            if streams.wrong_answer_route(ws, request.channel_id, request.session_id, card_id):
+                payload.update(
+                    code="RUNTIME_APPROVAL_STREAM_MISMATCH",
+                    error="请从收到审批卡的原会话和连接提交审批。",
+                )
+            else:
+                status = resolve_runtime_reply(request.session_id, request.params or {})
+                if status is RuntimeReplyStatus.ACCEPTED:
+                    payload["accepted"] = True
+                elif status is RuntimeReplyStatus.EXPIRED:
+                    payload.update(code=status.value, error="这张审批卡已失效，请重新发起操作。")
+                else:
+                    payload.update(code=RuntimeReplyStatus.INVALID.value, error="审批答复未接收，请重新提交。")
+            accepted = payload["accepted"]
+            streamed_desktop = request.channel_id == "desktop" and request.is_stream
+            if accepted and streamed_desktop and streams.answer(
+                ws, request.session_id, card_id, request.request_id,
+            ):
+                response = AgentResponseChunk(
+                    request_id=request.request_id,
+                    channel_id=request.channel_id,
+                    payload=payload,
+                    is_complete=False,
+                    metadata={"result_request_id": request.request_id},
+                )
+                wire = encode_agent_chunk_for_wire(response, response_id=request.request_id, sequence=0)
+            else:
+                if accepted and streamed_desktop:
+                    await send_wire_frame(ws, streams.completed(card_id, request.channel_id))
+                if not accepted:
+                    logger.info(
+                        "DLL approval reply rejected request_id=%s card_id=%s session_id=%s code=%s",
+                        request.request_id, card_id, request.session_id, payload["code"],
+                    )
+                response = AgentResponse(
+                    request_id=request.request_id,
+                    channel_id=request.channel_id,
+                    ok=accepted,
+                    payload=payload,
+                    metadata={"receipt_only": True} if accepted and streamed_desktop else None,
+                )
+                wire = encode_agent_response_for_wire(response, response_id=request.request_id)
+            await send_wire_frame(ws, wire)
 
     @staticmethod
     def _should_trigger_before_chat_request_hook(request: AgentRequest) -> bool:
@@ -9878,6 +10004,26 @@ class AgentWebSocketServer:
         else:
             target_ws, target_send_lock = self._current_ws, self._current_send_lock
             target_via = "current-ws"
+        owner = None
+        payload = msg.get("payload") or {}
+        if (
+            channel_id == "desktop"
+            and isinstance(payload, dict)
+            and str(payload.get("request_id", "")).startswith("dll-runtime:")
+        ):
+            from jiuwenswarm.server.runtime import runtime_guard_stream
+
+            owner = runtime_guard_stream.bind_card(
+                target_ws,
+                msg.get("owner_request_id"),
+                payload["request_id"],
+                msg.get("session_id"),
+                tool_call_id=msg.get("tool_call_id"),
+                find_push_owner=True,
+            )
+            if owner is not None and owner.send_lock is not None:
+                target_ws, target_send_lock = owner.transport, owner.send_lock
+                target_via = "runtime-approval-owner"
         if target_ws is None or target_send_lock is None:
             if gui_rpc_id:
                 logger.error(
@@ -9904,7 +10050,19 @@ class AgentWebSocketServer:
                     response_kind,
                 )
             async with target_send_lock:
-                sent_original = await send_wire_payload(target_ws, wire)
+                if owner is not None and owner.transport is target_ws and not owner.finished:
+                    reader_id = owner.current_id or owner.request_id
+                    owner.sequence += 1
+                    wire = encode_agent_chunk_for_wire(AgentResponseChunk(
+                        request_id=reader_id,
+                        channel_id=channel_id,
+                        payload=payload,
+                        is_complete=False,
+                    ), response_id=reader_id, sequence=owner.sequence)
+                    wire["session_id"] = owner.session_id
+                    sent_original = await send_wire_frame(target_ws, wire)
+                else:
+                    sent_original = await send_wire_payload(target_ws, wire)
             if not sent_original:
                 logger.warning(
                     "[AgentWebSocketServer] send_push 内容过大已降级为错误帧: channel_id=%s",

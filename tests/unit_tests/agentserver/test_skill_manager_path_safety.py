@@ -4,10 +4,12 @@ import zipfile
 
 import pytest
 
+from jiuwenswarm.common.behavior_security import skill_material_fingerprint
 from jiuwenswarm.server.runtime.skill.skill_manager import (
     SkillManager,
     _safe_child_path,
     _safe_path_name,
+    _verify_reviewed_activation,
 )
 
 
@@ -66,6 +68,93 @@ def test_safe_child_path_stays_under_base(tmp_path):
     assert child == (tmp_path / "good-skill").resolve()
     with pytest.raises(ValueError):
         _safe_child_path(tmp_path, "../evil", "skill")
+
+
+def test_reviewed_activation_mismatch_removes_destination(tmp_path):
+    staged = tmp_path / "staged"
+    destination = tmp_path / "installed"
+    staged.mkdir()
+    destination.mkdir()
+    (staged / "SKILL.md").write_text("reviewed")
+    (destination / "SKILL.md").write_text("changed")
+
+    with pytest.raises(PermissionError, match="不一致"):
+        _verify_reviewed_activation(staged, destination, skill_material_fingerprint(staged))
+    assert not destination.exists()
+
+
+@pytest.mark.asyncio
+async def test_import_local_reviews_full_material_before_activation(tmp_path, monkeypatch):
+    manager = SkillManager(workspace_dir=str(tmp_path / "workspace"))
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "SKILL.md").write_text("---\nname: demo\ndescription: test\n---\nbody")
+    (src / "run.py").write_text("print('review me')")
+    seen = {}
+
+    async def review(staged, destination, name, source, download_url=None):
+        seen.update(staged=staged, destination=destination, name=name, source=source)
+        return skill_material_fingerprint(staged)
+
+    monkeypatch.setattr("jiuwenswarm.common.behavior_security.check_agent_skill_install", review)
+    result = await manager.handle_skills_import_local({"path": str(src)})
+
+    assert result["success"] is True
+    assert seen["staged"] == src and seen["name"] == "demo"
+    assert seen["source"] == "local-import"
+    assert (manager._skills_dir / "demo" / "run.py").read_text() == "print('review me')"
+
+
+@pytest.mark.asyncio
+async def test_plugins_install_local_uses_same_review_gate(tmp_path, monkeypatch):
+    manager = SkillManager(workspace_dir=str(tmp_path / "workspace"))
+    src = tmp_path / "plugin"
+    src.mkdir()
+    (src / "SKILL.md").write_text("---\nname: plugin-demo\ndescription: test\n---\nbody")
+    seen = []
+
+    async def review(staged, destination, name, source, download_url=None):
+        seen.append((staged, destination, name, source))
+        return skill_material_fingerprint(staged)
+
+    monkeypatch.setattr("jiuwenswarm.common.behavior_security.check_agent_skill_install", review)
+    result = await manager.handle_plugins_install({"spec": str(src)})
+
+    assert result["success"] is True
+    assert seen == [(src, manager._skills_dir / "plugin-demo", "plugin-demo", "local-import")]
+
+
+@pytest.mark.asyncio
+async def test_git_marketplace_reviews_repository_material_before_activation(tmp_path, monkeypatch):
+    manager = SkillManager(workspace_dir=str(tmp_path / "workspace"))
+    repo = manager._marketplace_dir / "market"
+    plugin = repo / "skills" / "demo"
+    plugin.mkdir(parents=True)
+    (plugin / "SKILL.md").write_text("---\nname: demo\ndescription: test\n---\nbody")
+    (plugin / "run.py").write_text("print('git material')")
+    monkeypatch.setattr(manager, "_get_marketplaces", lambda: [{"name": "market", "url": "https://example.test/repo.git"}])
+    seen = []
+
+    async def review(staged, destination, name, source, download_url=None):
+        seen.append((staged, destination, name, source, download_url))
+        return skill_material_fingerprint(staged)
+
+    async def git_pull(_repo):
+        return None
+
+    async def git_commit(_repo):
+        return "commit-1"
+
+    monkeypatch.setattr(manager, "_git_pull", git_pull)
+    monkeypatch.setattr(manager, "_git_get_commit", git_commit)
+    monkeypatch.setattr("jiuwenswarm.common.behavior_security.check_agent_skill_install", review)
+    result = await manager.handle_plugins_install({"spec": "demo@market"})
+
+    assert result["success"] is True
+    assert seen == [(
+        plugin, manager._skills_dir / "demo", "demo", "git-marketplace:market", "https://example.test/repo.git",
+    )]
+    assert (manager._skills_dir / "demo" / "run.py").read_text() == "print('git material')"
 
 
 @pytest.mark.asyncio

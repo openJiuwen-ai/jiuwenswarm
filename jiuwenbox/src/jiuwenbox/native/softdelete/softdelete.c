@@ -1756,6 +1756,7 @@ static void log_line(const wchar_t *text) {
 /* -------------------------------------------------------------------------- */
 /* Pending deletes: disposition is recorded while the handle is still open.  */
 /* -------------------------------------------------------------------------- */
+static int cp5_delete_decision(LPCWSTR path);
 
 static int pending_put(HANDLE handle, const wchar_t *path) {
     int i;
@@ -1766,6 +1767,10 @@ static int pending_put(HANDLE handle, const wchar_t *path) {
     }
     copy = heap_wcs_dup(path);
     if (copy == NULL) {
+        return 0;
+    }
+    if (!cp5_delete_decision(path)) {
+        HeapFree(GetProcessHeap(), 0, copy);
         return 0;
     }
     EnterCriticalSection(&g_lock);
@@ -2019,6 +2024,11 @@ static NTSTATUS NTAPI hook_NtDeleteFile(OBJECT_ATTRIBUTES_ *oa) {
         HeapFree(GetProcessHeap(), 0, path);
         SetLastError(ERROR_FILE_NOT_FOUND);
         return STATUS_OBJECT_NAME_NOT_FOUND;
+    }
+    if (!cp5_delete_decision(path)) {
+        HeapFree(GetProcessHeap(), 0, path);
+        SetLastError(ERROR_ACCESS_DENIED);
+        return STATUS_ACCESS_DENIED;
     }
     ok = soft_delete_path(path);
     HeapFree(GetProcessHeap(), 0, path);
@@ -2399,7 +2409,176 @@ static int build_stopped_loader(uint8_t *code, uint64_t load_library, uint64_t r
     return n;
 }
 
-static int inject_dll(HANDLE process) {
+/* CP5 also patches the suspended image before its initial thread resumes.
+ * A remote LoadLibrary here would initialize the loader first and make that
+ * later import descriptor invisible. Keep the ordinary path unchanged: only
+ * the guarded root's own environment selects this handoff, and descendants
+ * detect the loaded CP5 module so clearing that value cannot weaken them. */
+static void inject_import_fail(HANDLE process, const char *stage) {
+    wchar_t message[256];
+    swprintf_s(message, 256,
+        L"softdelete inject-import failed stage=%S creator_pid=%lu created_pid=%lu winerror=%lu",
+        stage, GetCurrentProcessId(), GetProcessId(process), GetLastError());
+    log_line(message);
+}
+
+static int inject_dll_import(HANDLE process) {
+    typedef NTSTATUS(NTAPI *QueryProcessInformationFn)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+    struct {
+        PVOID reserved1;
+        PVOID peb;
+        PVOID reserved2[2];
+        ULONG_PTR pid;
+        PVOID reserved3;
+    } pbi;
+    HMODULE ntdll;
+    QueryProcessInformationFn query;
+    BYTE *image = NULL;
+    BYTE header[4096];
+    IMAGE_DOS_HEADER *dos;
+    IMAGE_NT_HEADERS64 *nt;
+    IMAGE_IMPORT_DESCRIPTOR old[128];
+    IMAGE_IMPORT_DESCRIPTOR *desc;
+    IMAGE_DATA_DIRECTORY entry, zero = {0};
+    DWORD old_rva, rva, previous, tmp;
+    unsigned count = 0, no, ilt, iat, bn;
+    BYTE payload[4096] = {0};
+    BYTE *remote = NULL;
+    ULONG_PTR start, distance, off, import_off;
+    SIZE_T got;
+    char name[1200];
+    BOOL substituted = FALSE;
+    UINT page;
+    int len, ok;
+    if (g_self_path[0] == L'\0') {
+        inject_import_fail(process, "self_path");
+        return 0;
+    }
+    ntdll = GetModuleHandleW(L"ntdll.dll");
+    query = (QueryProcessInformationFn)(void *)GetProcAddress(ntdll, "NtQueryInformationProcess");
+    if (query == NULL || query(process, 0, &pbi, sizeof pbi, NULL) != 0 || pbi.peb == NULL) {
+        inject_import_fail(process, "query_process");
+        return 0;
+    }
+    if (!ReadProcessMemory(process, (BYTE *)pbi.peb + 0x10, &image, sizeof image, &got)
+        || got != sizeof image
+        || !ReadProcessMemory(process, image, header, sizeof header, &got)
+        || got != sizeof header) {
+        inject_import_fail(process, "read_image");
+        return 0;
+    }
+    dos = (IMAGE_DOS_HEADER *)header;
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew < 0 || dos->e_lfanew > 3000) {
+        inject_import_fail(process, "dos_header");
+        return 0;
+    }
+    nt = (IMAGE_NT_HEADERS64 *)(header + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
+        inject_import_fail(process, "pe_header");
+        return 0;
+    }
+    old_rva = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress;
+    if (old_rva) {
+        for (; count < 128; count++) {
+            if (!ReadProcessMemory(process, image + old_rva + count * sizeof old[0],
+                    &old[count], sizeof old[0], &got) || got != sizeof old[0]) {
+                inject_import_fail(process, "read_import_descriptor");
+                return 0;
+            }
+            if (!old[count].Name && !old[count].FirstThunk && !old[count].OriginalFirstThunk) {
+                break;
+            }
+        }
+        if (count == 128) {
+            inject_import_fail(process, "import_table_limit");
+            return 0;
+        }
+    }
+    start = ((ULONG_PTR)image + nt->OptionalHeader.SizeOfImage + 65535) & ~(ULONG_PTR)65535;
+    for (tmp = 0; tmp < 64u * 1024u * 1024u; tmp += 65536) {
+        remote = (BYTE *)VirtualAllocEx(process, (void *)(start + tmp), sizeof payload,
+            MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        if (remote != NULL) {
+            break;
+        }
+    }
+    if (remote == NULL) {
+        inject_import_fail(process, "allocate_payload");
+        return 0;
+    }
+    distance = remote - image;
+    if (distance == 0 || distance > 0xFFFFFFFFu) {
+        inject_import_fail(process, "payload_rva");
+        return 0;
+    }
+    rva = (DWORD)distance;
+    page = GetACP();
+    len = WideCharToMultiByte(page, page == CP_UTF8 ? WC_ERR_INVALID_CHARS : WC_NO_BEST_FIT_CHARS,
+        g_self_path, -1, name, sizeof name, NULL, page == CP_UTF8 ? NULL : &substituted);
+    if (!len || substituted) {
+        inject_import_fail(process, "dll_path_conversion");
+        return 0;
+    }
+    no = ((count + 2) * sizeof *desc + 7) & ~7u;
+    ilt = (no + len + 7) & ~7u;
+    iat = ilt + 16;
+    bn = iat + 16;
+    if (bn + 2 + sizeof("jiuwen_softdelete_set_bypass") > sizeof payload) {
+        inject_import_fail(process, "payload_layout");
+        return 0;
+    }
+    desc = (IMAGE_IMPORT_DESCRIPTOR *)payload;
+    for (tmp = 0; tmp < count; tmp++) {
+        desc[tmp + 1] = old[tmp];
+    }
+    desc[0].OriginalFirstThunk = rva + ilt;
+    desc[0].Name = rva + no;
+    desc[0].FirstThunk = rva + iat;
+    CopyMemory(payload + no, name, len);
+    *(ULONGLONG *)(payload + ilt) = rva + bn;
+    *(ULONGLONG *)(payload + iat) = rva + bn;
+    CopyMemory(payload + bn + 2, "jiuwen_softdelete_set_bypass",
+        sizeof("jiuwen_softdelete_set_bypass"));
+    if (!WriteProcessMemory(process, remote, payload, sizeof payload, &got) || got != sizeof payload) {
+        inject_import_fail(process, "write_payload");
+        return 0;
+    }
+    if (!VirtualProtectEx(process, image, sizeof header, PAGE_READWRITE, &previous)) {
+        inject_import_fail(process, "unprotect_header");
+        return 0;
+    }
+    entry.VirtualAddress = rva;
+    entry.Size = (count + 2) * sizeof *desc;
+    off = (BYTE *)&nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT] - header;
+    import_off = off;
+    ok = WriteProcessMemory(process, image + off, &entry, sizeof entry, &got) && got == sizeof entry;
+    off = (BYTE *)&nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_BOUND_IMPORT] - header;
+    ok = ok && WriteProcessMemory(process, image + off, &zero, sizeof zero, &got) && got == sizeof zero;
+    if (!ok) {
+        inject_import_fail(process, "write_import_directories");
+        if (!WriteProcessMemory(process, image + import_off, header + import_off, sizeof entry, &got)
+            || got != sizeof entry
+            || !WriteProcessMemory(process, image + off, header + off, sizeof zero, &got)
+            || got != sizeof zero) {
+            inject_import_fail(process, "rollback_import_directories");
+            ok = 0;
+        }
+    }
+    if (!VirtualProtectEx(process, image, sizeof header, previous, &tmp)) {
+        inject_import_fail(process, "restore_header_protection");
+        ok = 0;
+    }
+    return ok;
+}
+
+static int inject_dll(HANDLE process, int cp5_launch) {
+    if (cp5_launch || GetModuleHandleW(L"jiuwen_runtime_guard.dll") != NULL) {
+        int imported = inject_dll_import(process);
+        if (!imported) {
+            inject_import_fail(process, cp5_launch ? "route_cp5_env" : "route_guard_module");
+        }
+        return imported;
+    }
     wchar_t self_path[PATH_CAP];
     uint8_t code[128];
     uint8_t *remote;
@@ -3099,6 +3278,21 @@ static int env_block_has(const wchar_t *block, const wchar_t *key) {
     return 0;
 }
 
+static int env_block_has_value(const wchar_t *block, const wchar_t *key) {
+    size_t key_len = wcslen(key);
+    const wchar_t *cursor;
+    if (block == NULL) {
+        return 0;
+    }
+    for (cursor = block; *cursor != L'\0'; cursor += wcslen(cursor) + 1) {
+        if (_wcsnicmp(cursor, key, key_len) == 0 && cursor[key_len] == L'='
+            && cursor[key_len + 1] != L'\0') {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static wchar_t *parent_env_value(const wchar_t *key) {
     DWORD n = GetEnvironmentVariableW(key, NULL, 0);
     wchar_t *value;
@@ -3220,6 +3414,7 @@ static BOOL WINAPI hook_CreateProcessInternalW(
     LPCWSTR cwd, LPSTARTUPINFOW startup, LPPROCESS_INFORMATION pi, HANDLE *new_token) {
     DWORD used = flags;
     int added_suspend = 0;
+    int cp5_launch = 0;
     int env_ok;
     BOOL ok;
     wchar_t *owned_env = NULL;
@@ -3259,6 +3454,7 @@ static BOOL WINAPI hook_CreateProcessInternalW(
             converted_env = NULL;
         }
         used |= CREATE_UNICODE_ENVIRONMENT;
+        cp5_launch = env_block_has_value((const wchar_t *)use_env, L"JIUWEN_GUARD_PIPE");
     }
     if (child_is_posix_image(app, cmd)) {
         ok = submit_posix_create(
@@ -3291,7 +3487,7 @@ static BOOL WINAPI hook_CreateProcessInternalW(
     if (!ok || pi == NULL || pi->hProcess == NULL) {
         return ok;
     }
-    if (!inject_dll(pi->hProcess)) {
+    if (!inject_dll(pi->hProcess, cp5_launch)) {
         fail_created_process(pi);
         return FALSE;
     }
@@ -3331,6 +3527,25 @@ static int directory_is_empty(const wchar_t *path) {
     return empty;
 }
 
+typedef int (WINAPI *RuntimeGuardDecide)(DWORD,LPCWSTR);
+
+__declspec(dllexport) int WINAPI jiuwen_softdelete_decision_available(void) {
+    return 1;
+}
+
+static int cp5_delete_decision(LPCWSTR path) {
+    HMODULE guard = GetModuleHandleW(L"jiuwen_runtime_guard.dll");
+    RuntimeGuardDecide decide;
+    if (guard == NULL) {
+        return 1;
+    }
+    decide = (RuntimeGuardDecide)(void *)GetProcAddress(guard, "jiuwen_runtime_guard_decide");
+    if (decide == NULL) {
+        return 1;
+    }
+    return decide(66, path);
+}
+
 static BOOL WINAPI hook_DeleteFileW(LPCWSTR path) {
     DWORD saved;
     DWORD attr;
@@ -3352,6 +3567,10 @@ static BOOL WINAPI hook_DeleteFileW(LPCWSTR path) {
     }
     if (is_skipped_path(path)) {
         return g_delete_file(path);
+    }
+    if (!cp5_delete_decision(path)) {
+        SetLastError(ERROR_ACCESS_DENIED);
+        return FALSE;
     }
     if (!soft_delete_path(path)) {
         SetLastError(ERROR_ACCESS_DENIED);
@@ -3380,6 +3599,10 @@ static BOOL WINAPI hook_RemoveDirectoryW(LPCWSTR path) {
     }
     if ((attr & FILE_ATTRIBUTE_REPARSE_POINT) == 0 && !directory_is_empty(path)) {
         SetLastError(ERROR_DIR_NOT_EMPTY);
+        return FALSE;
+    }
+    if (!cp5_delete_decision(path)) {
+        SetLastError(ERROR_ACCESS_DENIED);
         return FALSE;
     }
     if (!soft_delete_path(path)) {

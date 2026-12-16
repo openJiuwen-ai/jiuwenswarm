@@ -624,6 +624,20 @@ def dump_yaml_round_trip(config_path: Path, data: Any) -> None:
         raise
 
 
+def dump_json_atomic(path: Path, value: Any) -> None:
+    """Replace JSON only after its complete contents have reached the filesystem."""
+    path = Path(path)
+    temp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with temp.open("w", encoding="utf-8") as stream:
+            json.dump(value, stream, ensure_ascii=False, indent=2)
+            stream.flush()
+            os.fsync(stream.fileno())
+        _atomic_replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
 def _atomic_replace(src: Path, dst: Path, max_attempts: int = 10) -> None:
     """os.replace 重试：应对 Windows 下目标文件被并发占用导致的 PermissionError。
 
@@ -992,7 +1006,7 @@ def update_permission_profile_in_config(profile: str) -> bool:
     """按权限档位补丁更新 permissions 段（跨进程互斥），返回是否有实际变更。
 
     档位映射见 jiuwenswarm/common/permission_profile.py（与桌面端三档对齐）：
-    enabled / permission_mode / tools.bash / 网络工具 / file_guard.defaults.read+write。
+    enabled / permission_mode / tools.bash / 网络工具 / file_guard.defaults.read+write+exec。
     只动这些已知键，保留 rules / approval_overrides / file_guard.paths 等其余配置。
     档位未识别时返回 False 且不写盘。调用方据返回值决定是否触发 agent.reload_config。
     """
@@ -1033,8 +1047,9 @@ def update_permission_profile_in_config(profile: str) -> bool:
         if not isinstance(defaults, dict):
             defaults = {}
             file_guard["defaults"] = defaults
-        _set(defaults, "read", patch["file_guard_rw"])
-        _set(defaults, "write", patch["file_guard_rw"])
+        _set(defaults, "read", patch["file_guard_read"])
+        _set(defaults, "write", patch["file_guard_write"])
+        _set(defaults, "exec", patch["file_guard_exec"])
         return data
 
     update_config(mutator)
@@ -2598,7 +2613,7 @@ def _normalize_preserve_file_sharing_mode(value: Any) -> str | None:
     return text
 
 
-_VALID_SANDBOX_STARTUP_MODES = ("internal", "external")
+_VALID_SANDBOX_STARTUP_MODES = ("internal", "external", "dll")
 _DEFAULT_SANDBOX_STARTUP_MODE = "internal"
 _DEFAULT_SANDBOX_POLICY_FILE = "code-agent-policy.yaml"
 _WINDOWS_SANDBOX_POLICY_FILE = "windows-policy.yaml"
@@ -2689,6 +2704,26 @@ def get_sandbox_startup_mode_explicit() -> str | None:
     if text not in _VALID_SANDBOX_STARTUP_MODES:
         return None
     return text
+
+
+def is_dll_sandbox_enabled(cfg: dict[str, Any] | None = None) -> bool:
+    """Whether this process explicitly selected the native DLL runtime."""
+    cfg = (get_config() or {}) if cfg is None else cfg
+    sandbox = cfg.get("sandbox") or {}
+    if not isinstance(sandbox, dict):
+        raise ValueError("sandbox must be an object")
+    enabled = sandbox.get("enabled", False)
+    if not isinstance(enabled, bool):
+        raise ValueError("sandbox.enabled must be a boolean")
+    return enabled and _normalize_sandbox_startup_mode(sandbox.get("startup_mode")) == "dll"
+
+
+def require_dll_sandbox_runtime() -> None:
+    """Fail early when explicit DLL mode has no compatible native bundle."""
+    if is_dll_sandbox_enabled():
+        from jiuwenswarm.server.runtime.runtime_guard_bundle import validate_guard_platform
+
+        validate_guard_platform()
 
 
 def update_sandbox_startup_mode(mode: str) -> str:

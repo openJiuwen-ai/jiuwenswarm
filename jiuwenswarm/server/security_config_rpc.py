@@ -396,11 +396,11 @@ async def dispatch_security_config_request(
 
 async def apply_trusted_cloud_policy(
     policy_version: int, permissions: dict[str, Any], *, agent_manager: Any,
-    restart_sandboxes: Any, service: SecurityConfigService | None = None,
+    restart_sandboxes: Any, service: SecurityConfigService | None = None, behavior_rules=None,
 ) -> dict[str, Any]:
     """Trusted cloud ingress only; intentionally absent from public ReqMethod."""
     service = service or SecurityConfigService()
-    state = service.replace_cloud_policy(policy_version, permissions)
+    state = service.replace_cloud_policy(policy_version, permissions, behavior_rules=behavior_rules)
     if state["applied"]:
         return {"saved": True, "applied": True, "apply": state}
     return await dispatch_security_config_request(

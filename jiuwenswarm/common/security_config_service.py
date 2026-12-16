@@ -472,9 +472,14 @@ class SecurityConfigService:
             return False
         return True
 
-    def replace_cloud_policy(self, policy_version: int, permissions: dict[str, Any]) -> dict[str, Any]:
+    def replace_cloud_policy(
+        self, policy_version: int, permissions: dict[str, Any], *, behavior_rules=None,
+    ) -> dict[str, Any]:
         """Trusted internal adapter only; do not register this as a public RPC."""
-        cloud = validate_source({"policy_version": policy_version, "permissions": permissions}, cloud=True)
+        snapshot = {"policy_version": policy_version, "permissions": permissions}
+        if behavior_rules is not None:
+            snapshot["behavior_rules"] = behavior_rules
+        cloud = validate_source(snapshot, cloud=True)
         if policy_version < 1:
             raise ValueError("policy_version must be positive")
         with self._thread_lock, self._locked():

@@ -2,7 +2,8 @@
 # 用法: .\scripts\build-exe.ps1  或  pwsh -File scripts\build-exe.ps1
 
 param(
-    [string]$NodeDir = ""
+    [string]$NodeDir = "",
+    [string]$LocalCorePath = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -182,11 +183,26 @@ $env:UV_INDEX_URL = "https://mirrors.aliyun.com/pypi/simple/"
 
 # 1. Refresh openjiuwen hotfix pin + install dependencies
 Write-Host "[1/6] Refreshing openjiuwen hotfix pin (br_0.1.16.post2.hotfix latest)..." -ForegroundColor Yellow
-uv lock --upgrade-package openjiuwen
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+if (-not $LocalCorePath) {
+    uv lock --upgrade-package openjiuwen
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+} else {
+    $LocalCorePath = (Resolve-Path -LiteralPath $LocalCorePath).Path
+    if (-not (Test-Path -LiteralPath (Join-Path $LocalCorePath 'openjiuwen'))) {
+        throw "LocalCorePath is not an Agent Core checkout: $LocalCorePath"
+    }
+}
 
 Write-Host "`n[2/6] Installing Python dependencies (uv sync --extra dev)..." -ForegroundColor Yellow
 uv sync --extra dev
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+if ($LocalCorePath) {
+    uv pip install --python .venv/Scripts/python.exe --no-deps --editable $LocalCorePath
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    & .venv/Scripts/python.exe scripts/verify_cp5_core.py --expected-root $LocalCorePath
+} else {
+    & .venv/Scripts/python.exe scripts/verify_cp5_core.py
+}
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 # 3. Build frontend
@@ -205,9 +221,10 @@ npm run build
 if ($LASTEXITCODE -ne 0) { Pop-Location; exit $LASTEXITCODE }
 Pop-Location
 
-# 4. Run PyInstaller
+# 4. Run PyInstaller. The spec validates the prebuilt Guard DLL/manifest;
+# packaging never invokes the native compiler or regenerates either artifact.
 Write-Host "`n[4/6] Running PyInstaller..." -ForegroundColor Yellow
-uv run pyinstaller scripts\jiuwenswarm.spec --noconfirm
+uv run --no-sync pyinstaller scripts\jiuwenswarm.spec --noconfirm
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 # Verify the actual frozen runtime, not only the PyInstaller source configuration.

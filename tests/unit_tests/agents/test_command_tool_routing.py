@@ -37,6 +37,12 @@ def test_binding_requires_agent_identity(routed_tool):
         get_mcp_tools(sys_operation=operation)
 
 
+def test_bound_tool_has_exact_host_identity_and_same_operation(routed_tool):
+    bound, _, operation = routed_tool
+    assert type(bound) is commands._BoundCommandTool
+    assert bound._operation is operation
+
+
 def test_unbound_toolkit_does_not_advertise_unusable_command():
     assert all(tool.card.name != "mcp_exec_command" for tool in get_mcp_tools())
 
