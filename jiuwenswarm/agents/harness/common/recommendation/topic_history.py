@@ -117,13 +117,16 @@ _SESSION_RECORDS_CACHE: dict[
 ] = {}
 _SESSION_RECORDS_LOCK = threading.Lock()
 # A history.jsonl only grows between compactions. Keying the parsed projection
-# on (path, mtime, size) skips the parse for every unchanged session in a
-# repeated 128 MiB scan; changed sessions are still read whole, and the session
-# window and byte budget still bound what enters memory.
+# on (path, mtime, size, epoch) skips the parse for every unchanged session in
+# a repeated 128 MiB scan. Only one version per path is kept, and both the
+# entry count and the total source bytes are bounded; the cache is cleared on
+# completion.
 _SESSION_FILE_CACHE: dict[
-    tuple[str, int, int, int], list[dict[str, Any]]
+    tuple[str, int, int, int], tuple[int, list[dict[str, Any]]]
 ] = {}
 _SESSION_FILE_CACHE_LIMIT = 64
+_SESSION_FILE_CACHE_BYTE_LIMIT = 128 * 1024 * 1024
+_SESSION_FILE_CACHE_BYTES = 0
 _SESSION_FILE_LOCK = threading.Lock()
 # A clear must not wait for an in-flight scan. The epoch lets a scan that
 # started before the clear finish without repopulating the just-cleared cache.
@@ -518,13 +521,14 @@ def clear_session_window_cache() -> None:
     wait for an in-flight scan.
     """
 
-    global _SESSION_CACHE_EPOCH
+    global _SESSION_CACHE_EPOCH, _SESSION_FILE_CACHE_BYTES
     with _SESSION_EPOCH_LOCK:
         _SESSION_CACHE_EPOCH += 1
     with _SESSION_RECORDS_LOCK:
         _SESSION_RECORDS_CACHE.clear()
     with _SESSION_FILE_LOCK:
         _SESSION_FILE_CACHE.clear()
+        _SESSION_FILE_CACHE_BYTES = 0
     with _SESSION_WINDOW_LOCK:
         _SESSION_WINDOW_CACHE.clear()
 
@@ -553,6 +557,34 @@ def _newest_session_ids(cap: int) -> tuple[str, ...]:
         if _session_cache_epoch() == epoch:
             _SESSION_WINDOW_CACHE[key] = (time.monotonic(), ids)
         return ids
+
+
+def _store_session_file_cache(
+    file_key: tuple[str, int, int, int],
+    size: int,
+    rows: list[dict[str, Any]],
+) -> None:
+    """Store one parsed session projection within the count and byte budgets."""
+
+    global _SESSION_FILE_CACHE_BYTES
+    if size > _SESSION_FILE_CACHE_BYTE_LIMIT:
+        return
+    path = file_key[0]
+    with _SESSION_FILE_LOCK:
+        # A grown file supersedes its older parsed version; keep one per path.
+        stale_keys = [key for key in _SESSION_FILE_CACHE if key[0] == path]
+        for key in stale_keys:
+            cached_size, _ = _SESSION_FILE_CACHE.pop(key)
+            _SESSION_FILE_CACHE_BYTES -= cached_size
+        while _SESSION_FILE_CACHE and (
+            len(_SESSION_FILE_CACHE) >= _SESSION_FILE_CACHE_LIMIT
+            or _SESSION_FILE_CACHE_BYTES + size > _SESSION_FILE_CACHE_BYTE_LIMIT
+        ):
+            oldest_key = next(iter(_SESSION_FILE_CACHE))
+            cached_size, _ = _SESSION_FILE_CACHE.pop(oldest_key)
+            _SESSION_FILE_CACHE_BYTES -= cached_size
+        _SESSION_FILE_CACHE[file_key] = (size, rows)
+        _SESSION_FILE_CACHE_BYTES += size
 
 
 def load_all_session_records(
@@ -629,14 +661,13 @@ def load_all_session_records(
         cached_rows = None
         if file_key is not None:
             with _SESSION_FILE_LOCK:
-                cached_rows = _SESSION_FILE_CACHE.get(file_key)
+                cached_entry = _SESSION_FILE_CACHE.get(file_key)
+                if cached_entry is not None:
+                    cached_rows = cached_entry[1]
         if cached_rows is None:
             cached_rows = load_session_records(session_id)
-            if file_key is not None:
-                with _SESSION_FILE_LOCK:
-                    if len(_SESSION_FILE_CACHE) >= _SESSION_FILE_CACHE_LIMIT:
-                        _SESSION_FILE_CACHE.pop(next(iter(_SESSION_FILE_CACHE)))
-                    _SESSION_FILE_CACHE[file_key] = cached_rows
+            if file_key is not None and _session_cache_epoch() == epoch:
+                _store_session_file_cache(file_key, size, cached_rows)
         result[session_id] = list(cached_rows)
     with _SESSION_RECORDS_LOCK:
         cached = _SESSION_RECORDS_CACHE.get(key)
@@ -3100,11 +3131,15 @@ def evaluate_v5_memory_update_gate(
 def _backfill_latest_v4_row(
     connection: sqlite3.Connection,
     at: float | None = None,
+    *,
+    classify: bool = True,
 ) -> sqlite3.Row | None:
     """Classify the newest legacy v4 row once, then serve it from the column.
 
     Databases written before the column existed keep every snapshot NULL. This
     query is the only full-table fallback; it runs at most once per database.
+    ``classify=False`` serves ``at``-bounded reads without marking that older
+    row as the database's current v4 snapshot.
     """
 
     conditions = [
@@ -3123,10 +3158,11 @@ def _backfill_latest_v4_row(
     ).fetchone()
     if row is None:
         return None
-    connection.execute(
-        "UPDATE profile_snapshot SET schema_version = ? WHERE version = ?",
-        (_V4_SCHEMA_VERSION, int(row["version"])),
-    )
+    if classify:
+        connection.execute(
+            "UPDATE profile_snapshot SET schema_version = ? WHERE version = ?",
+            (_V4_SCHEMA_VERSION, int(row["version"])),
+        )
     return row
 
 
@@ -3165,7 +3201,7 @@ def load_history_state_at(store: TopicStarterStore, at: float) -> dict[str, Any]
             (float(at), _V4_SCHEMA_VERSION),
         ).fetchone()
         if row is None:
-            row = _backfill_latest_v4_row(connection, at)
+            row = _backfill_latest_v4_row(connection, at, classify=False)
             if row is None:
                 return None
         value = json.loads(row["snapshot_json"])
