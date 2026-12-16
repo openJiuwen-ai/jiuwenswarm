@@ -6,9 +6,9 @@
 |---|---|
 | 类型 | spec |
 | 编号 / slug | S_30 / send-file-dedup-and-direct-delivery |
-| 关联模块 | `jiuwenswarm/agents/harness/common/tools/send_file_to_user.py`（`_SENT_FILE_PATHS_BY_SESSION` / `_partition_sent_files` / `resolve_delivery_candidates` / `send_files_directly`）、`jiuwenswarm/agents/harness/common/rails/turn_finalizer_rail.py`（`_delivery_candidates` / `_close_delivery`） |
+| 关联模块 | `jiuwenswarm/agents/harness/common/tools/send_file_to_user.py`（`_SENT_FILE_PATHS_BY_SESSION` / `_partition_sent_files` / `resolve_delivery_candidates` / `send_files_directly`）、`jiuwenswarm/agents/harness/common/rails/turn_finalizer_rail.py`（`_delivery_candidates` / `_close_delivery`）、`jiuwenswarm/agents/harness/common/tools/moved_file_lookup.py`（按回执查找已改名文件） |
 | 最近一次修订日期 | 2026-12-16 |
-| 关联 bugfix | [[B_21]]（文件身份去重 + 同请求单次投递闸） |
+| 关联 bugfix | [[B_21]]（文件身份去重 + 同请求单次投递闸）、[[B_25]]（已投递文件改名后补发） |
 
 ## 范围 / 边界
 
@@ -17,6 +17,7 @@
 - 会话级发送去重注册表（`_SENT_FILE_PATHS_BY_SESSION` 及其伴生的请求标记表）的键语义、判定顺序与生命周期。
 - `resolve_delivery_candidates`（交付候选集 = 本回合产物登记 − 推送回执）的排除规则。
 - TurnFinalizerRail 收尾直发经上述函数获得候选集的间接契约（rail 自身不实现第二套去重）。
+- 已投递文件被改名 / 移动后的识别与按新路径补发。
 
 ### 本规约不管什么
 
@@ -32,6 +33,15 @@
 4. **候选集与工具去重同源**：TurnFinalizerRail 的候选集经 `resolve_delivery_candidates` 计算，与 `SendFileToolkit.send_file` 的 `_partition_sent_files` 消费同一注册表与同一套判定；禁止在 rail 侧另建第二套去重（单一真相源）。
 5. **`force=True` 是唯一旁路**：显式 force 重发跳过全部去重（用户/模型明确要求重发场景），其余路径不得绕过不变量 2/3。
 6. **注册表生命周期随会话**：`clear_sent_files_for_session` 必须同时清理主表与请求标记表；登记对象"更换"（对象身份不同）即本次新投递（`_deliver_directly` 的 sent 判定语义不变）。
+
+7. **已投递文件改名后按新路径推送**：用户的文件卡片绑定发送时的路径，原路径消失后旧卡片打不开属于预期，由客户端提示；这里只保证改名后的文件照常推送。
+   - **为什么不能只靠产物登记**：flash / code 的产物检测按命令输出提取路径并以 mtime 过滤，`mv` 不更新 mtime，天然看不到改名。
+   - **只在回合收尾查一次**：`find_moved_deliveries` 逐个核对已投递文件，原路径仍在的不补发；不在每次工具调用后核对，也不介入产物 hook。
+   - **收尾时记下仍在原路径的文件的当前版本**（`_SENT_FILE_LAST_VERSIONS_BY_SESSION`）：`send_file_to_user` 本身会触发产物 hook，文件可能在投递之后才被打标记（见 [[B_21]]），只比回执会漏掉此后的改名。重新投递时作废，回执本身不改写（不变量 3 的版本比对仍以投递时为准）。
+   - **匹配口径**：size、mtime_ns、sha256 三者都与最后已知版本一致才算同一份文件。不使用 inode：删除后新建会复用 inode。空文件内容都相同，不匹配。同内容的投递文件仍在原处时不补发。
+   - **查找范围**：文件原所在目录（目录已改名则取上一级）及其子目录，加上当前请求的工作区（路由 metadata 的 `project_dir`，会话态路由优先于 ContextVar：执行回合的任务可跨请求存活，其 ContextVar 可能停留在旧请求）；跳过隐藏目录、依赖 / 缓存目录和符号链接，上限 `MAX_SCAN_FILES`，因上限提前结束时记 warning。未找到不记状态，下次收尾重新查找。
+   - **不经核对模型选择**：改名文件不进入模型的候选清单，收尾直发；只有这一类时 `delivery_source=relocated`。仍经 `resolve_delivery_candidates` 排除（不变量 4），模型已自行重发的不会重复。
+   - 失败 / 中断 / 取消的回合不补发，由后续正常收尾的回合补上；契约回合不补发（同不变量 4 的既有口径）。
 
 ## 判定顺序（`_partition_sent_files` / `resolve_delivery_candidates` 共同语义）
 
@@ -58,6 +68,11 @@ receipt 缺失（无法验版本）  → 跳过（保守去重，沿用历史行
 - 跨回合文件真实重生成（同路径新内容，无论原地写还是替换式写）：身份命中 + 版本变化 → 放行重发。
 - 文件已删除：`capture_delivery` 无法取记录 → 不进候选集（既有行为，不变）。
 - stat 失败（文件此刻不存在但注册表有历史项）：身份键组只剩 realpath 键，按键比对。
+- **同一回合内改写和改名先后发生**：收尾时与最后已知版本不一致，不按改名处理。改写发生在改名之后时，新文件 mtime 已更新，走产物登记与收尾核对；其余依赖提示词约束模型重新发送。
+- **改名又改回原路径**：卡片恢复可用，不补发。
+- **复制并保留原件**：原卡片仍可用，不算改名；是否发送副本由模型或既有候选集流程决定。
+- **大小写敏感文件系统上只改文件名大小写**：`rp:` 键不区分大小写，去重会视为同一文件而跳过补发，依赖提示词。
+- **进程重启后改名**：投递回执在内存中，重启前投递的文件查不到，同样依赖提示词。
 
 ## Flash 文件过渡路径
 
