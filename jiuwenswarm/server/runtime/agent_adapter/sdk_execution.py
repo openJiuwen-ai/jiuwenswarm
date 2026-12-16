@@ -294,7 +294,7 @@ class SDKExecutionDriver:
                     try:
                         return await cached.process_interrupt(request)
                     finally:
-                        await owner._evict_idle_session_adapters()
+                        owner._schedule_idle_session_eviction()
             else:
                 # pause/resume：需要 session-scoped adapter 的 StreamEventRail，按原逻辑创建。
                 session_adapter = await owner._get_or_create_session_adapter(
@@ -309,7 +309,7 @@ class SDKExecutionDriver:
                 try:
                     return await session_adapter.process_interrupt(request)
                 finally:
-                    await owner._evict_idle_session_adapters()
+                    owner._schedule_idle_session_eviction()
 
         if getattr(self, "_external_harness_binding", None) is not None:
             from jiuwenswarm.server.runtime.agent_adapter.external_harness_helpers import (

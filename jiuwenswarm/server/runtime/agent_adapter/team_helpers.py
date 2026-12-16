@@ -4404,12 +4404,7 @@ async def _consume_attach_only_stream(
         generation=generation,
         attach_only=True,
     )
-    if not _has_team_stream_task(team_manager, session_id, generation=generation):
-        # The Team stream is already idle (e.g. attaching after a finished
-        # round): no round transition will ever park this execution, so align
-        # it to WAITING_FOR_INPUT now — otherwise the RUNNING execution keeps
-        # the Session busy (undeletable) until the connection drops.
-        team_manager.report_round_state(session_id, generation, running=False)
+    # Observers own no round. A missing stream can also mean the owner is still starting.
     try:
         await startup.aclose()
         while True:
