@@ -5442,10 +5442,10 @@ class MessageHandler(FileTransferMixin, ABC):
                 ):
                     try:
                         _late_sid = str(session_id or "").strip()
-                        _late_tasks = getattr(self, _late_final_settle_tasks, None)
+                        _late_tasks = getattr(self, "_late_final_settle_tasks", None)
                         if _late_tasks is None:
                             _late_tasks = set()
-                            setattr(self, _late_final_settle_tasks, _late_tasks)
+                            setattr(self, "_late_final_settle_tasks", _late_tasks)
                         _late_task = asyncio.create_task(self._settle_timedout_cron_runs(_late_sid))
                         _late_tasks.add(_late_task)
                         _late_task.add_done_callback(_late_tasks.discard)
