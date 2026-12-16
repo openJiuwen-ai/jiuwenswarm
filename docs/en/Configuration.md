@@ -315,6 +315,7 @@ TTSE is independent of Skill-body evolution and is controlled by `react.ttse` (a
 |---------|------|---------|-------------|
 | **Enable TTSE** | `react.ttse.enabled` | `false` | Mount `TTSERail` (Host skips if agent-core lacks it); also auto-acquires the observability provider for trajectory capture |
 | **Induce** | `react.ttse.evolve_enabled` | `true` | Induce FACT/TIP from trajectories |
+| **Self-check interval** | `react.ttse.review_interval` | `5` | Ordinary task iterations between self-checks; values below 1 fall back to 5 |
 | **Inject** | `react.ttse.inject_enabled` | `true` | Inject system-prompt guidance |
 | **Auto-dream** | `react.ttse.dream_enabled` | `true` | Silent bank hygiene |
 | **Embedding** | `react.ttse.embedding.*` | `${EMBED_*}` | Optional; hybrid recall when all three resolve |
