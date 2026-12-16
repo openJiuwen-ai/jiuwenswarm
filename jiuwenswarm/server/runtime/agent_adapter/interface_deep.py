@@ -8443,6 +8443,22 @@ class JiuWenSwarmDeepAdapter:
             await self._instance.register_rail(rail)
             self._symphony_graph_evolution_rail = rail
 
+    def _a4p_runtime_config(self) -> dict[str, Any]:
+        """Refresh personal A4P per turn while preserving session permissions."""
+        from jiuwenswarm.enterprise.config.effective.apply_advanced_config import (
+            resolve_runtime_config_for_advanced_switches,
+        )
+        from jiuwenswarm.enterprise.edition import is_enterprise
+
+        if is_enterprise():
+            return resolve_runtime_config_for_advanced_switches(adapter=self)
+
+        live = get_config()
+        cached = self._config_base_cache
+        if not isinstance(cached, dict):
+            return live
+        return {**cached, "a4p": live.get("a4p", {})}
+
     def _sync_a4p_tools_for_runtime(
         self,
         config_base: dict[str, Any],
@@ -16093,11 +16109,7 @@ class JiuWenSwarmDeepAdapter:
         )
         stage_timer.mark("cwd_seed")
 
-        a4p_config_base = (
-            self._config_base_cache
-            if isinstance(self._config_base_cache, dict)
-            else get_config()
-        )
+        a4p_config_base = self._a4p_runtime_config()
         self._sync_a4p_tools_for_runtime(
             a4p_config_base,
             resolved_channel,
