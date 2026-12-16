@@ -46,9 +46,16 @@ function newAssetId(): string {
   return `asset_${generateUuidV4().replace(/-/g, '').slice(0, 12)}`;
 }
 
-/** ``filename``, suffixed "-1", "-2", ... before the extension if already taken. */
-export function uniqueAssetFilename(filename: string, existing: DesignerLibraryAsset[]): string {
-  const taken = new Set(existing.map((asset) => asset.filename.toLowerCase()));
+/**
+ * ``filename``, suffixed "-1", "-2", ... before the extension if already taken.
+ *
+ * ``existingNames`` is whatever namespace the caller needs this unique against
+ * (other library assets, or every node label already on the canvas) -- the
+ * canvas, the @ mention list and this asset library all show one node by the
+ * same name, so any of them can be the source of a collision.
+ */
+export function uniqueAssetFilename(filename: string, existingNames: Iterable<string>): string {
+  const taken = new Set(Array.from(existingNames, (name) => name.toLowerCase()));
   if (!taken.has(filename.toLowerCase())) return filename;
   const dot = filename.lastIndexOf('.');
   const stem = dot > 0 ? filename.slice(0, dot) : filename;
@@ -70,7 +77,7 @@ export const useDesignerAssetLibraryStore = create<DesignerAssetLibraryStore>((s
     const mime = file.type || 'application/octet-stream';
     const asset: DesignerLibraryAsset = {
       id: newAssetId(),
-      filename: uniqueAssetFilename(file.name, get().assets),
+      filename: uniqueAssetFilename(file.name, get().assets.map((asset) => asset.filename)),
       mime_type: mime,
       kind: kindFromMime(mime),
       source: 'uploaded',
