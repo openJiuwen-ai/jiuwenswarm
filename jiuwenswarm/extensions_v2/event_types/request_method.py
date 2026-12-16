@@ -108,10 +108,7 @@ def normalize_request_input(method: str, args: object = None) -> RequestMethodIn
 
 
 def valid_request_input(value: object) -> bool:
-    from jiuwenswarm.extensions_v2.request_methods.dispatch import current_method_frame
-
-    frame = current_method_frame()
-    if frame is None or not isinstance(value, RequestMethodInput) or value.method != frame.method:
+    if not isinstance(value, RequestMethodInput):
         return False
     try:
         normalize_request_input(value.method, value.args)

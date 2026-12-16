@@ -15,4 +15,6 @@ Flow: the native command supplies SessionContext → this package's server.run_c
 
 The host supplies session context. An argument named session_id is ordinary business data and cannot change the binding. Production Ops require a live package Handler invocation; a helper may receive its current Ops, but must not retain and reuse them after the Handler finishes.
 
+Input and output validation uses the event data contract without a separate private invocation frame. USER handlers may rewrite valid method/args values; the current chain keeps the handlers matched at entry. Call `await ops.request.method(...)` again to invoke another method's implementation.
+
 The command Handler parses a name and JSON; example.sum validates and adds numbers, example.echo returns its input, and example.session returns the bound session ID and arguments. Put manifest.json, extension.py, README.md and README_EN.md at the ZIP root and install through existing system-plugin management. Repository tests package and install this ZIP; no model or network service is required.

@@ -35,11 +35,11 @@ design_note: 用户明确要求在 develop 实现自定义方法命名空间；�
 
 method 为有命名空间的名称，例如 example.sum；args 和成功 value 为 JSON 数据。事件输入使用冻结 RequestMethodInput，事件输出只接受互斥的 value 或 error 封装。Ops 成功直接返回 value，失败抛携带 code/message 的 RequestMethodError；value=None 是合法成功，与 METHOD_NOT_FOUND 区分。
 
-用户订阅 request.method，并通过 method matcher 认领自己的实现；可以改写 args、继续 next，或直接返回业务结果。method 与绑定会话由本次私有分发帧固定。默认 CORE 只返回 METHOD_NOT_FOUND，不自动调用其他平台方法。
+用户订阅 request.method，并通过 method matcher 认领自己的实现；可以改写合法 method/args、继续 next，或直接返回业务结果。EventBus 在入口按 method 选定 Handler，链内改写不会重新匹配；需要转调其他方法时再次调用 Ops。会话绑定沿用 EventBus 传入的 SessionContext。默认 CORE 只返回 METHOD_NOT_FOUND，不自动调用其他平台方法。
 
 平台启动时登记事件、CORE 和 ops.build 的 BUILTIN。普通业务 Handler 获得当前 Ops 后调用新方法，分发器另起 request.method 链，继承原 SessionContext；不会收集或伪造上下文。无会话的宿主业务也可提供 None。受信宿主直接接入时使用 dispatch_request_method，参数与上下文分开传入。
 
-生产装配使用既有 Runtime 活跃调用校验，防止保存的 Ops 在 Handler 结束或包卸载后发起调用。分发帧具有任务归属、递归与深度限制，取消/异常时释放。不为任意用户实现承诺事务、持久化或幂等，业务校验和副作用由方法实现负责。
+生产装配使用既有 Runtime 活跃调用校验，防止保存的 Ops 在 Handler 结束或包卸载后发起调用。分发器只负责数据校验、事件触发和结果解封，不另建调用帧、递归栈或嵌套深度限制；活动 Handler 排除、异常和取消沿用 Core。不为任意用户实现承诺事务、持久化或幂等，业务校验和副作用由方法实现负责。
 
 对照既有特性采用的 Claude Code 2.1.277 固定类型文件 bf2323b3021c9d3db7a31e1e7d61068c3f704497，未发现同名 request.method 定义；本特性明确为项目自定义契约，不宣称与 Claude 一一兼容。
 
@@ -53,7 +53,7 @@ RequestMethodInput(method="example.sum", args={"values": [2, 3]})
 
 | 输入字段 | 类型 / 默认值 | 表达什么、谁填写、填写什么 | 用途与修改权限 | 例子 |
 | --- | --- | --- | --- | --- |
-| method | str，必填；最多 256 字符，区分大小写 | 调用者填写要调用的自定义方法名；至少两个点分隔的段，每段以 ASCII 字母开头，随后允许字母、数字、下划线、短横线 | 精确 matcher 选择 Handler；在本次链内固定，不能改名后借用原匹配链；这不是事件名或函数路径 | example.sum、my-plugin.orders.lookup |
+| method | str，必填；最多 256 字符，区分大小写 | 调用者填写要调用的自定义方法名；至少两个点分隔的段，每段以 ASCII 字母开头，随后允许字母、数字、下划线、短横线 | 入口精确 matcher 选择 Handler；USER 可改写合法值，链内不重新匹配，转调其他实现需再次调用 Ops；这不是事件名或函数路径 | example.sum、my-plugin.orders.lookup |
 | args | JSON，默认 None | 调用者填写方法约定的业务数据；可以是对象、数组、字符串、有限数值、布尔或 null | 交给实现者检查业务含义。USER 可以构造新输入改写；不用于绑定会话或取得平台对象 | {"values":[2,3]}；省略时 null |
 
 构造函数会检查、独立复制并深层冻结 args；对象是只读 Mapping，数组是 tuple。最大结构深度 32（根为 0）、10000 个值节点，拒绝循环、NaN/Infinity、bytes、文件句柄等任意 Python 对象；不能用 pickle 或对象引用传能力。
@@ -127,7 +127,7 @@ value = await dispatch_request_method(
 )
 ```
 
-bus 是当前宿主的 EventBus，trusted_context 是平台已经确认的会话资料。这里的 context 与业务 args 分开，不能直接使用外部用户 JSON 来构造身份。无会话方法可以传 None；需要会话的方法应检查并返回明确业务错误。裸 `bus.trigger` 不建立本特性的私有分发帧，应由上述 helper 接入。
+bus 是当前宿主的 EventBus，trusted_context 是平台已经确认的会话资料。这里的 context 与业务 args 分开，不能直接使用外部用户 JSON 来构造身份。无会话方法可以传 None；需要会话的方法应检查并返回明确业务错误。宿主也可直接 `bus.trigger(Event("request.method", RequestMethodInput(...)), trusted_context)`，此时取得 value/error 封装；helper 额外负责输入构造和结果解封。
 
 ## 5. 完整调用链与每层的工作
 
@@ -160,15 +160,13 @@ Builder 是可供各 Handler 创建 Ops 的方法目录。这里登记的是一�
   → 生产 Runtime 校验该 Ops 仍属于当前活跃调用
   → dispatch_request_method
       → 校验名字与 JSON，独立复制/冻结参数
-      → 建立任务帧，固定 method、会话；检查递归和深度
       → await bus.trigger(Event("request.method", RequestMethodInput(...)), 原上下文)
           → Core 为内层 USER 创建自己的 Ops，继承同一会话
           → 匹配 method 的 USER：策略加工参数后 next，或直接返回 value/error
           → 如果所有 USER 都 next，进入实际存在的 BUILTIN（没有则跳过）
-          → 最后默认 request_method_core：检查调用帧与会话，返回 METHOD_NOT_FOUND
+          → 最后默认 request_method_core：返回 METHOD_NOT_FOUND
       ← 返回经过 EventBus 校验的最终封装
       → 成功复制并拆出 value；失败转为 RequestMethodError
-      → finally 失活分发帧、恢复 ContextVar
   ← 外层 USER 得到结果，继续它原来的业务
 ```
 
@@ -191,7 +189,7 @@ Builder 是可供各 Handler 创建 Ops 的方法目录。这里登记的是一�
 ## 7. 并发、错误与生命周期取舍
 
 - JSON 参数在第一次 await 前复制和深层冻结；USER 使用新 dataclass 改写，失败的原地修改不会污染继续链。返回值再独立复制。
-- 同一分发链内 bus+method 重复进入拒绝；不同任务各自发起同名调用可并行。不同名字也最多嵌套 16 层，取消和异常都释放调用帧。
+- 不另设递归或嵌套深度策略。嵌套触发继续使用 Core 的活动 Handler 排除规则；不同任务各自发起同名调用可并行，取消继续传播。
 - 普通辅助函数可以接收本次 Ops 再 await；生产装配拒绝 Handler 结束后保存的 Ops 和子任务借用。无会话不代表没有活跃插件调用。
 - 注册顺序、next、活动 Handler 跳过与 USER 故障隔离复用 Core。需要嵌套调用另一个自定义方法时，建议逐个 method 精确注册，获得独立 HandlerId；一个活动的全匹配 Handler 不会在内层调用中再次执行自己。
 - 业务失败用 error 封装。普通异常、非法输入改写和非法输出可能被 Core 隔离，继续其他实现；没有其他实现时结果为 METHOD_NOT_FOUND，不承诺把任意异常转成业务错误。
@@ -252,6 +250,14 @@ Windows / Python 3.11 本轮回归 **784 项通过，无失败、错误或跳过
 同步 develop `da15d3b2ae68cb7a1c6cfaca0f7f13da6e072d6a`。目标分支已将宿主注册回调提取到 `_host_registrations()`，并为安装目录竞争增加有界重试。保留目标分支的启动重试、每次重建 candidate、资源清理和状态绑定实现，将本特性的 `request_invocation_guard` 接入新的 Handler 注册函数。每次回调继续绑定该次 assembly，校验对应 Registry 就绪状态与活跃调用身份。
 
 三份索引相对新目标分支仍仅有本特性插入：根索引 +12/-0，features/specs 各 +1/-0；规约继续使用未冲突的 `S_25_request-method`。本轮只解决合并冲突并同步 PR，未重新执行 UT；第 8.2 节的 784 项结果对应当时的候选与基线，不代替本轮验证。独立排查中的团队测试超时调整未带入本次提交。
+
+## 8.4 按最小实现简化分发（2026-12-16）
+
+按用户要求删除私有调用帧、method 锁定、任务归属复核及额外递归/16 层限制。EventType 的输入校验只依赖请求数据，默认 CORE 直接返回未找到；受信宿主可以直接 trigger，Ops helper 只校验、触发和解封。会话绑定、活跃 Ops、活动 Handler 排除与取消沿用已有 EventBus/Runtime。
+
+USER 改写 method 遵循 Core 的链内不重新匹配语义；本层不增加禁止改名策略。转调另一方法实现时，应再次调用 Ops 以建立新的匹配链。本轮不增加新的公共调用状态抽象、强制 guard 注册机制或 JSON 体积策略。第 8～8.3 节保留旧候选的历史验证，其固定 method、递归错误码和帧清理描述不再作为当前契约；当前行为以 S_25 为准。
+
+Windows / Python 3.11，本轮相关回归 790 项通过，覆盖 23 个测试文件；其中 request.method 契约与真实 ZIP 安装包 66 项。直接 trigger、method 改写且不重新匹配、嵌套调用、Core 活动 Handler 排除、取消、并发和插件安装/卸载/升级均通过。依赖沿用分支锁定的 Core 6b29a03ff3c294ea74aaf45187e7eb941ca40f7f，未修改 Core/EventBus。证据位于本地 `D:\work_space\.codex-temp\request-method-20261214\acceptance-20261216\minimal-method-20261216\` 的 pytest.xml、pytest.log 和 runtime-cleanup.json。三份索引无本轮改动；全仓文档检查仍被未改动的既有 MCP 文档缺少 design_note 阻断。未重跑整仓 UT 或 Gateway/Front/Worker 全服务；远端 CI 以推送后的新报告为准。
 
 ## 9. 交付范围与限制
 

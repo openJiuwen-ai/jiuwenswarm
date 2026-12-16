@@ -15,6 +15,8 @@
 
 插件不自行收集会话上下文；Ops 从平台外层事件继承。参数中的 session_id 只是业务 JSON，不能重绑 Ops。生产 Ops 只能在活跃的插件 Handler 中调用；普通辅助函数可接收该次 Ops 并 await，不能保存后在 Handler 结束时继续使用。
 
+输入输出按事件字段契约校验，不依赖额外的私有调用帧。USER 可改写合法的 method/args；当前链仍按入口匹配的 Handler 执行。要调用另一个方法的实现，请再次 `await ops.request.method(...)`。
+
 本包注册：
 
 | 事件 | Matcher | USER Handler 的工作 |

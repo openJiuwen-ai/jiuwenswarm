@@ -1,6 +1,6 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Custom method contracts, actual EventBus chains and call-scoped cleanup."""
+"""Custom method contracts and the existing EventBus execution semantics."""
 
 import asyncio
 from dataclasses import replace
@@ -11,12 +11,10 @@ from openjiuwen.core.events import Event, ExtensionEventBus, HandlerLevel, Sessi
 
 from jiuwenswarm.extensions_v2.event_types.request_method import (
     RequestMethodError, copy_json, normalize_request_input, normalize_request_output,
-    register_request_method_event,
+    register_request_method_event, valid_request_input,
 )
 from jiuwenswarm.extensions_v2.handler_ops.request import register_request_ops
-from jiuwenswarm.extensions_v2.request_methods.dispatch import (
-    MAX_METHOD_DEPTH, current_method_frame, dispatch_request_method,
-)
+from jiuwenswarm.extensions_v2.request_methods.dispatch import dispatch_request_method
 
 
 async def _bus():
@@ -90,7 +88,15 @@ async def test_unknown_names_never_fall_back_to_host_methods(name):
     with pytest.raises(RequestMethodError, match="METHOD_NOT_FOUND") as failure:
         await dispatch_request_method(bus, name)
     assert failure.value.message
-    assert current_method_frame() is None
+
+
+async def test_event_can_be_triggered_directly_with_valid_contract_data():
+    bus = await _bus()
+    request = normalize_request_input("example.missing", {"n": 1})
+    assert valid_request_input(request)
+    assert not valid_request_input({"method": "example.missing", "args": {"n": 1}})
+    result = await bus.trigger(Event("request.method", request), SessionContext("session-a"))
+    assert result["error"]["code"] == "METHOD_NOT_FOUND"
 
 
 async def test_exact_method_match_and_argument_policy_use_the_original_session():
@@ -141,7 +147,7 @@ async def test_user_builtin_core_order_and_result_unwinding():
     assert trace == ["user before", "builtin before", "builtin after", "user after"]
 
 
-async def test_method_rewrite_is_isolated_while_original_provider_still_runs():
+async def test_method_rewrite_uses_the_existing_chain_without_rematching():
     bus = await _bus()
 
     async def redirect(event, ops, next_handler):
@@ -150,9 +156,13 @@ async def test_method_rewrite_is_isolated_while_original_provider_still_runs():
     async def provider(event, ops, next_handler):
         return {"value": event.event_input.method}
 
+    async def other_provider(event, ops, next_handler):
+        raise AssertionError("the existing chain must not rematch")
+
     bus.register_event_handler("request.method", redirect, {}, HandlerLevel.USER)
     bus.register_event_handler("request.method", provider, {"method": "example.original"}, HandlerLevel.USER)
-    assert await dispatch_request_method(bus, "example.original") == "example.original"
+    bus.register_event_handler("request.method", other_provider, {"method": "example.other"}, HandlerLevel.USER)
+    assert await dispatch_request_method(bus, "example.original") == "example.other"
 
 
 async def test_business_error_is_distinct_from_a_successful_null():
@@ -165,7 +175,6 @@ async def test_business_error_is_distinct_from_a_successful_null():
     with pytest.raises(RequestMethodError, match="ORDER_NOT_FOUND") as failure:
         await dispatch_request_method(bus, "orders.get", {"id": 4})
     assert failure.value.message == "No such order"
-    assert current_method_frame() is None
 
 
 async def test_a_failed_policy_cannot_mutate_the_original_arguments_in_place():
@@ -220,15 +229,17 @@ async def test_arguments_and_results_are_independent_snapshots():
     assert answer == {"items": [7]}
 
 
-async def test_nested_methods_work_and_cycles_fail_without_leaking_frames():
+async def test_nested_methods_use_existing_core_active_handler_exclusion():
     bus = await _bus()
+    entered = []
 
     async def first(event, ops, next_handler):
+        entered.append("first")
         value = await ops.request.method("example.second")
-        assert current_method_frame().method == "example.first"
         return {"value": value}
 
     async def second(event, ops, next_handler):
+        entered.append("second")
         try:
             await ops.request.method("example.first")
         except RequestMethodError as failure:
@@ -237,38 +248,30 @@ async def test_nested_methods_work_and_cycles_fail_without_leaking_frames():
 
     bus.register_event_handler("request.method", first, {"method": "example.first"}, HandlerLevel.USER)
     bus.register_event_handler("request.method", second, {"method": "example.second"}, HandlerLevel.USER)
-    assert await dispatch_request_method(bus, "example.first") == "METHOD_REENTRANT"
-    assert current_method_frame() is None
-    assert await dispatch_request_method(bus, "example.first") == "METHOD_REENTRANT"
+    assert await dispatch_request_method(bus, "example.first") == "METHOD_NOT_FOUND"
+    assert await dispatch_request_method(bus, "example.first") == "METHOD_NOT_FOUND"
+    assert entered == ["first", "second", "first", "second"]
 
 
-async def test_distinct_method_recursion_has_a_depth_limit():
+async def test_nested_methods_return_the_inner_provider_result():
     bus = await _bus()
-    seen = []
+
+    async def caller(event, ops, next_handler):
+        return {"value": await ops.request.method("example.inner", {"n": 3})}
 
     async def provider(event, ops, next_handler):
-        index = int(event.event_input.method.split("m")[-1])
-        seen.append(index)
-        try:
-            return {"value": await ops.request.method(f"depth.m{index + 1}")}
-        except RequestMethodError as failure:
-            return {"error": {"code": failure.code, "message": "Bounded nested request"}}
+        return {"value": event.event_input.args["n"] * 2}
 
-    for index in range(MAX_METHOD_DEPTH + 1):
-        bus.register_event_handler("request.method", provider, {"method": f"depth.m{index}"}, HandlerLevel.USER)
-    with pytest.raises(RequestMethodError, match="METHOD_DEPTH_EXCEEDED"):
-        await dispatch_request_method(bus, "depth.m0")
-    assert seen == list(range(MAX_METHOD_DEPTH))
-    assert current_method_frame() is None
+    bus.register_event_handler("request.method", caller, {"method": "example.outer"}, HandlerLevel.USER)
+    bus.register_event_handler("request.method", provider, {"method": "example.inner"}, HandlerLevel.USER)
+    assert await dispatch_request_method(bus, "example.outer") == 6
 
 
-async def test_cancelled_request_releases_its_frame_and_allows_a_later_call():
+async def test_cancellation_propagates_and_allows_a_later_call():
     bus = await _bus()
     entered = asyncio.Event()
-    frames = []
 
     async def block(event, ops, next_handler):
-        frames.append(current_method_frame())
         entered.set()
         await asyncio.Event().wait()
 
@@ -278,8 +281,6 @@ async def test_cancelled_request_releases_its_frame_and_allows_a_later_call():
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert not frames[0].active
-    assert current_method_frame() is None
     bus.unregister_event_handler(handler)
     with pytest.raises(RequestMethodError, match="METHOD_NOT_FOUND"):
         await dispatch_request_method(bus, "example.wait")
