@@ -3696,14 +3696,16 @@ class TopicHistoryEngine:
 
         # Only these two types bind a click to the injected record; reading the
         # whole ledger decoded every manifest and provider receipt for nothing.
-        bound_sessions = {
-            str(event.get("slate_id") or ""): str(event.get("session_id") or "")
-            for event in self.store.query_events(
-                event_type="session_bound",
-                limit=_PROJECTION_EVENT_QUERY_LIMIT,
-                newest_first=True,
-            )
-        }
+        bound_events = self.store.query_events(
+            event_type="session_bound",
+            limit=_PROJECTION_EVENT_QUERY_LIMIT,
+            newest_first=True,
+        )
+        bound_sessions: dict[str, str] = {}
+        for event in bound_events:
+            slate_id = str(event.get("slate_id") or "")
+            session_id = str(event.get("session_id") or "")
+            bound_sessions[slate_id] = session_id
         injected: dict[str, set[str]] = {}
         legacy: set[tuple[str, str]] = set()
         for event in self.store.query_events(
