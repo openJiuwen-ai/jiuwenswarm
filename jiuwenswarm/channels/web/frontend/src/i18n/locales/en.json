@@ -9378,6 +9378,7 @@
       "disconnected": "Voice input stopped because the connection was lost.",
       "inputStreamFailed": "Voice input could not keep up with the connection. Start it again.",
       "recordingFailed": "Could not capture microphone audio.",
+      "asrNotConfigured": "Configure speech transcription in Settings → Voice before starting voice streaming.",
       "transcriptionFailed": "Could not transcribe this utterance.",
       "deliveryFailed": "Could not submit the transcript. Check the chat for details.",
       "deliveryBacklog": "Too many transcripts are waiting for delivery. Start voice input again."

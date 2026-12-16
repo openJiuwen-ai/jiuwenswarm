@@ -7,6 +7,10 @@ import base64
 import logging
 from uuid import uuid4
 
+from agent_gateway.channel_manager.web import task_asr
+
+from jiuwenswarm.common.speech import is_ignorable_asr_filler
+
 from .input_audio import UtteranceSegmenter, pcm_wav
 
 MAX_CHUNK_BYTES = 6_400  # Up to 200 ms of signed little-endian PCM16.
@@ -15,26 +19,31 @@ ASR_CONCURRENCY = 3
 ASR_TIMEOUT_SECONDS = 60
 BATCH_SIZE = 4
 BATCH_WAIT_SECONDS = 1.5
+_ASR_NOT_CONFIGURED = "ASR_NOT_CONFIGURED"
+_ASR_CONFIG_ERROR = "Configure speech transcription in Settings > Voice before starting microphone streaming."
+_ASR_CONFIG_DETAIL_KEY = "voiceStreaming.errors.asrNotConfigured"
+
 logger = logging.getLogger(__name__)
 
 
-async def transcribe_utterance(pcm: bytes) -> str:
-    from agent_gateway.channel_manager.web.task_asr import (
-        TaskAsrError, read_env, transcribe_task_audio,
+def _has_asr_configuration() -> bool:
+    return all(
+        str(task_asr.read_env(key, "") or "").strip()
+        for key in ("ASR_API_BASE", "ASR_MODEL_NAME")
     )
-    from jiuwenswarm.extensions.video_duplex.backend.video_voice import is_ignorable_asr_filler
 
-    # The extracted Gateway returns empty for unconfigured one-shot ASR. A
-    # continuous stream must report that configuration failure, as before.
-    if not str(read_env("ASR_API_BASE", "") or "").strip() or not str(read_env("ASR_MODEL_NAME", "") or "").strip():
-        raise TaskAsrError("Speech transcription is not configured", "ASR_NOT_CONFIGURED")
+
+async def transcribe_utterance(pcm: bytes) -> str:
+    # Gateway's one-shot ASR returns empty text for missing configuration.
+    if not _has_asr_configuration():
+        raise task_asr.TaskAsrError(_ASR_CONFIG_ERROR, _ASR_NOT_CONFIGURED)
     # Voice input uses Settings > Speech transcription.
     try:
-        transcript = await transcribe_task_audio({
+        transcript = await task_asr.transcribe_task_audio({
             "audio_base64": base64.b64encode(pcm_wav(pcm)).decode("ascii"),
             "mime_type": "audio/wav",
         })
-    except TaskAsrError as exc:
+    except task_asr.TaskAsrError as exc:
         if exc.code == "ASR_EMPTY_TRANSCRIPT":
             return ""
         raise
@@ -56,7 +65,7 @@ class VoiceInputStream:
         self.queue = asyncio.Queue(maxsize=MAX_PENDING_UTTERANCES)
         self.workers = []
         self.publisher = None
-        self.results: dict[int, str | None] = {}
+        self.results: dict[int, tuple[str, str | None]] = {}
         self.results_ready = asyncio.Event()
         self.next_utterance = 1
         self.initializing = None
@@ -137,16 +146,18 @@ class VoiceInputStream:
             try:
                 await self.emit("voice.input.transcribing", utterance_id=utterance_id)
                 async with asyncio.timeout(ASR_TIMEOUT_SECONDS):
-                    text = await transcribe_utterance(pcm)
+                    result: tuple[str, str | None] = (await transcribe_utterance(pcm), None)
             except asyncio.CancelledError:
                 self.queue.task_done()
                 raise
+            except task_asr.TaskAsrError as exc:
+                result = ("", exc.code)
             except Exception:
-                text = None  # A terminal failure advances ordering just like an empty result.
+                result = ("", "transcriptionFailed")
             if self.closed:
                 self.queue.task_done()
                 continue
-            self.results[utterance_id] = text
+            self.results[utterance_id] = result
             self.results_ready.set()
             # The publisher owns task_done from here, including buffered results.
 
@@ -185,12 +196,12 @@ class VoiceInputStream:
 
     async def deliver_results(self, batch):
         group = []
-        for utterance_id, text in batch:
-            if text is None:
+        for utterance_id, (text, error_code) in batch:
+            if error_code is not None:
                 # Emit failures in order, flushing earlier text before their IDs.
                 await self.deliver_transcript(group)
                 group = []
-                await self.emit("voice.input.error", utterance_id=utterance_id, code="transcriptionFailed")
+                await self.emit("voice.input.error", utterance_id=utterance_id, code=error_code)
             else:
                 group.append((utterance_id, text))
         await self.deliver_transcript(group)
@@ -241,6 +252,12 @@ async def start_voice_input(channel, ws, req_id, params, session_id, user_id=Non
                 raise ValueError("Another voice stream is active on this connection")
             stream = previous
         else:
+            if not _has_asr_configuration():
+                await channel.send_response(
+                    ws, req_id, ok=False, error=_ASR_CONFIG_ERROR, code=_ASR_NOT_CONFIGURED,
+                    payload={"detail_key": _ASR_CONFIG_DETAIL_KEY},
+                )
+                return
             stream = VoiceInputStream(channel, ws, target, startup_id)
             setattr(ws, "_voice_input_stream", stream)
         await stream.start()

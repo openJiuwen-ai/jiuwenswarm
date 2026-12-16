@@ -80,7 +80,9 @@ export class VoiceStreamingSession {
     );
     this.off.push(
       this.transport.on('voice.input.error', ({ payload }) => {
-        if (this.accept(payload)) this.callbacks.error('transcriptionFailed');
+        if (this.accept(payload)) {
+          this.callbacks.error(payload.code === 'ASR_NOT_CONFIGURED' ? 'asrNotConfigured' : 'transcriptionFailed');
+        }
       }),
     );
     this.requested = true;

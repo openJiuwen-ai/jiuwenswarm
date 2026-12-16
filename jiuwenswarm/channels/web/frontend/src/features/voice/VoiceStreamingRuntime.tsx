@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { webClient } from '../../services/webClient';
 import { useChatStore } from '../../stores';
-import type { ChatSendOptions } from '../../types';
+import type { ChatSendOptions, WebError } from '../../types';
 import { VoiceStreamingSession } from './streamingSession';
 import { publishVoiceStreaming, registerVoiceStreaming } from './streamingStore';
 
@@ -79,7 +79,12 @@ export function VoiceStreamingRuntime({
         if (input.signal.aborted) return;
         if (current.current?.stream === stream) {
           current.current.failed = true;
-          publishVoiceStreaming({ error: error instanceof Error ? error.message : 'microphoneFailed' });
+          const code = (error as WebError | undefined)?.code;
+          if (code === 'ASR_NOT_CONFIGURED') {
+            publishVoiceStreaming({ error: 'asrNotConfigured' });
+          } else {
+            publishVoiceStreaming({ error: error instanceof Error ? error.message : 'microphoneFailed' });
+          }
         }
         stream.stop();
       }

@@ -9377,6 +9377,7 @@
       "disconnected": "连接已断开，语音输入已停止。",
       "inputStreamFailed": "连接无法继续处理语音流，请重新开始。",
       "recordingFailed": "无法采集麦克风音频。",
+      "asrNotConfigured": "请先在设置 → 语音中配置语音转写，再开始流式语音输入。",
       "transcriptionFailed": "无法转写当前语句。",
       "deliveryFailed": "无法提交语音转写内容，请查看聊天中的错误信息。",
       "deliveryBacklog": "等待发送的语音转写过多，请重新开始语音输入。"
