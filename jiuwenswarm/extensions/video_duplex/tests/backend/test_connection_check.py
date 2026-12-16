@@ -1,11 +1,13 @@
 """Connection checks use saved settings and never request media."""
 
+import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from jiuwenswarm.extensions.video_duplex.backend import connection_check as check
+from jiuwenswarm.extensions.video_duplex.backend import realtime_gateway
 
 
 class AsyncContext:
@@ -41,7 +43,7 @@ async def test_realtime_checks_session_and_closes_socket(monkeypatch, provider, 
         calls.append((url, kwargs))
         return connection
 
-    monkeypatch.setattr(check.websockets, "connect", connect)
+    monkeypatch.setattr(realtime_gateway.websockets, "connect", connect)
     if success:
         await check.check_saved_connection()
     else:
@@ -63,7 +65,7 @@ async def test_qwen_created_does_not_hide_later_untyped_access_denied(monkeypatc
         '{"code":"AccessDenied.Unpurchased","message":"Model denied test-key"}',
     ]))
     connection = AsyncContext(socket)
-    monkeypatch.setattr(check.websockets, "connect", lambda *args, **kwargs: connection)
+    monkeypatch.setattr(realtime_gateway.websockets, "connect", lambda *args, **kwargs: connection)
     with pytest.raises(ValueError, match="AccessDenied.Unpurchased") as error:
         await check.check_saved_connection()
     assert "test-key" not in str(error.value)
@@ -74,8 +76,10 @@ async def test_qwen_created_does_not_hide_later_untyped_access_denied(monkeypatc
     ("qwen_omni", "doubao"), ("doubao", "qwen_omni"), ("vllm_omni_ws", "qwen_omni"),
 ])
 async def test_missing_provider_does_not_disable_other_provider(monkeypatch, missing, remaining):
-    from jiuwenswarm.extensions.video_duplex.backend import realtime_gateway, video_live, settings
-    from jiuwenswarm.extensions.video_duplex.extension import VideoDuplexApplicationPlugin
+    from jiuwenswarm.extensions.video_duplex.backend import video_live
+    from jiuwenswarm.extensions.video_duplex.extension import (
+        VideoDuplexApplicationPlugin,
+    )
 
     original_import = realtime_gateway.importlib.import_module
     missing_module = realtime_gateway.__package__ + realtime_gateway.PROVIDER_MODULES[missing]
@@ -100,7 +104,59 @@ async def test_missing_provider_does_not_disable_other_provider(monkeypatch, mis
     socket = SimpleNamespace(send=AsyncMock(), recv=AsyncMock(return_value=(
         '{"type":"session.created"}' if remaining == "doubao" else '{"type":"session.updated"}'
     )))
-    monkeypatch.setattr(check.websockets, "connect", lambda *a, **k: AsyncContext(socket))
+    monkeypatch.setattr(realtime_gateway.websockets, "connect", lambda *a, **k: AsyncContext(socket))
     await check.check_saved_connection()
     with pytest.raises(ValueError, match="not installed"):
         realtime_gateway.get_provider(missing)
+
+
+@pytest.mark.parametrize("provider", ["qwen_omni", "doubao", "vllm_omni_ws"])
+@pytest.mark.parametrize("failure", ["rejected", "timeout"])
+async def test_uniform_probe_ends_failed_wait_and_allows_retry(monkeypatch, provider, failure):
+    monkeypatch.setattr(check, "settings_payload", lambda **_: {"values": {"video_live_provider": provider}})
+    finished = asyncio.Event()
+
+    async def probe():
+        try:
+            if failure == "rejected":
+                raise ValueError("AccessDenied: model unavailable")
+            await asyncio.Future()
+        finally:
+            finished.set()
+
+    adapter = SimpleNamespace(check_connection=probe)
+    monkeypatch.setattr(check, "get_provider", lambda name: adapter)
+    timeout = asyncio.timeout
+    monkeypatch.setattr(check.asyncio, "timeout", lambda _: timeout(0.01))
+    with pytest.raises(ValueError if failure == "rejected" else TimeoutError) as error:
+        await check.check_saved_connection()
+    assert finished.is_set()
+    if failure == "rejected":
+        assert "AccessDenied: model unavailable" in str(error.value)
+    adapter.check_connection = AsyncMock()
+    await check.check_saved_connection()
+    adapter.check_connection.assert_awaited_once()
+
+
+@pytest.mark.parametrize("failing", [None, "qwen_omni", "doubao", "vllm_omni_ws"])
+async def test_shutdown_finishes_all_provider_cleanup_and_manager_even_after_failure(monkeypatch, failing):
+    from jiuwenswarm.extensions.video_duplex.extension import (
+        VideoDuplexApplicationPlugin,
+    )
+
+    providers = {name: SimpleNamespace(close=AsyncMock(
+        side_effect=RuntimeError("cleanup failed") if name == failing else None,
+    )) for name in realtime_gateway.PROVIDER_MODULES}
+    monkeypatch.setattr(realtime_gateway, "available_providers", lambda: providers)
+    manager = SimpleNamespace(close=AsyncMock())
+    backend = SimpleNamespace(register_video_live_handler=Mock(return_value=manager))
+    plugin = VideoDuplexApplicationPlugin(backend)
+    plugin.bind_web_channel(Mock(), Mock())
+    if failing:
+        with pytest.raises(RuntimeError, match="cleanup failed"):
+            await plugin.shutdown()
+    else:
+        await plugin.shutdown()
+    for provider in providers.values():
+        provider.close.assert_awaited_once_with(manager)
+    manager.close.assert_awaited_once()
