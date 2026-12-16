@@ -190,21 +190,50 @@ def _music_stem(ctx: NodeExecutionContext) -> str:
     return f"designer_music_{ctx.run_id}_{ctx.node_id}"
 
 
-def _audio_result(path: Path, message: str) -> NodeResult:
+def _node_label(node: DesignerGraphNode | None) -> str:
+    """Canvas name of the audio node; the material library shows it as the clip name."""
+    return str((node or {}).get("label") or "").strip()
+
+
+def _audio_result(
+    path: Path, message: str, *, warning: str = "", node_label: str = ""
+) -> NodeResult:
     mime = _AUDIO_MIME.get(path.suffix.lower(), "audio/mpeg")
+    ref = file_output_ref(path, kind=NODE_TYPE_AUDIO, mime_type=mime)
+    # The material library lists generated audio by output_ref.label; keep it on the
+    # canvas node name instead of exposing the internal designer_music_* file name (#8294).
+    label = node_label.strip()
+    if label:
+        ref["label"] = label
     return NodeResult(
-        output_ref=file_output_ref(path, kind=NODE_TYPE_AUDIO, mime_type=mime),
+        output_ref=ref,
         message=message,
+        warning=warning,
     )
 
 
-async def _silent_placeholder(ctx: NodeExecutionContext, *, duration: float, warning: str = "") -> NodeResult:
+async def _silent_placeholder(
+    ctx: NodeExecutionContext, *, duration: float, warning: str = "", node_label: str = ""
+) -> NodeResult:
     reason = f"WARNING: {warning}" if warning else "no music API"
+    # A failed backend is a non-fatal fallback, not a completed generation:
+    # carry it on NodeResult.warning so the run record and canvas report it.
+    caveat = f"BGM generation failed: {warning} - using a silent track" if warning else ""
     dest = graph_workspace_dir(ctx.graph) / f"{_music_stem(ctx)}_{SILENT_MUSIC_PLACEHOLDER_TOKEN}.m4a"
     if await run_off_loop(partial(_synthesize_bed, dest, duration=duration, kind="music")):
-        return _audio_result(dest, f"music placeholder silent {duration:.0f}s ({reason})")
+        return _audio_result(
+            dest,
+            f"music placeholder silent {duration:.0f}s ({reason})",
+            warning=caveat,
+            node_label=node_label,
+        )
     _write_empty_music_placeholder(dest)
-    return _audio_result(dest, f"music placeholder empty file ({reason}; no ffmpeg)")
+    return _audio_result(
+        dest,
+        f"music placeholder empty file ({reason}; no ffmpeg)",
+        warning=caveat,
+        node_label=node_label,
+    )
 
 
 async def render_bgm(
@@ -228,7 +257,9 @@ async def render_bgm(
         logger.warning("Designer BGM for %s fell back to silence: %s", ctx.node_id, warning)
         if callable(ctx.emit_activity):
             ctx.emit_activity(ACTIVITY_KIND_STAGE, f"BGM generation failed, using silence: {warning}", "music_gen")
-    return await _silent_placeholder(ctx, duration=duration, warning=warning)
+    return await _silent_placeholder(
+        ctx, duration=duration, warning=warning, node_label=_node_label(node)
+    )
 
 
 class MusicNodeHandler:
@@ -245,7 +276,7 @@ class MusicNodeHandler:
             dest = graph_workspace_dir(ctx.graph) / f"{_music_stem(ctx)}_{USER_MUSIC_TOKEN}{suffix}"
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(user_audio, dest)
-            return _audio_result(dest, "music from user audio reference")
+            return _audio_result(dest, "music from user audio reference", node_label=_node_label(node))
         return await render_bgm(node, ctx)
 
 
@@ -277,7 +308,7 @@ async def _try_music_api(
     fitted, length = await run_off_loop(
         _fit_to_film, path, copy.deepcopy(node), thread_snapshot(ctx), duration_sec
     )
-    return _audio_result(fitted, f"music {detail} {length}"), ""
+    return _audio_result(fitted, f"music {detail} {length}", node_label=_node_label(node)), ""
 
 
 def _fit_to_film(

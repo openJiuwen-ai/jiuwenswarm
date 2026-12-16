@@ -59,7 +59,7 @@ from jiuwenswarm.common.model_routing_registry import ModelExecutionContext, Mod
 from jiuwenswarm.common.opencode_go import inject_session_into_selection, resolve_scope
 from jiuwenswarm.common.runtime_workspace import bind_session_runtime_workspace, resolve_bound_runtime_workspace_paths
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse, AgentResponseChunk
-from jiuwenswarm.common.utils import get_agent_workspace_dir
+from jiuwenswarm.common.paths import get_agent_workspace_dir
 from jiuwenswarm.runtime.checkpointer import ensure_persistent_checkpointer
 from jiuwenswarm.server.runtime.agent_adapter.sysop_builder import create_local_sysop_card, create_sandbox_sysop_card
 from jiuwenswarm.server.runtime.agent_adapter.permission_rail_group import PERMISSION_RAIL_TYPES
@@ -242,6 +242,7 @@ class MinimalAdapter:
             session_selection=stored,
             legacy_model_name=str(params.get("model_name") or "").strip() or None,
             can_access=self._model_selection_can_access,
+            single_agent_stream_defaults=True,
         ))
         identity = hashlib.sha256(resolved.model_dump_json().encode()).hexdigest()
         scope = resolve_scope(sid)

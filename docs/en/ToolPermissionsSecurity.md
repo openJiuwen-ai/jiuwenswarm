@@ -15,6 +15,8 @@ The main configuration file is typically `~/.jiuwenswarm/config/config.yaml`; yo
 | **Policy mode** | When `permissions.schema: tiered_policy` (and compatible aliases), **tiered policy** is enabled; otherwise, legacy tool-level matching is used. |
 | **Channels subject to checks** | Only when `channel_id` belongs to the engine's约定 set (`web` / `acp` / `cli`, etc.) are tool permission checks performed; others may skip. |
 
+In a Web chat with manual approval enabled, a general-purpose subagent sends tool approval requests to the active parent chat. The subagent waits for each answer and checks the current permissions before executing an approved call. If the parent cannot display the request or the approval times out, the tool call is declined. When the parent turn ends, it withdraws its outstanding approval cards and cancels its queued approval requests.
+
 In digital persona and group chat scenarios, `ask` may be downgraded to `deny` — see [Channels](Channels.md) for `owner_scopes` details.
 
 ---

@@ -492,6 +492,13 @@ class TestChatSendMountAndGates:
         adapter._instance.unload_extension.assert_not_called()
 
 
+@pytest.mark.parametrize("method", [ReqMethod.SESSION_EQUIPMENT_DEFAULTS_GET, ReqMethod.SESSION_EQUIPMENT_DEFAULTS_SET])
+def test_equipment_defaults_skip_session_setup(method: ReqMethod) -> None:
+    request = AgentRequest(request_id="r", channel_id="web", session_id="sess_gateway", req_method=method)
+    assert AgentWebSocketServer._is_stateless_method_request(request) is True
+    assert AgentRuntime._is_stateless_method_request(request) is True
+
+
 class TestPackageCatalogReqMethodRouting:
     """Catalog RPCs are stateless; install pending payload; uninstall unloads first."""
 
@@ -878,6 +885,21 @@ class TestPackageCatalogReqMethodRouting:
 
         assert response.ok is True
         assert calls == [(AGENT_TEMPLATES, "sales-expert")]
+
+
+@pytest.mark.asyncio
+async def test_group_install_reports_pending_connectors(monkeypatch):
+    iface = _iface()
+    pending = catalog.AgentGroupConnectorsPending(["crm", "mail"])
+    monkeypatch.setattr(catalog, "install_agent_group_with_hub", AsyncMock(side_effect=pending))
+    request = _req({"id": "group-a"}, method=ReqMethod.AGENT_GROUPS_INSTALL)
+    response = await iface.JiuWenSwarm().execute_message(request)
+    assert response.ok is False
+    assert response.payload["code"] == "AGENT_GROUP_CONNECTORS_PENDING"
+    assert response.payload["pending_connectors"] == ["crm", "mail"]
+    assert response.payload["detail_key"] == "agentManagement.group.states.connectorsPending"
+    assert response.payload["detail_params"] == {"connectors": "crm, mail"}
+
 
 @pytest.mark.asyncio
 async def test_missing_hub_expert_invalidates_catalog_and_returns_code(monkeypatch):

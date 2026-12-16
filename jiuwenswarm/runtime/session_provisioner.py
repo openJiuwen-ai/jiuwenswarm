@@ -725,6 +725,8 @@ class RuntimeSessionProvisioner:
                 "team": provision_input.team_hint,
                 "previous_mode": provision_input.previous_mode,
             }
+            if channel_id.lower() == "tui" and params.get("work_mode") == "work" and not params.get("project_dir"):
+                params["cwd"] = ""
             existing_metadata = (
                 get_session_metadata(requested_session_id)
                 if explicit_tui_session
@@ -751,8 +753,9 @@ class RuntimeSessionProvisioner:
                 persist_session = stored_persist
                 for field in ("project_id", "project_dir", "work_mode", "mode"):
                     value = existing_metadata.get(field)
-                    if isinstance(value, str) and value.strip():
+                    if isinstance(value, str):
                         params[field] = value.strip()
+                params["cwd"] = str(existing_metadata.get("project_dir") or "")
             elif explicit_tui_session and not self._uses_projectless_workspace(
                 params, channel_id
             ):
@@ -944,7 +947,7 @@ class RuntimeSessionProvisioner:
                 prewarm_hit = claim.prewarm_hit
                 prewarm_status = claim.prewarm_status
 
-            from jiuwenswarm.common.utils import get_agent_sessions_dir
+            from jiuwenswarm.common.paths import get_agent_sessions_dir
 
             metadata_exists = (
                 get_agent_sessions_dir() / session_id / "metadata.json"
@@ -1233,7 +1236,7 @@ class RuntimeSessionProvisioner:
     @staticmethod
     def _remove_created_session_dirs(session_ids: list[str]) -> None:
         """Best-effort removal of half-written session dirs after a failed create."""
-        from jiuwenswarm.common.utils import get_agent_sessions_dir
+        from jiuwenswarm.common.paths import get_agent_sessions_dir
 
         root = get_agent_sessions_dir()
         for sid in dict.fromkeys(session_ids):
@@ -1744,7 +1747,7 @@ class RuntimeSessionProvisioner:
         """Delete one Session while preserving the established transaction."""
         target = str(session_id or "").strip()
 
-        from jiuwenswarm.common.utils import get_agent_sessions_dir
+        from jiuwenswarm.common.paths import get_agent_sessions_dir
         from jiuwenswarm.server.runtime.session.session_history import (
             resolve_session_dir,
         )
@@ -2160,7 +2163,7 @@ class RuntimeSessionProvisioner:
         binding_session_ids: tuple[str, ...],
     ) -> list[str]:
         from agent_gateway.common.mode_matrix import is_team_mode
-        from jiuwenswarm.common.utils import get_agent_sessions_dir
+        from jiuwenswarm.common.paths import get_agent_sessions_dir
         from jiuwenswarm.server.runtime.session.session_metadata import (
             get_session_metadata,
         )

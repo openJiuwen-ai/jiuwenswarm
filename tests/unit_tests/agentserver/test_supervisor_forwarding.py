@@ -27,6 +27,7 @@ from jiuwenswarm.server.ipc.protocol import (
     KIND_WIRE,
 )
 from jiuwenswarm.server.lifecycle import Readiness, ReadinessState
+from jiuwenswarm.server.execution_state import SessionExecutionStateStore
 from jiuwenswarm.server.supervisor import runtime_supervisor as module
 from jiuwenswarm.server.supervisor.runtime_supervisor import RuntimeSupervisor
 
@@ -53,10 +54,10 @@ class _Connection:
         await self.send_release.wait()
         self.frames.append(message)
 
-    async def recv(self) -> dict:
+    async def recv_frame(self, *, forwarding: bool = False) -> tuple[dict, int]:
         message = await self.messages.get()
         self.reads += 1
-        return message
+        return message, 0
 
     async def close(self) -> None:
         self.closed = True
@@ -74,6 +75,174 @@ class _WebSocket:
         self.started.set()
         await self.release.wait()
         self.frames.append(json.loads(raw))
+
+
+@pytest.mark.asyncio
+async def test_confirmed_worker_exit_commits_and_pushes_interruption(monkeypatch, tmp_path) -> None:
+    from jiuwenswarm.server.runtime.session import lifecycle
+
+    class _ExitedProcess:
+        pid = 12345
+        launch = "test-launch"
+        stderr_path = ""
+        returncode = 9
+
+        async def wait(self, timeout: float) -> int:
+            _ = timeout
+            return self.returncode
+
+    monkeypatch.setattr(lifecycle, "get_agent_sessions_dir", lambda: tmp_path / "sessions")
+    store = SessionExecutionStateStore()
+    before = store.apply(
+        session_id="s", execution_id="e", request_id="r", owner_instance="dead-worker",
+        state="running", channel_id="web",
+    )
+    supervisor = RuntimeSupervisor(Readiness(), forwarder=EventForwarder())
+    supervisor._process = _ExitedProcess()
+    supervisor._owns_process = True
+    supervisor._generation = 1
+    supervisor._worker_instance = "dead-worker"
+    supervisor._conn = _Connection()
+    ws = _WebSocket()
+    supervisor._gateway_ws, supervisor._gateway_lock = ws, asyncio.Lock()
+
+    await supervisor._watch_process(1)
+
+    projection = store.get("s")
+    assert projection is not None and projection.revision == before.revision + 1
+    assert projection.state == "interrupted" and projection.is_processing is False
+    assert supervisor._conn.closed is True
+    assert len(ws.frames) == 1
+    assert ws.frames[0]["metadata"]["runtime_state_revision"] == projection.revision
+    assert ws.frames[0]["body"]["delta"]["is_processing"] is False
+    assert store.reconcile_exited_owner("dead-worker") == []
+
+
+@pytest.mark.asyncio
+async def test_worker_exit_without_worker_owned_facts_fails_pending_and_leaves_admission_to_front(
+    monkeypatch, tmp_path,
+) -> None:
+    """无事实强杀窗口：worker-owned 事实不存在时，退出清算只终结 dispatch
+    future（Front 据此结算受理）；Supervisor 不代写 front-owned 事实、不推状态帧。"""
+    from jiuwenswarm.server.runtime.session import lifecycle
+
+    class _ExitedProcess:
+        pid = 12346
+        launch = "test-launch"
+        stderr_path = ""
+        returncode = 9
+
+        async def wait(self, timeout: float) -> int:
+            _ = timeout
+            return self.returncode
+
+    monkeypatch.setattr(lifecycle, "get_agent_sessions_dir", lambda: tmp_path / "sessions")
+    store = SessionExecutionStateStore()
+    admission_projection = store.accept_once("s", "r", "web", owner_boot=1.0)[0]
+    assert admission_projection.is_processing is True
+
+    supervisor = RuntimeSupervisor(Readiness(), forwarder=EventForwarder())
+    supervisor._process = _ExitedProcess()
+    supervisor._owns_process = True
+    supervisor._generation = 1
+    supervisor._worker_instance = "dead-worker"
+    supervisor._conn = _Connection()
+    ws = _WebSocket()
+    supervisor._gateway_ws, supervisor._gateway_lock = ws, asyncio.Lock()
+    future: asyncio.Future = asyncio.get_running_loop().create_future()
+    supervisor._pending["d1"] = future
+
+    await supervisor._watch_process(1)
+    # _supervise_sessions 的 EOF 块在 pump 返回后按此顺序执行：
+    # 先 reconcile（这里 recovered=0），再 fail_pending。
+    await supervisor._fail_pending("runtime worker closed")
+
+    assert future.done()
+    assert future.result() == {
+        "ok": False, "delivered": False, "error": "runtime worker closed", "code": "WORKER_CLOSED",
+    }
+    assert ws.frames == [], "front-owned 受理不归 Supervisor 结算，不产生状态帧"
+    projection = store.get("s")
+    assert projection.is_processing is True, "受理保持 busy：由 Front dispatch finally 结算"
+    assert store.reconcile_exited_owner("dead-worker") == []
+
+
+@pytest.mark.asyncio
+async def test_recovery_of_one_execution_does_not_settle_another(monkeypatch, tmp_path) -> None:
+    from jiuwenswarm.server.runtime.session import lifecycle
+
+    monkeypatch.setattr(lifecycle, "get_agent_sessions_dir", lambda: tmp_path / "sessions")
+    store = SessionExecutionStateStore()
+    store.apply(session_id="s", execution_id="dead", request_id="old",
+                owner_instance="dead-worker", state="running", channel_id="web")
+    store.apply(session_id="s", execution_id="live", request_id="new",
+                owner_instance="live-worker", state="running", channel_id="web")
+    supervisor = RuntimeSupervisor(Readiness(), forwarder=EventForwarder())
+    ws = _WebSocket()
+    supervisor._gateway_ws, supervisor._gateway_lock = ws, asyncio.Lock()
+
+    await supervisor._reconcile_exited_worker("dead-worker")
+
+    assert store.get("s").is_processing is True
+    assert len(ws.frames) == 1
+    assert ws.frames[0]["body"]["delta"]["event_type"] == "runtime.snapshot"
+    assert ws.frames[0]["body"]["delta"]["is_processing"] is True
+
+
+@pytest.mark.asyncio
+async def test_owner_survival_scan_interrupts_dead_owner_and_pushes(monkeypatch, tmp_path) -> None:
+    import os
+
+    from jiuwenswarm.common.process_identity import read_process_identity
+    from jiuwenswarm.server.runtime.session import lifecycle
+
+    monkeypatch.setattr(lifecycle, "get_agent_sessions_dir", lambda: tmp_path / "sessions")
+    store = SessionExecutionStateStore()
+    store.apply(session_id="s", execution_id="orphan", request_id="old",
+                owner_instance="orphan-worker", state="running", channel_id="web",
+                owner_pid=4194304, owner_identity=99999.0)
+    store.apply(session_id="s", execution_id="resident", request_id="new",
+                owner_instance="resident-worker", state="running",
+                owner_pid=os.getpid(), owner_identity=read_process_identity(os.getpid()))
+    supervisor = RuntimeSupervisor(Readiness(), forwarder=EventForwarder())
+    supervisor._worker_instance = "resident-worker"
+    ws = _WebSocket()
+    supervisor._gateway_ws, supervisor._gateway_lock = ws, asyncio.Lock()
+
+    await supervisor._reconcile_owner_survival()
+
+    assert store.get("s").is_processing is True
+    facts = lifecycle.state("session", "s")["execution_state"]["executions"]
+    assert facts["orphan"]["state"] == "interrupted"
+    assert facts["resident"]["state"] == "running"
+    assert len(ws.frames) == 1
+    assert ws.frames[0]["body"]["delta"]["event_type"] == "runtime.snapshot"
+    assert ws.frames[0]["metadata"]["runtime_state_revision"] == store.get("s").revision
+
+
+@pytest.mark.asyncio
+async def test_enterprise_recovery_does_not_broadcast_by_bare_session_id(monkeypatch, tmp_path) -> None:
+    import jiuwenswarm.enterprise as enterprise
+    from jiuwenswarm.common import paths
+    from jiuwenswarm.enterprise.tenant import tenant_paths
+    from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+
+    monkeypatch.setattr(enterprise, "is_enterprise", lambda: True)
+    monkeypatch.setattr(tenant_paths, "is_enterprise", lambda: True)
+    monkeypatch.setattr(paths, "get_profile_data_dir", lambda: tmp_path / "profile")
+    store = SessionExecutionStateStore()
+    with TenantContext.scoped("tenant-a"):
+        store.apply(session_id="same-id", execution_id="e", request_id="r",
+                    owner_instance="dead-worker", state="running", channel_id="web")
+    supervisor = RuntimeSupervisor(Readiness(), forwarder=EventForwarder())
+    ws = _WebSocket()
+    supervisor._gateway_ws, supervisor._gateway_lock = ws, asyncio.Lock()
+
+    await supervisor._reconcile_exited_worker("dead-worker")
+
+    assert ws.frames == []
+    with TenantContext.scoped("tenant-a"):
+        assert store.get("same-id").state == "interrupted"
 
 
 async def _until(predicate, *, timeout: float = 1.0) -> None:
@@ -213,33 +382,6 @@ async def test_send_timeout_fails_request_without_worker_restart(
 
 
 @pytest.mark.asyncio
-async def test_queue_overflow_fails_request_and_keeps_reading(
-    monkeypatch, caplog
-) -> None:
-    monkeypatch.setattr(module, "_FORWARD_QUEUE_SIZE", 2, raising=False)
-    supervisor = RuntimeSupervisor(Readiness(), forwarder=EventForwarder())
-    ws = _WebSocket(blocked=True)
-    supervisor._routes["r1"] = (ws, asyncio.Lock())
-    future = asyncio.get_running_loop().create_future()
-    supervisor._pending["r1"] = future
-    async with _running(supervisor) as (conn, pump):
-        await conn.messages.put(_wire("r1", 0))
-        await asyncio.wait_for(ws.started.wait(), 1)
-        for sequence in range(1, 5):
-            await conn.messages.put(_wire("r1", sequence))
-        await conn.messages.put(_done("r1"))
-        await conn.messages.put({"kind": KIND_HEARTBEAT})
-        await _until(lambda: conn.reads == 7)
-        result = await asyncio.wait_for(future, 1)
-        assert result["ok"] is False
-        assert "queue is full" in result["error"]
-        assert "queue is full" in caplog.text
-        assert supervisor._forward_queue.qsize() <= 2
-        assert not conn.closed and not pump.done()
-        ws.release.set()
-
-
-@pytest.mark.asyncio
 async def test_gateway_reconnect_does_not_reroute_queued_server_push() -> None:
     supervisor = RuntimeSupervisor(Readiness(), forwarder=EventForwarder())
     old_ws, new_ws = _WebSocket(blocked=True), _WebSocket()
@@ -307,33 +449,14 @@ async def test_cancelled_pump_does_not_leave_a_gateway_writer() -> None:
     )
 
 
-@pytest.mark.asyncio
-async def test_done_queue_overflow_cannot_report_success(monkeypatch) -> None:
-    monkeypatch.setattr(module, "_FORWARD_QUEUE_SIZE", 1)
-    supervisor = RuntimeSupervisor(Readiness(), forwarder=EventForwarder())
-    ws = _WebSocket(blocked=True)
-    supervisor._routes["r1"] = (ws, asyncio.Lock())
-    future = asyncio.get_running_loop().create_future()
-    supervisor._pending["r1"] = future
-    async with _running(supervisor) as (conn, _pump):
-        await conn.messages.put(_wire("r1", 0))
-        await asyncio.wait_for(ws.started.wait(), 1)
-        await conn.messages.put(_wire("r1", 1))
-        await conn.messages.put(_done("r1"))
-        result = await asyncio.wait_for(future, 1)
-        assert result["ok"] is False
-        assert result["code"] == "GATEWAY_FORWARD_FAILED"
-
-
 def _retained_done(dispatch_id="r1", *, generation=1, instance="resident-instance"):
     return {**_done(dispatch_id), "dispatch_id": dispatch_id, "generation": generation,
             "completion_ack_required": True, "worker_instance": instance}
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failed_at", ["done", "wire", "timeout", "exception", "no_waiter"])
+@pytest.mark.parametrize("failed_at", ["timeout", "exception", "no_waiter"])
 async def test_failed_completion_reclaimed_while_gateway_remains_blocked(monkeypatch, failed_at):
-    monkeypatch.setattr(module, "_FORWARD_QUEUE_SIZE", 1)
     monkeypatch.setattr(module, "_COMPLETION_ACK_RETRY_INTERVAL", .02, raising=False)
     if failed_at == "timeout":
         monkeypatch.setattr(module, "_FORWARD_TIMEOUT", .03)
@@ -358,12 +481,6 @@ async def test_failed_completion_reclaimed_while_gateway_remains_blocked(monkeyp
             # A different route now blocks the writer indefinitely.
         await conn.messages.put(_wire("blocker", 0))
         await asyncio.wait_for(blocked.started.wait(), 1)
-        if failed_at in {"done", "wire"}:
-            await conn.messages.put(_wire("blocker", 1))
-            await _until(lambda: supervisor._forward_queue.full())
-        if failed_at == "wire":
-            await conn.messages.put(_wire("r1", 1))
-            await asyncio.wait_for(future, 1)
         await conn.messages.put(_retained_done())
         await _until(lambda: any(frame.get("kind") == KIND_REQUEST_DONE_ACK for frame in conn.frames))
         if failed_at != "no_waiter":
@@ -377,7 +494,7 @@ async def test_failed_completion_reclaimed_while_gateway_remains_blocked(monkeyp
                             "generation": 1, "worker_instance": "resident-instance"}
                    for frame in conn.frames)
         sender = supervisor._completion_ack_task
-        if failed_at == "done":
+        if failed_at == "no_waiter":
             for _ in range(600):
                 await supervisor._handle(_retained_done())
             assert supervisor._completion_acks == {"r1": "resident-instance"}

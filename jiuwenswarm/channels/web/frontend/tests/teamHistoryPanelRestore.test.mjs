@@ -519,3 +519,15 @@ test('snapshot merge keeps history progress_frozen when snapshot omits it', () =
   assert.equal(merged.progress_frozen_at, 1_500);
   assert.equal(merged.timestamp, 2_000);
 });
+
+test('history preserves unknown execution state and does not replace known execution state with lifecycle status', () => {
+  const state = parseTeamHistoryPanelRecords([
+    memberEventRecord({ type: 'team.member.registered', member_id: 'legacy', status: 'idle' }),
+    memberEventRecord({ type: 'team.member.registered', member_id: 'writer', status: 'busy', execution_status: 'running' }),
+    memberEventRecord({ type: 'team.member.status_changed', member_id: 'writer', new_status: 'ready' }),
+    { mode: 'team', role: 'teammate', member_name: 'writer', event_type: 'chat.tool_call', timestamp: 1_700_000_001_000,
+      tool_call: { name: 'read_file', arguments: {} } },
+  ], 'session-1');
+  assert.equal(state.members.find(member => member.member_id === 'legacy').execution_status, undefined);
+  assert.equal(state.members.find(member => member.member_id === 'writer').execution_status, 'running');
+});

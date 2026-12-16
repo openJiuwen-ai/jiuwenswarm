@@ -28,7 +28,7 @@ from jiuwenswarm.common.schema.designer_graph import (
     node_pipeline,
     node_role,
 )
-from jiuwenswarm.common.utils import get_agent_workspace_dir
+from jiuwenswarm.common.paths import get_agent_workspace_dir
 from jiuwenswarm.server.runtime.designer.ffmpeg_runner import run_off_loop
 from jiuwenswarm.server.runtime.designer.handlers.common import (
     file_output_ref,
@@ -1361,7 +1361,8 @@ class DesignerGraphToolkit:
             beat.cancel()
         self.completed = result
         ref = result.output_ref or {}
-        state = "music_placeholder" if is_silent_music_placeholder(ref.get("label")) else "music_ready"
+        # output_ref.label carries the canvas node name; the file token lives in the uri.
+        state = "music_placeholder" if is_silent_music_placeholder(ref.get("uri")) else "music_ready"
         return f"{state} uri={ref.get('uri') or ''} message={result.message}"
 
     async def ffmpeg_compose(self, *, prompt: str = "") -> str:
@@ -1381,7 +1382,8 @@ class DesignerGraphToolkit:
             waiting: list[str] = []
             completed: list[str] = []
             required = compose_required_predecessor_ids(
-                self.ctx.graph if isinstance(self.ctx.graph, dict) else {}
+                self.ctx.graph if isinstance(self.ctx.graph, dict) else {},
+                self.ctx.node_id,
             )
             if not required:
                 required = [

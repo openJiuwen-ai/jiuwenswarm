@@ -47,7 +47,7 @@ from pathlib import Path
 from typing import Any
 
 from jiuwenswarm.common.config import coerce_config_bool
-from jiuwenswarm.common.utils import get_workspace_dir  # re-export for test patches
+from jiuwenswarm.common.paths import get_workspace_dir  # re-export for test patches
 
 logger = logging.getLogger(__name__)
 
@@ -310,6 +310,7 @@ def upsert_mcp_record(
         for k in (
             "transport", "url", "headers", "command", "args", "env",
             "timeout_s", "server_id_scope", "dynamic_token_url", "ssl_verify", "server_tls_verify",
+            "cwd",
         ):
             if k not in entry:
                 continue
@@ -410,6 +411,7 @@ def record_to_mcp_entry(name: str, record: dict[str, Any]) -> dict[str, Any] | N
     for k in (
         "url", "headers", "command", "args", "env",
         "timeout_s", "server_id_scope", "dynamic_token_url", "ssl_verify", "server_tls_verify",
+        "cwd",
     ):
         if k in record and record[k] is not None:
             entry[k] = record[k]

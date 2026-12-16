@@ -1,0 +1,226 @@
+"""Exercise TUI RPC scope, file access and persisted plugin selection."""
+
+import pytest
+import yaml
+
+from jiuwenswarm.agents.harness.common.memory import document_rpc as rpc
+from jiuwenswarm.agents.harness.common.memory.plugin import MEMORY_PLUGIN_ID
+from jiuwenswarm.server.runtime import extension_package_manager as packages
+from jiuwenswarm.server.runtime import managed_memory_http as managed
+
+
+@pytest.fixture(params=["managed", "local"])
+def environment(monkeypatch, tmp_path, request):
+    metadata = {"mode": "agent.code.normal", "project_dir": str(tmp_path / "project"), "agent_group_name": "engineering"}
+    config = {"memory": {"builtin": {"provider": "jiuwen", "jiuwen": {"agent_id": "main_agent"}}}}
+    saved = {"plugin_names": ["other"], "mcp": ["connector"], "agent_template_name": "custom"}
+    monkeypatch.setattr(rpc, "get_session_metadata", lambda *args, **kwargs: metadata.copy())
+    monkeypatch.setattr(rpc, "get_session_equipment", lambda *args, **kwargs: saved.copy())
+    monkeypatch.setattr(rpc, "save_session_equipment", lambda session_id, **kwargs: saved.update(kwargs))
+    monkeypatch.setattr(rpc, "get_config", lambda: config)
+    monkeypatch.setattr(managed, "_memory_root", lambda: tmp_path / "managed")
+    monkeypatch.setattr(managed, "bundled_memory_http_config", lambda: (config, {}))
+    monkeypatch.setattr(managed.managed_memory_http, "collective_owner", lambda: ("local", "", "developer"))
+    monkeypatch.setattr(packages, "is_plugin_allowed", lambda name: True)
+    monkeypatch.setattr("jiuwenswarm.enterprise.is_enterprise", lambda: False)
+    use_local = request.param == "local"
+    monkeypatch.setattr(managed, "bundled_memory_uses_local", lambda config: use_local)
+    if use_local:
+        from jiuwen_memory_entry.local import client, discovery
+
+        home = tmp_path / "local-home"
+        home.mkdir()
+        root = tmp_path / "local-documents"
+        (home / "service.yaml").write_text(yaml.safe_dump({"memory_api": {
+            "markdown_store": {"default": {"target": "local", "params": {"root": str(root)}}},
+        }}))
+        token = home / "installs" / "swarm-test" / "token"
+        token.parent.mkdir(parents=True)
+        token.write_text("test-token")
+        monkeypatch.setenv("JIUWEN_MEMORY_HOME", str(home))
+        monkeypatch.setattr(managed, "bundled_memory_plugin_options", lambda config: {
+            "install_id": "swarm-test", "agent_id": "main_agent",
+        })
+        monkeypatch.setattr(discovery, "ensure_service", lambda home: discovery.Discovery(
+            port=12345, pid=1, instance_nonce="test", protocol=1, home=home.canonical, started_at=0,
+        ))
+        monkeypatch.setattr(client.ServiceClient, "status", lambda self: {
+            "collective_document": True, "actor": {"agent": ""},
+        })
+    return metadata, saved
+
+
+@pytest.mark.parametrize("mode", ["agent.work.normal", "agent.code.plan", "team.work.plan", "team.code.normal"])
+async def test_document_scope_and_five_management_operations(environment, mode, tmp_path):
+    metadata, saved = environment
+    metadata["mode"] = mode
+    params = {"session_id": "tui-one", "project_dir": "/untrusted", "mode": "agent.work.normal"}
+    scope = rpc.resolve_document_scope(params)
+    assert scope.mode == mode and scope.project_dir == metadata["project_dir"]
+    assert bool(scope.team) == mode.startswith("team.")
+    projects = [path for path, kind in scope.documents if kind == "document_project"]
+    assert len(projects) == 2
+    assert scope.root / "memory" / scope.project / "MEMORY.md" in projects
+    profile = scope.root / "USER.md"
+    profile.parent.mkdir(parents=True)
+    profile.write_text("偏好清晰的文档", encoding="utf-8")
+    project = next(path for path, kind in scope.documents if kind == "document_project")
+    daily = project.parent / "daily_memory" / "2026-12-07.md"
+    daily.parent.mkdir(parents=True)
+    daily.write_text("Daily fact", encoding="utf-8")
+    listed = await rpc.handle_document_memory("memory.list", str(tmp_path), params)
+    assert {str(profile), str(project), str(daily)} <= {item["path"] for item in listed["files"]}
+    status = await rpc.handle_document_memory("memory.status", str(tmp_path), params)
+    assert status["project_memory"]["total_chars"] == len("偏好清晰的文档Daily fact")
+    assert status["project"] == scope.project and status["team"] == scope.team
+    edited = await rpc.handle_document_memory("memory.edit", str(tmp_path), {**params, "path": str(project)})
+    assert edited["editable"] and not edited["exists"]
+    opened = await rpc.handle_document_memory("memory.open", str(tmp_path), params)
+    assert str(project.parent) in {item["path"] for item in opened["directories"]}
+    for enabled in (True, False, True):
+        await rpc.handle_document_memory("memory.toggle", str(tmp_path), {**params, "key": "memory_enabled", "value": enabled})
+        assert (MEMORY_PLUGIN_ID in saved["plugin_names"]) is enabled
+        assert "other" in saved["plugin_names"] and saved["mcp"] == ["connector"]
+        assert saved["agent_template_name"] == "custom"
+
+
+async def test_edit_cannot_escape_scope_or_follow_symlink(environment, tmp_path):
+    scope = rpc.resolve_document_scope({"session_id": "tui"})
+    scope.root.mkdir()
+    outside = tmp_path / "private.md"
+    outside.write_text("private")
+    (scope.root / "USER.md").symlink_to(outside)
+    for path in (str(outside), "../private.md", "USER.md"):
+        result = await rpc.handle_document_memory("memory.edit", "", {"session_id": "tui", "path": path})
+        assert not result["editable"] and not result["content_preview"]
+    assert outside.read_text() == "private"
+    project = next(path for path, kind in scope.documents if kind == "document_project")
+    project.parent.parent.mkdir(parents=True)
+    project.parent.symlink_to(tmp_path, target_is_directory=True)
+    opened = await rpc.handle_document_memory("memory.open", "", {"session_id": "tui"})
+    assert str(project.parent) not in {item["path"] for item in opened["directories"]}
+
+
+def test_context_change_preserves_profile_but_changes_project_and_team(environment):
+    metadata, _ = environment
+    metadata["mode"] = "team.code.normal"
+    first = rpc.resolve_document_scope({"session_id": "one"})
+    metadata.update(project_dir="/another/project", agent_group_name="another-team")
+    second = rpc.resolve_document_scope({"session_id": "two"})
+    assert first.documents[0] == second.documents[0]
+    assert first.project != second.project and first.team != second.team
+
+
+async def test_missing_session_and_unavailable_plugin_fail(environment, monkeypatch):
+    for value in ("true", 1, None):
+        with pytest.raises(TypeError, match="boolean"):
+            await rpc.handle_document_memory(
+                "memory.toggle", "", {"session_id": "tui", "key": "memory_enabled", "value": value},
+            )
+    with pytest.raises(ValueError, match="session"):
+        await rpc.handle_document_memory("memory.list", "", {})
+    monkeypatch.setattr(packages, "is_plugin_allowed", lambda name: False)
+    with pytest.raises(ValueError, match="disabled"):
+        await rpc.handle_document_memory("memory.toggle", "", {"session_id": "tui", "key": "memory_enabled", "value": True})
+
+
+async def test_unavailable_documents_do_not_block_plugin_selection(environment, monkeypatch):
+    from jiuwenswarm.agents.harness.common.memory import local_documents
+
+    monkeypatch.setattr(managed, "bundled_memory_uses_local", lambda config: True)
+    def unavailable(config):
+        raise OSError("Local Memory is unavailable")
+    monkeypatch.setattr(local_documents, "local_document_binding", unavailable)
+    params = {"session_id": "tui"}
+    for enabled in (True, False):
+        result = await rpc.handle_document_memory("memory.toggle", "", {
+            **params, "key": "memory_enabled", "value": enabled,
+        })
+        assert result["new_value"] is enabled
+        status = await rpc.handle_document_memory("memory.status", "", params)
+        assert status["enabled"] is enabled
+        assert "unavailable" in status["document_error"]
+        assert "document_root" not in status
+        status = await rpc.handle_document_memory("memory.status", "", {**params, "selection_only": True})
+        assert status["enabled"] is enabled and "document_error" not in status
+    for method in ("memory.list", "memory.open", "memory.edit"):
+        with pytest.raises(OSError, match="unavailable"):
+            await rpc.handle_document_memory(method, "", params)
+
+
+@pytest.mark.parametrize("environment", ["local"], indirect=True)
+def test_local_identity_and_scope_follow_the_configured_install(environment, monkeypatch, tmp_path):
+    from jiuwen_memory_entry.local import client
+    from jiuwenswarm.agents.harness.common.memory import local_documents
+
+    metadata, _ = environment
+    metadata["mode"] = "team.code.normal"
+    monkeypatch.setattr(client.ServiceClient, "status", lambda self: {
+        "collective_document": True, "actor": {"agent": "fixed-agent"},
+    })
+    scope = rpc.resolve_document_scope({"session_id": "tui", "project": "untrusted", "team": "untrusted"})
+    assert scope.root == tmp_path / "local-documents"
+    assert any("/agents/fixed-agent/" in str(path) for path, _ in scope.documents)
+    assert scope.project != "untrusted" and scope.team != "untrusted"
+    home = tmp_path / "local-home"
+    (home / "installs/swarm-test/token").unlink()
+    with pytest.raises(FileNotFoundError):
+        local_documents.local_document_binding({})
+
+
+@pytest.mark.parametrize("root", ["", "relative/path"])
+@pytest.mark.parametrize("environment", ["local"], indirect=True)
+def test_local_invalid_root_never_falls_back_to_managed(environment, tmp_path, root):
+    from jiuwenswarm.agents.harness.common.memory import local_documents
+
+    config = tmp_path / "local-home/service.yaml"
+    config.write_text(yaml.safe_dump({"memory_api": {
+        "markdown_store": {"default": {"target": "local", "params": {"root": root}}},
+    }}))
+    with pytest.raises(ValueError, match="root"):
+        local_documents.local_document_binding({})
+
+
+@pytest.mark.parametrize("environment", ["local"], indirect=True)
+def test_local_rejects_non_document_service(environment, monkeypatch):
+    from jiuwen_memory_entry.local import client
+    from jiuwenswarm.agents.harness.common.memory import local_documents
+
+    monkeypatch.setattr(client.ServiceClient, "status", lambda self: {"collective_document": False})
+    with pytest.raises(ValueError, match="document scenes"):
+        local_documents.local_document_binding({})
+
+
+async def test_forbidden_toggle_does_not_resolve_documents(environment, monkeypatch):
+    from jiuwenswarm.agents.harness.common import memory_rpc as legacy
+
+    async def toggle(workspace, mode, params):
+        return {"mode_affected": mode, "new_value": params["value"]}
+    def unexpected(session):
+        raise AssertionError("A filter toggle must not connect to Memory")
+    monkeypatch.setattr(legacy, "handle_memory_toggle", toggle)
+    monkeypatch.setattr(rpc, "_document_scope", unexpected)
+    result = await rpc.handle_document_memory("memory.toggle", "", {
+        "session_id": "tui", "key": "memory_forbidden_enabled", "value": False,
+        "mode": "team.design.normal",
+    })
+    assert result == {"mode_affected": "agent.code.normal", "new_value": False}
+
+
+def test_default_project_and_design_session_boundaries(environment):
+    metadata, _ = environment
+    metadata.update(project_dir="", mode="agent.work.normal")
+    assert rpc.resolve_document_scope({"session_id": "tui"}).project == "default"
+    metadata["mode"] = "team.design.normal"
+    with pytest.raises(ValueError, match="Design"):
+        rpc.resolve_document_scope({"session_id": "tui"})
+
+
+@pytest.mark.parametrize("environment", ["local"], indirect=True)
+def test_bad_local_configuration_does_not_echo_secrets(environment, tmp_path):
+    from jiuwenswarm.agents.harness.common.memory import local_documents
+
+    (tmp_path / "local-home/service.yaml").write_text('api_key: [test-secret, {')
+    with pytest.raises(ValueError, match="check service.yaml") as error:
+        local_documents.local_document_binding({})
+    assert "test-secret" not in str(error.value)

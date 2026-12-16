@@ -19,6 +19,7 @@ depend on. The live connection is shared with the agent via the process-wide
 """
 from __future__ import annotations
 
+import json
 import logging
 import time
 from contextvars import ContextVar
@@ -245,13 +246,26 @@ async def call_diagnostic_tool(
 # can mount the app with the tool input/result. ``render_for_llm`` reads only
 # ``output["result"]``, so the model-facing text is unchanged.
 
-_raw_call_result: ContextVar[Any] = ContextVar("jws_mcp_raw_call_result", default=None)
+# Raw CallToolResult for the invoke in flight. A mutable list is stored so a
+# child task created by the client (asyncio.wait_for runs the SDK call in a
+# new task) inherits the same object and its append stays visible to the
+# invoking task.
+_raw_result_sink: ContextVar[list[Any] | None] = ContextVar(
+    "jws_mcp_raw_result_sink", default=None
+)
 # server name -> (fetched_at, {tool name -> ui resourceUri}); filled lazily per
 # server, dropped on reconnect and refreshed after _UI_RESOURCE_CACHE_TTL_S so
 # tools added/removed/re-linked at runtime are picked up.
 _UI_RESOURCE_CACHE_TTL_S = 60.0
 _ui_resource_cache: dict[str, tuple[float, dict[str, str]]] = {}
 _PATCHED = False
+
+
+def _remember_raw_result(tool_result: Any) -> None:
+    """Record a raw ``CallToolResult`` for the invoke that is in flight."""
+    sink = _raw_result_sink.get()
+    if sink is not None:
+        sink.append(tool_result)
 
 
 def _resource_uri_of(tool: dict[str, Any]) -> str | None:
@@ -278,10 +292,41 @@ async def _ui_resource_uris(client: Any) -> dict[str, str]:
     return uris
 
 
+def _result_text(result: Any) -> str | None:
+    """Best-effort text of an ``MCPTool.invoke`` result for the fallback."""
+    value = result
+    if isinstance(value, dict):
+        value = value.get("result", value)
+    data = getattr(value, "data", None)  # openjiuwen McpToolResult
+    if data is not None:
+        value = data.get("result", data) if isinstance(data, dict) else data
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (int, float, bool)):
+        return str(value)
+    try:
+        return json.dumps(value, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        return str(value)
+
+
 def build_mcp_app_block(
-    server: str, tool: str, resource_uri: str, arguments: Any, raw: Any
+    server: str,
+    tool: str,
+    resource_uri: str,
+    arguments: Any,
+    raw: Any,
+    *,
+    result: Any = None,
 ) -> dict[str, Any]:
-    """Return the ``mcp_app`` block attached to an MCP tool's invoke result."""
+    """Return the ``mcp_app`` block attached to an MCP tool's invoke result.
+
+    ``raw`` is the captured ``CallToolResult``. When capture failed, a
+    text-only result is synthesized from the invoke result so the app still
+    receives ``ui/notifications/tool-result`` instead of loading forever.
+    """
     block: dict[str, Any] = {
         "server": server,
         "tool": tool,
@@ -291,6 +336,15 @@ def build_mcp_app_block(
     if raw is not None:
         # Full CallToolResult as the app expects it (ui/notifications/tool-result).
         block["toolResult"] = _dump(raw)
+        return block
+    text = _result_text(result)
+    logger.warning(
+        "[mcp.apps] raw tool result not captured for %s/%s; synthesizing toolResult",
+        server,
+        tool,
+    )
+    content = [{"type": "text", "text": text}] if text is not None else []
+    block["toolResult"] = {"content": content}
     return block
 
 
@@ -307,47 +361,57 @@ def apply_mcp_apps_patch() -> None:
         return
     _PATCHED = True
 
-    import importlib
-
     from openjiuwen.core.foundation.tool.mcp import base as mcp_base
+    from mcp.client.session import ClientSession
 
-    original_extract = mcp_base.extract_mcp_tool_result_content
+    # Capture at the SDK boundary: every transport client — including the
+    # browser_move subclass that skips openjiuwen's extraction hook — calls
+    # ClientSession.call_tool for the raw CallToolResult.
+    original_call_tool = ClientSession.call_tool
 
-    def extract_and_record(tool_result: Any, *args: Any, **kwargs: Any) -> Any:
-        _raw_call_result.set(tool_result)
-        return original_extract(tool_result, *args, **kwargs)
+    if not getattr(original_call_tool, "_jws_mcp_apps_capture", False):
 
-    # Each client imported the function by name, so patch it where it is used.
-    for module_name in ("stdio_client", "sse_client", "streamable_http_client"):
-        module = importlib.import_module(
-            f"openjiuwen.core.foundation.tool.mcp.client.{module_name}"
-        )
-        module.extract_mcp_tool_result_content = extract_and_record
+        async def call_tool_capture(self: Any, *args: Any, **kwargs: Any) -> Any:
+            tool_result = await original_call_tool(self, *args, **kwargs)
+            _remember_raw_result(tool_result)
+            return tool_result
+
+        setattr(call_tool_capture, "_jws_mcp_apps_capture", True)
+        ClientSession.call_tool = call_tool_capture
 
     original_invoke = mcp_base.MCPTool.invoke
 
-    async def invoke_with_app(self: Any, inputs: Any, **kwargs: Any) -> Any:
-        _raw_call_result.set(None)
-        result = await original_invoke(self, inputs, **kwargs)
-        if not isinstance(result, dict):
-            return result
-        try:
-            client = _mcp_client_of(self)
-            tool = self.card.name
-            resource_uri = (await _ui_resource_uris(client)).get(tool)
-            if resource_uri:
-                result["mcp_app"] = build_mcp_app_block(
-                    str(getattr(client, "_name", "")),
-                    tool,
-                    resource_uri,
-                    inputs,
-                    _raw_call_result.get(),
-                )
-        except Exception:  # noqa: BLE001 - never fail a tool call over UI metadata
-            logger.warning("[mcp.apps] attaching mcp_app block failed", exc_info=True)
-        return result
+    if not getattr(original_invoke, "_jws_mcp_apps_invoke", False):
 
-    mcp_base.MCPTool.invoke = invoke_with_app
+        async def invoke_with_app(self: Any, inputs: Any, **kwargs: Any) -> Any:
+            sink: list[Any] = []
+            token = _raw_result_sink.set(sink)
+            try:
+                result = await original_invoke(self, inputs, **kwargs)
+            finally:
+                _raw_result_sink.reset(token)
+            if not isinstance(result, dict):
+                return result
+            try:
+                client = _mcp_client_of(self)
+                tool = self.card.name
+                resource_uri = (await _ui_resource_uris(client)).get(tool)
+                if resource_uri:
+                    result["mcp_app"] = build_mcp_app_block(
+                        str(getattr(client, "_name", "")),
+                        tool,
+                        resource_uri,
+                        inputs,
+                        sink[-1] if sink else None,
+                        result=result,
+                    )
+            except Exception:  # noqa: BLE001 - never fail a tool call over UI metadata
+                logger.warning("[mcp.apps] attaching mcp_app block failed", exc_info=True)
+            return result
+
+        setattr(invoke_with_app, "_jws_mcp_apps_invoke", True)
+        mcp_base.MCPTool.invoke = invoke_with_app
+
     _advertise_ui_extension()
     logger.info("[mcp.apps] MCP Apps result patch applied")
 
@@ -364,6 +428,8 @@ def _advertise_ui_extension() -> None:
     from mcp.client.session import ClientSession
 
     original_send_request = ClientSession.send_request
+    if getattr(original_send_request, "_jws_mcp_apps_extension", False):
+        return
 
     async def send_request(self: Any, request: Any, *args: Any, **kwargs: Any) -> Any:
         root = getattr(request, "root", None)
@@ -374,4 +440,5 @@ def _advertise_ui_extension() -> None:
             capabilities.extensions = extensions
         return await original_send_request(self, request, *args, **kwargs)
 
+    setattr(send_request, "_jws_mcp_apps_extension", True)
     ClientSession.send_request = send_request

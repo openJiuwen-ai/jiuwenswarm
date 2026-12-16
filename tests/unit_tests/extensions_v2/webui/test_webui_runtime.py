@@ -598,6 +598,42 @@ async def test_counter_click_preserves_state_and_delivers_expected_frames(
 
 
 @pytest.mark.asyncio
+async def test_delayed_automatic_refresh_does_not_duplicate_explicit_renders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    extension = STATEFUL_EXTENSION.replace(
+        "await ops.ui.render(UiRenderInput(target, root=counter(visible_value)))",
+        "await ops.ui.render(UiRenderInput(target))",
+    )
+    monkeypatch.setitem(globals(), "STATEFUL_EXTENSION", extension)
+    transport = FakeTransport()
+    runtime, manager, target, _ = await _mount_counter(tmp_path, transport)
+    release = asyncio.Event()
+    original_refresh = runtime._refresh_state_target
+
+    async def delayed_refresh(target_key: str) -> None:
+        await release.wait()
+        await original_refresh(target_key)
+
+    monkeypatch.setattr(runtime, "_refresh_state_target", delayed_refresh)
+    try:
+        for revision in (1, 2):
+            result = await runtime.dispatch(_counter_click(target, revision))
+            assert result is not None and result.accepted
+        release.set()
+        task = runtime._state_refresh_tasks.get(target.key)
+        if task is not None:
+            await asyncio.wait_for(task, timeout=3)
+        assert [(frame.revision, frame.root.props["value"]) for frame in transport.frames] == [
+            (1, "0"), (2, "1"), (3, "2"),
+        ]
+    finally:
+        release.set()
+        await runtime.shutdown()
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_state_refresh_supplies_the_prebuilt_tree_to_a_render_handler(tmp_path: Path) -> None:
     transport = FakeTransport()
     initial_tree = RenderNode("Button", {"value": "initial", "variant": "outlined"})

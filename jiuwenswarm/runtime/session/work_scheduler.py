@@ -60,6 +60,12 @@ class SessionWorkScheduler:
         else:
             priority = (1, 0, lane.sequence)
         lane.queued[handle.execution_id] = queued
+        logger.warning(
+            "[Scheduler] queued execution_id=%s session_id=%s request_id=%s "
+            "kind=%s lane_len=%d",
+            handle.execution_id, handle.session_id, handle.request_id,
+            handle.work_kind.value, lane.queue.qsize(),
+        )
         await lane.queue.put((*priority, queued))
         return await result
 
@@ -178,6 +184,12 @@ class SessionWorkScheduler:
                     lane.current = None
                     lane.queue.task_done()
                     continue
+                logger.warning(
+                    "[Scheduler] admitted execution_id=%s session_id=%s "
+                    "queued_wait=%.3fs since_submit_marker",
+                    queued.handle.execution_id, queued.handle.session_id,
+                    0.0,
+                )
                 task = asyncio.create_task(
                     queued.operation(), context=queued.context
                 )
@@ -195,6 +207,10 @@ class SessionWorkScheduler:
                     if not queued.result.done():
                         queued.result.set_result(value)
                 finally:
+                    logger.warning(
+                        "[Scheduler] finished execution_id=%s session_id=%s",
+                        queued.handle.execution_id, queued.handle.session_id,
+                    )
                     queued.handle.task = None
                     lane.current = None
                     lane.current_task = None

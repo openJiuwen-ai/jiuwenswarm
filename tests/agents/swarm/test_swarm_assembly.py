@@ -51,6 +51,7 @@ from openjiuwen.agent_teams.schema.deep_agent_spec import (
 from openjiuwen.agent_teams.schema.team import ExternalCliMemberSpec
 from openjiuwen.core.foundation.llm import ModelClientConfig
 from openjiuwen.core.foundation.tool import McpServerConfig
+from openjiuwen.core.runner import Runner
 from openjiuwen.core.single_agent.rail.base import (
     AgentCallbackContext,
     AgentCallbackEvent,
@@ -2930,7 +2931,7 @@ def test_member_spec_selects_event_tool_registration_when_core_supports_it(
     mode: str,
     role: str,
 ) -> None:
-    """Swarm opts into event registration only on the new Core contract."""
+    """Swarm requires the new Core contract and a live extension bus."""
     spec = build_member_deep_agent_spec({}, mode, role, DeepAgentSpec())
 
     expected = (
@@ -2941,6 +2942,48 @@ def test_member_spec_selects_event_tool_registration_when_core_supports_it(
     assert getattr(spec, "tool_registration_mode", "legacy") == expected
     if expected == registry.TOOL_REGISTRATION_MODE:
         assert spec.event_tool_types == list(registry.EVENT_TOOL_TYPES)
+
+
+def test_member_spec_keeps_legacy_tool_registration_without_extension_bus(monkeypatch) -> None:
+    """A Core event API alone must not opt in before the runtime bus exists."""
+    monkeypatch.setattr(Runner, "get_extension_bus", lambda: None)
+
+    spec = build_member_deep_agent_spec({}, "team", "teammate", DeepAgentSpec())
+
+    assert getattr(spec, "tool_registration_mode", "legacy") == "legacy"
+    assert getattr(spec, "event_tool_types", None) is None
+    assert getattr(spec, "subagent_registration_mode", "legacy") == "legacy"
+    assert getattr(spec, "event_subagent_types", None) is None
+
+
+def test_member_spec_selects_event_registration_with_extension_bus(monkeypatch) -> None:
+    """A live extension bus enables both startup event registration paths."""
+    monkeypatch.setattr(Runner, "get_extension_bus", lambda: object())
+
+    spec = build_member_deep_agent_spec({}, "team", "teammate", DeepAgentSpec())
+
+    assert spec.tool_registration_mode == registry.TOOL_REGISTRATION_MODE
+    assert spec.event_tool_types == list(registry.EVENT_TOOL_TYPES)
+    assert spec.subagent_registration_mode == registry.SUBAGENT_REGISTRATION_MODE
+    assert spec.event_subagent_types == list(registry.EVENT_SUBAGENT_TYPES)
+
+
+def test_member_spec_downgrades_serialized_event_modes_without_extension_bus(monkeypatch) -> None:
+    """Restored event modes must not survive reassembly without the live bus."""
+    monkeypatch.setattr(Runner, "get_extension_bus", lambda: None)
+    base = DeepAgentSpec(
+        tool_registration_mode=registry.TOOL_REGISTRATION_MODE,
+        event_tool_types=list(registry.EVENT_TOOL_TYPES),
+        subagent_registration_mode=registry.SUBAGENT_REGISTRATION_MODE,
+        event_subagent_types=list(registry.EVENT_SUBAGENT_TYPES),
+    )
+
+    spec = build_member_deep_agent_spec({}, "team", "teammate", base)
+
+    assert spec.tool_registration_mode == "legacy"
+    assert spec.event_tool_types is None
+    assert spec.subagent_registration_mode == "legacy"
+    assert spec.event_subagent_types is None
 
 
 def test_member_spec_event_allowlist_excludes_swarm_owned_tools() -> None:

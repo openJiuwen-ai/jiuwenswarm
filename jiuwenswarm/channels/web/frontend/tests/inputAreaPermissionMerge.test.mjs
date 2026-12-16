@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { dedupeSessionMetadataRequest, metadataRequestKey } from '../src/services/sessionMetadataDedup.ts';
+
 import test, { after } from 'node:test';
 import { act, createElement, createRef } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -219,6 +221,47 @@ test('enterprise composer keeps only upload, skills and plan, with single Agent 
   } finally {
     delete window.__JIUWENSWARM_EDITION__;
   }
+});
+
+test('precreated team session allows model and permission changes only before its first prompt', async (t) => {
+  await mount({ mode: 'team' }, async ({ sessionId, saved }) => {
+    const store = useSessionStore.getState();
+    const previous = store.currentSession;
+    const session = { session_id: sessionId, mode: 'team', message_count: 0 };
+    try {
+      await act(async () => {
+        useSessionStore.setState({
+          chatAvailableModels: [
+            { model_id: 'm1', model_name: 'first' },
+            { model_id: 'm2', model_name: 'second' },
+          ],
+        });
+        store.setCurrentSession(session);
+        store.setTeamDispatchMode(sessionId, 'autonomous');
+      });
+      const request = t.mock.method(webClient, 'request', async () => ({}));
+      await click(byId('chat-panel-model-selector-trigger'));
+      await click(byId('chat-panel-model-selector-option', 'm2'));
+      assert.ok(request.mock.calls.some(({ arguments: [method, params] }) =>
+        method === 'session.selection.set' && params.session_id === sessionId && params.model_selection.id === 'm2'
+      ));
+      await click(byId('chat-panel-permission-selector-trigger'));
+      await click(byId('chat-panel-permission-selector-option', 'full_access'));
+      assert.deepEqual(saved, []);
+      await click(byId('chat-panel-perm-warning-confirm'));
+      assert.deepEqual(saved, [{ permissions_profile: 'full_access' }]);
+      for (const patch of [{ message_count: 1 }, { team_name: 'bound' }]) {
+        await act(async () => store.setCurrentSession({ ...session, ...patch }));
+        assert.equal(byId('chat-panel-model-selector-trigger').disabled, true);
+        assert.equal(document.querySelector('[data-testid="chat-panel-permission-selector-trigger"]'), null);
+      }
+    } finally {
+      await act(async () => {
+        useSessionStore.setState({ chatAvailableModels: store.chatAvailableModels });
+        store.setCurrentSession(previous);
+      });
+    }
+  });
 });
 
 test('personal composer retains mode, permissions and extra menu entries', async () => {
@@ -1462,6 +1505,10 @@ for (const action of ['cancel', 'confirm']) {
         byId('chat-panel-perm-warning-title').textContent,
         i18n.t('chat.config.permission.fullAccessWarning.title'),
       );
+      // The app-market pane hides its surface for any open modal via
+      // `[role="dialog"][aria-modal="true"], dialog[open]`; the warning must stay
+      // discoverable to that detector or the right-side app covers the dialog (#8406).
+      assert.ok(byId('chat-panel-perm-warning-modal').matches('[role="dialog"][aria-modal="true"]'));
       await click(byId(`chat-panel-perm-warning-${action}`));
       assert.deepEqual(saved, action === 'confirm' ? [{ permissions_profile: 'full_access' }] : []);
       assert.equal(document.querySelector('[data-testid="chat-panel-perm-warning-modal"]'), null);
@@ -1865,9 +1912,6 @@ test('paused Owner retains its pause state while organization work exposes stop 
 
 
 test('actual Owner composer remains disabled after stop and metadata refresh while child runs', async () => {
-  const { maySnapshotRelightProcessing } = await import(
-    '../node_modules/.cache/input-area-permission-merge/features/interruptSettleGuard.js'
-  );
   const { shouldKeepLocalCronProcessing } = await import(
     '../node_modules/.cache/input-area-permission-merge/features/cron/cronProcessingGuard.js'
   );
@@ -1883,10 +1927,10 @@ test('actual Owner composer remains disabled after stop and metadata refresh whi
     const refresh = loadCallback('App.tsx', 'fetchSessionMetadata', {
       useChatStore,
       browserClientCapabilities: { getEpoch: () => 0 },
+  dedupeSessionMetadataRequest, metadataRequestKey,
       metadataDowngradeAllowedRef: { current: new Set() },
       useCronStore: { getState: () => ({ lastRunSessionId: {} }) },
       webClient,
-      maySnapshotRelightProcessing,
       shouldKeepLocalCronProcessing,
       request: async () => ({ session_id: sessionId, is_processing: true, status: 'processing' }),
       sessionIdRef: { current: 'other-session' },

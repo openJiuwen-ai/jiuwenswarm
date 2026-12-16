@@ -114,6 +114,13 @@ _ACCEPTED_SUBTREES: dict[tuple[str, ...], str] = {
         "Sandbox backend settings are consumed by AgentServer and its provider, "
         "rather than by the Gateway process."
     ),
+    ("updater",): (
+        "The distributed leader and teammate templates still carry updater "
+        "settings with different repository defaults. Personal Gateway startup "
+        "migrates legacy overrides into config-gateway.yaml and prunes the old "
+        "section. Remove this exception when the distributed templates move "
+        "their defaults to Gateway configuration."
+    ),
     ("code_graph",): (
         "AgentOS deployment-only capability (profile default off). Personal "
         "installations never load a code graph, so the default template "

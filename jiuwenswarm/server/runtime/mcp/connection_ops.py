@@ -276,14 +276,15 @@ async def execute_wait_auth(
     services: Any, params: dict[str, Any] | None
 ) -> tuple[bool, dict[str, Any]]:
     """Hold-open poll for CLI OAuth completion. Returns ``(ok, payload)``."""
-    from jiuwenswarm.server.runtime.mcp.registry import CliConnectError
+    from jiuwenswarm.server.runtime.mcp.registry import (
+        CliConnectError,
+        validate_mcp_name_path,
+    )
 
     name = ""
     try:
         params = params or {}
-        name = str(params.get("name", "")).strip()
-        if not name:
-            raise ValueError("mcp name is required")
+        name = validate_mcp_name_path(str(params.get("name", "")))
         step_index = int(params.get("step_index", 0) or 0)
         result = await await_cli_auth(services, name, step_index)
         if result.get("type") == "auth_failed":

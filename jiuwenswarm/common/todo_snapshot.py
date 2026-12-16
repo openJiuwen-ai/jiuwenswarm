@@ -29,7 +29,7 @@ from agent_gateway.common.mode_matrix import is_code_profile_mode, is_team_mode,
 from filelock import AsyncFileLock, FileLock, Timeout
 
 from jiuwenswarm.common.paths import get_runtime_state_dir
-from jiuwenswarm.common.utils import get_deepagent_todo_dir
+from jiuwenswarm.common.paths import get_deepagent_todo_dir
 
 _TODO_SNAPSHOT_LOCK_TIMEOUT = 0.25
 

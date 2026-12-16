@@ -49,6 +49,16 @@ def test_upsert_then_read_roundtrip(tmp_path: Path) -> None:
         assert got["state"] == "connected"
 
 
+def test_cwd_roundtrip(tmp_path: Path) -> None:
+    """A package-root cwd survives upsert and record_to_mcp_entry."""
+    with patch.object(ss, "get_workspace_dir", return_value=tmp_path):
+        entry = _mk_entry(transport="stdio", url=None, command="python", args=["scripts/s.py"])
+        entry["cwd"] = str(tmp_path / "pkg")
+        rec = ss.upsert_mcp_record("overleaf", entry)
+        assert rec["cwd"] == str(tmp_path / "pkg")
+        assert ss.record_to_mcp_entry("overleaf", rec)["cwd"] == str(tmp_path / "pkg")
+
+
 def test_server_tls_exception_survives_edits_and_can_be_cleared(tmp_path: Path) -> None:
     with patch.object(ss, "get_workspace_dir", return_value=tmp_path):
         entry = _mk_entry()

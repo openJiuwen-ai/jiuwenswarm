@@ -58,9 +58,10 @@ import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from importlib.util import find_spec
 from copy import deepcopy
 from dataclasses import dataclass, field
+from importlib.resources import files
+from importlib.util import find_spec
 from inspect import signature
 from pathlib import Path
 from threading import Lock
@@ -73,6 +74,11 @@ from jiuwenswarm.agents.harness.common.tools.multimodal_config import (
 from jiuwenswarm.common import memory_config
 from jiuwenswarm.common.coding_memory_paths import resolve_coding_memory_project_name
 
+from .channel_access import (
+    guard_document_memory_rail,
+    memory_access_allowed,
+    memory_tool_allowed,
+)
 from .config import _load_config, get_embed_config
 
 logger = logging.getLogger(__name__)
@@ -82,7 +88,9 @@ _DEFAULT_USER = "__default__"
 _DEFAULT_SCOPE = "__default__"
 _DEFAULT_PROJECT = "default"
 _LOCAL_MEMORY_CONNECT_LOCK = Lock()
-_DOCUMENT_TOOLS = {"agent_memory_read_md_file", "agent_memory_edit_md_file"}
+_DOCUMENT_TOOLS = {
+    "agent_memory_read_md_file", "agent_memory_edit_md_file", "agent_memory_delete_md_file",
+}
 _PROJECT_TOOLS = _DOCUMENT_TOOLS | {
     "agent_memory_search", "agent_memory_conclude", "agent_memory_video_submit",
 }
@@ -264,7 +272,7 @@ def get_jiuwen_memory_scope(config: dict[str, Any] | None = None) -> dict[str, s
 
 def _session_import_binding(config: dict[str, Any]) -> dict[str, Any] | None:
     """Bind the current user's sessions tree before any individual upload exists."""
-    from jiuwenswarm.common.utils import get_agent_sessions_dir
+    from jiuwenswarm.common.paths import get_agent_sessions_dir
 
     try:
         root = get_agent_sessions_dir().expanduser().resolve()
@@ -411,7 +419,7 @@ def _inject_sdk_creds_and_root(
         if isinstance(md_default, dict):
             params = md_default.get("params")
             if isinstance(params, dict) and not params.get("root"):
-                from jiuwenswarm.common.utils import get_agent_workspace_dir
+                from jiuwenswarm.common.paths import get_agent_workspace_dir
 
                 # 租户感知 agent 工作空间（未绑定= 默认租户根）；老平铺
                 # <数据根>/agent/workspace 由 _archive_stock_memory_template 识别归档。
@@ -456,7 +464,11 @@ def _archive_stock_memory_template(markdown_root: str) -> None:
     """Retire only an unchanged bootstrap template before starting the SDK watcher."""
     from openjiuwen.harness.workspace.workspace import Workspace
 
-    from jiuwenswarm.common.utils import _find_package_root, get_agent_workspace_dir, get_user_workspace_dir
+    from jiuwenswarm.common.paths import (
+        find_package_root,
+        get_agent_workspace_dir,
+        get_user_workspace_dir,
+    )
 
     try:
         root = Path(markdown_root).expanduser().resolve()
@@ -469,7 +481,7 @@ def _archive_stock_memory_template(markdown_root: str) -> None:
             return
 
         templates = set()
-        package_root = _find_package_root()
+        package_root = find_package_root()
         if package_root is not None:
             for language in ("ZH", "EN"):
                 template = package_root / "resources/agent/workspace/memory" / f"MEMORY_{language}.md"
@@ -577,6 +589,8 @@ def _work_memory_spec(settings: Mapping[str, Any], project: str) -> MemoryRailSp
                 logger.warning("[JiuwenRailBuilder] memory sync backlog full; skipping turn extraction")
                 return
 
+            if not memory_access_allowed(write=True):
+                return
             query, output = completed
             # Capture the project now. The next invocation may change it
             # while this turn waits for its background write.
@@ -654,7 +668,7 @@ def _work_memory_spec(settings: Mapping[str, Any], project: str) -> MemoryRailSp
             return self._resolve_project_from_agent(getattr(ctx, "agent", None))
 
     return MemoryRailSpec(
-        SwarmJiuwenMemoryRail,
+        guard_document_memory_rail(SwarmJiuwenMemoryRail),
         provider_options={"project": project, "collective_coordinates": {"project": project}},
         rail_options={"session_end_extract": bool(settings.get("session_end_extract", False))},
     )
@@ -664,7 +678,7 @@ def _coding_memory_spec(_settings: Mapping[str, Any], project: str) -> MemoryRai
     from openjiuwen.harness.rails import JiuwenMemoryCodingRail
 
     return MemoryRailSpec(
-        JiuwenMemoryCodingRail,
+        guard_document_memory_rail(JiuwenMemoryCodingRail),
         provider_options={"scene": "code", "project": project, "collective_coordinates": {"project": project}},
     )
 
@@ -682,7 +696,7 @@ def _team_memory_spec(settings: Mapping[str, Any], project: str) -> MemoryRailSp
     if binding.get("group"):
         coordinates["group"] = binding["group"]
     return MemoryRailSpec(
-        JiuwenTeamMemoryRail,
+        guard_document_memory_rail(JiuwenTeamMemoryRail),
         provider_options={
             "scene": "team", "project": project, "collective_coordinates": coordinates,
             "member": binding.get("member", ""), "sidebar": binding.get("sidebar", ""),
@@ -821,27 +835,46 @@ def local_memory_service_bootstrap_state(home=None) -> str:
     from jiuwen_memory_entry.local.home import resolve_home
 
     home = home or resolve_home()
+
+    def is_plain_directory(path_stat: os.stat_result) -> bool:
+        return stat.S_ISDIR(path_stat.st_mode) and not (
+            getattr(path_stat, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        )
+
     try:
         if home.service_config.is_file():
             return "initialized"
         root_stat = home.root.lstat()
-        if not stat.S_ISDIR(root_stat.st_mode):
-            return "existing-without-config"
-        try:
-            next(home.root.iterdir())
-        except StopIteration:
-            return "fresh"
-        return "existing-without-config"
     except FileNotFoundError:
         return "fresh"
     except OSError:
         return "unavailable"
 
+    if not is_plain_directory(root_stat):
+        return "existing-without-config"
+
+    # A failed init may have created these directories before writing service.yaml.
+    scaffold = {home.data_dir, home.installs_dir, home.run_dir}
+    try:
+        for entry in home.root.iterdir():
+            if entry not in scaffold or not is_plain_directory(entry.lstat()):
+                return "existing-without-config"
+            if next(entry.iterdir(), None) is not None:
+                return "existing-without-config"
+    except OSError:
+        return "unavailable"
+    return "fresh"
+
 
 def _initialize_local_memory_service_home(home) -> None:
-    """Initialize only a genuinely empty home, under a cross-process lock."""
+    """Initialize a fresh or empty partial home under a cross-process lock."""
+    from dataclasses import replace
+
+    import yaml
+
     from jiuwen_memory_entry.local.home import (
         DEFAULT_MODEL,
+        _write_private,
         default_document_root,
         init_home,
     )
@@ -865,8 +898,14 @@ def _initialize_local_memory_service_home(home) -> None:
         init_home(
             home,
             document_root=default_document_root(),
-            model=DEFAULT_MODEL,
+            model=replace(DEFAULT_MODEL, use_hashing_embedder=True),
         )
+        settings = yaml.safe_load(home.service_config.read_text(encoding="utf-8"))
+        memory_api = settings["memory_api"]
+        memory_api["globals"]["vector_enabled"] = False
+        # The SQLite index injects its embedder independently of vector_enabled.
+        memory_api["shadow_index"]["default"]["params"].pop("embedder", None)
+        _write_private(home.service_config, yaml.safe_dump(settings, sort_keys=False, allow_unicode=True))
 
 
 def memory_provider_identity(config: dict[str, Any], agent_name: str | None = None) -> dict[str, str]:
@@ -886,7 +925,7 @@ def memory_portal_options(config: dict[str, Any] | None) -> dict[str, Any]:
 
 def memory_portal_configuration(config: dict[str, Any]) -> str:
     """Match connection settings independently of the Portal visibility switch."""
-    from jiuwenswarm.common.utils import get_user_workspace_dir
+    from jiuwenswarm.common.paths import get_user_workspace_dir
 
     payload = {
         "home": str(get_user_workspace_dir()),
@@ -1058,7 +1097,27 @@ def _instantiate_memory_provider(
 
         def get_tool_schemas(self) -> list[dict[str, Any]]:
             schemas = deepcopy(super().get_tool_schemas())
+            continuity_guidance = ""
+            if options.get("connection") == "local":
+                try:
+                    continuity_guidance = files("jiuwenswarm").joinpath(
+                        "resources/agent/workspace/memory/continuity_task.md"
+                    ).read_text(encoding="utf-8").strip()
+                except (OSError, ModuleNotFoundError) as exc:
+                    logger.warning(
+                        "[JiuwenRailBuilder] continuity task guidance unavailable: %s",
+                        type(exc).__name__,
+                    )
+                    continuity_guidance = ""
             for schema in schemas:
+                if (
+                    continuity_guidance
+                    and schema.get("name") == "agent_memory_continuity_task"
+                ):
+                    description = schema.get("description", "").strip()
+                    if description:
+                        description += "\n\n"
+                    schema["description"] = f"{description}{continuity_guidance}"
                 project = schema.get("parameters", {}).get("properties", {}).get("project")
                 if schema.get("name") in _PROJECT_TOOLS and isinstance(project, dict):
                     project["description"] = (
@@ -1102,6 +1161,8 @@ def _instantiate_memory_provider(
                 cache.clear()
 
         async def prefetch(self, query: str, **kwargs: Any) -> str:
+            if not memory_access_allowed():
+                return ""
             if options.get("connection") == "local":
                 self._local_turn_kwargs(kwargs)
             kwargs["project"] = default_project if scene == "code" else kwargs.get("project") or default_project
@@ -1127,19 +1188,11 @@ def _instantiate_memory_provider(
             return result
 
         async def sync_turn(self, user_msg: str, assistant_msg: str, **kwargs: Any) -> dict | None:
+            if not memory_access_allowed(write=True):
+                return None
             try:
                 if options.get("connection") == "local":
                     self._local_turn_kwargs(kwargs)
-                    session = kwargs.get("host_session_id") or kwargs.get("session_id")
-                    if session:
-                        from jiuwenswarm.server.runtime.managed_memory_http import session_memory_model
-
-                        try:
-                            model = await asyncio.to_thread(session_memory_model, str(session))
-                            if model:
-                                kwargs["request_model"] = model
-                        except Exception as exc:
-                            logger.debug("Session memory model unavailable (%s)", type(exc).__name__)
                 if scene == "team":
                     from .forbidden import contains_forbidden_memory_content
                     sources = kwargs.get("sources") or [
@@ -1185,12 +1238,19 @@ def _instantiate_memory_provider(
             finally:
                 self._invalidate_prefetch()
 
+        async def on_session_end(self, messages: list[dict[str, Any]] | None = None) -> None:
+            if memory_access_allowed(write=True):
+                await super().on_session_end(messages)
+
         async def open_portal(self) -> str | None:
             if not memory_config.is_memory_portal_enabled():
                 return None
             return await super().open_portal()
 
         async def handle_tool_call(self, tool_name: str, args: dict) -> str:
+            if not memory_tool_allowed(tool_name):
+                from jiuwenswarm.common.i18n import t
+                return json.dumps({"success": False, "error": t("tools.memory.channel_access_denied")})
             try:
                 if tool_name in {"team_memory_write", "team_memory_edit"}:
                     from .forbidden import contains_forbidden_memory_content

@@ -403,12 +403,12 @@ async def test_real_writer_receipt_failure_rolls_back_then_retry_persists_once(
     append = session_history._append_record_jsonl
     resolve = session_history.resolve_subagent_history_path
     failed = False
-    def failing_append(path, record):
+    def failing_append(path, record, **kwargs):
         nonlocal failed
         if failure == "disk" and not failed and record.get("status") == "idle":
             failed = True
             raise OSError("injected record disk error")
-        append(path, record)
+        append(path, record, **kwargs)
 
     def rejecting_resolver(parent, child, **kwargs):
         nonlocal failed

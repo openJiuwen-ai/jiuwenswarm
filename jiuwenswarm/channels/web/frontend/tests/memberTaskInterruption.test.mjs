@@ -25,7 +25,7 @@ await build({
   }],
 });
 
-const { buildTaskMap, buildProcessItems, StatusIcon, MemberTaskListBar, MemberTaskListPanel, ProcessListCard } =
+const { buildTaskMap, buildProcessItems, StatusIcon, MemberTaskListBar, MemberTaskListPanel, ProcessListCard, withMemberExecutionState } =
   await import('../node_modules/.cache/member-task-interruption/exports.mjs');
 const noop = () => {};
 const event = (id, status = 'in_progress', extra = {}) => ({
@@ -100,5 +100,22 @@ test('terminal and pending status icons ignore a stale presentation freeze', () 
     assert.equal(spinCount(document), 0);
     assert.equal(pausedCount(document), 0);
     assert.ok(document.querySelector('svg'));
+  }
+});
+
+
+test('member runtime idle also stops its task footer and process details', () => {
+  const raw = [task('write', undefined, { assignee: 'writer' })];
+  const shown = withMemberExecutionState(raw, [{ member_id: 'writer', execution_status: 'idle' }]);
+  const tasks = buildTaskMap('writer', [], [event('write')], '', shown);
+  const items = buildProcessItems('writer', tasks, [event('write')], []);
+  for (const [component, props] of [
+    [MemberTaskListBar, { tasks, expanded: false, onToggle: noop }],
+    [MemberTaskListPanel, { tasks }],
+    [ProcessListCard, { items, expandedIds: new Set(), onToggle: noop }],
+  ]) {
+    const document = render(component, props);
+    assert.equal(spinCount(document), 0);
+    assert.equal(pausedCount(document), 1);
   }
 });

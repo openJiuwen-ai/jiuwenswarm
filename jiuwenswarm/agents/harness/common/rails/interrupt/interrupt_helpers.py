@@ -54,7 +54,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions.reviewer_redaction impo
     redact_secret_values,
     sanitize_permission_ui_payload,
 )
-from jiuwenswarm.common.utils import logger
+from jiuwenswarm.common.paths import logger
 
 SKILL_EVOLUTION_APPROVAL_SCHEMA = "openjiuwen.skill_evolution_approval.v1"
 EVOLUTION_INTERRUPT_SOURCE = "evolution_interrupt"
@@ -115,7 +115,7 @@ def resolve_permission_workspace_dir(session_id: str | None = None) -> Path:
     from jiuwenswarm.common.projectless_workspace import (
         get_registered_projectless_task_root,
     )
-    from jiuwenswarm.common.utils import get_default_project_session_workspace_dir
+    from jiuwenswarm.common.paths import get_default_project_session_workspace_dir
 
     registered = get_registered_projectless_task_root(session_id)
     if registered is not None:
@@ -174,8 +174,8 @@ def has_interrupt_resume_payload(params: Any) -> bool:
     return isinstance(answers, list) and bool(answers)
 
 
-def is_interrupt_resume_payload(params: Any) -> bool:
-    if answers_paused_calls(params) or is_subagent_approval_answer(params):
+def is_interrupt_resume_payload(params: Any, channel_id: str = "") -> bool:
+    if answers_paused_calls(params) or is_subagent_approval_answer(params, channel_id):
         return True
     if not has_interrupt_resume_payload(params):
         return False
@@ -188,11 +188,13 @@ def is_interrupt_resume_payload(params: Any) -> bool:
     )
 
 
-def is_subagent_approval_answer(params: Any) -> bool:
-    """Route enterprise delegated answers outside the waiting parent's work lane."""
-    if not is_enterprise() or not has_interrupt_resume_payload(params):
+def is_subagent_approval_answer(params: Any, channel_id: str = "") -> bool:
+    """Route delegated subagent answers outside the waiting parent's work lane."""
+    if not has_interrupt_resume_payload(params):
         return False
     source = str(params.get("source") or "").strip()
+    if not is_enterprise() and (channel_id != "web" or source != "subagent_tool_permission"):
+        return False
     return source in {"subagent_skill_load", "subagent_tool_permission"} and str(
         params["request_id"]
     ).startswith(source + "_")
@@ -260,7 +262,7 @@ def build_permission_rail(
     )
     from jiuwenswarm.common.config import get_config
     from e2a.acp.acp_tool_updates import build_acp_tool_descriptor
-    from jiuwenswarm.common.utils import get_config_file
+    from jiuwenswarm.common.paths import get_config_file
 
     from jiuwenswarm.agents.harness.common.a4p.preflight import unregister_preflight_rail
 
@@ -1006,6 +1008,9 @@ def build_permission_rail(
                 _persist_exact_allow_rule if enable_auto_permission else None
             ),
         )
+        if bound_session_id and isinstance(permission_rail, JiuwenSwarmPermissionInterruptRail):
+            permission_rail.subagent_approvals.session_id = bound_session_id
+            permission_rail.subagent_approvals.bound_channel_id = bound_channel_id
         permission_rail.replace_installed_global_permissions = (
             _replace_installed_global_permissions
         )
@@ -1784,27 +1789,26 @@ _PERMANENT_REMEMBER_HINT_RE = re.compile(
 # 企业版不提供 always 档（权限卡「永久记住」/ 演进卡「总是允许」）：写回本地
 # user overlay / approval_overrides 或跨次自动放行，与 Manager 权威源不一致。
 # 个人版仍保留四档权限选项。
-def _default_interrupt_options() -> list[dict[str, str]]:
-    options = [
-        {"value": ALLOW_ONCE, "label": "本次允许", "description": "仅本次授权执行"},
-        {"value": SESSION_ALLOW, "label": "会话内记住", "description": "本次会话内自动放行同类操作"},
-        {"value": REJECT, "label": "拒绝", "description": "拒绝执行此工具"},
-    ]
+def default_permission_options(language: str = "zh") -> list[dict[str, str]]:
+    """Build ordinary permission choices for the active edition."""
+    from jiuwenswarm.common.i18n import t
+
+    actions = [ALLOW_ONCE, SESSION_ALLOW]
     if not is_enterprise():
-        options.insert(
-            2,
-            {
-                "value": ALWAYS_ALLOW,
-                "label": "永久记住",
-                "description": "写回磁盘，所有会话均自动放行",
-            },
-        )
-    return options
+        actions.append(ALWAYS_ALLOW)
+    return [
+        {
+            "value": action,
+            "label": t(f"permission.option.{action}", language=language),
+            "description": t(f"permission.option.{action}.description", language=language),
+        }
+        for action in [*actions, REJECT]
+    ]
 
 
 def single_use_permission_options(options: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     """Restrict the original permission card to the current invocation."""
-    available = _default_interrupt_options() if options is None else options
+    available = default_permission_options() if options is None else options
     return [
         option for option in available
         if resolve_permission_action(option.get("value") or option.get("label")) in {ALLOW_ONCE, REJECT}
@@ -1841,7 +1845,7 @@ def _fallback_interrupt_options(
 ) -> list[dict[str, Any]]:
     return (
         _plan_approval_interrupt_options(source, tool_name, message)
-        or _default_interrupt_options()
+        or default_permission_options()
     )
 
 

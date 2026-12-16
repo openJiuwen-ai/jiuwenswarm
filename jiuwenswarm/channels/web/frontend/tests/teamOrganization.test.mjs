@@ -1,4 +1,6 @@
 import test, { after } from 'node:test';
+import { dedupeSessionMetadataRequest, metadataRequestKey } from '../src/services/sessionMetadataDedup.ts';
+
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
@@ -1700,6 +1702,58 @@ test('periodic refresh is deduplicated while pending and timers are removed when
   }
 });
 
+test('periodic refresh after an error keeps the error banner visible until retry succeeds', async () => {
+  const originalInterval = globalThis.setInterval;
+  const originalClearInterval = globalThis.clearInterval;
+  const timers = new Map();
+  globalThis.setInterval = (callback) => {
+    const id = Symbol();
+    timers.set(id, callback);
+    return id;
+  };
+  globalThis.clearInterval = (id) => timers.delete(id);
+  let snapshotCalls = 0;
+  let resolveRetry;
+  try {
+    await withOrganizationPanel(
+      (method) => {
+        if (method === 'team.list') return ownerList;
+        if (method === 'agent_groups.list') return { agentGroups: [] };
+        snapshotCalls += 1;
+        if (snapshotCalls === 1) return Promise.reject(new Error('请求超时'));
+        return new Promise((resolve) => {
+          resolveRetry = resolve;
+        });
+      },
+      async () => {
+        assert.equal(
+          document.querySelector('[data-testid="team-area-org-info-error"]')?.textContent,
+          '请求超时',
+        );
+        assert.equal(document.querySelector('[data-testid="team-area-org-info-status"]'), null);
+        await act(async () => {
+          timers.values().next().value();
+        });
+        assert.equal(snapshotCalls, 2);
+        assert.equal(
+          document.querySelector('[data-testid="team-area-org-info-error"]')?.textContent,
+          '请求超时',
+        );
+        assert.equal(document.querySelector('[data-testid="team-area-org-info-status"]'), null);
+        await act(async () => resolveRetry(boundSnapshot));
+        assert.equal(document.querySelector('[data-testid="team-area-org-info-error"]'), null);
+        assert.equal(
+          document.querySelector('[data-testid="team-area-org-info-org-name"] span:last-child')?.textContent,
+          'Bound organization',
+        );
+      },
+    );
+  } finally {
+    globalThis.setInterval = originalInterval;
+    globalThis.clearInterval = originalClearInterval;
+  }
+});
+
 test('expert snapshot never overwrites owner roster or task board', () => {
   seed();
   applyTeamSnapshotToSession('session', 'expert', {
@@ -2761,6 +2815,8 @@ for (const newerAction of ['child-progress', 'owner-input']) {
     const response = new Promise(resolve => { complete = resolve; });
     const refresh = loadCallback('App.tsx', 'fetchSessionMetadata', {
       useChatStore, request: async () => response, sessionIdRef: { current: 'other-session' },
+      browserClientCapabilities: { getEpoch: () => 0 },
+      dedupeSessionMetadataRequest, metadataRequestKey,
       upsertSessionMetadata() {}, useWorkspaceStore: { getState: () => ({ upsertSession() {} }) },
       setProcessing: chat.setProcessing, setThinking: chat.setThinking,
       isOrganizationOwnerStopped, setOrganizationOwnerStopped, organizationOwnerStateRevision,
@@ -2844,6 +2900,95 @@ test('expert group messages and task transitions arrive offscreen, deduplicate a
     dom.window.close();
     delete globalThis.window;
     delete globalThis.document;
+  }
+});
+
+test('SwarmFlow task progress survives enabling Organization and restoring an empty owner snapshot', async () => {
+  seed();
+  const original = webClient.request;
+  const records = ['completed', 'cancelled'].map((status, index) => ({
+    session_id: 'session', role: 'assistant', timestamp: 1700000000000 + index,
+    event_type: 'team.task',
+    event: {
+      type: `team.task.${status}`, team_id: 'travel-guide', workflow_run_id: 'wf_1',
+      task_id: `wf_1:step-${index}`, title: `Step ${index}`, status,
+    },
+  }));
+  webClient.request = async method => {
+    if (method === 'team.history.get') return { records, has_more: false };
+    return { members: [], tasks: [] };
+  };
+  try {
+    for (const enabled of [false, true, false, true]) {
+      setTeamOrganizationUiEnabled(enabled);
+      const state = await loadTeamHistoryPanelState('session');
+      assert.deepEqual(state.tasks.map(task => task.status), ['completed', 'cancelled']);
+      assert.equal(state.taskEvents.length, 2);
+      assert.deepEqual(state.taskTimeline.map(item => item.type), ['team.task.completed', 'team.task.cancelled']);
+      assert.equal(state.organizationTeamStates, undefined);
+    }
+  } finally {
+    webClient.request = original;
+    setTeamOrganizationUiEnabled(false);
+  }
+});
+
+test('workflow history preserves explicit and known expert identities without creating a team for the flow', () => {
+  seed();
+  setTeamOrganizationUiEnabled(true);
+  const task = {
+    type: 'team.task.completed', team_id: 'travel-guide', workflow_run_id: 'wf_1',
+    task_id: 'wf_1:step', title: 'Publish', status: 'completed',
+  };
+  const base = { session_id: 'session', role: 'assistant', event_type: 'team.task', timestamp: 1700000000000 };
+  try {
+    const state = parseOrganizationHistoryPanelRecords([
+      { ...base, event: task },
+      { ...base, event_payload: { team_id: 'expert', event: { ...task, task_id: 'wf_1:scoped' } } },
+      { ...base, event: { ...task, team_id: 'expert', task_id: 'known' } },
+      { ...base, team_id: 'offline', event: { ...task, task_id: 'offline-task' } },
+    ], 'session');
+    assert.deepEqual(state.tasks.map(item => item.task_id), ['wf_1:step']);
+    assert.deepEqual(state.organizationTeamStates.expert.tasks.map(item => item.task_id), ['wf_1:scoped', 'known']);
+    assert.equal(state.organizationTeamStates.offline.tasks[0].task_id, 'offline-task');
+  } finally {
+    setTeamOrganizationUiEnabled(false);
+  }
+});
+
+test('workflow replay keeps the same task and member ownership before and after team.list', () => {
+  seed();
+  setTeamOrganizationUiEnabled(true);
+  const previousSession = useSessionStore.getState().currentSession;
+  const runtimes = useTeamSelectorStore.getState().runtimes;
+  const base = { session_id: 'session', role: 'assistant', timestamp: 1700000000000 };
+  const task = { type: 'team.task.completed', workflow_run_id: 'wf_1', status: 'completed' };
+  const member = { type: 'team.member.spawned', workflow_run_id: 'wf_1', status: 'busy' };
+  const records = [
+    { ...base, event_type: 'team.task', event: { ...task, team_id: 'expert', task_id: 'real-task' } },
+    { ...base, event_type: 'team.member', event: { ...member, team_id: 'expert', member_id: 'real-worker' } },
+    { ...base, event_type: 'team.task', source: 'org_root_background',
+      event: { ...task, team_id: 'travel-guide', task_id: 'wf_1:step' } },
+    { ...base, event_type: 'team.member', source: 'org_root_background',
+      event: { ...member, team_id: 'travel-guide', member_id: 'wf_1:worker' } },
+  ];
+  try {
+    useSessionStore.setState({ currentSession: { session_id: 'session', team_name: 'owner' } });
+    for (const teams of [{}, runtimes]) {
+      useTeamSelectorStore.setState({ runtimes: teams });
+      const state = parseOrganizationHistoryPanelRecords(records, 'session');
+      assert.deepEqual(Object.keys(state.organizationTeamStates), ['expert']);
+      const expert = state.organizationTeamStates.expert;
+      assert.deepEqual(expert.tasks.map(item => item.task_id), ['real-task']);
+      assert.deepEqual(expert.taskTimeline.map(item => item.task_id), ['real-task']);
+      assert.deepEqual(expert.members.map(item => item.member_id), ['real-worker']);
+      assert.deepEqual(state.tasks.map(item => item.task_id), ['wf_1:step']);
+      assert.deepEqual(state.members.map(item => item.member_id), ['wf_1:worker']);
+    }
+  } finally {
+    useTeamSelectorStore.setState({ runtimes });
+    useSessionStore.setState({ currentSession: previousSession });
+    setTeamOrganizationUiEnabled(false);
   }
 });
 

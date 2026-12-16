@@ -65,7 +65,8 @@ from jiuwenswarm.agents.harness.common.tools.session_messaging_toolkit import (
 from jiuwenswarm.agents.harness.code.prompt.plan_approval import PLAN_MODE_EXITED_EVENT_TYPE
 from jiuwenswarm.agents.harness.code.rails.code_agent_mode_rail import exit_plan_result_succeeded
 from jiuwenswarm.common.log_preview import DEFAULT_PREVIEW_MAX_CHARS, preview_text
-from jiuwenswarm.common.utils import get_agent_skills_dir, mask_sensitive
+from jiuwenswarm.common.paths import get_agent_skills_dir
+from jiuwenswarm.common.utils import mask_sensitive
 from jiuwenswarm.common.config import (
     coerce_config_bool,
     get_config,
@@ -674,7 +675,12 @@ def _team_input_run_context(request: Any) -> dict[str, Any]:
         parent_message_id=str(inherited.get("message_id") or "").strip(),
         hop_count=hop_count,
     )
+    from jiuwenswarm.agents.harness.common.memory.channel_access import (
+        with_memory_access,
+    )
+
     routed_inputs = with_session_messaging_route({}, route)
+    routed_inputs = with_memory_access(routed_inputs, getattr(request, "metadata", None) or {})
     run = routed_inputs.get("run")
     if not isinstance(run, dict):
         return {}
@@ -4266,12 +4272,7 @@ async def _consume_attach_only_stream(
         generation=generation,
         attach_only=True,
     )
-    if not _has_team_stream_task(team_manager, session_id, generation=generation):
-        # The Team stream is already idle (e.g. attaching after a finished
-        # round): no round transition will ever park this execution, so align
-        # it to WAITING_FOR_INPUT now — otherwise the RUNNING execution keeps
-        # the Session busy (undeletable) until the connection drops.
-        team_manager.report_round_state(session_id, generation, running=False)
+    # Observers own no round. A missing stream can also mean the owner is still starting.
     try:
         await startup.aclose()
         while True:
@@ -7062,8 +7063,8 @@ async def _finalize_org_bound_team_after_idle(
     """Pause org-bound teams after a chat stream ends so organization wakes can run.
 
     Org background turns (unclaimed revision/expired, parent review, ...) only
-    resume leaders in ``RuntimeState.PAUSED``. Call this from stream ``finally``
-    (and ``team.completed``), never from ``team.idle`` while the stream is open.
+    resume leaders in ``RuntimeState.PAUSED``. Only use this fallback
+    after stream exit when no terminal event was broadcast.
     """
     name = str(team_name or "").strip()
     sid = str(session_id or "").strip()
@@ -7934,10 +7935,8 @@ async def _consume_stream_with_query(
                         ),
                     )
                     terminal_broadcasted = True
-                    await _finalize_org_bound_team_after_idle(
-                        session_id=session_id,
-                        team_name=roster_team_name,
-                    )
+                    # Runner pauses the team after stream exit. Pausing here lets an
+                    # organization wake reuse the leader before its queue is cleared.
                     continue
                 elif parsed.get("event_type") == "team.idle":
                     # A swarmflow workflow may still be running while the leader
@@ -8019,7 +8018,7 @@ async def _consume_stream_with_query(
                     )
                     terminal_broadcasted = True
                     # Do not finalize here: the leader stream stays open after
-                    # idle. Org-bound pause happens in finally / team.completed.
+                    # idle. The open stream still owns the team.
                     continue
                 elif (
                     is_leader

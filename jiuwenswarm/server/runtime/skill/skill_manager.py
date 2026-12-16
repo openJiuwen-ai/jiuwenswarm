@@ -45,12 +45,12 @@ from jiuwenswarm.common.builtin_skills import (
     builtin_catalog_member_conflict,
     builtin_catalog_name_conflict,
 )
-from jiuwenswarm.common.utils import (
+from jiuwenswarm.common.paths import (
     get_agent_root_dir,
     get_agent_skills_dir,
     get_builtin_skills_dir,
-    is_package_installation,
 )
+from jiuwenswarm.common.utils import is_package_installation
 from jiuwenswarm.enterprise import is_enterprise
 from jiuwenswarm.extensions.sdk.skill_source import (
     ArtifactDescriptor,

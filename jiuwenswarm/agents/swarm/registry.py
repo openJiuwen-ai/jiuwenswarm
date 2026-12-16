@@ -200,9 +200,9 @@ def supports_tool_registration_event() -> bool:
     """Return whether the installed agent-core exposes the event bridge.
 
     The field check alone is insufficient during a rolling two-repository
-    upgrade: the event context, DeepAgent queue, and EventBus signature must
-    all be available before Swarm opts in. Any incomplete capability keeps the
-    legacy path active.
+    upgrade: the event context, DeepAgent queue, EventBus signature, and live
+    extension bus must all be available before Swarm opts in. Any incomplete
+    capability keeps the legacy path active.
     """
     try:
         import inspect
@@ -212,6 +212,7 @@ def supports_tool_registration_event() -> bool:
         from openjiuwen.core.events.builtins.event_types.tool_register import (
             ToolRegisterTriggerContext,
         )
+        from openjiuwen.core.runner import Runner
         from openjiuwen.harness.deep_agent import DeepAgent
 
         fields = getattr(DeepAgentSpec, "model_fields", {})
@@ -222,8 +223,9 @@ def supports_tool_registration_event() -> bool:
             and callable(getattr(DeepAgent, "queue_tool_registration", None))
             and callable(getattr(DeepAgent, "_flush_tool_registrations", None))
             and "trigger_context" in trigger_params
+            and Runner.get_extension_bus() is not None
         )
-    except (AttributeError, ImportError, TypeError, ValueError):
+    except (AttributeError, ImportError, RuntimeError, TypeError, ValueError):
         return False
 
 
@@ -243,6 +245,7 @@ def supports_subagent_registration_event() -> bool:
             AgentRegisterInput,
             AgentRegisterTriggerContext,
         )
+        from openjiuwen.core.runner import Runner
         from openjiuwen.harness.deep_agent import DeepAgent
 
         fields = getattr(DeepAgentSpec, "model_fields", {})
@@ -257,8 +260,9 @@ def supports_subagent_registration_event() -> bool:
             and callable(getattr(DeepAgent, "_flush_subagent_registrations", None))
             and callable(getattr(DeepAgent, "load_subagent_config", None))
             and "trigger_context" in trigger_params
+            and Runner.get_extension_bus() is not None
         )
-    except (AttributeError, ImportError, TypeError, ValueError):
+    except (AttributeError, ImportError, RuntimeError, TypeError, ValueError):
         return False
 
 

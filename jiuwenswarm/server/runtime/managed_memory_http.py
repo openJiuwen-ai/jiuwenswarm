@@ -21,7 +21,7 @@ import httpx
 
 from jiuwenswarm.common.config import get_config
 from jiuwenswarm.common.memory_portal_endpoint import PortalEndpoint, publish_portal_endpoint
-from jiuwenswarm.common.utils import get_agent_root_dir
+from jiuwenswarm.common.paths import get_agent_root_dir
 from jiuwenswarm.enterprise import is_enterprise
 
 logger = logging.getLogger(__name__)
@@ -31,7 +31,9 @@ _READ_TIMEOUT = 5.0
 _SHUTDOWN_TIMEOUT = 5.0
 _REVOCATION_DB = "pending-revocations.sqlite3"
 _WRITE_TICKET_HEADER = "X-Jiuwen-Memory-Write-Ticket"
-_SCOPED_WRITE_PATHS = {"/v1/add", "/v1/batch_add", "/v1/edit_md_file"}
+_SCOPED_WRITE_PATHS = {"/v1/add", "/v1/batch_add", "/v1/edit_md_file", "/v1/delete_md_file"}
+# MD-file writes carry scope inside "context"; other write endpoints use top-level scope.
+_CONTEXT_SCOPED_WRITE_PATHS = {"/v1/edit_md_file", "/v1/delete_md_file"}
 
 
 def _memory_root() -> Path:
@@ -107,7 +109,9 @@ class _ScopedWriteClient:
         payload = kwargs.get("json")
         if target.path not in _SCOPED_WRITE_PATHS or not isinstance(payload, dict):
             return await self._client.post(url, **kwargs)
-        scope_container = payload.get("context") if target.path == "/v1/edit_md_file" else payload
+        scope_container = (
+            payload.get("context") if target.path in _CONTEXT_SCOPED_WRITE_PATHS else payload
+        )
         scope = scope_container.get("scope") if isinstance(scope_container, dict) else None
         if not isinstance(scope, dict):
             return await self._client.post(url, **kwargs)
@@ -267,36 +271,6 @@ def _default_model_settings(host_config: dict[str, Any]) -> dict[str, Any]:
         "llm.default.params.llm_model": model["model"],
         "llm.default.params.llm_base_url": model["base_url"],
         "llm.default.params.llm_api_key": model["api_key"],
-    }
-
-
-def session_memory_model(session_id: str) -> dict[str, str]:
-    """Resolve an explicit chat model for this capture. The service default stays global."""
-    from agent_gateway.common.model_selection import ResolvedModel
-    from jiuwenswarm.common.model_routing_registry import ModelSelectionResolver
-    from jiuwenswarm.common.model_selection_store import get_session_model_selection
-
-    selection = get_session_model_selection(session_id)
-    if selection is None:
-        return {}
-    result = ModelSelectionResolver().resolve(selection)
-    if not isinstance(result, ResolvedModel):
-        models = [route.model for route in result.routes if route.enabled]
-        if len(models) != 1:
-            return {}
-        result = models[0]
-    if "anthropic" in result.provider.lower() or not all(
-        (result.model_name, result.api_base, result.api_key)
-    ):
-        return {}
-    target = (
-        "dashscope" if "dashscope" in (result.api_base + result.provider).lower() else "openai"
-    )
-    return {
-        "llm.default.target": target,
-        "llm.default.params.llm_model": result.model_name,
-        "llm.default.params.llm_base_url": result.api_base,
-        "llm.default.params.llm_api_key": result.api_key,
     }
 
 
@@ -792,6 +766,13 @@ def _bundled_memory_plugin_settings(host: dict[str, Any]) -> tuple[dict[str, Any
     if not isinstance(overrides, dict):
         raise ValueError("Plugin configuration must be a mapping")
     return package, overrides
+
+
+def bundled_memory_plugin_options(host: dict[str, Any]) -> dict[str, Any]:
+    """Resolve the same connection and identity options used by the bundled plugin."""
+    from jiuwenswarm.agents.harness.common.memory.plugin import resolve_memory_plugin_options
+
+    return resolve_memory_plugin_options(host, *_bundled_memory_plugin_settings(host))
 
 
 def bundled_memory_http_config() -> tuple[dict[str, Any], dict[str, Any]]:

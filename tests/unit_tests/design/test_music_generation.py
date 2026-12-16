@@ -470,6 +470,9 @@ async def test_render_bgm_failure_leaves_silence_with_warning(
     assert result.output_ref is not None
     assert audio_nodes.is_silent_music_placeholder(result.output_ref["label"])
     assert "WARNING: OpenRouter google/lyria-3-pro-preview: HTTP 429 rate limited" in result.message
+    assert result.warning.startswith("BGM generation failed:")
+    assert "HTTP 429" in result.warning
+    assert result.warning.endswith("- using a silent track")
     assert len(events) == 1 and "HTTP 429" in events[0]
 
 
@@ -490,6 +493,7 @@ async def test_render_bgm_backend_exception_leaves_silence_with_warning(
     result = await audio_nodes.MusicNodeHandler().execute(ctx.graph["nodes"][0], ctx)
     assert audio_nodes.is_silent_music_placeholder(result.output_ref["label"])
     assert "WARNING: music backend failed: KeyError" in result.message
+    assert result.warning.startswith("BGM generation failed: music backend failed: KeyError")
     assert len(events) == 1
 
 
@@ -520,6 +524,7 @@ async def test_unconfigured_handler_keeps_quiet_placeholder(
     result = await audio_nodes.MusicNodeHandler().execute(ctx.graph["nodes"][0], ctx)
     assert "no music API" in result.message
     assert "WARNING" not in result.message
+    assert result.warning == ""
     assert events == []
 
 
@@ -556,6 +561,50 @@ async def test_call_music_model_tool_completes_node(tmp_path: Path, monkeypatch:
     assert toolkit.completed is not None
     assert toolkit.completed.output_ref["kind"] == "audio"
     assert _body(seen[0])["max_new_tokens"] == round(13 * 1.5 * 25)
+
+
+@pytest.mark.asyncio
+async def test_music_output_label_matches_canvas_node_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from jiuwenswarm.server.runtime.designer.handlers import audio_nodes
+
+    _configure(monkeypatch, protocol="vllm-omni", api_base="http://gpu:8091/v1", model_name="MiniMax-Music3")
+    _mock_http(
+        monkeypatch,
+        lambda _r: httpx.Response(200, content=b"RIFFwav", headers={"content-type": "audio/wav"}),
+    )
+    ctx = _music_ctx(tmp_path, monkeypatch, [])
+    node = ctx.graph["nodes"][0]
+    node["label"] = "BGM: 雨夜重逢"
+    result = await audio_nodes.render_bgm(node, ctx)
+    assert result.output_ref is not None
+    assert result.output_ref["label"] == "BGM: 雨夜重逢"
+    assert Path(result.output_ref["uri"]).name == "designer_music_run_m_n_music.wav"
+
+
+@pytest.mark.asyncio
+async def test_silent_placeholder_keeps_node_name_and_placeholder_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from jiuwenswarm.server.runtime.designer.handlers import audio_nodes
+    from jiuwenswarm.server.runtime.designer.node_agent import DesignerGraphToolkit
+
+    _configure(monkeypatch, protocol="openrouter", api_key="k")
+    _mock_http(monkeypatch, lambda _r: httpx.Response(429, json={"error": {"code": 429, "message": "slow down"}}))
+    monkeypatch.setattr(audio_nodes, "_synthesize_bed", lambda dest, **_k: False)
+    ctx = _music_ctx(tmp_path, monkeypatch, [])
+    ctx.graph["nodes"][0]["label"] = "BGM: 雨夜重逢"
+    ctx.graph["nodes"][0]["config"]["tools"] = ["call_music_model"]
+    toolkit = DesignerGraphToolkit(_DummySpawner(), ctx)
+
+    out = await toolkit.call_music_model(instructions="tense strings")
+
+    assert out.startswith("music_placeholder")
+    assert toolkit.completed is not None
+    ref = toolkit.completed.output_ref
+    assert ref["label"] == "BGM: 雨夜重逢"
+    assert audio_nodes.is_silent_music_placeholder(ref["uri"])
 
 
 def _graph_with_bgm(

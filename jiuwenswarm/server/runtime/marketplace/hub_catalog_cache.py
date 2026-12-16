@@ -240,7 +240,7 @@ def catalog_memory_scope(base_url, credentials, context=None):
 
 
 def get_hub_catalog_cache():
-    from jiuwenswarm.common.utils import get_workspace_dir
+    from jiuwenswarm.common.paths import get_workspace_dir
     path = get_workspace_dir() / 'cache' / 'marketplace' / 'catalog-cache.sqlite'
     key = (str(path), id(asyncio.get_running_loop()))
     if key not in _caches or _caches[key].closed:

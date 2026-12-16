@@ -548,7 +548,7 @@ test('appearance survives a reconnect only when a provider re-applies it', async
   runtime.dispose();
 });
 
-test('webClientTransport dedupe and runtime filtering refresh both application and session slots', async () => {
+test('install and immediate reload refresh each matching application or session slot', async () => {
   const listeners = new Map();
   const requests = [];
   const fakeClient = {
@@ -595,11 +595,14 @@ test('webClientTransport dedupe and runtime filtering refresh both application a
   fakeClient.emit('extensions.v2.installed', { package_ids: ['pkg.probe-slot'], session_id: '' });
   fakeClient.emit('extensions.v2.installed', { package_ids: ['pkg.probe-slot'], session_id: 'sess-1' });
   await flush();
+  fakeClient.emit('extensions.v2.installed', { package_ids: ['pkg.probe-slot'], session_id: 'sess-1' });
+  await flush();
 
   assert.deepEqual(
     requests.map((r) => [r.params.event, r.params.session_id ?? '', r.params.target.slot_id, r.params.target.package_id]),
     [
       ['ui.ready', '', appSlotRule.id, 'pkg.probe-slot'],
+      ['ui.ready', 'sess-1', DEMO_SLOT_SINGLE, 'pkg.probe-slot'],
       ['ui.ready', 'sess-1', DEMO_SLOT_SINGLE, 'pkg.probe-slot'],
     ],
   );

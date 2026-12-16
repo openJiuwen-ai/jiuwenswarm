@@ -54,12 +54,13 @@ from jiuwenswarm.common.paths import (
     get_gateway_config_dir,
     get_updates_dir,
 )
-from jiuwenswarm.common.utils import (
-    ensure_gateway_config,
+from jiuwenswarm.common.paths import (
     get_user_workspace_dir,
     get_config_dir,
-    get_infra_data_dir,
     get_logs_dir,
+)
+from jiuwenswarm.common.utils import (
+    ensure_gateway_config,
     prepare_local_gateway_config,
     prepare_runtime_workspace,
     wait_for_pid_exit,
@@ -2301,7 +2302,22 @@ class DesktopRuntime:
             logger.info("[desktop] native file dialog already open; ignore duplicate request")
             return None
         try:
-            return self.window.create_file_dialog(dialog_type, **kwargs)
+            window = self.window
+            native_window = getattr(window, "native", None)
+            if sys.platform == "win32" and getattr(native_window, "InvokeRequired", False):
+                from System import Action  # type: ignore[import-not-found]
+
+                selected_paths = None
+
+                def show_dialog() -> None:
+                    nonlocal selected_paths
+                    selected_paths = window.create_file_dialog(dialog_type, **kwargs)
+
+                # Bridge calls arrive on worker threads. WinForms shell dialogs
+                # must run on the STA thread that owns their parent window.
+                native_window.Invoke(Action(show_dialog))
+                return selected_paths
+            return window.create_file_dialog(dialog_type, **kwargs)
         finally:
             self._file_dialog_lock.release()
 

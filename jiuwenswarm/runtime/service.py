@@ -410,6 +410,8 @@ class SessionModeSwitchError(ValueError):
 def is_stateless_method_request(request: AgentRequest) -> bool:
     """Return whether the RPC skips session adapter setup."""
     if request.req_method in (
+        ReqMethod.SESSION_EQUIPMENT_DEFAULTS_GET,
+        ReqMethod.SESSION_EQUIPMENT_DEFAULTS_SET,
         ReqMethod.ASSETS_EXPORT,
         ReqMethod.ASSETS_IMPORT,
         ReqMethod.ASSETS_STAGE_LOCAL,
@@ -862,14 +864,16 @@ class AgentRuntime:
         self._require_started()
         from collections.abc import Mapping
 
-        from jiuwenswarm.common.config import get_default_models
+        from jiuwenswarm.common.config import get_config, get_default_models
+        from jiuwenswarm.common.model_config_validation import apply_global_model_stream_timeouts
         from jiuwenswarm.runtime.model_catalog import build_model_catalog
         from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
             build_model_from_entry,
         )
 
         try:
-            configured_entries = tuple(get_default_models())
+            config = get_config()
+            configured_entries = tuple(get_default_models(config))
         except Exception:  # noqa: BLE001 - stable secret-free SDK boundary
             from jiuwenswarm.runtime.model_catalog import ModelCatalogError
 
@@ -892,7 +896,7 @@ class AgentRuntime:
                 continue
             try:
                 build_model_from_entry(
-                    dict(client_config),
+                    apply_global_model_stream_timeouts(client_config, config),
                     dict(model_config or {}),
                 )
             except Exception:  # noqa: BLE001 - match Adapter skip semantics
@@ -1063,7 +1067,7 @@ class AgentRuntime:
         if not target:
             return None
 
-        from jiuwenswarm.common.utils import get_agent_sessions_dir
+        from jiuwenswarm.common.paths import get_agent_sessions_dir
         from jiuwenswarm.server.runtime.session.session_history import (
             resolve_session_dir,
         )
@@ -1861,6 +1865,25 @@ class AgentRuntime:
                     )
                 cancellation_drained = not cancellation.timed_out
                 executions_cancelled = cancellation.cancelled > 0
+                logger.warning(
+                    "[Runtime] interrupt cancel done intent=%s session_id=%s matched=%s "
+                    "cancelled=%s timed_out=%s adapter_ok=%s adapter_success=%s",
+                    intent, request.session_id, cancellation.matched,
+                    cancellation.cancelled, cancellation.timed_out,
+                    response.ok,
+                    response.payload.get("success")
+                    if isinstance(response.payload, dict) else None,
+                )
+                if intent == "cancel" and not cancellation_drained:
+                    # Cancellation was requested, but the execution is still
+                    # active (#12412): the authoritative projection keeps the
+                    # session processing until it really exits, so the response
+                    # must not claim a confirmed stop.
+                    if isinstance(response.payload, dict):
+                        response.payload["success"] = False
+                        response.payload["cancellation_pending"] = True
+                        response.payload["has_active_task"] = True
+                        response.payload["message"] = "取消请求已受理，任务仍在停止中"
                 if team_paused and not cancellation_drained:
                     logger.warning(
                         "[Runtime] Team pause completion skipped after cancellation timeout: session_id=%s "
@@ -1899,6 +1922,33 @@ class AgentRuntime:
         finally:
             if team_pause_hold:
                 self._team_lifecycle().end_request_stop(snapshot.session_id)
+        if intent == "pause" and skip_coordinator_cancel:
+            # S2/R-033 收敛修复：单 agent pause 的收敛分支（skip_coordinator_cancel=True）
+            # 没有状态生产者提交收敛事实——通过 registry 补投 waiting_for_input，
+            # sink 自动发布版本化 idle。团队 pause 由 lifecycle 发布终态，不走此分支。
+            from jiuwenswarm.server.execution_state import SessionExecutionStateStore
+
+            projection = SessionExecutionStateStore().get(request.session_id or "")
+            logger.warning(
+                "[Runtime] pause state probe: session_id=%s skip_coordinator_cancel=%s "
+                "projection=%s/%s rev=%s has_unfinished=%s",
+                request.session_id, skip_coordinator_cancel,
+                projection.state if projection else None,
+                projection.is_processing if projection else None,
+                projection.revision if projection else None,
+                projection.has_unfinished if projection else None,
+            )
+            if projection is not None and projection.is_processing:
+                self._session_coordinator.pause_waiting_for_input(request.session_id)
+                projection = SessionExecutionStateStore().get(request.session_id or "")
+                logger.warning(
+                    "[Runtime] pause convergence committed: session_id=%s "
+                    "projection=%s/%s rev=%s",
+                    request.session_id,
+                    projection.state if projection else None,
+                    projection.is_processing if projection else None,
+                    projection.revision if projection else None,
+                )
         return response
 
     async def _publish_team_pause_completed(
@@ -3897,6 +3947,7 @@ class AgentRuntime:
         snapshot = self._session_coordinator.snapshot_session(session_id)
         if snapshot and any(
             execution.state is SessionExecutionState.RUNNING
+            and not (execution.team is not None and execution.team.observation_only)
             and not (
                 ignore_heartbeats
                 and execution.work_kind is SessionWorkKind.HEARTBEAT
@@ -4463,7 +4514,7 @@ class AgentRuntime:
             is_interrupt_resume_payload,
         )
 
-        return is_interrupt_resume_payload(request.params)
+        return is_interrupt_resume_payload(request.params, request.channel_id)
 
     @staticmethod
     def _is_stale_ask_user_answer(params: object) -> bool:
@@ -4717,8 +4768,19 @@ class AgentRuntime:
             if not (is_single_agent_mode(deprecate_mode(resolved_mode)) or is_team_mode(resolved_mode)):
                 return request, metadata
             requested_mode = resolve_request_runtime_mode(request, work_mode=work_mode)
+            if request.channel_id == "tui":
+                if request.req_method in cls._chat_turn_methods():
+                    requested_environment = "code" if is_code_profile_mode(requested_mode.canonical_mode) else "work"
+                    if requested_environment != work_mode:
+                        raise SessionModeSwitchError(
+                            "Use a new session to change the TUI work/code environment",
+                            code="TUI_ENVIRONMENT_MISMATCH",
+                        )
+                    # TUI commits the selected role on the next turn, without Web mode.set.
+                    return request, metadata
+                # Control requests must address the persisted route even if the client is stale.
             # A committed mode.set fixes the route; chat may only drift plan state.
-            if request.channel_id in MODE_SWITCH_CHANNELS and "mode_revision" in metadata:
+            elif request.channel_id in MODE_SWITCH_CHANNELS and "mode_revision" in metadata:
                 if base_mode_without_plan(requested_mode.canonical_mode) == base_mode_without_plan(
                     resolved_mode
                 ):
@@ -4732,7 +4794,7 @@ class AgentRuntime:
             )
         normalized_params = dict(params)
         normalized_params["mode"] = resolved_mode
-        if not normalized_params.get("work_mode") and metadata.get("work_mode"):
+        if metadata.get("work_mode") and (request.channel_id == "tui" or not normalized_params.get("work_mode")):
             normalized_params["work_mode"] = metadata["work_mode"]
         return replace(request, params=normalized_params), metadata
 
@@ -4846,7 +4908,7 @@ class AgentRuntime:
 
         # Delegated answers carry a parent session and question ID, not a new
         # mode selection. They must reach that live execution even without mode.
-        if is_subagent_approval_answer(params):
+        if is_subagent_approval_answer(params, request.channel_id):
             return SessionWorkKind.CONTROL_INPUT
         if not cls._is_single_agent_session_mode(
             params.get("mode"),

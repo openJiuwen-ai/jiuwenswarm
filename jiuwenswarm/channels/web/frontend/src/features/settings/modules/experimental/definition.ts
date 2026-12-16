@@ -9,7 +9,6 @@ import {
   RSISetting,
   TrajectoryDiagnosisSetting,
 } from './ExperimentalSettings';
-import { CollaborationVerifierInterval } from './MultiModelCollaborationSettings';
 import { A4PSettings } from './A4PSettings';
 import { MusicGenSettings } from '../agent/AgentSettings';
 
@@ -88,7 +87,7 @@ export const experimentalModule: SettingsModuleDefinition = {
     },
     {
       id: 'team-scheduled-dispatch',
-      titleKey: 'settingsPanel.experimental.teamScheduledDispatch',
+      titleKey: 'settingsPanel.experimental.teamCluster',
       items: [
         {
           id: 'team-scheduled-dispatch-enabled',
@@ -107,22 +106,26 @@ export const experimentalModule: SettingsModuleDefinition = {
             ],
           },
         },
-      ],
-    },
-    {
-      id: 'multi-model-collaboration',
-      titleKey: 'settingsPanel.experimental.multiModelCollaboration',
-      items: [
         {
-          id: 'moa-execution-score-threshold', component: 'input',
-          key: 'moa_execution_score_threshold', errorDisplay: 'inline',
+          // 会话控制：决定输入框“+”菜单里各会话级团队选项是否出现。子开关不随父开关
+          // 一起关闭，重新打开会话控制时保留上次的选择。
+          id: 'team-session-control-enabled',
+          component: 'switch',
+          key: 'team_session_control_enabled',
+          subItems: {
+            show: 'when-parent-checked',
+            disabled: 'when-parent-unchecked',
+            items: [
+              { id: 'team-session-git-identity-enabled', component: 'switch', key: 'team_session_git_identity_enabled' },
+              {
+                id: 'team-session-leader-harness-enabled',
+                component: 'switch',
+                key: 'team_session_leader_harness_enabled',
+              },
+              { id: 'team-session-hitt-enabled', component: 'switch', key: 'team_session_hitt_enabled' },
+            ],
+          },
         },
-        {
-          id: 'moa-proposal-score-threshold', component: 'input',
-          key: 'moa_proposal_score_threshold', errorDisplay: 'inline',
-        },
-        { id: 'moa-persist-reference-proposals', component: 'switch', key: 'moa_persist_reference_proposals' },
-        { id: 'multi-model-verification', component: 'custom', render: CollaborationVerifierInterval },
       ],
     },
     {

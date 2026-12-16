@@ -237,8 +237,7 @@ test('package change events are validated and the subscription is released', () 
     onPackagesChanged: (ids, sessionId) => received.push([ids, sessionId]),
   });
   client.emit('extensions.v2.installed', { package_ids: ['pkg.new'], session_id: '' });
-  client.emit('extensions.v2.installed', { package_ids: ['pkg.new'], session_id: 's1' });
-  client.emit('extensions.v2.installed', { package_ids: ['pkg.new'], session_id: 's1' });
+  client.emit('extensions.v2.installed', { package_ids: ['pkg.new', 'pkg.new'], session_id: 's1' });
   client.emit('extensions.v2.installed', { package_ids: [1] });
   client.emit('extensions.v2.installed', { package_ids: 'pkg.new' });
   assert.deepEqual(received, [[['pkg.new'], ''], [['pkg.new'], 's1']]);
@@ -276,25 +275,27 @@ test('package change subscription coexists with client capability validation and
   assert.equal(client.offCalls, 8);
 });
 
-test('package change dedupe is scoped by session_id so application and session notices do not suppress each other', () => {
+test('each subscriber receives consecutive package changes, including those for the same session', () => {
   const client = createFakeClient();
   const transport = createWebClientTransport(client);
-  const received = [];
-  const off = transport.subscribe({
+  const received = [[], []];
+  const subscriptions = received.map((events) => transport.subscribe({
     onRenderFrame() {},
     onClearFrame() {},
     onErrorFrame() {},
     onConnectionStateChange() {},
-    onPackagesChanged: (ids, sessionId) => received.push([ids, sessionId]),
-  });
+    onPackagesChanged: (ids, sessionId) => events.push([ids, sessionId]),
+  }));
   client.emit('extensions.v2.installed', { package_ids: ['pkg.scoped-dedupe'], session_id: '' });
   client.emit('extensions.v2.installed', { package_ids: ['pkg.scoped-dedupe'] });
   client.emit('extensions.v2.installed', { package_ids: ['pkg.scoped-dedupe'], session_id: 'session-1' });
   client.emit('extensions.v2.installed', { package_ids: ['pkg.scoped-dedupe'], session_id: 'session-1' });
-  assert.deepEqual(received, [
+  const expected = [
     [['pkg.scoped-dedupe'], ''],
     [['pkg.scoped-dedupe'], undefined],
     [['pkg.scoped-dedupe'], 'session-1'],
-  ]);
-  off();
+    [['pkg.scoped-dedupe'], 'session-1'],
+  ];
+  assert.deepEqual(received, [expected, expected]);
+  subscriptions.forEach((off) => off());
 });

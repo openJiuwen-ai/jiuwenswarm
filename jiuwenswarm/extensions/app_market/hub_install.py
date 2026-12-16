@@ -1241,7 +1241,7 @@ def _protected_directory_reason(path: Path) -> str:
         return "The application directory could not be verified and was kept"
     if os.path.dirname(target) == target:
         return "A filesystem root cannot be removed"
-    from jiuwenswarm.common.utils import get_user_workspace_dir
+    from jiuwenswarm.common.paths import get_user_workspace_dir
 
     protected = [Path.home(), get_user_workspace_dir()]
     try:

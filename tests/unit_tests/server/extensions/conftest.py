@@ -9,8 +9,9 @@ from pathlib import Path
 
 import pytest
 
-import jiuwenswarm.common.utils as utils
 from jiuwenswarm.server.runtime import extension_package_manager as catalog
+
+import jiuwenswarm.common.paths as _paths
 
 AGENT_TEMPLATES = "agent_templates"
 AGENT_GROUPS = "agent_groups"
@@ -26,14 +27,13 @@ def _run(coro):
 def extension_workspace(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     """Isolate equipment workspace and hide the real resources shelf."""
     # 路径解析真身在 paths（utils 为门面再导出），缓存全局随之迁移
-    import jiuwenswarm.common.paths as _paths
 
     monkeypatch.setattr(_paths, "_workspace_base_dir", tmp_path / ".jiuwenswarm")
     monkeypatch.setattr(catalog, "get_equipment_resources_agent_templates_dir", lambda: None)
     monkeypatch.setattr(catalog, "get_equipment_resources_agent_groups_dir", lambda: None)
     monkeypatch.setattr(catalog, "get_equipment_resources_plugin_packages_dir", lambda: None)
     catalog._clear_hub_preview_archives()
-    return utils.get_agent_workspace_dir()
+    return _paths.get_agent_workspace_dir()
 
 
 def point_resources_shelf(

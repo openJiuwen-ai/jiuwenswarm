@@ -143,6 +143,56 @@ def test_local_memory_plugin_resolution_and_public_settings(
             plugin.resolve_memory_plugin_options(host, package, {})
 
 
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        (None, "fresh"),
+        ("data/registry.db", "existing-without-config"),
+        ("installs/install.json", "existing-without-config"),
+        ("run/service.json", "existing-without-config"),
+        ("unknown", "existing-without-config"),
+    ],
+)
+def test_local_bootstrap_only_retries_an_empty_scaffold(tmp_path, payload, expected):
+    from jiuwen_memory_entry.local.home import MemoryHome
+
+    memory_home = MemoryHome(tmp_path)
+    for directory in (memory_home.data_dir, memory_home.installs_dir, memory_home.run_dir):
+        directory.mkdir()
+    if payload is not None:
+        (tmp_path / payload).touch()
+
+    assert jiuwen_rail_builder.local_memory_service_bootstrap_state(memory_home) == expected
+
+
+@pytest.mark.parametrize("preexisting_scaffold", [False, True])
+def test_local_bootstrap_defaults_to_lexical_index(tmp_path, monkeypatch, preexisting_scaffold):
+    import yaml
+    from jiuwen_memory_entry.local import home
+
+    memory_home = home.MemoryHome(tmp_path / "memory")
+    if preexisting_scaffold:
+        for directory in (memory_home.data_dir, memory_home.installs_dir, memory_home.run_dir):
+            directory.mkdir(parents=True)
+        assert jiuwen_rail_builder.local_memory_service_bootstrap_state(memory_home) == "fresh"
+
+    monkeypatch.setattr(home, "default_document_root", lambda: tmp_path / "documents")
+    jiuwen_rail_builder._initialize_local_memory_service_home(memory_home)
+    assert memory_home.service_config.is_file()
+    settings = yaml.safe_load(memory_home.service_config.read_text(encoding="utf-8"))
+    api = settings["memory_api"]
+    assert api["globals"]["vector_enabled"] is False
+    assert "embedder" not in api["shadow_index"]["default"]["params"]
+    assert api["embedder"]["default"]["target"] == "hashing"
+
+    # A later startup must preserve the user's explicit vector configuration.
+    api["globals"]["vector_enabled"] = True
+    memory_home.service_config.write_text(yaml.safe_dump(settings), encoding="utf-8")
+    jiuwen_rail_builder._initialize_local_memory_service_home(memory_home)
+    saved = yaml.safe_load(memory_home.service_config.read_text(encoding="utf-8"))
+    assert saved["memory_api"]["globals"]["vector_enabled"] is True
+
+
 @pytest.mark.parametrize("valid", [True, False])
 def test_local_startup_checks_configured_credential(monkeypatch, valid):
     monkeypatch.setattr(plugin, "is_enterprise", lambda: False)
@@ -635,7 +685,8 @@ async def test_work_plugin_close_bounds_optional_memory_work(stage):
 
     rail = work_lifecycle(object)()
     rail._provider = SimpleNamespace(on_session_end=slow_operation, shutdown=shutdown)
-    rail._session_end_extract = rail._initialized = True
+    rail._session_end_extract = stage == "extract"
+    rail._initialized = True
     rail._sync_task = asyncio.create_task(slow_operation()) if stage == "sync" else None
     rail.attachment_manager = None
     binding = SimpleNamespace(runtime=SimpleNamespace(resources=[rail]), close_tasks={})
@@ -1215,7 +1266,9 @@ async def test_managed_write_admission_survives_a_disconnected_client():
 
 
 @pytest.mark.asyncio
-async def test_managed_markdown_edit_uses_the_context_scope():
+@pytest.mark.parametrize("path", ["/v1/edit_md_file", "/v1/delete_md_file"])
+async def test_managed_markdown_edit_uses_the_context_scope(path):
+    """Serialize edit and delete writes using the scope carried inside context."""
     writes = managed._ScopedWrites()
     scope = {"org": "local", "user": "developer", "agent": "main_agent", "session": "session"}
     identity = ("local", "", "developer", "main_agent", "session")
@@ -1230,7 +1283,7 @@ async def test_managed_markdown_edit_uses_the_context_scope():
 
     async with httpx.AsyncClient(base_url="http://localhost", transport=httpx.MockTransport(handle_edit)) as client:
         scoped_client = managed._ScopedWriteClient(client, writes)
-        response = await scoped_client.post("/v1/edit_md_file", json={"context": {"scope": scope}})
+        response = await scoped_client.post(path, json={"context": {"scope": scope}})
     assert response.status_code == 200
 
 
@@ -1844,3 +1897,59 @@ def test_migration_merges_distinct_legacy_data(tmp_path: Path) -> None:
     assert (new / "checkpoint.db").read_bytes() == b"new"
     assert (new / "checkpoint.db.migrated").read_bytes() == b"old"
     assert (new / "legacy.db").read_bytes() == b"legacy"
+
+
+@pytest.mark.asyncio
+async def test_group_memory_access_reaches_installed_core_callbacks(tmp_path, monkeypatch, memory_service):
+    from openjiuwen.core.foundation.llm import ToolCall
+
+    url, requests = memory_service
+    config = {"memory": {"builtin": {"provider": "jiuwen", "jiuwen": {"mode": "http", "base_url": url}}}}
+    prompts, results = [], []
+    async def reply(self, messages, **kwargs):
+        prompts.append("\n".join(str(message.content) for message in messages))
+        last = next(message for message in reversed(messages) if message.role in ("user", "tool"))
+        if last.role == "user":
+            return AssistantMessage(content="", tool_calls=[ToolCall(
+                id="group-write", type="function", name="agent_memory_conclude",
+                arguments=json.dumps({"conclusion": "A group-only preference."}),
+            )])
+        results.append(last.content)
+        return AssistantMessage(content="Completed.")
+    monkeypatch.setattr(Model, "invoke", reply)
+    monkeypatch.setattr("openjiuwen.harness.deep_agent.schedule_image_support_probe", lambda *args, **kwargs: None)
+    model = Model(model_client_config=ModelClientConfig(
+        client_provider="OpenAI", api_key="test", api_base="http://127.0.0.1:1",
+    ), model_config=ModelRequestConfig(model="group-memory-test"))
+    rail = build_jiuwen_memory_rail(config)
+    assert rail is not None
+    agent = create_deep_agent(
+        model=model, workspace=str(tmp_path), rails=[rail], auto_create_workspace=False,
+        enable_task_loop=False, add_general_purpose_agent=False, enable_read_image_multimodal=False,
+    )
+    owner = SimpleNamespace(_enable_auto_permission=False)
+    await Runner.start()
+    try:
+        for enabled in (False, True):
+            request = SimpleNamespace(metadata={
+                "group_digital_avatar": True, "avatar_mode": True, "enable_memory": enabled,
+            })
+            inputs = interface_deep.JiuWenSwarmDeepAdapter._permission_inputs_for_dispatch(
+                owner, request, {"query": "Remember this preference", "conversation_id": f"group-{enabled}"}, None,
+            )
+            await agent.invoke(inputs)
+            assert ("violet-otter-713" in prompts[-1]) is enabled
+            assert "false" in results[-1].lower()
+            assert not [path for path, _ in requests if path in {"/v1/add", "/v1/batch_add"}]
+            assert not rail._pending_syncs
+        # A subsequent ordinary request must retain the original read/write behavior.
+        inputs = interface_deep.JiuWenSwarmDeepAdapter._permission_inputs_for_dispatch(
+            owner, SimpleNamespace(metadata={}), {"query": "Remember my preference", "conversation_id": "direct"}, None,
+        )
+        await agent.invoke(inputs)
+        await rail.drain_pending_syncs()
+        assert [path for path, _ in requests if path == "/v1/add"]
+    finally:
+        await rail.drain_pending_syncs()
+        await rail._provider.shutdown()
+        await Runner.stop()

@@ -333,7 +333,7 @@ async def test_avatar_uses_installed_engine_workspace(
     }
     rail = build_permission_rail({"permissions": installed}, enable_auto_permission=True,
                                  installed_permissions=installed, workspace_root=root)
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_workspace_dir", lambda: tmp_path / "platform-root")
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_workspace_dir", lambda: tmp_path / "platform-root")
     monkeypatch.setattr("openjiuwen.harness.security.PermissionEngine",
                         lambda **_: pytest.fail("Smart rebuilt the installed engine"))
     result = await rail.base_rail._host.permission_scene_hook(SimpleNamespace(
@@ -373,7 +373,7 @@ async def test_avatar_default_helper_retains_dynamic_layers(avatar_owner, tmp_pa
     monkeypatch.setattr(permissions_layers, "load_global_permissions", global_loader)
     monkeypatch.setattr(permissions_layers, "load_user_permissions", user_loader)
     monkeypatch.setattr(permissions_layers, "load_session_permissions", session_loader)
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_workspace_dir", lambda: tmp_path)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_workspace_dir", lambda: tmp_path)
     result = await check_avatar_permission(
         "read_file", {}, "web", "manual-session",
         permission_config={**current, "tools": {"read_file": "deny" if live_level == "allow" else "allow"}},
