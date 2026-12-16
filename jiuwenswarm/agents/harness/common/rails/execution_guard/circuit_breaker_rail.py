@@ -198,9 +198,16 @@ class ToolResultErrorDetector:
             return is_legacy_text_failure(value)
         if ToolResultErrorDetector._dict_has_error(payload):
             return True
-        # 单独出现的 error_message 与归一器的矛盾判定同面；不放进
+        # 单独出现的 error / error_message 与归一器的矛盾判定同面；不放进
         # _dict_has_error，保持它与 has_failure_signal 的逐字同源约束。
         if _is_failure_error_value(payload.get("error_message")):
+            return True
+        if _is_failure_error_value(payload.get("error")):
+            return True
+        # data 层单独的错误文案同样是失败；不把 data.status=rejected 等业务
+        # 字段算进来，避免误伤查询结果。
+        data = payload.get("data")
+        if isinstance(data, dict) and _is_failure_error_value(data.get("error_message")):
             return True
         # result / raw_output 信封里的结构化失败同样不是成功；data 由
         # _dict_has_error 负责，两层都复用归一器的同一判定。

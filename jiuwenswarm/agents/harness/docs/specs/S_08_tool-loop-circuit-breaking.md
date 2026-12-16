@@ -91,7 +91,7 @@
 
 | 方法 | 语义 |
 |---|---|
-| `has_error(value)` | 归一化后 `_dict_has_error`；补充同层业务拒绝态与权限/参数裸文本识别。`success=true` 在本层优先；信封下探由归一器与失败快停消费方各自完成，不在本检测器 |
+| `has_error(value)` | 归一化后 `_dict_has_error`；补充单独 `error` / `error_message`、信封内结构化失败与业务拒绝态、权限/参数裸文本识别。`success=true` 仍压过 exit code 等通用信号 |
 | `has_explicit_success(value)` | 归一化后有 `success` 键且 boolish true |
 | `ctx_has_error(ctx)` | ctx.exception 非 None；或 tool_msg.content 判错 |
 | `infer_record_has_error(tool_result, ctx)` | N6 三级回退 |

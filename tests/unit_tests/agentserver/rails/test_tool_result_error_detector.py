@@ -75,6 +75,11 @@ FAILURES = [
         {"success": True, "error_message": "boom"},
         id="dict-success-error-message-contradiction",
     ),
+    pytest.param(
+        {"success": True, "error": "boom"},
+        id="dict-success-error-contradiction",
+    ),
+    pytest.param({"data": {"error_message": "boom"}}, id="dict-nested-error-message"),
     pytest.param({"data": {"success": False}}, id="dict-nested-data"),
     # mcp_exec_command: a completed command that exited non-zero.
     pytest.param(
@@ -115,6 +120,10 @@ SUCCESSES = [
     pytest.param({"error": None}, id="dict-error-none"),
     pytest.param({"error": "none"}, id="dict-error-literal-none"),
     pytest.param({"error_message": "none"}, id="dict-error-message-literal-none"),
+    pytest.param(
+        {"success": True, "error": "none"},
+        id="dict-success-error-literal-none",
+    ),
     # 域数据里的业务字段不是操作结果，不能把工具判失败。
     pytest.param({"data": {"status": "rejected"}}, id="dict-domain-status-rejected"),
     pytest.param({"result": {"content": "done"}}, id="dict-envelope-clean"),
