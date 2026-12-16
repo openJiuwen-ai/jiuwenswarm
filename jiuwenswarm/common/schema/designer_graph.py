@@ -1658,11 +1658,39 @@ def _merge_node_patch(existing: dict[str, Any], patch: dict[str, Any]) -> dict[s
     return merged
 
 
+def _duplicate_node_labels(nodes: list[dict[str, Any]]) -> dict[str, str]:
+    """Every node label (case-insensitive, trimmed) shared by two or more nodes.
+
+    Maps the casefolded label to its original display form. The canvas,
+    the ``@`` mention list and the assets panel all read nodes by this same
+    label, so two nodes sharing one (a renamed asset colliding with a
+    character, two uploads sharing a name, ...) would read as "the same
+    thing twice" everywhere a label is shown.
+    """
+    seen: set[str] = set()
+    duplicates: dict[str, str] = {}
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        display = str(node.get("label") or "").strip()
+        key = display.casefold()
+        if not key:
+            continue
+        if key in seen:
+            duplicates[key] = display
+        else:
+            seen.add(key)
+    return duplicates
+
+
 def apply_graph_patch(graph: DesignerExecutionGraph, patch: Any) -> DesignerExecutionGraph:
     """Merge same-type node edits; a type change replaces the whole node.
 
     Config/layout objects merge recursively, so an empty object is a no-op.
-    Explicit nulls and arrays retain their replacement semantics.
+    Explicit nulls and arrays retain their replacement semantics. Only
+    blocks a label collision the patch itself introduces: a graph that
+    already had two nodes sharing a label (older data, a type unrelated to
+    this edit) is left alone rather than failing an unrelated save.
     """
     if patch is None:
         patch = {}
@@ -1701,6 +1729,17 @@ def apply_graph_patch(graph: DesignerExecutionGraph, patch: Any) -> DesignerExec
         raise DesignerGraphValidationError("patch.remove_node_ids must be a string array")
     for node_id in remove_node_ids:
         nodes_by_id.pop(str(node_id).strip(), None)
+    pre_existing_duplicates = _duplicate_node_labels(list(raw.get("nodes") or []))
+    new_duplicates = {
+        key: display
+        for key, display in _duplicate_node_labels(list(nodes_by_id.values())).items()
+        if key not in pre_existing_duplicates
+    }
+    if new_duplicates:
+        duplicate = next(iter(new_duplicates.values()))
+        raise DesignerGraphValidationError(
+            f'名称 "{duplicate}" 已被画布上另一个节点使用，无法重命名为重复名称，请换一个名称。'
+        )
     remaining_node_ids = set(nodes_by_id)
     edges_by_id = {edge["id"]: dict(edge) for edge in raw.get("edges") or []}
     upsert_edges = patch.get("upsert_edges") or []
