@@ -337,6 +337,7 @@ import {
   resolveNewSessionLeaderHarness,
   setTeamLeaderHarnessConfig,
 } from './features/teamDispatch/leaderHarness';
+import { setTeamSessionControlConfig } from './features/teamDispatch/sessionControl';
 
 const LazyTrajectoryAnalysisPage = lazy(async () => {
   const module = await import('./features/trajectory/TrajectoryAnalysisPage');
@@ -2774,6 +2775,7 @@ function AppContent({
       useAcpSessionStore.getState().setEnabled(config.acp_session_sidebar_enabled);
       setTeamScheduledDispatchEnabled(config.team_scheduled_dispatch_enabled);
       setTeamLeaderHarnessConfig(config);
+      setTeamSessionControlConfig(config);
       // 企业门禁权威首屏信号：欢迎页（NEW_CONVERSATION_ID）没有 metadata 快照可读，
       // 欢迎页的 swarmflow 开关可见性靠 config.get 的 swarmflow_allowed 收口——
       // 企业 fail-closed（未下发策略/解析失败）时隐藏。键缺失（个人版 payload 不产

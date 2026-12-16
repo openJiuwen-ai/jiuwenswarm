@@ -1552,6 +1552,24 @@ def update_acp_session_sidebar_enabled_in_config(enabled: bool) -> None:
     update_config(mutate)
 
 
+def update_team_session_control_in_config(key: str, enabled: bool) -> None:
+    """Persist one session control switch under ``experimental``.
+
+    Args:
+        key: A key of ``TEAM_SESSION_CONTROL_DEFAULTS``.
+        enabled: New switch value.
+    """
+    from jiuwenswarm.common.team_session_control import TEAM_SESSION_CONTROL_DEFAULTS
+
+    if key not in TEAM_SESSION_CONTROL_DEFAULTS:
+        raise ValueError(f"Unknown team session control key: {key}")
+    data = load_yaml_round_trip(CONFIG_YAML_PATH)
+    if "experimental" not in data or data["experimental"] is None:
+        data["experimental"] = {}
+    data["experimental"][key] = bool(enabled)
+    dump_yaml_round_trip(CONFIG_YAML_PATH, data)
+
+
 def update_comfyui_workflow_enabled_in_config(enabled: bool) -> None:
     """Persist the experimental ComfyUI workflow import switch."""
     data = load_yaml_round_trip(CONFIG_YAML_PATH)

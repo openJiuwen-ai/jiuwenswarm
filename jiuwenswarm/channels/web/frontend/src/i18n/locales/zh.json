@@ -1661,7 +1661,7 @@
       "kvCacheAffinity": "算力亲和",
       "teamMessageDelivery": "团队消息交互",
       "teamOrganization": "Swarm Organization",
-      "teamScheduledDispatch": "调度模式",
+      "teamCluster": "集群模式",
       "skillPack": "技能包",
       "toolOptimize": "工具检索优化",
       "designMode": "设计模式",
@@ -2056,6 +2056,22 @@
       "team_code_todo_reminder_disabled": {
         "title": "禁用 Code Todo 提醒",
         "description": "停止向调度模式下的 Code Agent 上下文注入周期性 Todo 提醒，成员仍可使用 Todo 工具。"
+      },
+      "team_session_control_enabled": {
+        "title": "会话控制",
+        "description": "在集群模式输入框的“+”菜单中提供会话级选项，可在下方逐项开放。关闭后这些选项全部隐藏，团队按默认配置运行。"
+      },
+      "team_session_git_identity_enabled": {
+        "title": "开放 Git 提交身份配置",
+        "description": "在 Code 模式下显示「独立 Git 身份」开关，可让成员以各自名称署名 Git 提交。"
+      },
+      "team_session_leader_harness_enabled": {
+        "title": "开放 Leader 引擎切换",
+        "description": "显示「Leader 引擎」选择，可为本次对话的 Leader 选用 Jiuwen、Claude 或 Codex。"
+      },
+      "team_session_hitt_enabled": {
+        "title": "开放人类成员开关",
+        "description": "显示「人类成员」开关，可决定 Leader 是否能把人类成员拉入团队协作。"
       },
       "task_full_duplex_enabled": {
         "title": "全双工实时对话",
