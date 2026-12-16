@@ -267,7 +267,7 @@ class PTCSessionStore:
                     seq=int(record.get("seq") or 0),
                     ts=float(record.get("ts") or 0.0),
                 )
-            except (KeyError, TypeError, ValueError, UnicodeError) as exc:
+            except (KeyError, TypeError, ValueError) as exc:
                 if is_last:
                     logger.warning("Ignoring invalid PTC store tail for session=%s: %s", self.session_id, exc)
                     break
