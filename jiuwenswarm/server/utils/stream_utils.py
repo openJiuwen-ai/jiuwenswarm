@@ -9,6 +9,8 @@ import math
 import re
 from typing import TYPE_CHECKING, Any
 
+from jiuwenswarm.common.model_error_messages import is_rejected_model_api_key
+
 if TYPE_CHECKING:
     from jiuwenswarm.server.runtime.agent_adapter.subagent_projection import SubagentStreamEvent
 
@@ -273,20 +275,32 @@ def decode_stream_chunk(
 
 def task_failure_text(payload: Any) -> str | None:
     """Read a task failure from either a Core object or a serialized payload."""
+    event = _task_failure_event(payload)
+    return event["error"] if event is not None else None
+
+
+def _task_failure_event(payload: Any) -> dict[str, str] | None:
     kind = payload.get("type") if isinstance(payload, dict) else getattr(payload, "type", None)
     if getattr(kind, "value", kind) != "task_failed":
         return None
     data = payload.get("data") if isinstance(payload, dict) else getattr(payload, "data", None)
     for item in data or ():
         text = item.get("text") if isinstance(item, dict) else getattr(item, "text", None)
+        # Identify rejected keys before the summary strips provider diagnostics.
+        if isinstance(text, str) and is_rejected_model_api_key(text):
+            return {
+                "event_type": "chat.error",
+                "detail_key": "chat.modelApiKeyRejected",
+                "error": "The model provider rejected the API key.",
+            }
         reason = model_failure_summary(text)
         if reason:
-            return reason
+            return {"event_type": "chat.error", "error": reason}
 
     from jiuwenswarm.common.i18n import t
     from jiuwenswarm.enterprise.config.preferred_language import configured_preferred_language
 
-    return t("task.failure", language=configured_preferred_language())
+    return {"event_type": "chat.error", "error": t("task.failure", language=configured_preferred_language())}
 
 
 def model_failure_summary(content: object) -> str | None:
@@ -469,9 +483,9 @@ def _parse_typed_chunk(chunk: Any, _has_streamed_content: bool) -> dict[str, Any
             if len(interactions) == 1 and isinstance(interactions[0], list | tuple):
                 return _parse_interaction_payload(interactions[0])
             return _parse_interaction_payload(interactions)
-        error = task_failure_text(payload)
-        if error is not None:
-            return {"event_type": "chat.error", "error": error}
+        failure = _task_failure_event(payload)
+        if failure is not None:
+            return failure
         kind = payload.get("type") if isinstance(payload, dict) else getattr(payload, "type", None)
         if getattr(kind, "value", kind) == "task_completion":
             return None

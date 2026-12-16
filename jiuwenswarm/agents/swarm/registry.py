@@ -46,6 +46,7 @@ from openjiuwen.agent_teams.rails.subagent_elements import (
 from openjiuwen.agent_teams.schema.build_context import register_build_context_factory
 
 from jiuwenswarm.agents.swarm.context import SwarmBuildContext
+from jiuwenswarm.agents.swarm.model_auth_retry import install_model_auth_retry_guard
 from jiuwenswarm.agents.swarm import group_chat as _group_chat  # noqa: F401 -- registers tool providers
 from jiuwenswarm.agents.swarm import group_execution as _group_execution  # noqa: F401 -- registers task providers
 from jiuwenswarm.agents.swarm import group_org_lifecycle as _group_org_lifecycle  # noqa: F401 -- registers org policy
@@ -371,6 +372,7 @@ def register_swarm_providers() -> None:
     )
 
     register_template_connector_resolver(_resolve_template_connectors)
+    install_model_auth_retry_guard()
 
     _REGISTERED = True
 
