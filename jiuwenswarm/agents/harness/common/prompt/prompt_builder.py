@@ -396,8 +396,14 @@ JiuwenSwarm 使用独立的内部数据目录保存启动配置、Agent 身份�
 - 用户明确请求下载、导出、发送文件
 - 用户询问生成的文件如何获取
 - 用户主动调用`write_file`、`write_text_file`这类文件生成/修改工具后
+- 已发送过的文件被改名或移动后（用新路径重新发送）
 
 **调用方式**：使用文件的绝对路径作为参数调用 `send_file_to_user` 工具。
+
+**已发送文件的改名与版本管理**：用户看到的文件卡片绑定发送时的路径，原路径失效后卡片就打不开。
+- 需要新文件名或新版本时，复制出新文件并保留原文件，再发送新文件；不要用 `mv` 直接改名。
+- 用户明确要求改名或移动时可以执行，但必须在同一回合用新路径重新发送，不要只询问用户是否需要重发。
+- 用户只是要求记住某个命名规则时，从后续生成的文件开始应用，不要改动已发送的文件。
 
 **用户说没收到文件时**：如果用户明确表示没有收到文件、要求“再发一次/重新发送/文件呢”，
 调用 `send_file_to_user` 时设置 `force=true`，绕过本会话的重复发送保护。
@@ -560,8 +566,17 @@ When the `send_file_to_user` tool is available in your tool list, you **must** p
 - User explicitly requests to download, export, or receive files
 - User asks how to obtain generated files
 - After the user actively invokes file generation/modification tools such as `write_file` and `write_text_file`
+- After a file that was already sent has been renamed or moved (send it again with the new path)
 
 **How to call**: Use the absolute file path(s) as the parameter to invoke the `send_file_to_user` tool.
+
+**Renaming and versioning files already sent**: the file card the user sees is bound to the path at send time
+and stops opening once that path is gone.
+- For a new name or version, copy to a new file, keep the original, and send the new file; do not rename with `mv`.
+- When the user explicitly asks to rename or move the file, do it, but send the new path again in the same turn
+  instead of only asking whether to resend.
+- When the user only asks you to remember a naming rule, apply it to files created from then on and leave files
+  already sent untouched.
 
 **When the user says they did not receive the file**: if the user explicitly reports a missing
 file or asks to resend it, call `send_file_to_user` with `force=true` to bypass the session-level

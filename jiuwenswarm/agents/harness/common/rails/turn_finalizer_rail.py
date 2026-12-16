@@ -33,6 +33,8 @@
   拒绝的改记 ``unconfirmed``。
 - 交付选择：模型选出的路径与候选集取交集后系统直发（``delivery_source=model``）；
   模型超时 / 不可用 / 输出非法时降级为保守兜底（``fallback``）。
+- 改名补发：已投递文件被改名 / 移动后用户的旧卡片失效，这类文件不交给模型选择，
+  直接按新路径补发（只有这一类时 ``delivery_source=relocated``）。
 
 请求级注入（``params.is_supplement`` 等）走本模块的 ContextVar：适配层在请求入口
 调用 :func:`bind_turn_request`，请求结束调用 :func:`reset_turn_request`。
@@ -58,6 +60,7 @@ from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, AgentRail
 
 from jiuwenswarm.agents.harness.common.tools.send_file_to_user import (
+    find_moved_deliveries,
     resolve_delivery_candidates,
     send_files_directly,
 )
@@ -293,6 +296,7 @@ class _ClosingContext:
     candidates: list[str]
     check: ClosingCheck | None
     check_error: str = ""
+    relocated: tuple[str, ...] = ()  # 已投递后被改名 / 移动的文件，必发，不在 candidates 里
 
 
 @dataclass(frozen=True)
@@ -1077,10 +1081,13 @@ class TurnFinalizerRail(AgentRail):
         self, ctx: AgentCallbackContext, turn_rows: list[Any]
     ) -> _ClosingContext:
         """交付候选集 + 一次模型核对；两项都不需要时不调用模型。"""
-        candidates = await self._delivery_candidates(ctx)
+        moved = tuple(await find_moved_deliveries(session=getattr(ctx, "session", None)))
+        pending = await self._delivery_candidates(ctx, moved)
+        relocated = tuple(path for path in pending if path in moved)
+        candidates = [path for path in pending if path not in moved]
         unfinished = [row for row in turn_rows if _todo_status(row) in ("in_progress", "pending")]
         if not unfinished and not candidates:
-            return _ClosingContext(candidates=candidates, check=None)
+            return _ClosingContext(candidates=candidates, check=None, relocated=relocated)
         try:
             raw = await call_closing_check_model(
                 ctx,
@@ -1092,25 +1099,35 @@ class TurnFinalizerRail(AgentRail):
             raw = None
         if raw is None:
             return _ClosingContext(
-                candidates=candidates, check=None, check_error="模型核对不可用或超时"
+                candidates=candidates, check=None, check_error="模型核对不可用或超时",
+                relocated=relocated,
             )
         check = parse_closing_check(raw, [str(_todo_field(row, "id")) for row in unfinished])
         if check is None:
             return _ClosingContext(
-                candidates=candidates, check=None, check_error="模型核对输出无法解析"
+                candidates=candidates, check=None, check_error="模型核对输出无法解析",
+                relocated=relocated,
             )
-        return _ClosingContext(candidates=candidates, check=check)
+        return _ClosingContext(candidates=candidates, check=check, relocated=relocated)
 
     @staticmethod
-    async def _delivery_candidates(ctx: AgentCallbackContext) -> list[str]:
-        """交付候选集 = 本回合产物登记 − 推送回执；契约回合交付以契约为准，不取候选。"""
+    async def _delivery_candidates(
+        ctx: AgentCallbackContext, relocated: tuple[str, ...] = ()
+    ) -> list[str]:
+        """交付候选集 = 本回合产物登记 + 改名文件 − 推送回执；契约回合交付以契约为准，不取候选。
+
+        ``relocated`` 来自投递回执而非产物登记：flash / code 的产物检测按 mtime 过滤，
+        看不到 ``mv``。同一文件两边都有时只保留 ``relocated`` 的路径写法。
+        """
         artifacts: dict[str, TurnArtifact] = turn_extra(ctx).get(_EXTRA_ARTIFACTS) or {}
-        if not artifacts or _is_contract_governed():
+        if not (artifacts or relocated) or _is_contract_governed():
             return []
-        paths = [
+        relocated_keys = {os.path.normcase(path) for path in relocated}
+        registered = [
             artifact.path for artifact in artifacts.values()
-            if not _is_process_artifact(artifact.path)
+            if os.path.normcase(os.path.realpath(artifact.path)) not in relocated_keys
         ]
+        paths = [path for path in (*registered, *relocated) if not _is_process_artifact(path)]
         if not paths:
             return []
         try:
@@ -1134,7 +1151,22 @@ class TurnFinalizerRail(AgentRail):
 
         正文只剩标点/空白（如模型异常只输出「:」）时，核对模型看不到可读依据，
         其空清单不可信：改按用户请求类型匹配唯一 Office / PDF 产物兜底。
+
+        改名文件（``closing.relocated``）无条件补发：用户手里的卡片已经失效。
         """
+        selected, source = self._select_delivery(ctx, closing)
+        if closing.relocated:
+            source = source if selected else "relocated"
+            selected = [*closing.relocated, *selected]
+        if not selected:
+            return [], "none"
+        return await self._deliver(ctx, selected, source)
+
+    @staticmethod
+    def _select_delivery(
+        ctx: AgentCallbackContext, closing: _ClosingContext
+    ) -> tuple[list[str], str]:
+        """从候选集中选出要补发的路径：模型核对优先，失败时保守兜底。"""
         candidates = closing.candidates
         if not candidates:
             return [], "none"
@@ -1154,8 +1186,12 @@ class TurnFinalizerRail(AgentRail):
             selected = _fallback_delivery(candidates, body_text)
             if not selected and body_invalid:
                 selected = _typed_fallback_delivery(candidates, _user_query_text(ctx))
-        if not selected:
-            return [], "none"
+        return selected, source
+
+    @staticmethod
+    async def _deliver(
+        ctx: AgentCallbackContext, selected: list[str], source: str
+    ) -> tuple[list[str], str]:
         try:
             delivery = await send_files_directly(selected, session=getattr(ctx, "session", None))
         except Exception as exc:  # noqa: BLE001 - 交付兜底不得让回合收尾失败
