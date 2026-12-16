@@ -9034,7 +9034,21 @@
       "pending": "Pending",
       "in_progress": "In progress",
       "blocked": "Waiting",
-      "stopped": "Stopped"
+      "stopped": "Stopped",
+      "paused": "Paused",
+      "pausing": "Stopping..."
+    },
+    "taskActions": {
+      "stop": "Stop",
+      "stopping": "Stopping...",
+      "resume": "Resume",
+      "resuming": "Resuming...",
+      "retry": "Retry",
+      "retrying": "Retrying...",
+      "stopTitle": "Pause this task while keeping its progress",
+      "resumeTitle": "Continue from where it paused",
+      "retryTitle": "Retry this task",
+      "failed": "Task control request failed. Please try again."
     },
     "autoReply": {
       "title": "Auto reply",

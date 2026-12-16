@@ -378,6 +378,29 @@ async def test_get_team_snapshot_keeps_members_when_team_info_unavailable() -> N
 
 
 @pytest.mark.anyio
+async def test_member_execution_preserves_monitor_time_and_filters_pause_events() -> None:
+    events = [
+        MonitorEvent(event_type=kind, team_name="team-1", member_name="advisor", timestamp=123)
+        for kind in MonitorEventType if kind.name in {"MEMBER_PAUSED", "MEMBER_RESUMED"}
+    ]
+    events.append(MonitorEvent(
+        event_type=MonitorEventType.MEMBER_EXECUTION_CHANGED,
+        team_name="team-1",
+        member_name="advisor",
+        new_status="cancelled",
+        timestamp=456,
+    ))
+    handler = TeamMonitorHandler(_FakeMonitor(members=[], leader_member_name=None, events=events), "sess-monitor")
+    await handler.start()
+    try:
+        converted = await asyncio.wait_for(anext(handler.events()), timeout=2)
+        assert converted["event"]["type"] == "team.member.execution_changed"
+        assert converted["event"]["timestamp"] == 456
+    finally:
+        await handler.stop()
+
+
+@pytest.mark.anyio
 async def test_convert_event_includes_session_id() -> None:
     event = MonitorEvent(
         event_type=MonitorEventType.TASK_CREATED,

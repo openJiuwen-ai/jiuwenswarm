@@ -14,6 +14,19 @@ SwarmChat 的群面板在 `/groups` 和 `/groups/{groupId}`，页面组件是 `G
 
 面板显示群消息和执行卡片；组织任务使用聚合卡片，普通聊天没有任务卡片。它不读取 `org.snapshot`，也不挂组织面板。组织的最终文字由 Owner 写入群历史后才会出现。
 
+单专家和单个专家团的任务卡默认隐藏停止、恢复和重试按钮。要显示这些操作，请将
+`jiuwenswarm/channels/web/frontend/src/featureFlags.ts` 中的 `FEATURE_GROUP_CHAT_TASK_CONTROLS_UI`
+设为 `true` 并重新构建前端。开关只影响按钮显示，组织卡片始终不显示这些操作。
+
+开启前，请先部署包含 [agent-core #4531](https://gitcode.com/openJiuwen/agent-core/pull/4531)
+成员暂停、恢复接口及事件的运行时。仓库当前锁定的版本（`6b29a03ff3`）缺少这些能力，
+单专家的暂停和恢复请求会返回 `UNSUPPORTED_RUNTIME`。
+
+停止会保留进度。专家团可能先进入暂停中（`pausing`），随后进入已暂停（`paused`）。
+已暂停的任务可恢复，失败、超时或中断（`interrupted`）的任务可重试。两种操作都沿用原卡片，
+重新打开卡片时内部版本号 `control_epoch` 递增，防止旧回合发布过期结果。状态不允许的操作返回 `CONFLICT`。
+专家团运行时拒绝暂停时，卡片会转为中断。请先检查任务看板，再决定是否手动重试。
+
 ## 2. 四个角色
 
 | 角色 | 是什么 | 不做什么 |

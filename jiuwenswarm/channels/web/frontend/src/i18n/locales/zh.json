@@ -9033,7 +9033,21 @@
       "pending": "待开始",
       "in_progress": "执行中",
       "blocked": "等待中",
-      "stopped": "已停止"
+      "stopped": "已停止",
+      "paused": "已暂停",
+      "pausing": "停止中..."
+    },
+    "taskActions": {
+      "stop": "停止",
+      "stopping": "停止中...",
+      "resume": "恢复",
+      "resuming": "恢复中...",
+      "retry": "重试",
+      "retrying": "重试中...",
+      "stopTitle": "暂停此任务并保留当前进展",
+      "resumeTitle": "从暂停处继续执行",
+      "retryTitle": "重新执行此任务",
+      "failed": "任务操作失败，请稍后重试。"
     },
     "autoReply": {
       "title": "自动判断回复",
