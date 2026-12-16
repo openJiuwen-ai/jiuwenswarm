@@ -177,3 +177,75 @@ test('通知已读/删除联动清侧栏蓝点：localStorage 与事件', withDo
   assert.equal(localStorage.getItem(dots.SESSION_UNREAD_KEY), JSON.stringify(['sess-2']));
   assert.equal(events.length, 1);
 }));
+
+
+test('loadMore：末条 id 游标透传，追加去重', withDom(async ({ calls, request }) => {
+  request(async (_method, params) => {
+    if (params && params.before_id) {
+      assert.equal(params.before_id, 6);
+      return { items: [item('n6', { id: 5 }), item('n5', { id: 4 })] };
+    }
+    return { items: [], unread_count: 0 };
+  });
+  useNotificationStore.setState({
+    available: true,
+    items: [item('n1', { id: 10 }), item('n2', { id: 9 }), item('n3', { id: 6 })],
+    unreadCount: 0,
+    hasMore: true,
+  });
+  await useNotificationStore.getState().loadMore();
+  const s = useNotificationStore.getState();
+  assert.equal(s.items.length, 5);
+  assert.deepEqual(s.items.map((x) => x.nid), ['n1', 'n2', 'n3', 'n6', 'n5']);
+  assert.equal(calls[0].method, 'notification.list');
+  assert.equal(calls[0].params.limit, 20);
+  assert.equal(s.hasMore, false);
+}));
+
+test('loadMore：不足一页置 hasMore=false；整页保持 true', withDom(async ({ request }) => {
+  request(async () => ({ items: Array.from({ length: 20 }, (_, i) => item(`p-${i}`, { id: 100 - i })) }));
+  useNotificationStore.setState({
+    available: true,
+    items: [item('n1', { id: 200 })],
+    unreadCount: 0,
+    hasMore: true,
+  });
+  await useNotificationStore.getState().loadMore();
+  assert.equal(useNotificationStore.getState().hasMore, true);
+}));
+
+test('loadMore：无更多/加载中不请求', withDom(async ({ calls, request }) => {
+  request(async () => ({ items: [] }));
+  useNotificationStore.setState({ available: true, items: [item('n1', { id: 1 })], hasMore: false });
+  await useNotificationStore.getState().loadMore();
+  useNotificationStore.setState({ hasMore: true, loading: true });
+  await useNotificationStore.getState().loadMore();
+  assert.equal(calls.length, 0);
+}));
+
+test('poll 合并去重：已展开页不被整体替换冲掉', withDom(async ({ request }) => {
+  request(async () => ({
+    // 首页最新 2 条（其中 n1 与已展开重叠——nid 相同刷新内容）
+    items: [item('n1', { id: 30, title: 't-n1-new' }), item('n2', { id: 29 })],
+    unread_count: 3,
+  }));
+  useNotificationStore.setState({
+    available: true,
+    items: [
+      item('n1', { id: 30 }),
+      item('n2', { id: 29 }),
+      item('n3', { id: 28 }),
+      item('n4', { id: 27 }),
+    ],
+    unreadCount: 3,
+    hasMore: false,
+  });
+  await useNotificationStore.getState().poll();
+  const s = useNotificationStore.getState();
+  // 首页 2 条 + 旧尾部 2 条（nid 去重），标题取新帧。
+  assert.deepEqual(s.items.map((x) => x.nid), ['n1', 'n2', 'n3', 'n4']);
+  assert.equal(s.items[0].title, 't-n1-new');
+  assert.equal(s.items.length, 4);
+  // 服务首页仅 2 条（页未满）→ 无更多页。
+  assert.equal(s.hasMore, false);
+}));

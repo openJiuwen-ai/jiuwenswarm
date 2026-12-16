@@ -6,6 +6,8 @@ import { clearSessionUnreadDots } from '../features/notifications/unreadDots';
 
 export interface NotificationItem {
   nid: string;
+  /** 自增行 id：展开更多的翻页游标。 */
+  id?: number | null;
   user_id: string;
   source: string; // cron_run | session_turn
   result: string; // completed | aborted | failed | awaiting_approval
@@ -38,11 +40,22 @@ interface NotificationState {
   removeAll: () => Promise<void>;
   /** 前台会话的完成通知自动标已读（等价于蓝点的"点进会话即清除"）。 */
   autoReadActiveSession: () => Promise<void>;
+  /** 展开更多：游标取后续页（不足一页即无更多）。 */
+  hasMore: boolean;
+  loadMore: () => Promise<void>;
 }
 
 export const useNotificationStore = create<NotificationState>((set, get) => {
-  const applyItems = (items: NotificationItem[], unreadCount: number) => {
-    set({ items, unreadCount, available: true });
+  const applyItems = (items: NotificationItem[], unreadCount: number, pageLimit: number) => {
+    // 轮询整体替换会把已展开的后续页冲掉——已展开（比首页多）时按
+    // nid 合并去重：新首页在前，旧尾部（更老）追加在后。
+    const existing = get().items;
+    let merged = items;
+    if (existing.length > items.length) {
+      const seen = new Set(items.map((item) => item.nid));
+      merged = [...items, ...existing.filter((item) => !seen.has(item.nid))];
+    }
+    set({ items: merged, unreadCount, available: true, hasMore: items.length >= pageLimit });
     // 前台正打开的会话，其完成通知即刻视为已读。
     void get().autoReadActiveSession();
   };
@@ -67,6 +80,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => {
     unreadCount: 0,
     available: true,
     loading: false,
+    hasMore: false,
 
     poll: async () => {
       if (get().loading) return;
@@ -82,6 +96,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => {
         applyItems(
           Array.isArray(payload?.items) ? payload.items : [],
           typeof payload?.unread_count === 'number' ? payload.unread_count : 0,
+          20,
         );
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
@@ -166,6 +181,33 @@ export const useNotificationStore = create<NotificationState>((set, get) => {
       }
       clearUnreadDotsFor(affected);
       set({ items: [], unreadCount: 0 });
+    },
+
+    loadMore: async () => {
+      const state = get();
+      if (state.loading || !state.hasMore) return;
+      const last = state.items[state.items.length - 1];
+      const beforeId = Number(last?.id ?? 0);
+      if (!beforeId) return;
+      set({ loading: true });
+      try {
+        const payload = await webRequest<{ items?: NotificationItem[] }>(
+          'notification.list',
+          { limit: 20, before_id: beforeId },
+        );
+        const fetched = Array.isArray(payload?.items) ? payload.items : [];
+        const seen = new Set(get().items.map((item) => item.nid));
+        const fresh = fetched.filter((item) => !seen.has(item.nid));
+        // 不足一页即到底；unread_count 已在首页口径，不随翻页覆盖。
+        set((current) => ({
+          items: [...current.items, ...fresh],
+          hasMore: fetched.length >= 20,
+        }));
+      } catch {
+        /* best-effort：失败保持现状，按钮仍在可重试 */
+      } finally {
+        set({ loading: false });
+      }
     },
 
     autoReadActiveSession: async () => {
