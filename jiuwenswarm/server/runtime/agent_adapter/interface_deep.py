@@ -3069,6 +3069,8 @@ class JiuWenSwarmDeepAdapter:
         self._skill_retrieval_tools_registered: bool = False
         self._skill_retrieval_tools: list[Any] = []
         self._skill_retrieval_toolkit: SkillRetrievalToolkit | None = None
+        self._skill_retrieval_prepare_error: str | None = None
+        self._skill_retrieval_generation = 0
         self._retired_skill_retrieval_toolkits: list[SkillRetrievalToolkit] = []
         self._skill_retrieval_environment: Any | None = None
         self._skill_retrieval_prompt_rail: SkillRetrievalPromptRail | None = None
@@ -7958,7 +7960,53 @@ class JiuWenSwarmDeepAdapter:
         toolkit = self._skill_retrieval_toolkit
         if toolkit is not None:
             return toolkit
-        toolkit = SkillRetrievalToolkit(
+        if getattr(self, "_skill_retrieval_prepare_error", None):
+            raise ValueError(self._skill_retrieval_prepare_error)
+        toolkit = self._new_skill_retrieval_toolkit(auto_build_index=True)
+        self._attach_skill_retrieval_toolkit(toolkit)
+        self._persist_skill_retrieval_session_profile()
+        return toolkit
+
+    async def _prepare_skill_retrieval_toolkit(self, config_base: dict[str, Any]) -> None:
+        """Prepare the session view before synchronous spec and tool factories run."""
+        if self._skill_retrieval_toolkit is not None:
+            return
+        if not self._skill_retrieval_tools_enabled_for_runtime(config_base):
+            return
+        from jiuwenswarm.agents.harness.common.tools.skill_retrieval_toolkits import (
+            SkillRetrievalToolkit as DiscoveryToolkit,
+        )
+
+        self._skill_retrieval_prepare_error = None
+        generation = getattr(self, "_skill_retrieval_generation", 0)
+
+        def current() -> bool:
+            return (generation == getattr(self, "_skill_retrieval_generation", 0)
+                    and self._skill_retrieval_toolkit is None)
+
+        try:
+            toolkit = await DiscoveryToolkit.create_async(
+                lambda: self._new_skill_retrieval_toolkit(auto_build_index=False), auto_build_index=True,
+                is_current=current,
+            )
+        except Exception as exc:
+            if not current():
+                return
+            self._skill_retrieval_prepare_error = str(exc) or type(exc).__name__
+            logger.warning("Unable to prepare Skill discovery", exc_info=True)
+            return
+        if not current():
+            await toolkit.aclose()
+            return
+        self._attach_skill_retrieval_toolkit(toolkit)
+        await run_history_io(self._persist_skill_retrieval_session_profile)
+
+    def _attach_skill_retrieval_toolkit(self, toolkit: SkillRetrievalToolkit) -> None:
+        self._skill_retrieval_toolkit = toolkit
+        self._skill_retrieval_environment = toolkit.environment
+
+    def _new_skill_retrieval_toolkit(self, *, auto_build_index: bool) -> SkillRetrievalToolkit:
+        return SkillRetrievalToolkit(
             # Match SkillUseRail exactly: selected MCP-bundled Skills are part
             # of this session's directory, while unselected MCPs stay hidden.
             skill_directories=self._skill_scan_dirs,
@@ -7968,13 +8016,9 @@ class JiuWenSwarmDeepAdapter:
             config_base=self._skill_retrieval_config_snapshot(),
             settings=getattr(self, "_skill_retrieval_settings", None),
             model=getattr(self, "_model", None),
-            auto_build_index=True,
+            auto_build_index=auto_build_index,
             frozen_profile=getattr(self, "_restored_skill_retrieval_profile", None),
         )
-        self._skill_retrieval_toolkit = toolkit
-        self._skill_retrieval_environment = toolkit.environment
-        self._persist_skill_retrieval_session_profile()
-        return toolkit
 
     @staticmethod
     def _resolve_skill_retrieval_session_enabled(
@@ -8392,6 +8436,10 @@ class JiuWenSwarmDeepAdapter:
         allowed = is_skill_retrieval_enabled(config_base)
         return allowed, skill_retrieval_artifact_root(config_base)
 
+    def _invalidate_skill_preparation(self) -> None:
+        self._skill_retrieval_generation = getattr(self, "_skill_retrieval_generation", 0) + 1
+        self._skill_retrieval_prepare_error = "Skill discovery preparation was invalidated"
+
     async def _cancel_skill_retrieval_build_after_reload(
         self,
         previous_profile: tuple[bool, Path],
@@ -8405,6 +8453,7 @@ class JiuWenSwarmDeepAdapter:
             current_allowed and previous_root == current_root
         ):
             return
+        self._invalidate_skill_preparation()
         try:
             from jiuwenswarm.runtime.symphony.skill_retrieval import SkillTaxonomyRuntime
 
@@ -14404,6 +14453,7 @@ class JiuWenSwarmDeepAdapter:
             else AgentCard(name=self._agent_name, id=_AGENT_CARD_ID)
         )
 
+        await self._prepare_skill_retrieval_toolkit(config_base)
         tool_cards = await self._get_tool_cards(self._tool_owner_id())
         self._tool_cards = tool_cards
         await asyncio.sleep(0)
@@ -14972,6 +15022,7 @@ class JiuWenSwarmDeepAdapter:
         self._sync_multimodal_tools_for_runtime()
         self._sync_paid_search_tool_for_runtime()
         self._sync_symphony_tools_for_runtime(config_base)
+        await self._prepare_skill_retrieval_toolkit(config_base)
         self._sync_skill_retrieval_tools_for_runtime(config_base)
         await self._sync_skill_retrieval_prompt_rail_for_runtime(config_base)
         self._sync_tool_retrieval_tools_for_runtime(config_base)
@@ -16516,6 +16567,7 @@ class JiuWenSwarmDeepAdapter:
         else:
             await self.close_moa_runtime()
         finally:
+            self._invalidate_skill_preparation()
             toolkits = list(getattr(self, "_retired_skill_retrieval_toolkits", []))
             toolkit = getattr(self, "_skill_retrieval_toolkit", None)
             if toolkit is not None:
