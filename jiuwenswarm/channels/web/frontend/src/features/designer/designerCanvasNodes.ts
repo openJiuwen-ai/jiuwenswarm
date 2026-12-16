@@ -1,5 +1,5 @@
 import { generateUuidV4 } from '../../utils/uuid';
-import type { DesignerLibraryAsset } from './designerAssetLibraryStore';
+import { uniqueAssetFilename, type DesignerLibraryAsset } from './designerAssetLibraryStore';
 import {
   designerConnectionSources,
   designerConnectionTargets,
@@ -843,13 +843,18 @@ export function buildNodeFromLibraryAsset(params: {
   position: { x: number; y: number };
 }): DesignerGraphNode {
   const template = templateForAssetKind(params.asset.kind);
+  // The library already deduped this filename against other library assets, but a
+  // node of this same name may already sit on canvas via a different upload path
+  // (the dock's direct-upload button) -- re-check against canvas labels so the
+  // node, the @ mention list and the assets panel never disagree on its name.
+  const label = uniqueAssetFilename(params.asset.filename, params.existing.map((node) => node.label));
   return buildManualDesignerNode({
     template,
     existing: params.existing,
     position: params.position,
-    label: params.asset.filename,
+    label,
     upload: {
-      filename: params.asset.filename,
+      filename: label,
       asset_id: params.asset.id,
       mime_type: params.asset.mime_type,
     },
@@ -857,7 +862,7 @@ export function buildNodeFromLibraryAsset(params: {
       kind: template.type,
       uri: params.asset.objectUrl,
       mime_type: params.asset.mime_type,
-      label: params.asset.filename,
+      label,
     },
   });
 }
