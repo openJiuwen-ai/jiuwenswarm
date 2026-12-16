@@ -70,7 +70,7 @@ def _normalized_output(value: str) -> tuple[str, Any | None]:
     compact = " ".join(value.split())
     try:
         return compact, json.loads(value)
-    except (TypeError, ValueError, json.JSONDecodeError):
+    except (TypeError, ValueError):
         return compact, None
 
 
@@ -254,7 +254,11 @@ class PTCActivityTransformer:
             bounded_console, console_truncated = _truncate_console_output(
                 console_delta, self._max_console_output_bytes
             )
-            console_label = "--- Console Output (truncated) ---" if console_truncated else "--- Console Output (delta) ---"
+            console_label = (
+                "--- Console Output (truncated) ---"
+                if console_truncated
+                else "--- Console Output (delta) ---"
+            )
             sections.append(f"{console_label}\n{bounded_console}")
         if error_text:
             sections.append(f"--- Error ---\n{error_text}")

@@ -531,12 +531,10 @@ class ScriptRunHandler:
         await self._session.close()
         store_stats = None
         telemetry = self._store_telemetry
-        if telemetry is not None and (
-            telemetry.writes
-            or telemetry.loads
-            or telemetry.rejected
-            or telemetry.staged_hits
-        ):
+        has_store_activity = telemetry is not None and any(
+            (telemetry.writes, telemetry.loads, telemetry.rejected, telemetry.staged_hits)
+        )
+        if has_store_activity:
             store_stats = {
                 "writes": telemetry.writes,
                 "write_keys": list(telemetry.write_keys),

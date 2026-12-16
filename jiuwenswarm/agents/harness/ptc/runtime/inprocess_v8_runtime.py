@@ -191,7 +191,9 @@ class InProcessV8Session:
         value_json: str,
         desc: str | None,
     ) -> None:
-        if self._terminating or self._closed or self._loop is None or self._store is None:
+        if self._terminating or self._closed:
+            return
+        if self._loop is None or self._store is None:
             return
         task = self._loop.create_task(
             self._store_write_and_deliver(call_id, key, value_json, desc),
@@ -201,7 +203,9 @@ class InProcessV8Session:
         task.add_done_callback(lambda _t, cid=call_id: self._in_flight_tasks.pop(cid, None))
 
     def _on_store_load(self, call_id: str, key: str) -> None:
-        if self._terminating or self._closed or self._loop is None or self._store is None:
+        if self._terminating or self._closed:
+            return
+        if self._loop is None or self._store is None:
             return
         task = self._loop.create_task(
             self._store_load_and_deliver(call_id, key),

@@ -140,8 +140,6 @@ class PTCSessionStore:
                 self._committed_run_ids.add(run_id)
                 await self._sync_from_disk_locked()
                 return self._file_bytes
-            except PTCStoreError:
-                raise
             except OSError as exc:
                 try:
                     if self.path.exists():
@@ -257,7 +255,7 @@ class PTCSessionStore:
                     raise ValueError("value field is not positioned in the record")
                 value_offset = offset + marker_at + len(marker)
                 value_end = len(line) - 2
-                raw_value = line[marker_at + len(marker) : value_end]
+                raw_value = line[marker_at + len(marker):value_end]
                 value_json = raw_value.decode("utf-8")
                 value_type, value_bytes = validate_and_classify_json(value_json)
                 entry = StoreIndexEntry(
@@ -269,7 +267,7 @@ class PTCSessionStore:
                     seq=int(record.get("seq") or 0),
                     ts=float(record.get("ts") or 0.0),
                 )
-            except (KeyError, TypeError, ValueError, UnicodeError, json.JSONDecodeError) as exc:
+            except (KeyError, TypeError, ValueError, UnicodeError) as exc:
                 if is_last:
                     logger.warning("Ignoring invalid PTC store tail for session=%s: %s", self.session_id, exc)
                     break

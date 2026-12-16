@@ -15,9 +15,13 @@ from jiuwenswarm.agents.harness.ptc.runtime.base import (
 
 
 def validate_key(key: str, *, max_length: int = 256) -> str:
-    if not isinstance(key, str) or not key or len(key) > max_length or any(
-        char in key for char in "\r\n\0"
-    ):
+    if not isinstance(key, str) or not key:
+        raise PTCStoreError(
+            f"Invalid store key; expected 1-{max_length} characters without control characters",
+            code=PTCStoreErrorCode.INVALID_INPUT,
+            error_name="TypeError",
+        )
+    if len(key) > max_length or any(char in key for char in "\r\n\0"):
         raise PTCStoreError(
             f"Invalid store key; expected 1-{max_length} characters without control characters",
             code=PTCStoreErrorCode.INVALID_INPUT,
@@ -52,7 +56,7 @@ def validate_and_classify_json(value_json: str) -> tuple[str, int]:
         )
     try:
         value = json.loads(value_json, parse_constant=_reject_constant)
-    except (TypeError, ValueError, json.JSONDecodeError) as exc:
+    except (TypeError, ValueError) as exc:
         raise PTCStoreError(
             f"Store value must be one complete standard JSON value: {exc}",
             code=PTCStoreErrorCode.INVALID_INPUT,
