@@ -1237,6 +1237,7 @@ class _EvolutionAgentStub:
         self.rails: list[Any] = []
         self._pending_rails: list[Any] = []
         self.registered: list[Any] = []
+        self._stale_rails: list[Any] = []
 
     def add_rail(self, rail: Any) -> None:
         self._pending_rails.append(rail)
@@ -1254,8 +1255,16 @@ class _EvolutionAgentStub:
         return [rail for rail in self.rails if isinstance(rail, types)]
 
     def strip_rails_by_type(self, types: tuple[type, ...]) -> int:
+        # 对齐真实 DeepAgent.strip_rails_by_type（openjiuwen
+        # harness/deep_agent.py）：pending 真删；registered 只挪
+        # _stale_rails 且仍留在 self.rails（对 find 可见），直到下一次
+        # initialize()。此前这里"真删 self.rails"，掩盖了 unconfigure
+        # 残留缺口（B_08）。
         removed = [rail for rail in self.rails if isinstance(rail, types)]
-        self.rails = [rail for rail in self.rails if not isinstance(rail, types)]
+        self._pending_rails = [
+            rail for rail in self._pending_rails if not isinstance(rail, types)
+        ]
+        self._stale_rails.extend(removed)
         return len(removed)
 
 
