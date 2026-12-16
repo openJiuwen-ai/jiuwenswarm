@@ -1946,8 +1946,13 @@ export function SkillPanel({
 
   const enterpriseSourceTabLabel = useCallback(
     (source: SourceDescriptor) => {
+      const configured = (source.display_name || '').trim();
+      // 工厂在未下发 display_name 时回落成 SwarmSkillHub，这时仍用产品文案。
+      const builtinFallback =
+        source.source_id === 'swarmskillhub' && configured === 'SwarmSkillHub';
+      if (configured && !builtinFallback) return configured;
       if (source.source_id === 'swarmskillhub') return t('skills.swarmskills.title');
-      return source.display_name || source.source_id;
+      return source.source_id;
     },
     [t],
   );

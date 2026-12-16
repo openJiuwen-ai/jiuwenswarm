@@ -17,7 +17,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 
 logger = logging.getLogger(__name__)
 

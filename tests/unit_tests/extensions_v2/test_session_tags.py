@@ -19,11 +19,11 @@ from .management.support import write_package
 
 @pytest.fixture
 def storage(tmp_path, monkeypatch):
-    from jiuwenswarm.common import utils
+    from jiuwenswarm.common import paths
 
     root = tmp_path / "sessions"
     root.mkdir()
-    for module in (lifecycle, session_history, sm, utils):
+    for module in (lifecycle, session_history, sm, paths):
         monkeypatch.setattr(module, "get_agent_sessions_dir", lambda: root)
     for name in ("_METADATA_CACHE", "_METADATA_CACHE_GENERATIONS", "_CACHE_DISK_STAMPS",
                  "_PENDING_FIELDS", "_SESSION_REBIND_GEN"):

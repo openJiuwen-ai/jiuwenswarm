@@ -27,7 +27,7 @@ from jiuwenswarm.common.version_source import (
     release_timestamp_key,
     strip_build_suffix,
 )
-from jiuwenswarm.common.utils import get_user_workspace_dir
+from jiuwenswarm.common.paths import get_user_workspace_dir
 
 # Snapshot the default loader so unit tests monkeypatching updater.get_config_raw
 # keep intercepting _load_config() instead of reading config-gateway.yaml on disk.

@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from jiuwenswarm.common.utils import get_checkpoint_dir, logger
+from jiuwenswarm.common.paths import get_checkpoint_dir, logger
 
 STATE_RUNNING = "running"
 STATE_FINISHED = "finished"

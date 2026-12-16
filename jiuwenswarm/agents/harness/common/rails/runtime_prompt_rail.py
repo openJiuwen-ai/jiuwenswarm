@@ -53,7 +53,7 @@ from jiuwenswarm.common.paths import (
     get_agent_teams_dir,
     get_config_dir,
 )
-from jiuwenswarm.common.utils import (
+from jiuwenswarm.common.paths import (
     get_agent_workspace_dir,
     get_runtime_state_path,
     logger,

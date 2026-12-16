@@ -53,7 +53,7 @@ def _ensure_jiuwenswarm_on_path() -> None:
 _ensure_jiuwenswarm_on_path()
 
 from jiuwenswarm.common.config import update_config  # noqa: E402
-from jiuwenswarm.common.utils import get_env_file  # noqa: E402
+from jiuwenswarm.common.paths import get_env_file  # noqa: E402
 
 
 ENV_PREFIX = "HUAWEI_MAAS_"

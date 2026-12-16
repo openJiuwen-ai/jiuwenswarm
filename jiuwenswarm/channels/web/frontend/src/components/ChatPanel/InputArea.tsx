@@ -206,6 +206,7 @@ import {
   resolveTeamEnableHitt,
   useTeamScheduledDispatchEnabled,
 } from '../../features/teamDispatch/featureConfig';
+import { useTeamSessionOptionEnabled } from '../../features/teamDispatch/sessionControl';
 
 const MENU_GAP = 10;
 /** 智能体选择列表单行高度（与 ChatPanel.css 的 .chat-agent-picker__item min-height 一致） */
@@ -1408,6 +1409,10 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   // 会话级调度模式：实验开关「调度模式」打开才展示；团队按首条消息建好后不可再改，
   // 与 swarmflow 开关同一把锁（仅新建对话页可拨）。
   const teamScheduledDispatchEnabled = useTeamScheduledDispatchEnabled();
+  // 集群模式「会话控制」：决定“+”菜单里各会话级团队选项是否出现。
+  const gitIdentityOptionEnabled = useTeamSessionOptionEnabled('gitIdentity');
+  const leaderHarnessOptionEnabled = useTeamSessionOptionEnabled('leaderHarness');
+  const hittOptionEnabled = useTeamSessionOptionEnabled('hitt');
   const sessionTeamDispatchMode = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamDispatchMode);
   const teamDispatchScheduled = resolveTeamDispatchMode(sessionTeamDispatchMode) === 'scheduled';
   // 调度模式/启动即建队与 swarmflow 相互独立（后端解析也无耦合），只共享
@@ -5275,7 +5280,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                             );
                           })()}
                         <GitIdentityOption
-                          visible={isTeamMode && workMode === 'code'}
+                          visible={isTeamMode && workMode === 'code' && gitIdentityOptionEnabled}
                           checked={independentGitIdentity}
                           label={t('gitIdentity.label')}
                           hint={t('gitIdentity.hint')}
@@ -5331,13 +5336,13 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                           </div>
                         )}
                         <LeaderHarnessOption
-                          visible={isTeamMode && !enterprise}
+                          visible={isTeamMode && !enterprise && leaderHarnessOptionEnabled}
                           value={teamLeaderHarness}
                           config={teamLeaderHarnessConfig}
                           disabled={teamDispatchToggleDisabled}
                           onChange={setTeamLeaderHarness}
                         />
-                        {isTeamMode && !enterprise && (
+                        {isTeamMode && !enterprise && hittOptionEnabled && (
                           <div
                             className={cx(
                               'chat-mode-select__option',

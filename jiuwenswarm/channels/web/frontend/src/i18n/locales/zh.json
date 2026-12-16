@@ -1661,7 +1661,7 @@
       "kvCacheAffinity": "算力亲和",
       "teamMessageDelivery": "团队消息交互",
       "teamOrganization": "Swarm Organization",
-      "teamScheduledDispatch": "调度模式",
+      "teamCluster": "集群模式",
       "skillPack": "技能包",
       "toolOptimize": "工具检索优化",
       "designMode": "设计模式",
@@ -2056,6 +2056,22 @@
       "team_code_todo_reminder_disabled": {
         "title": "禁用 Code Todo 提醒",
         "description": "停止向调度模式下的 Code Agent 上下文注入周期性 Todo 提醒，成员仍可使用 Todo 工具。"
+      },
+      "team_session_control_enabled": {
+        "title": "会话控制",
+        "description": "在集群模式输入框的“+”菜单中提供会话级选项，可在下方逐项开放。关闭后这些选项全部隐藏，团队按默认配置运行。"
+      },
+      "team_session_git_identity_enabled": {
+        "title": "开放 Git 提交身份配置",
+        "description": "在 Code 模式下显示「独立 Git 身份」开关，可让成员以各自名称署名 Git 提交。"
+      },
+      "team_session_leader_harness_enabled": {
+        "title": "开放 Leader 引擎切换",
+        "description": "显示「Leader 引擎」选择，可为本次对话的 Leader 选用 Jiuwen、Claude 或 Codex。"
+      },
+      "team_session_hitt_enabled": {
+        "title": "开放人类成员开关",
+        "description": "显示「人类成员」开关，可决定 Leader 是否能把人类成员拉入团队协作。"
       },
       "task_full_duplex_enabled": {
         "title": "全双工实时对话",
@@ -6871,6 +6887,8 @@
       "connectTimeout": "连接超时，请检查服务是否可用后重试",
       "unreachable": "无法连接到服务器，请检查地址与网络",
       "commandNotFound": "启动命令「{{command}}」不存在，请检查命令或 PATH",
+      "notFoundNamed": "连接器「{{name}}」在本机不存在或已被移除",
+      "notFound": "连接器在本机不存在或已被移除",
       "handshakeFailed": "服务握手失败，请检查连接器配置后重试",
       "invalidConfig": "连接器配置有误，请检查地址与必填参数",
       "connectFailed": "连接失败，请检查配置后重试"
@@ -6984,6 +7002,8 @@
       "batchConnectIncomplete": "部分连接器未能连接，需要授权或凭据：{{names}}",
       "mcpCreated": "连接器已创建成功。",
       "mcpCreatedAndConnected": "连接器已创建并连接成功。",
+      "mcpUpdated": "连接器已保存成功。",
+      "mcpUpdatedAndConnected": "连接器已保存并连接成功。",
       "pluginInstalled": "插件安装成功。",
       "pluginUninstalled": "插件卸载成功。",
       "pluginUpdated": "插件已更新。"
@@ -7024,11 +7044,15 @@
       "key": "键",
       "value": "值",
       "bearerTokenEnvKey": "Bearer令牌环境变量",
+      "bearerTokenEnvKeyHint": "连接时自动拼成 Authorization: Bearer <变量实际值>。",
       "headers": "标头",
       "headersRequest": "请求头",
       "headersHint": "可选。鉴权示例：键 Authorization，值 Bearer ${MCP_BEARER_TOKEN}。",
       "headersFromEnv": "来自环境变量的标头",
+      "headersFromEnvValuePlaceholder": "环境变量名，如 AUTH_TOKEN",
       "envPassthrough": "环境变量传递",
+      "envPassthroughHint": "值取自本机同名环境变量。",
+      "envPassthroughPlaceholder": "如 API_KEY",
       "envVarName": "环境变量名",
       "timeoutS": "超时（秒）",
       "timeoutSHint": "可选",
@@ -9011,7 +9035,21 @@
       "pending": "待开始",
       "in_progress": "执行中",
       "blocked": "等待中",
-      "stopped": "已停止"
+      "stopped": "已停止",
+      "paused": "已暂停",
+      "pausing": "停止中..."
+    },
+    "taskActions": {
+      "stop": "停止",
+      "stopping": "停止中...",
+      "resume": "恢复",
+      "resuming": "恢复中...",
+      "retry": "重试",
+      "retrying": "重试中...",
+      "stopTitle": "暂停此任务并保留当前进展",
+      "resumeTitle": "从暂停处继续执行",
+      "retryTitle": "重新执行此任务",
+      "failed": "任务操作失败，请稍后重试。"
     },
     "autoReply": {
       "title": "自动判断回复",

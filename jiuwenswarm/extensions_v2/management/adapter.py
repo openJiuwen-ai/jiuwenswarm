@@ -119,6 +119,32 @@ class _Request:
     conflict_action: str = "disable"
 
 
+_PACKAGE_CHANGE_METHODS = frozenset(
+    {
+        ReqMethod.EXTENSIONS_V2_IMPORT.value,
+        ReqMethod.EXTENSIONS_V2_INSTALL.value,
+        ReqMethod.EXTENSIONS_V2_UNINSTALL.value,
+        ReqMethod.EXTENSIONS_V2_RELOAD.value,
+        ReqMethod.EXTENSIONS_V2_SET_ENABLED.value,
+    }
+)
+
+
+def _changed_packages(payload: Any) -> bool:
+    """Whether a management result changed the active packages.
+
+    A result that lists reports changed something only if one succeeded; a
+    result without reports is treated as a change.
+    """
+    reports = payload.get("reports") if isinstance(payload, dict) else None
+    if not reports:
+        return True
+    return any(
+        (report.get("status") if isinstance(report, dict) else getattr(report, "status", None)) == "SUCCESS"
+        for report in reports
+    )
+
+
 class PackageManagementAdapter(GatewayAdapter):
     """Validate management requests without reimplementing the Core lifecycle."""
 
@@ -136,6 +162,11 @@ class PackageManagementAdapter(GatewayAdapter):
             ReqMethod.EXTENSIONS_V2_FILE_READ.value,
         }
     )
+
+    def __init__(self, on_packages_changed: Any = None) -> None:
+        # Awaited after a committed package change so live agents pick up what
+        # the packages contribute at build time (for example sub-agents).
+        self._on_packages_changed = on_packages_changed
 
     async def handle(self, request: AgentRequest) -> AgentResponse:
         method = request.req_method.value if isinstance(request.req_method, ReqMethod) else request.req_method
@@ -174,6 +205,13 @@ class PackageManagementAdapter(GatewayAdapter):
             except Exception:  # noqa: BLE001 - keep the management response authoritative
                 logger.warning("[ExtensionsV2] package change UI notification failed", exc_info=True)
                 payload["ui_notified"] = False
+        is_change_request = method in _PACKAGE_CHANGE_METHODS and not parsed.inspect
+        if self._on_packages_changed is not None and is_change_request and _changed_packages(payload):
+            # Same rule as above: the package result is already committed.
+            try:
+                await self._on_packages_changed()
+            except Exception:  # noqa: BLE001 - keep the management response authoritative
+                logger.warning("[ExtensionsV2] agent reload after package change failed", exc_info=True)
         try:
             return AgentResponse(
                 request_id=request.request_id,

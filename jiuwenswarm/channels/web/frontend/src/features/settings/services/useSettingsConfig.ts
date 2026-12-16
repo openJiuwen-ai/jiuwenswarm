@@ -8,6 +8,7 @@ import {
 } from '../modules/experimental/multiModelCollaborationSettingsState';
 import { setTeamScheduledDispatchEnabled } from '../../teamDispatch/featureConfig';
 import { getTeamLeaderHarnessConfig, setTeamLeaderHarnessConfig } from '../../teamDispatch/leaderHarness';
+import { setTeamSessionControlConfig } from '../../teamDispatch/sessionControl';
 import { setComfyuiWorkflowEnabled } from '../../designer/comfyuiFeatureConfig';
 import { setTeamOrganizationUiEnabled } from '../../teamOrganization/featureConfig';
 import { buildConfigSavePayload, parseConfigBoolean, SETTINGS_CONFIG_CHANGED_EVENT } from './settingsContract';
@@ -60,6 +61,7 @@ export function useSettingsConfig() {
         useAcpSessionStore.getState().setEnabled(visible.acp_session_sidebar_enabled);
         setTeamScheduledDispatchEnabled(visible.team_scheduled_dispatch_enabled);
         setTeamLeaderHarnessConfig(visible);
+        setTeamSessionControlConfig(visible);
       }
     } catch (loadError) {
       if (id === requestId.current) setError(loadError instanceof Error ? loadError.message : String(loadError));
@@ -104,6 +106,7 @@ export function useSettingsConfig() {
       if ('team_scheduled_dispatch_enabled' in payload.config) {
         setTeamScheduledDispatchEnabled(payload.config.team_scheduled_dispatch_enabled);
       }
+      setTeamSessionControlConfig(payload.config);
       if (
         'external_cli_agent_claude_enabled' in payload.config
         || 'external_cli_agent_codex_enabled' in payload.config

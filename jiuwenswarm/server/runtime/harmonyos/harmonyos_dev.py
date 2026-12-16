@@ -23,7 +23,7 @@ from jiuwenswarm.server.runtime.harmonyos.harmonyos_project import (
     inspect_harmonyos_project,
     persist_harmonyos_project_context,
 )
-from jiuwenswarm.common.utils import get_agent_skills_dir
+from jiuwenswarm.common.paths import get_agent_skills_dir
 
 
 DEFAULT_COMMAND_TIMEOUT_SECONDS = 30.0
@@ -118,7 +118,7 @@ async def run_harmonyos_dev_init(params: dict[str, Any]) -> dict[str, Any]:
     }
     actions: dict[str, Any] = {
         "skillsPath": str(skills_dir),
-        "skillsPathSource": "jiuwenswarm.common.utils.get_agent_skills_dir",
+        "skillsPathSource": "jiuwenswarm.common.paths.get_agent_skills_dir",
         "installDevecocliAttempted": False,
         "updateDevecocliAttempted": False,
         "initSkillAttempted": False,

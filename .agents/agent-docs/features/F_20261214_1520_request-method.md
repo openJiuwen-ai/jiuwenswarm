@@ -275,6 +275,14 @@ Windows / Python 3.11，本轮相关回归 790 项通过，覆盖 23 个测试�
 
 本轮只修改测试和覆盖范围说明，产品实现、公开契约、依赖与索引不变；前面各节的较大测试集数量保留历史含义，不代表当前保留的用例数。未重新执行整仓 UT、跨进程服务或远端 CI。
 
+### 8.7 同步 develop 并解决测试冲突（2026-12-16）
+
+同步 develop `131e208008592f11b49c15a9d0651a81fe9b3a76`。唯一冲突位于 test_session_tags.py：保留第 8.6 节的最小功能测试集合，并接入 develop 将 get_agent_sessions_dir 从 common.utils 迁至 common.paths 的夹具调整；不恢复已删除的边界、并发和取消矩阵。
+
+按新基线固定的 Core `eabf255300b85bea892d28bf706010a1dfbea90c`、agent-security `e6a70fbf7fd56bd9b72d400271ce34d97201389d` 重新验证，Windows / Python 3.11.15，五个专项文件仍为 22 项，全部通过，耗时 38.73 秒。证据位于本地 `D:\work_space\.codex-temp\request-method-conflicts-20261216\minimal-functional\` 的 pytest.xml、pytest.log 和 runtime-cleanup.json；生产源码和依赖版本均使用合并后的实际版本。
+
+三份索引相对新 develop 仍只有本特性插入：根索引 +12/-0，features/specs 各 +1/-0。完整文档检查仍被基线未改动的 MCP 文档缺少 design_note 阻断。本轮未执行整仓 UT、真实模型或完整跨进程服务验收；远端门禁以推送后对应提交的报告为准。
+
 ## 9. 交付范围与限制
 
 本期增加 Event、Ops、受信宿主分发 helper、输入输出校验、示例与测试。不改 Core / EventBus 接口、不升级依赖、不新增 UI、RPC 或网络服务。真实请求方法如何由未来 Web/CLI 客户端以独立 RPC 传输属于后续入口适配，不把当前内部调用链描述为外部通用 RPC 已开放。
