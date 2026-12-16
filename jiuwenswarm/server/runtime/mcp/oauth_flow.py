@@ -145,8 +145,9 @@ def _validate_metadata(metadata: dict[str, Any]) -> None:
 def _secure_url(value: str) -> str:
     """Accept HTTPS endpoints without embedded credentials or fragments."""
     parsed = urlsplit(value)
-    if (parsed.scheme != "https" or not parsed.hostname or parsed.username
-            or parsed.password or parsed.fragment):
+    has_userinfo = parsed.username is not None or parsed.password is not None
+    valid_origin = parsed.scheme == "https" and bool(parsed.hostname)
+    if not valid_origin or has_userinfo or parsed.fragment:
         raise McpOAuthError("OAuth endpoints must be HTTPS URLs without credentials or fragments")
     return value
 
@@ -166,6 +167,13 @@ def _resource_metadata_hint(header: str) -> str | None:
     return None
 
 
+def _challenge_hint(response: httpx.Response) -> str | None:
+    """Only use the resource metadata hint from an authentication challenge."""
+    if response.status_code != 401:
+        return None
+    return _resource_metadata_hint(response.headers.get("WWW-Authenticate", ""))
+
+
 def _discover_protected_resource(client: httpx.Client, provider: dict[str, Any]) -> dict[str, Any]:
     resource = _secure_url(provider["mcp_url"])
     parsed = urlsplit(resource)
@@ -178,14 +186,14 @@ def _discover_protected_resource(client: httpx.Client, provider: dict[str, Any])
     if provider.get("transport") == "sse":
         # Do not buffer an unbounded SSE stream on an unprotected endpoint.
         with client.stream("GET", resource, headers={"Accept": "text/event-stream"}) as response:
-            hint = _resource_metadata_hint(response.headers.get("WWW-Authenticate", "")) if response.status_code == 401 else None
+            hint = _challenge_hint(response)
     else:
         response = client.post(resource, json={
             "jsonrpc": "2.0", "id": 1, "method": "initialize",
             "params": {"protocolVersion": "2025-06-18", "capabilities": {},
                        "clientInfo": {"name": "JiuwenSwarm", "version": "1.0"}},
         }, headers={"Accept": "application/json, text/event-stream"})
-        hint = _resource_metadata_hint(response.headers.get("WWW-Authenticate", "")) if response.status_code == 401 else None
+        hint = _challenge_hint(response)
     candidates = [hint] if hint else list(dict.fromkeys([
         origin + _PROTECTED_RESOURCE_PATH + parsed.path,
         origin + _PROTECTED_RESOURCE_PATH,
@@ -279,7 +287,7 @@ def load_oauth_credentials(name: str) -> OAuthCredentials | None:
 
 
 def _grant_lock(store: CredentialStore, name: str) -> FileLock:
-    return FileLock(str(store._path(name)) + ".lock", timeout=60)
+    return FileLock(str(store.grant_lock_path(name)), timeout=60)
 
 
 def _save_grant(store: CredentialStore, name: str, stored: dict[str, str], body: dict[str, Any], now: float) -> None:
@@ -310,7 +318,9 @@ def clear_oauth_credentials(name: str) -> None:
     disconnect_oauth(name)
 
 
-def access_token_for_request(name: str, workspace_dir, resource: str, *, client_factory=None, time_fn=_current_time) -> str:
+def access_token_for_request(
+    name: str, workspace_dir, resource: str, *, client_factory=None, time_fn=_current_time,
+) -> str:
     """Refresh under a shared filesystem lock; never retry a business request."""
     store = CredentialStore(workspace_dir=workspace_dir)
     with _grant_lock(store, name):
@@ -355,7 +365,9 @@ def disconnect_oauth(name: str, workspace_dir=None, *, client_factory=None) -> N
                                 "client_id": stored.get("OAUTH_CLIENT_ID", ""),
                             })
                             if response.status_code != 200:
-                                logger.warning("[MCP OAuth] Remote revocation did not succeed (%s)", response.status_code)
+                                logger.warning(
+                                    "[MCP OAuth] Remote revocation did not succeed (%s)", response.status_code,
+                                )
         except Exception as exc:
             logger.warning("[MCP OAuth] Remote revocation unavailable (%s)", type(exc).__name__)
         finally:
@@ -496,18 +508,21 @@ class OAuthFlowManager:
         from jiuwenswarm.server.runtime.mcp.registry import _resolve_package
 
         package = _resolve_package(name)
-        if package is not None and (package.credentials_type != "oauth" or package.integration_type != "remote-mcp"):
-            raise McpOAuthError(f"MCP '{name}' does not declare remote host OAuth")
         declaration = package.raw.get("oauth") if package is not None else None
         if declaration is None and name in _PROVIDERS:
             return dict(_PROVIDERS[name])
+        if package is not None and (package.credentials_type != "oauth" or package.integration_type != "remote-mcp"):
+            raise McpOAuthError(f"MCP '{name}' does not declare remote host OAuth")
         if not isinstance(declaration, dict):
             raise McpOAuthError(f"MCP '{name}' does not support host OAuth without a package declaration")
         client_name = declaration.get("client_name")
         scopes = declaration.get("scopes", [])
         if not isinstance(client_name, str) or not client_name.strip():
             raise McpOAuthError("OAuth client_name must be a non-empty string")
-        if not isinstance(scopes, list) or any(not isinstance(item, str) or not item or any(c.isspace() for c in item) for item in scopes):
+        if not isinstance(scopes, list) or any(
+            not isinstance(item, str) or not item or any(c.isspace() for c in item)
+            for item in scopes
+        ):
             raise McpOAuthError("OAuth scopes must be a list of scope tokens")
         config = package.server_config or {}
         resource = _secure_url(str(config.get("url") or ""))
@@ -675,12 +690,27 @@ class OAuthFlowManager:
             self._fail_flow(flow_id)
             raise McpOAuthError("OAuth token response is missing access_token")
 
+        try:
+            self._persist_grant(flow, body)
+        except OSError as exc:  # Includes filelock.Timeout (a TimeoutError).
+            self._fail_flow(flow_id)
+            raise McpOAuthError("OAuth credential storage failed; retry authorization") from exc
+        except Exception:
+            self._fail_flow(flow_id)
+            raise
+        with self._lock:
+            flow.status = "complete"
+            self._flows.pop(flow_id, None)
+            self._save_flows()
+        return True
+
+    def _persist_grant(self, flow: OAuthFlow, body: dict[str, Any]) -> None:
+        """Reject superseded callbacks while holding the credential lock."""
         store = self._store()
         with _grant_lock(store, flow.name):
             existing = store.get_all(flow.name)
             generation = flow.provider.get("generation")
             if generation and existing.get("OAUTH_GENERATION") != generation:
-                self._fail_flow(flow_id)
                 raise McpOAuthError("OAuth connection was disconnected or superseded")
             stored = {
                 "OAUTH_CLIENT_ID": flow.client_id,
@@ -690,11 +720,6 @@ class OAuthFlowManager:
                 "OAUTH_GENERATION": generation or "",
             }
             _save_grant(store, flow.name, stored, body, self._time_fn())
-        with self._lock:
-            flow.status = "complete"
-            self._flows.pop(flow_id, None)
-            self._save_flows()
-        return True
 
 
 _manager = OAuthFlowManager()

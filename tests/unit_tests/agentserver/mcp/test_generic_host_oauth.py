@@ -422,7 +422,7 @@ async def test_real_sdk_blocks_oauth_redirects(tmp_path, monkeypatch, transport,
     # Reproduce a cold start even after another test installed both guards.
     for module, name in ((sse, 'sse_client'), (streamable_http, 'streamablehttp_client')):
         factory = getattr(module, name)
-        if getattr(factory, '_host_oauth_guard', False):
+        if getattr(factory, 'jiuwen_host_oauth_guard', False):
             factory = factory.__wrapped__
         monkeypatch.setattr(module, name, factory)
     from starlette.applications import Starlette
@@ -520,3 +520,35 @@ async def test_oauth_start_failure_warning(monkeypatch, caplog, message):
                for r in caplog.records)
     assert 'synthetic-secret' not in caplog.text
     assert 'localhost' not in caplog.text
+
+
+@pytest.mark.parametrize('failure', ['token_type', 'expires_in', 'write', 'lock'])
+def test_callback_grant_failure_removes_processing_flow(package, tmp_path, monkeypatch, failure):
+    from filelock import Timeout
+
+    def handler(request):
+        if str(request.url) == ISSUER + '/token' and failure in ('token_type', 'expires_in'):
+            return httpx.Response(200, json={'access_token': 'synthetic', failure: 'invalid'})
+        return discovery_handler(request)
+
+    def fail_write(*args):
+        raise OSError('synthetic storage failure')
+
+    def fail_lock(*args):
+        raise Timeout('synthetic.lock')
+
+    factory = client_factory(handler)
+    manager = oauth.OAuthFlowManager(tmp_path, http_client=factory)
+    start = manager.start('example', 'http://127.0.0.1:19000')
+    state = parse_qs(urlsplit(start['auth_url']).query)['state'][0]
+    query = {'state': state, 'code': 'synthetic-code'}
+    if failure == 'write':
+        monkeypatch.setattr(credential.CredentialStore, 'replace_all', fail_write)
+    if failure == 'lock':
+        monkeypatch.setattr(oauth, '_grant_lock', fail_lock)
+    with pytest.raises(oauth.McpOAuthError, match='token type|token expiry|storage failed'):
+        manager.complete(query)
+    for instance in (manager, oauth.OAuthFlowManager(tmp_path, http_client=factory)):
+        with pytest.raises(oauth.McpOAuthError, match='unknown or expired'):
+            instance.complete(query)
+    assert 'OAUTH_ACCESS_TOKEN' not in credential.CredentialStore(workspace_dir=tmp_path).get_all('example')

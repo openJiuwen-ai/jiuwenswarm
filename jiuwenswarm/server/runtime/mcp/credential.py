@@ -351,6 +351,15 @@ class CredentialStore:
         # re-encrypted on next _save.
         self._needs_reencrypt: set[str] = set()
 
+    @property
+    def workspace_dir(self) -> Path:
+        """Return the workspace owning this credential store."""
+        return self._workspace
+
+    def grant_lock_path(self, name: str) -> Path:
+        """Use the validated credential path for cross-process coordination."""
+        return self._path(name).with_suffix(".json.lock")
+
     def _path(self, name: str) -> Path:
         connector_name = str(name or "").strip()
         if (

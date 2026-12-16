@@ -36,8 +36,8 @@ def test_delete_wipes_state_credentials_and_skills(tmp_path) -> None:
         def __init__(self, *a, **kw):
             pass
 
-        def _path(self, name):
-            return tmp_path / name
+        def grant_lock_path(self, name):
+            return tmp_path / f"{name}.json.lock"
 
         def get_all(self, name):
             return {}
@@ -211,8 +211,8 @@ def test_delete_credential_failure_is_non_fatal(tmp_path) -> None:
         def __init__(self, *a, **kw):
             pass
 
-        def _path(self, name):
-            return tmp_path / name
+        def grant_lock_path(self, name):
+            return tmp_path / f"{name}.json.lock"
 
         def get_all(self, name):
             return {}

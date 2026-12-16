@@ -37,12 +37,12 @@ def install_host_oauth_transport() -> None:
                 kwargs["httpx_client_factory"] = factory
             return original(*args, **kwargs)
 
-        guarded._host_oauth_guard = True
+        guarded.jiuwen_host_oauth_guard = True
         return guarded
 
     for module, name in ((sse, "sse_client"), (streamable_http, "streamablehttp_client")):
         original = getattr(module, name, None)
         if original is None:
             raise RuntimeError("Installed MCP transport lacks the host OAuth HTTP client factory")
-        if not getattr(original, "_host_oauth_guard", False):
+        if not getattr(original, "jiuwen_host_oauth_guard", False):
             setattr(module, name, wrap(original))

@@ -78,7 +78,11 @@ def build_mcp_credential_resolver(name: str) -> Callable[[str], str | None] | No
         return os.environ.get(key)
 
     if stored.get("OAUTH_RESOURCE") and stored.get("OAUTH_TOKEN_ENDPOINT"):
-        resolver.oauth_binding = {"name": name, "workspace": str(store._workspace), "resource": stored["OAUTH_RESOURCE"]}
+        resolver.oauth_binding = {
+            "name": name,
+            "workspace": str(store.workspace_dir),
+            "resource": stored["OAUTH_RESOURCE"],
+        }
     return resolver
 
 
@@ -282,13 +286,17 @@ def build_mcp_server_config(
                 for k, v in headers.items()
             }
         binding = getattr(credential_resolver, "oauth_binding", None)
-        if (isinstance(binding, dict) and isinstance(headers, dict)
-                and any(str(k).lower() == "authorization" and v == "Bearer ${OAUTH_ACCESS_TOKEN}" for k, v in headers.items())):
+        if isinstance(binding, dict) and isinstance(headers, dict) and any(
+            str(k).lower() == "authorization" and v == "Bearer ${OAUTH_ACCESS_TOKEN}"
+            for k, v in headers.items()
+        ):
             if binding.get("resource") != url or entry.get("dynamic_token_url"):
                 logger.warning("[mcp-config] OAuth grant does not match connection '%s'; skipping", name)
                 return None
             params["host_oauth_binding"] = dict(binding)
-            payload["auth_headers"] = {k: v for k, v in payload.get("auth_headers", {}).items() if k.lower() != "authorization"}
+            payload["auth_headers"] = {
+                k: v for k, v in payload.get("auth_headers", {}).items() if k.lower() != "authorization"
+            }
         timeout_s = entry.get("timeout_s")
         if isinstance(timeout_s, (int, float)) and int(timeout_s) > 0:
             params["timeout_s"] = int(timeout_s)
