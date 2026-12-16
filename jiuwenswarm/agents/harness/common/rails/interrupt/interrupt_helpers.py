@@ -1098,11 +1098,26 @@ def _extract_questions_from_value(value_obj: Any) -> list | None:
     return None
 
 
+_OTHER_OPTION_LABELS = frozenset({"other", "__other__", "其他", "其它"})
+
+
+def _is_other_option_label(label: str) -> bool:
+    return label.strip().lower() in _OTHER_OPTION_LABELS
+
+
+def _text_input_payload(options: list) -> dict:
+    return {
+        "enabled": True,
+        "placeholder": "也可输入其他内容" if options else "请输入内容",
+        "required": not options,
+    }
+
+
 def _build_multi_questions(questions_data: list) -> list:
     """Build frontend PendingQuestionItem list from questions data.
 
-    有选项的问题: 保留原始选项 + 追加 __other__ (自定义输入)
-    无选项的问题: 不追加 __other__, 前端应直接进入自由输入模式
+    选项只保留真实选项；自定义输入由 text_input 承接，不再追加 Other 占位选项。
+    有选项 → text_input 选填；无选项 → text_input 必填。
     """
     questions = []
     for q in questions_data:
@@ -1110,16 +1125,22 @@ def _build_multi_questions(questions_data: list) -> list:
         # Non-array options (e.g. "a,b") must not be iterated as characters (#2331).
         if not isinstance(raw_options, list):
             raw_options = []
-        if raw_options:
-            options = [_normalize_question_option(opt) for opt in raw_options if isinstance(opt, dict)]
-            options.append({"label": "Other", "description": "Custom input"})
-        else:
-            options = []
+        options = [
+            _normalize_question_option(opt)
+            for opt in raw_options
+            if isinstance(opt, dict)
+        ]
+        options = [
+            option
+            for option in options
+            if not _is_other_option_label(str(option.get("label") or ""))
+        ]
         question_payload = {
             "question": q.get("question", ""),
             "header": q.get("header") or "Question",
             "options": options,
             "multi_select": q.get("multi_select", False),
+            "text_input": _text_input_payload(options),
         }
         for key in (
             "tool_call_id",
