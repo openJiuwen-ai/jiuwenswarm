@@ -548,6 +548,7 @@ generated: true
 | [B_20261215_0852_connector-detail-cache-after-save](jiuwenswarm/channels/web/frontend/B_20261215_0852_connector-detail-cache-after-save.md) | B | 自定义连接器保存后 detail 缓存不失效，详情页与编辑表单回填旧值 | joker320 | 无独立 D：补齐 invalidateDetail 注释既有操作清单在 registerCustom 的漏调，无独立设计。 |
 | [B_20261215_1436_agent-group-connector-install](jiuwenswarm/server/runtime/B_20261215_1436_agent-group-connector-install.md) | B | 专家团成员缺少连接器时导入仍显示已安装 | weichenhao | 无独立 D：依据 GitCode 8164 号工单修复既有导入与安装流程。 |
 | [B_20261215_1612_connector-edit-success-toast](jiuwenswarm/channels/web/frontend/B_20261215_1612_connector-edit-success-toast.md) | B | 自定义连接器编辑保存成功 Toast 恒提示"已创建成功"，文案不分编辑/创建场景 | joker320 | 无独立 D：对齐 successKey 常量表既有分场景 i18n 文案键惯例的局部修复，无独立设计。 |
+| [B_20261216_1506_skill-detail-limit](jiuwenswarm/server/runtime/marketplace/B_20261216_1506_skill-detail-limit.md) | B | Skill 发布时缺少 SkillHub 具体上传错误的中英文提示 | waunlee | 无独立 D：发布记录新增可选的错误原因和参数，复用现有发布流程与网页语言包。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src"></a>
 
@@ -1323,6 +1324,7 @@ generated: true
 | [B_20261116_2059_hub-package-root](jiuwenswarm/server/runtime/B_20261116_2059_hub-package-root.md) | B | Hub 安装把包内子资产 manifest 误判为多个包根 | openjiuwen_ai | 无独立 D：仅修正包根识别的深度判定，不改变 Hub 包格式、安装状态机与 marketplace 契约；无独立设计。 |
 | [B_20261130_1519_app-publish-version-authority](jiuwenswarm/extensions/app_market/B_20261130_1519_app-publish-version-authority.md) | B | 应用发布版本与入口声明的归属 | kdgmpw | 无独立 D：沿用 S_03 的应用分发与安装契约，补充 #7389 的版本归属规则。 |
 | [B_20261201_1050_hub-install-state-lock](jiuwenswarm/server/runtime/marketplace/B_20261201_1050_hub-install-state-lock.md) | B | Hub 安装账本读-改-写缺乏跨进程锁导致安装记录丢失 | openjiuwen_ai | 无独立 D：复用同目录 extension_install_state 已有的事务与 portalocker 锁实现，属缺陷修复，无独立设计文档。 |
+| [B_20261216_1506_skill-detail-limit](jiuwenswarm/server/runtime/marketplace/B_20261216_1506_skill-detail-limit.md) | B | Skill 发布时缺少 SkillHub 具体上传错误的中英文提示 | waunlee | 无独立 D：发布记录新增可选的错误原因和参数，复用现有发布流程与网页语言包。 |
 
 <a id="module-jiuwenswarm-server-runtime-session"></a>
 

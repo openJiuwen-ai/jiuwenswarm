@@ -12,6 +12,7 @@ const SAFE_FAILURE_KEYS = {
   AUDIENCE_MISMATCH: 'publishAudienceMismatch',
   RESOURCE_NOT_FOUND: 'resourceNotFound',
   VERSION_CONFLICT: 'versionConflict',
+  VERSION_EXISTS: 'versionConflict',
   HUB_REQUEST_FAILED: 'hubRequestFailed',
   UNDEFINED_PLACEHOLDER: 'undefinedPlaceholder',
   INVALID_AGENT_MCP: 'invalidAgentMcp',
