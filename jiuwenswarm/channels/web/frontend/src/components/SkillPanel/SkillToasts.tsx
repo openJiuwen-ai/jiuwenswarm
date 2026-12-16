@@ -143,7 +143,7 @@ export function SkillToasts({
           {cleanMessage}
         </div>
       )}
-      {message && messageType === 'info' && (
+      {message && messageType === 'info' && knowledgeTaskCount <= 0 && !uploadProgress && (
         <div
           className="fixed top-4 right-4 z-[9999] rounded-[4px] text-sm text-text shadow-lg flex items-center gap-3 px-4 bg-card border border-border"
           style={{ width: '564px', height: '40px' }}

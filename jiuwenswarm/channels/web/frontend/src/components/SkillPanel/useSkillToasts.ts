@@ -23,7 +23,7 @@ export function useSkillToasts() {
     };
   }, []);
 
-  const showMessage = useCallback((type: 'success' | 'error' | 'loading' | 'info', text: string) => {
+  const showMessage = useCallback((type: SkillToastType, text: string) => {
     if (messageTimerRef.current !== null) {
       window.clearTimeout(messageTimerRef.current);
       messageTimerRef.current = null;
