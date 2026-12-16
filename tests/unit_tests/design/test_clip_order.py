@@ -35,7 +35,11 @@ def test_built_clip_chain_has_no_problems() -> None:
     assert "clip_order_warning" not in _graph_patch_summary(graph)
 
 
-def test_inserted_shot_without_renumbering_is_reported() -> None:
+@pytest.mark.parametrize(("language", "guidance"), [("cn", "保留镜头 ID 和连线"), ("en", "edges unchanged")])
+def test_inserted_shot_without_renumbering_is_reported(
+    monkeypatch: pytest.MonkeyPatch, language: str, guidance: str,
+) -> None:
+    monkeypatch.setattr("jiuwenswarm.common.i18n.resolved_runtime_language", lambda: language)
     graph = _graph(
         _clip("n_clip_1", 1),
         _clip("n_clip_beans", None, "n_clip_1"),
@@ -48,6 +52,7 @@ def test_inserted_shot_without_renumbering_is_reported() -> None:
     assert "clip_index 1 is shared by n_clip_1, n_clip_beans" in problems
     assert "clip_index skips 4 (expected 1..4)" in problems
     summary = _graph_patch_summary(graph)
+    assert guidance in summary["clip_order_warning"]
     assert summary["nodes"] == ["n_clip_1", "n_clip_beans", "n_clip_2", "n_clip_3"]
     assert "clip_index 1 is shared by n_clip_1, n_clip_beans" in summary["clip_order_warning"]
 
