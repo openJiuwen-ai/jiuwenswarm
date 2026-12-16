@@ -58,10 +58,15 @@ class _FakeAgent:
         self.system_prompt_builder = _FakeBuilder()
 
 
-def _make_rail(agent: _FakeAgent, inject: bool = True) -> FlashSubagentRail:
+def _make_rail(
+    agent: _FakeAgent, inject: bool = True, max_iterations: int | None = None
+) -> FlashSubagentRail:
     """走真实构造（含父类全量属性），避免绕过 __init__ 后漏掉
     agent-core 新版 SubagentRail 增设的属性（enable_subagent_runtime 等）。"""
-    rail = FlashSubagentRail(inject_general_purpose=inject)
+    rail = FlashSubagentRail(
+        inject_general_purpose=inject,
+        general_purpose_max_iterations=max_iterations,
+    )
     rail.init(agent)
     return rail
 
@@ -129,6 +134,20 @@ class TestSpecSelfInjection:
         assert not rail.tools
         assert not agent.deep_config.subagents
         assert "task_tool" not in agent.ability_manager.cards
+
+    def test_injected_spec_carries_general_purpose_max_iterations(self) -> None:
+        """general_purpose_max_iterations 必须落到自注入的 gp spec 上。
+
+        flash 的 gp 由 rail 自注入，不经过 interface_deep 的冷启动入参；
+        未透传时 gp 会回落到 agent-core 默认轮次，与 react.subagents
+        .general_agent.max_iterations 配置分叉。
+        """
+        agent = _FakeAgent([])
+        _make_rail(agent, inject=True, max_iterations=100)
+
+        specs = agent.deep_config.subagents
+        assert len(specs) == 1
+        assert specs[0].max_iterations == 100
 
     def test_no_double_injection_when_spec_exists(self) -> None:
         """已含 general-purpose spec（如热重载路径注入过）→ helper 按名去重，不重复注入。"""

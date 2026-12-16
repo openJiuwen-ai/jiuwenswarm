@@ -1844,6 +1844,11 @@ class TaskExecutionRail(DeepAgentRail):
             return False
         if max_iterations <= 0:
             return False
+        # Task loop 下 max_iterations 被覆盖为 sys.maxsize，真实上限是 hard limit，
+        # 这里与 LastIterationFinalizeRail 共用同一有效上限判定。
+        hard_limit = getattr(config, "max_iterations_hard_limit", None)
+        if isinstance(hard_limit, int) and hard_limit > 0:
+            max_iterations = min(max_iterations, hard_limit)
         return iteration >= max_iterations
 
     def _started_in_progress_tasks(self) -> list[tuple[str, dict[str, Any]]]:

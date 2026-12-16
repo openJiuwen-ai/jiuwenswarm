@@ -62,6 +62,22 @@ def _info(attr_name: str) -> _RailBuildInfo:
 
 
 # ---------------------------------------------------------------------------
+# general-purpose 上限解析：环境变量占位符展开后是字符串
+# ---------------------------------------------------------------------------
+
+
+def test_flash_general_agent_max_iterations_parses_placeholder_string():
+    """环境变量占位符展开成字符串时也要生效，冷/热路径一致。"""
+    adapter = JiuwenSwarmFlashAdapter.__new__(JiuwenSwarmFlashAdapter)
+    adapter._config_cache = {
+        "subagents": {"general_agent": {"enabled": True, "max_iterations": "37"}},
+    }
+
+    assert adapter._flash_general_agent_enabled() is True
+    assert adapter._flash_general_agent_max_iterations() == 37
+
+
+# ---------------------------------------------------------------------------
 # #1 disabled_tools_rail is protected under the keep-whitelist
 # ---------------------------------------------------------------------------
 

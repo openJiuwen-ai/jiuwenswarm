@@ -456,8 +456,14 @@ class LastIterationFinalizeRail(DeepAgentRail):
         agent = getattr(ctx, "agent", None)
         for holder in (getattr(agent, "_react_agent", None), agent):
             for attr in ("_config", "config"):
-                value = getattr(getattr(holder, attr, None), "max_iterations", None)
+                cfg = getattr(holder, attr, None)
+                value = getattr(cfg, "max_iterations", None)
                 if isinstance(value, int) and value > 0:
+                    # Task loop 下 max_iterations 被覆盖为 sys.maxsize，
+                    # 真实上限是 hard limit，这里取二者的有效值。
+                    ceiling = getattr(cfg, "max_iterations_hard_limit", None)
+                    if isinstance(ceiling, int) and ceiling > 0:
+                        return min(value, ceiling)
                     return value
         value = getattr(agent, "max_iterations", None)
         return value if isinstance(value, int) and value > 0 else None

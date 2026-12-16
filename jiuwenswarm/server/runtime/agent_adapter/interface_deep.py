@@ -1114,6 +1114,21 @@ def _log_prepared_session_result(
     )
 
 
+def _resolve_iteration_budget(config: dict[str, Any]) -> tuple[int, int | None]:
+    """主 agent 轮次预算：硬上限优先，避免存量 override 超过上限导致建实例失败。"""
+    max_iterations = parse_int(config.get("max_iterations"), 15)
+    hard_limit = parse_int(config.get("max_iterations_hard_limit"), None)
+    if hard_limit is not None and max_iterations > hard_limit:
+        logger.warning(
+            "[JiuWenSwarmDeepAdapter] max_iterations=%s exceeds "
+            "max_iterations_hard_limit=%s; clamping to the hard limit",
+            max_iterations,
+            hard_limit,
+        )
+        max_iterations = hard_limit
+    return max_iterations, hard_limit
+
+
 def _validate_call_goal_rail_contract(rails: list) -> None:
     """call_goal 门控 rail 执行序契约的显式校验（bugfix 留档 B_10）。
 
@@ -9946,6 +9961,18 @@ class JiuWenSwarmDeepAdapter:
             tool.card if hasattr(tool, "card") else tool for tool in (tool_cards or [])
         ]
         configured_subagents, should_add_general_agent = self._build_configured_subagents(model, config, config_base)
+        _subagents_cfg = config.get("subagents")
+        _general_subagent_cfg = (
+            _subagents_cfg.get("general_agent")
+            if isinstance(_subagents_cfg, dict)
+            else None
+        )
+        general_purpose_max_iterations = parse_int(
+            _general_subagent_cfg.get("max_iterations")
+            if isinstance(_general_subagent_cfg, dict)
+            else None,
+            None,
+        )
         # Hot reload uses configure(); factory inject does not run again.
         # Disabled tools are enforced by DisabledToolsRail on parent + inherited
         # onto general-purpose (stock agent-core copies non-SubagentRail rails);
@@ -9970,7 +9997,9 @@ class JiuWenSwarmDeepAdapter:
             skills=None,
             workspace=workspace_obj,
             sys_operation=self._sys_operation,
+            max_iterations=general_purpose_max_iterations,
         ) or None
+        _iteration_budget = _resolve_iteration_budget(config)
         return DeepAgentConfig(
             model=model,
             card=agent_card,
@@ -9982,7 +10011,8 @@ class JiuWenSwarmDeepAdapter:
             context_engine_config=_deep_agent_context_engine_config(config),
             kv_cache_affinity_config=_deep_agent_kv_cache_affinity_config(config, model),
             enable_task_loop=_resolve_enable_task_loop(config, config_base),
-            max_iterations=parse_int(config.get("max_iterations"), 15),
+            max_iterations=_iteration_budget[0],
+            max_iterations_hard_limit=_iteration_budget[1],
             subagents=configured_subagents,
             add_general_purpose_agent=should_add_general_agent,
             tools=normalized_tool_cards,
@@ -11071,6 +11101,13 @@ class JiuWenSwarmDeepAdapter:
                 should_enable_general_agent = should_add_general_agent and (
                     sub_mode == "plan" or (isinstance(mode, str) and mode.startswith("agent"))
                 )
+                _subagents_cfg = config.get("subagents")
+                _general_subagent_cfg = (
+                    _subagents_cfg.get("general_agent")
+                    if isinstance(_subagents_cfg, dict)
+                    else None
+                )
+                _iteration_budget = _resolve_iteration_budget(config)
                 from openjiuwen.extensions.observability.demand import (
                     get_trajectory_span_processor,
                 )
@@ -11088,7 +11125,14 @@ class JiuWenSwarmDeepAdapter:
                     rails=rails_list if rails_list else [],
                     enable_task_loop=_resolve_enable_task_loop(config, config_base),
                     add_general_purpose_agent=should_enable_general_agent,
-                    max_iterations=parse_int(config.get("max_iterations"), 15),
+                    general_purpose_max_iterations=parse_int(
+                        _general_subagent_cfg.get("max_iterations")
+                        if isinstance(_general_subagent_cfg, dict)
+                        else None,
+                        None,
+                    ),
+                    max_iterations=_iteration_budget[0],
+                    max_iterations_hard_limit=_iteration_budget[1],
                     workspace=self._build_agent_workspace(),
                     sys_operation=sys_operation,
                     language=self._resolve_runtime_language(),
