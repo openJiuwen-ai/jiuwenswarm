@@ -84,6 +84,12 @@ class SessionExecutionRegistry:
             self._commit_before_change(handle, SessionExecutionState.RUNNING)
             handle.state = SessionExecutionState.RUNNING
 
+    def resume_waiting_for_input(self, handle: SessionExecutionHandle) -> None:
+        """Commit the persistent owner's running state before the follow-up stream ends."""
+        if handle.state is SessionExecutionState.WAITING_FOR_INPUT:
+            self._commit_before_change(handle, SessionExecutionState.RUNNING)
+            handle.state = SessionExecutionState.RUNNING
+
     def mark_waiting_for_input(self, handle: SessionExecutionHandle) -> None:
         """Park a running persistent execution between Team rounds.
 

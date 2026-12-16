@@ -23,7 +23,7 @@ from jiuwenswarm.agents.harness.common.recommendation.llm_helpers import (
     extract_json_from_response,
     extract_output_text,
 )
-from jiuwenswarm.common.utils import (
+from jiuwenswarm.common.paths import (
     get_agent_workspace_dir,
     get_deepagent_user_md_path,
 )

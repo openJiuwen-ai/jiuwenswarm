@@ -258,8 +258,28 @@ datas += collect_data_files(
 )
 datas += collect_data_files("jiuwenswarm.common.i18n", includes=["catalog/*.yaml"])
 datas += collect_data_files("agent_gateway", include_py_files=False)
-# Portal HTML is read through importlib.resources and is not a Python import.
+# PromptRegistry and Portal read these resources through importlib.resources.
+memory_prompt_datas = collect_data_files("jiuwen_memory.construction", includes=["prompts.yaml"])
+if not memory_prompt_datas:
+    # Older SDKs read prompts from configuration only and ship no YAML.
+    from jiuwen_memory.construction.prompt_registry import PromptRegistry
+
+    if hasattr(PromptRegistry, "get_or_default"):
+        raise SystemExit("PyInstaller could not collect jiuwen_memory/construction/prompts.yaml")
+datas += memory_prompt_datas
 datas += collect_data_files("jiuwen_memory_entry.portal", include_py_files=False)
+# Host onboarding copies the shared skill from its physical package directory.
+memory_skill_datas = collect_data_files(
+    "jiuwen_memory_adapter.continuity", includes=["skills/jiuwen-memory/SKILL.md"],
+)
+if not memory_skill_datas:
+    raise SystemExit("PyInstaller could not collect the JiuwenMemory Agent skill")
+datas += memory_skill_datas
+# Local initialization reads this template from disk beside the frozen module.
+local_memory_datas = collect_data_files("jiuwen_memory_entry.local", includes=["service_template.yaml"])
+if not local_memory_datas:
+    raise SystemExit("PyInstaller could not collect the JiuwenMemory Local service template")
+datas += local_memory_datas
 # The HTTP entry adds core to sys.path and imports files such as config_loader by bare name.
 datas += collect_data_files("jiuwen_memory_entry.core", include_py_files=True, includes=["**/*.py"])
 # Gateway reads the product version from the frozen WorkSwarm distribution metadata.
@@ -432,6 +452,7 @@ if sys.platform == "win32":
         "win32con",
         "win32api",
         "win32file",
+        "win32timezone",  # GetFileInformationByHandle loads this when converting timestamps.
     ]
 
 # 排除不需要的模块以减小体积（pandas 为 pymilvus/openjiuwen 所需，不可排除）

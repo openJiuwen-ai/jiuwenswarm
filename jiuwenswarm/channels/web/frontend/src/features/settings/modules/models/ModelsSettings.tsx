@@ -16,6 +16,10 @@ import {
   type SettingsTabDefinition,
 } from '../../components';
 import { useSettingsServices } from '../../services/SettingsServicesProvider';
+import {
+  MODEL_LIST_RECOVERY_CODES,
+  MODEL_LIST_RECOVERY_DELAYS_MS,
+} from '../../../../services/modelCatalogRecovery';
 import { FreeModelsSettings } from './FreeModelsSettings';
 import { ModelDialog } from './ModelDialog';
 import { ModelGroupDialog } from './ModelGroupDialog';
@@ -51,11 +55,6 @@ const MODEL_REFRESH_MESSAGES = {
   failed: 'settingsPanel.models.refreshFailed',
   unavailable: 'settingsPanel.models.refreshUnavailable',
 } as const;
-
-const MODEL_LIST_RECOVERY_DELAYS_MS = [1000, 2000, 4000, 10000];
-const MODEL_LIST_RECOVERY_CODES = new Set([
-  'WORKER_CLOSED', 'WORKER_UNSTABLE', 'RUNTIME_WARMING', 'RUNTIME_FAILED', 'SERVICE_UNAVAILABLE',
-]);
 
 type ModelConfirmation =
   | { type: 'delete-model'; model: ModelEntry; message: string }

@@ -216,7 +216,8 @@ def main() -> None:
     sys.stdout.flush()
 
     try:
-        from jiuwenswarm.common.utils import get_user_workspace_dir, prepare_workspace
+        from jiuwenswarm.common.paths import get_user_workspace_dir
+        from jiuwenswarm.common.utils import prepare_workspace
         workspace = get_user_workspace_dir()
         config_path = workspace / "config" / "config.yaml"
         if not config_path.exists():

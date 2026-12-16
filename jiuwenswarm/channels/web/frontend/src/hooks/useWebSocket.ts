@@ -141,7 +141,7 @@ import {
   findOverlappingFileExecutionEvent,
   mergeFileDownloadItems,
 } from '../utils/fileDownloadDedup';
-import { buildExtensionSendPayload } from '../utils/enabledExtensions';
+import { buildExtensionSendPayload, disableUnavailableEnterprisePresets } from '../utils/enabledExtensions';
 import {
   clearMemberCompressionEntriesForSession,
   memberCompressionKey,
@@ -206,6 +206,8 @@ import { clearConversationPluginPanelTabs } from '../features/webui/react/plugin
 import { browserClientCapabilities } from '../features/webui/client/browserClient';
 import { dedupeSessionMetadataRequest, metadataRequestKey } from '../services/sessionMetadataDedup';
 import { isTeamRosterToolName } from './teamRosterTools';
+import { useOptionalWebUIAppContext } from '../features/webui/react/WebUIProvider';
+import { isTeamSessionOptionEnabled } from '../features/teamDispatch/sessionControl';
 
 import {
   memberToolCallFields,
@@ -1100,6 +1102,8 @@ const ARCHIVE_EVENT_REFRESH_DEBOUNCE_MS = 300;
 
 export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   useOrganizationEvents();
+  // The runtime of this page, provided by WebUIAppRoot around the app; absent without a WebUI host.
+  const webUIRuntime = useOptionalWebUIAppContext()?.runtime;
   const { t } = useTranslation();
   const {
     activeSessionId,
@@ -2654,7 +2658,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           ...(inputMode ? { input_mode: inputMode } : {}),
           ...resolvePlanEntryPayload(sessionId, outgoingMode),
           ...(requestMetadata ? { metadata: requestMetadata } : {}),
-          ...(outgoingMode.startsWith('team') && getSessionWorkMode(sessionId) === 'code' && sessionRt?.independentGitIdentity !== undefined
+          // 会话控制未开放的选项不下发，后端沿用会话持久化值或团队配置。
+          ...(outgoingMode.startsWith('team') && getSessionWorkMode(sessionId) === 'code'
+            && isTeamSessionOptionEnabled('gitIdentity') && sessionRt?.independentGitIdentity !== undefined
             ? { execution_settings: { independent_git_identity: sessionRt.independentGitIdentity } }
             : {}),
           // swarmflow 开关只在用户表态过（swarmflowTouched）时下发：未表态时
@@ -2678,11 +2684,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             ? { team_bootstrap_mode: sessionRt.teamBootstrapMode }
             : {}),
           // 人类成员（HITT）开关：同样只在显式值存在时下发。
-          ...(sessionRt?.teamEnableHitt !== undefined
+          ...(isTeamSessionOptionEnabled('hitt') && sessionRt?.teamEnableHitt !== undefined
             ? { team_enable_hitt: sessionRt.teamEnableHitt }
             : {}),
           // Leader harness：同样只在显式值存在时下发；团队建好后后端以持久化值为准。
-          ...(sessionRt?.teamLeaderHarness !== undefined
+          ...(isTeamSessionOptionEnabled('leaderHarness') && sessionRt?.teamLeaderHarness !== undefined
             ? { team_leader_harness: sessionRt.teamLeaderHarness }
             : {}),
         }, {
@@ -5574,6 +5580,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (deletedSessionId) {
           resetHostPanelSignals(deletedSessionId);
           clearPanelNavigationSession(deletedSessionId);
+          // Only a deleted conversation drops its instances from the runtime of this page; a disconnect
+          // keeps them until the service replays them.
+          webUIRuntime?.clearSession(deletedSessionId);
           clearConversationPluginPanelTabs(deletedSessionId);
           deleteSessionViewport(deletedSessionId);
           committedStateRevisionRef.current.delete(deletedSessionId);
@@ -5595,6 +5604,12 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
         usePlanStore.getState().setActive(sessionId, false);
+      }),
+      webClient.on('heartbeat.run.finished', ({ payload }) => {
+        const sessionId = getPayloadSessionId(payload);
+        if (sessionId && !shouldDropDuplicatedEvent('heartbeat.run.finished', payload)) {
+          window.dispatchEvent(new CustomEvent('heartbeat-list-refresh', { detail: { sessionId } }));
+        }
       }),
       webClient.on('chat.processing_status', ({ payload }) => {
         const diagnosticSessionId = getPayloadSessionId(payload);
@@ -6034,6 +6049,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           void reconcileAgentGroupBinding(sessionId);
         }
         if (shouldDropDuplicatedEvent('chat.error', payload)) return;
+        if (!isReplayedFrame(payload)) {
+          disableUnavailableEnterprisePresets(sessionId, payload);
+        }
         useChatStore.getState().clearMoaStatus(sessionId);
         useChatStore.getState().setThinking(sessionId, false);
         // 错误是本轮终态，思考段必须在此封口：MessageList 以 !closed 判定
@@ -6391,6 +6409,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           }
           if (shouldClearPermissionQuestionsForLifecycleEvent('cancel', resultPayload.success)) {
             useChatStore.getState().clearPermissionQuestions(sessionId);
+          }
+          if (resultPayload.cancellation_pending === true) {
+            // 取消已受理但执行仍在退出（#12412 权威状态投影）：不能置闲，
+            // 等真实终态（processing_status(false)/chat.final/chat.error）收敛。
+            return;
           }
           useChatStore.getState().setPaused(sessionId, false);
           useChatStore.getState().setProcessing(sessionId, false);
@@ -7161,6 +7184,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     shouldDropDuplicatedEvent,
     t,
     takeTeamMemberOutputEventId,
+    webUIRuntime,
   ]);
 
   useEffect(() => {

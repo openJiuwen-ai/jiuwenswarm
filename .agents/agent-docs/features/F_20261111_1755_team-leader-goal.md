@@ -34,7 +34,7 @@ designs:
 
 ## 依据与交付范围
 
-用户明确批准按 [D-20261111-1722-team-goal-config](../designs/active/D-20261111-1722-team-goal-config/design.md) 实施、测试并创建 Issue / PR。当前契约维护在 [S_01_team-goal-config](../specs/jiuwenswarm/agents/harness/team/S_01_team-goal-config.md)。本记录是该特性的首次实施记录，不替代其他开发记录。
+用户明确批准按 [D-20261111-1722-team-goal-config](../designs/active/D_20261111_1722_team-goal-config/design.md) 实施、测试并创建 Issue / PR。当前契约维护在 [S_01_team-goal-config](../specs/jiuwenswarm/agents/harness/team/S_01_team-goal-config.md)。本记录是该特性的首次实施记录，不替代其他开发记录。
 
 基线为 `c1d9e6ad8`；候选位于独立分支 `codex/team-leader-goal`，与原工作区尚未提交的 computer-use Swift 修复隔离。实现配置层 leader/member 策略、调度模式下 leader 布尔子开关、模式门控及阻塞终态。未增加 token 预算、成员前端控件、目标详情或暂停恢复接口。
 

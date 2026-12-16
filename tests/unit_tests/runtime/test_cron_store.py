@@ -1,12 +1,14 @@
 """Cron 任务更新与持久化的回归测试。"""
 
 import asyncio
+import json
 
 import pytest
 from agent_gateway.common.model_selection import ModelSelection
 from agent_gateway.runtime.cron.store import CronJobStore
 
 from jiuwenswarm.common.model_catalog import ModelCatalog
+from jiuwenswarm.runtime.cron.store import CronStoreDataError, FileCronJobStore
 from jiuwenswarm.server.runtime.model_routing_registry import ModelSelectionResolver
 
 
@@ -205,3 +207,75 @@ async def test_update_job_keeps_sticky_identity(tmp_path):
     assert saved.bot_id == "b1"
     assert saved.user_id == "u1"
     assert saved.created_at == created_at
+
+
+def _write_corrupt_store(path) -> str:
+    broken = '{"version": 1, "jobs": ['
+    path.write_text(broken, encoding="utf-8")
+    return broken
+
+
+async def test_create_job_refuses_to_overwrite_corrupt_store(tmp_path):
+    """存储读取失败时 create 必须报错，不能把原文件覆盖成只剩新任务。"""
+    path = tmp_path / "cron_jobs.json"
+    broken = _write_corrupt_store(path)
+    store = FileCronJobStore(path)
+
+    with pytest.raises(CronStoreDataError):
+        await store.create_job(
+            name="新任务",
+            cron_expr="0 0 9 * * ? *",
+            timezone="Asia/Shanghai",
+            description="提醒",
+            targets="web",
+        )
+
+    assert path.read_text(encoding="utf-8") == broken
+
+
+async def test_update_and_delete_refuse_to_wipe_corrupt_store(tmp_path):
+    path = tmp_path / "cron_jobs.json"
+    broken = _write_corrupt_store(path)
+    store = FileCronJobStore(path)
+
+    with pytest.raises(CronStoreDataError):
+        await store.update_job("job-1", {"name": "改名"})
+    with pytest.raises(CronStoreDataError):
+        await store.delete_job("job-1")
+
+    assert path.read_text(encoding="utf-8") == broken
+
+
+async def test_empty_store_file_is_rejected_on_mutation(tmp_path):
+    """空文件同样视为不可安全读取，变更操作不得把它当作空库继续写。"""
+    path = tmp_path / "cron_jobs.json"
+    path.write_text("", encoding="utf-8")
+    store = FileCronJobStore(path)
+
+    with pytest.raises(CronStoreDataError):
+        await store.create_job(
+            name="新任务",
+            cron_expr="0 0 9 * * ? *",
+            timezone="Asia/Shanghai",
+            description="提醒",
+            targets="web",
+        )
+
+    assert path.read_text(encoding="utf-8") == ""
+
+
+async def test_create_job_keeps_existing_jobs_with_valid_store(tmp_path):
+    path = tmp_path / "cron_jobs.json"
+    path.write_text(json.dumps({"version": 1, "jobs": []}), encoding="utf-8")
+    store = FileCronJobStore(path)
+
+    job = await store.create_job(
+        name="新任务",
+        cron_expr="0 0 9 * * ? *",
+        timezone="Asia/Shanghai",
+        description="提醒",
+        targets="web",
+    )
+
+    saved = await FileCronJobStore(path).get_job(job.id)
+    assert saved is not None

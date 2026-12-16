@@ -665,16 +665,16 @@ class HeartbeatSchedulerService:
         error: str | None = None,
         pause_schedule: bool = False,
         consume_queue: bool = True,
-        before_queue: Callable[[], Awaitable[None]] | None = None,
+        before_queue: Callable[[bool], Awaitable[None]] | None = None,
     ) -> bool:
-        """Complete the exact run reported by the AgentServer execution owner."""
+        """Complete the exact run and report whether it committed before promoting queued work."""
         job = await self._store.get_job(job_id)
         if job is None:
             return False
         if job.run_state.current_run_id != run_id:
             self._active_runs.pop(run_id, None)
             if before_queue is not None:
-                await before_queue()
+                await before_queue(False)
             if consume_queue and job.run_state.current_run_id is None:
                 if job.run_state.queued_run_id is not None and not job.is_terminal():
                     await self._consume_queued_run(job.id)
@@ -716,7 +716,7 @@ class HeartbeatSchedulerService:
         )
         self._active_runs.pop(run_id, None)
         if before_queue is not None:
-            await before_queue()
+            await before_queue(matched)
         if not matched or finished.is_terminal() or not consume_queue:
             return matched
         await self._consume_queued_run(job.id)

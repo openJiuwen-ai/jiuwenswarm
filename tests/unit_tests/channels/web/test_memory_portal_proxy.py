@@ -105,9 +105,24 @@ def test_portal_page_and_browser_credentials_use_the_current_loopback_listener(t
         assert not {"Authorization", "X-API-Key", "X-Org-Id", "X-Forwarded-Host"}.intersection(forwarded)
 
 
+@pytest.mark.parametrize("path", ["/portal/assets/app.js", "/portal/task_memory.js", "/portal/task_memory.css"])
+def test_portal_runtime_assets_use_the_current_loopback_listener(tmp_path, path):
+    seen = []
+    with serve(upstream(seen)) as target, serve(partial(_SpaStaticHandler, directory=str(tmp_path))) as web:
+        endpoints.publish_portal_endpoint(target)
+        status, _, _ = request(web, path, method="GET")
+        assert status == 200
+    assert [item[0] for item in seen] == [path]
+
+
 @pytest.mark.parametrize("path,method,headers,status", [
     ("/portal/api/launch", "POST", {}, 404),
+    ("/portal/.", "GET", {}, 404),
+    ("/portal/..", "GET", {}, 404),
+    ("/portal/assets/.", "GET", {}, 404),
+    ("/portal/assets/..", "GET", {}, 404),
     ("/portal/assets/../index.html", "GET", {}, 404),
+    ("/portal/runtime/../index.html", "GET", {}, 404),
     ("/v1/add", "GET", {}, 405),
     ("/v1/add", "POST", {"Origin": "http://other.example"}, 403),
     ("/v1/add", "POST", {"Origin": "null"}, 403),
@@ -268,7 +283,9 @@ def test_endpoint_replacement_retries_are_bounded_and_preserve_previous_record(m
             endpoints.publish_portal_endpoint(8237)
         assert previous.path.read_text() == old_record
     else:
-        endpoints.publish_portal_endpoint(8237)
+        current = endpoints.publish_portal_endpoint(8237)
+        assert not previous.is_current()
+        assert current.is_current()
         assert endpoints.read_portal_port() == 8237
         previous.remove()
         assert endpoints.read_portal_port() == 8237

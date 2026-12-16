@@ -39,7 +39,7 @@ from pathlib import Path
 from threading import RLock
 from typing import Iterable, Optional
 
-from jiuwenswarm.common.utils import logger
+from jiuwenswarm.common.paths import logger
 
 # ---------------------------------------------------------------------------
 # Discovery configuration

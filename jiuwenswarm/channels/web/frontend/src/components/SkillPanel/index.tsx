@@ -600,7 +600,11 @@ export function SkillPanel({
                   })
                 : `${data.detail || t('skills.errors.installFailed')}\n${t('skills.overwriteConfirm')}`;
             const overwrite = window.confirm(confirmText);
-            if (!overwrite) return;
+            if (!overwrite) {
+              // 同上：confirm 被浏览器拦截时静默返回 false，这里补可见反馈。
+              showMessage('info', t('skills.messages.overwriteCancelled'));
+              return;
+            }
             force = true;
             continue;
           }
@@ -1023,7 +1027,12 @@ export function SkillPanel({
             const overwrite = confirmOverwrite
               ? await confirmOverwrite(confirmMessage)
               : window.confirm(confirmMessage);
-            if (!overwrite) return;
+            if (!overwrite) {
+              // 浏览器拦截重复 confirm 时会静默返回 false，必须给出可见反馈，
+              // 避免“无成功也无失败”的静默卡死（改自真实故障复盘）。
+              showMessage('info', t('skills.messages.overwriteCancelled'));
+              return;
+            }
             data = await doImport(true);
           } else {
             throw error;
@@ -1946,8 +1955,13 @@ export function SkillPanel({
 
   const enterpriseSourceTabLabel = useCallback(
     (source: SourceDescriptor) => {
+      const configured = (source.display_name || '').trim();
+      // 工厂在未下发 display_name 时回落成 SwarmSkillHub，这时仍用产品文案。
+      const builtinFallback =
+        source.source_id === 'swarmskillhub' && configured === 'SwarmSkillHub';
+      if (configured && !builtinFallback) return configured;
       if (source.source_id === 'swarmskillhub') return t('skills.swarmskills.title');
-      return source.display_name || source.source_id;
+      return source.source_id;
     },
     [t],
   );

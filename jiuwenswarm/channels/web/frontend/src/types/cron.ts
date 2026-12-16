@@ -61,6 +61,8 @@ export interface CronTaskUI {
   timezone: string;
   /** 提前唤醒秒数：在计划推送时间前启动 Agent；0 表示到点执行 */
   wakeOffsetSeconds: number;
+  /** 执行超时秒数，对应后端 CronJob.timeout_seconds；null 表示用后端默认 3600 */
+  timeoutSeconds: number | null;
   enabled: boolean;
   expired: boolean;
   deliveryChannel: string;

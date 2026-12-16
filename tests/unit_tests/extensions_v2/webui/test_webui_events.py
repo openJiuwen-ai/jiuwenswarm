@@ -126,6 +126,8 @@ async def test_event_for_static_node_is_rejected_without_raising():
 @pytest.mark.parametrize("root", [
     RenderNode("Input", {"value": 1}), RenderNode("Input", {"maxLength": 1, "value": "😀"}),
     RenderNode("Input", {"maxLength": True}), RenderNode("Box", {"padding": "xl"}),
+    RenderNode("Checkbox", {"label": "Option"}, events={"ui.click": {"id": "toggle"}}),
+    RenderNode("Checkbox", {"label": "Option"}, children=(RenderNode("Text", {"value": "extra"}),)),
     RenderNode("Text", {"value": None}), RenderNode("Switch", {"checked": None}),
     RenderNode("Select", {"options": [{"value": "x", "label": "A"}, {"value": 1, "label": "B"}]}),
     RenderNode("Slider", {"step": 3}), RenderNode("Slider", {"value": float("nan")}),
@@ -331,6 +333,8 @@ async def test_registry_keeps_delivered_event_declarations_after_plugin_mutation
     ("Input", {"readOnly": True}, "ui.change", {"value": "x", "isComposing": False}, False),
     ("Input", {"readOnly": True}, "ui.click", {"value": "x"}, True),
     ("Input", {"disabled": True}, "ui.click", {"value": "x"}, False),
+    ("Checkbox", {"checked": False}, "ui.change", {"checked": True}, True),
+    ("Checkbox", {"label": "Option", "disabled": True}, "ui.change", {"checked": True}, False),
     ("Switch", {}, "ui.change", {"checked": False}, True),
     ("Switch", {}, "ui.change", {"checked": 0}, False),
     ("Switch", {"loading": True}, "ui.change", {"checked": True}, False),
@@ -390,7 +394,7 @@ async def test_valid_handler_can_replace_and_reply_and_old_revision_is_rejected(
 
 
 def test_component_event_catalog_excludes_deferred_features():
-    assert len(COMPONENT_RULES) == 21
+    assert len(COMPONENT_RULES) == 22
     assert {"Avatar", "FileTree", "FilePreview", "Dropdown"} <= COMPONENT_RULES.keys()
     assert {name for rule in COMPONENT_RULES.values() for name in rule.get("events", {})} <= UPSTREAM_EVENTS
 

@@ -21,7 +21,10 @@ from typing import Any, TYPE_CHECKING
 from agent_gateway.common.session_message import SESSION_MESSAGE_ORIGIN
 
 from jiuwenswarm.common.stage_timer import async_stage
-from jiuwenswarm.common.utils import get_agent_sessions_dir, get_agent_workspace_dir
+from jiuwenswarm.common.paths import (
+    get_agent_sessions_dir,
+    get_agent_workspace_dir,
+)
 from jiuwenswarm.server.runtime.session import lifecycle as lc
 from jiuwenswarm.server.runtime.session.history_io import run_history_io
 from jiuwenswarm.server.runtime.session.history_replay import (
@@ -33,6 +36,7 @@ from jiuwenswarm.server.runtime.session.history_replay import (
 from jiuwenswarm.server.runtime.session.recovery_budget import LegacyGroupLimit, LegacyLimitSource
 from jiuwenswarm.server.runtime.session.session_history import (
     flush_history_writes,
+    flush_pending_writes,
     get_read_history_path,
     history_exists,
     load_history_records,
@@ -1720,6 +1724,10 @@ async def warmup_session_context(
     ``history_snapshot`` is an optional request-local pre-read. Reuse requires
     the same owner, lifecycle generation, cutoff and unchanged history file;
     otherwise this function keeps its original on-disk read and filtering.
+
+    Restoration waits for previously queued history writes with the writer's
+    bounded barrier. A timeout raises HistoryReplayError before selecting a
+    checkpoint, pre-read snapshot or disk history; live contexts skip this wait.
     """
     react_agent = getattr(deep_agent, "react_agent", None)
     if react_agent is None:
@@ -1739,6 +1747,12 @@ async def warmup_session_context(
     if existing_context is not None and existing_context.get_messages() and not refresh_existing:
         # 内存上下文已存在（进程未重启 / 已 warmup / rewind 重建过）
         return True
+
+    if not await run_history_io(flush_pending_writes):
+        raise HistoryReplayError(
+            "Timed out waiting for queued history writes; retry after the writer recovers",
+            code="HISTORY_RESTORE_WRITE_TIMEOUT",
+        )
 
     from jiuwenswarm.server.runtime.session.context_snapshot import has_checkpoint_reference, restore_checkpoint_context
     from jiuwenswarm.server.runtime.session.recovery_budget import admit_context_recovery

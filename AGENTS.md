@@ -157,7 +157,7 @@ MODULES.yaml 只定义模块标识、名称、职责、parent 与必要的跨仓
 逻辑关联和代码范围在源文档 modules/files 中维护，不从目录推断所属模块。
 M 固定使用 `architecture/<模块父链>/overview.md` 和 `architecture.md`，不进入 D 生命周期。
 总索引每篇文档只列一次，展示逻辑模块、代码路径及来源和文档的映射；分类索引保留原有分组。
-旧声明优先复用带固定 Git 来源的 LEGACY_MODULE_MAP.yaml，明确标注历史登记映射；未覆盖或有歧义时保留待映射。
+旧声明优先复用带固定 Git 来源的 DOCUMENT_MODULE_MAP.yaml，明确标注历史登记映射；未覆盖或有歧义时保留待映射。
 源文档原声明不改，不补造当前代码归属；不额外生成每模块 INDEX.md。
 已核实的文档级关联和辅助/治理范围的不适用结论写入过渡映射的 documents，限定具体路径与原声明，保留代码路径；源文档指纹变化后重新核对。
 企业专属职责统一关联 enterprise 下的逻辑子模块；混合文档通过 documents.associations 叠加企业关联，保留原公共关联。

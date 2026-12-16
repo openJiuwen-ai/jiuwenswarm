@@ -33,7 +33,14 @@ from jiuwenswarm.common.team_leader_harness import NATIVE_LEADER_HARNESS, config
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.common.team_goal_config import leader_goal_enabled
-from jiuwenswarm.common.utils import get_config_file, get_env_file
+from jiuwenswarm.common.paths import (
+    get_config_file,
+    get_env_file,
+)
+from jiuwenswarm.common.team_session_control import (
+    TEAM_SESSION_CONTROL_DEFAULTS,
+    flatten_team_session_control_for_config_panel,
+)
 from jiuwenswarm.common.kv_cache_affinity_config import get_affinity_status
 from jiuwenswarm.server.control.a2ui_config import get_a2ui_config
 from jiuwenswarm.server.control.responses import build_error_response
@@ -610,6 +617,10 @@ def get_panel() -> dict[str, Any]:
         payload["comfyui_workflow_enabled"] = _bool_text(
             experimental_cfg.get("comfyui_workflow_enabled"), False
         )
+        payload["acp_session_sidebar_enabled"] = _bool_text(
+            experimental_cfg.get("acp_session_sidebar_enabled"), False
+        )
+        payload.update(flatten_team_session_control_for_config_panel(raw))
         payload["progressive_tool_optimize"] = _bool_text(
             raw.get("progressive_tool_optimize"), False
         )
@@ -732,6 +743,7 @@ def get_panel() -> dict[str, Any]:
         payload.setdefault("task_full_duplex_enabled", "false")
         payload.setdefault("task_asr_enabled", "false")
         payload.setdefault("comfyui_workflow_enabled", "false")
+        payload.setdefault("acp_session_sidebar_enabled", "false")
         payload.setdefault("progressive_tool_optimize", "false")
         payload.setdefault("swarmflow_enabled", "false")
         # Enterprise deployments deny when the panel failed before the gate
@@ -749,6 +761,8 @@ def get_panel() -> dict[str, Any]:
         payload.setdefault("team_member_subtasks_enabled", "false")
         payload.setdefault("team_code_todo_reminder_disabled", "false")
         payload.setdefault("team_leader_goal_enabled", "false")
+        for key, default in TEAM_SESSION_CONTROL_DEFAULTS.items():
+            payload.setdefault(key, "true" if default else "false")
         payload.setdefault("free_search_ddg_enabled", "false")
         payload.setdefault("free_search_bing_enabled", "false")
         payload.setdefault("topic_recommendation_enabled", "false")

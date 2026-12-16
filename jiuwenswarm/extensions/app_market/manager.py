@@ -16,12 +16,13 @@ from typing import Any, Callable
 from html.parser import HTMLParser
 from urllib.parse import quote
 
+from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.enterprise.edition import is_enterprise
 
 from .app_ai_roles import load_ai_role_groups
 from .app_icon import read_local_app_icon
 from .app_market.market_service import MarketService
-from .app_market.models import AppManifest, normalize_app_version
+from .app_market.models import AppInstance, AppManifest, normalize_app_version
 from .app_market.run_consent import RunConsentStore
 from .app_market.storage import MarketStorage
 from .editor_sessions import AppEditorSessions, CoreRequest, EditorSessionError
@@ -188,13 +189,33 @@ def _get_app_icon(app: AppManifest) -> str:
     return ""
 
 
+def _busy_npc_session_id(
+    session: dict[str, Any],
+    project_id: str,
+    started: float,
+    ended: float,
+    is_busy: Callable[[str], bool],
+) -> str | None:
+    """Pick an NPC session created while the app was live whose turn is still busy."""
+    if session.get("npc_session") is not True or session.get("project_id") != project_id:
+        return None
+    if not started <= session.get("created_at", 0) < ended:
+        return None
+    sid = session.get("session_id")
+    if not sid or not is_busy(sid):
+        return None
+    return sid
+
+
 class AppMarketManager:
     """适配 MarketService 到 WS 方法处理器格式."""
 
-    def __init__(self, data_dir: str) -> None:
+    def __init__(self, data_dir: str, is_session_busy: Callable[[str], bool] | None = None) -> None:
         self._service = MarketService(data_dir)
         self._data_dir = data_dir
         self._recovery_tasks = {}
+        self._npc_watchers: dict[str, asyncio.Task] = {}
+        self._is_session_busy = is_session_busy
         self._resources = AppServiceResources()
         self._system_resources = SystemResources()
         self._resources_lock = asyncio.Lock()
@@ -621,6 +642,7 @@ class AppMarketManager:
             instance = await self._service.start_app(app_id, owner_id=owner_id)
         if instance is None or instance.state != "running":
             return None
+        self._start_npc_watcher(manifest, instance, project_request)
         url, web_url = self._instance_urls(instance.app_id, instance.port)
         return {
             "instance_id": instance.instance_id,
@@ -631,6 +653,64 @@ class AppMarketManager:
             "url": url,
             "web_url": web_url,
         }
+
+    def _start_npc_watcher(
+        self,
+        manifest: AppManifest | None,
+        instance: AppInstance,
+        project_request: CoreRequest | None,
+    ) -> None:
+        """Watch NPC sessions for live app instances bound to a project."""
+        if manifest is None or not manifest.project_id or not instance.pid:
+            return
+        if project_request is None or self._is_session_busy is None:
+            return
+        if instance.instance_id in self._npc_watchers:
+            return
+        self._npc_watchers[instance.instance_id] = asyncio.create_task(
+            self._watch_npc_sessions(instance, manifest.project_id, project_request, self._is_session_busy)
+        )
+
+    async def _watch_npc_sessions(
+        self, instance: AppInstance, project_id: str, request: CoreRequest, is_busy: Callable[[str], bool],
+    ) -> None:
+        """Stop active NPC turns even when the app exits without a shutdown callback."""
+        try:
+            while instance.pid and self._service.is_process_alive(instance.pid):
+                await asyncio.sleep(2)
+            started = datetime.fromisoformat(instance.created_at).timestamp()
+            ended = time.time()
+            for other in self._service.list_instances():
+                if other.owner_id != instance.owner_id or other.instance_id == instance.instance_id:
+                    continue
+                if other.app_id == instance.app_id:
+                    # A replacement may have started before the exit was observed.
+                    if other.created_at > instance.created_at:
+                        ended = min(ended, datetime.fromisoformat(other.created_at).timestamp())
+                elif other.state != "stopped":
+                    # Shared projects cannot identify which live app owns an NPC.
+                    app = self._service.get_app(other.app_id)
+                    if app and app.project_id == project_id:
+                        return
+            ok, payload = await request(ReqMethod.PROJECT_GET_SESSIONS, {"project_id": project_id})
+            if not ok:
+                logger.warning("Cannot list NPC sessions for instance %s", instance.instance_id)
+                return
+            for session in payload.get("sessions", []):
+                sid = _busy_npc_session_id(session, project_id, started, ended, is_busy)
+                if sid is None:
+                    continue
+                try:
+                    ok, result = await request(ReqMethod.CHAT_CANCEL, {"session_id": sid, "intent": "cancel"})
+                except Exception:
+                    logger.exception("Failed to cancel NPC session %s", sid)
+                    continue
+                if not ok or result.get("success") is False:
+                    logger.warning("Failed to cancel NPC session %s", sid)
+        except Exception:
+            logger.exception("NPC cleanup failed for instance %s", instance.instance_id)
+        finally:
+            self._npc_watchers.pop(instance.instance_id, None)
 
     def _require_run_consent(
         self,
@@ -1300,3 +1380,8 @@ class AppMarketManager:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         await self._service.shutdown()
+        if self._npc_watchers:
+            _, pending = await asyncio.wait(self._npc_watchers.values(), timeout=5)
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)

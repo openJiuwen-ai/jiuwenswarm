@@ -16,20 +16,29 @@ _NET_ACTIONS = frozenset({"allow", "deny"})
 _FALSE_STRINGS = frozenset({"false", "0", "no", "off"})
 
 
+def permission_rail_required(permissions: object) -> bool:
+    """Keep tool policy mounted while any always-on components are configured."""
+    if not isinstance(permissions, dict):
+        return False
+    components = permissions.get("always_on_components")
+    return bool(permissions.get("enabled")) or (
+        isinstance(components, list) and any(isinstance(name, str) and name.strip() for name in components)
+    )
+
+
 def _package_builtin_rules_enabled(layer: dict[str, Any]) -> bool:
-    """Global-only host fact. Missing / invalid defaults to True."""
-    try:
-        from openjiuwen.harness.security.permission_engine.toolguard.builtin_rules import (
-            package_builtin_rules_enabled,
-        )
-    except ImportError:
-        value = layer.get("package_builtin_rules")
-        if isinstance(value, bool):
-            return value
-        if isinstance(value, str) and value.strip().lower() in _FALSE_STRINGS:
-            return False
-        return True
-    return package_builtin_rules_enabled(layer)
+    """Global-only host fact. Missing / invalid defaults to True (develop parity).
+
+    d2 裁决后本函数只做宿主侧配置事实读取（不再依赖引擎实现）：布尔与
+    false 字符串关、其余缺省开，与 develop compose 的缺省语义一致；shield
+    的包规则内联/合并由各组件 configure 消化，宿主只负责把键显式写入。
+    """
+    value = layer.get("package_builtin_rules")
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.strip().lower() in _FALSE_STRINGS:
+        return False
+    return True
 
 
 def _as_dict(value: Any) -> dict[str, Any]:
@@ -101,37 +110,6 @@ def _merge_list_of_dicts(*layers: list[Any]) -> list[dict[str, Any]]:
             if isinstance(item, dict):
                 out.append(deepcopy(item))
     return out
-
-
-def _apply_product_p1_rule_actions(
-    rules: list[dict[str, Any]],
-    *,
-    permission_mode: Any = None,
-) -> list[dict[str, Any]]:
-    """Fill host rules missing ``action`` via severity + ``permission_mode``.
-
-    Catalog builtins already carry YAML default action; this only fills host
-    rules. Mapping lives in agent-core ``severity_to_action`` (required by the
-    openjiuwen pin); ImportError must surface rather than silently widen.
-    """
-    from openjiuwen.harness.security.permission_engine.toolguard.severity_mapping import (
-        severity_to_action,
-    )
-
-    filled: list[dict[str, Any]] = []
-    for rule in rules:
-        if not isinstance(rule, dict):
-            continue
-        item = deepcopy(rule)
-        action = item.get("action")
-        if isinstance(action, str) and action.strip():
-            filled.append(item)
-            continue
-        mapped = severity_to_action(item.get("severity"), permission_mode)
-        if mapped:
-            item["action"] = mapped
-        filled.append(item)
-    return filled
 
 
 def _net_action(raw: Any) -> str | None:
@@ -318,10 +296,11 @@ def compose_host_effective_permissions(
         out["allow_tools"] = allow_tools
         if "enabled" not in out:
             out["enabled"] = False
-        out["rules"] = _apply_product_p1_rule_actions(
-            _merge_list_of_dicts(g.get("rules"), u.get("rules"), s.get("rules")),
-            permission_mode=out.get("permission_mode"),
-        )
+        # develop 引擎按真值语义接受 YAML 的 enabled: 1；shield 引擎构造时要求
+        # 布尔（engine.py "config 'enabled' must be a boolean"）。宿主合成出口
+        # 统一收敛为 bool，保持"非零即开"的 develop 等价判定。
+        out["enabled"] = bool(out["enabled"])
+        out["rules"] = _merge_list_of_dicts(g.get("rules"), u.get("rules"), s.get("rules"))
         out["approval_overrides"] = _merge_list_of_dicts(
             g.get("approval_overrides"),
             u.get("approval_overrides"),
@@ -354,24 +333,17 @@ def compose_host_effective_permissions(
         # Host facts：User / Session 不得覆盖 shell 工具名单 / 包内 builtin_rules
         out.pop("categories", None)
         out["categories"] = {"shell": shell_tool_names()}
-        use_package = _package_builtin_rules_enabled(g)
-        out["package_builtin_rules"] = use_package
-        if not use_package:
-            return out
-
-        from openjiuwen.harness.security.permission_engine.fileguard.sensitive_paths import (
-            merge_package_sensitive_paths,
-        )
-        from openjiuwen.harness.security.permission_engine.netguard.net_urls import (
-            merge_package_net_urls,
-        )
-        from openjiuwen.harness.security.permission_engine.toolguard.builtin_rules import (
-            inline_package_command_rules,
-        )
-
-        return merge_package_net_urls(
-            merge_package_sensitive_paths(inline_package_command_rules(out))
-        )
+        out["package_builtin_rules"] = _package_builtin_rules_enabled(g)
+        # shield 差异对齐（G2 记录）：develop 无 CommandAllowlist 组件；shield 在
+        # 键缺失时启用内置命令白名单并对外命令 DENY（比 develop 严）。显式关，
+        # 保持判定结果与 develop 等价；显式配置仍可开启。
+        out.setdefault("shell_allowlist", None)
+        # d2 裁决：包命令规则内联、包级 sensitive_paths / net_urls 合并由 shield
+        # 各组件 configure 消化（读 package_builtin_rules 开关），宿主不再预合并。
+        # undetermined_shell_guard 不在此写键：合成对全部渠道生效，而该组件只应
+        # 由 process_cli 渠道打开——由 ProcessCliPermissionInterruptRail 的
+        # update_config 对本渠道的每次发布强制注入（L6 双轨合并）。
+        return out
     except Exception as exc:
         enabled = bool(_as_dict(global_permissions).get("enabled"))
         logger.exception("[permissions.compose] failed: %s", exc)

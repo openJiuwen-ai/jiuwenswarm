@@ -702,6 +702,102 @@ def legacy_team_metadata(monkeypatch):
     return metadata
 
 
+@pytest.fixture
+def unstarted_group(monkeypatch, legacy_team_metadata):
+    from openjiuwen.core.session.checkpointer import CheckpointerFactory
+
+    from jiuwenswarm.server.runtime import group_metadata
+
+    metadata = legacy_team_metadata
+    metadata.update(type="group_chat", user_id="owner", round_id=0, message_count=4)
+    group = dict(session_id="group", team_name="old-team", user_id="owner", channel_id="web", status="ready")
+    monkeypatch.setattr(group_metadata, "read_group", lambda sid: group if sid == "group" else None)
+    checkpointer = SimpleNamespace(session_exists=AsyncMock(return_value=False))
+    monkeypatch.setattr(CheckpointerFactory, "get_checkpointer", lambda: checkpointer)
+    return metadata, group
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("profile", ["default", "automatic", "full_access"])
+async def test_unstarted_group_keeps_permission_intent_on_first_send_and_retry(monkeypatch, unstarted_group, profile):
+    from jiuwenswarm.agents.harness.team.team_manager import get_team_manager, reset_team_manager
+    from jiuwenswarm.common import config
+
+    metadata, _group = unstarted_group
+    intent = {"profile": profile, "revision": 0}
+    metadata["permission_selection"] = dict(intent)
+    monkeypatch.setattr(config, "get_config", lambda: {"permissions": {"enabled": True, "mode": "manual"}})
+    reset_team_manager()
+    manager = get_team_manager("web")
+    received = []
+
+    async def execute(request, inputs, _agent):
+        received.append(inputs["_host_permission_selection"])
+        state = manager.get_smart_permission_session(request.session_id)
+        if profile == "automatic":
+            assert state is not None and not state.recover_checkpoints
+        else:
+            assert state is None
+        yield AgentResponseChunk(request_id=request.request_id, channel_id="web", is_complete=True)
+
+    monkeypatch.setattr(team_helpers, "_process_team_message_stream_with_design", execute)
+    try:
+        assert await team_helpers.resolve_team_permission_selection("group", manager, bound_only=True) is None
+        for rid in ("first", "retry"):
+            turn = UserTurn("hello", "web", "en", {}, origin_kind=HOST_USER_ORIGIN_EXTERNAL)
+            request = AgentRequest(request_id=rid, channel_id="web", session_id="group",
+                                   params={"mode": "team.work.normal", "type": "group_chat"})
+            async for _ in team_helpers.process_team_message_stream(
+                request, {"query": turn.render(), TEAM_USER_TURN_KEY: turn}, None,
+            ):
+                pass
+        assert received == [intent, intent]
+        assert metadata["permission_selection"] == intent
+    finally:
+        reset_team_manager()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("sid", "metadata_changes", "group_changes"),
+    [
+        ("group", {"type": "team"}, {}),
+        ("unknown", {}, {}),
+        ("group", {}, {"team_name": "other-team"}),
+        ("group", {}, {"user_id": "other-owner"}),
+        ("group", {}, {"channel_id": "other-channel"}),
+        ("group", {}, {"session_id": "other-session"}),
+        ("group", {}, {"status": "deleting"}),
+        ("group", {"round_id": 1}, {}),
+        ("group", {"permission_selection": {"profile": "automatic", "revision": 1}}, {}),
+    ],
+)
+async def test_missing_checkpoint_still_blocks_unverified_team(
+    unstarted_group, sid, metadata_changes, group_changes,
+):
+    metadata, group = unstarted_group
+    metadata.update(metadata_changes)
+    group.update(group_changes)
+    with pytest.raises(RuntimeError, match="team_permission_checkpoint_missing"):
+        await team_helpers.resolve_team_permission_selection(sid, None)
+
+
+@pytest.mark.anyio
+async def test_existing_group_checkpoint_takes_priority_over_initial_selection(monkeypatch, unstarted_group):
+    from openjiuwen.agent_teams.runtime import metadata as core_metadata
+    from openjiuwen.core.session.checkpointer import CheckpointerFactory
+
+    checkpoint = SimpleNamespace(pre_run=AsyncMock())
+    monkeypatch.setattr(CheckpointerFactory, "get_checkpointer", lambda: SimpleNamespace(
+        session_exists=AsyncMock(return_value=True),
+    ))
+    monkeypatch.setattr(team_helpers, "create_agent_team_session", lambda **_k: checkpoint)
+    monkeypatch.setattr(core_metadata, "read_team_namespace", lambda *_args: {})
+    with pytest.raises(RuntimeError, match="team_permission_spec_invalid"):
+        await team_helpers.resolve_team_permission_selection("group", None)
+    checkpoint.pre_run.assert_awaited_once()
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize("legacy_selection", [None, {"profile": "automatic", "revision": 4}])
 async def test_old_team_effective_selection_is_confirmed_only_once(legacy_team_metadata, legacy_selection):

@@ -16,7 +16,7 @@ from jiuwenswarm.agents.harness.common.tools import (
     tool,
 )
 
-from jiuwenswarm.common.utils import get_agent_workspace_dir
+from jiuwenswarm.common.paths import get_agent_workspace_dir
 
 logger = logging.getLogger(__name__)
 

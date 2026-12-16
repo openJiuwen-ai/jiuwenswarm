@@ -151,7 +151,7 @@ Gateway 根据宿主 `execution.status` 判断执行成功或进入工具等待�
 ### 事件流返回规则
 
 - **成功流**。完整的 HTTP 200 SSE 响应以一个 `RUN_STARTED` 开始，以一个 `RUN_FINISHED` 结束。中间可以有文本事件、应用工具事件或两者都有；文本消息和工具调用不存在时，相应事件组省略。
-- **文本顺序**。文本消息按 `TEXT_MESSAGE_START`、零个或多个 `TEXT_MESSAGE_CONTENT`、`TEXT_MESSAGE_END` 的顺序发送。该消息所有事件使用相同的 `messageId`。客户端按到达顺序拼接内容增量。有文本和工具调用时，文本消息在工具调用事件之前结束。
+- **文本顺序**。文本消息按 `TEXT_MESSAGE_START`、零个或多个 `TEXT_MESSAGE_CONTENT`、`TEXT_MESSAGE_END` 的顺序发送。该消息所有事件使用相同的 `messageId`。同一运行内，主任务的正文和后续任务的可见补充按到达顺序拼接。即使模型一次性返回完整回答，应用也可以立即展示正文。纯文本运行成功时，文本消息在宿主确认完成后结束；有客户端工具调用时，文本消息在首个工具调用事件之前结束。
 - **工具顺序**。每个应用工具调用按 `TOOL_CALL_START`、`TOOL_CALL_ARGS`、`TOOL_CALL_END` 的顺序发送。参数按 `toolCallId` 收集并解析为对象。`TOOL_CALL_START.parentMessageId` 是该轮 assistant 消息的 ID；有文本时与其 `messageId` 相同，纯工具调用时也用它作为 assistant 历史消息 ID。批次中的调用顺序由 `RUN_FINISHED.outcome.pendingToolCallIds` 保持。
 - **请求 ID 回显**。`RUN_STARTED` 和 `RUN_FINISHED` 的 `threadId`、`runId` 必须与本次请求一致。`RUN_STARTED.protocolVersion` 固定为 `"1.0"`，即使请求省略了版本字段。
 - **终态与成功判断**。`RUN_FINISHED` 的 `outcome.type` 为 `"success"`，其待执行 ID 列表与本轮已发出的工具调用 ID 一一对应且顺序相同。空列表表示当前没有待执行的应用工具。客户端收到终态前不得把文本结束或连接关闭当作运行成功。

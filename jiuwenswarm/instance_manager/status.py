@@ -112,7 +112,7 @@ def get_default_instance_status() -> InstanceStatus:
     Returns:
         InstanceStatus for default instance
     """
-    from jiuwenswarm.common.utils import get_user_workspace_dir
+    from jiuwenswarm.common.paths import get_user_workspace_dir
 
     workspace = get_user_workspace_dir()
     ports = default_instance_ports()

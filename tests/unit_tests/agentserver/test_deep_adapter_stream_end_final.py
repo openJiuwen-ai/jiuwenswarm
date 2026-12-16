@@ -538,3 +538,48 @@ async def test_pause_on_tool_call_records_one_final_per_text_segment(monkeypatch
         if r.get("event_type") == "chat.final" and str(r.get("content") or "").strip()
     ]
     assert finals == ["我先读取。"]
+
+
+@pytest.fixture(params=["sdk", "dict"])
+def retry_then_answer(request):
+    retry = {"type": "llm_output", "payload": {
+        "retrying": True, "attempt": 1, "max_attempts": 10,
+        "content": "[Retry 1/10] ReadTimeout: waited 45s\nprivate diagnostic",
+    }}
+    answer = SimpleNamespace(type="llm_output", payload={"content": "Recovered"})
+    return [SimpleNamespace(**retry) if request.param == "sdk" else retry, answer]
+
+
+async def test_retry_notice_stays_out_of_streamed_answer_and_final(monkeypatch, retry_then_answer):
+    events = await _run_stream(_adapter_ready(monkeypatch), retry_then_answer)
+
+    notices = [event for event in events if event.get("notice_type") == "model_retry"]
+    assert len(notices) == 1
+    assert notices[0]["event_type"] == "chat.notice"
+    assert "private diagnostic" not in str(events)
+    assert [event["content"] for event in events if event.get("event_type") == "chat.final"] == ["Recovered"]
+
+
+async def test_retry_stays_out_of_nonstreaming_answer(monkeypatch, retry_then_answer):
+    adapter = _adapter_ready(monkeypatch)
+    _install_stream(adapter, retry_then_answer)
+    request = _chat_request()
+    request.is_stream = False
+
+    result = await adapter.process_message_impl(request, {"query": "你好"})
+
+    assert result.ok
+    assert result.payload["content"] == "Recovered"
+
+
+async def test_nonstreaming_failure_does_not_return_raw_dict_diagnostics(monkeypatch):
+    adapter = _adapter_ready(monkeypatch)
+    payload = {"type": "task_failed", "data": [{"text": "ReadTimeout: Bearer secret"}]}
+    _install_stream(adapter, [{"type": "controller_output", "payload": payload}])
+    request = _chat_request()
+    request.is_stream = False
+
+    result = await adapter.process_message_impl(request, {"query": "你好"})
+
+    assert not result.ok
+    assert result.payload["error"] == "ReadTimeout"

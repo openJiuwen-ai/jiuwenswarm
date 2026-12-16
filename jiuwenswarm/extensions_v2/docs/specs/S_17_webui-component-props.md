@@ -3,7 +3,7 @@
 | 项目 | 约定 |
 | --- | --- |
 | 维护范围 | 插件侧声明、AgentServer / Gateway 后端校验、Web 前端校验与渲染 |
-| 最近修订 | 2026-12-01 |
+| 最近修订 | 2026-12-16 |
 | 适用协议 | `webui-tree`，`schema_version=1`；本文件修订不等于自动升级 wire 版本 |
 | 相关设计与验证记录 | [F_01 组件目录与渲染适配](../../../channels/web/frontend/src/features/webui/docs/features/F_01_antd-components.md) |
 | 相邻行为契约 | [S_01 组件运行与交互](../../../channels/web/frontend/src/features/webui/docs/specs/S_01_components.md) |
@@ -13,7 +13,7 @@ Ant Design 文档、示例插件、前后端规则表和已经安装的插件副
 后端负责最终拒绝非法输入，但“后端负责校验”不代表后端可以脱离本文件修改契约。
 
 当前字段表覆盖前端组件目录（包括 Icon、Form、Form.Item、MediaSurface、FileImport、ApplicationSurface）。
-AgentServer 支持其中的 21 个组件；Gateway 使用独立校验器，支持 Form / Form.Item、MediaSurface、FileImport、Button.form、
+AgentServer 支持其中的 22 个组件；Gateway 使用独立校验器，支持 Form / Form.Item、MediaSurface、FileImport、Button.form、
 Box 扩展布局、Input.autoComplete、Image.fit、Dropdown 富菜单及 ApplicationSurface，暂不支持独立 Icon 节点和 Dropdown.icon。
 Gateway 与 AgentServer 共同支持的属性使用相同名称和语义；宿主支持范围不同不代表可以恢复旧版 Button、Text 或 Avatar 属性。
 本文是人工维护的规范，当前没有从本文自动生成规则的能力。修改本文后，开发者或编码代理必须按第 7 章完成实现、调用方和验证同步；只改本文不代表运行行为已经改变。
@@ -97,7 +97,7 @@ Tabs 隐藏页签的节点也计入整树预算。更小的组件字段限制优
 | Form | 必须非空 | Gateway 页面使用；仅包含 Form.Item，不允许嵌套 Form |
 | Form.Item | 必须一个 | Gateway 页面使用；必须位于 Form 内，仅包含一个不声明上行事件的 Input |
 | MediaSurface | 不允许 | Gateway 应用背景使用；只能作为树根 |
-| ApplicationSurface | 不允许 | Gateway 应用形态使用；只能作为 application.presentation 的树根 |
+| ApplicationSurface | 不允许 | Gateway 应用形态与 WebUI 域（浏览器里运行的页内包）使用；只能作为 application.presentation 的树根 |
 | Tabs | 不允许 | 内容必须放在 items[].children |
 | 其余已实现组件 | 不允许 | 包括 Button、Text、Iframe、文件组件和媒体组件 |
 
@@ -119,6 +119,8 @@ MediaSurface 只能作为 Gateway 槽位 `application.background`、`application
 显示条件与每次 replace 一起完整替换，省略即移除之前的条件；后端快照、下行预算、失败回滚均包含它。客户端按实例身份保存，不按标题或包内槽位猜测实例。宿主依据该条件控制外层展示：right 对应 Tab，普通槽位对应实例容器；内部组件不感知此条件。隐藏移除容器和浏览上下文，保留运行时实例和后台观测。当前选中项隐藏后回到已有原生页签，重新开启不自动选中，也不改变用户手动关闭页签的状态。设置开关可独立保留，不自动隐藏同包所有贡献。
 
 已隐藏的源或目标不能产生打开面板请求。存储读取失败由实例错误边界呈现，不当作关闭偏好。客户端偏好控制显示统一使用实例级 visible_when；Box 和 Iframe 均不接受 visibleWhen 属性，也不保留组件级显示偏好的别名。Box.visibleFrom 继续按响应式断点控制子树活动状态。
+
+在浏览器里运行的页内包通过 `ops.ui.render({ root, target?, visibleWhen })` 传入同一个 PreferenceBinding，字段名为 `visibleWhen`；校验规则与上表相同，命名空间取目标所属的包。`target` 与 `visibleWhen` 可以单独或同时给出；`clear` 请求只接受 `mode` 与可选的 `target`，携带 `visibleWhen` 或 `root` 时整次请求被拒绝，已有帧保持不变。页内实例的登记、名额与清理规则见 [WebUI 插件交互](../webui/README.md#用-opsuirender-增删实例)。
 
 ### 2.5 右侧面板的阶段唤起条件
 
@@ -662,19 +664,19 @@ Gateway 仅支持展示型触发子树，不接受 icon。展示子树和菜单 
 [Gateway 应用级设置页规约 S_10](../../../gateway/extensions_v2/docs/specs/S_10_application-settings.md) 第 6 节；
 上传进度与错误提示是宿主行为，不是 props。
 
-### 4.26 ApplicationSurface（Gateway）
+### 4.26 ApplicationSurface（Gateway 应用形态与页内包）
 
 | 属性 | 类型 | 必填 | 默认值 | 含义 |
 | --- | --- | --- | --- | --- |
 | `title` | LocalizedText | 是 | — | 形态入口及窗口无障碍名称；每种语言去空白非空、最多 200 UTF-8 字节 |
-| `src` | string | 是 | — | 当前包、当前激活代次的受管 HTML 素材地址；仅允许 `/extension-assets/` 路径 |
+| `src` | string | 是 | — | 当前包、当前激活代次的受管 HTML 素材地址；只允许本包发布的页面：服务端为本包发布的 `/extension-assets/` 路径，或随本包发布到前端的页面地址，两类插件用同一条规则 |
 | `mode` | `desktop` / `overlay` | 否 | `desktop` | desktop 使用透明原生窗口；overlay 使用应用内悬浮容器，浏览器与桌面客户端均可使用 |
 | `autoStart` | boolean | 否 | `false` | 实例挂载后按 mode 直接显示，不进入形态切换菜单；desktop 仍要求桌面客户端 |
 | `width` | integer，160..960 | 否 | 360 | 初始承载容器宽度，CSS px |
 | `height` | integer，120..960 | 否 | 440 | 初始承载容器高度，CSS px |
 | `config` | JSON 对象 | 否 | `{}` | 插件自有展示配置；只接受有限、可序列化 JSON，最多 16 KiB |
 
-只能作为 Gateway `application.presentation` 的根，不接受 children 或上行 events。
+只能作为 `application.presentation` 的树根，Gateway 应用形态与页内包均可使用；不接受 children 或上行 events。
 页面运行在不具备同源身份的脚本沙箱中，布局、素材映射、动画及展示状态由插件负责。
 宿主提供会话数据和限定动作，协议见独立 agent-gateway 仓库的 [S_11](https://gitcode.com/openJiuwen/agent-gateway/blob/develop/agent_gateway/extensions_v2/docs/specs/S_11_application-presentation.md)。
 
@@ -690,6 +692,17 @@ desktop 页面可通过形态协议申请通用窗口过渡。宿主仅提供当
 该能力不增加组件 props，消息、生命周期与限制统一由上述形态协议定义。
 该组件不在 AgentServer 提供；既有 Iframe、MediaSurface 的接口不变。
 
+### 4.27 Checkbox（页内插件与 AgentServer）
+
+| 属性 | 类型 | 必填 | 默认值 | 说明 |
+| --- | --- | --- | --- | --- |
+| `label` | LocalizedText | 否 | — | 显示在复选框旁的文字，省略时只显示复选框 |
+| `checked` | boolean | 否 | — | 提供时由插件控制，省略时由 AntD 维护本次挂载的选中状态 |
+| `disabled` | boolean | 否 | — | 为 true 时禁用 |
+
+叶子节点。点击标签与操作复选框效果相同。受控时插件通过重绘更新选中状态，未绑定事件时仍可聚焦。
+不使用 Switch 的偏好存储。Gateway 插件本轮未接入。
+
 ## 5. 事件、状态与错误
 
 **P-05：事件名放在节点的 events，不是 props。** 只有下表列出的组件事件可以绑定；其余组件不得声明事件。
@@ -701,6 +714,7 @@ desktop 页面可通过形态协议申请通用窗口过渡。宿主仅提供当
 | Input | ui.click | value: string（必填） | 当前编辑值；readOnly 仍允许 click |
 | Input | ui.change | value: string、isComposing: boolean（均必填） | readOnly 禁止；maxLength 按 UTF-16 长度检查；组合输入期间标识为 true |
 | Input | ui.press_enter | value: string（必填） | readOnly 和输入法组合期间不派发 |
+| Checkbox | ui.change | checked: boolean（必填） | 仅用户操作且已绑定时发送新值，禁用、断连或重绘不发送 |
 | Switch | ui.click、ui.change | checked: boolean（必填） | loading / disabled 禁止；初始化不派发 |
 | Select | ui.select | value: OptionValue（必填） | 本次单个选项；普通模式不得选择禁用项；tags 允许非空新字符串 |
 | Select | ui.change | value: Selection（必填） | 整体选择；检查 mode、重复值和 maxCount；清为 null 需 allowClear；初始禁用值可保留但不能通过事件新增 |
@@ -765,6 +779,7 @@ desktop 页面可通过形态协议申请通用窗口过渡。宿主仅提供当
 | Text | basic.ts | webuiText：文案、语义色与排版 | 工作台文字、Token Weather、Tabs / Divider 内容 |
 | Button | basic.ts | webuiButton：标签、图标、链接、loading、点击 | 侧栏入口、任务入口、聊天头部、轮次用量与操作、登录 / 登出视图 |
 | Input | input.ts | webuiInput：编辑、输入法组合、Enter | 插件输入与参数编辑 |
+| Checkbox | [共享规则](../../../resources/extensions_v2/webui/components/checkbox.json) | webuiCheckbox：标签、选中状态与 change | 页内插件、AgentServer |
 | Switch | switch.ts | webuiSwitch：开关状态与 click / change | 插件设置与工作台切换 |
 | Select | select.ts | webuiSelect：选择、tags、搜索与清空 | 插件选项与整体选择更新 |
 | TreeSelect | treeSelect.ts | webuiTreeSelect：树形选择 / 勾选 | 分层选项、节点权限与展开 |
@@ -784,9 +799,9 @@ desktop 页面可通过形态协议申请通用窗口过渡。宿主仅提供当
 | Icon | icon.ts | webuiIcon：白名单、尺寸与无障碍 | 独立装饰 / 语义图标 |
 | MediaSurface | mediaSurface.ts | webuiMediaSurface：图片、视频、沙箱页面、封面回退与消息协议 | 外观插件的应用背景 |
 | FileImport | fileImport.ts | webuiFileImport：系统文件选择、经导入凭据上传、进度与错误提示 | 外观插件导入主题与恢复备份 |
-| ApplicationSurface | applicationSurface.ts | webuiApplicationSurface 与 presentation：原生形态入口、受控会话桥接与沙箱 | Gateway 应用形态插件 |
+| ApplicationSurface | applicationSurface.ts | webuiApplicationSurface 与 presentation：原生形态入口、受控会话桥接与沙箱 | Gateway 应用形态插件、WebUI 域页内包 |
 
-上述规则文件均位于前端 catalog/components，适配器目录均位于 renderer/adapters。
+除 Checkbox 的共享规则外，上述规则文件均位于前端 catalog/components，适配器目录均位于 renderer/adapters。
 修改专用根组件 title、生命周期或布局时，要同时核对这些入口；修改某个普通文案字段不要求重写网关和所有宿主。
 
 ### 6.3 页面宿主与全部槽位
@@ -805,7 +820,7 @@ desktop 页面可通过形态协议申请通用窗口过渡。宿主仅提供当
 | 扩展设置（Gateway 包经共享目录，S_18） | [usePluginSettings.tsx](../../../channels/web/frontend/src/features/settings/registry/usePluginSettings.tsx) | 插件菜单按 location 合成，例如排在“扩展”之后；表单组件、FileImport、共享布局与滚动 |
 | 应用背景：application.background（Gateway） | [WebUIAppRoot.tsx](../../../channels/web/frontend/src/features/webui/react/WebUIAppRoot.tsx)、[WebUIBackgroundHost.tsx](../../../channels/web/frontend/src/features/webui/react/WebUIBackgroundHost.tsx) | MediaSurface 根、全窗口底层、不接收输入、宿主策略 |
 | 启动开场：application.splash（Gateway） | [WebUISplashGate.tsx](../../../channels/web/frontend/src/features/webui/react/WebUISplashGate.tsx)、[splash/](../../../channels/web/frontend/src/features/webui/splash) | MediaSurface 根、开场层、时限与跳过、登录入口推迟 |
-| 应用形态：application.presentation（Gateway） | [presentation/](../../../channels/web/frontend/src/features/webui/presentation)、[Electron](../../../channels/desktop/electron/application_presentation.cjs) | ApplicationSurface 根、会话状态与动作、透明窗口、插件释放后恢复 |
+| 应用形态：application.presentation（Gateway 应用形态、WebUI 域页内包） | [presentation/](../../../channels/web/frontend/src/features/webui/presentation)、[Electron](../../../channels/desktop/electron/application_presentation.cjs) | ApplicationSurface 根、会话状态与动作、透明窗口、插件释放后恢复 |
 
 普通槽位通过 [WebUIHost.tsx](../../../channels/web/frontend/src/features/webui/react/WebUIHost.tsx) 挂载实例；
 右侧页签由 useWebUIPanels 管理，二者共用 WebUIInstanceView 和运行时的挂载租约。

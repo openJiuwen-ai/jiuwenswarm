@@ -67,7 +67,11 @@ class EventForwarder:
         try:
             async with lock:
                 acquired = time.monotonic()
-                delivered = await send_wire_payload(target_ws, payload)
+                send_frame = getattr(target_ws, "send_e2a_frame", None)
+                if send_frame is not None:
+                    delivered = await send_frame(payload)
+                else:
+                    delivered = await send_wire_payload(target_ws, payload)
                 streaming = bool(payload.get("is_stream") or payload.get("is_complete") is not None)
                 if not delivered or not streaming or payload.get("is_complete") is True:
                     log = logger.info if delivered else logger.warning

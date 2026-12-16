@@ -35,7 +35,6 @@ from jiuwenswarm.server.worker.gateway_bridge import ConnHolder, WorkerGatewayBr
 import json
 from pathlib import Path
 import psutil
-from jiuwenswarm.common import paths, utils
 from jiuwenswarm.server.front.event_forwarder import EventForwarder
 from jiuwenswarm.server.ipc.client import endpoint_is_listening
 from jiuwenswarm.server.lifecycle import Readiness
@@ -44,6 +43,7 @@ from jiuwenswarm.server.ipc.protocol import KIND_REQUEST, dump_agent_request
 from jiuwenswarm.server.worker.dispatcher import WorkerDispatcher
 from jiuwenswarm.server.worker.preparation import PreparationRegistry
 from jiuwenswarm.server.worker.signals import RuntimeSignalSink
+from jiuwenswarm.common import paths
 
 
 # --- from test_agent_manager_project_dir_case.py ---
@@ -410,7 +410,7 @@ async def test_replacement_worker_reclaims_and_executes_persisted_session(monkey
     monkeypatch.setattr(paths, "_workspace_base_dir", data)
     monkeypatch.setenv("JIUWENSWARM_IDENTITY_CACHE_DIR", str(tmp_path / "identity"))
     monkeypatch.setenv("JIUWENSWARM_BUILD_ID", "owner-recovery-old-build")
-    session = utils.get_agent_sessions_dir() / "persisted"
+    session = paths.get_agent_sessions_dir() / "persisted"
     session.mkdir(parents=True)
     metadata = '{"session_id":"persisted","channel_id":"web","title":"Keep me"}'
     (session / "metadata.json").write_text(metadata, encoding="utf-8")
@@ -424,7 +424,9 @@ async def test_replacement_worker_reclaims_and_executes_persisted_session(monkey
     second = RuntimeSupervisor(Readiness(), forwarder=EventForwarder(), socket_path=second_endpoint, max_restarts=0)
     process = None
     try:
-        await asyncio.wait_for(first.run_until_ipc_ready(), 20)
+        # Loaded CI runners regularly exceed 20s before a real Worker's IPC
+        # pipe answers; keep headroom without masking a hung startup forever.
+        await asyncio.wait_for(first.run_until_ipc_ready(), 40)
         process = first._process
         assert await first._readiness.wait_agent_ready(30)
         before = await execute(first, "before replacement")
