@@ -67,6 +67,7 @@ from jiuwenswarm.agents.harness.code.rails.code_agent_mode_rail import exit_plan
 from jiuwenswarm.common.log_preview import DEFAULT_PREVIEW_MAX_CHARS, preview_text
 from jiuwenswarm.common.permission_mode import read_permission_selection
 from jiuwenswarm.common.paths import get_agent_skills_dir
+from jiuwenswarm.common.model_error_messages import is_rejected_model_api_key
 from jiuwenswarm.common.utils import mask_sensitive
 from jiuwenswarm.common.config import (
     coerce_config_bool,
@@ -8224,6 +8225,16 @@ async def _consume_stream_with_query(
                     )
                     continue
                 elif parsed.get("event_type") == "chat.error":
+                    error = parsed.get("error")
+                    if isinstance(error, str) and is_rejected_model_api_key(error):
+                        logger.warning(
+                            "[TeamStream] Model API key rejected (HTTP 401, SDK 181001) "
+                            "session_id=%s round_id=%s",
+                            session_id,
+                            round_id,
+                        )
+                        parsed["detail_key"] = "chat.modelApiKeyRejected"
+                        parsed["error"] = "The model provider rejected the API key."
                     await _deliver(parsed)
                     if is_leader:
                         await _deliver(
