@@ -23,6 +23,7 @@ from openjiuwen.harness.rails.context_engineer.context_processor_rail import Con
 from openjiuwen.harness.schema.build_context import BuildContext
 from openjiuwen.harness.schema.deep_agent_spec import ModelSpec, SysOperationSpec
 from openjiuwen.harness.tools import BashTool, ReadFileTool, SkillTool
+from openjiuwen.harness.tools.filesystem import EditFileTool, GlobTool, GrepTool, WriteFileTool
 
 from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import build_permission_rail
 from jiuwenswarm.agents.harness.common.rails.permissions.auto_config import is_auto_permission_enabled
@@ -73,7 +74,7 @@ def _normalize_session_id(session_id: str | None) -> str:
 def _build_session_tools(operation: Any, get_skills: Any) -> list[Any]:
     """Build the Minimal tool set.
 
-    Evaluation mode keeps only the bash/read pair: the skill tool belongs to
+    Evaluation mode keeps the file and shell tools: the skill tool belongs to
     the skill library, which unattended dataset runs do not use.
 
     Args:
@@ -85,6 +86,12 @@ def _build_session_tools(operation: Any, get_skills: Any) -> list[Any]:
     tools[0].card.description = BASH_DESCRIPTION
     tools[1].card.description = READ_FILE_DESCRIPTION
     tools[1].card.input_params["properties"]["limit"]["description"] = READ_FILE_LIMIT_DESCRIPTION
+    tools.extend([
+        EditFileTool(operation, language="en"),
+        GrepTool(operation, language="en"),
+        GlobTool(operation, language="en"),
+        WriteFileTool(operation, language="en"),
+    ])
     if not is_eval_mode():
         skill_tool = SkillTool(operation, get_skills=get_skills, language="en")
         skill_tool.card.description = SKILL_TOOL_DESCRIPTION
@@ -323,7 +330,7 @@ class MinimalAdapter:
         if is_eval_mode() and hasattr(config, "enable_iteration_checkpoint"):
             config = config.model_copy(update={"enable_iteration_checkpoint": False})
         # Compression remains active; optional recall tools/instructions would
-        # exceed this profile's three tools and one-sentence system prompt.
+        # exceed this profile's explicit tools and one-sentence system prompt.
         return config.model_copy(update={
             "enable_reload": False,
             "compression_recall_config": config.compression_recall_config.model_copy(update={"enabled": False}),

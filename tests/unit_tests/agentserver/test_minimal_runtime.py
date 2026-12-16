@@ -29,7 +29,7 @@ from jiuwenswarm.common.schema.message import ReqMethod
 
 @contextmanager
 def local_model(tool_path: Path | None = None, *, tool_name="read_file", tool_args=None, tool_batch=None,
-                reviewer_reply=None, tool_call_at=1):
+                reviewer_reply=None, tool_call_at=1, tool_sequence=None):
     calls = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -39,14 +39,19 @@ def local_model(tool_path: Path | None = None, *, tool_name="read_file", tool_ar
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             calls.append(body)
-            if (tool_path is not None or tool_batch is not None) and len(calls) == tool_call_at:
+            batch = None
+            if tool_sequence is not None and len(calls) <= len(tool_sequence):
+                batch = tool_sequence[len(calls) - 1]
+            elif (tool_path is not None or tool_batch is not None) and len(calls) == tool_call_at:
                 batch = tool_batch if tool_batch is not None else [{
                     "name": tool_name, "arguments": tool_args or {
                         "file_path": str(tool_path), "offset": 1, "limit": 1,
                     },
                 }]
+            if batch is not None:
                 delta = {"role": "assistant", "tool_calls": [{
-                    "index": index, "id": "read-probe" if len(batch) == 1 else f"probe-{index}",
+                    "index": index, "id": (f"sequence-{len(calls)}-{index}" if tool_sequence is not None
+                                           else "read-probe" if len(batch) == 1 else f"probe-{index}"),
                     "type": "function", "function": {"name": item["name"],
                     "arguments": json.dumps(item["arguments"])},
                 } for index, item in enumerate(batch)]}
@@ -202,7 +207,7 @@ async def test_minimal_history_and_compression_survive_reload(sdk, monkeypatch, 
             assert "<memory_block_dialogue>" in str(last["messages"])
             assert "SECOND_TURN_MARKER" in str(last["messages"])
             assert [m["content"] for m in last["messages"] if m["role"] == "system"] == [SYSTEM_PROMPT]
-            assert len(last["tools"]) == 3
+            assert len(last["tools"]) == 7
         finally:
             await adapter.cleanup()
 
@@ -303,7 +308,7 @@ async def test_minimal_cold_session_restore_keeps_history(sdk, monkeypatch, tmp_
             await restored.process_message_impl(request(sid), {"query": "RESTORE_SECOND_TURN"})
             assert "RESTORE_FIRST_TURN" in str(calls[-1]["messages"])
             assert "RESTORE_SECOND_TURN" in str(calls[-1]["messages"])
-            assert len(calls[-1]["tools"]) == 3
+            assert len(calls[-1]["tools"]) == 7
         finally:
             await restored.cleanup()
 
@@ -368,7 +373,7 @@ async def test_minimal_model_switch_keeps_prompt_tools_and_compression(
                 assert not adapter.has_session_runtime(sid)
                 assert calls[-1]["model"] == "minimal-second"
                 assert "before switch" not in str(calls[-1]["messages"])
-                assert {tool["function"]["name"] for tool in calls[-1]["tools"]} == {"bash", "read_file"}
+                assert {tool["function"]["name"] for tool in calls[-1]["tools"]} == {"bash", "read_file", "edit_file", "grep", "glob", "write_file"}
                 assert target.read_text().strip() == "switched"
                 return
             state = adapter._sessions[sid]
@@ -390,7 +395,7 @@ async def test_minimal_model_switch_keeps_prompt_tools_and_compression(
             assert calls[-1]["model"] == "minimal-second"
             assert "before switch" in str(calls[-1]["messages"])
             assert [m["content"] for m in calls[-1]["messages"] if m["role"] == "system"] == [SYSTEM_PROMPT]
-            expected_tools = {"bash", "read_file", "skill_tool"}
+            expected_tools = {"bash", "read_file", "edit_file", "grep", "glob", "write_file", "skill_tool"}
             assert {tool["function"]["name"] for tool in calls[-1]["tools"]} == expected_tools
             switched = [call for call in calls if call["model"] == "minimal-second"]
             assert len(switched) == 2
@@ -427,6 +432,10 @@ async def test_minimal_tool_schemas_match_sdk(sdk, monkeypatch, tmp_path):
             state = adapter._sessions[req.session_id]
             expected = [minimal.BashTool(state.operation, language="en"),
                         minimal.ReadFileTool(state.operation, language="en", enable_image_multimodal=True),
+                        minimal.EditFileTool(state.operation, language="en"),
+                        minimal.GrepTool(state.operation, language="en"),
+                        minimal.GlobTool(state.operation, language="en"),
+                        minimal.WriteFileTool(state.operation, language="en"),
                         minimal.SkillTool(state.operation, get_skills=adapter._skills, language="en")]
             actual = {tool["function"]["name"]: tool["function"] for tool in calls[0]["tools"]}
             for tool in expected:
@@ -449,9 +458,10 @@ async def test_minimal_tool_schemas_match_sdk(sdk, monkeypatch, tmp_path):
                 assert parameters == tool.card.input_params
             assert "run_in_background" in actual["bash"]["parameters"]["properties"]
             description = actual["bash"]["description"]
-            for unavailable in ("edit_file", "write_file", "grep tool", "glob tool", "read_file/grep/glob"):
-                assert unavailable not in description
-            assert "use bash for file discovery, content search, file edits" in description.lower()
+            assert len(actual) == len(calls[0]["tools"]) == 7
+            for available in ("edit_file", "write_file", "grep", "glob"):
+                assert available in description
+            assert "Use bash for builds, tests, git commands" in description
             assert "Use read_file for bounded text and image reads" in description
             assert "Run focused tests first" in description
             assert "avoid long sleeps" in description
@@ -491,7 +501,7 @@ async def test_minimal_real_request_tools_skill_order_and_absolute_lines(sdk, mo
             first = calls[0]
             systems = [m["content"] for m in first["messages"] if m["role"] == "system"]
             assert systems == [SYSTEM_PROMPT]
-            assert {t["function"]["name"] for t in first["tools"]} == {"bash", "read_file", "skill_tool"}
+            assert {t["function"]["name"] for t in first["tools"]} == {"bash", "read_file", "edit_file", "grep", "glob", "write_file", "skill_tool"}
             users = [m for m in first["messages"] if m["role"] == "user"]
             assert "Read the selected line." in str(users[-2]["content"])
             assert "<skill>" in str(users[-1]["content"])
@@ -941,3 +951,88 @@ async def test_eval_parallel_turns_keep_tools_and_context_private(sdk, monkeypat
             assert not adapter.has_session_runtime()
         finally:
             await adapter.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("eval_mode", [True, False])
+@pytest.mark.parametrize("tool_name", [
+    "edit_file", "write_file", "glob",
+    pytest.param("grep", marks=pytest.mark.xfail(
+        os.name == "nt", strict=True,
+        reason="Pinned Core 6b080b3e quotes the rg executable without PowerShell's call operator",
+    )),
+])
+async def test_normal_file_tools_execute_through_model(sdk, monkeypatch, tmp_path, eval_mode, tool_name):
+    monkeypatch.setenv("JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY", "1" if eval_mode else "0")
+    target = tmp_path / "probe.py"
+    target.write_text("NEEDLE = 'before'\n", encoding="utf-8")
+    created = tmp_path / "created.py"
+    arguments = {
+        "edit_file": {"file_path": str(target), "old_string": "'before'", "new_string": "'after'"},
+        "write_file": {"file_path": str(created), "content": "CREATED = True\n"},
+        "grep": {"pattern": "NEEDLE", "path": str(tmp_path)},
+        "glob": {"pattern": "*.py", "path": str(tmp_path)},
+    }
+    sequence = []
+    if tool_name == "edit_file":
+        sequence.append([{"name": "read_file", "arguments": {"file_path": str(target)}}])
+    sequence.append([{"name": tool_name, "arguments": arguments[tool_name]}])
+    with local_model(tool_sequence=sequence) as (url, calls):
+        adapter = await adapter_for(monkeypatch, tmp_path, url)
+        req = request()
+        try:
+            result = await adapter.process_message_impl(req, {"query": "Inspect or update the probe file."})
+            assert result.ok
+            assert len(calls) == len(sequence) + 1
+            expected = {"bash", "read_file", "edit_file", "write_file", "grep", "glob"}
+            if not eval_mode:
+                expected.add("skill_tool")
+            for call in calls:
+                names = [tool["function"]["name"] for tool in call["tools"]]
+                assert set(names) == expected and len(names) == len(expected)
+            results = [m for m in calls[-1]["messages"] if m["role"] == "tool"]
+            if tool_name == "edit_file":
+                assert target.read_text(encoding="utf-8") == "NEEDLE = 'after'\n"
+            elif tool_name == "write_file":
+                assert created.read_text(encoding="utf-8") == "CREATED = True\n"
+            elif tool_name == "grep":
+                assert "NEEDLE" in str(results)
+            else:
+                assert "probe.py" in str(results)
+            if eval_mode:
+                assert not adapter.has_session_runtime(req.session_id)
+        finally:
+            await adapter.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool_name", ["edit_file", "write_file"])
+@pytest.mark.parametrize("permission_mode", ["manual", "auto"])
+async def test_normal_denied_file_tools_preserve_file(sdk, monkeypatch, tmp_path, tool_name, permission_mode):
+    monkeypatch.setenv("JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY", "0")
+    target = tmp_path / "protected.txt"
+    target.write_text("UNCHANGED\n", encoding="utf-8")
+    args = {"file_path": str(target), "content": "CHANGED\n"}
+    if tool_name == "edit_file":
+        args = {"file_path": str(target), "old_string": "UNCHANGED", "new_string": "CHANGED"}
+    with local_model(target, tool_name=tool_name, tool_args=args) as (url, calls):
+        adapter = await adapter_for(monkeypatch, tmp_path, url, permissions={
+            "enabled": True, "mode": permission_mode, "tools": {tool_name: "deny"},
+        })
+        try:
+            await adapter.process_message_impl(request(), {"query": "Change the protected file."})
+            assert target.read_text(encoding="utf-8") == "UNCHANGED\n"
+            results = [m for m in calls[-1]["messages"] if m["role"] == "tool"]
+            assert results
+            assert "denied" in str(results).lower() or "permission" in str(results).lower()
+        finally:
+            await adapter.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell fallback")
+@pytest.mark.parametrize("eval_mode", [True, False])
+async def test_normal_grep_powershell_fallback(sdk, monkeypatch, tmp_path, eval_mode):
+    from openjiuwen.harness.tools import filesystem
+    monkeypatch.setattr(filesystem, "resolve_rg_binary", lambda: None)
+    await test_normal_file_tools_execute_through_model(sdk, monkeypatch, tmp_path, eval_mode, "grep")
