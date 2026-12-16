@@ -88,6 +88,21 @@ from jiuwenswarm.server.runtime.skill.archive_store import (
     version_content_dir,
     write_skillhub_first_install_index,
 )
+from jiuwenswarm.server.runtime.skill.skilldev.state_utils import (
+    get_registered_skill_names,
+    get_skill_enabled,
+    get_state_file,
+    list_disabled_skills,
+    list_execution_disabled_skills,
+    normalize_local_skills,
+    normalize_skill_configs,
+    remove_skill_config,
+    set_skill_enabled,
+)
+from jiuwenswarm.server.runtime.skill.source_registry import (
+    SourceRegistry,
+    SourceRegistryError,
+)
 from jiuwenswarm.server.runtime.skill.skill_files import (
     DEFAULT_TEXT_PREVIEW_MAX_BYTES,
     SkillFilesError,
@@ -884,19 +899,6 @@ _KNOWLEDGE_SKILL_MISSING_SKILL_MD = {
 }
 
 
-from jiuwenswarm.server.runtime.skill.skilldev.state_utils import (
-    get_registered_skill_names,
-    get_skill_enabled,
-    get_state_file,
-    list_disabled_skills,
-    list_execution_disabled_skills,
-    normalize_local_skills,
-    normalize_skill_configs,
-    remove_skill_config,
-    set_skill_enabled,
-)
-
-
 class SkillNetEmptyDownloadError(Exception):
     """skillnet-ai ``download()`` returned None; 前端用 detail_key 做多语言。"""
 
@@ -1534,12 +1536,6 @@ def _handle_copy_error(
     }
 
 
-from jiuwenswarm.server.runtime.skill.source_registry import (
-    SourceRegistry,
-    SourceRegistryError,
-)
-
-
 def _state_transactional(method: Callable[..., Any]) -> Callable[..., Any]:
     """Wrap a synchronous SkillManager mutation in the workspace lock.
 
@@ -1587,7 +1583,7 @@ def _parse_list_page_int(
     if key not in params:
         return default
     value = params[key]
-    if type(value) is int:
+    if isinstance(value, int) and not isinstance(value, bool):
         number = value
     elif isinstance(value, str) and _LIST_PAGE_INT_TEXT.fullmatch(value.strip()):
         digits = value.strip()
@@ -3072,7 +3068,8 @@ class SkillManager:
             "detail": 'Browse the Skill taxonomy with capability_search, type=["skill"] and operation=list.',
         }
 
-    async def handle_skills_graph_build(self, params: dict) -> dict:
+    @staticmethod
+    async def handle_skills_graph_build(params: dict) -> dict:
         """Start a background Skill Graph build."""
         from jiuwenswarm.runtime.symphony.service import get_swarm_symphony_service
 
@@ -3084,35 +3081,40 @@ class SkillManager:
         )
         return await get_swarm_symphony_service().start_refresh_graph(force=force)
 
-    async def handle_skills_graph_status(self, params: dict) -> dict:
+    @staticmethod
+    async def handle_skills_graph_status(params: dict) -> dict:
         """Return Skill Graph build and freshness status."""
         from jiuwenswarm.runtime.symphony.service import get_swarm_symphony_service
 
         del params
         return await get_swarm_symphony_service().graph_status()
 
-    async def handle_skills_graph_get(self, params: dict) -> dict:
+    @staticmethod
+    async def handle_skills_graph_get(params: dict) -> dict:
         """Return the current published Skill Graph."""
         from jiuwenswarm.runtime.symphony.service import get_swarm_symphony_service
 
         del params
         return await get_swarm_symphony_service().graph()
 
-    async def handle_skills_graph_cancel(self, params: dict) -> dict:
+    @staticmethod
+    async def handle_skills_graph_cancel(params: dict) -> dict:
         """Cancel the active Skill Graph build while retaining checkpoints."""
         from jiuwenswarm.runtime.symphony.service import get_swarm_symphony_service
 
         del params
         return await get_swarm_symphony_service().cancel_build()
 
-    async def handle_skills_experience_list(self, params: dict) -> dict:
+    @staticmethod
+    async def handle_skills_experience_list(params: dict) -> dict:
         """List retained Symphony experience candidates."""
         from jiuwenswarm.runtime.symphony.service import get_swarm_symphony_service
 
         del params
         return get_swarm_symphony_service().list_experience_candidates()
 
-    async def handle_skills_experience_request(self, params: dict) -> dict:
+    @staticmethod
+    async def handle_skills_experience_request(params: dict) -> dict:
         """Re-open one retained candidate through the normal approval prompt."""
         from jiuwenswarm.runtime.symphony.experience import _parse_recipe_reference
         from jiuwenswarm.runtime.symphony.service import get_swarm_symphony_service
@@ -4103,7 +4105,8 @@ class SkillManager:
             "skill": job.get("skill"),
         }
 
-    async def handle_skills_skillnet_evaluate(self, params: dict) -> dict:
+    @staticmethod
+    async def handle_skills_skillnet_evaluate(params: dict) -> dict:
         """使用 skillnet-ai 的 evaluate，LLM 配置复用 react.model_client_config + model_name."""
         skill_url = str(params.get("url", "")).strip()
         if not skill_url:
@@ -10436,11 +10439,13 @@ class SkillManager:
 
         dl = SkillDownloader(api_token=SkillManager._get_github_token())
         _configure_skillnet_requests_session(dl.session)
-        parsed = dl._parse_github_url(skill_url)
-        if not parsed:
+        # Match SkillNet's owner/repo/tree-or-blob/ref/path layout for diagnostics.
+        segments = skill_url.rstrip("/").split("/")
+        if len(segments) < 7:
             return ""
 
-        owner, repo, ref, dir_path, _ = parsed
+        owner, repo, ref = segments[3], segments[4], segments[6]
+        dir_path = "/".join(segments[7:])
         api = f"https://api.github.com/repos/{owner}/{repo}/contents/{dir_path}?ref={ref}"
         try:
             with _skillnet_network_context():
@@ -10565,7 +10570,8 @@ class SkillManager:
             logger.warning("git pull 异常: %s", exc)
             return None
 
-    async def _git_get_commit(self, repo_path: Path) -> str | None:
+    @staticmethod
+    async def _git_get_commit(repo_path: Path) -> str | None:
         """获取当前 HEAD commit hash."""
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -12026,7 +12032,8 @@ class SkillManager:
                 "failed": failed,
             }
 
-    async def handle_skill_sync_reload(self, params: dict) -> dict:
+    @staticmethod
+    async def handle_skill_sync_reload(params: dict) -> dict:
         """WS ``skills.sync.reload``：HTTP apply 落盘后的进程间通知.
 
         web server 进程执行 ``/skill-sync/apply`` 落盘后经 AgentServer WS
