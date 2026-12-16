@@ -13,7 +13,7 @@ import type {
   WebUINormalizedRenderFrame,
   WebUINormalizedTarget,
 } from '../contracts/normalized.ts';
-import type { WebUIPreferenceBinding, WebUIWireTarget } from '../contracts/wire.ts';
+import type { WebUIPreferenceBinding } from '../contracts/wire.ts';
 import type { WebUILimits } from '../protocol/limits.ts';
 import type { WebUIProtocol } from '../protocol/process.ts';
 import type { WebUIConnectionState, WebUIDispatchReceipt, WebUITransport } from '../transport/types.ts';
@@ -139,7 +139,7 @@ export interface WebUIScopeSnapshot {
 }
 
 export interface WebUIMountOptions {
-  scope?: WebUIWireTarget['scope'];
+  scope?: WebUINormalizedTarget['scope'];
   /** Keep a consumer mounted without sending a ready notification. */
   notifyReady?: boolean;
   /** 指定实例级消费者；不传表示覆盖整个挂载区。 */
