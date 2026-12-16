@@ -162,11 +162,13 @@ class WSSink:
         raw 无法判别事件语义，因此**无条件**先过一次增量背压闸门（仅在积压 >32KiB
         时最多阻塞 2s），避免逐 delta 的 raw 映射把连接写缓冲打爆。
         """
+        await self.send_encoded(json.dumps(data, ensure_ascii=False))
+        return True
+
+    async def send_encoded(self, payload: str) -> None:
         await _wait_for_delta_room(self._ws)
-        payload = json.dumps(data, ensure_ascii=False)
         async with self._send_lock:
             await self._ws.send(payload)
-        return True
 
 
 class UnaryHTTPSink:

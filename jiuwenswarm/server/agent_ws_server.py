@@ -15,6 +15,7 @@ import os
 import shutil
 import sys
 import time
+from functools import cached_property
 from pathlib import Path
 from typing import Any, ClassVar, Optional
 from weakref import WeakValueDictionary
@@ -94,6 +95,7 @@ from jiuwenswarm.server.transports.push_registry import (
     get_push_registry,
 )
 from jiuwenswarm.server.transports.sink import WSSink
+from jiuwenswarm.server.resumable_tasks import StreamRegistry
 from jiuwenswarm.server.pipeline import dispatch_parsed_request
 from jiuwenswarm.server.wire_parse import parse_inbound
 from jiuwenswarm.server.handlers.ops import (  # noqa: F401  — re-exported for tests
@@ -462,6 +464,10 @@ class AgentWebSocketServer:
     """
 
     _instance: ClassVar[AgentWebSocketServer | None] = None
+
+    @cached_property
+    def _recoverable_streams(self) -> StreamRegistry:
+        return StreamRegistry()
 
     def __init__(
             self,
@@ -1416,6 +1422,7 @@ class AgentWebSocketServer:
         if had_server:
             await self._server.wait_closed()
             self._server = None
+        await self._recoverable_streams.shutdown()
         self._session_stream_tasks.clear()
 
         from jiuwenswarm.server.runtime.session.kv_cache_product_hooks import (
@@ -1537,7 +1544,7 @@ class AgentWebSocketServer:
             ack_frame = {
                 "type": "event",
                 "event": "connection.ack",
-                "payload": {"status": "ready"},
+                "payload": {"status": "ready", "stream_recovery": 1},
             }
             await send_wire_payload(ws, ack_frame)
             logger.info("[AgentWebSocketServer] 已发送 connection.ack: %s", remote)
@@ -1610,6 +1617,9 @@ class AgentWebSocketServer:
             except Exception:
                 logger.exception("[AgentWebSocketServer] MCP registry owner release failed")
             connection_tasks = list(tasks)
+            self._recoverable_streams.disconnect(
+                str(id(ws)), normal_close=getattr(ws, "close_code", None) in (1000, 1001),
+            )
             for task in connection_tasks:
                 if not task.done():
                     task.cancel()
@@ -1679,7 +1689,12 @@ class AgentWebSocketServer:
             sink=WSSink(ws, send_lock),
             connection_id=str(id(ws)),
             services=AgentServerServices(self),
+            recovery_digest=result.recovery_digest,
         )
+        if (request.req_method == ReqMethod.CHAT_SEND
+                and request.channel_id == "officeclaw" and request.is_stream):
+            await self._recoverable_streams.start(ctx)
+            return
         await dispatch_parsed_request(ctx, request, peer=ws)
 
         if request.req_method in get_sandbox_config_req_methods():

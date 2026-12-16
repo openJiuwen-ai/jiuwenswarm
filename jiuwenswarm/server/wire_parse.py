@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -171,6 +172,7 @@ class ParseResult:
     error_wire: dict[str, Any] | None = None
     #: 供调用方记日志用的上下文（如 JSON 解码失败的原因）。
     log_context: dict[str, Any] | None = None
+    recovery_digest: bytes | None = None
 
     @property
     def ok(self) -> bool:
@@ -188,6 +190,12 @@ def parse_inbound(raw: str | bytes) -> ParseResult:
     """
     try:
         data = json.loads(raw)
+        # Transport secret must never enter raw request logs, agent inputs or history.
+        token = data.pop("stream_recovery_token", None) if isinstance(data, dict) else None
+        digest = None
+        if token is not None:
+            digest = (hashlib.sha256(token.encode("ascii")).digest()
+                      if isinstance(token, str) and re.fullmatch("[0-9a-f]{64}", token) else b"")
         _maybe_bind_diagnosis_request_id(data)
         _log_inbound_payload(raw, data)
     except json.JSONDecodeError as e:
@@ -207,7 +215,7 @@ def parse_inbound(raw: str | bytes) -> ParseResult:
             "[AgentWebSocketServer] E2A from_dict 失败，按旧载荷解析: %s",
             parse_err,
         )
-        return ParseResult(request=_payload_to_request(data))
+        return ParseResult(request=_payload_to_request(data), recovery_digest=digest)
 
     jw = (env.channel_context or {}).get(E2A_INTERNAL_CONTEXT_KEY)
     if isinstance(jw, dict) and jw.get(E2A_FALLBACK_FAILED_KEY):
@@ -218,7 +226,7 @@ def parse_inbound(raw: str | bytes) -> ParseResult:
         )
         if not isinstance(legacy, dict):
             raise ValueError("legacy_agent_request missing or not a dict")
-        return ParseResult(request=_payload_to_request(legacy))
+        return ParseResult(request=_payload_to_request(legacy), recovery_digest=digest)
 
     logger.info(
         "[E2A][in] request_id=%s channel=%s method=%s is_stream=%s",
@@ -228,7 +236,7 @@ def parse_inbound(raw: str | bytes) -> ParseResult:
         env.is_stream,
     )
     try:
-        return ParseResult(request=e2a_to_agent_request(env))
+        return ParseResult(request=e2a_to_agent_request(env), recovery_digest=digest)
     except ValueError:
         logger.warning(
             "[E2A][compat] unknown E2A method=%r request_id=%s — replying error",

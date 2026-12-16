@@ -30,6 +30,7 @@ SERVICE_MEMBERS: dict[str, str] = {
     # 共享状态（server 实例属性；server 自己也在用，故走委托而非持有）
     "agent_manager": "_agent_manager",
     "session_stream_tasks": "_session_stream_tasks",
+    "recoverable_streams": "_recoverable_streams",
     "scheduler_service": "_scheduler_service",
     "scheduler_agent": "_scheduler_agent",
     "jiuwenbox_runner": "_jiuwenbox_runner",
@@ -113,6 +114,7 @@ class RequestContext:
     sink: ResponseSink
     connection_id: str
     services: Any = None
+    recovery_digest: bytes | None = None
 
     @property
     def params(self) -> dict[str, Any]:
