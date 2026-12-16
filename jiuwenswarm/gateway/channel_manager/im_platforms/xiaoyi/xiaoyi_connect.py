@@ -878,6 +878,10 @@ class XiaoyiChannel(BaseChannel):
         # AskUser 结构化选项卡开关依据（达到门限 ASK_USER_TABS_MIN_APP_VER
         # 才开启）
         self._session_app_vers: dict[str, str] = {}
+        # 端侧设备类型（logical_session → systemVariables.device_type，最后
+        # 非空覆盖）：手表端（smartWatch）走独立版本门限
+        # ASK_USER_TABS_MIN_WATCH_APP_VER，见 _ask_user_tabs_enabled
+        self._session_device_types: dict[str, str] = {}
         # 手机端模型选择（logical_session → clientVariables.modelName，最后
         # 非空覆盖）：ask_user 发卡轮快照进 pending 待答登记，resume 请求随
         # params 带回——续跑沿用发卡轮的模型，避免答卡后回落默认模型。
@@ -3252,6 +3256,7 @@ class XiaoyiChannel(BaseChannel):
         text = ""
         push_id = ""  # V2: 从 data part 的 systemVariables 提取，webhook 推送寻址 token
         app_ver = ""  # 手机端版本（systemVariables.app_ver，既有字段），AskUser 选项卡开关依据
+        device_type = ""  # 设备类型（systemVariables.device_type），smartWatch=手表端
         client_variables: dict[str, Any] = {}  # data part 的 variables.clientVariables（workspace/permission 等）
         permission_reply: dict[str, Any] | None = None  # AgentEvent/PermissionReply 审批回执事件
         ask_user_answer: dict[str, Any] | None = None  # data part 的 askUserAnswer 结构化应答
@@ -3303,6 +3308,11 @@ class XiaoyiChannel(BaseChannel):
                             # 手机端版本（与 push_id 同层）：达到门限才开启 AskUser
                             # 结构化选项卡出站/应答路径（见 _ask_user_tabs_enabled）
                             app_ver = str(system_variables.get("app_ver") or "").strip()
+                            # 设备类型（与 app_ver 同层）：smartWatch=手表端，
+                            # 走独立版本线门限
+                            device_type = str(
+                                system_variables.get("device_type") or ""
+                            ).strip()
                         cv = variables.get("clientVariables")
                         if isinstance(cv, dict):
                             client_variables.update(cv)
@@ -3442,6 +3452,8 @@ class XiaoyiChannel(BaseChannel):
         # 并随 metadata 透传给 AgentServer（supports_user_interaction 按版本判定）
         if app_ver:
             self._session_app_vers[logical_session] = app_ver
+        if device_type:
+            self._session_device_types[logical_session] = device_type
         metadata = {
             "method": "message/stream",
             "xiaoyi_task_id": task_id,
@@ -3449,6 +3461,8 @@ class XiaoyiChannel(BaseChannel):
             "xiaoyi_push_id": push_id or str(self.config.push_id or ""),  # webhook 推送 token（本消息优先，config 兜底）
             "xiaoyi_device_id": device_id,  # 设备标识（备用）
             "xiaoyi_app_ver": app_ver or self._session_app_vers.get(logical_session, ""),  # 手机端版本
+            "xiaoyi_device_type": device_type
+            or self._session_device_types.get(logical_session, ""),  # 设备类型
             "im_sender_user_id": user_id,  # MessageHandler whoami 用
             "xiaoyi_session_id": session_id,  # 逻辑会话（物理会话在 xiaoyi_root_session_id）
             "xiaoyi_root_session_id": root_session_id or session_id,
@@ -3484,17 +3498,18 @@ class XiaoyiChannel(BaseChannel):
         # 云端多端同步回传形态（AgentEvent/InvokeRsp，挂 content.events 等任意
         # 位置）：data part 三个键均不带时按事件名递归定位，payload 与 InvokeRsp
         # 指令同构（question_id 对齐 + user_cancel + source）。
-        # 手机端 app_ver 未达门限（或未上报）时本会话从未下发选项卡（出站走
+        # 端侧 app_ver 未达门限（或未上报）时本会话从未下发选项卡（出站走
         # 文本回退形态），结构化应答不消费、按普通消息处理，交互仍可经文本
         # 约定/PermissionReply 两条既有路径兜底。
         if ask_user_answer is None:
             ask_user_answer = _parse_invoke_rsp_agent_event(message)
         if ask_user_answer is not None and not self._ask_user_tabs_enabled(logical_session):
             logger.info(
-                "XiaoYi: 手机端版本不支持选项卡应答，AskUser 结构化应答按普通消息处理 "
-                "session=%s app_ver=%s",
+                "XiaoYi: 端侧版本不支持选项卡应答，AskUser 结构化应答按普通消息处理 "
+                "session=%s app_ver=%s device_type=%s",
                 logical_session,
                 self._session_app_vers.get(logical_session, "") or "-",
+                self._session_device_types.get(logical_session, "") or "-",
             )
             ask_user_answer = None
         if ask_user_answer is not None:
@@ -4144,6 +4159,9 @@ class XiaoyiChannel(BaseChannel):
             "xiaoyi_push_id": push_id,
             "xiaoyi_device_id": device_id,
             "xiaoyi_app_ver": self._session_app_vers.get(logical_session, ""),  # 手机端版本
+            "xiaoyi_device_type": self._session_device_types.get(
+                logical_session, ""
+            ),  # 设备类型（手表端走独立版本门限）
             "im_sender_user_id": agent_id,
         }
         resume_message = Message(
@@ -4208,15 +4226,19 @@ class XiaoyiChannel(BaseChannel):
         return ""
 
     def _ask_user_tabs_enabled(self, logical_session: str) -> bool:
-        """本会话手机端是否支持 AskUser 结构化选项卡（app_ver 达到门限）。
+        """本会话端侧是否支持 AskUser 结构化选项卡（版本达到门限）。
 
-        app_ver 从入站消息 data part 的 variables.systemVariables 提取（与
-        push_id 同层的既有字段），按逻辑会话记录。缺失/未上报/非法一律按
-        不支持处理（fail-closed）：低于门限的已发端侧不识别选项卡
-        契约字段（严格 schema 校验会剔字段甚至报错），宁可不发卡。
+        app_ver / device_type 从入站消息 data part 的
+        variables.systemVariables 提取（与 push_id 同层的既有字段），按
+        逻辑会话记录。手表端（device_type=smartWatch）按独立版本线门限
+        ASK_USER_TABS_MIN_WATCH_APP_VER 判定，其余端侧按手机端门限
+        ASK_USER_TABS_MIN_APP_VER。缺失/未上报/非法一律按不支持处理
+        （fail-closed）：低于门限的已发端侧不识别选项卡契约字段
+        （严格 schema 校验会剔字段甚至报错），宁可不发卡。
         """
         return xiaoyi_ask_user_tabs_supported(
-            self._session_app_vers.get(logical_session, "")
+            self._session_app_vers.get(logical_session, ""),
+            self._session_device_types.get(logical_session, ""),
         )
 
     def register_mirrored_ask_user(
@@ -4291,9 +4313,10 @@ class XiaoyiChannel(BaseChannel):
     async def _send_ask_user_question_prompt(self, msg: Message, session_id: str, task_id: str) -> None:
         """权限/确认/ask_user 提示：结构化选项卡 + 文本回退，并登记待答复审批。
 
-        按手机端版本分流（_ask_user_tabs_enabled，systemVariables.app_ver）：
+        按端侧版本分流（_ask_user_tabs_enabled，systemVariables.app_ver /
+        device_type；手表端 smartWatch 走独立版本线门限）：
 
-        - app_ver 达到门限（元组比较）：出站结构化选项卡。A2A 标准语义：
+        - 版本达到门限（元组比较）：出站结构化选项卡。A2A 标准语义：
           status-update(state=input-required, final=false)，message.parts 同时挂
           text part（人类可读正文）与 data part（commands/ToolExecute/Invoke
           指令，端侧据此渲染选项卡，含 ask_user_id 唯一随机 id）。
@@ -4301,7 +4324,7 @@ class XiaoyiChannel(BaseChannel):
           artifact-update；input-required 不在终态集合内 → final=false，
           正确表达"任务未结束，正在等输入"。
 
-        - app_ver 未达门限（或未上报）：出站回退纯文本审批提示（不带任何
+        - 版本未达门限（或未上报）：出站回退纯文本审批提示（不带任何
           选项卡契约字段），与低于门限的已发端侧的行为一致。
 
         回复约定（选项卡开启时三条常驻路径，关闭时后两条兜底）：

@@ -2,11 +2,12 @@
 
 """common.app_version 版本判定单测。
 
-AskUser 结构化选项卡按手机端 app_ver（systemVariables.app_ver，四段如
-"11.7.10.900"）开关：>= 门限 ASK_USER_TABS_MIN_APP_VER（完整元组逐段
-比较）开启。门限为 11.7.10.208（11.7.10 线第 208 构建起支持契约）：
-11.7.10.208（含等号）与 11.7.10.209+/11.7.11+ 开启；11.7.10.207 及更早
-（含裸三段 "11.7.10"/"11.7.9"）/ 未上报 / 非法格式均 fail-closed 关闭。
+AskUser 结构化选项卡按端侧 app_ver（systemVariables.app_ver，四段如
+"11.7.10.900"）/ device_type（systemVariables.device_type）开关：手机端
+>= 门限 ASK_USER_TABS_MIN_APP_VER（11.7.10.208，含等号）开启；手表端
+（smartWatch，独立版本线）>= 门限 ASK_USER_TABS_MIN_WATCH_APP_VER
+（13.26.11.302，含等号）开启。低于门限（含裸三段前缀）/ 未上报 / 非法
+格式均 fail-closed 关闭。
 """
 
 from __future__ import annotations
@@ -15,6 +16,8 @@ import pytest
 
 from jiuwenswarm.common.app_version import (
     ASK_USER_TABS_MIN_APP_VER,
+    ASK_USER_TABS_MIN_WATCH_APP_VER,
+    is_watch_device_type,
     parse_version_tuple,
     xiaoyi_ask_user_tabs_supported,
 )
@@ -88,3 +91,75 @@ def test_min_app_ver_constant():
     assert not xiaoyi_ask_user_tabs_supported("11.7.9.301")
     assert not xiaoyi_ask_user_tabs_supported("11.7.10")
     assert not xiaoyi_ask_user_tabs_supported("")
+
+
+@pytest.mark.parametrize(
+    "device_type,expected",
+    [
+        ("smartWatch", True),
+        ("SMART_WATCH", True),
+        (" smartwatch ", True),
+        ("smart-watch", True),
+        ("phone", False),
+        ("tablet", False),
+        ("winpc", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_is_watch_device_type(device_type, expected):
+    assert is_watch_device_type(device_type) is expected
+
+
+@pytest.mark.parametrize(
+    "app_ver,expected",
+    [
+        ("13.26.11.302", True),  # 门限等号（含等号边界）
+        ("13.26.11.302.beta1", True),  # 预发按数字前缀判定
+        ("13.26.11.303", True),
+        ("13.26.12.1", True),
+        ("13.27.0.1", True),
+        ("14.0.0.0", True),
+        ("13.26.11.301", False),  # 门限等号下方（边界-1）
+        ("13.26.11.300", False),
+        ("13.26.11", False),  # 裸三段是门限元组的前缀
+        ("13.26.10.315", False),  # 上一版候选门限，低于新门限
+        ("13.26.9.999", False),
+        ("11.7.10.900", False),  # 手机端版本线达不到手表门限
+        ("", False),  # 未上报：fail-closed
+        ("unknown", False),  # 非法格式：fail-closed
+    ],
+)
+def test_xiaoyi_ask_user_tabs_supported_watch(app_ver, expected):
+    """手表端（smartWatch）按独立版本线门限判定。"""
+    assert xiaoyi_ask_user_tabs_supported(app_ver, "smartWatch") is expected
+    assert xiaoyi_ask_user_tabs_supported(app_ver, "smart_watch") is expected
+
+
+def test_device_type_selects_threshold():
+    """仅手表端走手表门限；手机/平板/未上报设备类型仍按手机端门限。"""
+    # 手机/平板版本线：手机门限放行，手表门限不适用
+    assert xiaoyi_ask_user_tabs_supported("11.7.10.900", "phone") is True
+    assert xiaoyi_ask_user_tabs_supported("11.7.10.900", "pad") is True
+    assert xiaoyi_ask_user_tabs_supported("11.7.10.900", "") is True
+    assert xiaoyi_ask_user_tabs_supported("11.7.10.900") is True
+    # 平板与手机同门限：门限等号放行、门限下方关闭
+    assert xiaoyi_ask_user_tabs_supported("11.7.10.208", "pad") is True
+    assert xiaoyi_ask_user_tabs_supported("11.7.10.207", "pad") is False
+    # 手表版本线：非手表设备类型按手机门限（13.26.x 远高于手机门限）
+    assert xiaoyi_ask_user_tabs_supported("13.26.11.301", "phone") is True
+    assert xiaoyi_ask_user_tabs_supported("13.26.11.301", "smartWatch") is False
+
+
+def test_min_watch_app_ver_constant():
+    """手表端最低版本常量锁定 13.26.11.302（含等号，元组比较）。"""
+    assert ASK_USER_TABS_MIN_WATCH_APP_VER == (13, 26, 11, 302)
+    assert xiaoyi_ask_user_tabs_supported("13.26.11.302", "smartWatch")
+    assert xiaoyi_ask_user_tabs_supported(
+        "13.26.11.302.beta1", "smartWatch"
+    )
+    assert not xiaoyi_ask_user_tabs_supported(
+        "13.26.11.301", "smartWatch"
+    )
+    assert not xiaoyi_ask_user_tabs_supported("13.26.11", "smartWatch")
+    assert not xiaoyi_ask_user_tabs_supported("", "smartWatch")
