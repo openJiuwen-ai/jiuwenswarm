@@ -19,7 +19,6 @@ from uuid import uuid4
 import wave
 
 from .providers import qwen_omni
-from .providers.qwen_session import QwenOmniSession, QwenSessionError
 
 MAX_TTS_TEXT_CHARS = 800
 MAX_AUDIO_BYTES = 8 * 1024 * 1024
@@ -186,7 +185,7 @@ class QwenOmniTtsSession:
         if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
             raise ValueError("TTS timeout must be a finite positive number")
         self._timeout = timeout_seconds
-        self._session = QwenOmniSession(config)
+        self._session = qwen_omni.QwenOmniSession(config)
         self._configured_generation = -1
         self._voice: str | None = None
         self._pending_deletions: set[str] = set()
@@ -225,7 +224,7 @@ class QwenOmniTtsSession:
             async with asyncio.timeout(min(self._timeout, 15)):
                 async with self._session.transaction() as channel:
                     await self._prepare(channel, self._session.config.voice)
-        except QwenSessionError as exc:
+        except qwen_omni.QwenSessionError as exc:
             raise TtsError(exc.code, str(exc)) from None
         except TimeoutError:
             raise TtsError("TIMEOUT", "Qwen Omni TTS session startup timed out") from None
@@ -264,7 +263,7 @@ class QwenOmniTtsSession:
             raise TtsError("TIMEOUT", "Qwen Omni TTS timed out") from None
         except TtsError:
             raise
-        except QwenSessionError as exc:
+        except qwen_omni.QwenSessionError as exc:
             raise TtsError(exc.code, str(exc)) from None
         except Exception as exc:
             message = qwen_omni.safe_upstream_error(exc, config.api_key)

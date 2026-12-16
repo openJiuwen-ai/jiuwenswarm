@@ -11,6 +11,16 @@ In **Settings > Voice**, turn on **Full-duplex realtime conversation** and selec
 On first startup, saved realtime connections are imported into the catalogue while preserving the selected provider. After deleting the selected model, select a replacement before connecting.
 
 
+## Speech synthesis
+
+Open **Settings → Experimental → Speech synthesis**. Select CosyVoice2 for an HTTP(S) speech endpoint or Qwen Omni for a Realtime WebSocket endpoint. Save the endpoint, API key, model, and default voice. **Test TTS** sends a short sample to the saved provider and plays the returned audio. Speech transcription continues to use its own settings.
+
+## Microphone streaming
+
+Microphone streaming requires the speech transcription service URL and model in **Settings → Voice**. In the chat composer, select **Start voice streaming** and allow microphone access. Completed utterances are sent as chat input. Pause finishes the current utterance. Stop or switch conversations to end the stream.
+
+**Settings → Experimental → Microphone streaming** controls the confidence and frame count used to detect the start of speech. Restart voice streaming after changing those values.
+
 ## Image attachments in conversations
 
 When the primary chat model supports images and native image input is enabled, uploaded images are sent directly with the current message. You do not need to repeat their paths in the message text. Images and documents such as PDFs can be uploaded together; documents continue to use their file-reading tools. Images remain available when you answer an interruption such as `ask_user` and continue the same task. Uploading new images with an answer replaces the previous images. Starting a new task without images does not reattach images from the previous task.

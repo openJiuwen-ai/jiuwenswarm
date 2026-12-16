@@ -1,7 +1,7 @@
 # Mandarin/English voices from the official Omni catalog (updated 2026-10-16).
 # Languages below describe this application's supported subset, not every provider language.
 # Only voices listed with Mandarin are included; other Chinese language rows are omitted.
-# Keep existing entries first: catalog order breaks ties for new member assignments.
+# Keep existing entries first to preserve their order in the voice selector.
 # This is not the separate Qwen TTS or JoyAI voice catalog.
 version: qwen-omni-2026-10-26-expanded
 default_model: qwen3.8-omni-flash-realtime

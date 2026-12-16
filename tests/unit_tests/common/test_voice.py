@@ -2,14 +2,21 @@
 
 import asyncio
 import base64
+from collections import Counter
+from importlib.resources import files
 import io
-import wave
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
+import wave
 
 import pytest
+from pytest_mock import MockerFixture
 
+from jiuwenswarm.common import voice_matching
 from jiuwenswarm.common.voice import input_audio, input_stream
+from jiuwenswarm.common.voice.config import TtsConfig, tts_panel_defaults
+from jiuwenswarm.common.voice_matching import load_tts_voice_catalog
 
 
 @pytest.fixture
@@ -208,3 +215,72 @@ def test_segmenter_caps_continuous_speech(monkeypatch: pytest.MonkeyPatch) -> No
     assert segmenter.feed(utterance[:-len(speech)]) == []
     assert segmenter.feed(speech) == [utterance]
     assert segmenter.flush() is None
+
+
+def test_packaged_tts_catalog_reads_each_yaml_once(
+    monkeypatch: pytest.MonkeyPatch,
+    mocker: MockerFixture,
+) -> None:
+    monkeypatch.setattr(voice_matching, "_packaged_voice_catalogs", {})
+    read_text = mocker.spy(Path, "read_text")
+    catalog_dir = files("jiuwenswarm").joinpath("resources/voices")
+
+    for provider, url in (
+        ("cosyvoice", "https://tts.example.test/v1"),
+        ("qwen_omni", "wss://tts.example.test/realtime"),
+        ("cosyvoice", "https://tts.example.test/v1"),
+    ):
+        settings = tts_panel_defaults({"TTS_PROVIDER": provider, "TTS_API_BASE": url})
+        TtsConfig(
+            settings["tts_api_base"],
+            "test-key",
+            settings["tts_model"],
+            settings["tts_voice"],
+            provider,
+        ).validate()
+
+    catalog_reads = Counter(
+        call.args[0].name
+        for call in read_text.call_args_list
+        if call.args[0].parent == catalog_dir
+    )
+    assert catalog_reads == {"cosyvoice.yaml": 1, "qwen_omni.yaml": 1}
+
+
+@pytest.mark.parametrize(
+    ("provider", "url", "endpoint"),
+    [
+        ("cosyvoice", "https://tts.example.test/v1/", "https://tts.example.test/v1/audio/speech"),
+        ("cosyvoice", "https://tts.example.test/v1/audio/speech/", "https://tts.example.test/v1/audio/speech"),
+        ("qwen_omni", "wss://tts.example.test/realtime?model=omni", "wss://tts.example.test/realtime?model=omni"),
+    ],
+)
+def test_tts_config_preserves_expected_provider_endpoint(provider: str, url: str, endpoint: str) -> None:
+    catalog = load_tts_voice_catalog(provider)
+
+    assert TtsConfig(url, "test-key", catalog.default_model, catalog.default_voice, provider).endpoint == endpoint
+
+
+@pytest.mark.parametrize(
+    ("provider", "url", "error"),
+    [
+        ("cosyvoice", "https://tts.example.test/v1/audio/transcriptions", "ASR endpoint"),
+        ("cosyvoice", "https://user:pass@tts.example.test/v1", "valid"),
+        ("cosyvoice", "https://tts.example.test/v1#fragment", "valid"),
+        ("qwen_omni", "https://tts.example.test/realtime", "valid WebSocket"),
+    ],
+)
+def test_tts_config_rejects_unusable_endpoint(provider: str, url: str, error: str) -> None:
+    catalog = load_tts_voice_catalog(provider)
+    config = TtsConfig(url, "test-key", catalog.default_model, catalog.default_voice, provider)
+
+    with pytest.raises(ValueError, match=error):
+        config.validate()
+
+
+def test_tts_config_rejects_incompatible_voice() -> None:
+    catalog = load_tts_voice_catalog("cosyvoice")
+    config = TtsConfig("https://tts.example.test/v1", "test-key", catalog.default_model, "unlisted-voice")
+
+    with pytest.raises(ValueError, match="compatible"):
+        config.validate()
