@@ -143,6 +143,48 @@ async def test_guarded_stream_cancellation_closes_the_source_in_the_consuming_ta
 
 
 @pytest.mark.asyncio
+async def test_rebinding_keeps_a_single_guard_layer_on_the_latest_manager():
+    """Repeated assembly must re-wrap the original entry, not stack guard layers.
+
+    Re-init closes the old manager first, then assembles a new one; a stacked
+    inner binding would route tools into the closed manager's context.
+    """
+    pytest.importorskip("openjiuwen.core.foundation.tool.execution_context")
+    from openjiuwen.core.foundation.tool.execution_context import tool_execution_context
+    from jiuwenswarm.server.runtime.runtime_guard import _bind_agent
+
+    seen = []
+
+    def make_tool_execution(tag):
+        @asynccontextmanager
+        async def tool_execution(**kwargs):
+            seen.append(tag)
+            yield
+
+        return tool_execution
+
+    async def invoke():
+        async with tool_execution_context(tool_name="bash", inputs={}, session=None, tool_call_id="call"):
+            pass
+
+    async def stream():
+        async with tool_execution_context(tool_name="bash", inputs={}, session=None, tool_call_id="call"):
+            yield "chunk"
+
+    agent = SimpleNamespace(invoke=invoke, stream=stream)
+    first = SimpleNamespace(tool_execution=make_tool_execution("first"))
+    second = SimpleNamespace(tool_execution=make_tool_execution("second"))
+    _bind_agent(agent, first)
+    _bind_agent(agent, second)
+
+    await agent.invoke()
+    assert seen == ["second"]
+    seen.clear()
+    assert [chunk async for chunk in agent.stream()] == ["chunk"]
+    assert seen == ["second"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("components", [[], ["host_guard"], ["file_guard"]])
 async def test_dll_guard_honors_always_on_components_with_full_permissions_off(tmp_path, components):
     pytest.importorskip("agent_shield.intercepts.native_call.dll_guard")

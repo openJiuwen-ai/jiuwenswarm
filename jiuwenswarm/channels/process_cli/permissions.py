@@ -33,6 +33,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from contextvars import ContextVar
+from copy import deepcopy
 from dataclasses import replace
 from typing import Any
 
@@ -40,6 +41,7 @@ from agent_shield.tool_permission.fileguard.tool_categories import (
     is_shell_tool, shell_tools_from_config,
 )
 from openjiuwen.harness.security import PermissionConfirmResponse, PermissionResult, ToolPermissionHost
+from openjiuwen.harness.security.models import PermissionLevel
 
 from jiuwenswarm.agents.harness.common.rails.permissions.permission_interrupt_rail import (
     ExactPermissionPersistCallback, JiuwenSwarmPermissionInterruptRail,
@@ -94,6 +96,16 @@ class ProcessCliAdmissionPolicy:
     @property
     def config(self) -> dict[str, Any]:
         return self._config
+
+    def update_config(self, config: dict[str, Any]) -> None:
+        """Follow policy hot reloads so admission facts stay current.
+
+        The deciding policy lives in the manager; this copy only feeds the
+        host-private admission facts (shell-tool list, file-protection
+        switch). Keeping it stale would let a hot-reloaded policy keep the
+        old tool classification.
+        """
+        self._config = config
 
     @property
     def workspace_root(self) -> str | None:
@@ -261,7 +273,14 @@ class ProcessCliPermissionInterruptRail(JiuwenSwarmPermissionInterruptRail):
             section["enabled"] = True
             merged["undetermined_shell_guard"] = section
             config = merged
+        # super().__init__ 装配期可能先于 _admission 赋值触发本入口。
         super().update_config(config, tool_names)
+        if getattr(self, "_admission", None) is not None:
+            # 门闩与裁决共享同一份配置事实：core 发布副本（keep-key 合并后的
+            # ``_static_config``）才是 manager 实际生效的策略。直接消费调用方
+            # 原始入参会在稀疏重发布时与裁决错位（入参缺 ``enabled`` 等键，
+            # 而发布副本已从既有配置恢复它们）。
+            self._admission.update_config(deepcopy(self._static_config))
 
     async def _admission_verdict(
         self, ctx: Any, tool_call: Any,
@@ -313,11 +332,31 @@ class ProcessCliPermissionInterruptRail(JiuwenSwarmPermissionInterruptRail):
         ``_ADMISSION_RESULT`` always holds the most recent deciding verdict
         and the persist/auto-confirm gates consume what the deciding check
         actually produced.
+
+        旧 ``ProcessCliPermissionEngine`` 契约的等价落点：Process CLI 的执行类
+        工具与不可判定命令必须经显式人工批准——manager 策略放行（ALLOW）不豁免
+        该门闩，判定级别在宿主入口抬成 ASK 走弹卡流程。``_ADMISSION_RESULT``
+        保留原始判定，门闩消费的 undetermined 标记不受抬升影响。
         """
         result = await super()._first_permission_check(
             tool_name, normalized_name, tool_args, session_id,
         )
         _ADMISSION_RESULT.set(result)
+        if (
+            result.permission == PermissionLevel.ALLOW
+            and self._admission.requires_manual_command_approval(
+                normalized_name, tool_args, result,
+            )
+        ):
+            return replace(
+                result,
+                permission=PermissionLevel.ASK,
+                matched_rule="|".join(filter(None, (result.matched_rule, "process_cli.manual_gate"))),
+                reason=(
+                    "Process CLI requires explicit human approval for this operation; "
+                    "the configured policy does not waive that gate."
+                ),
+            )
         return result
 
     @property

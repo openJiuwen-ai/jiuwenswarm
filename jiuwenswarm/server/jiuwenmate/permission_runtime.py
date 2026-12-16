@@ -49,9 +49,10 @@ class EmployeePermissionRailFactory:
             resolve_workspace_dir=lambda: workspace,
         )
         # 员工执行 rail 为一次性装配（S4）：独立 key 隔离于会话 rail，
-        # 随执行 Agent 的 uninit 由 core rail remove_config 回收。
+        # 随执行 Agent 的 uninit 由 core rail remove_config 回收。即使承载
+        # 会话 id 与普通会话 rail 相同，employee 段也保证互不覆盖、互不注销。
         from jiuwenswarm.agents.harness.common.rails.permissions.permission_key import (
-            session_permission_key,
+            employee_permission_key,
         )
         base_rail = JiuwenSwarmPermissionInterruptRail(
             config=policy,
@@ -59,7 +60,7 @@ class EmployeePermissionRailFactory:
             llm=model,
             model_name=model_name,
             host=host,
-            permission_key=session_permission_key(getattr(execution, "session_id", None)),
+            permission_key=employee_permission_key(getattr(execution, "session_id", None)),
             exact_persist_callback=None,
         )
         options = normalize_auto_permission_options(policy.get("auto"))
