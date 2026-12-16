@@ -5399,7 +5399,29 @@ class MessageHandler(FileTransferMixin, ABC):
                     )
                 if self._is_terminal_stream_chunk(chunk):
                     continue
+                # chat.file 产物累计：在 publish 检查之前（部分部署
+                # 形态下 publish 可能返回 False 跳过整个事件分发）。
+                _cf_payload = chunk.payload or {}
+                if isinstance(_cf_payload, dict) and str(
+                    _cf_payload.get("event_type") or ""
+                ) == "chat.file":
+                    _cf_sid = str(session_id or "").strip()
+                    if _cf_sid:
+                        turn_files = getattr(self, "_session_turn_files", None)
+                        if turn_files is None:
+                            turn_files = {}
+                            setattr(self, "_session_turn_files", turn_files)
+                        bucket = turn_files.setdefault(_cf_sid, [])
+                        cf_files = _cf_payload.get("files")
+                        if isinstance(cf_files, list) and cf_files:
+                            bucket.extend(f for f in cf_files if isinstance(f, dict))
+                        else:
+                            bucket.append(dict(_cf_payload))
+                        if len(turn_files) > 200:
+                            for stale in list(turn_files.keys())[: len(turn_files) - 100]:
+                                turn_files.pop(stale, None)
                 published = await self.publish_stream_chunk(
+
                     chunk,
                     session_id=session_id,
                     request_metadata=request_metadata,

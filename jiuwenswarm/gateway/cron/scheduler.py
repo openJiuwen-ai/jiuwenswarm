@@ -792,7 +792,29 @@ class CronSchedulerService:
                     task.add_done_callback(self._notify_resumed_tasks.discard)
                 except RuntimeError:  # noqa: BLE001
                     pass
+        # 内存态可能已不在（网关在暂停与答复之间重启过）：DB 侧兜底
+        # 把该会话滞留的 awaiting_approval 行收口（fire-and-forget）。
+        try:
+            settle_task = asyncio.create_task(self._settle_stale_awaiting_runs(sid))
+            self._notify_resumed_tasks.add(settle_task)
+            settle_task.add_done_callback(self._notify_resumed_tasks.discard)
+        except RuntimeError:  # noqa: BLE001
+            pass
         self.release_permission_hold_for_session(sid)
+
+    async def _settle_stale_awaiting_runs(self, session_id: str) -> None:
+        """续跑收口兜底：DB 侧清理该会话滞留的待审批行。"""
+        try:
+            from jiuwenswarm.gateway.cron import run_store
+
+            await run_store.settle_awaiting_runs_for_session(session_id)
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "[CronRun] settle stale awaiting runs failed session=%s",
+                session_id,
+                exc_info=True,
+            )
+
 
     async def _record_resumed_run_finished(self, state: CronRunState) -> None:
         """审批续跑后的终态回写：用续跑结果覆盖 awaiting_approval 行。"""
@@ -1184,7 +1206,10 @@ class CronSchedulerService:
                     )
 
                     push_dt = next_run_at_to_datetime(job)
-                    if push_dt is None:
+                    if push_dt is None or push_dt.timestamp() <= now:
+                        # 暂停/停机期间未推进的旧槽不补发：重算下一趟
+                        # （ensure 对过期值走重算并写库），避免重新启用后
+                        # 执行历史多出一条旧时刻的补发记录。
                         push_dt = await ensure_job_next_run_at(job)
                     if push_dt is None:
                         continue

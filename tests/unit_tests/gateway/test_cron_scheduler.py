@@ -2327,3 +2327,50 @@ class TestRemoteCronSessionCatalog:
             lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("db down")),
         )
         _touch_remote_cron_session_catalog("sid-1", now_ts=1.0)
+
+
+class TestReloadSkipsOverdueSlot:
+    """暂停后重新启用不补发旧槽（执行历史不多出旧时刻记录）。"""
+
+    @pytest.mark.asyncio
+    async def test_reload_recomputes_overdue_next_run_at(self, tmp_path):
+        store = CronJobStore(path=tmp_path / "cron_jobs.json")
+        job = await _create_one_job(store)
+        # 模拟暂停期间冻结的旧槽：next_run_at 已在过去。
+        overdue_ts = time.time() - 7200
+        await store.update_job(job.id, {"next_run_at": overdue_ts, "enabled": False})
+        svc = _make_scheduler(store)
+        # db_schedule 模式：ensure 会写库重算下一趟。
+        async def fake_ensure(j):
+            from datetime import datetime, timedelta
+            future = datetime.now() + timedelta(hours=1)
+            j.next_run_at = future.timestamp()
+            return future
+
+        with patch.object(
+            svc.__class__, "_use_db_schedule", staticmethod(lambda: True)
+        ), patch(
+            "jiuwenswarm.gateway.cron.db_schedule.next_run_at_to_datetime",
+            side_effect=lambda j: None if j.next_run_at is None else __import__(
+                "datetime"
+            ).datetime.fromtimestamp(float(j.next_run_at)),
+        ), patch(
+            "jiuwenswarm.gateway.cron.db_schedule.ensure_job_next_run_at",
+            side_effect=fake_ensure,
+        ):
+            # 重新启用触发 reload：过期旧槽应走 ensure 重算（写库推进）。
+            await store.update_job(job.id, {"enabled": True})
+            await svc.reload()
+
+        # 队列里不应存在旧 fire_at 时刻的事件（重算为未来）。
+        overdue_events = [
+            ev for (_, _, ev) in svc._events
+            if getattr(ev, "run_id", "").endswith(f":{int(overdue_ts)}")
+        ]
+        assert not overdue_events, "过期旧槽不应进入事件队列"
+        # 重算路径已走：该任务的队列事件全部在未来。
+        job_events = [
+            at_ts for (at_ts, _, ev) in svc._events
+            if str(getattr(ev, "job_id", "")) == job.id
+        ]
+        assert job_events and all(at_ts > time.time() for at_ts in job_events)

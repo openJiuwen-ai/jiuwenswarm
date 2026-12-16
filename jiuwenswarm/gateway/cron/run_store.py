@@ -320,6 +320,77 @@ async def update_run_session(run_id: str, exec_session_id: str) -> None:
         logger.warning("[CronRun] backfill exec session failed run_id=%s", rid, exc_info=True)
 
 
+
+async def settle_awaiting_runs_for_session(exec_session_id: str) -> int:
+    """续跑收口兜底：把该执行会话上滞留 awaiting_approval 的行标为完成。
+
+    网关在暂停与用户答复之间重启过时，调度器内存态已无该 run，仅靠
+    内存回写会漏——按 exec_session_id 直接修库（幂等，无行则零改）。"""
+    sid = str(exec_session_id or "").strip()
+    if not sid:
+        return 0
+    settled = 0
+    try:
+        store = await _require_store()
+        rows = await store.list(
+            _TABLE,
+            filters={"exec_session_id": sid, "status": "awaiting_approval"},
+            limit=20,
+        )
+        now = _utc_now()
+        for row in rows:
+            await store.update(
+                _TABLE,
+                {"run_id": row.get("run_id")},
+                {"status": "completed", "finished_at": now, "updated_at": now},
+            )
+            settled += 1
+            logger.info(
+                "[CronRun] stale awaiting row settled by resume session=%s run_id=%s",
+                sid,
+                row.get("run_id"),
+            )
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "[CronRun] settle stale awaiting failed session=%s", sid, exc_info=True,
+        )
+    return settled
+async def settle_timedout_runs_for_session(exec_session_id: str) -> int:
+    """迟到终稿修正：把该执行会话上已按超时收口的行修正为完成。
+
+    超时分支的标记与 CHAT_CANCEL 和 AgentServer 端完成是异步赛跑：
+    agent 先完成时会话保留完整结果而运行历史行已记超时。迟到终稿
+    落在 push 路径时按 exec_session_id 直接修库（幂等，无行则零改）。"""
+    sid = str(exec_session_id or "").strip()
+    if not sid:
+        return 0
+    settled = 0
+    try:
+        store = await _require_store()
+        rows = await store.list(
+            _TABLE,
+            filters={"exec_session_id": sid, "status": "timeout"},
+            limit=20,
+        )
+        now = _utc_now()
+        for row in rows:
+            await store.update(
+                _TABLE,
+                {"run_id": row.get("run_id")},
+                {"status": "completed", "finished_at": now, "updated_at": now},
+            )
+            settled += 1
+            logger.info(
+                "[CronRun] timed-out row settled by late final session=%s run_id=%s",
+                sid,
+                row.get("run_id"),
+            )
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "[CronRun] settle timed-out rows failed session=%s", sid, exc_info=True,
+        )
+    return settled
+
 async def finish_run(
     *,
     run_id: str,
