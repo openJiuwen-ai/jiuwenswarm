@@ -64,3 +64,27 @@ def test_duplicate_removal_preserves_last_override_and_nested_rw(tmp_path):
         (str(second), '/project'), (str(first), '/project'),
     ]
     assert (str(second), '/project/data') in mounts.rw_binds
+
+
+def test_build_mounts_reuses_proc_in_user_namespace(tmp_path):
+    """Enclio-built sandboxes bind the container procfs, not a fresh one.
+
+    This drives the real conversion chain (SandboxPolicy -> compile_plan ->
+    build_mounts -> to_args) and checks the final bwrap arguments, so a lost
+    bind_proc between steps cannot pass. The engine always runs these one-shot
+    sandboxes in a user namespace and owns that decision internally; there is
+    no namespace field on SandboxPolicy to forward.
+    """
+    snapshot = _snapshot(_deployment(tmp_path))
+    plan = compile_plan(SandboxPolicy(), snapshot)
+    mounts = build_mounts(snapshot, asdict(plan))
+
+    assert mounts.unshare_user is True
+    assert mounts.bind_proc is True
+    args = mounts.to_args()
+    proc_binds = [
+        i for i, arg in enumerate(args)
+        if arg == '--bind' and args[i + 1:i + 3] == ['/proc', '/proc']
+    ]
+    assert proc_binds, f'no --bind /proc /proc in {args!r}'
+    assert '--proc' not in args

@@ -126,11 +126,9 @@ namespace:
   # user:
   #   true: create a new user namespace
   #   false: reuse the current user namespace
-  # Enterprise/k8s (origin/dev-stable): keep false. With user:true, bwrap's
-  # single-id userns map makes host-owned parents (/home/app) show up as
-  # root/nobody inside the sandbox and blocks traversal to bind-mounted
-  # workspaces (write_file → Permission denied / HTTP 409). Container
-  # isolation already covers the multi-tenant boundary here.
+  # The one-shot engine builds its own namespace policy and always runs the
+  # sandbox in a user namespace; this field is not forwarded to the engine.
+  # Keep the enterprise default here.
   user: false
 
   # pid:
