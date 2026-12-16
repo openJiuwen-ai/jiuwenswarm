@@ -3,12 +3,13 @@
 JiuwenSwarm supports multiple runtime modes, each with its own tool set, permission policy, and memory behavior.
 
 The server evaluation mode `normal` (legacy alias `minimal`) uses an independent
-MinimalAdapter. Its base tools are `bash`, `read_file`, `edit_file`, `grep`, `glob`,
-and `write_file`, bound to the session's system operation. With
-`JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY=1`, all six tools remain available; without
-evaluation trimming, `skill_tool` is also available. Prefer `grep`/`glob` for
-repository searches, `edit_file` for existing files, and `write_file` for new
-files. This evaluation mode is separate from Code's normal execution phase.
+MinimalAdapter. Its base tools are `bash`, `read_file`, `edit_file`, `glob`, and
+`write_file`, bound to the session's system operation. Use `grep` for content
+searches on non-Windows AgentServer hosts and `bash` on Windows. Use `glob` to
+find files, `edit_file` to modify them, and `write_file` to create them. With
+`JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY=1`, these tools remain available. Outside
+evaluation trimming, `skill_tool` is also available. This evaluation mode is
+separate from Code's normal execution phase.
 
 > **Note**: In the Web frontend, users can switch between **Agent mode** and **Cluster mode** using the **mode selector** in the chat input area. The `/mode` command is primarily for IM controlled channels and TUI.
 

@@ -27,6 +27,11 @@ from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 
 
+NORMAL_FILE_TOOLS = {"bash", "read_file", "edit_file", "glob", "write_file"}
+if os.name != "nt":
+    NORMAL_FILE_TOOLS.add("grep")
+
+
 @contextmanager
 def local_model(tool_path: Path | None = None, *, tool_name="read_file", tool_args=None, tool_batch=None,
                 reviewer_reply=None, tool_call_at=1, tool_sequence=None):
@@ -207,7 +212,7 @@ async def test_minimal_history_and_compression_survive_reload(sdk, monkeypatch, 
             assert "<memory_block_dialogue>" in str(last["messages"])
             assert "SECOND_TURN_MARKER" in str(last["messages"])
             assert [m["content"] for m in last["messages"] if m["role"] == "system"] == [SYSTEM_PROMPT]
-            assert len(last["tools"]) == 7
+            assert {tool["function"]["name"] for tool in last["tools"]} == NORMAL_FILE_TOOLS | {"skill_tool"}
         finally:
             await adapter.cleanup()
 
@@ -308,7 +313,7 @@ async def test_minimal_cold_session_restore_keeps_history(sdk, monkeypatch, tmp_
             await restored.process_message_impl(request(sid), {"query": "RESTORE_SECOND_TURN"})
             assert "RESTORE_FIRST_TURN" in str(calls[-1]["messages"])
             assert "RESTORE_SECOND_TURN" in str(calls[-1]["messages"])
-            assert len(calls[-1]["tools"]) == 7
+            assert {tool["function"]["name"] for tool in calls[-1]["tools"]} == NORMAL_FILE_TOOLS | {"skill_tool"}
         finally:
             await restored.cleanup()
 
@@ -373,7 +378,7 @@ async def test_minimal_model_switch_keeps_prompt_tools_and_compression(
                 assert not adapter.has_session_runtime(sid)
                 assert calls[-1]["model"] == "minimal-second"
                 assert "before switch" not in str(calls[-1]["messages"])
-                assert {tool["function"]["name"] for tool in calls[-1]["tools"]} == {"bash", "read_file", "edit_file", "grep", "glob", "write_file"}
+                assert {tool["function"]["name"] for tool in calls[-1]["tools"]} == NORMAL_FILE_TOOLS
                 assert target.read_text().strip() == "switched"
                 return
             state = adapter._sessions[sid]
@@ -395,7 +400,7 @@ async def test_minimal_model_switch_keeps_prompt_tools_and_compression(
             assert calls[-1]["model"] == "minimal-second"
             assert "before switch" in str(calls[-1]["messages"])
             assert [m["content"] for m in calls[-1]["messages"] if m["role"] == "system"] == [SYSTEM_PROMPT]
-            expected_tools = {"bash", "read_file", "edit_file", "grep", "glob", "write_file", "skill_tool"}
+            expected_tools = NORMAL_FILE_TOOLS | {"skill_tool"}
             assert {tool["function"]["name"] for tool in calls[-1]["tools"]} == expected_tools
             switched = [call for call in calls if call["model"] == "minimal-second"]
             assert len(switched) == 2
@@ -433,10 +438,12 @@ async def test_minimal_tool_schemas_match_sdk(sdk, monkeypatch, tmp_path):
             expected = [minimal.BashTool(state.operation, language="en"),
                         minimal.ReadFileTool(state.operation, language="en", enable_image_multimodal=True),
                         minimal.EditFileTool(state.operation, language="en"),
-                        minimal.GrepTool(state.operation, language="en"),
                         minimal.GlobTool(state.operation, language="en"),
                         minimal.WriteFileTool(state.operation, language="en"),
                         minimal.SkillTool(state.operation, get_skills=adapter._skills, language="en")]
+            search_tool = "bash" if os.name == "nt" else "grep"
+            if search_tool == "grep":
+                expected.append(minimal.GrepTool(state.operation, language="en"))
             actual = {tool["function"]["name"]: tool["function"] for tool in calls[0]["tools"]}
             for tool in expected:
                 if tool.card.name == "skill_tool":
@@ -447,8 +454,10 @@ async def test_minimal_tool_schemas_match_sdk(sdk, monkeypatch, tmp_path):
                 if "call_goal" not in tool.card.input_params["properties"]:
                     parameters["properties"].pop("call_goal", None)
                 if tool.card.name == "read_file":
-                    assert actual["read_file"]["description"] == minimal.READ_FILE_DESCRIPTION
-                    assert tool.card.description != minimal.READ_FILE_DESCRIPTION
+                    read_description = actual["read_file"]["description"]
+                    assert read_description == minimal.READ_FILE_DESCRIPTION.format(search_tool=search_tool)
+                    assert read_description != tool.card.description
+                    assert f"Use {search_tool} for content searches" in read_description
                     limit = parameters["properties"]["limit"]
                     assert limit["description"] == minimal.READ_FILE_LIMIT_DESCRIPTION
                     sdk_limit = tool.card.input_params["properties"]["limit"]
@@ -458,9 +467,13 @@ async def test_minimal_tool_schemas_match_sdk(sdk, monkeypatch, tmp_path):
                 assert parameters == tool.card.input_params
             assert "run_in_background" in actual["bash"]["parameters"]["properties"]
             description = actual["bash"]["description"]
-            assert len(actual) == len(calls[0]["tools"]) == 7
-            for available in ("edit_file", "write_file", "grep", "glob"):
+            assert set(actual) == NORMAL_FILE_TOOLS | {"skill_tool"}
+            assert len(actual) == len(calls[0]["tools"])
+            for available in ("edit_file", "write_file", "glob"):
                 assert available in description
+            assert f"{search_tool} for content search" in description
+            if os.name == "nt":
+                assert "grep" not in description and "grep" not in actual["read_file"]["description"]
             assert "Use bash for builds, tests, git commands" in description
             assert "Use read_file for bounded text and image reads" in description
             assert "Run focused tests first" in description
@@ -501,7 +514,7 @@ async def test_minimal_real_request_tools_skill_order_and_absolute_lines(sdk, mo
             first = calls[0]
             systems = [m["content"] for m in first["messages"] if m["role"] == "system"]
             assert systems == [SYSTEM_PROMPT]
-            assert {t["function"]["name"] for t in first["tools"]} == {"bash", "read_file", "edit_file", "grep", "glob", "write_file", "skill_tool"}
+            assert {t["function"]["name"] for t in first["tools"]} == NORMAL_FILE_TOOLS | {"skill_tool"}
             users = [m for m in first["messages"] if m["role"] == "user"]
             assert "Read the selected line." in str(users[-2]["content"])
             assert "<skill>" in str(users[-1]["content"])
@@ -957,10 +970,7 @@ async def test_eval_parallel_turns_keep_tools_and_context_private(sdk, monkeypat
 @pytest.mark.parametrize("eval_mode", [True, False])
 @pytest.mark.parametrize("tool_name", [
     "edit_file", "write_file", "glob",
-    pytest.param("grep", marks=pytest.mark.xfail(
-        os.name == "nt", strict=True,
-        reason="Pinned Core 6b080b3e quotes the rg executable without PowerShell's call operator",
-    )),
+    pytest.param("grep", marks=pytest.mark.skipif(os.name == "nt", reason="Normal uses bash on Windows")),
 ])
 async def test_normal_file_tools_execute_through_model(sdk, monkeypatch, tmp_path, eval_mode, tool_name):
     monkeypatch.setenv("JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY", "1" if eval_mode else "0")
@@ -984,7 +994,7 @@ async def test_normal_file_tools_execute_through_model(sdk, monkeypatch, tmp_pat
             result = await adapter.process_message_impl(req, {"query": "Inspect or update the probe file."})
             assert result.ok
             assert len(calls) == len(sequence) + 1
-            expected = {"bash", "read_file", "edit_file", "write_file", "grep", "glob"}
+            expected = NORMAL_FILE_TOOLS.copy()
             if not eval_mode:
                 expected.add("skill_tool")
             for call in calls:
@@ -996,7 +1006,7 @@ async def test_normal_file_tools_execute_through_model(sdk, monkeypatch, tmp_pat
             elif tool_name == "write_file":
                 assert created.read_text(encoding="utf-8") == "CREATED = True\n"
             elif tool_name == "grep":
-                assert "NEEDLE" in str(results)
+                assert any("probe.py:1:NEEDLE = 'before'" in str(message["content"]) for message in results)
             else:
                 assert "probe.py" in str(results)
             if eval_mode:
@@ -1027,12 +1037,3 @@ async def test_normal_denied_file_tools_preserve_file(sdk, monkeypatch, tmp_path
             assert "denied" in str(results).lower() or "permission" in str(results).lower()
         finally:
             await adapter.cleanup()
-
-
-@pytest.mark.asyncio
-@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell fallback")
-@pytest.mark.parametrize("eval_mode", [True, False])
-async def test_normal_grep_powershell_fallback(sdk, monkeypatch, tmp_path, eval_mode):
-    from openjiuwen.harness.tools import filesystem
-    monkeypatch.setattr(filesystem, "resolve_rg_binary", lambda: None)
-    await test_normal_file_tools_execute_through_model(sdk, monkeypatch, tmp_path, eval_mode, "grep")

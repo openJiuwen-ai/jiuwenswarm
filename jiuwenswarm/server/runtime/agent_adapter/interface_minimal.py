@@ -81,14 +81,17 @@ def _build_session_tools(operation: Any, get_skills: Any) -> list[Any]:
         operation: Resolved system operation bound to this session.
         get_skills: Callable returning the enabled skill list for SkillTool.
     """
+    # The pinned Core builds an invalid ripgrep command on Windows PowerShell.
+    search_tool = "bash" if os.name == "nt" else "grep"
     tools = [BashTool(operation, language="en"),
              ReadFileTool(operation, language="en", enable_image_multimodal=True)]
-    tools[0].card.description = BASH_DESCRIPTION
-    tools[1].card.description = READ_FILE_DESCRIPTION
+    tools[0].card.description = BASH_DESCRIPTION.format(search_tool=search_tool)
+    tools[1].card.description = READ_FILE_DESCRIPTION.format(search_tool=search_tool)
     tools[1].card.input_params["properties"]["limit"]["description"] = READ_FILE_LIMIT_DESCRIPTION
+    tools.append(EditFileTool(operation, language="en"))
+    if search_tool == "grep":
+        tools.append(GrepTool(operation, language="en"))
     tools.extend([
-        EditFileTool(operation, language="en"),
-        GrepTool(operation, language="en"),
         GlobTool(operation, language="en"),
         WriteFileTool(operation, language="en"),
     ])

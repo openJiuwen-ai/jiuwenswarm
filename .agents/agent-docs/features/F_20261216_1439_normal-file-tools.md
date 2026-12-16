@@ -26,7 +26,7 @@ design_note: 用户明确授权在最新 releases/0.2.10 的 normal 模式补充
 
 复用 agent-core 已有 EditFileTool、GrepTool、GlobTool、WriteFileTool，直接绑定会话现有的
 SysOperation。保留 bash/read_file，不整体叠加 Code 的 SysOperationRail，避免重复注册和引入无关能力。
-评测裁剪后仍保留六个基础工具；非评测态额外保留 skill_tool。工具实例与卡片继续按会话创建，
+评测裁剪后仍保留当前平台的基础工具，非评测态额外保留 skill_tool。工具实例与卡片继续按会话创建，
 模型切换、重载、权限和清理由现有 MinimalAdapter / DeepAgentSpec 生命周期承担。
 
 本记录局部替代旧模式记录中“只提供两个/三个工具”的限制，不改写历史测试结论。
@@ -55,9 +55,15 @@ Windows 的 grep 分别记录默认 ripgrep 路径与系统搜索回退路径，
 ## 已知限制与检视
 
 锁定 Core 的 GrepTool 在 Windows 构造带引号的 ripgrep 可执行路径时缺少 PowerShell 调用符，
-实际有匹配也可能返回 No matches found。首轮真实执行测试发现两个失败，保留严格 xfail 回归；
-当该 Core 缺陷修复时，XPASS 会要求同步更新断言。模拟无 ripgrep 的 Windows 系统搜索回退路径
-经过真实 PowerShell 搜索验证通过，未为测试修改生产逻辑。Linux 使用另一条命令构造/执行分支，尚未在本任务运行。
+实际有匹配也可能返回 No matches found。首轮 Windows 工具执行测试记录了两个 xfail，
+模拟无 ripgrep 的 Windows 回退路径也曾通过真实 PowerShell 搜索验证。
+
+检视后，Normal 根据 AgentServer 的操作系统选择内容搜索工具。Windows 使用 `bash`，非 Windows 注册
+`grep`。`bash` 和 `read_file` 的说明共用这一选择。Windows 的回归检查聚焦于模型请求中的工具清单和说明。
+
+本次检视修正用锁定 Core 重跑 Windows 的 `test_minimal_runtime.py` 和 `test_eval_mode_assembly.py`。
+首轮 93 项通过、2 项按平台跳过。更新两处历史恢复用例的工具清单断言后，首轮 3 个失败项定向复测均通过。
+另在 Ubuntu WSL 上用相同版本的 Core 直接调用装配后的 `GrepTool`，系统 grep 回退返回了探针文件的匹配行。
 
 本次不修改 Core 或升级依赖。自检范围为明确的四工具装配、模型实际看到的声明、参数复用、
 权限拒绝、评测裁剪、会话生命周期及相关文档；不代表整个仓库或完整 SWE-bench 验收通过。
