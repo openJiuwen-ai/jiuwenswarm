@@ -29,14 +29,20 @@ SESSION = "sess-direct"
 
 @pytest.fixture
 def send_state():
+    import jiuwenswarm.agents.harness.common.tools.send_file_to_user as send_file_module
+
     token = set_send_file_request_context(
         request_id="req-direct", session_id=SESSION, channel_id="web"
     )
     _SENT_FILE_PATHS_BY_SESSION.pop(SESSION, None)
     _SENT_FILE_DELIVERY_REQUESTS_BY_SESSION.pop(SESSION, None)
+    send_file_module._SENT_CONTENT_BY_SESSION.clear()
+    send_file_module._INFLIGHT_CONTENT_BY_SESSION.clear()
     yield SESSION
     _SENT_FILE_PATHS_BY_SESSION.pop(SESSION, None)
     _SENT_FILE_DELIVERY_REQUESTS_BY_SESSION.pop(SESSION, None)
+    send_file_module._SENT_CONTENT_BY_SESSION.clear()
+    send_file_module._INFLIGHT_CONTENT_BY_SESSION.clear()
     reset_send_file_request_context(token)
 
 
@@ -235,3 +241,55 @@ async def test_direct_send_uses_request_route_and_dedups_same_version(
     assert pushed["payload"]["event_type"] == "chat.file"
     assert pushed["request_id"] == "req-direct"  # 路由取自请求级上下文
     assert pushed["session_id"] == SESSION
+
+
+@pytest.mark.asyncio
+async def test_delivery_candidates_exclude_same_content_copy_in_current_request(
+    send_state, tmp_path
+) -> None:
+    original = tmp_path / "report.pptx"
+    copy = tmp_path / "report-en.pptx"
+    original.write_bytes(b"same-content-delivery")
+    copy.write_bytes(b"same-content-delivery")
+    _mark_files_sent(
+        send_state, [str(original)], await capture_delivery([str(original)], send_state)
+    )
+
+    candidates = await resolve_delivery_candidates([str(original), str(copy)])
+
+    assert candidates == []
+
+
+@pytest.mark.asyncio
+async def test_delivery_candidates_collapse_same_content_candidates(
+    send_state, tmp_path
+) -> None:
+    first = tmp_path / "报告.pptx"
+    second = tmp_path / "report.pptx"
+    first.write_bytes(b"same-content-candidates")
+    second.write_bytes(b"same-content-candidates")
+
+    candidates = await resolve_delivery_candidates([str(first), str(second)])
+
+    assert candidates == [str(first)]
+
+
+@pytest.mark.asyncio
+async def test_delivery_candidates_exclude_inflight_same_content(
+    send_state, tmp_path
+) -> None:
+    import hashlib
+
+    from jiuwenswarm.agents.harness.common.tools import send_file_to_user as sender
+
+    original = tmp_path / "inflight-source.pptx"
+    copy = tmp_path / "inflight-copy.pptx"
+    payload = b"inflight-content"
+    original.write_bytes(payload)
+    copy.write_bytes(payload)
+    fingerprint = (len(payload), hashlib.sha256(payload).hexdigest())
+    sender._INFLIGHT_CONTENT_BY_SESSION.setdefault(send_state, {})[fingerprint] = "req-direct"
+
+    candidates = await resolve_delivery_candidates([str(original), str(copy)])
+
+    assert candidates == []

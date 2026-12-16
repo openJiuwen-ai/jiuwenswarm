@@ -20,9 +20,15 @@ from jiuwenswarm.agents.harness.common.tools.send_file_to_user import (
 
 @pytest.fixture(autouse=True)
 def _clear_dedup():
+    import jiuwenswarm.agents.harness.common.tools.send_file_to_user as sender_module
+
     _SENT_FILE_PATHS_BY_SESSION.clear()
+    sender_module._SENT_CONTENT_BY_SESSION.clear()
+    sender_module._INFLIGHT_CONTENT_BY_SESSION.clear()
     yield
     _SENT_FILE_PATHS_BY_SESSION.clear()
+    sender_module._SENT_CONTENT_BY_SESSION.clear()
+    sender_module._INFLIGHT_CONTENT_BY_SESSION.clear()
 
 
 @pytest.mark.parametrize("recording_fails", [False, True])
@@ -225,3 +231,139 @@ def test_distributed_fails_when_delivered_zero(tmp_path, monkeypatch):
     assert new_paths == [str(file_path)]
     assert skipped == []
     record_delivery.assert_not_awaited()
+
+
+def test_obs_branch_collapses_same_content_alias_before_upload(tmp_path, monkeypatch):
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.delenv("JIUWENSWARM_FILE_DOWNLOAD_VIA_PUSH", raising=False)
+    original = tmp_path / "年度报告.docx"
+    copy = tmp_path / "annual-report.docx"
+    original.write_bytes(b"same-docx-bytes")
+    copy.write_bytes(b"same-docx-bytes")
+    toolkit = SendFileToolkit(
+        request_id="r-obs-copy", session_id="sess-obs-copy", channel_id="web"
+    )
+    mock_session = MagicMock()
+    mock_session.write_stream = AsyncMock()
+    upload = MagicMock(
+        return_value={
+            "url": "http://127.0.0.1:9000/b/downloads/x_out.docx",
+            "name": "out.docx",
+            "size": 10,
+        }
+    )
+
+    with (
+        patch(
+            "jiuwenswarm.server.runtime.skill_turbo.execution_contract.record_delivery",
+            new_callable=AsyncMock,
+        ),
+        patch(
+            "jiuwenswarm.agents.harness.common.tools.subagent_executor.context_vars.get_subagent_parent_session",
+            return_value=mock_session,
+        ),
+        patch(
+            "jiuwenswarm.channels.web.minio_upload.load_minio_upload_config",
+            return_value=MagicMock(),
+        ),
+        patch(
+            "jiuwenswarm.channels.web.minio_upload.upload_local_file_to_minio",
+            upload,
+        ),
+    ):
+        result = asyncio.run(toolkit.send_file([str(original), str(copy)], force=True))
+
+    assert "已上传 1 个文件" in result
+    assert "已检测到同内容副本，仅发送首份" in result
+    assert upload.call_count == 1
+    mock_session.write_stream.assert_awaited_once()
+    payload = mock_session.write_stream.await_args.args[0].payload
+    assert len(payload["files"]) == 1
+
+
+def test_distributed_branch_collapses_same_content_alias_before_send(tmp_path, monkeypatch):
+    from jiuwenswarm.server import file_transfer_manager
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "personal")
+    monkeypatch.delenv("JIUWENSWARM_FILE_DOWNLOAD_VIA_PUSH", raising=False)
+    original = tmp_path / "报告.bin"
+    copy = tmp_path / "report.bin"
+    original.write_bytes(b"same-distributed-bytes")
+    copy.write_bytes(b"same-distributed-bytes")
+    toolkit = SendFileToolkit(
+        request_id="r-dist-copy", session_id="sess-dist-copy", channel_id="web"
+    )
+    manager = MagicMock()
+    manager.send_file = AsyncMock(
+        return_value={"success": True, "transfer_id": "transfer-copy"}
+    )
+
+    with (
+        patch(
+            "jiuwenswarm.common.file_transfer_config.get_file_transfer_config",
+            return_value=types.SimpleNamespace(enabled=True),
+        ),
+        patch.object(file_transfer_manager, "get_file_transfer_manager", return_value=manager),
+        patch(
+            "jiuwenswarm.server.runtime.skill_turbo.execution_contract.record_delivery",
+            new_callable=AsyncMock,
+        ),
+    ):
+        result = asyncio.run(toolkit.send_file([str(original), str(copy)], force=True))
+
+    assert "成功发送 1 个文件" in result
+    assert "已检测到同内容副本，仅发送首份" in result
+    assert manager.send_file.await_count == 1
+    assert manager.send_file.await_args.kwargs["file_path"] == str(original)
+
+
+def test_obs_copy_skip_notice_on_write_stream_failure_allows_retry(tmp_path, monkeypatch):
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.delenv("JIUWENSWARM_FILE_DOWNLOAD_VIA_PUSH", raising=False)
+    original = tmp_path / "年度报告.docx"
+    copy = tmp_path / "annual-report.docx"
+    original.write_bytes(b"same-obs-fail-bytes")
+    copy.write_bytes(b"same-obs-fail-bytes")
+    toolkit = SendFileToolkit(
+        request_id="r-obs-copy-fail", session_id="sess-obs-copy-fail", channel_id="web"
+    )
+    mock_session = MagicMock()
+    mock_session.write_stream = AsyncMock(side_effect=[RuntimeError("stream down"), None])
+    upload = MagicMock(
+        return_value={
+            "url": "http://127.0.0.1:9000/b/downloads/x_annual.docx",
+            "name": "annual-report.docx",
+            "size": 10,
+        }
+    )
+
+    with (
+        patch(
+            "jiuwenswarm.server.runtime.skill_turbo.execution_contract.record_delivery",
+            new_callable=AsyncMock,
+        ),
+        patch(
+            "jiuwenswarm.agents.harness.common.tools.subagent_executor.context_vars.get_subagent_parent_session",
+            return_value=mock_session,
+        ),
+        patch(
+            "jiuwenswarm.channels.web.minio_upload.load_minio_upload_config",
+            return_value=MagicMock(),
+        ),
+        patch(
+            "jiuwenswarm.channels.web.minio_upload.upload_local_file_to_minio",
+            upload,
+        ),
+    ):
+        failed = asyncio.run(toolkit.send_file([str(original), str(copy)], force=True))
+        retried = asyncio.run(toolkit.send_file(str(original)))
+
+    assert "[ERROR]" in failed
+    assert "无需重复调用" not in failed
+    assert "已合并同内容副本" in failed
+    assert "重试时只需发送" in failed
+    assert original.name in failed
+    assert "已上传 1 个文件" in retried
+    assert upload.call_count == 2
+    mock_session.write_stream.assert_awaited()
+    assert mock_session.write_stream.await_count == 2

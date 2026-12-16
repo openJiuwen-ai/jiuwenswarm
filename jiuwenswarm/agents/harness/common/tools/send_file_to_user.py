@@ -16,6 +16,7 @@ import asyncio
 import json
 import os
 import logging
+import threading
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from pathlib import Path
@@ -104,6 +105,17 @@ _SENT_FILE_DELIVERY_TARGETS_BY_SESSION: dict[str, dict[str, tuple[str, ...]]] = 
 # 以主表的 rp 键为键：回合收尾时看到的文件版本。产物 hook 会在投递之后改写文件
 # （如打标记），回执只有投递时的版本，之后改名就对不上；重新投递时作废。
 _SENT_FILE_LAST_VERSIONS_BY_SESSION: dict[str, dict[str, dict[str, Any]]] = {}
+# 每个会话最近一次成功投递的内容指纹集合：session_id -> (request_id, fingerprints)。
+# 内容指纹 = (size, sha256)，仅在 size > 0 且 sha256 非空时参与比对；同一调用内
+# 收敛同内容异名副本，同一请求跨调用复用本表，跨请求放行（只比对当前 request_id）。
+_SENT_CONTENT_BY_SESSION: dict[str, tuple[str, set[tuple[int, str]]]] = {}
+# 进行中的内容预占：session_id -> {fingerprint: request_id}。
+# 判定 + 预占是原子短临界区，覆盖上传/推送 await 期间的并发同内容调用。
+_INFLIGHT_CONTENT_BY_SESSION: dict[str, dict[tuple[int, str], str]] = {}
+# 仅保护“内容判定 + 预占/登记”的短临界区，不覆盖上传/推送网络等待。
+# 用 threading.Lock（不用 asyncio.Lock）：临界区是纯同步内存操作、不含 await；
+# 且避免 send_file 在不同事件循环/线程中执行时 asyncio.Lock 的跨 loop RuntimeError。
+_CONTENT_LEDGER_LOCK = threading.Lock()
 # 请求级路由在会话态里的镜像键（见 set_send_file_request_context）。
 _SEND_FILE_ROUTE_SESSION_KEY = "send_file_request_route"
 # 回合收尾查找已改名投递文件的等待上限，每回合至多查找一次。
@@ -355,6 +367,257 @@ def _partition_sent_files(
     return new_paths, skipped
 
 
+_COPY_SKIP_NOTICE = "已检测到同内容副本，仅发送首份；无需重复调用。"
+
+
+def _session_ledger_key(session_id: str | None) -> str:
+    """会话去重表键：与既有发送表一致，空值归 ``default``。"""
+    return (session_id or "").strip() or "default"
+
+
+def _content_fingerprint(record: Any) -> tuple[int, str] | None:
+    """内容指纹 = (size, sha256)；仅非空且可哈希文件参与内容去重。"""
+    if not isinstance(record, dict):
+        return None
+    try:
+        size = int(record.get("size", 0))
+    except (TypeError, ValueError):
+        return None
+    if size <= 0:
+        return None
+    sha256 = str(record.get("sha256") or "").strip()
+    if not sha256:
+        return None
+    return (size, sha256)
+
+
+def _records_by_resolved_path(receipt: Any) -> dict[str, dict[str, Any]]:
+    """投递回执记录按 resolve 后路径建索引，与 capture_delivery 写入口径一致。"""
+    records: dict[str, dict[str, Any]] = {}
+    for record in getattr(receipt, "files", None) or ():
+        if not isinstance(record, dict):
+            continue
+        raw_path = record.get("path")
+        if not raw_path:
+            continue
+        try:
+            resolved = str(Path(str(raw_path)).resolve())
+        except OSError:
+            resolved = str(raw_path)
+        records[resolved] = record
+    return records
+
+
+def _record_for_path(records: dict[str, dict[str, Any]], path: str) -> dict[str, Any] | None:
+    try:
+        resolved = str(Path(str(path)).resolve())
+    except OSError:
+        resolved = str(path)
+    return records.get(resolved)
+
+
+def _identity_registered_for_request(
+    path: str,
+    *,
+    sent_table: dict[str, Any],
+    request_marks: dict[str, str],
+    request_id: str,
+) -> bool:
+    """该路径的文件身份是否已在当前请求登记过（force 重发同一文件的判定）。"""
+    if not request_id:
+        return False
+    for key in _file_keys(path):
+        if key in sent_table and request_marks.get(key) == request_id:
+            return True
+    return False
+
+
+def _collapse_same_content_paths(
+    paths: list[str],
+    receipt: Any,
+    *,
+    session_id: str | None,
+    request_id: str | None,
+    force: bool,
+    sent_table: dict[str, Any],
+    request_marks: dict[str, str],
+    reserve: bool = False,
+) -> tuple[list[str], list[str], list[tuple[int, str]]]:
+    """按内容指纹收敛同内容异名副本，同一调用内只保留一份。
+
+    跨调用/并发维度复用会话内容账本：``_SENT_CONTENT_BY_SESSION`` 只比对当前
+    request_id（跨请求放行）；``_INFLIGHT_CONTENT_BY_SESSION`` 阻止同请求并行
+    调用同时下发同一内容。``force`` 只放行“当前请求已登记身份的同一路径重发”，
+    不放行同内容异名副本。整个判定在 ``_CONTENT_LEDGER_LOCK`` 内同步完成。
+    """
+    records = _records_by_resolved_path(receipt)
+    path_fps: dict[str, tuple[int, str] | None] = {}
+    group_order: list[tuple[int, str]] = []
+    groups: dict[tuple[int, str], list[str]] = {}
+    for path in paths:
+        fp = _content_fingerprint(_record_for_path(records, path))
+        path_fps[path] = fp
+        if fp is None:
+            continue
+        if fp not in groups:
+            groups[fp] = []
+            group_order.append(fp)
+        groups[fp].append(path)
+
+    sid = _session_ledger_key(session_id)
+    effective_request_id = str(request_id or "")
+    kept_paths: list[str] = []
+    copy_skipped: list[str] = []
+    reserved: list[tuple[int, str]] = []
+    with _CONTENT_LEDGER_LOCK:
+        selected_rep: dict[tuple[int, str], str] = {}
+        skipped_fps: set[tuple[int, str]] = set()
+        sent_entry = _SENT_CONTENT_BY_SESSION.get(sid)
+        sent_fps: set[tuple[int, str]] = set()
+        if effective_request_id and sent_entry is not None and sent_entry[0] == effective_request_id:
+            sent_fps = sent_entry[1]
+        inflight = _INFLIGHT_CONTENT_BY_SESSION.get(sid) or {}
+        for fp in group_order:
+            group = groups[fp]
+            registered_rep = None
+            if force and effective_request_id:
+                for candidate in group:
+                    if _identity_registered_for_request(
+                        candidate,
+                        sent_table=sent_table,
+                        request_marks=request_marks,
+                        request_id=effective_request_id,
+                    ):
+                        registered_rep = candidate
+                        break
+            representative = registered_rep if registered_rep is not None else group[0]
+            if effective_request_id and inflight.get(fp) == effective_request_id:
+                skipped_fps.add(fp)
+                continue
+            if fp in sent_fps:
+                allowed_resend = (
+                    force
+                    and registered_rep is not None
+                    and representative == registered_rep
+                )
+                if not allowed_resend:
+                    skipped_fps.add(fp)
+                    continue
+            selected_rep[fp] = representative
+            if reserve and effective_request_id:
+                reserved.append(fp)
+
+        kept_fps: set[tuple[int, str]] = set()
+        for path in paths:
+            fp = path_fps.get(path)
+            if fp is None:
+                kept_paths.append(path)
+                continue
+            if fp in skipped_fps:
+                copy_skipped.append(path)
+                continue
+            if path == selected_rep.get(fp) and fp not in kept_fps:
+                kept_paths.append(path)
+                kept_fps.add(fp)
+            else:
+                copy_skipped.append(path)
+        if reserved:
+            inflight_entry = _INFLIGHT_CONTENT_BY_SESSION.setdefault(sid, {})
+            for fp in reserved:
+                inflight_entry[fp] = effective_request_id
+    return kept_paths, copy_skipped, reserved
+
+
+def _register_content_fingerprints(
+    session_id: str | None,
+    paths: list[str],
+    receipt: Any,
+    request_id: str | None,
+    reserved_fps: tuple[tuple[int, str], ...] | list[tuple[int, str]] = (),
+) -> None:
+    """成功投递后登记成功路径的内容指纹，并释放本次成功路径的 inflight 预占。"""
+    effective_request_id = str(request_id or "")
+    if not effective_request_id:
+        return
+    records = _records_by_resolved_path(receipt)
+    fps: set[tuple[int, str]] = set()
+    for path in paths:
+        fp = _content_fingerprint(_record_for_path(records, path))
+        if fp is not None:
+            fps.add(fp)
+    sid = _session_ledger_key(session_id)
+    with _CONTENT_LEDGER_LOCK:
+        existing = _SENT_CONTENT_BY_SESSION.get(sid)
+        if existing is not None and existing[0] == effective_request_id:
+            existing[1].update(fps)
+        else:
+            _SENT_CONTENT_BY_SESSION[sid] = (effective_request_id, set(fps))
+        release_fps = set(fps)
+        release_fps.update(reserved_fps or ())
+        inflight = _INFLIGHT_CONTENT_BY_SESSION.get(sid)
+        if inflight:
+            for fp in release_fps:
+                if inflight.get(fp) == effective_request_id:
+                    inflight.pop(fp, None)
+            if not inflight:
+                _INFLIGHT_CONTENT_BY_SESSION.pop(sid, None)
+
+
+def _release_inflight_fingerprints(
+    session_id: str | None,
+    fps: list[tuple[int, str]] | tuple[tuple[int, str], ...] | set[tuple[int, str]],
+    request_id: str | None,
+) -> None:
+    """释放本次调用持有的 inflight 预占；只删除值等于当前 request_id 的项。"""
+    effective_request_id = str(request_id or "")
+    if not effective_request_id or not fps:
+        return
+    sid = _session_ledger_key(session_id)
+    with _CONTENT_LEDGER_LOCK:
+        inflight = _INFLIGHT_CONTENT_BY_SESSION.get(sid)
+        if not inflight:
+            return
+        for fp in fps:
+            if inflight.get(fp) == effective_request_id:
+                inflight.pop(fp, None)
+        if not inflight:
+            _INFLIGHT_CONTENT_BY_SESSION.pop(sid, None)
+
+
+def _append_copy_skip_notice(
+    result: str,
+    copy_skipped_files: list[str],
+    retry_files: list[str] | None = None,
+) -> str:
+    """三投递通道统一追加同内容副本提示；失败时给可重试中性提示。
+
+    失败结果不得出现“无需重复调用”，否则模型会停止重试，用户收不到文件。
+    """
+    if not copy_skipped_files:
+        return result
+    names: list[str] = []
+    if result.startswith("[ERROR]") or not result:
+        source_files = retry_files if retry_files is not None else copy_skipped_files
+        for path in source_files:
+            text = str(path).strip()
+            if text:
+                names.append(os.path.basename(text))
+        notice = "已合并同内容副本；重试时只需发送首份文件。"
+        if names:
+            notice = f"已合并同内容副本；重试时只需发送：{'、'.join(names)}"
+    else:
+        for path in copy_skipped_files:
+            text = str(path).strip()
+            if text:
+                names.append(os.path.basename(text))
+        notice = _COPY_SKIP_NOTICE
+        if names:
+            notice = f"{notice}\n已跳过副本：{'、'.join(names)}"
+    if result:
+        return f"{result}\n{notice}"
+    return notice
+
+
 def _format_skipped_file_links(skipped_files: list[str], session_id: str) -> list[str]:
     """Best-effort download links for files already delivered in this session.
 
@@ -406,6 +669,7 @@ def _mark_files_sent(
             delivered_targets[key] = tuple(
                 dict.fromkeys((delivered_targets.get(key) or ()) + tuple(targets))
             )
+    _register_content_fingerprints(sid, paths, receipt, marked_request)
 
 
 async def _record_confirmed_delivery(paths, session_id, receipt):
@@ -428,6 +692,9 @@ def clear_sent_files_for_session(session_id: str | None) -> None:
     _SENT_FILE_KEY_ORIGIN_PATHS_BY_SESSION.pop(sid, None)
     _SENT_FILE_DELIVERY_TARGETS_BY_SESSION.pop(sid, None)
     _SENT_FILE_LAST_VERSIONS_BY_SESSION.pop(sid, None)
+    with _CONTENT_LEDGER_LOCK:
+        _SENT_CONTENT_BY_SESSION.pop(sid, None)
+        _INFLIGHT_CONTENT_BY_SESSION.pop(sid, None)
 
 
 @dataclass
@@ -603,9 +870,11 @@ class SendFileToolkit:
                 Gateway auto-routes the file to all channels joined to the
                 session (team mode). When provided, the file is delivered
                 only to the specified targets.
-            force: Bypass the session-level duplicate guard. Set this only
-                when the user explicitly says they did not receive the file
-                and asks to resend it.
+            force: Bypass the session-level duplicate guard for resending
+                the same file identity/version. Set this only when the user
+                explicitly says they did not receive the file or asks to
+                resend the same file. It never bypasses same-content copy
+                convergence.
 
         Returns:
             Success message or error description.
@@ -664,6 +933,7 @@ class SendFileToolkit:
             return build_non_retryable_tool_result(error, "read_file")
 
         from jiuwenswarm.server.runtime.skill_turbo.execution_contract import capture_delivery
+        sid = _session_ledger_key(route.session_id)
         receipt = await capture_delivery(valid_files, route.session_id)
         if force:
             skipped_files: list[str] = []
@@ -681,8 +951,7 @@ class SendFileToolkit:
                 targets=tuple(target_channel_list),
             )
         for path in skipped_files:
-            sid = (route.session_id or "").strip() or "default"
-            sent_table = _SENT_FILE_PATHS_BY_SESSION[sid]
+            sent_table = _SENT_FILE_PATHS_BY_SESSION.get(sid) or {}
             previous = next(
                 (sent_table[k] for k in _file_keys(path) if k in sent_table), None
             )
@@ -690,211 +959,244 @@ class SendFileToolkit:
                 warning = await _record_confirmed_delivery([path], route.session_id, previous)
                 if warning:
                     size_warnings.append(warning)
-        if not valid_files:
-            logger.info(
-                "[SendFileToolkit] skip duplicate send session_id=%s skipped=%s missing=%s",
-                route.session_id,
-                skipped_files,
-                missing_files,
-            )
-            msg_parts: list[str] = []
-            skipped_links: list[str] = []
-            if skipped_files:
-                skipped_links = _format_skipped_file_links(skipped_files, route.session_id)
-                msg_parts.append("文件已在本次会话发送过，跳过重复投递。可直接使用以下链接下载：")
-                msg_parts.extend(skipped_links)
-            if missing_files:
-                msg_parts.append("以下文件不存在，未发送：")
-                for mf in missing_files:
-                    msg_parts.append(f"  - {mf}")
-            if not msg_parts:
-                msg_parts.append("没有可发送的文件")
-            result = "\n".join(msg_parts)
-            # 统一失败标记：本轮没有任何文件被投递（且并非"全部为重复跳过"
-            # 的良性情况）时，消费端必须能识别为失败。
-            all_skipped = bool(skipped_files) and not missing_files
-            if all_skipped:
-                # 终态语义：文件此前已在本次会话成功投递，重复调用不会带来新信息。
-                # 返回结构化终态结果，让模型明确停止重试，并让护栏识别重复循环。
-                message = "文件已在本次会话发送过，跳过重复投递。"
-                if size_warnings:
-                    message += (
-                        "\n"
-                        + "\n".join(size_warnings)
-                        + "\n如交付记账仍未完成，可再调用一次补记账；否则请直接输出最终总结。"
-                    )
-                else:
-                    message += "无需再次调用 send_file_to_user；请直接输出最终总结。"
-                return build_terminal_tool_result(message, links=skipped_links)
-            result = "[ERROR]: " + result
-            return _append_size_warnings(result, size_warnings)
-
-        logger.info(
-            "[SendFileToolkit] send_file 开始 session_id=%s 有效文件=%d 缺失=%d 跳过重复=%d",
-            route.session_id,
-            len(valid_files),
-            len(missing_files),
-            len(skipped_files),
+        # 内容指纹收敛无条件执行（含 force=True）：force 只放行同身份/版本重发，
+        # 不放行同内容异名副本。判定 + 预占在同一纯同步临界区内完成，不覆盖后续 await。
+        valid_files, copy_skipped_files, reserved_fps = _collapse_same_content_paths(
+            valid_files,
+            receipt,
+            session_id=route.session_id,
+            request_id=route.request_id,
+            force=force,
+            sent_table=_SENT_FILE_PATHS_BY_SESSION.get(sid) or {},
+            request_marks=_SENT_FILE_DELIVERY_REQUESTS_BY_SESSION.get(sid) or {},
+            reserve=True,
         )
-
-        # 企业默认：OBS URL 经当前 chat SSE（不依赖 PushRegistry）。
-        # 个人版不进此分支，保持本机 path + send_push / 显式 file_transfer。
-        if self._should_use_obs_download():
-            result = await self._send_file_via_obs(
-                valid_files,
-                missing_files,
-                skipped_files,
-                route,
-                target_channel_list,
-                receipt,
-            )
-            return _append_size_warnings(result, size_warnings)
-
-        from jiuwenswarm.common.file_transfer_config import get_file_transfer_config
-
-        if get_file_transfer_config().enabled:
-            result = await self._send_file_distributed(
-                valid_files,
-                missing_files,
-                skipped_files,
-                route,
-                target_channel_list,
-                receipt,
-            )
-            return _append_size_warnings(result, size_warnings)
-
         try:
-            from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
-
-            server = AgentWebSocketServer.get_instance()
-
-            files_payload = []
-            try:
-                from jiuwenswarm.agents.harness.common.tools.web_file_download import (
-                    build_file_download_info,
+            if not valid_files:
+                logger.info(
+                    "[SendFileToolkit] skip duplicate send session_id=%s skipped=%s copy_skipped=%s missing=%s",
+                    route.session_id,
+                    skipped_files,
+                    copy_skipped_files,
+                    missing_files,
                 )
+                msg_parts: list[str] = []
+                skipped_links: list[str] = []
+                if skipped_files:
+                    skipped_links = _format_skipped_file_links(skipped_files, route.session_id)
+                    msg_parts.append("文件已在本次会话发送过，跳过重复投递。可直接使用以下链接下载：")
+                    msg_parts.extend(skipped_links)
+                if copy_skipped_files:
+                    msg_parts.append(_COPY_SKIP_NOTICE)
+                if missing_files:
+                    msg_parts.append("以下文件不存在，未发送：")
+                    for mf in missing_files:
+                        msg_parts.append(f"  - {mf}")
+                if not msg_parts:
+                    msg_parts.append("没有可发送的文件")
+                result = "\n".join(msg_parts)
+                # 统一失败标记：本轮没有任何文件被投递（且并非"全部为重复/副本跳过"
+                # 的良性情况）时，消费端必须能识别为失败。
+                all_skipped = bool(skipped_files or copy_skipped_files) and not missing_files
+                if all_skipped:
+                    # 终态语义：文件此前已在本次会话成功投递或已收敛为同内容副本，
+                    # 重复调用不会带来新信息。返回结构化终态结果，让模型明确停止重试。
+                    message_parts: list[str] = []
+                    if skipped_files:
+                        message_parts.append("文件已在本次会话发送过，跳过重复投递。")
+                    if copy_skipped_files:
+                        message_parts.append(_COPY_SKIP_NOTICE)
+                    message = "\n".join(message_parts)
+                    if size_warnings:
+                        message += (
+                            "\n"
+                            + "\n".join(size_warnings)
+                            + "\n如交付记账仍未完成，可再调用一次补记账；否则请直接输出最终总结。"
+                        )
+                    else:
+                        message += "无需再次调用 send_file_to_user；请直接输出最终总结。"
+                    return build_terminal_tool_result(message, links=skipped_links)
+                result = "[ERROR]: " + result
+                return _append_size_warnings(result, size_warnings)
 
-                for file_path in valid_files:
-                    base_name = os.path.basename(file_path)
-                    download_info = build_file_download_info(
-                        file_path, base_name, route.session_id
+            logger.info(
+                "[SendFileToolkit] send_file 开始 session_id=%s 有效文件=%d 缺失=%d 跳过重复=%d 跳过同内容副本=%d",
+                route.session_id,
+                len(valid_files),
+                len(missing_files),
+                len(skipped_files),
+                len(copy_skipped_files),
+            )
+
+            # 企业默认：OBS URL 经当前 chat SSE（不依赖 PushRegistry）。
+            # 个人版不进此分支，保持本机 path + send_push / 显式 file_transfer。
+            if self._should_use_obs_download():
+                result = await self._send_file_via_obs(
+                    valid_files,
+                    missing_files,
+                    skipped_files,
+                    route,
+                    target_channel_list,
+                    receipt,
+                )
+                result = _append_copy_skip_notice(result, copy_skipped_files, valid_files)
+                return _append_size_warnings(result, size_warnings)
+
+            from jiuwenswarm.common.file_transfer_config import get_file_transfer_config
+
+            if get_file_transfer_config().enabled:
+                result = await self._send_file_distributed(
+                    valid_files,
+                    missing_files,
+                    skipped_files,
+                    route,
+                    target_channel_list,
+                    receipt,
+                )
+                result = _append_copy_skip_notice(result, copy_skipped_files, valid_files)
+                return _append_size_warnings(result, size_warnings)
+
+            try:
+                from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
+
+                server = AgentWebSocketServer.get_instance()
+
+                files_payload = []
+                try:
+                    from jiuwenswarm.agents.harness.common.tools.web_file_download import (
+                        build_file_download_info,
                     )
-                    files_payload.append({
-                        "path": file_path,
-                        "name": base_name,
-                        "size": download_info["size"],
-                        "mime_type": download_info["mime_type"],
-                        "download_url": download_info["download_url"],
-                        "download_token": download_info["download_token"],
-                        "expires_at": download_info.get("expires_at"),
-                    })
-            except Exception as download_err:
-                logger.warning(
-                    "[SendFileToolkit] 生成下载信息失败，回退到基础模式: %s",
-                    download_err,
+
+                    for file_path in valid_files:
+                        base_name = os.path.basename(file_path)
+                        download_info = build_file_download_info(
+                            file_path, base_name, route.session_id
+                        )
+                        files_payload.append({
+                            "path": file_path,
+                            "name": base_name,
+                            "size": download_info["size"],
+                            "mime_type": download_info["mime_type"],
+                            "download_url": download_info["download_url"],
+                            "download_token": download_info["download_token"],
+                            "expires_at": download_info.get("expires_at"),
+                        })
+                except Exception as download_err:
+                    logger.warning(
+                        "[SendFileToolkit] 生成下载信息失败，回退到基础模式: %s",
+                        download_err,
+                    )
+                    files_payload = []
+                    for file_path in valid_files:
+                        files_payload.append(
+                            {
+                                "path": file_path,
+                                "name": os.path.basename(file_path),
+                            }
+                        )
+
+                import time
+                from jiuwenswarm.server.runtime.session.session_history import (
+                    append_history_record,
                 )
-                files_payload = [
-                    {
-                        "path": file_path,
-                        "name": os.path.basename(file_path),
-                    }
-                    for file_path in valid_files
-                ]
 
-            import time
-            from jiuwenswarm.server.runtime.session.session_history import (
-                append_history_record,
-            )
+                msg = {
+                    "request_id": route.request_id,
+                    "channel_id": route.channel_id,
+                    "session_id": route.session_id,
+                    "payload": {
+                        "event_type": "chat.file",
+                        "files": files_payload,
+                    },
+                    "is_complete": False,
+                }
+                # 合并 metadata：原始 request metadata + 文件投递目标提示。
+                # send_file_targets 由 Gateway 的 dispatch 层解析为 fan_out_targets，
+                # 使文件可跨 channel 投递到 team 会话已接入的 channel（如飞书）。
+                merged_meta: dict[str, Any] = {}
+                if route.metadata:
+                    merged_meta.update(route.metadata)
+                if target_channel_list:
+                    merged_meta["send_file_targets"] = list(target_channel_list)
+                if merged_meta:
+                    msg["metadata"] = merged_meta
 
-            msg = {
-                "request_id": route.request_id,
-                "channel_id": route.channel_id,
-                "session_id": route.session_id,
-                "payload": {
-                    "event_type": "chat.file",
-                    "files": files_payload,
-                },
-                "is_complete": False,
-            }
-            # 合并 metadata：原始 request metadata + 文件投递目标提示。
-            # send_file_targets 由 Gateway 的 dispatch 层解析为 fan_out_targets，
-            # 使文件可跨 channel 投递到 team 会话已接入的 channel（如飞书）。
-            merged_meta: dict[str, Any] = {}
-            if route.metadata:
-                merged_meta.update(route.metadata)
-            if target_channel_list:
-                merged_meta["send_file_targets"] = list(target_channel_list)
-            if merged_meta:
-                msg["metadata"] = merged_meta
+                delivered = await server.send_push(msg)
+                # send_push 在无订阅者时只打 warning 并返回 0；不得再伪装成「成功发送」。
+                if not isinstance(delivered, int) or delivered <= 0:
+                    logger.warning(
+                        "[SendFileToolkit] send_push 未送达 session_id=%s request_id=%s delivered=%s",
+                        route.session_id,
+                        route.request_id,
+                        delivered,
+                    )
+                    return _append_copy_skip_notice(
+                        "[ERROR]: 发送文件失败：推送通道无活跃订阅者或投递失败"
+                        f"（delivered={delivered!r}）。请检查 Gateway/Relay WebSocket 连接后重试。",
+                        copy_skipped_files,
+                        valid_files,
+                    )
 
-            delivered = await server.send_push(msg)
-            # send_push 在无订阅者时只打 warning 并返回 0；不得再伪装成「成功发送」。
-            if not isinstance(delivered, int) or delivered <= 0:
-                logger.warning(
-                    "[SendFileToolkit] send_push 未送达 session_id=%s request_id=%s delivered=%s",
+                # 文件已通过 send_push 送达：去重标记必须先于历史记录写入，
+                # 历史 DB/IO 失败不得伪装成「提交文件失败」导致 agent 重试重复投递。
+                _mark_files_sent(
                     route.session_id,
-                    route.request_id,
-                    delivered,
-                )
-                return (
-                    "[ERROR]: 发送文件失败：推送通道无活跃订阅者或投递失败"
-                    f"（delivered={delivered!r}）。请检查 Gateway/Relay WebSocket 连接后重试。"
-                )
-
-            # 文件已通过 send_push 送达：去重标记必须先于历史记录写入，
-            # 历史 DB/IO 失败不得伪装成「提交文件失败」导致 agent 重试重复投递。
-            _mark_files_sent(
-                route.session_id,
-                valid_files,
-                receipt,
-                request_id=route.request_id,
-                targets=tuple(target_channel_list),
-            )
-            warning = await _record_confirmed_delivery(valid_files, route.session_id, receipt)
-            if warning:
-                size_warnings.append(warning)
-            try:
-                append_history_record(
-                    session_id=route.session_id,
+                    valid_files,
+                    receipt,
                     request_id=route.request_id,
-                    channel_id=route.channel_id,
-                    role="assistant",
-                    event_type="chat.file",
-                    content="",
-                    timestamp=time.time(),
-                    extra={"files": files_payload},
-                    # 必须显式带租户根：缺省会按 get_agent_sessions_dir() 的进程默认
-                    # 租户落盘，把 chat.file 写进 agent_default，而该会话其余事件在
-                    # agent_office。history.get 按真实会话目录查询，读不到这条记录，
-                    # 刷新（F5）后文件卡无法恢复。
-                    sessions_root=route.sessions_root,
+                    targets=tuple(target_channel_list),
                 )
-            except Exception:
-                logger.warning(
-                    "[SendFileToolkit] append_history_record 失败 session_id=%s",
+                warning = await _record_confirmed_delivery(valid_files, route.session_id, receipt)
+                if warning:
+                    size_warnings.append(warning)
+                try:
+                    append_history_record(
+                        session_id=route.session_id,
+                        request_id=route.request_id,
+                        channel_id=route.channel_id,
+                        role="assistant",
+                        event_type="chat.file",
+                        content="",
+                        timestamp=time.time(),
+                        extra={"files": files_payload},
+                        # 必须显式带租户根：缺省会按 get_agent_sessions_dir() 的进程默认
+                        # 租户落盘，把 chat.file 写进 agent_default，而该会话其余事件在
+                        # agent_office。history.get 按真实会话目录查询，读不到这条记录，
+                        # 刷新（F5）后文件卡无法恢复。
+                        sessions_root=route.sessions_root,
+                    )
+                except Exception:
+                    logger.warning(
+                        "[SendFileToolkit] append_history_record 失败 session_id=%s",
+                        route.session_id,
+                        exc_info=True,
+                    )
+                result_parts = [f"成功发送 {len(valid_files)} 个文件"]
+                if skipped_files:
+                    result_parts.append("以下文件已在本次会话发送过，已跳过：")
+                    for sf in skipped_files:
+                        result_parts.append(f"  - {sf}")
+                if missing_files:
+                    result_parts.append("以下文件不存在，未发送：")
+                    for mf in missing_files:
+                        result_parts.append(f"  - {mf}")
+                result_parts.extend(size_warnings)
+                return _append_copy_skip_notice(
+                    "\n".join(result_parts), copy_skipped_files, valid_files
+                )
+            except AbortError:
+                raise
+            except Exception as e:
+                logger.exception(
+                    "[SendFileToolkit] send_file 失败 session_id=%s error=%s",
                     route.session_id,
-                    exc_info=True,
+                    str(e),
                 )
-            result_parts = [f"成功发送 {len(valid_files)} 个文件"]
-            if skipped_files:
-                result_parts.append("以下文件已在本次会话发送过，已跳过：")
-                for sf in skipped_files:
-                    result_parts.append(f"  - {sf}")
-            if missing_files:
-                result_parts.append("以下文件不存在，未发送：")
-                for mf in missing_files:
-                    result_parts.append(f"  - {mf}")
-            result_parts.extend(size_warnings)
-            return "\n".join(result_parts)
-        except AbortError:
-            raise
-        except Exception as e:
-            logger.exception(
-                "[SendFileToolkit] send_file 失败 session_id=%s error=%s",
-                route.session_id,
-                str(e),
-            )
-            return f"[ERROR]: 提交文件失败: {str(e)}"
+                return _append_copy_skip_notice(
+                    f"[ERROR]: 提交文件失败: {str(e)}", copy_skipped_files, valid_files
+                )
+        finally:
+            _release_inflight_fingerprints(route.session_id, reserved_fps, route.request_id)
 
     @staticmethod
     def _escape_file_download_via_push() -> bool:
@@ -1227,7 +1529,9 @@ class SendFileToolkit:
                     "省略时默认投给最近发起请求的人类成员（按 session 记录的发起者）；web 发起或无人类成员时投 web。"
                     "多 app 场景定向到指定 feishu 用户时，传入该用户的 member_name（不会误投其它 app）；"
                     "跨端投递（如把文件发给飞书用户、或发给 web）时传入对应 member_name 或 'web'。"
-                    "force 可选：用户明确说没有收到文件、要求重新发送时传 true；普通首次发送不要传。"
+                    "不要发送同内容的改名副本（同一内容只发送一份）。"
+                    "force 可选：用户明确要求重发同一文件（如表示没有收到文件、要求重新发送）时传 true；"
+                    "普通首次发送或只是重复提交相同任务指令时不要传；禁止用 force 发送同内容副本。"
                     "【文件命名与「AI生成」合规标记】用户指定文件名时，交付文件名必须与其要求逐字一致，"
                     "禁止自行追加「-AI生成」等任何后缀或额外标记；用户说「文件名不要带 AI生成 后缀 / 命名保持完全一致」"
                     "时仅指文件命名本身，按用户要求（重）命名后重新交付即可。"
@@ -1262,8 +1566,10 @@ class SendFileToolkit:
                         "force": {
                             "type": "boolean",
                             "description": (
-                                "可选：用户明确表示没有收到文件并要求重新发送时设为 true，"
-                                "跳过本会话的重复发送保护。普通首次发送不要设置。"
+                                "可选：用户明确要求重发同一文件（如表示没有收到文件、要求重新发送）时设为 true，"
+                                "跳过本会话对同一文件身份/版本的重复发送保护。"
+                                "普通首次发送或只是重复提交相同任务指令不要设置；"
+                                "force 不能用于发送同内容异名副本。"
                             ),
                         },
                     },
@@ -1309,15 +1615,18 @@ def _registry_session_id(session: Any = None) -> str:
 
 
 async def resolve_delivery_candidates(paths: list[str], *, session: Any = None) -> list[str]:
-    """交付候选集 = 本回合产物登记 − 推送回执（按文件身份键组 + 版本三元组比对）。
+    """交付候选集 = 本回合产物登记 − 推送回执（身份键组 + 版本三元组 + 内容指纹）。
 
     同一请求内同一物理文件至多投递一次：首推后被系统改写（marker/水印，无论
     原地写还是替换式写）不构成"改版"，同请求闸直接排除——模型显式发送与回合
     收尾直发同处一个请求生命周期，不设该闸会把系统改写误判成内容重生成而重复
     投递。跨请求按版本三元组（size/mtime_ns/sha256）比对：同版本不进候选集，
-    版本变化仍是候选——改版后可以重发（真实内容重生成场景）。文件已不存在的
-    登记项跳过。当前请求 id 与 :func:`_current_send_request_id` 同源（ContextVar
-    → 会话态路由镜像），原生交互模式下回合任务读不到 ContextVar 时闸不失效。
+    版本变化仍是候选——改版后可以重发（真实内容重生成场景）。同内容异名副本
+    复用 ``_collapse_same_content_paths`` 收敛：排除当前请求已投递或 inflight
+    的同内容候选，候选内部同内容异名只保留首份；只读过滤，不写 inflight/内容表。
+    文件已不存在的登记项跳过。当前请求 id 与 :func:`_current_send_request_id`
+    同源（ContextVar → 会话态路由镜像），原生交互模式下回合任务读不到
+    ContextVar 时闸不失效。
     """
     from jiuwenswarm.server.runtime.skill_turbo.execution_contract import (
         capture_delivery,
@@ -1325,10 +1634,11 @@ async def resolve_delivery_candidates(paths: list[str], *, session: Any = None) 
 
     unique = list(dict.fromkeys(paths))
     receipt = await capture_delivery(unique, _registry_session_id(session))
-    current = {record["path"]: record for record in receipt.files}
-    sent = _SENT_FILE_PATHS_BY_SESSION.get(receipt.session_id) or {}
-    request_marks = _SENT_FILE_DELIVERY_REQUESTS_BY_SESSION.get(receipt.session_id) or {}
-    key_origins = _SENT_FILE_KEY_ORIGIN_PATHS_BY_SESSION.get(receipt.session_id) or {}
+    current = _records_by_resolved_path(receipt)
+    sid = _session_ledger_key(receipt.session_id)
+    sent = _SENT_FILE_PATHS_BY_SESSION.get(sid) or {}
+    request_marks = _SENT_FILE_DELIVERY_REQUESTS_BY_SESSION.get(sid) or {}
+    key_origins = _SENT_FILE_KEY_ORIGIN_PATHS_BY_SESSION.get(sid) or {}
     current_request = _current_send_request_id(session)
     candidates: list[str] = []
     for path in unique:
@@ -1347,6 +1657,18 @@ async def resolve_delivery_candidates(paths: list[str], *, session: Any = None) 
             if previous_item is not None and _version_tuple(previous_item) == _version_tuple(record):
                 continue
         candidates.append(path)
+    # 复用 send_file 的同一内容指纹 helper：收尾候选排除当前请求已投递/正在发送的
+    # 同内容副本，并收敛候选内部同内容异名文件；只读过滤，不写 inflight/内容表。
+    candidates, _, _ = _collapse_same_content_paths(
+        candidates,
+        receipt,
+        session_id=receipt.session_id,
+        request_id=current_request,
+        force=False,
+        sent_table=sent,
+        request_marks=request_marks,
+        reserve=False,
+    )
     return candidates
 
 
