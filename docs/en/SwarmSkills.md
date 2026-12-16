@@ -857,6 +857,8 @@ Ensure exit code is 0 (compliant).
    - Resolve everything under **Fix before publishing** before you continue.
    - The review is valid for a limited time (see **Review expires** under **Technical details**). If it expires, click **Check package** again.
 6. Click **Confirm publish**. When the submission succeeds, the panel shows **Submitted, pending moderation** and the **Hub asset ID**, and the skill card in **My Skills** shows **Pending review**.
+   - If SkillHub rejects an upload, check the reason in the publishing panel or local history. Both use the current interface language. Check the package, version or visibility as indicated.
+   - If the detailed description is too long, shorten the body of `SKILL.md` to fit the displayed UTF-8 byte limit, then check the package and publish again. The limit excludes YAML frontmatter. Editing the description in the form alone will not resolve the error.
 7. Track moderation on the Hub website: sign in with the same GitHub or GitCode account and open **My uploads**. A submission moves through **In screening** and **Under review** to **Published**, or ends as **Publish failed** with the reason. **Local publishing history** in the WorkSwarm panel only shows tasks started on this device; remote moderation is not polled.
 
 > **Visibility note**: Public and Private submissions are both reviewed. After approval, a Public resource appears in the Hub marketplace, while a Private resource stays unlisted and is shown to the publisher under **My uploads**. A Hub resource is either public or private, so publish later versions of the same resource with the same **Visibility**.
