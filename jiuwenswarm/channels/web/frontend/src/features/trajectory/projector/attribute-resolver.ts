@@ -102,6 +102,12 @@ export interface NormalizedTrajectoryAttributes {
   inferenceId?: string
   inferenceInputObserved?: boolean
   trajectoryKind?: string
+  modelRequestBody?: unknown
+  modelRequestDispatchSequence?: bigint
+  modelRequestInputRef?: unknown
+  modelRequestManagement?: boolean
+  modelRequestOperationStatus?: boolean
+  modelRequestFailureReason?: string
   goalId?: string
   goalAttemptNumber?: bigint
   goalAssessmentId?: string
@@ -846,6 +852,24 @@ function normalizeAttributeEntries(
   assign(target, 'trajectoryKind', resolveClosedString(raw, [
     OPENJIUWEN_ATTRIBUTES.trajectoryKind,
   ], TRAJECTORY_KINDS))
+  assign(target, 'modelRequestBody', resolveFlexible(raw, [
+    OPENJIUWEN_ATTRIBUTES.modelRequestBody,
+  ]))
+  assign(target, 'modelRequestDispatchSequence', resolvePositiveInt64(raw, [
+    OPENJIUWEN_ATTRIBUTES.modelRequestDispatchSequence,
+  ]))
+  assign(target, 'modelRequestInputRef', resolveFlexible(raw, [
+    OPENJIUWEN_ATTRIBUTES.modelRequestInputRef,
+  ]))
+  assign(target, 'modelRequestManagement', resolveBoolean(raw, [
+    OPENJIUWEN_ATTRIBUTES.modelRequestManagement,
+  ]))
+  assign(target, 'modelRequestOperationStatus', resolveBoolean(raw, [
+    OPENJIUWEN_ATTRIBUTES.modelRequestOperationStatus,
+  ]))
+  assign(target, 'modelRequestFailureReason', resolveString(raw, [
+    OPENJIUWEN_ATTRIBUTES.modelRequestFailureReason,
+  ]))
   assign(target, 'goalId', resolveString(raw, [OPENJIUWEN_ATTRIBUTES.goalId]))
   assign(target, 'goalAssessmentId', resolveString(raw, [OPENJIUWEN_ATTRIBUTES.goalAssessmentId]))
   assign(target, 'goalStrategy', resolveString(raw, [OPENJIUWEN_ATTRIBUTES.goalStrategy]))
