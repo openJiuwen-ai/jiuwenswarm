@@ -112,6 +112,7 @@ generated: true
 | [jiuwenswarm/server/runtime/commands](#module-jiuwenswarm-server-runtime-commands) |
 | [jiuwenswarm/server/runtime/design](#module-jiuwenswarm-server-runtime-design) |
 | [jiuwenswarm/server/runtime/designer](#module-jiuwenswarm-server-runtime-designer) |
+| [jiuwenswarm/server/runtime/designer/handlers](#module-jiuwenswarm-server-runtime-designer-handlers) |
 | [jiuwenswarm/server/runtime/gateway_adapter](#module-jiuwenswarm-server-runtime-gateway_adapter) |
 | [jiuwenswarm/server/runtime/marketplace](#module-jiuwenswarm-server-runtime-marketplace) |
 | [jiuwenswarm/server/runtime/session](#module-jiuwenswarm-server-runtime-session) |
@@ -638,6 +639,9 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261210_1507_compose-audio-edges](jiuwenswarm/server/runtime/designer/B_20261210_1507_compose-audio-edges.md) | B | 修复断开音乐连线后成片仍混入 BGM | 一个不留意 | 无独立 D：用户明确要求以当前连边作为所有音乐来源参与成片的唯一拓扑依据，直接修复 Issue 8081，无独立设计。 |
+| [B_20261214_0918_designer-mention-scroll](jiuwenswarm/channels/web/frontend/B_20261214_0918_designer-mention-scroll.md) | B | 设计模式使用方向键时保持高亮素材可见 | xiaoxd16 | 无独立 D：恢复现有键盘选择的可见性，沿用素材过滤、排序、数量上限和插入规则。 |
+| [B_20261214_1545_bgm-fallback-warning](jiuwenswarm/server/runtime/design/B_20261214_1545_bgm-fallback-warning.md) | B | BGM 生成失败后画布静默无提示，run 仍报 completed | BarakeelFanseuKamhoua | .agents/agent-docs/specs/jiuwenswarm/server/runtime/designer/S_01_compose-audio-edges.md（非本仓或待定位） |
+| [B_20261215_1021_design-audio-preview-rerun-playback](jiuwenswarm/channels/web/frontend/B_20261215_1021_design-audio-preview-rerun-playback.md) | B | 设计模式音频预览：重跑换源时丢失播放点击或误恢复播放 | BarakeelFanseuKamhoua | 无独立 D：只调整媒体节点缓存键状态机和音频预览播放意图的清理时机，不改动画布布局、节点生成链路和互斥播放仲裁。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-features-designer-components"></a>
 
@@ -1098,6 +1102,16 @@ generated: true
 | [B_20261202_0735_bundled-memory-plugin-uninstall-persistence](jiuwenswarm/agents/harness/common/memory/B_20261202_0735_bundled-memory-plugin-uninstall-persistence.md) | B | 卸载内置 Agent Memory 插件后重启被自动重装 | CharlesWang2030 | 无独立 D：无独立设计文档；修复沿用内置 AgentGroup 的 .builtin_seeded 播种契约。 |
 | [B_20261203_2358_expert-batch-metadata-off-loop](jiuwenswarm/server/runtime/B_20261203_2358_expert-batch-metadata-off-loop.md) | B | 批量邀请专家团的会话元数据读写移出事件循环 | yuanyujie1993 | 无独立 D：只把 expert_team_batch.py 中已有的同步会话元数据读写移到工作线程（读用 asyncio.to_thread，写在取消时等待完成），不改 team_helpers、锁、协议与读写顺序。 |
 | [B_20261207_0902_swarm-request-latency](jiuwenswarm/server/runtime/session/B_20261207_0902_swarm-request-latency.md) | B | 修复请求中的重复记忆读取、会话装配与 checkpoint 等待 | kdgmpw | 无独立 D：Issue 7860 沿用输入接纳和原生 checkpoint 恢复契约，收缩前台工作量。 |
+| [B_20261208_1745_revert-delete-abort](jiuwenswarm/runtime/B_20261208_1745_revert-delete-abort.md) | B | 放弃删除后恢复聊天接纳，向页面说明撤销依赖缺失 | Song Haoran | D-20261129-1937-tool-undo（非本仓或待定位） |
+| [B_20261209_0831_revert-lock-cron-code-mode](jiuwenswarm/server/runtime/B_20261209_0831_revert-lock-cron-code-mode.md) | B | 工具撤销的工作区锁随轮次释放，定时任务不记录，code 模式接入 | Song Haoran | D-20261129-1937-tool-undo（非本仓或待定位） |
+| [B_20261209_0843_revert-panel-and-request-errors](jiuwenswarm/channels/web/frontend/B_20261209_0843_revert-panel-and-request-errors.md) | B | 撤销面板的取消与入口、标点和原因的语言、请求错误码 | Song Haoran | D-20261129-1937-tool-undo（非本仓或待定位） |
+| [B_20261209_0947_revert-action-text-in-page-language](jiuwenswarm/server/runtime/B_20261209_0947_revert-action-text-in-page-language.md) | B | 中文页面的撤销单和结果里动作说明、结果消息仍是英文 | Song Haoran | D-20261129-1937-tool-undo（非本仓或待定位） |
+| [B_20261209_1031_revert-reason-list](jiuwenswarm/server/runtime/B_20261209_1031_revert-reason-list.md) | B | 中文页面里含分号的撤销原因仍显示英文 | Song Haoran | D-20261129-1937-tool-undo（非本仓或待定位） |
+| [B_20261214_1948_single-expert-pause-resume](jiuwenswarm/agents/swarm/B_20261214_1948_single-expert-pause-resume.md) | B | 单专家暂停后旧回合将群聊任务卡改为中断 | weichenhao | D-20261208-0953-swarmchat-subtask-control（非本仓或待定位） |
+| [B_20261214_2013_expert-team-pause-publication](jiuwenswarm/agents/swarm/B_20261214_2013_expert-team-pause-publication.md) | B | 专家团暂停时进度回复误作最终交付 | weichenhao | D-20261208-0953-swarmchat-subtask-control（非本仓或待定位） |
+| [B_20261210_2036_portal-local-operator-session](jiuwenswarm/server/runtime/B_20261210_2036_portal-local-operator-session.md) | B | 个人版 Local Portal 未签发本机 Operator 会话 | xwh | 无独立 D：无独立 D；修复个人版 Local 连接未按现有 Portal 契约签发本机 Operator 会话的局部缺陷。 |
+| [B_20261215_1436_agent-group-connector-install](jiuwenswarm/server/runtime/B_20261215_1436_agent-group-connector-install.md) | B | 专家团成员缺少连接器时导入仍显示已安装 | weichenhao | 无独立 D：依据 GitCode 8164 号工单修复既有导入与安装流程。 |
+| [B_20261207_1159_dll-guard-stream-context](jiuwenswarm/server/runtime/B_20261207_1159_dll-guard-stream-context.md) | B | DLL Guard 流式上下文关闭 | NickFuryXXX | 无独立 D：修复现有 DLL Guard 包装器的流式清理行为。 |
 | [B_20261210_2036_portal-local-operator-session](jiuwenswarm/server/runtime/B_20261210_2036_portal-local-operator-session.md) | B | 个人版 Local Portal 未签发本机 Operator 会话 | xwh | 无独立 D：无独立 D；修复个人版 Local 连接未按现有 Portal 契约签发本机 Operator 会话的局部缺陷。 |
 | [B_20261210_2036_portal-local-operator-session](jiuwenswarm/server/runtime/B_20261210_2036_portal-local-operator-session.md) | B | 个人版 Local Portal 未签发本机 Operator 会话 | xwh | 无独立 D：修复个人版 Local 连接未按现有 Portal 契约签发本机 Operator 会话的局部缺陷。 |
 | [B_20261215_1436_agent-group-connector-install](jiuwenswarm/server/runtime/B_20261215_1436_agent-group-connector-install.md) | B | 专家团成员缺少连接器时导入仍显示已安装 | weichenhao | 无独立 D：依据 GitCode 8164 号工单修复既有导入与安装流程。 |
@@ -1163,6 +1177,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261202_1755_canvas-runtime-push](jiuwenswarm/server/runtime/design/B_20261202_1755_canvas-runtime-push.md) | B | 建图成功后画布没有收到图和执行进度 | Huang, Zeyu | 无独立 D：沿用 Worker 已安装的运行时推送接口和既有画布事件协议。 |
+| [B_20261214_1545_bgm-fallback-warning](jiuwenswarm/server/runtime/design/B_20261214_1545_bgm-fallback-warning.md) | B | BGM 生成失败后画布静默无提示，run 仍报 completed | BarakeelFanseuKamhoua | .agents/agent-docs/specs/jiuwenswarm/server/runtime/designer/S_01_compose-audio-edges.md（非本仓或待定位） |
 
 <a id="module-jiuwenswarm-server-runtime-designer"></a>
 
@@ -1173,6 +1188,15 @@ generated: true
 | [B_20261130_1156_design-mode-user-reference](jiuwenswarm/server/runtime/B_20261130_1156_design-mode-user-reference.md) | B | 设计模式下的用户参考图问题记录 | Huang, Zeyu | 无独立 D：按接手讨论沿用统一工作流，修复新建项目的参考图绑定、无人镜头、首帧及拒图错误处理。 |
 | [B_20261202_1753_plan-validation-retry](jiuwenswarm/server/runtime/designer/B_20261202_1753_plan-validation-retry.md) | B | 建图最终校验遇到残缺 JSON 后直接结束 | Huang, Zeyu | 无独立 D：沿用建图校验与模型调用的既有契约。 |
 | [B_20261210_1507_compose-audio-edges](jiuwenswarm/server/runtime/designer/B_20261210_1507_compose-audio-edges.md) | B | 修复断开音乐连线后成片仍混入 BGM | 一个不留意 | 无独立 D：用户明确要求以当前连边作为所有音乐来源参与成片的唯一拓扑依据，直接修复 Issue 8081，无独立设计。 |
+| [B_20261215_1150_audio-output-label-node-name](jiuwenswarm/server/runtime/designer/B_20261215_1150_audio-output-label-node-name.md) | B | 设计模式 BGM 节点在画布与素材库中的名称不一致 | BarakeelFanseuKamhoua | 无独立 D：只把音频产出的 output_ref.label 对齐为画布节点名，并保持按 uri 文件名识别占位/用户参考的既有语义，无独立设计文档。 |
+
+<a id="module-jiuwenswarm-server-runtime-designer-handlers"></a>
+
+## jiuwenswarm/server/runtime/designer/handlers
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261214_1545_bgm-fallback-warning](jiuwenswarm/server/runtime/design/B_20261214_1545_bgm-fallback-warning.md) | B | BGM 生成失败后画布静默无提示，run 仍报 completed | BarakeelFanseuKamhoua | .agents/agent-docs/specs/jiuwenswarm/server/runtime/designer/S_01_compose-audio-edges.md（非本仓或待定位） |
 
 <a id="module-jiuwenswarm-server-runtime-gateway_adapter"></a>
 
@@ -1298,6 +1322,7 @@ generated: true
 | [B_20261202_1713_frozen-management-adapter-imports](scripts/B_20261202_1713_frozen-management-adapter-imports.md) | B | 修复冻结包缺失按模块名加载的管理适配器 | jackma547 | 无独立 D：打包配置遗漏动态导入模块的缺陷修复，沿用既有 hidden imports 契约，无独立设计文档。 |
 | [B_20261203_1908_frozen-python-script-import](jiuwenswarm/channels/desktop/B_20261203_1908_frozen-python-script-import.md) | B | 桌面 EXE 启动 Python 脚本时恢复同目录导入 | kdgmpw | 无独立 D：局部修复使现有冻结脚本执行入口沿用 Python 的脚本目录搜索行为。 |
 | [B_20261215_1230_electron-locked-dependencies](scripts/B_20261215_1230_electron-locked-dependencies.md) | B | 修复 Windows Electron 打包重复刷新 JiuwenMemory 导致的依赖校验失败 | XinchenZzz | 无独立 D：恢复既有锁文件约束，沿用外层依赖准备和冻结产物校验流程。 |
+| [B_20261216_1327_memory-client-mcp-bundle](scripts/B_20261216_1327_memory-client-mcp-bundle.md) | B | 修复桌面包遗漏第三方 Agent 记忆 MCP 桥接模块 | y00841611 | 无独立 D：修复既有 Local MCP 接入及发布验证，不改变公共接口或自动接管已有记忆服务。 |
 
 <a id="module-session-management"></a>
 
