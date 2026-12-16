@@ -8,7 +8,7 @@
 | 归档日期 | 2026-12-16 |
 | 关联 spec | [[S_30]]（内容指纹维度、force 边界、并发预占与结果语义） |
 | 外部材料 | 问题单 BUG20261215440078（26.12.1 / OfficeAce / 云端 / APP）；证据包 `证据/对话导出/conversation.jsonl`、`证据/全量日志/e54a588808634413bcdfc6b5d1f6083c.log` |
-| 测试基线 | 本地 Python 3.11 + pytest；新增/扩展用例全绿，send_file / TurnFinalizer / execution_contract / 提示词 / 渠道 fanout 合并回归 324 passed；灰度 APP 端到端待发布前执行 |
+| 测试基线 | 本地 Python 3.11 + pytest；新增/扩展用例全绿，send_file / TurnFinalizer / execution_contract / 提示词 / 渠道 fanout 合并回归 325 passed；灰度 APP 端到端待发布前执行 |
 
 ## 现象与影响
 
@@ -121,8 +121,8 @@
     同请求跨调用跳过（含 force 副本，断言终态 JSON）、跨请求放行、force 混合组优先已登记身份、
     不同内容多文件、0 字节不参与去重、空 request_id 不建跨调用闸、内容表按请求分槽保留与清理、
     请求交错内容表不覆盖、并行 inflight 单发 + 跨事件循环锁 + wait_for 超时保护、失败释放
-    （push=0/异常）、含副本跳过时 push 失败中性提示与首份重试成功、request_id 会话镜像一致性、
-    混合身份/副本跳过终态。
+    （push=0/异常）、含副本跳过时 push 失败中性提示与首份重试成功、缺失文件 + 同内容副本跳过时
+    错误提示无“无需重复调用”、request_id 会话镜像一致性、混合身份/副本跳过终态。
   - `tests/unit_tests/agentserver/test_send_file_direct_delivery.py`：候选集排除当前请求同内容副本、
     候选内部同内容异名收敛、inflight 同内容候选排除、请求交错后的同内容候选排除、
     `resolve_delivery_candidates` 只读不写 inflight/内容表。
@@ -146,7 +146,7 @@
     `tests/unit_tests/gateway/test_channel_manager_file_fanout.py`、
     `tests/unit_tests/agentserver/test_system_prompt_restructure.py`
     -o addopts="--asyncio-mode=auto" -o log_cli=false --tb=short --show-capture=no -q
-    → **324 passed**（1 条既有第三方 authlib 弃用 warning）。
+    → **325 passed**（1 条既有第三方 authlib 弃用 warning）。
 - **覆盖范围**：工具层 push/OBS/分布式三条分支、TurnFinalizer 候选集、会话去重、执行契约记账、
   并发预占与失败释放、请求上下文/会话镜像一致性。
 - **未验证范围**：灰度 26.12.1 APP 的端到端验收（同一轮 1 张卡片、仅 1 条新文件

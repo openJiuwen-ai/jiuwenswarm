@@ -1233,3 +1233,28 @@ def test_copy_skip_notice_on_failed_push_allows_retry(tmp_path, monkeypatch):
     assert os.path.basename(p1) in failed
     assert "成功发送 1 个文件" in retried
     assert server.send_push.await_count == 2
+
+
+def test_missing_file_with_copy_skip_returns_neutral_error_notice(tmp_path, monkeypatch):
+    original = tmp_path / "报告.docx"
+    copy = tmp_path / "副本_报告.docx"
+    missing = tmp_path / "尚未创建的报告.docx"
+    payload = b"missing-copy-content"
+    original.write_bytes(payload)
+    copy.write_bytes(payload)
+    server = _install_push_server(monkeypatch)
+    toolkit = SendFileToolkit(
+        request_id="r-missing-copy", session_id="sess-missing-copy", channel_id="web"
+    )
+
+    with patch("jiuwenswarm.server.runtime.session.session_history.append_history_record"):
+        first = asyncio.run(toolkit.send_file(str(original)))
+        result = asyncio.run(toolkit.send_file([str(missing), str(copy)]))
+
+    assert "成功发送 1 个文件" in first
+    assert "已检测到同内容副本" not in result
+    assert "无需重复调用" not in result
+    assert "[ERROR]" in result
+    assert "已合并同内容副本" in result
+    assert "尚未创建的报告.docx" in result
+    assert server.send_push.await_count == 1

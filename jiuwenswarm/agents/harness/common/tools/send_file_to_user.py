@@ -370,6 +370,7 @@ def _partition_sent_files(
 
 
 _COPY_SKIP_NOTICE = "已检测到同内容副本，仅发送首份；无需重复调用。"
+_COPY_SKIP_RETRY_NOTICE = "已合并同内容副本；重试时只需发送首份文件。"
 
 
 def _session_ledger_key(session_id: str | None) -> str:
@@ -608,7 +609,7 @@ def _append_copy_skip_notice(
             text = str(path).strip()
             if text:
                 names.append(os.path.basename(text))
-        notice = "已合并同内容副本；重试时只需发送首份文件。"
+        notice = _COPY_SKIP_RETRY_NOTICE
         if names:
             notice = f"已合并同内容副本；重试时只需发送：{'、'.join(names)}"
     else:
@@ -993,7 +994,9 @@ class SendFileToolkit:
                     msg_parts.append("文件已在本次会话发送过，跳过重复投递。可直接使用以下链接下载：")
                     msg_parts.extend(skipped_links)
                 if copy_skipped_files:
-                    msg_parts.append(_COPY_SKIP_NOTICE)
+                    # 该分支可能因缺失文件拼成 [ERROR]；统一用中性重试提示，
+                    # 仅良性终态（all_skipped）才展示“无需重复调用”。
+                    msg_parts.append(_COPY_SKIP_RETRY_NOTICE)
                 if missing_files:
                     msg_parts.append("以下文件不存在，未发送：")
                     for mf in missing_files:
