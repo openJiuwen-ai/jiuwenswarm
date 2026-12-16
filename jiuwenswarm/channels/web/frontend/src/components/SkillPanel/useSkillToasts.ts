@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from '../ui/Toast/toastStore';
 
-export type SkillToastType = 'success' | 'error' | 'loading';
+export type SkillToastType = 'success' | 'error' | 'loading' | 'info';
 
 export type SkillToastShower = (type: SkillToastType, text: string) => void;
 
@@ -23,7 +23,7 @@ export function useSkillToasts() {
     };
   }, []);
 
-  const showMessage = useCallback((type: 'success' | 'error' | 'loading', text: string) => {
+  const showMessage = useCallback((type: 'success' | 'error' | 'loading' | 'info', text: string) => {
     if (messageTimerRef.current !== null) {
       window.clearTimeout(messageTimerRef.current);
       messageTimerRef.current = null;

@@ -143,6 +143,19 @@ export function SkillToasts({
           {cleanMessage}
         </div>
       )}
+      {message && messageType === 'info' && (
+        <div
+          className="fixed top-4 right-4 z-[9999] rounded-[4px] text-sm text-text shadow-lg flex items-center gap-3 px-4 bg-card border border-border"
+          style={{ width: '564px', height: '40px' }}
+          data-testid="skill-panel-toast"
+          data-variant="info"
+        >
+          <span className="w-4 h-4 rounded-full bg-accent flex items-center justify-center flex-shrink-0 text-[10px] font-bold leading-none text-text-inverse">
+            i
+          </span>
+          {cleanMessage}
+        </div>
+      )}
     </>
   );
 }

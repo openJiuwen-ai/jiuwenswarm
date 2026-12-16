@@ -5343,7 +5343,8 @@
       "rebuilding": "正在重建技能，请耐心等待",
       "rebuildStillRunning": "重建仍在后台进行，请稍后在版本列表查看。",
       "rebuildCompleted": "技能重建完成",
-      "rebuildFailed": "重建失败: {{detail}}"
+      "rebuildFailed": "重建失败: {{detail}}",
+      "overwriteCancelled": "已取消覆盖导入。若未看到确认弹窗，请检查浏览器是否拦截了对话框后重试。"
     },
     "errors": {
       "installFailed": "安装失败",
