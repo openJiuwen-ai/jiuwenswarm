@@ -367,6 +367,58 @@ def test_team_modes_use_unscheduled_runtime_work_kind(mode: str) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("event_type", "ok", "expected"),
+    [
+        ("chat.error", True, SessionExecutionState.FAILED),
+        ("runtime.error", True, SessionExecutionState.FAILED),
+        ("runtime.response", False, SessionExecutionState.FAILED),
+        ("team.member", True, SessionExecutionState.SUCCEEDED),
+        ("chat.final", True, SessionExecutionState.SUCCEEDED),
+        ("chat.processing_status_deferred", True, SessionExecutionState.SUCCEEDED),
+    ],
+)
+async def test_team_stream_business_result(
+    event_type: str,
+    ok: bool,
+    expected: SessionExecutionState,
+) -> None:
+    from jiuwenswarm.runtime.session import RuntimeSessionCoordinator
+
+    coordinator = RuntimeSessionCoordinator()
+    await coordinator.register_session("team-session", "web")
+    states = []
+    coordinator._registry.set_before_change(lambda snapshot: states.append(snapshot.state))
+    runtime = AgentRuntime(agent_manager=FakeAgentManager(), session_coordinator=coordinator)
+    runtime._started = True
+    runtime._ensure_session_registered = AsyncMock()
+    runtime._team_lifecycle = MagicMock(return_value=object())
+    request = AgentRequest(
+        request_id="team-result",
+        channel_id="web",
+        session_id="team-session",
+        req_method=ReqMethod.CHAT_SEND,
+        is_stream=True,
+        params={"query": "report status", "mode": "team.work.normal"},
+    )
+
+    async def events() -> AsyncIterator[RuntimeEvent]:
+        yield RuntimeEvent("other-request", "web", "team-session", {"event_type": "chat.error"})
+        yield RuntimeEvent("team-result", "web", "team-session", {"event_type": event_type}, ok=ok)
+        yield RuntimeEvent("team-result", "web", "team-session", None, is_complete=True)
+
+    runtime._stream_started = MagicMock(return_value=events())
+    try:
+        received = await _collect_events(runtime.stream(request))
+        assert received[0].request_id == "other-request"
+        assert received[1].event_type == event_type
+        assert received[-1].is_complete
+        assert states[-1] is expected
+    finally:
+        await coordinator.close()
+
+
+@pytest.mark.asyncio
 async def test_team_cross_session_steer_uses_team_request_path() -> None:
     captured: dict[str, object] = {}
 

@@ -684,9 +684,19 @@ class SDKExecutionDriver:
             request.session_id,
             reset_for_new_task=(intent == "cancel"),
         )
+        loop = asyncio.get_running_loop()
+        cancel_started = loop.time()
+        logger.info(
+            "[DeepAdapter] cancel_round_start session_id=%s request_id=%s stopping_tasks=%s",
+            request.session_id, request.request_id, len(stopping_tasks or ()),
+        )
         try:
             cancelled = await owner._instance.cancel_round(
                 reason="user_cancel",
+            )
+            logger.info(
+                "[DeepAdapter] cancel_round_returned session_id=%s request_id=%s cancelled=%s elapsed_ms=%.1f",
+                request.session_id, request.request_id, cancelled, (loop.time() - cancel_started) * 1000,
             )
             cancel_call_completed = True
             if request.channel_id == "video_tool":
@@ -714,7 +724,12 @@ class SDKExecutionDriver:
         if application_cancel:
             stopping_tasks.update(owner._cancel_scheduler_running_tasks())
             if stopping_tasks:
+                wait_started = loop.time()
                 _, remaining = await asyncio.wait(stopping_tasks, timeout=10)
+                logger.info(
+                    "[DeepAdapter] scheduler_drain session_id=%s request_id=%s remaining=%s elapsed_ms=%.1f",
+                    request.session_id, request.request_id, len(remaining), (loop.time() - wait_started) * 1000,
+                )
                 cancel_call_completed = cancel_call_completed and not remaining
             if await owner.pending_interactions(root_session_id):
                 from .permission_continuation import discard_pending_permission_interrupt_for_target
