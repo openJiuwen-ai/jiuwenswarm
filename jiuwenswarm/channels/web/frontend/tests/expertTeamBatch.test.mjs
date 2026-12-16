@@ -107,6 +107,19 @@ test('a failed list refresh preserves successful RPC results and retries only fa
   }
 });
 
+test('a failed expert catalog load allows cancellation but blocks confirmation', async (t) => {
+  const root = createPickerRoot(t);
+  let cancelled = false;
+  store.getState().toggle('new', 'a');
+  await act(async () => root.render(React.createElement(Picker, {
+    sessionId: 'new', groups: [], loading: false, loadError: true,
+    ensureSession: async () => 'real', onCancel: () => { cancelled = true; },
+  })));
+  assert.equal(document.querySelector('[data-testid="chat-panel-expert-batch-confirm"]').disabled, true);
+  await act(async () => document.querySelector('[data-testid="chat-panel-expert-batch-cancel"]').click());
+  assert.equal(cancelled, true);
+});
+
 test('the first selected group is previewed as owner and existing owners remain fixed', async (t) => {
   const root = createPickerRoot(t);
   const groups = ['a', 'b'].map((name) => ({ id: name, name, displayName: name }));
@@ -114,7 +127,7 @@ test('the first selected group is previewed as owner and existing owners remain 
     ensureSession: async () => 'real', onCancel: () => {} };
   const actions = () => document.querySelector('[data-testid="chat-panel-expert-batch-actions"]');
   await act(async () => root.render(React.createElement(Picker, { ...props, loading: true })));
-  assert.equal(actions(), null);
+  assert.ok(!actions());
   await act(async () => root.render(React.createElement(Picker, props)));
   assert.ok(actions());
   await act(async () => {

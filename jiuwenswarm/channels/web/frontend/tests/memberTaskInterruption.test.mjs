@@ -50,6 +50,11 @@ test('member task list keeps the current board revision over an older event', ()
   assert.equal(tasks[0].detail, current.content);
   assert.equal(tasks[0].status, 'completed');
   assert.equal(spinCount(render(MemberTaskListPanel, { tasks })), 0);
+  const items = buildProcessItems('writer', tasks, [history], []);
+  assert.equal(items[0].status, tasks[0].status);
+  assert.equal(items[0].subtitle, current.title);
+  assert.equal(items[0].raw.status, 'in_progress');
+  assert.equal(spinCount(render(ProcessListCard, { items, expandedIds: new Set(), onToggle: noop })), 0);
 });
 
 test('member detail preserves the task freeze even when ownership only exists in history', () => {

@@ -561,7 +561,9 @@ export function buildProcessItems(
         timestamp,
         title: getTaskEventTitle(event),
         subtitle: relatedTask?.title || event.title || event.content || event.task_id,
-        status: normalizeTaskStatus(event.status, event.type),
+        status: relatedTask?.source === 'snapshot'
+          ? relatedTask.status
+          : normalizeTaskStatus(event.status, event.type),
         progressFrozen: relatedTask?.progressFrozen,
         raw: event,
       };
