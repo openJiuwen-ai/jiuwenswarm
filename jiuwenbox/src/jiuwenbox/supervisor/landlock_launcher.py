@@ -140,6 +140,7 @@ def _syscall(nr: int, *args: int) -> int:
     return syscall(nr, *[ctypes.c_long(arg) for arg in args])
 
 
+_LAUNCHER_PAYLOAD_MAGIC = b"JWL1"
 _B64_TRANSLATE = bytes.maketrans(b"-_", b"+/")
 
 
@@ -153,11 +154,55 @@ def _b64decode(value: str) -> bytes:
         raise ValueError(str(exc)) from exc
 
 
+def _parse_compact_payload(raw: bytes) -> dict:
+    """Parse the length-prefixed binary payload from ``landlock.py``."""
+    offset = len(_LAUNCHER_PAYLOAD_MAGIC)
+    end = len(raw)
+
+    def read_u32() -> int:
+        nonlocal offset
+        if offset + 4 > end:
+            raise ValueError("truncated launcher payload")
+        value = int.from_bytes(raw[offset:offset + 4], "big")
+        offset += 4
+        return value
+
+    def read_str() -> str:
+        nonlocal offset
+        length = read_u32()
+        if offset + length > end:
+            raise ValueError("truncated launcher payload string")
+        value = raw[offset:offset + length].decode("utf-8", "surrogateescape")
+        offset += length
+        return value
+
+    compatibility = read_str()
+    read_only_count = read_u32()
+    if read_only_count > (end - offset) // 4:
+        raise ValueError("truncated launcher payload string")
+    read_only = [read_str() for _ in range(read_only_count)]
+    read_write_count = read_u32()
+    if read_write_count > (end - offset) // 4:
+        raise ValueError("truncated launcher payload string")
+    read_write = [read_str() for _ in range(read_write_count)]
+    if offset != end:
+        raise ValueError("trailing bytes in launcher payload")
+    return {
+        "compatibility": compatibility,
+        "read_only": read_only,
+        "read_write": read_write,
+    }
+
+
 def _decode_payload(value: str) -> dict:
-    # Import json locally so importing this module for tooling stays light.
+    raw = _b64decode(value)
+    if raw.startswith(_LAUNCHER_PAYLOAD_MAGIC):
+        return _parse_compact_payload(raw)
+    # Backwards compatibility for JSON/base64 payloads (warm-pool commits and
+    # older callers). Import json only on that slower path.
     import json
 
-    return json.loads(_b64decode(value).decode())
+    return json.loads(raw.decode())
 
 
 def _detect_abi() -> int:
