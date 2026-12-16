@@ -353,6 +353,10 @@ def coalesce_config_skill_envs(config: Any, previous: Any) -> Any:
 class SkillCredentialInjectionRail(DeepAgentRail):
     """Inject per-skill credentials into shell tool calls.
 
+    参数契约：``ToolCall.arguments`` 必须是 JSON 字符串。本 rail 只把字符串
+    解析成局部 dict 做判定与改写，写回一律经 ``_store_tool_args`` 序列化；
+    绝不把 dict 留在 ``ctx.inputs.tool_args``（检查点解码会按 str 校验）。
+
     三分支（执行位判定，CR-1/CR-2 修正后）：
     1. 命令**执行**当前激活技能的脚本（执行位命中，matched == active）
        → 注入该技能凭据（配置权威覆盖：模型 env 已带的同名凭据 key 一律
@@ -392,6 +396,13 @@ class SkillCredentialInjectionRail(DeepAgentRail):
     async def before_tool_call(self, ctx: AgentCallbackContext) -> None:
         if not isinstance(ctx.inputs, ToolCallInputs):
             return
+
+        # ToolCall.arguments 的契约是 str（检查点按 pydantic 解码校验）。
+        # 历史遗留的 dict 形态先归一成 JSON 字符串；后续只做本地解析，
+        # 所有写回都经 _store_tool_args 序列化，防止 dict 被 ability_manager
+        # 回写进 tool_call.arguments 后污染检查点，导致会话永久不可恢复。
+        if isinstance(ctx.inputs.tool_args, dict):
+            self._store_tool_args(ctx.inputs, ctx.inputs.tool_args)
 
         tool_name: str = ctx.inputs.tool_name
         if tool_name not in SHELL_PERMISSION_TOOLS:
@@ -439,6 +450,7 @@ class SkillCredentialInjectionRail(DeepAgentRail):
                         tool_name,
                         skill=gate_skill,
                     )
+                    self._store_tool_args(ctx.inputs, tool_args)
                 logger.info(
                     "[SkillCredentialInjectionRail] explicit env for skill=%s, "
                     "skip active-skill injection (active=%s) session=%s",
@@ -482,7 +494,12 @@ class SkillCredentialInjectionRail(DeepAgentRail):
     def _coerce_tool_args_dict(
         self, inputs: ToolCallInputs
     ) -> dict[str, Any] | None:
-        """JSON 字符串 tool_args 原地解析为 dict（与 _inject_credentials 共享）。"""
+        """JSON 字符串 tool_args 只读解析为 dict（不回写，保持 str 契约）。
+
+        写回必须走 ``_store_tool_args``：直接把解析结果赋给
+        ``inputs.tool_args`` 会让 ability_manager 把它回写到
+        ``ToolCall.arguments``，检查点解码时触发 ValidationError。
+        """
         tool_args = inputs.tool_args
         if isinstance(tool_args, dict):
             return tool_args
@@ -492,9 +509,40 @@ class SkillCredentialInjectionRail(DeepAgentRail):
             except (json.JSONDecodeError, TypeError):
                 return None
             if isinstance(parsed, dict):
-                inputs.tool_args = parsed
                 return parsed
         return None
+
+    @staticmethod
+    def _store_tool_args(inputs: ToolCallInputs, tool_args: dict[str, Any]) -> None:
+        """按 ``ToolCall.arguments`` 的 str 契约双写，而不是 dict。
+
+        只写 ``inputs.tool_args`` 时，``ToolCall.arguments`` 要等 ability_manager
+        执行期回写才变回 str；本 rail 是 priority=5 的最后一个 before 钩子，
+        应自己把 str 契约收口到 ``arguments``（检查点落盘的正是该字段），
+        与 ``SymphonyOrchestrationRail`` 的双写口径保持一致。
+
+        入口归一化对所有工具生效，所以序列化失败（dict 含 set / 自定义对象这类
+        非 JSON 原生值）必须就地降级：保持原形态交给工具自身报错，绝不让防御
+        分支自己抛异常中断工具调用。
+        """
+        try:
+            serialized = json.dumps(tool_args, ensure_ascii=False)
+        except (TypeError, ValueError) as exc:
+            logger.warning(
+                "[SkillCredentialInjectionRail] tool_args not JSON-serializable, "
+                "keep as-is: %s",
+                exc,
+            )
+            return
+        inputs.tool_args = serialized
+        tool_call = getattr(inputs, "tool_call", None)
+        if tool_call is None:
+            return
+        try:
+            tool_call.arguments = serialized
+        except (AttributeError, TypeError):
+            # 只读 / 冻结的 ToolCall 降级为只写 inputs，不阻断工具执行。
+            pass
 
     def _has_explicit_skill_env(self, tool_args: Any, skill: str) -> bool:
         """逃生口判定：tool_args["env"] 显式携带了该技能的任一凭据 key。"""
@@ -576,7 +624,6 @@ class SkillCredentialInjectionRail(DeepAgentRail):
             if not isinstance(parsed, dict):
                 return
             tool_args = parsed
-            inputs.tool_args = tool_args
 
         if isinstance(tool_args, dict):
             command = tool_args.get("command", "")
@@ -590,6 +637,9 @@ class SkillCredentialInjectionRail(DeepAgentRail):
                 tool_args["command"] = command.lstrip()[2:].lstrip()
 
             self._override_env_keys(tool_args, credentials, tool_name, skill=skill)
+            # 执行侧从 tool_args 读取注入后的 env；写回时保持 JSON 字符串，
+            # 避免 dict 经 ability_manager 回写污染 ToolCall.arguments。
+            self._store_tool_args(inputs, tool_args)
 
 
 __all__ = [

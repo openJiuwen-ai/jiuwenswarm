@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from jiuwenswarm.server.utils.stream_utils import (
     build_chat_error_event,
     parse_stream_chunk,
@@ -281,3 +283,99 @@ def test_request_too_large_lexical_fallback_does_not_over_reach() -> None:
     assert "code" not in build_chat_error_event({}, "Error code: 400 - bad request")
     assert "code" not in build_chat_error_event({}, "Error code: 429 - rate limited")
     assert "code" not in build_chat_error_event({}, "some other error")
+
+
+# ── 模型空响应（model_empty_response）兜底分类 ─────────────────────────────
+
+_EMPTY_RESPONSE_TEXT = "模型未返回有效内容（空响应），请重试或检查上下文。"
+
+
+def test_build_chat_error_event_attaches_model_empty_response_code() -> None:
+    ev = build_chat_error_event({}, _EMPTY_RESPONSE_TEXT)
+    assert ev == {
+        "event_type": "chat.error",
+        "error": _EMPTY_RESPONSE_TEXT,
+        "code": "model_empty_response",
+    }
+
+
+def test_build_chat_error_event_ignores_stop_finish_reason_for_empty_response() -> None:
+    ev = build_chat_error_event({"finish_reason": "stop"}, _EMPTY_RESPONSE_TEXT)
+    assert ev == {
+        "event_type": "chat.error",
+        "error": _EMPTY_RESPONSE_TEXT,
+        "code": "model_empty_response",
+    }
+
+
+@pytest.mark.parametrize("finish_reason", ["sensitive", "content_filter"])
+def test_build_chat_error_event_preserves_moderation_finish_reason_over_empty_response(
+    finish_reason: str,
+) -> None:
+    ev = build_chat_error_event({"finish_reason": finish_reason}, _EMPTY_RESPONSE_TEXT)
+    assert ev == {
+        "event_type": "chat.error",
+        "error": _EMPTY_RESPONSE_TEXT,
+        "code": finish_reason,
+    }
+
+
+def test_build_chat_error_event_drops_stop_finish_reason_on_generic_error() -> None:
+    ev = build_chat_error_event({"finish_reason": "stop"}, "some other error")
+    assert ev == {"event_type": "chat.error", "error": "some other error"}
+    assert "code" not in ev
+
+
+def test_build_chat_error_event_recognizes_agent_core_empty_response_msg() -> None:
+    react_agent_mod = pytest.importorskip("openjiuwen.core.single_agent.agents.react_agent")
+    ev = build_chat_error_event({}, react_agent_mod.EMPTY_RESPONSE_MSG)
+    assert ev["code"] == "model_empty_response"
+
+
+# ── 模型 401 不做词法分类 ──────────────────────────────────────────────────
+# 未映射的结构化码会覆盖电脑端 relay-claw 对裸 401 的既有分类（OA.05002008 /
+# 凭证自愈），所以模型 401 的 chat.error 只保留正文，不附 auth_failed_401。
+
+_MODEL_401_MSG = (
+    "[181001] model call failed, reason: openAI API async stream error: "
+    "AuthenticationError: Error code: 401"
+)
+
+
+def test_build_chat_error_event_does_not_attach_auth_failed_401_code() -> None:
+    ev = build_chat_error_event({}, _MODEL_401_MSG)
+    assert ev == {
+        "event_type": "chat.error",
+        "error": _MODEL_401_MSG,
+    }
+
+
+def test_task_failed_chunk_does_not_attach_auth_failed_401_code() -> None:
+    chunk = SimpleNamespace(
+        type="controller_output",
+        payload={"type": "task_failed", "data": [{"text": _MODEL_401_MSG}]},
+    )
+    parsed = parse_stream_chunk(chunk)
+    assert parsed == {
+        "event_type": "chat.error",
+        "error": _MODEL_401_MSG,
+    }
+
+
+def test_no_auth_failed_401_lexical_fallback_for_non_401_errors() -> None:
+    """模型 401 也不加码；400/403/429 和工具侧 unauthorized 仍不加码。"""
+
+    assert "code" not in build_chat_error_event({}, _MODEL_401_MSG)
+    assert "code" not in build_chat_error_event({}, "Error code: 400 - bad request")
+    assert "code" not in build_chat_error_event({}, "Error code: 403 - forbidden")
+    assert "code" not in build_chat_error_event({}, "Error code: 429 - rate limited")
+    assert "code" not in build_chat_error_event({}, "some other error")
+    # 工具 / MCP / 浏览器返回的 401 会以裸 unauthorized 冒泡到顶层 chat.error，
+    # 不能据此把非模型失败归成鉴权失败。
+    assert "code" not in build_chat_error_event(
+        {}, "MCP tool unauthorized: access denied"
+    )
+    assert "code" not in build_chat_error_event(
+        {}, "Unauthorized access to /tmp/report.csv"
+    )
+

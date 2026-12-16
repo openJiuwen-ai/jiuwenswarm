@@ -46,9 +46,11 @@ _MAX_TRACKED_TASK_REMINDER_SESSIONS = 1000
 _ASK_RESUME_CLOSE_KEY = "_code_ask_resume_close"
 _ASK_RESUME_NUDGE_FEEDBACK = (
     "[TODO_CLOSE_REQUIRED] The user skipped the question and the current task is still in progress. "
-    "Continue the original task with the tools available in the current mode and use a safe default "
-    "where one is available. Update the todo only after doing the work. If you need information or "
-    "approval to proceed, state the blocker and keep the actual todo status. "
+    "Continue the original task with the tools available in the current mode only when the available "
+    "information is sufficient, and state the assumptions used. If the missing answer is required to "
+    "determine scope, implementation, data structure, acceptance criteria, or authorization, do not "
+    "use a default: keep the actual todo status, tell the user what information is missing in your "
+    "final answer, and end the turn. Update the todo only after doing the work. "
     "The previous text was not delivered. Give a complete answer when ready."
 )
 

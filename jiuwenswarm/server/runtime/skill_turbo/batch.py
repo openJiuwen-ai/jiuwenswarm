@@ -414,6 +414,8 @@ async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, i
                     run_state.result = _aggregate(skill, state, plan, status=result['status'], reason='step_failed',
                         cursor=index, stopped=step.spec.id, ledger=ledger, elapsed=time.monotonic() - start)
                     run_state.result['stopped_result'] = result
+                    if result.get('error'):
+                        run_state.result['error'] = result['error']
                     return
                 state['partial'] |= result['status'] == 'partial'
                 continues_review = step.spec.hitl.continue_after_resume and step.spec.batch.stop_after == 'never'

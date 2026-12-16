@@ -22,13 +22,15 @@ from jiuwenswarm.agents.harness.common.rails.artifact_state_sync import (
 from jiuwenswarm.agents.harness.common.rails.task_execution_rail import (
     ARTIFACT_DETECTION_TOOL_NAMES,
     WRITE_TOOL_NAMES,
-    detect_artifact_paths,
+    detect_artifact_paths_safe,
     filter_unhooked,
     fire_artifact_hook,
     get_current_task_id,
     mark_hooked,
     pop_tool_start_time,
-    resolve_workspace_base,
+)
+from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import (
+    record_turn_artifacts,
 )
 from jiuwenswarm.common.utils import logger
 
@@ -137,6 +139,15 @@ def add_officeace_coauthor_header(path: str | Path) -> bool:
     return True
 
 
+def _add_coauthor_headers(paths: list[str]) -> None:
+    for path in paths:
+        if add_officeace_coauthor_header(path):
+            logger.info(
+                "[CodingArtifactPostProcessRail] added coauthor header path=%s",
+                path,
+            )
+
+
 class CodingArtifactPostProcessRail(DeepAgentRail):
     """Detect code-mode artifacts and run extension post-process hooks.
 
@@ -186,13 +197,17 @@ class CodingArtifactPostProcessRail(DeepAgentRail):
             )
             return
 
-        detection = detect_artifact_paths(
-            ctx.inputs.tool_name,
-            getattr(ctx.inputs, "tool_args", None),
-            getattr(ctx.inputs, "tool_result", None),
-            tool_start_time=pop_tool_start_time(self._tool_start_times, ctx),
-            workspace_base=resolve_workspace_base(),
+        detection = await detect_artifact_paths_safe(
+            ctx,
+            session_id,
+            pop_tool_start_time(self._tool_start_times, ctx),
+            log_prefix="[CodingArtifactPostProcessRail]",
         )
+        if detection is None:
+            return
+        # 本回合产物登记（S3 终态宣告 §5.4 / J9）：回合收尾的交付兜底按登记表
+        # 计算候选集，登记全部检出路径，不受下方后处理 hook 去重的影响。
+        record_turn_artifacts(ctx, detection.tool_name, detection.paths)
         paths = filter_unhooked(detection.paths, self._hooked_artifacts)
         if not paths:
             return
@@ -202,12 +217,7 @@ class CodingArtifactPostProcessRail(DeepAgentRail):
             pre_synced = await asyncio.to_thread(collect_synced_paths, paths)
 
         if self._coauthor_header_enabled:
-            for path in paths:
-                if add_officeace_coauthor_header(path):
-                    logger.info(
-                        "[CodingArtifactPostProcessRail] added coauthor header path=%s",
-                        path,
-                    )
+            await asyncio.to_thread(_add_coauthor_headers, paths)
 
         fired = await fire_artifact_hook(
             session_id=session_id,

@@ -1,18 +1,30 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""⑦ error 后 final 出站守卫：error 终态帧（chat.error / execution.error）
-已终结本轮，后续 chat.final 不得出站。
+"""⑦/⑨ error 终态出站守卫与停流：error 终态帧（chat.error / execution.error）
+已终结本轮，后续 chat.final 不得出站，且消费循环就此停止。
 
-不变量：错误终态帧之后不得再出 chat.final，否则前端会把后到的 final
-当作正常结束帧渲染并覆盖错误提示。溯源见 bugfix 文档 B_13。
+不变量：
+- ⑦（B_13，防御纵深）：错误终态帧之后不得再出 chat.final，否则前端会把后到的
+  final 当作正常结束帧渲染并覆盖错误提示。
+- ⑨：错误终态帧出站即本轮请求级终态——消费循环停止等待
+  run 自然结束，finally 以 close(abort_active_round=True) 终止错误帧后仍续跑的
+  run（软停恢复耗尽家族在错误帧出站后 run 不收口，持续占用会话 MCP 生命周期锁，
+  后续新消息撞锁超时被 OA.05000050 拒绝）。
 
-adapter 级主守卫两处：
+⑨ 豁免（不停流）：
+- HITL 卡在飞等作答（awaiting_hitl_answer；ask_user 合法暂停，轮次由用户
+  作答续跑。resume 确认后复位——续跑后的错误终态帧不再豁免，否则 #8387
+  锁泄漏在 HITL 续跑路径重现；CR-12413-002）；
+- 子流镜像帧（原始 payload 带 stream_source_id 非 main——解析层错误分支
+  build_chat_error_event 不透传来源标记，豁免判定必须查原始 payload）。
+
+⑨ 非流式同口径（CR-12413-001）：answer 形态错误帧（answer + result_type
+="error"，事故根因形态）在 llm_output/answer content 分支补解析判定——
+旧实现只收 content，该形态不带 content 键被静默吞掉且流不停。
+
+⑦ 现存守卫面（⑨ 之后主要作为防御纵深）：
 1. note_chat_payload：chat.error / execution.error 置位 emitted_chat_error；
-   error 之后的 chat.final 降级为 chat.system_notice（content 原样保留）。
+   error 之后的 chat.final 降级为 chat.system_notice。
 2. _should_emit_stream_end_chat_final：error 后不再合成流末 final。
-
-held chunks flush 无需独立守卫：held 缓冲只缓存 chat.delta 帧，本就不会从中产出
-chat.final。host accumulated_text flush 的 not emitted_chat_error 条件是防御性
-守卫（该变量在流式收尾路径恒为空串，当前为惰性分支）。
 
 门面级配套（interface.py 两处流循环）：error 终态帧到达时先把 durable 缓冲中的
 流式正文落库为 assistant chat.final 历史记录——error 后不再有 final 出站，若不
@@ -20,18 +32,24 @@ chat.final。host accumulated_text flush 的 not emitted_chat_error 条件是防
 帧不触发父轮 flush。
 """
 
+import contextlib
 import logging
 from types import SimpleNamespace
+from typing import Iterator
 from unittest.mock import AsyncMock
 
 import pytest
 
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponseChunk
 from jiuwenswarm.common.schema.message import ReqMethod
-from jiuwenswarm.server.runtime.agent_adapter import interface as interface_module
+from jiuwenswarm.server.runtime.agent_adapter import (
+    interface as interface_module,
+    interface_deep as interface_deep_module,
+)
 from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
     ERROR_EVENT_TYPE,
     JiuWenSwarmDeepAdapter,
+    _is_request_terminal_error_frame,
 )
 
 
@@ -68,8 +86,11 @@ def _adapter_ready_for_stream(monkeypatch: pytest.MonkeyPatch) -> JiuWenSwarmDee
 
 
 class _FakeInteractionStream:
+    """Records close() kwargs so tests can assert the abort decision."""
+
     def __init__(self, chunks):
         self._chunks = list(chunks)
+        self.close_calls: list[dict] = []
 
     def __aiter__(self):
         return self._gen()
@@ -79,7 +100,7 @@ class _FakeInteractionStream:
             yield chunk
 
     async def close(self, *, abort_active_round: bool = False) -> None:
-        return None
+        self.close_calls.append({"abort_active_round": abort_active_round})
 
 
 async def _collect_stream_events(adapter, request, inputs):
@@ -90,12 +111,12 @@ async def _collect_stream_events(adapter, request, inputs):
     return chunks
 
 
-def _chat_request(request_id: str, session_id: str) -> AgentRequest:
+def _chat_request(request_id: str, session_id: str, *, is_stream: bool = True) -> AgentRequest:
     return AgentRequest(
         request_id=request_id,
         channel_id="web",
         session_id=session_id,
-        is_stream=True,
+        is_stream=is_stream,
         params={"query": "测试任务", "mode": "agent"},
     )
 
@@ -112,104 +133,444 @@ def _payloads_of(chunks, event_type: str) -> list:
     ]
 
 
+class _LogCapture:
+    """In-memory log capture（caplog 在本仓 logging 配置下不可靠）。"""
+
+    def __init__(self) -> None:
+        self.records: list[logging.LogRecord] = []
+
+    def add_record(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+    @property
+    def text(self) -> str:
+        return "\n".join(record.getMessage() for record in self.records)
+
+
+def _make_log_capture() -> tuple[_LogCapture, logging.Handler]:
+    """Custom handler 直接挂目标 logger（先例：test_extra_tools_env.py 等）。
+
+    N-12413-002：caplog 依赖 root 传播，本仓 root propagate=False 时检视
+    环境偶发收不到记录；自定义 Handler 不受传播链影响。
+    """
+    capture = _LogCapture()
+    handler = logging.Handler()
+    handler.emit = capture.add_record
+    return capture, handler
+
+
+@contextlib.contextmanager
+def _capture_interface_deep_logs() -> Iterator[_LogCapture]:
+    """挂接 interface_deep 模块 logger 并放开 INFO 级（离开时恢复）。"""
+    logger = interface_deep_module.logger
+    capture, handler = _make_log_capture()
+    old_level = logger.level
+    logger.setLevel(logging.INFO)
+    logger.addHandler(handler)
+    try:
+        yield capture
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(old_level)
+
+
+# ---------- ⑨ helper：请求级错误终态判定（含 foreign 豁免） ----------
+
+
+def test_request_terminal_error_frame_detection():
+    """⑨ 判定口径：chat.error / execution.error 为请求终态；foreign 帧豁免。
+
+    解析层错误分支（build_chat_error_event）不透传 stream_source_id，所以
+    foreign 豁免必须查原始 payload——parsed 自身的标记只是兜底。
+    """
+    assert _is_request_terminal_error_frame({"event_type": "chat.error"}) is True
+    assert _is_request_terminal_error_frame({"event_type": ERROR_EVENT_TYPE}) is True
+    # 非终态事件与非 dict 不触发。
+    assert _is_request_terminal_error_frame({"event_type": "chat.final"}) is False
+    assert _is_request_terminal_error_frame({"event_type": "chat.delta"}) is False
+    assert _is_request_terminal_error_frame(None) is False
+    assert _is_request_terminal_error_frame("chat.error") is False
+    # foreign 豁免：原始 payload 带非 main 来源（解析产物已丢失标记）。
+    assert (
+        _is_request_terminal_error_frame(
+            {"event_type": "chat.error"},
+            raw_payload={"stream_source_id": "member_1"},
+        )
+        is False
+    )
+    # parsed 自带标记时同样豁免（无原始 payload 的兜底路径）。
+    assert (
+        _is_request_terminal_error_frame(
+            {"event_type": "chat.error", "stream_source_id": "member_1"}
+        )
+        is False
+    )
+    # main 哨兵不算 foreign（网关侧填充的默认来源）。
+    assert (
+        _is_request_terminal_error_frame(
+            {"event_type": "chat.error"},
+            raw_payload={"stream_source_id": "main"},
+        )
+        is True
+    )
+
+
+# ---------- ⑨ 错误终态停流（消费停止 + abort 关流） ----------
+
+
 @pytest.mark.anyio
-async def test_chat_final_after_chat_error_is_demoted_not_emitted(
-    monkeypatch, caplog,
-):
-    """error 之后的模型残余 final：降级 system_notice，chat.final 不出站。"""
-    caplog.set_level(
-        logging.INFO,
-        logger="jiuwenswarm.server.runtime.agent_adapter.interface_deep",
-    )
+async def test_stream_consumer_stops_after_chat_error_frame(monkeypatch):
+    """⑨ chat.error 出站即停：残余 final 不再被消费，close 以 abort 终止 run。
+
+    事故形态：软停恢复耗尽的错误帧出站后，run 仍在续跑
+    并占用会话 MCP 生命周期锁。停流 + abort 关流让 finally 杀掉 run。
+    """
     adapter = _adapter_ready_for_stream(monkeypatch)
-    adapter._instance.attach_output = AsyncMock(  # pylint: disable=protected-access
-        return_value=_FakeInteractionStream([
-            SimpleNamespace(
-                type="answer",
-                payload={"result_type": "error", "output": "思考循环恢复失败，请重试。"},
-            ),
-            # 软停耗尽后核心仍可能补发的残余 final。
-            SimpleNamespace(type="answer", payload={"output": "late final body"}),
-        ])
-    )
+    stream = _FakeInteractionStream([
+        SimpleNamespace(
+            type="answer",
+            payload={"result_type": "error", "output": "思考循环恢复失败，请重试。"},
+        ),
+        # 软停耗尽后核心仍可能补发的残余帧（pre-⑨ 会被消费，现必须被丢弃）。
+        SimpleNamespace(type="answer", payload={"output": "late final body"}),
+    ])
+    adapter._instance.attach_output = AsyncMock(return_value=stream)  # pylint: disable=protected-access
     adapter._instance.send_input = AsyncMock(return_value=None)  # pylint: disable=protected-access
 
-    chunks = await _collect_stream_events(
-        adapter, _chat_request("req-guard-1", "sess-guard-1"), {"query": "测试任务"},
-    )
+    with _capture_interface_deep_logs() as capture:
+        chunks = await _collect_stream_events(
+            adapter, _chat_request("req-stop-1", "sess-stop-1"), {"query": "测试任务"},
+        )
     events = _events_of(chunks)
 
     assert "chat.error" in events
-    # ⑦: chat.error 已终结本轮，其后不得再出现 chat.final（host 合成、
-    # 流末合成同样被抑制）。
+    # ⑨: 错误帧出站后不再消费任何帧——残余 final 既不出站也不被降级转发
+    # （后续至多只剩 payload=None 的流结束帧）。
+    assert all(event is None for event in events[events.index("chat.error") + 1:])
     assert "chat.final" not in events
-    # 残余 final 的 trailer 被降级为 system_notice（位置在 error 之后）；
-    # 正文此前已由 drain 路径改走 rescue chat.delta，不承载终态语义。
-    error_index = events.index("chat.error")
-    assert any(
-        idx > error_index and event == "chat.system_notice"
-        for idx, event in enumerate(events)
+    assert "chat.system_notice" not in events
+    assert not _payloads_of(chunks, "chat.delta") or all(
+        p.get("content") != "late final body" for p in _payloads_of(chunks, "chat.delta")
     )
-    rescue_deltas = _payloads_of(chunks, "chat.delta")
-    assert any(p.get("content") == "late final body" for p in rescue_deltas)
-    # 降级点留痕：request_id 与降级计数随 info 日志出，终态异常可取证。
-    demote_messages = [
+    # 停流必须留痕（request_id 可取证）。
+    stop_messages = [
         record.getMessage()
-        for record in caplog.records
-        if "demoted chat.final" in record.getMessage()
+        for record in capture.records
+        if "error-terminal-stop" in record.getMessage()
     ]
-    assert demote_messages, "error 后 final 降级必须留痕"
-    assert any("req-guard-1" in message for message in demote_messages)
-    assert any("count=" in message for message in demote_messages)
+    assert stop_messages, "错误终态停流必须留痕"
+    assert any("req-stop-1" in message for message in stop_messages)
+    # ⑨ 核心：close 必须以 abort_active_round=True 终止仍在续跑的 run。
+    assert stream.close_calls == [{"abort_active_round": True}]
 
 
 @pytest.mark.anyio
-async def test_chat_final_after_execution_error_is_demoted_not_emitted(monkeypatch):
-    """execution.error 同属终态错误帧：其后的 chat.final 同样不得出站。
+async def test_stream_consumer_stops_after_execution_error_frame(monkeypatch):
+    """⑨ execution.error 同属终态错误帧：同样停流 + abort 关流。
 
     框架执行错误 / goal 控制错误经 ERROR_EVENT_TYPE（execution.error）通道出站，
-    与 chat.error 等价终结本轮（interface_deep 的 record_stream_metric 口径、
-    前端 useWebSocket 的 execution.error 终态消费均已对齐）。
+    与 chat.error 等价终结本轮（B_13 双口径）。
     """
     adapter = _adapter_ready_for_stream(monkeypatch)
-    adapter._instance.attach_output = AsyncMock(  # pylint: disable=protected-access
-        return_value=_FakeInteractionStream([
-            SimpleNamespace(
-                type=ERROR_EVENT_TYPE,
-                payload={"code": "execution_error", "message": "框架执行失败。"},
-            ),
-            SimpleNamespace(type="answer", payload={"output": "late final body"}),
-        ])
-    )
+    stream = _FakeInteractionStream([
+        SimpleNamespace(
+            type=ERROR_EVENT_TYPE,
+            payload={"code": "execution_error", "message": "框架执行失败。"},
+        ),
+        SimpleNamespace(type="answer", payload={"output": "late final body"}),
+    ])
+    adapter._instance.attach_output = AsyncMock(return_value=stream)  # pylint: disable=protected-access
     adapter._instance.send_input = AsyncMock(return_value=None)  # pylint: disable=protected-access
 
     chunks = await _collect_stream_events(
-        adapter, _chat_request("req-guard-4", "sess-guard-4"), {"query": "测试任务"},
+        adapter, _chat_request("req-stop-2", "sess-stop-2"), {"query": "测试任务"},
     )
     events = _events_of(chunks)
 
     assert ERROR_EVENT_TYPE in events
-    assert "chat.final" not in events
     error_index = events.index(ERROR_EVENT_TYPE)
-    assert any(
-        idx > error_index and event == "chat.system_notice"
-        for idx, event in enumerate(events)
+    assert all(event is None for event in events[error_index + 1:])
+    assert "chat.final" not in events
+    assert stream.close_calls == [{"abort_active_round": True}]
+
+
+@pytest.mark.anyio
+async def test_foreign_error_frame_keeps_consumer_alive(monkeypatch):
+    """⑨ 豁免：子流镜像错误帧（原始 payload 带来源标记）不停父轮消费。
+
+    解析产物会丢失 stream_source_id，豁免依赖站点传入的原始 chunk payload；
+    父轮未终结，后续帧继续转发，close 不 abort。
+    """
+    adapter = _adapter_ready_for_stream(monkeypatch)
+    stream = _FakeInteractionStream([
+        SimpleNamespace(
+            type="answer",
+            payload={
+                "result_type": "error",
+                "output": "子流出错。",
+                "stream_source_id": "member_1",
+            },
+        ),
+        # 父轮后续帧必须继续消费（父轮尚未终结）。
+        SimpleNamespace(
+            type="answer",
+            payload={"output": "父轮收尾正文"},
+        ),
+    ])
+    adapter._instance.attach_output = AsyncMock(return_value=stream)  # pylint: disable=protected-access
+    adapter._instance.send_input = AsyncMock(return_value=None)  # pylint: disable=protected-access
+
+    chunks = await _collect_stream_events(
+        adapter, _chat_request("req-stop-3", "sess-stop-3"), {"query": "测试任务"},
     )
+    events = _events_of(chunks)
+
+    # 错误帧已出站（子会话终态可见），父轮收尾帧也被消费。
+    assert "chat.error" in events
+    rescue_deltas = _payloads_of(chunks, "chat.delta")
+    assert any(p.get("content") == "父轮收尾正文" for p in rescue_deltas)
+    # 父轮未终结：close 不 abort（轮次保留正常收尾语义）。
+    assert stream.close_calls == [{"abort_active_round": False}]
+
+
+@pytest.mark.anyio
+async def test_normal_stream_close_does_not_abort(monkeypatch):
+    """⑨ 不误伤：正常完成的流 close 不 abort（run 已自然收口）。"""
+    adapter = _adapter_ready_for_stream(monkeypatch)
+    stream = _FakeInteractionStream([
+        SimpleNamespace(type="answer", payload={"output": "normal final body"}),
+    ])
+    adapter._instance.attach_output = AsyncMock(return_value=stream)  # pylint: disable=protected-access
+    adapter._instance.send_input = AsyncMock(return_value=None)  # pylint: disable=protected-access
+
+    chunks = await _collect_stream_events(
+        adapter, _chat_request("req-stop-4", "sess-stop-4"), {"query": "测试任务"},
+    )
+    events = _events_of(chunks)
+
+    assert "chat.final" in events
+    assert "chat.system_notice" not in events
+    rescue_deltas = _payloads_of(chunks, "chat.delta")
+    assert any(p.get("content") == "normal final body" for p in rescue_deltas)
+    assert stream.close_calls == [{"abort_active_round": False}]
+
+
+@pytest.mark.anyio
+async def test_non_stream_consumer_stops_after_error_frame(monkeypatch):
+    """⑨ 非流式同口径：错误终态帧后停止消费，close 以 abort 终止 run。"""
+    adapter = _adapter_ready_for_stream(monkeypatch)
+    stream = _FakeInteractionStream([
+        SimpleNamespace(type="error", payload={"error": "思考循环恢复失败。"}),
+        SimpleNamespace(type="answer", payload={"output": "late body"}),
+    ])
+    adapter._instance.attach_output = AsyncMock(return_value=stream)  # pylint: disable=protected-access
+    adapter._instance.send_input = AsyncMock(return_value=None)  # pylint: disable=protected-access
+
+    with _capture_interface_deep_logs() as capture:
+        response = await adapter.process_message_impl(
+            _chat_request("req-stop-5", "sess-stop-5", is_stream=False),
+            {"query": "测试任务"},
+        )
+
+    assert response.ok is False
+    assert response.payload.get("error") == "思考循环恢复失败。"
+    # 残余帧未被消费：错误后无正文进入 response。
+    assert response.payload.get("content", "") == ""
+    stop_messages = [
+        record.getMessage()
+        for record in capture.records
+        if "error terminal stops non-stream consumer" in record.getMessage()
+    ]
+    assert stop_messages, "非流式停流必须留痕"
+    assert any("req-stop-5" in message for message in stop_messages)
+    assert stream.close_calls == [{"abort_active_round": True}]
+
+
+@pytest.mark.anyio
+async def test_non_stream_consumer_stops_after_answer_error_frame(monkeypatch):
+    """CR-12413-001：answer 形态错误帧在非流式 content 分支不再被吞。
+
+    answer + result_type="error"（事故根因形态）不带 content 键——旧实现
+    只收集 content，取到空串静默吞错且流不停，#8387 锁泄漏在非流式子场景
+    原样残留。错误文本必须采集进 response（ok=False），消费停止，close
+    以 abort 终止 run。
+    """
+    adapter = _adapter_ready_for_stream(monkeypatch)
+    stream = _FakeInteractionStream([
+        SimpleNamespace(
+            type="answer",
+            payload={"result_type": "error", "output": "思考循环恢复失败。"},
+        ),
+        # 残余帧（pre-fix 会被收集进 content）现必须被丢弃。
+        SimpleNamespace(type="answer", payload={"content": "late body"}),
+    ])
+    adapter._instance.attach_output = AsyncMock(return_value=stream)  # pylint: disable=protected-access
+    adapter._instance.send_input = AsyncMock(return_value=None)  # pylint: disable=protected-access
+
+    with _capture_interface_deep_logs() as capture:
+        response = await adapter.process_message_impl(
+            _chat_request("req-ans-err", "sess-ans-err", is_stream=False),
+            {"query": "测试任务"},
+        )
+
+    assert response.ok is False
+    assert response.payload.get("error") == "思考循环恢复失败。"
+    # 残余帧未被消费：错误后无正文进入 response。
+    assert response.payload.get("content", "") == ""
+    stop_messages = [
+        record.getMessage()
+        for record in capture.records
+        if "error terminal stops non-stream consumer" in record.getMessage()
+    ]
+    assert stop_messages, "answer 形态停流必须留痕"
+    assert any("req-ans-err" in message for message in stop_messages)
+    assert stream.close_calls == [{"abort_active_round": True}]
+
+
+# ---------- ⑨ HITL 豁免口径（CR-12413-002：awaiting_hitl_answer） ----------
+
+
+@pytest.mark.anyio
+async def test_stream_stops_after_error_frame_following_hitl_resume(monkeypatch):
+    """CR-12413-002：HITL 作答复跑后的错误终态帧不再被粘滞豁免。
+
+    事故链：ask_user 卡 → 作答 resume（suppress 清除、同流续跑）→ 续跑后
+    软停恢复耗尽错误帧——hitl_pending_stream 粘滞为 True，豁免停流且
+    finally abort 被同一标记抑制，#8387 锁泄漏在 HITL 续跑路径原样重现。
+    修复后（awaiting_hitl_answer 随 resume 复位）：错误帧出站即停流，
+    close 以 abort 终止仍在续跑的 run。
+    """
+    adapter = _adapter_ready_for_stream(monkeypatch)
+    stream = _FakeInteractionStream([
+        # 1) ask_user 卡（permission 中断，合法暂停）。
+        SimpleNamespace(
+            type="chat.ask_user_question",
+            payload={
+                "source": "permission_interrupt",
+                "request_id": "call_hitl_resume",
+                "questions": [{"id": "q1", "text": "是否继续？"}],
+            },
+        ),
+        # 2) 作答复跑：协议化恢复信号清除 suppress（in-place 续跑）。
+        SimpleNamespace(type="__resume_signal__", payload={"source": "chat"}),
+        # 3) 续跑后的软停恢复耗尽错误帧——豁免已随 resume 复位，必须停流。
+        SimpleNamespace(
+            type="answer",
+            payload={"result_type": "error", "output": "思考循环恢复失败，请重试。"},
+        ),
+        # 4) 残余帧（pre-fix 会被消费转发）现必须被丢弃。
+        SimpleNamespace(type="answer", payload={"content": "late final body"}),
+    ])
+    adapter._instance.attach_output = AsyncMock(return_value=stream)  # pylint: disable=protected-access
+    adapter._instance.send_input = AsyncMock(return_value=None)  # pylint: disable=protected-access
+
+    chunks = await _collect_stream_events(
+        adapter, _chat_request("req-hitl-res", "sess-hitl-res"), {"query": "测试任务"},
+    )
+    events = _events_of(chunks)
+
+    # 卡片与错误帧都出站（错误不吞、卡不丢）。
+    assert "chat.ask_user_question" in events
+    assert "chat.error" in events
+    # 续跑后错误帧出站即停：其后只允许 invocation_paused 收尾帧（hitl 粘性
+    # 语义：本轮出过卡——既有口径不变）与 payload=None 的收尾帧。
+    tail = events[events.index("chat.error") + 1:]
+    assert set(tail) <= {None, "chat.invocation_paused"}
+    assert "chat.final" not in tail
+    assert not any(
+        p.get("content") == "late final body"
+        for p in _payloads_of(chunks, "chat.delta")
+    )
+    # ⑨ 核心：close 必须以 abort 终止续跑中的 run（豁免已随 resume 复位）。
+    assert stream.close_calls == [{"abort_active_round": True}]
+
+
+@pytest.mark.anyio
+async def test_stream_pause_without_resume_keeps_round_alive(monkeypatch):
+    """CR-12413-002 反向不误伤：卡在飞未作答时 abort 必须被抑制。
+
+    暂停是合法状态（轮次等作答续跑，HITL 暂停保留铁律）：close 不得
+    abort，收尾帧为 chat.invocation_paused。
+    """
+    adapter = _adapter_ready_for_stream(monkeypatch)
+    stream = _FakeInteractionStream([
+        SimpleNamespace(
+            type="chat.ask_user_question",
+            payload={
+                "source": "permission_interrupt",
+                "request_id": "call_hitl_wait",
+                "questions": [{"id": "q1", "text": "是否继续？"}],
+            },
+        ),
+    ])
+    adapter._instance.attach_output = AsyncMock(return_value=stream)  # pylint: disable=protected-access
+    adapter._instance.send_input = AsyncMock(return_value=None)  # pylint: disable=protected-access
+
+    chunks = await _collect_stream_events(
+        adapter, _chat_request("req-hitl-wait", "sess-hitl-wait"), {"query": "测试任务"},
+    )
+    events = _events_of(chunks)
+
+    assert "chat.ask_user_question" in events
+    # 暂停收尾帧：前端气泡保持开启等作答。
+    assert "chat.invocation_paused" in events
+    assert "chat.error" not in events
+    # 暂停保留：close 不 abort（abort 会清掉中断，破坏暂停）。
+    assert stream.close_calls == [{"abort_active_round": False}]
+
+
+@pytest.mark.anyio
+async def test_generator_exit_at_card_yield_keeps_round_alive(monkeypatch):
+    """CR-12413-002 修法陷阱回归：GeneratorExit 打在卡片 yield 点。
+
+    调度器收到审批卡即 aclose 消费生成器：GeneratorExit 落在卡片 yield
+    点，此刻 suppress_stream_after_hitl 尚未置位（置位点在 yield 之后）。
+    若 abort 抑制换用 suppress 判定会误 abort——清掉中断破坏暂停保留。
+    awaiting_hitl_answer 在卡片 yield 前置位，能正确抑制。
+    """
+    adapter = _adapter_ready_for_stream(monkeypatch)
+    stream = _FakeInteractionStream([
+        SimpleNamespace(
+            type="chat.ask_user_question",
+            payload={
+                "source": "permission_interrupt",
+                "request_id": "call_hitl_exit",
+                "questions": [{"id": "q1", "text": "是否继续？"}],
+            },
+        ),
+    ])
+    adapter._instance.attach_output = AsyncMock(return_value=stream)  # pylint: disable=protected-access
+    adapter._instance.send_input = AsyncMock(return_value=None)  # pylint: disable=protected-access
+
+    gen = adapter.process_message_stream_impl(
+        _chat_request("req-hitl-exit", "sess-hitl-exit"), {"query": "测试任务"},
+    )
+    card = None
+    while True:
+        chunk = await gen.__anext__()
+        if (chunk.payload or {}).get("event_type") == "chat.ask_user_question":
+            card = chunk
+            break
+    assert card is not None
+    # 调度器收到卡即断开自己的流：GeneratorExit 打在卡片 yield 点。
+    await gen.aclose()
+
+    # 暂停保留：close 不 abort（GeneratorExit 时刻卡仍在等作答）。
+    assert stream.close_calls == [{"abort_active_round": False}]
 
 
 @pytest.mark.anyio
 async def test_chat_final_before_chat_error_passes_through(monkeypatch):
     """守卫是方向性的：先 final 后 error 的正常顺序不受影响。"""
     adapter = _adapter_ready_for_stream(monkeypatch)
-    adapter._instance.attach_output = AsyncMock(  # pylint: disable=protected-access
-        return_value=_FakeInteractionStream([
-            SimpleNamespace(type="answer", payload={"output": "final body"}),
-            SimpleNamespace(
-                type="answer",
-                payload={"result_type": "error", "output": "后续运行失败。"},
-            ),
-        ])
-    )
+    stream = _FakeInteractionStream([
+        SimpleNamespace(type="answer", payload={"output": "final body"}),
+        SimpleNamespace(
+            type="answer",
+            payload={"result_type": "error", "output": "后续运行失败。"},
+        ),
+    ])
+    adapter._instance.attach_output = AsyncMock(return_value=stream)  # pylint: disable=protected-access
     adapter._instance.send_input = AsyncMock(return_value=None)  # pylint: disable=protected-access
 
     chunks = await _collect_stream_events(
@@ -222,29 +583,6 @@ async def test_chat_final_before_chat_error_passes_through(monkeypatch):
     assert events.index("chat.final") < events.index("chat.error")
     # 先到的 final 未被降级。
     assert "chat.system_notice" not in events
-
-
-@pytest.mark.anyio
-async def test_normal_stream_final_not_demoted_without_error(monkeypatch):
-    """无 error 的正常流：final 正常出站，不被守卫误伤。"""
-    adapter = _adapter_ready_for_stream(monkeypatch)
-    adapter._instance.attach_output = AsyncMock(  # pylint: disable=protected-access
-        return_value=_FakeInteractionStream([
-            SimpleNamespace(type="answer", payload={"output": "normal final body"}),
-        ])
-    )
-    adapter._instance.send_input = AsyncMock(return_value=None)  # pylint: disable=protected-access
-
-    chunks = await _collect_stream_events(
-        adapter, _chat_request("req-guard-3", "sess-guard-3"), {"query": "测试任务"},
-    )
-    events = _events_of(chunks)
-
-    assert "chat.final" in events
-    assert "chat.system_notice" not in events
-    # 正常流的 final 不被守卫误伤（正文经 rescue delta 送出，trailer 保留）。
-    rescue_deltas = _payloads_of(chunks, "chat.delta")
-    assert any(p.get("content") == "normal final body" for p in rescue_deltas)
 
 
 def test_stream_end_synthesis_suppressed_after_chat_error():
@@ -305,7 +643,7 @@ _CHILD_SOURCE_ID = "member_1"
 class _ScriptedStreamAdapter:
     """按脚本逐帧 yield 的 fake adapter（payload 可带 stream_source_id 模拟子流镜像）。"""
 
-    def __init__(self, frames: list[dict[str, str]]) -> None:
+    def __init__(self, frames: list[dict[str, str] | None]) -> None:
         self._frames = frames
 
     async def process_message_stream_impl(self, request: AgentRequest, _inputs: dict) -> object:
@@ -313,12 +651,12 @@ class _ScriptedStreamAdapter:
             yield AgentResponseChunk(
                 request_id=request.request_id,
                 channel_id=request.channel_id,
-                payload=dict(payload),
-                is_complete=False,
+                payload=dict(payload) if payload is not None else None,
+                is_complete=payload is None,
             )
 
 
-def _build_facade_swarm(monkeypatch: pytest.MonkeyPatch, frames: list[dict[str, str]]):
+def _build_facade_swarm(monkeypatch: pytest.MonkeyPatch, frames: list[dict[str, str] | None]):
     swarm = interface_module.JiuWenSwarm()
     swarm._adapter = _ScriptedStreamAdapter(frames)  # pylint: disable=protected-access
     swarm._sdk_name = "harness"  # pylint: disable=protected-access
@@ -454,3 +792,52 @@ async def test_facade_skips_flush_for_foreign_error_frame(monkeypatch):
     # 父轮 durable 未被 foreign error 帧触发落库。
     assert all(r.get("event_type") != "chat.final" for r in history)
     assert all("父轮正文" not in str(r.get("content") or "") for r in history)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("usage", ["chat.usage_metadata", "chat.usage_summary"])
+@pytest.mark.parametrize("explicit_end", [True, False])
+async def test_facade_flushes_missing_final_to_history(monkeypatch, usage, explicit_end):
+    frames = [{"event_type": "chat.delta", "content": "正文"}, {"event_type": usage}]
+    if explicit_end:
+        frames.append(None)  # Deep emits a payload-less is_complete frame.
+    swarm = _build_facade_swarm(monkeypatch, frames)
+    history = []
+    monkeypatch.setattr(swarm, "_append_history_record", lambda **kwargs: history.append(kwargs))
+    monkeypatch.setattr(interface_module, "finalize_assistant_response_if_a2ui", _fake_finalize)
+    try:
+        chunks = await _collect_facade_chunks(swarm, _facade_request("r", "s"))
+    finally:
+        await swarm._session_manager.close_all_sessions()
+    assert [r["content"] for r in history if r.get("event_type") == "chat.final"] == ["正文"]
+    assert sum(frame.is_complete for frame in chunks) == 1
+    finals = [chunk.payload for chunk in chunks if (chunk.payload or {}).get("event_type") == "chat.final"]
+    assert [frame["content"] for frame in finals] == [""]
+    assert chunks[-1].is_complete
+    assert chunks[-2].payload == finals[0]
+    assert finals[0]["final_mode"] == "patch_segment"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("frames", [
+    [{"event_type": "chat.usage_metadata"}],
+    [{"event_type": "chat.delta", "content": "partial"},
+     {"event_type": "chat.usage_metadata", "stream_source_id": _CHILD_SOURCE_ID}],
+    [{"event_type": "chat.delta", "content": "partial"},
+     {"event_type": "chat.usage_metadata"}, {"event_type": "chat.invocation_paused"}],
+    [{"event_type": "chat.delta", "content": "partial"},
+     {"event_type": "chat.ask_user_question"}, {"event_type": "chat.usage_metadata"}],
+    [{"event_type": "chat.delta", "content": "partial"},
+     {"event_type": "chat.usage_metadata"}, {"event_type": "plan.approval_required"}],
+])
+async def test_facade_does_not_infer_answer_on_incomplete_turn(monkeypatch, frames):
+    swarm = _build_facade_swarm(monkeypatch, frames)
+    history = []
+    monkeypatch.setattr(swarm, "_append_history_record", lambda **kwargs: history.append(kwargs))
+    monkeypatch.setattr(interface_module, "finalize_assistant_response_if_a2ui", _fake_finalize)
+    try:
+        chunks = await _collect_facade_chunks(swarm, _facade_request("r", "s"))
+    finally:
+        await swarm._session_manager.close_all_sessions()
+    assert all(chunk.payload.get("event_type") != "chat.final" for chunk in chunks)
+    assert all(row.get("event_type") != "chat.final" for row in history)

@@ -638,17 +638,15 @@ class TenantAgentPool:
             service_id: str,
             workspace_key: str,
     ) -> Any | None:
-        """同步获取 AgentManager 实例（不自动创建）."""
+        """同步获取 AgentManager 实例（不自动创建）.
+
+        Reads the cache snapshot only. Waiting on ``self._agent_wrappers.get``
+        from this method is unsafe: the cache lock belongs to the event loop the
+        caller usually runs on, so a blocking wait there freezes every
+        coroutine until the timeout fires.
+        """
         cache_key = self._build_cache_key(agent_id, service_id, workspace_key)
-        try:
-            loop = asyncio.get_running_loop()
-            future = asyncio.run_coroutine_threadsafe(
-                self._agent_wrappers.get(cache_key),
-                loop
-            )
-            return future.result(timeout=1)
-        except Exception:
-            return None
+        return self._agent_wrappers.get_nowait(cache_key)
 
     @staticmethod
     def _build_cache_key(
@@ -817,9 +815,10 @@ class TenantAgentPool:
             await agent_manager.get_agent(
                 channel_id=channel_id,
                 mode="agent",
-                session_id=warmup_session,
             )
-            await agent_manager.cleanup_session(channel_id, "agent", warmup_session)
+            await agent_manager.cleanup_session_runtime(
+                channel_id=channel_id, session_id=warmup_session,
+            )
             return {"ok": True, "error": None}
         except Exception as exc:
             logger.exception(
@@ -1543,7 +1542,6 @@ class TenantAgentPool:
                     project_dir=project_dir,
                     sub_mode=None,
                     request=request,
-                    session_id=session_id,
                 )
                 if agent is None:
                     if tracked:

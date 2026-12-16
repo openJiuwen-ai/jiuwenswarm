@@ -94,10 +94,16 @@ def build_tool_result_payload(result_info: Any) -> dict[str, Any]:
     return result_payload
 
 
-_PLACEHOLDER_FINISH_REASONS = frozenset({"", "null", "none"})
+_PLACEHOLDER_FINISH_REASONS = frozenset({"", "null", "none", "stop"})
 
-# 图片被上游内容安全拦截的识别词法：与 harness 域 MultimodalImageRail 的判定一致，
-# 给 chat.error 帧补结构化 code，供下游分类器映射（缺 code 会落到 unknown/OA.05000090）。
+MODEL_EMPTY_RESPONSE_CODE = "model_empty_response"
+_EMPTY_RESPONSE_MARKER = "模型未返回有效内容（空响应）"
+
+# 图片被上游内容安全拦截的识别词法（AgentArts 400 措辞），仅用于错误帧浮出时补
+# 结构化 code，供下游分类器映射（缺 code 会落到 unknown/OA.05000090）。图片审核类
+# 错误在错误帧浮出前由 MultimodalImageRail 摘图降级并纯文本重试；这里不扩展 MaaS
+# 措辞，避免 ``image_url_unsafe`` 覆盖上游 ModelArts.81011 结构化码（宿主错误分类
+# 与审计依赖它）。
 _IMAGE_UNSAFE_MARKERS = ("image_url", "unsafe")
 _LOCAL_MEMORY_ERROR_CODE = "local_memory_exhausted"
 _LOCAL_MEMORY_ERROR_MESSAGE_ZH = (
@@ -178,6 +184,12 @@ def _request_too_large_error_code(message: Any) -> str | None:
     return None
 
 
+def _model_empty_response_error_code(message: Any) -> str | None:
+    if _EMPTY_RESPONSE_MARKER in str(message or ""):
+        return MODEL_EMPTY_RESPONSE_CODE
+    return None
+
+
 def _structured_error_code(source: Any) -> str | None:
     """Derive the structured error code to forward on a ``chat.error`` frame.
 
@@ -214,20 +226,40 @@ def build_chat_error_event(source: Any, message: Any) -> dict[str, Any]:
     All model-exception ``chat.error`` emission points must use this builder
     (adapter top-level run failure / exception, skill_turbo node error chunks)
     instead of constructing a bare ``{"event_type": "chat.error", "error": ...}``
-    dict — otherwise the lexical fallbacks (image_url unsafe / request too large /
-    MemoryError) are silently lost on those paths. Memory-error text is localized from the deployment-level
-    language config; downstream consumers should still prefer ``code`` for
-    their own user-visible wording.
+    dict — otherwise the lexical fallbacks (image_url unsafe / request too
+    large / MemoryError / empty response) are silently lost on those paths.
+    Memory-error text is localized from the deployment-level language config;
+    downstream consumers should still prefer ``code`` for their own
+    user-visible wording.
     """
     event: dict[str, Any] = {"event_type": "chat.error", "error": message}
     code = _structured_error_code(source)
+    details = source.get("error_details") if isinstance(source, dict) else getattr(source, "details", None)
+    if isinstance(details, dict) and details.get("stage") in ("first_chunk", "idle_chunk", "request"):
+        stage = details["stage"]
+        code = f"llm_{stage}_timeout"
+        safe = {}
+        for key in (
+            "error_code", "stage", "timeout_seconds", "elapsed_seconds", "chunk_count",
+            "model", "call_id", "retry_count", "cumulative_wait_seconds", "context_usage_percent",
+            "context_usage_source", "context_window_tokens",
+        ):
+            if key in details and isinstance(details[key], (str, int, float, type(None))):
+                safe[key] = details[key]
+        safe.setdefault("context_usage_percent", None)
+        event["error_details"] = safe
+        if stage == "first_chunk" and "首包" not in str(message):
+            event["error"] = f"模型首包等待超时，请稍后重试。{message}"
     if not code:
-        # 结构化 code 缺失时按错误正文兜底识别已知分型（image_url unsafe / 请求体超限 /
-        # MemoryError），避免落入 unknown / OA.05000090 的未分类兜底。
+        # 结构化 code 缺失时按错误正文兜底识别已知分型（image_url unsafe /
+        # 请求体超限 / MemoryError / 模型空响应），避免落入
+        # unknown / OA.05000090 的未分类兜底。模型 401 不做词法分类：裸 401
+        # 由下游按既有规则归类，未映射的结构化码会覆盖它们的分类。
         code = (
             _image_unsafe_error_code(message)
             or _request_too_large_error_code(message)
             or _local_memory_error_code(message)
+            or _model_empty_response_error_code(message)
         )
     if code == _LOCAL_MEMORY_ERROR_CODE:
         msg_str = str(message or "").strip()
@@ -663,7 +695,8 @@ def _parse_typed_chunk(
                     ),
                     "任务执行失败",
                 )
-            return build_chat_error_event({}, error)
+            metadata = payload.get("metadata") if isinstance(payload, dict) else getattr(payload, "metadata", None)
+            return build_chat_error_event(metadata, error)
         if inner_val == "task_interaction":
             # native-harness ask_user interrupts (deep-agent
             # task loop) surface as a bare task_interaction controller payload

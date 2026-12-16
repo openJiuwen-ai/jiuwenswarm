@@ -260,7 +260,7 @@ async def test_permission_composition_reads_one_snapshot(active_skill_permission
 
 @pytest.mark.parametrize(
     "enabled, disable_after, expected_syncs",
-    [(True, False, 1), (False, False, 2), (True, True, 2)],
+    [(True, False, 1), (False, False, 1), (True, True, 2)],
 )
 @pytest.mark.asyncio
 async def test_gate_syncs_policy_without_repeating_enabled_transaction(
@@ -291,8 +291,8 @@ async def test_gate_syncs_policy_without_repeating_enabled_transaction(
         clear_session_file_context()
 
 
-def test_gate_storage_failure_aborts_instead_of_skipping_authorization(
-    active_skill_permissions,
+def test_gate_feature_state_sync_cached_across_tool_calls(
+    active_skill_permissions, monkeypatch,
 ):
     from unittest.mock import Mock
 
@@ -304,13 +304,198 @@ def test_gate_storage_failure_aborts_instead_of_skipping_authorization(
     )
 
     _, ctx, store, _, _ = active_skill_permissions
+    store.sync_feature_state = Mock()
+    gate = SkillAuthorizationRail(grant_store=store)
+    gate.set_sessions_root("/trusted/sessions")
+    # 关闭态（默认部署）：enabled 值不变时，后续工具调用命中「值缓存」，
+    # 不再每次加锁+读盘（B_06 已知遗留的徒劳 I/O）。
+    monkeypatch.setattr(gate, "_feature_enabled", lambda: False)
+    try:
+        for _ in range(3):
+            gate._bind_session_files(ctx)
+        assert store.sync_feature_state.call_count == 1
+    finally:
+        clear_session_file_context()
+
+
+def test_gate_feature_state_sync_retries_after_failure(
+    active_skill_permissions, monkeypatch,
+):
+    from unittest.mock import Mock, patch
+
+    from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.file_store import (
+        clear_session_file_context,
+    )
+    from jiuwenswarm.agents.harness.common.rails.skill_authorization_rail import (
+        SkillAuthorizationRail,
+        logger,
+    )
+
+    _, ctx, store, _, _ = active_skill_permissions
+    gate = SkillAuthorizationRail(grant_store=store)
+    gate.set_sessions_root("/trusted/sessions")
+    monkeypatch.setattr(gate, "_feature_enabled", lambda: False)
+    calls = {"n": 0}
+
+    def flaky(*_args, **_kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise TimeoutError("storage unavailable")
+
+    store.sync_feature_state = Mock(side_effect=flaky)
+    try:
+        # 第一次失败：不写缓存，降级放行。
+        with patch.object(logger, "warning"):
+            gate._bind_session_files(ctx)
+        assert calls["n"] == 1
+        # 第二次重试成功 → 写缓存。
+        gate._bind_session_files(ctx)
+        assert calls["n"] == 2
+        # 第三次命中缓存，不再 sync（自愈后回到零 I/O 稳态）。
+        gate._bind_session_files(ctx)
+        assert calls["n"] == 2
+    finally:
+        clear_session_file_context()
+
+
+def test_gate_storage_failure_degrades_instead_of_aborting(
+    active_skill_permissions,
+):
+    from unittest.mock import Mock, patch
+
+    from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.file_store import (
+        clear_session_file_context,
+    )
+    from jiuwenswarm.agents.harness.common.rails.skill_authorization_rail import (
+        SkillAuthorizationRail,
+        logger,
+    )
+
+    _, ctx, store, _, _ = active_skill_permissions
     store.sync_feature_state = Mock(side_effect=TimeoutError("storage unavailable"))
     gate = SkillAuthorizationRail(grant_store=store)
     gate.set_sessions_root("/trusted/sessions")
     try:
-        with pytest.raises(AbortError, match="storage unavailable"):
+        # 纯记账同步（策略关闭时退休 Grant）失败必须降级放行，
+        # 不能把本地文件瞬时故障升级为工具中止（B_02 双路径失败语义）。
+        with patch.object(logger, "warning") as warn:
             gate._bind_session_files(ctx)
+        warn.assert_called_once()
+        assert "feature-state sync failed" in warn.call_args.args[0]
     finally:
+        from jiuwenswarm.agents.harness.common.rails.skill_active_state import (
+            clear_skill_state_degraded,
+        )
+
+        clear_skill_state_degraded("session-1")
+        clear_session_file_context()
+
+
+def test_gate_feature_state_cache_scoped_by_sessions_root(
+    active_skill_permissions, monkeypatch,
+):
+    from unittest.mock import Mock
+
+    from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.file_store import (
+        clear_session_file_context,
+    )
+    from jiuwenswarm.agents.harness.common.rails.skill_authorization_rail import (
+        SkillAuthorizationRail,
+    )
+
+    _, ctx, store, _, _ = active_skill_permissions
+    store.sync_feature_state = Mock()
+    gate = SkillAuthorizationRail(grant_store=store)
+    # 后台构造（prewarm）落在兜底 root，首次 sync 记账只属于该 root。
+    gate.set_sessions_root("/fallback/sessions")
+    monkeypatch.setattr(gate, "_feature_enabled", lambda: False)
+    try:
+        gate._bind_session_files(ctx)
+        gate._bind_session_files(ctx)
+        assert store.sync_feature_state.call_count == 1
+        # 每请求刷新到真实租户 root：新根下的 state.json 从未对齐，必须重新
+        # sync，不能被兜底 root 的缓存挡住 Grant 退休 / feature 标志对齐。
+        gate.set_sessions_root("/tenant/sessions")
+        gate._bind_session_files(ctx)
+        assert store.sync_feature_state.call_count == 2
+        # 换根清空记账后回到旧根同样至少对齐一次（不沿用过期的同步结论）。
+        gate.set_sessions_root("/fallback/sessions")
+        gate._bind_session_files(ctx)
+        assert store.sync_feature_state.call_count == 3
+    finally:
+        clear_session_file_context()
+
+
+def test_gate_sync_failure_marks_degraded_only_for_retirement_direction(
+    active_skill_permissions, monkeypatch,
+):
+    from unittest.mock import Mock, patch
+
+    from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.file_store import (
+        clear_session_file_context,
+    )
+    from jiuwenswarm.agents.harness.common.rails.skill_active_state import (
+        clear_skill_state_degraded,
+        is_skill_state_degraded,
+    )
+    from jiuwenswarm.agents.harness.common.rails.skill_authorization_rail import (
+        SkillAuthorizationRail,
+        logger,
+    )
+
+    _, ctx, store, _, _ = active_skill_permissions
+    store.sync_feature_state = Mock(side_effect=TimeoutError("storage unavailable"))
+    gate = SkillAuthorizationRail(grant_store=store)
+    gate.set_sessions_root("/trusted/sessions")
+    try:
+        # 启用方向没有退休对象，失败只降级放行，不设 degraded 短路。
+        monkeypatch.setattr(gate, "_feature_enabled", lambda: True)
+        with patch.object(logger, "warning"):
+            gate._bind_session_files(ctx)
+        assert not is_skill_state_degraded("session-1")
+        # 退休方向失败：盘上可能留旧 active_skill / Grant，凭据注入链路不查
+        # 实时开关，必须靠 degraded 短路挡住旧凭据（B_02 同型模式）。
+        monkeypatch.setattr(gate, "_feature_enabled", lambda: False)
+        with patch.object(logger, "warning"):
+            gate._bind_session_files(ctx)
+        assert is_skill_state_degraded("session-1")
+    finally:
+        clear_skill_state_degraded("session-1")
+        clear_session_file_context()
+
+
+def test_gate_retirement_sync_success_clears_degraded(
+    active_skill_permissions, monkeypatch,
+):
+    from unittest.mock import Mock
+
+    from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.file_store import (
+        clear_session_file_context,
+    )
+    from jiuwenswarm.agents.harness.common.rails.skill_active_state import (
+        clear_skill_state_degraded,
+        is_skill_state_degraded,
+        mark_skill_state_degraded,
+    )
+    from jiuwenswarm.agents.harness.common.rails.skill_authorization_rail import (
+        SkillAuthorizationRail,
+    )
+
+    _, ctx, store, _, _ = active_skill_permissions
+    store.sync_feature_state = Mock()
+    gate = SkillAuthorizationRail(grant_store=store)
+    gate.set_sessions_root("/trusted/sessions")
+    monkeypatch.setattr(gate, "_feature_enabled", lambda: False)
+    try:
+        # 模拟「退休 sync 失败 → 已标记 degraded」后的下一次调用：sync 成功
+        # 即退休事务提交、盘上 active_skill 已清空，短路应解除。
+        mark_skill_state_degraded("session-1")
+        gate._feature_retire_degraded.add(("/trusted/sessions", "session-1"))
+        gate._bind_session_files(ctx)
+        assert not is_skill_state_degraded("session-1")
+        assert not gate._feature_retire_degraded
+    finally:
+        clear_skill_state_degraded("session-1")
         clear_session_file_context()
 
 

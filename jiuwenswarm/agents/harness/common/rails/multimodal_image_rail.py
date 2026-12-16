@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from openjiuwen.core.foundation.llm import SystemMessage
@@ -43,9 +44,17 @@ _IMAGE_STATE_ATTACHMENT_SECTION = "runtime.image_state"
 _IMAGE_STATE_ATTACHMENT_SOURCE = "jiuwenswarm.multimodal_image_rail"
 _IMAGE_STATE_SYNC_WINDOW_MUTATOR_ATTR = "_jiuwenswarm_multimodal_image_state_sync_mutator"
 
-# 图片被上游内容安全拦截的识别词法：同一异常文本需同时命中 image_url 与 unsafe，
-# 对应华为 AgentArts 的 "the content of image_url.url field is unsafe"。
-_IMAGE_UNSAFE_MARKERS = ("image_url", "unsafe")
+# 图片被上游内容安全拦截的识别词法。不同上游对同一语义使用不同措辞，都要归入
+# 同一条摘图降级路径：
+# - AgentArts：``the content of image_url.url field is unsafe``
+# - MaaS：``403 - Input image may contain sensitive information``
+# 只匹配「图片 + 审核」组合，避免把鉴权 / 代理类 403 误判为图片问题。
+# ``DOTALL`` 让 ``.`` 跨行：agent-core 包装后的错误文本可能按行拼接，两个关键词
+# 不在同一行时仍要命中，否则会漏降级、整轮 0 chunk 失败。
+_IMAGE_UNSAFE_PATTERNS = (
+    re.compile(r"image_url.*unsafe", re.IGNORECASE | re.DOTALL),
+    re.compile(r"input image.*sensitive information", re.IGNORECASE | re.DOTALL),
+)
 
 # 请求体超限：模型网关对单次请求体有上限，多张大图 base64 后超过上限即整轮 413。
 #
@@ -96,8 +105,8 @@ _IMAGE_UNSAFE_STRIPPED_EXTRA_KEY = "_multimodal_image_unsafe_stripped"
 
 
 def _is_image_unsafe_error(exc: Any) -> bool:
-    msg = str(exc).lower()
-    return all(marker in msg for marker in _IMAGE_UNSAFE_MARKERS)
+    msg = str(exc)
+    return any(pattern.search(msg) for pattern in _IMAGE_UNSAFE_PATTERNS)
 
 
 class MultimodalImageRail(DeepAgentRail):
@@ -860,8 +869,8 @@ class MultimodalImageRail(DeepAgentRail):
             )
         else:
             logger.info(
-                "[MultimodalImageRail] image_url unsafe rejected; stripped %d image "
-                "block(s), retrying text-only",
+                "[MultimodalImageRail] image content rejected by upstream safety "
+                "review; stripped %d image block(s), retrying text-only",
                 removed,
             )
         ctx.request_retry(delay_seconds=0)

@@ -7,8 +7,8 @@
 | 类型 | spec |
 | 编号 / slug | S_04 / node-contract |
 | 关联模块 | `jiuwenswarm/server/runtime/skill_turbo/`（主战场：plan_node.py / json_utils.py / thinking_seam.py；executor.py 的回调绑定、LLM 与 ask_user 实现侧） |
-| 最近一次修订日期 | 2026-12-04 |
-| 关联 feature | [[F_02]]（`_needs_fallback` 标志检测 + 回调槽 12→11）；[[F_04]]（python_cmd 注入契约）；关联 bugfix [[B_02]]（异常通道 guard 置位 + 标志剥离解耦） |
+| 最近一次修订日期 | 2026-12-14 |
+| 关联 feature | [[F_02]]（`_needs_fallback` 标志检测 + 回调槽 12→11，后由 [[B_31]] 恢复横幅查询）；[[F_04]]（python_cmd 注入契约）；关联 bugfix [[B_02]]（异常通道 guard 置位 + 标志剥离解耦） |
 
 > 代码定位约定：本文一律用"文件 + 方法名"定位；随附行号必然随代码演进漂移，以方法名为准。
 
@@ -19,7 +19,7 @@
 PlanNode 基类契约，**双视角**：技能代码作者视角（怎么写节点才合法）+ 引擎实现视角（模板方法与回调注入的语义）：
 
 - **契约 v1 全文 11 条**（plan_node.py 文件头 docstring）逐条展开，含违反后果与重点条款展开。
-- 类结构：`__init__` 参数与 depth 传播、**11 个回调槽**全表、`set_runtime_callbacks` 递归传播、group / leaf 节点差异。
+- 类结构：`__init__` 参数与 depth 传播、**12 个回调槽**全表、`set_runtime_callbacks` 递归传播、group / leaf 节点差异。
 - `run` / `run_stream` 模板方法的异常三分流语义 + 正常返回后的 `_needs_fallback` 标志检测。
 - `execute_subplan*` / `skip_subplan*` 钩子序列与 **after 触发条件矩阵**（成功/异常/AbortError/skip 四态）。
 - plan_name / display_names 双层命名机制；inputs / outputs 约定（含 `__artifact__` / `_partial_artifact`）；**节点能力面**（可访问/不可访问）。
@@ -52,7 +52,7 @@ AbortError 在节点模板内仍原样透传，can_pause=false 仅在段门面�
 2. **N2 异常分流顺序固定**：模板方法内 `except AbortError: raise` → `except FallbackContractError: raise` → `except Exception` 进 fallback 回调（回调缺失则 raise）。顺序重排即破坏 HITL 与终止性降级。
 3. **N3 AbortError 不触发 after**：`execute_subplan` / `execute_subplan_stream` 的 AbortError 分支不调 `_after_subplan_execute`——task 保持 in_progress 供 resume 重入，这是中断快照能正确续跑的前提（[[S_06]]）。
 4. **N4 失败必须上抛**：节点吞异常 = 剥夺框架 fallback 机会（契约第 8 条）；节点内不得以返回值表达基础设施级失败。**例外**：三态节点（ok/partial/failed）以结果 dict 携带 `_needs_fallback=True` 表达"已尽力执行但产物不可用、需子代理修复"——模板方法在正常返回后检测标志转入与 raise 异常同一 fallback 通道；`_fallback_triggered` 防循环 guard 保证同节点一次 run 至多触发一次，**异常通道与标志通道进入 fallback 前均置位 guard**（[[B_02]]）；标志剥离与 guard 判定解耦——guard 拒绝时同样剥离，防内部协议键泄入返回值 / after 回调。父节点经公开访问器 `try_begin_fallback()` / `fallback_stream_callback` 判定，禁直访受保护成员。
-5. **N5 回调 fail-fast**：11 个回调槽任一未初始化即调用 → `RuntimeError("PlanNode xxx 回调未初始化")`；不静默降级、不返回默认值——绑定顺序错误必须在首次调用当场暴露。
+5. **N5 回调 fail-fast**：除恢复状态查询外，执行回调未初始化即调用 → `RuntimeError("PlanNode xxx 回调未初始化")`；不静默降级、不返回默认值——绑定顺序错误必须在首次调用当场暴露。
 6. **N6 回调注入递归全树**：`set_runtime_callbacks` 由 executor 对 root 调一次，逐层传播到全部后代节点；不存在"只绑 root 不绑子树"的合法形态。
 7. **N7 深度语义**：root depth=0、二层=1（`_update_subplans_depth` 构造后迭代传播，只访问公开属性 `depth` / `sub_plans`）；**只有 depth==1 的子节点参与 task 事件发射与 resume 跳过判定**（executor 侧消费 depth）。
 8. **N8 plan_name 约定唯一**：同一 skill 内唯一（软约束，引擎不静态强制）；它是日志、trace、`node_execution_order`、fallback 定位、task_id 派生、节点产物 key 的共同锚——重名即互相覆盖。
@@ -119,7 +119,7 @@ async for chunk in self.execute_subplan_stream(child, inputs): yield chunk   # c
 
 校验对象是**终端交付物真实存在**（如 PPTX 文件已产出且 delivery_status 达标），不是子代理的自述文本；fail-closed（N15）意味着钩子内部抛异常也按拒绝处理。
 
-### 类结构与回调槽（11 个）
+### 类结构与回调槽（12 个）
 
 ```python
 class PlanNode(ABC):
@@ -128,7 +128,7 @@ class PlanNode(ABC):
 ```
 
 - depth 由 `_update_subplans_depth` 在构造后迭代传播（root=0、二层=1、三层=2…）。
-- 11 个回调槽初始为 None，由 `set_runtime_callbacks`（executor 经 `_bind_node_callbacks` 调用）注入并递归传播：
+- 12 个回调槽初始为 None，由 `set_runtime_callbacks`（executor 经 `_bind_node_callbacks` 调用）注入并递归传播：
 
 | # | 槽位属性 | set_runtime_callbacks 形参 | executor 侧实现 | 用途 |
 |---|---|---|---|---|
@@ -143,11 +143,12 @@ class PlanNode(ABC):
 | 9 | `_before_subplan_execute` | `before_subplan_execute` | `executor._before_subplan_execute` | task.start（depth==1） |
 | 10 | `_after_subplan_execute` | `after_subplan_execute` | `executor._after_subplan_execute` | task.complete + 产物收集 |
 | 11 | `_should_skip_subplan_execute` | `should_skip_subplan_execute` | `executor._should_skip_subplan_execute` | HITL resume：completed stage 跳过 |
+| 12 | `_should_suppress_subplan_start_banner` | `should_suppress_subplan_start_banner` | `executor._should_suppress_subplan_start_banner` | 旧版编排节点恢复时隐藏重复的开始横幅 |
 
-回调未初始化即调用 → RuntimeError（N5）。槽 11 是 HITL resume 专用**查询接口**（非执行钩子）：编排节点经 `should_skip_subplan` 公开方法查询，回调缺失时返回 False，不 raise；in_progress stage 的重复 task.start 跳过已内联于 `_before_subplan_execute` 按 task_states 快照判定（原槽 12 `should_suppress_subplan_start_banner` 已删，[[F_02]] D7）。
+槽 11、12 是可选的恢复状态查询，未绑定时均返回 False。重放时，`should_skip_subplan` 跳过已完成的二层阶段。对仍在执行的二层阶段，`should_suppress_subplan_start_banner` 只隐藏开始横幅，阶段仍会重入。查询不修改任务状态，也不推移工具调用序号。`task.start` 事件仍由 `_before_subplan_execute` 独立去重。
 
 `set_runtime_callbacks` 另接收可选的 `batch_runtime_cache: dict | None` 运行时资源，
-默认 None；它不是新增回调槽，也不改变 11 个回调的语义。Executor 在 deepcopy 节点树之后
+默认 None；它不是新增回调槽，也不改变 12 个回调的语义。Executor 在 deepcopy 节点树之后
 将同一引用递归绑定到全部节点。缓存由本次批次创建并在所有退出路径清空，不进入业务 inputs、
 模型参数、ledger、产物或恢复快照；单段和 legacy full 不注入。技能自行命名缓存键并验证环境身份，
 只复用成功的静态初始化结果；请求级工具可见性仍须由当前执行器探测。
@@ -391,7 +392,7 @@ finally:
 
 ## 执行路径全景（P1-P5）
 
-- **P1 root 树准备**（executor `_prepare_root_node`）：plan_code（`from {module} import root`，[[S_02]]）→ validator 校验（[[S_03]]，失败 E5）→ `_load_plan_namespace`（动态包自愈 [[S_05]] + 受限 namespace exec）→ `_extract_root_node`（N9 三分支）→ **deepcopy**（N11）→ `_bind_node_callbacks`（11 回调一次注入，N6）→ 读 display_names。节点视角：构造即绑定全部回调，执行期不存在"补绑"。
+- **P1 root 树准备**（executor `_prepare_root_node`）：plan_code（`from {module} import root`，[[S_02]]）→ validator 校验（[[S_03]]，失败 E5）→ `_load_plan_namespace`（动态包自愈 [[S_05]] + 受限 namespace exec）→ `_extract_root_node`（N9 三分支）→ **deepcopy**（N11）→ `_bind_node_callbacks`（12 回调一次注入，N6）→ 读 display_names。节点视角：构造即绑定全部回调，执行期不存在"补绑"。
 - **P2 模板方法执行**：`root.run_stream(inputs)`（流式主链）/ `root.run(inputs)`（非流式）→ 子类 `_execute_stream` / `_execute` → 三类异常分流（N2；AbortError/FallbackContractError 直通，其余进 fallback 回调，回调缺失 raise；[[S_07]]）+ 正常返回后的 `_needs_fallback` 标志检测（N4）。run 失败先打 WARNING 再进 fallback；run_stream 直接进流式 fallback。
 - **P3 子节点调度**：编排节点 `_execute[_stream]` 内调 `execute_subplan[_stream]`（before → maybe_skip → run[_stream] → after，四态矩阵）；业务性跳过走 `skip_subplan[_stream]`。depth==1 的子节点才产生 task 事件（N7，[[S_01]]）。
 - **P4 LLM 调用**：节点 `call_llm` / `stream_llm` / `stream_llm_collect` → executor 重试循环（见接口契约）；`concurrent=True` 生成分桶 source_id（前端消费归 [[S_08]]）。

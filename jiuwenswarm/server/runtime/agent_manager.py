@@ -1114,42 +1114,11 @@ class AgentManager:
                 )
                 continue
 
-            if cache_key.endswith(f":session:{sid}") and channel_agents.get(cache_key) is agent:
-                if not self._agent_pins.get(id(agent), 0) and not self._has_agent_borrowers(
-                    agent, exclude=asyncio.current_task(),
-                ):
-                    channel_agents.pop(cache_key, None)
-                    create_params = self._agent_create_params.get(channel_key, {}).pop(cache_key, None)
-                    # 与 _evict_lru_session_agents_if_over_cap 保持一致：移除
-                    # agent 的所有路径都要清掉 LRU 时间戳，否则 stale 条目随
-                    # 会话删除累积，且 id() 复用会让新 agent 继承旧时间戳。
-                    self._agent_last_used.pop(id(agent), None)
-                    try:
-                        await agent.cleanup()
-                    except Exception:
-                        # 与 LRU 驱逐回插同样的并发防护：cleanup 挂起期间
-                        # 同 session 可能已重建新 Agent，键被占用时不覆盖。
-                        if cache_key not in channel_agents:
-                            channel_agents[cache_key] = agent
-                            channel_params = self._agent_create_params.setdefault(
-                                channel_key, {}
-                            )
-                            if create_params is not None and cache_key not in channel_params:
-                                channel_params[cache_key] = create_params
-                            self._agent_last_used[id(agent)] = time.monotonic()
-                        failed_agents += 1
-                        logger.exception(
-                            "[AgentManager] projectless session agent cleanup failed: "
-                            "channel_id=%s session_id=%s", channel_key, sid,
-                        )
-                    continue
-
             # 会话运行时已清空的根实例若不再承载其它会话则退役:
             # - tui: 沿用既有行为(短生命周期 TUI 进程根全部回收);
             # - 其它通道(web 等): 仅回收带显式 project_dir 的逐项目根
             #   (issue#6787: Web 逐会话项目根会随会话数无限累积直至 OOM);
             #   共享无项目键(如 ``agent::``)每 mode 仅一条,保持常驻。
-            #   (无项目逐会话 ``:session:`` 键由上方分支与 LRU 上限管理。)
             if channel_key != "tui" and not getattr(
                 agent, "_jiuwenswarm_agent_project_dir", ""
             ):
@@ -1187,17 +1156,7 @@ class AgentManager:
         reason: str = "session_deleted",
     ) -> bool:
         """Release subagent control owned by the channel's existing Agent."""
-        agent = self.get_agent_for_session_nowait(channel_id or "", session_id)
-        if agent is None:
-            # 删除时 session runtime 可能已释放，仍需定位会话专属根实例。
-            channel_agents = self.agents.get(_normalize_channel_id(channel_id or ""), {})
-            agent = next(
-                (candidate for key, candidate in channel_agents.items()
-                 if key.endswith(f":session:{session_id}")),
-                None,
-            )
-        if agent is None:
-            agent = self.get_agent_nowait(channel_id=channel_id or "")
+        agent = self.get_agent_nowait(channel_id=channel_id or "")
         adapter = getattr(agent, "_adapter", None) if agent is not None else None
         release_runtime = getattr(adapter, "release_subagent_runtime_for_session", None)
         if not callable(release_runtime):
@@ -1334,7 +1293,6 @@ class AgentManager:
             project_dir: str = None,
             sub_mode: str = None,
             request: Any | None = None,
-            session_id: str | None = None,
     ) -> "JiuWenSwarm | None":
         """获取 Agent 实例（自动创建）.
 
@@ -1355,9 +1313,6 @@ class AgentManager:
         sub_mode_key = collapse_plan_sub_mode(mode_key, sub_mode)
         project_key = _normalize_project_dir(project_dir)
         cache_key = _make_agent_cache_key(mode_key, sub_mode_key, project_key)
-        # 无项目目录的会话有独立任务路径；Agent/rail/prompt builder 不能跨会话复用。
-        if not project_key and mode_key in {"agent", "code"} and session_id:
-            cache_key = f"{cache_key}:session:{session_id}"
         # Enforce the live per-session agent cap before growing the pool. Runs
         # before the per-key create lock so eviction never holds a create lock,
         # and skips the requested key so a cache hit cannot evict itself.
@@ -1645,7 +1600,6 @@ class AgentManager:
                 project_dir=project_dir,
                 sub_mode=sub_mode,
                 request=request if is_enterprise() else None,
-                session_id=session_id,
             )
         channel_id = str(getattr(request, "channel_id", "") or "")
         return await self.get_agent(
@@ -1654,7 +1608,6 @@ class AgentManager:
             project_dir=project_dir,
             sub_mode=sub_mode,
             request=request if is_enterprise() else None,
-            session_id=session_id,
         )
 
     def get_agent_nowait(
@@ -2216,6 +2169,7 @@ class AgentManager:
         Prefer a warm agent if one already exists; otherwise use an ephemeral
         JiuWenSwarm that only needs DeepAdapter + EvolutionStore.
         """
+        from jiuwenswarm.server.handlers._shared import resolve_request_project_dir
         from jiuwenswarm.server.runtime.agent_adapter.evolution_version import (
             disk_only_evolution_skill_dirs,
         )
@@ -2229,7 +2183,7 @@ class AgentManager:
         params = getattr(request, "params", {}) if isinstance(getattr(request, "params", {}), dict) else {}
         mode_full = params.get("mode", "agent")
         mode = str(mode_full).split(".")[0] if mode_full else "agent"
-        project_dir = params.get("project_dir")
+        project_dir = resolve_request_project_dir(request)
 
         bound_skill_dirs = disk_only_evolution_skill_dirs(params)
         skill_dirs_token = None
@@ -2374,11 +2328,11 @@ class AgentManager:
                 adapter_source = getattr(request, "resolved_adapter_source", None)
         request.resolved_adapter_mode = adapter_mode
         request.resolved_adapter_source = adapter_source
-        # The internal workspace and cwd are execution paths, not a selected
-        # user project. Keep projectless Agent/Code cache identity projectless.
-        project_dir = params.get("project_dir")
-        if mode not in {"agent", "code", "auto_harness", "plan", "fast"} or agent_mode == "flash":
-            project_dir = project_dir or params.get("workspace_dir") or params.get("cwd")
+        project_dir = (
+            params.get("project_dir")
+            or params.get("workspace_dir")
+            or params.get("cwd")
+        )
         if isinstance(project_dir, str):
             project_dir = project_dir.strip() or None
         else:

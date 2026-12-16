@@ -149,6 +149,7 @@ from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
     generate_image,
     get_config,
     is_skill_retrieval_enabled,
+    parse_int,
     SkillToolkit,
     SymphonyToolkit,
     video_understanding,
@@ -162,6 +163,11 @@ from jiuwenswarm.telemetry.attributes import (
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.owner_scopes import (
     TOOL_PERMISSION_CONTEXT,
+)
+from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import (
+    TurnFinalizerRail,
+    TurnTodoCompleter,
+    TurnTodoLoader,
 )
 
 logger = logging.getLogger(__name__)
@@ -311,6 +317,9 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
         # 归一在 artifact rail(85)/TaskExecution(85) 之后、stream_event(80) 之前，
         # 与 deep 主链顺序一致；skill_turbo 防重占位经 __ 前缀键跳过。
         "_tool_result_normalize_rail",
+        # 回合级终态 turn.complete（S3 契约 §5.2）：由父类 _build_agent_rails 入表，
+        # 本类覆写 _build_turn_finalizer_rail 改走 FlashTodoRail 的 todo 引擎。
+        "_turn_finalizer_rail",
         
         # 普通工具导出也需触发产物扩展（水印等），独立于 todo / TaskPlan。
         "_flash_artifact_post_process_rail",
@@ -1011,6 +1020,9 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
             "_skill_protocol_prompt_rail",
             _build_skill_protocol_prompt_rail,
         ))
+        # 回合级终态帧（S3 契约 §5.2，改造点 J2）：父类 _build_agent_rails 已入表，
+        # 经 _FLASH_RAIL_KEEP 白名单保留，构建走本类覆写的 _build_turn_finalizer_rail
+        # （待办读盘复用 FlashTodoRail 的 todo 引擎）。
         rails = super()._instantiate_rails(rail_infos, config_base)
         selection = self._build_flash_skill_selection_rail(config_base)
         if selection is not None:
@@ -1025,6 +1037,45 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
         )
 
         return CodingArtifactPostProcessRail(coauthor_header_enabled=False)
+
+    def _build_turn_finalizer_rail(self) -> TurnFinalizerRail:
+        """回合收尾 rail；待办读盘复用 FlashTodoRail 的 todo 引擎（磁盘权威）。
+
+        loader 在 invoke 收尾时才解析 ``_task_planning_rail``，不依赖装配顺序；
+        FlashTodoRail 缺席（todo 工具被禁用）时返回 None，rail 不发终态帧。
+        """
+        async def _load_todo_rows(ctx: Any) -> list[Any] | None:
+            todo_rail = getattr(self, "_task_planning_rail", None)
+            session = getattr(ctx, "session", None)
+            list_engine = getattr(todo_rail, "engines", {}).get("list") if todo_rail else None
+            if list_engine is None or session is None:
+                return None
+            try:
+                return await list_engine.load_todos(session.get_session_id())
+            except Exception as exc:  # noqa: BLE001
+                # 会话还没有待办文件等于空表：新会话的首个回合同样要发终态帧，
+                # 只有真正的读盘失败才返回 None（不编造判定）。
+                if "not found" in str(exc).lower():
+                    return []
+                raise
+
+        async def _complete_todo_rows(ctx: Any, todo_ids: list[str]) -> Any:
+            # 收尾核对判 completed 的项经修改引擎落盘（磁盘权威）；执行契约的
+            # 完成检查在引擎内，拒绝即抛错，由 rail 改记 unconfirmed。
+            todo_rail = getattr(self, "_task_planning_rail", None)
+            session = getattr(ctx, "session", None)
+            engine = getattr(todo_rail, "engines", {}).get("modify") if todo_rail else None
+            if engine is None or session is None:
+                raise RuntimeError("modify engine unavailable")
+            return await engine.invoke(
+                {"action": "update", "todos": [{"id": todo_id, "status": "completed"} for todo_id in todo_ids]},
+                session=session,
+            )
+
+        return TurnFinalizerRail(
+            todo_loader=TurnTodoLoader(load=_load_todo_rows),
+            todo_completer=TurnTodoCompleter(complete=_complete_todo_rows),
+        )
 
     def _flash_config(self, key: str, default: Any = None) -> Any:
         """双读 flash.* 优先、react.* 兜底。
@@ -1612,12 +1663,8 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
 
     # ── 工具面覆盖（rail 构建 / 工具卡注册） ──────────────────────
 
-    def _flash_general_agent_enabled(self) -> bool:
-        """react.subagents.general_agent.enabled 显式 true 才注入（对齐 stock 门控语义）。
-
-        flash 冷启动门控（interface_deep 的 mode 检查）不含 flash，工厂不注入
-        general-purpose 子代理；此开关交由 FlashSubagentRail 自注入 spec。
-        """
+    def _flash_general_agent_cfg(self) -> dict[str, Any]:
+        """读取 react.subagents.general_agent 配置（缺失时返回空 dict）。"""
         react_cfg = getattr(self, "_config_cache", None)
         if not isinstance(react_cfg, dict):
             try:
@@ -1632,7 +1679,24 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
             if isinstance(subagents_cfg, dict)
             else None
         )
-        return isinstance(general_cfg, dict) and bool(general_cfg.get("enabled", False))
+        return general_cfg if isinstance(general_cfg, dict) else {}
+
+    def _flash_general_agent_enabled(self) -> bool:
+        """react.subagents.general_agent.enabled 显式 true 才注入（对齐 stock 门控语义）。
+
+        flash 冷启动门控（interface_deep 的 mode 检查）不含 flash，工厂不注入
+        general-purpose 子代理；此开关交由 FlashSubagentRail 自注入 spec。
+        """
+        return bool(self._flash_general_agent_cfg().get("enabled", False))
+
+    def _flash_general_agent_max_iterations(self) -> int | None:
+        """general-purpose 子代理轮次上限，跟随 react.subagents.general_agent。
+
+        与 deep 路径共用 ``parse_int``：环境变量占位符展开后是字符串
+        （如 ``${JW_TEST_GP_BUDGET:-37}`` → ``"37"``），只认 int 会让冷启动
+        回落到继承父级上限，与热更新路径行为分叉。
+        """
+        return parse_int(self._flash_general_agent_cfg().get("max_iterations"), None)
 
     def _build_subagent_rail(
         self, config_base: dict[str, Any] | None = None
@@ -1648,6 +1712,7 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
         try:
             rail = FlashSubagentRail(
                 inject_general_purpose=self._flash_general_agent_enabled(),
+                general_purpose_max_iterations=self._flash_general_agent_max_iterations(),
             )
             logger.info("[JiuwenSwarmFlashAdapter] FlashSubagentRail create success")
         except Exception as exc:

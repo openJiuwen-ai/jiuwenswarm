@@ -18,6 +18,7 @@ expansion and result merging stay in one place.
 
 from __future__ import annotations
 
+import json
 from typing import Any, Mapping
 
 from agent_shield.tool_permission import (
@@ -33,6 +34,8 @@ __all__ = [
     "PermissionResult",
     "update_permission_config",
     "check_permission_by_key",
+    "is_routine_session_ask",
+    "reject_unattended_ask",
     "check_permission_by_temp_config",
     "install_meta_tool_expanders",
 ]
@@ -77,6 +80,56 @@ async def check_permission_by_temp_config(
 ) -> PermissionResult:
     """Evaluate one tool call with a one-shot ``config=`` (never registered)."""
     return await check_tool_permission(tool_name, tool_args, config=config)
+
+
+def is_routine_session_ask(result: Any, tool_name: str) -> bool:
+    """常规工具基线 ASK 可由宿主单次放行；任何风险信号都不得被基线吞掉。
+
+    用于 S_29 full_access / cron 的宿主与 Skill 子 Agent 两条审批入口。
+    """
+    from .config_loader import _FULL_ACCESS_PRESERVE_ASK_TOOLS
+
+    matched_rule = str(getattr(result, "matched_rule", "") or "").strip()
+    baseline = matched_rule.startswith("tools.")
+    shell_fallback = matched_rule == "tiered_policy:fallback(no_config)"
+    # 同级 ASK 合并时 matched_rule 只保留一个来源：敏感文件可能显示
+    # tools.read_file，高危命令可能连 matched_rule 都为空。
+    guard_ask = bool(getattr(result, "ask_accesses", None))
+    high_risk = str(getattr(result, "risk_level", "") or "").lower() == "high"
+    # 显式 rules、guards、shell 结构风险、defaults 和未知来源都保留确认。
+    return (
+        (baseline or shell_fallback)
+        and tool_name not in _FULL_ACCESS_PRESERVE_ASK_TOOLS
+        and not guard_ask
+        and not high_risk
+    )
+
+
+def reject_unattended_ask(
+    *,
+    session_id: str,
+    tool_name: str,
+    tool_args: Any,
+    result: Any,
+    audit_logger: Any,
+) -> None:
+    """cron 无应答方，红线 ASK 只能拒绝；审计必须对应实际被拦的调用。"""
+    try:
+        args_summary = (
+            json.dumps(tool_args, ensure_ascii=False)[:200]
+            if tool_args is not None else ""
+        )
+    except Exception:  # noqa: BLE001
+        args_summary = "<unserializable>"
+    audit_logger.warning(
+        "[permission.unattended.reject] session_id=%s tool=%s "
+        "matched_rule=%s reason=%s args=%s",
+        session_id,
+        tool_name,
+        str(getattr(result, "matched_rule", "") or "").strip() or None,
+        getattr(result, "reason", None),
+        args_summary,
+    )
 
 
 def install_meta_tool_expanders() -> None:

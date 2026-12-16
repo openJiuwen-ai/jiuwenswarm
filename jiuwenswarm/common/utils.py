@@ -2045,14 +2045,6 @@ def get_agent_workspace_dir() -> Path:
     return get_agent_root_dir() / "jiuwenclaw_workspace"
 
 
-def get_projectless_task_registry_dir() -> Path:
-    """Return the private session-to-task registry under the active workspace."""
-    configured = os.environ.get("JIUWENSWARM_TASK_REGISTRY_DIR", "").strip()
-    if configured:
-        return Path(configured).expanduser().resolve()
-    return (get_agent_workspace_dir() / ".projectless_tasks").resolve()
-
-
 def get_default_project_workspace_dir() -> Path:
     """Get the fallback task workspace used when no project is bound.
 
@@ -4172,6 +4164,22 @@ class AsyncLRUCache:
                 continue
             values.append(entry[0])
         return values
+
+    def get_nowait(self, key: Hashable) -> Any | None:
+        """Best-effort synchronous lookup for callers on the cache's event loop.
+
+        Sync callers must not wait on this cache's async lock: when they run on
+        the same loop the lock can never be released, so a blocking wait would
+        stall every coroutine. This mirrors ``snapshot_values_nowait`` and
+        treats expired entries as absent without refreshing the TTL.
+        """
+        entry = self._cache.get(key)
+        if not isinstance(entry, tuple) or len(entry) < 2:
+            return None
+        value, timestamp = entry
+        if self._is_expired(timestamp):
+            return None
+        return value
 
     async def keys(self) -> list[Hashable]:
         evicted: list[tuple[Hashable, Any]] = []

@@ -25,6 +25,11 @@ from jiuwenswarm.dotenv_early import load_dotenv_runtime
 
 from jiuwenswarm.common.local_env_config import promote_staged_env
 from jiuwenswarm.edition import is_enterprise
+from jiuwenswarm.server.runtime.agent_adapter.mcp_app_context import (
+    mcp_app_context_fields,
+    normalize_mcp_app_contexts,
+    turn_metadata_with_mcp_app_context,
+)
 from jiuwenswarm.perf.interface_hooks import mark_request_stage
 from jiuwenswarm.server.runtime.reload_result import ReloadResult
 from jiuwenswarm.server.runtime.agent_adapter.agent_adapters import (
@@ -60,12 +65,18 @@ from jiuwenswarm.common.mode_matrix import (
     resolve_adapter_mode,
 )
 from jiuwenswarm.extensions.registry import ExtensionRegistry
+from jiuwenswarm.common.e2a.gateway_normalize import is_ack_only_body
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse, AgentResponseChunk
 from jiuwenswarm.common.schema.ask_user import normalize_ask_user_response
 from jiuwenswarm.common.chat_final import (
+    annotate_chat_final,
     ensure_final_mode_inplace,
     fill_reasoning_only_empty_final_content,
+    reasoning_only_empty_reply_fallback_text,
+    turn_stalled_fallback_text,
 )
+from jiuwenswarm.server.runtime.agent_adapter.turn_stall_guard import TurnStallGuard
+from jiuwenswarm.server.utils.stream_utils import MODEL_EMPTY_RESPONSE_CODE
 from jiuwenswarm.extensions.hook_event import AgentServerHookEvents
 from jiuwenswarm.extensions.hooks_context import MemoryHookContext
 from jiuwenswarm.common.schema.message import EventType, ReqMethod
@@ -124,6 +135,27 @@ def _is_scheduler_trigger(metadata: Any) -> bool:
     return isinstance(marker, dict) and marker.get("source") == "scheduler"
 
 
+def _is_cron_request(request: AgentRequest) -> bool:
+    params = request.params if isinstance(request.params, dict) else {}
+    if params.get("cron"):
+        return True
+    return _is_scheduler_trigger(request.metadata)
+
+
+def _should_degrade_empty_response_error(
+    payload: Any,
+    *,
+    event_type: str,
+    frame_is_foreign: bool,
+    is_cron: bool,
+) -> bool:
+    if event_type != "chat.error":
+        return False
+    if frame_is_foreign or is_cron or not isinstance(payload, dict):
+        return False
+    return str(payload.get("code") or "").strip().lower() == MODEL_EMPTY_RESPONSE_CODE
+
+
 def _permission_response_key(request: AgentRequest) -> str | None:
     """Return the opaque request ID for a permission continuation.
 
@@ -162,11 +194,29 @@ def _is_a2ui_client_event_request(request: AgentRequest) -> bool:
     return is_a2ui_client_event(params.get("content"))
 
 
+def _request_carries_mcp_app_context(request: AgentRequest) -> bool:
+    """True when the rendered envelope for this request carries MCP App snapshot fields.
+
+    与挂载座同判定：读取座（turn_metadata_with_mcp_app_context）把
+    params.metadata.mcp_app_contexts 并入后，归一化结果非空才算携带。
+    键存在但全部无效时不豁免——envelope 本就不携带快照字段，raw_query
+    覆写无损。
+    """
+    params = request.params if isinstance(request.params, dict) else {}
+    merged = turn_metadata_with_mcp_app_context(request.metadata, params)
+    if not isinstance(merged, dict):
+        return False
+    return bool(normalize_mcp_app_contexts(merged.get("mcp_app_contexts")))
+
+
 def _should_skip_team_raw_override(inputs: dict[str, Any], request: AgentRequest) -> bool:
     """team raw_query 覆写的豁免判定（可单测纯函数）。
 
-    豁免两类结构化请求：
+    豁免三类结构化请求：
     - InteractiveInput：ask_user/HITL 续答（既有先例）
+    - MCP App 快照请求：query 已是携带归一化快照+不可信标注的成品
+      envelope，raw_query 覆写会整体丢弃（快照→模型链路在 team 流式
+      路径断裂）
     - A2UI client_event：query 已是转换后 a2ui prompt（str），但 raw_query 取自
       params.content（dict），raw_query = query if isinstance(query, str) else ""
       为空字符串——不豁免时用空串覆写转换后成品 prompt。
@@ -174,6 +224,8 @@ def _should_skip_team_raw_override(inputs: dict[str, Any], request: AgentRequest
     from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
 
     if isinstance(inputs.get("query"), InteractiveInput):
+        return True
+    if _request_carries_mcp_app_context(request):
         return True
     return _is_a2ui_client_event_request(request)
 
@@ -589,12 +641,23 @@ def _normalize_nested_stream_chunk(
     payload = chunk.payload
     if payload is None:
         return None
+    if is_ack_only_body(payload):
+        # ACK-only frame ends only this request; the facade still waits for
+        # its own post-processing, so it must not be dispatched as a
+        # business event.
+        return None
     if isinstance(payload, dict):
         is_complete = payload.get("is_complete") is True
         has_event_type = bool(payload.get("event_type"))
         if is_complete and not has_event_type:
             return None
     return replace(chunk, is_complete=False)
+
+
+def _is_ack_only_stream_sentinel(chunk: AgentResponseChunk) -> bool:
+    """An ACK-only frame ends only this request; the facade must not record
+    it in history or dispatch it as a business event."""
+    return bool(chunk.is_complete) and is_ack_only_body(chunk.payload)
 
 
 def _extend_a2ui_stream_probe(previous: str, content: str) -> str:
@@ -1215,6 +1278,8 @@ def build_user_prompt(content: str | dict, files: dict, channel: str, language: 
         user_message_context["trusted_dirs"] = json.dumps(trusted_dirs, ensure_ascii=False)
     if supplementary_info:
         user_message_context["supplementary_info"] = supplementary_info
+    # MCP App 状态回流（不可信快照，归一化与标注见 mcp_app_context 模块）
+    user_message_context.update(mcp_app_context_fields(metadata))
 
     # 仿 Claude Code statusline-setup: 把指令文本直接嵌入 prompt
     base_prompt = interaction_prefix + prompt + json.dumps(user_message_context, ensure_ascii=False)
@@ -2040,7 +2105,7 @@ class JiuWenSwarm:
                         channel=channel,
                         language=language,
                         trusted_dirs=explicit_trusted_dirs,
-                        metadata=request.metadata,
+                        metadata=turn_metadata_with_mcp_app_context(request.metadata, params),
                         skills=skills,
                         supplementary_info=supplementary,
                     )
@@ -2051,7 +2116,7 @@ class JiuWenSwarm:
                     channel=channel,
                     language=language,
                     trusted_dirs=explicit_trusted_dirs,
-                    metadata=request.metadata,
+                    metadata=turn_metadata_with_mcp_app_context(request.metadata, params),
                     skills=skills,
                     supplementary_info=supplementary,
                 )
@@ -3684,7 +3749,8 @@ class JiuWenSwarm:
             from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
 
             team_query_is_interactive_input = isinstance(inputs.get("query"), InteractiveInput)
-            # a2ui client_event / InteractiveInput 请求豁免 raw_query 覆写（判定见纯函数）
+            # a2ui client_event / InteractiveInput / MCP App 快照请求豁免
+            # raw_query 覆写（判定见纯函数）
             skip_raw_override = _should_skip_team_raw_override(inputs, request)
             if not skip_raw_override:
                 inputs["query"] = raw_query
@@ -3695,7 +3761,9 @@ class JiuWenSwarm:
             else:
                 # 豁免分支：query 是成品 prompt，单独文案避免与原始 query 混淆
                 logger.info(
-                    "[JiuWenSwarm] Team模式豁免raw_query覆写(a2ui client_event/InteractiveInput)，保留转换后query: type=%s",
+                    "[JiuWenSwarm] Team模式豁免raw_query覆写"
+                    "(a2ui client_event/InteractiveInput/mcp app context)，"
+                    "保留转换后query: type=%s",
                     type(inputs.get("query")).__name__,
                 )
 
@@ -3801,8 +3869,12 @@ class JiuWenSwarm:
         final_answer_chunks: list[str] = []
         facade_emitted_terminal_chunk = False
         durable_pending_final_chunks: list[str] = []
+        pending_answer_event = ""
         durable_pending_reasoning_chunks: list[str] = []
         durable_final_content = ""
+        filled_reasoning_only_final = False
+        degraded_empty_response_emitted = False
+        is_cron_request = _is_cron_request(request)
 
         def _consume_durable_reasoning_content() -> str:
             nonlocal durable_pending_reasoning_chunks
@@ -3842,6 +3914,89 @@ class JiuWenSwarm:
                 mode=request.params.get("mode", "unknown"),
             )
             durable_final_content = pending_text
+
+        def _degrade_empty_response_error(
+            payload: dict[str, Any],
+            *,
+            is_complete: bool,
+        ) -> list[AgentResponseChunk]:
+            nonlocal filled_reasoning_only_final, degraded_empty_response_emitted
+            nonlocal facade_emitted_terminal_chunk
+            nonlocal durable_pending_final_chunks, durable_final_content, final_answer_content
+            already_filled = filled_reasoning_only_final
+            logger.warning(
+                "[empty-response-degraded] request_id=%s session_id=%s "
+                "finish_reason=%s already_filled=%s",
+                rid,
+                session_id,
+                payload.get("finish_reason"),
+                already_filled,
+            )
+            _persist_pending_final_text()
+            if already_filled:
+                if is_complete:
+                    facade_emitted_terminal_chunk = True
+                    return [
+                        AgentResponseChunk(
+                            request_id=rid,
+                            channel_id=cid,
+                            payload={"is_complete": True},
+                            is_complete=True,
+                        )
+                    ]
+                return []
+
+            notice_text = reasoning_only_empty_reply_fallback_text(
+                str(get_config().get("preferred_language", "zh"))
+            )
+            filled_reasoning_only_final = True
+            final_payload = annotate_chat_final(
+                {"event_type": "chat.final", "content": notice_text}
+            )
+            extra_fields = {
+                k: v
+                for k, v in final_payload.items()
+                if k not in ("event_type", "content", "task_id")
+            }
+            extra_fields = _attach_reasoning_content(extra_fields) or {}
+            for pk in ("source", "proactive_type", "proactive_target"):
+                if pk not in extra_fields and pk in request.params:
+                    extra_fields[pk] = request.params[pk]
+            self._append_history_record(
+                request=request,
+                session_id=session_id,
+                request_id=rid,
+                channel_id=cid,
+                role="assistant",
+                event_type="chat.final",
+                content=notice_text,
+                timestamp=time.time(),
+                extra=extra_fields if extra_fields else None,
+                mode=request.params.get("mode", "unknown"),
+                task_id=payload.get("task_id"),
+            )
+            durable_final_content = notice_text
+            durable_pending_final_chunks = []
+            final_answer_content = notice_text
+            degraded_empty_response_emitted = True
+            if is_complete:
+                facade_emitted_terminal_chunk = True
+            return [
+                AgentResponseChunk(
+                    request_id=rid,
+                    channel_id=cid,
+                    payload={"event_type": "chat.delta", "content": notice_text},
+                    is_complete=False,
+                ),
+                AgentResponseChunk(
+                    request_id=rid,
+                    channel_id=cid,
+                    payload=annotate_chat_final(
+                        {"event_type": "chat.final", "content": ""}
+                    ),
+                    is_complete=is_complete,
+                ),
+            ]
 
         async def run_stream_task():
             from jiuwenswarm.server.runtime.workspace.policy_reload import (
@@ -3958,13 +4113,138 @@ class JiuWenSwarm:
             rid, is_team_mode, is_team_first_request,
         )
         try:
+            _guard = (get_config() or {}).get("execution_guard") or {}
+            _stall_policy = _guard.get("turn_stall") if hasattr(_guard, "get") else None
+            if not hasattr(_stall_policy, "get"):
+                _stall_policy = {}
+            stall_enabled = _stall_policy.get("enabled", True) is not False
+            try:
+                stall_timeout = float(_stall_policy.get("timeout_seconds", 600.0))
+            except (TypeError, ValueError):
+                stall_timeout = 600.0
+            try:
+                tool_stall_timeout = float(
+                    _stall_policy.get("tool_timeout_seconds", 1800.0)
+                )
+            except (TypeError, ValueError):
+                tool_stall_timeout = 1800.0
+            if tool_stall_timeout < stall_timeout:
+                tool_stall_timeout = stall_timeout
+            try:
+                delegation_timeout = float(
+                    _stall_policy.get("delegation_timeout_seconds", 7200.0)
+                )
+            except (TypeError, ValueError):
+                delegation_timeout = 7200.0
+            if delegation_timeout < tool_stall_timeout:
+                delegation_timeout = tool_stall_timeout
+            if stall_timeout <= 0:
+                stall_enabled = False
+        except Exception:
+            stall_enabled, stall_timeout, tool_stall_timeout = True, 600.0, 1800.0
+            delegation_timeout = 7200.0
+        # 未闭合工具调用按集合记：并行批里快工具先返回，不能让仍在跑的长
+        # 工具跟着退回回合阈值（见 turn_stall_guard）。
+        guard = TurnStallGuard(
+            stall_timeout=stall_timeout,
+            tool_timeout=tool_stall_timeout,
+            delegation_timeout=delegation_timeout,
+        )
+
+        def _recover_missing_final() -> AgentResponseChunk | None:
+            if pending_answer_event != "usage" or not durable_pending_final_chunks:
+                return None
+            if guard.hitl_waiting or suppress_a2ui_stream or facade_emitted_terminal_chunk:
+                return None
+            logger.warning("missing terminal final in adapter history request_id=%s", rid)
+            _persist_pending_final_text()
+            # The client already rendered the deltas. Keep the body only in history.
+            return AgentResponseChunk(
+                request_id=rid, channel_id=cid, payload=annotate_chat_final({"content": ""}),
+                is_complete=False,
+            )
+
+        try:
             while not stream_done.is_set() or not stream_queue.empty():
                 try:
                     item = await asyncio.wait_for(stream_queue.get(), timeout=0.1)
                 except asyncio.TimeoutError:
+                    effective_stall_timeout = guard.effective_timeout()
+                    # HITL 等人工输入期间不计时；同步委派期间改用更长的
+                    # delegation_timeout（子调用自身 completion_timeout 兜底）。
+                    stall_armed = guard.stall_armed(enabled=stall_enabled)
+                    if (
+                        stall_armed
+                        and not stream_done.is_set()
+                        and guard.elapsed() >= effective_stall_timeout
+                    ):
+                        logger.error(
+                            "[JiuWenSwarm] turn stalled %.1fs without progress "
+                            "(hitl_waiting=%s tool_in_flight=%s); "
+                            "cancelling producer: request_id=%s",
+                            effective_stall_timeout,
+                            guard.hitl_waiting,
+                            guard.tool_in_flight,
+                            rid,
+                        )
+                        stream_task.cancel()
+                        # error 终态后不会再有 chat.final 合并落库，先把已流出
+                        # 正文持久化，避免刷新/IM 恢复时半截正文消失。
+                        _persist_pending_final_text()
+                        stall_error = turn_stalled_fallback_text(
+                            str(get_config().get("preferred_language", "zh"))
+                        )
+                        self._append_history_record(
+                            request=request,
+                            session_id=session_id,
+                            request_id=rid,
+                            channel_id=cid,
+                            role="assistant",
+                            event_type="chat.error",
+                            content=stall_error,
+                            timestamp=time.time(),
+                            mode=request.params.get("mode", "unknown"),
+                            extra={"error_type": "TurnStalled"},
+                        )
+                        yield AgentResponseChunk(
+                            request_id=rid,
+                            channel_id=cid,
+                            payload={
+                                "event_type": "chat.error",
+                                "error": stall_error,
+                                "error_type": "TurnStalled",
+                            },
+                            is_complete=False,
+                        )
+                        break
                     continue
 
                 event_type, data = item
+                frame_et = ""
+                if isinstance(data, AgentResponseChunk) and isinstance(
+                    getattr(data, "payload", None), dict
+                ):
+                    frame_et = str(data.payload.get("event_type") or "")
+                # A usage frame only closes a pending main-stream text segment.
+                payload = data.payload if isinstance(data, AgentResponseChunk) else data
+                guard.note_frame(
+                    frame_et,
+                    payload if isinstance(payload, dict) else None,
+                    foreign=_is_foreign_stream_source(payload),
+                )
+                if event_type == "error":
+                    pending_answer_event = ""
+                elif isinstance(payload, dict) and not _is_foreign_stream_source(payload):
+                    event = payload.get("event_type")
+                    if event == "chat.delta" and payload.get("content"):
+                        pending_answer_event = "delta"
+                    elif event in ("chat.usage_metadata", "chat.usage_summary") and pending_answer_event:
+                        pending_answer_event = "usage"
+                    elif event in (
+                        "chat.tool_call", "chat.final", "chat.error", "execution.error",
+                        "chat.ask_user_question", "plan.approval_required", "chat.invocation_paused",
+                    ) or payload.get("awaiting_user_input"):
+                        pending_answer_event = ""
                 _yielded_from_queue += 1
                 if _yielded_from_queue <= 3:
                     _pl = getattr(data, "payload", None) if event_type == "chunk" else None
@@ -3983,10 +4263,9 @@ class JiuWenSwarm:
                     error_type = (
                         type(data).__name__ if isinstance(data, BaseException) else ""
                     )
-                    error_payload: dict[str, Any] = {
-                        "event_type": "chat.error",
-                        "error": str(data),
-                    }
+                    from jiuwenswarm.server.utils.stream_utils import build_chat_error_event
+
+                    error_payload = build_chat_error_event(data, str(data))
                     if error_type:
                         error_payload["error_type"] = error_type
                     self._append_history_record(
@@ -4009,6 +4288,17 @@ class JiuWenSwarm:
                     )
                 else:
                     if isinstance(data, AgentResponseChunk):
+                        if _is_ack_only_stream_sentinel(data):
+                            # ACK-only frame ends this request's transport
+                            # stream but not the invocation. Flag BEFORE the
+                            # yield (suppress mode drops the frame without
+                            # reaching a yield) and emit it: the wire layer
+                            # maps it to the non-terminal chat.invocation_ack
+                            # event, and the stream-end fallback must not
+                            # synthesize a fake {"is_complete": True} terminal.
+                            facade_emitted_terminal_chunk = True
+                            yield data
+                            continue
                         if suppress_a2ui_stream:
                             data = _normalize_nested_stream_chunk(data)
                             if data is None:
@@ -4116,7 +4406,21 @@ class JiuWenSwarm:
                                     # delta visibility; otherwise reasoning-only
                                     # follow-ups skip the empty-final rescue.
                                     final_answer_chunks = []
+                                    filled_reasoning_only_final = False
+                                    degraded_empty_response_emitted = False
                             elif et in ("chat.error", "execution.error"):
+                                if _should_degrade_empty_response_error(
+                                    data.payload,
+                                    event_type=et,
+                                    frame_is_foreign=frame_is_foreign,
+                                    is_cron=is_cron_request,
+                                ):
+                                    for degraded_chunk in _degrade_empty_response_error(
+                                        data.payload,
+                                        is_complete=bool(data.is_complete),
+                                    ):
+                                        yield degraded_chunk
+                                    continue
                                 # ⑦ 配套守卫：error 终态后不再有 chat.final 出站，
                                 # durable 缓冲里的流式正文不会再被 final 合并落库。
                                 # 先把已流出正文持久化为 assistant 历史（刷新恢复 /
@@ -4199,6 +4503,7 @@ class JiuWenSwarm:
                                         if filled != payload_content:
                                             data.payload["content"] = filled
                                             payload_content = filled
+                                            filled_reasoning_only_final = True
                                             logger.info(
                                                 "[JiuWenSwarm] filled reasoning-only empty "
                                                 "chat.final: request_id=%s "
@@ -4259,6 +4564,10 @@ class JiuWenSwarm:
                                     data.payload["content"] = ""
                                     final_answer_content = ""
                         if data.is_complete:
+                            if not _is_foreign_stream_source(data.payload):
+                                recovered = _recover_missing_final()
+                                if recovered is not None:
+                                    yield recovered
                             facade_emitted_terminal_chunk = True
                         yield data
                     elif isinstance(data, dict) and isinstance(data.get("event_type"), str):
@@ -4355,7 +4664,21 @@ class JiuWenSwarm:
                             if not _is_foreign_stream_source(data):
                                 _persist_pending_final_text()
                                 final_answer_chunks = []
+                                filled_reasoning_only_final = False
+                                degraded_empty_response_emitted = False
                         elif et in ("chat.error", "execution.error"):
+                            if _should_degrade_empty_response_error(
+                                data,
+                                event_type=et,
+                                frame_is_foreign=frame_is_foreign,
+                                is_cron=is_cron_request,
+                            ):
+                                for degraded_chunk in _degrade_empty_response_error(
+                                    data,
+                                    is_complete=False,
+                                ):
+                                    yield degraded_chunk
+                                continue
                             # 同 chunk 路：error 终态时先把 durable 正文落库
                             # （child 流镜像帧除外，不写父历史）。
                             if not frame_is_foreign:
@@ -4414,6 +4737,7 @@ class JiuWenSwarm:
                             if filled != payload_content:
                                 data["content"] = filled
                                 payload_content = filled
+                                filled_reasoning_only_final = True
                                 logger.info(
                                     "[JiuWenSwarm] filled reasoning-only empty "
                                     "chat.final: request_id=%s "
@@ -4503,6 +4827,9 @@ class JiuWenSwarm:
             if permission_reservation is not None:
                 permission_reservation.release_if_unstarted()
 
+        recovered = _recover_missing_final()
+        if recovered is not None:
+            yield recovered
         assistant_message = final_answer_content or "".join(final_answer_chunks)
         turn_adapter = await self._resolve_turn_adapter_for_finalize(adapter, request, session_id)
         repair_call = getattr(turn_adapter, "repair_model_response", None)
@@ -4530,9 +4857,11 @@ class JiuWenSwarm:
                 rid or "",
             )
             finalized_assistant_message = assistant_message
-        if finalized_assistant_message and (
-                finalized_assistant_message != assistant_message or suppress_a2ui_stream
-        ):
+        needs_suppressed_resend = suppress_a2ui_stream and not degraded_empty_response_emitted
+        should_emit_finalized = (
+            finalized_assistant_message != assistant_message or needs_suppressed_resend
+        )
+        if finalized_assistant_message and should_emit_finalized:
             self._append_history_record(
                 request=request,
                 session_id=session_id,

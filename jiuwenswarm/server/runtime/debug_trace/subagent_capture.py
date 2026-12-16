@@ -56,9 +56,21 @@ async def invoke_subagent_with_trace(
         matching what ``subagent.invoke`` would have returned.
     """
     child_session_id = str(inputs.get("conversation_id") or session_id or "")
+    get_parent_id = getattr(session, "get_session_id", None)
+    parent_session_id = session_id or (get_parent_id() if callable(get_parent_id) else None)
+    if not parent_session_id:
+        from jiuwenswarm.agents.harness.common.tools.subagent_executor.context_vars import (
+            get_send_file_request_context,
+        )
+        from jiuwenswarm.server.runtime.agent_adapter.deep.runtime_tool_context import get_runtime_tool_session_id
+
+        parent_session_id = (get_send_file_request_context() or {}).get("session_id") or get_runtime_tool_session_id()
+        if not parent_session_id:
+            _logger.warning("No parent identity for %s, cleanup protection limited to child session", source_label)
     return await run_subagent_with_timeout(
         subagent,
         session_id=child_session_id,
+        parent_session_id=parent_session_id,
         call=lambda: _invoke_subagent_with_trace(
             subagent, inputs=inputs, session=session,
             source_label=source_label, session_id=session_id,

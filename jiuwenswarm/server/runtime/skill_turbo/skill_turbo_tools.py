@@ -136,6 +136,9 @@ def _collect_catalog_snapshot() -> AcceleratorCatalogSnapshot:
             ambiguous.add(name)
         sources[name] = item.manifest_source or item.turbo_codes_dir
         accelerators[name] = item.accelerators
+        # A disabled or empty declaration must not advertise the historical full-deck workflow.
+        if name == "pptx-craft" and item.manifest_source and not any(spec.enabled for spec in item.accelerators):
+            entries_by_external.pop(name, None)
         validity[name] = item.manifest_valid
         errors[name] = item.manifest_errors
     for name in ambiguous:
@@ -207,7 +210,7 @@ _last_good_entries: dict[str, str] = {}
 _last_good_roots: tuple[str, ...] | None = None
 
 
-def refresh_skill_acceleration_description() -> list[str]:
+def refresh_skill_acceleration_description(*, legacy_only: bool = False) -> list[str]:
     """请求期刷新 skill_acceleration_exec 的 ToolCard.description，返回当前技能清单。
 
     - 请求级上下文（session 绑定目录 / env）此时可见，外部发现能拿到真实清单；
@@ -217,13 +220,17 @@ def refresh_skill_acceleration_description() -> list[str]:
     - 并发语义：ToolCard 为进程级共享对象，多请求并发下"最后写入生效"
       （per-user sidecar 内并发请求可见技能目录一致，无实际冲突）。
 
+    Args:
+        legacy_only: 只向整流程指南返回有效的非分段技能，工具描述仍使用完整清单。
+
     Returns:
         当前可见技能的 external_name 列表（排序后；空列表表示无加速技能）。
     """
     global _last_good_entries, _last_good_roots
     try:
-        entries, external_ok = _collect_skill_entries()
-        if external_ok:
+        snapshot = _collect_catalog_snapshot()
+        entries = snapshot.entries
+        if snapshot.ok:
             _last_good_entries = dict(entries)
             _last_good_roots = _resolve_skill_roots()
         card = globals().get("skill_turbo")
@@ -232,6 +239,11 @@ def refresh_skill_acceleration_description() -> list[str]:
             new_desc = _render_tool_description(entries) + _TEMPLATE_EXCLUSION_SUFFIX
             if card_obj.description != new_desc:
                 card_obj.description = new_desc
+        if legacy_only:
+            return sorted(
+                name for name in entries
+                if snapshot.manifest_valid.get(name, True) and not snapshot.accelerators.get(name)
+            )
         return sorted(entries)
     except Exception:
         logger.warning(
@@ -240,6 +252,9 @@ def refresh_skill_acceleration_description() -> list[str]:
         )
         try:
             if _last_good_roots == _resolve_skill_roots():
+                if legacy_only:
+                    # 仅有名称无法区分整流程和分段技能。
+                    return []
                 return sorted(_last_good_entries)
         except Exception:
             logger.warning("[ToolsLoader] skill roots recovery failed", exc_info=True)
@@ -273,9 +288,10 @@ _SKILL_TURBO_STOP_HINT_NEUTRAL = {
     "cn": (
         "\n\n[SYSTEM] skill_acceleration_exec 任务已结束，但内部交付流水线未能确认"
         "文件已生成并发送给用户。请基于上方产物摘要如实向用户总结：明确说明哪些部分"
-        "未完成或失败、文件尚未交付。不要声称文件已发送。除非用户明确要求重试，"
-        "不要再次调用 skill_acceleration_exec 或 skill_tool。也不要调用 "
-        "send_file_to_user；文件交付由内部流水线处理。"
+        "未完成或失败、文件尚未交付。不要声称文件已发送。不要重复调用 "
+        "skill_acceleration_exec 重跑同一加速流水线；也不要为该加速任务的产物自行"
+        "调用 send_file_to_user。如需产出文件，可回退 skill_tool 按标准流程执行——"
+        "标准流程的文件交付由你调用 send_file_to_user 完成；或在用户明确要求时重试。"
     ),
     "en": (
         "\n\n[SYSTEM] The skill_acceleration_exec task has finished, but the internal "
@@ -283,9 +299,11 @@ _SKILL_TURBO_STOP_HINT_NEUTRAL = {
         "to the user. You should now summarize this result to the user HONESTLY "
         "based on the artifact summary above: clearly state which parts are "
         "incomplete or failed and that the file has NOT been delivered. Do NOT "
-        "claim the file was sent. Do NOT call skill_acceleration_exec or skill_tool "
-        "again for this task unless the user asks for a retry. Do NOT call "
-        "send_file_to_user either; file delivery is handled by the internal pipeline."
+        "claim the file was sent. Do NOT call skill_acceleration_exec again to "
+        "re-run the same accelerated pipeline, and do NOT call send_file_to_user "
+        "yourself for the accelerated task's artifact. If the file is needed, fall "
+        "back to skill_tool for the standard flow — there, delivery is completed "
+        "by you calling send_file_to_user; or retry when the user explicitly asks."
     ),
 }
 
@@ -776,7 +794,7 @@ def _resume_user_input_from_raw(
     """把 handle_resume 的 InteractiveInput / 原始 answers 转成内层 rail 的 user_input。
 
     InteractiveInput.user_inputs 的 key 是 interaction / 外层 tool_call_id，
-    value 是该次中断的完整 payload。此处取任意一个 value，因为外层 HITL 当前只有一个 skill_acceleration_exec interrupt。
+    事件链按当前 tool_call_id 提取回答。此处兼容仍传入单个回答的 InteractiveInput。
     resume_stream 的形态是单次中断的 payload。
     """
     user_inputs = getattr(raw, "user_inputs", None)
@@ -903,6 +921,13 @@ def _generic_delivery_confirmed(artifact_holder: dict[str, Any] | None) -> bool:
         if str(info.get("send_file_status") or "") == "sent":
             return True
     return False
+
+
+def _delivery_confirmed(artifact_holder: dict[str, Any] | None) -> bool:
+    """真实交付优先于流内失败信号：P10 骨架已生成或节点显式声明 sent。"""
+    return bool(_ppt_delivery_summary(artifact_holder)) or _generic_delivery_confirmed(
+        artifact_holder
+    )
 
 
 def visible_ppt_turbo_finish_text(
@@ -1166,6 +1191,23 @@ def _wrap_segment_result(result, holder):
         or bool(get_skill_turbo_outer_todo_active())
         or bool((get_skill_turbo_outer_todo_pending() or {}).get('count'))
     )
+    failed_batch = result.get('mode') == 'batch' and result.get('success') is False
+    if failed_batch and result.get('error') and not result.get('display'):
+        display_keys = (
+            'mode', 'skill', 'status', 'error', 'error_code', 'stopped_at', 'stop_reason',
+            'delivery_confirmed', 'remaining_steps', 'resume_remaining', 'next_steps',
+            'task_progress', 'next_action',
+        )
+        display = {key: result[key] for key in display_keys if key in result}
+        display['results'] = [
+            {key: step[key] for key in ('accelerator', 'status') if key in step}
+            for step in result.get('results', [])
+        ]
+        display['skipped'] = [
+            {key: step[key] for key in ('accelerator', 'status', 'reason') if key in step}
+            for step in result.get('skipped', [])
+        ]
+        result['display'] = json.dumps(display, ensure_ascii=False)
     if result.get('task_progress', {}).get('task_complete') is False:
         return result
     delivery_complete = (
@@ -1269,6 +1311,20 @@ async def _invoke_segment_tool(*, adapter, skill, accelerator, params, inputs, p
             from .execution_contract import prepare_contract
             from .segment_inputs import SegmentInputError
             from .accelerator_registry import AcceleratorRegistry
+            if skill == 'pptx-craft' and resume_ctx is None:
+                records = [s for s in instance.environment.skills.values() if s.external_name == skill]
+                record = records[0] if len(records) == 1 else None
+                has_full_plan = record is not None and record.manifest_valid and record.full_plan_code
+                if has_full_plan and not record.manifest_source and not record.accelerators:
+                    hint = (
+                        'This version of pptx-craft only supports full decks. For a new deck, pass query only. '
+                        'For individual steps, use skill_tool.'
+                        if _resolve_stop_hint_language() == 'en'
+                        else '当前 pptx-craft 仅支持整套生成。新建整套时仅传 query；只需部分步骤时用 skill_tool。'
+                    )
+                    return mode_result(
+                        'invalid_args', error_code='unsupported_accelerator', error=hint,
+                    )
             try:
                 policy = await prepare_contract(instance.environment, session, skill, inputs, resume_ctx=resume_ctx)
             except SegmentInputError as exc:
@@ -1363,13 +1419,13 @@ async def skill_turbo(
             true（将丢弃旧产物记录并从头执行）；默认 false。若调用被拒绝并提示"存在已完成节点产物"，
             继续旧任务应改用 skill_tool，不要靠本参数重试。
         skill: 精确技能名；与 accelerator 指定起始段，或与 accelerators 执行显式批次。
-        accelerator: 普通阶段 id 按 auto_batch 规则执行；__full__ 执行指定技能整流程，任务要求全部写入 query，省略 params（含空对象）、accelerators \
+        accelerator: 用户明确要求执行技能完整流程时用__full__，优先于默认组批。普通阶段 id 按 auto_batch 规则执行。\
+__full__ 的任务要求全部写入 query，省略 params（含空对象）、accelerators \
 和 auto_batch=true。仅传 skill 是能力查询，fresh_start 不选择入口。重试保留用户限定的执行方式，不能满足时如实说明。
         params: 仅用于普通单段、自动组批起始段，或显式 accelerators 批次中各段均合法的共享参数。__full__ 模式必须省略，包括空对象 {}；任务要求写入 query。
         accelerators: 同技能1至8段串行列表，元素仅含id、params、严格布尔force；与accelerator互斥。
-        auto_batch: 省略或null按调用形式选择，普通起始段默认沿batch.auto_next组批；true明确组批，与accelerators及__full__冲突；false只执行指定单段。完整\
-PPT新建用prep、true一次连续准备、大纲、页面和导出，同一交付物沿用一个外层todo。outline_review默认false，仅用户明确要求人工审阅、本人确认或自行修改大纲后再生成时设true，此时outli\
-ne弹卡，回答后交回外层改稿或确认。不要因自行拆阶段或例行检查停批。用户限定范围仍须遵从；只生成大纲用显式prep/outline列表。params只给起始段。
+        auto_batch: 省略或null按调用形式选择，普通起始段默认沿batch.auto_next组批；true明确组批，与accelerators及__full__冲突；\
+false只执行指定单段。仅适用于已声明的分段；无分段技能仅传 query。
     """
     from jiuwenswarm.server.runtime.skill_turbo.segment_execution import _result
 
@@ -1720,11 +1776,23 @@ ne弹卡，回答后交回外层改稿或确认。不要因自行拆阶段或例
                 else skill_turbo_inst.run_stream(query, inputs, request_id, channel_id)
             )
 
+        plan_failure_error: str | None = None
         async for chunk in stream:
             if not chunk.payload:
                 continue
 
             event_type = chunk.payload.get("event_type", "unknown")
+
+            # executor 的失败收口只发 plan.finished(failed)、不向上抛（FallbackContractError
+            # 除外）；该事件被 SKIP 集合丢弃转发，但工具层 success 判定必须消费，
+            # 否则失败会落进默认分支包装成 success=true（S_07 不变量 19）。
+            if event_type == "plan.finished" and chunk.payload.get("status") == "failed":
+                plan_failure_error = str(chunk.payload.get("error") or "") or "内部流水线未能完成"
+
+            # E5/E6 提前收口只发 chat.error + complete、无 plan.finished（S_01 退出路径表）；
+            # 失败信号同样必须在转发前消费，否则外层仍拿到 success=true。
+            if event_type == "chat.error" and plan_failure_error is None:
+                plan_failure_error = str(chunk.payload.get("error") or "") or "内部流水线未能完成"
 
             # plan/node 生命周期事件：前端无 handler，跳过转发；
             # 其 content 若进入 _parse_stream_chunk 会被误改写为 chat.delta 泄露给用户
@@ -1764,6 +1832,8 @@ ne弹卡，回答后交回外层改稿或确认。不要因自行拆阶段或例
         release_checkpoint = True
         from .execution_contract import finish_call
         full_policy = inputs.get('execution_contract')
+
+        # 交付上下文优先：blocked handoff 必须原样带回，不得被通用失败收口吞掉（B_25）。
         for entry in (skill_turbo_inst.artifact_holder or {}).values():
             handoff = entry.get('info', {}).get('standard_handoff') if isinstance(entry, dict) else None
             if isinstance(handoff, dict) and handoff.get('status') == 'blocked' and handoff.get('reason'):
@@ -1778,16 +1848,42 @@ ne弹卡，回答后交回外层改稿或确认。不要因自行拆阶段或例
                     ),
                 }
                 return await finish_call(blocked_result, full_policy)
+
+        # P10 明确交付失败比通用失败信号更具体，优先给出可操作的 PPT 失败文案。
         ppt_fail = _ppt_delivery_failed_error(skill_turbo_inst.artifact_holder)
         if ppt_fail:
             return _wrap_skill_turbo_result(
                 {"success": False, "error": ppt_fail},
                 artifact_holder=skill_turbo_inst.artifact_holder,
             )
+
+        # 引擎可见失败在 finish_call 记账前收口，且同样走 finish_call 核对剩余工作；
+        # 已确认交付时失败信号不得反向宣称"未交付"，否则触发 skill_tool 回退重复投递。
+        if plan_failure_error is not None and not _delivery_confirmed(
+            skill_turbo_inst.artifact_holder
+        ):
+            failed = await finish_call(
+                {
+                    "success": False,
+                    "error": (
+                        f"加速流水线执行失败：{plan_failure_error}。"
+                        "可按失败阶段重试，或回退 skill_tool 走标准流程。"
+                    ),
+                },
+                full_policy,
+            )
+            return _wrap_skill_turbo_result(
+                failed,
+                artifact_holder=skill_turbo_inst.artifact_holder,
+            )
+
         completed = await finish_call({"success": True, "status": "ok",
             "result": "流程执行结束" if full_policy else "任务已完成",
             'results': [{'accelerator': step['id'], 'status': 'ok'} for step in full_policy['steps']]
                        if full_policy else []}, full_policy)
+        if skill and accelerator == '__full__':
+            completed.pop('results')
+            completed.update(mode='full', accelerator=accelerator, steps=skill_turbo_inst.full_steps)
         return _wrap_skill_turbo_result(
             completed,
             artifact_holder=skill_turbo_inst.artifact_holder,

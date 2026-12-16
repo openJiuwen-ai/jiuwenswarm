@@ -19,6 +19,7 @@ from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server import agent_ws_server as agent_ws_server_module
 from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer, _process_snapshot
 from jiuwenswarm.server.context import AgentServerServices as _services
+from jiuwenswarm.server.context import StreamTaskEntry
 from jiuwenswarm.server.handlers import schedule as schedule_handlers
 
 
@@ -404,7 +405,14 @@ async def test_disconnect_cancel_cleans_session_runtime_when_stream_task_cleanup
     manager = _CleanupRecordingAgentManager()
     server._agent_manager = manager
     stream_task = asyncio.create_task(failing_stream_task())
-    server._session_stream_tasks = {"sess-stream-cleanup-fails": {stream_task: asyncio.Event()}}
+    server._session_stream_tasks = {
+        "sess-stream-cleanup-fails": {
+            stream_task: StreamTaskEntry(
+                stop_event=asyncio.Event(),
+                request_id="req-disconnect-stream-cleanup-fails",
+            )
+        }
+    }
     env = e2a_from_agent_fields(
         request_id="req-disconnect-stream-cleanup-fails",
         channel_id="tui",

@@ -180,7 +180,7 @@ async def test_process_stream_does_not_persist_ambiguous_model_identity(monkeypa
     )
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.agent_adapter.interface_deep.setup_permissions_session_scope",
-        lambda _session_id: None,
+        lambda _session_id, *, sessions_root=None: None,
     )
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.agent_adapter.interface_deep.is_enterprise",
@@ -597,6 +597,45 @@ def test_resolve_skill_turbo_resume_session_id_falls_back_to_parent():
     assert _resolve_skill_turbo_resume_session_id("", parent) == "parent-sid"
     assert _resolve_skill_turbo_resume_session_id(None, parent) == "parent-sid"
     assert _resolve_skill_turbo_resume_session_id("", None) == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("persist", [False, True])
+async def test_skill_acceleration_approval_starts_fresh_without_consuming_permission(persist):
+    rail = JiuSwarmStreamEventRail()
+    session = _StreamSession()
+    ctx = _tool_ctx(session, "skill_acceleration_exec")
+    interactive = InteractiveInput()
+    approval = {"approved": True, "auto_confirm": persist, "persist_allow": persist}
+    interactive.update(ctx.inputs.tool_call.id, approval)
+    ctx.extra[RESUME_USER_INPUT_KEY] = interactive
+    await rail.before_tool_call(ctx)
+    try:
+        assert get_skill_turbo_resume_answers() is None
+        assert ctx.extra[RESUME_USER_INPUT_KEY].user_inputs["call-1"] is approval
+        assert sum(chunk.type == "tool_call" for chunk in session.chunks) == 1
+    finally:
+        await rail.after_tool_call(ctx)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["answered", "skipped"])
+async def test_skill_acceleration_resume_binds_only_current_answer(status):
+    rail = JiuSwarmStreamEventRail()
+    session = _StreamSession()
+    ctx = _tool_ctx(session, "skill_acceleration_exec")
+    interactive = InteractiveInput()
+    interactive.update("other", {"approved": True})
+    payload = {"status": status, "answers": [] if status == "skipped" else [{"question": "q"}]}
+    interactive.update(ctx.inputs.tool_call.id, payload)
+    ctx.extra[RESUME_USER_INPUT_KEY] = interactive
+    await rail.before_tool_call(ctx)
+    try:
+        assert _resume_user_input_from_raw(get_skill_turbo_resume_answers(), {}, None) == payload
+        assert not any(chunk.type in ("tool_call", "tool_update") for chunk in session.chunks)
+    finally:
+        await rail.after_tool_call(ctx)
+    assert get_skill_turbo_resume_answers() is None
 
 
 @pytest.mark.asyncio

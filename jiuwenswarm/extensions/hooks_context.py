@@ -163,6 +163,9 @@ class ArtifactPostProcessHookContext:
     """产物落盘检测后、向前端发送 ``artifact.generated`` 之前的扩展回调上下文。
 
     扩展可在 handler 中按 ``artifact_paths`` 对文件做原地后处理（如水印、源码可读性转换）。
+    该事件同步执行，执行完后宿主会通知文件工具更新读取记录，模型随后编辑这些文件
+    不会因"文件被外部修改"而失败。只做上报/通知、不改写文件的扩展应改注册
+    ``ARTIFACT_NOTIFY``（后台执行，同一个上下文类型）。
     """
 
     session_id: str

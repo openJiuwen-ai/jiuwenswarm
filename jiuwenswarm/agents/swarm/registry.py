@@ -48,6 +48,7 @@ from jiuwenswarm.agents.swarm.providers import (
     code_rails as _code_rails,
     code_subagents as _code_subagents,
     evolution_rails as _evolution_rails,
+    external_memory as _external_memory,
     long_horizon as _long_horizon,
     member_rails as _member_rails,
     multimodal as _multimodal,
@@ -78,6 +79,8 @@ VISION = _OJ_VISION
 AUDIO = _OJ_AUDIO
 PERSONAL_CONTEXT = _member_rails.PERSONAL_CONTEXT
 OFFICE_ACE_USER_PROFILE = _member_rails.OFFICE_ACE_USER_PROFILE
+# Team-scoped external memory mount (leader sync / all-member search).
+TEAM_EXTERNAL_MEMORY = _external_memory.TEAM_EXTERNAL_MEMORY
 RUNTIME_PROMPT = _member_rails.RUNTIME_PROMPT
 TEAM_SKILL_STORAGE_POLICY = _member_rails.TEAM_SKILL_STORAGE_POLICY
 TEAM_SKILL_LIBRARY_RELOAD = _member_rails.TEAM_SKILL_LIBRARY_RELOAD
@@ -204,6 +207,7 @@ def register_swarm_providers() -> None:
 __all__ = [
     "PERSONAL_CONTEXT",
     "OFFICE_ACE_USER_PROFILE",
+    "TEAM_EXTERNAL_MEMORY",
     "register_swarm_providers",
     "SKILL_TOOLKIT",
     "SKILL_RETRIEVAL",

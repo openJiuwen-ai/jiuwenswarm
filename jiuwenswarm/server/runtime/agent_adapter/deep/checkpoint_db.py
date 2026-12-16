@@ -14,6 +14,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote_plus
+from weakref import WeakValueDictionary
 
 from openjiuwen.core.session.checkpointer import CheckpointerFactory
 from openjiuwen.core.session.checkpointer.checkpointer import CheckpointerConfig
@@ -29,6 +30,25 @@ DEFAULT_CHECKPOINT_TYPE = "persistence"
 SUPPORTED_CHECKPOINT_TYPES: frozenset[str] = frozenset(
     {"persistence", "jsonl", "in_memory"}
 )
+
+
+class CheckpointMigrationError(RuntimeError):
+    """The JSONL root cannot be made ready because migration did not finish."""
+
+
+def tenant_checkpoint_location(
+    workspace_dir: Path, *, service_id: str | None, agent_id: str | None,
+) -> tuple[Path, tuple[str, str]]:
+    """Resolve the same persistence base and JSONL tenant scope for boot and deletion."""
+    from jiuwenswarm.server.runtime.tenant_agent_pool import TenantAgentPool
+
+    scope = (TenantAgentPool.normalize_tenant_id(service_id), TenantAgentPool.normalize_tenant_id(agent_id))
+    return Path(workspace_dir) / ".checkpoint", scope
+
+
+def legacy_sqlite_path(base_dir: Path) -> Path:
+    """The file written by the local persistence provider for this scope."""
+    return Path(base_dir) / "checkpoint.db"
 
 
 def _safe_get_config() -> dict[str, Any]:
@@ -148,9 +168,9 @@ def build_checkpointer_conf(
                     raise ValueError(
                         f"Invalid tenant_scope for jsonl checkpointer: {tenant_scope!r}"
                     )
-                root = Path(override_root) / svc / aid
+                root = Path(override_root).expanduser() / svc / aid
             else:
-                root = Path(override_root)
+                root = Path(override_root).expanduser()
         else:
             root = base_dir
 
@@ -161,14 +181,19 @@ def build_checkpointer_conf(
         if env_max_events is not None:
             yaml_conf["max_segment_events"] = env_max_events
 
-        root.mkdir(parents=True, exist_ok=True)
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            if legacy_sqlite_path(base_dir).is_file():
+                raise CheckpointMigrationError(f"cannot prepare JSONL migration root {root}: {exc}") from exc
+            raise
         return {"root": str(root), **yaml_conf}
 
     if cp_type == "persistence":
         base_dir.mkdir(parents=True, exist_ok=True)
         return {
             "db_type": "sqlite",
-            "db_path": f"{base_dir}/checkpoint",
+            "db_path": str(legacy_sqlite_path(base_dir)),
         }
 
     # in_memory / other supported backends: pass through YAML conf as-is.
@@ -248,10 +273,177 @@ _PERSISTENT_CHECKPOINTER_READY = False
 _shared_checkpoint_checkpointer: Any = None
 _shared_mysql_checkpoint_engine: Any = None
 _shared_postgresql_checkpoint_engine: Any = None
+_OWNED_SQLITE_CHECKPOINTERS: WeakValueDictionary[int, Any] = WeakValueDictionary()
+_OWNED_SQLITE_CHECKPOINTERS_LOCK = threading.Lock()
+_JSONL_CHECKPOINTER_BY_ROOT: dict[
+    str, tuple[asyncio.AbstractEventLoop, Any, dict[str, Any]]
+] = {}
+_JSONL_CHECKPOINTER_INFLIGHT: dict[
+    str, tuple[asyncio.AbstractEventLoop, asyncio.Future[Any]]
+] = {}
+
+
+def _normalize_jsonl_root_key(conf: dict[str, Any]) -> str:
+    raw_root = conf.get("root")
+    if raw_root is None or not str(raw_root).strip():
+        return ""
+    return str(Path(str(raw_root)).expanduser().resolve())
+
+
+async def create_or_reuse_checkpointer(
+    checkpoint_type: str,
+    conf: dict[str, Any],
+    *,
+    base_dir: Path | None = None,
+) -> Any:
+    """Create a checkpointer, reusing one process-local instance per root for ``jsonl``.
+
+    For ``type="jsonl"``, opening the same ``root`` directory via two distinct
+    ``JsonlCheckpointer`` instances inside one process triggers ``flock`` /
+    ``msvcrt`` self-contention (``SessionLockConflictError``). Deduplicating by
+    resolved ``root`` ensures shared and adapter entries share one handle pool
+    while preserving full isolation across distinct tenant directories.
+    """
+    cp_type = (checkpoint_type or DEFAULT_CHECKPOINT_TYPE).strip().lower()
+    if cp_type != "jsonl":
+        checkpointer = await CheckpointerFactory.create(
+            CheckpointerConfig(type=cp_type, conf=conf),
+        )
+        if cp_type == "persistence" and conf.get("db_type", "sqlite") == "sqlite" and conf.get("db_client") is None:
+            close = getattr(checkpointer, "close", None)
+            if asyncio.iscoroutinefunction(close):
+                with _OWNED_SQLITE_CHECKPOINTERS_LOCK:
+                    try:
+                        _OWNED_SQLITE_CHECKPOINTERS[id(checkpointer)] = checkpointer
+                    except TypeError:
+                        # Some providers expose a separate close callback on a
+                        # handle that cannot itself be weakly referenced.
+                        _OWNED_SQLITE_CHECKPOINTERS[id(close)] = close
+        return checkpointer
+
+    root_key = _normalize_jsonl_root_key(conf)
+    if not root_key:
+        return await CheckpointerFactory.create(
+            CheckpointerConfig(type=cp_type, conf=conf),
+        )
+
+    loop = asyncio.get_running_loop()
+    incoming_opts = {key: value for key, value in conf.items() if key != "root"}
+    root = Path(root_key)
+    try:
+        source = legacy_sqlite_path(base_dir if base_dir is not None else root).resolve()
+        source_exists = source.is_file()
+    except OSError as exc:
+        raise CheckpointMigrationError(f"cannot locate legacy checkpoint for JSONL root {root}: {exc}") from exc
+    incoming_opts["legacy_source"] = source
+    incoming_opts["legacy_source_exists"] = source_exists
+
+    async def create_ready_jsonl() -> Any:
+        checkpointer = await CheckpointerFactory.create(
+            CheckpointerConfig(type=cp_type, conf={**conf, "root": root_key}),
+        )
+        if source_exists:
+            from jiuwenswarm.server.runtime.agent_adapter.deep.checkpoint_migration import (
+                migrate_checkpoint_on_startup,
+            )
+
+            await migrate_checkpoint_on_startup(root, source, _safe_get_config())
+            if source.parent != root:
+                checkpointer.track_legacy_deletions()
+        return checkpointer
+
+    while True:
+        cached = _JSONL_CHECKPOINTER_BY_ROOT.get(root_key)
+        if cached is not None:
+            cached_loop, cached_cp, cached_opts = cached
+            if cached_loop is loop:
+                if cached_opts["legacy_source"] != source and (cached_opts["legacy_source_exists"] or source_exists):
+                    raise CheckpointMigrationError(f"legacy checkpoint source differs for active JSONL root {root}")
+                if cached_opts != incoming_opts:
+                    logger.warning(
+                        "[JiuWenSwarmDeepAdapter] reusing jsonl checkpointer for root=%s "
+                        "with different options (cached=%r, incoming=%r)",
+                        root_key,
+                        cached_opts,
+                        incoming_opts,
+                    )
+                return cached_cp
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] discarding jsonl checkpointer cached on foreign "
+                "event loop for root=%s",
+                root_key,
+            )
+            _JSONL_CHECKPOINTER_BY_ROOT.pop(root_key, None)
+
+        inflight_entry = _JSONL_CHECKPOINTER_INFLIGHT.get(root_key)
+        if inflight_entry is not None:
+            inflight_loop, inflight = inflight_entry
+            if inflight_loop is loop:
+                try:
+                    await asyncio.shield(inflight)
+                    continue
+                except asyncio.CancelledError:
+                    current = asyncio.current_task()
+                    if current is not None and current.cancelling():
+                        raise
+                    if not inflight.cancelled():
+                        raise
+                    continue
+            if inflight_loop.is_closed():
+                _JSONL_CHECKPOINTER_INFLIGHT.pop(root_key, None)
+            else:
+                return await create_ready_jsonl()
+
+        future: asyncio.Future[Any] = loop.create_future()
+        _JSONL_CHECKPOINTER_INFLIGHT[root_key] = (loop, future)
+        try:
+            checkpointer = await create_ready_jsonl()
+        except BaseException as exc:
+            if not future.done():
+                if isinstance(exc, asyncio.CancelledError):
+                    future.cancel()
+                else:
+                    future.set_exception(exc)
+                    # Mark retrieved so solo callers never emit "Future exception was never retrieved".
+                    future.exception()
+            raise
+        else:
+            _JSONL_CHECKPOINTER_BY_ROOT[root_key] = (loop, checkpointer, dict(incoming_opts))
+            if not future.done():
+                future.set_result(checkpointer)
+            return checkpointer
+        finally:
+            current_entry = _JSONL_CHECKPOINTER_INFLIGHT.get(root_key)
+            if current_entry is not None and current_entry[1] is future:
+                _JSONL_CHECKPOINTER_INFLIGHT.pop(root_key, None)
+
+
+async def close_owned_sqlite_checkpointers() -> None:
+    """Drain process-owned SQLite checkpointers after AgentServer stops writers."""
+    global _PERSISTENT_CHECKPOINTER_READY, _shared_checkpoint_checkpointer
+    with _OWNED_SQLITE_CHECKPOINTERS_LOCK:
+        live_entries = tuple(_OWNED_SQLITE_CHECKPOINTERS.values())
+        _OWNED_SQLITE_CHECKPOINTERS.clear()
+    for entry in live_entries:
+        is_callback = asyncio.iscoroutinefunction(entry)
+        try:
+            if is_callback:
+                await entry()
+            else:
+                await entry.close()
+        except Exception:
+            logger.exception("Failed to finalize owned SQLite checkpointer")
+        finally:
+            shared = _shared_checkpoint_checkpointer
+            if shared is entry or (is_callback and getattr(shared, "close", None) is entry):
+                _shared_checkpoint_checkpointer = None
+                _PERSISTENT_CHECKPOINTER_READY = False
+                if CheckpointerFactory.get_checkpointer() is shared:
+                    CheckpointerFactory.set_default_checkpointer(None)
 
 
 def reset_shared_checkpoint_for_tests() -> None:
-    """Reset process-wide checkpoint singleton (tests only)."""
+    """Reset process-wide checkpoint singleton and jsonl root cache (tests only)."""
     global _shared_checkpoint_checkpointer, _PERSISTENT_CHECKPOINTER_READY
     global _PERSISTENT_CHECKPOINTER_LOCK, _PERSISTENT_CHECKPOINTER_LOCK_LOOP
     global _shared_mysql_checkpoint_engine, _shared_postgresql_checkpoint_engine
@@ -261,6 +453,10 @@ def reset_shared_checkpoint_for_tests() -> None:
     _PERSISTENT_CHECKPOINTER_LOCK_LOOP = None
     _shared_mysql_checkpoint_engine = None
     _shared_postgresql_checkpoint_engine = None
+    _JSONL_CHECKPOINTER_BY_ROOT.clear()
+    _JSONL_CHECKPOINTER_INFLIGHT.clear()
+    with _OWNED_SQLITE_CHECKPOINTERS_LOCK:
+        _OWNED_SQLITE_CHECKPOINTERS.clear()
 
 
 def _gateway_db_pool_kwargs() -> dict[str, Any]:
@@ -620,8 +816,10 @@ async def ensure_persistent_checkpointer() -> Any:
                 conf,
             )
 
-            checkpointer = await CheckpointerFactory.create(
-                CheckpointerConfig(type=checkpoint_type, conf=conf),
+            checkpointer = await create_or_reuse_checkpointer(
+                checkpoint_type,
+                conf,
+                base_dir=checkpoint_path,
             )
             # [PERF] 打点:包一层计时,定位每轮 checkpoint restore/save 的真实耗时
             import functools as _perf_ft
@@ -669,6 +867,9 @@ async def ensure_persistent_checkpointer() -> Any:
                 format_checkpointer_log_target(checkpoint_type, conf),
                 (time.perf_counter() - t_cp_start) * 1000,
             )
+        except CheckpointMigrationError as exc:
+            logger.error("Checkpoint migration prevented shared JSONL initialization: %s", exc)
+            raise
         except Exception as exc:
             logger.error(
                 "[JiuWenSwarmDeepAdapter] fail to setup checkpoint due to: %s "

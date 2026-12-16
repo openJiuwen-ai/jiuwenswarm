@@ -20,6 +20,7 @@
 - 工具计时按当前请求内的 agent、ReAct 轮次、重试序号和工具调用 ID 匹配。缺少工具调用 ID 时使用每次尝试的序号，保存在单个回调上下文中，避免并行工具共享 `extra` 时串号。
 - OfficeAce PC 走已有 Provider 的 `prefetch` 入口，保留 SDK 预热缓存、请求内容和返回语义。主动检索只在工具日志归类。
 - 从 JiuwenSwarm 的用户配置读取开关。RelayClaw 只负责启动 sidecar，沿用 sidecar 原有日志目录与配置入口。
+- 以 wheel 嵌入宿主时，可在进程启动前设置 `PERF_TIMING_LOGS_ENABLED=true` 覆盖 YAML。开关复用性能配置快照；模型和工具事件仍由已挂载的请求回调产生。
 
 ## 拒绝的方案
 

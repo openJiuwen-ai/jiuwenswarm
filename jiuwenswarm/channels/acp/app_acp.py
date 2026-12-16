@@ -23,6 +23,7 @@ from jiuwenswarm.common.e2a.adapters import (
     envelope_from_acp_jsonrpc,
 )
 from jiuwenswarm.common.e2a.constants import E2A_RESPONSE_KIND_E2A_CHUNK
+from jiuwenswarm.common.e2a.gateway_normalize import is_ack_only_body
 from jiuwenswarm.common.e2a.models import E2AResponse
 
 logger = logging.getLogger(__name__)
@@ -136,7 +137,19 @@ def run_acp(args: argparse.Namespace) -> int:
 
             resp = E2AResponse.from_dict(data)
             if resp.response_kind == E2A_RESPONSE_KIND_E2A_CHUNK:
-                continue
+                if not is_ack_only_body(resp.body):
+                    continue
+                # 受理帧结束本次 prompt 请求；invocation 由另一条流继续。
+                final_rpc = e2a_response_to_acp_jsonrpc_response(resp)
+                if final_rpc is None:
+                    final_rpc = {
+                        "jsonrpc": "2.0",
+                        "id": resp.jsonrpc_id,
+                        "result": dict(resp.body or {}),
+                    }
+                if isinstance(final_rpc.get("result"), dict):
+                    final_rpc["result"].setdefault("session_id", resp.session_id)
+                break
             if resp.is_final:
                 final_rpc = e2a_response_to_acp_jsonrpc_response(resp)
                 if final_rpc is None:

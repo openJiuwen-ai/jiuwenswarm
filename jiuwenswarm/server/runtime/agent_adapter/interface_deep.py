@@ -24,8 +24,9 @@ import sys
 import threading
 import time
 import uuid
+import weakref
 from collections import Counter
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, aclosing, nullcontext
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -42,7 +43,6 @@ from openjiuwen.core.foundation.tool import ToolCard, McpServerConfig
 from openjiuwen.core.common.logging import server_logger
 from openjiuwen.core.runner import Runner
 from openjiuwen.core.session.checkpointer import CheckpointerFactory
-from openjiuwen.core.session.checkpointer.checkpointer import CheckpointerConfig
 from openjiuwen.core.single_agent import AgentCard, ReActAgentConfig
 from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY
 from openjiuwen.core.sys_operation import (
@@ -226,9 +226,12 @@ from jiuwenswarm.server.runtime.agent_adapter.deep.pure_helpers import (
     _resolve_managed_browser_binary_from_config,
     _resolve_skill_sleep_traces_dir,
     _resolve_subagent_approval_answer,
+    resolve_subagent_approval_source,
     _restore_omitted_reload_fields,
     _run_cleanup_steps,
     _select_registered_runtime_tool_names,
+    _loop_running_elsewhere,
+    _is_cross_loop_error,
     _session_adapter_key,
     _session_adapter_lock_has_waiters,
     _session_has_live_subagent_runtime,
@@ -265,6 +268,7 @@ from jiuwenswarm.server.runtime.agent_adapter.deep.model_factory import (
     _stable_reload_fingerprint,
     _system_prompt_reload_fingerprint,
     parse_int,
+    refresh_model_credential_snapshot,
 )
 from jiuwenswarm.server.runtime.agent_adapter.deep.stream_parse import (
     _apply_hitl_suppress_clear,
@@ -282,15 +286,18 @@ from jiuwenswarm.server.runtime.agent_adapter.deep.stream_parse import (
     _stream_text_payload,
 )
 from jiuwenswarm.server.runtime.agent_adapter.deep.checkpoint_db import (
+    CheckpointMigrationError,
     _build_mysql_async_engine,
     _build_postgresql_async_engine,
     _gateway_db_pool_kwargs,
     attach_enterprise_db_client_if_needed,
     build_checkpointer_conf,
+    create_or_reuse_checkpointer,
     ensure_persistent_checkpointer,
     format_checkpointer_log_target,
     get_configured_checkpoint_type,
     reset_shared_checkpoint_for_tests,
+    tenant_checkpoint_location,
 )
 from jiuwenswarm.server.runtime.agent_adapter.deep.parse_utils import (
     _clean_heartbeat_content,
@@ -478,6 +485,40 @@ ERROR_EVENT_TYPE = _ERROR_EVENT.value
 _INTERRUPT_OUTPUT_ATTACH_RETRY_COUNT = 20
 _INTERRUPT_OUTPUT_ATTACH_RETRY_INTERVAL_SECONDS = 0.05
 
+# 回合终态出站帧：TurnFinalizerRail 的 turn.complete 在 answer 帧之前到达，
+# 流循环先暂存，排到这些帧之后再转发（正常回合 chat.final；失败回合
+# chat.error / execution.error）。S3 契约 §5.2 / §11.1 J12。
+_TURN_TERMINAL_EVENT_TYPES = frozenset({"chat.final", "chat.error", ERROR_EVENT_TYPE})
+
+# ⑨-2 错误终态停流的 turn.complete 排空窗口：TurnFinalizerRail 的钩子帧在
+# 本轮收尾写入，紧跟错误终态帧（毫秒级）；复活续轮的新 chunk 要等下一轮
+# LLM 调用（秒级，含首 token 延迟）。窗口取两者之间——超时即放弃钩子帧，
+# 直接走 abort 关流，锁释放路径（B_17）不受影响。
+_ERROR_TERMINAL_TURN_COMPLETE_DRAIN_SECONDS = 1.0
+
+
+def _is_request_terminal_error_frame(parsed: Any, raw_payload: Any = None) -> bool:
+    """True when a parsed frame is a request-level terminal error that must stop the stream consumer.
+
+    口径与 B_13 error 终态出站守卫一致：``chat.error`` / ``execution.error`` 均为
+    本轮请求级终态（前端 useWebSocket 收到即清 activeRequestIdRef，skill_turbo
+    侧刻意绕开 chat.error 发 plan.finished 也锚定同一契约）。错误帧出站后消费
+    循环不得继续等待 run 自然结束——软停恢复耗尽等路径在错误帧后仍会续跑占锁
+    。子流镜像帧（stream_source_id 非 main）属于子会话的
+    终态而非父轮终态，不在此列；HITL 卡在飞的豁免由调用方按轮次状态判定。
+
+    ``raw_payload`` 是原始 chunk payload：解析层错误分支（build_chat_error_event）
+    不透传 stream_source_id，来源标记只存在于原始 payload 上，豁免判定必须
+    优先查它；parsed 自身的标记作为无原始 payload 时的兜底。
+    """
+    if not isinstance(parsed, dict):
+        return False
+    if parsed.get("event_type") not in ("chat.error", ERROR_EVENT_TYPE):
+        return False
+    if _is_foreign_stream_source(raw_payload) or _is_foreign_stream_source(parsed):
+        return False
+    return True
+
 
 # 协议化恢复信号（agent-core RESUME_SIGNAL，react_agent invoke resume 分支发出）：
 # 显式标记"runner 已进入恢复执行"，消费端据此精确清除 HITL suppress，取代
@@ -521,6 +562,9 @@ from jiuwenswarm.common.openjiuwen_rail_compat import (
 )
 from jiuwenswarm.agents.harness.common.prompt.prompt_builder import build_agent_identity_prompt
 from jiuwenswarm.agents.harness.common.rails.llm_retry_notify_rail import NotifyingLLMRetryRail
+from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import (
+    TURN_COMPLETE_STREAM_TYPE,
+)
 from jiuwenswarm.agents.harness.common.rails.execution_guard import (
     CircuitBreakerConfig,
     CircuitBreakerRail,
@@ -565,6 +609,11 @@ from jiuwenswarm.agents.harness.common.skill_sleep import (
 from jiuwenswarm.agents.harness.common.rails.concurrent_safe_rails import (
     ConcurrentSafeSysOperationRail,
     ConcurrentSafeTaskPlanningRail,
+)
+from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import (
+    TurnFinalizerRail,
+    TurnTodoCompleter,
+    TurnTodoLoader,
 )
 from jiuwenswarm.common.config import get_model_names
 from jiuwenswarm.common.model_identity import (
@@ -873,7 +922,9 @@ from jiuwenswarm.server.runtime.agent_adapter.sysop_builder import (
     build_filesystem_policy,
     create_local_sysop_card,
     create_sandbox_sysop_card,
+    resolve_plugin_backend,
 )
+from jiuwenswarm.server.sandbox_lifecycle import SandboxBackendConfigError
 from jiuwenswarm.server.runtime.context_read_patch import apply_context_read_patch
 from jiuwenswarm.server.runtime.memory_init_patch import apply_memory_init_patch
 from jiuwenswarm.agents.harness.common.auto_harness.service import _HARNESS_PACKAGES_FILE
@@ -893,6 +944,7 @@ from jiuwenswarm.server.runtime.agent_adapter.stale_todo_cleanup_helpers import 
     adapter_ckpt_light_enabled,
 )
 from jiuwenswarm.agents.harness.common.tools.todo_resume import (
+    filter_todos_for_execution,
     get_todo_generation_token,
 )
 from jiuwenswarm.server.runtime.agent_adapter.plan_pause_helpers import (
@@ -945,9 +997,11 @@ from jiuwenswarm.common.utils import (
     fill_template_defaults,
     get_agent_evolution_trajectories_dir,
     get_agent_root_dir,
+    get_agent_sessions_relative_dir,
     get_agent_skills_dir,
     get_agent_workspace_dir,
     collapse_nested_agent_workspace_dir,
+    get_builtin_skills_dir,
     get_checkpoint_dir,
     get_default_project_session_workspace_dir,
     get_env_file,
@@ -960,7 +1014,6 @@ from jiuwenswarm.common.utils import (
     load_yaml_dict,
     resolve_shipped_template_config_path,
 )
-from jiuwenswarm.common.runtime_workspace import resolve_runtime_workspace_paths
 from jiuwenswarm.dotenv_early import load_dotenv_runtime
 
 load_dotenv_runtime(dotenv_path=get_env_file(), override=True)
@@ -1019,6 +1072,18 @@ def _resolve_artifact_dir(path: str) -> str:
     return resolved
 
 
+def _permissions_sessions_dir_for_request(request: AgentRequest) -> Path:
+    """解析当前请求所属租户的会话根，供授权模式读取与持久化共用。"""
+    from jiuwenswarm.server.runtime.tenant_agent_pool import TenantAgentPool
+
+    agent_id, service_id, workspace_key = TenantAgentPool.extract_ids(request)
+    return resolve_tenant_sessions_dir(
+        workspace_key,
+        service_id=service_id,
+        agent_id=agent_id,
+    )
+
+
 def _is_prepare_tracked_chat(request: AgentRequest | None) -> bool:
     return (
         getattr(request, "channel_id", None) == "officeclaw"
@@ -1047,6 +1112,21 @@ def _log_prepared_session_result(
     emit_timing(
         "agent.session.prepare_wait", total_wait_ms, status=result, sid=sid, rid=rid,
     )
+
+
+def _resolve_iteration_budget(config: dict[str, Any]) -> tuple[int, int | None]:
+    """主 agent 轮次预算：硬上限优先，避免存量 override 超过上限导致建实例失败。"""
+    max_iterations = parse_int(config.get("max_iterations"), 15)
+    hard_limit = parse_int(config.get("max_iterations_hard_limit"), None)
+    if hard_limit is not None and max_iterations > hard_limit:
+        logger.warning(
+            "[JiuWenSwarmDeepAdapter] max_iterations=%s exceeds "
+            "max_iterations_hard_limit=%s; clamping to the hard limit",
+            max_iterations,
+            hard_limit,
+        )
+        max_iterations = hard_limit
+    return max_iterations, hard_limit
 
 
 def _validate_call_goal_rail_contract(rails: list) -> None:
@@ -1126,6 +1206,7 @@ class JiuWenSwarmDeepAdapter:
     SESSION_ADAPTER_IDLE_TTL_SEC = _session_adapter_idle_ttl_default()
     SESSION_ADAPTER_EVICT_BATCH_SIZE = 3
     SESSION_ADAPTER_RELOAD_RETRY_INTERVAL_SEC = 30.0
+    SESSION_ADAPTER_LOOP_REBUILD_CLEANUP_TIMEOUT_SEC = 5.0
     # session.prepare 建好后一直没等到对话的实例，到点按空闲淘汰同款守卫回收。
     PREPARED_SESSION_UNUSED_TTL_SEC = 600.0
     PREPARED_SESSION_RECLAIM_RETRY_SEC = 60.0
@@ -1236,8 +1317,11 @@ class JiuWenSwarmDeepAdapter:
         # 或字符串嗅探 agent_name 反推。
         self._is_code_agent: bool = False
         self._sandbox_active_workspace_root: str | None = None
-        # 插件载体：当前 sandbox policy 对应的会话工作区。policy 在创建沙箱时
-        # 下发，插件路径不支持运行时热更，工作区变化必须重建 sysop
+        # 已经成功补过沙箱策略的宿主工作区。只在 ``_reconcile_sandbox`` 成功后推进：
+        # 重建失败时下一轮还要再试，否则宿主挂载的插件载体一直停在旧的项目目录上。
+        self._sandbox_reconciled_workspace: str | None = None
+        # 宿主挂载的插件载体：当前 sandbox policy 对应的会话工作区。policy 在创建
+        # 沙箱时下发，插件路径不支持运行时热更，工作区变化必须重建 sysop
         # （见 _sync_sandbox_workspace）。
         self._sandbox_bound_workspace: str | None = None
         self._vision_tools_registered: bool = False
@@ -1330,8 +1414,8 @@ class JiuWenSwarmDeepAdapter:
         self._memory_rail: MemoryRail | None = None
         self._external_memory_rail: Any = None
         self._external_memory_rail_registered: bool = False
-        # OfficeAceUserProfileRail：独立于 engine 的用户画像 rail，有后台周期任务，
-        # 走 config 驱动注册（不随热重载销毁，保留后台任务状态）。
+        # OfficeAceUserProfileRail：按 config 注册，在 before_model_call 内按需拉取，
+        # 无后台任务；不随一般热重载销毁，以保留刷新冷却状态。
         self._office_ace_user_profile_rail: Any = None
         self._office_ace_user_profile_rail_registered: bool = False
         # 记忆 embedding 配置指纹：用于检测 embed 段变化并据此重建 MemoryRail。
@@ -1381,6 +1465,9 @@ class JiuWenSwarmDeepAdapter:
         self._ttse_cleanup_tasks: set[asyncio.Task] = set()
         self._sys_operation = None
         self._sys_operation_card: SysOperationCard | None = None
+        # 沙箱后端声明的工作区缓存：后端声明及其配置不随请求变化，只解析一次。
+        self._remote_workspace_resolved: bool = False
+        self._remote_workspace_value: str | None = None
         # 专供 rail 使用的本地 sysop（忽略沙箱配置；与 self._sys_operation 可不同）
         self._local_sys_operation: SysOperation | None = None
         # Ids of the sys operations this adapter currently holds a reference on,
@@ -1397,6 +1484,13 @@ class JiuWenSwarmDeepAdapter:
         self._instance_overrides: dict[str, Any] = {}
         self._is_session_scoped_adapter: bool = False
         self._session_parent_adapter: "JiuWenSwarmDeepAdapter | None" = None
+        # Session child only: the loop its DeepAgent interaction was started on.
+        # The DeepAgent's output queue, locks and background tasks bind to that
+        # loop; a request on any other loop must rebuild the child (issue13).
+        self.owner_event_loop: asyncio.AbstractEventLoop | None = None
+        # Session child only: a request hit a cross-loop RuntimeError, so the
+        # next request must rebuild this child instead of failing again.
+        self._event_loop_poisoned: bool = False
         # Parent-only: cron/tool pause pins so eviction and session lookup keep the owner.
         self._sessions_awaiting_tool_permission: set[str] = set()
         self._steering_control: SteeringSession | None = None
@@ -1433,6 +1527,14 @@ class JiuWenSwarmDeepAdapter:
         self._root_instance_lock: asyncio.Lock | None = None
         self._session_adapters: dict[str, JiuWenSwarmDeepAdapter] = {}
         self._session_adapter_locks: dict[str, asyncio.Lock] = {}
+        # The loop each session lock belongs to, and locks of loops that have
+        # handed the session to another loop but still run (issue13).
+        self._session_adapter_lock_loops: weakref.WeakKeyDictionary[
+            asyncio.Lock, asyncio.AbstractEventLoop
+        ] = weakref.WeakKeyDictionary()
+        self._session_adapter_parked_locks: dict[
+            tuple[str, asyncio.AbstractEventLoop], asyncio.Lock
+        ] = {}
         self._session_adapter_last_used: dict[str, float] = {}
         self._session_adapter_config_version: int = 0
         self._session_adapter_versions: dict[str, int] = {}
@@ -1607,6 +1709,22 @@ class JiuWenSwarmDeepAdapter:
         """企业预置 Skill 目录快照（workspace/skills/<name>），供 trust 判定。"""
         base = Path(self._workspace_dir) / "skills"
         return [str(base / name) for name in sorted(self._prebuilt_skills) if name]
+
+    def _trusted_skill_dirs(self) -> list[str]:
+        """可信技能目录：内置技能目录 + 沙箱后端声明的技能根。
+
+        脑手分离下技能的 SKILL.md 与权限声明只在载体内，目录是
+        ``<后端声明的工作区>/skills/<name>``，永远落不进宿主的内置/预置目录，
+        trust 判定会一律落到「外部」，沙箱技能因此拿不到「会话内允许」与批准
+        复用。这些技能由插件/镜像预置（开箱即用，非用户安装），与内置技能同等
+        可信，所以把技能根一并交给 trust 判定。宿主挂载的载体没有远端工作区，
+        ``_remote_skills_root()`` 返回 ``None``，这里保持只有内置目录。
+        """
+        dirs = [str(get_builtin_skills_dir())]
+        sandbox_root = self._remote_skills_root()
+        if sandbox_root:
+            dirs.append(sandbox_root)
+        return dirs
 
     def _skill_installation_snapshot(self) -> list[dict[str, Any]]:
         """读取当前 workspace 安装账本；动态授权不再依赖旧 Gateway DB。"""
@@ -1828,7 +1946,7 @@ class JiuWenSwarmDeepAdapter:
             )
 
     async def _reload_prepared_session(self, sid: str) -> None:
-        lock = self._session_adapter_locks.setdefault(sid, asyncio.Lock())
+        lock = self._session_adapter_lock(sid)
         try:
             async with lock:
                 adapter = self._session_adapters.get(sid)
@@ -1848,8 +1966,12 @@ class JiuWenSwarmDeepAdapter:
             self._prepared_reloading_sessions().discard(sid)
 
     def _get_cached_session_adapter(self, session_id: str | None) -> "JiuWenSwarmDeepAdapter | None":
+        adapters = getattr(self, "_session_adapters", None)
+        if not isinstance(adapters, dict):
+            # __new__-built adapters in unit tests do not run __init__.
+            return None
         sid = _session_adapter_key(session_id)
-        return self._session_adapters.get(sid)
+        return adapters.get(sid)
 
     def _iter_session_adapters_for_reload(
         self,
@@ -1960,6 +2082,110 @@ class JiuWenSwarmDeepAdapter:
             return
         self._session_adapter_versions[session_id] = current_version
         self._session_adapter_reload_failures.pop(session_id, None)
+
+    @staticmethod
+    def _session_adapter_loop_mismatch(adapter: Any) -> str | None:
+        """Return why a cached session child cannot serve the running loop, or None."""
+        if getattr(adapter, "_event_loop_poisoned", False):
+            return "cross_loop_error"
+        owner = getattr(adapter, "owner_event_loop", None)
+        if owner is not None and owner is not asyncio.get_running_loop():
+            return "event_loop_changed"
+        return None
+
+    def _session_adapter_lock_owner_loops(
+        self,
+    ) -> weakref.WeakKeyDictionary[asyncio.Lock, asyncio.AbstractEventLoop]:
+        owners = getattr(self, "_session_adapter_lock_loops", None)
+        if owners is None:
+            owners = self._session_adapter_lock_loops = weakref.WeakKeyDictionary()
+        return owners
+
+    def _parked_session_adapter_locks(
+        self,
+    ) -> dict[tuple[str, asyncio.AbstractEventLoop], asyncio.Lock]:
+        parked = getattr(self, "_session_adapter_parked_locks", None)
+        if parked is None:
+            parked = self._session_adapter_parked_locks = {}
+        return parked
+
+    def _session_adapter_lock(self, sid: str) -> asyncio.Lock:
+        """Lock serializing work on one session, for the running event loop.
+
+        An asyncio.Lock only excludes coroutines of one loop, and a waiter from
+        another loop makes it raise. So each loop gets its own lock per session
+        and keeps getting that same one: when another loop takes over the
+        session, the previous loop's lock is parked while that loop still runs,
+        and handed back to it if it asks again. Every lookup of a session lock
+        goes through here, so one loop never ends up with two locks for a sid.
+        """
+        loop = asyncio.get_running_loop()
+        owners = self._session_adapter_lock_owner_loops()
+        parked = self._parked_session_adapter_locks()
+        lock = self._session_adapter_locks.get(sid)
+        if lock is not None:
+            # A lock made elsewhere belongs to the loop it is bound to, else to this one.
+            owner = owners.setdefault(lock, getattr(lock, "_loop", None) or loop)
+            if owner is loop:
+                return lock
+            if owner.is_running():
+                parked[(sid, owner)] = lock
+        for key in [key for key in parked if not key[1].is_running()]:
+            del parked[key]
+        lock = parked.pop((sid, loop), None) or asyncio.Lock()
+        owners[lock] = loop
+        self._session_adapter_locks[sid] = lock
+        return lock
+
+    async def _discard_session_adapter_for_loop(
+        self,
+        sid: str,
+        adapter: Any,
+        reason: str,
+    ) -> None:
+        """Drop a session child bound to another event loop; keep its on-disk history."""
+        logger.warning(
+            "[JiuWenSwarmDeepAdapter] rebuilding session adapter bound to another "
+            "event loop: session_id=%s reason=%s",
+            sid,
+            reason,
+        )
+        # Its tasks and futures belong to the owner loop. While that loop still
+        # runs (another thread), clean up there so its background tasks really
+        # stop; once it is closed, only a partial cleanup here is possible.
+        # The timeout keeps a stuck owner loop from stalling this request. Any
+        # failure, scheduling included (the owner loop may close in between),
+        # only ends the cleanup: the cache entry is dropped either way.
+        owner = getattr(adapter, "owner_event_loop", None)
+        cleanup = None
+        scheduled = False
+        try:
+            cleanup = adapter.cleanup()
+            waitable = cleanup
+            if _loop_running_elsewhere(owner):
+                waitable = asyncio.wrap_future(
+                    asyncio.run_coroutine_threadsafe(cleanup, owner)
+                )
+            scheduled = True
+            await asyncio.wait_for(
+                waitable,
+                timeout=self.SESSION_ADAPTER_LOOP_REBUILD_CLEANUP_TIMEOUT_SEC,
+            )
+        except Exception as exc:  # noqa: BLE001 - best effort; the child is dropped either way
+            if not scheduled and asyncio.iscoroutine(cleanup):
+                cleanup.close()
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] cleanup of cross-loop session adapter "
+                "incomplete: session_id=%s error=%r",
+                sid,
+                exc,
+            )
+        finally:
+            self._drop_session_adapter_cache_entry(
+                sid,
+                remove_lock=False,
+                remove_runtime_state=False,
+            )
 
     def bump_skill_enabled_version(self) -> int | None:
         """Mark session SkillUseRail allow-lists stale after workspace skill changes.
@@ -2117,7 +2343,7 @@ class JiuWenSwarmDeepAdapter:
             # Synthetic facade sessions (bff-*) never create a session adapter
             # on this root; keep the lazy next-turn behavior for them.
             return
-        lock = self._session_adapter_locks.setdefault(sid, asyncio.Lock())
+        lock = self._session_adapter_lock(sid)
         try:
             adapter = None
             async with lock:
@@ -2191,7 +2417,11 @@ class JiuWenSwarmDeepAdapter:
             await self.cleanup()
             return True
 
-        lock = self._session_adapter_locks.get(sid)
+        lock = (
+            self._session_adapter_lock(sid)
+            if sid in self._session_adapter_locks
+            else None
+        )
         if lock is not None and (
             lock.locked() or _session_adapter_lock_has_waiters(lock)
         ):
@@ -2200,7 +2430,7 @@ class JiuWenSwarmDeepAdapter:
             # A request that was creating/reloading this child may be about to mark it active.
             return False
 
-        lock = self._session_adapter_locks.setdefault(sid, asyncio.Lock())
+        lock = self._session_adapter_lock(sid)
         cleaned = False
         remove_lock_after_release = False
         async with lock:
@@ -2293,11 +2523,18 @@ class JiuWenSwarmDeepAdapter:
             return self
 
         sid = _session_adapter_key(session_id)
-        lock = self._session_adapter_locks.setdefault(sid, asyncio.Lock())
+        lock = self._session_adapter_lock(sid)
         lock_requested_at = time.monotonic()
         background_reloading = sid in self._prepared_reloading_sessions()
         async with lock:
             existing = self._session_adapters.get(sid)
+            if existing is not None:
+                loop_mismatch = self._session_adapter_loop_mismatch(existing)
+                if loop_mismatch is not None:
+                    await self._discard_session_adapter_for_loop(
+                        sid, existing, loop_mismatch
+                    )
+                    existing = None
             requested_resource_id = _enterprise_resource_id_from_request(request)
             existing_resource_id = str(
                 getattr(existing, "_enterprise_config_resource_id", None) or ""
@@ -2386,6 +2623,7 @@ class JiuWenSwarmDeepAdapter:
                 raise
             interaction_ready_at = time.monotonic()
 
+            adapter.owner_event_loop = asyncio.get_running_loop()
             self._session_adapters[sid] = adapter
             # A brand-new session adapter is created from ``_session_instance_config``
             # (which may predate the latest global reload). If a global reload left a
@@ -2562,6 +2800,20 @@ class JiuWenSwarmDeepAdapter:
             self._chat_browser_runtime_pin = None
             logger.exception(
                 "[JiuWenSwarmDeepAdapter] pin browser runtime generation failed"
+            )
+        # Model objects are cached per adapter and outlive cloud credential
+        # rotation; re-point their MaaS Authorization snapshot at the live
+        # tenant tip before this request runs. No-op for non-MaaS models.
+        try:
+            refresh_model_credential_snapshot(
+                getattr(self, "_model_cache", {}).values(),
+                service_id=service_id,
+                agent_id=agent_id,
+            )
+        except Exception:
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] model credential snapshot refresh failed",
+                exc_info=True,
             )
         return ns_token, overlay_token, wk_token
 
@@ -4104,7 +4356,14 @@ class JiuWenSwarmDeepAdapter:
             logger.info("[latency] stage=2 name=mcp request_id=%s", request.request_id)
             mark_request_stage(request.request_id, "mcp")
             return registration
-        except (asyncio.CancelledError, McpRegistryChatError, UnknownMcpServerError, DisabledMcpServerError):
+        except (asyncio.CancelledError, McpRegistryChatError, UnknownMcpServerError, DisabledMcpServerError) as exc:
+            if not isinstance(exc, asyncio.CancelledError):
+                # fail-closed 前留痕：server.log 里此前没有对应错误记录，线上只能靠 session history 反推。
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] chat MCP snapshot failed; aborting request (fail-closed): "
+                    "request_id=%s session_id=%s servers=%s error=%s",
+                    request.request_id, request.session_id, server_names, exc,
+                )
             await self.cleanup_request_scoped_office_claw_mcp(registration or _registration())
             revoke_request_scoped_mcp_registration(generation)
             raise
@@ -5168,22 +5427,14 @@ class JiuWenSwarmDeepAdapter:
                 checkpoint_type = get_configured_checkpoint_type()
                 user_ws = getattr(self, "_user_workspace_dir", None)
                 if user_ws is not None:
-                    checkpoint_path = Path(user_ws) / ".checkpoint"
-                    from jiuwenswarm.server.runtime.tenant_agent_pool import (
-                        TenantAgentPool,
-                    )
-
                     env_svc = getattr(self, "_env_service_id", None)
                     svc = getattr(self, "_service_id", None)
                     env_agent = getattr(self, "_env_agent_id", None)
                     agent = getattr(self, "_agent_id", None)
-                    tenant_scope: tuple[str, str] | None = (
-                        TenantAgentPool.normalize_tenant_id(
-                            env_svc if env_svc is not None else svc
-                        ),
-                        TenantAgentPool.normalize_tenant_id(
-                            env_agent if env_agent is not None else agent
-                        ),
+                    checkpoint_path, tenant_scope = tenant_checkpoint_location(
+                        user_ws,
+                        service_id=env_svc if env_svc is not None else svc,
+                        agent_id=env_agent if env_agent is not None else agent,
                     )
                 else:
                     checkpoint_path = Path(get_checkpoint_dir())
@@ -5202,18 +5453,24 @@ class JiuWenSwarmDeepAdapter:
                     build_postgresql_engine=_build_postgresql_async_engine,
                 )
 
-                checkpointer = await CheckpointerFactory.create(
-                    CheckpointerConfig(type=checkpoint_type, conf=conf),
+                checkpointer = await create_or_reuse_checkpointer(
+                    checkpoint_type,
+                    conf,
+                    base_dir=checkpoint_path,
                 )
                 self._checkpointer = checkpointer
-                # Do not set process-wide default here: concurrent agents must keep
-                # using their own self._checkpointer (align with test/jiuwenclaw).
+                # Do not set process-wide default here: distinct directories keep
+                # independent instances, while same-root jsonl entries reuse one
+                # instance via create_or_reuse_checkpointer().
                 self._bind_checkpointer_to_rails()
                 logger.info(
                     "[JiuWenSwarmDeepAdapter] checkpointer ready: type=%s %s",
                     checkpoint_type,
                     format_checkpointer_log_target(checkpoint_type, conf),
                 )
+            except CheckpointMigrationError as exc:
+                logger.error("[JiuWenSwarmDeepAdapter] tenant checkpoint migration blocked initialization: %s", exc)
+                raise
             except ValueError as exc:
                 logger.error(
                     "[JiuWenSwarmDeepAdapter] invalid checkpointer configuration: %s",
@@ -5704,16 +5961,10 @@ class JiuWenSwarmDeepAdapter:
             from jiuwenswarm.agents.harness.common.tools.subagent_executor.authorization import (
                 install_subagent_authorization_wiring,
             )
-            from jiuwenswarm.server.runtime.skill.remote_skills import (
-                build_remote_skill_detector,
-            )
 
-            # 远端（沙箱）技能的探测器在装配层构造（依赖方向保持 server → harness）；
-            # agent-core 不支持时它返回 None，子代理闸门按原有方式裁决。
             install_subagent_authorization_wiring(
                 self._instance,
                 config_provider=self._resolve_skill_authorization_base_config,
-                remote_skill_detector_builder=build_remote_skill_detector,
             )
         except Exception:
             logger.warning(
@@ -6169,52 +6420,63 @@ class JiuWenSwarmDeepAdapter:
                 return str(value)
         return str(get_agent_root_dir())
 
-    def _remote_sandbox_workspace(self) -> str | None:
-        """插件载体配置了 sandbox_workspace 且沙箱开关开启时的远端工作区根。
+    def _remote_workspace(self) -> str | None:
+        """当前沙箱后端在载体内的工作区；数据留在宿主上的后端返回 None。
 
-        从配置直接读，不依赖 ``self._sys_operation_card.mode``（agent 主 sysop 是
-        LOCAL，只有 sandbox-bound rail 走沙箱；但 agent cwd 必须是沙箱内部路径，
-        否则沙箱工具会拿 Windows 路径当 workdir 传给 Linux 载体）。返回 None 表示
-        维持宿主语义。
+        来自后端的声明（launcher 类上的 ``remote_workspace`` 等类属性，由
+        ``jiuwenswarm.server.sandbox_lifecycle.resolve_sandbox_backend`` 解析，经
+        ``resolve_plugin_backend`` 这一个入口读取），只解析一次并缓存：后端声明和它的
+        配置都不随请求变化。``sandbox.enabled`` 是运行时开关，不进这份缓存，由各调用方
+        按需判定。配置读取失败时不缓存（下次重试）；配置不符合后端的配置模型时按后端
+        默认值解析，与组卡保持一致。
 
-        判定含 ``sandbox.enabled``（与 ``use_sandbox_sysop`` 同口径，评审
-        #205588087）：``enabled=false`` 时本地工具会拿沙箱路径在宿主上执行，必须
-        立即回到宿主语义；``enabled`` 是运行时开关，**不进实例缓存**。静态部分
-        （``launcher_type`` / ``sandbox_workspace``，不支持热更）按实例缓存——本
-        方法一次请求内被调用多次（platform 字段、identity prompt、seed_cwd、
-        update_runtime_config）；缓存的是静态路径而非动态 ``base_url``（后者由
-        SandboxGateway 按 isolation_key 缓存，与本方法无关）。
+        不依赖 ``self._sys_operation_card.mode``：agent 主 sysop 是 LOCAL，只有
+        sandbox-bound rail 走沙箱，但 agent cwd / prompt 身份仍需按沙箱内部路径。
         """
-        cache_key = "_remote_sandbox_workspace_cached"
-        if cache_key not in self.__dict__:
-            try:
-                endpoint = get_sandbox_endpoint()
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("[remote_ws] get_sandbox_endpoint failed: %s", exc)
-                self.__dict__[cache_key] = None
-            else:
-                launcher_type = str(endpoint.get("launcher_type") or "").strip().lower()
-                params = (
-                    get_sandbox_launcher_params(launcher_type) if launcher_type else None
-                )
-                sandbox_ws = (
-                    str((params or {}).get("sandbox_workspace") or "").strip() or None
-                )
-                logger.info(
-                    "[remote_ws] launcher_type=%r sandbox_workspace=%r",
-                    launcher_type,
-                    sandbox_ws,
-                )
-                if not launcher_type or launcher_type == "pre_deploy":
-                    sandbox_ws = None
-                self.__dict__[cache_key] = sandbox_ws
-        sandbox_ws = self.__dict__[cache_key]
-        if sandbox_ws is None:
+        # 测试会绕过 __init__ 直接创建对象，所以缓存标记用带默认值的读取方式。
+        if getattr(self, "_remote_workspace_resolved", False):
+            return self._remote_workspace_value
+        try:
+            endpoint = get_sandbox_endpoint()
+            launcher_type = str(endpoint.get("launcher_type") or "").strip().lower()
+            params = (
+                get_sandbox_launcher_params(launcher_type) if launcher_type else None
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[remote_ws] read sandbox backend config failed: %s", exc)
+            return None
+        backend = resolve_plugin_backend(launcher_type, params)
+        workspace = backend.workspace if backend is not None else None
+        logger.info(
+            "[remote_ws] launcher_type=%r remote_workspace=%r workspace=%r",
+            launcher_type,
+            backend.remote_workspace if backend is not None else None,
+            workspace,
+        )
+        self._remote_workspace_resolved = True
+        self._remote_workspace_value = workspace
+        return workspace
+
+    def _remote_sandbox_workspace(self) -> str | None:
+        """远端工作区根：后端声明数据在载体内且沙箱开启时返回载体内路径，否则宿主语义。"""
+        workspace = self._remote_workspace()
+        if workspace is None:
             return None
         if not get_sandbox_runtime().get("enabled"):
-            # 关闭时维持宿主语义；开关可运行时切换，故不写缓存。
+            # 关闭时维持宿主语义；开关可运行时切换，故不进缓存。
             return None
-        return sandbox_ws
+        return workspace
+
+    def _remote_skills_root(self) -> str | None:
+        """沙箱技能的根目录：远端工作区下是工作区里的 ``skills``，其余载体返回 None。
+
+        宿主挂载的载体里技能目录随宿主一起挂进去，路径与脑侧相同，由调用方沿用
+        脑侧技能目录。
+        """
+        workspace = self._remote_workspace()
+        if workspace is None:
+            return None
+        return f"{workspace}/skills"
 
     def _remote_sandbox_os_type(self) -> str | None:
         """远端沙箱工作区激活时返回 ``"linux"``，否则 ``None``（保持宿主平台）。
@@ -6251,7 +6513,7 @@ class JiuWenSwarmDeepAdapter:
             local_keep_id = str(self._local_sys_operation.id)
 
         sys_operation = self._resolve_sys_operation(
-            project_dir_override=project_dir_override
+            project_dir_override=project_dir_override,
         )
         if sys_operation is not None:
             self._retain_sys_operation(str(sys_operation.id))
@@ -6510,6 +6772,11 @@ class JiuWenSwarmDeepAdapter:
                     DSTIP=resolve_peer_ip(sandbox_url),
                 )
             return Runner.resource_mgr.get_sys_operation(sysop_card.id)
+        except SandboxBackendConfigError:
+            # 插件后端的配置有误且没有默认值可用：不在这里处理，让调用方看到具体是哪项
+            # 配置写错了。下面的兜底会把它吞掉并返回 None，调用方只会看到
+            # "sys_operation is not available"，排查时看不出是配置问题。
+            raise
         except Exception as exc:
             # 插件载体路径的建卡失败不能只留一句泛化 warning（N15）：明确带上
             # launcher_type，便于区分"本地链路失败"与"插件配置/注册错误"。
@@ -6904,6 +7171,52 @@ class JiuWenSwarmDeepAdapter:
             )
 
 
+    async def _reconcile_sandbox(self, runtime: dict[str, Any]) -> bool:
+        """首轮解析出真实工作区后的统一补丁入口，按载体的声明分流。
+
+        ``runtime`` 是调用方拿到的当前沙箱运行时配置（deep 与 code 适配器各自取）。
+
+        - 远端工作区的载体（脑手分离）：工作区在载体内，分槽不依赖宿主目录，策略由
+          launcher 在 launch() 时决定，宿主工作区不参与，无需补丁。
+        - 其余载体：热更策略（``apply_sandbox_runtime_patch`` 对本地 pre_deploy 生效）。
+          其中宿主挂载的插件载体不支持运行时热更，还要按解析后的会话工作区重建
+          沙箱实例（见 ``_sync_sandbox_workspace``）。
+
+        返回是否已经「处理到位」：没有要做的事、或重建成功时为 ``True``；重建失败返回
+        ``False``，调用方据此不推进完成标记，下一轮重试。
+        """
+        if self._remote_workspace() is not None:
+            return True
+        await self.apply_sandbox_runtime_patch(runtime, files_changed=True)
+        return await self._sync_sandbox_workspace(self._sandbox_active_workspace_root)
+
+    async def _reconcile_sandbox_for_workspace(self, host_workspace_root: str) -> None:
+        """宿主工作区解析出来后补一次沙箱策略，成功后才推进完成标记。
+
+        ``_sandbox_active_workspace_root`` 每轮都跟着本轮解析结果走（它表示会话当前
+        的宿主工作区），但「补过了」这件事单独记在 ``_sandbox_reconciled_workspace``：
+        重建失败（``_create_sys_operation`` 返回 None，或热更抛异常）时标记不推进，
+        下一轮还会再试；否则宿主挂载的插件载体一直停在旧的项目目录上，工具 cwd 落在
+        policy 之外且不再重试。
+        """
+        self._sandbox_active_workspace_root = host_workspace_root
+        if host_workspace_root == getattr(self, "_sandbox_reconciled_workspace", None):
+            # 这个工作区已经补过：不再重复打补丁。
+            return
+        if not get_sandbox_runtime().get("enabled"):
+            # 沙箱关着：无需补丁；开启后由运行时配置变更路径装配。
+            self._sandbox_reconciled_workspace = host_workspace_root
+            return
+        try:
+            settled = await self._reconcile_sandbox(get_sandbox_runtime())
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "[%s] reconcile sandbox failed: %s", type(self).__name__, exc
+            )
+            return
+        if settled:
+            self._sandbox_reconciled_workspace = host_workspace_root
+
     def _rebind_sysop_on_rails(self, sysop: SysOperation) -> None:
         """把 sandbox-bound rails 的 sys_operation 引用切到新的 sysop。"""
         rails: list[Any] = []
@@ -6953,30 +7266,36 @@ class JiuWenSwarmDeepAdapter:
             rebound,
         )
 
-    async def _sync_sandbox_workspace(self, workspace: str | None) -> None:
-        """插件载体：会话工作区变化时重建 sandbox sysop。
+    async def _sync_sandbox_workspace(self, workspace: str | None) -> bool:
+        """宿主挂载的插件载体：会话工作区变化时重建 sandbox sysop。
 
         policy 在创建沙箱时下发给载体，插件路径又不支持运行时热更
         （``apply_sandbox_runtime_patch`` 直接跳过）；如果组卡时还没拿到
         会话工作区（回退成 agent 根），工具 cwd 会落在 policy 之外，被
         provider 判越界。这里在首轮 ``_update_runtime_config`` 解析出
         ``task_workspace`` 后重建一次，并释放旧 isolation key 的沙箱。
+        远端工作区的载体不在这里处理：它的 workspace 不参与分槽或挂载。
+
+        返回是否已经处理到位：没有要做的事、重建成功时为 ``True``；重建失败
+        （``_create_sys_operation`` 返回 None）返回 ``False``，调用方据此下一轮重试。
         """
         if not workspace:
-            return
+            return True
         card = self._sys_operation_card
         if card is None or card.mode != OperationMode.SANDBOX:
-            return
+            return True
         launcher = card.gateway_config.launcher_config if card.gateway_config else None
         if launcher is None:
-            return
+            return True
         launcher_type = str(
             getattr(launcher, "launcher_type", "") or ""
         ).strip().lower()
         if not launcher_type or launcher_type == "pre_deploy":
-            return
+            return True
+        if self._remote_workspace() is not None:
+            return True
         if self._sandbox_bound_workspace == workspace:
-            return
+            return True
 
         lock = self.__dict__.get("_sandbox_workspace_lock")
         if lock is None:
@@ -6984,7 +7303,7 @@ class JiuWenSwarmDeepAdapter:
             self.__dict__["_sandbox_workspace_lock"] = lock
         async with lock:
             if self._sandbox_bound_workspace == workspace:
-                return
+                return True
             old_sysop = self._sys_operation
             # 释放旧沙箱必须用"解析后的 isolation key"（SESSION 作用域的模板含
             # {session_id} 占位符，直接传模板会查不到 store 记录而漏释放）。
@@ -7008,7 +7327,7 @@ class JiuWenSwarmDeepAdapter:
                     "keep old workspace=%r",
                     self._sandbox_bound_workspace,
                 )
-                return
+                return False
             self._sys_operation = new_sysop
             self._sandbox_bound_workspace = str(workspace)
             self._rebind_sysop_on_rails(new_sysop)
@@ -7038,6 +7357,7 @@ class JiuWenSwarmDeepAdapter:
                         old_key,
                         exc,
                     )
+        return True
 
     async def apply_sandbox_runtime_patch(
         self, runtime: dict[str, Any], *, files_changed: bool
@@ -7363,9 +7683,11 @@ class JiuWenSwarmDeepAdapter:
         """Build SkillUseRail."""
         try:
             from jiuwenswarm.server.runtime.skill.skill_manager import (
+                apply_skill_refresh_env_defaults,
                 enabled_skills_from_environ,
             )
 
+            apply_skill_refresh_env_defaults()
             skill_mode = self._resolve_skill_mode(config)
             logger.info("[JiuWenSwarmDeepAdapter] current skill_mode: %s", skill_mode)
             skills_dirs = self._resolve_skill_dirs(extra_skill_dir)
@@ -7385,19 +7707,27 @@ class JiuWenSwarmDeepAdapter:
             )
             if enabled_skills is not None:
                 skill_rail_kwargs["enabled_skills"] = enabled_skills
-            # 远端（沙箱）技能：扩展注册的元数据经 provider 进入同一份技能列表（F_07）。
-            # agent-core 不支持或没有注册元数据时不传该参数，保持纯本地扫盘。
+            # 沙箱技能：扩展注册的元数据（name+description）经 provider 进入同一份技能
+            # 列表（F_08）。远端工作区下技能目录是载体内工作区里的 skills（后端声明，
+            # 即 <workspace>/skills），目录按「技能根目录 + 名称」推导；其余载体的技能
+            # 目录在宿主上，沿用脑侧技能目录。
             try:
                 from jiuwenswarm.server.runtime.skill.remote_skills import (
                     build_skill_meta_provider,
                 )
 
-                skill_meta_provider = (
-                    build_skill_meta_provider()
-                    if self._remote_skill_provider_enabled
-                    else None
-                )
-            except Exception:  # noqa: BLE001 — 远端技能装配失败不得影响本地技能
+                if self._remote_skill_provider_enabled:
+                    skills_root = self._remote_skills_root() or (
+                        skills_dirs[0] if skills_dirs else None
+                    )
+                    skill_meta_provider = (
+                        build_skill_meta_provider(skills_root)
+                        if skills_root
+                        else None
+                    )
+                else:
+                    skill_meta_provider = None
+            except Exception:  # noqa: BLE001 — 沙箱技能装配失败不得影响本地技能
                 logger.warning(
                     "[JiuWenSwarmDeepAdapter] skill meta provider build failed",
                     exc_info=True,
@@ -7436,7 +7766,6 @@ class JiuWenSwarmDeepAdapter:
             from jiuwenswarm.agents.harness.common.rails.skill_authorization_rail import (
                 SkillAuthorizationRail,
             )
-            from jiuwenswarm.common.utils import get_builtin_skills_dir
 
             permission_rail = getattr(self, "_permission_rail", None)
             registry_resolver = build_skill_registry_resolver(
@@ -7492,7 +7821,11 @@ class JiuWenSwarmDeepAdapter:
                 permission_key=getattr(permission_rail, "permission_key", None),
                 skill_resolver=resolve_skill,
                 prebuilt_dirs_provider=self._prebuilt_skill_dirs_snapshot,
-                builtin_dirs_provider=lambda: [get_builtin_skills_dir()],
+                # 脑手分离下沙箱技能由后端声明的技能根提供（插件/镜像预置），与
+                # 内置技能同等可信：判 BUILTIN，可复用会话内批准。沙箱技能目录在
+                # 载体内，永远落不进 builtin/prebuilt 的宿主路径，因此把技能根一并
+                # 作为可信目录交给 trust 判定。
+                builtin_dirs_provider=self._trusted_skill_dirs,
                 skill_identity_refresher=self._refresh_skill_identity,
                 config_provider=self._resolve_skill_authorization_base_config,
                 session_config_merger=lambda config, session_id: (
@@ -7506,28 +7839,7 @@ class JiuWenSwarmDeepAdapter:
                     and TOOL_PERMISSION_CONTEXT.get().scene == "group_digital_avatar"
                 ),
             )
-            # 远端（沙箱）技能不携带权限声明：闸门识别后按"无声明"显式放行（F_07）。
-            # agent-core 不支持该参数时不传，闸门行为与现状一致。
-            try:
-                from jiuwenswarm.server.runtime.skill.remote_skills import (
-                    build_remote_skill_detector,
-                )
-
-                remote_skill_detector = build_remote_skill_detector(
-                    lambda: (
-                        self._skill_rail.skills_meta
-                        if self._skill_rail is not None
-                        else []
-                    ),
-                )
-            except Exception:  # noqa: BLE001 — 探测器装配失败不得影响授权闸门
-                logger.warning(
-                    "[JiuWenSwarmDeepAdapter] remote skill detector build failed",
-                    exc_info=True,
-                )
-                remote_skill_detector = None
-            if remote_skill_detector is not None:
-                rail_kwargs["remote_skill_detector"] = remote_skill_detector
+            # 沙箱技能不携带权限声明：闸门读不到清单时按"无声明"放行（F_08）。
             rail = SkillAuthorizationRail(**rail_kwargs)
             self._bind_skill_permission_scope_resolver(permission_rail, rail)
             logger.info("[JiuWenSwarmDeepAdapter] SkillAuthorizationRail create success")
@@ -9552,6 +9864,14 @@ class JiuWenSwarmDeepAdapter:
                 _RailBuildInfo("_work_plan_approval_rail", _build_work_plan_approval_rail)
             )
 
+        # 回合级终态帧（S3 契约 §5.2，改造点 J2）：deep 默认挂，与 todo 级事件
+        # 双层并存。team 装配跳过：专家团的任务段由 team.task 事件驱动，不在
+        # 本契约范围。flash 经白名单保留本项，构建走其覆写的 _build_turn_finalizer_rail。
+        if mode not in {"team", "team.plan", "code.team"}:
+            rail_infos.append(
+                _RailBuildInfo("_turn_finalizer_rail", self._build_turn_finalizer_rail)
+            )
+
         rails = self._instantiate_rails(rail_infos, config_base)
         # 隐式契约显式校验（见 _validate_call_goal_rail_contract）：progressive /
         # stream 同 priority=80 保序，注册序或 priority 被改动会让 call_goal
@@ -9563,6 +9883,64 @@ class JiuWenSwarmDeepAdapter:
         # _instantiate_rails 覆写装配后仍回到本方法，契约保护不丢。
         _validate_call_goal_rail_contract(rails)
         return rails
+
+    def _build_turn_finalizer_rail(self) -> TurnFinalizerRail:
+        """回合收尾 rail（S3 契约 §5.2，改造点 J2）——deep / code 共用装配。
+
+        待办读盘与落盘都走已挂载的 todo 工具实例（磁盘权威）。loader 在 invoke
+        收尾时才解析 todo rail，不依赖装配顺序；deep / code 新问题会切换代际，
+        旧代条目留在 todo.json，这里按当前代际 token 过滤。completer 直接调修改
+        工具的 invoke：deep 的执行契约完成检查在工具内，拒绝即抛错，由 rail 改记
+        unconfirmed。todo 工具缺席（rail 未挂载 / 未初始化）时 loader 返回 None，
+        rail 不发终态帧。flash 覆写本方法，改走 FlashTodoRail 的 todo 引擎。
+        """
+        async def _load_todo_rows(ctx: Any) -> list[Any] | None:
+            tool = self._turn_todo_tool()
+            session = getattr(ctx, "session", None)
+            if tool is None or session is None:
+                return None
+            try:
+                rows = await tool.load_todos(session.get_session_id())
+            except Exception as exc:  # noqa: BLE001
+                if "not found" not in str(exc).lower():
+                    raise
+                # todo.json 尚未创建：本回合无待办（契约 §5.1-5「按无待办处理」）。
+                return []
+            return filter_todos_for_execution(rows, get_todo_generation_token(session))
+
+        async def _complete_todo_rows(ctx: Any, todo_ids: list[str]) -> Any:
+            # 收尾核对判 completed 的项经修改工具落盘（磁盘权威）。
+            tool = self._turn_todo_tool(action="modify")
+            session = getattr(ctx, "session", None)
+            if tool is None or session is None:
+                raise RuntimeError("todo modify tool unavailable")
+            return await tool.invoke(
+                {"action": "update", "todos": [{"id": todo_id, "status": "completed"} for todo_id in todo_ids]},
+                session=session,
+            )
+
+        return TurnFinalizerRail(
+            todo_loader=TurnTodoLoader(load=_load_todo_rows),
+            todo_completer=TurnTodoCompleter(complete=_complete_todo_rows),
+        )
+
+    def _turn_todo_tool(self, action: str | None = None) -> Any:
+        """当前挂载的 todo 工具实例：code 的 _code_task_planning_rail 或 deep 的
+        _task_planning_rail；``action="modify"`` 取修改工具，否则取首个 todo 工具。"""
+        todo_rail = (
+            getattr(self, "_code_task_planning_rail", None)
+            or getattr(self, "_task_planning_rail", None)
+        )
+        tools = getattr(todo_rail, "tools", None) or []
+        if action is None:
+            for tool in tools:
+                if callable(getattr(tool, "load_todos", None)):
+                    return tool
+            return None
+        for tool in tools:
+            if getattr(tool, "_todo_action", None) == action:
+                return tool
+        return None
 
 
     def _make_deep_agent_config(
@@ -9583,6 +9961,18 @@ class JiuWenSwarmDeepAdapter:
             tool.card if hasattr(tool, "card") else tool for tool in (tool_cards or [])
         ]
         configured_subagents, should_add_general_agent = self._build_configured_subagents(model, config, config_base)
+        _subagents_cfg = config.get("subagents")
+        _general_subagent_cfg = (
+            _subagents_cfg.get("general_agent")
+            if isinstance(_subagents_cfg, dict)
+            else None
+        )
+        general_purpose_max_iterations = parse_int(
+            _general_subagent_cfg.get("max_iterations")
+            if isinstance(_general_subagent_cfg, dict)
+            else None,
+            None,
+        )
         # Hot reload uses configure(); factory inject does not run again.
         # Disabled tools are enforced by DisabledToolsRail on parent + inherited
         # onto general-purpose (stock agent-core copies non-SubagentRail rails);
@@ -9607,7 +9997,9 @@ class JiuWenSwarmDeepAdapter:
             skills=None,
             workspace=workspace_obj,
             sys_operation=self._sys_operation,
+            max_iterations=general_purpose_max_iterations,
         ) or None
+        _iteration_budget = _resolve_iteration_budget(config)
         return DeepAgentConfig(
             model=model,
             card=agent_card,
@@ -9619,7 +10011,8 @@ class JiuWenSwarmDeepAdapter:
             context_engine_config=_deep_agent_context_engine_config(config),
             kv_cache_affinity_config=_deep_agent_kv_cache_affinity_config(config, model),
             enable_task_loop=_resolve_enable_task_loop(config, config_base),
-            max_iterations=parse_int(config.get("max_iterations"), 15),
+            max_iterations=_iteration_budget[0],
+            max_iterations_hard_limit=_iteration_budget[1],
             subagents=configured_subagents,
             add_general_purpose_agent=should_add_general_agent,
             tools=normalized_tool_cards,
@@ -9857,6 +10250,21 @@ class JiuWenSwarmDeepAdapter:
                     exc_info=True,
                 )
 
+    def _permission_sessions_dir(self) -> Path:
+        """按适配器所属租户解析授权根，不依赖工具协程的 ContextVar 继承。
+
+        ``_user_workspace_dir`` 是该租户 Agent 的根目录；个人版目录还含服务 /
+        Agent 命名空间，直接取该根下的会话目录，不按固定租户散列重算路径。
+        """
+        tenant_root = getattr(self, "_user_workspace_dir", None)
+        if tenant_root is not None:
+            return Path(tenant_root) / "agent" / "sessions"
+        return resolve_tenant_sessions_dir(
+            getattr(self, "_workspace_key", "default"),
+            service_id=getattr(self, "_env_service_id", "default"),
+            agent_id=getattr(self, "_env_agent_id", "default"),
+        )
+
     @staticmethod
     def _permission_rail_factory() -> Any | None:
         """Optional rail class/factory; None → default SkillAuthorization/PermissionInterrupt rail."""
@@ -9881,6 +10289,8 @@ class JiuWenSwarmDeepAdapter:
                 model_name=model_name,
                 permission_config=self._agent_permissions_body,
                 resolve_workspace_dir=self._permission_workspace_dir,
+                # 该路径仅负责授权模式，不读 ContextVar，也不保存单次 session_id。
+                resolve_sessions_dir=self._permission_sessions_dir,
                 persist_target_agent_id_provider=self._permissions_persist_target,
                 rail_factory=self._permission_rail_factory(),
                 group_id=dims.get("group_id"),
@@ -10691,6 +11101,13 @@ class JiuWenSwarmDeepAdapter:
                 should_enable_general_agent = should_add_general_agent and (
                     sub_mode == "plan" or (isinstance(mode, str) and mode.startswith("agent"))
                 )
+                _subagents_cfg = config.get("subagents")
+                _general_subagent_cfg = (
+                    _subagents_cfg.get("general_agent")
+                    if isinstance(_subagents_cfg, dict)
+                    else None
+                )
+                _iteration_budget = _resolve_iteration_budget(config)
                 from openjiuwen.extensions.observability.demand import (
                     get_trajectory_span_processor,
                 )
@@ -10708,7 +11125,14 @@ class JiuWenSwarmDeepAdapter:
                     rails=rails_list if rails_list else [],
                     enable_task_loop=_resolve_enable_task_loop(config, config_base),
                     add_general_purpose_agent=should_enable_general_agent,
-                    max_iterations=parse_int(config.get("max_iterations"), 15),
+                    general_purpose_max_iterations=parse_int(
+                        _general_subagent_cfg.get("max_iterations")
+                        if isinstance(_general_subagent_cfg, dict)
+                        else None,
+                        None,
+                    ),
+                    max_iterations=_iteration_budget[0],
+                    max_iterations_hard_limit=_iteration_budget[1],
                     workspace=self._build_agent_workspace(),
                     sys_operation=sys_operation,
                     language=self._resolve_runtime_language(),
@@ -11220,6 +11644,89 @@ class JiuWenSwarmDeepAdapter:
         finally:
             self._reset_request_env_bindings(ns_token, overlay_token, wk_token)
 
+    _TENANT_TRIPLE_FIELDS = ("agent_id", "service_id", "workspace_key")
+
+    @classmethod
+    def _request_carries_tenant_triple(cls, request: Any) -> bool:
+        """True only when the request actually names a tenant scope.
+
+        ``TenantAgentPool.extract_ids`` normalizes missing/blank fields to
+        ``"default"``, and ``resolve_tenant_agent_root_dir`` only consults the
+        bound agent root when **all** scope fields are ``None``. So calling the
+        resolver for a request with no tenant fields would silently resolve the
+        ``default`` tenant instead of returning "unknown" — which would put
+        ``chat.file`` in a *different* tenant than the rest of the turn's events
+        (those read the bound ContextVar via ``get_agent_sessions_dir()``), i.e.
+        exactly the split this fix is meant to remove.
+        """
+        return any(
+            str(getattr(request, field, None) or "").strip()
+            for field in cls._TENANT_TRIPLE_FIELDS
+        )
+
+    def _resolve_tenant_sessions_root(self, request: Any | None = None) -> Path | None:
+        """Resolve the tenant sessions root that this request actually writes to.
+
+        Precedence mirrors the other in-file facts sources so a tool-side
+        ``chat.file`` history write lands in the same tree as the rest of the
+        turn's events:
+
+        1. ``resolve_tenant_sessions_dir(...)`` off the request's tenant triple —
+           the same authoritative resolver the team stream uses (see
+           ``process_team_message_stream``). This is the only branch that follows
+           team/project workspaces, which are resolved per request rather than
+           per adapter instance. **Only used when the request actually carries a
+           tenant triple** (see :meth:`_request_carries_tenant_triple`); a request
+           with no scope must not be resolved to the ``default`` tenant.
+        2. ``_user_workspace_dir`` (adapter instance tenant root), matching the
+           facade's ``_sessions_dir`` derivation for tenant-pool-owned managers.
+        3. ``Path(self._workspace_dir).parent / "sessions"`` — the in-file
+           convention for prewarm/standalone callers that have no bound paths.
+
+        Returns ``None`` when nothing is resolvable; callers then fall back to
+        ``get_agent_sessions_dir()``, which honours the bound agent root, so the
+        record still lands with the rest of the turn. Returning ``None`` is never
+        treated as "default tenant".
+        """
+        if request is not None and self._request_carries_tenant_triple(request):
+            try:
+                from jiuwenswarm.server.runtime.tenant_agent_pool import (
+                    TenantAgentPool,
+                )
+
+                agent_id, service_id, workspace_key = TenantAgentPool.extract_ids(
+                    request
+                )
+                return resolve_tenant_sessions_dir(
+                    workspace_key,
+                    service_id=service_id,
+                    agent_id=agent_id,
+                )
+            except Exception:  # noqa: BLE001 - never break request binding
+                logger.debug(
+                    "[JiuWenSwarmDeepAdapter] resolve tenant sessions root from request failed",
+                    exc_info=True,
+                )
+        user_ws = getattr(self, "_user_workspace_dir", None)
+        if user_ws:
+            try:
+                return Path(user_ws) / get_agent_sessions_relative_dir()
+            except Exception:  # noqa: BLE001 - never break request binding
+                logger.debug(
+                    "[JiuWenSwarmDeepAdapter] resolve tenant sessions root from workspace failed",
+                    exc_info=True,
+                )
+        workspace_dir = getattr(self, "_workspace_dir", None)
+        if workspace_dir:
+            try:
+                return Path(workspace_dir).parent / "sessions"
+            except Exception:  # noqa: BLE001 - never break request binding
+                logger.debug(
+                    "[JiuWenSwarmDeepAdapter] resolve tenant sessions root from _workspace_dir failed",
+                    exc_info=True,
+                )
+        return None
+
     def _bind_runtime_cron_context(
         self,
         *,
@@ -11231,6 +11738,7 @@ class JiuWenSwarmDeepAdapter:
         workspace_dir: str | None = None,
         project_dir: str | None = None,
         params: dict[str, Any] | None = None,
+        request: Any | None = None,
     ) -> _RuntimeCronContextTokens:
         from openjiuwen.core.sys_operation.shell_process_registry import (
             set_shell_session_id,
@@ -11315,6 +11823,8 @@ class JiuWenSwarmDeepAdapter:
                 set_send_file_request_context,
             )
 
+            # 原生交互模式下回合任务不继承请求任务的上下文：路由同时写进回合实际
+            # 读取的运行时 session，回合收尾的系统直发从那里回读。
             send_file_token = set_send_file_request_context(
                 request_id=(
                     request_id.strip()
@@ -11324,10 +11834,43 @@ class JiuWenSwarmDeepAdapter:
                 session_id=session_id,
                 channel_id=normalized_channel,
                 metadata=normalized_metadata,
+                session=getattr(getattr(self, "_instance", None), "_interaction_session", None),
+                # 租户 sessions 根目录随路由一起下发：chat.file 历史记录必须落在
+                # 真实租户下（如 agent_office）。缺失时 append_history_record 会
+                # 回退进程默认租户（agent_default），history.get 按真实会话目录
+                # 查询读不到该记录，刷新后文件卡无法恢复。
+                sessions_root=self._resolve_tenant_sessions_root(request),
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "[JiuWenSwarmDeepAdapter] set send_file request context failed: %s",
+                exc,
+            )
+
+        # 回合级终态 rail 的请求级注入（S3 契约 §10.5 / §11.1 J1）：
+        # request_id 作幂等键，params.is_supplement 标识补充说明轮 / 打字确认按续跑。
+        turn_finalizer_token: Token | None = None
+        try:
+            from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import (
+                bind_turn_request,
+            )
+
+            raw_supplement = params.get("is_supplement") if isinstance(params, dict) else None
+            turn_finalizer_token = bind_turn_request(
+                request_id=(
+                    request_id.strip()
+                    if isinstance(request_id, str) and request_id.strip()
+                    else None
+                ),
+                is_supplement=coerce_config_bool(raw_supplement, default=False)
+                if raw_supplement is not None
+                else None,
+                # 同 send_file 路由：请求事实写进运行时 session，回合内才读得到。
+                session=getattr(getattr(self, "_instance", None), "_interaction_session", None),
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] set turn finalizer request context failed: %s",
                 exc,
             )
 
@@ -11362,6 +11905,7 @@ class JiuWenSwarmDeepAdapter:
                     send_file=send_file_token,
                     resource_id=resource_token,
                     a2a_policy_id=policy_token,
+                    turn_finalizer=turn_finalizer_token,
                 ),
                 suppress_errors=True,
             )
@@ -11377,6 +11921,7 @@ class JiuWenSwarmDeepAdapter:
             send_file=send_file_token,
             resource_id=resource_token,
             a2a_policy_id=policy_token,
+            turn_finalizer=turn_finalizer_token,
         )
 
 
@@ -11974,7 +12519,6 @@ class JiuWenSwarmDeepAdapter:
         cwd: str | None = None
         workspace: str | None = None
         project_dir: str | None = None
-        task_name: str | None = None
         supports_user_interaction: bool = True
         eternal_conversation_enabled: bool = False
         interaction_resume: bool = False
@@ -11984,34 +12528,6 @@ class JiuWenSwarmDeepAdapter:
         # 工具复制到 inputs["files"]，流水线 intent_classify 据此设 has_documents。
         files: Any = None
 
-
-    @staticmethod
-    def _extract_task_request_text(value: Any) -> str | None:
-        if isinstance(value, dict):
-            for key in ("content", "text", "query", "message"):
-                nested = value.get(key)
-                if isinstance(nested, str) and nested.strip():
-                    return nested.strip()
-            return None
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-        return None
-
-    @staticmethod
-    def _resolve_request_task_name(request: AgentRequest, inputs: dict[str, Any]) -> str | None:
-        params = request.params if isinstance(request.params, dict) else {}
-        metadata = request.metadata if isinstance(request.metadata, dict) else {}
-        for source in (params, inputs, metadata):
-            for key in ("task_name", "title"):
-                value = source.get(key)
-                if isinstance(value, str) and value.strip():
-                    return value.strip()
-        for source in (params, metadata):
-            for key in ("query", "content", "message"):
-                candidate = JiuWenSwarmDeepAdapter._extract_task_request_text(source.get(key))
-                if candidate is not None:
-                    return candidate
-        return JiuWenSwarmDeepAdapter._extract_task_request_text(inputs.get("query"))
 
     async def configure_session_runtime(
         self,
@@ -12104,8 +12620,8 @@ class JiuWenSwarmDeepAdapter:
             runtime_config: Per-request runtime parameters for this turn.
             stage_timer: Timer marked at each stage boundary.
         """
-        # The supervisor round task needs the trusted session path. Do not
-        # carry request-scoped authorization data into that task.
+        # Request tenant bindings do not survive the supervisor round task.
+        # Carry only the trusted session path, never cached authorization data.
         from jiuwenswarm.common.utils import get_agent_sessions_dir
 
         sessions_root = get_agent_sessions_dir()
@@ -12114,21 +12630,17 @@ class JiuWenSwarmDeepAdapter:
             if rail is not None:
                 rail.set_sessions_root(sessions_root)
 
-        runtime_paths = resolve_runtime_workspace_paths(
-            internal_workspace_dir=self._workspace_dir,
-            project_dir=runtime_config.project_dir or self._project_dir,
-            workspace_dir=runtime_config.workspace,
-            cwd=runtime_config.cwd,
-            session_id=runtime_config.session_id,
-            task_name=runtime_config.task_name,
-            bind_request=bind_request,
+        task_workspace = (
+            runtime_config.workspace
+            or runtime_config.project_dir
+            or self._project_dir
+            or str(get_default_project_session_workspace_dir(runtime_config.session_id))
         )
-        host_workspace_root = str(runtime_paths.runtime_workspace_root)
-        host_cwd = str(runtime_paths.cwd)
-        # 远端工作区（E2B）：agent 的 cwd / workspace 是沙箱机器上的远端路径
-        # （sandbox_workspace，如 /workspace）。policy 不写 bind_mounts——host_path 由
-        # 插件 launch 时确定；_sync_sandbox_workspace 只负责维护 isolation key 分槽
-        # （用本地 session 工作区），不生成远端目录。
+        host_workspace_root = task_workspace
+        host_cwd = runtime_config.cwd or host_workspace_root
+        # 远端工作区（脑手分离）：agent 的 cwd / workspace 是沙箱机器上的远端路径
+        # （后端声明的工作区，如 /workspace）。policy 不写 bind_mounts——
+        # host_path 由后端创建载体时确定，不生成远端目录。
         remote_ws = self._remote_sandbox_workspace()
         if remote_ws:
             agent_cwd = remote_ws
@@ -12136,19 +12648,8 @@ class JiuWenSwarmDeepAdapter:
         else:
             agent_cwd = host_cwd
             agent_workspace = host_workspace_root
-            if host_workspace_root != getattr(self, "_sandbox_active_workspace_root", None):
-                self._sandbox_active_workspace_root = host_workspace_root
-                if get_sandbox_runtime().get("enabled"):
-                    await self.apply_sandbox_runtime_patch(
-                        get_sandbox_runtime(), files_changed=True
-                    )
+            await self._reconcile_sandbox_for_workspace(host_workspace_root)
         self._seed_runtime_cwd(agent_cwd, workspace=agent_workspace)
-        try:
-            await self._sync_sandbox_workspace(host_workspace_root)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "[JiuWenSwarmDeepAdapter] sync sandbox workspace failed: %s", exc
-            )
         # Persist paths on StreamEventRail so the interaction round task can
         # rebind openjiuwen CwdState (request-task init_cwd does not propagate).
         if self._stream_event_rail is not None:
@@ -12215,7 +12716,6 @@ class JiuWenSwarmDeepAdapter:
         stage_timer.mark("eternal_conversation")
 
         if self._runtime_prompt_rail:
-            self._runtime_prompt_rail.set_session_id(runtime_config.session_id)
             self._runtime_prompt_rail.set_language(resolved_language)
             self._runtime_prompt_rail.set_channel(resolved_channel)
             self._runtime_prompt_rail.set_trusted_dirs(
@@ -12226,21 +12726,19 @@ class JiuWenSwarmDeepAdapter:
                 cwd=agent_cwd,
                 project_dir=runtime_config.project_dir or self._project_dir,
                 workspace_dir=self._workspace_dir,
-                task_workspace_root=agent_workspace if runtime_paths.is_projectless else None,
-                task_work_dir=str(runtime_paths.work_dir) if runtime_paths.work_dir else None,
-                task_outputs_dir=str(runtime_paths.outputs_dir) if runtime_paths.outputs_dir else None,
             )
             self._runtime_prompt_rail.set_execution_paths(
                 cwd=agent_cwd,
                 project_root=(
                     # 远端模式下同为远端路径，理由同 StreamEventRail 侧。
-                    remote_ws if remote_ws else str(runtime_paths.project_root)
+                    remote_ws if remote_ws else host_workspace_root
                 ),
                 workspace=agent_workspace,
                 remote=bool(remote_ws),
             )
             self._runtime_prompt_rail.set_model_name(self._resolve_model_name())
             self._runtime_prompt_rail.set_mode(runtime_config.mode)
+            self._runtime_prompt_rail.set_session_id(runtime_config.session_id)
             self._runtime_prompt_rail.set_request_system_prompt(
                 runtime_config.request_system_prompt if bind_request else None
             )
@@ -12257,10 +12755,7 @@ class JiuWenSwarmDeepAdapter:
         if permission_rail is not None and bind_request:
             try:
                 self._sync_permission_workspace(permission_rail)
-                trusted_dirs = list(runtime_config.trusted_dirs or ())
-                if runtime_paths.is_projectless:
-                    trusted_dirs.append(host_workspace_root)
-                permission_rail.set_trusted_dirs(trusted_dirs)
+                permission_rail.set_trusted_dirs(runtime_config.trusted_dirs)
             except Exception:
                 logger.debug(
                     "[JiuWenSwarmDeepAdapter] permission_rail.set_trusted_dirs failed",
@@ -12969,11 +13464,8 @@ class JiuWenSwarmDeepAdapter:
         """构建 SkillTurbo 配置."""
         react_config = getattr(self, '_config_cache', {})
         execution_config = react_config.get('skill_turbo', {}) if isinstance(react_config, dict) else {}
-        tool_cards = []
-        if self._instance is not None:
-            ability_manager = getattr(self._instance, "ability_manager", None)
-            if ability_manager is not None:
-                tool_cards = ability_manager.list()
+        ability_manager = getattr(self._instance, "ability_manager", None)
+        tool_cards = ability_manager.list() if ability_manager is not None else []
 
         fallback_handler = self._create_skill_turbo_fallback_handler()
 
@@ -12984,6 +13476,7 @@ class JiuWenSwarmDeepAdapter:
             # SkillTurboEnvironment._scan_external_turbo_skills）；
             # 此前误传模块路径字符串（非文件系统路径），已移除。
             "tool_cards": tool_cards,
+            "lookup_tool_card": getattr(ability_manager, "get", None),
             "model_client": self._model,
             "fallback_handler": fallback_handler,
             "card": self._instance.card if self._instance is not None else None,
@@ -13487,6 +13980,7 @@ class JiuWenSwarmDeepAdapter:
             self._prepared_session_timers().clear()
             self._session_adapters.clear()
             self._session_adapter_locks.clear()
+            self._parked_session_adapter_locks().clear()
             self._session_adapter_last_used.clear()
             self._session_adapter_versions.clear()
             self._session_adapter_reload_failures.clear()
@@ -14669,6 +15163,12 @@ class JiuWenSwarmDeepAdapter:
             # 子代理委托审批（Skill 加载/工具权限）：按 source 或 request_id 前缀
             # 路由回主会话的 SubagentApprovalRegistry pending Future。
             resolved = _resolve_subagent_approval_answer(request, request_id, answers)
+            if resolved:
+                # Legacy chat.user_answer fallback must mark the phase as well;
+                # otherwise this channel still logs paused -> paused.
+                self._mark_interrupt_resumed_inmemory(
+                    source=resolve_subagent_approval_source(request_id, request.params)
+                )
 
         return AgentResponse(
             request_id=request.request_id,
@@ -16807,6 +17307,20 @@ class JiuWenSwarmDeepAdapter:
                 _approval_id,
                 resolved,
             )
+            if resolved:
+                # Same as the streaming path: an accepted answer resumes the
+                # interrupted run, so mark paused -> resumed before the next card
+                # is emitted. On the root adapter the phase lives on the session
+                # adapter, so mark there.
+                phase_adapter = (
+                    self
+                    if self._is_session_scoped_adapter
+                    else self._get_cached_session_adapter(request.session_id)
+                )
+                if phase_adapter is not None:
+                    phase_adapter.mark_interrupt_resumed_inmemory(
+                        source=resolve_subagent_approval_source(_approval_id, _params)
+                    )
             return AgentResponse(
                 request_id=request.request_id,
                 channel_id=request.channel_id,
@@ -16919,6 +17433,26 @@ class JiuWenSwarmDeepAdapter:
 
         if self._instance is None:
             raise RuntimeError("JiuWenSwarmDeepAdapter 未初始化，请先调用 create_instance()")
+
+        # 企业 MCP：每轮开始前把 config 新增/变更的 enabled server 同步进运行时
+        # （TTL 刷新只遍历已注册集合，发现不了新 server）。对账基准与
+        # create_instance/reload 同源：企业配置源叠加企业 MCP 策略，yaml 配置源
+        # 与注册侧一致不叠加（叠加会摘掉本地 server）。失败不阻塞对话，契约见 B_06。
+        try:
+            from jiuwenswarm.common.config_provider import (
+                ConfigSource,
+                apply_enterprise_mcp,
+                resolve_config_source,
+            )
+
+            base = get_config()
+            if resolve_config_source() is ConfigSource.ENTERPRISE:
+                base = apply_enterprise_mcp(base, self._enterprise_config)[0]
+            await self._sync_mcp_servers_for_runtime(base, tag="agent.chat")
+        except Exception as exc:  # noqa: BLE001 — never block the user turn
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] agent.chat MCP sync failed: %s", exc
+            )
 
         # 企业 MCP：按 TTL 重新 list_tools，使会话中途新增的远端工具对本轮可见。
         await self._refresh_stale_mcp_tool_lists()
@@ -17094,6 +17628,7 @@ class JiuWenSwarmDeepAdapter:
             workspace_dir=inputs.get("workspace_dir"),
             project_dir=(request.params.get("project_dir") if isinstance(request.params, dict) else None),
             params=request.params if isinstance(request.params, dict) else None,
+            request=request,
         )
         token_cid = None
         token_perm = None
@@ -17109,13 +17644,17 @@ class JiuWenSwarmDeepAdapter:
         error_text: str | None = None
         interaction_stream = None
         interaction_stream_abort = True
+        error_terminal_stop = False
         first_byte_marked = False
         perf_summary_status = "ok"
         try:
             self._runtime_cron_tool_context.remember_current_binding()
             token_cid = TOOL_PERMISSION_CHANNEL_ID.set((request.channel_id or "").strip())
             token_perm = setup_permission_context(request)
-            token_perm_sid = setup_permissions_session_scope(session_id)
+            token_perm_sid = setup_permissions_session_scope(
+                session_id,
+                sessions_root=_permissions_sessions_dir_for_request(request),
+            )
             self._remember_permission_routing(request=request)
             if not is_enterprise():
                 self._refresh_standard_agent_permissions_body(request)
@@ -17208,7 +17747,6 @@ class JiuWenSwarmDeepAdapter:
                     cwd=inputs.get("cwd"),
                     workspace=inputs.get("workspace_dir"),
                     project_dir=inputs.get("project_dir"),
-                    task_name=self._resolve_request_task_name(request, inputs),
                     supports_user_interaction=inputs.get(
                         "supports_user_interaction", True
                     ),
@@ -17343,6 +17881,52 @@ class JiuWenSwarmDeepAdapter:
                             if not first_byte_marked:
                                 first_byte_marked = True
                                 mark_request_first_byte()
+                        # CR-12413-001（#8387 同族）：answer 形态错误帧
+                        # （answer + result_type="error"，事故根因形态）不带
+                        # content 键——只收 content 的旧实现取到空串，静默吞错
+                        # 且流不停，锁泄漏在非流式子场景原样残留。answer 是该
+                        # 分支里唯一能解析出错误终态的类型（llm_output 恒为
+                        # delta），补解析判定与下方 else 分支同口径。
+                        if chunk.type == "answer":
+                            parsed = _parse_stream_chunk(
+                                chunk,
+                                _parent_session_id=session_id,
+                            )
+                            if parsed is not None:
+                                event_type = str(
+                                    parsed.get("event_type") or ""
+                                ).strip()
+                                if event_type in (
+                                    "chat.error",
+                                    "error",
+                                    ERROR_EVENT_TYPE,
+                                ):
+                                    err = (
+                                        parsed.get("error")
+                                        or parsed.get("message")
+                                        or ""
+                                    )
+                                    if err:
+                                        error_text = str(err)
+                                        perf_summary_status = "error"
+                                    if _is_request_terminal_error_frame(
+                                        parsed,
+                                        raw_payload=getattr(
+                                            chunk, "payload", chunk
+                                        ),
+                                    ):
+                                        # ⑨ 非流式同口径：错误终态
+                                        # 帧后停止消费，finally close(abort)
+                                        # 终止错误帧后仍续跑的 run。
+                                        error_terminal_stop = True
+                                        logger.info(
+                                            "[JiuWenSwarmDeepAdapter] error terminal "
+                                            "stops non-stream consumer: "
+                                            "request_id=%s session_id=%s",
+                                            request.request_id,
+                                            session_id,
+                                        )
+                                        break
                     else:
                         # check for error in other typed chunks (e.g. controller_output.task_failed)
                         parsed = _parse_stream_chunk(
@@ -17351,11 +17935,27 @@ class JiuWenSwarmDeepAdapter:
                         )
                         if parsed is not None:
                             event_type = str(parsed.get("event_type") or "").strip()
-                            if event_type in ("chat.error", "error"):
+                            if event_type in ("chat.error", "error", ERROR_EVENT_TYPE):
                                 err = parsed.get("error") or parsed.get("message") or ""
                                 if err:
                                     error_text = str(err)
                                     perf_summary_status = "error"
+                                if _is_request_terminal_error_frame(
+                                    parsed,
+                                    raw_payload=getattr(chunk, "payload", chunk),
+                                ):
+                                    # ⑨ 非流式同口径：错误终态
+                                    # 帧后停止消费，finally close(abort) 终止错误帧后
+                                    # 仍续跑的 run。本路径无 HITL 卡，无暂停豁免；
+                                    # 口径对齐 B_13（execution.error 同为终态）。
+                                    error_terminal_stop = True
+                                    logger.info(
+                                        "[JiuWenSwarmDeepAdapter] error terminal stops "
+                                        "non-stream consumer: request_id=%s session_id=%s",
+                                        request.request_id,
+                                        session_id,
+                                    )
+                                    break
                 else:
                     parsed = _parse_stream_chunk(chunk)
                     if parsed is not None:
@@ -17365,7 +17965,11 @@ class JiuWenSwarmDeepAdapter:
                             if not first_byte_marked:
                                 first_byte_marked = True
                                 mark_request_first_byte()
-            interaction_stream_abort = False
+            # ⑨ 错误终态停流保持 abort=True：finally 的
+            # close(abort_active_round) 负责终止错误帧后仍续跑的 run；
+            # 正常完成才复位。
+            if not error_terminal_stop:
+                interaction_stream_abort = False
         except asyncio.CancelledError:
             perf_summary_status = "cancelled"
             logger.info(
@@ -17594,12 +18198,27 @@ class JiuWenSwarmDeepAdapter:
             if getattr(self, "_steering_control", None) is None:
                 self._steering_control = SteeringSession(self._resolve_steering_runtime)
             binding = self._steering_control.bind_request(request)
+        terminal_chunks: list[AgentResponseChunk] = []
         try:
-            async for chunk in self._process_message_stream_impl(request, inputs):
-                yield chunk
+            async with aclosing(self._process_message_stream_impl(request, inputs)) as stream:
+                async for chunk in stream:
+                    # A session child must finish its steering scope before a
+                    # pause/final. The parent separately waits for request MCP
+                    # cleanup, then forwards the boundary before idle eviction.
+                    if (
+                        self._is_session_scoped_adapter
+                        and chunk.is_complete
+                        and chunk.request_id == request.request_id
+                    ):
+                        terminal_chunks.append(chunk)
+                    else:
+                        yield chunk
         finally:
             if binding is not None:
                 await self._steering_control.finish_request(binding)
+        # Cleanup errors and cancellation propagate without a success boundary.
+        for chunk in terminal_chunks:
+            yield chunk
 
     async def _process_message_stream_impl(
         self, request: AgentRequest, inputs: dict[str, Any]
@@ -17649,6 +18268,21 @@ class JiuWenSwarmDeepAdapter:
                 _approval_id,
                 resolved,
             )
+            if resolved:
+                # The hosted approval resume is ACK-only and never emits a
+                # RESUME_SIGNAL chunk, so mark the phase here: an accepted answer
+                # resumes the interrupted run (paused -> resumed). Idempotent:
+                # the helper only transitions from paused. On the root adapter the
+                # phase lives on the session adapter, so mark there.
+                phase_adapter = (
+                    self
+                    if self._is_session_scoped_adapter
+                    else self._get_cached_session_adapter(request.session_id)
+                )
+                if phase_adapter is not None:
+                    phase_adapter.mark_interrupt_resumed_inmemory(
+                        source=resolve_subagent_approval_source(_approval_id, _params)
+                    )
             yield AgentResponseChunk(
                 request_id=request.request_id,
                 channel_id=request.channel_id,
@@ -17709,43 +18343,62 @@ class JiuWenSwarmDeepAdapter:
             )
 
             request_mcp = None
+            terminal_chunks: list[AgentResponseChunk] = []
             try:
-                # Session preparation can yield while cancellation begins.
-                stopping_error = await get_team_stopping_error(request, inputs.get("query"))
-                if stopping_error is not None:
-                    yield AgentResponseChunk(
-                        request_id=request.request_id, channel_id=request.channel_id,
-                        payload=stopping_error, is_complete=True, metadata=request.metadata or {},
-                    )
-                    return
-                if not is_team_control_continuation(request, inputs.get("query")):
-                    try:
-                        request_mcp = await session_adapter.register_request_scoped_office_claw_mcp(request)
-                    except McpRegistryChatError as mcp_err:
-                        yield AgentResponseChunk(
-                            request_id=request.request_id,
-                            channel_id=request.channel_id,
-                            payload={"event_type": "chat.error", "error": str(mcp_err)},
-                            is_complete=True,
-                            metadata=request.metadata or {},
-                        )
-                        return
-                with bind_active_office_claw_mcp_tools(
-                    request_mcp.tool_ids if request_mcp is not None else ()
-                ):
-                    async for chunk in session_adapter.process_message_stream_impl(request, inputs):
-                        yield chunk
-                return
-            finally:
-                _LLM_TRACE_SESSION_ID.reset(_early_trace_sid)
-                reset_log_session_id(_early_log_sid)
-                _LLM_TRACE_REQUEST_ID.reset(_early_trace_rid)
-                _LLM_TRACE_ITERATION.reset(_early_trace_iter)
-                _LLM_TRACE_MODEL_NAME.reset(_early_trace_model)
                 try:
-                    await session_adapter.cleanup_request_scoped_office_claw_mcp(request_mcp)
+                    # Session preparation can yield while cancellation begins.
+                    stopping_error = await get_team_stopping_error(request, inputs.get("query"))
+                    if stopping_error is not None:
+                        terminal_chunks.append(AgentResponseChunk(
+                            request_id=request.request_id, channel_id=request.channel_id,
+                            payload=stopping_error, is_complete=True, metadata=request.metadata or {},
+                        ))
+                    else:
+                        try:
+                            if not is_team_control_continuation(request, inputs.get("query")):
+                                request_mcp = await session_adapter.register_request_scoped_office_claw_mcp(request)
+                        except McpRegistryChatError as mcp_err:
+                            terminal_chunks.append(AgentResponseChunk(
+                                request_id=request.request_id,
+                                channel_id=request.channel_id,
+                                payload={"event_type": "chat.error", "error": str(mcp_err)},
+                                is_complete=True,
+                                metadata=request.metadata or {},
+                            ))
+                        else:
+                            with bind_active_office_claw_mcp_tools(
+                                request_mcp.tool_ids if request_mcp is not None else ()
+                            ):
+                                async with aclosing(
+                                    session_adapter.process_message_stream_impl(request, inputs)
+                                ) as stream:
+                                    async for chunk in stream:
+                                        if chunk.is_complete and chunk.request_id == request.request_id:
+                                            terminal_chunks.append(chunk)
+                                        else:
+                                            yield chunk
                 finally:
+                    _LLM_TRACE_SESSION_ID.reset(_early_trace_sid)
+                    reset_log_session_id(_early_log_sid)
+                    _LLM_TRACE_REQUEST_ID.reset(_early_trace_rid)
+                    _LLM_TRACE_ITERATION.reset(_early_trace_iter)
+                    _LLM_TRACE_MODEL_NAME.reset(_early_trace_model)
+                    await session_adapter.cleanup_request_scoped_office_claw_mcp(request_mcp)
+                # The child has finished its steering scope and this request's
+                # MCP resources are released. Unrelated idle-session maintenance
+                # must not delay or invalidate the current request's boundary.
+                for chunk in terminal_chunks:
+                    yield chunk
+            finally:
+                try:
                     await self._evict_idle_session_adapters()
+                except Exception:
+                    logger.warning(
+                        "[JiuWenSwarmDeepAdapter] idle session eviction failed after request: request_id=%s",
+                        request.request_id,
+                        exc_info=True,
+                    )
+            return
 
         if self._deepresearch_rewrite_tx_uncertain:
             yield AgentResponseChunk(
@@ -17763,6 +18416,25 @@ class JiuWenSwarmDeepAdapter:
 
         if self._instance is None:
             raise RuntimeError("JiuWenSwarmDeepAdapter 未初始化，请先调用 create_instance()")
+
+        # 企业 MCP：与 process_message_impl 对齐，每轮 chat 前同步 config 里
+        # 新增/变更的 enabled server（对账基准按配置源分流，见该处注释）；
+        # 失败不阻塞对话，契约见 B_06。
+        try:
+            from jiuwenswarm.common.config_provider import (
+                ConfigSource,
+                apply_enterprise_mcp,
+                resolve_config_source,
+            )
+
+            base = get_config()
+            if resolve_config_source() is ConfigSource.ENTERPRISE:
+                base = apply_enterprise_mcp(base, self._enterprise_config)[0]
+            await self._sync_mcp_servers_for_runtime(base, tag="agent.chat")
+        except Exception as exc:  # noqa: BLE001 — never block the user turn
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] agent.chat MCP sync failed: %s", exc
+            )
 
         # 企业 MCP：按 TTL 重新 list_tools，使会话中途新增的远端工具对本轮可见。
         await self._refresh_stale_mcp_tool_lists()
@@ -17870,6 +18542,7 @@ class JiuWenSwarmDeepAdapter:
                     else None
                 ),
                 params=request.params if isinstance(request.params, dict) else None,
+                request=request,
             )
             set_perf_summary_context(
                 getattr(self, "_request_summary_rail", None),
@@ -18014,7 +18687,6 @@ class JiuWenSwarmDeepAdapter:
                         trusted_dirs=inputs.get("trusted_dirs"),
                         cwd=inputs.get("cwd"),
                         project_dir=inputs.get("project_dir"),
-                        task_name=self._resolve_request_task_name(request, inputs),
                         supports_user_interaction=inputs.get(
                             "supports_user_interaction", True
                         ),
@@ -18440,6 +19112,7 @@ class JiuWenSwarmDeepAdapter:
             workspace_dir=inputs.get("workspace_dir"),
             project_dir=(request.params.get("project_dir") if isinstance(request.params, dict) else None),
             params=request.params if isinstance(request.params, dict) else None,
+            request=request,
         )
         token_cid = None
         token_perm = None
@@ -18458,14 +19131,27 @@ class JiuWenSwarmDeepAdapter:
         _debug_trace_token = None  # reset token for the ContextVar-bound logger
         interaction_stream = None
         interaction_stream_abort = True
+        error_terminal_stop = False
         perf_summary_status = "ok"
         emitted_chat_error = False
         hitl_pending_stream = False
+        # CR-12413-002：ask_user 卡是否仍在等作答。与 hitl_pending_stream
+        # （本轮出过卡，粘性、驱动 invocation_paused 收尾帧）正交：resume
+        # 确认（suppress True→False 跳变）即复位。错误终态停流豁免与 finally
+        # abort 抑制都改用它——resume 后的错误终态帧必须停流终止 run
+        # （#8387 锁泄漏），而卡在飞时 abort 必须抑制。不能用
+        # suppress_stream_after_hitl 判定：卡片 yield 在其置位之前，
+        # GeneratorExit 打在卡片 yield 点时 finally 看到 False → abort 误清
+        # 中断，破坏 HITL 暂停保留。
+        awaiting_hitl_answer = False
         try:
             self._runtime_cron_tool_context.remember_current_binding()
             token_cid = TOOL_PERMISSION_CHANNEL_ID.set((request.channel_id or "").strip())
             token_perm = setup_permission_context(request)
-            token_perm_sid = setup_permissions_session_scope(session_id)
+            token_perm_sid = setup_permissions_session_scope(
+                session_id,
+                sessions_root=_permissions_sessions_dir_for_request(request),
+            )
             self._remember_permission_routing(request=request)
             if not is_enterprise():
                 self._refresh_standard_agent_permissions_body(request)
@@ -18541,7 +19227,6 @@ class JiuWenSwarmDeepAdapter:
                     cwd=inputs.get("cwd"),
                     workspace=inputs.get("workspace_dir"),
                     project_dir=inputs.get("project_dir"),
-                    task_name=self._resolve_request_task_name(request, inputs),
                     supports_user_interaction=inputs.get(
                         "supports_user_interaction", True
                     ),
@@ -18749,10 +19434,18 @@ class JiuWenSwarmDeepAdapter:
                     payload={"event_type": "runtime.accepted", "request_id": rid},
                     is_complete=False,
                 )
+                # Input accepted but the output lease belongs to another
+                # stream: this frame ends only the current request and must
+                # not claim the invocation terminal state, otherwise upstream
+                # treats the still-running segment as completed.
                 yield AgentResponseChunk(
                     request_id=rid,
                     channel_id=cid,
-                    payload=None,
+                    payload={
+                        "event_type": "chat.invocation_ack",
+                        "ack_only": True,
+                        "accepted_request_id": rid,
+                    },
                     is_complete=True,
                 )
 
@@ -18939,10 +19632,28 @@ class JiuWenSwarmDeepAdapter:
             run_failure: tuple[str, str] | None = None
             emitted_chat_error = False
             demoted_final_after_error_count = 0
+            # TurnFinalizerRail 的 turn.complete 相对 answer 帧的先后不固定（钩子
+            # 可能先于 answer 写入；原生交互输出流里钩子在流结束后触发，排在 answer
+            # 之后）。契约要求它排在本回合终态帧之后：先到的暂存，终态帧出站时紧跟
+            # 其后转发；后到的直接转发。至多一帧（S3 §5.2 / J12）。
+            pending_turn_complete: dict[str, Any] | None = None
+
+            def _terminal_payloads(terminal: dict[str, Any]) -> list[dict[str, Any]]:
+                nonlocal pending_turn_complete
+                if (
+                    pending_turn_complete is None
+                    or terminal.get("event_type") not in _TURN_TERMINAL_EVENT_TYPES
+                ):
+                    return [terminal]
+                outgoing = [terminal, note_chat_payload(pending_turn_complete)]
+                pending_turn_complete = None
+                return outgoing
             # HITL 暂停标志：本轮有 ask_user 卡片发出时置位，收尾据此发
             # chat.invocation_paused 终结帧（而非普通完成帧），避免前端把"等待用户
             # 输入"误判为"任务完成"。镜像 vendor(clowder-ai) 的 _detect_hitl_pause。
             hitl_pending_stream = False
+            # awaiting_hitl_answer 同点初始化（见函数头注释：resume 跳变复位）。
+            awaiting_hitl_answer = False
             # HITL 检测到 ask_user 后，跳过后续所有 chunk（chat.final / chat.delta /
             # chat.reasoning 等），由循环后的 chat.invocation_paused 终结帧收尾。
             # 镜像 enterprise_dev 的 suppress_stream_after_hitl 机制。
@@ -19006,11 +19717,21 @@ class JiuWenSwarmDeepAdapter:
                 # so new SDK frames cannot re-hang the stream.
                 # Only suppress is cleared (resume forwarding); hitl_pending_stream
                 # stays True to drive the chat.invocation_paused end-frame.
+                _suppress_before_clear = suppress_stream_after_hitl
                 suppress_stream_after_hitl, _skip = _apply_hitl_suppress_clear(
                     chunk,
                     suppress_stream_after_hitl=suppress_stream_after_hitl,
                     request_id=rid,
                 )
+                if _suppress_before_clear and not suppress_stream_after_hitl:
+                    # CR-12413-002：suppress True→False 跳变 = resume 已确认
+                    # （协议化信号或首个非噪声 chunk），作答已受理、重放开始。
+                    # awaiting_hitl_answer 就地复位——续跑后的错误终态帧不再
+                    # 享受 HITL 豁免（否则停流被豁免 + finally abort 被同一
+                    # 标记抑制，#8387 锁泄漏在 HITL 续跑路径原样重现）。
+                    # hitl_pending_stream 保持粘性（invocation_paused 收尾帧
+                    # 语义，见上方注释）。
+                    awaiting_hitl_answer = False
                 if _skip:
                     continue
                 # First chunk handed back by the runner: records the time to
@@ -19065,6 +19786,8 @@ class JiuWenSwarmDeepAdapter:
                             continue
                         if _is_ask_user_payload(parsed):
                             hitl_pending_stream = True
+                            # 卡片 yield 前置位（GeneratorExit 安全，见函数头注释）。
+                            awaiting_hitl_answer = True
                             await self._commit_hitl_pause_before_card(session_id, rid)
                         if accumulated_text:
                             yield AgentResponseChunk(
@@ -19089,12 +19812,30 @@ class JiuWenSwarmDeepAdapter:
                             self._stream_content_run_kind = None
                         if parsed.get("event_type") == "chat.error":
                             emitted_chat_error = True
-                        yield AgentResponseChunk(
-                            request_id=rid,
-                            channel_id=cid,
-                            payload=note_chat_payload(parsed),
-                            is_complete=False,
-                        )
+                        for _payload in _terminal_payloads(note_chat_payload(parsed)):
+                            yield AgentResponseChunk(
+                                request_id=rid,
+                                channel_id=cid,
+                                payload=_payload,
+                                is_complete=False,
+                            )
+                        if _is_request_terminal_error_frame(
+                            parsed,
+                            raw_payload=getattr(chunk, "payload", chunk),
+                        ) and not awaiting_hitl_answer:
+                            # ⑨ 错误终态默认停：错误帧出站即
+                            # 请求级终态，停止消费；finally close(abort_active_round=True)
+                            # 终止错误帧后仍续跑的 run，外层随之释放请求级 MCP 生命周期锁。
+                            # 豁免：HITL 卡在飞等作答（awaiting_hitl_answer，
+                            # resume 确认后复位——续跑后的错误帧不再豁免）；子流
+                            # 镜像帧已在 helper 内排除（父轮未终结）。
+                            error_terminal_stop = True
+                            logger.info(
+                                "[error-terminal-stop] request_id=%s stopped consuming "
+                                "after terminal error frame; round will abort on close",
+                                rid,
+                            )
+                            break
                         if hitl_pending_stream:
                             suppress_stream_after_hitl = True
                             continue
@@ -19284,17 +20025,36 @@ class JiuWenSwarmDeepAdapter:
                                 continue
                             if _is_ask_user_payload(parsed):
                                 hitl_pending_stream = True
+                                # 卡片 yield 前置位（GeneratorExit 安全，见函数头注释）。
+                                awaiting_hitl_answer = True
                                 await self._commit_hitl_pause_before_card(session_id, rid)
                             if parsed.get("event_type") == "chat.final":
                                 self._stream_content_run_kind = None
                             if parsed.get("event_type") == "chat.error":
                                 emitted_chat_error = True
-                            yield AgentResponseChunk(
-                                request_id=rid,
-                                channel_id=cid,
-                                payload=note_chat_payload(parsed),
-                                is_complete=False,
-                            )
+                            for _payload in _terminal_payloads(note_chat_payload(parsed)):
+                                yield AgentResponseChunk(
+                                    request_id=rid,
+                                    channel_id=cid,
+                                    payload=_payload,
+                                    is_complete=False,
+                                )
+                            if _is_request_terminal_error_frame(
+                                parsed,
+                                raw_payload=getattr(chunk, "payload", chunk),
+                            ) and not awaiting_hitl_answer:
+                                # ⑨ 错误终态默认停：错误帧出站即
+                                # 请求级终态，停止消费；finally close(abort_active_round=True)
+                                # 终止错误帧后仍续跑的 run，外层随之释放请求级 MCP 锁。
+                                # 豁免：HITL 卡在飞等作答（awaiting_hitl_answer，
+                                # resume 确认后复位）；子流镜像帧已在 helper 内排除。
+                                error_terminal_stop = True
+                                logger.info(
+                                    "[error-terminal-stop] request_id=%s stopped consuming "
+                                    "after terminal error frame; round will abort on close",
+                                    rid,
+                                )
+                                break
                             if hitl_pending_stream:
                                 suppress_stream_after_hitl = True
                                 continue
@@ -19327,17 +20087,36 @@ class JiuWenSwarmDeepAdapter:
                             continue
                         if _is_ask_user_payload(parsed):
                             hitl_pending_stream = True
+                            # 卡片 yield 前置位（GeneratorExit 安全，见函数头注释）。
+                            awaiting_hitl_answer = True
                             await self._commit_hitl_pause_before_card(session_id, rid)
                         if parsed.get("event_type") == "chat.final":
                             self._stream_content_run_kind = None
                         if parsed.get("event_type") == "chat.error":
                             emitted_chat_error = True
-                        yield AgentResponseChunk(
-                            request_id=rid,
-                            channel_id=cid,
-                            payload=note_chat_payload(parsed),
-                            is_complete=False,
-                        )
+                        for _payload in _terminal_payloads(note_chat_payload(parsed)):
+                            yield AgentResponseChunk(
+                                request_id=rid,
+                                channel_id=cid,
+                                payload=_payload,
+                                is_complete=False,
+                            )
+                        if _is_request_terminal_error_frame(
+                            parsed,
+                            raw_payload=getattr(chunk, "payload", chunk),
+                        ) and not awaiting_hitl_answer:
+                            # ⑨ 错误终态默认停：错误帧出站即
+                            # 请求级终态，停止消费；finally close(abort_active_round=True)
+                            # 终止错误帧后仍续跑的 run，外层随之释放请求级 MCP 锁。
+                            # 豁免：HITL 卡在飞等作答（awaiting_hitl_answer，
+                            # resume 确认后复位）；子流镜像帧已在 helper 内排除。
+                            error_terminal_stop = True
+                            logger.info(
+                                "[error-terminal-stop] request_id=%s stopped consuming "
+                                "after terminal error frame; round will abort on close",
+                                rid,
+                            )
+                            break
                         if hitl_pending_stream:
                             suppress_stream_after_hitl = True
                             continue
@@ -19379,6 +20158,13 @@ class JiuWenSwarmDeepAdapter:
                     _parent_session_id=session_id,
                 )
                 parsed = self._adapt_goal_intermediate_final(parsed)
+                if (
+                    isinstance(parsed, dict)
+                    and parsed.get("event_type") == TURN_COMPLETE_STREAM_TYPE
+                ):
+                    # 终态帧先于 answer 到达：暂存，待本回合 chat.final / 错误终态出站后再发。
+                    pending_turn_complete = parsed
+                    continue
                 if parsed is not None:
                     self._fill_reasoning_only_empty_final_if_needed(
                         parsed,
@@ -19402,20 +20188,76 @@ class JiuWenSwarmDeepAdapter:
                         continue
                     if _is_ask_user_payload(parsed):
                         hitl_pending_stream = True
+                        # 卡片 yield 前置位（GeneratorExit 安全，见函数头注释）。
+                        awaiting_hitl_answer = True
                         await self._commit_hitl_pause_before_card(session_id, rid)
                     if parsed.get("event_type") == "chat.final":
                         self._stream_content_run_kind = None
                     if parsed.get("event_type") == "chat.error":
                         emitted_chat_error = True
-                    yield AgentResponseChunk(
-                        request_id=rid,
-                        channel_id=cid,
-                        payload=note_chat_payload(parsed),
-                        is_complete=False,
-                    )
+                    for _payload in _terminal_payloads(note_chat_payload(parsed)):
+                        yield AgentResponseChunk(
+                            request_id=rid,
+                            channel_id=cid,
+                            payload=_payload,
+                            is_complete=False,
+                        )
+                    if _is_request_terminal_error_frame(
+                        parsed,
+                        raw_payload=getattr(chunk, "payload", chunk),
+                    ) and not awaiting_hitl_answer:
+                        # ⑨ 错误终态默认停：错误帧出站即
+                        # 请求级终态，停止消费；finally close(abort_active_round=True)
+                        # 终止错误帧后仍续跑的 run，外层随之释放请求级 MCP 锁。
+                        # 豁免：HITL 卡在飞等作答（awaiting_hitl_answer，
+                        # resume 确认后复位）；子流镜像帧已在 helper 内排除。
+                        error_terminal_stop = True
+                        logger.info(
+                            "[error-terminal-stop] request_id=%s stopped consuming "
+                            "after terminal error frame; round will abort on close",
+                            rid,
+                        )
+                        break
                     if hitl_pending_stream:
                         suppress_stream_after_hitl = True
                         continue
+
+            # ⑨-2 错误终态停流不丢回合收尾钩子帧：turn.complete 由
+            # TurnFinalizerRail 在本轮收尾写入，可能紧跟错误帧到达（错误帧
+            # 先于钩子帧的到达顺序）。break 停流后给一个有界排空窗口，只捞
+            # turn.complete（终态已出，由下方流末补发段排在错误终态之后
+            # 出站，维持 S3 §5.2 / J12 的帧序契约）；其余残余帧照旧丢弃。
+            # 窗口无论以何种方式关闭（捞到钩子帧 / 流自然结束 / 超时），
+            # finally 的 abort 关流语义不变——复活续轮的新 chunk 在秒级之后
+            # 才到达，窗口远小于它，锁释放路径（B_17）不受影响。
+            if error_terminal_stop and pending_turn_complete is None:
+                try:
+                    async with asyncio.timeout(
+                        _ERROR_TERMINAL_TURN_COMPLETE_DRAIN_SECONDS
+                    ):
+                        async for drain_chunk in interaction_stream:
+                            drain_parsed = _parse_stream_chunk(
+                                drain_chunk,
+                                _parent_session_id=session_id,
+                            )
+                            if (
+                                isinstance(drain_parsed, dict)
+                                and drain_parsed.get("event_type")
+                                == TURN_COMPLETE_STREAM_TYPE
+                            ):
+                                pending_turn_complete = drain_parsed
+                                logger.info(
+                                    "[error-terminal-stop] request_id=%s caught "
+                                    "turn.complete in drain window",
+                                    rid,
+                                )
+                                break
+                except TimeoutError:
+                    logger.info(
+                        "[error-terminal-stop] request_id=%s turn.complete drain "
+                        "window timed out; residual frames dropped",
+                        rid,
+                    )
 
             if run_failure is not None and not emitted_chat_error:
                 error_type, error_message = run_failure
@@ -19423,12 +20265,13 @@ class JiuWenSwarmDeepAdapter:
                 # 裸 chat.error 丢结构化错误码、前端落到 unknown / OA.05000090。
                 error_event = build_chat_error_event({}, error_message)
                 error_event["error_type"] = error_type
-                yield AgentResponseChunk(
-                    request_id=rid,
-                    channel_id=cid,
-                    payload=note_chat_payload(error_event),
-                    is_complete=False,
-                )
+                for _payload in _terminal_payloads(note_chat_payload(error_event)):
+                    yield AgentResponseChunk(
+                        request_id=rid,
+                        channel_id=cid,
+                        payload=_payload,
+                        is_complete=False,
+                    )
                 emitted_chat_error = True
 
             # 守卫用 suppress_stream_after_hitl（当前是否处于 HITL 抑制中）：
@@ -19455,12 +20298,13 @@ class JiuWenSwarmDeepAdapter:
                         "content": accumulated_text,
                     }
                     self._stream_content_run_kind = None
-                yield AgentResponseChunk(
-                    request_id=rid,
-                    channel_id=cid,
-                    payload=note_chat_payload(flush_payload),
-                    is_complete=False,
-                )
+                for _payload in _terminal_payloads(note_chat_payload(flush_payload)):
+                    yield AgentResponseChunk(
+                        request_id=rid,
+                        channel_id=cid,
+                        payload=_payload,
+                        is_complete=False,
+                    )
             if accumulated_reasoning and not suppress_stream_after_hitl:
                 yield AgentResponseChunk(
                     request_id=rid,
@@ -19514,13 +20358,25 @@ class JiuWenSwarmDeepAdapter:
                     # cron_* which needs final as history/live fallback.
                     if not preserve_cron_final:
                         fallback_content = ""
+                for _payload in _terminal_payloads(note_chat_payload({
+                    "event_type": "chat.final",
+                    "content": fallback_content,
+                })):
+                    yield AgentResponseChunk(
+                        request_id=rid,
+                        channel_id=cid,
+                        payload=_payload,
+                        is_complete=False,
+                    )
+
+            # 终态帧先于 turn.complete 出站时（如模型调用失败的 task_failed 错误帧
+            # 写在钩子之前），暂存帧没赶上终态帧：流末补发，仍位于错误终态之后。
+            # HITL 暂停（suppress 未清除）不出：回合未结束。
+            if pending_turn_complete is not None and not suppress_stream_after_hitl:
                 yield AgentResponseChunk(
                     request_id=rid,
                     channel_id=cid,
-                    payload=note_chat_payload({
-                        "event_type": "chat.final",
-                        "content": fallback_content,
-                    }),
+                    payload=note_chat_payload(pending_turn_complete),
                     is_complete=False,
                 )
 
@@ -19541,7 +20397,12 @@ class JiuWenSwarmDeepAdapter:
                     )
                 else:
                     _debug_logger.end_run(status="ok")
-            interaction_stream_abort = False
+            # ⑨ 错误终态停流保持 abort=True：finally 的
+            # close(abort_active_round=True) 负责终止错误帧出站后仍续跑的 run
+            # （软停恢复耗尽路径 run 不会自然结束）；正常完成才复位。HITL 暂停
+            # 分支在 CancelledError 内自行复位，不受此处影响。
+            if not error_terminal_stop:
+                interaction_stream_abort = False
         except asyncio.CancelledError:
             if hitl_pending_stream:
                 # 调度器读到审批卡后会断开自己的流。这不是用户取消：
@@ -19580,13 +20441,23 @@ class JiuWenSwarmDeepAdapter:
         except Exception as exc:
             perf_summary_status = "error"
             logger.exception("[JiuWenSwarmDeepAdapter] 流式任务异常: %s", exc)
+            if _is_cross_loop_error(exc):
+                # Every retry on this DeepAgent would hit the same bound object;
+                # let the parent rebuild this session child on the next request.
+                self._event_loop_poisoned = True
+                logger.error(
+                    "[JiuWenSwarmDeepAdapter] session adapter marked for rebuild after "
+                    "cross-loop error: session_id=%s request_id=%s",
+                    session_id,
+                    rid,
+                )
             if _debug_logger is not None:
                 _debug_logger.end_run(status="error", error=exc)
             self._revoke_main_skill_authorization(
                 session_id,
                 reason="task_error",
             )
-            error_event = build_chat_error_event({}, str(exc))
+            error_event = build_chat_error_event(exc, str(exc))
             error_event["error_type"] = type(exc).__name__
             yield AgentResponseChunk(
                 request_id=rid,
@@ -19604,10 +20475,16 @@ class JiuWenSwarmDeepAdapter:
                     # 审批卡已发出后，调度器 aclose 会以 GeneratorExit 收流，
                     # 不一定进 CancelledError 分支。这里必须保留暂停，否则
                     # abort 清掉中断，后面的 checkpoint 还会把落盘盖成“无暂停”。
+                    # CR-12413-002：改用 awaiting_hitl_answer（卡在飞等作答）
+                    # 而非粘性的 hitl_pending_stream——ask_user 作答复跑后
+                    # 中断已消，round 错误终态时 abort 必须放行终止续跑中的
+                    # run（释放会话 MCP 生命周期锁）；GeneratorExit 打在卡片
+                    # yield 点时 suppress 尚未置位，也只有本标志能正确抑制
+                    # abort（卡片 yield 前置位）。
                     abort_active_round = bool(interaction_stream_abort) and not bool(
-                        hitl_pending_stream
+                        awaiting_hitl_answer
                     )
-                    if hitl_pending_stream and interaction_stream_abort:
+                    if awaiting_hitl_answer and interaction_stream_abort:
                         logger.info(
                             "[JiuWenSwarmDeepAdapter] keep tool interrupt on stream close: "
                             "request_id=%s session_id=%s",
@@ -20018,6 +20895,10 @@ class JiuWenSwarmDeepAdapter:
                 card_id,
                 exc_info=True,
             )
+
+    def mark_interrupt_resumed_inmemory(self, *, source: str = "") -> None:
+        """Public phase-mark entry for peers (root adapter -> session adapter)."""
+        self._mark_interrupt_resumed_inmemory(source=source)
 
     def _mark_interrupt_resumed_inmemory(self, *, source: str = "") -> None:
         """应答受理并进入重放（RESUME_SIGNAL 到达）：相位 → resumed。

@@ -130,6 +130,8 @@ class McpRegistrySettings:
     worker_idle_ttl_s: float = 600.0
     scan_fail_threshold: int = 3
     worker_group_size: int = 2
+    # chat 快照对在途注册的等待上限；0 关闭等待（回到立即 fail-closed）。
+    chat_pending_add_wait_s: float = 5.0
 
 
 @dataclass(frozen=True)
@@ -200,12 +202,14 @@ def get_mcp_registry_settings() -> McpRegistrySettings:
     ttl = max(1.0, _num("MCP_REGISTRY_WORKER_IDLE_TTL_S", "worker_idle_ttl_s", 600.0))
     fail_n = max(1, int(_num("MCP_REGISTRY_SCAN_FAIL_THRESHOLD", "scan_fail_threshold", 3.0, as_int=True)))
     group_size = max(1, int(_num("MCP_REGISTRY_WORKER_GROUP_SIZE", "worker_group_size", 2.0, as_int=True)))
+    pending_wait = max(0.0, _num("MCP_REGISTRY_CHAT_PENDING_ADD_WAIT_S", "chat_pending_add_wait_s", 5.0))
     return McpRegistrySettings(
         worker_group_size=group_size,
         scan_interval_s=interval,
         scan_concurrency=concurrency,
         worker_idle_ttl_s=ttl,
         scan_fail_threshold=fail_n,
+        chat_pending_add_wait_s=pending_wait,
     )
 
 
@@ -572,6 +576,9 @@ def redact_mcp_config(config: Mapping[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for key, value in dict(config or {}).items():
         key_l = str(key).lower()
+        if key_l == "auth":
+            out[key] = "***"
+            continue
         if key_l in {"auth_headers", "auth_query_params"} and isinstance(value, dict):
             out[key] = {str(k): "***" for k in value}
             continue
@@ -814,6 +821,11 @@ class McpServerRegistry:
         self._lock = asyncio.Lock()
         self._registry: dict[str, McpServerEntry] = {}
         self._cache: dict[str, CachedServerRecord] = {}
+        # 注册在途计数（name -> 在途注册批次数）。新进程刚起时 chat.send 可能与
+        # mcp.server.add 并发（注册含工具发现，秒级），snapshot_for_chat 借此对
+        # 在途注册做有界等待，避免把竞态误判成 unknown mcp server 直接整轮失败。
+        # 用计数而非布尔/时刻：并发重复 add 同名时按引用递减，先结束的一方不清掉他方在途标记。
+        self._pending_adds: dict[str, int] = {}
         self.worker_pool = GlobalMcpWorkerPool()
         self.worker_pool.on_worker_event = self._schedule_worker_rescan
         self._rescans: dict[str, asyncio.Task[dict[str, Any]]] = {}
@@ -848,6 +860,7 @@ class McpServerRegistry:
                 results[index] = {"name": name, "ok": False, "error": "already exists"}
                 continue
             pending.add(name)
+            self._pending_adds[name] = self._pending_adds.get(name, 0) + 1
             to_scan.append((index, name, config, declaration, scan_params))
 
         sem = asyncio.Semaphore(self.settings.scan_concurrency)
@@ -895,10 +908,20 @@ class McpServerRegistry:
                 }
 
         if to_scan:
-            scanned = await asyncio.gather(
-                *[_scan_and_commit(n, c, d, s) for _, n, c, d, s in to_scan],
-                return_exceptions=True,
-            )
+            try:
+                scanned = await asyncio.gather(
+                    *[_scan_and_commit(n, c, d, s) for _, n, c, d, s in to_scan],
+                    return_exceptions=True,
+                )
+            finally:
+                # 无论成败（含取消）都按计数递减清理，避免悬挂的 pending 拖住 chat 等待；
+                # 并发重复 add 同名时只减自己那份，不影响其他仍在途的登记。
+                for _, name, *_ in to_scan:
+                    remaining = self._pending_adds.get(name, 0) - 1
+                    if remaining > 0:
+                        self._pending_adds[name] = remaining
+                    else:
+                        self._pending_adds.pop(name, None)
             for (index, name, *_), item in zip(to_scan, scanned):
                 if isinstance(item, dict):
                     results[index] = item
@@ -1197,27 +1220,41 @@ class McpServerRegistry:
     async def snapshot_for_chat(
         self, names: list[str]
     ) -> list[tuple[str, list[dict[str, Any]], dict[str, Any]]]:
-        """按名称读取工具快照。缺省/停用抛错。无 IO。"""
+        """按名称读取工具快照。缺省/停用抛错。无网络 IO。
 
-        snapshots: list[tuple[str, list[dict[str, Any]], dict[str, Any]]] = []
-        unknown: list[str] = []
-        disabled: list[str] = []
-        async with self._lock:
-            for raw in names:
-                name = str(raw or "").strip()
-                if not name:
-                    continue
-                entry = self._registry.get(name)
-                cached = self._cache.get(name)
-                if entry is None or cached is None:
-                    unknown.append(name)
-                    continue
-                if not entry.enabled:
-                    disabled.append(name)
-                    continue
-                snapshots.append(
-                    (name, copy.deepcopy(cached.tools), copy.deepcopy(cached.connect_params))
-                )
+        未知名字若已有注册在途（新进程刚起、chat 与 mcp.server.add 并发），
+        先在 ``chat_pending_add_wait_s`` 上限内有界等待其提交再判定；没有在途
+        注册的未知名字照旧立即抛错，撤销/停用语义不受等待拖累。
+        """
+
+        wait_s = max(0.0, float(self.settings.chat_pending_add_wait_s))
+        deadline = time.monotonic() + wait_s
+        while True:
+            snapshots: list[tuple[str, list[dict[str, Any]], dict[str, Any]]] = []
+            unknown: list[str] = []
+            disabled: list[str] = []
+            async with self._lock:
+                for raw in names:
+                    name = str(raw or "").strip()
+                    if not name:
+                        continue
+                    entry = self._registry.get(name)
+                    cached = self._cache.get(name)
+                    if entry is None or cached is None:
+                        unknown.append(name)
+                        continue
+                    if not entry.enabled:
+                        disabled.append(name)
+                        continue
+                    snapshots.append(
+                        (name, copy.deepcopy(cached.tools), copy.deepcopy(cached.connect_params))
+                    )
+            if not unknown:
+                break
+            waiting = [n for n in unknown if n in self._pending_adds]
+            if not waiting or wait_s <= 0.0 or time.monotonic() >= deadline:
+                break
+            await asyncio.sleep(min(0.1, deadline - time.monotonic()))
         if unknown:
             raise UnknownMcpServerError(unknown)
         if disabled:

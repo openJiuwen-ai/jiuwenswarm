@@ -61,6 +61,8 @@ class _RuntimeCronContextTokens:
     send_file: Token | None = None
     resource_id: Token[str] | None = None
     a2a_policy_id: Token[str] | None = None
+    # 回合级终态 rail 的请求级注入（request_id / params.is_supplement）。
+    turn_finalizer: Token | None = None
 
 
 def get_runtime_tool_session_id() -> str | None:

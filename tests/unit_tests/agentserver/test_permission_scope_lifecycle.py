@@ -262,6 +262,42 @@ def test_enterprise_persist_without_session_returns_failure_and_does_not_write(
     )
 
 
+def test_permission_rail_binds_tenant_sessions_root_provider(tmp_path, monkeypatch) -> None:
+    """共享 rail 的宿主回调应使用当前适配器的可信租户根。"""
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
+        JiuWenSwarmDeepAdapter,
+    )
+
+    captured = {}
+
+    class _Options:
+        def __init__(self, **kwargs):
+            self.resolve_sessions_dir = kwargs["resolve_sessions_dir"]
+
+    def _capture(*args, **kwargs):
+        captured["resolve_sessions_dir"] = kwargs["options"].resolve_sessions_dir
+        return object()
+
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter._model = None
+    adapter._agent_permissions_body = None
+    adapter._permission_routing = {}
+    adapter._permission_workspace_dir = lambda: None
+    adapter._user_workspace_dir = tmp_path / "tenant-root"
+    module_globals = JiuWenSwarmDeepAdapter._build_permission_rail_for_agent.__globals__
+    original_builder = module_globals["build_permission_rail"]
+    original_options = module_globals["PermissionRailBuildOptions"]
+    module_globals["build_permission_rail"] = _capture
+    module_globals["PermissionRailBuildOptions"] = _Options
+    try:
+        adapter._build_permission_rail_for_agent({})
+    finally:
+        module_globals["build_permission_rail"] = original_builder
+        module_globals["PermissionRailBuildOptions"] = original_options
+
+    assert captured["resolve_sessions_dir"]() == tmp_path / "tenant-root" / "agent" / "sessions"
+
+
 def test_adapter_request_preparation_updates_user_key_without_session_lease(tmp_path):
     from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
         JiuWenSwarmDeepAdapter,

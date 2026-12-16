@@ -31,12 +31,22 @@ def timings(monkeypatch):
 
 
 def test_timing_logs_are_explicit_opt_in(monkeypatch):
+    monkeypatch.delenv("PERF_TIMING_LOGS_ENABLED", raising=False)
     monkeypatch.setattr("jiuwenswarm.common.config.get_config", lambda: {})
     assert not load_perf_summary_config().timing_logs_enabled
     monkeypatch.setattr(
         "jiuwenswarm.common.config.get_config", lambda: {"perf": {"timing_logs": {"enabled": True}}},
     )
     assert load_perf_summary_config().timing_logs_enabled
+
+
+@pytest.mark.parametrize("env_value,yaml_value,expected", [("true", False, True), ("false", True, False)])
+def test_timing_env_overrides_yaml(monkeypatch, env_value, yaml_value, expected):
+    monkeypatch.setenv("PERF_TIMING_LOGS_ENABLED", env_value)
+    monkeypatch.setattr(
+        "jiuwenswarm.common.config.get_config", lambda: {"perf": {"timing_logs": {"enabled": yaml_value}}},
+    )
+    assert load_perf_summary_config().timing_logs_enabled is expected
 
 
 def test_collector_fields_take_precedence_over_call_metadata(timings, monkeypatch):

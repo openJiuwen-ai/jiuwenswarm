@@ -43,6 +43,17 @@ E2A_LEGACY_AGENT_REQUEST_KEY = "legacy_agent_request"
 MAX_LEGACY_AGENT_REQUEST_JSON_BYTES = 512_000
 
 
+def is_ack_only_body(body: Any) -> bool:
+    """ACK-only 受理帧：E2A 层非终态，但本请求的传输流到此结束。
+
+    消费端（ACP/CLI、facade 哨兵判定）据此完成"本次请求"的收口，而不是把
+    它当成 invocation 终态或业务事件。
+    """
+    if not isinstance(body, dict):
+        return False
+    return body.get("ack_only") is True or body.get("event_type") == "chat.invocation_ack"
+
+
 def message_to_legacy_agent_dict(msg: "Message") -> dict[str, Any]:
     """从 Message 生成与历史 WebSocket 一致的 dict（用于兜底 legacy_agent_request）。"""
     rm = msg.req_method
@@ -418,6 +429,33 @@ def e2a_response_from_agent_chunk(
             metadata=_chunk_metadata,
         )
 
+    # ACK-only 派发：输入已受理，输出租约仍在另一条流上。此帧只结束本次
+    # 请求，不得声明 invocation 终态。
+    if chunk.is_complete and is_ack_only_body(pl):
+        return E2AResponse(
+            protocol_version=E2A_PROTOCOL_VERSION,
+            response_id=response_id,
+            request_id=chunk.request_id,
+            sequence=sequence,
+            is_final=False,
+            status=E2A_RESPONSE_STATUS_IN_PROGRESS,
+            response_kind=E2A_RESPONSE_KIND_E2A_CHUNK,
+            timestamp=ts,
+            provenance=prov,
+            body={
+                "delta_kind": "custom",
+                "delta": pl,
+                "event_type": "chat.invocation_ack",
+                "ack_only": True,
+                "accepted_request_id": pl.get("accepted_request_id"),
+            },
+            channel=chunk.channel_id or None,
+            identity_origin=IdentityOrigin.AGENT,
+            is_stream=is_stream,
+            agent_ref=_chunk_agent_ref,
+            metadata=_chunk_metadata,
+        )
+
     if chunk.is_complete:
         return E2AResponse(
             protocol_version=E2A_PROTOCOL_VERSION,
@@ -541,9 +579,15 @@ def e2a_response_to_agent_response(e2a: E2AResponse) -> "AgentResponse":
     )
 
 
-def _is_hitl_stream_terminal_body(body: dict[str, Any]) -> bool:
-    """HITL 暂停帧：Agent 以 is_final=False 下发，但 Gateway 流式会话应在此结束。"""
+def _is_stream_transport_terminal_body(body: dict[str, Any]) -> bool:
+    """E2A 层非终态、但传输流应在此结束的帧。
+
+    HITL 暂停与 ACK-only 受理都满足"本段结束、invocation 未结束"：前者等用户
+    输入，后者输出租约在别的流上。传输层要关流，否则消费端会一直等下一帧。
+    """
     if body.get("awaiting_user_input") is True:
+        return True
+    if is_ack_only_body(body):
         return True
     return body.get("event_type") == "chat.invocation_paused"
 
@@ -605,7 +649,7 @@ def e2a_response_to_agent_chunk(e2a: E2AResponse) -> "AgentResponseChunk":
         et = body.get("event_type")
         delta = body.get("delta")
         sct_in = body.get("source_chunk_type")
-        hitl_terminal = _is_hitl_stream_terminal_body(body)
+        transport_terminal = _is_stream_transport_terminal_body(body)
 
         if et == "chat.delta" or dk in ("text", "reasoning"):
             sct = "llm_reasoning" if dk == "reasoning" else sct_in
@@ -626,7 +670,7 @@ def e2a_response_to_agent_chunk(e2a: E2AResponse) -> "AgentResponseChunk":
                 request_id=rid,
                 channel_id=ch,
                 payload=pl,
-                is_complete=hitl_terminal,
+                is_complete=transport_terminal,
             )
 
         if isinstance(delta, dict):
@@ -643,7 +687,7 @@ def e2a_response_to_agent_chunk(e2a: E2AResponse) -> "AgentResponseChunk":
             request_id=rid,
             channel_id=ch,
             payload=pl2,
-            is_complete=hitl_terminal,
+            is_complete=transport_terminal,
         )
 
     if kind == E2A_RESPONSE_KIND_CRON:

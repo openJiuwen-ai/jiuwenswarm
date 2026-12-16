@@ -3,11 +3,9 @@
 """OfficeAceUserProfileRail -- jiuwenswarm product-side rail.
 
 每轮 ``before_model_call`` 从本地缓存读取云端用户画像概览，注入
-``office_ace_user_profile`` prompt 段。缓存文件不存在时同步触发一次拉取
-（带超时，不阻塞对话）。
-
-后台周期任务在 ``init`` 启动、``uninit`` 取消，每 N 分钟拉一次概览，
-原子写缓存（tmp→rename）。
+``office_ace_user_profile`` prompt 段。缓存过期时先用旧内容，拉取在后台完成；
+缓存文件不存在时最多等 1 秒，等不到就本次不注入。空结果按同步周期缓存，
+失败短暂冷却，同一画像身份的并发请求合并；无后台周期任务。
 
 本 rail 住在 jiuwenswarm（非 agent-core），与 ProjectMemoryRail 同构。
 """
@@ -39,7 +37,7 @@ class OfficeAceUserProfileRail(DeepAgentRail):
     """Inject the cloud-side user profile (memory overview) into the system prompt.
 
     Loaded source: ``~/.office-claw/users/<userId>/user-profile.md``, written
-    by :class:`UserProfileFetcher` (on-demand sync fetch in ``before_model_call``
+    by :class:`UserProfileFetcher` (on-demand fetch triggered in ``before_model_call``
     when the local cache is missing or stale).
 
     Priority 130 — higher than ProjectMemoryRail (120), lower than runtime prompt
@@ -63,7 +61,7 @@ class OfficeAceUserProfileRail(DeepAgentRail):
     # ------------------------------------------------------------------
 
     def init(self, agent: "DeepAgent") -> None:
-        """绑定 system_prompt_builder。后台周期拉取由进程级 manager 负责,不在此启动。"""
+        """绑定 system_prompt_builder；画像按需拉取，无后台周期任务。"""
         self._system_prompt_builder = getattr(agent, "system_prompt_builder", None)
         if self._system_prompt_builder is None:
             logger.warning(
@@ -89,14 +87,14 @@ class OfficeAceUserProfileRail(DeepAgentRail):
             return
 
         # 先读本地缓存。缓存新鲜（距上次拉取 < interval）直接用，不拉云端。
-        # 缓存不存在或已过期才同步触发一次拉取（带超时，不阻塞对话）。
+        # 缓存不存在或已过期才触发一次拉取（过期先用旧内容，不存在时限时等待）。
         # 拉取失败/业务态无内容时降级用过期缓存（可能略旧）而非清空，零阻断。
         content = self._fetcher.read_cache()
         if content is None or not self._fetcher.is_cache_fresh():
             stale = content  # 旧缓存（可能为 None），fetch 失败时降级用
             try:
                 content = await asyncio.wait_for(
-                    self._fetcher.fetch_once(),
+                    self._fetcher.fetch_if_needed(),
                     timeout=self._fetcher.config.timeout_seconds,
                 )
             except asyncio.TimeoutError:

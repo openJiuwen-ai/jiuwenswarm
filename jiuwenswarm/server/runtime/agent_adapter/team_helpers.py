@@ -2659,6 +2659,13 @@ async def process_team_message_stream(
             request_metadata.setdefault(
                 "enable_routing", request.params.get("enable_routing") is True
             )
+        # 外部记忆上报键：OfficeAce 记忆 pc-threads/{thread_id}/messages 用业务
+        # 对话 ID（请求顶层属性，由 relay chat.send 透传）。成员 rail 拿不到
+        # adapter 的 session 绑定镜像，随 build_context_seed 带到成员侧，由
+        # swarm.team_external_memory rail 消费；覆盖写——同键不信外部 metadata。
+        request_metadata["thread_id"] = (
+            str(getattr(request, "thread_id", "") or "").strip() or None
+        )
         # 原生图片输入：team 成员拿不到 adapter 的 agent 属性镜像，上传清单要随
         # build context 到成员侧；这里**覆盖写**（同键可能来自请求 metadata，不能
         # 被外部值当成可信清单），空列表即清除上一轮残留。

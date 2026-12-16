@@ -88,7 +88,7 @@ from jiuwenswarm.server.runtime.agent_adapter.sysop_builder import (
     validate_sandbox_files_runtime,
 )
 from jiuwenswarm.server.utils.utils import is_team_params
-from jiuwenswarm.server.context import AgentServerServices, RequestContext
+from jiuwenswarm.server.context import AgentServerServices, RequestContext, StreamTaskEntry
 from jiuwenswarm.server.dispatch import dispatch_to_handler
 from jiuwenswarm.server.transports.push_registry import (
     make_ws_push_subscriber_id,
@@ -174,7 +174,6 @@ from jiuwenswarm.server.personal_context.ws_handler import (
 )
 
 logger = logging.getLogger(__name__)
-
 
 _INTERFACE_DEEP_MODULE = "jiuwenswarm.server.runtime.agent_adapter.interface_deep"
 _startup_warmup_task: asyncio.Task[None] | None = None
@@ -512,7 +511,7 @@ class AgentWebSocketServer:
         # session_id → all live stream tasks. This is host lifecycle tracking
         # for interrupt/connection cleanup only; it never decides interaction
         # output ownership.
-        self._session_stream_tasks: dict[str, dict[asyncio.Task, asyncio.Event]] = {}
+        self._session_stream_tasks: dict[str, dict[asyncio.Task, StreamTaskEntry]] = {}
         # Scheduler service instance (for scheduled auto_harness tasks)
         self._scheduler_service: Optional[AutoHarnessService] = None
         self._scheduler_agent: Any = None
@@ -1412,6 +1411,12 @@ class AgentWebSocketServer:
             await self._agent_manager.cancel_all_inflight_work(reason="[agent server stopping] ")
         except Exception:
             logger.exception("[AgentWebSocketServer] shutdown cancel_all_inflight_work failed")
+        tenant_pool = TenantAgentPool.peek_instance()
+        if tenant_pool is not None:
+            try:
+                await tenant_pool.cancel_all_inflight_work(reason="[agent server stopping] ")
+            except Exception:
+                logger.exception("[AgentWebSocketServer] shutdown tenant checkpoint writers cancel failed")
         await self._stop_scheduler()
         try:
             from jiuwenswarm.agents.harness.team import cancel_all_team_stream_tasks_across_managers
@@ -1439,6 +1444,10 @@ class AgentWebSocketServer:
                 await get_hosting_service().stop()
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[AgentWebSocketServer] im hosting poll stop failed: %s", exc)
+
+        from jiuwenswarm.server.runtime.agent_adapter.deep.checkpoint_db import close_owned_sqlite_checkpointers
+
+        await close_owned_sqlite_checkpointers()
         if not had_server:
             return
         try:

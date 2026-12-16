@@ -1150,49 +1150,20 @@ def _restore_context_processors_kwargs(react_agent: Any) -> dict[str, Any]:
     return {"processors": processors}
 
 
-async def warmup_session_context(
-    *,
-    deep_agent: "DeepAgent",
-    session_id: str,
-    history_before_request_id: str | None = None,
-) -> bool:
-    """Restart-safe restore of context_engine messages from on-disk history.
-
-    对话消息只存在于 context_engine 的进程内存（``_context_pool``），不落
-    checkpointer。server 重启或 session adapter 被空闲驱逐后重建时 pool 为
-    空，而 chat.send 主路径不会把磁盘 history.jsonl 回灌给模型，导致
-    "能看到历史列表但继续对话失忆"。
-
-    在新建 session adapter（``start_interaction`` 之后）调用：若内存 context
-    缺失且磁盘上有历史记录，则将 history 转换为 openjiuwen 消息并灌回
-    context_engine。chat.send 会先落盘当前用户消息再创建 adapter，因此传入
-    ``history_before_request_id`` 时只恢复该请求之前的记录，避免当前消息同时
-    作为历史和实时 query 注入。与 ``rewind_session_context`` 的区别：不改写
-    history、不清理 Session state（agent/workflow 状态已由 checkpointer 在
-    pre_run 恢复）、不强写 checkpointer（消息持久化本就由 history.jsonl 承担）。
-    """
-    react_agent = getattr(deep_agent, "react_agent", None)
-    if react_agent is None:
-        logger.warning("warmup_session_context: no react_agent for %s", session_id)
-        return False
-
-    context_engine = react_agent.context_engine
-    if context_engine.get_context(session_id=session_id) is not None:
-        # 内存上下文已存在（进程未重启 / 已 warmup / rewind 重建过）
-        return True
-
+def _warmup_history_messages(
+    session_id: str, history_before_request_id: str | None,
+) -> tuple[list[Any], int]:
     if not history_exists(session_id):
-        # 全新会话，磁盘无历史，静默跳过
-        return False
+        return [], 0
 
     try:
         history_records = load_history_records(session_id)
     except OSError as exc:
         logger.warning("warmup_session_context: failed to read history for %s: %s", session_id, exc)
-        return False
+        return [], 0
 
     if not isinstance(history_records, list) or not history_records:
-        return False
+        return [], 0
 
     boundary_request_id = str(history_before_request_id or "").strip()
     if boundary_request_id:
@@ -1214,12 +1185,31 @@ async def warmup_session_context(
         logger.info(
             "warmup_session_context: no rebuildable messages in history for %s", session_id
         )
+        return [], 0
+    return context_messages, skipped
+
+
+async def warmup_session_context(
+    *,
+    deep_agent: "DeepAgent",
+    session_id: str,
+    history_before_request_id: str | None = None,
+) -> bool:
+    """Load the checkpointed context or seed an absent one from prior history."""
+    react_agent = getattr(deep_agent, "react_agent", None)
+    if react_agent is None:
+        logger.warning("warmup_session_context: no react_agent for %s", session_id)
         return False
+
+    context_engine = react_agent.context_engine
+    if context_engine.get_context(session_id=session_id) is not None:
+        return True
 
     session = resolve_live_agent_session(deep_agent, session_id)
     temporary_session = session is None
-    if session is None:
-        # 正常调用点（start_interaction 之后）live session 必在；兜底临时 Session。
+    if temporary_session:
+        if not history_exists(session_id):
+            return False
         try:
             from openjiuwen.core.single_agent import create_agent_session
 
@@ -1232,33 +1222,51 @@ async def warmup_session_context(
             return False
 
     try:
-        context = await context_engine.create_context(
-            session=session,
-            history_messages=context_messages,
-            **_restore_context_processors_kwargs(react_agent),
+        get_state = getattr(session, "get_state", None)
+        contexts = get_state("context") if callable(get_state) else None
+        context_id = "default_context_id"
+        processors = _restore_context_processors_kwargs(react_agent)
+        if isinstance(contexts, dict) and context_id in contexts:
+            # A saved empty context is authoritative too, e.g. after rewind.
+            await context_engine.create_context(session=session, **processors)
+            return True
+
+        messages, skipped = _warmup_history_messages(session_id, history_before_request_id)
+        if not messages:
+            return False
+
+        if contexts is None:
+            context = await context_engine.create_context(
+                session=session, history_messages=messages, **processors,
+            )
+        else:
+            # Core's history_messages override expects the context key to
+            # already exist when the session has other saved contexts.
+            context = await context_engine.create_context(session=session, **processors)
+            context.load_state({context_id: {"messages": messages}})
+
+        update_state = getattr(session, "update_state", None)
+        if callable(update_state):
+            update_state({"context": {**(contexts or {}), context_id: context.save_state()}})
+            if temporary_session:
+                # A new live Session reloads the checkpoint even on a context pool hit.
+                await session.commit()
+        _seed_warmup_prompt_tokens(context, session_id, messages)
+        logger.info(
+            "warmup_session_context: session=%s restored context from disk history with %d messages "
+            "(skipped %d streaming/metadata records)",
+            session_id, len(messages), skipped,
         )
+        return True
     except Exception as exc:
-        logger.warning("warmup_session_context: create_context failed for %s: %s", session_id, exc)
+        logger.warning("warmup_session_context: context restore failed for %s: %s", session_id, exc)
         return False
     finally:
         if temporary_session:
             try:
-                await session.post_run()
+                await session.close_stream()
             except Exception as exc:
-                logger.warning(
-                    "warmup_session_context: post_run failed for %s: %s",
-                    session_id,
-                    exc,
-                )
-
-    _seed_warmup_prompt_tokens(context, session_id, context_messages)
-
-    logger.info(
-        "warmup_session_context: session=%s restored context from disk history with %d messages "
-        "(skipped %d streaming/metadata records)",
-        session_id, len(context_messages), skipped,
-    )
-    return True
+                logger.warning("warmup_session_context: close_stream failed for %s: %s", session_id, exc)
 
 
 async def rewind_session_context(

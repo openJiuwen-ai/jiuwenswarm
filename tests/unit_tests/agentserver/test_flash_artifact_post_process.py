@@ -229,7 +229,7 @@ async def test_hello_and_turbo_outer_result_do_not_scan_or_post_process(monkeypa
     rail = next(r for r in rails if isinstance(r, CodingArtifactPostProcessRail))
     detector = Mock(side_effect=AssertionError("must not detect artifacts"))
     monkeypatch.setattr(
-        "jiuwenswarm.agents.harness.code.rails.coding_artifact_post_process_rail.detect_artifact_paths",
+        "jiuwenswarm.agents.harness.code.rails.coding_artifact_post_process_rail.detect_artifact_paths_safe",
         detector,
     )
     ctx = SimpleNamespace(session=SimpleNamespace(get_session_id=lambda: "flash"), inputs=None)

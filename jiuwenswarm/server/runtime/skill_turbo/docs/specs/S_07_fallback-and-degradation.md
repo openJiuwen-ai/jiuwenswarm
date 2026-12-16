@@ -7,8 +7,8 @@
 | 类型 | spec |
 | 编号 / slug | S_07 / fallback-and-degradation |
 | 关联模块 | `jiuwenswarm/server/runtime/skill_turbo/`：fallback_handler.py、executor.py、plan_node.py、agent.py、skill_turbo_tools.py；外层装配 interface_deep.py（`spawn_fallback` / `DeepAgentFallbackHandler` 构建） |
-| 最近一次修订日期 | 2026-11-27 |
-| 关联 feature | [[F_02]]（`_needs_fallback` 标志触发通道 + 停止提示 todo 感知拆分）；关联 bugfix [[B_02]]（异常通道 guard 置位 + 标志剥离解耦） |
+| 最近一次修订日期 | 2026-12-13 |
+| 关联 feature | [[F_02]]（`_needs_fallback` 标志触发通道 + 停止提示 todo 感知拆分）；关联 bugfix [[B_02]]（异常通道 guard 置位 + 标志剥离解耦）、[[B_30]]（plan.finished(failed) 工具层诚实性 + NEUTRAL 提示放开回退） |
 
 ## 范围 / 边界
 
@@ -109,9 +109,10 @@ p10 命中后**既不触发节点级 fallback，也不抛 FallbackContractError*
 13. **子代理会话隔离**：spawn 子代理会话 id 固定格式 `{parent}_skill_turbo_fallback_{uuid8}`；三类权限 rail（PermissionInterruptRail / SkillAuthorizationPermissionRail / SkillTurboPermissionRail）挂起必须在 finally 恢复，且 `host.get_permissions_snapshot` 回调同步临时替换——父 agent 与子代理共享同一 rail 实例。
 14. **interrupt 显式报错**：子代理以未解决的 HITL interrupt 结束时，`spawn_fallback` 必须抛 RuntimeError，不得吞成空输出（空输出会被解析层判为契约失败，丢失中断语义）。
 15. **交付失败硬门禁**：`delivery_status=failed` → 工具返回强制 `success=false`，与 plan 流程是否"正常结束"无关。
-16. **收尾诚实性**：success 且无交付骨架且无 `send_file_status=="sent"` 确认 → 必须追加 NEUTRAL 中性提示（禁止宣称已发送）；失败分支不追加停止提示（留给 LLM 自主降级）。
+16. **收尾诚实性**：success 且无交付骨架且无 `send_file_status=="sent"` 确认 → 必须追加 NEUTRAL 中性提示（禁止宣称已发送）；失败分支不追加停止提示（留给 LLM 自主降级）。NEUTRAL 提示不得禁止 skill_tool 回退或用户显式要求后的重试——"未确认交付"不是"禁止补救"，回退自主权留给外层 LLM（[[B_30]]）。
 17. **编排节点覆盖 validator**：编排类节点（sub_plans 非空、负责终端交付物）应覆盖 `validate_fallback_success` 校验终端交付物真实存在；基类默认放行只适用于叶子节点。
 18. **标志触发 fallback 防循环**：`_needs_fallback` 标志通道与异常通道共用 fallback 预算与契约判定；`_fallback_triggered` guard 保证同节点一次 run 至多触发一次，**两通道进入 fallback 前均置位 guard**（含 run_stream 异常通道——防 fallback 末 chunk 再带标志经父节点 `try_begin_fallback()` 判定二次进入，[[B_02]]）；标志剥离与 guard 判定解耦——guard 拒绝时同样剥离（内部协议键不泄入返回值 / after 回调）。父节点经公开访问器 `try_begin_fallback()` / `fallback_stream_callback` 判定，禁直访子节点受保护成员。未携带标志的节点行为不变（零改动兼容）。
+19. **引擎可见失败决定工具层 success**：executor 以 `plan.finished(status="failed")` 收口的失败（节点 chat.error → `plan_failed` / 执行异常 / 超时），以及 E5/E6 提前收口只发 `chat.error` + complete（无 plan.finished）的失败，都必须被 `skill_turbo_tools` 主循环在 SKIP 丢弃前捕获，并让 `skill_acceleration_exec` 返回 `success=false`；禁止把引擎可见失败包装成 success=true（[[B_30]]）。收口优先级：blocked `standard_handoff` 与 P10 明确交付失败先于通用失败信号（前者保留 `standard_handoff`/`display`，后者给出具体 PPT 文案）；已确认交付（P10 骨架或 `send_file_status=sent`）时失败信号不得反向宣称"未交付"；确认未交付的失败结果同样走 `finish_call` 核对剩余工作。注意 plan.finished 同时被 `_SKILL_TURBO_SKIP_EVENT_TYPES` 跳过转发——"不转发给前端"与"工具层必须消费"并存；chat.error 照常转发。段/批次路径（`run_accelerator_stream` / `run_batch_stream`）的结果契约由 [[S_11]]/[[S_13]] 定义，本条不覆盖，其 plan.finished 同样被丢弃的遗留见 [[B_30]]。
 
 ## 接口契约
 
@@ -416,7 +417,7 @@ fallback 终止后**不在 turbo 内部转标准流程**，决策交还外层 LL
 | 改收尾三分支 | NEUTRAL / sent 确认 / 骨架三互斥分支齐全；失败分支不追加停止提示；p10 硬门禁先行 |
 | 改子代理 prompt（`_build_fallback_query`） | 三条硬规则语义不变；契约声明形态（单行内联代码）与 P6 四级候选兼容 |
 | 改 `_needs_fallback` 标志检测 | 防循环 guard（`try_begin_fallback`）两通道（异常 / 标志）进入 fallback 前均置位；标志剥离与 guard 判定解耦（guard 拒绝时同样剥离）；父节点只经公开访问器判定（G.CLS.11）；两通道预算与契约判定保持共用 |
-| 改收尾停止提示 | CONTINUE/POST 拆分仅看 `outer_todo_pending`；POST/NEUTRAL 的"禁止再调工具"语义不得丢失 |
+| 改收尾停止提示 | CONTINUE/POST 拆分仅看 `outer_todo_pending`；POST 的"禁止再调工具"语义不得丢失；NEUTRAL 只禁止宣称已发送与重跑同一加速流水线，不得禁止 skill_tool 回退、用户显式重试，及回退后标准流程的 send_file_to_user 交付（不变量 16 / [[B_30]]） |
 
 ## 测试资产
 

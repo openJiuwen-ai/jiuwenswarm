@@ -431,11 +431,17 @@ async def test_registry_scan_timeout_and_shutdown(
     worker = await registry.acquire_worker("test")
     await asyncio.wait_for(worker.call_tool("echo", {}), 1)
     transport.phase = "list-hang"
+    original_discover_timeout_s = registry_module._discover_timeout_s
     monkeypatch.setattr(registry_module, "_discover_timeout_s", lambda cfg: 0.01)
     await asyncio.wait_for(registry.scan_once(), 1)
     assert registry._cache["test"].last_scan_ok is False
     assert registry._cache["test"].tools  # 失败扫描保留旧缓存
     transport.calls.clear()
+    # 上一段用 0.01s 制造扫描失败；不能沿用到 scanner——SSE 的 connect 经 owner
+    # 队列往返，会在真正进入 list_tools 前被 10ms 超时抢先取消，用例等不到 calls。
+    monkeypatch.setattr(
+        registry_module, "_discover_timeout_s", original_discover_timeout_s
+    )
     registry.start_scanner()
     scanner = registry._scanner_task
     await asyncio.wait_for(transport.calls.wait(), 1)

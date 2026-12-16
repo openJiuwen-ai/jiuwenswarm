@@ -1,10 +1,11 @@
+import json
 from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import ANY, patch
 
 import pytest
 
-from openjiuwen.core.foundation.llm import Model
+from openjiuwen.core.foundation.llm import Model, ToolCall
 from openjiuwen.core.single_agent.rail.base import (
     AgentCallbackContext,
     ToolCallInputs,
@@ -149,13 +150,13 @@ def _tool_call_ctx(
     tool_call = SimpleNamespace(
         id=f"{tool_name}-call",
         name=tool_name,
-        arguments=dict(args),
+        arguments=json.dumps(args, ensure_ascii=False),
     )
     return SimpleNamespace(
         inputs=ToolCallInputs(
             tool_call=tool_call,
             tool_name=tool_name,
-            tool_args=dict(args),
+            tool_args=json.dumps(args, ensure_ascii=False),
             tool_result={"success": True} if result is None else result,
         ),
         extra={} if extra is None else extra,
@@ -287,8 +288,10 @@ async def test_symphony_orchestration_rail_backfills_viewed_skills():
     await rail.before_tool_call(compose_ctx)
 
     expected = ["creating-financial-models", "xlsx"]
-    assert compose_ctx.inputs.tool_args["candidate_skill_ids"] == expected
-    assert compose_ctx.inputs.tool_call.arguments["candidate_skill_ids"] == expected
+    assert json.loads(compose_ctx.inputs.tool_args)["candidate_skill_ids"] == expected
+    assert json.loads(compose_ctx.inputs.tool_call.arguments)[
+        "candidate_skill_ids"
+    ] == expected
 
 
 @pytest.mark.asyncio
@@ -310,9 +313,41 @@ async def test_symphony_orchestration_rail_preserves_explicit_candidates():
 
     await rail.before_tool_call(compose_ctx)
 
-    assert compose_ctx.inputs.tool_args["candidate_skill_ids"] == [
+    assert json.loads(compose_ctx.inputs.tool_args)["candidate_skill_ids"] == [
         "explicit-skill"
     ]
+
+
+@pytest.mark.asyncio
+async def test_symphony_orchestration_rail_preserves_query_with_json_string_args():
+    # 生产链路参数是 JSON 字符串：注入候选时必须保留 query，并把结果写回字符串。
+    rail = SymphonyOrchestrationRail()
+    invocation_extra: dict = {}
+    await rail.after_tool_call(
+        _tool_call_ctx(
+            "skill_tool",
+            {"skill_name": "viewed-skill"},
+            extra=invocation_extra,
+        )
+    )
+    compose_ctx = _tool_call_ctx(
+        "symphony_compose_graph",
+        {"query": "build a financial model"},
+        extra=invocation_extra,
+    )
+
+    await rail.before_tool_call(compose_ctx)
+
+    assert isinstance(compose_ctx.inputs.tool_args, str)
+    parsed = json.loads(compose_ctx.inputs.tool_args)
+    assert parsed["query"] == "build a financial model"
+    assert parsed["candidate_skill_ids"] == ["viewed-skill"]
+    ToolCall(
+        id="compose-call",
+        type="function",
+        name="symphony_compose_graph",
+        arguments=compose_ctx.inputs.tool_args,
+    )
 
 
 @pytest.mark.asyncio
@@ -333,7 +368,7 @@ async def test_symphony_orchestration_rail_does_not_reuse_other_invocation():
 
     await rail.before_tool_call(compose_ctx)
 
-    assert "candidate_skill_ids" not in compose_ctx.inputs.tool_args
+    assert "candidate_skill_ids" not in json.loads(compose_ctx.inputs.tool_args)
 
 
 @pytest.mark.asyncio
@@ -363,7 +398,7 @@ async def test_symphony_orchestration_rail_ignores_disclosure_and_failed_views()
 
     await rail.before_tool_call(compose_ctx)
 
-    assert "candidate_skill_ids" not in compose_ctx.inputs.tool_args
+    assert "candidate_skill_ids" not in json.loads(compose_ctx.inputs.tool_args)
 
 
 @pytest.mark.asyncio

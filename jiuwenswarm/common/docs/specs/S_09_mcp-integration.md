@@ -7,8 +7,9 @@
 | 类型 | spec |
 | 编号 / slug | S_09 / mcp-integration |
 | 关联模块 | jiuwenswarm/common/{mcp_config, mcp_server_registry, mcp_call_timeout_patch, mcp_tool_list_refresh_patch, mcp_http_hook}.py |
-| 最近一次修订日期 | 2026-11-26 |
+| 最近一次修订日期 | 2026-12-14 |
 | 关联 feature | F_01_deepresearch-mcp-delegation.md、F_03_mcp-registration-decoupled-from-chat.md |
+| 关联 bugfix | B_15_mcp-outbound-tls-verify.md |
 
 ## 范围 / 边界
 
@@ -36,19 +37,44 @@ mcp_tool_list_refresh_patch.py ┘ 唯一装配点：interface_deep.DeepAdapter.
 
 ## 不变量
 
+- **N26 SSE IAM 使用 SDK 原生鉴权**：`auth.kind=huawei_cloud_iam` 作为 SDK 正式
+  `McpServerConfig.auth` 字段传递。用户连接器、config.yaml/模板构建、发现的
+  connect_params、worker 重建均保留描述符，不通过 params 私有键或 SDK 子类适配。
+  SDK 负责字段、算法与可信目标校验，以及每次实际 GET/POST 的 IAM 签名；使用
+  Relay 的 UNSIGNED-PAYLOAD 契约，保留底层同源限制。不支持该字段的旧 SDK 必须
+  在单条配置入口明确报错，无 auth 时保留静态鉴权路径。批量构建先检查基础配置，
+  再校验 auth；单条 ValueError 记录不含凭据的 warning 后跳过，不阻断其他条目。
+  auth 参与配置指纹；注册表列表与配置管理接口回显均将 auth 整段脱敏。
+  原始 model_dump 仅用于内部传递，不能直接写日志或对外回显。
+
+- **N27 出站 TLS 校验口径**：探活（`preflight_mcp_server_reachable`）与真实建连
+  共用同一裁决 `decide_mcp_verify_ssl`（纯函数；`resolve_mcp_verify_ssl` 是探活入口，
+  在它之上加一次"已关闭校验"告警），优先级为条目显式 `verify_ssl` >
+  全局 `JIUWENSWARM_SSL_VERIFY`（与 `requests` / 网页工具同一开关）> 默认严格。
+  字段只来自服务端可写的 `mcp.servers` 条目，经 `build_mcp_server_config` 写入
+  `params["verify_ssl"]`（SDK `McpServerConfig` 无该字段，顶层传会被静默丢弃）；
+  写入必须发生在 `server_id` 计算之后，开关不得改变 worker 池 key 与工具标识。
+  请求级连接器（`create_mcp_tool`，前端下发）逐字段白名单过滤，永不接受该字段——
+  TLS 降级入口不得由请求载荷或连接器描述触达。非法值（非 bool）一律保持严格。
+  传输层经 connect 包装把 `_jws_verify_ssl` 印章放进 ContextVar，SDK 工厂包装据此
+  传 `verify=False`（httpx 0.28 落成 `check_hostname=False` + `CERT_NONE` 的上下文）；
+  关闭校验时即使共享 SSL 上下文未就绪也必须注入工厂，否则会退回 SDK 默认的严格校验。
+  每次关闭校验按 server 名记一条 warning，便于现场区分误配与真实故障。
+
 - **N1 transport 归一**：`http` / `streamable_http` → `streamable-http`；缺省 `stdio`。
   归一发生在 `build_mcp_server_config`，下游只见归一后的值。
 - **N2 安全准入三闸**（fail-closed）：企业版禁本地 stdio；stdio 命令白名单
   node / python / npx / uvx（python 解释器名精确匹配：`python`、`pythonw`，可带版本号及 `.exe` / `.cmd` / `.bat` 后缀）
   + 危险参数（`-e` / `-c`）拦截；SSRF 屏蔽内网 / 元数据地址
-  （逃生 env `JIUWENSWARM_ALLOW_LOOPBACK_MCP`）。鉴权必须进 `auth_headers`（兼容
-  `headers` 别名）。
+  （逃生 env `JIUWENSWARM_ALLOW_LOOPBACK_MCP`）。静态头鉴权必须进 `auth_headers`
+  （兼容 `headers` 别名）；IAM 描述符按 N26 处理。
 - **N3 超时与缓存**：调用 / 发现超时默认 300s；schema 缓存 env
   `JIUWENSWARM_MCP_SCHEMA_CACHE`（bundle 指纹作 key）。
   sse / streamable-http 传输共享一个 SSL 上下文：timeout 补丁的 connect 包装先在工作线程里
   用 `httpx.create_ssl_context()` 构建一次，按 (`SSL_CERT_FILE`, `SSL_CERT_DIR`) 缓存。
   SDK 工厂包装在调用方未指定 `httpx_client_factory`、未按位置传参、SDK 签名接受该参数，
-  且缓存已就绪时，才注入与 `create_mcp_http_client` 同口径、只多传 `verify` 的工厂。
+  且（缓存已就绪**或**该连接按 N27 关闭校验）时，才注入与 `create_mcp_http_client`
+  同口径、只多传 `verify` 的工厂。
   任一条件不满足或构建失败，都回到 SDK 默认路径。事件循环上不得同步加载 CA：
   Windows 上单次可达秒级，周期扫描会让整个 AgentServer 停摆。
 - **N4 OfficeClaw 身份 pin**：启动身份经 `OFFICE_CLAW_MCP_COMMAND / ARGS_JSON / CWD`
@@ -205,9 +231,10 @@ mcp_tool_list_refresh_patch.py ┘ 唯一装配点：interface_deep.DeepAdapter.
   两个包装点必须同时可用才装：类缺一或那两个方法不可调用即整体放弃（只装一半会让 provider
   没有 `server_name`，归属静默退化）。包装后的 flow 是**透传代理**：httpx 回填的响应经
   `asend` 转给原 flow，不得用 `__anext__`（那会送 `None`）。
-  每次发往 MCP 服务端的 HTTP 请求（`initialize` / `tools/list` / `tools/call` / SSE 建流）
+  静态 Header/Query Provider 的每次 HTTP 请求（`initialize` / `tools/list` / `tools/call` / SSE 建流）
   都会先触发 `agent_server:before_mcp_http`，扩展往 `McpHttpHookContext.headers` 写值，
-  宿主按白名单过滤后合并。协议与传输头（`Content-Type` / `Content-Encoding` / `Accept` /
+  宿主按白名单过滤后合并。N26 的 SDK 原生 IAM Provider 独立签名，不通过该静态头
+  钩子覆盖签名结果。协议与传输头（`Content-Type` / `Content-Encoding` / `Accept` /
   `Accept-Encoding` / `Mcp-Session-Id` / `MCP-Protocol-Version` / `Host` / `Content-Length` /
   `Transfer-Encoding` 等报文级头，见 `PROTECTED_HEADERS`）即使扩展写了也丢弃——扩展或运维
   把 `header_name` 误配成这些会确定性打断握手/解码；头名必须匹配
@@ -333,6 +360,10 @@ mcp_tool_list_refresh_patch.py ┘ 唯一装配点：interface_deep.DeepAdapter.
   用内存传输、预算很小的测试 fixture 需预置 `_mcp_ssl_contexts`，否则首个建连要在线程里真实
   加载 CA。
 - 改扫描节奏 / 池 TTL → env 覆盖路径回归（N5/N6 的四个 env）。
+- 改 TLS 决策（新增/调整开关、换注入点、升级 httpx）→ 三条必须同时成立：
+  默认仍严格（不配字段、不设 env 时 `verify_mode=CERT_REQUIRED`）；关闭校验对
+  探活与真实建连同时生效；请求级连接器带 `verify_ssl` 仍被丢弃（N27）。
+  改 `server_id` 输入字段时另需断言加开关不改 id。
 - 扩 stdio 白名单 → 安全评审（N2 是 fail-closed 边界，[[S_01]] 铁律 6）。
 - 改 OfficeClaw 启动身份 → pin 字段（N4）+ env 白名单同步；注册面多放行的键在
   `_OFFICE_CLAW_ENTRY_EXTRA_ENV_KEYS`（N15），两处一起核对。
@@ -367,3 +398,17 @@ mcp_tool_list_refresh_patch.py ┘ 唯一装配点：interface_deep.DeepAdapter.
 - [[S_08]]：mcp 配置段加载、企业 fail-closed 语义（N9）、代理出站。
 - [[S_02]]：`mcp.server.*` 方法域与 ACP 工具投影。
 - [[S_10]]：`model_client_extensions` 同属"进程启动装配"，但互不依赖。
+
+## 工具调用期限补充
+
+2026-12-14 修订。AbilityManager 的两个工具调用分支经本模块绑定的
+invoke_with_context 限时入口实施一次外层期限，覆盖补丁前已创建并绑定 invoke
+的实例。进入该入口后暂清内部 AM 预算，使用同任务 asyncio.timeout，避免重复计时。原类级
+包装、MCP owner 清理、取消传播与每次调用配置语义保持。重复 apply 不叠加入口。
+相关故障见 ../bugfix/B_16_tool-deadline-entry-and-config-diagnostics.md。
+
+AM 入口与类级后备调用在同一任务中计时。工具吞掉取消并返回时，检查当前任务
+是否新增外部取消请求，再检查计时器是否触发，避免把超期结果当成成功。
+工具级停止守卫（如 deepresearch）转译单次取消为业务结果时记录任务级转译级别，
+入口仅对恰好该级别的取消豁免重抛；取消计数保留，重复取消仍重抛。转译级别只在
+单次入口调用内有效，入口开头与期限到点时清除标记。

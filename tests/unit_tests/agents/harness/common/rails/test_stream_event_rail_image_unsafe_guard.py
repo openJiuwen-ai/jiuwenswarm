@@ -79,7 +79,7 @@ async def test_before_tool_call_rejects_blacklisted_unsafe_image() -> None:
 
     assert was_skipped(ctx) is True
     assert ctx.inputs.tool_msg.content.startswith("[READ_FILE_ERROR]")
-    assert "image_url unsafe" in ctx.inputs.tool_msg.content
+    assert "图片内容安全审核" in ctx.inputs.tool_msg.content
     assert "不能再次读取同一张图" in ctx.inputs.tool_msg.content
 
 

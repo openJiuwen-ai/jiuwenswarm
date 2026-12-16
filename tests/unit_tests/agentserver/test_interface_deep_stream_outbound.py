@@ -114,6 +114,22 @@ def test_answer_error_without_soft_stop_has_no_code() -> None:
     chunk = SimpleNamespace(
         type="answer",
         payload={
+            "output": "模型调用发生未知错误，请稍后重试。",
+            "result_type": "error",
+        },
+    )
+    parsed = _parse_stream_chunk(chunk)
+    assert parsed == {
+        "event_type": "chat.error",
+        "error": "模型调用发生未知错误，请稍后重试。",
+    }
+    assert "code" not in parsed
+
+
+def test_answer_empty_response_error_sets_model_empty_code() -> None:
+    chunk = SimpleNamespace(
+        type="answer",
+        payload={
             "output": "模型未返回有效内容（空响应），请重试或检查上下文。",
             "result_type": "error",
         },
@@ -122,8 +138,8 @@ def test_answer_error_without_soft_stop_has_no_code() -> None:
     assert parsed == {
         "event_type": "chat.error",
         "error": "模型未返回有效内容（空响应），请重试或检查上下文。",
+        "code": "model_empty_response",
     }
-    assert "code" not in parsed
 
 
 def test_answer_error_forwards_finish_reason_as_code() -> None:

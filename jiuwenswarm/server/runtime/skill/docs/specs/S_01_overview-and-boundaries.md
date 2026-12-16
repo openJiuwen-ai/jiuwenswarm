@@ -7,8 +7,8 @@
 | 类型 | spec |
 | 编号 / slug | S_01 / overview-and-boundaries |
 | 关联模块 | jiuwenswarm/server/runtime/skill/ + jiuwenswarm/agents/harness/common/{rails,tools}/（skill 相关文件） |
-| 最近一次修订日期 | 2026-12-02 |
-| 关联 feature | 暂无（初版建档；N5 失败语义修订见 [[S_05]] N2 与 bugfix/B_02）；N1 / N2 对远端技能的补充见 server 模块 `docs/features/F_07_skill-tool-sandbox-unification.md` |
+| 最近一次修订日期 | 2026-12-10 |
+| 关联 feature | 暂无（初版建档；N5 失败语义修订见 [[S_05]] N2 与 bugfix/B_02）；N1 / N2 对沙箱技能的补充及清单每轮刷新见 server 模块 `docs/features/F_08_skill-sysop-read-unification.md` |
 
 ## 范围 / 边界
 
@@ -41,7 +41,7 @@ jiuwenswarm/server/runtime/skill/          ← 模块主体 + 文档归档点
 ├── enterprise_state_lock.py   # enterprise_skill_state_lock：企业版账本跨线程 + 跨 Pod 文件事务锁
 ├── workspace_provider.py      # SkillWorkspaceProvider：工作区 fail-closed 准备 + per-workspace manager 单例
 ├── skill_prebuilt.py          # SkillPrebuiltSynchronizer：企业预置技能模板硬同步
-├── remote_skills.py            # 远端（沙箱）技能装配辅助：注册表 meta → SkillUseRail provider 与闸门探测器；agent-core 不支持时不注入
+├── remote_skills.py            # 沙箱技能装配辅助：注册表 meta → SkillUseRail provider（目录按技能根目录推导）；agent-core 不支持时不注入
 ├── skilldev/                  # 技能自演进流水线（15 阶段状态机；未接线，见 [[S_07]]）
 │   ├── state_utils.py         # skills_state.json 纯函数库（启停账本，被 SkillManager 反向引用）
 │   └── ...                    # service / pipeline / schema / stages×11 / store / workspace / context / deps
@@ -54,7 +54,7 @@ jiuwenswarm/agents/harness/common/rails/   ← agent 侧 rails（8 个文件，�
 ├── skill_sleep_rail.py                # SkillSleepRail（priority=26）：使用计数 + 休眠训练触发
 ├── skill_protocol_prompt_rail.py      # SkillProtocolPromptRail（priority=8）：技能执行规范注入
 ├── skill_retrieval_prompt_rail.py     # SkillRetrievalPromptRail（priority=94 动态推导）：树检索提示
-├── skill_read_only_prompt_rail.py     # RemoteSkillReadOnlyPromptRail（priority=7）：只读的沙箱技能目录提示（远端技能元数据声明只读时注入）
+├── skill_read_only_prompt_rail.py     # RemoteSkillReadOnlyPromptRail（priority=7）：只读的沙箱技能目录提示（列出全部沙箱技能，脑手分离下默认只读）
 └── subagent_skill_authorization_rail.py # SubagentSkillAuthorizationRail：子代理委托授权
 
 jiuwenswarm/agents/harness/common/tools/  ← agent 侧工具（2 个文件，本模块管辖）
@@ -64,8 +64,10 @@ jiuwenswarm/agents/harness/common/tools/  ← agent 侧工具（2 个文件，�
 
 ## 不变量
 
-- **N1（单一真相源）**：`SkillManager`（经 `skills_state.json` 账本 + skills 目录扫描）是 swarm 侧技能安装状态的事实唯一来源。core 侧 `SkillUseRail` 的 enabled/disabled 名单、动态授权的身份账本、`SkillToolkit` 工具、检索可见性过滤**全部回读它**——不要在 rail / tool 层另建安装状态副本。远端（沙箱）技能不是安装在脑侧的技能：它不进入账本，存在性只来自扩展注册的元数据（`ExtensionRegistry.list_skill_meta`，经 `remote_skills.build_skill_meta_provider` 注入），启用 / 停用沿用同一份名单；同样不要为它在 rail / tool 层建立安装状态副本。
-- **N2（core 认目录与显式元数据条目）**：agent-core 的技能原语（`SkillUseRail` / `SkillTool`）认两类来源——文件系统上的 skills 目录（扫盘发现），以及经 `SkillUseRail(skill_meta_provider=...)` 注入的远端元数据条目（内容在沙箱，经 sys_operation 读取）；两类都不感知安装账本。swarm 侧对目录内容的每一次变更（安装 / 卸载 / 预置同步 / builtin 清理）都必须同步落账，并触发 `SkillUseRail` 刷新或 Agent 重载。没有注册元数据、或 agent-core 不支持远端条目时，`SkillUseRail` 保持纯扫盘，行为与引入远端条目之前一致。
+- **N1（单一真相源）**：`SkillManager`（经 `skills_state.json` 账本 + skills 目录扫描）是 swarm 侧技能安装状态的事实唯一来源。core 侧 `SkillUseRail` 的 enabled/disabled 名单、动态授权的身份账本、`SkillToolkit` 工具、检索可见性过滤**全部回读它**——不要在 rail / tool 层另建安装状态副本。沙箱技能不是安装在脑侧的技能：它不进入账本，存在性只来自扩展提供的清单（经 `remote_skills.build_skill_meta_provider` 注入；当前生效的清单由 `ExtensionRegistry.list_skill_meta` 读取），启用 / 停用沿用同一份名单；同样不要为它在 rail / tool 层建立安装状态副本。
+- **N2（core 认目录与显式元数据条目）**：agent-core 的技能原语（`SkillUseRail` / `SkillTool`）认两类来源——文件系统上的 skills 目录（扫盘发现），以及经 `SkillUseRail(skill_meta_provider=...)` 注入的沙箱技能元数据条目（只有 name + description，目录按「技能根目录 + 名称」推导，内容在沙箱、经 sys_operation 读取）；两类都不感知安装账本，且不区分本地/沙箱，读取统一经 sys_operation。技能根目录只有一个：远端工作区下是沙箱后端所声明工作区下的 `skills`（默认 `/workspace/skills`，契约见 server 模块 [[S_04]] N26），其余部署沿用脑侧技能目录；扩展不提供路径。swarm 侧对目录内容的每一次变更（安装 / 卸载 / 预置同步 / builtin 清理）都必须同步落账，并触发 `SkillUseRail` 刷新或 Agent 重载。没有扩展注册沙箱技能清单、或 agent-core 不支持 provider 时，`SkillUseRail` 保持纯扫盘，行为与没有这项能力之前一致；有扩展注册时一律注入 provider，哪怕它当前的清单是空的。
+
+清单在运行期间会变，取数的时机是固定的：`SkillUseRail` 每轮对话刷新技能列表时向 provider 取一次条目，provider 每次都触发 `ExtensionRegistry.refresh_skill_meta` 的后台刷新并立即返回当前清单，所以沙箱技能的新增、删除和描述修改最晚从下一轮对话起生效，不需要重启，也不需要另建刷新入口。刷新线程（同时至多一个）逐个扩展取数，取数放后台线程、超时（默认 2 秒）只约束刷新线程——调用线程（AgentServer 的事件循环）从不同步等待，慢扩展不会阻塞任何会话；超时或失败沿用该扩展的上一份清单并告警一次。只读提示词（[[S_05]]）读取当前生效的清单，不在每次模型调用时再取。单个扩展取数失败（抛出异常、条目不合法、与其他扩展重名）时沿用它的上一份清单并告警，其他扩展照常更新，对话不受影响；注册那一次失败仍然算扩展加载失败。
 - **N3（fail-closed 三处）**：① `SkillWorkspaceProvider.ensure` 不能安全承载技能状态时抛 `SkillWorkspaceUnavailable`，**无 fallback 路由**；② 下载 URL 不在白名单（管理面显式配置 > Provider 声明默认 > 空）即拒绝下载；③ `verify_skillhub_artifact` 任一校验失败抛 `ArtifactVerificationError` 拒绝安装。
 - **N4（文档跨目录不跨仓）**：本模块文档归档在 `server/runtime/skill/docs/`，但管辖范围包含 `agents/harness/common/` 下的 skill 文件；agent-core 侧技能代码**不建文档**，只在本体系内以协作边界方式描述。
 - **N5（rail 状态即文件）**：活跃技能状态与授权 Grant 共用会话文件（`FileSkillGrantStore`，portalocker + 原子替换），无进程内授权缓存；存储不可用时**授权关键路径**抛 `AbortError` 中止本轮，**纯记账路径**降级放行（degraded 标记 + `get_session_active_skill` 读侧短路，凭据窗口关闭）——两条路径都不带旧凭据继续跑，语义细则见 [[S_05]] N2。

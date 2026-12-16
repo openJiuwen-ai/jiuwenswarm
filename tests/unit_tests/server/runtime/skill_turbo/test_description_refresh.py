@@ -164,7 +164,7 @@ def test_refresh_overall_failure_returns_last_known(
     def _boom():
         raise RuntimeError("unexpected")
 
-    monkeypatch.setattr(stt, "_collect_skill_entries", _boom)
+    monkeypatch.setattr(stt, "_collect_catalog_snapshot", _boom)
     names = stt.refresh_skill_acceleration_description()
     assert names == ["pptx-craft"]
     assert stt.skill_turbo.card.description == desc_before
@@ -228,6 +228,29 @@ class _FakeBuilder:
 
 def _make_ctx(builder):
     return SimpleNamespace(agent=SimpleNamespace(system_prompt_builder=builder))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("segmented", [True, False])
+async def test_base_rail_single_ppt_version(tmp_path, monkeypatch, _isolated_state, segmented):
+    from test_accelerator_manifest import make_skill
+    from jiuwenswarm.server.runtime.skill_turbo.rails.skill_prompt_rail import SkillTurboPromptRail
+
+    skill, _, _ = make_skill(tmp_path, internal="ppt", external="pptx-craft")
+    if not segmented:
+        (skill / "turbo/accelerators.json").unlink()
+    monkeypatch.setattr(_isolated_state, "_resolve_skill_roots", lambda: (str(tmp_path),))
+    builder = _FakeBuilder()
+    rail = SkillTurboPromptRail()
+    rail.init(SimpleNamespace(system_prompt_builder=builder))
+    await rail.before_model_call(_make_ctx(builder))
+
+    assert "pptx-craft" in _isolated_state.skill_turbo.card.description
+    section = builder.get_section("skill_turbo_guide")
+    if segmented:
+        assert section is None
+    else:
+        assert "仅传 query" in section.content["cn"]
 
 
 @pytest.mark.asyncio
@@ -312,7 +335,8 @@ async def test_rail_refresh_runs_before_inject(tmp_path, monkeypatch):
 
     calls: list[str] = []
 
-    def _fake_refresh():
+    def _fake_refresh(*, legacy_only):
+        assert legacy_only
         calls.append("refresh")
         return ["docx-craft", "pptx-craft"]
 

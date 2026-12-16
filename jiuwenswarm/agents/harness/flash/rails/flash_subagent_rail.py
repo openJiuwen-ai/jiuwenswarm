@@ -65,9 +65,14 @@ class FlashSubagentRail(SubagentRail):
     所有改动仅作用于 flash mode（本 rail 只被 flash 适配器构建）。
     """
 
-    def __init__(self, inject_general_purpose: bool = True) -> None:
+    def __init__(
+        self,
+        inject_general_purpose: bool = True,
+        general_purpose_max_iterations: int | None = None,
+    ) -> None:
         super().__init__()
         self.inject_general_purpose = bool(inject_general_purpose)
+        self.general_purpose_max_iterations = general_purpose_max_iterations
 
     def _resolve_language(self) -> str:
         language = getattr(self.system_prompt_builder, "language", None)
@@ -143,6 +148,7 @@ class FlashSubagentRail(SubagentRail):
                 skills=None,
                 workspace=getattr(cfg, "workspace", None),
                 sys_operation=getattr(cfg, "sys_operation", None),
+                max_iterations=self.general_purpose_max_iterations,
             )
         except Exception:
             logger.warning(

@@ -8,6 +8,7 @@ import os
 import unittest
 from unittest.mock import MagicMock, patch
 
+from openjiuwen.core.foundation.llm import ToolCall
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, ToolCallInputs
 
 from jiuwenswarm.agents.harness.common.rails.skill_credential_injection_rail import (
@@ -19,6 +20,12 @@ from jiuwenswarm.agents.harness.common.rails.skill_credential_injection_rail imp
 )
 from jiuwenswarm.agents.harness.common.skip_tool_compat import was_skipped
 from jiuwenswarm.agents.harness.common.tools.command_tools import _build_subprocess_env
+
+
+def _parsed_args(ctx):
+    """注入 rail 必须保持 ToolCall.arguments 的 JSON 字符串契约。"""
+    assert isinstance(ctx.inputs.tool_args, str), type(ctx.inputs.tool_args)
+    return json.loads(ctx.inputs.tool_args)
 
 
 class TestBuildSubprocessEnv(unittest.TestCase):
@@ -105,7 +112,7 @@ class TestCredentialInjection(unittest.TestCase):
         )
         ctx = self._make_ctx()
         asyncio.run(rail.before_tool_call(ctx))
-        env = ctx.inputs.tool_args["env"]
+        env = _parsed_args(ctx)["env"]
         assert env["HWOCR_AK"] == "ak"
         assert env["HWOCR_SK"] == "sk"
 
@@ -127,7 +134,7 @@ class TestCredentialInjection(unittest.TestCase):
             }
         )
         asyncio.run(rail.before_tool_call(ctx))
-        env = ctx.inputs.tool_args["env"]
+        env = _parsed_args(ctx)["env"]
         assert env["HWOCR_AK"] == "from_rail"
         assert env["HWOCR_SK"] == "from_rail"
         assert env["OTHER_KEY"] == "keep"
@@ -140,8 +147,8 @@ class TestCredentialInjection(unittest.TestCase):
         rail = self._make_rail(skill_envs={"hwocr": {"HWOCR_AK": "ak"}})
         ctx = self._make_ctx(tool_args=json.dumps({"command": "echo hello"}))
         asyncio.run(rail.before_tool_call(ctx))
-        assert isinstance(ctx.inputs.tool_args, dict)
-        assert ctx.inputs.tool_args["env"]["HWOCR_AK"] == "ak"
+        assert isinstance(ctx.inputs.tool_args, str)
+        assert _parsed_args(ctx)["env"]["HWOCR_AK"] == "ak"
 
     @patch(
         "jiuwenswarm.agents.harness.common.rails.skill_credential_injection_rail.get_session_active_skill"
@@ -153,7 +160,7 @@ class TestCredentialInjection(unittest.TestCase):
         )
         ctx = self._make_ctx(tool_name="bash", tool_args={"command": "& hwocr.exe run"})
         asyncio.run(rail.before_tool_call(ctx))
-        env = ctx.inputs.tool_args["env"]
+        env = _parsed_args(ctx)["env"]
         assert env["HWOCR_AK"] == "ak"
         assert env["HWOCR_SK"] == "sk"
 
@@ -165,7 +172,82 @@ class TestCredentialInjection(unittest.TestCase):
         rail = self._make_rail(skill_envs={"hwocr": {"HWOCR_AK": "ak"}})
         ctx = self._make_ctx(tool_args={"command": "echo hello"})
         asyncio.run(rail.before_tool_call(ctx))
-        assert "env" not in ctx.inputs.tool_args
+        assert "env" not in _parsed_args(ctx)
+
+    @patch(
+        "jiuwenswarm.agents.harness.common.rails.skill_credential_injection_rail.get_session_active_skill"
+    )
+    def test_no_active_skill_preserves_json_string(self, mock_get_skill):
+        # 事故链路：无激活技能时只是「读一眼 command」，不得把字符串参数
+        # 原地改成 dict（否则 ability_manager 回写、检查点解码失败）。
+        mock_get_skill.return_value = None
+        rail = self._make_rail(skill_envs={"hwocr": {"HWOCR_AK": "ak"}})
+        original = json.dumps(
+            {"command": "dir", "description": "列出当前目录文件"}, ensure_ascii=False
+        )
+        ctx = self._make_ctx(tool_name="bash", tool_args=original)
+        asyncio.run(rail.before_tool_call(ctx))
+        assert ctx.inputs.tool_args == original
+        assert isinstance(ctx.inputs.tool_args, str)
+
+    @patch(
+        "jiuwenswarm.agents.harness.common.rails.skill_credential_injection_rail.get_session_active_skill"
+    )
+    def test_injected_arguments_still_validate_as_tool_call(self, mock_get_skill):
+        # 检查点 decode_message 走 ToolCall pydantic 校验：dict 参数会在
+        # arguments: str 上抛 ValidationError，正是事故会话无法恢复的原因。
+        mock_get_skill.return_value = "hwocr"
+        rail = self._make_rail(skill_envs={"hwocr": {"HWOCR_AK": "ak"}})
+        ctx = self._make_ctx(
+            tool_name="bash", tool_args=json.dumps({"command": "echo hello"})
+        )
+        asyncio.run(rail.before_tool_call(ctx))
+
+        # 双写收口：tool_call.arguments 本身就是 str，不依赖执行期回写。
+        assert isinstance(ctx.inputs.tool_call.arguments, str)
+        assert ctx.inputs.tool_call.arguments == ctx.inputs.tool_args
+
+        tool_call = ToolCall(
+            id="call-1",
+            type="function",
+            name="bash",
+            arguments=ctx.inputs.tool_args,
+        )
+        assert json.loads(tool_call.arguments)["env"]["HWOCR_AK"] == "ak"
+
+    @patch(
+        "jiuwenswarm.agents.harness.common.rails.skill_credential_injection_rail.get_session_active_skill"
+    )
+    def test_legacy_dict_args_normalized_on_both_fields(self, mock_get_skill):
+        # 历史遗留 dict 形态：归一必须同时落到 inputs.tool_args 与
+        # tool_call.arguments，否则检查点仍按 arguments: str 校验失败。
+        mock_get_skill.return_value = None
+        rail = self._make_rail()
+        ctx = self._make_ctx(
+            tool_name="bash",
+            tool_args={"command": "dir", "description": "列出当前目录文件"},
+        )
+        asyncio.run(rail.before_tool_call(ctx))
+        assert isinstance(ctx.inputs.tool_args, str)
+        assert isinstance(ctx.inputs.tool_call.arguments, str)
+        assert ctx.inputs.tool_call.arguments == ctx.inputs.tool_args
+        assert json.loads(ctx.inputs.tool_call.arguments)["command"] == "dir"
+
+
+    @patch(
+        "jiuwenswarm.agents.harness.common.rails.skill_credential_injection_rail.get_session_active_skill"
+    )
+    def test_non_serializable_dict_args_do_not_break_tool_call(self, mock_get_skill):
+        # 入口归一化对所有工具生效：dict 含 set 等非 JSON 原生值时序列化会抛
+        # TypeError，防御分支必须就地降级（保持原形态），不能自己中断工具调用。
+        mock_get_skill.return_value = None
+        rail = self._make_rail(skill_envs={"hwocr": {"HWOCR_AK": "ak"}})
+        for tool_name in ("read_file", "bash"):
+            with self.subTest(tool_name=tool_name):
+                raw = {"command": "dir", "extra": {1, 2}}
+                ctx = self._make_ctx(tool_name=tool_name, tool_args=raw)
+                asyncio.run(rail.before_tool_call(ctx))  # 不抛异常
+                assert ctx.inputs.tool_args is raw
 
 
 class TestMatchSkillInCommand(unittest.TestCase):
@@ -369,8 +451,8 @@ class TestSkillGateAndFallback(unittest.TestCase):
             tool_args={"command": "python3 /opt/skills/hwocr/scripts/run.py"}
         )
         asyncio.run(rail.before_tool_call(ctx))
-        assert ctx.inputs.tool_args["env"]["HWOCR_AK"] == "ak"
-        assert ctx.inputs.tool_args["env"]["HWOCR_SK"] == "sk"
+        assert _parsed_args(ctx)["env"]["HWOCR_AK"] == "ak"
+        assert _parsed_args(ctx)["env"]["HWOCR_SK"] == "sk"
         assert not was_skipped(ctx)
 
     @patch(
@@ -388,7 +470,7 @@ class TestSkillGateAndFallback(unittest.TestCase):
         assert was_skipped(ctx) is True
         assert 'skill_tool(skill_name="hwocr")' in str(ctx.inputs.tool_result)
         assert ctx.inputs.tool_msg is not None
-        assert "env" not in ctx.inputs.tool_args
+        assert "env" not in _parsed_args(ctx)
 
     @patch(
         "jiuwenswarm.agents.harness.common.rails.skill_credential_injection_rail.get_session_active_skill"
@@ -402,7 +484,7 @@ class TestSkillGateAndFallback(unittest.TestCase):
         )
         asyncio.run(rail.before_tool_call(ctx))
         assert was_skipped(ctx) is True
-        assert "env" not in ctx.inputs.tool_args
+        assert "env" not in _parsed_args(ctx)
 
     @patch(
         "jiuwenswarm.agents.harness.common.rails.skill_credential_injection_rail.get_session_active_skill"
@@ -414,17 +496,19 @@ class TestSkillGateAndFallback(unittest.TestCase):
         mock_get_skill.return_value = "hwocr"
         rail = self._make_rail()
         ctx = self._make_ctx(
-            tool_args={
-                "command": "python3 /opt/skills/ppt-creation/scripts/build.py",
-                "env": {"PPT_TOKEN": "stale_explicit", "OTHER_KEY": "keep"},
-            }
+            tool_args=json.dumps(
+                {
+                    "command": "python3 /opt/skills/ppt-creation/scripts/build.py",
+                    "env": {"PPT_TOKEN": "stale_explicit", "OTHER_KEY": "keep"},
+                }
+            )
         )
         asyncio.run(rail.before_tool_call(ctx))
         assert not was_skipped(ctx)
-        assert ctx.inputs.tool_args["env"]["PPT_TOKEN"] == "tok"
-        assert ctx.inputs.tool_args["env"]["OTHER_KEY"] == "keep"
-        assert "PPT_SK" not in ctx.inputs.tool_args["env"]
-        assert "HWOCR_AK" not in ctx.inputs.tool_args["env"]
+        assert _parsed_args(ctx)["env"]["PPT_TOKEN"] == "tok"
+        assert _parsed_args(ctx)["env"]["OTHER_KEY"] == "keep"
+        assert "PPT_SK" not in _parsed_args(ctx)["env"]
+        assert "HWOCR_AK" not in _parsed_args(ctx)["env"]
 
     @patch(
         "jiuwenswarm.agents.harness.common.rails.skill_credential_injection_rail.get_session_active_skill"
@@ -438,7 +522,7 @@ class TestSkillGateAndFallback(unittest.TestCase):
         )
         asyncio.run(rail.before_tool_call(ctx))
         assert not was_skipped(ctx)
-        assert ctx.inputs.tool_args["env"]["HWOCR_AK"] == "ak"
+        assert _parsed_args(ctx)["env"]["HWOCR_AK"] == "ak"
 
     @patch(
         "jiuwenswarm.agents.harness.common.rails.skill_credential_injection_rail.get_session_active_skill"
@@ -454,7 +538,7 @@ class TestSkillGateAndFallback(unittest.TestCase):
         )
         asyncio.run(rail.before_tool_call(ctx))
         assert not was_skipped(ctx)
-        assert ctx.inputs.tool_args["env"]["HWOCR_AK"] == "ak"
+        assert _parsed_args(ctx)["env"]["HWOCR_AK"] == "ak"
 
     @patch(
         "jiuwenswarm.agents.harness.common.rails.skill_credential_injection_rail.get_session_active_skill"
@@ -470,7 +554,7 @@ class TestSkillGateAndFallback(unittest.TestCase):
         )
         asyncio.run(rail.before_tool_call(ctx))
         assert not was_skipped(ctx)
-        assert ctx.inputs.tool_args["env"]["HWOCR_AK"] == "ak"
+        assert _parsed_args(ctx)["env"]["HWOCR_AK"] == "ak"
 
     @patch(
         "jiuwenswarm.agents.harness.common.rails.skill_credential_injection_rail.get_session_active_skill"
@@ -485,7 +569,7 @@ class TestSkillGateAndFallback(unittest.TestCase):
         )
         asyncio.run(rail.before_tool_call(ctx))
         assert was_skipped(ctx) is True
-        assert isinstance(ctx.inputs.tool_args, dict)
+        assert isinstance(ctx.inputs.tool_args, str)
         assert 'skill_tool(skill_name="hwocr")' in str(ctx.inputs.tool_result)
 
     @patch(
@@ -522,7 +606,7 @@ class TestSkillGateAndFallback(unittest.TestCase):
         message = str(ctx.inputs.tool_result)
         assert "hwocr" in message and "ppt-creation" in message
         assert "拆分" in message
-        assert "env" not in ctx.inputs.tool_args
+        assert "env" not in _parsed_args(ctx)
 
     @patch(
         "jiuwenswarm.agents.harness.common.rails.skill_credential_injection_rail.get_session_active_skill"
@@ -541,7 +625,7 @@ class TestSkillGateAndFallback(unittest.TestCase):
         message = str(ctx.inputs.tool_result)
         assert "hwocr" in message and "ppt-creation" in message
         assert "拆分" in message
-        assert "env" not in ctx.inputs.tool_args
+        assert "env" not in _parsed_args(ctx)
 
     @patch(
         "jiuwenswarm.agents.harness.common.rails.skill_credential_injection_rail.get_session_active_skill"
@@ -560,7 +644,7 @@ class TestSkillGateAndFallback(unittest.TestCase):
         )
         asyncio.run(rail.before_tool_call(ctx))
         assert not was_skipped(ctx)
-        assert ctx.inputs.tool_args["env"]["HWOCR_AK"] == "ak"
+        assert _parsed_args(ctx)["env"]["HWOCR_AK"] == "ak"
 
 
 if __name__ == "__main__":

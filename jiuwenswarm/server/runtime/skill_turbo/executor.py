@@ -199,6 +199,46 @@ def is_skill_turbo_thinking_param_error(exc: BaseException) -> bool:
     return any(n in msg for n in needles)
 
 
+def _resolve_skill_turbo_sessions_root() -> Path | None:
+    """Resolve the tenant sessions root for this skill_turbo execution.
+
+    Used when binding the request-scoped ``send_file`` routing context so a
+    ``chat.file`` history write lands in the same tenant tree as the rest of the
+    turn's events. Without it, ``append_history_record`` falls back to
+    ``get_agent_sessions_dir()`` (process-default tenant), splitting the record
+    into ``agent_default`` while the session lives in e.g. ``agent_office``;
+    ``history.get`` then cannot find it and the file card disappears on reload.
+
+    Returns ``None`` when no tenant is bound: ``resolve_tenant_sessions_dir()``
+    would otherwise fall back to the ``default`` workspace key and we would write
+    a real ``default``-tenant path, which both violates the B_07 contract
+    ("``None`` means tenant unknown, never ``default``") and puts ``chat.file``
+    in a different tenant than the rest of the turn. ``None`` keeps the
+    historical ``get_agent_sessions_dir()`` fallback, which honours the bound
+    agent root.
+    """
+    try:
+        from jiuwenswarm.server.runtime.tenant_context import (
+            get_bound_agent_root,
+            get_bound_workspace_key,
+        )
+    except ImportError:
+        return None
+    # No tenant scope bound -> "unknown", not "default".
+    if get_bound_agent_root() is None and get_bound_workspace_key() is None:
+        return None
+    try:
+        from jiuwenswarm.common.utils import resolve_tenant_sessions_dir
+
+        return resolve_tenant_sessions_dir()
+    except Exception:  # noqa: BLE001 - never break request binding
+        logger.debug(
+            "[SkillTurboExecutor] resolve tenant sessions root failed",
+            exc_info=True,
+        )
+        return None
+
+
 # ──────────────────────── 全局上下文变量 ────────────────────────
 # Session管理（用于发送事件）
 _session_var: ContextVar[Session | None] = ContextVar("skill_turbo_session", default=None)
@@ -547,6 +587,7 @@ class SkillTurboExecutor:
         # 运行期在 _after_subplan_execute 中累积，仅在中断前/流末 finally 落盘，
         # 避免每节点 post_run 的 IO 开销与事件流冲突。
         self._node_artifacts_holder: dict[str, dict[str, Any]] = {}
+        self.full_steps: list[dict[str, str]] = []
         self.segment_context = None
 
         # ──────────────────────── LLM 并发限制 ────────────────────────
@@ -653,6 +694,7 @@ class SkillTurboExecutor:
             FallbackLimitExceededError: Fallback 次数超过限制
         """
         start = time.monotonic()
+        self.full_steps.clear()
         merged_inputs = self._merge_env_config_to_inputs(inputs)
         await self._env.register_tools(
             self._build_tool_loader_context(merged_inputs)
@@ -720,6 +762,7 @@ class SkillTurboExecutor:
         from jiuwenswarm.common.schema.agent import AgentResponseChunk
 
         start = time.monotonic()
+        self.full_steps.clear()
 
         merged_inputs = self._merge_env_config_to_inputs(inputs)
         await self._env.register_tools(
@@ -1166,6 +1209,10 @@ class SkillTurboExecutor:
         # 绑定 send_file 路由上下文（请求级，按 async 上下文隔离）。
         # send_file_to_user 工具按全局名注册成单例，并发请求会互相覆盖实例字段；
         # 工具执行时优先读此 ContextVar，避免会话串扰。
+        #
+        # 注意：parent session（镜像回退的来源）由 context_binding 按调用方传入的
+        # parent_session 绑定，这里不要重复绑定——无条件绑定会让所有 skill_turbo
+        # 执行都多出一个 parent session，改变镜像回退的可见性语义。
         try:
             metadata = inputs.get("metadata")
             tokens["send_file_ctx"] = set_send_file_request_context(
@@ -1173,6 +1220,14 @@ class SkillTurboExecutor:
                 session_id=session_id,
                 channel_id=channel_id,
                 metadata=metadata if isinstance(metadata, dict) else None,
+                # 租户 sessions 根随路由一并下发：skill_turbo 环境真实注册
+                # send_file_to_user，缺省时 chat.file 历史会回退进程默认租户
+                # （agent_default），与真实租户（如 agent_office）分裂，
+                # history.get 读不到该记录、刷新后文件卡无法恢复。
+                # 未绑租户时返回 None，保持历史回退（不冒充 default）。
+                sessions_root=_resolve_skill_turbo_sessions_root(),
+                # 写进 session 镜像，供 ContextVar 不可见时的回退路径读取。
+                session=session,
             )
         except Exception as exc:
             logger.warning(
@@ -3296,6 +3351,20 @@ class SkillTurboExecutor:
             "is_complete": False,
         }
 
+    def _resume_stage_state(self, subplan: PlanNode) -> tuple[str, dict[str, Any]] | None:
+        if not self._resume_replay or subplan.depth != 1:
+            return None
+        task_states = self._live_task_states()
+        if not task_states:
+            return None
+        return self._find_task_state_by_plan_name(subplan.plan_name, task_states)
+
+    async def _should_suppress_subplan_start_banner(
+        self, subplan: PlanNode, inputs: dict[str, Any]
+    ) -> bool:
+        found = self._resume_stage_state(subplan)
+        return found is not None and found[1].get("status") == "in_progress"
+
     async def _should_skip_subplan_execute(
         self,
         subplan: PlanNode,
@@ -3306,14 +3375,7 @@ class SkillTurboExecutor:
         in_progress / pending 节点仍完整重入，以便命中同一 tool_call_id 注入 answers。
         """
         del inputs  # 接口与 PlanNode 回调一致；跳过判定只依赖 task_states
-        if not self._resume_replay:
-            return False
-        if subplan.depth != 1:
-            return False
-        task_states = self._live_task_states()
-        if not task_states:
-            return False
-        found = self._find_task_state_by_plan_name(subplan.plan_name, task_states)
+        found = self._resume_stage_state(subplan)
         if found is None:
             return False
         _task_id, task_state = found
@@ -3461,6 +3523,16 @@ class SkillTurboExecutor:
             subplan.depth,
         )
 
+        is_error = isinstance(result_or_error, Exception) or _is_subplan_business_failure(
+            result_or_error
+        )
+        if self.segment_context is None:
+            reported = result_or_error.get("status") if isinstance(result_or_error, dict) else None
+            step_status = "failed" if is_error else "ok"
+            if not is_error and reported in ("partial", "skipped", "blocked", "failed", "fallback"):
+                step_status = reported
+            self.full_steps.append({"node": subplan.plan_name, "status": step_status})
+
         task_context = _current_task_context_var.get()
         events_queue = _task_events_queue_var.get()
         task_states = self._live_task_states()
@@ -3474,9 +3546,6 @@ class SkillTurboExecutor:
         task_id = task_context["task_id"]
         timestamp = time.time()
         duration_ms = int((timestamp - task_context.get("start_time", time.time())) * 1000)
-        is_error = isinstance(result_or_error, Exception) or _is_subplan_business_failure(
-            result_or_error
-        )
         status = "failed" if is_error else "completed"
         prior_status = (
             task_states[task_id].get("status") if task_id in task_states else None
@@ -3881,6 +3950,7 @@ class SkillTurboExecutor:
             before_subplan_execute=self._before_subplan_execute,
             after_subplan_execute=self._after_subplan_execute,
             should_skip_subplan_execute=self._should_skip_subplan_execute,
+            should_suppress_subplan_start_banner=self._should_suppress_subplan_start_banner,
             batch_runtime_cache=self.batch_runtime_cache,
         )
 

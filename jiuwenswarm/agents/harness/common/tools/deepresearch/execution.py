@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import weakref
 import json
 import inspect
@@ -19,6 +20,7 @@ from typing import Any, Awaitable, Callable, Literal, Mapping
 
 from openjiuwen.core.foundation.tool import tool
 
+from jiuwenswarm.common.mcp_call_timeout_patch import mark_cancel_translated_to_result
 from jiuwenswarm.common.schema.ask_user import (
     AskUserResponse,
     AskUserResponseError,
@@ -152,6 +154,8 @@ def _persist(
     next_state.update(updates)
     next_state["schema_version"] = _STATE_SCHEMA_VERSION
     next_state["phase"] = phase
+    if phase not in {"wait_feedback", "wait_outline"}:
+        next_state.pop("pending_interaction", None)
     next_state["revision"] = int(next_state.get("revision") or 0) + 1
     context.save_state(next_state)
     logger.info(
@@ -190,6 +194,10 @@ def _persist_delivered_state(
 
 
 def _result(kind: str, state: dict[str, Any], **fields: Any) -> dict[str, Any]:
+    interaction = fields.get("interaction")
+    if kind == "interaction" and isinstance(interaction, Mapping):
+        # 保存已展示的原卡片，未答本卡时重挂同一代际，不再生成问题或大纲。
+        state = {**state, "pending_interaction": copy.deepcopy(dict(interaction))}
     result = {
         "schema_version": EXECUTION_SCHEMA,
         "kind": kind,
@@ -219,7 +227,7 @@ def _result(kind: str, state: dict[str, Any], **fields: Any) -> dict[str, Any]:
                 "v": 1,
                 "report_type": "brief",
                 "report_delivered": False,
-                "report_id": state["conversation_id"],
+                "report_id": state.get("conversation_id"),
                 "title": str(state.get("file_name") or "研究报告")[:200],
                 "upgrade_available": state.get("brief_upgrade_available") is True,
                 "paths": paths,
@@ -905,6 +913,35 @@ def _completion_content(
     return "\n".join(lines)
 
 
+def _waiting_interaction_result(state: dict[str, Any]) -> dict[str, Any]:
+    """无本卡答复时保持等待；不改 revision 或 SDK checkpoint。"""
+    interaction = state.get("pending_interaction")
+    if not isinstance(interaction, Mapping):
+        # 兼容旧 checkpoint：没有卡片快照时重建当前卡，让用户重新作答。
+        # 旧答案的来源无法确认，不能直接用于恢复研究。
+        if state.get("phase") == "wait_feedback":
+            questions = _split_questions(state.get("questions"))
+            interaction = {
+                "query": "请补充研究方向反馈", "return_json": True,
+                "questions": [
+                    {"header": "研究方向反馈", "question": question,
+                     "multi_select": False, "options": []}
+                    for question in questions or ["请补充研究方向反馈"]
+                ],
+            }
+        else:
+            conversation_id = str(state.get("conversation_id") or "")
+            probe = _probe_resumable_checkpoint(conversation_id) if conversation_id else None
+            outline = probe.get("outline_json") if isinstance(probe, Mapping) else None
+            if not isinstance(outline, dict):
+                outline = _get_cached_outline_json(_get_route(), conversation_id)
+            outline_text = _format_outline_card_markdown(outline) if isinstance(outline, dict) else ""
+            interaction = _outline_review_interaction(
+                outline_text or "研究进度已保留，请确认此前展示的大纲或填写修改意见。"
+            )
+    return _result("interaction", state, interaction=copy.deepcopy(dict(interaction)))
+
+
 def _outline_feedback(user_input: Any) -> tuple[str, str]:
     response = _parse_response(user_input)
     interaction_result = _interaction_json(user_input)
@@ -1263,13 +1300,18 @@ async def _guard_user_stop(
 ) -> Any:
     """工具级用户停止守卫（修复点1b）。
 
-    外部 task.cancel() 在工具 await 点注入 CancelledError 时，转译为
-    stopped 业务终态（phase 回落 new 并保留 conversation_id）：历史中
-    呈现可续跑口径并保留 checkpoint 认领能力，而不是落入 ability_manager
-    的通用 [Interrupted] 分支（拿不到 conversation_id，模型无从引导用户
-    续跑）。CancelledError 被吞掉后 ReAct 循环正常收敛；会话级取消仍由
-    react_agent 的外部取消处理器兜底。
+    CancelledError 落在研究执行 await 点时转译为 stopped 业务终态
+    （phase 回落 new 并保留 conversation_id）：快照保留可续跑口径与
+    checkpoint 认领能力，而不是落入 ability_manager 的通用 [Interrupted]
+    分支（拿不到 conversation_id，模型无从引导用户续跑）。SDK 内部停止
+    （无任务取消请求）吞掉 CancelledError 后 ReAct 循环正常收敛。外部
+    task.cancel() 不在此归零取消计数：Task.cancelling() 是
+    turn_finalizer_rail / acp_output_tools 的取消信号，守卫也无法区分
+    用户停止与会话级取消/断连；改为在任务上记录转译级别，由 AM 期限入口
+    仅豁免该级别的重抛（见 mark_cancel_translated_to_result）。
     """
+    task = asyncio.current_task()
+    pending = task.cancelling() if task is not None else 0
     try:
         return await awaitable
     except asyncio.CancelledError:
@@ -1280,7 +1322,13 @@ async def _guard_user_stop(
             context.tool_call_id,
             conversation_id,
         )
-        return _stopped_result(context, state, conversation_id)
+        result = _stopped_result(context, state, conversation_id)
+        # 仅确认本次转译的单次取消：任务取消计数保留（收尾判定与 ACP 取消
+        # 检测仍可见），AM 期限入口对恰好该级别的取消豁免重抛，停止指引得以
+        # 送达模型。已有取消、更高级别的重复取消和工具期限语义保持原样。
+        if task is not None and task.cancelling() == pending + 1:
+            mark_cancel_translated_to_result(task)
+        return result
 
 
 def _query_matches_stopped_claim(query: str, state: Mapping[str, Any]) -> bool:
@@ -2069,6 +2117,8 @@ async def _execute_workflow(
             ),
         )
     if phase == "wait_feedback":
+        if context.user_input is None:
+            return _waiting_interaction_result(state)
         terminal_status = _terminal_interaction_status(context.user_input)
         if terminal_status:
             state = _persist(context, state, terminal_status)
@@ -2108,6 +2158,8 @@ async def _execute_workflow(
             ),
         )
     if phase == "wait_outline":
+        if context.user_input is None:
+            return _waiting_interaction_result(state)
         terminal_status = _terminal_interaction_status(context.user_input)
         if terminal_status:
             state = _persist(context, state, terminal_status)

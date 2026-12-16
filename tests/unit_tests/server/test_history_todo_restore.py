@@ -291,7 +291,7 @@ async def test_cold_history_resolves_persisted_owner_without_new_request_fields(
         return
     mode, sub_mode = expected
     create.assert_awaited_once_with(channel_id=channel, mode=mode, sub_mode=sub_mode,
-                                    project_dir="/owned/project", session_id="web_todo_1", request=ctx.request)
+                                    project_dir="/owned/project", request=ctx.request)
     reader.assert_awaited_once_with("web_todo_1", request=ctx.request)
     assert any(frame["payload"]["event_type"] == "todo.updated" for frame in sink.sent)
 
@@ -393,7 +393,7 @@ async def test_cold_history_and_chat_share_owner_and_current_generation(
 
 
 @pytest.mark.asyncio
-async def test_adapter_history_read_uses_session_owned_tool_path_and_backend():
+async def test_adapter_history_read_uses_session_owned_tool_path_and_backend(tmp_path):
     import hashlib
     from unittest.mock import AsyncMock
     from openjiuwen.harness.tools.todo import TodoModifyTool
@@ -407,7 +407,8 @@ async def test_adapter_history_read_uses_session_owned_tool_path_and_backend():
         content=raw, exists=True, content_sha256=hashlib.sha256(raw.encode()).hexdigest(), backend_id="box-A",
     )))
     fs = SimpleNamespace(mode="sandbox", read_file=read)
-    tool = TodoModifyTool(SimpleNamespace(fs=lambda: fs), "/owned/remote/todo")
+    owner_todo_dir = tmp_path / "owned" / "remote" / "todo"
+    tool = TodoModifyTool(SimpleNamespace(fs=lambda: fs), str(owner_todo_dir))
     session_adapter = object.__new__(JiuWenSwarmDeepAdapter)
     session_adapter._get_todo_modify_tool = lambda sid: tool
     session_adapter._instance = SimpleNamespace(
@@ -426,7 +427,7 @@ async def test_adapter_history_read_uses_session_owned_tool_path_and_backend():
     assert snapshot.todos[0]["content"] == "Current remote"
     parent._get_or_create_session_adapter.assert_awaited_once_with("s", request=None)
     parent._evict_idle_session_adapters.assert_awaited_once()
-    assert read.call_args.args[0] == "/owned/remote/todo/s/todo.json"
+    assert Path(read.call_args.args[0]) == owner_todo_dir / "s" / "todo.json"
 
 
 @pytest.mark.asyncio

@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_03 / security-model |
 | 关联模块 | `jiuwenswarm/server/runtime/skill_turbo/`（validator.py、executor.py、environment.py、rails/permission_rail.py、plan_node.py、runtime/__init__.py） |
-| 最近一次修订日期 | 2026-10-13 |
+| 最近一次修订日期 | 2026-12-08 |
 | 关联 feature | 暂无（首批 specs） |
 
 ## 范围 / 边界
@@ -167,12 +167,22 @@ executor._extract_root_node(namespace) -> PlanNode    # staticmethod
 ### 审批接口（rails/permission_rail.py）
 
 ```python
-SKILL_TURBO_APPROVAL_TOOLS: list[tuple[str, str]]   # 11 项 (name, desc)
+SKILL_TURBO_APPROVAL_TOOLS: list[tuple[str, str]]   # 12 项 (name, desc)
 class SkillTurboPermissionRail(SkillAuthorizationPermissionRail):
-    def _build_message(self, tool_call, result) -> str   # 仅此一处覆盖
+    async def before_tool_call(self, ctx) -> None
+    def _build_message(self, tool_call, result) -> str
 ```
 
-`SKILL_TURBO_APPROVAL_TOOLS` 11 项：`bash` / `read_file` / `write_file` / `list_dir` / `glob` / `web_search` / `fetch_webpage` / `image_ocr` / `visual_question_answering` / `generate_image` / `send_file_to_user`。非 `skill_acceleration_exec` 工具走父类默认文案；基类携带 Skill 动态授权门禁短路（gate-handled 命中即跳过）。
+`SKILL_TURBO_APPROVAL_TOOLS` 12 项：`bash` / `read_file` / `write_file` / `list_dir` / `glob` / `web_search` / `fetch_webpage` / `web_image_search` / `image_ocr` / `visual_question_answering` / `generate_image` / `send_file_to_user`。非 `skill_acceleration_exec` 工具走父类默认文案；基类携带 Skill 动态授权门禁短路（gate-handled 命中即跳过）。
+
+`skill_acceleration_exec` 显式指定 `skill` 时，审批前按请求级技能目录重新发现目标元数据，
+包括已关闭技能的只读记录；不注册包、不执行业务代码、不使用展示缓存。
+目标 `enable_turbo is False` 时通过 SDK 拒绝机制跳过本次工具执行，返回
+`success=false/status=blocked/error_code=skill_turbo_disabled` 及加载标准技能的指引，不创建授权卡。
+该开关检查独立于安全审计开关、会话记住和用户批准，权限确认恢复时也重新检查；
+业务询问恢复在检查通过后保持既有不重复审批逻辑。检查异常按权限回调 fail-closed 终止，取消及 AbortError 透传。
+目标启用、开关缺省、未知目标和无显式 skill 的旧 query-only 调用保持现有权限及执行校验协议；
+不按 query 关键词推断目标，不增加任何具体技能名分支，也不修改业务审阅卡的判断。
 
 ## 数据结构
 

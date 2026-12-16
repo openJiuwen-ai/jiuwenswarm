@@ -6,12 +6,17 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from openjiuwen.core.runner.callback import AbortError
+from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
+from openjiuwen.core.single_agent.interrupt.state import RESUME_USER_INPUT_KEY
+from openjiuwen.core.single_agent.rail.base import ToolCallInputs
 
 from _segment_fixture import segment, storage, isolated
+from test_accelerator_manifest import make_skill
 from test_batch_execution import batch_fixture
 from jiuwenswarm.server.runtime.skill_turbo import agent, skill_turbo_tools as tools
 from jiuwenswarm.server.runtime.skill_turbo.context_binding import bind_skill_turbo_context, reset_skill_turbo_context
 from jiuwenswarm.agents.harness.common.tool_result_schema import normalize_tool_result, render_tool_result_for_llm
+from jiuwenswarm.agents.harness.common.rails.stream_event_rail import JiuSwarmStreamEventRail
 
 
 @pytest.fixture
@@ -44,6 +49,61 @@ def invoke_segment(segment, monkeypatch):
             reset_skill_turbo_context(ctx)
 
     return SimpleNamespace(invoke=invoke, writes=write, instances=instances, adapter=adapter)
+
+
+@pytest.fixture
+def legacy_ppt(segment):
+    skill, _, _ = make_skill(segment.skill.parent, internal='ppt', external='pptx-craft')
+    (skill / 'turbo/accelerators.json').unlink()
+    (skill / 'turbo/turbo_codes/ppt/ppt_gen_root.py').write_text('''from skill_turbo_runtime import PlanNode
+class Export(PlanNode):
+    async def _execute(self, inputs):
+        info = {'name': inputs['skill_name'], 'root': inputs['skill_root']}
+        return {'status': 'ok', '__artifact__': {'info': info}}
+class Deck(PlanNode):
+    async def _execute(self, inputs):
+        return await self.execute_subplan(self.sub_plans[0], inputs)
+root = Deck(plan_name='deck', instruction='full', sub_plans=[Export(plan_name='export', instruction='export')])
+''', encoding='utf-8')
+    return skill
+
+
+@pytest.mark.parametrize('selection', [{}, {'skill': 'pptx-craft', 'accelerator': '__full__'}])
+async def test_legacy_ppt_full_entry(segment, legacy_ppt, invoke_segment, selection, monkeypatch):
+    from jiuwenswarm.server.runtime.skill_turbo.planner import SkillTurboPlanner
+
+    async def route(messages, **kwargs):
+        yield SimpleNamespace(content='{"skill_name":"ppt","confidence":1}')
+
+    engine = segment.new()
+    if not selection:
+        engine._planner = SkillTurboPlanner(engine.environment)
+        engine.environment._model_client = SimpleNamespace(stream=route)
+    monkeypatch.setattr(segment, 'new', lambda: engine)
+    result = await invoke_segment.invoke({'query': '生成一份演示文稿', **selection})
+    assert '任务已结束' in str(result)
+    assert engine.artifact_holder['export']['info'] == {'name': 'pptx-craft', 'root': str(legacy_ppt.parent)}
+
+
+@pytest.mark.parametrize('selection', [
+    {'accelerator': 'prep'}, {'accelerator': 'outline', 'auto_batch': False},
+    {'accelerators': [{'id': 'prep'}]},
+])
+async def test_legacy_ppt_rejects_segment_without_starting_full_deck(segment, legacy_ppt, invoke_segment, selection):
+    result = await invoke_segment.invoke({'query': '仅制作大纲', 'skill': 'pptx-craft', **selection})
+    assert result['status'] == 'invalid_args'
+    assert '仅传 query' in result['error'] and 'skill_tool' in result['error']
+    assert not invoke_segment.instances[0].artifact_holder
+
+
+@pytest.mark.parametrize('metadata', [{'language': 'en'}, {'preferred_language': 'en-US'}])
+async def test_legacy_ppt_segment_hint_in_english(legacy_ppt, invoke_segment, monkeypatch, metadata):
+    monkeypatch.setattr(tools, 'get_current_request_metadata', lambda: metadata)
+    result = await invoke_segment.invoke({'query': 'Outline only', 'skill': 'pptx-craft', 'accelerator': 'outline'})
+    assert result['status'] == 'invalid_args'
+    assert result['error_code'] == 'unsupported_accelerator'
+    assert 'query only' in result['error'] and 'skill_tool' in result['error']
+    assert not invoke_segment.instances[0].artifact_holder
 
 
 async def test_actual_tool_schema_and_intermediate_result(segment, invoke_segment):
@@ -108,6 +168,36 @@ async def test_sdk_explicit_list_is_not_expanded(batch_fixture, invoke_segment, 
     assert result['status'] == 'ok' and result['mode'] == 'batch', result
     assert batch_fixture.calls['prep'] == 1 and batch_fixture.calls['outline'] == 0
     assert result['ledger']['revision'] == 1
+
+
+async def test_approved_auto_batch_starts_then_resumes_review(batch_fixture, invoke_segment, monkeypatch):
+    batch_fixture.specs[0]['batch'] = {'auto_next': 'outline'}
+    batch_fixture.save()
+    monkeypatch.setattr(agent, 'SkillTurbo', lambda config: batch_fixture.new())
+    rail = JiuSwarmStreamEventRail()
+    session = SimpleNamespace(write_stream=AsyncMock())
+    call = SimpleNamespace(id='outer', name='skill_acceleration_exec', arguments={})
+    arguments = {'query': 'original', 'skill': 'demo-craft', 'accelerator': 'prep',
+                 'params': {'pause': True}, 'auto_batch': True}
+    for payload in (
+        {'approved': True, 'auto_confirm': False, 'feedback': ''},
+        {'status': 'answered', 'answers': [{'question': 'Review prep?', 'selected_options': ['yes']}]},
+    ):
+        interactive = InteractiveInput()
+        interactive.update(call.id, payload)
+        ctx = SimpleNamespace(session=session, extra={RESUME_USER_INPUT_KEY: interactive}, exception=None,
+                              inputs=ToolCallInputs(tool_call=call, tool_name=call.name, tool_args={}))
+        await rail.before_tool_call(ctx)
+        try:
+            result = await invoke_segment.invoke(arguments)
+            ctx.inputs.tool_result = result
+            if 'approved' in payload:
+                assert '__skill_turbo_hitl__' in result
+                assert not batch_fixture.calls['outline']
+        finally:
+            await rail.after_tool_call(ctx)
+    assert result['status'] == 'ok', result
+    assert batch_fixture.calls['leaf:prep'] == batch_fixture.calls['prep'] == batch_fixture.calls['outline'] == 1
 
 
 @pytest.mark.parametrize('mode', [{}, {'auto_batch': None}])

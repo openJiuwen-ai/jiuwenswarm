@@ -534,6 +534,17 @@ async def request_subagent_hosted_permission_confirmation(
     else:
         tool_args = {}
 
+    # TaskTool-created subagent sessions do not inherit parent state
+    # (ability_manager's copy only covers AgentCard abilities), so apply the
+    # parent session's remembered permission here, before any card is sent.
+    if _parent_session_remembers_permission(parent_session, req):
+        return PermissionConfirmResponse(
+            approved=True,
+            auto_confirm=True,
+            persist_allow=False,
+            feedback="",
+        )
+
     reason = str(getattr(getattr(req, "result", None), "reason", None) or "").strip()
     question = _format_hosted_permission_question(
         tool_name=tool_name,
@@ -541,13 +552,14 @@ async def request_subagent_hosted_permission_confirmation(
         reason=reason or "Operation requires approval",
         agent_scope_id=agent_scope_id,
     )
-    # Session remember is stored on the child rail session; copy must not
-    # imply parent-session scope.
+    # Session remember is written to the child rail session and, for hosted
+    # approvals, mirrored to the parent session; the hosted entry reads it back
+    # so later subagent delegations are auto-approved (S_16 N2a).
     options = []
     for opt in _default_interrupt_options():
         item = dict(opt)
         if item.get("label") in _HOSTED_SESSION_REMEMBER_LABELS:
-            item["description"] = "该子 Agent 委托内自动放行同类操作"
+            item["description"] = "本会话内自动放行同类操作（含后续子 Agent 委托）"
         options.append(item)
 
     async def _send(request: Any) -> None:
@@ -613,12 +625,93 @@ async def request_subagent_hosted_permission_confirmation(
 
     parsed = parse_hosted_permission_answer(answer)
     if parsed is not None:
+        _remember_hosted_permission_on_parent(parent_session, req, answer, parsed)
         return parsed
     return PermissionConfirmResponse(
         approved=False,
         auto_confirm=False,
         feedback="[PERMISSION_REJECTED] User rejected the request.",
     )
+
+
+def _parent_session_remembers_permission(parent_session: Any, req: Any) -> bool:
+    """Hosted 发卡前读取父会话会话记忆；命中则跳过卡片与注册表。"""
+    key = str(getattr(req, "auto_confirm_key", "") or "").strip()
+    if not key or parent_session is None:
+        return False
+    try:
+        from openjiuwen.core.single_agent.interrupt.state import INTERRUPT_AUTO_CONFIRM_KEY
+
+        config = parent_session.get_state(INTERRUPT_AUTO_CONFIRM_KEY) or {}
+        return isinstance(config, dict) and bool(config.get(key))
+    except Exception:  # noqa: BLE001 — 读取失败回落发卡
+        logger.warning(
+            "[InterruptHelpers] parent auto_confirm read failed key=%s",
+            key,
+            exc_info=True,
+        )
+        return False
+
+
+def _remember_hosted_permission_on_parent(
+    parent_session: Any,
+    req: Any,
+    answer: Any,
+    parsed: Any,
+) -> None:
+    """把「本会话内允许」写回父会话，跨子 Agent 委托生效。
+
+    子 Agent 的 auto_confirm 只会写进本委托新建的子 session（子 session 按
+    ``<session>:<tool_call_id>`` 创建，每次委托都是新的），下一张卡仍会重问。
+    TaskTool 创建的子会话不会继承父会话 state（ability_manager 的父→子复制
+    只覆盖 AgentCard 能力分支），因此 hosted 入口在发卡前读取父会话的
+    auto_confirm_key，命中时直接放行。把同一个 key 记到父会话，才能让会话记忆
+    真正覆盖后续委托。
+
+    只回写 ``persist_allow=False`` 的 session 记忆（含企业版降级为 session 的
+    「永久记住」）；``persist_allow=True`` 的磁盘规则由 PermissionEngine 加载并
+    热同步，按 agent-core ``_should_store_auto_confirm`` 的 ``not persisted``
+    语义不重复登记，避免用户删除磁盘规则后本会话内仍静默放行。写失败不影响
+    本次应答。
+
+    已知取舍：``persist_allow=True`` 一律不回写父会话。若落盘失败，agent-core
+    会按 N9 只在子会话记录 auto_confirm；下一次子代理委托仍会重新弹卡
+    （fail-safe，多问一次而非静默放行）。
+    """
+    if not getattr(parsed, "auto_confirm", False):
+        return
+    if getattr(parsed, "persist_allow", False):
+        return
+    labels = _selected_option_labels(answer)
+    # Defensive: parse_hosted_permission_answer already implies one of these
+    # labels when auto_confirm is True, but keep the guard so a future parser
+    # change cannot silently widen the session-memory scope.
+    if not any(
+        label in _HOSTED_SESSION_REMEMBER_LABELS or label in _PERMANENT_REMEMBER_LABELS
+        for label in labels
+    ):
+        return
+    key = str(getattr(req, "auto_confirm_key", "") or "").strip()
+    if not key or parent_session is None:
+        return
+    try:
+        from openjiuwen.core.single_agent.interrupt.state import INTERRUPT_AUTO_CONFIRM_KEY
+
+        config = parent_session.get_state(INTERRUPT_AUTO_CONFIRM_KEY) or {}
+        if not isinstance(config, dict):
+            config = {}
+        config[key] = True
+        parent_session.update_state({INTERRUPT_AUTO_CONFIRM_KEY: config})
+        logger.info(
+            "[InterruptHelpers] hosted permission remembered on parent session key=%s",
+            key,
+        )
+    except Exception:  # noqa: BLE001 — 记住失败不阻断本次授权
+        logger.warning(
+            "[InterruptHelpers] hosted permission remember on parent failed key=%s",
+            key,
+            exc_info=True,
+        )
 
 
 @dataclass
@@ -631,6 +724,9 @@ class PermissionRailBuildOptions:
     resolve_workspace_dir: Any | None = None
     persist_target_agent_id_provider: Any | None = None
     rail_factory: Callable[..., Any] | None = None
+    # 租户会话根由所属适配器提供；宿主回调优先使用该可信根，不依赖工具
+    # 协程是否继承 ContextVar。rail 跨请求复用，不在闭包中固化会话身份。
+    resolve_sessions_dir: Any | None = None
     # Identity dims for resolve_permission_key (enterprise triad; personal unused).
     group_id: str | None = None
     bot_id: str | None = None
@@ -663,6 +759,7 @@ def build_permission_rail(
     model_name = opts.model_name
     permission_config = opts.permission_config
     resolve_workspace_dir = opts.resolve_workspace_dir
+    resolve_sessions_dir = opts.resolve_sessions_dir
     persist_target_agent_id_provider = opts.persist_target_agent_id_provider
     from openjiuwen.harness.rails.security.tool_security_rail import PermissionInterruptRail
     from openjiuwen.harness.security.host import (
@@ -886,6 +983,54 @@ def build_permission_rail(
         ) -> PermissionConfirmResponse | str | None:
             channel = (TOOL_PERMISSION_CHANNEL_ID.get() or "web").strip() or "web"
             parent_session = resolve_subagent_permission_parent_session(req.ctx)
+            # 企业定时任务无人值守：与 full_access 共用常规基线豁免；
+            # 红线不等待审批卡，直接非交互拒绝。子 Agent 可能绑定自己的
+            # session，需先取可信父会话身份，避免无人值守分支被父卡抢占。
+            session_id = _resolve_session_id(req.ctx) if is_enterprise() else None
+            if is_enterprise() and parent_session is not None:
+                parent_sid = _session_id_of(parent_session)
+                if parent_sid and parent_sid.startswith("cron_"):
+                    session_id = parent_sid
+            if session_id:
+                from jiuwenswarm.agents.harness.common.rails.permissions.config_loader import (
+                    get_session_authorization_mode,
+                )
+                from jiuwenswarm.agents.harness.common.rails.permissions.permission_runtime import (
+                    is_routine_session_ask,
+                    reject_unattended_ask,
+                )
+
+                unattended = session_id.startswith("cron_")
+                if resolve_sessions_dir is not None:
+                    # 工具子协程可能未继承 ContextVar，不能据此回落默认租户。
+                    full_access = get_session_authorization_mode(
+                        session_id, sessions_root=resolve_sessions_dir()
+                    ) == "full_access"
+                else:
+                    full_access = get_session_authorization_mode(session_id) == "full_access"
+                if unattended or full_access:
+                    result = getattr(req, "result", None)
+                    tool_call = getattr(req, "tool_call", None)
+                    tool_name = str(getattr(tool_call, "name", "") or "").strip()
+                    if is_routine_session_ask(result, tool_name):
+                        from openjiuwen.harness.security.models import PermissionConfirmResponse
+
+                        return PermissionConfirmResponse(
+                            approved=True,
+                            auto_confirm=False,
+                            persist_allow=False,
+                            feedback="",
+                        )
+                    if unattended:
+                        reject_unattended_ask(
+                            session_id=session_id,
+                            tool_name=tool_name,
+                            tool_args=getattr(tool_call, "arguments", None),
+                            result=result,
+                            audit_logger=logger,
+                        )
+                        return None
+
             # Hosted parent-card path: nested agent with own rail + different
             # session id (e.g. OfficeClaw worker). Only channels that render
             # chat.ask_user_question — never hijack ACP JSON-RPC.
@@ -897,6 +1042,32 @@ def build_permission_rail(
                     req,
                     parent_session=parent_session,
                 )
+
+            # 企业定时任务无人值守：运行期间无人应答审批卡，照常返回 "interrupt"
+            # 会让首个需要确认的工具把任务永久挂起（客户现场痛点）。命中 ASK 时
+            # 不弹卡、不挂起，直接以非交互方式拒绝（返回 None → rail 带原因拒绝
+            # 工具调用），并记录审计日志供调度器与用户排查。判定与仓库既有
+            # ``cron_`` 前缀会话识别（agent_manager._is_cron_session_request）同源。
+            if is_enterprise():
+                unattended_session = _resolve_session_id(req.ctx)
+                if unattended_session and unattended_session.startswith("cron_"):
+                    _tool_name = str(getattr(getattr(req, "tool_call", None), "name", "") or "")
+                    _result = getattr(req, "result", None)
+                    _args = getattr(getattr(req, "tool_call", None), "arguments", None)
+                    try:
+                        _cmd_summary = json.dumps(_args, ensure_ascii=False)[:200] if _args is not None else ""
+                    except Exception:  # noqa: BLE001
+                        _cmd_summary = "<unserializable>"
+                    logger.warning(
+                        "[permission.unattended.reject] session_id=%s tool=%s matched_rule=%s "
+                        "reason=%s args=%s",
+                        unattended_session,
+                        _tool_name,
+                        getattr(_result, "matched_rule", None),
+                        getattr(_result, "reason", None),
+                        _cmd_summary,
+                    )
+                    return None
 
             if channel != "acp":
                 return "interrupt"

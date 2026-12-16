@@ -1,0 +1,435 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
+"""Turn-stall watchdog accounting: parent frames, open tools, delegation.
+
+Regression for issue #8395: a parallel batch opened ``task_tool`` subagents
+plus a fast ``todo`` tool. The todo result arrived first, the watchdog kept
+only the *last frame type* and flipped back to the 600s turn timeout, then
+cancelled the turn while three subagents were still writing. The subagent
+streams are not mirrored onto the parent (mirroring only exists on the
+persistent subagent runtime, not on ``task_tool``), so the parent is silent
+by design while delegation runs.
+"""
+from __future__ import annotations
+
+import asyncio
+from typing import Any, AsyncIterator, List
+
+import pytest
+
+from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponseChunk
+from jiuwenswarm.server.runtime.agent_adapter import interface as interface_module
+from jiuwenswarm.server.runtime.agent_adapter.interface import JiuWenSwarm
+from jiuwenswarm.server.runtime.agent_adapter.turn_stall_guard import TurnStallGuard
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _guard(
+    clock: _Clock,
+    *,
+    stall: float = 600.0,
+    tool: float = 1800.0,
+    delegation: float | None = 7200.0,
+) -> TurnStallGuard:
+    return TurnStallGuard(
+        stall_timeout=stall,
+        tool_timeout=tool,
+        delegation_timeout=delegation,
+        clock=clock,
+    )
+
+
+def _tool_call(call_id: str, name: str) -> dict[str, Any]:
+    return {"event_type": "chat.tool_call", "tool_call": {"tool_call_id": call_id, "name": name}}
+
+
+def test_fast_sibling_result_keeps_long_tool_in_flight() -> None:
+    clock = _Clock()
+    guard = _guard(clock)
+
+    guard.note_frame("chat.tool_call", _tool_call("c-bash", "bash"))
+    guard.note_frame("chat.tool_call", _tool_call("c-todo", "todo"))
+    guard.note_frame("chat.tool_result", {"event_type": "chat.tool_result", "tool_call_id": "c-todo"})
+
+    assert guard.tool_in_flight is True
+    assert guard.open_tool_count == 1
+    assert guard.effective_timeout() == 1800.0
+
+
+def test_delegation_in_flight_uses_bounded_delegation_timeout() -> None:
+    clock = _Clock()
+    guard = _guard(clock)
+
+    guard.note_frame("chat.tool_call", _tool_call("c-task", "task_tool"))
+    assert guard.delegation_in_flight is True
+    # 委派期间不再"永不武装"：结果帧丢失时仍要有界，能收成一次 TurnStalled。
+    assert guard.stall_armed(enabled=True) is True
+    assert guard.effective_timeout() == 7200.0
+
+    guard.note_frame("chat.tool_result", {"event_type": "chat.tool_result", "tool_call_id": "c-task"})
+    assert guard.delegation_in_flight is False
+    assert guard.effective_timeout() == 600.0
+
+
+def test_delegation_timeout_falls_back_to_tool_timeout_when_invalid() -> None:
+    clock = _Clock()
+    guard = _guard(clock, tool=1800.0, delegation=0.0)
+    guard.note_frame("chat.tool_call", _tool_call("c-task", "task_tool"))
+    assert guard.effective_timeout() == 1800.0
+
+
+def test_quick_tool_still_armed_and_uses_tool_timeout() -> None:
+    clock = _Clock()
+    guard = _guard(clock)
+
+    guard.note_frame("chat.tool_call", _tool_call("c-edit", "edit_file"))
+    assert guard.tool_in_flight is True
+    assert guard.stall_armed(enabled=True) is True
+    assert guard.effective_timeout() == 1800.0
+
+    clock.now += 601.0
+    assert guard.elapsed() == pytest.approx(601.0)
+
+
+def test_tool_update_only_keeps_tool_timeout() -> None:
+    """Resume/附加流可能只补进度帧，没有成对的 tool_call。"""
+    clock = _Clock()
+    guard = _guard(clock)
+
+    guard.note_frame(
+        "chat.tool_update",
+        {"event_type": "chat.tool_update", "tool_name": "bash", "tool_call_id": "c-bash"},
+    )
+    assert guard.tool_in_flight is True
+    assert guard.effective_timeout() == 1800.0
+
+    # 幂等：同一 id 的后续进度帧不会重复计数。
+    guard.note_frame(
+        "chat.tool_update",
+        {"event_type": "chat.tool_update", "tool_name": "bash", "tool_call_id": "c-bash"},
+    )
+    assert guard.open_tool_count == 1
+
+
+def test_tool_update_without_name_keeps_delegation_name() -> None:
+    """进度帧只带 id 不带工具名时，不能把委派调用名覆盖成空串。"""
+    clock = _Clock()
+    guard = _guard(clock)
+
+    guard.note_frame("chat.tool_call", _tool_call("c-task", "task_tool"))
+    guard.note_frame(
+        "chat.tool_update",
+        {"event_type": "chat.tool_update", "tool_call_id": "c-task"},
+    )
+    assert guard.delegation_in_flight is True
+    assert guard.effective_timeout() == 7200.0
+
+
+def test_tool_result_id_shapes_close_the_entry() -> None:
+    clock = _Clock()
+    guard = _guard(clock)
+
+    guard.note_frame("chat.tool_call", _tool_call("c-1", "bash"))
+    guard.note_frame(
+        "chat.tool_result",
+        {"event_type": "chat.tool_result", "tool_result": {"tool_id": "c-1"}},
+    )
+    assert guard.tool_in_flight is False
+
+    guard.note_frame("chat.tool_call", _tool_call("c-2", "bash"))
+    guard.note_frame(
+        "chat.tool_result",
+        {"event_type": "chat.tool_result", "tool_result": {"toolCallId": "c-2"}},
+    )
+    assert guard.tool_in_flight is False
+
+
+def test_tool_result_without_id_closes_by_tool_name() -> None:
+    clock = _Clock()
+    guard = _guard(clock)
+
+    guard.note_frame("chat.tool_call", _tool_call("c-task", "task_tool"))
+    guard.note_frame("chat.tool_call", _tool_call("c-edit", "edit_file"))
+    guard.note_frame(
+        "chat.tool_result",
+        {"event_type": "chat.tool_result", "tool_name": "task_tool"},
+    )
+    assert guard.delegation_in_flight is False
+    assert guard.open_tool_count == 1
+
+
+def test_tool_result_id_mismatch_closes_by_name() -> None:
+    """call 带 id、result 的 id 对不上时按工具名闭合，不能泄漏条目。"""
+    clock = _Clock()
+    guard = _guard(clock)
+
+    guard.note_frame("chat.tool_call", _tool_call("z1", "task_tool"))
+    guard.note_frame(
+        "chat.tool_result",
+        {"event_type": "chat.tool_result", "tool_call_id": "other-id", "tool_name": "task_tool"},
+    )
+    assert guard.tool_in_flight is False
+
+
+def test_tool_result_with_no_identity_closes_single_open_call() -> None:
+    """result 既无 id 也无工具名时，唯一未闭合调用可无歧义地闭合。"""
+    clock = _Clock()
+    guard = _guard(clock)
+
+    guard.note_frame("chat.tool_call", _tool_call("z1", "task_tool"))
+    guard.note_frame("chat.tool_result", {"event_type": "chat.tool_result", "tool_call_id": None})
+    assert guard.tool_in_flight is False
+
+
+def test_anonymous_call_closes_on_result_with_id() -> None:
+    clock = _Clock()
+    guard = _guard(clock)
+
+    guard.note_frame("chat.tool_call", {"event_type": "chat.tool_call", "tool_call": {"name": "bash"}})
+    guard.note_frame(
+        "chat.tool_result",
+        {"event_type": "chat.tool_result", "tool_call_id": "z1", "tool_name": "bash"},
+    )
+    assert guard.tool_in_flight is False
+
+
+def test_unmatched_result_does_not_close_a_sibling() -> None:
+    """并行批里无法配对的结果帧不能误关另一个仍在跑的调用。"""
+    clock = _Clock()
+    guard = _guard(clock)
+
+    guard.note_frame("chat.tool_call", _tool_call("z1", "task_tool"))
+    guard.note_frame("chat.tool_call", _tool_call("z2", "bash"))
+    guard.note_frame(
+        "chat.tool_result",
+        {"event_type": "chat.tool_result", "tool_call_id": "unknown", "tool_name": "unknown"},
+    )
+    assert guard.open_tool_count == 2
+
+
+def test_foreign_hitl_frame_opens_parent_wait() -> None:
+    """子流弹出人工问询时父回合同样在等人，不能继续武装看门狗。"""
+    clock = _Clock()
+    guard = _guard(clock)
+
+    guard.note_frame("chat.tool_call", _tool_call("c-task", "task_tool"))
+    guard.note_frame(
+        "chat.ask_user_question",
+        {"event_type": "chat.ask_user_question"},
+        foreign=True,
+    )
+    assert guard.stall_armed(enabled=True) is False
+    # 外来的非 HITL 帧不得翻掉这个等待状态。
+    guard.note_frame("chat.delta", {"event_type": "chat.delta"}, foreign=True)
+    assert guard.stall_armed(enabled=True) is False
+
+
+def test_hitl_wait_disarms_until_next_parent_frame() -> None:
+    clock = _Clock()
+    guard = _guard(clock)
+
+    guard.note_frame("chat.ask_user_question", {"event_type": "chat.ask_user_question"})
+    assert guard.stall_armed(enabled=True) is False
+
+    guard.note_frame("chat.tool_result", {"event_type": "chat.tool_result", "tool_call_id": "c-ask"})
+    assert guard.stall_armed(enabled=True) is True
+
+
+def test_mirrored_child_frames_refresh_without_touching_parent_tools() -> None:
+    clock = _Clock()
+    guard = _guard(clock)
+
+    guard.note_frame(
+        "chat.tool_call",
+        {"event_type": "chat.tool_call", "tool_call": {"tool_call_id": "c-child", "name": "bash"}},
+        foreign=True,
+    )
+    assert guard.tool_in_flight is False
+
+    clock.now += 300.0
+    guard.note_frame("chat.delta", {"event_type": "chat.delta", "content": "x"}, foreign=True)
+    assert guard.elapsed() == pytest.approx(0.0)
+
+
+def test_mirrored_child_frame_does_not_clear_parent_hitl() -> None:
+    clock = _Clock()
+    guard = _guard(clock)
+
+    guard.note_frame("chat.ask_user_question", {"event_type": "chat.ask_user_question"})
+    guard.note_frame("chat.delta", {"event_type": "chat.delta"}, foreign=True)
+    assert guard.stall_armed(enabled=True) is False
+
+
+def test_anonymous_tool_calls_pair_with_anonymous_results() -> None:
+    clock = _Clock()
+    guard = _guard(clock)
+
+    guard.note_frame("chat.tool_call", {"event_type": "chat.tool_call", "tool_call": {"name": "bash"}})
+    assert guard.tool_in_flight is True
+    guard.note_frame("chat.tool_result", {"event_type": "chat.tool_result"})
+    assert guard.tool_in_flight is False
+
+
+class _ScriptedStream:
+    def __init__(self, script: List[tuple[float, AgentResponseChunk]]) -> None:
+        self._script = list(script)
+
+    def __aiter__(self) -> "_ScriptedStream":
+        return self
+
+    async def __anext__(self) -> AgentResponseChunk:
+        if not self._script:
+            raise StopAsyncIteration
+        delay, chunk = self._script.pop(0)
+        if delay:
+            await asyncio.sleep(delay)
+        return chunk
+
+
+class _ScriptedAdapter:
+    def __init__(self, script: List[tuple[float, AgentResponseChunk]]) -> None:
+        self._script = script
+
+    async def create_instance(self, config: dict[str, Any] | None = None) -> None:
+        return None
+
+    async def reload_agent_config(self, *_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    async def process_message_impl(self, *_args: Any, **_kwargs: Any) -> Any:
+        return ""
+
+    def process_message_stream_impl(
+        self, _request: AgentRequest, _inputs: dict[str, Any]
+    ) -> AsyncIterator[AgentResponseChunk]:
+        return _ScriptedStream(self._script)
+
+    async def process_interrupt(self, *_args: Any, **_kwargs: Any) -> Any:
+        return None
+
+    async def handle_user_answer(self, *_args: Any, **_kwargs: Any) -> Any:
+        return None
+
+    async def handle_heartbeat(self, *_args: Any, **_kwargs: Any) -> Any:
+        return None
+
+
+def _chunk(event_type: str, **payload: Any) -> AgentResponseChunk:
+    return AgentResponseChunk(
+        request_id="req-stall",
+        channel_id="acp",
+        payload={"event_type": event_type, **payload},
+        is_complete=False,
+    )
+
+
+def _patch_facade(
+    monkeypatch: pytest.MonkeyPatch,
+    facade: JiuWenSwarm,
+    adapter: _ScriptedAdapter,
+    stall_timeout: float,
+    delegation_timeout: float = 7200.0,
+) -> None:
+    monkeypatch.setattr(facade, "_adapter", adapter)
+    monkeypatch.setattr(facade, "_sdk_name", "harness")
+    monkeypatch.setattr(interface_module, "append_history_record", lambda **_kw: None)
+    monkeypatch.setattr(
+        interface_module,
+        "get_config",
+        lambda: {
+            "preferred_language": "zh",
+            "execution_guard": {
+                "turn_stall": {
+                    "enabled": True,
+                    "timeout_seconds": stall_timeout,
+                    "tool_timeout_seconds": stall_timeout,
+                    "delegation_timeout_seconds": delegation_timeout,
+                }
+            },
+        },
+    )
+    monkeypatch.setattr(interface_module, "get_memory_mode", lambda _cfg: "off")
+    monkeypatch.setattr(interface_module, "build_user_prompt", lambda q, **_kw: q)
+
+
+async def _run(facade: JiuWenSwarm) -> List[AgentResponseChunk]:
+    request = AgentRequest(
+        request_id="req-stall",
+        channel_id="acp",
+        session_id="acp_stall_sess",
+        params={"query": "写一部长篇小说", "mode": "agent.plan"},
+    )
+    return [chunk async for chunk in facade.process_message_stream(request)]
+
+
+def _stalled_errors(chunks: List[AgentResponseChunk]) -> List[AgentResponseChunk]:
+    return [
+        chunk for chunk in chunks
+        if isinstance(chunk.payload, dict)
+        and chunk.payload.get("event_type") == "chat.error"
+        and chunk.payload.get("error_type") == "TurnStalled"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_delegation_silence_does_not_trip_turn_stall(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#8395: task_tool open + fast todo result must not cancel a working turn."""
+    facade = JiuWenSwarm()
+    script = [
+        (0.0, _chunk("chat.tool_call", tool_call={"tool_call_id": "c-task", "name": "task_tool"})),
+        (0.0, _chunk("chat.tool_call", tool_call={"tool_call_id": "c-todo", "name": "todo"})),
+        (0.02, _chunk("chat.tool_result", tool_call_id="c-todo")),
+        (0.6, _chunk("chat.final", content="done")),
+    ]
+    _patch_facade(monkeypatch, facade, _ScriptedAdapter(script), stall_timeout=0.2)
+
+    chunks = await _run(facade)
+
+    assert _stalled_errors(chunks) == []
+    assert any(
+        isinstance(chunk.payload, dict) and chunk.payload.get("event_type") == "chat.final"
+        for chunk in chunks
+    )
+
+
+@pytest.mark.asyncio
+async def test_delegation_silence_trips_bounded_stall(monkeypatch: pytest.MonkeyPatch) -> None:
+    """委派期间必须有界：结果帧丢了也要收成一次可诊断的 TurnStalled。"""
+    facade = JiuWenSwarm()
+    script = [
+        (0.0, _chunk("chat.tool_call", tool_call={"tool_call_id": "c-task", "name": "task_tool"})),
+        (1.2, _chunk("chat.final", content="done")),
+    ]
+    _patch_facade(
+        monkeypatch,
+        facade,
+        _ScriptedAdapter(script),
+        stall_timeout=0.2,
+        delegation_timeout=0.2,
+    )
+
+    chunks = await _run(facade)
+
+    assert len(_stalled_errors(chunks)) == 1
+
+
+@pytest.mark.asyncio
+async def test_non_delegation_tool_still_trips_turn_stall(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The watchdog still closes a turn whose own tool call went silent."""
+    facade = JiuWenSwarm()
+    script = [
+        (0.0, _chunk("chat.tool_call", tool_call={"tool_call_id": "c-edit", "name": "edit_file"})),
+        (1.2, _chunk("chat.final", content="done")),
+    ]
+    _patch_facade(monkeypatch, facade, _ScriptedAdapter(script), stall_timeout=0.2)
+
+    chunks = await _run(facade)
+
+    assert len(_stalled_errors(chunks)) == 1

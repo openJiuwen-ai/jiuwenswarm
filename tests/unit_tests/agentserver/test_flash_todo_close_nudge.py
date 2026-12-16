@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from types import SimpleNamespace
 
 import pytest
 from openjiuwen.core.foundation.llm import AssistantMessage, ToolCall, UsageMetadata
+from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
 from openjiuwen.core.single_agent.rail.base import ToolCallInputs
 from openjiuwen.harness.schema.task import TodoStatus
 
@@ -99,6 +101,25 @@ def _todo_ctx(session: _FakeSession, action: str, call_id: str = "call-todo") ->
     )
 
 
+def _envelope(text: str) -> str:
+    """适配层交给 rail 的用户消息：用户原文包在应用信封里。"""
+    return "你收到一条消息：\n" + json.dumps({
+        "type": "user input", "content": text, "source": "officeclaw",
+        "preferred_response_language": "中文",
+    }, ensure_ascii=False)
+
+
+def _work_ctx(session: _FakeSession) -> SimpleNamespace:
+    return SimpleNamespace(
+        session=session,
+        inputs=ToolCallInputs(
+            tool_name="write_file", tool_args={}, tool_call=SimpleNamespace(id="call-w"),
+            tool_result="ok",
+        ),
+        extra={},
+    )
+
+
 @pytest.mark.asyncio
 async def test_failed_modify_does_not_enroll_open_tasks_for_close_nudge():
     rail, _ = _rail({"existing": TodoStatus.IN_PROGRESS})
@@ -174,7 +195,7 @@ async def test_text_ending_with_open_todo_is_nudged_once() -> None:
     assert calls[0].name == "todo"
     assert str(calls[0].id).startswith(TODO_CLOSE_NUDGE_ID_PREFIX)
     assert ctx.inputs.response.content == ""
-    assert session.events == ["todo_close_hold", "todo_close_drop"]
+    assert session.events == ["task.update", "todo_close_hold", "todo_close_drop"]
 
     session.events.clear()
     again = await _final_turn(rail, session, "模型仍不改状态，这次放行。")
@@ -251,6 +272,7 @@ async def test_canned_refusal_replaces_the_answer_body_and_stops() -> None:
         "status": "pending",
     }]
     assert session.events == [
+        "task.update",
         "todo_close_hold",
         "todo_close_drop",
         "todo.updated",
@@ -429,7 +451,10 @@ async def test_closed_todos_release_text_without_nudge() -> None:
     ctx = await _final_turn(rail, session, "全部完成。")
 
     assert ctx.inputs.response.tool_calls == []
-    assert session.events == ["refusal_scrub_hold", "refusal_scrub_release"]
+    assert session.events == [
+        "task.update", "task.complete", "task.update",
+        "refusal_scrub_hold", "refusal_scrub_release",
+    ]
 
 
 @pytest.mark.asyncio
@@ -446,6 +471,123 @@ async def test_stale_todos_without_write_this_invoke_are_ignored() -> None:
 
 
 @pytest.mark.asyncio
+async def test_resumed_invoke_refreshes_unfinished_todos_after_lazy_load() -> None:
+    """续跑会话：本请求没碰 todo 工具，首个工作工具懒加载后，未完成项同样进入收尾催办。"""
+    rail, engine = _rail({"done": TodoStatus.COMPLETED, "build": TodoStatus.IN_PROGRESS})
+    modify = _FakeModify(engine)
+    rail.engines["modify"] = modify
+    session = _FakeSession()
+    await rail.before_invoke(SimpleNamespace(session=session, inputs=SimpleNamespace(query=_envelope("继续"))))
+    await rail.after_tool_call(_work_ctx(session))
+
+    ctx = await _final_turn(rail, session, "页面已生成，其余稍后继续。")
+
+    assert len(ctx.inputs.response.tool_calls) == 1
+    assert ctx.inputs.response.content == ""
+    assert rail._close_gate.used is True
+    assert rail._open_todos == []
+    assert session.events == ["task.start", "task.update", "todo_close_hold", "todo_close_drop"]
+    # 只是读到的历史进行中项：催办不取消它，磁盘状态保持原样。
+    assert modify.calls == []
+    assert engine.statuses["build"] == TodoStatus.IN_PROGRESS
+
+
+@pytest.mark.asyncio
+async def test_refusal_after_lazy_start_closes_segment_without_cancelling() -> None:
+    rail, engine = _rail({"build": TodoStatus.IN_PROGRESS})
+    modify = _FakeModify(engine)
+    rail.engines["modify"] = modify
+    session = _FakeSession()
+    # 卡片作答 / 权限确认后的恢复：用户输入是交互应答对象。
+    await rail.before_invoke(SimpleNamespace(session=session, inputs=SimpleNamespace(query=InteractiveInput())))
+    await rail.after_tool_call(_work_ctx(session))
+
+    ctx = await _final_turn(rail, session, _CANNED_REFUSAL, usage_metadata=_refusal_usage())
+
+    assert ctx.inputs.response.content == MODEL_REFUSAL_BODY
+    assert ctx.finished == {"output": MODEL_REFUSAL_BODY, "result_type": "answer"}
+    # 懒启动打开的任务段先收口，停止提示才落在回答气泡；本请求没碰过的任务不改写。
+    assert session.events == [
+        "task.start", "task.update",
+        "todo_close_hold", "todo_close_drop",
+        "task.complete", "llm_output",
+    ]
+    assert session.payloads[4]["task_id"] == "todo:build"
+    assert session.payloads[4]["status"] == "skipped"
+    assert modify.calls == []
+    assert engine.statuses["build"] == TodoStatus.IN_PROGRESS
+
+
+@pytest.mark.asyncio
+async def test_new_question_does_not_reopen_leftover_task() -> None:
+    """上一轮留下未完成任务时，新问题不重开旧任务卡，也不因旧任务被催办。"""
+    rail, engine = _rail({"old": TodoStatus.IN_PROGRESS})
+    session = _FakeSession()
+    await rail.before_invoke(
+        SimpleNamespace(session=session, inputs=SimpleNamespace(query=_envelope("帮我在工作区写一个说明文件")))
+    )
+
+    await rail.after_tool_call(_work_ctx(session))
+    assert session.events == []
+
+    final = await _final_turn(rail, session, "说明文件已写好。")
+    assert final.inputs.response.tool_calls == []
+    assert final.inputs.response.content == "说明文件已写好。"
+    assert session.events == ["refusal_scrub_hold", "refusal_scrub_release"]
+
+    # 模型在本轮调用了 todo 工具：之后照常按回执处理，这里只剩同步一份任务快照。
+    engine.statuses["old"] = TodoStatus.COMPLETED
+    await rail.after_tool_call(_todo_ctx(session, "modify"))
+    assert session.events[-1] == "task.update"
+    assert rail._unfinished_todos == []
+
+
+@pytest.mark.asyncio
+async def test_resumed_invoke_nudges_first_text_only_reply() -> None:
+    """续跑请求首轮就用文字收尾：未完成清单在请求开始时已加载，照样催办一次。"""
+    rail, _ = _rail({"done": TodoStatus.COMPLETED, "build": TodoStatus.IN_PROGRESS})
+    session = _FakeSession()
+    await rail.before_invoke(SimpleNamespace(session=session, inputs=SimpleNamespace(query="继续")))
+    assert [todo_id for todo_id, _ in rail._unfinished_todos] == ["build"]
+
+    ctx = await _final_turn(rail, session, "其余部分稍后再做。")
+
+    assert len(ctx.inputs.response.tool_calls) == 1
+    assert session.events == ["todo_close_hold", "todo_close_drop"]
+
+
+@pytest.mark.asyncio
+async def test_new_question_first_text_only_reply_is_not_nudged() -> None:
+    rail, _ = _rail({"old": TodoStatus.IN_PROGRESS})
+    session = _FakeSession()
+    await rail.before_invoke(SimpleNamespace(session=session, inputs=SimpleNamespace(query="新问题")))
+
+    final = await _final_turn(rail, session, "新问题的回答。")
+
+    assert final.inputs.response.tool_calls == []
+    assert final.inputs.response.content == "新问题的回答。"
+    assert session.events == ["refusal_scrub_hold", "refusal_scrub_release"]
+
+
+@pytest.mark.parametrize(
+    ("query", "resumed"),
+    [
+        ("继续", True),
+        ("继续吧。", True),
+        (_envelope("接着做"), True),
+        (InteractiveInput(), True),
+        ("帮我在工作区写一个说明文件", False),
+        # 打字确认不算续跑：旧任务卡要等模型更新状态时才重新亮起。
+        ("可以，开始生成吧", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_resume_turn_detection(query, resumed: bool) -> None:
+    assert flash_todo_rail._is_resume_turn(SimpleNamespace(query=query)) is resumed
+
+
+@pytest.mark.asyncio
 async def test_tool_call_turn_releases_held_text() -> None:
     rail, _ = _rail({"regen": TodoStatus.IN_PROGRESS})
     session = _FakeSession()
@@ -459,7 +601,7 @@ async def test_tool_call_turn_releases_held_text() -> None:
 
     assert ctx.inputs.response.tool_calls == [real_call]
     assert ctx.inputs.response.content == "继续生成页面。"
-    assert session.events == ["todo_close_hold", "todo_close_release"]
+    assert session.events == ["task.update", "todo_close_hold", "todo_close_release"]
 
 
 @pytest.mark.asyncio
@@ -481,6 +623,7 @@ async def test_truncated_or_last_iteration_ending_is_not_nudged() -> None:
         assert "本轮仍未完成的待办：deliver" in tail.inputs.response.content
     assert rail._close_gate.used is False
     assert session.events == [
+        "task.update",
         "refusal_scrub_hold",
         "refusal_scrub_release",
         "llm_output",
@@ -503,12 +646,14 @@ async def test_nudge_needs_rounds_to_close_todo_and_rewrite_reply(max_iterations
 
     if nudged:
         assert ctx.inputs.response.content == ""
-        assert session.events == ["todo_close_hold", "todo_close_drop"]
+        assert session.events == ["task.update", "todo_close_hold", "todo_close_drop"]
     else:
         assert ctx.inputs.response.tool_calls == []
         assert ctx.inputs.response.content.startswith("PPT 已生成，下载链接：/files/a.pptx")
         assert "本轮仍未完成的待办：deliver" in ctx.inputs.response.content
-        assert session.events == ["refusal_scrub_hold", "refusal_scrub_release", "llm_output"]
+        assert session.events == [
+            "task.update", "refusal_scrub_hold", "refusal_scrub_release", "llm_output",
+        ]
 
 
 @pytest.mark.asyncio
@@ -604,6 +749,7 @@ async def test_unknown_iteration_limit_never_nudges(agent) -> None:
     assert "本轮仍未完成的待办：deliver" in first.inputs.response.content
     assert second.inputs.response.tool_calls == []
     assert session.events == [
+        "task.update",
         "refusal_scrub_hold",
         "refusal_scrub_release",
         "llm_output",
@@ -625,7 +771,7 @@ async def test_call_outside_react_loop_is_not_nudged() -> None:
 
     assert ctx.inputs.response.tool_calls == []
     assert ctx.inputs.response.content == "循环外的模型调用"
-    assert session.events == ["refusal_scrub_hold", "refusal_scrub_release"]
+    assert session.events == ["task.update", "refusal_scrub_hold", "refusal_scrub_release"]
 
 
 @pytest.mark.asyncio
@@ -689,7 +835,8 @@ async def test_pending_work_does_not_override_waiting_or_stopped_request(blocked
     await rail.after_model_call(ctx)
     assert ctx.inputs.response.content == "请确认后再继续。"
     assert ctx.inputs.response.tool_calls == []
-    assert session.events == []
+    # 任务快照事件照发；等待/停止状态下不得有催办或收口动作。
+    assert session.events == ["task.update"]
     assert rail._close_gate.used is False
 
 
@@ -717,7 +864,7 @@ async def test_missing_session_does_not_publish_another_sessions_remaining_work(
     final = await _final_turn(rail, None, "没有会话的模型回复。")
     assert final.inputs.response.content == "没有会话的模型回复。"
     assert final.inputs.response.tool_calls == []
-    assert session.events == []
+    assert session.events == ["task.update"]
 
 
 @pytest.mark.asyncio

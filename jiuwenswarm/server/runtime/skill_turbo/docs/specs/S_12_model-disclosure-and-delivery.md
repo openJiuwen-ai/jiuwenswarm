@@ -3,8 +3,16 @@
 | 项 | 值 |
 |---|---|
 | 类型 / 编号 | spec / S_12 |
-| 修订日期 | 2026-12-04 |
+| 修订日期 | 2026-12-15 |
 | 关联 feature | F_09_model-disclosure-and-delivery.md |
+
+## 指定技能的 Full 成功回执
+
+显式 `__full__` 成功后返回 `mode=full`、`accelerator=__full__` 和 `steps`。
+流式与非流式执行入口均在每轮开始时清空 `full_steps`，复用执行器时仅保留本轮记录。
+按根节点直属子节点的执行回调顺序记录 `node` 和执行 `status`，无回调时返回空列表。
+执行状态不代表页面质量或文件送达。节点输入、原始结果和产物内容不进入 `steps`。
+契约阶段仅用于核算任务进度，不作为批次 `results` 返回。批次回执保持原格式。
 
 ## 请求级披露
 
@@ -35,14 +43,23 @@ PPT完整交付为目标，中间段成功不完成todo；SVG段不扩展为nati
 export的next_steps为空表示PPT内部无后续段，更新外层todo的文字放continue_hint；活跃外层todo仍阻止Flash自动结案。
 第七步按 [[S_13]] 的batch_enabled开关披露批量及步骤force；仍不自动选首段，不新增单段顶层force。新增独立交付物先成功创建新todo，再串行调用。
 
-统一规则：后续步骤及输入获取方式已经明确时，优先一次调用多个阶段。用户限定执行范围、要求中间检查或需要根据结果决定后续步骤时，在对应边界停止。
+用户明确要求执行技能完整流程（包括 Turbo 完整流程）时，优先使用 `__full__`，即使一次组批可以覆盖全部阶段。仅要求完整交付物不构成执行模式约束。
+用户未指定执行模式且后续步骤及输入获取方式已经明确时，优先一次调用多个阶段。用户限定执行范围、要求中间检查或需要根据结果决定后续步骤时，在对应边界停止。
 模型明确选择普通起始段后，省略/null auto_batch 默认沿 batch.auto_next 组批；true 显式要求组批，false 精确单段。
 「先做某一步」也可能限定范围，不要求用户说出「单段」；只准备或只生成不导出时传 false，
 先出大纲确认再生成时启用 outline_review 并保留大纲边界。显式列表仍由模型选择。
 加载附录披露后继、三态及起始段参数语义。batch_enabled=false 时省略模式保留单段，
 实际请求工具卡同时移除 accelerators 与 auto_batch，不披露自动组批调用。
 
-完整 PPT 生成请求披露一次 prep/auto_batch=true 调用，默认连续 prep→outline→generate→export。
+### PPT 入口选择
+
+Flash 与 Deep 使用当前会话可见的 `pptx-craft` 声明决定调用方式。没有声明的历史整流程包生成完整新稿时仅传 query，
+无需加速关键词，由 planner 选择根节点。显式 `__full__` 仍走原整流程入口。误传分段参数返回
+`unsupported_accelerator`，不把局部请求扩大成整套生成。只需大纲、编辑已有文件、翻译、模板包、图片转换及指定标准流程时加载标准技能。
+关闭技能、非法清单及没有启用阶段的清单均不得触发历史整流程指南。独立的 `pptx-craft-turbo` 仍遵循自身的关键词条件。
+
+未指定执行模式时，分段版 PPT 的完整生成请求披露一次 prep/auto_batch=true 调用，默认连续 prep→outline→generate→export。
+分段示例只在该技能分段可用时加入模型指南、工具描述和对应技能附录，其他技能声明分段不会触发 PPT 示例。
 outline_review 默认 false；仅用户明确要求人工审阅、本人确认或自行修改大纲后再生成时设 true。
 内容准确性检查、让 Agent 按要求修改后直接生成不构成人工审阅请求。true 时 outline 弹卡等待，
 恢复后返回外层处理改稿或确认，不能自动把修改要求当作批准；false 时不弹卡、不返回外层。
@@ -78,7 +95,7 @@ AbortError和取消透传。
 ToolResultNormalizeRail(priority82)先于总结rail执行，归一化后的status=success仅表示工具调用成功，
 不得替代业务完成判断；partial等业务状态仍不得触发交付总结或自动收尾。
 
-单段/批次仅在原始任务明确task_complete=true、业务ok、真实新增交付已确认且没有当前任务余段时，使用既有display通道给模型简洁的交付摘要、真实质量状态与full同源收尾提示。原始results/facts/provenance/ledger/诊断及恢复字段完整保留，非完成分支不切换展示。delivery_status=partial及降级/错误数量如实披露，不把执行partial改成ok。活跃当前待办仍须更新，其他待办正常继续；不自动修页或重复发送。
+单段/批次仅在原始任务明确task_complete=true、业务ok、真实新增交付已确认且没有当前任务余段时，使用既有display通道给模型简洁的交付摘要、真实质量状态与full同源收尾提示。原始results/facts/provenance/ledger/诊断及恢复字段完整保留；携带错误详情的失败批次按 [[S_13]] 展示错误及接续事实，其余非完成分支不切换展示。delivery_status=partial及降级/错误数量如实披露，不把执行partial改成ok。活跃当前待办仍须更新，其他待办正常继续；不自动修页或重复发送。
 
 已完成交付的batch在没有其他待办时使用专用收尾提示：本次任务结束，基于已有摘要和检查记录收尾，
 不重新读取PPT/大纲，不检查、运行补修脚本或直接/间接重新发送；已知未完成项如实披露。

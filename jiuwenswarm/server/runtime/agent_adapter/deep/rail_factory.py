@@ -366,10 +366,10 @@ def _build_skill_protocol_prompt_rail() -> Any | None:
 
 
 def _build_remote_skill_read_only_prompt_rail() -> Any | None:
-    """构建 RemoteSkillReadOnlyPromptRail：提示声明为只读的沙箱技能目录（F_07）。
+    """构建 RemoteSkillReadOnlyPromptRail：提示只读的沙箱技能目录（F_08）。
 
-    只读条目来自扩展注册的 SkillMeta（read_only=True）。没有只读的沙箱技能时 rail 空转
-    （零影响）；构建失败 warning + None，不阻断 agent 构建。
+    脑手分离下所有沙箱技能都只读，只读条目是全部已注册的 SkillMeta。没有沙箱技能时
+    rail 空转（零影响）；构建失败 warning + None，不阻断 agent 构建。
     """
     try:
         from jiuwenswarm.agents.harness.common.rails.skill_read_only_prompt_rail import (

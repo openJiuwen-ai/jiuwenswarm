@@ -8,14 +8,17 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Optional
 
 from openjiuwen.core.single_agent.interrupt.state import RESUME_USER_INPUT_KEY
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
+from openjiuwen.harness.security.permission_checks import fail_closed_permission_callback
 
 from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization_permission_rail import (
     SkillAuthorizationPermissionRail,
 )
+from jiuwenswarm.server.runtime.skill_turbo.context_binding import skill_turbo_resume_answers
 
 # skill_turbo 外层统一审批：通用兜底描述 + 工具清单
 SKILL_TURBO_APPROVAL_DESCRIPTION = (
@@ -44,8 +47,8 @@ SKILL_TURBO_APPROVAL_TOOLS: list[tuple[str, str]] = [
 class SkillTurboPermissionRail(SkillAuthorizationPermissionRail):
     """SkillAuthorizationPermissionRail 子类，定制 skill_acceleration_exec 审批消息。
 
-    仅覆盖 _build_message：当 tool_name == "skill_acceleration_exec" 时，
-    展示统一审批消息（含内部工具清单），其余工具走父类默认逻辑。
+    skill_acceleration_exec 审批前检查目标技能开关，启用时展示统一审批消息，
+    其余工具走父类默认逻辑。
     基类同时携带 Skill 动态授权门禁短路（gate-handled 命中即跳过）。
     """
 
@@ -59,7 +62,25 @@ class SkillTurboPermissionRail(SkillAuthorizationPermissionRail):
             return self._build_skill_turbo_message()
         return super()._build_message(tool_call, result)
 
+    @fail_closed_permission_callback
     async def before_tool_call(self, ctx: AgentCallbackContext) -> None:
+        tool_call = getattr(ctx.inputs, 'tool_call', None)
+        if tool_call is not None and tool_call.name == 'skill_acceleration_exec':
+            skill = self.parse_tool_args(tool_call).get('skill')
+            if isinstance(skill, str) and skill:
+                from jiuwenswarm.server.runtime.skill_turbo.turbo_package_loader import discover_external_turbo_skills
+
+                records = await asyncio.to_thread(discover_external_turbo_skills, include_disabled=True)
+                if any(item.external_name == skill and item.meta.get('enable_turbo') is False for item in records):
+                    message = (
+                        f'技能 {skill} 的加速已关闭（enable_turbo=false），本次未执行加速。'
+                        '请使用 skill_tool 加载对应标准技能，继续完成用户需求；不要重试本次加速调用。'
+                    )
+                    result = {'success': False, 'status': 'blocked', 'skill': skill,
+                              'error_code': 'skill_turbo_disabled', 'error': message, 'display': message}
+                    ctx.extra = dict(ctx.extra)
+                    self._apply_decision(ctx, tool_call, tool_call.name, self.reject(tool_result=result))
+                    return
         # ask_user resume（结构化 answers）：权限早在首次 skill_acceleration_exec
         # 调用时已通过，handle_resume 重跑本工具时短路不重弹审批卡（否则 R3 重弹）。
         # ConfirmPayload（权限审批 resume）走父类正常消费（approve/reject/
@@ -79,15 +100,8 @@ class SkillTurboPermissionRail(SkillAuthorizationPermissionRail):
         raw = extra.get(RESUME_USER_INPUT_KEY)
         if raw is None:
             return False
-        # 解包 InteractiveInput.user_inputs（外层 HITL 当前仅一个 interrupt，取首个
-        # value）或原样透传（dict/list 形态），判别口径与
-        # _skill_turbo_answers_to_confirm_payload 一致。
-        user_inputs = getattr(raw, "user_inputs", None)
-        payload = (
-            next(iter(user_inputs.values()))
-            if isinstance(user_inputs, dict) and user_inputs
-            else raw
-        )
+        tool_call = getattr(inputs, "tool_call", None)
+        payload = skill_turbo_resume_answers(raw, getattr(tool_call, "id", ""))
         return SkillTurboPermissionRail._is_structured_ask_user_payload(payload)
 
     @staticmethod

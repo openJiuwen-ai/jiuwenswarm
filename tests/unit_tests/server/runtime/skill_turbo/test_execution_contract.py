@@ -248,7 +248,13 @@ async def test_confirmed_send_repairs_missing_ledger_on_dedup_without_resending(
             assert server.send_push.await_count == 1
             path.write_bytes(b'a revised file')
             assert (await contract.task_progress())['task_complete'] is False
-            revised = await toolkit.send_file(str(path))
+            # 同请求内改写被 send_file 同请求闸拦截（S_30 不变量 2——首推后系统
+            # marker/水印改写不构成"改版"，见 B_21）；真实重生成按生产语义换
+            # 新请求路由验证（toolkit 按请求刷新）。
+            revised_toolkit = sender.SendFileToolkit(
+                request_id='send-revised', session_id=sid, channel_id='web'
+            )
+            revised = await revised_toolkit.send_file(str(path))
             assert '成功发送' in revised
             assert server.send_push.await_count == 2
             assert (await contract.task_progress())['task_complete'] is True
