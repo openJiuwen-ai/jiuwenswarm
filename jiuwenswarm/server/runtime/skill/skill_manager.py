@@ -2738,7 +2738,6 @@ class SkillManager:
 
         policy = load_symphony_config(config)
         roots = configured_skill_roots(policy)
-        has_expert_sources = any(source.type == "expert" for source in policy.capability.sources)
         configured_enabled = policy.retrieval.enabled
         enabled = configured_enabled
         settings = policy.retrieval
@@ -2878,7 +2877,6 @@ class SkillManager:
                     index_state=public_index_state,
                 )
             )
-        build_supported = configured_enabled and (candidate_scale == "large" or has_expert_sources)
         logs = build.get("logs") if isinstance(build.get("logs"), list) else []
         return {
             "enabled": enabled,
@@ -2892,7 +2890,7 @@ class SkillManager:
             "index_state": public_index_state,
             "index_required": False,
             "index_recommended": False,
-            "build_supported": build_supported,
+            "build_supported": bool(build.get("build_supported")),
             "build_status": str(build.get("status") or "idle"),
             "build_stage": str(build.get("stage") or ""),
             "build_progress": float(build.get("progress") or 0.0),
@@ -2934,14 +2932,20 @@ class SkillManager:
                 "build_status": status["build_status"],
                 "detail": "Enable Skill retrieval before building its taxonomy.",
             }
+        if status["build_status"] == "running" and status["build_stage"] == "queued":
+            return {
+                "success": True, "background": True, "mode": self._skill_retrieval_mode(),
+                "effective_strategy": status["effective_strategy"], "build_status": "running",
+                "build_id": status["build_id"], "detail": status["build_message"],
+            }
         if not status["build_supported"]:
             return {
                 "success": False,
                 "error_code": "skill_index_not_needed",
-                "effective_strategy": "small_full",
+                "effective_strategy": status["effective_strategy"],
                 "build_status": status["build_status"],
                 "detail": (
-                    "The complete Skill metadata snapshot fits below the configured "
+                    "The combined Skill and expert metadata fits below the configured "
                     "threshold; no taxonomy build is needed."
                 ),
             }
