@@ -896,7 +896,7 @@ test('uncertain install errors are classified as transport failures', () => {
     assert.match(installOutcomeSource, new RegExp(`'${code}',`));
   }
   assert.doesNotMatch(installOutcomeSource, /'WS_NOT_READY',/);
-  assert.match(installOutcomeSource, /return INSTALL_TRANSPORT_ERROR_CODES\.has\(code\);/);
+  assert.match(installOutcomeSource, /return INSTALL_TRANSPORT_ERROR_CODES\.has\(String\(code\)\.trim\(\)\);/);
   // The fallback code must not be reintroduced as a blanket-uncertain rule:
   // it also wraps codeless backend rejections, which are definite verdicts.
   assert.doesNotMatch(installOutcomeSource, /agent_management_request_failed/);
@@ -1628,4 +1628,32 @@ test('uninstall success surfaces a top-right global toast (#7799)', () => {
     const messages = locale === 'zh' ? zhLocale : enLocale;
     assert.match(messages.agentManagement.states.uninstallSuccess, /\{\{name\}\}/);
   }
+});
+
+test('expert upload installs route queued settles back to the dialog (#8103)', () => {
+  // 上传流程标记 origin 并跟踪 queued 结果：连接器未就绪时窗口保持打开，
+  // 等连接续跑落定，而不是按成功收口。
+  const uploadStart = panelSource.indexOf('const handleUpload =');
+  assert.ok(uploadStart > 0);
+  assert.ok(panelSource.indexOf("origin: 'upload',", uploadStart) > uploadStart);
+  assert.ok(panelSource.indexOf("installQueued = outcome === 'queued';", uploadStart) > uploadStart);
+  // queued 时跳过立即刷新：导入的专家等落定再出现，避免背景列表回滚闪现
+  assert.ok(panelSource.indexOf('if (!installQueued) await loadCatalog();', uploadStart) > uploadStart);
+  assert.match(panelSource, /if \(installQueued\) \{[\s\S]*?\} else if \(installFailed\) \{/);
+  // 连接续跑落定接回上传对话框：成功关窗提示，失败写精确原因，专家确定
+  // 失败回滚导入、结果未知保留。
+  const retryStart = panelSource.indexOf('const retryInstallAfterConnect =');
+  assert.ok(panelSource.indexOf('const failQueuedUploadInstall =') < retryStart);
+  assert.match(panelSource, /if \(job\.origin === 'upload'\) finishUploadSuccess\(job\.id\);/);
+  assert.match(
+    panelSource,
+    /if \(job\.origin === 'upload'\) await failQueuedUploadInstall\(job, friendly, isUncertainInstallError\(error\)\);/,
+  );
+  const settleSlice = panelSource.slice(
+    panelSource.indexOf('const settlePendingInstall ='),
+    panelSource.indexOf('const installFlow ='),
+  );
+  assert.match(settleSlice, /const uncertain = isUncertainTransportCode\(errorCode\);/);
+  assert.match(settleSlice, /await failQueuedUploadInstall\(job, friendly, uncertain\);/);
+  assert.match(settleSlice, /setUploadDialogOpen\(false\);\s*\n\s*setGroupUploadDialogOpen\(false\);\s*\n\s*await loadCatalog\(\);/);
 });

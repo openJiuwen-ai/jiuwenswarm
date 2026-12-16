@@ -28,7 +28,14 @@ before(async () => {
     saveCredentials: async () => ({}),
     connect: async () => ({}),
   };
-  globalThis.window = { setTimeout, clearTimeout };
+  // The store bundle transitively loads services/runtimeScope + webClient.
+  globalThis.window = {
+    setTimeout,
+    clearTimeout,
+    location: { search: '' },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
   await build({
     entryPoints: [
       { in: fileURLToPath(new URL('src/stores/connectorStore.ts', root)), out: 'connectorStore' },
@@ -54,6 +61,7 @@ function resetStore() {
     myConnectors: [],
     detailCache: {},
     error: null,
+    errorCode: null,
     successMessage: null,
     noticeMessage: null,
     loadList: async () => {},
@@ -96,4 +104,75 @@ test('plain connect failure also uses the mapped message', async () => {
   assert.ok(shown);
   assert.notEqual(shown, raw);
   assert.ok(shown.includes('test'));
+});
+
+test('connect failure for a connector missing on this machine maps MCP_NOT_FOUND', async () => {
+  resetStore();
+  const raw = "mcp 'connector-not-exist-demo' not found";
+  globalThis.__connectorApiStub.connect = async () => {
+    const error = new Error(raw);
+    error.code = 'MCP_NOT_FOUND';
+    error.payload = { code: 'MCP_NOT_FOUND', error: raw };
+    throw error;
+  };
+
+  await useConnectorStore.getState().connect('connector-not-exist-demo');
+
+  const shown = useConnectorStore.getState().error;
+  assert.equal(shown, '连接器「connector-not-exist-demo」在本机不存在或已被移除');
+  assert.equal(useConnectorStore.getState().errorCode, 'MCP_NOT_FOUND');
+});
+
+test('transport death during connect keeps its wire code for uncertain-outcome handling', async () => {
+  resetStore();
+  globalThis.__connectorApiStub.connect = async () => {
+    const error = new Error('网络连接已关闭');
+    error.code = 'WS_CLOSED';
+    throw error;
+  };
+
+  await useConnectorStore.getState().connect('transport-demo');
+
+  const state = useConnectorStore.getState();
+  assert.equal(state.errorCode, 'WS_CLOSED');
+  assert.equal(state.error, '网络连接已关闭');
+});
+
+test('install failure maps the backend message instead of leaking raw text', async () => {
+  resetStore();
+  const raw = "mcp 'connector-not-exist-demo' not found";
+  globalThis.__connectorApiStub.install = async () => {
+    const error = new Error(raw);
+    error.code = 'MCP_NOT_FOUND';
+    error.payload = { code: 'MCP_NOT_FOUND', error: raw };
+    throw error;
+  };
+
+  const result = await useConnectorStore.getState().installPackage('asset-1');
+
+  assert.equal(result, null);
+  const state = useConnectorStore.getState();
+  assert.equal(state.error, '连接器在本机不存在或已被移除');
+  assert.equal(state.errorCode, 'MCP_NOT_FOUND');
+});
+
+test('disconnect and delete failures keep their wire code for settle hygiene', async () => {
+  resetStore();
+  globalThis.__connectorApiStub.disconnect = async () => {
+    const error = new Error('connection reset');
+    error.code = 'MCP_DISCONNECT_FAILED';
+    throw error;
+  };
+  await useConnectorStore.getState().disconnect('demo');
+  assert.equal(useConnectorStore.getState().errorCode, 'MCP_DISCONNECT_FAILED');
+
+  resetStore();
+  globalThis.__connectorApiStub.deleteCustom = async () => {
+    const error = new Error('delete failed');
+    error.code = 'MCP_DELETE_FAILED';
+    throw error;
+  };
+  const removed = await useConnectorStore.getState().deleteConnector('demo');
+  assert.equal(removed, false);
+  assert.equal(useConnectorStore.getState().errorCode, 'MCP_DELETE_FAILED');
 });
