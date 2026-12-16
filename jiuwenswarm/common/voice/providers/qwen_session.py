@@ -37,7 +37,7 @@ class QwenEventChannel:
         try:
             await self._socket.send(json.dumps(event, ensure_ascii=False))
         except Exception as exc:
-            raise QwenSessionError("PROVIDER_ERROR", qwen_omni._safe_upstream_error(exc, self._api_key)) from None
+            raise QwenSessionError("PROVIDER_ERROR", qwen_omni.safe_upstream_error(exc, self._api_key)) from None
 
     async def receive(self) -> dict:
         self._check_owner()
@@ -46,7 +46,7 @@ class QwenEventChannel:
         except StopAsyncIteration:
             raise QwenSessionError("INCOMPLETE_RESPONSE", "Qwen connection ended before the operation completed") from None
         except Exception as exc:
-            raise QwenSessionError("PROVIDER_ERROR", qwen_omni._safe_upstream_error(exc, self._api_key)) from None
+            raise QwenSessionError("PROVIDER_ERROR", qwen_omni.safe_upstream_error(exc, self._api_key)) from None
         try:
             event = json.loads(raw)
         except (ValueError, TypeError):
@@ -96,14 +96,14 @@ class QwenOmniSession:
             try:
                 await asyncio.shield(task)
             except Exception as exc:
-                raise QwenSessionError("PROVIDER_ERROR", qwen_omni._safe_upstream_error(exc, self.config.api_key)) from None
+                raise QwenSessionError("PROVIDER_ERROR", qwen_omni.safe_upstream_error(exc, self.config.api_key)) from None
 
     async def _drain_closing(self) -> None:
         if self._closing:
             results = await asyncio.gather(*tuple(self._closing), return_exceptions=True)
             for result in results:
                 if isinstance(result, BaseException):
-                    raise QwenSessionError("PROVIDER_ERROR", qwen_omni._safe_upstream_error(result, self.config.api_key)) from None
+                    raise QwenSessionError("PROVIDER_ERROR", qwen_omni.safe_upstream_error(result, self.config.api_key)) from None
 
     @asynccontextmanager
     async def transaction(self):
@@ -118,7 +118,7 @@ class QwenOmniSession:
                     try:
                         socket = await self._stack.enter_async_context(qwen_omni.open_qwen_omni_connection(self.config))
                     except Exception as exc:
-                        raise QwenSessionError("PROVIDER_ERROR", qwen_omni._safe_upstream_error(exc, self.config.api_key)) from None
+                        raise QwenSessionError("PROVIDER_ERROR", qwen_omni.safe_upstream_error(exc, self.config.api_key)) from None
                     self._channel = QwenEventChannel(socket, self.config.api_key)
                     event = await self._channel.receive()
                     if event.get("type") != "session.created":

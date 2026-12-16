@@ -88,22 +88,23 @@ def _load_voice_catalog(resource) -> VoiceCatalog:
         data = yaml.safe_load(resource.read_text(encoding="utf-8"))
     except yaml.YAMLError as exc:
         raise ValueError("Invalid voice catalog YAML") from exc
-    if not isinstance(data, dict) or not isinstance(data.get("voices"), list):
+    entries = data.get("voices") if isinstance(data, dict) else None
+    if not isinstance(entries, list):
         raise ValueError("Invalid voice catalog")
     voices = []
-    for entry in data["voices"]:
-        if (
-            not isinstance(entry, dict) or not isinstance(entry.get("models"), list)
-            or not isinstance(entry.get("languages"), list)
-            or not isinstance(entry.get("description", ""), str)
-        ):
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError("Invalid voice catalog entry")
+        models, languages = entry.get("models"), entry.get("languages")
+        description = entry.get("description", "")
+        if not isinstance(models, list) or not isinstance(languages, list) or not isinstance(description, str):
             raise ValueError("Invalid voice catalog entry")
         voices.append(VoiceDefinition(
             _nonblank(entry.get("id"), "Voice ID"),
             _nonblank(entry.get("provider_voice_id"), "Provider voice ID"),
-            tuple(_nonblank(value, "Voice model") for value in entry["models"]),
-            tuple(_language(value) for value in entry["languages"]),
-            entry.get("description", ""),
+            tuple(_nonblank(value, "Voice model") for value in models),
+            tuple(_language(value) for value in languages),
+            description,
         ))
     return VoiceCatalog(
         data.get("version"), data.get("source"), tuple(voices),
@@ -112,7 +113,7 @@ def _load_voice_catalog(resource) -> VoiceCatalog:
 
 
 def load_qwen_voice_catalog(path: Path | None = None) -> VoiceCatalog:
-    return _load_voice_catalog(path if path is not None else files("jiuwenswarm").joinpath("resources/voices/qwen_omni.yaml"))
+    return load_tts_voice_catalog("qwen_omni") if path is None else _load_voice_catalog(path)
 
 
 def load_tts_voice_catalog(provider: str) -> VoiceCatalog:

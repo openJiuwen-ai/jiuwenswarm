@@ -39,9 +39,14 @@ def tts_panel_defaults(environment: Mapping[str, str] | None = None) -> dict:
     for name in TTS_PROVIDERS:
         catalog = load_tts_voice_catalog(name)
         catalogs[name] = {
-            "default_url": catalog.default_url, "default_model": catalog.default_model, "default_voice": catalog.default_voice,
+            "default_url": catalog.default_url,
+            "default_model": catalog.default_model,
+            "default_voice": catalog.default_voice,
             "models": list(dict.fromkeys(model for voice in catalog.voices for model in voice.models)),
-            "voices": [{"id": voice.provider_voice_id, "name": voice.id, "models": list(voice.models)} for voice in catalog.voices],
+            "voices": [
+                {"id": voice.provider_voice_id, "name": voice.id, "models": list(voice.models)}
+                for voice in catalog.voices
+            ],
         }
     values["tts_voice_catalogs"] = catalogs
     return values
@@ -74,7 +79,9 @@ class TtsConfig:
         catalog = load_tts_voice_catalog(self.provider)
         parts = urlsplit(self.upstream_url)
         schemes = {"ws", "wss"} if self.provider == "qwen_omni" else {"http", "https"}
-        if parts.scheme not in schemes or not parts.netloc or parts.username or parts.password or parts.fragment:
+        valid_origin = parts.scheme in schemes and bool(parts.netloc)
+        has_credentials = bool(parts.username or parts.password)
+        if not valid_origin or has_credentials or parts.fragment:
             raise ValueError(f"Configure a valid {'WebSocket' if self.provider == 'qwen_omni' else 'HTTP(S)'} TTS URL")
         if self.provider == "cosyvoice" and (parts.query or parts.path.rstrip("/").endswith("/audio/transcriptions")):
             raise ValueError("TTS requires a base URL or /audio/speech, not the ASR endpoint")
@@ -84,7 +91,8 @@ class TtsConfig:
         self.validate_voice(self.voice)
 
     def validate_voice(self, voice: str) -> None:
-        if not any(entry.provider_voice_id == voice for entry in load_tts_voice_catalog(self.provider).compatible(self.model)):
+        compatible_voices = load_tts_voice_catalog(self.provider).compatible(self.model)
+        if not any(entry.provider_voice_id == voice for entry in compatible_voices):
             raise ValueError("Select a voice compatible with the TTS provider and model")
 
     @property
@@ -101,12 +109,14 @@ class TtsConfig:
 
 def validate_tts_update(params: dict) -> None:
     """Validate the complete shared configuration before writing any changes."""
-    values = {**tts_panel_defaults(), **{key: str(value).strip() for key, value in params.items() if key.startswith("tts_")}}
-    if values["tts_provider"] not in TTS_PROVIDERS:
+    values = tts_panel_defaults()
+    values.update({key: str(value).strip() for key, value in params.items() if key.startswith("tts_")})
+    provider = values.get("tts_provider", "")
+    if provider not in TTS_PROVIDERS:
         raise ValueError("Unsupported TTS provider")
     if {"tts_provider", "tts_api_base", "tts_model", "tts_voice"} & params.keys():
         TtsConfig(
-            values["tts_api_base"], "", values["tts_model"], values["tts_voice"], values["tts_provider"],
+            values.get("tts_api_base", ""), "", values.get("tts_model", ""), values.get("tts_voice", ""), provider,
         ).validate(require_key=False)
 
 

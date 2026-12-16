@@ -54,7 +54,7 @@ async def open_qwen_omni_connection(config: QwenOmniRealtimeConfig):
         yield upstream
 
 
-def _safe_upstream_error(exc: BaseException, api_key: str) -> str:
+def safe_upstream_error(exc: BaseException, api_key: str) -> str:
     message = str(exc).strip() or type(exc).__name__
     if api_key:
         message = message.replace(api_key, "******")

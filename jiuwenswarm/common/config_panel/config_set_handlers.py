@@ -1685,7 +1685,8 @@ def apply_config_payload(
                     f"{param_key} must be a positive integer or a value such as 256K or 1M"
                 )
             val = str(parsed_context_window)
-        if param_key.endswith("_provider") and param_key != "tts_provider" and val and val not in available_model_providers:
+        is_model_provider = param_key.endswith("_provider") and param_key != "tts_provider"
+        if is_model_provider and val and val not in available_model_providers:
             raise ConfigPanelBadRequest(f"Model provider must in: {available_model_providers} ")
         if val is None:
             env_updates[env_key] = ""

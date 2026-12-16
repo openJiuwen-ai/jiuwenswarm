@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import binascii
 from dataclasses import dataclass
 import io
 import json
@@ -139,7 +138,7 @@ class _TtsResponse:
                 raise TtsError("AUDIO_TOO_LARGE", "Qwen Omni TTS audio exceeds its size limit")
             try:
                 chunk = base64.b64decode(encoded, validate=True)
-            except (binascii.Error, ValueError):
+            except ValueError:
                 raise TtsError("INVALID_AUDIO", "Qwen Omni returned invalid base64 audio") from None
             if len(self.pcm) + len(chunk) > MAX_AUDIO_BYTES:
                 raise TtsError("AUDIO_TOO_LARGE", "Qwen Omni TTS audio exceeds its size limit")
@@ -168,7 +167,8 @@ class _TtsResponse:
         return self.completed
 
     def result(self) -> tuple[bytes, str, float]:
-        if not self.completed or not self.pcm or len(self.pcm) % 2 or not self.transcript.strip():
+        has_complete_samples = bool(self.pcm) and len(self.pcm) % 2 == 0
+        if not self.completed or not has_complete_samples or not self.transcript.strip():
             raise TtsError("INCOMPLETE_RESPONSE", "Qwen Omni returned incomplete audio or transcript")
         return bytes(self.pcm), self.transcript, self.first_audio_ms
 
@@ -232,7 +232,8 @@ class QwenOmniTtsSession:
         except (TtsError, asyncio.CancelledError):
             raise
         except Exception as exc:
-            raise TtsError("PROVIDER_ERROR", qwen_omni._safe_upstream_error(exc, self._session.config.api_key)) from None
+            message = qwen_omni.safe_upstream_error(exc, self._session.config.api_key)
+            raise TtsError("PROVIDER_ERROR", message) from None
 
     async def aclose(self) -> None:
         await self._session.aclose()
@@ -266,7 +267,7 @@ class QwenOmniTtsSession:
         except QwenSessionError as exc:
             raise TtsError(exc.code, str(exc)) from None
         except Exception as exc:
-            message = qwen_omni._safe_upstream_error(exc, config.api_key)
+            message = qwen_omni.safe_upstream_error(exc, config.api_key)
             raise TtsError("PROVIDER_ERROR", f"Qwen Omni TTS failed: {message}") from None
         buffer = io.BytesIO()
         with wave.open(buffer, "wb") as wav:
@@ -295,7 +296,9 @@ class QwenOmniTtsSession:
                     pass
                 result = response.result()
                 if _normalized_text(result[1]) != _normalized_text(text):
-                    raise TtsError("TEXT_MISMATCH", "Qwen Omni did not read the supplied text faithfully", transcript=result[1])
+                    raise TtsError(
+                        "TEXT_MISMATCH", "Qwen Omni did not read the supplied text faithfully", transcript=result[1],
+                    )
                 if len(response.item_ids) < 2:
                     raise TtsError("INVALID_RESPONSE", "Qwen did not identify the completed conversation items")
                 for item_id in response.item_ids:
