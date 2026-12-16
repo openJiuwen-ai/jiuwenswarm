@@ -26,6 +26,7 @@ generated: true
 | [jiuwenbox/src/jiuwenbox/proxy](#module-jiuwenbox-src-jiuwenbox-proxy) |
 | [jiuwenbox/src/jiuwenbox/server](#module-jiuwenbox-src-jiuwenbox-server) |
 | [jiuwenswarm](#module-jiuwenswarm) |
+| [jiuwenswarm/agents](#module-jiuwenswarm-agents) |
 | [jiuwenswarm/agents/harness](#module-jiuwenswarm-agents-harness) |
 | [jiuwenswarm/agents/harness/code/rails/heartbeat](#module-jiuwenswarm-agents-harness-code-rails-heartbeat) |
 | [jiuwenswarm/agents/harness/common](#module-jiuwenswarm-agents-harness-common) |
@@ -83,6 +84,7 @@ generated: true
 | [jiuwenswarm/common/i18n](#module-jiuwenswarm-common-i18n) |
 | [jiuwenswarm/common/schema](#module-jiuwenswarm-common-schema) |
 | [jiuwenswarm/debug_launcher.py](#module-jiuwenswarm-debug_launcher-py) |
+| [jiuwenswarm/enterprise](#module-jiuwenswarm-enterprise) |
 | [jiuwenswarm/enterprise/capabilities/workspace](#module-jiuwenswarm-enterprise-capabilities-workspace) |
 | [jiuwenswarm/enterprise/config](#module-jiuwenswarm-enterprise-config) |
 | [jiuwenswarm/enterprise/team](#module-jiuwenswarm-enterprise-team) |
@@ -252,6 +254,14 @@ generated: true
 | [B_20261124_2055_tui-config-get-contract](jiuwenswarm/server/front/B_20261124_2055_tui-config-get-contract.md) | B | TUI config.get 被控制面拦截，返回 Web 面板契约 | taozhenyu | 无独立 D：按通道归还 TUI 自有配置契约的小范围路由修复，无独立设计文档。 |
 | [B_20261201_1112_debug-state-atomic-write](jiuwenswarm/B_20261201_1112_debug-state-atomic-write.md) | B | 调试服务状态文件采用先删除后重命名导致状态丢失 | openjiuwen_ai | 无独立 D：与 instance_manager.lock 的 PID 文件修复同构的局部缺陷修复，无独立设计文档。 |
 | [B_20261210_2120_debug-ptc-native-build](jiuwenswarm/B_20261210_2120_debug-ptc-native-build.md) | B | PTC-enabled debug startup builds and verifies the native V8 module | yangzequ | 无独立 D：No independent design; follow the native PTC build contract in scripts/build-ptc-v8.psm1. |
+
+<a id="module-jiuwenswarm-agents"></a>
+
+## jiuwenswarm/agents
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261214_2030_trajectory_window_integration](jiuwenswarm/observability/B_20261214_2030_trajectory_window_integration.md) | B | #2691 JiuwenSwarm 轨迹回收接入与 SQLite 去重 | zhanglongmin | 无独立 D：本文记录 JiuwenSwarm 会话回收接入、SQLite 消息去重和待验证项。 |
 
 <a id="module-jiuwenswarm-agents-harness"></a>
 
@@ -552,6 +562,7 @@ generated: true
 | [B_20261209_1555_mcp-connect-flow-single-flight](jiuwenswarm/channels/web/frontend/B_20261209_1555_mcp-connect-flow-single-flight.md) | B | MCP 连接续跑流程无并发守卫，两条 connectNext 链交错静默漏连 | gunner_heart | 无独立 D：按既定缺陷修复队列（第二轮盲区检视批7 首项 B-M8）执行，无新增设计文档。 |
 | [B_20261211_1800_webui-versions-and-disabled-reload](jiuwenswarm/extensions_v2/B_20261211_1800_webui-versions-and-disabled-reload.md) | B | WebUI 插件版本读取与禁用后的重载 | xiaoyao42 | 无独立 D：修复既有 V2 插件发布与重载行为，沿用 S_02 包管理协议，无独立设计。 |
 | [B_20261211_1843_webui-single-startup-splash](jiuwenswarm/channels/web/frontend/B_20261211_1843_webui-single-startup-splash.md) | B | WebUI 开场先于工作台配置，单次启动只选一个动画 | xiaoyao42 | 无独立 D：依据明确的网页开场时序和优先级要求修复，沿用现有清单与插件宿主，无独立设计。 |
+| [B_20261214_2030_trajectory_window_integration](jiuwenswarm/observability/B_20261214_2030_trajectory_window_integration.md) | B | #2691 JiuwenSwarm 轨迹回收接入与 SQLite 去重 | zhanglongmin | 无独立 D：本文记录 JiuwenSwarm 会话回收接入、SQLite 消息去重和待验证项。 |
 | [B_20261214_2132_connector-connect-failure-visibility](jiuwenswarm/channels/web/frontend/B_20261214_2132_connector-connect-failure-visibility.md) | B | 连接器连接失败可见化三连修复（失败红提示/探测期卡片可见/失败态不被刷新冲掉） | joker320 | 无独立 D：对齐 install() 既有失败态约定与后端 connect_failed 响应契约的局部修复。 |
 | [B_20261215_0852_connector-detail-cache-after-save](jiuwenswarm/channels/web/frontend/B_20261215_0852_connector-detail-cache-after-save.md) | B | 自定义连接器保存后 detail 缓存不失效，详情页与编辑表单回填旧值 | joker320 | 无独立 D：补齐 invalidateDetail 注释既有操作清单在 registerCustom 的漏调，无独立设计。 |
 | [B_20261215_1436_agent-group-connector-install](jiuwenswarm/server/runtime/B_20261215_1436_agent-group-connector-install.md) | B | 专家团成员缺少连接器时导入仍显示已安装 | weichenhao | 无独立 D：依据 GitCode 8164 号工单修复既有导入与安装流程。 |
@@ -894,6 +905,14 @@ generated: true
 |---|---|---|---|---|
 | [B_20261120_1958_debug-worker-shutdown-budget](jiuwenswarm/B_20261120_1958_debug-worker-shutdown-budget.md) | B | Debug 重启提前终止正常清理中的 Worker | alan_cheng | 无独立 D：用户确认经真实子进程对照验证的局部修复；保留已有生命周期和身份保护，无独立设计文档。 |
 
+<a id="module-jiuwenswarm-enterprise"></a>
+
+## jiuwenswarm/enterprise
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261214_2030_trajectory_window_integration](jiuwenswarm/observability/B_20261214_2030_trajectory_window_integration.md) | B | #2691 JiuwenSwarm 轨迹回收接入与 SQLite 去重 | zhanglongmin | 无独立 D：本文记录 JiuwenSwarm 会话回收接入、SQLite 消息去重和待验证项。 |
+
 <a id="module-jiuwenswarm-enterprise-capabilities-workspace"></a>
 
 ## jiuwenswarm/enterprise/capabilities/workspace
@@ -1014,6 +1033,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261124_1602_issue-4327-observability](observability/B_20261124_1602_issue-4327-observability.md) | B | issue 4327：统一可观测性配置并分离轨迹存储与导出 | hh0205 | 无独立 D：依据 GitCode jiuwenswarm issue 4327，统一 observability 开关并分离轨迹存储、演进采集和可观测性导出的职责，无独立 D 文档。 |
+| [B_20261214_2030_trajectory_window_integration](jiuwenswarm/observability/B_20261214_2030_trajectory_window_integration.md) | B | #2691 JiuwenSwarm 轨迹回收接入与 SQLite 去重 | zhanglongmin | 无独立 D：本文记录 JiuwenSwarm 会话回收接入、SQLite 消息去重和待验证项。 |
 
 <a id="module-jiuwenswarm-office-word"></a>
 
@@ -1093,6 +1113,7 @@ generated: true
 | [B_20261208_1745_revert-delete-abort](jiuwenswarm/runtime/B_20261208_1745_revert-delete-abort.md) | B | 放弃删除后恢复聊天接纳，向页面说明撤销依赖缺失 | Song Haoran | D-20261129-1937-tool-undo（非本仓或待定位） |
 | [B_20261214_1931_session-equipment-stateless](runtime/B_20261214_1931_session-equipment-stateless.md) | B | 默认 MCP 配置查询产生未命名会话 | kdgmpw | 无独立 D：恢复默认配置接口已有的无状态语义。 |
 | [B_20261216_1459_plan-approval-wait](jiuwenswarm/server/runtime/session/B_20261216_1459_plan-approval-wait.md) | B | 单 Agent 计划审批等待时持续显示处理中 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D-20261207-1057-session-execution-state-boundaries/design.md) |
+| [B_20261214_2030_trajectory_window_integration](jiuwenswarm/observability/B_20261214_2030_trajectory_window_integration.md) | B | #2691 JiuwenSwarm 轨迹回收接入与 SQLite 去重 | zhanglongmin | 无独立 D：本文记录 JiuwenSwarm 会话回收接入、SQLite 消息去重和待验证项。 |
 
 <a id="module-jiuwenswarm-runtime-session"></a>
 | [B_20261216_1159_team-request-stream-outcome](jiuwenswarm/server/runtime/session/B_20261216_1159_team-request-stream-outcome.md) | B | 团队业务请求交付终止性错误后误记成功 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D-20261207-1057-session-execution-state-boundaries/design.md) |
@@ -1130,6 +1151,7 @@ generated: true
 | [B_20261130_1225_team-worker-interruption](jiuwenswarm/runtime/B_20261130_1225_team-worker-interruption.md) | B | Worker 退出后 Team 运行展示与停止确认收尾 | 刘瑜 | 无独立 D：修正既有中断、停止确认与快照可用性契约，不新增自动任务重放设计。 |
 | [B_20261216_1459_plan-approval-wait](jiuwenswarm/server/runtime/session/B_20261216_1459_plan-approval-wait.md) | B | 单 Agent 计划审批等待时持续显示处理中 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D-20261207-1057-session-execution-state-boundaries/design.md) |
 | [B_20261207_0902_swarm-request-latency](jiuwenswarm/server/runtime/session/B_20261207_0902_swarm-request-latency.md) | B | 修复请求中的重复记忆读取、会话装配与 checkpoint 等待 | kdgmpw | 无独立 D：Issue 7860 沿用输入接纳和原生 checkpoint 恢复契约，收缩前台工作量。 |
+| [B_20261214_2030_trajectory_window_integration](jiuwenswarm/observability/B_20261214_2030_trajectory_window_integration.md) | B | #2691 JiuwenSwarm 轨迹回收接入与 SQLite 去重 | zhanglongmin | 无独立 D：本文记录 JiuwenSwarm 会话回收接入、SQLite 消息去重和待验证项。 |
 
 <a id="module-jiuwenswarm-server-control"></a>
 
