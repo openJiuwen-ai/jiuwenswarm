@@ -6,14 +6,14 @@
  */
 
 import type { WebUIAppearanceChange, WebUIAppearanceSnapshot } from '../appearance/appearance.ts';
-import type { WebUICatalog } from '../catalog/types.ts';
+import type { WebUICatalog, WebUISlotScope } from '../catalog/types.ts';
 import type { WebUIInteractionIntent, WebUIInteractionResult } from '../contracts/interaction.ts';
 import type {
   WebUINormalizedNode,
   WebUINormalizedRenderFrame,
   WebUINormalizedTarget,
 } from '../contracts/normalized.ts';
-import type { WebUIPreferenceBinding, WebUIWireTarget } from '../contracts/wire.ts';
+import type { WebUIPreferenceBinding } from '../contracts/wire.ts';
 import type { WebUILimits } from '../protocol/limits.ts';
 import type { WebUIProtocol } from '../protocol/process.ts';
 import type { WebUIConnectionState, WebUIDispatchReceipt, WebUITransport } from '../transport/types.ts';
@@ -139,7 +139,7 @@ export interface WebUIScopeSnapshot {
 }
 
 export interface WebUIMountOptions {
-  scope?: WebUIWireTarget['scope'];
+  scope?: WebUISlotScope;
   /** Keep a consumer mounted without sending a ready notification. */
   notifyReady?: boolean;
   /** 指定实例级消费者；不传表示覆盖整个挂载区。 */
