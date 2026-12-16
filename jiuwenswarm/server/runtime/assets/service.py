@@ -53,6 +53,7 @@ from jiuwenswarm.server.runtime.assets.registry import (
 from jiuwenswarm.server.runtime.assets.staging import (
     assets_export_root,
     assets_upload_root,
+    discard_staged_package,
     prune_stale_entries,
     store_staged_package,
 )
@@ -199,6 +200,17 @@ def import_asset(params: Any) -> dict[str, Any]:
         return payload
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
+        # 导入终态（成功或失败）后暂存包不再被本链路使用：服务端自清理，与
+        # skills.import_upload 的服务端终态回收同构。前端 discard 仍保留，
+        # 覆盖"上传后未发起导入"窗口；前端超时/断连（不确定终态）不释放、
+        # discard 请求本身失败时由本清理兜底，不再残留到 TTL（#8399）。
+        # assets 无"同名覆盖确认后复用同一路径二次导入"流程（前端提示删除
+        # 后重试会重新上传），故无保留分支；discard_staged_package 幂等且
+        # 自带防误删校验，失败不掩盖导入结果。
+        try:
+            discard_staged_package(str(staged_path))
+        except OSError:
+            logger.warning("[assets_import] staged package discard failed: %s", staged_path)
 
 
 def stage_local_asset(params: Any, *, limits: ArchiveLimits = ArchiveLimits()) -> dict[str, Any]:
