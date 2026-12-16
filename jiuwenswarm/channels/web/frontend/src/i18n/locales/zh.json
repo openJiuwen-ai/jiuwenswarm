@@ -2515,20 +2515,26 @@
   },
   "team": {
     "delivery": {
+      "system": "系统通知（system）",
+      "default": "默认投递",
+      "noExplicitMode": "普通私信（未标注来源和模式）",
+      "loading": "正在获取",
+      "refreshFailed": "更新失败，已有值为上次记录",
+      "missingRecord": "本次未获取到投递状态，已有值为上次记录",
       "requested": "发送模式",
       "receipt": "接收处理",
       "receiverDecision": "接收方决策",
       "handled": "已处理",
       "pending": "待处理",
-      "unrecorded": "未记录",
-      "unavailable": "尚未获取",
-      "evidenceTip": "模式来自原生消息元数据。已处理仅表示消息已消费，不保证任务完成；旧广播可能缺少具体模式。",
+      "unrecorded": "暂无接收方决策记录",
+      "unavailable": "暂无接收回执",
+      "evidenceTip": "系统通知由框架生成。默认投递表示发送者没有指定模式。私信不由 Jev 决策。已处理仅表示消息已消费，不保证任务完成。",
       "modes": {
         "steer": "steer：在工具调用边界通知",
         "follow_up": "follow_up：当前任务结束后处理",
         "abort": "abort：立即停止",
         "drop": "drop：丢弃",
-        "legacy": "legacy：Jev未配置或失败，回退原机制"
+        "legacy": "未获得 Jev 决策，已回退到原投递规则。请检查 Jev 配置和可用额度。"
       }
     },
     "members": "团队成员",
