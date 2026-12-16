@@ -70,6 +70,27 @@ def test_inserted_shot_without_renumbering_is_reported(
     assert "clip_index 1 is shared by n_clip_1, n_clip_beans" in summary["clip_order_warning"]
 
 
+def test_same_setting_handoff_keeps_clips_independent_when_editing_music() -> None:
+    from jiuwenswarm.common.schema.designer_graph import apply_graph_patch
+    from jiuwenswarm.server.runtime.designer.orchestration import _identity_consistency_patch
+
+    graph = _graph(*[_clip(f"n_clip_{i}", i) for i in range(1, 6)])
+    graph.update(schema_version="designer-execution-graph.v1", project_id="proj_test")
+    for node in graph["nodes"]:
+        node["label"] = node["id"]
+        node["config"]["setting_id"] = "lawn"
+    graph["nodes"].append({"id": "n_music", "type": "audio", "label": "BGM", "config": {"pipeline": "music"}})
+
+    _identity_consistency_patch(graph)
+    updated = apply_graph_patch(graph, {"upsert_nodes": [{"id": "n_music", "config": {"prompt": "upbeat"}}]})
+
+    assert "clip_order_warning" not in _graph_patch_summary(updated)
+    assert updated["edges"] == []
+    for node in updated["nodes"][1:5]:
+        assert node["config"]["scene_prompt_handoff_from"] == "n_clip_1"
+        assert node["config"]["inputs"] == []
+
+
 def test_scene_master_inputs_do_not_define_shot_order() -> None:
     graph = _graph(_clip("n_clip_1", 1), *[
         _clip(f"n_clip_{i}", i, "n_clip_1") for i in range(2, 6)
