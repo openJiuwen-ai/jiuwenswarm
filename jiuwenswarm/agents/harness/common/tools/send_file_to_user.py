@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import logging
@@ -23,6 +24,10 @@ from typing import Any, List, Optional, Union
 from openjiuwen.core.foundation.tool import LocalFunction, Tool, ToolCard
 from openjiuwen.core.runner.callback import AbortError
 
+from jiuwenswarm.agents.harness.common.tools.moved_file_lookup import (
+    find_moved_files,
+    refresh_record,
+)
 from jiuwenswarm.agents.harness.common.tools.tool_result_contract import (
     build_non_retryable_tool_result,
     build_terminal_tool_result,
@@ -96,8 +101,13 @@ _SENT_FILE_KEY_ORIGIN_PATHS_BY_SESSION: dict[str, dict[str, str]] = {}
 # 跳过前先比目标覆盖——同文件发往新目标（如 web 已发、再发 IM）必须放行，否则
 # 新目标端收不到文件（检视意见 CR-3）；空集 = 默认全渠道路由。
 _SENT_FILE_DELIVERY_TARGETS_BY_SESSION: dict[str, dict[str, tuple[str, ...]]] = {}
+# 以主表的 rp 键为键：回合收尾时看到的文件版本。产物 hook 会在投递之后改写文件
+# （如打标记），回执只有投递时的版本，之后改名就对不上；重新投递时作废。
+_SENT_FILE_LAST_VERSIONS_BY_SESSION: dict[str, dict[str, dict[str, Any]]] = {}
 # 请求级路由在会话态里的镜像键（见 set_send_file_request_context）。
 _SEND_FILE_ROUTE_SESSION_KEY = "send_file_request_route"
+# 回合收尾查找已改名投递文件的等待上限，每回合至多查找一次。
+_MOVED_FILE_LOOKUP_TIMEOUT_S = 5.0
 
 
 def set_send_file_request_context(
@@ -384,11 +394,13 @@ def _mark_files_sent(
     request_marks = _SENT_FILE_DELIVERY_REQUESTS_BY_SESSION.setdefault(sid, {})
     key_origins = _SENT_FILE_KEY_ORIGIN_PATHS_BY_SESSION.setdefault(sid, {})
     delivered_targets = _SENT_FILE_DELIVERY_TARGETS_BY_SESSION.setdefault(sid, {})
+    last_versions = _SENT_FILE_LAST_VERSIONS_BY_SESSION.setdefault(sid, {})
     marked_request = request_id or _current_send_request_id()
     for path in paths:
         origin = os.path.realpath(str(path))
         for key in _file_keys(path):
             sent[key] = receipt
+            last_versions.pop(key, None)
             request_marks[key] = marked_request
             key_origins[key] = origin
             delivered_targets[key] = tuple(
@@ -415,6 +427,7 @@ def clear_sent_files_for_session(session_id: str | None) -> None:
     _SENT_FILE_DELIVERY_REQUESTS_BY_SESSION.pop(sid, None)
     _SENT_FILE_KEY_ORIGIN_PATHS_BY_SESSION.pop(sid, None)
     _SENT_FILE_DELIVERY_TARGETS_BY_SESSION.pop(sid, None)
+    _SENT_FILE_LAST_VERSIONS_BY_SESSION.pop(sid, None)
 
 
 @dataclass
@@ -1335,6 +1348,47 @@ async def resolve_delivery_candidates(paths: list[str], *, session: Any = None) 
                 continue
         candidates.append(path)
     return candidates
+
+
+async def find_moved_deliveries(*, session: Any = None) -> list[str]:
+    """已投递后被改名 / 移动的文件的当前路径（S_30 不变量 7），供回合收尾补发。
+
+    没有投递过文件时不碰磁盘。查找失败或超时返回空列表，由之后的回合收尾再查。
+    仍在原路径的文件顺带记下当前版本，供之后的回合识别改名。
+    """
+    session_id = _registry_session_id(session)
+    sent = [
+        (key, receipt)
+        for key, receipt in (_SENT_FILE_PATHS_BY_SESSION.get(session_id) or {}).items()
+        if key.startswith("rp:")
+    ]
+    if not sent:
+        return []
+    last_versions = _SENT_FILE_LAST_VERSIONS_BY_SESSION.setdefault(session_id, {})
+    # 会话态路由优先：执行回合的任务可跨请求存活，其 ContextVar 可能停留在创建它的旧请求。
+    route = _send_file_route_from_session(session) or get_send_file_request_context() or {}
+    workspace_dir = str((route.get("metadata") or {}).get("project_dir") or "")
+
+    def _lookup() -> list[str]:
+        records = []
+        for key, receipt in sent:
+            record = last_versions.get(key) or _find_record_by_identity(
+                getattr(receipt, "files", None), (key,)
+            )
+            if record is not None:
+                last_versions[key] = refresh_record(record)
+                records.append(last_versions[key])
+        return find_moved_files(records, workspace_dir)
+
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(_lookup), timeout=_MOVED_FILE_LOOKUP_TIMEOUT_S
+        )
+    except TimeoutError:
+        logger.warning("[SendFileToolkit] look up moved files timed out")
+    except Exception as exc:  # noqa: BLE001 - 只失去改名补发，不影响回合收尾
+        logger.warning("[SendFileToolkit] look up moved files failed: %s", exc)
+    return []
 
 
 def _send_file_route_from_session(session: Any) -> dict[str, Any] | None:

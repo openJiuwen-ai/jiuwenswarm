@@ -58,7 +58,7 @@ DeepResearch 主研究 SDK 与 runner 日志由 [[S_24]] 维护，包含日志�
 - `docs/specs/S_27_team-external-memory-rail.md` — 团队外部记忆 rail：成员装配门控、角色折叠、身份透传与降级语义。
 - `docs/specs/S_28_user-profile-refresh-cache.md` — 用户画像按需刷新：空文件有效缓存、同步周期下限、失败冷却、同身份并发合并。
 - `docs/specs/S_29_session-authorization-mode.md` — 企业版会话授权模式与 cron 无人值守派生：授权模式内存 / 会话目录持久化与 stat 复核、真实 tools / defaults 配置与 full_access 常规 ASK 宿主单次豁免、会话级任意 `rm` 确认规则、RPC 身份校验与失败语义、cron 红线 ASK 非交互拒绝、网关身份三元组、前端以后端为准与未知态。
-- `docs/specs/S_30_send-file-dedup-and-direct-delivery.md` — send_file 会话级去重（文件身份键/同请求单次投递闸/跨请求版本三元组）与 TurnFinalizerRail 收尾直发候选集契约 [[S_30]]。
+- `docs/specs/S_30_send-file-dedup-and-direct-delivery.md` — send_file 会话级去重（文件身份键/同请求单次投递闸/跨请求版本三元组）与 TurnFinalizerRail 收尾直发候选集契约、已投递文件改名后按新路径补发 [[S_30]]。
 
 ## 统一术语表
 
