@@ -25,10 +25,10 @@ from jiuwenswarm.agents.swarm import register_swarm_providers
 from jiuwenswarm.agents.swarm.config_specs import build_member_capability_specs
 from jiuwenswarm.agents.swarm.context import SwarmBuildContext
 from jiuwenswarm.agents.swarm.providers import member_rails
-from jiuwenswarm.common import utils
 from jiuwenswarm.server.runtime.agent_adapter import interface_deep
 from jiuwenswarm.server.runtime.agent_adapter.interface_code import JiuwenSwarmCodeAdapter
 from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+from jiuwenswarm.common import paths
 
 
 # Design / minimal 不挂载 PCS（与 adapter supported_modes 对齐）；勿因
@@ -46,7 +46,7 @@ async def test_host_modes_mount_pcs_and_allow_search(mode, role, tmp_path, monke
     """Verify host wiring and policy independently of the installed Core version."""
     register_swarm_providers()
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
-    monkeypatch.setattr(utils, "get_user_workspace_dir", lambda: tmp_path / ".jiuwenswarm")
+    monkeypatch.setattr(paths, "get_user_workspace_dir", lambda: tmp_path / ".jiuwenswarm")
     monkeypatch.setattr("jiuwenswarm.common.paths._workspace_base_dir", tmp_path / ".jiuwenswarm")
     home = tmp_path / ".jiuwenswarm" / "profile" / ".personal_context"
     # The host pins Core separately. Mock its Rail contract here; Core tests

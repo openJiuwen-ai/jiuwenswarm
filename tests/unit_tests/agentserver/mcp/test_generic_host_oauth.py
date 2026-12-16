@@ -228,7 +228,7 @@ def test_runtime_binding_requires_resource_and_placeholder(tmp_path, monkeypatch
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('transport', ['sse', 'streamable-http'])
-async def test_real_sdk_uses_persisted_grant_per_request(tmp_path, monkeypatch, transport):
+async def test_real_sdk_uses_persisted_grant_per_request(tmp_path, transport):
     from openjiuwen.core.foundation.tool import McpServerConfig
     from openjiuwen.core.foundation.tool.mcp.client.sse_client import SseClient
     from openjiuwen.core.foundation.tool.mcp.client.streamable_http_client import StreamableHttpClient
@@ -238,7 +238,6 @@ async def test_real_sdk_uses_persisted_grant_per_request(tmp_path, monkeypatch, 
     )
     patch._reset_dynamic_token_state_for_tests()
     patch.apply_mcp_dynamic_token_patch()
-    monkeypatch.setattr(patch, 'read_instance_credentials', lambda: None)
     records = []
     app = _build_sse_gateway_app(records) if transport == 'sse' else _build_streamable_gateway_app(records)
     async with _serve(app) as base:
@@ -436,7 +435,6 @@ async def test_real_sdk_blocks_oauth_redirects(tmp_path, monkeypatch, transport,
     from tests.unit_tests.common.test_mcp_dynamic_token_patch import _serve
     patch._reset_dynamic_token_state_for_tests()
     patch.apply_mcp_dynamic_token_patch()
-    monkeypatch.setattr(patch, 'read_instance_credentials', lambda: None)
     sent, leaked = [], []
     async def target(request):
         leaked.append(request.headers.get('authorization'))

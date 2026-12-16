@@ -25,7 +25,7 @@ from filelock import FileLock
 import httpx
 
 from jiuwenswarm.common.mcp_oauth import McpOAuthError
-from jiuwenswarm.common.utils import get_workspace_dir
+from jiuwenswarm.common.paths import get_workspace_dir
 from jiuwenswarm.server.runtime.mcp.credential import CredentialStore
 
 

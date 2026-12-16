@@ -30,11 +30,11 @@ from .management.support import write_package
 
 @pytest.fixture
 def storage(tmp_path, monkeypatch):
-    from jiuwenswarm.common import utils
+    from jiuwenswarm.common import paths
 
     root = tmp_path / "sessions"
     root.mkdir()
-    for module in (lifecycle, session_history, sm, utils):
+    for module in (lifecycle, session_history, sm, paths):
         monkeypatch.setattr(module, "get_agent_sessions_dir", lambda: root)
     for name in ("_METADATA_CACHE", "_METADATA_CACHE_GENERATIONS", "_CACHE_DISK_STAMPS",
                  "_PENDING_FIELDS", "_SESSION_REBIND_GEN"):
@@ -428,11 +428,11 @@ def test_fresh_process_reads_persisted_labels_without_package_memory(storage):
     script = '''import json, sys
 from pathlib import Path
 from openjiuwen.core.events import SessionContext
-from jiuwenswarm.common import utils
+from jiuwenswarm.common import paths
 from jiuwenswarm.server.runtime.session import lifecycle, session_history, session_metadata
 from jiuwenswarm.server.runtime.session.session_tags import read_session_tags
 root = Path(sys.argv[1])
-for module in (utils, lifecycle, session_history, session_metadata):
+for module in (paths, lifecycle, session_history, session_metadata):
     module.get_agent_sessions_dir = lambda: root
 print("TAGS_RECEIPT=" + json.dumps(read_session_tags(SessionContext("session-a", metadata={"channel_id":"web", "user_id":"alice"}))))
 '''
@@ -448,11 +448,11 @@ def test_two_independent_tag_writer_processes_preserve_both_additions(storage):
     script = '''import json, sys
 from pathlib import Path
 from openjiuwen.core.events import SessionContext
-from jiuwenswarm.common import utils
+from jiuwenswarm.common import paths
 from jiuwenswarm.server.runtime.session import lifecycle, session_history, session_metadata
 from jiuwenswarm.server.runtime.session.session_tags import update_session_tag
 root = Path(sys.argv[1])
-for module in (utils, lifecycle, session_history, session_metadata):
+for module in (paths, lifecycle, session_history, session_metadata):
     module.get_agent_sessions_dir = lambda: root
 print("TAG_READY", flush=True)
 sys.stdin.readline()

@@ -192,14 +192,14 @@ def test_delete_rejects_unsafe_path_name(name: str) -> None:
     resolve.assert_not_called()
 
 
-def test_delete_allows_colon_name() -> None:
-    """Hub/local package ids may contain ':'; only the path component matters."""
+def test_delete_rejects_colon_name() -> None:
+    """Colon is rejected before any lookup because it is unsafe as a path component."""
     with patch("jiuwenswarm.server.runtime.mcp.registry._resolve_package", return_value=None), \
          patch(
              "jiuwenswarm.server.runtime.mcp.state_store.get_mcp_record",
              return_value=None,
          ):
-        with pytest.raises(KeyError):
+        with pytest.raises(ValueError, match="invalid path characters"):
             registry.delete_custom_mcp("hub:name")
 
 

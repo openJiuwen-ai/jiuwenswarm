@@ -7,19 +7,20 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import re
 from copy import deepcopy
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, Protocol
 
+from agent_shield.tool_permission.toolguard.shell_ast import (
+    parse_shell_for_permission,
+)
 from openjiuwen.core.foundation.llm.model import Model
 from openjiuwen.core.foundation.llm.schema.config import LLMApiMode, LLMAuthMode, ProviderType
 from openjiuwen.core.foundation.llm.utils.endpoint_profiles import normalize_model_client_config
-
-from openjiuwen.harness.security.permission_engine.toolguard.shell_ast import (
-    parse_shell_for_permission,
-)
 
 from jiuwenswarm.agents.harness.common.rails.permissions.auto_config import (
     normalize_reviewer_output_format,
@@ -572,7 +573,7 @@ def _core_shell_view(command: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
     if not command:
         return (), ()
     parsed = parse_shell_for_permission(command)
-    flags = parsed.flags
+    flags = _shell_structure_facts(command, parsed)
     operators_list: list[str] = []
     for present, name in (
         (flags.has_pipeline, "pipeline"),
@@ -600,6 +601,42 @@ def _core_shell_view(command: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
         if program not in programs:
             programs.append(program)
     return operators, tuple(programs[:5])
+
+
+# 评审事实抽取（宿主自持轻量实现，Q1 允许）：仅组装 reviewer 证据，不参与判定。
+# 管线/复合操作符来自 shield 解析的 edges 与叶子 redirect，替换/展开/heredoc 沿用
+# develop scanner 的正则口径；subshell / command_group 以文本近似（shield 解析把
+# 子壳拍平，无法从拆分结果恢复）。
+_REVIEW_PIPE_OPS = frozenset({"|", "|&"})
+_REVIEW_LIST_OPS = frozenset({";", "&&", "||", "&", "\n", "\r"})
+_REVIEW_COMMAND_SUBSTITUTION_RE = re.compile(r"`|\$\(")
+_REVIEW_PROCESS_SUBSTITUTION_RE = re.compile(r"[<>]\(")
+_REVIEW_PARAM_EXPANSION_RE = re.compile(r"\$\{")
+_REVIEW_HEREDOC_RE = re.compile(r"<<<?")
+_REVIEW_SUBSHELL_RE = re.compile(r"[()]")
+_REVIEW_COMMAND_GROUP_RE = re.compile(r"[{}]")
+
+
+def _shell_structure_facts(command: str, parsed: Any) -> SimpleNamespace:
+    """Derive develop ``ShellStructureFlags``-style facts from shield's split result."""
+    edge_ops = {str(op) for _, op, _ in (getattr(parsed, "edges", None) or ())}
+    redirects = [
+        str(redirect).strip()
+        for sub in (getattr(parsed, "subcommands", None) or ())
+        for redirect in (getattr(sub, "redirects", None) or ())
+    ]
+    return SimpleNamespace(
+        has_pipeline=bool(edge_ops & _REVIEW_PIPE_OPS),
+        has_compound_operators=bool(edge_ops & _REVIEW_LIST_OPS) or "\n" in command,
+        has_input_redirection=any(r.startswith("<") for r in redirects),
+        has_output_redirection=any(r.startswith(">") for r in redirects),
+        has_command_substitution=bool(_REVIEW_COMMAND_SUBSTITUTION_RE.search(command)),
+        has_process_substitution=bool(_REVIEW_PROCESS_SUBSTITUTION_RE.search(command)),
+        has_parameter_expansion=bool(_REVIEW_PARAM_EXPANSION_RE.search(command)),
+        has_heredoc=bool(_REVIEW_HEREDOC_RE.search(command)),
+        has_subshell=bool(_REVIEW_SUBSHELL_RE.search(command)),
+        has_command_group=bool(_REVIEW_COMMAND_GROUP_RE.search(command)),
+    )
 
 
 def _intent_view(

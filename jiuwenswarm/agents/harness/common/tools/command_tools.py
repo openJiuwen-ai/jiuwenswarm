@@ -28,7 +28,7 @@ from openjiuwen.core.sys_operation.shell_process_registry import (
     unregister_shell_process,
 )
 
-from jiuwenswarm.common.utils import get_agent_workspace_dir
+from jiuwenswarm.common.paths import get_agent_workspace_dir
 from jiuwenswarm.agents.harness.common.tools.command_execution_context import (
     current_command_execution,
 )

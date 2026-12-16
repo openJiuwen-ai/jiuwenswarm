@@ -12,6 +12,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from agent_shield.tool_permission import get_permission_manager
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
 from openjiuwen.harness.rails.interrupt.confirm_rail import ConfirmInterruptRail
 from openjiuwen.harness.rails.security.tool_security_rail import TOOL_NAME_ALIASES
@@ -25,7 +26,6 @@ from openjiuwen.harness.rails.skills.skill_lifecycle_events import (
     is_skill_complete,
     parse_tool_call_arguments,
 )
-from openjiuwen.harness.security.core import PermissionEngine
 from openjiuwen.harness.security.models import PermissionLevel
 from openjiuwen.harness.security.skill_authorization import (
     compose_skill_permissions,
@@ -153,9 +153,10 @@ def _tighten_permission_level(
 class SubagentPermissionRail(ConfirmInterruptRail):
     """Apply normal tool permission semantics during a subagent Skill window.
 
-    ``engine`` 由调用方构造注入，仅作裁决模板（复用其 workspace_root /
-    trusted_dirs）；实际裁决使用手工合成 overlay 后的临时引擎，agent-core
-    引擎本身不感知 Skill Grant。
+    判定统一经 ``agent_shield`` ``PermissionManager``：生效配置（全局 + 会话
+    overlay）与当前 ACTIVE Grant overlay 由 rail 手工合成后，作为 one-off
+    配置交给 manager 裁决（引擎不感知 Skill Grant）；``workspace_root`` 注入
+    ``runtime.workspace_root`` 供 file_guard 绑定相对路径。
     """
 
     priority: int = 91
@@ -169,7 +170,6 @@ class SubagentPermissionRail(ConfirmInterruptRail):
         self,
         *,
         agent_scope_id: str,
-        engine: PermissionEngine | Any | None = None,
         grant_store: SkillGrantStore | None = None,
         approval_registry: SubagentApprovalRegistry | None = None,
         approval_sender: ApprovalSender | None = None,
@@ -181,7 +181,6 @@ class SubagentPermissionRail(ConfirmInterruptRail):
     ) -> None:
         super().__init__(tool_names=[])
         self._agent_scope_id = (agent_scope_id or "").strip()
-        self._engine = engine
         self._grant_store = grant_store or get_skill_grant_store()
         self._approval_registry = approval_registry or get_subagent_approval_registry()
         self._approval_sender = (
@@ -198,8 +197,6 @@ class SubagentPermissionRail(ConfirmInterruptRail):
         self._config_provider = config_provider or (lambda: {})
         self._approval_session_id = (session_id or "").strip()
         self._sessions_root: Path | None = None
-        if workspace_root is None and engine is not None:
-            workspace_root = getattr(engine, "_workspace_root", None)
         self._workspace_root = Path(workspace_root) if workspace_root else None
         self._rejected_call_fingerprints: set[str] = set()
 
@@ -241,6 +238,22 @@ class SubagentPermissionRail(ConfirmInterruptRail):
         if overlay:
             return overlay_run_permissions(compose_skill_permissions(base, overlay))
         return base
+
+    def _adjudication_config(self, session_id: str, agent_scope_id: str) -> dict[str, Any]:
+        """Final adjudication view: develop-equivalent allowlist + child workspace.
+
+        ``shell_allowlist`` 缺省时显式关闭（G2：develop 无命令白名单，shield
+        缺省启用会比宿主判定严）；``workspace_root`` 注入 ``runtime.*`` 供
+        file_guard 绑定相对路径。
+        """
+        config = dict(self._adjudicate_config(session_id, agent_scope_id))
+        config.setdefault("shell_allowlist", None)
+        if self._workspace_root is None:
+            return config
+        runtime = config.get("runtime")
+        merged = dict(runtime) if isinstance(runtime, dict) else {}
+        merged["workspace_root"] = str(self._workspace_root)
+        return {**config, "runtime": merged}
 
     @staticmethod
     def _approved(answer: Any) -> bool:
@@ -344,15 +357,12 @@ class SubagentPermissionRail(ConfirmInterruptRail):
         ):
             return
 
-        # dev-stable：agent-core 引擎无 Skill overlay 钩子，手工合成后以临时引擎裁决。
-        effective_config = self._adjudicate_config(session_id, agent_scope_id)
-        adjudication_engine = PermissionEngine(
-            config=effective_config,
-            workspace_root=self._workspace_root,
-        )
-        result = await adjudication_engine.check_permission(
+        # dev-stable：agent_shield 引擎不感知 Skill overlay；判定统一经
+        # PermissionManager，合成配置按 one-off 通道裁决（不注册 key）。
+        result = await get_permission_manager().check_permission(
             TOOL_NAME_ALIASES.get(tool_name, tool_name),
             tool_args,
+            config=self._adjudication_config(session_id, agent_scope_id),
         )
 
         # 与主 Agent 一致：owner_scopes 只能在引擎（含 Skill overlay）之后收紧。

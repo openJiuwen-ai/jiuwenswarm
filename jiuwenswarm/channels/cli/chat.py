@@ -60,7 +60,7 @@ logger = logging.getLogger(__name__)
 # 基于 get_agent_workspace_dir()（~/.jiuwenswarm/agent/workspace），
 # 跟随 JIUWENSWARM_DATA_DIR 做多实例隔离，与 config.yaml 保持同一基准。
 from agent_gateway.common.mode_matrix import NEW_CANONICAL_MODES  # pylint: disable=wrong-import-order
-from jiuwenswarm.common.utils import get_agent_workspace_dir
+from jiuwenswarm.common.paths import get_agent_workspace_dir
 
 _STATE_FILE = get_agent_workspace_dir() / "cli_trusted_dirs_state.json"
 

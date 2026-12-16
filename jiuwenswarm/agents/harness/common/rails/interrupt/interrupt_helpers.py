@@ -54,7 +54,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions.reviewer_redaction impo
     redact_secret_values,
     sanitize_permission_ui_payload,
 )
-from jiuwenswarm.common.utils import logger
+from jiuwenswarm.common.paths import logger
 
 SKILL_EVOLUTION_APPROVAL_SCHEMA = "openjiuwen.skill_evolution_approval.v1"
 EVOLUTION_INTERRUPT_SOURCE = "evolution_interrupt"
@@ -115,7 +115,7 @@ def resolve_permission_workspace_dir(session_id: str | None = None) -> Path:
     from jiuwenswarm.common.projectless_workspace import (
         get_registered_projectless_task_root,
     )
-    from jiuwenswarm.common.utils import get_default_project_session_workspace_dir
+    from jiuwenswarm.common.paths import get_default_project_session_workspace_dir
 
     registered = get_registered_projectless_task_root(session_id)
     if registered is not None:
@@ -230,7 +230,7 @@ def build_permission_rail(
         installed_permissions: Composed initial snapshot for explicit auto mode
 
     Returns:
-        PermissionInterruptRail instance or None if disabled
+        The permission rail, or None when neither full nor always-on checks are configured.
     """
     from openjiuwen.harness.security import (
         PermissionConfirmationRequest,
@@ -241,6 +241,7 @@ def build_permission_rail(
 
     from jiuwenswarm.agents.harness.common.rails.permissions.permission_compose import (
         compose_host_effective_permissions,
+        permission_rail_required,
     )
     from jiuwenswarm.agents.harness.common.rails.permissions.permissions_layers import (
         load_session_permissions,
@@ -262,7 +263,7 @@ def build_permission_rail(
     )
     from jiuwenswarm.common.config import get_config
     from e2a.acp.acp_tool_updates import build_acp_tool_descriptor
-    from jiuwenswarm.common.utils import get_config_file
+    from jiuwenswarm.common.paths import get_config_file
 
     from jiuwenswarm.agents.harness.common.a4p.preflight import unregister_preflight_rail
 
@@ -287,7 +288,26 @@ def build_permission_rail(
         session_id,
     )
 
-    if not inline_permissions.get("enabled", False):
+    # 权限 rail 一律注册转发类 meta-tool 展开契约（幂等，enabled 与否都注册，
+    # 对齐 dev-stable S_17 装配点契约）：invoke_tool 等转发器的外层判定展开到
+    # 内层真实调用，堵住外层 defaults 放行携带内层命令穿透的绕过路径
+    # （issue #6499）。注册（含 agent_shield 依赖漂移导致的 ImportError）不
+    # 冒泡——按 fail-open 装配契约告警并降级为仅外层判定，rail 照常构建。
+    try:
+        from jiuwenswarm.agents.harness.common.rails.permissions.permission_runtime import (
+            install_meta_tool_expanders,
+        )
+
+        install_meta_tool_expanders()
+    except Exception:
+        logger.warning(
+            "[InterruptHelpers] meta-tool expander registration failed; "
+            "forwarded tools fall back to outer-name-only judgment",
+            exc_info=True,
+        )
+
+    full_permissions = bool(inline_permissions.get("enabled"))
+    if not permission_rail_required(inline_permissions):
         logger.info("[InterruptHelpers] Permission system is disabled, returning None")
         return None
 
@@ -821,7 +841,7 @@ def build_permission_rail(
                     **({
                         "permission_config": _get_installed_permissions(),
                         "use_installed_permissions": True,
-                        "installed_engine": getattr(inp, "engine", None),
+                        "permission_key": str(getattr(inp, "permission_key", "") or ""),
                     } if enable_auto_permission else {}),
                 )
                 if level == "allow":
@@ -1014,12 +1034,18 @@ def build_permission_rail(
         if channel_id == "process_cli":
             from jiuwenswarm.channels.process_cli.permissions import ProcessCliPermissionInterruptRail
             permission_rail_class = ProcessCliPermissionInterruptRail
+        # 会话 key（S1/S4）：manager 按 key 寻址；swarm 多会话并发各持独立 key，
+        # 会话结束 uninit → remove_config 只回收本会话登记。
+        from jiuwenswarm.agents.harness.common.rails.permissions.permission_key import (
+            session_permission_key,
+        )
         permission_rail = (base_rail_factory or permission_rail_class)(
             config=permission_config,
             tool_names=tool_names,
             llm=llm,
             model_name=model_name,
             host=host,
+            permission_key=session_permission_key(bound_session_id),
             exact_persist_callback=(
                 _persist_exact_allow_rule if enable_auto_permission else None
             ),
@@ -1096,7 +1122,7 @@ def build_permission_rail(
             tool_names,
         )
     except Exception as exc:
-        if not enable_auto_permission:
+        if not enable_auto_permission and full_permissions:
             logger.warning("[InterruptHelpers] PermissionInterruptRail create failed: %s", exc)
             return None
         logger.exception(

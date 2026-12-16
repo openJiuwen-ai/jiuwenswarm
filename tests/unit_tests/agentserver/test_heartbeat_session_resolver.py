@@ -126,7 +126,7 @@ def test_existing_session_without_metadata_is_transient(
 ) -> None:
     (tmp_path / "s1").mkdir()
     monkeypatch.setattr(
-        "jiuwenswarm.common.utils.get_agent_sessions_dir", lambda: tmp_path
+        "jiuwenswarm.common.paths.get_agent_sessions_dir", lambda: tmp_path
     )
     with pytest.raises(RuntimeError, match="metadata.json is not available yet"):
         HeartbeatSessionResolver().resolve("web", "s1")
@@ -139,7 +139,7 @@ def test_corrupt_session_metadata_is_transient(
     session_dir.mkdir()
     (session_dir / "metadata.json").write_text("{broken", encoding="utf-8")
     monkeypatch.setattr(
-        "jiuwenswarm.common.utils.get_agent_sessions_dir", lambda: tmp_path
+        "jiuwenswarm.common.paths.get_agent_sessions_dir", lambda: tmp_path
     )
     with pytest.raises(RuntimeError, match="temporary session metadata read failure"):
         HeartbeatSessionResolver().resolve("web", "s1")
@@ -171,7 +171,7 @@ def test_resolve_rejects_non_canonical_session_id(
     session_id: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setattr(
-        "jiuwenswarm.common.utils.get_agent_sessions_dir", lambda: tmp_path
+        "jiuwenswarm.common.paths.get_agent_sessions_dir", lambda: tmp_path
     )
     resolver = HeartbeatSessionResolver()
     with pytest.raises(ValueError, match="invalid session_id"):

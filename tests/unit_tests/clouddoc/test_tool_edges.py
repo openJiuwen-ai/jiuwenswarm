@@ -98,6 +98,7 @@ class _WriteProv(_Prov):
     """Adds the writes, with a receipt sink and the metadata each write saw."""
 
     share_error = None
+    region_status, region_kw = "applied", None
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -132,7 +133,8 @@ class _WriteProv(_Prov):
     async def write_regions(self, doc_ref, pairs, **kw):
         self.meta_seen.append(dict(self.receipt_meta or {}))
         self.regions.append(list(pairs))
-        return EditResult("applied", new_revision_id="rev2")
+        self.region_kw = kw
+        return EditResult(self.region_status, new_revision_id="rev2")
 
     async def add_page(self, doc_ref, title):
         self.meta_seen.append(dict(self.receipt_meta or {}))
@@ -156,6 +158,11 @@ def _chat(prov, *, said="", watched=(DOC,), **kw):
                           user_text=lambda: said, **kw)
     kit._read_docs.add(DOC)
     return kit
+
+
+def _unattended(prov, *, cid="c1"):
+    return CloudDocToolkit(prov, turn_address=lambda: BOT, turn_doc_id=lambda: DOC,
+                           turn_comment_id=lambda: cid, grant_checker=lambda d: True)
 
 
 # ------------------------------------------------------------------ names and the rail
@@ -449,3 +456,101 @@ async def test_deleting_a_word_from_a_shape_is_not_emptying_it():
     out = await _chat(prov).batch_edit(
         DOC, [{"old_string": "Revenue grew strongly this quarter", "new_string": ""}])
     assert out["ok"] is False and "删空" in out["detail"]
+
+
+# -------------------------------------------------------------- write_region, add_page
+
+def _sheet(*addresses):
+    segs = tuple(Segment(char_start=i, char_end=i + 1, address=a) for i, a in enumerate(addresses))
+    return _WriteProv(body="x" * len(addresses), doc_kind="spreadsheet", segments=segs)
+
+
+@pytest.mark.asyncio
+async def test_a_range_without_a_sheet_name_is_refused():
+    # A read lists only sheets with data, so one sheet seen is not one sheet there.
+    prov = _sheet("Summary!A1")
+    out = await _chat(prov).write_region(DOC, regions=[{"at": "A1", "values": [["new"]]},
+                                                       {"at": "Summary!A1", "values": [["x"]]}])
+    assert out["ok"] is False and "工作表名" in out["detail"] and prov.regions == []
+    assert (await _chat(prov).write_region(DOC, at="Summary!A1", values=[["new"]]))["ok"]
+
+
+@pytest.mark.asyncio
+async def test_the_new_page_note_follows_the_platform_that_owns_the_deck():
+    from jiuwenswarm.clouddoc.providers.routing import RoutingProvider
+    for platform, empty_title in (("feishu", False), ("google", True)):
+        deck, other = _WriteProv(body="x", doc_kind="presentation"), _WriteProv(body="x")
+        deck.kind, other.kind = platform, "google" if platform == "feishu" else "feishu"
+        router = RoutingProvider([("a.json", other), ("b.json", deck)], lambda _cf: [])
+        router.learn(DOC, deck)
+        out = await _chat(router).add_page(DOC, title="")
+        assert out["ok"] and ("标题框" in out["note"]) is empty_title, out
+
+
+@pytest.mark.asyncio
+async def test_region_writes_and_new_pages_wait_for_a_pending_summons_like_batch_edit():
+    prov = _sheet("Sheet1!A1")
+    prov.comments = [_comment("c1", quoted="x", mentioned=(BOT,))]
+    kit = _chat(prov, harness_mode="mandate")
+    kit._unattended_live = lambda d: _true()
+    kit._ask_channel_override = True
+    assert not (await kit.write_region(DOC, at="Sheet1!A1", values=[["y"]]))["ok"]
+    assert not (await kit.add_page(DOC, title="台账"))["ok"]
+    assert prov.regions == [] and prov.pages == []
+
+
+async def _true():
+    return True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kwargs", [
+    {"regions": [{"at": "Sheet1!A1:B2", "values": [["a", "b"], ["c", "d"]]},
+                 {"at": "Sheet1!B2", "values": [["z"]]}]},
+    {"regions": [{"at": "Sheet1!A1", "values": [["a"]]}], "at": "Sheet1!B1", "values": [["b"]]},
+    {"at": "Sheet1!A1", "values": [[["nested"]]]},
+    {"regions": [{"at": f"Sheet1!A{i}", "values": [["v"]]} for i in range(1, 30)]},
+    {"at": "Sheet1!A1", "values": [["x" * 30000]]},
+    {"at": "Sheet1!A1:A30000", "values": [[""]] * 30000},
+])
+async def test_a_region_write_that_cannot_mean_one_thing_is_refused_before_sending(kwargs):
+    prov = _sheet("Sheet1!A1")
+    out = await _chat(prov).write_region(DOC, **kwargs)
+    assert out["ok"] is False and prov.regions == []
+
+
+@pytest.mark.asyncio
+async def test_a_region_write_is_pinned_to_the_read_and_never_invites_a_resend():
+    prov = _sheet("Sheet1!A1")
+    assert (await _chat(prov).write_region(DOC, at="Sheet1!A1", values=[["y"]]))["ok"]
+    assert prov.region_kw == {"required_revision_id": "rev1"}
+    for status, said in (("conflict", "未做任何修改"), ("unknown", "重发")):
+        prov.region_status = status
+        out = await _chat(prov).write_region(DOC, at="Sheet1!A1", values=[["y"]])
+        assert out["ok"] is False and out["status"] == status and said in out["detail"], out
+
+
+@pytest.mark.asyncio
+async def test_a_refused_region_write_leaves_no_receipt_metadata_behind():
+    seg = Segment(char_start=0, char_end=1, address="p1/notes", role="notes")
+    prov = _WriteProv(body="x", doc_kind="presentation", segments=(seg,))
+    kit = _chat(prov, said="the release notes are attached")
+    out = await kit.write_region(DOC, at="p1/notes", values=[["讲稿"]])
+    assert out["ok"] is False and "备注" in out["detail"]
+    assert prov.receipt_meta is None
+    await kit.add_page(DOC, title="")
+    assert prov.meta_seen[-1]["source"] == "add_page"
+
+
+@pytest.mark.asyncio
+async def test_add_page_refuses_an_unattended_turn_and_a_document_not_read():
+    prov = _sheet("Sheet1!A1")
+    assert not (await _unattended(prov).add_page(DOC, title="台账"))["ok"]
+    kit = CloudDocToolkit(prov, turn_address=lambda: BOT, watched_docs=lambda: [DOC],
+                          harness_mode="mandate")
+    kit._ask_channel_override = True
+    out = await kit.add_page(DOC, title="台账")
+    assert out["ok"] is False and "clouddoc_read" in out["detail"]
+    kit._read_docs.add(DOC)
+    assert not (await kit.add_page(DOC, title=""))["ok"], "a worksheet needs its name"
+    assert prov.pages == []

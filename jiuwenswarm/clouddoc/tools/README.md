@@ -19,6 +19,8 @@ assembled from one class per tool group on a shared base:
   the markdown check and the repaired resend.
 * `applying`: `clouddoc_apply_for_comment`, the unattended direct apply, bounded by the
   comment's selection and the owner's live grant.
+* `regions`: `clouddoc_write_region` and `clouddoc_add_page`, for formats with cells,
+  sheets and slides.
 * `toolkit`: `CloudDocToolkit` itself, which joins the groups and builds the tool list.
 * `cards`: the tool cards the host registers.
 

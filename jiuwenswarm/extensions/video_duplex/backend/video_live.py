@@ -12,7 +12,8 @@ from pathlib import Path
 from typing import Any
 
 from jiuwenswarm.common.schema.message import ReqMethod
-from jiuwenswarm.common.utils import append_jsonl_log, get_user_workspace_dir
+from jiuwenswarm.common.paths import get_user_workspace_dir
+from jiuwenswarm.common.utils import append_jsonl_log
 from jiuwenswarm.extensions.video_duplex.backend.error_details import duplex_failure
 from jiuwenswarm.common.multimodal_models import MultimodalError
 from jiuwenswarm.extensions.video_duplex.backend import (

@@ -15,7 +15,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from jiuwenswarm.common.utils import get_workspace_dir  # re-export for test patches
+from jiuwenswarm.common.paths import get_workspace_dir  # re-export for test patches
 
 from jiuwenswarm.server.runtime.mcp.paths import (
     has_skill_file as _has_skill_file,
@@ -124,7 +124,7 @@ class McpRegistryError(ValueError):
 # NAME_MAX (255 bytes) minus the longest suffix we append: "<name>.json"
 # for credential files. Other uses are bare path components.
 _CUSTOM_MCP_NAME_MAX_BYTES = 255 - len(".json")
-_PATH_UNSAFE_CHARS = frozenset("/\\\0")
+_PATH_UNSAFE_CHARS = frozenset("/\\:\0")
 _INVALID_NAME_CHARS = _PATH_UNSAFE_CHARS | {":"}
 
 
@@ -877,6 +877,13 @@ def build_config_entry(name: str) -> dict[str, Any] | None:
         return None
     entry: dict[str, Any] = {"name": n}
     entry["transport"] = _normalize_transport(cfg.get("type", ""), cfg)
+    if entry["transport"] == "stdio":
+        # Run the child in the package root so relative args
+        # ("scripts/server.py") resolve. cwd is per-spawn; the host's own
+        # process cwd is never changed.
+        package = _resolve_package(n)
+        if package is not None:
+            entry["cwd"] = str(package.root)
     if cfg.get("command"):
         entry["command"] = str(cfg.get("command"))
     if isinstance(cfg.get("args"), list):
@@ -1011,6 +1018,7 @@ def connect_mcp(name: str, *, install_only: bool = False) -> dict[str, Any]:
         for key in (
             "url", "headers", "command", "args", "env",
             "timeout_s", "server_id_scope", "dynamic_token_url", "ssl_verify", "server_tls_verify",
+            "cwd",
         ):
             if key in rec:
                 mcp_entry[key] = rec[key]

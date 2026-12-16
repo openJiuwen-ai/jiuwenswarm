@@ -249,6 +249,9 @@
   border: 1px solid #dbdbdb;
   border-radius: 16px;
   background: #ffffff;
+  max-height: 100%;          /* 跟随父容器高度，自适应 */
+  overflow-y: auto;          /* 内容超出纵向滚动 */
+  box-sizing: border-box;    /* padding 计入高度，避免撑破 */
 }
 
 .pc-services__categories-title {

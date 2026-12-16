@@ -78,7 +78,7 @@ from jiuwenswarm.common.tool_display import (
     is_our_call_goal_schema,
 )
 from jiuwenswarm.common.context_window import resolve_context_window_tokens
-from jiuwenswarm.common.utils import logger
+from jiuwenswarm.common.paths import logger
 from jiuwenswarm.common.todo_snapshot import format_todos_for_frontend, todo_storage_lock
 from jiuwenswarm.server.wire_truncate import _json_wire_size
 
