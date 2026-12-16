@@ -1,5 +1,11 @@
 {
   "invalid": [
+    ["Checkbox", {"label": null}],
+    ["Checkbox", {"label": {"zh": "选项"}}],
+    ["Checkbox", {"label": "Option", "checked": 1}],
+    ["Checkbox", {"label": "Option", "disabled": "false"}],
+    ["Checkbox", {"label": "Option", "defaultChecked": true}],
+    ["Checkbox", {"label": "Option", "preference": {"key": "option", "default": false}}],
     ["Avatar", {"style": {"position": "fixed"}}],
     ["Avatar", {"style": {"backgroundColor": "url(https://example.test)"}}],
     ["Avatar", {"style": {"color": "invalid"}}],
@@ -755,6 +761,10 @@
     ]
   ],
   "valid": [
+    ["Checkbox", {}],
+    ["Checkbox", {"checked": true}],
+    ["Checkbox", {"label": "Option"}],
+    ["Checkbox", {"label": {"zh": "选项", "en": "Option"}, "checked": false, "disabled": true}],
     ["Avatar", {}],
     ["Avatar", {"children": "AB"}],
     ["Avatar", {"children": "张", "size": 20, "style": {"backgroundColor": "#89D7D8", "color": "#fff", "fontSize": 10}}],

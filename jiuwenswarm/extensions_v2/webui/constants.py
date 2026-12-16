@@ -78,11 +78,14 @@ class SlotSpec:
         return scope in (self.scope, *self.additional_scopes)
 
 
+WEBUI_RESOURCES: Final = files("jiuwenswarm").joinpath("resources", "extensions_v2", "webui")
+
+
 # The publisher and AgentServer read the same packaged catalog as the browser.
 # AgentServer participation is explicitly declared. Drafts exist only in the browser.
 SLOT_CATALOG: Final = MappingProxyType({
     row["id"]: row
-    for row in json.loads(files("jiuwenswarm").joinpath("resources", "webui", "slots.json").read_text("utf-8"))
+    for row in json.loads(WEBUI_RESOURCES.joinpath("slots.json").read_text("utf-8"))
 })
 
 

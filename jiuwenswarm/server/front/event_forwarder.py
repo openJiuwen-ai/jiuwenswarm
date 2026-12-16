@@ -47,7 +47,9 @@ def _web_status(payload: dict[str, Any]) -> _WebStatus | None:
     rid = payload.get("request_id")
     revision = delta.get("runtime_state_revision")
     busy = delta.get("is_processing")
-    if not isinstance(sid, str) or not sid or not isinstance(rid, str) or not rid:
+    if not isinstance(sid, str) or not sid:
+        return None
+    if not isinstance(rid, str) or not rid:
         return None
     if type(revision) is not int or not isinstance(busy, bool):
         return None
@@ -71,8 +73,16 @@ class EventForwarder:
             "ws_send_seconds": self._ws_send_seconds,
         }
 
+    def _is_current_connection(self, ws: Any, send_lock: asyncio.Lock) -> bool:
+        return ws is self._ws and send_lock is self._send_lock
+
+    def _already_delivered_idle(self, status: _WebStatus | None) -> bool:
+        if status is None or status.busy:
+            return False
+        return self._web_idles.get(status.key) == status.revision
+
     def attach(self, ws: Any, send_lock: asyncio.Lock) -> None:
-        if ws is not self._ws or send_lock is not self._send_lock:
+        if not self._is_current_connection(ws, send_lock):
             self._web_idles.clear()
         self._ws = ws
         self._send_lock = send_lock
@@ -111,16 +121,16 @@ class EventForwarder:
                 acquired = time.monotonic()
                 # Only a live dispatch fallback can be redundant. Explicit recovery
                 # and Worker events (which can carry sequence data) always pass.
-                status = _web_status(payload) if target_ws is self._ws and lock is self._send_lock else None
-                if (idle_fallback and status is not None and not status.busy
-                        and self._web_idles.get(status.key) == status.revision):
+                status = _web_status(payload) if self._is_current_connection(target_ws, lock) else None
+                if idle_fallback and self._already_delivered_idle(status):
                     return True
                 send_frame = getattr(target_ws, "send_e2a_frame", None)
                 if send_frame is not None:
                     delivered = await send_frame(payload)
                 else:
                     delivered = await send_wire_payload(target_ws, payload)
-                if delivered and status is not None and target_ws is self._ws and lock is self._send_lock:
+                # A reconnect can replace the socket or its lock while the send is suspended.
+                if delivered and status is not None and self._is_current_connection(target_ws, lock):
                     self._web_idles.pop(status.key, None)
                     if not status.busy:
                         self._web_idles[status.key] = status.revision

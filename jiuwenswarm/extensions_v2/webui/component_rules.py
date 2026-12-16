@@ -4,13 +4,14 @@
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
-from jiuwenswarm.extensions_v2.webui.constants import MAX_LIST_ITEMS, MAX_PROP_DEPTH, MAX_TEXT_BYTES
+from jiuwenswarm.extensions_v2.webui.constants import MAX_LIST_ITEMS, MAX_PROP_DEPTH, MAX_TEXT_BYTES, WEBUI_RESOURCES
 from jiuwenswarm.extensions_v2.webui.appearance import PREFERENCE
 from jiuwenswarm.extensions_v2.webui.icon_whitelist_generated import WEBUI_ICON_NAMES
 from jiuwenswarm.extensions_v2.webui.models import effective_render_props
@@ -63,6 +64,8 @@ _FILE_NODE: dict[str, Any] = obj({
     "loaded": BOOL, "truncated": BOOL,
 }, "key", "title", "path", "kind")
 
+_CHECKBOX = json.loads(WEBUI_RESOURCES.joinpath("components", "checkbox.json").read_text(encoding="utf-8"))
+
 # The same rule vocabulary as catalog/types.ts, without UI adapters or callbacks.
 COMPONENT_RULES: dict[str, dict[str, Any]] = {
     "Box": {"props": {
@@ -97,6 +100,7 @@ COMPONENT_RULES: dict[str, dict[str, Any]] = {
         "ui.click": VALUE_TEXT, "ui.change": obj({"value": TEXT, "isComposing": BOOL}, "value", "isComposing"),
         "ui.press_enter": VALUE_TEXT,
     }},
+    _CHECKBOX["name"]: _CHECKBOX,
     "Switch": {"props": {
         "checked": BOOL, "defaultChecked": BOOL, "loading": BOOL, "disabled": BOOL,
         "preference": PREFERENCE,

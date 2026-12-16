@@ -187,6 +187,37 @@ async def test_live_idle_receipt_is_scoped_to_connection_request_and_session():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("replace_socket", [True, False])
+async def test_inflight_idle_cannot_acknowledge_a_replacement_connection(replace_socket):
+    forwarder = EventForwarder()
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class PausedSocket(_GatewaySocket):
+        async def send(self, data):
+            started.set()
+            await release.wait()
+            await super().send(data)
+
+    original = PausedSocket()
+    lock = asyncio.Lock()
+    forwarder.attach(original, lock)
+    idle = _worker_idle(_request(), 4)
+    pending = asyncio.create_task(forwarder.send(idle))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=2)
+        replacement = _GatewaySocket() if replace_socket else original
+        forwarder.attach(replacement, lock if replace_socket else asyncio.Lock())
+    finally:
+        release.set()
+        await pending
+
+    previous = len(replacement.frames)
+    assert await forwarder.send(idle, idle_fallback=True)
+    assert replacement.frames[previous:] == [idle]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("fields", [
     {"is_complete": False}, {"request_id": "other"}, {"source": "org_expert_direct"},
 ])
