@@ -1915,6 +1915,45 @@ export function register(registrar) {
     await until(() => dialog().textContent.includes('visible welcome'), 'without the service entry the page entry shows');
   });
 
+test('a declared local entry ends the first visit without a service acknowledgement', async (t) => {
+  const dom = installDom(t);
+  const transport = createMockTransport({ autoAccept: false });
+  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+  runtime.start();
+  t.after(() => runtime.dispose());
+  const source = `
+export function register(registrar) {
+  registrar.registerEventHandler('ui.ready', (_event, ops) => ops.ui.render({
+    root: { component: 'Text', props: { value: 'First visit' } },
+  }), { viewId: 'welcome' });
+}`;
+  const page = await loadPage(t, [
+    { ...descriptor('pkg.entry', [view('welcome', 'application.entry', 'application')]), source },
+  ]);
+  const i18n = await pageI18n();
+  const tree = (key) =>
+    createElement(
+      WebUIExtensionRoot,
+      { startup: page.startup, subscribePublicationChanged: () => () => {} },
+      createElement(
+        I18nextProvider,
+        { i18n },
+        createElement(
+          WebUIProvider,
+          { runtime, registry: componentRendererRegistry },
+          createElement(WebUIEntryHost, { key }),
+        ),
+      ),
+    );
+  const mounted = await mountTree(dom, tree('first'));
+  const dialog = () => mounted.container.querySelector('[data-testid="webui-entry-host"]');
+  await until(() => dialog()?.open && dialog().textContent.includes('First visit'), 'the local entry opens');
+  assert.equal(dom.window.localStorage.getItem('workswarm.webui.entry.visited'), '1');
+  await mounted.render(tree('second'));
+  assert.equal(dialog().open, false);
+  assert.equal(transport.dispatches.length, 1);
+});
+
 test('a view whose ready notification fails leaves a failure in its place, as a failed service frame does', async (t) => {
   const dom = installDom(t);
   t.mock.method(console, 'error', () => undefined);
