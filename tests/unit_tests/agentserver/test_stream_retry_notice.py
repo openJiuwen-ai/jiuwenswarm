@@ -42,6 +42,7 @@ def test_model_retry_becomes_a_notice_without_provider_diagnostics(as_dict, monk
 
 @pytest.mark.parametrize(("detail", "reason"), [
     ("[181001] upstream busy", "upstream busy"),
+    ("[provider] [181001] model call failed: [HTTP 503] upstream busy", "upstream busy"),
     ("[181001] model call failed, reason: upstream queue full", "upstream queue full"),
     ("ReadTimeout: waited 45s Authorization: Bearer secret", "ReadTimeout: waited 45s"),
     ("HTTP 429 - {'error': {'message': 'secret'}}", "HTTP 429"),
@@ -60,7 +61,7 @@ def test_retry_preserves_sanitized_original_reason(detail, reason, monkeypatch):
     assert notice["content"] == f"模型调用失败，正在重试（1/10）。原因：{reason}"
 
 
-@pytest.mark.parametrize("content", ["[Retry 1/10]", "Bearer secret", '{"error":"secret"}', None])
+@pytest.mark.parametrize("content", ["[Retry 1/10]", "Bearer secret", '{"error":"secret"}', '["private"]', None])
 def test_no_safe_reason_keeps_original_retry_text(content):
     chunk = SimpleNamespace(type="llm_output", payload={
         "retrying": True, "attempt": 1, "max_attempts": 10, "content": content,
