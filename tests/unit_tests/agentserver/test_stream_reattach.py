@@ -107,12 +107,17 @@ async def test_real_ws_disconnect_replay_then_live(scenario):
             await second.send(message("chat.reattach", cursor=1))
             ack = parse_agent_server_wire_unary(json.loads(await second.recv()))
             assert ack.payload["attached"]
+            task = stream.task
+            assert task is not None
+            finished = asyncio.Event()
+            task.add_done_callback(lambda _: finished.set())
             progress.finish.set()
             frames = [json.loads(await asyncio.wait_for(second.recv(), 2)) for _ in range(2)]
             assert [f["recovery_seq"] for f in frames] == [2, 3]
             assert frames[0]["body"]["delta"] == "second"
             assert all(f["request_id"] == "run" for f in frames)
             assert frames[-1]["is_final"]
+            await asyncio.wait_for(finished.wait(), timeout=5)
     assert progress.calls == 1
     assert stream.status == "completed"
 
