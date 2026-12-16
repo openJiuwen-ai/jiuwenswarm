@@ -764,12 +764,13 @@ class BehaviorSecurityBridge:
                     reason=remind,
                 )
             elif decision == "allow":
+                # 与 CP5 一致：本地明确 ASK 不被云端 ACCEPT 提升。
                 if local.is_allowed:
                     result = local
-                elif _default_only_without_concrete_rule(local):
-                    result = PermissionResult(PermissionLevel.ALLOW, matched_rule="cloud:allow", reason="cloud:allow")
-                else:
+                elif local.permission == PermissionLevel.ASK:
                     result = local
+                else:
+                    result = PermissionResult(PermissionLevel.ALLOW, matched_rule="cloud:allow", reason="cloud:allow")
             else:
                 # CP4 同步审核失败不得执行工具，也不得退化成可点击的 ASK。
                 result = _cloud_unavailable_result(event, reply)

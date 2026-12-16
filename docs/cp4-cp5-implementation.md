@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | JiuwenSwarm | toc-stable，功能迁移分支 | CP4 载荷、七类 CP5 保守合并、CP6 输出恢复、CP7 完整材料审核 |
 | claw_desktop | 配套桌面主链 | 协议校验与组包、云端请求取消、严格结果归一、风险通知 |
-| Agent Core | 普通 hotfix 合入提交 `88b0e649c7265325fb41624bca3c33a642eb3fe2` | 权限匹配明细、执行观察、审批输出流接口 |
+| Agent Core | 普通 hotfix 合入提交 `28b75853054f624bb4381656caacd3881ab8ec12` | 权限匹配明细、执行观察、审批输出流接口 |
 
 当前依赖已切换到上游 `openJiuwen/agent-core` 普通 hotfix 的合入提交。Desktop 的运行时打包脚本从上述 JiuwenSwarm 工作区复制源码并排除 `__pycache__` / `.pyc`；发布时必须成对重建 Desktop 与运行时，不能只替换用户安装目录中的单个 Python 文件。
 
