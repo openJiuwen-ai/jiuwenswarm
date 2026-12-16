@@ -21,7 +21,7 @@ from jiuwenswarm.server.request_summary_log import (
 
 @pytest.fixture(autouse=True)
 def _reset_toggle_cache():
-    """开关/级别 TTL 缓存在每个用例前后清空，避免用例间串味。"""
+    """每个用例前后把开关/级别快照重建为默认值，避免用例间串味。"""
     rsl.reset_request_summary_cache()
     yield
     rsl.reset_request_summary_cache()
@@ -338,20 +338,20 @@ def test_emit_request_summary_never_raises(
 
 
 def _disable_by_config(monkeypatch: pytest.MonkeyPatch) -> None:
-    from jiuwenswarm.gateway.config.logging import access as logging_access
+    """把「配置里关掉汇总」的效果注入快照。
 
-    monkeypatch.setattr(
-        logging_access,
-        "get_logging_config_section_sync",
-        lambda: {"request_summary": {"enabled": False}},
-        raising=True,
-    )
+    开关不再惰性读配置（那样会在请求收尾的 loop 线程上死锁，
+    见 2026-12-15 事故 E-1215-1456-a84c），所以这里直接把配置喂给
+    快照刷新入口，而不是 patch 同步读取函数。
+    """
+    rsl.refresh_request_summary_snapshot({"request_summary": {"enabled": False}})
 
 
 def test_emit_request_summary_disabled_by_env(
     monkeypatch: pytest.MonkeyPatch, caplog
 ) -> None:
     monkeypatch.setenv(rsl._ENV_ENABLED, "0")
+    rsl.refresh_request_summary_snapshot(None)
     with caplog.at_level(logging.INFO, logger="jiuwenswarm.server.request_summary"):
         emit_request_summary({"rid": "req-off", "total_ms": 1.0})
     assert not caplog.records
@@ -379,12 +379,18 @@ def test_emit_request_summary_env_true_overrides_config(
 
 def test_summary_level_prefers_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(rsl._ENV_LEVEL, "warning")
+    rsl.refresh_request_summary_snapshot(None)
     assert rsl._summary_level() == logging.WARNING
 
 
-def test_toggle_cache_resolves_once_within_ttl(
+def test_emit_does_not_read_config_on_the_emit_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """回归：emit 路径不得触碰同步配置读取（run_awaitable 的死锁入口）。
+
+    2026-12-15 事故里，请求收尾的 finally 同步读配置 → 临时线程 join()
+    → 主循环死锁 → faulthandler 150s 后 _exit(1)。
+    """
     from jiuwenswarm.gateway.config.logging import access as logging_access
 
     calls: list[int] = []
@@ -400,13 +406,21 @@ def test_toggle_cache_resolves_once_within_ttl(
         _fake_section,
         raising=True,
     )
-    assert rsl._summary_enabled() is False
-    assert rsl._summary_enabled() is False
-    # TTL 内只解析一次，避免逐条汇总都走同步配置读取（临时线程）。
-    assert calls == [1]
     rsl.reset_request_summary_cache()
+    emit_request_summary({"rid": "req-noread", "total_ms": 1.0})
+    assert calls == []
+
+
+def test_snapshot_refresh_is_cheap_and_repeatable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """快照读不随调用次数变化，且刷新后立即生效。"""
+    monkeypatch.delenv(rsl._ENV_ENABLED, raising=False)
+    rsl.refresh_request_summary_snapshot({"request_summary": {"enabled": False}})
     assert rsl._summary_enabled() is False
-    assert calls == [1, 1]
+    assert rsl._summary_enabled() is False
+    rsl.refresh_request_summary_snapshot({"request_summary": {"enabled": True}})
+    assert rsl._summary_enabled() is True
 
 
 # ---------------------------------------------------------------------------

@@ -21,6 +21,7 @@ SUMMARY_LEVEL`` / ``logging.request_summary.level``，默认 INFO。开关/级�
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -41,6 +42,14 @@ _LEVEL_NAMES = {"DEBUG", "INFO", "WARNING", "ERROR"}
 _TOGGLE_CACHE_TTL_S = 5.0
 _toggle_cache: dict[str, tuple[float, Any]] = {}
 
+#: 开关/级别的进程内快照。只由 refresh_request_summary_snapshot() 写入，
+#: 读路径（emit_request_summary）永不触发 IO —— 见该函数的说明。
+_enabled_snapshot: bool = True
+_level_snapshot: int = logging.INFO
+#: 快照是否已被一次真实配置刷新过。未初始化时允许在**非 loop 线程**惰性补一次，
+#: 以覆盖个人版进程（不经过 reload_logging_levels 企业分支）的场景。
+_snapshot_initialized: bool = False
+
 
 def _cached_toggle(key: str, resolver: Any) -> Any:
     now = time.monotonic()
@@ -52,9 +61,17 @@ def _cached_toggle(key: str, resolver: Any) -> Any:
     return value
 
 
-def reset_request_summary_cache() -> None:
-    """Clear the enable/level TTL cache（配置热更与单测用）。"""
+def reset_request_summary_cache(
+    logging_config: Any = None,
+) -> None:
+    """Clear the enable/level cache（配置热更与单测用）。
+
+    保留函数名与签名以兼容既有测试与调用方；清空 TTL 缓存后**同时**按
+    ``logging_config`` 重建快照，避免读到上一个用例的残留值。
+    不传 ``logging_config`` 时按「无配置」重建（即默认开启 / INFO）。
+    """
     _toggle_cache.clear()
+    refresh_request_summary_snapshot(logging_config)
 
 # 结局枚举（pipeline 平面，请求级终态）
 STATUS_OK = "ok"
@@ -80,54 +97,109 @@ _LOGRECORD_RESERVED = frozenset(
 )
 
 
-def _summary_enabled() -> bool:
-    """Env override first, then ``logging.request_summary`` config, default on."""
+def _enabled_from_body(logging_config: Any) -> bool:
+    """纯函数：从**已经取到的** logging 段算出开关，不做任何 IO。"""
+    if not isinstance(logging_config, dict):
+        return True
+    section = logging_config.get("request_summary")
+    if isinstance(section, dict):
+        return bool(section.get("enabled", True))
+    return bool(logging_config.get("request_summary", True))
 
-    def _resolve() -> bool:
-        env_value = os.environ.get(_ENV_ENABLED)
-        if env_value is not None:
-            return env_value.strip().lower() not in _FALSE_VALUES
-        try:
-            from jiuwenswarm.gateway.config.logging.access import (
-                get_logging_config_section_sync,
-            )
 
-            logging_config = get_logging_config_section_sync()
-        except Exception:
-            return True
-        if not isinstance(logging_config, dict):
-            return True
+def _level_from_body(logging_config: Any) -> int:
+    """纯函数：从**已经取到的** logging 段算出级别名，不做任何 IO。"""
+    name = ""
+    if isinstance(logging_config, dict):
         section = logging_config.get("request_summary")
         if isinstance(section, dict):
-            return bool(section.get("enabled", True))
-        return bool(logging_config.get("request_summary", True))
+            name = str(section.get("level", "") or "").strip().upper()
+    if name not in _LEVEL_NAMES:
+        name = "INFO"
+    return getattr(logging, name, logging.INFO)
 
-    return _cached_toggle("enabled", _resolve)
+
+def refresh_request_summary_snapshot(logging_config: Any = None, *, partial: bool = False) -> None:
+    """用调用方已持有的 logging 段刷新开关/级别快照。
+
+    ⚠️ 本函数**不得**自己去读配置。``emit_request_summary`` 在请求收尾的
+    ``finally`` 里同步执行，此刻正运行在事件循环线程上；任何「同步读配置」
+    都会走到 ``run_awaitable`` 的临时线程 + ``join()``，把主循环挂死
+    （2026-12-15 事故 E-1215-1456-a84c，进程最终被 150s 看门狗 ``_exit(1)``）。
+
+    ``logging_config`` 由三类调用方传入：
+    - 配置热更：``access._apply_runtime_levels`` 已持有 body，直接透传；
+    - 启动期：读一次 ``get_logging_config_section_sync()`` 后传入；
+    - 企业库扁平行：只含级别字段，**必须**带 ``partial=True``。
+
+    ``partial=True`` 表示传入的 body 不保证包含 ``request_summary``：缺失的键
+    保留上一次的快照值，而不是回落默认值。否则企业库那条只含
+    ``level/console_level/...`` 的行会把「配置里已关闭的摘要日志」重新打开。
+    """
+    global _enabled_snapshot, _level_snapshot, _snapshot_initialized
+
+    has_section = isinstance(logging_config, dict) and (
+        'request_summary' in logging_config
+    )
+
+    env_enabled = os.environ.get(_ENV_ENABLED)
+    if env_enabled is not None:
+        _enabled_snapshot = env_enabled.strip().lower() not in _FALSE_VALUES
+    elif has_section or not partial:
+        _enabled_snapshot = _enabled_from_body(logging_config)
+    # else: partial body 且缺该键 → 保留旧值
+
+    env_level = (os.environ.get(_ENV_LEVEL) or '').strip().upper()
+    if env_level in _LEVEL_NAMES:
+        _level_snapshot = getattr(logging, env_level, logging.INFO)
+    elif has_section or not partial:
+        _level_snapshot = _level_from_body(logging_config)
+    # else: partial body 且缺该键 → 保留旧值
+
+    _snapshot_initialized = True
+
+
+def _ensure_snapshot_initialized() -> None:
+    """首次使用时在**安全上下文**里解析一次配置。
+
+    快照的写入口都挂在配置热更上，而个人版进程既没有 PersistentStore
+    Repository，也不会进入 ``reload_logging_levels`` 的企业分支——若不补这一步，
+    ``config.yaml`` 里的 ``logging.request_summary`` 永远不会生效。
+
+    这里刻意只在**没有运行中 loop** 时读取：``emit_request_summary`` 跑在
+    事件循环线程上，此时保持默认值并留给启动期那条路径，绝不触发同步读。
+    """
+    global _snapshot_initialized
+    if _snapshot_initialized:
+        return
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        pass
+    else:
+        # 事件循环线程：不读配置，也不标记已初始化，等启动期或下一次同步调用补上。
+        return
+    try:
+        from jiuwenswarm.gateway.config.logging.access import (
+            get_logging_config_section_sync,
+        )
+
+        logging_config = get_logging_config_section_sync()
+    except Exception:
+        logging_config = None
+    refresh_request_summary_snapshot(logging_config)
+
+
+def _summary_enabled() -> bool:
+    """读快照，零 IO。见 ``refresh_request_summary_snapshot``。"""
+    _ensure_snapshot_initialized()
+    return _enabled_snapshot
 
 
 def _summary_level() -> int:
-    """Resolve the emit level: env > config > INFO; unknown names fall back."""
-
-    def _resolve() -> int:
-        name = (os.environ.get(_ENV_LEVEL) or "").strip().upper()
-        if not name:
-            try:
-                from jiuwenswarm.gateway.config.logging.access import (
-                    get_logging_config_section_sync,
-                )
-
-                logging_config = get_logging_config_section_sync()
-                if isinstance(logging_config, dict):
-                    section = logging_config.get("request_summary")
-                    if isinstance(section, dict):
-                        name = str(section.get("level", "") or "").strip().upper()
-            except Exception:
-                name = ""
-        if name not in _LEVEL_NAMES:
-            name = "INFO"
-        return getattr(logging, name, logging.INFO)
-
-    return _cached_toggle("level", _resolve)
+    """读快照，零 IO。见 ``refresh_request_summary_snapshot``。"""
+    _ensure_snapshot_initialized()
+    return _level_snapshot
 
 
 def classify_error_class(exc: BaseException | None) -> str:
@@ -412,5 +484,7 @@ __all__ = [
     "build_summary_payload",
     "classify_error_class",
     "emit_request_summary",
+    "refresh_request_summary_snapshot",
+    "reset_request_summary_cache",
     "resolve_status",
 ]
