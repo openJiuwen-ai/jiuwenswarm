@@ -11,8 +11,8 @@ from unittest.mock import AsyncMock
 import pytest
 from openjiuwen.agent_teams.runtime.gate import InteractGate
 from openjiuwen.agent_teams.spawn.inprocess_handle import InProcessSpawnHandle
-from openjiuwen.harness.security.permission_engine.core import PermissionEngine
 
+from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import build_permission_rail
 from jiuwenswarm.agents.harness.team.team_manager import TeamManager
 from jiuwenswarm.agents.harness.team.rails.team_smart_permission_rail import TeamSmartPermissionSession
 from jiuwenswarm.agents.harness.common.rails.permissions.root_context import HOST_USER_ORIGIN_EXTERNAL
@@ -442,8 +442,8 @@ class _LockMember:
             rail._bind_lock_owner(scope, binding)
         config = {"enabled": True, "schema": "tiered_policy", "defaults": {"*": "ask"},
                   "tools": {name: rule} if rule else {}}
-        engine = PermissionEngine(config=config)
-        evaluator = rail._TeamPolicyEvaluator(SimpleNamespace(_engine=engine), None, scope=scope)
+        base_rail = build_permission_rail({"permissions": config}, session_id=f"lock-test-{id(ctx)}")
+        evaluator = rail._TeamPolicyEvaluator(base_rail, None, scope=scope)
         token = rail._CURRENT_CALL.set((scope, ctx))
         try:
             decision = await evaluator.evaluate(SimpleNamespace(ctx=ctx, tool_call=call, tool_name=name, tool_args=args))
@@ -461,6 +461,7 @@ class _LockMember:
             return result
         finally:
             rail._CURRENT_CALL.reset(token)
+            base_rail.uninit(ctx.agent)
 
 
 def _members(tmp_path):
