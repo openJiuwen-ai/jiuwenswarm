@@ -6,16 +6,16 @@
 |---|---|
 | 类型 | spec |
 | 编号 / slug | S_11 / subagent-creation-and-dispatch |
-| 关联模块（agent-core 仓，机制主体） | `openjiuwen/harness/deep_agent.py`（`create_subagent` @1173、`_find_subagent_spec` @1361、`_bind_inherited_artifact_root` @1155）、`openjiuwen/harness/schema/config.py`（`SubAgentConfig` @302）、`openjiuwen/harness/subagents/`（七个预置工厂）、`openjiuwen/harness/tools/subagent/type_aliases.py`（`canonicalize_subagent_type`）、`openjiuwen/harness/tools/subagent/task_tool.py`（`_build_sub_session_id` @136、`_summarize_task_description` @40、卡片豁免 @408） |
-| 关联模块（jiuwenswarm 仓，装配） | `jiuwenswarm/server/runtime/agent_adapter/interface_deep.py`（`_agent_def_to_subagent_config` @24265、`_bind_subagent_model_resolver` @7187、`_build_configured_subagents` @4680）、`interface_code.py`（`_build_configured_subagents` @1124）、`jiuwenswarm/agents/harness/flash/rails/flash_subagent_rail.py`（spec 自注入）、`jiuwenswarm/agents/swarm/providers/code_subagents.py`（swarm.* providers） |
-| 最近一次修订日期 | 2026-11-04 |
-| 关联 feature | 暂无 |
+| 关联模块（agent-core 仓，机制主体） | `openjiuwen/harness/deep_agent.py`（`create_subagent`、`_find_subagent_spec`、`_bind_inherited_artifact_root`）、`openjiuwen/harness/schema/config.py`（`SubAgentConfig`）、`openjiuwen/harness/subagents/`（七个预置工厂）、`openjiuwen/harness/tools/subagent/type_aliases.py`（`canonicalize_subagent_type`、`invoke_create_subagent`）、`openjiuwen/harness/tools/subagent/task_tool.py`（`_build_sub_session_id`、`_summarize_task_description`、卡片豁免）、`openjiuwen/harness/subagent_runtime/session_manager.py`、`openjiuwen/harness/task_loop/session_spawn_executor.py` |
+| 关联模块（jiuwenswarm 仓，装配） | `jiuwenswarm/server/runtime/agent_adapter/interface_deep.py`（`_agent_def_to_subagent_config`、`_bind_subagent_model_resolver`、`_build_configured_subagents`）、`interface_code.py`（`_build_configured_subagents`，保留 `factory_kwargs["settings"]`）、`jiuwenswarm/agents/harness/flash/rails/flash_subagent_rail.py`（spec 自注入）、`jiuwenswarm/agents/swarm/providers/code_subagents.py`（swarm.* providers） |
+| 最近一次修订日期 | 2026-12-15 |
+| 关联 feature | `jiuwenswarm/server/docs/features/F_09_session-runtime-resource-lifecycle.md` |
 
 ## 范围 / 边界
 
 本规约管**子代理实例的创建与分发**——从类型名到可执行 `DeepAgent` 实例的解析链：
 
-- **唯一汇聚点**：`DeepAgent.create_subagent`（四参数签名）——`TaskTool`（同步 task_tool）与 `SessionSpawnExecutor`（异步 session spawn）经此创建子代理；`AgentTool`（`/agents` 自定义 agent，经 `code_agent_rail.py`）创建侧直接 `create_deep_agent` 绕过汇聚点，属已知偏离（[[S_14]] N7）
+- **唯一汇聚点**：`DeepAgent.create_subagent`（五参数签名，末尾可选 `parent_session_id: Optional[str] = None`）——`TaskTool`（同步 task_tool）、`SubagentSessionManager`（runtime 模式）与 `SessionSpawnExecutor`（异步 session spawn）经此创建子代理并透传父会话身份；`AgentTool`（`/agents` 自定义 agent，经 `code_agent_rail.py`）创建侧直接 `create_deep_agent` 绕过汇聚点，属已知偏离（[[S_14]] N7）
 - **spec 匹配与归一化**：`_find_subagent_spec` + `canonicalize_subagent_type`（`general_agent` → `general-purpose`）
 - **`SubAgentConfig` 声明契约**：预置工厂层（`subagents/` 七工厂）只产出 spec，不执行
 - **create_kwargs 组装规则**：嵌套三道闸、workspace 隔离推导、rails fork、超时不继承、restrict 收紧不放宽、multimodal 继承条件
@@ -33,7 +33,7 @@
 
 ## 不变量
 
-- **N1（唯一汇聚点）**：所有子代理实例创建必须经 `DeepAgent.create_subagent(subagent_type, subsession_id, browser_capabilities=None, model=None)`。新增分发路径**不得**绕过它直接 `create_deep_agent`——观测埋点（`observability/subagent.py`）、授权 wiring（[[S_13]]）、perf patch（[[S_14]] N18）都 patch 该汇聚点，绕过即全部失效。当前两条合法通道：`TaskTool` 与 `SessionSpawnExecutor`（docstring @1180 明示 "shared by TaskTool and SessionSpawnExecutor"）；`AgentTool`（code_agent_rail）虽经 `_agent_def_to_subagent_config` 转 spec，创建侧仍直接 `create_deep_agent` 绕过汇聚点——属**已知偏离**：观测 / 授权 / perf 对该通道**创建侧**不生效，执行侧以恒走 `invoke_subagent_with_trace` 补偿（[[S_14]] N7）。
+- **N1（唯一汇聚点）**：所有子代理实例创建必须经 `DeepAgent.create_subagent(subagent_type, subsession_id, browser_capabilities=None, model=None, parent_session_id=None)`。新增分发路径**不得**绕过它直接 `create_deep_agent`——观测埋点（`observability/subagent.py`）、授权 wiring（[[S_13]]）、perf patch（[[S_14]] N18）都 patch 该汇聚点，绕过即全部失效。三条调用入口（`TaskTool`、`SubagentSessionManager`、`SessionSpawnExecutor`）均经 `invoke_create_subagent` 兼容向后透传 `parent_session_id`（遇旧 4 参数 patch/wrapper 时安全降级不传该关键字参数）；`AgentTool`（code_agent_rail）虽经 `_agent_def_to_subagent_config` 转 spec，创建侧仍直接 `create_deep_agent` 绕过汇聚点——属**已知偏离**：观测 / 授权 / perf 对该通道**创建侧**不生效，执行侧以恒走 `invoke_subagent_with_trace` 补偿（[[S_14]] N7）。
 - **N2（类型归一化前置）**：spec 匹配（`_find_subagent_spec` @1361）前**必须**先 `canonicalize_subagent_type`（`type_aliases.py` @19；唯一别名映射 `general_agent` → `general-purpose`）。factory 分发同样按归一化后的 `factory_name.strip().lower()` 匹配。新增别名必须同时更新 `_CANONICAL_SUBAGENT_TYPES`，不允许在匹配点各自做小写比较。
 - **N3（嵌套三道闸）**：没有 `SpawnFrame` 时，`create_kwargs` 仍强制 `subagents=None`、`enable_async_subagent=False`、`enable_subagent_runtime=False`、`add_general_purpose_agent=False`。有帧且 spec 不是现成 `DeepAgent` 时，`nested_runtime_overrides` 才改这四键：`can_delegate` 为真且 `child_depth < max_spawn_depth` 才挂 fork 占位 spec 并打开 runtime；否则四键保持关闭。fork 调用方在进创建之前就被 `FORK_CANNOT_SPAWN` 拒绝，所以默认深度 2 时 depth 2 的 fork 是叶子。超深度是 `DEPTH_LIMIT_REACHED`。子代理上的 runtime 工具经 `ToolBinding.control` 回到根会话那一个 `SubagentControl`，不另挂编排器（[[S_12]] N1）。AgentTool 通道不走这道闸，仍不开放嵌套（[[S_14]] N7）。
 - **N4（超时不继承，硬编码 1800）**：子代理 `completion_timeout` 固定 1800.0（@1282，注释明示 600s 偏短）；父级默认 600.0 不传入。合法等待可跨多轮（wait 工具卡片 `timeout_s=None`，[[S_12]] N13 呼应）。
@@ -48,6 +48,7 @@
 - **N13（描述隐私摘要）**：`_summarize_task_description`（task_tool.py @40）以 sha256_12 + 脱敏文本摘要任务描述——日志 / 观测**不落明文任务描述**。任务正文只进子代理请求体。
 - **N14（sticky 会话 ID 确定性）**：`_build_sub_session_id`（@136，判定 @142）对 sticky 类型生成 `{parent}_sub_{type}`；否则复用 tool_call_id 或 `uuid4().hex[:8]`。sticky 判定走 `kv_cache_hooks.is_sticky_subagent_type`（@22-23，**含 `browser_agent` 与 `verification_agent`**——工具侧会话 ID 口径），与运行时托管的 `_runtime_sticky_subagent_type`（control.py @68，**仅 `verification_agent`**，浏览器进程复用归 BrowserServiceRegistry 管，见 [[S_12]]）是**两套集合、勿混用**。确定性 ID 是 [[S_14]] 验证链 FAIL→fix→re-verify 复用会话的前提。
 - **N15（task_tool 卡片超时豁免）**：`create_task_tool` @408 显式 `card.properties["resilience"]["timeout_s"] = None`——豁免框架通用 300s 工具超时，子代理耗时由 `completion_timeout`（N4）与 [[S_14]] 委托边界兜底。删除该行 = 每个子代理调用 300s 必死。
+- **N16（父会话身份透传与宿主显式归属优先）**：`create_subagent` 接收可选 `parent_session_id` 后仅在下游工厂参数未显式声明归属（如 `BrowserInstanceConfig.owner_scope` 为空）时作为运行时会话归属兜底传入；若宿主装配点已显式写入 `owner_scope` / `scope_namespace`（如企业多租户或 Team 成员实例），绝不得被 `parent_session_id` 覆盖（见 [[S_31]] N3）。
 
 ## 接口契约
 
@@ -59,6 +60,7 @@
 | `subsession_id` | str | 子会话 ID（构造方决定——TaskTool 按 N14，AgentTool 按 `{parent}_custom_{type}_{uuid8}`） |
 | `browser_capabilities` | list[str] / None | 仅 browser factory 消费，覆盖注入 factory_kwargs |
 | `model` | Model / None | 覆盖 spec.model 的显式模型 |
+| `parent_session_id` | str / None | 可选父会话 ID（默认 `None`），供 `TaskTool`/`SubagentSessionManager`/`SessionSpawnExecutor` 透传会话归属，宿主已显式设置归属时不覆盖（N16、[[S_31]]） |
 
 返回 `DeepAgent`（实例直通 / factory 产物 / 通用路径三出口，全部包 `_bind_inherited_artifact_root`）。
 
@@ -135,4 +137,4 @@
 
 - 上游：无（本域入口 spec）
 - 下游：[[S_12]]（创建后的运行时托管）、[[S_13]]（创建时经 wiring 包装注入授权 rail 对）、[[S_14]]（三条通道的分发选择与委托边界）
-- 跨域：harness 域 [[S_09]]（ConcurrentSafeTaskPlanningRail 不涉子代理创建）；swarm 成员的 subagent providers 见 `agents/swarm/AGENTS.md`
+- 跨域：harness 域 [[S_09]]（ConcurrentSafeTaskPlanningRail 不涉子代理创建）；[[S_31]]（会话级运行时资源与云浏览器扩展消费 N16 透传）；swarm 成员的 subagent providers 见 `agents/swarm/AGENTS.md`
