@@ -325,7 +325,8 @@ async def settle_awaiting_runs_for_session(exec_session_id: str) -> int:
     """续跑收口兜底：把该执行会话上滞留 awaiting_approval 的行标为完成。
 
     网关在暂停与用户答复之间重启过时，调度器内存态已无该 run，仅靠
-    内存回写会漏——按 exec_session_id 直接修库（幂等，无行则零改）。"""
+    内存回写会漏——按 exec_session_id 直接修库（幂等，无行则零改）。
+    """
     sid = str(exec_session_id or "").strip()
     if not sid:
         return 0
@@ -355,12 +356,15 @@ async def settle_awaiting_runs_for_session(exec_session_id: str) -> int:
             "[CronRun] settle stale awaiting failed session=%s", sid, exc_info=True,
         )
     return settled
+
+
 async def settle_timedout_runs_for_session(exec_session_id: str) -> int:
     """迟到终稿修正：把该执行会话上已按超时收口的行修正为完成。
 
     超时分支的标记与 CHAT_CANCEL 和 AgentServer 端完成是异步赛跑：
     agent 先完成时会话保留完整结果而运行历史行已记超时。迟到终稿
-    落在 push 路径时按 exec_session_id 直接修库（幂等，无行则零改）。"""
+    落在 push 路径时按 exec_session_id 直接修库（幂等，无行则零改）。
+    """
     sid = str(exec_session_id or "").strip()
     if not sid:
         return 0
@@ -390,6 +394,7 @@ async def settle_timedout_runs_for_session(exec_session_id: str) -> int:
             "[CronRun] settle timed-out rows failed session=%s", sid, exc_info=True,
         )
     return settled
+
 
 async def finish_run(
     *,

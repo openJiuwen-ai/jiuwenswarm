@@ -3488,6 +3488,19 @@ class MessageHandler(FileTransferMixin, ABC):
                 exc_info=True,
             )
 
+    async def _settle_timedout_cron_runs(self, session_id: str) -> None:
+        """Late final correction: settle timed-out cron run rows in DB."""
+        try:
+            from jiuwenswarm.gateway.cron import run_store
+
+            await run_store.settle_timedout_runs_for_session(session_id)
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "[MessageHandler] settle timed-out cron runs failed session=%s",
+                session_id,
+                exc_info=True,
+            )
+
     async def _settle_cron_permission_hold_after_interrupt_stream(
         self,
         *,
@@ -5420,6 +5433,24 @@ class MessageHandler(FileTransferMixin, ABC):
                         if len(turn_files) > 200:
                             for stale in list(turn_files.keys())[: len(turn_files) - 100]:
                                 turn_files.pop(stale, None)
+                # Settle timed-out rows when a late chat.final arrives on a cron session.
+                _cf_final = chunk.payload or {}
+                if (
+                    isinstance(_cf_final, dict)
+                    and str(_cf_final.get("event_type") or "") == "chat.final"
+                    and str(session_id or "").strip().startswith("cron_")
+                ):
+                    try:
+                        _late_sid = str(session_id or "").strip()
+                        _late_tasks = getattr(self, _late_final_settle_tasks, None)
+                        if _late_tasks is None:
+                            _late_tasks = set()
+                            setattr(self, _late_final_settle_tasks, _late_tasks)
+                        _late_task = asyncio.create_task(self._settle_timedout_cron_runs(_late_sid))
+                        _late_tasks.add(_late_task)
+                        _late_task.add_done_callback(_late_tasks.discard)
+                    except RuntimeError:  # noqa: BLE001
+                        pass
                 published = await self.publish_stream_chunk(
 
                     chunk,
