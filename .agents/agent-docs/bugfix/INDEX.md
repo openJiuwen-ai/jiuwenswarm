@@ -541,6 +541,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261103_1451_hub-default-url-consistency](jiuwenswarm/channels/web/B_20261103_1451_hub-default-url-consistency.md) | B | Swarm Skills Hub 默认地址前后端/文档不一致导致回退域名不可达 | openjiuwen_ai | 无独立 D：纯默认值与文档文案对齐修复，无独立设计；后端默认值（hub_client.DEFAULT_HUB_BASE_URL）与 README 已是正确口径。 |
+| [B_20261216_2043_autofix-pr-canonical-code-modes](jiuwenswarm/channels/tui/B_20261216_2043_autofix-pr-canonical-code-modes.md) | B | TUI /autofix-pr 模式守卫在 canonical 模式下误拒绝 | xiaozou-second | 无独立 D：修正命令守卫到 canonical 模式命名，不改变 /autofix-pr 的业务流程与模式语义，无独立设计。 |
 
 <a id="module-jiuwenswarm-channels-web"></a>
 
