@@ -224,3 +224,57 @@ def test_bad_local_configuration_does_not_echo_secrets(environment, tmp_path):
     with pytest.raises(ValueError, match="check service.yaml") as error:
         local_documents.local_document_binding({})
     assert "test-secret" not in str(error.value)
+
+
+@pytest.mark.parametrize("mode", ["team.work.normal", "team.work.plan", "team.code.normal", "team.code.plan"])
+async def test_team_document_management_uses_project_parent(environment, mode, tmp_path):
+    metadata, _ = environment
+    metadata.update(mode=mode, project_dir=str(tmp_path / "project") if ".code." in mode else "")
+    params = {"session_id": "tui-team"}
+    scope = rpc.resolve_document_scope(params)
+    path = scope.root / "memory/team_memory/projects" / scope.project / "teams" / scope.team / "MEMORY.md"
+    path.parent.mkdir(parents=True)
+    content = "本团队评审前须完成回归验证。"
+    path.write_text(content, encoding="utf-8")
+    flat = scope.root / "memory/team_memory/teams" / scope.team / "MEMORY.md"
+
+    listed = await rpc.handle_document_memory("memory.list", "", params)
+    team_files = [item for item in listed["files"] if item["kind"] == "document_team"]
+    assert len(team_files) == 1
+    assert team_files[0]["path"] == str(path) and team_files[0]["exists"]
+    status = await rpc.handle_document_memory("memory.status", "", params)
+    assert status["project_memory"]["files_count"] == 1
+    assert status["project_memory"]["total_chars"] == len(content)
+    edited = await rpc.handle_document_memory("memory.edit", "", {**params, "path": str(path)})
+    assert edited["editable"] and edited["content_preview"] == content
+    opened = await rpc.handle_document_memory("memory.open", "", params)
+    directories = {item["path"] for item in opened["directories"]}
+    assert str(path.parent) in directories and str(flat.parent) not in directories
+    rejected = await rpc.handle_document_memory("memory.edit", "", {**params, "path": str(flat)})
+    assert not rejected["editable"]
+
+
+@pytest.mark.parametrize("change", ["project", "team"])
+async def test_team_document_scope_changes_with_session_binding(environment, change, tmp_path):
+    metadata, _ = environment
+    metadata["mode"] = "team.code.normal"
+    params = {"session_id": "tui-team"}
+    before = rpc.resolve_document_scope(params)
+    old = before.root / "memory/team_memory/projects" / before.project / "teams" / before.team / "MEMORY.md"
+    old.parent.mkdir(parents=True)
+    old.write_text("Original team rule", encoding="utf-8")
+    if change == "project":
+        metadata["project_dir"] = str(tmp_path / "another-project")
+    else:
+        metadata["agent_group_name"] = "another-team"
+    after = rpc.resolve_document_scope(params)
+    current = after.root / "memory/team_memory/projects" / after.project / "teams" / after.team / "MEMORY.md"
+    current.parent.mkdir(parents=True)
+    current.write_text("Current team rule", encoding="utf-8")
+    listed = await rpc.handle_document_memory("memory.list", "", params)
+    paths = {item["path"] for item in listed["files"]}
+    assert str(current) in paths and str(old) not in paths
+    rejected = await rpc.handle_document_memory("memory.edit", "", {**params, "path": str(old)})
+    assert not rejected["editable"] and not rejected["content_preview"]
+    selected = await rpc.handle_document_memory("memory.edit", "", {**params, "path": str(current)})
+    assert selected["editable"] and selected["content_preview"] == "Current team rule"
