@@ -36,7 +36,7 @@ design_note: 修复方案由 issue 8399 给出并选定 discard 端点方向（�
 1. `staging.discard_staged_package(path_value)`：幂等回收某次上传的独立子目录。防误删约束——`Path.resolve(strict=True)` 解析符号链接后，要求文件父目录是上传根的直接子目录（`<uuid 子目录>/<包>.zip` 两级布局）；根外路径、根直属文件、不存在路径、解析后物理位置离开上传根的符号链接逃逸一律返回 `False` 拒绝删除；子目录内仅含本次上传包文件，整目录 `rmtree`。
 2. `upload_http.handle_assets_upload_discard_http`：`POST /file-api/assets/upload-discard`，请求体 `{"path": ...}`。64KB 请求体上限；非法 JSON（含 UnicodeDecodeError 等 ValueError 子类）按 `ASSET_INVALID_PACKAGE` 400、缺 `path` 按 `ASSET_UNSAFE_PATH` 400 拒绝；布局不匹配按幂等未命中返回 `200 {"ok": true, "discarded": false}`，不暴露校验细节（与技能版一致）。
 3. `app_web.py` 路由接线在 `do_POST` 的 Sec-Fetch-Site 跨站防护段内（与 upload-temp / skills upload-discard 同一防护面）；413 预检先 `_discard_request_body` 消费请求体再应答，浏览器才能收到 413 JSON。
-4. 前端 `assetTransfer.discardAssetPackage`：best-effort 调用（非 2xx 与网络异常仅 `console.warn` 静默），服务端 TTL 兜底，不打断用户流程。`AgentGroupUploadDialog.handleConfirm` 在 `onConfirm`（父组件 import + install + 失败回滚链）终态后的 `finally` 中以 fire-and-forget 方式回收；浏览器 File 与桌面本机路径双通道统一走该对话框，重试确认会重新上传换取新 uuid 子目录，不复用被删路径。
+4. 前端 `assetTransfer.discardAssetPackage`：best-effort 调用（非 2xx 与网络异常仅 `console.warn` 静默），服务端 TTL 兜底，不打断用户流程。终态判定在父组件 `AgentManagementPanel.handleUpload` 内完成：`assets.import` 收到明确响应（成功或业务失败）即置 `importSettled`，`finally` 中以 fire-and-forget 方式回收；`REQUEST_*` / `WS_*` / `CONTEXT_CHANGED_*` / `AGENT_SERVER_*` 等传输不确定码下 import 未必到达终态（服务端可能仍在读取暂存 zip），不在前端释放，与 SkillPanel `rpcSettled` 判定（#6707 / f61f5ee23）同构。浏览器 File 与桌面本机路径双通道统一走该上传对话框，重试确认会重新上传换取新 uuid 子目录，不复用被删路径。
 5. 惰性 TTL 回收保留不变，作为前端 discard 未送达（浏览器中途关闭等）时的兜底。
 
 未采用 import_asset 内部无条件清理暂存包（issue 方案 1）的原因：保留显式 discard 契约与技能链路同构，前端可感知回收结果；服务端内部清理则使失败路径与重试语义耦合在 RPC 层，且桌面 `stage_local` 通道的暂存包在导入前被前端持有，服务端单点清理无法覆盖"上传后未发起导入即取消"的窗口。
