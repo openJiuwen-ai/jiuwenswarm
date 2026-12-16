@@ -12,11 +12,48 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import Any
+from collections import OrderedDict
+from typing import Any, NamedTuple
+
+from e2a.constants import E2A_WIRE_SERVER_PUSH_KEY
 
 from jiuwenswarm.server.ws_send import send_wire_payload
 
 logger = logging.getLogger(__name__)
+
+_RECENT_IDLE_LIMIT = 256
+
+
+class _WebStatus(NamedTuple):
+    key: tuple[str, str]
+    revision: int
+    busy: bool
+
+
+def _web_status(payload: dict[str, Any]) -> _WebStatus | None:
+    """Identify a committed Web state without treating a business event as an idle."""
+    if payload.get("channel") != "web":
+        return None
+    metadata = payload.get("metadata")
+    if not isinstance(metadata, dict) or metadata.get(E2A_WIRE_SERVER_PUSH_KEY) is not True:
+        return None
+    body = payload.get("body")
+    delta = body.get("delta") if isinstance(body, dict) else None
+    if not isinstance(delta, dict) or delta.get("event_type") != "chat.processing_status":
+        return None
+    if delta.get("is_complete") is not True or delta.get("source") == "org_expert_direct":
+        return None
+    sid = payload.get("session_id")
+    rid = payload.get("request_id")
+    revision = delta.get("runtime_state_revision")
+    busy = delta.get("is_processing")
+    if not isinstance(sid, str) or not sid or not isinstance(rid, str) or not rid:
+        return None
+    if type(revision) is not int or not isinstance(busy, bool):
+        return None
+    if (delta.get("request_id") or rid) != rid or (delta.get("session_id") or sid) != sid:
+        return None
+    return _WebStatus((sid, rid), revision, busy)
 
 
 class EventForwarder:
@@ -26,6 +63,7 @@ class EventForwarder:
         self._ws: Any = None
         self._send_lock: asyncio.Lock | None = None
         self._lock_wait_seconds = self._ws_send_seconds = 0.0
+        self._web_idles: OrderedDict[tuple[str, str], int] = OrderedDict()
 
     def diagnostics(self) -> dict[str, float]:
         return {
@@ -34,12 +72,15 @@ class EventForwarder:
         }
 
     def attach(self, ws: Any, send_lock: asyncio.Lock) -> None:
+        if ws is not self._ws or send_lock is not self._send_lock:
+            self._web_idles.clear()
         self._ws = ws
         self._send_lock = send_lock
 
     def detach(self, ws: Any | None = None) -> None:
         if ws is not None and self._ws is not ws:
             return
+        self._web_idles.clear()
         self._ws = None
         self._send_lock = None
 
@@ -52,7 +93,8 @@ class EventForwarder:
         return self._send_lock
 
     async def send(
-        self, payload: dict[str, Any], *, ws: Any = None, send_lock: Any = None
+        self, payload: dict[str, Any], *, ws: Any = None, send_lock: Any = None,
+        idle_fallback: bool = False,
     ) -> bool:
         target_ws = ws if ws is not None else self._ws
         lock = send_lock if send_lock is not None else self._send_lock
@@ -67,11 +109,23 @@ class EventForwarder:
         try:
             async with lock:
                 acquired = time.monotonic()
+                # Only a live dispatch fallback can be redundant. Explicit recovery
+                # and Worker events (which can carry sequence data) always pass.
+                status = _web_status(payload) if target_ws is self._ws and lock is self._send_lock else None
+                if (idle_fallback and status is not None and not status.busy
+                        and self._web_idles.get(status.key) == status.revision):
+                    return True
                 send_frame = getattr(target_ws, "send_e2a_frame", None)
                 if send_frame is not None:
                     delivered = await send_frame(payload)
                 else:
                     delivered = await send_wire_payload(target_ws, payload)
+                if delivered and status is not None and target_ws is self._ws and lock is self._send_lock:
+                    self._web_idles.pop(status.key, None)
+                    if not status.busy:
+                        self._web_idles[status.key] = status.revision
+                        if len(self._web_idles) > _RECENT_IDLE_LIMIT:
+                            self._web_idles.popitem(last=False)
                 streaming = bool(payload.get("is_stream") or payload.get("is_complete") is not None)
                 if not delivered or not streaming or payload.get("is_complete") is True:
                     log = logger.info if delivered else logger.warning
