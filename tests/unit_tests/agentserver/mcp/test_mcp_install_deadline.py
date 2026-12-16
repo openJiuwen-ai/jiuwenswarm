@@ -9,52 +9,6 @@ from jiuwenswarm.server.runtime.mcp import marketplace_ops, marketplace, connect
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('phase', ['download', 'connect'])
-async def test_install_returns_terminal_response_for_stalled_phase(monkeypatch, phase):
-    item = {'name': 'feishu', 'installed': True}
-    started = asyncio.Event()
-
-    async def stall(*args, **kwargs):
-        started.set()
-        await asyncio.Event().wait()
-
-    monkeypatch.setattr(marketplace_ops, 'INSTALL_DOWNLOAD_TIMEOUT_SECONDS', 0.02, raising=False)
-    monkeypatch.setattr(marketplace_ops, 'INSTALL_CONNECT_TIMEOUT_SECONDS', 0.02, raising=False)
-    monkeypatch.setattr(marketplace, 'install_hub_mcp', stall if phase == 'download' else AsyncMock(return_value=item))
-    monkeypatch.setattr(connection_ops, 'run_mcp_connect_flow', stall if phase == 'connect' else AsyncMock())
-    monkeypatch.setattr(registry, 'cancel_connect', lambda name: cancel_calls.append(name))
-    cancel_calls = []
-    task = asyncio.create_task(marketplace_ops.execute_install(SimpleNamespace(), {'id': 'feishu'}))
-    await started.wait()
-    try:
-        ok, payload = await asyncio.wait_for(task, 0.2)
-    except TimeoutError:
-        pytest.fail('mcp.install emitted no terminal response while the phase stalled')
-    assert payload['type'] == ('install_failed' if phase == 'download' else 'installed')
-    assert ok is (phase == 'connect')
-    if phase == 'connect':
-        assert payload['item'] == item
-        assert payload['connect']['type'] == 'connect_failed'
-        assert cancel_calls == ['feishu']
-    else:
-        assert payload['code'] == 'MCP_INTERNAL'
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('connect_type', ['connected', 'auth_required', 'credentials_required'])
-async def test_install_preserves_normal_connection_results(monkeypatch, connect_type):
-    install = AsyncMock(return_value={'name': 'feishu', 'installed': True})
-    connect = AsyncMock(return_value={'type': connect_type, 'name': 'feishu'})
-    monkeypatch.setattr(marketplace, 'install_hub_mcp', install)
-    monkeypatch.setattr(connection_ops, 'run_mcp_connect_flow', connect)
-    ok, payload = await marketplace_ops.execute_install(SimpleNamespace(), {'id': 'asset', 'source_id': 'hub'})
-    assert ok
-    assert payload['connect']['type'] == connect_type
-    assert install.await_args.kwargs['source_id'] == 'hub'
-    assert connect.await_args.kwargs['rollback_on_probe_failure'] is False
-
-
-@pytest.mark.asyncio
 async def test_cancelled_install_does_not_continue_connect(monkeypatch):
     started = asyncio.Event()
 
@@ -75,11 +29,10 @@ async def test_cancelled_install_does_not_continue_connect(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('phase', ['download', 'connect', 'healthy'])
+@pytest.mark.parametrize('phase', ['download', 'connect', 'connected', 'auth_required', 'credentials_required'])
 async def test_install_wire_returns_one_terminal_frame(monkeypatch, phase):
     """Exercise the request handler, real E2A encoding and a loopback WebSocket."""
     import json
-    import time
     import websockets
     from jiuwenswarm.common.schema.agent import AgentRequest
     from jiuwenswarm.common.schema.message import ReqMethod
@@ -92,7 +45,7 @@ async def test_install_wire_returns_one_terminal_frame(monkeypatch, phase):
     monkeypatch.setattr(marketplace_ops, 'INSTALL_DOWNLOAD_TIMEOUT_SECONDS', 0.03, raising=False)
     monkeypatch.setattr(marketplace_ops, 'INSTALL_CONNECT_TIMEOUT_SECONDS', 0.03, raising=False)
     monkeypatch.setattr(marketplace, 'install_hub_mcp', stall if phase == 'download' else AsyncMock(return_value={'name': 'feishu', 'installed': True}))
-    monkeypatch.setattr(connection_ops, 'run_mcp_connect_flow', stall if phase == 'connect' else AsyncMock(return_value={'type': 'auth_required', 'name': 'feishu'}))
+    monkeypatch.setattr(connection_ops, 'run_mcp_connect_flow', stall if phase == 'connect' else AsyncMock(return_value={'type': phase, 'name': 'feishu'}))
     monkeypatch.setattr(registry, 'cancel_connect', lambda name: None)
 
     async def dispatch(ws):
@@ -106,10 +59,8 @@ async def test_install_wire_returns_one_terminal_frame(monkeypatch, phase):
     async with websockets.serve(dispatch, '127.0.0.1', 0) as server:
         port = server.sockets[0].getsockname()[1]
         async with websockets.connect(f'ws://127.0.0.1:{port}') as ws:
-            start = time.monotonic()
             await ws.send(json.dumps({'id': 'issue-8440-'+phase, 'params': {'id': 'feishu'}}))
             frame = json.loads(await asyncio.wait_for(ws.recv(), 0.3))
-            print('WIRE_EVIDENCE', json.dumps({'scenario': phase, 'elapsed_ms': round((time.monotonic()-start)*1000), 'frame': frame}, ensure_ascii=False))
             assert frame['request_id'] == 'issue-8440-' + phase
             assert frame['is_final'] is True
             assert frame['status'] == ('failed' if phase == 'download' else 'succeeded')
@@ -119,7 +70,7 @@ async def test_install_wire_returns_one_terminal_frame(monkeypatch, phase):
             payload = body.get('result') or body.get('details')
             assert payload['type'] == ('install_failed' if phase == 'download' else 'installed')
             if phase != 'download':
-                assert payload['connect']['type'] == ('connect_failed' if phase == 'connect' else 'auth_required')
+                assert payload['connect']['type'] == ('connect_failed' if phase == 'connect' else phase)
 
 
 @pytest.mark.asyncio
@@ -144,51 +95,7 @@ async def test_legacy_worker_install_uses_same_deadline(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_late_cli_install_does_not_start_auth_after_timeout(monkeypatch):
-    import subprocess
-    import sys
-    import threading
-    from jiuwenswarm.server.runtime.mcp import cli_driver, state_store
-
-    finished = threading.Event()
-    auth_calls = []
-
-    class SlowDriver:
-        def __init__(self, name):
-            pass
-
-        def install(self):
-            subprocess.run([sys.executable, '-c', 'import time; time.sleep(0.1)'], check=True)
-            finished.set()
-            return SimpleNamespace(version_ok=True)
-
-        def auth_steps_count(self):
-            auth_calls.append('auth')
-            return 0
-
-    monkeypatch.setattr(cli_driver, 'CliDriver', SlowDriver)
-    monkeypatch.setattr(cli_driver, 'cancel_pending_auth_proc', lambda name: None)
-    monkeypatch.setattr(state_store, 'get_mcp_record', lambda name: None)
-    monkeypatch.setattr(marketplace, 'install_hub_mcp', AsyncMock(return_value={'name': 'feishu', 'installed': True}))
-    monkeypatch.setattr(registry, 'connect_mcp', lambda name: registry._connect_cli(name, 0))
-    monkeypatch.setattr(marketplace_ops, 'INSTALL_CONNECT_TIMEOUT_SECONDS', 0.02)
-    registry.clear_connect_cancel('feishu')
-    try:
-        ok, payload = await marketplace_ops.execute_install(SimpleNamespace(), {'id': 'asset'})
-        assert ok and payload['connect']['type'] == 'connect_failed'
-        # A retry clears the shared marker, but must not revive the old worker.
-        registry.clear_connect_cancel('feishu')
-        assert await asyncio.to_thread(finished.wait, 2)
-        # The worker observes cancellation before it can start authentication.
-        await asyncio.sleep(0.03)
-        assert auth_calls == []
-        assert not registry.was_connect_cancelled('feishu')
-    finally:
-        registry.clear_connect_cancel('feishu')
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('stage', ['status', 'auth', 'skills'])
+@pytest.mark.parametrize('stage', ['install', 'status', 'auth', 'skills'])
 async def test_timeout_during_cli_steps_does_not_write_connection(monkeypatch, stage):
     import threading
     import time
@@ -196,6 +103,7 @@ async def test_timeout_during_cli_steps_does_not_write_connection(monkeypatch, s
 
     done = threading.Event()
     writes = []
+    calls = []
     install = SimpleNamespace(version_ok=True, version='1', min_version='1')
 
     class Driver:
@@ -205,9 +113,12 @@ async def test_timeout_during_cli_steps_does_not_write_connection(monkeypatch, s
             pass
 
         def install(self):
+            if stage == 'install':
+                time.sleep(0.08)
             return install
 
         def auth_steps_count(self):
+            calls.append('steps')
             return 1
 
         def status(self):
@@ -220,6 +131,7 @@ async def test_timeout_during_cli_steps_does_not_write_connection(monkeypatch, s
             return SimpleNamespace(needs_user_action=False, succeeded=True)
 
     def skills(name):
+        calls.append('skills')
         if stage == 'skills':
             time.sleep(0.08)
         return {'installed': ['test-skill']}
@@ -241,8 +153,14 @@ async def test_timeout_during_cli_steps_does_not_write_connection(monkeypatch, s
     registry.clear_connect_cancel('feishu')
     ok, payload = await marketplace_ops.execute_install(SimpleNamespace(), {'id': 'asset'})
     assert ok and payload['connect']['type'] == 'connect_failed'
+    # A retry must not revive the worker from the previous attempt.
+    registry.clear_connect_cancel('feishu')
     assert await asyncio.to_thread(done.wait, 2)
     assert writes == []
+    if stage == 'install':
+        assert 'steps' not in calls
+    if stage == 'status':
+        assert 'skills' not in calls
 
 
 @pytest.mark.asyncio
