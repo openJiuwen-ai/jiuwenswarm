@@ -1390,7 +1390,8 @@ export const ChatPanel = React.memo(function ChatPanel({
   const readyWhileHiddenRef = useRef(false);
   const [topicStarterErrorKey, setTopicStarterErrorKey] = useState<string | null>(null);
   // Personal: welcome topic shell stays on; personalized generation waits on the switch/RPC.
-  // Enterprise: follow Manager recommendation template (`topic_recommendation_enabled`).
+  // Enterprise: App forces this request on so a stale config.get cannot hide topics.
+  // Whether cards exist is still the topic_starters response.
   const topicStartersEnabled = isEnterprise()
     ? Boolean(topicRecommendationEnabled)
     : true;
@@ -1458,7 +1459,8 @@ export const ChatPanel = React.memo(function ChatPanel({
   const showFreeModelsCampaign = !isEnterprise() && !isAuthorized;
   const [bubbleVisible, setBubbleVisible] = useState(false);
   const [topicBubbleActive, setTopicBubbleActive] = useState(false);
-  const showTopicBubble = topicBubbleActive && recommendationState === 'disabled';
+  // 企业版设置里没有话题开关，「去设置」气泡没有落点。后端关着时静默，不提示。
+  const showTopicBubble = !isEnterprise() && topicBubbleActive && recommendationState === 'disabled';
   const [freeModelsPromptDismissed, setFreeModelsPromptDismissed] = useState(false);
   const bubbleHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const handleBubbleShow = useCallback(() => {
@@ -2732,7 +2734,8 @@ export const ChatPanel = React.memo(function ChatPanel({
                 {belowInputSlot}
               </div>
               {topicStartersEnabled && <div className="chat-suggestions" data-testid="chat-panel-welcome-suggestions">
-                {recommendationState !== 'disabled' && topicStarterShowsStatus(recommendationState, Boolean(visibleTopicSlate)) ? (
+                {/* 企业版设置页没有话题/模型入口；缺配置或未开时静默，不提示「去设置」。 */}
+                {!isEnterprise() && recommendationState !== 'disabled' && topicStarterShowsStatus(recommendationState, Boolean(visibleTopicSlate)) ? (
                   <div
                     className="chat-suggestions__title"
                     role="status"
@@ -2745,7 +2748,7 @@ export const ChatPanel = React.memo(function ChatPanel({
                     {t(topicStarterStatusMessageKey(recommendationState, Boolean(visibleTopicSlate)))}
                   </div>
                 ) : null}
-                {recommendationState !== 'disabled' && topicStarterErrorKey && topicStarterErrorKey !== 'network.requestFailed' && (
+                {!isEnterprise() && recommendationState !== 'disabled' && topicStarterErrorKey && topicStarterErrorKey !== 'network.requestFailed' && (
                   <p role="alert" data-testid="chat-panel-welcome-topic-starter-error">
                     {t(topicStarterErrorKey)}
                   </p>
