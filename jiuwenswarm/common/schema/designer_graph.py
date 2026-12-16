@@ -1658,6 +1658,39 @@ def _merge_node_patch(existing: dict[str, Any], patch: dict[str, Any]) -> dict[s
     return merged
 
 
+def _sync_upload_label(merged: dict[str, Any], item: dict[str, Any]) -> None:
+    """A rename of an upload-backed node's label also renames its file identity.
+
+    For an uploaded asset the label IS the file name shown on the canvas, in
+    the @ mention list and in the assets panel -- the panel reads
+    ``output_ref.label``/``config.upload.filename`` rather than ``label``
+    itself, so a chat-driven rename that only patches ``label`` (as
+    ``designer_graph_patch`` does) would otherwise leave the panel showing
+    the pre-rename name. Skipped for a generated node, whose label is a
+    semantic name (``Character 1: fox``) with no file identity to rename,
+    and skipped whenever the caller already set its own ``output_ref`` or
+    ``upload.filename`` in this same patch.
+    """
+    if "label" not in item:
+        return
+    label = str(merged.get("label") or "").strip()
+    if not label:
+        return
+    config = merged.get("config")
+    if not isinstance(config, dict) or config.get("interaction_mode") != "upload":
+        return
+    if "output_ref" not in item:
+        output_ref = merged.get("output_ref")
+        if isinstance(output_ref, dict) and "label" in output_ref:
+            merged["output_ref"] = {**output_ref, "label": label}
+    upload = config.get("upload")
+    if isinstance(upload, dict) and "filename" in upload:
+        config_patch = item.get("config")
+        upload_patch = config_patch.get("upload") if isinstance(config_patch, dict) else None
+        if not isinstance(upload_patch, dict) or "filename" not in upload_patch:
+            merged["config"] = {**config, "upload": {**upload, "filename": label}}
+
+
 def _duplicate_node_labels(nodes: list[dict[str, Any]]) -> dict[str, str]:
     """Every node label (case-insensitive, trimmed) shared by two or more nodes.
 
@@ -1719,6 +1752,7 @@ def apply_graph_patch(graph: DesignerExecutionGraph, patch: Any) -> DesignerExec
                     for field in ("config", "layout"):
                         if isinstance(existing.get(field), dict) and isinstance(item.get(field), dict):
                             merged[field] = _merge_node_patch(existing[field], item[field])
+                    _sync_upload_label(merged, item)
                     item = merged
         node = normalize_node(item)
         nodes_by_id[node["id"]] = node
