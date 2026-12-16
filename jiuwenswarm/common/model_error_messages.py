@@ -30,6 +30,7 @@ __all__ = [
     "humanize_model_error",
     "is_non_retryable_model_error",
     "is_rejected_model_api_key",
+    "strip_model_retry_prefix",
     "user_facing_model_error",
 ]
 
@@ -272,13 +273,18 @@ def user_facing_model_error(
     return raw
 
 
+def strip_model_retry_prefix(text: str) -> str:
+    """Remove retry annotations while preserving the underlying SDK error code."""
+    return re.sub(r"^(?:\[Retry \d+/\d+\]\s*)+", "", text.strip(), flags=re.I)
+
+
 def is_rejected_model_api_key(error: str) -> bool:
     """Identify an explicit invalid-key response from a model provider."""
-    text = error.lower()
+    text = strip_model_retry_prefix(error).lower()
     if not text.startswith("[181001]") or not _has_status(text, 401) or "apig.1009" in text:
         return False
     return bool(re.search(
-        r"\b(?:invalid|incorrect)[ _-]+api[ _-]*key\b"
+        r"\b(?:invalid|incorrect)[ _-]*api[ _-]*key\b"
         r"|\bapi[ _-]*key\b[^.\n]{0,96}\b(?:invalid|incorrect|revoked|expired)\b",
         text,
     ))

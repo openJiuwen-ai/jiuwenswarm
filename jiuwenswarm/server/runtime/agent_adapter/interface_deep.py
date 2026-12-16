@@ -459,6 +459,7 @@ from jiuwenswarm.server.utils.stream_utils import (
     parse_ask_user_question_payload,
     parse_model_retry_notice,
     parse_stream_chunk as parse_common_stream_chunk,
+    task_failure_event,
     task_failure_text,
 )
 from jiuwenswarm.agents.harness.common.tools.multimodal_config import (
@@ -19476,6 +19477,7 @@ class JiuWenSwarmDeepAdapter:
         _run_error_type = ""
         collected_content: list[str] = []
         error_text: str | None = None
+        error_detail_key: str | None = None
         pending_interaction: dict[str, Any] | None = None
         interaction_stream = None
         interaction_stream_abort = True
@@ -19654,6 +19656,7 @@ class JiuWenSwarmDeepAdapter:
                 terminal_failure = self._run_failure(chunk)
                 if terminal_failure is not None:
                     _run_error_type, error_text = terminal_failure
+                    error_detail_key = None
                 if hasattr(chunk, "type") and hasattr(chunk, "payload"):
                     # openjiuwen emits terminal model failures as an ``answer``
                     # chunk whose error text is in ``payload.output`` and whose
@@ -19699,6 +19702,7 @@ class JiuWenSwarmDeepAdapter:
                                 err = parsed.get("error") or parsed.get("message") or ""
                                 if err:
                                     error_text = str(err)
+                                    error_detail_key = parsed.get("detail_key")
                                     if terminal_failure is None:
                                         _run_error_type = str(
                                             parsed.get("error_type")
@@ -19715,7 +19719,10 @@ class JiuWenSwarmDeepAdapter:
                         if parsed.get("notice_type") == "model_retry":
                             continue
                         if parsed.get("event_type") in ("chat.error", ERROR_EVENT_TYPE):
-                            error_text = parsed.get("error") or parsed.get("message") or error_text
+                            err = parsed.get("error") or parsed.get("message")
+                            if err:
+                                error_text = err
+                                error_detail_key = parsed.get("detail_key")
                             continue
                         if parsed.get("event_type") in USER_INTERACTION_EVENTS:
                             pending_interaction = parsed
@@ -19788,6 +19795,8 @@ class JiuWenSwarmDeepAdapter:
             # 模型/round 级错误：即使已流出部分内容，也按失败返回并透传错误消息，
             # 避免 cron 等调用方误判为"执行完成但未返回结果"。
             response_payload: dict[str, Any] = {"error": error_text}
+            if error_detail_key:
+                response_payload["detail_key"] = error_detail_key
             if content:
                 response_payload["content"] = content
             response_ok = False
@@ -22729,9 +22738,9 @@ class JiuWenSwarmDeepAdapter:
                 if interaction_evt == ERROR_EVENT_TYPE:
                     return JiuWenSwarmDeepAdapter._execution_error_payload(chunk.get("payload"))
                 if interaction_evt == "controller_output":
-                    error = task_failure_text(chunk.get("payload"))
-                    if error is not None:
-                        return {"event_type": "chat.error", "error": error}
+                    failure = task_failure_event(chunk.get("payload"))
+                    if failure is not None:
+                        return failure
                 if chunk.get("result_type") == "error":
                     return {
                         "event_type": "chat.error",
