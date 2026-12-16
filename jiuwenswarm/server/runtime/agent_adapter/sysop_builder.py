@@ -307,11 +307,31 @@ def _resolve_project_dir(override: str | Path | None) -> Path | None:
 
 
 def _sandbox_isolation_custom_id(project_dir: str | Path | None) -> str:
-    """Stable SysOperation isolation key suffix for per-project sandbox sharing."""
-    resolved = _resolve_project_dir(project_dir)
-    if resolved is None:
+    """Share a sandbox only when project + tenant Profile match.
+
+    Enterprise (#8293 / SUP-011): mounts already follow
+    ``profile_{tenant_key}/...`` via TenantContext. The old key hashed only
+    ``_resolve_project_dir`` (often AgentServer ``Path.cwd()``), so distinct
+    Profiles collided and reused one sandbox. ``tenant_key`` alone separates
+    Profiles (workspace is derived from it). Unbound requests share one key
+    by design; hashing workspace would not help either.
+    """
+    project = _resolve_project_dir(project_dir)
+    if is_enterprise():
+        from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+
+        tenant_key = str(TenantContext.current_tenant_key() or "").strip()
+        if not tenant_key:
+            logger.warning(
+                "[sysop_builder] enterprise sandbox isolation without "
+                "TenantContext; unbound callers share one isolation key"
+            )
+        material = f"{tenant_key}\0{project or ''}"
+    elif project is not None:
+        material = str(project)
+    else:
         return "project_default"
-    digest = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:16]
+    digest = hashlib.sha256(material.encode("utf-8")).hexdigest()[:16]
     return f"project_{digest}"
 
 
