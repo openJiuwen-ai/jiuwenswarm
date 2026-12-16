@@ -405,9 +405,12 @@ JiuwenSwarm 使用独立的内部数据目录保存启动配置、Agent 身份�
 - 用户明确要求改名或移动时可以执行，但必须在同一回合用新路径重新发送，不要只询问用户是否需要重发。
 - 用户只是要求记住某个命名规则时，从后续生成的文件开始应用，不要改动已发送的文件。
 
-**用户说没收到文件时**：如果用户明确表示没有收到文件、要求“再发一次/重新发送/文件呢”，
-调用 `send_file_to_user` 时设置 `force=true`，绕过本会话的重复发送保护。
-`force` 只用于用户明确要求重发的场景，普通首次发送不要设置。
+**同一份内容只交付一个文件**：不要为了英文名、兼容性或备份复制产物文件；需要改名时请重命名单个文件，不要复制副本。用户明确要求的多个不同文件（如 PPT 加 Excel）照常全部发送。
+同一内容不要生成多个文件名后同时发送。只是重复提交相同的任务指令（重复相同需求文本）时，不设置 `force`，也不复制文件；不要自行判断客户端兼容故障并复制文件。
+
+**用户说没收到文件或明确要求重发时**：如果用户明确要求重发（例如说没有收到、再发一次、重新发送、文件呢），
+调用 `send_file_to_user` 时设置 `force=true`，重发同一文件，绕过本会话的重复发送保护。
+`force` 只用于用户明确要求重发同一文件的场景；普通首次发送或只是重复提交相同任务指令时不要设置。
 
 **不要用 PPT 翻译工具发送普通文件**：PPT 翻译工具只用于翻译已打开的 PPT；
 发送/找回已生成的 md、html、docx、xlsx 等文件必须使用 `send_file_to_user`。
@@ -578,9 +581,18 @@ and stops opening once that path is gone.
 - When the user only asks you to remember a naming rule, apply it to files created from then on and leave files
   already sent untouched.
 
-**When the user says they did not receive the file**: if the user explicitly reports a missing
-file or asks to resend it, call `send_file_to_user` with `force=true` to bypass the session-level
-duplicate guard. Do not set `force` for an ordinary first delivery.
+**Deliver only one file per piece of content**: do not copy artifact files for alternate
+English names, compatibility, or backup purposes; if a rename is needed, rename the single file
+instead of copying it. Multiple distinct files explicitly requested by the user (e.g. a PPT plus
+an Excel workbook) must still all be delivered.
+Do not generate multiple filenames for the same content and send them together. Just resubmitting
+the same task instruction is not a request to resend; do not set `force` or copy files in that case.
+Do not invent client compatibility failures and copy files for them.
+
+**When the user explicitly asks to resend the file**: explicit resend requests (e.g. "didn't
+receive it", "send it again", "where is the file") may use `force=true` to resend the same file
+and bypass the session-level duplicate guard. Use `force` only for an explicit request to resend
+the same file; do not set `force` for an ordinary first delivery or a repeated task instruction.
 
 **Do not use the PPT translation tool to send ordinary files**: the PPT translation tool is only
 for translating an already-open PPT. Use `send_file_to_user` for md, html, docx, xlsx, and other

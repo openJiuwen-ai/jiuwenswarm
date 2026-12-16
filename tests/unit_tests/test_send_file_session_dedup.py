@@ -22,10 +22,14 @@ from jiuwenswarm.agents.harness.common.tools.send_file_to_user import (
 @pytest.fixture(autouse=True)
 def _clear_dedup_registry(monkeypatch):
     """Personal-path send_file tests must not enter enterprise OBS branch."""
+    from jiuwenswarm.agents.harness.common.tools import send_file_to_user as _sender
+
     _SENT_FILE_PATHS_BY_SESSION.clear()
     _SENT_FILE_DELIVERY_REQUESTS_BY_SESSION.clear()
     _SENT_FILE_KEY_ORIGIN_PATHS_BY_SESSION.clear()
     _SENT_FILE_DELIVERY_TARGETS_BY_SESSION.clear()
+    _sender._SENT_CONTENT_BY_SESSION.clear()
+    _sender._INFLIGHT_CONTENT_BY_SESSION.clear()
     monkeypatch.setenv("JIUWENSWARM_EDITION", "personal")
     monkeypatch.delenv("JIUWENSWARM_FILE_DOWNLOAD_VIA_PUSH", raising=False)
     yield
@@ -33,6 +37,8 @@ def _clear_dedup_registry(monkeypatch):
     _SENT_FILE_DELIVERY_REQUESTS_BY_SESSION.clear()
     _SENT_FILE_KEY_ORIGIN_PATHS_BY_SESSION.clear()
     _SENT_FILE_DELIVERY_TARGETS_BY_SESSION.clear()
+    _sender._SENT_CONTENT_BY_SESSION.clear()
+    _sender._INFLIGHT_CONTENT_BY_SESSION.clear()
 
 
 def test_partition_and_mark_sent_files():
@@ -809,3 +815,446 @@ def test_cross_request_new_target_channel_is_delivered(tmp_path):
     finally:
         for token in reversed(tokens):
             reset_send_file_request_context(token)
+
+
+# ---------------------------------------------------------------------------
+# BUG20261215440078：同内容异名副本收敛（单调用内 / 同请求跨调用 / 并发 / 失败释放）
+# ---------------------------------------------------------------------------
+
+
+def _same_content_files(
+    tmp_path,
+    names=("一周金融市场回顾-增补版3.pptx", "weekly-finance-20261215.pptx"),
+    payload=b"same-pptx-content",
+):
+    paths = []
+    for name in names:
+        path = tmp_path / name
+        path.write_bytes(payload)
+        paths.append(str(path))
+    return paths
+
+
+def _install_push_server(monkeypatch, *, send_push=None):
+    server = types.SimpleNamespace(
+        send_push=send_push if send_push is not None else AsyncMock(return_value=1)
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "jiuwenswarm.server.agent_ws_server",
+        types.SimpleNamespace(
+            AgentWebSocketServer=types.SimpleNamespace(get_instance=lambda: server)
+        ),
+    )
+    return server
+
+
+def test_same_call_same_content_alias_collapses_even_with_force(tmp_path, monkeypatch):
+    p1, p2 = _same_content_files(tmp_path)
+    server = _install_push_server(monkeypatch)
+    toolkit = SendFileToolkit(request_id="r-copy-force", session_id="sess-copy-force", channel_id="web")
+
+    with patch("jiuwenswarm.server.runtime.session.session_history.append_history_record"):
+        result = asyncio.run(toolkit.send_file([p1, p2], force=True))
+
+    assert "成功发送 1 个文件" in result
+    assert "已检测到同内容副本，仅发送首份" in result
+    assert "无需重复调用" in result
+    assert "allow_same_content" not in result
+    assert server.send_push.await_count == 1
+    files = server.send_push.await_args.args[0]["payload"]["files"]
+    assert [item["path"] for item in files] == [p1]
+
+
+def test_same_call_same_content_alias_collapses_without_force(tmp_path, monkeypatch):
+    p1, p2 = _same_content_files(tmp_path)
+    server = _install_push_server(monkeypatch)
+    toolkit = SendFileToolkit(request_id="r-copy-plain", session_id="sess-copy-plain", channel_id="web")
+
+    with patch("jiuwenswarm.server.runtime.session.session_history.append_history_record"):
+        result = asyncio.run(toolkit.send_file([p1, p2]))
+
+    assert "成功发送 1 个文件" in result
+    assert "已检测到同内容副本，仅发送首份" in result
+    assert server.send_push.await_count == 1
+    files = server.send_push.await_args.args[0]["payload"]["files"]
+    assert [item["path"] for item in files] == [p1]
+
+
+def test_same_request_cross_call_same_content_copy_skipped(tmp_path, monkeypatch):
+    p1, p2 = _same_content_files(tmp_path)
+    server = _install_push_server(monkeypatch)
+    toolkit = SendFileToolkit(request_id="r-copy-cross", session_id="sess-copy-cross", channel_id="web")
+
+    with patch("jiuwenswarm.server.runtime.session.session_history.append_history_record"):
+        first = asyncio.run(toolkit.send_file(p1))
+        second = asyncio.run(toolkit.send_file(p2, force=True))
+        third = asyncio.run(toolkit.send_file(p2))
+
+    assert "成功发送 1 个文件" in first
+    assert "已检测到同内容副本" in second
+    assert "已检测到同内容副本" in third
+    second_payload = json.loads(second)
+    third_payload = json.loads(third)
+    assert second_payload["contract"] == "jiuwenswarm.terminal.v1"
+    assert second_payload["terminal"] is True
+    assert third_payload["terminal"] is True
+    assert server.send_push.await_count == 1
+
+
+def test_cross_request_same_content_allowed(tmp_path, monkeypatch):
+    p1, p2 = _same_content_files(tmp_path)
+    server = _install_push_server(monkeypatch)
+    session_id = "sess-copy-next-request"
+
+    with patch("jiuwenswarm.server.runtime.session.session_history.append_history_record"):
+        first = asyncio.run(
+            SendFileToolkit(request_id="r-next-1", session_id=session_id, channel_id="web").send_file(p1)
+        )
+        second = asyncio.run(
+            SendFileToolkit(request_id="r-next-2", session_id=session_id, channel_id="web").send_file(p2)
+        )
+
+    assert "成功发送 1 个文件" in first
+    assert "成功发送 1 个文件" in second
+    assert server.send_push.await_count == 2
+    files = server.send_push.await_args.args[0]["payload"]["files"]
+    assert [item["path"] for item in files] == [p2]
+
+
+def test_force_mixed_group_prefers_registered_identity(tmp_path, monkeypatch):
+    original = tmp_path / "原件.pptx"
+    copy = tmp_path / "副本.pptx"
+    original.write_bytes(b"same-mixed-content")
+    copy.write_bytes(b"same-mixed-content")
+    server = _install_push_server(monkeypatch)
+    toolkit = SendFileToolkit(request_id="r-copy-mixed", session_id="sess-copy-mixed", channel_id="web")
+
+    with patch("jiuwenswarm.server.runtime.session.session_history.append_history_record"):
+        first = asyncio.run(toolkit.send_file(str(original)))
+        second = asyncio.run(toolkit.send_file([str(copy), str(original)], force=True))
+
+    assert "成功发送 1 个文件" in first
+    assert "成功发送 1 个文件" in second
+    assert server.send_push.await_count == 2
+    files = server.send_push.await_args_list[1].args[0]["payload"]["files"]
+    assert [item["path"] for item in files] == [str(original)]
+
+
+def test_different_content_multi_files_still_sent(tmp_path, monkeypatch):
+    first = tmp_path / "report.pptx"
+    second = tmp_path / "data.xlsx"
+    first.write_bytes(b"pptx-content-alpha")
+    second.write_bytes(b"different-xlsx-content-beta")
+    server = _install_push_server(monkeypatch)
+    toolkit = SendFileToolkit(request_id="r-diff", session_id="sess-diff", channel_id="web")
+
+    with patch("jiuwenswarm.server.runtime.session.session_history.append_history_record"):
+        result = asyncio.run(toolkit.send_file([str(first), str(second)]))
+
+    assert "成功发送 2 个文件" in result
+    assert "已检测到同内容副本" not in result
+    assert server.send_push.await_count == 1
+    files = server.send_push.await_args.args[0]["payload"]["files"]
+    assert [item["path"] for item in files] == [str(first), str(second)]
+
+
+def test_zero_byte_or_unreadable_files_not_content_deduped(tmp_path, monkeypatch):
+    first = tmp_path / "empty-a.pptx"
+    second = tmp_path / "empty-b.pptx"
+    first.write_bytes(b"")
+    second.write_bytes(b"")
+    server = _install_push_server(monkeypatch)
+    toolkit = SendFileToolkit(request_id="r-empty", session_id="sess-empty", channel_id="web")
+
+    with patch("jiuwenswarm.server.runtime.session.session_history.append_history_record"):
+        result = asyncio.run(toolkit.send_file([str(first), str(second)]))
+
+    assert "成功发送 2 个文件" in result
+    assert "已检测到同内容副本" not in result
+    files = server.send_push.await_args.args[0]["payload"]["files"]
+    assert [item["path"] for item in files] == [str(first), str(second)]
+
+
+def test_empty_request_id_does_not_build_cross_call_content_gate(tmp_path, monkeypatch):
+    p1, p2, p3 = _same_content_files(
+        tmp_path,
+        names=("one.bin", "two.bin", "three.bin"),
+        payload=b"no-request-content",
+    )
+    server = _install_push_server(monkeypatch)
+    toolkit = SendFileToolkit(request_id="", session_id="sess-empty-request", channel_id="web")
+
+    with patch("jiuwenswarm.server.runtime.session.session_history.append_history_record"):
+        first = asyncio.run(toolkit.send_file([p1, p2]))
+        second = asyncio.run(toolkit.send_file(p3))
+
+    assert "成功发送 1 个文件" in first
+    assert "成功发送 1 个文件" in second
+    assert server.send_push.await_count == 2
+    first_files = server.send_push.await_args_list[0].args[0]["payload"]["files"]
+    second_files = server.send_push.await_args_list[1].args[0]["payload"]["files"]
+    assert [item["path"] for item in first_files] == [p1]
+    assert [item["path"] for item in second_files] == [p3]
+
+
+def test_content_fingerprint_table_keeps_request_slots_and_cleared(tmp_path, monkeypatch):
+    import hashlib
+    from pathlib import Path
+
+    from jiuwenswarm.agents.harness.common.tools import send_file_to_user as sender
+
+    session_id = "sess-fingerprint-table"
+    first = tmp_path / "first.pptx"
+    second = tmp_path / "second.pptx"
+    first.write_bytes(b"content-request-one")
+    second.write_bytes(b"content-request-two")
+    _install_push_server(monkeypatch)
+
+    with patch("jiuwenswarm.server.runtime.session.session_history.append_history_record"):
+        asyncio.run(
+            SendFileToolkit(request_id="r-table-1", session_id=session_id, channel_id="web").send_file(
+                str(first)
+            )
+        )
+        asyncio.run(
+            SendFileToolkit(request_id="r-table-2", session_id=session_id, channel_id="web").send_file(
+                str(second)
+            )
+        )
+
+    def _fp(path):
+        data = Path(path).read_bytes()
+        return (len(data), hashlib.sha256(data).hexdigest())
+
+    entries = sender._SENT_CONTENT_BY_SESSION[session_id]
+    assert entries["r-table-1"] == {_fp(first)}
+    assert entries["r-table-2"] == {_fp(second)}
+    assert _fp(first) not in entries["r-table-2"]
+    sender._INFLIGHT_CONTENT_BY_SESSION[session_id] = {_fp(first): "r-table-2"}
+    sender.clear_sent_files_for_session(session_id)
+    assert session_id not in sender._SENT_CONTENT_BY_SESSION
+    assert session_id not in sender._INFLIGHT_CONTENT_BY_SESSION
+
+
+def test_content_fingerprint_ledger_preserves_interleaved_requests(tmp_path, monkeypatch):
+    p1, p2 = _same_content_files(tmp_path, payload=b"interleaved-content")
+    other = tmp_path / "other.pptx"
+    other.write_bytes(b"interleaved-other-content")
+    server = _install_push_server(monkeypatch)
+    session_id = "sess-interleaved"
+    toolkit_r1 = SendFileToolkit(
+        request_id="r-interleaved-1", session_id=session_id, channel_id="web"
+    )
+    toolkit_r2 = SendFileToolkit(
+        request_id="r-interleaved-2", session_id=session_id, channel_id="web"
+    )
+
+    with patch("jiuwenswarm.server.runtime.session.session_history.append_history_record"):
+        first = asyncio.run(toolkit_r1.send_file(p1))
+        second = asyncio.run(toolkit_r2.send_file(str(other)))
+        copy_attempt = asyncio.run(toolkit_r1.send_file(p2))
+
+    assert "成功发送 1 个文件" in first
+    assert "成功发送 1 个文件" in second
+    assert "已检测到同内容副本" in copy_attempt
+    assert server.send_push.await_count == 2
+
+
+def test_parallel_send_file_same_content_alias_only_one_delivered(tmp_path, monkeypatch):
+    p1, p2 = _same_content_files(tmp_path)
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls: list[dict] = []
+
+    async def slow_push(message):
+        calls.append(message)
+        if not started.is_set():
+            started.set()
+            await release.wait()
+        return 1
+
+    server = _install_push_server(monkeypatch, send_push=AsyncMock(side_effect=slow_push))
+    toolkit_a = SendFileToolkit(request_id="r-parallel", session_id="sess-parallel", channel_id="web")
+    toolkit_b = SendFileToolkit(request_id="r-parallel", session_id="sess-parallel", channel_id="web")
+
+    async def scenario():
+        async def second_call():
+            await asyncio.wait_for(started.wait(), timeout=10)
+            result = await toolkit_b.send_file(p2, force=True)
+            release.set()
+            return result
+
+        try:
+            return await asyncio.wait_for(
+                asyncio.gather(
+                    toolkit_a.send_file(p1, force=True),
+                    second_call(),
+                ),
+                timeout=10,
+            )
+        finally:
+            release.set()
+
+    with patch("jiuwenswarm.server.runtime.session.session_history.append_history_record"):
+        first_result, second_result = asyncio.run(scenario())
+        assert "成功发送 1 个文件" in first_result
+        assert "已检测到同内容副本" in second_result
+        assert server.send_push.await_count == 1
+        assert len(calls) == 1
+
+        # 跨事件循环复用同一会话内容账本：threading.Lock 不应绑定 event loop 抛 RuntimeError。
+        other = tmp_path / "other-module.bin"
+        other.write_bytes(b"other-content-in-new-loop")
+        third_result = asyncio.run(
+            SendFileToolkit(
+                request_id="r-parallel-loop-2", session_id="sess-parallel", channel_id="web"
+            ).send_file(str(other))
+        )
+        assert "成功发送 1 个文件" in third_result
+        assert server.send_push.await_count == 2
+
+
+@pytest.mark.parametrize("failure_mode", ["zero", "exception"])
+def test_inflight_reservation_released_on_failure(tmp_path, monkeypatch, failure_mode):
+    from jiuwenswarm.agents.harness.common.tools import send_file_to_user as sender
+
+    path = tmp_path / f"fail-{failure_mode}.pptx"
+    path.write_bytes(b"fail-content")
+    call_count = 0
+
+    async def flaky_push(_message):
+        nonlocal call_count
+        call_count += 1
+        if call_count == 1:
+            if failure_mode == "zero":
+                return 0
+            raise RuntimeError("push failed")
+        return 1
+
+    server = _install_push_server(monkeypatch, send_push=AsyncMock(side_effect=flaky_push))
+    session_id = f"sess-fail-{failure_mode}"
+    toolkit = SendFileToolkit(
+        request_id=f"r-fail-{failure_mode}", session_id=session_id, channel_id="web"
+    )
+
+    with patch("jiuwenswarm.server.runtime.session.session_history.append_history_record"):
+        first = asyncio.run(toolkit.send_file(str(path)))
+        assert (sender._INFLIGHT_CONTENT_BY_SESSION.get(session_id) or {}) == {}
+        assert sender._SENT_CONTENT_BY_SESSION.get(session_id) is None
+        second = asyncio.run(toolkit.send_file(str(path)))
+
+    assert "[ERROR]" in first
+    assert "成功发送" in second
+    assert server.send_push.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_content_fingerprint_request_id_matches_session_mirror(tmp_path, monkeypatch):
+    from jiuwenswarm.agents.harness.common.tools.send_file_to_user import (
+        reset_send_file_request_context,
+        resolve_delivery_candidates,
+        set_send_file_request_context,
+    )
+
+    p1, p2 = _same_content_files(tmp_path, payload=b"mirror-content")
+    store: dict = {}
+    session = types.SimpleNamespace(update_state=store.update, get_state=store.get)
+    token = set_send_file_request_context(
+        request_id="req-mirror-content",
+        session_id="sess-mirror-content",
+        channel_id="web",
+        session=session,
+    )
+    reset_send_file_request_context(token)  # ContextVar 解绑，仅会话镜像可用
+    _install_push_server(monkeypatch)
+    toolkit = SendFileToolkit(
+        request_id="req-mirror-content", session_id="sess-mirror-content", channel_id="web"
+    )
+    with patch("jiuwenswarm.server.runtime.session.session_history.append_history_record"):
+        result = await toolkit.send_file(p1)
+    assert "成功发送 1 个文件" in result
+    assert await resolve_delivery_candidates([p1, p2], session=session) == []
+
+
+def test_mixed_identity_skip_and_copy_skip_returns_terminal_result(tmp_path, monkeypatch):
+    original = tmp_path / "a.pptx"
+    copy = tmp_path / "a-copy.pptx"
+    fresh = tmp_path / "d.pptx"
+    fresh_copy = tmp_path / "d-copy.pptx"
+    original.write_bytes(b"content-a")
+    copy.write_bytes(b"content-a")
+    fresh.write_bytes(b"content-d")
+    fresh_copy.write_bytes(b"content-d")
+    server = _install_push_server(monkeypatch)
+    toolkit = SendFileToolkit(request_id="r-mixed", session_id="sess-mixed", channel_id="web")
+
+    with patch("jiuwenswarm.server.runtime.session.session_history.append_history_record"):
+        first = asyncio.run(toolkit.send_file(str(original)))
+        assert "成功发送 1 个文件" in first
+        mixed = asyncio.run(toolkit.send_file([str(original), str(copy)], force=False))
+        partial = asyncio.run(
+            toolkit.send_file([str(original), str(fresh), str(fresh_copy)], force=False)
+        )
+
+    assert "[ERROR]" not in mixed
+    payload = json.loads(mixed)
+    assert payload["terminal"] is True
+    assert "已在本次会话发送过" in payload["message"]
+    assert "已检测到同内容副本，仅发送首份" in payload["message"]
+
+    assert server.send_push.await_count == 2
+    assert "[ERROR]" not in partial
+    assert "成功发送 1 个文件" in partial
+    assert "成功发送 2 个文件" not in partial
+    assert "已在本次会话发送过" in partial
+    assert "已检测到同内容副本，仅发送首份" in partial
+    files = server.send_push.await_args_list[1].args[0]["payload"]["files"]
+    assert [item["path"] for item in files] == [str(fresh)]
+
+
+def test_copy_skip_notice_on_failed_push_allows_retry(tmp_path, monkeypatch):
+    import os
+
+    p1, p2 = _same_content_files(tmp_path, payload=b"failed-copy-content")
+    server = _install_push_server(monkeypatch, send_push=AsyncMock(side_effect=[0, 1]))
+    toolkit = SendFileToolkit(
+        request_id="r-copy-push-fail", session_id="sess-copy-push-fail", channel_id="web"
+    )
+
+    with patch("jiuwenswarm.server.runtime.session.session_history.append_history_record"):
+        failed = asyncio.run(toolkit.send_file([p1, p2], force=True))
+        retried = asyncio.run(toolkit.send_file(p1))
+
+    assert "[ERROR]" in failed
+    assert "无需重复调用" not in failed
+    assert "已合并同内容副本" in failed
+    assert "重试时只需发送" in failed
+    assert os.path.basename(p1) in failed
+    assert "成功发送 1 个文件" in retried
+    assert server.send_push.await_count == 2
+
+
+def test_missing_file_with_copy_skip_returns_neutral_error_notice(tmp_path, monkeypatch):
+    original = tmp_path / "报告.docx"
+    copy = tmp_path / "副本_报告.docx"
+    missing = tmp_path / "尚未创建的报告.docx"
+    payload = b"missing-copy-content"
+    original.write_bytes(payload)
+    copy.write_bytes(payload)
+    server = _install_push_server(monkeypatch)
+    toolkit = SendFileToolkit(
+        request_id="r-missing-copy", session_id="sess-missing-copy", channel_id="web"
+    )
+
+    with patch("jiuwenswarm.server.runtime.session.session_history.append_history_record"):
+        first = asyncio.run(toolkit.send_file(str(original)))
+        result = asyncio.run(toolkit.send_file([str(missing), str(copy)]))
+
+    assert "成功发送 1 个文件" in first
+    assert "已检测到同内容副本" not in result
+    assert "无需重复调用" not in result
+    assert "[ERROR]" in result
+    assert "已合并同内容副本" in result
+    assert "尚未创建的报告.docx" in result
+    assert server.send_push.await_count == 1

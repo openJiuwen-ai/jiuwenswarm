@@ -372,9 +372,13 @@ def send_state():
     )
     module._SENT_FILE_PATHS_BY_SESSION.pop("sess-turn", None)
     module._SENT_FILE_DELIVERY_REQUESTS_BY_SESSION.pop("sess-turn", None)
+    module._SENT_CONTENT_BY_SESSION.clear()
+    module._INFLIGHT_CONTENT_BY_SESSION.clear()
     yield module
     module._SENT_FILE_PATHS_BY_SESSION.pop("sess-turn", None)
     module._SENT_FILE_DELIVERY_REQUESTS_BY_SESSION.pop("sess-turn", None)
+    module._SENT_CONTENT_BY_SESSION.clear()
+    module._INFLIGHT_CONTENT_BY_SESSION.clear()
     module.reset_send_file_request_context(token)
 
 
@@ -787,7 +791,7 @@ async def test_punctuation_body_with_ambiguous_artifacts_does_not_deliver(
         tmp_path, "随机姓名_20个.xlsx", body=":\n"
     )
     second = str(tmp_path / "随机姓名_20个_备份.xlsx")
-    Path(second).write_bytes(b"artifact")
+    Path(second).write_bytes(b"artifact-backup")  # 两个不同内容的同类型产物，才构成歧义
     record_turn_artifacts(ctx, "bash", [second])
     ctx.inputs.query = "做一个表格，内容是20个随机名字"
     _fake_model(monkeypatch, [], json.dumps({"todo_verdicts": [], "deliver": []}))
