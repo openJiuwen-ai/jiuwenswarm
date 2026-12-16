@@ -336,7 +336,7 @@ async def test_relocated_file_is_sent_even_if_model_selects_nothing(tmp_path, mo
     turn = _Turn(monkeypatch, model_reply=json.dumps({"todo_verdicts": [], "deliver": []}))
     await turn.rail.before_invoke(turn.ctx)
     new = old.rename(tmp_path / "b.md")
-    draft = _write(tmp_path / "draft.docx")
+    draft = _write(tmp_path / "draft.docx", "独立草稿内容")  # 与已投递文件内容不同，避免同内容副本收敛
     record_turn_artifacts(turn.ctx, "bash", [str(draft)])
     await turn.tool()
 

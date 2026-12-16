@@ -3,12 +3,12 @@
 | 项 | 值 |
 | --- | --- |
 | 类型 | bugfix |
-| 编号 / slug | B_25 / same-content-alias-double-delivery |
+| 编号 / slug | B_26 / same-content-alias-double-delivery |
 | 关联模块 | `jiuwenswarm/agents/harness/common/tools/send_file_to_user.py`、`jiuwenswarm/agents/harness/common/prompt/prompt_builder.py`；`turn_finalizer_rail.py`（候选集消费方，无独立逻辑改动） |
 | 归档日期 | 2026-12-16 |
 | 关联 spec | [[S_30]]（内容指纹维度、force 边界、并发预占与结果语义） |
 | 外部材料 | 问题单 BUG20261215440078（26.12.1 / OfficeAce / 云端 / APP）；证据包 `证据/对话导出/conversation.jsonl`、`证据/全量日志/e54a588808634413bcdfc6b5d1f6083c.log` |
-| 测试基线 | 本地 Python 3.11 + pytest；新增/扩展用例全绿，send_file / TurnFinalizer / execution_contract / 提示词 / 渠道 fanout 合并回归 325 passed；灰度 APP 端到端待发布前执行 |
+| 测试基线 | 本地 Python 3.11 + pytest；新增/扩展用例全绿，send_file / TurnFinalizer / execution_contract / 改名补发 / 提示词 composer / 渠道 fanout 合并回归 378 passed；灰度 APP 端到端待发布前执行 |
 
 ## 现象与影响
 
@@ -114,8 +114,8 @@
 
 ## 回归证据与适用范围
 
-- **候选**：分支 `fix_bug20261215440078`，基线 `upstream/dev-stable` `d0bab8aecf`（本地工作区改动，
-  尚未提交）。
+- **候选**：分支 `fix_bug20261215440078`，已 rebase 到 `upstream/dev-stable` `11f2e91ca4`。上游同名
+  记录 `B_25_delivered-file-rename-redelivery.md` 保留，本记录顺延编号为 B_26；S_30 不变量合并为 1~10。
 - **新增/扩展单测**：
   - `tests/unit_tests/test_send_file_session_dedup.py`：同调用同内容收敛（含/不含 force）、
     同请求跨调用跳过（含 force 副本，断言终态 JSON）、跨请求放行、force 混合组优先已登记身份、
@@ -132,11 +132,13 @@
     `test_turn_finalizer_rail.py` 的 `send_state`、`test_send_file_history_tenant_root.py` 清理内容账本；
     `test_punctuation_body_with_ambiguous_artifacts_does_not_deliver` 两个同类型产物改为不同字节
     （原 `b"artifact"` 同内容会被新内容收敛为一个候选，夹具改为 `b"artifact-backup"` 保持“歧义不发”
-    用例意图）。
+    用例意图）；上游 `test_delivered_file_relocation.py::test_relocated_file_is_sent_even_if_model_selects_nothing`
+    的草稿夹具改为独立内容，避免与改名文件同内容时被内容收敛误合并。
 - **实际命令与结果**：
   - 先写新增用例并确认修复前失败（修复前同内容副本原样双发/候选不排除）；
-  - 合并回归（11 个测试文件：send_file 会话去重/OBS/路由隔离/直发候选集、TurnFinalizer、history 租户根、
-    execution_contract 主/请求、batch parity、channel fanout、system prompt）：
+  - 合并回归（13 个测试文件：send_file 会话去重/OBS/路由隔离/直发候选集、TurnFinalizer、history 租户根、
+    execution_contract 主/请求、batch parity、channel fanout、system prompt、已投递文件改名补发、
+    flash prompt composer）：
     `tests/unit_tests/test_send_file_session_dedup.py`、`tests/unit_tests/test_send_file_obs_download.py`、
     `tests/unit_tests/test_send_file_route_isolation.py`、`tests/unit_tests/agentserver/test_send_file_direct_delivery.py`、
     `tests/unit_tests/agentserver/test_turn_finalizer_rail.py`、`tests/unit_tests/test_send_file_history_tenant_root.py`、
@@ -144,9 +146,11 @@
     `tests/unit_tests/server/runtime/skill_turbo/test_batch_finish_parity.py`、
     `tests/unit_tests/server/runtime/skill_turbo/test_execution_contract_requests.py`、
     `tests/unit_tests/gateway/test_channel_manager_file_fanout.py`、
-    `tests/unit_tests/agentserver/test_system_prompt_restructure.py`
+    `tests/unit_tests/agentserver/test_system_prompt_restructure.py`、
+    `tests/unit_tests/agentserver/test_delivered_file_relocation.py`、
+    `tests/unit_tests/agentserver/test_flash_prompt_composer_rail.py`
     -o addopts="--asyncio-mode=auto" -o log_cli=false --tb=short --show-capture=no -q
-    → **325 passed**（1 条既有第三方 authlib 弃用 warning）。
+    → **378 passed**（1 条既有第三方 authlib 弃用 warning）。
 - **覆盖范围**：工具层 push/OBS/分布式三条分支、TurnFinalizer 候选集、会话去重、执行契约记账、
   并发预占与失败释放、请求上下文/会话镜像一致性。
 - **未验证范围**：灰度 26.12.1 APP 的端到端验收（同一轮 1 张卡片、仅 1 条新文件
@@ -160,7 +164,7 @@
 - **防错模式**：文件去重必须区分“文件身份/版本”与“内容指纹”两个维度；`force` 只能放行同一身份
   的版本重发，不能旁路内容副本收敛；任何跨调用/并发去重状态都需明确 request 边界、inflight
   预占与失败释放，并保持锁为纯同步短临界区。
-- **已同步资料**：[[S_30]] 更新元信息、不变量 4~9、判定顺序、边界 case；本 [[B_25]] 归档；中英文
+- **已同步资料**：[[S_30]] 更新元信息、不变量 4~6、8~10、判定顺序、边界 case；本 [[B_26]] 归档；中英文
   提示词与工具描述更新；`jiuwenswarm/agents/harness/AGENTS.md` 的 S_30 摘要补内容指纹副本收敛。
 - **未新增**：不新增外部工具参数、不改 chat-service/relay-claw/APP、不改存储结构、无数据库迁移。
 
