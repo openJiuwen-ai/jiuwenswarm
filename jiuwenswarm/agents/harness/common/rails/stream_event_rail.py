@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, List, Mapping, Optional
@@ -49,6 +50,7 @@ from jiuwenswarm.agents.harness.common.prompt.user_prompt_builder import (
     ensure_multimodal_image_window_mutator,
     strip_image_content_from_model_context,
 )
+from jiuwenswarm.agents.harness.common.context_usage import InputTokenBreakdown
 from jiuwenswarm.common.model_capabilities import ImageCapabilityPolicy
 from jiuwenswarm.agents.harness.common.rails.symphony import (
     SymphonyToolStreamHandler,
@@ -341,6 +343,8 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
     def __init__(self, *, member_name: str | None = None, role: str | None = None) -> None:
         super().__init__()
         self._deep_agent: Optional[Any] = None
+        self._is_subagent = False
+        self._input_breakdown = InputTokenBreakdown()
         self._member_name = str(member_name or "").strip()
         self._role = str(role or "").strip().lower()
         # Per-session pause/abort state.  Keyed by session_id (conversation_id).
@@ -376,6 +380,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
 
     def clone_for_subagent(self):
         cloned = type(self)(member_name=self._member_name, role=self._role)
+        cloned._is_subagent = True
         policy = self._image_capability_policy
         if policy is not None:
             cloned.configure_image_capabilities(policy.request_source, policy.config_source)
@@ -1494,65 +1499,52 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
             if item.status != TodoStatus.CANCELLED
         ]
 
-    @staticmethod
     async def _emit_context_usage(
+        self,
         ctx: AgentCallbackContext,
         *,
         member_name: str | None = None,
         role: str | None = None,
     ) -> None:
-        """Emit context usage stats (context_max, tokens_used, rate)."""
+        """Only successful model inputs can replace the previous window measurement."""
+        if self._is_subagent or getattr(ctx, "exception", None) is not None:
+            return
         session = ctx.session
-        if session is None:
-            return
-
         context = ctx.context
-        if context is None:
+        if session is None or context is None:
             return
 
-        model_name = None
         try:
-            agent = ctx.agent
-            if agent is not None:
-                config = getattr(agent, '_config', None)
-                if config is not None:
-                    model_name = getattr(config, 'model_name', None)
-        except Exception:
-            logger.debug("Failed to get model_name from ctx.agent", exc_info=True)
-
-        try:
-            # raw_total_tokens: model max context window — use agent-core's resolver
-            # with built-in dict + 200000 fallback (never returns 0)
-            raw_total_tokens = ContextUtils.resolve_context_max(
+            metadata = getattr(getattr(ctx.inputs, "response", None), "usage_metadata", None)
+            if metadata is None:
+                return
+            usage = metadata if isinstance(metadata, dict) else metadata.model_dump()
+            # total_tokens may include the reply. A missing measurement must not reset a live ring.
+            used = next((n for n in (usage.get("input_tokens"), usage.get("prompt_tokens"))
+                         if type(n) is int and n > 0), None)
+            if used is None:
+                return
+            model_name = usage.get("model_name") or getattr(getattr(ctx.agent, "_config", None), "model_name", None)
+            limit = ContextUtils.resolve_context_max(
                 model_name=model_name,
                 fallback_context_window_tokens=getattr(context, "_context_window_tokens", None),
                 model_context_window_tokens=getattr(context, "_model_context_window_tokens", None),
             )
-
-            # The context window contains model input, not the generated reply.
-            # Some providers only expose total_tokens, so keep it as a fallback.
-            response = ctx.inputs.response
-            usage_metadata = {}
-            if response and hasattr(response, 'usage_metadata') and response.usage_metadata:
-                usage_metadata = response.usage_metadata.model_dump()
-            current_context_tokens = 0
-            if isinstance(usage_metadata, dict):
-                for token_key in ("input_tokens", "prompt_tokens", "total_tokens"):
-                    token_value = usage_metadata.get(token_key)
-                    if token_value is not None:
-                        current_context_tokens = token_value
-                        break
-
-            if raw_total_tokens != 0:
-                rate = current_context_tokens / raw_total_tokens * 100
-            else:
-                rate = 0
-
+            if not limit or limit <= 0:
+                return
             payload = {
-                "rate": rate,
-                "context_max": raw_total_tokens,
-                "tokens_used": current_context_tokens,
+                "rate": used / limit * 100,
+                "context_max": limit,
+                "tokens_used": used,
+                "sampled_at_ms": time.time_ns() // 1_000_000,
             }
+            if model_name:
+                payload["model"] = model_name
+            if not member_name:
+                try:
+                    payload.update(await self._input_breakdown.measure(ctx))
+                except Exception:
+                    logger.debug("Context breakdown unavailable", exc_info=True)
             if role:
                 payload["role"] = role
             if member_name:

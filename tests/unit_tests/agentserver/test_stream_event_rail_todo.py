@@ -101,6 +101,7 @@ async def test_context_usage_reports_input_tokens_instead_of_reply_total(monkeyp
     assert len(session.outputs) == 1
     output = session.outputs[0]
     assert output.type == "context.usage"
+    assert output.payload.pop("sampled_at_ms") > 0
     assert output.payload == {
         "rate": 12.0,
         "context_max": 10000,
@@ -109,7 +110,7 @@ async def test_context_usage_reports_input_tokens_instead_of_reply_total(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_context_usage_keeps_zero_input_tokens_instead_of_falling_back(monkeypatch):
+async def test_context_usage_skips_zero_input_instead_of_publishing_reply_tokens(monkeypatch):
     class _UsageMetadata:
         @staticmethod
         def model_dump():
@@ -134,7 +135,7 @@ async def test_context_usage_keeps_zero_input_tokens_instead_of_falling_back(mon
 
     await _TestRail().emit_context_usage(ctx)
 
-    assert session.outputs[0].payload["tokens_used"] == 0
+    assert not session.outputs
 
 
 @pytest.mark.asyncio
@@ -154,7 +155,7 @@ async def test_context_usage_keeps_runtime_context_limit_fallback(monkeypatch):
         session=session,
         context=SimpleNamespace(_context_window_tokens=1048576),
         agent=None,
-        inputs=SimpleNamespace(response=None),
+        inputs=SimpleNamespace(response=SimpleNamespace(usage_metadata={"prompt_tokens": 600})),
     )
 
     await _TestRail().emit_context_usage(ctx)

@@ -62,6 +62,7 @@ _HISTORY_RESTORABLE_ASSISTANT_EVENT_TYPES = frozenset(
         "chat.tool_call",
         "chat.tool_result",
         "chat.usage_summary",
+        "context.usage_snapshot",
         "chat.file",
         "chat.html_card",
         "chat.reference",

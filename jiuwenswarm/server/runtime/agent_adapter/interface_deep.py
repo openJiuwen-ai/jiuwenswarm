@@ -267,6 +267,7 @@ from jiuwenswarm.server.runtime.agent_adapter.evolution_slash import (
     handle_evolution_slash_command,
 )
 from jiuwenswarm.server.utils.stream_utils import (
+    context_usage_payload,
     parse_ask_user_question_payload,
     parse_stream_chunk as parse_common_stream_chunk,
 )
@@ -13048,19 +13049,7 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
                     return {"event_type": "todo.updated", "todos": todos}
 
                 if chunk_type == "context.usage":
-                    if isinstance(payload, dict):
-                        usage_payload = {
-                            "event_type": "context.usage",
-                            "rate": payload.get("rate", 0),
-                            "context_max": payload.get("context_max") or 0,
-                            "tokens_used": payload.get("tokens_used") or 0,
-                        }
-                        for key in ("role", "member_name"):
-                            value = payload.get(key)
-                            if value is not None:
-                                usage_payload[key] = value
-                        return usage_payload
-                    return {"event_type": "context.usage", "rate": 0}
+                    return context_usage_payload(payload) if isinstance(payload, dict) else None
 
                 if chunk_type == "context.compression_state":
                     if hasattr(payload, "model_dump"):
@@ -13549,9 +13538,16 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
             if context_window_limit > 0:
                 occupancy_rate = round(total_tokens / context_window_limit * 100, 1)
 
+        # A restored checkpoint may contain a measured last input. Never substitute the
+        # cumulative chat.final usage or total_tokens (which includes the reply).
+        last_assistant = next((msg for msg in reversed(context_messages) if msg.role == "assistant"), None)
+        metadata = getattr(last_assistant, "usage_metadata", None)
+        last_input = getattr(metadata, "input_tokens", None)
         message_count = len(context_messages)
 
         return {
+            "last_input_tokens": last_input if type(last_input) is int and last_input > 0 else None,
+            "model": getattr(metadata, "model_name", None) or self._resolve_model_name(),
             "context_window_limit": context_window_limit,
             "total_tokens": total_tokens,
             "system_prompt_tokens": system_prompt_tokens,
