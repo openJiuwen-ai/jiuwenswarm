@@ -589,6 +589,15 @@ async def handle_session_delete(ctx: RequestContext) -> None:
                                 # Team cleanup can return early if there is no JSONL entity yet.
                                 await tenant_checkpoint.release(target)
                         else:
+                            from jiuwenswarm.server.runtime.runtime_resource_lifecycle import (
+                                release_runtime_resources_for_session,
+                            )
+
+                            await release_runtime_resources_for_session(
+                                target,
+                                reason="session_delete",
+                                sessions_root=sessions_root,
+                            )
                             await Runner.release(target)
                             deleted = True
                 except Exception as exc:

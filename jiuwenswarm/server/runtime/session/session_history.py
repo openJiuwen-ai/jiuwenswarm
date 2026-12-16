@@ -714,6 +714,7 @@ _TEAM_RELEVANT_EVENT_TYPES = frozenset({
     "team.event",
     "chat.tool_call", "chat.tracer_agent",
     "chat.final", "chat.tool_result", "chat.file",
+    "chat.system_notice",
 })
 
 
@@ -793,6 +794,10 @@ def _is_member_relevant(item: dict[str, Any], member_name: str) -> bool:
             from_m = item.get("from_member", "") or inner.get("from_member", "")
             return member_name in {to_m, from_m}
         return False
+
+    if et == "chat.system_notice":
+        src_member = str(item.get("member_name", "") or "").strip()
+        return not src_member or src_member == member_name
 
     # chat.* teammate outputs: 已在 _is_team_relevant 中按 role/mode 过滤。
     # 实时投递只发给该 member 的 private 席位，历史同样只对该 member 可见。
