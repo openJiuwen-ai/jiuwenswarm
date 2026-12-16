@@ -1759,6 +1759,7 @@ generated: true
 | [B_20261210_1554_ag-ui-synthetic-final](bugfix/jiuwenswarm/server/runtime/agent_adapter/B_20261210_1554_ag-ui-synthetic-final.md) | B | AG-UI 客户端工具等待时的文本收尾冲突 | yukuanj | 无独立 D：局部修复，沿用宿主通过 execution.status 确认执行结果的契约。 |
 | [B_20261214_1650_stream-cancel-late-output](bugfix/jiuwenswarm/server/runtime/agent_adapter/B_20261214_1650_stream-cancel-late-output.md) | B | 单 Agent 停止后迟到的输出阻塞生产者退出 | zhongxiaotian | 无独立 D：修复已有的流式执行清理逻辑，沿用 ExecutionDriver 的取消和输出所有权约定。 |
 | [B_20261215_1544_symphony-subagent-todo](bugfix/jiuwenswarm/agents/harness/common/rails/B_20261215_1544_symphony-subagent-todo.md) | B | Symphony 子智能体提交产物后待办仍显示进行中 | lin-xiaoyu | 无独立 D：复用子智能体已有的待办存储和活动事件，沿用节点产物提交契约。 |
+| [B_20261216_1529_a4p-hot-reload](bugfix/jiuwenswarm/server/runtime/agent_adapter/B_20261216_1529_a4p-hot-reload.md) | B | 个人版 A4P 开关保存后会话仍沿用旧值 | yukuanj | 无独立 D：修复既有 Web 配置保存与下一轮请求的行为不一致，无独立设计。 |
 | [S_01_app-agent-interaction](specs/mcpApps/S_01_app-agent-interaction.md) | S | MCP App 到 Agent 交互规约 | LI Jinyang | — |
 | [S_01_multimodal-tool-loading](specs/jiuwenswarm/server/runtime/agent_adapter/S_01_multimodal-tool-loading.md) | S | Work / Code 多模态工具加载契约 | 待确认 | — |
 | [S_01_ptc-runtime-contract](specs/jiuwenswarm/agents/harness/ptc/S_01_ptc-runtime-contract.md) | S | PTC 模式主进程内嵌 V8 运行时、工具面与双通道历史契约 | yangzequ | — |

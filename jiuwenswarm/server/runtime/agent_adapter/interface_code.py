@@ -3043,11 +3043,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         resolved_language = self._resolve_runtime_language()
         resolved_channel = str(runtime_config.channel_id or
                                self._resolve_prompt_channel(runtime_config.session_id) or "web").strip() or "web"
-        a4p_config_base = (
-            self._config_base_cache
-            if isinstance(self._config_base_cache, dict)
-            else get_config()
-        )
+        a4p_config_base = self._a4p_runtime_config()
         self._sync_a4p_tools_for_runtime(
             a4p_config_base,
             resolved_channel,

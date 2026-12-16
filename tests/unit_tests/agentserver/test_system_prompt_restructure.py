@@ -1585,6 +1585,45 @@ async def test_a4p_guidance_is_cleared_without_interactive_authorizer(monkeypatc
         assert "A4P Intent Authorization" in restored
 
 
+@pytest.mark.asyncio
+async def test_a4p_web_update_refreshes_existing_code_adapter(tmp_path, monkeypatch):
+    from jiuwenswarm.agents.harness.common.a4p import rpc, runtime
+    from jiuwenswarm.common import config
+    from jiuwenswarm.common.schema.agent import AgentRequest, ReqMethod
+    from jiuwenswarm.server.runtime.agent_adapter.interface_code import JiuwenSwarmCodeAdapter
+
+    path = tmp_path / "config.yaml"
+    path.write_text("a4p: {enabled: false}\n", encoding="utf-8")
+    monkeypatch.setattr(config, "CONFIG_YAML_PATH", path)
+    monkeypatch.setattr(config, "get_config_file", lambda: path)
+    monkeypatch.setattr(rpc, "is_enterprise", lambda: False)
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: False)
+    monkeypatch.setattr(runtime, "_runtime", None)
+    adapter = object.__new__(JiuwenSwarmCodeAdapter)
+    adapter._config_base_cache = config.get_config()
+
+    for enabled in (True, False):
+        response = await rpc.dispatch_a4p_request(
+            AgentRequest(
+                request_id="settings",
+                channel_id="web",
+                req_method=ReqMethod.A4P_CONFIG_UPDATE,
+                params={"enabled": enabled},
+            )
+        )
+        assert response.ok, response.payload
+        assert response.payload == {"enabled": enabled}
+        assert adapter._a4p_runtime_config()["a4p"]["enabled"] is enabled
+
+
+def test_a4p_runtime_config_keeps_enterprise_switch(monkeypatch):
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: True)
+    monkeypatch.setattr(interface_module, "get_config", lambda: {"a4p": {"enabled": False}})
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter._config_base_cache = {"a4p": {"enabled": True}}
+    assert adapter._a4p_runtime_config()["a4p"]["enabled"] is True
+
+
 @pytest.mark.parametrize("channel,permissions", [
     ("tui", {}),
     ("web", "cron"),
@@ -1623,11 +1662,21 @@ def test_deep_adapter_exposes_a4p_tool_only_for_interactive_web(monkeypatch, cha
         )
     )
     try:
-        adapter._sync_a4p_tools_for_runtime(
-            {"a4p": {"enabled": True}},
-            "web",
-            "session-1",
-        )
+        from jiuwenswarm.agents.harness.common.a4p.runtime import is_a4p_preauthorization_active
+
+        monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: False)
+        adapter._config_base_cache = {"a4p": {"enabled": True}, "permissions": {"enabled": True}}
+        live = {"permissions": {"enabled": False}}
+        monkeypatch.setattr(interface_module, "get_config", lambda: live)
+        for enabled in (True, False, True):
+            live["a4p"] = {"enabled": enabled}
+            config = adapter._a4p_runtime_config()
+            adapter._sync_a4p_tools_for_runtime(config, "web", "session-1")
+            assert is_a4p_preauthorization_active(config) is enabled
+            assert is_a4p_preauthorization_active(session_id="session-1") is enabled
+            assert adapter._a4p_tools_registered is enabled
+            assert bool(adapter._tool_cards) is enabled
+            assert adapter._config_base_cache["a4p"]["enabled"] is True
         assert adapter._a4p_tools_registered is True
         assert [card.name for card in adapter._tool_cards] == [
             "request_a4p_intent_authorization"
