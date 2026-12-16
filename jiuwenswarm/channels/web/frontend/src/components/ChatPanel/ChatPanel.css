@@ -4299,6 +4299,32 @@
   min-width: 0;
 }
 
+.chat-input-actions__plugin-slot {
+  min-width: 0;
+  max-width: 240px;
+  max-height: 32px;
+  flex: 0 1 auto;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.chat-input-actions__plugin-slot > .webui-host-instance {
+  flex: 0 0 auto;
+}
+
+.chat-input-actions__plugin-btn.ant-btn {
+  height: 28px;
+  padding-inline: 8px;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.chat-input-actions__plugin-btn.ant-btn-icon-only {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+}
+
 .chat-input-btn {
   /* Keep the action hit targets intact when the model label needs to shrink. */
   flex: 0 0 auto;

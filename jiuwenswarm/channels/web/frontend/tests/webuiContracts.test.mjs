@@ -116,6 +116,17 @@ test('catalog contains the supported components', () => {
     rootComponents: ['Iframe'],
     rerender: 'keep-mounted',
   });
+  assert.deepEqual(componentCatalog.getSlot('conversation.input.model.before'), {
+    id: 'conversation.input.model.before',
+    display: 'list',
+    scopes: ['application'],
+    maxVisible: 3,
+  });
+  assert.deepEqual(componentCatalog.getSlot('task.mode.menu'), {
+    id: 'task.mode.menu',
+    display: 'list',
+    scopes: ['application'],
+  });
   assert.equal(WEBUI_COMPONENT_SCHEMA_VERSION, 1);
 });
 

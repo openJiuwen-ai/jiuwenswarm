@@ -49,7 +49,12 @@ import PinIcon from '../../assets/work-mode/pin.svg?react';
 import PlusIcon from '../../assets/work-mode/plus.svg?react';
 import UnpinIcon from '../../assets/work-mode/unpin.svg?react';
 import PanelCollapseIcon from '../../assets/panel-collapse.svg?react';
-import { WebUINavigationHost, type WebUIStyleOverrides } from '../../features/webui';
+import {
+  WebUIHost,
+  WebUINavigationHost,
+  useOptionalWebUIAppContext,
+  type WebUIStyleOverrides,
+} from '../../features/webui';
 
 const pluginTaskStyles: WebUIStyleOverrides = {
   Button: {
@@ -61,6 +66,16 @@ const pluginTaskStyles: WebUIStyleOverrides = {
     labelClassName: 'min-w-0 truncate',
   },
   Box: { unstyled: true, className: 'flex min-w-0 flex-col gap-2' },
+};
+
+const pluginModeMenuStyles: WebUIStyleOverrides = {
+  Button: {
+    unstyled: true,
+    className: 'conversation-sidebar__mode-plugin-item',
+    iconClassName: 'conversation-sidebar__mode-plugin-icon',
+    labelClassName: 'conversation-sidebar__mode-plugin-label',
+  },
+  Box: { unstyled: true, className: 'flex min-w-0 flex-col gap-1' },
 };
 
 const UNREAD_KEY = 'jiuwenswarm_session_unread';
@@ -830,6 +845,14 @@ export function ConversationSidebar({
     };
   }, [peek, acpView, loadAcpSessions]);
 
+  const webUIApp = useOptionalWebUIAppContext();
+  useEffect(() => {
+    if (enterprise || peek || !webUIApp) return undefined;
+    const handle = webUIApp.runtime.mountSlot('', 'task.mode.menu', { scope: 'application' });
+    void handle.notifyReady();
+    return () => handle.release();
+  }, [enterprise, peek, webUIApp]);
+
   const cronJobs = useCronStore((s) => s.jobs);
   const loadCronJobs = useCronStore((s) => s.loadJobs);
   const expandedCronGroups = useCronStore((s) => s.expandedCronGroups);
@@ -1366,6 +1389,13 @@ export function ConversationSidebar({
                     {selectedMode === 'acp' ? <Check size={16} /> : null}
                   </button>
                 )}
+                <WebUIHost
+                  slotId="task.mode.menu"
+                  className="conversation-sidebar__mode-menu-plugins"
+                  instanceClassName="flex min-w-0 flex-col gap-1"
+                  styles={pluginModeMenuStyles}
+                  onActivate={() => setWorkModeMenuOpen(false)}
+                />
               </div>
             ) : null}
             {onToggleCollapse && !hideCollapseButton && (
