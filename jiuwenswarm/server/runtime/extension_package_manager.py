@@ -2630,7 +2630,7 @@ def _apply_list_source_filter(
     """Filter list cards by the catalog/mine source contract.
     local: source is local or builtin/hub and installed
     builtin: source is builtin
-    mine: installed packages plus local drafts
+    mine: experts/groups installed only; plugins keep installed + local drafts
     """
     if not isinstance(params, dict):
         return cards
@@ -2645,6 +2645,9 @@ def _apply_list_source_filter(
     if raw == "builtin+hub":
         return [card for card in cards if card.get("source") in {"builtin", "hub"}]
     if raw == "mine":
+        if package_kind in (_AGENT_TEMPLATE_KIND, _AGENT_GROUP_KIND):
+            # Uninstalled local drafts must not show up in "my experts/groups".
+            return [card for card in cards if bool(card.get("installed"))]
         mine_cards: list[dict] = []
         for card in cards:
             if bool(card.get("installed")) or card.get("source") == "local":
@@ -2688,7 +2691,9 @@ async def list_agent_templates(params: dict | None = None) -> list[dict]:
         )
     )
     cards = [card for card in built if card is not None]
-    return _apply_list_source_filter(cards, params)
+    return _apply_list_source_filter(
+        cards, params, package_kind=_AGENT_TEMPLATE_KIND
+    )
 
 
 def hub_install_state_store(kind: str) -> HubInstallStateStore:
@@ -3074,7 +3079,9 @@ def list_agent_groups(params: dict | None = None) -> list[dict]:
             )
             continue
         cards.append(card)
-    return _apply_list_source_filter(cards, params)
+    return _apply_list_source_filter(
+        cards, params, package_kind=_AGENT_GROUP_KIND
+    )
 
 
 async def list_agent_groups_with_hub(
@@ -3096,7 +3103,11 @@ async def list_agent_groups_with_hub(
         return _omit_enterprise_hidden_cards(
             _filter_allowed_cards(
                 "agent_group",
-                _apply_list_source_filter(list(by_id.values()), params),
+                _apply_list_source_filter(
+                    list(by_id.values()),
+                    params,
+                    package_kind=_AGENT_GROUP_KIND,
+                ),
             )
         )
 
@@ -3170,7 +3181,9 @@ async def list_agent_groups_with_hub(
             "capabilities": {"canUse": False, "canInstall": True, "canUninstall": False,
                              "canPreviewFiles": True, "canEdit": False, "canPublish": False},
         }
-    result = _apply_list_source_filter(list(by_id.values()), params)
+    result = _apply_list_source_filter(
+        list(by_id.values()), params, package_kind=_AGENT_GROUP_KIND
+    )
     if cache_state is not None:
         from jiuwenswarm.server.runtime.marketplace.hub_catalog_cache import CatalogCards
         result = CatalogCards(result, cache_state)

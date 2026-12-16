@@ -658,6 +658,58 @@ async def test_plugin_mine_preserves_installed_hub_identity(
     assert hub.list_calls == []
 
 
+def test_mine_filter_varies_by_package_kind() -> None:
+    cards = [
+        {"id": "draft", "source": "local", "installed": False},
+        {"id": "ready", "source": "local", "installed": True},
+        {"id": "hub-ready", "source": "hub", "installed": True},
+        {"id": "hub-draft", "source": "hub", "installed": False},
+    ]
+    # Plugins / unspecified kind (API v2): installed + local drafts.
+    for package_kind in (None, catalog._PLUGIN_PACKAGE_KIND):
+        filtered = catalog._apply_list_source_filter(
+            cards, {"filter": "mine"}, package_kind=package_kind
+        )
+        assert [card["id"] for card in filtered] == ["draft", "ready", "hub-ready"]
+    # Experts / groups (issue 8007): installed only; local+installed still shown.
+    for package_kind in (
+        catalog._AGENT_TEMPLATE_KIND,
+        catalog._AGENT_GROUP_KIND,
+    ):
+        filtered = catalog._apply_list_source_filter(
+            cards, {"filter": "mine"}, package_kind=package_kind
+        )
+        assert [card["id"] for card in filtered] == ["ready", "hub-ready"]
+
+
+@pytest.mark.asyncio
+async def test_expert_mine_requires_an_installed_local_package(
+    extension_workspace: Path,
+) -> None:
+    for name in ("draft-expert", "ready-expert"):
+        pkg = extension_workspace / "plugins" / "agent_templates" / "local" / name
+        pkg.mkdir(parents=True)
+        (pkg / "manifest.json").write_text(
+            json.dumps({"package_type": "agent_template", "name": name}),
+            encoding="utf-8",
+        )
+    catalog.upsert_agent_template_marketplace_entry(
+        "draft-expert", installed=False, source="local"
+    )
+    catalog.upsert_agent_template_marketplace_entry(
+        "ready-expert", installed=True, source="local"
+    )
+    hub = FakeHubAssetPort()
+
+    with_hub = await catalog.list_agent_templates_with_hub(
+        {"filter": "mine"}, hub_port=hub
+    )
+    direct = await catalog.list_agent_templates({"filter": "mine"})
+
+    assert [card["id"] for card in with_hub] == ["ready-expert"]
+    assert [card["id"] for card in direct] == ["ready-expert"]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source_filter", [None, "builtin+hub", "mine"])
 async def test_list_uses_provenance_to_return_installed_hub_package_once(
