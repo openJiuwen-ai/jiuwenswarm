@@ -106,9 +106,15 @@ history.get 的 Todo 快照通过所属会话 adapter.read_todo_snapshot 读取�
 - 无凭据时沿用原帧格式，不缓存、不允许查询或接管。正常关闭（1000、1001）取消任务，
   异常断连后跳过网络发送。任务结束立即移除登记，Relay 仍可能显示结果未知。
 - 带凭据的任务结束后再保留 300 秒。E2A 帧另带从 1 开始的顶层 `recovery_seq`，保留原 `sequence`。按编码后的 UTF-8
-  字节数保留单流 8 MiB、进程 64 MiB，淘汰最早消息。扩展 raw 帧不支持重放。
-- 非流式 `chat.status` / `chat.reattach` 用独立请求 ID，携带同一凭据、身份、渠道、会话、
-  租户及 agent 信息和 `params.original_request_id`。后者还需 `params.last_sequence`
+  字节数保留单流 8 MiB、进程 64 MiB，淘汰最早消息。带凭据的流写出扩展 raw 帧时遇到断连，
+  解除对应订阅并继续执行。raw 帧不支持重放，跨越该帧的续传请求返回 `REPLAY_GAP`。
+- 非流式 `chat.status` / `chat.reattach` 用独立请求 ID，携带原 `stream_recovery_token`
+  和 `params.original_request_id`。服务端逐项比较解析后的 `channel_id`、`session_id`、
+  `service_id`、`agent_id`、`workspace_key`、`metadata.user_id`。原请求缺省的可选字段
+  保持缺省，已提供的字段不得遗漏。用户 ID 按 E2A 归一化后的值比较。
+  服务端还会比对从 IdentityStore 获取的宿主身份 `principal`（`domain_id`、`app_id`、
+  `user_id`，无身份时为 None），客户端无需构造此字段。
+- `chat.reattach` 还需 `params.last_sequence`
   （最后连续收到的 recovery_seq，未收为 0）。成功返回原请求 ID、status、attached、
   earliest_sequence 和 last_sequence。接管按流串行，先回控制响应，再用原 ID 补帧并继续实时输出。
   记录不存在或身份不符返回 NOT_FOUND，游标非法返回 INVALID_CURSOR，缓存缺失返回 REPLAY_GAP。
