@@ -16,10 +16,13 @@ import threading
 from typing import Any
 
 from jiuwenswarm.common.schema.designer_graph import (
+    PIPELINE_CLIP,
     RUN_TRIGGER_SOURCE_LEADER,
     DesignerExecutionGraph,
     apply_graph_patch,
+    node_pipeline,
 )
+from jiuwenswarm.enterprise.config.preferred_language import resolve_preferred_language
 from jiuwenswarm.server.runtime.design.readiness import (
     BAD_REQUEST,
     UpstreamNotReadyError,
@@ -35,6 +38,16 @@ def _validate_node_ids(node_ids: list[str] | None) -> None:
         raise RuntimeError(
             "node_id must not be blank; omit node_ids for a full run"
         )
+
+
+def _clip_links(graph: DesignerExecutionGraph) -> set[tuple[str, str]]:
+    """Return clip pairs on the normalized canvas, including user references."""
+    clips = {node["id"] for node in graph["nodes"] if node_pipeline(node) == PIPELINE_CLIP}
+    return {
+        (edge["source"], edge["target"])
+        for edge in graph["edges"]
+        if edge["source"] in clips and edge["target"] in clips
+    }
 
 
 class StoreNodeSpawner:
@@ -235,6 +248,14 @@ class StoreNodeSpawner:
         )
 
         updated = apply_graph_patch(graph, patch)
+        # Compare resolved endpoints so node edits and reused edge IDs cannot add references.
+        if _clip_links(updated) - _clip_links(graph):
+            raise ValueError(
+                "本次修改未保存。请移除新增的镜头间连线后重试。用 config.clip_index 排序，视频参考由用户在画布上手动连接。"
+                if resolve_preferred_language() == "zh"
+                else "Patch not saved. Retry without new links between clips. Order shots with config.clip_index. "
+                "Users can connect clips on the canvas for video references."
+            )
         mark_story_prompt_edits(graph, updated)
         mark_clip_prompt_edits(graph, updated)
         return self._save_and_push(graph_id, updated)
