@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_02 / request-pipeline-dispatch |
 | 关联模块 | jiuwenswarm/server/{dispatch.py, pipeline.py, context.py, wire_parse.py, wire_truncate.py, ws_send.py, handlers/, transports/} |
-| 最近一次修订日期 | 2026-12-03 |
+| 最近一次修订日期 | 2026-12-16 |
 | 关联 feature | F_01_outbound-event-stream-hook.md |
 
 ## 范围 / 边界
@@ -56,7 +56,7 @@
 - bootstrap ：INITIALIZE / SESSION_CREATE / SESSION_FORK / ACP_TOOL_RESPONSE
 - session_prepare ：SESSION_PREPARE（handlers/session_prepare.py；只读解析后立即应答，构建在 TenantAgentPool 后台进行，HTTP `POST /sessions/{session_id}/actions/prepare`；契约见 runtime [[S_02]] N10-N12 / P6）
 - session ：SESSION_LIST / SESSION_RENAME / SESSION_SWITCH / SESSION_DELETE / SESSION_REWIND / SESSION_REWIND_AND_RESTORE（同 fn + kwargs restore_files=True）/ SESSION_REWIND_COMPACT（同 fn + kwargs compact=True）/ SESSION_REWIND_CONTEXT / HISTORY_GET（fn + stream_fn 分支）
-- chat ：CHAT_CANCEL / CHAT_STEER / CHAT_STEER_STATUS
+- chat ：CHAT_CANCEL / CHAT_STEER / CHAT_STEER_STATUS / CHAT_STATUS / CHAT_REATTACH
 - file_transfer（3）：按 event_type 分派
 - team ：TEAM_* 全域
 - commands ：COMMAND_* + COMMAND_MCP / COMMAND_SANDBOX（外借）
@@ -92,6 +92,26 @@ history.get 的 Todo 快照通过所属会话 adapter.read_todo_snapshot 读取�
 
 解析副本同时用 metadata 中的业务 mode 填入既有 `_session_previous_mode`，让 OfficeClaw 已进入的 Plan 通过原恢复门控，不降级为普通 Flash；不由历史请求生成新的 Plan 准入标记。调用管理器前沿用聊天的 `auto_harness → agent` 映射，保留实际子模式和会话缓存参数。
 
+### OfficeAce 可恢复流
+
+- 直连 WS 的 `officeclaw` 流式 `chat.send` 默认保留异常断连时的执行任务，不要求客户端启用。
+  `connection.ack.payload.stream_recovery=1` 声明服务端支持查询与接管。需要接管的 Relay
+  在首次请求顶层携带 `stream_recovery_token`，每个原请求独立生成 32 字节随机值，
+  编码为 64 位小写十六进制。解析器记录日志前移除明文，摘要只进入请求上下文。
+- `StreamRegistry` 持有独立的 pipeline task，沿用原 session 流登记和 `chat.interrupt`。
+  异常断连或写入断开的连接后解除订阅，继续消费输出。无人接管满 300 秒触发取消。
+  显式 `cancel_source=client_disconnect` 仍执行会话清理。进程退出清空。
+- 无凭据时沿用原帧格式，不缓存、不允许查询或接管。正常关闭（1000、1001）取消任务，
+  异常断连后跳过网络发送。任务结束立即移除登记，Relay 仍可能显示结果未知。
+- 带凭据的任务结束后再保留 300 秒。E2A 帧另带从 1 开始的顶层 `recovery_seq`，保留原 `sequence`。按编码后的 UTF-8
+  字节数保留单流 8 MiB、进程 64 MiB，淘汰最早消息。扩展 raw 帧不支持重放。
+- 非流式 `chat.status` / `chat.reattach` 用独立请求 ID，携带同一凭据、身份、渠道、会话、
+  租户及 agent 信息和 `params.original_request_id`。后者还需 `params.last_sequence`
+  （最后连续收到的 recovery_seq，未收为 0）。成功返回原请求 ID、status、attached、
+  earliest_sequence 和 last_sequence。接管按流串行，先回控制响应，再用原 ID 补帧并继续实时输出。
+  记录不存在或身份不符返回 NOT_FOUND，游标非法返回 INVALID_CURSOR，缓存缺失返回 REPLAY_GAP。
+  禁止用业务 `chat.resume` 或重发原请求代替传输恢复。
+
 ### context.RequestContext（frozen dataclass）
 
 ```python
@@ -101,6 +121,7 @@ class RequestContext:
     sink: ResponseSink
     connection_id: str
     services: AgentServerServices
+    recovery_digest: bytes | None = None
     # properties: params (安全访问 request.params) / request_id / channel_id / session_id
 ```
 
@@ -111,6 +132,7 @@ SERVICE_MEMBERS: dict[str, str] = {
     # 共享状态
     "agent_manager": "_agent_manager",
     "session_stream_tasks": "_session_stream_tasks",
+    "recoverable_streams": "_recoverable_streams",
     "scheduler_service": "_scheduler_service",
     "scheduler_agent": "_scheduler_agent",
     "jiuwenbox_runner": "_jiuwenbox_runner",
