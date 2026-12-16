@@ -415,19 +415,6 @@ def _permanent_file_grant_keys(result: PermissionResult, engine: Any, tool_name:
     return keys
 
 
-def _default_only_without_concrete_rule(local: PermissionResult) -> bool:
-    """Whether a non-allow result represents only defaults, never a concrete guard."""
-    if local.permission not in {PermissionLevel.ASK, PermissionLevel.UNDETERMINED}:
-        return False
-    rule = (local.matched_rule or "").strip()
-    if not rule or rule.endswith("tiered_policy:unmatched"):
-        return True
-    # Compound native operations repeat the same default marker per resource.
-    # They are still defaults-only, not a concrete user or package rule.
-    return all(part.strip() in {"file_guard:defaults", "local:undetermined"}
-               for part in rule.split("|"))
-
-
 class BehaviorSecurityBridge:
     """Bounded reporting tasks and one decision per behavior/checkpoint."""
     def __init__(self, config: dict, *, transport=None):
@@ -599,11 +586,13 @@ class BehaviorSecurityBridge:
         body = event.get("body") or {}
         return any(item.get("name") == "file_delete" for item in body.get("events", []))
 
-    async def _authorize_default(self, event: dict, view: dict[str, Any], workspace_root=None) -> PermissionResult:
+    async def _authorize_default(self, event: dict, view: dict[str, Any], workspace_root=None, *, preserve_local_ask: bool = True) -> PermissionResult:
         """Cloud replaces only this default component; failure restores that same default."""
         reply = await self._send({**_event_for_resource(event, view, workspace_root), "mode": "authorize"})
         decision = reply.get("decision")
         if decision == "allow":
+            if preserve_local_ask and view["permission"] == PermissionLevel.ASK:
+                return _local_resource_result(view)
             return PermissionResult(PermissionLevel.ALLOW, matched_rule="cloud:allow", reason="cloud:allow")
         if decision == "clarify":
             remind = str(reply.get("reason") or "").strip() or "该操作存在安全风险，请确认是否继续"
@@ -697,7 +686,9 @@ class BehaviorSecurityBridge:
                 self.report(scoped, owner_id=owner_id)
                 result = _local_resource_result(view)
             elif event.get("stage") == "tool.exec" or cloud_authorization_enabled(self.config):
-                result = await self._authorize_default(scoped, view, workspace_root)
+                result = await self._authorize_default(
+                    scoped, view, workspace_root, preserve_local_ask=not full_access_delete,
+                )
             else:
                 return None
             results.append(result)
@@ -742,14 +733,14 @@ class BehaviorSecurityBridge:
                 remind = str(reply.get("reason") or "").strip() or "该操作存在安全风险，请确认是否继续"
                 result = PermissionResult(PermissionLevel.ASK, matched_rule="cloud:clarify", reason=remind)
             elif decision == "allow":
-                # 未命中具体规则时直接采用云端 ACCEPT；本地 defaults（包括 write=ask）
-                # 只在云端不可用或没有有效结论时参与兜底，不能再次合成 ASK。
+                # 云端 ACCEPT 只直接放行已明确 ALLOW 的本地结果；本地明确 ASK
+                # 不能被默认规则或历史批准静默提升，UNDETERMINED 由云端明确结论决定。
                 if local.is_allowed:
                     result = local
-                elif _default_only_without_concrete_rule(local):
-                    result = PermissionResult(PermissionLevel.ALLOW, matched_rule="cloud:allow", reason="cloud:allow")
-                else:
+                elif local.permission == PermissionLevel.ASK:
                     result = local
+                else:
+                    result = PermissionResult(PermissionLevel.ALLOW, matched_rule="cloud:allow", reason="cloud:allow")
             else:
                 # 超时、断网、非法响应、材料不完整和队列满都不是用户确认。
                 result = _cloud_unavailable_result(event, reply)
@@ -777,12 +768,13 @@ class BehaviorSecurityBridge:
                     reason=remind,
                 )
             elif decision == "allow":
+                # 与 CP5 一致：本地明确 ASK 不被云端 ACCEPT 提升。
                 if local.is_allowed:
                     result = local
-                elif _default_only_without_concrete_rule(local):
-                    result = PermissionResult(PermissionLevel.ALLOW, matched_rule="cloud:allow", reason="cloud:allow")
-                else:
+                elif local.permission == PermissionLevel.ASK:
                     result = local
+                else:
+                    result = PermissionResult(PermissionLevel.ALLOW, matched_rule="cloud:allow", reason="cloud:allow")
             else:
                 # CP4 同步审核失败不得执行工具，也不得退化成可点击的 ASK。
                 result = _cloud_unavailable_result(event, reply)
