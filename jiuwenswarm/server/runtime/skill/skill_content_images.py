@@ -16,7 +16,7 @@ from jiuwenswarm.agents.harness.common.tools.web_file_download import (
     WebFileDownloadManager,
     generate_skill_content_image_token,
 )
-from jiuwenswarm.common.utils import get_agent_skills_dir
+from jiuwenswarm.common.paths import get_agent_skills_dir
 from jiuwenswarm.server.runtime.skill.archive_store import (
     SkillArchiveError,
     resolve_version_content_root,

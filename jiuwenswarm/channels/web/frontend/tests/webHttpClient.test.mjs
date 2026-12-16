@@ -67,6 +67,58 @@ test('session.create keeps client session_id in body', () => {
   assert.deepEqual(assembled.jsonBody, { session_id: 'web_1' });
 });
 
+test('topic_starters and prompt_suggestion assemble enterprise HTTP routes', () => {
+  const topicGet = assembleWebRest(
+    'topic_starters.get',
+    { session_id: 'sid', visit_id: 'v1', slate_id: 'slate-1' },
+    BASE,
+  );
+  assert.ok(topicGet);
+  assert.equal(topicGet.verb, 'GET');
+  assert.equal(topicGet.url, '/api/v1/sessions/sid/topic-starters');
+  assert.deepEqual(topicGet.query, { visit_id: 'v1', slate_id: 'slate-1' });
+  assert.equal(topicGet.jsonBody, null);
+
+  const topicEvent = assembleWebRest(
+    'topic_starters.event',
+    { session_id: 'sid', event_type: 'exposed', card_id: 'c1' },
+    BASE,
+  );
+  assert.ok(topicEvent);
+  assert.equal(topicEvent.verb, 'POST');
+  assert.equal(topicEvent.url, '/api/v1/sessions/sid/topic-starters/events');
+  assert.equal(topicEvent.jsonBody.event_type, 'exposed');
+  assert.equal(topicEvent.jsonBody.session_id, undefined);
+
+  const status = assembleWebRest(
+    'topic_starters.status',
+    { include_api_key: true },
+    BASE,
+  );
+  assert.ok(status);
+  assert.equal(status.verb, 'GET');
+  assert.equal(status.url, '/api/v1/topic-starters/status');
+  assert.deepEqual(status.query, { include_api_key: 'true' });
+
+  const selectModel = assembleWebRest(
+    'topic_starters.select_model',
+    { configuration: { model: 'm1', api_key: 'k' } },
+    BASE,
+  );
+  assert.ok(selectModel);
+  assert.equal(selectModel.verb, 'POST');
+  assert.equal(selectModel.url, '/api/v1/topic-starters/actions/select-model');
+  assert.deepEqual(selectModel.jsonBody.configuration, { model: 'm1', api_key: 'k' });
+
+  const promptGet = assembleWebRest(
+    'prompt_suggestion.get',
+    { session_id: 'sid' },
+    BASE,
+  );
+  assert.ok(promptGet);
+  assert.equal(promptGet.url, '/api/v1/sessions/sid/prompt-suggestions');
+});
+
 test('chat.send is completions SSE with query dual-write', () => {
   const assembled = assembleWebRest(
     'chat.send',
@@ -127,6 +179,24 @@ test('interrupt and answer put session_id in path', () => {
   assert.ok(answer);
   assert.equal(answer.url, '/api/v1/chat/sid/actions/answer');
   assert.deepEqual(answer.jsonBody, { request_id: 'q1', answers: { a: 1 } });
+});
+
+test('swarmflow run controls assemble the gateway REST routes', () => {
+  // 详情面板任务进度的暂停/恢复/停止走企业 HTTP 传输；缺行会在客户端直接
+  // METHOD_NOT_FOUND（兜底文案"请求失败"），请求根本到不了网关。
+  for (const action of ['pause', 'resume', 'stop']) {
+    const assembled = assembleWebRest(
+      `swarmflow.${action}`,
+      { session_id: 'sid', run_id: 'wf_1' },
+      BASE
+    );
+    assert.ok(assembled, `swarmflow.${action} must map to an enterprise HTTP route`);
+    assert.equal(assembled.verb, 'POST');
+    assert.equal(assembled.kind, 'unary');
+    assert.equal(assembled.url, `/api/v1/sessions/sid/swarmflow/actions/${action}`);
+    // session_id 由路径消费，剩余的 run_id 进 JSON body（网关 WS handler 的 params 形态）。
+    assert.deepEqual(assembled.jsonBody, { run_id: 'wf_1' });
+  }
 });
 
 test('missing path placeholder throws, no half url', () => {

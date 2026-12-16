@@ -885,11 +885,13 @@ async def test_repl_runs_every_instruction_in_a_new_worker_and_reuses_session(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["team", "team.code"])
 async def test_repl_mode_switch_is_local_and_next_worker_uses_canonical_mode(
     monkeypatch,
     capsys,
+    target,
 ) -> None:
-    prompts = iter(("/mode", "/mode team.code", "hello", "/mode plan", "/exit"))
+    prompts = iter(("/mode", f"/mode {target}", "/mode agent.work", "hello", "/mode plan", "/exit"))
     calls: list[tuple[str, str, str]] = []
 
     async def fake_read_prompt(_session) -> str:
@@ -911,6 +913,7 @@ async def test_repl_mode_switch_is_local_and_next_worker_uses_canonical_mode(
     output = capsys.readouterr().out
     assert "当前模式：agent.code" in output
     assert "已切换模式：team.code" in output
+    assert "请新建对应工作／编码环境的会话后再切换" in output
     assert "用法：/mode <agent.work|agent.code|team.work|team.code>" in output
 
 
@@ -1269,7 +1272,7 @@ async def test_successful_stateful_worker_without_result_is_reported_as_failure(
     assert "Session" in capsys.readouterr().err
 
 
-def test_mode_switch_updates_the_matching_work_mode() -> None:
+def test_mode_switch_rejects_cross_environment_and_keeps_binding() -> None:
     class NoticeUI:
         def notice(self, _message: str) -> None:
             return
@@ -1283,6 +1286,6 @@ def test_mode_switch_updates_the_matching_work_mode() -> None:
         ui=NoticeUI(),
     )
 
-    assert display_mode == "agent.work"
-    assert args.mode == "agent.work.normal"
-    assert args.work_mode == "work"
+    assert display_mode == "team.code"
+    assert args.mode == "team.code.normal"
+    assert args.work_mode == "code"

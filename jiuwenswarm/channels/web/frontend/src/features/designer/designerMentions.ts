@@ -85,6 +85,17 @@ export function filterMentionOptions(options: DesignerMentionOption[], query: st
   return options.filter((item) => item.label.toLowerCase().includes(needle)).slice(0, MAX_MENTION_OPTIONS);
 }
 
+/** Reveal only the clipped part of a mention without scrolling the surrounding canvas. */
+export function revealMentionOption(menu: HTMLUListElement, index: number): void {
+  const option = menu.children.item(index);
+  if (!option) return;
+  const row = option.getBoundingClientRect();
+  const top = menu.getBoundingClientRect().top + menu.clientTop;
+  const bottom = top + menu.clientHeight;
+  if (row.top < top) menu.scrollTop += row.top - top;
+  else if (row.bottom > bottom) menu.scrollTop += row.bottom - bottom;
+}
+
 /** ``value`` with the "@query" token at ``token.start`` replaced by "@Label ", plus the caret after it. */
 export function insertMention(
   value: string,

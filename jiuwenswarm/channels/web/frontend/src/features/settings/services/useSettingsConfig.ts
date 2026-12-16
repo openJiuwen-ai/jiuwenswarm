@@ -1,20 +1,22 @@
 import { applyMemorySnapshot, getMemoryRevision, isMemoryEnabled, setMemoryEnabled } from '../../memory/featureConfig';
 import { parseKVCacheAffinityStatus } from './kvCacheAffinityStatus';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
-  applyMultiModelCollaborationSnapshot,
-  getMultiModelCollaborationRevision,
-  isMultiModelCollaborationEnabled,
-  setMultiModelCollaborationEnabled,
-} from '../../multiModelCollaboration/featureConfig';
+  DEFAULT_MOA_VERIFIER_INTERVAL,
+  parseCollaborationScoreThreshold,
+} from '../modules/experimental/multiModelCollaborationSettingsState';
 import { setTeamScheduledDispatchEnabled } from '../../teamDispatch/featureConfig';
 import { getTeamLeaderHarnessConfig, setTeamLeaderHarnessConfig } from '../../teamDispatch/leaderHarness';
+import { setTeamSessionControlConfig } from '../../teamDispatch/sessionControl';
 import { setComfyuiWorkflowEnabled } from '../../designer/comfyuiFeatureConfig';
 import { setTeamOrganizationUiEnabled } from '../../teamOrganization/featureConfig';
 import { buildConfigSavePayload, parseConfigBoolean, SETTINGS_CONFIG_CHANGED_EVENT } from './settingsContract';
 import { useSettingsServices } from './SettingsServicesProvider';
+import { useAcpSessionStore } from '../../../stores/acpSessionStore';
 
 export function useSettingsConfig() {
+  const { t } = useTranslation();
   const { isConnected, request, saveQueue, onRecommendationEnabledChange } = useSettingsServices();
   const [config, setConfig] = useState<Record<string, unknown>>({});
   const [loading, setLoading] = useState(true);
@@ -29,14 +31,19 @@ export function useSettingsConfig() {
     }
     const id = ++requestId.current;
     const revisionAtLoad = saveRevision.current;
-    const featureRevisionAtLoad = getMultiModelCollaborationRevision();
     const memoryRevisionAtLoad = getMemoryRevision();
     if (!silent) setLoading(true);
     setError(null);
     try {
       const next = await request<Record<string, unknown>>('config.get');
       if (id === requestId.current) {
-        const visible = { ...(next ?? {}) };
+        const visible: Record<string, unknown> = {
+          moa_verifier_interval: DEFAULT_MOA_VERIFIER_INTERVAL,
+          moa_execution_score_threshold: 0.5,
+          moa_proposal_score_threshold: 0.7,
+          moa_persist_reference_proposals: true,
+          ...(next ?? {}),
+        };
         const affinity = parseKVCacheAffinityStatus(visible.kv_cache_affinity_status);
         visible.kv_cache_affinity_enabled = String(affinity?.enabled ?? false);
         delete visible.moa_jev_api_key;
@@ -45,17 +52,16 @@ export function useSettingsConfig() {
         for (const [key, update] of confirmedUpdates.current) {
           if (update.revision > revisionAtLoad) visible[key] = update.value;
         }
-        if (!applyMultiModelCollaborationSnapshot(visible.multi_model_collaboration_enabled, featureRevisionAtLoad)) {
-          visible.multi_model_collaboration_enabled = isMultiModelCollaborationEnabled();
-        }
         if (!applyMemorySnapshot(visible.memory_portal_enabled, memoryRevisionAtLoad)) {
           visible.memory_portal_enabled = isMemoryEnabled();
         }
         setConfig(visible);
         setTeamOrganizationUiEnabled(visible.team_organization_ui_enabled);
         setComfyuiWorkflowEnabled(visible.comfyui_workflow_enabled);
+        useAcpSessionStore.getState().setEnabled(visible.acp_session_sidebar_enabled);
         setTeamScheduledDispatchEnabled(visible.team_scheduled_dispatch_enabled);
         setTeamLeaderHarnessConfig(visible);
+        setTeamSessionControlConfig(visible);
       }
     } catch (loadError) {
       if (id === requestId.current) setError(loadError instanceof Error ? loadError.message : String(loadError));
@@ -79,9 +85,14 @@ export function useSettingsConfig() {
   const save = useCallback(
     async (updates: Record<string, string>, operation: string) => {
       const payload = buildConfigSavePayload(updates);
-      const result = await saveQueue.enqueue(operation, () =>
-        request<{ kv_cache_affinity_status?: unknown }>('config.save_all', payload, { timeoutMs: 600_000 }),
-      );
+      const result = await saveQueue.enqueue(operation, () => {
+        for (const key of ['moa_execution_score_threshold', 'moa_proposal_score_threshold']) {
+          if (key in updates && parseCollaborationScoreThreshold(updates[key]) === undefined) {
+            throw new Error(t('settingsPanel.multiModelCollaboration.errors.scoreInvalid'));
+          }
+        }
+        return request<{ kv_cache_affinity_status?: unknown }>('config.save_all', payload, { timeoutMs: 600_000 });
+      });
       if ('memory_portal_enabled' in payload.config) setMemoryEnabled(payload.config.memory_portal_enabled);
       if ('team_organization_ui_enabled' in payload.config) {
         setTeamOrganizationUiEnabled(payload.config.team_organization_ui_enabled);
@@ -89,9 +100,13 @@ export function useSettingsConfig() {
       if ('comfyui_workflow_enabled' in payload.config) {
         setComfyuiWorkflowEnabled(payload.config.comfyui_workflow_enabled);
       }
+      if ('acp_session_sidebar_enabled' in payload.config) {
+        useAcpSessionStore.getState().setEnabled(payload.config.acp_session_sidebar_enabled);
+      }
       if ('team_scheduled_dispatch_enabled' in payload.config) {
         setTeamScheduledDispatchEnabled(payload.config.team_scheduled_dispatch_enabled);
       }
+      setTeamSessionControlConfig(payload.config);
       if (
         'external_cli_agent_claude_enabled' in payload.config
         || 'external_cli_agent_codex_enabled' in payload.config
@@ -106,9 +121,6 @@ export function useSettingsConfig() {
             payload.config.external_cli_agent_codex_enabled ?? leaderHarness.available.codex,
         });
       }
-      if ('multi_model_collaboration_enabled' in payload.config) {
-        setMultiModelCollaborationEnabled(payload.config.multi_model_collaboration_enabled);
-      }
       if ('prompt_suggestion_enabled' in payload.config) {
         onRecommendationEnabledChange?.(parseConfigBoolean(payload.config.prompt_suggestion_enabled));
       }
@@ -117,7 +129,6 @@ export function useSettingsConfig() {
       if (newJevKey) visibleUpdates.moa_jev_api_key_configured = 'true';
       if (clearJevKey === 'true') {
         visibleUpdates.moa_jev_api_key_configured = 'false';
-        visibleUpdates.moa_jev_enabled = 'false';
       }
       const status = parseKVCacheAffinityStatus(result?.kv_cache_affinity_status);
       const serverUpdates: Record<string, unknown> = status ? {
@@ -133,7 +144,7 @@ export function useSettingsConfig() {
       window.dispatchEvent(new window.Event(SETTINGS_CONFIG_CHANGED_EVENT));
       return result;
     },
-    [onRecommendationEnabledChange, request, saveQueue],
+    [onRecommendationEnabledChange, request, saveQueue, t],
   );
   return { config, setConfig, loading, error, reload, save };
 }

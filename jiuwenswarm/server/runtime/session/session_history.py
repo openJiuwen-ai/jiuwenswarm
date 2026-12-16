@@ -11,7 +11,7 @@ import math
 import os
 import queue
 import contextvars
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import re
 import tempfile
 import threading
@@ -21,13 +21,13 @@ from collections import OrderedDict
 from concurrent.futures import Future, InvalidStateError
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterable, Iterator
 
 from agent_gateway.common.mode_matrix import is_team_mode
 from agent_gateway.common.protocol_ids import is_valid_session_id
 from agent_gateway.common.session_message import SESSION_MESSAGE_ORIGIN
 from jiuwenswarm.common.schema.message import SESSION_REQUEST_COMPLETED_EVENT
-from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 
 logger = logging.getLogger(__name__)
 FILE_LOCK = threading.Lock()
@@ -925,18 +925,38 @@ def iter_history_jsonl_rows(path: Path) -> Iterator[dict[str, Any]]:
 
 
 def _read_history_jsonl(path: Path) -> list[dict[str, Any]]:
+    return _collect_history_records(iter_history_jsonl_rows(path))
+
+
+def _collect_history_records(records: list[dict[str, Any]] | Iterator[dict[str, Any]]) -> list[dict[str, Any]]:
+    if isinstance(records, list):
+        return records
     try:
-        return list(iter_history_jsonl_rows(path))
+        return list(records)
     except Exception as exc:  # noqa: BLE001
         logger.warning("读取 history.jsonl 失败，已忽略: %s", exc)
         return []
 
 
+def _history_records_from_path(path: Path) -> list[dict[str, Any]] | Iterator[dict[str, Any]]:
+    if path.suffix.lower() == ".jsonl":
+        return iter_history_jsonl_rows(path)
+    return _read_history(path)
+
+
 def load_history_records(session_id: str, *, subagent_id: str | None = None) -> list[dict[str, Any]]:
     path = get_read_history_path(session_id, subagent_id=subagent_id)
-    if path.suffix.lower() == ".jsonl":
-        return _read_history_jsonl(path)
-    return _read_history(path)
+    return _collect_history_records(_history_records_from_path(path))
+
+
+def iter_history_records(session_id: str) -> Iterator[dict[str, Any]]:
+    """Iterate session history, propagating JSONL read errors to the caller."""
+    records = _history_records_from_path(get_read_history_path(session_id))
+    try:
+        yield from records
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("读取 history.jsonl 失败，已忽略: %s", exc)
+        raise
 
 
 def flush_history_writes() -> None:
@@ -944,11 +964,53 @@ def flush_history_writes() -> None:
     WRITE_QUEUE.join()
 
 
-def read_committed_main_history(session_id: str) -> list[dict[str, Any]] | None:
-    """Read a strict main-transcript snapshot after the queued-write boundary.
+def _iter_strict_history_jsonl(lines: Iterator[str]) -> Iterator[dict[str, Any]]:
+    """Strict counterpart of ``iter_history_jsonl_rows``.
 
-    Unlike display-oriented history readers, this statistics input must not
-    silently turn corrupted or unavailable records into an empty transcript.
+    Streams one record per line instead of materializing the transcript, and
+    fails on unusable lines instead of skipping them.
+    """
+    has_non_object = False
+    for line in lines:
+        if not line.strip():
+            continue
+        record = json.loads(line)
+        if isinstance(record, dict):
+            yield record
+        else:
+            has_non_object = True
+    if has_non_object:
+        # Preserve JSON parsing errors ahead of record shape errors.
+        raise ValueError("session history must contain object records")
+
+
+class _StrictSnapshot:
+    """Streamed snapshot that records whether iteration reached the end."""
+
+    def __init__(self, records: Iterator[dict[str, Any]]) -> None:
+        self._records = records
+        self.exhausted = False
+
+    def __iter__(self) -> Iterator[dict[str, Any]]:
+        return self
+
+    def __next__(self) -> dict[str, Any]:
+        try:
+            record = next(self._records)
+        except StopIteration:
+            self.exhausted = True
+            raise
+        return record
+
+
+@contextmanager
+def open_committed_main_history(session_id: str) -> Iterator[Iterable[dict[str, Any]] | None]:
+    """Open a strict snapshot after the queued-write boundary.
+
+    Validation completes only at the end of iteration, so the snapshot must be
+    consumed inside the context: leaving early fails instead of returning a
+    partial transcript. FILE_LOCK is held for the whole body and is not
+    reentrant, so consumers must not call other history readers or writers here.
     No session directory is created. Call from a worker thread.
     """
     if not session_id or not is_valid_session_id(session_id):
@@ -958,19 +1020,36 @@ def read_committed_main_history(session_id: str) -> list[dict[str, Any]] | None:
     with FILE_LOCK:
         path = get_read_history_path(session_id)
         if not path.parent.is_dir():
-            return None
+            yield None
+            return
         if not path.exists():
-            return []
+            yield iter(())
+            return
         if path.resolve().parent != path.parent.resolve():
             raise ValueError("session history path escapes managed storage")
-        text = path.read_text(encoding="utf-8")
-        records = (
-            [json.loads(line) for line in text.split("\n") if line.strip()]
-            if path.suffix.lower() == ".jsonl" else json.loads(text)
-        )
-        if not isinstance(records, list) or any(not isinstance(item, dict) for item in records):
-            raise ValueError("session history must contain object records")
-        return records
+        with path.open("r", encoding="utf-8") as source:
+            if path.suffix.lower() == ".jsonl":
+                snapshot = _StrictSnapshot(_iter_strict_history_jsonl(source))
+                completed = False
+                try:
+                    yield snapshot
+                    completed = True
+                finally:
+                    if completed and not snapshot.exhausted:
+                        raise ValueError("session history snapshot must be consumed fully")
+            else:
+                records = json.load(source)
+                if not isinstance(records, list) or any(not isinstance(item, dict) for item in records):
+                    raise ValueError("session history must contain object records")
+                yield records
+
+
+def read_committed_main_history(session_id: str) -> list[dict[str, Any]] | None:
+    """Read a strict main-transcript snapshot after the queued-write boundary."""
+    with open_committed_main_history(session_id) as records:
+        if records is None or isinstance(records, list):
+            return records
+        return list(records)
 
 
 def _write_records_to_path(path: Path, records: list[dict[str, Any]]) -> None:
@@ -1025,17 +1104,17 @@ def _write_records_unfenced(path: Path, records: list[dict[str, Any]]) -> None:
         invalidate_snapshot_hint(sid)
 
 
-def _append_record_jsonl(path: Path, record: dict[str, Any]) -> None:
+def _append_record_jsonl(path: Path, record: dict[str, Any], *, durable: bool = False) -> None:
     from jiuwenswarm.server.runtime.session import lifecycle as lc
     sid = _managed_history_session_id(path)
     if sid is None:
-        return _append_record_unfenced(path, record)
+        return _append_record_unfenced(path, record, durable=durable)
     with lc.resource_lock("session", sid):
         lc.write_guard(sid)
-        return _append_record_unfenced(path, record)
+        return _append_record_unfenced(path, record, durable=durable)
 
 
-def _append_record_unfenced(path: Path, record: dict[str, Any]) -> None:
+def _append_record_unfenced(path: Path, record: dict[str, Any], *, durable: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     sid = _managed_history_session_id(path)
     if sid is not None:
@@ -1046,6 +1125,11 @@ def _append_record_unfenced(path: Path, record: dict[str, Any]) -> None:
     with path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(record, ensure_ascii=False))
         fh.write("\n")
+        if durable:
+            # A confirmed success-promise record must survive power loss, not
+            # merely process exit; match the execution projection's durability.
+            fh.flush()
+            os.fsync(fh.fileno())
     from jiuwenswarm.server.runtime.session.history_replay import note_history_append
 
     note_history_append(path, record, before)
@@ -1594,7 +1678,7 @@ def _write_item(
                 )
                 return
             if target_path.suffix.lower() == ".jsonl":
-                _append_record_jsonl(target_path, item)
+                _append_record_jsonl(target_path, item, durable=require_write)
             else:
                 records = _read_history(target_path)
                 records.append(item)
@@ -1615,7 +1699,7 @@ def _write_item(
         target_path = _ensure_jsonl_bootstrap(session_id)
         if _is_error_record(item) and _has_request_error(_iter_error_records(target_path), item):
             return
-        _append_record_jsonl(target_path, item)
+        _append_record_jsonl(target_path, item, durable=require_write)
 
 
 def _is_error_record(item: dict[str, Any]) -> bool:

@@ -1638,15 +1638,6 @@ def build_smart_video_graph(
                 or (audio.get("language_lock") if isinstance(audio, dict) else "")
                 or "en"
             ),
-            "bgm_lock": (
-                shot.get("bgm_lock")
-                if isinstance(shot.get("bgm_lock"), dict)
-                else (
-                    analysis.get("bgm_lock")
-                    if isinstance(analysis.get("bgm_lock"), dict)
-                    else (audio.get("bgm_lock") if isinstance(audio.get("bgm_lock"), dict) else None)
-                )
-            ),
             "spatial_lock": shot_spatial,
             "time_of_day_lock": tod_shot or None,
             "master_scene_node_id": scene_nid or None,
@@ -1681,20 +1672,6 @@ def build_smart_video_graph(
             shot_cfg = stamp_shot_states_on_clip_cfg(shot_cfg, shot=shot)
         except Exception:  # noqa: BLE001
             pass
-        from jiuwenswarm.server.runtime.designer.pipeline.video_prompt_practice import (
-            compose_practice_prompt,
-        )
-
-        seed_prompt_cfg = dict(shot_cfg)
-        seed_prompt_cfg.pop("style_lock", None)
-        shot_cfg["generate"] = {
-            "prompt": compose_practice_prompt(
-                cfg=seed_prompt_cfg,
-                graph={"metadata": {"script_analysis": analysis}, "nodes": nodes},
-                action=action,
-                camera=camera,
-            )
-        }
         nodes.append(
             {
                 "id": shot_id,
@@ -1746,47 +1723,65 @@ def build_smart_video_graph(
         audio_plan["music"]["notes"] = audio_support_note
     audio_plan["note"] = audio_support_note
     # Dialogue stays clip-native; the score belongs to the music node only.
-    clip_embedded = False
-    if audio.get("policy") != "silent":
-        want_speech = bool(audio.get("include_speech"))
-        # Only dialogue is clip-native; music is opt-in and generated once by the
-        # music node, which is created below from the same flag.
-        clip_embedded = want_speech
-        if clip_embedded:
-            from jiuwenswarm.server.runtime.designer.audio_locks import stamp_audio_fields_on_clip_config
+    clip_embedded = bool(audio.get("policy") != "silent" and audio.get("include_speech"))
+    from jiuwenswarm.server.runtime.designer.audio_locks import stamp_audio_fields_on_clip_config
 
-            for n in nodes:
-                if not isinstance(n, dict):
-                    continue
-                cfg = n.get("config") if isinstance(n.get("config"), dict) else {}
-                if str(cfg.get("role") or "") != NODE_ROLE_CLIP:
-                    continue
-                idx = int(cfg.get("clip_index") or 0)
-                shot_row = next(
-                    (
-                        s
-                        for s in shots
-                        if isinstance(s, dict) and int(s.get("clip_index") or 0) == idx
-                    ),
-                    {},
-                )
-                cfg = stamp_audio_fields_on_clip_config(
-                    dict(cfg),
-                    shot=shot_row if isinstance(shot_row, dict) else {},
-                    analysis=analysis,
-                    meta={"audio_intent": audio, "audio_routing": {"can_speech": can_speech, "can_music": can_music}},
-                    clip_embedded=True,
-                )
-                n["config"] = cfg
-            try:
-                from jiuwenswarm.server.runtime.designer.pipeline.clip_last_frame_handoff import (
-                    chain_prior_speech_across_clips,
-                )
+    for n in nodes:
+        if not isinstance(n, dict):
+            continue
+        cfg = n.get("config") if isinstance(n.get("config"), dict) else {}
+        if str(cfg.get("role") or "") != NODE_ROLE_CLIP:
+            continue
+        idx = int(cfg.get("clip_index") or 0)
+        shot_row = next(
+            (
+                s
+                for s in shots
+                if isinstance(s, dict) and int(s.get("clip_index") or 0) == idx
+            ),
+            {},
+        )
+        cfg = stamp_audio_fields_on_clip_config(
+            dict(cfg),
+            shot=shot_row if isinstance(shot_row, dict) else {},
+            analysis=analysis,
+            meta={"audio_intent": audio, "audio_routing": {"can_speech": can_speech, "can_music": can_music}},
+            clip_embedded=clip_embedded,
+        )
+        n["config"] = cfg
+    if clip_embedded:
+        try:
+            from jiuwenswarm.server.runtime.designer.pipeline.clip_last_frame_handoff import (
+                chain_prior_speech_across_clips,
+            )
 
-                # nodes is a flat list; wrap briefly as a graph for the chain helper.
-                chain_prior_speech_across_clips({"nodes": nodes})
-            except Exception:  # noqa: BLE001
-                pass
+            # nodes is a flat list; wrap briefly as a graph for the chain helper.
+            chain_prior_speech_across_clips({"nodes": nodes})
+        except Exception:  # noqa: BLE001
+            pass
+    # Seed each clip's initial generate.prompt *after* audio_policy / sfx / speech
+    # have been stamped so _sound_line renders the real audio state.
+    from jiuwenswarm.server.runtime.designer.pipeline.video_prompt_practice import (
+        compose_practice_prompt,
+    )
+
+    for n in nodes:
+        if not isinstance(n, dict):
+            continue
+        cfg = n.get("config") if isinstance(n.get("config"), dict) else {}
+        if str(cfg.get("role") or "") != NODE_ROLE_CLIP:
+            continue
+        seed_prompt_cfg = dict(cfg)
+        seed_prompt_cfg.pop("style_lock", None)
+        cfg["generate"] = {
+            "prompt": compose_practice_prompt(
+                cfg=seed_prompt_cfg,
+                graph={"metadata": {"script_analysis": analysis}, "nodes": nodes},
+                action=str(cfg.get("clip_action") or ""),
+                camera=str(cfg.get("camera") or ""),
+            )
+        }
+        n["config"] = cfg
 
     compose_inputs = list(shot_ids)
     if music_node:

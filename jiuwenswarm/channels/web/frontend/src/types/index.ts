@@ -19,7 +19,21 @@ export * from '../features/workspace/projectTypes';
 export type ModelSelection =
   { type: 'model'; id: string; route_id?: never } | { type: 'model_group'; id: string; route_id?: string | null };
 
+/**
+ * session.permission.get({session_id}) returns this selection with ready/read_only.
+ * set({session_id, profile, revision}) saves a Single choice by CAS while idle.
+ * session.create permissions_profile/create_token carry initial intent; chat never changes it.
+ * ACK confirms persistence; execution admission installs it or fails closed.
+ * Team final-spec binding confirms the effective choice and makes it read-only.
+ */
+export interface PermissionSelection {
+  profile: Permission;
+  revision: number;
+  bound_team_name?: string;
+}
+
 export interface Session {
+  permission_selection?: PermissionSelection;
   type?: 'chat' | 'group_chat';
   /** Application NPC conversations are read-only in the Swarm chat surface. */
   npc_session?: boolean;

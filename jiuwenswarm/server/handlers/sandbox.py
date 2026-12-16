@@ -38,23 +38,9 @@ logger = logging.getLogger(__name__)
 
 
 def _require_sandbox_supported() -> None:
-    """Reject ``/sandbox`` commands on non-Linux hosts.
-
-    jiuwenbox 底层依赖 Linux 专属能力 (bwrap / Landlock / Linux namespaces /
-    ``PR_SET_CHILD_SUBREAPER`` 等), Windows / macOS 上无法实际拉起沙箱;
-    ``jiuwenbox-server`` 自检也会在非 Linux 平台直接退出。 因此在 WS 命令
-    入口前置拒绝, 让用户看到清晰 ``SANDBOX_BAD_REQUEST`` 错误, 而不是被
-    "拉起子进程失败 / 端口连接超时" 之类的下游报错搪塞。
-
-    Raises:
-        ValueError: 当 ``sys.platform`` 不是以 ``"linux"`` 开头时。
-    """
-    if not sys.platform.startswith("linux"):
-        raise ValueError(
-            f"/sandbox is only supported on Linux (current platform: {sys.platform!r}); "
-            "jiuwenbox depends on Linux-only kernel features (bwrap / Landlock / "
-            "namespaces) and cannot run on Windows or macOS."
-        )
+    """Restrict ``/sandbox`` to platforms supported by local JiuwenBox."""
+    if sys.platform != "win32" and not sys.platform.startswith("linux"):
+        raise ValueError(f"/sandbox requires Windows or Linux (current platform: {sys.platform!r})")
 
 
 def _file_entry_matches_path(entry: Any, path: str) -> bool:
@@ -468,8 +454,8 @@ async def _handle_sandbox_files_set(
             bucket, path, canonical,
         )
         path = canonical
-    # 拒绝把"自动配置且不可变"的路径 (intrinsic AGENT.md / HEARTBEAT.md /...
-    # / daily_memory / 项目目录 / jiuwenswarm config.yaml) 再次写进
+    # 拒绝把"自动配置且不可变"的路径 (intrinsic AGENT.md / SOUL.md / IDENTITY.md /
+    # USER.md / daily_memory / 项目目录 / jiuwenswarm config.yaml) 再次写进
     # config.yaml::sandbox.files。 它们由 sysop_builder 在每次
     # build_filesystem_policy 时按需重建; 让用户能 add 只会污染配置, 而且
     # 若一个路径同时在 auto-allow 和用户-deny 里 (反之亦然), 实际行为难以

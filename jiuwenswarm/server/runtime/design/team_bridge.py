@@ -10,8 +10,8 @@ conversation. This module owns only the design-specific seams around it:
   bind the execution context (StoreNodeSpawner, worker base spec, media
   root, channel) the leader's design tools need, plus the
   conversation-round guard for the ``node_run`` tool;
-* the canvas push helpers (``designer.leader.activity`` /
-  ``designer.graph.updated`` / ``designer.run.updated``) the design tools
+* the canvas push helpers (``designer.graph.updated`` /
+  ``designer.run.updated``) the design tools
   emit on the session's websocket.
 
 The designer AgentGroup package ships in-repo
@@ -148,28 +148,6 @@ async def _push_team_event(
         )
 
 
-async def push_leader_activity(
-    channel_id: str, session_id: str, kind: str, text: str, tool: str = ""
-) -> None:
-    """Push a designer.leader.activity frame (canvas peek contract)."""
-    import time as _time
-
-    await _push_team_event(
-        channel_id,
-        session_id,
-        {
-            "event_type": "designer.leader.activity",
-            "session_id": session_id,
-            "activity": {
-                "kind": kind,
-                "text": text,
-                "tool": tool,
-                "at": int(_time.time() * 1000),
-            },
-        },
-    )
-
-
 def push_graph_update(channel_id: str, session_id: str, graph: dict[str, Any]) -> None:
     """Push designer.graph.updated the moment a tool edit lands in the store.
 
@@ -234,36 +212,15 @@ def _push_run_update(
     _spawn_push_task(_emit())
 
 
-def activity_text(event: dict[str, Any]) -> str:
-    tool = str(event.get("tool_name") or event.get("tool") or "")
-    if tool:
-        return f"调用 {tool}"
-    return str(event.get("content") or "")[:120]
-
-
 class _DesignRoundBindings:
     """Round-scoped design context bindings (see :meth:`DesignTeamBridge.bind_round`)."""
 
-    def __init__(self, context: Any, channel_id: str, session_id: str) -> None:
+    def __init__(self, context: Any) -> None:
         self._context = context
-        self._channel_id = channel_id
-        self._session_id = session_id
 
     def cleanup(self) -> None:
         """Release the conversation-round guard; the context stays bound."""
         self._context.spawner.conversation_round_active = False
-
-    def push_stage(self, kind: str, text: str, tool: str = "") -> None:
-        """Round-boundary canvas peek lines (the old chat path's progress pair)."""
-        import asyncio as _asyncio
-
-        try:
-            loop = _asyncio.get_running_loop()
-        except RuntimeError:
-            return
-        loop.create_task(
-            push_leader_activity(self._channel_id, self._session_id, kind, text, tool)
-        )
 
 
 class DesignTeamBridge:
@@ -343,7 +300,7 @@ class DesignTeamBridge:
         # teammate spec. Refresh when the round's owner/equipment changes.
         await ensure_worker_base_spec(context, session_id, request=request)
         # Channel binding for tool-emitted canvas events: the authoring tool
-        # (designer_graph_autorun) pushes its stage/graph frames on this
+        # (designer_graph_autorun) pushes its graph frames on this
         # channel so they ride the same websocket as the chat stream.
         context.channel_id = channel_id
         # Conversation-round guard for the leader's node_run tool: while this
@@ -353,7 +310,7 @@ class DesignTeamBridge:
         context.spawner.conversation_round_active = True
         # A user message ends any report-only round left by a finished run.
         context.spawner.report_pending = False
-        return _DesignRoundBindings(context, channel_id, session_id)
+        return _DesignRoundBindings(context)
 
 
 async def ensure_worker_base_spec(context: Any, session_id: str, *, request: Any = None) -> None:
@@ -460,10 +417,8 @@ async def ensure_design_context(graph: Any) -> None:
 
 __all__ = [
     "DESIGNER_AGENT_GROUP",
-    "activity_text",
     "DesignTeamBridge",
     "ensure_design_context",
     "ensure_designer_agent_group_installed",
     "push_graph_update",
-    "push_leader_activity",
 ]

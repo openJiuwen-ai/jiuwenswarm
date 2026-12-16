@@ -3,7 +3,8 @@ id: B_YYYYMMDD_HHMM_<slug>
 title: <文档标题>
 type: B
 author: null
-author_email: null
+author_email: null  # Use the creator Git email on creation.
+author_pending: true
 modules: []
 files: []
 designs: null

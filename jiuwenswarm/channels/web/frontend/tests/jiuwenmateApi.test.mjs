@@ -585,6 +585,16 @@ test('a handed-off file becomes a download card and ignores foreign links', () =
   assert.equal(formatSharedFileSize(512), '512 B');
   assert.equal(formatSharedFileSize(1280), '1.3 KB');
   assert.equal(formatSharedFileSize(2 * 1024 * 1024), '2 MB');
+  assert.equal(formatSharedFileSize(0), '0 B');
+  assert.equal(formatSharedFileSize(1023), '1023 B');
+  assert.equal(formatSharedFileSize(1024), '1 KB');
+  assert.equal(formatSharedFileSize(1048575), '1 MB');
+  assert.equal(formatSharedFileSize(1048576), '1 MB');
+  assert.equal(formatSharedFileSize(1024 ** 3), '1 GB');
+  assert.equal(formatSharedFileSize(5 * 1024 ** 3), '5 GB');
+  assert.equal(formatSharedFileSize(1024 ** 4), '1 TB');
+  assert.equal(formatSharedFileSize(-1), '0 B');
+  assert.equal(formatSharedFileSize(Number.NaN), '0 B');
   assert.equal(toChatRequest({ ...wireRequest, recovery: { decision: 'rerun' } }).recovery, null);
 });
 

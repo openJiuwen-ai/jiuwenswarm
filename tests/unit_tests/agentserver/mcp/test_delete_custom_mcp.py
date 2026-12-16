@@ -119,6 +119,30 @@ def test_delete_builtin_raises_value_error() -> None:
     mock_remove.assert_not_called()
 
 
+def test_delete_uploaded_local_package_delegates_to_package_delete(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Uploaded mcp_local packages use the package deleter, not the built-in gate."""
+    root = tmp_path / "mcp" / registry._LOCAL_PACKAGES_SUBDIR / "contents"
+    root.mkdir(parents=True)
+    monkeypatch.setattr(
+        registry,
+        "_resolve_package",
+        lambda _name: type("Package", (), {"root": root})(),
+    )
+    calls: list[str] = []
+    monkeypatch.setattr(
+        registry,
+        "delete_local_mcp_package",
+        lambda name: calls.append(name) or {"name": name, "removed": True},
+    )
+
+    result = registry.delete_custom_mcp("contents")
+
+    assert result == {"name": "contents", "removed": True}
+    assert calls == ["contents"]
+
+
 def test_delete_unknown_raises_key_error() -> None:
     """No state.json record -> KeyError (handler maps to MCP_NOT_FOUND)."""
     with patch("jiuwenswarm.server.runtime.mcp.registry._packages_dir", _no_packages_dir), \
@@ -139,6 +163,34 @@ def test_delete_empty_name_raises_value_error() -> None:
     """Empty name -> ValueError (bad_request)."""
     with pytest.raises(ValueError):
         registry.delete_custom_mcp("")
+
+
+def test_delete_rejects_overlong_name_before_path_lookup() -> None:
+    """delete rejects an over-long name before the path lookup."""
+    with patch("jiuwenswarm.server.runtime.mcp.registry._resolve_package") as resolve:
+        with pytest.raises(ValueError, match="250 bytes"):
+            registry.delete_custom_mcp("x" * 1010)
+    resolve.assert_not_called()
+
+
+@pytest.mark.parametrize("name", ["../escape", "a/b", "a\\b", ".."])
+def test_delete_rejects_unsafe_path_name(name: str) -> None:
+    """Separators and dot segments are rejected before any filesystem access."""
+    with patch("jiuwenswarm.server.runtime.mcp.registry._resolve_package") as resolve:
+        with pytest.raises(ValueError, match="invalid path characters"):
+            registry.delete_custom_mcp(name)
+    resolve.assert_not_called()
+
+
+def test_delete_rejects_colon_name() -> None:
+    """Colon is rejected before any lookup because it is unsafe as a path component."""
+    with patch("jiuwenswarm.server.runtime.mcp.registry._resolve_package", return_value=None), \
+         patch(
+             "jiuwenswarm.server.runtime.mcp.state_store.get_mcp_record",
+             return_value=None,
+         ):
+        with pytest.raises(ValueError, match="invalid path characters"):
+            registry.delete_custom_mcp("hub:name")
 
 
 def test_delete_credential_failure_is_non_fatal() -> None:

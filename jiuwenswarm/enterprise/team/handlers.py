@@ -21,7 +21,7 @@ from jiuwenswarm.common.request_identity import (
     web_routing_identity,
 )
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
-from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 from jiuwenswarm.server.context import RequestContext
 from jiuwenswarm.server.handlers.team import _server_global
 from jiuwenswarm.enterprise.team.control_store import (
@@ -321,7 +321,18 @@ async def handle_team_create(ctx: RequestContext) -> None:
                 await _fail(ctx, "session already has a team", "CONFLICT")
                 return
             except TeamQuotaExceeded as exc:
-                await _fail(ctx, team_quota_user_message(exc), QUOTA_EXCEEDED, extra={"quota": exc.as_quota()})
+                from jiuwenswarm.enterprise.config.preferred_language import (
+                    resolve_team_notice_language,
+                )
+
+                await _fail(
+                    ctx,
+                    team_quota_user_message(
+                        exc, language=resolve_team_notice_language(ctx.request)
+                    ),
+                    QUOTA_EXCEEDED,
+                    extra={"quota": exc.as_quota()},
+                )
                 return
             if team_name and template_id:
                 binding = await _create_team_binding_from_template(

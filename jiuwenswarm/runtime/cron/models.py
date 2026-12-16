@@ -252,8 +252,8 @@ def resolve_cron_model(
     """Resolve a cron model name/alias to ``(canonical_model_name, source)``.
 
     source ∈ ``{"", "config", "zen", "login"}``；``""`` 表示未指定模型（None/空）。
-    命中顺序 config → zen → login，同名时自配优先（与 ``get_available_models``
-    的去重规则一致）。未知模型抛 ``ValueError``，语义与
+    命中顺序 config → zen → login，同名时裸名归自配、``<name>#login`` 归登录模型
+    （与 ``get_available_models`` 一致）。未知模型抛 ``ValueError``，语义与
     :func:`validate_cron_model`（本函数去掉来源信息的封装）完全一致。
 
     ``login`` 来源对调用方另有含义：controller 需在此情况下从创建连接的
@@ -309,10 +309,16 @@ def resolve_cron_model(
     try:
         from jiuwenswarm.common.auth.login_credentials import bare_model_name
         from jiuwenswarm.common.auth.model_catalog import get_models
+        from jiuwenswarm.common.config import configured_selection_names, get_default_models
+        from jiuwenswarm.common.login_model_name import is_qualified_login_model_name
 
         bare = bare_model_name(value)
         for login_model in get_models(allow_refresh=False):
             if value == login_model.model_name or bare == login_model.model_name:
+                # 与自配模型名或别名相同时必须保留 "#login"，裸名会在执行侧命中自配模型；
+                # 不同名时 models.list 只有裸名，Gateway 也只认裸名。
+                if is_qualified_login_model_name(value) and bare in configured_selection_names(get_default_models()):
+                    return value, CRON_MODEL_SOURCE_LOGIN
                 return login_model.model_name, CRON_MODEL_SOURCE_LOGIN
     except Exception as exc:  # noqa: BLE001 - optional catalog must not break cron
         logger.debug("[cron] login model lookup failed for %r: %s", value, exc)

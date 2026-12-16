@@ -44,7 +44,6 @@ def _catalog_payload() -> dict[str, Any]:
                 "public_latest_version": "1.2.3",
                 "icon_uri": "https://example.test/icon.png",
                 "tags": ["sales", "analysis"],
-                "publisher_id": "publisher-1",
                 "publisher_name": "OpenJiuwen",
                 "install_count": 7,
             }
@@ -236,6 +235,32 @@ async def test_asset_port_search_maps_local_expert_kind_to_upstream_type() -> No
             },
         )
     ]
+
+
+@pytest.mark.asyncio
+async def test_asset_port_preserves_hub_popularity_fields() -> None:
+    payload = _catalog_payload()
+    payload["items"][0].update(
+        {
+            "view_count": 42,
+            "like_count": 3,
+            "star_count": 1,
+            "hot_score": 12.5,
+        }
+    )
+    transport = RecordingTransport([payload])
+
+    page = await HubClient(transport=transport).search_assets(
+        HubSearchRequest(kind="agent_template")
+    )
+
+    item = page.items[0]
+    assert item.publisher_name == "OpenJiuwen"
+    assert item.install_count == 7
+    assert item.view_count == 42
+    assert item.like_count == 3
+    assert item.star_count == 1
+    assert item.hot_score == 12.5
 
 
 @pytest.mark.asyncio

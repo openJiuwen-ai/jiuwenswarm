@@ -184,6 +184,10 @@ When an execution error occurs or the user expresses dissatisfaction, the system
 
 ---
 
+### Q: What does HISTORY_RESTORE_WRITE_TIMEOUT mean?
+
+Before restoring context, the service waits for previously queued history writes to finish processing. If they do not finish within 10 seconds, restoration stops rather than continuing with history that may be outdated. Check the service logs for history write errors and check disk health, then retry after the writer recovers. Normal conversations with an existing in-memory context skip this wait.
+
 ## More Help
 
 - **Documentation**: [docs/README_EN.md](../README_EN.md)

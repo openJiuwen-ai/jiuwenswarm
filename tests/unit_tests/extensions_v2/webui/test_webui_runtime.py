@@ -224,6 +224,33 @@ async def test_delivery_failure_restores_revision(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["shutdown", "package_unloaded", "session_closed", "requested"])
+async def test_lifecycle_clear_serializes_the_documented_reason(tmp_path: Path, reason: str) -> None:
+    transport = FakeTransport()
+    runtime, manager = await _runtime(tmp_path, transport)
+    target = RenderTarget("s1", SLOT, PACKAGE, INSTANCE)
+    try:
+        delivered = await runtime.render(UiRenderInput(target=target, root=RenderNode("Text", {"value": "hello"})))
+        assert delivered is not None and delivered.status is RenderStatus.DELIVERED
+
+        if reason == "shutdown":
+            await runtime.shutdown()
+        elif reason == "package_unloaded":
+            await runtime.drop_package(PACKAGE)
+        elif reason == "session_closed":
+            await runtime.drop_session(target.session_id)
+        else:
+            await runtime.render(UiRenderInput(target=target, mode=RenderMode.CLEAR))
+
+        assert len(transport.clears) == 1
+        assert transport.clears[0].to_payload()["reason"] == reason
+        assert runtime.registry.get(target) is None
+    finally:
+        await runtime.shutdown()
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_clear_removes_instance_and_next_frame_starts_at_one(tmp_path: Path) -> None:
     transport = FakeTransport()
     runtime, _manager = await _runtime(tmp_path, transport)
@@ -566,6 +593,42 @@ async def test_counter_click_preserves_state_and_delivers_expected_frames(
         assert not transport.errors
     finally:
         explicit_completed.set()
+        await runtime.shutdown()
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_delayed_automatic_refresh_does_not_duplicate_explicit_renders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    extension = STATEFUL_EXTENSION.replace(
+        "await ops.ui.render(UiRenderInput(target, root=counter(visible_value)))",
+        "await ops.ui.render(UiRenderInput(target))",
+    )
+    monkeypatch.setitem(globals(), "STATEFUL_EXTENSION", extension)
+    transport = FakeTransport()
+    runtime, manager, target, _ = await _mount_counter(tmp_path, transport)
+    release = asyncio.Event()
+    original_refresh = runtime._refresh_state_target
+
+    async def delayed_refresh(target_key: str) -> None:
+        await release.wait()
+        await original_refresh(target_key)
+
+    monkeypatch.setattr(runtime, "_refresh_state_target", delayed_refresh)
+    try:
+        for revision in (1, 2):
+            result = await runtime.dispatch(_counter_click(target, revision))
+            assert result is not None and result.accepted
+        release.set()
+        task = runtime._state_refresh_tasks.get(target.key)
+        if task is not None:
+            await asyncio.wait_for(task, timeout=3)
+        assert [(frame.revision, frame.root.props["value"]) for frame in transport.frames] == [
+            (1, "0"), (2, "1"), (3, "2"),
+        ]
+    finally:
+        release.set()
         await runtime.shutdown()
         await manager.shutdown()
 

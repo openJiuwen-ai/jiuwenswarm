@@ -12,8 +12,8 @@ from types import SimpleNamespace
 import psutil
 import pytest
 
-from jiuwenswarm.common.utils import get_user_workspace_dir
-from jiuwenswarm.common import paths, utils
+from jiuwenswarm.common import paths
+from jiuwenswarm.common.paths import get_user_workspace_dir
 from jiuwenswarm.server.ipc.client import connect_with_retry
 from jiuwenswarm.server.lifecycle import Readiness
 from jiuwenswarm.server.supervisor import identity, worker_process
@@ -63,7 +63,6 @@ if 'jiuwenswarm.server.worker.main' in getattr(sys, 'orig_argv', []):
 @pytest.fixture
 def legacy_workspace(monkeypatch):
     """Keep historical Unix socket paths below the OS limit, including under xdist."""
-    from jiuwenswarm.common import utils
 
     with tempfile.TemporaryDirectory(prefix="jw-old-") as directory:
         with monkeypatch.context() as patch:

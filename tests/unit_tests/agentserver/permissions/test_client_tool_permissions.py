@@ -23,7 +23,6 @@ from agent_gateway.common.interrupt_resume import CLIENT_TOOL_INTERRUPT_SOURCE
 from jiuwenswarm.agents.harness import agent_observability
 from jiuwenswarm.agents.harness.code.rails.heartbeat.execution import SessionRunAdmission
 from jiuwenswarm.agents.harness.common.rails.permissions import permissions_layers
-from jiuwenswarm.common import config, utils
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.runtime import AgentRuntime
@@ -33,6 +32,8 @@ from tests.unit_tests.agentserver.permissions.test_permission_answer_cutover imp
 from tests.unit_tests.agentserver.permissions.test_permission_cold_build import cold  # noqa: F401
 from tests.unit_tests.runtime.test_answer_after_idle_eviction import _Manager
 from tests.unit_tests.runtime.test_runtime_service import FakePlanController, _collect_events
+from jiuwenswarm.common import config
+from jiuwenswarm.common import paths
 
 pytestmark = pytest.mark.asyncio
 
@@ -244,8 +245,8 @@ async def test_always_allow_on_the_card_runs_the_rest_of_the_turn_in_smart_mode(
     config_file.parent.mkdir()
     config_file.write_text(yaml.safe_dump({"permissions": h.raw["permissions"]}))
     monkeypatch.setattr(config, "CONFIG_YAML_PATH", config_file)
-    monkeypatch.setattr(utils, "get_config_dir", lambda: config_file.parent)
-    monkeypatch.setattr(utils, "get_agent_sessions_dir", lambda: tmp_path / "sessions")
+    monkeypatch.setattr(paths, "get_config_dir", lambda: config_file.parent)
+    monkeypatch.setattr(paths, "get_agent_sessions_dir", lambda: tmp_path / "sessions")
     await h.create()
     await h.adapter.start_interaction(h.adapter._parent_session_id)
     h.script.responses = [_probe_call(h, "call_0"), _probe_call(h, "call_1"), AssistantMessage(content="completed")]
@@ -301,7 +302,7 @@ def _runtime_over_a_router(h) -> tuple[AgentRuntime, interface_deep.JiuWenSwarmD
 async def test_a_pause_outlives_an_idle_eviction_of_its_agent(client_host, monkeypatch, tmp_path, mode, read_first):
     h = client_host
     session_id = h.adapter._parent_session_id
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_agent_sessions_dir", lambda: tmp_path)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_agent_sessions_dir", lambda: tmp_path)
     monkeypatch.setattr(agent_observability, "sync_agent_observability", lambda *_args, **_kwargs: None)
     h.raw["permissions"]["mode"] = mode
     runtime, router = _runtime_over_a_router(h)

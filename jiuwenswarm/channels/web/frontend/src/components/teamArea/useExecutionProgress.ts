@@ -29,7 +29,8 @@ export function useExecutionProgress(
       .map((task) => ({
         id: task.task_id,
         limit: getTaskEstimateLimit(task),
-        active: sessionActive || (task.status === 'in_progress' && task.task_id.startsWith('application:')),
+        active: !task.progress_frozen &&
+          (sessionActive || (task.status === 'in_progress' && task.task_id.startsWith('application:'))),
       })),
   });
 

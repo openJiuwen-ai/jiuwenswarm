@@ -19,7 +19,7 @@ from urllib.parse import urlencode, urlsplit
 import httpx
 
 from jiuwenswarm.common.mcp_oauth import McpOAuthError
-from jiuwenswarm.common.utils import get_workspace_dir
+from jiuwenswarm.common.paths import get_workspace_dir
 from jiuwenswarm.server.runtime.mcp.credential import CredentialStore
 
 
@@ -440,6 +440,7 @@ class OAuthFlowManager:
             "redirect_uri": flow.redirect_uri,
             "client_id": flow.client_id,
             "code_verifier": flow.code_verifier,
+            "resource": flow.provider["mcp_url"],
         }
         try:
             with self._client() as client:

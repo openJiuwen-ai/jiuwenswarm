@@ -268,11 +268,28 @@ class WebFileDownloadManager:
             return None
 
     @staticmethod
-    def generate_download_url(token: str, user_id: str = "") -> str:
+    def generate_download_url(
+        token: str,
+        user_id: str = "",
+        *,
+        group_id: str = "",
+        bot_id: str = "",
+    ) -> str:
+        """Build ``/file-api/download`` query.
+
+        Enterprise runtime routing needs the full ``group_id``/``bot_id``/``user_id``
+        triple on the URL: native ``<a href>`` / bare ``fetch`` cannot send
+        ``X-Group-Id`` headers the way ``gatewayFetch`` / OBS upload do.
+        """
         query: dict[str, str] = {"token": token}
-        normalized_user_id = str(user_id or "").strip()
-        if normalized_user_id:
-            query["user_id"] = normalized_user_id
+        for key, value in (
+            ("user_id", user_id),
+            ("group_id", group_id),
+            ("bot_id", bot_id),
+        ):
+            normalized = str(value or "").strip()
+            if normalized:
+                query[key] = normalized
         return f"/file-api/download?{urlencode(query)}"
 
 
@@ -446,6 +463,8 @@ def build_verified_asset_download_info(
     file_name: str,
     session_id: str = "",
     user_id: str = "",
+    group_id: str = "",
+    bot_id: str = "",
 ) -> dict[str, Any]:
     """Build download metadata whose token is backed by a staged asset."""
 
@@ -456,11 +475,30 @@ def build_verified_asset_download_info(
         session_id=session_id,
     )
     mime_type = guess_download_mime_type(file_name)
+    # Prefer explicit args; enterprise export/send_file often omit them and
+    # expect the bound TenantContext triple on the short-lived download URL.
+    if not (str(group_id or "").strip() and str(bot_id or "").strip() and str(user_id or "").strip()):
+        try:
+            from jiuwenswarm.enterprise import is_enterprise
+            from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+
+            if is_enterprise():
+                bound_group, bound_bot, bound_user = TenantContext.current_triple()
+                group_id = str(group_id or "").strip() or bound_group
+                bot_id = str(bot_id or "").strip() or bound_bot
+                user_id = str(user_id or "").strip() or bound_user
+        except Exception:  # noqa: BLE001 — identity enrichment must not break signing
+            logger.warning(
+                "[WebFileDownload] 下载 URL 路由三元组补齐失败，URL 将缺少 group/bot/user",
+                exc_info=True,
+            )
 
     return {
         "name": Path(file_name).name,
         "size": asset.size_bytes,
         "mime_type": mime_type,
-        "download_url": manager.generate_download_url(token, user_id),
+        "download_url": manager.generate_download_url(
+            token, user_id, group_id=group_id, bot_id=bot_id
+        ),
         "download_token": token,
     }

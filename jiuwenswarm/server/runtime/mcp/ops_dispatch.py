@@ -24,6 +24,7 @@ MCP_PLAZA_METHODS: frozenset[ReqMethod] = frozenset(
         ReqMethod.MCP_SAVE_CREDENTIALS,
         ReqMethod.MCP_REGISTER_CUSTOM,
         ReqMethod.MCP_DELETE_CUSTOM,
+        ReqMethod.MCP_IMPORT_LOCAL,
     }
 )
 
@@ -68,7 +69,11 @@ async def execute_mcp_method(
             services, params, metadata=metadata, manager=manager
         )
     if method == ReqMethod.MCP_UNINSTALL:
-        return await marketplace_ops.execute_uninstall(services, params)
+        return await marketplace_ops.execute_uninstall(
+            services, params, request=request
+        )
+    if method == ReqMethod.MCP_IMPORT_LOCAL:
+        return await marketplace_ops.execute_import_local(params)
 
     params_only: dict[ReqMethod, _Op] = {
         ReqMethod.MCP_CANCEL_CONNECT: connection_ops.execute_cancel_connect,

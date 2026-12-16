@@ -135,12 +135,8 @@ async def test_upload_chunk_concurrent_same_name_does_not_clobber(
         workspace_file_adapter as module,
     )
 
-    monkeypatch.setattr(module, "get_user_workspace_dir", lambda: tmp_path.resolve())
-    monkeypatch.setattr(
-        module,
-        "is_path_within_user_dirs",
-        lambda path: Path(path).is_relative_to(tmp_path.resolve()),
-    )
+    monkeypatch.setattr(module, "get_user_workspace_dir", lambda: tmp_path)
+    monkeypatch.setattr(module, "is_path_within_user_dirs", lambda path: Path(path).is_relative_to(tmp_path))
     adapter = WorkspaceFileAdapter()
 
     def _first_chunk(index: int):
@@ -161,9 +157,7 @@ async def test_upload_chunk_concurrent_same_name_does_not_clobber(
     with ThreadPoolExecutor(max_workers=8) as pool:
         responses = list(pool.map(_first_chunk, range(16)))
 
-    assert all(resp.ok for resp in responses), [
-        resp.payload for resp in responses if not resp.ok
-    ]
+    assert all(resp.ok for resp in responses)
     paths = [Path(resp.payload["path"]) for resp in responses]
     assert len(set(paths)) == 16
     assert {path.read_bytes() for path in paths} == {
@@ -322,7 +316,7 @@ def patched_sessions(monkeypatch: pytest.MonkeyPatch):
     def _patch(sessions, total):
         monkeypatch.setattr(
             "jiuwenswarm.server.control.repositories.session_repository.get_all_sessions_metadata",
-            lambda limit=20, offset=0: (sessions, total),
+            lambda limit=20, offset=0, channel_id=None: (sessions, total),
         )
         return sessions, total
 
@@ -1181,6 +1175,10 @@ class TestWorkspaceFileAdapter:
 
 
 class TestMemoryAdapter:
+    @pytest.fixture(autouse=True)
+    def native_memory(self, monkeypatch):
+        monkeypatch.setattr("jiuwenswarm.common.memory_config.get_builtin_memory_provider", lambda config: "native")
+
     async def test_list_uses_agentserver_workspace(self, monkeypatch, tmp_path) -> None:
         captured: dict[str, object] = {}
 

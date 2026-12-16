@@ -652,18 +652,23 @@ def _dispatch() -> int | None:
 
         install_external_cli_runtime_from_artifacts(cli_agent, artifact_directory)
         return 0
-    if _pop_flag(_DESKTOP_RESET_EXTERNAL_CLI_CONFIG):
-        if len(sys.argv) != 1:
+    # Uninstall-helper flags must stay in sys.argv across the imports below:
+    # the config/utils import-time hook calls is_windows_uninstall_helper()
+    # to skip the data layout migration, and it inspects sys.argv. Popping
+    # the flag first hid it, so uninstaller steps migrated anyway and aborted
+    # on Win11 24H2 untrusted mount points (WinError 448).
+    if _DESKTOP_RESET_EXTERNAL_CLI_CONFIG in sys.argv:
+        if len(sys.argv) != 2:
             raise ValueError("external CLI configuration reset does not accept arguments")
         from jiuwenswarm.common.config import reset_external_cli_agents_in_config
 
         reset_external_cli_agents_in_config()
         return 0
-    if _pop_flag(_DESKTOP_REMOVE_OFFICE_ADDINS):
-        if len(sys.argv) != 1:
+    if _DESKTOP_REMOVE_OFFICE_ADDINS in sys.argv:
+        if len(sys.argv) != 2:
             raise ValueError("office add-in removal does not accept arguments")
         from jiuwenswarm.channels.desktop.office_addins import remove_all
-        from jiuwenswarm.common.utils import get_user_workspace_dir
+        from jiuwenswarm.common.paths import get_user_workspace_dir
 
         return 0 if remove_all(get_user_workspace_dir()) else 1
     if RESTORE_CONFIG_FLAG in sys.argv[1:]:
@@ -695,7 +700,10 @@ def _dispatch() -> int | None:
     if _pop_flag(_DESKTOP_PREPARE_RUNTIME_WORKSPACE):
         # Electron 启动器（无 Python 宿主）用一次性进程完成工作区迁移/补齐，
         # 之后 agent/gateway 通过 JIUWENSWARM_RUNTIME_WORKSPACE_READY=1 跳过。
-        from jiuwenswarm.common.utils import ensure_gateway_config, prepare_runtime_workspace
+        from jiuwenswarm.common.utils import (
+            ensure_gateway_config,
+            prepare_runtime_workspace,
+        )
 
         prepare_runtime_workspace(cleanup_stale_descs=False)
         ensure_gateway_config()

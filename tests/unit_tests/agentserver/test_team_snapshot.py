@@ -527,3 +527,41 @@ async def test_pending_probe_cannot_hide_a_scoped_live_board(broken_getter) -> N
     assert response.payload["members_source"] == "live-scoped"
     assert response.payload["runtime_available"] is True
     assert response.payload["tasks"][0]["task_id"] == "write"
+
+
+@pytest.mark.anyio
+async def test_delivery_snapshot_bounds_ids_and_uses_resolved_team(monkeypatch):
+    from jiuwenswarm.server.handlers.team import resolve_team_snapshot
+    from jiuwenswarm.agents.harness.team.handlers.team_monitor_handler import TeamMonitorHandler
+    live = {"members": [{"member_id": "dev"}], "tasks": [{"task_id": "A"}], "team_id": "team-sess-1"}
+    monkeypatch.setattr("jiuwenswarm.agents.harness.team.get_team_manager",
+                        lambda _: _FakeTeamManager(_FakeMonitorHandler(live)))
+    reader = mock.AsyncMock(return_value=[{"message_id": "m0", "is_read": False, "meta": {}}])
+    monkeypatch.setattr(TeamMonitorHandler, "get_message_delivery_states", reader)
+    snapshot, _, _ = await resolve_team_snapshot(
+        session_id="sess-1", requested_team_name="team-sess-1", channel_id="web",
+        message_ids=[None, "", "m0", "m0"] + [f"m{i}" for i in range(1, 150)],
+    )
+    reader.assert_awaited_once_with("sess-1", "team-sess-1", [f"m{i}" for i in range(100)])
+    assert snapshot["message_deliveries"][0]["is_read"] is False
+
+
+@pytest.mark.anyio
+async def test_delivery_metadata_isolated_per_row_and_old_core_does_not_scan(monkeypatch):
+    from types import SimpleNamespace
+    from jiuwenswarm.agents.harness.team.handlers import team_monitor_handler as module
+
+    dao = SimpleNamespace(get_delivery_states=mock.AsyncMock(return_value=[
+        {"message_id": "broken", "meta": "{bad"},
+        {"message_id": "valid", "meta": '{"private_delivery_mode":"follow_up"}'},
+        {"message_id": "array", "meta": "[]"},
+    ]))
+    db = SimpleNamespace(initialize=mock.AsyncMock(), message=dao)
+    monkeypatch.setattr(module, "_open_team_runtime_db", lambda: db)
+    rows = await module.TeamMonitorHandler.get_message_delivery_states("sess-1", "team-sess-1", ["broken", "valid", "array"])
+    assert rows[0]["meta"] == {}
+    assert rows[1]["meta"]["private_delivery_mode"] == "follow_up"
+    assert rows[2]["meta"] == {}
+    db.message = SimpleNamespace(get_message=mock.AsyncMock())
+    assert await module.TeamMonitorHandler.get_message_delivery_states("sess-1", "team-sess-1", ["valid"]) == []
+    db.message.get_message.assert_not_awaited()

@@ -90,3 +90,69 @@ PyPI 原锁定的 JiuwenMemory 0.2.1 没有 Code 场景参数和工具，改为�
 本项定向回归 17 项通过。实际浏览器链路验证全局默认模型热更新、显式模型不被覆盖、
 恢复继承；真实模型驱动的记忆工具验证上游服务拒绝时返回安全错误，恢复后返回
 `Fact stored`，并核对文档落盘。未进行桌面打包验证。
+
+## 2026-12-14：Local 自动连接与启动修复
+
+本次续写内置插件的连接和默认模型继承决策。按明确开发需求实现首次 Local 接入，
+不新增独立设计；当前契约见 [S_04](../specs/jiuwenswarm/server/runtime/agent_adapter/S_04_coding-document-memory.md#local-首次连接与配置修复)。
+早期“安装 ID 缺失只能手工连接”和“默认模型仅同步到托管 HTTP”的限制由本次行为替代；
+会话开关、卸载保留数据和旧 SDK／HTTP 模式继续有效。
+
+采用 JiuwenMemory `4455e918216da24173f9b88f05a33a5b13d17fc6` 的安装、凭据校验与模型更新接口，
+避免另建令牌或安装记录格式。授权仅从宿主 `memory.builtin.jiuwen.allow_capture_all: true`
+读取；新生成的默认配置将该值明确写为 YAML 布尔值 `true`，已有配置的值保持不变。
+连接库不直接写 Swarm 文件，宿主在连接及再次认证成功后
+通过已有配置锁合并连接字段，保持注释、其他设置和令牌存储边界。
+
+新建服务使用记忆目录内的文档根及 hashing 嵌入，避免首次连接依赖外部嵌入服务。
+目录非空而缺少 `service.yaml` 时停止，保留已有数据。初始化的跨进程锁放在目录之外，
+避免锁文件使空目录判断失真。服务故障不会作为凭据失效处理。模型更新复用串行后台队列，
+连接解析、预热 Provider、动态 Work／Code Rail 和 Portal Provider 的文件／服务工作移到线程。
+Core 的同步文件 Rail 工厂保持现有接口。
+
+验证使用 Windows、Python 3.13.9 和上述固定 JiuwenMemory 提交，临时配置及记忆目录。
+新增用例覆盖授权类型和来源、空目录初始化、已有数据保护、配置字段及注释保留、真实安装记录
+与认证门面、凭据修复、服务故障隔离、模型同步和后台线程。尚未使用用户的真实数据或模型服务验收。
+本次记忆模块、全局模型重载、开放配置映射与配置模板回归共 558 项通过，命令为
+`python -m pytest tests/unit_tests/agentserver/memory tests/unit_tests/agentserver/test_agent_reload_model_scope.py tests/unit_tests/test_config_open_ended_maps.py tests/unit_tests/test_config_template_key_coverage.py --no-cov -q`。
+其中新增 42 项单元场景。既有 TUI 身份测试将路径断言改用 `as_posix()`，修复 Windows 路径分隔符导致的测试失败。
+
+`tests/integration/test_local_memory_bootstrap.py` 的真实 Local 服务测试 1 项通过：空目录首次
+初始化、安装与配置生成、认证、未授权时拒绝替换失效令牌、获授权后修复同一安装、既有数据保留，
+以及首次和后续模型同步均通过。服务在测试进程内运行并显式关闭，模型只使用合成地址和凭据，
+没有向外部模型发送内容；独立检查 `service.yaml` 中不含明文模型密钥。
+
+`uv lock --check --offline` 通过。全仓文档索引只读检查受既有
+`F_20261209_1122_mcp-api-v2.md` 的空 `designs` 缺少 `design_note` 阻塞；未扩大修改该文档。
+
+最终复查将后台更新保存为配置副本，避免排队后被调用方改写；启动日志仅显示固定的 Local
+连接诊断，其他异常保留类型，避免泄露上游错误内容。修改后 Local 单元、默认模型同步及真实
+Local 启动集成定向重验共 51 项通过；`git diff --check` 和暂存区差异检查均通过。
+
+### 2026-12-14：Local 写入统一使用服务默认模型
+
+来源提交移除 Local `sync_turn` 内的逐会话模型解析及 `request_model` 注入，删除无其他调用方的
+`session_memory_model`；本分支已满足该行为，保留 Work／Code／Team 的对应回归测试。
+记忆提取模型由 Local 服务配置决定，避免每回合重复解析聊天模型和传递凭据。
+合并 provider 首次成功初始化后的默认模型同步，以及 `AgentManager.reload_agents_config`
+在模型配置变化时安排的同步；两者复用本分支既有的串行后台更新队列和当前安装的 `update_model_defaults`。
+Portal 覆盖优先级沿用 Memory 自身配置机制。
+
+来源提交的验证记录：Windows、Python 3.13.9，项目 `.venv`，运行 `python -m pytest --no-cov
+tests/unit_tests/agentserver/memory/test_default_model_sync.py
+tests/unit_tests/agentserver/test_agent_reload_model_scope.py -q -o log_cli=false`，28 项通过。
+新增覆盖 Work/Code/Team Local 写入不解析或附加会话模型、首次初始化后更新默认值、重复初始化
+不重复安排、无会话时模型配置变更更新默认值、权限配置变化不触发更新。
+Local provider 的底层初始化与服务通信使用替身，未启动用户 Local 服务，未验证安装包或真实模型写入。
+
+本次 cherry-pick 冲突合并将首次索引修复接入 `local_connection.py` 的授权后初始化入口，
+默认关闭向量索引，并移除 SQLite 索引的嵌入器注入，保留已有服务的设置。继续遵守
+目录必须完全为空的约束，包含空的 `data/`、`installs/` 或 `run/` 也拒绝自动初始化，
+不导入来源分支的重复连接／配置补全实现及空骨架重试规则。发行包收集 Local 模块和
+`service_template.yaml`，校验器验证能够渲染配置，测试中不启动用户的 Local 服务。
+
+冲突合并后，Windows、Python 3.13.9、项目 `.venv` 定向验证共 150 项通过：
+`test_local_connection.py`、`test_default_model_sync.py`、`test_bundled_memory_plugin.py`、
+`test_agent_reload_model_scope.py` 及 `tests/unit_tests/scripts/test_memory_bundle.py`，
+使用 `--no-cov -q --tb=short -o log_cli=false`。测试使用隔离目录和认证／Provider 替身，
+未执行真实 Local 服务启动或完整 PyInstaller 打包。

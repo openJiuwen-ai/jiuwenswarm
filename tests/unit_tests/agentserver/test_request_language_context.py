@@ -125,3 +125,36 @@ async def test_cron_envelope_keeps_configured_preference(facade, monkeypatch):
     rendered = turn.render()
     envelope = json.loads(rendered[rendered.index('{"'):])
     assert envelope["preferred_response_language"] == "zh"
+
+
+def test_app_role_turn_carries_explicit_envelope(facade, monkeypatch):
+    """app_role 提前构造的 UserTurn：显式语言进信封，language 仍跟 session_language。"""
+    monkeypatch.setattr(edition, "is_enterprise", lambda: False)
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
+        lambda _session_id, enable_writeback=True: {
+            "execution_profile": "app_role",
+            "role_instructions": "You are the village chief.",
+            "session_language": "en",
+        },
+    )
+    request = AgentRequest(
+        request_id="app-role-lang",
+        session_id="app-role-lang",
+        channel_id="web",
+        req_method=ReqMethod.CHAT_SEND,
+        params={
+            "query": "Please answer in English.",
+            "content": "Please answer in English.",
+            "mode": "agent.work.normal",
+            "preferred_response_language": "zh",
+        },
+    )
+    _inputs, _memory, turn = facade._build_inputs(request, render_prompt=False)
+    # lead-in / catalog 跟会话锁；显式 zh 只进信封（R2 / resolve_turn_language_state）
+    assert turn.language == "en"
+    assert turn.envelope_response_language == "zh"
+    rendered = turn.render()
+    envelope = json.loads(rendered[rendered.index('{"'):])
+    assert envelope["preferred_response_language"] == "zh"
+    assert rendered.startswith("You receive a new message")

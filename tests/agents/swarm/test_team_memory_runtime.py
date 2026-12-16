@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from jiuwenswarm.agents.harness.common.memory.document_runtime_holder import DocumentRuntimeHolder
+from jiuwenswarm.common import paths
 
 
 @pytest.fixture
@@ -718,10 +719,9 @@ async def test_shared_sdk_video_imports_later_sessions(tmp_path, monkeypatch, fi
     from jiuwen_memory.storage.watchdog_impl.local_watchdog import LocalWatchdog
     from jiuwenswarm.agents.harness.common.memory import document_runtime_holder as pool
     from jiuwenswarm.agents.harness.common.memory import jiuwen_rail_builder as builder
-    from jiuwenswarm.common import utils
 
     sessions, documents = tmp_path / "sessions", tmp_path / "documents"
-    monkeypatch.setattr(utils, "get_agent_sessions_dir", lambda: sessions)
+    monkeypatch.setattr(paths, "get_agent_sessions_dir", lambda: sessions)
     monkeypatch.setattr(builder, "get_embed_config", lambda: {})
     for name in ("JIUWEN_MEMORY_VIDEO_ROOTS", "VIDEO_ENABLED", "AUDIO_ENABLED"):
         monkeypatch.delenv(name, raising=False)

@@ -36,6 +36,7 @@ from jiuwenswarm.common.config import (
     _normalize_legacy_model_nulls,
     _parse_custom_headers,
     _recover_existing_model_fields,
+    coerce_config_bool,
     get_config,
     get_config_raw,
     get_available_models,
@@ -868,7 +869,7 @@ async def config_validate_model_handler(
 
     verify_ssl: bool | None = None
     if "verify_ssl" in params:
-        verify_ssl = bool(params.get("verify_ssl"))
+        verify_ssl = coerce_config_bool(params.get("verify_ssl"), False)
     # 探测以持久化条目为基线：custom_headers / ssl_cert 等配置页未暴露的
     # write-only 字段随条目进入探测请求，与保存后的对话路径同口径。
     persisted_mcc = resolve_persisted_mcc_for_validate(model)

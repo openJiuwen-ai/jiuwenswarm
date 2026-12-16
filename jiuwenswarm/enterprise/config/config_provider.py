@@ -171,13 +171,15 @@ def _merge_swarmflow_policy(config_base: dict, policy: dict) -> dict:
     return merged
 
 
-def _apply_enterprise_policy(base: dict, loaded: Any, *, bind_request_credentials: bool = True) -> dict:
+def _apply_enterprise_policy(base: dict, loaded: Any) -> dict:
     from jiuwenswarm.agents.harness.common.memory.config import (
         merge_memory_config_into_config,
     )
-    from jiuwenswarm.common.mcp_dynamic_token_patch import apply_dispatched_credentials
     from jiuwenswarm.enterprise.config.effective.apply_a2ui_config import (
         apply_enterprise_a2ui_config_to_config,
+    )
+    from jiuwenswarm.enterprise.config.effective.apply_recommendation_config import (
+        apply_enterprise_recommendation_config_to_config,
     )
     from jiuwenswarm.enterprise.config.effective.apply_advanced_config import (
         apply_enterprise_advanced_config_to_config,
@@ -202,8 +204,8 @@ def _apply_enterprise_policy(base: dict, loaded: Any, *, bind_request_credential
     merged, _ = apply_enterprise_advanced_config_to_config(merged, loaded)
     # a2ui 模板 → config.a2ui；无启用模板 fail closed（enabled=false）
     merged, _ = apply_enterprise_a2ui_config_to_config(merged, loaded)
-    if bind_request_credentials:
-        apply_dispatched_credentials(loaded)
+    # recommendation 模板 → config.recommendation；无启用模板 fail closed
+    merged, _ = apply_enterprise_recommendation_config_to_config(merged, loaded)
     # expert_package_template.swarmflow → config.modes.team.jiuwen_team.swarmflow.*
     swarmflow_policy = getattr(loaded, "swarmflow", None)
     if isinstance(swarmflow_policy, dict) and swarmflow_policy:
@@ -258,7 +260,7 @@ class DefaultConfigProvider:
             else ctx.cached_policy
         )
         return AgentConfigResult(
-            config=_apply_enterprise_policy(base, loaded, bind_request_credentials=ctx.request is not None),
+            config=_apply_enterprise_policy(base, loaded),
             policy=loaded,
         )
 
@@ -295,11 +297,6 @@ async def resolve_agent_config(
     routing: dict | None = None,
     cached_policy: Any = None,
 ) -> AgentConfigResult:
-    if request is not None:
-        from jiuwenswarm.common.mcp_dynamic_token_patch import apply_dispatched_credentials
-
-        # A failed or skipped lookup must not inherit the caller's previous registration.
-        apply_dispatched_credentials(None)
     if routing is None and request is not None:
         from jiuwenswarm.common.request_identity import web_routing_identity
 

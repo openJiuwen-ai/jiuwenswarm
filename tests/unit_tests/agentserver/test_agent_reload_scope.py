@@ -1395,7 +1395,7 @@ async def test_goal_get_does_not_apply_pending_session_reload(monkeypatch):
     goal_manager.peek.return_value = None
     monkeypatch.setattr(child, "_get_goal_manager", lambda: goal_manager)
     monkeypatch.setattr(child, "reload_agent_config", AsyncMock())
-    monkeypatch.setattr(parent, "_evict_idle_session_adapters", AsyncMock())
+    monkeypatch.setattr(parent, "_schedule_idle_session_eviction", MagicMock())
     parent._session_adapters["session-a"] = child
     parent._mark_session_adapters_stale_for_reload({}, {"FREE_SEARCH_BING_ENABLED": "true"})
 

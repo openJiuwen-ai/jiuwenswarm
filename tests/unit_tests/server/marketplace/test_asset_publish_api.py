@@ -526,7 +526,7 @@ def test_skill_resolver_rejects_symlink(tmp_path, monkeypatch):
     package = tmp_path / "package"
     package.mkdir()
     (package / "SKILL.md").write_text("---\nname: demo\n---\n", encoding="utf-8")
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_agent_skills_dir", lambda: skills)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_agent_skills_dir", lambda: skills)
     try:
         (skills / "demo").symlink_to(package, target_is_directory=True)
     except OSError as exc:
@@ -739,5 +739,48 @@ async def test_pack_describe_retains_local_defaults_when_identity_check_fails(tm
         for method in ("records", "prepare", "commit", "status"):
             with pytest.raises(PublishAPIError, match=code):
                 await server.call(method, request, gateway_user="u")
+    finally:
+        await server.close()
+
+
+@pytest.mark.asyncio
+async def test_keycloak_draft_and_records_belong_to_the_authenticated_owner(api):
+    legacy, publisher, root = api
+    server = AssetPublishAPI(
+        root / "state", publisher=publisher, resolver=legacy._resolver,
+        hub_url="https://hub.example.com", auth_mode="keycloak",
+    )
+    owner = "d3284f84-95c3-4388-a29e-d74ec86163b8"
+    other = "527838d9-ca2c-4744-9ae4-7966dcab8d09"
+    ref = {"kind": "skill", "local_id": "demo"}
+    try:
+        with pytest.raises(PublishAPIError, match="AUTH_REQUIRED"):
+            await server.call("describe", ref, gateway_user=owner)
+        draft = await server.call(
+            "prepare",
+            {**ref, "metadata": {"asset_name": "demo", "version": "1.0.0", "description": "Demo"}},
+            gateway_user="route", iam_owner=owner,
+        )
+        assert draft["can_submit"]
+        commit = {
+            "draft_id": draft["draft_id"], "request_id": "keycloak-request",
+            "auth": {"oauth_provider": "keycloak", "access_token": "synthetic-keycloak-token"},
+        }
+        with pytest.raises(PublishAPIError):
+            await server.call("commit", commit, gateway_user="route", iam_owner=other)
+        operation = await server.call("commit", commit, gateway_user="route", iam_owner=owner)
+        await server.service.wait_idle()
+        assert (await server.call(
+            "status", {"operation_id": operation["operation_id"]}, gateway_user="route", iam_owner=owner,
+        ))["execution_status"] == "completed"
+        assert (await server.call("records", ref, gateway_user="route", iam_owner=other))["records"] == []
+        assert (await server.call("records", ref, gateway_user="route", iam_owner=owner))["records"]
+        assert await server.call("local_status", ref, gateway_user="route", iam_owner=owner) == {
+            "state": "pending",
+        }
+        assert await server.call("local_status", ref, gateway_user="route", iam_owner=other) == {
+            "state": "unknown",
+        }
+        assert publisher.calls == 1
     finally:
         await server.close()

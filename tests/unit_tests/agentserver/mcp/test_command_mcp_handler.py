@@ -178,13 +178,24 @@ class TestHandleMcpList:
             cache_mode: str | None = None,
             refresh: bool = False,
             query: str = "",
+            category_id: str = "",
+            order_by: str = "",
+            desc: bool = True,
             source_id: str | None = None,
             metadata: Any = None,
             manager: Any = None,
             request: Any = None,
         ) -> list[dict[str, Any]]:
             del source_id, metadata, manager, request
-            captured.update(filter=filter, cache_mode=cache_mode, refresh=refresh, query=query)
+            captured.update(
+                filter=filter,
+                cache_mode=cache_mode,
+                refresh=refresh,
+                query=query,
+                category_id=category_id,
+                order_by=order_by,
+                desc=desc,
+            )
             return [{"name": "github", "connection_state": "disconnected"}]
 
         # 显式 local → 透传 local
@@ -210,6 +221,9 @@ class TestHandleMcpList:
             "cache_mode": "prefer_cache",
             "refresh": True,
             "query": "github",
+            "category_id": "",
+            "order_by": "",
+            "desc": True,
         }
 
         # 无 filter → handler 传 None，由 marketplace 按版本人设默认
@@ -228,6 +242,9 @@ class TestHandleMcpList:
             "cache_mode": None,
             "refresh": False,
             "query": "",
+            "category_id": "",
+            "order_by": "",
+            "desc": True,
         }
 
         # 非法值原样透传，由 marketplace 校验/兜底
@@ -246,6 +263,9 @@ class TestHandleMcpList:
             "cache_mode": None,
             "refresh": False,
             "query": "",
+            "category_id": "",
+            "order_by": "",
+            "desc": True,
         }
 
 
@@ -329,6 +349,47 @@ class TestHandleMcpShow:
         body_details = (wire.get("body") or {}).get("details", {})
         assert body_details.get("type") == "bad_request"
         assert body_details.get("code") == "MCP_BAD_REQUEST"
+
+    @pytest.mark.anyio
+    async def test_show_overlong_name_returns_bad_request(self) -> None:
+        """mcp.show with an over-long name -> bad_request, no path lookup."""
+        server = SimpleNamespace()
+        ws = _FakeWS()
+        request = _make_request(
+            req_method=ReqMethod.MCP_SHOW, params={"name": "x" * 1010}
+        )
+        send_lock = asyncio.Lock()
+
+        await _call(server, "handle_mcp_show", ws, request, send_lock)
+
+        assert len(ws.sent) == 1
+        wire = json.loads(ws.sent[0])
+        body_details = (wire.get("body") or {}).get("details", {})
+        assert body_details.get("type") == "bad_request"
+        assert body_details.get("code") == "MCP_BAD_REQUEST"
+        assert "250 bytes" in body_details.get("error", "")
+
+
+class TestHandleMcpWaitAuth:
+    """mcp.wait_auth: held-open OAuth poll."""
+
+    @pytest.mark.anyio
+    async def test_wait_auth_overlong_name_returns_bad_request(self) -> None:
+        """An over-long name fails before any package/credential lookup."""
+        server = SimpleNamespace()
+        ws = _FakeWS()
+        request = _make_request(
+            req_method=ReqMethod.MCP_WAIT_AUTH, params={"name": "x" * 1010}
+        )
+
+        await _call(server, "handle_mcp_wait_auth", ws, request, asyncio.Lock())
+
+        assert len(ws.sent) == 1
+        wire = json.loads(ws.sent[0])
+        body_details = (wire.get("body") or {}).get("details", {})
+        assert body_details.get("type") == "bad_request"
+        assert body_details.get("code") == "MCP_BAD_REQUEST"
+        assert "250 bytes" in body_details.get("error", "")
 
 
 class TestHandleMcpInstall:
@@ -491,7 +552,15 @@ class TestHandleMcpUninstall:
 
         payload = _extract_payload(json.loads(ws.sent[0]))
         assert payload["type"] == "uninstalled"
-        assert payload["item"]["removed"] is True
+        assert payload["applied"] is True
+        assert payload["results"] == [
+            {
+                "id": "mcp-asset-uuid",
+                "package_name": "hub-mcp",
+                "source": "hub",
+                "ok": True,
+            }
+        ]
 
     @pytest.mark.anyio
     async def test_uninstall_applies_runtime_removal_clears_credentials_and_refreshes_skills(
@@ -562,8 +631,11 @@ class TestHandleMcpUninstall:
 
         payload = _extract_payload(json.loads(ws.sent[0]))
         assert payload["type"] == "uninstalled"
-        assert payload["applied"] is False
-        assert payload["error"] == "runtime remove failed"
+        assert payload["applied"] is True
+        result = payload["results"][0]
+        assert result["ok"] is True
+        assert result["applied"] is False
+        assert result["error"] == "runtime remove failed"
         assert cleared == ["hub-mcp"]
         assert refreshed == [True]
 
@@ -640,8 +712,12 @@ class TestHandleMcpUninstall:
             )
 
         payload = _extract_payload(json.loads(ws.sent[0]))
-        assert payload["type"] == "uninstall_failed"
-        assert payload["code"] == "MCP_NOT_FOUND"
+        assert payload["type"] == "uninstalled"
+        assert payload["applied"] is False
+        result = payload["results"][0]
+        assert result["id"] == "unknown"
+        assert result["ok"] is False
+        assert result["code"] == "MCP_NOT_FOUND"
 
 
 
@@ -853,6 +929,30 @@ class TestHandleMcpConnect:
         assert payload["code"] == "MCP_AUTH_REJECTED"
         assert payload["error"] == "Authentication rejected by the server; check the token"
         assert rolled_back == [("qcc", {"wipe_credentials": True})]
+
+    @pytest.mark.anyio
+    async def test_connect_missing_mcp_error_keeps_bare_message(self) -> None:
+        """str(KeyError) adds a quote layer; the payload must carry the bare
+        message so the frontend's `^mcp .* not found` mapping matches (#8103)."""
+        server = SimpleNamespace()
+
+        class _AM:
+            async def probe_mcp_live_connection(self_inner, name):
+                return True, ""
+
+        server._agent_manager = _AM()
+        server._mask_sensitive_fields = lambda item: item
+        ws = _FakeWS()
+        request = _make_request(req_method=ReqMethod.MCP_CONNECT, params={"name": "gone"})
+        with patch(
+            "jiuwenswarm.server.runtime.mcp.registry.connect_mcp",
+            side_effect=KeyError("mcp 'gone' not found"),
+        ):
+            await _call(server, "handle_mcp_connect", ws, request, asyncio.Lock())
+        payload = _extract_payload(json.loads(ws.sent[0]))
+        assert payload["type"] == "connect_failed"
+        assert payload["code"] == "MCP_NOT_FOUND"
+        assert payload["error"] == "mcp 'gone' not found"
 
     @pytest.mark.anyio
     async def test_connect_remote_reachable_proceeds_to_connected(self) -> None:

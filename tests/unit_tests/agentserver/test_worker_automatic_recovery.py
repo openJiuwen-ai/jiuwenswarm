@@ -571,3 +571,80 @@ async def test_invalid_retirement_record_allows_reattach_but_blocks_spawn(monkey
         await first.stop()
         await second.stop(terminate_worker=True)
         await third.stop()
+
+
+@pytest.mark.asyncio
+async def test_startup_wedge_disarmed_by_ready_and_failed():
+    import time
+
+    supervisor = RuntimeSupervisor(Readiness())
+    try:
+        started = time.monotonic()
+        supervisor._startup_ready_started = started
+        assert not await supervisor._classify_startup_wedge(started + 1)
+        supervisor._startup_ready_started = started - 601
+        assert await supervisor._classify_startup_wedge(time.monotonic())
+        assert supervisor._unhealthy_reason == "runtime worker startup not ready"
+        supervisor._worker_reached_ready = True
+        supervisor._startup_ready_started = started - 601
+        assert not await supervisor._classify_startup_wedge(time.monotonic())
+        supervisor._fatal = True
+        assert not await supervisor._classify_startup_wedge(time.monotonic())
+        supervisor._fatal = False
+        # An explicit FAILED frame answers the startup budget and disarms it.
+        supervisor._startup_ready_started = time.monotonic()
+        supervisor._apply_readiness({"state": "FAILED", "reason": "runtime load failed"})
+        assert supervisor._startup_ready_started is None
+    finally:
+        await supervisor.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ipc_mode", ["resident", "front_loopback"])
+async def test_silently_wedged_worker_is_replaced_and_budget_exhausts_to_failed(
+    monkeypatch, tmp_path, ipc_dir, ipc_mode,
+):
+    """A Worker that never reports readiness is replaced by the startup watchdog.
+
+    The stub answers HELLO and heartbeats but delays AGENT_READY beyond the
+    shrunken budget, so only the startup wedge check can retire it. The
+    replacement is evidenced by stable lifecycle events — a second spawn plus
+    the wedge diagnostic — and an exhausted restart budget converges readiness
+    to FAILED.
+    """
+    monkeypatch.setenv("JIUWEN_HARMONY_RUNTIME", "1")
+    monkeypatch.setenv("JIUWENSWARM_RUNTIME_IPC", ipc_mode)
+    monkeypatch.setenv("JIUWENSWARM_HOME", str(tmp_path))
+    monkeypatch.setenv("JIUWENSWARM_IDENTITY_CACHE_DIR", str(tmp_path / "identity"))
+    monkeypatch.setattr(module, "_WATCHDOG_INTERVAL", .1)
+    monkeypatch.setattr(module, "_WORKER_STARTUP_READY_WARN", .3)
+    monkeypatch.setattr(module, "_WORKER_STARTUP_READY_RESTART", .8)
+    monkeypatch.setattr(module, "_RECOVERY_BACKOFF_INITIAL", 3600)
+    spawns = []
+    original_spawn = WorkerProcess.spawn
+
+    async def counting_spawn(process):
+        spawns.append(process)
+        await original_spawn(process)
+
+    monkeypatch.setattr(WorkerProcess, "spawn", counting_spawn)
+    diagnostics = []
+    original_diagnostics = RuntimeSupervisor._log_diagnostics
+
+    def recording_diagnostics(self, reason):
+        diagnostics.append(reason)
+        original_diagnostics(self, reason)
+
+    monkeypatch.setattr(RuntimeSupervisor, "_log_diagnostics", recording_diagnostics)
+    readiness = Readiness()
+    supervisor = RuntimeSupervisor(readiness, stub=True, stub_ready_delay=30,
+        socket_path=str(ipc_dir / "runtime.pipe"), max_restarts=1, connect_timeout=10)
+    try:
+        await asyncio.wait_for(supervisor.run_until_ipc_ready(), 15)
+        async with asyncio.timeout(30):
+            while readiness.state is not ReadinessState.FAILED:
+                await asyncio.sleep(.02)
+        assert len(spawns) >= 2
+        assert "worker startup not ready" in diagnostics
+    finally:
+        await supervisor.stop(terminate_worker=True)

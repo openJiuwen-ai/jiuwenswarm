@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Same-origin browser transport for the personal managed Memory Portal."""
+"""Same-origin browser transport for the personal Memory Portal."""
 
 from __future__ import annotations
 
@@ -29,6 +29,10 @@ _RESPONSE_HEADERS = frozenset({"content-type", "content-disposition", "content-e
 
 def is_portal_page(path: str) -> bool:
     return path in {"/portal", "/portal/"}
+
+
+def _has_dot_segment(path: str) -> bool:
+    return any(segment in {".", ".."} for segment in path.split("/"))
 
 
 def _request_headers(handler: _SpaStaticHandler, port: int) -> dict[str, str]:
@@ -122,12 +126,16 @@ def dispatch_portal_proxy(handler: _SpaStaticHandler, *, same_origin: bool) -> b
         return False
     # Close rejected requests too: their bodies may not have been consumed.
     handler.close_connection = True
+    # Reject dot segments before an HTTP client can normalize them into a different route.
+    if _has_dot_segment(path):
+        _error(handler, 404, "not_found", "Portal route not found")
+        return True
     if not same_origin:
         _error(handler, 403, "forbidden", "Portal requests must use the Swarm page origin")
         return True
     if handler.portal_access_denied():
         return True
-    asset = re.fullmatch(r"/portal/assets/[a-zA-Z0-9_.-]+", path)
+    asset = re.fullmatch(r"/portal/(?:assets/)?[a-zA-Z0-9_.-]+", path)
     api = re.fullmatch(r"/v1/[a-z_]+", path)
     is_read = is_portal_page(path) or asset is not None
     is_write = path == "/portal/api/bootstrap" or api is not None
@@ -139,7 +147,7 @@ def dispatch_portal_proxy(handler: _SpaStaticHandler, *, same_origin: bool) -> b
         return True
     port = read_portal_port()
     if port is None:
-        _error(handler, 503, "portal_unavailable", "Managed Memory Portal is not running")
+        _error(handler, 503, "portal_unavailable", "Memory Portal is not running")
         return True
     _forward(handler, port, handler.path, API_TIMEOUT if api else PAGE_TIMEOUT)
     return True

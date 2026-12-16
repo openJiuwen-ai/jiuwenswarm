@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 import contextvars as _contextvars
 from openjiuwen.core.foundation.tool.tool import tool
-from jiuwenswarm.common.utils import logger
+from jiuwenswarm.common.paths import logger
 
 
 _global_workspace_dir: str = "."

@@ -10,6 +10,7 @@ import {
   insertMention,
   isPreviewableMention,
   mentionOptions,
+  revealMentionOption,
   stripMentionAppendix,
   withMentionAppendix,
 } from '../node_modules/.cache/designer-mentions/designerMentions.js';
@@ -84,6 +85,35 @@ test('the leader appendix maps labels to node ids and is stripped for display', 
   assert.ok(withMentionAppendix('@Scene 1 换成夜景', graph).includes('output=(not generated yet)'));
 });
 
+test('keyboard selection reveals clipped mentions at either end of the menu', () => {
+  const menu = {
+    clientTop: 1,
+    clientHeight: 258,
+    scrollTop: 0,
+    getBoundingClientRect: () => ({ top: 20 }),
+    children: {
+      item(index) {
+        if (index < 0 || index >= 8) return null;
+        const top = 21 + 4 + index * 40 - menu.scrollTop;
+        return { getBoundingClientRect: () => ({ top, bottom: top + 40 }) };
+      },
+    },
+  };
+
+  revealMentionOption(menu, 5);
+  assert.equal(menu.scrollTop, 0, 'already visible');
+  revealMentionOption(menu, 6);
+  assert.equal(menu.scrollTop, 26, 'reveal the clipped part of the next row');
+  revealMentionOption(menu, 7);
+  assert.equal(menu.scrollTop, 66, 'show the last row');
+  revealMentionOption(menu, 0);
+  assert.equal(menu.scrollTop, 4, 'wrap to the first row');
+  revealMentionOption(menu, 7);
+  assert.equal(menu.scrollTop, 66, 'wrap backwards to the last row');
+  revealMentionOption(menu, 8);
+  assert.equal(menu.scrollTop, 66, 'a missing option does not move the menu');
+});
+
 test('detectMentionQuery keeps the menu open across spaces inside a label', () => {
   const options = mentionOptions(graph);
   assert.deepEqual(detectMentionQuery('@Clip 1', 7, options), { start: 0, query: 'Clip 1' }, 'label prefix with a space');
@@ -98,4 +128,37 @@ test('detectMentionQuery keeps the menu open across spaces inside a label', () =
   assert.equal(detectMentionQuery(justChosen, justChosen.length, options), null, 'closed right after insertion');
   assert.equal(detectMentionQuery('@Nothing here', 13, options), null, 'no label starts with it');
   assert.equal(detectMentionQuery('mail a@b c', 10, options), null, '@ inside a word');
+});
+
+test('a music node referenced with @ keeps its canvas name and maps to its node id', () => {
+  const musicGraph = {
+    ...graph,
+    nodes: [
+      ...graph.nodes.filter((n) => n.id === 'n_brief'),
+      {
+        id: 'n_music',
+        type: 'audio',
+        label: 'BGM: 档案钥匙',
+        output_ref: {
+          kind: 'audio',
+          uri: 'file:///C:/w/designer_music_run_1_n_music.wav',
+          mime_type: 'audio/wav',
+          // Legacy runs stored the internal file name in the output label.
+          label: 'designer_music_run_1_n_music.wav',
+        },
+      },
+    ],
+  };
+  const options = mentionOptions(musicGraph);
+  const music = options.find((o) => o.nodeId === 'n_music');
+  assert.equal(music?.label, 'BGM: 档案钥匙');
+  assert.deepEqual(filterMentionOptions(options, 'bgm').map((o) => o.nodeId), ['n_music']);
+
+  const text = '@BGM: 档案钥匙 换成钢琴版';
+  const mentioned = collectMentionedNodes(musicGraph, text);
+  assert.deepEqual(mentioned.map((n) => n.nodeId), ['n_music']);
+  assert.equal(isPreviewableMention(mentioned[0]), false, 'audio references have no thumbnail chip');
+  const sent = withMentionAppendix(text, musicGraph);
+  assert.ok(sent.includes('- @BGM: 档案钥匙 → node_id=n_music, type=audio, output=C:/w/designer_music_run_1_n_music.wav'));
+  assert.equal(stripMentionAppendix(sent), text);
 });

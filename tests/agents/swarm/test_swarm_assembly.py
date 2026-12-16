@@ -119,6 +119,18 @@ def test_member_runtime_prompt_rail_binds_request_identity(mode: str) -> None:
     assert rail._mode == mode
 
 
+def test_code_member_runtime_prompt_uses_own_workspace_without_project(tmp_path: Path) -> None:
+    context = SwarmBuildContext(
+        mode="code.team", workspace=SimpleNamespace(root_path=str(tmp_path)),
+    )
+
+    rail = code_rails.build_code_runtime_prompt({}, context)
+
+    assert rail._cwd == str(tmp_path)
+    assert rail._workspace_dir == str(tmp_path)
+    assert rail._project_dir is None
+
+
 def test_team_heartbeat_provider_mounts_new_job_rail_once() -> None:
     service = object()
     context = SwarmBuildContext(
@@ -2325,7 +2337,8 @@ def test_symphony_toolkit_is_leader_only(monkeypatch: pytest.MonkeyPatch) -> Non
 
     class FakeSymphonyToolkit:
         @staticmethod
-        def get_tools(config_base):
+        def get_tools(config_base, *, team_mode: bool = False):
+            assert team_mode is True
             seen_configs.append(config_base)
             return [fake_tool] if config_base["symphony"]["enabled"] else []
 
@@ -3075,6 +3088,57 @@ def test_code_runtime_language_by_mode_and_role() -> None:
     assert code_rails.code_runtime_language(code_team) == "en"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", [registry.CODE_RUNTIME_PROMPT, registry.RUNTIME_PROMPT])
+async def test_team_prompt_keeps_work_private_and_deliverables_shared(tmp_path: Path, provider: str) -> None:
+    from unittest.mock import AsyncMock
+
+    register_swarm_providers()
+    root = tmp_path / "task"
+    outputs = root / "outputs"
+    outputs.mkdir(parents=True)
+    for member in ("leader", "frontend", "qa"):
+        private = tmp_path / member
+        private.mkdir()
+        ctx = SwarmBuildContext(
+            mode="team.code.normal" if provider == registry.CODE_RUNTIME_PROMPT else "team.work.normal",
+            role="leader" if member == "leader" else "teammate", member_name=member,
+            channel="web", session_id="test-team", workspace=SimpleNamespace(root_path=str(private)),
+            task_workspace_root=str(root), team_outputs_dir=str(outputs),
+        )
+        rail = RailSpec(type=provider).build(language="en", context=ctx)
+        dirs = rail._conversation_dirs()
+        assert dirs["has_projectless_task"]
+        assert dirs["runtime_cwd"] == dirs["task_work_dir"] == str(root / "work" / member)
+        assert dirs["task_workspace_root"] == str(root)
+        assert dirs["task_outputs_dir"] == str(outputs)
+        assert rail._workspace_dir == str(private)
+        writer = AsyncMock()
+        rail.attachment_manager = SimpleNamespace(bind_context=lambda _: writer)
+        await rail._refresh_dynamic_attachments(SimpleNamespace(agent=None, session=None, extra={}, context=None))
+        paths = next(call.args[1] for call in writer.add_section.call_args_list if call.args[0] == "runtime.paths")
+        assert f"cwd / work: `{root / 'work' / member}`" in paths
+        assert f"outputs: `{outputs}`" in paths
+        assert str(private) in paths
+
+
+@pytest.mark.parametrize("project", [True, False])
+def test_code_prompt_skips_unbound_task_paths(tmp_path: Path, project: bool) -> None:
+    register_swarm_providers()
+    sdk = tmp_path / "internal"
+    sdk.mkdir()
+    ctx = SwarmBuildContext(
+        mode="team.code.normal", member_name="qa", role="teammate", channel="web",
+        project_dir=str(tmp_path) if project else None, workspace=SimpleNamespace(root_path=str(sdk)),
+        task_workspace_root=str(tmp_path / "unused") if project else None,
+    )
+    rail = RailSpec(type=registry.CODE_RUNTIME_PROMPT).build(language="en", context=ctx)
+    dirs = rail._conversation_dirs()
+    assert dirs["runtime_cwd"] == str(tmp_path if project else sdk)
+    assert not dirs["has_projectless_task"]
+    assert not (tmp_path / "unused").exists()
+
+
 def test_code_runtime_prompt_provider_carries_project_dir(tmp_path: Path) -> None:
     """code.team runtime prompts keep the user's project scope visible."""
     register_swarm_providers()
@@ -3097,6 +3161,26 @@ def test_code_runtime_prompt_provider_carries_project_dir(tmp_path: Path) -> Non
     assert getattr(rail, "_cwd") == str(project_dir)
     assert getattr(rail, "_mode") == "code.team"
     assert getattr(rail, "_session_id") == "sess-code-team-runtime"
+
+
+@pytest.mark.parametrize("role", ["leader", "teammate"])
+@pytest.mark.parametrize("has_additional", [False, True])
+def test_web_code_team_renders_session_roots(tmp_path: Path, role: str, has_additional: bool) -> None:
+    from xml.etree import ElementTree
+
+    register_swarm_providers()
+    primary = str(tmp_path / "primary")
+    additional = [str(tmp_path / "reference")] if has_additional else []
+    ctx = SwarmBuildContext(
+        mode="team.code.normal", role=role, channel="web", project_dir=primary,
+        trusted_dirs=additional, session_id="web-code-roots",
+    )
+    rail = RailSpec(type=registry.CODE_RUNTIME_PROMPT).build(language="en", context=ctx)
+
+    assert rail._has_web_project_roots()
+    env = ElementTree.fromstring(rail._workspace_environment(primary))
+    assert env.findtext("cwd") == primary
+    assert [node.text for node in env.findall("filesystem/workspace_roots/root")] == [primary, *additional]
 
 
 def test_team_plan_approval_provider_builds_only_for_leader() -> None:
@@ -4166,30 +4250,58 @@ def test_jiuwen_team_factory_does_not_fall_back_or_enter_design(monkeypatch, cap
     assert not caplog.records, "disabled Team memory must not warn about coordinates"
 
 
-@pytest.mark.parametrize("capability", ["enable_hitt", "enable_bridge", "external_cli_agents", "native"])
-def test_final_capability_ceiling_selects_smart_without_changing_features(capability):
+@pytest.mark.parametrize("mode", ["team.work.normal", "team.code.normal"])
+@pytest.mark.parametrize("hitt", [True, False])
+@pytest.mark.parametrize("bridge", [True, False])
+@pytest.mark.parametrize("declare_cli", [True, False])
+def test_native_team_smart_preserves_capability_declarations(mode, hitt, bridge, declare_cli):
     from jiuwenswarm.agents.swarm.assembly import supports_native_smart_team
     from openjiuwen.agent_teams.schema.team import ExternalCliAgentSpec
 
     spec = _make_team_spec()
     spec.dispatch_mode = "autonomous"
     spec.spawn_mode = "inprocess"
-    spec.enable_hitt = capability == "enable_hitt"
-    spec.enable_bridge = capability == "enable_bridge"
-    if capability == "external_cli_agents":
-        spec.external_cli_agents = [ExternalCliAgentSpec(cli_agent="codex")]
-    original = (spec.enable_hitt, spec.enable_bridge, list(spec.external_cli_agents))
+    spec.enable_hitt = hitt
+    spec.enable_bridge = bridge
+    declared = [ExternalCliAgentSpec(cli_agent="codex")] if declare_cli else []
+    spec.external_cli_agents = declared
     session = object()
-    enrich_team_spec_for_swarm(spec, session_id="compat", mode="team", channel_id="web",
+    enrich_team_spec_for_swarm(spec, session_id="compat", mode=mode, channel_id="web",
                                smart_permission_session=session)
-    supported = capability == "native"
-    assert supports_native_smart_team(spec) is supported
-    assert (spec.enable_hitt, spec.enable_bridge, spec.external_cli_agents) == original
-    assert (spec.build_context.extras.get("swarm.team_smart_permission_session") is session) is supported
+
+    assert supports_native_smart_team(spec)
+    assert (spec.enable_hitt, spec.enable_bridge, spec.external_cli_agents) == (hitt, bridge, declared)
+    assert spec.build_context.extras["swarm.team_smart_permission_session"] is session
     for member in spec.agents.values():
         assert any(rail.params.get("team_smart") for rail in member.rails
-                   if rail.type == registry.TEAM_PERMISSION) is supported
+                   if rail.type == registry.TEAM_PERMISSION)
     assert not any(rail.params.get("team_smart") for rail in spec.reviewer_agent.rails)
+
+
+@pytest.mark.parametrize("selected", ["jiuwen", "codex"])
+def test_smart_uses_effective_leader_harness(monkeypatch, selected):
+    from openjiuwen.agent_teams.external.cli_agent import backends
+    from openjiuwen.agent_teams.schema.team import ExternalCliAgentSpec
+
+    from jiuwenswarm.common.team_leader_harness import apply_leader_harness
+
+    monkeypatch.setattr(backends, "missing_sdk_requirement", lambda _: None)
+    spec = _make_team_spec()
+    spec.dispatch_mode = "autonomous"
+    spec.spawn_mode = "inprocess"
+    spec.external_cli_agents = [ExternalCliAgentSpec(cli_agent="codex")]
+    spec.leader.cli_agent = "codex" if selected == "jiuwen" else None
+    apply_leader_harness(spec, selected)
+    session = object()
+    enrich_team_spec_for_swarm(
+        spec, session_id="override", mode="team", channel_id="web",
+        smart_permission_session=session,
+    )
+
+    assert spec.leader.cli_agent == (None if selected == "jiuwen" else "codex")
+    assert (spec.build_context.extras.get("swarm.team_smart_permission_session") is session) == (
+        selected == "jiuwen"
+    )
 
 
 def test_final_native_agent_group_installs_smart_on_templates_and_named_members(monkeypatch, tmp_path):

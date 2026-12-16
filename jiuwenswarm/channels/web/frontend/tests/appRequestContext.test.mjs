@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { dedupeSessionMetadataRequest, metadataRequestKey } from '../src/services/sessionMetadataDedup.ts';
+
 import fs from 'node:fs';
 import test from 'node:test';
 import { act, createElement } from 'react';
@@ -25,6 +27,7 @@ const metadataDependencies = [
   'organizationOwnerStateRevision', 'isOrganizationOwnerStopped', 'setOrganizationOwnerStopped',
   'restoreSessionModelSelection', 'normalizeTeamBootstrapMode',
   'resolveRestoredTeamDispatchMode', 'restoredGitIdentity',
+  'dedupeSessionMetadataRequest', 'metadataRequestKey',
 ];
 await build({
   stdin: {

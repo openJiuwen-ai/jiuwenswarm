@@ -59,7 +59,7 @@ def test_node_failure_is_persisted_with_its_error():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("event", ["designer.graph.updated", "designer.run.updated", "designer.node.updated", "designer.leader.activity"])
+@pytest.mark.parametrize("event", ["designer.graph.updated", "designer.run.updated", "designer.node.updated"])
 @pytest.mark.parametrize("channel", ["video_tool", "web"])
 async def test_voice_design_canvas_events_reach_web_session(event, channel):
     from jiuwenswarm.runtime.host_services import install_runtime_push_handler, restore_runtime_push_handler

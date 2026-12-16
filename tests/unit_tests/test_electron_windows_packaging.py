@@ -210,7 +210,7 @@ def test_uninstall_takes_the_office_add_ins_back_out():
         assert 'RunOnceId: "RemoveOfficeAddins"' in uninstall_run
     prepare = electron[electron.index("function PrepareToInstall"):]
     assert "--desktop-remove-office-addins" not in prepare
-    assert "_pop_flag(_DESKTOP_REMOVE_OFFICE_ADDINS)" in entry and "remove_all(get_user_workspace_dir())" in entry
+    assert "_DESKTOP_REMOVE_OFFICE_ADDINS in sys.argv" in entry and "remove_all(get_user_workspace_dir())" in entry
 
 
 @pytest.mark.parametrize("receipt_state", ["ok", "missing", "pending", "failed"])

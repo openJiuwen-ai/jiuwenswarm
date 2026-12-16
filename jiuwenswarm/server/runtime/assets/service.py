@@ -2,7 +2,9 @@
 
 """assets.export / assets.import 业务入口（kind 无关编排层）。
 
-- 导出：适配器定位物料 → 单根打包到受控导出目录 → 签发短效下载 token →
+- 导出：适配器定位物料 → 单根打包到受控导出目录 → 按版签发短效
+  下载信息（个人版路径 token + ``PURPOSE_ASSET_EXPORT``；企业版
+  verified download / E2A，避开 AgentOS ``/home/agentos`` 路径根）→
   返回 ``{download_url, filename, size_bytes, sha256}``；
 - 导入：path 必须来自 ``/file-api/assets/upload-temp`` 的受控暂存 →
   安全解包 → 缺省 kind 时按适配器注册顺序嗅探 → 分发导入 → 返回
@@ -22,6 +24,7 @@ from __future__ import annotations
 import logging
 import shutil
 import tempfile
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -29,12 +32,14 @@ from typing import Any
 from jiuwenswarm.common.file_download_token import (
     PURPOSE_ASSET_EXPORT,
     build_file_download_info,
+    build_verified_asset_download_info,
 )
 from jiuwenswarm.common.safe_archive import (
     ArchiveLimits,
     extract_archive_safely,
     pack_directory_single_root,
 )
+from jiuwenswarm.common.verified_download_assets import get_verified_download_asset_owner
 from jiuwenswarm.server.runtime.assets.contract import (
     AssetKind,
     build_export_filename,
@@ -94,6 +99,73 @@ def _truncate_export_stem(stem: str, budget: int = _MAX_EXPORT_STEM_BYTES) -> st
     return encoded[:budget].decode("utf-8", "ignore")
 
 
+def _build_verified_export_download_info(
+    zip_path: Path,
+    filename: str,
+    *,
+    session_id: str = "",
+    user_id: str = "",
+    expires_in: int = EXPORT_DOWNLOAD_EXPIRES_S,
+) -> dict[str, Any]:
+    """把导出 zip 登记为 verified download 资产并签发短效下载信息。
+
+    与 ``send_file_to_user`` / 工作区大文件下载同构：token ``kind=verified_asset_v1``，
+    Gateway 走 E2A ``file.download_verified_chunk``，避免企业版 AgentOS 容器
+    文件 API 只认 ``/home/agentos`` 路径根导致的 400。
+    """
+    owner = get_verified_download_asset_owner()
+    expires_at = time.time() + max(int(expires_in), 1)
+    # 不可 reference_only：reference 强制 expires_at=0（不过期），与导出短时效冲突；
+    # 复制进 download-assets 根后由 sweeper 按 expires_at 回收。
+    asset = owner.stage(zip_path, file_name=filename, expires_at=expires_at)
+    try:
+        info = build_verified_asset_download_info(
+            asset,
+            filename,
+            session_id=session_id,
+            user_id=user_id,
+        )
+        owner.commit(asset)
+    except Exception:
+        owner.revoke(asset)
+        raise
+    return info
+
+
+def _build_export_download_info(
+    zip_path: Path,
+    filename: str,
+    *,
+    session_id: str = "",
+    user_id: str = "",
+    expires_in: int = EXPORT_DOWNLOAD_EXPIRES_S,
+) -> dict[str, Any]:
+    """按版签发导出下载信息。
+
+    - 个人版：路径 token + ``PURPOSE_ASSET_EXPORT``（Gateway/AgentServer 共盘，
+      本机 ``/file-api/download`` 直接读 ``asset_exports``）。
+    - 企业版：verified download（E2A 分块），避开 AgentOS 路径根限制。
+    """
+    from jiuwenswarm.enterprise import is_enterprise
+
+    if is_enterprise():
+        return _build_verified_export_download_info(
+            zip_path,
+            filename,
+            session_id=session_id,
+            user_id=user_id,
+            expires_in=expires_in,
+        )
+    return build_file_download_info(
+        str(zip_path),
+        filename,
+        session_id=session_id,
+        expires_in=expires_in,
+        user_id=user_id,
+        purpose=PURPOSE_ASSET_EXPORT,
+    )
+
+
 def export_asset(
     params: Any,
     *,
@@ -145,13 +217,12 @@ def export_asset(
             exclude_paths=source.exclude_paths,
             extra_files=source.extra_files,
         )
-        info = build_file_download_info(
-            str(zip_path),
+        info = _build_export_download_info(
+            zip_path,
             filename,
             session_id=session_id,
-            expires_in=EXPORT_DOWNLOAD_EXPIRES_S,
             user_id=user_id,
-            purpose=PURPOSE_ASSET_EXPORT,
+            expires_in=EXPORT_DOWNLOAD_EXPIRES_S,
         )
     except BaseException:
         shutil.rmtree(export_dir, ignore_errors=True)

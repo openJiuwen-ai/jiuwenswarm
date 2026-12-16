@@ -12,7 +12,11 @@
 
 from __future__ import annotations
 
+import asyncio
+from datetime import datetime
 from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -177,6 +181,82 @@ async def test_create_update_and_preview_seven_field_cron(
 
     preview = await ctrl.preview_job(created["id"], count=2)
     assert len(preview["next"]) == 2
+
+
+@pytest.mark.parametrize("timezone", ["UTC", None, ""])
+async def test_timezone_only_update_reschedules_cron(
+    ctrl: HeartbeatController,
+    timezone: str | None,
+) -> None:
+    created = await ctrl.create_job({
+        "name": "tz", "channel_id": "web", "session_id": "s", "prompt": "p",
+        "schedule": {"type": "cron", "cron_expr": "0 9 * * *", "timezone": "America/New_York"},
+        "timezone": "America/New_York",
+    })
+
+    updated = await ctrl.update_job(created["id"], {"timezone": timezone})
+
+    tz = timezone or "Asia/Shanghai"
+    assert updated["timezone"] == tz
+    assert updated["schedule"]["timezone"] == tz
+    local = datetime.fromtimestamp(updated["next_run_at"], tz=ZoneInfo(tz))
+    assert (local.hour, local.minute) == (9, 0)
+
+
+@pytest.mark.parametrize("timezone", ["UTC", None, ""])
+@pytest.mark.parametrize("pause_first", [True, False])
+async def test_paused_cron_timezone_survives_reload(
+    ctrl: HeartbeatController, tmp_path: Path, timezone: str | None, pause_first: bool,
+) -> None:
+    created = await ctrl.create_job({
+        "name": "tz", "channel_id": "web", "session_id": "s", "prompt": "p",
+        "schedule": {"type": "cron", "cron_expr": "0 9 * * *", "timezone": "America/New_York"},
+        "timezone": "America/New_York",
+    })
+    patch: dict[str, Any] = {"timezone": timezone}
+    if pause_first:
+        await ctrl.toggle_job(created["id"], False)
+    else:
+        patch["enabled"] = False
+    changed = await ctrl.update_job(created["id"], patch)
+    tz = timezone or "Asia/Shanghai"
+    assert (changed["timezone"], changed["schedule"]["timezone"], changed["next_run_at"]) == (tz, tz, None)
+
+    store = HeartbeatJobStore(path=tmp_path / "hb.json")
+    scheduler = HeartbeatSchedulerService(store=store, execution_service=_FakeExecution())
+    reloaded = HeartbeatController(store=store, scheduler=scheduler)
+    enabled = await reloaded.toggle_job(created["id"], True)
+    assert datetime.fromtimestamp(enabled["next_run_at"], tz=ZoneInfo(tz)).hour == 9
+
+
+async def test_timezone_update_preserves_concurrently_saved_cron(
+    ctrl: HeartbeatController, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created = await ctrl.create_job({
+        "name": "tz", "channel_id": "web", "session_id": "s", "prompt": "p",
+        "schedule": {"type": "cron", "cron_expr": "0 9 * * *", "timezone": "America/New_York"},
+    })
+    waiting = asyncio.Event()
+    resume = asyncio.Event()
+    update_job = ctrl._store.update_job
+
+    async def delayed_update(job_id, patch, *, compute_next_run=None):
+        if "timezone" in patch:
+            waiting.set()
+            await resume.wait()
+        return await update_job(job_id, patch, compute_next_run=compute_next_run)
+
+    monkeypatch.setattr(ctrl._store, "update_job", delayed_update)
+    change = asyncio.create_task(ctrl.update_job(created["id"], {"timezone": "UTC"}))
+    try:
+        await asyncio.wait_for(waiting.wait(), 2)
+        await ctrl.update_job(created["id"], {"schedule": {"type": "cron", "cron_expr": "0 11 * * *"}})
+    finally:
+        resume.set()
+        updated = await change
+    assert updated["schedule"]["cron_expr"] == "0 11 * * *"
+    assert updated["schedule"]["timezone"] == "UTC"
+    assert datetime.fromtimestamp(updated["next_run_at"], tz=ZoneInfo("UTC")).hour == 11
 
 
 # ---------------------------------------------------------------------------

@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import socket
 import sys
 import types
 from pathlib import Path
@@ -60,6 +62,36 @@ def test_websocket_door_stays_open_unless_asked() -> None:
     assert resolve_websocket_enabled(env={"AGENT_WS_ENABLED": "true"}, config_section={}) is True
 
 
+@pytest.mark.parametrize(
+    ("section", "full_config_error", "env", "expected", "full_config_calls"),
+    [
+        ({}, False, None, True, 0),
+        ({"enabled": "false"}, False, None, False, 1),
+        ({"enabled": False}, True, None, True, 1),
+        ({"enabled": False}, False, "true", True, None),
+    ],
+)
+def test_websocket_config_preserves_fail_open(
+    monkeypatch, section, full_config_error, env, expected, full_config_calls,
+) -> None:
+    from jiuwenswarm.common import config
+    from jiuwenswarm.server.startup_switches import resolve_websocket_enabled, ws_server_config
+
+    monkeypatch.setattr(config, "get_config_without_symphony", lambda: {"ws_server": section})
+    full_config = Mock(return_value={"ws_server": section})
+    if full_config_error:
+        full_config.side_effect = ValueError("Invalid Symphony configuration")
+    monkeypatch.setattr(config, "get_config", full_config)
+    if env is None:
+        monkeypatch.delenv("AGENT_WS_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("AGENT_WS_ENABLED", env)
+
+    assert resolve_websocket_enabled(config_section=ws_server_config()) is expected
+    if full_config_calls is not None:
+        assert full_config.call_count == full_config_calls
+
+
 def test_websocket_door_off_skips_listen_but_starts_heartbeat() -> None:
     """关 WebSocket 只是不听端口。Runtime/心跳由 Worker 以 bind_transport=False 启动。"""
     from pathlib import Path
@@ -70,7 +102,8 @@ def test_websocket_door_off_skips_listen_but_starts_heartbeat() -> None:
     listen = app.split("if websocket_enabled:", 1)[1].split("else:", 1)[0]
     assert "await front.start()" in listen
     assert "await server.start(bind_transport=False)" in worker
-    assert "await start_http_if_enabled(app_services)" in worker
+    assert "await start_http_if_enabled(front.router)" in app
+    assert "start_http_if_enabled" not in worker
     assert "await ProcessServices(server).start()" not in worker
 
 
@@ -1224,3 +1257,155 @@ async def test_background_chat_error_propagates_without_current_task(monkeypatch
     monkeypatch.setattr(asyncio, "current_task", lambda: None)
     with pytest.raises(RuntimeError, match="background chat failed"):
         await _stop_background_chat(task)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("isolated_tenant_plane")
+@pytest.mark.parametrize("path", ["/api/v1/chat", "/api/v1/chat/completions"])
+async def test_front_http_sends_committed_state_before_deferred_worker_eof(monkeypatch, path: str) -> None:
+    from jiuwenswarm.server.front.http import FrontHTTPServices
+    from jiuwenswarm.server.front.protocol import encode_chunk
+    from jiuwenswarm.server.front.server import AgentServerFront
+    from jiuwenswarm.server.gateway_push.wire import build_server_push_wire
+
+    live = Mock()
+    monkeypatch.setattr("jiuwenswarm.server.front.http.get_http_push_hub", lambda: live)
+    front = AgentServerFront()
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+
+    async def dispatch(reply, request, lock):
+        assert request.req_method == ReqMethod.CHAT_SEND
+        for sequence, (terminal, payload) in enumerate((
+            (False, {"event_type": "chat.processing_status", "runtime_state_revision": 1, "is_processing": True}),
+            (True, {}),
+            (False, {"event_type": "chat.processing_status", "runtime_state_revision": 4, "is_processing": False}),
+        )):
+            chunk = AgentResponseChunk(
+                request_id=request.request_id, channel_id="web", payload=payload, is_complete=terminal,
+            )
+            if terminal:
+                wire = encode_chunk(chunk, response_id=request.request_id, sequence=sequence)
+            else:
+                wire = build_server_push_wire({
+                    "request_id": request.request_id, "channel_id": "web", "session_id": request.session_id,
+                    "payload": payload, "metadata": {"runtime_state_revision": payload["runtime_state_revision"]},
+                })
+            assert await front.forwarder.send(wire, ws=reply, send_lock=lock)
+            assert "delivery_scope" not in (wire.get("metadata") or {})
+
+    monkeypatch.setattr(front.admission, "dispatch", dispatch)
+    app = build_http_app(FrontHTTPServices(front.router))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await asyncio.wait_for(
+            client.post(
+                path, headers={"accept": "text/event-stream", "x-session-id": "web_abc"},
+                json={"session_id": "web_abc", "query": "hello", "is_stream": True},
+            ),
+            timeout=5,
+        )
+    frames = [json.loads(line[5:]) for line in response.text.splitlines() if line.startswith("data:")]
+    updates = [call.args[0] for call in live.publish.call_args_list]
+    assert [wire["metadata"]["runtime_state_revision"] for wire in updates] == [1, 4]
+    assert all(wire["metadata"]["delivery_scope"] == "session_live" for wire in updates)
+    assert all(wire["session_id"] == "web_abc" for wire in updates)
+    assert [frame["payload"].get("runtime_state_revision") for frame in frames] == [1, 4, None]
+    assert frames[1]["payload"]["is_processing"] is False
+    assert frames[-1]["is_complete"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("isolated_tenant_plane")
+@pytest.mark.parametrize("enterprise", [False, True])
+@pytest.mark.parametrize("failed", [False, True])
+async def test_front_http_closes_stream_without_worker_eof(monkeypatch, enterprise: bool, failed: bool) -> None:
+    from jiuwenswarm.server.front.http import FrontHTTPServices
+    from jiuwenswarm.server.front.server import AgentServerFront
+
+    front = AgentServerFront()
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise" if enterprise else "personal")
+    dispatch = AsyncMock(side_effect=RuntimeError("dispatch failed") if failed else None)
+    monkeypatch.setattr(front.admission, "dispatch", dispatch)
+    app = build_http_app(FrontHTTPServices(front.router))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await asyncio.wait_for(
+            client.post(
+                "/api/v1/chat/completions", headers={"accept": "text/event-stream", "x-session-id": "web_abc"},
+                json={"session_id": "web_abc", "query": "hello"},
+            ),
+            timeout=5,
+        )
+    dispatch.assert_awaited_once()
+    frames = [json.loads(line[5:]) for line in response.text.splitlines() if line.startswith("data:")]
+    if failed:
+        assert len(frames) == 1
+        assert frames[0]["payload"]["code"] == "INTERNAL_ERROR"
+    else:
+        assert frames == []
+
+
+@pytest.mark.asyncio
+async def test_front_http_history_read_while_worker_is_cold(monkeypatch) -> None:
+    from jiuwenswarm.server.front import router
+    from jiuwenswarm.server.front.http import FrontHTTPServices
+    from jiuwenswarm.server.front.server import AgentServerFront
+
+    front = AgentServerFront()
+    router._load_history_service()
+    read = Mock(return_value={
+        "messages": [{"id": "m1", "role": "user", "content": "previous turn"}],
+        "next_cursor": None, "has_more": False, "snapshot_id": "snap", "snapshot_end": 1,
+    })
+    monkeypatch.setattr(router, "_LOAD_HISTORY_QUERY", read)
+    monkeypatch.setattr(router, "_LOAD_HISTORY_TODO_SNAPSHOT", lambda _sid: [])
+    monkeypatch.setattr(router, "_STREAM_HISTORY_RECORDS", lambda messages, *, use_split: messages)
+    app = build_http_app(FrontHTTPServices(front.router))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/api/v1/sessions/web_abc/history/stream?limit=50")
+    assert "previous turn" in response.text
+    params = read.call_args.args[0]
+    assert params["cursor"] is None
+    assert params["limit"] == 50
+    assert params["session_id"] == "web_abc"
+
+
+@pytest.mark.asyncio
+async def test_front_http_busy_port_is_optional_only_with_websocket(monkeypatch) -> None:
+    from jiuwenswarm.server import agent_http_server
+    from jiuwenswarm.server.app_agentserver import _start_front_http
+    from jiuwenswarm.server.front.server import AgentServerFront
+
+    monkeypatch.setattr(agent_http_server, "_running", None)
+    monkeypatch.setattr(agent_http_server, "_config_section", lambda: {})
+    monkeypatch.setenv("JIUWENSWARM_LINK_MTLS_MODE", "off")
+    monkeypatch.setenv("AGENT_HTTP_ENABLED", "true")
+    monkeypatch.setenv("AGENT_HTTP_HOST", "127.0.0.1")
+    front = AgentServerFront()
+    activate = Mock()
+    monkeypatch.setattr(front, "activate_control", activate)
+    with socket.socket() as occupied:
+        occupied.bind(("127.0.0.1", 0))
+        occupied.listen()
+        monkeypatch.setenv("AGENT_HTTP_PORT", str(occupied.getsockname()[1]))
+        await asyncio.wait_for(_start_front_http(front, websocket_ready=True), timeout=5)
+        with pytest.raises(RuntimeError, match="HTTP"):
+            await asyncio.wait_for(_start_front_http(front, websocket_ready=False), timeout=5)
+    assert agent_http_server._running is None
+    activate.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_front_mtls_bind_failure_does_not_mark_listener_ready(monkeypatch) -> None:
+    from jiuwenswarm.common.security.link_mtls import LinkMTLSConfig
+    from jiuwenswarm.server import agent_http_server
+    from jiuwenswarm.server.front.server import AgentServerFront
+
+    monkeypatch.setattr(agent_http_server, "http_mtls_required", lambda: True)
+    monkeypatch.setattr(agent_http_server, "_config_section", lambda: {})
+    monkeypatch.setattr(agent_http_server, "_running", None)
+    monkeypatch.setattr(LinkMTLSConfig, "from_env", Mock(return_value=object()))
+    start = AsyncMock(side_effect=OSError("cannot bind TLS listener"))
+    monkeypatch.setattr(agent_http_server.AgentHTTPServer, "start", start)
+
+    with pytest.raises(OSError, match="cannot bind TLS listener"):
+        await agent_http_server.start_http_if_enabled(AgentServerFront().router)
+    assert agent_http_server._running is None
