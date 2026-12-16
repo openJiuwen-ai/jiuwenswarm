@@ -13,7 +13,7 @@ designs: [D-20261204-1016-my-skills-batch-uninstall]
 
 ## 关联依据
 
-- 设计：[D-20261204-1016-my-skills-batch-uninstall](../designs/active/D-20261204-1016-my-skills-batch-uninstall/design.md)。2026-12-04 用户确认后进入 `active` / `in-development`。
+- 设计：[D-20261204-1016-my-skills-batch-uninstall](../designs/active/D_20261204_1016_my-skills-batch-uninstall/design.md)。2026-12-04 用户确认后进入 `active` / `in-development`。
 - spec：[S_02_skill-batch-uninstall](../specs/jiuwenswarm/server/runtime/skill/S_02_skill-batch-uninstall.md)。
 - 日期：2026-12-04。
 - 实际实施范围：新增 `skills.uninstall_batch`，并在 Web「我的技能」列表提供勾选、确认和逐项结果。单条卸载入口保持原样。

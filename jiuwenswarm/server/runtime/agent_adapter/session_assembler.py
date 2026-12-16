@@ -230,7 +230,9 @@ class SessionAssembler:
 
                 metadata = get_session_metadata(sid)
                 from agent_gateway.common.model_selection import ModelSelection
-                from jiuwenswarm.server.runtime.moa_runtime import effective_moa_enabled, resolve_moa_settings
+                from jiuwenswarm.server.runtime.moa_runtime import (
+                    effective_moa_enabled, resolve_authorized_moa_group, resolve_moa_settings,
+                )
 
                 # Explicit stable selections win; legacy ordinary names are also an
                 # explicit switch away from a persisted group. The old boolean is
@@ -337,7 +339,7 @@ class SessionAssembler:
                     moa_fingerprint = getattr(existing, "_moa_fingerprint", None)
                     if effective_moa and moa_can_access is not None:
                         # Read the same-class child's installed snapshot, not global settings.
-                        resolve_moa_settings(
+                        resolve_authorized_moa_group(
                             existing._instance_overrides["moa_config_snapshot"],  # pylint: disable=protected-access
                             selection,
                             can_access=moa_can_access,

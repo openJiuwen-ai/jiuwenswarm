@@ -13,6 +13,7 @@ const previousGlobals = new Map();
 let dom;
 let createRoot;
 let MultimodalModelDialog;
+let MultimodalModelsSettings;
 let MultimodalSettingsFeedback;
 let SettingsServicesProvider;
 let I18nextProvider;
@@ -36,6 +37,7 @@ before(async () => {
     stdin: {
       contents: `
         export { MultimodalModelDialog } from './src/features/settings/modules/models/MultimodalModelDialog';
+        export { MultimodalModelsSettings } from './src/features/settings/modules/models/MultimodalModelsSettings';
         export { MultimodalSettingsFeedback } from './src/features/settings/modules/models/MultimodalSettingsFeedback';
         export { SettingsServicesProvider } from './src/features/settings/services/SettingsServicesProvider';
         export { MultimodalSettingsStore } from './src/features/settings/services/multimodalSettings';
@@ -46,13 +48,20 @@ before(async () => {
     },
     bundle: true, write: false, platform: 'node', format: 'cjs', packages: 'external',
     loader: { '.css': 'empty', '.svg': 'dataurl', '.png': 'dataurl' },
+    plugins: [{
+      name: 'svg-react-stub',
+      setup(plugin) {
+        plugin.onResolve({ filter: /\.svg\?react$/ }, () => ({ path: 'svg-icon', namespace: 'svg-react-stub' }));
+        plugin.onLoad({ filter: /.*/, namespace: 'svg-react-stub' }, () => ({ contents: 'export default () => null;' }));
+      },
+    }],
     define: { 'import.meta.glob': 'testAssetGlob', 'import.meta.env': '{}' },
     banner: { js: 'const testAssetGlob = () => ({});' },
   });
   const compiled = { exports: {} };
   const require = createRequire(import.meta.url);
   new Function('require', 'module', 'exports', result.outputFiles[0].text)(require, compiled, compiled.exports);
-  ({ MultimodalModelDialog, MultimodalSettingsFeedback, SettingsServicesProvider,
+  ({ MultimodalModelDialog, MultimodalModelsSettings, MultimodalSettingsFeedback, SettingsServicesProvider,
     MultimodalSettingsStore, SettingsSaveQueue, useRpcSettingsSource } = compiled.exports);
   ({ I18nextProvider } = require('react-i18next'));
   await i18n.init({
@@ -255,6 +264,15 @@ for (const purpose of ['understanding', 'generation']) {
     assert.equal(state.closed(), 0);
   });
 }
+
+test('generation saves a custom connection as the OpenAI connector, the only value the list must read as custom', async (t) => {
+  const state = await mountDialog(t, 'generation', 'zh', { add: true });
+  await fillConnection('generation', 'custom');
+  await act(async () => saveButton('generation').click());
+  assert.equal(state.writes.length, 1);
+  assert.equal(state.writes[0].model.connection.provider, 'OpenAI');
+  assert.equal(state.writes[0].model.connection.protocol, 'openai');
+});
 
 function fieldNode(name) {
   return document.querySelector(`[data-testid$="-field"][data-variant="${name}"]`);
@@ -596,6 +614,40 @@ for (const operation of ['models.upsert', 'tools.update', 'models.delete', 'conf
 
 
 for (const language of ['zh', 'en']) {
+  for (const add of [true, false]) {
+    test(`realtime ${add ? 'create' : 'edit'} shows duplicate names inline and saves after correction (${language})`, async (t) => {
+      const state = await mountDialog(t, 'realtime', language, {
+        add, models: [{ model_id: 'other-model', display_name: ' Shared name ', purpose: 'generation' }],
+      });
+      if (add) {
+        await selectPurpose('realtime');
+        await inputField('api_key', 'test-key');
+      }
+      await inputField('display_name', '  Shared name  ');
+      await act(async () => get('settings-realtime-model-dialog-save-btn').click());
+      assert.equal(fieldNode('display_name').querySelector('[role="alert"]')?.textContent,
+        i18n.t('settingsPanel.models.validation.aliasConflict'));
+      assert.equal(state.writes.length, 0);
+      assert.equal(state.closed(), 0);
+      assert.equal(get('settings-realtime-model-dialog-save-btn').disabled, false);
+      await inputField('display_name', 'Unique name');
+      await act(async () => get('settings-realtime-model-dialog-save-btn').click());
+      assert.equal(state.writes.length, 1);
+      assert.equal(state.writes[0].model.display_name, 'Unique name');
+      assert.equal(state.closed(), 1);
+    });
+  }
+  test(`realtime also validates an automatically filled display name (${language})`, async (t) => {
+    const state = await mountDialog(t, 'realtime', language, {
+      displayName: '', models: [{ model_id:'other', display_name:'test-model', purpose:'realtime' }],
+    });
+    await act(async () => get('settings-realtime-model-dialog-save-btn').click());
+    assert.equal(fieldNode('display_name').querySelector('input').value,'test-model');
+    assert.equal(fieldNode('display_name').querySelector('[role="alert"]')?.textContent,
+      i18n.t('settingsPanel.models.validation.aliasConflict'));
+    assert.equal(state.writes.length,0);
+    assert.equal(state.closed(),0);
+  });
   for (const imageEnabled of [true, false]) {
     test(`realtime uses shared fields and saves optional image capability (${language}, ${imageEnabled})`, async (t) => {
       const state = await mountDialog(t, 'understanding', language, { add: true });
@@ -634,13 +686,40 @@ test('realtime saves a self-hosted vLLM-Omni model without an API key', async (t
   assert.equal(state.closed(), 1);
 });
 
+for (const language of ['zh','en']) {
+  test(`realtime incomplete configuration stays editable and shows shared required-field errors (${language})`, async (t) => {
+    const state=await mountDialog(t,'realtime',language);
+    for (const field of ['api_base','api_key','model_name']) await inputField(field,'   ');
+    const button=get('settings-realtime-model-dialog-save-btn');
+    assert.equal(button.disabled,false);
+    await act(async()=>button.click());
+    for (const [field,key] of [['api_base','apiBaseRequired'],['api_key','apiKeyRequired'],['model_name','modelNameRequired']]) {
+      assert.equal(fieldNode(field).querySelector('[role="alert"]')?.textContent,i18n.t(`config.modelList.${key}`));
+      assert.equal(fieldNode(field).querySelector('input').disabled,false);
+    }
+    assert.equal(document.querySelectorAll('.form-item__error').length,3);
+    assert.equal(state.writes.length,0);
+    assert.equal(state.closed(),0);
+    await inputField('api_base','wss://model.example/realtime');
+    await inputField('api_key','corrected-key');
+    await inputField('model_name','corrected-model');
+    await inputField('voice','');
+    await act(async()=>button.click());
+    assert.equal(state.writes.length,1);
+    assert.equal(state.closed(),1);
+  });
+}
+
 for (const value of [undefined, null, 123]) {
   test(`realtime normalizes malformed connection fields before rendering (${value})`, async (t) => {
     const state = await mountDialog(t, 'realtime', 'zh', { connection: {
       provider: 'qwen_omni', protocol: 'realtime', api_base: value, api_key: value, model_name: value, voice: value,
     } });
     const button = get('settings-realtime-model-dialog-save-btn');
-    assert.equal(button.disabled, true);
+    assert.equal(button.disabled, false);
+    await act(async () => button.click());
+    assert.equal(fieldNode('api_key').querySelector('[role="alert"]')?.textContent,i18n.t('config.modelList.apiKeyRequired'));
+    assert.equal(state.writes.length,0);
     assert.equal(fieldNode('api_key').querySelector('input').value, '');
     assert.match(fieldNode('api_base').querySelector('input').value, /^wss:/);
     await inputField('api_key', 'repaired-key');
@@ -721,3 +800,111 @@ test('RPC settings source shares save queue, preserves failed values and refresh
   assert.equal(source.values.selection, 'external-change');
   assert.equal(queued, 2);
 });
+
+test('RPC confirmed cache retains successful saves, not failed writes or local drafts, and stays provider-scoped', async (t)=>{
+  const fields={selection:'model_id'};
+  let source, finishRead, failWrite=false;
+  const seen=[];
+  const request=async(method)=>{
+    if(method==='settings.get')return new Promise((resolve,reject)=>{finishRead={resolve,reject};});
+    if(method==='settings.update'&&failWrite)throw new Error('write rejected');
+    return {};
+  };
+  function Harness(){source=useRpcSettingsSource('settings.get','settings.update',fields);seen.push({...source.values});return null;}
+  const root=createRoot(document.getElementById('root'));
+  t.after(async()=>{await act(async()=>root.unmount());});
+  const render=(visible,key='same',rpc=request)=>root.render(createElement(SettingsServicesProvider,
+    {key,isConnected:true,connectionState:'connected',request:rpc},visible?createElement(Harness):null));
+  await act(async()=>render(true));
+  await act(async()=>finishRead.resolve({values:{model_id:'initial'}}));
+  await act(async()=>{source.patchLocal({draftA:'a'});source.patchLocal({draftB:'b'});});
+  assert.equal(source.values.draftA,'a');
+  assert.equal(source.values.draftB,'b');
+  await act(async()=>source.save({selection:'saved'},'selection'));
+  assert.equal(source.values.draftA,'a');
+  assert.equal(source.values.draftB,'b');
+  // Complete the refresh issued after the successful save.
+  await act(async()=>finishRead.resolve({values:{model_id:'saved'}}));
+  failWrite=true;
+  await act(async()=>{await assert.rejects(source.save({selection:'failed'},'selection'),/write rejected/);});
+  await act(async()=>source.patchLocal({selection:'draft'}));
+  await act(async()=>render(false));
+  seen.length=0;
+  await act(async()=>render(true));
+  assert.equal(seen[0].selection,'saved');
+  assert.equal(source.loading,false);
+  await act(async()=>finishRead.reject(new Error('background unavailable')));
+  assert.equal(source.values.selection,'saved');
+  assert.match(source.error,/background unavailable/);
+  // Changing the RPC identity keeps the hook mounted, but uses a new cache source.
+  await act(async()=>render(true,'same',(...args)=>request(...args)));
+  assert.equal(source.values.selection,undefined);
+  assert.equal(source.loading,true);
+  await act(async()=>finishRead.reject(new Error('new source unavailable')));
+  assert.equal(source.loading,false);
+  assert.match(source.error,/new source unavailable/);
+  await act(async()=>render(true,'new-provider'));
+  assert.equal(source.values.selection,undefined);
+  assert.equal(source.loading,true);
+  await act(async()=>{await assert.rejects(source.save({selection:'failed-initial-write'},'selection'),/write rejected/);});
+  assert.equal(source.loading,false);
+});
+
+test('a shared reader cannot confirm an old snapshot while another consumer is saving', async(t)=>{
+  const fields={selection:'model_id'},sources={},reads=[];
+  let finishWrite;
+  const request=async(method)=>method==='settings.get'
+    ? new Promise(resolve=>reads.push(resolve)) : new Promise(resolve=>{finishWrite=resolve;});
+  function Harness({id}){sources[id]=useRpcSettingsSource('settings.get','settings.update',fields);return null;}
+  const root=createRoot(document.getElementById('root'));
+  t.after(async()=>{await act(async()=>root.unmount());});
+  await act(async()=>root.render(createElement(SettingsServicesProvider,
+    {isConnected:true,connectionState:'connected',request},
+    createElement(Harness,{id:'writer'}),createElement(Harness,{id:'reader'}))));
+  let saving;
+  await act(async()=>{saving=sources.writer.save({selection:'new'},'selection');});
+  // The reader has its own local revision: only the shared version guard rejects this reply.
+  await act(async()=>reads[1]({values:{model_id:'old'}}));
+  assert.equal(sources.reader.values.selection,undefined);
+  await act(async()=>{finishWrite({});await saving;});
+});
+
+for (const language of ['zh', 'en']) {
+  test(`multimodal model card action buttons expose localized hover tooltips (${language})`, async (t) => {
+    await i18n.changeLanguage(language);
+    const request = async (method) => {
+      if (method === 'multimodal.models.list') {
+        return {
+          schema_version: 1,
+          models: [{
+            model_id: 'mm_qwen_vl',
+            display_name: 'Qwen3-VL-235B',
+            purpose: 'understanding',
+            capabilities: ['vision'],
+            provider: 'OpenAI',
+            protocol: 'openai',
+            model_name: 'qwen3-vl-235b',
+            references: [],
+          }],
+          tools: {},
+        };
+      }
+      return {};
+    };
+    const root = createRoot(document.getElementById('root'));
+    t.after(async () => { await act(async () => root.unmount()); });
+    await act(async () => root.render(
+      createElement(I18nextProvider, { i18n },
+        createElement(SettingsServicesProvider, { isConnected: true, connectionState: 'connected', request },
+          createElement(MultimodalModelsSettings),
+        ),
+      ),
+    ));
+    const editButton = get('settings-multimodal-edit-btn');
+    const deleteButton = get('settings-multimodal-delete-btn');
+    assert.equal(editButton.getAttribute('aria-label'), i18n.t('common.modify'));
+    assert.equal(editButton.getAttribute('title'), i18n.t('common.modify'));
+    assert.equal(deleteButton.getAttribute('aria-label'), i18n.t('common.delete'));
+    assert.equal(deleteButton.getAttribute('title'), i18n.t('common.delete'));
+  });
+}

@@ -1,102 +1,11 @@
-# coding: utf-8
-"""Inject a per-request dynamic token into openjiuwen MCP HTTP client auth flows.
+"""Forward per-request user authorization to opted-in enterprise MCP servers.
 
-Why this exists: 企业版 MCP 网关采用 Keycloak Client Credentials 模式做
-Agent-to-Tool 双重授权。**每个网关条目自带 ``dynamic_token_url``**（取动态
-token 的端点，存在 = 该网关需要动态 token），而 ``client_id``/``client_secret``
-come only from the current Agent's Manager-owned Keycloak registration.
-本补丁让被标记网关的 MCP HTTP 请求在**每次出网前**实时取 token
-并注入 ``X-Actor-Token`` 头；**取不到 token 时不阻断请求**：照常发起调用，
-动态头置空（值 = 空字符串），由网关侧决定放行或 401。
-
-Mechanism (SDK v0.1.16, AgentServer 主进程 site-packages 版):
-
-  A. Replace the ``AuthStrategyRegistry`` HEADER_AND_QUERY strategy. SDK
-     clients (``StreamableHttpClient.connect`` / ``SseClient._do_connect``)
-     trigger ``TOOL_AUTH`` on **every** connect — including the reconnects
-     forced by ``mcp_call_timeout_patch`` — and take the first success
-     ``ToolAuthResult.auth_data["auth_provider"]``. ``unified_auth_handler``
-     resolves the strategy from ``AuthStrategyRegistry._strategies`` (one slot
-     per ``AuthType``) on every trigger, so registering a replacement strategy
-     takes effect immediately with no ordering hazard. The original
-     ``HeaderQueryAuthStrategy`` is kept as the fallback for un-marked
-     servers.
-
-  B. Scope via a process-level **server_id registry (refcount + per-server
-     token_url)**, NOT a ContextVar: reconnects run inside
-     ``call_tool``/``list_tools`` (outside the registration stack), so a
-     ContextVar set around registration is invisible exactly when it matters.
-     ``_register_mcp_server`` marks ``server_id`` together with that entry's
-     ``dynamic_token_url`` (``mark_dynamic_token_server``) and
-     ``_unregister_mcp_server`` unmarks it (``unmark_dynamic_token_server``);
-     the strategy resolves the registry by ``auth_config.tool_id`` — reconnect
-     / TTL refresh / SSE owner-task reconnects all resolve dynamically.
-     Gateways whose entries carry no ``dynamic_token_url`` (request-scoped
-     connectors etc.) keep the static behavior.
-
-  C. ``DynamicTokenProvider`` is an ``httpx.Auth``: ``async_auth_flow`` lays
-     down the static template headers/query params (same semantics as the
-     stock provider), then resolves the current turn's ``X-User-Token`` by
-     per-request binding — 实际 HTTP 请求由建连时启动的后台任务发送，直接
-     读 ContextVar 拿到的是 connect 时刻快照，全局 holder 也无法表达
-     "这个请求是谁发的"；发送侧经会话写流代理（``_TurnTokenTaggingStream``，
-     在 ``ClientSession.__init__`` 消费 authenticate 留下的归属标记安装——
-     先于首次 send，直持**本连接的 provider**）按消息形态登记：请求按
-     JSON-RPC id 精确登记、通知按连接 FIFO 配对（无令牌通知入 "" 哨兵）、
-     响应不登记；登记表内聚在 provider 实例上——多会话各自建连互不可见
-     （并发 session 交替不串身份）；
-     provider 侧按请求体形态消费：请求精确消费（未登记回退静态快照，
-     绝不沿用他人令牌）、通知出队、响应 / GET 事件流 / SSE 重连 / DELETE
-     取 last-known（令牌换成 B 后重连即带 B）。Then it fetches a fresh
-     actor token **before the first ``yield``** and injects the dynamic
-     agent-workload header ``X-Actor-Token: Bearer <token>`` alongside
-     ``Authorization`` (§2.1 dual matrix: user authorization vs
-     agent-workload authorization). A token-fetch failure does **not**
-     abort the request: the dynamic header is sent empty and the call
-     proceeds (the gateway decides). Concurrency is merged with
-     single-flight (in-flight fetches are shared; strictly one fetch per
-     request).
-
-  D. SDK lifecycle seams: the write-stream proxy implements ``__aenter__`` /
-     ``__aexit__`` because ``BaseSession._receive_loop`` holds the write
-     stream with ``async with`` (special methods bypass ``__getattr__``).
-     ``SseClient`` and ``StreamableHttpClient`` run ``connect`` / ``reconnect``
-     on a long-lived owner task whose ContextVars are frozen at creation, so
-     both classes' ``_submit`` captures the caller's token and binds it to
-     **that command** (set/reset inside the owner task) — otherwise a
-     reconnect issued during a later turn (self-healing / TTL refresh) would
-     handshake with the first connect's stale token. A connect-window override
-     (``_CONNECT_USER_TOKEN``) then makes the ``initialize`` handshake,
-     ``notifications/initialized`` and the SSE ``GET`` stream carry the
-     current caller's token; concurrent reconnects each keep their own
-     submitter's token instead of overwriting a shared instance value.
-     The write-stream proxy also owns the connection-level provider
-     lifecycle: when the session closes (including reconnect teardown) it
-     detaches and ``aclose``s that connection's provider/token HTTP client,
-     so providers do not accumulate until the whole MCP server is unmarked.
-
-Configuration (two levels, both delivered by the upstream Manager):
-
-- **Per-gateway entry** (``mcp.servers`` entry / template row): the optional
-  ``dynamic_token_url`` field is THAT gateway's token endpoint — its presence
-  marks the gateway as needing dynamic tokens (absent/empty = static headers).
-  Each gateway may point at a different token endpoint;
-- **Agent registration** (``client_id`` / ``client_secret``): Manager dispatches
-  registered clients by Agent ID. The enterprise loader selects the exact Agent
-  and supplies ``EffectiveEnterpriseConfig.agent_client_credentials``.
-  ``custom_config`` is ordinary application data and never supplies credentials.
-
-``apply_dispatched_credentials`` (wired at the enterprise config merge,
-``enterprise.config.config_provider._apply_enterprise_policy``) stores the selected Agent's
-credentials in the calling task. The send stream pairs that immutable snapshot
-with the user token for each JSON-RPC request or notification. Everything else
-is a code-level contract (the
-``TOKEN_*`` constants below): POST form ``grant_type=client_credentials`` + the
-instance credentials as form fields, response field ``access_token`` (short
-plain-text bodies accepted verbatim), injected header ``X-Actor-Token: Bearer
-<token>``, 5s fetch timeout. Credential hot-update takes effect on the next
-fetch without re-registration.
-"""  # noqa: E501
+The SDK sends JSON-RPC messages in background tasks, so the sending task
+records its user header by request ID (FIFO for notifications). Each SDK
+connection owns its queue. Team connections additionally require a matching
+managed gateway in the currently admitted turn. The legacy dynamic_token_url
+is a configuration marker only. No request is sent to that URL.
+"""
 from __future__ import annotations
 
 import asyncio
@@ -104,7 +13,6 @@ import contextvars
 import json
 import logging
 import threading
-import time
 import weakref
 from collections import deque
 from dataclasses import dataclass, field
@@ -125,41 +33,12 @@ logger = logging.getLogger(__name__)
 _PATCHED = False
 # apply() 时保存的原 HeaderQueryAuthStrategy 引用（fallback / 测试恢复用）。
 _ORIGINAL_STRATEGY: Any = None
-# server_id -> {"refcount": int, "token_url": str}。多个 DeepAdapter（团队共享
-# DeepAgentSpec 并行启动）会对同一 server_id 并发 mark；某一方注册失败 unmark
-# 不得影响另一方——计数归零才真正摘除。token_url 为该网关自己的取 token 端点
-# （条目级下发，随 mark 登记）。
+# Keep registrations reference counted for adapters sharing a gateway.
 _DYNAMIC_SERVERS: dict[str, dict[str, Any]] = {}
 _REGISTRY_LOCK = threading.Lock()
 # 强引用集：asyncio 对 task 只持弱引用，无人引用的后台任务可能被 GC 掉导致
 # aclose 永不执行——仿 mcp_config._retire_tasks 的自持模式。
 _BACKGROUND_TASKS: set[asyncio.Task] = set()
-# Selected Agent registration credentials; apply_dispatched_credentials replaces
-# the snapshot, and a missing registration clears it. Custom JSON is not read.
-_DISPATCHED_CREDENTIALS: contextvars.ContextVar[InstanceCredentials | None] = contextvars.ContextVar(
-    "mcp_agent_credentials", default=None,
-)
-
-#: 纯文本回退时接受的最大 body 长度（超过按解析失败处理，防止把大页面当 token）。
-_MAX_PLAIN_TEXT_TOKEN_LEN = 4096
-#: 取 token 失败后的负缓存窗口（秒）：窗口内直接空头降级，不再打 token 服务
-#: （防故障期每请求 5s 超时等待 + warning 刷屏）。窗口结束自动重试。
-_NEGATIVE_CACHE_TTL_S = 30.0
-
-# ---------------------------------------------------------------------------
-# 代码级契约常量（keycloak_api_integration.md §2.2）——url/凭据之外不可配置。
-# ---------------------------------------------------------------------------
-#: 响应中 token 的字段名。
-TOKEN_RESPONSE_FIELD = "access_token"
-#: 注入 MCP 请求的动态头名（§2.1 Agent-to-Tool 双重安全矩阵中的智能体负载
-#: 授权头；用户授权走逐轮 ``X-User-Token`` → ``Authorization`` 覆盖 + 模板
-#: 静态头兜底，见 ``_current_user_authorization``）。
-TOKEN_HEADER_NAME = "X-Actor-Token"
-#: 动态头值前缀。
-TOKEN_HEADER_PREFIX = "Bearer "
-#: 单次取 token 超时（秒）。须显著小于 mcp_call_timeout_patch 的 30s 调用超时。
-TOKEN_TIMEOUT_S = 5.0
-
 #: 每轮用户令牌的请求级 ext 字段名：网关企业模式把浏览器请求的同名头放进
 #: ``metadata['ext']``（web_http_dispatch._build_http_ext），随 E2A 到
 #: AgentServer，入口 ``lift_from_metadata`` 抬升到 ContextVar（agent_ws_server
@@ -167,19 +46,6 @@ TOKEN_TIMEOUT_S = 5.0
 USER_TOKEN_EXT_KEY = "X-User-Token"
 #: 用户令牌值长度上限（httpx 头约束 + ext JSON 4KiB 载体上限之内）。
 _MAX_USER_TOKEN_LEN = 4096
-
-# ---------------------------------------------------------------------------
-# 条目级 ssl_verify：与 ``dynamic_token_url`` 同处下发（``mcp_entry`` 透传键，
-# 随企业合并整份出现在 ``mcp.servers[]`` 条目上，零解析）、**绑定生效**——
-# 仅动态 token 网关（条目携带 ``dynamic_token_url``）显式配置
-# ``"ssl_verify": False`` 时，**取动态 token的 HTTP 请求**跳过证书校验
-# （自签名 Keycloak 等）；其余一律默认校验。绑定在唯一落点收敛：
-# ``build_mcp_server_config`` 只在两者同时存在时把 ``ssl_verify: False`` 放进
-# ``McpServerConfig.params``，注册时随 ``mark_dynamic_token_server`` 登记到
-# server_id 注册表，取 token 的客户端按 server_id 现读。
-# ---------------------------------------------------------------------------
-#: 条目里 ssl_verify 的键名（``mcp_entry`` 透传键）。
-SSL_VERIFY_ENTRY_KEY = "ssl_verify"
 
 # ---------------------------------------------------------------------------
 # SDK / 会话私有槽位与幂等标记名（G.CLS.11：类外不得以 ``obj._xxx`` 字面量
@@ -197,106 +63,23 @@ _SDK_SUBMIT_ATTR = "_submit"
 _SDK_SSE_DO_CONNECT_ATTR = "_do_connect"
 
 
-class McpDynamicTokenUnavailableError(RuntimeError):
-    """Token 服务不可达 / 响应不含 token。消息自包含（URL + 原因）。
-
-    该异常会经 mcp SDK 的 anyio task group 冒出，常被包进 ``ExceptionGroup``，
-    repr 可能是它唯一露出的地方——因此 message 必须可独立定位问题。
-    """
-
-    def __init__(self, token_url: str, reason: str) -> None:
-        super().__init__(
-            f"dynamic token fetch failed: url={token_url}: {reason}"
-        )
-        self.token_url = token_url
-        self.reason = reason
-
-
-@dataclass(frozen=True)
-class InstanceCredentials:
-    """The current Agent's Keycloak registration credentials.
-
-    其余契约（方法 / 字段名 / 注入头 / 超时 / 网关各自的 token 端点）不进入
-    本结构：网关级 token 端点在 server_id 注册表里，其余为 ``TOKEN_*`` 常量。
-    """
-
-    client_id: str
-    client_secret: str = field(repr=False)
-
-
 @dataclass(frozen=True)
 class _TurnAuthorization:
-    """User and Actor identities captured together by the sender of one MCP message."""
+    """A user header captured by the sender of one MCP message."""
 
     user: str = field(default="", repr=False)
-    actor: InstanceCredentials | None = None
 
 
-# ---------------------------------------------------------------------------
-# Current request registration, inherited by child tasks.
-# ---------------------------------------------------------------------------
-
-
-def extract_dispatched_credentials(enterprise: Any) -> dict[str, str] | None:
-    """Read the selected Agent registration, never custom application JSON."""
-    credentials = getattr(enterprise, "agent_client_credentials", None)
-    if not isinstance(credentials, dict):
-        return None
-    client_id = credentials.get("client_id")
-    client_secret = credentials.get("client_secret")
-    if not isinstance(client_id, str) or not isinstance(client_secret, str):
-        return None
-    client_id, client_secret = client_id.strip(), client_secret.strip()
-    if not client_id or not client_secret:
-        return None
-    return {"client_id": client_id, "client_secret": client_secret}
-
-
-def apply_dispatched_credentials(enterprise: Any) -> None:
-    """Replace credentials from the private Agent registration field, or clear them."""
-    credentials = extract_dispatched_credentials(enterprise)
-    if credentials is None and getattr(enterprise, "agent_client_credentials", None) is not None:
-        logger.warning(
-            "[mcp-dynamic-token] Agent registration has no valid client_id/client_secret pair: "
-            "resource_id=%s ref_template_id=%s",
-            getattr(enterprise, "resource_id", None),
-            getattr(enterprise, "ref_template_id", None),
-        )
-    selected = InstanceCredentials(credentials["client_id"], credentials["client_secret"]) if credentials else None
-    _DISPATCHED_CREDENTIALS.set(selected)
-
-
-def read_instance_credentials() -> InstanceCredentials | None:
-    """Return the current registration's immutable credential pair, if bound."""
-    return _DISPATCHED_CREDENTIALS.get()
-
-
-# ---------------------------------------------------------------------------
-# server_id 注册表（refcount + token_url）
-# ---------------------------------------------------------------------------
-
-
-def mark_dynamic_token_server(
-    server_id: str, token_url: str, *, ssl_verify: bool = True
-) -> bool:
-    """把进程级注册的网关标记为动态 token 作用域，并登记 token 端点与 ssl_verify。
-
-    ``token_url`` 为空（条目未携带 dynamic_token_url）时是 no-op（返回 False，
-    该网关保持静态行为）。``ssl_verify=False`` 表示取该网关动态 token 时跳过
-    证书校验（条目级配置，见 ``SSL_VERIFY_ENTRY_KEY``）。注册成功路径上 mark
-    必须与 unregister 路径上 unmark 配对，见 ``interface_deep._register_mcp_server``。
-    """
-    token_url = str(token_url or "").strip()
+def mark_dynamic_token_server(server_id: str, token_url: str) -> bool:
+    """Track the opt-in for a managed connection across SDK reconnects."""
     sid = str(server_id or "").strip()
-    if not token_url or not sid:
+    marker = str(token_url or "").strip()
+    if not sid or not marker:
         return False
     with _REGISTRY_LOCK:
-        entry = _DYNAMIC_SERVERS.setdefault(
-            sid, {"refcount": 0, "token_url": token_url}
-        )
+        entry = _DYNAMIC_SERVERS.setdefault(sid, {"refcount": 0})
         entry["refcount"] += 1
-        entry["token_url"] = token_url
-        entry[SSL_VERIFY_ENTRY_KEY] = bool(ssl_verify)
+        entry["token_url"] = marker
     return True
 
 
@@ -325,7 +108,7 @@ def is_dynamic_token_server(server_id: str) -> bool:
 
 
 def _registry_token_url(server_id: str) -> str | None:
-    """查某网关登记的 token 端点（未标记 → None）。"""
+    """Read the legacy opt-in marker without contacting the endpoint."""
     sid = str(server_id or "").strip()
     if not sid:
         return None
@@ -334,19 +117,6 @@ def _registry_token_url(server_id: str) -> str | None:
     return str(entry["token_url"]) if entry else None
 
 
-def _registry_ssl_verify(server_id: str) -> bool:
-    """查某网关登记的 ssl_verify（未标记 / 未配置 → True）。"""
-    sid = str(server_id or "").strip()
-    if not sid:
-        return True
-    with _REGISTRY_LOCK:
-        entry = _DYNAMIC_SERVERS.get(sid)
-    if not entry:
-        return True
-    return entry.get(SSL_VERIFY_ENTRY_KEY) is not False
-
-
-# ---------------------------------------------------------------------------
 # 逐轮用户令牌：凭据绑定到具体请求（写流代理按调用者上下文登记）
 # ---------------------------------------------------------------------------
 #
@@ -384,7 +154,7 @@ _MAX_PENDING_NOTIF_TOKENS = 64
 #: **同一任务**（connect 流程内，中间的 await 不换上下文）——authenticate
 #: 对动态 token 网关写下**本次连接的 provider 实例**，会话构造点一次性
 #: 消费（读后即清），把登记代理装到 ``_write_stream`` 上并直持该
-#: provider。必须在首次 send 之前：initialize 握手也要求双 token（网关
+#: provider。必须在首次 send 之前：initialize 握手也要求用户令牌（网关
 #: 在握手缺用户令牌时直接拒绝）。
 _PENDING_TAG_SERVER: contextvars.ContextVar[Any] = contextvars.ContextVar(
     "jw_mcp_pending_tag_server", default=None
@@ -430,7 +200,7 @@ def _effective_send_authorization() -> str:
     override = _CONNECT_USER_TOKEN.get()
     if override is not _UNSET:
         return str(override or "")
-    return _current_user_authorization()
+    return current_user_authorization()
 
 
 def _weak_session_ref(session: Any) -> Any:
@@ -598,9 +368,7 @@ def _patch_sdk_session_tagging() -> None:
     者的令牌，initialize / initialized / GET/sse 握手都带本次调用者的值
     （重连换人时不沿用首连的旧值，也不被并发等待者串改）。
 
-    连接级回收：写流代理持有本会话的 provider，会话关闭（含重连的
-    disconnect 阶段）时摘除并关闭该 provider 的 token HTTP 客户端，不再
-    等到整个 MCP 服务 unmark 才清理。
+    连接关闭时回收当前 provider 的请求队列。
 
     重连会重建 ``_session``——所有接缝都幂等（标记挂在类方法 / session 实例
     上）。call_timeout_patch 包装 call_tool/list_tools，与本接缝不相交。
@@ -652,7 +420,7 @@ def _patch_sdk_session_tagging() -> None:
             else:
                 # 建连失败且会话构造点没有消费归属标记（失败发生在
                 # ClientSession 之前）时，provider 没有任何会话持有——这里
-                # 主动回收，避免失败重试累积 provider 与 token HTTP 客户端。
+                # 主动回收，避免失败重试累积 provider。
                 leftover = _consume_pending_tag_provider()
                 if leftover is not None:
                     await _release_active_provider(leftover)
@@ -668,7 +436,7 @@ def _patch_sdk_session_tagging() -> None:
         original_streamable, _TURN_TOKEN_TAGGED_ATTR, False
     ):
         StreamableHttpClient.connect = _make_connect_wrapper(
-            original_streamable, lambda _self: _current_user_authorization()
+            original_streamable, lambda _self: current_user_authorization()
         )
 
     # Streamable HTTP / SSE：SDK 的 connect 与 reconnect 都经 ``_submit``
@@ -687,30 +455,27 @@ def _patch_sdk_session_tagging() -> None:
         async def _scoped_submit(
             self: Any, cmd: Any, __orig: Any = original
         ) -> Any:
-            captured = _current_user_authorization()
-            actor = read_instance_credentials()
+            captured = current_user_authorization()
             source = team_mcp_turn_source()
             turn = source() if source is not None else None
             route = _CLIENT_ROUTES.get(self) if source is not None else None
             gateway = turn.gateway(route.name, route.url) if turn is not None and route is not None else None
             if gateway is not None:
                 route.gateway = gateway
-                captured, actor = turn.user, turn.actor
+                captured = turn.user
             elif source is not None:
                 # Keep the connector mode on idle reconnects. Only a live round can supply tokens.
                 gateway = route.gateway if route is not None else None
-                captured, actor = "", None
+                captured = ""
 
             async def _run() -> Any:
                 pending = _CONNECT_USER_TOKEN.set(captured)
-                actor_token = _DISPATCHED_CREDENTIALS.set(actor)
                 gateway_token = _CONNECT_TEAM_GATEWAY.set(gateway)
                 try:
                     with team_mcp_worker(source):
                         return await cmd()
                 finally:
                     _CONNECT_TEAM_GATEWAY.reset(gateway_token)
-                    _DISPATCHED_CREDENTIALS.reset(actor_token)
                     _CONNECT_USER_TOKEN.reset(pending)
 
             return await __orig(self, _run)
@@ -737,7 +502,7 @@ def _patch_sdk_session_tagging() -> None:
             # 未经 _submit 直接调用 _do_connect 时退回当前上下文。
             if override is not _UNSET:
                 return str(override or "")
-            return _current_user_authorization()
+            return current_user_authorization()
 
         setattr(
             SseClient,
@@ -763,7 +528,7 @@ def _detach_active_provider(provider: "DynamicTokenProvider") -> bool:
 
 
 async def _release_active_provider(provider: "DynamicTokenProvider") -> None:
-    """连接级回收：会话关闭即摘除并关闭该连接的 token HTTP 客户端。"""
+    """Release user headers as soon as the session closes."""
     if provider is None:
         return
     if _detach_active_provider(provider):
@@ -783,108 +548,16 @@ def _spawn_quiet_aclose(provider: "DynamicTokenProvider") -> None:
     _BACKGROUND_TASKS.add(task)
     task.add_done_callback(_BACKGROUND_TASKS.discard)
 
-
-# ---------------------------------------------------------------------------
-# token 获取
-# ---------------------------------------------------------------------------
-
-
-def _extract_token(body: str) -> str:
-    text = (body or "").strip()
-    if not text:
-        return ""
-    try:
-        payload = json.loads(text)
-    except (TypeError, ValueError):
-        # 纯文本 token 服务回退：单行、无空白、纯 ASCII 的短 body 直接当 token。
-        # 含空白/换行/非 ASCII（HTML 错误页、代理中间页）一律拒绝——注入请求头
-        # 会在 httpx/h11 发送阶段抛 LocalProtocolError/UnicodeEncodeError，
-        # 绕过"取不到不阻断"的降级语义。
-        if (
-            len(text) <= _MAX_PLAIN_TEXT_TOKEN_LEN
-            and text.isascii()
-            and not any(c.isspace() for c in text)
-        ):
-            return text
-        return ""
-    if isinstance(payload, dict):
-        value = payload.get(TOKEN_RESPONSE_FIELD)
-        # 仅接受字符串标量；dict/list 等结构化形态视为无效（str() 会把
-        # 逗号/空白带进请求头）。
-        if not isinstance(value, str):
-            return ""
-        return value.strip()
-    return ""
-
-
-def _token_form_fields(creds: InstanceCredentials) -> dict[str, str]:
-    """Keycloak Client Credentials 的三个 form 入参（§2.2）。
-
-    ``grant_type`` 是 OAuth 2.0 规范中 Client Credentials 模式的固定字面量。
-    ``client_id`` and ``client_secret`` come from the selected Agent registration.
-    """
-    return {
-        "grant_type": "client_credentials",
-        "client_id": creds.client_id,
-        "client_secret": creds.client_secret,
-    }
-
-
-async def _request_token(
-    client: Any, token_url: str, creds: InstanceCredentials
-) -> str:
-    try:
-        # httpx 对 data=dict 自动按 application/x-www-form-urlencoded 编码（§2.2）。
-        response = await client.post(token_url, data=_token_form_fields(creds))
-    except Exception as exc:  # noqa: BLE001 - 归一化为专用异常（含超时/连接错误）
-        raise McpDynamicTokenUnavailableError(
-            token_url, f"{type(exc).__name__}: {exc}"
-        ) from exc
-    if response.status_code >= 400:
-        raise McpDynamicTokenUnavailableError(token_url, f"http {response.status_code}")
-    token = _extract_token(response.text)
-    if not token:
-        raise McpDynamicTokenUnavailableError(
-            token_url,
-            f"empty token (field={TOKEN_RESPONSE_FIELD!r}, "
-            f"body_len={len((response.text or '').strip())})",
-        )
-    return token
-
-
-async def fetch_dynamic_token(
-    token_url: str,
-    creds: InstanceCredentials,
-    *,
-    client: Any | None = None,
-    timeout_s: float | None = None,
-    ssl_verify: bool = True,
-) -> str:
-    """取一次 token。供 preflight 一次性使用；不传 client 则临时建（async with）。
-
-    ``timeout_s`` 覆盖 ``TOKEN_TIMEOUT_S``（preflight 取 min(token 超时, 探活
-    read_timeout)，避免 token 服务慢拖垮整个探活周期）。``ssl_verify=False``
-    时临时客户端跳过证书校验（条目级 ssl_verify 配置）；传入 ``client`` 时
-    由调用方自行控制。
-    """
-    effective_timeout = TOKEN_TIMEOUT_S if timeout_s is None else timeout_s
-    if client is not None:
-        return await _request_token(client, token_url, creds)
-    async with httpx.AsyncClient(timeout=effective_timeout, verify=ssl_verify) as probe:
-        return await _request_token(probe, token_url, creds)
-
-
-# ---------------------------------------------------------------------------
 # 用户授权（逐轮 X-User-Token → Authorization 覆盖）
 # ---------------------------------------------------------------------------
 
 
-def _current_user_authorization() -> str:
+def current_user_authorization() -> str:
     """读当前对话请求上下文的 ``X-User-Token`` 完整值，用作 Authorization 覆盖。
 
     上游下发的条目 ``auth_headers`` 是**注册/connect 时刻的快照**（TOOL_AUTH
-    只在 connect 触发、provider 按 server_id 跨重连复用），逐轮轮换的用户
-    令牌走不了静态链路。因此与 actor token 同机制——每个 MCP 请求出网前
+    只在 connect 触发、每次重连重新绑定 provider），逐轮轮换的用户
+    令牌走不了静态链路。因此——每个 MCP 请求出网前
     现读请求级 ContextVar：MCP 工具调用发生在本轮对话栈内（call_tool 及其
     自愈重连都在 turn 栈里），能读到本轮真实值；turn 栈外（后台 TTL 刷新、
     预热重连、cron 轮次）读不到 → 返回空串，回退静态快照头。
@@ -958,51 +631,20 @@ def _jsonrpc_kind_and_id(request: httpx.Request) -> tuple[str, Any]:
 
 
 class DynamicTokenProvider(httpx.Auth):
-    """每请求实时获取 token 的 ``httpx.Auth``。
-
-    ``async_auth_flow`` 顺序：
-      1. 铺静态模板 headers（对齐 ``AuthHeaderAndQueryProvider`` 语义——
-         条目下发的 Authorization 原样保留）；
-      2. 合并 auth_query_params；
-      3. 用户授权逐轮覆盖：按发送侧登记取本轮 ``X-User-Token`` 完整值
-         覆盖静态 ``Authorization``（与 X-Actor-Token 平级并列）——请求按
-         (server_id, id) 精确消费；通知按 FIFO 配对；响应 / GET / 重连等
-         取 last-known；本轮没带令牌 → 无值 → 保留静态快照；
-      4. 取 token——**失败不阻断请求**：打 warning 后动态头置空（空字符串），
-         照常发起调用，由网关决定放行或 401；
-      5. 追加注入智能体负载授权头 ``X-Actor-Token: Bearer <token>``（§2.1
-         双重安全矩阵，与 ``Authorization`` 并存）；
-      6. yield request。
-    ``McpDynamicTokenUnavailableError`` 仍由 ``fetch_dynamic_token`` /
-    ``_request_token`` 抛出（preflight 场景感知细节用），provider 内消化。
-    """
+    """Bind each outgoing MCP request to the user that submitted it."""
 
     def __init__(
         self,
         auth_headers: dict[str, str] | None,
         auth_query_params: dict[str, str] | None,
-        token_url: str,
         server_id: str,
         *,
-        ssl_verify: bool = True,
         team_gateway: TeamGateway | None = None,
     ) -> None:
         self._team_gateway = team_gateway
         self.headers = dict(auth_headers or {})
         self.query_params = dict(auth_query_params or {})
-        # 网关级 token 端点（注册表按 server_id 持有，fetch 时现读——热更命中）。
-        self._token_url = str(token_url or "")
         self._server_id = str(server_id or "")
-        # 条目级 ssl_verify（strategy 按 server_id 从注册表现读后传入）：
-        # false 时取 token 的 httpx 客户端跳过证书校验（自签名网关）。
-        self._ssl_verify = bool(ssl_verify)
-        self._client: Any = None
-        self._loop: asyncio.AbstractEventLoop | None = None
-        self._fetch_credentials: InstanceCredentials | None = None
-        self._inflight: asyncio.Task | None = None
-        # 负缓存：取 token 失败后的窗口期（秒），窗口内直接空头降级不再打
-        # token 服务（防故障期打爆 + warning 刷屏）。0 = 无窗口（立即重试）。
-        self._negative_until = 0.0
         # 逐轮用户令牌登记表（**按连接内聚**）：写流代理在调用者上下文登记，
         # 本方法在后台发送任务里消费。多会话各自建连时各持一个 provider，
         # 登记互不可见——同 id 撞号 / 通知错配 / GET 重连串身份从根上消除。
@@ -1014,9 +656,6 @@ class DynamicTokenProvider(httpx.Auth):
         #: 最近一次非空登记值（GET / SSE 重连 / DELETE 等取它）
         self._control_auth = self._sender_authorization(_effective_send_authorization())
         self._binding_lock = threading.Lock()
-        #: 持有本 provider 的会话（弱引用）。provider 随连接创建，也随会话
-        #: 关闭回收——避免只依赖 unmark 被动清理，长期存活进程里泄漏 token
-        #: HTTP 客户端。
         self._owner_session_ref: weakref.ref | None = None
 
     # ------------------------------------------------------------------
@@ -1068,11 +707,11 @@ class DynamicTokenProvider(httpx.Auth):
 
     def _sender_authorization(self, user: str) -> _TurnAuthorization:
         if self._team_gateway is None:
-            return _TurnAuthorization(user, read_instance_credentials())
+            return _TurnAuthorization(user)
         turn = current_team_mcp_turn()
-        if turn is None or self._team_gateway not in turn.gateways or turn.actor is None:
+        if turn is None or self._team_gateway not in turn.gateways:
             return _TurnAuthorization()
-        return _TurnAuthorization(turn.user, turn.actor)
+        return _TurnAuthorization(turn.user)
 
     def record_request_token(self, request_id: Any, authorization: str) -> None:
         """发送侧登记：把当前调用者的用户令牌绑到本连接的 JSON-RPC id 上。"""
@@ -1083,15 +722,11 @@ class DynamicTokenProvider(httpx.Auth):
             # 上限作用于不同 id 的数量（连接死亡导致永不消费的登记不无限累积）
             while len(self._pending_turn_tokens) > _MAX_PENDING_TURN_TOKENS:
                 self._pending_turn_tokens.pop(next(iter(self._pending_turn_tokens)))
-            # Transport control messages belong to the Agent that opened the connection.
-            if self._team_gateway is not None and self._control_auth.actor is None and turn.actor is not None:
-                # A Team connection can be created between rounds, before it has an owner.
-                self._control_auth = turn
-            elif turn.user and turn.actor == self._control_auth.actor:
+            if turn.user:
                 self._control_auth = turn
 
     def _consume_request_token(self, request_id: Any) -> _TurnAuthorization:
-        """Consume both identities for this request; missing IDs have no registration."""
+        """Consume the user header for this request; missing IDs have no registration."""
         with self._binding_lock:
             queue = self._pending_turn_tokens.get(request_id)
             if not queue:
@@ -1127,7 +762,7 @@ class DynamicTokenProvider(httpx.Auth):
                 request.headers[key] = value
         if self.query_params:
             request.url = request.url.copy_merge_params(self.query_params)
-        # 用户授权（逐轮 X-User-Token，与 X-Actor-Token 平级）：本方法在
+        # 用户授权（逐轮 X-User-Token，按请求绑定）：本方法在
         # 建连时启动的后台任务里执行——在那里读请求级 ContextVar 拿到的是
         # connect 时刻快照（旧值），全局 holder 也无法表达"这个请求是谁
         # 发的"。取值按发送侧写流代理（_TurnTokenTaggingStream）登记的
@@ -1151,92 +786,14 @@ class DynamicTokenProvider(httpx.Auth):
             turn = self._control_auth
         if turn.user:
             request.headers["Authorization"] = turn.user
-        try:
-            token = await self._get_token(turn.actor)
-        except McpDynamicTokenUnavailableError:
-            # 取不到 token 不阻断请求：动态头置空（空字符串），照常发起调用，
-            # 由网关决定放行或 401。CancelledError 等 BaseException 不在此消化。
-            request.headers[TOKEN_HEADER_NAME] = ""
-        else:
-            request.headers[TOKEN_HEADER_NAME] = TOKEN_HEADER_PREFIX + token
+        request.headers.pop("X-Actor-Token", None)
         yield request
 
-    async def _get_token(self, credentials: InstanceCredentials | None) -> str:
-        if credentials != self._fetch_credentials:
-            # An unbound or rotated client must not suppress requests from the next registration.
-            self._fetch_credentials = credentials
-            self._inflight = None
-            self._negative_until = 0.0
-        now = time.monotonic()
-        if now < self._negative_until:
-            # 负缓存窗口内：直接失败（空头降级），不再打 token 服务。
-            raise McpDynamicTokenUnavailableError(
-                self._token_url, "negative cache window (recent fetch failure)"
-            )
-        # single-flight：进行中的 fetch 直接被并发调用者复用（合并而非缓存，
-        # 顺序请求仍每次实时取）。
-        inflight = self._inflight
-        if inflight is not None and not inflight.done():
-            return await inflight
-        task = asyncio.get_running_loop().create_task(self._fetch_token(credentials))
-        self._inflight = task
-        try:
-            token = await task
-        except Exception:
-            # 失败进入负缓存：窗口内后续请求直接空头降级（不再打 token 服务）。
-            if self._inflight is task:
-                self._negative_until = time.monotonic() + _NEGATIVE_CACHE_TTL_S
-            raise
-        finally:
-            if self._inflight is task:
-                self._inflight = None
-        return token
-
-    async def _fetch_token(self, creds: InstanceCredentials | None) -> str:
-        # Use the same credential snapshot that selected the in-flight request.
-        if creds is None:
-            # 凭据被清除（下发快照未携带段）→ 专用异常 → async_auth_flow
-            # 置空头降级；不用 AttributeError 穿透。
-            raise McpDynamicTokenUnavailableError(
-                self._token_url, "instance credentials not available"
-            )
-        loop = asyncio.get_running_loop()
-        if self._client is None or self._loop is not loop:
-            if self._client is not None:
-                # loop 变更：丢弃旧 client（跨 loop await aclose 不可靠），交 GC。
-                logger.debug(
-                    "[mcp-dynamic-token] event loop changed, dropping old "
-                    "token client: server_id=%s",
-                    self._server_id,
-                )
-            self._client = httpx.AsyncClient(timeout=TOKEN_TIMEOUT_S, verify=self._ssl_verify)
-            self._loop = loop
-            logger.debug(
-                "[mcp-dynamic-token] token client created: server_id=%s verify=%s",
-                self._server_id,
-                self._ssl_verify,
-            )
-        return await _request_token(self._client, self._token_url, creds)
-
     async def aclose(self) -> None:
-        client = self._client
-        self._client = None
-        self._loop = None
-        if client is not None:
-            try:
-                await client.aclose()
-            except Exception as exc:  # noqa: BLE001 - 清理不影响主流程
-                logger.debug(
-                    "[mcp-dynamic-token] token client aclose failed: "
-                    "server_id=%s error=%s",
-                    self._server_id,
-                    exc,
-                )
-
-
-# ---------------------------------------------------------------------------
-# TOOL_AUTH 策略替换
-# ---------------------------------------------------------------------------
+        """Discard queued requests, retaining the owner for the SDK's final DELETE."""
+        with self._binding_lock:
+            self._pending_turn_tokens.clear()
+            self._pending_notif_tokens.clear()
 
 
 class DynamicTokenAuthStrategy:
@@ -1260,35 +817,18 @@ class DynamicTokenAuthStrategy:
                 auth_data={},
                 message="dynamic token patch not applied; no static fallback",
             )
-        creds = read_instance_credentials()
         tool_id = str(getattr(auth_config, "tool_id", "") or "").strip()
         gateway = _CONNECT_TEAM_GATEWAY.get()
-        token_url = gateway.token_url if gateway else None
-        if team_mcp_turn_source() is None:
-            token_url = _registry_token_url(tool_id)
-        if not token_url or (gateway is None and creds is None):
+        marked = gateway is not None if team_mcp_turn_source() is not None else is_dynamic_token_server(tool_id)
+        if not marked:
             # 静态网关：清掉可能残留的陈旧归属标记，防止同任务里先前一次
             # 失败 connect 的标记把无关会话错挂到别的网关名下。
             _PENDING_TAG_SERVER.set(None)
             return await original().authenticate(auth_config, **kwargs)
-        # 每次连接（含自愈重连）新建 provider：登记表按连接内聚——同一网关
-        # 被多个会话各自建连时，各连接的请求 id 空间 / 通知 FIFO / last-known
-        # 互不可见（并发 session 交替不串身份）。旧 provider 随其连接消亡，
-        # unmark 时统一逐出关闭。
-        # 条目级 ssl_verify：注册时随 mark 登记在 server_id 注册表，这里按
-        # tool_id 现读，取 token 的客户端据此决定是否跳过证书校验。
-        ssl_verify = gateway.ssl_verify if gateway else _registry_ssl_verify(tool_id)
-        logger.debug(
-            "[mcp-dynamic-token] provider created: server_id=%s ssl_verify=%s",
-            tool_id,
-            ssl_verify,
-        )
         provider = DynamicTokenProvider(
             auth_config.config.get("auth_headers"),
             auth_config.config.get("auth_query_params"),
-            token_url,
             tool_id,
-            ssl_verify=ssl_verify,
             team_gateway=gateway,
         )
         with _REGISTRY_LOCK:
@@ -1338,7 +878,6 @@ def _reset_dynamic_token_state_for_tests() -> None:
         providers = list(_ACTIVE_PROVIDERS)
         _ACTIVE_PROVIDERS.clear()
         _DYNAMIC_SERVERS.clear()
-    _DISPATCHED_CREDENTIALS.set(None)
     _PATCHED = False
     _ORIGINAL_STRATEGY = None
     DynamicTokenAuthStrategy.auth_type = None

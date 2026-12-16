@@ -19,15 +19,15 @@ from typing import Any, Iterator
 
 from agent_gateway.common.work_mode import SUPPORTED_WORK_MODES
 from jiuwenswarm.server.runtime.session.project_store import file_lock
+from jiuwenswarm.common import paths
 
 _HELD_LOCKS = threading.local()
 logger = logging.getLogger(__name__)
 
 
 def get_agent_sessions_dir() -> Path:
-    from jiuwenswarm.common import utils
 
-    return utils.get_agent_sessions_dir()
+    return paths.get_agent_sessions_dir()
 
 
 def get_agent_root_dir() -> Path:

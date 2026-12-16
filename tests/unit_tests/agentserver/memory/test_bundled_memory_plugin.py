@@ -101,6 +101,8 @@ def test_bundled_and_builtin_memory_agree_on_local_mode(monkeypatch, settings, e
 @pytest.mark.parametrize("install_id", [None, "  ", "jiuwenswarm-test"])
 @pytest.mark.parametrize("supported", [False, True])
 def test_local_memory_plugin_resolution_and_public_settings(monkeypatch, install_id, supported):
+    from jiuwenswarm.agents.harness.common.memory import local_connection
+
     monkeypatch.setattr(plugin, "is_enterprise", lambda: False)
     monkeypatch.setattr(plugin, "supports_local_memory", lambda: supported)
     monkeypatch.setattr(jiuwen_rail_builder, "supports_local_memory", lambda: supported)
@@ -117,11 +119,14 @@ def test_local_memory_plugin_resolution_and_public_settings(monkeypatch, install
         "mode": "local", "configured": configured, "supported": supported,
     }
     if configured and supported:
+        monkeypatch.setattr(local_connection, "ensure_local_memory_connection", lambda *_: {
+            "connection": "local", "install_id": install_id, "project": "integration-project",
+        })
         assert plugin.resolve_memory_plugin_options(host, package, {}) == {
             "connection": "local", "install_id": install_id, "project": "integration-project",
         }
     else:
-        error = "does not support Swarm Local memory" if configured else "jiuwen-memory connect jiuwenswarm"
+        error = "does not support Swarm Local memory" if not supported else "jiuwen-memory connect jiuwenswarm"
         with pytest.raises(ValueError, match=error):
             plugin.resolve_memory_plugin_options(host, package, {})
 
@@ -529,7 +534,8 @@ async def test_work_plugin_close_bounds_optional_memory_work(stage):
 
     rail = work_lifecycle(object)()
     rail._provider = SimpleNamespace(on_session_end=slow_operation, shutdown=shutdown)
-    rail._session_end_extract = rail._initialized = True
+    rail._session_end_extract = stage == "extract"
+    rail._initialized = True
     rail._sync_task = asyncio.create_task(slow_operation()) if stage == "sync" else None
     rail.attachment_manager = None
     binding = SimpleNamespace(runtime=SimpleNamespace(resources=[rail]), close_tasks={})
@@ -1109,7 +1115,9 @@ async def test_managed_write_admission_survives_a_disconnected_client():
 
 
 @pytest.mark.asyncio
-async def test_managed_markdown_edit_uses_the_context_scope():
+@pytest.mark.parametrize("path", ["/v1/edit_md_file", "/v1/delete_md_file"])
+async def test_managed_markdown_edit_uses_the_context_scope(path):
+    """Serialize edit and delete writes using the scope carried inside context."""
     writes = managed._ScopedWrites()
     scope = {"org": "local", "user": "developer", "agent": "main_agent", "session": "session"}
     identity = ("local", "", "developer", "main_agent", "session")
@@ -1124,7 +1132,7 @@ async def test_managed_markdown_edit_uses_the_context_scope():
 
     async with httpx.AsyncClient(base_url="http://localhost", transport=httpx.MockTransport(handle_edit)) as client:
         scoped_client = managed._ScopedWriteClient(client, writes)
-        response = await scoped_client.post("/v1/edit_md_file", json={"context": {"scope": scope}})
+        response = await scoped_client.post(path, json={"context": {"scope": scope}})
     assert response.status_code == 200
 
 
@@ -1738,3 +1746,59 @@ def test_migration_merges_distinct_legacy_data(tmp_path: Path) -> None:
     assert (new / "checkpoint.db").read_bytes() == b"new"
     assert (new / "checkpoint.db.migrated").read_bytes() == b"old"
     assert (new / "legacy.db").read_bytes() == b"legacy"
+
+
+@pytest.mark.asyncio
+async def test_group_memory_access_reaches_installed_core_callbacks(tmp_path, monkeypatch, memory_service):
+    from openjiuwen.core.foundation.llm import ToolCall
+
+    url, requests = memory_service
+    config = {"memory": {"builtin": {"provider": "jiuwen", "jiuwen": {"mode": "http", "base_url": url}}}}
+    prompts, results = [], []
+    async def reply(self, messages, **kwargs):
+        prompts.append("\n".join(str(message.content) for message in messages))
+        last = next(message for message in reversed(messages) if message.role in ("user", "tool"))
+        if last.role == "user":
+            return AssistantMessage(content="", tool_calls=[ToolCall(
+                id="group-write", type="function", name="agent_memory_conclude",
+                arguments=json.dumps({"conclusion": "A group-only preference."}),
+            )])
+        results.append(last.content)
+        return AssistantMessage(content="Completed.")
+    monkeypatch.setattr(Model, "invoke", reply)
+    monkeypatch.setattr("openjiuwen.harness.deep_agent.schedule_image_support_probe", lambda *args, **kwargs: None)
+    model = Model(model_client_config=ModelClientConfig(
+        client_provider="OpenAI", api_key="test", api_base="http://127.0.0.1:1",
+    ), model_config=ModelRequestConfig(model="group-memory-test"))
+    rail = build_jiuwen_memory_rail(config)
+    assert rail is not None
+    agent = create_deep_agent(
+        model=model, workspace=str(tmp_path), rails=[rail], auto_create_workspace=False,
+        enable_task_loop=False, add_general_purpose_agent=False, enable_read_image_multimodal=False,
+    )
+    owner = SimpleNamespace(_enable_auto_permission=False)
+    await Runner.start()
+    try:
+        for enabled in (False, True):
+            request = SimpleNamespace(metadata={
+                "group_digital_avatar": True, "avatar_mode": True, "enable_memory": enabled,
+            })
+            inputs = interface_deep.JiuWenSwarmDeepAdapter._permission_inputs_for_dispatch(
+                owner, request, {"query": "Remember this preference", "conversation_id": f"group-{enabled}"}, None,
+            )
+            await agent.invoke(inputs)
+            assert ("violet-otter-713" in prompts[-1]) is enabled
+            assert "false" in results[-1].lower()
+            assert not [path for path, _ in requests if path in {"/v1/add", "/v1/batch_add"}]
+            assert not rail._pending_syncs
+        # A subsequent ordinary request must retain the original read/write behavior.
+        inputs = interface_deep.JiuWenSwarmDeepAdapter._permission_inputs_for_dispatch(
+            owner, SimpleNamespace(metadata={}), {"query": "Remember my preference", "conversation_id": "direct"}, None,
+        )
+        await agent.invoke(inputs)
+        await rail.drain_pending_syncs()
+        assert [path for path, _ in requests if path == "/v1/add"]
+    finally:
+        await rail.drain_pending_syncs()
+        await rail._provider.shutdown()
+        await Runner.stop()

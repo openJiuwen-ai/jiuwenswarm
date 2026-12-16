@@ -373,6 +373,50 @@ def _rail(monkeypatch: pytest.MonkeyPatch) -> DesignerAuthoringRail:
     rail._graph_id = "g_authoring_test"
     return rail
 
+
+@pytest.mark.asyncio
+async def test_authoring_saves_graph_and_pushes_canvas_update(monkeypatch):
+    saved_graphs = []
+
+    class Store(_FakeStore):
+        def save_graph(self, graph):
+            saved_graphs.append(graph)
+            return graph
+
+    async def author(graph, *, prompt):
+        assert prompt == "create a short film"
+        return {**graph, "nodes": [{"id": "n_brief", "type": "text"}]}
+
+    rail = _rail(monkeypatch)
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.designer.graph_store.DesignerGraphStore", Store,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.design.director_chain.run_director_chain", author,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.design.rails.designer_authoring_rail._retitle_session",
+        lambda *_args: None,
+    )
+    send = AsyncMock()
+    monkeypatch.setattr(team_bridge, "_push_team_event", send)
+
+    result = await rail._build_tool().invoke({"prompt": "create a short film"})
+    await asyncio.gather(*team_bridge._PENDING_PUSH_TASKS)
+
+    assert "1 个节点" in result
+    assert len(saved_graphs) == 1
+    send.assert_awaited_once_with(
+        "web",
+        "sess_authoring_test",
+        {
+            "event_type": "designer.graph.updated",
+            "session_id": "sess_authoring_test",
+            "graph": saved_graphs[0],
+        },
+    )
+
+
 @pytest.mark.asyncio
 async def test_chain_failure_tells_leader_not_to_hand_build(monkeypatch):
     async def fail(*_args: Any, **_kwargs: Any) -> dict[str, Any]:

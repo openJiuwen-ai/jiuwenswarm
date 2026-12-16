@@ -120,7 +120,12 @@ async def handle_local_conflict(
                             if not ok:
                                 raise RuntimeError("Plugin dependencies changed during replacement")
                             store.upsert(record)
-                            catalog.upsert_plugin_marketplace_entry(package_id, installed=True, source="hub")
+                            catalog.upsert_plugin_marketplace_entry(
+                                package_id,
+                                installed=True,
+                                source="hub",
+                                update_time=record.update_time,
+                            )
                         except BaseException:
                             if destination.exists():
                                 shutil.rmtree(destination)

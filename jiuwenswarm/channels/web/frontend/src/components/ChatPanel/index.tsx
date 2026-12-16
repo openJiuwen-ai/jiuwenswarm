@@ -80,6 +80,7 @@ import ShareExportIcon from '../../assets/share-export.svg?react';
 import { InlineQuestionCard } from './InlineQuestionCard';
 import { InteractionSlot } from '../InteractionSlot';
 import { GoalBar } from '../GoalBar';
+import { ToolRevertHeaderButton } from '../../features/toolRevert/ToolRevertPanel';
 import { HarnessProgressBar } from './HarnessProgressBar';
 import { AgentTeamActivityCard } from './TeamEventGroupDisplay';
 import { isTeamActivityMessage, parseTeamEventMessage } from './teamEventUtils';
@@ -149,6 +150,12 @@ export interface ChatHistoryPagerProps {
 
 interface ChatPanelProps {
   promptSuggestionBox: PromptSuggestionBox;
+  /**
+   * Enterprise: follow Manager recommendation template via config.get
+   * (`topic_recommendation_enabled`). Personal: omitted / ignored — welcome
+   * topic shell stays available; personalized generation still waits on RPC.
+   */
+  topicRecommendationEnabled?: boolean;
   onOpenGeneralSettings?: () => void;
   onSendMessage: (
     content: string,
@@ -227,7 +234,10 @@ interface ChatPanelProps {
   heartbeatPanelOpen?: boolean;
   /** 切换心跳面板展开状态 */
   onToggleHeartbeatPanel?: () => void;
-  permissionProfile: Permission;
+  permissionProfile: Permission | null;
+  boundTeamPermission?: Permission;
+  pendingPermissionChange?: boolean;
+  permissionControlPending?: boolean;
   onSavePermission: (updates: Record<string, string>) => Promise<void>;
   ptcEnabled?: boolean;
   ptcRequiresFullAccess?: boolean;
@@ -1189,6 +1199,7 @@ const WELCOME_BUBBLE_HIDE_DELAY = 3000;
  */
 export const ChatPanel = React.memo(function ChatPanel({
   promptSuggestionBox,
+  topicRecommendationEnabled,
   onOpenGeneralSettings,
   onSendMessage,
   onEnsureSession,
@@ -1229,6 +1240,9 @@ export const ChatPanel = React.memo(function ChatPanel({
   heartbeatPanelOpen = false,
   onToggleHeartbeatPanel,
   permissionProfile,
+  boundTeamPermission,
+  pendingPermissionChange,
+  permissionControlPending,
   onSavePermission,
   ptcEnabled = false,
   ptcRequiresFullAccess = true,
@@ -1323,6 +1337,12 @@ export const ChatPanel = React.memo(function ChatPanel({
   const hasConversation = Boolean(
     npcSession || conversationCreated || isHistoryRestoring || historyPager || hasTimelineContent || hasPendingQuestion,
   );
+  const belowInputSlot = (
+    <div className="chat-input-webui-below mt-1 min-h-10 px-1" data-testid="chat-panel-input-below">
+      <WebUIHost slotId="conversation.input.below" instanceClassName="chat-input-webui-content"
+        workMode={workMode} />
+    </div>
+  );
   const isGroupCreateWelcome = welcomeVariant === 'group-create';
   const historyLoadedBatchSeq = historyPager?.loadedBatchSeq ?? 0;
   const historyPublishedBatchSeq = historyPager?.publishedBatchSeq ?? 0;
@@ -1369,8 +1389,11 @@ export const ChatPanel = React.memo(function ChatPanel({
   const [pageVisible, setPageVisible] = useState(() => document.visibilityState === 'visible');
   const readyWhileHiddenRef = useRef(false);
   const [topicStarterErrorKey, setTopicStarterErrorKey] = useState<string | null>(null);
-  // Disabled still shows packaged cold-start cards; personalized generation waits on the switch.
-  const topicStartersEnabled = !isEnterprise();
+  // Personal: welcome topic shell stays on; personalized generation waits on the switch/RPC.
+  // Enterprise: follow Manager recommendation template (`topic_recommendation_enabled`).
+  const topicStartersEnabled = isEnterprise()
+    ? Boolean(topicRecommendationEnabled)
+    : true;
   const visibleTopicSlate = topicStartersEnabled && dynamicSlate?.visitId === topicStarterVisitId
     ? dynamicSlate.slate : null;
   const visibleTopicSlateId = visibleTopicSlate?.slateId;
@@ -2105,16 +2128,15 @@ export const ChatPanel = React.memo(function ChatPanel({
         endPromptSubmit(submittingSessionId);
         nextInput?.settle(false);
         toast.open({ content: error instanceof Error ? error.message : t('network.requestFailed'), variant: 'error' });
-        return;
+        return false;
       }
       if (queued || !nextInput) {
         setIsSending(true);
         try {
-          onSendMessage(content, mediaItems, options);
+          return Boolean(await onSendMessage(content, mediaItems, options));
         } finally {
           endPromptSubmit(submittingSessionId);
         }
-        return;
       }
       const slate = visibleTopicSlateRef.current;
       acceptingDynamicRef.current = false;
@@ -2126,20 +2148,26 @@ export const ChatPanel = React.memo(function ChatPanel({
       let sending: ReturnType<typeof onSendMessage>;
       try {
         sending = onSendMessage(content, mediaItems, nextInput.provenance);
-      } finally {
+      } catch (error) {
         endPromptSubmit(submittingSessionId);
+        nextInput.settle(false);
+        throw error;
       }
       const sent = Promise.resolve(sending).then(
-        sessionId => nextInput.settle(Boolean(sessionId)),
+        sessionId => {
+          nextInput.settle(Boolean(sessionId));
+          return Boolean(sessionId);
+        },
         error => {
           nextInput.settle(false);
           throw error;
         },
-      );
+      ).finally(() => endPromptSubmit(submittingSessionId));
       void Promise.all([sent, directInputRecorded]).catch(error => {
         setTopicStarterErrorKey('network.requestFailed');
         console.error('topic_starters direct-input lineage was not recorded:', error);
       });
+      return sent;
     },
     [activeSessionId, ensureTopicStarterExposureAcknowledged, onSendMessage, sendTopicStarterEvent, takeNextInputSubmission, t],
   );
@@ -2391,9 +2419,14 @@ export const ChatPanel = React.memo(function ChatPanel({
               sessionId={activeSessionId}
               layout="row"
               className="chat-panel-header__plugin-title"
+              workMode={workMode}
             />
           </div>
           <div className="chat-panel-header__actions" data-testid="chat-panel-header-actions">
+            <ToolRevertHeaderButton
+              sessionId={activeSessionId && activeSessionId !== NEW_CONVERSATION_ID ? activeSessionId : null}
+              busy={isProcessing}
+            />
             {diagnosisEntryAvailable && onToggleDiagnosis && (
               <button
                 type="button"
@@ -2412,6 +2445,7 @@ export const ChatPanel = React.memo(function ChatPanel({
               sessionId={activeSessionId}
               layout="row"
               className="chat-panel-header__plugin-actions"
+              workMode={workMode}
               instanceClassName="flex min-w-0 items-center gap-2"
               styles={pluginHeaderActionStyles}
             />
@@ -2659,7 +2693,7 @@ export const ChatPanel = React.memo(function ChatPanel({
                     />
                   </>
                 )}
-                <WebUIHost slotId="conversation.input.above" className="chat-input-webui-above" />
+                <WebUIHost slotId="conversation.input.above" className="chat-input-webui-above" workMode={workMode} />
                 <ActiveTeamGroupEntry isProcessing={isProcessing} teamAreaExpanded={teamAreaExpanded} />
                 <AgentActivityCard isProcessing={isProcessing} onSendTask={handleSendMessage} onContinueQueuedSessionMessages={onContinueQueuedSessionMessages} />
                 <InterruptResultBubble />
@@ -2683,6 +2717,9 @@ export const ChatPanel = React.memo(function ChatPanel({
                   onNavigateToAgents={onNavigateToAgents}
                   onAgentGroupIdentityChange={handleTeamGroupIdentityChange}
                   permissionProfile={permissionProfile}
+                  boundTeamPermission={boundTeamPermission}
+                  pendingPermissionChange={pendingPermissionChange}
+                  permissionControlPending={permissionControlPending}
                   onSavePermission={onSavePermission}
                   ptcEnabled={ptcEnabled}
                   ptcRequiresFullAccess={ptcRequiresFullAccess}
@@ -2692,7 +2729,7 @@ export const ChatPanel = React.memo(function ChatPanel({
                   onRefreshGoal={onRefreshGoal}
                   onClearGoal={onClearGoal}
                 />
-                <WebUIHost slotId="conversation.input.below" className="mt-1 px-1 min-h-10 max-h-none" />
+                {belowInputSlot}
               </div>
               {topicStartersEnabled && <div className="chat-suggestions" data-testid="chat-panel-welcome-suggestions">
                 {recommendationState !== 'disabled' && topicStarterShowsStatus(recommendationState, Boolean(visibleTopicSlate)) ? (
@@ -2775,7 +2812,7 @@ export const ChatPanel = React.memo(function ChatPanel({
       )}
       {hasConversation && !npcSession && (
         <div ref={composeRef} className="chat-compose" data-testid="chat-panel-compose">
-          <WebUIHost slotId="conversation.input.above" className="chat-input-webui-above" />
+          <WebUIHost slotId="conversation.input.above" className="chat-input-webui-above" workMode={workMode} />
           <ActiveTeamGroupEntry isProcessing={isProcessing} teamAreaExpanded={teamAreaExpanded} />
           <AgentActivityCard isProcessing={isProcessing} onSendTask={handleSendMessage} onContinueQueuedSessionMessages={onContinueQueuedSessionMessages} />
           <InterruptResultBubble />
@@ -2809,6 +2846,9 @@ export const ChatPanel = React.memo(function ChatPanel({
             onNavigateToAgents={onNavigateToAgents}
             onAgentGroupIdentityChange={handleTeamGroupIdentityChange}
             permissionProfile={permissionProfile}
+            boundTeamPermission={boundTeamPermission}
+            pendingPermissionChange={pendingPermissionChange}
+                  permissionControlPending={permissionControlPending}
             onSavePermission={onSavePermission}
             ptcEnabled={ptcEnabled}
             ptcRequiresFullAccess={ptcRequiresFullAccess}
@@ -2819,7 +2859,7 @@ export const ChatPanel = React.memo(function ChatPanel({
             onClearGoal={onClearGoal}
             onDrainTaskQueueIfIdle={onDrainTaskQueueIfIdle}
           />
-          <WebUIHost slotId="conversation.input.below" className="mt-1 px-1 min-h-10 max-h-none" />
+          {belowInputSlot}
         </div>
       )}
       <div className="chat-ai-disclaimer" data-testid="chat-panel-ai-disclaimer">

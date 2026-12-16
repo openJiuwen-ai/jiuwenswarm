@@ -18,12 +18,14 @@ import json
 import logging
 import shutil
 import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 from typing import Any, Mapping
 from urllib.parse import urlparse
+from uuid import uuid4
 
-from jiuwenswarm.common.utils import get_workspace_dir
+from jiuwenswarm.common.paths import get_workspace_dir
 from jiuwenswarm.extensions.sdk.connector_source import (
     ConnectorCandidate,
     ConnectorRef,
@@ -47,6 +49,12 @@ from jiuwenswarm.server.runtime.marketplace.hub_asset_port import (
     HubSearchRequest,
     create_default_hub_asset_port,
     hub_asset_matches_visible_query,
+)
+from jiuwenswarm.server.runtime.marketplace.listing import (
+    CATEGORY_ID_TO_LABEL,
+    CatalogResult,
+    normalize_source,
+    normalize_timestamp,
 )
 from jiuwenswarm.server.runtime.marketplace.hub_install_state import (
     HubInstallRecord,  # noqa: F401 - compatibility re-export
@@ -188,6 +196,18 @@ def _catalogue_version_id(item: Any) -> str:
     return ""
 
 
+def _hub_metric_fields(item: Any) -> dict[str, Any]:
+    """Hub popularity fields kept on cards for future UI use."""
+    return {
+        "publisher_name": str(getattr(item, "publisher_name", "") or ""),
+        "install_count": int(getattr(item, "install_count", 0) or 0),
+        "view_count": int(getattr(item, "view_count", 0) or 0),
+        "like_count": int(getattr(item, "like_count", 0) or 0),
+        "star_count": int(getattr(item, "star_count", 0) or 0),
+        "hot_score": float(getattr(item, "hot_score", 0.0) or 0.0),
+    }
+
+
 def _remote_card(item: Any, *, source_id: str | None = None) -> dict[str, Any]:
     """Build a marketplace remote card.
 
@@ -200,9 +220,16 @@ def _remote_card(item: Any, *, source_id: str | None = None) -> dict[str, Any]:
         "name": item.package_name,
         "package_name": item.package_name,
         "display_name": item.display_name or item.package_name,
+        "display_name_i18n": {
+            "zh": item.display_name or item.package_name,
+            "en": item.display_name or item.package_name,
+        },
         "description": item.short_description,
-        "category": item.category_name,
+        "description_i18n": {"zh": item.short_description, "en": item.short_description},
+        "category": item.category_name
+        or CATEGORY_ID_TO_LABEL.get(str(getattr(item, "category_id", "") or ""), ""),
         "integration_type": "",
+        "editable": False,
         "connection_state": "disconnected",
         "has_bundled_skills": False,
         "icon": _remote_icon(item.icon_uri),
@@ -210,7 +237,10 @@ def _remote_card(item: Any, *, source_id: str | None = None) -> dict[str, Any]:
         "installed": False,
         "version": version_id,
         "version_id": version_id,
+        "update_time": int(getattr(item, "update_time", 0) or 0),
+        **_hub_metric_fields(item),
         "tags": list(item.tags),
+        "tags_i18n": [{"zh": tag, "en": tag} for tag in item.tags],
     }
     versions = getattr(item, "versions", ()) or ()
     if versions:
@@ -294,21 +324,21 @@ def _build_remote_cards_with_install_state(
         if not item.package_name:
             continue
         card = _remote_card(item, source_id=source_id)
-        # Keep catalogue ``version`` (public_latest); local ledger goes to installed_version.
+        # Keep catalogue ``version`` (public_latest); local ledger goes to installedVersion.
         remote_version = str(card.get("version") or "").strip()
         record = ledger.get(item.asset_id) or by_package.get(item.package_name)
         if record is not None:
-            installed_version = str(record.version or "").strip()
+            installed = str(record.version or "").strip()
             card["installed"] = True
             card["id"] = record.asset_id
             card["package_name"] = record.package_id
             card["name"] = record.package_id
-            if installed_version:
-                card["installed_version"] = installed_version
+            if installed:
+                card["installedVersion"] = installed
             card["has_update"] = bool(
-                installed_version
+                installed
                 and remote_version
-                and installed_version != remote_version
+                and installed != remote_version
             )
             if (_hub_root() / record.package_id).is_dir():
                 detail = registry.get_mcp(record.package_id)
@@ -373,13 +403,15 @@ def _enterprise_preset_card_from_entity(entity: dict[str, Any]) -> dict[str, Any
         # UI title = service name (mcp_entry.name), not manager template_name.
         "display_name": name,
         "description": description or "Enterprise preset MCP",
-        "category": "preset",
+        "category": str(entity.get("category") or "").strip(),
         "integration_type": "remote-mcp",
         "connection_state": "connected",
         "has_bundled_skills": False,
         "icon": None,
-        "source": "preset",
+        "source": "enterprise",
+        "editable": False,
         "installed": True,
+        "update_time": normalize_timestamp(entity.get("update_time")),
         "transport": transport,
         "url": str(entry.get("url") or "").strip() or None,
         "headers": _mask_header_values(entry.get("headers")),
@@ -399,6 +431,38 @@ def _enterprise_preset_card_from_entity(entity: dict[str, Any]) -> dict[str, Any
 _PRESET_TOOL_LIST_TIMEOUT_S = 5.0
 
 
+async def _fetch_preset_tools(entry: dict[str, Any]) -> list[dict[str, Any]]:
+    from jiuwenswarm.common.mcp_config import fetch_mcp_tools_via_temp_connection, resolve_managed_mcp_url
+
+    token_url = str(entry.get("dynamic_token_url") or "").strip()
+    if not token_url or entry.get("transport") not in ("sse", "streamable-http"):
+        return await fetch_mcp_tools_via_temp_connection(entry)
+
+    from jiuwenswarm.common.mcp_dynamic_token_patch import (
+        apply_mcp_dynamic_token_patch,
+        current_user_authorization,
+        mark_dynamic_token_server,
+        unmark_dynamic_token_server,
+    )
+
+    # Opening a managed preset without a user must not start an anonymous handshake.
+    if not current_user_authorization() and not entry.get("headers"):
+        return []
+    url = resolve_managed_mcp_url(entry["name"], str(entry.get("url") or "").strip())
+    if not url:
+        return []
+
+    # A first visit can precede any chat. Scope registration to this connection
+    # so closing a detail card cannot evict a chat or another viewer's provider.
+    apply_mcp_dynamic_token_patch()
+    server_id = f"mcp-detail-{uuid4().hex}"
+    mark_dynamic_token_server(server_id, token_url)
+    try:
+        return await fetch_mcp_tools_via_temp_connection({**entry, "url": url, "server_id": server_id})
+    finally:
+        unmark_dynamic_token_server(server_id)
+
+
 async def _attach_preset_connector_tools(
     card: dict[str, Any],
     entity: dict[str, Any],
@@ -410,7 +474,6 @@ async def _attach_preset_connector_tools(
     A failed or timed-out listing leaves ``tools`` empty so detail still opens.
     """
     try:
-        from jiuwenswarm.common.mcp_config import fetch_mcp_tools_via_temp_connection
         from jiuwenswarm.enterprise.config.effective.apply_mcp import (
             mcp_entity_to_server_entry,
         )
@@ -419,7 +482,7 @@ async def _attach_preset_connector_tools(
         if not isinstance(fetch_entry, dict):
             return
         fetched = await asyncio.wait_for(
-            fetch_mcp_tools_via_temp_connection(fetch_entry),
+            _fetch_preset_tools(fetch_entry),
             timeout=_PRESET_TOOL_LIST_TIMEOUT_S,
         )
     except Exception:  # noqa: BLE001 - tool listing must not fail mcp.show
@@ -505,6 +568,7 @@ def _build_enterprise_local_mcp_marketplace_cards() -> list[dict[str, Any]]:
                     "source": "hub",
                     "installed": True,
                     "version": record.version,
+                    "installedVersion": record.version,
                 }
             )
         else:
@@ -512,13 +576,35 @@ def _build_enterprise_local_mcp_marketplace_cards() -> list[dict[str, Any]]:
     return cards
 
 
-async def _all_remote(port: HubAssetPort, query: str = "") -> list[Any]:
+async def _all_remote(
+    port: HubAssetPort,
+    query: str = "",
+    *,
+    category_id: str = "",
+    order_by: str = "",
+    desc: bool = True,
+) -> tuple[list[Any], int, bool]:
+    """Fetch every Hub page for one query.
+
+    Returns ``(items, hub_total, truncated)``; ``truncated`` is true when the
+    100-page guard stopped before the Hub total was reached.
+    """
     items: list[Any] = []
     seen_asset_ids: set[str] = set()
+    hub_total = 0
     for page in range(1, 101):
         result = await port.search_assets(
-            HubSearchRequest(kind="mcp", query=query, page=page, page_size=100)
+            HubSearchRequest(
+                kind="mcp",
+                query=query,
+                page=page,
+                page_size=100,
+                category_id=category_id,
+                order_by=order_by,
+                desc=desc,
+            )
         )
+        hub_total = max(hub_total, int(result.total or 0))
         new_items: list[Any] = []
         for item in result.items:
             if item.kind != "mcp" or item.asset_id in seen_asset_ids:
@@ -528,9 +614,9 @@ async def _all_remote(port: HubAssetPort, query: str = "") -> list[Any]:
         if result.items and not new_items:
             raise ValueError(f"Hub MCP pagination page {page} made no progress")
         items.extend(new_items)
-        if len(items) >= result.total or not result.items:
-            return items
-    raise ValueError("Hub MCP pagination exceeded 100 pages")
+        if len(items) >= int(result.total or 0) or not result.items:
+            return items, hub_total, False
+    return items, hub_total, hub_total > len(items)
 
 
 async def _fetch_all_candidates_from_provider(
@@ -672,7 +758,8 @@ async def list_mcps_from_enterprise(
     if normalized_filter == "local":
         cards = _build_enterprise_local_mcp_marketplace_cards()
         preset_entities = await _load_enterprise_preset_mcp_entities(request)
-        return _merge_enterprise_preset_cards(cards, preset_entities)
+        merged = _merge_enterprise_preset_cards(cards, preset_entities)
+        return CatalogResult(merged)
     if normalized_filter != "hub":
         raise ValueError("filter must be hub or local")
 
@@ -700,9 +787,11 @@ async def list_mcps_from_enterprise(
         raise ValueError(
             f"connector source is not registered: {resolved_source_id}"
         )
-    return _build_remote_cards_with_install_state(
-        remote_items,
-        source_id=resolved_source_id,
+    return CatalogResult(
+        _build_remote_cards_with_install_state(
+            remote_items,
+            source_id=resolved_source_id,
+        )
     )
 
 
@@ -713,6 +802,9 @@ async def list_mcps_with_hub(
     cache_mode: str | None = None,
     refresh: bool = False,
     query: str = "",
+    category_id: str = "",
+    order_by: str = "",
+    desc: bool = True,
     source_id: str | None = None,
     metadata: Mapping[str, Any] | None = None,
     manager: Any | None = None,
@@ -726,9 +818,20 @@ async def list_mcps_with_hub(
     - Personal / injected ``hub_port``: legacy HubAssetPort path inline
       (``builtin`` | ``local``; omitted filter defaults to ``builtin`` here only).
     """
+    raw_filter = str(mcp_filter or "").strip().lower()
     if _is_enterprise_edition():
+        # Unified contract: plaza = remote catalogue, mine = local/hub-installed.
+        # Legacy builtin/hub/local stay accepted for older clients.
+        enterprise_filter = {
+            "plaza": "hub",
+            "builtin": "hub",
+            "builtin+hub": "hub",
+            "mine": "local",
+        }.get(raw_filter, raw_filter)
+        if not enterprise_filter:
+            enterprise_filter = "hub"
         return await list_mcps_from_enterprise(
-            str(mcp_filter or "").strip().lower(),
+            enterprise_filter,
             manager=manager,
             source_id=source_id,
             query=query,
@@ -736,7 +839,11 @@ async def list_mcps_with_hub(
             request=request,
         )
 
-    personal_filter = str(mcp_filter or "builtin").strip().lower() or "builtin"
+    # Personal: plaza is the preset shelf merged with the Hub catalogue, mine is local.
+    personal_filter = {
+        "plaza": "builtin",
+        "mine": "local",
+    }.get(raw_filter, raw_filter) or "builtin"
     local = await asyncio.to_thread(
         registry.list_marketplace_mcps,
         "local" if personal_filter == "local" else "builtin",
@@ -748,6 +855,8 @@ async def list_mcps_with_hub(
         record = _state().get_by_package_id(name)
         if record is not None and record.kind == "mcp":
             installed_asset_ids.add(record.asset_id)
+            if record.update_time:
+                card = {**card, "update_time": record.update_time}
             if card.get("source") == "hub":
                 card = {
                     **card,
@@ -756,14 +865,13 @@ async def list_mcps_with_hub(
                     "source": "hub",
                     "installed": True,
                     "version": record.version,
+                    "installedVersion": record.version,
                 }
             else:
                 card = {**card, "id": name, "package_name": name, "installed": True}
         else:
             card = {**card, "id": name, "package_name": name, "installed": True}
         cards[name] = card
-    if personal_filter == "local":
-        return list(cards.values())
     normalized_query = str(query or "").strip()
     if normalized_query:
         query_terms = normalized_query.casefold().split()
@@ -786,29 +894,53 @@ async def list_mcps_with_hub(
             if matches_query:
                 filtered_cards[name] = card
         cards = filtered_cards
+    if personal_filter == "local":
+        return CatalogResult(cards.values())
     port = hub_port or create_default_hub_asset_port()
     cache_state = None
+    remote_total = 0
+    truncated = False
     if cache_mode == "prefer_cache" and not normalized_query:
         from jiuwenswarm.server.runtime.marketplace.hub_catalog_cache import cached_asset_catalog
         remote_items, cache_state = await cached_asset_catalog(
             port, "mcp", refresh=refresh
         )
+        remote_total = len(remote_items)
     else:
         try:
-            remote_items = await _all_remote(port, normalized_query)
+            remote_items, remote_total, truncated = await _all_remote(
+                port,
+                normalized_query,
+                category_id=category_id,
+                order_by=order_by,
+                desc=desc,
+            )
         except Exception:
-            return list(cards.values())
+            logger.warning(
+                "[mcp] hub catalogue unavailable; serving builtin cards only",
+                exc_info=True,
+            )
+            return CatalogResult(cards.values(), degraded=True)
+    fetched_remote = len(remote_items)
     if normalized_query:
         remote_items = [
             item
             for item in remote_items
             if hub_asset_matches_visible_query(item, normalized_query)
         ]
+    # Truncation is a fetch-stage fact; the visible-query filter must not turn a
+    # fully fetched catalogue into a truncated one.
+    local_count = len(cards)
     pending: list[Any] = []
+    hub_duplicates = 0
     for item in remote_items:
         if not item.package_name:
             continue
         if item.asset_id in installed_asset_ids or item.package_name in cards:
+            hub_duplicates += 1
+            existing = cards.get(item.package_name)
+            if existing is not None:
+                existing.update(_hub_metric_fields(item))
             continue
         pending.append(item)
     if pending:
@@ -827,10 +959,96 @@ async def list_mcps_with_hub(
             str(card.get("name") or ""),
         ),
     )
-    if cache_state is not None:
-        from jiuwenswarm.server.runtime.marketplace.hub_catalog_cache import CatalogCards
-        return CatalogCards(sorted_cards, cache_state)
-    return sorted_cards
+    total = max(
+        len(sorted_cards),
+        local_count + max(remote_total, fetched_remote) - hub_duplicates,
+    )
+    return CatalogResult(
+        sorted_cards,
+        total=total,
+        degraded=False,
+        truncated=truncated or remote_total > fetched_remote,
+        cache=cache_state,
+    )
+
+
+def import_local_mcp(path: str) -> dict[str, str]:
+    """Import an MCP package (zip/tar/dir) into ``mcp/mcp_local/<id>/``.
+
+    The package is validated with the same manifest loader used at runtime;
+    import only writes files and a registered state record, never connects.
+    """
+    from jiuwenswarm.common.mcp_package_manifest import McpPackageError
+    from jiuwenswarm.server.runtime.extension_package_manager import (
+        _copytree_without_symlinks,
+        _extract_archive,
+        _find_package_root as _find_import_root,
+        _resolve_import_source_path,
+        reject_package_name,
+    )
+    from jiuwenswarm.server.runtime.mcp.state_store import (
+        get_mcp_record,
+        upsert_mcp_record,
+    )
+
+    src = _resolve_import_source_path({"path": path})
+    with tempfile.TemporaryDirectory(prefix="jiuwenswarm_mcp_import_") as temp:
+        if src.is_dir():
+            package_root = _find_import_root(src, "mcp")
+        else:
+            # Keep the archive stem: a flat archive's extracted root name becomes
+            # the package id, so a shared temp name would import every package as
+            # "contents".
+            archive_stem = src.name
+            for suffix in (".tar.gz", ".tar", ".zip"):
+                if archive_stem.lower().endswith(suffix):
+                    archive_stem = archive_stem[: -len(suffix)]
+                    break
+            extract_dir = Path(temp) / (archive_stem or "mcp-package")
+            _extract_archive(src, extract_dir)
+            package_root = _find_import_root(extract_dir, "mcp")
+        package_id = reject_package_name(package_root.name, "mcp")
+        try:
+            manifest = load_mcp_package(package_root)
+        except McpPackageError as exc:
+            raise ValueError(str(exc)) from exc
+        if registry.resolve_package(package_id) is not None or get_mcp_record(package_id) is not None:
+            raise ValueError(f"MCP package '{package_id}' already exists")
+        dest = registry.local_packages_dir() / package_id
+        if dest.exists():
+            raise ValueError(f"MCP package directory already exists: {package_id}")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        # Copy into a hidden staging dir first: a visible half-copied package or a
+        # failed concurrent import must never delete the other request's package.
+        staging_parent = Path(
+            tempfile.mkdtemp(prefix=f".{package_id}.staging-", dir=dest.parent)
+        )
+        committed = False
+        try:
+            _copytree_without_symlinks(package_root, staging_parent / package_id)
+            try:
+                (staging_parent / package_id).replace(dest)
+            except OSError as exc:
+                raise ValueError(
+                    f"MCP package directory already exists: {package_id}"
+                ) from exc
+            committed = True
+
+            upsert_mcp_record(
+                package_id,
+                {},
+                state="registered",
+                integration_type=manifest.integration_type,
+                update_time=int(time.time() * 1000),
+            )
+        except Exception:
+            # Only the copy this request committed is ours to remove.
+            if committed and dest.exists():
+                shutil.rmtree(dest, ignore_errors=True)
+            raise
+        finally:
+            shutil.rmtree(staging_parent, ignore_errors=True)
+    return {"id": package_id, "package_name": package_id}
 
 
 async def _resolve_hub_asset_id_by_package_name(
@@ -923,9 +1141,25 @@ async def show_mcp_from_enterprise(
         "name": detail.package_name,
         "package_name": detail.package_name,
         "display_name": detail.display_name or detail.package_name,
+        "display_name_i18n": {
+            "zh": detail.display_name or detail.package_name,
+            "en": detail.display_name or detail.package_name,
+        },
         "description": detail.detail_description or detail.short_description,
+        "description_i18n": {
+            "zh": detail.detail_description or detail.short_description,
+            "en": detail.short_description,
+        },
         "category": detail.category_name,
         "integration_type": "",
+        "editable": False,
+        "update_time": int(getattr(detail, "update_time", 0) or 0),
+        "publisher_name": str(getattr(detail, "publisher_name", "") or ""),
+        "install_count": int(getattr(detail, "install_count", 0) or 0),
+        "view_count": int(getattr(detail, "view_count", 0) or 0),
+        "like_count": int(getattr(detail, "like_count", 0) or 0),
+        "star_count": int(getattr(detail, "star_count", 0) or 0),
+        "hot_score": float(getattr(detail, "hot_score", 0.0) or 0.0),
         "connection_state": "disconnected",
         "has_bundled_skills": False,
         "icon": detail.icon_uri or None,
@@ -958,12 +1192,14 @@ async def show_mcp_with_hub(
     manager: Any | None = None,
     request: Any | None = None,
 ) -> dict[str, Any] | None:
-    target = str(identifier or "").strip()
+    target = registry.validate_mcp_name_path(identifier)
     local = registry.get_mcp(target)
     if local is not None:
         record = _state().get(target, source_id=source_id) or _state().get_by_package_id(
             target
         )
+        if record is not None and record.update_time:
+            local = {**local, "update_time": record.update_time}
         if record is not None and local.get("source") == "hub":
             return {
                 **local,
@@ -973,6 +1209,7 @@ async def show_mcp_with_hub(
                 "source_id": normalize_install_source_id(record.source_id),
                 "installed": True,
                 "version": record.version,
+                "installedVersion": record.version,
             }
         return {**local, "id": target, "package_name": target, "installed": True}
 
@@ -984,12 +1221,14 @@ async def show_mcp_with_hub(
         if detail is not None:
             return {
                 **detail,
+                **({"update_time": record.update_time} if record.update_time else {}),
                 "id": record.asset_id,
                 "package_name": record.package_id,
                 "source": "hub",
                 "source_id": normalize_install_source_id(record.source_id),
                 "installed": True,
                 "version": record.version,
+                "installedVersion": record.version,
             }
 
     if _is_enterprise_edition():
@@ -1045,6 +1284,7 @@ async def show_mcp_with_hub(
         "source": "hub",
         "installed": False,
         "version": detail.version,
+        "update_time": int(detail.update_time or 0),
         "tags": list(detail.tags),
         "mcp_spec": None,
         "cli_spec_present": False,
@@ -1285,41 +1525,88 @@ async def install_hub_mcp(
 install_connector_from_source = install_hub_mcp
 
 
-def _hub_mcp_record(identifier: str) -> HubInstallRecord | None:
+def _hub_mcp_record(
+    identifier: str, *, source_id: str | None = None
+) -> HubInstallRecord | None:
     state = _state()
-    record = state.get(identifier)
+    explicit = str(source_id or "").strip()
+    record = state.get(identifier, source_id=explicit or None)
     if record is not None and record.kind == "mcp":
         return record
     record = state.get_by_package_id(identifier)
     if record is not None and record.kind == "mcp":
+        if explicit and normalize_install_source_id(record.source_id) != explicit:
+            return None
         return record
     return None
 
 
-def _remove_hub_mcp_package(package_id: str) -> None:
+def _remove_hub_mcp_package(package_id: str) -> bool:
+    """Delete a Hub package's files; returns whether its directory is gone."""
     try:
         registry.disconnect_mcp(package_id)
     except (KeyError, ValueError):
         pass
     shutil.rmtree(_mcp_root() / "skills" / package_id, ignore_errors=True)
     (_mcp_root() / "credentials" / f"{package_id}.json").unlink(missing_ok=True)
-    shutil.rmtree(_hub_root() / package_id, ignore_errors=True)
+    package_dir = _hub_root() / package_id
+    shutil.rmtree(package_dir, ignore_errors=True)
+    if package_dir.exists():
+        # Usually a live child's cwd on Windows; the handler retries after
+        # tearing the connection down.
+        logger.info(
+            "[mcp.marketplace] package dir waiting for teardown: %s", package_dir,
+        )
+        return False
+    return True
 
 
-def uninstall_hub_mcp(identifier: str) -> dict[str, Any]:
+def cleanup_hub_mcp_package_dir(package_id: str) -> bool:
+    """Retry package-dir removal after the MCP child has been torn down.
+
+    Windows refuses to delete a directory while a live process uses it as
+    cwd; the stdio child runs with cwd=package root, so it can outlive the
+    first removal attempt by a moment.
+    """
+    target = _hub_root() / str(package_id or "").strip()
+    for _ in range(15):
+        if not target.exists():
+            return True
+        shutil.rmtree(target, ignore_errors=True)
+        if not target.exists():
+            return True
+        time.sleep(0.2)
+    logger.warning("[mcp.marketplace] cannot remove package dir: %s", target)
+    return False
+
+
+def uninstall_hub_mcp(
+    identifier: str, *, source_id: str | None = None
+) -> dict[str, Any]:
     target = str(identifier or "").strip()
     if not target:
         raise ValueError("Hub MCP asset id is required")
-    record = _hub_mcp_record(target)
+    record = _hub_mcp_record(target, source_id=source_id)
     if record is not None:
-        _remove_hub_mcp_package(record.package_id)
+        dir_removed = _remove_hub_mcp_package(record.package_id)
         _state().remove(record.asset_id, source_id=record.source_id)
-        return {"id": record.asset_id, "name": record.package_id, "removed": True}
+        item: dict[str, Any] = {
+            "id": record.asset_id, "name": record.package_id, "removed": True,
+        }
+        if not dir_removed:
+            item["dir_pending"] = True
+        return item
+    # An explicit source must not fall through to another source's package dir.
+    if str(source_id or "").strip():
+        return {"id": target, "name": target, "removed": False}
     try:
         package_id = _validate_hub_package_name(target)
     except ValueError:
         package_id = ""
     if package_id and (_hub_root() / package_id).is_dir():
-        _remove_hub_mcp_package(package_id)
-        return {"id": package_id, "name": package_id, "removed": True}
+        dir_removed = _remove_hub_mcp_package(package_id)
+        item = {"id": package_id, "name": package_id, "removed": True}
+        if not dir_removed:
+            item["dir_pending"] = True
+        return item
     return {"id": target, "name": target, "removed": False, "already_removed": True}

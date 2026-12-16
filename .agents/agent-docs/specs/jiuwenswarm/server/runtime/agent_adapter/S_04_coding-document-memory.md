@@ -14,7 +14,7 @@ files: [jiuwenswarm/server/runtime/agent_adapter/interface_deep.py, jiuwenswarm/
 
 本文同时覆盖共用同一内置记忆服务的 Work 主 Agent。
 
-最近一次修订日期：2026-12-03。
+最近一次修订日期：2026-12-14。
 
 ## 单人 Work / Code 插件
 
@@ -30,6 +30,37 @@ files: [jiuwenswarm/server/runtime/agent_adapter/interface_deep.py, jiuwenswarm/
 - `modes.code.memory.enabled` 单独控制 `ProjectMemoryRail`；Code 工具不能覆盖宿主绑定的项目键。
 
 `memory.builtin.jiuwen.portal.enabled` 仅控制管理页和链接签发，不决定插件是否挂载。管理页的 Provider 选择、默认 SDK 配置和连接生命周期见 [S_03_memory-portal](../S_03_memory-portal.md)。
+
+## Local 首次连接与配置修复
+
+个人版 Local 启动由 `start_bundled_memory_http` 在线程中准备连接；插件预检复用
+`ensure_local_memory_connection`。下列约束补充并替代上文仅使用旧内置 HTTP 的连接描述，
+旧 SDK／HTTP 模式及会话插件选择契约继续有效。
+
+- LOCAL-01：缺少安装 ID 或凭据无效时，仅宿主配置 `memory.builtin.jiuwen.allow_capture_all`
+  为布尔值 `true` 才可自动创建／修复安装，明确授权保存用户 prompt 和最终回答。插件包默认值、
+  插件覆盖及字符串不授予该权限。已有有效授权的安装不要求重新授权。
+- LOCAL-02：初始化要求记忆目录不存在或完全为空。任何文件、隐藏文件或空子目录存在而
+  `service.yaml` 缺失时拒绝初始化，并提示恢复配置或选择新空目录；不删除或覆盖既有数据。
+  同进程锁和目录外文件锁串行化 Swarm 自动初始化，服务自己的锁负责连接和启动。
+- LOCAL-03：凭据有效性由 JiuwenMemory 的 `swarm_installation_credentials_valid` 对安装记录、
+  令牌及服务认证结果判定；服务不可达、权限错误等异常保留失败语义，不触发令牌替换。
+  修复通过 `connect(..., repair_token=True, write_host_config=False)` 执行，并再次校验凭据。
+- LOCAL-04：通过宿主 `update_config` 的跨进程配置锁合并 `connection`、`install_id` 和
+  `project`，缺失项目取安装记录的项目，保留其他字段及注释；连接失败不写入这些字段。
+  重复补全不重写已经一致的文件。令牌不写入 Swarm 配置。
+- LOCAL-05：自动初始化使用目录内 `memory/` 文档根和 hashing 嵌入配置，默认启用词法检索，
+  关闭向量索引并移除 SQLite 索引的嵌入器注入；已有服务的向量配置保持原值。首次启动连接准备后及
+  全局默认模型重载时，经安装令牌认证的 `/local/swarm/model-defaults` 同步模型默认值，
+  保留服务侧显式覆盖；凭据加密保存。模型发布失败仅记录异常类型并允许后续重试。
+  连续模型更新由后台工作线程合并；会话模型选择不触发发布。
+- LOCAL-06：异步预热中的连接选项解析和 Provider 构建、Portal 自有 Provider 构建、旧入口
+  Work／Code 的动态记忆 Rail 构建通过 `asyncio.to_thread` 执行。插件预检沿用现有工作线程，
+  不改变 Core 文件 Rail 工厂的同步接口。
+
+实现入口为 `agents/harness/common/memory/local_connection.py`、`plugin.py` 和
+`server/runtime/managed_memory_http.py`；验证入口为
+`tests/unit_tests/agentserver/memory/test_local_connection.py` 及既有记忆、模型重载测试。
 
 ## 身份和存储
 
@@ -99,3 +130,19 @@ flowchart LR
 ```
 
 关联故障 #7147、#7149 的会话隔离约束：普通聊天自动播报的 `tts.synthesize` 只传 text，不携带 session_id，不进入 Agent 回合。独立聊天在上一输出读端尚未释放、且没有活动回合时等待原输出交接；仍无法取得读端时返回结构化 `SESSION_BUSY`，不得以 `runtime.accepted` 假受理。活动 Goal 和仅注入消息沿用原有输出所有者。
+
+
+## TUI 管理与 IM 群聊权限
+
+- TUI 复用 Work/Code/Team 现有插件装配。五个 `memory.*` RPC 经 Gateway 转发到用户 AgentServer；Jiuwen 路线读取当前 Local／托管服务的文档根和已保存会话绑定，忽略客户端指定的项目／团队范围。原生路线继续使用原处理器。
+- 允许管理用户画像、当前项目的单人及共享文档、日记和当前团队文档；拒绝越界路径与符号链接。TUI 本机编辑器保存文件后由 Memory 看门狗更新索引，不在 Swarm 中建立另一套索引。现有指令文件管理不变。本契约不覆盖跨机器直连终端的文件编辑。
+- `memory.toggle(key=memory_enabled)` 更新当前会话装备的 `agent-memory-plugin`，保留其它插件、MCP 和模板信息；未显式选择时沿用插件默认值。`memory_forbidden_enabled` 仍采用原配置语义。
+- TUI 裸 `/mode agent/team` 仅更改角色，保留 work/code 和计划状态；下一回合提交模式，Runtime 不将其回退到旧角色。服务端在创建 Agent、预取和写入前拒绝已有 TUI 会话的跨环境聊天请求，错误码为 `TUI_ENVIRONMENT_MISMATCH`；中断等控制请求按已保存的模式和环境路由，不受客户端旧模式影响。TUI 显式角色变更在请求准入时同步保存，后续项目重绑不会读到旧角色。Web 的 `mode.set` 事务与 IM 原有行为保持不变。
+- `/new/clear/persist` 共享环境参数；显式工作会话不绑定终端 cwd。创建成功后立即同步项目状态，包括空项目值。恢复会话使用保存的模式、项目和装备；元数据读取失败时明确报告恢复失败，`/persist` 不发送首条任务并提示原因；`/workspace set` 成功重绑定后才更新客户端状态，陈旧元数据快照不得覆盖新项目及其模式。
+- 群聊数字分身权限由宿主请求元数据生成每轮读写快照，经 `run.context.extra` 跨任务传递，Memory Rail 在回调作用域内恢复并在 `finally` 清理；无权限的记忆工具在执行前通过既有工具拒绝机制返回失败，不跨回调保留权限令牌；不依赖自动权限模式，不存到共享 Provider 全局状态。普通请求显式恢复正常权限，缺少快照的既有调用兼容 `PermissionContext`。允许记忆时仅允许预取和只读工具；关闭时连读取也拒绝。工作轨在创建任务前、编码／团队轨在 `_enqueue_write` 前拦截写入，Provider 再校验工具、`sync_turn` 和会话收尾。普通单聊和正常团队沿用原有行为。IM 不新增项目管理或记忆控制台。
+
+### TUI Local 文档管理边界
+
+TUI 的五个 `memory.*` RPC 同时支持 Local 和原托管服务。Local 从当前 `JIUWEN_MEMORY_HOME` 对应的 `service.yaml` 读取 `memory_api.markdown_store.default` 的绝对文档根，使用记忆插件的有效安装绑定认证服务并解析 Agent 身份；项目与团队键继续按已保存会话和现有业务装配规则生成。配置缺失、绑定失效、非本地文档存储或相对目录均不回退到旧托管目录。修改服务配置中的目录后须先 reload 服务，再管理文档；不新增服务端目录查询接口。
+
+插件与内容过滤开关不依赖文档服务可用性。`memory.status(selection_only=true)` 仅返回开关状态；完整状态在文档不可用时返回 `document_error` 并保留开关状态，TUI 明确展示原因，不将失败伪装为空目录。列表、编辑和打开仍在范围解析失败时拒绝。当前适配不改变 Local 初始化、连接、模型配置、生命周期或 IM 行为。

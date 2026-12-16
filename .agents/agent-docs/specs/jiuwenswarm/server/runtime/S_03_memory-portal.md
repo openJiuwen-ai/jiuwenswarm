@@ -10,7 +10,7 @@ files: [jiuwenswarm/channels/web/memory_portal_proxy.py, jiuwenswarm/common/memo
 
 # 记忆 Portal 页面开关契约
 
-最近一次修订日期：2026-12-03
+最近一次修订日期：2026-12-14
 
 ## 边界与请求
 
@@ -34,7 +34,8 @@ URL 不持久化到配置，不进入日志；HTTP 服务 API Key 不返回前�
 `memory.portal.open` 仍经 Gateway 到 AgentServer 签发链接；托管路径返回 `/portal/#access=...`，
 由浏览器相对于当前 Swarm 站点打开。显式配置的独立 HTTP Provider 及企业版仍返回原 HTTP(S) 地址。
 
-Swarm Web 只转发 `/portal/`、其静态资源、`POST /portal/api/bootstrap` 和单层 `/v1/<verb>` 请求。
+Swarm Web 只转发 `/portal/`、`/portal/` 下的单层静态文件与 `assets/` 文件、
+`POST /portal/api/bootstrap` 和单层 `/v1/<verb>` 请求。
 `/portal/api/launch` 不对浏览器开放，Web 不接受请求指定目标 URL，也不添加服务 API Key。
 浏览器会话令牌和 Memory 自身的浏览器操作白名单、身份校验继续生效。
 Swarm 登录凭据和调用方自报的 Memory 身份头不转发；先校验外部同源请求，
@@ -44,6 +45,8 @@ Swarm 登录凭据和调用方自报的 Memory 身份头不转发；先校验外
 该文件仅用于同机 AgentServer/Web 进程发现，不存密钥，不进入共享用户数据目录。
 每次请求重新读取，失效进程或畸形记录拒绝使用；停止时仅撤销属于本监听器代次的登记。
 不同 Swarm 数据根互相隔离。新监听器更换端口后重新连接签发新链接，不复用旧授权令牌。
+重复打开同一监听器时复用现有登记；端口变化或登记失效时先原子发布新登记，再清理旧代次，
+不得先撤销仍有效的转发路径。
 
 登记文件替换失败最多尝试 5 次，重试间隔依次为 20、40、60、80 毫秒；仅重试登记文件操作，
 不重试记忆业务写入。登记的文件或锁异常仅使 Portal 不可用，不关闭正常运行的 Memory 服务。
@@ -65,6 +68,13 @@ HTTPS 入口由可信的同机前置代理传递协议；远程明文 HTTP 不�
 独立 HTTP/SDK Provider、记忆工具调用和 `sync_turn` 的超时与生命周期不受本代理改变。
 
 ## 身份与实例
+
+个人版 Local 连接的记忆入口由 AgentServer 直接签发本机 Operator 会话，不使用运行 Agent 的普通
+Provider 链接。会话绑定配置中的 `install_id` 与 `agent_id`，不接受前端自报目标；目标安装缺失时
+返回 `unavailable/portal_unavailable`。本机扫描、Agent 接入和记忆管理权限由 Memory 对该 Operator
+会话执行，聊天 Agent 不获得该会话凭据。AgentServer 登记该 Operator 服务的回环端口，浏览器仍通过
+Swarm Web 的同源代理访问；返回前移除 Memory 的 `tab=agents` 初始页签参数，使通用记忆入口默认进入
+概览。企业版、显式 HTTP 和 SDK 连接继续使用原 Provider 选择规则。
 
 个人版默认托管路径共用内置 Memory HTTP 服务；以下 Provider 选择规则适用于显式独立连接及企业版。
 
@@ -138,6 +148,12 @@ Swarm：tests/unit_tests/agentserver/memory/test_memory_portal.py、tests/integr
 全局模型配置保存后，在 Runtime 的配置重载链路更新运行中的 Memory 默认值，不要求
 重启或先创建会话；会话内选择模型不改变记忆默认值。调用在工作线程执行，保留服务
 生命周期保护，失败只记录异常类型，不阻塞聊天模型配置更新。
+
+Local 连接在 provider 首次成功初始化后，以及全局模型配置重载时，异步通过当前安装凭证
+调用 Local 服务的 `update_model_defaults`，更新 agent-memory 的默认模型配置。
+Local `sync_turn` 不解析会话模型，不自动附加 `request_model`；会话与回合标识仍随写入传递。
+重复初始化已就绪的 provider 不再次安排模型同步；记忆插件关闭时不因模型同步启动 Local 服务。
+回归入口为 `test_default_model_sync.py` 与 `test_agent_reload_model_scope.py`。
 
 Portal 保存的模型覆盖优先于宿主默认值；恢复整组连接后使用最新默认模型。保存覆盖、
 凭据保护及客户端切换由 Memory 负责。独立远端服务仍使用自身的配置，不推送宿主密钥。

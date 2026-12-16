@@ -86,7 +86,8 @@ id: S_NN_<slug>
 title: <规约标题>
 type: S
 author: null
-author_email: null
+author_email: null  # Use the creator Git email on creation.
+author_pending: true
 modules: []
 files: []
 ---

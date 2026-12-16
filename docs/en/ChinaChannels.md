@@ -213,13 +213,15 @@ After completing the basic Feishu bot setup, you can enable the digital avatar f
 
 3. Set **`bot_name`**: the bot's display name in the group, used for @mention detection.
 
-4. (Optional) Enable **`enable_memory`** to let the bot read and search local memory files in group chats.
+4. (Optional) Enable **`enable_memory`** for read-only memory access in group digital-avatar chats; disabling it blocks both reads and writes. With JiuwenMemory this also gates memory tools, automatic prefetch and automatic submissions before write queue admission. Ordinary single chats and normal team sessions keep their existing access.
 
 5. **Configure tool / path permissions**: Pre-configure which tools are allowed and which paths are accessible.
 
    ![Feishu digital avatar permissions](../assets/images/feishu_group_avatar_permission.png)
 
-You can also configure via `~/.jiuwenswarm/config/config.yaml`:
+The current channel form does not expose a separate `enable_memory` control. Update it through `channel.feishu.set_conf`, or stop the service, edit the Gateway configuration, and restart. The current Gateway defaults to `~/.jiuwenswarm/config/config-gateway.yaml`; with `JIUWENSWARM_DATA_DIR`, it uses `config/config-gateway.yaml` under that data root, unless a separate Gateway configuration directory is explicitly set.
+
+Set `enable_memory: true` on the existing Feishu application for read-only group memory, preserving credentials and other fields. Editing Swarm’s `config.yaml` alone does not update Gateway channel configuration; the memory management page switch does not control this permission. The following `channels.feishu` section belongs to Gateway:
 
 ``````yaml
 channels:
@@ -239,7 +241,11 @@ channels:
         bot_name: "bot name"
         enable_memory: false
         api_base: https://open.feishu.cn
+``````
 
+Tool permissions still belong to Swarm’s `config/config.yaml`:
+
+``````yaml
 permissions:
   owner_scopes:
     feishu:

@@ -9,7 +9,6 @@ import {
   RSISetting,
   TrajectoryDiagnosisSetting,
 } from './ExperimentalSettings';
-import { CollaborationVerifierInterval } from './MultiModelCollaborationSettings';
 import { A4PSettings } from './A4PSettings';
 import { MusicGenSettings } from '../agent/AgentSettings';
 
@@ -19,6 +18,15 @@ export const experimentalModule: SettingsModuleDefinition = {
   icon: settingsNavigationIcons.experimental,
   source: 'config',
   sections: [
+    {
+      id: 'acp-session-sidebar',
+      items: [{
+        id: 'acp-session-sidebar-enabled',
+        component: 'switch',
+        key: 'acp_session_sidebar_enabled',
+        optimistic: false,
+      }],
+    },
     {
       id: 'external-cli-custom-agents',
       titleKey: 'settingsPanel.experimental.externalCliAgents',
@@ -104,25 +112,6 @@ export const experimentalModule: SettingsModuleDefinition = {
               { id: 'team-member-messaging-enabled', component: 'switch', key: 'team_member_messaging_enabled' },
               { id: 'team-member-subtasks-enabled', component: 'switch', key: 'team_member_subtasks_enabled' },
               { id: 'team-code-todo-reminder-disabled', component: 'switch', key: 'team_code_todo_reminder_disabled' },
-            ],
-          },
-        },
-      ],
-    },
-    {
-      id: 'multi-model-collaboration',
-      titleKey: 'settingsPanel.experimental.multiModelCollaboration',
-      items: [
-        {
-          id: 'multi-model-collaboration-enabled',
-          component: 'switch',
-          key: 'multi_model_collaboration_enabled',
-          subItems: {
-            show: 'when-parent-checked',
-            disabled: 'never',
-            items: [
-              { id: 'collaboration-jev-enabled', component: 'switch', key: 'moa_jev_enabled', errorDisplay: 'inline' },
-              { id: 'multi-model-verification', component: 'custom', render: CollaborationVerifierInterval },
             ],
           },
         },

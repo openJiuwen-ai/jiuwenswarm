@@ -21,11 +21,15 @@ import time
 import tempfile
 
 from .asset_package_builder import build_asset_package
+from .asset_publish_context import publish_log_id, publish_trace_id
 from .asset_publish_models import PublishIdentity
 from .asset_publish_store import PublishStore, PublishStoreError
 from .asset_mcp_publish_converter import CustomMcpSource, convert_mcp_config
 from .hub_publish_client import PublishAuth, PublishRequest, PublishUploadError
 from .hub_publish_port import HubPublishPort
+
+
+logger = logging.getLogger(__name__)
 
 
 class AssetPublishService:
@@ -196,7 +200,7 @@ class AssetPublishService:
                 package = build_task.result()
                 self._remove_artifact(package.artifact_path)
             except Exception:
-                logging.getLogger(__name__).debug("Cancelled package cleanup failed", exc_info=True)
+                logger.debug("Cancelled package cleanup failed", exc_info=True)
             raise
         try:
             if self._closed:
@@ -260,6 +264,10 @@ class AssetPublishService:
             task = asyncio.create_task(self._run(scope, operation_id, auth))
             self._tasks[task] = (scope, operation_id)
             task.add_done_callback(self._task_done)
+        logger.info(
+            "asset_publish_commit trace_id=%s operation_id=%s queued=%s",
+            publish_trace_id(), publish_log_id(operation_id), created,
+        )
         return self.status(scope, operation_id)
 
     def _task_done(self, task: asyncio.Task) -> None:
@@ -284,6 +292,9 @@ class AssetPublishService:
     async def _run(self, scope: str, operation_id: str, auth: PublishAuth) -> None:
         request = None
         started = False
+        started_at = time.monotonic()
+        trace_id = publish_trace_id()
+        log_operation_id = publish_log_id(operation_id)
         try:
             request = self._store.operation_request(scope, operation_id)
             async with self._upload_slot:
@@ -291,6 +302,10 @@ class AssetPublishService:
                     return
                 await asyncio.to_thread(self._verify_artifact, request)
                 started = True
+                logger.info(
+                    "asset_publish_upload_started trace_id=%s operation_id=%s kind=%s",
+                    trace_id, log_operation_id, request.identity.kind,
+                )
                 result = await self._publisher.publish(request, auth=auth)
                 self._store.finish(
                     scope,
@@ -347,10 +362,18 @@ class AssetPublishService:
                 error={"code": "publish_failed", "outcome_unknown": started},
             )
         finally:
-            if request is not None and self.status(scope, operation_id)[
-                "execution_status"
-            ] in {"completed", "failed", "unknown"}:
-                self._remove_artifact(request.artifact_path)
+            if request is not None:
+                record = self.status(scope, operation_id)
+                outcome = record["execution_status"]
+                if outcome in {"completed", "failed", "unknown"}:
+                    error = record.get("error") or {}
+                    logger.info(
+                        "asset_publish_upload_finished trace_id=%s operation_id=%s outcome=%s "
+                        "error_code=%s http_status=%s duration_ms=%d",
+                        trace_id, log_operation_id, outcome, error.get("code", ""),
+                        error.get("http_status") or "", int((time.monotonic() - started_at) * 1000),
+                    )
+                    self._remove_artifact(request.artifact_path)
 
     @staticmethod
     def _verify_artifact(request: PublishRequest) -> None:

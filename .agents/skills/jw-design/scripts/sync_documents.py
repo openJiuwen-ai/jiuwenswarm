@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 import unicodedata
 from urllib.parse import unquote, urlsplit
 import os
+from functools import cache
 from pathlib import Path, PurePosixPath
 import re
 import sys
@@ -24,15 +25,16 @@ sys.dont_write_bytecode = True
 import yaml
 
 import generate_index
+import module_indexes
 import lib_frontmatter
-from document_identity import GitIdentity, git_identity, author_metadata, public_author
+from document_identity import GitIdentity, IdentitySource, author_fields, git_identity, public_author, valid_email
 
 if TYPE_CHECKING:
     from markdown_it import MarkdownIt
     from markdown_it.token import Token
 
 _FRONTMATTER = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|$)", re.S)
-_SECTIONS = ("designs", "features", "bugfix", "specs")
+_SECTIONS = ("architecture", "designs", "features", "bugfix", "specs")
 _NAMES = {"designs": "设计 D", "features": "实施与决策 F", "bugfix": "故障修复 B", "specs": "当前规约 S"}
 _TYPES = {"designs": "D", "features": "F", "bugfix": "B", "specs": "S"}
 _MODULE_PREFIX = ""
@@ -61,6 +63,12 @@ def read_document(path: Path, root: Path) -> Document:
     body = text[match.end():] if match else text
     parts = path.relative_to(root).parts
     section = "testing" if "testing" in parts else (parts[0] if parts[0] in _SECTIONS else "reference")
+    if parts[0] == "designs" and lib_frontmatter.uses_display_layout(root / "designs"):
+        section = "designs" if path.name == "design.md" else "reference"
+    if section == "designs" and len(parts) == 2 and data.get("type") == "reference":
+        section = "reference"
+    if section == "architecture" and path.name not in ("overview.md", "architecture.md"):
+        section = "reference"
     return Document(path, text, data, body, section)
 
 
@@ -73,17 +81,18 @@ def list_value(value: object, path: Path, field: str) -> list[str]:
     return value
 
 
-def _author_header(doc: Document, header: str, metadata: dict) -> str:
+def _updated_header(doc: Document, header: str, metadata: dict) -> str:
     """Edit actual YAML fields by source marks, preserving unrelated text."""
     root = yaml.compose(header, Loader=yaml.BaseLoader)
     if root is None:
         return yaml.safe_dump(metadata, allow_unicode=True, sort_keys=False).rstrip() + "\n" + header
+    # Only normalize simple generated index mappings. The caller verifies the parsed result.
+    if (isinstance(root, yaml.MappingNode) and root.flow_style and doc.path.name == "INDEX.md"
+            and metadata.get("generated") is True and not any(mark in header for mark in "#&*!")):
+        return yaml.safe_dump(metadata, allow_unicode=True, sort_keys=False).rstrip("\n")
     if not isinstance(root, yaml.MappingNode) or root.flow_style:
         raise ValueError(f"{doc.path}: cannot safely edit a non-mapping or flow-root header; reconcile explicitly")
-    tokens = list(yaml.scan(header))
-    commas = [token.start_mark.index for token in tokens if isinstance(token, yaml.FlowEntryToken)]
     edits: list[tuple[int, int, str]] = []
-    visited: set[int] = set()
     additions = {key: value for key, value in metadata.items() if key not in doc.metadata}
 
     def scalar_span(key, value) -> tuple[int, int]:
@@ -91,48 +100,30 @@ def _author_header(doc: Document, header: str, metadata: dict) -> str:
             raise ValueError(f"{doc.path}: cannot safely edit non-scalar or aliased attribution fields; reconcile explicitly")
         return key.start_mark.index, value.end_mark.index
 
-    def remove(mapping, index: int) -> None:
-        key, value = mapping.value[index]
-        start, end = scalar_span(key, value)
-        if not mapping.start_mark.index <= start < end <= mapping.end_mark.index:
-            raise ValueError(f"{doc.path}: cannot safely edit an aliased attribution key; reconcile explicitly")
-        if mapping.flow_style:
-            boundary = mapping.value[index + 1][0].start_mark.index if index + 1 < len(mapping.value) else mapping.end_mark.index
-            following = next((pos for pos in commas if end <= pos < boundary), None)
-            if following is not None:
-                edits.append((following, following + 1, ""))
-            elif index:
-                previous = mapping.value[index - 1][1].end_mark.index
-                preceding = next((pos for pos in reversed(commas) if previous <= pos < start), None)
-                if preceding is not None:
-                    edits.append((preceding, preceding + 1, ""))
-        else:
-            line_start = header.rfind("\n", 0, start) + 1
-            if header[line_start:start].strip():
-                raise ValueError(f"{doc.path}: cannot safely edit an explicit or compact attribution key; reconcile explicitly")
-        edits.append((start, end, ""))
-
-    def visit(node) -> None:
-        if id(node) in visited:
-            return
-        visited.add(id(node))
-        if isinstance(node, yaml.MappingNode):
-            for index, (key, value) in enumerate(node.value):
-                if isinstance(key, yaml.ScalarNode) and key.value.lower().replace("-", "_") in ("author_email", "owner_email"):
-                    remove(node, index)
-                else:
-                    visit(value)
-        elif isinstance(node, yaml.SequenceNode):
-            for value in node.value:
-                visit(value)
-
-    visit(root)
     fields = {key.value: (index, key, value) for index, (key, value) in enumerate(root.value) if isinstance(key, yaml.ScalarNode)}
-    if "owner" in doc.metadata:
-        if "owner" not in fields:
-            raise ValueError(f"{doc.path}: cannot safely migrate inherited owner; reconcile explicitly")
-        remove(root, fields["owner"][0])
-    for key in ("author", "author_note"):
+    removed_last_line = False
+    for removed in ("owner", "owner_email", "author_pending"):
+        if removed not in doc.metadata or removed in metadata:
+            continue
+        if removed not in fields:
+            raise ValueError(f"{doc.path}: cannot safely migrate inherited {removed}; reconcile explicitly")
+        _, key_node, value = fields[removed]
+        start, end = scalar_span(key_node, value)
+        line_start = header.rfind("\n", 0, start) + 1
+        if header[line_start:start].strip():
+            raise ValueError(f"{doc.path}: cannot safely edit an explicit attribution key; reconcile explicitly")
+        # Consume only the removed field's own line. Keep trailing comments and blank separators.
+        if not header[start:end].endswith("\n"):
+            line_end = header.find("\n", end)
+            if line_end < 0:
+                line_end = len(header)
+            if not header[end:line_end].strip():
+                start = line_start
+                if line_end == len(header):
+                    removed_last_line = True
+                end = min(line_end + 1, len(header))
+        edits.append((start, end, ""))
+    for key in ("author", "author_email", "author_note", "title", "generated"):
         if key not in doc.metadata or metadata.get(key) == doc.metadata[key]:
             continue
         replacement = yaml.safe_dump(metadata[key], allow_unicode=True, default_flow_style=True).removesuffix("...\n").rstrip()
@@ -148,9 +139,12 @@ def _author_header(doc: Document, header: str, metadata: dict) -> str:
         raise ValueError(f"{doc.path}: cannot safely edit overlapping YAML fields; reconcile explicitly")
     for start, end, replacement in reversed(unique):
         header = header[:start] + replacement + header[end:]
+    if removed_last_line:
+        header = header.removesuffix("\n")
     if additions:
         # Appending would change the value of a terminal literal/folded scalar.
-        header = yaml.safe_dump(additions, allow_unicode=True, sort_keys=False).rstrip() + "\n" + header
+        prefix = yaml.safe_dump(additions, allow_unicode=True, sort_keys=False).rstrip()
+        header = prefix + "\n" + header if header else prefix
     return header
 
 
@@ -163,10 +157,9 @@ def updated_text(doc: Document, metadata: dict) -> str:
         raise ValueError(f"{doc.path}: cannot safely edit cyclic YAML aliases; reconcile explicitly") from exc
     match = _FRONTMATTER.match(doc.text)
     if not match:
-        metadata = author_metadata(metadata)
         header = yaml.safe_dump(metadata, allow_unicode=True, sort_keys=False).rstrip()
         return f"---\n{header}\n---\n\n{doc.body}"
-    header = _author_header(doc, match.group(1), metadata)
+    header = _updated_header(doc, match.group(1), metadata)
     try:
         actual = lib_frontmatter.load_yaml(header)
     except yaml.YAMLError as exc:
@@ -179,9 +172,16 @@ def updated_text(doc: Document, metadata: dict) -> str:
     return doc.text[:match.start(1)] + header + doc.text[match.end(1):]
 
 
-def prepare_metadata(doc: Document, identity: GitIdentity, current: Path | None, adopt: bool) -> dict:
-    """Migrate historical owner values to author without losing attribution."""
+def migrate_attribution(doc: Document) -> dict:
+    """Move historical owner fields without substituting the current editor."""
     data = dict(doc.metadata)
+    legacy_email = data.pop("owner_email", None)
+    if legacy_email is not None and not isinstance(legacy_email, str):
+        raise ValueError(f"{doc.path}: legacy owner_email must be a string or null")
+    if legacy_email and legacy_email.strip():
+        if data.get("author_email") not in (None, legacy_email):
+            raise ValueError(f"{doc.path}: author_email conflicts with historical owner_email")
+        data["author_email"] = legacy_email
     legacy_author = data.pop("owner", None)
     if legacy_author:
         if not isinstance(legacy_author, str):
@@ -190,23 +190,66 @@ def prepare_metadata(doc: Document, identity: GitIdentity, current: Path | None,
             raise ValueError(f"{doc.path}: author conflicts with historical owner; reconcile explicitly before migration")
         if data.get("author") is None:
             data["author"] = legacy_author
-            data["author_note"] = "由历史 owner 字段原值迁移"
+            if not data.get("author_note"):
+                data["author_note"] = "由历史 owner 字段原值迁移"
+    return data
+
+
+def attribution_findings(docs: Sequence[Document]) -> list[str]:
+    """Flag unresolved template placeholders without guessing a historical creator."""
+    issues = []
+    for doc in docs:
+        data = doc.metadata
+        if data.get("author_pending") is True:
+            issues.append(f"{doc.path}: pending creator attribution; synchronize with --document or --scope")
+        elif data.get("author") is None and not str(data.get("author_note") or "").strip():
+            issues.append(
+                f"{doc.path}: unresolved author and author_email; use --document for a new file "
+                "or document unknown historical attribution in author_note"
+            )
+    return issues
+
+
+def prepare_metadata(
+    doc: Document, identity: IdentitySource | None, current: Path | None, adopt: bool,
+    *, preview: bool = False,
+) -> dict:
+    """Prepare selected source metadata while preserving historical attribution."""
+    data = migrate_attribution(doc)
     title = re.search(r"^#\s+(.+)$", doc.body, re.M)
     data.setdefault("title", title.group(1).strip() if title else doc.path.stem)
-    if "author" not in data or (data["author"] is None and ((doc.path == current and not data.get("author_note")) or adopt)):
-        if adopt or doc.path == current:
-            data["author"] = identity.name
-        else:
-            data["author"] = None
+    author = data.get("author")
+    if author is not None and (not isinstance(author, str) or not author.strip()):
+        raise ValueError(f"{doc.path}: author must be a non-empty name or null for unconfirmed history")
+    pending = "author_pending" in data
+    if pending and data["author_pending"] is not True:
+        raise ValueError(f"{doc.path}: author_pending must be true until attribution is complete")
+    completing = pending and not preview
+    if completing:
+        if data.get("author_note") or "owner" in doc.metadata or "owner_email" in doc.metadata:
+            raise ValueError(f"{doc.path}: reconcile historical attribution before removing author_pending")
+        del data["author_pending"]
+    creating = doc.path == current or completing
+    if author is None and (adopt or (creating and not data.get("author_note"))):
+        if identity is None:
+            raise ValueError(f"{doc.path}: missing creator identity")
+        fields = author_fields(identity)
+        if data.get("author_email") not in (None, fields["author_email"]):
+            raise ValueError(f"{doc.path}: declared email conflicts with the creator")
+        data.update(fields)
+    elif "author" not in data and not pending:
+        data["author"] = None
+        if not data.get("author_note"):
             data["author_note"] = "历史作者待确认；缺少原 owner 和可靠创建署名"
-    if data.get("author") is not None and not isinstance(data["author"], str):
-        raise ValueError(f"{doc.path}: author must be a Git account name or null for unconfirmed history")
+    if completing and not valid_email(data.get("author_email")):
+        raise ValueError(f"{doc.path}: supply the declared creator's valid author_email")
     if doc.section in _SECTIONS:
-        data.setdefault("id", doc.path.stem)
-        data.setdefault("type", _TYPES[doc.section])
+        if doc.section != "architecture":
+            data.setdefault("id", doc.path.stem)
+        data.setdefault("type", doc.path.stem if doc.section == "architecture" else _TYPES[doc.section])
         if "modules" not in data:
             parent = doc.path.parent.name
-            data["modules"] = [f"openjiuwen/{parent}"] if parent in ("harness", "agent_teams") else []
+            data["modules"] = [f"openjiuwen/{parent}"] if doc.section != "architecture" and parent in ("harness", "agent_teams") else []
         data.setdefault("files", [])
         list_value(data["modules"], doc.path, "modules")
         list_value(data["files"], doc.path, "files")
@@ -217,9 +260,9 @@ def prepare_metadata(doc: Document, identity: GitIdentity, current: Path | None,
         list_value(data["designs"], doc.path, "designs")
         if data["designs"] == [] and not str(data.get("design_note", "")).strip():
             raise ValueError(f"{doc.path}: an empty designs list requires design_note explaining why")
-        if doc.path == current and data["designs"] is None:
+        if creating and data["designs"] is None:
             raise ValueError(f"{doc.path}: declare designs explicitly; use [] with design_note when no design applies")
-    return author_metadata(data)
+    return data
 
 
 def cell(value: object) -> str:
@@ -266,11 +309,8 @@ def document_modules(doc: Document) -> list[str]:
 def index_row(doc: Document, parent: Path, designs: dict[str, Document]) -> str:
     """Render one source document without altering author or design metadata.
 
-    The module column is omitted because rows are already grouped by module and a
-    cross-module document is repeated in every group; listing modules again would
-    make one metadata edit rewrite every copy of the row. Code files stay in the
-    source frontmatter only: they are long, change often and would be repeated
-    for every module group.
+    Category indexes supply the module through their group heading. The root
+    mapping view adds logical modules and declared code scope before these fields.
     """
     data = doc.metadata
     label = cell(data.get("id", doc.path.stem))
@@ -287,7 +327,7 @@ def index_row(doc: Document, parent: Path, designs: dict[str, Document]) -> str:
     return "| " + " | ".join(fields) + " |"
 
 
-def render_index(path: Path, title: str, docs: list[Document], designs: dict[str, Document]) -> str:
+def render_index(path: Path, title: str, docs: list[Document], designs: dict[str, Document], identity: IdentitySource | None) -> str:
     """Generate module navigation and document listings without global totals.
 
     Args:
@@ -304,7 +344,7 @@ def render_index(path: Path, title: str, docs: list[Document], designs: dict[str
     names = sorted(grouped, key=lambda name: (name == generate_index.UNCLASSIFIED, name))
     columns = ["ID / 文档", "类型", "标题", "作者", "关联 D"]
     lines = [
-        generate_index.index_header(title).rstrip(), "", f"# {title}", "",
+        generate_index.index_header(title, path, identity).rstrip(), "", f"# {title}", "",
         "由 sync_documents.py 从文档 frontmatter 自动生成；请修改源文档后重新生成，不手工维护。", "",
         "按模块分组；跨模块文档在各相关分组展示。", "",
         "## 模块导航", "", "| 模块 |", "|---|",
@@ -334,9 +374,9 @@ def render_index(path: Path, title: str, docs: list[Document], designs: dict[str
 
 @lib_frontmatter.validation_operation
 def planned_outputs(
-    root: Path, identity: GitIdentity, current_document: Path | None = None,
+    root: Path, identity: IdentitySource | None, current_document: Path | None = None,
     adopt_legacy_author: bool = False, *, metadata_paths: Sequence[Path] | None = None,
-    index_sections: set[str] | None = None,
+    index_sections: set[str] | None = None, preview: bool = False,
 ) -> tuple[list[Document], dict[Path, str]]:
     """Prepare all changes before writing metadata or replacing generated indexes."""
     root = root.resolve()
@@ -349,7 +389,7 @@ def planned_outputs(
     writes: dict[Path, str] = {}
     for doc in docs:
         if selected is None or doc.path in selected:
-            metadata = prepare_metadata(doc, identity, current, adopt_legacy_author)
+            metadata = prepare_metadata(doc, identity, current, adopt_legacy_author, preview=preview)
             writes[doc.path] = updated_text(doc, metadata)
             doc.metadata = metadata
     designs: dict[str, Document] = {}
@@ -361,31 +401,42 @@ def planned_outputs(
             if identifier in designs:
                 raise ValueError(f"Duplicate design id: {identifier}")
             designs[identifier] = doc
+    for doc in list(designs.values()):
+        for alias in lib_frontmatter.legacy_identifiers(doc.metadata):
+            if alias in designs and designs[alias] is not doc:
+                raise ValueError(f"Ambiguous design alias: {alias}")
+            designs[alias] = doc
+    def needs_index(section: str, path: Path, has_sources: bool) -> bool:
+        # Preserve empty navigation targets on first creation, even for a scoped sync.
+        return index_sections is None or section in index_sections or (not has_sources and not path.exists())
+
     for section in ("features", "bugfix", "specs"):
         path = root / section / "INDEX.md"
         section_docs = [doc for doc in docs if doc.section == section]
-        writes[path] = render_index(path, _NAMES[section] + "索引", section_docs, designs)
-    root_docs = [doc for doc in docs if doc.section != "testing"]
-    writes[root / "INDEX.md"] = render_index(root / "INDEX.md", "D/F/B/S 文档总索引", root_docs, designs)
+        if not needs_index(section, path, bool(section_docs)):
+            continue
+        writes[path] = render_index(path, _NAMES[section] + "索引", section_docs, designs, identity)
+    root_docs = [doc for doc in docs if doc.section != "testing"
+                 and not (doc.section == "reference" and doc.metadata.get("type") == "reference")]
+    root_index = root / "INDEX.md"
+    if needs_index("root", root_index, bool(root_docs)):
+        if (root / "architecture/MODULES.yaml").is_file():
+            writes[root_index] = module_indexes.render_document_mapping(root_index, root_docs, designs, identity)
+        else:
+            writes[root_index] = render_index(root_index, "D/F/B/S 文档总索引", root_docs, designs, identity)
     design_root = root / "designs"
-    if design_root.is_dir():
+    has_designs = any(doc.section == "designs" for doc in docs)
+    if design_root.is_dir() and needs_index("designs", design_root / "INDEX.md", has_designs):
         records = lib_frontmatter.iter_docs(design_root)
         by_path = {doc.path: doc for doc in docs}
         for record in records:
             if record.path in by_path:
                 record.fm = by_path[record.path].metadata
                 record.parse_error = None
-        writes[design_root / "INDEX.md"] = generate_index.render_design_index(records)
-    if index_sections is not None:
-        writes = {
-            path: content for path, content in writes.items()
-            if path.name != "INDEX.md"
-            or ("root" if path.parent == root else path.parent.name) in index_sections
-            or not path.exists() and not (
-                root_docs if path.parent == root else
-                [doc for doc in docs if doc.section == path.parent.name]
-            )
-        }
+        writes[design_root / "INDEX.md"] = generate_index.render_design_index(records, design_root / "INDEX.md", identity)
+    writes.update(module_indexes.planned_indexes(root, docs, designs, identity, index_sections))
+    if root_index in writes and root / "architecture/INDEX.md" in writes:
+        writes[root_index] += "\n[模块概览与架构](architecture/INDEX.md)\n"
     return docs, writes
 
 
@@ -426,7 +477,7 @@ def metadata_selection(
 
 @lib_frontmatter.validation_operation
 def synchronize(
-    root: Path, identity: GitIdentity, current_document: Path | None = None,
+    root: Path, identity: IdentitySource, current_document: Path | None = None,
     adopt_legacy_author: bool = False, *, paths: Sequence[str | Path] | None = None,
 ) -> int:
     """Write selected metadata and applicable indexes after incremental preflight."""
@@ -445,6 +496,9 @@ def synchronize(
         root, identity, current_document, adopt_legacy_author,
         metadata_paths=selected, index_sections=sections,
     )
+    attribution = attribution_findings([doc for doc in docs if doc.path in selected])
+    if attribution:
+        raise ValueError("\n".join(attribution))
     issues = write_preflight_findings(root, docs, writes, selected)
     if issues:
         raise ValueError("Document reference validation failed:\n" + "\n".join(merge_diagnostics(("candidate", issues))))
@@ -1009,15 +1063,16 @@ def reference_findings(
 
 
 @lib_frontmatter.validation_operation
-def check_documents(root: Path, identity: GitIdentity) -> tuple[int, int, int, list[str]]:
+def check_documents(root: Path, identity: IdentitySource | None) -> tuple[int, int, int, list[str]]:
     """Report pending metadata/indexes and actual/candidate links without writing."""
     root = lib_frontmatter.resolve_path(root)
     if not root.is_dir():
         raise ValueError(f"Document root does not exist: {root}")
-    docs, writes = planned_outputs(root, identity)
+    docs, writes = planned_outputs(root, identity, preview=True)
     pending = [path for path, content in writes.items()
                if not lib_frontmatter.is_file(path) or lib_frontmatter.read_text(path) != content]
     issues = [f"Needs synchronization: {path}" for path in pending]
+    issues.extend(attribution_findings(docs))
     references, anchors, live = reference_findings(root, docs)
     candidate = reference_findings(root, docs, writes)[2] if pending else []
     return sum(path.name == "INDEX.md" for path in writes), references, anchors, merge_diagnostics(("disk", issues + live), ("candidate", candidate))
@@ -1059,9 +1114,12 @@ def design_index_findings(design_root: Path, content: str) -> list[str]:
 
 
 def source_document_paths(root: Path) -> list[Path]:
-    """Discover existing asset layouts; archived originals remain opaque evidence."""
-    return [path for path in sorted(root.rglob("*.md"))
-            if path.name != "INDEX.md" and path.relative_to(root).parts[0] != "history"
+    """Discover managed sources while leaving evidence attachments opaque."""
+    return [path for path in sorted(root.rglob("*"))
+            if path.suffix.lower() == ".md" and path.name != "INDEX.md" and path.relative_to(root).parts[0] != "history"
+            and not (path.relative_to(root).parts[0] == "designs"
+                     and lib_frontmatter.uses_display_layout(root / "designs")
+                     and "assets" in path.relative_to(root).parts)
             and lib_frontmatter.is_file(path) and not path.is_symlink()
             and lib_frontmatter.resolve_path(path).is_relative_to(root)]
 
@@ -1072,7 +1130,7 @@ def main(argv: list[str] | None = None) -> int:
     repo = Path(__file__).resolve().parents[4]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=repo / ".agents/agent-docs")
-    parser.add_argument("--document", type=Path, help="New document whose author is the current Git account")
+    parser.add_argument("--document", type=Path, help="Document inside --root; use an absolute path or a path relative to the current working directory")
     parser.add_argument("--adopt-legacy-author", action="store_true", help="Explicitly attribute existing unattributed documents to the current Git account")
     parser.add_argument("--scope", type=Path, action="append", help="Explicit metadata scope relative to --root, repeatable; '.' selects all source documents")
     parser.add_argument("--check", action="store_true", help="Read-only: report pending metadata/indexes, local references and Markdown anchors; exit 0/1/2 for clean/findings/error")
@@ -1083,14 +1141,17 @@ def main(argv: list[str] | None = None) -> int:
         identity_root = args.root.resolve()
         while not identity_root.is_dir() and identity_root.parent != identity_root:
             identity_root = identity_root.parent
-        identity = git_identity(identity_root)
         if args.check:
-            indexes, references, anchors, issues = check_documents(args.root, identity)
+            indexes, references, anchors, issues = check_documents(args.root, None)
             for issue in issues:
                 print(issue, file=sys.stderr)
             print(f"Checked {indexes} indexes, {references} local file references and {anchors} Markdown anchors; {len(issues)} findings")
             return 1 if issues else 0
-        count = synchronize(args.root, identity, args.document, args.adopt_legacy_author, paths=args.scope)
+        @cache
+        def creator() -> GitIdentity:
+            return git_identity(identity_root)
+
+        count = synchronize(args.root, creator, args.document, args.adopt_legacy_author, paths=args.scope)
         print(f"Synchronized {count} selected source documents and applicable indexes")
         return 0
     except (OSError, ValueError, yaml.YAMLError) as exc:

@@ -1,7 +1,7 @@
 # 右侧工作区插件页签与空白页
 
 建档日期：2026-11-06。
-最近修订：2026-11-30。
+最近修订：2026-12-08。
 
 关联契约：[S_17 WebUI 组件 Props 权威规约](../../../../../../../../extensions_v2/docs/specs/S_17_webui-component-props.md)、
 [F_08 前端渲染](../../../../../../../../extensions_v2/docs/features/F_08_frontend-render.md)。
@@ -25,7 +25,9 @@
 [useWebUIPluginPanelTabs.tsx](../../react/useWebUIPluginPanelTabs.tsx) 拿到页签列表、空白页签动作和
 裁剪逻辑，不直接接触状态细节；状态由 [pluginPanelTabs.ts](../../react/pluginPanelTabs.ts)
 的纯函数维护。右侧面板为每个对话保留独立的内存页签状态，面板卸载后再次挂载时复用。
-Store 在创建时从浏览器标签页的 `sessionStorage` 读取该对话的一条记录，包含展收状态、按原顺序保存的已打开插件页签和选中的插件 `panelId`。
+Store 在创建时读取该对话的一条记录，包含展收状态、按原顺序保存的已打开插件页签和选中的插件 `panelId`。
+Electron 使用 `localStorage` 跨应用重启保留偏好；浏览器使用 `sessionStorage` 保持各标签页独立。
+存储遵循网页 origin，不保证前端服务端口变化后迁移偏好，也不迁移旧会话的存储记录。
 会话记录缺少展收状态时默认收起。新建会话提升为真实会话时迁移草稿的展收状态、页签与选中项，然后清空草稿；重新创建会话从空白状态开始。
 
 状态字段：
@@ -49,13 +51,19 @@ Store 在创建时从浏览器标签页的 `sessionStorage` 读取该对话的�
 5. 关闭只从页签列表移除条目，不记录“已关闭”名单；插件仍在发现结果中，因此新的空白页签仍列出它
    （不再显示“已添加”），可随时重新选择。面板挂载期间插件实例仍由槽位消费者持有，重新选择立即显示当前帧。
 6. 切回对话时读取该对话的页签和展收状态。恢复已展开的侧栏时，在原先选中的插件页签显示加载态，
-   可见首帧到达后用同一个页签显示标题和内容。等待 5 秒后回到原生页签，保存的插件仍可供下次刷新恢复。
+   可见首帧到达后用同一个页签显示标题和内容。启动开屏结束且连接建立后才开始等待 5 秒；
+   断线或开屏期间取消本轮计时，条件恢复后重新开始。超时后回到原生页签，移除当前加载占位，保存的插件仍可供下次刷新恢复。
    用户关闭插件或切换到原生页签后，刷新时以新的选择为准。
 7. 切换对话时重建发现结果的比较基线。发现结果分为可见与偏好隐藏两列：仅被实例级
    `visible_when` 客户端偏好隐藏的插件页签**停靠**（保留在页签列表、仅摘除激活，页签栏只渲染
    可见发现结果命中的页签），偏好重新开启后回到原位且不自动选中；只有同时离开两列的贡献
-   （收到 `webui.render.clear` 或卸载）才被永久移除，隐藏期间被清除的贡献同样移除、不复活。
+   且收到永久 clear 或在连接稳定时明确离开发现结果的贡献才被移除，隐藏期间被清除的贡献同样移除、不复活。
    激活的贡献消失或被停靠时回到原生页签。
+   `shutdown` clear 清理当前视图，但保留页签偏好；其余 clear 原因（包括缺省的空字符串）仍清理页签。
+   原因值及发送入口以 [F_06 §4.3](../../../../../../../../extensions_v2/docs/features/F_06_render-service.md#43-下行消息) 为准。
+   Runtime 保留关闭原因跨越重连，实例重新 render/error 或上下文结束时清除；宿主保留发现结果中的原始实例 `key` 查询原因，不自行拼接。
+   断线或首轮重连期间，仅缺少发现结果而没有 clear 消息时保留偏好。后续任意一次发现更新都不代表全部插件已恢复，
+   不据此追删这些偏好；当前界面按规则 6 超时退出加载态。协议尚未提供“完整发现结束”标记，不能仅靠空结果确认永久卸载。
 8. 宿主主动打开与阶段自动唤起（契约见 [S_17 §2.5](../../../../../../../../extensions_v2/docs/specs/S_17_webui-component-props.md#25-右侧面板的阶段唤起条件)）：
    - 宿主可通过 `requestHostPanelOpen` 或 `useWebUIPanels().openPanel` 直接打开任意可见的右侧插件页签，
      无需同包源按钮；`panelNavigation` 按会话隔离维护最多 64 个会话的 LRU 状态与去重 FIFO 请求队列，
@@ -104,6 +112,12 @@ Chromium 使用 6px 原生滚动条并隐藏两端箭头，其他引擎使用标
 
 ## 验证
 
+- 2026-12-08 补充关闭原因及重连边界用例：后端从真实生命周期入口检查 clear 帧的序列化原因；
+  前端检查 shutdown 后重新渲染再收到永久 clear 会删除页签，以及无 clear 的发现缺失在超时后退出加载态并保留偏好。
+  `npm run test:webui-components` 的 486 项通过；后端 `test_webui_runtime.py` 的 26 项通过。
+  后端测试通过仓库虚拟环境直接运行，并使用较短的工作区临时目录，避免 Windows 长路径导致安装包复制失败。
+  本轮使用替身传输和 JSDOM，未执行真实 Electron 重启验收。
+
 - 2026-11-30 使用 JSDOM 验证刷新后恢复同一插件的多个已打开页签及其原顺序，保留选中项，切换对话时状态相互隔离，收起后仍记住插件。
   WebUI 组件测试 478 项、插件页签测试 31 项、App 挂载测试 1 项通过。
 
@@ -150,14 +164,18 @@ that same tab into the plugin tab in place. Blank and plugin tabs share activati
 closing the active tab selects the nearest visible tab to its right, then to its left, and falls back to the
 native page when neither is available. Choosing an already open plugin closes the blank tab and
 activates the existing one. Each conversation keeps its own tabs in memory. Reloading the browser tab
-restores the conversation's expanded state. The remembered plugin tab shows loading until the plugin
-is discovered. After five seconds, the native page takes over for the current view and the saved
+restores the conversation's expanded state. Electron uses localStorage across restarts; browser tabs
+use sessionStorage independently. These stores remain origin scoped, with no cross-port or old-session migration.
+The remembered plugin tab shows loading until the plugin is discovered. The five-second timeout runs
+after the startup gate opens and the connection is ready. On timeout, the native page takes over and the saved
 selection remains available for the next reload. Discovery splits into visible and preference-hidden results: a tab whose contribution
 is hidden only by the instance-level `visible_when` client preference stays parked (kept in the tab
 list with its activation dropped, since the tab bar only renders tabs backed by the visible result);
 re-enabling the preference restores it in place without re-selecting it. Only contributions that
-left both results (`webui.render.clear` or unmount) are permanently removed, including ones cleared
-while hidden.
+left both results are pruned during stable discovery, including hidden contributions receiving a permanent clear.
+A shutdown clear preserves the tab preference for reconnection; other received clear reasons still
+remove it. Missing discovery during an outage or the first reconnect result does not prove permanent
+removal. The loading placeholder disappears on timeout while the preference remains available for a later reload.
 Native navigation requests, including review and
 file-opening actions, clear plugin selection even when the native tab value is unchanged or the host is
 unmounted; existing tabs remain available, and collapsing the panel preserves selection. Plugins declare nothing new: the manifest slot

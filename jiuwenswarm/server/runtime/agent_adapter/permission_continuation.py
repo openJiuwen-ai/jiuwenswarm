@@ -500,9 +500,15 @@ def unanswered_permission_batch(instance: Any, target_sid: str, loop_session_id:
 
 
 def _same_restored_tool_calls(expected: list[ToolCall], actual: list[ToolCall]) -> bool:
-    """Ignore streaming indexes omitted by snapshots, preserving every other field."""
-    expected_calls = [call.model_copy(update={"index": None}) for call in expected]
-    actual_calls = [call.model_copy(update={"index": None}) for call in actual]
+    """Ignore streaming positions omitted by snapshots, preserving every other field.
+
+    ``index`` and ``provider_index`` are streaming-position metadata the history
+    and snapshot payloads drop; the in-memory interruption batch still carries
+    them, so both sides are normalized before comparing.
+    """
+    stream_positions = {"index": None, "provider_index": None}
+    expected_calls = [call.model_copy(update=stream_positions) for call in expected]
+    actual_calls = [call.model_copy(update=stream_positions) for call in actual]
     return expected_calls == actual_calls
 
 

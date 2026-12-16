@@ -1,3 +1,4 @@
+import { MessageDeliveryInfo } from '../teamArea/MessageDeliveryInfo';
 import { gatewayFetch } from '../../services/gatewayFetch';
 import { GatewayImage, GatewayVideo, needsGatewayResource, downloadGatewayResource } from '../../features/webui/client/GatewayResources';
 /**
@@ -20,7 +21,12 @@ import {
   Volume2,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { contextCompressionElapsedText, contextCompressionInterruptedText, contextCompressionRunningText } from '../../utils/contextCompression';
+import {
+  contextCompressionElapsedText,
+  contextCompressionInterruptedText,
+  contextCompressionRunningText,
+  contextCompressionTerminalText,
+} from '../../utils/contextCompression';
 import { useContextCompressionElapsed } from '../../hooks/useCompressionElapsed';
 import {
   Message,
@@ -301,6 +307,7 @@ export function ContextCompressionLines({
   // 用户暂停/取消的压缩：SDK 发 cancelled/paused（reason=user_cancel/user_pause），
   // 按中断呈现中性文案，不进 failed 红色态。
   const interruptedText = contextCompressionInterruptedText(t, runtime?.status);
+  const terminalText = contextCompressionTerminalText(t, runtime?.status, runtime?.reason);
   const summaryItems = (finalSummary?.summaries ?? []).filter(Boolean);
   const detailText = summaryItems
     .map((item, index) => `${index + 1}. ${item}`)
@@ -320,7 +327,7 @@ export function ContextCompressionLines({
           <span className={clsx(isRunning && 'context-compression-running-text')}>
             {isRunning
               ? contextCompressionRunningText(t, runtime?.processor, runtime?.summary ?? '')
-              : interruptedText ?? runtime?.summary}
+              : terminalText ?? runtime?.summary}
           </span>
           {isRunning && runningElapsedSeconds !== undefined && (
             <span
@@ -1016,6 +1023,7 @@ export const MessageItem = memo(function MessageItem({
 	                       {t('chat.teamBroadcastTarget')}
 	                     </span>
 	                   )}
+	                   <MessageDeliveryInfo event={event} />
 	                   <MarkdownMessageBody
 	                     content={event.content}
 	                     className="team-message-markdown team-message-markdown--inline" data-testid="chat-panel-team-event-card-body"

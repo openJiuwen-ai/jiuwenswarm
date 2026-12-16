@@ -61,6 +61,7 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     ("session.switch", "POST", "/sessions/{session_id}/actions/switch"),
     # 企业版模型下拉持久化：与 Gateway southbound rest_map / 北向 mapped 对齐。
     ("session.selection.set", "POST", "/sessions/{session_id}/actions/selection"),
+    ("recommendation.job", "POST", "/sessions/{session_id}/recommendation"),
     ("session.fork", "POST", "/sessions/{session_id}/actions/fork"),
     ("session.rewind", "POST", "/sessions/{session_id}/actions/rewind"),
     ("session.rewind_and_restore", "POST", "/sessions/{session_id}/actions/rewind-restore"),
@@ -99,6 +100,7 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     ("mcp.disconnect", "POST", "/mcp/actions/disconnect"),
     ("mcp.register_custom", "POST", "/mcp/actions/register-custom"),
     ("mcp.delete_custom", "POST", "/mcp/actions/delete-custom"),
+    ("mcp.import_local", "POST", "/mcp/actions/import-local"),
     ("mcp.save_credentials", "POST", "/mcp/actions/save-credentials"),
     # Enterprise connector square needs source_id from providers before mcp.list.
     ("mcp.sources.providers", "POST", "/mcp/actions/sources-providers"),
@@ -254,6 +256,8 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     ("permissions.rules.create", "POST", "/permissions/rules"),
     ("permissions.rules.update", "PATCH", "/permissions/rules/{rule_id}"),
     ("permissions.rules.delete", "DELETE", "/permissions/rules/{rule_id}"),
+    ("permissions.policy.get", "GET", "/permissions/policy"),
+    ("permissions.policy.set", "PUT", "/permissions/policy"),
     ("permissions.approval_overrides.get", "GET", "/permissions/approval-overrides"),
     ("permissions.approval_overrides.delete", "DELETE", "/permissions/approval-overrides/{override_id}"),
     ("permissions.file_guard.workspace.rw_enabled.get", "GET", "/permissions/file-guard/workspace"),

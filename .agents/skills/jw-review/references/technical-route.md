@@ -21,7 +21,7 @@ These standards reflect repository source and maintained documents around commit
 | 应用 Harness/Team 与 core 依赖 | [Swarm 装配](../../../../jiuwenswarm/agents/swarm/assembly.py)；[依赖声明](../../../../pyproject.toml)；[依赖锁](../../../../uv.lock) | 按基线/候选各自框架版本读取 core 模块规则/spec；保留本地 editable 与已提交依赖证据的区别，不直接套用 core 的全仓规则。 |
 | 沙箱、资源与交付 | [沙箱说明](../../../../jiuwenbox/README.md)；[运行时路径函数](../../../../jiuwenswarm/common/utils.py)；[部署目录](../../../../deploy) | 检查路径/进程/权限、配置模板与包资源；Windows/macOS/Linux 和源码/安装包路径按影响验证。 |
 
-集中规约入口为 [specs](../../../agent-docs/specs)；迁入历史资料从 [设计入口](../../../agent-docs/designs/README.md) 与 [迁移说明](../../../agent-docs/designs/migration-20261026.md) 定位。
+集中规约入口为 [specs](../../../agent-docs/specs)；迁入历史资料从 [设计入口](../../../agent-docs/designs/README.md) 与 [本仓迁移导航](../../../agent-docs/DOCUMENT_HISTORY_INDEX.md) 定位。
 历史设计描述当时方案和审批，不自动替代当前 spec/协议。遇到 AGENTS、协议、schema 与代码冲突时，区分文档漂移、实现回归和未确认契约变化，报告证据并交接开发。
 本地 AGENTS.local.md 的禁止格式化/静态检查约束仍适用；模块中的构建、类型检查或 diff 检查命令不构成执行这些检查的授权。
 

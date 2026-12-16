@@ -1423,6 +1423,7 @@ export function renderWrappedQuestionOptions(
   selectedIndex: number,
   maxVisible: number,
   width: number,
+  rowBudget = Number.POSITIVE_INFINITY,
 ): { lines: string[]; selectedEndIndex: number } {
   const safeWidth = Math.max(1, width);
   if (items.length === 0) {
@@ -1439,6 +1440,7 @@ export function renderWrappedQuestionOptions(
   );
   const endIndex = Math.min(startIndex + visibleCount, items.length);
   const lines: string[] = [];
+  let selectedStartIndex = 0;
   let selectedEndIndex = 0;
   const primaryColumnWidth = Math.max(
     34,
@@ -1455,6 +1457,7 @@ export function renderWrappedQuestionOptions(
     const item = items[index];
     if (!item) continue;
     const selected = index === selectedIndex;
+    if (selected) selectedStartIndex = lines.length;
     const marker = selected ? "→ " : "  ";
     const continuationMarker = " ".repeat(visibleWidth(marker));
     const bodyWidth = Math.max(1, safeWidth - visibleWidth(marker));
@@ -1513,6 +1516,13 @@ export function renderWrappedQuestionOptions(
         safeWidth,
       ),
     );
+  }
+  if (lines.length > rowBudget) {
+    const visibleRows = Math.max(1, rowBudget - 1);
+    const firstRow = Math.min(selectedStartIndex, lines.length - visibleRows);
+    const clipped = lines.slice(firstRow, firstRow + visibleRows);
+    if (rowBudget > 1) clipped.push(padToWidth(selectListTheme.scrollInfo("  …"), safeWidth));
+    return { lines: clipped, selectedEndIndex: Math.min(selectedEndIndex - firstRow, visibleRows) };
   }
   return { lines, selectedEndIndex };
 }
@@ -1757,6 +1767,11 @@ export class AppScreen implements Component, Focusable {
   private pendingMultiSelectAnswers = new Map<number, string[]>();
   private pendingQuestionCustomInputs = new Map<number, string>();
   private questionList: SelectList | null = null;
+  private questionListItems: SelectItem[] = [];
+  private questionListMaxVisible = 0;
+  private questionTextOffset = 0;
+  private questionTextMaxOffset = 0;
+  private questionTextScrollKey = "";
   private questionCheckboxList: CheckboxList | null = null;
   private questionDetailsMap: Map<string, string[]> | null = null;
   private questionPreviewMap: Map<string, string> | null = null;
@@ -3287,7 +3302,7 @@ export class AppScreen implements Component, Focusable {
       ...(this.swarmWorkflowsViewState ? [] : this.buildWorkflowRuntimeLines(width)),
       ...(this.swarmWorkflowsViewState ? this.buildSwarmWorkflowsLines(width) : []),
       ...this.buildSwarmflowHumanReplyInputLines(width),
-      ...this.buildPendingQuestionLines(snapshot, width),
+      ...this.buildPendingQuestionLines(snapshot, width, editorLines.length + composerPreviewLines.length),
     ];
     const showFullThinking = snapshot.transcriptMode === "detailed";
     const showToolDetails = snapshot.transcriptMode === "detailed";
@@ -3711,7 +3726,7 @@ export class AppScreen implements Component, Focusable {
       // /memory（无参）及 /memory <edit|status|toggle|open>（无后续参数）
       // 打开 MemoryView 页签控制台；带参数的形式（/memory edit <path>、/memory toggle <key>）
       // 不匹配，继续走命令分发器（保留 completion）。
-      const memMatch = text.match(/^\/memory(?:\s+(edit|status|toggle|open))?$/);
+      const memMatch = text.match(/^\/(?:memory|mem)(?:\s+(edit|status|toggle|open))?$/);
       if (memMatch) {
         this.editor.addToHistory(text);
         this.editor.setText("");
@@ -9685,6 +9700,7 @@ export class AppScreen implements Component, Focusable {
   private buildPendingQuestionLines(
     snapshot: ReturnType<CliPiAppState["getSnapshot"]>,
     width: number,
+    composerRows = 0,
   ): string[] {
     const pendingQuestion = snapshot.pendingQuestion;
     if (!pendingQuestion) {
@@ -9707,6 +9723,27 @@ export class AppScreen implements Component, Focusable {
       isPermissionRequest(pendingQuestion.source, question.question);
     const lines: string[] = [];
 
+    // Reserve a row each for the status line, runtime notice, and shortcut
+    // hint. The composer already has a measured height at this point.
+    const statusRows = 3;
+    const questionRows = Math.max(1, this.tui.terminal.rows - composerRows - statusRows);
+    const actionRows = this.otherInputMode ? 3 : question.options.length > 0 ? 2 : 0;
+    const questionTextBudget = Math.max(1, questionRows - actionRows - 1);
+    const scrollKey = `${pendingQuestion.requestId}:${this.activeQuestionIndex}`;
+    if (scrollKey !== this.questionTextScrollKey) {
+      this.questionTextScrollKey = scrollKey;
+      this.questionTextOffset = 0;
+    }
+    this.questionTextMaxOffset = 0;
+    const wrapQuestionText = (text: string): string[] => {
+      const wrapped = wrapPlainText(text, width);
+      this.questionTextMaxOffset = Math.max(0, wrapped.length - questionTextBudget);
+      this.questionTextOffset = Math.min(this.questionTextOffset, this.questionTextMaxOffset);
+      return wrapped
+        .slice(this.questionTextOffset, this.questionTextOffset + questionTextBudget)
+        .map((line) => padToWidth(palette.status.warning(line), width));
+    };
+
     if (planApprovalRequest && !this.otherInputMode) {
       const title = getPendingQuestionTitle(
         pendingQuestion.source,
@@ -9715,9 +9752,7 @@ export class AppScreen implements Component, Focusable {
         total,
         pendingQuestion.planApprovalKind,
       );
-      lines.push(
-        ...wrapPlainText(title, width).map((line) => padToWidth(palette.status.warning(line), width)),
-      );
+      lines.push(...wrapQuestionText(title));
     } else if (permissionRequest && !this.otherInputMode) {
       const summary = parsePermissionSummary(question.question);
       const title = getPendingQuestionTitle(
@@ -9730,21 +9765,25 @@ export class AppScreen implements Component, Focusable {
       lines.push(...renderPermissionBlock(width, summary, title));
     } else if (this.otherInputMode) {
       lines.push(
-        ...wrapPlainText(
-          `[${question.header || "Question"}${progress}] ${question.question}`,
-          width,
-        ).map((line) => padToWidth(palette.status.warning(line), width)),
+        ...wrapQuestionText(`[${question.header || "Question"}${progress}] ${question.question}`),
       );
-      if (question.options.length > 0) {
-        lines.push("");
+      const optionBudget = Math.max(0, questionRows - lines.length - actionRows - 1);
+      if (question.options.length > 0 && optionBudget > 0) {
+        const optionLines: string[] = [];
         for (const opt of question.options) {
           const optLine = `  ${opt.label}${opt.description ? ` - ${opt.description}` : ""}`;
-          lines.push(
+          optionLines.push(
             ...wrapPlainText(optLine, width).map((line) =>
               padToWidth(palette.text.dim(line), width),
             ),
           );
+          if (optionLines.length > optionBudget) break;
         }
+        if (optionLines.length > optionBudget) {
+          optionLines.length = optionBudget;
+          optionLines[optionBudget - 1] = padToWidth(palette.text.dim("  …"), width);
+        }
+        lines.push(...optionLines);
       }
       lines.push("");
       lines.push(
@@ -9764,31 +9803,36 @@ export class AppScreen implements Component, Focusable {
       );
     } else {
       lines.push(
-        ...wrapPlainText(
-          `[${question.header || "Question"}${progress}] ${question.question}`,
-          width,
-        ).map((line) => padToWidth(palette.status.warning(line), width)),
+        ...wrapQuestionText(`[${question.header || "Question"}${progress}] ${question.question}`),
       );
     }
 
     if (this.questionCheckboxList !== null) {
-      const checkboxLines = this.questionCheckboxList.render(width);
+      this.questionCheckboxList.setMaxVisible(
+        Math.min(question.options.length, 20, Math.max(1, questionRows - lines.length - 2)),
+      );
+      const checkboxLines = this.questionCheckboxList.render(width, Math.max(2, questionRows - lines.length - 1));
       lines.push(...checkboxLines);
     } else if (this.questionList !== null) {
-      const wrappedOptions =
-        pendingQuestion.source === "ask_user_interrupt"
-          ? renderWrappedQuestionOptions(
-              this.questionList["filteredItems"] ?? [],
-              this.questionList["selectedIndex"] ?? 0,
-              this.questionList["maxVisible"] ?? 20,
-              width,
-            )
-          : null;
+      const baseMaxVisible = pendingQuestion.source === "permission_interrupt" ||
+        pendingQuestion.source === "confirm_interrupt" ? 4 : 20;
+      const maxVisible = Math.min(
+        question.options.length, baseMaxVisible, Math.max(1, questionRows - lines.length - 2),
+      );
+      if (maxVisible !== this.questionListMaxVisible) {
+        this.syncQuestionList(snapshot, maxVisible);
+      }
+      const selectedItem = this.questionList.getSelectedItem();
+      const selectedIndex = Math.max(0, this.questionListItems.findIndex((item) => item === selectedItem));
+      const wrappedOptions = pendingQuestion.source === "ask_user_interrupt"
+        ? renderWrappedQuestionOptions(
+          this.questionListItems, selectedIndex, maxVisible, width, Math.max(1, questionRows - lines.length - 2),
+        )
+        : null;
       const listLines = wrappedOptions?.lines ?? this.questionList.render(width);
 
       // Insert preview / details sub-lines right after the currently selected item
       // instead of appending them after the entire list.
-      const selectedItem = this.questionList.getSelectedItem();
       if (selectedItem) {
         const previewText = this.questionPreviewMap?.get(selectedItem.value);
         const details = this.questionDetailsMap?.get(selectedItem.value);
@@ -9797,6 +9841,8 @@ export class AppScreen implements Component, Focusable {
         if (hasPreview || hasDetails) {
           const previewIndent = "  ";
           const detailIndent = "              ";
+          // 现象一修复：preview/details 子行封顶，防止一张大 markdown 卡把整屏挤爆
+          const subLineBudget = Math.max(0, questionRows - lines.length - listLines.length - 1);
           const subLines: string[] = [];
           // Markdown preview (ASCII mockups / code snippets) rendered with the
           // same renderer as assistant messages so monospace alignment survives.
@@ -9817,19 +9863,20 @@ export class AppScreen implements Component, Focusable {
               );
             }
           }
+          if (subLines.length > subLineBudget) {
+            subLines.length = subLineBudget;
+            if (subLineBudget > 0) subLines[subLineBudget - 1] = previewIndent + "…";
+          }
           // SelectList.render() layout: [visible item 0..N-1, (scroll indicator?)]
           // Replicate its scroll-window calculation to find where the selected
           // item sits, then splice sub-lines right after it.
-          const filteredLen: number = this.questionList["filteredItems"]?.length ?? 0;
-          const selectedIdx: number = this.questionList["selectedIndex"] ?? 0;
-          const maxVis: number = this.questionList["maxVisible"] ?? 6;
           const scrollStart = Math.max(
             0,
-            Math.min(selectedIdx - Math.floor(maxVis / 2), filteredLen - maxVis),
+            Math.min(selectedIndex - Math.floor(maxVisible / 2), this.questionListItems.length - maxVisible),
           );
           const insertAt = wrappedOptions
             ? wrappedOptions.selectedEndIndex
-            : Math.max(0, Math.min(selectedIdx - scrollStart + 1, listLines.length));
+            : Math.max(0, Math.min(selectedIndex - scrollStart + 1, listLines.length));
           listLines.splice(insertAt, 0, ...subLines);
         }
       }
@@ -9848,6 +9895,9 @@ export class AppScreen implements Component, Focusable {
         ),
       );
     }
+    if (this.questionTextMaxOffset > 0) {
+      lines.push(padToWidth(palette.text.dim("… PgUp/PgDn: read question"), width));
+    }
     return lines;
   }
 
@@ -9857,6 +9907,13 @@ export class AppScreen implements Component, Focusable {
   ): boolean {
     if (!snapshot.pendingQuestion) {
       return false;
+    }
+
+    if (this.questionTextMaxOffset > 0 && (matchesKey(data, "pageUp") || matchesKey(data, "pageDown"))) {
+      const direction = matchesKey(data, "pageUp") ? -1 : 1;
+      this.questionTextOffset = Math.max(0, Math.min(this.questionTextMaxOffset, this.questionTextOffset + direction));
+      this.tui.requestRender();
+      return true;
     }
 
     if (this.questionCheckboxList !== null) {
@@ -10003,7 +10060,10 @@ export class AppScreen implements Component, Focusable {
     );
   }
 
-  private syncQuestionList(snapshot: ReturnType<CliPiAppState["getSnapshot"]>): void {
+  private syncQuestionList(
+    snapshot: ReturnType<CliPiAppState["getSnapshot"]>,
+    viewportMaxVisible?: number,
+  ): void {
     const pendingQuestion = snapshot.pendingQuestion;
     if (!pendingQuestion) {
       this.questionList = null;
@@ -10128,9 +10188,11 @@ export class AppScreen implements Component, Focusable {
         : detailsMap.size > 0
           ? { minPrimaryColumnWidth: 10, maxPrimaryColumnWidth: 10 }
           : { minPrimaryColumnWidth: 34, maxPrimaryColumnWidth: 42 };
+    this.questionListItems = items;
+    this.questionListMaxVisible = Math.min(Math.max(items.length, 1), maxVisible, viewportMaxVisible ?? maxVisible);
     const list = new SelectList(
       items,
-      Math.min(Math.max(items.length, 1), maxVisible),
+      this.questionListMaxVisible,
       planApprovalRequest ? planApprovalSelectListTheme : selectListTheme,
       layout,
     );

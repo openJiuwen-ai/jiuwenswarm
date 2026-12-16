@@ -19,6 +19,7 @@ from jiuwenswarm.common.builtin_skills import (
     skill_tree_digest,
     with_builtin_catalog,
 )
+from jiuwenswarm.common import paths
 
 
 def _workspace(tmp_path):
@@ -65,7 +66,7 @@ def test_external_skill_install_rejects_catalog_child_name(tmp_path, monkeypatch
 
     builtin, skills = _workspace(tmp_path)
     migrate_builtin_catalog(builtin, skills)
-    monkeypatch.setattr(utils, "get_agent_skills_dir", lambda: skills)
+    monkeypatch.setattr(paths, "get_agent_skills_dir", lambda: skills)
     monkeypatch.setattr(skill_manager, "get_agent_skills_dir", lambda: skills)
     manager = skill_manager.SkillManager(workspace_dir=str(tmp_path))
     package = tmp_path / "external"
@@ -443,10 +444,10 @@ def test_shipped_catalog_has_one_discovery_entry_and_all_leaf_links_work(tmp_pat
     from openjiuwen.harness.rails import SkillUseRail
     from openjiuwen.symphony.discovery import scan_skill_directories
 
-    source = _resource_path(utils.get_builtin_skills_dir())
+    source = _resource_path(paths.get_builtin_skills_dir())
     skills = _resource_path(tmp_path / "skills")
-    monkeypatch.setattr(utils, "get_builtin_skills_dir", lambda: source)
-    monkeypatch.setattr(utils, "get_agent_skills_dir", lambda: skills)
+    monkeypatch.setattr(paths, "get_builtin_skills_dir", lambda: source)
+    monkeypatch.setattr(paths, "get_agent_skills_dir", lambda: skills)
     utils.ensure_default_builtin_skills()
     utils.ensure_default_builtin_skills()
     assert [p.name for p in skills.iterdir() if p.is_dir()] == [BUILTIN_CATALOG_NAME]
@@ -498,7 +499,7 @@ def test_catalog_description_carries_names_and_intros_into_the_prompt(tmp_path, 
     skills = _resource_path(tmp_path / "skills")
     catalog = skills / BUILTIN_CATALOG_NAME
     catalog.mkdir(parents=True)
-    source = _resource_path(utils.get_builtin_skills_dir()) / BUILTIN_CATALOG_NAME / "SKILL.md"
+    source = _resource_path(paths.get_builtin_skills_dir()) / BUILTIN_CATALOG_NAME / "SKILL.md"
     shutil.copy2(source, catalog / "SKILL.md")
     if with_other_skills:
         for name in ("te-experiment", "te-ideation", "te-planning", "te-review", "te-writing"):
@@ -536,7 +537,7 @@ def test_catalog_description_carries_names_and_intros_into_the_prompt(tmp_path, 
 
 @pytest.mark.parametrize("customized", [False, True])
 def test_packaged_system_plugin_copy_migrates_only_when_its_full_resources_match(tmp_path, monkeypatch, customized):
-    shipped = _resource_path(utils.get_builtin_skills_dir())
+    shipped = _resource_path(paths.get_builtin_skills_dir())
     builtin = _resource_path(tmp_path / "builtin")
     skills = _resource_path(tmp_path / "skills")
     name = "jiuwen-system-plugin-dev"
@@ -561,8 +562,8 @@ def test_packaged_system_plugin_copy_migrates_only_when_its_full_resources_match
         "installed_plugins": [{"name": name, "source": "builtin"}],
         "skill_configs": {name: {"enabled": False}},
     }), encoding="utf-8")
-    monkeypatch.setattr(utils, "get_builtin_skills_dir", lambda: builtin)
-    monkeypatch.setattr(utils, "get_agent_skills_dir", lambda: skills)
+    monkeypatch.setattr(paths, "get_builtin_skills_dir", lambda: builtin)
+    monkeypatch.setattr(paths, "get_agent_skills_dir", lambda: skills)
 
     utils.ensure_default_builtin_skills()
 
@@ -586,7 +587,7 @@ def test_packaged_system_plugin_copy_migrates_only_when_its_full_resources_match
 
 
 def test_previous_develop_plugin_skill_digests_are_registered_for_catalog_upgrade():
-    catalog = _resource_path(utils.get_builtin_skills_dir()) / BUILTIN_CATALOG_NAME
+    catalog = _resource_path(paths.get_builtin_skills_dir()) / BUILTIN_CATALOG_NAME
     versions = json.loads((catalog / "legacy_versions.json").read_text(encoding="utf-8"))
     legacy_hashes = json.loads((catalog / "legacy_hashes.json").read_text(encoding="utf-8"))
     previous = {
@@ -605,8 +606,8 @@ def test_failed_seed_copy_does_not_hide_legacy_install(tmp_path, monkeypatch):
     catalog = skills / BUILTIN_CATALOG_NAME
     hidden = skills / ".interrupted"
     catalog.rename(hidden)
-    monkeypatch.setattr(utils, "get_builtin_skills_dir", lambda: builtin)
-    monkeypatch.setattr(utils, "get_agent_skills_dir", lambda: skills)
+    monkeypatch.setattr(paths, "get_builtin_skills_dir", lambda: builtin)
+    monkeypatch.setattr(paths, "get_agent_skills_dir", lambda: skills)
     def fail_copy(*args, **kwargs):
         raise OSError("copy failed")
     monkeypatch.setattr(utils.shutil, "copytree", fail_copy)
@@ -624,7 +625,7 @@ def test_catalog_tool_exposes_prompt_then_reads_leaf_on_demand():
     from openjiuwen.core.sys_operation.sys_operation import SysOperation
     from openjiuwen.harness.tools import SkillTool
 
-    root = utils.get_builtin_skills_dir() / BUILTIN_CATALOG_NAME
+    root = paths.get_builtin_skills_dir() / BUILTIN_CATALOG_NAME
     reads = []
     async def read_file(path):
         reads.append(Path(path).relative_to(root).as_posix())
@@ -656,7 +657,7 @@ async def test_first_turn_catalog_arguments_load_budget_skills(language):
 
     operation = SysOperation(SysOperationCard(id="catalog-routing-test", mode=OperationMode.LOCAL))
     rail = SkillUseRail(
-        skills_dir=str(_resource_path(utils.get_builtin_skills_dir())),
+        skills_dir=str(_resource_path(paths.get_builtin_skills_dir())),
         skill_mode="all",
         enabled_skills=[BUILTIN_CATALOG_NAME],
     )
@@ -713,8 +714,8 @@ def _catalog_upgrade(tmp_path, monkeypatch):
     state = json.loads(state_path.read_text(encoding="utf-8"))
     state["installed_plugins"].append({"name": BUILTIN_CATALOG_NAME, "source": "builtin"})
     state_path.write_text(json.dumps(state), encoding="utf-8")
-    monkeypatch.setattr(utils, "get_builtin_skills_dir", lambda: builtin)
-    monkeypatch.setattr(utils, "get_agent_skills_dir", lambda: skills)
+    monkeypatch.setattr(paths, "get_builtin_skills_dir", lambda: builtin)
+    monkeypatch.setattr(paths, "get_agent_skills_dir", lambda: skills)
     return seed, catalog
 
 

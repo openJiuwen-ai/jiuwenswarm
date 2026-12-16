@@ -12,10 +12,18 @@ import logging
 import copy
 from typing import Any, Callable, MutableMapping
 
+from agent_gateway.common.mode_matrix import deprecate_mode, is_single_agent_mode
+
 from jiuwenswarm.common.opencode_go import SCOPE_AUX, inject_session_header, inject_session_into_selection
+from jiuwenswarm.common.model_config_validation import apply_global_model_stream_timeouts
 
 
 logger = logging.getLogger(__name__)
+
+
+def _uses_single_agent_stream_defaults(owner: Any) -> bool:
+    mode = getattr(owner, "_session_instance_mode", "agent") or "agent"
+    return is_single_agent_mode(deprecate_mode(mode))
 
 
 class ModelFactory:
@@ -126,7 +134,10 @@ class ModelFactory:
             else ModelSelectionResolver()
         )
         resolved = resolver.resolve(
-            selection, ModelExecutionContext(can_access=can_access)
+            selection, ModelExecutionContext(
+                can_access=can_access,
+                single_agent_stream_defaults=_uses_single_agent_stream_defaults(owner),
+            )
         )
         resolved = inject_session_into_selection(resolved, owner._opencode_go_scope())
         identity = getattr(owner, "_kernel_identity", None)
@@ -245,6 +256,10 @@ class ModelFactory:
 
         # 含登录后自动获得的模型
         for global_idx, entry in enumerate(available_models(config)):
+            entry = copy.deepcopy(entry)
+            client = entry.get("model_client_config")
+            if isinstance(client, dict) and _uses_single_agent_stream_defaults(owner):
+                entry["model_client_config"] = apply_global_model_stream_timeouts(client, config)
             cache_key = owner._register_model_cache_entry(entry, name_counter)
             if cache_key is not None:
                 owner._global_index_to_cache_key[global_idx] = cache_key
@@ -260,6 +275,8 @@ class ModelFactory:
             or react_config.get("model_client_config")
             or {}
         )
+        if _uses_single_agent_stream_defaults(owner):
+            mcc = apply_global_model_stream_timeouts(mcc, config)
         model_name = mcc.get("model_name") or react_config.get("model_name") or "gpt-4"
         if "model_name" not in mcc:
             mcc["model_name"] = model_name

@@ -111,14 +111,15 @@ async def test_cleanup_cancellation_preserves_original_startup_error(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("missing_app_services", [True, False])
-async def test_worker_enforce_surfaces_http_startup_failure(monkeypatch, missing_app_services):
+async def test_worker_does_not_bind_front_http_port(
+    monkeypatch, missing_app_services, worker_callback_framework,
+):
     from jiuwenswarm.agents.harness.common.rails import session_token_usage_rail
     from jiuwenswarm.common import config, credentials
     from jiuwenswarm.extensions_v2 import assembly
     from jiuwenswarm.server import agent_http_server
 
-    failure = OSError("cannot bind TLS listener")
-    start_http = AsyncMock(side_effect=failure)
+    start_http = AsyncMock()
     server = SimpleNamespace(
         app_services=None if missing_app_services else object(), start=AsyncMock(), stop=AsyncMock(),
     )
@@ -143,15 +144,13 @@ async def test_worker_enforce_surfaces_http_startup_failure(monkeypatch, missing
     monkeypatch.setattr(lifecycle.capabilities, "start_optional_preparation", AsyncMock())
     monkeypatch.setattr(agent_http_server, "start_http_if_enabled", start_http)
 
-    if missing_app_services:
-        with pytest.raises(RuntimeError, match="mTLS requires HTTP application services"):
-            await lifecycle.start_worker_runtime("127.0.0.1", 18000, SimpleNamespace())
+    runtime = await lifecycle.start_worker_runtime("127.0.0.1", 18000, SimpleNamespace())
+    try:
         start_http.assert_not_awaited()
-    else:
-        with pytest.raises(OSError) as caught:
-            await lifecycle.start_worker_runtime("127.0.0.1", 18000, SimpleNamespace())
-        assert caught.value is failure
-        start_http.assert_awaited_once_with(server.app_services)
+    finally:
+        for task in list(runtime.background_tasks):
+            task.cancel()
+        await asyncio.gather(*runtime.background_tasks, return_exceptions=True)
 
 
 @pytest.mark.asyncio

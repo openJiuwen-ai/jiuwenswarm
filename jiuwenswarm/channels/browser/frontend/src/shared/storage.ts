@@ -67,9 +67,17 @@ export async function movePinnedPage(
 ): Promise<void> {
   const pages = await loadPinnedPages();
   const idx = pages.findIndex((p) => p.id === id);
-  const target = idx + dir;
-  if (idx < 0 || target < 0 || target >= pages.length) return;
-  if (pages[target].sessionId !== sessionId) return; // never cross sessions
+  if (idx < 0 || pages[idx].sessionId !== sessionId) return;
+  // The global array interleaves pages from other sessions, so idx + dir is not enough.
+  // Scan in the move direction for this session's next page, skipping other sessions.
+  let target = -1;
+  for (let i = idx + dir; i >= 0 && i < pages.length; i += dir) {
+    if (pages[i].sessionId === sessionId) {
+      target = i;
+      break;
+    }
+  }
+  if (target < 0) return; // never cross sessions
   [pages[idx], pages[target]] = [pages[target], pages[idx]];
   await savePinnedPages(pages);
 }

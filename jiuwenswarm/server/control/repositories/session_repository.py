@@ -87,6 +87,18 @@ async def handle_list(request: AgentRequest) -> AgentResponse:
     return await run_control_query(partial(_load_list, request))
 
 
+def parse_session_list_channel(params: dict) -> str | None:
+    """Return the ``channel`` filter of a ``session.list`` request, if any.
+
+    The filter matches the ``channel_id`` a session was created on (``web``,
+    ``acp``, ...). A missing, non-string or blank value means no filter.
+    """
+    raw = params.get("channel")
+    if not isinstance(raw, str):
+        return None
+    return raw.strip().lower() or None
+
+
 def _load_list(request: AgentRequest) -> AgentResponse:
     params = request.params if isinstance(request.params, dict) else {}
     limit = _SESSION_LIST_LIMIT_DEFAULT
@@ -100,7 +112,11 @@ def _load_list(request: AgentRequest) -> AgentResponse:
             maximum=_SESSION_LIST_LIMIT_MAX,
         )
         offset = parse_int_param(params, "offset", 0, minimum=0, maximum=10**9)
-        sessions, total = get_all_sessions_metadata(limit=limit, offset=offset)
+        sessions, total = get_all_sessions_metadata(
+            limit=limit,
+            offset=offset,
+            channel_id=parse_session_list_channel(params),
+        )
     except Exception as exc:  # noqa: BLE001
         logger.warning("[session_repository] session.list failed: %s", exc)
         channel_id = str(request.channel_id or "").strip().lower()

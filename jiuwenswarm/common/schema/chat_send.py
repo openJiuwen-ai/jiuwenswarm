@@ -99,15 +99,28 @@ class ChatSendParams(TypedDict, total=False):
     （``skill`` / ``swarm_skill`` / ``multimodal_skill``）。
     """
 
+    extension_params: NotRequired[dict[str, dict]]
+    """Request-local plugin parameters, keyed by package namespace.
+
+    Omitted means an empty map. ``chat.params`` may normalize or reject it
+    before native Agent input. These values do not override platform fields.
+    """
+
     mode: NotRequired[str]
     """运行模式。如 agent.plan / agent.fast / code.normal / code.team / team。"""
 
     ui_language: NotRequired[Literal["zh", "en"]]
     """当前页面界面语言（本请求覆盖）。
 
-    仅控制 Web 界面自身的语言（前端 i18n），不再决议会话框架语言：
-    会话语言跟随请求 query 的检测语言（显式 ``preferred_response_language``
-    优先于检测值）。
+    只控制 Web 界面自身的语言（前端 i18n），不参与回复语言、lead-in 或团队文案决议。
+    """
+
+    preferred_response_language: NotRequired[Literal["auto", "zh", "en"]]
+    """模型最终回复语言。
+
+    省略与 ``auto`` 都不把整段 ``content`` 当成回复语锚，最终回复跟本轮指令。
+    ``zh`` / ``en`` 约束最终回复使用该语言。
+    已有会话锁时，lead-in 与团队文案保持该锁，不因本字段重检。
     """
 
     attachments: NotRequired[list[dict]]

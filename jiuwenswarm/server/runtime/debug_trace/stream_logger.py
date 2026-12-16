@@ -29,7 +29,10 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from jiuwenswarm.server.runtime.debug_trace.config import DebugTraceSettings
-from jiuwenswarm.common.utils import _sanitize_log_text, _masked_with_fp
+from jiuwenswarm.common.utils import (
+    _sanitize_log_text,
+    _masked_with_fp,
+)
 
 _logger = logging.getLogger(__name__)
 

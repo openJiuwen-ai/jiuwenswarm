@@ -48,6 +48,7 @@ export interface WebUIWireRenderFrame extends WebUIWireClientContext {
 export interface WebUIWireClearFrame extends WebUIWireClientContext {
   target: WebUIWireTarget;
   revision: number;
+  /** Open string for compatibility; only shutdown preserves the right-panel tab preference. */
   reason?: string;
 }
 
@@ -62,6 +63,9 @@ export interface WebUIWireErrorFrame extends WebUIWireClientContext {
 export const WEBUI_RENDER_EVENT = 'webui.render';
 export const WEBUI_CLEAR_EVENT = 'webui.render.clear';
 export const WEBUI_ERROR_EVENT = 'webui.render.error';
+
+/** Transient host shutdown, paired with Python constants.CLEAR_REASON_SHUTDOWN. */
+export const WEBUI_CLEAR_REASON_SHUTDOWN = 'shutdown';
 
 /** 上行唯一入口方法名，与后端 ReqMethod.WEBUI_DISPATCH 一致。 */
 export const WEBUI_DISPATCH_METHOD = 'webui.dispatch';

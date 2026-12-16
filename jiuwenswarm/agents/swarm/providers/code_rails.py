@@ -39,7 +39,7 @@ from agent_gateway.common.mode_matrix import (
 )
 
 from jiuwenswarm.agents.swarm.context import SwarmBuildContext
-from jiuwenswarm.common.utils import get_agent_workspace_dir
+from jiuwenswarm.common.paths import get_agent_workspace_dir
 
 logger = logging.getLogger(__name__)
 
@@ -151,6 +151,14 @@ class CodeRuntimePromptInput(ConstructionInput):
         attr="project_dir",
         description="Resolved user project directory.",
     )
+    trusted_dirs: list[str] | None = context_field(
+        attr="trusted_dirs",
+        description="Additional workspace roots bound to this Web chat.",
+    )
+    member_workspace_root: str | None = context_field(
+        resolver=_workspace_root,
+        description="The member's own workspace when no project is bound.",
+    )
 
 
 @harness_element(
@@ -173,7 +181,13 @@ def build_code_runtime_prompt(params: dict[str, Any], ctx: SwarmBuildContext) ->
         # regular team profile; otherwise mode falls back to "unknown".
         rail.set_mode(ctx.mode)
         rail.set_session_id(ctx.session_id)
-        rail.set_runtime_paths(cwd=inp.project_dir, project_dir=inp.project_dir)
+        rail.set_runtime_paths(
+            cwd=inp.project_dir or ctx.resolve_member_work_dir() or inp.member_workspace_root,
+            project_dir=inp.project_dir,
+            workspace_dir=inp.member_workspace_root,
+        )
+        if inp.channel == "web":
+            rail.set_trusted_dirs(inp.trusted_dirs)
         return rail
     except Exception as exc:
         logger.warning("[swarm.code_runtime_prompt] create failed: %s", exc)
@@ -314,18 +328,19 @@ class _TeamPlanPermissionInterruptRail:
 @harness_element(
     kind=ElementKind.RAIL,
     name=PERMISSION_INTERRUPT,
-    description="Permission-interrupt rail; mounted only when permissions are enabled "
-    "in config.",
+    description="Permission-interrupt rail for full or always-on tool checks.",
     input_model=PermissionInterruptInput,
 )
 def build_permission_interrupt(params: dict[str, Any], ctx: SwarmBuildContext) -> Any:
-    """Build PermissionInterruptRail (None unless ``permissions.enabled`` in config)."""
+    """Build the permission rail when the tool policy requires it."""
+    always_on_only = False
     try:
         from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
             apply_permission_trusted_dirs,
             build_permission_rail,
         )
         from jiuwenswarm.agents.harness.common.a4p.runtime import is_a4p_preauthorization_active
+        from jiuwenswarm.agents.harness.common.rails.permissions.permission_compose import permission_rail_required
         from jiuwenswarm.enterprise import is_enterprise
 
         # Enterprise cron always mounts the guardrail (independent of A4P).
@@ -338,6 +353,9 @@ def build_permission_interrupt(params: dict[str, Any], ctx: SwarmBuildContext) -
             return None
 
         inp = PermissionInterruptInput.resolve(params, ctx)
+        always_on_only = not inp.permissions_config.get("enabled") and permission_rail_required(
+            inp.permissions_config,
+        )
         rail = build_permission_rail(
             config={"permissions": inp.permissions_config},
             llm=None,
@@ -355,6 +373,8 @@ def build_permission_interrupt(params: dict[str, Any], ctx: SwarmBuildContext) -
             return _TeamPlanPermissionInterruptRail(rail)
         return rail
     except Exception as exc:
+        if always_on_only:
+            raise
         logger.warning("[swarm.permission_interrupt] create failed: %s", exc)
         return None
 

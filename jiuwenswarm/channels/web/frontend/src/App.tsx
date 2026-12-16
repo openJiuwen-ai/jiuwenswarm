@@ -1,21 +1,21 @@
+import { resolveComposerPermissionProfile, supportsSessionPermissionControl } from './config/permissionProfiles';
 import { MemoryPage } from './features/memory/MemoryPage';
 import { applyMemorySnapshot, getMemoryRevision, useMemoryEnabled } from './features/memory/featureConfig';
 import { gatewayFetch } from './services/gatewayFetch';
+import { dedupeSessionMetadataRequest, metadataRequestKey } from './services/sessionMetadataDedup';
 import { browserClientCapabilities } from './features/webui/client/browserClient';
 import { SETTINGS_CONFIG_CHANGED_EVENT } from './features/settings/services/settingsContract';
-import { isConversationModelGroupBlocked } from './multi-session/state/conversationModelSelection';
 import { restoredGitIdentity } from './components/ChatPanel/executionSettings';
-import { HistoryRefreshQueue } from './features/historyRefreshQueue';
-import {
-  applyMultiModelCollaborationSnapshot,
-  getMultiModelCollaborationRevision,
-  isMultiModelCollaborationEnabled,
-} from './features/multiModelCollaboration/featureConfig';
+import { hasPendingPlanApproval, HistoryRefreshQueue } from './features/historyRefreshQueue';
 import { ApplicationConversationRuntimes } from './applicationPlugins/ApplicationConversationRuntimes';
 import { AssetPublishHost } from './components/AssetPublishDrawer';
 import { PluginReplacementDialog } from './components/ConnectorMarket/PluginReplacementDialog';
 import { isEnterprise, ENTERPRISE_HIDDEN_NAV_ITEMS, PERSONAL_HIDDEN_NAV_ITEMS } from './edition';
-import { isTeamSessionLive, retainBubblesArrivedDuringHistory } from './services/sessionLive';
+import {
+  isTeamSessionLive,
+  mergeLiveTeamMessagesDuringHistory,
+  retainBubblesArrivedDuringHistory,
+} from './services/sessionLive';
 
 function isAuthRequiredError(error: unknown): boolean {
   const value = error as { code?: unknown; status?: unknown; payload?: unknown } | undefined;
@@ -78,13 +78,7 @@ import {
 import { SessionsPanel } from './components/SessionsPanel';
 import CronPanel from './components/CronPanel';
 import { watchCronExecutionSessions, watchCronRunUpdates } from './features/cron/cronSessionLive';
-import {
-  markCronOptimisticProcessing,
-  shouldKeepLocalCronProcessing,
-  shouldMarkCronOptimisticProcessing,
-} from './features/cron/cronProcessingGuard';
 import type { CronSelectSessionOptions } from './components/CronPanel';
-import { maySnapshotRelightProcessing } from './features/interruptSettleGuard';
 import { mergeCronRunUserSeed } from './features/cron/cronSeedMessage';
 import HeartbeatPanel from './components/HeartbeatPanel';
 import { ToolPanel } from './components/ToolPanel';
@@ -105,6 +99,7 @@ import {
   type SettingsNavigationTarget,
 } from './features/settings/settingsNavigation';
 import { ConnectorMarketPanel } from './components/ConnectorMarket';
+import { SystemPluginConflictModal } from './components/ConnectorMarket/SystemPluginConflictModal';
 import { LoginDialog } from './components/LoginDialog';
 import { DesignerPage } from './features/designer/components/DesignerPage';
 import { createDesignerConversation, submitDesignComposer } from './features/designer/designerEntry';
@@ -145,6 +140,7 @@ import { normalizeTeamLeaderIdentity } from './features/teamLeaderIdentity';
 import { normalizeTeamGroupIdentity } from './features/teamGroupIdentity';
 import { useWebSocket, mergePersistedGoalCompletionMessages, resolveOutgoingMode, stampGoalObjectiveMessages, useResponsiveLayout, useResponsivePanelResize } from './hooks';
 import { webClient, webRequest } from './services/webClient';
+import { MODEL_LIST_RECOVERY_CODES, MODEL_LIST_RECOVERY_DELAYS_MS } from './services/modelCatalogRecovery';
 import { attachTeamSession, resetTeamAttachments } from './services/teamAttach';
 import type { WorkflowRun } from './components/teamArea/workflowTypes';
 import { useTeamPanelState } from './features/teamPanelState';
@@ -188,7 +184,7 @@ import {
   parseSwarmflowGate,
   resolveAvailableModelSelection,
 } from './stores/sessionStore';
-import type { ProjectInfo, WorkMode } from './features/workspace/projectTypes';
+import { findSessionProject, type ProjectInfo, type WorkMode } from './features/workspace/projectTypes';
 import { isDefaultInputProject } from './components/ChatPanel/projectSelection';
 import {
   EXTERNAL_CLI_AGENT_KINDS,
@@ -216,6 +212,7 @@ import {
   useTeamSelectorStore,
 } from './stores';
 import { useAuthStore } from './stores/authStore';
+import { readSessionPermissionSelection } from './stores/sessionStore';
 import { useChatRoute } from './multi-session/routing/useChatRoute';
 import {
   alignDesignModelGate,
@@ -227,6 +224,7 @@ import {
 } from './features/designer/designSessionModelRestore';
 import { chatRoutePath } from './multi-session/routing/route';
 import { ApplicationPresentationHost } from './features/webui/presentation/ApplicationPresentationHost';
+import { useWebUIPagePublication } from './features/webuiExtensionsV2/WebUIExtensionRoot';
 import type { PresentationConversation } from './features/webui/presentation/protocol';
 import { ConversationSidebar, type NewConversationOptions } from './multi-session/sidebar/ConversationSidebar';
 import {
@@ -275,7 +273,7 @@ import {
 } from './features/a2ui/actionBridge';
 import { setMcpAppMessageHandler } from './features/mcpApps/mcpAppContext';
 import { executeDesktopSave } from './utils/desktopSave';
-import { restoreSessionEquipment } from './utils/enabledExtensions';
+import { restoreSessionEquipment, shouldApplyEquipmentSnapshot } from './utils/enabledExtensions';
 import { generateUuidV4 } from './utils/uuid';
 import { ApplicationPluginOutlet } from './applicationPlugins/ApplicationPluginOutlet';
 import { enabledApplicationPlugins } from './applicationPlugins/manifest';
@@ -317,6 +315,7 @@ import {
 } from './features/trajectory/diagnosis/diagnosisFeatureConfig';
 import './App.css';
 import { setComfyuiWorkflowEnabled } from './features/designer/comfyuiFeatureConfig';
+import { useAcpSessionStore } from './stores/acpSessionStore';
 import { setTeamOrganizationUiEnabled } from './features/teamOrganization/featureConfig';
 import { organizationOwnerStopTarget } from './features/teamOrganization/conversation';
 import {
@@ -757,12 +756,44 @@ function AppContent({
   );
   const loadPersonalContextConfig = usePersonalContextStore((s) => s.loadConfig);
   const [serverConfig, setServerConfig] = useState<Record<string, unknown> | null>(null);
+  const [permissionDrafts, renderPermissionDrafts] = useState<
+    Record<string, { profile: import('./types').Permission; revision: number | null }>
+  >({});
+  const permissionDraftsRef = useRef(permissionDrafts);
+  const setPermissionDrafts = useCallback((update: (drafts: typeof permissionDrafts) => typeof permissionDrafts) => {
+    const drafts = update(permissionDraftsRef.current);
+    permissionDraftsRef.current = drafts;
+    renderPermissionDrafts(drafts);
+  }, []);
+  const savedPermission = useSessionStore((state) => state.runtimes[sessionId]?.permissionSelection);
+  const canControlPermission = supportsSessionPermissionControl(isEnterprise(), getWebTransport());
+  const httpReadOnly = !isEnterprise() && !canControlPermission && sessionId !== NEW_CONVERSATION_ID;
+  const pendingPermission = permissionDrafts[sessionId];
+  const permissionDraft = pendingPermission && (
+    savedPermission?.profile !== pendingPermission.profile
+    || (savedPermission?.revision ?? -1) <= (pendingPermission.revision ?? -1)
+  ) ? pendingPermission : undefined;
+  const composerPermissionProfile = permissionDraft?.profile ?? savedPermission?.profile
+    ?? (sessionId === NEW_CONVERSATION_ID || (savedPermission === null && serverConfig)
+      ? resolveComposerPermissionProfile(serverConfig)
+      : null);
+  useEffect(() => {
+    if (!pendingPermission || permissionDraft) return;
+    setPermissionDrafts((drafts) => {
+      if (drafts[sessionId] !== pendingPermission) return drafts;
+      const { [sessionId]: _settled, ...remaining } = drafts;
+      return remaining;
+    });
+  }, [pendingPermission, permissionDraft, sessionId, setPermissionDrafts]);
   const trajectoryDiagnosisEnabled = useTrajectoryDiagnosisEnabled();
   const [configError, setConfigError] = useState<string | null>(null);
   const [configReady, setConfigReady] = useState(false);
   const configRequestRevisionRef = useRef(0);
   const modelsRequestRevisionRef = useRef(0);
   const [initialDataLoaded, setInitialDataLoaded] = useState(false);
+  useWebUIPagePublication(activeNav === 'webui' && webUIPage
+    ? JSON.stringify([activeNav, webUIPage.packageId, webUIPage.slotId, webUIPage.instanceKey])
+    : activeNav, initialDataLoaded);
   const clientRequestContext = useSyncExternalStore(
     browserClientCapabilities.subscribe,
     getClientRequestContextSnapshot,
@@ -830,7 +861,6 @@ function AppContent({
   const [modelSetupGuideStep, setModelSetupGuideStep] = useState<ModelSetupGuideStep | null>(null);
   // peek 内点击“新建实验”时递增：跳转实验页后自动打开创建对话框；handleNavigate 统一归零防重挂载误触发
   const [rsiOpenCreateNonce, setRsiOpenCreateNonce] = useState(0);
-  const [modelSetupGuideAvailable, setModelSetupGuideAvailable] = useState(false);
   const [composerFocusNonce, setComposerFocusNonce] = useState(0);
   const [missingSessionId, setMissingSessionId] = useState<string | null>(null);
   const startupUpdateCheckRef = useRef(false);
@@ -932,13 +962,13 @@ function AppContent({
     historyRefreshQueueRef.current.request(targetSessionId);
     setHistoryRecoveryRevision((revision) => revision + 1);
   }), []);
+  const sessionSelectionRef = useRef(0);
   const sessionRestoreQueueRef = useRef<Promise<void>>(Promise.resolve());
   const sessionMetadataRequestsRef = useRef(new Map<string, Promise<Session | null>>());
   // 断线重连后的首次元数据快照允许纠正运行态：断线期间终态事件可能已经丢失。
   // 其余场景下快照只能把运行态拉起来，不能把正在跑的轮次压回空闲——worker 的
   // 运行态快照会滞后于事件流，用滞后快照回落会让发送按钮和任务转圈闪回空闲
   // （#6196 新建会话首条消息、#6154 code 模式首条消息空白、#6155 切回会话不转圈）。
-  const metadataDowngradeAllowedRef = useRef(new Set<string>());
   const sessionViewIdRef = useRef(generateUuidV4());
   const inputIntentSessionRef = useRef<string | null>(null);
   const historyLoadingSessionsRef = useRef(new Set<string>());
@@ -1153,6 +1183,9 @@ function AppContent({
   } = useSessionStore.getState();
   const sessions = useSessionStore((s) => s.sessions);
   const currentSession = useSessionStore((s) => s.currentSession);
+  const teamName = currentSession?.session_id === sessionId ? currentSession.team_name : undefined;
+  const boundTeamPermission = savedPermission?.bound_team_name
+    && (!httpReadOnly || savedPermission.bound_team_name === teamName) ? savedPermission.profile : undefined;
   const routeSessionId = route.kind === 'chat-session' ? route.sessionId : null;
   useEffect(() => {
     if (activeNav !== 'chat' || !routeSessionId) return;
@@ -1186,24 +1219,14 @@ function AppContent({
     const sourceSessionId = session?.forked_from?.trim() ?? '';
     return sourceSessionId && sourceSessionId !== sessionId ? sourceSessionId : null;
   }, [currentSession, sessions, sessionId]);
-  const sessionProjectName = useMemo(() => {
-    const session = currentSession?.session_id === sessionId
-      ? currentSession
-      : sessions.find((s) => s.session_id === sessionId);
-    if (!session?.project_dir) return '';
-    const project = projects.find((item) => !item.is_default && item.project_dir === session.project_dir);
-    return project?.name?.trim() ?? '';
-  }, [currentSession, projects, sessions, sessionId]);
   const sessionProject = useMemo(() => {
     const session = currentSession?.session_id === sessionId
       ? currentSession
       : sessions.find((item) => item.session_id === sessionId);
-    if (!session) return null;
-    return projects.find((project) => (
-      (!project.is_default && project.project_id === session.project_id)
-      || Boolean(project.project_dir && project.project_dir === session.project_dir)
-    )) ?? null;
+    const project = session && findSessionProject(projects, session);
+    return project && !project.is_default ? project : null;
   }, [currentSession, projects, sessions, sessionId]);
+  const sessionProjectName = sessionProject && !sessionProject.is_default ? sessionProject.name.trim() : '';
   const topicStarterProjectId =
     sessionId === NEW_CONVERSATION_ID ? newConversationProjectId : (sessionProject?.project_id ?? null);
   const surfaceModeSupported = mode === 'agent' || mode === 'team';
@@ -1422,7 +1445,6 @@ function AppContent({
   const prependMessages = useChatStore((s) => s.prependMessages);
   const isProcessing = useChatStore((s) => s.runtimes[sessionId]?.isProcessing ?? false);
   const isPaused = useChatStore((s) => s.runtimes[sessionId]?.isPaused ?? false);
-  const hasPendingQuestion = useChatStore((s) => Boolean(s.runtimes[sessionId]?.pendingQuestions[0]));
   const setProcessing = useChatStore((s) => s.setProcessing);
   const setThinking = useChatStore((s) => s.setThinking);
   const setLoadingHistory = useChatStore((s) => s.setLoadingHistory);
@@ -2376,7 +2398,9 @@ function AppContent({
     const ownerStateRevision = organizationOwnerStateRevision(targetSessionId);
     const initialRuntime = useChatStore.getState().getRuntime(targetSessionId);
     const snapshotTurnRevision = initialRuntime?.turnRevision ?? 0;
-    const snapshotEndRevision = initialRuntime?.processingEndRevision ?? 0;
+    // A metadata read can be served before the turn's equipment persist; keep
+    // the turn state at request time so a late response stays recognizable.
+    const snapshotTurnInFlight = initialRuntime?.isProcessing === true;
     const queueSnapshot = useChatStore.getState().beginQueuedSessionMessageSnapshot(targetSessionId);
     let requestEpoch = browserClientCapabilities.getEpoch();
     try {
@@ -2385,10 +2409,13 @@ function AppContent({
       let response: (Session & { runtime?: { recovery_pending?: boolean } }) | null = null;
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const contextEpoch = requestEpoch = browserClientCapabilities.getEpoch();
-        const current = await requestWithClientContextRetry<Session & { runtime?: { recovery_pending?: boolean } }>(
-          request,
-          'session.get_metadata',
-          { session_id: targetSessionId },
+        const current = await dedupeSessionMetadataRequest(
+          metadataRequestKey(contextEpoch, targetSessionId),
+          () => requestWithClientContextRetry<Session & { runtime?: { recovery_pending?: boolean } }>(
+            request,
+            'session.get_metadata',
+            { session_id: targetSessionId },
+          ),
         );
         if (contextEpoch === browserClientCapabilities.getEpoch()) {
           response = current;
@@ -2399,32 +2426,13 @@ function AppContent({
       console.info('[Web] metadata.received', JSON.stringify({
         session_id: targetSessionId, incoming_processing: response.is_processing,
         status: response.status, recovery_pending: response.runtime?.recovery_pending,
-        snapshot_turn_revision: snapshotTurnRevision, snapshot_end_revision: snapshotEndRevision,
+        snapshot_turn_revision: snapshotTurnRevision,
         current_turn_revision: useChatStore.getState().getRuntime(targetSessionId)?.turnRevision,
       }));
       const { queued_session_messages: queuedMessages, can_continue_queued_session_messages: canContinueQueuedMessages, ...session } = response;
       const currentRuntime = useChatStore.getState().getRuntime(targetSessionId);
       const snapshotMatchesCurrentTurn = (currentRuntime?.turnRevision ?? 0) === snapshotTurnRevision;
       const recoveryPending = response.runtime?.recovery_pending === true;
-      // Recovery can return a pending snapshot after the client has cleared its local recovery flag.
-      const recoveringExecution = recoveryPending || (
-        typeof session.is_processing === 'boolean' &&
-        'isRecoveringExecution' in webClient && webClient.isRecoveringExecution(targetSessionId)
-      );
-      // Only a same-turn idle event outside recovery can supersede this busy snapshot.
-      if (
-        session.is_processing === true && currentRuntime && !currentRuntime.isProcessing &&
-        !recoveringExecution && snapshotMatchesCurrentTurn &&
-        currentRuntime.processingEndRevision !== snapshotEndRevision
-      ) {
-        console.info('[Web] metadata.ignored_busy', JSON.stringify({
-          session_id: targetSessionId, reason: 'live_idle_supersedes_snapshot',
-          snapshot_turn_revision: snapshotTurnRevision, snapshot_end_revision: snapshotEndRevision,
-          current_end_revision: currentRuntime.processingEndRevision,
-        }));
-        session.is_processing = false;
-        if (session.status === 'processing') session.status = 'idle';
-      }
       if ((session as unknown as Record<string, unknown>).archived === true) {
         if (sessionIdRef.current === targetSessionId) {
           navigate({ kind: 'chat-new' }, { replace: true });
@@ -2458,7 +2466,6 @@ function AppContent({
         setOrganizationOwnerStopped(targetSessionId, true);
       }
       if (isOrganizationOwnerStopped(targetSessionId)) {
-        session.is_processing = false;
         session.status = 'interrupted';
       }
       // Enterprise HTTP refresh: rebuild pause UI from AgentServer pool state.
@@ -2467,132 +2474,35 @@ function AppContent({
       if (stalePause) {
         // Keep the newer turn's state in the session lists as well as the chat.
         session.is_paused = currentRuntime?.isPaused ?? false;
-        session.is_processing = currentRuntime?.isProcessing ?? false;
       } else if (session.is_paused === true) {
         useChatStore.getState().setPaused(targetSessionId, true);
-        useChatStore.getState().setProcessing(targetSessionId, false);
-        useChatStore.getState().setThinking(targetSessionId, false);
         useSessionStore.getState().freezeRunningTeamTasks(targetSessionId);
-        session.is_processing = false;
-      }
-      const runtime = useChatStore.getState().getRuntime(targetSessionId);
-      // Cursor recovery still owns the wire order while recovery_pending=true.
-      // Preserve the one-shot reconnect allowance until a non-pending snapshot;
-      // a response without an activity field must not consume it either.
-      const hasProcessingSnapshot = typeof session.is_processing === 'boolean';
-      const allowDowngrade = hasProcessingSnapshot && response.runtime?.recovery_pending !== true
-        ? metadataDowngradeAllowedRef.current.delete(targetSessionId)
-        : false;
-      let interruptSettled = runtime?.interruptSettledEpoch != null;
-      // A Goal terminal (and pause/cancel) is authoritative for this turn, but
-      // Gateway metadata can remain busy until its stream bookkeeping retires.
-      // Filter that stale snapshot before either session store sees it; otherwise
-      // the sidebar spinner can relight even when the chat runtime stays idle.
-      if (
-        session.is_processing === true
-        && !recoveringExecution
-        && snapshotMatchesCurrentTurn
-        && !maySnapshotRelightProcessing(true, interruptSettled, allowDowngrade)
-      ) {
-        session.is_processing = false;
-        if (session.status === 'processing') session.status = 'idle';
-      } else if (session.is_processing === true && interruptSettled && allowDowngrade) {
-        // The first snapshot after a reconnect is allowed to restore genuine
-        // work. End the old settle window so later recovery echoes stay valid.
-        useChatStore.getState().clearInterruptSettled(targetSessionId);
-        interruptSettled = false;
       }
       upsertSessionMetadata(session, { setCurrent: sessionIdRef.current === targetSessionId });
       useWorkspaceStore.getState().upsertSession(session);
-      // is_processing 由 Gateway 在 session.get_metadata 响应入队前读取当前
-      // session 的运行态并覆盖，不是磁盘 metadata 的历史值。刷新页面时用这条
-      // 明确状态恢复停止按钮；之后同一 WebSocket 上的 processing_status 事件
-      // 继续按发送顺序推进状态机。
-      //
-      // 企业版 cron 执行态走 /sessions/{id}/live，不写进 web channel 的 busy 表，
-      // metadata 常误报 false。乐观宽限期内挡住误报；权威 idle / 宽限过期必须放行。
-      if (!stalePause && typeof session.is_processing === 'boolean' && !recoveryPending) {
-        const localProcessing = runtime?.isProcessing ?? false;
-        const locallyBusy = runtime?.foregroundIsProcessing === true;
-        const trackedLastRun = Object.values(useCronStore.getState().lastRunSessionId).includes(
-          targetSessionId,
-        );
-        // The cursor recovery owns settlement while it can still replay the terminal output.
-        const mayDowngrade = allowDowngrade && !recoveringExecution && snapshotMatchesCurrentTurn;
-        if (
-          (session.is_processing || mayDowngrade || !locallyBusy)
-          && maySnapshotRelightProcessing(session.is_processing, interruptSettled, allowDowngrade)
-          && !shouldKeepLocalCronProcessing(targetSessionId, session.is_processing, localProcessing, {
-            // 统一会话未必 cron_ 前缀，靠 cron_id / lastRun 放行
-            hasCronMetadata: Boolean(session.cron_id) || trackedLastRun,
-            // 组织负责人停止是权威空闲，不能被守卫吞掉
-            authoritativeIdle:
-              session.organization_owner_stopped === true
-              || isOrganizationOwnerStopped(targetSessionId),
-          })
-        ) {
-          setProcessing(targetSessionId, session.is_processing);
-          console.info('[Web] metadata.applied', JSON.stringify({
-            session_id: targetSessionId, incoming_processing: response.is_processing,
-            applied_processing: session.is_processing, before_processing: localProcessing,
-            turn_revision: runtime?.turnRevision, snapshot_turn_revision: snapshotTurnRevision,
-            recovering: recoveringExecution, allow_downgrade: allowDowngrade,
-          }));
-          if (!session.is_processing) {
-            setThinking(targetSessionId, false);
-          }
-        }
-        // Team 模式：服务端权威 idle，本地前台仍 busy 时强制灭灯。
-        // 终态 chat.processing_status 丢帧或被历史加载吞掉时，侧栏会一直转圈、
-        // 输入框停在「集群模式处理中」；team 又不用 chat.final 兜底灭灯。
-        // 回放中的 execution recovery 仍交给 cursor 回放，避免抢跑。
-        //
-        // 故意不要求 allowDowngrade：主修复是「终态已丢、本地仍 busy」，往往不是
-        // 断线重连后的首个快照；套上 mayDowngrade 会把旁路废掉。
-        // 但仍复用 turnRevision 匹配与 cron 乐观宽限，避免滞后快照压掉新轮次 /
-        // 误灭 cron「任务执行」提示。
-        const sessionMode = useSessionStore.getState().getRuntime(targetSessionId)?.mode;
-        const keepCronOptimistic = shouldKeepLocalCronProcessing(
-          targetSessionId,
-          session.is_processing,
-          localProcessing,
-          {
-            hasCronMetadata: Boolean(session.cron_id) || trackedLastRun,
-            authoritativeIdle:
-              session.organization_owner_stopped === true
-              || isOrganizationOwnerStopped(targetSessionId),
-          },
-        );
-        if (
-          isTeamAgentMode(sessionMode)
-          && session.is_processing === false
-          && locallyBusy
-          && !recoveringExecution
-          && snapshotMatchesCurrentTurn
-          && !keepCronOptimistic
-        ) {
-          console.info('[Web] metadata.forced_idle', JSON.stringify({
-            session_id: targetSessionId, before_processing: localProcessing,
-            turn_revision: runtime?.turnRevision, snapshot_turn_revision: snapshotTurnRevision,
-          }));
-          setProcessing(targetSessionId, false);
-          setThinking(targetSessionId, false);
-          useWorkspaceStore.getState().patchSession(targetSessionId, {
-            is_processing: false,
-            updated_at: new Date().toISOString(),
-          });
-        }
-      }
       console.info('[Web] metadata.settled', JSON.stringify({
         session_id: targetSessionId, incoming_processing: response.is_processing,
         projected_processing: session.is_processing,
         local_processing: useChatStore.getState().getRuntime(targetSessionId)?.isProcessing,
-        recovery_pending: recoveryPending, recovering: recoveringExecution,
-        snapshot_matches_turn: snapshotMatchesCurrentTurn, allow_downgrade: allowDowngrade,
-        stale_pause: stalePause, interrupt_settled: interruptSettled,
+        recovery_pending: recoveryPending, snapshot_matches_turn: snapshotMatchesCurrentTurn,
+        stale_pause: stalePause,
       }));
       if (session.session_equipment && typeof session.session_equipment === 'object') {
-        restoreSessionEquipment(targetSessionId, session.session_equipment);
+        // This read can precede the equipment persist of a turn that just
+        // started (the first message of a conversation created from the
+        // connector market); see shouldApplyEquipmentSnapshot.
+        const localExtensionsHydrated =
+          useSessionStore.getState().getRuntime(targetSessionId)?.extensionsHydrated === true;
+        const turnInFlight = session.is_processing === true
+          || useChatStore.getState().getRuntime(targetSessionId)?.isProcessing === true;
+        if (shouldApplyEquipmentSnapshot({
+          turnInFlight,
+          turnInFlightAtRequest: snapshotTurnInFlight,
+          turnStartedSinceRequest: !snapshotMatchesCurrentTurn,
+          extensionsHydrated: localExtensionsHydrated,
+        })) {
+          restoreSessionEquipment(targetSessionId, session.session_equipment);
+        }
       }
       if (sessionIdRef.current === targetSessionId) {
         setMissingSessionId((current) => (current === targetSessionId ? null : current));
@@ -2658,7 +2568,20 @@ function AppContent({
               ? cfg.swarmflow_budget_cap
               : null,
           );
-          if (cfg.enable_swarmflow && cfg.swarmflow_allowed !== false) {
+          // swarmflow 是团队能力（开关入口 isTeamMode 门卫、后端执行在 team 侧），
+          // 快照恢复/镜像只在 team 会话生效：agent 会话恢复时不点亮开关、不置
+          // 表态，避免「动态工作流」标签出现在单 agent 会话并压制计划模式。
+          // mode 以 metadata 为准（后端权威，且与 swarmflow 快照出自同一份后端
+          // 状态，判定互洽）：非欢迎页 runtime 的暂存初值恒为 'agent'
+          // （createEmptyRuntime 对非欢迎页会话写死 DEFAULT_MODE），ws 事件/
+          // 路由恢复等入口会先于 setMode 建 runtime——此时读 runtime.mode 会把
+          // team 会话误判成 agent，丢掉快照恢复；仅 metadata 缺 mode 时回退。
+          const restoredSessionMode = (session as { mode?: string } | null)?.mode
+            ?? useSessionStore.getState().getRuntime(targetSessionId)?.mode;
+          const swarmflowTeamEligible = isTeamAgentMode(
+            typeof restoredSessionMode === 'string' ? restoredSessionMode : undefined,
+          );
+          if (swarmflowTeamEligible && cfg.enable_swarmflow && cfg.swarmflow_allowed !== false) {
             useSessionStore.getState().setSwarmflowActive(
               targetSessionId,
               true,
@@ -2675,7 +2598,8 @@ function AppContent({
             // 不论先后都收敛到「动态工作流开 → 计划灭」。
             enforceSwarmflowPlanPrecedence(targetSessionId);
           } else if (
-            cfg.swarmflow_default_enabled === true
+            swarmflowTeamEligible
+            && cfg.swarmflow_default_enabled === true
             && cfg.swarmflow_allowed !== false
           ) {
             // default_enabled 镜像态恢复：快照的镜像键（未表态回写，见后端
@@ -2801,16 +2725,30 @@ function AppContent({
   const handleModelsRefresh = useCallback(async () => {
     const revision = ++modelsRequestRevisionRef.current;
     const contextEpoch = browserClientCapabilities.getEpoch();
-    try {
-      const resp = await request<{ models: ModelEntry[]; active_model: string; model_groups?: unknown }>('models.list');
-      if (revision !== modelsRequestRevisionRef.current || contextEpoch !== browserClientCapabilities.getEpoch()) return;
-      if (resp?.models) {
-        setAvailableModels(resp.models, resp.active_model);
-      }
-      setAvailableModelGroups(parseModelGroups(resp?.model_groups));
-    } catch (error) {
-      if (revision === modelsRequestRevisionRef.current && contextEpoch === browserClientCapabilities.getEpoch()) {
-        console.warn('Failed to refresh models list:', error);
+    const isCurrent = () =>
+      revision === modelsRequestRevisionRef.current && contextEpoch === browserClientCapabilities.getEpoch();
+
+    for (let attempt = 0; isCurrent(); attempt += 1) {
+      try {
+        const resp = await request<{ models: ModelEntry[]; active_model: string; model_groups?: unknown }>('models.list');
+        if (!isCurrent()) return;
+        if (resp?.models) {
+          setAvailableModels(resp.models, resp.active_model);
+        }
+        setAvailableModelGroups(parseModelGroups(resp?.model_groups));
+        return;
+      } catch (error) {
+        if (!isCurrent()) return;
+        const code = (error as WebError | null)?.code;
+        const retryable = code === 'REQUEST_TIMEOUT' || (code !== undefined && MODEL_LIST_RECOVERY_CODES.has(code));
+        const delay = MODEL_LIST_RECOVERY_DELAYS_MS[attempt];
+        if (useSessionStore.getState().modelsLoaded || !retryable || delay === undefined) {
+          console.warn('Failed to refresh models list:', error);
+          return;
+        }
+        // Cold startup can time out before the Worker can answer model requests.
+        await new Promise<void>((resolve) => window.setTimeout(resolve, delay));
+        if (useSessionStore.getState().modelsLoaded) return;
       }
     }
   }, [request, setAvailableModelGroups, setAvailableModels]);
@@ -2821,7 +2759,6 @@ function AppContent({
     const contextEpoch = browserClientCapabilities.getEpoch();
     setConfigError(null);
     try {
-      const collaborationRevision = getMultiModelCollaborationRevision();
       const memoryRevision = getMemoryRevision();
       const config = await request<Record<string, unknown>>('config.get');
       if (contextEpoch !== browserClientCapabilities.getEpoch() || revision !== configRequestRevisionRef.current) return false;
@@ -2834,6 +2771,7 @@ function AppContent({
       );
       setTeamOrganizationUiEnabled(config.team_organization_ui_enabled);
       setComfyuiWorkflowEnabled(config.comfyui_workflow_enabled);
+      useAcpSessionStore.getState().setEnabled(config.acp_session_sidebar_enabled);
       setTeamScheduledDispatchEnabled(config.team_scheduled_dispatch_enabled);
       setTeamLeaderHarnessConfig(config);
       // 企业门禁权威首屏信号：欢迎页（NEW_CONVERSATION_ID）没有 metadata 快照可读，
@@ -2859,28 +2797,24 @@ function AppContent({
         useSessionStore.getState().setSwarmflowAllowed(NEW_CONVERSATION_ID, false);
       } else if (
         swarmflowDefaultEnabled
+        && useSessionStore.getState().getRuntime(NEW_CONVERSATION_ID)?.mode === 'team'
         && useSessionStore.getState().getRuntime(NEW_CONVERSATION_ID)?.swarmflowTouched !== true
       ) {
         // 同一时序兜底：欢迎页 runtime 已存在且 default_enabled=true 时镜像为开。
         // 不置 touched——镜像态，chat.send 省略字段走后端 default_enabled 档。
+        // 仅 team 模式镜像（swarmflow 是团队能力，agent 模式不点亮，见
+        // ensureRuntime 同款守卫）；欢迎页在 agent 模式下切到 team 时由
+        // setMode 的进入镜像补上。
         // 用户已在欢迎页表态过（拨开或拨关）则跳过镜像：fetchConfig 不止启动跑
         // 一次（设置页保存/重连都会重跑），无此守卫会把显式拨关翻回开启。
         useSessionStore.getState().setSwarmflowActive(NEW_CONVERSATION_ID, true);
       }
-      const collaborationSnapshotApplied = applyMultiModelCollaborationSnapshot(
-        config.multi_model_collaboration_enabled,
-        collaborationRevision,
-      );
-      setServerConfig(collaborationSnapshotApplied ? config : {
-        ...config,
-        multi_model_collaboration_enabled: isMultiModelCollaborationEnabled(),
-      });
+      setServerConfig(config);
       setConfigError(null);
       setConfigReady(true);
-      setModelSetupGuideAvailable(!isEnterprise() && isSetupGuideEnabled(config.setup_guide_enabled));
       if (!modelSetupGuideEvaluatedRef.current) {
         modelSetupGuideEvaluatedRef.current = true;
-        if (!isEnterprise() && shouldPreviewModelSetupGuide()) {
+        if (!isEnterprise() && (shouldPreviewModelSetupGuide() || isSetupGuideEnabled(config.setup_guide_enabled))) {
           setActiveNav('chat');
           setModelSetupGuideStep(1);
         }
@@ -3160,22 +3094,101 @@ function AppContent({
     [],
   );
 
-  const savePermissionSilent = useCallback(async (updates: Record<string, string>) => {
-    try {
-      const payload = await request<{ canonical_config?: Record<string, string> }>('config.set', updates);
-      setServerConfig((prev) => {
-        const canonical = payload?.canonical_config ?? {};
-        if (!prev) return { ...updates, ...canonical };
-        return { ...prev, ...updates, ...canonical };
+  const permissionRequestsRef = useRef(new Map<string, Promise<boolean>>());
+  const [permissionControlsPending, setPermissionControlsPending] = useState<ReadonlySet<string>>(new Set());
+  const commitPermissionDraft = useCallback((targetId: string) => {
+    const previous = permissionRequestsRef.current.get(targetId);
+    if (previous) return previous;
+    setPermissionControlsPending((current) => new Set(current).add(targetId));
+    const pending = (async () => {
+      await previous;
+      const draft = permissionDraftsRef.current[targetId];
+      if (!draft) return true;
+      try {
+        const state = await request<{ permission_selection: import('./types').PermissionSelection; read_only: boolean }>(
+          'session.permission.get', { session_id: targetId },
+        );
+        const currentMode = useSessionStore.getState().getRuntime(targetId)?.mode;
+        if (state.read_only || (currentMode !== 'agent' && currentMode !== 'team')) {
+          throw new Error(t('chat.sessionModeSwitch.busy'));
+        }
+        const confirmed = readSessionPermissionSelection(state.permission_selection);
+        if (confirmed) useSessionStore.getState().updateSession(targetId, { permission_selection: confirmed });
+        if (permissionDraftsRef.current[targetId] !== draft) return false;
+        if (draft.revision !== null && draft.revision !== state.permission_selection?.revision) {
+          throw new Error(t('chat.sessionModeSwitch.conflict'));
+        }
+        const result = await request<{ permission_selection: import('./types').PermissionSelection }>(
+          'session.permission.set', {
+            session_id: targetId, profile: draft.profile, revision: state.permission_selection?.revision ?? null,
+          },
+        ).catch(async (error) => {
+          const recovered = await request<{ permission_selection: import('./types').PermissionSelection }>(
+            'session.permission.get', { session_id: targetId },
+          );
+          if (recovered.permission_selection?.profile !== draft.profile
+            || recovered.permission_selection.revision <= (state.permission_selection?.revision ?? -1)) throw error;
+          return recovered;
+        });
+        const selection = readSessionPermissionSelection(result.permission_selection);
+        if (!selection) throw new Error(t('chat.sessionModeSwitch.uncertain'));
+        useSessionStore.getState().updateSession(targetId, { permission_selection: selection });
+        useWorkspaceStore.getState().patchSession(targetId, { permission_selection: selection });
+        setPermissionDrafts((drafts) => {
+          if (drafts[targetId] !== draft) return drafts;
+          const { [targetId]: _confirmed, ...remaining } = drafts;
+          return remaining;
+        });
+        return true;
+      } catch (error) {
+        toast.open({ content: t('chat.sessionModeSwitch.failed', {
+          error: error instanceof Error ? error.message : String(error),
+        }), variant: 'error' });
+        return false;
+      }
+    })();
+    permissionRequestsRef.current.set(targetId, pending);
+    void pending.finally(() => {
+      if (permissionRequestsRef.current.get(targetId) === pending) permissionRequestsRef.current.delete(targetId);
+      setPermissionControlsPending((current) => {
+        const remaining = new Set(current);
+        remaining.delete(targetId);
+        return remaining;
       });
-    } catch (error) {
-      console.error('Failed to save permission:', error);
-      setRestartModalOpen(true);
-      setRestartSuccess(false);
-      setRestartSeenDisconnect(false);
-      setAppliedWithoutRestart(false);
+    });
+    return pending;
+  }, [request, setPermissionDrafts, t]);
+
+  const savePermissionSilent = useCallback(async (updates: Record<string, string>) => {
+    const profile = updates.permissions_profile;
+    if (sessionIdRef.current !== sessionId || (sessionId !== NEW_CONVERSATION_ID && !canControlPermission)) return;
+    if (permissionRequestsRef.current.has(sessionId)) {
+      toast.open({ content: t('chat.sessionModeSwitch.uncertain'), variant: 'error' });
+      return;
     }
-  }, [request]);
+    if (profile !== 'default' && profile !== 'automatic' && profile !== 'full_access') return;
+    const saved = useSessionStore.getState().getRuntime(sessionId)?.permissionSelection;
+    setPermissionDrafts((drafts) => ({
+      ...drafts, [sessionId]: { profile, revision: saved?.revision ?? null },
+    }));
+    if (sessionId !== NEW_CONVERSATION_ID) await commitPermissionDraft(sessionId);
+  }, [canControlPermission, commitPermissionDraft, sessionId, setPermissionDrafts, t]);
+
+  useEffect(() => {
+    if (!canControlPermission || !isConnected || isProcessing || sessionId === NEW_CONVERSATION_ID) return;
+    let disposed = false;
+    void request<{ permission_selection?: import('./types').PermissionSelection }>(
+      'session.permission.get', { session_id: sessionId },
+    ).then(({ permission_selection }) => {
+      if (disposed) return;
+      const selection = readSessionPermissionSelection(permission_selection);
+      if (selection) {
+        useSessionStore.getState().updateSession(sessionId, { permission_selection: selection });
+        useWorkspaceStore.getState().patchSession(sessionId, { permission_selection: selection });
+      }
+    }).catch(() => undefined);
+    return () => { disposed = true; };
+  }, [canControlPermission, isConnected, isProcessing, mode, request, sessionId]);
 
   const applyConfigSaveUiState = useCallback((appliedWithoutRestart: boolean) => {
     setConfigError(null);
@@ -3342,85 +3355,61 @@ function AppContent({
     };
   }, [clientRequestContext, clientRequestContextReady, initialDataLoaded, isConnected, loadProjects]);
 
-  // 记录连接状态跃迁：断线期间终态事件可能丢失，重连后允许用一次元数据快照
-  // 把残留的运行态纠正回空闲。
-  const prevConnectedRef = useRef(isConnected);
   useEffect(() => {
-    const reconnected = isConnected && prevConnectedRef.current === false;
-    prevConnectedRef.current = isConnected;
     setMissingSessionId(null);
     if (!isConnected || !routeSessionId) return;
-    if (reconnected) {
-      metadataDowngradeAllowedRef.current.add(routeSessionId);
-    }
     if (!clientRequestContextReady) return;
     void loadSessionMetadata(routeSessionId);
   }, [clientRequestContext, clientRequestContextReady, isConnected, loadSessionMetadata, routeSessionId]);
 
-  // A segment final can make the UI idle while the request is still running.
+  // The final idle event can arrive before the approval ACK or expiration.
   useEffect(() => {
     if (!isConnected || !sessionId) return;
+    const queue = historyRefreshQueueRef.current;
     let refreshTimer: number | undefined;
+    const scheduleRefresh = () => {
+      if (!queue.has(sessionId)) return;
+      window.clearTimeout(refreshTimer);
+      const runtime = useChatStore.getState().getRuntime(sessionId);
+      if (hasPendingPlanApproval(runtime?.pendingQuestions)) return;
+      const turnRevision = runtime?.turnRevision;
+      refreshTimer = window.setTimeout(() => {
+        const current = useChatStore.getState().getRuntime(sessionId);
+        if (current?.turnRevision !== turnRevision || hasPendingPlanApproval(current?.pendingQuestions)) return;
+        setHistoryRecoveryRevision((revision) => revision + 1);
+      }, 500);
+    };
     const unsubscribe = webClient.on('chat.processing_status', ({ payload }) => {
       if (
         payload.session_id !== sessionId ||
         payload.is_processing !== false ||
-        typeof payload.runtime_recovery_revision === 'number' ||
-        !historyRefreshQueueRef.current.has(sessionId)
+        typeof payload.runtime_recovery_revision === 'number'
       ) return;
-      const turnRevision = useChatStore.getState().getRuntime(sessionId)?.turnRevision;
-      window.clearTimeout(refreshTimer);
-      refreshTimer = window.setTimeout(() => {
-        if (useChatStore.getState().getRuntime(sessionId)?.turnRevision !== turnRevision) return;
-        setHistoryRecoveryRevision((revision) => revision + 1);
-      }, 500);
+      scheduleRefresh();
+    });
+    const unsubscribeApprovals = useChatStore.subscribe((state, previous) => {
+      const runtime = state.runtimes[sessionId];
+      if (!runtime || runtime.isProcessing) return;
+      const before = previous.runtimes[sessionId]?.pendingQuestions;
+      // Give the resumed turn time to report processing before retrying a deferred refresh.
+      if (queue.shouldRetryAfterApproval(sessionId, before, runtime.pendingQuestions)) scheduleRefresh();
     });
     return () => {
       unsubscribe();
+      unsubscribeApprovals();
       window.clearTimeout(refreshTimer);
     };
   }, [isConnected, sessionId]);
 
   useEffect(() => {
     if (!isConnected || !sessionId) return;
-    // A recovered old request must not clear a newer turn's stream buffers.
     const currentRuntime = useChatStore.getState().getRuntime(sessionId);
-    if (!historyRefreshQueueRef.current.take(sessionId, (currentRuntime?.isProcessing ?? false) || isLoadingHistory)) return;
+    const busy = (currentRuntime?.isProcessing ?? false) || isLoadingHistory;
+    if (!historyRefreshQueueRef.current.take(sessionId, busy, currentRuntime?.pendingQuestions)) return;
     recoveryHistoryRefreshRef.current.add(sessionId);
-    disposeInFlightHistoryHandles(sessionId);
-    setHistoryPagerMeta(sessionId, null);
     forcedHistoryRefreshRef.current.add(sessionId);
     setHistoryBootstrapKey((key) => key + 1);
-  }, [
-    disposeInFlightHistoryHandles,
-    historyRecoveryRevision,
-    isConnected,
-    isLoadingHistory,
-    sessionId,
-    setHistoryPagerMeta,
-  ]);
-
-  // 聊天处理完成后更新本地会话元数据，以便拾取自动生成的标题等更新。
-  const prevProcessingBySessionRef = useRef(new Map<string, boolean>());
-  useEffect(() => {
-    if (!sessionId || sessionId === NEW_CONVERSATION_ID) {
-      return;
-    }
-
-    const prevProcessing = prevProcessingBySessionRef.current.get(sessionId) ?? false;
-    if (prevProcessing && !isProcessing) {
-      if (hasPendingQuestion) {
-        return;
-      }
-      void (async () => {
-        const session = await loadSessionMetadata(sessionId);
-        if (session) {
-          useWorkspaceStore.getState().upsertSession(session);
-        }
-      })();
-    }
-    prevProcessingBySessionRef.current.set(sessionId, isProcessing);
-  }, [sessionId, isProcessing, hasPendingQuestion, loadSessionMetadata]);
+  }, [historyRecoveryRevision, isConnected, isLoadingHistory, sessionId]);
 
   // 连接成功后同步 preferred_language（个人版 yaml / 企业版 Gateway 用户习惯表）到前端显示
   useEffect(() => {
@@ -3451,6 +3440,13 @@ function AppContent({
     const contextEpoch = browserClientCapabilities.getEpoch();
     const forceRefresh = forcedHistoryRefreshRef.current.delete(sessionId);
     const recoveryRefresh = recoveryHistoryRefreshRef.current.delete(sessionId);
+    const existingRuntime = useChatStore.getState().getRuntime(sessionId);
+    // An approval may arrive after dequeueing but before the request starts.
+    if (recoveryRefresh && hasPendingPlanApproval(existingRuntime?.pendingQuestions)) {
+      historyRefreshQueueRef.current.request(sessionId);
+      releasePendingSessionEvents(sessionId);
+      return;
+    }
     const historyReason = recoveryRefresh ? 'recovery' : forceRefresh ? 'forced' : 'session_open';
     
     if (!forceRefresh && sessionIdsCreatedInThisPageRef.current.has(sessionId)) {
@@ -3473,7 +3469,6 @@ function AppContent({
 
     // 当前页面新建的会话已在上方复用实时内存数据；对于其他会话，
     // historyPagerMeta 表示已完成 history 首屏恢复，可直接复用并继续补齐剩余分页。
-    const existingRuntime = useChatStore.getState().getRuntime(sessionId);
     const subagentRuntime = useSubagentStore.getState().getRuntime(sessionId);
     const hasStorageOnlySubagentCache = Object.keys(subagentRuntime?.cacheOnlySubagentIds ?? {}).length > 0;
     // 只有“真的显示了内容”才能复用已恢复状态。登录回跳/断线重连时网关会丢弃没有
@@ -3582,7 +3577,9 @@ function AppContent({
       sessionId: sessionId,
       shouldApply: recoveryRefresh ? () => {
         const runtime = useChatStore.getState().getRuntime(sessionId);
-        return runtime?.turnRevision === recoveryTurnRevision && !runtime?.isProcessing;
+        return runtime?.turnRevision === recoveryTurnRevision
+          && !runtime?.isProcessing
+          && !hasPendingPlanApproval(runtime?.pendingQuestions);
       } : undefined,
       onDiscard: recoveryRefresh ? discardRecoveryHistory : undefined,
       requestNextBatch: (cursor) => requestWithClientContextRetry(request, HISTORY_GET_METHOD, {
@@ -3609,11 +3606,14 @@ function AppContent({
           ),
         );
         const previousMessages = useChatStore.getState().getRuntime(sessionId)?.messages ?? [];
-        const replacement = retainBubblesArrivedDuringHistory(
-          restored,
-          idsAtHistoryStart,
+        const replacement = mergeLiveTeamMessagesDuringHistory(
+          retainBubblesArrivedDuringHistory(
+            restored,
+            idsAtHistoryStart,
+            previousMessages,
+            isTeamSessionLive(sessionId),
+          ),
           previousMessages,
-          isTeamSessionLive(sessionId),
         );
         const replacementIds = new Set(replacement.map((message) => message.id));
         const removedIds = previousMessages
@@ -3671,15 +3671,19 @@ function AppContent({
         pendingCronUserSeedsRef.current.delete(sessionId);
         historyAutoRetryRef.current.delete(sessionId);
         if (!alreadyRestored) {
+          const currentMessages = useChatStore.getState().getRuntime(sessionId)?.messages ?? [];
           replaceHistoryMessages(
             sessionId,
-            retainBubblesArrivedDuringHistory(
-              mergePersistedGoalCompletionMessages(
-                sessionId, mergeCronRunUserSeed([], sessionId, seed),
+            mergeLiveTeamMessagesDuringHistory(
+              retainBubblesArrivedDuringHistory(
+                mergePersistedGoalCompletionMessages(
+                  sessionId, mergeCronRunUserSeed([], sessionId, seed),
+                ),
+                idsAtHistoryStart,
+                currentMessages,
+                isTeamSessionLive(sessionId),
               ),
-              idsAtHistoryStart,
-              useChatStore.getState().getRuntime(sessionId)?.messages ?? [],
-              isTeamSessionLive(sessionId),
+              currentMessages,
             ),
             true,
           );
@@ -4369,6 +4373,7 @@ function AppContent({
           workContext.work_mode,
         ),
         is_swarm: runtimeSettings.mode === 'team',
+        ...(permissionDraft ? { permissions_profile: permissionDraft.profile } : {}),
         title: createConversationTitle(initialTitle).slice(0, 100),
         work_mode: workContext.work_mode,
         view_id: sessionViewIdRef.current,
@@ -4386,6 +4391,7 @@ function AppContent({
 
       const created = await createConversationSession(request, createParams);
       const newSid = created.session_id;
+      setPermissionDrafts(({ [NEW_CONVERSATION_ID]: _used, ...other }) => other);
       const createdSession = registerCreatedConversation(
         newSid,
         { ...runtimeSettings, persistSession: created.persist_session },
@@ -4396,6 +4402,7 @@ function AppContent({
           project_dir: created.project_dir || workContext.project_dir,
           work_mode: created.work_mode || workContext.work_mode,
           persist_session: created.persist_session,
+          permission_selection: created.permission_selection,
         },
       );
       moveConversationDraft(NEW_CONVERSATION_ID, newSid);
@@ -4423,7 +4430,9 @@ function AppContent({
         newSid,
         pendingRuntime?.agentSelectionIntent ?? { kind: 'keep' as const },
       );
-      if (pendingRuntime?.enableSwarmflow) {
+      // 仅 team 会话搬运启用态：swarmflow 是团队能力，欢迎页在 agent 模式下的
+      // 启用残留（镜像/历史状态）不应点亮单 agent 会话的开关。
+      if (pendingRuntime?.enableSwarmflow && runtimeSettings.mode === 'team') {
         sessionStore.setSwarmflowActive(newSid, true, pendingRuntime.swarmflowBudget);
       }
       // 表态标记无条件搬运：欢迎页拨开又关（touched=true、enable=false）也是
@@ -4488,7 +4497,7 @@ function AppContent({
     } finally {
       creatingSessionRef.current = false;
     }
-  }, [mode, navigate, request, t]);
+  }, [permissionDraft, mode, navigate, request, setPermissionDrafts, t]);
 
   const handleUseAgentGroup = useCallback((groupId: string) => {
     enterNewConversation('team', { forceMode: 'team' });
@@ -4510,30 +4519,12 @@ function AppContent({
     const current = useSessionStore.getState().currentSession;
     if (current?.session_id === currentSessionId && current.npc_session) return;
     if (options && 'queuedTaskId' in options) {
-      await sendMessage(content, currentSessionId, mediaItems, options);
-      return;
+      const sent = await sendMessage(content, currentSessionId, mediaItems, options);
+      return sent ? currentSessionId : undefined;
     }
-    const provenance = options && !('queuedTaskId' in options) ? options : undefined;
-    const currentState = useSessionStore.getState();
-    const currentRuntime = currentState.getRuntime(currentSessionId);
-    const currentMetadata = currentState.currentSession?.session_id === currentSessionId
-      ? currentState.currentSession
-      : currentState.sessions.find((session) => session.session_id === currentSessionId);
+    const provenance = options && 'input_origin' in options ? options : undefined;
     const isDesignLanding = !isEnterprise() && route.kind === 'chat-new' && currentSessionId === NEW_CONVERSATION_ID
       && useWorkspaceStore.getState().workMode === 'design';
-    if (
-      !isDesignLanding &&
-      !useChatStore.getState().getRuntime(currentSessionId)?.isProcessing &&
-      isConversationModelGroupBlocked({
-        mode: currentRuntime?.mode,
-        cronId: currentMetadata?.cron_id,
-        selectedModelSelection: currentRuntime?.selectedModelSelection,
-        collaborationEnabled: isMultiModelCollaborationEnabled(),
-      })
-    ) {
-      toast.open({ content: t('chat.modelSelector.collaborationDisabled'), variant: 'error' });
-      return;
-    }
     if (currentSessionId === NEW_CONVERSATION_ID) {
       const persistCommand = parsePersistSessionCommand(content);
       if (persistCommand.persistSession && !persistCommand.content) {
@@ -4565,6 +4556,7 @@ function AppContent({
           }
           await store.loadProjects();
           await store.loadProjectSessions(created.projectId);
+          return created.sessionId;
         } catch (error) {
           const code = error instanceof Error ? error.message : '';
           const referenceError = code === 'image_limit'
@@ -4618,6 +4610,7 @@ function AppContent({
             workContext.work_mode,
           ),
           is_swarm: runtimeSettings.mode === 'team',
+        ...(permissionDraft ? { permissions_profile: permissionDraft.profile } : {}),
           title: createConversationTitle(messageContent).slice(0, 100),
           work_mode: workContext.work_mode,
           view_id: sessionViewIdRef.current,
@@ -4628,7 +4621,9 @@ function AppContent({
           createParams.previous_session_id = previousSession.sessionId;
           createParams.previous_mode = previousSession.mode;
         }
-        if (runtimeSettings.selectedModelName) {
+        if (runtimeSettings.selectedModelSelection?.type === 'model_group') {
+          createParams.model_selection = runtimeSettings.selectedModelSelection;
+        } else if (runtimeSettings.selectedModelName) {
           createParams.model_name = runtimeSettings.selectedModelName;
         }
         if (workContext.project_id) {
@@ -4643,6 +4638,7 @@ function AppContent({
           if (enterpriseFirstMessage) setStartingFirstConversation(false);
         });
         const newSid = created.session_id;
+        setPermissionDrafts(({ [NEW_CONVERSATION_ID]: _used, ...other }) => other);
         const createdSession = registerCreatedConversation(
           created.session_id,
           { ...runtimeSettings, persistSession: created.persist_session },
@@ -4653,6 +4649,7 @@ function AppContent({
             project_dir: created.project_dir || workContext.project_dir,
             work_mode: created.work_mode || workContext.work_mode,
             persist_session: created.persist_session,
+            permission_selection: created.permission_selection,
           },
         );
         // 迁移 'new' 会话的已选技能到新会话
@@ -4704,8 +4701,9 @@ function AppContent({
         useSessionStore.getState().clearAgentGroupSelectionIntent(NEW_CONVERSATION_ID);
         // Swarmflow 开关同样按 session 存，必须在 removeRuntime('new') 之前搬到真实会话，
         // 否则 NEW_CONVERSATION_ID 的 runtime 被删后读到 undefined，chat.send 不带 enable_swarmflow=true。
+        // 仅 team 会话搬运启用态（同 ensureApplicationPluginSession 的守卫）。
         const newConvSwarmflow = useSessionStore.getState().getRuntime(NEW_CONVERSATION_ID);
-        if (newConvSwarmflow?.enableSwarmflow) {
+        if (newConvSwarmflow?.enableSwarmflow && runtimeSettings.mode === 'team') {
           useSessionStore.getState().setSwarmflowActive(newSid, true, newConvSwarmflow.swarmflowBudget);
         }
         // 表态标记无条件搬运（欢迎页拨开又关也是显式表态，见 ensureApplicationPluginSession）。
@@ -4786,18 +4784,53 @@ function AppContent({
         restoreUnsentInput(NEW_CONVERSATION_ID, content);
         console.error('Failed to create conversation:', error);
         const quotaHit = isWorkspaceQuotaError(error);
+        const jevConfigRequired = (error as WebError | undefined)?.code === 'JEV_CONFIGURATION_REQUIRED';
         setCreateErrorNotice(
           quotaHit
             ? {
                 title: t('multiSession.errors.quotaExceededTitle'),
                 kind: 'quota',
               }
-            : { title: t('multiSession.errors.create'), kind: 'generic' },
+            : {
+                title: t(jevConfigRequired ? 'chat.modelSelector.jevConfigurationRequired' : 'multiSession.errors.create'),
+                kind: 'generic',
+              },
         );
       } finally {
         creatingSessionRef.current = false;
       }
       return;
+    }
+    const permissionMode = useSessionStore.getState().getRuntime(currentSessionId)?.mode;
+    const pending = permissionRequestsRef.current.get(currentSessionId);
+    if (!canControlPermission && (pending || permissionDraftsRef.current[currentSessionId])) {
+      toast.open({ content: t('chat.config.permission.reloadDraft'), variant: 'error' });
+      return;
+    }
+    if (canControlPermission && (permissionMode === 'agent' || permissionMode === 'team')) {
+      if (pending && !(await pending)) {
+        return;
+      }
+      if (permissionDraftsRef.current[currentSessionId] && !(await commitPermissionDraft(currentSessionId))) {
+        return;
+      }
+      try {
+        const state = await request<{ permission_selection: import('./types').PermissionSelection; ready: boolean; read_only: boolean; reason?: string }>(
+          'session.permission.get', { session_id: currentSessionId },
+        );
+        if ((!state.ready && state.reason !== 'team_not_bound')
+          || sessionIdRef.current !== currentSessionId || permissionDraftsRef.current[currentSessionId]) {
+          throw new Error(t('chat.sessionModeSwitch.uncertain'));
+        }
+        const selection = readSessionPermissionSelection(state.permission_selection);
+        if (!selection) throw new Error(t('chat.sessionModeSwitch.uncertain'));
+        useSessionStore.getState().updateSession(currentSessionId, { permission_selection: selection });
+      } catch (error) {
+        toast.open({ content: t('chat.sessionModeSwitch.failed', {
+          error: error instanceof Error ? error.message : String(error),
+        }), variant: 'error' });
+        return;
+      }
     }
     disposeInFlightHistoryHandles(currentSessionId);
     const sent = await sendMessage(content, currentSessionId, mediaItems, undefined, provenance);
@@ -4812,7 +4845,10 @@ function AppContent({
       restoreUnsentInput(currentSessionId, content);
     }
     return sent === true ? currentSessionId : undefined;
-  }, [disposeInFlightHistoryHandles, mode, navigate, request, route.kind, sendMessage, setGoalObjective, t]);
+  }, [
+    canControlPermission, commitPermissionDraft, permissionDraft, disposeInFlightHistoryHandles, mode,
+    navigate, request, route.kind, sendMessage, setGoalObjective, setPermissionDrafts, t,
+  ]);
 
   // 团队面板成员对话模式的输入栏：等同于在团队里 @ 这个成员，由团队消息系统以 user 身份直投。
   // 不走主输入栏的发送封装，失败时不把 @ 文本回填到主输入框。
@@ -5031,7 +5067,6 @@ function AppContent({
       // Reconcile persisted history even for sessions created on this page.
       if (isEnterprise() && isTeamAgentMode(resolvedMode) && previousSessionId !== targetSessionId) {
         forcedHistoryRefreshRef.current.add(targetSessionId);
-        metadataDowngradeAllowedRef.current.add(targetSessionId);
       }
       const targetHistory = useChatStore.getState().runtimes[targetSessionId]?.historyPagerMeta;
       if (!targetHistory) {
@@ -5081,23 +5116,6 @@ function AppContent({
         clearTodos(targetSessionId);
         resetHarnessStore(targetSessionId);
         historyRestoreFromPanelHintRef.current = !targetSession?.cron_id;
-      }
-      // 企业版 live 不推「正在执行中」占位气泡；普通发消息会乐观标 processing，
-      // 「立即执行」跳进会话时同样立刻标上，对话里才会马上出现「任务执行 Xs」提示。
-      // 必须放在上面 ensureRuntime 默认 setProcessing(false) 之后，否则会被盖掉。
-      // mark 开启宽限期：挡住紧随其后的 metadata 误报，超时后仍放行以免永久卡住。
-      // 个人版非 web 推送渠道不亮灯：结果只去飞书等渠道，网页收不到终态会一直转圈。
-      if (seedUserMessage?.trim()) {
-        // An immediate cron run is a new execution. Do not let a settle barrier
-        // retained from the previous Goal rewrite its busy metadata to idle.
-        useChatStore.getState().clearInterruptSettled(targetSessionId);
-        if (shouldMarkCronOptimisticProcessing({
-          isEnterprise: isEnterprise(),
-          targets: options?.cronDeliveryChannel,
-        })) {
-          markCronOptimisticProcessing(targetSessionId);
-          setProcessing(targetSessionId, true);
-        }
       }
       // 确保 session runtime 存在；否则 useSessionStore.setMode 会因找不到 runtime 而直接跳过，
       // 导致从会话页签恢复后前端 mode 不会切换到目标会话对应的 mode。
@@ -5169,24 +5187,27 @@ function AppContent({
       targetMode?: string,
       targetSession?: Session,
       seedUserMessage?: string,
-      options?: { canActivate?: () => boolean; cronDeliveryChannel?: string },
+      options?: { canActivate?: () => boolean; cronDeliveryChannel?: string; coalesce?: boolean },
     ): Promise<void> => {
-      // WebSocket requests are processed concurrently by AgentServer. Queue
-      // navigation here so rapid A -> B -> C clicks cannot race and let an
-      // older response overwrite the latest selected session.
+      // Skip superseded clicks only before starting a switch. In-flight switches
+      // must finish so the next request sees the correct previous session.
+      const selection = options?.coalesce ? ++sessionSelectionRef.current : undefined;
       const queuedRestore = sessionRestoreQueueRef.current
         .catch(() => undefined)
-        .then(() => performSessionRestore(
-          targetSessionId,
-          targetMode,
-          targetSession,
-          seedUserMessage,
-          options,
-        ));
+        .then(() => {
+          if (selection !== undefined && selection !== sessionSelectionRef.current) return;
+          return performSessionRestore(targetSessionId, targetMode, targetSession, seedUserMessage, options);
+        });
       sessionRestoreQueueRef.current = queuedRestore.catch(() => undefined);
       return queuedRestore;
     },
     [performSessionRestore],
+  );
+
+  const handleSessionSelection = useCallback(
+    (id: string, targetMode?: string, session?: Session) =>
+      handleRestoreSession(id, targetMode, session, undefined, { coalesce: true }),
+    [handleRestoreSession],
   );
 
   const preparePresentationConversation = useCallback(async (conversation: PresentationConversation | null) => {
@@ -5347,14 +5368,14 @@ function AppContent({
       if (isToolPanelAutoHideViewport) {
         setToolPanelHidden(true);
       }
-      void handleRestoreSession(target.session_id, target.mode, target);
+      void handleSessionSelection(target.session_id, target.mode, target);
     },
     [
       confirmLeaveSettings,
       closeSidebarPeek,
       navigate,
       enterNewConversation,
-      handleRestoreSession,
+      handleSessionSelection,
       isToolPanelAutoHideViewport,
       mode,
       setToolPanelHidden,
@@ -5539,7 +5560,6 @@ function AppContent({
 
   const skipModelSetupGuide = useCallback(() => {
     setModelSetupGuideStep(null);
-    setModelSetupGuideAvailable(false);
 
     void request('config.set', { setup_guide_enabled: 'false' })
       .then(() => {
@@ -5555,7 +5575,6 @@ function AppContent({
 
   const acknowledgeModelSetupGuide = useCallback(() => {
     setModelSetupGuideStep(null);
-    setModelSetupGuideAvailable(false);
 
     void request('config.set', { setup_guide_enabled: 'false' })
       .then(() => {
@@ -6002,6 +6021,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
         if (handleNavigate('webui')) setWebUIPage(target);
       }}
     >
+    {webUIPanels.localViews}
     <div
       className={`shell shell--icon-rail ${activeNav === 'agents' ? 'shell--agent-management' : ''}`}
       data-testid="app-shell"
@@ -6084,19 +6104,6 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
               </Button>
             </div>
           )
-        )}
-
-        {activeNav === 'chat' && modelSetupGuideAvailable && modelSetupGuideStep === null && (
-          <Button
-            type="button"
-            variant="quiet"
-            size="sm"
-            className="mb-2 self-end mr-4"
-            data-testid="app-model-setup-entry"
-            onClick={() => { setModelSetupGuideStep(1); }}
-          >
-            {t('modelSetupGuide.open')}
-          </Button>
         )}
 
         {sidebarPeek && sidebarPeek !== 'settings' && !hasFixedSecondarySidebar && (sidebarPeek !== 'experiments' || !rsiListKnownEmpty) && (
@@ -6213,6 +6220,9 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                     chat={(
                       <ChatPanel
                         promptSuggestionBox={promptSuggestionBox}
+                        topicRecommendationEnabled={normalizeConfigBoolean(
+                          serverConfig?.topic_recommendation_enabled,
+                        )}
                         onOpenGeneralSettings={() => requestSettingsModule('general')}
                         onSendMessage={handleSendMessage}
                         onEnsureSession={ensureApplicationPluginSession}
@@ -6257,13 +6267,10 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                         onNavigateToAgents={handleNavigateToAgentManagement}
                         onToggleTeamArea={handleToggleDetailPanel}
                         onOpenCodeReview={handleOpenCodeReview}
-                        permissionProfile={
-                          serverConfig?.permissions_profile === 'automatic'
-                            ? 'automatic'
-                            : serverConfig?.permissions_enabled === 'false'
-                              ? 'full_access'
-                              : 'default'
-                        }
+                        permissionProfile={httpReadOnly ? savedPermission?.profile ?? null : composerPermissionProfile}
+                        boundTeamPermission={boundTeamPermission}
+                        pendingPermissionChange={mode === 'agent' && !!permissionDraft}
+                        permissionControlPending={permissionControlsPending.has(sessionId)}
                         ptcEnabled={serverConfig?.ptc_enabled === 'true'}
                         ptcRequiresFullAccess={serverConfig?.ptc_requires_full_access !== 'false'}
                         heartbeatPanelOpen={heartbeatPanelOpen}
@@ -6448,7 +6455,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                 isConnected={isConnected}
                 isProcessing={isProcessing}
                 mode={mode}
-                onRestoreSession={handleRestoreSession}
+                onRestoreSession={handleSessionSelection}
             />
           </div>
         )}
@@ -6627,6 +6634,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
 
       {/* 全局命令式 toast 渲染出口（toast.open） */}
       <ToastStack />
+      <SystemPluginConflictModal isConnected={isConnected} />
 
       {saveToastVisible && (
         <div className="app-toast-wrapper app-toast-wrapper--top-center" data-testid="app-save-toast">

@@ -1,12 +1,13 @@
 import { openAssetPublish } from '../../features/assetPublishEvents';
 import { canShowAssetPublish } from '../../features/assetPublishState';
+import { formatUpdateTime } from '../../features/equipmentMarketplace';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Wrench, Link2, Plug, X, ExternalLink, Pencil } from 'lucide-react';
 import { usePluginPackageStore } from '../../stores/pluginPackageStore';
 import { localizedText } from '../../types/pluginPackage';
 import { DetailPromptChip, DetailSection, EntityHeader, PageCard } from '../ui';
-import { IconAvatar, DetailLinkButton } from './Buttons';
+import { IconAvatar } from './Buttons';
 import { ConfirmDialog } from './ConfirmDialog';
 import { usePendingConnectorFlow, PendingConnectorModals } from './usePendingConnectorFlow';
 import PromptSendIcon from '../../assets/agent-management/prompt-send.svg?react';
@@ -31,6 +32,8 @@ interface PluginDetailPageProps {
    * 清楚。不传就退化成纯展示（同款可选 prop 处理见 onUse）。
    */
   onUseExample?: (text: string, pluginId: string) => void;
+  /** Edit entry for local packages (item.editable=true). */
+  onEdit?: () => void;
 }
 
 // 2026-08-15 按钮矩阵再整改（去除全局启用/禁用，见
@@ -51,7 +54,7 @@ interface PluginDetailPageProps {
 //
 // 卸载会删除插件的本地文件。从“我的扩展”进入时，成功后返回“我的扩展 / 插件”；从广场进入时
 // 保持原来的详情页行为，由广场资产定义继续展示未安装状态。
-export function PluginDetailPage({ id, onBack, fromMy, onDeleted, onUse, onUseExample }: PluginDetailPageProps) {
+export function PluginDetailPage({ id, onBack, fromMy, onDeleted, onUse, onUseExample, onEdit }: PluginDetailPageProps) {
   const { t, i18n } = useTranslation();
   const detail = usePluginPackageStore((s) => s.detailCache[id]);
   const loadDetail = usePluginPackageStore((s) => s.loadDetail);
@@ -143,6 +146,7 @@ export function PluginDetailPage({ id, onBack, fromMy, onDeleted, onUse, onUseEx
   }
 
   const title = localizedText(detail.displayName, i18n.language);
+  const updatedAt = formatUpdateTime(detail.updateTime, i18n.language);
   const memoryHttp = detail.memoryAccess?.managed_http;
   const localMemory = detail.memoryAccess?.mode === 'local' ? detail.memoryAccess : undefined;
   const linked = connectionState === 'connected';
@@ -209,19 +213,18 @@ export function PluginDetailPage({ id, onBack, fromMy, onDeleted, onUse, onUseEx
                   {t('skills.actions.publish')}
                 </button>
               )}
-              {/* 自定义插件（source==='local'）的编辑——后端 plugin_packages.* 目前只有
-              list/show/create/install/uninstall，没有任何 update/编辑接口（create 对已存在 id
-              会直接拒绝，不是隐式 upsert，见 backend-requests.md 需求13），先做降级占位：按钮
-              可见，点击提示"等待后端支持"，不假装真的能保存。等后端补上编辑接口后再接成真实表单
-              （参照 McpDetailPage.tsx 的 onEdit + RegisterMcpPage editName 回填这一套做法）。 */}
-              {/* 2026-08-29 用户要求：自定义插件的编辑按钮先全部隐藏（隐藏不删除），等后端编辑接口
-              就绪后去掉下面的 `&& false` 即可恢复原占位逻辑。 */}
-              {detail.source === 'local' && false && (
-                <DetailLinkButton
-                  icon={<Pencil size={14} />}
-                  label={t('connectorMarket.card.edit')}
-                  onClick={() => window.alert(t('connectorMarket.card.editNotSupportedYet'))}
-                />
+              {/* Local packages are editable through plugin_packages.update: identity,
+              skills and connector bindings may all change. */}
+              {detail.source === 'local' && detail.editable !== false && onEdit && (
+                <button
+                  type="button"
+                  className="detail-action"
+                  onClick={onEdit}
+                  data-testid="connector-market-plugin-detail-edit"
+                >
+                  <Pencil size={14} />
+                  {t('connectorMarket.card.edit')}
+                </button>
               )}
               {(installed || detail.source === 'local') && (
                 <button
@@ -329,6 +332,16 @@ export function PluginDetailPage({ id, onBack, fromMy, onDeleted, onUse, onUseEx
             </div>
           )}
         </DetailSection>
+
+        {updatedAt && (
+          <DetailSection
+            testId="connector-market-plugin-detail-update-time"
+            titleTestId="connector-market-plugin-detail-update-time-title"
+            title={t('connectorMarket.detail.updateTime')}
+          >
+            <p>{updatedAt}</p>
+          </DetailSection>
+        )}
 
         {/* "试试这样用"——照抄 McpDetailPage.tsx 同款示例区，2026-08-21 后端 show 接口新增
           quickInputs（双语对象数组，跟 MCP 的 examples: string[] 不同，要过 localizedText()）。

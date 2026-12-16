@@ -32,8 +32,18 @@ class AuthorizationManagement:
         host = self.host
         from jiuwenswarm.agents.harness.common.rails.permissions.permissions_config_rpc import (
             dispatch_permissions_config_request,
+            serve_permission_policy,
         )
 
+        policy = await serve_permission_policy(
+            request,
+            lambda config: host._agent_manager.schedule_permissions_reload(config),
+        )
+        if policy is not None:
+            wire = host.services.encode_response(policy, response_id=request.request_id)
+            async with send_lock:
+                await host.services.send(ws, wire)
+            return
         resp = dispatch_permissions_config_request(request)
         read_only_methods = {
             ReqMethod.PERMISSIONS_TOOLS_GET,

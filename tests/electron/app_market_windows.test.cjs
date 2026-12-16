@@ -252,6 +252,41 @@ test('failed initial load disposes its view, while an entry update failure remai
   assert.equal(created.length, 2);
 });
 
+test('a repeated open waits for the same entry load before showing the window', async () => {
+  const load = deferred();
+  const { open, created } = setup(() => load.promise);
+  const url = 'http://localhost:8080/';
+  const first = open('one', url);
+  let repeatedFinished = false;
+  const repeated = open('one', url).then(result => { repeatedFinished = true; return result; });
+
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(repeatedFinished, false);
+  assert.equal(created[0].visible, undefined);
+
+  load.resolve();
+  assert.deepEqual(await Promise.all([first, repeated]), [true, true]);
+  assert.equal(created.length, 1);
+  assert.equal(created[0].loads, 1);
+  assert.equal(created[0].visible, true);
+});
+
+test('a repeated open receives the current load failure and can retry', async () => {
+  const load = deferred();
+  let attempts = 0;
+  const { open, created } = setup(() => ++attempts === 1 ? load.promise : Promise.resolve());
+  const url = 'http://localhost:8080/';
+  const firstFailure = assert.rejects(open('one', url), /Unavailable/);
+  const repeatedFailure = assert.rejects(open('one', url, 'Game', true), /Unavailable/);
+
+  load.reject(new Error('Unavailable'));
+  await Promise.all([firstFailure, repeatedFailure]);
+  assert.equal(created[0].destroyed, true);
+  assert.equal(await open('one', url), true);
+  assert.equal(created[1].visible, true);
+  assert.equal(attempts, 2);
+});
+
 test('editing moves the same native page into the owner and restoring moves it back without reload', async () => {
   const { open, setViewport, created, owner, close } = setup();
   await open('one', 'http://localhost:8080/', 'Game');

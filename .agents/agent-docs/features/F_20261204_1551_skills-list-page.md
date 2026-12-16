@@ -13,7 +13,7 @@ designs: [D-20261204-1537-skills-list-page]
 
 ## 关联依据
 
-- 设计：[D-20261204-1537-skills-list-page](../designs/active/D-20261204-1537-skills-list-page/design.md)。2026-12-04 用户确认后进入 `active` / `in-development`。
+- 设计：[D-20261204-1537-skills-list-page](../designs/active/D_20261204_1537_skills-list-page/design.md)。2026-12-04 用户确认后进入 `active` / `in-development`。
 - spec：[S_03_skill-list-page](../specs/jiuwenswarm/server/runtime/skill/S_03_skill-list-page.md)。
 - 日期：2026-12-04。
 - 实际实施范围：新增 `skills.list_page` 和 `GET /skills/query`。`skills.list` 仍返回全量列表。页面、TUI 和 IM 没有改调用。

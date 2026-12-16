@@ -36,13 +36,13 @@ from openjiuwen.harness.rails import (
 from openjiuwen.harness_protocol.state import HarnessState
 
 from agent_gateway.common.cron_team_completion import (
-    _cron_solo_harness_end_pending,
     apply_cron_team_round_event,
     cron_team_round_should_end,
     new_cron_team_round_state,
 )
 from agent_gateway.common.model_selection import ModelSelection as SwarmModelSelection
 from jiuwenswarm.agents.harness.team.bootstrap import configure_agent_teams_home
+from jiuwenswarm.common.cron_team_completion import cron_solo_harness_end_pending
 from jiuwenswarm.common.log_preview import preview_text
 from jiuwenswarm.common.paths import get_trace_dir
 from jiuwenswarm.common.team_mcp_auth import TeamMcpTurn, current_team_mcp_turn
@@ -95,10 +95,12 @@ from jiuwenswarm.agents.harness.team.team_runtime_inheritance import (
     get_default_model_name,
 )
 from jiuwenswarm.common.config import (
+    coerce_config_bool,
     get_config,
     get_evolution_auto_save_enabled,
     get_skill_evolution_enabled,
     get_symphony_evolution_enabled,
+    selects_login_model,
 )
 from jiuwenswarm.common.observability_config import (
     is_observability_enabled,
@@ -405,6 +407,12 @@ class _ActiveTeamRound:
     saw_flow_terminal: bool = False
     # Terminal replays must not hide execution that continued after the flow.
     continued_after_flow: bool = False
+    # HITL rounds (e.g. plan approval, leader ask_user) settle via
+    # chat.ask_user_question + team.idle without emitting chat.final or team
+    # tasks; tracking this per round lets the #7303 close-up guard recognize
+    # their team.idle close-up as this round's own terminal when no team tasks
+    # are open (#7920).
+    awaiting_user_input: bool = False
     open_archive_tasks: set[str] = field(default_factory=set)
     completion_state: dict[str, Any] = field(
         default_factory=new_cron_team_round_state
@@ -651,7 +659,11 @@ class TeamManager:
     def notify_permissions_changed(self, permissions: dict, session_id: str | None = None) -> None:
         for sid, state in self._smart_permission_sessions.items():
             if session_id is None or session_id == sid:
-                state.pending_permissions = copy.deepcopy(permissions)
+                from jiuwenswarm.common.permission_mode import (
+                    project_permission_profile,
+                )
+
+                state.pending_permissions = project_permission_profile(copy.deepcopy(permissions), "automatic")
 
     def can_reload_smart_permissions(self, session_id: str, state: Any) -> bool:
         return not (
@@ -1034,16 +1046,26 @@ class TeamManager:
                 # open is running, so the quiescence the frame describes
                 # cannot be its own — drop it rather than deliver an early
                 # terminal (review: the round must not be cut short while its
-                # tasks are unfinished). A deferred round (cron / heartbeat)
-                # never feeds the completion state — the observer skips
-                # deferred rounds — so its latch-based signals are unusable
-                # and its close-up is dropped too; bounded rounds own a
-                # separate completion chain (the grace finisher emits their
-                # terminal), so dropping costs a short delay instead of a
-                # truncated round. Prefer dropping over mis-attribution.
-                has_work = current_round.completion_state.get("leader_final_seen") or (
-                    current_round.completion_state.get("tasks_ever_created")
-                    and not current_round.completion_state.get("open_team_tasks")
+                # tasks are unfinished, even if a teammate raised a permission
+                # card). An interactive HITL wait (awaiting_user_input) counts
+                # as rest only when no open_team_tasks remain (#7920). A
+                # deferred round (cron / heartbeat) never feeds the completion
+                # state — the observer skips deferred rounds — so its
+                # latch-based signals are unusable and its close-up is dropped
+                # too; bounded rounds own a separate completion chain (the
+                # grace finisher emits their terminal), so dropping costs a
+                # short delay instead of a truncated round. Prefer dropping
+                # over mis-attribution.
+                no_open_tasks = not current_round.completion_state.get("open_team_tasks")
+                has_work = (
+                    current_round.completion_state.get("leader_final_seen")
+                    or (
+                        no_open_tasks
+                        and (
+                            current_round.awaiting_user_input
+                            or current_round.completion_state.get("tasks_ever_created")
+                        )
+                    )
                 )
                 if not has_work:
                     # Dropped frame note (self-healing paths): a round that
@@ -1360,8 +1382,21 @@ class TeamManager:
         from jiuwenswarm.enterprise.edition import is_enterprise
 
         apply_cron_team_round_event(current_round.completion_state, event)
+        kind = str(event.get("event_type") or "")
+        role = str(event.get("role") or "").strip().lower()
+        if kind == "chat.ask_user_question":
+            current_round.awaiting_user_input = True
+        elif kind == "chat.ask_user_question_expired" or (
+            role != "teammate"
+            and kind in {
+                "chat.delta",
+                "chat.reasoning",
+                "chat.tool_call",
+                "chat.final",
+            }
+        ):
+            current_round.awaiting_user_input = False
         if is_enterprise():
-            kind = str(event.get("event_type") or "")
             if kind == "chat.ask_user_question" or "permission" in kind:
                 current_round.completion_state["waiting_user"] = True
             elif kind in {
@@ -1384,7 +1419,7 @@ class TeamManager:
         grace_seconds = (
             _TEAM_ROUND_FINAL_GRACE_SECONDS
             if (
-                _cron_solo_harness_end_pending(current_round.completion_state)
+                cron_solo_harness_end_pending(current_round.completion_state)
                 or is_enterprise()
             )
             else 0.0
@@ -1454,6 +1489,7 @@ class TeamManager:
         current = self._active_rounds.get(session_id)
         if current is None:
             return
+        current.awaiting_user_input = False
         current.completion_state["waiting_user"] = False
         current.completion_state["leader_final_seen"] = False
         pending_task = current.completion_task
@@ -1604,6 +1640,19 @@ class TeamManager:
     def is_round_owner(self, session_id: str, request_id: str) -> bool:
         current = self._active_rounds.get(session_id)
         return current is not None and current.request_id == request_id
+
+    def active_round_request_id(self, session_id: str) -> str | None:
+        """Return the request id of the round currently admitted for the session.
+
+        A mailbox-driven round (a follow-up submitted without waiter) runs in
+        the Runner pool without any live Session execution, so a pause fence
+        cannot learn its id from the execution snapshot. Callers that snapshot
+        "what is running now" (e.g. the team pause fence) pin this id into
+        their expected set at snapshot time; this method must never be read
+        at the fence decision point itself, or every fence check passes.
+        """
+        current = self._active_rounds.get(session_id)
+        return current.request_id if current is not None else None
 
     def is_round_ended_request(self, session_id: str, request_id: str) -> bool:
         """Whether this request's Team round was already released.
@@ -2067,6 +2116,15 @@ class TeamManager:
             ModelSelectionResolver,
         )
 
+        # Enterprise selections are Gateway template UUIDs that never exist
+        # in the local config catalog; the catalog check below would misread
+        # every one as deleted and fall back to the unresolvable placeholder
+        # default. Enterprise callers resolve selections against the
+        # enterprise config instead, so pass them through untouched.
+        from jiuwenswarm.enterprise.edition import is_enterprise
+
+        if is_enterprise():
+            return selection
         selected = SwarmModelSelection.model_validate(selection)
         catalog = ModelCatalog()
         if catalog.has_selection(selected):
@@ -2521,7 +2579,11 @@ class TeamManager:
         # A persisted selection is a business reference, not a runtime
         # snapshot.  Re-resolve it on every cold build so config/credentials
         # and permissions are current.
-        restored_selection = model_selection is None
+        # A login model is a choice of its own; a stored selection would
+        # silently put the Team back on the user's configured model.
+        restored_selection = model_selection is None and not selects_login_model(
+            requested_model_name, has_login_auth=login_model_entry is not None, config=config_base,
+        )
         if restored_selection:
             metadata = get_session_metadata(session_id, cache_bust=True)
             team_name = str(metadata.get("team_name") or "").strip()
@@ -2651,6 +2713,8 @@ class TeamManager:
             spec.leader.goal = None
         if enable_hitt is not None:
             spec.enable_hitt = enable_hitt
+        if metadata.get("type") == "group_chat":
+            request_metadata = {**(request_metadata or {}), "type": "group_chat"}
         self.apply_team_plan_mode(spec, request_metadata=request_metadata)
         permission_state = self.get_smart_permission_session(session_id)
         if permission_state is None:
@@ -2663,6 +2727,10 @@ class TeamManager:
             if not is_auto_permission_enabled(request_config.get("permissions", {})):
                 # The spec is only used after the old cutover has completed.
                 permission_state = None
+        if leader_harness is not None:
+            from jiuwenswarm.common.team_leader_harness import apply_leader_harness
+
+            apply_leader_harness(spec, leader_harness)
         enrich_team_spec_for_swarm(
             spec,
             session_id=session_id,
@@ -2678,7 +2746,9 @@ class TeamManager:
             smart_permission_session=permission_state,
         )
         if swarmflow_config is not None:
-            spec.enable_swarmflow = bool(swarmflow_config.get("enable_swarmflow", False))
+            spec.enable_swarmflow = coerce_config_bool(
+                swarmflow_config.get("enable_swarmflow", False), False,
+            )
             budget = swarmflow_config.get("swarmflow_budget")
             if isinstance(budget, int) and budget > 0:
                 spec.swarmflow_budget = budget
@@ -2756,10 +2826,6 @@ class TeamManager:
                 spec.worktree = None
         if bootstrap_mode is not None:
             spec.bootstrap_mode = bootstrap_mode
-        if leader_harness is not None:
-            from jiuwenswarm.common.team_leader_harness import apply_leader_harness
-
-            apply_leader_harness(spec, leader_harness)
         if spec.bootstrap_mode == "framework" and spec.dispatch_mode != "scheduled":
             raise ValueError(
                 "team_bootstrap_mode='framework' requires scheduled dispatch "

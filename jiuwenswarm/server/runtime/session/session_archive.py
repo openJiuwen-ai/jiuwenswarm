@@ -1265,18 +1265,20 @@ class SessionArchiveService:
         screen, so undoing its archive restores the project as well.  Without
         that the session would leave the archive page and stay hidden in the
         workspace, since a hidden project's sessions are excluded everywhere.
-        A name already taken by another project is reported instead of silently
-        restoring under a different name, and the archive is left untouched.
+        Project names are not unique: the restored project keeps its own name
+        and directory, and same-name projects in other directories are untouched.
+        A visible project that already owns the same name in the same directory
+        blocks the restore, since it would leave two indistinguishable entries.
         """
         if not project_id or is_default_project_id(project_id):
             return
         # Recheck atomically: visibility may change after a batch snapshot.
         try:
             project_store.restore_project(project_id)
-        except project_store.ProjectNameConflict as exc:
+        except project_store.ProjectDirConflict as exc:
             raise lc.LifecycleError(
                 "PROJECT_NAME_CONFLICT",
-                "a project with this name exists; rename it before restoring",
+                "a project with this name exists in this directory; rename it before restoring",
             ) from exc
 
     @staticmethod

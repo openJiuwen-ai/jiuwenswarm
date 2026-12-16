@@ -113,14 +113,15 @@ def test_work_code_share_configured_identity_and_team_keeps_stable_binding(monke
     code = obj._build_coding_memory_rail()
     work_adapter._instance = SimpleNamespace(_jiuwenswarm_memory_project_dir=obj._project_dir)
     work = work_adapter._build_memory_rail("agent.work.normal", cfg)
-    assert type(code).__name__ == "JiuwenMemoryCodingRail"
+    from openjiuwen.harness.rails import JiuwenMemoryCodingRail, JiuwenMemoryRail
+    assert isinstance(code, JiuwenMemoryCodingRail)
     assert code._provider.options["scene"] == "code"
     assert work._provider.options.get("scene", "agent") == "agent"
     assert code._provider.options["project"] == resolve_coding_memory_project_name(obj._project_dir)
     assert code._provider.options["collective_coordinates"] == work._provider.options["collective_coordinates"] == {
         "project": code._provider.options["project"],
     }
-    assert type(work).__name__ == "SwarmJiuwenMemoryRail"
+    assert isinstance(work, JiuwenMemoryRail)
     work_context = SimpleNamespace(agent=work_adapter._instance)
     assert work._resolve_project(work_context) == code._provider.options["project"]
     assert code._identity["agent_id"] == work._agent_id == "shared"

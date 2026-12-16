@@ -23,7 +23,10 @@ from agent_gateway.common.mode_matrix import (
 
 from jiuwenswarm.enterprise import is_enterprise
 from jiuwenswarm.common.sqlite_config import workspace_sqlite_journal_mode
-from jiuwenswarm.common.utils import get_config_file, get_agent_workspace_dir
+from jiuwenswarm.common.paths import (
+    get_config_file,
+    get_agent_workspace_dir,
+)
 
 logger = logging.getLogger(__name__)
 

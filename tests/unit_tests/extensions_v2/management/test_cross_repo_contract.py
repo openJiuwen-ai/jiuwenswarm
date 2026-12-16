@@ -59,7 +59,6 @@ _PUBLIC_METHODS = (
     "remove_bundle",
 )
 
-
 @pytest.mark.parametrize(
     ("local", "shared"),
     [
@@ -71,7 +70,9 @@ _PUBLIC_METHODS = (
 )
 def test_shared_install_state_types_match(local, shared) -> None:
     if inspect.isclass(local) and hasattr(local, "__dataclass_fields__"):
-        assert [field.name for field in fields(local)] == [field.name for field in fields(shared)]
+        local_fields = [field.name for field in fields(local)]
+        shared_fields = [field.name for field in fields(shared)]
+        assert local_fields == shared_fields
     else:
         for name in _PUBLIC_METHODS:
             assert inspect.signature(getattr(local, name)) == inspect.signature(getattr(shared, name))

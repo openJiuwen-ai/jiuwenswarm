@@ -28,7 +28,17 @@ from pathlib import Path
 import pytest
 
 import jiuwenswarm.common.paths as _paths
-import jiuwenswarm.common.utils as _utils
+
+
+@pytest.fixture
+def isolated_tenant_plane(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Isolate lazy tenant assembly when a test switches AgentServer editions."""
+    from jiuwenswarm.enterprise import plane
+    from jiuwenswarm.enterprise.tenant.tenant_agent_pool import TenantAgentPool
+
+    monkeypatch.setattr(plane, "_PLANE", None)
+    monkeypatch.setattr(plane, "_BUILD_ATTEMPTED", False)
+    monkeypatch.setattr(TenantAgentPool, "_instance", None)
 
 
 @pytest.fixture
@@ -38,8 +48,8 @@ def ttse_plugin_source(tmp_path: Path) -> Path:
     return Path(shutil.copytree(source, tmp_path / "ttse-source"))
 
 
-_REAL_GET_CONFIG_FILE = _utils.get_config_file
-_REAL_GET_AGENT_WORKSPACE_DIR = _utils.get_agent_workspace_dir
+_REAL_GET_CONFIG_FILE = _paths.get_config_file
+_REAL_GET_AGENT_WORKSPACE_DIR = _paths.get_agent_workspace_dir
 
 # Must match the stubs used in test_external_memory_{builder,config}.py
 _STUB_CONFIG = Path("/tmp/test_config.yaml")
@@ -165,15 +175,28 @@ def _restore_inmemory_checkpointer():
     yield
 
 
+@pytest.fixture(autouse=True)
+def _ensure_open_process_kernel():
+    """xdist 同 worker 上若有用例关掉全局 process_kernel，后续 session_paths/canonical_path 会连环 Kernel is closed。
+
+    与 checkpointer 隔离同理：每个用例开始前若发现已关闭则换一个新的 ResourceKernel。
+    """
+    from jiuwenswarm.runtime import kernel as kernel_module
+
+    if getattr(kernel_module._PROCESS_KERNEL, "_closed", False):
+        kernel_module._PROCESS_KERNEL = kernel_module.ResourceKernel()
+    yield
+
+
 def pytest_runtest_setup(item) -> None:
     path = getattr(item, "path", None) or getattr(item, "fspath", None)
     p = str(path) if path is not None else ""
     if _is_external_memory_patched_module(p):
-        _utils.get_config_file = _stub_get_config_file
-        _utils.get_agent_workspace_dir = _stub_get_agent_workspace_dir
+        _paths.get_config_file = _stub_get_config_file
+        _paths.get_agent_workspace_dir = _stub_get_agent_workspace_dir
     else:
-        _utils.get_config_file = _REAL_GET_CONFIG_FILE
-        _utils.get_agent_workspace_dir = _REAL_GET_AGENT_WORKSPACE_DIR
+        _paths.get_config_file = _REAL_GET_CONFIG_FILE
+        _paths.get_agent_workspace_dir = _REAL_GET_AGENT_WORKSPACE_DIR
 
 
 # pytest-html 4.x only counts outcomes for rows that stay in the report.

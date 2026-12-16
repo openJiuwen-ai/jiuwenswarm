@@ -95,7 +95,7 @@ def env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     async def checkpointer():
         events.append("checkpointer")
 
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_agent_sessions_dir", lambda: root)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_agent_sessions_dir", lambda: root)
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.agent_adapter.interface_deep.ensure_persistent_checkpointer",
         checkpointer,

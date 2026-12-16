@@ -49,6 +49,8 @@ from jiuwenswarm.server.worker.execution_services import ProductionHostServices,
 from jiuwenswarm.server.ws_send import send_wire_payload
 
 logger = logging.getLogger(__name__)
+_wire_logger = logging.getLogger(f"{__name__}.wire")
+_wire_logger.setLevel(logging.INFO)
 _DIAGNOSIS_REQ_METHODS = frozenset(
     method for method in ReqMethod if method.value.startswith("diagnosis.")
 )
@@ -243,6 +245,7 @@ class AgentWebSocketServer(WorkerExecutionHost):
             self._connection_handler,
             self._host,
             self._port,
+            logger=_wire_logger,
             process_request=self._process_request,
             ping_interval=self._ping_interval,
             ping_timeout=self._ping_timeout,
@@ -562,11 +565,11 @@ _COMPAT_EXPORTS = {
         "jiuwenswarm.agents.harness.common.tools.acp_output_tools",
         "get_acp_output_manager",
     ),
-    "get_user_workspace_dir": ("jiuwenswarm.common.utils", "get_user_workspace_dir"),
+    "get_user_workspace_dir": ("jiuwenswarm.common.paths", "get_user_workspace_dir"),
     "get_domain_data_dir": ("jiuwenswarm.common.paths", "get_workspace_root_dir"),
-    "get_agent_root_dir": ("jiuwenswarm.common.utils", "get_agent_root_dir"),
-    "get_agent_sessions_dir": ("jiuwenswarm.common.utils", "get_agent_sessions_dir"),
-    "get_config_file": ("jiuwenswarm.common.utils", "get_config_file"),
+    "get_agent_root_dir": ("jiuwenswarm.common.paths", "get_agent_root_dir"),
+    "get_agent_sessions_dir": ("jiuwenswarm.common.paths", "get_agent_sessions_dir"),
+    "get_config_file": ("jiuwenswarm.common.paths", "get_config_file"),
     "mask_sensitive": ("jiuwenswarm.common.utils", "mask_sensitive"),
     "SESSION_MESSAGE_INTERNAL_KEY": (
         "agent_gateway.common.session_message",

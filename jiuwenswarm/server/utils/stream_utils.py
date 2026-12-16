@@ -380,6 +380,20 @@ def _parse_typed_chunk(chunk: Any, _has_streamed_content: bool) -> dict[str, Any
         return parse_ask_user_question_payload(payload)
 
     if isinstance(chunk_type, str) and "." in chunk_type:
+        # Dotted types are projected generically below; todo.updated must keep a
+        # narrow whitelist so blank/missing session_id is not blindly re-spread.
+        if chunk_type == "todo.updated":
+            todos = (
+                payload.get("todos", [])
+                if isinstance(payload, dict)
+                else []
+            )
+            projected = {"event_type": "todo.updated", "todos": todos}
+            if isinstance(payload, dict):
+                session_id = payload.get("session_id")
+                if isinstance(session_id, str) and session_id.strip():
+                    projected["session_id"] = session_id.strip()
+            return projected
         if chunk_type == "context.usage":
             usage_payload = normalize_context_usage_payload(payload)
             if usage_payload is not None:
@@ -595,14 +609,6 @@ def _parse_typed_chunk(chunk: Any, _has_streamed_content: bool) -> dict[str, Any
             "is_processing": True,
             "current_task": "thinking",
         }
-
-    if chunk_type == "todo.updated":
-        todos = (
-            payload.get("todos", [])
-            if isinstance(payload, dict)
-            else []
-        )
-        return {"event_type": "todo.updated", "todos": todos}
 
     if chunk_type == "chat.retract":
         if isinstance(payload, dict):

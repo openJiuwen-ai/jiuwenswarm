@@ -1,6 +1,6 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Bound-session catalog: seven event proxies plus existing append/file Ops.
+"""Bound-session catalog: read-only event proxies plus existing append/file Ops.
 
 The older direct reader functions remain storage-level compatibility helpers;
 they are not the methods registered in the public Handler Ops catalog.
@@ -204,6 +204,7 @@ async def session_ops_build(
     builder.add_namespace("session")
     for event_type in SESSION_QUERY_EVENTS:
         builder.add_method("session", event_type.split(".", 1)[1], session_query_method(bus, event_type))
+    builder.add_method("session", "state", session_query_method(bus, "session.state"))
     builder.add_method("session", "append", partial(session_append, bus=bus))
     return builder
 
@@ -228,6 +229,7 @@ def register_session_ops(
     file_service: SessionFileService | None = None,
     compact_service=None,
     authorization_service=None,
+    tag_service=None,
 ) -> None:
     """Register session capabilities before Registry initializes Ops once."""
 
@@ -262,6 +264,8 @@ def register_session_ops(
         builder.add_method("session", "read_file", read_file)
         from jiuwenswarm.extensions_v2.handler_ops.session_authorize import add_session_authorize_method
         add_session_authorize_method(builder, authorization_service)
+        from jiuwenswarm.extensions_v2.handler_ops.session_tags import add_session_tag_methods
+        add_session_tag_methods(builder, tag_service)
 
         async def compact(ops, *, instructions=None):
             if compact_service is None:

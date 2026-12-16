@@ -847,7 +847,9 @@ async function startBackendServices({ ports, webProcess, webReady }) {
   if (shuttingDown) return;
   let recoveryProcess = null;
   try {
-    await prepareRuntimeWorkspace();
+    // 兼容链接与数据迁移已在启动入口（web 启动之前）独占完成，此处直接
+    // 拉起 recovery/agent/gateway；子进程经 JIUWENSWARM_RUNTIME_WORKSPACE_READY=1
+    // 跳过重复迁移。
     if (shuttingDown) return;
     recoveryRestartSignalPath = path.join(app.getPath('userData'), 'system-plugin-recovery-restart.json');
     await fs.mkdir(path.dirname(recoveryRestartSignalPath), { recursive: true });
@@ -1340,7 +1342,12 @@ function emitBrowserState(entry) {
 
 function emitBrowserPanels() {
   if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('browser:panels-changed', allBrowserPanels());
+    const panels = allBrowserPanels();
+    for (const panel of panels) {
+      const entry = browserViews.get(panel.panelId);
+      if (entry) entry.publishedBusy = panel.busy;
+    }
+    mainWindow.webContents.send('browser:panels-changed', panels);
   }
 }
 
@@ -1772,7 +1779,8 @@ function setBrowserPaneVisible(sessionId, visible, focus = true) {
 // ─── 浏览器端点发现文件（跨进程交接）──────────────────────────────────────
 // Electron 的 CDP 端口与 target resolver 端口每次启动随机分配，且只在
 // spawnService 里注入给亲自拉起的后端。FrontendOnly 场景后端由外部启动，
-// 因此把端点心跳写入用户数据目录的 runtime_state/ 下；外部后端必须设置
+// 因此把端点心跳写入数据根 profile/runtime_state/ 下（源数据端，与 backend
+// 读取侧 electron_sideview.py 同路径）；外部后端必须设置
 // JIUWENSWARM_ELECTRON_BROWSER=1 才能读取，不能覆盖已有 managed 配置。
 const BROWSER_ENDPOINTS_FILE_NAME = 'electron-browser-endpoints.json';
 const BROWSER_ENDPOINTS_HEARTBEAT_MS = 10_000;
@@ -1780,7 +1788,7 @@ let browserEndpointsTimer = null;
 
 function browserEndpointsFilePath() {
   const dataDir = process.env.JIUWENSWARM_DATA_DIR || path.join(app.getPath('home'), '.jiuwenswarm');
-  return path.join(dataDir, 'runtime_state', BROWSER_ENDPOINTS_FILE_NAME);
+  return path.join(dataDir, 'profile', 'runtime_state', BROWSER_ENDPOINTS_FILE_NAME);
 }
 
 function buildBrowserEndpointsPayload() {
@@ -1828,7 +1836,17 @@ function startBrowserEndpointsPublisher() {
   if (!hasCdp || !browserTargetResolver) return;
   writeBrowserEndpointsFile();
   if (browserEndpointsTimer) clearInterval(browserEndpointsTimer);
-  browserEndpointsTimer = setInterval(writeBrowserEndpointsFile, BROWSER_ENDPOINTS_HEARTBEAT_MS);
+  browserEndpointsTimer = setInterval(() => {
+    writeBrowserEndpointsFile();
+    // Reconcile leases even when an MCP process exits without DELETE or a page event.
+    // Only publish a busy transition, not every historical panel on every tick.
+    for (const entry of browserViews.values()) {
+      if (hasLiveLease(entry) !== entry.publishedBusy) {
+        emitBrowserPanels();
+        break;
+      }
+    }
+  }, BROWSER_ENDPOINTS_HEARTBEAT_MS);
   browserEndpointsTimer.unref();
 }
 
@@ -3375,6 +3393,12 @@ async function createMainWindow() {
     // Gateway 单例预检, 冲突时完全不占用端口组(两个 Gateway = 两套
     // CronScheduler = cron 重复执行)。
     await preflightGatewaySingleton();
+    if (shuttingDown) return;
+    // 兼容链接与数据迁移必须在任何子进程启动前独占完成：web 先于迁移启动时，
+    // 其日志等句柄会落在旧布局树内，迁移的逐文件冲突处理会误杀 web 兄弟进程
+    // （表现为「加载配置中」卡死）。迁移在无兄弟进程存活时独占执行；失败时
+    // 向上抛给 showStartupFailure，不以回滚不完整状态启动。
+    await prepareRuntimeWorkspace();
     if (shuttingDown) return;
     webStartup = await startWebService(onWebReady);
   }

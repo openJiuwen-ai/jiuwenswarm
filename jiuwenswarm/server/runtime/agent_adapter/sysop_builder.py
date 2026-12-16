@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import sys
 from pathlib import Path
 from typing import Any, Literal
 
@@ -28,10 +29,11 @@ from jiuwenswarm.common.config import (
 )
 from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
 from jiuwenswarm.common.paths import get_profile_data_dir
-from jiuwenswarm.common.projectless_workspace import get_projectless_tasks_dir
-from jiuwenswarm.common.utils import (
+from jiuwenswarm.common.projectless_workspace import ProjectlessTaskWorkspace, get_projectless_tasks_dir
+from jiuwenswarm.common.paths import (
     get_agent_root_dir,
     get_agent_sessions_dir,
+    get_agent_teams_dir,
     get_agent_workspace_dir,
     get_config_file,
     get_user_workspace_dir,
@@ -251,8 +253,9 @@ def _resolve_project_dir(override: str | Path | None) -> Path | None:
          project pinning when ``cwd`` is not what we want).
       2. ``JIUSWARM_SANDBOX_PROJECT_DIR`` env (allows operations to pin a
          project dir without code changes).
-      3. ``Path.cwd()``: the process working directory at the time
-         ``build_filesystem_policy`` is called.
+      3. On POSIX, ``Path.cwd()`` when ``build_filesystem_policy`` is called.
+         Windows shares the managed workspace without granting ACLs on the
+         server's working directory.
 
     Returns ``None`` when the resolved path doesn't exist, isn't a directory,
     is the filesystem root (we refuse to ``rw``-bind ``/``; that would
@@ -266,7 +269,8 @@ def _resolve_project_dir(override: str | Path | None) -> Path | None:
     env_override = os.getenv("JIUSWARM_SANDBOX_PROJECT_DIR")
     if env_override:
         candidates.append(Path(env_override))
-    candidates.append(Path.cwd())
+    if sys.platform != "win32":
+        candidates.append(Path.cwd())
 
     for cand in candidates:
         try:
@@ -398,6 +402,29 @@ def _build_agentos_workspace_mounts() -> tuple[list[dict[str, Any]], str]:
         }
     ]
 
+    # Team roster, tasks and member workspaces. Target is the directory the
+    # server already resolves; the host source keeps that path with the
+    # process home rewritten to JIUWENSWARM_USER_DIRECTORY.
+    home = Path.home()
+    agent_teams = Path(get_agent_teams_dir()).expanduser().resolve()
+    if agent_teams == Path(agent_teams.anchor):
+        logger.warning(
+            "[sysop_builder] refusing to mount filesystem root %s as agent_teams",
+            agent_teams,
+        )
+    else:
+        agent_teams.mkdir(parents=True, exist_ok=True)
+        real_agent_teams = agent_teams
+        if user_dir and agent_teams.is_relative_to(home):
+            real_agent_teams = Path(user_dir) / agent_teams.relative_to(home)
+        agent_teams_str = str(agent_teams)
+        if agent_teams_str not in {entry["target"] for entry in mounts}:
+            mounts.append({
+                "source": str(real_agent_teams),
+                "target": agent_teams_str,
+                "readonly": False,
+            })
+
     if real_project is not None:
         if project.is_dir():
             mounts.append({
@@ -415,7 +442,6 @@ def _build_agentos_workspace_mounts() -> tuple[list[dict[str, Any]], str]:
     tasks = get_projectless_tasks_dir()
     tasks.mkdir(parents=True, exist_ok=True)
     real_tasks = tasks
-    home = Path.home()
     if user_dir and tasks.is_relative_to(home):
         real_tasks = Path(user_dir) / tasks.relative_to(home)
     if str(tasks) not in {entry["target"] for entry in mounts}:
@@ -744,6 +770,13 @@ def _team_mount_intent(team_context: dict[str, str] | None) -> list[tuple[str, s
     return [(str(p), "rw") for p in safe_paths]
 
 
+def _consultation_resource_leaf(resource: str) -> Path:
+    leaf = Path(resource).resolve(strict=True)
+    if leaf.name != "consult-reference-models" or not (leaf / "SKILL.md").is_file():
+        raise ValueError("Consultation skill mount must point to the shared skill directory")
+    return leaf
+
+
 def build_filesystem_policy(
     files_runtime: dict[str, Any] | None,
     *,
@@ -751,6 +784,8 @@ def build_filesystem_policy(
     is_code_agent: bool = False,
     startup_mode: str | None = None,
     team_context: dict[str, str] | None = None,
+    consultation_skill_dir: str | None = None,
+    session_workspace: ProjectlessTaskWorkspace | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, str]]]:
     """build jiuwenbox filesystem policy."""
     del is_code_agent  # retained for caller compatibility
@@ -874,6 +909,9 @@ def build_filesystem_policy(
     resolved_project = _resolve_project_dir(project_dir)
     if resolved_project is not None:
         _mount_rw_dir(resolved_project)
+    if session_workspace is not None:
+        _mount_rw_dir(session_workspace.work_dir)
+        _mount_rw_dir(session_workspace.outputs_dir)
 
     # Team member mounts (design D-20261105-1041 KD3): encode the type-neutral
     # intent into the jiuwenbox dialect. Each intent path is created on demand
@@ -931,6 +969,24 @@ def build_filesystem_policy(
                 f"sandbox files.deny path does not exist on host: {path!r}"
             )
         _record_user_deny_bind(path, path)
+
+    if consultation_skill_dir is not None:
+        leaf = _consultation_resource_leaf(consultation_skill_dir)
+        target = str(leaf)
+        inherits_deny = any(leaf.is_relative_to(Path(path).resolve()) for path in read_only_promote)
+        if inherits_deny:
+            # Explicit deny takes precedence even if YAML also lists a writable child.
+            bind_mounts[:] = [
+                mount for mount in bind_mounts
+                if mount["mode"] != "rw" or not Path(mount["sandbox_path"]).resolve().is_relative_to(leaf)
+            ]
+            read_write_promote[:] = [
+                path for path in read_write_promote if not Path(path).resolve().is_relative_to(leaf)
+            ]
+            if not any(mount["sandbox_path"] == target for mount in bind_mounts):
+                _record_ro_resource_bind(target, target)
+        elif not any(mount["sandbox_path"] == target for mount in bind_mounts):
+            _mount_rw_dir(leaf)
 
     # Keep Gateway state read-only even when a project mount contains it.
     from agent_gateway.common.paths import get_gateway_cron_dir
@@ -998,9 +1054,21 @@ def build_process_policy() -> dict[str, Any]:
     }
 
 
+def _adx_consultation_source(leaf: Path) -> Path:
+    """Use the same host home mapping as the AgentOS task mounts."""
+    if is_agentos_runtime():
+        user_directory = os.environ.get("JIUWENSWARM_USER_DIRECTORY")
+        home = Path.home().resolve()
+        if user_directory and leaf.is_relative_to(home):
+            return Path(user_directory) / leaf.relative_to(home)
+    return leaf
+
+
 def _entry_custom_id(
     isolation_custom_id: str | None,
     project_dir: str | Path | None,
+    *,
+    consultation_mount: tuple[str, str, str] | None = None,
 ) -> str:
     """Resolve the isolation custom id: caller-supplied entry id wins over project hash.
 
@@ -1008,9 +1076,11 @@ def _entry_custom_id(
     ``entry_<team>_<entry>`` id so every spec entry maps to its own isolation
     key; the single-agent path keeps the project-hash derivation unchanged.
     """
-    if isolation_custom_id:
-        return isolation_custom_id
-    return _sandbox_isolation_custom_id(project_dir)
+    key = isolation_custom_id or _sandbox_isolation_custom_id(project_dir)
+    if consultation_mount is not None:
+        identity = hashlib.sha256("\x00".join(consultation_mount).encode("utf-8")).hexdigest()[:16]
+        key = f"{key}_moa_skill_{identity}"
+    return key
 
 
 def create_sandbox_sysop_card(
@@ -1027,6 +1097,8 @@ def create_sandbox_sysop_card(
     startup_mode: str | None = None,
     isolation_custom_id: str | None = None,
     team_context: dict[str, str] | None = None,
+    consultation_skill_dir: str | None = None,
+    session_workspace: ProjectlessTaskWorkspace | None = None,
 ) -> SysOperationCard | None:
     """Create a sandbox SysOperationCard for the configured provider."""
     # 触发 sandbox provider 注册（@SandboxRegistry.provider 装饰器副作用）
@@ -1042,8 +1114,30 @@ def create_sandbox_sysop_card(
             install_no_host_fallback_jiuwenbox_providers()
 
         if normalized_type == "adx-environment":
-            custom_id = _entry_custom_id(isolation_custom_id, project_dir)
             extra_params = _build_adx_extra_params()
+            consultation_mount = None
+            if consultation_skill_dir is not None:
+                leaf = _consultation_resource_leaf(consultation_skill_dir)
+                source = _adx_consultation_source(leaf)
+                mounts = extra_params["mounts"]
+                covering = max(
+                    (mount for mount in mounts if leaf.is_relative_to(mount["target"])),
+                    key=lambda mount: len(Path(mount["target"]).parts),
+                    default=None,
+                )
+                mode = "ro" if covering is not None and "ro" in covering.get("options", []) else "rw"
+                if covering is not None and Path(covering["target"]) == leaf:
+                    if Path(covering["host_path"]).resolve() != source.resolve():
+                        raise ValueError("ADX consultation Skill mount points to a different directory")
+                else:
+                    mounts.append({"host_path": str(source), "target": str(leaf), "options": [mode]})
+                consultation_mount = (str(source), str(leaf), mode)
+            # ADX uses a project-independent default when no explicit isolation ID is supplied.
+            custom_id = _entry_custom_id(
+                isolation_custom_id or "default",
+                project_dir,
+                consultation_mount=consultation_mount,
+            )
             connection = extra_params.pop("connection", None) or {}
             # The HTTP provider gets the endpoint from the launcher and authentication from the card.
             token = connection.get("token")
@@ -1093,6 +1187,8 @@ def create_sandbox_sysop_card(
             is_code_agent=is_code_agent,
             startup_mode=startup_mode,
             team_context=team_context,
+            consultation_skill_dir=consultation_skill_dir,
+            session_workspace=session_workspace,
         )
         # !3819 + !6640: enterprise only — align sandbox uid with AgentServer
         # so root-owned session uploads (700/600) remain readable. Personal /
@@ -1117,6 +1213,12 @@ def create_sandbox_sysop_card(
             "preserve_file_sharing_mode": _PRESERVE_FILE_SHARING_MODE,
             "preserve_files_upload": upload_list,
         }
+        if (
+            sys.platform == "win32"
+            and normalized_type == "jiuwenbox"
+            and (startup_mode or get_sandbox_startup_mode()) == "internal"
+        ):
+            extra_params["api_sandbox_runtime"] = "windows"
 
         if normalized_type == "jiuwenbox-conch":
             endpoint = get_sandbox_endpoint()
@@ -1154,7 +1256,15 @@ def create_sandbox_sysop_card(
         if idle_check_interval is not None:
             extra_params["idle_check_interval"] = idle_check_interval
 
-        isolation_custom_id = _entry_custom_id(isolation_custom_id, project_dir)
+        consultation_mount = None
+        if consultation_skill_dir is not None:
+            leaf = str(_consultation_resource_leaf(consultation_skill_dir))
+            read_only = policy.get("filesystem_policy", {}).get("read_only", [])
+            consultation_mount = (leaf, leaf, "ro" if leaf in read_only else "rw")
+        isolation_root = session_workspace.root_dir if session_workspace is not None else project_dir
+        isolation_custom_id = _entry_custom_id(
+            isolation_custom_id, isolation_root, consultation_mount=consultation_mount,
+        )
         # Do not reattach to a pre-upgrade sandbox using the old mount policy.
         isolation_custom_id = f"{isolation_custom_id}_{_SANDBOX_MOUNT_POLICY_SUFFIX}"
         gateway_config = SandboxGatewayConfig(
@@ -1216,6 +1326,7 @@ def create_sandbox_sysop_card(
     except Exception as exc:  # noqa: BLE001
         logger.warning("[sysop_builder] create sandbox sysop card failed: %s", exc)
         return None
+
 
 
 def create_local_sysop_card() -> SysOperationCard:

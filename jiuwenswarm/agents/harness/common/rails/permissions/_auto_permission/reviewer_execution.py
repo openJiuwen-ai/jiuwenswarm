@@ -70,9 +70,13 @@ class AutoPermissionReviewerExecutionMixin:
             from jiuwenswarm.agents.harness.common.rails.permissions.tool_binding import resolve_tool_binding
             from jiuwenswarm.agents.harness.common.tools.web_fetch_tools import mcp_fetch_webpage
 
-            guarded_fetch = resolve_tool_binding(
-                runtime_ctx.agent, actual_tool_name, type(mcp_fetch_webpage),
-            ) is mcp_fetch_webpage
+            agent = runtime_ctx.agent
+            try:
+                bound_tool = resolve_tool_binding(agent, actual_tool_name, type(mcp_fetch_webpage))
+            except Exception:
+                # An unavailable binding cannot prove the deterministic fetch route.
+                bound_tool = None
+            guarded_fetch = bound_tool is mcp_fetch_webpage
         route = self._reviewer_route(
             facts,
             policy_level=policy_level,

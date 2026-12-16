@@ -105,8 +105,7 @@ function DesignerCanvasInner({ graph }: DesignerCanvasProps) {
   const removeNodes = useDesignerStore((state) => state.removeNodes);
   const setSelectedNodeId = useDesignerStore((state) => state.setSelectedNodeId);
   const selectedNodeId = useDesignerStore((state) => state.selectedNodeId);
-  const bootstrapInProgress = useDesignerStore((state) => state.bootstrapInProgress);
-  const canvasLocked = bootstrapInProgress || isDesignerPreviewGraph(graph);
+  const canvasLocked = isDesignerPreviewGraph(graph);
   const editingLocked = useDesignerGraphEditingLocked();
   const canvasTool = useDesignerUiStore((state) => state.canvasTool);
   const setCanvasTool = useDesignerUiStore((state) => state.setCanvasTool);

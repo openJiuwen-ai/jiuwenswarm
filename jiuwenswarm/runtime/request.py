@@ -19,7 +19,9 @@ from agent_gateway.common.mode_matrix import (
     resolve_request_mode,
 )
 from agent_gateway.common.session_message import SESSION_MESSAGE_INTERNAL_KEY
+from e2a.constants import E2A_MODEL_AUTH_PARAM_KEY
 
+from jiuwenswarm.common.login_model_name import qualify_login_model_name
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.runtime.session.model import TEAM_ATTACH_ONLY_PARAM
@@ -388,6 +390,25 @@ def apply_resolved_mode_to_request(
     return resolved.manager_mode, resolved.sub_mode
 
 
+def _restore_login_model_name(params: dict[str, Any], session_metadata: Any) -> None:
+    """Put back the ``#login`` suffix the Gateway drops for follow-up turns.
+
+    An IM follow-up carries no model of its own: the Gateway attaches the session
+    owner's login credentials and fills in the bare model name. Where that name also
+    belongs to a configured model, the bare form would switch the session to it.
+    """
+    if not isinstance(session_metadata, dict) or session_metadata.get("model_selection"):
+        return
+    if params.get("model_selection") is not None or not params.get(E2A_MODEL_AUTH_PARAM_KEY):
+        return
+    model_name = params.get("model_name")
+    if not isinstance(model_name, str) or not model_name.strip():
+        return
+    qualified = qualify_login_model_name(model_name)
+    if session_metadata.get("model") == qualified:
+        params["model_name"] = qualified
+
+
 async def prepare_chat_turn(
     agent_manager: AgentManager,
     request: AgentRequest,
@@ -395,6 +416,7 @@ async def prepare_chat_turn(
     *,
     sync_metadata: bool = True,
     metadata_sync: Callable[..., str | None] = sync_chat_request_metadata,
+    recheck_team_plan: Callable[[], None] | None = None,
     agent_definition: dict[str, Any] | None = None,
     agent_definition_fingerprint: str | None = None,
 ) -> tuple[str, str | None, Any]:
@@ -415,6 +437,7 @@ async def prepare_chat_turn(
             cache_bust=True,
             enable_writeback=False,
         )
+        _restore_login_model_name(params, session_metadata)
         stored_work_mode = (
             session_metadata.get("work_mode")
             if isinstance(session_metadata, dict)
@@ -465,6 +488,18 @@ async def prepare_chat_turn(
                 request.session_id,
             )
 
+    if str(channel_id or request.channel_id or "").lower() == "tui" and session_metadata and explicit_mode_provided:
+        requested = resolve_request_runtime_mode(request, work_mode=runtime_work_mode)
+        requested_environment = "code" if is_code_profile_mode(requested.canonical_mode) else "work"
+        if requested_environment != runtime_work_mode:
+            raise ValueError("Use a new session to change the TUI work/code environment")
+
+    if str(channel_id or request.channel_id or "").lower() == "tui" and session_metadata:
+        # Stored bindings win over the terminal's ambient cwd on every turn.
+        for field in ("project_id", "project_dir"):
+            params[field] = str(session_metadata.get(field) or "")
+        params["cwd"] = params["project_dir"]
+
     params["work_mode"] = runtime_work_mode
     mode, sub_mode = apply_resolved_mode_to_request(
         request,
@@ -488,9 +523,13 @@ async def prepare_chat_turn(
         request,
         include_legacy_fallbacks=mode not in {"agent", "code", "ptc"},
     )
+    if str(channel_id or request.channel_id or "").lower() == "tui" and session_metadata:
+        requested_project_dir = str(session_metadata.get("project_dir") or "").strip() or None
 
     def admit_request() -> str | None:
         nonlocal session_metadata
+        if recheck_team_plan is not None:
+            recheck_team_plan()
         if sync_metadata:
             project_dir = metadata_sync(
                 request,

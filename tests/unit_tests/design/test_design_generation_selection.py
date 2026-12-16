@@ -21,7 +21,7 @@ from jiuwenswarm.common.design_generation_selection import (
 from jiuwenswarm.common.multimodal_models import CAPABILITIES
 from jiuwenswarm.common.multimodal_projection import ALIASES, FIELDS
 from jiuwenswarm.common.multimodal_store import MultimodalStore
-from jiuwenswarm.common.utils import get_config_file
+from jiuwenswarm.common.paths import get_config_file
 from jiuwenswarm.server.runtime.designer import media_generation as mg
 
 
@@ -179,6 +179,25 @@ def test_unsupported_catalogue_protocol_is_not_a_choice(monkeypatch: pytest.Monk
     assert "not one of them" not in problem
     assert "switched off" not in problem
     assert generation_selection_view()["video_gen"] is None
+
+
+def test_openai_visual_gen_model_is_selectable_for_design(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = _prepare(monkeypatch)
+    openai_img = _create(store, _model(
+        "visual_gen",
+        "gpt-image-2",
+        provider="OpenAI",
+        protocol="openai",
+        api_base="https://az.gptplus5.com/v1",
+        api_key="sk-proxy",
+        model_name="gpt-image-2",
+    ))
+    assert generation_selection_view()["visual_gen"] == openai_img["model_id"]
+    assert set_generation_selection("visual_gen", openai_img["model_id"])["visual_gen"] == openai_img["model_id"]
+    slot = mg.slot_settings("image")
+    assert slot.backend == "openai"
+    assert slot.model == "gpt-image-2"
+    assert mg.generation_problem("image") is None
 
 
 def test_vllm_omni_catalogue_model_needs_only_the_url(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -28,7 +28,14 @@ before(async () => {
     saveCredentials: async () => ({}),
     connect: async () => ({}),
   };
-  globalThis.window = { setTimeout, clearTimeout };
+  // The store bundle transitively loads services/runtimeScope + webClient.
+  globalThis.window = {
+    setTimeout,
+    clearTimeout,
+    location: { search: '' },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
   await build({
     entryPoints: [
       { in: fileURLToPath(new URL('src/stores/connectorStore.ts', root)), out: 'connectorStore' },
@@ -96,4 +103,99 @@ test('plain connect failure also uses the mapped message', async () => {
   assert.ok(shown);
   assert.notEqual(shown, raw);
   assert.ok(shown.includes('test'));
+});
+
+function card(name, overrides = {}) {
+  return {
+    id: name,
+    name,
+    runtimePackageName: name,
+    displayName: name,
+    description: '',
+    category: '',
+    integrationType: 'remote-mcp',
+    connectionState: 'disconnected',
+    hasBundledSkills: false,
+    source: 'customize',
+    installed: true,
+    version: '1.0.0',
+    ...overrides,
+  };
+}
+
+// Capture scheduleQuickRefresh's timer to assert whether a refresh got scheduled.
+function captureQuickRefresh() {
+  const scheduled = [];
+  const prev = globalThis.window;
+  globalThis.window = {
+    ...prev,
+    setTimeout: (cb) => {
+      scheduled.push(cb);
+      return scheduled.length;
+    },
+    clearTimeout: () => {},
+  };
+  return { scheduled, restore: () => { globalThis.window = prev; } };
+}
+
+test('connect_failed response: card error state + mapped message + no quick refresh (#8356)', async () => {
+  resetStore();
+  useConnectorStore.setState({ connectors: [card('qcc')], myConnectors: [card('qcc')] });
+  globalThis.__connectorApiStub.connect = async () => ({
+    type: 'connect_failed',
+    code: 'MCP_AUTH_REJECTED',
+    error: 'Authentication rejected by the server; check the token',
+    status: 401,
+  });
+  const timer = captureQuickRefresh();
+  try {
+    const result = await useConnectorStore.getState().connect('qcc');
+    assert.equal(result.type, 'connect_failed');
+    assert.equal(useConnectorStore.getState().error, '认证被服务拒绝，请检查 Token 是否正确或已过期');
+    assert.equal(useConnectorStore.getState().myConnectors[0].connectionState, 'error');
+    assert.equal(useConnectorStore.getState().connectors[0].connectionState, 'error');
+    assert.equal(timer.scheduled.length, 0);
+  } finally {
+    timer.restore();
+  }
+});
+
+test('credential-save probe failure surfaces the same way (SF-12410-002)', async () => {
+  resetStore();
+  useConnectorStore.setState({ connectors: [card('qcc')], myConnectors: [card('qcc')] });
+  globalThis.__connectorApiStub.saveCredentials = async () => ({ type: 'credentials_saved' });
+  globalThis.__connectorApiStub.connect = async () => ({
+    type: 'connect_failed',
+    code: 'MCP_AUTH_REJECTED',
+    error: 'Authentication rejected by the server; check the token',
+    status: 401,
+  });
+  const timer = captureQuickRefresh();
+  try {
+    const result = await useConnectorStore.getState().saveCredentialsAndConnect('qcc', { QICHACHA_API_KEY: 'bad' });
+    // ConnectTokenModal closes on anything not-connected; the red toast relies on store.error.
+    assert.equal(result.type, 'connect_failed');
+    assert.equal(useConnectorStore.getState().error, '认证被服务拒绝，请检查 Token 是否正确或已过期');
+    assert.equal(useConnectorStore.getState().myConnectors[0].connectionState, 'error');
+    assert.equal(timer.scheduled.length, 0);
+  } finally {
+    timer.restore();
+  }
+});
+
+test('credentials_required after save still falls back to disconnected + quick refresh', async () => {
+  resetStore();
+  useConnectorStore.setState({ connectors: [card('qcc')], myConnectors: [card('qcc')] });
+  globalThis.__connectorApiStub.saveCredentials = async () => ({ type: 'credentials_saved' });
+  globalThis.__connectorApiStub.connect = async () => ({ type: 'credentials_required', requiredTokens: ['QICHACHA_API_KEY'] });
+  const timer = captureQuickRefresh();
+  try {
+    const result = await useConnectorStore.getState().saveCredentialsAndConnect('qcc', {});
+    assert.equal(result.type, 'credentials_required');
+    assert.equal(useConnectorStore.getState().myConnectors[0].connectionState, 'disconnected');
+    assert.equal(useConnectorStore.getState().error, null);
+    assert.equal(timer.scheduled.length, 1);
+  } finally {
+    timer.restore();
+  }
 });

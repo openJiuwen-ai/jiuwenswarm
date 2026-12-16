@@ -30,6 +30,7 @@ import './SettingsPanel.css';
 import feishuLogo from '../../assets/settings/channels/feishu.svg';
 import githubLogo from '../../assets/settings/channels/GitHub.svg';
 import gitcodeLogo from '../../assets/settings/channels/gitcode.png';
+import { BilibiliAuthorization } from './BilibiliAuthorization';
 interface PersonalContextSettingsPanelProps {
   isConnected: boolean;
 }
@@ -94,7 +95,7 @@ export function PersonalContextSettingsPanel({
       setError(e instanceof Error ? e.message : String(e));
     });
     // 进入设置页时拉一次各授权源状态（飞书 OAuth 态 + github/gitcode PAT 态，即便尚未创建服务也只读）
-    for (const provider of ['feishu', 'github', 'gitcode'] as const) {
+    for (const provider of ['feishu', 'github', 'gitcode', 'bilibili'] as const) {
       void loadAuthStatus(provider).catch(() => {
         // 静默；授权状态读取失败不阻塞主流程
       });
@@ -500,6 +501,7 @@ export function PersonalContextSettingsPanel({
                       : t('personalContext.authorization.authorize')}
                   </button>
                 </div>
+                <BilibiliAuthorization isConnected={isConnected} />
                 {/* GitCode */}
                 <div className="pc-settings__auth-card">
                   <div className="pc-settings__auth-icon pc-settings__auth-icon--gitcode"><img src={gitcodeLogo} alt="GitCode" /></div>
