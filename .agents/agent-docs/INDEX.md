@@ -632,8 +632,10 @@ generated: true
 | [B_20261202_1029_team-mcp-round-auth](bugfix/jiuwenswarm/common/B_20261202_1029_team-mcp-round-auth.md) | B | 企业专家团调用 MCP 时传递本轮用户和 Agent 身份 | Haoqiang Wang | 无独立 D：沿用单 Agent 的 MCP 双令牌协议。 |
 | [B_20261203_2247_policy-flags-per-message](bugfix/jiuwenswarm/agents/swarm/B_20261203_2247_policy-flags-per-message.md) | B | 群聊策略 Rail 的委派与组织决策标志按群消息重置 | yuanyujie1993 | 无独立 D：局部缺陷修复。_deliver_pending_owner_answer 的 docstring 与委派拒绝语义本就按“当前消息”定义，修复只让标志的作用域与之一致，不改变契约。 |
 | [B_20261215_1420_tool-registration-bus-availability](bugfix/jiuwenswarm/agents/swarm/B_20261215_1420_tool-registration-bus-availability.md) | B | Swarm 事件注册在扩展总线不可用时降级到 legacy | yangzequ | 无独立 D：局部缺陷修复。现有事件注册能力探测只需收紧运行时总线前置条件，不改变已确认的 Swarm 装配契约。 |
+| [B_20261216_1641_clip-order-video-references](bugfix/jiuwenswarm/server/runtime/designer/B_20261216_1641_clip-order-video-references.md) | B | 修复重跑背景音乐后镜头被串联为视频参考 | Huang, Zeyu | 无独立 D：修复现有分镜排序与画布素材输入的语义冲突，沿用镜头独立生成的约定，无独立设计。 |
 | [S_01_process-identity](specs/jiuwenswarm/common/S_01_process-identity.md) | S | 受限系统进程身份与 PID 重用校验 | 刘瑜 | — |
 | [S_02_app-role-npc-team](specs/jiuwenswarm/server/runtime/agent_adapter/S_02_app-role-npc-team.md) | S | app_role 的团队 NPC 与轻量咨询契约 | kdgmpw | — |
+| [S_02_clip-order-video-references](specs/jiuwenswarm/server/runtime/designer/S_02_clip-order-video-references.md) | S | 镜头顺序与视频参考的边界 | Huang, Zeyu | — |
 | [S_02_colleague-swarmchat](specs/jiuwenswarm/server/runtime/S_02_colleague-swarmchat.md) | S | SwarmChat AI 同事接入契约 | weichenhao | — |
 
 <a id="module-jiuwenswarm-channels-desktop"></a>
@@ -1807,7 +1809,9 @@ generated: true
 | [B_20261130_1156_design-mode-user-reference](bugfix/jiuwenswarm/server/runtime/B_20261130_1156_design-mode-user-reference.md) | B | 设计模式下的用户参考图问题记录 | Huang, Zeyu | 无独立 D：按接手讨论沿用统一工作流，修复新建项目的参考图绑定、无人镜头、首帧及拒图错误处理。 |
 | [B_20261202_1753_plan-validation-retry](bugfix/jiuwenswarm/server/runtime/designer/B_20261202_1753_plan-validation-retry.md) | B | 建图最终校验遇到残缺 JSON 后直接结束 | Huang, Zeyu | 无独立 D：沿用建图校验与模型调用的既有契约。 |
 | [B_20261210_1507_compose-audio-edges](bugfix/jiuwenswarm/server/runtime/designer/B_20261210_1507_compose-audio-edges.md) | B | 修复断开音乐连线后成片仍混入 BGM | 一个不留意 | 无独立 D：用户明确要求以当前连边作为所有音乐来源参与成片的唯一拓扑依据，直接修复 Issue 8081，无独立设计。 |
+| [B_20261216_1641_clip-order-video-references](bugfix/jiuwenswarm/server/runtime/designer/B_20261216_1641_clip-order-video-references.md) | B | 修复重跑背景音乐后镜头被串联为视频参考 | Huang, Zeyu | 无独立 D：修复现有分镜排序与画布素材输入的语义冲突，沿用镜头独立生成的约定，无独立设计。 |
 | [S_01_compose-audio-edges](specs/jiuwenswarm/server/runtime/designer/S_01_compose-audio-edges.md) | S | 成片音频输入的连边契约 | 一个不留意 | — |
+| [S_02_clip-order-video-references](specs/jiuwenswarm/server/runtime/designer/S_02_clip-order-video-references.md) | S | 镜头顺序与视频参考的边界 | Huang, Zeyu | — |
 | [S_03_design-mode-reference-binding](specs/jiuwenswarm/server/runtime/S_03_design-mode-reference-binding.md) | S | 设计模式下的参考图绑定 | Huang, Zeyu | — |
 
 <a id="module-jiuwenswarm-server-runtime-gateway_adapter"></a>

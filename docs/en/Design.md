@@ -155,6 +155,8 @@ The top-right corner of each node shows its status: waiting, running, completed,
 
 Edges run left to right and mean "the upstream node's output is the downstream node's input". For example, storyboard → keyframe means the keyframe is drawn according to the storyboard; keyframe → clip means the clip uses that keyframe as its first frame.
 
+Storyboard numbers determine the order of shots in the final film. To use one clip as a video reference for another, connect them manually on the canvas. You can reorder shots without connecting them. On older canvases, remove any unwanted links between clips before rerunning the affected shots.
+
 ### 5.4 Bottom dock
 
 | Button | Purpose | Shortcut |
