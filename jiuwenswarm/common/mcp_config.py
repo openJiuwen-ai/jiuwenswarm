@@ -166,7 +166,7 @@ def extract_enabled_mcp_server_entries(
             continue
         # Historical YAML may still hold strings such as ``"false"``; missing
         # keys stay enabled and an explicit null stays disabled.
-        if not coerce_config_bool(item.get("enabled", True), False):
+        if not coerce_config_bool(item.get("enabled", True), True):
             continue
         result.append(item)
     return result
@@ -875,7 +875,7 @@ async def fill_mcp_tools_fallback(item: dict[str, Any], name: str) -> None:
         return
     try:
         config_entry = get_mcp_server_config(name)
-        if not config_entry or not coerce_config_bool(config_entry.get("enabled", True), False):
+        if not config_entry or not coerce_config_bool(config_entry.get("enabled", True), True):
             return
         fetched = await fetch_mcp_tools_via_temp_connection(config_entry)
         if fetched:

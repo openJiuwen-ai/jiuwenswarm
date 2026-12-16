@@ -4164,7 +4164,7 @@ def upsert_mcp_server(
     entry = dict(rec)
     entry["name"] = name
     if "enabled" not in entry:
-        entry["enabled"] = coerce_config_bool(server.get("enabled", True), False)
+        entry["enabled"] = coerce_config_bool(server.get("enabled", True), True)
     return entry, (not prior)
 
 
