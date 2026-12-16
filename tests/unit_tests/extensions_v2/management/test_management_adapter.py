@@ -20,7 +20,9 @@ from openjiuwen.core.extension import (
     ExtensionFailure,
     Manifest,
     PackageInstallState,
+    PackageManager,
 )
+from openjiuwen.core.extension.conflicts import ConflictDiagnostics
 from openjiuwen.core.extension.management import QueryResult, context_for
 
 from jiuwenswarm.common.e2a.agent_compat import e2a_to_agent_request
@@ -56,9 +58,163 @@ def _request(method: ReqMethod, params: Any) -> AgentRequest:
 
 async def _manager(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ExtensionManager:
     manager = ExtensionManager(tmp_path / "store", report_path=tmp_path / "report.yaml")
-    await manager.init(make_bus())
+    await manager.init(make_bus(), host_version="0.2.10")
     monkeypatch.setattr(adapter_module, "get_extension_manager", lambda: manager)
     return manager
+
+
+async def test_enable_disabled_missing_dependency_returns_pending_conflict(tmp_path, monkeypatch):
+    manager = await _manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(adapter_module, "resolve_install_dir", lambda: manager.install_dir)
+    source = write_package(tmp_path / "source", package_id="test.app", enable=False,
+                           requires=(("test.missing", ">=1.0.0"),))
+    outcomes = await containers_module.install_sources(
+        manager, ExtensionInstallState.for_install_dir(manager.install_dir), [source], origin="user",
+    )
+    assert outcomes[0].overall_status == "disabled"
+
+    response = await PackageManagementAdapter().handle(_request(
+        ReqMethod.EXTENSIONS_V2_SET_ENABLED, {"package_id": "test.app", "enable": True},
+    ))
+
+    assert response.ok and response.payload["pending_conflict"] is True
+    issues = await manager.conflict_snapshot()
+    assert issues[0]["options"] == ["test.app"]
+    await manager.resolve_conflict(issues[0]["id"], "test.app")
+    assert not (await manager.query()).active
+    await manager.shutdown()
+
+
+async def test_enable_startup_copy_without_ledger_checks_dependencies(tmp_path, monkeypatch):
+    manager = await _manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(adapter_module, "resolve_install_dir", lambda: manager.install_dir)
+    source = write_package(tmp_path / "source", enable=False, requires=(("test.missing", ">=1.0.0"),))
+    PackageManager(manager.install_dir).copy_into_store(source, containers_module.load_manifest(source))
+    await manager.load_installed()
+    response = await PackageManagementAdapter().handle(_request(
+        ReqMethod.EXTENSIONS_V2_SET_ENABLED, {"package_id": "test.pkg", "enable": True},
+    ))
+    assert response.ok and response.payload["pending_conflict"]
+    assert (await manager.conflict_snapshot())[0]["options"] == ["test.pkg"]
+    await manager.shutdown()
+
+
+@pytest.mark.parametrize("locale, message", [
+    ("zh", "请先处理启动时发现的插件冲突。"),
+    ("en", "Please resolve the plugin conflicts found at startup first."),
+])
+@pytest.mark.parametrize("method, params", [
+    (ReqMethod.EXTENSIONS_V2_INSTALL, {"package_ids": ["test.new"]}),
+    (ReqMethod.EXTENSIONS_V2_INSTALL, {"paths": ["C:/packages/new.zip"]}),
+    (ReqMethod.EXTENSIONS_V2_IMPORT, {"path": "C:/packages/new.zip"}),
+])
+async def test_startup_rejects_install_before_resolving_sources(
+    tmp_path, monkeypatch, locale, message, method, params,
+):
+    manager = await _manager(tmp_path, monkeypatch)
+    diagnostics = ConflictDiagnostics(manager.report_path)
+    diagnostics.set_startup_pending("gateway", True)
+    archive = archive_package(write_package(tmp_path / "source"))
+    params = dict(params)
+    if "paths" in params:
+        params["paths"] = [str(archive)]
+    if "path" in params:
+        params["path"] = str(archive)
+    reconcile = AsyncMock()
+    resolve = AsyncMock()
+    monkeypatch.setattr(adapter_module, "_reconcile_missing_copies", reconcile)
+    monkeypatch.setattr(adapter_module, "_resolve_container_source", resolve)
+
+    response = await PackageManagementAdapter().handle(_request(method, {**params, "locale": locale}))
+
+    assert not response.ok
+    assert response.payload["error"] == message
+    assert "code" not in response.payload
+    reconcile.assert_not_awaited()
+    resolve.assert_not_awaited()
+    assert diagnostics.candidates("agentserver") == ()
+    await manager.shutdown()
+
+
+async def test_package_id_batch_cycle_is_staged_together(tmp_path, monkeypatch):
+    manager = await _manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(adapter_module, "resolve_install_dir", lambda: manager.install_dir)
+    monkeypatch.setattr(adapter_module, "resolve_examples_dir", lambda: tmp_path / "examples")
+    first = write_package(tmp_path / "sources", package_id="test.a", requires=(("test.b", ">=1.0.0"),))
+    second = write_package(tmp_path / "sources", package_id="test.b", requires=(("test.a", ">=1.0.0"),))
+    monkeypatch.setattr(adapter_module, "_resolve_container_source", AsyncMock(side_effect=[
+        SimpleNamespace(source=first, origin="preset", asset_id=""),
+        SimpleNamespace(source=second, origin="hub", asset_id="asset-b"),
+    ]))
+
+    response = await PackageManagementAdapter().handle(_request(
+        ReqMethod.EXTENSIONS_V2_INSTALL, {"package_ids": ["test.a", "test.b"]},
+    ))
+
+    assert response.ok and response.payload["pending_conflict"]
+    assert len(response.payload["pending_packages"]) == 2
+    assert not (manager.install_dir / "test.a").exists()
+    assert not (manager.install_dir / "test.b").exists()
+    assert set((await manager.conflict_snapshot())[0]["options"]) == {"test.a", "test.b"}
+    rows = ConflictDiagnostics(manager.report_path).candidate_containers("agentserver")
+    assert {row["asset_id"] for _, row in rows} == {"", "asset-b"}
+    assert response.payload["pending_packages"] == [
+        {"package_id": "test.a", "version": "1.0.0", "operation_id": rows[0][0].name},
+        {"package_id": "test.b", "version": "1.0.0", "operation_id": rows[1][0].name},
+    ]
+    await manager.shutdown()
+
+
+async def test_stale_conflict_response_contains_no_error_code(tmp_path, monkeypatch):
+    manager = await _manager(tmp_path, monkeypatch)
+
+    response = await PackageManagementAdapter().handle(_request(
+        ReqMethod.EXTENSIONS_V2_SET_ENABLED,
+        {"package_id": "test.a", "enable": False, "issue_id": "stale", "locale": "zh"},
+    ))
+
+    assert not response.ok
+    assert "code" not in response.payload
+    assert response.payload["error"] == "冲突内容已变化，请重新选择。"
+    await manager.shutdown()
+
+
+@pytest.mark.parametrize("locale", ["zh", "en"])
+@pytest.mark.parametrize("query", [True, False])
+async def test_conflict_errors_are_localized_without_internal_details(tmp_path, monkeypatch, locale, query):
+    manager = await _manager(tmp_path, monkeypatch)
+    try:
+        if query:
+            method = ReqMethod.EXTENSIONS_V2_QUERY
+            params = {"conflicts": True, "locale": locale}
+            monkeypatch.setattr(manager, "conflict_snapshot", AsyncMock(side_effect=ValueError("private-path")))
+        else:
+            method = ReqMethod.EXTENSIONS_V2_SET_ENABLED
+            params = {"package_id": "test.a", "enable": False, "issue_id": "issue", "locale": locale}
+            failure = ExtensionFailure(StatusCode.EXTENSION_MANIFEST_INVALID, reason="private-path")
+            monkeypatch.setattr(manager, "resolve_conflict", AsyncMock(side_effect=failure))
+
+        response = await PackageManagementAdapter().handle(_request(method, params))
+        assert not response.ok and "code" not in response.payload
+        assert "private-path" not in response.payload["error"]
+        assert ("Please try again" if locale == "en" else "请重试") in response.payload["error"]
+    finally:
+        await manager.shutdown()
+
+
+async def test_conflict_preserves_the_instruction_to_disable_a_dependent_first(tmp_path, monkeypatch):
+    manager = await _manager(tmp_path, monkeypatch)
+    try:
+        failure = ExtensionFailure(StatusCode.EXTENSION_PACKAGE_IN_USE, package_id="test.a", dependents="test.b")
+        monkeypatch.setattr(manager, "resolve_conflict", AsyncMock(side_effect=failure))
+        response = await PackageManagementAdapter().handle(_request(
+            ReqMethod.EXTENSIONS_V2_SET_ENABLED,
+            {"package_id": "test.a", "enable": False, "issue_id": "issue", "locale": "zh"},
+        ))
+        assert not response.ok and "code" not in response.payload
+        assert response.payload["error"] == "请先关闭「test.b」，它正在使用此插件。"
+    finally:
+        await manager.shutdown()
 
 
 async def test_request_install_query_reload_and_uninstall(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -114,6 +270,37 @@ async def test_request_set_enabled_keeps_the_installed_package(
     assert disabled.ok and disabled.payload["reports"][0]["operation"] == "disable"
     assert (await manager.query()).active == ()
     assert (manager.install_dir / "test.pkg" / "1.0.0").is_dir()
+
+
+@pytest.mark.parametrize("locale, message", [
+    ("zh", "请先关闭「demo.app」，它正在使用此插件。"),
+    ("en", "Disable demo.app first. It is using this plugin."),
+])
+async def test_gateway_disable_keeps_the_active_claim_when_a_dependent_blocks_it(
+    tmp_path, monkeypatch, locale, message,
+):
+    manager = await _manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(adapter_module, "resolve_install_dir", lambda: manager.install_dir)
+    store = ExtensionInstallState.for_install_dir(manager.install_dir)
+    store.upsert(ExtensionInstallRecord(
+        package_id="demo.base", version="1.0.0", origin="user",
+        active=True, enabled=True, domain="gateway", status="active",
+    ))
+
+    async def blocked(package_id, version):
+        assert (package_id, version) == ("demo.base", "1.0.0")
+        raise ExtensionFailure(StatusCode.EXTENSION_PACKAGE_IN_USE, package_id=package_id, dependents="demo.app")
+
+    monkeypatch.setattr(manager.registry.context.install_report, "check_disable", blocked)
+    response = await PackageManagementAdapter().handle(
+        _request(ReqMethod.EXTENSIONS_V2_SET_ENABLED, {"package_id": "demo.base", "enable": False, "locale": locale})
+    )
+    assert not response.ok
+    assert response.payload["error"] == message
+    assert "code" not in response.payload
+    record = store.get("demo.base")
+    assert record.active and record.enabled and record.status == "active"
+    await manager.shutdown()
 
 
 async def test_gateway_enable_targets_the_newest_version(
@@ -211,8 +398,16 @@ async def test_catalog_lists_disabled_installed_agentserver_package(
     response = await PackageManagementAdapter().handle(
         _request(ReqMethod.EXTENSIONS_V2_CATALOG, {"scope": "mine"})
     )
+    listed = await PackageManagementAdapter().handle(
+        _request(
+            ReqMethod.EXTENSIONS_V2_CATALOG,
+            {"scope": "mine", "filter": "mine", "page": 1, "page_size": 20},
+        )
+    )
 
     assert response.ok
+    assert listed.ok
+    assert listed.payload["packages"] == response.payload["packages"]
     assert len(response.payload["packages"]) == 1
     card = response.payload["packages"][0]
     assert card.pop("update_time") > 0
@@ -470,7 +665,7 @@ async def test_import_inspection_identifies_zip_without_installing(
     )
 
     assert inspected.ok
-    assert inspected.payload == {"package_id": "test.pkg"}
+    assert inspected.payload == {"package_id": "test.pkg", "enabled": True}
     assert (await manager.query()).active == ()
     assert not (manager.install_dir / "test.pkg").exists()
     store = ExtensionInstallState.for_install_dir(manager.install_dir)
@@ -482,6 +677,76 @@ async def test_import_inspection_identifies_zip_without_installing(
     assert imported.ok
     assert imported.payload["reports"][0]["status"] == "SUCCESS"
     notify.assert_awaited_once_with(["test.pkg"])
+
+
+async def test_inspection_of_disabled_package_does_not_check_missing_dependency(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = await _manager(tmp_path, monkeypatch)
+    source = archive_package(
+        write_package(tmp_path / "source", enable=False, requires=[("missing.dep", ">=1.0.0")])
+    )
+
+    response = await PackageManagementAdapter().handle(
+        _request(ReqMethod.EXTENSIONS_V2_IMPORT, {"path": str(source), "inspect": True})
+    )
+
+    assert response.ok
+    assert response.payload == {"package_id": "test.pkg", "enabled": False}
+    assert not (manager.install_dir / "test.pkg").exists()
+
+
+@pytest.mark.parametrize("gateway_enabled", [False, True, None])
+async def test_import_preview_uses_member_switches_for_bundles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gateway_enabled: bool | None,
+) -> None:
+    manager = await _manager(tmp_path, monkeypatch)
+    root = tmp_path / "bundle"
+    _write_bundle(root, "demo.suite", "1.0.0")
+    manifest = root / "manifest.json"
+    spec = json.loads(manifest.read_text(encoding="utf-8"))
+    spec["members"].append({"path": "plugins/demo.gateway"})
+    manifest.write_text(json.dumps(spec), encoding="utf-8")
+    if gateway_enabled is not None:
+        _write_bundle_member(root / "plugins/demo.gateway", "demo.gateway", "gateway")
+    for member, enabled in (("demo.agentserver", False), ("demo.gateway", gateway_enabled)):
+        if enabled is None:  # Broken member must still route to the system importer.
+            continue
+        path = root / "plugins" / member / "manifest.json"
+        document = json.loads(path.read_text(encoding="utf-8"))
+        document["enable"] = enabled
+        path.write_text(json.dumps(document), encoding="utf-8")
+
+    response = await PackageManagementAdapter().handle(
+        _request(ReqMethod.EXTENSIONS_V2_IMPORT, {"path": str(archive_package(root)), "inspect": True})
+    )
+
+    assert response.ok
+    assert response.payload == {"package_id": "demo.suite", "enabled": bool(gateway_enabled)}
+    assert not (manager.install_dir / "demo.suite").exists()
+
+
+async def test_import_defers_gateway_ui_notification_to_its_activation_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = await _manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(adapter_module, "resolve_install_dir", lambda: manager.install_dir)
+    notify = AsyncMock(return_value=True)
+    monkeypatch.setattr("jiuwenswarm.extensions_v2.assembly.get_webui_runtime",
+                        lambda: SimpleNamespace(notify_packages_changed=notify))
+    root = tmp_path / "theme"
+    _write_bundle_member(root, "theme.test", "gateway")
+    source = archive_package(root)
+
+    response = await PackageManagementAdapter().handle(
+        _request(ReqMethod.EXTENSIONS_V2_IMPORT, {"path": str(source)})
+    )
+
+    assert response.ok
+    assert response.payload["reports"][0]["status"] == "SUCCESS"
+    assert response.payload["bundle"]["overallStatus"] == "pending"
+    assert response.payload["ui_notified"] is False
+    notify.assert_not_awaited()
 
 
 async def test_import_installs_a_bundle_and_writes_container_records(
@@ -685,7 +950,7 @@ async def test_show_of_a_standalone_copy_is_not_overridden_by_a_member_record(
     assert package["installedVersion"] == "1.0.0"
 
 
-async def test_import_rejects_a_bundle_member_requiring_a_newer_host(
+async def test_import_stages_a_bundle_member_requiring_a_newer_host(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     manager = await _manager(tmp_path, monkeypatch)
@@ -698,10 +963,14 @@ async def test_import_rejects_a_bundle_member_requiring_a_newer_host(
         _request(ReqMethod.EXTENSIONS_V2_IMPORT, {"path": str(archive_package(root))})
     )
 
-    assert not response.ok
-    assert response.payload["code"] == "EXTENSION_HOST_VERSION_TOO_LOW"
-    assert "host version does not satisfy requires.host" in response.payload["error"]
-    assert "demo.agentserver" in response.payload["error"]
+    assert response.ok
+    assert response.payload["pending_conflict"]
+    pending = response.payload["pending_packages"]
+    assert len(pending) == 1
+    assert (pending[0]["package_id"], pending[0]["version"]) == ("demo.suite", "1.0.0")
+    assert pending[0]["operation_id"]
+    issues = await manager.conflict_snapshot()
+    assert issues and "message" in issues[0] and "code" not in issues[0]
     assert not (manager.install_dir / "demo.suite").exists()
     store = ExtensionInstallState.for_install_dir(manager.install_dir)
     assert store.get_bundle("demo.suite") is None
@@ -1395,7 +1664,7 @@ async def test_install_missing_hub_package_reports_package_not_found(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     query = AsyncMock(return_value=QueryResult())
-    manager = SimpleNamespace(initialized=True, query=query)
+    manager = SimpleNamespace(initialized=True, query=query, require_install_ready=lambda: None)
     lookup = AsyncMock(side_effect=HubNotFoundError("asset not found"))
     monkeypatch.setattr(adapter_module, "get_extension_manager", lambda: manager)
     monkeypatch.setattr(adapter_module, "resolve_examples_dir", lambda: tmp_path / "examples")

@@ -92,6 +92,9 @@ workspace/agent/memory/*.db-wal
 jiuwenswarm/workspace/.whatsapp-auth/
 jiuwenswarm/resources/agent/workspace/*
 # Ship the builtin catalog while keeping runtime workspace data ignored.
+!jiuwenswarm/resources/agent/workspace/memory/
+jiuwenswarm/resources/agent/workspace/memory/*
+!jiuwenswarm/resources/agent/workspace/memory/continuity_task.md
 !jiuwenswarm/resources/agent/workspace/skills/
 jiuwenswarm/resources/agent/workspace/skills/*
 !jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/

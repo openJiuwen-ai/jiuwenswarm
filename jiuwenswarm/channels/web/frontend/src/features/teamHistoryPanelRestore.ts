@@ -12,7 +12,8 @@ import type {
   TeamTaskStatus,
 } from '../stores/sessionStore';
 import { normalizeFinalContent } from '../utils/finalContent';
-import { normalizeToolResultPayload } from './tool-events/toolEventNormalizer';
+import { normalizeToolCallPayload, normalizeToolResultPayload } from './tool-events/toolEventNormalizer';
+import { memberToolCallFields, memberToolResultFields } from './teamMemberExecutionMerge';
 import { ownerTeamId, ownerTeamSnapshotId } from './teamOrganization/conversation';
 import { isTeamOrganizationUiEnabled } from './teamOrganization/featureConfig';
 import {
@@ -627,7 +628,7 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
             content,
             tool_name: toolName,
             tool_call_id: toolCallId || undefined,
-            tool_arguments: toolCall.arguments,
+            ...memberToolCallFields({ ...record, ...payload }, normalizeToolCallPayload(payload)),
           });
         } else if (eventType === 'chat.tool_result') {
           const toolResult = isRecord(payload.tool_result) ? payload.tool_result : payload;
@@ -646,8 +647,7 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
             content,
             tool_name: toolName,
             tool_call_id: toolCallId || undefined,
-            // 与实时帧同一套判定：没有显式 success 时按状态与错误标记推断，不当作失败。
-            tool_success: normalizeToolResultPayload(payload).success,
+            ...memberToolResultFields({ ...record, ...payload }, normalizeToolResultPayload(payload)),
             ...(toolName === 'send_message' ? {
               tool_output: toolResult.raw_output ?? toolResult.rawOutput ?? toolResult.result,
             } : {}),
@@ -857,9 +857,20 @@ export function parseTeamHistoryPanelRecords(records: unknown[], sessionId: stri
 
 function historyRecordTeamId(record: Record<string, unknown>): string {
   const payload = isRecord(record.event_payload) ? record.event_payload : {};
+  const teamId = String(payload.team_id || record.team_id || payload.team_name || record.team_name || '').trim();
+  if (teamId) return teamId;
+
   const event = extractTeamEvent(record);
-  return String(payload.team_id || record.team_id || payload.team_name || record.team_name ||
-    event?.team_id || event?.team_name || '').trim();
+  if (!event) return '';
+  // team_helpers mirrors phases and workers as <run_id>:<local_id> with the
+  // workflow name as team_id. Replay must not depend on when team.list arrives.
+  const runId = pickString(event, ['workflow_run_id']);
+  if (runId) {
+    const type = pickString(event, ['type']);
+    if (type.startsWith('team.task.') && pickString(event, ['task_id']).startsWith(`${runId}:`)) return '';
+    if (type.startsWith('team.member.') && pickString(event, ['member_id']).startsWith(`${runId}:`)) return '';
+  }
+  return pickString(event, ['team_id', 'team_name']);
 }
 
 /** Restore each Team's complete panel state into its own conversation projection. */

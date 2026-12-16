@@ -131,7 +131,11 @@ debug_trace:
 
 ### 4.4 Reporting structured OTel traces
 
-In enterprise Work and Code sessions, the main agent span uses `agent_template.template_name` for `gen_ai.agent.name` when the request’s `bot_id` matches the `resource_id` in the enterprise configuration already loaded for that session. Naming reuses this configuration without an additional database query. If the session has no matching configuration or template name, the span uses the agent’s existing name. When turns overlap in one session, callbacks bound to a specific turn can still report its template name. Callbacks with only a session ID use the runtime name until all overlapping turns finish. This rule applies to JiuwenSwarm web sessions and Insight experiments. The template name is for telemetry only. The running agent uses its existing `AgentCard.name`. Explicit agent definitions, custom Specs, instances with an explicit `agent_name`, teams and subagents report their own names.
+In enterprise sessions, the main Work or Code agent and the Team leader use the session's `instance_agent_resource.resource_name` for `gen_ai.agent.name`. The routed `bot_id` must match the `resource_id` of both the configuration snapshot and its resource row. A blank name on a matching row falls back to the resource ID, as in the web catalog. Without a matching row, the span keeps the runtime name. Naming adds no database queries or Manager requests.
+
+When Work or Code turns overlap in one session, callbacks bound to a specific turn use that turn's resource name. Callbacks with only a session ID use the runtime name until all overlapping turns finish. Explicit agent definitions, custom Specs and single-agent instances with an explicit `agent_name` keep their original names.
+
+This rule only affects telemetry. It preserves `AgentCard.name`, Team member identifiers, and the names of teammates and subagents.
 
 OTel supports four exporter modes — pick by whether you are always online:
 

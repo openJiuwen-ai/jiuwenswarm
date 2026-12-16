@@ -47,6 +47,7 @@ import {
   type ChatSendOptions,
   AgentMode,
   Session,
+  type PermissionSelection,
   ToolResult,
   ToolCall,
   UsageSummary,
@@ -140,7 +141,7 @@ import {
   findOverlappingFileExecutionEvent,
   mergeFileDownloadItems,
 } from '../utils/fileDownloadDedup';
-import { buildExtensionSendPayload } from '../utils/enabledExtensions';
+import { buildExtensionSendPayload, disableUnavailableEnterprisePresets } from '../utils/enabledExtensions';
 import {
   clearMemberCompressionEntriesForSession,
   memberCompressionKey,
@@ -205,6 +206,15 @@ import { clearConversationPluginPanelTabs } from '../features/webui/react/plugin
 import { browserClientCapabilities } from '../features/webui/client/browserClient';
 import { dedupeSessionMetadataRequest, metadataRequestKey } from '../services/sessionMetadataDedup';
 import { isTeamRosterToolName } from './teamRosterTools';
+import { useOptionalWebUIAppContext } from '../features/webui/react/WebUIProvider';
+import { isTeamSessionOptionEnabled } from '../features/teamDispatch/sessionControl';
+
+import {
+  memberToolCallFields,
+  memberToolResultFields,
+  memberToolUpdateEvent,
+  resolveMemberToolOwner,
+} from '../features/teamMemberExecutionMerge';
 
 const WS_RECONNECT_EVENT = 'jiuwenclaw:ws-reconnect-request';
 const TEAM_CONNECTION_GRACE_MS = 5000;
@@ -215,6 +225,18 @@ export function applyToolUpdatePayload(
 ): void {
   const update = normalizeToolUpdatePayload(payload);
   if (!update.toolCallId) return;
+  const memberStore = useSessionStore.getState();
+  const runtime = memberStore.getRuntime(sessionId);
+  if (runtime?.mode === 'team') {
+    const memberUpdate = memberToolUpdateEvent(
+      runtime.teamMemberExecutionEvents, payload, update, eventTimestampMs(payload),
+    );
+    if (memberUpdate) {
+      memberStore.addTeamMemberExecutionEvent(sessionId, memberUpdate);
+      return;
+    }
+    if (isTeamTeammateMessagePayload(payload)) return;
+  }
   if (update.beamSearch) {
     useChatStore.getState().updateToolProgress(sessionId, update.toolCallId, {
       toolName: update.toolName,
@@ -1080,6 +1102,8 @@ const ARCHIVE_EVENT_REFRESH_DEBOUNCE_MS = 300;
 
 export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   useOrganizationEvents();
+  // The runtime of this page, provided by WebUIAppRoot around the app; absent without a WebUI host.
+  const webUIRuntime = useOptionalWebUIAppContext()?.runtime;
   const { t } = useTranslation();
   const {
     activeSessionId,
@@ -1174,7 +1198,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   // 真正跑完（processing_status=false）才能发下一条，否则两条消息会同时打到后端。
   const pendingPlanExecuteRef = useRef<Set<string>>(new Set());
   const recentEventRef = useRef<Map<string, number>>(new Map());
-  const teamToolCallMemberRef = useRef<Map<string, string>>(new Map());
   const shutdownMemberToolCallRef = useRef<Map<string, string>>(new Map());
   const pendingSubagentQueryRef = useRef<Map<string, { sessionId: string; subagentId: string; query: string }>>(new Map());
   const pendingSubagentSpawnQueriesRef = useRef<Array<{ sessionId: string; displayName: string; query: string }>>([]);
@@ -1554,9 +1577,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
 
   useEffect(() => {
     if (connectionState !== 'ready' || !activeSessionId || activeSessionMode !== 'team') return;
-    const runtime = useSessionStore.getState().getRuntime(activeSessionId);
-    if (!runtime?.teamConnectionPresentation) return;
-    void reconcileTeamMembersFromSnapshot(activeSessionId);
+    if (activeSessionId === NEW_CONVERSATION_ID) return;
+    if (useSessionStore.getState().getRuntime(activeSessionId)?.teamConnectionPresentation) {
+      void reconcileTeamMembersFromSnapshot(activeSessionId);
+    }
   }, [activeSessionId, activeSessionMode, connectionState, reconcileTeamMembersFromSnapshot]);
 
   const clearPendingAgentGroupBinding = useCallback((sessionId: string) => {
@@ -2634,7 +2658,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           ...(inputMode ? { input_mode: inputMode } : {}),
           ...resolvePlanEntryPayload(sessionId, outgoingMode),
           ...(requestMetadata ? { metadata: requestMetadata } : {}),
-          ...(outgoingMode.startsWith('team') && getSessionWorkMode(sessionId) === 'code' && sessionRt?.independentGitIdentity !== undefined
+          // 会话控制未开放的选项不下发，后端沿用会话持久化值或团队配置。
+          ...(outgoingMode.startsWith('team') && getSessionWorkMode(sessionId) === 'code'
+            && isTeamSessionOptionEnabled('gitIdentity') && sessionRt?.independentGitIdentity !== undefined
             ? { execution_settings: { independent_git_identity: sessionRt.independentGitIdentity } }
             : {}),
           // swarmflow 开关只在用户表态过（swarmflowTouched）时下发：未表态时
@@ -2658,11 +2684,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             ? { team_bootstrap_mode: sessionRt.teamBootstrapMode }
             : {}),
           // 人类成员（HITT）开关：同样只在显式值存在时下发。
-          ...(sessionRt?.teamEnableHitt !== undefined
+          ...(isTeamSessionOptionEnabled('hitt') && sessionRt?.teamEnableHitt !== undefined
             ? { team_enable_hitt: sessionRt.teamEnableHitt }
             : {}),
           // Leader harness：同样只在显式值存在时下发；团队建好后后端以持久化值为准。
-          ...(sessionRt?.teamLeaderHarness !== undefined
+          ...(isTeamSessionOptionEnabled('leaderHarness') && sessionRt?.teamLeaderHarness !== undefined
             ? { team_leader_harness: sessionRt.teamLeaderHarness }
             : {}),
         }, {
@@ -3907,6 +3933,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       webClient.on('team.runtime_ready', ({ payload }) => {
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
+        if (payload.permission_selection && typeof payload.permission_selection === 'object') {
+          useSessionStore.getState().updateSession(sessionId, {
+            permission_selection: payload.permission_selection as PermissionSelection,
+          });
+        }
         const runtime = useSessionStore.getState().getRuntime(sessionId);
         if (runtime?.mode !== 'team') return;
         if (
@@ -5090,16 +5121,39 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (isProactiveRecommendationPayload(payload)) return;
         const sessionId = resolveEventSessionId(payload, 'chat.tool_call');
         if (!sessionId) return;
-        if (shouldDropDuplicatedEvent('chat.tool_call', payload)) return;
+        const duplicate = shouldDropDuplicatedEvent('chat.tool_call', payload);
         if (teamCancelLiveSuppressRef.current.has(sessionId)) return;
+        const currentMode = useSessionStore.getState().getRuntime(sessionId)?.mode;
+        const memberCall = isHiddenTeamTeammateMessagePayload(currentMode ?? 'agent', payload);
+        if (duplicate && !memberCall) return;
+        const toolCall = normalizeToolCallPayload(payload);
+        // Member rows have their own scoped upsert. The generic event key can
+        // collide when different members reuse a tool call ID.
+        if (memberCall) {
+          const memberId = getTeamPayloadMemberName(payload) || (toolCall.memberName !== 'teammate' ? toolCall.memberName : undefined);
+          if (memberId) {
+            const timestamp = memberEventTimestampMs(payload);
+            useSessionStore.getState().addTeamMemberExecutionEvent(sessionId, {
+              id: stableEventId('tool-call', payload.session_id, memberId, toolCall.id, timestamp),
+              member_id: memberId,
+              kind: 'tool_call',
+              timestamp,
+              title: t('team.process.execution.toolCallTitle', { tool: toolCall.name }),
+              content: toolCall.description || toolCall.formatted_args || stringifyCompact(toolCall.arguments),
+              tool_name: toolCall.name,
+              tool_call_id: toolCall.id,
+              ...memberToolCallFields(payload, toolCall),
+              ...(isReplayedFrame(payload) ? { replayed: true } : {}),
+            });
+          }
+        }
+        if (duplicate) return;
         // 页面刷新后收到活跃事件时恢复执行状态；已暂停会话的迟到事件不得重新拉起 processing
         restoreForegroundProcessing(sessionId, payload);
-        const currentMode = useSessionStore.getState().getRuntime(sessionId)?.mode;
         clearThinkingForVisibleOutput(sessionId);
         useChatStore.getState().closeReasoning(sessionId, {
           atMs: eventTimestampMs(payload),
         });
-        const toolCall = normalizeToolCallPayload(payload);
         if (toolCall.name) {
           emitToolCallSignal(sessionId, toolCall.name);
         }
@@ -5142,27 +5196,8 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (shutdownMemberId) {
           shutdownMemberToolCallRef.current.set(toolCall.id, shutdownMemberId);
         }
-        if (isHiddenTeamTeammateMessagePayload(currentMode ?? 'agent', payload)) {
-          if (currentMode === 'team') {
-            applyTeamTaskToolCall(sessionId, toolCall);
-          }
-          const memberId = getTeamPayloadMemberName(payload) || toolCall.memberName;
-          if (memberId) {
-            teamToolCallMemberRef.current.set(toolCall.id, memberId);
-            const timestamp = memberEventTimestampMs(payload);
-            useSessionStore.getState().addTeamMemberExecutionEvent(sessionId, {
-              id: stableEventId('tool-call', payload.session_id, memberId, toolCall.id, timestamp),
-              member_id: memberId,
-              kind: 'tool_call',
-              timestamp,
-              title: t('team.process.execution.toolCallTitle', { tool: toolCall.name }),
-              content: toolCall.description || toolCall.formatted_args || stringifyCompact(toolCall.arguments),
-              tool_name: toolCall.name,
-              tool_call_id: toolCall.id,
-              tool_arguments: toolCall.arguments,
-              ...(isReplayedFrame(payload) ? { replayed: true } : {}),
-            });
-          }
+        if (memberCall) {
+          applyTeamTaskToolCall(sessionId, toolCall);
           return;
         }
         // 拆分气泡前提交已收到的正文，避免待合批的尾部在流结束后被丢弃。
@@ -5199,10 +5234,38 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       webClient.on('chat.tool_result', ({ payload }) => {
         const sessionId = resolveEventSessionId(payload, 'chat.tool_result');
         if (!sessionId) return;
-        if (shouldDropDuplicatedEvent('chat.tool_result', payload)) return;
+        const duplicate = shouldDropDuplicatedEvent('chat.tool_result', payload);
         const currentMode = useSessionStore.getState().getRuntime(sessionId)?.mode;
         const toolResult = normalizeToolResultPayload(payload);
         const toolResultPayload = isRecord(payload.tool_result) ? payload.tool_result : payload;
+        // The member lifecycle must receive later pending/final frames even
+        // when the general WebSocket deduplicator treats the call ID as repeated.
+        const memberId = currentMode === 'team'
+          ? resolveMemberToolOwner(
+              useSessionStore.getState().getRuntime(sessionId)?.teamMemberExecutionEvents ?? [],
+              payload,
+              toolResult.toolCallId,
+            )
+          : undefined;
+        if (memberId) {
+          const timestamp = memberEventTimestampMs(payload);
+          useSessionStore.getState().addTeamMemberExecutionEvent(sessionId, {
+            id: stableEventId('tool-result', payload.session_id, memberId, toolResult.toolCallId, timestamp),
+            member_id: memberId,
+            kind: 'tool_result',
+            timestamp,
+            title: t('team.process.execution.toolResultTitle', { tool: toolResult.toolName }),
+            content: toolResult.summary || stringifyCompact(toolResult.result),
+            tool_name: toolResult.toolName,
+            tool_call_id: toolResult.toolCallId,
+            ...memberToolResultFields(payload, toolResult),
+            ...(toolResult.toolName === 'send_message' ? {
+              tool_output: toolResultPayload.raw_output ?? toolResultPayload.rawOutput ?? toolResultPayload.result,
+            } : {}),
+            ...(isReplayedFrame(payload) ? { replayed: true } : {}),
+          });
+        }
+        if (duplicate) return;
         if (toolResult.toolCallId && typeof toolResult.result === 'string') {
           usePtcStore.getState().applyToolResult(sessionId, toolResult.toolCallId, toolResult.result);
         }
@@ -5267,28 +5330,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (toolResult.success && isTeamRosterToolName(toolResult.toolName)) {
           void reconcileTeamMembersFromSnapshot(sessionId);
         }
-        if (isHiddenTeamTeammateMessagePayload(currentMode ?? 'agent', payload)) {
-          const memberId =
-            getTeamPayloadMemberName(payload) ||
-            (toolResult.toolCallId ? teamToolCallMemberRef.current.get(toolResult.toolCallId) : undefined);
-          if (memberId) {
-            const timestamp = memberEventTimestampMs(payload);
-            useSessionStore.getState().addTeamMemberExecutionEvent(sessionId, {
-              id: stableEventId('tool-result', payload.session_id, memberId, toolResult.toolCallId, timestamp),
-              member_id: memberId,
-              kind: 'tool_result',
-              timestamp,
-              title: t('team.process.execution.toolResultTitle', { tool: toolResult.toolName }),
-              content: toolResult.summary || stringifyCompact(toolResult.result),
-              tool_name: toolResult.toolName,
-              tool_call_id: toolResult.toolCallId,
-              tool_success: toolResult.success,
-              ...(toolResult.toolName === 'send_message' ? {
-                tool_output: toolResultPayload.raw_output ?? toolResultPayload.rawOutput ?? toolResultPayload.result,
-              } : {}),
-              ...(isReplayedFrame(payload) ? { replayed: true } : {}),
-            });
-          }
+        if (memberId || isHiddenTeamTeammateMessagePayload(currentMode ?? 'agent', payload)) {
           if (shutdownMemberId) {
             if (toolResult.toolCallId) {
               shutdownMemberToolCallRef.current.delete(toolResult.toolCallId);
@@ -5502,8 +5544,14 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const previousMode = currentSession?.session_id === sessionId
           ? currentSession.mode
           : sessions.find((session) => session.session_id === sessionId)?.mode;
-        updateSession(sessionId, payload as Partial<Session>);
-        useWorkspaceStore.getState().patchSession(sessionId, payload as Partial<Session>);
+        const local = (currentSession?.session_id === sessionId ? currentSession
+          : sessions.find((item) => item.session_id === sessionId))?.permission_selection;
+        const patch = { ...payload } as Partial<Session>;
+        if (local && patch.permission_selection && patch.permission_selection.revision < local.revision) {
+          delete patch.permission_selection;
+        }
+        updateSession(sessionId, patch);
+        useWorkspaceStore.getState().patchSession(sessionId, patch);
         if (typeof payload.mode === 'string') {
           const nextMode = normalizeAgentMode(payload.mode);
           useSessionStore.getState().setMode(sessionId, nextMode);
@@ -5532,6 +5580,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (deletedSessionId) {
           resetHostPanelSignals(deletedSessionId);
           clearPanelNavigationSession(deletedSessionId);
+          // Only a deleted conversation drops its instances from the runtime of this page; a disconnect
+          // keeps them until the service replays them.
+          webUIRuntime?.clearSession(deletedSessionId);
           clearConversationPluginPanelTabs(deletedSessionId);
           deleteSessionViewport(deletedSessionId);
           committedStateRevisionRef.current.delete(deletedSessionId);
@@ -5553,6 +5604,12 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
         usePlanStore.getState().setActive(sessionId, false);
+      }),
+      webClient.on('heartbeat.run.finished', ({ payload }) => {
+        const sessionId = getPayloadSessionId(payload);
+        if (sessionId && !shouldDropDuplicatedEvent('heartbeat.run.finished', payload)) {
+          window.dispatchEvent(new CustomEvent('heartbeat-list-refresh', { detail: { sessionId } }));
+        }
       }),
       webClient.on('chat.processing_status', ({ payload }) => {
         const diagnosticSessionId = getPayloadSessionId(payload);
@@ -5992,6 +6049,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           void reconcileAgentGroupBinding(sessionId);
         }
         if (shouldDropDuplicatedEvent('chat.error', payload)) return;
+        if (!isReplayedFrame(payload)) {
+          disableUnavailableEnterprisePresets(sessionId, payload);
+        }
         useChatStore.getState().clearMoaStatus(sessionId);
         useChatStore.getState().setThinking(sessionId, false);
         // 错误是本轮终态，思考段必须在此封口：MessageList 以 !closed 判定
@@ -6364,6 +6424,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           }
           if (shouldClearPermissionQuestionsForLifecycleEvent('cancel', resultPayload.success)) {
             useChatStore.getState().clearPermissionQuestions(sessionId);
+          }
+          if (resultPayload.cancellation_pending === true) {
+            // 取消已受理但执行仍在退出（#12412 权威状态投影）：不能置闲，
+            // 等真实终态（processing_status(false)/chat.final/chat.error）收敛。
+            return;
           }
           useChatStore.getState().setPaused(sessionId, false);
           useChatStore.getState().setProcessing(sessionId, false);
@@ -7134,6 +7199,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     shouldDropDuplicatedEvent,
     t,
     takeTeamMemberOutputEventId,
+    webUIRuntime,
   ]);
 
   useEffect(() => {

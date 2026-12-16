@@ -486,7 +486,7 @@ def _render_interaction_prompt(
 ) -> list[dict[str, Any]]:
     prompt = str(payload.get("question") or payload.get("message") or "需要输入")
     stream.write(f"\n? {prompt}\n")
-    options = [item for item in payload.get("options", []) if isinstance(item, dict)]
+    options = [item for item in (payload.get("options") or []) if isinstance(item, dict)]
     for index, option in enumerate(options, 1):
         label = option.get("label") or option.get("value") or "?"
         description = option.get("description") or ""

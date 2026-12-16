@@ -101,6 +101,8 @@ def test_bundled_and_builtin_memory_agree_on_local_mode(monkeypatch, settings, e
 @pytest.mark.parametrize("install_id", [None, "  ", "jiuwenswarm-test"])
 @pytest.mark.parametrize("supported", [False, True])
 def test_local_memory_plugin_resolution_and_public_settings(monkeypatch, install_id, supported):
+    from jiuwenswarm.agents.harness.common.memory import local_connection
+
     monkeypatch.setattr(plugin, "is_enterprise", lambda: False)
     monkeypatch.setattr(plugin, "supports_local_memory", lambda: supported)
     monkeypatch.setattr(jiuwen_rail_builder, "supports_local_memory", lambda: supported)
@@ -117,11 +119,14 @@ def test_local_memory_plugin_resolution_and_public_settings(monkeypatch, install
         "mode": "local", "configured": configured, "supported": supported,
     }
     if configured and supported:
+        monkeypatch.setattr(local_connection, "ensure_local_memory_connection", lambda *_: {
+            "connection": "local", "install_id": install_id, "project": "integration-project",
+        })
         assert plugin.resolve_memory_plugin_options(host, package, {}) == {
             "connection": "local", "install_id": install_id, "project": "integration-project",
         }
     else:
-        error = "does not support Swarm Local memory" if configured else "jiuwen-memory connect jiuwenswarm"
+        error = "does not support Swarm Local memory" if not supported else "jiuwen-memory connect jiuwenswarm"
         with pytest.raises(ValueError, match=error):
             plugin.resolve_memory_plugin_options(host, package, {})
 
@@ -529,7 +534,8 @@ async def test_work_plugin_close_bounds_optional_memory_work(stage):
 
     rail = work_lifecycle(object)()
     rail._provider = SimpleNamespace(on_session_end=slow_operation, shutdown=shutdown)
-    rail._session_end_extract = rail._initialized = True
+    rail._session_end_extract = stage == "extract"
+    rail._initialized = True
     rail._sync_task = asyncio.create_task(slow_operation()) if stage == "sync" else None
     rail.attachment_manager = None
     binding = SimpleNamespace(runtime=SimpleNamespace(resources=[rail]), close_tasks={})
@@ -1109,7 +1115,9 @@ async def test_managed_write_admission_survives_a_disconnected_client():
 
 
 @pytest.mark.asyncio
-async def test_managed_markdown_edit_uses_the_context_scope():
+@pytest.mark.parametrize("path", ["/v1/edit_md_file", "/v1/delete_md_file"])
+async def test_managed_markdown_edit_uses_the_context_scope(path):
+    """Serialize edit and delete writes using the scope carried inside context."""
     writes = managed._ScopedWrites()
     scope = {"org": "local", "user": "developer", "agent": "main_agent", "session": "session"}
     identity = ("local", "", "developer", "main_agent", "session")
@@ -1124,7 +1132,7 @@ async def test_managed_markdown_edit_uses_the_context_scope():
 
     async with httpx.AsyncClient(base_url="http://localhost", transport=httpx.MockTransport(handle_edit)) as client:
         scoped_client = managed._ScopedWriteClient(client, writes)
-        response = await scoped_client.post("/v1/edit_md_file", json={"context": {"scope": scope}})
+        response = await scoped_client.post(path, json={"context": {"scope": scope}})
     assert response.status_code == 200
 
 

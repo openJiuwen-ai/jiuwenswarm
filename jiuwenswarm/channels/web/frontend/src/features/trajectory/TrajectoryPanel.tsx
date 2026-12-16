@@ -439,6 +439,10 @@ export const TrajectoryPanel = memo(function TrajectoryPanel({
   const hintCoordinatorRef = useRef(createTrajectoryTraceHintCoordinator());
   const activeRef = useRef(active);
   const deferredPublishRef = useRef(false);
+  // The snapshot on screen still has records. An empty reader must not replace
+  // it unless this rebuild confirmed the new epoch has no subjects.
+  const publishedContentRef = useRef(false);
+  const emptyEpochConfirmedRef = useRef(false);
   const initialLoadProgressRef = useRef<({
     generation: number;
     /** Raw records the subject list promised for the header OTel Span total. */
@@ -656,11 +660,6 @@ export const TrajectoryPanel = memo(function TrajectoryPanel({
 
   const publish = useCallback((generation: number) => {
     if (!operationCoordinatorRef.current.isCurrent(generation)) return;
-    if (!activeRef.current) {
-      deferredPublishRef.current = true;
-      return;
-    }
-    deferredPublishRef.current = false;
     // A span still writing its answer states nothing about it yet, so the
     // frames it has produced stand in until its own record supersedes them.
     const nextRecords = withStreamFrames(
@@ -672,6 +671,21 @@ export const TrajectoryPanel = memo(function TrajectoryPanel({
     const nextRawRecords = [...windowStateRef.current.buckets.values()].flatMap(bucket => (
       [...bucket.rawRecords.values()]
     ));
+    const readerEmpty = nextRecords.length === 0 && nextRawRecords.length === 0;
+    // resetTrajectoryReader() empties the reader before the new epoch is loaded.
+    // Publishing that, or deferring it until the trajectory tab is shown, writes
+    // a zero header and leaves the diagnose button disabled after diagnosis.
+    if (readerEmpty && publishedContentRef.current && !emptyEpochConfirmedRef.current) {
+      deferredPublishRef.current = false;
+      return;
+    }
+    if (!activeRef.current) {
+      deferredPublishRef.current = true;
+      return;
+    }
+    deferredPublishRef.current = false;
+    if (readerEmpty) emptyEpochConfirmedRef.current = false;
+    publishedContentRef.current = !readerEmpty;
     setPublishedWindow({
       records: nextRecords,
       rawRecords: nextRawRecords,
@@ -746,17 +760,28 @@ export const TrajectoryPanel = memo(function TrajectoryPanel({
     publish(generation);
   }, [publish, sessionId]);
 
-  const clearPublishedWindow = useCallback(() => {
+  // Drop the reader cursors so the next load starts from the new epoch.
+  // The snapshot already on screen stays. A rebuild while the diagnosis tab
+  // is showing defers publish, and blanking the snapshot first would leave
+  // the analysis header at zero and keep the diagnose button disabled.
+  const resetTrajectoryReader = useCallback(() => {
     resetTrajectoryWindowState(windowStateRef.current);
     deferredPublishRef.current = false;
+    emptyEpochConfirmedRef.current = false;
     subjectViewCacheRef.current.clear();
     trajectoryV2ReducerRef.current.clear();
     checkpointsRef.current = EMPTY_TRAJECTORY_CHECKPOINTS;
     sessionCumulativeUsageRef.current.clear();
     hintedFrameSeqRef.current = 0;
-    setPublishedWindow(EMPTY_PUBLISHED_WINDOW);
     initialLoadProgressRef.current = null;
     setInitialLoadProgress(null);
+    setInvalidRecordSeen(false);
+  }, []);
+
+  const clearPublishedWindow = useCallback(() => {
+    resetTrajectoryReader();
+    publishedContentRef.current = false;
+    setPublishedWindow(EMPTY_PUBLISHED_WINDOW);
     setSelectedSubjectId(sessionTeamModeRef.current ? null : MAIN_TRAJECTORY_SUBJECT_ID);
     setLaneExpandedId(null);
     setInvalidRecordSeen(false);
@@ -766,7 +791,7 @@ export const TrajectoryPanel = memo(function TrajectoryPanel({
     setFetchedRaw(null);
     setRawLoading(false);
     setRawError(null);
-  }, []);
+  }, [resetTrajectoryReader]);
 
   useEffect(() => {
     if (!active || !deferredPublishRef.current) return;
@@ -901,7 +926,7 @@ export const TrajectoryPanel = memo(function TrajectoryPanel({
     if (rebuildPromiseRef.current !== null) return rebuildPromiseRef.current;
     const coordinator = operationCoordinatorRef.current;
     const generation = coordinator.invalidate();
-    clearPublishedWindow();
+    resetTrajectoryReader();
     setLoading(true);
     const operation = (async () => {
       try {
@@ -921,6 +946,21 @@ export const TrajectoryPanel = memo(function TrajectoryPanel({
         if (signal.aborted || !coordinator.isCurrent(generation)) return false;
         if (page.store_epoch !== seeded.storeEpoch) {
           throw new Error(t('trajectory.retentionRunning'));
+        }
+        // A rotation can answer with a matched epoch before its subjects are
+        // listed. Re-read before treating that as an empty trajectory, or the
+        // header is published as zero while the records are still there.
+        if (page.items.length === 0 && publishedContentRef.current) {
+          for (let attempt = 0; attempt < MAX_CHECKPOINT_READ_ATTEMPTS; attempt += 1) {
+            if (signal.aborted || !coordinator.isCurrent(generation)) return false;
+            seeded = await loadCheckpoints(signal);
+            page = await listTrajectorySubjects(sessionId, { signal });
+            if (page.store_epoch !== seeded.storeEpoch || page.items.length > 0) break;
+          }
+          if (signal.aborted || !coordinator.isCurrent(generation)) return false;
+          if (page.store_epoch !== seeded.storeEpoch) {
+            throw new Error(t('trajectory.retentionRunning'));
+          }
         }
         checkpointsRef.current = seeded.checkpoints;
         trajectoryV2ReducerRef.current.seed(seeded.checkpoints.v2Seeds);
@@ -949,10 +989,18 @@ export const TrajectoryPanel = memo(function TrajectoryPanel({
         ]);
         if (signal.aborted || !coordinator.isCurrent(generation)) return false;
         setError(null);
+        // An empty epoch loads no subject page, so nothing else publishes.
+        // Only that confirmed-empty result may replace the snapshot. A reader
+        // that was reset and not loaded must not.
+        emptyEpochConfirmedRef.current = page.items.length === 0;
+        publish(generation);
         return true;
       } catch (rebuildError) {
         if (!signal.aborted && coordinator.isCurrent(generation)) {
           setError(errorMessage(rebuildError, chinese));
+          // Keep the snapshot. The reader is empty because this attempt failed
+          // before the new epoch was loaded; publishing it zeroes the header
+          // and leaves the diagnose button disabled.
         }
         return false;
       } finally {
@@ -971,10 +1019,11 @@ export const TrajectoryPanel = memo(function TrajectoryPanel({
   }, [
     catchUpStreamFrames,
     chinese,
-    clearPublishedWindow,
     loadCheckpoints,
     loadSummaries,
+    publish,
     refreshSessionUsage,
+    resetTrajectoryReader,
     sessionId,
   ]);
 

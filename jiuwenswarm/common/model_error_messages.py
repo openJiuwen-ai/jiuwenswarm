@@ -29,6 +29,7 @@ __all__ = [
     "BALANCE_ERROR_CODE",
     "humanize_model_error",
     "is_non_retryable_model_error",
+    "is_rejected_model_api_key",
     "user_facing_model_error",
 ]
 
@@ -269,6 +270,19 @@ def user_facing_model_error(
     if len(raw) > _MAX_RAW_ERROR_CHARS or "\n" in raw:
         return _INTERNAL_MESSAGE
     return raw
+
+
+def is_rejected_model_api_key(error: str) -> bool:
+    """Identify an explicit invalid-key response from a model provider."""
+    text = error.lower()
+    # Keep platform gateway error APIG.1009 on its existing retry path.
+    if not text.startswith("[181001]") or not _has_status(text, 401) or "apig.1009" in text:
+        return False
+    return bool(re.search(
+        r"\b(?:invalid|incorrect)[ _-]*api[ _-]*key\b"
+        r"|\bapi[ _-]*key\b[^.\n]{0,96}\b(?:invalid|incorrect|revoked|expired)\b",
+        text,
+    ))
 
 
 def is_non_retryable_model_error(error: Any) -> bool:

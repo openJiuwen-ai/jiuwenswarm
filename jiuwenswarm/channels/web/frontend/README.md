@@ -39,6 +39,7 @@ SwarmSkill 插件可从右侧面板请求当前会话的轨迹框选；诊断入
 - 定向验证：`npm run test:panel-pages`。
 
 #### 📂 会话管理
+- **个人版会话权限** 默认通过 WebSocket 控制。若部署已提供 HTTP 会话接口，使用 HTTP 时可在新建会话时选档，已有会话的权限只读。
 - **会话列表**：侧边栏显示历史会话
 - **会话切换**：点击切换不同会话
 - **会话删除**：悬停显示删除按钮，支持删除会话
@@ -128,6 +129,15 @@ npm run dev
 # 在仓库根目录执行（不要 cd 进 jiuwenswarm 子目录）
 uv run jiuwenswarm-app
 ```
+
+开发 WebUI 插件时，在仓库根目录运行 `uv run jiuwenswarm-app`，在前端目录的另一个终端运行 `npm run dev`。
+使用自定义工作区时，两个终端设置相同的 `JIUWENSWARM_DATA_DIR` 或 `JIUWENSWARM_HOME`。
+
+Vite 自动启动一个绑定到 `127.0.0.1` 动态端口的 Python 进程，提供 `/webui/current.json`、
+`/webui/releases/...` 和 `/extension-splash/hint`。页面在开场阶段检查候选，普通插件在首次配置就绪后加载。
+安装、启停插件或切换工作台页面时，页面重新检查当前清单。Vite 重启或退出时会关闭它启动的资源进程。
+如果已经单独运行 Web 服务，可在启动 Vite 前设置 `WORKSWARM_WEB_ACCESS_PORT`，由 Vite 将这些请求转发到指定的本机端口。
+自动启动的资源进程意外退出后，相关请求返回 HTTP 503。重启 Vite 可重新启动资源进程。
 
 ## 后端 API 要求
 

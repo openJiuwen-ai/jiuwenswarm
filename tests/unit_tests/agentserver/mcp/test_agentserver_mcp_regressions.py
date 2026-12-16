@@ -49,7 +49,7 @@ async def test_fetch_resolves_token_placeholder_before_connect(tmp_path, monkeyp
         '{"BAIDU_ACCESS_TOKEN": "real-token-xyz"}', encoding="utf-8"
     )
     monkeypatch.setattr(
-        "jiuwenswarm.common.utils.get_workspace_dir", lambda: tmp_path
+        "jiuwenswarm.common.paths.get_workspace_dir", lambda: tmp_path
     )
     # The store module caches nothing, but it imports get_workspace_dir at
     # call time via the module — patch where credential.py sees it.
@@ -93,7 +93,7 @@ async def test_fetch_no_placeholder_passes_through_unchanged(tmp_path, monkeypat
     cred_dir = tmp_path / "mcp" / "credentials"
     cred_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(
-        "jiuwenswarm.common.utils.get_workspace_dir", lambda: tmp_path
+        "jiuwenswarm.common.paths.get_workspace_dir", lambda: tmp_path
     )
     import jiuwenswarm.server.runtime.mcp.credential as cred_mod
     monkeypatch.setattr(cred_mod, "get_workspace_dir", lambda: tmp_path)

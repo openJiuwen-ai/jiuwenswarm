@@ -1335,6 +1335,7 @@ class AgentManager:
         prewarm_eligible: bool = True,
         moa_enabled: bool = False,
         create_token: str | None = None,
+        permission_create_intent: tuple[str, str | None] | None = None,
         execution_profile: str = "default",
         role_instructions: str = "",
         npc_team: dict | None = None,
@@ -1352,6 +1353,8 @@ class AgentManager:
         # Session，避免为布尔开关复制预热槽。但它属于 session.create 的幂等
         # 身份，同一 create_token 不允许用不同值重试。
         create_signature = (key, bool(prewarm_eligible), bool(persist_session), bool(moa_enabled))
+        if permission_create_intent is not None:
+            create_signature += (permission_create_intent,)
         if npc_session:
             create_signature += ("npc_session",)
         if execution_profile != "default":
@@ -1537,6 +1540,16 @@ class AgentManager:
             if callable(checker) and checker(session_id):
                 return True
         return False
+
+    def get_session_permission_status(self, channel_id: str, session_id: str) -> dict[str, Any] | None:
+        """Inspect the installed session graph without allocating or borrowing an executor."""
+        for facade in self.agents.get(_normalize_channel_id(channel_id), {}).values():
+            adapter = getattr(facade, "_adapter", None)
+            inspect = getattr(adapter, "session_permission_status", None)
+            status = inspect(session_id) if callable(inspect) else None
+            if status is not None:
+                return status
+        return None
 
     def get_agent_for_session_nowait(
         self,
@@ -1878,6 +1891,7 @@ class AgentManager:
         target_session_id: str | None = None,
         reload_scopes: set[str] | None = None,
         permission_notification: bool = False,
+        force: bool = False,
     ) -> None:
         """reload agent config.
 
@@ -1951,7 +1965,7 @@ class AgentManager:
                 target_session_id=target_session,
                 reload_scopes=sorted(scope_set) if scope_set else None,
             )
-            if fingerprint == self._last_reload_fingerprint:
+            if not force and fingerprint == self._last_reload_fingerprint:
                 logger.info(
                     "[AgentManager] reload agent config skipped: unchanged scope/config/env "
                     "(channel=%s session=%s)",

@@ -113,10 +113,18 @@ def apply_wan_call_locks(
     clip_index: int = 0,
     slots: list[ReferenceSlot] | None = None,
 ) -> str:
-    """Preserve authored video prose, explicit dialogue, and actual image bindings."""
+    """Preserve authored video prose, explicit dialogue, clip audio rule, and image bindings.
+
+    For auto-generated / agent-authored prompts, a deterministic no-music (or
+    silent) clause is appended idempotently via ``cfg["clip_audio_clause"]``
+    without regex scanning of the prose. Explicit user toolbar edits are kept
+    verbatim so user intent is never overridden behind the scenes.
+    """
     del clip_index
     from jiuwenswarm.server.runtime.designer.pipeline.video_call_contract import (
+        append_clip_audio_clause,
         prepare_video_prompt,
+        strip_clip_audio_clause,
     )
     from jiuwenswarm.server.runtime.designer.pipeline.video_prompt_practice import (
         active_video_family,
@@ -128,9 +136,13 @@ def apply_wan_call_locks(
     candidate = user_text or prompt
     if not isinstance(candidate, str) or not candidate.strip():
         raise ValueError("Video prompt must be a non-empty string")
-    # Remove only a previously stamped binding, then render the actual attach order.
+    # Remove only a previously stamped binding / audio clause, then render fresh.
     candidate = strip_reference_binding(candidate, cfg_map)
+    if not user_text:
+        candidate = strip_clip_audio_clause(candidate, cfg_map)
     prepared = prepare_video_prompt(candidate, cfg=cfg_map, graph=graph)
+    if not user_text:
+        prepared = append_clip_audio_clause(prepared, cfg=cfg_map, graph=graph)
     if slots is not None:
         prepared = append_reference_binding(
             prepared,

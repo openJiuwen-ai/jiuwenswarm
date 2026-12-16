@@ -78,6 +78,11 @@ class SystemPluginRecovery:
         self.data_dir = resolved_data_dir
         self.install_dir = self.install_dir.expanduser().resolve()
         self.data_dir = self.data_dir.expanduser().resolve()
+        # This can run in the launcher before either extension host starts.
+        # Convert inherited product records before recovery reads their paths.
+        from agent_gateway.common.extension_workspace import prepare_copied_extension_workspace
+
+        prepare_copied_extension_workspace(self.install_dir, self.data_dir / "extension_install_report.yaml")
         self.path = self.data_dir / _HISTORY_FILE
         self.endpoint_path = self.data_dir / _ENDPOINT_FILE
         self.restart_path = self.data_dir / _RESTART_FILE

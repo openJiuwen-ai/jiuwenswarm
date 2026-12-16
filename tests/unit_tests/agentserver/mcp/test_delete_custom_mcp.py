@@ -165,6 +165,34 @@ def test_delete_empty_name_raises_value_error() -> None:
         registry.delete_custom_mcp("")
 
 
+def test_delete_rejects_overlong_name_before_path_lookup() -> None:
+    """delete rejects an over-long name before the path lookup."""
+    with patch("jiuwenswarm.server.runtime.mcp.registry._resolve_package") as resolve:
+        with pytest.raises(ValueError, match="250 bytes"):
+            registry.delete_custom_mcp("x" * 1010)
+    resolve.assert_not_called()
+
+
+@pytest.mark.parametrize("name", ["../escape", "a/b", "a\\b", ".."])
+def test_delete_rejects_unsafe_path_name(name: str) -> None:
+    """Separators and dot segments are rejected before any filesystem access."""
+    with patch("jiuwenswarm.server.runtime.mcp.registry._resolve_package") as resolve:
+        with pytest.raises(ValueError, match="invalid path characters"):
+            registry.delete_custom_mcp(name)
+    resolve.assert_not_called()
+
+
+def test_delete_rejects_colon_name() -> None:
+    """Colon is rejected before any lookup because it is unsafe as a path component."""
+    with patch("jiuwenswarm.server.runtime.mcp.registry._resolve_package", return_value=None), \
+         patch(
+             "jiuwenswarm.server.runtime.mcp.state_store.get_mcp_record",
+             return_value=None,
+         ):
+        with pytest.raises(ValueError, match="invalid path characters"):
+            registry.delete_custom_mcp("hub:name")
+
+
 def test_delete_credential_failure_is_non_fatal() -> None:
     """A CredentialStore.delete_mcp failure is swallowed — best-effort cleanup
     that must not strand the deletion."""

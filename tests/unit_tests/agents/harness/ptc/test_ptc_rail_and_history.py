@@ -277,7 +277,7 @@ async def test_ptc_v15_rail_prompt_partition_and_11_tool_ts_signatures():
     assert "task_tool" not in run_code_card.description
     assert "visual_question_answering" not in run_code_card.description
     assert "filenames: string[]" in run_code_card.description
-    assert "start_line: number" in run_code_card.description
+    assert "start_line?: number" in run_code_card.description
 
     # Class C originally-DIRECT tool normalized to DEFERRED on this PTC-only instance
     mem_card = next(c for c in cards if c.name == "memory_search")
@@ -292,12 +292,20 @@ async def test_ptc_v15_rail_prompt_partition_and_11_tool_ts_signatures():
     ptc_ts = PTCTypeDeclarationGenerator.render_ts_declarations(
         PTCTypeDeclarationGenerator.partition_tools(_sample_tool_cards()).high_freq_direct_cards
     )
+    assert "Promise<any>" not in ptc_ts
+    for name in PTC_HIGH_FREQ_DIRECT_TOOLS:
+        assert f"{name}(" in ptc_ts
+    assert "todo_write(args?: Record<string, any>): Promise<{ revision: string | null; todos: Array<{ id: string; content: string; status: string }> }>;" in ptc_ts
+    assert "fetch_webpage(args?: Record<string, any>): Promise<string>;" in ptc_ts
+    assert "write_file(args?: Record<string, any>): Promise<{ file_path: string; bytes_written: number; type: string; created: boolean; original_file: string | null }>;" in ptc_ts
+    assert "tool_call(args: {" in ptc_ts
+    assert "}): Promise<unknown>;" in ptc_ts
     assert (
         "tool_search(args: {\n"
         "      query: string;\n"
         "      limit?: number; // default 5\n"
         "    }): Promise<{ query: string; results: Array<{ name: string; description: string; "
-        "parameters: Record<string, any> }>; count: number }>;"
+        "parameters: Record<string, unknown> }>; count: number }>;"
     ) in ptc_ts
     assert "use its return value according to the TypeScript signature below" in render_run_code_description(
         opt_partition.high_freq_direct_cards, language="en"

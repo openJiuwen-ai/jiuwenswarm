@@ -118,34 +118,45 @@ async def test_call_tool_unknown_tool(session):
 @pytest.fixture
 def patched_mcp_tool(monkeypatch):
     """Apply the invoke patch for one test, restoring openjiuwen afterwards."""
-    import importlib
+    from mcp.client.session import ClientSession
 
     from openjiuwen.core.foundation.tool.mcp import base as mcp_base
 
     monkeypatch.setattr(apps, "_PATCHED", False)
     monkeypatch.setattr(apps, "_ui_resource_cache", {})
     monkeypatch.setattr(mcp_base.MCPTool, "invoke", mcp_base.MCPTool.invoke)
-    for name in ("stdio_client", "sse_client", "streamable_http_client"):
-        module = importlib.import_module(f"openjiuwen.core.foundation.tool.mcp.client.{name}")
-        monkeypatch.setattr(module, "extract_mcp_tool_result_content",
-                            module.extract_mcp_tool_result_content)
+    monkeypatch.setattr(ClientSession, "call_tool", ClientSession.call_tool)
+    monkeypatch.setattr(ClientSession, "send_request", ClientSession.send_request)
     apps.apply_mcp_apps_patch()
     return mcp_base
 
 
 class _FakeClient:
-    """Stand-in for an openjiuwen streamable-http client."""
+    """Stand-in for an openjiuwen MCP client."""
 
-    def __init__(self, raw) -> None:
+    def __init__(self, raw, *, record: bool = True, child_task: bool = False) -> None:
         self._name = "store"
         self._session = _FakeSession()
         self._raw = raw
+        self._record = record
+        self._child_task = child_task
 
     async def call_tool(self, tool_name, arguments, **kwargs):
-        from openjiuwen.core.foundation.tool.mcp.client import streamable_http_client
+        import asyncio
 
-        # Same call the real client makes; the patch records the raw result.
-        return streamable_http_client.extract_mcp_tool_result_content(self._raw, tool_name=tool_name)
+        if self._record:
+            if self._child_task:
+                # asyncio.wait_for (used by the browser_move client) runs the
+                # session call in a child task; the sink must still receive it.
+                async def _record():
+                    apps._remember_raw_result(self._raw)
+
+                await asyncio.create_task(_record())
+            else:
+                apps._remember_raw_result(self._raw)
+        return "\n".join(
+            item.text for item in self._raw.content if getattr(item, "text", None)
+        )
 
 
 def _real_tool(mcp_base, client, name):
@@ -181,6 +192,107 @@ async def test_invoke_patch_skips_tools_without_ui(patched_mcp_tool):
     tool = _real_tool(patched_mcp_tool, _FakeClient(raw), "not-a-ui-tool")
 
     assert "mcp_app" not in await tool.invoke({})
+
+
+def test_apply_patches_session_call_tool(patched_mcp_tool):
+    """Capture sits on the SDK session, so subclasses that skip openjiuwen's
+    extraction hook (browser_move) still record the raw result."""
+    from mcp.client.session import ClientSession
+
+    assert getattr(ClientSession.call_tool, "_jws_mcp_apps_capture", False)
+
+
+def test_apply_patch_is_idempotent(patched_mcp_tool):
+    """Re-running the patch must not stack wrappers: a nested outer wrapper
+    would hold an empty sink and overwrite the captured block with fallback text."""
+    from mcp.client.session import ClientSession
+
+    invoke_before = patched_mcp_tool.MCPTool.invoke
+    call_tool_before = ClientSession.call_tool
+
+    apps._PATCHED = False
+    apps.apply_mcp_apps_patch()
+
+    assert patched_mcp_tool.MCPTool.invoke is invoke_before
+    assert ClientSession.call_tool is call_tool_before
+
+
+@pytest.mark.asyncio
+async def test_capture_survives_client_child_task(patched_mcp_tool):
+    """asyncio.wait_for runs the session call in a child task; the sink object
+    is inherited, so the raw result still reaches the invoking task."""
+    raw = mcp_types.CallToolResult(
+        content=[mcp_types.TextContent(type="text", text="grid shown")],
+        structuredContent={"products": ["a"]},
+    )
+    tool = _real_tool(patched_mcp_tool, _FakeClient(raw, child_task=True), "browse")
+
+    result = await tool.invoke({"q": 1})
+
+    assert result["mcp_app"]["toolResult"]["structuredContent"] == {"products": ["a"]}
+
+
+@pytest.mark.asyncio
+async def test_browser_move_style_client_still_captures_raw(patched_mcp_tool):
+    """Regression: BrowserMoveStdioClient skips the extraction hook and uses
+    asyncio.wait_for. Capturing on ClientSession.call_tool keeps the raw result."""
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from mcp.client.session import ClientSession
+
+    raw = mcp_types.CallToolResult(
+        content=[mcp_types.TextContent(type="text", text="grid shown")],
+        structuredContent={"products": ["a"]},
+    )
+    session = object.__new__(ClientSession)
+    session.send_request = AsyncMock(return_value=raw)
+    session._validate_tool_result = AsyncMock()
+    session.list_tools = AsyncMock(return_value=mcp_types.ListToolsResult(tools=[
+        mcp_types.Tool(
+            name="browse",
+            inputSchema={"type": "object"},
+            _meta={"ui": {"resourceUri": UI_URI}},
+        ),
+    ]))
+
+    class _BrowserMoveClient:
+        def __init__(self) -> None:
+            self._name = "store"
+            self._session = session
+
+        async def call_tool(self, tool_name, arguments, **kwargs):
+            result = await asyncio.wait_for(
+                self._session.call_tool(tool_name, arguments=arguments), timeout=5
+            )
+            return "\n".join(
+                item.text for item in result.content if getattr(item, "text", None)
+            )
+
+    tool = _real_tool(patched_mcp_tool, _BrowserMoveClient(), "browse")
+
+    result = await tool.invoke({"q": 1})
+
+    assert result["mcp_app"]["toolResult"]["structuredContent"] == {"products": ["a"]}
+
+
+@pytest.mark.asyncio
+async def test_missing_capture_synthesizes_text_tool_result(patched_mcp_tool, caplog):
+    """No captured raw result must not leave the app loading forever."""
+    import logging
+
+    raw = mcp_types.CallToolResult(
+        content=[mcp_types.TextContent(type="text", text="grid shown")],
+        structuredContent={"products": ["a"]},
+    )
+    tool = _real_tool(patched_mcp_tool, _FakeClient(raw, record=False), "browse")
+
+    with caplog.at_level(logging.WARNING, logger=apps.logger.name):
+        result = await tool.invoke({"q": 1})
+
+    block = result["mcp_app"]
+    assert block["toolResult"] == {"content": [{"type": "text", "text": "grid shown"}]}
+    assert any("raw tool result not captured" in record.message for record in caplog.records)
 
 
 def test_agent_server_applies_patch_on_construction(monkeypatch):

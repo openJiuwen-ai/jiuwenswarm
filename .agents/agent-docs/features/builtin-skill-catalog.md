@@ -13,7 +13,7 @@ designs: [D-20261103-1123-builtin-skill-catalog]
 
 ## 关联依据与范围
 
-用户 2026-11-03 明确授权实施并直接提交中文 commit。设计为 [D-20261103-1123-builtin-skill-catalog](../designs/active/D-20261103-1123-builtin-skill-catalog/design.md)，当前契约见 [内置能力目录规约](../specs/jiuwenswarm/server/runtime/skill/S_01_builtin-catalog.md)。实施基于 `codex/builtin-skill-catalog`、父提交 `b74891a6ca533b1ddce862eb84079ef1ea1c06d1`。
+用户 2026-11-03 明确授权实施并直接提交中文 commit。设计为 [D-20261103-1123-builtin-skill-catalog](../designs/active/D_20261103_1123_builtin-skill-catalog/design.md)，当前契约见 [内置能力目录规约](../specs/jiuwenswarm/server/runtime/skill/S_01_builtin-catalog.md)。实施基于 `codex/builtin-skill-catalog`、父提交 `b74891a6ca533b1ddce862eb84079ef1ea1c06d1`。
 
 ## 实际实现与取舍
 

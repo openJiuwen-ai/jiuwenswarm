@@ -450,6 +450,7 @@ const extensionCommand: SlashCommand = {
       ctx.sessionId === NEW_CONVERSATION_ID ? undefined : ctx.sessionId,
       (method, params, options) => webRequest<ExtensionManagementResult>(method, params, options),
       (key, values) => String(i18n.t(key, values)),
+      i18n.language.startsWith('en') ? 'en' : 'zh',
     );
     ctx.addMessage(ctx.sessionId, commandResultMessage(ctx.inputLine, output));
   },

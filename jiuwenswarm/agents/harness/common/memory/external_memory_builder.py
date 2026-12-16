@@ -355,7 +355,7 @@ def _build_jiuwen_sdk_config_dict(
     log_file = str(sdk_cfg.get("log_file") or "").strip()
     if not log_file:
         try:
-            from jiuwenswarm.common.utils import get_logs_dir
+            from jiuwenswarm.common.paths import get_logs_dir
             get_logs_dir().mkdir(parents=True, exist_ok=True)
             log_file = str(get_logs_dir() / "jiuwen_memory.log")
         except Exception as exc:

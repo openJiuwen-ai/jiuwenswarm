@@ -14,6 +14,19 @@ The group message keeps its mentions, so the outer group team wakes the mentione
 
 The panel shows group messages and execution cards; organization work has an aggregate card and ordinary chat has none. It does not call `org.snapshot` and it does not mount an organization panel. The organization result appears after the Owner writes it into group history.
 
+Cards for a single expert or expert team hide the stop, resume and retry buttons by default. To show them, set
+`FEATURE_GROUP_CHAT_TASK_CONTROLS_UI` to `true` in `jiuwenswarm/channels/web/frontend/src/featureFlags.ts`
+and rebuild the frontend. The flag only controls visibility. Organization cards never show these actions.
+
+Before enabling the buttons, deploy an agent-core runtime with the member pause and resume APIs and events
+from [agent-core #4531](https://gitcode.com/openJiuwen/agent-core/pull/4531). The version pinned here
+(`6b29a03ff3`) lacks these capabilities. Single-expert pause and resume return `UNSUPPORTED_RUNTIME` on that version.
+
+Stop preserves progress. A team may show `pausing` before it reaches `paused`. Resume a paused task or retry a
+failed, timed-out or interrupted task (`interrupted`) on the same card. Reopening the card increments its internal
+`control_epoch` so a previous worker cannot publish a stale result. Invalid transitions return `CONFLICT`.
+If the team runtime rejects a pause, the card becomes `interrupted`. Check the task board before retrying manually.
+
 ## 2. Four roles
 
 | Role | What it is | What it does not do |

@@ -126,7 +126,7 @@ export interface ConnectorDetail extends ConnectorSummary {
   url?: string;
   headers?: Record<string, string>;
   timeoutS?: number;
-  /** Runtime extension: Keycloak token endpoint for X-Actor-Token. */
+  /** Legacy extension retained for configuration round trips. */
   dynamicTokenUrl?: string;
   sslVerify?: boolean;
   serverTlsVerify?: boolean;

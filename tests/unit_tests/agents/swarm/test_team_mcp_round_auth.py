@@ -24,13 +24,12 @@ def test_team_gateway_requires_manager_policy_and_exact_destination():
     resolved = SimpleNamespace(policy=None, config=snapshot)
     metadata = {"ext": {"X-User-Token": "Bearer test"}}
     assert team_mcp_turn_from_config(resolved, metadata, tenant_key="tenant-a") is None
-    resolved.policy = SimpleNamespace(agent_client_credentials=None)
+    resolved.policy = SimpleNamespace()
     turn = team_mcp_turn_from_config(resolved, metadata, tenant_key="tenant-a")
     assert turn.tenant == "tenant-a"
-    assert turn.gateway("gateway", entry["url"]).token_url == entry["dynamic_token_url"]
+    assert turn.gateway("gateway", entry["url"]) is not None
     assert turn.gateway("gateway", "http://other.invalid/sse") is None
     assert turn.gateway("other", entry["url"]) is None
-    assert turn.actor is None
 
 
 def test_team_gateway_matches_resolved_query_and_exact_service(monkeypatch):
@@ -39,11 +38,11 @@ def test_team_gateway_matches_resolved_query_and_exact_service(monkeypatch):
     monkeypatch.setattr(CredentialStore, "get_all", lambda self, name: {"CHANNEL": "general"})
     entry = {"name": "gateway", "transport": "sse", "url": "https://mcp.example/sse?channel=${CHANNEL}",
              "dynamic_token_url": "https://issuer.example/token"}
-    policy = SimpleNamespace(agent_client_credentials=None)
+    policy = SimpleNamespace()
     resolved = SimpleNamespace(policy=policy, config={"mcp": {"servers": [entry]}})
     turn = team_mcp_turn_from_config(resolved, {}, tenant_key=None)
     target = "https://mcp.example/sse?channel=general"
-    assert turn.gateway("gateway", target).token_url == entry["dynamic_token_url"]
+    assert turn.gateway("gateway", target) is not None
     assert turn.gateway("other", target) is None
     assert turn.gateway("gateway", "https://mcp.example/sse?channel=other") is None
 
@@ -87,8 +86,8 @@ def test_team_seed_excludes_turn_bearer_and_preserves_other_metadata():
 @pytest.mark.asyncio
 async def test_round_credentials_require_admitted_session_generation_and_tenant():
     manager = TeamManager()
-    gateway = TeamGateway("gw", "http://test.invalid/mcp", "http://test.invalid/token", True)
-    turn = TeamMcpTurn((gateway,), "Bearer test", None, "tenant-a")
+    gateway = TeamGateway("gw", "http://test.invalid/mcp")
+    turn = TeamMcpTurn((gateway,), "Bearer test", "tenant-a")
     with team_mcp_worker(lambda: turn):
         manager.begin_round("session-a", "request-a", generation=1)
     assert manager.round_mcp_turn("session-a", 1, "tenant-a") is turn
@@ -125,7 +124,7 @@ async def test_team_chat_followup_binds_incoming_user_to_routed_agent(monkeypatc
                            params={"mode": "team"}, metadata={"ext": {"X-User-Token": "Bearer new-user"}})
     entry = {"name": "gateway", "transport": "sse", "url": "http://test.invalid/sse",
              "dynamic_token_url": "http://test.invalid/token"}
-    policy = SimpleNamespace(agent_client_credentials={"client_id": "agent-b", "client_secret": "test"})
+    policy = SimpleNamespace()
     resolved = config_provider.AgentConfigResult(config={"mcp": {"servers": [entry]}}, policy=policy)
     monkeypatch.setattr(config_provider, "resolve_agent_config", AsyncMock(return_value=resolved))
     manager = TeamManager()
@@ -139,7 +138,7 @@ async def test_team_chat_followup_binds_incoming_user_to_routed_agent(monkeypatc
     async def interact(session_id, query, *, run_context=None):
         turn = manager.round_mcp_turn(session_id, None, "tenant-a")
         assert manager.round_mcp_turn(session_id, None, "tenant-b") is None
-        arrived.append((turn.user, turn.actor.client_id))
+        arrived.append(turn.user)
         return True, None
 
     monkeypatch.setattr(manager, "interact", interact)
@@ -147,6 +146,6 @@ async def test_team_chat_followup_binds_incoming_user_to_routed_agent(monkeypatc
         with TenantContext.scoped("tenant-a"):
             async for _ in team_helpers.process_team_message_stream(request, {"query": "use tool"}, object()):
                 pass
-        assert arrived == [("Bearer new-user", "agent-b")]
+        assert arrived == ["Bearer new-user"]
     finally:
         await manager.release_round(sid, "followup")

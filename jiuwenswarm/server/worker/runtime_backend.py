@@ -55,11 +55,11 @@ def _configure_openjiuwen_logging() -> None:
     from jiuwenswarm.common.media_capability_config import (
         migrate_media_capability_switches,
     )
-    from jiuwenswarm.common.utils import (
-        apply_free_search_runtime_defaults,
+    from jiuwenswarm.common.paths import (
         get_env_file,
         get_root_dir,
     )
+    from jiuwenswarm.common.utils import apply_free_search_runtime_defaults
 
     migrate_media_capability_switches(get_env_file())
     apply_free_search_runtime_defaults()
@@ -104,7 +104,7 @@ def _configure_openjiuwen_logging() -> None:
         for _lg in LogManager.get_all_loggers().values():
             _lg.set_level(logging.CRITICAL)
 
-    from jiuwenswarm.common.utils import get_logs_dir
+    from jiuwenswarm.common.paths import get_logs_dir
 
     _logs_root = get_logs_dir()
     _logs_root.mkdir(parents=True, exist_ok=True)

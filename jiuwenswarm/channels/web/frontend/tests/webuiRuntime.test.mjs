@@ -266,8 +266,10 @@ test('display feedback and render failures are frame-scoped', () => {
   const { transport, runtime } = setup();
   transport.injectRenderFrame(demoRenderFrame({ revision: 2 }));
 
+  const versionBeforeDisplay = runtime.getInstanceVersion(INSTANCE_KEY);
   runtime.reportDisplayed(INSTANCE_KEY, 2, runtime.getInstance(INSTANCE_KEY).localFrameId);
   assert.equal(runtime.getInstance(INSTANCE_KEY).displayedRevision, 2);
+  assert.equal(runtime.getInstanceVersion(INSTANCE_KEY), versionBeforeDisplay, 'display confirmation alone does not notify runtime subscribers');
   runtime.reportDisplayed(INSTANCE_KEY, 1);
   assert.equal(runtime.getInstance(INSTANCE_KEY).displayedRevision, 2, 'stale confirmation ignored');
 
@@ -548,7 +550,7 @@ test('appearance survives a reconnect only when a provider re-applies it', async
   runtime.dispose();
 });
 
-test('webClientTransport dedupe and runtime filtering refresh both application and session slots', async () => {
+test('install and immediate reload refresh each matching application or session slot', async () => {
   const listeners = new Map();
   const requests = [];
   const fakeClient = {
@@ -577,7 +579,7 @@ test('webClientTransport dedupe and runtime filtering refresh both application a
       }
     },
   };
-  const appSlotRule = { id: 'application.menu', display: 'list', scope: 'application' };
+  const appSlotRule = { id: 'application.menu', display: 'list', scopes: ['application'] };
   const catalog = {
     getSlot: (slotId) => (slotId === appSlotRule.id ? appSlotRule : demoCatalog.getSlot(slotId)),
     getComponent: (name) => demoCatalog.getComponent(name),
@@ -595,11 +597,14 @@ test('webClientTransport dedupe and runtime filtering refresh both application a
   fakeClient.emit('extensions.v2.installed', { package_ids: ['pkg.probe-slot'], session_id: '' });
   fakeClient.emit('extensions.v2.installed', { package_ids: ['pkg.probe-slot'], session_id: 'sess-1' });
   await flush();
+  fakeClient.emit('extensions.v2.installed', { package_ids: ['pkg.probe-slot'], session_id: 'sess-1' });
+  await flush();
 
   assert.deepEqual(
     requests.map((r) => [r.params.event, r.params.session_id ?? '', r.params.target.slot_id, r.params.target.package_id]),
     [
       ['ui.ready', '', appSlotRule.id, 'pkg.probe-slot'],
+      ['ui.ready', 'sess-1', DEMO_SLOT_SINGLE, 'pkg.probe-slot'],
       ['ui.ready', 'sess-1', DEMO_SLOT_SINGLE, 'pkg.probe-slot'],
     ],
   );

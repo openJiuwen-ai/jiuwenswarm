@@ -99,6 +99,13 @@ class ChatSendParams(TypedDict, total=False):
     （``skill`` / ``swarm_skill`` / ``multimodal_skill``）。
     """
 
+    extension_params: NotRequired[dict[str, dict]]
+    """Request-local plugin parameters, keyed by package namespace.
+
+    Omitted means an empty map. ``chat.params`` may normalize or reject it
+    before native Agent input. These values do not override platform fields.
+    """
+
     mode: NotRequired[str]
     """运行模式。如 agent.plan / agent.fast / code.normal / code.team / team。"""
 

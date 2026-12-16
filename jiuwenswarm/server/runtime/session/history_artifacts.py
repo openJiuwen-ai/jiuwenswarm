@@ -10,7 +10,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Iterable
 
-from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 from jiuwenswarm.server.runtime.session import lifecycle as lc
 
 INLINE_BYTES = 64 * 1024

@@ -96,7 +96,7 @@ def fixture_visibility_home(tmp_path, monkeypatch):
         "jiuwenswarm.server.runtime.skill.skilldev.state_utils.get_agent_skills_dir",
         lambda: skills_dir,
     )
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_agent_skills_dir", lambda: skills_dir)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_agent_skills_dir", lambda: skills_dir)
     monkeypatch.setattr(
         "jiuwenswarm.agents.harness.team.bootstrap.get_workspace_root_dir",
         lambda: tmp_path / "openjiuwen_home",

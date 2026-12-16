@@ -404,3 +404,42 @@ def test_vllm_omni_is_configured_without_key_or_model(monkeypatch: pytest.Monkey
     assert vg.visual_gen_configured() is False
     monkeypatch.setenv("VISUAL_GEN_PROTOCOL", "vllm-omni")
     assert vg.visual_gen_configured() is True
+
+
+@pytest.mark.asyncio
+async def test_generate_visual_openai_protocol_supports_create_and_edit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("VISUAL_GEN_API_KEY", "sk-proxy")
+    monkeypatch.setenv("VISUAL_GEN_API_BASE", "https://az.gptplus5.com/v1")
+    monkeypatch.setenv("VISUAL_GEN_MODEL_NAME", "gpt-image-2")
+    monkeypatch.setenv("VISUAL_GEN_PROTOCOL", "openai")
+    png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(png_bytes).decode("ascii")}]})
+
+    _patch_async_client(monkeypatch, handler)
+
+    res_t2i = await generate_visual(prompt="a cat", aspect_ratio="1:1", save_dir=str(tmp_path))
+    assert "Image generated successfully!" in res_t2i
+    assert seen[0].url.path == "/v1/images/generations"
+
+    ref = tmp_path / "source.png"
+    ref.write_bytes(png_bytes)
+    res_i2i = await generate_visual(
+        prompt="add a hat", aspect_ratio="16:9", save_dir=str(tmp_path), reference_images=[str(ref)]
+    )
+    assert "Image generated successfully!" in res_i2i
+    assert seen[1].url.path == "/v1/images/edits"
+    assert b'name="image"' in seen[1].content
+
+    missing = tmp_path / "missing.png"
+    res_missing = await generate_visual(
+        prompt="merge", aspect_ratio="1:1", save_dir=str(tmp_path), reference_images=[str(ref), str(missing)]
+    )
+    assert res_missing.startswith("[ERROR]: reference_images") and "missing.png" in res_missing
+    assert len(seen) == 2
+

@@ -20,13 +20,15 @@ def agentos_mount_env(monkeypatch, tmp_path):
     workspace = home / ".jiuwenswarm" / "agent" / "workspace"
     workspace.mkdir(parents=True)
     tasks = home / "Documents" / "JiuwenSwarm"
+    agent_teams = home / ".jiuwenswarm" / "profile" / ".agent_teams"
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("JIUWENSWARM_RUNTIME_PROFILE", "agentos")
     monkeypatch.setenv("JIUWENSWARM_USER_DIRECTORY", _USER_DIR)
     monkeypatch.setenv("JIUWENSWARM_TASKS_DIR", str(tasks))
     monkeypatch.setattr(sysop_builder, "_resolve_workspace_dir", lambda: workspace)
+    monkeypatch.setattr(sysop_builder, "get_agent_teams_dir", lambda: agent_teams)
     monkeypatch.setattr(sysop_builder, "get_sandbox_endpoint", lambda: {"type": "adx-environment"})
-    return tasks
+    return tasks, agent_teams
 
 
 def test_task_root_mount_uses_the_host_user_directory(agentos_mount_env) -> None:
@@ -34,7 +36,7 @@ def test_task_root_mount_uses_the_host_user_directory(agentos_mount_env) -> None
     server sandbox; without this mount every tool command starts with a failing
     ``cd`` inside the tool sandbox. The target stays the server-sandbox path
     while the source points at the host user directory."""
-    tasks_root = agentos_mount_env
+    tasks_root, agent_teams = agentos_mount_env
 
     extra = sysop_builder._build_adx_extra_params()
 
@@ -44,6 +46,12 @@ def test_task_root_mount_uses_the_host_user_directory(agentos_mount_env) -> None
     assert task_mount["options"] == ["rw"]
     # The bind source must exist before the container is created.
     assert tasks_root.is_dir()
+
+    teams_mount = next((m for m in extra["mounts"] if m["target"] == str(agent_teams)), None)
+    assert teams_mount is not None
+    assert teams_mount["host_path"] == str(Path(_USER_DIR) / ".jiuwenswarm" / "profile" / ".agent_teams")
+    assert teams_mount["options"] == ["rw"]
+    assert agent_teams.is_dir()
 
 
 def test_task_root_mount_requires_the_host_user_directory(

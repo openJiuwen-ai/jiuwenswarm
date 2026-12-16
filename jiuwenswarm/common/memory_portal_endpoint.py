@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Private, per-instance discovery for the managed Memory HTTP listener."""
+"""Private, per-instance discovery for the Memory Portal listener."""
 
 import json
 import os
@@ -13,12 +13,12 @@ from uuid import uuid4
 import psutil
 from filelock import FileLock
 
-from jiuwenswarm.common import utils
+from jiuwenswarm.common import paths
 
 
 def _endpoint_path() -> Path:
     # This is machine-local IPC state, not user memory or shared profile data.
-    return utils.get_user_workspace_dir() / "run" / "memory-portal.json"
+    return paths.get_user_workspace_dir() / "run" / "memory-portal.json"
 
 
 def _read_record(path: Path) -> dict:
@@ -43,7 +43,16 @@ def _process_started(process: psutil.Process) -> str:
 @dataclass(frozen=True)
 class PortalEndpoint:
     path: Path
+    port: int
     generation: str
+
+    def is_current(self) -> bool:
+        """Return whether this publication still owns the recorded listener."""
+        record = _read_record(self.path)
+        return (
+            record.get("port") == self.port
+            and record.get("generation") == self.generation
+        )
 
     def remove(self) -> None:
         """Only withdraw this listener's registration, never a replacement's."""
@@ -55,10 +64,10 @@ class PortalEndpoint:
 def publish_portal_endpoint(port: int) -> PortalEndpoint:
     """Publish only a loopback port and owner lifetime; no service credentials."""
     if type(port) is not int or not 0 < port < 65536:
-        raise ValueError("Invalid managed Memory port")
+        raise ValueError("Invalid Memory Portal port")
     path = _endpoint_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    endpoint = PortalEndpoint(path, uuid4().hex)
+    endpoint = PortalEndpoint(path, port, uuid4().hex)
     record = {"port": port, "pid": os.getpid(), "started": _process_started(psutil.Process()),
               "generation": endpoint.generation}
     with FileLock(str(path) + ".lock", timeout=1):

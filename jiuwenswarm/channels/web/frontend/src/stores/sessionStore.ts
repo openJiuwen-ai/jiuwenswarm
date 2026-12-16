@@ -6,8 +6,9 @@ import type { ApplicationFailure } from '../applicationPlugins/applicationFailur
  */
 
 import { create } from 'zustand';
+import type { AutoReviewerMetadata, ToolResult } from '../types';
 import { mergeTeamTaskProgress } from './teamTaskNormalize';
-import { upsertTeamMemberExecutionEvent } from '../features/teamMemberExecutionMerge';
+import { mergeRestoredExecutionEvents, upsertTeamMemberExecutionEvent } from '../features/teamMemberExecutionMerge';
 import i18n from '../i18n';
 import { parseModelSelection } from '../features/settings/modules/models/modelGroupAdapters';
 import { findModelBySelectionName } from '../features/free-models/loginModelName';
@@ -22,6 +23,7 @@ import {
 import { parseSessionTokenUsageSnapshot } from '../types/sessionTokenUsage';
 import {
   Session,
+  type PermissionSelection,
   AgentMode,
   ModelEntry,
   ModelGroup,
@@ -469,6 +471,22 @@ export function normalizeAgentMode(mode: unknown): AgentMode {
   return 'agent';
 }
 
+export function readSessionPermissionSelection(selection?: PermissionSelection): PermissionSelection | undefined {
+  if (!selection || !Number.isSafeInteger(selection.revision) || selection.revision < 0) return;
+  if (selection.profile === 'default' || selection.profile === 'automatic' || selection.profile === 'full_access') {
+    return selection;
+  }
+}
+
+function mergeSessionPermissionSelection(
+  saved: PermissionSelection | null | undefined,
+  incoming: PermissionSelection | null | undefined,
+): PermissionSelection | null | undefined {
+  const selection = readSessionPermissionSelection(incoming ?? undefined);
+  if (selection && (!saved || selection.revision > saved.revision)) return selection;
+  return saved === undefined && incoming === null ? null : saved;
+}
+
 function normalizeSession(session: Session): Session {
   return {
     ...session,
@@ -541,12 +559,7 @@ export function resolveConfiguredModelName(
 function dedupeTeamMemberExecutionEvents(
   events: TeamMemberExecutionEvent[]
 ): TeamMemberExecutionEvent[] {
-  // 列表是“新事件在前”；倒序逐条并入，保留与实时追加一致的去重规则。
-  let deduped: TeamMemberExecutionEvent[] = [];
-  for (const event of [...events].reverse()) {
-    deduped = upsertTeamMemberExecutionEvent(deduped, event, Number.MAX_SAFE_INTEGER);
-  }
-  return deduped;
+  return mergeRestoredExecutionEvents(events, []);
 }
 
 interface MemoryUsage {
@@ -693,6 +706,10 @@ export interface TeamMemberExecutionEvent {
   content?: string;
   tool_name?: string;
   tool_call_id?: string;
+  tool_request_id?: string;
+  tool_reviewer?: AutoReviewerMetadata;
+  tool_result?: ToolResult;
+  tool_update_only?: boolean;
   tool_arguments?: unknown;
   tool_success?: boolean;
   tool_output?: unknown;
@@ -718,6 +735,7 @@ export interface AppMarketPreview {
  * 原 B 类全局字段全部迁移到这里，按 session 隔离。
  */
 export interface SessionRuntime {
+  permissionSelection?: PermissionSelection | null;
   appMarketPreview?: AppMarketPreview;
   mode: AgentMode;
   selectedModelName: string | null;
@@ -766,8 +784,7 @@ export interface SessionRuntime {
   draftDisabledPlugins: string[];
   enabledMcps: string[];
   /**
-   * 已经做过默认打开决定的预置连接器。在这份名单里的保持用户留下的开关；
-   * 不在名单里的新预置连接器仍默认打开。
+   * 用户已经拨过开关的预置连接器。名单本身不负责打开；是否注册只看 enabledMcps。
    */
   appliedPresetMcps: string[];
   /** 是否已从后端快照恢复，或已由用户在本地明确修改。 */
@@ -995,6 +1012,7 @@ interface SessionState {
   clearAgentGroupSelectionIntent: (sessionId: string, expectedIntent?: AgentGroupSelectionIntent) => void;
   setAgentGroupBinding: (sessionId: string, groupId: string | null) => void;
   setAgentGroupBindingPending: (sessionId: string, groupId: string | null) => void;
+  setSessionPermissionSelection: (sessionId: string, selection: PermissionSelection | null) => void;
   setTeamLeaderIdentity: (sessionId: string, identity: TeamLeaderIdentity | null) => void;
   setTeamGroupIdentity: (sessionId: string, identity: AgentGroupIdentity | null) => void;
   /** 本会话启用插件：追加（去重） */
@@ -1015,11 +1033,9 @@ interface SessionState {
    * 默认 MCP 集整体初始化 enabledMcps 并标记 hydrated——之后首条消息会带显式数组
    * （语义与后端第三级回填等价，所见即所发）。只在未 hydrate 的会话上调用：已 hydrate
    * 说明后端快照已恢复或用户已手动改过，整体替换会覆盖用户选择。
-   * 企业预置连接器会以 hydrate:false 先写入 enabledMcps；预填时保留这些已打开的预置。
-   * 没有预置时结果与只写默认集相同。
    */
   prefillDefaultMcps: (sessionId: string, mcpNames: string[]) => void;
-  /** 记下这个预置连接器已经做过默认打开决定，之后不再自动打开。 */
+  /** 记下用户拨过这个预置连接器的开关。 */
   markPresetMcpApplied: (sessionId: string, mcpName: string) => void;
   /** 用后端的会话级装备快照恢复插件/MCP选择。 */
   restoreSessionEquipment: (
@@ -1235,6 +1251,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       const nextAgentGroupBinding = sessionGroupBinding || baseRuntime.agentGroupBinding;
       const nextRuntime: SessionRuntime = {
         ...baseRuntime,
+        permissionSelection: mergeSessionPermissionSelection(
+          baseRuntime.permissionSelection, normalizedSession.permission_selection,
+        ),
         mode: normalizedSession.mode || baseRuntime.mode,
         selectedModelSelection: Object.prototype.hasOwnProperty.call(normalizedSession, 'model_selection')
           ? parseModelSelection(normalizedSession.model_selection)
@@ -1270,6 +1289,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
 
   updateSession: (sessionId, updates) => {
+    const selection = readSessionPermissionSelection(updates.permission_selection);
+    if (selection) get().setSessionPermissionSelection(sessionId, selection);
     const normalizedUpdates =
       Object.prototype.hasOwnProperty.call(updates, 'mode')
         ? { ...updates, mode: normalizeAgentMode((updates as { mode?: unknown }).mode) }
@@ -2115,6 +2136,18 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     });
   },
 
+  setSessionPermissionSelection: (sessionId, selection) => {
+    set((state) => {
+      const runtime = state.runtimes[sessionId] ?? createEmptyRuntime(sessionId);
+      const permissionSelection = mergeSessionPermissionSelection(runtime.permissionSelection, selection);
+      if (permissionSelection === runtime.permissionSelection) return state;
+      return {
+        runtimes: { ...state.runtimes, [sessionId]: { ...runtime, permissionSelection } },
+      };
+    });
+  },
+
+
   setTeamLeaderIdentity: (sessionId, identity) => {
     set((state) => {
       const runtime = state.runtimes[sessionId] ?? createEmptyRuntime(sessionId);
@@ -2266,19 +2299,14 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       const runtime = state.runtimes[sessionId] ?? createEmptyRuntime(sessionId);
       // 已 hydrate 的会话不动：后端快照恢复或用户手动修改都优先于全局默认。
       if (runtime.extensionsHydrated) return state;
-      // 用户手动修改都会把 hydrate 置位，所以未 hydrate 时已有的名字只可能来自企业预置
-      // 连接器的默认打开（addEnabledMcp hydrate:false）。默认集仍是初始选择；已打开的
-      // 预置另保留。没有预置时与直接赋默认集相同。空默认集由调用方拦截——空默认集不预填
+      // 空默认集由调用方拦截——空默认集不预填
       // （保持省略字段 → 后端回填在发送时活读取默认，晚于面板打开的新增默认仍能生效）。
-      const applied = new Set(runtime.appliedPresetMcps ?? []);
-      const presetKept = runtime.enabledMcps.filter((name) => applied.has(name));
-      const enabledMcps = Array.from(new Set([...names, ...presetKept]));
       return {
         runtimes: {
           ...state.runtimes,
           [sessionId]: {
             ...runtime,
-            enabledMcps,
+            enabledMcps: names,
             extensionsHydrated: true,
           },
         },
@@ -2330,8 +2358,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         extensionsHydrated: true,
       };
       if (Object.prototype.hasOwnProperty.call(equipment, 'preset_mcp_applied')) {
-        // 关闭预置只先记在内存里。后端还没这条决定时快照是 []，直接覆盖会让
-        // 随后的默认打开把刚关掉的预置重新打开。已决定的名字两边都保留。
+        // 用户拨过的预置先记在内存里。快照里还没有这条记录时是 []，直接覆盖会丢掉
+        // 这次还没落盘的拨动。已记下的名字两边都保留。
         next.appliedPresetMcps = normalize([
           ...(runtime.appliedPresetMcps ?? []),
           ...(Array.isArray(equipment.preset_mcp_applied) ? equipment.preset_mcp_applied : []),

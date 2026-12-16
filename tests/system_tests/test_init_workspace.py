@@ -19,6 +19,7 @@ from unittest.mock import patch
 
 import pytest
 from ruamel.yaml import YAML
+from jiuwenswarm.common import paths
 
 
 @pytest.fixture
@@ -248,7 +249,7 @@ async def test_memory_template_matches_builtin_provider(tmp_path, monkeypatch, c
     with config_file.open("w", encoding="utf-8") as stream:
         YAML().dump(config, stream)
     utils.prepare_workspace(overwrite=False, workspace_dir=tmp_path, migrate_config=False)
-    monkeypatch.setattr(utils, "get_config_file", lambda: config_file)
+    monkeypatch.setattr(paths, "get_config_file", lambda: config_file)
     tenant_root = tmp_path / "tenant"
     seed_tenant_agent_workspace(tenant_root)
 
@@ -311,7 +312,10 @@ class TestInitWorkspaceMain:
         still passing, because an exit code of 0 says nothing about which directory the
         run destroyed.
         """
-        from jiuwenswarm.common.utils import get_user_home, get_user_workspace_dir
+        from jiuwenswarm.common.paths import (
+            get_user_home,
+            get_user_workspace_dir,
+        )
 
         assert get_user_home() == temp_home, (
             "工作区路径没有被重定向到临时目录，force init 会删除真实的 ~/.jiuwenswarm"

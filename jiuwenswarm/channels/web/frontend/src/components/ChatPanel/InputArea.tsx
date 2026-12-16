@@ -55,7 +55,7 @@ import { queueOrAddGoalObjectiveMessage } from '../../features/goalPendingObject
 import { OverwriteGoalConfirmModal } from '../GoalBar/OverwriteGoalConfirmModal';
 import { AgentMode, MediaItem, Permission, type ProjectInfo } from '../../types';
 import { NEW_CONVERSATION_ID } from '../../multi-session/state/newConversationLifecycle';
-import { attachmentDraftsBySession, useAttachmentDraftClearNonce } from '../../features/sessionAssets/attachmentDraftRegistry';
+import { attachmentDraftsBySession, clearAttachmentDrafts, useAttachmentDraftClearNonce } from '../../features/sessionAssets/attachmentDraftRegistry';
 import { ProjectDirectoryList, ProjectNameField } from '../../multi-session/sidebar/ProjectDirectoryList';
 import { projectCreateErrorKey } from '../../multi-session/sidebar/projectCreateErrors';
 import {
@@ -65,7 +65,11 @@ import {
   PERMISSION_OPTIONS,
   PTC_MODE_OPTION,
 } from '../../config/chatConfig';
-import { effectivePermissionProfile, getTeamPermissionSelection, permissionOptionsForMode } from '../../config/permissionProfiles';
+import {
+  effectivePermissionProfile,
+  permissionOptionsForMode,
+  supportsSessionPermissionControl,
+} from '../../config/permissionProfiles';
 import clsx from 'clsx';
 import { PermissionWarningDialog } from './PermissionWarningDialog';
 import ChatModelSelector from './ChatModelSelector';
@@ -202,6 +206,7 @@ import {
   resolveTeamEnableHitt,
   useTeamScheduledDispatchEnabled,
 } from '../../features/teamDispatch/featureConfig';
+import { useTeamSessionOptionEnabled } from '../../features/teamDispatch/sessionControl';
 
 const MENU_GAP = 10;
 /** 智能体选择列表单行高度（与 ChatPanel.css 的 .chat-agent-picker__item min-height 一致） */
@@ -386,7 +391,7 @@ function isDefaultProject(project: ProjectInfo): boolean {
 }
 
 interface InputAreaProps {
-  onSubmit: (content: string, mediaItems?: MediaItem[]) => void;
+  onSubmit: (content: string, mediaItems?: MediaItem[]) => void | boolean | Promise<void | boolean>;
   onEnsureSession: (initialTitle?: string) => Promise<string | null>;
   onForkSession: (sourceSessionId: string) => Promise<void>;
   /** Signals that the user is editing an existing real Session. */
@@ -412,7 +417,10 @@ interface InputAreaProps {
   onNavigateToAgents?: (target?: 'agent' | 'group') => void;
   /** Keeps the selected Expert Team identity available to the conversation surface. */
   onAgentGroupIdentityChange?: (identity: AgentGroupIdentity | null) => void;
-  permissionProfile: Permission;
+  permissionProfile: Permission | null;
+  boundTeamPermission?: Permission;
+  pendingPermissionChange?: boolean;
+  permissionControlPending?: boolean;
   onSavePermission: (updates: Record<string, string>) => Promise<void>;
   ptcEnabled?: boolean;
   ptcRequiresFullAccess?: boolean;
@@ -869,6 +877,9 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     onNavigateToAgents,
     onAgentGroupIdentityChange,
     permissionProfile,
+    boundTeamPermission,
+    pendingPermissionChange = false,
+    permissionControlPending = false,
     onSavePermission,
     ptcEnabled = DEFAULT_PTC_ENABLED,
     ptcRequiresFullAccess = true,
@@ -1041,7 +1052,10 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   // prompt is a one-shot compose: no abort, and no second prompt while it runs.
   const isDesignLanding = workMode === 'design' && activeSessionId === NEW_CONVERSATION_ID;
   const landingSubmitting = (isDesignLanding && (checkingDesignModels || isProcessing)) || startingFirstConversation;
+  const submittingSessionsRef = useRef(new Set<string>());
+  const [submittingSessions, setSubmittingSessions] = useState<ReadonlySet<string>>(new Set());
   const composerDisabled =
+    submittingSessions.has(activeSessionId ?? NEW_CONVERSATION_ID) ||
     agentGroupUnavailable ||
     organizationTeamUnavailable ||
     isCompactRunning ||
@@ -1251,8 +1265,15 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   // 未完成目标：active/paused/blocked 都算，只有 completed（或没有目标）才能再设新目标
   const hasUnfinishedGoal = isUnfinishedGoal(currentGoal);
   const isInterruptible = isProcessing || isPaused || isGoalActive;
+  const permissionChangeWaitsForIdle = pendingPermissionChange && (isInterruptible || queuePaused || goalArmed);
   const isAgentMode = mode === 'agent';
   const isTeamMode = mode === 'team';
+  // App editing creates a real session before the first prompt builds the team.
+  const canConfigureTeam = activeSessionId === NEW_CONVERSATION_ID || (
+    isTeamMode && activeSession?.message_count === 0 && loadedMsgLen === 0 &&
+    !activeSession.team_name && !activeSession.cron_id && !activeSession.agent_group_name &&
+    !organizationTeam && !isProcessing && !boundTeamPermission
+  );
   const showTeamPermissionStatus = isTeamMode && (workMode === 'work' || workMode === 'code') && !organizationTeam;
   const isPtcMode = mode === 'ptc';
   const modeOptions = useMemo(() => getAgentModeOptions(ptcEnabled), [ptcEnabled]);
@@ -1272,10 +1293,9 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     NEW_CONVERSATION_ID,
   );
   // A conversation with history changes mode in place via mode.set (personal edition over WebSocket).
-  const inPlaceModeSwitchAllowed = allowsInPlaceModeSwitch({
-    enterprise,
-    transport: getWebTransport(),
-  });
+  const transport = getWebTransport();
+  const inPlaceModeSwitchAllowed = allowsInPlaceModeSwitch({ enterprise, transport });
+  const httpReadOnly = activeSessionId !== NEW_CONVERSATION_ID && !supportsSessionPermissionControl(enterprise, transport);
   // Upstream no longer locks enterprise outright: a conversation without history picks its mode
   // locally. In-place switching stays personal-only, so enterprise locks as soon as history exists.
   const modeLocked = isProcessing || modeSwitchPending || (hasHistory && !inPlaceModeSwitchAllowed);
@@ -1389,6 +1409,10 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   // 会话级调度模式：实验开关「调度模式」打开才展示；团队按首条消息建好后不可再改，
   // 与 swarmflow 开关同一把锁（仅新建对话页可拨）。
   const teamScheduledDispatchEnabled = useTeamScheduledDispatchEnabled();
+  // 集群模式「会话控制」：决定“+”菜单里各会话级团队选项是否出现。
+  const gitIdentityOptionEnabled = useTeamSessionOptionEnabled('gitIdentity');
+  const leaderHarnessOptionEnabled = useTeamSessionOptionEnabled('leaderHarness');
+  const hittOptionEnabled = useTeamSessionOptionEnabled('hitt');
   const sessionTeamDispatchMode = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamDispatchMode);
   const teamDispatchScheduled = resolveTeamDispatchMode(sessionTeamDispatchMode) === 'scheduled';
   // 调度模式/启动即建队与 swarmflow 相互独立（后端解析也无耦合），只共享
@@ -2992,7 +3016,8 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   );
 
   const handleSubmit = useCallback(async () => {
-    if (composerDisabled || isListening || isTranscribing) return;
+    if (composerDisabled || isListening || isTranscribing
+      || submittingSessionsRef.current.has(useChatStore.getState().activeSessionId ?? NEW_CONVERSATION_ID)) return;
     if (
       enterprise &&
       isTeamMode &&
@@ -3077,6 +3102,11 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       pushAttachmentAlert(t('chat.ptc.requiresFullAccessNotice'));
       return;
     }
+    if (permissionChangeWaitsForIdle) {
+      pushAttachmentAlert(t('chat.sessionModeSwitch.busy'));
+      return;
+    }
+
     // In agent mode attachments queue with the task (taskQueue carries mediaItems).
     // Other non-team modes still go through the text-only onInterrupt channel where
     // attachments would be lost, so keep blocking there.
@@ -3106,11 +3136,35 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     }
 
     const sid = useChatStore.getState().activeSessionId;
+    const submitCurrent = async () => {
+      const submittedId = sid ?? NEW_CONVERSATION_ID;
+      submittingSessionsRef.current.add(submittedId);
+      setSubmittingSessions(new Set(submittingSessionsRef.current));
+      try {
+        const accepted = (await onSubmit(submitContent, readyMediaItems)) !== false;
+        if (!accepted && useSessionStore.getState().getRuntime(submittedId)) {
+          for (const skill of selectedSkills) useSessionStore.getState().addSelectedSkill(submittedId, skill);
+        }
+        return accepted;
+      } catch {
+        if (useSessionStore.getState().getRuntime(submittedId)) {
+          for (const skill of selectedSkills) useSessionStore.getState().addSelectedSkill(submittedId, skill);
+        }
+        pushAttachmentAlert(t('network.requestFailed'));
+        return false;
+      } finally {
+        submittingSessionsRef.current.delete(submittedId);
+        setSubmittingSessions(new Set(submittingSessionsRef.current));
+      }
+    };
     let sentViaTaskQueue = false;
     if (sid && promptWaitsForModeSwitch(sid, useChatStore.getState().getRuntime(sid)?.modeSwitchPending)) {
       // The user switched mode before this prompt: it waits in the queue and is
       // sent in the committed mode. A goal cannot wait there, so its draft stays.
-      if (goalArmed && trimmedBase) return;
+      if ((goalArmed && trimmedBase) || pendingPermissionChange) {
+        pushAttachmentAlert(t('chat.sessionModeSwitch.busy'));
+        return;
+      }
       useChatStore.getState().addToTaskQueue(sid, submitContent, readyMediaItems);
       sentViaTaskQueue = true;
     } else if (goalArmed && trimmedBase && sid && onSetGoal && sid !== NEW_CONVERSATION_ID) {
@@ -3127,10 +3181,10 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     } else if (goalArmed && trimmedBase && sid === NEW_CONVERSATION_ID) {
       // 欢迎页尚无真实 session，armed 状态先保留，交给 App.tsx 的 handleSendMessage
       // 在 session.create 成功、拿到真实 session id 后再落地消息 + 调 onSetGoal
-      onSubmit(submitContent, readyMediaItems);
+      if (!(await submitCurrent())) return;
     } else if (isTeamMode) {
       if (!teamFollowUpLiveReady(enterprise, sid, getTeamSessionLive(), NEW_CONVERSATION_ID)) return;
-      onSubmit(submitContent, readyMediaItems);
+      if (!(await submitCurrent())) return;
     } else if (queuePaused && isAgentMode && sid) {
       // 队列已暂停时，弹窗提示用户选择
       const queueLen = useChatStore.getState().getRuntime(sid)?.taskQueue.length ?? 0;
@@ -3139,7 +3193,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         // 清空队列并发送
         useChatStore.getState().clearTaskQueue(sid);
         useChatStore.getState().setQueuePaused(sid, false);
-        onSubmit(submitContent, readyMediaItems);
+        if (!(await submitCurrent())) return;
       } else {
         // 保持队列，新消息加入队列
         useChatStore.getState().addToTaskQueue(sid, submitContent, readyMediaItems);
@@ -3157,10 +3211,15 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         onInterrupt(submitContent);
       }
     } else {
-      onSubmit(submitContent, readyMediaItems);
+      if (!(await submitCurrent())) return;
     }
     if (sid) {
       useChatStore.getState().setInputValue(sid, '');
+    }
+    if (sid && useChatStore.getState().activeSessionId !== sid) {
+      clearAttachmentDrafts(sid);
+      if (!sentViaTaskQueue) clearSelectedSkills(sid);
+      return;
     }
     setAttachments([]);
     setAttachmentAlerts([]);
@@ -3169,22 +3228,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     if (inputRef.current) {
       inputRef.current.innerHTML = '';
     }
-    // Clear selected skills from the store so canSubmit stays in sync with
-    // the editor DOM (chips were cleared above). Without this, the send
-    // button remains enabled on an empty input because selectedSkills still
-    // holds stale entries.
-    //
-    // Skip clearing for two paths where sendMessage reads selectedSkills
-    // asynchronously (after an await), which would race with this clear:
-    //  - NEW_CONVERSATION_ID: App.tsx migrates selectedSkills from 'new' to
-    //    the real session id after `await createConversationSession`. Clearing
-    //    here would wipe them before the migration at App.tsx.
-    //  - Task-queue paths (sentViaTaskQueue, including the paused "keep
-    //    queue" branch): drainTaskQueueIfIdle calls sendMessage later, which
-    //    reads selectedSkills from the session store. Clearing here would
-    //    wipe them before the drain.
-    // For direct onSubmit paths, sendMessage reads selectedSkills synchronously
-    // before its first await, so clearing here is safe.
+    // Direct submission has now confirmed handoff; queued skills remain for their later drain.
     const queuedToNewConversation = sid === NEW_CONVERSATION_ID;
     if (sid && !queuedToNewConversation && !sentViaTaskQueue) {
       clearSelectedSkills(sid);
@@ -3221,6 +3265,8 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     pushAttachmentAlert,
     releaseUnsentUploads,
     selectedSkills,
+    pendingPermissionChange,
+    permissionChangeWaitsForIdle,
     t,
   ]);
 
@@ -5234,7 +5280,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                             );
                           })()}
                         <GitIdentityOption
-                          visible={isTeamMode && workMode === 'code'}
+                          visible={isTeamMode && workMode === 'code' && gitIdentityOptionEnabled}
                           checked={independentGitIdentity}
                           label={t('gitIdentity.label')}
                           hint={t('gitIdentity.hint')}
@@ -5290,13 +5336,13 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                           </div>
                         )}
                         <LeaderHarnessOption
-                          visible={isTeamMode && !enterprise}
+                          visible={isTeamMode && !enterprise && leaderHarnessOptionEnabled}
                           value={teamLeaderHarness}
                           config={teamLeaderHarnessConfig}
                           disabled={teamDispatchToggleDisabled}
                           onChange={setTeamLeaderHarness}
                         />
-                        {isTeamMode && !enterprise && (
+                        {isTeamMode && !enterprise && hittOptionEnabled && (
                           <div
                             className={cx(
                               'chat-mode-select__option',
@@ -5643,20 +5689,21 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                 ) : null}
                 {!enterprise && (
                   !isTeamMode || showTeamPermissionStatus ||
-                  (activeSessionId === NEW_CONVERSATION_ID && !teamDispatchScheduled && !planActive)
+                  (canConfigureTeam && !teamDispatchScheduled && !planActive)
                 ) && (
                   <PermissionSelector
-                    key={isTeamMode ? activeSessionId : undefined}
+                    key={activeSessionId}
                     mode={mode}
-                    teamStatusOnly={showTeamPermissionStatus && (
-                      activeSessionId !== NEW_CONVERSATION_ID || teamDispatchScheduled || planActive
-                    )}
+                    httpReadOnly={httpReadOnly}
+                    teamStatusOnly={!!boundTeamPermission || (showTeamPermissionStatus && (
+                      !canConfigureTeam || teamDispatchScheduled || planActive
+                    ))}
                     teamSmartSupported={isTeamMode}
                     permissionProfile={permissionProfile}
-                    selectedTeamPermission={activeSessionId
-                      ? getTeamPermissionSelection(activeSessionId)
-                      : null}
+                    selectedTeamPermission={boundTeamPermission ?? null}
                     onSavePermission={onSavePermission}
+                    controlPending={permissionControlPending}
+                    retryNeeded={(activeSessionId === NEW_CONVERSATION_ID || pendingPermissionChange) && !permissionControlPending}
                   />
                 )}
                 </>
@@ -5923,7 +5970,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                     disabled={isProcessing || composerDisabled} readOnly={!isDesignLanding} />
                 ) : <ChatModelSelector
                   disabled={
-                    isProcessing || composerDisabled || (!isAgentMode && activeSessionId !== NEW_CONVERSATION_ID)
+                    isProcessing || composerDisabled || (!isAgentMode && !canConfigureTeam)
                   }
                   includeModelGroups={!isDesignLanding}
                 />}
@@ -6756,26 +6803,37 @@ function ComposerSuggestionMenu({
 function PermissionSelector({
   teamSmartSupported = false,
   teamStatusOnly = false,
+  httpReadOnly = false,
   selectedTeamPermission = null,
   mode,
   permissionProfile,
   onSavePermission,
+  controlPending = false,
+  retryNeeded = false,
 }: {
   teamSmartSupported?: boolean;
+  controlPending?: boolean;
+  retryNeeded?: boolean;
   teamStatusOnly?: boolean;
+  httpReadOnly?: boolean;
   selectedTeamPermission?: Permission | null;
   mode: AgentMode;
-  permissionProfile: Permission;
+  permissionProfile: Permission | null;
   onSavePermission: (updates: Record<string, string>) => Promise<void>;
   ptcEnabled?: boolean;
   ptcRequiresFullAccess?: boolean;
 }) {
   const { t } = useTranslation();
+  const readOnly = teamStatusOnly || httpReadOnly;
   const permission = teamStatusOnly
     ? selectedTeamPermission
-    : effectivePermissionProfile(permissionProfile, mode, teamSmartSupported);
+    : permissionProfile === null && mode === 'agent'
+      ? null
+      : effectivePermissionProfile(permissionProfile ?? 'default', mode, teamSmartSupported);
   const permissionOptions = permissionOptionsForMode(mode, teamSmartSupported || teamStatusOnly);
-  const unavailableReason = teamStatusOnly ? t('chat.config.permission.teamStatusOnly') : undefined;
+  const unavailableReason = controlPending ? t('chat.sessionModeSwitch.uncertain')
+    : httpReadOnly ? t('chat.config.permission.httpReadOnly')
+    : teamStatusOnly ? t('chat.config.permission.teamStatusOnly') : undefined;
 
   const [isOpen, setIsOpen] = useState(false);
   const [menuDirection, setMenuDirection] = useState<'up' | 'down'>('up');
@@ -6797,22 +6855,22 @@ function PermissionSelector({
   const handleSelect = useCallback(
     (value: Permission) => {
       setIsOpen(false);
-      if (teamStatusOnly || value === permission) return;
+      if (readOnly || controlPending || (value === permission && !retryNeeded)) return;
       if (value === 'full_access') {
         setPendingPermission('full_access');
       } else {
         onSavePermission({ permissions_profile: value });
       }
     },
-    [permission, onSavePermission, teamStatusOnly],
+    [permission, onSavePermission, readOnly, controlPending, retryNeeded],
   );
 
   const handleConfirm = useCallback(() => {
-    if (pendingPermission && !teamStatusOnly) {
+    if (pendingPermission && !readOnly && !controlPending) {
       onSavePermission({ permissions_profile: pendingPermission });
     }
     setPendingPermission(null);
-  }, [pendingPermission, onSavePermission, teamStatusOnly]);
+  }, [pendingPermission, onSavePermission, readOnly, controlPending]);
 
   const currentPerm = PERMISSION_OPTIONS.find((o) => o.value === permission) ?? PERMISSION_OPTIONS[0];
 
@@ -6831,6 +6889,8 @@ function PermissionSelector({
           )}
           data-testid="chat-panel-permission-selector-trigger"
           title={unavailableReason}
+          disabled={controlPending}
+          aria-busy={controlPending}
           data-variant={permission ?? 'unknown'}
           onClick={() => {
             if (!isOpen && menuRef.current) {
@@ -6847,7 +6907,9 @@ function PermissionSelector({
             <span className="chat-mode-select__icon" aria-hidden="true">
               <currentPerm.icon className="w-4 h-4" />
             </span>
-            <span className="chat-mode-select__label">{permission ? t(currentPerm.i18nKey) : t('chat.config.permission.teamProfileLabel')}</span>
+            <span className="chat-mode-select__label">
+              {permission ? t(currentPerm.i18nKey) : t(readOnly ? 'chat.config.permission.teamProfileLabel' : 'common.loading')}
+            </span>
           </span>
           <svg
             className="chat-mode-select__chevron"
@@ -6892,7 +6954,7 @@ function PermissionSelector({
                   )}
                   role="menuitemradio"
                   aria-checked={permission === opt.value}
-                  disabled={teamStatusOnly}
+                  disabled={readOnly}
                   data-testid="chat-panel-permission-selector-option"
                   data-variant={opt.value}
                 >
@@ -6928,7 +6990,7 @@ function PermissionSelector({
           )}
       </div>
 
-      {pendingPermission === 'full_access' && !teamStatusOnly && (
+      {pendingPermission === 'full_access' && !readOnly && (
         <PermissionWarningDialog onConfirm={handleConfirm} onCancel={() => setPendingPermission(null)} />
       )}
     </>
