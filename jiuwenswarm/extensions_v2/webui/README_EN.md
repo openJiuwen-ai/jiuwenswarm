@@ -15,7 +15,7 @@ RenderNode(
 )
 ```
 
-Declaring a component does not enable its browser renderer. Plugin validation covers 21 catalog components (including `Avatar`, `FileTree`, `FilePreview`, `Dropdown` and `Icon`).
+Declaring a component does not enable its browser renderer. Plugin validation covers 22 catalog components (including `Avatar`, `FileTree`, `FilePreview`, `Dropdown` and `Icon`).
 See the [component contract](../../channels/web/frontend/src/features/webui/docs/specs/S_01_components.md).
 
 All browser interactions use `webui.dispatch`. The host takes the node path and revision from the displayed instance:
@@ -58,6 +58,21 @@ Disabled, read-only and disconnected inputs do not submit. Each valid submission
 
 Bind `"ui.click": {"id": "city.inspect"}` to receive input clicks with the current draft as `{value}`.
 Read-only inputs allow clicks. Disabled or disconnected inputs do not send them; unbound clicks keep the default input behavior.
+
+Page plugins and AgentServer plugins can use Checkbox. Omit `label` to show just the checkbox. This AgentServer example includes a label.
+
+```python
+RenderNode(
+    "Checkbox",
+    {"label": {"zh": "选项", "en": "Option"}, "checked": False},
+    events={"ui.change": {"id": "option.change"}},
+)
+```
+
+Click the label or focus the checkbox and press Space to send the new boolean in `data.checked`.
+When the plugin supplies `checked`, it must render again with the new value to update the check mark.
+Page plugins should render the current value each time they receive `ui.ready`. Omit `checked` to let AntD manage
+the state for the lifetime of the mounted control. Set `disabled=True` to disable it. Omit `events` to skip notifications.
 
 Declare a switch as follows:
 
@@ -292,7 +307,7 @@ Save the following as `manifest.json`. The package ID and version together ident
 }
 ```
 
-In the [slot catalog](../../resources/webui/slots.json), `id` identifies a slot and `scopes` lists the scopes it accepts. The sidebar footer `application.sidebar.footer` uses `application`. The area above the composer `conversation.input.above` uses `session` and mounts in an existing conversation. `rootComponents` lists the allowed root components where applicable, `strictRoot` requires a listed root type, and `declarationOnly` marks a slot that receives declarations. See [S_17](../docs/specs/S_17_webui-component-props.md) for components and events.
+In the [slot catalog](../../resources/extensions_v2/webui/slots.json), `id` identifies a slot and `scopes` lists the scopes it accepts. The sidebar footer `application.sidebar.footer` uses `application`. The area above the composer `conversation.input.above` uses `session` and mounts in an existing conversation. `rootComponents` lists the allowed root components where applicable, `strictRoot` requires a listed root type, and `declarationOnly` marks a slot that receives declarations. See [S_17](../docs/specs/S_17_webui-component-props.md) for components and events.
 
 Use `location` to place menus and sections in `application.settings`. Only `kind: "item"` mounts a WebUI control. The item has `id: "density"`, so the `ui.ready` handler matches `{ viewId: "density" }`. Its `instanceKey` is `display-density`, which the handler can read through `ops.page.instanceKey`. See [S_18 settings locations](../docs/specs/S_18_settings-location.md).
 

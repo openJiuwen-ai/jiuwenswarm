@@ -1,6 +1,6 @@
 # WebUI 组件目录与渲染适配
 
-建档日期：2026-10-30。最近修订：2026-12-01。关联契约：[S_01 组件规则](../specs/S_01_components.md)。
+建档日期：2026-10-30。最近修订：2026-12-16。关联契约：[S_01 组件规则](../specs/S_01_components.md)。
 Props 统一规范建设：新增扩展 V2 的 [S_17 Props 权威规约](../../../../../../../../extensions_v2/docs/specs/S_17_webui-component-props.md)，作为插件侧、后端和前端共同遵循的属性定义；
 本次核对完整字段、嵌套结构、事件、默认值和功能影响，并将后续变更顺序写入仓库规则。
 实施及验证记录在本文件维护；属性清单只在 S_17 维护，现有规则代码继续负责执行，尚无自动生成链路。
@@ -10,7 +10,7 @@ Props 统一规范建设：新增扩展 V2 的 [S_17 Props 权威规约](../../.
 ## 背景与范围
 
 组件目录集中描述组件属性、事件数据和槽位规则，供校验器及其他消费者查询。
-目录包含 26 个组件（包括 `Avatar`、`FileTree`、`FilePreview`、`Dropdown`、`Icon`、`Form`、`Form.Item`、`MediaSurface`、`FileImport` 与 `ApplicationSurface`），并登记应用范围的 `application.entry`、`application.sidebar.footer`、`application.menu`、`application.menu.main`、`application.background`、`application.splash`、`application.appearance`、`application.presentation`、`task.function` 与 `task.function.main`，其余 9 个位置默认使用会话范围，设置槽位也允许显式应用范围。登记组件或槽位只表示可查询其规则，
+目录包含 27 个组件（包括 `Avatar`、`FileTree`、`FilePreview`、`Dropdown`、`Icon`、`Form`、`Form.Item`、`MediaSurface`、`FileImport` 与 `ApplicationSurface`），并登记应用范围的 `application.entry`、`application.sidebar.footer`、`application.menu`、`application.menu.main`、`application.background`、`application.splash`、`application.appearance`、`application.presentation`、`task.function` 与 `task.function.main`，其余 9 个位置默认使用会话范围，设置槽位也允许显式应用范围。登记组件或槽位只表示可查询其规则，
 实际显示仍取决于渲染器注册和页面挂载。
 
 ## 方案与取舍
@@ -423,3 +423,14 @@ WebUIBackgroundHost 在 WebUIAppRoot 中全窗口底层挂载该槽位。行为�
 - `npm run test:webui-components` 通过 479 项，含新增的片段变化保持同一 iframe、不重置加载态、工具栏隐藏片段用例；
   路径变化与 `srcDoc` 变化仍重建的原有用例保持通过。
 - `npx tsc -b` 通过。未运行格式化与静态检查；未在真实浏览器重验片段导航，由插件安装后手工确认。
+
+### 2026-12-15 Checkbox
+
+Web Client 构建时通过 `@webui-resources` 导入 [Checkbox 规则](../../../../../../../../resources/extensions_v2/webui/components/checkbox.json)，
+AgentServer 运行时从 Python 包读取同一份定义。[槽位目录](../../../../../../../../resources/extensions_v2/webui/slots.json) 同步迁入该资源目录，槽位定义保持不变。
+[适配器](../../renderer/adapters/webuiCheckbox/WebUICheckbox.tsx) 将可选标签和选中值交给 AntD，交互遵循 [S_01 C-35](../specs/S_01_components.md)。
+
+2026-12-16 验证了有无标签、受控重绘、未绑定、禁用、语言切换和事件数据校验。
+前端 `webui-contracts`、`webui-events`、`webui-components`、`webui-page-instances`、`webui-protocol`、
+`webui-runtime`、`webui-renderer` 七组测试共 910 项通过，
+Python WebUI 和插件包槽位测试共 713 项通过。Chrome 159 验证了点击与空格键操作，浏览器通过临时通道连接 Python WebUIRuntime，未经过 Gateway。

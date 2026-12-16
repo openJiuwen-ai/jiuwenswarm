@@ -3,7 +3,7 @@
 | 项目 | 约定 |
 | --- | --- |
 | 维护范围 | 插件侧声明、AgentServer / Gateway 后端校验、Web 前端校验与渲染 |
-| 最近修订 | 2026-12-09 |
+| 最近修订 | 2026-12-16 |
 | 适用协议 | `webui-tree`，`schema_version=1`；本文件修订不等于自动升级 wire 版本 |
 | 相关设计与验证记录 | [F_01 组件目录与渲染适配](../../../channels/web/frontend/src/features/webui/docs/features/F_01_antd-components.md) |
 | 相邻行为契约 | [S_01 组件运行与交互](../../../channels/web/frontend/src/features/webui/docs/specs/S_01_components.md) |
@@ -13,7 +13,7 @@ Ant Design 文档、示例插件、前后端规则表和已经安装的插件副
 后端负责最终拒绝非法输入，但“后端负责校验”不代表后端可以脱离本文件修改契约。
 
 当前字段表覆盖前端组件目录（包括 Icon、Form、Form.Item、MediaSurface、FileImport、ApplicationSurface）。
-AgentServer 支持其中的 21 个组件；Gateway 使用独立校验器，支持 Form / Form.Item、MediaSurface、FileImport、Button.form、
+AgentServer 支持其中的 22 个组件；Gateway 使用独立校验器，支持 Form / Form.Item、MediaSurface、FileImport、Button.form、
 Box 扩展布局、Input.autoComplete、Image.fit、Dropdown 富菜单及 ApplicationSurface，暂不支持独立 Icon 节点和 Dropdown.icon。
 Gateway 与 AgentServer 共同支持的属性使用相同名称和语义；宿主支持范围不同不代表可以恢复旧版 Button、Text 或 Avatar 属性。
 本文是人工维护的规范，当前没有从本文自动生成规则的能力。修改本文后，开发者或编码代理必须按第 7 章完成实现、调用方和验证同步；只改本文不代表运行行为已经改变。
@@ -692,6 +692,17 @@ desktop 页面可通过形态协议申请通用窗口过渡。宿主仅提供当
 该能力不增加组件 props，消息、生命周期与限制统一由上述形态协议定义。
 该组件不在 AgentServer 提供；既有 Iframe、MediaSurface 的接口不变。
 
+### 4.27 Checkbox（页内插件与 AgentServer）
+
+| 属性 | 类型 | 必填 | 默认值 | 说明 |
+| --- | --- | --- | --- | --- |
+| `label` | LocalizedText | 否 | — | 显示在复选框旁的文字，省略时只显示复选框 |
+| `checked` | boolean | 否 | — | 提供时由插件控制，省略时由 AntD 维护本次挂载的选中状态 |
+| `disabled` | boolean | 否 | — | 为 true 时禁用 |
+
+叶子节点。点击标签与操作复选框效果相同。受控时插件通过重绘更新选中状态，未绑定事件时仍可聚焦。
+不使用 Switch 的偏好存储。Gateway 插件本轮未接入。
+
 ## 5. 事件、状态与错误
 
 **P-05：事件名放在节点的 events，不是 props。** 只有下表列出的组件事件可以绑定；其余组件不得声明事件。
@@ -703,6 +714,7 @@ desktop 页面可通过形态协议申请通用窗口过渡。宿主仅提供当
 | Input | ui.click | value: string（必填） | 当前编辑值；readOnly 仍允许 click |
 | Input | ui.change | value: string、isComposing: boolean（均必填） | readOnly 禁止；maxLength 按 UTF-16 长度检查；组合输入期间标识为 true |
 | Input | ui.press_enter | value: string（必填） | readOnly 和输入法组合期间不派发 |
+| Checkbox | ui.change | checked: boolean（必填） | 仅用户操作且已绑定时发送新值，禁用、断连或重绘不发送 |
 | Switch | ui.click、ui.change | checked: boolean（必填） | loading / disabled 禁止；初始化不派发 |
 | Select | ui.select | value: OptionValue（必填） | 本次单个选项；普通模式不得选择禁用项；tags 允许非空新字符串 |
 | Select | ui.change | value: Selection（必填） | 整体选择；检查 mode、重复值和 maxCount；清为 null 需 allowClear；初始禁用值可保留但不能通过事件新增 |
@@ -767,6 +779,7 @@ desktop 页面可通过形态协议申请通用窗口过渡。宿主仅提供当
 | Text | basic.ts | webuiText：文案、语义色与排版 | 工作台文字、Token Weather、Tabs / Divider 内容 |
 | Button | basic.ts | webuiButton：标签、图标、链接、loading、点击 | 侧栏入口、任务入口、聊天头部、轮次用量与操作、登录 / 登出视图 |
 | Input | input.ts | webuiInput：编辑、输入法组合、Enter | 插件输入与参数编辑 |
+| Checkbox | [共享规则](../../../resources/extensions_v2/webui/components/checkbox.json) | webuiCheckbox：标签、选中状态与 change | 页内插件、AgentServer |
 | Switch | switch.ts | webuiSwitch：开关状态与 click / change | 插件设置与工作台切换 |
 | Select | select.ts | webuiSelect：选择、tags、搜索与清空 | 插件选项与整体选择更新 |
 | TreeSelect | treeSelect.ts | webuiTreeSelect：树形选择 / 勾选 | 分层选项、节点权限与展开 |
@@ -788,7 +801,7 @@ desktop 页面可通过形态协议申请通用窗口过渡。宿主仅提供当
 | FileImport | fileImport.ts | webuiFileImport：系统文件选择、经导入凭据上传、进度与错误提示 | 外观插件导入主题与恢复备份 |
 | ApplicationSurface | applicationSurface.ts | webuiApplicationSurface 与 presentation：原生形态入口、受控会话桥接与沙箱 | Gateway 应用形态插件、WebUI 域页内包 |
 
-上述规则文件均位于前端 catalog/components，适配器目录均位于 renderer/adapters。
+除 Checkbox 的共享规则外，上述规则文件均位于前端 catalog/components，适配器目录均位于 renderer/adapters。
 修改专用根组件 title、生命周期或布局时，要同时核对这些入口；修改某个普通文案字段不要求重写网关和所有宿主。
 
 ### 6.3 页面宿主与全部槽位
