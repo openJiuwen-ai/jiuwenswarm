@@ -742,6 +742,10 @@ experimental:
   comfyui_workflow_enabled: false
   task_full_duplex_enabled: false    # 在任务对话空输入框中显示全双工入口
   task_asr_enabled: false            # 默认关闭普通任务对话中的语音转写入口
+  team_session_control_enabled: false        # 集群模式会话控制：关闭时输入框“+”菜单不显示下列会话级选项
+  team_session_git_identity_enabled: false   # 会话控制子开关：显示「独立 Git 身份」
+  team_session_leader_harness_enabled: false # 会话控制子开关：显示「Leader 引擎」选择
+  team_session_hitt_enabled: true            # 会话控制子开关：显示「人类成员」
 
 # ============================================================
 # Agent / Code 调试链路追踪（Debug Trace）配置

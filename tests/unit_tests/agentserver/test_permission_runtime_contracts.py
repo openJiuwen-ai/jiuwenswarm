@@ -694,11 +694,11 @@ def _install_session_child(
             child._register_session_agent_task(str(session_id or "default"))
         return child
 
-    async def _evict_idle() -> None:
+    def _noop_eviction() -> None:
         return None
 
     monkeypatch.setattr(parent, "_get_or_create_session_adapter", _get_or_create)
-    monkeypatch.setattr(parent, "_evict_idle_session_adapters", _evict_idle)
+    monkeypatch.setattr(parent, "_schedule_idle_session_eviction", _noop_eviction)
     return lookups
 
 

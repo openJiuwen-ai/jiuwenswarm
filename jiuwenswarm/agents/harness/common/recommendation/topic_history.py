@@ -34,7 +34,7 @@ from jiuwenswarm.agents.harness.common.recommendation.topic_starter import (
     _read_user_memory,
     compute_interest_drift,
 )
-from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 from jiuwenswarm.server.runtime.session import (
     session_history as _session_history_module,
 )

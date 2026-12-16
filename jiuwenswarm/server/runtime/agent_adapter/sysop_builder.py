@@ -30,7 +30,7 @@ from jiuwenswarm.common.config import (
 from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
 from jiuwenswarm.common.paths import get_profile_data_dir
 from jiuwenswarm.common.projectless_workspace import ProjectlessTaskWorkspace, get_projectless_tasks_dir
-from jiuwenswarm.common.utils import (
+from jiuwenswarm.common.paths import (
     get_agent_root_dir,
     get_agent_sessions_dir,
     get_agent_teams_dir,
@@ -1132,9 +1132,10 @@ def create_sandbox_sysop_card(
                 else:
                     mounts.append({"host_path": str(source), "target": str(leaf), "options": [mode]})
                 consultation_mount = (str(source), str(leaf), mode)
-            # ADX uses a project-independent default when no explicit isolation ID is supplied.
+            # Use a project-derived default when no explicit isolation ID is supplied,
+            # so unrelated projects do not share the same ADX tool sandbox.
             custom_id = _entry_custom_id(
-                isolation_custom_id or "default",
+                isolation_custom_id or _sandbox_isolation_custom_id(project_dir),
                 project_dir,
                 consultation_mount=consultation_mount,
             )

@@ -40,6 +40,10 @@ from jiuwenswarm.common.external_cli_runtime import missing_external_cli_sdk_mod
 from jiuwenswarm.common.login_model_name import strip_login_model_suffix
 from jiuwenswarm.common.permission_mode import canonical_permission_facade, permission_profile
 from jiuwenswarm.common.runtime_platform import get_runtime_os
+from jiuwenswarm.common.team_session_control import (
+    TEAM_SESSION_CONTROL_DEFAULTS,
+    flatten_team_session_control_for_config_panel,
+)
 from jiuwenswarm.common.team_goal_config import leader_goal_enabled, resolve_leader_goal_update
 from jiuwenswarm.common.voice.config import (
     SPEECH_START_ENV, speech_start_settings, tts_panel_defaults, validate_speech_start_setting, validate_tts_update,
@@ -93,6 +97,7 @@ from jiuwenswarm.common.config import (
     update_team_organization_ui_in_config,
     update_acp_session_sidebar_enabled_in_config,
     update_comfyui_workflow_enabled_in_config,
+    update_team_session_control_in_config,
     update_task_asr_in_config,
     update_team_code_todo_reminder_disabled_in_config,
     update_team_goal_settings_in_config,
@@ -139,7 +144,7 @@ from jiuwenswarm.common.kv_cache_affinity_config import (
 from jiuwenswarm.common.config_panel.memory_config import (
     MEMORY_FIELDS, flatten_memory_config, parse_memory_updates, save_memory_updates,
 )
-from jiuwenswarm.common.utils import get_env_file
+from jiuwenswarm.common.paths import get_env_file
 from jiuwenswarm.common.version import get_runtime_version
 from jiuwenswarm.common.external_providers import ExternalProviderUnregistered, provider
 from jiuwenswarm.common.symphony_config import (
@@ -442,6 +447,7 @@ CONFIG_YAML_KEYS = frozenset({
     "team_organization_ui_enabled",
     "comfyui_workflow_enabled",
     "acp_session_sidebar_enabled",
+    *TEAM_SESSION_CONTROL_DEFAULTS,
     "task_asr_enabled",
     "topic_recommendation_enabled",
     "prompt_suggestion_enabled",
@@ -487,6 +493,7 @@ WEB_UI_YAML_KEYS = frozenset({
     "task_full_duplex_enabled",
     "team_organization_ui_enabled",
     "comfyui_workflow_enabled",
+    *TEAM_SESSION_CONTROL_DEFAULTS,
     "setup_guide_enabled",
     "design_generation_video_gen",
     "design_generation_visual_gen",
@@ -1890,6 +1897,8 @@ def apply_config_payload(
                 update_comfyui_workflow_enabled_in_config(parsed)
             elif param_key == "acp_session_sidebar_enabled":
                 update_acp_session_sidebar_enabled_in_config(parsed)
+            elif param_key in TEAM_SESSION_CONTROL_DEFAULTS:
+                update_team_session_control_in_config(param_key, parsed)
             elif param_key == "task_asr_enabled":
                 update_task_asr_in_config(parsed)
             elif param_key == "topic_recommendation_enabled":
@@ -2144,6 +2153,7 @@ async def config_get_handler(
         payload["acp_session_sidebar_enabled"] = (
             "true" if parse_config_bool(experimental_cfg.get("acp_session_sidebar_enabled")) else "false"
         )
+        payload.update(flatten_team_session_control_for_config_panel(raw))
         payload["progressive_tool_optimize"] = (
             "true" if raw.get("progressive_tool_optimize", False) else "false"
         )
@@ -2226,6 +2236,8 @@ async def config_get_handler(
         payload.setdefault("acp_session_sidebar_enabled", "false")
         payload.setdefault("progressive_tool_optimize", "false")
         payload.setdefault("task_asr_enabled", "false")
+        for key, default in TEAM_SESSION_CONTROL_DEFAULTS.items():
+            payload.setdefault(key, "true" if default else "false")
         for key, (_, value_type, default) in {
             **SYMPHONY_CONFIG_SPECS,
             **SKILL_RETRIEVAL_CONFIG_SPECS,

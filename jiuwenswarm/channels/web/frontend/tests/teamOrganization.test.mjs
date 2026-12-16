@@ -1830,6 +1830,35 @@ test('late snapshots cannot overwrite the newly selected Team', async () => {
   );
 });
 
+test('periodic refresh keeps the empty organization message mounted until an organization is bound', async (t) => {
+  const interval = t.mock.method(globalThis, 'setInterval', () => undefined);
+  const emptySnapshot = { organization: null, tasks: [] };
+  let resolveSnapshot;
+  await withOrganizationPanel(
+    (method) => {
+      if (method === 'team.list') return ownerList;
+      if (method === 'agent_groups.list') return { agentGroups: [] };
+      return new Promise((resolve) => { resolveSnapshot = resolve; });
+    },
+    async ({ calls }) => {
+      const refresh = interval.mock.calls.findLast(({ arguments: args }) => args[1] === 10_000).arguments[0];
+      const emptyMessage = () => document.querySelector('[data-testid="team-area-org-info-empty"]');
+      await act(async () => resolveSnapshot(emptySnapshot));
+      const initial = emptyMessage();
+      assert.ok(initial);
+      await act(async () => refresh());
+      assert.equal(calls.filter(call => call.method === 'org.snapshot').length, 2);
+      assert.ok(emptyMessage() === initial, 'Keep the empty message visible while polling');
+      await act(async () => resolveSnapshot(emptySnapshot));
+      assert.ok(emptyMessage() === initial, 'An empty response should preserve the same message');
+      await act(async () => refresh());
+      await act(async () => resolveSnapshot(boundSnapshot));
+      assert.ok(!emptyMessage());
+      assert.ok(document.querySelector('[data-testid="team-area-org-info-details"]'));
+    },
+  );
+});
+
 test('periodic refresh is deduplicated while pending and timers are removed when disabled', async () => {
   const originalInterval = globalThis.setInterval;
   const originalClearInterval = globalThis.clearInterval;

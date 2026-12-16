@@ -16,7 +16,7 @@ RenderNode(
 ```
 
 这只声明视图与动作，组件是否能显示取决于宿主是否已接入对应渲染器。
-插件端校验支持 21 种目录组件（含 `Avatar`、`FileTree`、`FilePreview`、`Dropdown` 与 `Icon`）。
+插件端校验支持 22 种目录组件（含 `Avatar`、`FileTree`、`FilePreview`、`Dropdown` 与 `Icon`）。
 组件字段见上述权威规约；运行和交互约束见 [组件规约](../../channels/web/frontend/src/features/webui/docs/specs/S_01_components.md)。
 
 无边框的文字按钮使用 `type="text"`，hover 背景由宿主主题统一提供。Button、Dropdown 与 Icon 共用约 100 个 Lucide 图标及兼容别名 `refresh`，
@@ -79,6 +79,20 @@ disabled、readOnly 或断连时不发送 Enter，每次有效提交独立发送
 
 需要响应输入框点击时可绑定 `"ui.click": {"id": "city.inspect"}`，Handler 收到当前编辑值 `{value}`。
 只读输入仍允许点击；禁用或断连时不发送，未绑定 click 时只保留输入框的默认点击行为。
+
+页内插件和 AgentServer 插件都能使用 Checkbox。省略 `label` 时只显示复选框。下面是带文字的 AgentServer 示例。
+
+```python
+RenderNode(
+    "Checkbox",
+    {"label": {"zh": "选项", "en": "Option"}, "checked": False},
+    events={"ui.change": {"id": "option.change"}},
+)
+```
+
+点击“选项”或聚焦后按空格，插件会收到 `data.checked`。传了 `checked` 时，插件用新值重绘才会改变勾选状态。
+页内插件再次收到 `ui.ready` 时也应使用当前值。省略 `checked` 时由 AntD 在本次挂载期间管理勾选。
+可用 `disabled=True` 禁用。无需接收变化时省略整个 `events` 字段。
 
 开关可声明为：
 
@@ -305,7 +319,7 @@ webui-quickstart/
 }
 ```
 
-[槽位目录](../../resources/webui/slots.json)以 `id` 标识槽位，`scopes` 给出该槽位允许的作用范围。侧栏底部的 `application.sidebar.footer` 使用 `application`，输入区上方的 `conversation.input.above` 使用 `session`，进入已有会话才会挂载。目录里的 `rootComponents` 描述可用的根组件，`strictRoot` 表示必须使用列出的类型，`declarationOnly` 表示该槽位接收声明。组件与事件详见 [S_17](../docs/specs/S_17_webui-component-props.md)。
+[槽位目录](../../resources/extensions_v2/webui/slots.json)以 `id` 标识槽位，`scopes` 给出该槽位允许的作用范围。侧栏底部的 `application.sidebar.footer` 使用 `application`，输入区上方的 `conversation.input.above` 使用 `session`，进入已有会话才会挂载。目录里的 `rootComponents` 描述可用的根组件，`strictRoot` 表示必须使用列出的类型，`declarationOnly` 表示该槽位接收声明。组件与事件详见 [S_17](../docs/specs/S_17_webui-component-props.md)。
 
 `application.settings` 的菜单和分组通过 `location` 组织，`kind: "item"` 才会挂载 WebUI 控件。设置项的 `id` 是 `density`，所以 `ui.ready` 的匹配条件写 `{ viewId: "density" }`。它的 `instanceKey` 是 `display-density`，可以在 Handler 里通过 `ops.page.instanceKey` 读取。见 [S_18 设置位置](../docs/specs/S_18_settings-location.md)。
 

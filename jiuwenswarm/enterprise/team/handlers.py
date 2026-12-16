@@ -21,7 +21,7 @@ from jiuwenswarm.common.request_identity import (
     web_routing_identity,
 )
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
-from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 from jiuwenswarm.server.context import RequestContext
 from jiuwenswarm.server.handlers.team import _server_global
 from jiuwenswarm.enterprise.team.control_store import (

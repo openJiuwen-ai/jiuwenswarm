@@ -2,7 +2,6 @@
 
 """Consolidated regression tests (merged from 2 small test modules)."""
 
-from jiuwenswarm.common import projectless_workspace, utils
 from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 import asyncio
 import json
@@ -16,6 +15,8 @@ from jiuwenswarm.server.front.protocol import parse_raw_message
 from jiuwenswarm.server.front.router import MethodRouter, is_control_method
 from jiuwenswarm.server.http_invoke import _request_tenant_scope
 from jiuwenswarm.server.lifecycle import Readiness
+from jiuwenswarm.common import paths
+from jiuwenswarm.common import projectless_workspace
 
 
 # --- from test_enterprise_projectless_workspace.py ---
@@ -24,13 +25,13 @@ def test_enterprise_task_roots_are_tenant_scoped_and_stable(tmp_path, monkeypatc
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
     monkeypatch.delenv("JIUWENSWARM_TASKS_DIR", raising=False)
     monkeypatch.delenv("JIUWENSWARM_TASK_REGISTRY_DIR", raising=False)
-    monkeypatch.setattr(utils, "get_user_workspace_dir", lambda: tmp_path)
+    monkeypatch.setattr(paths, "get_user_workspace_dir", lambda: tmp_path)
     with TenantContext.scoped("group::bot::admin"):
         admin = projectless_workspace.get_projectless_task_workspace("same-session")
-        assert admin.root_dir.is_relative_to(utils.get_default_project_workspace_dir())
+        assert admin.root_dir.is_relative_to(paths.get_default_project_workspace_dir())
     with TenantContext.scoped("group::bot::user1"):
         user = projectless_workspace.get_projectless_task_workspace("same-session")
-        assert user.root_dir.is_relative_to(utils.get_default_project_workspace_dir())
+        assert user.root_dir.is_relative_to(paths.get_default_project_workspace_dir())
         assert user == projectless_workspace.get_projectless_task_workspace("same-session")
     with TenantContext.scoped("group::bot::admin"):
         assert admin == projectless_workspace.get_projectless_task_workspace("same-session")

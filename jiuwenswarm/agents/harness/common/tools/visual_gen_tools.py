@@ -41,7 +41,7 @@ from openjiuwen.core.foundation.tool import tool
 
 from jiuwenswarm.agents.harness.common.tools import gen_toolkits
 from jiuwenswarm.agents.harness.common.tools.ssl_config import get_requests_verify
-from jiuwenswarm.common.utils import get_agent_workspace_dir
+from jiuwenswarm.common.paths import get_agent_workspace_dir
 
 logger = logging.getLogger(__name__)
 

@@ -44,12 +44,12 @@ from jiuwenswarm.common.model_config_validation import (
 from jiuwenswarm.common.observability_config import migrate_legacy_observability_config
 from jiuwenswarm.common.security.base_crypto import get_crypto_provider
 from jiuwenswarm.common.runtime_model_config import apply_runtime_model_config
-from jiuwenswarm.common.utils import (
+from jiuwenswarm.common.paths import (
     get_config_dir,
     get_config_file,
     get_gateway_config_file,
-    refresh_external_cli_state_sidecar,
 )
+from jiuwenswarm.common.utils import refresh_external_cli_state_sidecar
 
 logger = logging.getLogger(__name__)
 
@@ -1550,6 +1550,24 @@ def update_acp_session_sidebar_enabled_in_config(enabled: bool) -> None:
         return data
 
     update_config(mutate)
+
+
+def update_team_session_control_in_config(key: str, enabled: bool) -> None:
+    """Persist one session control switch under ``experimental``.
+
+    Args:
+        key: A key of ``TEAM_SESSION_CONTROL_DEFAULTS``.
+        enabled: New switch value.
+    """
+    from jiuwenswarm.common.team_session_control import TEAM_SESSION_CONTROL_DEFAULTS
+
+    if key not in TEAM_SESSION_CONTROL_DEFAULTS:
+        raise ValueError(f"Unknown team session control key: {key}")
+    data = load_yaml_round_trip(CONFIG_YAML_PATH)
+    if "experimental" not in data or data["experimental"] is None:
+        data["experimental"] = {}
+    data["experimental"][key] = bool(enabled)
+    dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
 
 def update_comfyui_workflow_enabled_in_config(enabled: bool) -> None:

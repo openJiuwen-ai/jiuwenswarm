@@ -9,7 +9,7 @@ from jiuwenswarm.extensions_v2.webui.constants import SLOT_SPECS
 
 _FRONTEND_SLOTS = (
     Path(__file__).resolve().parents[4]
-    / "jiuwenswarm/resources/webui/slots.json"
+    / "jiuwenswarm/resources/extensions_v2/webui/slots.json"
 )
 
 # Gateway-only slots are declared by the same frontend catalog but have no

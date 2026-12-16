@@ -683,8 +683,6 @@ async def cancel_request(
             project_dir=project_dir,
             sub_mode=sub_mode,
         )
-    elif agent is None:
-        agent = None
 
     if agent is None:
         agent = agent_manager.get_agent_nowait(

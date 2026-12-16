@@ -57,8 +57,7 @@ body {
   margin: 0;
   color: var(--text);
   background: transparent;
-  font: 400 14px/1.55 "Microsoft YaHei", "PingFang SC", "Segoe UI", sans-serif;
-  letter-spacing: -0.02em;
+  font: 400 14px/1.55 system-ui, "Microsoft YaHei", "PingFang SC", "Segoe UI", sans-serif;
 }
 main {
   width: min(920px, calc(100vw - 32px));

@@ -88,7 +88,7 @@ def _execution(trace_id):
 
 @pytest.fixture
 def environment(tmp_path, monkeypatch, isolated_discovery_config):
-    from jiuwenswarm.common.utils import get_agent_workspace_dir
+    from jiuwenswarm.common.paths import get_agent_workspace_dir
 
     isolated_discovery_config["symphony"]["orchestration"]["experience"]["enabled"] = True
     monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(tmp_path / "data"))
@@ -984,7 +984,7 @@ async def test_install_with_missing_candidate_store_and_unreadable_evidence_requ
 
 
 def _personal_evidence_scope(session_id, user_id, scope, source_refs):
-    from jiuwenswarm.common.utils import get_agent_workspace_dir
+    from jiuwenswarm.common.paths import get_agent_workspace_dir
 
     return CandidateEvidenceScope.resolve(
         session_id, user_id, scope, source_refs,
@@ -1220,7 +1220,7 @@ def test_local_scope_never_broadens_enterprise_or_agentos(local_web_sessions, mo
 
 @pytest.mark.parametrize("root_function", ["get_agent_root_dir", "get_agent_sessions_dir"])
 def test_local_scope_rejects_nonpersonal_host_root(local_web_sessions, monkeypatch, tmp_path, root_function):
-    monkeypatch.setattr(f"jiuwenswarm.common.utils.{root_function}", lambda tenant_key=None: tmp_path / "tenant-root")
+    monkeypatch.setattr(f"jiuwenswarm.common.paths.{root_function}", lambda tenant_key=None: tmp_path / "tenant-root")
     assert _personal_evidence_scope("local-a", "", "current_user", None).scope == "current_session"
 
 
@@ -1261,7 +1261,7 @@ def test_existing_scope_keys_keep_their_original_serialization(user_id, scope):
 
 
 def test_local_scope_rejects_external_or_symlinked_flow(local_web_sessions, tmp_path):
-    from jiuwenswarm.common.utils import get_agent_workspace_dir
+    from jiuwenswarm.common.paths import get_agent_workspace_dir
 
     external = tmp_path / "shared-flow"
     external.mkdir()
@@ -1276,7 +1276,10 @@ def test_local_scope_rejects_external_or_symlinked_flow(local_web_sessions, tmp_
 
 @pytest.mark.parametrize("partition,allowed", [("", True), ("domain", False), ("infra", False)])
 def test_local_scope_uses_only_managed_partition(local_web_sessions, partition, allowed):
-    from jiuwenswarm.common.utils import get_agent_workspace_dir, get_user_workspace_dir
+    from jiuwenswarm.common.paths import (
+        get_agent_workspace_dir,
+        get_user_workspace_dir,
+    )
 
     if partition:
         # 非托管分区：任意置于数据根下的同名路径都不得视为托管流

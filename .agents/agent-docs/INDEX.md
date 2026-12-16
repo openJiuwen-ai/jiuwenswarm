@@ -22,6 +22,7 @@ generated: true
 | [agent-gateway/channel_manager/web](#module-agent-gateway-channel_manager-web) |
 | [agent-gateway/extensions/runtime_management_extension](#module-agent-gateway-extensions-runtime_management_extension) |
 | [agent-runtime/applications/manager/identity_center](#module-agent-runtime-applications-manager-identity_center) |
+| [agent-server](#module-agent-server) |
 | [agent_gateway/channel_manager/im_platforms/xiaoyi](#module-agent_gateway-channel_manager-im_platforms-xiaoyi) |
 | [agent_gateway/channel_manager/web](#module-agent_gateway-channel_manager-web) |
 | [agent_gateway/common](#module-agent_gateway-common) |
@@ -145,6 +146,7 @@ generated: true
 | [jiuwenswarm/server/runtime/commands](#module-jiuwenswarm-server-runtime-commands) |
 | [jiuwenswarm/server/runtime/design](#module-jiuwenswarm-server-runtime-design) |
 | [jiuwenswarm/server/runtime/designer](#module-jiuwenswarm-server-runtime-designer) |
+| [jiuwenswarm/server/runtime/designer/handlers](#module-jiuwenswarm-server-runtime-designer-handlers) |
 | [jiuwenswarm/server/runtime/gateway_adapter](#module-jiuwenswarm-server-runtime-gateway_adapter) |
 | [jiuwenswarm/server/runtime/marketplace](#module-jiuwenswarm-server-runtime-marketplace) |
 | [jiuwenswarm/server/runtime/mcp](#module-jiuwenswarm-server-runtime-mcp) |
@@ -160,6 +162,7 @@ generated: true
 | [server/runtime/agent_adapter](#module-server-runtime-agent_adapter) |
 | [server/runtime/mcp](#module-server-runtime-mcp) |
 | [server/runtime/session](#module-server-runtime-session) |
+| [session-management](#module-session-management) |
 | [tests](#module-tests) |
 | [tests/fixtures/ttse_plugin](#module-tests-fixtures-ttse_plugin) |
 | [tests/unit_tests/agentserver](#module-tests-unit_tests-agentserver) |
@@ -235,6 +238,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261203_1441_federation-session-expiry](features/F_20261203_1441_federation-session-expiry.md) | F | 企业用户登录授权到期与静默续期 | u010240195 | 无独立 D：需求方直接确认了续期默认值、退出条件和登录页提示的交互。 |
+
+<a id="module-agent-server"></a>
+
+## agent-server
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261215_1039_team-observer-round-state](bugfix/jiuwenswarm/server/runtime/session/B_20261215_1039_team-observer-round-state.md) | B | 集群首轮挂流提前置闲与后续轮次恢复漏提交 | douran | [D-20261207-1057-session-execution-state-boundaries](designs/active/D-20261207-1057-session-execution-state-boundaries/design.md) |
 
 <a id="module-agent_gateway-channel_manager-im_platforms-xiaoyi"></a>
 
@@ -719,6 +730,7 @@ generated: true
 | [B_20261208_1105_mcp-unbind-confirm-wording](bugfix/jiuwenswarm/channels/web/B_20261208_1105_mcp-unbind-confirm-wording.md) | B | 自定义连接器解绑确认弹窗飞行中翻成卸载文案修复 | yuhaiquan | 无独立 D：沿用 2026-08-19 按钮矩阵既定语义（解绑=disconnect 可重连、断联态卸载=delete_custom 不可逆），仅修弹窗语义来源，无独立 D。 |
 | [B_20261208_2038_user-backend-proxy-link-binding](bugfix/jiuwenswarm/B_20261208_2038_user-backend-proxy-link-binding.md) | B | 企业版 user-backend 合入原样转发后转发请求报 NameError | yechenzhen | 无独立 D：两个已合入的改动在同一个函数上的合并缺陷，没有独立设计；原样转发的设计见 F_20261205_1817_user-backend-passthrough。 |
 | [B_20261211_1843_webui-single-startup-splash](bugfix/jiuwenswarm/channels/web/frontend/B_20261211_1843_webui-single-startup-splash.md) | B | WebUI 开场先于工作台配置，单次启动只选一个动画 | xiaoyao42 | 无独立 D：依据明确的网页开场时序和优先级要求修复，沿用现有清单与插件宿主，无独立设计。 |
+| [B_20261204_0130_artifact-download-keyboard](bugfix/jiuwenswarm/channels/web/B_20261204_0130_artifact-download-keyboard.md) | B | 产物列表下载按钮的键盘操作触发预览 | taozhenyu | 无独立 D：修复产物行的事件处理范围，沿用原生按钮动作和现有预览、下载流程。 |
 | [S_03_memory-portal](specs/jiuwenswarm/server/runtime/S_03_memory-portal.md) | S | 记忆 Portal 页面开关契约 | Wang Tao | — |
 
 <a id="module-jiuwenswarm-channels-web-frontend"></a>
@@ -1002,6 +1014,8 @@ generated: true
 |---|---|---|---|---|
 | [F_20261209_1537_design-dead-code-cleanup](features/F_20261209_1537_design-dead-code-cleanup.md) | F | Design 废弃编排、旧入口与状态通信清理 | 一个不留意 | 无独立 D：用户明确授权分析、迭代清理 Design 死代码并推送分支；沿用现有运行契约，无独立设计。 |
 | [B_20261210_1507_compose-audio-edges](bugfix/jiuwenswarm/server/runtime/designer/B_20261210_1507_compose-audio-edges.md) | B | 修复断开音乐连线后成片仍混入 BGM | 一个不留意 | 无独立 D：用户明确要求以当前连边作为所有音乐来源参与成片的唯一拓扑依据，直接修复 Issue 8081，无独立设计。 |
+| [B_20261214_1545_bgm-fallback-warning](bugfix/jiuwenswarm/server/runtime/design/B_20261214_1545_bgm-fallback-warning.md) | B | BGM 生成失败后画布静默无提示，run 仍报 completed | BarakeelFanseuKamhoua | .agents/agent-docs/specs/jiuwenswarm/server/runtime/designer/S_01_compose-audio-edges.md（非本仓或待定位） |
+| [B_20261215_1021_design-audio-preview-rerun-playback](bugfix/jiuwenswarm/channels/web/frontend/B_20261215_1021_design-audio-preview-rerun-playback.md) | B | 设计模式音频预览：重跑换源时丢失播放点击或误恢复播放 | BarakeelFanseuKamhoua | 无独立 D：只调整媒体节点缓存键状态机和音频预览播放意图的清理时机，不改动画布布局、节点生成链路和互斥播放仲裁。 |
 | [S_01_compose-audio-edges](specs/jiuwenswarm/server/runtime/designer/S_01_compose-audio-edges.md) | S | 成片音频输入的连边契约 | 一个不留意 | — |
 | [B_20261214_0918_designer-mention-scroll](bugfix/jiuwenswarm/channels/web/frontend/B_20261214_0918_designer-mention-scroll.md) | B | 设计模式使用方向键时保持高亮素材可见 | xiaoxd16 | 无独立 D：恢复现有键盘选择的可见性，沿用素材过滤、排序、数量上限和插入规则。 |
 
@@ -1752,6 +1766,7 @@ generated: true
 | [B_20261209_0843_revert-panel-and-request-errors](bugfix/jiuwenswarm/channels/web/frontend/B_20261209_0843_revert-panel-and-request-errors.md) | B | 撤销面板的取消与入口、标点和原因的语言、请求错误码 | Song Haoran | D-20261129-1937-tool-undo（非本仓或待定位） |
 | [B_20261209_0947_revert-action-text-in-page-language](bugfix/jiuwenswarm/server/runtime/B_20261209_0947_revert-action-text-in-page-language.md) | B | 中文页面的撤销单和结果里动作说明、结果消息仍是英文 | Song Haoran | D-20261129-1937-tool-undo（非本仓或待定位） |
 | [B_20261209_1031_revert-reason-list](bugfix/jiuwenswarm/server/runtime/B_20261209_1031_revert-reason-list.md) | B | 中文页面里含分号的撤销原因仍显示英文 | Song Haoran | D-20261129-1937-tool-undo（非本仓或待定位） |
+| [B_20261210_2036_portal-local-operator-session](bugfix/jiuwenswarm/server/runtime/B_20261210_2036_portal-local-operator-session.md) | B | 个人版 Local Portal 未签发本机 Operator 会话 | xwh | 无独立 D：无独立 D；修复个人版 Local 连接未按现有 Portal 契约签发本机 Operator 会话的局部缺陷。 |
 | [B_20261215_1436_agent-group-connector-install](bugfix/jiuwenswarm/server/runtime/B_20261215_1436_agent-group-connector-install.md) | B | 专家团成员缺少连接器时导入仍显示已安装 | weichenhao | 无独立 D：依据 GitCode 8164 号工单修复既有导入与安装流程。 |
 | [S_01_plugin-marketplace](specs/jiuwenswarm/server/runtime/S_01_plugin-marketplace.md) | S | 插件市场列表归属与操作契约 | lizhiyuan | — |
 | [S_01_ptc-runtime-contract](specs/jiuwenswarm/agents/harness/ptc/S_01_ptc-runtime-contract.md) | S | PTC 模式主进程内嵌 V8 运行时、工具面与双通道历史契约 | yangzequ | — |
@@ -1865,6 +1880,7 @@ generated: true
 |---|---|---|---|---|
 | [F_20261209_1537_design-dead-code-cleanup](features/F_20261209_1537_design-dead-code-cleanup.md) | F | Design 废弃编排、旧入口与状态通信清理 | 一个不留意 | 无独立 D：用户明确授权分析、迭代清理 Design 死代码并推送分支；沿用现有运行契约，无独立设计。 |
 | [B_20261202_1755_canvas-runtime-push](bugfix/jiuwenswarm/server/runtime/design/B_20261202_1755_canvas-runtime-push.md) | B | 建图成功后画布没有收到图和执行进度 | Huang, Zeyu | 无独立 D：沿用 Worker 已安装的运行时推送接口和既有画布事件协议。 |
+| [B_20261214_1545_bgm-fallback-warning](bugfix/jiuwenswarm/server/runtime/design/B_20261214_1545_bgm-fallback-warning.md) | B | BGM 生成失败后画布静默无提示，run 仍报 completed | BarakeelFanseuKamhoua | .agents/agent-docs/specs/jiuwenswarm/server/runtime/designer/S_01_compose-audio-edges.md（非本仓或待定位） |
 
 <a id="module-jiuwenswarm-server-runtime-designer"></a>
 
@@ -1876,8 +1892,17 @@ generated: true
 | [B_20261130_1156_design-mode-user-reference](bugfix/jiuwenswarm/server/runtime/B_20261130_1156_design-mode-user-reference.md) | B | 设计模式下的用户参考图问题记录 | Huang, Zeyu | 无独立 D：按接手讨论沿用统一工作流，修复新建项目的参考图绑定、无人镜头、首帧及拒图错误处理。 |
 | [B_20261202_1753_plan-validation-retry](bugfix/jiuwenswarm/server/runtime/designer/B_20261202_1753_plan-validation-retry.md) | B | 建图最终校验遇到残缺 JSON 后直接结束 | Huang, Zeyu | 无独立 D：沿用建图校验与模型调用的既有契约。 |
 | [B_20261210_1507_compose-audio-edges](bugfix/jiuwenswarm/server/runtime/designer/B_20261210_1507_compose-audio-edges.md) | B | 修复断开音乐连线后成片仍混入 BGM | 一个不留意 | 无独立 D：用户明确要求以当前连边作为所有音乐来源参与成片的唯一拓扑依据，直接修复 Issue 8081，无独立设计。 |
+| [B_20261215_1150_audio-output-label-node-name](bugfix/jiuwenswarm/server/runtime/designer/B_20261215_1150_audio-output-label-node-name.md) | B | 设计模式 BGM 节点在画布与素材库中的名称不一致 | BarakeelFanseuKamhoua | 无独立 D：只把音频产出的 output_ref.label 对齐为画布节点名，并保持按 uri 文件名识别占位/用户参考的既有语义，无独立设计文档。 |
 | [S_01_compose-audio-edges](specs/jiuwenswarm/server/runtime/designer/S_01_compose-audio-edges.md) | S | 成片音频输入的连边契约 | 一个不留意 | — |
 | [S_03_design-mode-reference-binding](specs/jiuwenswarm/server/runtime/S_03_design-mode-reference-binding.md) | S | 设计模式下的参考图绑定 | Huang, Zeyu | — |
+
+<a id="module-jiuwenswarm-server-runtime-designer-handlers"></a>
+
+## jiuwenswarm/server/runtime/designer/handlers
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261214_1545_bgm-fallback-warning](bugfix/jiuwenswarm/server/runtime/design/B_20261214_1545_bgm-fallback-warning.md) | B | BGM 生成失败后画布静默无提示，run 仍报 completed | BarakeelFanseuKamhoua | .agents/agent-docs/specs/jiuwenswarm/server/runtime/designer/S_01_compose-audio-edges.md（非本仓或待定位） |
 
 <a id="module-jiuwenswarm-server-runtime-gateway_adapter"></a>
 
@@ -2080,6 +2105,8 @@ generated: true
 | [B_20261130_2035_native-image-input-sdk-context](bugfix/jiuwenswarm/server/runtime/agent_adapter/B_20261130_2035_native-image-input-sdk-context.md) | B | 原生图片输入在 SDK 常驻任务交接时丢失 | 刘瑜 | 无独立 D：恢复已有原生图片输入契约，使用当前 SDK 的公开 RunContext 传递本轮资源，不新增配置、协议或独立设计。 |
 | [B_20261202_1713_frozen-management-adapter-imports](bugfix/scripts/B_20261202_1713_frozen-management-adapter-imports.md) | B | 修复冻结包缺失按模块名加载的管理适配器 | jackma547 | 无独立 D：打包配置遗漏动态导入模块的缺陷修复，沿用既有 hidden imports 契约，无独立设计文档。 |
 | [B_20261203_1908_frozen-python-script-import](bugfix/jiuwenswarm/channels/desktop/B_20261203_1908_frozen-python-script-import.md) | B | 桌面 EXE 启动 Python 脚本时恢复同目录导入 | kdgmpw | 无独立 D：局部修复使现有冻结脚本执行入口沿用 Python 的脚本目录搜索行为。 |
+| [B_20261215_1230_electron-locked-dependencies](bugfix/scripts/B_20261215_1230_electron-locked-dependencies.md) | B | 修复 Windows Electron 打包重复刷新 JiuwenMemory 导致的依赖校验失败 | XinchenZzz | 无独立 D：恢复既有锁文件约束，沿用外层依赖准备和冻结产物校验流程。 |
+| [B_20261216_1327_memory-client-mcp-bundle](bugfix/scripts/B_20261216_1327_memory-client-mcp-bundle.md) | B | 修复桌面包遗漏第三方 Agent 记忆 MCP 桥接模块 | y00841611 | 无独立 D：修复既有 Local MCP 接入及发布验证，不改变公共接口或自动接管已有记忆服务。 |
 | [S_02_web-retrieval](specs/jiuwenswarm/server/runtime/agent_adapter/S_02_web-retrieval.md) | S | SDK Web 检索接入与免费来源配置 | ShowHsiang | — |
 
 <a id="module-server-runtime-agent_adapter"></a>
@@ -2105,6 +2132,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [SDD-0030](designs/proposals/SDD-0030-session-default-equipment/design.md) | D | 全局默认装备（Default Equipment）：新会话自动挂载默认扩展/连接器 | StoneChan_ | — |
+
+<a id="module-session-management"></a>
+
+## session-management
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261215_1039_team-observer-round-state](bugfix/jiuwenswarm/server/runtime/session/B_20261215_1039_team-observer-round-state.md) | B | 集群首轮挂流提前置闲与后续轮次恢复漏提交 | douran | [D-20261207-1057-session-execution-state-boundaries](designs/active/D-20261207-1057-session-execution-state-boundaries/design.md) |
 
 <a id="module-tests"></a>
 
@@ -2247,6 +2282,7 @@ generated: true
 | `agent-runtime/agent-harness/agent-plugin-runtime`（文档级关联） | `jiuwenswarm/agents/harness/common/plugins/rail_manager.py`（files）<br>`tests/unit_tests/test_rail_manager_session_scope.py`（files）<br>`jiuwenswarm/agents/harness/common/plugins`（历史模块声明） | [B_20261204_1820_rail-extensions-config-atomic-write](bugfix/jiuwenswarm/agents/harness/common/plugins/B_20261204_1820_rail-extensions-config-atomic-write.md) | B | Rail 扩展配置单条损坏清空整表且写入非原子 | openjiuwen_ai | 无独立 D：局部修复沿用仓库既有的唯一临时文件 + os.replace 原子写约定，并把加载改为逐条容错，无独立设计。 |
 | <a id="module-jiuwenswarm-agents-harness-common-prompt"></a>`agent-runtime/agent-harness`（历史登记映射） | `jiuwenswarm/agents/harness/common/prompt/prompt_builder.py`（files）<br>`tests/unit_tests/agents/harness/common/prompt/test_output_language_rules.py`（files）<br>`jiuwenswarm/agents/harness/common/prompt`（历史模块声明） | [B_20261128_1501_thinking-language-match-content](bugfix/jiuwenswarm/agents/harness/common/prompt/B_20261128_1501_thinking-language-match-content.md) | B | 思考过程语言不跟随 match / 输出语言规则 | whds5279 | 无独立 D：无独立 D；对既有 preferred_response_language（en/zh/match）输出语言契约的小范围补强，使可见思考叙述与最终回复同语。 |
 | `agent-runtime/agent-harness`（历史登记映射） | `jiuwenswarm/agents/harness/common/prompt/user_prompt_builder.py`（files）<br>`tests/unit_tests/agents/harness/common/prompt/test_user_origin_after_compaction.py`（files）<br>`jiuwenswarm/agents/harness/common/prompt`（历史模块声明） | [B_20261214_1944_user-origin-after-compaction](bugfix/jiuwenswarm/agents/harness/common/prompt/B_20261214_1944_user-origin-after-compaction.md) | B | 修复压缩后用户来源附件被清除 | yanzhijun | 无独立 D：沿用现行模型请求中的用户消息契约。本次修复压缩窗口中的消息识别。 |
+| <a id="module-agent-harness"></a>`agent-runtime/agent-harness` | `jiuwenswarm/agents/harness/common/prompt/user_prompt_builder.py`（files）<br>`tests/unit_tests/agents/harness/test_native_image_run_context.py`（files） | [B_20261215_2007_remote-image-reference](bugfix/jiuwenswarm/agents/harness/common/prompt/B_20261215_2007_remote-image-reference.md) | B | 保留用户消息中的远程图片引用 | zhongxiaotian | 无独立 D：恢复既有图片引用的可见性，沿用 Work 和 Code 的消息投影契约。 |
 | `agent-runtime/agent-harness/tool-discovery`（历史登记映射）<br>`channel-access/web-channel/web-ui`（历史登记映射） | `jiuwenswarm/agents/harness/common/rails/stream_event_rail.py`（files）<br>`jiuwenswarm/agents/harness/common/memory/jiuwen_rail_builder.py`（files）<br>`jiuwenswarm/channels/web/frontend/src/features/tool-events/toolEventNormalizer.ts`（files）<br>`jiuwenswarm/agents/harness/common/rails`（历史模块声明）<br>`jiuwenswarm/channels/web/frontend`（历史模块声明） | [B_20261117_2001_deferred-memory-failure](bugfix/jiuwenswarm/agents/harness/common/rails/B_20261117_2001_deferred-memory-failure.md) | B | 延迟调用记忆工具时传播失败状态 | ToNy_St4rk | 无独立 D：修复 Issue 6151 和 7320 中已有工具结果契约的状态传播，无独立设计。 |
 | <a id="module-jiuwenswarm-agents-swarm"></a>`agent-runtime/agent-harness/tool-discovery`（历史登记映射）<br>`agent-runtime/agent-harness/team-agent`（历史登记映射）<br>`agent-runtime`（历史登记映射）<br>`agent-server/enterprise/enterprise-policy`（文档级补充关联） | `jiuwenswarm/agents/harness/common/rails/interrupt/interrupt_helpers.py`（files）<br>`jiuwenswarm/agents/swarm/providers/code_rails.py`（files）<br>`jiuwenswarm/server/runtime/agent_adapter/interface_deep.py`（files）<br>`docs/zh/A4P预授权.md`（files）<br>`docs/en/A4P-Preauthorization.md`（files）<br>`tests/unit_tests/agentserver/test_a4p_cron_permission.py`（files）<br>`tests/unit_tests/agentserver/test_a4p_cron_rail_registration.py`（files）<br>`tests/unit_tests/agentserver/test_cron_skip_permission_interrupt_rail.py`（files）<br>`jiuwenswarm/agents/harness/common/rails`（历史模块声明）<br>`jiuwenswarm/agents/swarm`（历史模块声明）<br>`jiuwenswarm/server/runtime/agent_adapter`（历史模块声明） | [B_20261126_1625_enterprise-cron-permission-rail-a4p-decouple](bugfix/jiuwenswarm/agents/harness/common/rails/B_20261126_1625_enterprise-cron-permission-rail-a4p-decouple.md) | B | 企业版 Cron 权限护栏与 A4P 解耦，ask 无人值守 fail-closed | zhangxiangyu52 | 无独立 D：无独立 D：依据企业版安全护栏与定时任务无人值守契约的既有产品要求及 PR |
 | `agent-runtime/agent-harness/tool-discovery`（历史登记映射） | `jiuwenswarm/agents/harness/common/rails/browser_task_prompt_rail.py`（files）<br>`tests/unit_tests/agentserver/test_symphony_expert_task_dispatch.py`（files）<br>`jiuwenswarm/agents/harness/common/rails`（历史模块声明） | [B_20261201_1127_subagent-dispatch-registration-order](bugfix/jiuwenswarm/agents/harness/common/rails/B_20261201_1127_subagent-dispatch-registration-order.md) | B | 恢复晚注册浏览器的同步派发 | ShowHsiang | 无独立 D：恢复已约定的同步子代理与专家计划共用 task_tool 的行为，不增加工具或模型协议。 |
@@ -2265,6 +2301,8 @@ generated: true
 | `agent-runtime/agent-harness/team-agent`（历史登记映射）<br>`agent-runtime`（历史登记映射） | `jiuwenswarm/agents/swarm/group_execution.py`（files）<br>`jiuwenswarm/agents/swarm/group_org_bootstrap.py`（files）<br>`jiuwenswarm/server/runtime/agent_adapter/team_helpers.py`（files）<br>`tests/agents/swarm/test_group_org_bootstrap.py`（files）<br>`jiuwenswarm/agents/swarm`（历史模块声明）<br>`jiuwenswarm/server/runtime/agent_adapter`（历史模块声明） | [B_20261106_1132_organization-round-cleanup](bugfix/jiuwenswarm/agents/swarm/B_20261106_1132_organization-round-cleanup.md) | B | 组织回合澄清等待、失败尝试与初次建卡取消的收尾修复 | “ZhangRan-Zora | 无独立 D：按 PR 9636 三条检视意见修复既有组织生命周期边界，无独立设计。 |
 | `agent-runtime/agent-harness/team-agent`（历史登记映射） | `jiuwenswarm/agents/swarm/group_turn.py`（files）<br>`tests/agents/swarm/test_group_turn.py`（files）<br>`jiuwenswarm/agents/swarm`（历史模块声明） | [B_20261130_1717_group-turn-member-mentions](bugfix/jiuwenswarm/agents/swarm/B_20261130_1717_group-turn-member-mentions.md) | B | 群聊轮次校验放行合法群成员显式 @ 走 direct 路由 | weichenhao | 无独立 D：无独立 D：日常明确缺陷修复，对齐 S_02_colleague-swarmchat.md 与 group_role.md 允许群成员通过结构化 mentions 互相唤醒协作的既有契约，同时保持“仅用户消息可触发 Team Organization”的不变量。 |
 | `agent-runtime/agent-harness/team-agent`（历史登记映射） | `jiuwenswarm/agents/swarm/group_execution.py`（files）<br>`tests/agents/swarm/test_group_turn.py`（files）<br>`tests/agents/swarm/test_group_route.py`（files）<br>`jiuwenswarm/agents/swarm`（历史模块声明） | [B_20261203_2247_policy-flags-per-message](bugfix/jiuwenswarm/agents/swarm/B_20261203_2247_policy-flags-per-message.md) | B | 群聊策略 Rail 的委派与组织决策标志按群消息重置 | yuanyujie1993 | 无独立 D：局部缺陷修复。_deliver_pending_owner_answer 的 docstring 与委派拒绝语义本就按“当前消息”定义，修复只让标志的作用域与之一致，不改变契约。 |
+| `agent-runtime/agent-harness/team-agent`（历史登记映射）<br>`agent-server`（历史登记映射） | `jiuwenswarm/agents/swarm/group_task_control.py`（files）<br>`jiuwenswarm/agents/swarm/group_execution.py`（files）<br>`jiuwenswarm/server/runtime/group_execution.py`（files）<br>`tests/unit_tests/server/test_group_task_control.py`（files）<br>`jiuwenswarm/agents/swarm`（历史模块声明）<br>`jiuwenswarm/server/runtime`（历史模块声明） | [B_20261214_1948_single-expert-pause-resume](bugfix/jiuwenswarm/agents/swarm/B_20261214_1948_single-expert-pause-resume.md) | B | 单专家暂停后旧回合将群聊任务卡改为中断 | weichenhao | D-20261208-0953-swarmchat-subtask-control（非本仓或待定位） |
+| `agent-runtime/agent-harness/team-agent`（历史登记映射）<br>`agent-server`（历史登记映射） | `jiuwenswarm/agents/swarm/group_chat.py`（files）<br>`jiuwenswarm/server/runtime/group_execution.py`（files）<br>`tests/unit_tests/server/test_group_task_continuation.py`（files）<br>`jiuwenswarm/agents/swarm`（历史模块声明）<br>`jiuwenswarm/server/runtime`（历史模块声明） | [B_20261214_2013_expert-team-pause-publication](bugfix/jiuwenswarm/agents/swarm/B_20261214_2013_expert-team-pause-publication.md) | B | 专家团暂停时进度回复误作最终交付 | weichenhao | D-20261208-0953-swarmchat-subtask-control（非本仓或待定位） |
 | <a id="module-jiuwenswarm-channels-desktop-electron"></a>`channel-access/desktop`（文档级关联） | `jiuwenswarm/channels/desktop/electron/browser_downloads.cjs`（files）<br>`tests/electron/browser_downloads.test.cjs`（files）<br>`jiuwenswarm/channels/desktop/electron`（历史模块声明） | [B_20261201_1615_browser-download-filename](bugfix/jiuwenswarm/channels/desktop/B_20261201_1615_browser-download-filename.md) | B | 内置浏览器下载记录显示实际保存名 | taozhenyu | 无独立 D：修正现有下载记录的名称展示，沿用 Electron 保存路径和下载记录 IPC 契约。 |
 | <a id="module-jiuwenswarm-channels-desktop"></a>`channel-access`（文档级关联）<br>`channel-access/web-channel`（历史登记映射）<br>`channel-access/desktop`（文档级关联）<br>`agent-server`（历史登记映射） | `jiuwenswarm/common/file_download_token.py`（files）<br>`jiuwenswarm/channels/web/app_web.py`（files）<br>`jiuwenswarm/channels/desktop/desktop_app.py`（files）<br>`jiuwenswarm/channels/desktop/electron/main.cjs`（files）<br>`jiuwenswarm/server/runtime/gateway_adapter/workspace_file_adapter.py`（files）<br>`tests/unit_tests/channels/web/test_web_file_download.py`（files）<br>`tests/unit_tests/test_desktop_blob_save.py`（files）<br>`tests/unit_tests/test_desktop_electron_contract.py`（files）<br>`jiuwenswarm/common`（历史模块声明）<br>`jiuwenswarm/channels/web`（历史模块声明）<br>`jiuwenswarm/channels/desktop`（历史模块声明）<br>`jiuwenswarm/server/runtime/gateway_adapter`（历史模块声明） | [B_20261202_2305_desktop-export-zip-mime](bugfix/jiuwenswarm/channels/desktop/B_20261202_2305_desktop-export-zip-mime.md) | B | Windows 桌面端导出 zip 资产保存失败：注册表 MIME 与保存白名单不一致 | CharlesWang2030 | 无独立 D：传输层 MIME 声明与客户端保存白名单的契约对齐修复，无独立设计变更。 |
 | <a id="module-scripts"></a>不适用（辅助/治理范围） | `scripts/jiuwenswarm_exe_entry.py`（files）<br>`scripts`（历史模块声明） | [B_20261203_1908_frozen-python-script-import](bugfix/jiuwenswarm/channels/desktop/B_20261203_1908_frozen-python-script-import.md) | B | 桌面 EXE 启动 Python 脚本时恢复同目录导入 | kdgmpw | 无独立 D：局部修复使现有冻结脚本执行入口沿用 Python 的脚本目录搜索行为。 |

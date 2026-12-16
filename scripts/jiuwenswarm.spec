@@ -268,6 +268,13 @@ if not memory_prompt_datas:
         raise SystemExit("PyInstaller could not collect jiuwen_memory/construction/prompts.yaml")
 datas += memory_prompt_datas
 datas += collect_data_files("jiuwen_memory_entry.portal", include_py_files=False)
+# Host onboarding copies the shared skill from its physical package directory.
+memory_skill_datas = collect_data_files(
+    "jiuwen_memory_adapter.continuity", includes=["skills/jiuwen-memory/SKILL.md"],
+)
+if not memory_skill_datas:
+    raise SystemExit("PyInstaller could not collect the JiuwenMemory Agent skill")
+datas += memory_skill_datas
 # Local initialization reads this template from disk beside the frozen module.
 local_memory_datas = collect_data_files("jiuwen_memory_entry.local", includes=["service_template.yaml"])
 if not local_memory_datas:

@@ -14,7 +14,6 @@ from types import SimpleNamespace
 import pytest
 from e2a.wire_codec import parse_agent_server_wire_unary
 
-from jiuwenswarm.common import utils
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod, SESSION_REQUEST_COMPLETED_EVENT
 from jiuwenswarm.server.front.event_forwarder import EventForwarder
@@ -24,13 +23,14 @@ from jiuwenswarm.server.runtime.session import session_history as history
 from jiuwenswarm.server.runtime.session import session_metadata as metadata
 from jiuwenswarm.server.runtime.session.session_info import to_session_info
 from jiuwenswarm.server.supervisor.runtime_supervisor import RuntimeSupervisor
+from jiuwenswarm.common import paths
 
 
 @pytest.fixture
 def sessions(monkeypatch, tmp_path):
     root = tmp_path / "sessions"
     root.mkdir()
-    monkeypatch.setattr(utils, "get_agent_sessions_dir", lambda: root)
+    monkeypatch.setattr(paths, "get_agent_sessions_dir", lambda: root)
     monkeypatch.setattr(history, "get_agent_sessions_dir", lambda: root)
     monkeypatch.setattr(metadata, "get_agent_sessions_dir", lambda: root)
     for name in ("_METADATA_CACHE", "_METADATA_CACHE_GENERATIONS", "_CACHE_DISK_STAMPS", "_PENDING_FIELDS"):

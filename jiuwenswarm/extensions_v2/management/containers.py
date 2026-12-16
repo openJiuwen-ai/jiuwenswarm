@@ -1041,7 +1041,7 @@ async def _install_single(
 def _webui_publisher():
     from jiuwenswarm.extensions_v2.management.webui_package_manager import WebUIPackageManager
 
-    from jiuwenswarm.common.utils import get_user_workspace_dir
+    from jiuwenswarm.common.paths import get_user_workspace_dir
 
     return WebUIPackageManager(get_user_workspace_dir())
 

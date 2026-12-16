@@ -1,15 +1,12 @@
 """Behavioral contracts for managed duplex calls and backend result admission."""
 
 import asyncio
-import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from jiuwenswarm.extensions.video_duplex.backend import duplex_task_executor, queue_manager
-from jiuwenswarm.extensions.video_duplex.backend.task_adapter import VideoSearchManager
 from jiuwenswarm.extensions.video_duplex.backend.tool_adapters.vllm_omni import VllmOmniConfig, VllmOmniToolAdapter
 from jiuwenswarm.runtime.tool_calls import ToolCall, ToolCallCoordinator, ToolEvent, ToolExecutionContext, ToolResult
 
@@ -276,77 +273,8 @@ async def test_unsolicited_settlement_tombstones_are_bounded():
     await coordinator.close()
 
 
-async def test_queue_manager_receives_namespaced_id_and_cannot_answer_approvals():
-    from jiuwenswarm.extensions.video_duplex.backend.duplex_task_executor import JiuwenTaskExecutor
-
-    manager = SimpleNamespace(client=None, manage_queue_call=AsyncMock(return_value={"state": "complete"}))
-    incoming = ToolCall("backend", "generation", "same-id", "jiuwen_queue_manage", {"instruction": "list tasks"})
-    execution = await JiuwenTaskExecutor(manager).start(incoming, ToolExecutionContext("owner", "scope"))
-    assert (await execution.wait()).success
-    args, kwargs = manager.manage_queue_call.call_args
-    assert args[0:2] == ("owner", "scope")
-    assert args[2].call_id == incoming.command_id
-    assert kwargs["allow_answers"] is False
 
 
-async def test_incomplete_queue_management_does_not_publish_diagnostics_as_success():
-    from jiuwenswarm.extensions.video_duplex.backend.duplex_task_executor import JiuwenTaskExecutor
-
-    manager = SimpleNamespace(client=None, manage_queue_call=AsyncMock(return_value={
-        "state": "incomplete", "error": "private diagnostic", "receipts": [{"state": "committed"}],
-    }))
-    incoming = ToolCall("backend", "generation", "queue", "jiuwen_queue_manage", {"instruction": "list tasks"})
-    execution = await JiuwenTaskExecutor(manager).start(incoming, ToolExecutionContext("owner", "scope"))
-    result = await execution.wait()
-    assert result == ToolResult(False)
-    await execution.cancel("closed")
-
-
-@pytest.mark.parametrize("name,arguments", [
-    ("jiuwen_delegate", {"task": "work"}), ("jiuwen_queue_manage", {"instruction": "list tasks"}),
-])
-async def test_archived_conversation_cannot_start_a_tool(monkeypatch, name, arguments):
-    from jiuwenswarm.extensions.video_duplex.backend.duplex_task_executor import JiuwenTaskExecutor
-
-    monkeypatch.setattr(
-        "jiuwenswarm.extensions.video_duplex.backend.task_adapter.task_agent_query",
-        AsyncMock(return_value={"user_id": "owner", "archived": True}),
-    )
-    manager = SimpleNamespace(client=object(), submit_task=AsyncMock(), manage_queue_call=AsyncMock())
-    incoming = ToolCall("backend", "generation", "archived", name, arguments)
-    execution = await JiuwenTaskExecutor(manager).start(incoming, ToolExecutionContext("owner", "task-duplex:saved"))
-    with pytest.raises(ValueError, match="unavailable"):
-        await execution.wait()
-    manager.submit_task.assert_not_called()
-    manager.manage_queue_call.assert_not_called()
-
-
-async def test_unregistered_tool_is_rejected_before_any_business_execution():
-    from jiuwenswarm.extensions.video_duplex.backend.duplex_task_executor import JiuwenTaskExecutor
-
-    with pytest.raises(ValueError, match="not registered"):
-        await JiuwenTaskExecutor(SimpleNamespace()).start(
-            ToolCall("backend", "g", "a", "jiuwen_task_answer", {}), ToolExecutionContext("owner", "scope"),
-        )
-
-
-async def test_delegate_captures_trusted_frame_and_preserves_login_credential_binding():
-    from jiuwenswarm.extensions.video_duplex.backend.duplex_task_executor import JiuwenTaskExecutor
-
-    frame = ["data:image/jpeg;base64,AA=="]
-    completed = {"status": "completed", "result": {"answer": "17"}}
-    manager = SimpleNamespace(
-        client=None, submit_task=Mock(return_value={"id": "job"}),
-        service=SimpleNamespace(get=Mock(return_value=completed)), public=lambda task: task,
-    )
-    lookup = AsyncMock(return_value="trusted-credential-ref")
-    executor = JiuwenTaskExecutor(manager, frame_lookup=lambda _call: frame[0], credential_resolver=lookup)
-    execution = await executor.start(call(), ToolExecutionContext("owner", "scope"))
-    frame[0] = "data:image/jpeg;base64,AQ=="
-    assert (await execution.wait()).success
-    assert manager.submit_task.call_args.kwargs["frame_data_url"] == "data:image/jpeg;base64,AA=="
-    assert manager.submit_task.call_args.kwargs["credential_ref"] == "trusted-credential-ref"
-    lookup.assert_awaited_once_with({"mode": "agent", "work_mode": "work"})
 
 
 def test_turn_backend_receives_images_as_replaceable_conversation_items():
@@ -401,76 +329,46 @@ async def test_missing_playback_ack_expires_without_sending_a_continuation():
     assert sent == []
 
 
-async def test_unknown_task_outcome_finishes_without_submitting_or_cancelling_again():
-    from jiuwenswarm.extensions.video_duplex.backend.duplex_task_executor import JiuwenTaskExecutor
-
-    manager = Mock(client=None)
-    manager.submit_task.return_value = {"id": "job"}
-    manager.service.get.return_value = {"status": "unknown"}
-    execution = await JiuwenTaskExecutor(manager).start(call(), ToolExecutionContext("owner", "scope"))
-    result = await asyncio.wait_for(execution.wait(), 1)
-    assert not result.success and "unknown" in result.content
-    await execution.cancel("call_finished")
-    manager.submit_task.assert_called_once()
-    manager.service.cancel.assert_not_called()
 
 
-def make_manager(tmp_path):
-    manager = VideoSearchManager(
-        SimpleNamespace(), None, log_event=lambda _event: None,
-        scheduled_jobs=AsyncMock(return_value=[]),
-        path=tmp_path / "tasks.sqlite",
-    )
-    manager.service.started = True
-    manager.service.kick = Mock()
-    return manager
 
 
-async def test_managed_queue_executes_through_real_manager_and_separates_permission_replays(monkeypatch, tmp_path):
-    manager = make_manager(tmp_path)
-    seen = []
+async def test_forwarded_receipt_wait_has_no_business_deadline_or_task_cancellation():
+    from jiuwenswarm.extensions.video_duplex.backend.duplex_session_bridge import ForwardedToolExecutor
 
-    async def decide(messages):
-        seen.append(json.loads(messages[1]["content"]))
-        return json.dumps({"response": "There are no queued tasks."})
-
-    monkeypatch.setattr(queue_manager, "request_step", decide)
-    incoming = ToolCall("backend", "generation", "queue", "jiuwen_queue_manage", {"instruction": "list tasks"})
-    context = ToolExecutionContext("owner", "scope")
-    try:
-        execution = await duplex_task_executor.JiuwenTaskExecutor(manager).start(incoming, context)
-        result = await execution.wait()
-        assert result.success
-        receipt = json.loads(result.content)
-        assert receipt["receipts"][0]["name"] == "jiuwen_task_query"
-        names = {tool["function"]["name"] for tool in seen[0]["allowed_tools"]}
-        assert "jiuwen_task_query" in names
-        assert not names.intersection({"jiuwen_task_answer", "jiuwen_form_answer"})
-        with pytest.raises(ValueError, match="different instructions"):
-            await manager.manage_queue_call("owner", "scope", execution.call, execution.call.task)
-    finally:
-        await manager.close()
+    instance, sent = adapter()
+    executor = ForwardedToolExecutor()
+    incoming = call()
+    executor.expect(incoming)
+    coordinator = ToolCallCoordinator(instance, executor, ToolExecutionContext("owner", "scope"), timeout_s=None)
+    await coordinator.handle(ToolEvent("call", incoming.call_id, incoming))
+    await until(lambda: coordinator.entries[incoming.call_id].task is not None)
+    executor.resolve("unrelated", "must not be admitted")
+    assert not executor.pending[incoming.call_id].done()
+    await coordinator.close()
+    executor.close()
+    assert not executor.pending
+    assert not sent
 
 
-@pytest.mark.parametrize("name", ["jiuwen_task_answer", "jiuwen_form_answer"])
-async def test_managed_queue_rejects_answer_proposals_before_task_operations(monkeypatch, tmp_path, name):
-    manager = make_manager(tmp_path)
-    operate = AsyncMock(wraps=manager.operate)
-    monkeypatch.setattr(manager, "operate", operate)
-    decisions = iter([
-        json.dumps({"tool": {"name": name, "arguments": {"job_id": "untrusted"}}}),
-        json.dumps({"response": "This transport cannot answer approval or information cards."}),
-    ])
+async def test_forwarded_receipt_can_arrive_before_the_coordinator_waits():
+    from jiuwenswarm.extensions.video_duplex.backend.duplex_session_bridge import ForwardedToolExecutor
 
-    async def decide(_messages):
-        return next(decisions)
+    executor = ForwardedToolExecutor()
+    incoming = call()
+    executor.expect(incoming)
+    executor.resolve(incoming.call_id, "final result")
+    execution = await executor.start(incoming, ToolExecutionContext("owner", "scope"))
+    assert await execution.wait() == ToolResult(True, "final result")
+    await execution.cancel("finished")
+    executor.resolve(incoming.call_id, "late")
+    assert not executor.pending
 
-    monkeypatch.setattr(queue_manager, "request_step", decide)
-    incoming = ToolCall("backend", "generation", name, "jiuwen_queue_manage", {"instruction": "manage queue"})
-    try:
-        executor = duplex_task_executor.JiuwenTaskExecutor(manager)
-        execution = await executor.start(incoming, ToolExecutionContext("owner", "scope"))
-        assert (await execution.wait()).success
-        assert [call.args[2].name for call in operate.await_args_list] == ["jiuwen_task_query"]
-    finally:
-        await manager.close()
+
+async def test_upstream_output_ack_has_a_protocol_deadline_independent_of_business_wait():
+    instance, sent = adapter()
+    instance.result_timeout_s = 0.01
+    with pytest.raises(TimeoutError):
+        await instance.submit_result(call(), ToolResult(True, "accepted"))
+    assert len(sent) == 1
+    assert not instance.pending

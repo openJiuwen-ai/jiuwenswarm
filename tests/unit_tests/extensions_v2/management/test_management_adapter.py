@@ -398,8 +398,16 @@ async def test_catalog_lists_disabled_installed_agentserver_package(
     response = await PackageManagementAdapter().handle(
         _request(ReqMethod.EXTENSIONS_V2_CATALOG, {"scope": "mine"})
     )
+    listed = await PackageManagementAdapter().handle(
+        _request(
+            ReqMethod.EXTENSIONS_V2_CATALOG,
+            {"scope": "mine", "filter": "mine", "page": 1, "page_size": 20},
+        )
+    )
 
     assert response.ok
+    assert listed.ok
+    assert listed.payload["packages"] == response.payload["packages"]
     assert len(response.payload["packages"]) == 1
     card = response.payload["packages"][0]
     assert card.pop("update_time") > 0
