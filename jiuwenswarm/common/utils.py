@@ -3503,6 +3503,17 @@ def setup_logger(log_level: Optional[str] = None) -> logging.Logger:
 
     root = logging.getLogger("jiuwenswarm")
     root.setLevel(levels.logger)
+    from jiuwenswarm.common.eval_mode import is_eval_mode
+
+    if is_eval_mode():
+        # Keep errors, warnings, lifecycle telemetry and dedicated audit loggers.
+        for name in (
+            "jiuwenswarm.server.front.connection", "jiuwenswarm.server.front.protocol",
+            "jiuwenswarm.server.runtime.agent_adapter.interface",
+            "jiuwenswarm.server.runtime.agent_adapter.interface_deep",
+            "jiuwenswarm.server.runtime.agent_adapter.interface_code",
+        ):
+            logging.getLogger(name).setLevel(max(logging.WARNING, levels.logger))
     root.propagate = False
     for handler in root.handlers[:]:
         handler.close()

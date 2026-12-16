@@ -17,15 +17,20 @@ generated: true
 | [agent-core/openjiuwen/agent_teams](#module-agent-core-openjiuwen-agent_teams) |
 | [agent-core/openjiuwen/symphony](#module-agent-core-openjiuwen-symphony) |
 | [agent-gateway/agent_gateway/channel_manager/web](#module-agent-gateway-agent_gateway-channel_manager-web) |
+| [agent-harness](#module-agent-harness) |
+| [agent-runtime](#module-agent-runtime) |
+| [agent-server](#module-agent-server) |
 | [agent_gateway/channel_manager/im_platforms/xiaoyi](#module-agent_gateway-channel_manager-im_platforms-xiaoyi) |
 | [agent_gateway/message_handler](#module-agent_gateway-message_handler) |
 | [agent_teams](#module-agent_teams) |
 | [agent_teams/workflow](#module-agent_teams-workflow) |
+| [code-agent](#module-code-agent) |
 | [deploy/adx/conf](#module-deploy-adx-conf) |
 | [deploy/yuanrong](#module-deploy-yuanrong) |
 | [docs](#module-docs) |
 | [docs/en](#module-docs-en) |
 | [docs/zh](#module-docs-zh) |
+| [enterprise-language-preferences](#module-enterprise-language-preferences) |
 | [gateway/channel_manager/web](#module-gateway-channel_manager-web) |
 | [jiuwenswarm](#module-jiuwenswarm) |
 | [jiuwenswarm/agents/harness](#module-jiuwenswarm-agents-harness) |
@@ -108,6 +113,7 @@ generated: true
 | [openjiuwen/agent_teams](#module-openjiuwen-agent_teams) |
 | [packages/jiuwenswarm-office-addin](#module-packages-jiuwenswarm-office-addin) |
 | [scripts](#module-scripts) |
+| [session-management](#module-session-management) |
 | [tests](#module-tests) |
 | [tests/fixtures/ttse_plugin](#module-tests-fixtures-ttse_plugin) |
 | [tests/unit_tests](#module-tests-unit_tests) |
@@ -117,6 +123,8 @@ generated: true
 | [tests/unit_tests/personal_context](#module-tests-unit_tests-personal_context) |
 | [tests/unit_tests/server](#module-tests-unit_tests-server) |
 | [tests/unit_tests/server/extensions](#module-tests-unit_tests-server-extensions) |
+| [work-agent](#module-work-agent) |
+| [worker-dispatch](#module-worker-dispatch) |
 | [未分类](#module-unclassified) |
 
 <a id="module-agent-core-openjiuwen-agent_teams"></a>
@@ -143,6 +151,30 @@ generated: true
 |---|---|---|---|---|
 | [F_20261125_1245_memory-portal-team-migration](features/F_20261125_1245_memory-portal-team-migration.md) | F | 共享文档 Runtime 下的记忆 Portal 接入迁移 | Wang Tao | 无独立 D：无独立设计文档；本文记录 Portal 接入、页面开关及共享 Runtime 的设计取舍。 |
 | [S_03_memory-portal](specs/jiuwenswarm/server/runtime/S_03_memory-portal.md) | S | 记忆 Portal 页面开关契约 | Wang Tao | — |
+
+<a id="module-agent-harness"></a>
+
+## agent-harness
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261216_0853_first-turn-ipc-evaluation](features/F_20261216_0853_first-turn-ipc-evaluation.md) | F | 三种单智能体模式的首轮开销与一次性评测 | kdgmpw | 无独立 D：按用户确认的实测优化范围扩展现有单次评测契约，保留宿主分层和对外协议，未单独立项设计。 |
+
+<a id="module-agent-runtime"></a>
+
+## agent-runtime
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261216_0853_first-turn-ipc-evaluation](features/F_20261216_0853_first-turn-ipc-evaluation.md) | F | 三种单智能体模式的首轮开销与一次性评测 | kdgmpw | 无独立 D：按用户确认的实测优化范围扩展现有单次评测契约，保留宿主分层和对外协议，未单独立项设计。 |
+
+<a id="module-agent-server"></a>
+
+## agent-server
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261216_0853_first-turn-ipc-evaluation](features/F_20261216_0853_first-turn-ipc-evaluation.md) | F | 三种单智能体模式的首轮开销与一次性评测 | kdgmpw | 无独立 D：按用户确认的实测优化范围扩展现有单次评测契约，保留宿主分层和对外协议，未单独立项设计。 |
 
 <a id="module-agent_gateway-channel_manager-im_platforms-xiaoyi"></a>
 
@@ -177,6 +209,14 @@ generated: true
 | [SDD-0009](designs/archive/SDD-0009-jiuwen-tui-swarmflow-human-session-adaptation/design.md) | D | jiuwen TUI 适配 SwarmFlow 三算子（human / human_session / agent_session） | @chenchunzhou | — |
 | [SDD-0010](designs/archive/SDD-0010-jiuwen-tui-nested-workflow-and-budget-observability/design.md) | D | jiuwen TUI 嵌套 Workflow 与 Budget 可观测性 | @chenchunzhou | — |
 | [SDD-0028](designs/archive/SDD-0028-swarmflow-verify-fork-observability/design.md) | D | swarmflow verify / fork 可观测与前端呈现 | @xiajing | — |
+
+<a id="module-code-agent"></a>
+
+## code-agent
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261216_0853_first-turn-ipc-evaluation](features/F_20261216_0853_first-turn-ipc-evaluation.md) | F | 三种单智能体模式的首轮开销与一次性评测 | kdgmpw | 无独立 D：按用户确认的实测优化范围扩展现有单次评测契约，保留宿主分层和对外协议，未单独立项设计。 |
 
 <a id="module-deploy-adx-conf"></a>
 
@@ -219,6 +259,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261213_1744_first-turn-attribution](features/F_20261213_1744_first-turn-attribution.md) | F | 首轮配置复用、无项目目录扫描和性能归因 | kdgmpw | 无独立 D：按用户提供的分段归因方案直接实施，延续 F_20261212_1411_first-turn-performance，保留权限、检查点和框架装配顺序。 |
+
+<a id="module-enterprise-language-preferences"></a>
+
+## enterprise-language-preferences
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261216_0853_first-turn-ipc-evaluation](features/F_20261216_0853_first-turn-ipc-evaluation.md) | F | 三种单智能体模式的首轮开销与一次性评测 | kdgmpw | 无独立 D：按用户确认的实测优化范围扩展现有单次评测契约，保留宿主分层和对外协议，未单独立项设计。 |
 
 <a id="module-gateway-channel_manager-web"></a>
 
@@ -337,7 +385,7 @@ generated: true
 | [S_01_multimodal-tool-loading](specs/jiuwenswarm/server/runtime/agent_adapter/S_01_multimodal-tool-loading.md) | S | Work / Code 多模态工具加载契约 | 待确认 | — |
 | [S_01_tool-discovery-language](specs/jiuwenswarm/agents/harness/common/tools/S_01_tool-discovery-language.md) | S | 渐进式工具发现语言与原始执行契约 | MengHan18 | — |
 | [S_02_web-retrieval](specs/jiuwenswarm/server/runtime/agent_adapter/S_02_web-retrieval.md) | S | SDK Web 检索接入与免费来源配置 | ShowHsiang | — |
-| [S_06_normal-evaluation](specs/jiuwenswarm/server/runtime/agent_adapter/S_06_normal-evaluation.md) | S | Normal 评测会话的生命周期 | kdgmpw | — |
+| [S_06_normal-evaluation](specs/jiuwenswarm/server/runtime/agent_adapter/S_06_normal-evaluation.md) | S | 单智能体 Normal、Work 和 Code 评测会话的生命周期 | kdgmpw | — |
 
 <a id="module-jiuwenswarm-agents-harness-common-rails-eternal_conversation"></a>
 
@@ -734,7 +782,7 @@ generated: true
 | [S_01_builtin-catalog](specs/jiuwenswarm/server/runtime/skill/builtin-catalog.md) | S | 内置能力目录规约 | kdgmpw | — |
 | [S_01_process-identity](specs/jiuwenswarm/common/S_01_process-identity.md) | S | 受限系统进程身份与 PID 重用校验 | 刘瑜 | — |
 | [S_01_rea-macos-hopper-configuration](specs/jiuwenswarm/common/S_01_rea-macos-hopper-configuration.md) | S | macOS Hopper 手动配置规约 | xiaotian077 | — |
-| [S_06_normal-evaluation](specs/jiuwenswarm/server/runtime/agent_adapter/S_06_normal-evaluation.md) | S | Normal 评测会话的生命周期 | kdgmpw | — |
+| [S_06_normal-evaluation](specs/jiuwenswarm/server/runtime/agent_adapter/S_06_normal-evaluation.md) | S | 单智能体 Normal、Work 和 Code 评测会话的生命周期 | kdgmpw | — |
 
 <a id="module-jiuwenswarm-common-config_panel"></a>
 
@@ -1000,7 +1048,7 @@ generated: true
 | [B_20261207_0902_swarm-request-latency](bugfix/jiuwenswarm/server/runtime/session/B_20261207_0902_swarm-request-latency.md) | B | 修复请求中的重复记忆读取、会话装配与 checkpoint 等待 | kdgmpw | 无独立 D：Issue 7860 沿用输入接纳和原生 checkpoint 恢复契约，收缩前台工作量。 |
 | [B_20261209_1932_session_startup_latency](bugfix/jiuwenswarm/B_20261209_1932_session_startup_latency.md) | B | Work、Code、Minimal 新会话首条消息的前处理耗时 | kdgmpw | 无独立 D：根据本地首条消息性能分析和用户明确的开发任务实施局部修复。 |
 | [S_02_app-role-npc-team](specs/jiuwenswarm/server/runtime/agent_adapter/S_02_app-role-npc-team.md) | S | app_role 的团队 NPC 与轻量咨询契约 | kdgmpw | — |
-| [S_06_normal-evaluation](specs/jiuwenswarm/server/runtime/agent_adapter/S_06_normal-evaluation.md) | S | Normal 评测会话的生命周期 | kdgmpw | — |
+| [S_06_normal-evaluation](specs/jiuwenswarm/server/runtime/agent_adapter/S_06_normal-evaluation.md) | S | 单智能体 Normal、Work 和 Code 评测会话的生命周期 | kdgmpw | — |
 
 <a id="module-jiuwenswarm-runtime-session"></a>
 
@@ -1035,7 +1083,7 @@ generated: true
 | [B_20261127_1718_rea-live-mcp-availability](bugfix/jiuwenswarm/channels/web/B_20261127_1718_rea-live-mcp-availability.md) | B | REA 能力状态必须以 Workswarm 实际 MCP 可调用为准 | zhongxiaotian | 无独立 D：修复现有 REA 安装与状态展示契约，不改变组件清单、可安装分类或卡片分组。 |
 | [B_20261130_1225_team-worker-interruption](bugfix/jiuwenswarm/runtime/B_20261130_1225_team-worker-interruption.md) | B | Worker 退出后 Team 运行展示与停止确认收尾 | 刘瑜 | 无独立 D：修正既有中断、停止确认与快照可用性契约，不新增自动任务重放设计。 |
 | [B_20261207_0902_swarm-request-latency](bugfix/jiuwenswarm/server/runtime/session/B_20261207_0902_swarm-request-latency.md) | B | 修复请求中的重复记忆读取、会话装配与 checkpoint 等待 | kdgmpw | 无独立 D：Issue 7860 沿用输入接纳和原生 checkpoint 恢复契约，收缩前台工作量。 |
-| [S_06_normal-evaluation](specs/jiuwenswarm/server/runtime/agent_adapter/S_06_normal-evaluation.md) | S | Normal 评测会话的生命周期 | kdgmpw | — |
+| [S_06_normal-evaluation](specs/jiuwenswarm/server/runtime/agent_adapter/S_06_normal-evaluation.md) | S | 单智能体 Normal、Work 和 Code 评测会话的生命周期 | kdgmpw | — |
 
 <a id="module-jiuwenswarm-server-control"></a>
 
@@ -1173,7 +1221,7 @@ generated: true
 | [S_03_native-plugin-runtime](specs/jiuwenswarm/server/runtime/agent_adapter/S_03_native-plugin-runtime.md) | S | 原生插件通用运行服务与生命周期 | xinyang_bali | — |
 | [S_04_coding-document-memory](specs/jiuwenswarm/server/runtime/agent_adapter/S_04_coding-document-memory.md) | S | Coding 文档记忆接入契约 | Wang Tao | — |
 | [S_05_managed-chat-browser](specs/jiuwenswarm/server/runtime/agent_adapter/S_05_managed-chat-browser.md) | S | 单 Agent 会话的托管 Chrome | ShowHsiang | — |
-| [S_06_normal-evaluation](specs/jiuwenswarm/server/runtime/agent_adapter/S_06_normal-evaluation.md) | S | Normal 评测会话的生命周期 | kdgmpw | — |
+| [S_06_normal-evaluation](specs/jiuwenswarm/server/runtime/agent_adapter/S_06_normal-evaluation.md) | S | 单智能体 Normal、Work 和 Code 评测会话的生命周期 | kdgmpw | — |
 
 <a id="module-jiuwenswarm-server-runtime-assets"></a>
 
@@ -1231,7 +1279,7 @@ generated: true
 | [B_20261208_1431_session-list-prewarm](bugfix/jiuwenswarm/server/runtime/session/B_20261208_1431_session-list-prewarm.md) | B | 预热标记目录进入会话列表 | kdgmpw | 无独立 D：恢复现有会话 ID 契约的小范围修复。 |
 | [B_20261209_1932_session_startup_latency](bugfix/jiuwenswarm/B_20261209_1932_session_startup_latency.md) | B | Work、Code、Minimal 新会话首条消息的前处理耗时 | kdgmpw | 无独立 D：根据本地首条消息性能分析和用户明确的开发任务实施局部修复。 |
 | [S_02_app-role-npc-team](specs/jiuwenswarm/server/runtime/agent_adapter/S_02_app-role-npc-team.md) | S | app_role 的团队 NPC 与轻量咨询契约 | kdgmpw | — |
-| [S_06_normal-evaluation](specs/jiuwenswarm/server/runtime/agent_adapter/S_06_normal-evaluation.md) | S | Normal 评测会话的生命周期 | kdgmpw | — |
+| [S_06_normal-evaluation](specs/jiuwenswarm/server/runtime/agent_adapter/S_06_normal-evaluation.md) | S | 单智能体 Normal、Work 和 Code 评测会话的生命周期 | kdgmpw | — |
 
 <a id="module-jiuwenswarm-server-runtime-skill"></a>
 
@@ -1323,6 +1371,14 @@ generated: true
 | [B_20261203_1908_frozen-python-script-import](bugfix/jiuwenswarm/channels/desktop/B_20261203_1908_frozen-python-script-import.md) | B | 桌面 EXE 启动 Python 脚本时恢复同目录导入 | kdgmpw | 无独立 D：局部修复使现有冻结脚本执行入口沿用 Python 的脚本目录搜索行为。 |
 | [S_02_web-retrieval](specs/jiuwenswarm/server/runtime/agent_adapter/S_02_web-retrieval.md) | S | SDK Web 检索接入与免费来源配置 | ShowHsiang | — |
 
+<a id="module-session-management"></a>
+
+## session-management
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261216_0853_first-turn-ipc-evaluation](features/F_20261216_0853_first-turn-ipc-evaluation.md) | F | 三种单智能体模式的首轮开销与一次性评测 | kdgmpw | 无独立 D：按用户确认的实测优化范围扩展现有单次评测契约，保留宿主分层和对外协议，未单独立项设计。 |
+
 <a id="module-tests"></a>
 
 ## tests
@@ -1399,6 +1455,22 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261031_1006_ttse-runtime-fixture](bugfix/tests/unit_tests/agentserver/B_20261031_1006_ttse-runtime-fixture.md) | B | TTSE runtime UT 使用版本化夹具修复整批 setup error | xinyang_bali | 无独立 D：修复用户报告的 CI 测试数据缺失，保持现有 plugin_runtime v1 与生产默认打包路径，无独立 D。 |
+
+<a id="module-work-agent"></a>
+
+## work-agent
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261216_0853_first-turn-ipc-evaluation](features/F_20261216_0853_first-turn-ipc-evaluation.md) | F | 三种单智能体模式的首轮开销与一次性评测 | kdgmpw | 无独立 D：按用户确认的实测优化范围扩展现有单次评测契约，保留宿主分层和对外协议，未单独立项设计。 |
+
+<a id="module-worker-dispatch"></a>
+
+## worker-dispatch
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261216_0853_first-turn-ipc-evaluation](features/F_20261216_0853_first-turn-ipc-evaluation.md) | F | 三种单智能体模式的首轮开销与一次性评测 | kdgmpw | 无独立 D：按用户确认的实测优化范围扩展现有单次评测契约，保留宿主分层和对外协议，未单独立项设计。 |
 
 <a id="module-unclassified"></a>
 

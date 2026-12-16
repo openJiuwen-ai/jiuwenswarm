@@ -31,9 +31,9 @@ def _normalize(raw: object) -> str | None:
 
 def _yaml_or_en() -> str:
     try:
-        from jiuwenswarm.common.config import get_config
+        from jiuwenswarm.common.config import configured_language
 
-        lang = _normalize((get_config() or {}).get("preferred_language"))
+        lang = _normalize(configured_language())
         if lang:
             return lang
     except Exception:  # noqa: BLE001

@@ -21,6 +21,8 @@ import sys
 import threading
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
+from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -309,6 +311,47 @@ def _load_cache(cache_bust: bool = False) -> list[dict[str, Any]]:
 # ── 公共 CRUD 原语 ───────────────────────────────────────────────────────────
 
 
+@dataclass
+class _BindingSnapshot:
+    entries: dict[tuple, Project] = field(default_factory=dict)
+    active: bool = True
+
+
+_binding_reads: ContextVar[_BindingSnapshot | None] = ContextVar("binding_reads", default=None)
+
+
+@contextmanager
+def project_binding_scope() -> Iterator[None]:
+    """Share validated project reads only during one Worker request."""
+    snapshot = _BindingSnapshot()
+    token = _binding_reads.set(snapshot)
+    try:
+        yield
+    finally:
+        snapshot.active = False
+        _binding_reads.reset(token)
+
+
+def get_binding_project(project_id: str) -> Project | None:
+    """Check the projects file generation before reusing a private binding snapshot."""
+    snapshot = _binding_reads.get()
+    if snapshot is None or not snapshot.active:
+        return get_project_by_id(project_id, cache_bust=True)
+    path = _projects_file()
+    try:
+        stat = path.stat()
+    except OSError:
+        return get_project_by_id(project_id, cache_bust=True)
+    key = (path, project_id, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+    reads = snapshot.entries
+    if key not in reads:
+        project = get_project_by_id(project_id, cache_bust=True)
+        if project is None:
+            return None
+        reads[key] = project
+    return deepcopy(reads[key])
+
+
 def get_project_by_id(
     project_id: str, *, cache_bust: bool = False
 ) -> Project | None:
@@ -481,7 +524,7 @@ def resolve_session_project_binding(
         return project_id or "", "", None, None
 
     # project_id 非 default:必须对应存在且可见的项目
-    proj = get_project_by_id(project_id, cache_bust=True)
+    proj = get_binding_project(project_id)
     if proj is None or proj.hidden:
         return "", "", "project not found", "NOT_FOUND"
 

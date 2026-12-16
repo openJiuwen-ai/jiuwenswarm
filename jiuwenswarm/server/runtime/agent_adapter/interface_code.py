@@ -958,6 +958,8 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             context_engine_config.model_name,
             context_engine_config.model_context_window_tokens,
         )
+        if getattr(self, "_single_use_evaluation", False) and hasattr(context_engine_config, "enable_iteration_checkpoint"):
+            context_engine_config = context_engine_config.model_copy(update={"enable_iteration_checkpoint": False})
         graph_profile = "off" if is_eval_mode() else self._code_graph_flags(config_base).root_prompt_profile
         spec, build_context = code_agent_spec.convert_code_config_to_deep_agent_spec(
             adapter=self,
@@ -988,6 +990,12 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             sys_operation_card=self._sys_operation_card,
             reuse_owned_config=type(self) is JiuwenSwarmCodeAdapter and not self._custom_code_spec_active,
         )
+        if getattr(self, "_single_use_evaluation", False):
+            from openjiuwen.core.sys_operation import OperationMode
+            from jiuwenswarm.server.runtime.agent_adapter.sysop_builder import TurnOperationSpec
+
+            if self._sys_operation_card.mode == OperationMode.LOCAL:
+                spec.sys_operation = TurnOperationSpec.bind(self._sys_operation_card, self._sys_operation)
         if self._uses_direct_code_base_prompt():
             build_context.extras[SYSTEM_PROMPT_SECTIONS_EXTRAS_KEY] = build_code_normal_sections(
                 code_graph_profile=graph_profile,

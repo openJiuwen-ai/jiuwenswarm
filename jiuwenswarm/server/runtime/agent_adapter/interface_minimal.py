@@ -5,7 +5,6 @@ import asyncio
 from contextlib import aclosing, asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
-from functools import cached_property
 import hashlib
 import json
 import os
@@ -15,7 +14,6 @@ from typing import Any, AsyncIterator
 from agent_gateway.common.model_selection import ModelSelection
 from openjiuwen.core.runner import Runner
 from openjiuwen.core.single_agent import AgentCard
-from openjiuwen.core.sys_operation.sys_operation import SysOperation
 from openjiuwen.core.single_agent.skills.skill_manager import Skill
 from openjiuwen.core.foundation.llm import UserMessage
 from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
@@ -63,6 +61,7 @@ from jiuwenswarm.server.runtime.agent_adapter.sysop_builder import create_local_
 from jiuwenswarm.server.runtime.agent_adapter.permission_rail_group import PERMISSION_RAIL_TYPES
 from jiuwenswarm.server.runtime.agent_adapter.permission_continuation import discard_permission_continuation
 from jiuwenswarm.server.runtime.agent_adapter.user_turn import TEAM_USER_TURN_KEY, UserTurn
+from jiuwenswarm.server.runtime.agent_adapter.sysop_builder import TurnOperationSpec
 from jiuwenswarm.server.runtime.model_compiler_adapter import build_model_from_selection
 from jiuwenswarm.server.utils.stream_utils import parse_stream_chunk
 
@@ -91,17 +90,6 @@ def _build_session_tools(operation: Any, get_skills: Any) -> list[Any]:
         skill_tool.card.description = SKILL_TOOL_DESCRIPTION
         tools.append(skill_tool)
     return tools
-
-
-class _TurnOperationSpec(SysOperationSpec):
-    """Bind both tools and the SDK to one operation without global tool registration."""
-
-    @cached_property
-    def operation(self) -> SysOperation:
-        return SysOperation(self.build_card())
-
-    def resolve(self) -> SysOperation:
-        return self.operation
 
 
 @dataclass
@@ -447,10 +435,10 @@ class MinimalAdapter:
             if card is None:
                 raise RuntimeError("Minimal system operation could not be initialized")
             card.id = "minimal.sysop." + hashlib.sha256(sid.encode()).hexdigest()[:24]
-            spec_type = _TurnOperationSpec if is_eval_mode() else SysOperationSpec
+            spec_type = TurnOperationSpec if is_eval_mode() else SysOperationSpec
             op_spec = spec_type(id=card.id, mode=card.mode, work_config=card.work_config,
                                 gateway_config=card.gateway_config)
-            operation_id = None if isinstance(op_spec, _TurnOperationSpec) else card.id
+            operation_id = None if isinstance(op_spec, TurnOperationSpec) else card.id
             operation = op_spec.resolve()
             cwd = str(paths.cwd)
             sandboxed = bool(runtime.get("enabled"))

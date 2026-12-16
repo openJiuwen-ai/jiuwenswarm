@@ -576,7 +576,8 @@ from jiuwenswarm.common.config import (
     resolve_read_image_multimodal,
 )
 from jiuwenswarm.common.cua_config import is_cua_agent_enabled
-from jiuwenswarm.common.eval_mode import is_eval_mode
+from jiuwenswarm.common import eval_sessions
+from jiuwenswarm.common.eval_mode import is_eval_mode, is_single_use_evaluation
 from jiuwenswarm.common.mcp_config import (
     build_mcp_credential_resolver,
     build_mcp_server_config,
@@ -5443,6 +5444,11 @@ class JiuWenSwarmDeepAdapter:
                 return existing
 
             adapter = self._new_session_scoped_adapter(sid)
+            # Prewarmed children are assembled before the create receipt exists.
+            single_use = eval_sessions.contains(sid) or (
+                speculative_prewarm and is_single_use_evaluation(self._session_instance_mode)
+            )
+            adapter._single_use_evaluation = single_use
             # Cron tools may run on a task/thread that never inherits the
             # per-turn contextvars (their route then carries no user_id, so the
             # Gateway persists an ownerless job and cannot route the command
@@ -5486,7 +5492,7 @@ class JiuWenSwarmDeepAdapter:
                 model_name=model_name, request=execution_request,
                 can_access=getattr(self, "_model_selection_can_access", None),
             )
-            restored_profile = self._load_skill_retrieval_session_profile(sid)
+            restored_profile = None if single_use else self._load_skill_retrieval_session_profile(sid)
             restored_mcp_names = (
                 {
                     str(name).strip()
@@ -5517,7 +5523,7 @@ class JiuWenSwarmDeepAdapter:
                 config["moa_config_snapshot"] = moa_snapshot
                 config["moa_can_access"] = moa_can_access
             history_preparation = None
-            if history_before_request_id and (
+            if not single_use and history_before_request_id and (
                 prior_limit is None or prior_limit.before_request_id != history_before_request_id
             ):
                 from jiuwenswarm.agents.harness.common.session_ops_service import prefetch_session_history
@@ -5536,7 +5542,8 @@ class JiuWenSwarmDeepAdapter:
                     # The same-class child retains the selection used to build its runtime.
                     adapter._collaboration_model_selection = selection  # pylint: disable=protected-access
                     adapter._collaboration_model_name = str(model_name or "")  # pylint: disable=protected-access
-                    adapter.persist_skill_retrieval_session_profile()
+                    if not single_use:
+                        adapter.persist_skill_retrieval_session_profile()
                     instance_ready_at = time.monotonic()
                     await adapter.start_interaction(session_id=sid)
                 except BaseException:
@@ -5583,7 +5590,7 @@ class JiuWenSwarmDeepAdapter:
                         warmup_session_context,
                     )
 
-                    restored = await warmup_session_context(
+                    restored = not single_use and await warmup_session_context(
                         deep_agent=getattr(adapter, "_instance", None),
                         session_id=sid,
                         history_before_request_id=history_before_request_id,
@@ -6619,6 +6626,9 @@ class JiuWenSwarmDeepAdapter:
                 "git_recent_commits": git_recent_commits,
                 "git_user": git_user,
             }
+            if getattr(self, "_single_use_evaluation", False) and session_id:
+                eval_sessions.publish_runtime(session_id, state)
+                return
             path = get_runtime_state_path(session_id)
             path.parent.mkdir(parents=True, exist_ok=True)
             # Serialize before opening the file so a dumper failure cannot truncate it.
@@ -11227,7 +11237,8 @@ class JiuWenSwarmDeepAdapter:
         previously_retained = list(self._retained_sys_operation_ids)
         sys_operation = self._resolve_sys_operation()
         if sys_operation is not None:
-            self._retain_sys_operation(str(sys_operation.id))
+            if not (getattr(self, "_single_use_evaluation", False) and sys_operation.mode == OperationMode.LOCAL):
+                self._retain_sys_operation(str(sys_operation.id))
             try:
                 from jiuwenswarm.enterprise.capabilities.workspace.fs_quota_guard import (
                     install_write_quota_guard,
@@ -11360,6 +11371,8 @@ class JiuWenSwarmDeepAdapter:
                 logger.warning("[JiuWenSwarmDeepAdapter] add sys_operation failed: sysop_card is None")
                 return None
             self._sys_operation_card = sysop_card
+            if getattr(self, "_single_use_evaluation", False) and sysop_card.mode == OperationMode.LOCAL:
+                return SysOperation(sysop_card)
             # LOCAL has no isolation key. Avoid constructing an unregistered
             # SysOperation only to discover that before the real registration.
             isolation_key_template = (
@@ -13981,6 +13994,8 @@ class JiuWenSwarmDeepAdapter:
             config,
             model_state=context_model_state,
         )
+        if getattr(self, "_single_use_evaluation", False) and hasattr(context_engine_config, "enable_iteration_checkpoint"):
+            context_engine_config = context_engine_config.model_copy(update={"enable_iteration_checkpoint": False})
         kv_cache_affinity_config = _deep_agent_kv_cache_affinity_config(config_base, model)
         self._kv_cache_affinity_enabled = kv_cache_affinity_config.enable_kv_cache_affinity
         subagent_kwargs: dict[str, Any] = {}
@@ -15739,6 +15754,8 @@ class JiuWenSwarmDeepAdapter:
             config,
             model_state=context_model_state,
         )
+        if getattr(self, "_single_use_evaluation", False) and hasattr(context_engine_config, "enable_iteration_checkpoint"):
+            context_engine_config = context_engine_config.model_copy(update={"enable_iteration_checkpoint": False})
         kv_cache_affinity_config = _deep_agent_kv_cache_affinity_config(config_base, model)
         self._kv_cache_affinity_enabled = kv_cache_affinity_config.enable_kv_cache_affinity
 
@@ -17786,8 +17803,11 @@ class JiuWenSwarmDeepAdapter:
             get_kv_cache_runtime,
         )
 
+        from openjiuwen.core.session.checkpointer import NoopCheckpointer
+
         session = create_agent_session(
             session_id=session_id,
+            checkpointer=NoopCheckpointer() if getattr(self, "_single_use_evaluation", False) else None,
             card=getattr(self._instance, "card", None),
             kv_cache_runtime=get_kv_cache_runtime(),
         )
@@ -19696,6 +19716,8 @@ class JiuWenSwarmDeepAdapter:
             required_session: Session owned by a stream that coalesced its
                 earlier commits. Propagate a failure to its output owner for retry.
         """
+        if getattr(self, "_single_use_evaluation", False):
+            return
         session = self._active_loop_session()
         if required_session is not None and session is not required_session:
             raise RuntimeError("The output owner's checkpoint session changed")

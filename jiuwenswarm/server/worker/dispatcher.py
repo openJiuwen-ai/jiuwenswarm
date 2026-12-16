@@ -598,11 +598,14 @@ class WorkerDispatcher:
             beat = getattr(self, "_beat", None)
             activity = beat.activity(request_metadata(request, dispatch_id)) if beat is not None else nullcontext()
             scope = nullcontext()
-            if request.req_method == ReqMethod.CHAT_SEND and self._ready:
+            projects = nullcontext()
+            if request.req_method in {ReqMethod.CHAT_SEND, ReqMethod.SESSION_CREATE} and self._ready:
                 from jiuwenswarm.common.config import turn_config_scope
+                from jiuwenswarm.server.runtime.session.project_store import project_binding_scope
 
                 scope = turn_config_scope()
-            with activity, scope:
+                projects = project_binding_scope()
+            with activity, scope, projects:
                 await self._dispatch_request(request, generation, dispatch_id)
         finally:
             if trace_token is not None:

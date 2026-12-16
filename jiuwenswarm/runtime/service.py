@@ -2356,8 +2356,8 @@ class AgentRuntime:
                         request,
                         succeeded=activity_execution_succeeded,
                     )
-                if request.req_method == ReqMethod.CHAT_SEND:
-                    eval_sessions.release(request.session_id or "")
+                if request.req_method == ReqMethod.CHAT_SEND and eval_sessions.contains(request.session_id):
+                    await self._release_evaluation_turn(agent, request.session_id)
 
             primary_error: BaseException | None = cancellation or execution_error
             if primary_error is not None:
@@ -3179,8 +3179,8 @@ class AgentRuntime:
                         request,
                         succeeded=activity_execution_succeeded,
                     )
-                if request.req_method == ReqMethod.CHAT_SEND:
-                    eval_sessions.release(request.session_id or "")
+                if request.req_method == ReqMethod.CHAT_SEND and eval_sessions.contains(request.session_id):
+                    await self._release_evaluation_turn(agent, request.session_id)
 
             if mailbox_turn and (
                 not activity_execution_succeeded or plan_error is not None
@@ -3564,6 +3564,16 @@ class AgentRuntime:
             close_stream = getattr(response_stream, "aclose", None)
             if callable(close_stream):
                 await close_stream()
+
+    @staticmethod
+    async def _release_evaluation_turn(agent: Any, session_id: str) -> None:
+        try:
+            if agent is not None:
+                await agent.cleanup_session_runtime(session_id)
+        except Exception:
+            logger.warning("Failed to release evaluation session %s", session_id, exc_info=True)
+        finally:
+            eval_sessions.release(session_id)
 
     async def cleanup_session(
         self,

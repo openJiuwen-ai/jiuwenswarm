@@ -729,17 +729,21 @@ class RuntimePromptRail(DeepAgentRail):
         ctx: AgentCallbackContext,
     ) -> dict[str, Any]:
         """Refresh runtime and git sections without touching the system prefix."""
-        runtime_state: dict[str, Any] = {}
-        state_path = get_runtime_state_path(self._session_id)
-        try:
-            with open(state_path, encoding="utf-8") as f:
-                loaded_state = yaml.safe_load(f) or {}
-                if isinstance(loaded_state, dict):
-                    runtime_state = loaded_state
-        except FileNotFoundError:
-            pass
-        except Exception as exc:
-            logger.warning("Failed to read runtime state file %s: %s", state_path, exc)
+        from jiuwenswarm.common import eval_sessions
+
+        runtime_state = eval_sessions.runtime(self._session_id)
+        if runtime_state is None:
+            runtime_state = {}
+            state_path = get_runtime_state_path(self._session_id)
+            try:
+                with open(state_path, encoding="utf-8") as f:
+                    loaded_state = yaml.safe_load(f) or {}
+                    if isinstance(loaded_state, dict):
+                        runtime_state = loaded_state
+            except FileNotFoundError:
+                pass
+            except Exception as exc:
+                logger.warning("Failed to read runtime state file %s: %s", state_path, exc)
 
         configured_models: list[str] = []
         raw_available_models = runtime_state.get("available_models") or []

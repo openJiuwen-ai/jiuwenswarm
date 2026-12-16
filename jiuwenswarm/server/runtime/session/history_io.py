@@ -5,7 +5,7 @@ import asyncio
 from collections.abc import Coroutine
 from typing import Any, Callable, TypeVar
 
-from jiuwenswarm.common.eval_mode import is_eval_mode, is_normal_evaluation
+from jiuwenswarm.common.eval_mode import is_eval_mode, is_single_use_evaluation
 
 
 # Kept as a module-level alias so existing tests can patch this name directly.
@@ -28,7 +28,7 @@ async def run_history_io(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> A
     from jiuwenswarm.server.runtime.session.session_history import append_history_record
 
     if fn is append_history_record and not args:
-        if is_normal_evaluation(kwargs.get("mode")) or skips_process_history(kwargs.get("event_type")):
+        if is_single_use_evaluation(kwargs.get("mode")) or skips_process_history(kwargs.get("event_type")):
             return None
         from jiuwenswarm.server.runtime.session.history_events import try_append_platform_history
         from jiuwenswarm.server.runtime.session.session_history_ops import SessionHistoryError

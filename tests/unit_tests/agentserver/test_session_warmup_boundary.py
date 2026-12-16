@@ -117,13 +117,14 @@ async def test_stream_chat_passes_history_boundary_to_mcp_reconcile(monkeypatch)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stream", [False, True])
-async def test_eval_normal_checks_input_without_history_or_completion(monkeypatch, stream):
+@pytest.mark.parametrize("mode", ["normal", "agent.work.normal", "agent.code.normal"])
+async def test_eval_checks_input_without_history_or_completion(monkeypatch, stream, mode):
     monkeypatch.setenv("JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY", "1")
     facade, reconcile = _chat_facade(monkeypatch)
     request = _request(stream=stream)
     request.req_method = ReqMethod.CHAT_SEND
     request.channel_id = "default"
-    request.params["mode"] = "normal"
+    request.params["mode"] = mode
     guard = AsyncMock()
     monkeypatch.setattr(interface_module, "_check_user_input_guard", guard)
     monkeypatch.setattr(interface_module, "_complete_history_request", lambda *a, **kw: pytest.fail("completion"))

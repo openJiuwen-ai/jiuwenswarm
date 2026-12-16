@@ -107,7 +107,7 @@ from jiuwenswarm.common.config import (
     upsert_subagent_in_config,
 )
 from jiuwenswarm.common.e2a.agent_compat import e2a_to_agent_request
-from jiuwenswarm.common.eval_mode import is_eval_mode, is_normal_mode
+from jiuwenswarm.common.eval_mode import is_single_use_evaluation
 from jiuwenswarm.common.request_ext import lift_from_metadata, reset_ext
 from jiuwenswarm.common.hooks_config import load_hooks_config
 from jiuwenswarm.common.sqlite_config import workspace_sqlite_journal_mode
@@ -3502,7 +3502,7 @@ class AgentWebSocketServer:
             await self._handle_welink_inbound(ws, request, send_lock)
             return
         if request.req_method == ReqMethod.CHAT_SEND:
-            evaluation_input = is_eval_mode() and is_normal_mode((request.params or {}).get("mode"))
+            evaluation_input = is_single_use_evaluation((request.params or {}).get("mode"))
             server_logger.info(
                 "[AgentServer] chat input received: request_id=%s session_id=%s channel_id=%s query=%s",
                 request.request_id,
@@ -6645,7 +6645,7 @@ class AgentWebSocketServer:
             return None
 
         raw_mode = params.get("mode")
-        if is_eval_mode() and is_normal_mode(raw_mode):
+        if is_single_use_evaluation(raw_mode):
             return None
         metadata = get_session_metadata(session_id, cache_bust=True)
         effective_mode = (

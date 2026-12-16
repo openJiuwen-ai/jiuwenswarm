@@ -1097,14 +1097,14 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
             if not self._read_image_multimodal_enabled():
                 strip_image_content_from_model_context(ctx.context)
             await self._fix_incomplete_tool_context(ctx)
-        if self._checkpoint_model_steps:
+        if self._checkpoint_model_steps and not _single_use_session(ctx.session):
             proof = ctx.extra.pop(self._TOOL_CHECKPOINT_PROOF_KEY, None)
             await self._save_effective_context(ctx, source="before_model_call", previous_proof=proof)
         await self._emit_llm_call_signal(ctx, "llm_call_start")
 
     async def after_react_iteration(self, ctx: AgentCallbackContext) -> None:
         # Native Core fires this only after all tool results have been installed.
-        if not self._checkpoint_model_steps:
+        if not self._checkpoint_model_steps or _single_use_session(ctx.session):
             return
         proof = await self._save_effective_context(ctx, source="after_react_iteration")
         if proof is not None:

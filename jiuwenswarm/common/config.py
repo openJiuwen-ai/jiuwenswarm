@@ -438,6 +438,31 @@ def turn_config_scope() -> Iterator[None]:
         yield
 
 
+def _validated_turn_config(scope: TurnConfigSnapshot, path: Path, stamp: _FileStamp) -> dict[str, Any] | None:
+    """Borrow the private snapshot for a scalar read or a defensive copy."""
+    previous = scope.snapshot
+    if previous is not None and previous[:2] == (path, stamp) and all(
+        os.getenv(key) == value for key, value in previous[2].items()
+    ):
+        return previous[3]
+    return None
+
+
+def configured_language() -> str | None:
+    """Read only the language without duplicating the whole model and tool tree."""
+    from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
+
+    scope = _TURN_CONFIG.get()
+    if scope is not None and scope.cacheable and scope.snapshot is not None and not is_agentos_runtime():
+        path = get_config_file()
+        stamp = _yaml_file_stamp(path)
+        if stamp is not None:
+            config = _validated_turn_config(scope, path, stamp)
+            if config is not None:
+                return config.get("preferred_language")
+    return (get_config() or {}).get("preferred_language")
+
+
 def get_config() -> dict[str, Any]:
     """Return a private configuration with this caller's model overrides."""
     from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
@@ -451,11 +476,9 @@ def get_config() -> dict[str, Any]:
     stamp = _yaml_file_stamp(path)
     if stamp is None:
         return apply_runtime_model_config(_load_config(path))
-    previous = scope.snapshot
-    if previous is not None and previous[:2] == (path, stamp) and all(
-        os.getenv(key) == value for key, value in previous[2].items()
-    ):
-        return apply_runtime_model_config(deepcopy(previous[3]))
+    previous = _validated_turn_config(scope, path, stamp)
+    if previous is not None:
+        return apply_runtime_model_config(deepcopy(previous))
 
     environment: dict[str, str | None] = {}
     token = _CONFIG_ENV_READS.set(environment)
@@ -466,6 +489,31 @@ def get_config() -> dict[str, Any]:
     if scope.cacheable:
         scope.snapshot = (path, stamp, environment, deepcopy(config))
     return apply_runtime_model_config(config)
+
+
+_validated_symphony: tuple[Path, str] | None = None
+
+
+def _validate_symphony(config: dict[str, Any]) -> None:
+    """Memoize successful validation only. Runtime consumers still resolve live paths."""
+    from jiuwenswarm.common.symphony_config import load_symphony_config
+    from jiuwenswarm.common.utils import get_agent_workspace_dir
+
+    global _validated_symphony
+    raw = config["symphony"]
+    try:
+        encoded = json.dumps(raw, ensure_ascii=False, allow_nan=False)
+    except (TypeError, ValueError):
+        load_symphony_config(config)
+        return
+    # Nested expansion and relative paths may depend on the ambient process.
+    if any(marker in encoded for marker in ("$", "%", "~")):
+        load_symphony_config(config)
+        return
+    key = (get_agent_workspace_dir(), encoded)
+    if _validated_symphony != key:
+        load_symphony_config(config)
+        _validated_symphony = key
 
 
 def _load_config(path: Path) -> dict[str, Any]:
@@ -494,10 +542,10 @@ def _load_config(path: Path) -> dict[str, Any]:
                     config_base[section] = {**defaults, **local} if isinstance(local, dict) else defaults
 
     if "symphony" in config_base:
-        from jiuwenswarm.common.symphony_config import load_symphony_config, migrate_legacy_symphony_config
+        from jiuwenswarm.common.symphony_config import migrate_legacy_symphony_config
         if isinstance(config_base["symphony"], dict):
             config_base["symphony"] = migrate_legacy_symphony_config(config_base["symphony"])
-        load_symphony_config(config_base)
+        _validate_symphony(config_base)
     return config_base
 
 
