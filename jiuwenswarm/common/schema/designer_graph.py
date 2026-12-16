@@ -1227,8 +1227,6 @@ def expand_shot_nodes(
             clip_inputs.append(storyboard_id)
         clip_inputs.extend(character_ids)
         clip_inputs.extend(scene_ids)
-        if index > 1:
-            clip_inputs.append(clip_node_id(index - 1))
         clip_inputs = list(dict.fromkeys([x for x in clip_inputs if x]))
         clip_config: dict[str, Any] = {
             "role": NODE_ROLE_CLIP,
