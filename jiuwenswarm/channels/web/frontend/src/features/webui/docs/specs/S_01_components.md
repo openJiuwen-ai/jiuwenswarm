@@ -1,6 +1,6 @@
 # WebUI 组件规则规约
 
-最近修订：2026-12-01。关联实现：[F_01](../features/F_01_antd-components.md)、[F_02](../features/F_02_client-capabilities.md)。
+最近修订：2026-12-16。关联实现：[F_01](../features/F_01_antd-components.md)、[F_02](../features/F_02_client-capabilities.md)。
 
 ## 范围与适用条件
 
@@ -8,7 +8,7 @@
 宿主负责插槽位置、基础留白、主题与生命周期；插件通过已开放的 AntD 组件属性及原生布局属性声明具体页面样式。宿主负责通用白名单校验和属性适配，不增加登录页面专用的样式分支。
 目录登记与页面渲染是独立职责；登记规则不等于已启用对应组件或槽位。
 
-`componentCatalog` 声明 Box、Text、Button、Input、Switch、Select、TreeSelect、Slider、Tabs、
+`componentCatalog` 声明 Box、Text、Button、Input、Checkbox、Switch、Select、TreeSelect、Slider、Tabs、
 Empty、Avatar、Image、Divider、Card、Tag、Panel、FileTree、FilePreview、Iframe、Form、Form.Item、Dropdown、Icon、MediaSurface、FileImport。字段、默认值、必填与事件数据统一遵循
 [S_17 Props 权威规约](../../../../../../../../extensions_v2/docs/specs/S_17_webui-component-props.md)。
 [`catalog/components/`](../../catalog/components/) 和后端规则是该规范的实现；本文维护运行与交互不变量，不复制完整属性表。
@@ -176,6 +176,10 @@ Box provides bounded dimensions, padding, background-image fitting and explicit 
   宿主按当前界面语言选择：zh 及其地区变体使用 zh，其余沿用宿主的 en 分支；普通字符串保持逐字显示。
   语言切换即时更新文字，不重建实例、不派发业务事件，不改变开关状态或包级偏好。
   纯图标 Button 的两种语言标签均须非空；无障碍标签和显示标签使用同一选定语言。
+- C-35：Checkbox 省略 label 时只显示复选框，提供时按界面语言显示文字。
+  传入 checked 时以插件最新帧为准，省略时由 AntD 管理当前挂载期间的勾选状态。
+  禁用或断连时不可操作。仅为绑定的 ui.change 发送用户操作后的布尔值，未绑定不额外禁用。
+  页内视图随界面语言重新挂载时，插件在 ui.ready 中决定重新绘制的值。
 
 例如 Input 的 `ui.change` 接受 `{value: "北京", isComposing: false}`，
 缺少 `isComposing` 或传入额外字段时，事件数据规则返回错误。

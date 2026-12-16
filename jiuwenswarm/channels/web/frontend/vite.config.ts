@@ -2075,6 +2075,7 @@ const webTarget = `http://127.0.0.1:${webPort}`
 const hubOAuthBroker = process.env.JIUWENSWARM_HUB_OAUTH_BROKER_URL
 // Reuse the production Portal proxy when the frontend runs separately under Vite.
 const portalWebTarget = process.env.JIUWENSWARM_PORTAL_WEB_TARGET
+const webuiResourcesDir = path.resolve(__dirname, '../../../resources/extensions_v2/webui')
 
 export default defineConfig({
   // Both Web editions use root URLs; Electron loads relative local assets.
@@ -2096,6 +2097,7 @@ export default defineConfig({
     dedupe: ['react', 'react-dom'],
     alias: {
       '@': path.resolve(__dirname, './src'),
+      '@webui-resources': webuiResourcesDir,
       'virtual:login-auth-simulate-provider': path.resolve(__dirname, './src/auth/simulate/available.ts'),
       'lucide-react': path.resolve(__dirname, './node_modules/lucide-react'),
       react: path.resolve(__dirname, './node_modules/react'),
@@ -2109,7 +2111,7 @@ export default defineConfig({
       allow: [
         searchForWorkspaceRoot(__dirname),
         __dirname,
-        path.resolve(__dirname, '../../../resources/webui'),
+        webuiResourcesDir,
         // Full-duplex audio worklets live outside the web frontend root.
         path.resolve(__dirname, '../../../extensions/video_duplex/frontend'),
       ],
