@@ -72,6 +72,7 @@ from jiuwenswarm.common.chat_final import (
     annotate_chat_final,
     ensure_final_mode_inplace,
     fill_reasoning_only_empty_final_content,
+    has_visible_chat_final_text,
     reasoning_only_empty_reply_fallback_text,
     turn_stalled_fallback_text,
 )
@@ -4459,7 +4460,7 @@ class JiuWenSwarm:
                                 # reasoning-only fill，污染子流内容并掏空父缓冲。
                                 if not frame_is_foreign:
                                     if (
-                                        not str(payload_content or "").strip()
+                                        not has_visible_chat_final_text(payload_content)
                                         and durable_pending_final_chunks
                                         and isinstance(data.payload, dict)
                                     ):
@@ -4474,7 +4475,7 @@ class JiuWenSwarm:
                                 has_visible_streamed_text = bool(
                                     "".join(final_answer_chunks).strip()
                                     or "".join(durable_pending_final_chunks).strip()
-                                    or str(payload_content or "").strip()
+                                    or has_visible_chat_final_text(payload_content)
                                 )
                                 has_reasoning = bool(
                                     "".join(durable_pending_reasoning_chunks).strip()
@@ -4699,7 +4700,7 @@ class JiuWenSwarm:
                             has_visible_streamed_text = bool(
                                 "".join(final_answer_chunks).strip()
                                 or "".join(durable_pending_final_chunks).strip()
-                                or str(payload_content or "").strip()
+                                or has_visible_chat_final_text(payload_content)
                             )
                             has_reasoning = bool(
                                 "".join(durable_pending_reasoning_chunks).strip()
@@ -4709,7 +4710,7 @@ class JiuWenSwarm:
                             # CR#3：子流空 final 不得合并/掏空父轮 durable
                             if (
                                 not frame_is_foreign
-                                and not str(payload_content or "").strip()
+                                and not has_visible_chat_final_text(payload_content)
                                 and durable_pending_final_chunks
                             ):
                                 merged = "".join(durable_pending_final_chunks)

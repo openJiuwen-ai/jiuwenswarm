@@ -25,6 +25,7 @@ from jiuwenswarm.server.utils.stream_utils import (
     normalize_context_usage_payload,
     parse_ask_user_question_payload,
 )
+from jiuwenswarm.common.chat_final import strip_outbound_reply_envelope
 from jiuwenswarm.common.schema.agent import AgentResponseChunk
 from jiuwenswarm.server.runtime.agent_adapter.deep.pure_helpers import (
     _extract_usage_metadata,
@@ -148,6 +149,13 @@ def _drain_final_content_to_deltas(
     if scrubbed != content:
         content = scrubbed
         parsed["content"] = scrubbed
+    # 出站回复信封是协议外衣，不是可见正文：重路由/去重前先去掉正文两端标记。
+    # 仅含信封 → 空串（等同空 final 丢弃）；包裹实质正文 → 只把去壳后的纯正文送达；
+    # 正文中间提及标记不受端锚定剥离影响。
+    normalized = strip_outbound_reply_envelope(content)
+    if normalized != content:
+        content = normalized
+        parsed["content"] = normalized
     stripped = content.strip()
     if not stripped:
         return []
