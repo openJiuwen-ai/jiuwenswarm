@@ -40,11 +40,11 @@ files:
 
 ## 3. 分发与会话不变量
 
-- RQM-05：启动时注册事件和唯一默认 CORE，并在 ops.build 的 BUILTIN 中登记 request 命名空间及 method 方法。沿用现有 Builder，不新增 Core 类型、EventBus 接口或依赖升级。
+- RQM-05：启动时注册事件和唯一默认 CORE，并在 ops.build 的 BUILTIN 中登记 request 命名空间及 method 方法。register_request_ops 的 invocation_guard 与 bootstrap.register_handlers 的 request_invocation_guard 均为必填校验函数；省略时由 Python 参数绑定报错，不提供跳过校验的默认分支。沿用现有 Builder，不新增 Core 类型、EventBus 接口或依赖升级。
 - RQM-06：事件校验只检查数据契约，不读取分发器状态。USER 可以构造新输入改写合法 method/args、继续 next，或直接返回成功值/业务错误。链内改写沿用 Core 不重新匹配 Handler 的语义；调用其他方法的实现应再次调用 Ops。会话和包身份由 EventBus 的 Ops 绑定，参数中同名 session_id 只是业务数据，不用于平台重绑。
 - RQM-07：SessionContext 由外层平台业务提供并经 Ops 继承；分发器不收集目录、不查找会话、不从业务 JSON 推断身份。None 用于无会话方法；需要会话的方法由其实现明确检查。
 - RQM-08：USER/BUILTIN/CORE 顺序、精确子集 matcher、活动 Handler 跳过和故障隔离沿用当前 Core。一个 USER 可短路成功，此时后续 BUILTIN/CORE 不执行。所有匹配实现都继续时，默认 CORE 返回 METHOD_NOT_FOUND；不会将名字转交既有 RPC、反射调用或系统命令。
-- RQM-09：每个新调用都按当前活动包重新匹配，不缓存方法实现。安装、升级、重载和卸载遵循 Registry 生命周期。生产 Ops 调用前使用 Runtime.is_active_invocation 校验，结束后保存的 Ops 或子任务借用 Ops 被拒绝。
+- RQM-09：每个新调用都按当前活动包重新匹配，不缓存方法实现。安装、升级、重载和卸载遵循 Registry 生命周期。Assembly 注入 ExtensionManager.is_active_invocation；门面在 Registry 就绪后直接委托已有 Runtime.is_active_invocation，无额外状态。结束后保存的 Ops 或子任务借用 Ops 被拒绝。
 - RQM-10：分发器只校验输入、触发事件并校验/解封结果，不维护额外调用帧、递归栈或嵌套深度限制。嵌套调用沿用 Core 活动 Handler 排除规则；所有实现均被排除或继续时由默认 CORE 返回 METHOD_NOT_FOUND。不同任务的上下文和 Handler 调用生命周期由现有 EventBus/Runtime 管理。
 
 普通辅助函数可以接收当前 Handler 的 Ops 后调用方法；不是脱离 Handler 的全局客户端。受信平台可使用宿主 helper 得到已解封结果，也可直接触发带 RequestMethodInput 的 request.method 事件，取得 value/error 封装；两者遵循相同字段校验与 EventBus 语义。

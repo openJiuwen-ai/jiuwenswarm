@@ -8,7 +8,7 @@
 | 编号 / slug | `S_01 / extension-management-facade` |
 | 关联特性 | [F_03](../features/F_03_registry-facade.md)、[F_34](../features/F_34_system-plugin-enable.md) |
 | 所属模块 | `jiuwenswarm/extensions_v2/management/registry.py` |
-| 最近一次修订日期 | 2026-11-28 |
+| 最近一次修订日期 | 2026-12-16 |
 | 方案状态 | 当前实现契约 |
 
 ## 1. 范围与责任
@@ -215,6 +215,14 @@ async def shutdown() -> None
 - 全部成功后 Registry.close 释放报告运行锁，再解除 Core 上下文；重新装配使用新 Bus。
 
 store 宿主集成说明与验证见 [F_03](../features/F_03_registry-facade.md#91-store-宿主集成)。
+
+### 5.11 当前 Handler 调用校验
+
+```python
+def is_active_invocation(ops: EventHandlerOps) -> bool
+```
+
+Registry 尚未绑定时返回 False；就绪后直接委托其 Runtime 的同名方法，判断 Ops 是否属于当前活跃 Handler。门面不维护新的状态。Assembly 将此方法传给 request、标签和压缩服务，并复用于授权调用检查。
 
 ## 6. 错误码
 

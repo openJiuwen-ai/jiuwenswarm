@@ -46,6 +46,7 @@ async def host(tmp_path, monkeypatch):
     original = assembly.bootstrap.register_handlers
 
     async def capture(ops):
+        assert instance.manager.is_active_invocation(ops)
         captured.append(ops)
 
     async def build(event, ops, next_handler):
@@ -55,7 +56,7 @@ async def host(tmp_path, monkeypatch):
         return builder
 
     def register(bus, webui, *, file_service=None, compact_service=None, authorization_service=None,
-                 request_invocation_guard=None, tag_service=None):
+                 request_invocation_guard, tag_service=None):
         original(bus, webui, file_service=file_service, compact_service=compact_service,
                  authorization_service=authorization_service, request_invocation_guard=request_invocation_guard,
                  tag_service=tag_service)
@@ -159,10 +160,15 @@ async def test_escaped_and_child_task_ops_are_rejected_in_production(host):
     await _caller(host)
     assert await _invoke(host, "example.echo", {"n": 1}) == {"value": {"n": 1}}
     saved = host.captured[-1]
+    assert not host.instance.manager.is_active_invocation(saved)
     with pytest.raises(RequestMethodError, match="UNBOUND_INVOCATION"):
         await saved.request.method("example.echo", {"n": 2})
     assert (await _invoke(host, "example.echo", child=True))["error"] == "UNBOUND_INVOCATION"
     assert await _invoke(host, "example.echo", 3) == {"value": 3}
+    await assembly.shutdown_extensions()
+    assert not host.instance.manager.is_active_invocation(saved)
+    with pytest.raises(RequestMethodError, match="UNBOUND_INVOCATION"):
+        await saved.request.method("example.echo", 4)
 
 
 async def test_provider_uninstall_and_reinstall_are_visible_without_rebuilding_ops(host):

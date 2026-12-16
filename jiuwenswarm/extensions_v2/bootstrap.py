@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import logging
 from typing import TYPE_CHECKING
 
@@ -32,7 +33,7 @@ from jiuwenswarm.extensions_v2.handler_ops.session_ops import SessionFileService
 from jiuwenswarm.extensions_v2.handler_ops.request import register_request_ops
 
 if TYPE_CHECKING:
-    from openjiuwen.core.events import ExtensionEventBus
+    from openjiuwen.core.events import EventHandlerOps, ExtensionEventBus
     from jiuwenswarm.server.runtime.session.query_state import SessionStateReader
 
     from jiuwenswarm.extensions_v2.webui.runtime import WebUIRuntime
@@ -74,7 +75,7 @@ def register_handlers(
     file_service: SessionFileService | None = None,
     compact_service=None,
     authorization_service=None,
-    request_invocation_guard=None,
+    request_invocation_guard: Callable[[EventHandlerOps], bool],
     tag_service=None,
 ) -> None:
     """Register BUILTIN handlers for existing event types."""

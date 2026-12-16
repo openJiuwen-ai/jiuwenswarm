@@ -68,7 +68,7 @@ async def host(tmp_path, monkeypatch):
         return builder
 
     def register(bus, webui, *, file_service=None, compact_service=None, authorization_service=None,
-                 request_invocation_guard=None, tag_service=None):
+                 request_invocation_guard, tag_service=None):
         original_build(bus, webui, file_service=file_service, compact_service=compact_service,
                        authorization_service=authorization_service, request_invocation_guard=request_invocation_guard,
                        tag_service=tag_service)

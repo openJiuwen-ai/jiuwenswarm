@@ -115,10 +115,7 @@ def _host_registrations(
             file_service=getattr(server, "session_workspace_files", None),
             compact_service=assembly.compact,
             authorization_service=assembly.authorization,
-            request_invocation_guard=lambda ops: (
-                assembly.manager.registry.is_ready
-                and assembly.manager.registry.runtime.is_active_invocation(ops)
-            ),
+            request_invocation_guard=assembly.manager.is_active_invocation,
             tag_service=assembly.tags,
         )
 
@@ -338,13 +335,10 @@ def _build_assembly(
     )
     compact = SessionCompactionService(
         bus, policy_epoch=lambda: tuple((record.package_id, id(record)) for record in manager.active_packages()),
-        invocation_guard=lambda ops: manager.registry.is_ready and manager.registry.runtime.is_active_invocation(ops),
+        invocation_guard=manager.is_active_invocation,
     )
     authorization = _build_authorization_service(bus, manager)
-    tags = SessionTagService(
-        bus, invocation_guard=lambda ops: manager.registry.is_ready
-        and manager.registry.runtime.is_active_invocation(ops),
-    )
+    tags = SessionTagService(bus, invocation_guard=manager.is_active_invocation)
 
     def snapshot(session_id: str):
         # Peek at the existing host runtime; _execution_runtime() may create one.
@@ -378,7 +372,7 @@ def _build_authorization_service(bus: ExtensionEventBus, manager: ExtensionManag
                     and active.version == metadata.package_version and active.root == metadata.root)
 
     def caller_for_ops(ops) -> AuthorizationCaller | None:
-        if not supported() or not manager.registry.runtime.is_active_invocation(ops):
+        if not supported() or not manager.is_active_invocation(ops):
             return None
         metadata = ops.package_metadata
         if metadata is None:

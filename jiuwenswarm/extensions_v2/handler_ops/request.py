@@ -15,11 +15,11 @@ from jiuwenswarm.extensions_v2.request_methods.dispatch import dispatch_request_
 def register_request_ops(
     bus: ExtensionEventBus,
     *,
-    invocation_guard: Callable[[EventHandlerOps], bool] | None = None,
+    invocation_guard: Callable[[EventHandlerOps], bool],
 ) -> None:
     """Register the BUILTIN catalog contribution before Registry initializes Ops."""
     async def method(ops: EventHandlerOps, method: str, args: object = None) -> JsonValue:
-        if invocation_guard is not None and not invocation_guard(ops):
+        if not invocation_guard(ops):
             raise RequestMethodError("UNBOUND_INVOCATION")
         return await dispatch_request_method(bus, method, args, session_context=ops.session_context)
 

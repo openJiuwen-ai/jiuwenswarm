@@ -157,7 +157,7 @@ Builder 是可供各 Handler 创建 Ops 的方法目录。这里登记的是一�
   → EventBus 创建外层 USER Handler 的 Ops，绑定上下文与真实包身份
   → 外层 USER：await ops.request.method("example.sum", {"values":[2,3]})
   → Builder 方法代理将当前 Ops 注入 request.method 平台函数
-  → 生产 Runtime 校验该 Ops 仍属于当前活跃调用
+  → 已注入的 ExtensionManager.is_active_invocation 委托生产 Runtime 校验当前 Ops
   → dispatch_request_method
       → 校验名字与 JSON，独立复制/冻结参数
       → await bus.trigger(Event("request.method", RequestMethodInput(...)), 原上下文)
@@ -258,6 +258,14 @@ Windows / Python 3.11 本轮回归 **784 项通过，无失败、错误或跳过
 USER 改写 method 遵循 Core 的链内不重新匹配语义；本层不增加禁止改名策略。转调另一方法实现时，应再次调用 Ops 以建立新的匹配链。本轮不增加新的公共调用状态抽象、强制 guard 注册机制或 JSON 体积策略。第 8～8.3 节保留旧候选的历史验证，其固定 method、递归错误码和帧清理描述不再作为当前契约；当前行为以 S_25 为准。
 
 Windows / Python 3.11，本轮相关回归 790 项通过，覆盖 23 个测试文件；其中 request.method 契约与真实 ZIP 安装包 66 项。直接 trigger、method 改写且不重新匹配、嵌套调用、Core 活动 Handler 排除、取消、并发和插件安装/卸载/升级均通过。依赖沿用分支锁定的 Core 6b29a03ff3c294ea74aaf45187e7eb941ca40f7f，未修改 Core/EventBus。证据位于本地 `D:\work_space\.codex-temp\request-method-20261214\acceptance-20261216\minimal-method-20261216\` 的 pytest.xml、pytest.log 和 runtime-cleanup.json。三份索引无本轮改动；全仓文档检查仍被未改动的既有 MCP 文档缺少 design_note 阻断。未重跑整仓 UT 或 Gateway/Front/Worker 全服务；远端 CI 以推送后的新报告为准。
+
+## 8.5 必填调用校验与门面封装（2026-12-16）
+
+按用户要求对剩余两项建议做最小调整：register_request_ops 的 invocation_guard 和 bootstrap 的 request_invocation_guard 改为必填，方法入口直接调用校验函数，删除 None 时跳过的分支。省略参数使用 Python 自带的必填参数错误；不增加状态、异常包装或兜底逻辑。纯 EventBus 契约测试显式传入测试校验函数，生产仍使用已有 Runtime。
+
+在现有 ExtensionManager 增加 is_active_invocation(ops)：仅合并 Registry 就绪条件并委托 Runtime。Assembly 的 request、tag、compact 装配直接传该方法，authorize 的调用检查复用同一门面。授权服务已有的版本能力检测与代次读取保持原样；不为消除所有属性访问再增加其他接口。公开门面契约见 [S_01](../../../jiuwenswarm/extensions_v2/docs/specs/S_01_extension-management-facade.md#511-当前-handler-调用校验)。
+
+本轮调整不恢复私有帧、方法锁定、回执缓存或额外重入限制。Windows / Python 3.11 回归 878 项通过，覆盖 26 个文件，其中 request.method 与真实安装包 66 项、标签专项 141 项。包含 Manager 未初始化返回 False、真实 Handler 内校验、调用结束/子任务/停机后拒绝，以及团队 bootstrap 调用方。依赖沿用分支锁定的 Core 6b29a03ff3c294ea74aaf45187e7eb941ca40f7f。证据位于本地 `D:\work_space\.codex-temp\request-method-20261214\acceptance-20261216\guard-facade-20261216\` 的 pytest.xml、pytest.log 和 runtime-cleanup.json。全仓文档检查仍被既有 MCP 文档缺少 design_note 阻断；未重跑整仓 UT 或全服务，远端门禁以新提交实际结果为准。
 
 ## 9. 交付范围与限制
 

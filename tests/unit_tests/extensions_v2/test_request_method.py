@@ -20,7 +20,7 @@ from jiuwenswarm.extensions_v2.request_methods.dispatch import dispatch_request_
 async def _bus():
     bus = ExtensionEventBus()
     register_request_method_event(bus)
-    register_request_ops(bus)
+    register_request_ops(bus, invocation_guard=lambda ops: True)
     await bus.trigger(Event("ops.build", None))
     return bus
 
