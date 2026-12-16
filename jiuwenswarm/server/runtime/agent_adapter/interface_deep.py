@@ -9068,6 +9068,12 @@ class JiuWenSwarmDeepAdapter:
         raw_spec_selection = definition.get("model_selection", instance_config.get("model_selection"))
         spec_selection = ModelSelection.model_validate(raw_spec_selection) if raw_spec_selection is not None else None
         requested = explicit_legacy or self._session_stored_model_name(getattr(request, "session_id", None))
+        # A channel selector may carry "#<global_idx>" (the agentos injection key
+        # used by web/TUI). Only the bare name exists in the catalog; matching the
+        # key verbatim found nothing, so the resolver quietly fell back to the
+        # default model and a session stored as "dsv41#1" was served by the default
+        # (a different window) instead of the model the user picked.
+        bare_requested = requested.split("#", 1)[0] if "#" in requested else requested
         if is_qualified_login_model_name(requested):
             # The session chose the login model; a default group must not take over.
             return requested
@@ -9075,14 +9081,14 @@ class JiuWenSwarmDeepAdapter:
         has_default_group = any(g.get("is_default") and g.get("enabled", True) for g in catalog.snapshot["groups"])
         matches = []
         for model in catalog.list_public_models():
-            if requested and requested in {model["model_name"], model["alias"]}:
+            if bare_requested and bare_requested in {model["model_name"], model["alias"]}:
                 matches.append(model)
-        ordinary_requested = bool(requested) and single_agent
+        ordinary_requested = bool(bare_requested) and single_agent
         if ordinary_requested and spec_selection is None and len(matches) <= 1:
             # An explicitly chosen/restored ordinary model must not be replaced
             # by a globally default group. Login/free names remain boundary
             # selectors; configured aliases resolve to their stable model ID.
-            return f"model:{matches[0]['model_id']}" if matches else requested
+            return f"model:{matches[0]['model_id']}" if matches else bare_requested
         if len(matches) > 1 and spec_selection is None and not has_default_group:
             from jiuwenswarm.common.model_errors import MODEL_GROUP_INVALID, ModelSelectionError
             raise ModelSelectionError(MODEL_GROUP_INVALID, "ambiguous legacy model name; select a stable model_id")
@@ -9091,7 +9097,7 @@ class JiuWenSwarmDeepAdapter:
             suffix = f":{selection.route_id}" if selection.route_id else ""
             return f"{selection.type}:{selection.id}{suffix}"
         # Login/free models and old TUI index selectors remain boundary-only.
-        return requested
+        return bare_requested if matches else requested
 
     def _resolve_stable_model(self, requested: str, can_access=None) -> Model:
         """Cache by resolved content, not only ID: edits take effect without restart."""

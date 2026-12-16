@@ -80,3 +80,68 @@ def test_agentos_resolve_global_index_over_per_name_collision(monkeypatch):
     monkeypatch.delenv("JIUWENSWARM_RUNTIME_PROFILE")
     # Personal edition retains develop's existing indexed selection semantics.
     assert adapter._resolve_model_by_name("other#2") is backup
+
+
+def test_agentos_injection_key_resolves_to_its_model(monkeypatch):
+    """会话存的是 ``name#idx``（agentos 注入键）时不能静默回落到默认模型。
+
+    切换模型后会话 metadata 记的是 ``dsv41#1``；目录里只有裸名，用键原样匹配
+    会全部落空，解析器于是挑默认模型——用户会看到「切了模型但实际跑的还是默认」。
+    """
+    import jiuwenswarm.common.model_catalog as catalog_module
+
+    class _FakeCatalog:
+        snapshot = {
+            "groups": [
+                {"is_default": True, "enabled": True},
+            ]
+        }
+
+        def list_public_models(self):
+            return [
+                {"model_name": "default-model", "alias": "", "model_id": "mdl_default"},
+                {"model_name": "dsv41", "alias": "", "model_id": "mdl_dsv"},
+            ]
+
+    monkeypatch.setattr(catalog_module, "ModelCatalog", _FakeCatalog)
+    monkeypatch.setattr(
+        JiuWenSwarmDeepAdapter,
+        "_session_stored_model_name",
+        staticmethod(lambda session_id: "dsv41#1"),
+    )
+
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter._session_instance_mode = "agent"
+    adapter._session_instance_agent_definition = None
+    adapter._session_instance_config = None
+    adapter._is_cron_execution_session = lambda session_id: False
+
+    request = SimpleNamespace(params={}, session_id="sess")
+
+    assert adapter._requested_model_name(request) == "model:mdl_dsv"
+
+
+def test_plain_model_name_still_resolves_to_its_model(monkeypatch):
+    """裸名路径不受影响（回归保护）。"""
+    import jiuwenswarm.common.model_catalog as catalog_module
+
+    class _FakeCatalog:
+        snapshot = {"groups": [{"is_default": True, "enabled": True}]}
+
+        def list_public_models(self):
+            return [
+                {"model_name": "default-model", "alias": "", "model_id": "mdl_default"},
+                {"model_name": "dsv41", "alias": "", "model_id": "mdl_dsv"},
+            ]
+
+    monkeypatch.setattr(catalog_module, "ModelCatalog", _FakeCatalog)
+
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter._session_instance_mode = "agent"
+    adapter._session_instance_agent_definition = None
+    adapter._session_instance_config = None
+    adapter._is_cron_execution_session = lambda session_id: False
+
+    request = SimpleNamespace(params={"model_name": "dsv41"}, session_id="sess")
+
+    assert adapter._requested_model_name(request) == "model:mdl_dsv"
