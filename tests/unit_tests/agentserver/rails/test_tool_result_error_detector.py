@@ -58,6 +58,23 @@ FAILURES = [
     pytest.param({"ok": False, "error_code": "manager_unavailable",
                   "error_summary": "manager unavailable"}, id="dict-ok-false"),
     pytest.param({"error": "something went wrong"}, id="dict-error-field"),
+    pytest.param({"error_message": "boom"}, id="dict-error-message"),
+    pytest.param(
+        {"result": {"applied": False, "status": "rejected"}},
+        id="dict-envelope-business-rejection",
+    ),
+    pytest.param(
+        {"result": {"success": False, "error": "spawn failed"}},
+        id="dict-envelope-structural-failure",
+    ),
+    pytest.param(
+        {"result": json.dumps({"success": False, "error": "spawn failed"})},
+        id="json-envelope-structural-failure",
+    ),
+    pytest.param(
+        {"success": True, "error_message": "boom"},
+        id="dict-success-error-message-contradiction",
+    ),
     pytest.param({"data": {"success": False}}, id="dict-nested-data"),
     # mcp_exec_command: a completed command that exited non-zero.
     pytest.param(
@@ -97,6 +114,10 @@ SUCCESSES = [
     pytest.param({"ok": True}, id="dict-ok-true"),
     pytest.param({"error": None}, id="dict-error-none"),
     pytest.param({"error": "none"}, id="dict-error-literal-none"),
+    pytest.param({"error_message": "none"}, id="dict-error-message-literal-none"),
+    # 域数据里的业务字段不是操作结果，不能把工具判失败。
+    pytest.param({"data": {"status": "rejected"}}, id="dict-domain-status-rejected"),
+    pytest.param({"result": {"content": "done"}}, id="dict-envelope-clean"),
     pytest.param(
         json.dumps({"command": "git log", "exit_code": 0, "stdout": "d4c3e32a",
                     "stderr": ""}),

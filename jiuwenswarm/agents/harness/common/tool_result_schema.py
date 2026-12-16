@@ -31,8 +31,10 @@ test_tool_result_normalize_rail 共同钉住。
 
 ``business_failure_signal`` 与 ``has_failure_signal`` 职责不重叠：后者判通用错误标记
 （与熔断器 ``_dict_has_error`` 逐字同源，不可扩展），前者判"成功的 RPC + 失败的业务态"
-（``applied:false`` / ``status=rejected`` / ``failures`` 非空）。业务态不写进工具级
-``status``（S1），只供 ``invoke_tool`` 结论与 ``tool_result`` 帧的 ``is_error`` 使用。
+（``applied:false`` / ``status=rejected`` / ``failures`` 非空）。归一器把业务拒绝写成
+工具级 ``status=error`` + ``error_code=business_rejected``，供 tool_stats / perf /
+``tool_result`` 帧消费；S1 只约束 a2a forwarded/cancelled、deepresearch kind 等任务态
+不得映射为工具 ``status``。
 """
 
 from __future__ import annotations
@@ -122,6 +124,16 @@ _EMPTY_ERROR_MESSAGE = "tool failed without details"
 
 _EXIT_CODE_PREFIX = re.compile(r"^\s*Exit code (\d+)", re.IGNORECASE)
 
+# 失败独有的裸文本前缀。权限 / 参数校验 / 工具门控 rail 在拒绝时直接返回
+# 纯文本，没有结构化字段；不在这里识别就会按默认规则补 success=true。
+_LEGACY_TEXT_PREFIX_CODES: tuple[tuple[str, str], ...] = (
+    ("[PERMISSION_DENIED]", "permission_denied"),
+    ("[PERMISSION_REJECTED]", "permission_rejected"),
+    ("[INVALID_ARGUMENT]", "invalid_argument"),
+    ("[TOOL_NOT_AVAILABLE]", "tool_not_available"),
+)
+_ENVELOPE_KEYS = ("result", "data", "raw_output", "rawOutput")
+
 
 def boolish_false(value: Any) -> bool:
     """boolish 假值：``False`` 或字符串 "false"/"0"/"no"。
@@ -208,7 +220,11 @@ def _is_failure_payload(payload: dict) -> bool:
     不能直接扩展 ``has_failure_signal``（它与熔断器逐字同源）；嵌套 data 的
     ``success=false`` 只在归一判定里按失败处理。
     """
-    return has_failure_signal(payload) or boolish_false(payload.get("success"))
+    if has_failure_signal(payload) or boolish_false(payload.get("success")):
+        return True
+    # 单独出现的错误文案键也是失败；显式 success=true 并存属于契约矛盾，
+    # 由 _normalize_dict 按 contract_inconsistent 处理。
+    return _is_failure_error_value(payload.get("error_message"))
 
 
 # 业务态失败：部分 MCP 服务把"操作被拒绝"表达为一次**成功**的 RPC——
@@ -330,6 +346,80 @@ def business_failure_signal(value: Any, *, _depth: int = 0) -> tuple[bool, str]:
     return False, ""
 
 
+def _nested_business_failure(value: Any, *, _depth: int = 0) -> tuple[bool, str]:
+    """识别业务拒绝态，并下探 result/data 信封（外层 success 不掩盖内层失败）。
+
+    嵌套层只在载荷包含 ``applied`` / ``failures`` / ``errors`` 时判业务拒绝，
+    避免把查询结果里的业务字段 ``status=rejected`` 误判成工具失败；不扫描列表。
+    """
+    if _depth > 4:
+        return False, ""
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped[:1] in "{[":
+            try:
+                parsed = json.loads(stripped)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, dict):
+                return _nested_business_failure(parsed, _depth=_depth + 1)
+            if isinstance(parsed, list):
+                return False, ""
+        return business_failure_signal(value)
+    if isinstance(value, (list, tuple)):
+        return False, ""
+    if not isinstance(value, dict):
+        return False, ""
+    if _depth == 0 or any(
+        key in value for key in ("applied", "failures", "errors")
+    ):
+        failed, text = business_failure_signal(value)
+        if failed:
+            return True, text
+    for key in _ENVELOPE_KEYS:
+        inner = value.get(key)
+        if inner is value or inner is None:
+            continue
+        failed, text = _nested_business_failure(inner, _depth=_depth + 1)
+        if failed:
+            return True, text
+    return False, ""
+
+
+def is_legacy_text_failure(value: Any) -> bool:
+    """裸文本是否以已知失败独有前缀开头（权限 / 参数 / skip 拒绝）。"""
+    if not isinstance(value, str):
+        return False
+    upper = value.strip().upper()
+    return any(upper.startswith(prefix) for prefix, _ in _LEGACY_TEXT_PREFIX_CODES)
+
+
+def _envelope_structural_failure(value: dict) -> tuple[bool, str]:
+    """信封键下的结构化失败：外层 success 只代表包装调用成功。
+
+    只下探 ``result`` / ``raw_output`` / ``rawOutput`` 的 dict 或 JSON 对象；
+    ``data`` 由调用方单独判定，列表不解包——嵌套列表可能是业务数据而非批结果。
+    """
+    for key in _ENVELOPE_KEYS:
+        if key == "data":
+            continue
+        inner = value.get(key)
+        if inner is value or inner is None:
+            continue
+        if isinstance(inner, str):
+            stripped = inner.strip()
+            if stripped[:1] != "{":
+                continue
+            try:
+                inner = json.loads(stripped)
+            except ValueError:
+                continue
+        if not isinstance(inner, dict) or not _is_failure_payload(inner):
+            continue
+        return True, _failure_detail_text(inner, allow_text_fallback=True)
+    return False, ""
+
+
 def _failure_detail_text(payload: dict, *, allow_text_fallback: bool = False) -> str:
     """失败载荷的人读详情：错误键 → message / content。
 
@@ -341,6 +431,9 @@ def _failure_detail_text(payload: dict, *, allow_text_fallback: bool = False) ->
     text = error_text_from_payload(payload)
     if text:
         return text
+    message_value = payload.get("error_message")
+    if isinstance(message_value, str) and _is_failure_error_value(message_value):
+        return message_value
     if not allow_text_fallback and not _is_failure_payload(payload):
         return ""
     for key in ("message", "content"):
@@ -414,19 +507,31 @@ def _normalize_tool_output(result: Any) -> dict[str, Any]:
     success = getattr(result, "success", None)
     data = getattr(result, "data", None)
     error = getattr(result, "error", None)
+    error_text = error if isinstance(error, str) and error.strip() else ""
+    business_failed, business_text = (
+        _nested_business_failure(data, _depth=1)
+        if isinstance(data, dict)
+        else (False, "")
+    )
     failure = boolish_false(success)
-    if boolish_true(success) and isinstance(data, dict) and _is_failure_payload(data):
-        # 说谎 success：data 携带失败信号（含 success=false）时按失败
+    contradiction = boolish_true(success) and _is_failure_error_value(error_text)
+    data_failed = isinstance(data, dict) and (
+        _is_failure_payload(data) or business_failed
+    )
+    if boolish_true(success) and data_failed:
+        # 说谎 success：data 携带失败信号或业务拒绝时按失败
         # （与 skill_turbo get_tool_success 同语义）
         failure = True
+    if contradiction:
+        failure = True
     normalized: dict[str, Any] = {"data": data}
-    if isinstance(error, str) and error.strip():
-        normalized["error"] = error
+    if error_text:
+        normalized["error"] = error_text
     _flatten_data(normalized, data)
     if failure:
         # 失败详情可能只在 data 里（如 SearchOutput(data={"status": ..., "message": ...})，
         # error 默认 None）：不回退会退化成通用文案，模型看不到真实原因。
-        message = error if isinstance(error, str) and error.strip() else ""
+        message = error_text or business_text
         if not message and isinstance(data, dict):
             message = error_text_from_payload(data)
             if not message:
@@ -435,7 +540,17 @@ def _normalize_tool_output(result: Any) -> dict[str, Any]:
                     if isinstance(value, str) and value.strip():
                         message = value
                         break
-        return _finalize(normalized, status=STATUS_ERROR, error_message=message or None)
+        error_code = None
+        if business_failed:
+            error_code = "business_rejected"
+        elif contradiction:
+            error_code = "contract_inconsistent"
+        return _finalize(
+            normalized,
+            status=STATUS_ERROR,
+            error_code=error_code,
+            error_message=message or None,
+        )
     return _finalize(normalized, status=STATUS_SUCCESS)
 
 
@@ -448,19 +563,26 @@ def _normalize_dict(result: dict) -> dict[str, Any]:
         # 但 success/error 态仍受失败信号压制（S3）
         normalized = dict(result)
         status = str(original_status).strip().lower()
+        was_success = status == STATUS_SUCCESS
         nested = result.get("data")
         nested_failure = isinstance(nested, dict) and _is_failure_payload(nested)
-        if status in (STATUS_ERROR, STATUS_SUCCESS) and (
+        envelope_failed, envelope_text = _envelope_structural_failure(result)
+        business_failed, business_text = _nested_business_failure(result)
+        has_structural_failure = (
             has_failure_signal({k: v for k, v in result.items() if k != "status"})
             or nested_failure
-        ):
+            or envelope_failed
+            or business_failed
+        )
+        if status in (STATUS_ERROR, STATUS_SUCCESS) and has_structural_failure:
             status = STATUS_ERROR
         if status == STATUS_SUCCESS:
-            # success 态带非空 error 键自相矛盾，按失败处理（防止假成功逃逸）；
-            # "none" 占位字面量不算矛盾（哨兵规则同上）。boolish 的
-            # success="false" 同样按失败处理（与熔断器同语义，CR-4）。
-            if _is_failure_error_value(normalized.get("error")) or boolish_false(
-                normalized.get("success")
+            # success 态带非空 error / error_message 键自相矛盾，按失败处理
+            # （防止假成功逃逸）；"none" 占位字面量不算矛盾（哨兵规则同上）。
+            if (
+                _is_failure_error_value(normalized.get("error"))
+                or _is_failure_error_value(normalized.get("error_message"))
+                or boolish_false(normalized.get("success"))
             ):
                 status = STATUS_ERROR
         nested_error = error_text_from_payload(nested) if nested_failure else ""
@@ -468,14 +590,27 @@ def _normalize_dict(result: dict) -> dict[str, Any]:
         if status == STATUS_ERROR:
             # status 已是失败态时 message/content 也是失败详情（含 success=false
             # 压过 success status 的形状），不能因为没带 error 键就退化成通用文案。
-            detail_error = _failure_detail_text(normalized)
+            detail_error = (
+                _failure_detail_text(normalized) or business_text or envelope_text
+            )
             if not detail_error and isinstance(nested, dict):
                 # 父载荷已是失败态，嵌套 data 的 message/content 也是详情
                 detail_error = _failure_detail_text(nested, allow_text_fallback=True)
+        error_code = normalized.get("error_code")
+        if status == STATUS_ERROR and not (
+            isinstance(error_code, str) and error_code.strip()
+        ):
+            if business_failed:
+                error_code = "business_rejected"
+            elif was_success and (
+                _is_failure_error_value(normalized.get("error"))
+                or _is_failure_error_value(normalized.get("error_message"))
+            ):
+                error_code = "contract_inconsistent"
         return _finalize(
             normalized,
             status=status,
-            error_code=normalized.get("error_code"),
+            error_code=error_code,
             error_message=(
                 normalized.get("error_message")
                 or normalized.get("error")
@@ -486,7 +621,14 @@ def _normalize_dict(result: dict) -> dict[str, Any]:
 
     data = result.get("data")
     nested_failure = isinstance(data, dict) and _is_failure_payload(data)
-    failure = _is_failure_payload(result) or nested_failure
+    envelope_failed, envelope_text = _envelope_structural_failure(result)
+    business_failed, business_text = _nested_business_failure(result)
+    failure = (
+        _is_failure_payload(result)
+        or nested_failure
+        or envelope_failed
+        or business_failed
+    )
     normalized = dict(result)
     if "status" in normalized:
         # S1：业务 status 改名保留，避免与工具级 status 撞键
@@ -497,13 +639,23 @@ def _normalize_dict(result: dict) -> dict[str, Any]:
             # 嵌套失败原因优先于顶层文案：顶层可能是成功 message / 大段 content
             message = _failure_detail_text(data, allow_text_fallback=True)
         if not message:
+            message = business_text
+        if not message:
+            message = envelope_text
+        if not message:
             message = _failure_detail_text(result)
         if not message and isinstance(data, dict):
             message = _failure_detail_text(data, allow_text_fallback=True)
+        error_code = normalized.get("error_code")
+        if not (isinstance(error_code, str) and error_code.strip()):
+            if business_failed:
+                error_code = "business_rejected"
+            elif boolish_true(result.get("success")):
+                error_code = "contract_inconsistent"
         return _finalize(
             normalized,
             status=STATUS_ERROR,
-            error_code=normalized.get("error_code") if isinstance(normalized.get("error_code"), str) else None,
+            error_code=error_code,
             error_message=message or None,
         )
     # 无任何失败信号：默认 success（内容经 LLM 视图/前端呈现）。工具失败必须
@@ -529,18 +681,17 @@ def _normalize_text(text: str) -> dict[str, Any]:
             parsed = None
         if isinstance(parsed, dict):
             return _normalize_dict(parsed)
-    if stripped.startswith("[TOOL_NOT_AVAILABLE]"):
-        # skip 拒绝语义（拒绝执行 ≠ 成功）。
-        # 取舍：本仓 progressive_tool_rail 已直接产出 schema dict；此处保留
-        # 纯文本前缀识别，用于兜底仓库外路径（agent-core 的 security_rail /
-        # edit_safety_rail 等 before 拒绝文本，外部依赖不可改）。二者语义一致
-        # （status=error / error_code=tool_not_available）。
-        return _finalize(
-            {"display": stripped, "data": {"content": text}},
-            status=STATUS_ERROR,
-            error_code="tool_not_available",
-            error_message=stripped,
-        )
+    # 权限 / 参数 / skip 拒绝语义（拒绝执行 ≠ 成功）。这些前缀是失败独有的；
+    # 本仓部分 rail 直接返回 schema dict，此处兜底仓库外纯文本拒绝路径。
+    upper = stripped.upper()
+    for prefix, code in _LEGACY_TEXT_PREFIX_CODES:
+        if upper.startswith(prefix):
+            return _finalize(
+                {"display": stripped, "data": {"content": text}},
+                status=STATUS_ERROR,
+                error_code=code,
+                error_message=stripped,
+            )
     if stripped.startswith("MCP error"):
         # MCP 传输/参数层错误文本（``MCP error -32602: ...``）没有结构化包装。
         # 成功载荷不会以该前缀开头，属"失败独有"前缀，统一按工具失败处理。
@@ -576,10 +727,14 @@ def _normalize_text(text: str) -> dict[str, Any]:
 
 
 def _list_item_failed(item: Any) -> bool:
-    """list 结果的单项是否为失败项（boolish success=false 或结构化失败信号）。"""
+    """list 结果的单项是否为失败项（结构化失败或业务拒绝）。"""
     if not isinstance(item, dict):
         return False
-    return boolish_false(item.get("success")) or has_failure_signal(item)
+    return (
+        boolish_false(item.get("success"))
+        or has_failure_signal(item)
+        or business_failure_signal(item)[0]
+    )
 
 
 def normalize_tool_result(result: Any) -> dict[str, Any]:
@@ -735,6 +890,7 @@ __all__ = [
     "clip_tool_text",
     "error_text_from_payload",
     "has_failure_signal",
+    "is_legacy_text_failure",
     "normalize_tool_result",
     "render_tool_result_for_llm",
 ]

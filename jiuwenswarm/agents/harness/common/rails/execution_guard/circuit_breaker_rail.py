@@ -30,6 +30,12 @@ from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, InvokeI
 from openjiuwen.harness.agent_ras.window import stable_result_hash
 from openjiuwen.harness.rails.base import DeepAgentRail
 
+from jiuwenswarm.agents.harness.common.tool_result_schema import (
+    _envelope_structural_failure,
+    _is_failure_error_value,
+    _nested_business_failure,
+    is_legacy_text_failure,
+)
 from jiuwenswarm.agents.harness.common.tools.tool_result_contract import (
     is_non_retryable_tool_result,
 )
@@ -185,11 +191,24 @@ class ToolResultErrorDetector:
 
     @staticmethod
     def has_error(value: Any) -> bool:
-        """结构化字段明确指示错误时返回 True，否则返回 False。"""
+        """结构化字段或业务拒绝态明确指示错误时返回 True，否则返回 False。"""
         payload = ToolResultErrorDetector._normalize(value)
         if payload is None:
-            return False
-        return ToolResultErrorDetector._dict_has_error(payload)
+            # 只认权限 / 参数等失败独有前缀；``Error:`` 散文仍按本类原契约不匹配。
+            return is_legacy_text_failure(value)
+        if ToolResultErrorDetector._dict_has_error(payload):
+            return True
+        # 单独出现的 error_message 与归一器的矛盾判定同面；不放进
+        # _dict_has_error，保持它与 has_failure_signal 的逐字同源约束。
+        if _is_failure_error_value(payload.get("error_message")):
+            return True
+        # result / raw_output 信封里的结构化失败同样不是成功；data 由
+        # _dict_has_error 负责，两层都复用归一器的同一判定。
+        if _envelope_structural_failure(payload)[0]:
+            return True
+        # 业务拒绝（applied=false / status=rejected / failures 非空）不是成功。
+        # 用归一器同源的嵌套下探，覆盖 result / data 信封，避免两侧判定分叉。
+        return _nested_business_failure(payload)[0]
 
     @staticmethod
     def has_explicit_success(value: Any) -> bool:

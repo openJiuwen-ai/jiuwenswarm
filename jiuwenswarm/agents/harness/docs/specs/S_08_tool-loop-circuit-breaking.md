@@ -8,7 +8,7 @@
 | 编号 / slug | S_08 / tool-loop-circuit-breaking |
 | 关联模块（jiuwenswarm 仓） | `jiuwenswarm/agents/harness/common/rails/execution_guard/circuit_breaker_rail.py`（rail + `ToolResultErrorDetector` + 三 dataclass）；装配点 `jiuwenswarm/server/runtime/agent_adapter/interface_deep.py`（`_build_circuit_breaker_rail` / `_circuit_breaker_config_from_mapping` / `_coerce_circuit_breaker_threshold`）；同域快停链 `jiuwenswarm/agents/harness/common/rails/progressive_tool_rail.py`（`tool_failure_loop` / `terminal_result_loop`）与终态契约 `jiuwenswarm/agents/harness/common/tools/tool_result_contract.py`（`jiuwenswarm.terminal.v1`） |
 | 关联模块（agent-core 仓，跨仓契约） | `openjiuwen.harness.rails.base.DeepAgentRail`、`openjiuwen.core.single_agent.rail.base.AgentCallbackContext / InvokeInputs`、`openjiuwen.harness.agent_ras.window.stable_result_hash`（空视图回退时的完整载荷哈希，N11）；互斥方 `agent_ras`（RAS 检测器族，`repeat_tool` / `llm_thinking_loop`） |
-| 最近一次修订日期 | 2026-12-15 |
+| 最近一次修订日期 | 2026-12-16 |
 | 关联 feature | 暂无 |
 
 ## 范围 / 边界
@@ -91,7 +91,7 @@
 
 | 方法 | 语义 |
 |---|---|
-| `has_error(value)` | 归一化后 `_dict_has_error` |
+| `has_error(value)` | 归一化后 `_dict_has_error`；补充同层业务拒绝态与权限/参数裸文本识别。`success=true` 在本层优先；信封下探由归一器与失败快停消费方各自完成，不在本检测器 |
 | `has_explicit_success(value)` | 归一化后有 `success` 键且 boolish true |
 | `ctx_has_error(ctx)` | ctx.exception 非 None；或 tool_msg.content 判错 |
 | `infer_record_has_error(tool_result, ctx)` | N6 三级回退 |
@@ -104,8 +104,9 @@
 ### `business_failure_signal`（业务拒绝态，与上面的判定互补）
 
 `tool_result_schema.business_failure_signal(value) -> (failed, error_text)` 专判"成功的 RPC +
-失败的业务态"——这类载荷没有通用错误键，且业务状态**不得**写进工具级 `status`（S1，见
-`tool_result_schema` 模块文档），所以既不进 `normalize_tool_result` 的 status 映射，也不能扩进
+失败的业务态"——这类载荷没有通用错误键。归一器把业务拒绝写成工具级 `status=error` +
+`error_code=business_rejected`，供 tool_stats / perf / `tool_result` 帧消费；S1 只约束
+a2a forwarded/cancelled、deepresearch kind 等**任务态**不得映射为工具 `status`。判定不能扩进
 `has_failure_signal`（后者与 `_dict_has_error` 逐字同源，扩了会同时改熔断器口径）。判定口径
 （三选一即失败）：
 
@@ -134,6 +135,12 @@ list 口径三处统一（`business_failure_signal` / `_unwrap_tool_failure` /
 `_infer_tool_result_error`）：**全部单项失败才算失败**，混合批量结果一律按部分成功处理。
 避免同一份 list 在模型侧（`invoke_tool.success` + `tool_failure_loop`）与帧侧
 （`tool_result.is_error`）给出相反结论。
+
+归一器的嵌套下探（`_nested_business_failure`）只在载荷**含 `applied` / `failures` /
+`errors`** 时判业务拒绝，且**不扫描列表**——域数据里的 `status=rejected` 与批量列表都可能
+是业务内容，不能据此把工具判失败。`has_error` 复用同一对下探函数（
+`_envelope_structural_failure` + `_nested_business_failure`），保证熔断器与归一器的信封
+判定面一致。
 
 ### 装配（interface_deep）
 

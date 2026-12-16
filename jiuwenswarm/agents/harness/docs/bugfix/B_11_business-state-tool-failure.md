@@ -91,3 +91,14 @@ PPT 轮次里 `invoke_tool("apply_ops", ...)` 返回：
   本次只保证模型侧、失败统计与 wire 帧 `is_error` 正确；UI 闭环需 relay-claw 改动。
 - 业务态白名单只收 `rejected / denied / blocked`。若后续出现新的"成功 RPC + 失败业务态"
   词表（如 `aborted`），按 S_08 N10 的准入标准评估后加入，不要放宽成模糊匹配。
+
+## 后续修订
+
+归一器现在把业务拒绝写成工具级 `status=error` + `error_code=business_rejected`，供
+tool_stats / perf / `tool_result` 帧消费，取代本文"顶层不改业务态映射"的早期决策。S1 的
+约束范围收窄为 a2a forwarded/cancelled、deepresearch kind 等**任务态**不得映射为工具
+`status`。归一器在 `data` 与 `result` / `raw_output` 信封上识别结构化失败
+（`success=false` / `status=error` 等），业务拒绝仍只对含 `applied` / `failures` / `errors`
+的载荷判失败且不扫描列表，避免把域数据里的业务字段误判为失败。`ToolResultErrorDetector.has_error`
+保持同层判定（`success=true` 优先），信封下探由 `_unwrap_tool_failure` 与
+`_infer_tool_result_error` 完成。
