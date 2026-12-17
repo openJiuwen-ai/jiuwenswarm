@@ -297,3 +297,70 @@ async def test_current_task_is_optional_observed_assignment(monkeypatch, scenari
         assert snapshot.evidence == {"title": "QA"}
     else:
         assert snapshot is None
+
+def _smart_assembly(monkeypatch, tmp_path, *, session_id="team-root-1"):
+    """Drive the real build_team_smart_permission_rails assembly path."""
+    from openjiuwen.core.sys_operation import OperationMode
+    from openjiuwen.harness.schema.build_context import PARENT_SYS_OPERATION_EXTRAS_KEY
+    from jiuwenswarm.agents.harness.common.rails.permissions import permissions_layers
+    from jiuwenswarm.agents.harness.team.rails.team_smart_permission_rail import (
+        TeamSmartPermissionSession,
+    )
+    from jiuwenswarm.common import config as swarm_config
+    from jiuwenswarm.common import paths as swarm_paths
+
+    monkeypatch.setattr(permissions_layers, "load_user_permissions", lambda: {})
+    monkeypatch.setattr(permissions_layers, "load_session_permissions", lambda _sid: {})
+    monkeypatch.setattr(swarm_config, "get_config", lambda: {})
+    monkeypatch.setattr(swarm_paths, "get_config_file", lambda: str(tmp_path / "config.yaml"))
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers.is_enterprise", lambda: False,
+    )
+
+    config = {
+        "enabled": True, "schema": "tiered_policy", "mode": "auto",
+        "package_builtin_rules": False, "defaults": {"*": "allow"},
+        "tools": {"bash": "allow"}, "shell_allowlist": None,
+        "auto": {"enabled": True},
+        "file_guard": {"enabled": True,
+                       "defaults": {"read": "allow", "write": "allow", "exec": "ask"},
+                       "workspace": {"read": "allow", "write": "allow", "exec": "ask"}},
+    }
+    session = TeamSmartPermissionSession(session_id=session_id, generation=0)
+    operation = SimpleNamespace(mode=OperationMode.LOCAL)
+    context = SimpleNamespace(
+        extras={
+            "swarm.team_smart_permission_session": session,
+            PARENT_SYS_OPERATION_EXTRAS_KEY: operation,
+            "_parent_model": None,
+        },
+        role="leader", member_card_id="member-1", session_id=session_id,
+        workspace=SimpleNamespace(root_path=None), project_dir=tmp_path,
+        resolve_member_work_dir=lambda: tmp_path, channel_id="web", language="zh",
+    )
+    backend = SimpleNamespace(member_name="leader", leader_member_name="leader", team_name="team-1")
+    rails = module.build_team_smart_permission_rails(context, config, backend, {"bash": "ask"})
+    return rails, session, session_id
+
+
+def test_team_smart_assembly_survives_the_manager_permission_key(monkeypatch, tmp_path):
+    """The Team factory must accept the session key build_permission_rail publishes.
+
+    build_permission_rail 按 manager key 寻址，向 base_rail_factory 固定下发
+    permission_key；_TeamPermissionBase 覆写 __init__ 时丢掉该参数曾直接
+    TypeError，阻断 Work/Code 原生 Team 智能审批的首次请求。锁定真实装配
+    路径与 key 归属（并行会话各持独立 key，互不覆盖）。
+    """
+    from openjiuwen.harness.rails.security.tool_security_rail import PermissionInterruptRail
+    from jiuwenswarm.agents.harness.common.rails.permissions.auto_permission_rail import (
+        AutoPermissionInterruptRail,
+    )
+    from jiuwenswarm.agents.harness.common.rails.permissions.permission_key import session_permission_key
+
+    rails, session, session_id = _smart_assembly(monkeypatch, tmp_path)
+    auto_rail = next(rail for rail in rails if isinstance(rail, AutoPermissionInterruptRail))
+    assert isinstance(auto_rail.base_rail, module._TeamPermissionBase)
+    assert isinstance(auto_rail.base_rail, PermissionInterruptRail)
+    # Manager addressing: every member rail of this session lands on the same key.
+    assert auto_rail.base_rail.permission_key == session_permission_key(session_id)
+    session.close()
