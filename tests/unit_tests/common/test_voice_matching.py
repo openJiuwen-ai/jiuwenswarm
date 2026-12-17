@@ -5,7 +5,25 @@ import pytest
 from jiuwenswarm.common import voice_matching
 from jiuwenswarm.common.voice_matching import MemberVoiceRegistry
 
-DEFAULT_MODEL = "FunAudioLLM/CosyVoice2-0.5B"
+DEFAULT_MODEL = "tts-model"
+DEFAULT_CATALOG = """voices:
+  - name: Anna
+    voice_id: provider-anna
+    languages: [en, zh-CN]
+    models: [tts-model]
+  - name: Bella
+    voice_id: provider-bella
+    languages: [en, zh-CN]
+    models: [tts-model]
+  - name: Claire
+    voice_id: provider-claire
+    languages: [en, zh-CN]
+    models: [tts-model]
+  - name: Alex
+    voice_id: provider-alex
+    languages: [en, zh-CN]
+    models: [tts-model]
+"""
 CUSTOM_CATALOG = """voices:
   - name: Custom
     voice_id: custom-voice
@@ -15,6 +33,7 @@ CUSTOM_CATALOG = """voices:
 
 @pytest.fixture(autouse=True)
 def _isolate_voice_catalog(monkeypatch, tmp_path) -> None:
+    (tmp_path / "voice_catalog.yaml").write_text(DEFAULT_CATALOG, encoding="utf-8")
     monkeypatch.setattr(
         voice_matching,
         "user_voice_catalog_path",
@@ -22,29 +41,35 @@ def _isolate_voice_catalog(monkeypatch, tmp_path) -> None:
     )
 
 
-def test_bundled_catalog_loads_compatible_voices() -> None:
+def test_user_catalog_loads_compatible_voices() -> None:
     catalog = voice_matching.load_tts_voice_catalog()
 
-    assert len(catalog.voices) >= 2
+    assert [voice.name for voice in catalog.voices] == ["Anna", "Bella", "Claire", "Alex"]
     assert catalog.compatible(DEFAULT_MODEL)
 
 
-def test_user_catalog_overrides_bundled_catalog(tmp_path) -> None:
-    (tmp_path / "voice_catalog.yaml").write_text(CUSTOM_CATALOG, encoding="utf-8")
+def test_missing_catalog_reports_error(tmp_path) -> None:
+    (tmp_path / "voice_catalog.yaml").unlink()
 
-    catalog = voice_matching.load_tts_voice_catalog()
-
-    assert [voice.name for voice in catalog.voices] == ["Custom"]
-    assert catalog.voices[0].models == ()
+    with pytest.raises(FileNotFoundError):
+        voice_matching.load_tts_voice_catalog()
 
 
-def test_save_voice_catalog_persists_valid_catalog(tmp_path) -> None:
+def test_invalid_catalog_file_is_reported(tmp_path) -> None:
+    (tmp_path / "voice_catalog.yaml").write_text("voices: []\n", encoding="utf-8")
+
+    with pytest.raises(ValueError):
+        voice_matching.load_tts_voice_catalog()
+
+
+def test_save_voice_catalog_persists_and_reloads_catalog(tmp_path) -> None:
     path = tmp_path / "voice_catalog.yaml"
 
     catalog = voice_matching.save_voice_catalog(CUSTOM_CATALOG)
 
     assert path.read_text(encoding="utf-8") == CUSTOM_CATALOG
     assert catalog.voices[0].provider_voice_id == "custom-voice"
+    assert [voice.name for voice in voice_matching.load_tts_voice_catalog().voices] == ["Custom"]
 
 
 def test_save_voice_catalog_rejects_invalid_catalog_without_replacing(tmp_path) -> None:

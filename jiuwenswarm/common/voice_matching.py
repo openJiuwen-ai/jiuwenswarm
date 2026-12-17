@@ -7,7 +7,6 @@ import tempfile
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
-from importlib.resources import files
 from pathlib import Path
 from threading import RLock
 
@@ -177,12 +176,11 @@ def user_voice_catalog_path() -> Path:
 
 
 def load_tts_voice_catalog() -> VoiceCatalog:
-    """Load the user catalog, falling back to the packaged default."""
+    """Load the user-managed voice catalog."""
     path = user_voice_catalog_path()
-    if path.is_file():
-        return load_voice_catalog_file(path)
-    resource = files("jiuwenswarm").joinpath("resources/voices/cosyvoice.yaml")
-    return load_voice_catalog_text(resource.read_text(encoding="utf-8"))
+    if not path.is_file():
+        raise FileNotFoundError(f"No voice catalog configured at {path}")
+    return load_voice_catalog_file(path)
 
 
 def load_voice_catalog(model: str) -> VoiceCatalog:
