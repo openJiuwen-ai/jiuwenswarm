@@ -1097,6 +1097,11 @@ class WorkerDispatcher:
             allowed = {item["request_id"] for item in snapshot["dispatches"]}
             executions = [asdict(item) for item in state.executions
                           if item.request_id in allowed or item.root_request_id in allowed]
+            heartbeat_start = getattr(self._runtime, "heartbeat_start", None)
+            if request.channel_id == "web" and callable(heartbeat_start):
+                for item in executions:
+                    if item["work_kind"] == "heartbeat" and item["state"] == "running":
+                        item["heartbeat_start"] = heartbeat_start(item["request_id"])
             snapshot["executions"] = json.loads(
                 json.dumps(
                     executions, default=lambda value: (

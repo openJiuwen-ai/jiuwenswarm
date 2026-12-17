@@ -296,6 +296,9 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
             self.send_push,
         )
 
+    def heartbeat_start(self, run_id: str) -> dict[str, Any] | None:
+        return self._heartbeat_runtime.execution.heartbeat_start(run_id)
+
     def spawn_background(self, coroutine: Any, *, name: str) -> asyncio.Task:
         """Keep finite management/notification work with this resource owner."""
         if getattr(self, "_background_stopping", False):
