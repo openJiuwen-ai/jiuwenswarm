@@ -1401,3 +1401,85 @@ async def test_models_list_builds_the_list_off_the_event_loop(monkeypatch):
 
     assert server.responses[-1]["ok"] is True
     assert seen["on_event_loop"] is False, "get_available_models 不能在事件循环线程上执行"
+
+
+def _defaults_entry(name: str) -> dict:
+    return {
+        "alias": "",
+        "model_client_config": {
+            "api_key": "sk-test",
+            "api_base": "http://127.0.0.1:1/v1",
+            "model_name": name,
+            "client_provider": "OpenAI",
+        },
+        "model_config_obj": {"context_window": 188000},
+        "is_default": False,
+    }
+
+
+@pytest.mark.asyncio
+async def test_command_model_defaults_switch_records_choice_on_session(monkeypatch):
+    """切到 defaults 模型时必须把选择写回会话。
+
+    会话里残留的 agentos 选择（``dsv41#1``）会在请求未显式携带 model_name
+    时压过新默认模型，导致"选择器显示新模型、实际仍用旧模型"。
+    """
+    server, _store = _command_model_store(
+        monkeypatch, [_defaults_entry("glm-52"), _defaults_entry("dsv41")]
+    )
+    recorded = []
+    monkeypatch.setattr(
+        _server_tui_models_handlers,
+        "_persist_session_model_choice",
+        lambda session_id, model_name: recorded.append((session_id, model_name)),
+    )
+
+    await _call_command_model(server, "req-switch", {"model": "glm-52"})
+
+    payload = server.responses[-1]["payload"]
+    assert payload["type"] == "switched"
+    assert payload["current"] == "glm-52"
+    assert recorded == [("tui_session_1", "glm-52")]
+
+
+def test_persist_session_model_choice_clears_stale_selection(monkeypatch):
+    from jiuwenswarm.server.runtime.session import session_metadata
+
+    seen: dict = {}
+    monkeypatch.setattr(
+        session_metadata,
+        "get_session_metadata",
+        lambda session_id, **_kwargs: {"model": "dsv41#1", "model_selection": {"type": "model", "id": "x"}},
+    )
+    monkeypatch.setattr(
+        session_metadata,
+        "update_session_model_selection",
+        lambda session_id, selection: seen.setdefault("selection", (session_id, selection)),
+    )
+    monkeypatch.setattr(
+        session_metadata,
+        "update_session_metadata",
+        lambda **kwargs: seen.setdefault("model", kwargs),
+    )
+
+    _server_tui_models_handlers._persist_session_model_choice("tui_session_1", "glm-52")
+
+    assert seen["selection"] == ("tui_session_1", None), "稳定选择会压过新默认模型，必须先清空"
+    assert seen["model"]["session_id"] == "tui_session_1"
+    assert seen["model"]["model"] == "glm-52"
+    assert seen["model"]["sync_write"] is True
+    assert seen["model"]["touch_last_message_at"] is False
+
+
+def test_persist_session_model_choice_ignores_missing_inputs(monkeypatch):
+    from jiuwenswarm.server.runtime.session import session_metadata
+
+    called = []
+    monkeypatch.setattr(
+        session_metadata, "update_session_metadata", lambda **kwargs: called.append(kwargs)
+    )
+
+    _server_tui_models_handlers._persist_session_model_choice("", "glm-52")
+    _server_tui_models_handlers._persist_session_model_choice("tui_session_1", "")
+
+    assert called == []
