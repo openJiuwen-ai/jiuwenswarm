@@ -86,6 +86,8 @@ Web 消费规则：带 revision 的帧/快照仅当 revision 高于已应用值�
 追加不 fsync（吞吐优先），此类记录不承担成功承诺。半截回答不得作为
 `chat.final` 落盘。写失败必须使执行转为 FAILED，不得宣布成功。
 
+流式执行的消费端不得仅依赖数据队列中的结束标记：生产任务退出后，应先交付已缓冲的数据，再将任务结果、异常或取消传递给消费端。即使终态持久化也失败，仍须结束流，不得伪造已提交的状态。见 [#8544 故障及回归](../../../../../bugfix/jiuwenswarm/runtime/session/B_20261217_2030_stream-completion.md)。
+
 **Team 常驻轮次收敛（2026-12-09 增补，方案 A）**：常驻 Team 轮的 leader 流
 不随轮次结束而关闭，轮次收敛的持久化必须在明确的收敛分支（chat.final /
 team.idle 产生点，即 `_settle_round`）作为合法状态生产者提交——经 Runtime

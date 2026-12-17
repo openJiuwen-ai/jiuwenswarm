@@ -169,6 +169,10 @@ For major version upgrades, re-run `jiuwenswarm-init` to reinitialize the config
 | Performance Mode | Simple tasks, fast response |
 | Swarm Mode | Large complex tasks requiring multi-Agent specialization and coordination (default) |
 
+### Q: What if I get no reply in Swarm Mode?
+
+For repeated `WinError 5` errors on Windows, check that the app can write to its data directory and note the send time and session ID for troubleshooting. You do not need to clear the session first.
+
 ### Q: When should I clear a session?
 
 | Scenario | Description |
