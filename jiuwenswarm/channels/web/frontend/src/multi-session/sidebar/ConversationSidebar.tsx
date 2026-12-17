@@ -10,7 +10,10 @@ import { ACP_SESSION_LIMIT_MAX, useAcpSessionStore } from '../../stores/acpSessi
 import { webClient } from '../../services/webClient';
 import { NotificationBell } from '../../components/NotificationBell';
 import { scheduleNotificationRefresh } from '../../stores/notificationStore';
-import { SESSION_UNREAD_CHANGED_EVENT } from '../../features/notifications/unreadDots';
+import {
+  SESSION_UNREAD_CHANGED_EVENT,
+  SESSION_UNREAD_KEY,
+} from '../../features/notifications/unreadDots';
 import {
   PROJECT_SESSION_PAGE_SIZE,
   useWorkspaceStore,
@@ -66,7 +69,8 @@ const pluginTaskStyles: WebUIStyleOverrides = {
   Box: { unstyled: true, className: 'flex min-w-0 flex-col gap-2' },
 };
 
-const UNREAD_KEY = 'jiuwenswarm_session_unread';
+// 会话未读 localStorage key 统一引用 unreadDots 的导出常量（单一事实源）。
+const UNREAD_KEY = SESSION_UNREAD_KEY;
 const RELATIVE_TIME_REFRESH_MS = 60_000;
 const ACP_SESSION_REFRESH_MS = 10_000;
 

@@ -79,6 +79,19 @@ export function NotificationBell() {
     return () => document.removeEventListener('pointerdown', onPointerDown);
   }, [open]);
 
+  // role="dialog" 面板支持 Escape 关闭（WAI-ARIA dialog 模式要求，
+  // 纯键盘用户不依赖外点）。
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setOpen(false);
+      (rootRef.current?.querySelector('button') as HTMLButtonElement | null)?.focus();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [open]);
+
   const groups = useMemo(() => {
     const today: NotificationItem[] = [];
     const earlier: NotificationItem[] = [];
