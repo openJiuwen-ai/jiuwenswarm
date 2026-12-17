@@ -674,10 +674,11 @@ def markdown_captions_to_figure_divs(text: str) -> str:
             index += 1
         block = lines[block_start:index]
         previous = _previous_nonempty_line(output)
+        if len(block) != 1 or previous is None:
+            output.extend(block)
+            continue
         if (
-            len(block) == 1
-            and previous is not None
-            and MARKDOWN_IMAGE_LINE_RE.match(previous.strip())
+            MARKDOWN_IMAGE_LINE_RE.match(previous.strip())
             and not _looks_like_markdown_block_prefix(block[0])
             and len(block[0]) <= _CAPTION_RESTORE_MAX_LINE_LENGTH
         ):
