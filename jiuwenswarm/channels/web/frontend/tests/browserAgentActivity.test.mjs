@@ -228,4 +228,14 @@ test('sessionStore retains >300 execution events without evicting older member t
   assert.equal(runtimeAfterRestore.teamMemberExecutionStore.toolCountByMember.alice, 5);
   assert.equal(runtimeAfterRestore.teamMemberExecutionStore.toolCountByMember.bob, 320);
   assert.equal(runtimeAfterRestore.teamMemberExecutionEvents.length, 325);
+
+  // Unrelated runtime updates (which spread `{ ...runtime, ... }`) must keep the lazy
+  // `teamMemberExecutionEvents` getter non-enumerable and reuse the cached projection array.
+  const cachedEventsBefore = runtimeAfterRestore.teamMemberExecutionEvents;
+  assert.equal(Object.prototype.propertyIsEnumerable.call(runtimeAfterRestore, 'teamMemberExecutionEvents'), false);
+  storeApi.setProjectDirectory(sessionId, '/tmp/project');
+  const runtimeAfterUnrelatedUpdate = useSessionStore.getState().runtimes[sessionId];
+  assert.equal(Object.prototype.propertyIsEnumerable.call(runtimeAfterUnrelatedUpdate, 'teamMemberExecutionEvents'), false);
+  assert.equal(runtimeAfterUnrelatedUpdate.teamMemberExecutionEvents, cachedEventsBefore);
+  assert.equal(runtimeAfterUnrelatedUpdate.teamMemberExecutionEvents.length, 325);
 });

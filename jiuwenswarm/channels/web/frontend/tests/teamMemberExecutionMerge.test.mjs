@@ -10,6 +10,7 @@ const {
   isBrowserToolExecutionEvent,
   isDuplicateFinalExecutionEvent,
   mergeRestoredExecutionEvents,
+  resolveMemberToolOwner,
   selectMemberExecutionEvents,
   upsertExecutionEventStore,
   upsertTeamMemberExecutionEvent,
@@ -243,4 +244,54 @@ test('indexed ExecutionEventStore retains >300 events across multiple members on
   assert.equal(selectMemberExecutionEvents(store, 'member-1').length, 200);
   assert.equal(selectMemberExecutionEvents(store, 'member-2').length, 200);
   assert.equal(executionEventStoreToList(store).length, 400);
+});
+
+test('batch executionEventStoreFromList matches incremental upsertExecutionEventStore across dedup, replay, explicit limit, and tool owner lookup', () => {
+  const inputNewestFirst = [
+    ev('replay-final-1', 'final', 9_000, { content: 'Done  here', replayed: true }),
+    ev('replay-final-1', 'final', 8_500, { content: 'Done', replayed: true }),
+    ev('live-final-1', 'final', 5_000, { content: 'Done here' }),
+    ev('call-replay', 'tool_call', 6_000, {
+      tool_call_id: 'tc-1',
+      tool_name: 'bash',
+      tool_request_id: 'req-1',
+      content: 'ls',
+      replayed: true,
+    }),
+    ev('call-live', 'tool_call', 2_000, {
+      tool_call_id: 'tc-1',
+      tool_name: 'bash',
+      tool_request_id: 'req-1',
+    }),
+    ev('other-call', 'tool_call', 1_000, {
+      member_id: 'other',
+      tool_call_id: 'tc-2',
+      tool_name: 'browser_navigate',
+      tool_request_id: 'req-2',
+    }),
+  ];
+
+  const batchStore = executionEventStoreFromList(inputNewestFirst);
+  let incrementalStore = createExecutionEventStore();
+  for (let i = inputNewestFirst.length - 1; i >= 0; i -= 1) {
+    incrementalStore = upsertExecutionEventStore(incrementalStore, inputNewestFirst[i]);
+  }
+  assert.deepEqual(executionEventStoreToList(batchStore), executionEventStoreToList(incrementalStore));
+  assert.deepEqual(batchStore.toolCountByMember, incrementalStore.toolCountByMember);
+  assert.deepEqual(batchStore.toolKeyIndex, incrementalStore.toolKeyIndex);
+  assert.deepEqual(batchStore.toolCallIdIndex, incrementalStore.toolCallIdIndex);
+  assert.deepEqual(batchStore.finalIndex, incrementalStore.finalIndex);
+  assert.equal(batchStore.hasBrowserToolEvent, true);
+
+  // resolveMemberToolOwner reads toolCallIdIndex in O(1) and matches flat-list behavior.
+  assert.equal(resolveMemberToolOwner(batchStore, { request_id: 'req-1' }, 'tc-1'), 'codex-dev');
+  assert.equal(resolveMemberToolOwner(batchStore, { request_id: 'req-2' }, 'tc-2'), 'other');
+  assert.equal(resolveMemberToolOwner(batchStore, { request_id: 'req-other' }, 'tc-1'), undefined);
+
+  // Explicit limit in batch mode evicts oldest events cleanly and updates browser flag.
+  const capped = executionEventStoreFromList(inputNewestFirst, 2);
+  assert.equal(capped.orderedIds.length, 2);
+  assert.equal(capped.hasBrowserToolEvent, false);
+  assert.equal(capped.toolCountByMember.other ?? 0, 0);
+  assert.equal(resolveMemberToolOwner(capped, { request_id: 'req-2' }, 'tc-2'), undefined);
 });

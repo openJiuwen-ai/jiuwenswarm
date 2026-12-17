@@ -562,28 +562,59 @@ export function resolveConfiguredModelName(
   )?.model_name ?? null;
 }
 
+const executionEventsListCache = new WeakMap<ExecutionEventStore, TeamMemberExecutionEvent[]>();
+
+function materializeExecutionEvents(executionStore: ExecutionEventStore): TeamMemberExecutionEvent[] {
+  const cached = executionEventsListCache.get(executionStore);
+  if (cached !== undefined) return cached;
+  const list = executionEventStoreToList(executionStore);
+  executionEventsListCache.set(executionStore, list);
+  return list;
+}
+
+const sessionRuntimePrototype: Record<string, unknown> = Object.defineProperty(
+  {},
+  'teamMemberExecutionEvents',
+  {
+    enumerable: false,
+    configurable: true,
+    get(this: SessionRuntime): TeamMemberExecutionEvent[] {
+      return materializeExecutionEvents(this.teamMemberExecutionStore);
+    },
+  },
+);
+
+function attachExecutionEventsPrototype(runtime: SessionRuntime): SessionRuntime {
+  Object.setPrototypeOf(runtime, sessionRuntimePrototype);
+  return runtime;
+}
+
 function cloneRuntimeWithExecutionStore(
   runtime: SessionRuntime,
   executionStore: ExecutionEventStore,
 ): SessionRuntime {
-  // Clone without invoking the lazy `teamMemberExecutionEvents` getter on `runtime`,
-  // so high-frequency streaming deltas stay O(1) instead of materializing the full array.
-  const descriptors: PropertyDescriptorMap = Object.getOwnPropertyDescriptors(runtime);
-  delete descriptors.teamMemberExecutionEvents;
-  const nextRuntime = Object.create(Object.getPrototypeOf(runtime), descriptors) as SessionRuntime;
-  nextRuntime.teamMemberExecutionStore = executionStore;
-  let cachedList: TeamMemberExecutionEvent[] | null = null;
-  Object.defineProperty(nextRuntime, 'teamMemberExecutionEvents', {
-    enumerable: true,
-    configurable: true,
-    get() {
-      if (cachedList === null) {
-        cachedList = executionEventStoreToList(executionStore);
-      }
-      return cachedList;
-    },
-  });
-  return nextRuntime;
+  // `teamMemberExecutionEvents` is inherited from `sessionRuntimePrototype`
+  // (non-enumerable), so object spreads (`{ ...runtime, X }`) across runtime
+  // updates never trigger the getter or materialize the full list.
+  const nextRuntime: SessionRuntime = {
+    ...runtime,
+    teamMemberExecutionStore: executionStore,
+  };
+  delete (nextRuntime as Partial<SessionRuntime>).teamMemberExecutionEvents;
+  return attachExecutionEventsPrototype(nextRuntime);
+}
+
+function normalizeRuntimesExecutionPrototype(
+  runtimes: Record<string, SessionRuntime>,
+): Record<string, SessionRuntime> {
+  for (const runtime of Object.values(runtimes)) {
+    if (!runtime || !runtime.teamMemberExecutionStore) continue;
+    if (Object.getPrototypeOf(runtime) !== sessionRuntimePrototype) {
+      delete (runtime as Partial<SessionRuntime>).teamMemberExecutionEvents;
+      Object.setPrototypeOf(runtime, sessionRuntimePrototype);
+    }
+  }
+  return runtimes;
 }
 
 function resolveRuntimeExecutionStore(runtime: SessionRuntime): ExecutionEventStore {
@@ -895,7 +926,7 @@ function createEmptyRuntime(
   const restoredModel = restoredSelection?.type === 'model'
     ? availableModels.find((model) => model.model_id === restoredSelection.id)
     : null;
-  return {
+  const runtime: SessionRuntime = {
     // Only the new-conversation draft inherits the last selected mode.
     // Existing Sessions restore their own mode from backend metadata.
     mode: sessionId === TRANSIENT_NEW_CONVERSATION_ID ? loadModeFromStorage() : DEFAULT_MODE,
@@ -941,6 +972,8 @@ function createEmptyRuntime(
     workflowRuns: [],
     taskProgressEstimates: {},
   };
+  delete (runtime as Partial<SessionRuntime>).teamMemberExecutionEvents;
+  return attachExecutionEventsPrototype(runtime);
 }
 
 interface SessionState {
@@ -1140,7 +1173,23 @@ interface SessionState {
   ) => Promise<void>;
 }
 
-export const useSessionStore = create<SessionState>((set, get) => ({
+export const useSessionStore = create<SessionState>((rawSet, get) => {
+  const set: typeof rawSet = (partial, replace) => {
+    if (typeof partial === 'function') {
+      return rawSet((state) => {
+        const next = partial(state);
+        if (next && next !== state && next.runtimes) {
+          normalizeRuntimesExecutionPrototype(next.runtimes);
+        }
+        return next;
+      }, replace as never);
+    }
+    if (partial && 'runtimes' in partial && partial.runtimes) {
+      normalizeRuntimesExecutionPrototype(partial.runtimes);
+    }
+    return rawSet(partial, replace as never);
+  };
+  return {
   currentSession: null,
   sessions: [],
   isConnected: false,
@@ -2986,4 +3035,5 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     });
     if (sessionId === TRANSIENT_NEW_CONVERSATION_ID && selection) cacheLastModelSelection(selection);
   },
-}));
+  };
+});
