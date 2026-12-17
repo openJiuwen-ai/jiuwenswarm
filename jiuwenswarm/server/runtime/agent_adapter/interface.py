@@ -503,14 +503,13 @@ def _resolved_turn(
     preferred_lang: str,
     *,
     model_response_language: str | None = None,
-    previous_language: str | None = None,
     detect: bool | None = None,
 ):
     """Resolve this request. Non-team sessions do not read a stored lock.
 
-    The first call at a request entry passes the prefetched model preference
-    and previous runtime language. Later calls inside the request language
-    context omit those arguments and read the same values back.
+    The first call at a request entry passes the prefetched model preference.
+    Later calls inside the request language context omit it and read the same
+    value back.
     Answer turns (interrupt resume) pass ``detect=False`` so card text is not
     treated as a language and a missing team lock is not created.
     """
@@ -540,35 +539,27 @@ def _resolved_turn(
     }
     if model_response_language is not None:
         kwargs["model_response_language"] = model_response_language
-    if previous_language is not None:
-        kwargs["previous_language"] = previous_language
     return resolve_turn_language_state(request, preferred_lang, **kwargs)
 
 
 async def _request_language_context(request: Any, preferred_lang: str, user_id: str | None):
-    """Prefetch preference and previous language, then resolve once."""
+    """Prefetch the model language preference once, then resolve once."""
     from jiuwenswarm.enterprise.config.preferred_language import (
         RequestLanguageContext,
-        load_previous_runtime_language,
         resolve_model_response_language_async,
     )
 
-    previous = await asyncio.to_thread(
-        load_previous_runtime_language, getattr(request, "session_id", None),
-    )
     model_language = await resolve_model_response_language_async(user_id)
     resolved = _resolved_turn(
         request,
         preferred_lang,
         model_response_language=model_language,
-        previous_language=previous,
     )
     return RequestLanguageContext(
         turn_language=resolved.language,
         session_lock=resolved.session,
         preference_language=preferred_lang,
         model_response_language=model_language,
-        previous_language=previous,
     )
 
 

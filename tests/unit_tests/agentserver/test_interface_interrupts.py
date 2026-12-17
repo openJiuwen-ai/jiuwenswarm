@@ -797,6 +797,7 @@ async def _deliver_and_read_session_language(
     metadata: dict | None,
     *,
     request: AgentRequest | None = None,
+    model_language: str = "auto",
 ) -> str | None:
     from contextlib import asynccontextmanager
 
@@ -815,16 +816,12 @@ async def _deliver_and_read_session_language(
         lambda _session_id, **_kwargs: metadata,
     )
 
-    async def _model_auto(_user_id):
-        return "auto"
+    async def _model_language(_user_id):
+        return model_language
 
     monkeypatch.setattr(
         "jiuwenswarm.enterprise.config.preferred_language.resolve_model_response_language_async",
-        _model_auto,
-    )
-    monkeypatch.setattr(
-        "jiuwenswarm.enterprise.config.preferred_language.load_previous_runtime_language",
-        lambda _session_id: None,
+        _model_language,
     )
     claw = _InterruptHarness()
     _captured, set_fake_stream = _build_control_input_harness(claw, monkeypatch)
@@ -853,7 +850,6 @@ async def _deliver_and_read_session_language(
     [
         ({"session_language": "en"}, {}, "agent", "zh"),
         ({}, {}, "agent", "zh"),
-        ({}, {"preferred_response_language": "auto"}, "agent", "zh"),
         ({"session_language": "en"}, {}, "team.work.normal", "en"),
         ({}, {}, "team.work.normal", "zh"),
     ],
@@ -886,22 +882,23 @@ async def test_deliver_control_input_restores_stored_session_lock_only(
         ({}, "team.work.normal", "zh"),
     ],
 )
-async def test_deliver_control_input_explicit_zh_does_not_create_or_replace_lock(
+async def test_deliver_control_input_model_zh_does_not_create_or_replace_lock(
     monkeypatch: pytest.MonkeyPatch,
     metadata: dict,
     mode: str,
     expected: str,
 ) -> None:
-    """Explicit zh on a non-team resume does not revive an old lock.
+    """A zh model preference on a non-team resume does not revive an old lock.
 
     A team resume keeps a stored lock and does not mint one when none exists.
     """
-    request = _resume_language_request(preferred_response_language="zh")
+    request = _resume_language_request()
     request.params["mode"] = mode
     seen = await _deliver_and_read_session_language(
         monkeypatch,
         metadata,
         request=request,
+        model_language="zh",
     )
     assert seen == expected
 

@@ -11418,17 +11418,23 @@ def test_resolve_request_language_english_query_over_zh_metadata():
     assert team_helpers._resolve_request_language(request) == "en"
 
 
-def test_resolve_request_language_explicit_response_language_wins():
+def test_resolve_request_language_model_preference_wins():
     from types import SimpleNamespace
 
-    request = SimpleNamespace(
-        params={
-            "content": "hello",
-            "preferred_response_language": "zh",
-        },
-        metadata={},
+    from jiuwenswarm.enterprise.config.preferred_language import (
+        RequestLanguageContext,
+        bind_turn_language,
     )
-    assert team_helpers._resolve_request_language(request) == "zh"
+
+    request = SimpleNamespace(params={"content": "hello"}, metadata={})
+    context = RequestLanguageContext(
+        turn_language="en",
+        session_lock=None,
+        preference_language="en",
+        model_response_language="zh",
+    )
+    with bind_turn_language(user_id=None, context=context):
+        assert team_helpers._resolve_request_language(request) == "zh"
 
 
 def test_resolve_request_language_undetectable_falls_back_to_preference_chain(
@@ -11442,6 +11448,34 @@ def test_resolve_request_language_undetectable_falls_back_to_preference_chain(
         lambda: "en",
     )
     assert team_helpers._resolve_request_language(request) == "en"
+
+
+def test_resolve_request_language_answer_turn_matches_build_inputs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Interrupt-resume answers are not detected; the lead-in equals ``_resolved_turn``."""
+    from types import SimpleNamespace
+
+    from jiuwenswarm.server.runtime.agent_adapter import interface
+
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers."
+        "is_interrupt_resume_payload",
+        lambda *_args, **_kwargs: True,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.config.preferred_language.resolve_preferred_language",
+        lambda: "en",
+    )
+    request = SimpleNamespace(
+        params={"mode": "team.work.normal", "content": "请确认"},
+        metadata={},
+    )
+
+    resolved = interface._resolved_turn(request, "en")
+
+    assert resolved.language == "en"
+    assert team_helpers._resolve_request_language(request) == resolved.language
 
 
 @pytest.mark.parametrize(

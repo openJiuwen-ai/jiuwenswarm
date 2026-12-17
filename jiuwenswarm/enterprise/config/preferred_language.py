@@ -160,8 +160,8 @@ def configured_preferred_language() -> str:
     """界面语言。不受本轮框架语覆盖。
 
     请求语言上下文里有界面语言时用它；否则用外层预取；都没有则回落
-    ``resolve_preferred_language``。检测不出语言、也没有上一轮语言时，
-    决议函数把它当作最后的兜底。
+    ``resolve_preferred_language``。检测不出语言时，决议函数把它当作
+    最后的兜底。
     """
     ctx = _language_context()
     if ctx is not None and ctx.preference_language:
@@ -222,14 +222,6 @@ def current_model_response_language() -> str:
     return ctx.model_response_language
 
 
-def previous_turn_language() -> str | None:
-    """上一轮运行态语言。没有请求语言上下文时为 ``None``。"""
-    ctx = _language_context()
-    if ctx is None:
-        return None
-    return ctx.previous_language
-
-
 def resolve_runtime_language() -> str:
     """Harness ``cn`` / ``en`` for model-visible copy on this turn.
 
@@ -250,15 +242,13 @@ class RequestLanguageContext:
 
     ``turn_language`` 是本轮框架语。``session_lock`` 是可落盘的团队锁，
     非团队为 ``None``。``preference_language`` 是界面语言。
-    ``model_response_language`` 是模型语言偏好。``previous_language``
-    是上一轮运行态语言。
+    ``model_response_language`` 是模型语言偏好。
     """
 
     turn_language: str
     session_lock: str | None
     preference_language: str | None
     model_response_language: str
-    previous_language: str | None
 
 
 @dataclass(frozen=True)
@@ -276,21 +266,6 @@ class TurnLanguage:
     session: str | None
     envelope: str
     source: str
-
-
-def try_normalize_response_language(raw: object) -> str | None:
-    """Map a client reply-language token to ``auto``, ``zh`` or ``en``.
-
-    Empty and unrecognized values are unspecified (``None``), not a concrete
-    language. Do not pass ``auto`` to ``try_normalize_preferred_language``:
-    that helper collapses it to ``None``.
-    """
-    text = str(raw or "").strip().lower()
-    if text == "auto":
-        return "auto"
-    from jiuwenswarm.common.i18n import try_normalize_preferred_language
-
-    return try_normalize_preferred_language(text)
 
 
 def _request_params(request: Any) -> dict[str, Any]:
@@ -343,7 +318,6 @@ def resolve_turn_language_state(
     team_session: bool,
     session_language: str | None = None,
     model_response_language: str | None = None,
-    previous_language: str | None = None,
     detect: bool = True,
 ) -> TurnLanguage:
     """唯一回复语言决议。
@@ -351,15 +325,14 @@ def resolve_turn_language_state(
     ``team_session`` 没有默认值：漏传即 ``TypeError``。这是有意的不兼容
     变更，避免调用方悄悄把非团队当成团队锁。
 
-    非团队的 ``session`` 恒为 ``None``，已有 metadata 锁不参与。团队已有锁
-    时框架语保持该锁。显式 ``zh`` / ``en`` 和模型语言偏好为 ``zh`` / ``en``
-    时写进信封；显式 ``auto`` 压过偏好。没有锁且检测不出语言时，先用
-    ``previous_language``，再用 ``preferred_lang``（界面语言）。
-    ``detect=False`` 用于作答轮：不检测卡片正文，也不新建团队锁。
+    路径是四步：模型语言偏好为 ``zh`` / ``en``；否则已有团队锁；否则检测；
+    检测不出用 ``preferred_lang``（界面语言）。非团队的 ``session`` 恒为
+    ``None``，已有 metadata 锁不参与。模型语言偏好为 ``zh`` / ``en`` 时写进
+    信封；已有团队锁时框架语仍保持该锁。``detect=False`` 用于作答轮：不检测
+    卡片正文，也不新建团队锁。
 
-    ``model_response_language`` / ``previous_language`` 为 ``None`` 时从
-    请求语言上下文读取。第一次决议发生在上下文绑定之前，调用方必须把
-    已经预取的值传进来。
+    ``model_response_language`` 为 ``None`` 时从请求语言上下文读取。第一次
+    决议发生在上下文绑定之前，调用方必须把入口读到的值传进来。
     """
     from jiuwenswarm.common.i18n import (
         detect_query_language,
@@ -367,56 +340,28 @@ def resolve_turn_language_state(
     )
 
     params = _request_params(request)
-    requested = try_normalize_response_language(
-        params.get("preferred_response_language")
-    )
     locked = _normalize(session_language) if team_session else None
     if model_response_language is None:
         pref = current_model_response_language()
     else:
         pref = _model_response_token(model_response_language)
-    if requested == "auto":
-        pref = "auto"
-    if previous_language is None:
-        previous = previous_turn_language()
-    else:
-        previous = _normalize(previous_language)
-
-    if requested in {"zh", "en"}:
-        return TurnLanguage(
-            language=locked or requested,
-            session=_team_session_lock(
-                locked, requested, team_session=team_session, detect=detect,
-            ),
-            envelope=requested,
-            source=f"explicit_{requested}",
-        )
-
-    if locked:
-        if requested == "auto":
-            source = "explicit_auto"
-            envelope = "auto"
-        elif pref in {"zh", "en"}:
-            source = f"pref_{pref}"
-            envelope = pref
-        else:
-            source = "session"
-            envelope = "auto"
-        return TurnLanguage(
-            language=locked,
-            session=locked,
-            envelope=envelope,
-            source=source,
-        )
 
     if pref in {"zh", "en"}:
         return TurnLanguage(
-            language=pref,
+            language=locked or pref,
             session=_team_session_lock(
-                None, pref, team_session=team_session, detect=detect,
+                locked, pref, team_session=team_session, detect=detect,
             ),
             envelope=pref,
             source=f"pref_{pref}",
+        )
+
+    if locked:
+        return TurnLanguage(
+            language=locked,
+            session=locked,
+            envelope="auto",
+            source="session",
         )
 
     detected = None
@@ -424,27 +369,14 @@ def resolve_turn_language_state(
         detected = detect_query_language(
             instruction_span_for_detection(_request_content(params))
         )
-    if detected:
-        language = detected
-    elif previous:
-        language = previous
-    else:
-        language = _normalize(preferred_lang) or "en"
-    if requested == "auto":
-        source = "explicit_auto"
-    elif detected:
-        source = "detected"
-    elif previous:
-        source = "previous"
-    else:
-        source = "preference"
+    language = detected or _normalize(preferred_lang) or "en"
     return TurnLanguage(
         language=language,
         session=_team_session_lock(
             None, language, team_session=team_session, detect=detect,
         ),
         envelope="auto",
-        source=source,
+        source="detected" if detected else "preference",
     )
 
 
@@ -532,36 +464,9 @@ def bind_preferred_language_memo(
         session_lock=_normalize(session_language),
         preference_language=preference,
         model_response_language="auto",
-        previous_language=None,
     )
     with bind_turn_language(user_id=user_id, context=context):
         yield
-
-
-def load_previous_runtime_language(session_id: str | None) -> str | None:
-    """Read the previous turn's runtime language. Any failure is "none".
-
-    The file stores harness ``cn`` / ``en``. This returns ``zh`` / ``en``.
-    Callers run it in a worker thread; it does not touch the event loop.
-    """
-    if not str(session_id or "").strip():
-        return None
-    try:
-        import yaml
-
-        from jiuwenswarm.common.paths import get_runtime_state_path
-
-        path = get_runtime_state_path(session_id)
-        if not path.is_file():
-            return None
-        with open(path, encoding="utf-8") as handle:
-            state = yaml.safe_load(handle)
-    except Exception:  # noqa: BLE001
-        logger.debug("read previous runtime language failed", exc_info=True)
-        return None
-    if not isinstance(state, dict):
-        return None
-    return _normalize(state.get("language"))
 
 
 async def _db_get_model_response_language(user_id: str) -> str | None:
@@ -574,8 +479,8 @@ async def _db_get_model_response_language(user_id: str) -> str | None:
     if not rows:
         return None
     raw = rows[0].get("model_response_language")
-    token = _model_response_token(raw) if str(raw or "").strip() else ""
-    if token in {"auto", "zh", "en"} and str(raw or "").strip().lower() == token:
+    token = str(raw or "").strip().lower()
+    if token in {"auto", "zh", "en"}:
         return token
     logger.warning(
         "invalid model_response_language user_id=%s value=%r", user_id, raw,
@@ -624,9 +529,7 @@ __all__ = (
     "current_model_response_language",
     "current_preferred_language_user_id",
     "current_turn_language",
-    "load_previous_runtime_language",
     "persistable_session_language",
-    "previous_turn_language",
     "TurnLanguage",
     "resolve_model_response_language_async",
     "resolve_preferred_language",
@@ -635,5 +538,4 @@ __all__ = (
     "resolve_team_notice_language",
     "resolve_turn_language_state",
     "session_turn_language",
-    "try_normalize_response_language",
 )
