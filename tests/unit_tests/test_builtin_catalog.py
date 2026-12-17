@@ -103,7 +103,7 @@ def test_external_skill_install_rejects_catalog_child_name(tmp_path, monkeypatch
     assert (skills / "external" / "SKILL.md").is_file()
 
 
-def test_builtin_install_rejects_catalog_member_name(tmp_path, monkeypatch):
+def test_builtin_install_uses_installed_catalog_capability(tmp_path, monkeypatch):
     from jiuwenswarm.server.runtime.skill import skill_manager
 
     builtin, skills = _workspace(tmp_path)
@@ -120,12 +120,14 @@ def test_builtin_install_rejects_catalog_member_name(tmp_path, monkeypatch):
     manager.reload_state()
 
     result = asyncio.run(manager.handle_skills_install_builtin({"name": "sample"}))
-    assert result["success"] is False
-    assert result["code"] == skill_manager.ERROR_SKILL_NAME_CONFLICT
+    assert result["success"] is True
+    assert result["already_available"] is True
+    assert result["skill"] == {"name": BUILTIN_CATALOG_NAME, "capability": "sample"}
     assert not (skills / "sample").exists()
 
     bare = asyncio.run(manager.handle_skills_install({"spec": "sample"}))
-    assert bare["code"] == skill_manager.ERROR_SKILL_NAME_CONFLICT
+    assert bare["success"] is True
+    assert bare["skill"]["capability"] == "sample"
     assert not (skills / "sample").exists()
 
 
