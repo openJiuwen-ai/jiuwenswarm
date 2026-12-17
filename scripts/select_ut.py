@@ -184,6 +184,8 @@ if __name__ == '__main__':
         paths = select(sys.argv[1] if len(sys.argv) > 1 else '')
     except SyntaxError as exc:
         paths = fallback(f'Python parse failed: {exc.filename!r}')
-    except (OSError, ValueError, TypeError, KeyError, ImportError, RecursionError, subprocess.CalledProcessError) as exc:
+    except (
+        OSError, ValueError, TypeError, KeyError, ImportError, RecursionError, subprocess.CalledProcessError
+    ) as exc:
         paths = fallback(f'{type(exc).__name__}: {exc}')
     path_output.info('%s', '\n'.join(paths))
