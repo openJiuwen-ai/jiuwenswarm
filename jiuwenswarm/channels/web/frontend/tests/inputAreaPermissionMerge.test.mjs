@@ -1291,6 +1291,31 @@ test('real session still forks and prevents overlapping compact requests', async
   });
 });
 
+test('compact progress stays locked after the InputArea unmounts and remounts', async () => {
+  const compactProgress = () =>
+    document.querySelector('[data-testid="chat-panel-input-compact-progress"]');
+  await mount({}, async ({ render, unmountInputArea }) => {
+    await render();
+    try {
+      await typeSlash('/compact');
+      await pressKey('Enter');
+      assert.ok(compactProgress());
+      assert.ok(byId('chat-panel-input-send').disabled);
+      // ChatPanel swaps between two <InputArea> instances (welcome / session),
+      // so a remount must not drop the running compaction state.
+      await unmountInputArea();
+      assert.equal(compactProgress(), null);
+      await render();
+      assert.ok(compactProgress());
+      assert.ok(byId('chat-panel-input-send').disabled);
+    } finally {
+      await act(async () => completeCompact?.());
+      completeCompact = undefined;
+    }
+    assert.equal(compactProgress(), null);
+  });
+});
+
 for (const language of ['zh', 'en']) {
   test(`${language}: mode tooltip uses option DOMRect and already translated text`, async () => {
     await mount({ language }, async ({ switched }) => {
