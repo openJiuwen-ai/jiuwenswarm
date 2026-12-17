@@ -37,6 +37,14 @@ _TRANSIENT_MESSAGE_MARKERS = (
     "read timeout",
     "connect timeout",
 )
+# 流式响应中途对端断连（httpx RemoteProtocolError：MaaS 网关/模型实例把长思考流
+# 的 chunked 响应中途掐断）。父类分类器的 type/message 标记都不含这类文案，导致
+# 整轮任务不做任何重试直接终态中止（OA.05000010，2026-12-16）。这是传输层瞬时
+# 故障，文案足够特异（来自 httpx/httpcore 固定措辞），不会撞上确定性错误。
+_MID_STREAM_DISCONNECT_MARKERS = (
+    "peer closed connection",
+    "incomplete chunked read",
+)
 # 平台托管 MaaS 网关（账户面 / 专属面）的 api_base 特征。第三方自配 Key 的
 # 端点不命中，因此不会被平台 401 重试规则误伤。与
 # ``jiuwenswarm.llm_sse_patch._HUAWEI_MAAS_API_MARKERS`` 保持同一组标记，
@@ -157,12 +165,50 @@ class NotifyingLLMRetryRail(LLMRetryRail):
     @classmethod
     def _looks_like_transient_invoke(cls, exc: BaseException | None) -> bool:
         checker = getattr(LLMRetryRail, "_is_transient_invoke_exception", None)
-        if callable(checker):
-            return bool(checker(exc))
-        message = str(exc or "").lower()
-        for marker in _TRANSIENT_MESSAGE_MARKERS:
-            if marker in message:
+        if callable(checker) and checker(exc):
+            return True
+        # 父类 checker 存在时原先直接短路返回，导致库侧标记表缺"流中途对端断连"
+        # 词条时 host 无任何兜底。这里改为追加判定而非纯委托：即使库版本未更新，
+        # host 侧标记也能覆盖。追加路径沿用父类的优先级——确定性错误
+        # （429/鉴权/上下文超限等）仍然优先于传输层瞬时故障。
+        if cls._contains_non_retryable_marker(exc):
+            return False
+        # 沿 cause 链逐元素匹配 host 标记：观测到的 agent-core 包装把断连文案放在
+        # 根 message（"openAI API async stream error: RemoteProtocolError: ..."），
+        # 但包装层措辞可能漂移进 __cause__/__context__，只查根元素会静默漏判。
+        current: BaseException | None = exc
+        seen: set[int] = set()
+        while current is not None and id(current) not in seen:
+            seen.add(id(current))
+            message = str(current or "").lower()
+            if any(marker in message for marker in _MID_STREAM_DISCONNECT_MARKERS):
                 return True
+            for marker in _TRANSIENT_MESSAGE_MARKERS:
+                if marker in message:
+                    return True
+            current = current.__cause__ or current.__context__
+        return False
+
+    @classmethod
+    def _contains_non_retryable_marker(cls, exc: BaseException | None) -> bool:
+        """Mirror the parent's non-retryable precedence over transient markers.
+
+        ``LLMRetryRail._is_transient_invoke_exception`` checks
+        ``_is_non_retryable_exception`` per cause-chain element before its
+        transient check; the additive host-side path must keep that ordering,
+        otherwise a deterministic rejection (rate limit/auth/context length)
+        that happens to mention transport wording would become retryable.
+        """
+        checker = getattr(LLMRetryRail, "_is_non_retryable_exception", None)
+        if not callable(checker):
+            return False
+        seen: set[int] = set()
+        current: BaseException | None = exc
+        while current is not None and id(current) not in seen:
+            seen.add(id(current))
+            if checker(current):
+                return True
+            current = current.__cause__ or current.__context__
         return False
 
     def _resolve_api_base(self) -> str:
