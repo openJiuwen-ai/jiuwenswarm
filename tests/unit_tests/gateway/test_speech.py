@@ -72,6 +72,39 @@ def test_tts_config_does_not_guess_other_endpoints(monkeypatch) -> None:
     assert speech.tts_model_config() == ("", "", "", "")
 
 
+def test_tts_key_from_config_panel_is_decrypted(monkeypatch) -> None:
+    monkeypatch.setenv("TTS_API_BASE", "https://tts.example/v1")
+    monkeypatch.setenv("TTS_API_KEY", "encrypted-key")
+    monkeypatch.setenv("TTS_MODEL_NAME", "tts-model")
+    monkeypatch.setenv("TTS_VOICE", "anna")
+    monkeypatch.setattr(speech, "decrypt_api_key", lambda value: f"decrypted:{value}")
+
+    assert speech.tts_model_config() == (
+        "https://tts.example/v1",
+        "decrypted:encrypted-key",
+        "tts-model",
+        "anna",
+    )
+
+
+@pytest.mark.parametrize(
+    ("voice", "expected"),
+    [(None, "anna"), ("", "anna"), ("   ", "anna"), (" bella ", "bella")],
+)
+def test_resolve_tts_voice(voice, expected) -> None:
+    assert speech.resolve_tts_voice(voice, "anna") == expected
+
+
+def test_resolve_tts_voice_rejects_non_string() -> None:
+    with pytest.raises(TypeError):
+        speech.resolve_tts_voice(123, "anna")
+
+
+def test_resolve_tts_voice_rejects_overlong_voice() -> None:
+    with pytest.raises(ValueError):
+        speech.resolve_tts_voice("x" * (speech.MAX_TTS_VOICE_CHARS + 1), "anna")
+
+
 class _FakeHttpResponse:
     def __init__(self, *, payload=None, content=b"", status_code=200, text="") -> None:
         self._payload = payload
@@ -262,6 +295,24 @@ async def test_synthesize_speech_uses_openai_tts(monkeypatch) -> None:
         "audio/mpeg",
         "FunAudioLLM/CosyVoice2-0.5B",
     )
+
+
+@pytest.mark.asyncio
+async def test_synthesize_speech_uses_requested_voice(monkeypatch) -> None:
+    calls = []
+    monkeypatch.setattr(
+        speech.httpx,
+        "AsyncClient",
+        _recording_http_client(calls, _FakeHttpResponse(content=b"mp3-audio")),
+    )
+    monkeypatch.setattr(
+        speech, "tts_model_config",
+        lambda: ("https://api.siliconflow.cn/v1", "secret-key", "tts-model", "anna"),
+    )
+
+    await speech.synthesize_speech("你好", voice=" bella ")
+
+    assert calls[1]["json"]["voice"] == "bella"
 
 
 @pytest.mark.asyncio
@@ -523,6 +574,42 @@ async def test_tts_handler_returns_audio(monkeypatch) -> None:
     assert [item["stage"] for item in event_logs] == ["tts_requested", "tts_completed"]
     assert event_logs[-1]["audio_bytes"] == 5
     assert event_logs[-1]["model"] == "speech-model"
+
+
+@pytest.mark.asyncio
+async def test_tts_handler_forwards_requested_voice(monkeypatch) -> None:
+    event_logs = []
+    channel = _speech_channel(event_logs=event_logs)
+    seen = {}
+
+    async def fake_synthesize(text, *, voice=None):
+        seen.update(text=text, voice=voice)
+        return b"audio", "audio/mpeg", "speech-model"
+
+    monkeypatch.setattr(speech, "synthesize_speech", fake_synthesize)
+    await channel.handlers["tts.synthesize"](
+        object(), "request-voice", {"text": "hello", "voice": " bella "}, "session"
+    )
+
+    assert seen == {"text": "hello", "voice": "bella"}
+    assert event_logs[0]["voice"] == "bella"
+    assert channel.responses[-1][1]["ok"] is True
+
+
+@pytest.mark.asyncio
+async def test_tts_handler_rejects_invalid_voice(monkeypatch) -> None:
+    synthesize = AsyncMock()
+    monkeypatch.setattr(speech, "synthesize_speech", synthesize)
+    event_logs = []
+    channel = _speech_channel(event_logs=event_logs)
+
+    await channel.handlers["tts.synthesize"](
+        object(), "request-bad-voice", {"text": "hello", "voice": ["bella"]}, "session"
+    )
+
+    assert channel.responses[-1][1]["code"] == "BAD_REQUEST"
+    assert event_logs[-1]["stage"] == "tts_failed"
+    synthesize.assert_not_awaited()
 
 
 @pytest.mark.asyncio

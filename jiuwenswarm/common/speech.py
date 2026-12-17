@@ -17,6 +17,7 @@ from jiuwenswarm.common.service_errors import safe_error_detail
 
 MAX_AUDIO_CHARS = 2_000_000
 MAX_TTS_TEXT_CHARS = 800
+MAX_TTS_VOICE_CHARS = 200
 _ALLOWED_AUDIO_MIME_TYPES = {
     "audio/webm",
     "audio/ogg",
@@ -40,11 +41,15 @@ def is_allowed_audio_data_url(value: str) -> bool:
 
 def tts_model_config() -> tuple[str, str, str, str]:
     """Read the dedicated TTS endpoint without guessing from other models."""
+    # VOICE_API_KEY is stored in plain text; the config panel encrypts TTS_API_KEY.
+    api_key = (os.environ.get("VOICE_API_KEY") or "").strip() or decrypt_api_key(
+        (os.environ.get("TTS_API_KEY") or "").strip()
+    )
     return (
         (os.environ.get("VOICE_TTS_ENDPOINT") or os.environ.get("TTS_API_BASE") or "")
         .strip()
         .rstrip("/"),
-        (os.environ.get("VOICE_API_KEY") or os.environ.get("TTS_API_KEY") or "").strip(),
+        api_key,
         (os.environ.get("VOICE_TTS_MODEL") or os.environ.get("TTS_MODEL_NAME") or "").strip(),
         (os.environ.get("VOICE_TTS_VOICE") or os.environ.get("TTS_VOICE") or "").strip(),
     )
@@ -92,6 +97,20 @@ def resolve_tts_endpoint(endpoint: str) -> str:
     return f"{normalized}/audio/speech"
 
 
+def resolve_tts_voice(voice: object, default_voice: str) -> str:
+    """Use an explicit voice override, or fall back to the configured voice."""
+    if voice is None:
+        return default_voice
+    if not isinstance(voice, str):
+        raise TypeError("voice must be a string")
+    selected = voice.strip()
+    if not selected:
+        return default_voice
+    if len(selected) > MAX_TTS_VOICE_CHARS:
+        raise ValueError(f"voice must contain at most {MAX_TTS_VOICE_CHARS} characters")
+    return selected
+
+
 def _decode_audio_data_url(data_url: str, index: int) -> tuple[str, bytes, str]:
     header, separator, encoded = data_url.partition(",")
     if not separator or not is_allowed_audio_data_url(data_url):
@@ -127,8 +146,9 @@ async def transcribe_audio(
     return "。".join(transcripts)
 
 
-async def synthesize_speech(text: str) -> tuple[bytes, str, str]:
-    endpoint, api_key, model, voice = tts_model_config()
+async def synthesize_speech(text: str, voice: str | None = None) -> tuple[bytes, str, str]:
+    endpoint, api_key, model, default_voice = tts_model_config()
+    voice = resolve_tts_voice(voice, default_voice)
     if not endpoint or not model:
         raise RuntimeError("请配置 VOICE_TTS_ENDPOINT 和 VOICE_TTS_MODEL")
     payload: dict[str, Any] = {

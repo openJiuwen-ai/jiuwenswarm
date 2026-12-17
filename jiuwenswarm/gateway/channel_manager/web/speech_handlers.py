@@ -38,32 +38,48 @@ def create_voice_handlers(
 
     async def tts_synthesize(ws, req_id, params, session_id):
         started_at = time.perf_counter()
-        text = str(params.get("text") or "").strip() if isinstance(params, dict) else ""
+        params = params if isinstance(params, dict) else {}
+        text = str(params.get("text") or "").strip()
+        voice_error = ""
+        try:
+            voice = speech.resolve_tts_voice(params.get("voice"), "")
+        except (TypeError, ValueError) as exc:
+            voice = ""
+            voice_error = str(exc)
         request_log = {
             "stage": "tts_requested",
             "request_id": str(req_id),
             "session_id": str(session_id or ""),
             "text_chars": len(text),
             "text_preview": text[:300],
+            "voice": voice,
         }
         await asyncio.to_thread(log_event, request_log)
+        error = ""
         if not text or len(text) > speech.MAX_TTS_TEXT_CHARS:
+            error = f"text must contain 1-{speech.MAX_TTS_TEXT_CHARS} characters"
+        elif voice_error:
+            error = voice_error
+        if error:
             await asyncio.to_thread(log_event, {
                 **request_log,
                 "stage": "tts_failed",
                 "latency_ms": round((time.perf_counter() - started_at) * 1_000, 1),
-                "error": f"text must contain 1-{speech.MAX_TTS_TEXT_CHARS} characters",
+                "error": error,
             })
             await channel.send_response(
                 ws,
                 req_id,
                 ok=False,
-                error=f"text must contain 1-{speech.MAX_TTS_TEXT_CHARS} characters",
+                error=error,
                 code="BAD_REQUEST",
             )
             return
         try:
-            audio, mime, model = await speech.synthesize_speech(text)
+            if voice:
+                audio, mime, model = await speech.synthesize_speech(text, voice=voice)
+            else:
+                audio, mime, model = await speech.synthesize_speech(text)
         except Exception as exc:  # noqa: BLE001
             error = service_failure(exc, stage="TTS 合成", request_id=req_id)
             await asyncio.to_thread(log_event, {
