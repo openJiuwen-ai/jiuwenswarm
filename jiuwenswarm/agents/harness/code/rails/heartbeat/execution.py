@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Protocol
 
 from jiuwenswarm.common.schema.agent import AgentRequest
+from jiuwenswarm.common.schema.message import Message
 
 from .models import HeartbeatJob
 
@@ -554,7 +555,7 @@ class HeartbeatExecutionService:
         self._completion_hook: Callable[[str], Awaitable[None]] | None = None
         self._tasks: dict[str, asyncio.Task[str]] = {}
         self._finalizers: dict[str, asyncio.Task[None]] = {}
-        self._jobs: dict[str, HeartbeatJob] = {}
+        self._jobs: dict[str, tuple[HeartbeatJob, Message]] = {}
         self._user_preempted_runs: set[str] = set()
         self._stopping = False
         self._cancel_timeout_seconds = max(0.001, float(cancel_timeout_seconds))
@@ -588,11 +589,19 @@ class HeartbeatExecutionService:
     def active_session_ids(self) -> set[str]:
         return self._admission.active_heartbeat_sessions()
 
+    def heartbeat_start(self, run_id: str) -> dict[str, Any] | None:
+        """Recover the dispatched prompt even if the schedule has since been edited."""
+        run = self._jobs.get(run_id)
+        if run is None:
+            return None
+        job, message = run
+        return {"content": job.prompt, "automation": message.metadata["automation"]}
+
     async def dispatch(
         self,
         job: HeartbeatJob,
         run_id: str,
-        request_message: Any,
+        request_message: Message,
     ) -> bool:
         """Atomically admit and start a run; return False on a busy race."""
         if self._stopping:
@@ -607,7 +616,7 @@ class HeartbeatExecutionService:
             name=f"heartbeat-run-{run_id}",
         )
         self._tasks[run_id] = task
-        self._jobs[run_id] = job
+        self._jobs[run_id] = (job, request_message)
         return True
 
     async def _run(
@@ -798,8 +807,9 @@ class HeartbeatExecutionService:
             return task.result() == "cancelled"
         # Cancellation before the coroutine's first step bypasses _run.finally.
         if task is not None and self._tasks.get(run_id) is task:
-            job = self._jobs.get(run_id)
-            if job is not None:
+            run = self._jobs.get(run_id)
+            if run is not None:
+                job, _ = run
                 error = (
                     "heartbeat preempted by user request"
                     if reason == "user_request"

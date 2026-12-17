@@ -4,7 +4,7 @@
  * 管理 WebSocket 连接和消息处理
  */
 
-import type { HeartbeatAutomationMetadata, HeartbeatJobDTO } from '../types/heartbeat';
+import type { HeartbeatAutomationMetadata } from '../types/heartbeat';
 import { freezeTeamExecutionPresentation } from '../features/teamRuntimeInterruption';
 import { deleteSessionViewport } from '../features/chatTimeline/sessionViewportCache';
 import { parseModelSelection } from '../features/settings/modules/models/modelGroupAdapters';
@@ -3502,7 +3502,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       m => m.id === id || (m.role === 'user' && m.automation?.run_id === automation.run_id),
     );
     if (existing) {
-      if (!restore && prompt && existing.content !== prompt) {
+      if (prompt && existing.content !== prompt && (!restore || !existing.content)) {
         chat.updateMessage(sessionId, existing.id, { content: prompt });
       }
       return;
@@ -3512,25 +3512,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       id, role: 'user', content: prompt, timestamp: new Date(startedAt).toISOString(), automation,
     }, { restore });
   }, []);
-
-  // The start frame can expire from the replay window while the heartbeat is still running.
-  const restoreHeartbeat = useCallback(async (sessionId: string, executionId: string, runId: string) => {
-    if (heartbeatStartRefreshedRunIdsRef.current.has(runId)) return;
-    try {
-      const { jobs } = await request<{ jobs: HeartbeatJobDTO[] }>('heartbeat.job.list', { session_id: sessionId });
-      const runtime = useChatStore.getState().getRuntime(sessionId);
-      if (runtime?.activeExecutionId !== executionId || !runtime.foregroundIsProcessing) return;
-      const job = jobs.find(item => item.run_state.current_run_id === runId);
-      if (!job) return;
-      const automation = extractAutomation({ automation: {
-        kind: 'heartbeat', job_id: job.id, run_id: runId, source: job.metadata?.source,
-        trigger: job.run_state.current_trigger, triggered_at: job.run_state.current_run_started_at,
-      } });
-      if (automation) showHeartbeatStart(sessionId, automation, job.prompt, true);
-    } catch (error) {
-      console.warn('[WebSocket] Heartbeat recovery failed', sessionId, error);
-    }
-  }, [request, showHeartbeatStart]);
 
   const restoreForegroundFromSnapshot = useCallback((payload: Record<string, unknown>): void => {
     const sessionId = getPayloadSessionId(payload);
@@ -3566,7 +3547,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           if (owned) {
             processingRequestIdsRef.current.set(sessionId, owned.request_id as string);
             if (owned.work_kind === 'heartbeat' && owned.state === 'running') {
-              void restoreHeartbeat(sessionId, executionId, owned.request_id as string);
+              const start = owned.heartbeat_start;
+              const automation = isRecord(start) ? extractAutomation(start) : null;
+              if (automation && automation.run_id === owned.request_id && typeof start.content === 'string') {
+                showHeartbeatStart(sessionId, automation, start.content, true);
+              }
             }
           }
         }
@@ -3574,7 +3559,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       return;
     }
     // Snapshots without a revision are legacy noise and own nothing.
-  }, [applyCommittedProcessingState, restoreHeartbeat, updateSession]);
+  }, [applyCommittedProcessingState, showHeartbeatStart, updateSession]);
 
   const clearThinkingForVisibleOutput = useCallback((sessionId: string) => {
     const currentMode = useSessionStore.getState().getRuntime(sessionId)?.mode;

@@ -353,6 +353,23 @@ async def test_managed_user_preempts_heartbeat_without_waiting_in_its_lane(
         await _finish(chain)
 
 
+async def test_active_heartbeat_recovers_dispatched_prompt_after_edit(make_chain):
+    chain = await make_chain(behavior="block")
+    try:
+        await chain.heartbeat.scheduler._tick_once()
+        await asyncio.wait_for(chain.agent.entered.wait(), 2)
+        (execution,) = _executions(chain)
+        await chain.heartbeat.store.update_job(chain.job.id, {"prompt": "next run"})
+        service = chain.heartbeat.execution
+        start = service.heartbeat_start(execution.request_id)
+        assert start["content"] == chain.job.prompt
+        assert start["automation"]["run_id"] == execution.request_id
+        await service.cancel(execution.request_id)
+        assert service.heartbeat_start(execution.request_id) is None
+    finally:
+        await _finish(chain)
+
+
 @pytest.mark.parametrize(
     "cancel_via", ["coordinator", "heartbeat", "session_close", "shutdown"]
 )

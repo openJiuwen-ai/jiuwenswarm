@@ -1246,22 +1246,26 @@ test('heartbeat start shows the prompt and refreshes once without owning process
       content: 'Check progress',
       metadata: { automation: { kind: 'heartbeat', job_id: 'job-1', run_id: 'run-1' } },
     };
+    connection.receive('chat.processing_status', {
+      session_id: sessionId, request_id: 'other', is_processing: true, runtime_state_revision: 1,
+    });
     useChatStore.getState().appendReasoning(sessionId, 'Current turn');
     connection.receive('chat.processing_status', { ...start, runtime_event: { replayed: true } });
     assert.equal(connection.runtime().messages.length, 0);
     assert.equal(connection.runtime().reasoningSegments.at(-1).closed, false);
     assert.deepEqual(refreshed, []);
+    connection.receive('chat.processing_status', { session_id: sessionId, is_processing: false, runtime_state_revision: 2 });
 
     connection.receive('chat.processing_status', start);
     assert.equal(connection.runtime().isProcessing, false);
-    connection.receive('chat.processing_status', { session_id: sessionId, is_processing: true, runtime_state_revision: 1 });
+    connection.receive('chat.processing_status', { session_id: sessionId, is_processing: true, runtime_state_revision: 3 });
     connection.receive('chat.processing_status', start);
     assert.equal(connection.runtime().isProcessing, true);
     assert.deepEqual(refreshed, [sessionId]);
     assert.deepEqual(connection.runtime().messages.map((m) => [m.role, m.content]), [['user', start.content]]);
 
     connection.receive('chat.processing_status', {
-      session_id: sessionId, request_id: 'run-2', is_processing: true, runtime_state_revision: 2,
+      session_id: sessionId, request_id: 'run-2', is_processing: true, runtime_state_revision: 4,
     });
     const replay = {
       ...start, request_id: 'run-2', content: 'Missed prompt', runtime_event: { replayed: true },
@@ -1284,41 +1288,21 @@ test('reconnect restores only the active heartbeat when the start was missed', a
   try {
     const snapshot = {
       session_id: sessionId, revision: 6, is_processing: true, execution_id: 'current',
-      executions: [{ execution_id: 'current', request_id: 'run-2', work_kind: 'heartbeat', state: 'running' }],
+      executions: [{
+        execution_id: 'current', request_id: 'run-2', work_kind: 'heartbeat', state: 'running',
+        heartbeat_start: { content: 'Current', automation: { kind: 'heartbeat', job_id: 'job', run_id: 'run-2' } },
+      }],
     };
-    await act(async () => connection.receive('runtime.snapshot', snapshot));
     useChatStore.getState().appendReasoning(sessionId, 'Already streaming');
-    const list = connection.requests.find(frame => frame.method === 'heartbeat.job.list');
-    assert.ok(list);
-    await connection.respond(list, { jobs: [
-      { id: 'old', prompt: 'Previous', run_state: { current_run_id: 'run-1' } },
-      { id: 'active', prompt: 'Current', run_state: { current_run_id: 'run-2' } },
-    ] });
+    await act(async () => connection.receive('runtime.snapshot', snapshot));
+    const [message] = connection.runtime().messages;
+    assert.equal(message.content, 'Current');
+    useChatStore.getState().updateMessage(sessionId, message.id, { content: '' });
     await act(async () => connection.receive('runtime.snapshot', snapshot));
     assert.deepEqual(connection.runtime().messages.map(m => m.content), ['Current']);
     assert.equal(connection.runtime().reasoningSegments.at(-1).closed, false);
     assert.deepEqual(refreshed, [sessionId]);
-    assert.equal(connection.requests.filter(frame => frame.method === 'heartbeat.job.list').length, 1);
-  } finally {
-    await connection.dispose();
-  }
-});
-
-test('late heartbeat recovery cannot reopen a settled turn', async (context) => {
-  const sessionId = 'settled-heartbeat';
-  const connection = await mountConnection(context, [sessionId]);
-  try {
-    await act(async () => connection.receive('runtime.snapshot', {
-      session_id: sessionId, revision: 6, is_processing: true, execution_id: 'old',
-      executions: [{ execution_id: 'old', request_id: 'run-1', work_kind: 'heartbeat', state: 'running' }],
-    }));
-    const list = connection.requests.find(frame => frame.method === 'heartbeat.job.list');
-    connection.receive('chat.processing_status', { session_id: sessionId, is_processing: false, runtime_state_revision: 7 });
-    await connection.respond(list, { jobs: [
-      { id: 'old', prompt: 'Late', run_state: { current_run_id: 'run-1' } },
-    ] });
-    assert.equal(connection.runtime().isProcessing, false);
-    assert.equal(connection.runtime().messages.length, 0);
+    assert.ok(!connection.requests.some(frame => frame.method === 'heartbeat.job.list'));
   } finally {
     await connection.dispose();
   }

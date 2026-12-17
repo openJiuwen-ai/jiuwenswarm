@@ -761,7 +761,11 @@ class HeartbeatSchedulerService:
 
     async def cancel_run(self, job_id: str, *, pause_schedule: bool = False) -> dict[str, Any]:
         """中断当前心跳触发的运行;可选同时停用后续调度。"""
-        job = await self._store.get_job(job_id)
+        # Pause and read the active run under one lock, preserving terminal jobs.
+        if pause_schedule:
+            job = await self._store.toggle_job(job_id, False)
+        else:
+            job = await self._store.get_job(job_id)
         if job is None:
             raise KeyError("job not found")
         run_id = job.run_state.current_run_id
@@ -773,12 +777,8 @@ class HeartbeatSchedulerService:
                 "paused": False,
                 "reason": "job_terminal",
             }
-        now = self._now_fn()
         cancelled_run_id: str | None = None
         cancel_status = "idle"
-        # Persist the pause before cancellation can race with natural completion.
-        if pause_schedule:
-            await self._store.disable(job.id, now)
         if run_id:
             self._cancel_intents[run_id] = bool(pause_schedule)
             try:
