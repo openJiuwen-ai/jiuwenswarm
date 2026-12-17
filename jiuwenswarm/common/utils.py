@@ -3784,6 +3784,7 @@ async def reload_logging_levels() -> None:
         if get_logging_config_repository() is not None:
             body = await get_logging_body_in_config()
             apply_logging_config_payload(body if body else {"op": "delete"})
+            _refresh_logging_dependent_snapshots(body)
             return
     except Exception as exc:  # noqa: BLE001
         logger.warning(
@@ -3800,9 +3801,13 @@ async def reload_logging_levels() -> None:
 
         rows = await db_queries.list_records(_LOGGING_CONFIG_TABLE)
         row = rows[0] if rows else None
-        apply_logging_config_payload(
-            _logging_config_row_to_dict(row) if row is not None else None,
-        )
+        body = _logging_config_row_to_dict(row) if row is not None else None
+        apply_logging_config_payload(body)
+        # 这一行的字段集只有 level / console_level / gateway / channel /
+        # agent_server / full，**不含** request_summary 与 preview_user_content。
+        # 按 partial 语义刷新：缺失键保留旧快照，避免把配置里已关闭的
+        # 摘要日志 / 用户内容预览重新打开。
+        _refresh_logging_dependent_snapshots(body, partial=True)
     except Exception as exc:  # noqa: BLE001
         logger.warning(
             "[logging_config_db] logging_config read failed: %s",
@@ -3810,6 +3815,31 @@ async def reload_logging_levels() -> None:
             exc_info=True,
         )
         update_log_levels()
+
+
+def _refresh_logging_dependent_snapshots(
+    body: dict[str, Any] | None,
+    *,
+    partial: bool = False,
+) -> None:
+    """用已取到的 logging 段刷新各模块的进程内快照（零 IO）。
+
+    这些快照让请求路径（尤其事件循环线程上的 ``finally`` 收尾与日志预览）
+    完全不必同步读配置 —— 同步读配置会经 ``run_awaitable`` 的
+    ``thread.join()`` 把主循环挂死（2026-12-15 事故 E-1215-1456-a84c）。
+
+    ``partial=True``：body 不保证含全部键（企业库扁平行），缺失键保留旧值。
+    """
+    try:
+        from jiuwenswarm.common.log_preview import refresh_preview_snapshot
+        from jiuwenswarm.server.request_summary_log import (
+            refresh_request_summary_snapshot,
+        )
+
+        refresh_request_summary_snapshot(body, partial=partial)
+        refresh_preview_snapshot(body, partial=partial)
+    except Exception:  # noqa: BLE001  快照失败不得影响日志级别刷新本身
+        logger.debug("[logging_config] snapshot refresh failed", exc_info=True)
 
 
 

@@ -38,9 +38,19 @@ def schedule_logging_config(awaitable: Any) -> None:
 
 
 def _apply_runtime_levels(payload: dict[str, Any] | None) -> None:
+    from jiuwenswarm.common.log_preview import refresh_preview_snapshot
     from jiuwenswarm.common.utils import apply_logging_config_payload
+    from jiuwenswarm.server.request_summary_log import (
+        refresh_request_summary_snapshot,
+    )
 
     apply_logging_config_payload(payload)
+    # 复用同一个 payload 刷新两处快照：绝不在这里再读一次配置。
+    # 本函数由 async 调用方（merge/replace/delete_logging_in_config）调用，
+    # 此刻正处在事件循环线程上，任何同步配置读取都会经 run_awaitable 死锁。
+    body = payload if isinstance(payload, dict) else None
+    refresh_request_summary_snapshot(body)
+    refresh_preview_snapshot(body)
 
 
 def _legacy_persist_logging_levels(updates: dict[str, Any]) -> None:
