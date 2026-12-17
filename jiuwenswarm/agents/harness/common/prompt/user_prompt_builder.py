@@ -51,6 +51,8 @@ from jiuwenswarm.agents.harness.common.rails.permissions.root_context import (
     HOST_USER_PROMPT_PREFIX_ZH,
 )
 
+from jiuwenswarm.common.paths import get_agent_root_dir
+
 IMAGE_CONTENT_OMITTED = (
     "[Image content omitted from chat-model context. Use the original image "
     "path or a vision tool when image analysis is required.]"
@@ -974,7 +976,15 @@ def _is_blocked_inline_image_path(path: Path) -> bool:
         return True
     posix_str = resolved.as_posix()
     for prefix in _SENSITIVE_IMAGE_PATH_PREFIXES:
-        if posix_str == prefix or posix_str.startswith(prefix + "/"):
+        if posix_str != prefix and not posix_str.startswith(prefix + "/"):
+            continue
+        if prefix != "/root":
+            return True
+        try:
+            agent_root = get_agent_root_dir().resolve()
+        except (OSError, RuntimeError):
+            return True
+        if agent_root == Path("/root") or not resolved.is_relative_to(agent_root):
             return True
     lower_parts = {part.lower() for part in resolved.parts}
     if lower_parts & _SENSITIVE_IMAGE_PATH_SEGMENTS:

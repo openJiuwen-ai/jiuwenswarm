@@ -6,6 +6,9 @@ from __future__ import annotations
 import ast
 import base64
 import logging
+import os
+
+import pytest
 from pathlib import Path
 
 _BUILDER_PY = (
@@ -85,3 +88,14 @@ def test_image_data_uri_accepts_real_png_and_jpeg(tmp_path: Path) -> None:
     jpg_file.write_bytes(jpg_bytes)
     assert fn(str(jpg_file), "image/jpeg").startswith("data:image/jpeg;base64,")
     assert fn(str(jpg_file), "image/png") == ""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX root workspace")
+def test_root_workspace_allows_images_only_in_the_bound_agent_directory() -> None:
+    ns = _load_image_helpers()
+    ns["get_agent_root_dir"] = lambda: Path("/root/app-data/tenant-a/agent")
+    is_blocked = ns["_is_blocked_inline_image_path"]
+
+    assert not is_blocked(Path("/root/app-data/tenant-a/agent/picture.png"))
+    assert is_blocked(Path("/root/app-data/tenant-b/agent/picture.png"))
+    assert is_blocked(Path("/root/app-data/tenant-a/agent/.ssh/picture.png"))
