@@ -1096,9 +1096,6 @@ def _log_prepared_session_result(
         sid,
         total_wait_ms,
     )
-    emit_timing(
-        "agent.session.prepare_wait", total_wait_ms, status=result, sid=sid, rid=rid,
-    )
 
 
 def _validate_call_goal_rail_contract(rails: list) -> None:
@@ -2496,6 +2493,7 @@ class JiuWenSwarmDeepAdapter:
 
         sid = _session_adapter_key(session_id)
         lock = self._session_adapter_lock(sid)
+        emit_timing("session_prepare_start", request=request, session_id=sid)
         lock_requested_at = time.monotonic()
         background_reloading = sid in self._prepared_reloading_sessions()
         async with lock:
@@ -2554,6 +2552,7 @@ class JiuWenSwarmDeepAdapter:
                         reloaded=background_reloading or stale,
                         wait_ms=(time.monotonic() - lock_requested_at) * 1000,
                     )
+                emit_timing("session_prepare_end", request=request, session_id=sid, status="reused")
                 return existing
 
             # Capture before create_instance awaits: a concurrent install may bump
@@ -2575,25 +2574,19 @@ class JiuWenSwarmDeepAdapter:
                 config["request"] = request
             create_started_at = time.monotonic()
             rid = getattr(request, "request_id", None)
-            source = getattr(getattr(request, "req_method", None), "value", None)
-            try:
-                await adapter.create_instance(
-                    config if config else None,
-                    mode=self._session_instance_mode,
-                    sub_mode=self._session_instance_sub_mode,
-                    config_base=self._config_base_cache,
-                )
-                instance_ready_at = time.monotonic()
+            emit_timing("instance_create_start", request_id=rid, session_id=sid, mode=self._session_instance_mode)
+            await adapter.create_instance(
+                config if config else None,
+                mode=self._session_instance_mode,
+                sub_mode=self._session_instance_sub_mode,
+                config_base=self._config_base_cache,
+            )
+            instance_ready_at = time.monotonic()
+            emit_timing("instance_create_end", request_id=rid, session_id=sid)
 
-                await adapter.start_interaction(session_id=sid)
-            except (Exception, asyncio.CancelledError) as exc:
-                emit_timing(
-                    "agent.session.startup", (time.monotonic() - create_started_at) * 1000,
-                    status="cancelled" if isinstance(exc, asyncio.CancelledError) else "error",
-                    sid=sid, rid=rid, source=source, mode=self._session_instance_mode,
-                )
-                raise
+            await adapter.start_interaction(session_id=sid)
             interaction_ready_at = time.monotonic()
+            emit_timing("interaction_ready", request_id=rid, session_id=sid)
 
             adapter.owner_event_loop = asyncio.get_running_loop()
             self._session_adapters[sid] = adapter
@@ -2622,6 +2615,7 @@ class JiuWenSwarmDeepAdapter:
                     session_id=sid,
                     history_before_request_id=history_before_request_id,
                 )
+                emit_timing("history_loaded", request_id=rid, session_id=sid)
             except Exception as exc:
                 startup_status = "degraded"
                 logger.warning(
@@ -2644,18 +2638,13 @@ class JiuWenSwarmDeepAdapter:
                 start_interaction_ms,
                 total_ms,
             )
-            emit_timing(
-                "agent.session.startup", total_ms, status=startup_status,
-                sid=sid, rid=rid, source=source, mode=self._session_instance_mode,
-                create_instance_ms=round(create_instance_ms, 1),
-                start_interaction_ms=round(start_interaction_ms, 1),
-            )
             if _is_prepare_tracked_chat(request):
                 logger.info(
                     "[session.prepare] chat result=miss reason=%s session_id=%s",
                     session_prepare_tracker.miss_reason(session_prepare_tracker.take(sid)),
                     sid,
                 )
+            emit_timing("session_prepare_end", request_id=rid, session_id=sid, status=startup_status)
             return adapter
 
 
@@ -10903,6 +10892,7 @@ class JiuWenSwarmDeepAdapter:
         _rid = getattr(bootstrap_request, "request_id", None) or _LLM_TRACE_REQUEST_ID.get() or "?"
 
         config_base = await self._prepare_instance_config_and_checkpoint(config_base)
+        emit_timing("checkpoint_ready", request_id=_rid, mode=mode)
         await asyncio.sleep(0)
 
         self._dreaming_mode = mode if mode and mode.startswith("agent") else "agent"
@@ -11080,6 +11070,7 @@ class JiuWenSwarmDeepAdapter:
                     completion_timeout=completion_timeout,
                 )
                 self._bind_subagent_model_resolver()
+                emit_timing("deepagent_built", request_id=_rid, mode=mode)
                 self._bind_subagent_authorization_wiring()
                 self._bind_subagent_runtime_config(config_base)
                 self._bind_subagent_ttse_wiring()
@@ -11090,10 +11081,12 @@ class JiuWenSwarmDeepAdapter:
                 _t_sysop_apply0 = time.monotonic()
                 self._apply_local_sysop_to_all_rails()
                 await self._init_workspace_on_host()
+                emit_timing("sandbox_ready", request_id=_rid, mode=mode)
                 self._apply_local_sysop_to_all_rails()
 
                 await asyncio.sleep(0)
                 await self._instance.ensure_initialized()
+                emit_timing("agent_initialized", request_id=_rid, mode=mode)
                 self._apply_local_sysop_to_all_rails()
                 # DLL 沙箱：在会话级 Agent 的 invoke/stream 上绑定运行时 Guard。
                 # 仅个人版 Windows 生效；企业 Linux 连模块都不导入（其 dll_guard
@@ -12783,6 +12776,7 @@ class JiuWenSwarmDeepAdapter:
             card=getattr(self._instance, "card", None),
         )
         await session.pre_run(inputs={})
+        emit_timing("session_pre_run_done", session_id=session_id)
         # Bind env overlay and session id so the DeepAgent supervisor task
         # (created by start() via asyncio.create_task) copies them. One
         # supervisor serves one session, so this value is not updated later.
@@ -13174,6 +13168,7 @@ class JiuWenSwarmDeepAdapter:
                 return
             await context_engine.save_contexts(session)
             await session.commit()  # → post_agent_execute → _agent_storage.save 落盘
+            emit_timing("session_checkpoint_persisted", request_id=request_id, session_id=session_id)
             logger.info(
                 "[STREAM-CTX] checkpoint committed: session_id=%s request_id=%s "
                 "msg_count=%s",
@@ -13502,6 +13497,7 @@ class JiuWenSwarmDeepAdapter:
             # （before_invoke 看得见）
             mark_interrupt_recovery_injected(flag_proxy)
             await post_agent_execute_for_session(session, self._checkpointer)
+            emit_timing("plan_pause_checkpoint_updated", request_id=request.request_id, session_id=session_id)
 
             logger.info(
                 "[JiuWenSwarmDeepAdapter] plan pause decision prompt injected session=%s",
@@ -17227,7 +17223,13 @@ class JiuWenSwarmDeepAdapter:
                     )
                 if not is_team_control_continuation(request, inputs.get("query")):
                     try:
+                        emit_timing(
+                            "mcp_register_start", request_id=request.request_id, session_id=request.session_id,
+                        )
                         request_mcp = await session_adapter.register_request_scoped_office_claw_mcp(request)
+                        emit_timing(
+                            "mcp_register_end", request_id=request.request_id, session_id=request.session_id,
+                        )
                     except McpRegistryChatError as mcp_err:
                         return AgentResponse(
                             request_id=request.request_id,
@@ -18184,7 +18186,15 @@ class JiuWenSwarmDeepAdapter:
                     else:
                         try:
                             if not is_team_control_continuation(request, inputs.get("query")):
+                                emit_timing(
+                                    "mcp_register_start", request_id=request.request_id,
+                                    session_id=request.session_id,
+                                )
                                 request_mcp = await session_adapter.register_request_scoped_office_claw_mcp(request)
+                                emit_timing(
+                                    "mcp_register_end", request_id=request.request_id,
+                                    session_id=request.session_id,
+                                )
                         except McpRegistryChatError as mcp_err:
                             terminal_chunks.append(AgentResponseChunk(
                                 request_id=request.request_id,
@@ -18743,6 +18753,7 @@ class JiuWenSwarmDeepAdapter:
                 return
             first_answer_marked = True
             mark_request_first_answer()
+            emit_timing("first_answer", request_id=rid)
 
         # --- 监控汇总流内分段（#6745）---
         # 思考段 = chat.reasoning 起点 → 下一个可见输出事件；消息生成段 =

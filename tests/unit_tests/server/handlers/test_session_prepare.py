@@ -590,19 +590,25 @@ async def test_cold_and_prewarmed_sessions_emit_separate_timings(monkeypatch):
     rows = []
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.agent_adapter.interface_deep.emit_timing",
-        lambda event, elapsed, **fields: rows.append((event, elapsed, fields)),
+        lambda event, **fields: rows.append((event, fields)),
     )
     deep = make_chat_deep()
     await deep._get_or_create_session_adapter(SESSION_ID, request=chat_request())
     await deep._get_or_create_session_adapter(SESSION_ID, request=chat_request(request_id="chat-2"))
-    assert len(rows) == 1
-    event, elapsed, fields = rows.pop()
-    assert (event, fields["rid"], fields["sid"]) == ("agent.session.startup", "chat-1", SESSION_ID)
-    assert elapsed >= 0 and fields["create_instance_ms"] >= 0 and fields["start_interaction_ms"] >= 0
+    assert [event for event, _ in rows] == [
+        "session_prepare_start", "instance_create_start", "instance_create_end",
+        "interaction_ready", "history_loaded", "session_prepare_end",
+        "session_prepare_start", "session_prepare_end",
+    ]
+    assert rows[1][1]["request_id"] == "chat-1"
+    assert [fields["status"] for event, fields in rows if event == "session_prepare_end"] == ["ok", "reused"]
+    assert all(fields["session_id"] == SESSION_ID for _, fields in rows)
+    rows.clear()
 
     prepared = await prepared_chat_deep()
     await prepared._get_or_create_session_adapter(SESSION_ID, request=chat_request())
-    assert [(event, fields["status"]) for event, _, fields in rows] == [("agent.session.prepare_wait", "hit")]
+    assert [event for event, _ in rows] == ["session_prepare_start", "session_prepare_end"]
+    assert rows[-1][1]["status"] == "reused"
 
 
 async def test_joined_includes_join_wait(result_log):

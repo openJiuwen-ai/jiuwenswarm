@@ -29,6 +29,7 @@ from jiuwenswarm.extensions.hook_event import AgentServerHookEvents
 from jiuwenswarm.extensions.hooks_context import AgentServerChatHookContext
 from jiuwenswarm.extensions.sdk.outbound_stream import StreamMapContext
 from jiuwenswarm.perf.collector import get_perf_collector
+from jiuwenswarm.perf.timing_log import emit_timing
 from jiuwenswarm.server.context import RequestContext
 from jiuwenswarm.server.dispatch import dispatch_with_context
 from jiuwenswarm.server.handlers._default import _handle_stream, _handle_unary
@@ -141,6 +142,7 @@ async def _trigger_before_chat_request_hook(request: AgentRequest) -> None:
         params=params,
     )
     await ExtensionRegistry.get_instance().trigger(AgentServerHookEvents.BEFORE_CHAT_REQUEST, ctx)
+    emit_timing("before_chat_done", request_id=request.request_id, session_id=request.session_id)
 
 
 async def _consume_runtime_approval_reply(ctx: RequestContext, request: AgentRequest) -> bool:
@@ -189,6 +191,9 @@ async def dispatch_parsed_request(
     # t_* 阶段偏移都以这里的 monotonic 为原点。
     _t0_monotonic = time.monotonic()
     _t0_wall = time.time()
+    emit_timing(
+        "request_start", request_id=request.request_id, method=request.req_method, channel_id=request.channel_id,
+    )
     _pipeline_status = STATUS_OK
     _pipeline_error: BaseException | None = None
     _error_class = "none"
@@ -410,3 +415,4 @@ async def dispatch_parsed_request(
                     getattr(request, "request_id", ""),
                     exc_info=True,
                 )
+        emit_timing("request_end", request_id=request.request_id, status=_pipeline_status, error_class=_error_class)
