@@ -5819,7 +5819,7 @@ class SkillManager:
             origin: 可选。企业版按 origin 精确删除，避免同名另一条被清掉。
         """
         try:
-            return await asyncio.to_thread(self._handle_enterprise_skills_uninstall, params)
+            return await asyncio.to_thread(self._handle_skills_uninstall, params)
         except InventoryLockTimeout:
             return _inventory_busy_result()
 
@@ -6038,7 +6038,7 @@ class SkillManager:
 
     @inventory_mutation
     @_state_transactional
-    def _handle_enterprise_skills_uninstall(self, params: dict) -> dict:
+    def _handle_skills_uninstall(self, params: dict) -> dict:
         name_raw = params.get("name")
         # name=[] / 非字符串曾被 str(...) 或 Gateway 编成 "%5B%5D"，校验失败应在门口拒绝（#169）。
         if name_raw is not None and not isinstance(name_raw, str):
@@ -6060,11 +6060,26 @@ class SkillManager:
             }
         raw_name = str(name_raw or "").strip()
         raw_origin = str(origin_raw or "").strip() or None
-        installation = (
-            self._find_skill_installation(name=raw_name, origin=raw_origin)
-            if raw_name
-            else None
-        )
+        # 有 origin 时复用 web/batch 兼容解析（含 local_skills 旧账本）；
+        # 未命中不得回退按 name 误删同名安装（#8297）。
+        if not raw_name:
+            installation = None
+        elif raw_origin:
+            installation = self._find_web_uninstall_installation(
+                name=raw_name, origin=raw_origin
+            )
+            if installation is None:
+                return {
+                    "success": False,
+                    "error_code": "not_found",
+                    "error_message": f"skill `{raw_name}` is not installed",
+                    "detail": f"未找到 skill: {raw_name}",
+                }
+            raw_name = str(installation.get("name") or raw_name).strip() or raw_name
+            raw_origin = str(installation.get("origin") or raw_origin).strip() or None
+            params = {**params, "name": raw_name, "origin": raw_origin or ""}
+        else:
+            installation = self._find_skill_installation(name=raw_name)
         # 预置与内置在各版本都不可卸载。内置安装副本和源码目录一样不能删；
         # 账本已标明 user/prebuilt 的同名技能仍按原记录卸载。
         source_type = (
@@ -6197,6 +6212,18 @@ class SkillManager:
                 _log_rejected_name("skills.uninstall", "skill", raw_name, exc)
                 return {"success": False, "detail": str(exc)}
 
+        # 显式 origin 须经兼容解析命中后再删目录，避免未知来源按名称误删（#8297）。
+        origin = str(origin_raw or "").strip() or None
+        if origin is not None:
+            lookup_name = str(name or raw_name).strip()
+            if self._find_web_uninstall_installation(name=lookup_name, origin=origin) is None:
+                return {
+                    "success": False,
+                    "error_code": "not_found",
+                    "error_message": f"skill `{lookup_name}` is not installed",
+                    "detail": f"未找到 skill: {lookup_name}",
+                }
+
         # 使用 _resolve_local_skill_dir 正确解析技能目录（处理 name 与文件夹名称不一致的情况）
         dest = self._resolve_local_skill_dir(name)
         if dest is None:
@@ -6238,7 +6265,6 @@ class SkillManager:
         if not removed:
             return self._skill_remove_failed_result(name)
 
-        origin = str(origin_raw or "").strip() or None
         self._remove_installed_plugin(str(name or raw_name), origin=origin)
         self._remove_local_skill(str(name or raw_name), origin=origin)
         # 卸载时一并清掉该 skill 的 enabled 配置，避免重装同名 skill 时沿用旧的禁用状态。
