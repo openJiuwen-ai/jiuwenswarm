@@ -39,6 +39,18 @@ _WINDOWS_DISALLOWED_ACL_PRINCIPALS = (
 _CACHED_WINDOWS_SID: str | None = None
 
 
+def _resolve_windows_system_exe(name: str) -> str:
+    """Resolve a Windows System32 executable to an absolute path."""
+    system_root = os.environ.get("SystemRoot") or r"C:\Windows"
+    candidate = Path(system_root) / "System32" / name
+    if candidate.is_file():
+        return str(candidate)
+    found = shutil.which(name)
+    if found:
+        return found
+    raise FileNotFoundError(f"Windows system executable not found: {name}")
+
+
 def _get_current_windows_sid() -> str:
     """Return the current Windows user SID string (e.g. ``S-1-5-21-...``)."""
     global _CACHED_WINDOWS_SID
@@ -88,7 +100,7 @@ def _get_current_windows_sid() -> str:
         )
 
     out = subprocess.check_output(
-        ["whoami", "/user", "/fo", "csv", "/nh"],
+        [_resolve_windows_system_exe("whoami.exe"), "/user", "/fo", "csv", "/nh"],
         text=True,
         timeout=5.0,
     ).strip()
@@ -103,7 +115,13 @@ def _apply_windows_private_acl(path: Path, *, is_dir: bool) -> None:
     sid = _get_current_windows_sid()
     grant = f"*{sid}:(OI)(CI)F" if is_dir else f"*{sid}:F"
     proc = subprocess.run(
-        ["icacls", str(path), "/inheritance:r", "/grant:r", grant],
+        [
+            _resolve_windows_system_exe("icacls.exe"),
+            str(path),
+            "/inheritance:r",
+            "/grant:r",
+            grant,
+        ],
         capture_output=True,
         text=True,
         timeout=10.0,
@@ -117,7 +135,7 @@ def _verify_windows_private_acl(path: Path) -> bool:
     if path.is_symlink():
         return False
     proc = subprocess.run(
-        ["icacls", str(path)],
+        [_resolve_windows_system_exe("icacls.exe"), str(path)],
         capture_output=True,
         text=True,
         timeout=10.0,
@@ -138,7 +156,8 @@ def _verify_windows_private_acl(path: Path) -> bool:
         ):
             continue
         if line.lower().startswith(path_prefix.lower()):
-            line = line[len(path_prefix) :].strip()
+            prefix_len = len(path_prefix)
+            line = line[prefix_len:].strip()
         if not line or ":" not in line:
             continue
         principal = line.split(":", 1)[0].strip().lower()
@@ -225,7 +244,8 @@ class ControlledTempConfigManager:
     def process_dir(self) -> Path | None:
         return self._process_dir
 
-    def _secure_and_verify_dir(self, path: Path) -> None:
+    @staticmethod
+    def _secure_and_verify_dir(path: Path) -> None:
         path.mkdir(parents=True, exist_ok=True)
         if os.name == "nt":
             _apply_windows_private_acl(path, is_dir=True)

@@ -209,8 +209,8 @@ class AgentArtsClient:
             headers[_SESSION_ID_HEADER] = session_id
         return headers
 
+    @staticmethod
     def _raise_for_error_response(
-        self,
         method: str,
         response: httpx.Response,
         *,

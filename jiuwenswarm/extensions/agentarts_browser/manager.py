@@ -582,8 +582,9 @@ class AgentArtsSessionManager:
             use_id=use_id,
         )
 
+    @staticmethod
     async def _recover_incomplete_create(
-        self, client: Any, session_id: str
+        client: Any, session_id: str
     ) -> CloudSessionInfo | None:
         """Probe a known ``session_id`` once to recover a missing stream URL."""
         try:
@@ -926,7 +927,9 @@ class AgentArtsSessionManager:
 
             # Track active in-flight tasks for bounded drain.
             inflight_use_ids = [
-                uid for uid, o in self._active_use_owner.items() if o == owner
+                uid
+                for uid, active_owner in self._active_use_owner.items()
+                if active_owner == owner
             ]
             if inflight_use_ids:
                 drain_event = self._owner_drain_events.setdefault(
@@ -1267,8 +1270,6 @@ class AgentArtsSessionManager:
                 return
             try:
                 await self.reap_once()
-            except asyncio.CancelledError:
-                raise
             except Exception as exc:  # noqa: BLE001
                 logger.warning(
                     "[AgentArtsBrowser] reaper cycle error: err=%s",
