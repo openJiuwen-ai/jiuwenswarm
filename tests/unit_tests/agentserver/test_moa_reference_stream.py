@@ -88,6 +88,10 @@ def _model(monkeypatch, handler):
     http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     sdk = anthropic.AsyncAnthropic(api_key="mock-key", base_url="https://provider.test",
                                   http_client=http_client, max_retries=0, timeout=1)
+    # Skip anthropic's first-request get_platform() (asyncify + to_thread). On some CI hosts
+    # that probe stalls long enough for the logical deadline to win before the stream opens,
+    # turning first_output_timeout cases into deadline_exceeded.
+    sdk._platform = "Other"
     model = Model(model_config=ModelRequestConfig(model="claude-reference"), model_client_config=ModelClientConfig(
         client_provider="Anthropic", api_base="https://provider.test", api_key="mock-key", timeout=1,
     ))
