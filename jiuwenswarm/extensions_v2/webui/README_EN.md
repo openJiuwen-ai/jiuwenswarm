@@ -15,7 +15,7 @@ RenderNode(
 )
 ```
 
-Declaring a component does not enable its browser renderer. Plugin validation covers 22 catalog components (including `Avatar`, `FileTree`, `FilePreview`, `Dropdown` and `Icon`).
+Declaring a component does not enable its browser renderer. See S_17 for the AgentServer component list (including `Avatar`, `FileTree`, `FilePreview`, `Dropdown` and `Icon`).
 See the [component contract](../../channels/web/frontend/src/features/webui/docs/specs/S_01_components.md).
 
 All browser interactions use `webui.dispatch`. The host takes the node path and revision from the displayed instance:
@@ -49,15 +49,43 @@ RenderNode(
 
 The `ui.change` handler receives composition drafts and a committed value with `isComposing=False`.
 Check that flag when processing complete text only. The clear button submits an empty string.
-The value and defaultValue props initialize the local draft. A valid replace reinitializes it;
-a rejected frame preserves the current input. Disabled, read-only and disconnected inputs do not send changes.
+On mount, the draft starts with `value` or `defaultValue`, in that order. In retained views, pass `value` to
+synchronize the field on redraw. A rejected frame preserves the current input. Disabled, read-only and disconnected inputs do not send changes.
 
 The `ui.press_enter` handler receives `{value}` with the current draft when Enter is pressed, including an empty string.
 Bind it independently of change; an input can declare Enter alone. Enter used to confirm composition does not submit.
-Disabled, read-only and disconnected inputs do not submit. Each valid submission is sent without waiting for prior receipts.
+Page and AgentServer plugins can bind `ui.press_enter` on read-only Input and TextArea fields to receive the current value.
+Unbound, disabled or disconnected fields send no Enter event. Each event is sent without waiting for prior receipts.
 
 Bind `"ui.click": {"id": "city.inspect"}` to receive input clicks with the current draft as `{value}`.
 Read-only inputs allow clicks. Disabled or disconnected inputs do not send them; unbound clicks keep the default input behavior.
+
+Page and AgentServer plugins can set `maxLength` on Input and TextArea. Lowering the limit to 500 preserves an existing
+600-character value. Users can shorten it gradually. The plugin receives the full text on each change and decides
+whether to check the length when saving. Protocol byte limits still apply.
+
+This example uses `TextArea` for a multiline description. The plugin chooses the row count and length limit. For content-based height, replace `rows` with `"autoSize": {"minRows": 3, "maxRows": 6}`.
+
+```python
+RenderNode(
+    "TextArea",
+    {
+        "value": description,
+        "placeholder": {"zh": "请输入描述", "en": "Enter a description"},
+        "rows": 3,
+        "maxLength": 500,
+        "showCount": True,
+        "allowClear": True,
+    },
+    events={"ui.change": {"id": "description.edit"}},
+)
+```
+
+Enter inserts a newline only in editable fields. Read the complete text, including line breaks, from `ui.change` in `data.value`.
+Update the draft for saving when `data.isComposing` is false. Bind change separately on the name Input and
+description TextArea. Pass the draft back on redraw and restore the original values when reopening after cancellation.
+A regular save button in a custom footer sends an empty object. Read both fields from the plugin draft in its
+`ui.click` handler. For validation across fields, see the form example below.
 
 Page plugins and AgentServer plugins can use Checkbox. Omit `label` to show just the checkbox. This AgentServer example includes a label.
 
@@ -73,6 +101,78 @@ Click the label or focus the checkbox and press Space to send the new boolean in
 When the plugin supplies `checked`, it must render again with the new value to update the check mark.
 Page plugins should render the current value each time they receive `ui.ready`. Omit `checked` to let AntD manage
 the state for the lifetime of the mounted control. Set `disabled=True` to disable it. Omit `events` to skip notifications.
+
+Page and AgentServer plugins share the [Box style allowlist](../../resources/extensions_v2/webui/components/box.json).
+The list fills the available width up to 640 pixels and scrolls vertically when its content exceeds 180 pixels.
+Place actions that should remain visible outside this Box.
+
+```json
+{
+  "component": "Box",
+  "props": {
+    "direction": "column",
+    "style": { "width": "100%", "maxWidth": 640, "marginInline": "auto", "padding": 12, "maxHeight": 180, "overflowY": "auto" }
+  }
+}
+```
+
+Plugins can migrate one property at a time. With a top-level `width` of 400 and a `style.width` of 300, the width is 300.
+Host styles take precedence over both. Supply the image URL in `style.backgroundImage` and set scaling with `style.backgroundSize`.
+Keep `visibleFrom` at the top level. For predictable updates, use either a shorthand or its individual properties
+consistently. For example, set all four padding sides separately if they change independently.
+See [S_17 section 4.1](../docs/specs/S_17_webui-component-props.md#41-box) for the mapping.
+
+Page and AgentServer plugins can use `Popover`. Put the trigger button in the node's `children`.
+Use a string, a localized text object or a list of components for `content`. In this example, click More to open,
+then click More again or click outside to close. The default trigger is hover.
+
+```python
+RenderNode(
+    "Popover",
+    {
+        "trigger": "click",
+        "placement": "rightBottom",
+        "title": {"zh": "操作", "en": "Actions"},
+        "content": [
+            RenderNode("Text", {"value": {"zh": "选择操作", "en": "Choose an action"}}),
+            RenderNode(
+                "Button",
+                {"value": {"zh": "编辑", "en": "Edit"}},
+                events={"ui.click": {"id": "item.edit"}},
+            ),
+        ],
+    },
+    children=(RenderNode("Button", {"value": {"zh": "更多", "en": "More"}}),),
+)
+```
+
+To refresh the list on opening or close it after a selection, supply `open` in `props` and bind
+`"events": {"ui.change": {"id": "menu.toggle"}}` on the Popover node. In the `menu.toggle` handler, read
+`data.open`, refresh the content when opening and render with the requested value. In `item.edit`, you can set
+`open` to false and open a sibling Modal in the same render. When you omit `open`, `defaultOpen` only sets the
+initial state. Replacing the sidebar tree resets this state.
+
+The plugin controls the visibility of the trigger and the popover. To hide both, set `open` to false in the
+same render that hides the trigger, or remove the entire Popover node. Hiding the outer Box with CSS alone
+can leave the popover visible. On a page that keeps components mounted, set
+`destroyOnHidden: true` on the Popover to remove an expanded Dropdown along with the content when the plugin
+closes the Popover programmatically.
+
+Page and AgentServer plugins can show a `Modal` by setting `open` to true. Supply an optional localized
+`title` and put the body in the node's `children`. The default buttons follow the interface language.
+OK triggers `ui.ok`. Cancel, the close button, a mask click and Escape trigger `ui.cancel`. Both send empty
+`data` objects. To close the dialog, render again with `open` set to false or remove the node.
+Without a cancel handler, even the close button leaves the dialog open. In `application.entry`, provide a clickable
+way to close the dialog because the entry intercepts keyboard events before Escape can reach AntD.
+
+Omit `footer` for the default buttons and use `okText` and `cancelText` for localized labels.
+`confirmLoading` also blocks cancellation. To keep cancellation available, set only `okButtonProps.loading`.
+Use `null` in a page plugin or `None` in Python to remove the footer. To replace the default buttons, pass
+a list of component nodes in `props.footer`. Each custom Button sends its own `ui.click` without an extra
+`ui.ok` or `ui.cancel` from the Modal.
+
+To confirm before discarding edits, keep the draft from Input's `ui.change` and show a second Modal.
+In slots that rebuild the tree, pass the latest draft back as the Input's `value` on each render.
 
 Declare a switch as follows:
 
@@ -168,13 +268,56 @@ Hidden pages do not dispatch events and keep their local state by default; with 
 Disabled tabs and disconnected sessions cannot switch, and tab content also counts toward the depth and node budgets.
 
 Legacy action components and legacy event names (`ui.press`, `ui.toggle`, `ui.input`) are removed:
-nodes only accept catalog components, and interactions are declared through `events` with `ui.click`,
-`ui.change`, `ui.press_enter`, `ui.select`, `ui.search` and `ui.clear`.
+nodes only accept catalog components. Declare interactions through `events`. See
+[S_17, section 5](../docs/specs/S_17_webui-component-props.md) for each component's events and data.
 Handlers read event data from `payload["data"]`; action declarations are no longer supported.
 Downstream frames use schema_version=1.
 
 `application.entry` uses application scope and the current Web connection, without a session. It mounts on first visit and stores a browser visit marker after ready is accepted; later refreshes skip it. Clear or failure closes the entry. `application.sidebar.footer`, `application.menu`, `application.menu.main`, `task.function` and `task.function.main` also use application scope. Menu and task navigation and their pages work in an empty conversation and retain their instances across session changes. Handlers for application-scoped slots receive `ops.session_context = None` and should pass `session_id=""` (or reuse `request.target.session_id`) without `scope="session"`; legacy `application.menu` plugins that require `ops.session_context` or specify `scope="session"` must migrate and reload. Other slots default to a real session; the settings slot also accepts explicit application scope.
 See [F_07](../docs/features/F_07_ui-contributions.md) for file components, request validation and acknowledgements.
+
+## Save a draft and submit a form in a modal
+
+Page and AgentServer plugins can combine Form, Button and Modal. Omit the Form event binding for submit-only flows.
+This AgentServer example also supports drafts and a prompt before discarding edits, so it subscribes to `ui.values_change`.
+
+```python
+initial = {"title": "", "notes": ""}
+form = RenderNode(
+    "Form",
+    {"id": "editor", "initialValues": initial},
+    children=(
+        RenderNode(
+            "Form.Item",
+            {"name": "title", "label": {"zh": "标题", "en": "Title"}, "rules": [{"required": True}]},
+            children=(RenderNode("Input"),),
+        ),
+        RenderNode("Form.Item", {"name": "notes"}, children=(RenderNode("TextArea"),)),
+    ),
+    events={"ui.values_change": {"id": "edit"}},
+)
+footer = [
+    RenderNode(
+        "Button",
+        {"value": {"zh": "保存草稿", "en": "Save draft"}, "htmlType": "button"},
+        events={"ui.click": {"id": "draft"}},
+    ),
+    RenderNode(
+        "Button",
+        {"value": {"zh": "提交", "en": "Submit"}, "form": "editor", "htmlType": "submit"},
+        events={"ui.click": {"id": "publish"}},
+    ),
+]
+dialog = RenderNode("Modal", {"open": True, "footer": footer}, (form,), events={"ui.cancel": {"id": "close"}})
+```
+
+- Keep the last saved values and the current draft per instance, starting from the same initial values. On `edit`, update the draft from `data.allValues` without rendering on every keystroke. For a single field, bind its own `ui.change` instead.
+- **Save draft** sends `draft` with `{}`. Save the draft even when the title is empty. **Submit** and Enter in the title field send `publish` only after AntD validation succeeds. Its `data` contains the title and notes directly. Enter in the notes field inserts a newline.
+- The close icon sends `close` with `{}`. Close immediately if the draft matches the saved values. Otherwise, ask for confirmation. To continue editing, render the form with the draft as `initialValues`.
+- A reset button's `ui.click` only reports the click. An external button can still send this event while the form is in an inactive tab, even though the form blocks the reset. If the click handler restores the draft to its initial values, enable the reset button only while the target form is mounted and active.
+- Keep a copy of the submitted values and update the saved values on success. On failure, keep the draft and use the field's `validateStatus` and `help` to show the error. Replacing the view initializes the form again.
+
+A form change subscription sends every field on each edit, including password fields. Bind just the submit button on login forms. Remote handlers should account for delivery order. Ordinary buttons and cancel events carry no field values.
 
 ## Plugin file pages
 

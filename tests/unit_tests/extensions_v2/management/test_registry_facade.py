@@ -20,6 +20,11 @@ from tests.unit_tests.extensions_v2.core_compat import requires_rooted_startup
 from .support import METADATA_EXTENSION, make_bus, wait_for_state, write_package
 
 
+def test_invocation_check_before_initialization_is_false(tmp_path: Path) -> None:
+    manager = ExtensionManager(tmp_path / "store", report_path=tmp_path / "report.yaml")
+    assert not manager.is_active_invocation(EventHandlerOpsBuilder().build())
+
+
 async def test_cancelled_conflict_replay_keeps_durable_candidate(tmp_path: Path, monkeypatch) -> None:
     manager = ExtensionManager(tmp_path / "store", report_path=tmp_path / "report.yaml")
     await manager.init(make_bus())

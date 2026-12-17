@@ -105,6 +105,7 @@ PVC/NFS，跨 Pod 存活），系统数据留在数据根原位（企业版不�
     │   ├── system_plugin_install_state.json    插件安装状态机（marketplace 扩展安装记录）
     │   └── system_plugin_recovery.json         系统插件恢复台账（附 .lock，独立恢复进程读；
     │                                           报告与台账为带锁的进程间协调文件，须落机器本地）
+    ├── builtin_extension_pkgs/         Application-managed system plugins
     ├── extension_pkgs/                 【通用】 已安装插件包本体（extensions.install_dir 配置；
     │                                           随数据根按 Pod 生命周期留存）
     ├── tokenizers/                     【通用】 tokenizer 下载缓存
@@ -584,6 +585,11 @@ def get_extension_data_dir() -> Path:
     可覆盖默认落位，解析逻辑见 ``common/extension_config.py``。
     """
     return get_user_workspace_dir() / "extension"
+
+
+def get_builtin_extension_pkgs_dir() -> Path:
+    """Return the local, application-managed plugin directory."""
+    return get_user_workspace_dir() / "builtin_extension_pkgs"
 
 
 def get_extension_pkgs_dir() -> Path:
@@ -2121,6 +2127,7 @@ __all__ = [
     "get_jiuwenmate_dir",
     "get_designer_dir",
     "get_extension_data_dir",
+    "get_builtin_extension_pkgs_dir",
     "get_extension_pkgs_dir",
     "get_extensions_dir",
     "get_jiuwenmate_dir",

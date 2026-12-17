@@ -1830,6 +1830,7 @@ class RuntimeSessionProvisioner:
                 code="BAD_REQUEST",
                 message="session is not a directory",
             )
+        had_ptc_store = (session_dir / "ptc_store").exists() if session_dir.exists() else False
 
         # Keep one participant for the whole transaction.  AgentServer only
         # replaces this dependency while constructing/rebuilding Runtime, but
@@ -1964,6 +1965,10 @@ class RuntimeSessionProvisioner:
                 deleted = True
             if deleted and session_dir.exists():
                 shutil.rmtree(session_dir)
+            if deleted and had_ptc_store:
+                from jiuwenswarm.agents.harness.ptc.store.manager import evict_ptc_store_cache
+
+                evict_ptc_store_cache(target)
             if deleted and isinstance(metadata.get("npc_member_sessions"), dict):
                 await self._delete_npc_member_sessions(
                     metadata["npc_member_sessions"],

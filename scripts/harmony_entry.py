@@ -229,6 +229,10 @@ def main() -> None:
         sys.stdout.flush()
         # Don't exit — services may still work with defaults
 
+    from jiuwenswarm.extensions_v2.installation import prepare_for_launch
+
+    prepare_for_launch()
+
     # ─── Port allocation ───
     agentserver_port = args.agentserver_port
     gateway_port = args.gateway_port

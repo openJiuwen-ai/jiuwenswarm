@@ -1610,6 +1610,11 @@ class DesktopRuntime:
         # in-flight upgrade restart (old gateway shutting down) can release
         # the lock before we fail.
         self._preflight_gateway_singleton()
+        from jiuwenswarm.extensions_v2.installation import prepare_for_launch
+
+        prepare_runtime_workspace()
+        ensure_gateway_config()
+        prepare_for_launch()
         os.environ["JIUWENSWARM_RECOVERY_SESSION_ID"] = self.recovery_session_id
         try:
             from jiuwenswarm.common.system_plugin_recovery import begin_system_plugin_recovery_session
@@ -1622,9 +1627,7 @@ class DesktopRuntime:
             )
         # 先起后台预读, 与后续子进程拉起/端口等待并行, 不阻塞 start_services.
         _warmup_page_cache_background()
-        # web 只需打包内的静态资源；先拉起它，使其冻结 EXE 导入与 Desktop
-        # 工作区准备重叠。Gateway 未就绪前 web 自身会保持代理重试，前端则按
-        # 既有逻辑重连，故无需等待后端再启动 web。
+        # Web can publish its own packages before either backend is ready.
         web_command = _build_child_command(
             "web",
             [
@@ -1643,10 +1646,6 @@ class DesktopRuntime:
         gateway_process: subprocess.Popen[bytes] | None = None
         recovery_process: subprocess.Popen[bytes] | None = None
         try:
-            # 在 Desktop 进程中只做一次工作区迁移/补齐，随后直接拉起
-            # AgentServer 与 Gateway。跳过 app supervisor 可省去一个冻结 EXE。
-            prepare_runtime_workspace()
-            ensure_gateway_config()
             recovery_process = self._start_managed_process(
                 "recovery", _build_child_command("recovery")
             )

@@ -59,6 +59,7 @@ from jiuwenswarm.extensions.sdk.skill_source import (
     ProviderInvocationContext,
     SkillArtifactVerificationError,
     SkillCandidate,
+    SkillDownloadError,
     SkillRef,
     SkillSearchRequest,
     SkillSourceProvider,
@@ -5842,7 +5843,7 @@ class SkillManager:
             origin: 可选。企业版按 origin 精确删除，避免同名另一条被清掉。
         """
         try:
-            return await asyncio.to_thread(self._handle_enterprise_skills_uninstall, params)
+            return await asyncio.to_thread(self._handle_skills_uninstall, params)
         except InventoryLockTimeout:
             return _inventory_busy_result()
 
@@ -6061,7 +6062,7 @@ class SkillManager:
 
     @inventory_mutation
     @_state_transactional
-    def _handle_enterprise_skills_uninstall(self, params: dict) -> dict:
+    def _handle_skills_uninstall(self, params: dict) -> dict:
         name_raw = params.get("name")
         # name=[] / 非字符串曾被 str(...) 或 Gateway 编成 "%5B%5D"，校验失败应在门口拒绝（#169）。
         if name_raw is not None and not isinstance(name_raw, str):
@@ -6082,11 +6083,26 @@ class SkillManager:
             }
         raw_name = str(name_raw or "").strip()
         raw_origin = str(origin_raw or "").strip() or None
-        installation = (
-            self._find_skill_installation(name=raw_name, origin=raw_origin)
-            if raw_name
-            else None
-        )
+        # 有 origin 时复用 web/batch 兼容解析（含 local_skills 旧账本）；
+        # 未命中不得回退按 name 误删同名安装（#8297）。
+        if not raw_name:
+            installation = None
+        elif raw_origin:
+            installation = self._find_web_uninstall_installation(
+                name=raw_name, origin=raw_origin
+            )
+            if installation is None:
+                return {
+                    "success": False,
+                    "error_code": "not_found",
+                    "error_message": f"skill `{raw_name}` is not installed",
+                    "detail": f"未找到 skill: {raw_name}",
+                }
+            raw_name = str(installation.get("name") or raw_name).strip() or raw_name
+            raw_origin = str(installation.get("origin") or raw_origin).strip() or None
+            params = {**params, "name": raw_name, "origin": raw_origin or ""}
+        else:
+            installation = self._find_skill_installation(name=raw_name)
         # 预置与内置在各版本都不可卸载。内置安装副本和源码目录一样不能删；
         # 账本已标明 user/prebuilt 的同名技能仍按原记录卸载。
         source_type = (
@@ -6219,6 +6235,18 @@ class SkillManager:
                 _log_rejected_name("skills.uninstall", "skill", raw_name, exc)
                 return {"success": False, "detail": str(exc)}
 
+        # 显式 origin 须经兼容解析命中后再删目录，避免未知来源按名称误删（#8297）。
+        origin = str(origin_raw or "").strip() or None
+        if origin is not None:
+            lookup_name = str(raw_name or name).strip()
+            if self._find_web_uninstall_installation(name=lookup_name, origin=origin) is None:
+                return {
+                    "success": False,
+                    "error_code": "not_found",
+                    "error_message": f"skill `{lookup_name}` is not installed",
+                    "detail": f"未找到 skill: {lookup_name}",
+                }
+
         # 使用 _resolve_local_skill_dir 正确解析技能目录（处理 name 与文件夹名称不一致的情况）
         dest = self._resolve_local_skill_dir(name)
         if dest is None:
@@ -6260,7 +6288,6 @@ class SkillManager:
         if not removed:
             return self._skill_remove_failed_result(name)
 
-        origin = str(origin_raw or "").strip() or None
         self._remove_installed_plugin(str(name or raw_name), origin=origin)
         self._remove_local_skill(str(name or raw_name), origin=origin)
         # 卸载时一并清掉该 skill 的 enabled 配置，避免重装同名 skill 时沿用旧的禁用状态。
@@ -12383,15 +12410,21 @@ class SkillManager:
 
         try:
             provider = await self._source_registry.get(source_id, "search")
-            result = await provider.search(
-                SkillSearchRequest(
-                    q=str(params.get("q") or "").strip(),
-                    page=page,
-                    page_size=page_size,
-                    filters=filters,
-                ),
-                self._source_context(params),
-            )
+            try:
+                result = await provider.search(
+                    SkillSearchRequest(
+                        q=str(params.get("q") or "").strip(),
+                        page=page,
+                        page_size=page_size,
+                        filters=filters,
+                    ),
+                    self._source_context(params),
+                )
+            except SourceRegistryError:
+                raise
+            except Exception as exc:
+                self._reraise_public_source_error(exc)
+                raise
             items: list[dict[str, Any]] = []
             seen: set[tuple[str, str]] = set()
             for candidate in result.items:
@@ -12444,6 +12477,38 @@ class SkillManager:
         return None
 
     @staticmethod
+    def _reraise_public_source_error(exc: Exception) -> None:
+        """Promote a Provider error that already carries a stable public code."""
+        code = str(getattr(exc, "code", "") or "").strip()
+        if code in {
+            "source_response_invalid",
+            "artifact_descriptor_invalid",
+            "artifact_download_failed",
+            "artifact_checksum_mismatch",
+            "invalid_package",
+            "skill_name_conflict",
+        }:
+            raise SourceRegistryError(code, str(exc)) from exc
+
+    @staticmethod
+    def _source_error_from_download(exc: SkillDownloadError) -> SourceRegistryError | None:
+        """Map SDK download codes onto the public install error codes."""
+        public = {
+            "invalid_download_url": "artifact_descriptor_invalid",
+            "network_error": "artifact_download_failed",
+            "redirect_forbidden": "artifact_download_failed",
+            "content_too_large": "artifact_download_failed",
+            "checksum_mismatch": "artifact_checksum_mismatch",
+            "empty_content": "invalid_package",
+            "not_zip": "invalid_package",
+            "zip_corrupt": "invalid_package",
+            "invalid_zip": "invalid_package",
+        }.get(str(getattr(exc, "code", "") or ""))
+        if not public:
+            return None
+        return SourceRegistryError(public, str(exc))
+
+    @staticmethod
     def _validate_source_artifact(
         descriptor: ArtifactDescriptor,
         *,
@@ -12463,6 +12528,11 @@ class SkillManager:
         content_sha = str(descriptor.content_sha256 or "").strip().lower()
         if content_sha and not re.fullmatch(r"[0-9a-f]{64}", content_sha):
             raise SourceRegistryError("source_response_invalid", "invalid artifact SHA-256")
+        if not str(descriptor.download_url or "").strip():
+            raise SourceRegistryError(
+                "artifact_descriptor_invalid",
+                "artifact descriptor is missing download_url",
+            )
 
     async def _fetch_verified_source_artifact(
         self,
@@ -12474,11 +12544,17 @@ class SkillManager:
     ) -> tuple[ArtifactDescriptor, bytes, dict[str, Any] | None]:
         """Fetch and verify one exact artifact for both install and update."""
         provider = await self._source_registry.get(source_id, "get_artifact")
-        descriptor = await provider.get_artifact(
-            SkillRef(source_id=source_id, skill_id=skill_id),
-            version_id,
-            self._source_context(params),
-        )
+        try:
+            descriptor = await provider.get_artifact(
+                SkillRef(source_id=source_id, skill_id=skill_id),
+                version_id,
+                self._source_context(params),
+            )
+        except SourceRegistryError:
+            raise
+        except Exception as exc:
+            self._reraise_public_source_error(exc)
+            raise
         self._validate_source_artifact(
             descriptor,
             source_id=source_id,
@@ -12501,7 +12577,13 @@ class SkillManager:
             descriptor.download_url,
             allowed_hosts=allowed_hosts,
         )
-        body = await provider.download_artifact(descriptor, download_policy)
+        try:
+            body = await provider.download_artifact(descriptor, download_policy)
+        except SkillDownloadError as exc:
+            mapped = self._source_error_from_download(exc)
+            if mapped is not None:
+                raise mapped from exc
+            raise
         if descriptor.content_length is not None and len(body) != descriptor.content_length:
             raise SourceRegistryError(
                 "artifact_download_failed", "artifact content length does not match"
@@ -12893,6 +12975,8 @@ class SkillManager:
                     skill_payload[key] = value
             self._promote_market_display_name(skill_payload)
             return {"success": True, "skill": skill_payload}
+        except SkillNameConflictError as exc:
+            return self._source_error("skill_name_conflict", str(exc))
         except SourceRegistryError as exc:
             return self._source_error(exc.code, str(exc))
         except ValueError as exc:

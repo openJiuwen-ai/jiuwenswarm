@@ -10,7 +10,12 @@ import {
   wakeOffsetSecondsToMinutes,
 } from './cronWakeOffset';
 import { parseTimeoutSecondsInput, isTimeoutSecondsInValidRange } from './cronTimeout';
-import { CRON_TIMEOUT_MIN_SECONDS, CRON_TIMEOUT_MAX_SECONDS } from './constants';
+import {
+  CRON_INTERVAL_MIN_HOURS,
+  CRON_INTERVAL_MIN_MINUTES,
+  CRON_TIMEOUT_MIN_SECONDS,
+  CRON_TIMEOUT_MAX_SECONDS,
+} from './constants';
 import { scheduleToCronExpr, cronExprToSchedule, nowWallClock } from './scheduleConvert';
 import { useAdaptiveTooltip } from '../../hooks/useAdaptiveTooltip';
 import type { CronSchedule, CronScheduleKind } from '../../types/cron';
@@ -486,7 +491,11 @@ export default function ScheduleEditor({
               type="text"
               inputMode="numeric"
               value={intervalNumberText}
-              title={t('cron.schedule.integerOnlyHint') ?? undefined}
+              title={
+                (schedule.intervalUnit === 'minutes'
+                  ? t('cron.schedule.minutesIntegerHint', { min: CRON_INTERVAL_MIN_MINUTES })
+                  : t('cron.schedule.hoursIntegerHint', { min: CRON_INTERVAL_MIN_HOURS })) ?? undefined
+              }
               data-testid="cron-schedule-interval-input"
               onKeyDown={(e) => {
                 // 小时/分钟步长在 croniter 里都只支持正整数：在按键这一刻就挡掉非数字字符，
@@ -575,14 +584,18 @@ export default function ScheduleEditor({
             </div>
             <WeekdayPicker selected={schedule.weekdays ?? []} onToggle={toggleWeekday} />
           </div>
-          {/* 间隔数字缺失或 < 1（含用户想输小数被约束成整数后落在 0 的情况）时，直接在输入框下面
-              给出常驻提示，不用等用户去悬停确定按钮才知道哪里有问题（见 2026-07-23 bugfix，bug002）。 */}
+          {/* 间隔数字缺失或低于单位下限时，直接在输入框下面给出常驻提示（见 2026-07-23 bugfix，bug002；
+              分钟下限 5 见 PR 7904）。 */}
           {(() => {
-            const n = schedule.intervalUnit === 'minutes' ? schedule.everyMinutes : schedule.everyHours;
-            return n === undefined || n < 1;
+            const isMinutes = schedule.intervalUnit === 'minutes';
+            const n = isMinutes ? schedule.everyMinutes : schedule.everyHours;
+            const min = isMinutes ? CRON_INTERVAL_MIN_MINUTES : CRON_INTERVAL_MIN_HOURS;
+            return n === undefined || n < min;
           })() && (
             <p className="text-xs text-danger" data-testid="cron-schedule-interval-hint">
-              {t('cron.schedule.integerOnlyHint')}
+              {schedule.intervalUnit === 'minutes'
+                ? t('cron.schedule.minutesIntegerHint', { min: CRON_INTERVAL_MIN_MINUTES })
+                : t('cron.schedule.hoursIntegerHint', { min: CRON_INTERVAL_MIN_HOURS })}
             </p>
           )}
         </div>

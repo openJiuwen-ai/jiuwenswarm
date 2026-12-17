@@ -2,6 +2,8 @@
 
 """Expose the skill gate's scope resolution to the permission rail."""
 
+import logging
+
 import portalocker
 from openjiuwen.core.foundation.tool.base import ToolCard
 from openjiuwen.core.foundation.tool import ToolExposure
@@ -11,6 +13,25 @@ from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
 from openjiuwen.harness.rails.skills.skill_authorization_rail import (
     SkillAuthorizationRail as CoreSkillAuthorizationRail,
 )
+
+logger = logging.getLogger(__name__)
+
+
+def _audit_skill_authorize(event: str, skill_name: str) -> None:
+    """EVT only. Auto-approve, reuse, and a missing confirmation card do not call this."""
+    try:
+        from jiuwenswarm.telemetry.audit import audit_claw_log
+
+        audit_claw_log(
+            submdl="agent",
+            proc="skill_authorize",
+            success=False,
+            desc=event,
+            message=event,
+            extra={"skill_name": skill_name},
+        )
+    except Exception:  # noqa: BLE001
+        logger.warning("skill_authorize audit skipped", exc_info=True)
 
 
 class SkillAuthorizationRail(CoreSkillAuthorizationRail):
@@ -134,6 +155,28 @@ class SkillAuthorizationRail(CoreSkillAuthorizationRail):
                     raise AbortError(
                         "Skill authorization storage unavailable; retry the request"
                     ) from exc
+
+    async def _run_approval_flow(self, call) -> None:
+        """Log the confirmation card and the later selection. No card means no log."""
+        try:
+            user_input = self._get_user_input(call.ctx, call.tool_call_id)
+            skill_name = str(getattr(getattr(call, "manifest", None), "skill_name", "") or "")
+            if user_input is None:
+                from openjiuwen.harness.security.skill_authorization.grant_store import (
+                    get_skill_authorization_generation,
+                )
+
+                shown = (
+                    call.authorization_generation == get_skill_authorization_generation()
+                    and self._feature_enabled()
+                )
+                if shown:
+                    _audit_skill_authorize("skill_authorize_check", skill_name)
+            else:
+                _audit_skill_authorize("skill_authorize_decision", skill_name)
+        except Exception:  # noqa: BLE001
+            logger.warning("skill_authorize audit skipped", exc_info=True)
+        await super()._run_approval_flow(call)
 
     async def before_tool_call(self, ctx):
         self._approval_stream_session = ctx.session

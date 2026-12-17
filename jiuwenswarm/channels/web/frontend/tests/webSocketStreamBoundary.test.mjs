@@ -1232,3 +1232,28 @@ test('retired Team Smart close consumes only its explicit session and card ident
     await connection.dispose();
   }
 });
+
+test('heartbeat start shows the prompt and refreshes once without owning processing state', async (context) => {
+  const sessionId = 'heartbeat-session';
+  const connection = await mountConnection(context, [sessionId]);
+  const refreshed = [];
+  window.addEventListener('heartbeat-list-refresh', (event) => refreshed.push(event.detail.sessionId));
+  try {
+    const start = {
+      session_id: sessionId,
+      request_id: 'run-1',
+      is_processing: true,
+      content: 'Check progress',
+      metadata: { automation: { kind: 'heartbeat', job_id: 'job-1', run_id: 'run-1' } },
+    };
+    connection.receive('chat.processing_status', start);
+    assert.equal(connection.runtime().isProcessing, false);
+    connection.receive('chat.processing_status', { session_id: sessionId, is_processing: true, runtime_state_revision: 1 });
+    connection.receive('chat.processing_status', start);
+    assert.equal(connection.runtime().isProcessing, true);
+    assert.deepEqual(refreshed, [sessionId]);
+    assert.deepEqual(connection.runtime().messages.map((m) => [m.role, m.content]), [['user', start.content]]);
+  } finally {
+    await connection.dispose();
+  }
+});

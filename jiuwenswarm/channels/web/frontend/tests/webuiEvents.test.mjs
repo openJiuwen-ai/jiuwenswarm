@@ -116,37 +116,38 @@ test('in-flight receipt becomes stale after replacement, without claiming side e
   } finally { app.dispose(); }
 });
 
-test('disabled and readonly inputs cannot emit changes even with a valid binding', async () => {
-  for (const props of [{ disabled: true }, { readOnly: true }]) {
+for (const component of ['Input', 'TextArea']) {
+  test(`${component} distinguishes disabled controls from read-only fields`, async () => {
     const app = setup();
+    const bind = (props, revision) => {
+      const events = {
+        'ui.click': { id: 'inspect' },
+        'ui.change': { id: 'edit' },
+        'ui.press_enter': { id: 'submit' },
+      };
+      app.transport.injectRenderFrame(componentMockFrame({ component, props, events }, revision));
+      const { localFrameId } = app.runtime.getInstance(key);
+      app.runtime.reportDisplayed(key, revision, localFrameId);
+      return app.runtime.bindNode(key, localFrameId, '0', app.owner.mountLeaseId);
+    };
     try {
-      app.transport.injectRenderFrame(componentMockFrame(input(props), 1));
-      const snapshot = app.runtime.getInstance(key);
-      app.runtime.reportDisplayed(key, 1, snapshot.localFrameId);
-      const binding = app.runtime.bindNode(key, snapshot.localFrameId, '0', app.owner.mountLeaseId);
-      assert.equal((await binding.emit('ui.change', { value: 'a', isComposing: false })).status, 'inactive');
-    } finally { app.dispose(); }
-  }
-});
+      const change = { value: 'new', isComposing: false };
+      const disabled = bind({ disabled: true }, 1);
+      assert.equal((await disabled.emit('ui.change', change)).status, 'inactive');
 
-test('readonly inputs allow clicks but block changes and enter submissions', async () => {
-  const app = setup();
-  try {
-    app.transport.injectRenderFrame(componentMockFrame({
-      component: 'Input', props: { readOnly: true, value: 'city' }, events: {
-        'ui.click': { id: 'inspect' }, 'ui.change': { id: 'edit' }, 'ui.press_enter': { id: 'submit' },
-      },
-    }, 1));
-    const snapshot = app.runtime.getInstance(key);
-    app.runtime.reportDisplayed(key, 1, snapshot.localFrameId);
-    const binding = app.runtime.bindNode(key, snapshot.localFrameId, '0', app.owner.mountLeaseId);
-    assert.equal((await binding.emit('ui.click', { value: 'city' })).status, 'sent');
-    assert.equal((await binding.emit('ui.change', { value: 'new', isComposing: false })).status, 'inactive');
-    assert.equal((await binding.emit('ui.press_enter', { value: 'city' })).status, 'inactive');
-    assert.equal(app.transport.dispatches.length, 1);
-    assert.equal(app.transport.dispatches[0].event, 'ui.click');
-  } finally { app.dispose(); }
-});
+      const readOnly = bind({ readOnly: true, value: 'city' }, 2);
+      assert.equal((await readOnly.emit('ui.click', { value: 'city' })).status, 'sent');
+      assert.equal((await readOnly.emit('ui.change', change)).status, 'invalid_action');
+      assert.equal((await readOnly.emit('ui.press_enter', { value: 'city' })).status, 'sent');
+      assert.deepEqual(
+        app.transport.dispatches.map(({ event }) => event),
+        ['ui.click', 'ui.press_enter'],
+      );
+    } finally {
+      app.dispose();
+    }
+  });
+}
 
 test('event text values accept the UTF-8 byte limit independently of JSON overhead', async () => {
   const app = setup(); app.display();
@@ -211,6 +212,92 @@ test('normalized content is detached and immutable, including action arguments',
   assert.equal(result.value.tree.props.options[0].label, 'A');
   assert.deepEqual(result.value.tree.events['ui.select'].args, { allowed: ['a'] });
   assert.throws(() => { result.value.tree.events['ui.select'].args.allowed.push('c'); });
+});
+
+test('direct nodes use the declared prop name, leaving ordinary arrays as data', () => {
+  const rule = {
+    name: 'Example',
+    allowChildren: false,
+    props: { actions: { kind: 'nodes' }, tags: { kind: 'string-list' } },
+  };
+  const pipeline = createProtocolPipeline({
+    ...componentCatalog,
+    getComponent: (name) => (name === rule.name ? rule : componentCatalog.getComponent(name)),
+  });
+  const parse = (actions) =>
+    pipeline.processRenderFrame(componentMockFrame({ component: 'Example', props: { actions, tags: ['a'] } }));
+  const result = parse([input()]);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.value.tree.props, { tags: ['a'] });
+  assert.equal(findNormalizedNode(result.value.tree, '0.actions.0').component, 'Input');
+  assert.equal(parse(null).ok, false);
+  assert.equal(parse([{ component: 'Unknown' }]).ok, false);
+});
+
+test('Popover separates trigger actions, trigger tokens and content nodes', () => {
+  const button = { component: 'Button', props: { value: 'Choose' }, events: { 'ui.click': { id: 'choose' } } };
+  const root = {
+    component: 'Popover',
+    props: { trigger: ['click', 'hover'], content: [input(), button] },
+    children: [{ component: 'Text' }],
+  };
+  const result = protocol.processRenderFrame(componentMockFrame(root));
+  assert.equal(result.ok, true);
+  const { tree, nodeCount } = result.value;
+  assert.equal(nodeCount, 4);
+  assert.deepEqual(tree.props.trigger, ['click', 'hover']);
+  assert.equal(tree.props.content, undefined);
+  assert.equal(findNormalizedNode(tree, '0.0').component, 'Text');
+  assert.equal(findNormalizedNode(tree, '0.content.0').component, 'Input');
+  assert.equal(findNormalizedNode(tree, '0.content.1').events['ui.click'].id, 'choose');
+  assert.equal(findNormalizedNode(tree, '0.trigger.0'), null);
+  for (const child of [
+    null,
+    { component: 'Unknown' },
+    { component: 'Panel', props: { title: 'Root' } },
+    { ...button, events: { 'ui.select': { id: 'bad' } } },
+  ]) {
+    assert.equal(protocol.processRenderFrame(componentMockFrame({ ...root, props: { content: [child] } })).ok, false);
+  }
+  const limited = createProtocolPipeline(componentCatalog, { ...DEFAULT_WEBUI_LIMITS, maxNodes: 3 });
+  assert.equal(limited.processRenderFrame(componentMockFrame(root)).ok, false);
+});
+
+test('Modal footer paths, child validation and tree budgets include direct node props', () => {
+  const button = { component: 'Button', props: { value: 'Save' }, events: { 'ui.click': { id: 'save' } } };
+  const root = {
+    component: 'Modal',
+    props: { open: true, footer: [button, { component: 'Box', children: [input()] }] },
+    children: [input()],
+  };
+  const result = protocol.processRenderFrame(componentMockFrame(root));
+  assert.equal(result.ok, true);
+  const { tree, nodeCount } = result.value;
+  assert.equal(nodeCount, 5);
+  assert.equal(tree.props.footer, undefined);
+  assert.equal(findNormalizedNode(tree, '0.0').component, 'Input');
+  assert.equal(findNormalizedNode(tree, '0.footer.0').events['ui.click'].id, 'save');
+  assert.equal(findNormalizedNode(tree, '0.footer.1.0').component, 'Input');
+  assert.equal(findNormalizedNode(tree, '0.footer.01'), null);
+  assert.equal(root.props.footer[0], button);
+  for (const child of [
+    null,
+    { component: 'Unknown' },
+    { component: 'Panel', props: { title: 'title' } },
+    { ...button, events: { 'ui.cancel': { id: 'no' } } },
+    { ...button, props: { onClick: 'no' } },
+  ]) {
+    const result = protocol.processRenderFrame(componentMockFrame({ component: 'Modal', props: { footer: [child] } }));
+    assert.equal(result.ok, false);
+  }
+  for (const limits of [{ maxDepth: 2 }, { maxNodes: 4 }]) {
+    const limited = createProtocolPipeline(componentCatalog, { ...DEFAULT_WEBUI_LIMITS, ...limits });
+    assert.equal(limited.processRenderFrame(componentMockFrame(root)).ok, false);
+  }
+  const tabs = { component: 'Tabs', props: { items: [{ key: 'k', label: 'Details', children: [root] }] } };
+  const nested = protocol.processRenderFrame(componentMockFrame(tabs));
+  assert.equal(nested.ok, true);
+  assert.equal(findNormalizedNode(nested.value.tree, '0.items.0.children.0.footer.0').events['ui.click'].id, 'save');
 });
 
 test('Tabs hidden content shares node and depth budgets and can be located by node key', () => {
