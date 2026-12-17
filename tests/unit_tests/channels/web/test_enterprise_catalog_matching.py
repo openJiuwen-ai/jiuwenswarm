@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from jiuwenswarm.channels.web.enterprise_catalog import (
+from jiuwenswarm.channels.web.enterprise_web_server.enterprise_catalog import (
     Catalog,
     User,
     _agent_id,
@@ -34,6 +34,7 @@ def _agent_row(match_expr: str, *, resource_id: str = "bot-1", ref_template_id: 
         expires_at=None,
         ref_template_id=ref_template_id,
         upload_local_skill=False,
+        allow_skill_publish=False,
         allow_custom_connector=False,
         cluster_name="Cluster",
     )
