@@ -123,8 +123,13 @@ class _HubPreviewArchive(NamedTuple):
 _HUB_PREVIEW_ARCHIVES: OrderedDict[tuple[str, str, str, bool], _HubPreviewArchive] = OrderedDict()
 
 
-def _create_package_hub_downloader(kind: HubAssetKind) -> HubPackageDownloader:
-    return HubPackageDownloader(verify=verify_package_hub_tls(kind))
+def _create_package_hub_downloader(
+    kind: HubAssetKind, *, retry_transient_errors: bool = False
+) -> HubPackageDownloader:
+    return HubPackageDownloader(
+        verify=verify_package_hub_tls(kind),
+        retry_transient_errors=retry_transient_errors,
+    )
 
 
 def reject_package_name(name: Any, kind: str) -> str:
@@ -4027,7 +4032,9 @@ async def _load_hub_preview_archive(
     version = str(detail.version or "").strip()
     if not version:
         raise ValueError(f"Hub package has no public version: {asset_id}")
-    package_downloader = downloader or _create_package_hub_downloader(hub_asset_kind)
+    package_downloader = downloader or _create_package_hub_downloader(
+        hub_asset_kind, retry_transient_errors=True
+    )
     transport = getattr(port, "transport", None)
     verified = (
         getattr(transport, "verify", True) is not False
