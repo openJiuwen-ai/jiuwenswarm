@@ -2738,6 +2738,7 @@ class AgentRuntime:
                             request.request_id,
                             SessionWorkKind.HEARTBEAT,
                             operation,
+                            channel_id=request.channel_id,
                             wait_for_terminal=True,
                             timeout_scope=deadline,
                             timeout_error=timeout_error,
