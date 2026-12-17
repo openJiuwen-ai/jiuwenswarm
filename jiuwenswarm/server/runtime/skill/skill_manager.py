@@ -11610,7 +11610,7 @@ class SkillManager:
                     ERROR_SKILL_IS_BUILTIN,
                     conflict,
                     detail_key="skills.errors.builtinCapability",
-                    detail_params={"name": name},
+                    detail_params={"name": safe_name},
                 )
             dest = _safe_child_path(self._skills_dir, safe_name, "skill")
             # builtin 判定用 is_builtin_source（builtin 目录存在同名技能），
