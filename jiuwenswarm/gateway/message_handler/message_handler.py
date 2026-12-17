@@ -5450,11 +5450,24 @@ class MessageHandler(FileTransferMixin, ABC):
                             for stale in list(turn_files.keys())[: len(turn_files) - 100]:
                                 turn_files.pop(stale, None)
                 # Settle timed-out rows when a late chat.final arrives on a cron session.
+                # cron 会话判定与 _notify_session_turn_finished 的三重判据对齐：
+                # 部分路径的 cron 身份只在 metadata（job_id/run_id）里，不在
+                # session_id 前缀上，仅看前缀会漏 settle。
                 _cf_final = chunk.payload or {}
+                _cron_meta = (
+                    request_metadata.get("cron")
+                    if isinstance(request_metadata, dict)
+                    and isinstance(request_metadata.get("cron"), dict)
+                    else {}
+                )
                 if (
                     isinstance(_cf_final, dict)
                     and str(_cf_final.get("event_type") or "") == "chat.final"
-                    and str(session_id or "").strip().startswith("cron_")
+                    and (
+                        _cron_meta.get("job_id")
+                        or _cron_meta.get("run_id")
+                        or str(session_id or "").strip().startswith("cron_")
+                    )
                 ):
                     try:
                         _late_sid = str(session_id or "").strip()

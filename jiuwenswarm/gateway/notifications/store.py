@@ -317,12 +317,12 @@ async def list_notifications(
             if before_id is not None and int(before_id) > 0:
                 # 游标翻页：取 id 严格小于游标的后续条目。协议仅等值过滤
                 # 无法下推范围——按扫描窗口取回后内存切片（保留期与清理
-                # 窗口约束总量，扫描有界）。
+                # 窗口约束总量，扫描有界，复用 _COUNT_SCAN_LIMIT 窗口）。
                 rows = await store.list(
                     _TABLE,
                     filters={"user_id": uid},
                     order_by="id DESC",
-                    limit=_CURSOR_SCAN_LIMIT,
+                    limit=_COUNT_SCAN_LIMIT,
                 )
                 rows = [
                     row for row in rows

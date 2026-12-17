@@ -25,7 +25,9 @@
       "jumpTo": "Go to",
       "go": "Go"
     },
-    "all": "All"
+    "all": "All",
+    "expandAndPin": "Expand and pin",
+    "retry": "Retry"
   },
   "notification": {
     "title": "Notifications",
@@ -130,7 +132,8 @@
     "a2aIngress": "A2A Control Center",
     "personalContext": "Personal\nContext",
     "approvals": "Requests",
-    "diagnosis": "Diagnose"
+    "diagnosis": "Diagnose",
+    "experiments": "RSI"
   },
   "digitalAvatar": {
     "title": "Digital Avatar",
@@ -403,7 +406,8 @@
     "spreadsheetEmptySheet": "This worksheet is empty",
     "spreadsheetSheetTabsLabel": "Worksheets",
     "spreadsheetTableLabel": "{{sheet}} worksheet preview",
-    "invalidJson": "The JSON or JSONL content is invalid"
+    "invalidJson": "The JSON or JSONL content is invalid",
+    "presentationLoadFailed": "Failed to download the PowerPoint presentation for preview"
   },
   "teams": {
     "title": "Team Management",
@@ -492,7 +496,9 @@
       "configured": "Configured Models",
       "addModel": "Add Custom Model",
       "placeholder": "Select Model",
-      "empty": "No models available. Add a model in Settings first."
+      "empty": "No models available. Add a model in Settings first.",
+      "tooltipSessionLocked": "This session has a fixed model. Start a new session to switch.",
+      "tooltipLockedEnterprise": "Enterprise models are centrally configured and cannot be changed."
     },
     "configLockedHistory": "Session has messages — create a new session to change config",
     "cronSessionPermLocked": "Scheduled task sessions follow unattended rules; manual permission switching is not supported",
@@ -543,9 +549,56 @@
           "body2": "Please evaluate carefully before enabling full access. This significantly increases the risk of data loss, leakage, or unexpected behavior.",
           "cancel": "Cancel",
           "confirm": "Continue Anyway"
+        },
+        "enterpriseFullAccess": "Session Full Access",
+        "enterpriseFullAccessDesc": "Routine operations run without confirmation in this session; high-risk operations remain blocked",
+        "enterpriseSetFailedTitle": "Authorization Setup Failed",
+        "enterpriseSetFailed": "The session authorization mode could not be applied. The session now shows the server's current permission mode. Please try again.",
+        "enterpriseUnknown": "Permission mode unknown",
+        "enterpriseUnknownRetry": "Couldn't load this session's permission mode. Click to retry",
+        "enterpriseLoadFailedTitle": "Couldn't Load Permission Mode",
+        "enterpriseLoadFailed": "The permission mode for this session couldn't be loaded and is shown as unknown. Check your connection, then click the permission selector to retry.",
+        "enterpriseDefaultDesc": "Confirm routine operations individually according to permission rules",
+        "enterpriseWarning": {
+          "title": "Enable Full Authorization",
+          "body1": "Full authorization reduces repeated confirmations for routine operations in this session, but security guardrails remain active.",
+          "body2": "This choice becomes the default for new sessions and takes effect immediately. Switch back to \"Default permissions\" to restore per-operation confirmation. Changing sessions requires re-confirmation.",
+          "risksTitle": "The following dangerous operations will still require confirmation:",
+          "risks": [
+            "High-risk commands (e.g., deleting system files, modifying registry)",
+            "Destructive operations (file deletion, overwriting)",
+            "Any rm deletion command with arguments (e.g., rm file, rm -rf build)",
+            "Access to sensitive file paths (e.g., .ssh, .env, key files)",
+            "Operations violating network security rules",
+            "Administrator-configured deny rules",
+            "Operations whose risk cannot be clearly determined"
+          ],
+          "cancel": "Cancel",
+          "confirm": "Confirm"
         }
       }
-    }
+    },
+    "noInstalledSwarmSkills": "No installed team skills",
+    "teamSession": {
+      "label": "Expert team",
+      "boundHint": "Bound; switch expert teams from the plus menu.",
+      "pickHint": "Pick an expert team from the plus menu.",
+      "emptyCatalog": "No expert teams yet. Sync/summon in OfficeAce first.",
+      "pickPlaceholder": "Select expert team…",
+      "switchPlaceholder": "Switch expert team…",
+      "current": "current",
+      "loading": "Loading…",
+      "swarmForbidden": "This session already has a bound team, so team skills are blocked; switch teams here, or open a new session for a team skill.",
+      "swarmMultiple": "At most one team skill per message."
+    },
+    "skillsToggleTeamBound": "View installed skills",
+    "skillsToggleTeamUnbound": "View skills and team playbooks",
+    "noInstalledSkillsTeamBound": "No installed ordinary skills",
+    "skillGroupOrdinary": "Ordinary skills",
+    "skillGroupSwarm": "Team skills (playbooks)",
+    "swarmSkillBadge": "Team skill",
+    "swarmSkillStartCollab": "Start collaboration with a team skill",
+    "swarmSkillStartCollabHint": "Without an expert team, use a collaboration playbook to assemble for this session. This is not summoning an expert team."
   },
   "autoHarness": {
     "busy": "An Auto-Harness task is already running",
@@ -657,7 +710,10 @@
     "approvalExecute": "Execute",
     "approvalSkip": "Skip",
     "approvalNext": "Next",
-    "approvalInputPlaceholder": "Add revision notes then click Next; leave empty and click Skip"
+    "approvalInputPlaceholder": "Add revision notes then click Next; leave empty and click Skip",
+    "closeTagDisabled": "You can exit plan mode once the reply finishes or you cancel it",
+    "toolbarUnavailableGoal": "A goal is already in progress, so Plan isn't available",
+    "toolbarUnavailableProcessing": "A reply is in progress, so Plan isn't available"
   },
   "goal": {
     "formSubmit": "Confirm",
@@ -689,7 +745,8 @@
       "tokens": "Total tokens",
       "lastAssessment": "Last assessment",
       "lastStopReason": "Last stop reason"
-    }
+    },
+    "toolbarUnavailablePlan": "Plan mode is in progress, so Goal isn't available"
   },
   "sessions": {
     "title": "Session Management",
@@ -808,7 +865,13 @@
     "saved": "Configuration saved and applied.",
     "disconnected": "Gateway is disconnected, so the A2A service cannot be read or changed.",
     "saveBeforeLifecycleAction": "Configuration has unsaved changes. Save or cancel them before enabling, disabling, or restarting the service.",
-    "states": { "disabled": "Disabled", "starting": "Starting", "running": "Running", "stopping": "Stopping", "error": "Error" },
+    "states": {
+      "disabled": "Disabled",
+      "starting": "Starting",
+      "running": "Running",
+      "stopping": "Stopping",
+      "error": "Error"
+    },
     "status": {
       "title": "Service status",
       "configRevision": "Configuration revision: {{revision}}",
@@ -880,7 +943,12 @@
         "syncWait": "Sync wait timeout (seconds)",
         "replaceCredential": "Replace credential (leave blank to keep)"
       },
-      "availability": { "available": "Available", "unreachable": "Unreachable", "incompatible": "Incompatible", "review_required": "Review required" },
+      "availability": {
+        "available": "Available",
+        "unreachable": "Unreachable",
+        "incompatible": "Incompatible",
+        "review_required": "Review required"
+      },
       "register": "Register",
       "registering": "Registering...",
       "registered": "The third-party Agent is registered and can now participate in outbound calls when enabled and available.",
@@ -907,7 +975,11 @@
       }
     },
     "history": {
-      "tabs": { "ariaLabel": "A2A request history direction", "ingress": "Ingress", "outbound": "Outbound" },
+      "tabs": {
+        "ariaLabel": "A2A request history direction",
+        "ingress": "Ingress",
+        "outbound": "Outbound"
+      },
       "copy": "Click to copy",
       "copied": "Copied",
       "copyFailed": "Copy failed. Select the text and copy it manually.",
@@ -922,7 +994,10 @@
         "description": "Shows the latest 200 A2A outbound dispatches without request or response bodies.",
         "empty": "No outbound history",
         "emptyDescription": "Dispatch statuses will appear after requests are sent to third-party Agents.",
-        "modes": { "sync": "Sync", "async": "Async" },
+        "modes": {
+          "sync": "Sync",
+          "async": "Async"
+        },
         "statuses": {
           "created": "Created",
           "submitting": "Submitting",
@@ -940,8 +1015,15 @@
         }
       },
       "processing": "Processing",
-      "statuses": { "processing": "Processing", "completed": "Completed", "failed": "Failed", "canceled": "Canceled" },
-      "operations": { "message": "Message" },
+      "statuses": {
+        "processing": "Processing",
+        "completed": "Completed",
+        "failed": "Failed",
+        "canceled": "Canceled"
+      },
+      "operations": {
+        "message": "Message"
+      },
       "columns": {
         "status": "Status",
         "operation": "Request type",
@@ -1480,32 +1562,109 @@
       "referencedByTeams": "Referenced by {{count}} Team(s)"
     },
     "groups": {
-      "modelDefault": { "label": "Default Model (Main Chat)", "hint": "Primary chat model service and auth" },
-      "modelVideo": { "label": "Video Model", "hint": "Video understanding/generation model (optional)" },
-      "modelAudio": { "label": "Audio Model", "hint": "Speech recognition/synthesis model (optional)" },
-      "modelVision": { "label": "Vision Model", "hint": "Image understanding model (optional)" },
-      "model": { "label": "Model Configuration", "hint": "Model service and authentication settings" },
-      "embed": { "label": "Embed Configuration", "hint": "Embed service and authentication settings" },
-      "thirdParty": { "label": "Third-Party Services", "hint": "API key settings" },
-      "freeSearch": { "label": "Free Search Engines", "hint": "Enable free search engines" },
-      "evolution": { "label": "Evolution Settings", "hint": "Online skill evolution settings" },
-      "agents": { "label": "Multi-Agent Configuration", "hint": "For cluster mode only, Team required" },
-      "team": { "label": "Team Configuration", "hint": "Multi-agent team settings" },
-      "contextEngine": { "label": "Context Compression", "hint": "Enable or disable dialogue context compression" },
-      "kvCacheAffinity": { "label": "Compute Affinity", "hint": "Control Ascend KV Cache affinity" },
-      "permissions": { "label": "Tool Safety Guardrail", "hint": "Enable or disable permission checks for tool calls" },
-      "a2ui": { "label": "A2UI", "hint": "Enable or disable generated UI rendering and A2UI runtime prompts." },
-      "trajectoryUi": { "label": "Trajectory UI", "hint": "Show the chat/trajectory switch in single-agent and team modes and enable trajectory observation." },
-      "diagnosis": { "label": "Trajectory Diagnosis", "hint": "When enabled, auto-analyze session issues in \"Diagnose\". Online mode requires Trajectory UI enabled; offline mode only needs uploaded/imported logs." },
-      "swarmflow": { "label": "SwarmFlow", "hint": "Enable or disable the SwarmFlow process view and monitoring in Team mode." },
-      "symphony": { "label": "Skill Symphony", "hint": "Control Skill Symphony" },
-      "skillRetrieval": { "label": "Skill Symphony", "hint": "Control Skill Symphony" },
-      "memory": { "label": "Memory Sensitive Info Filter", "hint": "Configure sensitive content types forbidden from memory" },
-      "email": { "label": "Email Settings", "hint": "Email account and token settings" },
-      "other": { "label": "Other Settings", "hint": "Unclassified extended parameters" },
+      "modelDefault": {
+        "label": "Default Model (Main Chat)",
+        "hint": "Primary chat model service and auth"
+      },
+      "modelVideo": {
+        "label": "Video Model",
+        "hint": "Video understanding/generation model (optional)"
+      },
+      "modelAudio": {
+        "label": "Audio Model",
+        "hint": "Speech recognition/synthesis model (optional)"
+      },
+      "modelVision": {
+        "label": "Vision Model",
+        "hint": "Image understanding model (optional)"
+      },
+      "model": {
+        "label": "Model Configuration",
+        "hint": "Model service and authentication settings"
+      },
+      "embed": {
+        "label": "Embed Configuration",
+        "hint": "Embed service and authentication settings"
+      },
+      "thirdParty": {
+        "label": "Third-Party Services",
+        "hint": "API key settings"
+      },
+      "freeSearch": {
+        "label": "Free Search Engines",
+        "hint": "Enable free search engines"
+      },
+      "evolution": {
+        "label": "Evolution Settings",
+        "hint": "Online skill evolution settings"
+      },
+      "agents": {
+        "label": "Multi-Agent Configuration",
+        "hint": "For cluster mode only, Team required"
+      },
+      "team": {
+        "label": "Team Configuration",
+        "hint": "Multi-agent team settings"
+      },
+      "contextEngine": {
+        "label": "Context Compression",
+        "hint": "Enable or disable dialogue context compression"
+      },
+      "kvCacheAffinity": {
+        "label": "Compute Affinity",
+        "hint": "Control Ascend KV Cache affinity"
+      },
+      "permissions": {
+        "label": "Tool Safety Guardrail",
+        "hint": "Enable or disable permission checks for tool calls"
+      },
+      "a2ui": {
+        "label": "A2UI",
+        "hint": "Enable or disable generated UI rendering and A2UI runtime prompts."
+      },
+      "trajectoryUi": {
+        "label": "Trajectory UI",
+        "hint": "Show the chat/trajectory switch in single-agent and team modes and enable trajectory observation."
+      },
+      "diagnosis": {
+        "label": "Trajectory Diagnosis",
+        "hint": "When enabled, auto-analyze session issues in \"Diagnose\". Online mode requires Trajectory UI enabled; offline mode only needs uploaded/imported logs."
+      },
+      "swarmflow": {
+        "label": "SwarmFlow",
+        "hint": "Enable or disable the SwarmFlow process view and monitoring in Team mode."
+      },
+      "symphony": {
+        "label": "Skill Symphony",
+        "hint": "Control Skill Symphony"
+      },
+      "skillRetrieval": {
+        "label": "Skill Symphony",
+        "hint": "Control Skill Symphony"
+      },
+      "memory": {
+        "label": "Memory Sensitive Info Filter",
+        "hint": "Configure sensitive content types forbidden from memory"
+      },
+      "email": {
+        "label": "Email Settings",
+        "hint": "Email account and token settings"
+      },
+      "other": {
+        "label": "Other Settings",
+        "hint": "Unclassified extended parameters"
+      },
       "proactive": {
         "label": "Proactive Recommendation",
         "hint": "Automatically analyze user needs and proactively offer suggestions; adjust the schedule in the Cron panel"
+      },
+      "sandbox": {
+        "label": "Sandbox",
+        "hint": "Run commands inside the sandbox when enabled. Off by default."
+      },
+      "rsi": {
+        "label": "Enable RSI",
+        "hint": "Show the RSI entry in the sidebar to create and view RSI tasks for Harness optimization and artifact optimization (papers and programs). Turn it off to hide the entry."
       }
     },
     "booleanLabels": {
@@ -1586,6 +1745,16 @@
       "proactiveIntEmpty": "{{field}} cannot be empty; must be a positive integer ({{lo}}-{{hi}})",
       "proactiveIntNotInteger": "{{field}} must be a positive integer ({{lo}}-{{hi}}); invalid value: {{value}}",
       "proactiveIntOutOfRange": "{{field}} must be a positive integer in {{lo}}-{{hi}}; current: {{value}}"
+    },
+    "sensitiveMask": {
+      "title": "Web answer masking",
+      "hint": "When off, text is shown as-is. When on, a match keeps its first 3 and last 4 characters, with four stars in the middle, and at least 4 characters stay hidden. This only changes what the web page shows.",
+      "enabled": "Enable masking",
+      "name": "Name",
+      "pattern": "Regex",
+      "add": "Add rule",
+      "remove": "Remove",
+      "loadFailed": "Failed to load masking settings"
     }
   },
   "cron": {
@@ -1601,7 +1770,11 @@
     "enable": "Enable",
     "disable": "Disable",
     "loading": "Loading scheduled tasks...",
-    "empty": "No scheduled tasks",
+    "empty": {
+      "createButton": "Create scheduled task",
+      "templateSectionTitle": "Templates",
+      "templateMore": "More"
+    },
     "deleteConfirm": "Are you sure you want to delete this task?",
     "autoManaged": "Auto-managed",
     "autoManagedHint": "This task is auto-created/deleted by the proactive recommendation toggle (Settings → Proactive Recommendation). Only the cron expression and timezone can be edited here; other fields (name/status/description/offset/channel) are read-only. To remove it, turn off the toggle in Settings.",
@@ -1654,12 +1827,8 @@
       "more": "More",
       "history": "Run history",
       "triggeredSessions": "Run history",
-      "noTriggeredSessions": "No trigger records"
-    },
-    "empty": {
-      "createButton": "Create scheduled task",
-      "templateSectionTitle": "Templates",
-      "templateMore": "More"
+      "noTriggeredSessions": "No trigger records",
+      "start": "Start"
     },
     "history": {
       "comingSoon": "Coming soon"
@@ -1687,7 +1856,8 @@
         "awaiting_approval": "Awaiting approval",
         "running": "Running",
         "skipped": "Skipped"
-      }
+      },
+      "truncatedHint": "Only the latest {{count}} runs are counted; older records are still reachable by paging"
     },
     "confirm": {
       "deleteTitle": "Delete",
@@ -2969,9 +3139,17 @@
       "cancel": "Cancel",
       "confirm": "Confirm"
     },
-    "runtime": { "processing": "Processing" },
-    "deleteDialog": { "title": "Delete", "description": "Delete “<name>{{title}}</name>”? This action cannot be undone." },
-    "notFound": { "title": "Conversation not found or deleted", "newConversation": "New conversation" },
+    "runtime": {
+      "processing": "Processing"
+    },
+    "deleteDialog": {
+      "title": "Delete",
+      "description": "Delete “<name>{{title}}</name>”? This action cannot be undone."
+    },
+    "notFound": {
+      "title": "Conversation not found or deleted",
+      "newConversation": "New conversation"
+    },
     "errors": {
       "delete": "Failed to delete conversation",
       "create": "Failed to create conversation",
@@ -2986,7 +3164,8 @@
     "copyCode": "Copy code",
     "zoomIn": "Zoom in",
     "zoomOut": "Zoom out",
-    "fitView": "Fit view"
+    "fitView": "Fit view",
+    "rendering": "Drawing…"
   },
   "authPrompt": {
     "title": "Authorization",
@@ -3169,15 +3348,15 @@
       "autoCollectLabel": "Auto fetch",
       "autoCollectHint": "Fetch automatically at the chosen frequency",
       "timeRangeLabel": "Time Range",
-    "timeRangeWeek": "Last Week",
-    "timeRangeMonth": "Last Month",
-    "timeRangeQuarter": "Last Quarter",
-    "timeRangeCustom": "Custom",
-    "dateRangeTitle": "Select Date Range",
-    "dateRangePlaceholder": "Select a date range",
-    "dateRangeRequired": "Select a custom date range",
-    "addUrl": "+ Add",
-    "frequencyLabel": "Auto fetch frequency",
+      "timeRangeWeek": "Last Week",
+      "timeRangeMonth": "Last Month",
+      "timeRangeQuarter": "Last Quarter",
+      "timeRangeCustom": "Custom",
+      "dateRangeTitle": "Select Date Range",
+      "dateRangePlaceholder": "Select a date range",
+      "dateRangeRequired": "Select a custom date range",
+      "addUrl": "+ Add",
+      "frequencyLabel": "Auto fetch frequency",
       "frequencyHour": "Every {{n}} hour(s)",
       "frequencyDay": "Every {{n}} day(s)",
       "frequencyEvery": "Every",
@@ -3188,7 +3367,7 @@
       "advancedConfig": "Advanced Settings",
       "maxItemsRangeError": "Max items must be 1-10000, or empty for default",
       "previousStep": "Previous",
-    "submit": "Add",
+      "submit": "Add",
       "save": "Save",
       "notConfigured": "Personal context is not configured. Enable it in Settings first.",
       "providerUnauthorized": "Not authorized. Authorize it in Settings first.",
@@ -3491,5 +3670,404 @@
         "todo": "Task list"
       }
     }
+  },
+  "diagram": {
+    "image": "Image",
+    "code": "Code",
+    "moreActions": "More diagram actions",
+    "downloadImage": "Download as image",
+    "copyCode": "Copy code",
+    "copied": "Copied",
+    "copyFailed": "Copy failed",
+    "preparingImage": "Preparing image…",
+    "downloadImageFailed": "Could not save image"
+  },
+  "svg": {
+    "streaming": "Drawing…",
+    "invalid": "SVG code contains errors",
+    "previewTitle": "SVG image preview"
+  },
+  "heartbeat": {
+    "schedule": {
+      "interval": {
+        "label": "Every",
+        "unit": "minutes, return to this session"
+      },
+      "cron": {
+        "hint": "Standard 5-field format: minute hour day month weekday (e.g. 0 9 * * 1-5 = weekdays at 9am)"
+      },
+      "once": {
+        "hint": "Pick a date and time; the job fires once at that moment and is then marked completed"
+      },
+      "summary": {
+        "interval": "Return to this session every {{minutes}} min",
+        "cron": "{{expr}} ({{timezone}}), return to this session",
+        "once": "Return to this session once at {{date}} {{time}}"
+      }
+    },
+    "errors": {
+      "cronFieldCount": "Heartbeat cron expressions must have 5 fields (minute hour day month weekday)"
+    },
+    "drawer": {
+      "fieldName": "Task name",
+      "fieldNameTooLong": "Name must be at most 64 characters",
+      "fieldPrompt": "Follow-up prompt",
+      "fieldPromptTooLong": "Prompt must be at most 2000 characters",
+      "fieldPromptHint": "When the heartbeat fires, this text is delivered back into the current session as a new message; the agent continues in the existing context instead of starting a new session",
+      "fieldSchedule": "Schedule",
+      "fieldScheduleHint": "Choose how the heartbeat returns to this session: poll on an interval / fire on a cron schedule / fire once",
+      "fieldConcurrencyPolicy": "Concurrency policy",
+      "fieldConcurrencyPolicyHint": "What happens if the previous run hasn't finished when the next trigger fires: skip it (default) / queue one follow-up run (queue) / cancel the previous run and start fresh (replace)",
+      "fieldSessionDeletedPolicy": "On session deleted",
+      "fieldSessionDeletedPolicyHint": "If the bound session is deleted: disable the job and keep the record (default) / mark the job completed",
+      "fieldMaxRuns": "Max runs",
+      "fieldMaxRunsUnlimited": "Unlimited",
+      "fieldMaxRunsHint": "The job is marked completed automatically after this many runs; leave blank for no limit",
+      "missingFields": "Still needed: {{fields}}",
+      "submitCreate": "Create",
+      "submitUpdate": "Save",
+      "titleCreate": "New heartbeat job",
+      "titleEdit": "Edit heartbeat job",
+      "back": "Back"
+    },
+    "panel": {
+      "title": "Heartbeat Jobs",
+      "loading": "Loading…",
+      "empty": "No heartbeat jobs in this session yet",
+      "create": "Create",
+      "edit": "Edit",
+      "runNow": "Run now",
+      "cancelRun": "Cancel this run",
+      "pause": "Pause",
+      "resume": "Resume",
+      "resumeFromCompletedHint": "Job completed or expired. Click to reactivate with its current schedule (edit to a future time first)",
+      "delete": "Delete",
+      "deleteConfirm": "Delete heartbeat job \"{{name}}\"?",
+      "filterAll": "All",
+      "searchPlaceholder": "Search by name or prompt",
+      "emptyFiltered": "No heartbeat jobs match this filter",
+      "nextRunAt": "Next run: {{time}}",
+      "runCount": "Ran {{count}} times",
+      "lastError": "Last error: {{error}}",
+      "createMenu": {
+        "manual": "Create manually",
+        "viaChat": "Create via chat",
+        "viaChatPrompt": "Help me create a heartbeat reminder: "
+      }
+    },
+    "toast": {
+      "paused": "Future schedule paused",
+      "resumed": "Future schedule resumed",
+      "deleteConflict": "Could not cancel the active run, try again later",
+      "runNowAccepted": "Accepted, starting shortly",
+      "runNowQueued": "Queued for execution"
+    }
+  },
+  "rsi": {
+    "sessionHarness": {
+      "label": "Session Harness",
+      "default": "Use default Harness",
+      "unavailable": "Selected version unavailable"
+    },
+    "title": "RSI",
+    "createExperiment": "Create RSI Task",
+    "intro": {
+      "title": "RSI · Recursive Self-Improvement",
+      "lead": "Make AI stronger with use—from simply working to working better",
+      "stepsTitle": "How it works",
+      "step1Title": "Step 1: Create an RSI task",
+      "step1Body": "Choose Harness Optimization or Artifact Optimization (paper or program), fill in the required parameters, and click Create to start automatic optimization.",
+      "step2Title": "Step 2: Visualize the optimization",
+      "step2Body": "Track training progress and score curves in real time. Explore the RSI tree search and let the process iterate automatically without manual intervention.",
+      "step3Title": "Step 3: Get the best result",
+      "step3Body": "Review the best score, improvement, and evaluation pass count. Install the plugin or download the artifact for immediate use.",
+      "featuresTitle": "Capabilities",
+      "feature1Title": "Harness optimization—upgrade AI's working gear",
+      "feature1Body": "AI capability = model + harness. The model thinks; the harness executes. RSI rehearses real tasks repeatedly, identifies weaknesses, generates plans, validates and scores each one, and tunes tools, rails, and skills into better gear.",
+      "feature2Title": "Artifact optimization—polish the deliverable",
+      "feature2Body": "Give your paper or program to AI for repeated polishing. It generates optimization candidates, validates and scores every version, keeps the best one, and iterates until the highest-quality deliverable is ready."
+    },
+    "list": {
+      "title": "RSI Tasks",
+      "loading": "Loading…",
+      "retry": "Retry",
+      "error": "Failed to load RSI tasks"
+    },
+    "createDialog": {
+      "title": "Create RSI Task",
+      "nameLabel": "Task name",
+      "namePlaceholder": "Enter task name",
+      "typeLabel": "Task type",
+      "typeHarness": "Harness Optimization",
+      "typeArtifact": "Artifact Optimization",
+      "artifactSubtypeLabel": "Artifact subtype",
+      "artifactTypeLabel": "Artifact type",
+      "subtypePaper": "Paper",
+      "subtypeProgram": "Program",
+      "optimizerModelLabel": "Optimizer model",
+      "evaluationMethodLabel": "Evaluation method",
+      "evaluationMethodAgent": "Agent evaluation",
+      "evaluationMethodScript": "Script evaluation",
+      "evaluationMethodComingSoon": "Coming soon",
+      "testerModelLabel": "Tester model",
+      "datasetLabel": "Evaluation dataset file",
+      "datasetPlaceholder": "Select a local evaluation dataset JSON file",
+      "datasetTip": "Select one evaluation JSON file; the top level is a cases array. Each case contains case_id and input, with optional assets and reference.",
+      "datasetFieldTipTitle": "Dataset field format",
+      "maxIterationsLabel": "Max iterations",
+      "maxRuntimeLabel": "Max time limit",
+      "maxRuntimeUnit": "hours",
+      "maxRuntimeTip": "Counts active execution only; waiting for user confirmation is excluded. Fractions allowed (e.g. 0.1 = 6 minutes). Default is 12 hours.",
+      "optimizationInstructionLabel": "Optimization instruction (optional; one of instruction/paper required)",
+      "optimizationInstructionPlaceholder": "Upload at least one of instruction or artifact",
+      "paperLabel": "Paper folder (optional; one of instruction/paper required)",
+      "paperPlaceholder": "Select a paper folder",
+      "paperInfoBar": "Paper optimization produces a LaTeX folder and attempts to generate a PDF. Make sure MiKTeX or TeX Live is installed and latexmk or pdflatex is available; otherwise, PDF generation may fail.",
+      "webProxyLabel": "Literature proxy (optional)",
+      "webProxyPlaceholder": "For example: http://127.0.0.1:7890",
+      "webProxyTip": "An HTTP/HTTPS proxy is recommended to improve literature webpage and full-text download success.",
+      "webProxyConfigured": "Configured",
+      "webProxyNotConfigured": "Not configured (proxy recommended)",
+      "programLabel": "Program Path",
+      "programPlaceholder": "Select a program folder",
+      "valid": "Validated, {{count}} samples",
+      "invalid": "Validation failed",
+      "sampleUnknown": "Validated",
+      "modelPlaceholder": "Select model",
+      "submit": "Create",
+      "cancel": "Cancel",
+      "infoBar": "Please pre-install and invoke the evolve-design skill, create artifact optimization dependencies, and fill in the program path.",
+      "validation": {
+        "nameRequired": "Please enter task name",
+        "datasetRequired": "Please select dataset file",
+        "optimizerRequired": "Please select optimizer model",
+        "testerRequired": "Please select tester model",
+        "paperOrInstruction": "Upload at least one of instruction or paper",
+        "programRequired": "Please select program file",
+        "presentationOrInstruction": "Provide at least one of instruction or baseline PPTX",
+        "maxRuntimeInvalid": "Max time limit must be a number between 0.1 and 72 hours (decimals allowed)",
+        "maxIterationsInvalid": "Max iterations must be an integer of at least 1"
+      },
+      "subtypePresentation": "Presentation",
+      "presentationInstructionLabel": "Optimization instruction (optional; one of instruction/baseline PPTX required)",
+      "presentationInstructionPlaceholder": "Describe presentation goals, or upload a baseline PPTX",
+      "clearPath": "Clear",
+      "presentationPptxLabel": "Baseline PPTX (optional; one of instruction/baseline PPTX required)",
+      "presentationPptxPlaceholder": "Select a local .pptx file",
+      "presentationTemplateLabel": "Template (optional; PPT or HTML for layout and visuals)",
+      "presentationTemplatePlaceholder": "Select a local template .pptx or .html file",
+      "presentationMaterialsLabel": "Source materials (optional; folder of PDF, Word, or images)",
+      "presentationMaterialsPlaceholder": "Select a source-materials folder",
+      "presentationInfoBar": "Presentation optimization produces a PPTX artifact. Provide an instruction, a baseline PPTX, or both; template PPTX and related-materials folder are optional. After creation, confirm intent first, then open the PPT workbench to preview and iterate."
+    },
+    "configDialog": {
+      "title": "Configuration"
+    },
+    "artifact": {
+      "noHarnessSnapshot": "No Harness package has been generated for this node yet",
+      "empty": "No artifact files",
+      "loadFailed": "Failed to load artifacts",
+      "selectFile": "Select a file",
+      "copied": "Copied",
+      "copyFailed": "Copy failed",
+      "latexPreview": "Preview",
+      "latexSource": "Source"
+    },
+    "detail": {
+      "optimizationResult": "Optimization result",
+      "bestArtifact": "Current best artifact",
+      "prunedReason": "Pruned reason",
+      "skippedReason": "Skip reason",
+      "viewDetail": "View details",
+      "baselineScore": "Baseline score",
+      "usage": "Usage (tokens)",
+      "runtime": "Runtime",
+      "iterations": "iterations",
+      "evalCount": "Eval count",
+      "pruned": "Pruned",
+      "harnessProcess": "Harness Optimization Process",
+      "paperProcess": "Paper Optimization Process",
+      "programProcess": "Program Optimization Process",
+      "currentBest": "Current best version",
+      "harnessNodeHint": "Each node is a Harness combination; select one to inspect changes and evaluation",
+      "paperNodeHint": "Each node is a paper version; select one to inspect changes and rejection reasons",
+      "programNodeHint": "Parallel candidates appear as they finish. Search stops when a candidate reaches the target; evaluations already in progress may finish later.",
+      "estimatedCost": "Estimated cost: ¥ {{cost}}",
+      "othersInherit": "others inherited",
+      "legendBestPath": "Current best",
+      "legendEvaluated": "Not adopted",
+      "legendPending": "In progress",
+      "legendFailed": "Failed",
+      "legendPruned": "Pruned",
+      "actionConfig": "Configuration",
+      "actionDelete": "Delete",
+      "actionPause": "Pause task",
+      "actionStop": "Stop task",
+      "actionUnknownError": "Unknown error",
+      "actionFailed": "Action failed: {{message}}",
+      "actionInstallSuccess": "{{taskName}} - {{snapshotName}} installed successfully!",
+      "actionClose": "Close",
+      "actionResume": "Resume task",
+      "actionInstall": "Install plugin",
+      "actionDownload": "Download",
+      "actionCancel": "Cancel",
+      "actionConfirm": "Confirm",
+      "tagType": "Type",
+      "tagMaxIterations": "Max iterations",
+      "tagMaxRuntime": "Max time limit",
+      "tagCreatedAt": "Created",
+      "expandView": "Expand",
+      "locate": "Locate",
+      "evaluating": "Evaluating",
+      "progress": "Progress",
+      "bestArtifactPrefix": "Best artifact",
+      "changeSummary": "Changes in this version",
+      "evaluationResult": "Evaluation result",
+      "score": "Score",
+      "parentScore": "Parent",
+      "scoreDelta": "Delta",
+      "failureReason": "Failure reason",
+      "rejectionReason": "Why it was not adopted",
+      "inheritFrom": "Inherited from",
+      "baselineDescription": "This is the starting version for the optimization.",
+      "noChangeSummary": "Inherited from the parent; no structured change summary is available.",
+      "nodeArtifact": "Node artifact",
+      "technicalInfo": "Technical details",
+      "nodeId": "Node ID",
+      "nodeType": "Lifecycle",
+      "close": "Close",
+      "deleteTitle": "Delete RSI task",
+      "deleteBody": "RSI task data cannot be restored after deletion. Delete this task?",
+      "pauseTitle": "Pause RSI task",
+      "pauseBody": "The current optimization will stop. Pause this RSI task?",
+      "stopTitle": "Stop RSI task",
+      "stopBody": "Stopping will terminate the current optimization task. Stop this RSI task?",
+      "queuedTitle": "This RSI task is queued",
+      "queuedHint": "1 more task is optimizing. Please wait."
+    },
+    "stage": {
+      "scoreSuffix": " · {{score}}"
+    },
+    "pptCompare": {
+      "title": "Compare versions",
+      "close": "Close",
+      "summary": "Issue change summary",
+      "baselineOpen": "Open at baseline {{version}}",
+      "targetOpen": "Still open at {{version}}",
+      "openDelta": "Net change in open issues",
+      "unavailable": "No data",
+      "overview": "From {{before}} to {{after}}, evaluations recorded {{new_count}} new issues, {{resolved_count}} resolutions, and {{reopened_count}} reopenings.",
+      "excerpts": "View evaluation excerpts",
+      "generateSummary": "Generate AI summary",
+      "generatingSummary": "Generating AI summary…",
+      "modelSource": "AI summary in Chinese, based on representative evaluation records in this version range.",
+      "noSummaryEvidence": "There are too few evaluation records to summarize.",
+      "summaryFailed": "Could not generate the summary. Check the task's optimizer model and try again.",
+      "noTracking": "Issue tracking data is unavailable.",
+      "partial": "Some rounds are missing tracking data or have incomplete evaluation coverage. Totals reflect recorded changes."
+    },
+    "pptWorkbench": {
+      "slides": "Slides",
+      "versions": "Versions",
+      "processTree": "Process tree",
+      "pageOf": "Slide {{current}} / {{total}}",
+      "acceptSlide": "Accept slide",
+      "accepted": "Accepted",
+      "slideFeedback": "Slide feedback",
+      "globalFeedback": "Global feedback",
+      "pageIssues": "Slide issues",
+      "pageFeedback": "Slide feedback",
+      "scores": "Scores",
+      "noIssues": "No issues on this slide",
+      "noSlideFeedback": "No slide feedback yet",
+      "noGlobalFeedback": "No global feedback yet",
+      "slideFeedbackInput": "Slide feedback",
+      "slideFeedbackPlaceholder": "e.g. Strengthen the conclusion and reduce text density",
+      "globalFeedbackInput": "Global feedback",
+      "globalFeedbackPlaceholder": "e.g. Unify chart colors and improve narrative pace",
+      "submitFeedback": "Submit feedback",
+      "feedbackSubmitted": "Feedback submitted",
+      "renderPending": "Rendering slides…",
+      "renderFailed": "Render failed",
+      "retryRender": "Retry render",
+      "mockPreviewHint": "Preview placeholder when remote images are unavailable",
+      "processTreeSoon": "Process tree entry comes in a later release",
+      "openIssueCount": "Open issues {{count}}",
+      "downloadPptx": "Download PPTX",
+      "openFullscreen": "Open",
+      "closeFullscreen": "Close",
+      "totalScore": "Score",
+      "briefSubmitted": "Confirmed. Generation continues"
+    }
+  },
+  "swarmflow": {
+    "statusPlanned": "Planned",
+    "statusPending": "Pending",
+    "statusRunning": "Running",
+    "statusPaused": "Paused",
+    "statusCompleted": "Completed",
+    "statusFailed": "Failed",
+    "statusStopped": "Stopped",
+    "statusWaitingForHuman": "Waiting for input",
+    "subWorkflow": "Sub-workflow",
+    "clickToReply": "Click to reply",
+    "waitingForHuman": "Waiting for {{count}}",
+    "noWorkflow": "No workflow",
+    "layoutGraph": "Flow Graph",
+    "pauseResumeHint": "Pause / Resume",
+    "stopHint": "Stop",
+    "controlAlreadyCompleted": "Workflow already completed",
+    "controlAlreadyStopped": "Workflow already stopped",
+    "controlAlreadyFailed": "Workflow already failed",
+    "controlAlreadyPaused": "Workflow already paused",
+    "controlUnavailable": "Workflow is running; control unavailable",
+    "controlNotFound": "Workflow run not found",
+    "controlTimeout": "Workflow control timed out; please retry",
+    "controlsDisabledHint": "The team is paused. Send a message to wake it up, then resume or stop the workflow here.",
+    "sessionBudget": "Session budget (team-wide, never resets)",
+    "runBudget": "Run budget (META.workflow_token_limit)",
+    "sessionBudgetShort": "Session",
+    "runBudgetShort": "Run",
+    "budgetUnlimited": "unbounded",
+    "budgetExhaustedSession": "Session budget exhausted",
+    "budgetExhaustedWorkflow": "Run budget exhausted",
+    "verifyReviewing": "Reviewing…",
+    "verifyReviewingShort": "Reviewing",
+    "verifyPass": "✓ Pass",
+    "expertIdentity": "Expert: {{name}} ({{template}})",
+    "turnDetailHint": "Click to view this turn's input / output",
+    "verifyFail": "✗ Fail",
+    "verifyUndecided": "? Undecided",
+    "verifyThreshold": "Threshold {{count}}",
+    "verifyUndecidedHint": "Some reviewer(s) did not vote (undecided); retry recommended",
+    "verifyVotesMissing": "{{count}} vote(s) missing · retry recommended",
+    "verifyVoteUndecided": "? No vote",
+    "verifyScore": "{{score}} pts",
+    "verifyRound": "Round {{count}} · {{verdict}}",
+    "verifyGroupTitle": "verify · {{label}}",
+    "verifyReviewersPending": "{{names}} reviewing…",
+    "sectionCallRecords": "Activity",
+    "sectionToolCalls": "Tool calls",
+    "sectionInput": "Input",
+    "sectionOutput": "Output",
+    "sectionHumanPrompt": "Human question",
+    "sectionHumanReply": "Human reply",
+    "sectionError": "Error",
+    "charUnit": "chars",
+    "clickToViewDetail": "Click to view details",
+    "forkFromSession": "Forked from {{name}}",
+    "forkChildSession": "Forked child session"
+  },
+  "mcpApp": {
+    "loading": "Loading app…",
+    "loadFailed": "Could not load app",
+    "approvalPrompt": "The app wants to run",
+    "messagePrompt": "{{app}} wants to send this message to the Agent",
+    "sendMessage": "Send",
+    "cancelMessage": "Cancel",
+    "allow": "Allow",
+    "deny": "Deny",
+    "allowAlways": "Always allow in this app",
+    "readOnlyHint": "The server marks this tool as read-only (not verified)."
   }
 }
