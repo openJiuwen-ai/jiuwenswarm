@@ -23,7 +23,8 @@ tags:
 - language
 - progressive-disclosure
 scope: 内置工具双语发现目录、默认与优化检索接线、运行语言及原始执行契约；不覆盖 SDK 通用算法、插件装卸或新增执行授权。
-related: []
+related:
+- agent-core/D-20261113-0933-tool-discovery-and-results
 files:
 - jiuwenswarm/agents/harness/common/tools/tool_discovery_catalog.py
 - jiuwenswarm/agents/harness/common/tools/tool_retrieval_toolkits.py
@@ -39,9 +40,6 @@ lifecycle_history:
   basis: 此日记录文档资产的归档管理操作；原始归档日期未载。
 source_path_date: null
 source_path_date_note: 依据既有代码和实施资料补录，未发现这份设计的原始日期。
-related_pending:
-- agent-core/D-20261113-0933-tool-discovery-and-results
-related_note: 这些专题原稿的身份已核实，待配套专题落地后补正式 related；本次仅保留可独立核验的当前关联。
 history_note: 本篇为既有专题原稿补整理，保留原 stage/status 作为当时记录。原稿缺少 reviewers、approved-date、archived-date，正式历史审批及验收仍待凭据核实。
 ---
 
