@@ -5406,7 +5406,8 @@
       "skillPackageSingleFileTooLargeStreaming": "A file in the skill package exceeds the {{limitMB}}MB per-file limit after extraction (\"{{fileName}}\"). Remove or split it, then upload the package again.",
       "skillPackageUncompressedTooLarge": "The skill package exceeds the {{limitMB}}MB total limit after extraction. Reduce the number or size of files and upload it again.",
       "uninstallFailed": "Uninstall failed",
-      "uninstallFailedHint": "Uninstall failed. Please try again later."
+      "uninstallFailedHint": "Uninstall failed. Please try again later.",
+      "builtinCapability": "Skill {{name}} is a built-in platform capability — no install needed; use it directly in chat."
     }
   },
   "agent": {
