@@ -176,6 +176,31 @@ def render_runtime_python(config: BuildConfig) -> str:
     return "\n".join(lines) + "\n"
 
 
+def sync_gateway_build_config(main, mcp, runtime_config_path: Path) -> None:
+    """Use the host identity for desktop update checks in every bundled copy."""
+    module = "agent_gateway.common._build_config"
+    source = str(runtime_config_path)
+
+    def replace(entries, target: str, collection: str):
+        # PYZ caches bytecode by list identity. Keep the original list untouched.
+        result = []
+        matched = False
+        for name, path, kind in entries:
+            if name.replace("\\", "/") == target:
+                path = source
+                matched = True
+            result.append((name, path, kind))
+        if not matched:
+            raise SystemExit(f"Missing Gateway build config in {collection}: {target}")
+        return result
+
+    main.pure, mcp.pure, main.datas = (
+        replace(main.pure, module, "main.pure"),
+        replace(mcp.pure, module, "mcp.pure"),
+        replace(main.datas, "agent_gateway/common/_build_config.py", "main.datas"),
+    )
+
+
 def render_shell(config: BuildConfig) -> str:
     lines = [f"BUILD_{key}={shlex.quote(value)}" for key, value in _constant_values(config).items()]
     return "\n".join(lines) + "\n"

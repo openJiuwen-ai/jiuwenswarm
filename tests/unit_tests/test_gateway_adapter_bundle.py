@@ -6,6 +6,51 @@ from types import SimpleNamespace
 import pytest
 
 from scripts import verify_gateway_adapter_bundle as verifier
+from scripts.build_config import sync_gateway_build_config
+
+
+@pytest.fixture
+def gateway_archives():
+    module = ("agent_gateway.common._build_config", "old.py", "PYMODULE")
+    data = ("agent_gateway/common/_build_config.py", "old.py", "DATA")
+    return SimpleNamespace(pure=[module], datas=[data]), SimpleNamespace(pure=[module])
+
+
+@pytest.mark.parametrize("separator", ["/", "\\"])
+def test_sync_gateway_build_config_updates_both_archives_and_source(gateway_archives, separator):
+    main, mcp = gateway_archives
+    original = main.pure
+    other = ("other", "other.py", "PYMODULE")
+    main.pure.append(other)
+    name = main.datas[0][0].replace("/", separator)
+    main.datas = [(name, "old.py", "DATA")]
+
+    sync_gateway_build_config(main, mcp, Path("host.py"))
+
+    expected = ("agent_gateway.common._build_config", "host.py", "PYMODULE")
+    assert main.pure == [expected, other]
+    assert mcp.pure == [expected]
+    assert main.datas == [(name, "host.py", "DATA")]
+    assert original[0][1] == "old.py"
+
+
+@pytest.mark.parametrize("archive, field", [("main", "pure"), ("mcp", "pure"), ("main", "datas")])
+def test_sync_gateway_build_config_rejects_missing_entry(gateway_archives, archive, field):
+    main, mcp = gateway_archives
+    getattr({"main": main, "mcp": mcp}[archive], field).clear()
+    with pytest.raises(SystemExit) as error:
+        sync_gateway_build_config(*gateway_archives, Path("host.py"))
+    assert f"{archive}.{field}" in str(error.value)
+
+
+def test_gateway_distribution_name_accepts_pypi_wheel(monkeypatch):
+    def installed_version(name):
+        if name == "openjiuwen-agent-gateway":
+            return "0.1.1"
+        raise verifier.PackageNotFoundError(name)
+
+    monkeypatch.setattr(verifier, "version", installed_version)
+    assert verifier.gateway_distribution_name() == "openjiuwen-agent-gateway"
 
 
 def test_verifier_requires_a_frozen_process(monkeypatch):
