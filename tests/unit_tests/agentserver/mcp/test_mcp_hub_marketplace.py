@@ -257,6 +257,32 @@ def test_uninstall_hub_mcp_cleans_orphan_package_dir(tmp_path: Path, monkeypatch
     assert not orphan.exists()
 
 
+def test_uninstall_hub_mcp_flags_leftover_dir(tmp_path: Path, monkeypatch) -> None:
+    """A dir still held by a live child reports dir_pending instead of success."""
+    monkeypatch.setattr(marketplace, "get_workspace_dir", lambda: tmp_path)
+    monkeypatch.setattr(marketplace.registry, "get_workspace_dir", lambda: tmp_path)
+    monkeypatch.setattr(marketplace.registry, "disconnect_mcp", lambda name: {"removed": True})
+    leftover = tmp_path / "mcp" / "mcp_hub" / "amap"
+    leftover.mkdir(parents=True)
+    monkeypatch.setattr(marketplace.shutil, "rmtree", lambda *args, **kwargs: None)
+
+    result = marketplace.uninstall_hub_mcp("amap")
+
+    assert result["removed"] is True
+    assert result["dir_pending"] is True
+
+
+def test_cleanup_hub_mcp_package_dir_removes_leftover(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(marketplace, "get_workspace_dir", lambda: tmp_path)
+    leftover = tmp_path / "mcp" / "mcp_hub" / "amap"
+    leftover.mkdir(parents=True)
+    (leftover / "manifest.json").write_text("{}", encoding="utf-8")
+
+    assert marketplace.cleanup_hub_mcp_package_dir("amap") is True
+    assert not leftover.exists()
+    assert marketplace.cleanup_hub_mcp_package_dir("amap") is True
+
+
 @pytest.mark.anyio
 async def test_mcp_market_search_forwards_keyword_to_hub(
     tmp_path: Path, monkeypatch

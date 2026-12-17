@@ -13,12 +13,12 @@ from uuid import uuid4
 import psutil
 from filelock import FileLock
 
-from jiuwenswarm.common import utils
+from jiuwenswarm.common import paths
 
 
 def _endpoint_path() -> Path:
     # This is machine-local IPC state, not user memory or shared profile data.
-    return utils.get_user_workspace_dir() / "run" / "memory-portal.json"
+    return paths.get_user_workspace_dir() / "run" / "memory-portal.json"
 
 
 def _read_record(path: Path) -> dict:

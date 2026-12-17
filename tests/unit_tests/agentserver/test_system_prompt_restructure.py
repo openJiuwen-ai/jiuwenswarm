@@ -1238,7 +1238,7 @@ def test_runtime_prompt_leaves_extension_package_query_to_the_builtin_skill(lang
 
 @pytest.mark.asyncio
 async def test_runtime_dynamic_sections_go_to_prompt_attachment_when_manager_available(tmp_path, monkeypatch):
-    monkeypatch.setattr(_utils_mod, "get_config_dir", lambda: tmp_path)
+    monkeypatch.setattr(swarm_paths, "get_config_dir", lambda: tmp_path)
     builder = SystemPromptBuilder(language="en")
     agent = _FakeAgent(builder)
     runtime_rail = RuntimePromptRail(language="en", channel="web")
@@ -1307,7 +1307,7 @@ async def test_runtime_setting_attachment_carries_current_external_user_timestam
     from jiuwenswarm.server.runtime.a2ui import integration as a2ui_integration
     from jiuwenswarm.server.runtime.agent_adapter.user_turn import UserTurn
 
-    monkeypatch.setattr(_utils_mod, "get_config_dir", lambda: tmp_path)
+    monkeypatch.setattr(swarm_paths, "get_config_dir", lambda: tmp_path)
     monkeypatch.setattr(
         a2ui_integration,
         "_get_runtime_a2ui_config",
@@ -1703,7 +1703,7 @@ async def test_cron_a4p_scope_is_injected_as_runtime_attachment(monkeypatch, cha
 
 @pytest.mark.asyncio
 async def test_child_runtime_rail_keeps_its_own_model_after_a_parent_switch(tmp_path, monkeypatch):
-    monkeypatch.setattr(_utils_mod, "get_config_dir", lambda: tmp_path)
+    monkeypatch.setattr(swarm_paths, "get_config_dir", lambda: tmp_path)
     parent = _FakeAgent(SystemPromptBuilder(language="en"))
     child = _FakeAgent(SystemPromptBuilder(language="en"))
     parent_rail = RuntimePromptRail(language="en", channel="web")
@@ -1739,7 +1739,7 @@ async def test_child_runtime_rail_keeps_its_own_model_after_a_parent_switch(tmp_
 
 @pytest.mark.asyncio
 async def test_runtime_attachment_request_mode_wins_over_localized_snapshot(tmp_path, monkeypatch):
-    monkeypatch.setattr(_utils_mod, "get_config_dir", lambda: tmp_path)
+    monkeypatch.setattr(swarm_paths, "get_config_dir", lambda: tmp_path)
     builder = SystemPromptBuilder(language="cn")
     agent = _FakeAgent(builder)
     runtime_rail = RuntimePromptRail(language="cn", channel="web")
@@ -1772,7 +1772,7 @@ async def test_runtime_attachment_request_mode_wins_over_localized_snapshot(tmp_
 
 @pytest.mark.asyncio
 async def test_runtime_attachment_tracks_request_mode_change(tmp_path, monkeypatch):
-    monkeypatch.setattr(_utils_mod, "get_config_dir", lambda: tmp_path)
+    monkeypatch.setattr(swarm_paths, "get_config_dir", lambda: tmp_path)
     builder = SystemPromptBuilder(language="en")
     agent = _FakeAgent(builder)
     runtime_rail = RuntimePromptRail(language="en", channel="web")
@@ -1964,7 +1964,7 @@ def test_sandbox_main_agent_registers_todo_without_conditional_write(profile):
 
 @pytest.mark.asyncio
 async def test_runtime_attachment_tracks_live_code_agent_mode(tmp_path, monkeypatch):
-    monkeypatch.setattr(_utils_mod, "get_config_dir", lambda: tmp_path)
+    monkeypatch.setattr(swarm_paths, "get_config_dir", lambda: tmp_path)
     runtime_state = tmp_path / "runtime_state" / "default.yaml"
     runtime_state.parent.mkdir(parents=True, exist_ok=True)
     runtime_state.write_text(
@@ -2529,7 +2529,7 @@ async def test_runtime_prompt_language_output_prefers_rail_language_over_runtime
         "model: test-model\nmode: team.plan\nlanguage: en\nchannel: tui\n",
         encoding="utf-8",
     )
-    monkeypatch.setattr(_utils_mod, "get_config_dir", lambda: config_dir)
+    monkeypatch.setattr(swarm_paths, "get_config_dir", lambda: config_dir)
 
     builder = SystemPromptBuilder(language="cn")
     agent = _FakeAgent(builder)

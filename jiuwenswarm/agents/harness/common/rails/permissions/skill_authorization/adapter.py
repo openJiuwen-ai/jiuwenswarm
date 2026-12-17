@@ -10,7 +10,7 @@ from agent_gateway.common.protocol_ids import is_valid_session_id
 from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.file_store import (
     FileSkillGrantStore,
 )
-from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 from jiuwenswarm.enterprise import is_enterprise
 
 logger = logging.getLogger(__name__)

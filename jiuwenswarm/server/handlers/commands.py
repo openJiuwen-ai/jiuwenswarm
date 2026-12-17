@@ -15,7 +15,8 @@ from agent_gateway.common.mode_matrix import deprecate_mode, is_team_mode
 from jiuwenswarm.common.config import get_config, get_default_models, get_mcp_servers
 from jiuwenswarm.common.model_config_validation import is_placeholder_api_base
 from jiuwenswarm.common.schema.agent import AgentResponse
-from jiuwenswarm.common.utils import get_config_file, mask_sensitive
+from jiuwenswarm.common.paths import get_config_file
+from jiuwenswarm.common.utils import mask_sensitive
 from jiuwenswarm.common.version import __version__
 from jiuwenswarm.runtime.request import resolve_agent_request_mode, resolve_request_project_dir
 from jiuwenswarm.server.context import RequestContext

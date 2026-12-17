@@ -88,7 +88,9 @@ _DEFAULT_USER = "__default__"
 _DEFAULT_SCOPE = "__default__"
 _DEFAULT_PROJECT = "default"
 _LOCAL_MEMORY_CONNECT_LOCK = Lock()
-_DOCUMENT_TOOLS = {"agent_memory_read_md_file", "agent_memory_edit_md_file"}
+_DOCUMENT_TOOLS = {
+    "agent_memory_read_md_file", "agent_memory_edit_md_file", "agent_memory_delete_md_file",
+}
 _PROJECT_TOOLS = _DOCUMENT_TOOLS | {
     "agent_memory_search", "agent_memory_conclude", "agent_memory_video_submit",
 }
@@ -270,7 +272,7 @@ def get_jiuwen_memory_scope(config: dict[str, Any] | None = None) -> dict[str, s
 
 def _session_import_binding(config: dict[str, Any]) -> dict[str, Any] | None:
     """Bind the current user's sessions tree before any individual upload exists."""
-    from jiuwenswarm.common.utils import get_agent_sessions_dir
+    from jiuwenswarm.common.paths import get_agent_sessions_dir
 
     try:
         root = get_agent_sessions_dir().expanduser().resolve()
@@ -417,7 +419,7 @@ def _inject_sdk_creds_and_root(
         if isinstance(md_default, dict):
             params = md_default.get("params")
             if isinstance(params, dict) and not params.get("root"):
-                from jiuwenswarm.common.utils import get_agent_workspace_dir
+                from jiuwenswarm.common.paths import get_agent_workspace_dir
 
                 # 租户感知 agent 工作空间（未绑定= 默认租户根）；老平铺
                 # <数据根>/agent/workspace 由 _archive_stock_memory_template 识别归档。
@@ -462,7 +464,11 @@ def _archive_stock_memory_template(markdown_root: str) -> None:
     """Retire only an unchanged bootstrap template before starting the SDK watcher."""
     from openjiuwen.harness.workspace.workspace import Workspace
 
-    from jiuwenswarm.common.utils import _find_package_root, get_agent_workspace_dir, get_user_workspace_dir
+    from jiuwenswarm.common.paths import (
+        find_package_root,
+        get_agent_workspace_dir,
+        get_user_workspace_dir,
+    )
 
     try:
         root = Path(markdown_root).expanduser().resolve()
@@ -475,7 +481,7 @@ def _archive_stock_memory_template(markdown_root: str) -> None:
             return
 
         templates = set()
-        package_root = _find_package_root()
+        package_root = find_package_root()
         if package_root is not None:
             for language in ("ZH", "EN"):
                 template = package_root / "resources/agent/workspace/memory" / f"MEMORY_{language}.md"
@@ -919,7 +925,7 @@ def memory_portal_options(config: dict[str, Any] | None) -> dict[str, Any]:
 
 def memory_portal_configuration(config: dict[str, Any]) -> str:
     """Match connection settings independently of the Portal visibility switch."""
-    from jiuwenswarm.common.utils import get_user_workspace_dir
+    from jiuwenswarm.common.paths import get_user_workspace_dir
 
     payload = {
         "home": str(get_user_workspace_dir()),

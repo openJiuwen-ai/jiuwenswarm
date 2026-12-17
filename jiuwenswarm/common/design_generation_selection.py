@@ -21,7 +21,7 @@ from typing import Iterator
 from jiuwenswarm.common.config import config_write_lock, dump_yaml_round_trip, load_yaml_round_trip
 from jiuwenswarm.common.multimodal_models import MultimodalError, valid_model_id
 from jiuwenswarm.common.multimodal_store import MultimodalStore
-from jiuwenswarm.common.utils import get_config_file
+from jiuwenswarm.common.paths import get_config_file
 
 DESIGN_GENERATION_SLOTS = ("video_gen", "visual_gen")
 # Protocols whose payload Design can call, including reference images.

@@ -32,7 +32,7 @@ from pathlib import Path
 from types import FrameType, TracebackType
 from typing import TextIO
 
-from jiuwenswarm.common.utils import get_logs_dir
+from jiuwenswarm.common.paths import get_logs_dir
 
 logger = logging.getLogger(__name__)
 

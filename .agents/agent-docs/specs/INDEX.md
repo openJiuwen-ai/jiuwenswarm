@@ -156,6 +156,7 @@ generated: true
 | [S_01_multimodal-tool-loading](jiuwenswarm/server/runtime/agent_adapter/S_01_multimodal-tool-loading.md) | S | Work / Code 多模态工具加载契约 | 待确认 | — |
 | [S_01_tool-discovery-language](jiuwenswarm/agents/harness/common/tools/S_01_tool-discovery-language.md) | S | 渐进式工具发现语言与原始执行契约 | MengHan18 | — |
 | [S_02_web-retrieval](jiuwenswarm/server/runtime/agent_adapter/S_02_web-retrieval.md) | S | SDK Web 检索接入与免费来源配置 | ShowHsiang | — |
+| [S_04_taxonomy-build-budget](jiuwenswarm/server/runtime/skill/S_04_taxonomy-build-budget.md) | S | 共享分类索引构建条件 | lin-xiaoyu | — |
 
 <a id="module-jiuwenswarm-agents-harness-ptc"></a>
 
@@ -519,6 +520,7 @@ generated: true
 | [S_01_builtin-catalog](jiuwenswarm/server/runtime/skill/builtin-catalog.md) | S | 内置能力目录规约 | kdgmpw | — |
 | [S_02_skill-batch-uninstall](jiuwenswarm/server/runtime/skill/S_02_skill-batch-uninstall.md) | S | 技能批量卸载规约 | william9200000 | — |
 | [S_03_skill-list-page](jiuwenswarm/server/runtime/skill/S_03_skill-list-page.md) | S | 技能列表分页查询规约 | william9200000 | — |
+| [S_04_taxonomy-build-budget](jiuwenswarm/server/runtime/skill/S_04_taxonomy-build-budget.md) | S | 共享分类索引构建条件 | lin-xiaoyu | — |
 
 <a id="module-jiuwenswarm-server-supervisor"></a>
 

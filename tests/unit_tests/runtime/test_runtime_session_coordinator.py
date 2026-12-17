@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+from collections.abc import AsyncIterator
 from contextlib import aclosing
 
 import pytest
@@ -55,6 +56,33 @@ def test_registry_commits_lifecycle_before_mutating_memory() -> None:
     with pytest.raises(OSError, match="unavailable"):
         registry.register(other)
     assert registry.get("other") is None
+
+
+def test_team_resume_preserves_parked_state_on_commit_failure() -> None:
+    registry = SessionExecutionRegistry()
+    owner = SessionExecutionHandle(
+        execution_id="owner", session_id="session", request_id="first",
+        generation=1, work_kind=SessionWorkKind.TEAM_REQUEST,
+        team=TeamExecutionDetails(waiter_kind=TeamWaiterKind.PERSISTENT),
+    )
+    registry.register(owner)
+    registry.mark_running(owner)
+    registry.mark_waiting_for_input(owner)
+
+    def reject(_snapshot) -> None:
+        raise OSError("state store unavailable")
+
+    registry.set_before_change(reject)
+    with pytest.raises(OSError, match="unavailable"):
+        registry.resume_waiting_for_input(owner)
+    assert owner.state is SessionExecutionState.WAITING_FOR_INPUT
+
+    commits = []
+    registry.set_before_change(commits.append)
+    registry.resume_waiting_for_input(owner)
+    registry.resume_waiting_for_input(owner)
+    assert [item.state for item in commits] == [SessionExecutionState.RUNNING]
+    assert owner.state is SessionExecutionState.RUNNING
 
 
 async def _register(
@@ -526,6 +554,45 @@ async def test_stream_early_close_cancels_producer_and_waits_for_exit() -> None:
     assert snapshot is not None
     assert snapshot.executions[-1].state is SessionExecutionState.CANCELLED
     await coordinator.close()
+
+
+@pytest.mark.asyncio
+async def test_cancel_timeout_logs_nested_stream_wait(caplog: pytest.LogCaptureFixture) -> None:
+    coordinator = RuntimeSessionCoordinator(cancel_timeout=0.01)
+    await _register(coordinator)
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def wait_for_backend() -> None:
+        started.set()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            await release.wait()
+
+    async def stream() -> AsyncIterator[str]:
+        await wait_for_backend()
+        yield "private response"
+
+    async def consume() -> None:
+        async for _ in coordinator.run_stream("session-a", "first", SessionWorkKind.CHAT_STREAM, stream):
+            pass
+
+    task = asyncio.create_task(consume())
+    try:
+        await asyncio.wait_for(started.wait(), timeout=3)
+        result = await coordinator.cancel_execution("session-a")
+        assert len(result.timed_out) == 1
+        message = next(record.message for record in caplog.records if "await_chain=" in record.message)
+        assert "request_id=first" in message
+        assert "await_chain=coordinator.py:" in message
+        assert ":produce -> " in message
+        assert ":wait_for_backend" in message
+        assert "private response" not in message
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+        await coordinator.close()
 
 
 @pytest.mark.asyncio

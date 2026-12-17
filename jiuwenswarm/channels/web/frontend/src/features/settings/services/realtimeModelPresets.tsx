@@ -31,3 +31,8 @@ export function realtimeConnection(initial: Partial<MultimodalConnection> = {}):
   return { provider, protocol: 'realtime', api_base: text('api_base', preset.api_base),
     model_name: text('model_name', preset.model_name), voice: text('voice', preset.voice), api_key: text('api_key', '') };
 }
+
+/** Doubao 1.2.6.1 accepts realtime audio but does not support image understanding. */
+export function realtimeSupportsImageInput(connection: Partial<MultimodalConnection>): boolean {
+  return !(realtimeProvider(connection.provider) === 'doubao' && connection.model_name?.trim() === '1.2.6.1');
+}

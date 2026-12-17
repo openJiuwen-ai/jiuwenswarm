@@ -1662,6 +1662,35 @@ test('late snapshots cannot overwrite the newly selected Team', async () => {
   );
 });
 
+test('periodic refresh keeps the empty organization message mounted until an organization is bound', async (t) => {
+  const interval = t.mock.method(globalThis, 'setInterval', () => undefined);
+  const emptySnapshot = { organization: null, tasks: [] };
+  let resolveSnapshot;
+  await withOrganizationPanel(
+    (method) => {
+      if (method === 'team.list') return ownerList;
+      if (method === 'agent_groups.list') return { agentGroups: [] };
+      return new Promise((resolve) => { resolveSnapshot = resolve; });
+    },
+    async ({ calls }) => {
+      const refresh = interval.mock.calls.findLast(({ arguments: args }) => args[1] === 10_000).arguments[0];
+      const emptyMessage = () => document.querySelector('[data-testid="team-area-org-info-empty"]');
+      await act(async () => resolveSnapshot(emptySnapshot));
+      const initial = emptyMessage();
+      assert.ok(initial);
+      await act(async () => refresh());
+      assert.equal(calls.filter(call => call.method === 'org.snapshot').length, 2);
+      assert.ok(emptyMessage() === initial, 'Keep the empty message visible while polling');
+      await act(async () => resolveSnapshot(emptySnapshot));
+      assert.ok(emptyMessage() === initial, 'An empty response should preserve the same message');
+      await act(async () => refresh());
+      await act(async () => resolveSnapshot(boundSnapshot));
+      assert.ok(!emptyMessage());
+      assert.ok(document.querySelector('[data-testid="team-area-org-info-details"]'));
+    },
+  );
+});
+
 test('periodic refresh is deduplicated while pending and timers are removed when disabled', async () => {
   const originalInterval = globalThis.setInterval;
   const originalClearInterval = globalThis.clearInterval;
@@ -1701,6 +1730,31 @@ test('periodic refresh is deduplicated while pending and timers are removed when
     globalThis.clearInterval = originalClearInterval;
   }
 });
+
+for (const persistent of [false, true]) {
+  test(`organization snapshot timeout retries once, persistent=${persistent}`, async () => {
+    let attempts = 0;
+    await withOrganizationPanel(
+      (method) => {
+        if (method === 'team.list') return ownerList;
+        if (method !== 'org.snapshot') return { agentGroups: [] };
+        attempts += 1;
+        if (attempts === 1 || persistent) throw Object.assign(new Error('timeout'), { code: 'REQUEST_TIMEOUT' });
+        return boundSnapshot;
+      },
+      async () => {
+        assert.equal(attempts, 2);
+        const error = document.querySelector('[data-testid="team-area-org-info-error"]');
+        if (persistent) {
+          assert.equal(error?.textContent, 'timeout');
+        } else {
+          assert.equal(error, null);
+          assert.ok(document.querySelector('[data-testid="team-area-org-info-org-name"]'));
+        }
+      },
+    );
+  });
+}
 
 test('periodic refresh after an error keeps the error banner visible until retry succeeds', async () => {
   const originalInterval = globalThis.setInterval;

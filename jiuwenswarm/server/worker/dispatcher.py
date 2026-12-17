@@ -233,6 +233,7 @@ class WorkerDispatcher:
                     owner_instance=owner_instance,
                     state=snapshot.state.value,
                     reason=snapshot.error or "",
+                    wait_kind=snapshot.wait_kind.value if snapshot.wait_kind else None,
                     channel_id=snapshot.channel_id,
                     owner_pid=owner_pid,
                     owner_identity=owner_identity,

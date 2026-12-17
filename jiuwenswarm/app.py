@@ -27,11 +27,11 @@ from jiuwenswarm.common.system_plugin_recovery import (
     begin_system_plugin_recovery_session,
 )
 from jiuwenswarm.common.paths import get_gateway_config_dir
+from jiuwenswarm.common.paths import get_env_file
 from jiuwenswarm.common.utils import (
     apply_free_search_runtime_defaults,
     cleanup_stale_openjiuwen_descs,
     ensure_gateway_config,
-    get_env_file,
     prepare_local_gateway_config,
     prepare_runtime_workspace,
 )

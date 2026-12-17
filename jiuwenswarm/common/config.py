@@ -43,11 +43,11 @@ from jiuwenswarm.common.model_config_validation import (
 from jiuwenswarm.common.observability_config import migrate_legacy_observability_config
 from jiuwenswarm.common.security.base_crypto import get_crypto_provider
 from jiuwenswarm.common.runtime_model_config import apply_runtime_model_config
-from jiuwenswarm.common.utils import (
+from jiuwenswarm.common.paths import (
     get_config_dir,
     get_config_file,
-    refresh_external_cli_state_sidecar,
 )
+from jiuwenswarm.common.utils import refresh_external_cli_state_sidecar
 
 logger = logging.getLogger(__name__)
 
@@ -84,7 +84,7 @@ EXTERNAL_TRANSPORT_CONFIG_PATH = ("modes", "team", "jiuwen_team", "external_tran
 _BUILTIN_EXTERNAL_CLI_AGENTS = ("claude", "codex")
 # Keep progressive tool search enabled by default for existing user workspaces
 # whose config.yaml predates this switch.
-DEFAULT_PROGRESSIVE_TOOL_ENABLED = False
+DEFAULT_PROGRESSIVE_TOOL_ENABLED = True
 # Opt-in gate for the tool_search retrieval layer: the layer mounts only when
 # progressive_tool_enabled (AbilityManager deferred assignment) and this switch
 # are both true.
@@ -4338,8 +4338,6 @@ def _has_pre_profile_skill_binding(symphony: dict[str, Any]) -> bool:
         return False
     try:
         workspace = paths.get_user_workspace_dir()
-        if paths.get_profile_data_dir() == workspace:
-            return False
         root = Path(os.path.expandvars(override)).expanduser() if override else paths.get_symphony_dir() / "runtime"
         marker = root / "runtime.json"
         if marker.is_symlink() or not marker.is_file():

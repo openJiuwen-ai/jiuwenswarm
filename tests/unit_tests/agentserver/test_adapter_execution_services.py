@@ -412,6 +412,7 @@ async def test_sdk_stop_failure_retains_model_lease_until_stop_succeeds():
 
     child = object.__new__(JiuWenSwarmDeepAdapter)
     child._is_session_scoped_adapter = True
+    child._idle_eviction_task = None
     child._parent_session_id = "stop-barrier"
     child._cleanup_evolution_background_tasks = AsyncMock()
     child.release_subagent_runtime_for_session = AsyncMock()

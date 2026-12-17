@@ -535,6 +535,92 @@ class TestHandleMcpUninstall:
         assert payload["item"]["removed"] is True
 
     @pytest.mark.anyio
+    async def test_uninstall_clears_leftover_package_dir_after_teardown(self) -> None:
+        server = SimpleNamespace()
+        discarded: list[str] = []
+
+        class _AM:
+            async def apply_mcp_change(self, _name, _action):
+                return True
+
+            def clear_mcp_credentials(self, _name):
+                pass
+
+            async def refresh_skill_rails(self):
+                pass
+
+        async def _discard(name):
+            discarded.append(name)
+
+        server._agent_manager = _AM()
+        ws = _FakeWS()
+        with patch(
+            "jiuwenswarm.server.runtime.mcp.marketplace.uninstall_hub_mcp",
+            return_value={
+                "id": "asset-uuid", "name": "hub-mcp", "removed": True,
+                "dir_pending": True,
+            },
+        ), patch(
+            "jiuwenswarm.common.mcp_config.discard_probed_mcp", _discard,
+        ), patch(
+            "jiuwenswarm.server.runtime.mcp.marketplace.cleanup_hub_mcp_package_dir",
+            return_value=True,
+        ):
+            await _call(server, "handle_mcp_uninstall", ws,
+                _make_request(
+                    req_method=ReqMethod.MCP_UNINSTALL, params={"id": "asset-uuid"}
+                ),
+                asyncio.Lock(),
+            )
+
+        payload = _extract_payload(json.loads(ws.sent[0]))
+        assert payload["applied"] is True
+        assert "dir_pending" not in payload["item"]
+        assert discarded == ["hub-mcp"]
+
+    @pytest.mark.anyio
+    async def test_uninstall_reports_package_dir_still_in_use(self) -> None:
+        server = SimpleNamespace()
+
+        class _AM:
+            async def apply_mcp_change(self, _name, _action):
+                return True
+
+            def clear_mcp_credentials(self, _name):
+                pass
+
+            async def refresh_skill_rails(self):
+                pass
+
+        async def _discard(_name):
+            pass
+
+        server._agent_manager = _AM()
+        ws = _FakeWS()
+        with patch(
+            "jiuwenswarm.server.runtime.mcp.marketplace.uninstall_hub_mcp",
+            return_value={
+                "id": "asset-uuid", "name": "hub-mcp", "removed": True,
+                "dir_pending": True,
+            },
+        ), patch(
+            "jiuwenswarm.common.mcp_config.discard_probed_mcp", _discard,
+        ), patch(
+            "jiuwenswarm.server.runtime.mcp.marketplace.cleanup_hub_mcp_package_dir",
+            return_value=False,
+        ):
+            await _call(server, "handle_mcp_uninstall", ws,
+                _make_request(
+                    req_method=ReqMethod.MCP_UNINSTALL, params={"id": "asset-uuid"}
+                ),
+                asyncio.Lock(),
+            )
+
+        payload = _extract_payload(json.loads(ws.sent[0]))
+        assert payload["applied"] is False
+        assert "still in use" in payload["error"]
+
+    @pytest.mark.anyio
     async def test_uninstall_applies_runtime_removal_clears_credentials_and_refreshes_skills(
         self,
     ) -> None:
@@ -894,6 +980,30 @@ class TestHandleMcpConnect:
         assert payload["code"] == "MCP_AUTH_REJECTED"
         assert payload["error"] == "Authentication rejected by the server; check the token"
         assert rolled_back == [("qcc", {"wipe_credentials": True})]
+
+    @pytest.mark.anyio
+    async def test_connect_missing_mcp_error_keeps_bare_message(self) -> None:
+        """str(KeyError) adds a quote layer; the payload must carry the bare
+        message so the frontend's `^mcp .* not found` mapping matches (#8103)."""
+        server = SimpleNamespace()
+
+        class _AM:
+            async def probe_mcp_live_connection(self_inner, name):
+                return True, ""
+
+        server._agent_manager = _AM()
+        server._mask_sensitive_fields = lambda item: item
+        ws = _FakeWS()
+        request = _make_request(req_method=ReqMethod.MCP_CONNECT, params={"name": "gone"})
+        with patch(
+            "jiuwenswarm.server.runtime.mcp.registry.connect_mcp",
+            side_effect=KeyError("mcp 'gone' not found"),
+        ):
+            await _call(server, "handle_mcp_connect", ws, request, asyncio.Lock())
+        payload = _extract_payload(json.loads(ws.sent[0]))
+        assert payload["type"] == "connect_failed"
+        assert payload["code"] == "MCP_NOT_FOUND"
+        assert payload["error"] == "mcp 'gone' not found"
 
     @pytest.mark.anyio
     async def test_connect_remote_reachable_proceeds_to_connected(self) -> None:

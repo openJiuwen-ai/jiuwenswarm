@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlparse
@@ -706,6 +707,66 @@ PROBE_CONNECT_FAILED = "MCP_CONNECT_FAILED"
 _HTTP_ERROR_RE = re.compile(r"^http (\d{3}) from server")
 _MISSING_COMMAND_RE = re.compile(r"^command '([^']+)' not found on PATH")
 
+# Runner reasons embed the server config; drop config-style assignments
+# ('timeout_s': 30000) before reading "timeout" as a failure signal.
+_CONFIG_TIMEOUT_RE = re.compile(
+    r"['\"]?timeout(?:_s|_ms)?['\"]?\s*[:=]\s*['\"]?[\d.]+['\"]?"
+)
+
+# Windows app-execution aliases are 0-byte stubs under
+# %LOCALAPPDATA%\Microsoft\WindowsApps: which() resolves them, spawn exits 9009.
+_WINDOWS_APP_ALIAS_DIR = os.path.join("Microsoft", "WindowsApps")
+
+
+def _is_windows_app_alias(path: str) -> bool:
+    """True when ``path`` lives under the Windows apps alias directory."""
+    if os.name != "nt":
+        return False
+    local = os.environ.get("LOCALAPPDATA", "")
+    if not local:
+        return False
+    root = os.path.normcase(os.path.join(local, _WINDOWS_APP_ALIAS_DIR)) + os.sep
+    return os.path.normcase(os.path.abspath(path)).startswith(root)
+
+
+def _windows_alias_runs(command: str) -> bool:
+    """Whether an app-alias launcher resolves.
+
+    Only a definitive dead signal counts (spawn OSError or exit code 9009);
+    other exit codes and timeouts keep the probe on its normal path.
+    """
+    try:
+        completed = subprocess.run(
+            [command, "--version"],
+            capture_output=True,
+            timeout=5,
+        )
+    except subprocess.TimeoutExpired:
+        return True
+    except OSError:
+        return False
+    return completed.returncode != 9009
+
+
+def stdio_command_missing_reason(command: str) -> str | None:
+    """Why a stdio launch command is unusable, or ``None`` when it is.
+
+    Covers a command missing from PATH and a Windows app alias that never
+    runs; both map to the same ``MCP_COMMAND_NOT_FOUND`` reason shape.
+    """
+    cmd = str(command or "").strip()
+    if not cmd:
+        return None
+    resolved = shutil.which(cmd)
+    if not resolved:
+        return f"command '{cmd}' not found on PATH (install it or add to PATH)"
+    if _is_windows_app_alias(resolved) and not _windows_alias_runs(cmd):
+        return (
+            f"command '{cmd}' not found on PATH "
+            f"(Windows app alias does not resolve; install it or add to PATH)"
+        )
+    return None
+
 
 def classify_probe_failure(reason: str) -> dict[str, str]:
     """Map a raw probe reason to a user-facing code/message plus safe params.
@@ -727,7 +788,8 @@ def classify_probe_failure(reason: str) -> dict[str, str]:
             "status": http_match.group(1),
             "error": f"Server returned HTTP {http_match.group(1)}",
         }
-    if "timeout" in low or "timed out" in low or "stalled >" in low:
+    timeout_text = _CONFIG_TIMEOUT_RE.sub("", low)
+    if "timeout" in timeout_text or "timed out" in timeout_text or "stalled >" in timeout_text:
         return {"code": PROBE_TIMEOUT, "error": "Connect timed out; check the server"}
     if raw.startswith("unreachable"):
         return {
@@ -926,12 +988,12 @@ async def probe_mcp_live_connection(name: str) -> tuple[bool, str]:
     # stdio: command must be on PATH (npx/uvx/node), else SDK spawn raises
     # OSError swallowed by connect() into a vague failure. Fail fast here.
     if str(cfg.client_type).strip().lower() == "stdio":
-        cmd = str((cfg.params or {}).get("command", "")).strip()
-        if cmd and not shutil.which(cmd):
-            return False, (
-                f"command '{cmd}' not found on PATH "
-                f"(install it or add to PATH)"
-            )
+        missing = await asyncio.to_thread(
+            stdio_command_missing_reason,
+            str((cfg.params or {}).get("command", "")),
+        )
+        if missing:
+            return False, missing
     # remote: HTTP reachability (host down / DNS failure) — stdio skips.
     try:
         reachable, reason = await preflight_mcp_server_reachable(cfg)
@@ -1142,4 +1204,5 @@ __all__ = [
     "prewarm_connected_mcps",
     "resolve_managed_mcp_url",
     "resolve_node_package_runner",
+    "stdio_command_missing_reason",
 ]

@@ -17,7 +17,7 @@ files:
   - jiuwenswarm/server/worker/gateway_bridge.py
   - jiuwenswarm/server/front/router.py
 created: 2026-12-08
-updated: 2026-12-08
+updated: 2026-12-16
 design-id: D-20261207-1057-session-execution-state-boundaries
 related: [F_20261207_1601_session_state_demolition]
 ---
@@ -28,7 +28,7 @@ related: [F_20261207_1601_session_state_demolition]
 | --- | --- |
 | 类型 | spec |
 | 关联模块 | `jiuwenswarm/server`、`jiuwenswarm/server/runtime/session`、`jiuwenswarm/server/worker`、`jiuwenswarm/server/supervisor`、`jiuwenswarm/channels/web/frontend` |
-| 最近一次修订日期 | 2026-12-08 |
+| 最近一次修订日期 | 2026-12-16 |
 | 关联 feature | [F_20261207_1601_session_state_demolition](../../../features/F_20261207_1601_session_state_demolition.md) |
 | 关联设计 | [D-20261207-1057](../../designs/active/D-20261207-1057-session-execution-state-boundaries/design.md) |
 
@@ -45,12 +45,17 @@ related: [F_20261207_1601_session_state_demolition]
 
 ## 2. 状态集合与聚合规则（M0 冻结）
 
-事实状态集合：忙碌 = `accepted` / `queued` / `running` /
-`waiting_for_control`；非终态未完结 = 忙碌 ∪ `waiting_for_input` / `paused`；
-终态 = `claimed` / `succeeded` / `failed` / `cancelled` / `interrupted`。
+忙碌事实包括 `accepted`、`queued`、`running` 和未明确让出处理权的 `waiting_for_control`。
+`waiting_for_input`、`paused` 和仅等待用户的控制执行为空闲且未完结。
+终态为 `claimed`、`succeeded`、`failed`、`cancelled`、`interrupted`。
+
+2026-12-16 增补：单 Agent 对话流（含流式回答）实际挂起且所有待答项均为明确的计划审批时，
+保留 `waiting_for_control`、控制 ID 和取消能力，执行事实提交 `wait_kind=user_input`。
+出卡时仍在执行则保持忙碌。其他控制等待、混合等待及无此字段的旧记录沿用忙碌语义。
+恢复运行或结束时清除等待类型。快照读取已提交版本，正常提交和故障对账使用相同的聚合规则。
 
 `is_processing = 任一事实处于忙碌状态`；`has_unfinished = 任一事实非终态`。
-重复提交同状态同原因不增 revision；终态不可改写；非当前 owner 写入被
+重复提交同状态、同原因、同等待类型不增 revision；终态不可改写；非当前 owner 写入被
 `retired_owners` 围栏拒绝（`StaleExecutionOwnerError`）。`claimed` 仅表示
 受理已被运行时事实取代，不是会话忙碌信号。
 

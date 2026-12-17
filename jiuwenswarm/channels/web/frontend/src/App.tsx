@@ -266,7 +266,7 @@ import {
 } from './features/a2ui/actionBridge';
 import { setMcpAppMessageHandler } from './features/mcpApps/mcpAppContext';
 import { executeDesktopSave } from './utils/desktopSave';
-import { restoreSessionEquipment } from './utils/enabledExtensions';
+import { restoreSessionEquipment, shouldApplyEquipmentSnapshot } from './utils/enabledExtensions';
 import { generateUuidV4 } from './utils/uuid';
 import { ApplicationPluginOutlet } from './applicationPlugins/ApplicationPluginOutlet';
 import { enabledApplicationPlugins } from './applicationPlugins/manifest';
@@ -2366,6 +2366,9 @@ function AppContent({
     const ownerStateRevision = organizationOwnerStateRevision(targetSessionId);
     const initialRuntime = useChatStore.getState().getRuntime(targetSessionId);
     const snapshotTurnRevision = initialRuntime?.turnRevision ?? 0;
+    // A metadata read can be served before the turn's equipment persist; keep
+    // the turn state at request time so a late response stays recognizable.
+    const snapshotTurnInFlight = initialRuntime?.isProcessing === true;
     const queueSnapshot = useChatStore.getState().beginQueuedSessionMessageSnapshot(targetSessionId);
     let requestEpoch = browserClientCapabilities.getEpoch();
     try {
@@ -2453,7 +2456,21 @@ function AppContent({
         stale_pause: stalePause,
       }));
       if (session.session_equipment && typeof session.session_equipment === 'object') {
-        restoreSessionEquipment(targetSessionId, session.session_equipment);
+        // This read can precede the equipment persist of a turn that just
+        // started (the first message of a conversation created from the
+        // connector market); see shouldApplyEquipmentSnapshot.
+        const localExtensionsHydrated =
+          useSessionStore.getState().getRuntime(targetSessionId)?.extensionsHydrated === true;
+        const turnInFlight = session.is_processing === true
+          || useChatStore.getState().getRuntime(targetSessionId)?.isProcessing === true;
+        if (shouldApplyEquipmentSnapshot({
+          turnInFlight,
+          turnInFlightAtRequest: snapshotTurnInFlight,
+          turnStartedSinceRequest: !snapshotMatchesCurrentTurn,
+          extensionsHydrated: localExtensionsHydrated,
+        })) {
+          restoreSessionEquipment(targetSessionId, session.session_equipment);
+        }
       }
       if (sessionIdRef.current === targetSessionId) {
         setMissingSessionId((current) => (current === targetSessionId ? null : current));

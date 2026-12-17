@@ -39,7 +39,7 @@ UPLOAD_ROOT_NAME = "asset_uploads"
 
 def _staging_base() -> Path:
     # 延迟导入：单测以 monkeypatch 替换 get_workspace_dir 隔离临时目录。
-    from jiuwenswarm.common.utils import get_workspace_dir
+    from jiuwenswarm.common.paths import get_workspace_dir
 
     return get_workspace_dir() / "temp"
 
