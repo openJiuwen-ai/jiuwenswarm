@@ -29,6 +29,9 @@ from openjiuwen.core.foundation.tool import LocalFunction, Tool, ToolCard
 
 from jiuwenswarm.server.runtime.session.history_io import run_history_io
 
+from jiuwenswarm.agents.harness.common.tools.tool_result_contract import (
+    build_non_retryable_tool_result,
+)
 from jiuwenswarm.common.host_services import send_runtime_push
 from jiuwenswarm.common.i18n import t
 
@@ -169,6 +172,58 @@ def _partition_sent_files(
         new_paths.append(path)
         seen[key] = digest
     return new_paths, skipped
+
+
+def _format_skipped_file_links(
+    skipped_files: list[str],
+    envelope: _SendFileRuntimeEnvelope,
+) -> tuple[list[str], bool]:
+    """Best-effort download links for files already delivered in this session.
+
+    A user who reports "I did not receive the file" must still get something
+    clickable even when the duplicate guard blocks a second push. A file
+    without a link falls back to its raw path. Returns the formatted lines
+    plus whether at least one link was built. Run via ``asyncio.to_thread``.
+    """
+    lines: list[str] = []
+    any_link = False
+    from jiuwenswarm.enterprise import is_enterprise
+
+    for path in skipped_files:
+        name = os.path.basename(path)
+        url = ""
+        try:
+            if is_enterprise():
+                from jiuwenswarm.agents.harness.common.tools.obs_file_delivery import (
+                    build_object_file_download_info,
+                )
+
+                info = build_object_file_download_info(
+                    Path(path),
+                    envelope.session_id,
+                    envelope.user_id,
+                    metadata=envelope.metadata,
+                )
+            else:
+                from jiuwenswarm.common.file_download_token import (
+                    build_file_download_info,
+                )
+
+                info = build_file_download_info(
+                    path,
+                    name,
+                    envelope.session_id,
+                    user_id=envelope.user_id,
+                )
+            url = str(info.get("download_url") or "").strip()
+        except Exception as exc:  # noqa: BLE001 - a missing link must not fail the tool
+            logger.warning(
+                "[SendFileToolkit] build download link failed: %s (%s)", path, exc
+            )
+        if url:
+            any_link = True
+        lines.append(f"  - {name}: {url}" if url else f"  - {path}")
+    return lines, any_link
 
 
 def _mark_files_sent(session_id: str, paths: list[str]) -> None:
@@ -422,6 +477,7 @@ class SendFileToolkit:
         self,
         abs_file_path_list: list[str] | str,
         target_channels: list[str] | str | None = None,
+        force: bool = False,
         **_ignored: Any,
     ) -> str:
         """Send files to user.
@@ -434,6 +490,9 @@ class SendFileToolkit:
                 Gateway auto-routes the file to all channels joined to the
                 session (team mode). When provided, the file is delivered
                 only to the specified targets.
+            force: Bypass the session-level duplicate guard. Set this only
+                when the user explicitly says they did not receive the file
+                and asks to resend it.
 
         Returns:
             Success message or error description.
@@ -457,6 +516,7 @@ class SendFileToolkit:
                 envelope,
                 abs_file_path_list=abs_file_path_list,
                 target_channels=target_channels,
+                force=force,
             )
         except Exception as error:
             session_id = (
@@ -515,6 +575,7 @@ class SendFileToolkit:
         *,
         abs_file_path_list: Any,
         target_channels: Any,
+        force: bool = False,
     ) -> str:
         target_channel_list = SendFileToolkit._normalize_target_channels(
             target_channels
@@ -583,15 +644,23 @@ class SendFileToolkit:
                 authorized_delivered_paths.add(normalized_path)
 
         if not valid_files:
-            msg_parts = [self._t("tools.send_file.all_missing")]
-            for mf in missing_files:
-                msg_parts.append(f"  - {mf}")
-            return "\n".join(msg_parts)
+            error = self._t("tools.send_file.all_missing") + ": " + ", ".join(
+                missing_files
+            )
+            return build_non_retryable_tool_result(error, "read_file")
 
-        valid_files, skipped_files = _partition_sent_files(
-            envelope.session_id,
-            valid_files,
-        )
+        if force:
+            skipped_files: list[str] = []
+            logger.info(
+                "[SendFileToolkit] force resend requested session_id=%s files=%d",
+                envelope.session_id,
+                len(valid_files),
+            )
+        else:
+            valid_files, skipped_files = _partition_sent_files(
+                envelope.session_id,
+                valid_files,
+            )
         if not valid_files:
             logger.info(
                 "[SendFileToolkit] skip duplicate send session_id=%s skipped=%s missing=%s",
@@ -601,9 +670,18 @@ class SendFileToolkit:
             )
             msg_parts: list[str] = []
             if skipped_files:
-                msg_parts.append(self._t("tools.send_file.duplicate_skipped"))
-                for sf in skipped_files:
-                    msg_parts.append(f"  - {sf}")
+                link_lines, has_links = await asyncio.to_thread(
+                    _format_skipped_file_links, skipped_files, envelope
+                )
+                if has_links:
+                    msg_parts.append(
+                        self._t("tools.send_file.duplicate_skipped_links")
+                    )
+                    msg_parts.extend(link_lines)
+                else:
+                    msg_parts.append(self._t("tools.send_file.duplicate_skipped"))
+                    for sf in skipped_files:
+                        msg_parts.append(f"  - {sf}")
             if missing_files:
                 msg_parts.append(self._t("tools.send_file.missing"))
                 for mf in missing_files:
@@ -969,6 +1047,18 @@ class SendFileToolkit:
                                 " Use the user's member_name for targeted Feishu delivery."
                                 if language == "en"
                                 else "渠道 ID（如 web）或准确的人类席位名。定向发给飞书用户时用其 member_name。"
+                            ),
+                        },
+                        "force": {
+                            "type": "boolean",
+                            "description": (
+                                "Optional: set true only when the user explicitly says they"
+                                " did not receive the file and asks to resend it; bypasses"
+                                " the session-level duplicate guard. Do not set it for an"
+                                " ordinary first delivery."
+                                if language == "en"
+                                else "可选：用户明确表示没有收到文件并要求重新发送时设为 true，"
+                                "跳过本会话的重复发送保护。普通首次发送不要设置。"
                             ),
                         },
                     },
