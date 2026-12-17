@@ -12,9 +12,11 @@ files:
 - jiuwenswarm/server/runtime/agent_adapter/interface.py
 - jiuwenswarm/server/runtime/agent_manager.py
 - jiuwenswarm/agents/harness/minimal/attachments.py
+- jiuwenswarm/server/runtime/agent_adapter/user_message_xml.py
 - jiuwenswarm/agents/harness/minimal/spec.py
 - jiuwenswarm/agents/harness/minimal/prompt.py
 - tests/unit_tests/agentserver/test_minimal_runtime.py
+- tests/unit_tests/server/test_user_message_xml.py
 - tests/unit_tests/agentserver/test_auto_permission_workspace_owner.py
 - tests/unit_tests/runtime/test_sdk_runtime_api.py
 - tests/unit_tests/server/test_archive_lifecycle.py
@@ -26,7 +28,7 @@ design_note: 依据跨仓 docs_design/F-极简模式开发/02_方案/01_JiuwenSw
 
 # 独立 minimal 后端模式
 
-创建日期：2026-11-26；修订日期：2026-12-02。
+创建日期：2026-11-26；修订日期：2026-12-08。
 当前契约见 [S_01_minimal-mode](../specs/S_01_minimal-mode.md)。
 
 ## 目标与调用方式
@@ -37,6 +39,40 @@ SDK、Gateway 或 BenchRunner 在创建会话和发送消息时显式传入 `mod
 
 此版本只提供后端能力。Web/TUI 的菜单、类型、文案与命令补全保持开发前状态，
 不增加 minimal 入口；运行时能力目录仍允许机器客户端查询 minimal。
+
+## 2026-12-08：修复 XML 输入边界与检视问题
+
+旧版对 XML 1.0 不支持的字符直接抛 ValueError，导致从终端粘贴 ANSI 颜色码、分页符或响铃符时整轮发送失败。
+现改为可读的 Unicode 转义（如 `\u001b`），统一处理模型可见正文、上下文和属性；正常 XML 文本和 CR/LF 保真不变，
+内部 UserTurn 和权限历史继续保存原文。采用可见转义以保留线索，而不静默删除日志字符或另建纯文本降级格式。
+
+附件字段先通过 get 读取到局部变量，保留零值和空字符串等既有元数据语义。
+非字典的 JSON 文件描述经既有 metadata 载体保留；空白或缺失路径只标 unavailable，不输出误导性 path。
+只有实际用作 timestamp 的日期块被消费，空白及重复日期继续留在同条消息的 context 中。
+同步移除 MinimalAdapter 未使用的 json 导入，并将原“控制字符应失败”用例改为可读转义及 SDK 请求验证。
+
+本次在 develop、releases/0.2.10 各自锁定依赖下分别通过 43 项回归：35 项 XML 序列化与边界测试，
+8 项真实 SDK 与本地可控 HTTP 请求验证，覆盖控制字符输入、准备上下文、Skill 多轮、图片读取和审批恢复。
+
+## 2026-12-07：任务与日期统一为 XML
+
+原实现把准备上下文直接序列化成 `Prompt context:` JSON，日期会单独占一条补充 user。
+按用户确认的取舍，普通文本现在经共享 `user_message_xml.render_user_message` 渲染为
+`<user_message timestamp="..."><content>...</content></user_message>`；内部仍保留原文，
+日期与本轮任务一起发送。已准备的其他上下文、指令文件和上传引用也在同条 XML 中保留，
+Skill 继续按既有 `<skill>` 结构独立追加。旧历史不批量改写，审批输入保持专用路径。
+
+聊天上传图片继续复用落盘和 read_file：XML 只列路径并明确 tool_required，无路径时标为 unavailable；调用工具后，
+受限的真实图片载荷进入后续模型请求。本次没有接入上传图片的首轮原生直送，也不改三个工具、
+系统提示词、权限、压缩或模型能力开关。其他未知的既有文件元信息用明确标注的 JSON metadata
+兼容载体保留，不把图片传输用 Base64 写入模型文本。
+
+选择合并日期是为了去掉无必要的内部包装与消息拆分，不声称 XML 必然节省 tokens 或提高效果。
+两个提交分支分别对齐 develop 和 releases/0.2.10 的已合入实现，实验存档分支不改写。
+Windows / Python 3.11.15，使用锁定 Git Core 15aacd524（包版本 0.1.21）；相关测试按节点去重 **138 项通过**。
+覆盖文本/转义往返、准备上下文、首轮 Skill 多轮历史、上传图片引用、真实 read_file 图片载荷，
+以及权限、压缩、模型切换、恢复和普通输入回归。复查补齐了缺路径图片的 unavailable 标记。
+验证使用真实 SDK 与本地可控 HTTP 模型，不是云端模型或 benchmark 效果验证；未运行全量 CI。
 
 ## 实现与取舍
 

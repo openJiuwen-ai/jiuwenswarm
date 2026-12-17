@@ -1,29 +1,14 @@
 """Append selected skills exactly once per admitted user request."""
 from __future__ import annotations
 
-from dataclasses import asdict
 from html import escape
-import json
 import platform
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from openjiuwen.core.foundation.llm import UserMessage
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
 from openjiuwen.harness.rails.base import DeepAgentRail
 from openjiuwen.harness.prompts.prompt_attachment_manager import PromptAttachmentKind
-
-if TYPE_CHECKING:
-    from jiuwenswarm.server.runtime.agent_adapter.user_turn import UserTurn
-
-
-def render_prompt_context(turn: UserTurn) -> str:
-    """Keep event-prepared context in an attachment after the unchanged task."""
-    if not turn.prepared_contexts and not turn.prepared_instruction_files:
-        return ""
-    context = {"blocks": [asdict(block) for block in turn.prepared_contexts or ()]}
-    if turn.prepared_instruction_files is not None:
-        context["instructionFiles"] = [asdict(item) for item in turn.prepared_instruction_files]
-    return "Prompt context:\n" + json.dumps(context, ensure_ascii=False)
 
 
 def render_skill(name: str, path: str, body: str) -> str:
