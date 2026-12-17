@@ -184,6 +184,7 @@ class RuntimeSessionCoordinator:
         timeout_error: str = "execution deadline exceeded",
         team: TeamExecutionDetails | None = None,
         control_outcome: Callable[[T], bool | None] | None = None,
+        channel_id: str = "default",
         permission_delivery: AgentRequest | None = None,
     ) -> T:
         """Run owned work, retaining a Team question when its delivery is rejected."""
@@ -191,8 +192,10 @@ class RuntimeSessionCoordinator:
         team_target = None
         if work_kind is SessionWorkKind.TEAM_CONTROL and team is not None and team.control_id:
             team_target = self._control_target(record, (team.control_id,))
-        handle = self._new_execution(record, request_id, work_kind, team=team,
-                                     channel_id=permission_delivery.channel_id if permission_delivery else "default")
+        handle = self._new_execution(
+            record, request_id, work_kind, team=team,
+            channel_id=permission_delivery.channel_id if permission_delivery else channel_id,
+        )
         handle.permission_delivery = permission_delivery
         handle.retain_owner_task = wait_for_terminal
         value = await self._run_unary(
