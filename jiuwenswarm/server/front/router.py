@@ -35,6 +35,13 @@ CONTROL_METHODS = ALL_CONTROL_METHODS
 # the execution plane can build; the control plane answers with the Web panel.
 _TUI_CHANNEL_ID = "tui"
 _TUI_EXECUTION_PLANE_METHODS = frozenset({ReqMethod.CONFIG_GET.value})
+# 会话状态帧回放只服务于「客户端重新回到会话」：这类查询由用户界面在
+# 切换/刷新页面时发起，channel 为 web。Gateway 自身为每个非 web 入站轮次
+# 读取会话模型（登录提示判定）也会发同一个方法，channel 为 gateway；
+# 视频任务内部读元数据为 video_tool。二者都是例行查询，不是恢复查询，
+# 若一并回放，会把该会话窗口里已经结束的 request 状态帧反复重推给渠道，
+# 追加型 IM 渠道（每个状态帧渲染成一条消息）会因此重复出气泡。
+_REPLAY_CHANNEL_IDS = frozenset({"web"})
 
 
 _HANDLE_SESSION = None
@@ -371,10 +378,17 @@ class MethodRouter:
             # revision 单调门保证幂等。recovery_pending 期间不回放：快照
             # 语义是「当前状态不可信」，回放旧状态帧与之矛盾；待快照
             # 确定后的下一次查询自然补齐。
+            # 只有 UI 侧的恢复查询才回放：channel 已在请求上，例行内部读取
+            # （gateway 读模型、video_tool 读任务元数据）不是重连信号，见
+            # _REPLAY_CHANNEL_IDS。
             session_id = str(
                 (request.params or {}).get("session_id") or request.session_id or ""
             )
-            if session_id and not metadata_recovery_pending:
+            if (
+                session_id
+                and not metadata_recovery_pending
+                and request.channel_id in _REPLAY_CHANNEL_IDS
+            ):
                 replay = getattr(self._admission, "replay_committed_state", None)
                 if callable(replay):
                     await replay(ws, send_lock, session_id)
