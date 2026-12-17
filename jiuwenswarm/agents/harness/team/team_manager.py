@@ -1421,7 +1421,6 @@ class TeamManager:
         if (
             to_member == _TEAM_USER_MEMBER_NAME
             and from_member
-            and from_member != _TEAM_USER_MEMBER_NAME
             and from_member in state.get("member_addressed", ())
         ):
             state["member_reply_seen"] = True
