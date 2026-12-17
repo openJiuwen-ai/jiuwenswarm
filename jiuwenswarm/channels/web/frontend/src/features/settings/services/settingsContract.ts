@@ -4,7 +4,17 @@ import type { ModelEntry } from '../../../types';
 
 export const SETTINGS_CONFIG_CHANGED_EVENT = 'jiuwen:settings-config-changed';
 
-export type SettingsCategory = 'memory' | 'general' | 'models' | 'agent' | 'browser' | 'channels' | 'recommendation' | 'security' | 'voice' | 'experimental';
+export type SettingsCategory =
+  | 'memory'
+  | 'general'
+  | 'models'
+  | 'agent'
+  | 'browser'
+  | 'channels'
+  | 'recommendation'
+  | 'security'
+  | 'voice'
+  | 'experimental';
 
 export type SettingsRequest = <T = unknown>(
   method: string,
