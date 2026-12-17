@@ -11,7 +11,11 @@ import traceback
 from pathlib import Path
 
 from jiuwenswarm.common._build_config import DISPLAY_NAME, ERROR_LOG_NAME
-from jiuwenswarm.common.windows_upgrade_config import RESTORE_CONFIG_FLAG, is_windows_installer_restore
+from jiuwenswarm.common.windows_upgrade_config import (
+    RESTORE_CONFIG_FLAG,
+    is_windows_installer_restore,
+    is_windows_uninstall_helper,
+)
 
 _DESKTOP_STOP_BUNDLED_EMAIL_MCP = "--desktop-stop-bundled-email-mcp"
 
@@ -680,13 +684,7 @@ def _dispatch() -> int | None:
     # the flag first hid it, so uninstaller steps migrated anyway and aborted
     # on Win11 24H2 untrusted mount points (WinError 448).
     # Inno records UninstallRun checks at install time. Check live holders here.
-    if (
-        os.name == "nt"
-        and getattr(sys, "frozen", False)
-        and len(sys.argv) == 2
-        and sys.argv[1] in (_DESKTOP_RESET_EXTERNAL_CLI_CONFIG, _DESKTOP_REMOVE_OFFICE_ADDINS)
-        and _windows_app_running()
-    ):
+    if len(sys.argv) == 2 and is_windows_uninstall_helper() and _windows_app_running():
         return 0
     if _DESKTOP_RESET_EXTERNAL_CLI_CONFIG in sys.argv:
         if len(sys.argv) != 2:
