@@ -83,8 +83,8 @@ class TestTransformSafety:
 
         result = _transform_safety(_build_content(True), _ANCHORS_CN)
         byname = {n: t for n, _, t in result}
-        assert "移入系统回收站" in byname["deletion_protocol"]
         assert "同卷软删除回退" in byname["deletion_protocol"]
+        assert "默认优先移入系统回收站" not in byname["deletion_protocol"]
         assert byname["deletion_protocol"].startswith("# 删除操作规范（强制）")
 
     def test_heading_level_normalized_to_h1(self) -> None:
@@ -104,7 +104,7 @@ class TestTransformSafety:
 
         result = _transform_safety(_build_content(True), _ANCHORS_CN)
         byname = {n: t for n, _, t in result}
-        merge = "移入系统回收站"
+        merge = "同卷软删除回退"
         for other in ("uncertainty_failure", "safety_general", "refusal_behavior"):
             assert merge not in byname[other]
 
@@ -114,7 +114,8 @@ class TestTransformSafety:
         result = _transform_safety(_build_content(False), _ANCHORS_EN)
         assert result is not None
         byname = {n: t for n, _, t in result}
-        assert "moving it to the recycle bin is compliant soft deletion" in byname["deletion_protocol"]
+        assert "same-volume soft-delete fallback" in byname["deletion_protocol"]
+        assert "moving it to the recycle bin" not in byname["deletion_protocol"]
 
     def test_100_authorization_redline_rewrite(self) -> None:
         # 用真实 SDK safety 正文验证「授权声明无效」被窄化为「安全红线」，
@@ -227,7 +228,7 @@ class TestRail:
         assert b.get_section("safety_general").priority == 100
         assert b.get_section("refusal_behavior").priority == 110
         assert b.get_section("deletion_protocol").priority == 120
-        assert "移入系统回收站" in b.get_section("deletion_protocol").content["cn"]
+        assert "同卷软删除回退" in b.get_section("deletion_protocol").content["cn"]
 
     @pytest.mark.asyncio
     async def test_guard_fallback_keeps_original(self) -> None:

@@ -181,6 +181,39 @@ def test_strip_todo_rules_removes_mandatory_todo() -> None:
     assert "Use todo (mandatory)" in _build_skill_protocol_section_text("en")
 
 
+def test_strip_todo_rules_neutralizes_rule9_in_hardcoded_730() -> None:
+    """规则 9 中和：硬编码 730 正文用终态拼写 todo(action="modify")，禁用时须一并中和。
+
+    回归背景：730 改为硬编码终态正文后，旧锚点（todo_modify）无法命中终态拼写，
+    导致规则 9 残留「先用 todo(action="modify") 把所有 in_progress/pending 项标为
+    cancelled」。本测试对硬编码正文直接调 _strip_todo_rules，覆盖 CN/EN 两侧。
+    """
+    from jiuwenswarm.agents.harness.flash.prompt.content.skill_protocol import (
+        _strip_todo_rules,
+    )
+    from jiuwenswarm.agents.harness.flash.rails.flash_skill_rail import (
+        _EXECUTION_RULES_CN,
+        _EXECUTION_RULES_EN,
+    )
+
+    cn = _strip_todo_rules(_EXECUTION_RULES_CN, "cn")
+    en = _strip_todo_rules(_EXECUTION_RULES_EN, "en")
+
+    # 规则 2 删除 + 中性句注入。
+    assert "必须使用 todo" not in cn
+    assert "无需维护 todo" in cn
+    assert "Use todo (mandatory)" not in en
+    assert "No todo needed" in en
+    # 规则 9 的 todo 指导被中和：不再指示调用 todo 标 cancelled。
+    assert "标为 `cancelled`" not in cn
+    assert "todo(action=" not in cn
+    assert "`cancelled` via `todo(action=" not in en
+    assert "todo(action=" not in en
+    # 中性替代句存在。
+    assert "直接回应新请求" in cn
+    assert "respond to the new request directly" in en
+
+
 @pytest.mark.asyncio
 async def test_before_model_call_strips_todo_rules_when_disabled() -> None:
     """disabled_tools_provider 报告 todo 被禁时，整段删掉 todo 规则而非只改工具名。"""
@@ -320,11 +353,9 @@ def test_rule1_declares_indexed_format_with_no_todo_fallback() -> None:
 
 
 def test_flash_execution_rules_keep_indexed_declaration() -> None:
-    """flash 730 段从同一源文本截取，规则 1 的新格式必须一并带到。"""
+    """flash 730 段硬编码正文，规则 1 的序号声明格式已并入。"""
     from jiuwenswarm.agents.harness.flash.rails.flash_skill_rail import (
-        _extract_execution_rules,
+        _EXECUTION_RULES_CN,
     )
 
-    rules = _extract_execution_rules(_protocol_text("cn"), "cn")
-    assert rules is not None
-    assert "`[当前步骤: <序号> <步骤名称>]`" in rules
+    assert "`[当前步骤: <序号> <步骤名称>]`" in _EXECUTION_RULES_CN

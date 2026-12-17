@@ -37,12 +37,11 @@ from openjiuwen.harness.prompts.sections import SectionName
 from openjiuwen.harness.rails import SkillUseRail
 from openjiuwen.harness.rails.base import DeepAgentRail
 
-from jiuwenswarm.agents.harness.common.rails.skill_protocol_prompt_rail import (
-    _build_skill_protocol_section_text,
+from jiuwenswarm.agents.harness.common.rails.skill_active_state import (
+    get_session_active_skill,
+    resolve_skill_session_id,
 )
 from jiuwenswarm.agents.harness.flash.prompt.content.skill_protocol import (
-    _fix_todo_status_discipline,
-    _rewrite_todo_names,
     _strip_todo_rules,
 )
 
@@ -65,6 +64,57 @@ _MANIFEST_FILENAME = "manifest.yaml"
 
 _DEFAULT_DESCRIPTION_MAX_LENGTH = 800
 _DEFAULT_MAX_ENTRIES = 50
+
+# 二阶段 ①：base 技能清单只保留 20 个办公相关技能（Tier 1 核心 6 + Tier 2 相邻 14），
+# 其余移入 search_skill 检索池（与清单未列出的技能一起按需检索）。白名单按展示顺序。
+_CATALOG_OFFICE_WHITELIST: tuple[str, ...] = (
+    "xlsx-craft", "docx-craft", "pptx-craft", "ppt-template-generate",
+    "pptx-content-summarizer", "deepresearch",
+    "tone-style", "meeting-craft", "meeting-autopilot-pro", "email-craft",
+    "deepresearch-report-rewrite", "knowledge-organizer-xiaping", "factcheck",
+    "fbs-bookwriter", "lark-unified", "summarize", "wecom-unified",
+    "creative-poster-cli", "creative-poster3", "multi-search-engine",
+)
+
+# 清单尾部：领域摘要（纯信息告知，不含强制引导），让模型知道检索池里有什么。
+# 尾部 search_skill 调用示例按 search_skill 实际可见性门控（_render_catalog 里拼）。
+_CATALOG_DOMAIN_SUMMARY_CN = (
+    "上述 20 个高频直达技能之外，扩展技能库还包含 379 个专用技能，涵盖以下领域：\n"
+    "- 本地文档/PDF 批量解析与筛选、数据清洗与统计\n"
+    "- 网页/音视频抓取处理、特定业务系统操作\n"
+    "- 旅行出行：火车票查询/订票、机票优惠券、民宿搜索\n"
+    "- 金融数据：A股/港股/美股行情、财务数据、债券研究\n"
+    "- 学术研究：论文阅读/追踪、学术翻译、课题辅导\n"
+    "- 应用开发：Android、前端、微信小程序、Agent Web\n"
+    "- 创意设计：海报生成、创意图片\n"
+    "- 平台服务：华为云文档、地图合规、多搜索引擎、API 网关\n"
+    "- 语音/笔记：语音转写、Apple Notes/Reminders\n"
+    "- Agent 基建：浏览器自动化、Agent 邮箱、人格诊断、团队编排、反蒸馏\n"
+    "- 资讯广告：AI 资讯、广告/竞品分析"
+)
+_CATALOG_DOMAIN_SUMMARY_EN = (
+    "Beyond the 17 high-frequency direct skills above, the extended skill library "
+    "contains 379 specialized skills across the following areas:\n"
+    "- Local document/PDF batch parsing and filtering, data cleaning and statistics\n"
+    "- Web/audio/video scraping and processing, specific business system operations\n"
+    "- Travel: train ticket search/booking, flight coupons, homestay search\n"
+    "- Financial data: A-share/HK/US market quotes, financial data, bond research\n"
+    "- Academic research: paper reading/tracking, academic translation, topic tutoring\n"
+    "- App development: Android, frontend, WeChat mini-program, Agent Web\n"
+    "- Creative design: poster generation, creative images\n"
+    "- Platform services: Huawei Cloud docs, map compliance, multi-search engines, API gateway\n"
+    "- Voice/notes: speech-to-text, Apple Notes/Reminders\n"
+    "- Agent infrastructure: browser automation, Agent email, personality diagnosis, team orchestration, anti-distillation\n"
+    "- News/advertising: AI news, advertising/competitor analysis"
+)
+_CATALOG_SEARCH_HINT_CN = (
+    "需要时用 search_skill(关键词) 检索，例如 search_skill(query=\"火车票\")、"
+    "search_skill(query=\"论文阅读\")。"
+)
+_CATALOG_SEARCH_HINT_EN = (
+    "Use search_skill(keyword) to find them, e.g. search_skill(query=\"train tickets\"), "
+    "search_skill(query=\"paper reading\")."
+)
 
 
 def _load_enabled_skills(manifest_path: Path) -> list[tuple[str, str]] | None:
@@ -150,72 +200,56 @@ def _catalog_excerpt(description: str, max_chars: int) -> str:
     return result if len(result) <= max_chars else _truncate(result, max_chars)
 
 
-def _promote_h3_to_h2(text: str) -> str:
-    """把行首恰好 ``### ``（H3）的子标题提升为 ``## ``（H2），其余不动。
-
-    用于把协议抽取块并入加载段（段顶 H1）时消除「H1→H3」跳级；``#### `` 等更高级不受影响。
-    """
-    return re.sub(r"(?m)^### ", "## ", text)
-
-
 # ─────────────────────────────────────────────────────────────
-# 从共享 ``skill_protocol`` 正文抽取（710 加载块 / 730 执行规范）
-#
-# deep 正文 ``_CN_PROTOCOL`` / ``_EN_PROTOCOL`` 一字不动，本文件只在运行时按锚点
-# 切出 flash 需要的两段，避免双份转抄；锚点缺失 / 乱序返回 ``None``，调用方降级。
+# 730 技能执行规范（deep→flash 剥离 + 终态化，硬编码正文，不再从 shared skill_protocol 抽取）
 # ─────────────────────────────────────────────────────────────
 
-_EXECUTION_ANCHOR_CN = "随后按 SKILL 工作流执行"
-_EXECUTION_ANCHOR_EN = "Then execute the workflow"
+_EXECUTION_RULES_CN = """# 技能执行规范
+随后按 SKILL 工作流执行；下列规范约束执行过程。
 
+1. **声明步骤**：默认情况下，每次行动前必须在回复开头声明当前所在步骤。已有 todo 列表时，步骤名称前带上它在列表中的序号，格式：`[当前步骤: <序号> <步骤名称>]`（序号即该步骤在 todo 列表中的位置，如 `[当前步骤: 3 定稿风格并准备模板]`）；没有 todo 列表时格式：`[当前步骤: <步骤名称>]`。**无需调用任何工具来"开始"步骤**——声明本身即代表进入该步。若 SKILL.md 明确声明"阶段状态和阶段消息由工具事件唯一生成"，则以该声明为准，禁止自行输出 `[当前步骤: ...]` 或其他步骤声明。
+2. **必须使用 todo**：除下述例外，在执行 skill 步骤前，必须先创建 todo 列表。
+   - **加速通道例外**：单轮只需产出**一份交付物**时**不建 todo**——加速通道的 Stage 步骤事件自行在前端展示进度。单轮需产出**多份交付物**（多次调用 `skill_acceleration_exec`）时，必须先建外层 todo，再**串行**逐份调用，不得同批并行。
+   - **搭便车**：`todo(action="create")` 和 `todo(action="modify")` 必须各自和对应的工作工具在同一轮发出，禁止独占一轮。
+     ✅ 正确：`[write_file(...), todo(action="modify", modify_action="update", todos=[{"id":"step1","status":"completed"}, {"id":"step2","status":"in_progress"}])]`
+   - **显式置 in_progress**：开始执行某项任务的当轮，必须随该轮工作工具在 `todo(action="modify")` 中把该项**显式置为 in_progress**——不得依赖系统自动推进，也不得让它停留在 pending。
+   - **状态判定**：判定粒度是**这一条步骤**是否做完，不是整个任务是否交付。做完标 `completed`；没开始保 `pending`；确定不再继续（含第 9 条用户打断）才标 `cancelled`。缺文件、跳过问答、等待用户补输入，都不是把已做完步骤留 `in_progress` 的理由。
+   - **例外与放弃**：`todo(action="modify")` 可独占一轮仅限两种情况：① 纯文本最终回复的前一轮（仍有 `in_progress` 须单独标）；② 放弃/跳过步骤且本轮无工作工具可搭便车时——必须立即标 `cancelled`。状态正确性优先于搭便车效率；禁止仅用口头回复收尾而仍保留已开始的 `in_progress` 项；其它段若明确要求逐个串行推进，按该段执行。
+3. **严格顺序**：按 SKILL.md 定义的顺序逐步执行，**禁止跳过、合并或重排步骤**，除非 SKILL.md 或用户明确允许。
+4. **闸门等待**：遇到需要用户确认/审批的步骤时，**必须等待用户回复，禁止自行假设用户同意**。
+5. **不确定时重读**：只能再次调用 `skill_tool`，**不得**用其它工具获取 SKILL.md。
+6. **内容忠实**：SKILL.md 是规格说明，不是参考建议。其中定义的选项列表、参数值、标签文本、推荐标记等必须**原样使用**，禁止自行添加、删除、修改或重新措辞。
+7. **错误处理**：执行子步骤出错时，**禁止自行决定跳过该步骤或后续步骤**。必须先尝试修复（如安装缺失依赖、修正参数），修复失败则询问用户如何处理，等待用户指示后再继续。
+8. **工具降级**：SKILL.md 中提到的工具如果在当前环境中不存在，必须先告知用户该工具不可用并说明你打算如何替代，获得用户同意后再继续。不要花时间反复检查工具列表。
+9. **用户打断后的处置**：按用户**原话**判定意图，**禁止自己猜**：
+   - 原话含"继续"/"接着做"/"刚才那个继续" → 继续当前技能流程。
+   - 其他情况（无关问题、闲聊、新任务、同技能新需求、显式取消、意图不明）→ 一律视为放弃原任务：先用 `todo(action="modify")` 把所有 `in_progress`/`pending` 项标为 `cancelled`，再回应新请求。若新请求需要技能，重新用 `skill_tool` 加载，不要沿用旧 todo。
 
-def _extract_loading_blocks(content: str, language: str = "cn") -> str | None:
-    """从协议正文抽取「加载前置」两块（①经验查询 + ②加载 SKILL.md），供 flash 710 并入。
+**参考按需读**：加载 skill 后，参考文档按当前步骤按需读取、不必在执行前一次全读。按任务类型裁剪流程（如只读/提取任务无需走安装与交付校验），仅在生成或修改文件产物时执行必要的校验，禁止机械跑完无关流程。"""
 
-    返回从「### 经验查询…」起到执行锚点前的连续正文（两块恒相邻）；任一块标题或
-    锚点缺失 / 乱序返回 ``None``（guard，不盲切）。
-    """
-    headings = (
-        ["### 经验查询与技能流程的顺序", "### 加载 SKILL.md 正文（禁止用 bash 执行工具名）"]
-        if language == "cn"
-        else [
-            "### Experience lookup before the skill workflow",
-            "### Load SKILL.md body (never run tool names as shell/bash commands)",
-        ]
-    )
-    anchor = _EXECUTION_ANCHOR_CN if language == "cn" else _EXECUTION_ANCHOR_EN
-    if not content:
-        return None
-    i1 = content.find(headings[0])
-    i2 = content.find(headings[1])
-    end = content.find(anchor)
-    if i1 < 0 or i2 < 0 or end < 0:
-        return None
-    if not i1 < i2 < end:
-        return None
-    block = content[i1:end].rstrip()
-    return block or None
+_EXECUTION_RULES_EN = """# Skill Execution Rules
+Follow the SKILL workflow to execute; the rules below constrain the execution process.
 
+1. **Declare the step**: by default, before each action you must declare the current step at the start of your reply. If a todo list exists, prefix the step name with its index in the list, in the format `[current step: <index> <step name>]` (the index is the step's position in the todo list, e.g. `[current step: 3 finalize the style and prepare the template]`); without a todo list, use `[current step: <step name>]`. **You do not need to call any tool to "start" a step** — the declaration itself means you have entered the step. If SKILL.md explicitly states that "stage state and stage messages are generated solely by tool events", follow that statement and do not emit `[current step: ...]` or any other step declaration yourself.
+2. **Use todo (mandatory)**: except for the exceptions below, before executing skill steps you must first create a todo list.
+   - **DeepResearch top-level orchestration**: after analyzing the user's original query, the Main Agent creates a user-goal-level todo (e.g. "research topic", "generate and deliver Word") and issues it in the same turn as loading the `deepresearch` skill, calling `deepresearch_execute(task_mode="main_agent")`. The research sub-steps (topic clarification, outline review, section research, citation handling) are internal skill steps, not split into top-level todos; interaction cards and real progress are managed by the engine. After research completes, update the research todo, then call document skills as the user requests; HTML delivered does not equal Word completed. Do not delete, cancel, or fake the completion of todos for other independent work. Only fallback.mode=model_research takes over research; when cancelled, awaiting input, or in an uncertain state, do not auto-restart. Legacy standalone calls keep their original behavior and cannot be used to bypass subsequent tasks.
+   - **Acceleration channel exception**: when a single round only needs to produce **one deliverable**, **do not create a todo** — the acceleration channel's Stage step events show progress in the frontend themselves. When a single round needs **multiple deliverables** (multiple `skill_acceleration_exec` calls), you must first create an outer todo, then call **serially** one by one, not in parallel batches.
+   - **Piggybacking**: `todo(action="create")` and `todo(action="modify")` must each be issued in the same turn as the corresponding work tool; never alone in a turn.
+     ✅ Correct: `[write_file(...), todo(action="modify", modify_action="update", todos=[{"id":"step1","status":"completed"}, {"id":"step2","status":"in_progress"}])]`
+   - **Explicitly set in_progress**: in the turn you begin a task, you must set that item **explicitly to in_progress** via `todo(action="modify")` in the same turn as that turn's work tool — do not rely on the system auto-advancing, nor leave it pending.
+   - **Status judgment**: the granularity is whether **this one step** is done, not whether the whole task is delivered. Mark `completed` when done; keep `pending` when not started; mark `cancelled` only when the whole thing is determined not to continue (including the user interruption in rule 9). A missing file, skipping a question, or waiting for user input is not a reason to leave a done step in `in_progress`.
+   - **Exceptions and abandonment**: `todo(action="modify")` may occupy a round alone only in two cases: ① the turn immediately before the plain-text final reply (still `in_progress` must be marked alone); ② abandoning/skipping a step when no work tool is available to piggyback on this round — you must immediately mark it `cancelled`. Status correctness takes precedence over piggybacking efficiency; do not close only verbally while leaving a started `in_progress` item; if another section explicitly requires strictly serial steps, follow that section.
+3. **Strict order**: follow the order defined in SKILL.md step by step; **do not skip, merge, or reorder steps**, unless SKILL.md or the user explicitly allows it.
+4. **Wait at gates**: when a step requires user confirmation/approval, **you must wait for the user's reply; never assume the user agrees**.
+5. **Re-read when uncertain**: you may only call `skill_tool` again; **do not** use other tools to obtain SKILL.md.
+6. **Fidelity to content**: SKILL.md is a specification, not a suggestion. Option lists, parameter values, label text, recommended markers, etc. defined in it must be used **verbatim**; do not add, delete, modify, or reword them on your own.
+7. **Error handling**: when a sub-step errors, **do not decide on your own to skip this step or later steps**. First try to fix it (e.g. install a missing dependency, correct parameters); if the fix fails, ask the user how to proceed and wait for their instruction.
+8. **Tool downgrade**: if a tool mentioned in SKILL.md does not exist in the current environment, you must first tell the user it is unavailable and explain how you plan to substitute, and get their consent before continuing. Do not waste time repeatedly checking the tool list.
+9. **Handling after user interruption**: judge intent by the user's **original words**; **do not guess**:
+   - If the original words contain "continue"/"go on"/"continue that one" → continue the current skill flow.
+   - Otherwise (unrelated question, small talk, new task, new need for the same skill, explicit cancel, unclear intent) → treat it uniformly as abandoning the original task: first mark all `in_progress`/`pending` items `cancelled` via `todo(action="modify")`, then respond to the new request. If the new request needs a skill, reload with `skill_tool`; do not reuse the old todo.
 
-def _extract_execution_rules(content: str, language: str = "cn") -> str | None:
-    """从协议正文抽取「技能执行规范」9 条，flash 730 段正文。
-
-    取「随后按 SKILL 工作流执行 / Then execute the workflow」起、到正文末尾的规则区；
-    末尾 ``⚠️ 消息语义`` 单独段并入第 9 条（作其末条 bullet）。守卫：锚点缺失返回 None。
-    """
-    anchor = _EXECUTION_ANCHOR_CN if language == "cn" else _EXECUTION_ANCHOR_EN
-    if not content:
-        return None
-    idx = content.find(anchor)
-    if idx < 0:
-        return None
-    rules = content[idx:].strip()
-    widx = rules.rfind("⚠️")
-    if widx > 0:
-        main = rules[:widx].rstrip()
-        tail = rules[widx:].strip()
-        rules = main + "\n   - " + tail
-    return rules
+**Read references on demand**: after loading a skill, read reference documents on demand for the current step rather than reading everything before execution. Trim the flow by task type (e.g. a read-only/extraction task does not need the install and delivery verification); only perform necessary verification when generating or modifying file artifacts; do not mechanically run through irrelevant flows."""
 
 
 # ─────────────────────────────────────────────────────────────
@@ -261,21 +295,20 @@ _OVERVIEW_EN_NO_SEARCH = (
 )
 
 _LOADING_CN = """# 技能加载
-- 加载入口统一为 skill_tool（skill_name + SKILL.md 路径）。禁止用 read_file 直接读 SKILL.md 来加载技能——那会绕过授权、凭证注入与防过期治理链。
-- 部分技能有强约束前置条件（例如 xlsx-craft 要求任何 Excel 任务第一步必须先加载）。命中这类技能时，严格按 SKILL.md 里的前置条件执行，不得跳过。
-- 加载成功后按 SKILL.md 流程执行；加载失败或返回「不支持」时，改用基础工具或其它技能，不要原样重试。"""
+- 加载入口统一为 `skill_tool(skill_name=..., relative_file_path="SKILL.md")`；**禁止**用 `read_file` 或其它工具读取、拼凑 SKILL.md（那会绕过授权、凭证注入与防过期治理链），也**不要**把工具名当作 shell 命令执行。普通参考文件不受此限制。
+- 加载**嵌套子技能**时，`skill_name` 仍填**顶层技能名**，子技能通过 `relative_file_path` 指定（如 `skill_tool(skill_name="pptx-craft", relative_file_path="references/pptx-translate/SKILL.md")`）；**不要**把子目录名当作 `skill_name`——它不是已注册技能，会返回 `Skill not found`。
+- 若当前可用工具列表中**没有** `skill_tool`：向用户说明环境未开放该能力，**不得**用其它工具代替。
+- **历史加载内容不跨任务复用**：历史轮次中 `skill_tool` 返回的 SKILL.md 仅对当时任务有效、**可能已过期**（技能可能被卸载或更新）；新任务必须重新 `skill_tool` 确认技能仍存在，若返回 `Skill not found` 说明已卸载，**禁止**沿用历史技能目录、脚本路径或 SKILL.md 内容执行任务，应告知用户该技能已不可用并征询处理方式。
+- 部分技能有强约束前置条件（如 xlsx-craft 要求任何 Excel 任务第一步先加载）：严格按 SKILL.md 前置条件执行，不得跳过。
+- 加载成功后按 SKILL.md 流程执行；加载失败或返回「不支持」时改用基础工具或其它技能，不原样重试。"""
 
-_LOADING_EN = (
-    "# Skill Loading\n"
-    "- Load through skill_tool (skill_name + SKILL.md path). Do not load a skill "
-    "by reading SKILL.md directly with read_file — that bypasses authorization, "
-    "credential injection and expiry governance.\n"
-    "- Some skills carry mandatory preconditions (e.g. xlsx-craft requires loading "
-    "first for any Excel task). Follow the SKILL.md preconditions exactly.\n"
-    "- After a successful load, follow the SKILL.md workflow; on failure or "
-    "\"unsupported\", switch to base tools or another skill — do not retry "
-    "unchanged."
-)
+_LOADING_EN = """# Skill Loading
+- Load through `skill_tool(skill_name=..., relative_file_path="SKILL.md")`; **do not** use `read_file` or any other tool to read or piece together SKILL.md (that bypasses authorization, credential injection, and expiry governance), and **do not** run a tool name as a shell command. Ordinary reference files are not restricted by this.
+- When loading a **nested sub-skill**, keep `skill_name` as the **top-level skill name**, and specify the sub-skill via `relative_file_path` (e.g. `skill_tool(skill_name="pptx-craft", relative_file_path="references/pptx-translate/SKILL.md")`); **do not** use a subdirectory name as `skill_name` — it is not a registered skill and will return `Skill not found`.
+- If `skill_tool` is **not** in your available tools: tell the user the environment does not expose this capability, and **do not** substitute another tool.
+- **Historically loaded content is not reused across tasks**: a SKILL.md returned by `skill_tool` in an earlier turn is valid only for that task and **may be stale** (the skill may have been uninstalled or updated); for a new task you must call `skill_tool` again to confirm the skill still exists. If it returns `Skill not found`, the skill has been uninstalled — **do not** continue using the historical skill directory, script paths, or SKILL.md content; tell the user the skill is no longer available and ask how to proceed.
+- Some skills carry mandatory preconditions (e.g. xlsx-craft requires loading first for any Excel task): follow the SKILL.md preconditions exactly, without skipping.
+- After a successful load, follow the SKILL.md workflow; on failure or "unsupported", switch to base tools or another skill — do not retry unchanged."""
 
 _CHOICE_CN = """# 技能选择
 - 一个任务只选一个最匹配的技能；存在互斥技能组（多个技能都声称处理同一文件类型）时，只加载其中一个。
@@ -332,8 +365,6 @@ class FlashSkillRail(DeepAgentRail):
         self._resolved_manifest: Optional[Path] = None
         self._manifest_missing: bool = False
         self._enabled_cache: Optional[tuple[tuple[int, int], list[tuple[str, str]]]] = None
-        self._warned_extract_miss = False
-        self._warned_discipline_miss = False
 
     def _search_skill_visible(self) -> bool:
         """search_skill 是否对模型可见（未在 react.disabled_tools 黑名单）。
@@ -407,6 +438,14 @@ class FlashSkillRail(DeepAgentRail):
                     "FlashSkillRail: manifest 解析失败（%s），回退本地已加载技能生成清单",
                     manifest,
                 )
+            else:
+                # 二阶段 ①：base 只保留 20 个办公技能（白名单），其余移入 search_skill 检索池；
+                # 按白名单顺序重排，manifest 缺失的白名单项跳过。本地私有技能由下方 fallback
+                # 合并不受白名单约束（评审 #3：避免私有技能随接管消失）。
+                by_name = dict(manifest_entries)
+                manifest_entries = [
+                    (n, by_name[n]) for n in _CATALOG_OFFICE_WHITELIST if n in by_name
+                ]
 
         # 评审 #3：manifest 缺失/解析失败时用实际已加载技能兜底；manifest 存在但
         # 未覆盖的本地技能合并进清单，避免私有技能随接管消失。
@@ -424,31 +463,11 @@ class FlashSkillRail(DeepAgentRail):
         # 与 manifest 无关、恒注入，只有 730 清单依赖 manifest（缺失时注入空清单提示）。
         builder.remove_section(SectionName.SKILLS)
 
-        # 720 技能加载：常驻加载规则 + 「经验查询前置/加载 SKILL.md 正文」块（取自
-        # shared skill_protocol 抽取，单一事实源；抽取守卫命中则只保留常驻规则）。
-        # 抽取块在协议源里是 H3（段内子标题），并入本段（段顶 H1）前提升一级为 H2，
-        # 避免「H1 段顶 → H3 子块」跳级；收口器统一重锚 H2 后即为「## 加载 → ### 子块」。
-        loading_base = _LOADING_CN if language == "cn" else _LOADING_EN
-        loading_extra = _extract_loading_blocks(
-            _build_skill_protocol_section_text(language), language,
-        )
-        if loading_extra is not None:
-            loading_extra = _promote_h3_to_h2(loading_extra)
+        # 720 技能加载：常驻加载规则（已并入「加载 SKILL.md 正文」块，deep→flash 剥离）。
+        loading = _LOADING_CN if language == "cn" else _LOADING_EN
 
-        # 730 技能执行规范：9 条执行纪律（⚠️ 已并入第 9 条）。
-        execution_rules = _extract_execution_rules(
-            _build_skill_protocol_section_text(language), language,
-        )
-
-        if (loading_extra is None or execution_rules is None) and not self._warned_extract_miss:
-            self._warned_extract_miss = True
-            logger.warning(
-                "[FlashSkillRail] skill_protocol 抽取未命中（加载块=%s，执行规范=%s）："
-                "上游锚点/标题可能已变——720 加载块降级、730 执行规范缺失，"
-                "请同步 _extract_loading_blocks / _extract_execution_rules 的锚点",
-                loading_extra is not None,
-                execution_rules is not None,
-            )
+        # 730 技能执行规范：硬编码压缩版（deep→flash 剥离 + 终态化）。
+        execution_rules = _EXECUTION_RULES_CN if language == "cn" else _EXECUTION_RULES_EN
 
         if self._search_skill_visible():
             overview = _OVERVIEW_CN if language == "cn" else _OVERVIEW_EN
@@ -461,10 +480,7 @@ class FlashSkillRail(DeepAgentRail):
         ))
         builder.add_section(PromptSection(
             name=_SECTION_LOADING,
-            content={
-                language: (loading_base + "\n\n" + loading_extra)
-                if loading_extra is not None else loading_base,
-            },
+            content={language: loading},
             priority=_PRIORITY_LOADING,
         ))
         builder.add_section(PromptSection(
@@ -472,36 +488,22 @@ class FlashSkillRail(DeepAgentRail):
             content={language: _CHOICE_CN if language == "cn" else _CHOICE_EN},
             priority=_PRIORITY_CHOICE,
         ))
-        if execution_rules is not None:
-            execution_header = (
-                "# 技能执行规范（强制）\n\n"
-                if language == "cn"
-                else "# Skill Execution Protocol (Mandatory)\n\n"
-            )
-            # 730 收口：与 registry._render_skill_protocol（45 段）同构——先消歧（删批量更新句
-            # + 扩放弃例外，PR 11000），再按 todo 可用性中和/改写。45 在默认路径会被
-            # FlashSectionOrderRail 剥除，730 是主路径，必须在这里一并落地消歧与中和，
-            # 否则 PR 11000 的消歧在主路径静默失效（F1 检视意见）。
+        # 730 收口（二阶段 ②）：仅当本会话已成功加载过技能才注入，不用技能的任务
+        # 全程不携带「声明步骤/严格顺序」的刻板节奏（carrier 已改 attachment，不进静态 hash）。
+        # todo 禁用时删「必须使用 todo」整条（规则 2）。
+        if get_session_active_skill(resolve_skill_session_id(ctx)) is not None:
             if self._todo_disabled():
                 neutralized = _strip_todo_rules(execution_rules, language)
                 if neutralized is not None:
                     execution_rules = neutralized
-            else:
-                fixed_text, complete = _fix_todo_status_discipline(execution_rules, language)
-                execution_rules = fixed_text
-                if not complete and not self._warned_discipline_miss:
-                    self._warned_discipline_miss = True
-                    logger.warning(
-                        "[FlashSkillRail] todo 消歧锚点缺失（批量更新句/唯一例外），保留旧句"
-                    )
-                rewritten = _rewrite_todo_names(execution_rules)
-                if rewritten is not None:
-                    execution_rules = rewritten
             builder.add_section(PromptSection(
                 name=_SECTION_EXECUTION,
-                content={language: execution_header + execution_rules},
+                content={language: execution_rules},
                 priority=_PRIORITY_EXECUTION,
             ))
+        else:
+            # 技能已完成/未加载：撤下上一轮可能残留的 730。
+            builder.remove_section(_SECTION_EXECUTION)
         builder.add_section(PromptSection(
             name=_SECTION_CATALOG,
             content={language: self._render_catalog(enabled, language)},
@@ -570,11 +572,11 @@ class FlashSkillRail(DeepAgentRail):
 
     def _render_catalog(self, enabled: list[tuple[str, str]] | None, language: str) -> str:
         header = (
-            "# 技能清单\n\n已启用的技能（名称 + 一句话说明）。需要用某个技能时，"
-            "用 skill_tool 加载其 SKILL.md。\n"
+            "# 高频直达技能（仅列出 Top 20 / 技能库共 399 个）\n\n"
+            "已启用的技能（名称 + 一句话说明）。需要用某个技能时，用 skill_tool 加载其 SKILL.md。\n"
             if language == "cn"
-            else "# Skill Catalog\n\nEnabled skills (name + one-line description). "
-            "Load a skill's SKILL.md through skill_tool when you need it.\n"
+            else "# High-Frequency Direct Skills (Top 20 / 399 total)\n\n"
+            "Enabled skills (name + one-line description). Load a skill's SKILL.md through skill_tool when you need it.\n"
         )
         search_on = self._search_skill_visible()
         if enabled is None:
@@ -613,29 +615,18 @@ class FlashSkillRail(DeepAgentRail):
                     "Complete the task with base tools."
                 )
             return header + note
-        shown = enabled[: self._max_entries]
-        hidden = len(enabled) - len(shown)
+        # enabled 已在 before_model_call 侧按白名单过滤 manifest + 合并本地私有技能。
         lines = [header]
-        for name, description in shown:
+        for name, description in enabled:
             desc = _catalog_excerpt(description, self._description_max_length) if description else ""
             lines.append(f"- {name}: {desc}" if desc else f"- {name}")
-        if hidden > 0:
-            if search_on:
-                tail = (
-                    f"\n其余 {hidden} 个技能未列出，需要时用 search_skill 检索。"
-                    if language == "cn"
-                    else f"\nThe other {hidden} skills are not listed; use search_skill to find them."
-                )
-            else:
-                tail = (
-                    f"\n以下仅展示前 {self._max_entries} 条，其余 {hidden} 个未列出。"
-                    if language == "cn"
-                    else (
-                        f"\nOnly the first {self._max_entries} skills are shown; "
-                        f"the other {hidden} are not listed."
-                    )
-                )
-            lines.append(tail)
+        # 尾部：领域摘要 + search_skill 调用示例（按 search_skill 实际可见性门控）。
+        summary = _CATALOG_DOMAIN_SUMMARY_CN if language == "cn" else _CATALOG_DOMAIN_SUMMARY_EN
+        hint = _CATALOG_SEARCH_HINT_CN if language == "cn" else _CATALOG_SEARCH_HINT_EN
+        tail = "\n" + summary
+        if search_on:
+            tail += "\n" + hint
+        lines.append(tail)
         return "\n".join(lines)
 
 

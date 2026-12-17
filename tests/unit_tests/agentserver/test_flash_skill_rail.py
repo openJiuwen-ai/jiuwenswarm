@@ -50,9 +50,16 @@ def _priorities(builder: _FakeBuilder) -> dict[str, int]:
     return {name: s.priority for name, s in builder.sections.items()}
 
 
+def _patch_skill_loaded(monkeypatch, loaded: bool = True) -> None:
+    """二阶段②：mock 会话是否已加载技能（get_session_active_skill 返回值）。"""
+    import jiuwenswarm.agents.harness.flash.rails.flash_skill_rail as mod
+    monkeypatch.setattr(mod, "get_session_active_skill", lambda _sid: "xlsx-craft" if loaded else None)
+
+
 @pytest.mark.asyncio
-async def test_manifest_missing_still_injects_rules_and_empty_catalog(tmp_path) -> None:
+async def test_manifest_missing_still_injects_rules_and_empty_catalog(tmp_path, monkeypatch) -> None:
     """manifest 缺失时仍撤下原生 skills、注入 700–740（740 为空清单提示），不回退原生段。"""
+    _patch_skill_loaded(monkeypatch)
     builder = _FakeBuilder("cn")
     agent = _FakeAgent(builder)
     rail = FlashSkillRail(manifest_path=tmp_path / "nope" / "manifest.yaml")
@@ -102,8 +109,9 @@ async def test_manifest_present_catalog_lists_enabled_skills(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_skill_sections_use_h1_heading(tmp_path) -> None:
+async def test_skill_sections_use_h1_heading(tmp_path, monkeypatch) -> None:
     """700–740 五段都是独立顶层段，段顶标题须用 H1（# ），与其余 flash 段一致。"""
+    _patch_skill_loaded(monkeypatch)
     manifest = tmp_path / "manifest.yaml"
     manifest.write_text(
         "skills:\n"
@@ -121,13 +129,14 @@ async def test_skill_sections_use_h1_heading(tmp_path) -> None:
     assert builder.sections["skill_overview"].content["cn"].startswith("# 技能总则\n")
     assert builder.sections["skill_loading"].content["cn"].startswith("# 技能加载\n")
     assert builder.sections["skill_selection_policy"].content["cn"].startswith("# 技能选择\n")
-    assert builder.sections["skill_execution_rules"].content["cn"].startswith("# 技能执行规范（强制）\n")
-    assert builder.sections["skill_catalog"].content["cn"].startswith("# 技能清单\n")
+    assert builder.sections["skill_execution_rules"].content["cn"].startswith("# 技能执行规范\n")
+    assert builder.sections["skill_catalog"].content["cn"].startswith("# 高频直达技能")
 
 
 @pytest.mark.asyncio
-async def test_730_execution_rules_rewrite_todo_tool_names(tmp_path) -> None:
+async def test_730_execution_rules_rewrite_todo_tool_names(tmp_path, monkeypatch) -> None:
     """730 段改写旧 todo 工具名 + 落地消歧（F1）：批量更新句删除、放弃例外展开。"""
+    _patch_skill_loaded(monkeypatch)
     manifest = tmp_path / "manifest.yaml"
     manifest.write_text(
         "skills:\n  xlsx-craft:\n    default_enabled: true\n    description: Excel 制作\n",
@@ -144,12 +153,13 @@ async def test_730_execution_rules_rewrite_todo_tool_names(tmp_path) -> None:
     assert "todo_modify" not in content
     assert "todo(action=" in content
     assert "统一批量更新" not in content
-    assert "放弃、跳过或取消任务" in content
+    assert "例外与放弃" in content
 
 
 @pytest.mark.asyncio
-async def test_730_execution_rules_strip_todo_when_disabled() -> None:
-    """todo 禁用时 730 段删除「必须使用 todo」整条规则。"""
+async def test_730_execution_rules_strip_todo_when_disabled(monkeypatch) -> None:
+    """todo 禁用时 730 段删除「必须使用 todo」整条规则，并中和规则 9 的 todo 指导。"""
+    _patch_skill_loaded(monkeypatch)
     builder = _FakeBuilder("cn")
     agent = _FakeAgent(builder)
     rail = FlashSkillRail(disabled_tools_provider=lambda: ["todo"])
@@ -162,34 +172,31 @@ async def test_730_execution_rules_strip_todo_when_disabled() -> None:
     assert "todo_create" not in content
     assert "todo_modify" not in content
     assert "3. **严格顺序**" in content
+    # 规则 9 中和：不再指示调用 todo 标 cancelled。
+    assert "标为 `cancelled`" not in content
+    assert "todo(action=" not in content
+    assert "直接回应新请求" in content
 
 
 @pytest.mark.asyncio
-async def test_730_warns_once_on_discipline_anchor_miss(monkeypatch, tmp_path) -> None:
-    """P3b：730 路径消歧锚点失配时打一次 warning，第二次不打。"""
-    import jiuwenswarm.agents.harness.flash.rails.flash_skill_rail as mod
-
-    calls = []
-    monkeypatch.setattr(mod.logger, "warning", lambda *a, **k: calls.append(a[0] if a else ""))
-    monkeypatch.setattr(
-        mod,
-        "_build_skill_protocol_section_text",
-        lambda lang: (
-            "随后按 SKILL 工作流执行。\n2. **必须使用 todo**：todo_modify 更新。\n"
-            "3. **严格顺序**：按序。\n"
-        ),
-    )
+async def test_730_skipped_when_skill_not_loaded(tmp_path, monkeypatch) -> None:
+    """二阶段②：未加载技能时 730 不注入，700/720/740 仍无条件注入。"""
+    _patch_skill_loaded(monkeypatch, loaded=False)
     manifest = tmp_path / "manifest.yaml"
     manifest.write_text(
-        "skills:\n  x:\n    default_enabled: true\n    description: X\n", encoding="utf-8"
+        "skills:\n  xlsx-craft:\n    default_enabled: true\n    description: Excel 制作\n",
+        encoding="utf-8",
     )
     builder = _FakeBuilder("cn")
     agent = _FakeAgent(builder)
     rail = FlashSkillRail(manifest_path=manifest)
     rail.init(agent)
     await rail.before_model_call(SimpleNamespace(agent=agent))
-    await rail.before_model_call(SimpleNamespace(agent=agent))
-    assert sum("todo 消歧锚点缺失" in c for c in calls) == 1
+
+    assert "skill_execution_rules" not in builder.sections
+    assert "skill_overview" in builder.sections
+    assert "skill_loading" in builder.sections
+    assert "skill_catalog" in builder.sections
 
 
 def test_load_enabled_skills_returns_none_on_bad_structure(tmp_path) -> None:
@@ -434,16 +441,18 @@ async def test_search_skill_gating_hot_reload(tmp_path) -> None:
     assert "search_skill" not in b2.sections["skill_overview"].content["cn"]
 
 
-def test_render_catalog_hidden_tail_respects_gate() -> None:
-    """截断尾注：search_skill 可见时提示检索，不可见时提示仅展示前 N 条。"""
+def test_render_catalog_domain_summary_respects_gate() -> None:
+    """二阶段 ① 尾部领域摘要：search_skill 可见时附调用示例，不可见时只列领域。"""
     skills = [("a", "A"), ("b", "B")]
-    on = FlashSkillRail(catalog_max_entries=1, disabled_tools_provider=lambda: [])
-    assert "search_skill" in on._render_catalog(skills, "cn")
+    on = FlashSkillRail(disabled_tools_provider=lambda: [])
+    text_on = on._render_catalog(skills, "cn")
+    assert "search_skill" in text_on
+    assert "扩展技能库还包含 379 个专用技能" in text_on
 
-    off = FlashSkillRail(catalog_max_entries=1, disabled_tools_provider=lambda: ["search_skill"])
+    off = FlashSkillRail(disabled_tools_provider=lambda: ["search_skill"])
     text_off = off._render_catalog(skills, "cn")
     assert "search_skill" not in text_off
-    assert "仅展示前 1 条" in text_off
+    assert "扩展技能库还包含 379 个专用技能" in text_off
 
 
 def test_render_catalog_fallback_branches_respect_gate() -> None:

@@ -154,6 +154,22 @@ _BROWSER_ROUTING_EN = """## Mandatory Browser Task Routing
 """
 
 
+def _strip_tool_bullets(text: str) -> str:
+    """二阶段③：剥掉 310 工具清单 bullet（``- name: description``），保留标题与用法指导。
+
+    工具清单 bullet 的特征是「- 名称: 描述」（冒号分隔），与 request payload 的 JSON schema
+    description 逐字冗余（310 描述 ⊆ schema description，两种场景恒成立）；用法指导 bullet
+    （task_tool 使用原则等）是无冒号的纯文本，保留。标题行（#/##）不动。
+    """
+    kept: list[str] = []
+    for line in text.split("\n"):
+        stripped = line.strip()
+        if stripped.startswith("- ") and ": " in stripped:
+            continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
 def _strip_tools_guide(
     content: str,
     dedup_header: str,
@@ -162,11 +178,12 @@ def _strip_tools_guide(
     dedup_bullets: tuple[str, ...] = (),
     bash_bullets: tuple[str, ...] = (),
 ) -> str | None:
-    """从 tools 段内容剔除「工具调用去重规则 + bash 使用原则」两小节。
+    """从 tools 段内容剔除「工具调用去重规则 + bash 使用原则」两小节 + 工具清单 bullet。
 
-    保留 ``# 可用工具`` 目录与 ``task_tool 使用原则``（后者归 440，本 rail 不碰）。
+    保留 ``# 可用工具`` 标题与 ``task_tool 使用原则``（后者归 440，本 rail 不碰）。
     以 dedup/bash/task_tool 三锚点确认剔除边界：dedup 缺失、或剔除区内出现未知的
     子标题 / bullet / 正文（上游改文案或租户注入）时返回 None，不盲删（评审 B1）。
+    二阶段③ 再剥掉 ``- name: description`` 工具清单（与 request payload schema 冗余）。
     """
     dedup_idx = content.find(dedup_header)
     if dedup_idx < 0:
@@ -181,8 +198,8 @@ def _strip_tools_guide(
     if not _only_known_lines(strip_zone, known_lines):
         return None  # 守卫：剔除区出现未知 bullet/正文，上游漂移/租户注入，不盲删
     if tasktool_idx >= 0:
-        return catalog + tail[tasktool_idx:]
-    return catalog
+        return _strip_tool_bullets(catalog + tail[tasktool_idx:])
+    return _strip_tool_bullets(catalog)
 
 
 def _only_known_lines(zone: str, known_lines: set[str]) -> bool:

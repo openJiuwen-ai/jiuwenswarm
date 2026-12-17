@@ -238,9 +238,11 @@ class FlashSectionOrderRail(DeepAgentRail):
                 continue
             builder.remove_section(name)
             logger.debug("[FlashSectionOrderRail] remove redundant %s", name)
-        # shared skill_protocol 段：flash 技能域接管成功（含 730 执行规范）后其内容已
+        # shared skill_protocol 段：flash 技能域接管后（700 skill_overview 恒注入）其内容已
         # 分散到 710（加载块）/ 730（执行规范），剥除旧段；回退到原生技能域时保留作兜底。
-        if self._get_section(builder, "skill_execution_rules") is not None:
+        # 门控用 700 而非 730——二阶段② 730 改为 skill 加载后条件注入，未加载技能时
+        # skill_protocol 的执行规范（声明步骤/严格顺序）同样不该漏进非技能任务。
+        if self._get_section(builder, "skill_overview") is not None:
             for name in _CONDITIONAL_STRIP:
                 if self._get_section(builder, name) is not None:
                     builder.remove_section(name)

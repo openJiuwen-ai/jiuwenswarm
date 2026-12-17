@@ -84,17 +84,18 @@ class TestRehome:
 class TestStrip:
     def test_workspace_and_stale_protocol_removed(self) -> None:
         # workspace 仅在替代段（200 目录模型 + 1010 路径事实）承载根路径后才剥。
+        # skill_protocol 门控用 700 skill_overview（二阶段② 730 改为条件注入）。
         b = _builder(
             _sec("workspace", 70, text="# 工作空间\n工作目录路径"),
             _sec("workspace_model", 200),
             _sec("trusted_dirs_policy", 90),
             _sec("skill_protocol", 45),
-            _sec("skill_execution_rules", 730),
+            _sec("skill_overview", 700),
         )
         FlashSectionOrderRail()._strip(b)
         assert b.get_section("workspace") is None
         assert b.get_section("skill_protocol") is None
-        assert b.get_section("skill_execution_rules") is not None
+        assert b.get_section("skill_overview") is not None
 
     def test_workspace_kept_when_replacement_missing(self) -> None:
         # 关闭 Persona（无 workspace_model@200）时保留 workspace，避免实际根路径丢失。
@@ -115,7 +116,7 @@ class TestStrip:
         assert _REMOVE == frozenset({"workspace"})
 
     def test_conditional_strip_list(self) -> None:
-        """条件剥除白名单：skill_protocol 在 flash 技能域接管（730 存在）后剥除。"""
+        """条件剥除白名单：skill_protocol 在 flash 技能域接管（700 skill_overview 存在）后剥除。"""
         assert _CONDITIONAL_STRIP == frozenset({"skill_protocol"})
 
 
