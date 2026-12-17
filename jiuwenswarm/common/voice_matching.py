@@ -1,3 +1,5 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
 """User-managed voice catalogs and deterministic per-member voice assignment."""
 
 from __future__ import annotations
@@ -130,11 +132,15 @@ def _voice_catalog_from_data(data: object) -> VoiceCatalog:
         provider_voice_id = _nonblank(entry.get("voice_id"), f"{label}.voice_id")
         if len(provider_voice_id) > MAX_VOICE_ID_CHARS:
             raise ValueError(f"{label}.voice_id must contain at most {MAX_VOICE_ID_CHARS} characters")
-        languages = tuple(dict.fromkeys(
-            _language(value) for value in _string_list(
-                entry.get("languages"), f"{label}.languages", required=True, limit=MAX_LANGUAGES,
-            )
-        ))
+        language_values = _string_list(
+            entry.get("languages"), f"{label}.languages", required=True, limit=MAX_LANGUAGES,
+        )
+        languages_list = []
+        for language in language_values:
+            normalized_language = _language(language)
+            if normalized_language not in languages_list:
+                languages_list.append(normalized_language)
+        languages = tuple(languages_list)
         description = entry.get("description", "")
         if not isinstance(description, str):
             raise TypeError(f"{label}.description must be a string")

@@ -1,3 +1,5 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
 """HTTP speech synthesis and audio transcription using the shared ASR client."""
 
 from __future__ import annotations

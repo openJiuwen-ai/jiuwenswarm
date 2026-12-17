@@ -4,7 +4,7 @@ import type { ModelEntry } from '../../../types';
 
 export const SETTINGS_CONFIG_CHANGED_EVENT = 'jiuwen:settings-config-changed';
 
-export type SettingsCategory = 'memory' | 'general' | 'models' | 'agent' | 'browser' | 'channels' | 'recommendation' | 'security' | 'experimental';
+export type SettingsCategory = 'memory' | 'general' | 'models' | 'agent' | 'browser' | 'channels' | 'recommendation' | 'security' | 'voice' | 'experimental';
 
 export type SettingsRequest = <T = unknown>(
   method: string,
@@ -223,10 +223,10 @@ export const SETTINGS_CONFIG_FIELDS: readonly ConfigFieldContract[] = [
   envField('asr_api_base', 'experimental', 'text', 'ASR_API_BASE'),
   envField('asr_api_key', 'experimental', 'text', 'ASR_API_KEY'),
   envField('asr_model', 'experimental', 'text', 'ASR_MODEL_NAME'),
-  envField('tts_api_base', 'experimental', 'text', 'TTS_API_BASE'),
-  envField('tts_api_key', 'experimental', 'text', 'TTS_API_KEY'),
-  envField('tts_model', 'experimental', 'text', 'TTS_MODEL_NAME'),
-  envField('tts_voice', 'experimental', 'text', 'TTS_VOICE'),
+  envField('tts_api_base', 'voice', 'text', 'TTS_API_BASE'),
+  envField('tts_api_key', 'voice', 'text', 'TTS_API_KEY'),
+  envField('tts_model', 'voice', 'text', 'TTS_MODEL_NAME'),
+  envField('tts_voice', 'voice', 'text', 'TTS_VOICE'),
   yamlField(
     'kv_cache_affinity_enabled',
     'experimental',

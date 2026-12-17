@@ -1,3 +1,5 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
 """Speech RPCs for the existing chat, with no Agent execution or duplex dependency."""
 
 import asyncio

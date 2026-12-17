@@ -1,3 +1,5 @@
+// Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '../../../../components/ui';
@@ -77,11 +79,9 @@ export function VoiceCatalogSetting({ disabled }: SettingsCustomItemProps) {
     <SettingRow
       title={<span data-testid="settings-voice-catalog-title">{t('settingsPanel.voice.catalogTitle')}</span>}
       description={
-        <span data-testid="settings-voice-catalog-description">
-          {t('settingsPanel.voice.catalogDescription')}
-        </span>
+        <span data-testid="settings-voice-catalog-description">{t('settingsPanel.voice.catalogDescription')}</span>
       }
-      subSettings={(
+      subSettings={
         <div className="space-y-3" data-testid="settings-voice-catalog-details">
           <div className="text-xs text-text-secondary">
             <span>{t('settingsPanel.voice.catalogPath')}: </span>
@@ -100,9 +100,7 @@ export function VoiceCatalogSetting({ disabled }: SettingsCustomItemProps) {
             </div>
           ) : null}
           <div>
-            <div className="mb-1 text-xs text-text-secondary">
-              {t('settingsPanel.voice.catalogFormat')}
-            </div>
+            <div className="mb-1 text-xs text-text-secondary">{t('settingsPanel.voice.catalogFormat')}</div>
             <pre
               className="m-0 overflow-x-auto whitespace-pre-wrap break-words rounded border border-border bg-card p-3 text-xs"
               data-testid="settings-voice-catalog-format"
@@ -121,7 +119,7 @@ export function VoiceCatalogSetting({ disabled }: SettingsCustomItemProps) {
             </div>
           ) : null}
         </div>
-      )}
+      }
     >
       <input
         ref={inputRef}

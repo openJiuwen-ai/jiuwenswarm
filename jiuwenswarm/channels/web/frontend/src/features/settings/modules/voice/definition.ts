@@ -1,3 +1,5 @@
+// Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
 import { AudioWaveform } from 'lucide-react';
 import type { SettingsModuleDefinition } from '../../registry/types';
 import { TaskAsrSetting, TaskFullDuplexSetting } from '../experimental/ExperimentalSettings';

@@ -1,3 +1,5 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
 """Chat speech must remain available without loading the duplex plugin."""
 
 import base64
