@@ -52,6 +52,7 @@ generated: true
 | [jiuwenswarm/resources/plugins/ttse](#module-jiuwenswarm-resources-plugins-ttse) |
 | [jiuwenswarm/resources/rea](#module-jiuwenswarm-resources-rea) |
 | [jiuwenswarm/runtime](#module-jiuwenswarm-runtime) |
+| [jiuwenswarm/runtime/symphony](#module-jiuwenswarm-runtime-symphony) |
 | [jiuwenswarm/runtime/tool_calls](#module-jiuwenswarm-runtime-tool_calls) |
 | [jiuwenswarm/server/control](#module-jiuwenswarm-server-control) |
 | [jiuwenswarm/server/ipc](#module-jiuwenswarm-server-ipc) |
@@ -186,6 +187,7 @@ generated: true
 | [S_02_app-role-npc-team](jiuwenswarm/server/runtime/agent_adapter/S_02_app-role-npc-team.md) | S | app_role 的团队 NPC 与轻量咨询契约 | kdgmpw | — |
 | [S_02_clip-order-video-references](jiuwenswarm/server/runtime/designer/S_02_clip-order-video-references.md) | S | 镜头顺序与视频参考的边界 | Huang, Zeyu | — |
 | [S_02_colleague-swarmchat](jiuwenswarm/server/runtime/S_02_colleague-swarmchat.md) | S | SwarmChat AI 同事接入契约 | weichenhao | — |
+| [S_05_skill-retrieval-initialization](jiuwenswarm/server/runtime/skill/S_05_skill-retrieval-initialization.md) | S | Skill 检索初始化与索引任务 | lin-xiaoyu | — |
 
 <a id="module-jiuwenswarm-channels-desktop-electron"></a>
 
@@ -410,6 +412,14 @@ generated: true
 | [S_02_app-role-npc-team](jiuwenswarm/server/runtime/agent_adapter/S_02_app-role-npc-team.md) | S | app_role 的团队 NPC 与轻量咨询契约 | kdgmpw | — |
 | [S_04_team-automatic-recovery](jiuwenswarm/server/runtime/S_04_team-automatic-recovery.md) | S | 普通持久 Team 的 Worker 换代自动续跑 | MengHan18 | — |
 
+<a id="module-jiuwenswarm-runtime-symphony"></a>
+
+## jiuwenswarm/runtime/symphony
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_05_skill-retrieval-initialization](jiuwenswarm/server/runtime/skill/S_05_skill-retrieval-initialization.md) | S | Skill 检索初始化与索引任务 | lin-xiaoyu | — |
+
 <a id="module-jiuwenswarm-runtime-tool_calls"></a>
 
 ## jiuwenswarm/runtime/tool_calls
@@ -523,6 +533,7 @@ generated: true
 | [S_02_skill-batch-uninstall](jiuwenswarm/server/runtime/skill/S_02_skill-batch-uninstall.md) | S | 技能批量卸载规约 | william9200000 | — |
 | [S_03_skill-list-page](jiuwenswarm/server/runtime/skill/S_03_skill-list-page.md) | S | 技能列表分页查询规约 | william9200000 | — |
 | [S_04_taxonomy-build-budget](jiuwenswarm/server/runtime/skill/S_04_taxonomy-build-budget.md) | S | 共享分类索引构建条件 | lin-xiaoyu | — |
+| [S_05_skill-retrieval-initialization](jiuwenswarm/server/runtime/skill/S_05_skill-retrieval-initialization.md) | S | Skill 检索初始化与索引任务 | lin-xiaoyu | — |
 
 <a id="module-jiuwenswarm-server-supervisor"></a>
 

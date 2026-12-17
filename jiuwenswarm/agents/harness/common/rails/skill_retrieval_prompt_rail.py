@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -253,7 +254,7 @@ class SkillRetrievalPromptRail(DeepAgentRail):
         try:
             reminder = consume_incremental_skill_reminder(
                 self._session_scope,
-                self._scan_selection_cards(),
+                await asyncio.to_thread(self._scan_selection_cards),
                 max_chars=self._incremental_notice_max_chars,
             )
         except Exception:

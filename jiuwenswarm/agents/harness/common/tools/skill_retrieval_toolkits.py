@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import asdict
 from pathlib import Path
+from threading import Event
 from typing import Any
 
 from openjiuwen.core.foundation.tool import Tool
@@ -262,34 +264,44 @@ class SkillRetrievalToolkit:
             restored_index = SkillIndexSnapshot.from_dict(frozen_profile["index_snapshot"])
         self._index_enabled = self._config.retrieval.enabled and configured.use_existing_index
         flat_config = configured.model_copy(update={"use_existing_index": False})
-        self._environment = self.runtime.retrieval.bind_search(
-            session_scope=session_scope, capability_directories=skill_directories,
-            visible_capability_ids=visible_skill_names, disabled_capability_ids=disabled_skills,
-            source_by_id=source_by_name, config=flat_config,
-            catalog_candidates=self._catalog_candidates,
-        )
-        flat_snapshot = self._environment.prompt_snapshot(refresh=False)
-        baseline = restored_snapshot or flat_snapshot
-        self._candidate_scale = "small" if baseline.all_candidates_included else "large"
-        self._estimated_candidate_tokens = baseline.estimated_candidate_tokens
-        self._candidate_budget_tokens = baseline.candidate_budget_tokens
-        consume_index = self._index_enabled and (self._candidate_scale == "large" or self._has_expert_sources)
-        self._settings = configured.model_copy(update={"use_existing_index": consume_index})
-        if consume_index:
-            pinned = {}
-            if frozen_profile is not None:
-                pinned["pinned_index_snapshot"] = restored_index
-                pinned["pinned_expert_index_snapshot"] = (
-                    frozen_profile.get("expert_index_snapshot")
-                    if frozen_profile.get("expert_taxonomy_root") == str(self.runtime.retrieval.artifact_root)
-                    else None
-                )
-            self._environment = self.runtime.retrieval.bind_search(
-                session_scope=session_scope, capability_directories=skill_directories,
-                visible_capability_ids=visible_skill_names, disabled_capability_ids=disabled_skills,
-                source_by_id=source_by_name, config=self._settings, pin_index_revision=True,
-                catalog_candidates=self._catalog_candidates, **pinned,
+        from jiuwenswarm.runtime.symphony.skill_retrieval.runtime import read_bound_catalog
+
+        # Older Core releases still bind correctly without sharing scans.
+        with getattr(self.runtime.retrieval, "search_initialization", nullcontext)():
+            self._environment = read_bound_catalog(
+                self.runtime.retrieval.artifact_root,
+                lambda: self.runtime.retrieval.bind_search(
+                    session_scope=session_scope, capability_directories=skill_directories,
+                    visible_capability_ids=visible_skill_names, disabled_capability_ids=disabled_skills,
+                    source_by_id=source_by_name, config=flat_config,
+                    catalog_candidates=self._catalog_candidates,
+                ),
             )
+            flat_snapshot = self._environment.prompt_snapshot(refresh=False)
+            baseline = restored_snapshot or flat_snapshot
+            self._candidate_scale = "small" if baseline.all_candidates_included else "large"
+            self._estimated_candidate_tokens = baseline.estimated_candidate_tokens
+            self._candidate_budget_tokens = baseline.candidate_budget_tokens
+            consume_index = self._index_enabled and (self._candidate_scale == "large" or self._has_expert_sources)
+            self._settings = configured.model_copy(update={"use_existing_index": consume_index})
+            if consume_index:
+                pinned = {}
+                if frozen_profile is not None:
+                    pinned["pinned_index_snapshot"] = restored_index
+                    pinned["pinned_expert_index_snapshot"] = (
+                        frozen_profile.get("expert_index_snapshot")
+                        if frozen_profile.get("expert_taxonomy_root") == str(self.runtime.retrieval.artifact_root)
+                        else None
+                    )
+                self._environment = read_bound_catalog(
+                    self.runtime.retrieval.artifact_root,
+                    lambda: self.runtime.retrieval.bind_search(
+                        session_scope=session_scope, capability_directories=skill_directories,
+                        visible_capability_ids=visible_skill_names, disabled_capability_ids=disabled_skills,
+                        source_by_id=source_by_name, config=self._settings, pin_index_revision=True,
+                        catalog_candidates=self._catalog_candidates, **pinned,
+                    ),
+                )
         self._frozen_prompt_snapshot = restored_snapshot or self._environment.prompt_snapshot(refresh=False)
         restored_cards = frozen_profile.get("selection_cards") if frozen_profile is not None else None
         self._frozen_selection_cards = (
@@ -301,14 +313,41 @@ class SkillRetrievalToolkit:
             layout=self._environment.artifact.layout, index_state=self._frozen_prompt_snapshot.index_state,
         )
         self._auto_build_result: dict[str, Any] | None = None
-        self._auto_build_check: asyncio.Task | None = None
-        if auto_build_index and self._index_enabled:
+        self._auto_build_closed = Event()
+        if auto_build_index:
+            self.schedule_auto_build()
+
+    @classmethod
+    async def create_async(
+        cls, factory: Callable[[], SkillRetrievalToolkit], *, auto_build_index: bool = False,
+        is_current: Callable[[], bool] | None = None,
+    ) -> SkillRetrievalToolkit:
+        """Run a synchronous discovery factory without moving build ownership off the host loop."""
+        from jiuwenswarm.runtime.symphony.skill_retrieval.runtime import SkillTaxonomyRuntime, drain_task
+
+        generation = SkillTaxonomyRuntime.preparation_generation()
+        creation = asyncio.create_task(asyncio.to_thread(factory))
+        try:
+            toolkit = await asyncio.shield(creation)
+        except asyncio.CancelledError:
+            # The worker owns the binding until construction completes.
+            result = await drain_task(creation)
+            if isinstance(result, cls):
+                await drain_task(asyncio.create_task(result.aclose()))
+            raise
+        if auto_build_index:
             try:
-                loop = asyncio.get_running_loop()
-            except RuntimeError:
-                logger.warning("Unable to schedule Skill taxonomy without a host event loop")
-            else:
-                self._auto_build_check = loop.create_task(self._start_background_index_build())
+                if is_current is None or is_current():
+                    toolkit.schedule_auto_build(generation)
+            except Exception:
+                await toolkit.aclose()
+                raise
+        return toolkit
+
+    def schedule_auto_build(self, generation: int | None = None) -> None:
+        """Check the combined global budget independently of the session view."""
+        if self._index_enabled and not self._closed:
+            self._start_background_index_build(generation)
 
     @property
     def runtime(self) -> SymphonyRuntime:
@@ -370,7 +409,7 @@ class SkillRetrievalToolkit:
             "layout": self._environment.artifact.layout,
             "index_state": self._frozen_prompt_snapshot.index_state,
             "pinned_index_revision": str(getattr(pinned, "fingerprint", "") or ""),
-            "searchable_count": len(self._environment.selection_cards()),
+            "searchable_count": len(self._environment.selection_cards(refresh=False)),
             "settings": self._settings.model_dump(mode="json", include=_PROFILE_SETTINGS_FIELDS),
             "selection_cards": self.frozen_selection_cards,
             "prompt_snapshot": asdict(self._frozen_prompt_snapshot),
@@ -408,46 +447,37 @@ class SkillRetrievalToolkit:
         manager = self._ability_manager() if self._ability_manager is not None else None
         return await mcp_candidates(self._config, self._environment, manager)
 
-    async def _start_background_index_build(self) -> None:
+    def _start_background_index_build(self, generation: int | None = None) -> None:
         from jiuwenswarm.runtime.symphony.service import get_swarm_symphony_service
         from jiuwenswarm.runtime.symphony.skill_retrieval import SkillTaxonomyRuntime
 
-        roots = configured_skill_roots(self._config)
-
-        def taxonomy_runtime(model=None):
-            return SkillTaxonomyRuntime(
-                config=self._config, model=model,
-                disabled_capability_ids=lambda: disabled_skills_from_directories(roots),
-                source_by_id=lambda: skill_sources_from_directories(roots),
-            )
-
         try:
-            status = await asyncio.to_thread(taxonomy_runtime().status)
-            if not status.get("build_supported") or status.get("status") == "running":
-                return
-            model = None
-            try:
-                model = get_swarm_symphony_service().runtime().model
-            except (RuntimeError, ValueError):
-                if not self._config.retrieval.index_build.task.allow_fallback_tree:
-                    raise
-            runtime = taxonomy_runtime(model)
-            if status.get("fresh"):
-                # A model-free status only compares inventory and configuration.
-                if model is None or (await asyncio.to_thread(runtime.status)).get("fresh"):
-                    return
-            self._auto_build_result = runtime.start_build()
-        except Exception as exc:
-            logger.warning("Unable to schedule Skill taxonomy: %s", exc)
-            self._auto_build_result = {"success": False, "result": str(exc),
-                                       "data": {"state": "failed"}}
+            asyncio.get_running_loop()
+        except RuntimeError:
+            logger.warning("Unable to schedule Skill taxonomy without a host event loop")
+            return
+
+        def resolve_model() -> Any:
+            return get_swarm_symphony_service().runtime().model
+
+        roots = configured_skill_roots(self._config)
+        runtime = SkillTaxonomyRuntime(
+            config=self._config, model_provider=resolve_model,
+            disabled_capability_ids=lambda: disabled_skills_from_directories(roots),
+            source_by_id=lambda: skill_sources_from_directories(roots),
+        )
+        try:
+            self._auto_build_result = runtime.start_build(
+                only_if_stale=True, generation=generation, requester_closed=self._auto_build_closed,
+            )
+        except RuntimeError:
+            logger.warning("Unable to schedule Skill taxonomy on a host event loop", exc_info=True)
 
     def close(self) -> None:
         if self._closed:
             return
         self._closed = True
-        if self._auto_build_check is not None and not self._auto_build_check.done():
-            self._auto_build_check.cancel()
+        self._auto_build_closed.set()
         self.runtime.retrieval.close_search()
         try:
             loop = asyncio.get_running_loop()
