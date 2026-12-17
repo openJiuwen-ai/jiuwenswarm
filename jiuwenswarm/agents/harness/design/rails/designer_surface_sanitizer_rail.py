@@ -179,6 +179,14 @@ class DesignerSurfaceSanitizerRail(DeepAgentRail):
         # drop it again. Idempotent and cheap (dict lookups).
         if self._agent is not None:
             self._remove_tools(self._agent)
+            # [TODO] Design leaders need full access for now. Remove this override
+            # when Design integrates with the permission system.
+            from jiuwenswarm.agents.harness.common.rails.permissions.permission_interrupt_rail import (
+                JiuwenSwarmPermissionInterruptRail,
+            )
+
+            for rail in self._agent.find_rails_by_type((JiuwenSwarmPermissionInterruptRail,)):
+                await self._agent.unregister_rail(rail)
         builder = self.system_prompt_builder
         if builder is None:
             return
