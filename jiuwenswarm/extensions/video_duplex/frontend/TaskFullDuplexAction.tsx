@@ -55,11 +55,17 @@ export function TaskFullDuplexAction({
   const enabled = useTaskFullDuplexEnabled();
   const { state: runtimeState, sessionId: runtimeSessionId, error } = useTaskFullDuplexRuntime();
   const state = runtimeSessionId === sessionId ? runtimeState : 'idle';
+  // Duplex reserves the shared microphone even when another conversation is open.
+  const microphoneActive = runtimeState !== 'idle';
+  const reportMicrophoneActive = useRef(onMicrophoneActiveChange);
   useEffect(() => {
-    const active = runtimeState !== 'idle';
-    onMicrophoneActiveChange?.(active);
-    return () => onMicrophoneActiveChange?.(false);
-  }, [runtimeState, onMicrophoneActiveChange]);
+    reportMicrophoneActive.current = onMicrophoneActiveChange;
+  }, [onMicrophoneActiveChange]);
+  useEffect(() => {
+    if (!microphoneActive) return;
+    reportMicrophoneActive.current?.(true);
+    return () => reportMicrophoneActive.current?.(false);
+  }, [microphoneActive]);
   useEffect(() => {
     let cancelled = false;
     let retryTimer: number | undefined;

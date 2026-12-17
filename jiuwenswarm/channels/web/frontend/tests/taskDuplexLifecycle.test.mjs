@@ -89,7 +89,9 @@ await build({
           export const requestPhaseAgents = async () => [];`
               : path.endsWith('featureFlag')
                 ? 'export const useTaskFullDuplexEnabled = () => true; export const setTaskFullDuplexEnabled = () => {};'
-                : `export const useApplicationTaskStore = { getState: () => globalThis.__duplexHarness.tasks };
+                : `import { ApplicationFailureError } from './src/applicationPlugins/applicationFailure';
+                   export class ApplicationTaskControlError extends ApplicationFailureError {}
+                   export const useApplicationTaskStore = { getState: () => globalThis.__duplexHarness.tasks };
                    export const registerApplicationTaskController = () => () => {};
                    export const answerApplicationQuestion = (...args) => globalThis.__duplexHarness.answerQuestion(...args);`,
         }));
@@ -107,6 +109,7 @@ const {
   startTaskFullDuplex,
   ensureTaskFullDuplexConversation,
   stopTaskFullDuplex,
+  setTaskFullDuplexRuntimeState,
   reportedRuntimeState,
   toggleTaskDuplexMicrophone,
   toggleTaskDuplexSpeaker,
@@ -691,6 +694,33 @@ test('screen selection does not report idle before voice starts', () => {
   assert.equal(reportedRuntimeState(false, true, false), 'starting');
   assert.equal(reportedRuntimeState(true, false, true), 'active');
   assert.equal(reportedRuntimeState(true, false, false), 'idle');
+});
+
+test('duplex reports microphone use only when the shared reservation changes', async () => {
+  const notifications = [];
+  const renderAction = (callbackName) => act(async () => root.render(
+    createElement(TaskFullDuplexAction, {
+      eligible: true, sessionId: 'another-conversation',
+      labels: { start: 'start', stop: 'stop', starting: 'starting' },
+      onMicrophoneActiveChange: (active) => notifications.push([callbackName, active]),
+    }),
+  ));
+  await renderAction('original');
+  await act(async () => setTaskFullDuplexRuntimeState('starting'));
+  assert.deepEqual(notifications.at(-1), ['original', true]);
+  notifications.length = 0;
+
+  await renderAction('replacement');
+  await act(async () => setTaskFullDuplexRuntimeState('active'));
+  assert.deepEqual(notifications, []);
+
+  await act(async () => setTaskFullDuplexRuntimeState('idle'));
+  assert.deepEqual(notifications, [['replacement', false]]);
+
+  await act(async () => setTaskFullDuplexRuntimeState('starting'));
+  await act(async () => root.render(null));
+  assert.deepEqual(notifications.slice(1), [['replacement', true], ['replacement', false]]);
+  await act(async () => setTaskFullDuplexRuntimeState('idle'));
 });
 
 
