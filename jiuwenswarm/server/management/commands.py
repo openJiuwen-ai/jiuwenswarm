@@ -221,6 +221,16 @@ class CommandsManagement:
         self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock
     ) -> None:
         host = self.host
+        # 企业版 web 通道（含显式 WS 传输）与 HTTP 入口共用异步任务分支；
+        # 个人版网页、TUI/ACP 与内部调用保持下方同步实现。
+        from jiuwenswarm.enterprise.edition import is_enterprise
+
+        if is_enterprise() and (request.channel_id or "") == "web":
+            from jiuwenswarm.server.context import build_ws_request_context
+            from jiuwenswarm.server.dispatch import try_dispatch
+
+            await try_dispatch(build_ws_request_context(host, ws, request, send_lock))
+            return
         from openjiuwen.harness.observability import (
             close_agent_run_span,
             open_agent_run_span,

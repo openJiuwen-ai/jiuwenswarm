@@ -119,6 +119,7 @@ import {
   type FetchHistoryCursorBatchResult,
   type HistoryRestoreFailure,
 } from './features/historyRestore';
+import { restoreCompactOperationFromHistory } from './components/ChatPanel/slashCommands/registry';
 import {
   canApplyHistoryCursorBatch,
   prefetchHistoryBatches,
@@ -3830,6 +3831,10 @@ function AppContent({
           count: info.count,
           summaries: info.summaries,
         });
+      },
+      onCompactTaskReplay: (task) => {
+        // 刷新后恢复 /compact 任务：进行中继续轮询，终态直接显示结果。
+        void restoreCompactOperationFromHistory(sessionId, task, useChatStore.getState().addMessage);
       },
       onPendingQuestionReplay: (items) => {
         const chatStore = useChatStore.getState();

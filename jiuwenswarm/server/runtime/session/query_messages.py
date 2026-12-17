@@ -16,7 +16,8 @@ from jiuwenswarm.server.runtime.session.session_history_ops import SessionHistor
 MAX_SESSION_MESSAGES = 4096
 _NON_MESSAGES = frozenset({
     "context.usage", "chat.usage_summary", "chat.reasoning", "chat.notice", "system.notice",
-    "context.compact_boundary", "context.compact_summary", "context.rewind_summary",
+    "context.compact_boundary", "context.compact_summary", "context.compact_task",
+    "context.rewind_summary",
     "chat.subagent_activity", "chat.ptc_activity", "chat.subtask_update", "chat.error",
 })
 

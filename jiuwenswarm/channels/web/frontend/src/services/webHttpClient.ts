@@ -209,10 +209,15 @@ const ROUTES: Record<string, RouteRow> = {
   'chat.swarmflow_reply': { verb: 'POST', path: '/chat/{session_id}/actions/swarmflow-reply', kind: 'unary' },
   // SwarmFlow 运行控制（详情面板任务进度的暂停/恢复/停止）：同上，缺行在客户端
   // 直接 METHOD_NOT_FOUND，请求到不了网关；网关侧 rest_map 已有对应三条路由。
-  // 企业 HTTP：命令目录与 /compact 提交。缺行会在客户端
+  // 企业 HTTP：命令目录与 /compact 提交＋状态轮询。缺行会在客户端
   // 直接 METHOD_NOT_FOUND，请求到不了网关；command.mcp 随批次二登记。
   'commands.list': { verb: 'GET', path: '/commands', kind: 'unary' },
   'command.compact': { verb: 'POST', path: '/sessions/{session_id}/commands/compact', kind: 'unary' },
+  'command.compact.status': {
+    verb: 'GET',
+    path: '/sessions/{session_id}/commands/compact/{operation_id}',
+    kind: 'unary',
+  },
   'swarmflow.pause': { verb: 'POST', path: '/sessions/{session_id}/swarmflow/actions/pause', kind: 'unary' },
   'swarmflow.resume': { verb: 'POST', path: '/sessions/{session_id}/swarmflow/actions/resume', kind: 'unary' },
   'swarmflow.stop': { verb: 'POST', path: '/sessions/{session_id}/swarmflow/actions/stop', kind: 'unary' },
