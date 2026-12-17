@@ -11,6 +11,7 @@ from collections.abc import Mapping
 
 from openjiuwen.core.events import SessionContext
 
+from jiuwenswarm.extensions_v2.event_types.session_measure import SessionRequestUsage
 from jiuwenswarm.server.runtime.session.model_selection_store import SESSION_MODEL_INFO_KEY, sanitize_model_info
 from jiuwenswarm.server.runtime.session.session_statistics import SESSION_USAGE_INFO_KEY, build_usage_snapshot
 
@@ -25,6 +26,9 @@ def notify_context_usage(
     request_id: str,
     *,
     usage: dict,
+    model: str | None = None,
+    context_window_tokens: int | None = None,
+    usage_percent: float | None = None,
     cwd: str | None = None,
     project_root: str | None = None,
     model_info: Mapping[str, object] | None = None,
@@ -82,4 +86,14 @@ def notify_context_usage(
     if snapshot is None or (team_leader and snapshot["context"] is None):
         return None
     metadata[SESSION_USAGE_INFO_KEY] = snapshot
-    return measurement.publish(SessionContext(session_id=session_id, cwd=cwd, metadata=metadata))
+    # Use only validated provider counters. The window can belong to a different model call.
+    turn = snapshot["turn"] or {}
+    inputs, cached = turn.get("input_tokens"), turn.get("cache_tokens")
+    request = SessionRequestUsage(
+        session_id=session_id, request_id=request_id, model=model,
+        input_tokens=inputs, output_tokens=turn.get("output_tokens"), total_tokens=turn.get("total_tokens"),
+        cache_tokens=cached, cache_hit_rate=f"{cached / inputs:.1%}" if inputs and cached is not None else None,
+        context_window_tokens=context_window_tokens, usage_percent=usage_percent,
+    )
+    context = SessionContext(session_id=session_id, cwd=cwd, metadata=metadata)
+    return measurement.publish(context, request=request)

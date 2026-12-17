@@ -16,7 +16,7 @@ from openjiuwen.core.events import Event, EventHandlerOps, ExtensionEventBus, Se
 from jiuwenswarm.common import paths
 from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 from jiuwenswarm.extensions_v2.event_types.session_measure import (
-    SESSION_MEASURE_EVENT, SessionMeasureError, SessionMeasureResult, UsageUnit,
+    SESSION_MEASURE_EVENT, SessionMeasureError, SessionMeasureResult, SessionRequestUsage, UsageUnit,
 )
 from jiuwenswarm.server.runtime.session.query_views import read_session_query
 
@@ -67,7 +67,9 @@ class SessionMeasurementService:
             raise SessionMeasureError("MISSING_SESSION_CONTEXT")
         return await self._measure(ops.session_context)
 
-    async def _measure(self, context: SessionContext) -> SessionMeasureResult:
+    async def _measure(
+        self, context: SessionContext, request: SessionRequestUsage | None = None,
+    ) -> SessionMeasureResult:
         # Channel and user may be absent on a native update for this same session.
         key = (TenantContext.current_tenant_key(), paths.get_agent_sessions_dir(), context.session_id)
         view = await read_measurement(context)
@@ -78,25 +80,29 @@ class SessionMeasurementService:
             self._previous.move_to_end(key)
             if len(self._previous) > 256:
                 self._previous.popitem(last=False)
-            event = Event(SESSION_MEASURE_EVENT, _freeze({**view, "changed": changes}))
+            # Per-request counters describe this notification only, never the comparison baseline.
+            data = _freeze({**view, **(request or {}), "changed": changes})
+            event = Event(SESSION_MEASURE_EVENT, data)
             async with asyncio.timeout(5):
                 await self._bus.trigger(event, context)
         return {"changed": changes}
 
-    def publish(self, context: SessionContext) -> asyncio.Task | None:
+    def publish(
+        self, context: SessionContext, *, request: SessionRequestUsage | None = None,
+    ) -> asyncio.Task | None:
         """Keep automatic measurement off the chat response path."""
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return None
-        task = loop.create_task(self._notify(context))
+        task = loop.create_task(self._notify(context, request))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         return task
 
-    async def _notify(self, context: SessionContext) -> None:
+    async def _notify(self, context: SessionContext, request: SessionRequestUsage | None) -> None:
         try:
-            await self._measure(context)
+            await self._measure(context, request)
         except Exception:  # A telemetry failure must not interrupt a completed round.
             logger.warning("[ExtensionsV2] session.measure failed for session=%s", context.session_id, exc_info=True)
 

@@ -45,6 +45,18 @@ Event 输入为只读 Mapping；使用 `event.event_input["context"]` 访问。�
 | turns | 可选 int>=0 | 当前保留主历史里已提交、去重后的原生用户轮次数；未知会话省略，已知空会话可为 0 |
 | changed | 非空数组 | 仅含 context、turns 中发生变化的项，按此顺序排列，无重复 |
 
+Deep 或 Team 主 Agent 自动通知时，输入顶层同时提供下列本次请求字段。主动调用 `ops.session.measure()` 只检查会话读数，不附带这组字段，避免把历史摘要误认为当前请求。插件可用 `event.event_input.get("request_id")` 判断。字段只供通知使用，不写入比较记录。
+
+| 字段 | 类型 | 来源与含义 |
+| --- | --- | --- |
+| session_id | str | 与 `ops.session_context.session_id` 相同的宿主会话 ID |
+| request_id | str | 外层请求 ID。Team 一轮内多个模型调用共用此轮的 ID |
+| input_tokens、output_tokens、total_tokens | number 或 null | 本次输入、输出和报告总量。Team 只汇总与主 Agent 窗口配对成功的模型调用 |
+| cache_tokens | number 或 null | 本次命中的输入 Token 数。无缓存读数时为 null，实际报告零命中时为 0 |
+| cache_hit_rate | str 或 null | 缓存命中数除以正的输入数，保留一位小数和百分号，如 `25.0%`。缺少读数或分母为零时为 null |
+| context_window_tokens、usage_percent | number 或 null | 原生入口报告的窗口容量和占用百分数。保留原始精度，可与公开 `context.percent` 的整数有差异 |
+| model | str 或 null | Deep 汇总中的模型名或 Team 最后一次配对的主 Agent 模型名 |
+
 返回形如 `{"changed":["context","turns"]}`。只有这一个字段，没有 value/accepted/deny；CORE 回显平台本次变化列表。Ops 无变化或无任何可用读数时返回 `{"changed":[]}`，不会为这个空列表触发 Event。成功结果是普通独立字典/列表。
 
 字段示例、填写来源、完整链路、用户示例和获取规则见 [F_20261214_1720_session-measure](../../../features/F_20261214_1720_session-measure.md)。
@@ -75,7 +87,7 @@ USER 可记录变化、刷新自己的缓存或查询 usage 明细。建议原�
 
 ## 5. 迁移与验证
 
-`context.usage.updated` 已移除，无兼容别名。旧插件需要先改为订阅 `session.measure`，按只读 Mapping 读取通知，从 `ops.session_context.session_id` 取得会话身份。事件没有逐请求 ID 或旧版 accepted 回执。插件不得假设每个请求都会产生通知。使用 `ops.session.usage()` 和 `ops.session.turns()` 查询已有数据时不会触发通知。需要主动检查变化时才调用 `ops.session.measure()`。
+`context.usage.updated` 已移除，无兼容别名。旧插件需要先改为订阅 `session.measure`，按只读 Mapping 读取通知，从 `ops.session_context.session_id` 取得会话身份。原生通知保留逐请求字段，默认回执只含 changed。插件不得假设每个请求都会产生通知。使用 `ops.session.usage()` 和 `ops.session.turns()` 查询已有数据时不会触发通知。需要主动检查变化时才调用 `ops.session.measure()`。
 
 参考 Claude Mods 固定提交 `bf2323b3021c9d3db7a31e1e7d61068c3f704497` 的输入和结果字段。本地适配使用无参 Ops，由宿主读取数据，并加入 `turns`。没有可靠窗口时允许 `context={}`。当前生产环境未提供速率和费用读数。
 

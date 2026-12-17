@@ -54,9 +54,9 @@ design_note: 沿用会话用量读取和 EventBus 的现有设计，由 session.
 | 旧插件依赖 | 迁移方式 |
 | --- | --- |
 | 每个请求都有一次通知 | 仅在公开窗口或轮数变化时更新。不要按通知次数计算轮数。 |
-| `event.event_input.session_id` | 用 `ops.session_context.session_id` 确认目标会话。 |
-| `usage_percent`、`context_window_tokens` | 从 `event.event_input["context"]` 读取 `percent`、`window` 和 `tokens`。缺失值保持未知。 |
-| `request_id`、逐请求输入、输出、缓存命中和总消耗 | 新事件没有这些顶层字段。不能用窗口占用差值还原本轮计费。需要模型名可用 `await ops.session.model()`。 |
+| `event.event_input.session_id` | 在原生通知用 `event.event_input["session_id"]`。两个入口均可用 `ops.session_context.session_id`。 |
+| `usage_percent`、`context_window_tokens` | 原生通知保留同名字段。跨入口读窗口时使用 `event.event_input["context"]` 的 `percent`、`window` 和 `tokens`。 |
+| `request_id`、逐请求输入、输出、缓存命中、总消耗和模型 | 原生通知保留同名顶层字段，属性访问改成字典取值。主动检查不附带请求明细。 |
 | `accepted` 回执 | `await next_handler(event)` 继续分发，默认 CORE 回显 `changed`。 |
 
 ```python
@@ -65,6 +65,8 @@ def register(self, registrar):
 
 async def on_measure(self, event, ops, next_handler):
     data = event.event_input
+    if "request_id" in data:
+        print(data["request_id"], data["total_tokens"], data["cache_hit_rate"])
     if "context" in data["changed"]:
         print(ops.session_context.session_id, data["context"].get("percent"))
     if "turns" in data["changed"]:
@@ -105,6 +107,7 @@ Worker 启动
   → Deep Adapter 或 Team leader 汇总用量
   → notify_context_usage(session_id, request_id, usage=..., context_usage=...)
   → build_usage_snapshot 复制可用的观测，构造可信 SessionContext
+  → 保留本次请求的外层 ID、已校验的用量、窗口与模型，随本次任务交给 publish
   → 没有可用快照则结束，有快照时由 service.publish 调度 _notify → _measure
 
 显式入口
@@ -117,7 +120,7 @@ Worker 启动
   → read_measurement 读取默认 usage 视图和已提交 turns
   → _changed 按租户、会话目录、会话 ID 对比上次读数
       ├─ 无变化 → 不派发，显式调用得到 {"changed": []}
-      └─ 有变化 → 先保存比较记录，再冻结本次通知输入
+      └─ 有变化 → 先保存比较记录，再合入本次原生请求字段并冻结通知输入
           → bus.trigger(Event("session.measure", input), 当前 SessionContext)
           → 匹配的 USER Handler 观察变化，调用 next_handler(event)
           → 其余 USER → 已订阅的 BUILTIN → session_measure_core
@@ -133,6 +136,16 @@ Worker 启动
 
 ```json
 {
+  "session_id": "s1",
+  "request_id": "r1",
+  "input_tokens": 320,
+  "output_tokens": 40,
+  "total_tokens": 360,
+  "cache_tokens": 80,
+  "cache_hit_rate": "25.0%",
+  "context_window_tokens": 1000,
+  "usage_percent": 12.04,
+  "model": "main",
   "context": {"tokens": 120, "window": 1000, "percent": 12},
   "rateLimits": [],
   "turns": 2,
@@ -140,7 +153,24 @@ Worker 启动
 }
 ```
 
-这是会话当前已知占用 120/1000、保留历史有两个原生用户轮次的例子，不是提供商累计消耗 120，也不是本轮调用模型两次。cost 未出现表示未知金额，不是免费。
+这次请求累计输入 320 个 Token，其中 80 个命中缓存，命中率为 25.0%。最后一次观测的上下文占用为 120/1000。一次请求可能包含多次模型调用，窗口占用和累计输入可以不同。turns=2 表示主历史里已有两轮用户输入。cost 缺省表示费用未知。
+
+下列十个同名字段从旧事件迁入，仅在 Deep 或 Team 主 Agent 自动通知时提供。显式检查没有对应的模型请求，整组省略。用 `if "request_id" in data` 区分来源。
+
+| 输入字段 | 类型 | 代表什么、如何使用 | 取值来源与示例 |
+| --- | --- | --- | --- |
+| session_id | str | 标识当前会话，可用于区分多个插件面板 | 宿主绑定值，如 s1，与 ops.session_context.session_id 相同 |
+| request_id | str | 定位产生这次通知的外层请求，用于关联一次对话输入 | 如 r1，Team 使用整轮 ID，不能填最后一次模型调用 ID |
+| input_tokens | number 或 null | 本次请求累计输入，含命中缓存的部分 | 如 320，不能把 cache_tokens 再加一次 |
+| output_tokens | number 或 null | 本次请求累计输出 | 如 40，表示模型生成的 Token 数 |
+| total_tokens | number 或 null | 汇总中报告的 Token 总量 | 如 360，按提供方读数展示，缺失时不由插件推算 |
+| cache_tokens | number 或 null | 输入中命中缓存的 Token 数 | 如 80。输入为正且汇总报告零命中时为 0，缺少读数时为 null |
+| cache_hit_rate | str 或 null | 用于显示输入缓存命中率 | 80 ÷ 320 得到 "25.0%"，输入为零或缺少读数时为 null |
+| context_window_tokens | int 或 null | 本次原生入口使用的窗口容量 | 如 1000，Deep 沿用原有模型配置回退逻辑，Team 取最后一次配对的主窗口 |
+| usage_percent | number 或 null | 保留原生窗口占用百分数的精度 | 如 12.04，显示时可加 %。与 context.percent 的整数口径可能不同 |
+| model | str 或 null | 产生本次观测的模型显示名 | Deep 取用量汇总，Team 取最后一次配对的主 Agent 模型，没有模型配置或凭据对象 |
+
+下面的字段由两个入口共用。
 
 | 输入字段 | 类型 / 默认 / 必有 | 代表什么意思与作用 | 填写什么、谁填写、例子 | 用户能否改 |
 | --- | --- | --- | --- | --- |
@@ -210,6 +240,7 @@ async def read_measurement(context):
 
 | 数值 | 来源 / 已有方法 | 本次新增部分 |
 | --- | --- | --- |
+| 本次请求字段 | Deep 读取 chat.usage_summary 的单轮 usage，Team 只按模型调用 ID 配对并汇总主 Agent 的计数 | 复用 build_usage_snapshot 的 turn，按字段选取并计算缓存命中率。请求字段不参与比较，不把累计量或历史请求当成本轮数据 |
 | 主窗口容量/占用 | 已有 build_usage_snapshot 过滤普通主窗口/Team leader；query_views 的 usage 投影 | 接受后比较、冻结与派发通知；不新写 token 计算算法 |
 | 没有附带的窗口资料 | 已有 read_session_usage 读取已提交主历史 context.usage/chat.usage_summary | 复用读取兜底，不按 session_id 创建 Agent |
 | 原生用户轮数 | 已有 read_session_turns；历史写边界后按 request_id/原记录键去重 | 只增加 turns 通知字段及差值检测 |
@@ -245,14 +276,20 @@ python -m pytest -o addopts= --asyncio-mode=auto tests/unit_tests/extensions_v2/
 | 场景 | 核对结果 |
 | --- | --- |
 | 已安装插件查询与检查 | 查询不通知。首次检查报告 context 和 turns，重复检查返回空列表。仅用量变化和仅轮次变化分别报告对应单元，另一个会话独立计算。 |
-| 原生发布后执行命令 | 连续发布相同读数的两个不同请求，只收到一次 session.measure。带渠道和用户的命令再检查时返回空变化列表。 |
+| 原生发布后执行命令 | 两个请求的输入消耗分别为 320 和 640，窗口和轮数相同。只收到首条通知，10 个请求字段与原生输入一致，原始费用字段未透传。带渠道和用户的命令再检查时返回空变化列表。 |
 | 无历史的会话 | 命令返回空变化列表和空通知列表。 |
 | CLI 关闭 | 原测试替身遗漏 measurement 导致 AttributeError。补齐替身后，验证正在执行的请求先完成，测量服务只关闭一次。 |
 
-在 Windows 和 Python 3.11.15 下按当前分支固定依赖执行下方回归，2,299 项通过，1 项因平台不支持该用例需要的命名管道而跳过。另跑完整 `test_team_helpers.py`，325 项通过，其中 1 项与下方回归重叠。
+在 Windows、Python 3.11.15 上模拟合并到 develop `e0343bfcce`，使用其固定的 Core `e6a3ba71`。运行相关回归和 6 个临时用例，共 293 项通过。实际安装示例 ZIP，使用受控模型数据核对请求字段。
+
+- Deep 收到外层请求 ID、输入 320、输出 40、合计 360、缓存命中 80，命中率 25.0%，与 chat.usage_summary 一致。窗口占用为 120/1000。
+- Team 配对两次主 Agent 调用，重复上报不重复累计。插件收到整轮请求 ID、输入 15、输出 5、合计 20、缓存命中 3，命中率 20.0%。
+- 两种原生通知均包含原有 10 个字段。已有历史明细的会话通过命令主动检查时只报告轮次变化，没有携带旧请求数据。命中为零显示 0.0%，分母为零或没有缓存读数时显示未知。
+
+使用本分支固定依赖运行完整扩展和相关 AgentServer 回归，2,623 项通过，1 项因平台不支持该测试需要的命名管道而跳过。可用下列命令复现。
 
 ```bash
-python -m pytest -o addopts= --asyncio-mode=auto --strict-markers tests/unit_tests/extensions_v2/ tests/unit_tests/agentserver/test_context_usage.py tests/unit_tests/agentserver/test_adapter_execution_services.py tests/unit_tests/agentserver/test_deep_adapter_stream_end_final.py tests/unit_tests/agentserver/test_team_helpers.py::test_team_leader_usage_pairs_provider_calls_at_each_round_boundary
+python -m pytest -o addopts= --asyncio-mode=auto --strict-markers tests/unit_tests/extensions_v2/ tests/unit_tests/agentserver/test_context_usage.py tests/unit_tests/agentserver/test_adapter_execution_services.py tests/unit_tests/agentserver/test_deep_adapter_stream_end_final.py tests/unit_tests/agentserver/test_team_helpers.py
 ```
 
 在真实 Registry 上安装同一插件的两个版本。订阅旧事件的版本安装失败，改为 `session.measure` 的版本安装成功。另用临时探针提交下列四份快照，每步再读取 usage、turns 并执行 `/session_measure`，均没有产生额外通知。

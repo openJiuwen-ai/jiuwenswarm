@@ -22966,7 +22966,10 @@ class JiuWenSwarmDeepAdapter:
             notify_context_usage(
                 session_id,
                 rid,
-                usage=summary,
+                usage=payload.get("usage", {}),
+                model=payload["model"],
+                context_window_tokens=context_window_tokens,
+                usage_percent=context_usage_percent,
                 cwd=get_cwd(),
                 project_root=get_project_root() if self._project_dir else None,
                 model_info=extension_model_info,

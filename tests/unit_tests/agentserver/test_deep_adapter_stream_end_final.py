@@ -205,11 +205,13 @@ async def test_native_usage_captures_structured_context_before_notification(monk
         _usage_chunk(),
     ])
     assert observed[0]["context_usage"]["context_window"]["input_tokens"] == 120
+    summary = next(item for item in events if item.get("event_type") == "chat.usage_summary")
+    for key in ("model", "context_window_tokens", "usage_percent"):
+        assert observed[0][key] == summary.get(key)
     assert observed[0]["context_usage"]["request_id"] == "model-call-1"
     assert observed[0]["context_usage"]["measurement"]["estimated"] is False
     raw["context_window"]["input_tokens"] = 999
     assert observed[0]["context_usage"]["context_window"]["input_tokens"] == 120
-    assert any(item.get("event_type") == "chat.usage_summary" for item in events)
 
 
 @pytest.mark.parametrize("input_tokens", [0, 10])
@@ -383,12 +385,15 @@ async def test_usage_summary_includes_cumulative_session_snapshot_when_total_is_
 
 @pytest.mark.asyncio
 async def test_cumulative_usage_is_delivered_when_provider_did_not_report_turn_usage(monkeypatch, tmp_path):
+    from jiuwenswarm.extensions_v2.session_measure import context_usage
     from jiuwenswarm.server.runtime.session import session_history
     from jiuwenswarm.server.runtime.session.session_token_usage import SessionTokenUsageLedger
 
     monkeypatch.setattr(session_history, "get_agent_sessions_dir", lambda: tmp_path)
     ledger = SessionTokenUsageLedger(tmp_path / "sess-stream-end-final", "sess-stream-end-final")
     ledger.record("unreported-call", "main", None, None)
+    reported = []
+    monkeypatch.setattr(context_usage, "notify_context_usage", lambda *args, **kw: reported.append(kw["usage"]))
     events = await _run_stream(_adapter_ready(monkeypatch), [
         SimpleNamespace(type="answer", payload={
             "output": {"output": "done"},
@@ -401,6 +406,7 @@ async def test_cumulative_usage_is_delivered_when_provider_did_not_report_turn_u
     assert summaries[0]["session_usage"]["main"]["calls_total"] == 1
     assert summaries[0]["session_usage"]["main"]["input_tokens"] is None
     assert "usage" not in summaries[0]
+    assert reported == [{}]
 
 
 

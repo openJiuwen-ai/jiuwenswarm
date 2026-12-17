@@ -90,7 +90,10 @@ from jiuwenswarm.server.runtime.session.session_history import (
     resolve_final_record_timestamp,
 )
 from jiuwenswarm.agents.harness.team.handlers.team_monitor_handler import TeamMonitorHandler
-from jiuwenswarm.server.utils.stream_utils import decode_stream_chunk as parse_stream_chunk
+from jiuwenswarm.server.utils.stream_utils import (
+    decode_stream_chunk as parse_stream_chunk,
+    normalize_occupancy_rate,
+)
 from jiuwenswarm.agents.harness.team.rails.team_leader_trace_name import TRACE_AGENT_NAME_KEY
 from jiuwenswarm.server.runtime.agent_adapter.user_turn import TEAM_USER_TURN_KEY, UserTurn
 from jiuwenswarm.common.schema.agent import AgentResponseChunk
@@ -7392,11 +7395,18 @@ class _TeamLeaderRoundUsage:
             return
         self.reported = True
         latest_context = paired[-1][0]
+        window = latest_context["context_window"]
+        limit = window.get("limit_tokens")
+        rate = normalize_occupancy_rate(window.get("occupancy_rate"))
+        model = latest_context.get("model")
         totals = [sum(column) for column in zip(*(counts for _, counts in paired), strict=True)]
         notify_context_usage(
             session_id,
             request_id,
             usage=dict(zip(MODEL_USAGE_COUNTERS, totals, strict=True)),
+            model=model if isinstance(model, str) else None,
+            context_window_tokens=limit if isinstance(limit, int) and limit > 0 else None,
+            usage_percent=rate * 100 if rate is not None else None,
             context_usage=latest_context,
             team_leader=True,
         )

@@ -12,7 +12,22 @@ SESSION_MEASURE_EVENT = "session.measure"
 UsageUnit = Literal["context", "turns"]
 
 
-class SessionMeasureInput(TypedDict):
+class SessionRequestUsage(TypedDict, total=False):
+    """Request fields attached only to measurements from a native round."""
+
+    session_id: str
+    request_id: str
+    input_tokens: int | float | None
+    output_tokens: int | float | None
+    total_tokens: int | float | None
+    cache_tokens: int | float | None
+    cache_hit_rate: str | None
+    context_window_tokens: int | None
+    usage_percent: float | None
+    model: str | None
+
+
+class SessionMeasureInput(SessionRequestUsage):
     """Host observations, with unavailable optional readings omitted."""
 
     context: dict[str, int | float]

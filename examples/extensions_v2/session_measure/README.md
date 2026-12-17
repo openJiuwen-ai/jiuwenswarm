@@ -25,4 +25,17 @@
 
 ## 从旧订阅迁移
 
-已移除 `context.usage.updated`。旧插件需要修改注册名称和 Handler 取值方式，更新插件包后重新加载。用 `ops.session_context.session_id` 识别会话，用 `event.event_input["changed"]` 判断变化。上下文用量见 `event.event_input["context"]`，已提交轮数见 `event.event_input.get("turns")`。通知没有逐请求的 request_id，也不能按通知次数累计轮数。
+已移除 `context.usage.updated`。旧插件需要修改注册名称和 Handler 取值方式，更新插件包后重新加载。用 `ops.session_context.session_id` 识别会话，用 `event.event_input["changed"]` 判断变化。上下文用量见 `event.event_input["context"]`，已提交轮数见 `event.event_input.get("turns")`。原生通知还带有本次请求明细。字段名保持不变，读取方式从属性访问改为字典取值。
+
+例如，执行一次对话后再发送 `/session_measure`，在 `notifications` 中找到带 `request_id` 的通知。下面只展示其中的请求字段。
+
+```json
+{
+  "session_id": "A", "request_id": "r1", "model": "main",
+  "input_tokens": 320, "output_tokens": 40, "total_tokens": 360,
+  "cache_tokens": 80, "cache_hit_rate": "25.0%",
+  "context_window_tokens": 1000, "usage_percent": 12.04
+}
+```
+
+本次输入的 320 个 Token 包含 80 个缓存命中。一次请求可能经过多次模型调用，`context.tokens` 表示窗口占用。Team 只汇总已配对的主 Agent 调用，使用外层请求 ID。输入为零或缺少读数时命中率为 null。主动检查触发的通知省略这十个字段。仅请求数据变化不会触发通知，不能按通知次数累计轮数或重建账单。

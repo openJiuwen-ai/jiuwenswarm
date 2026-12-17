@@ -60,14 +60,22 @@ async def test_measure_reports_only_changes_for_the_bound_session(probe, session
 
 async def test_native_and_command_share_baseline_without_channel_metadata(probe, sessions):
     _save(sessions, "s1", [{"role": "user", "request_id": "r1"}, _window()])
-    for request in ("r1", "r2"):
+    for request, inputs in (("r1", 320), ("r2", 640)):
         await notify_context_usage(
-            "s1", request, usage={"input_tokens": 120}, context_usage=_window(request=request),
+            "s1", request, context_usage=_window(request="model-call"),
+            usage={"input_tokens": inputs, "output_tokens": 40, "total_tokens": inputs + 40,
+                   "cache_tokens": 80, "input_cost": 1.25},
+            model="main", context_window_tokens=1000, usage_percent=12.04,
         )
     result = await _command(probe)
     assert result["receipt"] == {"changed": []}
-    assert len(result["notifications"]) == 1
-    assert result["notifications"][0]["changed"] == ["context", "turns"]
+    assert result["notifications"] == [{
+        "context": {"tokens": 120, "window": 1000, "percent": 12}, "rateLimits": [],
+        "turns": 1, "changed": ["context", "turns"], "session_id": "s1", "request_id": "r1",
+        "input_tokens": 320, "output_tokens": 40, "total_tokens": 360,
+        "cache_tokens": 80, "cache_hit_rate": "25.0%", "model": "main",
+        "context_window_tokens": 1000, "usage_percent": 12.04,
+    }]
 
 
 async def test_missing_session_has_no_measurements(probe):

@@ -12,4 +12,17 @@ The example keeps the latest 64 notifications and clears them on reload. The nat
 
 ## Migrate an existing subscription
 
-The host has removed `context.usage.updated`. Register `session.measure` and update the handler before reloading the package. Read the session ID from `ops.session_context.session_id` and inspect `event.event_input["changed"]`. Read the current window from `event.event_input["context"]` and the committed turn count from `event.event_input.get("turns")`. Notifications do not carry a per-request ID. Counting notifications can misstate the number of turns.
+The host has removed `context.usage.updated`. Register `session.measure` and update the handler before reloading the package. Read the session ID from `ops.session_context.session_id` and inspect `event.event_input["changed"]`. Read the current window from `event.event_input["context"]` and the committed turn count from `event.event_input.get("turns")`. Native notifications also carry the request fields from the previous event. Read them as mapping keys instead of attributes.
+
+After a chat round, run `/session_measure` and look in `notifications` for an entry with a `request_id`. This example shows just the request fields.
+
+```json
+{
+  "session_id": "A", "request_id": "r1", "model": "main",
+  "input_tokens": 320, "output_tokens": 40, "total_tokens": 360,
+  "cache_tokens": 80, "cache_hit_rate": "25.0%",
+  "context_window_tokens": 1000, "usage_percent": 12.04
+}
+```
+
+The 320 input tokens include 80 cache hits. A request can span multiple model calls. The current window occupancy is in `context.tokens`. Team sums only paired leader calls and uses the outer request ID. The hit rate is null for zero input or missing readings. Explicit checks omit these ten fields. Changes in request counters alone do not trigger a notification, so notifications cannot reconstruct a complete bill or count turns.
