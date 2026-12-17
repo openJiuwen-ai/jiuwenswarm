@@ -15,6 +15,7 @@ const dom = new JSDOM('<!doctype html><div class="chat-panel-shell"><div id="roo
 });
 const slashRequests = [];
 const assetRegisterRequests = [];
+const selectionSetRequests = [];
 let completeCompact;
 // Single-shot: when set, the next session.assets.register call fails (rejects)
 // instead of succeeding, to exercise the registration-failure rollback path.
@@ -38,6 +39,7 @@ class MockWebSocket extends dom.window.EventTarget {
     if (![
       'agent_groups.list', 'commands.list', 'skills.list', 'command.compact',
       'session.assets.list', 'session.assets.register', 'session.assets.rename', 'session.assets.remove',
+      'session.selection.set',
     ].includes(request.method)) {
       throw new Error(`Unexpected WebSocket request: ${request.method}`);
     }
@@ -104,6 +106,12 @@ class MockWebSocket extends dom.window.EventTarget {
       payload = { assets: [] };
     } else if (request.method === 'session.assets.list') {
       payload = { items: [] };
+    } else if (request.method === 'session.selection.set') {
+      selectionSetRequests.push(request.params);
+      payload = {
+        model_selection: request.params.model_selection,
+        moa_model_enabled: request.params.moa_model_enabled,
+      };
     }
     const respond = () => {
       this.onmessage?.({
@@ -276,6 +284,44 @@ test('personal composer retains mode, permissions and extra menu entries', async
       assert.ok(byId(`chat-panel-input-attach-menu-${entry}`));
     }
   });
+});
+
+test('single-agent model group attach menu toggles MoA model intent', async () => {
+  const previousGroups = useSessionStore.getState().availableModelGroups;
+  const group = {
+    model_group_id: 'mgp-composer-toggle',
+    display_name: 'Composer group',
+    enabled: true,
+    routes: [{ route_id: 'route-a', model_id: 'mdl-a', enabled: true }],
+  };
+  const selection = { type: 'model_group', id: group.model_group_id };
+  useSessionStore.getState().setAvailableModelGroups([group]);
+  selectionSetRequests.length = 0;
+  try {
+    await mount({ sessionId: 'moa-toggle-real', mode: 'agent' }, async ({ render, sessionId }) => {
+      await act(async () => {
+        useSessionStore.getState().setSelectedModelSelection(sessionId, selection);
+      });
+      await render();
+      await click(byId('chat-panel-input-attach-trigger'));
+      const entry = byId('chat-panel-input-attach-menu-moa-model');
+      const toggle = () => entry.querySelector('[role="switch"]');
+      assert.equal(entry.querySelector('.chat-mode-select__label').textContent, 'MoA');
+      assert.equal(toggle().getAttribute('aria-checked'), 'true');
+
+      await click(entry);
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+      assert.equal(useSessionStore.getState().getRuntime(sessionId).moaModelEnabled, false);
+      assert.equal(toggle().getAttribute('aria-checked'), 'false');
+      assert.deepEqual(selectionSetRequests, [{
+        session_id: sessionId,
+        model_selection: selection,
+        moa_model_enabled: false,
+      }]);
+    });
+  } finally {
+    useSessionStore.getState().setAvailableModelGroups(previousGroups);
+  }
 });
 
 test('personal new conversation retains the project directory selector', async () => {

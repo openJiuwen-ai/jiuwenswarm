@@ -3852,6 +3852,8 @@ class JiuWenSwarm:
                 reconcile_kwargs["model_selection"] = params["model_selection"]
             if "moa_enabled" in params:
                 reconcile_kwargs["moa_enabled"] = params["moa_enabled"]
+            if "moa_model_enabled" in params:
+                reconcile_kwargs["moa_model_enabled"] = params["moa_model_enabled"]
             moa_access = getattr(adapter, "moa_access_kwargs", None)
             if callable(moa_access):
                 reconcile_kwargs.update(moa_access(request))
@@ -4311,6 +4313,7 @@ class JiuWenSwarm:
         execution_request: AgentRequest | None = None,
         runtime_binding: dict[str, Any] | None = None,
         moa_enabled: bool | None = None,
+        moa_model_enabled: bool | None = None,
         model_selection: Any = None,
         moa_can_access: Any = None,
         retain_moa_snapshot: bool = False,
@@ -4361,6 +4364,8 @@ class JiuWenSwarm:
                 supported_kwargs["model_selection"] = model_selection
             if moa_enabled is not None and ("moa_enabled" in parameters or accepts_kwargs):
                 supported_kwargs["moa_enabled"] = moa_enabled
+            if moa_model_enabled is not None and ("moa_model_enabled" in parameters or accepts_kwargs):
+                supported_kwargs["moa_model_enabled"] = moa_model_enabled
             if moa_can_access is not None and ("moa_can_access" in parameters or accepts_kwargs):
                 supported_kwargs["moa_can_access"] = moa_can_access
             if retain_moa_snapshot and ("retain_moa_snapshot" in parameters or accepts_kwargs):

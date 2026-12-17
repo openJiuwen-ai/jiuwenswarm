@@ -164,6 +164,7 @@ class SessionCreateInput:
     model_selection: dict[str, Any] | None = None
     model_mode: str | None = None
     moa_enabled: bool | None = None
+    moa_model_enabled: bool | None = None
     cron_id: str = ""
     client_app: str = ""
     execution_profile: str = "default"
@@ -188,6 +189,7 @@ class SessionCreateInput:
         _require_bool("team_hint", self.team_hint)
         _require_bool("npc_session", self.npc_session)
         _require_optional_bool("moa_enabled", self.moa_enabled)
+        _require_optional_bool("moa_model_enabled", self.moa_model_enabled)
         from jiuwenswarm.common.model_selection_store import validate_model_mode
 
         selection_type = None
@@ -249,6 +251,7 @@ class SessionCreateResult:
     permission_selection: dict[str, Any] | None = None
     explicit_id_compatibility: bool = False
     moa_enabled: bool = False
+    moa_model_enabled: bool = True
     execution_profile: str = "default"
     npc_session: bool = False
     session_equipment: dict[str, Any] | None = None
@@ -272,6 +275,7 @@ class SessionSwitchResult:
     mode: str
     switched: bool = True
     moa_enabled: bool = False
+    moa_model_enabled: bool = True
 
     def __post_init__(self) -> None:
         _require_bool("switched", self.switched)
@@ -286,6 +290,7 @@ class SessionForkResult:
     session_id: str
     title: str
     moa_enabled: bool = False
+    moa_model_enabled: bool = True
 
 
 SessionProvisionInput: TypeAlias = (
@@ -885,10 +890,21 @@ class RuntimeSessionProvisioner:
                     raise SessionProvisionError("AG-UI requires an ordinary Work session", code="BAD_REQUEST")
             from jiuwenswarm.common.config import get_config
             from agent_gateway.common.model_selection import ModelSelection
-            from jiuwenswarm.server.runtime.moa_runtime import effective_moa_enabled, resolve_moa_settings
+            from jiuwenswarm.server.runtime.moa_runtime import resolve_moa_settings
+            from jiuwenswarm.server.runtime.model_group_failover import (
+                resolve_model_group_failover,
+                resolve_model_group_mode,
+            )
 
             raw_selection = provision_input.model_selection or existing_metadata.get("model_selection")
             selection = ModelSelection.model_validate(raw_selection) if raw_selection is not None else None
+            stored_moa_model_enabled = existing_metadata.get("moa_model_enabled")
+            if provision_input.moa_model_enabled is not None:
+                moa_model_enabled = provision_input.moa_model_enabled
+            elif isinstance(stored_moa_model_enabled, bool):
+                moa_model_enabled = stored_moa_model_enabled
+            else:
+                moa_model_enabled = True
             try:
                 if provision_input.cron_id and selection is not None:
                     if selection.type != "model":
@@ -897,14 +913,19 @@ class RuntimeSessionProvisioner:
 
                     selection = ModelSelectionResolver().restore(selection)
                 config_snapshot = get_config()
-                moa_enabled = effective_moa_enabled(
+                group_mode = resolve_model_group_mode(
                     config_snapshot, selection, mode=canonical_mode,
                     is_cron=bool(provision_input.cron_id),
+                    moa_model_enabled=moa_model_enabled,
                 )
                 if execution_profile == "app_role":
-                    moa_enabled = False
+                    group_mode = "none"
+                moa_enabled = group_mode == "moa"
+                failover_enabled = group_mode == "failover"
                 if moa_enabled:
                     resolve_moa_settings(config_snapshot, selection)
+                elif failover_enabled:
+                    resolve_model_group_failover(config_snapshot, selection)
             except (ValueError, RuntimeError) as exc:
                 raise SessionProvisionError(str(exc), code=getattr(exc, "code", "BAD_REQUEST")) from exc
             prewarm_eligible = (
@@ -912,6 +933,7 @@ class RuntimeSessionProvisioner:
                 and not (provision_input.cron_id and channel_id == "web")
                 and not npc_session
                 and not moa_enabled
+                and not failover_enabled
                 # A pooled agent is built before its conversation exists;
                 # a client app's conversation is built for its app.
                 and not provision_input.client_app
@@ -999,6 +1021,7 @@ class RuntimeSessionProvisioner:
                     created=False,
                     canonical_mode=canonical_mode,
                     moa_enabled=stored.get("moa_enabled") is True,
+                    moa_model_enabled=stored.get("moa_model_enabled") is not False,
                     execution_profile=execution_profile,
                     npc_session=npc_session,
                     permission_selection=stored.get("permission_selection"),
@@ -1074,6 +1097,7 @@ class RuntimeSessionProvisioner:
                             selection.model_dump() if provision_input.model_mode is not None else None
                         ),
                         moa_enabled=moa_enabled,
+                        moa_model_enabled=moa_model_enabled,
                         cron_id=str(provision_input.cron_id or "").strip(),
                         channel_metadata=channel_metadata,
                         client_app=provision_input.client_app,
@@ -1149,6 +1173,7 @@ class RuntimeSessionProvisioner:
                 permission_selection=get_session_metadata(session_id).get("permission_selection"),
                 explicit_id_compatibility=explicit_tui_session,
                 moa_enabled=moa_enabled,
+                moa_model_enabled=moa_model_enabled,
                 execution_profile=execution_profile,
                 npc_session=npc_session,
                 session_equipment=get_session_equipment(session_id) or None,
@@ -1534,6 +1559,7 @@ class RuntimeSessionProvisioner:
             session_id=target_session_id,
             mode=resolved_mode,
             moa_enabled=target_metadata.get("moa_enabled") is True,
+            moa_model_enabled=target_metadata.get("moa_model_enabled") is not False,
         )
         return self._stage_session_provision(
             result,
@@ -1687,6 +1713,7 @@ class RuntimeSessionProvisioner:
             session_id=str(fork_result.get("session_id") or target_session_id),
             title=str(fork_result.get("title") or ""),
             moa_enabled=fork_result.get("moa_enabled") is True,
+            moa_model_enabled=fork_result.get("moa_model_enabled") is not False,
         )
         return self._stage_session_provision(
             result,

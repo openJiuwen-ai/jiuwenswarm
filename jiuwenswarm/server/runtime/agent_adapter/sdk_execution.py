@@ -304,6 +304,10 @@ class SDKExecutionDriver:
                         if request.params.get("model_selection") is not None else {}
                     ),
                     **({"moa_enabled": request.params["moa_enabled"]} if "moa_enabled" in request.params else {}),
+                    **(
+                        {"moa_model_enabled": request.params["moa_model_enabled"]}
+                        if "moa_model_enabled" in request.params else {}
+                    ),
                     **owner.moa_access_kwargs(request),
                 )
                 try:

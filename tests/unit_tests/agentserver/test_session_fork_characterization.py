@@ -163,6 +163,7 @@ async def test_session_fork_server_preserves_runtime_commit_and_wire_order() -> 
         "source_session_id": "fork-source",
         "title": "Forked session",
         "moa_enabled": False,
+        "moa_model_enabled": True,
     }
     assert response.metadata is None
 
@@ -350,6 +351,7 @@ async def test_session_fork_crosses_real_runtime_boundary_end_to_end(
             "source_session_id": "fork-source",
             "title": "Forked session",
             "moa_enabled": False,
+            "moa_model_enabled": True,
         }
     finally:
         await runtime.close()

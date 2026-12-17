@@ -238,6 +238,7 @@ import {
   resetNewConversationRuntime,
 } from './multi-session/state/newConversationLifecycle';
 import { resolveNewConversationProjectDir } from './multi-session/state/newConversationProject';
+import { isModelGroupMoaToggleVisible } from './multi-session/state/conversationModelSelection';
 import { clearAttachmentDrafts } from './features/sessionAssets/attachmentDraftRegistry';
 import { clearQueuedDesktopLocalFiles } from './features/workspace/localFilePicker';
 import { toDisplaySessionTitle } from './utils/documentMessage';
@@ -4092,7 +4093,7 @@ function AppContent({
     // 模式，无论当前会话是什么模式、也无论有没有未发送的集群模式草稿，跳转会话都要回到单
     // agent 模式（bug003）。
     const nextMode = options.forceMode ?? resolvedEntrySettings.mode;
-    const { selectedModelName, selectedModelSelection } = resolvedEntrySettings;
+    const { selectedModelName, selectedModelSelection, moaModelEnabled } = resolvedEntrySettings;
     setChatWelcomeVariant(options.welcomeVariant ?? null);
     const selectedProject = options.project ?? useWorkspaceStore.getState().selectedProject;
     const projectDir = resolveNewConversationProjectDir(
@@ -4114,7 +4115,13 @@ function AppContent({
       && pendingNewRuntime?.agentGroupSelectionIntent.kind === 'select'
       ? pendingNewRuntime.agentGroupSelectionIntent
       : null;
-    resetNewConversationRuntime({ mode: nextMode, selectedModelName, selectedModelSelection, projectDir });
+    resetNewConversationRuntime({
+      mode: nextMode,
+      selectedModelName,
+      selectedModelSelection,
+      ...(moaModelEnabled !== undefined ? { moaModelEnabled } : {}),
+      projectDir,
+    });
     if (pendingAgentSelection) {
       useSessionStore.getState().setAgentSelectionIntent(NEW_CONVERSATION_ID, pendingAgentSelection);
     }
@@ -4353,6 +4360,7 @@ function AppContent({
       mode: pendingRuntime?.mode ?? mode,
       selectedModelName: sessionStore.getEffectiveModelName(NEW_CONVERSATION_ID),
       selectedModelSelection: pendingRuntime?.selectedModelSelection ?? null,
+      moaModelEnabled: pendingRuntime?.moaModelEnabled ?? true,
       projectDir: pendingRuntime?.projectDirectory ?? null,
       persistSession: false,
     };
@@ -4390,6 +4398,12 @@ function AppContent({
       }
       if (runtimeSettings.selectedModelName) createParams.model_name = runtimeSettings.selectedModelName;
       if (pendingRuntime?.selectedModelSelection) createParams.model_selection = pendingRuntime.selectedModelSelection;
+      if (isModelGroupMoaToggleVisible({
+        mode: runtimeSettings.mode,
+        selectedModelSelection: runtimeSettings.selectedModelSelection,
+      })) {
+        createParams.moa_model_enabled = runtimeSettings.moaModelEnabled !== false;
+      }
       if (workContext.project_id) createParams.project_id = workContext.project_id;
       if (workContext.project_dir) createParams.project_dir = workContext.project_dir;
 
@@ -4426,6 +4440,10 @@ function AppContent({
         void request('session.selection.set', {
           session_id: newSid,
           model_selection: pendingRuntime.selectedModelSelection,
+          ...(isModelGroupMoaToggleVisible({
+            mode: runtimeSettings.mode,
+            selectedModelSelection: runtimeSettings.selectedModelSelection,
+          }) ? { moa_model_enabled: runtimeSettings.moaModelEnabled !== false } : {}),
         }).catch((error) => {
           console.warn('Failed to persist model selection for new session:', error);
         });
@@ -4589,6 +4607,7 @@ function AppContent({
         mode: newRuntime?.mode ?? mode,
         selectedModelName: useSessionStore.getState().getEffectiveModelName(NEW_CONVERSATION_ID),
         selectedModelSelection: newRuntime?.selectedModelSelection ?? null,
+        moaModelEnabled: newRuntime?.moaModelEnabled ?? true,
         projectDir: newRuntime?.projectDirectory ?? null,
         persistSession: persistCommand.persistSession,
       };
@@ -4627,6 +4646,12 @@ function AppContent({
         }
         if (runtimeSettings.selectedModelSelection?.type === 'model_group') {
           createParams.model_selection = runtimeSettings.selectedModelSelection;
+          if (isModelGroupMoaToggleVisible({
+            mode: runtimeSettings.mode,
+            selectedModelSelection: runtimeSettings.selectedModelSelection,
+          })) {
+            createParams.moa_model_enabled = runtimeSettings.moaModelEnabled !== false;
+          }
         } else if (runtimeSettings.selectedModelName) {
           createParams.model_name = runtimeSettings.selectedModelName;
         }
@@ -4672,6 +4697,10 @@ function AppContent({
           void request('session.selection.set', {
             session_id: newSid,
             model_selection: newRuntime.selectedModelSelection,
+            ...(isModelGroupMoaToggleVisible({
+              mode: runtimeSettings.mode,
+              selectedModelSelection: runtimeSettings.selectedModelSelection,
+            }) ? { moa_model_enabled: runtimeSettings.moaModelEnabled !== false } : {}),
           }).catch((error) => {
             console.warn('Failed to persist model selection for new session:', error);
           });

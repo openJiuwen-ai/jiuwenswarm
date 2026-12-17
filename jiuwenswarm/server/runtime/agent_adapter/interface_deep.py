@@ -2625,6 +2625,7 @@ class JiuWenSwarmDeepAdapter:
     _PLUGIN_RUNTIME_PROFILE = "work"
     _TTSE_BANK_PROFILE = "work"
     _moa_runtime: Any = None
+    _model_group_failover: Any = None
     _moa_enabled: bool = False
     _moa_fingerprint: str | None = None
     _subagent_progress_batches: dict[str, list[str]] = {}
@@ -2874,6 +2875,7 @@ class JiuWenSwarmDeepAdapter:
         self._visual_gen_tool_registered: bool = False
         self._model: Model | None = None
         self._moa_runtime = None
+        self._model_group_failover = None
         self._moa_enabled = False
         self._moa_fingerprint = None
         self._moa_root_rails: tuple[Any, ...] = ()
@@ -4887,6 +4889,10 @@ class JiuWenSwarmDeepAdapter:
                 ),
                 **({"model_name": request.params["model_name"]} if (request.params or {}).get("model_name") else {}),
                 **({"moa_enabled": request.params["moa_enabled"]} if "moa_enabled" in (request.params or {}) else {}),
+                **(
+                    {"moa_model_enabled": request.params["moa_model_enabled"]}
+                    if "moa_model_enabled" in (request.params or {}) else {}
+                ),
                 **self.moa_access_kwargs(request),
                 **({"retain_moa_snapshot": True} if self._is_interrupt_resume_dispatch(request.params) else {}),
             )
@@ -4908,6 +4914,10 @@ class JiuWenSwarmDeepAdapter:
                 ),
                 **({"model_name": request.params["model_name"]} if (request.params or {}).get("model_name") else {}),
                 **({"moa_enabled": request.params["moa_enabled"]} if "moa_enabled" in (request.params or {}) else {}),
+                **(
+                    {"moa_model_enabled": request.params["moa_model_enabled"]}
+                    if "moa_model_enabled" in (request.params or {}) else {}
+                ),
                 **self.moa_access_kwargs(request),
                 **({"retain_moa_snapshot": True} if self._is_interrupt_resume_dispatch(request.params) else {}),
             )
@@ -4968,6 +4978,7 @@ class JiuWenSwarmDeepAdapter:
         execution_request: AgentRequest | None = None,
         external_harness_binding: dict[str, Any] | None = None,
         moa_enabled: bool | None = None,
+        moa_model_enabled: bool | None = None,
         model_selection: Any = None,
         moa_can_access: Callable[[str, str], bool] | None = None,
         retain_moa_snapshot: bool = False,
@@ -4985,7 +4996,8 @@ class JiuWenSwarmDeepAdapter:
             permission_project_dir=permission_project_dir,
             execution_request=execution_request,
             external_harness_binding=external_harness_binding,
-            moa_enabled=moa_enabled, model_selection=model_selection,
+            moa_enabled=moa_enabled, moa_model_enabled=moa_model_enabled,
+            model_selection=model_selection,
             moa_can_access=moa_can_access, retain_moa_snapshot=retain_moa_snapshot,
             reuse_without_reload=reuse_without_reload,
             required_app_role_member=required_app_role_member,
@@ -5768,9 +5780,13 @@ class JiuWenSwarmDeepAdapter:
         return resolve_language(to_runtime_language(raw))
 
     def _resolve_model_name(self) -> str:
-        """Resolve current model name from model request config."""
+        """Resolve the current model name, naming a failover model group."""
         if self._model_request_config and hasattr(self._model_request_config, "model_name"):
-            return self._model_request_config.model_name or "unknown"
+            model_name = self._model_request_config.model_name
+            if model_name:
+                return model_name
+        if getattr(self, "_model_group_failover", None) is not None:
+            return getattr(self, "_default_model_name", "") or "unknown"
         return "unknown"
 
     def _resolve_session_git_snapshot(
@@ -7000,6 +7016,7 @@ class JiuWenSwarmDeepAdapter:
         execution_request: AgentRequest | None = None,
         runtime_binding: dict[str, Any] | None = None,
         moa_enabled: bool | None = None,
+        moa_model_enabled: bool | None = None,
         model_selection: Any = None,
         moa_can_access: Callable[[str, str], bool] | None = None,
         retain_moa_snapshot: bool = False,
@@ -7055,6 +7072,7 @@ class JiuWenSwarmDeepAdapter:
             **session_adapter_kwargs,
             **({"model_selection": model_selection} if model_selection is not None else {}),
             **({"moa_enabled": moa_enabled} if moa_enabled is not None else {}),
+            **({"moa_model_enabled": moa_model_enabled} if moa_model_enabled is not None else {}),
             **({"moa_can_access": moa_can_access} if moa_can_access is not None else {}),
             **({"retain_moa_snapshot": True} if retain_moa_snapshot else {}),
         )
@@ -8931,9 +8949,20 @@ class JiuWenSwarmDeepAdapter:
             self._kernel_identity = identity
         return self._get_model_factory().acquire(identity, mcc, mco, resource_id=resource_id)
 
+    def _fixed_model_group_model(self) -> Model | None:
+        """Return the session's fixed MoA or failover group model, if any."""
+        runtime = getattr(self, "_moa_runtime", None)
+        if runtime is not None:
+            return runtime.aggregator
+        failover = getattr(self, "_model_group_failover", None)
+        if failover is not None:
+            return failover.model
+        return None
+
     def _create_model(self, config: dict) -> Model:
-        if getattr(self, "_moa_runtime", None) is not None:
-            return self._moa_runtime.aggregator
+        fixed = self._fixed_model_group_model()
+        if fixed is not None:
+            return fixed
         return self._get_model_factory().configure(
             self, config, is_placeholder=is_placeholder_model_entry,
             client_view=model_client_config_view,
@@ -9069,8 +9098,9 @@ class JiuWenSwarmDeepAdapter:
         ``#``-bearing request through the global map removes that collision
         while keeping the pure-name path (format 1) intact.
         """
-        if getattr(self, "_moa_runtime", None) is not None:
-            return self._moa_runtime.aggregator
+        fixed = self._fixed_model_group_model()
+        if fixed is not None:
+            return fixed
         requested = (requested_model_name or "").strip()
         if requested.startswith(("model:", "model_group:")):
             return self._resolve_stable_model(requested)
@@ -9308,7 +9338,7 @@ class JiuWenSwarmDeepAdapter:
 
     def _resolve_model_for_request(self, request: AgentRequest) -> Model:
         model = self._resolve_base_model_for_request(request)
-        if self._moa_runtime is not None or request.channel_id != "acp":
+        if self._fixed_model_group_model() is not None or request.channel_id != "acp":
             return model
 
         from jiuwenswarm.acp.session_protocol import ACP_THINKING_PARAM
@@ -9341,7 +9371,8 @@ class JiuWenSwarmDeepAdapter:
         请求未显式携带 model_name 时：最近一次已应用模型 → 会话 metadata.model
         → 适配器默认模型。避免 command.goal / 中断恢复在适配器重建后掉回默认。
         """
-        if getattr(self, "_moa_runtime", None) is not None:
+        fixed = self._fixed_model_group_model()
+        if fixed is not None:
             access = self.moa_access_kwargs(request)
             if access:
                 from jiuwenswarm.server.runtime.moa_runtime import resolve_authorized_moa_group
@@ -9351,11 +9382,11 @@ class JiuWenSwarmDeepAdapter:
                     self._instance_overrides.get("moa_model_selection"),
                     can_access=access["moa_can_access"],
                 )
-            # The aggregator is the session's model now; a remembered group
+            # The group model is the session's model now; a remembered group
             # selection is stale and would keep naming the group in the
             # runtime state file instead of the model actually answering.
             self._last_requested_model_ref = ""
-            return self._moa_runtime.aggregator
+            return fixed
         requested = self._requested_model_name(request)
         # Remember the selection reference: the runtime state file names the
         # group from it, because the applied client config of a group
@@ -9564,9 +9595,10 @@ class JiuWenSwarmDeepAdapter:
             # here would reject the subscription with a spurious
             # login-required error on every session switch or refresh.
             return None
-        if getattr(self, "_moa_runtime", None) is not None:
-            # Enhanced execution owns its model independently of the ordinary
-            # selection, including a saved model/group that no longer exists.
+        if self._fixed_model_group_model() is not None:
+            # Enhanced execution and failover own their model independently of
+            # the ordinary selection, including a saved model/group that no
+            # longer exists.
             self._resolve_model_for_request(request)
             return None
         cron_deleted_model = self._cron_deleted_model_selection_error(request)
@@ -14181,7 +14213,8 @@ class JiuWenSwarmDeepAdapter:
         from jiuwenswarm.common.model_catalog import ModelCatalog
         from jiuwenswarm.common.model_errors import ModelSelectionError
         from jiuwenswarm.server.runtime.model_routing_registry import ModelSelectionResolver
-        from jiuwenswarm.server.runtime.moa_runtime import effective_moa_enabled, read_session_model_selection
+        from jiuwenswarm.server.runtime.moa_runtime import read_session_model_selection
+        from jiuwenswarm.server.runtime.model_group_failover import resolve_model_group_mode
         from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
 
         sid = request.session_id or "default"
@@ -14217,7 +14250,15 @@ class JiuWenSwarmDeepAdapter:
             catalog = ModelCatalog(config)
             if restoring:
                 selection = ModelSelectionResolver(catalog).restore(selection)
-            if not effective_moa_enabled(config, selection, mode=mode):
+            explicit_intent = params.get("moa_model_enabled")
+            stored_intent = metadata.get("moa_model_enabled")
+            intent = (
+                explicit_intent if isinstance(explicit_intent, bool)
+                else stored_intent if isinstance(stored_intent, bool) else None
+            )
+            if resolve_model_group_mode(
+                config, selection, mode=mode, moa_model_enabled=intent,
+            ) != "moa":
                 return False
             group = catalog.get_group(selection.id)
         except (ModelSelectionError, OSError, ValidationError, ValueError):
@@ -14246,6 +14287,7 @@ class JiuWenSwarmDeepAdapter:
             runtime_binding=runtime_binding,
             model_selection=params.get("model_selection"),
             moa_enabled=params.get("moa_enabled"),
+            moa_model_enabled=params.get("moa_model_enabled"),
             moa_can_access=access.get("moa_can_access"),
             retain_moa_snapshot=self._is_interrupt_resume_dispatch(params),
         )
@@ -14369,6 +14411,10 @@ class JiuWenSwarmDeepAdapter:
         self._instance_overrides = dict(config or {}) if isinstance(config, dict) else {}
         if "moa_enabled" in self._instance_overrides and not isinstance(self._instance_overrides["moa_enabled"], bool):
             raise ValueError("moa_enabled must be a boolean")
+        if "moa_model_enabled" in self._instance_overrides and not isinstance(
+            self._instance_overrides["moa_model_enabled"], bool,
+        ):
+            raise ValueError("moa_model_enabled must be a boolean")
         config_base = await self._load_instance_config()
         # 企业版：create_instance 可带 request，按 routing 读库并合并 model/mcp/permissions
         bootstrap_request = None
@@ -25001,23 +25047,52 @@ class JiuWenSwarmDeepAdapter:
             logger.warning("[JiuWenSwarmDeepAdapter] stop_dreaming failed: %s", exc)
 
     async def _prepare_moa_for_build(self, config_base: dict[str, Any], model: Model | None = None) -> Model:
-        """Freeze the session's selected group and scorer before initialization."""
-        from jiuwenswarm.server.runtime.moa_runtime import effective_moa_enabled
+        """Freeze the session's MoA runtime or model-group failover router."""
+        from jiuwenswarm.server.runtime.model_group_failover import (
+            resolve_model_group_failover, resolve_model_group_mode,
+        )
 
         snapshot = self._instance_overrides.get("moa_config_snapshot") or config_base
         selection = self._instance_overrides.get("moa_model_selection")
-        self._moa_enabled = effective_moa_enabled(
+        intent = self._instance_overrides.get("moa_model_enabled")
+        if intent is not None and not isinstance(intent, bool):
+            raise ValueError("moa_model_enabled must be a boolean")
+        group_mode = resolve_model_group_mode(
             snapshot, selection, mode=self._session_instance_mode,
             is_cron=self._is_cron_execution_session(self._parent_session_id),
+            moa_model_enabled=intent,
         )
+        self._moa_enabled = group_mode == "moa"
         await self.close_moa_runtime()
-        if not self._moa_enabled:
+        if group_mode == "none":
             return model if model is not None else self._create_model(config_base)
         # Group construction uses its frozen config and access policy rather
         # than _create_model, so consume bootstrap credentials on this path too.
         self._initial_execution_request = None
         if is_team_mode(self._session_instance_mode) or self._is_cron_execution_session(self._parent_session_id):
-            raise ValueError("MoA is available only for single-agent sessions")
+            raise ValueError("Model group execution is available only for single-agent sessions")
+        if group_mode == "failover":
+            failover = resolve_model_group_failover(
+                snapshot, selection, can_access=self._instance_overrides.get("moa_can_access"),
+                scope=self._opencode_go_scope(),
+            )
+            self._model_group_failover = failover
+            self._model = failover.model
+            group_id = ""
+            if isinstance(selection, dict):
+                group_id = str(selection.get("id") or "")
+            elif selection is not None:
+                group_id = str(getattr(selection, "id", "") or "")
+            self._default_model_name = (
+                self._model_group_label(group_id, self._resolve_runtime_language())
+                if group_id else group_id
+            )
+            self._model_client_config = self._model.model_client_config
+            self._model_request_config = self._model.model_config
+            self._selected_model_context_window_tokens = getattr(
+                self._model_request_config, "context_window", None,
+            )
+            return self._model
         from jiuwenswarm.server.runtime.moa_runtime import build_moa_runtime
 
         snapshot = self._instance_overrides.get("moa_config_snapshot") or config_base
@@ -26356,6 +26431,7 @@ class JiuWenSwarmDeepAdapter:
                 raise
         finally:
             self._moa_runtime = None
+            self._model_group_failover = None
             self._moa_fingerprint = None
 
 

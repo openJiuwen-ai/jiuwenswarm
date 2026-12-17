@@ -3446,6 +3446,10 @@
     "completed": "已完成",
     "cancelled": "已取消"
   },
+  "moaModel": {
+    "toggleLabel": "MoA",
+    "busyHint": "对话进行中，暂不可切换 MoA"
+  },
   "plan": {
     "toolbarTag": "计划",
     "toggleLabel": "计划模式",

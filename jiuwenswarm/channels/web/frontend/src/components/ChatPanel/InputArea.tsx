@@ -48,6 +48,8 @@ import {
   type TeamLeaderHarness,
 } from '../../features/teamDispatch/leaderHarness';
 import { supportsPlanMode } from '../../features/planMode/wireMode';
+import { isModelGroupMoaToggleVisible } from '../../multi-session/state/conversationModelSelection';
+import { setConversationMoaModelEnabled } from '../../multi-session/state/modelSelectionActions';
 import { isReachableTeamMemberStatus } from '../../features/teamMemberDeparture';
 import { applyPlanToggle, evaluatePlanToggle } from '../../features/planMode/planModeGate';
 import { applyGoalArm, evaluateGoalArm } from '../../features/goalMode/goalModeGate';
@@ -1377,6 +1379,25 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const planActive = usePlanStore((s) => s.runtimes[activeSessionId ?? '']?.active ?? false);
   // 个人上下文：agent 加载开关（总开关联动）。总开关关闭时整个菜单项隐藏；开启时默认打开，可单独控制。
   const isConnected = useSessionStore((s) => s.isConnected);
+  const selectedModelSelection = useSessionStore(
+    (s) => s.runtimes[activeSessionId ?? '']?.selectedModelSelection ?? null,
+  );
+  const moaModelEnabled = useSessionStore(
+    (s) => s.runtimes[activeSessionId ?? '']?.moaModelEnabled ?? true,
+  );
+  const modelGroupMoaVisible = isModelGroupMoaToggleVisible({
+    mode,
+    selectedModelSelection,
+    cronId: activeSession?.cron_id,
+  });
+  const moaModelToggleDisabled = isProcessing || modeSwitchPending;
+  const toggleMoaModel = (next: boolean) => {
+    if (!activeSessionId || moaModelToggleDisabled || !selectedModelSelection
+      || selectedModelSelection.type !== 'model_group') return;
+    void setConversationMoaModelEnabled(activeSessionId, selectedModelSelection, next).catch((error) => {
+      console.warn('Failed to update MoA model setting:', error);
+    });
+  };
   const personalContextMasterEnabled = usePersonalContextStore(
     (s) => s.config.master_enabled ?? (s.config.collection_enabled || s.config.agent_use_enabled),
   );
@@ -5505,6 +5526,33 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                               </div>
                             );
                           })()}
+                          {modelGroupMoaVisible && (
+                            <div
+                              className={cx(
+                                'chat-mode-select__option',
+                                moaModelToggleDisabled && 'chat-mode-select__option--disabled',
+                              )}
+                              role="menuitem"
+                              data-testid="chat-panel-input-attach-menu-moa-model"
+                              title={moaModelToggleDisabled ? t('moaModel.busyHint') : undefined}
+                              onClick={() => {
+                                if (moaModelToggleDisabled) return;
+                                toggleMoaModel(!moaModelEnabled);
+                              }}
+                            >
+                              <span className="chat-mode-select__option-main">
+                                <span className="chat-mode-select__icon" aria-hidden="true">
+                                  <Workflow className="w-4 h-4" />
+                                </span>
+                                <span className="chat-mode-select__label">{t('moaModel.toggleLabel')}</span>
+                              </span>
+                              <Switch
+                                checked={moaModelEnabled}
+                                disabled={moaModelToggleDisabled}
+                                onChange={toggleMoaModel}
+                              />
+                            </div>
+                          )}
                           {!enterprise && personalContextMasterEnabled && (
                           <div
                             className="chat-mode-select__option"
