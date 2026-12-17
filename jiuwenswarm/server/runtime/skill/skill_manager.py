@@ -1556,6 +1556,7 @@ def _handle_copy_error(
 from jiuwenswarm.server.runtime.skill.source_registry import (
     SourceRegistry,
     SourceRegistryError,
+    source_failure_code,
 )
 
 
@@ -12425,8 +12426,9 @@ class SkillManager:
         except SourceRegistryError as exc:
             return self._source_error(exc.code, str(exc))
         except Exception as exc:  # noqa: BLE001
-            logger.warning("Skill Source search failed: source_id=%s error=%s", source_id, exc)
-            return self._source_error("source_unavailable", str(exc))
+            code = source_failure_code(exc)
+            logger.warning("Skill Source search failed: source_id=%s code=%s error=%s", source_id, code, exc)
+            return self._source_error(code, str(exc))
 
     def _find_installation_by_skill_ref(
         self,

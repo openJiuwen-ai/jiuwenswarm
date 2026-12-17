@@ -45,6 +45,17 @@ def _bool_value(value: Any, default: bool = False) -> bool:
     return _text(value).lower() in {"1", "true", "yes", "on"}
 
 
+class SkillSourcePayloadError(RuntimeError):
+    """The remote source answered, but its payload breaks the source contract.
+
+    Every shape check below happens after a 2xx response, so the failure is the
+    provider's, not an unreachable source. ``skill_source_code`` carries the code
+    the host must surface, otherwise a bad payload is reported as
+    ``source_unavailable`` and hides which side is broken (issue #5535).
+    """
+
+    skill_source_code = "source_response_invalid"
+
 class SwarmSkillHubProvider(SkillSourceProvider):
     """Maps `/api/v1/plugins` and `/api/v1/artifacts` to the v2 SPI."""
 
@@ -103,18 +114,18 @@ class SwarmSkillHubProvider(SkillSourceProvider):
         try:
             payload = response.json()
         except Exception as exc:
-            raise RuntimeError(f"SwarmSkillHub API 响应不是合法 JSON: {exc}") from exc
+            raise SkillSourcePayloadError(f"SwarmSkillHub API 响应不是合法 JSON: {exc}") from exc
         if not isinstance(payload, dict):
-            raise RuntimeError("SwarmSkillHub API 响应格式错误")
+            raise SkillSourcePayloadError("SwarmSkillHub API 响应格式错误")
         try:
             code = int(payload.get("code", 200))
         except (TypeError, ValueError) as exc:
-            raise RuntimeError("SwarmSkillHub API code 格式错误") from exc
+            raise SkillSourcePayloadError("SwarmSkillHub API code 格式错误") from exc
         if code != 200:
             raise RuntimeError(_text(payload.get("message")) or "SwarmSkillHub API 返回失败")
         data = payload.get("data")
         if not isinstance(data, dict):
-            raise RuntimeError("SwarmSkillHub API data 格式错误")
+            raise SkillSourcePayloadError("SwarmSkillHub API data 格式错误")
         return data
 
     async def search(
@@ -146,16 +157,16 @@ class SwarmSkillHubProvider(SkillSourceProvider):
         data = await self._get_data("/api/v1/plugins", query)
         raw_items = data.get("items")
         if not isinstance(raw_items, list):
-            raise RuntimeError("SwarmSkillHub items 格式错误")
+            raise SkillSourcePayloadError("SwarmSkillHub items 格式错误")
         items: list[SkillCandidate] = []
         for raw in raw_items:
             if not isinstance(raw, dict):
-                raise RuntimeError("SwarmSkillHub item 格式错误")
+                raise SkillSourcePayloadError("SwarmSkillHub item 格式错误")
             skill_id = _text(raw.get("asset_id") or raw.get("skill_id") or raw.get("id"))
             name = _text(raw.get("name")) or skill_id
             version_id = _text(raw.get("latest_version_id") or raw.get("version_id") or raw.get("latest_version"))
             if not skill_id or not version_id or not name:
-                raise RuntimeError("SwarmSkillHub item 缺少 asset_id/latest_version/name")
+                raise SkillSourcePayloadError("SwarmSkillHub item 缺少 asset_id/latest_version/name")
             tags_raw = raw.get("labels", raw.get("tags", []))
             tags: list[str] = []
             for item in tags_raw if isinstance(tags_raw, list) else []:
