@@ -363,3 +363,23 @@ test('closed standalone page is recreated in the editor with the same partition 
   assert.equal(newView.destroyed, undefined);
   assert.equal(created.length, 2);
 });
+
+for (const takeover of ['native', 'popup']) {
+  test(`repeated opens both succeed after ${takeover} navigation takes over`, async () => {
+    const initial = deferred();
+    const { open, created } = setup(url => url.endsWith('/entry') ? initial.promise : Promise.resolve());
+    const first = open('one', 'http://localhost:8080/entry');
+    const second = open('one', 'http://localhost:8080/entry');
+    const win = created[0];
+    if (takeover === 'native') {
+      win.webContents.emit('will-navigate', {}, 'http://localhost:8080/login');
+      win.webContents.emit('did-stop-loading');
+    } else {
+      win.popup({ url: 'http://localhost:8080/login' });
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    initial.resolve();
+    assert.deepEqual(await Promise.all([first, second]), [true, true]);
+    assert.equal(win.visible, true);
+  });
+}

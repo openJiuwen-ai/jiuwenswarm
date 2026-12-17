@@ -890,6 +890,7 @@ class HeartbeatJobStore:
             run_state=HeartbeatRunState(),
         )
         # 调度时间由 controller 在写入前计算，禁止持久化 scheduled + None 的僵尸状态。
+        schedule.validate()
         job.check_invariants()
 
         def _create() -> None:
@@ -1087,6 +1088,8 @@ class HeartbeatJobStore:
                 )
             updated = replace(updated, updated_at=time.time())
             # Full model validation catches empty strings, invalid enums and max_runs.
+            if "schedule" in patch or "timezone" in patch:
+                updated.schedule.validate()
             validated = HeartbeatJob.from_dict(updated.to_dict())
             validated.check_invariants()
             return validated

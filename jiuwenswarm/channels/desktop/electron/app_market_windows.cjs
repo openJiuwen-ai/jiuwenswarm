@@ -1,3 +1,4 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd. All Rights Reserved.
 const { createMarketResourceMonitor } = require('./app_market_resources.cjs');
 
 // App pages keep one WebContentsView while moving between their window and editor pane.
@@ -70,7 +71,7 @@ function createAppMarketWindows(BaseWindow, WebContentsView, getOwner, getIcon, 
       present(existing, embedded === true);
       const opening = existing.opening;
       if (existing.loadingUrl === url.href && opening?.navigation === existing.navigation) {
-        return opening.loaded;
+        return opening.loaded.then(() => true);
       }
       if ((existing.loadingUrl || existing.entryUrl) !== url.href) return openEntry(existing, url.href);
       show(existing);

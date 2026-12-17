@@ -270,3 +270,36 @@ def test_force_close_does_not_serialize_stuck_connections():
     assert first.closed_with == (1001, "server shutting down")
     assert second.closed_with == (1001, "server shutting down")
     assert elapsed < 0.25
+
+
+@pytest.mark.asyncio
+async def test_real_legacy_close_uses_shared_deadline() -> None:
+    from websockets.legacy.client import connect
+    from websockets.legacy.server import serve
+
+    finished = asyncio.Event()
+
+    async def handler(connection) -> None:
+        try:
+            await connection.wait_closed()
+        finally:
+            finished.set()
+
+    server = await serve(handler, "127.0.0.1", 0, close_timeout=0.6)
+    port = server.sockets[0].getsockname()[1]
+    client = await connect(f"ws://127.0.0.1:{port}", close_timeout=0.6)
+    client.transport.pause_reading()
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    deadline = started + 0.03
+    try:
+        assert websocket_drain.close_for_drain(server)
+        assert await websocket_drain.drain_server(server, timeout=0.0, deadline=deadline) == 1
+        server.close()
+        await websocket_drain.wait_closed(server, deadline=deadline)
+        assert loop.time() - started < 0.15
+    finally:
+        client.transport.resume_reading()
+        client.transport.abort()
+        await asyncio.wait_for(finished.wait(), 1)
+        await server.wait_closed()

@@ -409,6 +409,8 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
   const [sessionsPopoverJobId, setSessionsPopoverJobId] = useState<string | null>(null);
   const [sessionsPopoverAnchor, setSessionsPopoverAnchor] = useState<DOMRect | null>(null);
   const [sessionsPopoverDirection, setSessionsPopoverDirection] = useState<'up' | 'down'>('down');
+  const sessionsRequestGeneration = useRef(0);
+  useEffect(() => () => { sessionsRequestGeneration.current += 1; }, []);
   const sessionsPopoverPortalRef = useRef<HTMLDivElement>(null);
   const [previewPopoverJobId, setPreviewPopoverJobId] = useState<string | null>(null);
   const [previewPopoverAnchor, setPreviewPopoverAnchor] = useState<DOMRect | null>(null);
@@ -419,6 +421,7 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
     setRowMenuAnchor(null);
   }, []);
   const closeSessionsPopover = useCallback(() => {
+    sessionsRequestGeneration.current += 1;
     setSessionsPopoverJobId(null);
     setSessionsPopoverAnchor(null);
   }, []);
@@ -1067,6 +1070,8 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
   // `sess_...`，工作面板目前只认 `sess_` 前缀的会话可以跳转（App.tsx 多处判断），这部分不是
   // 我们这次要修的范围——能跳的正常跳，跳不了的属于已知限制，等负责这块的同事处理。
   async function openSessionsPopover(job: CronTaskUI, anchorRect: DOMRect) {
+    const generation = ++sessionsRequestGeneration.current;
+    setTriggeredSessionsLoadingMore((prev) => ({ ...prev, [job.id]: false }));
     setSessionsPopoverDirection(resolvePopoverDirection(anchorRect, 300));
     setSessionsPopoverAnchor(anchorRect);
     closePreviewPopover();
@@ -1078,21 +1083,26 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
       const payload = await projectRegistryClient.getCronSessions(
         job.projectId || 'default', job.id, TRIGGERED_SESSIONS_PAGE_SIZE, 0,
       );
+      if (generation !== sessionsRequestGeneration.current) return;
       const firstPage = payload.sessions || [];
       setTriggeredSessions((prev) => ({ ...prev, [job.id]: firstPage }));
       setTriggeredSessionsFetched((prev) => ({ ...prev, [job.id]: firstPage.length }));
       setTriggeredSessionsTotal((prev) => ({ ...prev, [job.id]: payload.total ?? firstPage.length }));
     } catch {
+      if (generation !== sessionsRequestGeneration.current) return;
       setTriggeredSessions((prev) => ({ ...prev, [job.id]: [] }));
       setTriggeredSessionsFetched((prev) => ({ ...prev, [job.id]: 0 }));
       setTriggeredSessionsTotal((prev) => ({ ...prev, [job.id]: 0 }));
       setTriggeredSessionsError((prev) => ({ ...prev, [job.id]: true }));
     } finally {
-      setTriggeredSessionsLoading((prev) => ({ ...prev, [job.id]: false }));
+      if (generation === sessionsRequestGeneration.current) {
+        setTriggeredSessionsLoading((prev) => ({ ...prev, [job.id]: false }));
+      }
     }
   }
 
   async function loadMoreTriggeredSessions(job: CronTaskUI) {
+    const generation = sessionsRequestGeneration.current;
     const fetched = triggeredSessionsFetched[job.id] ?? 0;
     if (triggeredSessionsLoadingMore[job.id] || fetched >= (triggeredSessionsTotal[job.id] ?? 0)) {
       return;
@@ -1102,6 +1112,7 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
       const payload = await projectRegistryClient.getCronSessions(
         job.projectId || 'default', job.id, TRIGGERED_SESSIONS_PAGE_SIZE, fetched,
       );
+      if (generation !== sessionsRequestGeneration.current) return;
       const more = payload.sessions || [];
       setTriggeredSessionsFetched((prev) => ({ ...prev, [job.id]: fetched + more.length }));
       // 排序键(last_user_message_at)可能在弹层打开期间被更新，offset 页整体右移时会
@@ -1116,7 +1127,9 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
     } catch {
       // 追加失败保留已加载部分，按钮仍在，可重试
     } finally {
-      setTriggeredSessionsLoadingMore((prev) => ({ ...prev, [job.id]: false }));
+      if (generation === sessionsRequestGeneration.current) {
+        setTriggeredSessionsLoadingMore((prev) => ({ ...prev, [job.id]: false }));
+      }
     }
   }
 

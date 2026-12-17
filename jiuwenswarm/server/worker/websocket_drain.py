@@ -104,7 +104,7 @@ def close_for_drain(server: Any) -> bool:
 
 
 async def drain_server(
-    server: Any, *, timeout: float = DEFAULT_DRAIN_TIMEOUT_SECONDS
+    server: Any, *, timeout: float = DEFAULT_DRAIN_TIMEOUT_SECONDS, deadline: float | None = None
 ) -> int:
     """Wait for established connections to finish, then close the stragglers.
 
@@ -113,9 +113,12 @@ async def drain_server(
     if server is None:
         return 0
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + max(float(timeout), 0.0)
-    while _live_connections(server) and loop.time() < deadline:
-        await asyncio.sleep(_POLL_SECONDS)
+    graceful_deadline = loop.time() + max(float(timeout), 0.0)
+    if deadline is None:
+        deadline = graceful_deadline + _FORCE_CLOSE_TIMEOUT_SECONDS
+    graceful_deadline = min(graceful_deadline, deadline)
+    while _live_connections(server) and loop.time() < graceful_deadline:
+        await asyncio.sleep(min(_POLL_SECONDS, max(graceful_deadline - loop.time(), 0.0)))
     remaining = _live_connections(server)
     closings: list[asyncio.Future[Any]] = []
     for connection in remaining:
@@ -129,20 +132,30 @@ async def drain_server(
             if inspect.isawaitable(result):
                 closings.append(asyncio.ensure_future(result))
     if closings:
-        # One stuck closing handshake must not delay the others by its full
-        # close_timeout; bound the whole batch the way websockets' own
-        # Server._close does.
-        _, still_open = await asyncio.wait(closings, timeout=_FORCE_CLOSE_TIMEOUT_SECONDS)
-        for task in still_open:
-            task.cancel()
-        if still_open:
-            await asyncio.gather(*still_open, return_exceptions=True)
-            logger.warning(
-                "[AgentWebSocketServer] %d WebSocket close() call(s) still pending "
-                "after %.1fs; continuing shutdown",
-                len(still_open),
-                _FORCE_CLOSE_TIMEOUT_SECONDS,
+        try:
+            _, still_open = await asyncio.wait(
+                closings, timeout=max(0.0, min(_FORCE_CLOSE_TIMEOUT_SECONDS, deadline - loop.time())),
             )
+        except BaseException:
+            for connection in remaining:
+                transport = getattr(connection, "transport", None)
+                if transport is not None:
+                    transport.abort()
+            for task in closings:
+                task.cancel()
+                task.add_done_callback(_consume_result)
+            raise
+        if still_open:
+            # Legacy close() can suppress cancellation while awaiting its TCP task.
+            # Abort actual transports before cancelling, and never join without a budget.
+            for connection in remaining:
+                transport = getattr(connection, "transport", None)
+                if transport is not None:
+                    transport.abort()
+            for task in still_open:
+                task.cancel()
+        for task in closings:
+            task.add_done_callback(_consume_result)
     if remaining:
         logger.warning(
             "[AgentWebSocketServer] %d WebSocket connection(s) still open after %.1fs "
@@ -153,20 +166,35 @@ async def drain_server(
     return len(remaining)
 
 
-async def wait_closed(server: Any) -> None:
-    """Await the server's own close, bounded by `_WAIT_CLOSED_TIMEOUT_SECONDS`."""
+def _consume_result(task: asyncio.Future[Any]) -> None:
+    """Retrieve a detached shutdown task's terminal exception."""
+    if not task.cancelled():
+        with suppress(Exception):
+            task.exception()
+
+
+async def wait_closed(server: Any, *, deadline: float | None = None) -> None:
+    """Join server closure within the caller's remaining shutdown budget."""
     if server is None:
         return
     waiter = getattr(server, "wait_closed", None)
     if not callable(waiter):
         return
+    loop = asyncio.get_running_loop()
+    remaining = _WAIT_CLOSED_TIMEOUT_SECONDS
+    if deadline is not None:
+        remaining = max(0.0, min(remaining, deadline - loop.time()))
+    task = asyncio.ensure_future(waiter())
     try:
-        await asyncio.wait_for(waiter(), timeout=_WAIT_CLOSED_TIMEOUT_SECONDS)
-    except asyncio.TimeoutError:
-        logger.warning(
-            "[AgentWebSocketServer] wait_closed() still pending after %.1fs; "
-            "continuing shutdown",
-            _WAIT_CLOSED_TIMEOUT_SECONDS,
-        )
-    except Exception as exc:  # noqa: BLE001
+        done, _ = await asyncio.wait({task}, timeout=remaining)
+        if done:
+            task.result()
+        else:
+            task.cancel()
+            logger.warning("[AgentWebSocketServer] wait_closed() exceeded shutdown deadline")
+    except Exception as exc:
         logger.warning("[AgentWebSocketServer] wait_closed() failed: %s", exc)
+    finally:
+        if not task.done():
+            task.cancel()
+        task.add_done_callback(_consume_result)
