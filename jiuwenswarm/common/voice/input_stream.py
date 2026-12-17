@@ -267,6 +267,10 @@ async def start_voice_input(channel, ws, req_id, params, session_id, user_id=Non
     except asyncio.CancelledError:
         if stream is not None:
             await stream.close()
+        task = asyncio.current_task()
+        if task is not None and task.cancelling():
+            raise
+        # An explicit stop cancels initialization while the start RPC is still active.
         await channel.send_response(ws, req_id, ok=False, error="Voice input startup cancelled", code="CANCELLED")
     except Exception as exc:
         if stream is not None:

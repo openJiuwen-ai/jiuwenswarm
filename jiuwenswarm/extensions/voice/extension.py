@@ -58,10 +58,12 @@ class SharedVoiceApplicationPlugin(ApplicationPluginExtension):
 
         async def start_input(ws: Any, req_id: Any, params: Any, session_id: Any) -> None:
             self._connections.add(ws)
-            await start_voice_input(channel, ws, req_id, params, session_id)
-            stream = getattr(ws, "_voice_input_stream", None)
-            if stream is None or stream.closed:
-                self._connections.discard(ws)
+            try:
+                await start_voice_input(channel, ws, req_id, params, session_id)
+            finally:
+                stream = getattr(ws, "_voice_input_stream", None)
+                if stream is None or stream.closed:
+                    self._connections.discard(ws)
 
         def control_input(operation: str):
             async def handler(ws: Any, req_id: Any, params: Any, session_id: Any) -> None:

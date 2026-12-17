@@ -15,6 +15,7 @@ from jiuwenswarm.common.voice import input_audio, input_stream
 from jiuwenswarm.common.voice.config import TtsConfig, tts_panel_defaults
 from jiuwenswarm.common.voice.providers import siliconflow
 from jiuwenswarm.common.voice.tts import TtsSession
+from jiuwenswarm.extensions.voice.extension import SharedVoiceApplicationPlugin
 from jiuwenswarm.server.control import config_service
 
 
@@ -48,6 +49,42 @@ async def test_start_rejects_missing_asr_settings(asr_settings, missing_setting)
     assert (response["ok"], response["code"]) == (False, "ASR_NOT_CONFIGURED")
     assert response["payload"]["detail_key"] == "voiceStreaming.errors.asrNotConfigured"
     assert not hasattr(ws, "_voice_input_stream")
+
+
+@pytest.mark.parametrize("explicit_stop", [False, True])
+async def test_voice_startup_cancellation_closes_stream(monkeypatch, asr_settings, explicit_stop):
+    initializing = asyncio.Event()
+
+    async def initialize(self):
+        initializing.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(input_stream.VoiceInputStream, "initialize", initialize)
+    ws = Mock(_voice_input_stream=None)
+    channel = Mock(send_response=AsyncMock())
+    plugin = SharedVoiceApplicationPlugin()
+    plugin.bind_web_channel(channel, None)
+    methods = {call.args[0]: call.args[1] for call in channel.register_method.call_args_list}
+    params = {"startup_id": "voice"}
+
+    async with asyncio.timeout(3):
+        startup = asyncio.create_task(methods["voice.input.start"](ws, "start", params, "session-1"))
+        await initializing.wait()
+        if explicit_stop:
+            await methods["voice.input.stop"](ws, "stop", params, "session-1")
+            await startup
+            responses = {call.args[1]: call.kwargs for call in channel.send_response.await_args_list}
+            assert responses["stop"]["payload"] == {"accepted": True}
+            assert responses["start"]["code"] == "CANCELLED"
+        else:
+            startup.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await startup
+            channel.send_response.assert_not_awaited()
+
+    assert ws._voice_input_stream.closed
+    assert ws._voice_input_stream.initializing.cancelled()
+    assert ws not in plugin._connections
 
 
 @pytest.mark.asyncio
