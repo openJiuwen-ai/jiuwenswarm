@@ -9074,10 +9074,18 @@ class JiuWenSwarmDeepAdapter:
         # default model and a session stored as "dsv41#1" was served by the default
         # (a different window) instead of the model the user picked.
         bare_requested = requested.split("#", 1)[0] if "#" in requested else requested
+        # "<name>#<digits>" is the agentos injection key; its suffix is a global
+        # index that only _resolve_model_by_name understands. Anything else with
+        # a "#" is not an injection key and must not hit the index path.
+        is_injection_key = bool(re.match(r"^[^#]+#\d+$", requested))
         if is_qualified_login_model_name(requested):
             # The session chose the login model; a default group must not take over.
             return requested
-        context = ModelExecutionContext(spec_selection=spec_selection, legacy_model_name=requested)
+        # Pass the bare name: Team/cron sessions (single_agent=False) come
+        # through here too, and the resolver's legacy-name matching would
+        # otherwise miss on the "#idx" suffix and quietly fall back to the
+        # default model.
+        context = ModelExecutionContext(spec_selection=spec_selection, legacy_model_name=bare_requested)
         has_default_group = any(g.get("is_default") and g.get("enabled", True) for g in catalog.snapshot["groups"])
         matches = []
         for model in catalog.list_public_models():
@@ -9089,6 +9097,11 @@ class JiuWenSwarmDeepAdapter:
             # by a globally default group. Login/free names remain boundary
             # selectors; configured aliases resolve to their stable model ID.
             return f"model:{matches[0]['model_id']}" if matches else bare_requested
+        # Multiple same-name entries with a numeric index: the index selects
+        # among them in _resolve_model_by_name, so keep the key verbatim instead
+        # of "resolving" it to an arbitrary first match.
+        if len(matches) > 1 and spec_selection is None and is_injection_key:
+            return requested
         if len(matches) > 1 and spec_selection is None and not has_default_group:
             from jiuwenswarm.common.model_errors import MODEL_GROUP_INVALID, ModelSelectionError
             raise ModelSelectionError(MODEL_GROUP_INVALID, "ambiguous legacy model name; select a stable model_id")

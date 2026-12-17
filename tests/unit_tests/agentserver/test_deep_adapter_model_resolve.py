@@ -145,3 +145,114 @@ def test_plain_model_name_still_resolves_to_its_model(monkeypatch):
     request = SimpleNamespace(params={"model_name": "dsv41"}, session_id="sess")
 
     assert adapter._requested_model_name(request) == "model:mdl_dsv"
+
+
+def test_team_session_injection_key_resolves_bare_name(monkeypatch):
+    """Team/cron 会话（single_agent=False）也走裸名解析，不回落默认模型。
+
+    ``ModelExecutionContext.legacy_model_name`` 之前拿的是带 ``#idx`` 的键，
+    resolver 里按名字匹配全部落空，无默认分组时挑了目录里第一个模型——Team
+    会话切模型同样出现「显示已切、实际还是别的模型」。
+    """
+    import jiuwenswarm.common.model_catalog as catalog_module
+
+    class _FakeCatalog:
+        snapshot = {"groups": []}
+
+        def list_public_models(self):
+            return [
+                {"model_name": "default-model", "alias": "", "model_id": "mdl_default", "is_default": False},
+                {"model_name": "dsv41", "alias": "", "model_id": "mdl_dsv", "is_default": False},
+            ]
+
+    monkeypatch.setattr(catalog_module, "ModelCatalog", _FakeCatalog)
+    monkeypatch.setattr(
+        JiuWenSwarmDeepAdapter,
+        "_session_stored_model_name",
+        staticmethod(lambda session_id: "dsv41#1"),
+    )
+
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter._session_instance_mode = "team"
+    adapter._session_instance_agent_definition = None
+    adapter._session_instance_config = None
+    adapter._is_cron_execution_session = lambda session_id: False
+
+    request = SimpleNamespace(params={}, session_id="sess")
+
+    # has_default_group=False → 走 resolver.choose 的 legacy 精确命中；裸名
+    # dsv41 应命中 mdl_dsv，而不是修复前因 "#idx" 匹配落空后挑中的目录第一个
+    # 模型 mdl_default。
+    assert adapter._requested_model_name(request) == "model:mdl_dsv"
+
+
+def test_injection_key_with_same_name_duplicates_kept_verbatim(monkeypatch):
+    """同名 defaults/agentos 双条目时，带数字索引的注入键保留原样。
+
+    ``len(matches)==2`` 不能挑任意第一条精确返回——``#idx`` 正是用于在这些
+    同名条目间选择的，必须交给 ``_resolve_model_by_name`` 的索引路径。
+    """
+    import jiuwenswarm.common.model_catalog as catalog_module
+
+    class _FakeCatalog:
+        snapshot = {"groups": [{"is_default": True, "enabled": True}]}
+
+        def list_public_models(self):
+            return [
+                {"model_name": "default-model", "alias": "", "model_id": "mdl_default"},
+                {"model_name": "dsv41", "alias": "", "model_id": "mdl_dsv"},
+                {"model_name": "dsv41", "alias": "", "model_id": "mdl_dsv_agentos"},
+            ]
+
+    monkeypatch.setattr(catalog_module, "ModelCatalog", _FakeCatalog)
+    monkeypatch.setattr(
+        JiuWenSwarmDeepAdapter,
+        "_session_stored_model_name",
+        staticmethod(lambda session_id: "dsv41#2"),
+    )
+
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter._session_instance_mode = "agent"
+    adapter._session_instance_agent_definition = None
+    adapter._session_instance_config = None
+    adapter._is_cron_execution_session = lambda session_id: False
+
+    request = SimpleNamespace(params={}, session_id="sess")
+
+    assert adapter._requested_model_name(request) == "dsv41#2"
+
+
+def test_non_numeric_hash_suffix_is_not_injection_key(monkeypatch):
+    """带 ``#`` 但后缀非数字的名字不是注入键，不保留原样。"""
+    import jiuwenswarm.common.model_catalog as catalog_module
+
+    class _FakeCatalog:
+        snapshot = {"groups": []}
+
+        def list_public_models(self):
+            return [
+                {"model_name": "default-model", "alias": "", "model_id": "mdl_default"},
+                {"model_name": "dsv41", "alias": "", "model_id": "mdl_dsv"},
+                {"model_name": "dsv41", "alias": "", "model_id": "mdl_dsv_agentos"},
+            ]
+
+    monkeypatch.setattr(catalog_module, "ModelCatalog", _FakeCatalog)
+    monkeypatch.setattr(
+        JiuWenSwarmDeepAdapter,
+        "_session_stored_model_name",
+        staticmethod(lambda session_id: "dsv41#beta"),
+    )
+
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter._session_instance_mode = "agent"
+    adapter._session_instance_agent_definition = None
+    adapter._session_instance_config = None
+    adapter._is_cron_execution_session = lambda session_id: False
+
+    request = SimpleNamespace(params={}, session_id="sess")
+
+    # 非注入键不走索引保留路径；两条同名无默认分组歧义判定 → ModelSelectionError
+    from jiuwenswarm.common.model_errors import ModelSelectionError
+
+    with pytest.raises(ModelSelectionError):
+        adapter._requested_model_name(request)
