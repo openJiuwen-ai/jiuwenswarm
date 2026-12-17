@@ -717,7 +717,6 @@ generated: true
 | [B_20261210_1507_compose-audio-edges](jiuwenswarm/server/runtime/designer/B_20261210_1507_compose-audio-edges.md) | B | 修复断开音乐连线后成片仍混入 BGM | 一个不留意 | 无独立 D：用户明确要求以当前连边作为所有音乐来源参与成片的唯一拓扑依据，直接修复 Issue 8081，无独立设计。 |
 | [B_20261214_0918_designer-mention-scroll](jiuwenswarm/channels/web/frontend/B_20261214_0918_designer-mention-scroll.md) | B | 设计模式使用方向键时保持高亮素材可见 | xiaoxd16 | 无独立 D：恢复现有键盘选择的可见性，沿用素材过滤、排序、数量上限和插入规则。 |
 | [B_20261215_1021_design-audio-preview-rerun-playback](jiuwenswarm/channels/web/frontend/B_20261215_1021_design-audio-preview-rerun-playback.md) | B | 设计模式音频预览：重跑换源时丢失播放点击或误恢复播放 | BarakeelFanseuKamhoua | 无独立 D：只调整媒体节点缓存键状态机和音频预览播放意图的清理时机，不改动画布布局、节点生成链路和互斥播放仲裁。 |
-| [B_20261217_0323_designer-node-label-consistency](jiuwenswarm/server/runtime/designer/B_20261217_0323_designer-node-label-consistency.md) | B | 上传素材画布/mention/素材库命名不一致，且改名可与另一节点撞名 | alexbhyeo | 无独立 D：用户直接报告两个现象（无独立 GitHub/GitCode Issue 编号），均落在 fix-8066 分支；无独立设计，范围限于节点级 label 唯一性与上传节点文件身份同步，是 [[B_20261217_0330_graph-store-windows-rename-retry]]、[[B_20261215_0710_cast-rename-duplicate-block]] 同分支下的另一独立行为面。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-features-designer-components"></a>
 
@@ -1304,10 +1303,7 @@ generated: true
 | [B_20261130_1156_design-mode-user-reference](jiuwenswarm/server/runtime/B_20261130_1156_design-mode-user-reference.md) | B | 设计模式下的用户参考图问题记录 | Huang, Zeyu | 无独立 D：按接手讨论沿用统一工作流，修复新建项目的参考图绑定、无人镜头、首帧及拒图错误处理。 |
 | [B_20261202_1753_plan-validation-retry](jiuwenswarm/server/runtime/designer/B_20261202_1753_plan-validation-retry.md) | B | 建图最终校验遇到残缺 JSON 后直接结束 | Huang, Zeyu | 无独立 D：沿用建图校验与模型调用的既有契约。 |
 | [B_20261210_1507_compose-audio-edges](jiuwenswarm/server/runtime/designer/B_20261210_1507_compose-audio-edges.md) | B | 修复断开音乐连线后成片仍混入 BGM | 一个不留意 | 无独立 D：用户明确要求以当前连边作为所有音乐来源参与成片的唯一拓扑依据，直接修复 Issue 8081，无独立设计。 |
-| [B_20261215_0710_cast-rename-duplicate-block](jiuwenswarm/server/runtime/designer/B_20261215_0710_cast-rename-duplicate-block.md) | B | 聊天改名产生重名角色，mention 折叠丢角色 | alexbhyeo | 无独立 D：直接修复 Issue 15016（GitCode 8066），无独立设计；范围仅限 revise_cast 的重名校验时机。同一 fix-8066 分支下，节点级重名拦截、上传节点文件身份同步与前端素材命名统一见 [[B_20261217_0323_designer-node-label-consistency]]，graph_store 的 Windows 落盘重试见 [[B_20261217_0330_graph-store-windows-rename-retry]]。 |
 | [B_20261215_1150_audio-output-label-node-name](jiuwenswarm/server/runtime/designer/B_20261215_1150_audio-output-label-node-name.md) | B | 设计模式 BGM 节点在画布与素材库中的名称不一致 | BarakeelFanseuKamhoua | 无独立 D：只把音频产出的 output_ref.label 对齐为画布节点名，并保持按 uri 文件名识别占位/用户参考的既有语义，无独立设计文档。 |
-| [B_20261217_0323_designer-node-label-consistency](jiuwenswarm/server/runtime/designer/B_20261217_0323_designer-node-label-consistency.md) | B | 上传素材画布/mention/素材库命名不一致，且改名可与另一节点撞名 | alexbhyeo | 无独立 D：用户直接报告两个现象（无独立 GitHub/GitCode Issue 编号），均落在 fix-8066 分支；无独立设计，范围限于节点级 label 唯一性与上传节点文件身份同步，是 [[B_20261217_0330_graph-store-windows-rename-retry]]、[[B_20261215_0710_cast-rename-duplicate-block]] 同分支下的另一独立行为面。 |
-| [B_20261217_0330_graph-store-windows-rename-retry](jiuwenswarm/server/runtime/designer/B_20261217_0330_graph-store-windows-rename-retry.md) | B | Windows 上落盘图文件偶发 WinError 5，误判为保存失败 | alexbhyeo | 无独立 D：本地在 Windows 上复现后直接修复，无独立设计；镜像 common/config.py::_atomic_replace 已有的重试写法，不新增机制。与 [[B_20261217_0323_designer-node-label-consistency]] 同属 fix-8066 分支但是独立的可靠性问题，不是命名一致性问题。 |
 
 <a id="module-jiuwenswarm-server-runtime-gateway_adapter"></a>
 
