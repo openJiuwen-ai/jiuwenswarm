@@ -8,7 +8,7 @@ import {
   type MouseEvent,
 } from 'react';
 import type { InputProps } from 'antd';
-import type { WebUIAdapterProps } from '../../types.ts';
+import { fieldAttributes, type WebUIAdapterProps } from '../../types.ts';
 import type { LocalizedText } from '../../../catalog/components/localizedText.ts';
 import { useLocalizedText } from '../../useLocalizedText.ts';
 
@@ -62,11 +62,12 @@ export function useTextInput({ node, context, emit, appearance, fieldControl }: 
     // Each accepted frame can confirm or roll back the draft, even with the same value.
     if (!controlled && p.value !== undefined && !composing.current) setValue(String(p.value));
   }, [node, p.value, controlled]);
-  const disabled = p.disabled || !context.connected;
+  const disabled = context.connected ? p.disabled : true;
   const emitChange = (next: string, isComposing: boolean) => {
-    if (!controlled && node.events['ui.change']) void emit('ui.change', { value: next, isComposing });
+    if (node.events['ui.change']) void emit('ui.change', { value: next, isComposing });
   };
   return {
+    ...fieldAttributes(fieldControl),
     className: appearance?.className,
     style: appearance?.style,
     'aria-label': ariaLabel,
@@ -94,7 +95,7 @@ export function useTextInput({ node, context, emit, appearance, fieldControl }: 
       emitChange(next, false);
     },
     onClick: (event: MouseEvent<TextControl>) => {
-      if (!controlled && node.events['ui.click'] && !disabled) {
+      if (node.events['ui.click'] && !disabled) {
         void emit('ui.click', { value: event.currentTarget.value });
       }
     },
@@ -110,7 +111,6 @@ export function useTextInput({ node, context, emit, appearance, fieldControl }: 
     },
     onPressEnter: (event: KeyboardEvent<TextControl>) => {
       if (
-        !controlled &&
         node.events['ui.press_enter'] &&
         !disabled &&
         !composing.current &&

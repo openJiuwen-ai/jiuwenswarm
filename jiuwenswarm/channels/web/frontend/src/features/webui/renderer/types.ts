@@ -48,8 +48,9 @@ export interface WebUIAdapterContext {
 
 export interface WebUIAdapterProps {
   fieldControl?: {
-    value?: string;
-    onChange?: (value: string) => void;
+    value?: unknown;
+    checked?: boolean;
+    onChange?: (value: unknown) => void;
     onBlur?: () => void;
     id?: string;
     'aria-invalid'?: boolean | 'true' | 'false';
@@ -63,6 +64,12 @@ export interface WebUIAdapterProps {
   appearance?: WebUIComponentStyle;
   emit: (event: string, data: Record<string, unknown>) => Promise<WebUIInteractionResult>;
   contentGroups: Readonly<Record<string, ReactNode>>;
+}
+
+/** Pass the attributes injected by Form.Item without overriding a control's own value or change handler. */
+export function fieldAttributes(control: WebUIAdapterProps['fieldControl']) {
+  const { value: _value, checked: _checked, onChange: _onChange, ...attributes } = control ?? {};
+  return attributes;
 }
 
 export type WebUINodeBinder = (nodeKey: string) => WebUINodeBinding;

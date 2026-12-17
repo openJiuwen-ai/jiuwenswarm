@@ -3753,6 +3753,379 @@ test('Form fields use literal names, optional rules, and stay isolated from anot
   } finally { await app.close(); }
 });
 
+test('Form binds seven control types with native initial values, simultaneous events, submit and reset', async () => {
+  const field = (name, component, props = {}, item = {}, events) => ({
+    component: 'Form.Item',
+    props: { name, ...item },
+    children: [{ component, props, ...(events ? { events } : {}) }],
+  });
+  const button = (id, htmlType) => ({
+    component: 'Button',
+    props: { htmlType, value: id },
+    events: { 'ui.click': { id } },
+  });
+  const initial = {
+    text: 'from form',
+    notes: 'from item',
+    flag: false,
+    enabled: true,
+    count: 0,
+    choice: null,
+    tree: ['a'],
+  };
+  const tree = {
+    component: 'Form',
+    props: {
+      'aria-label': 'Edit',
+      size: 'large',
+      variant: 'filled',
+      initialValues: { text: initial.text, flag: false, choice: null },
+      className: 'edit-form',
+      classNames: { label: 'edit-label' },
+      style: { width: 300 },
+      requiredMark: 'optional',
+    },
+    events: { 'ui.values_change': { id: 'values' } },
+    children: [
+      field(
+        'text',
+        'Input',
+        { value: 'from control' },
+        { label: { zh: '名称', en: 'Name' }, initialValue: 'from item' },
+        { 'ui.change': { id: 'text' } },
+      ),
+      field(
+        'notes',
+        'TextArea',
+        { defaultValue: 'ignored', size: 'small', variant: 'borderless' },
+        { initialValue: initial.notes },
+      ),
+      field('flag', 'Checkbox', { checked: true }, { noStyle: true }, { 'ui.change': { id: 'flag' } }),
+      field('enabled', 'Switch', { defaultChecked: true }),
+      field('count', 'Slider', { defaultValue: 0 }),
+      field('choice', 'Select', { options: [{ value: 1, label: 'One' }], value: 1 }),
+      field(
+        'tree',
+        'TreeSelect',
+        { treeData: [{ value: 'a', title: 'A' }], multiple: true, value: ['a'] },
+        { hidden: true },
+      ),
+      {
+        component: 'Form.Item',
+        children: [button('save', 'submit'), button('copy', 'submit'), button('reset', 'reset')],
+      },
+    ],
+  };
+  const app = await setup(tree);
+  const get = (selector) => app.container.querySelector(selector);
+  const actions = () => app.business().map(({ payload }) => [payload.action_id, payload.data]);
+  try {
+    const form = get('form');
+    assert.equal(form.getAttribute('aria-label'), 'Edit');
+    assert.equal(form.style.width, '300px');
+    assert.ok(get('.edit-form .edit-label'));
+    const input = get('[data-testid="webui-input"]');
+    assert.equal(input.value, initial.text);
+    assert.ok(input.classList.contains('ant-input-lg'));
+    assert.ok(input.classList.contains('ant-input-filled'));
+    assert.equal(get('textarea').value, initial.notes);
+    assert.ok(get('textarea').classList.contains('ant-input-sm'));
+    assert.ok(get('textarea').classList.contains('ant-input-borderless'));
+    assert.equal(get('input[type="checkbox"]').checked, false);
+    assert.deepEqual(actions(), []);
+    await changeInput(input, 'draft');
+    const draft = { ...initial, text: 'draft' };
+    assert.deepEqual(actions(), [
+      ['values', { changedValues: { text: 'draft' }, allValues: draft }],
+      ['text', { value: 'draft', isComposing: false }],
+    ]);
+    await click(get('input[type="checkbox"]'));
+    assert.deepEqual(actions().slice(-2), [
+      ['values', { changedValues: { flag: true }, allValues: { ...draft, flag: true } }],
+      ['flag', { checked: true }],
+    ]);
+    await click(get('[role="switch"]'));
+    const edited = { ...draft, flag: true, enabled: false };
+    assert.deepEqual(actions().at(-1), ['values', { changedValues: { enabled: false }, allValues: edited }]);
+    const [save, copy, reset] = form.querySelectorAll('[data-testid="webui-button"]');
+    await click(copy);
+    await click(reset);
+    await click(save);
+    assert.deepEqual(actions().slice(5), [
+      ['copy', edited],
+      ['reset', {}],
+      ['save', initial],
+    ]);
+    assert.equal(get('[data-testid="webui-input"]').value, initial.text);
+  } finally {
+    await app.close();
+  }
+});
+
+test('Button keeps its appearance while inactive without dispatching ordinary clicks', async () => {
+  const app = await setup({ component: 'Button', props: { value: 'Preview', type: 'primary' }, events });
+  try {
+    const button = app.container.querySelector('button');
+    await app.activity(false);
+    assert.equal(button.disabled, false);
+    await click(button);
+    assert.equal(app.business().length, 0);
+    await app.activity(true);
+    await click(button);
+    assert.equal(app.business().length, 1);
+    await act(async () => app.transport.setConnectionState('disconnected'));
+    assert.equal(button.disabled, true);
+  } finally {
+    await app.close();
+  }
+});
+
+test('Form validates a submit without a submitter locally and keeps Button.form click-only', async () => {
+  const app = await setup({
+    component: 'Box',
+    children: [
+      {
+        component: 'Form',
+        props: { name: 'profile', validateTrigger: false },
+        children: [
+          {
+            component: 'Form.Item',
+            props: { name: 'title', rules: [{ required: true, message: 'Title required' }] },
+            children: [{ component: 'Input' }],
+          },
+        ],
+      },
+      { component: 'Button', props: { value: 'Save', form: 'profile' }, events },
+    ],
+  });
+  try {
+    const form = app.container.querySelector('form');
+    const save = app.container.querySelector('button');
+    assert.equal(save.type, 'button');
+    await act(async () => form.requestSubmit());
+    await untilDOM(form, () => form.textContent.includes('Title required'));
+    await changeInput(form.querySelector('input'), 'Draft');
+    await act(async () => form.requestSubmit());
+    assert.equal(form.querySelector('input').getAttribute('aria-invalid'), null);
+    assert.equal(app.business().length, 0);
+    await click(save);
+    assert.deepEqual(
+      app.business().map(({ payload }) => payload.data),
+      [{ title: 'Draft' }],
+    );
+  } finally {
+    await app.close();
+  }
+});
+
+test('Form in a retained hidden tab rejects external submissions and preserves its draft on reset', async () => {
+  const app = await setup({
+    component: 'Box',
+    children: [
+      {
+        component: 'Tabs',
+        props: {
+          items: [
+            {
+              key: 'edit',
+              label: 'Edit',
+              children: [
+                {
+                  component: 'Form',
+                  props: { name: 'editor' },
+                  children: [{ component: 'Form.Item', props: { name: 'title' }, children: [{ component: 'Input' }] }],
+                },
+              ],
+            },
+            { key: 'other', label: 'Other', children: [{ component: 'Text', props: { value: 'Other' } }] },
+          ],
+        },
+      },
+      { component: 'Button', props: { value: 'Publish', form: 'editor', htmlType: 'submit' }, events },
+      { component: 'Button', props: { value: 'Save', form: 'editor' }, events },
+      { component: 'Button', props: { value: 'Reset', form: 'editor', htmlType: 'reset' } },
+    ],
+  });
+  try {
+    const [publish, save, reset] = app.container.querySelectorAll('[data-testid="webui-button"]');
+    const [edit, other] = app.container.querySelectorAll('[data-testid="webui-tab-label"]');
+    await changeInput(app.container.querySelector('input'), 'Draft');
+    await click(other);
+    await click(publish);
+    await click(save);
+    await click(reset);
+    await click(edit);
+    assert.equal(app.business().length, 0);
+    assert.equal(app.container.querySelector('input').value, 'Draft');
+    await click(publish);
+    assert.deepEqual(app.business()[0].payload.data, { title: 'Draft' });
+    await click(reset);
+    assert.equal(app.container.querySelector('input').value, '');
+  } finally {
+    await app.close();
+  }
+});
+
+test('Form handles external buttons by id, explicit child overrides, inactivity and disabled submission', async () => {
+  const tree = (disabled) => ({
+    component: 'Box',
+    children: [
+      { component: 'Button', props: { form: 'editor', htmlType: 'submit', value: 'save' }, events },
+      { component: 'Button', props: { form: 'editor', htmlType: 'button', value: 'back' }, events },
+      {
+        component: 'Form',
+        props: { id: 'editor', name: 'profile', disabled },
+        events: { 'ui.values_change': { id: 'edit' } },
+        children: [
+          { component: 'Form.Item', props: { name: 'locked' }, children: [{ component: 'Input' }] },
+          {
+            component: 'Form.Item',
+            props: { name: 'text' },
+            children: [{ component: 'Input', props: { disabled: false } }],
+          },
+          {
+            component: 'Form.Item',
+            props: { name: 'empty' },
+            children: [{ component: 'Select', props: { options: [] } }],
+          },
+        ],
+      },
+    ],
+  });
+  const app = await setup(tree(true));
+  const buttons = () => app.container.querySelectorAll('button');
+  try {
+    const [locked, text] = app.container.querySelectorAll('input');
+    assert.ok(locked.disabled);
+    assert.equal(text.disabled, false);
+    assert.equal(buttons()[0].disabled, true);
+    assert.equal(buttons()[0].form, app.container.querySelector('form'));
+    assert.notEqual(buttons()[0].form.id, 'editor');
+    await changeInput(text, 'edited');
+    await click(buttons()[0]);
+    assert.deepEqual(
+      app.business().map(({ payload }) => payload.data),
+      [{ changedValues: { text: 'edited' }, allValues: { locked: '', text: 'edited', empty: null } }],
+    );
+    await app.replace(tree(false));
+    await app.activity(false);
+    await click(buttons()[0]);
+    assert.equal(app.business().length, 1);
+    await app.activity(true);
+    await click(buttons()[0]);
+    await click(buttons()[1]);
+    assert.deepEqual(
+      app
+        .business()
+        .slice(1)
+        .map(({ payload }) => payload.data),
+      [{ locked: '', text: '', empty: null }, {}],
+    );
+  } finally {
+    await app.close();
+  }
+});
+
+test('Form submits untouched native empty values and ignores unregistered or loading submitters', async () => {
+  const controls = [
+    ['Input'],
+    ['TextArea'],
+    ['Checkbox'],
+    ['Switch'],
+    ['Slider', { min: 5, max: 10 }],
+    ['Select', { options: [] }],
+    ['TreeSelect', { treeData: [], treeCheckable: true }],
+  ];
+  const makeButton = (id, props = {}) => ({
+    component: 'Button',
+    props: { value: id, htmlType: 'submit', ...props },
+    events: { 'ui.click': { id } },
+  });
+  const app = await setup({
+    component: 'Form',
+    children: [
+      ...controls.map(([component, props = {}]) => ({
+        component: 'Form.Item',
+        props: { name: component },
+        children: [{ component, props }],
+      })),
+      makeButton('first'),
+      makeButton('second'),
+      makeButton('loading', { loading: { delay: 10000 } }),
+      { component: 'Button', props: { value: 'unbound', htmlType: 'submit' } },
+    ],
+  });
+  try {
+    const form = app.container.querySelector('form');
+    const [first, second, loading, unbound] = form.querySelectorAll('[data-testid="webui-button"]');
+    await act(async () => {
+      form.requestSubmit();
+      form.requestSubmit(unbound);
+      loading.click();
+    });
+    assert.equal(app.business().length, 0);
+    await act(async () => {
+      first.click();
+      second.click();
+    });
+    const data = { Input: '', TextArea: '', Checkbox: false, Switch: false, Slider: 5, Select: null, TreeSelect: [] };
+    assert.deepEqual(
+      app.business().map(({ payload }) => [payload.action_id, payload.data]),
+      [['second', data]],
+    );
+    await click(first);
+    assert.equal(app.business().at(-1).payload.action_id, 'first');
+  } finally {
+    await app.close();
+  }
+});
+
+test('Form applies local rules only on the configured trigger and keeps field events independent', async () => {
+  const label = { zh: '名称', en: 'Name' };
+  const item = {
+    name: 'title',
+    label,
+    validateTrigger: false,
+    rules: [{ required: true, message: { zh: '必填', en: 'Required' } }],
+  };
+  const app = await setup({
+    component: 'Form',
+    props: { validateTrigger: ['onBlur', 'onChange'] },
+    children: [
+      {
+        component: 'Form.Item',
+        props: item,
+        children: [{ component: 'Input', events: { 'ui.press_enter': { id: 'enter' } } }],
+      },
+      { component: 'Button', props: { htmlType: 'submit', value: 'save' }, events },
+      { component: 'Button', props: { htmlType: 'submit', value: 'validate' } },
+    ],
+  });
+  try {
+    const input = app.container.querySelector('input');
+    const submit = app.container.querySelector('button');
+    await changeInput(input, 'x');
+    await changeInput(input, '');
+    await act(async () => input.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true })));
+    assert.equal(input.getAttribute('aria-invalid'), null);
+    await click(app.container.querySelectorAll('button')[1]);
+    await untilDOM(app.container, () => /必填|Required/.test(app.container.textContent));
+    assert.equal(app.business().length, 0);
+    await changeInput(input, 'ok');
+    await pressEnter(input, { isComposing: true });
+    assert.equal(app.business().length, 0);
+    await pressEnter(input);
+    assert.deepEqual(
+      app.business().map(({ payload }) => [payload.action_id, payload.data]),
+      [['enter', { value: 'ok' }]],
+    );
+    await click(submit);
+    assert.deepEqual(app.business().at(-1).payload.data, { title: 'ok' });
+  } finally {
+    await app.close();
+  }
+});
+
 test('Dropdown expands locally and sends only the registered clicked menu key', async () => {
   const app = await setup({ component: 'Dropdown', props: { items: [
     { key: 'account', label: 'alice', disabled: true }, { type: 'divider' }, { key: 'exit', label: '退出登录' },
