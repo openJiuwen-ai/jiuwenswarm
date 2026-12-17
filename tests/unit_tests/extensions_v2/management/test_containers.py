@@ -18,6 +18,7 @@ from openjiuwen.core.events import Event
 from openjiuwen.core.extension import ExtensionFailure
 from openjiuwen.core.extension.bundle import bundle_version_dir
 from openjiuwen.core.extension.conflicts import ConflictDiagnostics
+from openjiuwen.core.extension.install_state import InstallState
 from openjiuwen.core.extension.package_manager import PackageManager
 from openjiuwen.core.extension.schema.manifest import Manifest
 
@@ -34,6 +35,12 @@ from jiuwenswarm.server.runtime.marketplace.extension_install_state import (
 )
 
 from .support import METADATA_EXTENSION, archive_package, make_bus, wait_for_state, write_package
+
+
+@pytest.fixture(autouse=True)
+def _isolate_webui_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A contended lock belongs to its test's event loop, even after it is released."""
+    monkeypatch.setattr(containers, "_WEBUI_LIFECYCLE", asyncio.Lock())
 
 
 def _request(method: ReqMethod, params: Any) -> AgentRequest:
@@ -3251,17 +3258,18 @@ async def test_webui_management_isolates_corrupt_packages_and_their_dependents(
         if commit_fails:
             healthy_before = store.get("demo.healthy")
 
-            def fail_write(state, packages, bundles):
-                assert packages["demo.broken@1.0.0"].status == "failed"
-                healthy = packages.get("demo.healthy@1.0.0")
+            def fail_write(state, document):
+                packages = {row["package_id"]: row for row in document["packages"]}
+                assert packages["demo.broken"]["status"] == "failed"
+                healthy = packages.get("demo.healthy")
                 if operation == "uninstall":
                     assert healthy is None
                 else:
-                    assert healthy.active == (operation in {"enable", "reload"})
+                    assert healthy["active"] == (operation in {"enable", "reload"})
                 raise OSError("simulated package state commit failure")
 
             with monkeypatch.context() as transaction:
-                transaction.setattr(ExtensionInstallState, "_write", fail_write)
+                transaction.setattr(InstallState, "_replace", fail_write)
                 result = await adapter.handle(_request(method, {"package_id": "demo.healthy", **extra}))
             assert not result.ok
             assert "simulated package state commit failure" in result.payload["error"]
@@ -3782,3 +3790,306 @@ async def test_cold_start_publishes_an_empty_store_once(tmp_path, monkeypatch):
     assert published == [False] and writes == []
     assert (publisher.publication / "current.json").read_bytes() == before
     await manager.shutdown()
+
+
+def _prepare_workspace(tmp_path, monkeypatch, *, exclude=frozenset()):
+    from jiuwenswarm.common import extension_config, paths
+    from jiuwenswarm.extensions_v2.installation import _prepare_once
+
+    install = tmp_path / "store"
+    shipped = tmp_path / "shipped"
+    shipped.mkdir(exist_ok=True)
+    monkeypatch.setattr(extension_config, "get_builtin_package_dirs", lambda: (shipped, None))
+    monkeypatch.setattr(extension_config, "builtin_exclusions", lambda: exclude)
+    monkeypatch.setattr(paths, "get_builtin_extension_pkgs_dir", lambda: tmp_path / "builtin_extension_pkgs")
+    state = ExtensionInstallState.for_install_dir(install)
+    return _prepare_once(install, tmp_path / "report.yaml", state.shared, "test")
+
+
+def test_builtin_bundle_exclusion_and_member_conflicts_are_package_wide(tmp_path, monkeypatch):
+    from agent_gateway.common.extension_packages import builtin_ids
+
+    shipped = tmp_path / "shipped"
+    _build_bundle(shipped / "bundle")
+    write_package(shipped, "demo.base", "3.0.0")
+    conflict = _prepare_workspace(tmp_path, monkeypatch, exclude={"demo.top"})
+    assert not conflict["builtins"]
+    assert builtin_ids(conflict) == {"demo.bundle", "demo.base", "demo.top"}
+    excluded = _prepare_workspace(tmp_path, monkeypatch, exclude={"demo.bundle"})
+    assert not excluded["builtin_conflicts"]
+    assert builtin_ids(excluded) == {"demo.base"}
+
+
+@pytest.mark.asyncio
+async def test_reserved_id_does_not_abort_an_independent_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    write_package(tmp_path / "shipped", "demo.login")
+    archive = archive_package(write_package(tmp_path / "user", "demo.login"))
+    valid = write_package(tmp_path / "user", "demo.notes")
+    _prepare_workspace(tmp_path, monkeypatch)
+    manager = await _manager(tmp_path, monkeypatch)
+    try:
+        await manager.load_installed()
+        reports = {report.package_id: report for report in await manager.install([valid, archive])}
+        assert reports["demo.login"].status == "FAILED"
+        assert reports["demo.login"].error.status is StatusCode.EXTENSION_DUPLICATE_PACKAGE_ID
+        assert reports["demo.notes"].status == "SUCCESS"
+        assert not (manager.install_dir / "demo.login").exists()
+        assert {item.package_id for item in manager.active_packages()} == {"demo.login", "demo.notes"}
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_invalid_builtin_version_is_a_dependency_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    write_package(tmp_path / "shipped", "demo.base")
+    _prepare_workspace(tmp_path, monkeypatch)
+    manager = await _manager(tmp_path, monkeypatch)
+    store = ExtensionInstallState.for_install_dir(manager.install_dir)
+    dependent = write_package(tmp_path / "user", "demo.child", requires=[("demo.base", ">=1.0.0")])
+
+    def corrupt_version(data: dict) -> None:
+        data["builtins"][0]["version"] = "broken"
+
+    try:
+        store.shared.update(corrupt_version)
+        with pytest.raises(ExtensionFailure) as error:
+            await containers.install_sources(manager, store, [dependent], origin="user", resume=True)
+        assert error.value.status is StatusCode.EXTENSION_DEPENDENCY_NOT_MET
+        assert not (manager.install_dir / "demo.child").exists()
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_hidden_builtin_owns_the_runtime_when_an_old_user_copy_collides(tmp_path, monkeypatch):
+    package_id = "demo.login"
+    source = write_package(tmp_path / "shipped", package_id, enable=False)
+    archive = archive_package(source).replace(tmp_path / "user-upload.zip")
+    user = tmp_path / "store" / package_id / "1.0.0"
+    shutil.copytree(source, user)
+    data = _prepare_workspace(tmp_path, monkeypatch)
+    builtin = Path(data["builtins"][0]["install_path"])
+    manager = await _manager(tmp_path, monkeypatch)
+    adapter = PackageManagementAdapter()
+    try:
+        await manager.load_installed()
+        assert [item.root for item in manager.active_packages()] == [builtin]
+        assert not (await manager.query()).active
+        assert not (await manager.query(package_id)).installed
+        result = await adapter.handle(_request(ReqMethod.EXTENSIONS_V2_IMPORT, {"path": str(archive)}))
+        assert not result.ok
+        assert not (await adapter.handle(_request(ReqMethod.EXTENSIONS_V2_SET_ENABLED, {
+            "package_id": package_id, "enable": False,
+        }))).ok
+        assert (await adapter.handle(_request(ReqMethod.EXTENSIONS_V2_UNINSTALL, {"package_id": package_id}))).ok
+        assert not user.exists() and builtin.is_dir()
+        assert [item.root for item in manager.active_packages()] == [builtin]
+        assert not (await adapter.handle(_request(ReqMethod.EXTENSIONS_V2_UNINSTALL, {"package_id": package_id}))).ok
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_new_import_is_on_and_switches_never_change_manifest(tmp_path, monkeypatch):
+    _prepare_workspace(tmp_path, monkeypatch)
+    manager = await _manager(tmp_path, monkeypatch)
+    store = ExtensionInstallState.for_install_dir(manager.install_dir)
+    adapter = PackageManagementAdapter()
+    source = write_package(tmp_path / "source", "demo.notes", enable=False)
+    archive = archive_package(source)
+    installed = manager.install_dir / "demo.notes" / "1.0.0" / "manifest.json"
+    try:
+        await manager.load_installed()
+        assert (await adapter.handle(_request(ReqMethod.EXTENSIONS_V2_IMPORT, {"path": str(archive)}))).ok
+        assert store.get("demo.notes").enabled
+        for enabled in (False, True, False):
+            response = await adapter.handle(_request(ReqMethod.EXTENSIONS_V2_SET_ENABLED, {
+                "package_id": "demo.notes", "enable": enabled,
+            }))
+            assert response.ok
+            assert bool(manager.active_packages()) == enabled
+            assert store.get("demo.notes").enabled == enabled
+            assert installed.read_bytes() == (source / "manifest.json").read_bytes()
+    finally:
+        await manager.shutdown()
+    data = _prepare_workspace(tmp_path, monkeypatch)
+    assert not data["packages"][0]["enabled"]
+    assert data["last_active_version"]["demo.notes"] == "1.0.0"
+    assert not store.path.with_name("system_plugin_last_active.json").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("as_directory", [True, False], ids=["source", "zip"])
+async def test_python_web_can_publish_a_builtin_without_either_backend(tmp_path, monkeypatch, as_directory):
+    from jiuwenswarm.channels.web import webui_startup
+    from jiuwenswarm.extensions_v2 import webui_loading
+    from jiuwenswarm.extensions_v2.management.webui_package_manager import WebUIPackageManager
+
+    shipped = tmp_path / "shipped"
+    shipped.mkdir()
+    archive = _webui_zip(shipped, enabled=False)
+    if as_directory:
+        shutil.unpack_archive(archive, shipped / "login")
+        archive.unlink()
+    data = _prepare_workspace(tmp_path, monkeypatch)
+    publisher = WebUIPackageManager(tmp_path)
+    install = tmp_path / "store"
+    monkeypatch.setattr(containers, "_webui_publisher", lambda: publisher)
+    monkeypatch.setattr(webui_loading, "resolve_install_dir", lambda: install)
+    monkeypatch.setattr(webui_loading, "resolve_extension_data_dir", lambda: tmp_path / "extension")
+    monkeypatch.setattr(webui_startup, "resolve_install_dir", lambda: install)
+    await webui_loading.publish_webui_packages(data)
+    index = webui_startup.read_webui_startup(tmp_path)["indexUrl"]
+    url = index.removesuffix("index.json") + "packages/demo.browser/1.0.0/assets/index.js"
+    assert webui_startup.published_resource(tmp_path, url) == (b"export function register() {}", "text/javascript")
+    assert not ExtensionInstallState.for_install_dir(install).packages()
+    asset = Path(data["builtins"][0]["install_path"]) / "assets" / "index.js"
+    asset.write_text("changed")
+    assert webui_startup.published_resource(tmp_path, url) is None
+
+
+@pytest.mark.asyncio
+async def test_migrated_disable_preserves_old_version_and_explicit_install_can_select_another(tmp_path, monkeypatch):
+    package_id = "demo.versions"
+    install = tmp_path / "store"
+    state = ExtensionInstallState.for_install_dir(install)
+    state.path.parent.mkdir(parents=True, exist_ok=True)
+    state.path.with_name("system_plugin_last_active.json").write_text(json.dumps({package_id: "1.0.0"}))
+    for version in ("1.0.0", "2.0.0"):
+        source = write_package(tmp_path / "source", package_id, version, enable=False)
+        shutil.copytree(source, install / package_id / version)
+    _prepare_workspace(tmp_path, monkeypatch)
+    manager = await _manager(tmp_path, monkeypatch)
+    adapter = PackageManagementAdapter()
+    try:
+        await manager.load_installed()
+        assert not manager.active_packages()
+        for method, params, version in (
+            (ReqMethod.EXTENSIONS_V2_SET_ENABLED, {"package_id": package_id, "enable": True}, "1.0.0"),
+            (ReqMethod.EXTENSIONS_V2_INSTALL, {"package_ids": [package_id], "version": "2.0.0"}, "2.0.0"),
+        ):
+            response = await adapter.handle(_request(method, params))
+            assert response.ok, response.payload
+            assert [item.version for item in manager.active_packages()] == [version]
+            assert state.last_active_version(package_id) == version
+            assert json.loads((install / package_id / version / "manifest.json").read_text())["enable"] is False
+    finally:
+        await manager.shutdown()
+    data = _prepare_workspace(tmp_path, monkeypatch)
+    assert [row["version"] for row in data["packages"] if row["active"]] == ["2.0.0"]
+
+
+@pytest.mark.asyncio
+async def test_prepared_bundle_toggle_keeps_member_files_and_choices(tmp_path, monkeypatch):
+    _prepare_workspace(tmp_path, monkeypatch)
+    manager = await _manager(tmp_path, monkeypatch)
+    store = ExtensionInstallState.for_install_dir(manager.install_dir)
+    source = _build_bundle_with_members(tmp_path / "bundle", "1.0.0", [("demo.a", None), ("demo.b", None)])
+    try:
+        await manager.load_installed()
+        await containers.install_sources(manager, store, [archive_package(source)], origin="user")
+        root = manager.install_dir / "demo.bundle" / "1.0.0"
+        original = {file: file.read_bytes() for file in root.rglob("manifest.json")}
+        assert len(original) == 3
+        for enabled in (False, True):
+            bundle = store.get_bundle("demo.bundle")
+            await containers.apply_container_action(manager, store, bundle, "set_enabled", enable=enabled)
+            assert bool(manager.active_packages()) == enabled
+            assert all(item.enabled for item in store.get_bundle("demo.bundle").member_records)
+            assert all(path.read_bytes() == before for path, before in original.items())
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_load_failure_retries_enabled_copy_after_restart(tmp_path, monkeypatch):
+    source = write_package(tmp_path / "source", "demo.retry", enable=False, module_source='raise ValueError("broken")')
+    root = tmp_path / "store" / "demo.retry" / "1.0.0"
+    shutil.copytree(source, root)
+    _prepare_workspace(tmp_path, monkeypatch)
+    manager = await _manager(tmp_path, monkeypatch)
+    state = ExtensionInstallState.for_install_dir(manager.install_dir)
+    try:
+        await manager.load_installed()
+        assert state.get("demo.retry").enabled and state.get("demo.retry").status == "failed"
+    finally:
+        await manager.shutdown()
+    (root / "extension.py").write_text(METADATA_EXTENSION, encoding="utf-8")
+    _prepare_workspace(tmp_path, monkeypatch)
+    manager = await _manager(tmp_path, monkeypatch)
+    try:
+        await manager.load_installed()
+        assert [item.package_id for item in manager.active_packages()] == ["demo.retry"]
+        assert state.get("demo.retry").status == "active"
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_migrated_disabled_bundle_can_be_reenabled_without_overwriting_member_manifests(tmp_path, monkeypatch):
+    manager = await _manager(tmp_path, monkeypatch)
+    store = ExtensionInstallState.for_install_dir(manager.install_dir)
+    source = _build_bundle_with_members(tmp_path / "bundle", "1.0.0", [("demo.a", None), ("demo.b", None)])
+    try:
+        await containers.install_sources(manager, store, [source], origin="user")
+        await containers.apply_container_action(manager, store, store.get_bundle("demo.bundle"), "set_enabled", False)
+    finally:
+        await manager.shutdown()
+    _prepare_workspace(tmp_path, monkeypatch)
+    manager = await _manager(tmp_path, monkeypatch)
+    try:
+        containers.register_active_managed_roots(manager)
+        await manager.load_installed()
+        assert not manager.active_packages()
+        root = manager.install_dir / "demo.bundle" / "1.0.0"
+        original = {file: file.read_bytes() for file in root.rglob("manifest.json")}
+        await containers.apply_container_action(manager, store, store.get_bundle("demo.bundle"), "set_enabled", True)
+        assert {item.package_id for item in manager.active_packages()} == {"demo.a", "demo.b"}
+        assert all(path.read_bytes() == before for path, before in original.items())
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_prepared_bundle_remembers_member_disabled_by_conflict_across_restart(tmp_path, monkeypatch):
+    _prepare_workspace(tmp_path, monkeypatch)
+    manager = await _manager(tmp_path, monkeypatch)
+    store = ExtensionInstallState.for_install_dir(manager.install_dir)
+    source = _build_bundle_with_members(tmp_path / "bundle", "1.0.0", [("demo.a", None), ("demo.b", None)])
+    try:
+        await manager.load_installed()
+        await containers.install_sources(manager, store, [source], origin="user")
+        await containers.apply_container_action(manager, store, store.get_bundle("demo.bundle"), "set_enabled", False)
+        file = manager.install_dir / "demo.bundle" / "1.0.0" / "plugins" / "demo.b" / "manifest.json"
+        document = json.loads(file.read_text())
+        document["requires"] = {"packages": [{"id": "missing", "version": ">=1.0.0"}]}
+        original = json.dumps(document).encode()
+        file.write_bytes(original)
+        result = await containers.apply_container_action(
+            manager, store, store.get_bundle("demo.bundle"), "set_enabled", True,
+        )
+        assert result["pending_conflict"] is True
+        issue = (await manager.conflict_snapshot())[0]
+        await manager.resolve_conflict(issue["id"], "demo.b")
+        assert {item.package_id for item in manager.active_packages()} == {"demo.a"}
+        assert not store.get_bundle_member("demo.bundle", "1.0.0", "demo.b").enabled
+        for enabled in (False, True):
+            await containers.apply_container_action(
+                manager, store, store.get_bundle("demo.bundle"), "set_enabled", enabled,
+            )
+        assert file.read_bytes() == original
+    finally:
+        await manager.shutdown()
+    _prepare_workspace(tmp_path, monkeypatch)
+    manager = await _manager(tmp_path, monkeypatch)
+    try:
+        containers.register_active_managed_roots(manager)
+        await manager.load_installed()
+        assert {item.package_id for item in manager.active_packages()} == {"demo.a"}
+        assert not await manager.conflict_snapshot()
+    finally:
+        await manager.shutdown()

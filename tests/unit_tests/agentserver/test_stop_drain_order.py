@@ -11,6 +11,7 @@ from jiuwenswarm.server.worker.execution_host import WorkerExecutionHost
 class _Recorder:
     def __init__(self):
         self.events = []
+        self.websocket_deadlines = []
 
     def add(self, name):
         self.events.append(name)
@@ -89,13 +90,17 @@ def _patch_dependencies(monkeypatch, recorder):
         lambda server: (recorder.add("close_for_drain"), True)[1],
     )
 
-    async def _drain(server):
+    async def _drain(server, *, deadline):
         rec = recorder
         rec.add("drain")
+        rec.websocket_deadlines.append(deadline)
 
     monkeypatch.setattr(websocket_drain, "drain_server", _drain)
 
-    async def _wait_closed(server):
+    async def _wait_closed(server, *, deadline):
+        if recorder.websocket_deadlines:
+            assert deadline == recorder.websocket_deadlines[-1]
+        recorder.websocket_deadlines.append(deadline)
         recorder.add("wait_closed")
 
     monkeypatch.setattr(websocket_drain, "wait_closed", _wait_closed)

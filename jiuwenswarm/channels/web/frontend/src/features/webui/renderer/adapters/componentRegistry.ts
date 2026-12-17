@@ -3,7 +3,10 @@ import { WebUIBox } from './webuiBox/WebUIBox.tsx';
 import { WebUIText } from './webuiText/WebUIText.tsx';
 import { WebUIButton } from './webuiButton/WebUIButton.tsx';
 import { WebUIInput } from './webuiInput/WebUIInput.tsx';
+import { WebUITextArea } from './webuiTextArea/WebUITextArea.tsx';
 import { WebUICheckbox } from './webuiCheckbox/WebUICheckbox.tsx';
+import { WebUIModal } from './webuiModal/WebUIModal.tsx';
+import { WebUIPopover } from './webuiPopover/WebUIPopover.tsx';
 import { WebUISwitch } from './webuiSwitch/WebUISwitch.tsx';
 import { WebUISelect } from './webuiSelect/WebUISelect.tsx';
 import { WebUITreeSelect } from './webuiTreeSelect/WebUITreeSelect.tsx';
@@ -32,7 +35,10 @@ export function createComponentRendererRegistry() {
     Text: WebUIText,
     Button: WebUIButton,
     Input: WebUIInput,
+    TextArea: WebUITextArea,
     Checkbox: WebUICheckbox,
+    Modal: WebUIModal,
+    Popover: WebUIPopover,
     Switch: WebUISwitch,
     Select: WebUISelect,
     TreeSelect: WebUITreeSelect,

@@ -1832,7 +1832,6 @@ export function AgentManagementPanel({
           onTabChange={handleTabChange}
           onRetryFiles={() =>
             selectedId &&
-            (state.detail?.source === 'local' || state.detail?.installed === true) &&
             void loadFiles(selectedId).then(files => {
               const defaultFile = files ? findDefaultDefinitionFile(files) : null;
               if (defaultFile) void handleSelectFile(defaultFile);

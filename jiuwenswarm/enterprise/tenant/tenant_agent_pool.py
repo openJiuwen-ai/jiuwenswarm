@@ -24,6 +24,7 @@ from jiuwenswarm.enterprise.tenant.tenant_paths import (
 )
 from jiuwenswarm.enterprise import is_enterprise
 from jiuwenswarm.enterprise.tenant.async_lru_cache import AsyncLRUCache
+from jiuwenswarm.enterprise.tenant.memory import seed_tenant_memory_plugin
 from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 from jiuwenswarm.server.runtime.agent_manager import AgentManager
 
@@ -322,6 +323,7 @@ class TenantAgentPool:
             if is_enterprise():
                 tenant_root = get_multi_tenant_user_workspace_dir(tenant_key)
                 seed_tenant_agent_workspace(tenant_root)
+                await seed_tenant_memory_plugin(tenant_key)
 
             manager = AgentManager()
             await self._agent_wrappers.put(cache_key, manager)
@@ -392,20 +394,12 @@ class TenantAgentPool:
     @asynccontextmanager
     async def tenant_scope(self, request: Any):
         """绑定 TenantContext（含明文三元组），yield Manager；退出时 reset 并续约 LRU."""
-        from jiuwenswarm.enterprise.tenant.tenant_identity import (
-            extract_agent_id,
-            extract_triple,
-        )
+        from jiuwenswarm.enterprise.tenant.tenant_identity import extract_triple
 
         tenant_key = self.extract_tenant_key(request)
         group_id, bot_id, user_id = extract_triple(request)
-        agent_id = extract_agent_id(request)
         ctx = TenantContext.bind(
-            tenant_key,
-            group_id=group_id,
-            bot_id=bot_id,
-            user_id=user_id,
-            agent_id=agent_id,
+            tenant_key, group_id=group_id, bot_id=bot_id, user_id=user_id
         )
         try:
             manager = await self._ensure_agent_manager(tenant_key)

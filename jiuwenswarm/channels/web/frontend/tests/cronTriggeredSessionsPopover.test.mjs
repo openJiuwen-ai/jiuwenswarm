@@ -198,3 +198,42 @@ test('run history failure shows an error with retry instead of an empty list', a
     useWorkspaceStore.setState({ workMode: previousMode });
   }
 });
+
+for (const oldOutcome of ['failure', 'success']) {
+  test(`reopened history ignores stale ${oldOutcome} and its loading cleanup`, async (t) => {
+    t.mock.method(webClient, 'request', async (method) => {
+      if (method === 'cron.job.list') return { jobs: [job] };
+      if (method === 'project.list') return { projects: [] };
+      if (method === 'channel.get') return { channels: [{ channel_id: 'web' }] };
+      if (method === 'channel.xiaoyi.get_conf') return { config: {} };
+      throw new Error(`Unexpected request: ${method}`);
+    });
+    const requests = [];
+    t.mock.method(projectRegistryClient, 'getCronSessions', () => new Promise((resolve, reject) => {
+      requests.push({ resolve, reject });
+    }));
+    await withFixture(async ({ mount, click, byId, dom }) => {
+      await mount();
+      const open = async () => {
+        await click(byId('cron-job-more-btn'));
+        await click(byId('cron-job-more-triggered-sessions-btn'));
+      };
+      await open();
+      await act(async () => document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+      await open();
+      assert.equal(requests.length, 2);
+      const result = title => ({ sessions: [{ session_id: title, title, last_user_message_at: 1700000000 }], total: 1 });
+      if (oldOutcome === 'failure') {
+        await act(async () => requests[1].resolve(result('Current run')));
+        await act(async () => requests[0].reject(new Error('stale failure')));
+      } else {
+        await act(async () => requests[0].resolve(result('Stale run')));
+        assert.equal(byId('cron-sessions-popover-empty'), null);
+        await act(async () => requests[1].resolve(result('Current run')));
+      }
+      assert.equal(byId('cron-sessions-popover-error'), null);
+      assert.match(byId('cron-sessions-popover').textContent, /Current run/);
+      assert.doesNotMatch(byId('cron-sessions-popover').textContent, /Stale run/);
+    });
+  });
+}

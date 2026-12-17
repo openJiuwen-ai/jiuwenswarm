@@ -942,8 +942,7 @@ def clip_order_problems(graph: DesignerExecutionGraph) -> list[str]:
     """Shot numbering that would pair clips with the wrong storyboard rows.
 
     A clip reads its storyboard row, and compose orders the film, by
-    ``node_clip_index``. Clips must therefore be numbered 1..N without repeats,
-    and a clip wired after another clip must carry the next number.
+    ``node_clip_index``. Media references and prompt handoffs do not set order.
     """
     index_by_id = {
         str(node.get("id") or ""): node_clip_index(node)
@@ -966,15 +965,6 @@ def clip_order_problems(graph: DesignerExecutionGraph) -> list[str]:
     for node_id, index in index_by_id.items():
         if not 1 <= index <= len(index_by_id):
             problems.append(f"{node_id} has clip_index {index} outside 1..{len(index_by_id)}")
-    for node_id, index in index_by_id.items():
-        previous = [
-            source for source in video_concat_source_ids(graph, node_id) if source in index_by_id
-        ]
-        if len(previous) == 1 and index != index_by_id[previous[0]] + 1:
-            problems.append(
-                f"{node_id} follows {previous[0]} (clip_index {index_by_id[previous[0]]}) "
-                f"but has clip_index {index}"
-            )
     return problems
 
 
@@ -1234,8 +1224,6 @@ def expand_shot_nodes(
             clip_inputs.append(storyboard_id)
         clip_inputs.extend(character_ids)
         clip_inputs.extend(scene_ids)
-        if index > 1:
-            clip_inputs.append(clip_node_id(index - 1))
         clip_inputs = list(dict.fromkeys([x for x in clip_inputs if x]))
         clip_config: dict[str, Any] = {
             "role": NODE_ROLE_CLIP,
