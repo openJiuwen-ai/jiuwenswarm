@@ -7,12 +7,12 @@
 | 类型 | spec |
 | 编号 / slug | S_26 / main-agent-report-registration |
 | 关联模块 | `jiuwenswarm/agents/harness/common/tools/deepresearch`、`jiuwenswarm/agents/harness/common/tools/deepresearch_plugin`、`jiuwenswarm/agents/harness/common/rails` |
-| 最近一次修订日期 | 2026-11-26 |
+| 最近一次修订日期 | 2026-12-15 |
 | 关联 feature | [F_01_main-agent-report-rewrite.md](../features/F_01_main-agent-report-rewrite.md) |
 
 ## 范围 / 边界
 
-本规约覆盖 OfficeAce 深度研究 Skill 交付主 Agent 自写的最终 Markdown 时，如何在当前请求的工作区内原位登记报告，以及后续预览和选区改写如何读取登记产物。SDK 生成的报告沿用自身发布流程。研究终态、证据充分性判定和后续格式导出各自沿用原有入口。
+本规约覆盖 OfficeAce 深度研究 Skill 交付主 Agent 自写的最终 Markdown 时，如何在当前请求的工作区内原位登记报告，以及后续预览和选区改写如何读取登记产物。SDK 生成的报告沿用自身发布流程；引擎交付正文的图注在发布链归一化为纯 Markdown 段落（见 [B_23](../bugfix/B_23_html-caption-unsupported-rewrite.md)），选区改写的支持范围因此以「纯 Markdown 段落 + Markdown 引用链接」为边界——含原生 HTML 图注的正文维持整块不可改写降级。研究终态、证据充分性判定和后续格式导出各自沿用原有入口。
 
 ## 不变量
 
@@ -73,6 +73,8 @@
 | 快照已发布，版本记录写入抛出异常 | 回滚本次产物，允许重试。 | 部分写入或误删原稿。 | `test_registration_rolls_back_an_incomplete_publication` |
 | 中断后仅剩同名快照 | 一致时补齐版本记录，冲突时保留快照并返回错误。 | 序列化不稳定导致重试被拒，或覆盖原有快照。 | `test_registration_recovers_a_matching_orphan_snapshot`、`test_registration_preserves_a_conflicting_orphan_snapshot` |
 | 技能激活前后调用登记工具 | 仅激活后可调用，按请求绑定并释放工作区上下文。 | 工具泄露到其他场景或沿用前一个请求的工作区。 | `test_skill_required_tool_visibility.py::test_report_registration_tool_requires_skill_and_binds_request_workspace` |
+| 报告正文含原生 HTML 图注（引擎路径） | 发布链 `build_report_bundle` 归一化为纯 Markdown 图注段落，图注可正常选区改写；HTML 转换产物经互逆还原保留图注样式。 | 归一化破坏正文结构或快照哈希失配。 | `test_deepresearch_caption_normalization.py` |
+| 主 Agent 自写报告偶发含 HTML 图注 | 登记保留原字节，该图注整块不可改写（预期降级）；Skill 指示要求纯 Markdown 图注。 | 误把降级当登记失败阻断交付。 | RelayClaw `office-claw-skills/deepresearch/tests/test_skill_contract.py` 图注格式断言 |
 
 ## 修改检查单
 
