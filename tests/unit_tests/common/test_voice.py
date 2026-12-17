@@ -112,6 +112,82 @@ async def test_stream_delivers_transcripts_and_provider_errors_in_order(monkeypa
     ]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["pause", "resume"])
+async def test_busy_voice_control_can_be_retried(operation):
+    ws = SimpleNamespace()
+    channel = SimpleNamespace(send_response=AsyncMock())
+    stream = input_stream.VoiceInputStream(channel, ws, "session-1", "voice")
+    stream.segmenter = Mock()
+    stream.segmenter.flush.return_value = None
+    stream.listening = operation == "pause"
+    ws._voice_input_stream = stream
+    identity = {"startup_id": "voice", "stream_id": stream.id}
+
+    async with stream.audio_lock:
+        await input_stream.control_voice_input(channel, ws, "busy", identity, stream.session_id, operation=operation)
+    response = channel.send_response.await_args.kwargs
+    assert (response["ok"], response["code"]) == (False, "VOICE_INPUT_RETRY")
+    assert not stream.closed
+    assert stream.listening == (operation == "pause")
+    stream.segmenter.flush.assert_not_called()
+
+    await input_stream.control_voice_input(channel, ws, "retry", identity, stream.session_id, operation=operation)
+    assert channel.send_response.await_args.kwargs == {"ok": True, "payload": {"accepted": True}}
+    assert stream.listening == (operation == "resume")
+    stream.segmenter.flush.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_voice_append_retry_preserves_audio_sequence_and_queue():
+    ws = SimpleNamespace()
+    channel = SimpleNamespace(send_response=AsyncMock())
+    stream = input_stream.VoiceInputStream(channel, ws, "session-1", "voice")
+    stream.segmenter = Mock()
+    stream.segmenter.feed.return_value = [b"\x01\x00"]
+    ws._voice_input_stream = stream
+    stream.enqueue([b"\x00\x00"] * input_stream.MAX_PENDING_UTTERANCES)
+    identity = {"startup_id": "voice", "stream_id": stream.id}
+
+    async def append(sequence, audio="AQA="):
+        await input_stream.control_voice_input(
+            channel, ws, str(sequence), {**identity, "sequence": sequence, "audio_base64": audio},
+            stream.session_id, operation="append",
+        )
+
+    await append(0)
+    response = channel.send_response.await_args.kwargs
+    assert (response["ok"], response["code"]) == (False, "VOICE_INPUT_RETRY")
+    assert stream.sequence == stream.pending_audio_bytes == 0
+    stream.segmenter.feed.assert_not_called()
+
+    for _ in range(2):
+        stream.queue.get_nowait()
+        stream.queue.task_done()
+        stream.next_utterance += 1
+
+    await append(1)
+    response = channel.send_response.await_args.kwargs
+    assert (response["ok"], response["code"]) == (False, "VOICE_INPUT_RETRY")
+    assert not stream.closed
+    stream.segmenter.feed.assert_not_called()
+
+    # The browser can send consecutive chunks without waiting for each acknowledgement.
+    await asyncio.gather(append(0), append(1, "AgA="))
+    assert [call.kwargs["ok"] for call in channel.send_response.await_args_list] == [False, False, True, True]
+    assert [call.args[0] for call in stream.segmenter.feed.call_args_list] == [b"\x01\x00", b"\x02\x00"]
+    assert stream.sequence == 2
+    assert stream.pending_utterances == input_stream.MAX_PENDING_UTTERANCES
+    assert stream.pending_audio_bytes == 0
+
+    # An already-committed sequence is a fatal protocol error.
+    await append(1)
+    response = channel.send_response.await_args.kwargs
+    assert (response["ok"], response["code"]) == (False, "VOICE_INPUT_FAILED")
+    assert stream.closed
+    assert stream.sequence == 2
+
+
 def test_segmenter_requires_speech_then_silence(monkeypatch):
     monkeypatch.setenv("MEETING_VAD_START_THRESHOLD", "0.5")
     monkeypatch.setenv("MEETING_VAD_START_FRAMES", "5")

@@ -19,6 +19,8 @@ ASR_CONCURRENCY = 3
 ASR_TIMEOUT_SECONDS = 60
 BATCH_SIZE = 4
 BATCH_WAIT_SECONDS = 1.5
+MAX_PENDING_AUDIO_BYTES = 64_000
+_VOICE_INPUT_RETRY = "VOICE_INPUT_RETRY"
 _ASR_NOT_CONFIGURED = "ASR_NOT_CONFIGURED"
 _ASR_CONFIG_ERROR = "Configure speech transcription in Settings > Voice before starting microphone streaming."
 _ASR_CONFIG_DETAIL_KEY = "voiceStreaming.errors.asrNotConfigured"
@@ -48,6 +50,10 @@ async def transcribe_utterance(pcm: bytes) -> str:
             return ""
         raise
     return "" if is_ignorable_asr_filler(transcript) else transcript.strip()
+
+
+class _RetryableVoiceInputError(ValueError):
+    """The operation can be retried on the same stream without duplicating audio."""
 
 
 class VoiceInputStream:
@@ -91,7 +97,7 @@ class VoiceInputStream:
 
     async def append(self, params):
         sequence, encoded = params.get("sequence"), params.get("audio_base64")
-        if type(sequence) is not int or sequence != self.sequence:
+        if type(sequence) is not int or sequence < 0:
             raise ValueError("Out-of-order voice microphone audio")
         if not isinstance(encoded, str) or not 0 < len(encoded) <= 8_536:
             raise ValueError("Invalid voice audio chunk size")
@@ -101,37 +107,56 @@ class VoiceInputStream:
             raise ValueError("Invalid voice PCM encoding") from None
         if not 0 < len(pcm) <= MAX_CHUNK_BYTES or len(pcm) % 2:
             raise ValueError("Expected mono PCM16 audio at 16000 Hz")
-        if self.closed or not self.listening or self.segmenter is None:
-            raise ValueError("Voice microphone stream is not ready")
-        if self.pending_audio_bytes + len(pcm) > 64_000:
-            raise ValueError("Voice microphone backlog is full")
-        # Reserve sequence/buffer space before yielding; concurrent RPCs may
-        # arrive while the preceding frame is being inferred off-thread.
-        self.sequence += 1
+        if self.closed:
+            raise ValueError("Voice microphone stream has closed")
+        if not self.listening or self.segmenter is None:
+            raise _RetryableVoiceInputError("Voice microphone stream is not ready")
+        if self.pending_audio_bytes + len(pcm) > MAX_PENDING_AUDIO_BYTES:
+            raise _RetryableVoiceInputError("Voice microphone backlog is full")
         self.pending_audio_bytes += len(pcm)
         try:
             async with self.audio_lock:
                 if self.closed:
                     raise ValueError("Voice microphone stream has closed")
+                if sequence < self.sequence:
+                    raise ValueError("Out-of-order voice microphone audio")
+                if sequence > self.sequence:
+                    # An earlier pipelined chunk may have been rejected before processing.
+                    raise _RetryableVoiceInputError("Out-of-order voice microphone audio")
+                # A 200 ms chunk can finish at most one utterance. Check before mutating VAD state.
+                self.require_transcription_capacity()
                 utterances = await asyncio.to_thread(self.segmenter.feed, pcm)
                 if self.closed:
                     raise ValueError("Voice microphone stream has closed")
                 self.enqueue(utterances)
+                self.sequence += 1
         finally:
             self.pending_audio_bytes -= len(pcm)
 
-    def enqueue(self, utterances):
+    @property
+    def pending_utterances(self) -> int:
+        # Include running ASR, out-of-order results, and the publishing batch.
+        return self.utterance - self.next_utterance + 1
+
+    def require_transcription_capacity(self) -> None:
+        if self.pending_utterances >= MAX_PENDING_UTTERANCES:
+            raise _RetryableVoiceInputError("Voice transcription backlog is full")
+
+    def enqueue(self, utterances: list[bytes]) -> None:
+        if self.pending_utterances + len(utterances) > MAX_PENDING_UTTERANCES:
+            raise ValueError("Voice transcription backlog is full")
         for pcm in utterances:
-            # Include running ASR, out-of-order results, and the publishing batch.
-            if self.utterance - self.next_utterance + 1 >= MAX_PENDING_UTTERANCES:
-                raise ValueError("Voice transcription backlog is full")
-            self.utterance += 1
-            self.queue.put_nowait((self.utterance, pcm))
+            utterance_id = self.utterance + 1
+            self.queue.put_nowait((utterance_id, pcm))
+            self.utterance = utterance_id
 
     async def listening_control(self, listening):
-        if self.closed or self.pending_audio_bytes or self.audio_lock.locked():
-            raise ValueError("Voice microphone stream is not ready")
+        if self.closed:
+            raise ValueError("Voice microphone stream has closed")
+        if self.segmenter is None or self.pending_audio_bytes or self.audio_lock.locked():
+            raise _RetryableVoiceInputError("Voice microphone stream is not ready")
         async with self.audio_lock:
+            self.require_transcription_capacity()
             self.listening = False
             pcm = await asyncio.to_thread(self.segmenter.flush)
             if self.closed:
@@ -299,6 +324,12 @@ async def control_voice_input(channel, ws, req_id, params, session_id, user_id=N
         else:
             await stream.listening_control(operation == "resume")
         await channel.send_response(ws, req_id, ok=True, payload={"accepted": True})
+    except _RetryableVoiceInputError as exc:
+        await channel.send_response(ws, req_id, ok=False, error=str(exc), code=_VOICE_INPUT_RETRY)
+    except asyncio.CancelledError:
+        if stream is not None:
+            await stream.close()
+        raise
     except Exception as exc:
         if stream is not None:
             await stream.close()

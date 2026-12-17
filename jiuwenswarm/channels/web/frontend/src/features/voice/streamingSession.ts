@@ -1,6 +1,13 @@
 import { BrowserPcmCapture, type PcmCapture } from './pcmCapture';
 
 type Payload = Record<string, unknown>;
+type InputMethod = 'voice.input.append' | 'voice.input.pause' | 'voice.input.resume';
+const INPUT_RETRY_DELAYS_MS = [50, 150, 300];
+
+function isRetryableInputError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'VOICE_INPUT_RETRY';
+}
+
 export interface VoiceTransport {
   request<T = unknown>(method: string, params?: Payload, options?: { timeoutMs?: number }): Promise<T>;
   on(event: string, handler: (event: { payload: Payload }) => void): () => void;
@@ -126,28 +133,49 @@ export class VoiceStreamingSession {
     const bytes = new Uint8Array(pcm.length * 2),
       view = new DataView(bytes.buffer);
     pcm.forEach((sample, index) => view.setInt16(index * 2, sample, true));
-    const sequence = this.sequence++;
-    const request = this.transport
-      .request<{ accepted?: boolean }>(
-        'voice.input.append',
-        {
-          ...this.identity(),
-          sequence,
-          audio_base64: btoa(String.fromCharCode(...bytes)),
-        },
-        { timeoutMs: 10000 },
-      )
-      .then((result) => {
-        if (!result.accepted) throw new Error('inputStreamFailed');
+    const method = 'voice.input.append';
+    const params = {
+      ...this.identity(),
+      sequence: this.sequence++,
+      audio_base64: btoa(String.fromCharCode(...bytes)),
+    };
+    // Keep the first requests pipelined. Handle retries in sequence order.
+    const request = this.requestInput(method, params);
+    this.inputTail = this.inputTail
+      .then(() => this.completeInput(method, params, request))
+      .catch(() => {
+        if (!this.disposed) this.fail('inputStreamFailed');
       })
       .finally(() => {
         this.pendingSamples -= pcm.length;
       });
-    this.inputTail = Promise.all([this.inputTail, request])
-      .then(() => {})
-      .catch(() => {
-        if (!this.disposed) this.fail('inputStreamFailed');
-      });
+  }
+
+  private async requestInput(method: InputMethod, params: Payload): Promise<{ error: unknown } | undefined> {
+    try {
+      const options = method === 'voice.input.append' ? { timeoutMs: 10000 } : undefined;
+      const result = await this.transport.request<{ accepted?: boolean }>(method, params, options);
+      if (!result.accepted) throw new Error('inputStreamFailed');
+      return undefined;
+    } catch (error) {
+      return { error };
+    }
+  }
+
+  private async completeInput(
+    method: InputMethod,
+    params: Payload,
+    request = this.requestInput(method, params),
+  ): Promise<void> {
+    let failure = await request;
+    for (const delay of INPUT_RETRY_DELAYS_MS) {
+      if (!failure || this.disposed) return;
+      if (!isRetryableInputError(failure.error)) throw failure.error;
+      await new Promise<void>((resolve) => setTimeout(resolve, delay));
+      if (this.disposed) return;
+      failure = await this.requestInput(method, params);
+    }
+    if (failure) throw failure.error;
   }
 
   setListening(listening: boolean): void {
@@ -157,11 +185,7 @@ export class VoiceStreamingSession {
     this.inputTail = this.inputTail
       .then(async () => {
         if (this.disposed) return;
-        const result = await this.transport.request<{ accepted?: boolean }>(
-          `voice.input.${listening ? 'resume' : 'pause'}`,
-          this.identity(),
-        );
-        if (!result.accepted) throw new Error('inputStreamFailed');
+        await this.completeInput(listening ? 'voice.input.resume' : 'voice.input.pause', this.identity());
         if (this.disposed) return;
         this.listening = listening;
         this.callbacks.state(listening ? 'listening' : 'paused');
