@@ -62,10 +62,15 @@ function pickQueryAlias(query: URLSearchParams, ...keys: string[]): string | und
   return undefined;
 }
 
+/** 控制字符（含 CR/LF、DEL）：浏览器 fetch/XHR 的非法 header 值。 */
+function hasControlChars(value: string): boolean {
+  return /[\u0000-\u001f\u007f]/.test(value);
+}
+
 function encodeHttpHeaderValue(value: string): string {
   // 控制字符（含 CR/LF，码点 ≤255 会被 isByteString 判真）在浏览器
   // fetch/XHR 中属非法 header 值，必须与 >255 一并编码。
-  return isByteString(value) && !/[\u0000-\u001f\u007f]/.test(value)
+  return isByteString(value) && !hasControlChars(value)
     ? value
     : encodeURIComponent(value);
 }
@@ -198,8 +203,16 @@ export function buildRuntimeIdentityHeaders(
   if (sessionId && isByteString(sessionId)) headers['X-Session-Id'] = sessionId;
   // 注册表内的透传字段按原始名出站（ASCII 直发，非 ASCII 自动百分号编码）；
   // Authorization 走上方本地 token 兜底，宿主经 ext.Authorization 覆盖时优先用宿主值。
+  // Authorization 不做百分号编码（服务端期望原始 token），但控制字符（CR/LF 可经
+  // 入口 URL 解码存活到 ext）一律拒发，防止请求级失败或头注入。
   const authorization = scope.ext?.[AUTH_FIELD] ?? (token ? `Bearer ${token}` : undefined);
-  if (authorization && isByteString(authorization)) headers[AUTH_FIELD] = authorization;
+  if (
+    authorization &&
+    isByteString(authorization) &&
+    !hasControlChars(authorization)
+  ) {
+    headers[AUTH_FIELD] = authorization;
+  }
   for (const field of REQUEST_EXT_FIELDS) {
     if (field.name === AUTH_FIELD) continue;
     const value = scope.ext?.[field.name] ?? pickString(params[field.name]);

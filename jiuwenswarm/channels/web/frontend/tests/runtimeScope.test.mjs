@@ -107,6 +107,23 @@ test('ext Authorization overrides the local token fallback', () => {
   }
 });
 
+test('ext Authorization with control characters is rejected, not encoded', () => {
+  REQUEST_EXT_FIELDS.push({ name: 'Authorization' });
+  try {
+    // CR/LF 可经入口 URL（URLSearchParams 解码 %0D%0A）存活到 ext.Authorization。
+    const headers = buildRuntimeIdentityHeaders(
+      'req-8',
+      {},
+      { userId: 'u1', ext: { Authorization: 'Bearer evil\r\nX-Inj: 1' } },
+    );
+    // Authorization 不做百分号编码（服务端期望原始 token），控制字符一律拒发：
+    // 含 CR/LF 的头会让 fetch 抛 TypeError（请求级失败）或退化为头注入。
+    assert.equal(headers.Authorization, undefined);
+  } finally {
+    REQUEST_EXT_FIELDS.pop();
+  }
+});
+
 test('setRuntimeScope drops keys outside the registry', () => {
   REQUEST_EXT_FIELDS.push({ name: 'orgCode' });
   try {
