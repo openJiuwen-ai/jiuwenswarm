@@ -512,7 +512,7 @@ class CronJob(_ProtocolCronJob):
             raise ValueError("cron_expr is required")
         if not timezone:
             raise ValueError("timezone is required")
-        validate_cron_expression(cron_expr, timezone=timezone)
+        validate_cron_expression(cron_expr, timezone=timezone, check_calendar=False)
         if not targets_str:
             raise ValueError("targets is required")
 
