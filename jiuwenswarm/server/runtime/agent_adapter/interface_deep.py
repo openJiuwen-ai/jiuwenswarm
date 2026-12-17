@@ -8522,6 +8522,20 @@ class JiuWenSwarmDeepAdapter:
             resolved_language=resolved_language,
             evolution_triggers=evolution_triggers,
         ):
+            cached_rail = self._skill_evolution_rail
+            # 漂移现场要能从日志还原新旧配置对照（现网归因依赖，B_08）：
+            # 只记开关值与语言，不记 value 类敏感配置。
+            logger.info(
+                "[JiuWenSwarmDeepAdapter] evolution rail drift detected; "
+                "rebuilding rails (signal_trigger: %s -> %s, "
+                "review_trigger: %s -> %s, language: %s -> %s)",
+                getattr(cached_rail, "signal_trigger", None),
+                evolution_triggers["signal_trigger"],
+                getattr(cached_rail, "review_trigger", None),
+                evolution_triggers["review_trigger"],
+                getattr(cached_rail, "_language", None),
+                resolved_language,
+            )
             await self._unconfigure_active_evolution_rails()
 
         disabled_skills = merge_evolution_disabled_skills(
@@ -8560,6 +8574,12 @@ class JiuWenSwarmDeepAdapter:
             )
             await self._unconfigure_active_evolution_rails()
             await configure_skill_evolution_runtime(self._instance, **configure_kwargs)
+            logger.info(
+                "[JiuWenSwarmDeepAdapter] evolution rail mismatch recovered; "
+                "rails rebuilt (signal_trigger=%s, review_trigger=%s)",
+                evolution_triggers["signal_trigger"],
+                evolution_triggers["review_trigger"],
+            )
         self._refresh_active_evolution_rail_refs()
         if self._skill_evolution_rail is not None:
             sync_evolution_disabled_skills(self._skill_evolution_rail, disabled_skills)
@@ -8715,7 +8735,16 @@ class JiuWenSwarmDeepAdapter:
         return True
 
     async def _unconfigure_active_evolution_rails(self) -> None:
-        """Remove cached single-agent evolution rails before rebuilding them."""
+        """Remove cached single-agent evolution rails before rebuilding them.
+
+        openjiuwen's ``strip_rails_by_type`` only moves *registered* rails into
+        ``_stale_rails`` — they stay visible to ``find_rails_by_type`` until the
+        next ``initialize()``. The cached-ref loop below therefore is not enough
+        when the adapter cache is stale: a residual rail would make the
+        mismatch-retry configure find ``existing`` again and re-raise. The
+        residual sweep hard-unregisters whatever is still visible so this
+        method returns with no evolution rails left on the instance.
+        """
         if self._instance is None:
             return
 
@@ -8747,6 +8776,9 @@ class JiuWenSwarmDeepAdapter:
                     continue
                 setattr(self, attr_name, None)
                 unregistered_rails.append(rail)
+            await self._unregister_residual_evolution_rails(
+                unregister, unregistered_rails
+            )
         else:
             self._skill_evolution_rail = None
             self._evolution_interrupt_rail = None
@@ -8756,6 +8788,46 @@ class JiuWenSwarmDeepAdapter:
             self._instance._stale_rails = [  # pylint: disable=protected-access
                 rail for rail in stale_rails if id(rail) not in removed_ids
             ]
+
+    async def _unregister_residual_evolution_rails(
+        self,
+        unregister: Any,
+        unregistered_rails: list[Any],
+    ) -> None:
+        """Hard-unregister evolution rails the cached refs no longer cover.
+
+        Covers stale adapter caches (``None`` / dangling refs after reload or
+        session-adapter fan-out): the bulk strip above already claimed these
+        rails by moving them into ``_stale_rails`` without removing them from
+        the agent's visible rail lists. Only the public ``unregister_rail`` /
+        ``find_rails_by_type`` APIs are used, so the openjiuwen strip contract
+        is not forked; agents lacking either API keep the previous behavior.
+        """
+        find_rails = getattr(self._instance, "find_rails_by_type", None)
+        if not callable(find_rails):
+            return
+        removed_ids = {id(rail) for rail in unregistered_rails}
+        for rail in find_rails((SkillEvolutionRail, EvolutionInterruptRail)):
+            if id(rail) in removed_ids:
+                continue
+            try:
+                await unregister(rail)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] evolution residual rail unregister "
+                    "failed rail=%s error=%s",
+                    type(rail).__name__,
+                    exc,
+                )
+                continue
+            unregistered_rails.append(rail)
+            logger.info(
+                "[JiuWenSwarmDeepAdapter] evolution residual rail unregistered "
+                "(rail=%s, signal_trigger=%s, review_trigger=%s)",
+                type(rail).__name__,
+                getattr(rail, "signal_trigger", None),
+                getattr(rail, "review_trigger", None),
+            )
 
     def _refresh_active_evolution_rail_refs(self) -> None:
         """Refresh cached rail references after agent-core runtime configure."""
