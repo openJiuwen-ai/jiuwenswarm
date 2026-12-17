@@ -193,8 +193,7 @@ change 业务 Handler 从 data 读取 value 与 isComposing；需要完整文本
 在 isComposing=false 时处理提交值，并通过 `ops.ui.render` 返回新视图。
 Enter 业务 Handler 只读取 `{value}`，其中 value 是按下 Enter 时的当前编辑值，可以为空字符串；
 该事件不携带 isComposing，组合输入期间的 Enter 由前端拦截。
-服务端仍按下发节点检查 disabled、readOnly、maxLength 和数据预算，
-不能因为前端已禁用控件就省略校验。
+AgentServer 校验事件绑定、禁用状态和数据预算，只读字段拒绝修改事件。输入长度与回车规则见 [S_17 第 4.4 节](../specs/S_17_webui-component-props.md#44-input)。
 
 ### 4.3 请求与回执
 

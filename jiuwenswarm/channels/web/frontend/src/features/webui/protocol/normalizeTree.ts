@@ -149,6 +149,13 @@ function normalizeNode(
     if (!binding.ok) return binding;
     events[event] = binding.value;
   }
+  for (const [name, value] of Object.entries(props.value)) {
+    if (!Array.isArray(value) || !isNodeListProp(rule.props[name])) continue;
+    const group = normalizeNodeList(value, `${key}.${name}`, depth, context);
+    if (!group.ok) return group;
+    contentGroups[name] = group.value;
+    delete props.value[name];
+  }
   if (rule.content) {
     const { prop, children: field } = rule.content;
     const items = props.value[prop] as Record<string, unknown>[];
@@ -234,6 +241,19 @@ function normalizeChildren(
     return protocolReject('SCHEMA_ERROR', 'too many children');
   }
 
+  return normalizeNodeList(raw, parentKey, depth, context);
+}
+
+function isNodeListProp(rule: WebUIPropRule): boolean {
+  return rule.kind === 'nodes' || (rule.kind === 'union' && rule.choices.some((choice) => choice.kind === 'nodes'));
+}
+
+function normalizeNodeList(
+  raw: readonly unknown[],
+  parentKey: string,
+  depth: number,
+  context: WalkContext,
+): WebUIProtocolResult<readonly WebUINormalizedNode[]> {
   const children: WebUINormalizedNode[] = [];
   for (let index = 0; index < raw.length; index += 1) {
     const child = normalizeNode(raw[index], `${parentKey}.${index}`, depth + 1, context);

@@ -91,7 +91,6 @@ export function createWebUIInstance({
     const node = findNormalizedNode(frame.tree, request.nodeKey);
     if (!node || node.props.disabled === true || node.props.loading === true) return { status: 'inactive' };
     const type = request.event as WebUIComponentEvent;
-    if (node.component === 'Input' && node.props.readOnly === true && type !== 'ui.click') return { status: 'inactive' };
     const rule = catalog.getComponent(node.component);
     const dataRule = rule?.events;
     if (!dataRule || !Object.hasOwn(dataRule, type) || !Object.hasOwn(node.events, type)) return { status: 'invalid_action' };

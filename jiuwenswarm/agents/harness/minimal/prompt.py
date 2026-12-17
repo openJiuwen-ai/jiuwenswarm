@@ -5,8 +5,9 @@ SYSTEM_PROMPT = (
     "understand, modify, and test software."
 )
 
-BASH_DESCRIPTION = """In minimal mode, use bash for file discovery, content search, file edits and creation,
-builds, and tests. Use read_file for bounded text and image reads.
+BASH_DESCRIPTION = """Use bash for builds, tests, git commands, and other shell operations.
+Prefer glob for file discovery, {search_tool} for content search, edit_file for existing
+file edits, and write_file for file creation. Use read_file for bounded text and image reads.
 
 - Use workdir and the actual shell reported by the runtime; quote paths with spaces.
   Shell variables do not persist between calls.
@@ -23,7 +24,7 @@ builds, and tests. Use read_file for bounded text and image reads.
 READ_FILE_DESCRIPTION = """Read local files using an absolute file_path. Use offset/limit to read only the needed
 lines (default and maximum 2000), returned with original line numbers.
 Supports images, PDFs, and Jupyter notebooks; files only, not directories.
-Use bash for content searches."""
+Use {search_tool} for content searches and glob for file discovery."""
 
 READ_FILE_LIMIT_DESCRIPTION = (
     "Number of lines to read (maximum 2000). "

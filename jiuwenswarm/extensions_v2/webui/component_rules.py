@@ -7,14 +7,14 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
 from jiuwenswarm.extensions_v2.webui.constants import MAX_LIST_ITEMS, MAX_PROP_DEPTH, MAX_TEXT_BYTES, WEBUI_RESOURCES
 from jiuwenswarm.extensions_v2.webui.appearance import PREFERENCE
 from jiuwenswarm.extensions_v2.webui.icon_whitelist_generated import WEBUI_ICON_NAMES
-from jiuwenswarm.extensions_v2.webui.models import effective_render_props
+from jiuwenswarm.extensions_v2.webui.models import RenderNode, effective_render_props
 
 
 def token(*values: str) -> dict[str, Any]:
@@ -64,17 +64,22 @@ _FILE_NODE: dict[str, Any] = obj({
     "loaded": BOOL, "truncated": BOOL,
 }, "key", "title", "path", "kind")
 
-_CHECKBOX = json.loads(WEBUI_RESOURCES.joinpath("components", "checkbox.json").read_text(encoding="utf-8"))
+
+def _load_component_rule(filename: str) -> dict[str, Any]:
+    rule = json.loads(WEBUI_RESOURCES.joinpath("components", filename).read_text(encoding="utf-8"))
+    rule["children"] = rule.pop("allowChildren")
+    return rule
+
+
+_BOX = _load_component_rule("box.json")
+_TEXT_AREA = _load_component_rule("textarea.json")
+_CHECKBOX = _load_component_rule("checkbox.json")
+_MODAL = _load_component_rule("modal.json")
+_POPOVER = _load_component_rule("popover.json")
 
 # The same rule vocabulary as catalog/types.ts, without UI adapters or callbacks.
 COMPONENT_RULES: dict[str, dict[str, Any]] = {
-    "Box": {"props": {
-        "direction": token("row", "column"), "gap": token("none", "sm", "md", "lg"),
-        "align": token("stretch", "start", "center", "end", "baseline"),
-        "justify": token("start", "center", "end", "between", "around", "evenly"),
-        "wrap": BOOL, "flex": {"kind": "number", "min": 0, "max": 1000},
-        "padding": token("none", "sm", "md", "lg"),
-    }, "children": True},
+    _BOX["name"]: _BOX,
     "Text": {"props": {
         "value": LOCALIZED_TEXT, "type": token("secondary", "success", "warning", "danger"),
         "size": SIZE, "strong": BOOL, "italic": BOOL, "underline": BOOL, "delete": BOOL,
@@ -100,7 +105,10 @@ COMPONENT_RULES: dict[str, dict[str, Any]] = {
         "ui.click": VALUE_TEXT, "ui.change": obj({"value": TEXT, "isComposing": BOOL}, "value", "isComposing"),
         "ui.press_enter": VALUE_TEXT,
     }},
+    _TEXT_AREA["name"]: _TEXT_AREA,
     _CHECKBOX["name"]: _CHECKBOX,
+    _MODAL["name"]: _MODAL,
+    _POPOVER["name"]: _POPOVER,
     "Switch": {"props": {
         "checked": BOOL, "defaultChecked": BOOL, "loading": BOOL, "disabled": BOOL,
         "preference": PREFERENCE,
@@ -265,8 +273,6 @@ def check_value(rule: Mapping[str, Any], value: Any, *, depth: int = 0) -> bool:
         if not isinstance(value, (list, tuple)) or len(value) > MAX_LIST_ITEMS:
             return False
         if kind == "nodes":
-            from jiuwenswarm.extensions_v2.webui.models import RenderNode
-
             return all(isinstance(item, RenderNode) for item in value)
         return all(check_value(rule["item"], item, depth=depth + 1) for item in value)
     if kind in ("object", "record"):
@@ -281,6 +287,21 @@ def check_value(rule: Mapping[str, Any], value: Any, *, depth: int = 0) -> bool:
         return (not (set(value) - fields.keys()) and set(rule["required"]) <= value.keys()
                 and all(check_value(fields[key], item, depth=depth + 1) for key, item in value.items()))
     return False
+
+
+def node_prop_children(node: RenderNode, name: str) -> Sequence[RenderNode]:
+    """Return direct node arrays only at positions declared by the component rule."""
+    value = node.props.get(name)
+    if not isinstance(value, (list, tuple)):
+        return ()
+    rule = COMPONENT_RULES[node.component]["props"].get(name)
+    if not rule:
+        return ()
+    if rule["kind"] == "nodes" or (
+        rule["kind"] == "union" and any(choice["kind"] == "nodes" for choice in rule["choices"])
+    ):
+        return value
+    return ()
 
 
 def _unique(values: list[Any]) -> bool:
@@ -370,6 +391,13 @@ def valid_url(value: str, *, iframe: bool = False) -> bool:
         return False
 
 
+def _valid_dimension(value: Any) -> bool:
+    if finite_number(value):
+        return 0 <= value <= 4096
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)(px|%)", value) if isinstance(value, str) else None
+    return match is not None and float(match[1]) <= (100 if match[2] == "%" else 4096)
+
+
 def validate_props(component: str, props: Mapping[str, Any]) -> str | None:
     """Validate types, required fields and dependent component properties."""
     rule = COMPONENT_RULES[component]
@@ -400,10 +428,10 @@ def validate_props(component: str, props: Mapping[str, Any]) -> str | None:
         return "icon dropdowns require a non-empty ariaLabel"
     if component == "Icon" and "aria-label" in props and not props["aria-label"].strip():
         return "icon label must be non-empty"
-    if component == "Input" and "maxLength" in props:
-        if any(len(props[key].encode("utf-16-le")) // 2 > props["maxLength"]
-               for key in ("value", "defaultValue") if key in props):
-            return "initial text exceeds maxLength"
+    if component == "TextArea":
+        auto_size = props.get("autoSize")
+        if isinstance(auto_size, Mapping) and auto_size.get("minRows", 1) > auto_size.get("maxRows", math.inf):
+            return "minRows exceeds maxRows"
     if component == "Select":
         values = [item["value"] for item in props["options"]]
         value_type = str if props.get("mode") == "tags" else (str if values and isinstance(values[0], str) else float)
@@ -523,17 +551,25 @@ def validate_props(component: str, props: Mapping[str, Any]) -> str | None:
         for key in url_fields.get(component, ())
     ):
         return "invalid resource URL"
+    if component == "Box":
+        for source in (props, props.get("style", {})):
+            if "backgroundImage" in source and not valid_url(source["backgroundImage"]):
+                return "invalid resource URL"
+            for key in ("width", "height", "minWidth", "maxWidth", "minHeight", "maxHeight", "marginInline"):
+                if key not in source:
+                    continue
+                value = source[key]
+                if value == "auto" and key in ("width", "height", "marginInline"):
+                    continue
+                if (isinstance(value, str) and not value.isascii()) or not _valid_dimension(value):
+                    return "invalid Box dimension"
     if component == "Image":
         if isinstance(props.get("preview"), Mapping) and not valid_url(props["preview"]["src"]):
             return "invalid preview URL"
         for key in ("width", "height"):
             if key not in props or props[key] == "auto":
                 continue
-            value = props[key]
-            if finite_number(value) and 0 <= value <= 4096:
-                continue
-            match = re.fullmatch(r"(\d+(?:\.\d+)?)(px|%)", value) if isinstance(value, str) else None
-            if match is None or float(match[1]) > (100 if match[2] == "%" else 4096):
+            if not _valid_dimension(props[key]):
                 return "invalid image dimension"
     if component == "Empty" and "image" in props:
         if props["image"] not in ("default", "simple") and not valid_url(props["image"]):
@@ -572,9 +608,8 @@ def validate_event_data(component: str, event: str, data: Mapping[str, Any], pro
         return False
     if props.get("disabled") or props.get("loading"):
         return False
-    if component == "Input":
-        return (not (props.get("readOnly") and event != "ui.click")
-                and ("maxLength" not in props or len(data["value"].encode("utf-16-le")) // 2 <= props["maxLength"]))
+    if component in ("Input", "TextArea"):
+        return not (props.get("readOnly") and event == "ui.change")
     if component == "Slider":
         return slider_value_allowed(props, data["value"])
     if component == "Tabs":

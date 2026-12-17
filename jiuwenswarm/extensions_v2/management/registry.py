@@ -13,6 +13,7 @@ import asyncio
 import logging
 import shutil
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 
@@ -32,7 +33,7 @@ from openjiuwen.core.extension import (
 from openjiuwen.core.extension.data import JsonState, JsonStore, StateDependencies
 from openjiuwen.core.extension.data.files import run_file_operation
 from openjiuwen.core.extension.conflicts import (
-    ConflictDiagnostics, ConflictIssue, StartupConflictPendingError, detect_conflicts,
+    ConflictIssue, StartupConflictPendingError, detect_conflicts,
 )
 from openjiuwen.core.extension.errors import OperationError, operation_error
 from openjiuwen.core.extension.manifest import PackageDependency, has_manifest, load_manifest
@@ -52,6 +53,7 @@ from openjiuwen.core.extension.management.handlers import (
 )
 
 from agent_gateway.common.extension_conflicts import ConflictChoiceError, select_conflict_packages
+from agent_gateway.common.extension_packages import BuiltinPackageError, PreparedPackages, check_ids
 from agent_gateway.extensions_v2.host_version import host_version as gateway_host_version
 from jiuwenswarm.common.system_plugin_recovery import SystemPluginRecovery
 from jiuwenswarm.extensions_v2.event_types.session_start import SessionStartOutput
@@ -95,7 +97,8 @@ class ExtensionManager:
         self._startup_loaded = False
         self._startup_roots: tuple[Path, ...] | None = None
         self._host_version: str | None = None
-        self._diagnostics = ConflictDiagnostics(self.report_path)
+        self.prepared_packages = PreparedPackages(self.install_dir)
+        self._diagnostics = self.prepared_packages.diagnostics(self.report_path)
         self._conflict_retry_task: asyncio.Task[None] | None = None
         self._accepted_roots: set[Path] = set()
         self._conflict_roots: dict[str, Path] = {}
@@ -164,6 +167,7 @@ class ExtensionManager:
                     poll_interval=self._poll_interval, dependency_timeout=self._dependency_timeout,
                     lock_timeout=self._lock_timeout, conflict_detection=True,
                 )
+                self.prepared_packages.bind(self._registry.package_manager)
             except asyncio.CancelledError:
                 unconfigure_state(event_bus)
                 unconfigure_store(event_bus)
@@ -224,12 +228,20 @@ class ExtensionManager:
         reports: list[ActivationReport] = []
         switches: list[tuple[Manifest, Path]] = []
         regular: list[Path] = []
-        try:
+        with ExitStack() as cleanup:
             for source in sources:
                 try:
                     item = await asyncio.to_thread(
                         self._registry.package_manager.open_source, source
                     )
+                    cleanup.callback(item.close)
+                    check_ids((item.manifest.package_id,), self.prepared_packages.reserved)
+                except BuiltinPackageError as exc:
+                    error = operation_error(
+                        StatusCode.EXTENSION_DUPLICATE_PACKAGE_ID, msg=str(exc), package_id=exc.package_id,
+                    )
+                    reports.append(_failure(exc.package_id, error))
+                    continue
                 except ExtensionFailure as exc:
                     reports.append(_failure(str(source), exc.as_error()))
                     continue
@@ -276,9 +288,9 @@ class ExtensionManager:
                     # version's report or enter Core's active-ID admission.
                     self._registry.package_manager.validate_manifest(manifest)
                     try:
-                        await asyncio.to_thread(
-                            PackageManager(self.install_dir).copy_into_store, item.root, manifest,
-                        )
+                        copy_store = PackageManager(self.install_dir)
+                        copy_store.switches = self._registry.package_manager.switches
+                        await asyncio.to_thread(copy_store.copy_into_store, item.root, manifest)
                     except ExtensionFailure as exc:
                         reports.append(_failure(manifest.package_id, exc.as_error()))
                     else:
@@ -311,9 +323,6 @@ class ExtensionManager:
                 if item.manifest.package_id in succeeded:
                     self._accept_version(item.manifest.package_id, item.manifest.version)
             return reports
-        finally:
-            for item in opened:
-                item.close()
 
     async def load_installed(self) -> list[ActivationReport]:
         """Capture and activate the install directory exactly once for this process."""
@@ -348,10 +357,15 @@ class ExtensionManager:
 
         backend_roots, backend_ids, webui = await asyncio.to_thread(_classify_startup_roots, roots)
         self._accepted_roots.difference_update(root for root, _ in webui)
-        reports = list(await self._registry.load_installed(backend_roots))
-        reports.extend(await load_webui_installed(
-            self.install_dir, webui, backend_ids, recovery_dir=self.report_path.parent,
-        ))
+        reports = list(await self._registry.load_installed(self.prepared_packages.selected(backend_roots)))
+        if self.prepared_packages.prepared:
+            await asyncio.to_thread(
+                self.prepared_packages.record_startup, DOMAIN_AGENT_SERVER, reports, self.active_packages(),
+            )
+        else:
+            reports.extend(await load_webui_installed(
+                self.install_dir, webui, backend_ids, recovery_dir=self.report_path.parent,
+            ))
         return reports
 
     def _finish_startup(self) -> None:
@@ -401,6 +415,7 @@ class ExtensionManager:
 
     async def preflight_enable(self, package_id: str, version: str, domain: str) -> bool:
         """Persist an enable request if its selected installed version conflicts."""
+        check_ids((package_id,), self.prepared_packages.reserved)
         async with self._operation_lock:
             self.require_install_ready()
             issues = self._scan_conflicts(enabling=(package_id, version))
@@ -471,6 +486,7 @@ class ExtensionManager:
         self, issue_id: str, package_id: str, locale: str = "zh", *, action: str = "disable",
     ) -> dict[str, object]:
         """Disable one offered package, then recheck and resume the paused batch."""
+        check_ids((package_id,), self.prepared_packages.reserved)
         async with self._operation_lock:
             issues = self._scan_conflicts()
             issue = next((item for item in issues if item.issue_id == issue_id), None)
@@ -486,7 +502,7 @@ class ExtensionManager:
                     if locale.startswith("en") else "冲突处理方式无效。"
                 )
             resolving_startup = self.startup_pending or self._diagnostics.startup_pending()
-            manifest = load_manifest(root, require_domain=True)
+            manifest = self._registry.package_manager.read_manifest(root, require_domain=True)
             if manifest.package_id != package_id:
                 raise ConflictChoiceError(
                     "This conflict changed. Choose again."
@@ -696,6 +712,7 @@ class ExtensionManager:
     async def uninstall(self, package_id: str, version: str = "") -> ActivationReport:
         """Remove one stored version, or every version when ``version`` is empty."""
 
+        check_ids((package_id,), self.prepared_packages.reserved)
         async with self._operation_lock:
             self._require_ready()
             accepted = self._accepted_versions(package_id)
@@ -740,7 +757,7 @@ class ExtensionManager:
         root = (self.install_dir / package_id / version).resolve()
         if root not in self._accepted_roots or not root.is_dir() or not has_manifest(root):
             return _not_installed(package_id, version, operation="uninstall")
-        manifest = load_manifest(root, require_domain=False)
+        manifest = self._registry.package_manager.read_manifest(root, require_domain=False)
         context = context_for(self._bus)
         service = context.install_report
         token = None
@@ -922,6 +939,7 @@ class ExtensionManager:
     async def reload(self, package_id: str) -> ActivationReport:
         """Hot-switch an active package from its installed copy."""
 
+        check_ids((package_id,), self.prepared_packages.reserved)
         self._require_ready()
         if not self._accepted_versions(package_id):
             return _not_installed(package_id, operation="reload")
@@ -943,6 +961,7 @@ class ExtensionManager:
         persisted as enabled and the previously active version as disabled.
         """
 
+        check_ids((package_id,), self.prepared_packages.reserved)
         self._require_ready()
         if source is not None and not resume:
             self.require_install_ready()
@@ -971,7 +990,7 @@ class ExtensionManager:
             report = await _disable_installed_package(
                 context,
                 self._bus,
-                load_manifest(active.root, require_domain=False),
+                self._registry.package_manager.read_manifest(active.root, require_domain=False),
             )
             if report.status != "SUCCESS":
                 return report
@@ -980,7 +999,7 @@ class ExtensionManager:
             report = await _enable_installed_package(
                 context,
                 self._bus,
-                load_manifest(stored, require_domain=False),
+                self._registry.package_manager.read_manifest(stored, require_domain=False),
                 stored,
                 skip_dependencies=skip_dependencies,
             )
@@ -999,7 +1018,7 @@ class ExtensionManager:
                     report = await _enable_installed_package(
                         context,
                         self._bus,
-                        load_manifest(stored, require_domain=False),
+                        self._registry.package_manager.read_manifest(stored, require_domain=False),
                         stored,
                     )
         if report is None or report.status != "SUCCESS":
@@ -1036,7 +1055,7 @@ class ExtensionManager:
             await _enable_installed_package(
                 context_for(self._bus),
                 self._bus,
-                load_manifest(root, require_domain=False),
+                self._registry.package_manager.read_manifest(root, require_domain=False),
                 root,
                 skip_dependencies=skip_dependencies,
             )
@@ -1124,6 +1143,8 @@ class ExtensionManager:
             version = state.active_version
             if not version or state.domain != DOMAIN_AGENT_SERVER:
                 continue
+            if state.package_id in self.prepared_packages.reserved:
+                continue
             if state.process_id != service.process_id:
                 continue
             if store.bundle_of(state.package_id) is not None:
@@ -1164,6 +1185,7 @@ class ExtensionManager:
     async def disable_version(self, package_id: str, version: str) -> ActivationReport:
         """Unload one stored version while keeping its files and manifest."""
 
+        check_ids((package_id,), self.prepared_packages.reserved)
         self._require_ready()
         manager = self._registry.package_manager
         root = manager.version_dir(package_id, version)
@@ -1176,7 +1198,7 @@ class ExtensionManager:
                 previous_generation=None,
                 current_generation=None,
             )
-        manifest = load_manifest(root, require_domain=False)
+        manifest = self._registry.package_manager.read_manifest(root, require_domain=False)
         active = self._registry.runtime.get_active(package_id)
         if active is not None and active.version != version:
             # Another version is loaded; never unpublish it from this version's request.
@@ -1206,17 +1228,20 @@ class ExtensionManager:
             if root.parent.parent != self.install_dir or (version and root.name != version):
                 continue
             try:
-                manifest = load_manifest(root, require_domain=True)
+                manifest = self._registry.package_manager.read_manifest(root, require_domain=True)
                 self._registry.package_manager.validate_manifest(manifest)
             except ExtensionFailure:
                 continue
             if not manifest.is_bundle and manifest.package_id == package_id and manifest.version == root.name:
                 candidates.append(root)
+        if not version:
+            candidates = self.prepared_packages.selected(candidates)
         return max(candidates, key=lambda root: parse_version(root.name), default=None)
 
     async def set_enabled(self, package_id: str, enabled: bool, *, version: str = "") -> ActivationReport:
         """Keep an installed package while changing whether its handlers are active."""
 
+        check_ids((package_id,), self.prepared_packages.reserved)
         async with self._operation_lock:
             self._require_ready()
             active = self._registry.runtime.get_active(package_id)
@@ -1239,6 +1264,9 @@ class ExtensionManager:
         """Return the facts agent-core can confirm for this process."""
 
         self._require_ready()
+        reserved = self.prepared_packages.reserved
+        if package_id in reserved:
+            return QueryResult()
         result = await self._bus.trigger(
             Event(PACKAGE_QUERY_EVENT, QueryRequest(bus=self._bus, package_id=package_id))
         )
@@ -1247,8 +1275,15 @@ class ExtensionManager:
                 StatusCode.EXTENSION_LOAD_FAILED,
                 reason="package.query returned no query result",
             )
-        installed = tuple(root for root in result.installed if root.resolve() in self._accepted_roots)
-        return replace(result, installed=installed)
+        installed = tuple(
+            root for root in result.installed
+            if root.resolve() in self._accepted_roots and root.is_relative_to(self.install_dir)
+        )
+        return replace(
+            result, installed=installed,
+            active=tuple(row for row in result.active if row.package_id not in reserved),
+            packages=tuple(row for row in result.packages if row.package_id not in reserved),
+        )
 
     def _remove_standalone_copy(self, package_id: str, version: str, root: Path) -> None:
         """Delete one standalone copy even when a same id and version member is registered."""
@@ -1340,7 +1375,7 @@ class ExtensionManager:
 
     def accepted_roots(self, package_id: str | None = None) -> tuple[Path, ...]:
         """Return startup or explicitly installed roots without rescanning the store."""
-        roots = self._accepted_roots
+        roots = {root for root in self._accepted_roots if root.is_relative_to(self.install_dir)}
         if package_id is not None:
             roots = {root for root in roots if self._accepted_root_matches(root, package_id)}
         return tuple(sorted(roots))
@@ -1354,7 +1389,7 @@ class ExtensionManager:
         if not manager.is_managed_root(root):
             return False
         try:
-            return load_manifest(root, require_domain=False).package_id == package_id
+            return self._registry.package_manager.read_manifest(root, require_domain=False).package_id == package_id
         except ExtensionFailure:
             return False
 

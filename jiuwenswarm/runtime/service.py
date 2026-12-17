@@ -1781,10 +1781,15 @@ class AgentRuntime:
                 from jiuwenswarm.runtime.request import cancel_request
 
                 manager = await self.resolve_manager(request)
+                adapter_started = time.monotonic()
                 response = await cancel_request(
                     manager,
                     request,
                     allow_create=allow_create,
+                )
+                logger.info(
+                    "[Runtime] adapter_interrupt_returned request_id=%s session_id=%s intent=%s elapsed_ms=%.1f",
+                    request.request_id, request.session_id, intent, (time.monotonic() - adapter_started) * 1000,
                 )
                 if is_team_request and intent == "pause":
                     from jiuwenswarm.agents.harness.team.team_manager import (
@@ -1851,6 +1856,7 @@ class AgentRuntime:
                 and not skip_coordinator_cancel
             ):
                 target_request_id = str(params.get("target_request_id") or "").strip()
+                drain_started = time.monotonic()
                 if is_team_request and intent == "pause":
                     # The pause cleanup is bound to the executions this
                     # request captured above: a blanket session+generation
@@ -1871,12 +1877,14 @@ class AgentRuntime:
                 executions_cancelled = cancellation.cancelled > 0
                 logger.warning(
                     "[Runtime] interrupt cancel done intent=%s session_id=%s matched=%s "
-                    "cancelled=%s timed_out=%s adapter_ok=%s adapter_success=%s",
+                    "cancelled=%s timed_out=%s adapter_ok=%s adapter_success=%s "
+                    "request_id=%s target_request_id=%s drain_ms=%.1f",
                     intent, request.session_id, cancellation.matched,
                     cancellation.cancelled, cancellation.timed_out,
                     response.ok,
                     response.payload.get("success")
                     if isinstance(response.payload, dict) else None,
+                    request.request_id, target_request_id, (time.monotonic() - drain_started) * 1000,
                 )
                 if intent == "cancel" and not cancellation_drained:
                     # Cancellation was requested, but the execution is still
@@ -2730,6 +2738,7 @@ class AgentRuntime:
                             request.request_id,
                             SessionWorkKind.HEARTBEAT,
                             operation,
+                            channel_id=request.channel_id,
                             wait_for_terminal=True,
                             timeout_scope=deadline,
                             timeout_error=timeout_error,
@@ -2978,6 +2987,16 @@ class AgentRuntime:
                                     continue
                                 yield event
 
+                    def terminal_error(event: RuntimeEvent) -> str | None:
+                        from jiuwenswarm.runtime.events import TERMINAL_ERROR_EVENT_TYPES
+
+                        # A persistent stream can also carry another request's events.
+                        if event.request_id != request.request_id:
+                            return None
+                        if event.event_type in TERMINAL_ERROR_EVENT_TYPES:
+                            return event.event_type
+                        return None if event.ok else "unsuccessful_response"
+
                     stream = self._session_coordinator.run_team_stream(
                         request.session_id or "default",
                         request.request_id,
@@ -2986,6 +3005,11 @@ class AgentRuntime:
                         details=details,
                         interaction_ids=interaction_ids,
                         control_outcome=team_control_outcome,
+                        terminal_error=(
+                            terminal_error
+                            if work_kind is SessionWorkKind.TEAM_REQUEST and not details.observation_only
+                            else None
+                        ),
                         channel_id=request.channel_id or "default",
                         permission_delivery=team_permission_delivery(request),
                     )
