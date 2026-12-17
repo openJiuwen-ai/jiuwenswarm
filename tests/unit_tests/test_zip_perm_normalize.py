@@ -27,6 +27,20 @@ def _enable_normalize(monkeypatch):
     yield
 
 
+@pytest.fixture()
+def _umask_077():
+    """解压落盘权限可控：CPython zipfile 不恢复 zip 内权限位，落盘 = 0666/0777 & ~umask；
+    显式 077 使文件落 0600、目录落 0700，归一化才有事可做（环境无关）。"""
+    if not IS_POSIX:
+        yield
+        return
+    old = os.umask(0o077)
+    try:
+        yield
+    finally:
+        os.umask(old)
+
+
 def _make_zip(path, members):
     """members: [(name, external_attr_or_None, data)]"""
     with zipfile.ZipFile(path, "w") as zf:
@@ -79,16 +93,20 @@ def test_scope_limited_to_members(tmp_path):
 
 
 @pytest.mark.skipif(not IS_POSIX, reason="chmod 位语义仅 POSIX 可断言")
-def test_posix_member_modes_normalized(tmp_path):
+def test_posix_member_modes_normalized(tmp_path, _umask_077):
     target = tmp_path / "out"
+    target.mkdir(parents=True)
     zp = tmp_path / "a.zip"
     _make_zip(
         str(zp),
         [("f.txt", 0o600, "x"), ("d/", 0o40700, ""), ("g.txt", 0o644, "y")],
     )
     with zipfile.ZipFile(str(zp)) as zf:
+        # 先真实解压（umask 077 下文件落 0600、目录落 0700——zipfile 不恢复
+        # zip 内权限位），再对解压产物做归一化。
+        zf.extractall(str(target))
         fixed = normalize_extracted_perms(str(target), members=zf.namelist())
-    assert fixed == 2  # 0600 文件 + 0700 目录
+    assert fixed == 3  # 两个 0600 文件 + 一个 0700 目录
     assert (os.stat(str(target / "f.txt")).st_mode & 0o777) == 0o644
     assert (os.stat(str(target / "d")).st_mode & 0o777) == 0o755
     assert (os.stat(str(target / "g.txt")).st_mode & 0o777) == 0o644
@@ -112,7 +130,7 @@ def test_escape_members_dropped(tmp_path):
     assert (target / "ok.txt").exists()
 
 
-def test_safe_extractall_integration_scope(tmp_path):
+def test_safe_extractall_integration_scope(tmp_path, _umask_077):
     """safe_extractall：解压 + 成员域归一化，既有文件保持原样。"""
     target = tmp_path / "out"
     target.mkdir()
@@ -127,6 +145,7 @@ def test_safe_extractall_integration_scope(tmp_path):
     assert (target / "m.txt").exists()
     assert keep.read_text() == "keep"
     if IS_POSIX:
+        # umask 077 下 m.txt 落盘 0600，归一化修复为 0644；既有 keep.txt 不被触碰。
         assert fixed == 1
         assert (os.stat(str(target / "m.txt")).st_mode & 0o777) == 0o644
         assert (os.stat(str(keep)).st_mode & 0o777) == 0o600
