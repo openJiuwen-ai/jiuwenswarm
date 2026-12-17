@@ -153,6 +153,10 @@ class TeamSessionLifecycleAdapter:
         running: bool,
     ) -> None:
         """Reflect Team round activity on persistent Runtime executions."""
+        logger.info(
+            "[Runtime] team_round_report session_id=%s generation=%s running=%s",
+            session_id, generation, running,
+        )
         if running:
             self._coordinator.resume_waiting_for_input(session_id, generation)
         else:

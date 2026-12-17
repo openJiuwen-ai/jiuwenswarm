@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
+    "test:agent-file-preview-retry": "node scripts/test-agent-file-preview-retry.mjs",
     "test:ptc-mode": "esbuild src/config/chatConfig.tsx --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/ptc-mode/chatConfig.mjs && node --test tests/ptcModeOptions.test.mjs",
     "test:session-live-retain": "esbuild src/services/sessionLive.ts --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/session-live/sessionLive.mjs && node --test tests/sessionLiveRetainBubbles.test.mjs",
     "test:memory-portal": "node --test tests/memoryPortal.test.mjs tests/portalClipboard.test.mjs",
@@ -32,7 +33,7 @@
     "test:team-member-chat": "esbuild memberConversation=src/components/teamArea/memberConversation.ts memberDetailViewMode=src/components/teamArea/memberDetailViewMode.ts teamMemberExecutionMerge=src/features/teamMemberExecutionMerge.ts memberChatComposer=src/components/teamArea/MemberChatComposer.tsx --bundle --packages=external --platform=node --format=esm --jsx=automatic --outdir=node_modules/.cache/team-member-chat && node --test tests/teamMemberChat.test.mjs tests/teamMemberExecutionMerge.test.mjs tests/teamMemberChatComposer.test.mjs",
     "test:team-roster-tools": "esbuild src/hooks/teamRosterTools.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/team-roster-tools/teamRosterTools.mjs && node --test tests/teamRosterTools.test.mjs",
     "test:skill-net-url": "esbuild src/utils/skillNetUrl.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/skill-net-url/skillNetUrl.mjs && node --test tests/skillNetUrl.test.mjs",
-  "test:skill-install-toast": "esbuild src/components/SkillPanel/SkillToasts.tsx --bundle --packages=external --platform=node --format=esm --jsx=automatic --loader:.css=empty --outfile=node_modules/.cache/skill-install-toast/SkillToasts.mjs && node --test tests/skillInstallToast.test.mjs",
+    "test:skill-install-toast": "esbuild src/components/SkillPanel/SkillToasts.tsx --bundle --packages=external --platform=node --format=esm --jsx=automatic --loader:.css=empty --outfile=node_modules/.cache/skill-install-toast/SkillToasts.mjs && node --test tests/skillInstallToast.test.mjs",
     "test:skill-detail-description": "node --test tests/skillDetailDescription.test.mjs",
     "test:skill-search-races": "node scripts/test-skill-search-races.mjs",
     "test:skillpack-install": "esbuild src/components/SkillPanel/skillPackInstall.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/skillpack-install/skillPackInstall.mjs && node --test tests/skillPackInstall.test.mjs",
@@ -369,7 +370,8 @@
     "test:team-leader-messages": "esbuild src/features/teamLeaderMessages.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/team-leader-messages/teamLeaderMessages.mjs --define:import.meta.env.DEV=false && node --test tests/teamLeaderMessages.test.mjs",
     "test:member-process-dedup": "node tests/fixtures/buildMemberProcess.mjs && node --import ./tests/fixtures/browserGlobals.mjs --test tests/memberProcessMessageDedup.test.mjs",
     "test:team-sidebar-presentation": "node tests/fixtures/buildTeamSidebar.mjs && node --import ./tests/fixtures/browserGlobals.mjs --test tests/teamSidebarPresentation.test.mjs",
-    "test:human-member-deliveries": "esbuild src/features/humanMemberDeliveries.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/human-deliveries.mjs && esbuild src/components/ArtifactsPanel/artifactCollection.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/artifact-collection/artifactCollection.mjs && node --test tests/humanMemberDeliveries.test.mjs"
+    "test:human-member-deliveries": "esbuild src/features/humanMemberDeliveries.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/human-deliveries.mjs && esbuild src/components/ArtifactsPanel/artifactCollection.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/artifact-collection/artifactCollection.mjs && node --test tests/humanMemberDeliveries.test.mjs",
+    "test:web-client-connect-settle": "node scripts/test-web-client-connect-settle.mjs && node --test tests/webClientConnectSettle.test.mjs"
   },
   "dependencies": {
     "@a2ui/react": "0.8.0",

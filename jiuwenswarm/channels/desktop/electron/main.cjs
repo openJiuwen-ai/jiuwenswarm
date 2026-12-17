@@ -474,6 +474,8 @@ function runToExit(command, args, { cwd } = {}) {
 }
 
 function prepareRuntimeWorkspace() {
+  // The one-shot preparation process cannot propagate environment changes to its siblings.
+  process.env.JIUWENSWARM_EXTENSION_START_ID = randomUUID();
   // Aligned with the Python desktop launcher (desktop_app.start_services):
   // workspace migration/repair runs exactly once in the launcher, then
   // agent/gateway skip the same disk work via
@@ -487,7 +489,8 @@ function prepareRuntimeWorkspace() {
     'python',
     '-c',
     'from jiuwenswarm.common.utils import ensure_gateway_config, prepare_runtime_workspace; ' +
-      'prepare_runtime_workspace(cleanup_stale_descs=False); ensure_gateway_config()',
+      'from jiuwenswarm.extensions_v2.installation import prepare_for_launch; ' +
+      'prepare_runtime_workspace(cleanup_stale_descs=False); ensure_gateway_config(); prepare_for_launch()',
   ]);
 }
 

@@ -705,8 +705,11 @@ def _dispatch() -> int | None:
             prepare_runtime_workspace,
         )
 
+        from jiuwenswarm.extensions_v2.installation import prepare_for_launch
+
         prepare_runtime_workspace(cleanup_stale_descs=False)
         ensure_gateway_config()
+        prepare_for_launch()
         return None
     if _pop_flag("--desktop-run-app"):
         from jiuwenswarm.app import main as app_main

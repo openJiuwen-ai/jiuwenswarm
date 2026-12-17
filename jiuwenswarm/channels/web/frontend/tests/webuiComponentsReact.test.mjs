@@ -1729,6 +1729,43 @@ test('WebUIHost inherits the slot session and applies the requested layout', asy
   }
 });
 
+test('Checkbox reports the requested value and waits for controlled renders', async () => {
+  const label = { zh: '选项', en: 'Option' };
+  const tree = (props) => ({
+    component: 'Checkbox', props: { label, ...props }, events: { 'ui.change': { id: 'option.change' } },
+  });
+  const previousLanguage = i18n.language;
+  const app = await setup(tree({ checked: false }));
+  const input = () => app.container.querySelector('input[type="checkbox"]');
+  try {
+    await act(async () => i18n.changeLanguage('zh'));
+    assert.equal(input().labels[0].textContent, '选项');
+    await click(input().labels[0]);
+    assert.equal(input().checked, false);
+    assert.deepEqual(app.business().map(({ event, payload }) => [event, payload.action_id, payload.data]), [
+      ['ui.change', 'option.change', { checked: true }],
+    ]);
+    await app.replace(tree({ checked: true }));
+    await act(async () => i18n.changeLanguage('en'));
+    assert.equal(input().labels[0].textContent, 'Option');
+    assert.equal(input().checked, true);
+    await click(input());
+    assert.deepEqual(app.business()[1].payload.data, { checked: false });
+    await app.replace(tree({ disabled: true }), 3);
+    assert.equal(input().disabled, true);
+    await click(input().labels[0]);
+    await app.replace({ component: 'Checkbox' }, 4);
+    assert.equal(input().labels[0].textContent, '');
+    assert.equal(input().disabled, false);
+    await click(input());
+    assert.equal(input().checked, true);
+    assert.equal(app.business().length, 2);
+  } finally {
+    await app.close();
+    await act(async () => i18n.changeLanguage(previousLanguage));
+  }
+});
+
 const switchTree = (props = {}, bindings = { 'ui.change': { id: 'toggle', args: { field: 'enabled' } } }) => ({
   component: 'Switch', props, events: bindings,
 });

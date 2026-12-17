@@ -18,7 +18,34 @@
     "tests/unit_tests/test_mode_matrix.py"
   ],
   "metadata": {
+    "images": [
+      "assets/session-error-lifecycle/session-error-02-badge-cleared-fixed.png",
+      "assets/session-error-lifecycle/session-error-02-badge-residue-base.png",
+      "jiuwenswarm/channels/browser/frontend/icons/icon-128.png",
+      "jiuwenswarm/channels/browser/frontend/icons/icon-16.png",
+      "jiuwenswarm/channels/browser/frontend/icons/icon-32.png",
+      "jiuwenswarm/channels/browser/frontend/icons/icon-48.png",
+      "jiuwenswarm/channels/web/frontend/public/dingtalk.png",
+      "jiuwenswarm/channels/web/frontend/public/discord.jpg",
+      "jiuwenswarm/channels/web/frontend/public/discord.webp",
+      "jiuwenswarm/channels/web/frontend/public/favicon.png",
+      "jiuwenswarm/channels/web/frontend/public/feishu.webp",
+      "jiuwenswarm/channels/web/frontend/public/telegram.webp",
+      "jiuwenswarm/channels/web/frontend/public/wechat.png",
+      "jiuwenswarm/channels/web/frontend/public/wecom.webp",
+      "jiuwenswarm/channels/web/frontend/public/whatsapp.png",
+      "jiuwenswarm/channels/web/frontend/public/xiaoyi.webp",
+      "packages/jiuwenswarm-office-addin/public/assets/bee.png",
+      "packages/jiuwenswarm-office-addin/public/assets/icon-16.png",
+      "packages/jiuwenswarm-office-addin/public/assets/icon-32.png",
+      "packages/jiuwenswarm-office-addin/public/assets/icon-80.png",
+      "jiuwenswarm/channels/ide/packages/shared-webview/icon.svg",
+      "jiuwenswarm/channels/web/frontend/public/slack.svg",
+      "jiuwenswarm/channels/web/frontend/public/vite.svg"
+    ],
     "files": [
+      "docs/zh/Gateway特性与接口清单.tsv",
+      ".agents/agent-docs/implementation-records/assets/document-assets-20261105/migration-map.json",
       "AGENTS.md",
       "TESTING.md",
       "tests/README.md",
@@ -57,6 +84,137 @@
     "jiuwenswarm/server/runtime/agent_adapter/interface_deep.py"
   ],
   "features": {
+    "baidu-netdisk-package": {
+      "sources": [
+        "connectors/baidu-netdisk/mcp.json",
+        "connectors/baidu-netdisk/token-schema.json"
+      ],
+      "tests": ["tests/unit_tests/agentserver/mcp/test_baidu_netdisk_package.py"]
+    },
+    "design-rail-elicitation": {
+      "sources": ["jiuwenswarm/agents/harness/code/rails/sdd/design_rail/skills/aet-req-analysis/workflows/sop-elicitation.md"],
+      "tests": ["tests/unit_tests/sdd/design_rail/test_design_rail.py"]
+    },
+    "issue-fix-rules": {
+      "sources": ["jiuwenswarm/agents/harness/common/auto_harness/issue_fix/code_rule.txt"],
+      "tests": ["tests/unit_tests/agentserver/test_auto_harness_issue_fix_experience.py"]
+    },
+    "rsi-materialization": {
+      "sources": ["jiuwenswarm/agents/harness/common/rsi/harness_config.yaml"],
+      "tests": ["tests/unit_tests/rsi/test_rsi_materialization.py"]
+    },
+    "translation-catalog": {
+      "sources": [
+        "jiuwenswarm/common/i18n/catalog/en.yaml",
+        "jiuwenswarm/common/i18n/catalog/zh.yaml"
+      ],
+      "tests": ["tests/unit_tests/common/test_i18n_translate.py"]
+    },
+    "memory-archive": {
+      "sources": ["jiuwenswarm/resources/agent/workspace/memory/MEMORY_EN.md"],
+      "tests": ["tests/unit_tests/agentserver/memory/test_jiuwen_rail_builder.py"]
+    },
+    "designer-brief": {
+      "sources": ["jiuwenswarm/resources/agent/workspace/plugins/agent_groups/designer/agents/brief/tools/generate_brief.py"],
+      "tests": ["tests/unit_tests/design/test_designer_node_tools.py"]
+    },
+    "bundled-memory-rail": {
+      "sources": ["jiuwenswarm/resources/agent/workspace/plugins/plugin_packages/agent-memory-plugin/rails/memory_rail.py"],
+      "tests": ["tests/unit_tests/agentserver/memory/test_bundled_memory_plugin.py"]
+    },
+    "deepseek-plugin-converter": {
+      "sources": ["jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/references/capabilities/deepseek-harness-plugin-converter/references/deepseek-harness-plugin.md"],
+      "tests": ["tests/unit_tests/resources/test_deepseek_harness_plugin_converter_skill.py"]
+    },
+    "system-plugin-dev": {
+      "sources": [
+        "jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/references/capabilities/jiuwen-system-plugin-dev/assets/package_example/test_package.py",
+        "jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/references/capabilities/jiuwen-system-plugin-dev/references/package-workflow.md",
+        "jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/references/capabilities/jiuwen-system-plugin-dev/references/source-reading.md",
+        "jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/references/capabilities/jiuwen-system-plugin-dev/scripts/build_package.py",
+        "jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/references/capabilities/jiuwen-system-plugin-dev/scripts/finalize_package.py",
+        "jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/references/capabilities/jiuwen-system-plugin-dev/scripts/run_tests.py"
+      ],
+      "tests": [
+        "tests/unit_tests/resources/test_system_plugin_dev_skill.py",
+        "tests/unit_tests/resources/test_system_plugin_bundle_builder.py"
+      ]
+    },
+    "catalog-scripts": {
+      "sources": [
+        "jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/references/capabilities/ppt-creation/scripts/sync-runtime-skill.js",
+        "jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/references/capabilities/skill-omni-creation/scripts/finalize_scripts.py",
+        "jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/references/capabilities/skill-omni-creation/scripts/save_images.py"
+      ],
+      "tests": ["tests/unit_tests/resources/test_catalog_script_paths.py"]
+    },
+    "omni-environment": {
+      "sources": ["jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/references/capabilities/skill-omni-creation/scripts/environment_gate.py"],
+      "tests": ["tests/unit_tests/test_root_regressions_2.py"]
+    },
+    "swarm-skill-options": {
+      "sources": ["jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/references/capabilities/swarmskill-creator/scripts/validate_swarmskill.py"],
+      "tests": ["tests/unit_tests/resources/test_validate_swarmskill_options.py"]
+    },
+    "app-builder-skill": {
+      "sources": ["jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/references/capabilities/workswarm-app-builder/SKILL.md"],
+      "tests": [
+        "tests/unit_tests/test_app_market_skill.py",
+        "tests/unit_tests/test_builtin_catalog.py"
+      ]
+    },
+    "layering-check": {
+      "sources": ["scripts/check_layering.py"],
+      "tests": ["tests/unit_tests/test_root_regressions.py"]
+    },
+    "runtime-trace-export": {
+      "sources": ["scripts/dump_runtime_trace.py"],
+      "tests": ["tests/unit_tests/observability/runtime_trace/test_runtime_dump_script.py"]
+    },
+    "ttse-plugin-fixture": {
+      "sources": ["tests/fixtures/ttse_plugin/rails/ttse_plugin_rail.py"],
+      "tests": [
+        "tests/unit_tests/server/extensions/test_ttse_plugin_package.py",
+        "tests/unit_tests/agentserver/test_ttse_plugin_runtime.py"
+      ]
+    },
+    "diagnostic-worker-fixture": {
+      "sources": ["tests/unit_tests/agentserver/fixtures/diagnostic_worker.py"],
+      "tests": [
+        "tests/unit_tests/agentserver/test_ipc_backpressure.py",
+        "tests/unit_tests/agentserver/test_inflight_stream_recovery.py"
+      ]
+    },
+    "loopback-fixtures": {
+      "sources": [
+        "tests/unit_tests/agentserver/fixtures/loopback_front.py",
+        "tests/unit_tests/agentserver/fixtures/loopback_reaper.py"
+      ],
+      "tests": ["tests/unit_tests/agentserver/test_front_loopback_ipc.py"]
+    },
+    "worker-recovery-fixture": {
+      "sources": ["tests/unit_tests/agentserver/fixtures/worker_recovery_process.py"],
+      "tests": ["tests/unit_tests/agentserver/test_worker_recovery.py"]
+    },
+    "clouddoc-fixture": {
+      "sources": ["tests/unit_tests/clouddoc/fixtures/clouddoc/mixed_elements.documents_get.json"],
+      "tests": ["tests/unit_tests/clouddoc/test_google_provider.py"]
+    },
+    "exit-worker-fixture": {
+      "sources": ["tests/unit_tests/process_cli/fixtures/exit_worker.py"],
+      "tests": ["tests/unit_tests/process_cli/test_exit_process.py"]
+    },
+    "dependency-metadata": {
+      "sources": [
+        "pyproject.toml",
+        "uv.lock"
+      ],
+      "tests": [
+        "tests/unit_tests/test_build_config.py",
+        "tests/unit_tests/test_release_dependencies.py",
+        "tests/unit_tests/agentserver/test_code_identity_cache.py"
+      ]
+    },
     "frozen-package-spec": {
       "sources": ["scripts/jiuwenswarm.spec"],
       "tests": [
@@ -174,7 +332,7 @@
       ]
     },
     "deployment-user-config-refresh": {
-      "sources": ["deploy/yuanrong/refresh_user_config.py"],
+      "sources": ["deploy/adx/refresh_user_config.py"],
       "tests": ["tests/unit_tests/deploy/test_refresh_user_config.py"]
     },
     "cli-entrypoint": {
@@ -227,6 +385,7 @@
       "sources": [
         "jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/SKILL.md",
         "jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/legacy_hashes.json",
+        "jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/legacy_versions.json",
         "jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/references/catalog.md"
       ],
       "tests": [

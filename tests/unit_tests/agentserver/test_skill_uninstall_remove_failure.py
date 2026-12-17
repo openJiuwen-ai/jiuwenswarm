@@ -61,7 +61,7 @@ def test_enterprise_uninstall_reports_failure_and_keeps_installation(tmp_path: P
     )
 
     with patch.object(sm, "_safe_rmtree", return_value=False):
-        result = asyncio.run(manager.handle_skills_web_uninstall({"name": "demo-lock"}))
+        result = asyncio.run(manager.handle_skills_uninstall({"name": "demo-lock"}))
 
     assert result["success"] is False
     assert result["error_code"] == sm.ERROR_SKILL_REMOVE_FAILED

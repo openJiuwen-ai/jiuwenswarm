@@ -283,6 +283,14 @@ Windows / Python 3.11，本轮相关回归 790 项通过，覆盖 23 个测试�
 
 三份索引相对新 develop 仍只有本特性插入：根索引 +12/-0，features/specs 各 +1/-0。完整文档检查仍被基线未改动的 MCP 文档缺少 design_note 阻断。本轮未执行整仓 UT、真实模型或完整跨进程服务验收；远端门禁以推送后对应提交的报告为准。
 
+### 8.8 再次同步 develop（2026-12-17）
+
+同步 develop `62a6cf7a46bafa089a2e388a5dc8b55c2ef72d6f`。唯一冲突是管理门面规约的修订日期，采用 2026-12-17；双方关于内置包管理和当前 Handler 调用校验的正文均保留。Manager 自动合并后继续提供 is_active_invocation，不改变本期 method/tag 的契约或最小测试集合。
+
+Windows / Python 3.11.15，按最新基线固定的 Core `c08d6f8a53d4af7d78d21c5a6de54075be25c8e8`、Gateway `c90c20b705a70fc7b97855fd2d3c6efa0d051bb8`、Runtime foundation `a359e1eacacd7de75f229040c43ddc59d006e266` 和 agent-security `e6a70fbf7fd56bd9b72d400271ce34d97201389d` 验证，原五个专项文件共 22 项全部通过，耗时 36.94 秒。证据位于本地 `D:\work_space\.codex-temp\request-method-conflicts-20261217\minimal-functional\` 的 pytest.xml、pytest.log 和 runtime-cleanup.json。
+
+索引相对新 develop 仍只有插入：根索引 +15/-0，features/specs 各 +1/-0；没有重生成或删除既有条目。PR 相对目标分支的差异空白检查通过；整仓文档检查仍由基线 MCP 文档缺少 design_note 阻断。未执行整仓 UT、真实模型或跨进程服务验收，远端结果以本次提交实际报告为准。
+
 ## 9. 交付范围与限制
 
 本期增加 Event、Ops、受信宿主分发 helper、输入输出校验、示例与测试。不改 Core / EventBus 接口、不升级依赖、不新增 UI、RPC 或网络服务。真实请求方法如何由未来 Web/CLI 客户端以独立 RPC 传输属于后续入口适配，不把当前内部调用链描述为外部通用 RPC 已开放。

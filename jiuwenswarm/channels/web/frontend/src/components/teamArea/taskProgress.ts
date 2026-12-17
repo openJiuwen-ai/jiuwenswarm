@@ -1,6 +1,37 @@
 import type { TeamTask } from '../../stores/sessionStore';
+import type { TaskColumnKey } from './shared';
 import type { WorkflowRun } from './workflowTypes';
-import { workflowPhaseForTask } from './workflowTypes';
+import { isWorkflowRunEnded, workflowPhaseForTask } from './workflowTypes';
+
+/** Resolve a board column from authoritative workflow phase or application failure metadata. */
+export function resolveBoardTaskColumn(
+  task: TeamTask,
+  runs: WorkflowRun[],
+  fallback: (task: TeamTask) => TaskColumnKey,
+): TaskColumnKey {
+  const matched = workflowPhaseForTask(task, runs);
+  if (matched) {
+    switch (matched.phase.status) {
+      case 'completed':
+        return 'completed';
+      case 'failed':
+        return 'failed';
+      case 'stopped':
+        return 'cancelled';
+      case 'running':
+      case 'paused':
+      case 'waiting_for_human':
+        return 'running';
+      case 'planned':
+      case 'pending':
+        return isWorkflowRunEnded(matched.run.status) ? 'cancelled' : 'waiting';
+    }
+  }
+  if (task.task_id.startsWith('application:') && task.status === 'cancelled' && task.failure) {
+    return 'failed';
+  }
+  return fallback(task);
+}
 
 /** Completed tasks out of all displayed tasks, including unsuccessful ones. */
 export function getTaskProgressPercent(tasks: Pick<TeamTask, 'status'>[]): number {

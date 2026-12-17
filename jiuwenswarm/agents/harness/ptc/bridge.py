@@ -243,6 +243,13 @@ class PTCSubCallBridge:
             try:
                 raw_result = await self._executor(actual_tool_name, actual_args)
                 unwrapped = _unwrap_tool_result(raw_result)
+                if isinstance(unwrapped, str) and unwrapped.lstrip().startswith("[ERROR]:"):
+                    raise PTCSubCallError(
+                        unwrapped.strip(),
+                        code=ToolCallErrorCode.TOOL_EXECUTION_ERROR,
+                        tool_name=actual_tool_name,
+                        retryable=False,
+                    )
                 result_summary = unwrapped
                 return unwrapped
             except asyncio.CancelledError:

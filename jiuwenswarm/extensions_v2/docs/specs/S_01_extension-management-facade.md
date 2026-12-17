@@ -8,7 +8,7 @@
 | 编号 / slug | `S_01 / extension-management-facade` |
 | 关联特性 | [F_03](../features/F_03_registry-facade.md)、[F_34](../features/F_34_system-plugin-enable.md) |
 | 所属模块 | `jiuwenswarm/extensions_v2/management/registry.py` |
-| 最近一次修订日期 | 2026-12-16 |
+| 最近一次修订日期 | 2026-12-17 |
 | 方案状态 | 当前实现契约 |
 
 ## 1. 范围与责任
@@ -42,7 +42,7 @@
 | 已接纳副本 | 本进程启动快照中的副本，或本进程通过显式安装成功接纳的副本 |
 | generation | 同一包每次成功安装或重载递增的序号 |
 | 未生效副本 | 安装目录中存在、但 `Runtime` 没有生效记录的包 |
-| 禁用副本 | 安装目录中存在且 `manifest.json.enable` 为 `false` 的系统插件；不登记 Handler |
+| 禁用副本 | 安装记录中已关闭的普通系统插件，不登记 Handler |
 
 ## 3. 不变量
 
@@ -141,8 +141,9 @@ async def install(paths: Sequence[Path]) -> list[ActivationReport]
 
 - 一次触发 `package.install`，`paths` 作为同一批来源。
 - 返回顺序与 agent-core 报告顺序一致，不保证与输入顺序一一对应。
+- `ExtensionManager.install(paths)` 遇到与内置插件重名的来源时，为该来源返回 `EXTENSION_DUPLICATE_PACKAGE_ID` 失败报告，继续处理同批其他独立来源。
 - 报告占用、依赖等待、复制和失败清理由 Core 处理；门面不做全目录差集删除。
-- `manifest.json` 的可选 `enable` 缺失时，Core 按 `true` 处理并写入受管副本；`false` 时安装成功但不登记 Handler。
+- 工作区升级后，普通系统插件首次安装默认开启，开关保存在安装记录中。内置系统插件固定开启，不提供管理操作。
 
 ### 5.4 启动激活
 
@@ -189,8 +190,8 @@ async def query(package_id: str | None = None) -> QueryResult
 async def set_enabled(package_id: str, enabled: bool) -> ActivationReport
 ```
 
-- `enabled=True` 将最高已安装版本的受管 manifest 写为 `true`，再登记该包 Handler；登记失败时恢复为 `false`。
-- `enabled=False` 先撤销该包 Handler，再将受管 manifest 写为 `false`；不删除安装副本、包数据或版本目录。
+- `enabled=True` 优先启用上次选中的版本，成功后更新安装记录。
+- `enabled=False` 先撤销 Handler，再保存关闭状态。保留版本选择、安装副本和包数据。
 - 包不存在、依赖关系不允许撤销或 Handler 登记失败时返回失败 Report；失败不伪造新的状态。
 
 ### 5.9 生效包快照
@@ -246,7 +247,7 @@ Registry 尚未绑定时返回 False；就绪后直接委托其 Runtime 的同�
 - 门面锁用于初始化、卸载和停机。安装、启动、重载直接委托 Core，等待依赖时不占门面锁。
 - Core 报告登记包操作及目标依赖，重复操作返回忙碌；实际文件提交和发现共用短期报告锁。包退出通知在门面锁外。
 - 一个 EventBus 只能绑定一个 Registry；同一进程可以有多个独立 EventBus。
-- 安装目录不提供跨进程锁，多 AgentServer 部署需外部串行化。
+- 应用准备安装目录时用文件锁串行化。直接启动 `agent_gateway.app_gateway` 的 Swarm 启动程序代 Gateway 持有共享使用锁。最后一个持锁进程退出后才允许更新内置插件。
 - agent-core 的 `begin_calls/end_calls` 已接入：每次 handler 调用（`_tracked_handler`）与嵌套的 state/store ops 调用都成对计数（`try/finally`），宿主 session.start 同样成对保护；在途期间禁用/卸载返回 `EXTENSION_PACKAGE_BUSY`（包状态不变、可重试）。
 
 ## 8. 验证索引

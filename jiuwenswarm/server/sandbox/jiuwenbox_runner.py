@@ -35,6 +35,27 @@ from jiuwenswarm.common.config import JIUWENBOX_API_TOKEN_ENV
 
 logger = logging.getLogger(__name__)
 
+
+def _audit_delete_sandbox(*, success: bool, message: str) -> None:
+    """Record the sandbox teardown that follows SIGTERM. Never raises.
+
+    UID is ``system`` because this path has no user request. The log stays
+    here, next to the wait for the sidecar lifespan, and not on the
+    ``terminate`` call itself. A SIGKILL after the grace period is not logged.
+    """
+    try:
+        from jiuwenswarm.telemetry.audit import audit_claw_log
+
+        audit_claw_log(
+            submdl="sandbox",
+            proc="delete_sandbox",
+            success=success,
+            uid="system",
+            message=message,
+        )
+    except Exception:  # noqa: BLE001
+        logger.warning("[JiuwenBoxRunner] delete_sandbox audit skipped", exc_info=True)
+
 # Linux ``prctl`` PR_SET_PDEATHSIG 选项常量 (来自 ``<linux/prctl.h>``);
 # 模块级常量, 避免在 ``_try_set_pdeathsig`` 函数内出现 UPPER_CASE 局部变量。
 _PR_SET_PDEATHSIG = 1
@@ -542,17 +563,28 @@ class JiuwenBoxRunner:
     async def stop(self) -> None:
         """优雅停止由本 runner 启动的子进程."""
         async with self._lock:
-            await self._stop_no_lock()
+            # 用户/生命周期主动 stop 才记 delete_sandbox；ensure_running 重启不算。
+            await self._stop_no_lock(audit_delete=True)
 
-    async def _stop_no_lock(self) -> None:
+    async def _stop_no_lock(self, *, audit_delete: bool = False) -> None:
         """``stop()`` 的去锁版本; 调用方必须已经持有 ``self._lock``.
 
         被 ``ensure_running`` 复用: 监测到 policy_path 变更, 需要重启子进程以让
-        新的 ``JIUWENBOX_POLICY_PATH`` 生效。
+        新的 ``JIUWENBOX_POLICY_PATH`` 生效。维护性重启勿传 ``audit_delete``。
         """
         proc = self._process
         if proc is not None and proc.returncode is None and self._owns_process:
-            await self._stop_owned_process(proc)
+            await self._stop_owned_process(proc, audit_delete=audit_delete)
+        elif (
+            proc is not None
+            and proc.returncode is not None
+            and self._owns_process
+        ):
+            # 子进程已经退出，lifespan 里的沙箱删除没有跑成。
+            if audit_delete:
+                _audit_delete_sandbox(
+                    success=False, message="jiuwenbox sidecar already exited",
+                )
         for task in (self._stdout_pump_task, self._stderr_pump_task):
             if task is not None and not task.done():
                 task.cancel()
@@ -565,18 +597,28 @@ class JiuwenBoxRunner:
         self._spawned_policy_path = None
         self._spawned_api_token = None
 
-    async def _stop_owned_process(self, proc: asyncio.subprocess.Process) -> None:
+    async def _stop_owned_process(
+        self,
+        proc: asyncio.subprocess.Process,
+        *,
+        audit_delete: bool = False,
+    ) -> None:
         logger.info("[JiuwenBoxRunner] stopping subprocess pid=%s", proc.pid)
         try:
             if sys.platform == "win32":
                 try:
                     proc.send_signal(signal.CTRL_BREAK_EVENT)
-                except OSError:
+                except (OSError, AttributeError):
                     # A service started without a console cannot send console events.
+                    # AttributeError covers test doubles without send_signal.
                     proc.terminate()
             else:
                 proc.terminate()
         except ProcessLookupError:
+            if audit_delete:
+                _audit_delete_sandbox(
+                    success=False, message="jiuwenbox sidecar already exited",
+                )
             return
         # uvicorn 收到 SIGTERM 后会跑 FastAPI lifespan shutdown, 期间会调
         # ``SandboxManager.shutdown_all_sandboxes`` 给每个活的 sandbox 做
@@ -589,6 +631,7 @@ class JiuwenBoxRunner:
         try:
             await asyncio.wait_for(proc.wait(), timeout=60.0)
         except asyncio.TimeoutError:
+            # SIGKILL 打断 lifespan，删除结果打不出来。
             logger.warning(
                 "[JiuwenBoxRunner] terminate timeout (60s); killing pid=%s "
                 "(sandbox-daemon orphans may remain on host)",
@@ -599,3 +642,17 @@ class JiuwenBoxRunner:
                 await proc.wait()
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[JiuwenBoxRunner] kill failed: %s", exc)
+        else:
+            # SIGTERM 之后子进程 lifespan 会跑 shutdown_all_sandboxes。
+            # 正常退出记一次删除成功；非 0 表示删除没跑完。
+            if not audit_delete:
+                return
+            if proc.returncode == 0:
+                _audit_delete_sandbox(
+                    success=True, message="jiuwenbox sandboxes deleted",
+                )
+            else:
+                _audit_delete_sandbox(
+                    success=False,
+                    message=f"jiuwenbox exited {proc.returncode} during sandbox delete",
+                )
