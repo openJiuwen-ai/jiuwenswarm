@@ -1,5 +1,120 @@
 {
   "invalid": [
+    ["TextArea", { "rows": 0 }],
+    ["TextArea", { "rows": true }],
+    ["TextArea", { "rows": 1.5 }],
+    ["TextArea", { "autoSize": { "minRows": 3, "maxRows": 2 } }],
+    ["TextArea", { "autoSize": { "maxRows": 0 } }],
+    ["TextArea", { "autoSize": { "rows": 2 } }],
+    ["TextArea", { "autoSize": null }],
+    ["TextArea", { "placeholder": { "zh": "描述" } }],
+    ["TextArea", { "placeholder": { "en": "Missing" } }],
+    ["TextArea", { "value": 1 }],
+    ["TextArea", { "type": "password" }],
+    ["TextArea", { "showCount": {} }],
+    ["TextArea", { "allowClear": {} }],
+    ["TextArea", { "maxLength": -1 }],
+    ["TextArea", { "maxLength": 1.5 }],
+    ["TextArea", { "maxLength": true }],
+    ["TextArea", { "style": {} }],
+    ["TextArea", { "onChange": "handler" }],
+    ["Box", { "gap": -0.5 }],
+    ["Box", { "gap": true }],
+    ["Box", { "gap": "48" }],
+    ["Box", { "width": "10vw" }],
+    ["Box", { "height": 4097 }],
+    ["Box", { "width": "１００px" }],
+    ["Box", { "minHeight": "auto" }],
+    ["Box", { "minHeight": -1 }],
+    ["Box", { "maxWidth": "auto" }],
+    ["Box", { "maxWidth": "100.1%" }],
+    ["Box", { "marginInline": "4097px" }],
+    ["Box", { "marginInline": "calc(10%)" }],
+    ["Box", { "marginInline": false }],
+    ["Box", { "backgroundImage": "" }],
+    ["Box", { "backgroundImage": "javascript:alert(1)" }],
+    ["Box", { "backgroundImage": "data:image/svg+xml,x" }],
+    ["Box", { "backgroundImage": "file:///tmp/picture.svg" }],
+    ["Box", { "backgroundFit": "fill" }],
+    ["Box", { "visibleFrom": "xxl" }],
+    ["Box", { "visibleFrom": true }],
+    ["Box", { "style": { "maxHeight": -1 } }],
+    ["Box", { "style": { "maxHeight": 4097 } }],
+    ["Box", { "style": { "maxHeight": true } }],
+    ["Box", { "style": { "maxHeight": null } }],
+    ["Box", { "style": { "maxHeight": "180" } }],
+    ["Box", { "style": { "maxHeight": "-1px" } }],
+    ["Box", { "style": { "maxHeight": "４px" } }],
+    ["Box", { "style": { "maxHeight": "100.1%" } }],
+    ["Box", { "style": { "maxHeight": "4097px" } }],
+    ["Box", { "style": { "maxHeight": "auto" } }],
+    ["Box", { "style": { "maxHeight": "50vh" } }],
+    ["Box", { "style": { "maxHeight": "calc(100% - 1px)" } }],
+    ["Box", { "style": { "overflowX": false } }],
+    ["Box", { "style": { "overflowY": 1 } }],
+    ["Box", { "style": { "overflowY": "overlay" } }],
+    ["Box", { "style": { "overflowX": "inherit" } }],
+    ["Box", { "maxHeight": 180 }],
+    ["Box", { "overflowX": "auto" }],
+    ["Box", { "overflowY": "auto" }],
+    ["Box", { "style": null }],
+    ["Box", { "style": [] }],
+    ["Box", { "style": "overflow:auto" }],
+    ["Box", { "style": { "maxHeight": 180, "position": "fixed" } }],
+    ["Box", { "style": { "maxHeight": 180 }, "maxHeight": 200 }],
+    ["Box", { "style": { "width": "10vw" } }],
+    ["Box", { "style": { "width": -1 } }],
+    ["Box", { "style": { "height": 4097 } }],
+    ["Box", { "style": { "minWidth": "auto" } }],
+    ["Box", { "style": { "maxWidth": "100.1%" } }],
+    ["Box", { "style": { "minHeight": "auto" } }],
+    ["Box", { "style": { "marginInline": -1 } }],
+    ["Box", { "style": { "backgroundImage": "javascript:alert(1)" } }],
+    ["Box", { "style": { "backgroundImage": "data:image/svg+xml,x" } }],
+    ["Box", { "style": { "backgroundImage": "file:///tmp/picture.svg" } }],
+    ["Box", { "style": { "background": "url(https://example.test/bg.png)" } }],
+    ["Box", { "style": { "borderImage": "url(/image.svg)" } }],
+    ["Box", { "style": { "cursor": "url(/cursor.svg), pointer" } }],
+    ["Box", { "style": { "position": "absolute" } }],
+    ["Box", { "style": { "zIndex": 1 } }],
+    ["Box", { "style": { "inset": 0 } }],
+    ["Box", { "style": { "top": 0 } }],
+    ["Box", { "style": { "transform": "translateY(-100%)" } }],
+    ["Box", { "style": { "width": {} } }],
+    ["Box", { "style": { "padding": false } }],
+    ["Box", { "style": { "overflow": "overlay" } }],
+    ["Box", { "style": { "opacity": 2 } }],
+    ["Box", { "style": { "visibleFrom": "md" } }],
+    ["Box", { "style": { "onClick": "callback" } }],
+    ["Box", { "width": "bad", "style": { "width": 300 } }],
+    ["Box", { "backgroundImage": "file:///a", "style": { "backgroundImage": "/ok" } }],
+    ["Popover", { "content": null }],
+    ["Popover", { "content": { "zh": "Missing" } }],
+    ["Popover", { "title": { "en": "Only" } }],
+    ["Popover", { "open": 1 }],
+    ["Popover", { "defaultOpen": "true" }],
+    ["Popover", { "placement": "center" }],
+    ["Popover", { "trigger": ["focus", "bad"] }],
+    ["Popover", { "arrow": { "foo": true } }],
+    ["Popover", { "onOpenChange": "callback" }],
+    ["Popover", { "style": {} }],
+    ["Popover", { "destroyOnHidden": "false" }],
+    ["Popover", { "autoAdjustOverflow": 1 }],
+    ["Modal", { "open": 1 }],
+    ["Modal", { "title": { "zh": "提示" } }],
+    ["Modal", { "title": null }],
+    ["Modal", { "children": "body" }],
+    ["Modal", { "footer": "button" }],
+    ["Modal", { "okText": { "en": "Save" } }],
+    ["Modal", { "mask": { "closable": "false" } }],
+    ["Modal", { "maskClosable": true }],
+    ["Modal", { "okButtonProps": { "onClick": "bad" } }],
+    ["Modal", { "cancelButtonProps": { "href": "/url" } }],
+    ["Modal", { "width": { "bad": 300 } }],
+    ["Modal", { "confirmLoading": 1 }],
+    ["Modal", { "onCancel": "close" }],
+    ["Modal", { "destroyOnHidden": "true" }],
+    ["Modal", { "loading": true }],
     ["Checkbox", {"label": null}],
     ["Checkbox", {"label": {"zh": "选项"}}],
     ["Checkbox", {"label": "Option", "checked": 1}],
@@ -162,14 +277,7 @@
         "padding": "xl"
       }
     ],
-    [
-      "Box",
-      {
-        "style": {
-          "color": "red"
-        }
-      }
-    ],
+    ["Box", { "style": { "color": false } }],
     [
       "Text",
       {
@@ -182,13 +290,8 @@
         "value": 1
       }
     ],
-    [
-      "Input",
-      {
-        "maxLength": 1,
-        "defaultValue": "long"
-      }
-    ],
+    ["Input", { "maxLength": -1 }],
+    ["Input", { "maxLength": 1.5 }],
     [
       "Input",
       {
@@ -761,6 +864,190 @@
     ]
   ],
   "valid": [
+    ["Input", { "maxLength": 1, "defaultValue": "long" }],
+    ["Input", { "maxLength": 0, "value": "😀" }],
+    ["TextArea", { "maxLength": 1, "value": "😀" }],
+    ["TextArea", { "maxLength": 2, "defaultValue": "a\nb" }],
+    ["TextArea", {}],
+    ["TextArea", { "autoSize": true }],
+    ["TextArea", { "maxLength": 0, "value": "" }],
+    ["TextArea", { "autoSize": {} }],
+    ["TextArea", { "autoSize": { "minRows": 1 } }],
+    ["TextArea", { "autoSize": { "maxRows": 3 } }],
+    [
+      "TextArea",
+      {
+        "rows": 3,
+        "autoSize": { "minRows": 2, "maxRows": 5 },
+        "placeholder": { "zh": "描述", "en": "Description" },
+        "allowClear": true,
+        "showCount": false,
+        "defaultValue": "a\n😀",
+        "maxLength": 4
+      }
+    ],
+    [
+      "Box",
+      {
+        "gap": 0,
+        "width": 0,
+        "height": "0px",
+        "minHeight": 0,
+        "maxWidth": 0,
+        "marginInline": 0,
+        "wrap": false,
+        "style": { "maxHeight": "0%" }
+      }
+    ],
+    [
+      "Box",
+      {
+        "gap": 12.5,
+        "width": "100%",
+        "height": "auto",
+        "marginInline": "auto",
+        "maxWidth": 1200,
+        "minHeight": "100%",
+        "visibleFrom": "md"
+      }
+    ],
+    [
+      "Box",
+      {
+        "width": "auto",
+        "height": "4096px",
+        "backgroundImage": "/bg/banner.svg",
+        "backgroundFit": "cover",
+        "visibleFrom": "sm"
+      }
+    ],
+    [
+      "Box",
+      {
+        "backgroundImage": "https://example.test/card.png",
+        "backgroundFit": "contain",
+        "visibleFrom": "lg",
+        "marginInline": "12.5px"
+      }
+    ],
+    ["Box", { "width": 4096, "height": 0.25, "minHeight": "12.5%", "maxWidth": "10px", "marginInline": "100%" }],
+    ["Box", { "style": { "maxHeight": 0 } }],
+    ["Box", { "style": { "maxHeight": 4096 } }],
+    ["Box", { "style": { "maxHeight": "0px" } }],
+    ["Box", { "style": { "maxHeight": "180.5px" } }],
+    ["Box", { "style": { "maxHeight": "99.5%" } }],
+    ["Box", { "style": { "maxHeight": "100%" } }],
+    ["Box", { "style": { "overflowX": "visible", "overflowY": "visible" } }],
+    ["Box", { "style": { "overflowX": "scroll", "overflowY": "scroll" } }],
+    ["Box", { "style": { "overflowX": "hidden", "overflowY": "hidden" } }],
+    ["Box", { "style": { "overflowX": "auto", "overflowY": "auto" } }],
+    ["Box", { "style": { "overflowX": "clip", "overflowY": "clip" } }],
+    ["Box", { "direction": "column", "style": { "maxHeight": 180, "overflowX": "hidden", "overflowY": "auto" } }],
+    ["Box", { "style": {} }],
+    ["Box", { "style": { "overflowY": "auto" } }],
+    ["Box", { "width": "100%", "padding": "sm", "style": { "maxHeight": 100, "overflowX": "hidden" } }],
+    [
+      "Box",
+      {
+        "style": {
+          "width": "100%",
+          "height": "auto",
+          "minHeight": 32,
+          "maxHeight": "100%",
+          "minWidth": "0px",
+          "maxWidth": 4096,
+          "marginInline": "auto",
+          "padding": "sm"
+        }
+      }
+    ],
+    [
+      "Box",
+      {
+        "style": {
+          "display": "flex",
+          "flexDirection": "column",
+          "flexWrap": "wrap",
+          "gap": "sm",
+          "justifyContent": "space-between",
+          "alignItems": "center",
+          "flex": 1
+        }
+      }
+    ],
+    [
+      "Box",
+      {
+        "style": {
+          "backgroundImage": "/assets/banner.svg",
+          "backgroundSize": "contain",
+          "backgroundPosition": "center",
+          "backgroundRepeat": "no-repeat"
+        }
+      }
+    ],
+    [
+      "Box",
+      {
+        "style": {
+          "display": "grid",
+          "gridTemplateColumns": "1fr 2fr",
+          "rowGap": 8,
+          "columnGap": 16,
+          "padding": "8px 12px",
+          "marginBottom": 16,
+          "overflow": "auto"
+        }
+      }
+    ],
+    [
+      "Box",
+      {
+        "style": {
+          "color": "#444",
+          "backgroundColor": "white",
+          "border": "1px solid #ddd",
+          "borderRadius": 8,
+          "boxShadow": "0 1px 4px #ddd",
+          "opacity": 0.75
+        }
+      }
+    ],
+    [
+      "Box",
+      {
+        "style": {
+          "fontFamily": "sans-serif",
+          "fontSize": 14,
+          "fontWeight": 500,
+          "lineHeight": 1.5,
+          "textAlign": "center",
+          "whiteSpace": "pre-wrap",
+          "cursor": "pointer"
+        }
+      }
+    ],
+    ["Box", { "width": 400, "style": { "width": 300 } }],
+    ["Popover", {}],
+    ["Popover", { "title": { "zh": "提示", "en": "Title" }, "content": "Plain" }],
+    [
+      "Popover",
+      { "content": { "zh": "正文", "en": "Body" }, "trigger": "click", "placement": "rightBottom", "open": false }
+    ],
+    [
+      "Popover",
+      { "content": [], "trigger": ["focus", "hover"], "arrow": { "pointAtCenter": true }, "defaultOpen": true }
+    ],
+    ["Popover", { "trigger": "contextMenu", "autoAdjustOverflow": false, "arrow": false, "destroyOnHidden": true }],
+    ["Modal", {}],
+    ["Modal", { "footer": null }],
+    ["Modal", { "footer": [] }],
+    ["Modal", { "width": { "xs": "90%", "lg": 640 }, "centered": true, "destroyOnHidden": true }],
+    ["Modal", { "okText": { "zh": "保存", "en": "Save" }, "cancelText": "Back", "confirmLoading": true }],
+    ["Modal", { "keyboard": false, "closable": false, "mask": { "enabled": true, "closable": false, "blur": true } }],
+    ["Modal", { "okButtonProps": { "loading": { "delay": 5 } }, "cancelButtonProps": { "disabled": true } }],
+    ["Modal", { "open": false, "title": "" }],
+    ["Modal", { "open": true, "title": { "zh": "提示", "en": "Notice" } }],
     ["Checkbox", {}],
     ["Checkbox", {"checked": true}],
     ["Checkbox", {"label": "Option"}],

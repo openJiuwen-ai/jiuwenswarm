@@ -1,17 +1,17 @@
 # WebUI 组件目录与渲染适配
 
 建档日期：2026-10-30。最近修订：2026-12-16。关联契约：[S_01 组件规则](../specs/S_01_components.md)。
-Props 统一规范建设：新增扩展 V2 的 [S_17 Props 权威规约](../../../../../../../../extensions_v2/docs/specs/S_17_webui-component-props.md)，作为插件侧、后端和前端共同遵循的属性定义；
-本次核对完整字段、嵌套结构、事件、默认值和功能影响，并将后续变更顺序写入仓库规则。
-实施及验证记录在本文件维护；属性清单只在 S_17 维护，现有规则代码继续负责执行，尚无自动生成链路。
-本文件说明组件目录、属性校验器与渲染适配器的职责；整体运行时与页面渲染见
-[F_08 前端渲染](../../../../../../../../extensions_v2/docs/features/F_08_frontend-render.md)。
+
+本文说明组件目录、属性校验器与渲染适配器如何协作，以及各项设计取舍的验证依据。
+插件可用的属性、默认值和事件见 [S_17 组件属性规约](../../../../../../../../extensions_v2/docs/specs/S_17_webui-component-props.md)。
+页面挂载和实例生命周期见 [F_08 前端渲染](../../../../../../../../extensions_v2/docs/features/F_08_frontend-render.md)。
 
 ## 背景与范围
 
-组件目录集中描述组件属性、事件数据和槽位规则，供校验器及其他消费者查询。
-目录包含 27 个组件（包括 `Avatar`、`FileTree`、`FilePreview`、`Dropdown`、`Icon`、`Form`、`Form.Item`、`MediaSurface`、`FileImport` 与 `ApplicationSurface`），并登记应用范围的 `application.entry`、`application.sidebar.footer`、`application.menu`、`application.menu.main`、`application.background`、`application.splash`、`application.appearance`、`application.presentation`、`task.function` 与 `task.function.main`，其余 9 个位置默认使用会话范围，设置槽位也允许显式应用范围。登记组件或槽位只表示可查询其规则，
-实际显示仍取决于渲染器注册和页面挂载。
+[组件目录](../../catalog/componentCatalog.ts) 定义插件可以声明的组件、属性和事件。
+[槽位目录](../../../../../../../../resources/extensions_v2/webui/slots.json) 定义组件可以出现的位置、作用范围和根节点限制。
+例如，`application.entry` 属于整个应用，`conversation.input.below` 随会话切换。
+组件能否显示还取决于宿主是否注册对应的渲染适配器并挂载目标槽位。
 
 ## 方案与取舍
 
@@ -31,15 +31,16 @@ flowchart LR
 验证规则对应的数据，返回错误字符串或 `null`，不发送网络请求，也不修改渲染树。
 例如 Input 的 `ui.change` 数据必须同时携带字符串 `value` 和布尔值 `isComposing`。
 
-组件 `validate` 在属性类型及必填校验通过后检查跨字段约束；`prepare` 在合法属性上补充默认值。
-两者与单项值校验职责分离，消费者需要按此顺序调用。
+前端先以目录默认值初始化属性，再校验并写入插件显式提供的值。必填字段检查通过后，
+组件的 `validate` 检查跨字段约束，`prepare` 对合法属性执行组件特有的转换。
 节点事件通过目录中的 `events` 规则校验，适配器通过 `emit(event, data)` 触发当前节点声明的动作。
 
 ## 模块职责
 
 | 模块 | 职责 |
 | --- | --- |
-| `catalog/components/` | 非文件组件的属性、事件规则与共享函数 |
+| [共享组件定义](../../../../../../../../resources/extensions_v2/webui/components/) | 页内插件和 AgentServer 共用的属性、事件、默认值及子节点许可 |
+| `catalog/components/` | 加载共享定义，执行跨字段校验，维护其余组件的前端规则 |
 | `catalog/componentCatalog.ts` | 组装组件目录 |
 | `catalog/slots.ts` | 声明槽位规则与根组件约束 |
 | `catalog/types.ts` | 规则类型、目录构建与一致性检查 |
@@ -197,15 +198,22 @@ PDF 复用旧文件预览的原生 iframe 方式，不设置 sandbox，但只允
 检查只收集前 5 字节，收到足够数据即取消读取，避免服务端忽略 Range 时下载整份文件；切换文件时中止检查。
 后端也检查 PDF 文件头并沿用受管快照签发。文件头检查不保证 PDF 结构完整，最终展示仍取决于浏览器内建查看器。
 
-Input 使用 Ant Design Input 管理本地编辑值，优先从 value、defaultValue 初始化。
-已声明的 `ui.change` 发送 `{value, isComposing}`；未绑定事件时仍可编辑。
-组合输入结束时发送一次 `isComposing=false` 的提交值，随后浏览器重复的同值提交不再派发。
-disabled、readOnly 和断连状态阻止编辑派发；合法 replace 重置草稿，非法更新保留当前输入。
-清空按钮通过同一个 change 事件发送空字符串，不额外产生 clear 事件。
-声明 `ui.press_enter` 后，Enter 使用当前编辑值发送 `{value}`，不要求同时绑定 change。
-组合输入中、原生 isComposing 标志为 true 或 keyCode 为 229 时忽略 Enter，避免确认候选词时误提交。
-disabled、readOnly 和断连时也不提交；空值与回执尚未完成时的再次提交沿用普通派发规则。
-声明 `ui.click` 后，点击输入框发送当前编辑值 `{value}`；只读输入仍允许点击，disabled 或断连时不派发。
+Input 和 TextArea 共用[输入草稿与事件处理](../../renderer/adapters/webuiInput/useTextInput.ts)，避免两个输入框在重绘、清空或确认候选词时产生不同的结果。
+[TextArea 适配器](../../renderer/adapters/webuiTextArea/WebUITextArea.tsx) 将行数和自动高度交给 Ant Design，浏览器负责换行、粘贴和选区。
+Web Client 和 AgentServer 从同一份 [TextArea 定义](../../../../../../../../resources/extensions_v2/webui/components/textarea.json) 读取属性和事件规则。
+
+Ant Design 6.7.1 的多行输入框在组合输入结束时依次调用 `onChange` 和 `onCompositionEnd`。
+适配器在后一个回调中发送最终文本，并忽略浏览器紧接着提交的相同值。这样插件只收到一次组合结束通知。
+确认候选词时不派发回车事件。可编辑的 TextArea 保留原生换行，插件通过 `ui.change` 取得换行后的全文。
+
+Ant Design 的只读输入框仍能接收焦点和回车。页内插件与 AgentServer 插件可独立绑定 `ui.press_enter`，
+由插件决定如何使用当前值。只读状态继续阻止编辑和 `ui.change`，回车不会更改输入内容。
+
+插件可能收紧输入上限，已有文本仍需完整显示，以便用户逐步删减。Input 和 TextArea 将 `maxLength` 原样传给 Ant Design。
+前端和 AgentServer 在文本仍超过新上限时继续传递当前值，插件在保存时决定是否接受。
+
+独立输入框在本地保留编辑值。插件需要在组件重建后恢复草稿时，使用 `value` 回填内容。
+清空、只读、禁用和断连情况下的事件规则见 [S_01](../specs/S_01_components.md#接口与不变量)。
 
 Switch 使用 Ant Design Switch 管理本地开关状态，按 checked、defaultChecked、false 的顺序初始化。
 切换时为已绑定的 `ui.change` 发送 `{checked}`；未绑定事件时仍可本地切换。
@@ -237,7 +245,7 @@ Dropdown 使用 Ant Design Dropdown 渲染触发区与菜单，触发区由子�
 点击或键盘展开由组件本地管理，不派发事件；菜单项选中时为已绑定的 `ui.select` 发送 `{key}`，
 禁用项与断连时不派发。`danger` 菜单项由库渲染告警样式，`placement` 控制弹出方向。
 
-插件不能提供 style 或 className。宿主可通过 `WebUIStyleOverrides` 按组件注入外观，
+插件只能声明组件白名单内的样式，不能传入 `className`。宿主可通过 `WebUIStyleOverrides` 按组件注入外观，
 宿主样式优先；Box 与 Button 还可使用原生元素承接宿主布局和按钮样式。
 适配器保留库组件的属性和交互语义，不复制整套控件实现。
 
@@ -246,7 +254,120 @@ Dropdown 使用 Ant Design Dropdown 渲染触发区与菜单，触发区由子�
 缺失的 token 使用库默认值。语言设置决定库内置文案，主题与语言配置只作用于 WebUI 子树。
 主题初始化保持 Provider 子树挂载，不释放已有实例或重复上报 ready。
 
+## 容器尺寸与滚动范围
+
+Box 是插件协议中的布局容器。[适配器](../../renderer/adapters/webuiBox/WebUIBox.tsx) 将排列和间距映射到 Ant Design Flex，
+将尺寸与溢出属性写入容器样式。插件可以只让长列表滚动，将创建按钮留在列表外。Popover 负责定位气泡，列表高度由插件根据页面布局决定。
+
+页内插件和 AgentServer 插件的页面都由浏览器渲染。两端读取[同一份 Box 定义](../../../../../../../../resources/extensions_v2/webui/components/box.json)，
+避免同一布局在一个入口可用、在另一个入口被拒绝。两端分别校验尺寸和图片地址，AgentServer 只下发插件提供的属性。
+浏览器补入默认值并加载背景图，图片地址必须能从浏览器访问。
+
+**样式优先级与旧写法的日落条件**
+
+已发布的插件依赖顶层属性，例如登录页用 `width` 限制卡片宽度，用 `backgroundImage` 指定背景。
+插件可以逐项迁移到 `props.style`，未迁移的字段继续生效。两端按同一份白名单校验样式。
+背景图仍交给资源适配器加载。定位、层级和任意资源样式不在开放范围内。
+
+宿主样式优先于插件样式，插件样式优先于旧顶层属性。Ant Design Flex 会将数字间距和伸缩值写入内联样式，
+因此适配器在已有同名样式时省略对应的 Flex 参数。断点隐藏仍由 `visibleFrom` 管理，以保持显示和交互状态一致。
+
+在保留挂载的页面同时设置 `padding` 和 `paddingLeft` 后，单独移除 `paddingLeft` 可能清空左侧内边距。
+相同操作在 React 原生元素和 Ant Design Flex 上均可复现。插件应统一使用简写或分项属性，宿主不在渲染后重写样式。
+
+只有在各宿主支持等效写法、市场插件完成迁移且仍受支持的已安装版本不再依赖旧字段后，才考虑移除对应顶层样式属性。当前未设下线日期。
+
+## 气泡触发区与正文交互
+
+Ant Design 需要在同一元素上监听事件并测量位置。[Popover 适配器](../../renderer/adapters/webuiPopover/WebUIPopover.tsx)
+用一个容器包裹触发区内的按钮、图标或文字。正文通过[共享定义](../../../../../../../../resources/extensions_v2/webui/components/popover.json)
+的 `nodes` 分支复用组件树校验和事件定位。触发方式数组只包含枚举值，不参与节点遍历。
+
+适配器将 `open` 和 `defaultOpen` 直接传给 Ant Design。若宿主用旧的本地展开值补齐 `open`，
+插件关闭气泡后再省略该属性，保留挂载的气泡就会意外重开。
+侧栏收到新内容时会重建组件，插件若要在展开时刷新列表并保持气泡可见，
+需要在重绘时传入 `open`。选择操作后是否关闭气泡、是否打开编辑窗，也由插件决定。
+
+父内容停用或断连时，`disabled` 暂时隐藏气泡，Ant Design 仍可能因点击或延迟悬停而改变展开状态。
+非受控时，适配器继续根据 `onOpenChange` 更新正文的交互状态，避免恢复后气泡可见但按钮无法操作。
+统一渲染器在停用或断连期间释放事件绑定，插件不会收到这段时间的开关通知。
+适配器使用 `fresh` 让缓存的正文及时获得交互状态，进入受控模式后清除非受控时的记录。
+
+## 弹窗与自定义底栏
+
+### 显隐与编辑状态
+
+用户在编辑时点击关闭，插件可能需要保留草稿，询问是否放弃修改。因此，插件通过 `open` 控制显隐，
+[Modal 适配器](../../renderer/adapters/webuiModal/WebUIModal.tsx) 只把用户的操作通知插件。
+保存失败时，插件可以保持弹窗打开并显示错误。需要二次确认时，插件可同时显示编辑窗和确认窗。
+
+例如，编辑数据空间时，插件分别为名称 Input 和描述 TextArea 绑定 `ui.change`。
+插件收到 `isComposing=false` 时记录完整字段值，点击保存时读取同一份草稿。
+这样普通底栏按钮无需知道字段结构，页内插件和 AgentServer 也不依赖仅支持单行输入的 Form.Item。
+
+槽位重绘可能重建整个编辑窗。插件在重绘时用 `value` 回填最新内容。
+这能恢复字段值，不能保证恢复光标和滚动位置。弹窗自身的 `destroyOnHidden` 只控制隐藏后的内容销毁。
+
+### 底栏按钮的事件归属
+
+默认底栏由 Ant Design 提供，弹窗接收确定和取消请求。自定义底栏中的按钮可以表示“上一步”“保存草稿”等不同操作，
+每个按钮绑定自己的事件。宿主按按钮的实际位置派发，避免一次点击同时触发按钮和弹窗两个处理器。
+
+Web Client 和 AgentServer 共用 [Modal 组件定义](../../../../../../../../resources/extensions_v2/webui/components/modal.json)。
+其中 `footer` 允许组件数组。前端把数组中的节点归入 `contentGroups.footer`，交给已有的组件渲染器。
+AgentServer 按同一份规则校验节点和定位事件来源。正文和底栏即使都包含一个保存按钮，也能通过各自的节点路径区分。
+底栏的可选形式和事件约定见 S_17 第 4.28 节。
+
+### 应用入口页的浮层
+
+[应用入口页](../../react/WebUIEntryHost.tsx) 使用原生对话框隔离工作台。浏览器会阻止用户操作对话框外的内容，
+包括 Ant Design 默认挂到 `document.body` 的下拉菜单和弹窗。入口宿主通过 `getPopupContainer` 将浮层挂到当前对话框内，
+使用户可以操作浮层，同时保持工作台不可交互。其他槽位的挂载容器不变。
+
+入口页会拦截键盘事件，因此 Ant Design 在 `window` 上注册的监听器收不到 Esc。
+入口页中的弹窗需要提供可点击的退出方式。交互边界见 [S_01](../specs/S_01_components.md)。
+
 ## 验证入口
+
+### 列表、气泡与多行编辑
+
+Chrome 159 分别加载页内插件和通过测试通道连接的 Python `WebUIRuntime`。两条路径使用相同的侧栏、组件声明和模拟数据。
+自动化测试通过共享用例检查两端对属性与事件的接受范围，并分别验证前端交互和服务端事件定位。
+
+| 场景 | 验证结果 |
+| --- | --- |
+| 容器布局 | 两端都按插件样式覆盖顶层的宽度、间距和背景图。只请求生效的背景图。设置 `display: flex` 后，容器仍随视口宽度跨过断点而隐藏和恢复。 |
+| 长列表 | 在限高 180px 的列表中滚动到第 20 行后，创建按钮仍可点击，末行菜单也能打开对应的编辑窗。 |
+| 气泡与菜单 | 点击入口可展开并刷新列表，点击外部可关闭。编辑和删除各自只触发一次菜单选择，未触发空间切换。 |
+| 气泡受控切换 | Chrome 159 组件验证和 React 回归测试均确认，点击展开、传入 `open: false` 再省略 `open` 后气泡保持关闭。父内容停用或断连时，保留的正文按钮不派发事件。 |
+| 气泡恢复交互 | 在 Chrome 159 中通过测试通道模拟断连或父内容停用，点击或悬停入口均未向插件派发事件。恢复后，已展开的气泡内点击一次按钮只派发一次操作。 |
+| 编辑与保存 | 编辑窗回填多行内容。保存并重绘后，连续空行和末尾换行得到保留，清空后保存得到空字符串。 |
+| 调低输入上限 | 在弹窗中将上限从 600 调至 500 后，两个输入框都保留了原有的 600 字。删除一个字后插件收到 599 字，只读框按回车仍上报 600 字。 |
+| 中文输入 | 浏览器模拟组合输入时，确认候选词未触发回车事件，组合结束只上报一次最终值。 |
+| 只读输入 | 单行和多行输入框都能点击。回车只通知已绑定的插件，原有文本和换行保持不变，输入字符未产生修改事件。 |
+
+**已知限制**
+
+- 保留挂载的页面中，插件若在内层 Dropdown 展开时直接隐藏气泡，菜单可能仍然可见，点击不会派发业务事件。
+  设置 `destroyOnHidden` 可在隐藏动画结束后销毁正文和菜单，同时清除正文组件的本地状态。
+- 输入框的 `maxLength` 按 UTF-16 码元计数，事件文本受 UTF-8 字节上限约束。超出协议上限时，输入框仍可显示新内容，
+  插件收到的最后一次有效编辑值可能仍是旧值。普通保存按钮不会重新读取输入框。
+- 验证使用模拟业务数据和浏览器组合输入事件，未覆盖系统输入法、真实 Gateway 转发或 DataSwarm 持久化。
+
+### 弹窗、底栏与应用入口
+
+| 验证场景 | 观察结果 |
+| --- | --- |
+| 普通页面的确认与取消 | 插件可在确认后保持弹窗打开或关闭。取消按钮、关闭按钮、遮罩和 Esc 均可发出取消请求。 |
+| 编辑与二次确认 | 继续编辑时保留插件回填的草稿，放弃修改后恢复原值。模拟保存失败后可原地重试。 |
+| 自定义底栏 | 每次点击只触发对应按钮的操作，正文和底栏的事件来源可区分。 |
+| 显示与生命周期 | 按钮文字随界面语言切换。断连时弹窗隐藏，重绘或隐藏不会额外发出取消请求。 |
+| 应用入口页 | Select、TreeSelect、Dropdown 的选项可点击，Modal 可点击确认和关闭。入口可清空和重新打开，工作台快捷键保持隔离。 |
+
+浏览器验证使用 Chrome 159。编辑流程使用临时页内插件和经测试通道连接的 Python `WebUIRuntime`，
+入口页使用模拟 WebSocket。验证未覆盖真实登录服务、Gateway 转发和持久化写入。
+
+自动化回归覆盖默认底栏与自定义底栏、正文和底栏的节点定位、非法子节点拒绝以及重绘时的内容保留。
 
 ### 2026-11-03 组件接口修复
 

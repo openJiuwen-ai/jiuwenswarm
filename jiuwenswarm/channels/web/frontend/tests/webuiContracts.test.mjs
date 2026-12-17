@@ -24,10 +24,44 @@ function checkProps(name, input = {}) {
 }
 
 test('catalog contains the supported components', () => {
-  assert.deepEqual(componentCatalog.listComponents().map((rule) => rule.name).sort(), [
-    'ApplicationSurface', 'Avatar', 'Box', 'Button', 'Card', 'Checkbox', 'Divider', 'Dropdown', 'Empty', 'FileImport', 'FilePreview', 'FileTree', 'Form', 'Form.Item', 'Icon',
-    'Iframe', 'Image', 'Input', 'MediaSurface', 'Panel', 'Select', 'Slider', 'Switch', 'Tabs', 'Tag', 'Text', 'TreeSelect',
-  ].sort());
+  assert.deepEqual(
+    componentCatalog
+      .listComponents()
+      .map((rule) => rule.name)
+      .sort(),
+    [
+      'ApplicationSurface',
+      'Avatar',
+      'Box',
+      'Button',
+      'Card',
+      'Checkbox',
+      'Divider',
+      'Dropdown',
+      'Empty',
+      'FileImport',
+      'FilePreview',
+      'FileTree',
+      'Form',
+      'Form.Item',
+      'Icon',
+      'Iframe',
+      'Image',
+      'Input',
+      'MediaSurface',
+      'Modal',
+      'Panel',
+      'Popover',
+      'Select',
+      'Slider',
+      'Switch',
+      'Tabs',
+      'Tag',
+      'Text',
+      'TextArea',
+      'TreeSelect',
+    ].sort(),
+  );
   assert.deepEqual(componentCatalog.getSlot('application.entry'), {
     id: 'application.entry',
     display: 'single',
@@ -126,7 +160,12 @@ test('Icon keeps its leaf contract and rejects blank accessible labels', () => {
 
 test('Box keeps source layout defaults and supports column direction', () => {
   assert.deepEqual(checkProps('Box').value, {
-    direction: 'row', gap: 'md', align: 'stretch', justify: 'start', wrap: false,
+    direction: 'row',
+    gap: 'md',
+    align: 'stretch',
+    justify: 'start',
+    wrap: false,
+    backgroundFit: 'cover',
   });
   assert.equal(checkProps('Box', { direction: 'column', gap: 'none', flex: 2 }).error, undefined);
   assert.equal(componentCatalog.getComponent('Box').allowChildren, true);
@@ -150,6 +189,7 @@ for (const [index, [name, props]] of valid.entries()) {
 }
 
 test('preparation preserves explicit false and empty values and uses source defaults', () => {
+  assert.deepEqual(checkProps('TextArea').value, {});
   assert.equal(checkProps('Switch', { checked: false, defaultChecked: true }).value.checked, false);
   assert.deepEqual(checkProps('TreeSelect', { treeData: [], multiple: true, value: [] }).value.value, []);
   assert.equal(checkProps('Select', { options: [], mode: 'tags' }).value.showSearch, true);
@@ -191,7 +231,16 @@ for (const [name, event, validData, invalidData] of eventCases) {
 }
 
 test('component event sets retain the source restrictions', () => {
-  assert.deepEqual(WEBUI_COMPONENT_EVENTS, ['ui.click', 'ui.change', 'ui.press_enter', 'ui.search', 'ui.clear', 'ui.select']);
+  assert.deepEqual(WEBUI_COMPONENT_EVENTS, [
+    'ui.click',
+    'ui.change',
+    'ui.press_enter',
+    'ui.search',
+    'ui.clear',
+    'ui.select',
+    'ui.ok',
+    'ui.cancel',
+  ]);
   assert.deepEqual(Object.keys(componentCatalog.getComponent('Select').events), ['ui.change', 'ui.select', 'ui.search', 'ui.clear']);
   assert.equal(componentCatalog.getComponent('Input').events['ui.clear'], undefined);
   assert.equal(componentCatalog.getComponent('Iframe').events, undefined);

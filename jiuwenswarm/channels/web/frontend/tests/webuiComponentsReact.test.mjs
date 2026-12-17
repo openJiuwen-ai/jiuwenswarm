@@ -1729,6 +1729,316 @@ test('WebUIHost inherits the slot session and applies the requested layout', asy
   }
 });
 
+function popoverTree(props = {}) {
+  return {
+    component: 'Popover',
+    props: {
+      trigger: 'click',
+      content: [{ component: 'Button', props: { value: 'Choose' }, events: { 'ui.click': { id: 'choose' } } }],
+      ...props,
+    },
+    children: [{ component: 'Button', props: { value: 'Menu' } }],
+    events: { 'ui.change': { id: 'toggle' } },
+  };
+}
+
+test('Popover requests controlled changes and releases hidden content bindings', async () => {
+  const app = await setup(popoverTree({ open: false, defaultOpen: true }));
+  const trigger = () => app.container.querySelector('[data-testid="webui-popover-trigger"] button');
+  const child = () => document.querySelector('.ant-popover button');
+  try {
+    await click(trigger());
+    assert.equal(child(), null);
+    await app.replace(popoverTree({ open: true }));
+    await click(child());
+    await click(trigger());
+    const retained = child();
+    await app.activity(false);
+    await click(retained);
+    assert.deepEqual(
+      app.business().map(({ event, payload }) => [event, payload.node_key, payload.data]),
+      [
+        ['ui.change', '0', { open: true }],
+        ['ui.click', '0.content.0', {}],
+        ['ui.change', '0', { open: false }],
+      ],
+    );
+  } finally {
+    await app.close();
+  }
+});
+
+function visiblePopoverButton() {
+  return document.querySelector('.ant-popover:not(.ant-popover-hidden) button');
+}
+
+test('Popover stays closed when a retained panel stops controlling open', async () => {
+  const panel = (props) => rightPanelTree(popoverTree(props));
+  const app = await setup(panel(), rightPanelTarget);
+  const trigger = app.container.querySelector('[data-testid="webui-popover-trigger"]');
+  try {
+    await click(trigger);
+    const retained = visiblePopoverButton();
+    assert.ok(retained);
+    await app.replace(panel({ open: false }));
+    await app.replace(panel(), 3);
+    assert.ok(trigger.isConnected);
+    assert.ok(!visiblePopoverButton());
+    assert.ok(retained.isConnected);
+    await click(retained);
+    assert.equal(app.business().length, 1);
+
+    await click(trigger);
+    await click(visiblePopoverButton());
+    assert.deepEqual(
+      app.business().map(({ payload }) => payload.action_id),
+      ['toggle', 'toggle', 'choose'],
+    );
+  } finally {
+    await app.close();
+  }
+});
+
+test('Popover suspends retained content while inactive or disconnected without changing its open state', async () => {
+  const app = await setup(rightPanelTree(popoverTree({ defaultOpen: true })), rightPanelTarget);
+  try {
+    const retained = visiblePopoverButton();
+    assert.ok(retained);
+    await app.activity(false);
+    assert.ok(!visiblePopoverButton());
+    await click(retained);
+    await app.activity(true);
+    await click(visiblePopoverButton());
+    await act(async () => app.transport.setConnectionState('disconnected'));
+    assert.ok(!visiblePopoverButton());
+    await click(retained);
+    await act(async () => app.transport.setConnectionState('connected'));
+    await click(visiblePopoverButton());
+
+    // A plugin can close the popup while the panel is hidden, without a close animation.
+    await app.activity(false);
+    await app.replace(rightPanelTree(popoverTree({ open: false })));
+    await app.replace(rightPanelTree(popoverTree()), 3);
+    await app.activity(true);
+    assert.ok(!visiblePopoverButton());
+    assert.ok(retained.isConnected);
+    await click(retained);
+    assert.deepEqual(
+      app.business().map(({ payload }) => payload.action_id),
+      ['choose', 'choose'],
+    );
+  } finally {
+    await app.close();
+  }
+});
+
+for (const [state, setActive] of [
+  ['inactive', (app, active) => app.activity(active)],
+  [
+    'disconnected',
+    (app, active) => act(async () => app.transport.setConnectionState(active ? 'connected' : 'disconnected')),
+  ],
+]) {
+  test(`Popover accepts content clicks after its trigger was clicked while ${state}`, async () => {
+    const tree = { ...popoverTree(), children: [{ component: 'Text', props: { value: 'Menu' } }] };
+    const app = await setup(rightPanelTree(tree), rightPanelTarget);
+    try {
+      await setActive(app, false);
+      await click(app.container.querySelector('[data-testid="webui-popover-trigger"]'));
+      assert.ok(!visiblePopoverButton());
+      assert.equal(app.business().length, 0);
+
+      await setActive(app, true);
+      await click(visiblePopoverButton());
+      assert.deepEqual(
+        app.business().map(({ payload }) => payload.action_id),
+        ['choose'],
+      );
+    } finally {
+      await app.close();
+    }
+  });
+}
+
+test('Popover manages unbound clicks locally until the slot remounts', async () => {
+  const tree = {
+    component: 'Popover',
+    props: { trigger: 'click', content: 'Details' },
+    children: [{ component: 'Text', props: { value: 'Menu' } }],
+  };
+  const app = await setup(tree);
+  try {
+    await click(app.container.querySelector('[data-testid="webui-popover-trigger"]'));
+    assert.equal(document.querySelector('.ant-popover-content').textContent, 'Details');
+    await app.replace(tree);
+    assert.equal(document.querySelector('.ant-popover-content'), null);
+    assert.equal(app.business().length, 0);
+  } finally {
+    await app.close();
+  }
+});
+
+test('Modal distinguishes omitted, null and custom footers and dispatches each button once', async () => {
+  const action = (id, props = {}) => ({
+    component: 'Button',
+    props: { value: id, ...props },
+    events: { 'ui.click': { id } },
+  });
+  const modal = (props) => ({
+    component: 'Modal',
+    props: { open: true, ...props },
+    children: [action('body')],
+    events: { 'ui.ok': { id: 'ok' }, 'ui.cancel': { id: 'cancel' } },
+  });
+  const app = await setup(
+    modal({
+      footer: [action('back'), { component: 'Box', children: [action('save'), action('later', { disabled: true })] }],
+    }),
+  );
+  const dialog = () => document.querySelector('[data-testid="webui-modal"]');
+  const foot = () => dialog().querySelector('.ant-modal-footer');
+  const buttons = () => foot().querySelectorAll('button');
+  try {
+    assert.equal(buttons().length, 3);
+    await click(dialog().querySelector('.ant-modal-body button'));
+    await click(buttons()[0]);
+    await click(buttons()[1]);
+    assert.ok(buttons()[2].disabled);
+    await click(buttons()[2]);
+    await click(dialog().querySelector('.ant-modal-close'));
+    assert.deepEqual(
+      app.business().map(({ event, payload }) => [event, payload.node_key, payload.action_id]),
+      [
+        ['ui.click', '0.0', 'body'],
+        ['ui.click', '0.footer.0', 'back'],
+        ['ui.click', '0.footer.1.0', 'save'],
+        ['ui.cancel', '0', 'cancel'],
+      ],
+    );
+    await app.replace(modal({ footer: null }));
+    assert.equal(foot(), null);
+    await app.replace(modal({ footer: [] }), 3);
+    assert.equal(dialog().querySelectorAll('.ant-modal-footer button').length, 0);
+    await app.replace(
+      modal({
+        okText: { zh: '保存更改', en: 'Save changes' },
+        cancelText: 'Back',
+        okButtonProps: { disabled: true },
+        closable: false,
+        centered: true,
+        width: 610,
+      }),
+      4,
+    );
+    assert.equal(buttons().length, 2);
+    assert.equal(buttons()[0].textContent, 'Back');
+    assert.ok(buttons()[1].disabled);
+    assert.equal(dialog().querySelector('.ant-modal-close'), null);
+    assert.equal(dialog().querySelector('[role="dialog"]').style.width, '610px');
+    const lang = i18n.language;
+    try {
+      await act(async () => i18n.changeLanguage('en'));
+      assert.equal(buttons()[1].textContent, 'Save changes');
+      await act(async () => i18n.changeLanguage('zh'));
+      assert.equal(buttons()[1].textContent, '保存更改');
+    } finally {
+      await act(async () => i18n.changeLanguage(lang));
+    }
+    await app.replace(modal({ confirmLoading: true }), 5);
+    await click(buttons()[0]);
+    await click(dialog().querySelector('.ant-modal-close'));
+    assert.equal(app.business().length, 4);
+  } finally {
+    await app.close();
+  }
+});
+
+test('Modal retains children on open changes in a retained page', async () => {
+  const transport = createMockTransport();
+  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+  runtime.start();
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  const page = {
+    slotId: 'application.menu.main',
+    packageId: 'pkg.test',
+    instanceKey: 'main',
+    sessionId: '',
+    scope: 'application',
+  };
+  const target = {
+    slot_id: page.slotId,
+    package_id: page.packageId,
+    instance_key: page.instanceKey,
+    scope: 'application',
+  };
+  const modal = {
+    component: 'Modal',
+    props: { open: true },
+    events: { 'ui.cancel': { id: 'dismiss' } },
+    children: [{ component: 'Checkbox' }],
+  };
+  try {
+    await act(async () =>
+      root.render(
+        createElement(
+          WebUIProvider,
+          { runtime, registry: componentRendererRegistry },
+          createElement(WebUIPageHost, { target: page }),
+        ),
+      ),
+    );
+    await act(async () => transport.injectRenderFrame(frame(modal, 1, target)));
+    const checkbox = document.querySelector('.ant-modal-body input');
+    await act(async () => checkbox.click());
+    assert.equal(checkbox.checked, true);
+    await act(async () => transport.injectRenderFrame(frame({ ...modal, props: { open: false } }, 2, target)));
+    assert.equal(document.querySelector('.ant-modal-wrap').style.display, 'none');
+    await act(async () => transport.injectRenderFrame(frame(modal, 3, target)));
+    assert.equal(document.querySelector('.ant-modal-body input'), checkbox);
+    assert.equal(checkbox.checked, true);
+    assert.equal(transport.dispatches.filter((request) => request.event !== 'ui.ready').length, 0);
+  } finally {
+    await act(async () => root.unmount());
+    runtime.dispose();
+    container.remove();
+  }
+});
+
+test('Modal notifies the plugin without closing or sending browser events', async () => {
+  const modal = {
+    component: 'Modal',
+    props: { open: true, title: { zh: '提示', en: 'Notice' } },
+    events: { 'ui.ok': { id: 'accept' }, 'ui.cancel': { id: 'dismiss' } },
+    children: [{ component: 'Text', props: { value: 'Body' } }],
+  };
+  const app = await setup({ component: 'Modal' });
+  const dialog = () => document.querySelector('[data-testid="webui-modal"]');
+  try {
+    assert.equal(dialog(), null);
+    await app.replace(modal);
+    assert.ok(dialog().textContent.includes('Body'));
+    await click(dialog().querySelector('.ant-btn-primary'));
+    await click(dialog().querySelector('.ant-modal-close'));
+    assert.deepEqual(
+      app.business().map(({ event, payload }) => [event, payload.action_id, payload.data]),
+      [
+        ['ui.ok', 'accept', {}],
+        ['ui.cancel', 'dismiss', {}],
+      ],
+    );
+    await app.replace({ component: 'Modal', props: { open: true } }, 3);
+    await click(dialog().querySelector('.ant-modal-close'));
+    assert.ok(dialog());
+    await app.replace({ component: 'Modal', props: { open: false } }, 4);
+    assert.equal(dialog(), null);
+    assert.equal(app.business().length, 2);
+  } finally {
+    await app.close();
+  }
+});
+
 test('Checkbox reports the requested value and waits for controlled renders', async () => {
   const label = { zh: '选项', en: 'Option' };
   const tree = (props) => ({
@@ -2036,21 +2346,77 @@ test('Input ignores Enter during composition and keyCode 229, then submits after
   } finally { await app.close(); }
 });
 
-test('Input blocks Enter when disabled, read-only or disconnected and uses the replacement value after reconnect', async () => {
+for (const [component, selector, value] of [
+  ['Input', 'input', 'Read only'],
+  ['TextArea', 'textarea', 'one\ntwo'],
+]) {
+  test(`${component} preserves existing text when the plugin lowers maxLength`, async () => {
+    const long = '文'.repeat(600);
+    const events = { ...inputEvents, ...inputSubmitEvents };
+    const tree = (maxLength) => ({ component, props: { value: long, maxLength }, events });
+    const app = await setup(rightPanelTree(tree(600)), rightPanelTarget);
+    try {
+      await app.replace(rightPanelTree(tree(500)));
+      const field = app.container.querySelector(selector);
+      assert.equal(field.maxLength, 500);
+      assert.equal(field.value, long);
+      await pressEnter(field);
+      const shorter = long.slice(1);
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value').set.call(field, shorter);
+        field.dispatchEvent(new window.InputEvent('input', { bubbles: true }));
+      });
+      assert.equal(field.value, shorter);
+      assert.deepEqual(
+        app.business().map(({ event, payload }) => [event, payload.data]),
+        [
+          ['ui.press_enter', { value: long }],
+          ['ui.change', { value: shorter, isComposing: false }],
+        ],
+      );
+    } finally {
+      await app.close();
+    }
+  });
+
+  test(`${component} reports Enter on a read-only field only when bound`, async () => {
+    const props = { readOnly: true, value };
+    const app = await setup({ component, props, events: inputEvents });
+    const field = () => app.container.querySelector(selector);
+    try {
+      await pressEnter(field());
+      assert.equal(app.business().length, 0);
+      await app.replace({ component, props, events: inputSubmitEvents });
+      await pressEnter(field(), { isComposing: true });
+      await pressEnter(field(), { keyCode: 229 });
+      assert.equal(app.business().length, 0);
+      await pressEnter(field());
+      assert.equal(field().value, value);
+      assert.deepEqual(
+        app.business().map(({ event, payload }) => [event, payload.data]),
+        [['ui.press_enter', { value }]],
+      );
+    } finally {
+      await app.close();
+    }
+  });
+}
+
+test('Input blocks Enter when disabled or disconnected and uses the replacement value after reconnect', async () => {
   const app = await setup(inputTree({ value: 'Disabled', disabled: true }, inputSubmitEvents));
   try {
     await pressEnter(app.container.querySelector('input'));
-    await app.replace(inputTree({ value: 'Read only', readOnly: true }, inputSubmitEvents));
-    await pressEnter(app.container.querySelector('input'));
-    await app.replace(inputTree({ value: 'Server' }, inputSubmitEvents), 3);
+    await app.replace(inputTree({ value: 'Server' }, inputSubmitEvents));
     await act(async () => app.transport.setConnectionState('disconnected'));
     await pressEnter(app.container.querySelector('input'));
     assert.equal(app.business().length, 0);
     await act(async () => app.transport.setConnectionState('connected'));
     await pressEnter(app.container.querySelector('input'));
-    assert.equal(app.business().at(-1).payload.revision, 3);
+    assert.equal(app.business().at(-1).payload.revision, 2);
     assert.deepEqual(app.business().at(-1).payload.data, { value: 'Server' });
-  } finally { await app.close(); }
+  } finally {
+    await app.close();
+  }
 });
 
 async function verifyInputTransport(eventName) {
@@ -2098,6 +2464,207 @@ for (const eventName of ['ui.change', 'ui.press_enter', 'ui.click']) {
   test(`Input ${eventName} uses the WebClient transport envelope and applies returned render frames`,
     () => verifyInputTransport(eventName));
 }
+
+test('TextArea retains multiline drafts, ignores Enter during composition and commits once', async () => {
+  const page = (props) =>
+    rightPanelTree({ component: 'TextArea', props, events: { ...inputEvents, 'ui.press_enter': { id: 'enter' } } });
+  const app = await setup(page({ defaultValue: 'one\ntwo', rows: 3 }), rightPanelTarget);
+  const area = () => app.container.querySelector('textarea');
+  const edit = async (value, isComposing = false) =>
+    act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(area(), value);
+      area().dispatchEvent(new window.InputEvent('input', { bubbles: true, isComposing }));
+    });
+  const composition = async (type) =>
+    act(async () => area().dispatchEvent(new window.CompositionEvent(type, { bubbles: true })));
+  try {
+    assert.equal(area().rows, 3);
+    assert.equal(area().value, 'one\ntwo');
+    await edit('draft\n');
+    await app.replace(page({ defaultValue: 'one\ntwo', placeholder: 'Description' }));
+    assert.equal(area().value, 'draft\n');
+    await composition('compositionstart');
+    await edit('draft\n北', true);
+    await pressEnter(area());
+    await composition('compositionend');
+    await pressEnter(area(), { keyCode: 229 });
+    await pressEnter(area());
+    assert.deepEqual(
+      app.business().map((r) => [r.event, r.payload.data]),
+      [
+        ['ui.change', { value: 'draft\n', isComposing: false }],
+        ['ui.change', { value: 'draft\n北', isComposing: true }],
+        ['ui.change', { value: 'draft\n北', isComposing: false }],
+        ['ui.press_enter', { value: 'draft\n北' }],
+      ],
+    );
+    await app.replace(page({ defaultValue: 'next' }), 3);
+    assert.equal(area().value, 'next');
+    await app.replace(page({ defaultValue: 'old', value: '' }), 4);
+    assert.equal(area().value, '');
+    await edit('changed');
+    await app.replace(page({ value: '' }), 5);
+    assert.equal(area().value, '');
+  } finally {
+    await app.close();
+  }
+});
+
+test('TextArea reports the native read-only value on click and Enter and stays silent when unavailable', async () => {
+  const field = (props) => ({
+    component: 'TextArea',
+    props,
+    events: { ...inputClickEvents, ...inputEvents, 'ui.press_enter': { id: 'enter' } },
+  });
+  const app = await setup(field({ value: 'one\r\ntwo', readOnly: true }));
+  const area = () => app.container.querySelector('textarea');
+  try {
+    assert.equal(area().readOnly, true);
+    assert.equal(area().value, 'one\ntwo');
+    await click(area());
+    await pressEnter(area());
+    await app.replace(field({ disabled: true }));
+    assert.equal(area().disabled, true);
+    await click(area());
+    await pressEnter(area());
+    await app.replace(field({}), 3);
+    await act(async () => app.transport.setConnectionState('disconnected'));
+    assert.equal(area().disabled, true);
+    await pressEnter(area());
+    assert.deepEqual(
+      app.business().map((r) => [r.event, r.payload.data]),
+      [
+        ['ui.click', { value: 'one\ntwo' }],
+        ['ui.press_enter', { value: 'one\ntwo' }],
+      ],
+    );
+  } finally {
+    await app.close();
+  }
+});
+
+test('Box style overrides legacy props and falls back to them when removed', async () => {
+  const props = {
+    width: 400,
+    height: 'auto',
+    minHeight: 18,
+    maxWidth: 600,
+    marginInline: 'auto',
+    padding: 'lg',
+    backgroundImage: '/before.svg',
+    backgroundFit: 'cover',
+    gap: 16,
+    flex: 2,
+  };
+  const style = {
+    width: 300,
+    height: 80,
+    minHeight: 0,
+    maxWidth: '100%',
+    marginInline: 0,
+    padding: 0,
+    backgroundImage: '/after.svg',
+    backgroundSize: 'contain',
+    backgroundColor: 'red',
+    gap: 0,
+    flex: 0,
+    flexDirection: 'column',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    borderRadius: 8,
+    fontSize: 14,
+  };
+  const app = await setup(rightPanelTree({ component: 'Box', props: { ...props, style } }), rightPanelTarget);
+  const box = () => app.container.querySelector('[data-testid="webui-box"]');
+  try {
+    const css = box().style;
+    assert.equal(css.width, '300px');
+    assert.equal(css.height, '80px');
+    assert.equal(Number.parseFloat(css.minHeight), 0);
+    assert.equal(css.maxWidth, '100%');
+    assert.equal(Number.parseFloat(css.marginInline), 0);
+    assert.equal(Number.parseFloat(css.padding), 0);
+    assert.match(css.backgroundImage, /after\.svg/);
+    assert.equal(css.backgroundSize, 'contain');
+    assert.equal(css.backgroundColor, 'red');
+    assert.equal(Number.parseFloat(css.gap), 0);
+    assert.equal(css.flexGrow, '0');
+    assert.equal(css.flexDirection, 'column');
+    assert.equal(css.borderRadius, '8px');
+    assert.equal(css.fontSize, '14px');
+    await app.replace(rightPanelTree({ component: 'Box', props }));
+    assert.equal(box().style.width, '400px');
+    assert.equal(box().style.marginInline, 'auto');
+    assert.match(box().style.backgroundImage, /before\.svg/);
+    assert.equal(box().style.backgroundSize, 'cover');
+    assert.equal(box().style.gap, '16px');
+    assert.equal(box().style.flexGrow, '2');
+    assert.equal(box().style.backgroundColor, '');
+    assert.equal(box().style.fontSize, '');
+  } finally {
+    await app.close();
+  }
+});
+
+test('Box applies and clears the height limit and overflow settings independently', async () => {
+  const app = await setup({
+    component: 'Box',
+    props: { direction: 'column', style: { maxHeight: 180, overflowY: 'auto', overflowX: 'hidden' } },
+  });
+  const box = () => app.container.querySelector('[data-testid="webui-box"]');
+  try {
+    assert.equal(box().style.maxHeight, '180px');
+    assert.equal(box().style.overflowY, 'auto');
+    assert.equal(box().style.overflowX, 'hidden');
+    await app.replace({ component: 'Box', props: { style: { maxHeight: '50%', overflowX: 'scroll' } } });
+    assert.equal(box().style.maxHeight, '50%');
+    assert.equal(box().style.overflowX, 'scroll');
+    assert.equal(box().style.overflowY, '');
+    await app.replace({ component: 'Box' }, 3);
+    assert.equal(box().style.maxHeight, '');
+    assert.equal(box().style.overflowX, '');
+    assert.equal(box().style.overflowY, '');
+  } finally {
+    await app.close();
+  }
+});
+
+test('Box retains native layout and host override priority on both scroll axes', async () => {
+  const result = createProtocolPipeline(componentCatalog).processRenderFrame(
+    frame({
+      component: 'Box',
+      props: { width: 400, style: { width: 300, maxHeight: '120px', overflowX: 'auto', overflowY: 'auto' } },
+    }),
+  );
+  assert.equal(result.ok, true);
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  try {
+    await act(async () =>
+      root.render(
+        createElement(WebUISchemaRenderer, {
+          tree: result.value.tree,
+          registry: componentRendererRegistry,
+          renderGeneration: 1,
+          context: {
+            instanceKey: 'host',
+            connected: true,
+            styles: { Box: { unstyled: true, style: { width: 200, overflowX: 'clip' } } },
+          },
+        }),
+      ),
+    );
+    const box = container.querySelector('[data-testid="webui-box"]');
+    assert.equal(box.tagName, 'DIV');
+    assert.equal(box.style.width, '200px');
+    assert.equal(box.style.maxHeight, '120px');
+    assert.equal(box.style.overflowX, 'clip');
+    assert.equal(box.style.overflowY, 'auto');
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
 
 test('host appearance supplies native layout, selection, icons and accessible icon-only buttons', async () => {
   const result = createProtocolPipeline(componentCatalog).processRenderFrame(frame({

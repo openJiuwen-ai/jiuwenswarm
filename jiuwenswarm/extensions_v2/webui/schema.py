@@ -23,7 +23,12 @@ from jiuwenswarm.extensions_v2.webui.constants import (
     SlotScope,
     slot_spec,
 )
-from jiuwenswarm.extensions_v2.webui.component_rules import COMPONENT_RULES, finite_number, validate_props
+from jiuwenswarm.extensions_v2.webui.component_rules import (
+    COMPONENT_RULES,
+    finite_number,
+    node_prop_children,
+    validate_props,
+)
 from jiuwenswarm.extensions_v2.webui.models import (
     RenderFrame,
     RenderMode,
@@ -267,6 +272,11 @@ def _validate_node(node: RenderNode, *, depth: int, counter: _Counter) -> Valida
             return _fail("Divider title sources are mutually exclusive")
         if node.props.get("orientation") == "vertical":
             return _fail("vertical Divider cannot have a title")
+    for name in node.props:
+        for child in node_prop_children(node, name):
+            report = _validate_node(child, depth=depth + 1, counter=counter)
+            if not report.ok:
+                return report
     if node.component == "Tabs":
         for item in node.props["items"]:
             for child in item.get("children", ()):

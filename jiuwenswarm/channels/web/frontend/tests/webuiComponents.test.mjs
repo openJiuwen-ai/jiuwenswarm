@@ -199,7 +199,7 @@ test('Box exposes bounded page layout and background properties without arbitrar
     backgroundImage: 'https://example.test/background.svg', backgroundFit: 'cover', visibleFrom: 'lg',
   } })).ok, true);
   for (const props of [{ width: 'calc(100% - 10px)' }, { height: -1 }, { maxWidth: 'auto' },
-    { backgroundImage: 'javascript:alert(1)' }, { visibleFrom: 'arbitrary' }, { style: { width: '100%' } },
+    { backgroundImage: 'javascript:alert(1)' }, { visibleFrom: 'arbitrary' }, { style: { position: 'fixed' } },
     { marginInline: -1 }, { marginInline: 'calc(100% - 20px)' }]) {
     assert.equal(pipeline.processRenderFrame(renderFrame({ component: 'Box', props })).ok, false);
   }
@@ -381,6 +381,7 @@ test('Box accepts children and receives catalog defaults', () => {
     align: 'stretch',
     justify: 'start',
     wrap: false,
+    backgroundFit: 'cover',
   });
   assert.equal(frame.tree.children.length, 1);
   assert.equal(frame.tree.children[0].key, '0.0');
@@ -399,7 +400,7 @@ test('Box rejects props that are not in the catalog rule', () => {
     [{ wrap: 'yes' }, /invalid wrap/],
     [{ flex: -1 }, /invalid flex/],
     [{ flex: '1' }, /invalid flex/],
-    [{ style: { color: 'red' } }, /props not allowed for Box: style/],
+    [{ style: { zIndex: 5 } }, /invalid style: unknown field: zIndex/],
     [{ className: 'x' }, /props not allowed for Box: className/],
   ];
   for (const [props, pattern] of invalid) {
@@ -610,4 +611,25 @@ test('normalized client frames retain their host activation stamp for the view l
   for (const activation_generation of [null, false, '', {}]) {
     assert.equal(pipeline.processRenderFrame({ ...renderFrame(root), activation_generation }).ok, false);
   }
+});
+
+test('TextArea is a standalone field, including inside a Modal with a custom footer', () => {
+  const field = { component: 'TextArea' };
+  const item = (child) => ({ component: 'Form.Item', props: { name: 'description' }, children: [child] });
+  const modal = (child) => ({
+    component: 'Modal',
+    props: {
+      open: true,
+      footer: [
+        { component: 'Button', props: { form: 'space', value: 'Save' }, events: { 'ui.click': { id: 'save' } } },
+      ],
+    },
+    children: [{ component: 'Form', props: { name: 'space' }, children: [item(child)] }],
+  });
+  const valid = (root) => pipeline.processRenderFrame(renderFrame(root)).ok;
+  assert.equal(valid({ component: 'Modal', props: { open: true, footer: [] }, children: [field] }), true);
+  assert.equal(valid(modal({ component: 'Input' })), true);
+  assert.equal(valid(modal(field)), false);
+  assert.equal(valid({ ...field, children: [{ component: 'Text' }] }), false);
+  assert.equal(valid({ ...field, events: { 'ui.clear': { id: 'clear' } } }), false);
 });

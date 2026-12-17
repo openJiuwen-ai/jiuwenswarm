@@ -9,7 +9,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-from jiuwenswarm.extensions_v2.webui.component_rules import finite_number, validate_event_data
+from jiuwenswarm.extensions_v2.webui.component_rules import finite_number, node_prop_children, validate_event_data
 from jiuwenswarm.extensions_v2.webui.constants import (
     CODE_SCHEMA_ERROR,
     CODE_TARGET_INACTIVE,
@@ -101,7 +101,7 @@ def _same_json(actual: Any, expected: Any) -> bool:
 
 
 def _find_node(root: RenderNode, node_key: Any) -> RenderNode | None:
-    """Resolve canonical browser paths, including only Tabs.items[].children[]."""
+    """Resolve child, direct node property and tab paths in the published tree."""
     if not isinstance(node_key, str) or len(node_key) > 200:
         return None
     parts = node_key.split(".")
@@ -133,5 +133,12 @@ def _find_node(root: RenderNode, node_key: Any) -> RenderNode | None:
             node = children[int(child_index)]
             position += 4
         else:
-            return None
+            if position + 1 >= len(parts) or not re.fullmatch(r"0|[1-9][0-9]{0,2}", parts[position + 1]):
+                return None
+            children = node_prop_children(node, segment)
+            index = int(parts[position + 1])
+            if index >= len(children):
+                return None
+            node = children[index]
+            position += 2
     return node
