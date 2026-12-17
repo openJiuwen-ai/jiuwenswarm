@@ -513,13 +513,9 @@ def _resolved_turn(
     Answer turns (interrupt resume) pass ``detect=False`` so card text is not
     treated as a language and a missing team lock is not created.
     """
-    from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
-        is_interrupt_resume_payload,
-    )
     from jiuwenswarm.enterprise.config.preferred_language import (
         resolve_turn_language_state,
     )
-    from jiuwenswarm.server.utils.utils import is_team_params
 
     params = request.params if isinstance(getattr(request, "params", None), dict) else {}
     if detect is None:

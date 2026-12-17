@@ -11459,7 +11459,7 @@ def test_resolve_request_language_answer_turn_matches_build_inputs(
     from jiuwenswarm.server.runtime.agent_adapter import interface
 
     monkeypatch.setattr(
-        "jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers."
+        interface,
         "is_interrupt_resume_payload",
         lambda *_args, **_kwargs: True,
     )

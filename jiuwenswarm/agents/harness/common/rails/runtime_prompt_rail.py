@@ -879,7 +879,8 @@ class RuntimePromptRail(DeepAgentRail):
                 f"- Current model: {model}\n"
                 f"- Available models: {available_models_str}\n"
                 f"- Current mode: {mode}\n"
-                f"- Framework language (UI and copy only; the reply language follows preferred_response_language and this turn's instruction): {language_val}\n"
+                "- Framework language (UI and copy only; the reply language follows "
+                f"preferred_response_language and this turn's instruction): {language_val}\n"
                 f"- Current channel: {channel}"
             )
             if request_timestamp:
