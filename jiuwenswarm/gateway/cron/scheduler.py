@@ -1206,13 +1206,7 @@ class CronSchedulerService:
                     )
 
                     push_dt = next_run_at_to_datetime(job)
-                    # 仅对确实过期的槽（超 60 秒）重算——刚到期的槽
-                    # （偏移几秒的调度延迟）按原时间入队立即执行，
-                    # 不会因 reload 恰逢到期时刻而静默丢一趟。
-                    if push_dt is None or push_dt.timestamp() <= now - 60:
-                        # 暂停/停机期间未推进的旧槽不补发：重算下一趟
-                        # （ensure 对过期值走重算并写库），避免重新启用后
-                        # 执行历史多出一条旧时刻的补发记录。
+                    if push_dt is None:
                         push_dt = await ensure_job_next_run_at(job)
                     if push_dt is None:
                         continue

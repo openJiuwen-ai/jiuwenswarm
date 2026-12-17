@@ -2329,23 +2329,26 @@ class TestRemoteCronSessionCatalog:
         _touch_remote_cron_session_catalog("sid-1", now_ts=1.0)
 
 
-class TestReloadSkipsOverdueSlot:
-    """暂停后重新启用不补发旧槽（执行历史不多出旧时刻记录）。"""
+class TestReloadKeepsOverdueSlot:
+    """reload 不吞已到期的槽：重新启用时已由 controller 推进 next_run_at，
+    reload 若对刚到期的槽做重算，会与认领机制竞争，把这一趟静默丢掉
+    （任务看起来不再执行）。"""
 
     @pytest.mark.asyncio
-    async def test_reload_recomputes_overdue_next_run_at(self, tmp_path):
+    async def test_reload_keeps_overdue_next_run_at(self, tmp_path):
+        from dataclasses import replace as dc_replace
+
         store = CronJobStore(path=tmp_path / "cron_jobs.json")
         job = await _create_one_job(store)
-        # 模拟暂停期间冻结的旧槽：next_run_at 已在过去。
+        # 停机重启等场景：启用中的任务 next_run_at 已在过去。
+        # （patch 白名单不含 next_run_at，直接改写 store 记录注入。）
         overdue_ts = time.time() - 7200
-        await store.update_job(job.id, {"next_run_at": overdue_ts, "enabled": False})
+        stored = await store.get_job(job.id)
+        await store._upsert_job(dc_replace(stored, next_run_at=overdue_ts))
         svc = _make_scheduler(store)
-        # db_schedule 模式：ensure 会写库重算下一趟。
-        async def fake_ensure(j):
-            from datetime import datetime, timedelta
-            future = datetime.now() + timedelta(hours=1)
-            j.next_run_at = future.timestamp()
-            return future
+
+        async def fail_ensure(j):
+            raise AssertionError("reload 不应重算已过期的 next_run_at")
 
         with patch.object(
             svc.__class__, "_use_db_schedule", staticmethod(lambda: True)
@@ -2356,21 +2359,13 @@ class TestReloadSkipsOverdueSlot:
             ).datetime.fromtimestamp(float(j.next_run_at)),
         ), patch(
             "jiuwenswarm.gateway.cron.db_schedule.ensure_job_next_run_at",
-            side_effect=fake_ensure,
+            side_effect=fail_ensure,
         ):
-            # 重新启用触发 reload：过期旧槽应走 ensure 重算（写库推进）。
-            await store.update_job(job.id, {"enabled": True})
             await svc.reload()
 
-        # 队列里不应存在旧 fire_at 时刻的事件（重算为未来）。
+        # 过期槽按原时刻入队（是否执行由认领机制裁决），未被 reload 静默吞掉。
         overdue_events = [
             ev for (_, _, ev) in svc._events
             if getattr(ev, "run_id", "").endswith(f":{int(overdue_ts)}")
         ]
-        assert not overdue_events, "过期旧槽不应进入事件队列"
-        # 重算路径已走：该任务的队列事件全部在未来。
-        job_events = [
-            at_ts for (at_ts, _, ev) in svc._events
-            if str(getattr(ev, "job_id", "")) == job.id
-        ]
-        assert job_events and all(at_ts > time.time() for at_ts in job_events)
+        assert overdue_events, "过期槽应按原时刻入队，reload 不应静默重算"
