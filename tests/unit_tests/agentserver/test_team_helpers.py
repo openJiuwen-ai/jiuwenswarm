@@ -7219,6 +7219,48 @@ async def test_final_only_interactive_round_emits_terminal_and_releases(monkeypa
 
 
 @pytest.mark.anyio
+async def test_interactive_round_stays_active_until_parallel_workflows_and_summary_finish(monkeypatch):
+    from jiuwenswarm.agents.harness.team import team_manager as team_manager_module
+    from jiuwenswarm.agents.harness.team.team_manager import TeamManager
+
+    monkeypatch.setattr(team_manager_module, "_TEAM_ROUND_FINAL_GRACE_SECONDS", 0.0)
+    manager = TeamManager()
+    session_id = "sess-parallel-flows"
+    queue: asyncio.Queue = asyncio.Queue()
+    released = asyncio.Event()
+
+    async def release_admission() -> None:
+        released.set()
+
+    manager.add_waiter(session_id, "req-web", queue)
+    manager.begin_round(session_id, "req-web", release_admission=release_admission)
+    for event in (
+        {"event_type": "workflow.updated", "workflow": {"id": "slides", "status": "running"}},
+        {"event_type": "workflow.updated", "workflow": {"id": "greeting", "status": "running"}},
+        {"event_type": "workflow.updated", "workflow": {"id": "greeting", "status": "completed"}},
+        {"event_type": "chat.final", "content": "Greeting ready."},
+        {"event_type": "workflow.updated", "workflow": {"id": "slides", "status": "completed"}},
+    ):
+        await manager.broadcast_event(session_id, event)
+        await asyncio.sleep(0)
+        assert queue.get_nowait() == event
+        assert queue.empty()
+        assert manager.is_round_active(session_id)
+        assert not released.is_set()
+
+    summary = {"event_type": "chat.final", "content": "Greeting and slides ready."}
+    await manager.broadcast_event(session_id, summary)
+    await asyncio.wait_for(released.wait(), timeout=1.0)
+    assert queue.get_nowait() == summary
+    terminal = queue.get_nowait()
+    assert terminal["event_type"] == "chat.processing_status"
+    assert terminal["is_processing"] is False
+    assert terminal["is_complete"] is True
+    assert queue.empty()
+    assert not manager.is_round_active(session_id)
+
+
+@pytest.mark.anyio
 async def test_delegation_event_cancels_pending_final_only_terminal(monkeypatch):
     from jiuwenswarm.agents.harness.team import team_manager as team_manager_module
     from jiuwenswarm.agents.harness.team.team_manager import TeamManager
