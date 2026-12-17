@@ -6238,7 +6238,7 @@ class SkillManager:
         # 显式 origin 须经兼容解析命中后再删目录，避免未知来源按名称误删（#8297）。
         origin = str(origin_raw or "").strip() or None
         if origin is not None:
-            lookup_name = str(name or raw_name).strip()
+            lookup_name = str(raw_name or name).strip()
             if self._find_web_uninstall_installation(name=lookup_name, origin=origin) is None:
                 return {
                     "success": False,
