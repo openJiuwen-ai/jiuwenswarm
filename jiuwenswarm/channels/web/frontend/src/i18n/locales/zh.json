@@ -4736,6 +4736,7 @@
       "teamSkill": "团队技能",
       "nonTeamSkill": "非团队技能",
       "sourceTimeout": "该在线源搜索超时",
+      "unsupportedSource": "该在线源不支持搜索，请更换来源。",
       "sourceStatus": {
         "success": "可用（{{count}}）",
         "error": "不可用",
@@ -5281,6 +5282,7 @@
         "saveTokenFailed": "保存 Token 失败",
         "searchFailed": "搜索失败",
         "downloadFailed": "下载失败",
+        "skillMdNotFound": "下载未完成或内容不完整，未找到 SKILL.md，请重试。",
         "tokenNotConfigured": "未配置 ClawHub CLI Token，请先配置",
         "skillAlreadyInstalled": "该技能已安装",
         "httpError": "请求失败，请检查token或者访问太频繁，稍后重试"
@@ -5299,7 +5301,16 @@
       },
       "errors": {
         "searchFailed": "搜索失败",
-        "installFailed": "安装失败"
+        "installFailed": "安装失败",
+        "deleteFailed": "删除失败，请稍后重试。",
+        "publishFailed": "发布失败，请稍后重试。"
+      }
+    },
+    "swarmskillshub": {
+      "errors": {
+        "detailNotFound": "未找到该技能的详情信息。",
+        "detailFailed": "获取技能详情失败，请稍后重试。",
+        "recommendFailed": "获取推荐技能失败，请稍后重试。"
       }
     },
     "marketplacesAvailable": "可用 marketplace: {{names}}",
