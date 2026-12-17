@@ -1604,10 +1604,16 @@ async def test_late_cancel_does_not_interrupt_durable_finalization(make_chain):
         run_id = current.run_state.current_run_id
         assert run_id is not None
         assert not await chain.heartbeat.execution.cancel(run_id)
+        response = await chain.heartbeat.scheduler.cancel_run(chain.job.id)
+        assert response["cancel_status"] == "failed"
         assert chain.heartbeat.execution.has_active_run(run_id)
         assert (await chain.heartbeat.store.get_job(chain.job.id)).run_state.current_run_id == run_id
 
-        release_finalization.set()
+        # Let natural completion win while cancel waits for cleanup.
+        chain.heartbeat.execution._cancel_timeout_seconds = 2
+        asyncio.get_running_loop().call_soon(release_finalization.set)
+        assert not await chain.heartbeat.execution.cancel(run_id)
+        assert not chain.heartbeat.execution.has_active_run(run_id)
         result = await _settle(chain)
         assert result.run_state.last_run_status == "succeeded"
     finally:

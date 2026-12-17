@@ -552,7 +552,7 @@ class HeartbeatExecutionService:
         )
         self._scheduler: _SchedulerCallback | None = None
         self._completion_hook: Callable[[str], Awaitable[None]] | None = None
-        self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._tasks: dict[str, asyncio.Task[str]] = {}
         self._finalizers: dict[str, asyncio.Task[None]] = {}
         self._jobs: dict[str, HeartbeatJob] = {}
         self._user_preempted_runs: set[str] = set()
@@ -612,7 +612,7 @@ class HeartbeatExecutionService:
 
     async def _run(
         self, job: HeartbeatJob, run_id: str, request_message: Any
-    ) -> None:
+    ) -> str:
         outcome = "succeeded"
         error: str | None = None
         request: AgentRequest | None = None
@@ -654,6 +654,7 @@ class HeartbeatExecutionService:
             await self._finalize_run(
                 job, run_id, outcome=outcome, error=error, request=request,
             )
+        return outcome
 
     async def _finalize_run(
         self,
@@ -791,6 +792,10 @@ class HeartbeatExecutionService:
             )
         if pending:
             return False
+        # User preemption only needs the admission released. An explicit stop
+        # must not report cancellation when the run finished naturally.
+        if task is not None and not task.cancelled() and reason != "user_request":
+            return task.result() == "cancelled"
         # Cancellation before the coroutine's first step bypasses _run.finally.
         if task is not None and self._tasks.get(run_id) is task:
             job = self._jobs.get(run_id)

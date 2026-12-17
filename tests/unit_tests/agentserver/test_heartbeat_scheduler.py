@@ -1400,13 +1400,8 @@ async def test_cancel_run_reports_exact_stream_not_found(setup) -> None:
         schedule=HeartbeatSchedule.from_dict({"type": "interval", "interval_seconds": 120}),
         source="agent_tool",
     )
-    await sched.trigger_run_now(job.id)
-
-    async def not_found(request_id: str) -> bool:
-        mh.cancelled_request_ids.append(request_id)
-        return False
-
-    mh.cancel = not_found
+    started = await sched.trigger_run_now(job.id)
+    mh.active_runs.remove(started["run_id"])
     result = await sched.cancel_run(job.id)
     current = await store.get_job(job.id)
     assert result["cancel_status"] == "not_found"

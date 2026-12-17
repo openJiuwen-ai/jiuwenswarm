@@ -820,7 +820,11 @@ class HeartbeatSchedulerService:
         """Cancel only the AgentServer execution task for this Heartbeat run."""
         try:
             accepted = bool(await self._execution_service.cancel(run_id))
-            return ("cancelled", None) if accepted else (
+            if accepted:
+                return "cancelled", None
+            if self._execution_service.has_active_run(run_id):
+                return "failed", "heartbeat execution still active after cancellation timeout"
+            return (
                 "not_found",
                 "exact AgentServer heartbeat execution was not found",
             )
