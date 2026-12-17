@@ -14,10 +14,10 @@ import json
 import logging
 import os
 import threading
-import time
 from pathlib import Path
 from typing import Any
 
+from jiuwenswarm.common.filesystem_paths import atomic_replace as _replace_with_retry
 from jiuwenswarm.common.schema.designer_graph import (
     DesignerExecutionGraph,
     DesignerExecutionRun,
@@ -72,24 +72,6 @@ def _record_path(directory: Path, storage_id: str) -> Path | None:
     if resolved.parent != root:
         return None
     return path
-
-
-def _replace_with_retry(src: Path, dst: Path, max_attempts: int = 10) -> None:
-    """``os.replace`` retry: a virus scanner or indexer briefly holding the
-    destination open raises Windows ``PermissionError`` ([WinError 5]) on an
-    otherwise-healthy file; retrying rides out the window instead of failing
-    the save outright. ``max_attempts`` is the total attempt count (including
-    the first), not a retry count; always tries at least once. Mirrors
-    ``common/config.py::_atomic_replace``.
-    """
-    for attempt in range(max(1, max_attempts)):
-        try:
-            os.replace(src, dst)
-            return
-        except PermissionError:
-            if attempt == max(1, max_attempts) - 1:
-                raise
-            time.sleep(0.002 * (attempt + 1))
 
 
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:

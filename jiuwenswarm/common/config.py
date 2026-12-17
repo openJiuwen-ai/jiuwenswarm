@@ -24,6 +24,7 @@ import portalocker
 
 from jiuwenswarm.common.context_window import parse_positive_int
 from jiuwenswarm.common.cua_config import is_cua_agent_enabled
+from jiuwenswarm.common.filesystem_paths import atomic_replace as _atomic_replace
 from jiuwenswarm.common.kv_cache_affinity_config import (
     APPLICATION_KV_CACHE_CONFIG_KEY,
     KV_CACHE_AFFINITY_ENABLED_KEY,
@@ -865,21 +866,6 @@ def dump_yaml_round_trip(config_path: Path, data: Any) -> None:
     # （config/config.yaml → 数据目录），不能传数据目录本身（!10406 检视）。
     if Path(config_path) == Path(CONFIG_YAML_PATH):
         refresh_external_cli_state_sidecar(config_path, Path(config_path).parent.parent)
-
-
-def _atomic_replace(src: Path, dst: Path, max_attempts: int = 10) -> None:
-    """os.replace 重试：应对 Windows 下目标文件被并发占用导致的 PermissionError。
-
-    max_attempts 为总尝试次数（含首次），非重试次数；至少尝试 1 次。
-    """
-    for attempt in range(max(1, max_attempts)):
-        try:
-            os.replace(src, dst)
-            return
-        except PermissionError:
-            if attempt == max(1, max_attempts) - 1:
-                raise
-            time.sleep(0.002 * (attempt + 1))
 
 
 # 进程内不可重入锁。portalocker 文件锁同样不可同进程重入，
