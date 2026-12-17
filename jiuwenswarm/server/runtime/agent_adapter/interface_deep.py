@@ -3319,7 +3319,10 @@ class JiuWenSwarmDeepAdapter:
         """Persist diagnostic Git/runtime state without delaying chat handling.
 
         One write runs at a time. A call that arrives while a write is in
-        flight returns without starting another. The worker thread receives
+        flight does not start another immediately: the newest parameters are
+        parked on the instance and a follow-up write is chained from the
+        in-flight task's done callback, so the latest mode/language/channel/
+        project state is never dropped. The worker thread receives
         ``language`` already resolved by the caller and does not read
         ContextVar.
         """
@@ -3329,6 +3332,14 @@ class JiuWenSwarmDeepAdapter:
         # break request configuration.
         current = getattr(self, "_runtime_state_write_task", None)
         if current is not None and not current.done():
+            # 在飞时不丢更新：挂起最新参数，在飞写完成后的回调补写一次。
+            self._runtime_state_pending = {
+                "mode": mode,
+                "language": language,
+                "channel": channel,
+                "session_id": session_id,
+                "project_dir": project_dir,
+            }
             return
 
         async def _write() -> None:
@@ -3362,6 +3373,18 @@ class JiuWenSwarmDeepAdapter:
                     "[JiuWenSwarmDeepAdapter] async runtime_state write failed",
                     exc_info=True,
                 )
+            # 在飞期间到达的调用只挂起参数不落盘；这里补写，保证最新
+            # mode/language/channel/project 状态最终落盘（合并写语义）。
+            pending = getattr(self, "_runtime_state_pending", None)
+            if pending:
+                self._runtime_state_pending = None
+                try:
+                    self._schedule_runtime_state_write(**pending)
+                except Exception:
+                    logger.debug(
+                        "[JiuWenSwarmDeepAdapter] chained runtime_state write failed",
+                        exc_info=True,
+                    )
 
         task.add_done_callback(_clear)
 
