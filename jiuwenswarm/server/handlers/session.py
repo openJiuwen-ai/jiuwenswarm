@@ -1060,12 +1060,14 @@ async def handle_history_get_stream(ctx: RequestContext) -> None:
                 sequence=next_sequence,
             )
             if not await ctx.sink.send_wire(wire_todo):
+                payload = todo_chunk.payload or {}
+                rows = payload.get("tasks", payload.get("todos", []))
                 logger.warning(
                     "[history.get] todo snapshot send failed: request_id=%s "
                     "session_id=%s todo_count=%s",
                     request.request_id,
                     session_id.strip(),
-                    len(todos),
+                    len(rows),
                 )
             next_sequence += 1
 

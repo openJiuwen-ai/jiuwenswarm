@@ -45,6 +45,7 @@
 - **N6（context.usage 轻量模式不丢不阻塞）**：`JIUWENCLAW_ADAPTER_CKPT_LIGHT` 开启时 `after_model_call` 把 `_emit_context_usage` 丢进 `asyncio.create_task` 后台发射（`_bg_emit_tasks` 集合持有防 GC，done 回调自摘）；无 loop 时退回同步 await。跳过条件是 `extra["_context_usage_event_emitted"]`（agent-core 已发 v1 快照）——**不得**改判 `context_usage_report`（core 在 analyze/write_stream 之前赋值，发射失败后跳过会同时丢 v1 帧与 legacy 兜底）。
 - **N7（symphony force_finish 条件）**：`request_force_finish` 仅当结果 `direct_display` 为真、渲染内容非空、且 `continue_after_display` 为假时调 `ctx.request_force_finish`；`_RESULT_FIELDS` 五字段（graph_status / graph_build / direct_display / continue_after_display / followup_action）从 raw_output dict 富化进 tool_result payload。
 - **N8 Flash 专用流式出口**。FlashStreamEventRail 继承公共类，沿用优先级 80，ProgressiveToolRail 同值在先。子类覆写 _emit_todo_updated，跳过公共工具后与恢复时的重复投影。FlashTodoRail 在接纳有效快照后同步主任务统计，直接传入只读 OutputSchema 序列。publish_tasks 按序写出，返回已确认前缀长度和首个未确认位置。该返回约定优先于公共旁路事件的失败处理。其他模式不变。
+  Flash 会话适配器收到主流 chat.final、chat.error 或 execution.error 后，在普通空结束帧之前至多发布一次只读 turn.complete。失败分类和原因优先取主流错误帧，缺字段时从同请求文件结果补足。子流镜像、等待交互和用户停止不触发主回合终态。
 - **N9（发射跳过名单）**：`before_tool_call` 按当前工具调用 ID 区分外层权限回执和技能作答。`skill_acceleration_exec` 获批后首次执行正常发射事件，技能交互恢复时跳过 `_emit_tool_call` / `_emit_tool_update`，避免重复发射。`is_todo_close_nudge(tc)` 同跳。`after_tool_call` 对 deepresearch_execute 的 TIE 结果、todo close nudge 提前 return。
 - **N10（公共工厂装配失败降级，Flash 启用任务时须完整绑定）**：`_build_stream_event_rail`（deep @9620）try/except——构建失败记 warning 返回 None，adapter 以 `_stream_event_rail is None` 分支继续运行（无流式事件但功能不瘫）。
 

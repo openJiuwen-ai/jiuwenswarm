@@ -146,8 +146,10 @@ from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
     _CRON_TOOL_NAMES,
     _DEFAULT_PROGRESSIVE_EAGER_TOOLS,
     _RailBuildInfo,
+    _TURN_TERMINAL_EVENT_TYPES,
     _build_context_assemble_rail,
     _build_skill_protocol_prompt_rail,
+    _is_foreign_stream_source,
     _resolve_instance_config_base,
     acp_chat,
     create_vision_tools,
@@ -521,10 +523,8 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
         return None
 
     def _record_file_result(self, payload):
-        self._flash_file_result = {
-            key: payload[key] for key in ("request_id", "delivery_source", "auto_delivered_artifacts",
-                                           "error_type", "reason") if key in payload
-        }
+        fields = ("request_id", "delivery_source", "auto_delivered_artifacts", "error_type", "reason")
+        self._flash_file_result = {key: payload.get(key) for key in fields if key in payload}
 
     def _readonly_turn(self, request, failure):
         todo = getattr(self, "_task_planning_rail", None)
@@ -542,13 +542,16 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
                 "total": 0, "completed": 0, "pending": 0, "in_progress": 0, "cancelled": 0,
             }, "todo_verdicts": []}
         if failure is not None or files.get("error_type"):
-            error = failure or files
-            summary.update(outcome="failed", error_type=error.get("error_type") or "unknown",
-                           reason=str(error.get("error") or error.get("reason") or "")[:500])
+            error = failure or {}
+            code = error.get("error_type") or error.get("code") or error.get("error_code")
+            reason = error.get("error") or error.get("message") or error.get("reason")
+            summary.update(outcome="failed", error_type=code or files.get("error_type") or "unknown",
+                           reason=str(reason or files.get("reason") or "")[:500])
         summary.update(request_id=request.request_id, timestamp=time.time(),
                        delivery_source=files.get("delivery_source", "none"))
-        if files.get("auto_delivered_artifacts"):
-            summary["auto_delivered_artifacts"] = files["auto_delivered_artifacts"]
+        artifacts = files.get("auto_delivered_artifacts")
+        if artifacts:
+            summary["auto_delivered_artifacts"] = artifacts
         return AgentResponseChunk(request_id=request.request_id, channel_id=request.channel_id,
                                   payload=stream.publish_turn_complete(summary), is_complete=False)
 
@@ -565,13 +568,18 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
                 async for chunk in stream:
                     payload = chunk.payload if isinstance(chunk.payload, dict) else {}
                     event = payload.get("event_type")
+                    if _is_foreign_stream_source(payload):
+                        yield chunk
+                        continue
                     if event == "turn.complete":
                         emitted = True
-                    if event in ("chat.final", "chat.error"):
+                    if event in _TURN_TERMINAL_EVENT_TYPES:
                         terminal = True
-                        failure = payload if event == "chat.error" else None
-                    if (chunk.is_complete and terminal and not emitted and not event
-                            and getattr(self, "_is_session_scoped_adapter", False)):
+                        if event != "chat.final":
+                            failure = payload
+                    stream_ended = chunk.is_complete and not event
+                    needs_summary = terminal and not emitted
+                    if stream_ended and needs_summary and getattr(self, "_is_session_scoped_adapter", False):
                         summary = self._readonly_turn(request, failure)
                         if summary is not None:
                             emitted = True
@@ -1083,9 +1091,8 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
         rail_infos = self._filter_rail_infos_by_keep(rail_infos)
         if any(info.attr_name == "_flash_artifact_delivery_rail" for info in rail_infos):
             # Never combine the migration path with a real delivery owner.
-            rail_infos = [info for info in rail_infos if info.attr_name not in {
-                "_turn_finalizer_rail", "_flash_artifact_post_process_rail",
-            }]
+            transitional = {"_turn_finalizer_rail", "_flash_artifact_post_process_rail"}
+            rail_infos = [info for info in rail_infos if info.attr_name not in transitional]
         else:
             rail_infos.append(_RailBuildInfo(
                 "_flash_artifact_post_process_rail",

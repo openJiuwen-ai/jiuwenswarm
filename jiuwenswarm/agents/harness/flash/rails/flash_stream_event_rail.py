@@ -43,8 +43,9 @@ class FlashStreamEventRail(JiuSwarmStreamEventRail):
         """Return confirmed prefix length and first unconfirmed index. Never replay boundaries."""
         for index, frame in enumerate(frames):
             if frame.type == "task.update":
-                if (index != len(frames) - 1 or not isinstance(frame.payload, dict)
-                        or not isinstance(frame.payload.get("tasks"), list)
+                if index != len(frames) - 1 or not isinstance(frame.payload, dict):
+                    raise ValueError("Inconsistent Flash task batch")
+                if (not isinstance(frame.payload.get("tasks"), list)
                         or frame.payload.get("todo_meta") != {"plan_id": plan_id, "revision": revision}):
                     raise ValueError("Inconsistent Flash task batch")
             elif frame.type not in ("task.start", "task.complete"):
@@ -56,8 +57,9 @@ class FlashStreamEventRail(JiuSwarmStreamEventRail):
         try:
             async with asyncio.timeout(self.task_write_timeout):
                 for frame in frames:
-                    if getattr(self, "_stopped", False) or (self._active_request and request_id
-                                                           and self._active_request != request_id):
+                    if getattr(self, "_stopped", False):
+                        return written, written
+                    if self._active_request and request_id and self._active_request != request_id:
                         return written, written
                     if frame.type == "task.update" and mode != "versioned":
                         payload = encode_task_list(frame.payload, mode)

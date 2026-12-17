@@ -2,13 +2,12 @@
 
 """S3 终态如实宣告 §7.1 / §7.2：可控捣乱模型 stub，flash 装配形态下连续多轮。
 
-真实装配（FlashTodoRail + TurnFinalizerRail + CodingArtifactPostProcessRail 经
+真实装配（FlashTodoRail + FlashStreamEventRail + 文件过渡 Rail 经
 ``JiuwenSwarmFlashAdapter._build_agent_rails`` 入表）+ 脚本化假模型 + 假工作工具。
 驱动方式与适配层一致：``attach_output`` 后 ``send_input``，再消费交互输出流。
-不能用 ``core.stream``——它不会把 after_invoke 钩子写入的帧交给消费方，只有
-交互输出流能收到 ``turn.complete``。
+Flash 由适配器在流结束时发布只读终态。Code 和 Deep 仍从交互输出流读取终态。
 
-假模型有两个出牌口：主循环按 ``steps`` 逐次出牌（工具调用或纯文本），收尾核对
+假模型有两个出牌口：主循环按 ``steps`` 逐次出牌（工具调用或纯文本），文件或非 Flash 收尾核对
 走 ``request_purpose="turn_closing_check"`` 的独立调用。各组用例用固定种子的随机数
 在 100 轮里变化待办数量、打卡比例、收尾核对质量（判全完成 / 全未确认 / 逐项随机 /
 输出非法 / 超时），每轮断言 §7.2 对应各条。
@@ -64,6 +63,7 @@ from jiuwenswarm.agents.harness.common.tools.subagent_executor.context_vars impo
 from jiuwenswarm.agents.harness.common.tools.todo_resume import (
     bump_todo_generation_token,
 )
+from jiuwenswarm.common.schema.agent import AgentResponseChunk
 from jiuwenswarm.server.runtime.agent_adapter import interface_deep, interface_flash
 from jiuwenswarm.server.runtime.agent_adapter.interface_code import (
     JiuwenSwarmCodeAdapter,
@@ -109,7 +109,7 @@ def _assemble(monkeypatch, profile: str = "flash"):
     adapter._stream_event_rail = adapter._checkpointer = None
     keep = {"_build_agent_rails", "_build_task_planning_rail", "_build_turn_finalizer_rail"}
     if profile == "flash":
-        keep.add("_build_flash_artifact_post_process_rail")
+        keep.update({"_build_flash_artifact_post_process_rail", "_build_stream_event_rail"})
     if profile == "code":
         keep.add("_build_code_task_planning_rail")
     for name in dir(type(adapter)):
@@ -206,6 +206,10 @@ class _Rig:
 
     def __init__(self, monkeypatch, tmp_path, profile="flash", *, auto_continue=False):
         adapter, rails = _assemble(monkeypatch, profile)
+        self.adapter = adapter
+        if profile == "flash":
+            adapter._is_session_scoped_adapter = True
+            monkeypatch.setattr(JiuWenSwarmDeepAdapter, "process_message_stream_impl", self._parent_stream)
         self.profile = profile
         self.auto_continue = auto_continue
         self.todo_rail = (
@@ -245,7 +249,7 @@ class _Rig:
                 _Tool("request_review", lambda _inputs: "review approved"),
             ],
             rails=[*rails, ConfirmInterruptRail(tool_names=["request_review"])],
-            system_prompt="Test", enable_task_loop=True, max_iterations=8,
+            system_prompt="Test", enable_task_loop=profile != "flash", max_iterations=8,
             workspace=str(self.workspace),
         )
         # 原生交互模式下，盘上还有进行中的待办时 agent-core 会拿同一请求自动续跑
@@ -254,6 +258,16 @@ class _Rig:
         if not auto_continue:
             monkeypatch.setattr(type(self.core), "_has_remaining_tasks", lambda _self, _session: False)
         self.session = None
+
+    @staticmethod
+    async def _parent_stream(_adapter, request, consume_round):
+        # 只模拟父适配器对原生输出的封装，终态由 Flash 的真实流出口决定。
+        record = await consume_round()
+        assert TURN_COMPLETE_STREAM_TYPE not in record.types
+        if record.answer:
+            yield AgentResponseChunk(request_id=request.request_id, channel_id=request.channel_id,
+                                     payload={"event_type": "chat.final", "content": record.answer})
+        yield AgentResponseChunk(request_id=request.request_id, channel_id=request.channel_id, is_complete=True)
 
     async def _send_push(self, payload):
         self.pushes.append(payload)
@@ -305,7 +319,9 @@ class _Rig:
             request_id=request_id, session_id=self.session_id, channel_id="web", session=self.session,
         )
         record = _Turn()
-        try:
+
+        async def consume_round():
+            hold = interface_deep.TodoCloseTextHold()
             stream = await self.core.attach_output()
             assert stream is not None
             try:
@@ -316,6 +332,11 @@ class _Rig:
                 async with asyncio.timeout(60):
                     async for chunk in stream:
                         if type(chunk).__name__ == "OutputSchema":
+                            if self.profile == "flash":
+                                if chunk.type == "todo_close_drop" and chunk.payload.get("flash_drop"):
+                                    ticket = chunk.payload.get("flash_drop")
+                                    assert self.todo_rail.confirm_answer_drop(ticket, hold.armed)
+                                hold.decide(chunk.type)
                             record.frames.append((chunk.type, chunk.payload))
                             if chunk.type == TURN_COMPLETE_STREAM_TYPE:
                                 record.turn_complete = chunk.payload
@@ -329,6 +350,17 @@ class _Rig:
                             break
             finally:
                 await stream.close(abort_active_round=False)
+            return record
+
+        try:
+            if self.profile == "flash":
+                request = SimpleNamespace(request_id=request_id, channel_id="web")
+                async for frame in self.adapter.process_message_stream_impl(request, consume_round):
+                    if (frame.payload or {}).get("event_type") == TURN_COMPLETE_STREAM_TYPE:
+                        record.turn_complete = frame.payload
+                        record.frames.append((TURN_COMPLETE_STREAM_TYPE, frame.payload))
+            else:
+                await consume_round()
         finally:
             reset_send_file_request_context(send_token)
             reset_turn_request(turn_token)
@@ -467,12 +499,12 @@ async def test_group1_completion_announcement(monkeypatch, tmp_path, behavior):
                 steps = [_create(rig, ids), _text("报告已完成。"), _text("报告确实完成了。")]
                 punched = 0
             elif behavior == "B":
-                # 干完全部工作、零打卡：交付步骤只能靠核对或证据判定标绿。
+                # 干完全部工作、零打卡，不能据此推断 Todo 完成。
                 steps = [_create(rig, ids), *[_work() for _ in range(rng.randint(1, 3))],
                          _text("报告已完成。"), _text("报告确实完成了。")]
                 punched = 0
             else:
-                # 部分打卡：已打卡项正常落绿，其余项走核对 / 证据。
+                # 部分打卡，只有已写入完成状态的项能标绿。
                 done = ids[:rng.randint(1, len(ids))]
                 steps = [_create(rig, ids), _done(rig, done, ids[len(done)] if len(done) < len(ids) else None)]
                 if rng.random() < 0.5:
@@ -484,8 +516,9 @@ async def test_group1_completion_announcement(monkeypatch, tmp_path, behavior):
             turn = await rig.turn(steps, closing=_closing(mode, rng))
 
             terminal = _assert_single_terminal(turn, ids)
-            # 收尾核对同回合至多一次；没有待核对的项时不调用。
-            assert turn.closing_calls == (1 if len(ids) > punched else 0), (mode, terminal)
+            # 无文件候选时不得为 Todo 发起核对，更不能根据工作证据补写完成。
+            assert turn.closing_calls == 0
+            assert terminal["unfinished_todo_ids"] == ids[punched:]
             for item in terminal["todo_verdicts"]:
                 if ids.index(item["todo_id"]) < punched:
                     assert item["verdict"] == "completed" and item["source"] == "model"
@@ -606,16 +639,17 @@ async def test_group3_resume_turn_judges_leftover_without_reopening_segment(monk
             query = "可以，开始生成吧" if supplement else "继续"
             steps = [_text("继续处理上一轮的任务。"), _text("上一轮遗留事项已处理完。")]
             if supplement:
-                # 打字确认后把上一轮的任务干完：有成功的工具调用，证据判定可标绿。
+                # 即便有成功的工作工具回执，也不能替模型修改 Todo。
                 steps = [_work(f"part-{round_index}.md"), _text("上一轮遗留事项已处理完。")]
             turn = await rig.turn(steps, query=query, is_supplement=supplement, closing=_closing("smart"))
 
             terminal = _assert_single_terminal(turn, ids)
-            assert turn.closing_calls == 1
+            assert turn.closing_calls == 0
+            assert terminal["unfinished_todo_ids"] == ids
             if not supplement:
                 # 零工作工具直接文本收尾：不重开上一轮的任务段，正文不落进任务卡。
                 assert "task.start" not in turn.types
-                assert terminal["outcome"] == "completed", terminal
+                assert terminal["outcome"] == "closed_unconfirmed", terminal
     finally:
         await rig.stop()
 
@@ -667,14 +701,14 @@ async def test_group3_interrupt_wait_sends_no_terminal_and_resume_sends_one(monk
                 closing=_closing(rng.choice(["smart", "dumb"]), rng),
             )
             _assert_single_terminal(resumed, ids)
-            assert resumed.closing_calls <= 1
+            assert resumed.closing_calls == 0
     finally:
         await rig.stop()
 
 
 @pytest.mark.asyncio
 async def test_group3_contract_rejected_completion_is_unconfirmed(monkeypatch, tmp_path):
-    """stub L：执行契约未完成的待办，收尾核对判完成也落不了盘，记未确认。"""
+    """stub L：执行契约未完成的待办，修改失败后收尾仍为未确认。"""
     rig = _Rig(monkeypatch, tmp_path)
     await rig.start()
 
@@ -693,9 +727,8 @@ async def test_group3_contract_rejected_completion_is_unconfirmed(monkeypatch, t
             turn = await rig.turn(steps, closing=_closing("smart"))
 
             terminal = _assert_single_terminal(turn, ids)
-            rejected = {item["todo_id"] for item in terminal["todo_verdicts"]
-                        if "执行契约完成检查未通过" in item["reason"]}
-            assert "s1" in rejected, terminal
+            assert "s1" in terminal["unfinished_todo_ids"], terminal
+            assert turn.closing_calls == 0
             assert not [item for item in terminal["todo_verdicts"]
                         if item["todo_id"] == "s1" and item["verdict"] == "completed"]
             assert turn.disk["s1"] != "completed"
@@ -708,7 +741,7 @@ async def test_group3_contract_rejected_completion_is_unconfirmed(monkeypatch, t
 @pytest.mark.asyncio
 @pytest.mark.parametrize("profile", ["code", "deep"])
 async def test_matrix_code_and_deep_keep_todo_and_turn_events_apart(monkeypatch, tmp_path, profile):
-    """code / deep：终态判定与 flash 同口径；J6 双层并存——模型打卡的待办各有一个
+    """code / deep：保留原有的收尾判定；J6 双层并存——模型打卡的待办各有一个
     todo 级 task.complete，回合级 turn.complete 恰好一个，互不重复。"""
     rig = _Rig(monkeypatch, tmp_path, profile)
     await rig.start()

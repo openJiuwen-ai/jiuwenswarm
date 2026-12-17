@@ -314,7 +314,9 @@ async def test_real_todo_engine_and_core_stream(tmp_path, monkeypatch):
     ])
 
     class Model:
-        model_client_config = ModelClientConfig(client_provider="OpenAI", api_key="fake", api_base="https://fake.invalid")
+        model_client_config = ModelClientConfig(
+            client_provider="OpenAI", api_key="fake", api_base="https://fake.invalid",
+        )
         model_config = ModelRequestConfig(model_name="fake")
 
         async def invoke(self, messages, **kwargs):
@@ -470,7 +472,7 @@ async def test_partial_publish_and_newer_recovery_skip_old_list():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("end", ["paused", "stop", "failed", "no_todos"])
+@pytest.mark.parametrize("end", ["paused", "stop", "failed", "no_todos", "child"])
 async def test_adapter_terminal_only_on_final_result(monkeypatch, end):
     from jiuwenswarm.common.schema.agent import AgentResponseChunk
     from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
@@ -482,6 +484,11 @@ async def test_adapter_terminal_only_on_final_result(monkeypatch, end):
     async def run(self, request, inputs):
         if end == "stop":
             await self._cancel_pending_todos("s")
+        if end == "child":
+            for child_event in ("execution.error", "turn.complete"):
+                yield AgentResponseChunk(request_id="r", channel_id="officeclaw", payload={
+                    "event_type": child_event, "stream_source_id": "subagent-1",
+                })
         event = "chat.error" if end == "failed" else "chat.final"
         yield AgentResponseChunk(request_id="r", channel_id="officeclaw", payload={"event_type": event})
         payload = {"event_type": "chat.invocation_paused"} if end == "paused" else None
@@ -490,8 +497,13 @@ async def test_adapter_terminal_only_on_final_result(monkeypatch, end):
     monkeypatch.setattr(JiuWenSwarmDeepAdapter, "process_message_stream_impl", run)
     req = NS(request_id="r", channel_id="officeclaw")
     frames = [chunk async for chunk in adapter.process_message_stream_impl(req, {})]
-    summaries = [frame.payload for frame in frames if (frame.payload or {}).get("event_type") == "turn.complete"]
-    assert [p["outcome"] for p in summaries] == ([] if end in ("paused", "stop") else [end])
+    if end == "child":
+        assert [frame.payload.get("stream_source_id") for frame in frames[:2]] == ["subagent-1", "subagent-1"]
+        frames = frames[2:]
+    payloads = [frame.payload or {} for frame in frames]
+    summaries = [payload for payload in payloads if payload.get("event_type") == "turn.complete"]
+    expected = "no_todos" if end == "child" else end
+    assert [p["outcome"] for p in summaries] == ([] if end in ("paused", "stop") else [expected])
 
 
 def test_cold_assembly_binds_actual_factory_once_and_does_not_replace_common_rail(monkeypatch):
@@ -530,3 +542,101 @@ def test_cold_assembly_binds_actual_factory_once_and_does_not_replace_common_rai
     assert adapter._turn_finalizer_rail.todo_completer is None
     with pytest.raises(RuntimeError):
         adapter._bind_flash_task_outputs([*rails, streams[0]])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event, code, reason", [
+    ({"event_type": "execution.error", "code": "round_failed", "message": "执行失败"}, "round_failed", "执行失败"),
+    ({"event_type": "chat.error", "code": "llm_first_chunk_timeout", "error": "首包超时"},
+     "llm_first_chunk_timeout", "首包超时"),
+    ({"event_type": "chat.error", "error": "调用失败"}, "tool_failed", "调用失败"),
+    ({"event_type": "chat.error", "error_type": "model_error"}, "model_error", "已记录原因"),
+])
+async def test_flash_terminal_error_fields(monkeypatch, event, code, reason):
+    from jiuwenswarm.common.schema.agent import AgentResponseChunk
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+
+    adapter, _, _ = await build(Session())
+    adapter._is_session_scoped_adapter = True
+
+    async def run(self, request, inputs):
+        self._record_file_result({"request_id": "r", "error_type": "tool_failed", "reason": "已记录原因"})
+        yield AgentResponseChunk(request_id="r", channel_id="officeclaw", payload=event)
+        yield AgentResponseChunk(request_id="r", channel_id="officeclaw", is_complete=True)
+
+    monkeypatch.setattr(JiuWenSwarmDeepAdapter, "process_message_stream_impl", run)
+    request = NS(request_id="r", channel_id="officeclaw")
+    frames = [chunk async for chunk in adapter.process_message_stream_impl(request, {})]
+    assert len(frames) == 3 and frames[0].payload == event and frames[-1].is_complete
+    terminal = frames[1].payload
+    assert terminal["event_type"] == "turn.complete" and terminal["outcome"] == "failed"
+    assert (terminal["error_type"], terminal["reason"]) == (code, reason)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("origin", ["create", "restore", "recover"])
+async def test_step_guard_counts_reminders_but_task_stream_excludes_them(origin):
+    s = Session()
+    memo = {"id": "memo", "content": "备忘", "status": "pending", "meta_data": {"persistent": True}}
+    current = snapshot(7, "pending", "in_progress")
+    current.todos.insert(0, memo)
+    _, rail, _ = await build(s, current if origin == "restore" else None)
+    if origin == "create":
+        await rail.after_tool_call(tool(s, current, "create"))
+    elif origin == "recover":
+        await rail.after_tool_call(tool(s, snapshot(6, "pending", "pending"), "create"))
+        rail.engines["list"].load_todos.return_value = NS(snapshot=current)
+        await rail.after_tool_call(tool(s, snapshot(6, "in_progress", "pending")))
+    updated = snapshot(8, "in_progress", "pending")
+    updated.todos.insert(0, memo)
+    invoke = AsyncMock(return_value=TodoResult({}, updated, commit_state="committed"))
+    rail.engines["modify"] = NS(invoke=invoke)
+    await rail._track_step_declaration(model(s, "[当前步骤: 1 备忘]"))
+    invoke.assert_not_awaited()
+    assert "提醒" in rail._pending_step_warning
+    # 改写名称使其无法精确匹配，此时序号必须指向完整清单的第二项 A。
+    await rail._track_step_declaration(model(s, "[当前步骤: 2 整理资料]"))
+    invoke.assert_awaited_once_with({"action": "update", "todos": [
+        {"id": "B", "status": "pending"}, {"id": "A", "status": "in_progress"},
+    ]}, session=s)
+    assert [row["id"] for row in rail._todo_rows] == ["memo", "A", "B"]
+    payload = s.events[-1].payload
+    assert [(t["task_id"], t["task_index"]) for t in payload["tasks"]] == [("todo:A", 0), ("todo:B", 1)]
+    assert rail.task_summary("r")["todo_summary"]["total"] == 2
+
+
+@pytest.mark.asyncio
+async def test_detached_tool_callback_cannot_claim_next_round():
+    from contextvars import Context
+
+    s = Session()
+    _, rail, _ = await build(s)
+    previous = tool(s, snapshot(9, "completed"), "create")
+    await asyncio.create_task(rail.before_tool_call(previous), context=Context())
+    s.rid = "next"
+    await rail.before_invoke(NS(session=s, inputs=NS(query="new")))
+    await asyncio.create_task(rail.after_tool_call(previous), context=Context())
+    assert not s.events
+    current = tool(s, snapshot(1, "pending", plan="Q"), "create")
+    await asyncio.create_task(rail.before_tool_call(current), context=Context())
+    await asyncio.create_task(rail.after_tool_call(current), context=Context())
+    assert [event.payload["todo_meta"] for event in s.events] == [{"plan_id": "Q", "revision": 1}]
+
+
+@pytest.mark.asyncio
+async def test_flash_task_batch_validation_precedes_any_write():
+    s = Session()
+    stream = FlashStreamEventRail()
+    stream.bind_request("r", "versioned")
+    start = OutputSchema(type="task.start", index=0, payload={"task_id": "todo:A"})
+    update = OutputSchema(type="task.update", index=0, payload={
+        "tasks": [], "todo_meta": {"plan_id": "P", "revision": 2},
+    })
+    with pytest.raises(ValueError, match="Inconsistent"):
+        await stream.publish_tasks(s, [start, update], request_id="r", plan_id="P", revision=1)
+    with pytest.raises(ValueError, match="Inconsistent"):
+        await stream.publish_tasks(s, [update, start], request_id="r", plan_id="P", revision=2)
+    assert await stream.publish_tasks(s, [start], request_id="old", plan_id="P", revision=2) == (0, 0)
+    stream.stop_request()
+    assert await stream.publish_tasks(s, [start], request_id="r", plan_id="P", revision=2) == (0, 0)
+    assert not s.events

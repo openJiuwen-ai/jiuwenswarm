@@ -562,3 +562,26 @@ async def test_flash_history_uses_one_projection_for_each_channel(channel, expec
         assert [row["task_index"] for row in rows] == [0, 1, 2]
     else:
         assert "todo_meta" not in payload
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [0, 2])
+@pytest.mark.parametrize("mode", ["versioned", "todo", "legacy"])
+async def test_failed_flash_history_send_logs_task_count(monkeypatch, _history, caplog, count, mode):
+    from unittest.mock import AsyncMock
+
+    from jiuwenswarm.common.todo_snapshot import FrontendTodos
+
+    ctx, sink = _context(1)
+    rows = [{"id": str(i), "status": "pending"} for i in range(count)]
+    if mode == "legacy":
+        snapshot = FrontendTodos(rows, None)
+    elif mode == "todo":
+        snapshot = {"event_type": "todo.updated", "todos": rows}
+    else:
+        snapshot = {"event_type": "task.update", "tasks": [{"task_id": f"todo:{i}"} for i in range(count)],
+                    "todo_meta": {"plan_id": "P", "revision": 4}}
+    monkeypatch.setattr(session_handlers, "_todo_snapshot_for_history", AsyncMock(return_value=snapshot))
+    monkeypatch.setattr(sink, "send_wire", AsyncMock(side_effect=[True, False, True]))
+    await session_handlers.handle_history_get_stream(ctx)
+    assert f"todo_count={count}" in caplog.text

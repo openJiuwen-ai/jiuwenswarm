@@ -124,7 +124,9 @@ class FlashTaskPlan:
             if not self.owns(session):
                 return
             self.work_iteration = iteration
-            if not self.reliable or (not self.dirty and (self.opened or not self.rows)):
+            if not self.reliable:
+                return
+            if not self.dirty and (self.opened or not self.rows):
                 return
             batch = []
             self._open_work(batch)
@@ -157,9 +159,10 @@ class FlashTaskPlan:
                 return False
             if plan in self.retired:
                 return False
-            if not rows and snapshot.todos and (not self.rows or origin == "create"):
-                # A file containing only past generations or personal reminders owns no current task slot.
-                return False
+            if not rows and snapshot.todos:
+                # 仅含旧代或个人提醒的文件不能占用本轮计划，也不能清空被替换的计划。
+                if not self.rows or origin == "create":
+                    return False
             changed_plan = self.plan_id is not None and plan != self.plan_id
             if changed_plan and origin not in ("create", "restore"):
                 return False
@@ -175,8 +178,10 @@ class FlashTaskPlan:
                 if snapshot.versioned:
                     logger.warning("Conflicting Flash task revision plan=%s revision=%s", plan, version)
                     current = await recover()
-                    if (not self.owns(session) or current is None or current.plan_id != plan
-                            or current.revision < version):
+                    if not self.owns(session) or current is None:
+                        self.reliable = False
+                        return False
+                    if current.plan_id != plan or current.revision < version:
                         self.reliable = False
                         return False
                     rows = execution_rows(current, self.generation)
@@ -189,6 +194,7 @@ class FlashTaskPlan:
                         if not self.reliable:
                             self.dirty = True
                         return False
+                    snapshot = current
                     version = current.revision
             batch = []
             before = {row["id"]: row for row in self.rows}
@@ -207,7 +213,7 @@ class FlashTaskPlan:
                 self.touched.update(row["id"] for row in rows if row["status"] in ("pending", "in_progress"))
             else:
                 self.touched.update(key for key, row in current.items() if before.get(key) != row)
-            on_accept(rows, version, origin)
+            on_accept(rows, snapshot, origin)
             self._sync_perf()
             self._transitions(batch, before, current, first, origin)
             await self._write(session, batch, update=True)
