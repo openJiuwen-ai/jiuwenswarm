@@ -35,10 +35,10 @@ _VIDEO_ROUTES = (
     (r"/v1/portal-videos/settings", frozenset({"GET", "POST"})),
     (r"/v1/portal-videos/resources", frozenset({"GET", "POST"})),
     (_VIDEO_RESOURCE, frozenset({"GET"})),
-    (_VIDEO_RESOURCE + r"/content", frozenset({"PUT"})),
-    (_VIDEO_RESOURCE + r"/(?:category|ingest|forget|preview|sprite-preview|storyboard)", frozenset({"POST"})),
-    (_VIDEO_RESOURCE + r"/media/(?:original|poster)", frozenset({"GET"})),
-    (_VIDEO_RESOURCE + r"/media/(?:sprite|frame)/[a-zA-Z0-9_-]{1,128}", frozenset({"GET"})),
+    (rf"{_VIDEO_RESOURCE}/content", frozenset({"PUT"})),
+    (rf"{_VIDEO_RESOURCE}/(?:category|ingest|forget|preview|sprite-preview|storyboard)", frozenset({"POST"})),
+    (rf"{_VIDEO_RESOURCE}/media/(?:original|poster)", frozenset({"GET"})),
+    (rf"{_VIDEO_RESOURCE}/media/(?:sprite|frame)/[a-zA-Z0-9_-]{{1,128}}", frozenset({"GET"})),
 )
 
 
