@@ -6,34 +6,36 @@
 |---|---|
 | 类型 | spec |
 | 编号 / slug | S_30 / send-file-dedup-and-direct-delivery |
-| 关联模块 | `jiuwenswarm/agents/harness/common/tools/send_file_to_user.py`（`_SENT_FILE_PATHS_BY_SESSION` / `_partition_sent_files` / `resolve_delivery_candidates` / `send_files_directly`）、`jiuwenswarm/agents/harness/common/rails/turn_finalizer_rail.py`（`_delivery_candidates` / `_close_delivery`）、`jiuwenswarm/agents/harness/common/tools/moved_file_lookup.py`（按回执查找已改名文件） |
+| 关联模块 | `jiuwenswarm/agents/harness/common/tools/send_file_to_user.py`（`_SENT_FILE_PATHS_BY_SESSION` / `_SENT_CONTENT_BY_SESSION` / `_INFLIGHT_CONTENT_BY_SESSION` / `_partition_sent_files` / `_collapse_same_content_paths` / `resolve_delivery_candidates` / `send_files_directly` / `find_moved_deliveries`）、`jiuwenswarm/agents/harness/common/rails/turn_finalizer_rail.py`（`_delivery_candidates` / `_close_delivery`）、`jiuwenswarm/agents/harness/common/tools/moved_file_lookup.py`（按回执查找已改名文件）、`jiuwenswarm/agents/harness/common/prompt/prompt_builder.py`（文件发送提示） |
 | 最近一次修订日期 | 2026-12-16 |
-| 关联 bugfix | [[B_21]]（文件身份去重 + 同请求单次投递闸）、[[B_25]]（已投递文件改名后补发） |
+| 关联 bugfix | [[B_21]]（文件身份去重 + 同请求单次投递闸）、[[B_25]]（已投递文件改名后补发）、[[B_26]]（同内容异名副本收敛 + 并发预占/失败释放） |
 
 ## 范围 / 边界
 
 ### 本规约管什么
 
 - 会话级发送去重注册表（`_SENT_FILE_PATHS_BY_SESSION` 及其伴生的请求标记表）的键语义、判定顺序与生命周期。
-- `resolve_delivery_candidates`（交付候选集 = 本回合产物登记 − 推送回执）的排除规则。
+- 会话级内容指纹账本（`_SENT_CONTENT_BY_SESSION` / `_INFLIGHT_CONTENT_BY_SESSION`）与 `_collapse_same_content_paths` 的同内容异名副本收敛规则（单调用内、同请求跨调用、并发预占、失败释放）。
+- `resolve_delivery_candidates`（交付候选集 = 本回合产物登记 − 推送回执）的排除规则，含内容指纹收敛与 inflight 过滤。
 - TurnFinalizerRail 收尾直发经上述函数获得候选集的间接契约（rail 自身不实现第二套去重）。
 - 已投递文件被改名 / 移动后的识别与按新路径补发。
+- `send_file` 三条投递分支（OBS / 分布式 / push）在内容收敛后的实际发送数量与终态结果提示契约。
 
 ### 本规约不管什么
 
 - 推送通道本身（PushRegistry / OBS / file_transfer，见各自模块文档）。
 - 云端 relay 侧的帧队列与终态聚合（平台责任，仓外）。
 - 执行契约（`execution_contract`）的记账语义（skill_turbo 域 [[S_14]]）。
+- 模型是否复制产物的提示词策略细节（归 [[B_26]] 与 prompt_builder；本 spec 只约束工具层兜底）。
 
 ## 不变量
 
 1. **去重键 = 文件身份键组，不是路径字符串**：注册、查询、版本比对统一经 `_file_keys(path)` 返回的身份键组——`rp:{realpath}`（realpath 别名键，不随 inode 漂移）+ `dev:{st_dev}:{st_ino}`（stat 可得时追加）；**任一键命中即视为同一已登记文件**。inode 单键不设防两类场景：原子替换式改写（写临时文件后 `os.replace`，inode 变化）会漏判双发；inode 复用会误吞新交付物——realpath 键补前者，闸的存活校验补后者（不变量 2）。同一物理文件经不同挂载别名（如沙箱内 `/home/service/...` 与宿主 `/data/chats/...`）访问时必须归一；纯字面 abspath 键会让两条投递通道互不可见（[[B_21]] 根因一）。
 2. **同请求至多投递一次（身份粒度）**：首次成功投递时以发送时的请求 id 打伴生标记；同请求内的任何后续发送/直发尝试，只要身份命中即跳过，**与文件内容是否被改写无关**（含替换式改写）。请求 id 取可信路由，三级来源：调用方显式传参（`route.request_id`）→ 请求级 ContextVar（`send_file_request_context`）→ 会话态路由镜像（原生交互模式下回合任务读不到 ContextVar，同 `_registry_session_id` 既有事实）；仅 inode 键命中（别名访问）时，须与该 inode 键**配对登记**的原大小写 realpath 路径仍在盘上——登记时按键留存原路径（`_SENT_FILE_KEY_ORIGIN_PATHS_BY_SESSION`），不得由小写化键反推（大小写敏感文件系统上小写串恒不存在，[[B_21]] 第二轮 CR-2）；别名共存则命中，配对登记路径已删除视为 inode 复用，放行新交付物。存活校验不得取本请求其它登记路径的存活状态代替——多文件同请求下会把 inode 复用的新交付物误判成已投递。回合收尾直发（TurnFinalizerRail）与模型显式发送发生在同一请求生命周期内（适配层在流结束后的 finally 才重置请求上下文），该闸直接封死"首推后系统改写（marker/水印）→ 收尾判为改版重发"的重复投递（[[B_21]] 根因二）。
 3. **跨请求按版本与目标放行**：不同请求间的重发先按文件版本比对——`(size, mtime_ns, sha256)` 三元组相等视为同版本（跳过，返回下载链接提示）；版本变化视为"改版后可以重发"（设计意图：内容真实重生成场景）。同版本跳过还需目标维度覆盖：本次显式 `target_channels` 非空时，须全部出现在该文件已投递目标中（按身份键累计，`_SENT_FILE_DELIVERY_TARGETS_BY_SESSION`），缺一即放行——同文件发往新目标必须可达，新目标端收不到文件比已投递端多收一份更不可接受（[[B_21]] 第二轮 CR-3）；未显式指定目标（默认全渠道路由）不参与比对，维持既有跳过行为。版本比对取自投递回执记录（`capture_delivery` 的 `_file_record`），比对双方按身份键匹配，禁止整 dict 相等比较（路径别名会让同文件的两个记录永远不等）。
-4. **候选集与工具去重同源**：TurnFinalizerRail 的候选集经 `resolve_delivery_candidates` 计算，与 `SendFileToolkit.send_file` 的 `_partition_sent_files` 消费同一注册表与同一套判定；禁止在 rail 侧另建第二套去重（单一真相源）。
-5. **`force=True` 是唯一旁路**：显式 force 重发跳过全部去重（用户/模型明确要求重发场景），其余路径不得绕过不变量 2/3。
-6. **注册表生命周期随会话**：`clear_sent_files_for_session` 必须同时清理主表与请求标记表；登记对象"更换"（对象身份不同）即本次新投递（`_deliver_directly` 的 sent 判定语义不变）。
-
+4. **候选集与工具去重同源**：TurnFinalizerRail 的候选集经 `resolve_delivery_candidates` 计算，与 `SendFileToolkit.send_file` 的 `_partition_sent_files` 消费同一注册表与同一套判定；同内容收敛复用同一 `_collapse_same_content_paths`（`resolve_delivery_candidates` 为 `force=False, reserve=False` 的只读过滤）；禁止在 rail 侧另建第二套去重（单一真相源）。
+5. **`force=True` 只放行同一文件身份/版本重发，内容副本不旁路**：显式 force 重发只跳过同一文件身份/版本的重复投递保护（用户明确要求重发同一文件场景）；内容指纹收敛在 `send_file` 中无条件执行，force 不得放行同内容异名副本，也不得放行当前请求 inflight 的同内容并行副本。同一次 force 调用混合 `[副本, 原件]` 且原件为当前请求已登记身份时，只保留并重发原件、副本进入 `copy_skipped_files`。
+6. **注册表生命周期随会话**：`clear_sent_files_for_session` 必须同时清理主表、请求标记表、原路径表、目标表，以及 `_SENT_CONTENT_BY_SESSION` / `_INFLIGHT_CONTENT_BY_SESSION`（内容表清理在 `_CONTENT_LEDGER_LOCK` 内）；登记对象"更换"（对象身份不同）即本次新投递（`_deliver_directly` 的 sent 判定语义不变）。
 7. **已投递文件改名后按新路径推送**：用户的文件卡片绑定发送时的路径，原路径消失后旧卡片打不开属于预期，由客户端提示；这里只保证改名后的文件照常推送。
    - **为什么不能只靠产物登记**：flash / code 的产物检测按命令输出提取路径并以 mtime 过滤，`mv` 不更新 mtime，天然看不到改名。
    - **只在回合收尾查一次**：`find_moved_deliveries` 逐个核对已投递文件，原路径仍在的不补发；不在每次工具调用后核对，也不介入产物 hook。
@@ -42,17 +44,29 @@
    - **查找范围**：文件原所在目录（目录已改名则取上一级）及其子目录，加上当前请求的工作区（路由 metadata 的 `project_dir`，会话态路由优先于 ContextVar：执行回合的任务可跨请求存活，其 ContextVar 可能停留在旧请求）；跳过隐藏目录、依赖 / 缓存目录和符号链接，上限 `MAX_SCAN_FILES`，因上限提前结束时记 warning。未找到不记状态，下次收尾重新查找。
    - **不经核对模型选择**：改名文件不进入模型的候选清单，收尾直发；只有这一类时 `delivery_source=relocated`。仍经 `resolve_delivery_candidates` 排除（不变量 4），模型已自行重发的不会重复。
    - 失败 / 中断 / 取消的回合不补发，由后续正常收尾的回合补上；契约回合不补发（同不变量 4 的既有口径）。
+8. **内容指纹收敛（单调用 / 同请求 / 收尾三入口同源）**：内容指纹只取 `(int(size), sha256)`，要求 `size > 0` 且 `sha256` 非空；0 字节或无法读取的文件不生成内容指纹、不参与内容去重（各自独立保留）。key 不包含 `mtime_ns` / 路径 / 文件名。同一调用内同内容异名路径只保留一份代表（代表选择：`force=True` 且当前请求已登记该路径文件身份时优先该已登记身份路径，否则组内首个），其余进入 `copy_skipped_files`（不调用 `_record_confirmed_delivery`、不写入任何注册表）。同一请求跨调用复用 `_SENT_CONTENT_BY_SESSION`：按会话维护 `request_id -> 指纹集合` 多请求槽（每会话保留最近 `_SENT_CONTENT_MAX_REQUESTS_PER_SESSION=128` 个请求槽，超出按插入序淘汰最旧请求），只比对当前 `request_id` 对应槽；同会话多个请求交错时互不覆盖（R1 投递后 R2 写入另一文件，R1 仍能识别自身已投递内容指纹）；`request_id` 为空时只做单次调用内收敛，不查/不写跨调用内容表；不同请求的同内容文件放行。
+9. **内容账本并发与失败释放**：`_CONTENT_LEDGER_LOCK` 使用 `threading.Lock`；所有内容账本临界区为纯同步函数、内部不含 `await`（锁内不覆盖上传/推送网络等待）；`_collapse_same_content_paths` 在锁内完成“判定 + inflight 预占”（`_INFLIGHT_CONTENT_BY_SESSION[sid][fp] = request_id`），`reserve=False` 时只读。同请求同内容并行调用第二个看到 inflight 命中即整组跳过；`send_file` 用 `try/finally` 对异常 / `CancelledError` / `AbortError` / 投递失败调用 `_release_inflight_fingerprints` 只释放本次调用持有的预占；仅成功投递路径经 `_mark_files_sent → _register_content_fingerprints` 登记内容表，失败/部分失败中的失败路径不登记内容指纹。
+10. **内容副本跳过结果语义**：`valid_files` 因身份跳过与内容副本均被清空且无缺失文件时返回 `build_terminal_tool_result`（不出现 `[ERROR]`），消息含“文件已在本次会话发送过”与/或“已检测到同内容副本，仅发送首份；无需重复调用。”；部分保留时成功数量只使用收敛后实际发出的数量（push 用 `len(valid_files)`、OBS 用上传成功数、分布式用 `success_count`）。**成功结果**在三条通道统一追加 `_COPY_SKIP_NOTICE`（“已检测到同内容副本，仅发送首份；无需重复调用。”）；**发送失败结果**（以 `[ERROR]` 开头或未实际发出文件，如 push 返回 0/抛异常、OBS 写入对话流失败、分布式失败）改为中性提示“已合并同内容副本；重试时只需发送：<保留文件名>”，**不得出现“无需重复调用”**，避免模型因矛盾提示放弃重试；不提示任何绕过方式，也不提供绕过参数。
 
 ## 判定顺序（`_partition_sent_files` / `resolve_delivery_candidates` 共同语义）
 
 ```
 key = 文件身份(path)
 previous = 注册表[key]
-previous 不存在            → 新投递
-同请求标记命中             → 跳过（同请求身份至多一次）
+previous 不存在             → 进入内容指纹收敛
+同请求标记命中              → 跳过（同请求身份至多一次）
 receipt 缺失（无法验版本）  → 跳过（保守去重，沿用历史行为）
 版本三元组相等且目标已覆盖  → 跳过（同版本已推送）
-否则                       → 新投递（改版后可以重发 / 发往新目标）
+否则                        → 进入内容指纹收敛
+
+内容指纹收敛（send_file 无条件 reserve=True；resolve_delivery_candidates 只读 reserve=False）：
+fp = (size, sha256)（仅 size > 0 且 sha256 非空时存在；无 fp 各自保留）
+同调用内按 fp 分组，每组选一个代表路径（force 且当前请求已登记身份时优先该路径，否则组内首个）
+同请求 inflight 命中 fp        → 整组进入 copy_skipped
+当前请求内容表已有 fp           → 仅当 force 且代表路径是当前请求已登记身份路径时放行代表；否则整组进入 copy_skipped
+request_id 为空                 → 不做跨调用内容表比对/预占，只收敛单调用内副本
+跨请求（request_id 不同）       → 不比对内容表，放行
+保留代表时 reserve=True 且 fp 存在 → 写入 inflight 预占
 ```
 
 ## 边界 case
@@ -73,6 +87,20 @@ receipt 缺失（无法验版本）  → 跳过（保守去重，沿用历史行
 - **复制并保留原件**：原卡片仍可用，不算改名；是否发送副本由模型或既有候选集流程决定。
 - **大小写敏感文件系统上只改文件名大小写**：`rp:` 键不区分大小写，去重会视为同一文件而跳过补发，依赖提示词。
 - **进程重启后改名**：投递回执在内存中，重启前投递的文件查不到，同样依赖提示词。
+- **同调用同内容异名副本（含 force=True）**：内容指纹相同 → 仅保留首份，副本进 `copy_skipped_files`，三通道均只下发 1 个文件并追加副本跳过提示（[[B_26]]）。
+- **同请求跨调用同内容异名副本（含 force=True 的副本）**：`_SENT_CONTENT_BY_SESSION[sid][request_id]` 当前 request_id 槽命中该 fp；不同路径无已登记身份 → 整组跳过并返回终态提示，不发 `[ERROR]`。
+- **同会话请求交错**：R1 投递 deck X → R2 同会话投递另一文件 Y → R1 再发同内容异名副本或 R1 收尾 `resolve_delivery_candidates`：内容表按 request_id 分槽保存，R1 槽仍保留 fp(X)，副本被跳过，不得因 R2 写入而覆盖丢失（[[B_26]] 检视修复）。
+- **同文件 `force=True` 重发**：内容表 fp 命中当前请求，但代表路径是当前请求已登记身份的同一文件 → 允许重发（保留既有能力）；混合 `[副本, 原件]` 时优先原件、副本跳过。
+- **同请求并行两次 send_file（各带一个同内容异名文件）**：第一个调用在锁内预占 inflight 后等待上传/推送；第二个调用看到 inflight 命中整组跳过；总 `send_push` 仅 1 次。第一调用失败/取消时 `finally` 释放预占，后续可重试。
+- **失败/部分失败**：push 返回 0 / 异常、OBS 全失败或部分失败、写入流失败、`CancelledError` / `AbortError` → 未成功路径不写内容表、预占在 `finally` 释放；仅成功路径登记内容表。
+- **0 字节文件 / 无法读取文件**：指纹为 None，不参与内容去重，多个同扩展名空文件仍各自发送。
+- **`request_id` 为空**：只做单次调用内收敛，两次独立调用不因空 request 互相拦截。
+- **跨请求同内容**：内容表只比对当前 request_id → 新请求允许发送同内容文件。
+- **混合身份跳过 + 内容副本跳过**：`valid_files` 为空且无缺失文件时返回终态 JSON（含两类提示，无 `[ERROR]`）；部分保留时成功数量为实际发送数。
+- **含副本跳过但发送失败**：push 返回 0/抛异常、OBS 写入对话流失败、分布式失败等 `[ERROR]` 结果，以及同调用同时含缺失文件（`valid_files` 被清空且 `missing_files` 非空）的 `[ERROR]` 结果，都只附加中性提示“已合并同内容副本；重试时只需发送：首份文件名/首份文件”，不出现“无需重复调用”；失败路径 inflight 预占在 `finally` 释放且未登记内容表，重试首份文件可成功（[[B_26]]）。
+- **TurnFinalizer 收尾候选集**：当前请求已投递内容指纹（即使不同路径）或 inflight 命中的候选被排除；候选内部同内容异名只保留首份；候选包含两个不同内容的同类型产物时仍按原“歧义保守不发”规则处理。
+- **投递通道一致性**：OBS / 分布式 / push 三通道均在分支前完成内容收敛；OBS 只上传保留文件、分布式只发送保留文件、push 的 `chat.file.files` 只含保留文件。
+- **子代理**：子 Agent 工具列表已剔除 `send_file_to_user`（`EXCLUDED_TOOLS_SPAWN` / `filter_excluded_spawn_tools`），不存在主/子代理各自发送同内容文件的并发路径；异常注入该工具仍被授权 rail 拒绝。
 
 ## Flash 文件过渡路径
 

@@ -19,12 +19,26 @@ import types
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
 from jiuwenswarm.agents.harness.common.tools.send_file_to_user import (
     SendFileToolkit,
     _send_file_route_from_session,
     reset_send_file_request_context,
     set_send_file_request_context,
 )
+
+
+@pytest.fixture(autouse=True)
+def _clear_content_ledger():
+    """会话内容指纹表按会话隔离；同文件/同请求 id 的用例之间必须清空。"""
+    from jiuwenswarm.agents.harness.common.tools import send_file_to_user as sender
+
+    sender._SENT_CONTENT_BY_SESSION.clear()
+    sender._INFLIGHT_CONTENT_BY_SESSION.clear()
+    yield
+    sender._SENT_CONTENT_BY_SESSION.clear()
+    sender._INFLIGHT_CONTENT_BY_SESSION.clear()
 
 
 def _install_fake_agent_ws_server(monkeypatch, delivered: int = 1) -> MagicMock:

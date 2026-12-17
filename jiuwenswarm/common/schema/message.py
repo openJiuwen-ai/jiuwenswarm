@@ -15,6 +15,8 @@ class ReqMethod(Enum):
     CHAT_STEER = "chat.steer"
     CHAT_STEER_STATUS = "chat.steer.status"
     CHAT_RESUME = "chat.resume"
+    CHAT_STATUS = "chat.status"
+    CHAT_REATTACH = "chat.reattach"
     CHAT_CANCEL = "chat.interrupt"
     CHAT_ANSWER = "chat.user_answer"
     CHAT_SWARMFLOW_REPLY = "chat.swarmflow_reply"

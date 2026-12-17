@@ -550,7 +550,7 @@ async def test_session_sees_skills_added_or_removed_between_rounds(
     """
     from openjiuwen.harness.rails.skills.skill_use_rail import SkillUseRail
 
-    # 本例验证每轮重新加载源，隔离服务预热时设置的目录缓存窗口。
+    # 本用例验证逐轮刷新，隔离宿主初始化时写入的技能缓存窗口。
     monkeypatch.setenv("SKILL_REFRESH_TTL_SECONDS", "0")
     source = _Source([_meta("a")])
     registry.register_skill_meta_source(source)
