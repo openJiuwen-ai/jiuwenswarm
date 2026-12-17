@@ -309,6 +309,7 @@ async def test_heartbeat_adopts_original_session_and_records_execution(
         assert execution.state.value == "succeeded"
         (request,) = chain.agent.requests
         assert execution.request_id == request.request_id
+        assert execution.channel_id == request.channel_id == "web"
         assert request.session_id == SESSION
         assert request.metadata["automation"]["job_id"] == chain.job.id
         chain.manager.begin_foreground_chat.assert_not_awaited()
