@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 import logging
+import time
 from pathlib import Path
 import re
 import shutil
@@ -250,7 +251,10 @@ class ManagementRequests:
             if payload.get("confirmation_required"):
                 _reload_after_skills = False
             if _reload_after_skills:
+                _reload_t0 = time.perf_counter()
                 await self._host.create_instance()
+                _reload_create_ms = (time.perf_counter() - _reload_t0) * 1000.0
+                _rails_t0 = time.perf_counter()
                 if (
                     handler_name == "handle_skills_toggle"
                     and payload.get("success")
@@ -262,6 +266,13 @@ class ManagementRequests:
                     # turn of every open session.
                     await self._host._refresh_skill_rails_after_change()
                 await self._host._reload_team_skill_rails(request.session_id)
+                logger.info(
+                    "[SkillManager] skills reload handler=%s create_instance_ms=%.1f team_rails_ms=%.1f request_id=%s",
+                    handler_name,
+                    _reload_create_ms,
+                    (time.perf_counter() - _rails_t0) * 1000.0,
+                    request.request_id,
+                )
             elif _uninstall_refreshes_skill_rail(handler_name, payload):
                 # 卸载只需轻量刷新 skill rail，不需要全量重建 agent 实例。
                 # SkillUseRail 会通过文件系统签名检测到目录删除并自动刷新，

@@ -1751,6 +1751,8 @@ class SkillManager:
         self._persist_skills_state = bool(persist_skills_state)
         self._service_id = str(service_id or "").strip() or None
         self._agent_id = str(agent_id or "").strip() or None
+        # 最近一次最外层状态事务的锁等待耗时（state_transaction 写入，装卸埋点读取）
+        self._last_state_lock_wait_ms: float = 0.0
         self._source_registry = SourceRegistry()
         began = time.monotonic()
         from jiuwenswarm.agents.harness.team.bootstrap import TeamStoragePreparation
@@ -5896,10 +5898,22 @@ class SkillManager:
             name: skill 名称
             origin: 可选。企业版按 origin 精确删除，避免同名另一条被清掉。
         """
+        logger.info(
+            "[SkillManager] uninstall recv name=%s origin=%s",
+            params.get("name", ""), str(params.get("origin", "") or "").strip(),
+        )
+        _t0 = time.perf_counter()
         try:
             return await asyncio.to_thread(self._handle_skills_uninstall, params)
         except InventoryLockTimeout:
             return _inventory_busy_result()
+        finally:
+            # done = 请求端到端，与安装侧 done 同口径（含等锁与线程调度）
+            logger.info(
+                "[SkillManager] uninstall done name=%s total_ms=%.1f",
+                params.get("name", ""),
+                (time.perf_counter() - _t0) * 1000.0,
+            )
 
     async def handle_skills_uninstall_batch(self, params: dict) -> dict:
         """Uninstall several skills, reusing the single-skill uninstall for each item.
@@ -6117,6 +6131,23 @@ class SkillManager:
     @inventory_mutation
     @_state_transactional
     def _handle_skills_uninstall(self, params: dict) -> dict:
+        """Uninstall one skill while holding the workspace state transaction."""
+        _txn_t0 = time.perf_counter()
+        # 在事务体内（同线程、持锁中）读取锁等待耗时：此刻同实例其它事务被本锁
+        # 串行化，该属性不可能被并发覆盖；跨线程在事务外读会被后续事务取值覆盖。
+        _lock_wait_ms = self._last_state_lock_wait_ms
+        try:
+            return self._handle_skills_uninstall_txn_body(params)
+        finally:
+            # txn 行只覆盖事务体（获锁后起计）；lock_wait_ms 单列，供「等锁 vs 真实处理」拆分
+            logger.info(
+                "[SkillManager] uninstall txn name=%s txn_ms=%.1f lock_wait_ms=%.1f",
+                params.get("name", ""),
+                (time.perf_counter() - _txn_t0) * 1000.0,
+                _lock_wait_ms,
+            )
+
+    def _handle_skills_uninstall_txn_body(self, params: dict) -> dict:
         name_raw = params.get("name")
         # name=[] / 非字符串曾被 str(...) 或 Gateway 编成 "%5B%5D"，校验失败应在门口拒绝（#169）。
         if name_raw is not None and not isinstance(name_raw, str):
@@ -6197,10 +6228,15 @@ class SkillManager:
             if not removed:
                 return self._skill_remove_failed_result(logical_name)
             origin = str(installation.get("origin") or raw_origin or "").strip() or None
+            _ledger_t0 = time.perf_counter()
             self._remove_installed_plugin(logical_name, origin=origin)
             self._remove_local_skill(logical_name, origin=origin)
             self.remove_skill_config(logical_name)
             self._refresh_agent_data_indexes()
+            logger.info(
+                "[SkillManager] uninstall stage=ledger name=%s cost_ms=%.1f",
+                logical_name, (time.perf_counter() - _ledger_t0) * 1000.0,
+            )
             return {"success": True, "name": logical_name}
         return self._uninstall_skill_body(params)
 
@@ -6225,6 +6261,7 @@ class SkillManager:
         failed. Mirror failures are logged but do not keep an already removed
         primary skill registered.
         """
+        _stage_t0 = time.perf_counter()
         if not _safe_rmtree(dest):
             logger.warning("[SkillManager] failed to remove skill directory: %s", dest)
             return False
@@ -6235,6 +6272,10 @@ class SkillManager:
                 failed.append(str(mirror_dest))
         if failed:
             logger.warning("[SkillManager] failed to remove mirrored skill copies: %s", failed)
+        logger.info(
+            "[SkillManager] uninstall stage=rmtree name=%s cost_ms=%.1f",
+            dest.name, (time.perf_counter() - _stage_t0) * 1000.0,
+        )
         return True
 
     @staticmethod
@@ -12734,6 +12775,9 @@ class SkillManager:
         source_type: str = "user",
     ) -> dict[str, Any]:
         """Atomically replace the entity, then commit the JSON installation record."""
+        _commit_t0 = time.perf_counter()
+        # 在事务体内（同线程、持锁中）读取锁等待耗时，同卸载侧约定，避免跨线程读被覆盖。
+        _lock_wait_ms = self._last_state_lock_wait_ms
         normalized_source_type = str(source_type or "user").strip() or "user"
         if normalized_source_type not in {"user", "prebuilt"}:
             raise ValueError(f"invalid source_type for source install: {source_type}")
@@ -12808,6 +12852,12 @@ class SkillManager:
         if _exists_long(backup):
             _safe_rmtree(backup)
         self._refresh_agent_data_indexes()
+        logger.info(
+            "[SkillManager] source_install commit name=%s txn_ms=%.1f lock_wait_ms=%.1f",
+            skill_name,
+            (time.perf_counter() - _commit_t0) * 1000.0,
+            _lock_wait_ms,
+        )
         return self._skill_installation_dto(record)
 
     def lookup_skill_md_author(self, skill_name: str) -> str:
@@ -12972,6 +13022,11 @@ class SkillManager:
         source_id = str(params.get("source_id") or "").strip()
         skill_id = str(params.get("skill_id") or "").strip()
         version_id = str(params.get("version_id") or "").strip()
+        logger.info(
+            "[SkillManager] source_install recv source_id=%s skill_id=%s version_id=%s",
+            source_id, skill_id, version_id,
+        )
+        _t0 = time.perf_counter()
         if not source_id or not skill_id or not version_id:
             return self._source_error(
                 "missing_params", "source_id, skill_id and version_id are required"
@@ -12983,12 +13038,19 @@ class SkillManager:
         market_display_name = str(params.get("display_name") or "").strip()[:200]
         market_version = str(params.get("version") or "").strip()[:100]
         market_author = str(params.get("author") or "").strip()[:200]
+        _download_t0 = time.perf_counter()
         try:
             descriptor, body, verification = await self._fetch_verified_source_artifact(
                 source_id=source_id,
                 skill_id=skill_id,
                 version_id=version_id,
                 params=params,
+            )
+            logger.info(
+                "[SkillManager] source_install stage=download source_id=%s cost_ms=%.1f size_bytes=%d",
+                source_id,
+                (time.perf_counter() - _download_t0) * 1000.0,
+                len(body),
             )
             with tempfile.TemporaryDirectory(prefix="jiuwenswarm_source_install_") as tmpdir:
                 tmp_path = Path(tmpdir)
@@ -13059,6 +13121,12 @@ class SkillManager:
                 exc,
             )
             return self._source_error("source_install_failed", str(exc))
+        finally:
+            logger.info(
+                "[SkillManager] source_install done source_id=%s total_ms=%.1f",
+                source_id,
+                (time.perf_counter() - _t0) * 1000.0,
+            )
 
     async def handle_skills_update(self, params: dict) -> dict:
         """Update an installed SkillRef through the same verified install transaction."""
@@ -13390,7 +13458,12 @@ class SkillManager:
             with _get_local_state_lock(self._state_file):
                 yield
             return
+        _lock_wait_t0 = time.perf_counter()
         with skill_state_lock(self._state_file) as outermost:
+            if outermost:
+                # 最近一次最外层事务的锁等待耗时（进程 RLock + 跨 Pod portalocker），
+                # 供装卸类请求埋点区分「等锁」与「真实处理」。
+                self._last_state_lock_wait_ms = (time.perf_counter() - _lock_wait_t0) * 1000.0
             with _get_local_state_lock(self._state_file):
                 if outermost:
                     self._state = self._load_state()
