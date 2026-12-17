@@ -1846,21 +1846,17 @@ def _resolve_channel_id(channel_id: str | None) -> str:
 def _resolve_request_language(request: Any) -> str:
     """Lead-in language for a team send, from the single turn resolver.
 
-    An existing session lock keeps the lead-in. ``with_language`` replaces
-    only that field, so the envelope set on the prepared ``UserTurn`` stays.
+    Calls ``_resolved_turn`` so the team check, ``detect`` and the fallback
+    language come from one place. An existing session lock keeps the lead-in.
+    ``with_language`` replaces only that field, so the envelope set on the
+    prepared ``UserTurn`` stays.
     """
     from jiuwenswarm.enterprise.config.preferred_language import (
-        resolve_preferred_language,
-        resolve_turn_language_state,
+        configured_preferred_language,
     )
-    from jiuwenswarm.server.runtime.agent_adapter.interface import get_session_language
+    from jiuwenswarm.server.runtime.agent_adapter.interface import _resolved_turn
 
-    stored = get_session_language(getattr(request, "session_id", None))
-    return resolve_turn_language_state(
-        request,
-        resolve_preferred_language(),
-        session_language=stored,
-    ).language
+    return _resolved_turn(request, configured_preferred_language()).language
 
 
 def _resolve_team_notice_language(request: Any | None = None) -> str:

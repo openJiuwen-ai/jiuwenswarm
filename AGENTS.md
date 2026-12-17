@@ -62,9 +62,10 @@ PR 面向 `develop`，遵循 `.gitcode/` 模板，说明问题、变更与测试
 
 ### 语言分轨（选错入口即串语）
 
-- **界面语**：只驱动 Web UI 与原样展示的配额 / 操作反馈 notice；来源 `ui_language` / 设置偏好（`configured_preferred_language`）。**不参与** `resolve_turn_language_state`。
-- **回合 / 会话锁**：`resolve_turn_language_state`（显式 `preferred_response_language` → query 检测 → 偏好链；首轮写入会话锁后团队文案沿用）。供 lead-in、会话正文旁白、模型可见句、信封。
-- **系统类回合**（cron / heartbeat / 跨会话无用户原文）：信封与相关文案用 `configured_preferred_language`，不被本轮检测盖掉。
+- **界面语**：驱动 Web UI 与原样展示的配额 / 操作反馈 notice；来源 `ui_language` / 设置偏好（`configured_preferred_language`）。检测不出语言时，作为框架语的最后兜底。
+- **回合语言 + 团队会话锁**：`resolve_turn_language_state`（模型语言偏好 → 团队锁 → query 检测 → 界面语）。`session_language` 只在团队会话落盘。非团队每轮按检测结果换框架语，不读旧锁。供 lead-in、会话正文旁白、模型可见句。
+- **模型语言偏好**（企业版 `model_response_language`，`auto` / `zh` / `en`）：AgentServer 入口（`_request_language_context`）每个请求读一次：该用户保存过的值；没有则取管理面写下的集群默认（同一张表 `user_id` 为 `__default__` 的记录）；再没有为 `auto`。生效为 `zh` / `en` 时，无团队锁则本轮框架语与信封一起变成该语种；已有团队锁则只改最终回复。`auto` 不进入该分支。请求参数里没有对应字段，发送方不需要读取或携带它。个人版不读。
+- **系统类回合**（cron / heartbeat / 跨会话）：与用户回合共用决议函数和入口读取。模型语言偏好为 `zh` / `en` 时信封用该语种；否则信封跟随框架语（内容检测，检测不出用界面语）。
 - **码表**：界面 / 偏好 / catalog / 回合决议用 `zh`/`en`；harness / rail / agent-core 运行时用 `cn`/`en`。跨过去必须经 `to_runtime_language()`（`zh`→`cn`），禁止混写。
 - 入口重绑回合 memo 后，`resolve_preferred_language()` 读到的是回合语，**不能**再当「界面/配置偏好」用。
 
