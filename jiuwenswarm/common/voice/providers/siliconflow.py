@@ -26,9 +26,11 @@ class SiliconFlowTtsSession:
             self._client = httpx.AsyncClient(timeout=httpx.Timeout(45, connect=15), follow_redirects=False)
 
     async def aclose(self) -> None:
-        self._closed = True
-        if self._client is not None:
-            await self._client.aclose()
+        async with self._lock:
+            self._closed = True
+            if self._client is not None:
+                await self._client.aclose()
+                self._client = None
 
     async def synthesize(self, text: str, voice: str) -> TtsAudio:
         if not isinstance(text, str) or not 1 <= len(text.strip()) <= MAX_TTS_TEXT_CHARS:

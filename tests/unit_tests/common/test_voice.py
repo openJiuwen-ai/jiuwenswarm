@@ -14,7 +14,7 @@ from jiuwenswarm.common.config_panel.config_set_handlers import config_get_handl
 from jiuwenswarm.common.voice import input_audio, input_stream
 from jiuwenswarm.common.voice.config import TtsConfig, tts_panel_defaults
 from jiuwenswarm.common.voice.providers import siliconflow
-from jiuwenswarm.common.voice.tts import TtsSession
+from jiuwenswarm.common.voice.tts import TtsError, TtsSession
 from jiuwenswarm.extensions.voice.extension import SharedVoiceApplicationPlugin
 from jiuwenswarm.server.control import config_service
 
@@ -167,6 +167,38 @@ async def test_siliconflow_synthesis_uses_the_cosyvoice2_model(monkeypatch):
         assert (audio.audio, audio.audio_mime) == (b"test audio", "audio/mpeg")
     finally:
         await session.aclose()
+
+
+async def test_siliconflow_close_waits_for_synthesis(monkeypatch):
+    reading, release = asyncio.Event(), asyncio.Event()
+
+    class PausedAudio(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            reading.set()
+            await release.wait()
+            yield b"test audio"
+
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, stream=PausedAudio()))
+    client = httpx.AsyncClient(transport=transport)
+    monkeypatch.setattr(siliconflow.httpx, "AsyncClient", lambda **_: client)
+    settings = tts_panel_defaults({})
+    voice = settings["tts_voice"]
+    session = TtsSession(TtsConfig(settings["tts_api_base"], "test-key", settings["tts_model"], voice))
+
+    async with asyncio.timeout(3), asyncio.TaskGroup() as tasks:
+        synthesis = tasks.create_task(session.synthesize("Hello", voice))
+        await reading.wait()
+        closing = tasks.create_task(session.aclose())
+        await asyncio.sleep(0)  # Let the close task run while the audio stream is paused.
+        assert not client.is_closed
+        assert not closing.done()
+        release.set()
+
+    assert synthesis.result().audio == b"test audio"
+    assert client.is_closed
+    with pytest.raises(TtsError) as exc:
+        await session.synthesize("Hello", voice)
+    assert exc.value.code == "SESSION_CLOSED"
 
 
 @pytest.mark.parametrize(("url", "error"), [
