@@ -242,6 +242,24 @@ test('InputArea mounts conversation.input.model.before left of model selector in
       );
       assert.ok(activeHost, 'slot must remain mounted in an active session');
       assert.match(activeHost.textContent, /深度分析/);
+
+      // Button exposes dedicated icon/label classes so narrow-mode CSS can collapse label to icon-only.
+      const btnLabel = activeHost.querySelector('.chat-input-actions__plugin-btn-label');
+      assert.ok(btnLabel, 'plugin Button should receive label class for narrow-mode icon collapse');
+      assert.equal(btnLabel.textContent, '深度分析');
+
+      const css = readFileSync(new URL('../src/components/ChatPanel/ChatPanel.css', import.meta.url), 'utf8');
+      assert.match(css, /\.chat-input-actions__plugin-slot[\s\S]*white-space:\s*nowrap/);
+      assert.match(
+        css,
+        /@container\s*\(max-width:\s*300px\)[\s\S]*\.chat-input-actions__plugin-btn-label\s*\{\s*display:\s*none;/,
+        'narrow container query should hide plugin button label when icon is present',
+      );
+      assert.match(
+        css,
+        /@container\s*\(max-width:\s*300px\)[\s\S]*\.chat-input-actions__plugin-dropdown/,
+        'narrow container query should collapse plugin dropdown label',
+      );
     });
   } finally {
     stores.forEach((store, index) => store.setState(previous[index], true));

@@ -174,7 +174,12 @@ import { insertPlainText } from '../../utils/textEditCommands';
 import { WebUIHost, type WebUIStyleOverrides } from '../../features/webui';
 
 const pluginModelBeforeStyles: WebUIStyleOverrides = {
-  Button: { className: 'chat-input-actions__plugin-btn shrink-0' },
+  Button: {
+    className: 'chat-input-actions__plugin-btn shrink-0',
+    iconClassName: 'chat-input-actions__plugin-btn-icon',
+    labelClassName: 'chat-input-actions__plugin-btn-label',
+  },
+  Dropdown: { className: 'chat-input-actions__plugin-dropdown' },
   Box: { unstyled: true, className: 'flex min-w-0 items-center gap-1.5' },
 };
 // 个人上下文图标——文档/知识库隐喻，与 SessionSidebar 的 personalContextNavIcon 同源内联 SVG。

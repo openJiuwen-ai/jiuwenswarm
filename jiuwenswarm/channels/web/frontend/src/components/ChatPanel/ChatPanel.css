@@ -4306,10 +4306,12 @@
   flex: 0 1 auto;
   gap: 6px;
   overflow: hidden;
+  white-space: nowrap;
 }
 
 .chat-input-actions__plugin-slot > .webui-host-instance {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 .chat-input-actions__plugin-btn.ant-btn {
@@ -4317,11 +4319,46 @@
   padding-inline: 8px;
   font-size: 12px;
   line-height: 1;
+  white-space: nowrap;
+}
+
+.chat-input-actions__plugin-btn-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+}
+
+.chat-input-actions__plugin-btn-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .chat-input-actions__plugin-btn.ant-btn-icon-only {
   width: 28px;
   height: 28px;
+  padding: 0;
+}
+
+.chat-input-actions__plugin-dropdown {
+  max-width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding-inline: 8px;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.chat-input-actions__plugin-dropdown .ant-typography {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-input-actions__plugin-dropdown.webui-dropdown__trigger--icon {
+  width: 28px;
   padding: 0;
 }
 
@@ -4477,6 +4514,26 @@
   }
 
   .chat-work-select__trigger span {
+    display: none;
+  }
+
+  /* Match narrow-mode selectors: collapse icon+label plugin controls to icon-only. */
+  .chat-input-actions__plugin-btn.ant-btn:has(.chat-input-actions__plugin-btn-icon) {
+    width: 28px;
+    padding: 0;
+    gap: 0;
+  }
+
+  .chat-input-actions__plugin-btn.ant-btn:has(.chat-input-actions__plugin-btn-icon) .chat-input-actions__plugin-btn-label {
+    display: none;
+  }
+
+  .chat-input-actions__plugin-dropdown:has([data-testid='webui-text']:nth-child(2)) {
+    width: 28px;
+    padding: 0;
+  }
+
+  .chat-input-actions__plugin-dropdown:has([data-testid='webui-text']:nth-child(2)) [data-testid='webui-text']:not(:first-child) {
     display: none;
   }
 
