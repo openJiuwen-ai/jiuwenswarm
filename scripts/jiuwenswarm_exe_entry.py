@@ -271,7 +271,7 @@ _CHILD_FLAGS = {
     _DESKTOP_INSTALL_UPDATE,
 }
 
-# Inno Setup checks these named mutexes before install/uninstall. The legacy
+# Setup and shared-settings cleanup check these named mutexes. The legacy
 # names are a stable upgrade protocol: installers using the existing AppId must
 # still detect a running JiuwenSwarm process after the product rename. Every
 # new frozen process holds both legacy and current names for its entire lifetime.
@@ -289,6 +289,26 @@ _WINDOWS_APP_MUTEX_NAMES = (
 _WINDOWS_APP_MUTEX_HANDLES: list[int] = []
 
 
+def _windows_app_running() -> bool:
+    """Protect shared user settings when another frozen instance is still active."""
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    open_mutex = kernel32.OpenMutexW
+    open_mutex.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+    open_mutex.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    for name in _WINDOWS_APP_MUTEX_NAMES:
+        handle = open_mutex(0x00100000, False, name)  # SYNCHRONIZE
+        if handle:
+            kernel32.CloseHandle(handle)
+            return True
+        error = ctypes.get_last_error()
+        if error != 2:  # ERROR_FILE_NOT_FOUND
+            raise ctypes.WinError(error)
+    return False
+
+
 def _should_hold_windows_app_mutex() -> bool:
     return (
         os.name == "nt"
@@ -301,7 +321,7 @@ def _should_hold_windows_app_mutex() -> bool:
 
 
 def _acquire_windows_app_mutexes() -> None:
-    """Advertise frozen Windows processes to Setup/Uninstall via AppMutex."""
+    """Advertise frozen Windows processes to installers and cleanup helpers."""
     if _WINDOWS_APP_MUTEX_HANDLES or not _should_hold_windows_app_mutex():
         return
 
@@ -657,6 +677,15 @@ def _dispatch() -> int | None:
     # to skip the data layout migration, and it inspects sys.argv. Popping
     # the flag first hid it, so uninstaller steps migrated anyway and aborted
     # on Win11 24H2 untrusted mount points (WinError 448).
+    # Inno records UninstallRun checks at install time. Check live holders here.
+    if (
+        os.name == "nt"
+        and getattr(sys, "frozen", False)
+        and len(sys.argv) == 2
+        and sys.argv[1] in (_DESKTOP_RESET_EXTERNAL_CLI_CONFIG, _DESKTOP_REMOVE_OFFICE_ADDINS)
+        and _windows_app_running()
+    ):
+        return 0
     if _DESKTOP_RESET_EXTERNAL_CLI_CONFIG in sys.argv:
         if len(sys.argv) != 2:
             raise ValueError("external CLI configuration reset does not accept arguments")
