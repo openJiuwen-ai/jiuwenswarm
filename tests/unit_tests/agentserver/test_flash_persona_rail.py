@@ -20,6 +20,8 @@ from _flash_test_utils import FakeCtx as _FakeCtx
 from openjiuwen.harness.prompts import PromptSection, SystemPromptBuilder
 
 from jiuwenswarm.agents.harness.flash.prompt.content.persona import (
+    _ARTIFACT_PRESENTATION_CN,
+    _ARTIFACT_PRESENTATION_EN,
     _DIRECTORY_MODEL_CN,
     _EXEC_PRINCIPLES_CN,
     _EXEC_PRINCIPLES_EN,
@@ -323,3 +325,38 @@ def test_exec_principles_include_time_anchor_alignment() -> None:
     """
     assert "时间锚点对齐" in _EXEC_PRINCIPLES_CN
     assert "Time-anchor alignment" in _EXEC_PRINCIPLES_EN
+
+
+def test_artifact_presentation_keeps_b25_rename_redelivery_rules() -> None:
+    """530 产物展示：420/460 合并不得丢失 B_25 已发送文件改名/重投递约束（防回退）。"""
+    cn = _ARTIFACT_PRESENTATION_CN
+    en = _ARTIFACT_PRESENTATION_EN
+    # 改名/版本管理三约束（B_25）。
+    assert "复制出新文件并保留原文件" in cn
+    assert "不要用 `mv` 直接改名" in cn
+    assert "必须在同一回合用新路径重新发送" in cn
+    assert "从后续生成的文件开始应用" in cn
+    # 改名/移动后按新路径重新投递的触发场景。
+    assert "已发送过的文件被改名或移动后" in cn
+    # 同一份内容只交付一个文件（S_30 去重）。
+    assert "同一份内容只交付一个文件" in cn
+    # EN 侧同锁。
+    assert "copy out a new file and keep the original" in en
+    assert "re-send with the new path in the same turn" in en
+    assert "Deliver only one file per content" in en
+
+
+def test_artifact_presentation_target_channels_default_defers_to_tool() -> None:
+    """530 产物展示：target_channels 默认投递范围交工具定义维护，主动投递限定最终交付物。"""
+    cn = _ARTIFACT_PRESENTATION_CN
+    en = _ARTIFACT_PRESENTATION_EN
+    # 不再把默认路由语义写死成「所有用户 channel」（与 send_file_to_user 工具定义不一致）。
+    assert "所有用户 channel" not in cn
+    assert "all user channels" not in en
+    # 省略时默认范围交给工具定义，而非本段重复声明。
+    assert "默认投递范围以 `send_file_to_user` 工具定义为准" in cn
+    assert "default delivery scope in the `send_file_to_user` tool definition" in en
+    # 主动投递限定为「用户需要获取的最终交付物」，不是任意 write_file 之后。
+    assert "最终交付物" in cn
+    assert "final deliverable" in en
+

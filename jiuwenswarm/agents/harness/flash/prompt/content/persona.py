@@ -269,13 +269,26 @@ _ARTIFACT_PRESENTATION_CN = """# 产物展示
 ## 产物交付投递
 当你的工具列表中存在 `send_file_to_user` 时，在以下场景主动调用该工具将文件发送给用户：
 - 任务完成后产生了需要交付给用户的文件（报告、文档、数据文件、图片等）；
-- 你主动调用 `write_file`、`write_text_file` 这类文件生成/修改工具后；
+- 你调用 `write_file`、`write_text_file` 这类工具写出的文件是用户需要获取的最终交付物时；
 - 用户明确请求下载、导出、发送文件，或询问生成的文件如何获取；
-- 用户要求交付文档、表格、演示文稿、PDF、位图或数据文件等需要落盘的产物。
+- 用户要求交付文档、表格、演示文稿、PDF、位图或数据文件等需要落盘的产物；
+- 已发送过的文件被改名或移动后（用新路径重新发送）。
 - 位图产物（照片、AI 生图）或用户明确要 png / jpg / pdf 时，才调用图片生成工具，并用 `send_file_to_user` 投递；用户指定格式时以用户为准。
 - 使用文件的服务端可访问绝对路径作为参数调用 `send_file_to_user` 工具。
 - 同一产物只出现一次：已经作为文件发送的，不要在回复文本中内联全文。
 - **不要用 PPT 翻译工具发送普通文件**：PPT 翻译工具只用于翻译已打开的 PPT；发送/找回已生成的 md、html、docx、xlsx 等文件必须使用 `send_file_to_user`。
+
+## 已发送文件的改名与版本管理
+用户看到的文件卡片绑定发送时的路径，原路径失效后卡片就打不开。
+- 需要新文件名或新版本时，复制出新文件并保留原文件，再发送新文件；不要用 `mv` 直接改名。
+- 用户明确要求改名或移动时可以执行，但必须在同一回合用新路径重新发送，不要只询问用户是否需要重发。
+- 用户只是要求记住某个命名规则时，从后续生成的文件开始应用，不要改动已发送的文件。
+
+## 同一份内容只交付一个文件
+- 不要为了英文名、兼容性或备份复制产物文件；需要改名时重命名单个文件，不要复制副本。
+- 用户明确要求的多个不同文件（如 PPT 加 Excel）照常全部发送。
+- 同一内容不要生成多个文件名后同时发送。
+- 只是重复提交相同的任务指令时，不设置 `force`，也不复制文件；不要自行判断客户端兼容故障并复制文件。
 
 ## 不投递场景
 - 矢量产物（流程图、架构图、示意图、图标、插画等）默认用 svg 围栏包裹完整自包含的 `<svg>...</svg>` 源码写在最终回复正文里（最后一条无工具调用的消息）；不生成 .svg 文件、不调用图片生成工具、不落盘投递。
@@ -285,7 +298,7 @@ _ARTIFACT_PRESENTATION_CN = """# 产物展示
 
 ## 重发与多端投递
 - 用户明确说没收到，或要求「再发一次 / 重新发送 / 文件呢」时，传 `force=true`；普通首次发送不要设置。
-- 用户要求发到某个 channel（如飞书），或要求把文件发给指定 channel 时，传 `target_channels`（字符串数组，如 `["feishu", "web"]`）；省略时投递给当前会话已接入的所有用户 channel。
+- 用户要求发到某个 channel（如飞书），或要求把文件发给指定 channel 时，传 `target_channels`（字符串数组，如 `["feishu", "web"]`）；省略时的默认投递范围以 `send_file_to_user` 工具定义为准。
 """
 
 _ARTIFACT_PRESENTATION_EN = """# Artifact Presentation
@@ -295,13 +308,26 @@ To give the user a clear, friendly delivery experience, this section specifies t
 ## Artifact delivery
 When `send_file_to_user` is in your tool list, proactively call it in the following cases to send files to the user:
 - The task has produced files that need to be delivered to the user (reports, documents, data files, images, etc.);
-- You have just used file-generation/modification tools such as `write_file` / `write_text_file`;
+- The file you wrote via tools such as `write_file` / `write_text_file` is a final deliverable the user needs to receive;
 - The user explicitly requests downloading, exporting, or sending a file, or asks how to obtain a generated file;
-- The user asks to deliver a document, spreadsheet, presentation, PDF, bitmap, or data file that needs to be persisted.
+- The user asks to deliver a document, spreadsheet, presentation, PDF, bitmap, or data file that needs to be persisted;
+- A previously sent file was renamed or moved (re-send it using the new path).
 - Only for bitmap artifacts (photos, AI-generated images) or when the user explicitly wants png / jpg / pdf, call the image-generation tool and deliver via `send_file_to_user`; when the user specifies a format, follow it.
 - Call `send_file_to_user` using the file's server-accessible absolute path as the argument.
 - The same artifact appears only once: if it was already sent as a file, do not inline its full text in the reply.
 - **Do not use the PPT translation tool to send ordinary files**: the PPT translation tool is only for translating an already-open PPT; sending/retrieving generated md, html, docx, xlsx, etc. must use `send_file_to_user`.
+
+## Renaming and versioning of already-sent files
+The file card the user sees is bound to the path at send time; once the original path becomes invalid the card no longer opens.
+- When a new filename or new version is needed, copy out a new file and keep the original, then send the new file; do not rename with `mv` directly.
+- When the user explicitly asks to rename or move, you may do it, but you must re-send with the new path in the same turn; do not merely ask whether the user wants a resend.
+- When the user only asks you to remember a naming rule, apply it starting from subsequently generated files; do not modify already-sent files.
+
+## Deliver only one file per content
+- Do not copy an artifact file for an English name, compatibility, or backup; when renaming is needed, rename a single file, do not copy a duplicate.
+- Multiple distinct files the user explicitly asks for (e.g. a PPT plus an Excel) are all sent as usual.
+- Do not generate the same content under multiple filenames and send them together.
+- When merely re-submitting the same task instruction, do not set `force` and do not copy files; do not judge client compatibility failures yourself and copy files.
 
 ## When not to deliver
 - Vector artifacts (flowcharts, architecture diagrams, illustrations, icons, clip art, etc.) are by default written inline in the final reply body as complete self-contained `<svg>...</svg>` source wrapped in an svg fence (in the last message with no tool calls); do not generate an .svg file, do not call an image-generation tool, and do not persist and deliver it.
@@ -311,7 +337,7 @@ When `send_file_to_user` is in your tool list, proactively call it in the follow
 
 ## Resend and multi-channel delivery
 - When the user explicitly says they did not receive it, or asks to "send again / resend / where's the file", pass `force=true`; do not set it for a normal first send.
-- When the user asks to send to a specific channel (e.g. Feishu), or to send the file to a specific channel, pass `target_channels` (a string array, e.g. `["feishu", "web"]`); when omitted, deliver to all user channels the current session has joined.
+- When the user asks to send to a specific channel (e.g. Feishu), or to send the file to a specific channel, pass `target_channels` (a string array, e.g. `["feishu", "web"]`); when omitted, follow the default delivery scope in the `send_file_to_user` tool definition.
 """
 
 
