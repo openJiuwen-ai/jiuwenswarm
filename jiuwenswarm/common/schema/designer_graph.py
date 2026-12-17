@@ -1773,7 +1773,7 @@ def apply_graph_patch(graph: DesignerExecutionGraph, patch: Any) -> DesignerExec
         # though the label key already existed in pre_existing_groups.
         if ids - pre_existing_groups.get(key, ("", set()))[1]:
             raise DesignerGraphValidationError(
-                f'名称 "{display}" 已被画布上另一个节点使用，无法重命名为重复名称，请换一个名称。'
+                f'label "{display}" is already used by another node on the canvas; choose a different name.'
             )
     remaining_node_ids = set(nodes_by_id)
     edges_by_id = {edge["id"]: dict(edge) for edge in raw.get("edges") or []}

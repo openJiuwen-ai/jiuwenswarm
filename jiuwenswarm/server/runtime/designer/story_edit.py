@@ -281,9 +281,7 @@ async def revise_cast(characters: list[dict[str, Any]], edit: str, *, delegate: 
         # new -- but a THIRD character joining that same name group is, even
         # though the name key already existed in pre_existing.
         if ids - pre_existing.get(name, ("", set()))[1]:
-            raise ValueError(
-                f'名称 "{display}" 已被另一个角色使用，无法重命名为重复名称，请换一个名称。'
-            )
+            raise ValueError(f'name "{display}" is already used by another character; choose a different name.')
     return merged
 
 
