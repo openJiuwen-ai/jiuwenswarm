@@ -79,10 +79,12 @@ def unpack(archive: Path, target: Path) -> int:
         raise UnpackError(f"unpack: {archive} does not exist")
 
     target.mkdir(parents=True, exist_ok=True)
+    member_names = []
     try:
         with zipfile.ZipFile(archive) as zf:
             # Refuse absolute paths and ../ escapes before writing anything.
-            for name in zf.namelist():
+            member_names = list(zf.namelist())
+            for name in member_names:
                 resolved = (target / name).resolve()
                 if not str(resolved).startswith(str(target.resolve())):
                     raise UnpackError(f"unpack: refusing unsafe path in archive: {name}")
@@ -90,25 +92,36 @@ def unpack(archive: Path, target: Path) -> int:
     except zipfile.BadZipFile as exc:
         raise UnpackError(f"unpack: {archive} is not a valid OOXML package") from exc
 
-    # Normalize restrictive permissions if enabled (issue #7553).
+    # Normalize restrictive permissions if enabled (issue #7553), scoped to the
+    # members this archive actually wrote so pre-existing files under target
+    # keep their permissions.
     # Skill scripts are platform-independent — no jiuwenswarm imports, stdlib only.
     if os.environ.get("JIUWENSWARM_NORMALIZE_ZIP_PERMS", "").strip().lower() in ("1", "true", "yes", "on"):
         import stat as _stat
-        for _dp, _dns, _fns in os.walk(str(target)):
-            for _dn in _dns:
-                _dpp = os.path.join(_dp, _dn)
-                try:
-                    if _stat.S_IMODE(os.stat(_dpp).st_mode) == 0o700:
-                        os.chmod(_dpp, 0o755)
-                except OSError:
-                    pass
-            for _fn in _fns:
-                _fp = os.path.join(_dp, _fn)
-                try:
-                    if _stat.S_IMODE(os.stat(_fp).st_mode) == 0o600:
-                        os.chmod(_fp, 0o644)
-                except OSError:
-                    pass
+        _root = str(target.resolve())
+        _targets = set()
+        for _name in member_names:
+            _parts = [p for p in str(_name).replace("\\", "/").lstrip("/").split("/")
+                      if p and p not in (".", "..")]
+            _path = _root
+            for _part in _parts:
+                _path = os.path.join(_path, _part)
+                _targets.add(_path)
+        for _fp in _targets:
+            try:
+                _mode = _stat.S_IMODE(os.stat(_fp).st_mode)
+            except OSError:
+                continue
+            if os.path.isdir(_fp) and _mode == 0o700:
+                _new = 0o755
+            elif not os.path.isdir(_fp) and _mode == 0o600:
+                _new = 0o644
+            else:
+                continue
+            try:
+                os.chmod(_fp, _new)
+            except OSError:
+                pass
 
     formatted = 0
     for pattern in XML_PATTERNS:

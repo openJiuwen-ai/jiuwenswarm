@@ -7,9 +7,12 @@ name: "server-enterprise"
 
 # Environment variables injected into every process running inside the sandbox.
 environment:
-  # 用户 site 根指向镜像内置共享安装根，使 sitecustomize.py（zipfile 权限归一化补丁）
-  # 随解释器启动被自动导入；/opt 已按只读挂入沙箱，文件可见。
+  # 用户 site 根指向镜像内置共享安装根：PYTHONUSERBASE 供 pip --user 定位；
+  # PYTHONPATH 保证 sitecustomize.py（zipfile 权限归一化补丁）随解释器启动被自动导入，
+  # 即使 CLI 包装命令覆盖了 PYTHONUSERBASE 也不失效。current 为镜像内版本无关符号链接；
+  # /opt 已按只读挂入沙箱，文件可见。
   PYTHONUSERBASE: "/opt/jiuwenbox-pip"
+  PYTHONPATH: "/opt/jiuwenbox-pip/current/site-packages"
 
 # Filesystem access rules. Paths are sandbox-visible absolute paths.
 filesystem_policy:

@@ -17,8 +17,9 @@ Verified on 2026-12-01 (master00, Python 3.11.6, python-docx 1.2.0):
   - extracted files: 0o644 (was 0o600)
   - python-docx .docx on NFS: -rw-r--r-- (was -rw-------)
 
-Deployment: COPY into jiuwenbox container image at
-/opt/jiuwenbox-pip/lib/python3.11/site-packages/sitecustomize.py
+Deployment: installed into jiuwenbox container image at
+/opt/jiuwenbox-pip/lib/pythonX.Y/site-packages/ (version detected at build
+time, exposed via /opt/jiuwenbox-pip/current symlink)
 """
 import zipfile as _zf
 import os as _os
@@ -56,16 +57,63 @@ else:
                 compresslevel = self.compresslevel
         elif isinstance(zinfo_or_arcname, _zf.ZipInfo):
             attr = (zinfo_or_arcname.external_attr >> 16) & 0o777
+            # Only the stdlib's own 0600 default is rewritten; caller-set
+            # modes are kept. Low 16 bits (MS-DOS flags) are preserved.
             if attr == 0o600:
-                zinfo_or_arcname.external_attr = 0o644 << 16
+                zinfo_or_arcname.external_attr = (
+                    zinfo_or_arcname.external_attr & 0xFFFF
+                ) | (0o644 << 16)
         return _orig_writestr(self, zinfo_or_arcname, data, compress_type,
                               compresslevel=compresslevel)
 
     _zf.ZipFile.writestr = _patched_writestr
 
     # ---- Patch 2: extractall() post-extraction normalization (public API) ----
-    def _normalize_dir_perms(root):
-        """Fix files 0600->0644 and dirs 0700->0755."""
+    def _member_paths(root, members):
+        """Resolve the on-disk paths zipfile wrote for these members.
+
+        Mirrors zipfile's own sanitization (strip drive/leading separators,
+        drop "."/".." components) so pre-existing files elsewhere under
+        ``root`` are never touched.
+        """
+        root_abs = _os.path.abspath(root)
+        targets = set()
+        for name in members:
+            rel = str(name).replace("\\", "/").lstrip("/")
+            parts = [p for p in rel.split("/") if p and p not in (".", "..")]
+            if not parts:
+                continue
+            path = root_abs
+            for part in parts:
+                path = _os.path.join(path, part)
+                targets.add(path)
+        return {
+            p for p in targets
+            if _os.path.abspath(p).startswith(root_abs + _os.sep)
+        }
+
+    def _normalize_dir_perms(root, members=None):
+        """Fix files 0600->0644 and dirs 0700->0755.
+
+        Scoped to ``members`` when given; whole-tree scan otherwise.
+        """
+        if members is not None:
+            for fpath in _member_paths(root, members):
+                try:
+                    mode = _stat.S_IMODE(_os.stat(fpath).st_mode)
+                except OSError:
+                    continue
+                if _os.path.isdir(fpath) and mode == 0o700:
+                    new_mode = 0o755
+                elif not _os.path.isdir(fpath) and mode == 0o600:
+                    new_mode = 0o644
+                else:
+                    continue
+                try:
+                    _os.chmod(fpath, new_mode)
+                except OSError:
+                    pass
+            return
         for dirpath, dirnames, filenames in _os.walk(root):
             for dname in dirnames:
                 dpath = _os.path.join(dirpath, dname)
@@ -89,6 +137,10 @@ else:
         _orig_extractall(self, path, members, pwd)
         if path is None:
             path = _os.getcwd()
-        _normalize_dir_perms(str(path))
+        names = [
+            m.filename if isinstance(m, _zf.ZipInfo) else m
+            for m in (members if members is not None else self.namelist())
+        ]
+        _normalize_dir_perms(str(path), members=names)
 
     _zf.ZipFile.extractall = _patched_extractall

@@ -4209,14 +4209,18 @@ def _normalize_zip_perms_enabled() -> bool:
     ).strip().lower() in ("1", "true", "yes", "on")
 
 
-def normalize_extracted_perms(root: str) -> int:
+def normalize_extracted_perms(root: str, members=None) -> int:
     """Normalize restrictive permissions after zipfile extraction.
 
     Fixes files with mode 0600 to 0644 and directories with mode 0700 to 0755.
     No-op when ``JIUWENSWARM_NORMALIZE_ZIP_PERMS`` is not set (default off).
 
     Args:
-        root: Directory path to scan.
+        root: Directory the archive was extracted into.
+        members: Archive member names that were just extracted. When given,
+            only those extracted paths (and their parent directories) are
+            inspected, so pre-existing private files elsewhere under ``root``
+            are never touched. ``None`` keeps the legacy whole-tree scan.
 
     Returns:
         Number of items fixed (0 if disabled or nothing to fix).
@@ -4224,8 +4228,47 @@ def normalize_extracted_perms(root: str) -> int:
     if not _normalize_zip_perms_enabled():
         return 0
     import stat as _stat
+    root_abs = os.path.abspath(root)
+    if members is not None:
+        # Rebuild the exact on-disk paths zipfile wrote for these members
+        # (it strips drive/leading separators and drops "."/".." components),
+        # then keep only the ones that stayed inside root.
+        candidates = set()
+        for name in members:
+            rel = str(name).replace("\\", "/").lstrip("/")
+            parts = [p for p in rel.split("/") if p and p not in (".", "..")]
+            if not parts:
+                continue
+            path = root_abs
+            for part in parts:
+                path = os.path.join(path, part)
+                candidates.add(path)
+        candidates = {
+            p for p in candidates
+            if os.path.abspath(p).startswith(root_abs + os.sep)
+        }
+    else:
+        candidates = None
     fixed = 0
-    for dirpath, dirnames, filenames in os.walk(root):
+    if candidates is not None:
+        for path in candidates:
+            try:
+                mode = _stat.S_IMODE(os.stat(path).st_mode)
+            except OSError:
+                continue
+            if os.path.isdir(path) and mode == 0o700:
+                target_mode = 0o755
+            elif not os.path.isdir(path) and mode == 0o600:
+                target_mode = 0o644
+            else:
+                continue
+            try:
+                os.chmod(path, target_mode)
+                fixed += 1
+            except OSError:
+                continue
+        return fixed
+    for dirpath, dirnames, filenames in os.walk(root_abs):
         for dname in dirnames:
             dpath = os.path.join(dirpath, dname)
             try:
@@ -4252,6 +4295,8 @@ def safe_extractall(zf, target) -> int:
 
     Calls ``zf.extractall(target)`` then normalizes permissions if
     ``JIUWENSWARM_NORMALIZE_ZIP_PERMS`` is enabled (default off).
+    Normalization is scoped to the members of this archive only, so unrelated
+    pre-existing files under ``target`` keep their permissions.
     Use this instead of raw ``extractall`` everywhere in platform code.
 
     Args:
@@ -4262,7 +4307,11 @@ def safe_extractall(zf, target) -> int:
         Number of permission fixes applied (0 if disabled).
     """
     zf.extractall(target)
-    return normalize_extracted_perms(str(target))
+    try:
+        members = zf.namelist()
+    except Exception:
+        members = None
+    return normalize_extracted_perms(str(target), members=members)
 
 
 # Setup reports restore failures itself. Application logs may live behind
