@@ -132,6 +132,7 @@ def _voice_catalog_from_data(data: object) -> VoiceCatalog:
         provider_voice_id = _nonblank(entry.get("voice_id"), f"{label}.voice_id")
         if len(provider_voice_id) > MAX_VOICE_ID_CHARS:
             raise ValueError(f"{label}.voice_id must contain at most {MAX_VOICE_ID_CHARS} characters")
+        # Normalize and de-duplicate language tags while preserving catalog order.
         language_values = _string_list(
             entry.get("languages"), f"{label}.languages", required=True, limit=MAX_LANGUAGES,
         )
