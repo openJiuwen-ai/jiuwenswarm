@@ -10688,6 +10688,28 @@ class JiuWenSwarmDeepAdapter:
             tool_cards.append(registered.card)
             existing_names.add(tname)
 
+    def _register_vision_tool_cards(self, agent_id: str, tool_cards: list[ToolCard]) -> None:
+        self._vision_tools = []
+        self._vision_tools_registered = False
+        if self._vision_model_config is not None:
+            try:
+                for tool in create_vision_tools(
+                    language=self._resolve_runtime_language(),
+                    vision_model_config=self._vision_model_config,
+                    agent_id=agent_id,
+                    operation=self._sys_operation,
+                ):
+                    registered = self._register_agent_owned_tool(tool, agent_id)
+                    tool_cards.append(registered.card)
+                    self._vision_tools.append(registered)
+                self._vision_tools_registered = bool(self._vision_tools)
+            except Exception as exc:
+                self._vision_tools = []
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] vision tools registration failed: %s",
+                    exc,
+                )
+
     async def _get_tool_cards(self, agent_id: str):
         """Get tool cards."""
         tool_cards = []
@@ -10723,26 +10745,7 @@ class JiuWenSwarmDeepAdapter:
             registered = self._register_agent_owned_tool(tool_instance, agent_id)
             tool_cards.append(registered.card)
 
-        self._vision_tools = []
-        self._vision_tools_registered = False
-        if self._vision_model_config is not None:
-            try:
-                for tool in create_vision_tools(
-                    language=self._resolve_runtime_language(),
-                    vision_model_config=self._vision_model_config,
-                    agent_id=agent_id,
-                    operation=self._sys_operation,
-                ):
-                    registered = self._register_agent_owned_tool(tool, agent_id)
-                    tool_cards.append(registered.card)
-                    self._vision_tools.append(registered)
-                self._vision_tools_registered = bool(self._vision_tools)
-            except Exception as exc:
-                self._vision_tools = []
-                logger.warning(
-                    "[JiuWenSwarmDeepAdapter] vision tools registration failed: %s",
-                    exc,
-                )
+        self._register_vision_tool_cards(agent_id, tool_cards)
 
         self._audio_tools = []
         self._audio_tools_registered = False

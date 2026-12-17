@@ -13,7 +13,9 @@ from openjiuwen.core.foundation.tool import ToolCard
 from jiuwenswarm.agents.harness.common.rails.progressive_tool_rail import ProgressiveToolRail
 from jiuwenswarm.agents.harness.common.tools.invoke_tool_tool import InvokeToolInput
 from jiuwenswarm.agents.harness.common.tools.tools_search_tool import ToolsSearchInput
+from jiuwenswarm.common.tool_ownership import unregister_tool
 from jiuwenswarm.server.runtime.agent_adapter.interface_code import JiuwenSwarmCodeAdapter
+from jiuwenswarm.server.runtime.agent_adapter.interface_deep import VisionModelConfig
 
 
 CODE_TOOLS = [
@@ -96,6 +98,7 @@ async def test_rebuild_passes_retained_profile_to_initial_rail_plan(monkeypatch,
     await adapter.create_instance(sub_mode=sub_mode, config_base={"react": {}})
     monkeypatch.setattr(adapter, "_skip_own_instance_build", lambda: False)
     monkeypatch.setattr(adapter, "_create_model", lambda *args: object())
+    monkeypatch.setattr(adapter, "_create_sys_operation", object)
     monkeypatch.setattr(adapter, "_get_tool_cards", AsyncMock(return_value=[]))
     assembly = MagicMock(side_effect=RuntimeError("captured rail assembly"))
     monkeypatch.setattr(adapter, "_build_agent_rails", assembly)
@@ -329,6 +332,37 @@ async def test_config_reload_matches_profile_and_cleans_historical_team_rail(
         instance.unregister_rail.assert_awaited_once_with(old)
     else:
         instance.unregister_rail.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("configured", [False, True])
+async def test_code_vision_tools_discoverable_before_first_reload(monkeypatch, configured):
+    config = {"tool_lazy_load": {"enabled": True, "enable_for_models": ["openpangu"]}}
+    adapter, rail = _initial_rail(monkeypatch, config)
+    adapter.mark_as_session_scoped("code-vision")
+    monkeypatch.setattr("jiuwenswarm.server.runtime.agent_adapter.interface_code.get_config", dict)
+    adapter._sys_operation = object()
+    if configured:
+        adapter._vision_model_config = VisionModelConfig(
+            api_key="test", base_url="https://example.invalid", model="vision",
+        )
+
+    try:
+        cards = await adapter._get_tool_cards(adapter._tool_owner_id())
+        expected = {"image_ocr", "visual_question_answering"} if configured else set()
+        assert {card.name for card in cards} == expected
+        assert adapter._vision_tools_registered is configured
+        assert {tool.card.name for tool in adapter._vision_tools} == expected
+        ctx = _context(rail, cards, model_name="openpangu-2.1-pro")
+        await rail.before_model_call(ctx)
+        for tool in adapter._vision_tools:
+            assert tool.operation is adapter._sys_operation
+            assert rail._lookup_tool_instance(tool.card.id) is tool
+            result = await rail._search_tools(None, ToolsSearchInput(tool_name=tool.card.name))
+            assert result["success"] is True
+    finally:
+        for tool in adapter._vision_tools:
+            unregister_tool(tool)
 
 
 @pytest.mark.asyncio

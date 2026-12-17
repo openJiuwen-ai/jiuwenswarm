@@ -467,9 +467,9 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
     """Code 模式适配器 — 配置驱动注册 rails/tools.
 
     继承 JiuWenSwarmDeepAdapter，只重写：
-    - create_instance(): 统一使用 create_deep_agent()，不传多模态/上下文引擎参数（completion_timeout 从配置读取）
+    - create_instance(): 统一使用 create_deep_agent()，传入视觉模型配置
     - _build_agent_rails(): 固定 Rails (含 LspRail/ProjectMemoryRail/CodingMemoryRail) + 从 config.yaml 读取动态 Rails
-    - _get_tool_cards(): 从 config.yaml 读取动态 Tools
+    - _get_tool_cards(): 从 config.yaml 读取动态 Tools，按视觉模型配置注册读图工具
     - _build_configured_subagents(): 固定 explore_agent/plan_agent + 按配置启用 code_agent/browser_agent
     - _update_rails_for_mode(): code 模式 rail 生命周期
     - _update_runtime_config(): 保留 ProjectMemoryRail 语言同步
@@ -559,8 +559,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
     ) -> None:
         """初始化 DeepAgent 实例（code 模式）.
 
-        统一使用 create_deep_agent()，不传 vision_model_config /
-        audio_model_config / context_engine_config。
+        统一使用 create_deep_agent()，不传 audio_model_config / context_engine_config。
         单轮任务循环时限由 react.completion_timeout 指定。
         """
         # Propagate create params to per-session child adapters (see
@@ -612,6 +611,12 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         model = self._create_model(config_base)
         agent_card = AgentCard(name=self._agent_name, id=_AGENT_CARD_ID)
 
+        # 视觉工具在构建工具卡时绑定当前会话的文件访问环境。
+        sys_operation = self._create_sys_operation()
+        if sys_operation is None:
+            raise RuntimeError("sys_operation is not available, maybe task is not running")
+        self._sys_operation = sys_operation
+
         tool_cards = await self._get_tool_cards(self._tool_owner_id())
         self._tool_cards = tool_cards
 
@@ -624,11 +629,6 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             mode=mode,
             sub_mode=sub_mode,
         )
-
-        sys_operation = self._create_sys_operation()
-        if sys_operation is None:
-            raise RuntimeError("sys_operation is not available, maybe task is not running")
-        self._sys_operation = sys_operation
 
         configured_subagents, _should_add_general = self._build_configured_subagents(model, config, config_base)
         configured_subagents = configured_subagents or []
@@ -656,6 +656,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             workspace=workspace,
             sys_operation=sys_operation,
             language=self._resolve_runtime_language(),
+            vision_model_config=self._vision_model_config,
             enable_read_image_multimodal=self._resolve_enable_read_image_multimodal(config, model),
             kv_cache_affinity_config=_deep_agent_kv_cache_affinity_config(config, model),
             auto_create_workspace=is_enterprise(),
@@ -696,9 +697,6 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             "_jiuwenswarm_project_dir",
             initial_workspace,
         )
-
-        # code 模式不传: vision_model_config, audio_model_config,
-        # context_engine_config（completion_timeout 已从配置读取传入）
 
         # Cron tools belong to the agent's standing toolset, not to any one
         # request; build them here so the first turn does not pay for it either.
@@ -1741,7 +1739,9 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
     # ─── Tools 构建 ──────────────────────────
 
     async def _get_tool_cards(self, agent_id: str) -> list[Any]:
-        return self.build_code_tool_cards(agent_id)
+        tool_cards = self.build_code_tool_cards(agent_id)
+        self._register_vision_tool_cards(agent_id, tool_cards)
+        return tool_cards
 
     def build_code_tool_cards(self, agent_id: str) -> list[Any]:
         """Get tool cards for code mode — from config.yaml::modes.code.tools.
