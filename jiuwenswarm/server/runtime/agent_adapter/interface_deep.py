@@ -25589,7 +25589,7 @@ class JiuWenSwarmDeepAdapter:
 
 
     def _restored_permission_fresh_input(self, request: AgentRequest | None) -> bool:
-        """Select only a cold, unowned full batch replaced by actual user text."""
+        """Select an unowned, unanswered batch that fresh user text may supersede."""
         if request is None or not self._is_host_permission_update_input(request):
             return False
         params = request.params if isinstance(request.params, dict) else {}
@@ -25606,7 +25606,9 @@ class JiuWenSwarmDeepAdapter:
         if (self._permission_work_pending(sid, include_core_interrupt=False)
                 or self._goal_record_is_active()):
             return False
-        return unanswered_permission_batch(self._instance, sid, self._deep_agent_loop_session_id()) is not None
+        return unanswered_permission_batch(
+            self._instance, sid, self._deep_agent_loop_session_id(), include_ask_user=request.channel_id == "web",
+        ) is not None
 
 
 
