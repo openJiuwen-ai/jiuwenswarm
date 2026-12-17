@@ -143,10 +143,25 @@ def test_segmenter_requires_speech_then_silence(monkeypatch):
     assert segmenter.feed(silence) == [speech * 5 + silence * 20]
 
 
-async def test_siliconflow_synthesis_uses_the_cosyvoice2_model(monkeypatch):
+@pytest.fixture
+async def siliconflow_session(monkeypatch):
     settings = tts_panel_defaults({})
-    model, voice = settings["tts_model"], settings["tts_voice"]
+    config = TtsConfig(settings["tts_api_base"], "test-key", settings["tts_model"], settings["tts_voice"])
+    session = None
 
+    def create(respond):
+        nonlocal session
+        client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+        monkeypatch.setattr(siliconflow.httpx, "AsyncClient", lambda **_: client)
+        session = TtsSession(config)
+        return session, client
+
+    yield create
+    if session is not None:
+        await session.aclose()
+
+
+async def test_siliconflow_synthesis_uses_the_cosyvoice2_model(siliconflow_session):
     def respond(request: httpx.Request) -> httpx.Response:
         assert request.method == "POST"
         assert str(request.url) == "https://api.siliconflow.cn/v1/audio/speech"
@@ -159,17 +174,12 @@ async def test_siliconflow_synthesis_uses_the_cosyvoice2_model(monkeypatch):
         }
         return httpx.Response(200, content=b"test audio")
 
-    client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-    monkeypatch.setattr(siliconflow.httpx, "AsyncClient", lambda **_: client)
-    session = TtsSession(TtsConfig(settings["tts_api_base"], "test-key", model, voice))
-    try:
-        audio = await session.synthesize("Hello", voice)
-        assert (audio.audio, audio.audio_mime) == (b"test audio", "audio/mpeg")
-    finally:
-        await session.aclose()
+    session, _ = siliconflow_session(respond)
+    audio = await session.synthesize("Hello", session.config.voice)
+    assert (audio.audio, audio.audio_mime) == (b"test audio", "audio/mpeg")
 
 
-async def test_siliconflow_close_waits_for_synthesis(monkeypatch):
+async def test_siliconflow_close_waits_for_synthesis(siliconflow_session):
     reading, release = asyncio.Event(), asyncio.Event()
 
     class PausedAudio(httpx.AsyncByteStream):
@@ -178,12 +188,8 @@ async def test_siliconflow_close_waits_for_synthesis(monkeypatch):
             await release.wait()
             yield b"test audio"
 
-    transport = httpx.MockTransport(lambda _: httpx.Response(200, stream=PausedAudio()))
-    client = httpx.AsyncClient(transport=transport)
-    monkeypatch.setattr(siliconflow.httpx, "AsyncClient", lambda **_: client)
-    settings = tts_panel_defaults({})
-    voice = settings["tts_voice"]
-    session = TtsSession(TtsConfig(settings["tts_api_base"], "test-key", settings["tts_model"], voice))
+    session, client = siliconflow_session(lambda _: httpx.Response(200, stream=PausedAudio()))
+    voice = session.config.voice
 
     async with asyncio.timeout(3), asyncio.TaskGroup() as tasks:
         synthesis = tasks.create_task(session.synthesize("Hello", voice))
@@ -199,6 +205,54 @@ async def test_siliconflow_close_waits_for_synthesis(monkeypatch):
     with pytest.raises(TtsError) as exc:
         await session.synthesize("Hello", voice)
     assert exc.value.code == "SESSION_CLOSED"
+
+
+@pytest.mark.parametrize("timeout_error", [httpx.ReadTimeout, TimeoutError])
+async def test_siliconflow_reports_timeout(siliconflow_session, timeout_error):
+    class TimedOutAudio(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"partial"
+            raise timeout_error("audio stream timed out")
+
+    session, _ = siliconflow_session(lambda _: httpx.Response(200, stream=TimedOutAudio()))
+    with pytest.raises(TtsError) as exc:
+        await session.synthesize("Hello", session.config.voice)
+    assert exc.value.code == "TIMEOUT"
+
+
+async def test_siliconflow_cancellation_closes_response(siliconflow_session):
+    reading, closed = asyncio.Event(), asyncio.Event()
+
+    class PausedAudio(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"partial"
+            reading.set()
+            await asyncio.Future()
+
+        async def aclose(self):
+            closed.set()
+
+    session, _ = siliconflow_session(lambda _: httpx.Response(200, stream=PausedAudio()))
+    async with asyncio.timeout(3), asyncio.TaskGroup() as tasks:
+        synthesis = tasks.create_task(session.synthesize("Hello", session.config.voice))
+        await reading.wait()
+        synthesis.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await synthesis
+    assert closed.is_set()
+
+
+async def test_siliconflow_rejects_oversized_audio(monkeypatch, siliconflow_session):
+    class OversizedAudio(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"1234"
+            yield b"5"
+
+    monkeypatch.setattr(siliconflow, "MAX_AUDIO_BYTES", 4)
+    session, _ = siliconflow_session(lambda _: httpx.Response(200, stream=OversizedAudio()))
+    with pytest.raises(TtsError) as exc:
+        await session.synthesize("Hello", session.config.voice)
+    assert exc.value.code == "AUDIO_TOO_LARGE"
 
 
 @pytest.mark.parametrize(("url", "error"), [
