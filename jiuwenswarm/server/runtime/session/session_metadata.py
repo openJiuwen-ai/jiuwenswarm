@@ -64,6 +64,7 @@ class _MetadataWriteOptions:
     rebind_gen_at_enqueue: int | None = None
     merge_fields: frozenset[str] | None = None
     owns_moa_enabled: bool = False
+    owns_moa_model_enabled: bool = False
     lifecycle_generation: int | None = None
     # Inference owns only fields that have not changed since the read snapshot.
     permission_selection_initialize: bool = False
@@ -290,7 +291,13 @@ def switch_session_to_legacy_model(session_id: str, model_name: str) -> dict[str
 
     try:
         return patch_session_metadata(
-            session_id, {"model_selection": None, "model": model_name, "moa_enabled": False},
+            session_id,
+            {
+                "model_selection": None,
+                "model": model_name,
+                "moa_enabled": False,
+                "moa_model_enabled": True,
+            },
         )
     except FileNotFoundError as exc:
         # Preserve the protocol error for concurrent archive or deletion.
@@ -1421,6 +1428,15 @@ def _write_metadata_unfenced(
                 to_write["moa_enabled"] = current["moa_enabled"]
             else:
                 to_write.pop("moa_enabled", None)
+        owns_moa_model = options.owns_moa_model_enabled or (
+            options.merge_fields is not None and "moa_model_enabled" in options.merge_fields
+        )
+        if current is not None and not owns_moa_model:
+            to_write = dict(to_write)
+            if "moa_model_enabled" in current:
+                to_write["moa_model_enabled"] = current["moa_model_enabled"]
+            else:
+                to_write.pop("moa_model_enabled", None)
         if options.preserve_equipment and current is not None:
             to_write = _merge_session_equipment(current, to_write)
         # 权威 rebind 版本检查: 持锁后重比 gen, 判定调用方传入的快照是否已陈旧。
@@ -1498,17 +1514,21 @@ def commit_session_permission_selection(
 
 def update_session_model_selection(
     session_id: str, selection: dict[str, Any] | None, *, expected_selection: tuple[bool, Any] | None = None,
-    model_mode: str | None = None,
+    model_mode: str | None = None, moa_model_enabled: bool | None = None,
 ) -> None:
-    """Atomically update selection and an explicitly supplied client policy."""
+    """Atomically update selection, intent and an explicitly supplied client policy."""
     from jiuwenswarm.common.model_selection_store import validate_model_mode
 
+    if moa_model_enabled is not None and not isinstance(moa_model_enabled, bool):
+        raise ValueError("moa_model_enabled must be a boolean")
     validate_model_mode(model_mode, selection.get("type") if selection is not None else None)
-    fields = {"model_selection": selection}
+    fields: dict[str, Any] = {"model_selection": selection}
     if model_mode is not None:
         if expected_selection is not None:
             raise ValueError("model_mode cannot be combined with a selection migration")
         fields["model_mode"] = model_mode
+    if moa_model_enabled is not None:
+        fields["moa_model_enabled"] = moa_model_enabled
     _write_metadata_sync(
         session_id, fields,
         _MetadataWriteOptions(
@@ -1707,6 +1727,7 @@ def _enqueue_write(  # pylint: disable=too-many-arguments,huawei-too-many-argume
     preserve_pin_fields: bool = False,
     merge_fields: frozenset[str] | None = None,
     owns_moa_enabled: bool = False,
+    owns_moa_model_enabled: bool = False,
     replace_harness_checkpoint: bool = False,
     preserve_equipment: bool = True,
 ) -> None:
@@ -1760,6 +1781,7 @@ def _enqueue_write(  # pylint: disable=too-many-arguments,huawei-too-many-argume
         merge_fields=merge_fields,
         write_revision=revision,
         owns_moa_enabled=owns_moa_enabled,
+        owns_moa_model_enabled=owns_moa_model_enabled,
         replace_harness_checkpoint=replace_harness_checkpoint,
     )
     caller = sys._getframe(1)  # pylint: disable=protected-access
@@ -1881,6 +1903,7 @@ def init_session_metadata(
     model_mode: str | None = None,
     model_selection: dict[str, Any] | None = None,
     moa_enabled: bool = False,
+    moa_model_enabled: bool | None = None,
     cron_id: str = "",
     work_mode: str = "",
     channel_metadata: dict[str, Any] | None = None,
@@ -1937,11 +1960,14 @@ def init_session_metadata(
     }
     from jiuwenswarm.common.model_selection_store import validate_model_mode
 
+    if moa_model_enabled is not None and not isinstance(moa_model_enabled, bool):
+        raise ValueError("moa_model_enabled must be a boolean")
     validate_model_mode(model_mode, model_selection.get("type") if model_selection is not None else None)
     if model_mode is not None:
         metadata["model_mode"] = model_mode
     if model_selection is not None:
         metadata["model_selection"] = model_selection
+    metadata["moa_model_enabled"] = moa_model_enabled is not False
     if agent_group_name:
         metadata["agent_group_name"] = agent_group_name
     if client_app:
@@ -2014,7 +2040,10 @@ def init_session_metadata(
         _write_metadata_sync(
             session_id, metadata,
             _MetadataWriteOptions(
-                merge_fields=frozenset({"model_mode", "model_selection", "permission_selection"}),
+                merge_fields=frozenset({
+                    "model_mode", "model_selection", "permission_selection",
+                    *({"moa_model_enabled"} if moa_model_enabled is not None else set()),
+                }),
                 permission_selection_initialize=True,
                 permission_selection_write=permission_selection is not None,
             ),
@@ -2044,6 +2073,7 @@ def update_session_metadata(
     project_id: str | None = None,
     model: str | None = None,
     moa_enabled: bool | None = None,
+    moa_model_enabled: bool | None = None,
     last_user_message_at: float | None = None,
     pinned: bool | None = None,
     pin_order: int | None = None,
@@ -2091,6 +2121,8 @@ def update_session_metadata(
     """
     if moa_enabled is not None and not isinstance(moa_enabled, bool):
         raise ValueError("moa_enabled must be a boolean")
+    if moa_model_enabled is not None and not isinstance(moa_model_enabled, bool):
+        raise ValueError("moa_model_enabled must be a boolean")
     if conversation_type is not None:
         if not isinstance(conversation_type, str) or conversation_type not in {"chat", "group_chat"}:
             raise ValueError("conversation_type must be chat or group_chat")
@@ -2143,6 +2175,7 @@ def update_session_metadata(
             "persist_session": False,
             "model": model or "",
             "moa_enabled": moa_enabled is True,
+            "moa_model_enabled": moa_model_enabled is not False,
             "cron_id": "",
             "last_user_message_at": last_user_message_at if last_user_message_at is not None else _current_timestamp(),
             "pinned": bool(pinned),
@@ -2210,6 +2243,10 @@ def update_session_metadata(
             if not isinstance(moa_enabled, bool):
                 raise ValueError("moa_enabled must be a boolean")
             metadata["moa_enabled"] = moa_enabled
+        if moa_model_enabled is not None:
+            if not isinstance(moa_model_enabled, bool):
+                raise ValueError("moa_model_enabled must be a boolean")
+            metadata["moa_model_enabled"] = moa_model_enabled
         # last_user_message_at：覆盖式——仅在用户消息时由调用方传入
         if last_user_message_at is not None:
             metadata["last_user_message_at"] = last_user_message_at
@@ -2289,7 +2326,8 @@ def update_session_metadata(
     explicit_fields = (
         ("organization_owner_stopped", organization_owner_stopped),
         ("accent_color", accent_color), ("pinned", pinned), ("pin_order", pin_order),
-        ("moa_enabled", moa_enabled), ("session_harness_checkpoint", session_harness_checkpoint),
+        ("moa_enabled", moa_enabled), ("moa_model_enabled", moa_model_enabled),
+        ("session_harness_checkpoint", session_harness_checkpoint),
         ("group_members", group_members), ("is_paused", is_paused),
         ("session_language", session_language),
     )
@@ -2303,6 +2341,7 @@ def update_session_metadata(
         preserve_pin_fields=pinned is None and pin_order is None,
         merge_fields=changed,
         owns_moa_enabled=moa_enabled is not None,
+        owns_moa_model_enabled=moa_model_enabled is not None,
         replace_harness_checkpoint=session_harness_checkpoint is not None,
         preserve_equipment=session_equipment is None,
     )

@@ -3439,6 +3439,9 @@ class ExecutionRequests:
                     code="BAD_REQUEST",
                 )
 
+            if "moa_model_enabled" in params and not isinstance(params["moa_model_enabled"], bool):
+                raise SessionProvisionError("moa_model_enabled must be a boolean", code="BAD_REQUEST")
+
             if "moa_enabled" in params and not isinstance(params["moa_enabled"], bool):
                 raise SessionProvisionError("moa_enabled must be a boolean", code="BAD_REQUEST")
 
@@ -3490,6 +3493,7 @@ class ExecutionRequests:
                     model_selection=params.get("model_selection"),
                     model_mode=params.get("model_mode"),
                     moa_enabled=params.get("moa_enabled"),
+                    moa_model_enabled=params.get("moa_model_enabled"),
                     cron_id=str(params.get("cron_id") or "").strip(),
                     client_app=str(params.get("client_app") or "").strip(),
                     execution_profile=params.get("execution_profile", "default"),
@@ -3516,6 +3520,7 @@ class ExecutionRequests:
                 "workMode": result.work_mode,
                 "persist_session": result.persist_session,
                 "moa_enabled": result.moa_enabled,
+                "moa_model_enabled": result.moa_model_enabled,
                 "prewarm_hit": result.prewarm_hit,
                 "prewarm_status": result.prewarm_status,
             }

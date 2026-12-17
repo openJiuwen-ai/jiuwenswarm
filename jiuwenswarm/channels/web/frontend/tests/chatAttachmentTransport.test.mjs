@@ -351,7 +351,10 @@ for (const mode of ['agent', 'team']) {
     } }));
     assert.deepEqual(useSessionStore.getState().getRuntime(sessionId).selectedModelSelection, groupSelection);
     assert.equal(useChatStore.getState().getRuntime(sessionId).messages.at(-1).content, 'after');
-    assert.deepEqual(useSessionStore.getState().getOutgoingModelParams(sessionId), { model_selection: groupSelection });
+    assert.deepEqual(useSessionStore.getState().getOutgoingModelParams(sessionId), {
+      model_selection: groupSelection,
+      ...(mode === 'team' ? {} : { moa_model_enabled: true }),
+    });
     assert.equal(socket.requests.length, 0, 'member resolution does not submit a new selection');
   }));
 }

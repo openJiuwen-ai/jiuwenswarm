@@ -803,6 +803,11 @@ export interface SessionRuntime {
   selectedModelName: string | null;
   /** Stable `{type,id}` selection; preferred over model_name for runtime/session APIs. */
   selectedModelSelection: ModelSelection | null;
+  /**
+   * 单 Agent 模型组会话的用户意图开关：true 走 MoA，false 走模型组 failover。
+   * 缺省会话按 true（MoA）处理；仅当模式与选择满足模型组执行条件时生效。
+   */
+  moaModelEnabled: boolean;
   projectDirectory: string | null;
   /** 新会话草稿值；真实 Session 创建后由后端 metadata 的权威值覆盖。 */
   persistSession: boolean;
@@ -935,6 +940,7 @@ function createEmptyRuntime(
     selectedModelSelection: restoreLegacyName
       ? legacyModel?.model_id ? { type: 'model', id: legacyModel.model_id } : null
       : restoredSelection,
+    moaModelEnabled: true,
     projectDirectory: null,
     persistSession: false,
     contextUsageSnapshot: null,
@@ -1033,6 +1039,7 @@ interface SessionState {
   setAvailableModelGroups: (groups: ModelGroup[]) => void;
   setSelectedModelName: (sessionId: string, name: string | null) => void;
   setSelectedModelSelection: (sessionId: string, selection: ModelSelection | null) => void;
+  setMoaModelEnabled: (sessionId: string, enabled: boolean) => void;
   /** Prefer stable selection; fall back to model_name only when no selection is set. */
   getOutgoingModelParams: (sessionId: string) => Record<string, unknown>;
 
@@ -1312,6 +1319,7 @@ export const useSessionStore = create<SessionState>((rawSet, get) => {
       selectedModelSelection,
       cronId: session?.cron_id,
       selectedModelName: effectiveModelName,
+      moaModelEnabled: runtime?.moaModelEnabled,
     });
   },
 
@@ -1340,6 +1348,9 @@ export const useSessionStore = create<SessionState>((rawSet, get) => {
         selectedModelSelection: Object.prototype.hasOwnProperty.call(normalizedSession, 'model_selection')
           ? parseModelSelection(normalizedSession.model_selection)
           : baseRuntime.selectedModelSelection,
+        moaModelEnabled: Object.prototype.hasOwnProperty.call(normalizedSession, 'moa_model_enabled')
+          ? normalizedSession.moa_model_enabled !== false
+          : baseRuntime.moaModelEnabled,
         persistSession: normalizedSession.persist_session === true,
         teamHistoryMessages: baseRuntime.teamHistoryMessages,
         agentGroupBinding: hasGroupBinding ? nextAgentGroupBinding : baseRuntime.agentGroupBinding,
@@ -2999,6 +3010,20 @@ export const useSessionStore = create<SessionState>((rawSet, get) => {
       if (!selectionFromName) cacheLastLegacyModelName(name);
       else if (loadLastLegacyModelName()) cacheLastModelSelection(selectionFromName);
     }
+  },
+
+  setMoaModelEnabled: (sessionId, enabled) => {
+    if (!get().runtimes[sessionId]) return;
+    set((state) => {
+      const runtime = state.runtimes[sessionId];
+      if (!runtime) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...runtime, moaModelEnabled: enabled },
+        },
+      };
+    });
   },
 
   setSelectedModelSelection: (sessionId, selection) => {

@@ -239,7 +239,7 @@ async def test_moa_output_consumer_owns_and_closes_progress(monkeypatch, close_e
 
     adapter = _adapter_ready(monkeypatch)
     progress = MoaProgress()
-    adapter._moa_runtime = SimpleNamespace(progress=progress)
+    adapter._moa_runtime = SimpleNamespace(progress=progress, aggregator=SimpleNamespace())
     release = asyncio.Event()
     reader_stopped = asyncio.Event()
     close_output = AsyncMock()
@@ -307,7 +307,7 @@ async def test_moa_close_failure_preserves_owner_cleanup(
 
     adapter = _adapter_ready(monkeypatch)
     progress = MoaProgress()
-    adapter._moa_runtime = SimpleNamespace(progress=progress)
+    adapter._moa_runtime = SimpleNamespace(progress=progress, aggregator=SimpleNamespace())
     output = _FakeInteractionStream([
         SimpleNamespace(type="llm_output", payload={"content": "answer"}),
         SimpleNamespace(type="answer", payload={"output": "answer", "result_type": "answer"}),
@@ -401,7 +401,7 @@ async def test_moa_mailbox_close_failure_preserves_dispatch_error(monkeypatch: p
 
     adapter = _adapter_ready(monkeypatch)
     progress = MoaProgress()
-    adapter._moa_runtime = SimpleNamespace(progress=progress)
+    adapter._moa_runtime = SimpleNamespace(progress=progress, aggregator=SimpleNamespace())
     adapter._instance.has_output_stream = lambda: False
     monkeypatch.setattr(adapter, "_attach_and_send_inputs", AsyncMock(side_effect=ValueError("dispatch failed")))
     native_close = progress.close
@@ -432,7 +432,7 @@ async def test_moa_dispatch_cleanup_preserves_only_existing_output_owner(monkeyp
 
     adapter = _adapter_ready(monkeypatch)
     progress = MoaProgress()
-    adapter._moa_runtime = SimpleNamespace(progress=progress)
+    adapter._moa_runtime = SimpleNamespace(progress=progress, aggregator=SimpleNamespace())
     adapter._instance.has_output_stream = lambda: existing_owner
     mailbox = progress.open()
     if existing_owner:
