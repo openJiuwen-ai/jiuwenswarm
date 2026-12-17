@@ -484,6 +484,7 @@ generated: true
 | [B_20261208_2038_user-backend-proxy-link-binding](jiuwenswarm/B_20261208_2038_user-backend-proxy-link-binding.md) | B | 企业版 user-backend 合入原样转发后转发请求报 NameError | yechenzhen | 无独立 D：两个已合入的改动在同一个函数上的合并缺陷，没有独立设计；原样转发的设计见 F_20261205_1817_user-backend-passthrough。 |
 | [B_20261209_0843_revert-panel-and-request-errors](jiuwenswarm/channels/web/frontend/B_20261209_0843_revert-panel-and-request-errors.md) | B | 撤销面板的取消与入口、标点和原因的语言、请求错误码 | Song Haoran | D-20261129-1937-tool-undo（非本仓或待定位） |
 | [B_20261211_1843_webui-single-startup-splash](jiuwenswarm/channels/web/frontend/B_20261211_1843_webui-single-startup-splash.md) | B | WebUI 开场先于工作台配置，单次启动只选一个动画 | xiaoyao42 | 无独立 D：依据明确的网页开场时序和优先级要求修复，沿用现有清单与插件宿主，无独立设计。 |
+| [B_20261217_1458_memory-portal-video-proxy](jiuwenswarm/channels/web/B_20261217_1458_memory-portal-video-proxy.md) | B | 同源 Portal 代理漏转发视频资源接口导致视频记忆入口隐藏 | ToNy_St4rk | 无独立 D：对现有同源 Portal 接入契约的局部修复，沿用 Memory 视频资源 HTTP 协议，无独立设计。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend"></a>
 
