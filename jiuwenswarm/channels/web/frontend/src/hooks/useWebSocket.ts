@@ -229,7 +229,10 @@ export function applyToolUpdatePayload(
   const runtime = memberStore.getRuntime(sessionId);
   if (runtime?.mode === 'team') {
     const memberUpdate = memberToolUpdateEvent(
-      runtime.teamMemberExecutionEvents, payload, update, eventTimestampMs(payload),
+      runtime.teamMemberExecutionStore ?? runtime.teamMemberExecutionEvents,
+      payload,
+      update,
+      eventTimestampMs(payload),
     );
     if (memberUpdate) {
       memberStore.addTeamMemberExecutionEvent(sessionId, memberUpdate);
@@ -3589,7 +3592,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       }
       const id = getOrCreateTeamMemberOutputEventId(payload, memberId);
       const existingContent =
-        useSessionStore.getState().getRuntime(sessionId)?.teamMemberExecutionEvents.find((event) => event.id === id)?.content || '';
+        useSessionStore.getState().getRuntime(sessionId)?.teamMemberExecutionStore?.byId[id]?.content || '';
       useSessionStore.getState().addTeamMemberExecutionEvent(sessionId, {
         id,
         member_id: memberId,
@@ -5047,7 +5050,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             const runtime = useSessionStore.getState().getRuntime(sessionId);
             // 仅当存在相同文件身份时合并（刷新 download token）；不同文件仍新建 execution
             const existingFileEvent = findOverlappingFileExecutionEvent(
-              runtime?.teamMemberExecutionEvents,
+              runtime?.teamMemberExecutionStore
+                ? runtime.teamMemberExecutionStore.eventsByMember[memberId]
+                : runtime?.teamMemberExecutionEvents,
               mappedFiles,
               (event) => event.member_id === memberId && event.kind === 'file'
             );
@@ -5240,9 +5245,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const toolResultPayload = isRecord(payload.tool_result) ? payload.tool_result : payload;
         // The member lifecycle must receive later pending/final frames even
         // when the general WebSocket deduplicator treats the call ID as repeated.
+        const currentRuntime = useSessionStore.getState().getRuntime(sessionId);
         const memberId = currentMode === 'team'
           ? resolveMemberToolOwner(
-              useSessionStore.getState().getRuntime(sessionId)?.teamMemberExecutionEvents ?? [],
+              currentRuntime?.teamMemberExecutionStore ?? currentRuntime?.teamMemberExecutionEvents ?? [],
               payload,
               toolResult.toolCallId,
             )
