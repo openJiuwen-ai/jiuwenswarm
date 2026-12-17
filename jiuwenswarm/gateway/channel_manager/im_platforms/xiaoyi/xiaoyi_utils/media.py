@@ -14,6 +14,7 @@ import re
 import ssl
 from typing import Any
 from urllib.parse import urlsplit
+import uuid
 
 import aiohttp
 
@@ -48,6 +49,18 @@ class MediaFile:
     uri: str
     mime_type: str
     name: str
+
+
+@dataclass
+class MediaDownloadFailure:
+    """媒体文件下载失败明细."""
+    file_name: str
+    mime_type: str
+    uri: str
+    reason: str
+
+
+_STREAM_CHUNK_SIZE = 1024 * 1024  # 1MB
 
 
 # ==================== MIME Type Detection ====================
@@ -129,13 +142,47 @@ def _proxy_for_url(url: str) -> str | None:
     return proxy or None
 
 
+def _parse_content_length(response: Any) -> int | None:
+    raw = response.headers.get("content-length")
+    if not raw:
+        return None
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _check_declared_size(response: Any, limit: int) -> None:
+    size = _parse_content_length(response)
+    if size is not None and size > limit:
+        raise ValueError(f"File too large: {size} bytes (limit: {limit})")
+
+
+async def _iter_response_chunks(response: Any):
+    content = getattr(response, "content", None)
+    iter_chunked = getattr(content, "iter_chunked", None)
+    if callable(iter_chunked):
+        async for chunk in iter_chunked(_STREAM_CHUNK_SIZE):
+            if chunk:
+                yield chunk
+        return
+    data = await response.read()
+    if data:
+        yield data
+
+
+def _response_mime_type(response: Any) -> str:
+    content_type = response.headers.get("content-type", "application/octet-stream")
+    return content_type.split(";")[0].strip() if ";" in content_type else content_type
+
+
 async def _fetch_from_url(
     url: str,
     max_bytes: int,
     timeout_ms: int
 ) -> tuple[bytes, str]:
     """
-    从 URL 下载内容。
+    从 URL 下载内容（流式分块读取并校验大小）。
 
     Returns:
         tuple[bytes, str]: (buffer, mime_type)
@@ -157,21 +204,17 @@ async def _fetch_from_url(
             async with session.get(url, **get_kwargs) as response:
                 response.raise_for_status()
 
-                content_length = response.headers.get("content-length")
-                if content_length:
-                    size = int(content_length)
-                    if size > max_bytes:
-                        raise ValueError(f"File too large: {size} bytes (limit: {max_bytes})")
+                _check_declared_size(response, max_bytes)
 
-                buffer = await response.read()
+                buffer = bytearray()
+                async for chunk in _iter_response_chunks(response):
+                    buffer.extend(chunk)
+                    if len(buffer) > max_bytes:
+                        raise ValueError(
+                            f"File too large: {len(buffer)} bytes (limit: {max_bytes})"
+                        )
 
-                if len(buffer) > max_bytes:
-                    raise ValueError(f"File too large: {len(buffer)} bytes (limit: {max_bytes})")
-
-                content_type = response.headers.get("content-type", "application/octet-stream")
-                mime_type = content_type.split(";")[0].strip() if ";" in content_type else content_type
-
-                return buffer, mime_type
+                return bytes(buffer), _response_mime_type(response)
 
     try:
         try:
@@ -187,7 +230,70 @@ async def _fetch_from_url(
         reason = response.reason
         raise RuntimeError(f"HTTP {status}: {reason}") from response
     except asyncio.TimeoutError as error:
-        raise RuntimeError(f"Download timeout after {timeout_ms}ms") from error 
+        raise RuntimeError(f"Download timeout after {timeout_ms}ms") from error
+
+
+async def _download_from_url_to_file(
+    url: str,
+    dest_path: Path,
+    max_bytes: int,
+    timeout_ms: int,
+) -> tuple[int, str]:
+    """流式下载 URL 到本地文件，边读边校验大小并写盘。"""
+    timeout = aiohttp.ClientTimeout(
+        total=None,
+        sock_connect=timeout_ms / 1000,
+        sock_read=timeout_ms / 1000,
+    )
+    proxy = _proxy_for_url(url)
+    headers = {"User-Agent": "XiaoYi-Channel/1.0"}
+    part_path = dest_path.with_name(f".{dest_path.name}.{uuid.uuid4().hex}.part")
+
+    async def _download_once(*, ssl_opt: bool | None = None) -> tuple[int, str]:
+        get_kwargs: dict[str, Any] = {
+            "timeout": timeout,
+            "headers": headers,
+        }
+        if proxy:
+            get_kwargs["proxy"] = proxy
+        if ssl_opt is False:
+            get_kwargs["ssl"] = False
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.get(url, **get_kwargs) as response:
+                    response.raise_for_status()
+                    _check_declared_size(response, max_bytes)
+
+                    total = 0
+                    with open(part_path, "wb") as handle:
+                        async for chunk in _iter_response_chunks(response):
+                            total += len(chunk)
+                            if total > max_bytes:
+                                raise ValueError(
+                                    f"File too large: {total} bytes (limit: {max_bytes})"
+                                )
+                            handle.write(chunk)
+                    return total, _response_mime_type(response)
+        except Exception:
+            part_path.unlink(missing_ok=True)
+            raise
+
+    try:
+        try:
+            total_bytes, mime_type = await _download_once()
+        except (ssl.SSLError, aiohttp.ClientSSLError, aiohttp.ClientConnectorCertificateError) as exc:
+            if not proxy:
+                raise
+            logger.warning("[XiaoYi Media] 代理 TLS 拦截（%s），容忍拦截重试一次", exc)
+            total_bytes, mime_type = await _download_once(ssl_opt=False)
+        os.replace(part_path, dest_path)
+        return total_bytes, mime_type
+    except aiohttp.ClientResponseError as response:
+        raise RuntimeError(f"HTTP {response.status}: {response.reason}") from response
+    except asyncio.TimeoutError as error:
+        raise RuntimeError(f"Download timeout after {timeout_ms}ms") from error
+    finally:
+        part_path.unlink(missing_ok=True)
 
 
 # ==================== Media Download and Save ====================
@@ -217,24 +323,23 @@ async def download_and_save_media(
     logger.info(f"[XiaoYi Media] Downloading: {file_name} ({mime_type}) from {url}")
 
     try:
-        buffer, detected_mime_type = await _fetch_from_url(url, options.max_bytes, options.timeout_ms)
+        dest_dir = Path(save_dir) if save_dir else _TMP_MEDIA_PATH
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        file_path = dest_dir / file_name
+
+        total_bytes, detected_mime_type = await _download_from_url_to_file(
+            url, file_path, options.max_bytes, options.timeout_ms
+        )
 
         # 使用检测到的 MIME 类型（如果提供的类型是通用的）
         final_mime_type = detected_mime_type if mime_type == "application/octet-stream" else mime_type
 
-        logger.info(f"[XiaoYi Media] Downloaded {len(buffer)} bytes, MIME: {final_mime_type}")
+        logger.info(f"[XiaoYi Media] Downloaded {total_bytes} bytes, MIME: {final_mime_type}")
 
         placeholder = _infer_placeholder(final_mime_type)
 
-        dest_dir = Path(save_dir) if save_dir else _TMP_MEDIA_PATH
-        dest_dir.mkdir(parents=True, exist_ok=True)
-
-        file_path = dest_dir / file_name
-        with open(file_path, "wb") as f:
-            f.write(buffer)
-
         return DownloadedMedia(
-            path=file_path,  # 实际项目中应该保存并返回本地路径
+            path=file_path,
             content_type=final_mime_type,
             placeholder=placeholder,
             file_name=file_name,
@@ -249,6 +354,43 @@ async def download_and_save_media(
     except Exception as e:
         logger.error(f"[XiaoYi Media] Error: {e}")
         raise
+
+
+async def download_and_save_media_list_with_failures(
+    files: list[MediaFile],
+    options: MediaDownloadOptions | None = None,
+    save_dir: str | None = None,
+) -> tuple[list[DownloadedMedia], list[MediaDownloadFailure]]:
+    """下载并保存多个媒体文件，返回成功列表和失败明细."""
+    if options is None:
+        options = MediaDownloadOptions()
+
+    results: list[DownloadedMedia] = []
+    failures: list[MediaDownloadFailure] = []
+
+    for file in files:
+        try:
+            downloaded = await download_and_save_media(
+                file.uri,
+                file.mime_type,
+                file.name,
+                options,
+                save_dir=save_dir,
+            )
+            results.append(downloaded)
+        except Exception as e:
+            reason = str(e).strip() or e.__class__.__name__
+            logger.error(f"[XiaoYi Media] Failed to download {file.name}: {reason}")
+            failures.append(
+                MediaDownloadFailure(
+                    file_name=file.name,
+                    mime_type=file.mime_type,
+                    uri=file.uri,
+                    reason=reason,
+                )
+            )
+
+    return results, failures
 
 
 async def download_and_save_media_list(
@@ -267,26 +409,23 @@ async def download_and_save_media_list(
     Returns:
         list[DownloadedMedia]: 已下载的媒体信息列表
     """
-    if options is None:
-        options = MediaDownloadOptions()
-
-    results: list[DownloadedMedia] = []
-
-    for file in files:
-        try:
-            downloaded = await download_and_save_media(
-                file.uri,
-                file.mime_type,
-                file.name,
-                options,
-                save_dir=save_dir,
-            )
-            results.append(downloaded)
-        except Exception as e:
-            logger.error(f"[XiaoYi Media] Failed to download {file.name}: {e}")
-            # 继续处理其他文件
-
+    results, _failures = await download_and_save_media_list_with_failures(
+        files, options, save_dir=save_dir
+    )
     return results
+
+
+def format_media_download_failures(failures: list[MediaDownloadFailure]) -> str:
+    """把下载失败明细整理成可注入用户消息的提示文本."""
+    if not failures:
+        return ""
+    lines = [
+        "[附件下载失败] 以下附件下载失败已丢失，模型无法读取其内容，请告知用户："
+    ]
+    for item in failures:
+        mime = f" ({item.mime_type})" if item.mime_type else ""
+        lines.append(f"- {item.file_name}{mime}: {item.reason}")
+    return "\n".join(lines)
 
 
 # ==================== Media Payload Building ====================
