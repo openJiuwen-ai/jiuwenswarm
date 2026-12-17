@@ -167,8 +167,15 @@ function InitializeSetup(): Boolean;
 begin
   Result := False;
   while CheckForMutexes('JiuwenSwarm.App,Global\JiuwenSwarm.App,WorkSwarm.App,Global\WorkSwarm.App') do
+  begin
+    if WizardSilent then
+    begin
+      Log('Setup blocked by an active application mutex.');
+      Exit;
+    end;
     if SuppressibleMsgBox(FmtMessage(SetupMessage(msgSetupAppRunningError), ['{#MyAppName}']),
         mbError, MB_OKCANCEL, IDCANCEL) <> IDOK then Exit;
+  end;
   Result := True;
 end;
 
@@ -189,9 +196,9 @@ begin
     Process := Processes.ItemIndex(I);
     if VarIsNull(Process.ExecutablePath) then
     begin
-      WorkerPid := 0;
-      Log(Format('Cannot verify executable path for PID %d.', [Integer(Process.ProcessId)]));
-      Exit;
+      // A name alone cannot establish ownership across Windows sessions.
+      Log(Format('Skipping PID %d with an unknown executable path.', [Integer(Process.ProcessId)]));
+      Continue;
     end;
     Image := Process.ExecutablePath;
     if (CompareText(Image, Desktop) <> 0) and (CompareText(Image, Backend) <> 0) then Continue;
@@ -248,8 +255,16 @@ begin
         begin
           Log(Format('Worker %d shutdown failed (code %d).', [WorkerPid, Code]));
           ShutdownWarning := '{#MyAppName} could not confirm a clean shutdown. Some recent changes may not have been saved.';
-        end;
+        end
+        else
+          // WMI may still list the worker briefly after a successful shutdown.
+          Deadline := UninstallTicks() + 30000;
         Continue;
+      end;
+      if UninstallSilent then
+      begin
+        Log('Uninstall blocked by a running process in this installation.');
+        Exit;
       end;
       if SuppressibleMsgBox(FmtMessage(SetupMessage(msgUninstallAppRunningError), ['{#MyAppName}']),
           mbError, MB_OKCANCEL, IDCANCEL) <> IDOK then Exit;

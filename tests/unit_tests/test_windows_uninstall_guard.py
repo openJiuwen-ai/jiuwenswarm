@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 import uuid
 
 import psutil
@@ -34,6 +34,29 @@ def exe_entry():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def test_uninstall_worker_cli_passes_pid_and_timeout(exe_entry, monkeypatch):
+    from jiuwenswarm.server.supervisor import shutdown
+
+    stop = AsyncMock(return_value={"ok": True})
+    monkeypatch.setattr(shutdown, "shutdown_resident_worker", stop)
+    monkeypatch.setattr(sys, "argv", [
+        "workswarm.exe", "--desktop-run-worker-lifecycle", "--shutdown-worker",
+        "--legacy-worker-pid", "1234", "--timeout", "30",
+    ])
+
+    assert exe_entry._dispatch() is None
+    stop.assert_awaited_once_with(legacy_worker_pid=1234, timeout=30.0)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows kernel API")
+def test_inaccessible_mutex_preserves_shared_settings(exe_entry, monkeypatch):
+    kernel = Mock()
+    kernel.OpenMutexW.return_value = None
+    monkeypatch.setattr(exe_entry.ctypes, "WinDLL", Mock(return_value=kernel))
+    monkeypatch.setattr(exe_entry.ctypes, "get_last_error", lambda: 5)
+    assert exe_entry._windows_app_running()
 
 
 def test_mixed_restore_arguments_cannot_dispatch_init(exe_entry, monkeypatch):
