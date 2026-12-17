@@ -5665,11 +5665,12 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const statusRuntimeEarly = useChatStore.getState().getRuntime(sessionId);
         // Goal 面板簿记仍需识别终帧（settleGoalStreamTerminal）；它不参与加载守卫。
         const isGoalStreamTerminal = payload.goal_stream_terminal === true && payload.is_processing === false;
+        const replayed = isReplayedFrame(payload);
         const completedLiveRound = payload.is_processing === false
           && payload.is_complete === true
-          && !isReplayedFrame(payload);
+          && !replayed;
         if (statusRuntimeEarly?.isLoadingHistory && payload.is_processing === false
-            && !completedLiveRound && !isReplayedFrame(payload)) {
+            && !completedLiveRound && !replayed) {
           logDecision('ignored_loading_history');
           return;
         }
@@ -5678,8 +5679,8 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           return;
         }
         const isProactiveRecommendation = isProactiveRecommendationPayload(payload);
-        // Heartbeat prompts can arrive on an unversioned start frame.
-        const hbAutomation = payload.is_processing === true ? extractAutomation(payload) : null;
+        // Only a live heartbeat start opens a user turn. Replay must not close current reasoning.
+        const hbAutomation = payload.is_processing === true && !replayed ? extractAutomation(payload) : null;
         if (hbAutomation && !statusRuntimeEarly?.isLoadingHistory && !isProactiveRecommendation) {
           refreshHeartbeatListAtRunStart(
             heartbeatStartRefreshedRunIdsRef.current,
@@ -5778,8 +5779,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           flushPendingStreamDelta(sessionId);
         }
         const processingRequestId = getPayloadRequestId(payload);
-        const marker = payload.runtime_event;
-        const replayed = isRecord(marker) && marker.replayed === true;
         logDecision('applied');
         if (isProcessingNow && typeof payload.execution_id === 'string' && payload.execution_id) {
           useChatStore.getState().setActiveExecutionId(sessionId, payload.execution_id);

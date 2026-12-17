@@ -1246,6 +1246,12 @@ test('heartbeat start shows the prompt and refreshes once without owning process
       content: 'Check progress',
       metadata: { automation: { kind: 'heartbeat', job_id: 'job-1', run_id: 'run-1' } },
     };
+    useChatStore.getState().appendReasoning(sessionId, 'Current turn');
+    connection.receive('chat.processing_status', { ...start, runtime_event: { replayed: true } });
+    assert.equal(connection.runtime().messages.length, 0);
+    assert.equal(connection.runtime().reasoningSegments.at(-1).closed, false);
+    assert.deepEqual(refreshed, []);
+
     connection.receive('chat.processing_status', start);
     assert.equal(connection.runtime().isProcessing, false);
     connection.receive('chat.processing_status', { session_id: sessionId, is_processing: true, runtime_state_revision: 1 });
