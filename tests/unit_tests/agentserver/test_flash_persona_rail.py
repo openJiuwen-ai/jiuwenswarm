@@ -17,20 +17,24 @@ from types import SimpleNamespace
 import pytest
 from _flash_test_utils import FakeAgent as _FakeAgent
 from _flash_test_utils import FakeCtx as _FakeCtx
+from openjiuwen.harness.prompts import PromptSection, SystemPromptBuilder
 
 from jiuwenswarm.agents.harness.flash.prompt.content.persona import (
     _DIRECTORY_MODEL_CN,
     _EXEC_PRINCIPLES_CN,
     _EXEC_PRINCIPLES_EN,
     _EXEC_PRIORITY_CN,
+    _EXEC_PRIORITY_EN,
     _IDENTITY_BLOCKS_CN,
     _PATH_PERMISSION_CN,
+    _PATH_PERMISSION_EN,
     _WRITE_LOCATION_CN,
     _split_identity,
 )
 from jiuwenswarm.agents.harness.flash.rails.flash_persona_rail import (
     FlashPersonaRail,
 )
+from jiuwenswarm.agents.harness.flash.rails.flash_section_order_rail import FlashSectionOrderRail
 
 _INTRO = "你是 JiuwenSwarm 智能体。\n\n"
 _B0 = "# JiuwenSwarm 内部数据\n内部数据说明\n\n"
@@ -151,6 +155,74 @@ class TestMaybeSplitIdentity:
         after = dict(agent.system_prompt_builder.sections)
         assert before == after
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("resume_priority", [0, 10])
+    async def test_resplits_identity_overwritten_between_invokes(self, resume_priority: int) -> None:
+        builder = SystemPromptBuilder(language="cn")
+        agent = SimpleNamespace(system_prompt_builder=builder)
+        ctx = _FakeCtx(agent)
+        persona = FlashPersonaRail()
+        order = FlashSectionOrderRail()
+        persona.init(agent)
+        order.init(agent)
+
+        # 模拟 SDK 每次 invoke 写回同名 identity，并走实际段排序。
+        source = PromptSection(name="identity", content={"cn": _IDENTITY_CN}, priority=10)
+        builder.add_section(source)
+        await persona.before_model_call(ctx)
+        intro_before_order = builder.get_section("identity")
+        await order.before_model_call(ctx)
+        first_prompt = builder.build()
+        sections = builder.get_all_sections()
+        assert sections["identity"] is not intro_before_order
+
+        await persona.before_model_call(ctx)
+        assert builder.get_section("identity") is sections["identity"]
+        assert builder.get_section("workspace_model") is sections["workspace_model"]
+
+        builder.add_section(PromptSection(
+            name="identity", content=source.content, priority=resume_priority,
+        ))
+        await persona.before_model_call(ctx)
+        await order.before_model_call(ctx)
+        assert builder.get_section("identity").priority == 0
+        assert builder.build() == first_prompt
+
+    def test_fallback_preserves_latest_identity_and_current_language_rules(self) -> None:
+        agent, rail = self._run()
+        builder = agent.system_prompt_builder
+        builder.language = "en"
+        source = PromptSection(name="identity", content={"en": "Custom identity"}, priority=10)
+        builder.add_section(source)
+
+        rail.apply(builder)
+
+        sections = builder.get_all_sections()
+        assert set(sections) == {"identity", "execution_priority", "path_permission"}
+        assert sections["identity"] is source
+        assert sections["execution_priority"].content == {"en": _EXEC_PRIORITY_EN}
+        assert sections["path_permission"].content == {"en": _PATH_PERMISSION_EN}
+
+        rail.apply(builder)
+        assert builder.get_section("execution_priority") is sections["execution_priority"]
+        assert builder.get_section("path_permission") is sections["path_permission"]
+
+        rail.restore(builder)
+        assert builder.get_all_sections() == {"identity": source}
+
+    @pytest.mark.parametrize("source_priority", [0, 10])
+    def test_restore_keeps_latest_raw_identity(self, source_priority: int) -> None:
+        agent, rail = self._run()
+        builder = agent.system_prompt_builder
+        source = PromptSection(
+            name="identity", content={"cn": "新的身份正文"}, priority=source_priority,
+        )
+        builder.add_section(source)
+
+        rail.restore(builder)
+
+        assert builder.get_all_sections() == {"identity": source}
+
     def test_resplits_after_builder_rebuild(self) -> None:
         """热重载：同一 rail 实例、新 builder 重新带入完整 identity 巨石段 → 再次拆分。"""
         agent, rail = self._run("cn")
@@ -186,7 +258,7 @@ class TestMaybeSplitIdentity:
 
     def test_restore_does_not_clobber_different_builder(self) -> None:
         """评审 #1：拆 builder A 后热重载重建 builder B，restore(B) 不能把 A 的旧快照写回 B。"""
-        agent_a, rail = self._run("cn")  # 拆 builder A（记快照 + _split_builder_id = id(A)）
+        agent_a, rail = self._run("cn")
 
         # 热重载：同一 rail 实例、新 builder B（identity 内容不同）。
         section_b = SimpleNamespace(
@@ -205,7 +277,7 @@ class TestMaybeSplitIdentity:
         assert b.get_section("workspace_model") is None
         # 旧快照已清空。
         assert rail._original_identity is None
-        assert rail._split_builder_id is None
+        assert rail._applied_builder is None
 
     @pytest.mark.asyncio
     async def test_splits_via_before_model_call(self) -> None:

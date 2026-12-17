@@ -8,6 +8,13 @@
 
 from __future__ import annotations
 
+from openjiuwen.harness.prompts import PromptSection
+
+
+class PersonaIntroSection(PromptSection):
+    """标记 Persona 生成的开场段，供后续段变换保留其来源。"""
+
+
 # 源段名（prompt_builder.py 构造期注入）。
 _SECTION_IDENTITY = "identity"
 

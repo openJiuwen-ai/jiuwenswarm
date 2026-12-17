@@ -11,6 +11,7 @@ from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
 from openjiuwen.harness.prompts import PromptSection
 from openjiuwen.harness.rails.base import DeepAgentRail
 
+from jiuwenswarm.agents.harness.flash.prompt.content.persona import PersonaIntroSection
 from jiuwenswarm.agents.harness.flash.sections import FLASH_SECTION_BANDS
 
 logger = logging.getLogger(__name__)
@@ -295,7 +296,9 @@ class FlashSectionOrderRail(DeepAgentRail):
             if not changed:
                 self._transformed[name] = section
                 continue
-            builder.add_section(PromptSection(
+            # 保留开场段的来源，使 Persona 在下一轮能复用已拆分的结果。
+            section_type = PersonaIntroSection if isinstance(section, PersonaIntroSection) else PromptSection
+            builder.add_section(section_type(
                 name=section.name,
                 content=rewritten,
                 priority=section.priority,
