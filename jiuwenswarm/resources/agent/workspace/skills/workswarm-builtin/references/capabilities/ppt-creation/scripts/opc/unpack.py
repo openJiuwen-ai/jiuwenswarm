@@ -19,6 +19,7 @@ The output format is a contract, not a preference: merge_slides.py matches
 """
 import logging
 import argparse
+import os
 import sys
 import zipfile
 from pathlib import Path
@@ -88,6 +89,26 @@ def unpack(archive: Path, target: Path) -> int:
             zf.extractall(target)
     except zipfile.BadZipFile as exc:
         raise UnpackError(f"unpack: {archive} is not a valid OOXML package") from exc
+
+    # Normalize restrictive permissions if enabled (issue #7553).
+    # Skill scripts are platform-independent — no jiuwenswarm imports, stdlib only.
+    if os.environ.get("JIUWENSWARM_NORMALIZE_ZIP_PERMS", "").strip().lower() in ("1", "true", "yes", "on"):
+        import stat as _stat
+        for _dp, _dns, _fns in os.walk(str(target)):
+            for _dn in _dns:
+                _dpp = os.path.join(_dp, _dn)
+                try:
+                    if _stat.S_IMODE(os.stat(_dpp).st_mode) == 0o700:
+                        os.chmod(_dpp, 0o755)
+                except OSError:
+                    pass
+            for _fn in _fns:
+                _fp = os.path.join(_dp, _fn)
+                try:
+                    if _stat.S_IMODE(os.stat(_fp).st_mode) == 0o600:
+                        os.chmod(_fp, 0o644)
+                except OSError:
+                    pass
 
     formatted = 0
     for pattern in XML_PATTERNS:
