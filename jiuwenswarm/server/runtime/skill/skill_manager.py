@@ -964,10 +964,10 @@ def _map_github_api_error(exc: Exception) -> SkillNetInstallError:
 
 
 def _is_non_public_ip_or_local_host(hostname: str) -> bool:
-    """Return True if hostname is localhost or a non-public IP literal."""
+    """Reject local and noncanonical numeric hosts before handing off to Git."""
     import ipaddress
 
-    bare = (hostname or "").strip().strip("[]").lower()
+    bare = (hostname or "").strip().strip("[]").lower().rstrip(".")
     if not bare:
         return True
     if bare in {"localhost", "localhost.localdomain"} or bare.endswith(".localhost"):
@@ -975,7 +975,9 @@ def _is_non_public_ip_or_local_host(hostname: str) -> bool:
     try:
         ip_obj = ipaddress.ip_address(bare)
     except ValueError:
-        return False
+        # Git's HTTP transport also recognizes legacy numeric IPv4 spellings.
+        # Require canonical IP literals so both parsers agree on the host.
+        return re.fullmatch(r"(?:[0-9]+|0x[0-9a-f]+)(?:\.(?:[0-9]+|0x[0-9a-f]+)){0,3}", bare) is not None
     return (
         ip_obj.is_private
         or ip_obj.is_loopback

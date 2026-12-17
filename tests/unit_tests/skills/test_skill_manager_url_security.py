@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ast
 import os
+import re
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -31,7 +32,7 @@ def _load_helpers():
     }
     nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in wanted]
     assert len(nodes) == len(wanted)
-    ns = {"urlparse": urlparse, "os": os}
+    ns = {"urlparse": urlparse, "os": os, "re": re}
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(_SKILL_MANAGER_PY), "exec"), ns)
     return ns, src
 
@@ -79,3 +80,19 @@ def test_mirror_url_validation_and_github_token_isolation() -> None:
     assert '"http.followRedirects=false"' in src
     assert '"GIT_ALLOW_PROTOCOL": "http:https"' in src
     assert '"--",' in src
+
+
+@pytest.mark.parametrize("host", ["134744072", "0x08080808", "010.010.010.010", "8.526344"])
+def test_git_and_mirror_reject_noncanonical_numeric_hosts(host: str) -> None:
+    ns, _ = _load_helpers()
+    url = f"https://{host}/repo.git"
+    with pytest.raises(ValueError, match="Blocked non-public git URL host"):
+        ns["_validate_git_clone_url"](url)
+    assert not ns["_is_valid_http_mirror_url"](url)
+
+
+def test_git_and_mirror_accept_canonical_public_ip() -> None:
+    ns, _ = _load_helpers()
+    url = "https://8.8.8.8/repo.git"
+    assert ns["_validate_git_clone_url"](url) == url
+    assert ns["_is_valid_http_mirror_url"](url)
