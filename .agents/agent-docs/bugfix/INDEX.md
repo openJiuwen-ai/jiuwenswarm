@@ -372,6 +372,7 @@ generated: true
 | [B_20261202_1029_team-mcp-round-auth](jiuwenswarm/common/B_20261202_1029_team-mcp-round-auth.md) | B | 企业专家团调用 MCP 时传递本轮用户和 Agent 身份 | Haoqiang Wang | 无独立 D：沿用单 Agent 的 MCP 双令牌协议。 |
 | [B_20261203_2247_policy-flags-per-message](jiuwenswarm/agents/swarm/B_20261203_2247_policy-flags-per-message.md) | B | 群聊策略 Rail 的委派与组织决策标志按群消息重置 | yuanyujie1993 | 无独立 D：局部缺陷修复。_deliver_pending_owner_answer 的 docstring 与委派拒绝语义本就按“当前消息”定义，修复只让标志的作用域与之一致，不改变契约。 |
 | [B_20261215_1420_tool-registration-bus-availability](jiuwenswarm/agents/swarm/B_20261215_1420_tool-registration-bus-availability.md) | B | Swarm 事件注册在扩展总线不可用时降级到 legacy | yangzequ | 无独立 D：局部缺陷修复。现有事件注册能力探测只需收紧运行时总线前置条件，不改变已确认的 Swarm 装配契约。 |
+| [B_20261216_1641_clip-order-video-references](jiuwenswarm/server/runtime/designer/B_20261216_1641_clip-order-video-references.md) | B | 修复重跑背景音乐后镜头被串联为视频参考 | Huang, Zeyu | 无独立 D：修复现有分镜排序与画布素材输入的语义冲突，沿用镜头独立生成的约定，无独立设计。 |
 
 <a id="module-jiuwenswarm-channels-desktop"></a>
 
@@ -1203,6 +1204,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261214_1545_bgm-fallback-warning](jiuwenswarm/server/runtime/design/B_20261214_1545_bgm-fallback-warning.md) | B | BGM 生成失败后画布静默无提示，run 仍报 completed | BarakeelFanseuKamhoua | .agents/agent-docs/specs/jiuwenswarm/server/runtime/designer/S_01_compose-audio-edges.md（非本仓或待定位） |
+| [B_20261216_1641_clip-order-video-references](jiuwenswarm/server/runtime/designer/B_20261216_1641_clip-order-video-references.md) | B | 修复重跑背景音乐后镜头被串联为视频参考 | Huang, Zeyu | 无独立 D：修复现有分镜排序与画布素材输入的语义冲突，沿用镜头独立生成的约定，无独立设计。 |
 
 <a id="module-jiuwenswarm-server-runtime-gateway_adapter"></a>
 
