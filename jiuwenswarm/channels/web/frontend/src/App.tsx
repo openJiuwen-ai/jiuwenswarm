@@ -2764,7 +2764,9 @@ function AppContent({
       const config = await request<Record<string, unknown>>('config.get');
       if (contextEpoch !== browserClientCapabilities.getEpoch() || revision !== configRequestRevisionRef.current) return false;
       applyMemorySnapshot(config.memory_portal_enabled, memoryRevision);
-      setA2UIFeatureEnabled(normalizeA2UIEnabled(config.a2ui_enabled));
+      // 企业版设置页没有 A2UI 开关，config.get 又只在进页时拉一次。展示侧恒开，
+      // 避免管理面已开但页面仍按旧的 false 把 <a2ui-json> 当纯文本。个人版仍跟配置。
+      setA2UIFeatureEnabled(isEnterprise() ? true : normalizeA2UIEnabled(config.a2ui_enabled));
       setRSIFeatureEnabled(normalizeRSIEnabled(config.rsi_enabled));
       setREAFeatureEnabled(normalizeREAEnabled(config.rea_enabled));
       setTrajectoryDiagnosisEnabled(
@@ -5871,7 +5873,11 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
   });
   const promptSuggestionBox = usePromptSuggestionBox(promptSuggestionSessionId, hasSuggestionConversation, activeNav === 'chat');
   useEffect(() => {
-    promptSuggestionBox.setEnabled(normalizeConfigBoolean(serverConfig?.prompt_suggestion_enabled));
+    // 企业版不跟 config.get 的 prompt_suggestion_enabled。芯片是否出现仍由
+    // prompt_suggestion.get 的后端开关决定，关着时静默收起。
+    promptSuggestionBox.setEnabled(
+      isEnterprise() || normalizeConfigBoolean(serverConfig?.prompt_suggestion_enabled),
+    );
   }, [promptSuggestionBox.setEnabled, serverConfig?.prompt_suggestion_enabled]);
   const renderJiuwenMateExistingPage = (nav: JiuwenMateExistingPage, settingsNavigation?: SettingsNavigationTarget) => {
     if (nav === 'memory') {
@@ -6222,9 +6228,10 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                     chat={(
                       <ChatPanel
                         promptSuggestionBox={promptSuggestionBox}
-                        topicRecommendationEnabled={normalizeConfigBoolean(
-                          serverConfig?.topic_recommendation_enabled,
-                        )}
+                        topicRecommendationEnabled={
+                          isEnterprise()
+                            || normalizeConfigBoolean(serverConfig?.topic_recommendation_enabled)
+                        }
                         onOpenGeneralSettings={() => requestSettingsModule('general')}
                         onSendMessage={handleSendMessage}
                         onEnsureSession={ensureApplicationPluginSession}
@@ -6497,7 +6504,9 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
             <SettingsPage
               definition={settingsPageDefinition}
               appVersion={typeof serverConfig?.app_version === 'string' ? serverConfig.app_version : undefined}
-              onRecommendationEnabledChange={promptSuggestionBox.setEnabled}
+              onRecommendationEnabledChange={(enabled) => {
+                promptSuggestionBox.setEnabled(isEnterprise() || enabled);
+              }}
               isConnected={isConnected}
               connectionState={connectionState}
               request={settingsRequest}

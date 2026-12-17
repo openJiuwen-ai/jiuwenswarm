@@ -18,6 +18,7 @@ from jiuwenswarm.common.schema.designer_graph import (
     NODE_TYPE_TABLE,
     NODE_TYPE_TEXT,
     NODE_TYPE_VIDEO,
+    apply_graph_patch,
     normalize_execution_graph,
 )
 from jiuwenswarm.server.runtime.design.context import StoreNodeSpawner, get_design_context_registry
@@ -418,6 +419,40 @@ async def test_revised_storyboard_keeps_the_original_shot_numbers(monkeypatch):
 
 
 # ─── node prompt patches (designer_graph_patch) ────────────────────────────
+
+
+def test_agent_cannot_add_clip_reference_even_with_an_existing_edge_id(workspace):
+    store = DesignerGraphStore()
+    graph = store.save_graph(_graph())
+    pushed = []
+    patch = {
+        "title": "must not be saved",
+        "upsert_nodes": [{
+            "id": "shot_b", "type": "video", "label": "B",
+            "config": {"pipeline": "clip", "clip_index": 2},
+        }],
+        "upsert_edges": [{"id": "e_2", "source": "n_clip_1", "target": "shot_b"}],
+    }
+    with pytest.raises(ValueError, match="config.clip_index"):
+        _spawner(store, pushed=pushed).apply_agent_graph_patch("g_story", patch)
+
+    assert pushed == []
+    assert store.get_graph("g_story") == graph
+
+
+def test_manual_clip_reference_survives_unrelated_agent_edits_and_can_be_removed(workspace):
+    store = DesignerGraphStore()
+    manual = apply_graph_patch(_graph(), {
+        "upsert_nodes": [{"id": "n_clip_2", "type": "video", "label": "B", "config": {"clip_index": 2}}],
+        "upsert_edges": [{"id": "ref", "source": "n_clip_1", "target": "n_clip_2"}],
+    })
+    store.save_graph(manual)
+    spawner = _spawner(store)
+    saved = spawner.apply_agent_graph_patch("g_story", {"title": "updated"})
+    assert any(e["id"] == "ref" for e in saved["edges"])
+
+    saved = spawner.apply_agent_graph_patch("g_story", {"remove_edge_ids": ["ref"]})
+    assert all(e["id"] != "ref" for e in saved["edges"])
 
 
 def _patch(graph: dict, node_id: str, prompt: str) -> dict:

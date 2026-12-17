@@ -377,12 +377,14 @@ def _graph_patch_summary(graph: DesignerExecutionGraph) -> dict[str, Any]:
     }
     problems = clip_order_problems(graph)
     if problems:
-        summary["clip_order_warning"] = (
-            "Each clip films the storyboard row at its config.clip_index and the final "
-            "film follows that order, so patch the clip nodes again: number them 1..N "
-            "in shot order (keep their ids) and wire each clip after the previous one. "
-            "Problems: " + "; ".join(problems)
+        from jiuwenswarm.common.i18n import resolved_runtime_language
+
+        guidance = (
+            "按分镜顺序将 config.clip_index 修正为 1..N，保留镜头 ID 和连线。"
+            if resolved_runtime_language() == "cn"
+            else "Correct config.clip_index to 1..N in storyboard order. Keep clip IDs and edges unchanged."
         )
+        summary["clip_order_warning"] = guidance + " " + "; ".join(problems)
     return summary
 
 

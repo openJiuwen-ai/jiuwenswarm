@@ -355,6 +355,30 @@ async def _run(host: str, port: int) -> None:
     startup_t0 = time.monotonic()
     logger.info("[AgentServer] starting: ws://%s:%s", host, port)
 
+    # 审计日志复用进程 LoggerProvider。沙箱打点在 Worker，前台这里只覆盖本进程。
+    # 审计 gate（audit_log_config）与 OTel 是两套开关：仅开 gate 不够。
+    # 输出还依赖本进程 env：OTEL_ENABLED=true，以及
+    # OTEL_EXPORTER_OTLP_LOGS_ENDPOINT 或 OTEL_EXPORTER_OTLP_ENDPOINT（后者会补 /v1/logs）。
+    # 企业版观测栈部署通常已注入；未配置时 install 返回 False，事件会被静默丢弃。
+    # 旧 foundation pin 尚无该函数时跳过，不阻塞启动。
+    try:
+        from openjiuwen_runtime.foundation.audit import install_log_provider_from_env
+
+        if not install_log_provider_from_env("agentserver"):
+            logger.warning(
+                "[AgentServer] audit log provider not installed; "
+                "audit events will be dropped until OTEL_ENABLED=true and "
+                "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT (or OTEL_EXPORTER_OTLP_ENDPOINT) are set",
+            )
+    except Exception:
+        logger.warning("[AgentServer] audit log provider skipped", exc_info=True)
+    try:
+        from jiuwenswarm.telemetry.audit import install_audit_emit_provider
+
+        install_audit_emit_provider()
+    except Exception:  # noqa: BLE001
+        logger.warning("[AgentServer] audit emit provider skipped", exc_info=True)
+
     # 企业版：冷加载 Manager 下发的日志级别（Pod 拉起/重建时 DB 行生效）。
     # 放在其余冷加载之前，后续启动日志即按新级别输出。
     try:
@@ -374,6 +398,19 @@ async def _run(host: str, port: int) -> None:
     except Exception:  # noqa: BLE001
         logger.warning(
             "[AgentServer] logging_config cold load skipped",
+            exc_info=True,
+        )
+
+    # 企业版：冷加载审计配置。无托管行或读库失败时关闭写出，不阻断启动。
+    try:
+        from jiuwenswarm.enterprise.capabilities.audit import (
+            reload_audit_log_config_from_gateway_db,
+        )
+
+        await reload_audit_log_config_from_gateway_db()
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "[AgentServer] audit_log_config cold load skipped",
             exc_info=True,
         )
 
