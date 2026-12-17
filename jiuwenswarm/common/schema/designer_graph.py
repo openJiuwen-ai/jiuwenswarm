@@ -1691,17 +1691,22 @@ def _sync_upload_label(merged: dict[str, Any], item: dict[str, Any]) -> None:
             merged["config"] = {**config, "upload": {**upload, "filename": label}}
 
 
-def _duplicate_node_labels(nodes: list[dict[str, Any]]) -> dict[str, str]:
-    """Every node label (case-insensitive, trimmed) shared by two or more nodes.
+def _node_label_groups(nodes: list[dict[str, Any]]) -> dict[str, tuple[str, set[str]]]:
+    """Every node label (case-insensitive, trimmed) shared by two or more nodes, with its members' ids.
 
-    Maps the casefolded label to its original display form. The canvas,
+    Maps the casefolded label to ``(display form, {node_id, ...})``. The canvas,
     the ``@`` mention list and the assets panel all read nodes by this same
     label, so two nodes sharing one (a renamed asset colliding with a
     character, two uploads sharing a name, ...) would read as "the same
-    thing twice" everywhere a label is shown.
+    thing twice" everywhere a label is shown. Keeping the member ids (not just
+    whether the label is duplicated at all) lets a caller tell "this label was
+    already shared before the edit" apart from "this edit just added another
+    node to an already-shared label" -- the latter is still a newly
+    introduced collision even though the label itself was not unique
+    beforehand.
     """
-    seen: set[str] = set()
-    duplicates: dict[str, str] = {}
+    ids_by_label: dict[str, set[str]] = {}
+    display_by_label: dict[str, str] = {}
     for node in nodes:
         if not isinstance(node, dict):
             continue
@@ -1709,11 +1714,9 @@ def _duplicate_node_labels(nodes: list[dict[str, Any]]) -> dict[str, str]:
         key = display.casefold()
         if not key:
             continue
-        if key in seen:
-            duplicates[key] = display
-        else:
-            seen.add(key)
-    return duplicates
+        display_by_label[key] = display
+        ids_by_label.setdefault(key, set()).add(str(node.get("id") or ""))
+    return {key: (display_by_label[key], ids) for key, ids in ids_by_label.items() if len(ids) > 1}
 
 
 def apply_graph_patch(graph: DesignerExecutionGraph, patch: Any) -> DesignerExecutionGraph:
@@ -1763,17 +1766,15 @@ def apply_graph_patch(graph: DesignerExecutionGraph, patch: Any) -> DesignerExec
         raise DesignerGraphValidationError("patch.remove_node_ids must be a string array")
     for node_id in remove_node_ids:
         nodes_by_id.pop(str(node_id).strip(), None)
-    pre_existing_duplicates = _duplicate_node_labels(list(raw.get("nodes") or []))
-    new_duplicates = {
-        key: display
-        for key, display in _duplicate_node_labels(list(nodes_by_id.values())).items()
-        if key not in pre_existing_duplicates
-    }
-    if new_duplicates:
-        duplicate = next(iter(new_duplicates.values()))
-        raise DesignerGraphValidationError(
-            f'名称 "{duplicate}" 已被画布上另一个节点使用，无法重命名为重复名称，请换一个名称。'
-        )
+    pre_existing_groups = _node_label_groups(list(raw.get("nodes") or []))
+    for key, (display, ids) in _node_label_groups(list(nodes_by_id.values())).items():
+        # A label already shared by two nodes before this edit is not itself
+        # new -- but a THIRD node joining that same label group is, even
+        # though the label key already existed in pre_existing_groups.
+        if ids - pre_existing_groups.get(key, ("", set()))[1]:
+            raise DesignerGraphValidationError(
+                f'名称 "{display}" 已被画布上另一个节点使用，无法重命名为重复名称，请换一个名称。'
+            )
     remaining_node_ids = set(nodes_by_id)
     edges_by_id = {edge["id"]: dict(edge) for edge in raw.get("edges") or []}
     upsert_edges = patch.get("upsert_edges") or []

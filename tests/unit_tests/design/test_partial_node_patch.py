@@ -110,6 +110,25 @@ def test_pre_existing_duplicate_labels_do_not_block_an_unrelated_edit():
     assert [node["label"] for node in result["nodes"]] == ["Character 1: fox", "Character 1: fox"]
 
 
+def test_rename_blocked_when_a_third_node_joins_an_already_duplicate_label():
+    """A graph that already has two same-named nodes (e.g. from an earlier
+    unconstrained write path) must still block a THIRD node renaming onto
+    that same label -- the pre-existing pair must not make that label key
+    look "already duplicated" and let a new collision through unnoticed."""
+    graph = normalize_execution_graph({
+        "schema_version": "designer-execution-graph.v1",
+        "graph_id": "g_triple", "project_id": "p_triple", "title": "triple",
+        "nodes": [
+            {"id": "n_a", "type": "image", "label": "x"},
+            {"id": "n_b", "type": "image", "label": "x"},
+            {"id": "n_c", "type": "image", "label": "Image 3"},
+        ],
+        "edges": [],
+    })
+    with pytest.raises(DesignerGraphValidationError, match="x"):
+        apply_graph_patch(graph, {"upsert_nodes": [{"id": "n_c", "type": "image", "label": "x"}]})
+
+
 def test_removing_the_colliding_node_in_the_same_patch_is_allowed():
     result = apply_graph_patch(_two_node_graph(), {
         "upsert_nodes": [{"id": "n_b", "type": "image", "label": "Character 1: fox"}],

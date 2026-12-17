@@ -10,7 +10,7 @@ files:
   - jiuwenswarm/server/runtime/designer/story_edit.py
   - tests/unit_tests/design/test_story_edit.py
 designs: []
-design_note: 直接修复 Issue 15016（GitCode 8066），无独立设计；范围仅限 revise_cast 的重名校验时机。
+design_note: 直接修复 Issue 15016（GitCode 8066），无独立设计；范围仅限 revise_cast 的重名校验时机。同一 fix-8066 分支下，节点级重名拦截、上传节点文件身份同步与前端素材命名统一见 [[B_20261217_0323_designer-node-label-consistency]]，graph_store 的 Windows 落盘重试见 [[B_20261217_0330_graph-store-windows-rename-retry]]。
 ---
 
 # 聊天改名产生重名角色，mention 折叠丢角色
