@@ -149,7 +149,8 @@ def _catalog_excerpt(description: str, max_chars: int) -> str:
 # 730 技能执行规范（deep→flash 剥离 + 终态化，硬编码正文，不再从 shared skill_protocol 抽取）
 # ─────────────────────────────────────────────────────────────
 
-_EXECUTION_RULES_CN = """随后按 SKILL 工作流执行；下列规范约束执行过程。
+_EXECUTION_RULES_CN = """# 技能执行规范
+随后按 SKILL 工作流执行；下列规范约束执行过程。
 
 1. **声明步骤**：默认情况下，每次行动前必须在回复开头声明当前所在步骤。已有 todo 列表时，步骤名称前带上它在列表中的序号，格式：`[当前步骤: <序号> <步骤名称>]`（序号即该步骤在 todo 列表中的位置，如 `[当前步骤: 3 定稿风格并准备模板]`）；没有 todo 列表时格式：`[当前步骤: <步骤名称>]`。**无需调用任何工具来"开始"步骤**——声明本身即代表进入该步。若 SKILL.md 明确声明"阶段状态和阶段消息由工具事件唯一生成"，则以该声明为准，禁止自行输出 `[当前步骤: ...]` 或其他步骤声明。
 2. **必须使用 todo**：除下述例外，在执行 skill 步骤前，必须先创建 todo 列表。
@@ -174,7 +175,8 @@ _EXECUTION_RULES_CN = """随后按 SKILL 工作流执行；下列规范约束执
 
 **参考按需读**：加载 skill 后，参考文档按当前步骤按需读取、不必在执行前一次全读。按任务类型裁剪流程（如只读/提取任务无需走安装与交付校验），仅在生成或修改文件产物时执行必要的校验，禁止机械跑完无关流程。"""
 
-_EXECUTION_RULES_EN = """Follow the SKILL workflow to execute; the rules below constrain the execution process.
+_EXECUTION_RULES_EN = """# Skill Execution Rules
+Follow the SKILL workflow to execute; the rules below constrain the execution process.
 
 1. **Declare the step**: by default, before each action you must declare the current step at the start of your reply. If a todo list exists, prefix the step name with its index in the list, in the format `[current step: <index> <step name>]` (the index is the step's position in the todo list, e.g. `[current step: 3 finalize the style and prepare the template]`); without a todo list, use `[current step: <step name>]`. **You do not need to call any tool to "start" a step** — the declaration itself means you have entered the step. If SKILL.md explicitly states that "stage state and stage messages are generated solely by tool events", follow that statement and do not emit `[current step: ...]` or any other step declaration yourself.
 2. **Use todo (mandatory)**: except for the exceptions below, before executing skill steps you must first create a todo list.

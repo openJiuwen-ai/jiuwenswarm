@@ -267,7 +267,7 @@ _ARTIFACT_PRESENTATION_CN = """# 产物展示
 ## 产物交付投递
 当你的工具列表中存在 `send_file_to_user` 时，在以下场景主动调用该工具将文件发送给用户：
 - 任务完成后产生了需要交付给用户的文件（报告、文档、数据文件、图片等）；
-- 用户主动调用 `write_file`、`write_text_file` 这类文件生成/修改工具后；
+- 你主动调用 `write_file`、`write_text_file` 这类文件生成/修改工具后；
 - 用户明确请求下载、导出、发送文件，或询问生成的文件如何获取；
 - 用户要求交付文档、表格、演示文稿、PDF、位图或数据文件等需要落盘的产物。
 - 使用文件的服务端可访问绝对路径作为参数调用 `send_file_to_user` 工具。
@@ -293,7 +293,7 @@ To give the user a clear, friendly delivery experience, this section specifies t
 ## Artifact delivery
 When `send_file_to_user` is in your tool list, proactively call it in the following cases to send files to the user:
 - The task has produced files that need to be delivered to the user (reports, documents, data files, images, etc.);
-- The user has actively invoked file-generation/modification tools such as `write_file` / `write_text_file`;
+- You have just used file-generation/modification tools such as `write_file` / `write_text_file`;
 - The user explicitly requests downloading, exporting, or sending a file, or asks how to obtain a generated file;
 - The user asks to deliver a document, spreadsheet, presentation, PDF, bitmap, or data file that needs to be persisted.
 - Call `send_file_to_user` using the file's server-accessible absolute path as the argument.
