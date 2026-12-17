@@ -188,7 +188,12 @@ class Supervisor:
                 proxy_channel = init_proxy.fileno()
                 data = {
                     "id": self.payload["id"], "startup": self.config["startup"],
-                    "deadline": self.deadline, "endpoints": plan["endpoints"],
+                    "deadline": self.deadline,
+                    # E22 endpoint whitelist (direct engine callers) and the
+                    # E01-E27 egress rule snapshot (Lite YAML) are mutually
+                    # exclusive; exactly one is populated per compile_plan.
+                    "endpoints": plan["endpoints"],
+                    "rules_json": plan["rules_json"],
                 }
                 self._start_proxy(proxy, data)
                 proxy.close()

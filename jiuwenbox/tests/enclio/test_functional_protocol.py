@@ -181,8 +181,9 @@ def test_dns_rejects_entire_invalid_set_before_socket(monkeypatch, addresses):
         pytest.fail("unsafe DNS answer attempted to dial")
 
     monkeypatch.setattr(socket, "socket", unexpected_socket)
+    from jiuwenbox.enclio._proxy import _ProxyRules
     with pytest.raises(ValueError):
-        proxy.connect_endpoint(rule, frozenset({rule}), time.monotonic() + 2)
+        proxy.connect_endpoint(rule, _ProxyRules(endpoints=frozenset({rule})), time.monotonic() + 2)
 
 
 def test_proxy_lifetime_prevents_false_cleanup_confirmation():
