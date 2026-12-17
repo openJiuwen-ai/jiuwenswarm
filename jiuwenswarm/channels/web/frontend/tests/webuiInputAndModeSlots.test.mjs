@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { after, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import i18next from 'i18next';
@@ -72,7 +73,10 @@ const vite = await createServer({
       },
     },
   ],
-  resolve: { dedupe: ['react', 'react-dom', 'react-i18next', 'i18next', 'zustand'] },
+  resolve: {
+    alias: { '@webui-resources': fileURLToPath(new URL('../../../../resources/extensions_v2/webui', import.meta.url)) },
+    dedupe: ['react', 'react-dom', 'react-i18next', 'i18next', 'zustand'],
+  },
   cacheDir: 'node_modules/.cache/webui-input-mode-slots/vite',
   server: { middlewareMode: true, hmr: false, watch: null },
   define: { 'import.meta.env.DEV': false },
