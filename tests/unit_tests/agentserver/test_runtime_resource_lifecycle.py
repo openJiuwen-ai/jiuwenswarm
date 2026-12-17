@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import inspect
 import os
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -33,7 +35,11 @@ from jiuwenswarm.agents.swarm.providers.code_subagents import (
     build_swarm_browser_agent,
 )
 from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
-from jiuwenswarm.server.handlers.session import handle_session_delete
+from jiuwenswarm.server.handlers.session import (
+    get_conversation_history,
+    handle_session_delete,
+)
+from jiuwenswarm.server.handlers.team import handle_team_delete
 from jiuwenswarm.server.runtime import runtime_resource_lifecycle as lifecycle
 from jiuwenswarm.server.runtime.agent_adapter.deep.adapter_statics import (
     _browser_runtime_enabled,
@@ -683,6 +689,236 @@ class TestStartupAndFourLifecycleHooks:
         assert lifecycle._STARTED_PROVIDERS == set()
         assert SessionRuntimeResourceRegistry.get_notice_emitter() is None
 
+    @pytest.mark.asyncio
+    async def test_lifecycle_hooks_enforce_timeout_budget_on_hanging_provider(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.delenv("BROWSER_RESOURCE_PROVIDER", raising=False)
+        monkeypatch.setattr(lifecycle, "_LIFECYCLE_TIMEOUT_SEC", 0.05)
+
+        class _HangingProvider(_StubProvider):
+            async def start(self, config: dict[str, Any] | None = None) -> None:
+                del config
+                await asyncio.Event().wait()
+
+            async def release_owner_scope(
+                self,
+                owner_scope: str,
+                *,
+                reason: str = "",
+                on_close_local: Any = None,
+            ) -> None:
+                del owner_scope, reason, on_close_local
+                await asyncio.Event().wait()
+
+            async def shutdown(self) -> None:
+                await asyncio.Event().wait()
+
+        provider = _HangingProvider("hanging")
+        SessionRuntimeResourceRegistry.register("hanging", provider)
+
+        with patch.object(browser_env, "read_env_if_set", return_value=None):
+            t0 = time.monotonic()
+            started = await start_configured_runtime_resources(
+                {"browser": {"resource_provider": "hanging"}}
+            )
+            start_elapsed = time.monotonic() - t0
+
+        assert started is False
+        assert "hanging" not in lifecycle._STARTED_PROVIDERS
+        assert start_elapsed < 1.0
+
+        sessions_root = tmp_path / "sessions"
+        (sessions_root / "sess-hang").mkdir(parents=True)
+        runner_release = AsyncMock()
+        sink = SimpleNamespace(send_unary=AsyncMock(), send_wire=AsyncMock())
+        request = SimpleNamespace(
+            request_id="req-del-hang",
+            channel_id="web",
+            session_id="sess-hang",
+            params={"session_id": "sess-hang"},
+            metadata={},
+        )
+        ctx = SimpleNamespace(
+            request=request,
+            sink=sink,
+            services=SimpleNamespace(
+                agent_manager=MagicMock(),
+                ensure_persistent_checkpointer_response=AsyncMock(return_value=None),
+            ),
+        )
+
+        with (
+            patch.object(lifecycle, "is_enterprise", return_value=False),
+            patch(
+                "jiuwenswarm.server.handlers.session._sessions_dir_for_request",
+                return_value=sessions_root,
+            ),
+            patch(
+                "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
+                return_value={"mode": "agent"},
+            ),
+            patch(
+                "jiuwenswarm.server.runtime.session.session_metadata.remove_session_metadata_cache"
+            ),
+            patch(
+                "jiuwenswarm.server.handlers.session._tenant_checkpoint_for_migration",
+                AsyncMock(return_value=None),
+            ),
+            patch(
+                "jiuwenswarm.server.runtime.session.kv_cache_product_hooks.evict_plan_session",
+                AsyncMock(),
+            ),
+            patch("openjiuwen.core.runner.Runner.release", runner_release),
+        ):
+            t1 = time.monotonic()
+            await handle_session_delete(ctx)
+            release_elapsed = time.monotonic() - t1
+
+        assert release_elapsed < 1.0
+        assert runner_release.await_count == 1
+
+        lifecycle._STARTED_PROVIDERS.add("hanging")
+        SessionRuntimeResourceRegistry.register_notice_emitter(
+            lifecycle.get_host_runtime_resource_notice_emitter()
+        )
+        t2 = time.monotonic()
+        await shutdown_runtime_resources()
+        shutdown_elapsed = time.monotonic() - t2
+
+        assert shutdown_elapsed < 1.0
+        assert lifecycle._STARTED_PROVIDERS == set()
+        assert SessionRuntimeResourceRegistry.get_notice_emitter() is None
+
+    @pytest.mark.asyncio
+    async def test_team_delete_releases_all_team_sessions_before_rmtree(
+        self, tmp_path: Path
+    ) -> None:
+        provider = _StubProvider("fake")
+        SessionRuntimeResourceRegistry.register("fake", provider)
+        sessions_root = tmp_path / "sessions"
+        for sid in ("sess-t1", "sess-t2"):
+            (sessions_root / sid).mkdir(parents=True)
+
+        order: list[str] = []
+        orig_release = provider.release_owner_scope
+
+        async def _tracked_release(
+            owner_scope: str,
+            *,
+            reason: str = "",
+            on_close_local: Any = None,
+        ) -> None:
+            order.append(f"release:{owner_scope}")
+            await orig_release(
+                owner_scope, reason=reason, on_close_local=on_close_local
+            )
+
+        provider.release_owner_scope = _tracked_release  # type: ignore[method-assign]
+
+        def _tracked_rmtree(path: Any) -> None:
+            order.append(f"rmtree:{Path(path).name}")
+
+        binding_store = SimpleNamespace(
+            get=MagicMock(return_value=None),
+            unbind_session=MagicMock(),
+            delete=MagicMock(),
+        )
+        entity_store = SimpleNamespace(exists=MagicMock(return_value=True))
+        sink = SimpleNamespace(send_unary=AsyncMock(), send_wire=AsyncMock())
+        request = SimpleNamespace(
+            request_id="req-team-del-1",
+            channel_id="web",
+            session_id="sess-t1",
+            params={"team_name": "team-alpha", "mode": "team"},
+            metadata={},
+        )
+        ctx = SimpleNamespace(
+            request=request,
+            sink=sink,
+            services=SimpleNamespace(
+                ensure_persistent_checkpointer_response=AsyncMock(return_value=None),
+            ),
+        )
+
+        with (
+            patch.object(lifecycle, "is_enterprise", return_value=False),
+            patch.object(
+                lifecycle.BrowserService,
+                "close_mcp_bindings_for_owner",
+                AsyncMock(return_value=1),
+            ),
+            patch(
+                "jiuwenswarm.server.handlers.team._sessions_dir_for_request",
+                return_value=sessions_root,
+            ),
+            patch(
+                "jiuwenswarm.server.handlers.team._find_team_session_ids",
+                AsyncMock(return_value=["sess-t1", "sess-t2"]),
+            ),
+            patch(
+                "jiuwenswarm.server.handlers.team._request_user_id",
+                return_value=None,
+            ),
+            patch(
+                "jiuwenswarm.server.handlers.team.shared_team_memory_lifecycle",
+                return_value=MagicMock(
+                    __enter__=MagicMock(return_value=None),
+                    __exit__=MagicMock(return_value=False),
+                ),
+            ),
+            patch(
+                "jiuwenswarm.server.handlers.team.delete_shared_team_memory_dir",
+                AsyncMock(return_value="deleted"),
+            ),
+            patch(
+                "jiuwenswarm.server.handlers.team._finish_team_catalog_delete",
+            ),
+            patch(
+                "jiuwenswarm.server.runtime.team_binding_store.get_team_binding_store",
+                return_value=binding_store,
+            ),
+            patch(
+                "jiuwenswarm.server.runtime.team_entity_store.get_team_entity_store",
+                return_value=entity_store,
+            ),
+            patch(
+                "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
+                return_value={"team_name": "team-alpha"},
+            ),
+            patch(
+                "jiuwenswarm.server.runtime.session.session_metadata.resolve_session_runtime_team_name",
+                return_value="team-alpha",
+            ),
+            patch(
+                "jiuwenswarm.server.runtime.session.session_metadata.remove_session_metadata_cache",
+            ),
+            patch(
+                "jiuwenswarm.agents.harness.team.kv_cache_hooks.stop_runtime_before_terminal_delete",
+                AsyncMock(),
+            ),
+            patch(
+                "openjiuwen.core.runner.Runner.delete_agent_team",
+                AsyncMock(return_value=True),
+            ),
+            patch(
+                "jiuwenswarm.server.handlers.team.shutil.rmtree",
+                side_effect=_tracked_rmtree,
+            ),
+        ):
+            await handle_team_delete(ctx)
+
+        assert provider.release_calls == [
+            ("sess-t1", "team_delete"),
+            ("sess-t2", "team_delete"),
+        ]
+        assert order == [
+            "release:sess-t1",
+            "release:sess-t2",
+            "rmtree:sess-t1",
+            "rmtree:sess-t2",
+        ]
+
 
 # ---------------------------------------------------------------------------
 # 4. Host RuntimeResourceNoticeEmitter (T06) & zero vendor check (T12)
@@ -723,6 +959,17 @@ class TestHostNoticeEmitterAndBoundaries:
         ]
         assert len(notice_records) == 1
         assert notice_records[0]["content"] == "Cloud browser recreated."
+
+        page = get_conversation_history(
+            "sess-plain", 1, sessions_root=str(sessions_root)
+        )
+        assert page is not None
+        assert page["total_pages"] == 1
+        restored_notices = [
+            m for m in page["messages"] if m.get("event_type") == "chat.system_notice"
+        ]
+        assert len(restored_notices) == 1
+        assert restored_notices[0]["content"] == "Cloud browser recreated."
 
         # Team notice carries [alice] and is visible to team & alice, not bob.
         with patch.object(lifecycle, "is_enterprise", return_value=False):

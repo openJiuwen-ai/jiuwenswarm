@@ -48,6 +48,7 @@ _START_LOCK_LOOP: asyncio.AbstractEventLoop | None = None
 _STARTED_PROVIDERS: set[str] = set()
 _HOST_EMITTER_LOCK = threading.RLock()
 _HOST_NOTICE_EMITTER: _HostRuntimeResourceNoticeEmitter | None = None
+_LIFECYCLE_TIMEOUT_SEC = 10.0
 
 
 def _get_start_lock() -> asyncio.Lock:
@@ -85,7 +86,7 @@ def _infer_workspace_key_from_tenant_root(tenant_root: Path | None) -> str | Non
     name = tenant_root.name
     prefix = "workspace_"
     if name.startswith(prefix) and len(name) > len(prefix):
-        return name[len(prefix) :]
+        return name.removeprefix(prefix)
     return None
 
 
@@ -242,7 +243,7 @@ class _HostRuntimeResourceNoticeEmitter:
         member_name = ""
         prefix = f"{owner_norm}::"
         if slot_norm != owner_norm and slot_norm.startswith(prefix):
-            member_name = slot_norm[len(prefix) :].strip()
+            member_name = slot_norm.removeprefix(prefix).strip()
         rendered_message = f"[{member_name}] {msg}" if member_name else msg
         request_id = f"runtime_notice:{nid or uuid.uuid4().hex[:12]}"
         extra: dict[str, Any] = {"notice_id": nid}
@@ -429,7 +430,10 @@ async def start_configured_runtime_resources(
             provider_name, config_base
         )
         try:
-            await provider.start(opaque_cfg)
+            await asyncio.wait_for(
+                provider.start(opaque_cfg),
+                timeout=_LIFECYCLE_TIMEOUT_SEC,
+            )
         except Exception as exc:  # noqa: BLE001
             logger.error(
                 "[RuntimeResource] provider=%s start failed "
@@ -514,10 +518,13 @@ async def release_runtime_resources_for_session(
         await BrowserService.close_mcp_bindings_for_owner(owner_scope)
 
     try:
-        await SessionRuntimeResourceRegistry.release_owner_scope_all(
-            owner_scope,
-            reason=reason,
-            on_close_local=_close_local,
+        await asyncio.wait_for(
+            SessionRuntimeResourceRegistry.release_owner_scope_all(
+                owner_scope,
+                reason=reason,
+                on_close_local=_close_local,
+            ),
+            timeout=_LIFECYCLE_TIMEOUT_SEC,
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning(
@@ -533,7 +540,15 @@ async def release_runtime_resources_for_session(
 async def shutdown_runtime_resources() -> None:
     """Idempotently shut down all runtime resource providers on process exit."""
     try:
-        await SessionRuntimeResourceRegistry.shutdown_all()
+        await asyncio.wait_for(
+            SessionRuntimeResourceRegistry.shutdown_all(),
+            timeout=_LIFECYCLE_TIMEOUT_SEC,
+        )
+    except TimeoutError:
+        logger.warning(
+            "[RuntimeResource] shutdown_all timed out after %.1fs",
+            _LIFECYCLE_TIMEOUT_SEC,
+        )
     finally:
         _STARTED_PROVIDERS.clear()
         SessionRuntimeResourceRegistry.register_notice_emitter(None)

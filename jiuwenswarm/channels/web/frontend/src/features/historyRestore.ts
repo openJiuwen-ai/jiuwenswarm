@@ -21,6 +21,7 @@ export const HISTORY_MESSAGE_EVENT = 'history.message';
 const ALLOWED_ASSISTANT_EVENT_TYPES = new Set([
   'chat.final',
   'chat.error',
+  'chat.system_notice',
   'chat.tool_call',
   'chat.tool_result',
   'chat.usage_summary',
@@ -522,6 +523,24 @@ function parseHistoryTimelineEntry(
         id: pickFirstString(record, ['id', 'message_id', 'msg_id']) ?? `hist-error-${sessionId}-${at}`,
         role: 'system',
         content: i18n.t('network.errorPrefix', { message: stripTransitionalErrorPrefix(error) }),
+        timestamp: at,
+      },
+    };
+  }
+
+  if (eventType === 'chat.system_notice') {
+    const content = pickFirstString(payload, ['content', 'message', 'text']);
+    if (!content) return null;
+    const id =
+      pickFirstString(record, ['notice_id', 'request_id', 'id', 'message_id', 'msg_id']) ??
+      pickFirstString(payload, ['notice_id', 'request_id']) ??
+      `hist-system-notice-${sessionId}-${at}`;
+    return {
+      kind: 'message',
+      message: {
+        id,
+        role: 'system',
+        content,
         timestamp: at,
       },
     };

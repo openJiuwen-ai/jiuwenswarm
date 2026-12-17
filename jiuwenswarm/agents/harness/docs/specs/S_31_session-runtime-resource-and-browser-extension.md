@@ -7,8 +7,8 @@
 | 类型 | spec |
 | 编号 / slug | S_31 / session-runtime-resource-and-browser-extension |
 | 关联模块（agent-core 仓） | `openjiuwen/core/foundation/runtime_resource/`（`protocol.py`、`registry.py`）、`openjiuwen/harness/subagents/browser_agent.py`、`openjiuwen/harness/tools/browser_move/playwright_runtime/`（`config.py`、`service_registry.py`、`browser_tools.py`、`service.py`、`runtime.py`、`browser_state_context_processor.py`）、`openjiuwen/harness/tools/browser_move/clients/stdio_client.py` |
-| 关联模块（jiuwenswarm 仓） | `jiuwenswarm/resources/config.yaml`、`jiuwenswarm/agents/harness/common/browser_env.py`、`jiuwenswarm/server/runtime/runtime_resource_lifecycle.py`、`jiuwenswarm/server/app_agentserver.py`、`jiuwenswarm/server/handlers/session.py`、`jiuwenswarm/agents/harness/team/team_manager.py`、`jiuwenswarm/server/runtime/agent_adapter/`（`interface.py`、`interface_deep.py`、`interface_code.py`、`deep/adapter_statics.py`）、`jiuwenswarm/agents/swarm/providers/code_subagents.py`、`jiuwenswarm/extensions/loader.py`、`jiuwenswarm/extensions/agentarts_browser/` |
-| 最近一次修订日期 | 2026-12-16 |
+| 关联模块（jiuwenswarm 仓） | `jiuwenswarm/resources/config.yaml`、`jiuwenswarm/agents/harness/common/browser_env.py`、`jiuwenswarm/server/runtime/runtime_resource_lifecycle.py`、`jiuwenswarm/server/app_agentserver.py`、`jiuwenswarm/server/handlers/session.py`、`jiuwenswarm/server/handlers/team.py`、`jiuwenswarm/agents/harness/team/team_manager.py`、`jiuwenswarm/server/runtime/agent_adapter/`（`interface.py`、`interface_deep.py`、`interface_code.py`、`deep/adapter_statics.py`）、`jiuwenswarm/agents/swarm/providers/code_subagents.py`、`jiuwenswarm/extensions/loader.py`、`jiuwenswarm/extensions/agentarts_browser/` |
+| 最近一次修订日期 | 2026-12-17 |
 | 关联 feature | `jiuwenswarm/server/docs/features/F_10_session-runtime-resource-lifecycle.md` |
 
 ## 范围 / 边界
@@ -62,10 +62,10 @@
 
 ## 执行路径 / 装配关系
 
-1. **启动**：`app_agentserver.py` 完成 `ExtensionManager.load_all_extensions()` 后单次调用 `start_configured_runtime_resources()`（绝不挂 `AGENT_SERVER_STARTED` 事件，不在 Gateway 预热）。
+1. **启动**：`app_agentserver.py` 完成 `ExtensionManager.load_all_extensions()` 后单次调用 `start_configured_runtime_resources()`（`10.0s` 硬预算，超时或失败不阻塞启动，绝不挂 `AGENT_SERVER_STARTED` 事件，不在 Gateway 预热）。
 2. **装配**：`browser_env.sync_browser_runtime_environment()` 见外部 Provider 非空时跳过本地驱动 `os.environ` 写操作；Deep（`interface_deep.py`）、Code（`interface_code.py`，保留 `factory_kwargs["settings"]`）与 Team（`code_subagents.py`）通过 `build_configured_browser_instance()` 装配 `BrowserInstanceConfig`，并经 [[S_11]] `create_subagent(..., parent_session_id=...)` 透传父会话身份。
 3. **单轮任务**：`BrowserService.ensure_started()` → `acquire` → 深拷贝私有 `McpServerConfig` 并注入 `Lease.extra_args`/`Lease.env` 与 `read_only_once` → 建连并执行真页面就绪校验 → 若有过期重建提示则调宿主 `emit_notice` 同步落盘确认 → `mark_ready` → 执行结束 `finally` 关闭本轮 MCP 并 `finish_use` 删临时文件。
-4. **断连 / 删除 / 停服**：断连走 `close_local_runtime_resources_for_session()`；显式删除普通会话（`handlers/session.py`）与 Team 会话（`team_manager.py`）走 `release_runtime_resources_for_session()`；进程停服（`app_agentserver.py`）走 `shutdown_runtime_resources()`（`10.0s` 硬预算）。
+4. **断连 / 删除 / 停服**：断连走 `close_local_runtime_resources_for_session()`；显式删除普通会话（`handlers/session.py`）与 Team 会话（`team_manager.py`、`handlers/team.py`）走 `release_runtime_resources_for_session()`（`10.0s` 硬预算，超时不阻塞后续 `Runner.release`）；进程停服（`app_agentserver.py`）走 `shutdown_runtime_resources()`（`10.0s` 硬预算）。
 
 ## 边界 case 清单
 
