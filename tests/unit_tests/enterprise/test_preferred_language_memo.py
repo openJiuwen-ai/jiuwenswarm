@@ -254,7 +254,7 @@ def test_resolve_turn_language_explicit_wins():
     from jiuwenswarm.enterprise.config.preferred_language import resolve_turn_language_state
 
     req = SimpleNamespace(params={"preferred_response_language": "zh", "content": "hello"})
-    assert resolve_turn_language_state(req, "en").language == "zh"
+    assert resolve_turn_language_state(req, "en", team_session=False).language == "zh"
 
 
 def test_resolve_turn_language_follows_query_language():
@@ -264,8 +264,8 @@ def test_resolve_turn_language_follows_query_language():
 
     en = SimpleNamespace(params={"content": "Please run the ARP demo now."})
     zh = SimpleNamespace(params={"content": "请立即执行 ARP 演示。"})
-    assert resolve_turn_language_state(en, "zh").language == "en"
-    assert resolve_turn_language_state(zh, "en").language == "zh"
+    assert resolve_turn_language_state(en, "zh", team_session=False).language == "en"
+    assert resolve_turn_language_state(zh, "en", team_session=False).language == "zh"
 
 
 def test_resolve_turn_language_query_is_preferred_over_ui_language():
@@ -277,7 +277,7 @@ def test_resolve_turn_language_query_is_preferred_over_ui_language():
     req = SimpleNamespace(
         params={"ui_language": "en", "content": "请用中文执行。"}
     )
-    assert resolve_turn_language_state(req, "en").language == "zh"
+    assert resolve_turn_language_state(req, "en", team_session=False).language == "zh"
 
 
 def test_resolve_turn_language_undetectable_falls_back_to_preferred():
@@ -286,8 +286,10 @@ def test_resolve_turn_language_undetectable_falls_back_to_preferred():
     from jiuwenswarm.enterprise.config.preferred_language import resolve_turn_language_state
 
     req = SimpleNamespace(params={"content": "911 ...!!!"})
-    assert resolve_turn_language_state(req, "en").language == "en"
-    assert resolve_turn_language_state(SimpleNamespace(params={}), "zh").language == "zh"
+    assert resolve_turn_language_state(req, "en", team_session=False).language == "en"
+    assert resolve_turn_language_state(
+        SimpleNamespace(params={}), "zh", team_session=False,
+    ).language == "zh"
 
 
 def test_resolve_turn_language_ignores_protocol_headers():
@@ -298,12 +300,12 @@ def test_resolve_turn_language_ignores_protocol_headers():
     chinese = SimpleNamespace(params={
         "content": "用一下狐狸\n\n[Referenced assets]\n@fox = C:/a/fox.png (image)",
     })
-    assert resolve_turn_language_state(chinese, "en").language == "zh"
+    assert resolve_turn_language_state(chinese, "en", team_session=False).language == "zh"
     upload_only = SimpleNamespace(params={
         "content": "[Uploaded documents]\n@/uploads/a.pdf",
     })
-    assert resolve_turn_language_state(upload_only, "en").language == "en"
-    assert resolve_turn_language_state(upload_only, "zh").language == "zh"
+    assert resolve_turn_language_state(upload_only, "en", team_session=False).language == "en"
+    assert resolve_turn_language_state(upload_only, "zh", team_session=False).language == "zh"
 
 
 def test_resolve_turn_language_does_not_mutate_request_params():
@@ -317,7 +319,7 @@ def test_resolve_turn_language_does_not_mutate_request_params():
     from jiuwenswarm.enterprise.config.preferred_language import resolve_turn_language_state
 
     req = SimpleNamespace(params={"content": "please run it"})
-    assert resolve_turn_language_state(req, "zh").language == "en"
+    assert resolve_turn_language_state(req, "zh", team_session=False).language == "en"
     assert "preferred_response_language" not in req.params
 
 
@@ -330,7 +332,9 @@ def test_turn_language_state_locks_language_for_omitted_and_auto():
     explicit = SimpleNamespace(
         params={"preferred_response_language": "zh", "content": "hello"},
     )
-    forced = resolve_turn_language_state(explicit, "en", session_language="en")
+    forced = resolve_turn_language_state(
+        explicit, "en", team_session=True, session_language="en",
+    )
     assert (forced.language, forced.session, forced.envelope, forced.source) == (
         "en", "en", "zh", "explicit_zh",
     )
@@ -339,7 +343,7 @@ def test_turn_language_state_locks_language_for_omitted_and_auto():
         params={"preferred_response_language": "en", "content": "hello"},
     )
     forced_en = resolve_turn_language_state(
-        explicit_en, "en", session_language="zh",
+        explicit_en, "en", team_session=True, session_language="zh",
     )
     assert (forced_en.language, forced_en.session, forced_en.envelope, forced_en.source) == (
         "zh", "zh", "en", "explicit_en",
@@ -350,7 +354,10 @@ def test_turn_language_state_locks_language_for_omitted_and_auto():
         if token is not None:
             params["preferred_response_language"] = token
         state = resolve_turn_language_state(
-            SimpleNamespace(params=params), "en", session_language="en",
+            SimpleNamespace(params=params),
+            "en",
+            team_session=True,
+            session_language="en",
         )
         assert state.language == "en"
         assert state.session == "en"
@@ -358,7 +365,9 @@ def test_turn_language_state_locks_language_for_omitted_and_auto():
         assert state.source == ("session" if token is None else "explicit_auto")
 
     fresh = resolve_turn_language_state(
-        SimpleNamespace(params={"content": "请用中文回答这个问题。"}), "en",
+        SimpleNamespace(params={"content": "请用中文回答这个问题。"}),
+        "en",
+        team_session=True,
     )
     assert (fresh.language, fresh.session, fresh.envelope, fresh.source) == (
         "zh", "zh", "auto", "detected",
@@ -380,9 +389,76 @@ def test_unlocked_omitted_language_locks_session_to_instruction_span(content, se
 
     request = SimpleNamespace(params={"content": content})
     preferred = "zh" if session == "en" else "en"
-    state = resolve_turn_language_state(request, preferred)
+    state = resolve_turn_language_state(request, preferred, team_session=True)
+    unlocked = resolve_turn_language_state(request, preferred, team_session=False)
+    assert unlocked.session is None
+    assert unlocked.language == session
+    assert unlocked.envelope == "auto"
     assert state.session == session
     assert state.language == session
     assert state.envelope == "auto"
     assert state.source == "detected"
     assert "preferred_response_language" not in request.params
+
+
+def test_resolve_turn_language_requires_team_session():
+    from types import SimpleNamespace
+
+    from jiuwenswarm.enterprise.config.preferred_language import resolve_turn_language_state
+
+    with pytest.raises(TypeError):
+        resolve_turn_language_state(SimpleNamespace(params={"content": "hi"}), "zh")
+
+
+def test_non_team_explicit_and_preference_do_not_persist_a_lock():
+    from types import SimpleNamespace
+
+    from jiuwenswarm.enterprise.config.preferred_language import resolve_turn_language_state
+
+    explicit = SimpleNamespace(params={"content": "hello", "preferred_response_language": "en"})
+    state = resolve_turn_language_state(
+        explicit, "zh", team_session=False, model_response_language="zh",
+    )
+    assert (state.language, state.session, state.envelope) == ("en", None, "en")
+
+    preferred = resolve_turn_language_state(
+        SimpleNamespace(params={"content": "hello"}),
+        "en",
+        team_session=False,
+        model_response_language="zh",
+    )
+    assert (preferred.language, preferred.session, preferred.envelope, preferred.source) == (
+        "zh", None, "zh", "pref_zh",
+    )
+
+    overridden = resolve_turn_language_state(
+        SimpleNamespace(params={"content": "hello", "preferred_response_language": "auto"}),
+        "en",
+        team_session=False,
+        model_response_language="zh",
+    )
+    assert overridden.envelope == "auto"
+    assert overridden.language == "en"
+    assert overridden.session is None
+
+
+def test_undetectable_turn_uses_previous_language_before_interface_language():
+    from types import SimpleNamespace
+
+    from jiuwenswarm.enterprise.config.preferred_language import resolve_turn_language_state
+
+    short = SimpleNamespace(params={"content": "911 ...!!!"})
+    kept = resolve_turn_language_state(
+        short, "en", team_session=False, previous_language="zh",
+    )
+    assert (kept.language, kept.session, kept.envelope, kept.source) == (
+        "zh", None, "auto", "previous",
+    )
+    detected = resolve_turn_language_state(
+        SimpleNamespace(params={"content": "Please continue the report."}),
+        "zh",
+        team_session=False,
+        previous_language="zh",
+    )
+    assert detected.language == "en"
+    assert detected.source == "detected"

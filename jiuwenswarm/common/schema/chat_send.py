@@ -116,11 +116,11 @@ class ChatSendParams(TypedDict, total=False):
     """
 
     preferred_response_language: NotRequired[Literal["auto", "zh", "en"]]
-    """模型最终回复语言。
+    """单轮显式覆盖，不是模型语言偏好的下发通道。
 
     省略与 ``auto`` 都不把整段 ``content`` 当成回复语锚，最终回复跟本轮指令。
-    ``zh`` / ``en`` 约束最终回复使用该语言。
-    已有会话锁时，lead-in 与团队文案保持该锁，不因本字段重检。
+    ``zh`` / ``en`` 约束最终回复使用该语言，并压过已保存的模型语言偏好。
+    团队已有会话锁时，lead-in 与团队文案保持该锁，不因本字段重检。
     """
 
     attachments: NotRequired[list[dict]]

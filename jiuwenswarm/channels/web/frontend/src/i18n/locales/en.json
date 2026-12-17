@@ -1768,6 +1768,11 @@
         "title": "Language",
         "description": "Set the display language for the application interface."
       },
+      "model_response_language": {
+        "title": "Model reply language",
+        "description": "When a single send does not name a language, the model follows this preference. Auto follows this turn's content.",
+        "auto": "Auto"
+      },
       "max_context_size_mb": {
         "title": "Knowledge capacity (MB)",
         "description": "After collection, trim over-limit content to 60%.",

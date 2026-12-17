@@ -1768,6 +1768,11 @@
         "title": "语言",
         "description": "设置应用程序界面的显示语言。"
       },
+      "model_response_language": {
+        "title": "模型回复语言",
+        "description": "未在单次发送中指定语言时，模型按此偏好回复。自动表示跟随本轮内容。",
+        "auto": "自动"
+      },
       "max_context_size_mb": {
         "title": "知识容量上限（MB）",
         "description": "采集后超限时，回收至上限的60%。",
