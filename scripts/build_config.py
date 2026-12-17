@@ -206,6 +206,31 @@ def render_runtime_python(config: BuildConfig) -> str:
     return "\n".join(lines) + "\n"
 
 
+def sync_gateway_build_config(main_analysis, mcp_analysis, runtime_config_path: Path) -> None:
+    """Use the host identity for desktop update checks in every bundled copy."""
+    module = "agent_gateway.common._build_config"
+    source = str(runtime_config_path)
+
+    def replace(entries, target: str, collection: str):
+        # PYZ caches bytecode by list identity. Keep the original list untouched.
+        result = []
+        matched = False
+        for name, path, kind in entries:
+            if name.replace("\\", "/") == target:
+                path = source
+                matched = True
+            result.append((name, path, kind))
+        if not matched:
+            raise BuildConfigError(f"Missing Gateway build config in {collection}: {target}")
+        return result
+
+    main_analysis.pure, mcp_analysis.pure, main_analysis.datas = (
+        replace(main_analysis.pure, module, "main.pure"),
+        replace(mcp_analysis.pure, module, "mcp.pure"),
+        replace(main_analysis.datas, "agent_gateway/common/_build_config.py", "main.datas"),
+    )
+
+
 def render_shell(config: BuildConfig) -> str:
     lines = [f"BUILD_{key}={shlex.quote(value)}" for key, value in _constant_values(config).items()]
     return "\n".join(lines) + "\n"
@@ -310,7 +335,7 @@ def _parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def main() -> None:
+def main() -> int:
     args = _parse_args()
     project_root = args.root.resolve()
     try:
@@ -337,13 +362,14 @@ def main() -> None:
             )
             return
     except (BuildConfigError, OSError) as exc:
-        raise SystemExit(f"build config error: {exc}") from exc
+        _emit(f"build config error: {exc}\n", sys.stderr)
+        return 1
 
     output_requested = args.version or args.name or args.emit_shell or args.emit_batch or args.emit_json
     if (args.sync or args.check) and not output_requested:
         if args.check:
             _emit("Build config is synchronized.\n", sys.stdout)
-        return
+        return 0
     if args.version:
         _emit(f"{config.version}\n", sys.stdout)
     elif args.name:
@@ -355,7 +381,8 @@ def main() -> None:
     else:
         output = json.dumps(config.values(), ensure_ascii=True, sort_keys=True)
         _emit(f"{output}\n", sys.stdout)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
