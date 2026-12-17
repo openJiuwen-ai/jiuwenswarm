@@ -3940,7 +3940,9 @@
       "viaChatPrompt": "我们一起来设置一个定时任务吧。首先，说明定时任务在 WorkSwarm 中的工作方式。然后询问我需要安排什么，以及应该在什么时候运行。"
     },
     "stats": {
-      "total": "任务总数 {{count}}"
+      "total": "任务总数 {{count}}",
+      "quotaHint": "每位用户最多可同时启用 {{max}} 个定时任务（当前已启用 {{running}} 个）",
+      "quotaMetaFallback": "（配额配置暂不可用，当前按默认 {{default}} 限制）"
     },
     "tabs": {
       "list": "任务列表",
@@ -4045,7 +4047,8 @@
       "every": "每",
       "everyHoursPlaceholder": "小时数",
       "everyMinutesPlaceholder": "分钟数",
-      "integerOnlyHint": "间隔必须为大于等于 1 的整数",
+      "hoursIntegerHint": "间隔必须为大于等于 {{min}} 的整数小时",
+      "minutesIntegerHint": "间隔必须为大于等于 {{min}} 的整数分钟",
       "hoursUnit": "小时",
       "minutesUnit": "分钟",
       "intervalUnit": {
@@ -4195,6 +4198,7 @@
       "expiredCannotRunNow": "任务过期，无法执行",
       "disabledCannotRunNow": "任务已停止，无法执行",
       "expiredCannotEnable": "任务过期，无法启动",
+      "quotaReached": "运行中的定时任务已达上限（{{max}}），请先停止部分任务",
       "loadDetailFailed": "获取任务详情失败",
       "nameRequired": "任务名称不能为空",
       "cronRequired": "Cron 表达式不能为空",
