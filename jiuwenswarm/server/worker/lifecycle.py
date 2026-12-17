@@ -73,6 +73,21 @@ async def _cold_load_logging_levels() -> None:
         logger.warning("[Worker] logging_config cold load skipped", exc_info=True)
 
 
+async def _cold_load_audit_log_config() -> None:
+    """企业版：worker 进程冷加载 Manager 下发的审计配置。
+
+    worker 是独立解释器。无行、非企业版、读库失败都关闭写出，不阻断启动。
+    """
+    try:
+        from jiuwenswarm.enterprise.capabilities.audit import (
+            reload_audit_log_config_from_gateway_db,
+        )
+
+        await reload_audit_log_config_from_gateway_db()
+    except Exception:  # noqa: BLE001
+        logger.warning("[Worker] audit_log_config cold load skipped", exc_info=True)
+
+
 async def start_worker_runtime(
     host: str, port: int, signals: RuntimeSignalSink, *, on_constructed: Any = None,
     trace_state: dict[str, Any] | None = None,
@@ -188,7 +203,30 @@ async def _start_worker_runtime(
     from jiuwenswarm.common.config import start_config_warm_up
 
     start_config_warm_up()
+    # 沙箱与工具打点发生在本进程。审计 gate 与 OTel 是两套开关：仅开 gate 不够。
+    # 输出还依赖本进程 env：OTEL_ENABLED=true，以及
+    # OTEL_EXPORTER_OTLP_LOGS_ENDPOINT 或 OTEL_EXPORTER_OTLP_ENDPOINT（后者会补 /v1/logs）。
+    # 企业版观测栈部署通常已注入；未配置时 install 返回 False，事件会被静默丢弃。
+    # 旧 foundation pin 尚无该函数时跳过，不阻塞启动。
+    try:
+        from openjiuwen_runtime.foundation.audit import install_log_provider_from_env
+
+        if not install_log_provider_from_env("agentserver"):
+            logger.warning(
+                "[Worker] audit log provider not installed; "
+                "audit events will be dropped until OTEL_ENABLED=true and "
+                "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT (or OTEL_EXPORTER_OTLP_ENDPOINT) are set",
+            )
+    except Exception:
+        logger.warning("[Worker] audit log provider skipped", exc_info=True)
+    try:
+        from jiuwenswarm.telemetry.audit import install_audit_emit_provider
+
+        install_audit_emit_provider()
+    except Exception:  # noqa: BLE001
+        logger.warning("[Worker] audit emit provider skipped", exc_info=True)
     await _cold_load_logging_levels()
+    await _cold_load_audit_log_config()
     try:
         await asyncio.to_thread(runtime_backend.preload_runtime_backend)
     except BaseException:
