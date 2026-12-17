@@ -13,6 +13,7 @@ from typing import Any
 
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
+from jiuwenswarm.enterprise import is_enterprise
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +32,8 @@ _PERMISSIONS_CFG_METHODS: frozenset[ReqMethod] = frozenset(
         ReqMethod.PERMISSIONS_APPROVAL_OVERRIDES_DELETE,
         ReqMethod.PERMISSIONS_POLICY_GET,
         ReqMethod.PERMISSIONS_POLICY_SET,
+        ReqMethod.PERMISSIONS_SESSION_AUTHORIZATION_MODE_SET,
+        ReqMethod.PERMISSIONS_SESSION_AUTHORIZATION_MODE_GET,
     }
 )
 
@@ -68,9 +71,9 @@ async def resolve_policy_authority(request: Any) -> tuple[dict[str, Any], bool]:
     depend on ``enterprise``.
     """
     from jiuwenswarm.common.permission_policy import PermissionPolicyError, _stored_permissions
-    from jiuwenswarm.enterprise.edition import is_enterprise
+    from jiuwenswarm.enterprise.edition import is_enterprise as is_enterprise_edition
 
-    if not is_enterprise():
+    if not is_enterprise_edition():
         return _stored_permissions(), False
     try:
         from jiuwenswarm.enterprise.config.effective import (
@@ -170,6 +173,12 @@ def dispatch_permissions_config_request(request: AgentRequest) -> AgentResponse:
     tag = m.value if m is not None else ""
 
     try:
+        if m in {
+            ReqMethod.PERMISSIONS_SESSION_AUTHORIZATION_MODE_SET,
+            ReqMethod.PERMISSIONS_SESSION_AUTHORIZATION_MODE_GET,
+        }:
+            return _dispatch_session_authorization_mode(request, m, params)
+
         if m == ReqMethod.PERMISSIONS_TOOLS_GET:
             from jiuwenswarm.agents.harness.common.rails.permissions.permission_compose import (
                 compose_host_effective_permissions,
@@ -308,6 +317,63 @@ def dispatch_permissions_config_request(request: AgentRequest) -> AgentResponse:
         return _err(request, str(e), code="INTERNAL_ERROR")
 
     return _err(request, "unknown permissions req_method", code="BAD_REQUEST")
+
+
+def _dispatch_session_authorization_mode(
+    request: AgentRequest, m: ReqMethod, params: dict[str, Any]
+) -> AgentResponse:
+    """企业版会话级授权模式（默认权限 / 完全授权）的读取与设置。
+
+    - 仅企业版可用；
+    - ``session_id`` 必填，且会话必须已存在（只读校验，不触发元数据推断写盘）；
+    - 请求身份（user / group / bot）必须与会话持久化的归属一致，防止越权修改他人会话；
+    - 模式只驻留 Agent 进程内存 + 会话目录独立文件，设置后无需 reload。
+    """
+    if not is_enterprise():
+        return _err(request, "enterprise session mode is unavailable", code="FORBIDDEN")
+    session_id = str(getattr(request, "session_id", None) or params.get("session_id") or "").strip()
+    if not session_id:
+        return _err(request, "session_id is required")
+    from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+
+    # 只读归属校验：不触发元数据推断写盘。
+    # 缺失会话返回 {}（见 session_metadata._read_metadata_with_status），不是 None；
+    # 必须以空 dict / 无 session_id 判定 NOT_FOUND，避免 get 误报 default、set 落到 INTERNAL_ERROR。
+    metadata = get_session_metadata(session_id, enable_writeback=False)
+    if not metadata or not metadata.get("session_id"):
+        return _err(request, "session not found", code="NOT_FOUND")
+    # Route identity must match the persisted session metadata where present.
+    # E2A 身份：user_id 在 request.metadata 顶层，group_id/bot_id 在
+    # metadata["routing"]（见 common/request_identity.web_routing_identity）；
+    # AgentRequest 顶层属性仅作直接构造请求时的兼容回退。
+    from jiuwenswarm.common.request_identity import web_routing_identity
+
+    routing = metadata.get("routing") if isinstance(metadata.get("routing"), dict) else {}
+    requested_identity = web_routing_identity(
+        request.metadata if isinstance(request.metadata, dict) else None
+    )
+    for field in ("user_id", "group_id", "bot_id"):
+        requested = str(requested_identity.get(field) or getattr(request, field, "") or "").strip()
+        owner = str(routing.get(field) or metadata.get(field) or "").strip()
+        if owner and requested and requested != owner:
+            return _err(request, "session identity mismatch", code="FORBIDDEN")
+    from jiuwenswarm.agents.harness.common.rails.permissions.session_authorization import (
+        resolve_session_authorization_mode,
+        set_session_authorization_mode,
+    )
+
+    if m == ReqMethod.PERMISSIONS_SESSION_AUTHORIZATION_MODE_GET:
+        mode, source = resolve_session_authorization_mode(session_id)
+        # source: memory | metadata | unset，供前端区分“未设置”与“默认”。
+        return _ok(request, {"mode": mode, "source": source})
+    mode = params.get("mode")
+    # 先做类型收口：非字符串（list / dict 等）不能进集合成员判断，否则抛 TypeError 变成 INTERNAL_ERROR
+    if not isinstance(mode, str) or mode not in {"default", "full_access"}:
+        return _err(request, "mode must be default or full_access")
+    if not set_session_authorization_mode(session_id, mode):
+        # 持久化失败时内存态已回滚，必须明确失败，避免前端误以为已生效。
+        return _err(request, "failed to persist session authorization mode", code="INTERNAL_ERROR")
+    return _ok(request, {"mode": mode, "persisted": True})
 
 
 __all__ = [

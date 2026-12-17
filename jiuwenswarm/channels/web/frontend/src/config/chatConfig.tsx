@@ -90,3 +90,21 @@ export const PERMISSION_OPTIONS: ChatOptionDef<Permission>[] = [
     icon: SafeAccessPermissionIcon,
   },
 ];
+
+// 企业版会话级授权只有「默认权限 / 会话级全量授权」两档：`automatic`（智能审批）是企业版
+// 不暴露的开源档位，这里显式过滤掉，避免选择器出现后端不支持的第三档。
+export const ENTERPRISE_PERMISSION_OPTIONS: ChatOptionDef<Permission>[] = PERMISSION_OPTIONS.filter(
+  (option) => option.value !== 'automatic',
+).map((option) => {
+  if (option.value === 'full_access') {
+    return {
+      ...option,
+      i18nKey: 'chat.config.permission.enterpriseFullAccess',
+      descriptionI18nKey: 'chat.config.permission.enterpriseFullAccessDesc',
+    };
+  }
+  return {
+    ...option,
+    descriptionI18nKey: 'chat.config.permission.enterpriseDefaultDesc',
+  };
+});

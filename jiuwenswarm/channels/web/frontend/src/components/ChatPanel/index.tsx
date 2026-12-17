@@ -238,6 +238,13 @@ interface ChatPanelProps {
   boundTeamPermission?: Permission;
   pendingPermissionChange?: boolean;
   permissionControlPending?: boolean;
+  /** 企业版：当前会话的授权模式（default / full_access），由 App 以后端为准维护。 */
+  enterprisePermission: Permission;
+  /** 企业版：当前会话的授权模式未能从后端获取（显示“未知”并提供重试） */
+  enterprisePermissionUnknown?: boolean;
+  onEnterprisePermissionChange: (permission: Permission) => void;
+  /** 企业版：重新拉取当前会话的授权模式 */
+  onRetryEnterprisePermission?: () => void;
   onSavePermission: (updates: Record<string, string>) => Promise<void>;
   ptcEnabled?: boolean;
   ptcRequiresFullAccess?: boolean;
@@ -1243,6 +1250,10 @@ export const ChatPanel = React.memo(function ChatPanel({
   boundTeamPermission,
   pendingPermissionChange,
   permissionControlPending,
+  enterprisePermission,
+  enterprisePermissionUnknown = false,
+  onEnterprisePermissionChange,
+  onRetryEnterprisePermission,
   onSavePermission,
   ptcEnabled = false,
   ptcRequiresFullAccess = true,
@@ -2720,6 +2731,10 @@ export const ChatPanel = React.memo(function ChatPanel({
                   boundTeamPermission={boundTeamPermission}
                   pendingPermissionChange={pendingPermissionChange}
                   permissionControlPending={permissionControlPending}
+                  enterprisePermission={enterprisePermission}
+                  enterprisePermissionUnknown={enterprisePermissionUnknown}
+                  onEnterprisePermissionChange={onEnterprisePermissionChange}
+                  onRetryEnterprisePermission={onRetryEnterprisePermission}
                   onSavePermission={onSavePermission}
                   ptcEnabled={ptcEnabled}
                   ptcRequiresFullAccess={ptcRequiresFullAccess}
@@ -2848,7 +2863,11 @@ export const ChatPanel = React.memo(function ChatPanel({
             permissionProfile={permissionProfile}
             boundTeamPermission={boundTeamPermission}
             pendingPermissionChange={pendingPermissionChange}
-                  permissionControlPending={permissionControlPending}
+            permissionControlPending={permissionControlPending}
+            enterprisePermission={enterprisePermission}
+            enterprisePermissionUnknown={enterprisePermissionUnknown}
+            onEnterprisePermissionChange={onEnterprisePermissionChange}
+            onRetryEnterprisePermission={onRetryEnterprisePermission}
             onSavePermission={onSavePermission}
             ptcEnabled={ptcEnabled}
             ptcRequiresFullAccess={ptcRequiresFullAccess}

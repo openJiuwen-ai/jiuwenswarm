@@ -11,8 +11,12 @@ from jiuwenswarm.server.context import RequestContext
 
 logger = logging.getLogger(__name__)
 
-_READ_ONLY_METHODS = frozenset(
+# 会话授权模式只驻留 Agent 进程内存、每次判定动态合并，设置后无需 reload；
+# 纯读取方法同样不触发 reload。
+_METHODS_WITHOUT_RELOAD = frozenset(
     {
+        ReqMethod.PERMISSIONS_SESSION_AUTHORIZATION_MODE_SET,
+        ReqMethod.PERMISSIONS_SESSION_AUTHORIZATION_MODE_GET,
         ReqMethod.PERMISSIONS_TOOLS_GET,
         ReqMethod.PERMISSIONS_RULES_GET,
         ReqMethod.PERMISSIONS_APPROVAL_OVERRIDES_GET,
@@ -38,6 +42,6 @@ async def handle_permissions_config(ctx: RequestContext) -> None:
         await ctx.sink.send_response(policy)
         return
     resp = dispatch_permissions_config_request(request)
-    if resp.ok and request.req_method not in _READ_ONLY_METHODS:
+    if resp.ok and request.req_method not in _METHODS_WITHOUT_RELOAD:
         ctx.services.agent_manager.schedule_permissions_reload(get_config())
     await ctx.sink.send_response(resp)

@@ -140,6 +140,29 @@ def _merge_net_urls(*layers: Any) -> dict[str, str]:
     return merged
 
 
+def _apply_session_authorization_relaxation(config: dict[str, Any], session_id: str | None) -> None:
+    """Enterprise sessions: append the session-level ``rm`` ASK rule, keep the baseline.
+
+    - The ``tools`` / allow / ask / deny mirrors, ``defaults``, administrator ``rules``,
+      ``approval_overrides`` and every guard configuration reach the engine unchanged;
+    - the ``session_rm_delete`` supplementary rule is appended for every enterprise session
+      (default / full_access / cron; idempotent), so plain ``rm xxx`` and recursive / forced
+      deletes stay ASK even when the bash baseline would otherwise auto-grant or allow;
+    - a routine baseline ASK is granted once by the host confirmation hook only under
+      full_access / cron, and a cron red line is rejected non-interactively;
+    - non-enterprise sessions return directly. See the ``session_authorization`` module
+      docstring.
+    """
+    from jiuwenswarm.agents.harness.common.rails.permissions.session_authorization import (
+        _add_enterprise_session_rules,
+        should_append_enterprise_session_rules,
+    )
+
+    if not should_append_enterprise_session_rules(session_id):
+        return
+    _add_enterprise_session_rules(config)
+
+
 def _as_shell_guard_flag(value: Any) -> bool | None:
     return value if isinstance(value, bool) else None
 
@@ -245,8 +268,12 @@ def compose_host_effective_permissions(
 
     Whole-tool deny still wins. User allow relaxes Global ask; Session allow
     relaxes User/Global ask. Session deny/ask fields are dropped.
+
+    Enterprise ``full_access`` (and unattended cron) sessions keep the effective
+    ``tools`` baseline unchanged and only append the session-level recursive-delete
+    rule; routine baseline ASK is granted by the host confirmation hook.
     """
-    _ = (session_id, agent_permissions)
+    _ = agent_permissions
     try:
         g = _as_dict(global_permissions)
         if auto_mode:
@@ -329,6 +356,10 @@ def compose_host_effective_permissions(
         from jiuwenswarm.agents.harness.common.rails.permissions.tool_capabilities import (
             shell_tool_names,
         )
+
+        # Enterprise full access / unattended scheduled task: only append the session-level rule,
+        # never rewrite the tool baseline.
+        _apply_session_authorization_relaxation(out, session_id)
 
         # Host facts：User / Session 不得覆盖 shell 工具名单 / 包内 builtin_rules
         out.pop("categories", None)
