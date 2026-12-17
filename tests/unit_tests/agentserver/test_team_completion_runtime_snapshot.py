@@ -819,6 +819,47 @@ async def test_member_reply_round_parks_persistent_execution_waiting_for_input(i
     the previous round's record is its only terminal. The durable execution
     must leave ``running`` and park on ``waiting_for_input`` exactly like a
     leader-driven round."""
+    await _check_follow_up_parks(_send_direct_reply)
+
+
+@pytest.mark.asyncio
+async def test_leader_final_before_ready_parks_on_previous_round_idle(isolated_sessions):
+    """Replay the busy -> final -> ready -> old-id idle ordering from the Dec 17 log."""
+    await _check_follow_up_parks(_send_busy_leader_final)
+
+
+async def _send_busy_leader_final(manager, store):
+    async def status(value):
+        await manager.broadcast_event("team-session", {
+            "event_type": "team.member",
+            "event": {"type": "team.member.status_changed", "member_id": "team-leader", "new_status": value},
+        })
+
+    await status("busy")
+    await manager.broadcast_event("team-session", {
+        "event_type": "chat.final", "role": "leader", "content": "Use the project suffix.", "rid": 1,
+    })
+    assert store.get("team-session").is_processing is True
+    assert manager.is_round_active("team-session")
+    await status("ready")
+
+
+async def _send_direct_reply(manager, store):
+    # The user routes the message to the member, then the member replies
+    # to the user; both frames ride the monitor broadcast path in the
+    # monitor handler's envelope shape (outer category + inner payload).
+    await manager.broadcast_event("team-session", {
+        "event_type": "team.message", "session_id": "team-session",
+        "event": {"type": "team.message.p2p", "message_id": "m-1",
+                  "from_member": "user", "to_member": "solution-architect"},
+    })
+    await manager.broadcast_event("team-session", {
+        "event_type": "team.message", "session_id": "team-session",
+        "event": {"type": "team.message.p2p", "message_id": "m-2",
+                  "from_member": "solution-architect", "to_member": "user"},
+    })
+
+async def _check_follow_up_parks(send_reply):
     coordinator = RuntimeSessionCoordinator()
     session = await coordinator.register_session("team-session", "web")
     store = SessionExecutionStateStore()
@@ -860,20 +901,7 @@ async def test_member_reply_round_parks_persistent_execution_waiting_for_input(i
         await anext(stream)
         manager.begin_round("team-session", "rid-2", generation=session.generation)
 
-        # The user routes the message to the member, then the member replies
-        # to the user; both frames ride the monitor broadcast path in the
-        # monitor handler's envelope shape (outer category + inner payload).
-        await manager.broadcast_event("team-session", {
-            "event_type": "team.message", "session_id": "team-session",
-            "event": {"type": "team.message.p2p", "message_id": "m-1",
-                      "from_member": "user", "to_member": "solution-architect"},
-        })
-        await manager.broadcast_event("team-session", {
-            "event_type": "team.message", "session_id": "team-session",
-            "event": {"type": "team.message.p2p", "message_id": "m-2",
-                      "from_member": "solution-architect", "to_member": "user"},
-        })
-
+        await send_reply(manager, store)
         running = store.get("team-session")
         assert running.state == "running"
         assert running.is_processing is True
