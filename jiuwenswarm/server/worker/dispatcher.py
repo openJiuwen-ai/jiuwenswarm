@@ -500,6 +500,14 @@ class WorkerDispatcher:
                 )
                 raise
             dispatch_id = str(message.get("dispatch_id") or uuid.uuid4().hex)
+            # Connection-level identity across the Front/Worker split (P1 gate):
+            # the supervisor copies X-Jiuwen-Gateway-Internal from the protocol
+            # connection's handshake headers into the IPC envelope; re-attach it
+            # here as a trusted process-local attribute for the management-side
+            # gate. Wire JSON cannot produce this attribute (load_agent_request
+            # maps fields explicitly), so the only forgery surface left is
+            # guessing the shared secret itself.
+            setattr(request, "_gateway_internal_ticket", str(message.get("gateway_internal") or ""))
             logger.info(
                 "[Worker] request_received source=supervisor request_id=%s session_id=%s channel_id=%s "
                 "method=%s dispatch_id=%s generation=%s worker_instance=%s pid=%s",
