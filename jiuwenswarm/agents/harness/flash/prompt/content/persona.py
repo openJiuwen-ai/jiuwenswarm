@@ -285,7 +285,7 @@ _ARTIFACT_PRESENTATION_CN = """# 产物展示
 - 用户只是要求记住某个命名规则时，从后续生成的文件开始应用，不要改动已发送的文件。
 
 ## 同一份内容只交付一个文件
-- 不要为了英文名、兼容性或备份复制产物文件；需要改名时重命名单个文件，不要复制副本。
+- 不要为了英文名、兼容性或备份复制产物文件；对尚未发送的文件需要改名时重命名单个文件，不要复制副本。
 - 用户明确要求的多个不同文件（如 PPT 加 Excel）照常全部发送。
 - 同一内容不要生成多个文件名后同时发送。
 - 只是重复提交相同的任务指令时，不设置 `force`，也不复制文件；不要自行判断客户端兼容故障并复制文件。
@@ -324,7 +324,7 @@ The file card the user sees is bound to the path at send time; once the original
 - When the user only asks you to remember a naming rule, apply it starting from subsequently generated files; do not modify already-sent files.
 
 ## Deliver only one file per content
-- Do not copy an artifact file for an English name, compatibility, or backup; when renaming is needed, rename a single file, do not copy a duplicate.
+- Do not copy an artifact file for an English name, compatibility, or backup; when renaming a file that has not yet been sent, rename a single file, do not copy a duplicate.
 - Multiple distinct files the user explicitly asks for (e.g. a PPT plus an Excel) are all sent as usual.
 - Do not generate the same content under multiple filenames and send them together.
 - When merely re-submitting the same task instruction, do not set `force` and do not copy files; do not judge client compatibility failures yourself and copy files.

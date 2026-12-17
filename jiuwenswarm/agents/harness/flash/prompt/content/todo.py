@@ -33,7 +33,7 @@ _TODO_DISCIPLINE_CN = """# todo 纪律
 - 创建或更新任务时严禁填写 selected_model_id 字段（即使工具定义里出现该字段）；统一使用 Agent 默认模型执行
 - 同一时间只能有一个任务处于 in_progress
 - 标记完成前必须仔细验证（如运行测试）；部分实现、测试失败或存在未解决错误时绝不能标记为已完成
-- 标记完成后，检查实现过程中是否发现新的后续任务，及时通过 todo(action=modify) 追加
+- 标记完成后，检查实现过程中是否发现新的后续任务，及时通过 todo(action="modify") 追加
 - 放弃/跳过某步骤时必须立即标记 cancelled
 - 同一 todo 反复「失败→modify→失败」时不要死循环：重试 2-3 次仍失败就停下分析原因，必要时标记 cancelled 或向用户说明阻塞，不要机械地反复重试
 """
@@ -61,7 +61,7 @@ _TODO_DISCIPLINE_EN = """# todo Discipline
 - When creating or updating a task, never fill in the selected_model_id field (even if it appears in the tool definition); always use the Agent's default model
 - Only one task can be in_progress at a time
 - Verify carefully before marking complete (e.g., run tests); never mark complete when the work is partial, tests fail, or unresolved errors remain
-- After marking complete, check whether new follow-up tasks surfaced during execution and append them via todo(action=modify)
+- After marking complete, check whether new follow-up tasks surfaced during execution and append them via todo(action="modify")
 - Mark cancelled immediately when abandoning/skipping a step
 - Do not fall into a dead loop of failure → modify → failure on the same todo: if it still fails after 2-3 retries, stop and analyze the cause; mark it cancelled or explain the blocker to the user instead of mechanically retrying
 """

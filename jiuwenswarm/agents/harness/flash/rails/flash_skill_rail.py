@@ -147,6 +147,8 @@ def _catalog_excerpt(description: str, max_chars: int) -> str:
 
 # ─────────────────────────────────────────────────────────────
 # 730 技能执行规范（deep→flash 剥离 + 终态化，硬编码正文，不再从 shared skill_protocol 抽取）
+# ⚠️ 与 shared skill_protocol 脱钩后无自动漂移告警：上游更新（如 PR 11000 消歧）不会
+#    自动传导，须人工同步本段，并补 shared 关键规则的漂移对比测试。
 # ─────────────────────────────────────────────────────────────
 
 _EXECUTION_RULES_CN = """# 技能执行规范

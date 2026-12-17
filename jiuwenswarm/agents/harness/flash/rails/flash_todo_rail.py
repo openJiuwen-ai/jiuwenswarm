@@ -591,7 +591,7 @@ class FlashTodoRail(DeepAgentRail):
         )
         msg = (
             "[TODO_CLOSE_REQUIRED] 本轮仍有未完成的工作。能继续时请实际调用工具执行，"
-            "真实完成后再用 todo(action=modify) 更新状态；不要只更新状态来冒充完成。"
+            "真实完成后再用 todo(action=\"modify\") 更新状态；不要只更新状态来冒充完成。"
             "如果需要用户补充信息、确认或确实无法继续，请明确说明阻塞及未完成内容，保留真实状态。"
             "这次只提醒一次。上一轮正文未送达用户，下一轮应完整回复，不能引用它。\n"
             + remaining

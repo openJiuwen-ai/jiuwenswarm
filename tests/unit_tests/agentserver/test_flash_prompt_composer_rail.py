@@ -383,7 +383,7 @@ async def test_persona_disable_restores_identity_on_same_builder() -> None:
     for name in (
         "execution_priority", "path_permission", "workspace_model",
         "output_placement", "execution_principles", "artifact_format",
-        "file_delivery", "runtime_environment",
+        "file_delivery", "artifact_presentation", "runtime_environment",
     ):
         assert builder.get_section(name) is None  # 派生段清空
 
