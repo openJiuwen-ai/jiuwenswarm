@@ -911,15 +911,21 @@ export function ConversationSidebar({
     localStorage.setItem(UNREAD_KEY, JSON.stringify([...unreadSessions]));
   }, [unreadSessions]);
 
-  const projectIdSnapshot = useMemo(() => projects.map((project) => project.project_id).join('\0'), [projects]);
+  const previousExpansion = useRef({ workMode, ids: new Set<string>() });
 
   useEffect(() => {
-    for (const projectId of projectIdSnapshot.split('\0')) {
-      if (projectId && expandedProjectIds[projectId]) {
-        void loadProjectSessions(projectId);
+    // A list refresh replaces the expansion map even when no project was opened.
+    const previous = previousExpansion.current;
+    const ids = new Set<string>();
+    for (const { project_id: id } of projects) {
+      if (!id || !expandedProjectIds[id]) continue;
+      ids.add(id);
+      if (previous.workMode !== workMode || !previous.ids.has(id)) {
+        void loadProjectSessions(id);
       }
     }
-  }, [expandedProjectIds, loadProjectSessions, projectIdSnapshot]);
+    previousExpansion.current = { workMode, ids };
+  }, [expandedProjectIds, loadProjectSessions, projects, workMode]);
 
   const defaultProject = useMemo(() => projects.find(isDefaultProject), [projects]);
 

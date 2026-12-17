@@ -6565,6 +6565,7 @@
       "pin": "置顶",
       "unpin": "取消置顶",
       "pinFailed": "置顶操作失败",
+      "pinMetadataUnreadable": "无法读取会话信息，置顶顺序未更改。请稍后重试。",
       "rename": "重命名",
       "renamePlaceholder": "输入新名称",
       "archiveConversation": "归档",

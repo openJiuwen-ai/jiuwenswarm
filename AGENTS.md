@@ -83,6 +83,7 @@ PR 面向 `develop`，遵循 `.gitcode/` 模板，说明问题、变更与测试
   - `metadata.json`：`mode`、`team_name`、`session_team_dispatch_mode`（autonomous / scheduled）、`model_selection`、`work_mode` 等会话级事实。
   - `history.jsonl`：每行一条事件。`chat.tool_call` 带 `tool_call.arguments` 与 `reasoning_content`；`chat.tool_result` 的 `rendered_result` 就是模型实际看到的工具返回文本；另有 `team.task`（看板事件）、`context.usage`、`chat.final`。
   - 归档会话在 `<root>/profile/agent/sessions_archived/`。
+- **项目会话索引** `<root>/profile/agent/sessions_index/`（企业版为 `<root>/profile/profile_{tk}/agent/sessions_index/`）：agent 子树下可重建的派生数据。跨进程锁保护分片和 `meta.json` 清单，`dirty/` 存放待刷新会话的变更令牌。
 - **会话运行态** `<root>/profile/runtime_state/<session_id>.yaml`（企业版租户在 `<root>/profile/profile_{tk}/runtime_state/`，随工作空间/租户隔离；当前模型、可用模型、语言、git 上下文；自 config/ 迁出），同目录 `<session_id>.<digest>.skill-retrieval.json` 是 skill 检索预算快照。
 - **团队数据** `<root>/profile/.agent_teams/`（企业版租户在 `<root>/profile/profile_{tk}/.agent_teams/`，按租户隔离）：
   - `team.db`：所有团队的成员名册、任务、消息（SQLite，由 agent-core `openjiuwen.agent_teams` 维护）。
