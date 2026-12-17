@@ -229,7 +229,6 @@ export const SETTINGS_CONFIG_FIELDS: readonly ConfigFieldContract[] = [
   envField('tts_api_key', 'experimental', 'text', 'TTS_API_KEY'),
   envField('tts_model', 'experimental', 'text', 'TTS_MODEL_NAME'),
   envField('tts_voice', 'experimental', 'text', 'TTS_VOICE'),
-  envField('tts_provider', 'experimental', 'text', 'TTS_PROVIDER'),
   yamlField(
     'kv_cache_affinity_enabled',
     'experimental',

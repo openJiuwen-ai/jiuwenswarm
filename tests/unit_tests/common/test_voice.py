@@ -2,14 +2,30 @@
 
 import asyncio
 import base64
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import httpx
 import pytest
 
 from jiuwenswarm.common import voice_matching
+from jiuwenswarm.common.config_panel.config_set_handlers import config_get_handler
 from jiuwenswarm.common.voice import input_audio, input_stream
 from jiuwenswarm.common.voice.config import TtsConfig, tts_panel_defaults
+from jiuwenswarm.common.voice.providers import siliconflow
+from jiuwenswarm.common.voice.tts import TtsSession
+from jiuwenswarm.server.control import config_service
+
+
+async def test_tts_key_is_write_only(monkeypatch, tmp_path):
+    monkeypatch.setenv("TTS_API_KEY", "saved-tts-key")
+    monkeypatch.setattr(config_service, "get_env_file", lambda: tmp_path / ".env")
+    channel = SimpleNamespace(send_response=AsyncMock())
+    await config_get_handler(channel, None, "config", {}, None)
+    for panel in (channel.send_response.await_args.kwargs["payload"], config_service.get_panel()):
+        assert "tts_api_key" not in panel
+        assert panel["tts_key_configured"] is True
 
 
 @pytest.fixture
@@ -90,20 +106,37 @@ def test_segmenter_requires_speech_then_silence(monkeypatch):
     assert segmenter.feed(silence) == [speech * 5 + silence * 20]
 
 
-def test_settings_reuse_both_packaged_voice_catalogs(monkeypatch, mocker):
-    monkeypatch.setattr(voice_matching, "_packaged_voice_catalogs", {})
-    load = mocker.spy(voice_matching, "_load_voice_catalog")
-    for provider, url in (("cosyvoice", "https://tts.example.test"), ("qwen_omni", "wss://tts.example.test")):
-        settings = tts_panel_defaults({"TTS_PROVIDER": provider, "TTS_API_BASE": url})
-        TtsConfig(settings["tts_api_base"], "key", settings["tts_model"], settings["tts_voice"], provider).validate()
-    assert [call.args[0].name for call in load.call_args_list] == ["cosyvoice.yaml", "qwen_omni.yaml"]
+async def test_siliconflow_synthesis_uses_the_cosyvoice2_model(monkeypatch):
+    settings = tts_panel_defaults({})
+    model, voice = settings["tts_model"], settings["tts_voice"]
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST"
+        assert str(request.url) == "https://api.siliconflow.cn/v1/audio/speech"
+        assert request.headers["Authorization"] == "Bearer test-key"
+        assert json.loads(request.content) == {
+            "model": "FunAudioLLM/CosyVoice2-0.5B",
+            "input": "Hello",
+            "voice": "FunAudioLLM/CosyVoice2-0.5B:anna",
+            "response_format": "mp3",
+        }
+        return httpx.Response(200, content=b"test audio")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(siliconflow.httpx, "AsyncClient", lambda **_: client)
+    session = TtsSession(TtsConfig(settings["tts_api_base"], "test-key", model, voice))
+    try:
+        audio = await session.synthesize("Hello", voice)
+        assert (audio.audio, audio.audio_mime) == (b"test audio", "audio/mpeg")
+    finally:
+        await session.aclose()
 
 
-@pytest.mark.parametrize(("provider", "url", "error"), [
-    ("cosyvoice", "https://tts.example.test/v1/audio/transcriptions", "ASR endpoint"),
-    ("qwen_omni", "https://tts.example.test/realtime", "valid WebSocket"),
+@pytest.mark.parametrize(("url", "error"), [
+    ("https://tts.example.test/v1/audio/transcriptions", "ASR endpoint"),
+    ("wss://tts.example.test/realtime", r"valid HTTP\(S\)"),
 ])
-def test_tts_rejects_endpoints_for_other_transports(provider, url, error):
-    catalog = voice_matching.load_tts_voice_catalog(provider)
+def test_tts_rejects_endpoints_for_other_transports(url, error):
+    catalog = voice_matching.load_tts_voice_catalog()
     with pytest.raises(ValueError, match=error):
-        TtsConfig(url, "key", catalog.default_model, catalog.default_voice, provider).validate()
+        TtsConfig(url, "key", catalog.default_model, catalog.default_voice).validate()

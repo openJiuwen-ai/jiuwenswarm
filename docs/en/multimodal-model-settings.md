@@ -13,7 +13,7 @@ On first startup, saved realtime connections are imported into the catalogue whi
 
 ## Speech synthesis
 
-Open **Settings → Experimental → Speech synthesis**. Select CosyVoice2 for an HTTP(S) speech endpoint or Qwen Omni for a Realtime WebSocket endpoint. Save the endpoint, API key, model, and default voice. **Test TTS** sends a short sample to the saved provider and plays the returned audio. Speech transcription continues to use its own settings.
+Open **Settings → Experimental → SiliconFlow speech synthesis** to configure the CosyVoice2 model. Enter your SiliconFlow API key and use its default base URL or a compatible HTTP(S) speech endpoint. Choose a default voice and click **Test TTS** to hear a short sample. Speech transcription uses its own settings.
 
 ## Microphone streaming
 

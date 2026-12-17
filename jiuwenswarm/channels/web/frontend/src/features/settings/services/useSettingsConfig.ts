@@ -48,6 +48,7 @@ export function useSettingsConfig() {
         visible.kv_cache_affinity_enabled = String(affinity?.enabled ?? false);
         delete visible.moa_jev_api_key;
         delete visible.moa_jev_api_key_clear;
+        delete visible.tts_api_key;
         // A reconnect read that began before a save must not overwrite the confirmed write.
         for (const [key, update] of confirmedUpdates.current) {
           if (update.revision > revisionAtLoad) visible[key] = update.value;
@@ -125,7 +126,10 @@ export function useSettingsConfig() {
         onRecommendationEnabledChange?.(parseConfigBoolean(payload.config.prompt_suggestion_enabled));
       }
       // Do not retain write-only credentials or one-shot clear actions in settings state.
-      const { moa_jev_api_key: newJevKey, moa_jev_api_key_clear: clearJevKey, ...visibleUpdates } = payload.config;
+      const {
+        moa_jev_api_key: newJevKey, moa_jev_api_key_clear: clearJevKey, tts_api_key: newTtsKey, ...visibleUpdates
+      } = payload.config;
+      if (newTtsKey !== undefined) visibleUpdates.tts_key_configured = String(Boolean(newTtsKey));
       if (newJevKey) visibleUpdates.moa_jev_api_key_configured = 'true';
       if (clearJevKey === 'true') {
         visibleUpdates.moa_jev_api_key_configured = 'false';

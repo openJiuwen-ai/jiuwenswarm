@@ -1,11 +1,10 @@
-"""Packaged, model-compatible voice catalogs for speech synthesis."""
+"""Packaged, model-compatible voices for speech synthesis."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cache
 from importlib.resources import files
-from pathlib import Path
-from threading import Lock
 
 import yaml
 
@@ -104,21 +103,7 @@ def _load_voice_catalog(resource) -> VoiceCatalog:
     )
 
 
-def load_qwen_voice_catalog(path: Path | None = None) -> VoiceCatalog:
-    return load_tts_voice_catalog("qwen_omni") if path is None else _load_voice_catalog(path)
-
-
-_packaged_voice_catalogs: dict[str, VoiceCatalog] = {}
-_packaged_voice_catalog_lock = Lock()
-
-
-def load_tts_voice_catalog(provider: str) -> VoiceCatalog:
-    """Return the process-wide immutable catalog for a packaged TTS provider."""
-    if provider not in {"cosyvoice", "qwen_omni"}:
-        raise ValueError(f"Unsupported TTS provider: {provider}")
-    with _packaged_voice_catalog_lock:
-        catalog = _packaged_voice_catalogs.get(provider)
-        if catalog is None:
-            catalog = _load_voice_catalog(files("jiuwenswarm").joinpath(f"resources/voices/{provider}.yaml"))
-            _packaged_voice_catalogs[provider] = catalog
-        return catalog
+@cache
+def load_tts_voice_catalog() -> VoiceCatalog:
+    """Return the packaged CosyVoice2 voices for SiliconFlow."""
+    return _load_voice_catalog(files("jiuwenswarm").joinpath("resources/voices/cosyvoice.yaml"))

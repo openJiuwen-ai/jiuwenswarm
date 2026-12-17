@@ -225,7 +225,7 @@ ASR_ENV_KEYS = {
     "ASR_MODEL_NAME",
 }
 TTS_ENV_KEYS = {
-    "TTS_API_BASE", "TTS_API_KEY", "TTS_MODEL_NAME", "TTS_VOICE", "TTS_PROVIDER",
+    "TTS_API_BASE", "TTS_API_KEY", "TTS_MODEL_NAME", "TTS_VOICE",
 }
 
 
@@ -410,7 +410,6 @@ CONFIG_SET_ENV_MAP = {
     "tts_api_key": "TTS_API_KEY",
     "tts_model": "TTS_MODEL_NAME",
     "tts_voice": "TTS_VOICE",
-    "tts_provider": "TTS_PROVIDER",
     # agents
     "skills": "SKILLS",
     "max_iterations": "MAX_ITERATIONS",
@@ -1692,7 +1691,7 @@ def apply_config_payload(
                     f"{param_key} must be a positive integer or a value such as 256K or 1M"
                 )
             val = str(parsed_context_window)
-        is_model_provider = param_key.endswith("_provider") and param_key != "tts_provider"
+        is_model_provider = param_key.endswith("_provider")
         if is_model_provider and val and val not in available_model_providers:
             raise ConfigPanelBadRequest(f"Model provider must in: {available_model_providers} ")
         if val is None:
@@ -2072,10 +2071,11 @@ async def config_get_handler(
     params: Any,
     session_id: Any,
 ) -> None:
-    """返回 CONFIG_SET_ENV_MAP 里所有键对应的环境变量当前值（Web 契约）。"""
+    """Return current panel settings while keeping the TTS credential write-only."""
     payload = {
         param_key: os.getenv(env_key) or ""
         for param_key, env_key in CONFIG_SET_ENV_MAP.items()
+        if param_key != "tts_api_key"
     }
     payload.update(tts_panel_defaults())
     payload["app_version"] = get_runtime_version()

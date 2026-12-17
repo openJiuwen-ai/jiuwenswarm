@@ -1223,7 +1223,6 @@ test('every visible Settings control maps to an exact persistence field or RPC',
       'tts_api_base',
       'tts_api_key',
       'tts_model',
-      'tts_provider',
       'tts_voice',
     ].sort(),
   );
@@ -1275,7 +1274,6 @@ test('every visible Settings control maps to an exact persistence field or RPC',
     'tts_api_base',
     'tts_api_key',
     'tts_model',
-    'tts_provider',
     'tts_voice',
   ]);
 

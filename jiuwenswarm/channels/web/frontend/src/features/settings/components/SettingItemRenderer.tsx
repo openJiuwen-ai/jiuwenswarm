@@ -2,7 +2,7 @@ import { useCallback, useContext, useEffect, useId, useState, useSyncExternalSto
 import { useTranslation } from 'react-i18next';
 import { Button, FieldError, Input, Select, Switch, toast, type SelectOption } from '../../../components/ui';
 import { useAdaptiveTooltip } from '../../../hooks/useAdaptiveTooltip';
-import type { SettingItemDefinition, SettingValue } from '../registry/types';
+import type { SettingItemDefinition } from '../registry/types';
 import { parseConfigBoolean } from '../services/settingsContract';
 import { useSettingsServices } from '../services/SettingsServicesProvider';
 import { formatSettingsSaveError, InlineSaveFeedbackContext } from '../services/settingsSaveFeedback';
@@ -69,7 +69,7 @@ function InlineSettingInput({
   };
   const save = async () => {
     setError('');
-    await source.save({ [item.key]: draft.trim() }, item.id);
+    await source.save({ [item.key]: draft.trim() }, item.id, { optimistic: item.optimistic });
     setEditing(false);
   };
 
@@ -137,7 +137,6 @@ function SimpleSettingItem({
   const source = useSettingsSource();
   const [editingSubItems, setEditingSubItems] = useState<ReadonlySet<string>>(() => new Set());
   const [configuring, setConfiguring] = useState(false);
-  const [pendingSelection, setPendingSelection] = useState<SettingValue | null>(null);
   const reportSubItemEditing = useCallback<EditingChange>((id, editing) => {
     setEditingSubItems((current) => {
       if (editing === current.has(id)) return current;
@@ -148,11 +147,11 @@ function SimpleSettingItem({
     });
   }, []);
   useEffect(() => {
-    if (item.component !== 'switch' && item.component !== 'select') return undefined;
-    const editing = item.component === 'switch' ? editingSubItems.size > 0 : pendingSelection !== null;
+    if (item.component !== 'switch') return undefined;
+    const editing = editingSubItems.size > 0;
     onEditingChange?.(item.id, editing);
     return () => onEditingChange?.(item.id, false);
-  }, [editingSubItems.size, item.component, item.id, onEditingChange, pendingSelection]);
+  }, [editingSubItems.size, item.component, item.id, onEditingChange]);
 
   const saving = source.savingKeys.has(item.key);
   const controlDisabled = disabled || !isConnected || (saving && !(item.component === 'select' && item.interactiveWhileSaving));
@@ -261,7 +260,7 @@ function SimpleSettingItem({
         title={entries[selectedIndex]?.label}
         allowReselect={item.allowReselect}
         value={String(selectedIndex)}
-        disabled={controlDisabled || pendingSelection !== null || (entries.length === 0 && !item.configure)}
+        disabled={controlDisabled || (entries.length === 0 && !item.configure)}
         options={options}
         onChange={(index) => {
           if (index === 'configure') {
@@ -270,10 +269,11 @@ function SimpleSettingItem({
           }
           const option = entries[Number(index)];
           if (!option || (!item.allowReselect && Object.is(option.value, source.values[item.key]))) return;
-          if (item.configureSelection) setPendingSelection(option.value);
-          else {
+          try {
             const updates = item.buildUpdates?.(option.value, source.values) ?? { [item.key]: option.value };
             void source.save(updates, item.id).catch(() => undefined);
+          } catch {
+            toast.open({ content: t('settingsPanel.feedback.saveFailed'), variant: 'error' });
           }
         }}
         data-testid="settings-select"
@@ -284,7 +284,6 @@ function SimpleSettingItem({
     control = <InlineSettingInput item={item} disabled={disabled || !isConnected} onEditingChange={onEditingChange} />;
   }
 
-  const Configuration = item.component === 'select' ? item.configureSelection : undefined;
   return (
     <>
       <SettingRow
@@ -309,16 +308,6 @@ function SimpleSettingItem({
       </SettingRow>
       {item.component === 'select' && configuring && item.configure ? (
         <item.configure onClose={() => setConfiguring(false)} />
-      ) : null}
-      {Configuration && pendingSelection !== null ? (
-        <Configuration
-          value={pendingSelection}
-          onSave={async (updates) => {
-            await source.save(updates, item.id, { optimistic: false });
-            setPendingSelection(null);
-          }}
-          onClose={() => setPendingSelection(null)}
-        />
       ) : null}
     </>
   );

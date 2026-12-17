@@ -1677,7 +1677,7 @@
       "toolOptimize": "Tool retrieval optimization",
       "designMode": "Design Mode",
       "computerControl": "Computer control",
-      "tts": "Speech synthesis"
+      "tts": "SiliconFlow speech synthesis"
     },
     "taskAsr": {
       "dialogTitle": "Configure speech transcription model",
@@ -2130,13 +2130,9 @@
         "description": "The JEV service credential.",
         "placeholder": "Enter API Key"
       },
-      "tts_provider": {
-        "title": "TTS provider",
-        "description": "Providers use the same URL, key, model and voice settings. Switching replaces these values."
-      },
       "tts_api_base": {
         "title": "TTS API URL",
-        "description": "CosyVoice: HTTP(S) base URL or /audio/speech endpoint. Qwen: Realtime WebSocket URL.",
+        "description": "The SiliconFlow HTTP(S) base URL or a compatible /audio/speech endpoint.",
         "placeholder": "https://api.siliconflow.cn/v1"
       },
       "tts_api_key": {
@@ -2176,15 +2172,12 @@
     },
     "tts": {
       "testTitle": "Test speech synthesis",
-      "testDescription": "Send “this is working” to the saved TTS provider, model, and voice, then play the response.",
+      "testDescription": "Ask SiliconFlow to synthesize “this is working” with CosyVoice2, then play the response.",
       "testButton": "Test TTS",
       "testing": "Testing…",
       "testSuccess": "TTS responded and audio playback started.",
       "testFailed": "TTS test failed: no audio was returned.",
-      "playbackFailed": "TTS responded, but audio playback failed. Check your browser audio permissions and try again.",
-      "switchTitle": "Configure the selected TTS provider",
-      "cosyvoice": "CosyVoice2",
-      "qwen": "Qwen Omni"
+      "playbackFailed": "TTS responded, but audio playback failed. Check your browser audio permissions and try again."
     }
   },
   "trajectory": {

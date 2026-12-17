@@ -36,11 +36,6 @@ type SettingItemBase = {
 export type SettingSelectOption = {
   value: SettingValue;
 } & ({ labelKey: I18nKey; label?: never } | { label: string; labelKey?: never });
-export type SettingSelectConfigurationProps = {
-  value: SettingValue;
-  onSave: (updates: Record<string, SettingValue>) => Promise<void>;
-  onClose: () => void;
-};
 export type SettingSubItems = {
   show: 'always' | 'when-parent-checked';
   disabled: 'never' | 'when-parent-unchecked';
@@ -80,7 +75,6 @@ export type SettingItemDefinition =
       interactiveWhileSaving?: boolean;
       configure?: ComponentType<{ onClose: () => void }>;
       buildUpdates?: (value: SettingValue, values: Readonly<Record<string, unknown>>) => Record<string, SettingValue>;
-      configureSelection?: ComponentType<SettingSelectConfigurationProps>;
     })
   | (SettingItemBase & {
       component: 'input';
@@ -89,6 +83,7 @@ export type SettingItemDefinition =
       inputType?: 'text' | 'password';
       inputMode?: 'text' | 'numeric';
       required?: boolean;
+      optimistic?: boolean;
     })
   | (SettingItemBase & {
       component: 'custom';
