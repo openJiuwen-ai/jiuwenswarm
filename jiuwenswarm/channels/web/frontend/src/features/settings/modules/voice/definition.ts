@@ -18,6 +18,21 @@ export const voiceModule: SettingsModuleDefinition = {
       ],
     },
     {
+      id: 'tts',
+      titleKey: 'settingsPanel.voice.speechSynthesis',
+      items: [
+        { id: 'tts-api-base', component: 'input', key: 'tts_api_base' },
+        {
+          id: 'tts-api-key',
+          component: 'input',
+          key: 'tts_api_key',
+          inputType: 'password',
+        },
+        { id: 'tts-model', component: 'input', key: 'tts_model' },
+        { id: 'tts-voice', component: 'input', key: 'tts_voice' },
+      ],
+    },
+    {
       id: 'asr',
       titleKey: 'settingsPanel.experimental.taskAsr',
       items: [{ id: 'task-asr-enabled', component: 'custom', render: TaskAsrSetting }],

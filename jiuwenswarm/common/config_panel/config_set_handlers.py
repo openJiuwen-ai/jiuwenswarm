@@ -220,6 +220,12 @@ ASR_ENV_KEYS = {
     "ASR_API_KEY",
     "ASR_MODEL_NAME",
 }
+TTS_ENV_KEYS = {
+    "TTS_API_BASE",
+    "TTS_API_KEY",
+    "TTS_MODEL_NAME",
+    "TTS_VOICE",
+}
 
 
 @dataclass(frozen=True)
@@ -243,7 +249,7 @@ class ConfigChangeSet:
             scopes.add("model")
         if MULTIMODAL_RELOAD_ENV_KEYS & set(self.env_updates):
             scopes.add("multimodal")
-        if ASR_ENV_KEYS & set(self.env_updates):
+        if (ASR_ENV_KEYS | TTS_ENV_KEYS) & set(self.env_updates):
             scopes.add("web_ui")
         if SEARCH_RELOAD_ENV_KEYS & set(self.env_updates):
             scopes.add("search")
@@ -398,6 +404,10 @@ CONFIG_SET_ENV_MAP = {
     "asr_api_base": "ASR_API_BASE",
     "asr_api_key": "ASR_API_KEY",
     "asr_model": "ASR_MODEL_NAME",
+    "tts_api_base": "TTS_API_BASE",
+    "tts_api_key": "TTS_API_KEY",
+    "tts_model": "TTS_MODEL_NAME",
+    "tts_voice": "TTS_VOICE",
     # agents
     "skills": "SKILLS",
     "max_iterations": "MAX_ITERATIONS",

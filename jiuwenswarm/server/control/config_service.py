@@ -160,6 +160,10 @@ _CONFIG_SET_ENV_MAP = {
     "asr_api_base": "ASR_API_BASE",
     "asr_api_key": "ASR_API_KEY",
     "asr_model": "ASR_MODEL_NAME",
+    "tts_api_base": "TTS_API_BASE",
+    "tts_api_key": "TTS_API_KEY",
+    "tts_model": "TTS_MODEL_NAME",
+    "tts_voice": "TTS_VOICE",
     "vision_api_base": "VISION_API_BASE",
     "vision_api_key": "VISION_API_KEY",
     "vision_model": "VISION_MODEL_NAME",
@@ -549,6 +553,20 @@ def get_panel() -> dict[str, Any]:
                 payload["asr_credential_error"] = "ASR credential decryption failed at AgentServer"
             else:
                 payload["asr_api_key_decrypted"] = True
+
+    tts_key = payload.get("tts_api_key")
+    if tts_key:
+        from jiuwenswarm.common.security.base_crypto import get_crypto_provider
+
+        crypto = get_crypto_provider()
+        if crypto is not None:
+            try:
+                payload["tts_api_key"] = str(crypto.decrypt(tts_key))
+            except Exception:
+                payload["tts_api_key"] = ""
+                payload["tts_credential_error"] = "TTS credential decryption failed at AgentServer"
+            else:
+                payload["tts_api_key_decrypted"] = True
 
     payload["app_version"] = get_runtime_version()
     runtime_platform = (

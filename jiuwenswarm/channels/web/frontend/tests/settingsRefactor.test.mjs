@@ -1261,6 +1261,10 @@ test('every visible Settings control maps to an exact persistence field or RPC',
     'team_task_verification_enabled',
     'trajectory_ui_diagnosis_enabled',
     'trajectory_ui_enabled',
+    'tts_api_base',
+    'tts_api_key',
+    'tts_model',
+    'tts_voice',
   ]);
 
   assert.deepEqual([...contractByCategory('memory')], ['memory_portal_enabled']);
