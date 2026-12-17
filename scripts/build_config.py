@@ -12,7 +12,9 @@ import json
 import logging
 import os
 import re
+import runpy
 import shlex
+import shutil
 import sys
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
@@ -26,7 +28,32 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 RUNTIME_CONFIG_PATH = Path("jiuwenswarm/common/_build_config.py")
 
 
-def write_build_metadata(path: Path, version: str) -> None:
+def _stage_builtin_plugins(source: Path, target: Path) -> dict[str, str]:
+    """Refresh only the build's plugin directory, including deletions since the last build."""
+    if not source.is_dir():
+        raise ValueError(f"missing built-in plugin source: {source}")
+    helpers = runpy.run_path(str(PROJECT_ROOT / "jiuwenswarm" / "extensions_v2" / "builtin_sources.py"))
+    helpers["check_source"](source)
+    source = source.resolve()
+    target = target.parent.resolve() / target.name
+    if target.resolve() != target or source.is_relative_to(target) or target.is_relative_to(source):
+        raise ValueError("built-in plugin build paths overlap or are redirected")
+    if target.exists():
+        shutil.rmtree(target)
+    target.mkdir(parents=True)
+    digests = {}
+    for path in sorted(source.iterdir()):
+        helpers["check_source"](path)
+        output = target / path.name
+        if helpers["is_source_dir"](path):
+            helpers["copy_source"](path, output)
+            digests[path.name] = helpers["directory_digest"](output)
+        elif path.is_file() and (path.suffix.lower() == ".zip" or path.name == "README.md"):
+            shutil.copy2(path, output)
+    return digests
+
+
+def write_build_metadata(path: Path, version: str, *, builtin_dir: Path | None = None) -> None:
     """Stamp an artifact once, using the release calendar date in UTC+08:00.
 
     SOURCE_DATE_EPOCH allows reproducible builds. Never write this file into
@@ -36,7 +63,10 @@ def write_build_metadata(path: Path, version: str) -> None:
     built_at = datetime.fromtimestamp(int(epoch), timezone.utc) if epoch else datetime.now(timezone.utc)
     build_date = built_at.astimezone(timezone(timedelta(hours=8))).date().isoformat()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"version": version, "build_date": build_date}) + "\n", encoding="utf-8")
+    metadata: dict[str, object] = {"version": version, "build_date": build_date}
+    if builtin_dir is not None:
+        metadata["builtin_extensions"] = _stage_builtin_plugins(builtin_dir, path.parent / "builtin_extension_pks")
+    path.write_text(json.dumps(metadata) + "\n", encoding="utf-8")
 
 
 def _emit(message: str, stream: TextIO) -> None:
@@ -267,6 +297,10 @@ def _parse_args() -> argparse.Namespace:
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--sync", action="store_true", help="Synchronize tracked consumers before building.")
     action.add_argument("--check", action="store_true", help="Fail when a tracked consumer is out of date.")
+    action.add_argument(
+        "--stage-harmony-resources", type=Path, metavar="PACKAGE_DIR",
+        help="Refresh built-in plugins and build metadata in the HarmonyOS staging package.",
+    )
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--version", action="store_true", help="Print only the canonical version.")
     output.add_argument("--name", action="store_true", help="Print only the canonical distribution name.")
@@ -293,6 +327,15 @@ def main() -> None:
                 )
 
         config = load_build_config(project_root)
+        if args.stage_harmony_resources is not None:
+            package = args.stage_harmony_resources.resolve()
+            if package.name != "jiuwenswarm" or not (package / "resources").is_dir():
+                raise BuildConfigError("expected a staged JiuwenSwarm package with resources")
+            write_build_metadata(
+                package / "resources" / "build-metadata.json", config.version,
+                builtin_dir=project_root / "jiuwenswarm" / "resources" / "builtin_extension_pks",
+            )
+            return
     except (BuildConfigError, OSError) as exc:
         raise SystemExit(f"build config error: {exc}") from exc
 

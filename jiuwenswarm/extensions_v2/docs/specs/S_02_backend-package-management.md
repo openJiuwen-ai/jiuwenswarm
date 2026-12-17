@@ -5,7 +5,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 类型 / 编号 | spec / S_02 |
-| 最近修订 | 2026-12-14 |
+| 最近修订 | 2026-12-16 |
 | 所属模块 | `extensions_v2/management/adapter.py` |
 | 特性依据 | [F_09](../features/F_09_backend-management-requests.md)、[F_10](../features/F_10_management-failure-recovery.md)、[F_35](../features/F_35_system-plugin-recovery.md) |
 
@@ -50,8 +50,7 @@ Plan 或修改安装目录的参数。
 
 `install`（路径和包 ID 两种形式）及 `import` 接受可选 `locale: "zh" | "en"`，默认中文。任一宿主的共享 `startup_pending` 为 true 时，拒绝实际安装，返回“请先处理启动时发现的插件冲突。”或对应英文，不附 `code`。参数校验后即拒绝，不下载、不改安装记录、不添加候选；上传信息预览 `inspect=true` 不执行安装。管理器和暂存提交继续复核共享状态。启动扫描不使用旧暂存候选满足依赖，处理选择也不修改同 ID 的旧候选；两域启动完成后，候选独立重新检测再恢复。启动失败或中断保留状态；普通运行期安装冲突不阻止新的合法安装。完整顺序见[冲突检测设计](../designs/system-plugin-conflict-detection.md#22-启动与新安装的先后顺序)。Web 命令收到 `pending_conflict` 时提示先在弹窗处理，不将空安装报告解释为安装失败。
 
-选择已安装版本时，直接重新启用该版本目录，不重新导入文件。AgentServer 后端插件的启停操作会改写 `manifest.json.enable`，
-不会因此拒绝切回旧版本。安装记录保留原内容摘要；从外部导入相同 ID、相同版本但内容不同的系统插件时，仍拒绝安装。
+选择已安装版本时，直接重新启用该版本目录，不重新导入文件。已迁移的工作区只更新安装记录中的开关，不改写 `manifest.json`。安装记录保留原内容摘要；从外部导入相同 ID、相同版本但内容不同的系统插件时，仍拒绝安装。
 切换时保留目标版本的来源和市场资源 ID。
 AgentServer 域插件在禁用或卸载时仍有在途调用，管理器会返回 FAILED Report，`error.code` 为
 `EXTENSION_PACKAGE_BUSY`，包状态不变、可重试；界面按该 code 展示运行中任务的提示，不直接显示 Core 的英文模板。
@@ -63,7 +62,7 @@ AgentServer 域插件在禁用或卸载时仍有在途调用，管理器会返�
 WebUI 域发布 `webui/current.json` 和各次发布的 `index.json`。资源 URL 沿用发布编号、包 ID、版本和
 `assets/` 相对路径。版本语义由 Core 校验，浏览器保留包和依赖的版本原文，只检查版本能否作为单个非隐藏路径段。
 Web 服务在发布锁内核对请求索引与当前已提交索引的包版本、激活代次、资源路径和摘要，
-再按 `extensions.install_dir` 读取安装副本中对应的文件。只有摘要一致的字节才可返回，资源响应要求回源。
+再从本次选中的普通或内置安装目录读取对应文件。同 ID 的普通副本不能代替内置资源。只有摘要一致的字节才可返回，资源响应要求回源。
 当前仍启用且代次相同的包可继续使用旧索引中的资源 URL。停用、换版或卸载后，失效代次的资源 URL 返回 404。
 发布目录保留历史索引与已有文件，HTTP 资源读取统一使用受管安装副本。
 
@@ -208,19 +207,33 @@ WebUI 独立包的 `enabled` 和 `active` 来自 V2 安装记录。
 本机直连校验回环连接及实际服务端口。写操作还须与恢复入口同源，并使用 `application/json`。
 Web 服务故障时，持有启动器登记的本机恢复地址的管理员可直连仍在运行的子进程。
 
-还原只更新当前仍在受管安装目录内、且 `package_type: extension` 的 manifest：记录中存在的包版本按记录写入 `enable`，记录中
-不存在但当前仍安装的包写入 `false`。已经删除的安装目录不会重新下载或恢复。还原本身会追加一条 `restore` 记录。
+还原时只处理仍在安装目录中的普通系统插件，跳过与内置 ID 冲突的副本。已迁移的工作区只更新安装记录中的选择。不会重新下载已删除的插件，也无法撤销插件已执行的外部操作。每次还原追加一条 `restore` 记录。
 
-还原不回滚插件已经执行过的外部副作用。恢复进程不导入插件模块，只读写受管 `manifest.json`，并且只监听
-`127.0.0.1`。恢复完成后会写入一次性重启请求；父启动器消费请求后自动重启 AgentServer 和 Gateway，使新的
-插件状态生效，正在处理的任务会中断。
+恢复进程不导入插件模块，只监听 `127.0.0.1`。恢复后写入一次性重启请求。父启动器重启 AgentServer 和 Gateway，正在处理的任务会中断。
 
 ### 2.2 安装来源与版本
 
-安装来源记录在安装目录同级的 `extension/system_plugin_install_state.json`（默认 `~/.jiuwenswarm/extension/`），
-与安装目录分离存放，不写入包内。
-每条记录包含 `package_id`、`version`、`origin`（`hub` / `user` / `preset`）、`asset_id`、`install_path`、
-`active`、`enabled`；Gateway 与 AgentServer 共用同一文件。
+**持久化数据优先复用已有文件，同一项数据只在一处维护。** 确需新增文件时，说明现有文件为什么不适合、谁负责读写，以及旧用户怎样升级。
+
+| 文件 | 用途 |
+| --- | --- |
+| 安装目录同级的 `extension/system_plugin_install_state.json` | 安装来源、普通插件开关和版本、待处理冲突、本次选中的内置插件及冲突原因 |
+| `extension_install_report.yaml` | 后端进程实际加载的插件和依赖状态 |
+| `system_plugin_recovery.json` | 最近 50 条恢复记录 |
+
+完整启动时先核对普通目录中的解压副本。首次升级将 `system_plugin_last_active.json` 和 `extension_install_report-conflicts.json` 中仍有效的选择及待办操作合并到安装记录，读回确认后才移除成功迁移的旧文件。后端旧开关优先取清单，WebUI 优先取安装记录。
+
+旧版的版本选择文件和冲突文件分别处理。JSON 无法解析或顶层不是对象时，记录警告，保留原文件，继续迁移另一份。主安装记录 `system_plugin_install_state.json` 无法解析时停止迁移，不覆盖原文件。迁移后，首次安装或发现的普通插件默认开启。加载失败不等于用户关闭。
+
+每个普通插件记录 `package_id`、`version`、`origin`（`hub` / `user` / `preset`）、`asset_id`、`install_path`、`active` 和 `enabled`。各服务通过 Core 的 `InstallState.update` 更新同一份记录。
+
+自带目录 `resources/builtin_extension_pks/` 只读取一级插件目录和 ZIP。一级插件目录的根清单是 `manifest.json`。额外目录 `EXTENSION_BUILTIN_DIR` 只读取顶层 ZIP。普通插件的页面和命令安装接口保持 ZIP 限制。
+
+开发环境按相对路径和文件内容计算目录摘要。正式构建时将摘要按子目录名记入 `resources/build-metadata.json` 的 `builtin_extensions`，启动时缺失或格式无效则现场计算。ZIP 仍按条目路径、大小和 CRC 计算摘要。来源摘要相同且安装副本的文件信息匹配时，直接复用本次检查结果。其余情况从交付目录复制或从 ZIP 解压，更新安装记录中的 `source_digest`。
+
+按外层包 ID 排除自带插件后，检查所有包和成员 ID。内置插件固定开启，不出现在管理查询中。重复 ID 会阻止页面操作，服务仍可启动。用户已有的同 ID 普通副本可单独卸载。安装和配置示例见[内置系统插件](../../../../docs/zh/extension/内置系统插件.md)。
+
+Python Web 启动时先调用 `await prepare_packages()`，再将返回的安装记录交给 `await publish_webui_packages(data)`，独立发布 WebUI 清单。关闭的普通插件、与内置 ID 冲突的副本不能进入清单。两个后端各自加载本域插件，后端之间的依赖以运行报告为准。
 
 目录卡片与详情页字段：
 

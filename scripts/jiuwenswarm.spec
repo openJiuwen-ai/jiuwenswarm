@@ -59,6 +59,7 @@ if not runtime_config_path.is_file() or runtime_config_path.read_text(encoding="
 DATA_FILE_PATTERNS = ["**/*.yaml", "**/*.yml", "**/*.json", "**/*.md"]
 EXTENSION_DATA_FILE_PATTERNS = ["**/*.py", *DATA_FILE_PATTERNS]
 EXCLUDED_RESOURCE_DIRS = (
+    "builtin_extension_pks",  # Staged together with the build digests below.
     os.path.join("agent", "workspace", "skills", "project-maintainer"),
 )
 OPENJIUWEN_DATA_EXCLUDES = [
@@ -186,8 +187,12 @@ _identity_helper = runpy.run_path(os.path.join(project_root, "jiuwenswarm", "com
 _identity_helper["write_build_identity"](_identity_file, Path(project_root))
 datas.append((str(_identity_file), "jiuwenswarm"))
 _build_metadata_file = Path(_identity_directory.name, "build-metadata.json")
-build_config_module["write_build_metadata"](_build_metadata_file, build_config.version)
+build_config_module["write_build_metadata"](
+    _build_metadata_file, build_config.version,
+    builtin_dir=Path(project_root, "jiuwenswarm", "resources", "builtin_extension_pks"),
+)
 datas.append((str(_build_metadata_file), "jiuwenswarm/resources"))
+datas.append((str(_build_metadata_file.parent / "builtin_extension_pks"), "jiuwenswarm/resources/builtin_extension_pks"))
 _playwright_mcp_resource_dir = os.path.join(
     project_root,
     "jiuwenswarm",

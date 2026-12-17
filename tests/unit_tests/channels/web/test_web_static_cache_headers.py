@@ -83,7 +83,9 @@ def test_webui_release_checks_package_resources_on_each_request(static_server, t
     workspace = tmp_path / "workspace"
     monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(workspace))
     monkeypatch.setattr(paths, "_workspace_base_dir", None)
-    monkeypatch.setattr(config, "get_config", lambda: {"extensions": {"install_dir": "custom/versions"}})
+    monkeypatch.setattr(
+        config, "get_config_without_symphony", lambda: {"extensions": {"install_dir": "custom/versions"}},
+    )
     monkeypatch.setenv("EXTENSION_INSTALL_DIR", str(tmp_path / "unused"))
     install_dir = resolve_install_dir()
     assert install_dir == (workspace / "custom/versions").resolve()
