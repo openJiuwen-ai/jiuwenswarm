@@ -53,6 +53,33 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _env_bool(name: str, default: bool) -> bool:
+    """读布尔 env；未设/非法回落 default。
+
+    必须写 YAML 原生布尔：消费端用 ``bool(cfg.get("enabled", False))`` 判开关，
+    对非空字符串恒为 True——若走 ``${VAR:-default}`` 字符串占位符，展开出的
+    "false" 也会被判成开启，开关将永远关不掉。
+    容忍部署侧把值写成带引号的形式（如 ``="true"``，引号会成为值的一部分）。
+    """
+    raw = os.getenv(name, "").strip().strip("\"'").lower()
+    if not raw:
+        return default
+    if raw in ("true", "1", "yes", "on"):
+        return True
+    if raw in ("false", "0", "no", "off"):
+        return False
+    logger.warning("env %s=%r 非布尔，回落默认 %s", name, raw, default)
+    return default
+
+
+def _env_str(name: str, default: str) -> str:
+    """读字符串 env；未设或空白回落 default；剥掉部署侧误带的成对引号。"""
+    raw = os.getenv(name, "").strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ("\"", "'"):
+        raw = raw[1:-1].strip()
+    return raw or default
+
+
 def inject_feishu_bots(data) -> None:
     """原 gen_gateway_config_file 的 FEISHU_BOTS 注入，改由 env 驱动。"""
     data["channels"]["feishu"] = {}
@@ -123,6 +150,29 @@ def main() -> int:
         setpath(data, "sandbox.url", "${JIUWENBOX_URL:-http://127.0.0.1:8321}")
         setpath(data, "sandbox.type", "jiuwenbox")
     setpath(data, "channels.ssh.host_key_path", "${JIUWENSWARM_CONFIG_DIR:-}/ssh_host_key")
+
+    # ---- agent_observability / team_observability: env 驱动（企业版观测开关）----
+    # 直读 env 写 YAML 原生类型，不走 "${VAR:-default}" 字符串占位符：
+    # ① resolve_env_vars 是 YAML 解析后的字符串替换，enabled 展开成 "false"/"true"
+    #   字符串后，消费端 bool(cfg.get("enabled", False)) 对非空字符串恒为 True；
+    # ② ${} 的 env 查找链在任务 overlay 绑定期 miss 即回落默认（get_local_config
+    #   的 seal 语义），部署注入的进程 env 会被静默丢弃；
+    # ③ 未设变量时回落下方默认值（与上游出厂模板语义一致：agent=false、team=true、
+    #   exporter=file、endpoint=localhost），脱离 Workswarm K8s 形态时无感兜底。
+    # 注意：模板 config.yaml 该两段若新增 ${} 占位键，必须在此一一 setpath 覆盖，
+    # 否则会以字符串形式漏进企业版产物、由运行时 resolve_env_vars 按默认值展开。
+    setpath(data, "agent_observability.enabled", _env_bool("AGENT_OBSERVABILITY_ENABLED", False))
+    setpath(data, "agent_observability.exporter", _env_str("AGENT_OBSERVABILITY_EXPORTER", "file"))
+    setpath(data, "agent_observability.endpoint", _env_str("AGENT_OBSERVABILITY_ENDPOINT", "http://localhost:4317"))
+    setpath(data, "agent_observability.service_name", _env_str("AGENT_OBSERVABILITY_SERVICE_NAME", "jiuwenswarm-agent"))
+    setpath(data, "agent_observability.langfuse_public_key", _env_str("LANGFUSE_PUBLIC_KEY", ""))
+    setpath(data, "agent_observability.langfuse_secret_key", _env_str("LANGFUSE_SECRET_KEY", ""))
+    setpath(data, "team_observability.enabled", _env_bool("TEAM_OBSERVABILITY_ENABLED", True))
+    setpath(data, "team_observability.exporter", _env_str("TEAM_OBSERVABILITY_EXPORTER", "file"))
+    setpath(data, "team_observability.endpoint", _env_str("TEAM_OBSERVABILITY_ENDPOINT", "http://localhost:4317"))
+    setpath(data, "team_observability.service_name", _env_str("TEAM_OBSERVABILITY_SERVICE_NAME", "jiuwenswarm"))
+    setpath(data, "team_observability.langfuse_public_key", _env_str("LANGFUSE_PUBLIC_KEY", ""))
+    setpath(data, "team_observability.langfuse_secret_key", _env_str("LANGFUSE_SECRET_KEY", ""))
 
     inject_feishu_bots(data)
 
