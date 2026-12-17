@@ -172,19 +172,24 @@ async def test_team_branch_binds_heartbeat_service_without_changing_stream_contr
 
 
 @pytest.mark.anyio
-async def test_team_setup_failure_does_not_leak_heartbeat_service() -> None:
+async def test_team_setup_failure_does_not_leak_heartbeat_service(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     inherited_service = object()
     request_service = object()
     adapter = _make_adapter()
     adapter._heartbeat_service = request_service
 
-    def _raise_runtime_state_error(**_kwargs: Any) -> None:
-        raise RuntimeError("runtime state setup failed")
+    # runtime_state 落盘已改为后台调度，失败不再内联传播；
+    # 失败注入点移到心跳绑定之后的 team 流入口，验证绑定不泄漏。
+    async def _raise_team_setup_error(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("team setup failed")
+        yield  # pragma: no cover - makes this an async generator
 
-    adapter._write_runtime_state = _raise_runtime_state_error
+    monkeypatch.setattr(team_helpers, "process_team_message_stream", _raise_team_setup_error)
     inherited_token = team_helpers.bind_team_heartbeat_service(inherited_service)
     try:
-        with pytest.raises(RuntimeError, match="runtime state setup failed"):
+        with pytest.raises(RuntimeError, match="team setup failed"):
             await _drain(adapter, _team_request())
         assert team_helpers._TEAM_HEARTBEAT_SERVICE.get() is inherited_service
     finally:

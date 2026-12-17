@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 import asyncio
 import copy
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -21095,7 +21096,9 @@ class JiuWenSwarmDeepAdapter:
                     authorization_context.is_interactive_web
                 )
                 self._runtime_prompt_rail.set_request_metadata(request.metadata)
-            self._write_runtime_state(
+            # Offload git/subprocess + file write like the configure path so
+            # streaming turns do not stall the Worker event loop (/health).
+            self._schedule_runtime_state_write(
                 mode=mode,
                 language=resolved_language,
                 channel=resolved_channel,
@@ -24147,6 +24150,8 @@ class JiuWenSwarmDeepAdapter:
         )
 
         messages = self._get_recent_messages(session_id, window=RECENT_MESSAGE_WINDOW)
+        if inspect.isawaitable(messages):
+            messages = await messages
         if not messages:
             return {"status": "no_turn"}
 
@@ -24164,7 +24169,7 @@ class JiuWenSwarmDeepAdapter:
 
         return {"status": "ok", "summary": summary_text.strip()}
 
-    def _get_recent_messages(self, session_id: str, window: int = 30) -> list[Any]:
+    async def _get_recent_messages(self, session_id: str, window: int = 30) -> list[Any]:
         """从当前 agent 对话上下文中提取最近N条消息。
 
         查找顺序：
@@ -24172,7 +24177,7 @@ class JiuWenSwarmDeepAdapter:
         2. 父 adapter 查找 session-scoped child adapter 的 context_engine
            （解决 /btw 等侧查询在 parent adapter 上执行时，会话上下文在 child adapter
            中而 parent 的 context_engine 未加载该 session 的问题）
-        3. 回退到从磁盘读取兼容格式的 history 文件
+        3. 回退到从磁盘读取兼容格式的 history 文件（``asyncio.to_thread``）
         """
         # --- 快速路径：当前 adapter 的 context_engine 已加载 ---
         if self._instance is not None and self._instance.react_agent is not None:
@@ -24216,13 +24221,13 @@ class JiuWenSwarmDeepAdapter:
                                 exc,
                             )
 
-        # --- 回退路径：从磁盘读取兼容格式 history ---
+        # --- 回退路径：从磁盘读取兼容格式 history（off event loop）---
         # 典型场景：/resume 之后，context_engine 还未加载新 session 的上下文，
         # 但磁盘上已有该 session 的历史消息。
         try:
             from types import SimpleNamespace
 
-            records = load_history_records(session_id)
+            records = await asyncio.to_thread(load_history_records, session_id)
             if not records:
                 logger.debug(
                     "[JiuWenSwarmDeepAdapter] _get_recent_messages: no history records on disk for session %s",
@@ -24475,6 +24480,8 @@ class JiuWenSwarmDeepAdapter:
 
         # 2) 获取最近对话消息（保持原始格式，不做 str() 转换）
         messages = self._get_recent_messages(session_id, window=RECENT_MESSAGE_WINDOW)
+        if inspect.isawaitable(messages):
+            messages = await messages
         if not messages and not system_prompt:
             return {"status": "no_context"}
 

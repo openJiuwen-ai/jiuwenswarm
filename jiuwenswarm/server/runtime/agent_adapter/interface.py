@@ -1700,7 +1700,7 @@ load_dotenv_runtime(dotenv_path=get_env_file(), override=True)
 apply_free_search_runtime_defaults()
 
 
-def _trigger_auto_memory_extraction(
+async def _trigger_auto_memory_extraction(
     adapter: Any,
     request: AgentRequest,
     session_id: str,
@@ -1723,10 +1723,11 @@ def _trigger_auto_memory_extraction(
 
     messages = None
 
-    # Directly read messages from session history file
+    # Directly read messages from session history file (off event loop: the
+    # disk reader may sleep-retry, so it must not run on the Worker loop).
     try:
         from jiuwenswarm.server.runtime.session.session_history import read_session_history_records
-        history_records = read_session_history_records(session_id)
+        history_records = await asyncio.to_thread(read_session_history_records, session_id)
 
         # Convert history records to message format for memory extraction
         # Each history record has: role, content, timestamp, etc.
@@ -3976,7 +3977,7 @@ class JiuWenSwarm:
                     session_id=session_id,
                 )
                 if not plugin_owns_memory and is_auto_memory_enabled(mode, config) and is_memory_enabled(mode, config):
-                    _trigger_auto_memory_extraction(adapter, request, session_id, is_stream=False)
+                    await _trigger_auto_memory_extraction(adapter, request, session_id, is_stream=False)
 
             if not feedback_scheduled:
                 _schedule_feedback_once("success" if result.ok else "error")
