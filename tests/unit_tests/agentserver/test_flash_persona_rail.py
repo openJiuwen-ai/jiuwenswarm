@@ -202,10 +202,12 @@ class TestMaybeSplitIdentity:
         rail.apply(builder)
 
         sections = builder.get_all_sections()
-        assert set(sections) == {"identity", "execution_priority", "path_permission"}
+        assert set(sections) == {"identity", "execution_priority", "path_permission", "artifact_presentation"}
         assert sections["identity"] is source
         assert sections["execution_priority"].content == {"en": _EXEC_PRIORITY_EN}
         assert sections["path_permission"].content == {"en": _PATH_PERMISSION_EN}
+        # 意见二修正对回退路径生效：530 产物展示仍注入（EN 正文）。
+        assert sections["artifact_presentation"].content == {"en": _ARTIFACT_PRESENTATION_EN}
 
         rail.apply(builder)
         assert builder.get_section("execution_priority") is sections["execution_priority"]
@@ -247,7 +249,7 @@ class TestMaybeSplitIdentity:
         assert rb.get_section("output_placement").priority == 220
 
     def test_guard_fallback_keeps_original(self) -> None:
-        # 缺「## 文件发送」标题 → 守卫回退，保留原生 identity 段原样。
+        # 缺「## 文件发送」标题 → 守卫回退，保留原生 identity（剥除已并入 530 的 420/460）。
         content = _INTRO + _B0 + _B1 + _B2 + _B3 + _B4 + _B5 + _B6
         agent = _FakeAgent("cn", [
             SimpleNamespace(name="identity", content={"cn": content}, priority=10)
@@ -259,6 +261,11 @@ class TestMaybeSplitIdentity:
         assert sec is not None
         assert sec.priority == 10  # 原段未拆
         assert agent.system_prompt_builder.get_section("workspace_model") is None
+        # 意见二修正对回退路径同样生效：530 产物展示仍注入，且 identity 里已并入的 420 块被剥除。
+        ap = agent.system_prompt_builder.get_section("artifact_presentation")
+        assert ap is not None
+        assert ap.priority == 530
+        assert "## 产物格式偏好" not in sec.content["cn"]
 
     def test_restore_does_not_clobber_different_builder(self) -> None:
         """评审 #1：拆 builder A 后热重载重建 builder B，restore(B) 不能把 A 的旧快照写回 B。"""
@@ -344,6 +351,9 @@ def test_artifact_presentation_keeps_b25_rename_redelivery_rules() -> None:
     assert "copy out a new file and keep the original" in en
     assert "re-send with the new path in the same turn" in en
     assert "Deliver only one file per content" in en
+    # P1：S_30 的「重命名不复制」须限定到未发送文件，与 B_25 的「复制保留原件」消歧。
+    assert "对尚未发送的文件需要改名时重命名单个文件" in cn
+    assert "a file that has not yet been sent" in en
 
 
 def test_artifact_presentation_target_channels_default_defers_to_tool() -> None:
@@ -359,4 +369,7 @@ def test_artifact_presentation_target_channels_default_defers_to_tool() -> None:
     # 主动投递限定为「用户需要获取的最终交付物」，不是任意 write_file 之后。
     assert "最终交付物" in cn
     assert "final deliverable" in en
+    # 负向：旧的「写文件即投」过宽措辞已消失。
+    assert "这类文件生成/修改工具后" not in cn
+    assert "file-generation/modification tools" not in en
 
