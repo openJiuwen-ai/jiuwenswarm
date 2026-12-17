@@ -43,6 +43,7 @@ from openjiuwen.agent_evolving.checkpointing.evolution_store import (
 )
 from jiuwenswarm.common.builtin_skills import (
     builtin_catalog_member_conflict,
+    builtin_capability_install_hint,
     builtin_catalog_name_conflict,
 )
 from jiuwenswarm.common.paths import (
@@ -148,6 +149,7 @@ ERROR_SKILL_IMPORT_OVERWRITE_REQUIRED = "SKILL_IMPORT_OVERWRITE_REQUIRED"
 ERROR_SKILL_BUILTIN_READ_ONLY = "SKILL_BUILTIN_READ_ONLY"
 ERROR_SKILL_ALREADY_EXISTS = "SKILL_ALREADY_EXISTS"
 ERROR_SKILL_NAME_CONFLICT = "SKILL_NAME_CONFLICT"
+ERROR_SKILL_IS_BUILTIN = "SKILL_IS_BUILTIN"
 ERROR_SKILL_REMOVE_FAILED = "SKILL_REMOVE_FAILED"
 BATCH_UNINSTALL_LIMIT = 50
 # 开源未纳管技能统一写 origin=local，项目技能写 project。它们不是唯一安装身份。
@@ -3459,7 +3461,11 @@ class SkillManager:
 
         conflict = builtin_catalog_name_conflict(self._skills_dir, plugin_name)
         if conflict:
-            return {"success": False, "code": ERROR_SKILL_NAME_CONFLICT, "detail": conflict}
+            return {
+                "success": False,
+                "code": ERROR_SKILL_IS_BUILTIN,
+                "detail": builtin_capability_install_hint(plugin_name),
+            }
 
         # 查找 marketplace 配置
         marketplace = None
@@ -3498,7 +3504,11 @@ class SkillManager:
 
         conflict = builtin_catalog_name_conflict(self._skills_dir, plugin_name)
         if conflict:
-            return {"success": False, "code": ERROR_SKILL_NAME_CONFLICT, "detail": conflict}
+            return {
+                "success": False,
+                "code": ERROR_SKILL_IS_BUILTIN,
+                "detail": builtin_capability_install_hint(plugin_name),
+            }
 
         # 复制到本地 skills 目录
         dest = _safe_child_path(self._skills_dir, plugin_name, "skill")
@@ -3547,7 +3557,7 @@ class SkillManager:
         if conflict is None:
             conflict = builtin_catalog_member_conflict(get_builtin_skills_dir(), name)
         if conflict:
-            return {"success": False, "code": ERROR_SKILL_NAME_CONFLICT, "detail": conflict}
+            return {"success": False, "code": ERROR_SKILL_IS_BUILTIN, "detail": conflict}
 
         return await asyncio.to_thread(self._install_builtin_skill_sync, name)
 
@@ -4271,7 +4281,7 @@ class SkillManager:
 
         conflict = builtin_catalog_name_conflict(self._skills_dir, slug)
         if conflict:
-            return {"success": False, "code": ERROR_SKILL_NAME_CONFLICT, "detail": conflict}
+            return {"success": False, "code": ERROR_SKILL_IS_BUILTIN, "detail": conflict}
 
         token = self._get_clawhub_token()
         if not token:
@@ -4342,7 +4352,7 @@ class SkillManager:
 
                         conflict = builtin_catalog_name_conflict(self._skills_dir, slug)
                         if conflict:
-                            raise SkillRpcError(ERROR_SKILL_NAME_CONFLICT, conflict)
+                            raise SkillRpcError(ERROR_SKILL_IS_BUILTIN, conflict)
 
                         # 删除已存在的
                         if _exists_long(dest):
@@ -5158,7 +5168,7 @@ class SkillManager:
                         self.reload_state()
                         conflict = builtin_catalog_name_conflict(install_root, skill_name)
                         if conflict:
-                            raise SkillRpcError(ERROR_SKILL_NAME_CONFLICT, conflict)
+                            raise SkillRpcError(ERROR_SKILL_IS_BUILTIN, conflict)
                         _mkdir_long(install_root)
                         dest = install_root / skill_name
 
@@ -5784,7 +5794,7 @@ class SkillManager:
             self.reload_state()
             conflict = builtin_catalog_name_conflict(self._skills_dir, skill_name)
             if conflict:
-                return {"ok": False, "code": ERROR_SKILL_NAME_CONFLICT, "detail": conflict}
+                return {"ok": False, "code": ERROR_SKILL_IS_BUILTIN, "detail": conflict}
             dest = _safe_child_path(self._skills_dir, skill_name, "skill")
             if _exists_long(dest):
                 if not force:
@@ -7212,7 +7222,7 @@ class SkillManager:
 
         conflict = builtin_catalog_name_conflict(self._skills_dir, skill_name)
         if conflict:
-            raise SkillRpcError(ERROR_SKILL_NAME_CONFLICT, conflict)
+            raise SkillRpcError(ERROR_SKILL_IS_BUILTIN, conflict)
         dest = _safe_child_path(self._skills_dir, skill_name, "skill")
         existing = _exists_long(dest)
         preserved_source = "local"
@@ -7626,7 +7636,7 @@ class SkillManager:
             description = meta["description"].strip()
             conflict = builtin_catalog_name_conflict(self._skills_dir, skill_name)
             if conflict:
-                raise SkillRpcError(ERROR_SKILL_NAME_CONFLICT, conflict)
+                raise SkillRpcError(ERROR_SKILL_IS_BUILTIN, conflict)
             dest = _safe_child_path(self._skills_dir, skill_name, "skill")
             if _exists_long(dest):
                 if self._is_builtin_skill(skill_name, self._get_installed_plugins(), dest):
@@ -11558,7 +11568,7 @@ class SkillManager:
             seen_names.add(safe_name)
             conflict = builtin_catalog_name_conflict(self._skills_dir, safe_name)
             if conflict:
-                raise SkillRpcError(ERROR_SKILL_NAME_CONFLICT, conflict)
+                raise SkillRpcError(ERROR_SKILL_IS_BUILTIN, conflict)
             dest = _safe_child_path(self._skills_dir, safe_name, "skill")
             # builtin 判定用 is_builtin_source（builtin 目录存在同名技能），
             # 不用 _is_builtin_skill：自动登记会把用户目录副本补进

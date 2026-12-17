@@ -34,7 +34,20 @@ def _catalog_name_conflict(skills_dir: Path, name: str, *, include_catalog: bool
             return None
     except (OSError, RuntimeError):
         return None
-    return f"技能 {name} 与内置子技能重名，请更换名称后安装"
+    # 安装语境：内置能力已可用且不应被改名副本遮蔽，给出可执行的引导
+    # （member_conflict 语境保留原文案，见 builtin_catalog_member_conflict）。
+    return builtin_capability_install_hint(name)
+
+
+def builtin_capability_install_hint(name: str) -> str:
+    """Friendly, actionable hint for installing over a builtin capability.
+
+    The legacy conflict text ("请更换名称后安装") misleads users: builtin
+    capabilities are already usable through the catalog and must not be
+    shadowed by a renamed copy, so the right action is to use the capability
+    directly instead of installing anything.
+    """
+    return f"技能 {name} 是平台内置能力，无需安装，可直接在对话中使用"
 
 
 def builtin_catalog_name_conflict(skills_dir: Path, name: str) -> str | None:
