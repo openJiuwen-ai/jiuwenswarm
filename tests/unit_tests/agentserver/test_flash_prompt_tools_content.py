@@ -59,10 +59,11 @@ _KNOWN = (
 )
 
 
-def test_strips_dedup_and_bash_keeps_catalog_and_tasktool() -> None:
+def test_strips_dedup_bash_and_tool_bullets_keeps_tasktool() -> None:
     stripped = _strip(_KNOWN)
     assert stripped is not None
-    assert "read_file" in stripped
+    # 二阶段③：工具清单 bullet（- read_file: ...）一并剥掉，只留标题与 task_tool 用法。
+    assert "read_file" not in stripped
     assert _TOOLS_TASKTOOL_CN in stripped
     assert _TOOLS_DEDUP_CN not in stripped
     assert _TOOLS_BASH_CN not in stripped
@@ -73,7 +74,7 @@ def test_missing_dedup_returns_none() -> None:
 
 
 def test_missing_tasktool_strips_all_known_tail() -> None:
-    # task_tool 缺席但无未知子标题：剥 dedup+bash，保留目录。
+    # task_tool 缺席但无未知子标题：剥 dedup+bash + 工具清单，保留标题。
     content = (
         "# 可用工具\n- read_file: 读取文件\n\n"
         + _TOOLS_DEDUP_CN + "\n- 去重规则正文\n\n"
@@ -81,7 +82,7 @@ def test_missing_tasktool_strips_all_known_tail() -> None:
     )
     stripped = _strip(content)
     assert stripped is not None
-    assert "read_file" in stripped
+    assert "read_file" not in stripped
     assert _TOOLS_DEDUP_CN not in stripped
     assert _TOOLS_BASH_CN not in stripped
 

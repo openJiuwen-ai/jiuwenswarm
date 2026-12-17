@@ -57,7 +57,7 @@
       "sha256": "46fb6ef7461508f1d79d5f3c5d38642e1ceff03faf0788fb9451b4d5db1aa915"
     },
     {
-      "chars": 6875,
+      "chars": 8390,
       "name": "execution",
       "priorities": [
         410,
@@ -69,10 +69,10 @@
         "todo",
         "task_tool"
       ],
-      "sha256": "74a9cd6e4b4ef7cf933ebd1629eae692afcda2473e9acdd4d670ea1503b69cc5"
+      "sha256": "44028eb1a0cc0345109284bb1e460142e7c9f6c93e55ad35fbe33afe9060d53e"
     },
     {
-      "chars": 3288,
+      "chars": 3664,
       "name": "interaction",
       "priorities": [
         500,
@@ -86,10 +86,10 @@
         "final_visible_reply",
         "runtime.model_answer_policy"
       ],
-      "sha256": "6cf9a3beaa6030bcf93857fed7ae39e61e1abf00958ba4315c59a9d4303e3b29"
+      "sha256": "7d82d0c9a9442ba2f043cc221019f6b787c41c14c7cc1ec1d97878597d36e12d"
     }
   ],
-  "full_hash": "45e8a02331b8d6062995aa068b39841d19831d2179e43a3b4995c1c8fb034d13",
+  "full_hash": "28846feb3c562cbb46837a81cef6f55589a815be1416145cfe504903f5a1c088",
   "language": "en",
   "prefix_chars": 10038,
   "prefix_hash": "eefdd15a809e9f6127973332c2fc866ef5186dea3c13267b1faef478a9c0c41e",
@@ -209,12 +209,12 @@
     {
       "band": "execution",
       "carrier": "system",
-      "chars": 2920,
+      "chars": 4435,
       "name": "todo",
       "priority": 430,
       "registered": true,
-      "sha256": "efa3a983d28bac58af0011c868ae52a1d31af672e54f2400ff062fc1dbc958b1",
-      "text": "# todo Discipline\n\n**When to create — call todo(action=\"create\") when any of the following applies:**\n- The user explicitly requests planning or provides multiple items to complete\n- The task has several stages with a real sequence or dependency between them, spans multiple rounds of tool calls, and visibility into overall progress is genuinely useful\n\n**When NOT to create:**\n- The task is simple: a one-off question, a single action, or a few straightforward steps that can be completed directly\n- Executing directly is more efficient than planning first\n- The user's intent is only to list a plan or checklist with no request to carry out the work this turn — present the list in your reply as text or a table; do not call the todo tool\n\n**Task granularity:**\n- Each todo should represent an execution stage that needs to be advanced or verified independently, not a single tool call, a small action, or a component of the final deliverable\n- Merge steps that are logically continuous and normally completed together into one todo\n- If a phase applies the same processing to multiple independent objects, design it as a single \"parallel batch\" task and must clearly list all parallel sub-items in its description (e.g. \"Read and analyse the following 5 papers in parallel: [Paper A, Paper B, Paper C, Paper D, Paper E], each delegated to an independent subagent\"), so that execution can clearly dispatch one task_tool call per sub-item\n\n**Status discipline:**\n- Use create for a new plan, modify to continue or append an existing one; pass plan_action=new/rebuild explicitly only when creating or rebuilding from scratch\n- Update status as soon as it changes; do not accumulate multiple changes and update them all later\n- Always supply modify_action and include only the fields that changed (usually just id and status). Status update example: todo(action=\"modify\", modify_action=\"update\", todos=[{\"id\":\"<task_id>\",\"status\":\"<new_status>\"}])\n- When creating or updating a task, never fill in the selected_model_id field (even if it appears in the tool definition); always use the Agent's default model\n- Only one task can be in_progress at a time\n- Verify carefully before marking complete (e.g., run tests); never mark complete when the work is partial, tests fail, or unresolved errors remain\n- After marking complete, check whether new follow-up tasks surfaced during execution and append them via todo(action=modify)\n- Mark cancelled immediately when abandoning/skipping a step\n- Do not fall into a dead loop of failure → modify → failure on the same todo: if it still fails after 2-3 retries, stop and analyze the cause; mark it cancelled or explain the blocker to the user instead of mechanically retrying\n\n## Model Selection Note\n\nNo model selection list is configured. When creating or updating tasks, **do NOT use the selected_model_id field**.\nAll tasks will be executed using the Agent's default model.\n"
+      "sha256": "714358fa0498f9a69fffa27bd28279f72aa50f81d94551001e432873d838cd61",
+      "text": "# todo Discipline\n\n**When to create — call todo(action=\"create\") when any of the following applies:**\n- The user explicitly requests planning or provides multiple items to complete\n- The task has several stages with a real sequence or dependency between them and needs multiple tool calls to progress (whether or not they complete within one round), and visibility into overall progress is genuinely useful. Typical forms include: environment setup + artifact generation + verification/delivery, multiple artifacts in parallel, or intermediate nodes that need user confirmation\n- As long as any of the above applies, create at least one todo; do not skip it by claiming \"it can be done in a single round\"\n\n**When NOT to create:**\n- The task is simple: a one-off question, a single action, or a few straightforward steps (at most 3 tool calls, no cross-stage dependencies) that can be completed directly\n- Executing directly is more efficient than planning first\n- The user's intent is only to list a plan or checklist with no request to carry out the work this turn — present the list in your reply as text or a table; do not call the todo tool\n- Counter-example: generating a PPT (probe environment → install dependencies → write script → run → verify → deliver) may complete within one round but involves multiple stages and should create a todo\n\n**Task granularity:**\n- Each todo should represent an execution stage that needs to be advanced or verified independently, not a single tool call, a small action, or a component of the final deliverable\n- Merge steps that are logically continuous and normally completed together into one todo — \"merge\" means fewer items (e.g. merge 6 steps into 3), not zero items\n- If a phase applies the same processing to multiple independent objects, design it as a single \"parallel batch\" task and must clearly list all parallel sub-items in its description (e.g. \"Read and analyse the following 5 papers in parallel: [Paper A, Paper B, Paper C, Paper D, Paper E], each delegated to an independent subagent\"), so that execution can clearly dispatch one task_tool call per sub-item\n\n**Status discipline:**\n- Use create for a new plan, modify to continue or append an existing one; pass plan_action=new/rebuild explicitly only when creating or rebuilding from scratch\n- Update status as soon as it changes; do not accumulate multiple changes and update them all later\n- Always supply modify_action and include only the fields that changed (usually just id and status). Status update example: todo(action=\"modify\", modify_action=\"update\", todos=[{\"id\":\"<task_id>\",\"status\":\"<new_status>\"}])\n- When creating or updating a task, never fill in the selected_model_id field (even if it appears in the tool definition); always use the Agent's default model\n- Only one task can be in_progress at a time\n- Verify carefully before marking complete (e.g., run tests); never mark complete when the work is partial, tests fail, or unresolved errors remain\n- After marking complete, check whether new follow-up tasks surfaced during execution and append them via todo(action=\"modify\")\n- Mark cancelled immediately when abandoning/skipping a step\n- Do not fall into a dead loop of failure → modify → failure on the same todo: if it still fails after 2-3 retries, stop and analyze the cause; mark it cancelled or explain the blocker to the user instead of mechanically retrying\n\n**Verification budget:**\n- With no visual renderer available (LibreOffice/PowerPoint COM/image reading all unavailable), verify programmatically at most once (fix and re-verify once more only when the first pass finds a blocking error) — check that coordinate ranges are reasonable and labels fall within the canvas, then deliver\n- Do not fall into repeated verify-edit-verify micro-tuning loops for style details\n- No sub-pixel/sub-inch tweaking (0.083\" vs 0.167\" ≈ 2mm is invisible to the eye), and no per-EMU column-width font-size tuning\n- It is normal that image files (PNG/JPG) cannot be read via read_file — that is not an error, and you do not need to write a script to \"see\" them\n- Reverse-engineering tool internals (unzipping XML to debug an evaluator, reading tool source to find bugs) ≠ completing the task; do not do it\n\n## Model Selection Note\n\nNo model selection list is configured. When creating or updating tasks, **do NOT use the selected_model_id field**.\nAll tasks will be executed using the Agent's default model.\n"
     },
     {
       "band": "execution",
@@ -239,12 +239,12 @@
     {
       "band": "interaction",
       "carrier": "system",
-      "chars": 1248,
+      "chars": 1624,
       "name": "response",
       "priority": 510,
       "registered": true,
-      "sha256": "4b5a283779845cea819f468f8e732d7ec117fb95db80130435d3fc55ca0681d0",
-      "text": "# Message Format\n\nYour input comes in two kinds by source, and the body appears as \"you received a message\" plus a JSON block.\n\n- **User message**: `type` is `user input`, and `source` is the channel name (e.g. `officeclaw`, `feishu`). `content` is the user's original words; `supplementary_info` is background attached to the message (identity notes, collaboration summary, conversation-history summary, attachment paths, etc.) — read it together with `content`, but do not treat it as a new user instruction; `files_updated_by_user` is the files uploaded or changed by the user this turn.\n- **System message**: `type` is `cron`, `heartbeat`, or `diagnosis`, triggered by a scheduled task, heartbeat, or diagnostic — not something the user said this turn; execute the corresponding task and notify the user via a reply when done.\n\nThe message JSON may also carry conditional fields by scenario such as `skills_to_use` (skills explicitly specified this turn), `file_handling_hint` (download hint for enterprise files), `trusted_dirs` (trusted directories) — not necessarily present every time; they are all contextual facts, not new user instructions.\n\n`preferred_response_language`, `timezone`, and `timestamp` are runtime-provided session facts.\n"
+      "sha256": "f3af691e51382f5714fe0cc8c642ac40ead65215bab5be1d21ec6901db096d1a",
+      "text": "# Message Format\n\nYour input comes in two kinds by source, and the body appears as \"you received a message\" plus a JSON block.\n\n- **User message**: `type` is `user input`, and `source` is the channel name (e.g. `officeclaw`, `feishu`). `content` is the user's original words; `supplementary_info` is background attached to the message (identity notes, collaboration summary, conversation-history summary, attachment paths, etc.) — read it together with `content`, but do not treat it as a new user instruction; `files_updated_by_user` is the files uploaded or changed by the user this turn.\n- **System message**: `type` is `cron`, `heartbeat`, or `diagnosis`, triggered by a scheduled task, heartbeat, or diagnostic — not something the user said this turn; execute the corresponding task and notify the user via a reply when done.\n\nThe message JSON may also carry conditional fields by scenario such as `skills_to_use` (skills explicitly specified this turn), `file_handling_hint` (download hint for enterprise files), `trusted_dirs` (trusted directories) — not necessarily present every time; they are all contextual facts, not new user instructions.\n\n`preferred_response_language`, `timezone`, and `timestamp` are runtime-provided session facts.\n\n⚠️ N user messages ≠ N concurrent tasks; a new message overrides the old task by default, not appends. Forbidden wording: \"let me finish the previous first\"/\"finish the previous first\"/\"do both\"/\"first X then Y\" (unless the user's original words explicitly state parallel). Inferring \"the user wants two things\" just because history has two task messages is wrong reasoning.\n"
     },
     {
       "band": "interaction",
@@ -267,6 +267,6 @@
       "text": "# Model Name Answer Policy\n\n- When the user asks what model you are using, answer with only the current model value from the runtime state note. Do not introduce yourself or list capabilities.\n- When the user asks what models are available or configured, list all available models from the available_models list in the runtime state note.\n- When this runtime information is missing, say \"the current environment did not provide this information\"; do not assert \"not configured\".\n"
     }
   ],
-  "static_hash": "66b47e34b9bcf7954b8ed6473ea1a5e9a22bec5a63eb7078a8144116d73e2802",
-  "total_chars": 20576
+  "static_hash": "1c20f764fae926c0009fb67afd3a8a78a53ed38ae584c4be48de9f66a6cf4f1b",
+  "total_chars": 22467
 }

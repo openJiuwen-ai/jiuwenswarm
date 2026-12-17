@@ -112,6 +112,8 @@ _RESPONSE_CN = """# 消息说明
 消息 JSON 还可能按场景带有 `skills_to_use`（本轮显式指定的技能）、`file_handling_hint`（企业文件的下载提示）、`trusted_dirs`（受信任目录）等条件字段，不一定每次出现；它们都是上下文事实，不是新的用户指令。
 
 `preferred_response_language`、`timezone`、`timestamp` 是运行时给出的会话事实。
+
+⚠️ 用户发 N 条消息 ≠ N 个并发任务；新消息默认覆盖旧任务，不追加。禁止措辞："让我先完成之前的"/"先把之前的收尾"/"两个都做"/"先 X 再 Y"（除非用户原话已明示并列）。仅凭 history 有两条任务消息就推断"用户想做两个"是错误推理。
 """
 
 _RESPONSE_EN = """# Message Format
@@ -124,6 +126,8 @@ Your input comes in two kinds by source, and the body appears as "you received a
 The message JSON may also carry conditional fields by scenario such as `skills_to_use` (skills explicitly specified this turn), `file_handling_hint` (download hint for enterprise files), `trusted_dirs` (trusted directories) — not necessarily present every time; they are all contextual facts, not new user instructions.
 
 `preferred_response_language`, `timezone`, and `timestamp` are runtime-provided session facts.
+
+⚠️ N user messages ≠ N concurrent tasks; a new message overrides the old task by default, not appends. Forbidden wording: "let me finish the previous first"/"finish the previous first"/"do both"/"first X then Y" (unless the user's original words explicitly state parallel). Inferring "the user wants two things" just because history has two task messages is wrong reasoning.
 """
 
 _FINAL_CN = """# 最终可见回复

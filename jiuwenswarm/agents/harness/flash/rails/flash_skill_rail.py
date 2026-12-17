@@ -37,6 +37,10 @@ from openjiuwen.harness.prompts.sections import SectionName
 from openjiuwen.harness.rails import SkillUseRail
 from openjiuwen.harness.rails.base import DeepAgentRail
 
+from jiuwenswarm.agents.harness.common.rails.skill_active_state import (
+    get_session_active_skill,
+    resolve_skill_session_id,
+)
 from jiuwenswarm.agents.harness.flash.prompt.content.skill_protocol import (
     _strip_todo_rules,
 )
@@ -60,6 +64,57 @@ _MANIFEST_FILENAME = "manifest.yaml"
 
 _DEFAULT_DESCRIPTION_MAX_LENGTH = 800
 _DEFAULT_MAX_ENTRIES = 50
+
+# 二阶段 ①：base 技能清单只保留 20 个办公相关技能（Tier 1 核心 6 + Tier 2 相邻 14），
+# 其余移入 search_skill 检索池（与清单未列出的技能一起按需检索）。白名单按展示顺序。
+_CATALOG_OFFICE_WHITELIST: tuple[str, ...] = (
+    "xlsx-craft", "docx-craft", "pptx-craft", "ppt-template-generate",
+    "pptx-content-summarizer", "deepresearch",
+    "tone-style", "meeting-craft", "meeting-autopilot-pro", "email-craft",
+    "deepresearch-report-rewrite", "knowledge-organizer-xiaping", "factcheck",
+    "fbs-bookwriter", "lark-unified", "summarize", "wecom-unified",
+    "creative-poster-cli", "creative-poster3", "multi-search-engine",
+)
+
+# 清单尾部：领域摘要（纯信息告知，不含强制引导），让模型知道检索池里有什么。
+# 尾部 search_skill 调用示例按 search_skill 实际可见性门控（_render_catalog 里拼）。
+_CATALOG_DOMAIN_SUMMARY_CN = (
+    "上述 20 个高频直达技能之外，扩展技能库还包含 379 个专用技能，涵盖以下领域：\n"
+    "- 本地文档/PDF 批量解析与筛选、数据清洗与统计\n"
+    "- 网页/音视频抓取处理、特定业务系统操作\n"
+    "- 旅行出行：火车票查询/订票、机票优惠券、民宿搜索\n"
+    "- 金融数据：A股/港股/美股行情、财务数据、债券研究\n"
+    "- 学术研究：论文阅读/追踪、学术翻译、课题辅导\n"
+    "- 应用开发：Android、前端、微信小程序、Agent Web\n"
+    "- 创意设计：海报生成、创意图片\n"
+    "- 平台服务：华为云文档、地图合规、多搜索引擎、API 网关\n"
+    "- 语音/笔记：语音转写、Apple Notes/Reminders\n"
+    "- Agent 基建：浏览器自动化、Agent 邮箱、人格诊断、团队编排、反蒸馏\n"
+    "- 资讯广告：AI 资讯、广告/竞品分析"
+)
+_CATALOG_DOMAIN_SUMMARY_EN = (
+    "Beyond the 17 high-frequency direct skills above, the extended skill library "
+    "contains 379 specialized skills across the following areas:\n"
+    "- Local document/PDF batch parsing and filtering, data cleaning and statistics\n"
+    "- Web/audio/video scraping and processing, specific business system operations\n"
+    "- Travel: train ticket search/booking, flight coupons, homestay search\n"
+    "- Financial data: A-share/HK/US market quotes, financial data, bond research\n"
+    "- Academic research: paper reading/tracking, academic translation, topic tutoring\n"
+    "- App development: Android, frontend, WeChat mini-program, Agent Web\n"
+    "- Creative design: poster generation, creative images\n"
+    "- Platform services: Huawei Cloud docs, map compliance, multi-search engines, API gateway\n"
+    "- Voice/notes: speech-to-text, Apple Notes/Reminders\n"
+    "- Agent infrastructure: browser automation, Agent email, personality diagnosis, team orchestration, anti-distillation\n"
+    "- News/advertising: AI news, advertising/competitor analysis"
+)
+_CATALOG_SEARCH_HINT_CN = (
+    "需要时用 search_skill(关键词) 检索，例如 search_skill(query=\"火车票\")、"
+    "search_skill(query=\"论文阅读\")。"
+)
+_CATALOG_SEARCH_HINT_EN = (
+    "Use search_skill(keyword) to find them, e.g. search_skill(query=\"train tickets\"), "
+    "search_skill(query=\"paper reading\")."
+)
 
 
 def _load_enabled_skills(manifest_path: Path) -> list[tuple[str, str]] | None:
@@ -149,11 +204,11 @@ def _catalog_excerpt(description: str, max_chars: int) -> str:
 # 730 技能执行规范（deep→flash 剥离 + 终态化，硬编码正文，不再从 shared skill_protocol 抽取）
 # ─────────────────────────────────────────────────────────────
 
-_EXECUTION_RULES_CN = """随后按 SKILL 工作流执行；下列规范约束执行过程。
+_EXECUTION_RULES_CN = """# 技能执行规范
+随后按 SKILL 工作流执行；下列规范约束执行过程。
 
 1. **声明步骤**：默认情况下，每次行动前必须在回复开头声明当前所在步骤。已有 todo 列表时，步骤名称前带上它在列表中的序号，格式：`[当前步骤: <序号> <步骤名称>]`（序号即该步骤在 todo 列表中的位置，如 `[当前步骤: 3 定稿风格并准备模板]`）；没有 todo 列表时格式：`[当前步骤: <步骤名称>]`。**无需调用任何工具来"开始"步骤**——声明本身即代表进入该步。若 SKILL.md 明确声明"阶段状态和阶段消息由工具事件唯一生成"，则以该声明为准，禁止自行输出 `[当前步骤: ...]` 或其他步骤声明。
 2. **必须使用 todo**：除下述例外，在执行 skill 步骤前，必须先创建 todo 列表。
-   - **DeepResearch 顶层编排**：Main Agent 分析用户原始 query 后，创建用户目标级 todo（如「研究主题」「生成并交付 Word」），与加载 `deepresearch` Skill 同轮发出，调用 `deepresearch_execute(task_mode="main_agent")`。研究子步骤（主题澄清、大纲审阅、章节调研、引用处理）是 skill 内部步骤，不拆顶层 todo；交互卡和真实进度由引擎管理。研究完成后更新研究 todo，再按用户要求调用文档技能；HTML 已交付不等于 Word 完成。不得删除、取消或伪造完成其他独立工作的 todo。只有 fallback.mode=model_research 才接手研究；取消、等待输入和状态不确定时不自动重启。旧 standalone 调用维持原行为，不能用于绕过后续任务。
    - **加速通道例外**：单轮只需产出**一份交付物**时**不建 todo**——加速通道的 Stage 步骤事件自行在前端展示进度。单轮需产出**多份交付物**（多次调用 `skill_acceleration_exec`）时，必须先建外层 todo，再**串行**逐份调用，不得同批并行。
    - **搭便车**：`todo(action="create")` 和 `todo(action="modify")` 必须各自和对应的工作工具在同一轮发出，禁止独占一轮。
      ✅ 正确：`[write_file(...), todo(action="modify", modify_action="update", todos=[{"id":"step1","status":"completed"}, {"id":"step2","status":"in_progress"}])]`
@@ -170,11 +225,10 @@ _EXECUTION_RULES_CN = """随后按 SKILL 工作流执行；下列规范约束执
    - 原话含"继续"/"接着做"/"刚才那个继续" → 继续当前技能流程。
    - 其他情况（无关问题、闲聊、新任务、同技能新需求、显式取消、意图不明）→ 一律视为放弃原任务：先用 `todo(action="modify")` 把所有 `in_progress`/`pending` 项标为 `cancelled`，再回应新请求。若新请求需要技能，重新用 `skill_tool` 加载，不要沿用旧 todo。
 
-⚠️ 用户发 N 条消息 ≠ N 个并发任务；新消息**默认覆盖**旧任务，**不追加**。禁止措辞："让我先完成之前的"/"先把之前的收尾"/"两个都做"/"先 X 再 Y"（除非用户原话已明示并列）。仅凭 history 有两条任务消息就推断"用户想做两个"是错误推理。
-
 **参考按需读**：加载 skill 后，参考文档按当前步骤按需读取、不必在执行前一次全读。按任务类型裁剪流程（如只读/提取任务无需走安装与交付校验），仅在生成或修改文件产物时执行必要的校验，禁止机械跑完无关流程。"""
 
-_EXECUTION_RULES_EN = """Follow the SKILL workflow to execute; the rules below constrain the execution process.
+_EXECUTION_RULES_EN = """# Skill Execution Rules
+Follow the SKILL workflow to execute; the rules below constrain the execution process.
 
 1. **Declare the step**: by default, before each action you must declare the current step at the start of your reply. If a todo list exists, prefix the step name with its index in the list, in the format `[current step: <index> <step name>]` (the index is the step's position in the todo list, e.g. `[current step: 3 finalize the style and prepare the template]`); without a todo list, use `[current step: <step name>]`. **You do not need to call any tool to "start" a step** — the declaration itself means you have entered the step. If SKILL.md explicitly states that "stage state and stage messages are generated solely by tool events", follow that statement and do not emit `[current step: ...]` or any other step declaration yourself.
 2. **Use todo (mandatory)**: except for the exceptions below, before executing skill steps you must first create a todo list.
@@ -194,8 +248,6 @@ _EXECUTION_RULES_EN = """Follow the SKILL workflow to execute; the rules below c
 9. **Handling after user interruption**: judge intent by the user's **original words**; **do not guess**:
    - If the original words contain "continue"/"go on"/"continue that one" → continue the current skill flow.
    - Otherwise (unrelated question, small talk, new task, new need for the same skill, explicit cancel, unclear intent) → treat it uniformly as abandoning the original task: first mark all `in_progress`/`pending` items `cancelled` via `todo(action="modify")`, then respond to the new request. If the new request needs a skill, reload with `skill_tool`; do not reuse the old todo.
-
-⚠️ N user messages ≠ N concurrent tasks; a new message **overrides** the old task by default, not **appends**. Forbidden wording: "let me finish the previous first"/"finish the previous first"/"do both"/"first X then Y" (unless the user's original words explicitly state parallel). Inferring "the user wants two things" just because history has two task messages is wrong reasoning.
 
 **Read references on demand**: after loading a skill, read reference documents on demand for the current step rather than reading everything before execution. Trim the flow by task type (e.g. a read-only/extraction task does not need the install and delivery verification); only perform necessary verification when generating or modifying file artifacts; do not mechanically run through irrelevant flows."""
 
@@ -386,6 +438,14 @@ class FlashSkillRail(DeepAgentRail):
                     "FlashSkillRail: manifest 解析失败（%s），回退本地已加载技能生成清单",
                     manifest,
                 )
+            else:
+                # 二阶段 ①：base 只保留 20 个办公技能（白名单），其余移入 search_skill 检索池；
+                # 按白名单顺序重排，manifest 缺失的白名单项跳过。本地私有技能由下方 fallback
+                # 合并不受白名单约束（评审 #3：避免私有技能随接管消失）。
+                by_name = dict(manifest_entries)
+                manifest_entries = [
+                    (n, by_name[n]) for n in _CATALOG_OFFICE_WHITELIST if n in by_name
+                ]
 
         # 评审 #3：manifest 缺失/解析失败时用实际已加载技能兜底；manifest 存在但
         # 未覆盖的本地技能合并进清单，避免私有技能随接管消失。
@@ -428,17 +488,22 @@ class FlashSkillRail(DeepAgentRail):
             content={language: _CHOICE_CN if language == "cn" else _CHOICE_EN},
             priority=_PRIORITY_CHOICE,
         ))
-        # 730 收口：todo 禁用时删「必须使用 todo」整条（规则 2）；todo 可用时正文已终态化
-        # （todo(action=…) 统一拼写 + PR 11000 消歧已并入），无需再运行时改写。
-        if self._todo_disabled():
-            neutralized = _strip_todo_rules(execution_rules, language)
-            if neutralized is not None:
-                execution_rules = neutralized
-        builder.add_section(PromptSection(
-            name=_SECTION_EXECUTION,
-            content={language: execution_rules},
-            priority=_PRIORITY_EXECUTION,
-        ))
+        # 730 收口（二阶段 ②）：仅当本会话已成功加载过技能才注入，不用技能的任务
+        # 全程不携带「声明步骤/严格顺序」的刻板节奏（carrier 已改 attachment，不进静态 hash）。
+        # todo 禁用时删「必须使用 todo」整条（规则 2）。
+        if get_session_active_skill(resolve_skill_session_id(ctx)) is not None:
+            if self._todo_disabled():
+                neutralized = _strip_todo_rules(execution_rules, language)
+                if neutralized is not None:
+                    execution_rules = neutralized
+            builder.add_section(PromptSection(
+                name=_SECTION_EXECUTION,
+                content={language: execution_rules},
+                priority=_PRIORITY_EXECUTION,
+            ))
+        else:
+            # 技能已完成/未加载：撤下上一轮可能残留的 730。
+            builder.remove_section(_SECTION_EXECUTION)
         builder.add_section(PromptSection(
             name=_SECTION_CATALOG,
             content={language: self._render_catalog(enabled, language)},
@@ -507,11 +572,11 @@ class FlashSkillRail(DeepAgentRail):
 
     def _render_catalog(self, enabled: list[tuple[str, str]] | None, language: str) -> str:
         header = (
-            "# 技能清单\n\n已启用的技能（名称 + 一句话说明）。需要用某个技能时，"
-            "用 skill_tool 加载其 SKILL.md。\n"
+            "# 高频直达技能（仅列出 Top 20 / 技能库共 399 个）\n\n"
+            "已启用的技能（名称 + 一句话说明）。需要用某个技能时，用 skill_tool 加载其 SKILL.md。\n"
             if language == "cn"
-            else "# Skill Catalog\n\nEnabled skills (name + one-line description). "
-            "Load a skill's SKILL.md through skill_tool when you need it.\n"
+            else "# High-Frequency Direct Skills (Top 20 / 399 total)\n\n"
+            "Enabled skills (name + one-line description). Load a skill's SKILL.md through skill_tool when you need it.\n"
         )
         search_on = self._search_skill_visible()
         if enabled is None:
@@ -550,29 +615,18 @@ class FlashSkillRail(DeepAgentRail):
                     "Complete the task with base tools."
                 )
             return header + note
-        shown = enabled[: self._max_entries]
-        hidden = len(enabled) - len(shown)
+        # enabled 已在 before_model_call 侧按白名单过滤 manifest + 合并本地私有技能。
         lines = [header]
-        for name, description in shown:
+        for name, description in enabled:
             desc = _catalog_excerpt(description, self._description_max_length) if description else ""
             lines.append(f"- {name}: {desc}" if desc else f"- {name}")
-        if hidden > 0:
-            if search_on:
-                tail = (
-                    f"\n其余 {hidden} 个技能未列出，需要时用 search_skill 检索。"
-                    if language == "cn"
-                    else f"\nThe other {hidden} skills are not listed; use search_skill to find them."
-                )
-            else:
-                tail = (
-                    f"\n以下仅展示前 {self._max_entries} 条，其余 {hidden} 个未列出。"
-                    if language == "cn"
-                    else (
-                        f"\nOnly the first {self._max_entries} skills are shown; "
-                        f"the other {hidden} are not listed."
-                    )
-                )
-            lines.append(tail)
+        # 尾部：领域摘要 + search_skill 调用示例（按 search_skill 实际可见性门控）。
+        summary = _CATALOG_DOMAIN_SUMMARY_CN if language == "cn" else _CATALOG_DOMAIN_SUMMARY_EN
+        hint = _CATALOG_SEARCH_HINT_CN if language == "cn" else _CATALOG_SEARCH_HINT_EN
+        tail = "\n" + summary
+        if search_on:
+            tail += "\n" + hint
+        lines.append(tail)
         return "\n".join(lines)
 
 
