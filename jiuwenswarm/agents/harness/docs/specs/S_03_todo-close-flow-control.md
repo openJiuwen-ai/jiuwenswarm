@@ -4,7 +4,7 @@
 |---|---|
 | Spec ID | S_03 |
 | 状态 | 当前实现的真实描述 |
-| 修订日期 | 2026-12-03 |
+| 修订日期 | 2026-12-17 |
 | 关联模块 | `jiuwenswarm/agents/harness/common/rails/task_execution_rail.py`（与 [[S_02]] 同文件的另一机制面：`_todo_close_nudge_message` / `_attach_todo_close_nudge` / `_arm/_finish/_retry/_mark/_write_todo_close_control` / `_reject_todo_close_nudge` / `_is_last_react_iteration` / `_started_in_progress_tasks`）<br>`jiuwenswarm/server/runtime/agent_adapter/todo_close_text_hold.py`（117 行，adapter 侧缓冲状态机）<br>消费点：`jiuwenswarm/server/runtime/agent_adapter/interface_deep.py` stream() 主循环（实例创建 ~21056、first_chunk 判定 ~21121、decide 分派 ~21206、buffer push ~21298、`_parse_stream_chunk` 剔除 ~22402）<br>配合面（不展开）：`skill_turbo/rails/skill_prompt_rail.py` 的 guide 文本与 `_PPT_DELIVERY_SUMMARY_POST_TOOL_HINT`、`JiuSwarmStreamEventRail` 对 nudge 的静默处理 |
 | 装配点 | rail 侧随 [[S_02]]（config `enable_task_execution_rail`，默认 False）一并装配，无独立开关；adapter 侧在每条用户请求的 stream() 循环内新建 `TodoCloseTextHold()` 实例（per-request 生命周期） |
 
@@ -22,7 +22,7 @@
 第 2—9 节描述普通 `TaskExecutionRail` 的原收口流程；Flash 的执行续接边界见第 10 节。
 
 - 约束链：ReAct loop 把"无 tool_calls 的响应"当最终答案 → `task.complete` 只在 todo_modify 后发出 → 纯文本收尾会把停止解释留在前端仍开放的任务段里
-- 机制一（rail 侧）：`after_model_call` 把一次纯文本结尾**替换**为内部 close nudge 假 ToolCall，逼模型先 todo_modify 再重写正文
+- 机制一（rail 侧）：`after_model_call` 把一次纯文本结尾**替换**为内部 close nudge 假 ToolCall，按真实状态处理待办（做完标 completed；等待后台/外部任务则保留 in_progress 并向用户说明进度）后重写正文
 - 机制二（流控）：`before_model_call` 预先发 hold 帧，adapter 把本轮外层正文缓冲；attach 成功发 drop（作废），否则发 release（放行）
 - 可靠性：控制帧写失败的重试状态机；commit 帧兜底 flush
 
@@ -89,7 +89,7 @@ S_14 未完成契约在 nudge 已使用或最后一轮仍保持 hold，以便作
 | `_started_in_progress_tasks()` | → `list[(raw_id, task)]` | N12 双路径；空列表 = 无需收口 |
 | `_is_last_react_iteration(ctx)` | → `bool` | `react_iteration >= _react_agent._config.max_iterations`（两者皆有效正整数才判定） |
 | `_reject_todo_close_nudge(ctx)` | — | N2 拒绝路径 |
-| `_todo_close_nudge_message(open_tasks)` | → `str` | 中文收口指令：判定/收口规则四条/作废重写条款/逐项 `id=... content=...` 清单 |
+| `_todo_close_nudge_message(open_tasks)` | → `str` | 中文收口指令：按真实状态处理待办（做完标 completed／等待后台任务、外部服务或用户补充信息时保留 in_progress 并向用户说明进度，禁止无状态反复 todo_modify 与谎标 completed）／作废重写条款／逐项 `id=... content=...` 清单 |
 | `is_todo_close_nudge(tool_call)`（模块级） | → `bool` | id 前缀判定（N2） |
 
 ### 3.2 adapter 侧（todo_close_text_hold.py）
@@ -127,7 +127,7 @@ S_14 未完成契约在 nudge 已使用或最后一轮仍保持 hold，以便作
 
 **P1 正常放行（release 路径，多数轮次）**：before_model_call 无开放任务/未布防 → 无控制帧 → 正文正常流式。布防了的正常轮：hold 帧 → llm_output 入缓冲（用户侧零输出）→ after_model_call attach 返回 False（有 tool_calls 或判定不过）→ release 帧 → adapter flush 缓冲下发（含气泡边界帧）。
 
-**P2 nudge 拦截闭环（drop 路径）**：hold 帧 → 正文入缓冲 → 纯文本收尾且七闸门全过 → attach 抹除原响应挂 nudge（N4）→ drop 帧（缓冲正文作废，N6）→ ReAct 因 tool_calls 非空继续 → before_tool_call 拦截 nudge 返回收口指令（N2）→ 模型调真 todo_modify → [[S_02]] P3 闭环发 task.complete → 下一轮纯文本收尾（N1 已用，不再拦；hold 亦不再布防）→ 正文直达用户。
+**P2 nudge 拦截闭环（drop 路径）**：hold 帧 → 正文入缓冲 → 纯文本收尾且七闸门全过 → attach 抹除原响应挂 nudge（N4）→ drop 帧（缓冲正文作废，N6）→ ReAct 因 tool_calls 非空继续 → before_tool_call 拦截 nudge 返回收口指令（N2）→ 分支一：模型调真 todo_modify 标 completed → [[S_02]] P3 闭环发 task.complete；分支二：本步仍在等待后台任务、外部服务或用户补充信息，模型保留真实 in_progress 并在下一轮文本说明进度/阻塞 → 下一轮纯文本收尾（N1 已用，不再拦；hold 亦不再布防）→ 正文直达用户。文案同时禁止为绕过提示反复调用无状态变化的 todo_modify，避免同参幂等调用累加到工具循环全局断路器。
 
 **P3 失败重试**：finish 阶段 drop/release 帧写失败 → `undelivered` 记账 → 下一次 before_model_call 的 `_retry_undelivered_todo_close` 首先重发 → 成功清账后本轮才继续 arm 判定。极端情况下 release 永远没到 → adapter 侧 commit 帧兜底（N9）。
 
@@ -162,6 +162,7 @@ S_14 未完成契约在 nudge 已使用或最后一轮仍保持 hold，以便作
 | 最后 ReAct 迭代不挂 | 不挂 | `test_last_react_iteration_does_not_attach_nudge` |
 | 有真 tool_calls 时不改响应 | 保留原调用 | `test_text_only_ending_keeps_real_tool_calls` |
 | 无开放任务不挂 | 不挂 | `test_text_only_ending_skipped_without_open_task` |
+| 等待后台任务时保留 in_progress 并可文本说明进度 | nudge 文案含等待出口，第二轮纯文本放行 | `test_waiting_external_task_can_keep_in_progress_and_explain` |
 | nudge 被拦截且不推进 todo | `skip_tool` 标记 + 无 auto_advance + `_todo_map` 不变 | `test_nudge_tool_is_skipped_and_does_not_advance_todos` |
 | release 失败在下次 hold 前重试 | 重发 release | `test_failed_release_is_retried_before_the_next_hold` |
 | drop 失败重试仍发 drop（不发 release） | N6 | `test_failed_drop_is_retried_and_not_released` |
@@ -189,7 +190,7 @@ S_14 未完成契约在 nudge 已使用或最后一轮仍保持 hold，以便作
 4. 改 commit 帧集合 → 评估"定案帧"完备性：漏一种 = 该路径正文卡死到请求结束
 5. 改 `_started_in_progress_tasks` → 双路径与 unstamped 跳过语义（N12）别丢；与 [[S_02]] N7 代际过滤共用 token 判定
 6. 改 hold 布防时机 → 记住 hold 必须先于首个 llm_output 帧（before_model_call），晚一帧就漏缓冲
-7. 改 `_todo_close_nudge_message` 文案 → 测试断言了"没有送达用户""完整重写"关键词（`test_nudge_tool_is_skipped_and_does_not_advance_todos`），同步改
+7. 改 `_todo_close_nudge_message` 文案 → 测试断言了"没有送达用户""完整重写"与等待场景合法出口关键词（`test_nudge_tool_is_skipped_and_does_not_advance_todos`、`test_waiting_external_task_can_keep_in_progress_and_explain`），同步改
 8. 在 adapter 主循环加新 chunk 类型 → 先过 `decide` 分派（或明确 pass），别绕过缓冲状态机
 
 ## 9. 与其它 spec 的关系

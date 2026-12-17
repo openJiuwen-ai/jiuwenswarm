@@ -99,32 +99,44 @@ def get_current_task_id() -> str | None:
 def _todo_close_nudge_message(
     open_tasks: list[tuple[str, dict[str, Any]]],
 ) -> str:
-    """Tell the model to close started todos before the plain-text final.
+    """Tell the model how to handle started todos before the plain-text final.
 
     task.complete is emitted only after todo_modify sets status to completed.
     A text-only turn while a started item is still in_progress leaves the
     frontend task segment open, so the stop explanation stays inside it.
+    Give a legal exit for steps still waiting on a background job, external
+    service or user input: keep the real in_progress status and explain the
+    progress to the user, instead of lying completed or looping on no-op
+    todo_modify updates.
     """
     lines = [
         (
             "[TODO_CLOSE_REQUIRED] 纯文本收尾被拦住：已开始的待办仍是 "
-            "in_progress，task.complete 还没发出。本轮只调用 todo_modify，"
-            "不要写给用户的正文。"
+            "in_progress，task.complete 还没发出。请先按真实状态处理待办，"
+            "再重写回复。"
         ),
         "规则：",
         (
-            "- 这一条步骤的工作已经做完就标 completed，即使后面的步骤被缺文件、"
-            "用户跳过或等待输入卡住。"
+            "- 这一条步骤的工作确实已经做完：调用 todo_modify 标 completed，"
+            "即使后面的步骤被缺文件、用户跳过或等待输入卡住。"
         ),
         "- 还没开始的保持 pending。",
-        "- 这一条自己的工作还没做完，不要标 completed。",
+        (
+            "- 如果本步仍在等待后台任务、外部服务或用户补充信息，还没做完："
+            "保留真实 in_progress，并在重写的回复中直接向用户说明当前进度、"
+            "阻塞原因和后续安排。"
+        ),
+        (
+            "- 不要谎标 completed，也不要为了绕过提示反复调用无状态变化的 "
+            "todo_modify。"
+        ),
         (
             "- 只有整件事确定不再继续才标 cancelled"
             "（含技能协议第 9 条的用户打断）。跳过问答、等待补文件都不是放弃。"
         ),
         (
-            "上一轮已经写出的正文没有送达用户，视为作废。"
-            "todo_modify 返回后，下一轮必须完整重写最终回复，"
+            "这次只提醒一次。上一轮已经写出的正文没有送达用户，视为作废。"
+            "下一轮必须完整重写最终回复，"
             "禁止用「如上所述」概括或引用上一轮。"
         ),
         "当前已开始且仍 in_progress：",
