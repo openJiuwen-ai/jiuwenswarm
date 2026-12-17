@@ -200,6 +200,7 @@ class SwarmSkillHubProvider(SkillSourceProvider):
                 ("updated_at", raw.get("updated_at", raw.get("update_time"))),
                 ("previous_version", raw.get("previous_version")),
                 ("accessible", raw.get("accessible") if "accessible" in raw else None),
+                ("downloadable", raw.get("downloadable") if "downloadable" in raw else None),
                 ("asset_type", raw.get("asset_type")),
             ):
                 if value is not None and value != "":
@@ -262,9 +263,14 @@ class SwarmSkillHubProvider(SkillSourceProvider):
             accessible = meta.get("accessible")
             if accessible is not None:
                 accessible = _bool_value(accessible, True)
+            downloadable = meta.get("downloadable")
+            if downloadable is not None:
+                downloadable = _bool_value(downloadable, True)
             remote_status = "available"
             if accessible is False:
                 remote_status = "no_access"
+            elif downloadable is False:
+                remote_status = "not_downloadable"
             fingerprint_matched = None
             candidate_fp = _text(meta.get("fingerprint"))
             if current.fingerprint and candidate_fp:
