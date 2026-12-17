@@ -66,11 +66,14 @@ def _scoped_rows(
     if not q_group and not q_bot:
         # 查询无身份：只看通配行（行身份非空属于具体租户，跨租户不可见）。
         # 本地内联判定，不改共享 identity 模块（会话列表同用该模块）。
-        return [
-            row for row in rows
-            if not normalize_identity_value(row.get("group_id"))
-            and not normalize_identity_value(row.get("bot_id"))
-        ]
+        result = []
+        for row in rows:
+            if normalize_identity_value(row.get("group_id")):
+                continue
+            if normalize_identity_value(row.get("bot_id")):
+                continue
+            result.append(row)
+        return result
     return [row for row in rows if scope_matches(row, q_group, q_bot)]
 
 
