@@ -34,9 +34,11 @@ def _catalog_name_conflict(skills_dir: Path, name: str, *, include_catalog: bool
             return None
     except (OSError, RuntimeError):
         return None
-    # 安装语境：内置能力已可用且不应被改名副本遮蔽，给出可执行的引导
-    # （member_conflict 语境保留原文案，见 builtin_catalog_member_conflict）。
-    return builtin_capability_install_hint(name)
+    if include_catalog:
+        # 安装语境：内置能力已可用且不应被改名副本遮蔽，给出可执行的引导。
+        return builtin_capability_install_hint(name)
+    # 成员语境（总目录成员不可复制为独立技能）：保留原始限制文案。
+    return f"技能 {name} 与内置子技能重名，请更换名称后安装"
 
 
 def builtin_capability_install_hint(name: str) -> str:

@@ -3461,11 +3461,7 @@ class SkillManager:
 
         conflict = builtin_catalog_name_conflict(self._skills_dir, plugin_name)
         if conflict:
-            return {
-                "success": False,
-                "code": ERROR_SKILL_IS_BUILTIN,
-                "detail": builtin_capability_install_hint(plugin_name),
-            }
+            return {"success": False, "code": ERROR_SKILL_IS_BUILTIN, "detail": conflict}
 
         # 查找 marketplace 配置
         marketplace = None
@@ -3504,11 +3500,7 @@ class SkillManager:
 
         conflict = builtin_catalog_name_conflict(self._skills_dir, plugin_name)
         if conflict:
-            return {
-                "success": False,
-                "code": ERROR_SKILL_IS_BUILTIN,
-                "detail": builtin_capability_install_hint(plugin_name),
-            }
+            return {"success": False, "code": ERROR_SKILL_IS_BUILTIN, "detail": conflict}
 
         # 复制到本地 skills 目录
         dest = _safe_child_path(self._skills_dir, plugin_name, "skill")
@@ -11611,7 +11603,7 @@ class SkillManager:
         if frontmatter_name != item["name"]:
             return ERROR_SKILL_SYNC_INVALID_PAYLOAD
         if builtin_catalog_name_conflict(self._skills_dir, frontmatter_name):
-            return ERROR_SKILL_NAME_CONFLICT
+            return ERROR_SKILL_IS_BUILTIN
         if item["builtin"]:
             return ERROR_SKILL_BUILTIN_READ_ONLY
         if item["existing"] and not overwrite:
@@ -12025,7 +12017,7 @@ class SkillManager:
                     detail = {
                         ERROR_SKILL_ALREADY_EXISTS: "同名技能已存在且 overwrite=false",
                         ERROR_SKILL_BUILTIN_READ_ONLY: "内置 Skill 不可覆盖",
-                        ERROR_SKILL_NAME_CONFLICT: "与内置技能重名",
+                        ERROR_SKILL_IS_BUILTIN: "与内置能力重名（无需安装，可直接使用）",
                         ERROR_SKILL_OPERATION_UNSUPPORTED: "暂不支持导入 SkillPack",
                     }.get(skip_reason, "包校验未通过")
                     skipped.append(
@@ -12613,7 +12605,7 @@ class SkillManager:
         if not conflict and entity_dir != skill_name:
             conflict = builtin_catalog_name_conflict(self._skills_dir, entity_dir)
         if conflict:
-            raise SourceRegistryError("skill_name_conflict", conflict)
+            raise SourceRegistryError("skill_is_builtin", conflict)
         dest = _safe_child_path(self._skills_dir, entity_dir, "skill")
         if _exists_long(dest) and existing_ref is None:
             raise SourceRegistryError(
@@ -13141,7 +13133,7 @@ class SkillManager:
             skill_name = _safe_path_name(str(raw_name), "skill")
             conflict = builtin_catalog_name_conflict(self._skills_dir, skill_name)
             if conflict:
-                return {"ok": False, "error_code": "skill_name_conflict", "detail": conflict, "skill_name": skill_name}
+                return {"ok": False, "error_code": "skill_is_builtin", "detail": conflict, "skill_name": skill_name}
             existing = self._find_skill_installation(name=skill_name)
             existing_type = str((existing or {}).get("source_type") or "").strip()
             if existing is not None and existing_type in protected_source_types:

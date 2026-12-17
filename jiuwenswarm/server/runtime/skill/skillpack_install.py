@@ -214,7 +214,7 @@ class SkillPackInstaller:
         if not path.exists():
             conflict = builtin_catalog_name_conflict(self.skills_dir, record["name"])
             if conflict:
-                return "blocked", builtin_capability_install_hint(record["name"])
+                return "blocked", conflict
             return "download", ""
         if any(item.is_symlink() for item in path.rglob("*")):
             return "blocked", "本地技能包含链接文件"

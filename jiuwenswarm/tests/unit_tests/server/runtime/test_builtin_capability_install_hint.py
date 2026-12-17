@@ -11,6 +11,7 @@ from pathlib import Path
 
 from jiuwenswarm.common.builtin_skills import (
     builtin_capability_install_hint,
+    builtin_catalog_member_conflict,
     builtin_catalog_name_conflict,
 )
 
@@ -61,3 +62,26 @@ def test_marketplace_install_uses_dedicated_error_code():
     assert ERROR_SKILL_IS_BUILTIN != ERROR_SKILL_NAME_CONFLICT, (
         "内置能力冲突与普通重名必须使用不同错误码，前端才能给出差异化引导"
     )
+
+
+def test_catalog_conflict_contexts(tmp_path):
+    """三语境返回正确文案（驱动共享助手，锁定 P3-3/P3-4 修复）。"""
+    skills_dir = _make_skills_dir(tmp_path)
+    # 安装语境：capability 冲突 → 可执行提示
+    conflict = builtin_catalog_name_conflict(skills_dir, "swarmskill-creator")
+    assert "无需安装" in conflict and "可直接在对话中使用" in conflict
+    # 安装语境：总目录本身 → 专用文案（不得被通用提示覆写）
+    conflict = builtin_catalog_name_conflict(skills_dir, "workswarm-builtin")
+    assert "内置总目录" in conflict
+    # 成员语境：保留原始限制文案
+    member = builtin_catalog_member_conflict(skills_dir, "swarmskill-creator")
+    assert "更换名称" in member
+
+
+def test_http_error_status_maps_register_builtin_code():
+    """HTTP 层错误码→状态码映射必须登记新码（P2-1，409 而非退化 400）。"""
+    from jiuwenswarm.server.runtime.skill.skill_sync_http import skill_sync_http_error_status
+    from jiuwenswarm.server.runtime.skill.skills_multipart_http import skill_http_error_status
+
+    assert skill_http_error_status("SKILL_IS_BUILTIN") == 409
+    assert skill_sync_http_error_status("SKILL_IS_BUILTIN") == 409
