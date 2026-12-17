@@ -356,7 +356,6 @@ generated: true
 | [B_20261102_1644_cron-web-default-project-id](bugfix/gateway/channel_manager/B_20261102_1644_cron-web-default-project-id.md) | B | 前端未选项目创建定时任务落库 project_id 回退为空串 | kdgmpw | 无独立 D：恢复 4b00671f6（#5713）已实现的行为，属于对该修复在企业版合入后被回退的局部回归修复，无独立设计。 |
 | [S_02_app-role-npc-team](specs/jiuwenswarm/server/runtime/agent_adapter/S_02_app-role-npc-team.md) | S | app_role 的团队 NPC 与轻量咨询契约 | kdgmpw | — |
 
-
 <a id="module-jiuwenbox-src-jiuwenbox-proxy"></a>
 
 ## jiuwenbox/src/jiuwenbox/proxy
@@ -1628,6 +1627,7 @@ generated: true
 | [F_20261207_1601_session_state_demolition](features/F_20261207_1601_session_state_demolition.md) | F | 会话执行态旧代偿拆除与权威状态重建 | douran | [D-20261207-1057-session-execution-state-boundaries](designs/active/D-20261207-1057-session-execution-state-boundaries/design.md) |
 | [B_20261124_2055_tui-config-get-contract](bugfix/jiuwenswarm/server/front/B_20261124_2055_tui-config-get-contract.md) | B | TUI config.get 被控制面拦截，返回 Web 面板契约 | taozhenyu | 无独立 D：按通道归还 TUI 自有配置契约的小范围路由修复，无独立设计文档。 |
 | [B_20261130_2109_worker-failure-history](bugfix/jiuwenswarm/server/supervisor/B_20261130_2109_worker-failure-history.md) | B | Worker 异常退出后保留会话错误提示与侧栏标记 | 刘瑜 | 无独立 D：按 Issue 6794 修复已有失败提示的持久化缺口，沿用现有 chat.error 历史、会话生命周期锁和下一轮清除标记语义，无独立 D。 |
+| [B_20261217_1226_internal-metadata-read-replay](bugfix/jiuwenswarm/server/B_20261217_1226_internal-metadata-read-replay.md) | B | 内部例行读取会话元数据时重复回放状态帧，追加型 IM 渠道出重复气泡 | liangfuqi | 无独立 D：本修复收窄既有「恢复查询统一回放」契约的触发条件，不引入新协议；回放窗口与版本化状态帧语义见 S_01_session-execution-state-contract，无独立设计。 |
 
 <a id="module-jiuwenswarm-server-handlers"></a>
 
