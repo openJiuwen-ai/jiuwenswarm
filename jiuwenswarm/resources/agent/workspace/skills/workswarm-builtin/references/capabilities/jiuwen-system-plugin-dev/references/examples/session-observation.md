@@ -8,7 +8,7 @@
 | 需要 | 事件或 Ops | 分工 |
 | --- | --- | --- |
 | 页面首次显示、重挂载 | `ui.ready` | 立即查询当前会话，不等下一轮完成才显示 |
-| 一轮结束后更新用量 | `context.usage.updated`、`ops.session.usage(breakdown="summary")` | 事件通知变化，Ops 返回当前观测快照 |
+| 快照提交后按变化刷新用量 | `session.measure`、`ops.session.usage(breakdown="summary")` | 事件通知变化，Ops 返回当前观测快照 |
 | 模型、轮次和消息详情 | `ops.session.model()`、`ops.session.turns()`、`ops.session.messages()` | 按用户确实需要的详情读取 |
 | 执行步骤和工具批次 | `turn.step`、`tool.call` | 使用真实事件输入关联步骤、请求和工具批次，不把一次工具调用当成整轮 |
 | 状态条与详情页面 | `ops.ui.render`、`ui.click` | 前者发布界面，后者处理已声明的交互 |
@@ -35,7 +35,6 @@
 
 ```python
 from dataclasses import replace
-from jiuwenswarm.extensions_v2.event_types.context_usage import ContextUsageUpdate
 from jiuwenswarm.extensions_v2.webui.models import (
     RenderNode, RenderStatus, UiActionInput, UiActionOutput, UiRenderInput,
 )
@@ -48,7 +47,7 @@ class UsageExample:
         registrar.register_event_handler(
             "ui.ready", self.on_ready, {"target.slot_id": "conversation.input.above"}, "user",
         )
-        registrar.register_event_handler("context.usage.updated", self.on_usage, {}, "user")
+        registrar.register_event_handler("session.measure", self.on_usage, {}, "user")
 
     async def render_usage(self, ops, target):
         usage = await ops.session.usage(breakdown="summary")
@@ -76,10 +75,9 @@ class UsageExample:
 
     async def on_usage(self, event, ops, next_handler):
         receipt = await next_handler(event)
-        update = event.event_input
-        if isinstance(update, ContextUsageUpdate) and ops is not None and ops.session_context is not None:
-            target = self.targets.get(update.session_id)
-            if target is not None and ops.session_context.session_id == update.session_id:
+        if "context" in event.event_input["changed"]:
+            target = self.targets.get(ops.session_context.session_id)
+            if target is not None:
                 await self.render_usage(ops, target)
         return receipt
 ```

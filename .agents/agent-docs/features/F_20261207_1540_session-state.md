@@ -20,7 +20,7 @@ files:
   - jiuwenswarm/server/runtime/session/history_context.py
   - jiuwenswarm/server/runtime/agent_adapter/interface.py
   - jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
-  - jiuwenswarm/extensions_v2/event_types/context_usage.py
+  - jiuwenswarm/extensions_v2/session_measure/context_usage.py
 designs: []
 design_note: 用户已确认本地《会话状态查询方案.html》的 01、04、05、06、08 节并要求开发；没有独立 D 标识，不补造历史设计编号。
 ---

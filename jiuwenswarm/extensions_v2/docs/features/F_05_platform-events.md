@@ -9,8 +9,8 @@
 | 关联计划 | EXTV2-05 平台事件、能力注册与业务触发 |
 | 所属模块 | `jiuwenswarm/extensions_v2/event_types/webui.py`、`handler_ops/ui.py`、`webui/runtime.py`、`bootstrap.py` |
 | 设计依据 | agent-core [Events 公共契约](../../../../../agent-core/openjiuwen/core/events/docs/specs/S_01_events-contract.md)、[详细架构](../designs/extensions-v2-architecture.md) |
-| 最近一次修订日期 | 2026-10-31 |
-| 方案状态 | 事件类型与 `ops.ui.render` 已实现；`context.usage.updated` 已接入回合用量；工具调用等业务触发点待接入 |
+| 最近一次修订日期 | 2026-12-17 |
+| 方案状态 | 事件类型与 `ops.ui.render` 已实现；`session.measure` 已接入用量快照变化；工具调用等业务触发点待接入 |
 
 ## 1. 问题与目标
 
@@ -27,7 +27,7 @@
 - 定义事件匹配函数，让插件按 `target.slot_id`、`target.package_id`、`target.instance_key` 过滤。
 - 插件 Handler 内调用 `ops.ui.render(request)` 发起一次新的渲染链。
 - 提供宿主直接触发 `ui.render` 的运行时入口 `WebUIRuntime.render`。
-- 定义 `context.usage.updated`，在 `chat.usage_summary` 生成后发布单轮用量。
+- 通过 `session.measure` 在会话用量快照提交后通知上下文占用或已提交轮次变化。只读查询不发通知。
 
 ### 2.2 非目标
 
@@ -116,7 +116,7 @@ async def ui_render(ops_view: EventHandlerOps, request: UiRenderInput) -> object
 | `ui.select` | 前端（`Select`、`TreeSelect`、`FileTree`） | 选中单个选项、节点或文件 | 同上 |
 | `ui.search` | 前端（`Select`） | 搜索值变化 | 同上 |
 | `ui.clear` | 前端（`Select`、`TreeSelect`） | 清空选择 | 同上 |
-| `context.usage.updated` | 后端（`chat.usage_summary`） | 单轮 token 用量与上下文窗口信息 | 校验输入并返回回执；插件按需渲染 |
+| `session.measure` | Deep、Team leader 或 `ops.session.measure()` | context、changed、rateLimits 及可用的 turns 等 | 回显 changed，插件按变化更新 |
 
 `Avatar` 与 `FilePreview` 是展示组件，不发送交互事件；`FileTree` 的事件与文件 Ops 见 [F_07 第 4.4 节](F_07_ui-contributions.md#44-文件能力目录与预览)。
 
@@ -185,9 +185,9 @@ sequenceDiagram
 
 ## 7. 实施影响
 
-- 新增 `extensions_v2/event_types/webui.py`、`extensions_v2/event_types/context_usage.py`、`extensions_v2/handler_ops/ui.py`。
+- 新增 `extensions_v2/event_types/webui.py`、`extensions_v2/event_types/session_measure.py`、`extensions_v2/handler_ops/ui.py`。
 - 新增 `extensions_v2/bootstrap.py`，集中汇总平台事件与 BUILTIN Handler 的注册。
-- `interface_deep.py` 在 `chat.usage_summary` 生成后异步触发 `context.usage.updated`，不阻塞对话流。
+- Deep 和 Team 主 Agent 通过 `notify_context_usage` 提交快照，由宿主在读数变化时异步派发 `session.measure`。订阅旧事件的包需更新后再安装。
 - `WebUIRuntime` 负责注册事件和构建能力目录；`assembly.py` 在包安装前调用。
 - `ops.build` 必须先于任何包安装，否则插件 Handler 拿不到 `ops.ui.render`。
 - 新增事件类型不影响旧扩展目录；V2 与旧 `extensions/` 机制各自维护事件与注册表。

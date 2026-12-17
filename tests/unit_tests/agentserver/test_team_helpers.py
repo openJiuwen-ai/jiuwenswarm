@@ -6973,7 +6973,7 @@ async def test_team_leader_usage_pairs_provider_calls_at_each_round_boundary(mon
 
     from jiuwenswarm.agents.harness.common.rails.stream_event_rail import JiuSwarmStreamEventRail
     from jiuwenswarm.agents.harness.team.team_manager import TeamManager
-    from jiuwenswarm.extensions_v2.event_types.context_usage import TEAM_LEADER_MODEL_USAGE_FIELD
+    from jiuwenswarm.extensions_v2.session_measure.context_usage import TEAM_LEADER_MODEL_USAGE_FIELD
     from jiuwenswarm.server.runtime.session import session_token_usage
 
     session_id = "sess-team-leader-usage"
@@ -7074,16 +7074,15 @@ async def test_team_leader_usage_pairs_provider_calls_at_each_round_boundary(mon
     )
 
     first, second = published.call_args_list
-    assert first.args[0] == team_helpers.ContextUsageUpdate(
-        session_id=session_id, request_id="turn-1", input_tokens=15, output_tokens=5,
-        total_tokens=20, cache_tokens=3, context_window_tokens=100, usage_percent=23.5, model="test-model",
-    )
+    assert first.args == (session_id, "turn-1")
+    assert first.kwargs["usage"] == {"input_tokens": 15, "output_tokens": 5, "total_tokens": 20, "cache_tokens": 3}
+    assert first.kwargs["context_usage"]["context_window"]["occupancy_rate"] == 23.5
     assert first.kwargs["team_leader"] is True
     assert first.kwargs["context_usage"]["request_id"] == "second"
     assert first.kwargs["context_usage"]["role"] == TeamRole.LEADER.value
-    assert second.args[0].request_id == "turn-2"
-    assert second.args[0].total_tokens == 0
-    assert second.args[0].usage_percent == 25
+    assert second.args == (session_id, "turn-2")
+    assert second.kwargs["usage"]["total_tokens"] == 0
+    assert second.kwargs["context_usage"]["context_window"]["occupancy_rate"] == 0.25
     assert second.kwargs["context_usage"]["request_id"] == "zero"
     assert all(TEAM_LEADER_MODEL_USAGE_FIELD not in event for event in broadcasted)
     assert not any(event["event_type"] == "chat.error" for event in broadcasted)

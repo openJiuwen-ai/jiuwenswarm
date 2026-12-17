@@ -9,7 +9,7 @@ from openjiuwen.core.events import ExtensionEventBus
 from jiuwenswarm.extensions_v2.event_types.matching import match_pattern_subset
 
 SESSION_MEASURE_EVENT = "session.measure"
-UsageUnit = Literal["context", "rateLimits", "cost", "turns"]
+UsageUnit = Literal["context", "turns"]
 
 
 class SessionMeasureInput(TypedDict):

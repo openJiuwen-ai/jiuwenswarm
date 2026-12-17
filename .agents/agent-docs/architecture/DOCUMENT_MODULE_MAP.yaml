@@ -852,7 +852,7 @@ documents:
         targets: *id007
         reason: 新增 quota-management，父级 enterprise，与 enterprise-policy、tenant-management 平级；承接团队和工作区配额的策略匹配、用量占用、写入门禁及删除清理。
   bugfix/jiuwenswarm/server/B_20261127_1615_team-leader-context-usage.md:
-    source_sha256: fefc0fa977527e332cd83eb1fb23a89236816b09ffb2bb7a6e606e6734c7c9eb
+    source_sha256: 57ab0417c4c2bc4c1f37d335eb86744abfeeeb05332b0d85e1869039d98d71c2
     references:
       jiuwenswarm/extensions_v2:
         disposition: mapped

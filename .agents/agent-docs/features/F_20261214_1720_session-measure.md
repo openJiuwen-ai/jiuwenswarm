@@ -13,14 +13,21 @@ files:
   - jiuwenswarm/extensions_v2/session_measure/service.py
   - jiuwenswarm/extensions_v2/assembly.py
   - jiuwenswarm/extensions_v2/bootstrap.py
-  - jiuwenswarm/extensions_v2/event_types/context_usage.py
+  - jiuwenswarm/extensions_v2/session_measure/context_usage.py
+  - jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
+  - jiuwenswarm/server/runtime/agent_adapter/team_helpers.py
+  - jiuwenswarm/agents/harness/common/rails/stream_event_rail.py
   - examples/extensions_v2/session_measure/
+  - tests/unit_tests/extensions_v2/test_context_usage.py
+  - tests/unit_tests/extensions_v2/test_session_usage_ops.py
+  - tests/unit_tests/agentserver/test_team_helpers.py
+  - tests/unit_tests/agentserver/test_deep_adapter_stream_end_final.py
   - tests/unit_tests/extensions_v2/test_session_measure.py
   - tests/unit_tests/extensions_v2/management/test_local_cli.py
   - tests/unit_tests/extensions_v2/test_session_authorize.py
   - tests/unit_tests/extensions_v2/test_session_start.py
 designs: []
-design_note: 沿用会话用量读取和 EventBus 的现有设计，增加快照变化通知与无参检查，保留旧事件。
+design_note: 沿用会话用量读取和 EventBus 的现有设计，由 session.measure 统一通知上下文占用和已提交轮次变化。
 ---
 
 # session.measure / ops.session.measure 特性说明
@@ -31,14 +38,39 @@ design_note: 沿用会话用量读取和 EventBus 的现有设计，增加快照
 | 范围 | AgentServer 只读变化通知 Event＋无参异步检查 Ops |
 | 主责规约 | [S_26_session-measure](../specs/jiuwenswarm/extensions_v2/S_26_session-measure.md) |
 | 参考写法 | [session.append 特性文档](../../../jiuwenswarm/extensions_v2/docs/features/F_16_session-append.md) |
-| 对比基线 | develop `b36f774ba1`，2026-12-17 同步 |
+| 对比基线 | develop `ff6c13e7b6`，2026-12-17 同步 |
 | 进度与验证 | 见第 8 节 |
 
 ## 1. 范围、状态与依据
 
 会话用量快照提交后，平台通过 `session.measure` 通知上下文占用或轮次统计变化。读取 `ops.session.usage()` 和 `ops.session.turns()` 不会触发该通知。插件也可用无参的 `await ops.session.measure()` 主动检查本次绑定会话，平台负责读取实际数据。
 
-沿用普通 Deep 和 Team leader 的用量采集、主历史读取、轮次去重、Registry 和 Core EventBus。保留 `context.usage.updated`，现有 Token Weather 插件可继续订阅。新插件若只关心变化，订阅 `session.measure` 即可，避免同一轮按两个事件重复处理。
+复用 Deep 和 Team 主 Agent 的用量采集、主历史读取、轮次去重、Registry 和 Core EventBus。AgentServer 只登记 `session.measure`。原有 `context.usage.updated` 已移除，没有别名、转发或并行通知。主流程里的 `context.usage` 观测记录和 `chat.usage_summary` 响应保持原用途。
+
+### 从旧事件迁移
+
+插件在安装或重载前需要修改订阅和取值方式。直接订阅已移除事件会导致注册失败。
+
+| 旧插件依赖 | 迁移方式 |
+| --- | --- |
+| 每个请求都有一次通知 | 仅在公开窗口或轮数变化时更新。不要按通知次数计算轮数。 |
+| `event.event_input.session_id` | 用 `ops.session_context.session_id` 确认目标会话。 |
+| `usage_percent`、`context_window_tokens` | 从 `event.event_input["context"]` 读取 `percent`、`window` 和 `tokens`。缺失值保持未知。 |
+| `request_id`、逐请求输入、输出、缓存命中和总消耗 | 新事件没有这些顶层字段。不能用窗口占用差值还原本轮计费。需要模型名可用 `await ops.session.model()`。 |
+| `accepted` 回执 | `await next_handler(event)` 继续分发，默认 CORE 回显 `changed`。 |
+
+```python
+def register(self, registrar):
+    registrar.register_event_handler("session.measure", self.on_measure, {}, "user")
+
+async def on_measure(self, event, ops, next_handler):
+    data = event.event_input
+    if "context" in data["changed"]:
+        print(ops.session_context.session_id, data["context"].get("percent"))
+    if "turns" in data["changed"]:
+        print(ops.session_context.session_id, data["turns"])
+    return await next_handler(event)
+```
 
 字段参考 [Claude Code Mods 类型定义](https://github.com/anthropics/claude-code/blob/bf2323b3021c9d3db7a31e1e7d61068c3f704497/mods/types/claude-code.d.ts) 的固定版本。
 
@@ -71,9 +103,9 @@ Worker 启动
 
 自动入口
   → Deep Adapter 或 Team leader 汇总用量
-  → notify_context_usage 构造 SessionContext 和本轮快照
-  → 快照可用时，service.publish 调度 _notify → _measure
-  → 原 context.usage.updated 独立异步派发
+  → notify_context_usage(session_id, request_id, usage=..., context_usage=...)
+  → build_usage_snapshot 复制可用的观测，构造可信 SessionContext
+  → 没有可用快照则结束，有快照时由 service.publish 调度 _notify → _measure
 
 显式入口
   → 例如用户执行示例命令 /session_measure
@@ -118,12 +150,12 @@ Worker 启动
 | context.percent | int 0～100；可省略 | 整数百分比，便于阈值显示；tokens/window×100 四舍五入并封顶 | 上例 12；仅 tokens 和 window 都可靠时提供 | 只读 |
 | rateLimits | 数组；必有；当前 [] | 提供商速率窗口列表，区别于上下文窗口 | 当前平台无该数据源，填 []；不能据此显示“额度无限” | 只读 |
 | rateLimits[].kind | 非空字符串；元素内必有 | 哪一种速率窗口；用于区分五小时、七日等窗口 | 可信上游有读数时如 five_hour；一份快照内不得重复 | 只读 |
-| rateLimits[].percentUsed | number>=0；元素内必有 | 此速率窗口已用百分比；部分限额可超过100 | 可信上游如 35.2；比较变化时看 floor 后的整百分比 | 只读 |
-| rateLimits[].resetsAt | 可选字符串 | 上游提供的窗口重置时刻；用于倒计时，变化也算通知 | 例如 2026-12-14T12:00:00Z；当前生产无数组元素 | 只读 |
+| rateLimits[].percentUsed | number>=0；元素内必有 | 此速率窗口已用百分比；部分限额可超过100 | 可信上游如 35.2；不参与本期变化判断 | 只读 |
+| rateLimits[].resetsAt | 可选字符串 | 上游提供的窗口重置时刻；可用于倒计时 | 例如 2026-12-14T12:00:00Z；当前生产无数组元素 | 只读 |
 | cost | 可选对象；当前省略 | 已观测累计金额，不是插件自行从 token 乘单价得到的估价 | 只有可信宿主实际读到时才填；生产尚无来源 | 只读 |
-| cost.usd | number>=0；cost 内必有 | 累计美元金额，增大时通知 cost 变化 | 例如 1.25；不能把人民币数字直接放入 | 只读 |
+| cost.usd | number>=0；cost 内必有 | 累计美元金额，不参与本期变化判断 | 例如 1.25；不能把人民币数字直接放入 | 只读 |
 | turns | 可选整数>=0 | 当前保留主历史去重后的原生用户输入轮数；供“已聊几轮”展示 | 平台复用 read_session_turns；两条不同 request_id 的 user 输入为2；未知会话省略，空历史为0 | 只读 |
-| changed | 非空字符串数组；必有 | 本次哪些统计单元变化；提示插件只刷新需要的部分 | 平台填写 context/rateLimits/cost/turns 的有序子集，如 ["turns"]；不是输入来源 | 只读 |
+| changed | 非空字符串数组；必有 | 本次哪些统计单元变化；提示插件只刷新需要的部分 | 只取 context 和 turns，有序且不重复。例如 ["turns"] 只表示轮数变化 | 只读 |
 
 插件从 `ops.session_context.session_id` 读取绑定会话 ID。显式检查没有目标 ID 参数。`event.event_input["context"]` 是用量对象；`ops.session_context` 是 Core 给当前 Handler 的身份/运行资料，两者用途不同。
 
@@ -181,7 +213,7 @@ async def read_measurement(context):
 | 主窗口容量/占用 | 已有 build_usage_snapshot 过滤普通主窗口/Team leader；query_views 的 usage 投影 | 接受后比较、冻结与派发通知；不新写 token 计算算法 |
 | 没有附带的窗口资料 | 已有 read_session_usage 读取已提交主历史 context.usage/chat.usage_summary | 复用读取兜底，不按 session_id 创建 Agent |
 | 原生用户轮数 | 已有 read_session_turns；历史写边界后按 request_id/原记录键去重 | 只增加 turns 通知字段及差值检测 |
-| 限额/费用 | 当前没有生产来源 | 保留字段和变化规则，不主动请求提供商 |
+| 限额/费用 | 当前没有生产来源 | 保留字段，不触发通知，不主动请求提供商 |
 | 目标会话 | 平台事件提供 SessionContext，Core EventBus 创建当前 Handler 的 Ops | 不新增 session.context Event，不由插件采集宿主身份 |
 
 原生通知只在现有 Deep/Team leader 有可接受用量快照时自动进入，其他尚未提供快照的执行方式不凭空补测。没有插件仍可完成默认通知 CORE；有插件才会执行它订阅的 USER。
@@ -202,7 +234,7 @@ async def read_measurement(context):
 
 ## 8. 实施决策、验证与限制
 
-2026-12-17 同步 develop，沿用其装配重试、标签、request.method 和会话身份传递。将 measure 登记并入 [session_ops.py](../../../jiuwenswarm/extensions_v2/handler_ops/session_ops.py)，由 [service.py](../../../jiuwenswarm/extensions_v2/session_measure/service.py) 直接调用 EventBus。删除原先的私有调用帧、重复字段校验、等待队列和回执校验。宿主在通知前记录比较结果，插件返回值无法改写该结果。
+2026-12-17 移除旧事件类型、旧输入和回执、旧 CORE 与独立异步任务。业务入口移至 [session_measure/context_usage.py](../../../jiuwenswarm/extensions_v2/session_measure/context_usage.py)。同步 develop，沿用其装配重试、标签、request.method 和会话身份传递。将 measure 登记并入 [session_ops.py](../../../jiuwenswarm/extensions_v2/handler_ops/session_ops.py)，由 [service.py](../../../jiuwenswarm/extensions_v2/session_measure/service.py) 直接调用 EventBus。删除原先的私有调用帧、重复字段校验、等待队列和回执校验。宿主在通知前记录比较结果，插件返回值无法改写该结果。
 
 [最小功能测试](../../../tests/unit_tests/extensions_v2/test_session_measure.py) 使用已有用量测试的会话目录与 Registry，实际安装示例 ZIP。复现时在使用仓库固定依赖的环境中执行以下命令。
 
@@ -213,14 +245,23 @@ python -m pytest -o addopts= --asyncio-mode=auto tests/unit_tests/extensions_v2/
 | 场景 | 核对结果 |
 | --- | --- |
 | 已安装插件查询与检查 | 查询不通知。首次检查报告 context 和 turns，重复检查返回空列表。仅用量变化和仅轮次变化分别报告对应单元，另一个会话独立计算。 |
-| 原生发布后执行命令 | 原生上下文缺少渠道和用户时，旧实现重复报告 context 和 turns。修复后旧事件和新事件各送达一次，带渠道和用户的命令返回空变化列表。 |
+| 原生发布后执行命令 | 连续发布相同读数的两个不同请求，只收到一次 session.measure。带渠道和用户的命令再检查时返回空变化列表。 |
 | 无历史的会话 | 命令返回空变化列表和空通知列表。 |
 | CLI 关闭 | 原测试替身遗漏 measurement 导致 AttributeError。补齐替身后，验证正在执行的请求先完成，测量服务只关闭一次。 |
 
-2026-12-17 在 Windows、Python 3.11.15 上，使用 develop `b36f774ba1` 固定的依赖，运行完整的 `extensions_v2` 单测目录和下列 3 个 AgentServer 测试文件。共 2,298 项通过、1 项跳过。跳过项需要当前平台不提供的命名管道测试能力。上述 3 个测量用例及 CLI 关闭回归均包含在通过数中。
+在 Windows 和 Python 3.11.15 下按当前分支固定依赖执行下方回归，2,299 项通过，1 项因平台不支持该用例需要的命名管道而跳过。另跑完整 `test_team_helpers.py`，325 项通过，其中 1 项与下方回归重叠。
 
 ```bash
-python -m pytest -o addopts= --asyncio-mode=auto --strict-markers tests/unit_tests/extensions_v2/ tests/unit_tests/agentserver/test_context_usage.py tests/unit_tests/agentserver/test_adapter_execution_services.py tests/unit_tests/agentserver/test_deep_adapter_stream_end_final.py
+python -m pytest -o addopts= --asyncio-mode=auto --strict-markers tests/unit_tests/extensions_v2/ tests/unit_tests/agentserver/test_context_usage.py tests/unit_tests/agentserver/test_adapter_execution_services.py tests/unit_tests/agentserver/test_deep_adapter_stream_end_final.py tests/unit_tests/agentserver/test_team_helpers.py::test_team_leader_usage_pairs_provider_calls_at_each_round_boundary
 ```
 
-另用临时探针验证实际安装的示例包。原生发布 120/1000 后，命令返回 `{"changed": []}`，占用改为 240/1000 后返回 `{"changed": ["context"]}`。模拟读取异常时，宿主日志包含会话 ID 和脱敏异常堆栈，旧事件仍送达。验证范围为本地宿主、示例包和上述单测，未调用外部模型或浏览器。
+在真实 Registry 上安装同一插件的两个版本。订阅旧事件的版本安装失败，改为 `session.measure` 的版本安装成功。另用临时探针提交下列四份快照，每步再读取 usage、turns 并执行 `/session_measure`，均没有产生额外通知。
+
+| 观测 | 变化项 | 累计收到 |
+| --- | --- | --- |
+| 首次 120/1000，已提交 1 轮 | context、turns | 1 |
+| 请求 ID 和本轮计数改变，窗口和轮数不变 | 无 | 1 |
+| 窗口变为 240/1000，仍为 1 轮 | context | 2 |
+| 窗口不变，已提交 2 轮 | turns | 3 |
+
+模拟读取失败时，日志包含会话 ID 和脱敏堆栈，没有提前记录读数，恢复后首次检查仍能通知。验证范围为本地宿主、示例包和单测，未调用外部模型或浏览器。

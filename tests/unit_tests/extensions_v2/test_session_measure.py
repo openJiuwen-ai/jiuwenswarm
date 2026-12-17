@@ -2,16 +2,15 @@
 
 """Exercise native and explicit measurement with a real extension package."""
 
-import asyncio
 import json
 from pathlib import Path
 from unittest.mock import AsyncMock
 from zipfile import ZipFile
 
 import pytest
-from openjiuwen.core.events import Event, HandlerLevel, SessionContext
+from openjiuwen.core.events import Event, SessionContext
 
-from jiuwenswarm.extensions_v2.event_types.context_usage import ContextUsageUpdate, notify_context_usage
+from jiuwenswarm.extensions_v2.session_measure.context_usage import notify_context_usage
 from jiuwenswarm.extensions_v2.event_types.server_run_command import CommandOrigin
 from jiuwenswarm.server.runtime.commands.run_command_events import dispatch_server_run_command
 from .test_session_usage_ops import _save, _window, host, sessions
@@ -61,24 +60,14 @@ async def test_measure_reports_only_changes_for_the_bound_session(probe, session
 
 async def test_native_and_command_share_baseline_without_channel_metadata(probe, sessions):
     _save(sessions, "s1", [{"role": "user", "request_id": "r1"}, _window()])
-    measured = asyncio.Event()
-    received = []
-
-    async def observe(event, ops, next_handler):
-        result = await next_handler(event)
-        received.append(event.event_type)
-        if event.event_type == "session.measure":
-            measured.set()
-        return result
-
-    for name in ("context.usage.updated", "session.measure"):
-        probe.register_event_handler(name, observe, {}, HandlerLevel.BUILTIN)
-    await notify_context_usage(ContextUsageUpdate("s1", "r1", input_tokens=120), context_usage=_window())
-    await asyncio.wait_for(measured.wait(), timeout=5)
+    for request in ("r1", "r2"):
+        await notify_context_usage(
+            "s1", request, usage={"input_tokens": 120}, context_usage=_window(request=request),
+        )
     result = await _command(probe)
     assert result["receipt"] == {"changed": []}
     assert len(result["notifications"]) == 1
-    assert sorted(received) == ["context.usage.updated", "session.measure"]
+    assert result["notifications"][0]["changed"] == ["context", "turns"]
 
 
 async def test_missing_session_has_no_measurements(probe):

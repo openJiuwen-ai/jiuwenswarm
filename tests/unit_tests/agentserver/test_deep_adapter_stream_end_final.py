@@ -113,7 +113,7 @@ def _usage_chunk(output_tokens: int = 2) -> SimpleNamespace:
 
 
 async def test_native_usage_publishes_model_bound_before_later_adapter_changes(monkeypatch):
-    from jiuwenswarm.extensions_v2.event_types import context_usage
+    from jiuwenswarm.extensions_v2.session_measure import context_usage
 
     adapter = _adapter_ready(monkeypatch)
     model = SimpleNamespace(
@@ -127,7 +127,7 @@ async def test_native_usage_publishes_model_bound_before_later_adapter_changes(m
     )
     observed = []
 
-    def publish(update, **kwargs):
+    def publish(session_id, request_id, **kwargs):
         observed.append(kwargs["model_info"])
 
     monkeypatch.setattr(context_usage, "notify_context_usage", publish)
@@ -152,7 +152,7 @@ async def _run_stream(adapter, chunks: list) -> list[dict]:
 
 async def test_native_model_binding_supplies_history_context_and_releases_scope(monkeypatch, tmp_path):
     import jiuwenswarm.server.runtime.agent_adapter.interface_deep as deep_module
-    from jiuwenswarm.extensions_v2.event_types import context_usage
+    from jiuwenswarm.extensions_v2.session_measure import context_usage
     from jiuwenswarm.server.runtime.session.history_context import bound_history_context
 
     adapter = _adapter_ready(monkeypatch)
@@ -171,7 +171,7 @@ async def test_native_model_binding_supplies_history_context_and_releases_scope(
     monkeypatch.setattr(adapter, "_update_runtime_config", bind_workspace)
     seen = []
     monkeypatch.setattr(context_usage, "notify_context_usage",
-                        lambda update, **kwargs: seen.append(bound_history_context(update.session_id)))
+                        lambda session_id, request_id, **kwargs: seen.append(bound_history_context(session_id)))
     await _run_stream(adapter, [_usage_chunk()])
     context = seen[0]
     assert context.cwd == str(tmp_path / "src") and context.metadata["project_root"] == str(tmp_path)
@@ -185,7 +185,7 @@ async def test_native_model_binding_supplies_history_context_and_releases_scope(
     {"member_name": "member"}, {"team_id": "team"},
 ])
 async def test_native_usage_captures_structured_context_before_notification(monkeypatch, marker):
-    from jiuwenswarm.extensions_v2.event_types import context_usage
+    from jiuwenswarm.extensions_v2.session_measure import context_usage
 
     adapter = _adapter_ready(monkeypatch)
     raw = {
@@ -196,7 +196,7 @@ async def test_native_usage_captures_structured_context_before_notification(monk
         "measurement": {"estimated": False, "total_source": "provider_usage"},
     }
     observed = []
-    monkeypatch.setattr(context_usage, "notify_context_usage", lambda update, **kwargs: observed.append(kwargs))
+    monkeypatch.setattr(context_usage, "notify_context_usage", lambda *args, **kwargs: observed.append(kwargs))
     other = {**raw, **marker, "request_id": "excluded-window",
              "context_window": {"input_tokens": 987, "limit_tokens": 1000}}
     events = await _run_stream(adapter, [
@@ -214,10 +214,10 @@ async def test_native_usage_captures_structured_context_before_notification(monk
 
 @pytest.mark.parametrize("input_tokens", [0, 10])
 async def test_native_summary_cache_field_presence_follows_reported_input(monkeypatch, input_tokens):
-    from jiuwenswarm.extensions_v2.event_types import context_usage
+    from jiuwenswarm.extensions_v2.session_measure import context_usage
 
     adapter = _adapter_ready(monkeypatch)
-    monkeypatch.setattr(context_usage, "notify_context_usage", lambda update, **kwargs: None)
+    monkeypatch.setattr(context_usage, "notify_context_usage", lambda *args, **kwargs: None)
     usage = _usage_chunk(output_tokens=20)
     usage.payload["usage_metadata"].update({"input_tokens": input_tokens, "total_tokens": input_tokens + 20})
     events = await _run_stream(adapter, [usage])

@@ -8,7 +8,6 @@ import asyncio
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
 import logging
-import math
 from pathlib import Path
 from types import MappingProxyType
 
@@ -42,19 +41,10 @@ async def read_measurement(context: SessionContext) -> dict:
     return view
 
 
-def _rates(view: Mapping) -> dict:
-    return {rate["kind"]: (math.floor(rate["percentUsed"]), rate.get("resetsAt"))
-            for rate in view.get("rateLimits", ())}
-
-
 def _changed(previous: Mapping, current: Mapping) -> list[UsageUnit]:
     changes: list[UsageUnit] = []
     if current["context"] and current["context"] != previous.get("context"):
         changes.append("context")
-    if _rates(current) != _rates(previous):
-        changes.append("rateLimits")
-    if "cost" in current and ("cost" not in previous or current["cost"]["usd"] > previous["cost"]["usd"]):
-        changes.append("cost")
     if "turns" in current and current["turns"] != previous.get("turns"):
         changes.append("turns")
     return changes
@@ -93,11 +83,16 @@ class SessionMeasurementService:
                 await self._bus.trigger(event, context)
         return {"changed": changes}
 
-    def publish(self, context: SessionContext) -> None:
+    def publish(self, context: SessionContext) -> asyncio.Task | None:
         """Keep automatic measurement off the chat response path."""
-        task = asyncio.create_task(self._notify(context))
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return None
+        task = loop.create_task(self._notify(context))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        return task
 
     async def _notify(self, context: SessionContext) -> None:
         try:

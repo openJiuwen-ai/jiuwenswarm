@@ -1200,7 +1200,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                     payload["content"] = response_text
                 if self._role == "leader":
                     # Load the host event and session-statistics dependencies only for team usage.
-                    from jiuwenswarm.extensions_v2.event_types.context_usage import (
+                    from jiuwenswarm.extensions_v2.session_measure.context_usage import (
                         MODEL_USAGE_COUNTERS, TEAM_LEADER_MODEL_USAGE_FIELD,
                     )
 

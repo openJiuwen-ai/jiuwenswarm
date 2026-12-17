@@ -304,6 +304,8 @@ PDF iframe 不设置 sandbox；前端只允许带 token 的同源下载端点，
 
 ### 4.5 Workbench 本轮用量展示（2026-11-03）
 
+> 2026-12-17 迁移说明。下方逐轮用量方案记录旧插件的行为。当前 `session.measure` 仅通知上下文占用或轮次变化，窗口用量见 `event.event_input["context"]`。不能从通知次数或占用差值还原逐轮消耗。
+
 工作台原来的固定用量按钮用于占位。本次在 `conversation.session.content.after` 保留
 `Button(variant="ghost", size="md", icon="database")` 的外观，不绑定点击动作，仅展示用量，
 按实际 requestId 显示 provider 的本轮用量；普通状态仅显示一行，轮次菜单操作后另显示操作结果。
@@ -311,7 +313,7 @@ PDF iframe 不设置 sandbox；前端只允许带 token 的同源下载端点，
 “本轮详情”保留 requestId 和该轮筛选摘要；“刷新本轮”重新查询可用用量，同时保留既有摘要刷新行为。
 
 2026-11-04 修订：当前 [S_07](../specs/S_07_session-usage-ops.md) 的 `ops.session.usage()` 已不公开 turn，旧消费方因此一直显示“未上报”。
-后端插件直接读取 `context.usage.updated.total_tokens`，通过既有 `ops.store` 按会话与 requestId 保存；不增加宿主接口，不读宿主内部历史文件。
+当时的插件读取旧通知中的 `total_tokens`，通过既有 `ops.store` 按会话与 requestId 保存；不增加宿主接口，不读宿主内部历史文件。
 重复通知覆盖该轮数值，不累加；不把上下文占用或其他轮次借作当前消耗，也不以输入和输出重算总量。真实零值显示 0，缺失显示“未上报”。
 
 通知和 UI 事件沿用同一个会话锁；只更新已挂载的对应轮次内容槽位，通知先于 ready 时仅缓存。
@@ -336,7 +338,7 @@ ready 从插件自己的存储恢复对应轮次，“刷新本轮”重新读�
 
 2026-11-04 输入、输出拆分修订（已实现，替代上述总量展示）：用户确认消息下方仅显示
 “输入 22.9K · 输出 82” / “Input 22.9K · Output 82”，沿用原 Button 样式与 database 图标。
-直接保存同一 `context.usage.updated` 通知的 input_tokens、output_tokens，不从总量或上下文占用推导。
+旧版插件保存同一次通知的 input_tokens、output_tokens，不从总量或上下文占用推导。
 两项数值都通过非负有限数校验后，以 `turn-usage.v2`、session_id、requestId 为键一次保存；保存成功后才更新界面。
 ready、刷新和热重载均恢复同一记录。零值明确显示 0；未收到拆分通知时显示
 “输入 未上报 · 输出 未上报” / “Input not reported · Output not reported”。旧 v1 总量记录保留，

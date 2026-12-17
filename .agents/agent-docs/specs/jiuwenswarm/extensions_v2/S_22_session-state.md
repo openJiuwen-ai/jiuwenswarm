@@ -15,7 +15,7 @@ files:
   - jiuwenswarm/server/runtime/session/history_context.py
   - jiuwenswarm/server/runtime/agent_adapter/interface.py
   - jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
-  - jiuwenswarm/extensions_v2/event_types/context_usage.py
+  - jiuwenswarm/extensions_v2/session_measure/context_usage.py
 ---
 
 # session.state / ops.session.state

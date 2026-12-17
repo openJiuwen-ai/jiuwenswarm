@@ -1,6 +1,6 @@
 # session.turns / session.usage 与统计查询 Ops 规约
 
-最近修订 2026-11-27。七项查询公共机制见 [S_08](S_08_session-query-events.md)，usage 使用说明见 [F_17](../features/F_17_session-usage.md)，turns 使用说明见 [F_20](../features/F_20_session-turns.md)。本规约维护字段和默认语义，特性文档解释填写方式。
+最近修订 2026-12-17。七项查询公共机制见 [S_08](S_08_session-query-events.md)，usage 使用说明见 [F_17](../features/F_17_session-usage.md)，turns 使用说明见 [F_20](../features/F_20_session-turns.md)。本规约维护字段和默认语义，特性文档解释填写方式。
 
 ## 1. 能力与默认来源
 
@@ -11,7 +11,7 @@
 
 集群会话的 `context` 使用宿主标记为 Leader 的最近一次顶层上下文窗口。历史回读按已保存的会话模式选择该规则，并排除其他成员、子调用和委派调用。窗口数值沿用下表的观测口径，集群累计消耗有独立统计来源。
 
-集群轮次结束时，宿主按模型调用 ID 配对该轮主 Agent 的有效窗口和模型响应计数。有新观测时，`context.usage.updated` 绑定该轮最新的配对窗口。通知的输入、输出、总计和缓存计数分别为该轮所有配对调用的累计值。模型响应缺失任一计数，或计数不是非负整数时，该次调用不参与配对及累计。
+集群轮次结束时，宿主按模型调用 ID 配对该轮主 Agent 的有效窗口和模型响应计数。宿主绑定该轮最新的配对窗口，并汇总所有配对调用的输入、输出、总计和缓存计数。快照提交后，`session.measure` 仅在上下文占用或轮次统计变化时通知。只读查询不会触发该事件。模型响应缺失任一计数，或计数不是非负整数时，该次调用不参与配对及累计。
 
 ## 2. 输入输出字段
 
@@ -70,4 +70,4 @@
 | 方法 | 迁移 | Claude 对照差异 |
 | --- | --- | --- |
 | turns | 返回类型和默认口径保持；现在会派发 session.turns。不要再把累计收到的通知数当作权威轮次。 | 语义对齐 Claude 用户 prompt 轮次；本地只统计已提交且保留历史，未知为 None。 |
-| usage | 删除 breakdown=True/False；无明细用 usage()，需要已有分类用 breakdown='summary'。旧 context.context_window.input_tokens 改成 context.tokens，limit_tokens 改成 window，occupancy_rate 改成 percent（百分比单位）。旧 turn 不再是公开结果，单轮消耗仍可从现有用量通知的输入字段获取。 | 顶层及基础数字字段对齐 Claude；未采集额度/费用不造数。summary 仅返回已观测分类子集；full 默认明确不支持，不偷偷执行计数 API；columns 当前不生成网格。未知 window 可省略，这比 Claude 常态必有 window 更保守。 |
+| usage | 删除 breakdown=True/False；无明细用 usage()，需要已有分类用 breakdown='summary'。旧 context.context_window.input_tokens 改成 context.tokens，limit_tokens 改成 window，occupancy_rate 改成 percent（百分比单位）。查询和变化通知均不提供逐请求消耗清单，不能用上下文占用代替单轮消耗。 | 顶层及基础数字字段对齐 Claude；未采集额度/费用不造数。summary 仅返回已观测分类子集；full 默认明确不支持，不偷偷执行计数 API；columns 当前不生成网格。未知 window 可省略，这比 Claude 常态必有 window 更保守。 |

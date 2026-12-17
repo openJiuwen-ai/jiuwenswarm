@@ -9,3 +9,7 @@ For example, a first available reading can report `{"changed":["context","turns"
 Native accepted usage snapshots publish automatically. A plugin may explicitly call no-argument `await ops.session.measure()` inside a live host-bound Handler. `usage()` and `turns()` only query data and never cause measurement notifications. Forward the notification with `await next_handler(event)`. To inspect details, query usage directly.
 
 The example keeps the latest 64 notifications and clears them on reload. The native and command paths share a baseline per tenant, session directory and session ID, even when the native update omits the channel or user. Look for `session.measure session=` in logs. `tests/unit_tests/extensions_v2/test_session_measure.py` exercises real ZIP installation and Registry/Ops/EventBus round trips with controlled history; it does not require a model or frontend.
+
+## Migrate an existing subscription
+
+The host has removed `context.usage.updated`. Register `session.measure` and update the handler before reloading the package. Read the session ID from `ops.session_context.session_id` and inspect `event.event_input["changed"]`. Read the current window from `event.event_input["context"]` and the committed turn count from `event.event_input.get("turns")`. Notifications do not carry a per-request ID. Counting notifications can misstate the number of turns.

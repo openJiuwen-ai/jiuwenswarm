@@ -14,7 +14,7 @@
 
 | 成员 | 事件 | 主要能力 |
 | --- | --- | --- |
-| AgentServer | `ui.ready`、`ui.select`，需要按钮时加 `ui.click` | `ops.ui.render` 显示选择与状态；需要用量时再加 `context.usage.updated` 和 `ops.session.usage` |
+| AgentServer | `ui.ready`、`ui.select`，需要按钮时加 `ui.click` | `ops.ui.render` 显示选择与状态；需要用量时再加 `session.measure` 和 `ops.session.usage` |
 | Gateway | `gateway.request` | 观察选择、新建会话和首条消息，按约定补充请求参数 |
 | Gateway | 背景槽位的 `ui.ready`、`gateway.disconnect` | `ops.ui.asset_url`、`ops.ui.render`、`ops.appearance.apply` 恢复外观；`ops.store` 保存需要恢复的事实，断开时清理连接缓存 |
 
