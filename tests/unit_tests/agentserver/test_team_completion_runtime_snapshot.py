@@ -19,6 +19,7 @@ from jiuwenswarm.runtime.session.coordinator import RuntimeSessionCoordinator
 from jiuwenswarm.runtime.session.model import (
     SessionExecutionHandle,
     SessionExecutionState,
+    SessionPersistencePolicy,
     SessionWorkKind,
     TeamExecutionDetails,
     TeamWaiterKind,
@@ -536,6 +537,55 @@ async def test_completed_team_question_round_recovers_idle_with_live_observer(id
         if observer_stream is not None:
             await observer_stream.aclose()
         await stream.aclose()
+        await coordinator.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mixed", [False, True])
+async def test_plan_approval_parks_only_after_stream_yields_control(isolated_sessions, mixed):
+    coordinator = RuntimeSessionCoordinator()
+    await coordinator.register_session("s", "web", SessionPersistencePolicy.PERSISTENT)
+    dispatcher = WorkerDispatcher(WorkerGatewayBridge(ConnHolder()))
+    await dispatcher.bind_runtime(SimpleNamespace(_session_coordinator=coordinator))
+    store = SessionExecutionStateStore()
+
+    async def approval(card: str):
+        yield RuntimeEvent("original", "web", "s", {
+            "event_type": "chat.ask_user_question",
+            "request_id": card,
+            "plan_approval_kind": "plan_approval",
+        })
+        assert store.get("s").is_processing
+        if mixed:
+            yield RuntimeEvent("original", "web", "s", {
+                "event_type": "chat.ask_user_question", "request_id": "other",
+            })
+
+    async def revision():
+        assert store.get("s").is_processing
+        yield RuntimeEvent("original", "web", "s", {"event_type": "chat.delta"})
+        async for event in approval("second"):
+            yield event
+
+    try:
+        first = coordinator.run_stream(
+            "s", "original", SessionWorkKind.CHAT_STREAM, lambda: approval("first"),
+            interaction_ids=interaction_ids,
+        )
+        assert len([item async for item in first]) == (2 if mixed else 1)
+        parked = store.get("s")
+        assert parked.state == "waiting_for_control"
+        assert parked.has_unfinished and parked.is_processing is mixed
+        second = coordinator.deliver_control_stream(
+            "s", ("first",), revision, interaction_ids=interaction_ids,
+        )
+        assert len([item async for item in second]) == (3 if mixed else 2)
+        restored = SessionExecutionStateStore().get("s")
+        assert restored.revision > parked.revision
+        assert restored.has_unfinished and restored.is_processing is mixed
+        expected = {"second", "other"} if mixed else {"second"}
+        assert coordinator.unanswered_interactions("s") == expected
+    finally:
         await coordinator.close()
 
 

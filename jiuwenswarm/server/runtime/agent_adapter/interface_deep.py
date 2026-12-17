@@ -20210,6 +20210,7 @@ class JiuWenSwarmDeepAdapter:
                     is_complete=True,
                 )
                 return
+            stream_started = asyncio.get_running_loop().time()
             try:
                 process_options = getattr(self, "_process_cli_run_options", None)
                 if process_options is not None:
@@ -20231,6 +20232,10 @@ class JiuWenSwarmDeepAdapter:
                             yield chunk
                 return
             finally:
+                logger.info(
+                    "[DeepAdapter] stream_released session_id=%s request_id=%s elapsed_ms=%.1f",
+                    session_id, request.request_id, (asyncio.get_running_loop().time() - stream_started) * 1000,
+                )
                 session_adapter._unregister_session_agent_task(  # pylint: disable=protected-access
                     session_id
                 )
@@ -20910,6 +20915,8 @@ class JiuWenSwarmDeepAdapter:
             self._mark_session_active(session_id)
             self._register_session_agent_task(session_id)
         stream_consumer_cancelled = False
+        last_llm_event = "none"
+        cancel_seen_at: float | None = None
         permission_prepare_rejected = False
         image_files_token = None
         _run_span: Any = None
@@ -21558,6 +21565,7 @@ class JiuWenSwarmDeepAdapter:
                     continue
 
                 if chunk_type in ("llm_call_start", "llm_call_end"):
+                    last_llm_event = chunk_type
                     payload = chunk.payload if isinstance(chunk.payload, dict) else {}
                     if chunk_type == "llm_call_start":
                         pending_usage = usage_projection.start()
@@ -21934,6 +21942,12 @@ class JiuWenSwarmDeepAdapter:
         except (asyncio.CancelledError, GeneratorExit) as exc:
             _run_exception = exc
             stream_consumer_cancelled = True
+            cancel_seen_at = time.monotonic()
+            logger.info(
+                "[DeepAdapter] consumer_exit_requested session_id=%s request_id=%s cause=%s "
+                "last_llm_event=%s stream_attached=%s",
+                session_id, rid, type(exc).__name__, last_llm_event, interaction_stream is not None,
+            )
             pending_usage = usage_projection.drain()
             if pending_usage is not None:
                 from jiuwenswarm.server.runtime.agent_adapter.interface import persist_cancelled_llm_usage
@@ -22017,12 +22031,26 @@ class JiuWenSwarmDeepAdapter:
                 logger.debug("[MoA] progress stream close failed", exc_info=True)
             finally:
                 if interaction_stream is not None:
+                    close_started = time.monotonic()
+                    if stream_consumer_cancelled:
+                        logger.info(
+                            "[DeepAdapter] cancel_close_start session_id=%s request_id=%s abort_active_round=%s",
+                            session_id, rid, interaction_stream_abort,
+                        )
+                    closed = False
                     try:
                         await interaction_stream.close(
                             abort_active_round=interaction_stream_abort,
                         )
+                        closed = True
                     except Exception:
                         logger.debug("[Goal] interaction stream close failed", exc_info=True)
+                    finally:
+                        if stream_consumer_cancelled:
+                            logger.info(
+                                "[DeepAdapter] cancel_close_end session_id=%s request_id=%s closed=%s elapsed_ms=%.1f",
+                                session_id, rid, closed, (time.monotonic() - close_started) * 1000,
+                            )
                     if not attach_subscription:
                         await self._commit_round_state(session_id)
                 close_agent_run_span(
@@ -22035,6 +22063,11 @@ class JiuWenSwarmDeepAdapter:
                 )
                 self._permission_dispatch.finalize(inputs)
                 self._unregister_session_agent_task(session_id)
+                if cancel_seen_at is not None:
+                    logger.info(
+                        "[DeepAdapter] cancelled_task_unregistered session_id=%s request_id=%s elapsed_ms=%.1f",
+                        session_id, rid, (time.monotonic() - cancel_seen_at) * 1000,
+                    )
                 cleanup_permission_context(token_perm)
                 AUTHORIZATION_EXECUTION_CONTEXTS.release(
                     authorization_context.session_id,
