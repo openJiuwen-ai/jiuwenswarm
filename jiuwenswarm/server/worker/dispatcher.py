@@ -19,6 +19,7 @@ from opentelemetry import context as otel_context, trace
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
 from jiuwenswarm.common.external_cli_runtime import activate_external_cli_runtime_paths
+from jiuwenswarm.common.log_context import bind_log_session, unbind_log_session
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.runtime.session.model import (
@@ -664,6 +665,11 @@ class WorkerDispatcher:
             )
             if trace.get_current_span(parent).get_span_context().is_valid:
                 trace_token = otel_context.attach(parent)
+        # Every log line of this turn — including the LLM clients deep inside
+        # openjiuwen — must carry the session id as its trace id; without the
+        # binding they all report the placeholder default_trace_id and one
+        # turn's calls cannot be told apart from another's.
+        log_token, previous_trace = bind_log_session(request.session_id)
         try:
             beat = getattr(self, "_beat", None)
             if beat is None:
@@ -682,6 +688,7 @@ class WorkerDispatcher:
             )
             raise
         finally:
+            unbind_log_session(log_token, previous_trace)
             if trace_token is not None:
                 otel_context.detach(trace_token)
 
