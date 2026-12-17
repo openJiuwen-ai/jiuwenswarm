@@ -236,27 +236,31 @@ def _merge_cast(original: list[dict[str, Any]], revised: Any) -> list[dict[str, 
     return merged
 
 
-def _duplicate_cast_names(characters: list[dict[str, Any]]) -> dict[str, str]:
-    """Every name (case-insensitive) shared by two or more characters.
+def _cast_name_groups(characters: list[dict[str, Any]]) -> dict[str, tuple[str, set[str]]]:
+    """Every name (case-insensitive) shared by two or more characters, with its members' ids.
 
-    Maps the casefolded name to its original display form. Canvas labels are
-    ``Character {index}: {name}`` (``designer_node_labels.label_character``);
+    Maps the casefolded name to ``(display form, {character_id, ...})``. Canvas
+    labels are ``Character {index}: {name}`` (``designer_node_labels.label_character``);
     two characters sharing a name still get distinct labels by index, but the
     mention list and chat-facing cast roster read by name alone, so a collision
     here would otherwise surface as "the same cast member twice" to the user.
+
+    Keeping the member ids (not just whether the name is duplicated at all) lets
+    a caller tell "this name was already shared before the edit" apart from
+    "this edit just added another character to an already-shared name" -- the
+    latter is still a newly introduced collision even though the name itself
+    was not unique beforehand.
     """
-    seen: set[str] = set()
-    duplicates: dict[str, str] = {}
+    ids_by_name: dict[str, set[str]] = {}
+    display_by_name: dict[str, str] = {}
     for character in characters:
         display = str(character.get("name") or "").strip()
         name = display.casefold()
         if not name:
             continue
-        if name in seen:
-            duplicates[name] = display
-        else:
-            seen.add(name)
-    return duplicates
+        display_by_name[name] = display
+        ids_by_name.setdefault(name, set()).add(str(character.get("id") or ""))
+    return {name: (display_by_name[name], ids) for name, ids in ids_by_name.items() if len(ids) > 1}
 
 
 async def revise_cast(characters: list[dict[str, Any]], edit: str, *, delegate: str = "") -> list[dict[str, Any]]:
@@ -271,17 +275,15 @@ async def revise_cast(characters: list[dict[str, Any]], edit: str, *, delegate: 
     except json.JSONDecodeError as exc:
         raise RuntimeError(f"Chat model returned an unreadable revised cast: {exc}") from exc
     merged = _merge_cast(characters, revised)
-    pre_existing = _duplicate_cast_names(characters)
-    new_duplicates = {
-        name: display
-        for name, display in _duplicate_cast_names(merged).items()
-        if name not in pre_existing
-    }
-    if new_duplicates:
-        duplicate = next(iter(new_duplicates.values()))
-        raise ValueError(
-            f'名称 "{duplicate}" 已被另一个角色使用，无法重命名为重复名称，请换一个名称。'
-        )
+    pre_existing = _cast_name_groups(characters)
+    for name, (display, ids) in _cast_name_groups(merged).items():
+        # A name already shared by two characters before this edit is not itself
+        # new -- but a THIRD character joining that same name group is, even
+        # though the name key already existed in pre_existing.
+        if ids - pre_existing.get(name, ("", set()))[1]:
+            raise ValueError(
+                f'名称 "{display}" 已被另一个角色使用，无法重命名为重复名称，请换一个名称。'
+            )
     return merged
 
 

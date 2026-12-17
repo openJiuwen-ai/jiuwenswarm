@@ -338,6 +338,39 @@ async def test_story_edit_allows_a_name_unrelated_edit_despite_a_pre_existing_du
 
 
 @pytest.mark.asyncio
+async def test_story_edit_blocks_a_third_character_joining_an_already_duplicate_name(workspace, monkeypatch):
+    """A graph that already has two same-named characters (e.g. from an earlier
+    unconstrained write path) must still block a THIRD character renaming onto
+    that same name -- the pre-existing pair must not make that name key look
+    "already duplicated" and let a new collision through unnoticed."""
+    three_characters = [
+        {**_DEFAULT_CHARACTERS[0]},
+        {"id": "char_2", "name": "店员", "description": "另一位男店员", "identity_attrs": {}, "reference_ids": []},
+        {"id": "char_3", "name": "老板", "description": "中年男店长", "identity_attrs": {}, "reference_ids": []},
+    ]
+
+    async def complete(prompt: str, *, delegate: str = "") -> str:
+        if "\n\nCast:\n" in prompt:
+            cast = json.loads(prompt.split("\n\nCast:\n", 1)[1])
+            for character in cast:
+                if character.get("id") == "char_3":
+                    character["name"] = "店员"  # joins the already-duplicate pair
+            return json.dumps(cast, ensure_ascii=False)
+        if "Approved storyboard:\n" in prompt:
+            return prompt.split("Approved storyboard:\n", 1)[1]
+        return prompt.split("Approved Brief:\n", 1)[1]
+
+    monkeypatch.setattr(story_edit, "complete_designer_node_text", complete)
+    store = DesignerGraphStore()
+    before = store.save_graph(_graph(characters=three_characters))
+
+    reply = await _build_story_edit_tool(_spawner(store)).invoke({"edit": "把老板改名叫店员"})
+
+    assert reply.startswith("error:") and "店员" in reply
+    assert store.get_graph("g_story")["metadata"] == before["metadata"]
+
+
+@pytest.mark.asyncio
 async def test_story_edit_keeps_the_graph_when_the_storyboard_revision_drops_a_shot(workspace, monkeypatch):
     async def complete(prompt: str, *, delegate: str = "") -> str:
         if "Approved storyboard:\n" in prompt:
