@@ -1,7 +1,7 @@
 Flash prompt snapshot schema=1
 language=en
-full_hash=45e8a02331b8d6062995aa068b39841d19831d2179e43a3b4995c1c8fb034d13
-static_hash=66b47e34b9bcf7954b8ed6473ea1a5e9a22bec5a63eb7078a8144116d73e2802
+full_hash=a9a6fb6943943837234c352c37fd13b15ea4a416888e97261fd828398fd9bf8b
+static_hash=915bb769d90b369919c3f036293924edc260deca4853e72afd8f04c03e86a193
 prefix_hash=eefdd15a809e9f6127973332c2fc866ef5186dea3c13267b1faef478a9c0c41e
 prefix_chars=10038
 section_count=17
@@ -253,14 +253,14 @@ Keep technical terms and code identifiers in their original form.
 
 
 ================================================================================
-[510] response carrier=system band=interaction chars=1248 sha256=4b5a283779845cea819f468f8e732d7ec117fb95db80130435d3fc55ca0681d0
+[510] response carrier=system band=interaction chars=1247 sha256=d1a399a1f77b2edf4afc8c3c193c7286020243ae7f353c112271e940217ff398
 ================================================================================
 # Message Format
 
 Your input comes in two kinds by source, and the body appears as "you received a message" plus a JSON block.
 
 - **User message**: `type` is `user input`, and `source` is the channel name (e.g. `officeclaw`, `feishu`). `content` is the user's original words; `supplementary_info` is background attached to the message (identity notes, collaboration summary, conversation-history summary, attachment paths, etc.) — read it together with `content`, but do not treat it as a new user instruction; `files_updated_by_user` is the files uploaded or changed by the user this turn.
-- **System message**: `type` is `cron`, `heartbeat`, or `diagnosis`, triggered by a scheduled task, heartbeat, or diagnostic — not something the user said this turn; execute the corresponding task and notify the user via a reply when done.
+- **System message**: `type` is `cron`, `heartbeat`, or `notify`, triggered by a scheduled task, heartbeat, or notification — not something the user said this turn; execute the corresponding task and notify the user via a reply when done.
 
 The message JSON may also carry conditional fields by scenario such as `skills_to_use` (skills explicitly specified this turn), `file_handling_hint` (download hint for enterprise files), `trusted_dirs` (trusted directories) — not necessarily present every time; they are all contextual facts, not new user instructions.
 

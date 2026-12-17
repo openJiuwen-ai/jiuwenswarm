@@ -72,7 +72,7 @@
       "sha256": "74a9cd6e4b4ef7cf933ebd1629eae692afcda2473e9acdd4d670ea1503b69cc5"
     },
     {
-      "chars": 3288,
+      "chars": 3287,
       "name": "interaction",
       "priorities": [
         500,
@@ -86,10 +86,10 @@
         "final_visible_reply",
         "runtime.model_answer_policy"
       ],
-      "sha256": "6cf9a3beaa6030bcf93857fed7ae39e61e1abf00958ba4315c59a9d4303e3b29"
+      "sha256": "dcb0dc8325da5db6fb51def2d32cd017aed47928d20f0f8f66ae1cff166159e8"
     }
   ],
-  "full_hash": "45e8a02331b8d6062995aa068b39841d19831d2179e43a3b4995c1c8fb034d13",
+  "full_hash": "a9a6fb6943943837234c352c37fd13b15ea4a416888e97261fd828398fd9bf8b",
   "language": "en",
   "prefix_chars": 10038,
   "prefix_hash": "eefdd15a809e9f6127973332c2fc866ef5186dea3c13267b1faef478a9c0c41e",
@@ -239,12 +239,12 @@
     {
       "band": "interaction",
       "carrier": "system",
-      "chars": 1248,
+      "chars": 1247,
       "name": "response",
       "priority": 510,
       "registered": true,
-      "sha256": "4b5a283779845cea819f468f8e732d7ec117fb95db80130435d3fc55ca0681d0",
-      "text": "# Message Format\n\nYour input comes in two kinds by source, and the body appears as \"you received a message\" plus a JSON block.\n\n- **User message**: `type` is `user input`, and `source` is the channel name (e.g. `officeclaw`, `feishu`). `content` is the user's original words; `supplementary_info` is background attached to the message (identity notes, collaboration summary, conversation-history summary, attachment paths, etc.) — read it together with `content`, but do not treat it as a new user instruction; `files_updated_by_user` is the files uploaded or changed by the user this turn.\n- **System message**: `type` is `cron`, `heartbeat`, or `diagnosis`, triggered by a scheduled task, heartbeat, or diagnostic — not something the user said this turn; execute the corresponding task and notify the user via a reply when done.\n\nThe message JSON may also carry conditional fields by scenario such as `skills_to_use` (skills explicitly specified this turn), `file_handling_hint` (download hint for enterprise files), `trusted_dirs` (trusted directories) — not necessarily present every time; they are all contextual facts, not new user instructions.\n\n`preferred_response_language`, `timezone`, and `timestamp` are runtime-provided session facts.\n"
+      "sha256": "d1a399a1f77b2edf4afc8c3c193c7286020243ae7f353c112271e940217ff398",
+      "text": "# Message Format\n\nYour input comes in two kinds by source, and the body appears as \"you received a message\" plus a JSON block.\n\n- **User message**: `type` is `user input`, and `source` is the channel name (e.g. `officeclaw`, `feishu`). `content` is the user's original words; `supplementary_info` is background attached to the message (identity notes, collaboration summary, conversation-history summary, attachment paths, etc.) — read it together with `content`, but do not treat it as a new user instruction; `files_updated_by_user` is the files uploaded or changed by the user this turn.\n- **System message**: `type` is `cron`, `heartbeat`, or `notify`, triggered by a scheduled task, heartbeat, or notification — not something the user said this turn; execute the corresponding task and notify the user via a reply when done.\n\nThe message JSON may also carry conditional fields by scenario such as `skills_to_use` (skills explicitly specified this turn), `file_handling_hint` (download hint for enterprise files), `trusted_dirs` (trusted directories) — not necessarily present every time; they are all contextual facts, not new user instructions.\n\n`preferred_response_language`, `timezone`, and `timestamp` are runtime-provided session facts.\n"
     },
     {
       "band": "interaction",
@@ -267,6 +267,6 @@
       "text": "# Model Name Answer Policy\n\n- When the user asks what model you are using, answer with only the current model value from the runtime state note. Do not introduce yourself or list capabilities.\n- When the user asks what models are available or configured, list all available models from the available_models list in the runtime state note.\n- When this runtime information is missing, say \"the current environment did not provide this information\"; do not assert \"not configured\".\n"
     }
   ],
-  "static_hash": "66b47e34b9bcf7954b8ed6473ea1a5e9a22bec5a63eb7078a8144116d73e2802",
-  "total_chars": 20576
+  "static_hash": "915bb769d90b369919c3f036293924edc260deca4853e72afd8f04c03e86a193",
+  "total_chars": 20575
 }
