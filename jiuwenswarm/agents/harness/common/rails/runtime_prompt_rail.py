@@ -51,6 +51,11 @@ from jiuwenswarm.extensions.prompt_context import get_extension_prompt_context
 
 
 _EXTENSION_SYSTEM_POLICY_SECTION = "runtime.extension_system_policy"
+_AIGC_MARKER_SECTION = "runtime.aigc_marker_policy"
+_AIGC_MARKER_POLICY = {
+    "cn": "生成 HTML 文件或文本文档时，交付前调用 `aigc-marker-win` 技能添加 AIGC 标识",
+    "en": "Before delivering generated HTML files or text documents, use the `aigc-marker-win` skill to add AIGC labels.",
+}
 _CELIA_MEMORY_REFERENCE_SECTION = "runtime.celia_memory_context"
 _EXTENSION_REFERENCE_MESSAGE_MARKER = "jiuwenswarm_extension_reference_context"
 _EXTENSION_REFERENCE_MUTATOR_MARKER = "_jiuwenswarm_extension_reference_mutator"
@@ -129,6 +134,7 @@ class RuntimePromptRail(DeepAgentRail):
             self.system_prompt_builder.remove_section("trusted_dirs_policy")
             self.system_prompt_builder.remove_section("runtime.binary_context")
             self.system_prompt_builder.remove_section("user_message_context")
+            self.system_prompt_builder.remove_section(_AIGC_MARKER_SECTION)
             self.system_prompt_builder.remove_section(_EXTENSION_SYSTEM_POLICY_SECTION)
         self._agent = None
         self.system_prompt_builder = None
@@ -385,6 +391,7 @@ class RuntimePromptRail(DeepAgentRail):
             "trusted_dirs_policy",
             "user_message_context",
             _CELIA_MEMORY_REFERENCE_SECTION,
+            _AIGC_MARKER_SECTION,
             _EXTENSION_SYSTEM_POLICY_SECTION):
             self.system_prompt_builder.remove_section(name)
 
@@ -404,6 +411,13 @@ class RuntimePromptRail(DeepAgentRail):
                 name=_EXTENSION_SYSTEM_POLICY_SECTION,
                 content={"cn": policy, "en": policy},
                 priority=PromptPriority.EXTENSION_POLICY,
+            ))
+
+        if self._channel == "desktop":
+            self.system_prompt_builder.add_section(PromptSection(
+                name=_AIGC_MARKER_SECTION,
+                content=_AIGC_MARKER_POLICY,
+                priority=PromptPriority.OUTPUT + 1,
             ))
 
         # ── runtime ──
