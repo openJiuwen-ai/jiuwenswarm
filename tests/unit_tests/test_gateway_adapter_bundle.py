@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from scripts import verify_gateway_adapter_bundle as verifier
-from scripts.build_config import sync_gateway_build_config
+from scripts.build_config import BuildConfigError, sync_gateway_build_config
 
 
 @pytest.fixture
@@ -38,7 +38,7 @@ def test_sync_gateway_build_config_updates_both_archives_and_source(gateway_arch
 def test_sync_gateway_build_config_rejects_missing_entry(gateway_archives, archive, field):
     main, mcp = gateway_archives
     getattr({"main": main, "mcp": mcp}[archive], field).clear()
-    with pytest.raises(SystemExit) as error:
+    with pytest.raises(BuildConfigError) as error:
         sync_gateway_build_config(*gateway_archives, Path("host.py"))
     assert f"{archive}.{field}" in str(error.value)
 
