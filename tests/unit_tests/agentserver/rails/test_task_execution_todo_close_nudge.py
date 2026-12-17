@@ -272,11 +272,56 @@ async def test_nudge_tool_is_skipped_and_does_not_advance_todos() -> None:
     assert "todo_modify" in ctx.inputs.tool_result
     assert "没有送达用户" in ctx.inputs.tool_result
     assert "完整重写" in ctx.inputs.tool_result
+    assert "本轮只调用 todo_modify" not in ctx.inputs.tool_result
+    assert "不要写给用户的正文" not in ctx.inputs.tool_result
     assert "env" in ctx.inputs.tool_result
     assert ctx.inputs.tool_msg.tool_call_id == "todo-close-nudge-1"
     assert rail._todo_map["env"]["status"] == "in_progress"
     assert rail._todo_map["source"]["status"] == "pending"
     assert advanced == []
+
+
+@pytest.mark.asyncio
+async def test_waiting_external_task_can_keep_in_progress_and_explain() -> None:
+    """等待后台任务时，nudge 给模型合法出口：保留 in_progress 并文本说明进度。"""
+    rail = _rail_with_open_task()
+    ctx = _text_ctx("后台升级仍在执行，当前还是 verify 进行中。")
+
+    await rail.before_model_call(ctx)
+    await rail.after_model_call(ctx)
+    calls = ctx.inputs.response.tool_calls
+    assert len(calls) == 1
+    assert ctx.session.events == ["todo_close_hold", "todo_close_drop"]
+
+    nudge_ctx = SimpleNamespace(
+        session=ctx.session,
+        inputs=ToolCallInputs(
+            tool_call=calls[0],
+            tool_name=TODO_CLOSE_NUDGE_TOOL_NAME,
+            tool_args={},
+        ),
+        extra={},
+    )
+    await rail.before_tool_call(nudge_ctx)
+    msg = nudge_ctx.inputs.tool_result
+    assert "等待后台任务" in msg
+    assert "保留真实 in_progress" in msg
+    assert "向用户说明" in msg
+    assert "不要为了绕过提示反复调用" in msg
+    assert "不要谎标 completed" in msg
+    assert rail._todo_map["env"]["status"] == "in_progress"
+
+    # 模型不调无状态 todo_modify，下一轮直接用文本说明阻塞：N1 已用，纯文本放行。
+    ctx.session.events.clear()
+    follow = _text_ctx("后台升级仍在执行（uv sync），当前等待中，完成后我再核对版本、网关和飞书。")
+    follow.session = ctx.session
+    await rail.before_model_call(follow)
+    await rail.after_model_call(follow)
+
+    assert follow.inputs.response.tool_calls == []
+    assert follow.inputs.response.content.startswith("后台升级仍在执行")
+    assert ctx.session.events == []
+    assert rail._todo_map["env"]["status"] == "in_progress"
 
 
 def test_skill_turbo_success_hint_closes_todo_before_summary() -> None:
