@@ -4297,7 +4297,9 @@ def safe_extractall(zf, target) -> int:
     ``JIUWENSWARM_NORMALIZE_ZIP_PERMS`` is enabled (default off).
     Normalization is scoped to the members of this archive only, so unrelated
     pre-existing files under ``target`` keep their permissions.
-    Use this instead of raw ``extractall`` everywhere in platform code.
+    Adopted at platform zip-extraction sites covered by this fix
+    (auto_harness service); other ``extractall`` sites may adopt it
+    incrementally as needed.
 
     Args:
         zf: A ``zipfile.ZipFile`` instance (already opened).

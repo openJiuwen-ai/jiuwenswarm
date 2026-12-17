@@ -46,7 +46,10 @@ else:
         """writestr with 0644 default instead of 0600."""
         if isinstance(zinfo_or_arcname, str):
             zinfo = _zf.ZipInfo(zinfo_or_arcname, _time.localtime()[:6])
-            zinfo.compress_type = compress_type or self.compression
+            # 显式 None 判断：compress_type=0（ZIP_STORED）是合法值，不能被 or 吞掉。
+            zinfo.compress_type = (
+                compress_type if compress_type is not None else self.compression
+            )
             if zinfo.filename.endswith("/"):
                 zinfo.external_attr = 0o40755 << 16  # drwxr-xr-x
                 zinfo.external_attr |= 0x10          # MS-DOS dir flag
