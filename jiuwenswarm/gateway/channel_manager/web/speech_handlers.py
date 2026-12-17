@@ -15,6 +15,17 @@ from jiuwenswarm.common.utils import append_jsonl_log
 logger = logging.getLogger(__name__)
 
 
+def _voice_summaries(catalog: Any) -> list[dict[str, Any]]:
+    return [
+        {
+            "name": voice.name,
+            "voice_id": voice.provider_voice_id,
+            "languages": list(voice.languages),
+        }
+        for voice in catalog.voices
+    ]
+
+
 def _log_speech(event):
     # Transcripts belong to conversation history; diagnostics keep lengths only.
     event = {key: value for key, value in event.items() if key not in {"text_preview", "transcript", "raw_transcript"}}
@@ -174,16 +185,28 @@ def create_voice_handlers(
             ok=True,
             payload={
                 "success": True,
-                "voices": [
-                    {
-                        "name": voice.name,
-                        "voice_id": voice.provider_voice_id,
-                        "languages": list(voice.languages),
-                    }
-                    for voice in catalog.voices
-                ],
+                "path": str(voice_matching.user_voice_catalog_path()),
+                "configured": True,
+                "voices": _voice_summaries(catalog),
             },
         )
+
+
+    async def voice_catalog_get(ws, req_id, params, session_id):
+        path = voice_matching.user_voice_catalog_path()
+        payload: dict[str, Any] = {
+            "success": True,
+            "path": str(path),
+            "configured": path.is_file(),
+        }
+        if path.is_file():
+            try:
+                catalog = await asyncio.to_thread(voice_matching.load_voice_catalog_file, path)
+            except (TypeError, ValueError, OSError) as exc:
+                payload["error"] = str(exc)
+            else:
+                payload["voices"] = _voice_summaries(catalog)
+        await channel.send_response(ws, req_id, ok=True, payload=payload)
 
 
     async def video_transcribe(ws, req_id, params, session_id):
@@ -269,5 +292,6 @@ def create_voice_handlers(
     return {
         "video.transcribe": video_transcribe,
         "tts.synthesize": tts_synthesize,
+        "tts.voice_catalog.get": voice_catalog_get,
         "tts.voice_catalog.upload": voice_catalog_upload,
     }

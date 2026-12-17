@@ -30,7 +30,12 @@ async def test_speech_extension_registers_and_synthesizes_without_duplex(monkeyp
         send_response=AsyncMock(),
     )
     extension.bind_web_channel(channel, None)
-    assert set(methods) == {"tts.synthesize", "tts.voice_catalog.upload", "video.transcribe"}
+    assert set(methods) == {
+        "tts.synthesize",
+        "tts.voice_catalog.get",
+        "tts.voice_catalog.upload",
+        "video.transcribe",
+    }
     synthesize = AsyncMock(return_value=(b"audio", "audio/mpeg", "test-model"))
     monkeypatch.setattr(speech, "synthesize_speech", synthesize)
     await methods["tts.synthesize"](None, "speech-test", {"text": "hello"}, "session")
@@ -631,6 +636,8 @@ async def test_voice_catalog_upload_persists_valid_catalog(monkeypatch, tmp_path
     )
 
     assert channel.responses[-1][1]["ok"] is True
+    assert channel.responses[-1][1]["payload"]["path"] == str(path)
+    assert channel.responses[-1][1]["payload"]["configured"] is True
     assert channel.responses[-1][1]["payload"]["voices"] == [
         {"name": "Custom", "voice_id": "custom-voice", "languages": ["en"]}
     ]
@@ -655,6 +662,48 @@ async def test_voice_catalog_upload_rejects_invalid_catalog(monkeypatch, tmp_pat
     assert channel.responses[-1][1]["code"] == "BAD_REQUEST"
     assert not path.exists()
     assert event_logs[-1]["stage"] == "tts_voice_catalog_upload_failed"
+
+
+@pytest.mark.asyncio
+async def test_voice_catalog_get_reports_path_and_voices(monkeypatch, tmp_path) -> None:
+    path = tmp_path / "voice_catalog.yaml"
+    path.write_text(
+        "voices:\n"
+        "  - name: Custom\n"
+        "    voice_id: custom-voice\n"
+        "    languages: [en]\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(voice_matching, "user_voice_catalog_path", lambda: path)
+    channel = _speech_channel()
+
+    await channel.handlers["tts.voice_catalog.get"](
+        object(), "catalog-get", {}, "session"
+    )
+
+    assert channel.responses[-1][1]["payload"] == {
+        "success": True,
+        "path": str(path),
+        "configured": True,
+        "voices": [{"name": "Custom", "voice_id": "custom-voice", "languages": ["en"]}],
+    }
+
+
+@pytest.mark.asyncio
+async def test_voice_catalog_get_reports_missing_file(monkeypatch, tmp_path) -> None:
+    path = tmp_path / "voice_catalog.yaml"
+    monkeypatch.setattr(voice_matching, "user_voice_catalog_path", lambda: path)
+    channel = _speech_channel()
+
+    await channel.handlers["tts.voice_catalog.get"](
+        object(), "catalog-get-missing", {}, "session"
+    )
+
+    assert channel.responses[-1][1]["payload"] == {
+        "success": True,
+        "path": str(path),
+        "configured": False,
+    }
 
 
 @pytest.mark.asyncio

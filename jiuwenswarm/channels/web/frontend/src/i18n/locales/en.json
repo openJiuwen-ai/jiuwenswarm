@@ -1232,7 +1232,10 @@
       "catalogButton": "Upload voice catalog",
       "catalogUploading": "Uploading...",
       "catalogSuccess": "Voice catalog updated ({{count}} voices)",
-      "catalogFailed": "Voice catalog upload failed"
+      "catalogFailed": "Voice catalog upload failed",
+      "catalogPath": "Catalog file",
+      "catalogFormat": "Required format",
+      "catalogNotConfigured": "No voice catalog uploaded yet."
     },
     "title": "Settings",
     "freeModels": {

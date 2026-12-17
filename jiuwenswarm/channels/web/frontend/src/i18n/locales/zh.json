@@ -1232,7 +1232,10 @@
       "catalogButton": "上传语音目录",
       "catalogUploading": "上传中...",
       "catalogSuccess": "语音目录已更新（{{count}} 个语音）",
-      "catalogFailed": "语音目录上传失败"
+      "catalogFailed": "语音目录上传失败",
+      "catalogPath": "目录文件",
+      "catalogFormat": "格式要求",
+      "catalogNotConfigured": "尚未上传语音目录。"
     },
     "title": "设置",
     "freeModels": {
