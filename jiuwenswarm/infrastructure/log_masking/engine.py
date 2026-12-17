@@ -73,10 +73,31 @@ _SENSITIVE_KW_LITERALS = _expand_sensitive_kw_literals(_SENSITIVE_KW)
 
 _KV_SENSITIVE_PATTERN = re.compile(
     rf'(?i)(?P<prefix>["\']?[\w.-]{{0,128}}(?:{_SENSITIVE_KW})[\w.-]{{0,128}}["\']?\s*[:=]\s*)'
-    # 值：引号串，或非 JSON 结构起始的标量（避免把 `"credentials": {` 整段吃掉）。
-    r'(?P<val>"[^"]*"|\'[^\']*\'|[^,\s"\'\}\]\{\[]+)'
+    # 值：引号串；或认证方案 + 凭据（含 Digest 的多参数列表）；或裸标量（避免把
+    # `"credentials": {` 整段吃掉）。RFC 7235 的方案是任意 token，因此不封闭词表
+    # （Bearer/Basic/Token/Digest/Negotiate/NTLM...）；方案后的凭据与参数一并掩码，
+    # 避免只掩码方案词而把真实凭据留在日志里。凭据既可能是裸标量，也可能被引号包裹
+    # （`Bearer "eyJ..."`），单独列一支，避免在引号处截断后只剩方案被掩码。
+    r'(?P<val>"[^"\r\n]*"|\'[^\'\r\n]*\''
+    r'|(?P<scheme>[A-Za-z][A-Za-z0-9_-]{0,31})\s+'
+    r'(?P<cred>[A-Za-z0-9_-]+\s*=\s*(?:"[^"\r\n]*"|\'[^\'\r\n]*\'|[^,\s"\'\}\]\{\[]+)'
+    r'|"[^"\r\n]*"|\'[^\'\r\n]*\'|[^,\s"\'\}\]\{\[]+)'
+    r'(?:\s*,\s*[A-Za-z0-9_-]+\s*=\s*(?:"[^"\r\n]*"|\'[^\'\r\n]*\'|[^,\s"\'\}\]\{\[]+))*'
+    r'|[^,\s"\'\}\]\{\[]+)'
 )
 _KV_SENSITIVE_REPLACEMENT = rf"\g<prefix>{DEFAULT_REPLACEMENT}"
+# 认证方案前缀：``Bearer <credential>`` 中的方案词。指纹只取凭据本体，
+# 与 common/utils.py 的 _BEARER_SENSITIVE_PATTERN、前端 vite.config.ts 的
+# “仅令牌本体”口径一致，保证同一凭据在不同层脱敏后指纹仍可关联。
+_AUTH_SCHEME_PREFIX_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,31}\s+(.+)$")
+# authorization 头整体掩码：与 common/utils.py 的 _mask_authorization_value 对齐——
+# 值未加引号时取到行尾（header 风格日志一行一个头），加引号时取配对引号。
+# RFC 7235 允许逗号分隔的多凭据（``Bearer abc, Bearer def``），KV 正则单次替换
+# 只吃首个凭据，后续裸凭据会逃逸在所有规则之外，因此单列一条行级规则。
+_AUTHORIZATION_HEADER_VALUE_PATTERN = re.compile(
+    r'(?i)(?P<prefix>(?<![A-Za-z0-9])["\']?authorization["\']?\s*[:=]\s*)'
+    r'(?P<val>[A-Za-z][A-Za-z0-9_-]*\s+[^\r\n]+|"[^"\r\n]*"|\'[^\r\n\']*\')'
+)
 
 
 def _fingerprint_match(match: re.Match[str]) -> str:
@@ -97,6 +118,22 @@ def _fingerprint_match(match: re.Match[str]) -> str:
             if len(val) >= 2 and val[0] == val[-1] and val[0] in "'\""
             else val
         )
+        if "authorization" in prefix.lower():
+            cred = groups.get("cred")
+            if cred:
+                raw = (
+                    cred[1:-1]
+                    if len(cred) >= 2 and cred[0] == cred[-1] and cred[0] in "'\""
+                    else cred
+                )
+            else:
+                scheme_prefix = _AUTH_SCHEME_PREFIX_PATTERN.match(raw)
+                if scheme_prefix:
+                    raw = scheme_prefix.group(1)
+                    # 行级值形态 ``Bearer "eyJ..."``：剥离方案词后值仍被引号包裹，
+                    # 指纹输入需与 KV 路径、utils.py 的引号分支一致（不含引号）。
+                    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "'\"":
+                        raw = raw[1:-1]
         if is_already_masked(raw):
             return match.group(0)
         return f"{prefix}{masked_with_fp(raw)}"
@@ -170,6 +207,14 @@ _BUILTIN_RULES: list[CompiledMaskingRule] = [
         priority=10,
     ),
     # --- PII（邮箱 / 手机 / 身份证）：纯掩码，不附指纹 ---
+    CompiledMaskingRule(
+        "builtin_authorization_header",
+        _AUTHORIZATION_HEADER_VALUE_PATTERN,
+        DEFAULT_REPLACEMENT,
+        name="Authorization Header",
+        priority=15,
+        with_fingerprint=True,
+    ),
     CompiledMaskingRule(
         "builtin_email",
         re.compile(r"\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[A-Za-z]{2,}\b"),
@@ -532,6 +577,11 @@ class LogMaskingEngine:
                 if (
                     rule.rule_id == "builtin_kv_sensitive"
                     and not any(kw in masked.lower() for kw in _SENSITIVE_KW_LITERALS)
+                ):
+                    continue
+                if (
+                    rule.rule_id == "builtin_authorization_header"
+                    and "authorization" not in masked.lower()
                 ):
                     continue
                 if rule.with_fingerprint:
