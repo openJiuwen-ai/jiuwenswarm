@@ -48,16 +48,16 @@
 
 - **N12（终态结果快停语义）**：`ProgressiveToolRail.terminal_result_loop` 只对 `jiuwenswarm.terminal.v1` 契约结果计数；计数键、同迭代批合并、阈值下限 2、tripped 幂等、fail-open 与 `tool_failure_loop` 同源；与失败链按"失败 / 终态成功"结果语义互斥，同一结果只会命中其中一条。
 
-### 终态失败快停：`ProgressiveToolRail.tool_failure_loop`（默认开）
+### 终态失败快停：`ProgressiveToolRail.tool_failure_loop`（默认关）
 
 与四检测器不同的一条**失败专用**快停链，配置在 `execution_guard.tool_failure_loop`：
 
 - 计数键 = 目标工具名 + 规范化参数（`invoke_tool` 取内层目标，直接调用取工具名）；指纹只剔除**顶层**重试标记键 `requestId`，嵌套字段（如 `target.clientRef`）原样保留——它可能是操作对象身份，剔除会把不同对象的同错误折叠成同一次调用；只换 `requestId` 的重试仍计同参失败；只统计**失败**结果（`_unwrap_tool_failure` 先查 `business_failure_signal`，再经 `normalize_tool_result`，最后剥 `result` / JSON 信封，逐层递归）。
 - 错误判等用全文 sha256，展示/日志只用前 300 字符；错误变化、换工具或实质参数变化、中途成功都会重置（顶层 `requestId` 不参与指纹，见上条）。
 - 达到 `threshold`（默认 3）后 `ctx.request_force_finish({"result_type": "answer"})`，本轮结束。守卫整体 try/except fail-open，且放在 DeepResearch binding 释放之后，永不阻断工具生命周期。
-- **与 N1 的关系**：本链（`tool_failure_loop`）只对失败计数，不参与成功重复 / ping-pong / 无进展判定，通常先于 `agent_ras.repeat_tool` 的通用阈值触发并直接收轮，不构成同一循环的双重 force-finish；因此默认开，不受 N1「断路器默认关」约束。成功重复由同 rail 的 `terminal_result_loop` 单独处理（见下节），两条链按"失败 / 终态成功"结果语义互斥。
+- **与 N1 的关系**：本链（`tool_failure_loop`）只对失败计数，不参与成功重复 / ping-pong / 无进展判定，通常先于 `agent_ras.repeat_tool` 的通用阈值触发并直接收轮，不构成同一循环的双重 force-finish；默认关，由部署配置按需开启，不受 N1「断路器默认关」约束。成功重复由同 rail 的 `terminal_result_loop` 单独处理（见下节），两条链按"失败 / 终态成功"结果语义互斥。
 
-### 终态结果快停：`ProgressiveToolRail.terminal_result_loop`（默认开）
+### 终态结果快停：`ProgressiveToolRail.terminal_result_loop`（默认关）
 
 覆盖"工具已满足、但模型重复调用同一工具同一参数"的**成功重复**。典型形态：`send_file_to_user` 去重命中后返回终态结果，模型仍反复调用，烧尽 ReAct 迭代且不给终态帧（[[B_20]]）。
 
@@ -65,7 +65,7 @@
 - 计数键 = 目标工具名 + 规范化参数（复用 `_failure_loop_key`，`invoke_tool` 取内层目标；与 `tool_failure_loop` 共用同一规范化口径，含顶层 `requestId` 剔除）；同一 ReAct 迭代（`ctx.inputs.react_iteration`，缺省回退 `ctx.extra["_react_iteration"]`）内的并行批只计 1 次；跨迭代再次命中才 +1。
 - 达到 `threshold`（默认 2，配置下限 2）后 `ctx.request_force_finish({"result_type": "answer"})`，本轮结束；`_TERMINAL_LOOP_TRIPPED_KEY` 保证幂等，只触发一次。
 - 守卫整体 try/except fail-open；非终态结果（普通成功文本、失败结果）不计数。
-- **与 `tool_failure_loop` 的关系**：按结果语义互斥（失败 vs 终态成功），不会对同一结果双重 force-finish；两条链都默认开，均不受 N1 约束。
+- **与 `tool_failure_loop` 的关系**：按结果语义互斥（失败 vs 终态成功），不会对同一结果双重 force-finish；两条链默认都关，均不受 N1 约束。
 
 ## 接口契约
 
@@ -147,8 +147,8 @@ list 口径三处统一（`business_failure_signal` / `_unwrap_tool_failure` /
 
 ### 配置（`execution_guard.tool_failure_loop` / `execution_guard.terminal_result_loop`，config.yaml）
 
-- `tool_failure_loop`：`enabled: true`（默认）/ `threshold: 3`。
-- `terminal_result_loop`：`enabled: true`（默认）/ `threshold: 2`（下限 2）。`enabled: false` 时整条链不参与。
+- `tool_failure_loop`：`enabled: false`（默认）/ `threshold: 3`。
+- `terminal_result_loop`：`enabled: false`（默认）/ `threshold: 2`（下限 2）。`enabled: false` 时整条链不参与。
 - 两条链都在 `ProgressiveToolRail.after_tool_call` 执行，均 fail-open，互不阻断工具生命周期。
 
 ### 终态契约（`tool_result_contract`）
