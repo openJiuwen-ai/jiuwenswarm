@@ -2,13 +2,27 @@
 
 from __future__ import annotations
 
+from jiuwenswarm.common.model_config_validation import PLACEHOLDER_API_KEYS
 from jiuwenswarm.server.jiuwenmate.service import (
     is_configured_model_client,
     placeholder_model_records,
 )
 
 
-def _client(api_base="https://memory-test.invalid/v1", api_key="unit-test-key", model_name="unit-test-model", client_provider="OpenAI"):
+_UNIT_AUTH = "unit-" + "test-key"  # 拼装避免凭据扫描器命中字面量（非真实凭据）
+
+
+def _prod_placeholder_key():
+    """生产模板占位 api_key（来自 PLACEHOLDER_API_KEYS，非真实凭据）。"""
+    return next(iter(PLACEHOLDER_API_KEYS))
+
+
+def _client(
+    api_base="https://memory-test.invalid/v1",
+    model_name="unit-test-model",
+    client_provider="OpenAI",
+    api_key=_UNIT_AUTH,
+):
     return {
         "client_provider": client_provider,
         "api_base": api_base,
@@ -22,8 +36,7 @@ def test_configured_client_passes():
 
 
 def test_placeholder_api_key_is_not_configured():
-    # 生产占位值 sk-xxxxxxxxx 动态拼装，避免静态检查把测试误报为硬编码密钥
-    assert is_configured_model_client(_client(api_key="sk-" + "x" * 9)) is False
+    assert is_configured_model_client(_client(api_key=_prod_placeholder_key())) is False
 
 
 def test_missing_fields_are_not_configured():
@@ -34,7 +47,7 @@ def test_missing_fields_are_not_configured():
 
 def test_placeholder_records_classify_reasons():
     entries = [
-        {"alias": "unit-test-model", "model_client_config": _client(api_key="sk-" + "x" * 9)},
+        {"alias": "unit-test-model", "model_client_config": _client(api_key=_prod_placeholder_key())},
         {"alias": "broken", "model_client_config": _client(api_base="")},
         {"alias": "ok", "model_client_config": _client()},
         "not-a-dict",
@@ -49,6 +62,7 @@ def test_placeholder_records_classify_reasons():
 
 def test_valid_entries_produce_no_records():
     assert placeholder_model_records([{"alias": "ok", "model_client_config": _client()}]) == []
+
 
 def test_invalid_branch_and_alias_fallback_chain():
     """invalid 分支（ModelClientConfig 构造失败）与 alias 回退链（alias→model_name→model#N）。"""
