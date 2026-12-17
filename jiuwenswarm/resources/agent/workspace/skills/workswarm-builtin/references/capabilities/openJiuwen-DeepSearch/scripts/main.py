@@ -45,6 +45,7 @@ SKILL_ROOT = Path(os.getenv("SKILL_ROOT", Path(__file__).parent.parent))
 env_path = SKILL_ROOT / ".env"
 load_dotenv(env_path, encoding="utf-8-sig")
 
+
 def _env_bool(name: str, default: bool = True) -> bool:
     """Parse boolean environment variable with secure default."""
     raw = os.getenv(name)
