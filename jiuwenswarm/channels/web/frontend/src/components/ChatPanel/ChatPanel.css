@@ -4528,6 +4528,16 @@
     display: none;
   }
 
+  /* Dropdown trigger with an icon/avatar/image alongside text collapses text to icon-only. */
+  .chat-input-actions__plugin-dropdown:has([data-testid='webui-avatar'], [data-testid='webui-image'], [data-testid='webui-icon']) {
+    width: 28px;
+    padding: 0;
+  }
+
+  .chat-input-actions__plugin-dropdown:has([data-testid='webui-avatar'], [data-testid='webui-image'], [data-testid='webui-icon']) [data-testid='webui-text'] {
+    display: none;
+  }
+
   .chat-input-actions__plugin-dropdown:has([data-testid='webui-text']:nth-child(2)) {
     width: 28px;
     padding: 0;
@@ -4535,6 +4545,11 @@
 
   .chat-input-actions__plugin-dropdown:has([data-testid='webui-text']:nth-child(2)) [data-testid='webui-text']:not(:first-child) {
     display: none;
+  }
+
+  /* Keep Select compact when toolbar narrows. */
+  .chat-input-actions__plugin-slot .ant-select {
+    max-width: 120px;
   }
 
 }
