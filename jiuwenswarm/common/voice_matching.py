@@ -1,18 +1,32 @@
-"""Packaged voice catalogs and deterministic per-member voice assignment."""
+"""User-managed voice catalogs and deterministic per-member voice assignment."""
 
 from __future__ import annotations
 
+import os
+import tempfile
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
-from functools import cache
 from importlib.resources import files
+from pathlib import Path
 from threading import RLock
 
 import yaml
 
+from jiuwenswarm.common.paths import get_config_dir
 
-def _nonblank(value: str, label: str) -> str:
+MAX_VOICE_CATALOG_BYTES = 256 * 1024
+MAX_VOICES = 200
+MAX_VOICE_NAME_CHARS = 100
+MAX_VOICE_ID_CHARS = 200
+MAX_DESCRIPTION_CHARS = 500
+MAX_LANGUAGES = 10
+MAX_MODELS = 10
+
+_VOICE_FIELDS = frozenset({"name", "voice_id", "languages", "description", "models"})
+
+
+def _nonblank(value: object, label: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{label} must be a nonblank string")
     return value.strip()
@@ -27,46 +41,59 @@ def _language(value: str) -> str:
     return language
 
 
+def _string_list(value: object, label: str, *, required: bool, limit: int) -> tuple[str, ...]:
+    if value is None:
+        if required:
+            raise ValueError(f"{label} is required")
+        return ()
+    if not isinstance(value, list):
+        raise TypeError(f"{label} must be a list")
+    if required and not value:
+        raise ValueError(f"{label} must not be empty")
+    if len(value) > limit:
+        raise ValueError(f"{label} must contain at most {limit} entries")
+    values = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"{label} entries must be nonblank strings")
+        values.append(item.strip())
+    return tuple(values)
+
+
 @dataclass(frozen=True)
 class VoiceDefinition:
-    id: str
+    name: str
     provider_voice_id: str
-    models: tuple[str, ...]
     languages: tuple[str, ...]
+    models: tuple[str, ...] = ()
     description: str = ""
 
 
 @dataclass(frozen=True)
 class VoiceCatalog:
-    version: str
-    source: str
     voices: tuple[VoiceDefinition, ...]
-    default_model: str = ""
-    default_voice: str = ""
-    default_url: str = ""
 
     def __post_init__(self) -> None:
-        _nonblank(self.version, "Catalog version")
-        _nonblank(self.source, "Catalog source")
         if not self.voices:
             raise ValueError("Voice catalog must contain at least one voice")
-        ids, provider_ids = set(), set()
+        names, provider_ids = set(), set()
         for voice in self.voices:
-            _nonblank(voice.id, "Voice ID")
-            _nonblank(voice.provider_voice_id, "Provider voice ID")
-            if voice.id in ids or voice.provider_voice_id in provider_ids:
-                raise ValueError("Duplicate voice IDs in catalog")
-            if not voice.models or not voice.languages:
-                raise ValueError("Each voice requires explicit models and languages")
-            for model in voice.models:
-                _nonblank(model, "Voice model")
-            for language in voice.languages:
-                _nonblank(language, "Voice language")
-            ids.add(voice.id)
+            _nonblank(voice.name, "Voice name")
+            _nonblank(voice.provider_voice_id, "Voice provider ID")
+            if not voice.languages:
+                raise ValueError("Each voice requires at least one language")
+            if voice.name in names:
+                raise ValueError(f"Duplicate voice name in catalog: {voice.name}")
+            if voice.provider_voice_id in provider_ids:
+                raise ValueError(f"Duplicate voice ID in catalog: {voice.provider_voice_id}")
+            names.add(voice.name)
             provider_ids.add(voice.provider_voice_id)
 
     def compatible(self, model: str, language: str | None = None) -> tuple[VoiceDefinition, ...]:
-        voices = tuple(voice for voice in self.voices if model in voice.models)
+        voices = tuple(
+            voice for voice in self.voices
+            if not voice.models or model in voice.models
+        )
         if not voices:
             raise ValueError(f"Unsupported voice model: {model}")
         if language is not None:
@@ -77,45 +104,110 @@ class VoiceCatalog:
         return voices
 
 
-def _load_voice_catalog(resource) -> VoiceCatalog:
+def _voice_catalog_from_data(data: object) -> VoiceCatalog:
+    if not isinstance(data, dict):
+        raise TypeError("Voice catalog must be a mapping")
+    unknown = set(data) - {"voices"}
+    if unknown:
+        raise ValueError(f"Voice catalog has unknown fields: {', '.join(sorted(unknown))}")
+    entries = data.get("voices")
+    if not isinstance(entries, list):
+        raise TypeError("Voice catalog must contain a voices list")
+    if not entries:
+        raise ValueError("Voice catalog must contain at least one voice")
+    if len(entries) > MAX_VOICES:
+        raise ValueError(f"Voice catalog must contain at most {MAX_VOICES} voices")
+    voices = []
+    for index, entry in enumerate(entries):
+        label = f"voices[{index}]"
+        if not isinstance(entry, dict):
+            raise TypeError(f"{label} must be a mapping")
+        unknown = set(entry) - _VOICE_FIELDS
+        if unknown:
+            raise ValueError(f"{label} has unknown fields: {', '.join(sorted(unknown))}")
+        name = _nonblank(entry.get("name"), f"{label}.name")
+        if len(name) > MAX_VOICE_NAME_CHARS:
+            raise ValueError(f"{label}.name must contain at most {MAX_VOICE_NAME_CHARS} characters")
+        provider_voice_id = _nonblank(entry.get("voice_id"), f"{label}.voice_id")
+        if len(provider_voice_id) > MAX_VOICE_ID_CHARS:
+            raise ValueError(f"{label}.voice_id must contain at most {MAX_VOICE_ID_CHARS} characters")
+        languages = tuple(dict.fromkeys(
+            _language(value) for value in _string_list(
+                entry.get("languages"), f"{label}.languages", required=True, limit=MAX_LANGUAGES,
+            )
+        ))
+        description = entry.get("description", "")
+        if not isinstance(description, str):
+            raise TypeError(f"{label}.description must be a string")
+        description = description.strip()
+        if len(description) > MAX_DESCRIPTION_CHARS:
+            raise ValueError(f"{label}.description must contain at most {MAX_DESCRIPTION_CHARS} characters")
+        models = _string_list(
+            entry.get("models"), f"{label}.models", required=False, limit=MAX_MODELS,
+        )
+        voices.append(VoiceDefinition(
+            name=name,
+            provider_voice_id=provider_voice_id,
+            languages=languages,
+            models=models,
+            description=description,
+        ))
+    return VoiceCatalog(tuple(voices))
+
+
+def load_voice_catalog_text(text: str) -> VoiceCatalog:
+    """Validate a YAML voice catalog without persisting it."""
+    if not isinstance(text, str):
+        raise TypeError("Voice catalog must be text")
+    if len(text.encode("utf-8")) > MAX_VOICE_CATALOG_BYTES:
+        raise ValueError(f"Voice catalog must be at most {MAX_VOICE_CATALOG_BYTES} bytes")
     try:
-        data = yaml.safe_load(resource.read_text(encoding="utf-8"))
+        data = yaml.safe_load(text)
     except yaml.YAMLError as exc:
         raise ValueError("Invalid voice catalog YAML") from exc
-    entries = data.get("voices") if isinstance(data, dict) else None
-    if not isinstance(entries, list):
-        raise TypeError("Invalid voice catalog")
-    voices = []
-    for entry in entries:
-        if not isinstance(entry, dict):
-            raise TypeError("Invalid voice catalog entry")
-        models, languages = entry.get("models"), entry.get("languages")
-        description = entry.get("description", "")
-        if not isinstance(models, list) or not isinstance(languages, list) or not isinstance(description, str):
-            raise TypeError("Invalid voice catalog entry")
-        voices.append(VoiceDefinition(
-            _nonblank(entry.get("id"), "Voice ID"),
-            _nonblank(entry.get("provider_voice_id"), "Provider voice ID"),
-            tuple(_nonblank(value, "Voice model") for value in models),
-            tuple(_language(value) for value in languages),
-            description,
-        ))
-    return VoiceCatalog(
-        data.get("version"), data.get("source"), tuple(voices),
-        data.get("default_model", ""), data.get("default_voice", ""), data.get("default_url", ""),
-    )
+    return _voice_catalog_from_data(data)
 
 
-@cache
+def load_voice_catalog_file(path: Path) -> VoiceCatalog:
+    return load_voice_catalog_text(Path(path).read_text(encoding="utf-8"))
+
+
+def user_voice_catalog_path() -> Path:
+    return get_config_dir() / "voice_catalog.yaml"
+
+
 def load_tts_voice_catalog() -> VoiceCatalog:
-    """Return the packaged CosyVoice2 voices for SiliconFlow."""
-    return _load_voice_catalog(files("jiuwenswarm").joinpath("resources/voices/cosyvoice.yaml"))
+    """Load the user catalog, falling back to the packaged default."""
+    path = user_voice_catalog_path()
+    if path.is_file():
+        return load_voice_catalog_file(path)
+    resource = files("jiuwenswarm").joinpath("resources/voices/cosyvoice.yaml")
+    return load_voice_catalog_text(resource.read_text(encoding="utf-8"))
 
 
 def load_voice_catalog(model: str) -> VoiceCatalog:
-    """Return the packaged catalog that supports ``model``."""
+    """Return the active catalog when it supports ``model``."""
     catalog = load_tts_voice_catalog()
     catalog.compatible(model)
+    return catalog
+
+
+def save_voice_catalog(content: str) -> VoiceCatalog:
+    """Validate and atomically persist a user-provided voice catalog."""
+    catalog = load_voice_catalog_text(content)
+    path = user_voice_catalog_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(prefix=".voice_catalog.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(content)
+        os.replace(temp_name, path)
+    except BaseException:
+        try:
+            os.unlink(temp_name)
+        except OSError:
+            pass
+        raise
     return catalog
 
 
@@ -127,7 +219,6 @@ class VoiceAssignment:
     voice_id: str
     provider_voice_id: str
     model: str
-    catalog_version: str
     languages: tuple[str, ...]
 
 
@@ -180,14 +271,17 @@ class MemberVoiceRegistry:
                 return existing
             candidates = self._catalog.compatible(self.model, language)
             if preference is not None:
-                candidates = tuple(voice for voice in candidates if preference in {voice.id, voice.provider_voice_id})
+                candidates = tuple(
+                    voice for voice in candidates
+                    if preference in {voice.name, voice.provider_voice_id}
+                )
                 if len(candidates) != 1:
                     raise ValueError("Explicit voice preference is unknown or incompatible")
             usage = Counter(binding.provider_voice_id for binding in self._bindings.values())
             voice = min(candidates, key=lambda candidate: usage[candidate.provider_voice_id])
             assignment = VoiceAssignment(
-                self.session_id, self.team_name, member_id, voice.id,
-                voice.provider_voice_id, self.model, self._catalog.version, voice.languages,
+                self.session_id, self.team_name, member_id, voice.name,
+                voice.provider_voice_id, self.model, voice.languages,
             )
             self._bindings[member_id] = assignment
             return assignment

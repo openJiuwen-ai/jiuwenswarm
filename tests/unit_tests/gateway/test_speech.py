@@ -4,18 +4,19 @@ import base64
 import io
 import json
 import wave
-
-import openai
-import websockets
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import openai
 import pytest
+import websockets
 
-from jiuwenswarm.common import speech
+from jiuwenswarm.common import speech, voice_matching
 from jiuwenswarm.common.asr_client import AsrError
-from jiuwenswarm.gateway.channel_manager.web.speech_handlers import create_voice_handlers
 from jiuwenswarm.extensions.speech.extension import register_extensions
+from jiuwenswarm.gateway.channel_manager.web.speech_handlers import (
+    create_voice_handlers,
+)
 
 
 @pytest.mark.asyncio
@@ -29,7 +30,7 @@ async def test_speech_extension_registers_and_synthesizes_without_duplex(monkeyp
         send_response=AsyncMock(),
     )
     extension.bind_web_channel(channel, None)
-    assert set(methods) == {"tts.synthesize", "video.transcribe"}
+    assert set(methods) == {"tts.synthesize", "tts.voice_catalog.upload", "video.transcribe"}
     synthesize = AsyncMock(return_value=(b"audio", "audio/mpeg", "test-model"))
     monkeypatch.setattr(speech, "synthesize_speech", synthesize)
     await methods["tts.synthesize"](None, "speech-test", {"text": "hello"}, "session")
@@ -610,6 +611,50 @@ async def test_tts_handler_rejects_invalid_voice(monkeypatch) -> None:
     assert channel.responses[-1][1]["code"] == "BAD_REQUEST"
     assert event_logs[-1]["stage"] == "tts_failed"
     synthesize.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_voice_catalog_upload_persists_valid_catalog(monkeypatch, tmp_path) -> None:
+    path = tmp_path / "voice_catalog.yaml"
+    monkeypatch.setattr(voice_matching, "user_voice_catalog_path", lambda: path)
+    event_logs = []
+    channel = _speech_channel(event_logs=event_logs)
+    content = (
+        "voices:\n"
+        "  - name: Custom\n"
+        "    voice_id: custom-voice\n"
+        "    languages: [en]\n"
+    )
+
+    await channel.handlers["tts.voice_catalog.upload"](
+        object(), "catalog-1", {"content": content}, "session"
+    )
+
+    assert channel.responses[-1][1]["ok"] is True
+    assert channel.responses[-1][1]["payload"]["voices"] == [
+        {"name": "Custom", "voice_id": "custom-voice", "languages": ["en"]}
+    ]
+    assert path.read_text(encoding="utf-8") == content
+    assert [item["stage"] for item in event_logs] == [
+        "tts_voice_catalog_upload_requested",
+        "tts_voice_catalog_uploaded",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_voice_catalog_upload_rejects_invalid_catalog(monkeypatch, tmp_path) -> None:
+    path = tmp_path / "voice_catalog.yaml"
+    monkeypatch.setattr(voice_matching, "user_voice_catalog_path", lambda: path)
+    event_logs = []
+    channel = _speech_channel(event_logs=event_logs)
+
+    await channel.handlers["tts.voice_catalog.upload"](
+        object(), "catalog-bad", {"content": "voices: []\n"}, "session"
+    )
+
+    assert channel.responses[-1][1]["code"] == "BAD_REQUEST"
+    assert not path.exists()
+    assert event_logs[-1]["stage"] == "tts_voice_catalog_upload_failed"
 
 
 @pytest.mark.asyncio

@@ -1226,7 +1226,13 @@
       "requiredFields": "Enter the provider endpoint, model and API key before saving.",
       "description": "Configure microphone input, full-duplex voice and screen sharing.",
       "screenSharing": "Screen sharing",
-      "screenSharingDescription": "Choose a screen, window or camera when starting full duplex. Your browser asks for permission each time. Turn off to use voice only."
+      "screenSharingDescription": "Choose a screen, window or camera when starting full duplex. Your browser asks for permission each time. Turn off to use voice only.",
+      "catalogTitle": "Voice catalog",
+      "catalogDescription": "Upload a YAML file that defines the voices available to Agents. Each voice requires a name, voice_id and languages; description and models are optional.",
+      "catalogButton": "Upload voice catalog",
+      "catalogUploading": "Uploading...",
+      "catalogSuccess": "Voice catalog updated ({{count}} voices)",
+      "catalogFailed": "Voice catalog upload failed"
     },
     "title": "Settings",
     "freeModels": {

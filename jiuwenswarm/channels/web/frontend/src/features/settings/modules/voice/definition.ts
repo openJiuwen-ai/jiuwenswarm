@@ -1,6 +1,7 @@
 import { AudioWaveform } from 'lucide-react';
 import type { SettingsModuleDefinition } from '../../registry/types';
 import { TaskAsrSetting, TaskFullDuplexSetting } from '../experimental/ExperimentalSettings';
+import { VoiceCatalogSetting } from './VoiceCatalogSetting';
 
 export const voiceModule: SettingsModuleDefinition = {
   id: 'voice',
@@ -13,6 +14,7 @@ export const voiceModule: SettingsModuleDefinition = {
       id: 'voice',
       items: [
         { id: 'task-full-duplex-enabled', component: 'custom', render: TaskFullDuplexSetting },
+        { id: 'voice-catalog', component: 'custom', render: VoiceCatalogSetting },
       ],
     },
     {

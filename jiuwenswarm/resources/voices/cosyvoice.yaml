@@ -1,46 +1,43 @@
-version: cosyvoice2-2026-10-29
-source: https://docs.siliconflow.cn/docs/userguide/capabilities/text-to-speech
-default_model: FunAudioLLM/CosyVoice2-0.5B
-default_voice: FunAudioLLM/CosyVoice2-0.5B:anna
-default_url: https://api.siliconflow.cn/v1
+# Bundled default voice catalog. A user catalog at
+# ~/.jiuwenswarm/config/voice_catalog.yaml overrides this file.
 voices:
-  - id: anna
-    provider_voice_id: FunAudioLLM/CosyVoice2-0.5B:anna
-    models: &models [FunAudioLLM/CosyVoice2-0.5B]
-    languages: &languages [en, zh-CN]
+  - name: Anna
+    voice_id: FunAudioLLM/CosyVoice2-0.5B:anna
+    languages: [en, zh-CN]
+    models: [FunAudioLLM/CosyVoice2-0.5B]
     description: Steady female voice.
-  - id: bella
-    provider_voice_id: FunAudioLLM/CosyVoice2-0.5B:bella
-    models: *models
-    languages: *languages
+  - name: Bella
+    voice_id: FunAudioLLM/CosyVoice2-0.5B:bella
+    languages: [en, zh-CN]
+    models: [FunAudioLLM/CosyVoice2-0.5B]
     description: Passionate female voice.
-  - id: claire
-    provider_voice_id: FunAudioLLM/CosyVoice2-0.5B:claire
-    models: *models
-    languages: *languages
+  - name: Claire
+    voice_id: FunAudioLLM/CosyVoice2-0.5B:claire
+    languages: [en, zh-CN]
+    models: [FunAudioLLM/CosyVoice2-0.5B]
     description: Gentle female voice.
-  - id: diana
-    provider_voice_id: FunAudioLLM/CosyVoice2-0.5B:diana
-    models: *models
-    languages: *languages
+  - name: Diana
+    voice_id: FunAudioLLM/CosyVoice2-0.5B:diana
+    languages: [en, zh-CN]
+    models: [FunAudioLLM/CosyVoice2-0.5B]
     description: Cheerful female voice.
-  - id: alex
-    provider_voice_id: FunAudioLLM/CosyVoice2-0.5B:alex
-    models: *models
-    languages: *languages
+  - name: Alex
+    voice_id: FunAudioLLM/CosyVoice2-0.5B:alex
+    languages: [en, zh-CN]
+    models: [FunAudioLLM/CosyVoice2-0.5B]
     description: Steady male voice.
-  - id: benjamin
-    provider_voice_id: FunAudioLLM/CosyVoice2-0.5B:benjamin
-    models: *models
-    languages: *languages
+  - name: Benjamin
+    voice_id: FunAudioLLM/CosyVoice2-0.5B:benjamin
+    languages: [en, zh-CN]
+    models: [FunAudioLLM/CosyVoice2-0.5B]
     description: Deep male voice.
-  - id: charles
-    provider_voice_id: FunAudioLLM/CosyVoice2-0.5B:charles
-    models: *models
-    languages: *languages
+  - name: Charles
+    voice_id: FunAudioLLM/CosyVoice2-0.5B:charles
+    languages: [en, zh-CN]
+    models: [FunAudioLLM/CosyVoice2-0.5B]
     description: Magnetic male voice.
-  - id: david
-    provider_voice_id: FunAudioLLM/CosyVoice2-0.5B:david
-    models: *models
-    languages: *languages
+  - name: David
+    voice_id: FunAudioLLM/CosyVoice2-0.5B:david
+    languages: [en, zh-CN]
+    models: [FunAudioLLM/CosyVoice2-0.5B]
     description: Cheerful male voice.
