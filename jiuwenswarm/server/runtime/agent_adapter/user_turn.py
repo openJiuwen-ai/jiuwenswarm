@@ -434,6 +434,15 @@ class UserTurn:
         target_skill_type = str(self.metadata.get("target_skill_type") or "").strip()
         if target_skill_type:
             fields["target_skill_type"] = target_skill_type
+        if scene == "use_builtin_capability":
+            capability = str(self.metadata.get("capability") or "").strip()
+            if (
+                capability
+                and capability not in {".", ".."}
+                and not any(char in capability for char in ("/", "\\", ":"))
+            ):
+                fields["capability"] = capability
+                fields["capability_path"] = f"references/capabilities/{capability}/SKILL.md"
         return fields
 
     def _prefer_mcp_field(self) -> dict[str, str]:
