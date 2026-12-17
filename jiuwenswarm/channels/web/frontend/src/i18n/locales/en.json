@@ -3130,6 +3130,8 @@
       "busy": "This conversation is still running. Stop it, then switch modes again.",
       "conflict": "Mode not switched: this conversation's mode was changed elsewhere.",
       "uncertain": "Couldn't confirm the mode switch. Check the connection and try again.",
+      "staleSession": "The conversation context has changed; the permission profile was not modified. Refresh and try again.",
+      "unsupportedTransport": "The current connection does not support changing the permission profile.",
       "failed": "Failed to switch mode: {{error}}"
     },
     "teamSelect": {

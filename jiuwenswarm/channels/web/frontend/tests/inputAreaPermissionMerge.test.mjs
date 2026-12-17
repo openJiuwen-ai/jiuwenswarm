@@ -2498,13 +2498,14 @@ test('late session records preserve a confirmed permission profile and revision'
   }
 });
 
-for (const outcome of ['confirmed', 'busy', 'conflict', 'lost acknowledgment']) {
-  test(`permission control preserves a draft until confirmed: ${outcome}`, async () => {
+for (const outcome of ['confirmed', 'busy', 'conflict', 'lost acknowledgment', 'unknown outcome', 'unreadable recovery', 'unreadable selection']) {
+  test(`permission control rolls back a draft on definite failure and keeps it while the outcome is unknown: ${outcome}`, async () => {
     const target = 'permission-control-origin';
     const draft = { profile: 'automatic', revision: 2 };
     const permissionDraftsRef = { current: { [target]: draft } };
     const calls = [], updates = [], toasts = [];
     let saved = { profile: 'default', revision: outcome === 'conflict' ? 3 : 2 };
+    let gets = 0;
     const commit = loadCallback('App.tsx', 'commitPermissionDraft', {
       permissionDraftsRef,
       permissionRequestsRef: { current: new Map() },
@@ -2512,12 +2513,18 @@ for (const outcome of ['confirmed', 'busy', 'conflict', 'lost acknowledgment']) 
       request: async (method, params) => {
         calls.push({ method, params });
         assert.equal(params.session_id, target);
-        if (method === 'session.permission.get') return { permission_selection: saved, read_only: false };
+        if (method === 'session.permission.get') {
+          if (outcome === 'unknown outcome' && ++gets > 1) throw Object.assign(new Error('timeout'), { code: 'REQUEST_TIMEOUT' });
+          if (outcome === 'unreadable recovery' && ++gets > 1) return { permission_selection: null, read_only: false };
+          return { permission_selection: saved, read_only: false };
+        }
         assert.equal(method, 'session.permission.set');
         assert.deepEqual(params, { session_id: target, profile: 'automatic', revision: 2 });
         if (outcome === 'busy') throw new Error('SESSION_BUSY');
+        if (outcome === 'unreadable selection') return { permission_selection: null };
         saved = { profile: 'automatic', revision: 3 };
         if (outcome === 'lost acknowledgment') throw new Error('disconnected');
+        if (outcome === 'unknown outcome' || outcome === 'unreadable recovery') throw Object.assign(new Error('timeout'), { code: 'REQUEST_TIMEOUT' });
         return { permission_selection: saved };
       },
       useSessionStore: { getState: () => ({
@@ -2531,12 +2538,17 @@ for (const outcome of ['confirmed', 'busy', 'conflict', 'lost acknowledgment']) 
       t: (key) => key,
     });
     const confirmed = outcome === 'confirmed' || outcome === 'lost acknowledgment';
+    const uncertain = outcome === 'unknown outcome' || outcome === 'unreadable recovery' || outcome === 'unreadable selection';
     assert.equal(await commit(target), confirmed);
-    assert.equal(permissionDraftsRef.current[target] === undefined, confirmed);
+    assert.equal(permissionDraftsRef.current[target] === draft, uncertain);
+    assert.equal(permissionDraftsRef.current[target] === undefined, !uncertain);
     assert.equal(updates.filter(update => update.patch.permission_selection.profile === 'automatic').length, confirmed ? 1 : 0);
     assert.equal(toasts.length, confirmed ? 0 : 1);
+    if (!confirmed) assert.equal(toasts[0].content, uncertain ? 'chat.sessionModeSwitch.uncertain' : 'chat.sessionModeSwitch.failed');
     if (outcome === 'conflict') assert.equal(calls.length, 1, 'stale draft never overwrites a newer server choice');
     if (confirmed) assert.equal(updates[0].id, target, 'late confirmation updates only its original conversation');
+    if (outcome === 'unknown outcome' || outcome === 'unreadable recovery') assert.equal(calls.length, 3, 'set plus pre-write and compensating read-back');
+    if (outcome === 'unreadable selection') assert.equal(calls.length, 2, 'set answered without a readable selection');
   });
 }
 
