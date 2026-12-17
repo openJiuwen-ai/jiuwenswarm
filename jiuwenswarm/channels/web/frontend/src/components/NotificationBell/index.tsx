@@ -49,9 +49,17 @@ export function NotificationBell() {
   const available = useNotificationStore((s) => s.available);
   const markRead = useNotificationStore((s) => s.markRead);
   const markAllRead = useNotificationStore((s) => s.markAllRead);
+  const hasMore = useNotificationStore((s) => s.hasMore);
+  const loadMore = useNotificationStore((s) => s.loadMore);
   const poll = useNotificationStore((s) => s.poll);
+  const loading = useNotificationStore((s) => s.loading);
   const remove = useNotificationStore((s) => s.remove);
   const removeAll = useNotificationStore((s) => s.removeAll);
+  // 还有 N 条：角标全量未读减已展示未读（均为未读口径）。
+  const remainingUnread = Math.max(
+    0,
+    unreadCount - items.filter((item) => !item.read_at).length,
+  );
   const [open, setOpen] = useState(false);
   const [panelPos, setPanelPos] = useState<{ left: number; top: number } | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -247,6 +255,19 @@ export function NotificationBell() {
               )}
               {items.length === 0 && (
                 <p className="px-3 py-6 text-center text-sm text-text-muted">{t('notification.empty')}</p>
+              )}
+              {hasMore && items.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void loadMore()}
+                  disabled={loading}
+                  className="w-full border-t border-border-default px-3 py-2.5 text-center text-sm text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary disabled:cursor-default disabled:opacity-60"
+                  data-testid="notification-list-load-more"
+                >
+                  {remainingUnread > 0
+                    ? t('notification.more', { count: remainingUnread })
+                    : t('notification.loadMore')}
+                </button>
               )}
             </div>
           </div>,
