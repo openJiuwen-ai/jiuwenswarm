@@ -41,11 +41,58 @@ export interface ExecutionEventStore {
   cursorByMember: Record<string, ExecutionEventMemberCursor>;
   /** Cached tool_call count per member (O(1) read for summary badges). */
   toolCountByMember: Record<string, number>;
-  /** Set on write when any stored event has a `browser_*` tool_name. */
+  /**
+   * Set on write when any stored event has a `browser_*` tool_name.
+   * Monotonic on incremental upserts (reset when store is recreated/replaced).
+   */
   hasBrowserToolEvent: boolean;
 }
 
 export const EMPTY_EXECUTION_EVENTS: TeamMemberExecutionEvent[] = [];
+
+const normalizedFinalContentCache = new WeakMap<TeamMemberExecutionEvent, string>();
+
+function cachedNormalizedFinalContent(event: TeamMemberExecutionEvent): string {
+  const cached = normalizedFinalContentCache.get(event);
+  if (cached !== undefined) return cached;
+  const normalized = normalizeExecutionContent(event.content);
+  normalizedFinalContentCache.set(event, normalized);
+  return normalized;
+}
+
+function isDuplicateFinalWithNormalized(
+  existing: TeamMemberExecutionEvent,
+  next: TeamMemberExecutionEvent,
+  nextNormalizedContent: string,
+): boolean {
+  if (existing.kind !== 'final' || next.kind !== 'final') return false;
+  if (existing.member_id !== next.member_id) return false;
+  if (existing.id === next.id) return false;
+  if (!next.replayed && !existing.replayed) {
+    if (Math.abs((existing.timestamp || 0) - (next.timestamp || 0)) > FINAL_EVENT_DUPLICATE_WINDOW_MS) {
+      return false;
+    }
+  }
+  const existingContent = cachedNormalizedFinalContent(existing);
+  return Boolean(existingContent) && existingContent === nextNormalizedContent;
+}
+
+function findDuplicateFinalId(
+  byId: Record<string, TeamMemberExecutionEvent>,
+  memberFinalIds: string[] | undefined,
+  patch: TeamMemberExecutionEvent,
+): string | undefined {
+  if (!memberFinalIds || memberFinalIds.length === 0) return undefined;
+  const nextNormalizedContent = cachedNormalizedFinalContent(patch);
+  if (!nextNormalizedContent) return undefined;
+  for (const candidateId of memberFinalIds) {
+    const candidate = byId[candidateId];
+    if (candidate && isDuplicateFinalWithNormalized(candidate, patch, nextNormalizedContent)) {
+      return candidateId;
+    }
+  }
+  return undefined;
+}
 
 export function createExecutionEventStore(): ExecutionEventStore {
   return {
@@ -161,17 +208,9 @@ export function upsertExecutionEventStore(
   // 1. Check per-member final deduplication index.
   if (patch.kind === 'final') {
     const memberFinalIds = store.finalIndex[memberId];
-    if (memberFinalIds && memberFinalIds.length > 0) {
-      let duplicateId: string | undefined;
-      for (const candidateId of memberFinalIds) {
-        const candidate = store.byId[candidateId];
-        if (candidate && isDuplicateFinalExecutionEvent(candidate, patch)) {
-          duplicateId = candidateId;
-          break;
-        }
-      }
-      if (duplicateId) {
-        const kept = store.byId[duplicateId];
+    const duplicateId = findDuplicateFinalId(store.byId, memberFinalIds, patch);
+    if (duplicateId && memberFinalIds) {
+      const kept = store.byId[duplicateId];
         const merged = withoutUndefined({
           ...kept,
           ...patch,
@@ -255,7 +294,6 @@ export function upsertExecutionEventStore(
           toolCountByMember: nextToolCountByMember,
           hasBrowserToolEvent: nextHasBrowser,
         };
-      }
     }
   }
 
@@ -443,22 +481,199 @@ export function upsertExecutionEventStore(
   };
 }
 
+interface MutableExecutionEventDraft {
+  byId: Record<string, TeamMemberExecutionEvent>;
+  /** Oldest-first insertion order; reversed once on finalize. */
+  orderedIdsAsc: string[];
+  toolKeyIndex: Record<string, string>;
+  /** Oldest-first final ids per member; reversed once on finalize. */
+  finalIdsAscByMember: Record<string, string[]>;
+  droppedIds: Set<string>;
+}
+
+function createMutableExecutionEventDraft(): MutableExecutionEventDraft {
+  return {
+    byId: {},
+    orderedIdsAsc: [],
+    toolKeyIndex: {},
+    finalIdsAscByMember: {},
+    droppedIds: new Set<string>(),
+  };
+}
+
+function mutateDraftUpsert(
+  draft: MutableExecutionEventDraft,
+  incoming: TeamMemberExecutionEvent,
+): void {
+  const patch = withoutUndefined(incoming);
+  const memberId = patch.member_id;
+
+  // 1. Per-member final deduplication (scan newest-first to match upsertExecutionEventStore).
+  if (patch.kind === 'final') {
+    const finalsAsc = draft.finalIdsAscByMember[memberId];
+    if (finalsAsc && finalsAsc.length > 0) {
+      const nextNormalizedContent = cachedNormalizedFinalContent(patch);
+      let duplicateId: string | undefined;
+      if (nextNormalizedContent) {
+        for (let i = finalsAsc.length - 1; i >= 0; i -= 1) {
+          const candidateId = finalsAsc[i];
+          const candidate = draft.byId[candidateId];
+          if (candidate && isDuplicateFinalWithNormalized(candidate, patch, nextNormalizedContent)) {
+            duplicateId = candidateId;
+            break;
+          }
+        }
+      }
+      if (duplicateId) {
+        const kept = draft.byId[duplicateId];
+        const merged = withoutUndefined({
+          ...kept,
+          ...patch,
+          id: kept.id,
+          timestamp: earlier(kept.timestamp, patch.timestamp),
+          replayed: kept.replayed && patch.replayed ? true : undefined,
+        });
+        draft.byId[kept.id] = merged;
+        if (patch.id !== kept.id && draft.byId[patch.id]) {
+          const partial = draft.byId[patch.id];
+          delete draft.byId[patch.id];
+          draft.droppedIds.add(patch.id);
+          const partialToolKey = executionToolKey(partial);
+          if (partialToolKey && draft.toolKeyIndex[partialToolKey] === patch.id) {
+            delete draft.toolKeyIndex[partialToolKey];
+          }
+        }
+        return;
+      }
+    }
+  }
+
+  // 2. O(1) lookup by id or toolKey.
+  const toolKey = executionToolKey(patch);
+  const existingId =
+    draft.byId[patch.id] !== undefined
+      ? patch.id
+      : toolKey !== null
+        ? draft.toolKeyIndex[toolKey]
+        : undefined;
+
+  if (existingId && draft.byId[existingId]) {
+    const existing = draft.byId[existingId];
+    const updated = withoutUndefined({
+      ...existing,
+      ...patch,
+      id: existing.id,
+      timestamp: toolKey !== null ? earlier(existing.timestamp, patch.timestamp) : patch.timestamp ?? existing.timestamp,
+      replayed: existing.replayed && patch.replayed ? true : undefined,
+    });
+    draft.byId[updated.id] = updated;
+    const updatedToolKey = executionToolKey(updated);
+    if (updatedToolKey) {
+      draft.toolKeyIndex[updatedToolKey] = updated.id;
+    }
+    if (updated.kind === 'final') {
+      const targetFinals = (draft.finalIdsAscByMember[updated.member_id] ??= []);
+      if (!targetFinals.includes(updated.id)) {
+        targetFinals.push(updated.id);
+      }
+    }
+    return;
+  }
+
+  // 3. Insert new event.
+  draft.byId[patch.id] = patch;
+  draft.droppedIds.delete(patch.id);
+  draft.orderedIdsAsc.push(patch.id);
+  if (toolKey !== null) {
+    draft.toolKeyIndex[toolKey] = patch.id;
+  }
+  if (patch.kind === 'final') {
+    (draft.finalIdsAscByMember[memberId] ??= []).push(patch.id);
+  }
+}
+
+function finalizeExecutionEventDraft(
+  draft: MutableExecutionEventDraft,
+  limit = Number.MAX_SAFE_INTEGER,
+): ExecutionEventStore {
+  const orderedIds: string[] = [];
+  const seen = new Set<string>();
+  for (let i = draft.orderedIdsAsc.length - 1; i >= 0; i -= 1) {
+    const id = draft.orderedIdsAsc[i];
+    if (draft.droppedIds.has(id) || seen.has(id) || !draft.byId[id]) continue;
+    seen.add(id);
+    orderedIds.push(id);
+  }
+
+  let keptOrderedIds = orderedIds;
+  if (Number.isFinite(limit) && limit >= 0 && orderedIds.length > limit) {
+    const evictedIds = orderedIds.slice(limit);
+    keptOrderedIds = orderedIds.slice(0, limit);
+    for (const evictedId of evictedIds) {
+      const evicted = draft.byId[evictedId];
+      if (!evicted) continue;
+      delete draft.byId[evictedId];
+      const evictedToolKey = executionToolKey(evicted);
+      if (evictedToolKey && draft.toolKeyIndex[evictedToolKey] === evictedId) {
+        delete draft.toolKeyIndex[evictedToolKey];
+      }
+    }
+  }
+
+  const idsByMember: Record<string, string[]> = {};
+  const eventsByMember: Record<string, TeamMemberExecutionEvent[]> = {};
+  const finalIndex: Record<string, string[]> = {};
+  const toolCountByMember: Record<string, number> = {};
+  let hasBrowserToolEvent = false;
+
+  for (const id of keptOrderedIds) {
+    const event = draft.byId[id];
+    if (!event) continue;
+    const memberId = event.member_id;
+    (idsByMember[memberId] ??= []).push(id);
+    (eventsByMember[memberId] ??= []).push(event);
+    if (event.kind === 'final') {
+      (finalIndex[memberId] ??= []).push(id);
+    }
+    const delta = toolCountDelta(undefined, event);
+    if (delta > 0) {
+      toolCountByMember[memberId] = (toolCountByMember[memberId] ?? 0) + delta;
+    }
+    if (!hasBrowserToolEvent && isBrowserToolExecutionEvent(event)) {
+      hasBrowserToolEvent = true;
+    }
+  }
+
+  return {
+    byId: draft.byId,
+    idsByMember,
+    eventsByMember,
+    orderedIds: keptOrderedIds,
+    toolKeyIndex: draft.toolKeyIndex,
+    finalIndex,
+    cursorByMember: {},
+    toolCountByMember,
+    hasBrowserToolEvent,
+  };
+}
+
 /**
- * Build an indexed ExecutionEventStore from a newest-first list of events in O(N).
+ * Build an indexed ExecutionEventStore from a newest-first list of events.
  *
- * Iterates from oldest to newest so deduplication and newest-first ordering match
- * live `upsertExecutionEventStore` semantics without O(N^2) scans.
+ * Accumulates in a local mutable draft from oldest to newest and materializes
+ * per-member slices once at the end, avoiding O(N^2) object/array cloning on
+ * batch history restore while matching `upsertExecutionEventStore` semantics.
  */
 export function executionEventStoreFromList(
   events: TeamMemberExecutionEvent[],
   limit = Number.MAX_SAFE_INTEGER,
 ): ExecutionEventStore {
   if (events.length === 0) return createExecutionEventStore();
-  let store = createExecutionEventStore();
+  const draft = createMutableExecutionEventDraft();
   for (let i = events.length - 1; i >= 0; i -= 1) {
-    store = upsertExecutionEventStore(store, events[i], limit);
+    mutateDraftUpsert(draft, events[i]);
   }
-  return store;
+  return finalizeExecutionEventDraft(draft, limit);
 }
 
 /** Project an ExecutionEventStore back to a newest-first flat list. */
@@ -531,7 +746,7 @@ export function upsertTeamMemberExecutionEvent(
 }
 
 /**
- * Merge restored history events with in-memory live events in O(N).
+ * Merge restored history events with in-memory live events using a single mutable draft.
  *
  * History is the authoritative source of timestamps: matching tool events keep
  * history's id and earliest timestamp while adopting live supplementary fields;
@@ -541,10 +756,13 @@ export function mergeRestoredExecutionEvents(
   history: TeamMemberExecutionEvent[],
   live: TeamMemberExecutionEvent[],
 ): TeamMemberExecutionEvent[] {
-  // Seed indexed store with history in its existing order, then fold live oldest-first.
-  let store = executionEventStoreFromList(history);
-  for (let i = live.length - 1; i >= 0; i -= 1) {
-    store = upsertExecutionEventStore(store, live[i]);
+  if (history.length === 0 && live.length === 0) return [];
+  const draft = createMutableExecutionEventDraft();
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    mutateDraftUpsert(draft, history[i]);
   }
-  return executionEventStoreToList(store);
+  for (let i = live.length - 1; i >= 0; i -= 1) {
+    mutateDraftUpsert(draft, live[i]);
+  }
+  return executionEventStoreToList(finalizeExecutionEventDraft(draft));
 }

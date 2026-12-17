@@ -10,7 +10,11 @@ import TeamProcessIcon from '../../assets/team-process.svg?react';
 import { TeamMemberAvatar } from '../TeamMemberAvatar';
 import { useChatStore, useSessionStore } from '../../stores';
 import type { TeamMemberExecutionEvent, TeamTask, TeamTaskEvent } from '../../stores/sessionStore';
-import { selectMemberExecutionEvents, type ExecutionEventStore } from '../../features/teamMemberExecutionMerge';
+import {
+  EMPTY_EXECUTION_EVENTS,
+  selectMemberExecutionEvents,
+  type ExecutionEventStore,
+} from '../../features/teamMemberExecutionMerge';
 import { groupByWorkflowRun } from '../teamArea/runGrouping';
 import { RunGroupHeader } from '../teamArea/RunGroupHeader';
 
@@ -536,7 +540,7 @@ export function AgentTeamActivityCard({
   tasks,
   taskEvents,
   todos,
-  executionEvents = [],
+  executionEvents = EMPTY_EXECUTION_EVENTS,
   executionStore,
 }: AgentTeamActivityCardProps) {
   const [expanded, setExpanded] = useState(false);

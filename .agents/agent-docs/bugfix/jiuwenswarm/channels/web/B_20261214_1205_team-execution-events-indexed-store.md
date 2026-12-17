@@ -43,10 +43,10 @@ design_note: 修复团队成员执行事件全局 300 上限导致的工具调�
 1. **新增按 id 与成员索引的 `ExecutionEventStore`（`teamMemberExecutionMerge.ts`）**：
    - 维护 `byId`、`idsByMember`、`eventsByMember`、`orderedIds`、`toolKeyIndex`、`finalIndex`、`cursorByMember`（为 P2 分页预留）、`toolCountByMember`、`hasBrowserToolEvent`。
    - 去掉默认 300 截断（默认 `limit = Number.MAX_SAFE_INTEGER`），保留显式传入 `limit` 的调用兼容；保留既有 `toolKey`、60s `final` 窗口、`replayed` 合并与半截 replay final 清理语义。
-   - 写入/更新单条事件时仅替换受影响成员的切片引用，其余成员切片保持引用稳定；`mergeRestoredExecutionEvents` 和批量恢复 `executionEventStoreFromList` 走索引构建，消除 O(N²) 退化。
+   - 写入/更新单条事件时仅替换受影响成员的切片引用，其余成员切片保持引用稳定；`final` 去重按时间窗先行剪枝并经 `WeakMap` 缓存归一化文本；`mergeRestoredExecutionEvents` 和批量恢复 `executionEventStoreFromList` 经局部可变草稿一次性聚合物化，消除批量恢复的 O(N²) 拷贝退化。
 2. **更新 `sessionStore.ts`**：
    - `SessionRuntime` 新增 `teamMemberExecutionStore`，`addTeamMemberExecutionEvent` / `setTeamMemberExecutionEvents` 走索引写入与批量构建，去掉 `.slice(0, 300)`。
-   - 通过惰性 getter 保持 `runtime.teamMemberExecutionEvents` 兼容读取，且克隆 runtime 时通过 descriptor 拷贝避免触发 getter。
+   - `runtime.teamMemberExecutionEvents` 挂在共享 prototype 的不可枚举惰性 getter 上（结果按 `WeakMap<ExecutionEventStore, ...>` 缓存），保证全仓无关 `{ ...runtime, X }` 更新不会触发整表物化，且在多次读取同一 store 时复用投影数组引用。
 3. **O(1) 浏览器活动标记（`browserAgentActivity.ts`）**：
    - 改为读取 `runtime.teamMemberExecutionStore.hasBrowserToolEvent`（写入时置位、清空时复位），并保留无 `teamMemberExecutionStore`（如测试直接 `setState` 注入平铺数组）时的回退逻辑。
 4. **消费侧切换为按成员/按索引读取**：
@@ -56,8 +56,8 @@ design_note: 修复团队成员执行事件全局 300 上限导致的工具调�
 
 ## 回归证据与适用范围
 
-- `npm run test:team-member-chat`：27/27 通过（含新增 5 个回归用例，覆盖 >300 事件跨成员/单成员不截断、无关成员切片引用稳定、索引去重与半截 replay 清理、浏览器标记 O(1) 置位与重建、批量恢复不截断）。
-- `npm run test:browser-agent-activity`：6/6 通过（含新增 2 个回归用例，覆盖 `sessionStore` actions 驱动的浏览器活动标记置位/清零，以及 >300 事件不挤掉旧成员工具调用且无关成员引用不变）。
+- `npm run test:team-member-chat`：28/28 通过（含新增 6 个回归用例，覆盖 >300 事件跨成员/单成员不截断、无关成员切片引用稳定、索引去重与半截 replay 清理、浏览器标记 O(1) 置位与重建、批量恢复不截断与草稿构建等价性）。
+- `npm run test:browser-agent-activity`：6/6 通过（含新增 2 个回归用例，覆盖 `sessionStore` actions 驱动的浏览器活动标记置位/清零、>300 事件不挤掉旧成员工具调用且无关成员引用不变、以及无关 runtime 更新不触发惰性 getter 整表物化并复用投影引用）。
 - `tests/teamOrganization.test.mjs`（定向过滤执行事件与组织成员相关用例 `member tool|child final-only|isolates tool|execution`）：5/5 通过（注：全量 `test:team-organization` 在未改动基线上已有 28 条与 composer Stop / org_root_background 相关的既有失败，与本次改动无关）。
 - 相邻套件回归：`test:organization-leader-identity`（6/6）、`test:team-task-progress`（64/64）、`test:browser-display`（6/6）、`test:browser-reopen`（31/31）全绿。
 - 前端构建：`npx tsc --noEmit && npm run build` 通过。
