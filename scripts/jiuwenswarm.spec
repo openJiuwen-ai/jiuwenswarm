@@ -59,6 +59,7 @@ if not runtime_config_path.is_file() or runtime_config_path.read_text(encoding="
 DATA_FILE_PATTERNS = ["**/*.yaml", "**/*.yml", "**/*.json", "**/*.md"]
 EXTENSION_DATA_FILE_PATTERNS = ["**/*.py", *DATA_FILE_PATTERNS]
 EXCLUDED_RESOURCE_DIRS = (
+    "builtin_extension_pks",  # Staged together with the build digests below.
     os.path.join("agent", "workspace", "skills", "project-maintainer"),
 )
 OPENJIUWEN_DATA_EXCLUDES = [
@@ -186,8 +187,12 @@ _identity_helper = runpy.run_path(os.path.join(project_root, "jiuwenswarm", "com
 _identity_helper["write_build_identity"](_identity_file, Path(project_root))
 datas.append((str(_identity_file), "jiuwenswarm"))
 _build_metadata_file = Path(_identity_directory.name, "build-metadata.json")
-build_config_module["write_build_metadata"](_build_metadata_file, build_config.version)
+build_config_module["write_build_metadata"](
+    _build_metadata_file, build_config.version,
+    builtin_dir=Path(project_root, "jiuwenswarm", "resources", "builtin_extension_pks"),
+)
 datas.append((str(_build_metadata_file), "jiuwenswarm/resources"))
+datas.append((str(_build_metadata_file.parent / "builtin_extension_pks"), "jiuwenswarm/resources/builtin_extension_pks"))
 _playwright_mcp_resource_dir = os.path.join(
     project_root,
     "jiuwenswarm",
@@ -284,7 +289,8 @@ datas += local_memory_datas
 datas += collect_data_files("jiuwen_memory_entry.core", include_py_files=True, includes=["**/*.py"])
 # Gateway reads the product version from the frozen WorkSwarm distribution metadata.
 datas += copy_metadata("workswarm")
-datas += copy_metadata("agent-gateway", recursive=True)
+gateway_bundle = runpy.run_path(os.path.join(SPEC_DIR, "verify_gateway_adapter_bundle.py"))
+datas += copy_metadata(gateway_bundle["gateway_distribution_name"](), recursive=True)
 datas += copy_metadata("fastmcp", recursive=True)
 datas += copy_metadata("mcp", recursive=True)
 datas += copy_metadata("openjiuwen", recursive=True)
@@ -740,6 +746,11 @@ if os.name == "nt":
                     item for item in _analysis.binaries
                     if os.path.normcase(item[0]) != os.path.normcase(_ssl_dll)
                 ] + [(_ssl_dll, str(_ssl_source), "BINARY")]
+
+try:
+    build_config_module["sync_gateway_build_config"](a, mcp_a, runtime_config_path)
+except build_config_module["BuildConfigError"] as exc:
+    raise SystemExit(str(exc)) from exc
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 mcp_pyz = PYZ(mcp_a.pure, mcp_a.zipped_data, cipher=block_cipher)

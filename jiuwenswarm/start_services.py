@@ -1132,6 +1132,9 @@ def _run(mode: str) -> int:
     if not commands:
         logging.info(f"[start_services] no commands to run for mode: {mode}")
         return 2
+    from jiuwenswarm.extensions_v2.installation import prepare_for_launch
+
+    prepare_for_launch()
     return _run_processes(commands, cmd.config.ports)
 
 
@@ -1291,6 +1294,14 @@ def _start_named_instance(name: str, mode: str) -> int:
             logging.info(f"[start_services] ERROR: No commands for mode: {mode}")
             return 2
 
+        from jiuwenswarm.common.paths import reset_path_caches
+        from jiuwenswarm.dotenv_early import load_dotenv_runtime
+        from jiuwenswarm.extensions_v2.installation import prepare_for_launch
+
+        # A named instance has its own install ledger and environment.
+        load_dotenv_runtime(dotenv_path, override=True)
+        reset_path_caches()
+        prepare_for_launch()
         return _run_instance_with_pid(commands, config)
     finally:
         lock.release()

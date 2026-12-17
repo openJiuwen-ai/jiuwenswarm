@@ -1334,6 +1334,14 @@ for (const nested of [false, true]) {
   });
 }
 
+test('history only fills missing error content from a model failure', () => {
+  const record = { role: 'assistant', event_type: 'chat.error', timestamp: 1, content: '' };
+  const message = '[181001] model call failed, reason: upstream busy';
+  const restored = parseHistoryJsonFileToPreviewMessages([{ ...record, event_payload: { message } }], sessionId);
+  assert.equal(restored[0].content, message);
+  assert.deepEqual(parseHistoryJsonFileToPreviewMessages([{ ...record, detail: 'tool error' }], sessionId), []);
+});
+
 test('history skips chat.error with empty content', () => {
   const messages = parseHistoryJsonFileToPreviewMessages([
     {

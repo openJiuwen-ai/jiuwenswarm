@@ -36,14 +36,14 @@ def serve(handler):
         thread.join(timeout=5)
 
 
-def upstream(seen, *, delay=0, status=200):
+def upstream(seen, *, delay=0, status=200, get_body=b"<html>Portal</html>"):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):
             pass
 
         def do_GET(self):
             seen.append((self.path, dict(self.headers), b""))
-            data = b"<html>Portal</html>"
+            data = get_body
             self.send_response(status)
             self.send_header("Content-Type", "text/html")
             self.send_header("Content-Length", str(len(data)))
@@ -64,6 +64,8 @@ def upstream(seen, *, delay=0, status=200):
             except OSError:
                 pass
 
+        do_PUT = do_POST
+
     return Handler
 
 
@@ -73,7 +75,7 @@ def request(port, path, *, method="POST", headers=None, body=b"{}"):
                 "Content-Type": "application/json"}
     supplied.update(headers or {})
     try:
-        conn.request(method, path, body=body if method == "POST" else None, headers=supplied)
+        conn.request(method, path, body=body if method in {"POST", "PUT"} else None, headers=supplied)
         response = conn.getresponse()
         return response.status, dict(response.getheaders()), response.read()
     finally:
@@ -89,6 +91,7 @@ def test_portal_page_and_browser_credentials_use_the_current_loopback_listener(t
         policy = headers["Content-Security-Policy"]
         assert "allow-same-origin" in policy and "frame-ancestors 'self'" in policy
         assert "allow-downloads" in policy and "connect-src 'self'" in policy
+        assert "img-src 'self' data: blob:" in policy
         status, _, _ = request(web, "/v1/list", headers={
             "Authorization": "Bearer host-secret", "X-API-Key": "service-secret",
             "X-Org-Id": "forged", "X-Memory-Portal-Session": "browser-session",
@@ -105,7 +108,10 @@ def test_portal_page_and_browser_credentials_use_the_current_loopback_listener(t
         assert not {"Authorization", "X-API-Key", "X-Org-Id", "X-Forwarded-Host"}.intersection(forwarded)
 
 
-@pytest.mark.parametrize("path", ["/portal/assets/app.js", "/portal/task_memory.js", "/portal/task_memory.css"])
+@pytest.mark.parametrize("path", [
+    "/portal/assets/app.js", "/portal/task_memory.js", "/portal/task_memory.css",
+    "/portal/video.js", "/portal/video.css", "/portal/video-preview.js",
+])
 def test_portal_runtime_assets_use_the_current_loopback_listener(tmp_path, path):
     seen = []
     with serve(upstream(seen)) as target, serve(partial(_SpaStaticHandler, directory=str(tmp_path))) as web:
@@ -113,6 +119,188 @@ def test_portal_runtime_assets_use_the_current_loopback_listener(tmp_path, path)
         status, _, _ = request(web, path, method="GET")
         assert status == 200
     assert [item[0] for item in seen] == [path]
+
+
+def test_video_capability_discovery_reaches_memory_without_forwarding_swarm_credentials(tmp_path):
+    seen = []
+    capabilities = b'{"available":true,"upload_enabled":false}'
+    with serve(upstream(seen, get_body=capabilities)) as target:
+        with serve(partial(_SpaStaticHandler, directory=str(tmp_path))) as web:
+            endpoints.publish_portal_endpoint(target)
+            status, _, data = request(web, "/v1/portal-videos/capabilities", method="GET", headers={
+                "X-Memory-Portal-Session": "browser-session",
+                "Authorization": "Bearer swarm-secret", "X-Org-Id": "forged",
+            })
+    assert status == 200 and json.loads(data)["available"] is True
+    assert len(seen) == 1
+    assert seen[0][1]["X-Memory-Portal-Session"] == "browser-session"
+    assert seen[0][1]["Origin"] == f"http://127.0.0.1:{target}"
+    assert not {"Authorization", "X-Org-Id"}.intersection(seen[0][1])
+
+
+@pytest.mark.parametrize("path,method", [
+    ("/v1/portal-videos/settings", "GET"),
+    ("/v1/portal-videos/settings", "POST"),
+    ("/v1/portal-videos/resources?offset=0&limit=6&text=demo", "GET"),
+    ("/v1/portal-videos/resources", "POST"),
+    ("/v1/portal-videos/resources/video-1", "GET"),
+    ("/v1/portal-videos/resources/video-1/category", "POST"),
+    ("/v1/portal-videos/resources/video-1/ingest", "POST"),
+    ("/v1/portal-videos/resources/video-1/forget", "POST"),
+    ("/v1/portal-videos/resources/video-1/preview", "POST"),
+    ("/v1/portal-videos/resources/video-1/sprite-preview", "POST"),
+    ("/v1/portal-videos/resources/video-1/storyboard", "POST"),
+    ("/v1/portal-videos/resources/video-1/content", "PUT"),
+    ("/v1/portal-videos/resources/video-1/media/original", "GET"),
+    ("/v1/portal-videos/resources/video-1/media/poster", "GET"),
+    ("/v1/portal-videos/resources/video-1/media/sprite/generation-1", "GET"),
+    ("/v1/portal-videos/resources/video-1/media/frame/version-0001", "GET"),
+])
+def test_video_routes_use_the_current_listener(tmp_path, path, method):
+    seen = []
+    with serve(upstream(seen)) as target, serve(partial(_SpaStaticHandler, directory=str(tmp_path))) as web:
+        endpoints.publish_portal_endpoint(target)
+        assert request(web, path, method=method)[0] == 200
+    assert [item[0] for item in seen] == [path]
+
+
+@pytest.mark.parametrize("path,method,headers,status", [
+    ("/v1/portal-videos/capabilities", "POST", {}, 405),
+    ("/v1/portal-videos/resources/video-1", "DELETE", {}, 405),
+    ("/v1/portal-videos/resources/video-1/content", "GET", {}, 405),
+    ("/v1/portal-videos/resources/video-1/content", "PUT", {"Transfer-Encoding": "chunked"}, 400),
+    ("/v1/portal-videos/resources/video-1/content", "PUT", {"Content-Length": "-1"}, 400),
+    ("/v1/portal-videos/resources/video-1/ingest", "GET", {}, 405),
+    ("/v1/portal-videos/resources/video-1/media/poster", "PUT", {}, 405),
+    ("/v1/portal-videos/resources/video-1/unknown", "GET", {}, 404),
+    ("/v1/portal-videos/resources/video-1/media/original/extra", "GET", {}, 404),
+    ("/v1/portal-videos/resources/video-1/media/frame/../secret", "GET", {}, 404),
+    ("/v1/portal-videos/resources/%2e%2e", "GET", {}, 404),
+    ("/v1/portal-videos/capabilities", "GET", {"Origin": "http://other.example"}, 403),
+    ("/v1/portal-videos/resources/video-1/content", "PUT", {"Origin": "null"}, 403),
+])
+def test_video_proxy_rejects_unknown_routes_methods_and_origins(tmp_path, path, method, headers, status):
+    seen = []
+    with serve(upstream(seen)) as target, serve(partial(_SpaStaticHandler, directory=str(tmp_path))) as web:
+        endpoints.publish_portal_endpoint(target)
+        assert request(web, path, method=method, headers=headers)[0] == status
+    assert seen == []
+
+
+def test_video_upload_larger_than_json_limit_is_read_in_bounded_chunks(tmp_path):
+    reads, seen = [], []
+    payload = b"video-bytes" * (proxy.MAX_BODY_BYTES // 11 + 1)
+
+    class RecordingReader:
+        def __init__(self, wrapped):
+            self.wrapped = wrapped
+
+        def read(self, size=-1):
+            reads.append(size)
+            return self.wrapped.read(size)
+
+        def __getattr__(self, name):
+            return getattr(self.wrapped, name)
+
+    class Web(_SpaStaticHandler):
+        def do_PUT(self):
+            self.rfile = RecordingReader(self.rfile)
+            super().do_PUT()
+
+    with serve(upstream(seen)) as target, serve(partial(Web, directory=str(tmp_path))) as web:
+        endpoints.publish_portal_endpoint(target)
+        status, _, _ = request(web, "/v1/portal-videos/resources/video-1/content", method="PUT",
+                               headers={"Content-Type": "application/octet-stream"}, body=payload)
+    assert status == 200 and seen[0][2] == payload
+    assert reads and all(0 < size <= proxy.STREAM_CHUNK_BYTES for size in reads)
+    assert seen[0][1]["Content-Length"] == str(len(payload))
+
+
+@pytest.mark.parametrize("upstream_status", [206, 416, 429])
+def test_video_media_preserves_range_and_retry_headers(tmp_path, upstream_status):
+    seen = []
+
+    class Media(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            seen.append(dict(self.headers))
+            body = b"media"
+            self.send_response(upstream_status)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Range", "bytes 0-4/100" if upstream_status == 206 else "bytes */100")
+            self.send_header("Retry-After", "1")
+            self.end_headers()
+            self.wfile.write(body)
+
+    with serve(Media) as target, serve(partial(_SpaStaticHandler, directory=str(tmp_path))) as web:
+        endpoints.publish_portal_endpoint(target)
+        status, headers, body = request(web, "/v1/portal-videos/resources/video-1/media/original",
+                                        method="GET", headers={"Range": "bytes=0-4"})
+    assert status == upstream_status and body == b"media"
+    assert headers["Accept-Ranges"] == "bytes"
+    assert headers["Content-Range"] == ("bytes 0-4/100" if status == 206 else "bytes */100")
+    assert headers["Retry-After"] == "1" and len(seen) == 1
+    assert seen[0]["Range"] == "bytes=0-4"
+
+
+def test_video_media_is_delivered_before_the_upstream_finishes(tmp_path):
+    release = threading.Event()
+    chunk = b"x" * proxy.STREAM_CHUNK_BYTES
+
+    class Media(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(chunk) * 2))
+            self.end_headers()
+            self.wfile.write(chunk)
+            self.wfile.flush()
+            if release.wait(5):
+                self.wfile.write(chunk)
+
+    with serve(Media) as target, serve(partial(_SpaStaticHandler, directory=str(tmp_path))) as web:
+        endpoints.publish_portal_endpoint(target)
+        conn = http.client.HTTPConnection("127.0.0.1", web, timeout=3)
+        try:
+            conn.request("GET", "/v1/portal-videos/resources/video-1/media/original")
+            response = conn.getresponse()
+            assert response.status == 200 and response.read(len(chunk)) == chunk
+            release.set()
+            assert response.read() == chunk
+        finally:
+            release.set()
+            conn.close()
+
+
+def test_truncated_video_response_is_not_followed_by_an_error_document(tmp_path):
+    class Media(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            self.wfile.write(b"partial")
+
+    with serve(Media) as target, serve(partial(_SpaStaticHandler, directory=str(tmp_path))) as web:
+        endpoints.publish_portal_endpoint(target)
+        conn = http.client.HTTPConnection("127.0.0.1", web, timeout=3)
+        try:
+            conn.request("GET", "/v1/portal-videos/resources/video-1/media/poster")
+            response = conn.getresponse()
+            assert response.status == 200
+            with pytest.raises(http.client.IncompleteRead) as error:
+                response.read()
+            assert error.value.partial == b"partial"
+        finally:
+            conn.close()
 
 
 @pytest.mark.parametrize("path,method,headers,status", [
@@ -292,7 +480,10 @@ def test_endpoint_replacement_retries_are_bounded_and_preserve_previous_record(m
     assert len(attempts) == min(failures + 1, 5)
     expected_delays = [0.02 * n for n in range(1, min(failures, 4) + 1)]
     assert [call.args[0] for call in delays.call_args_list] == expected_delays
-    assert set(previous.path.parent.iterdir()) == {previous.path, previous.path.with_suffix(".json.lock")}
+    # Lock backends may remove their lock file on release; publication temp files must be gone.
+    remaining = set(previous.path.parent.iterdir())
+    assert previous.path in remaining
+    assert remaining <= {previous.path, previous.path.with_suffix(".json.lock")}
 
 
 @pytest.mark.asyncio

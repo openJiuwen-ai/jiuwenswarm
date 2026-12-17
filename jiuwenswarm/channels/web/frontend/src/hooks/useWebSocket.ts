@@ -102,7 +102,7 @@ import {
   swarmflowHumanQuestions,
 } from '../stores/pendingQuestionQueue';
 import { requestLogin } from '../stores/authStore';
-import { describeChatError, isFinishedTurnWorkerLifecycleError } from '../features/free-models/chatError';
+import { describeChatError, isFinishedTurnWorkerLifecycleError, modelErrorText } from '../features/free-models/chatError';
 import { webClient, requestGoalAction, sendGoalStreamCommand } from '../services/webClient';
 import { WebHttpClient } from '../services/webHttpClient';
 import { getWebTransport } from '../utils/env';
@@ -229,7 +229,10 @@ export function applyToolUpdatePayload(
   const runtime = memberStore.getRuntime(sessionId);
   if (runtime?.mode === 'team') {
     const memberUpdate = memberToolUpdateEvent(
-      runtime.teamMemberExecutionEvents, payload, update, eventTimestampMs(payload),
+      runtime.teamMemberExecutionStore ?? runtime.teamMemberExecutionEvents,
+      payload,
+      update,
+      eventTimestampMs(payload),
     );
     if (memberUpdate) {
       memberStore.addTeamMemberExecutionEvent(sessionId, memberUpdate);
@@ -3589,7 +3592,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       }
       const id = getOrCreateTeamMemberOutputEventId(payload, memberId);
       const existingContent =
-        useSessionStore.getState().getRuntime(sessionId)?.teamMemberExecutionEvents.find((event) => event.id === id)?.content || '';
+        useSessionStore.getState().getRuntime(sessionId)?.teamMemberExecutionStore?.byId[id]?.content || '';
       useSessionStore.getState().addTeamMemberExecutionEvent(sessionId, {
         id,
         member_id: memberId,
@@ -5047,7 +5050,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             const runtime = useSessionStore.getState().getRuntime(sessionId);
             // 仅当存在相同文件身份时合并（刷新 download token）；不同文件仍新建 execution
             const existingFileEvent = findOverlappingFileExecutionEvent(
-              runtime?.teamMemberExecutionEvents,
+              runtime?.teamMemberExecutionStore
+                ? runtime.teamMemberExecutionStore.eventsByMember[memberId]
+                : runtime?.teamMemberExecutionEvents,
               mappedFiles,
               (event) => event.member_id === memberId && event.kind === 'file'
             );
@@ -5240,9 +5245,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const toolResultPayload = isRecord(payload.tool_result) ? payload.tool_result : payload;
         // The member lifecycle must receive later pending/final frames even
         // when the general WebSocket deduplicator treats the call ID as repeated.
+        const currentRuntime = useSessionStore.getState().getRuntime(sessionId);
         const memberId = currentMode === 'team'
           ? resolveMemberToolOwner(
-              useSessionStore.getState().getRuntime(sessionId)?.teamMemberExecutionEvents ?? [],
+              currentRuntime?.teamMemberExecutionStore ?? currentRuntime?.teamMemberExecutionEvents ?? [],
               payload,
               toolResult.toolCallId,
             )
@@ -5483,10 +5489,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
         if (shouldDropDuplicatedEvent('execution.error', payload)) return;
-        const errorMsg =
+        const rawError =
           typeof payload.message === 'string' && payload.message.trim()
             ? payload.message
             : t('network.unknownError');
+        const errorMsg = modelErrorText(payload, rawError);
         useChatStore.getState().setThinking(sessionId, false);
         useChatStore.getState().closeReasoning(sessionId, {
           atMs: eventTimestampMs(payload),
@@ -5676,9 +5683,42 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           logDecision('ignored_stale_committed_revision');
           return;
         }
+        const isProactiveRecommendation = isProactiveRecommendationPayload(payload);
+        // Heartbeat prompts can arrive on an unversioned start frame.
+        const hbAutomation = payload.is_processing === true ? extractAutomation(payload) : null;
+        if (hbAutomation && !statusRuntimeEarly?.isLoadingHistory && !isProactiveRecommendation) {
+          refreshHeartbeatListAtRunStart(
+            heartbeatStartRefreshedRunIdsRef.current,
+            hbAutomation.run_id,
+            sessionId,
+            (heartbeatSessionId) => {
+              window.dispatchEvent(
+                new CustomEvent('heartbeat-list-refresh', { detail: { sessionId: heartbeatSessionId } }),
+              );
+            },
+          );
+          const userMsgId = heartbeatUserMessageId(hbAutomation.run_id);
+          const prompt = typeof payload.content === 'string' ? payload.content : '';
+          const existing = useChatStore.getState().getRuntime(sessionId)?.messages.find((m) => m.id === userMsgId);
+          if (existing) {
+            // 同一 run 重复帧：只在内容非空且发生变化时更新，避免空 content 的重复/延迟帧
+            // 覆盖掉已经正确显示的提示词（§2.1：空 content 不能覆盖此前已经显示的非空提示词）。
+            if (prompt && existing.content !== prompt) {
+              useChatStore.getState().updateMessage(sessionId, userMsgId, { content: prompt });
+            }
+          } else {
+            useChatStore.getState().addMessage(sessionId, {
+              id: userMsgId,
+              role: 'user',
+              content: prompt,
+              timestamp: new Date().toISOString(),
+              automation: hbAutomation,
+            });
+          }
+        }
+
         if (!committedState) {
-          // Same-repo delivery: every authoritative frame carries a revision.
-          // Unversioned frames are legacy noise and never own session state.
+          // Only versioned frames can change session processing state.
           logDecision('ignored_unversioned_frame');
           return;
         }
@@ -5695,7 +5735,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         }
         // 主动推荐来源的 processing_status 不参与会话级状态机：它不该拉起/打断
         // 用户轮的 processing，更不该触发 setThinking/stopStreaming/taskQueue 自动排空。
-        if (isProactiveRecommendationPayload(payload)) {
+        if (isProactiveRecommendation) {
           logDecision('ignored_proactive_recommendation');
           return;
         }
@@ -5726,45 +5766,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             prompt,
             normalizeEventTimestampIso(payload.timestamp)
           );
-        }
-
-        // §8 步骤1：Heartbeat 自动触发开始时（processing_status=true 带 metadata.automation），
-        // 用 payload.content upsert 本轮 user 消息（id=heartbeat-user-<run_id>）。
-        // 不走全局 currentStreamId，避免覆盖上一条普通回答。
-        const hbAutomation = extractAutomation(payload);
-        if (hbAutomation && isProcessingNow && !statusRuntime?.isLoadingHistory) {
-          // bug003：触发瞬间后端 claim_run 已推进 next_run_at 并把 job 置 running，
-          // 这里立即派发一次心跳列表刷新（面板没打开时没有 listener，事件本身无副作用），
-          // 让卡片上的「下次触发时间/状态」在本轮执行期间就更新，而不是等本轮结束。
-          // 同一 run 可能收到重复的 processing=true 帧，按 run_id 去重只刷一次。
-          refreshHeartbeatListAtRunStart(
-            heartbeatStartRefreshedRunIdsRef.current,
-            hbAutomation.run_id,
-            sessionId,
-            (heartbeatSessionId) => {
-              window.dispatchEvent(
-                new CustomEvent('heartbeat-list-refresh', { detail: { sessionId: heartbeatSessionId } }),
-              );
-            },
-          );
-          const userMsgId = heartbeatUserMessageId(hbAutomation.run_id);
-          const prompt = typeof payload.content === 'string' ? payload.content : '';
-          const existing = useChatStore.getState().getRuntime(sessionId)?.messages.find((m) => m.id === userMsgId);
-          if (existing) {
-            // 同一 run 重复帧：只在内容非空且发生变化时更新，避免空 content 的重复/延迟帧
-            // 覆盖掉已经正确显示的提示词（§2.1：空 content 不能覆盖此前已经显示的非空提示词）。
-            if (prompt && existing.content !== prompt) {
-              useChatStore.getState().updateMessage(sessionId, userMsgId, { content: prompt });
-            }
-          } else {
-            useChatStore.getState().addMessage(sessionId, {
-              id: userMsgId,
-              role: 'user',
-              content: prompt,
-              timestamp: new Date().toISOString(),
-              automation: hbAutomation,
-            });
-          }
         }
 
         // 后端确认 processing=true 时清除本地发送标记——新任务已由后端接管

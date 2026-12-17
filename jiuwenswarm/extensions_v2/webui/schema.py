@@ -23,7 +23,13 @@ from jiuwenswarm.extensions_v2.webui.constants import (
     SlotScope,
     slot_spec,
 )
-from jiuwenswarm.extensions_v2.webui.component_rules import COMPONENT_RULES, finite_number, validate_props
+from jiuwenswarm.extensions_v2.webui.component_rules import (
+    COMPONENT_RULES,
+    finite_number,
+    node_children,
+    validate_props,
+)
+from jiuwenswarm.extensions_v2.webui.forms import validate_forms
 from jiuwenswarm.extensions_v2.webui.models import (
     RenderFrame,
     RenderMode,
@@ -194,6 +200,10 @@ def validate_root(root: RenderNode) -> ValidationReport:
     counter = _Counter()
     try:
         report = _validate_node(root, depth=1, counter=counter)
+        if report.ok:
+            error = validate_forms(root)
+            if error:
+                return _fail(error)
     except (ValueError, TypeError, RecursionError):
         return _fail("render tree contains invalid data")
     if not report.ok:
@@ -267,25 +277,18 @@ def _validate_node(node: RenderNode, *, depth: int, counter: _Counter) -> Valida
             return _fail("Divider title sources are mutually exclusive")
         if node.props.get("orientation") == "vertical":
             return _fail("vertical Divider cannot have a title")
-    if node.component == "Tabs":
-        for item in node.props["items"]:
-            for child in item.get("children", ()):
-                report = _validate_node(child, depth=depth + 1, counter=counter)
-                if not report.ok:
-                    return report
-
     if node.children:
         if not component_rule.get("children", False):
             return _fail(f"component {node.component} does not accept children")
-        for child in node.children:
-            child_components = component_rule.get("childComponents")
-            if child_components and (
-                not isinstance(child, RenderNode) or child.component not in child_components
-            ):
-                return _fail(f"invalid child component for {node.component}")
-            report = _validate_node(child, depth=depth + 1, counter=counter)
-            if not report.ok:
-                return report
+        child_components = component_rule.get("childComponents")
+        if child_components and any(
+            not isinstance(child, RenderNode) or child.component not in child_components for child in node.children
+        ):
+            return _fail(f"invalid child component for {node.component}")
+    for child in node_children(node):
+        report = _validate_node(child, depth=depth + 1, counter=counter)
+        if not report.ok:
+            return report
     return _OK
 
 

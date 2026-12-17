@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
+    "test:agent-file-preview-retry": "node scripts/test-agent-file-preview-retry.mjs",
     "test:ptc-mode": "esbuild src/config/chatConfig.tsx --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/ptc-mode/chatConfig.mjs && node --test tests/ptcModeOptions.test.mjs",
     "test:session-live-retain": "esbuild src/services/sessionLive.ts --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/session-live/sessionLive.mjs && node --test tests/sessionLiveRetainBubbles.test.mjs",
     "test:memory-portal": "node --test tests/memoryPortal.test.mjs tests/portalClipboard.test.mjs",

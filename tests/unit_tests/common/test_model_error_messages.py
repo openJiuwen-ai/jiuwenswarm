@@ -227,3 +227,30 @@ class TestValidateModelHandler:
         assert "platform.deepseek.com/top_up" in response["error"]
         assert "181001" not in response["error"]
         assert "APIStatusError" not in response["error"]
+
+
+def test_long_error_exposes_only_safe_cause():
+    raw = "[181001] model call failed: upstream busy Authorization: Bearer secret-value\n" + "z" * 300
+    message = user_facing_model_error(raw)
+    assert "请检查 API" in message
+    assert message.endswith("原因：upstream busy")
+    assert "181001" not in message
+
+
+def test_long_error_without_safe_cause_keeps_hint():
+    assert user_facing_model_error("Authorization: Bearer secret-value\ntrace").endswith("详细原因已写入日志。")
+
+
+def test_short_error_preserves_wrapper_and_masks_credentials():
+    prefix = "[181001] model call failed, reason: unavailable"
+    assert user_facing_model_error(prefix) == prefix
+    message = user_facing_model_error(f"{prefix} api_key=sk-secret123456789 Bearer abcdefghijkl")
+    assert message.startswith(prefix)
+    assert "sk-secret123456789" not in message
+    assert "abcdefghijkl" not in message
+
+
+def test_short_model_error_masks_entire_bearer_header():
+    message = user_facing_model_error("upstream busy Authorization: Bearer test-credential")
+    assert message.startswith("upstream busy Authorization: ******")
+    assert "test-credential" not in message

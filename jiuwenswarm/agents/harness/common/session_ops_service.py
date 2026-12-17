@@ -580,6 +580,18 @@ def fork_session(
                 raise
             logger.warning("fork: failed to add forked_from to history: %s", exc)
 
+    if not has_message_cutoff:
+        source_store = source_dir / "ptc_store" / "store.jsonl"
+        if source_store.exists():
+            try:
+                from jiuwenswarm.agents.harness.ptc.store.file_backend import copy_store_for_fork
+
+                copy_store_for_fork(source_store, target_dir / "ptc_store" / "store.jsonl")
+            except Exception:
+                if target_dir.resolve() == sessions_dir.resolve() / target_session_id:
+                    shutil.rmtree(target_dir, ignore_errors=True)
+                raise
+
     from jiuwenswarm.server.client_attachments.registry import conversation_app
     from jiuwenswarm.server.runtime.session.session_metadata import (
         _normalize_session_equipment_names,
