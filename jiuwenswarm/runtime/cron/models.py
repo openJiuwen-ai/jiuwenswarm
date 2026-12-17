@@ -168,14 +168,33 @@ def cron_job_modes_for_tools() -> list[str]:
     return sorted(CRON_JOB_MODES)
 
 
-def cron_job_metadata() -> dict[str, str | list[str] | int]:
-    """Cron job schema for clients (TUI/Web); single source for supported modes."""
+# 企业版 Web 面板「每位用户可启用」定时任务数默认上限（与 Gateway 对齐）。
+# 个人版不限制；0 表示企业面板不能再启用新任务。服务端 create/toggle 不强制校验。
+CRON_DEFAULT_MAX_JOBS_PER_USER: int = 5
+
+
+def cron_job_metadata(
+    *,
+    max_jobs_per_user: int | None = None,
+) -> dict[str, str | list[str] | int]:
+    """Cron job schema for clients (TUI/Web); single source for supported modes.
+
+    ``max_jobs_per_user`` is advisory for **enterprise** Web CronPanel soft quota.
+    Personal edition should omit the field / treat as unlimited. Server
+    create/toggle do not enforce it. ``None`` on this helper falls back to
+    ``CRON_DEFAULT_MAX_JOBS_PER_USER``; ``0`` means the panel cannot enable more.
+    """
     return {
         "modes": cron_job_modes_for_tools(),
         "default_mode": CRON_JOB_DEFAULT_MODE,
         "default_timeout_seconds": CRON_DEFAULT_TIMEOUT_SECONDS,
         "default_team_timeout_seconds": CRON_TEAM_DEFAULT_TIMEOUT_SECONDS,
         "max_timeout_seconds": CRON_MAX_TIMEOUT_SECONDS,
+        "max_jobs_per_user": (
+            CRON_DEFAULT_MAX_JOBS_PER_USER
+            if max_jobs_per_user is None
+            else int(max_jobs_per_user)
+        ),
     }
 
 
