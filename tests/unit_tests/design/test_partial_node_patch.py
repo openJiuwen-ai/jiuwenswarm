@@ -60,6 +60,64 @@ def test_new_node_still_requires_a_type():
         apply_graph_patch(_graph(), {"upsert_nodes": [{"id": "new"}]})
 
 
+def _two_node_graph():
+    return normalize_execution_graph({
+        "schema_version": "designer-execution-graph.v1",
+        "graph_id": "g_dup", "project_id": "p_dup", "title": "dup",
+        "nodes": [
+            {"id": "n_a", "type": "image", "label": "Character 1: fox"},
+            {"id": "n_b", "type": "image", "label": "Image 2"},
+        ],
+        "edges": [],
+    })
+
+
+def test_rename_blocked_when_it_duplicates_another_nodes_label():
+    """A rename via the generic graph patch (chat tool or canvas-UI edit) must not
+    let one node silently take another's name — the @ mention list and assets
+    panel both read nodes by this label, so a collision reads as the same
+    thing twice everywhere, not just inside the character list."""
+    with pytest.raises(DesignerGraphValidationError, match="Character 1: fox"):
+        apply_graph_patch(_two_node_graph(), {
+            "upsert_nodes": [{"id": "n_b", "type": "image", "label": "Character 1: fox"}],
+        })
+
+
+def test_rename_blocked_when_two_upserts_in_one_patch_collide():
+    with pytest.raises(DesignerGraphValidationError, match="dog"):
+        apply_graph_patch(_two_node_graph(), {
+            "upsert_nodes": [
+                {"id": "n_b", "type": "image", "label": "dog"},
+                {"id": "n_c", "type": "image", "label": "dog"},
+            ],
+        })
+
+
+def test_rename_to_a_unique_label_still_works():
+    result = apply_graph_patch(_two_node_graph(), {
+        "upsert_nodes": [{"id": "n_b", "type": "image", "label": "building.png"}],
+    })
+    labels = [node["label"] for node in result["nodes"]]
+    assert labels == ["Character 1: fox", "building.png"]
+
+
+def test_pre_existing_duplicate_labels_do_not_block_an_unrelated_edit():
+    """A graph that already had two nodes sharing a label (older data) must
+    still accept an edit that doesn't touch either of them."""
+    graph = _two_node_graph()
+    graph["nodes"][1]["label"] = "Character 1: fox"
+    result = apply_graph_patch(graph, {"upsert_nodes": [{"id": "n_a", "config": {"prompt": "x"}}]})
+    assert [node["label"] for node in result["nodes"]] == ["Character 1: fox", "Character 1: fox"]
+
+
+def test_removing_the_colliding_node_in_the_same_patch_is_allowed():
+    result = apply_graph_patch(_two_node_graph(), {
+        "upsert_nodes": [{"id": "n_b", "type": "image", "label": "Character 1: fox"}],
+        "remove_node_ids": ["n_a"],
+    })
+    assert [node["label"] for node in result["nodes"]] == ["Character 1: fox"]
+
+
 @pytest.mark.parametrize(
     ("node_id", "old_type", "new_type", "new_template"),
     [
@@ -137,3 +195,66 @@ def test_empty_object_patch_keeps_existing_config_and_layout() -> None:
 def test_existing_node_rejects_invalid_explicit_type(node_type: object) -> None:
     with pytest.raises(DesignerGraphValidationError, match="node.type|node type"):
         apply_graph_patch(_graph(), {"upsert_nodes": [{"id": "n_image", "type": node_type}]})
+
+
+def _upload_graph():
+    return normalize_execution_graph({
+        "schema_version": "designer-execution-graph.v1",
+        "graph_id": "g_upload", "project_id": "p_upload", "title": "upload",
+        "nodes": [{
+            "id": "n_b", "type": "image", "label": "building.png",
+            "config": {
+                "interaction_mode": "upload",
+                "upload": {"filename": "building.png", "asset_id": "a1", "mime_type": "image/png"},
+            },
+            "output_ref": {
+                "kind": "image", "uri": "file:///building.png",
+                "mime_type": "image/png", "label": "building.png",
+            },
+        }],
+        "edges": [],
+    })
+
+
+def test_renaming_an_upload_node_also_renames_its_output_ref_and_upload_filename():
+    """A chat-driven rename (a label-only patch, as designer_graph_patch sends)
+    must not leave the assets panel -- which reads output_ref.label/
+    config.upload.filename, not label -- still showing the pre-rename name."""
+    node = apply_graph_patch(_upload_graph(), {
+        "upsert_nodes": [{"id": "n_b", "type": "image", "label": "dog"}],
+    })["nodes"][0]
+    assert node["label"] == "dog"
+    assert node["output_ref"]["label"] == "dog"
+    assert node["config"]["upload"]["filename"] == "dog"
+
+
+def test_renaming_a_generated_node_does_not_touch_its_output_filename():
+    """A generated node's label is a semantic name, not a file identity --
+    renaming "Character 1: fox" must not rename its output file to match."""
+    graph = normalize_execution_graph({
+        "schema_version": "designer-execution-graph.v1",
+        "graph_id": "g_char", "project_id": "p_char", "title": "char",
+        "nodes": [{
+            "id": "n_char", "type": "image", "label": "Character 1: fox",
+            "config": {"interaction_mode": "generate"},
+            "output_ref": {"kind": "image", "uri": "file:///char1.png", "mime_type": "image/png", "label": "char1.png"},
+        }],
+        "edges": [],
+    })
+    node = apply_graph_patch(graph, {
+        "upsert_nodes": [{"id": "n_char", "type": "image", "label": "Character 1: wolf"}],
+    })["nodes"][0]
+    assert node["label"] == "Character 1: wolf"
+    assert node["output_ref"]["label"] == "char1.png"
+
+
+def test_renaming_an_upload_node_respects_an_explicit_output_ref_in_the_same_patch():
+    """A caller that patches both label and output_ref in one call knows what
+    it wants; the auto-sync must not override that explicit value."""
+    node = apply_graph_patch(_upload_graph(), {
+        "upsert_nodes": [{
+            "id": "n_b", "type": "image", "label": "dog",
+            "output_ref": {"kind": "image", "uri": "file:///building.png", "mime_type": "image/png", "label": "custom-label"},
+        }],
+    })["nodes"][0]
+    assert node["output_ref"]["label"] == "custom-label"
