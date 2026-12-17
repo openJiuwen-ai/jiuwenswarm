@@ -80,6 +80,7 @@ import ShareExportIcon from '../../assets/share-export.svg?react';
 import { InlineQuestionCard } from './InlineQuestionCard';
 import { InteractionSlot } from '../InteractionSlot';
 import { GoalBar } from '../GoalBar';
+import { ToolRevertHeaderButton } from '../../features/toolRevert/ToolRevertPanel';
 import { HarnessProgressBar } from './HarnessProgressBar';
 import { AgentTeamActivityCard } from './TeamEventGroupDisplay';
 import { isTeamActivityMessage, parseTeamEventMessage } from './teamEventUtils';
@@ -421,21 +422,26 @@ function ActiveTeamGroupEntry({
   const messages = useChatStore((s) => s.runtimes[activeSessionId ?? '']?.messages ?? []);
   const mode = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.mode ?? 'agent');
   const teamHistoryMessages = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamHistoryMessages ?? []);
-  const teamMemberExecutionEvents = useSessionStore(
-    (s) => s.runtimes[activeSessionId ?? '']?.teamMemberExecutionEvents ?? [],
+  const teamMemberExecutionStore = useSessionStore(
+    (s) => s.runtimes[activeSessionId ?? '']?.teamMemberExecutionStore,
   );
   const teamTaskEvents = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamTaskEvents ?? []);
   const teamTasks = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamTasks ?? []);
   const teamMembers = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamMembers ?? []);
   const todos = useTodoStore((s) => s.runtimes[activeSessionId ?? '']?.todos ?? []);
+  const hasHumanMembers = useMemo(
+    () => teamMembers.some((m) => m.mode === 'human' || m.role === 'human_agent' || m.role === 'passive_human'),
+    [teamMembers],
+  );
   useEffect(() => {
-    if (!activeSessionId || mode !== 'team') return;
+    if (!activeSessionId || mode !== 'team' || !hasHumanMembers || !teamMemberExecutionStore) return;
     const chat = useChatStore.getState();
     const existing = new Set(chat.runtimes[activeSessionId]?.messages.map(m => m.id));
-    for (const message of humanMemberDeliveries(teamMemberExecutionEvents, teamMembers)) {
+    const events = useSessionStore.getState().runtimes[activeSessionId]?.teamMemberExecutionEvents ?? [];
+    for (const message of humanMemberDeliveries(events, teamMembers)) {
       if (!existing.has(message.id)) chat.addMessage(activeSessionId, message);
     }
-  }, [activeSessionId, mode, teamMemberExecutionEvents, teamMembers]);
+  }, [activeSessionId, mode, hasHumanMembers, teamMemberExecutionStore, teamMembers]);
   const activeTeamMessages = useMemo(
     () => getActiveTeamMessages(teamHistoryMessages, messages),
     [teamHistoryMessages, messages],
@@ -463,7 +469,7 @@ function ActiveTeamGroupEntry({
       tasks={teamTasks}
       taskEvents={teamTaskEvents}
       todos={todos}
-      executionEvents={teamMemberExecutionEvents}
+      executionStore={teamMemberExecutionStore}
     />
   );
 }
@@ -1336,6 +1342,12 @@ export const ChatPanel = React.memo(function ChatPanel({
   const hasConversation = Boolean(
     npcSession || conversationCreated || isHistoryRestoring || historyPager || hasTimelineContent || hasPendingQuestion,
   );
+  const belowInputSlot = (
+    <div className="chat-input-webui-below mt-1 min-h-10 px-1" data-testid="chat-panel-input-below">
+      <WebUIHost slotId="conversation.input.below" instanceClassName="chat-input-webui-content"
+        workMode={workMode} />
+    </div>
+  );
   const isGroupCreateWelcome = welcomeVariant === 'group-create';
   const historyLoadedBatchSeq = historyPager?.loadedBatchSeq ?? 0;
   const historyPublishedBatchSeq = historyPager?.publishedBatchSeq ?? 0;
@@ -1383,7 +1395,8 @@ export const ChatPanel = React.memo(function ChatPanel({
   const readyWhileHiddenRef = useRef(false);
   const [topicStarterErrorKey, setTopicStarterErrorKey] = useState<string | null>(null);
   // Personal: welcome topic shell stays on; personalized generation waits on the switch/RPC.
-  // Enterprise: follow Manager recommendation template (`topic_recommendation_enabled`).
+  // Enterprise: App forces this request on so a stale config.get cannot hide topics.
+  // Whether cards exist is still the topic_starters response.
   const topicStartersEnabled = isEnterprise()
     ? Boolean(topicRecommendationEnabled)
     : true;
@@ -1451,7 +1464,8 @@ export const ChatPanel = React.memo(function ChatPanel({
   const showFreeModelsCampaign = !isEnterprise() && !isAuthorized;
   const [bubbleVisible, setBubbleVisible] = useState(false);
   const [topicBubbleActive, setTopicBubbleActive] = useState(false);
-  const showTopicBubble = topicBubbleActive && recommendationState === 'disabled';
+  // 企业版设置里没有话题开关，「去设置」气泡没有落点。后端关着时静默，不提示。
+  const showTopicBubble = !isEnterprise() && topicBubbleActive && recommendationState === 'disabled';
   const [freeModelsPromptDismissed, setFreeModelsPromptDismissed] = useState(false);
   const bubbleHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const handleBubbleShow = useCallback(() => {
@@ -2412,9 +2426,14 @@ export const ChatPanel = React.memo(function ChatPanel({
               sessionId={activeSessionId}
               layout="row"
               className="chat-panel-header__plugin-title"
+              workMode={workMode}
             />
           </div>
           <div className="chat-panel-header__actions" data-testid="chat-panel-header-actions">
+            <ToolRevertHeaderButton
+              sessionId={activeSessionId && activeSessionId !== NEW_CONVERSATION_ID ? activeSessionId : null}
+              busy={isProcessing}
+            />
             {diagnosisEntryAvailable && onToggleDiagnosis && (
               <button
                 type="button"
@@ -2433,6 +2452,7 @@ export const ChatPanel = React.memo(function ChatPanel({
               sessionId={activeSessionId}
               layout="row"
               className="chat-panel-header__plugin-actions"
+              workMode={workMode}
               instanceClassName="flex min-w-0 items-center gap-2"
               styles={pluginHeaderActionStyles}
             />
@@ -2680,7 +2700,7 @@ export const ChatPanel = React.memo(function ChatPanel({
                     />
                   </>
                 )}
-                <WebUIHost slotId="conversation.input.above" className="chat-input-webui-above" />
+                <WebUIHost slotId="conversation.input.above" className="chat-input-webui-above" workMode={workMode} />
                 <ActiveTeamGroupEntry isProcessing={isProcessing} teamAreaExpanded={teamAreaExpanded} />
                 <AgentActivityCard isProcessing={isProcessing} onSendTask={handleSendMessage} onContinueQueuedSessionMessages={onContinueQueuedSessionMessages} />
                 <InterruptResultBubble />
@@ -2716,10 +2736,11 @@ export const ChatPanel = React.memo(function ChatPanel({
                   onRefreshGoal={onRefreshGoal}
                   onClearGoal={onClearGoal}
                 />
-                <WebUIHost slotId="conversation.input.below" className="mt-1 px-1 min-h-10 max-h-none" />
+                {belowInputSlot}
               </div>
               {topicStartersEnabled && <div className="chat-suggestions" data-testid="chat-panel-welcome-suggestions">
-                {recommendationState !== 'disabled' && topicStarterShowsStatus(recommendationState, Boolean(visibleTopicSlate)) ? (
+                {/* 企业版设置页没有话题/模型入口；缺配置或未开时静默，不提示「去设置」。 */}
+                {!isEnterprise() && recommendationState !== 'disabled' && topicStarterShowsStatus(recommendationState, Boolean(visibleTopicSlate)) ? (
                   <div
                     className="chat-suggestions__title"
                     role="status"
@@ -2732,7 +2753,7 @@ export const ChatPanel = React.memo(function ChatPanel({
                     {t(topicStarterStatusMessageKey(recommendationState, Boolean(visibleTopicSlate)))}
                   </div>
                 ) : null}
-                {recommendationState !== 'disabled' && topicStarterErrorKey && topicStarterErrorKey !== 'network.requestFailed' && (
+                {!isEnterprise() && recommendationState !== 'disabled' && topicStarterErrorKey && topicStarterErrorKey !== 'network.requestFailed' && (
                   <p role="alert" data-testid="chat-panel-welcome-topic-starter-error">
                     {t(topicStarterErrorKey)}
                   </p>
@@ -2799,7 +2820,7 @@ export const ChatPanel = React.memo(function ChatPanel({
       )}
       {hasConversation && !npcSession && (
         <div ref={composeRef} className="chat-compose" data-testid="chat-panel-compose">
-          <WebUIHost slotId="conversation.input.above" className="chat-input-webui-above" />
+          <WebUIHost slotId="conversation.input.above" className="chat-input-webui-above" workMode={workMode} />
           <ActiveTeamGroupEntry isProcessing={isProcessing} teamAreaExpanded={teamAreaExpanded} />
           <AgentActivityCard isProcessing={isProcessing} onSendTask={handleSendMessage} onContinueQueuedSessionMessages={onContinueQueuedSessionMessages} />
           <InterruptResultBubble />
@@ -2846,7 +2867,7 @@ export const ChatPanel = React.memo(function ChatPanel({
             onClearGoal={onClearGoal}
             onDrainTaskQueueIfIdle={onDrainTaskQueueIfIdle}
           />
-          <WebUIHost slotId="conversation.input.below" className="mt-1 px-1 min-h-10 max-h-none" />
+          {belowInputSlot}
         </div>
       )}
       <div className="chat-ai-disclaimer" data-testid="chat-panel-ai-disclaimer">

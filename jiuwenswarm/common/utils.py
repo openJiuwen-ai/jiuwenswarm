@@ -61,41 +61,8 @@ from jiuwenswarm.common.windows_upgrade_config import (
     is_windows_uninstall_helper,
 )
 from jiuwenswarm.enterprise import is_enterprise
-from jiuwenswarm.common.paths import (
-    logger,
-    migrate_profile_data_root_layout,
-    _find_config_template_path,
-    _find_package_root,
-    _is_migration_link,
-    get_agent_home_dir,
-    get_agent_root_dir,
-    get_agent_sessions_dir,
-    get_agent_skills_dir,
-    get_agent_teams_dir,
-    get_agent_workspace_dir,
-    get_builtin_skills_dir,
-    get_checkpoint_dir,
-    get_config_dir,
-    get_config_file,
-    get_cron_jobs_path,
-    get_deepagent_todo_dir,
-    get_deepagent_user_md_path,
-    get_default_project_session_workspace_dir,
-    get_default_project_workspace_dir,
-    get_env_file,
-    get_gateway_config_file,
-    get_gateway_config_template,
-    get_heartbeat_jobs_path,
-    get_logs_dir,
-    get_package_avatar_cache_dir,
-    get_project_skills_dirs,
-    get_root_dir,
-    get_runtime_state_path,
-    get_user_home,
-    get_user_workspace_dir,
-    get_workspace_dir,
-    reset_path_caches,
-)
+from jiuwenswarm.common import paths as _paths
+from jiuwenswarm.common.paths import logger
 
 _LOG_FILE_MAX_BYTES = 20 * 1024 * 1024
 _LOG_FILE_BACKUP_COUNT = 20
@@ -380,7 +347,7 @@ def _load_logging_config_from_yaml() -> dict[str, Any]:
     from ruamel.yaml import YAML
 
     try:
-        cf = get_config_file()
+        cf = _paths.get_config_file()
         if not cf.exists():
             return {}
         # Logging reads values only. Round-trip comment preservation makes
@@ -468,7 +435,7 @@ def get_infra_data_dir() -> Path:
     Develop keeps one data root. Sockets, update files, and team-control
     paths stay under the user workspace instead of an ``infra/`` partition.
     """
-    return get_user_workspace_dir()
+    return _paths.get_user_workspace_dir()
 
 
 
@@ -696,8 +663,8 @@ def _install_default_builtin_skills(
 def ensure_default_builtin_skills() -> None:
     """Install the builtin catalog on startup without replacing user edits."""
     _install_default_builtin_skills(
-        builtin_dir=get_builtin_skills_dir(),
-        user_skills_dir=get_agent_skills_dir(),
+        builtin_dir=_paths.get_builtin_skills_dir(),
+        user_skills_dir=_paths.get_agent_skills_dir(),
         overwrite=False,
         cumulative_diff=CopyDiffResult([], [], []),
     )
@@ -727,11 +694,11 @@ def ensure_config_migrated_from_template(
     from jiuwenswarm.common.config import migrate_config_from_template
     from jiuwenswarm.common.version import get_runtime_version_label
 
-    root = Path(workspace_dir) if workspace_dir else get_user_workspace_dir()
+    root = Path(workspace_dir) if workspace_dir else _paths.get_user_workspace_dir()
     config_path = root / "config" / "config.yaml"
 
     try:
-        template_path = _find_config_template_path()
+        template_path = _paths.find_config_template_path()
     except RuntimeError as e:
         logger.warning(f"跳过配置迁移: {e}")
         return False
@@ -771,7 +738,7 @@ def cleanup_team_files(workspace_dir: Path) -> None:
     # 数据根级 workspace 可能是迁移兼容链接（Windows Junction/符号链接，
     # 指向 profile 新数据）：绝不能 rmtree 链接目标，跳过链接本身
     legacy_workspace = workspace_dir / "workspace"
-    if legacy_workspace.exists() and not _is_migration_link(legacy_workspace):
+    if legacy_workspace.exists() and not _paths.is_migration_link(legacy_workspace):
         try:
             shutil.rmtree(legacy_workspace)
             logger.info(f"[Cleanup] Removed legacy workspace directory: {legacy_workspace}")
@@ -1174,6 +1141,477 @@ def _include_swarm_gateway_extensions(config: Any) -> bool:
     return True
 
 
+_LEGACY_UPDATER_MIGRATED_KEY = "_legacy_migrated"
+_DESKTOP_RELEASE_SOURCE_KEYS: frozenset[str] = frozenset({
+    "desktop_release_api_type",
+    "repo_owner",
+    "repo_name",
+    "release_api_url",
+})
+
+
+def _extract_updater_overrides(
+    section: Any,
+    template_updater: dict[str, Any],
+) -> tuple[dict[str, Any], list[str]]:
+    """Return known updater keys whose values differ from template defaults and any unknown keys."""
+    overrides: dict[str, Any] = {}
+    unknown_keys: list[str] = []
+    if not isinstance(section, dict):
+        return overrides, unknown_keys
+    unknown_keys = sorted(
+        str(key)
+        for key in section
+        if key not in template_updater and key != _LEGACY_UPDATER_MIGRATED_KEY
+    )
+    for key, default_value in template_updater.items():
+        if key in section and section[key] is not None and section[key] != default_value:
+            overrides[key] = deepcopy(section[key])
+    return overrides, unknown_keys
+
+
+def _is_updater_key_customized(
+    section: dict[str, Any],
+    key: str,
+    default_value: Any,
+) -> bool:
+    return key in section and section[key] is not None and section[key] != default_value
+
+
+def _compute_updater_merge(
+    legacy_overrides: dict[str, Any],
+    gateway_updater: dict[str, Any],
+    template_updater: dict[str, Any],
+) -> tuple[dict[str, Any], list[str]]:
+    """Compute per-key updater merge with coupled release-source group precedence.
+
+    Precedence rules:
+    - The desktop release-source fields (``desktop_release_api_type``,
+      ``repo_owner``, ``repo_name``, ``release_api_url``) are evaluated as a
+      coupled group: if Gateway already customizes any field in that group,
+      Gateway's release-source group wins as a whole so legacy source fields
+      are not mixed into a different Gateway release target.
+    - Independent settings (e.g. ``timeout_seconds``, ``pypi_mirror``,
+      ``enabled``, ``asset_name_pattern*``) merge per key: a non-conflicting
+      legacy override is preserved when Gateway still holds the template
+      default, while a conflicting Gateway customization wins with a warning.
+    """
+    release_source_keys = _DESKTOP_RELEASE_SOURCE_KEYS & template_updater.keys()
+    gateway_has_custom_release_source = any(
+        _is_updater_key_customized(gateway_updater, key, template_updater[key])
+        for key in release_source_keys
+    )
+    to_apply: dict[str, Any] = {}
+    skipped_conflicts: list[str] = []
+    for key, value in legacy_overrides.items():
+        if key in release_source_keys and gateway_has_custom_release_source:
+            if gateway_updater.get(key) != value:
+                skipped_conflicts.append(key)
+            continue
+        if _is_updater_key_customized(gateway_updater, key, template_updater[key]):
+            if gateway_updater.get(key) != value:
+                skipped_conflicts.append(key)
+            continue
+        to_apply[key] = deepcopy(value)
+    return to_apply, skipped_conflicts
+
+
+def _diff_updater_window_changes(
+    snapshot: dict[str, Any],
+    current: Any,
+    template_updater: dict[str, Any],
+) -> dict[str, Any]:
+    """Return known updater keys changed in ``current`` relative to ``snapshot``."""
+    if not isinstance(current, dict):
+        return {}
+    changes: dict[str, Any] = {}
+    for key in template_updater:
+        if key not in current or current[key] is None:
+            continue
+        if key not in snapshot or current[key] != snapshot[key]:
+            changes[key] = deepcopy(current[key])
+    return changes
+
+
+def _verify_gateway_updater_recoverable(
+    gateway_dest: Path,
+    expected_values: dict[str, Any],
+    *,
+    require_migrated_marker: bool,
+) -> bool:
+    """Verify persisted Gateway updater values and marker can be read back from disk."""
+    from ruamel.yaml.error import YAMLError
+
+    try:
+        persisted = _load_yaml_mapping(gateway_dest)
+    except (OSError, YAMLError) as exc:
+        logger.warning(
+            "Could not re-read Gateway config %s to verify migrated updater values: %s",
+            gateway_dest,
+            exc,
+        )
+        return False
+    persisted_updater = persisted.get("updater")
+    if not isinstance(persisted_updater, dict):
+        logger.warning(
+            "Gateway config %s is missing updater section after migration; keeping legacy section",
+            gateway_dest,
+        )
+        return False
+    if require_migrated_marker and persisted_updater.get(_LEGACY_UPDATER_MIGRATED_KEY) is not True:
+        logger.warning(
+            "Gateway config %s is missing updater migration marker after write; keeping legacy section",
+            gateway_dest,
+        )
+        return False
+    for key, expected in expected_values.items():
+        if persisted_updater.get(key) != expected:
+            logger.warning(
+                "Gateway config %s did not persist migrated updater key %r; keeping legacy section",
+                gateway_dest,
+                key,
+            )
+            return False
+    return True
+
+
+def _write_gateway_updater_updates(
+    gateway_dest: Path,
+    template_updater: dict[str, Any],
+    updates: dict[str, Any],
+    *,
+    mark_migrated: bool = True,
+) -> bool:
+    """Persist updater key updates into Gateway config under its write lock and verify."""
+    from ruamel.yaml.error import YAMLError
+    import portalocker
+    from agent_gateway.common.config import (
+        config_write_lock as gateway_config_write_lock,
+        dump_yaml_round_trip as gateway_dump_yaml_round_trip,
+        load_yaml_round_trip as gateway_load_yaml_round_trip,
+    )
+
+    try:
+        with gateway_config_write_lock(config_path=gateway_dest):
+            gateway_data = gateway_load_yaml_round_trip(gateway_dest)
+            if not isinstance(gateway_data, dict):
+                gateway_data = {}
+            gateway_updater = gateway_data.get("updater")
+            if not isinstance(gateway_updater, dict):
+                gateway_updater = deepcopy(template_updater)
+                gateway_data["updater"] = gateway_updater
+            for key, value in updates.items():
+                gateway_updater[key] = deepcopy(value)
+            if mark_migrated:
+                gateway_updater[_LEGACY_UPDATER_MIGRATED_KEY] = True
+            gateway_dump_yaml_round_trip(gateway_dest, gateway_data)
+            return _verify_gateway_updater_recoverable(
+                gateway_dest,
+                updates,
+                require_migrated_marker=mark_migrated,
+            )
+    except (OSError, YAMLError, portalocker.exceptions.LockException) as exc:
+        logger.warning(
+            "Could not reconcile legacy updater updates into %s: %s",
+            gateway_dest,
+            exc,
+        )
+        return False
+
+
+def _load_legacy_and_template_updater(
+    legacy_config: Path,
+    template_path: Path,
+) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """Load legacy config and Gateway template updater defaults, or None when skipped/unreadable."""
+    from ruamel.yaml.error import YAMLError
+
+    try:
+        legacy_raw = _load_yaml_mapping(legacy_config)
+    except (OSError, YAMLError) as exc:
+        logger.warning(
+            "Could not read legacy config %s for updater migration: %s",
+            legacy_config,
+            exc,
+        )
+        return None
+    if "updater" not in legacy_raw:
+        return None
+
+    try:
+        template_raw = _load_yaml_mapping(template_path)
+    except (OSError, YAMLError) as exc:
+        logger.warning(
+            "Could not read Gateway template %s for updater migration: %s",
+            template_path,
+            exc,
+        )
+        return None
+    template_updater = template_raw.get("updater")
+    if not isinstance(template_updater, dict):
+        return None
+    return legacy_raw, template_updater
+
+
+def _merge_legacy_overrides_locked(
+    legacy_config: Path,
+    gateway_dest: Path,
+    template_updater: dict[str, Any],
+    legacy_overrides: dict[str, Any],
+) -> bool:
+    """Apply legacy overrides into Gateway config while holding the Gateway write lock."""
+    from agent_gateway.common.config import (
+        dump_yaml_round_trip as gateway_dump_yaml_round_trip,
+        load_yaml_round_trip as gateway_load_yaml_round_trip,
+    )
+
+    gateway_data = gateway_load_yaml_round_trip(gateway_dest)
+    if not isinstance(gateway_data, dict):
+        gateway_data = {}
+    gateway_updater = gateway_data.get("updater")
+    if isinstance(gateway_updater, dict) and gateway_updater.get(_LEGACY_UPDATER_MIGRATED_KEY) is True:
+        logger.info(
+            "Skipping legacy updater re-migration for %s (already marked migrated in %s)",
+            legacy_config, gateway_dest,
+        )
+        return True
+    if not isinstance(gateway_updater, dict):
+        gateway_updater = deepcopy(template_updater)
+        gateway_data["updater"] = gateway_updater
+    to_apply, skipped_conflicts = _compute_updater_merge(
+        legacy_overrides, gateway_updater, template_updater,
+    )
+    if skipped_conflicts:
+        logger.warning(
+            "Preserving existing Gateway updater settings in %s over conflicting legacy keys from %s: %s",
+            gateway_dest, legacy_config, sorted(skipped_conflicts),
+        )
+    gateway_updater.update(to_apply)
+    gateway_updater[_LEGACY_UPDATER_MIGRATED_KEY] = True
+    gateway_dump_yaml_round_trip(gateway_dest, gateway_data)
+    if not _verify_gateway_updater_recoverable(gateway_dest, to_apply, require_migrated_marker=True):
+        return False
+    if to_apply:
+        logger.info(
+            "Migrated legacy updater settings from %s to %s: %s",
+            legacy_config, gateway_dest, sorted(to_apply),
+        )
+    return True
+
+
+def _apply_legacy_overrides_to_gateway(
+    legacy_config: Path,
+    gateway_dest: Path,
+    template_updater: dict[str, Any],
+    legacy_overrides: dict[str, Any],
+) -> bool:
+    """Merge non-conflicting legacy overrides into Gateway config with a completion marker."""
+    from ruamel.yaml.error import YAMLError
+    import portalocker
+    from agent_gateway.common.config import config_write_lock as gateway_config_write_lock
+
+    try:
+        with gateway_config_write_lock(config_path=gateway_dest):
+            return _merge_legacy_overrides_locked(
+                legacy_config,
+                gateway_dest,
+                template_updater,
+                legacy_overrides,
+            )
+    except (OSError, YAMLError, portalocker.exceptions.LockException) as exc:
+        logger.warning(
+            "Could not migrate legacy updater settings to %s: %s",
+            gateway_dest,
+            exc,
+        )
+        return False
+
+
+def _sync_legacy_updater_to_gateway(
+    legacy_config: Path,
+    gateway_dest: Path,
+    template_updater: dict[str, Any],
+    snapshot: dict[str, Any],
+    *,
+    prune_only: bool,
+) -> bool:
+    """Ensure legacy updater overrides are persisted and readable in Gateway config."""
+    overrides, unknown_legacy_keys = _extract_updater_overrides(snapshot, template_updater)
+    if prune_only:
+        if not overrides:
+            return True
+        return _verify_gateway_updater_recoverable(
+            gateway_dest,
+            overrides,
+            require_migrated_marker=True,
+        )
+    if unknown_legacy_keys:
+        logger.info(
+            "Dropping unrecognized legacy updater keys from %s: %s",
+            legacy_config,
+            unknown_legacy_keys,
+        )
+    if not overrides:
+        return True
+    return _apply_legacy_overrides_to_gateway(
+        legacy_config,
+        gateway_dest,
+        template_updater,
+        overrides,
+    )
+
+
+def _prune_legacy_updater_locked(
+    legacy_config: Path,
+    gateway_dest: Path,
+    template_updater: dict[str, Any],
+    snapshot: dict[str, Any],
+) -> bool:
+    """Reconcile concurrent legacy changes and remove ``updater`` while holding legacy lock."""
+    from jiuwenswarm.common.config import (
+        dump_yaml_round_trip as swarm_dump_yaml_round_trip,
+        load_yaml_round_trip as swarm_load_yaml_round_trip,
+    )
+
+    legacy_rt = swarm_load_yaml_round_trip(legacy_config)
+    if not isinstance(legacy_rt, dict) or "updater" not in legacy_rt:
+        return True
+    window_changes = _diff_updater_window_changes(
+        snapshot, legacy_rt.get("updater"), template_updater,
+    )
+    if window_changes:
+        logger.info(
+            "Reconciling concurrent legacy updater changes from %s into %s before cleanup: %s",
+            legacy_config,
+            gateway_dest,
+            sorted(window_changes),
+        )
+        if not _write_gateway_updater_updates(
+            gateway_dest, template_updater, window_changes, mark_migrated=True,
+        ):
+            return False
+    del legacy_rt["updater"]
+    swarm_dump_yaml_round_trip(legacy_config, legacy_rt)
+    logger.info(
+        "Removed deprecated updater section from %s (managed in %s)",
+        legacy_config,
+        gateway_dest,
+    )
+    return True
+
+
+def _reconcile_and_prune_legacy_updater(
+    legacy_config: Path,
+    gateway_dest: Path,
+    template_updater: dict[str, Any],
+    snapshot: dict[str, Any],
+) -> bool:
+    """Reconcile any concurrent legacy writes under lock, then remove legacy updater section."""
+    from ruamel.yaml.error import YAMLError
+    import portalocker
+    from jiuwenswarm.common.config import config_write_lock as swarm_config_write_lock
+
+    try:
+        with swarm_config_write_lock(config_path=legacy_config):
+            return _prune_legacy_updater_locked(
+                legacy_config,
+                gateway_dest,
+                template_updater,
+                snapshot,
+            )
+    except (OSError, YAMLError, portalocker.exceptions.LockException) as exc:
+        logger.warning(
+            "Could not remove deprecated updater section from %s: %s",
+            legacy_config,
+            exc,
+        )
+        return False
+
+
+def _migrate_legacy_updater_config(
+    legacy_config: Path | None,
+    gateway_dest: Path,
+    template_path: Path,
+    *,
+    prune_only: bool = False,
+    migrated_snapshot: dict[str, Any] | None = None,
+) -> bool:
+    """Move legacy ``updater`` settings from AgentServer config to Gateway config."""
+    if legacy_config is None or not legacy_config.is_file() or not gateway_dest.is_file():
+        return False
+    if legacy_config.resolve() == gateway_dest.resolve():
+        return False
+
+    loaded = _load_legacy_and_template_updater(legacy_config, template_path)
+    if loaded is None:
+        return False
+    legacy_raw, template_updater = loaded
+    raw_updater = legacy_raw.get("updater")
+    snapshot = (
+        deepcopy(migrated_snapshot)
+        if migrated_snapshot is not None
+        else (deepcopy(raw_updater) if isinstance(raw_updater, dict) else {})
+    )
+    if not _sync_legacy_updater_to_gateway(
+        legacy_config,
+        gateway_dest,
+        template_updater,
+        snapshot,
+        prune_only=prune_only,
+    ):
+        return False
+    return _reconcile_and_prune_legacy_updater(
+        legacy_config,
+        gateway_dest,
+        template_updater,
+        snapshot,
+    )
+
+
+def _mark_projected_legacy_updater(
+    generated: dict[str, Any],
+    template: dict[str, Any],
+    legacy_updater_snapshot: dict[str, Any] | None,
+    *,
+    overwrite: bool,
+) -> None:
+    """Record the migration completion marker when projecting legacy overrides on initial install."""
+    if overwrite or legacy_updater_snapshot is None:
+        return
+    template_updater = template.get("updater")
+    generated_updater = generated.get("updater")
+    if not isinstance(template_updater, dict) or not isinstance(generated_updater, dict):
+        return
+    projected_overrides, _ = _extract_updater_overrides(
+        legacy_updater_snapshot,
+        template_updater,
+    )
+    if projected_overrides:
+        generated_updater[_LEGACY_UPDATER_MIGRATED_KEY] = True
+
+
+def _build_initial_gateway_config(
+    template: dict[str, Any],
+    legacy: dict[str, Any],
+    legacy_updater_snapshot: dict[str, Any] | None,
+    *,
+    overwrite: bool,
+) -> dict[str, Any]:
+    """Assemble the initial personal-edition Gateway config mapping from template and legacy."""
+    generated = _project_gateway_config(template, legacy)
+    _merge_gateway_hooks(generated, legacy)
+    _copy_gateway_owned_config(generated, legacy)
+    _mark_projected_legacy_updater(
+        generated,
+        template,
+        legacy_updater_snapshot,
+        overwrite=overwrite,
+    )
+    if not (os.getenv(_GATEWAY_CONFIG_DIR_ENV) or "").strip():
+        _include_swarm_gateway_extensions(generated)
+    return generated
+
+
 def _install_gateway_config(
     workspace_dir: Path,
     legacy_config: Path | None,
@@ -1181,26 +1619,28 @@ def _install_gateway_config(
     overwrite: bool,
     cumulative_diff: CopyDiffResult,
 ) -> None:
-    """Create the personal-edition Gateway config without touching AS config."""
+    """Create or merge personal-edition Gateway config and migrate deprecated updater settings."""
     from ruamel.yaml import YAML
 
     if is_agentos_runtime():
         return
 
-    gateway_dest = get_gateway_config_file(workspace_dir)
-    template_path = get_gateway_config_template()
+    gateway_dest = _paths.get_gateway_config_file(workspace_dir)
+    template_path = _paths.get_gateway_config_template()
     if gateway_dest.exists() and not overwrite:
         _merge_existing_gateway_config(gateway_dest, template_path)
+        _migrate_legacy_updater_config(legacy_config, gateway_dest, template_path)
         return
 
     template = _load_yaml_mapping(template_path)
     legacy = _load_yaml_mapping(legacy_config) if legacy_config is not None else {}
-    generated = _project_gateway_config(template, legacy)
-    _merge_gateway_hooks(generated, legacy)
-    _copy_gateway_owned_config(generated, legacy)
-    if not (os.getenv(_GATEWAY_CONFIG_DIR_ENV) or "").strip():
-        _include_swarm_gateway_extensions(generated)
-
+    raw_legacy_updater = legacy.get("updater")
+    legacy_updater_snapshot = (
+        deepcopy(raw_legacy_updater) if isinstance(raw_legacy_updater, dict) else None
+    )
+    generated = _build_initial_gateway_config(
+        template, legacy, legacy_updater_snapshot, overwrite=overwrite,
+    )
     # 共享 config/ 目录可能尚未落位（prepare_workspace 先行创建是常规路径，
     # 但部署工具/迁移链路可能直呼本函数）
     gateway_dest.parent.mkdir(parents=True, exist_ok=True)
@@ -1214,24 +1654,35 @@ def _install_gateway_config(
         with gateway_dest.open("w", encoding="utf-8") as stream:
             yaml.dump(generated, stream)
 
+    if not overwrite and isinstance(template.get("updater"), dict):
+        _migrate_legacy_updater_config(
+            legacy_config,
+            gateway_dest,
+            template_path,
+            prune_only=True,
+            migrated_snapshot=legacy_updater_snapshot,
+        )
+
 
 def ensure_gateway_config(workspace_dir: Path | None = None) -> bool:
     """Ensure the personal Gateway config exists and has current template keys."""
     if is_agentos_runtime():
         return False
 
-    workspace = Path(workspace_dir) if workspace_dir is not None else get_user_workspace_dir()
-    gateway_dest = get_gateway_config_file(workspace_dir)
+    workspace = Path(workspace_dir) if workspace_dir is not None else _paths.get_user_workspace_dir()
+    gateway_dest = _paths.get_gateway_config_file(workspace_dir)
+    legacy = workspace / "config" / "config.yaml"
+    legacy_path = legacy if legacy.is_file() else None
     try:
-        template_path = get_gateway_config_template()
+        template_path = _paths.get_gateway_config_template()
         if gateway_dest.exists():
             _merge_existing_gateway_config(gateway_dest, template_path)
+            _migrate_legacy_updater_config(legacy_path, gateway_dest, template_path)
             return True
 
-        legacy = workspace / "config" / "config.yaml"
         _install_gateway_config(
             workspace,
-            legacy if legacy.is_file() else None,
+            legacy_path,
             overwrite=False,
             cumulative_diff=CopyDiffResult([], [], []),
         )
@@ -1407,21 +1858,22 @@ def prepare_workspace(
     workspace_dir: Optional[Path] = None,
     migrate_config: bool = True,
 ) -> CopyDiffResult:
-    package_root = _find_package_root()
+    package_root = _paths.find_package_root()
     if not package_root:
         raise RuntimeError("package root not found")
 
     if workspace_dir is None:
-        workspace_dir = get_user_workspace_dir()
+        workspace_dir = _paths.get_user_workspace_dir()
     else:
         workspace_dir = Path(workspace_dir)
 
     # agent 子树落点：初始化数据根（缺省或显式传入数据根）时走租户感知 agent 根
     # （个人= profile/agent，企业未绑定= 默认租户根），与运行期读取同源，config/.env
     # 等系统态仍落数据根；显式独立工作区（CLI init 指定目录）沿用该目录下的 agent 根。
-    if workspace_dir.resolve() == get_user_workspace_dir().resolve():
-        agent_root = get_agent_root_dir()
-        agent_group_root = get_agent_teams_dir() / "agent_groups"
+    is_current_workspace = workspace_dir.resolve() == _paths.get_user_workspace_dir().resolve()
+    if is_current_workspace:
+        agent_root = _paths.get_agent_root_dir()
+        agent_group_root = _paths.get_agent_teams_dir() / "agent_groups"
     else:
         agent_root = workspace_dir / "agent"
         agent_group_root = workspace_dir / ".agent_teams" / "agent_groups"
@@ -1435,7 +1887,7 @@ def prepare_workspace(
 
     # ----- config: copy config.yaml -----
     resources_dir = package_root / "resources"
-    config_yaml_src = _find_config_template_path()
+    config_yaml_src = _paths.find_config_template_path()
 
     config_dest_dir = workspace_dir / "config"
     config_dest_dir.mkdir(parents=True, exist_ok=True)
@@ -1463,6 +1915,9 @@ def prepare_workspace(
             overwrite=overwrite,
         ):
             shutil.copy2(config_yaml_src, config_yaml_dest)
+        if is_current_workspace and not had_as_config:
+            # Refresh the resource fallback before the config module captures its path.
+            _paths.reset_path_caches()
         if pre_restore_state is not None:
             _restore_previous_external_cli_state(config_yaml_dest, pre_restore_state)
 
@@ -1623,7 +2078,7 @@ def prepare_workspace(
 
     # ----- 默认安装内置技能: skill-creator 和 swarmskill-creator -----
     _install_default_builtin_skills(
-        builtin_dir=get_builtin_skills_dir(),
+        builtin_dir=_paths.get_builtin_skills_dir(),
         user_skills_dir=agent_skills,
         overwrite=overwrite,
         cumulative_diff=cumulative_diff,
@@ -1682,7 +2137,7 @@ def _read_mcp_builtins_seed_version(zip_path: Path) -> str | None:
 
 def mcp_builtins_seed_update_needed(agent_workspace: Path | None = None) -> bool:
     """Return whether the bundled MCP seed must be installed or upgraded."""
-    package_root = _find_package_root()
+    package_root = _paths.find_package_root()
     if package_root is None:
         return False
 
@@ -1696,7 +2151,7 @@ def mcp_builtins_seed_update_needed(agent_workspace: Path | None = None) -> bool
         return False
 
     if agent_workspace is None:
-        agent_workspace = get_agent_workspace_dir()
+        agent_workspace = _paths.get_agent_workspace_dir()
     installed_dir = agent_workspace / "mcp" / "mcp_builtins"
     try:
         installed_version = (
@@ -1881,7 +2336,7 @@ def _migrate_local_gateway_extension_dirs(config_path: Path) -> None:
 def prepare_local_gateway_config(env: dict[str, str]) -> None:
     """Prepare the effective Gateway config for a local Swarm launcher."""
     key = _GATEWAY_CONFIG_DIR_ENV
-    gateway_config = get_gateway_config_file(env=env)
+    gateway_config = _paths.get_gateway_config_file(env=env)
     if env.get(key, "").strip():
         env[key] = str(gateway_config.parent)
         if not is_agentos_runtime():
@@ -1895,12 +2350,12 @@ def prepare_local_gateway_config(env: dict[str, str]) -> None:
         _migrate_local_gateway_extension_dirs(gateway_config)
         env[key] = str(gateway_config.parent)
         return
-    env[key] = str(get_config_dir())
+    env[key] = str(_paths.get_config_dir())
 
     # Gateway reads its own dotenv file even when using the instance's YAML.
     from dotenv import dotenv_values
 
-    extension_dirs = dotenv_values(get_env_file(), encoding="utf-8-sig").get("EXTENSION_DIRS")
+    extension_dirs = dotenv_values(_paths.get_env_file(), encoding="utf-8-sig").get("EXTENSION_DIRS")
     if extension_dirs is not None:
         env["EXTENSION_DIRS"] = extension_dirs
 
@@ -1925,11 +2380,11 @@ def prepare_runtime_workspace(
         cleanup_stale_openjiuwen_descs()
 
     # 分区布局迁移先于任何路径读取（幂等）
-    migrate_profile_data_root_layout()
+    _paths.migrate_profile_data_root_layout()
 
-    workspace_dir = get_user_workspace_dir()
+    workspace_dir = _paths.get_user_workspace_dir()
     config_file = workspace_dir / "config" / "config.yaml"
-    agent_workspace = get_agent_workspace_dir()
+    agent_workspace = _paths.get_agent_workspace_dir()
     mcp_builtins_dir = agent_workspace / "mcp" / "mcp_builtins"
 
     cleanup_team_files(workspace_dir)
@@ -1947,7 +2402,7 @@ def prepare_runtime_workspace(
     if workspace_preparation_needed:
         prepare_workspace(overwrite=False, workspace_dir=workspace_dir, migrate_config=False)
         if config_missing and config_file.is_file():
-            reset_path_caches()
+            _paths.reset_path_caches()
 
     if migrate_config:
         ensure_config_migrated_from_template(workspace_dir)
@@ -2024,10 +2479,10 @@ def init_user_workspace(
     Args:
         overwrite: True 时强制清理整个工作空间目录后初始化；
                    False 时保留原有数据，仅增量补齐缺失文件。
-        workspace_dir: 工作空间目录路径，若不指定则使用 get_user_workspace_dir() 获取。
+        workspace_dir: 工作空间目录路径，若不指定则使用 _paths.get_user_workspace_dir() 获取。
     """
     if workspace_dir is None:
-        workspace_dir = get_user_workspace_dir()
+        workspace_dir = _paths.get_user_workspace_dir()
     else:
         workspace_dir = Path(workspace_dir)
     if workspace_dir.exists():
@@ -2100,7 +2555,7 @@ def configure_skill_library() -> Path:
     ``openjiuwen.agent_teams.paths.global_skills_dir()``. Without this override it
     falls back to ``~/.openjiuwen/workspace/skills`` and the two runtimes read
     different libraries. Single-agent mode is unaffected: it already reads
-    :func:`get_agent_skills_dir` directly.
+    :func:`_paths.get_agent_skills_dir` directly.
 
     Idempotent; safe to call from any startup path. Call it before assembling any
     team, member or rail so they all resolve the same physical directory.
@@ -2109,7 +2564,7 @@ def configure_skill_library() -> Path:
         Path of the single Skill library.
     """
     global _openjiuwen_skill_library
-    skills_dir = get_agent_skills_dir()
+    skills_dir = _paths.get_agent_skills_dir()
     if _openjiuwen_skill_library == skills_dir:
         return skills_dir
     try:
@@ -2592,14 +3047,14 @@ def migrate_team_skill_views(library_dir: Path | None = None, *, strict: bool = 
 
     Args:
         library_dir: The single Skill library. Defaults to
-            :func:`get_agent_skills_dir`.
+            :func:`_paths.get_agent_skills_dir`.
         strict: Propagate migration failures to a caller that caches success.
             A failed visibility write never proceeds to delete its legacy view.
 
     Returns:
         Number of workspaces that still carried a legacy view directory.
     """
-    library = Path(library_dir) if library_dir is not None else get_agent_skills_dir()
+    library = Path(library_dir) if library_dir is not None else _paths.get_agent_skills_dir()
     try:
         from openjiuwen.agent_teams.paths import (
             get_agent_teams_home,
@@ -2686,7 +3141,7 @@ def get_interactions_dir() -> Path:
     Returns:
         Path to interactions directory: {workspace}/agent/workspace/interactions
     """
-    return get_agent_workspace_dir() / "interactions"
+    return _paths.get_agent_workspace_dir() / "interactions"
 
 
 
@@ -2701,7 +3156,7 @@ def get_deepagent_messages_dir() -> Path:
     Returns:
         Path to messages directory: ~/.jiuwenswarm/agent/workspace/messages
     """
-    return get_agent_workspace_dir() / "messages"
+    return _paths.get_agent_workspace_dir() / "messages"
 
 
 def get_deepagent_agents_dir() -> Path:
@@ -2710,7 +3165,7 @@ def get_deepagent_agents_dir() -> Path:
     Returns:
         Path to agents directory: ~/.jiuwenswarm/agent/workspace/agents
     """
-    return get_agent_workspace_dir() / "agents"
+    return _paths.get_agent_workspace_dir() / "agents"
 
 
 def get_deepagent_agent_md_path() -> Path:
@@ -2719,7 +3174,7 @@ def get_deepagent_agent_md_path() -> Path:
     Returns:
         Path to AGENT.md: ~/.jiuwenswarm/agent/workspace/AGENT.md
     """
-    return get_agent_workspace_dir() / "AGENT.md"
+    return _paths.get_agent_workspace_dir() / "AGENT.md"
 
 
 def get_deepagent_soul_md_path() -> Path:
@@ -2728,7 +3183,7 @@ def get_deepagent_soul_md_path() -> Path:
     Returns:
         Path to SOUL.md: ~/.jiuwenswarm/agent/workspace/SOUL.md
     """
-    return get_agent_workspace_dir() / "SOUL.md"
+    return _paths.get_agent_workspace_dir() / "SOUL.md"
 
 
 def get_deepagent_identity_md_path() -> Path:
@@ -2737,7 +3192,7 @@ def get_deepagent_identity_md_path() -> Path:
     Returns:
         Path to IDENTITY.md: ~/.jiuwenswarm/agent/workspace/IDENTITY.md
     """
-    return get_agent_workspace_dir() / "IDENTITY.md"
+    return _paths.get_agent_workspace_dir() / "IDENTITY.md"
 
 
 
@@ -2836,7 +3291,7 @@ def configure_openjiuwen_runtime_logging() -> None:
         from openjiuwen_runtime.foundation.log import setup_logging
 
         setup_logging(
-            log_file=str(get_logs_dir() / "runtime" / "openjiuwen_runtime.log")
+            log_file=str(_paths.get_logs_dir() / "runtime" / "openjiuwen_runtime.log")
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("openjiuwen runtime logging bootstrap failed: %s", exc)
@@ -2846,7 +3301,7 @@ def configure_openjiuwen_core_logging(*, suppress_level: int | None = None) -> b
     """Point openjiwen core logs at the current log directory.
 
     When ``config/logging.yaml`` exists it is loaded as-is. Otherwise a
-    built-in config writes under :func:`get_logs_dir`. Failures are logged
+    built-in config writes under :func:`_paths.get_logs_dir`. Failures are logged
     and swallowed.
 
     Args:
@@ -2857,7 +3312,7 @@ def configure_openjiuwen_core_logging(*, suppress_level: int | None = None) -> b
         True when the user's ``logging.yaml`` was applied.
     """
     user_managed = False
-    logging_yaml = get_config_dir() / "logging.yaml"
+    logging_yaml = _paths.get_config_dir() / "logging.yaml"
     if logging_yaml.exists():
         try:
             from openjiuwen.core.common.logging.log_config import configure_log
@@ -2877,7 +3332,7 @@ def configure_openjiuwen_core_logging(*, suppress_level: int | None = None) -> b
             configure_log_config({
                 "backend": "default",
                 "level": "INFO",
-                "log_path": f"{get_logs_dir() / 'core'}/",
+                "log_path": f"{_paths.get_logs_dir() / 'core'}/",
                 "log_file": "jiuwen.log",
                 "output": ["console", "file"],
                 "structured_output_format": "json",
@@ -2910,7 +3365,7 @@ def get_gateway_log_dir() -> Optional[Path]:
 
 
 def get_xy_tmp_dir() -> Path:
-    workspace_dir = get_user_workspace_dir()
+    workspace_dir = _paths.get_user_workspace_dir()
     xy_tmp_dir = workspace_dir / "tmp" / "xiaoyi"
     xy_tmp_dir.mkdir(parents=True, exist_ok=True)
     return xy_tmp_dir
@@ -3024,7 +3479,8 @@ _SENSITIVE_PATTERNS: list[re.Pattern[str]] = [
     # 匹配中国大陆手机号（可带 +86 或 86 前缀，支持空格/短横线分隔）。
     re.compile(r"(?<!\d)(?:\+?86[-\s]?)?1[3-9]\d{9}(?!\d)"),
     # 匹配中国身份证号（18 位，最后一位可为 X/x）。
-    re.compile(r"(?<!\d)\d{17}[\dXx](?!\d)"),
+    # 两侧排除字母数字，避免 hex UUID（如 operation_id）中间连续 18 位数字误伤。
+    re.compile(r"(?<![0-9A-Za-z])\d{17}[\dXx](?![0-9A-Za-z])"),
 ]
 # PII / 非凭证类 pattern：掩码但不附指纹（关联意义不大，且避免引入额外可逆性顾虑）。
 _SENSITIVE_PII_PATTERNS: tuple[re.Pattern[str], ...] = tuple(_SENSITIVE_PATTERNS[-3:])
@@ -3462,7 +3918,7 @@ def setup_logger(log_level: Optional[str] = None) -> logging.Logger:
     install_runtime_log_filter()
     # 必须在创建 StreamHandler 之前完成：cp1252 → UTF-8，否则中文日志会触发 UnicodeEncodeError。
     _reconfigure_stdio_utf8()
-    logs_root = get_logs_dir()
+    logs_root = _paths.get_logs_dir()
     logs_root.mkdir(parents=True, exist_ok=True)
 
     levels = _resolve_logging_levels(log_level)
@@ -3755,9 +4211,9 @@ elif not is_windows_installer_restore():
     # 启动器/桌面/app-supervisor（先行的迁移方）会为子进程设置
     # JIUWENSWARM_RUNTIME_WORKSPACE_READY=1；子进程不得重复迁移——并发
     # 重跑会撞上兄弟/父进程自身持有的日志等文件句柄（Windows WinError 32）。
-    # 迁移失败由 migrate_profile_data_root_layout 内部记录 CRITICAL 日志并
+    # 迁移失败由 _paths.migrate_profile_data_root_layout 内部记录 CRITICAL 日志并
     # 抛出 WorkspaceMigrationError：本次导入失败，入口进程以非零退出终止
     # （数据零丢失：迁移不成功绝不带病启动）。
     if os.environ.get("JIUWENSWARM_RUNTIME_WORKSPACE_READY") != "1":
-        migrate_profile_data_root_layout()
+        _paths.migrate_profile_data_root_layout()
     setup_logger()

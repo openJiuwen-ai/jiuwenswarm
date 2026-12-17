@@ -20,15 +20,15 @@ dependencies = [
     "ruamel.yaml>=0.18.0,<0.20",
     "lark-oapi>=1.5.3,<2",
     "loguru>=0.7.3,<0.8",
-    "openjiuwen @ git+https://gitcode.com/openJiuwen/agent-core.git@6b29a03ff3c294ea74aaf45187e7eb941ca40f7f",
+    "openjiuwen @ git+https://gitcode.com/openJiuwen/agent-core.git@e6a3ba71c96318babaa9cf34a52434a6bf7febe1",
     "openjiuwen-computeruse @ git+https://gitcode.com/openJiuwen/computer-use.git@c0e29a0fa0e1026934589b68564ac67c38a4c4e3",
     "JiuwenMemory @ git+https://gitcode.com/openJiuwen/agent-memory.git@release/0.2.3",
     # openjiuwen's FS read-write lock acquires and releases on different tasks;
     # filelock>=4.0.2 binds async locks to their acquiring task, stranding them.
     "filelock>=3.25.0,<4",
-    "openjiuwen-e2a @ git+https://gitcode.com/openJiuwen/agent-protocol.git@908fe95eef6d43fcc702bb6ecada1845abfef01f#subdirectory=e2a-python-sdk",
+    "openjiuwen-e2a @ git+https://gitcode.com/openJiuwen/agent-protocol.git@3d70ab8a9c77b8fde193c2a3bed1345a8b36bf0d#subdirectory=e2a-python-sdk",
     # Gateway 传输层已拆分为独立仓 agent-gateway
-    "agent-gateway @ git+https://gitcode.com/openJiuwen/agent-gateway.git@1c6d22c8b4a572534aa69452ad539ced1c22fad3",
+    "agent-gateway @ git+https://gitcode.com/openJiuwen/agent-gateway.git@c90c20b705a70fc7b97855fd2d3c6efa0d051bb8",
     "pgvector>=0.4.2,<0.5",
     "portalocker>=3.2.0,<4",
     "prompt-toolkit>=3.0,<4.0",
@@ -84,11 +84,13 @@ dependencies = [
     "playwright>=1.40,<2",
     "tiktoken>=0.12.0,<0.13",
     "uv>=0.4.0,<0.13",
-    "openjiuwen-security==0.0.1b2",
+    # 工具权限判定由 agent-security 的 agent_shield 提供。本地联调时改为裸名并用
+    # [tool.uv.sources] path 覆盖（不提交）。
+    "openjiuwen-security @ git+https://gitcode.com/openJiuwen/agent-security.git@e6a70fbf7fd56bd9b72d400271ce34d97201389d",
     "gitcode-cli==0.12.0",
     "imageio-ffmpeg>=0.5.1,<1",
     # Enterprise / link-mtls / manager-config.
-    "openjiuwen-runtime-foundation @ git+https://gitcode.com/openJiuwen/agent-runtime.git@70548ece15a0080da705237ae5900883678f1940#subdirectory=foundation",
+    "openjiuwen-runtime-foundation @ git+https://gitcode.com/openJiuwen/agent-runtime.git@a359e1eacacd7de75f229040c43ddc59d006e266#subdirectory=foundation",
 ]
 
 [project.optional-dependencies]
@@ -98,8 +100,8 @@ dependencies = [
 # or reference this list in a deployment script / requirements-harmony.txt.
 harmony = [
     "a4p==0.1.0",
-    "openjiuwen-e2a @ git+https://gitcode.com/openJiuwen/agent-protocol.git@908fe95eef6d43fcc702bb6ecada1845abfef01f#subdirectory=e2a-python-sdk",
-    "agent-gateway @ git+https://gitcode.com/openJiuwen/agent-gateway.git@1c6d22c8b4a572534aa69452ad539ced1c22fad3",
+    "openjiuwen-e2a @ git+https://gitcode.com/openJiuwen/agent-protocol.git@3d70ab8a9c77b8fde193c2a3bed1345a8b36bf0d#subdirectory=e2a-python-sdk",
+    "agent-gateway @ git+https://gitcode.com/openJiuwen/agent-gateway.git@c90c20b705a70fc7b97855fd2d3c6efa0d051bb8",
     "a2ui-agent-sdk==0.2.1",
     "ruamel.yaml>=0.18.0",
     "lark-oapi>=1.5.3",
@@ -173,7 +175,7 @@ jiuwenswarm = "jiuwenswarm.channels.cli.main:main"
 jiuwenswarm-process = "jiuwenswarm.channels.process_cli.main:main"
 jiuwenswarm-app = "jiuwenswarm.app:main"
 jiuwenswarm-agentserver = "jiuwenswarm.server.app_agentserver:main"
-jiuwenswarm-gateway = "agent_gateway.app_gateway:main"
+jiuwenswarm-gateway = "jiuwenswarm.channels.desktop.gateway_entry:main"
 jiuwenswarm-web = "jiuwenswarm.channels.web.app_web:main"
 jiuwenswarm-start = "jiuwenswarm.start_services:main"
 jiuwenswarm-stop = "jiuwenswarm.debug_launcher:main"
@@ -181,19 +183,16 @@ jiuwenswarm-init = "jiuwenswarm.init_workspace:main"
 jiuwenswarm-desktop = "jiuwenswarm.channels.desktop.desktop_app:main"
 jiuwenswarm-acp = "jiuwenswarm.acp.provider:main"
 jiuwenswarm-acp-chat = "jiuwenswarm.acp.cli:main"
-jiuwenbox = "jiuwenbox.cli.jiuwenbox:main"
-jiuwenbox-server = "jiuwenbox.server.launcher:main"
 
 [tool.setuptools]
 # 入口脚本现在是 jiuwenswarm 包内的一部分，不需要 py-modules
 py-modules = []
 include-package-data = true
 license-files = ["LICENSE", "OPEN_SOURCE_SOFTWARE_NOTICE.md"]
-package-dir = {"jiuwenbox" = "jiuwenbox/src/jiuwenbox"}
 
 [tool.setuptools.packages.find]
-where = [".", "jiuwenbox/src"]
-include = ["jiuwenswarm*", "jiuwenbox*"]
+where = ["."]
+include = ["jiuwenswarm*"]
 exclude = ["jiuwenswarm.web*"]
 namespaces = false
 
@@ -229,10 +228,6 @@ jiuwenswarm = [
     # The icon set search_icons and insert_icon read (fluent-24.json.gz, aliases.json, LICENSE)
     "office/fluent_icons/*",
 ]
-jiuwenbox = [
-    "configs/**/*",
-    "configs/*",
-]
 
 [tool.setuptools.exclude-package-data]
 jiuwenswarm = [
@@ -251,21 +246,22 @@ default-groups = ['dev']
 # 该 core 要求 opentelemetry>=1.45.1，只有 google-adk>=2.14 放开到该版本，它又要求
 # google-genai>=2.30 与 starlette>=1.3.1（agent-gateway 放开 starlette<2，并改用 openjiuwen-e2a）。
 override-dependencies = [
-    "openjiuwen @ git+https://gitcode.com/openJiuwen/agent-core.git@6b29a03ff3c294ea74aaf45187e7eb941ca40f7f",
-    "openjiuwen[cua] @ git+https://gitcode.com/openJiuwen/agent-core.git@6b29a03ff3c294ea74aaf45187e7eb941ca40f7f ; extra == 'cua'",
-    "openjiuwen[claude] @ git+https://gitcode.com/openJiuwen/agent-core.git@6b29a03ff3c294ea74aaf45187e7eb941ca40f7f ; extra == 'claude'",
-    "openjiuwen[codex] @ git+https://gitcode.com/openJiuwen/agent-core.git@6b29a03ff3c294ea74aaf45187e7eb941ca40f7f ; extra == 'codex'",
-    "openjiuwen[postgres,zmq] @ git+https://gitcode.com/openJiuwen/agent-core.git@6b29a03ff3c294ea74aaf45187e7eb941ca40f7f ; extra == 'distribute'",
-    "openjiuwen-e2a @ git+https://gitcode.com/openJiuwen/agent-protocol.git@908fe95eef6d43fcc702bb6ecada1845abfef01f#subdirectory=e2a-python-sdk",
-    "openjiuwen-runtime-foundation @ git+https://gitcode.com/openJiuwen/agent-runtime.git@70548ece15a0080da705237ae5900883678f1940#subdirectory=foundation",
+    "openjiuwen @ git+https://gitcode.com/openJiuwen/agent-core.git@e6a3ba71c96318babaa9cf34a52434a6bf7febe1",
+    "openjiuwen[cua] @ git+https://gitcode.com/openJiuwen/agent-core.git@e6a3ba71c96318babaa9cf34a52434a6bf7febe1 ; extra == 'cua'",
+    "openjiuwen[claude] @ git+https://gitcode.com/openJiuwen/agent-core.git@e6a3ba71c96318babaa9cf34a52434a6bf7febe1 ; extra == 'claude'",
+    "openjiuwen[codex] @ git+https://gitcode.com/openJiuwen/agent-core.git@e6a3ba71c96318babaa9cf34a52434a6bf7febe1 ; extra == 'codex'",
+    "openjiuwen[postgres,zmq] @ git+https://gitcode.com/openJiuwen/agent-core.git@e6a3ba71c96318babaa9cf34a52434a6bf7febe1 ; extra == 'distribute'",
+    "openjiuwen-e2a @ git+https://gitcode.com/openJiuwen/agent-protocol.git@3d70ab8a9c77b8fde193c2a3bed1345a8b36bf0d#subdirectory=e2a-python-sdk",
+    "openjiuwen-runtime-foundation @ git+https://gitcode.com/openJiuwen/agent-runtime.git@a359e1eacacd7de75f229040c43ddc59d006e266#subdirectory=foundation",
 ]
 
 [tool.uv.sources]
-openjiuwen-runtime-foundation = { git = "https://gitcode.com/openJiuwen/agent-runtime.git", rev = "70548ece15a0080da705237ae5900883678f1940", subdirectory = "foundation" }
+openjiuwen-runtime-foundation = { git = "https://gitcode.com/openJiuwen/agent-runtime.git", rev = "a359e1eacacd7de75f229040c43ddc59d006e266", subdirectory = "foundation" }
 workswarm-tui = { path = "./packages/jiuwenswarm-tui" }  # build-config: tui-source
-agent-gateway = { git = "https://gitcode.com/openJiuwen/agent-gateway.git", rev = "1c6d22c8b4a572534aa69452ad539ced1c22fad3" }
-openjiuwen = { git = "https://gitcode.com/openJiuwen/agent-core.git", rev = "6b29a03ff3c294ea74aaf45187e7eb941ca40f7f" }
-openjiuwen-e2a = { git = "https://gitcode.com/openJiuwen/agent-protocol.git", rev = "908fe95eef6d43fcc702bb6ecada1845abfef01f", subdirectory = "e2a-python-sdk" }
+agent-gateway = { git = "https://gitcode.com/openJiuwen/agent-gateway.git", rev = "c90c20b705a70fc7b97855fd2d3c6efa0d051bb8" }
+openjiuwen = { git = "https://gitcode.com/openJiuwen/agent-core.git", rev = "e6a3ba71c96318babaa9cf34a52434a6bf7febe1" }
+openjiuwen-e2a = { git = "https://gitcode.com/openJiuwen/agent-protocol.git", rev = "3d70ab8a9c77b8fde193c2a3bed1345a8b36bf0d", subdirectory = "e2a-python-sdk" }
+openjiuwen-security = { git = "https://gitcode.com/openJiuwen/agent-security.git", rev = "e6a70fbf7fd56bd9b72d400271ce34d97201389d" }
 
 [dependency-groups]
 # Testing (keep in sync with optional-dependencies.test)

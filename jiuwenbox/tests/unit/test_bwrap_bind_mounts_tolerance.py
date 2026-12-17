@@ -306,3 +306,30 @@ def test_all_present_binds_reproduce_expected_args(tmp_path):
     assert ["--bind", str(second), _expand_path("/etc")] == args[
         args.index("--bind"):args.index("--bind") + 3
     ]
+
+
+@pytest.mark.parametrize("runtime", ["process", "lite"])
+def test_from_policy_keeps_native_proc_regardless_of_runtime(runtime):
+    """The public config builder never picks a procfs strategy by runtime.
+
+    Enclio decides procfs binding for its own sandboxes after from_policy;
+    the shared builder must stay neutral and always emit --proc with a user
+    namespace, for both process and lite policies.
+    """
+    cfg = BwrapConfig.from_policy(SecurityPolicy.model_validate({
+        "runtime": runtime,
+        "process": {"run_as_user": "0", "run_as_group": "0"},
+        "namespace": {"user": True},
+    }), ["/bin/sh"])
+
+    assert cfg.bind_proc is False
+    assert "--proc" in cfg.to_args()
+    assert "--unshare-user" in cfg.to_args()
+
+
+def test_bwrap_config_default_bind_proc_is_false():
+    """A directly constructed config mounts a fresh procfs by default."""
+    cfg = BwrapConfig(command=["/bin/sh"])
+
+    assert cfg.bind_proc is False
+    assert "--proc" in cfg.to_args()

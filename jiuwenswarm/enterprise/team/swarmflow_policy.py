@@ -18,7 +18,7 @@ from typing import Any
 from agent_gateway.enterprise.team.quota_policy import OwnerIdentity
 from agent_gateway.enterprise.team.swarmflow_policy import TeamSwarmflowPolicyStore
 
-from jiuwenswarm.common.utils import get_user_workspace_dir
+from jiuwenswarm.common.paths import get_user_workspace_dir
 from jiuwenswarm.enterprise.config.effective.db_queries import _normalize_swarmflow
 
 

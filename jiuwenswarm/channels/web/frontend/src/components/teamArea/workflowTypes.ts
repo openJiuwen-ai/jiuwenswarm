@@ -21,21 +21,15 @@ export type WorkflowStatus =
 
 export type WorkflowNodeType = 'agent' | 'agent_session' | 'agent_session_fork' | 'human' | 'human_session';
 
-/** Empty phases settle only on success; stopped and failed phases stay at zero. */
-function isEmptyWorkflowWorkSettled(status?: WorkflowStatus, runStatus?: WorkflowStatus): boolean {
-  return status === 'completed' ||
-    (runStatus === 'completed' && (status === 'planned' || status === 'pending'));
-}
-
-/** Empty work reaches 100% only when completed or settled by a successful run. */
+/** Empty work reaches 100% only when explicitly completed. */
 export function workflowAgentProgressPercent(
   completed: number,
   total: number,
   status?: WorkflowStatus,
-  runStatus?: WorkflowStatus,
+  _runStatus?: WorkflowStatus,
 ): number {
   if (total > 0) return Math.round((completed / total) * 100);
-  return isEmptyWorkflowWorkSettled(status, runStatus) ? 100 : 0;
+  return status === 'completed' ? 100 : 0;
 }
 
 /** Avoid displaying an empty denominator while keeping its terminal progress visible. */
@@ -247,13 +241,9 @@ export interface WorkflowRun {
   recovered?: boolean;
 }
 
-/** A successful run settles an empty, never-started phase as complete in the UI. */
-export function workflowPhaseDisplayStatus(phase: WorkflowPhase, runStatus: WorkflowStatus): WorkflowStatus {
-  const total = phase.agent_count ?? phase.agents?.length ?? 0;
-  return total === 0 && isEmptyWorkflowWorkSettled(phase.status, runStatus) &&
-    (phase.status === 'planned' || phase.status === 'pending')
-    ? 'completed'
-    : phase.status;
+/** Return the phase's authoritative status without promoting unreached planned phases. */
+export function workflowPhaseDisplayStatus(phase: WorkflowPhase, _runStatus?: WorkflowStatus): WorkflowStatus {
+  return phase.status;
 }
 
 const SPLITTABLE_AGENT_FIELDS = [
@@ -679,11 +669,11 @@ export function childPhasesOf(workflow: WorkflowRun, parent: WorkflowPhase): Wor
  * 同名 worker 去重（循环迭代复用同一 worker，栈上每个 worker 只出现一次）；
  * phase agents 尚未懒加载（detail_pending）时返回 []，调用方回落旧渲染。
  */
-/** 镜像 phase 任务对应的 run phase；不是镜像任务或 run 未加载时为 null。 */
+/** 镜像 phase 任务对应的 run 与 phase；不是镜像任务或 run 未加载时为 null。 */
 export function workflowPhaseForTask(
   task: Pick<TeamTask, 'task_id' | 'workflow_run_id'>,
   runs: WorkflowRun[],
-): { runId: string; phase: WorkflowPhase } | null {
+): { runId: string; run: WorkflowRun; phase: WorkflowPhase } | null {
   const runId = task.workflow_run_id;
   if (!runId || !task.task_id) return null;
   const run = runs.find((candidate) => candidate.id === runId);
@@ -691,7 +681,7 @@ export function workflowPhaseForTask(
   const prefix = `${runId}:`;
   if (!task.task_id.startsWith(prefix)) return null;
   const phase = (run.phases ?? []).find((candidate) => candidate.id === task.task_id.slice(prefix.length));
-  return phase ? { runId, phase } : null;
+  return phase ? { runId, run, phase } : null;
 }
 
 export function workflowPhaseWorkers(task: TeamTask, runs: WorkflowRun[]): WorkflowAgent[] {

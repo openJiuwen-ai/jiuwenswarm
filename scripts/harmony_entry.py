@@ -216,7 +216,8 @@ def main() -> None:
     sys.stdout.flush()
 
     try:
-        from jiuwenswarm.common.utils import get_user_workspace_dir, prepare_workspace
+        from jiuwenswarm.common.paths import get_user_workspace_dir
+        from jiuwenswarm.common.utils import prepare_workspace
         workspace = get_user_workspace_dir()
         config_path = workspace / "config" / "config.yaml"
         if not config_path.exists():
@@ -227,6 +228,10 @@ def main() -> None:
         print(f"HARMONY_ERROR:workspace_init_failed:{e}")
         sys.stdout.flush()
         # Don't exit — services may still work with defaults
+
+    from jiuwenswarm.extensions_v2.installation import prepare_for_launch
+
+    prepare_for_launch()
 
     # ─── Port allocation ───
     agentserver_port = args.agentserver_port

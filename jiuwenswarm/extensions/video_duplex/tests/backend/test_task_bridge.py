@@ -22,6 +22,7 @@ from jiuwenswarm.server.runtime.video_task.execution import bind_task_execution
 from jiuwenswarm.server.runtime.video_task.server_adapter import VoiceTaskServerAdapter
 from jiuwenswarm.server.gateway_push.wire import build_server_push_wire
 from jiuwenswarm.extensions.video_duplex.tests.backend.task_bridge_support import until
+from jiuwenswarm.common import paths
 
 
 @pytest.mark.parametrize("finished_before_cancel", [False, True])
@@ -163,8 +164,7 @@ def routed_task_fixture(tmp_path, monkeypatch):
     monkeypatch.setattr(bridge, "send_runtime_push", push)
     server_root = tmp_path / "agent-server"
     server_root.mkdir()
-    from jiuwenswarm.common import utils
-    monkeypatch.setattr(utils, "get_agent_root_dir", lambda tenant_key=None: server_root)
+    monkeypatch.setattr(paths, "get_agent_root_dir", lambda tenant_key=None: server_root)
     yield SimpleNamespace(
         store=store, task=task, endpoint=endpoint, request=request, frames=frames,
         acks=acks, handler=handler, push=push, server_root=server_root,

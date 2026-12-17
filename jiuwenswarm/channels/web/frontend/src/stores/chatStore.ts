@@ -394,7 +394,7 @@ interface ChatState {
   setGlobalTaskRunning: (running: boolean) => void;
   removeRuntime: (sessionId: string) => void;
 
-  addMessage: (sessionId: string, message: Message) => void;
+  addMessage: (sessionId: string, message: Message, options?: { restore?: boolean }) => void;
   replaceHistoryMessages: (sessionId: string, messages: Message[], retainLiveTeamSegments?: boolean) => void;
   updateMessage: (sessionId: string, id: string, updates: Partial<Message>) => void;
   setLastFinalReply: (sessionId: string, content: string, requestId?: string) => void;
@@ -615,7 +615,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
     });
   },
 
-  addMessage: (sessionId, message) => {
+  addMessage: (sessionId, message, options) => {
     set((state) => {
       const runtime = state.runtimes[sessionId];
       if (!runtime) return state;
@@ -627,7 +627,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
             ...runtime,
             messages: [...runtime.messages, ...messages],
             messageRenderKeySeq,
-            ...(message.role === 'user'
+            ...(message.role === 'user' && !options?.restore
               ? {
                   assistantStreamSplit: false,
                   // 上一轮被中断（暂停/停止）时思考段可能永远等不到 closeReasoning；

@@ -554,15 +554,16 @@ def test_interrupt_helpers_uses_host_permission_rail() -> None:
 def test_permission_engine_public_factory_import() -> None:
     from openjiuwen.harness.security import (
         PermissionConfirmResponse,
-        PermissionEngine,
         ToolPermissionHost,
         build_permission_interrupt_rail,
     )
 
     assert callable(build_permission_interrupt_rail)
-    assert PermissionEngine is not None
     assert ToolPermissionHost is not None
     assert PermissionConfirmResponse.__module__ == (
-        "openjiuwen.harness.security.permission_engine.models"
+        # P2 起 core 契约符号由 openjiuwen.harness.security.models 提供；
+        # P4 起 PermissionEngine 判定面由 agent_shield manager 承接，
+        # core 不再转出引擎符号。
+        "openjiuwen.harness.security.models"
     )
 

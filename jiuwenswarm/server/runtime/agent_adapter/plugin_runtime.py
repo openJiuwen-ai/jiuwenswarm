@@ -491,7 +491,7 @@ class PluginRuntimeManager:
 
     @asynccontextmanager
     async def transition(self, params: dict, session_id: str, *, keep_memory_binding: bool = False):
-        from jiuwenswarm.agents.harness.common.memory.plugin import MEMORY_PLUGIN_ID
+        from jiuwenswarm.agents.harness.common.memory.plugin import MEMORY_PLUGIN_ID, ExternalMemoryUnavailable
         from jiuwenswarm.server.runtime import extension_package_manager as equipment
         async with self._lock:
             if self._disposed:
@@ -508,6 +508,13 @@ class PluginRuntimeManager:
                     version = equipment.read_manifest_version(path)
                     try:
                         candidate = await asyncio.to_thread(self._candidate, name, path, version, params, session_id)
+                    except ExternalMemoryUnavailable:
+                        if name != MEMORY_PLUGIN_ID:
+                            raise
+                        # A credential may disappear after the availability check. Keep the saved selection intact.
+                        params["plugin_names"] = [item for item in names if item != MEMORY_PLUGIN_ID]
+                        logger.warning("External memory connection unavailable, continuing this turn without memory")
+                        continue
                     except Exception as exc:
                         raise ValueError(f"Invalid runtime plugin {name}: {exc}") from exc
                 if candidate is None:

@@ -22,6 +22,7 @@ pytestmark = pytest.mark.ptc
 
 from jiuwenswarm.agents.harness.ptc.config import (
     PTC_ENABLED_ENV_VAR,
+    PTC_STORE_ENABLED_ENV_VAR,
     PTC_DEFAULT_ENABLED,
     PTC_MODE_DISABLED,
     PTC_REQUIRES_FULL_ACCESS,
@@ -63,6 +64,18 @@ def test_ptc_default_switch_is_disabled(monkeypatch):
     assert load_ptc_config({}).enabled is PTC_DEFAULT_ENABLED
 
 
+def test_store_ablation_environment_overrides_ptc_config(monkeypatch):
+    monkeypatch.delenv(PTC_STORE_ENABLED_ENV_VAR, raising=False)
+    assert load_ptc_config({"ptc": {"store_enabled": False}}).store_enabled is False
+    assert load_ptc_config({"ptc": {"store_enabled": True}}).store_enabled is True
+
+    monkeypatch.setenv(PTC_STORE_ENABLED_ENV_VAR, "false")
+    assert load_ptc_config({"ptc": {"store_enabled": True}}).store_enabled is False
+
+    monkeypatch.setenv(PTC_STORE_ENABLED_ENV_VAR, "true")
+    assert load_ptc_config({"ptc": {"store_enabled": False}}).store_enabled is True
+
+
 def test_load_ptc_config_clamps_bounds(monkeypatch):
     monkeypatch.delenv(PTC_ENABLED_ENV_VAR, raising=False)
     defaults = load_ptc_config({})
@@ -82,6 +95,8 @@ def test_load_ptc_config_clamps_bounds(monkeypatch):
                 "max_subcall_concurrency": 64,
                 "approval_max_wait_seconds": 5,
                 "max_output_bytes": 999_999,
+                "store_reminder_desc_chars": 1,
+                "store_reminder_max_entries": 999,
             }
         }
     )
@@ -89,6 +104,8 @@ def test_load_ptc_config_clamps_bounds(monkeypatch):
     assert clamped.v8_hard_memory_limit_mb == 1024
     assert clamped.v8_oom_headroom_mb == 4
     assert clamped.default_yield_time_ms == 1_000
+    assert clamped.store_reminder_desc_chars == 32
+    assert clamped.store_reminder_max_entries == 256
     assert clamped.max_yield_time_ms == 300_000
     assert clamped.script_timeout_seconds == 30
     assert clamped.cancel_grace_period_ms == 5_000

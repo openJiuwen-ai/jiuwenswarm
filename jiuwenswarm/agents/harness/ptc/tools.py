@@ -54,8 +54,20 @@ def _resolve_invoke_meta(kwargs: dict[str, Any]) -> tuple[Any, Any, str]:
     return session, callback_context, parent_tool_call_id
 
 
-def build_run_code_input_params(*, language: str = "en", profile: str = "work") -> dict[str, Any]:
+def build_run_code_input_params(
+    *, language: str = "en", profile: str = "work", store_enabled: bool = True
+) -> dict[str, Any]:
     zh = profile != "code" and str(language or "").strip().lower() in {"zh", "cn", "zh-cn", "zh_cn"}
+    store_guidance = (
+        "只 store 后续会 load 的中间态，"
+        if store_enabled
+        else "不要依赖跨脚本中间态，"
+    )
+    store_guidance_en = (
+        "store only values a later script will load, "
+        if store_enabled
+        else "do not rely on cross-script intermediate state, "
+    )
     return {
         "type": "object",
         "properties": {
@@ -64,11 +76,16 @@ def build_run_code_input_params(*, language: str = "en", profile: str = "work") 
                 "description": (
                     "纯 JavaScript 语句体/函数体；运行时会自动提供异步外壳，直接使用顶层 await 与 return。"
                     "不要再包裹 async IIFE（如 (async () => { ... })()），不要添加 Markdown 代码围栏；"
-                    "禁止 TypeScript 类型注解与 import/require。"
+                    "禁止 TypeScript 类型注解、import/require 与 Node 全局对象。"
+                    "每轮仅调用 1 次 run_code，在脚本内用 Promise.all 或 helpers.mapConcurrent 分批并发（上限 8），"
+                    f"{store_guidance}禁止 console.log 原始大包，并返回紧凑摘要。"
                     if zh
                     else "Pure JavaScript statement/function body (ES2024+, top-level await/return allowed). "
                     "The runtime supplies the async wrapper; do not wrap the code in an async IIFE such as "
-                    "(async () => { ... })() or add Markdown fences. NO TypeScript annotations or import/require."
+                    "(async () => { ... })() or add Markdown fences. NO TypeScript annotations, import/require, "
+                    "or Node globals. Emit only one run_code per turn; batch independent I/O with Promise.all or "
+                    f"helpers.mapConcurrent (cap 8), {store_guidance_en}never print raw "
+                    "payloads, and return a compact summary."
                 ),
             },
             "description": {
@@ -147,13 +164,19 @@ class RunCodeTool(Tool):
         description: str | None = None,
         language: str = "en",
         profile: str = "work",
+        store_enabled: bool = True,
     ) -> None:
         card = ToolCard(
             id="ptc_run_code",
             name="run_code",
-            description=description or render_run_code_description((), language=language, profile=profile),
+            description=description
+            or render_run_code_description(
+                (), language=language, profile=profile, store_enabled=store_enabled
+            ),
             exposure=ToolExposure.DIRECT,
-            input_params=build_run_code_input_params(language=language, profile=profile),
+            input_params=build_run_code_input_params(
+                language=language, profile=profile, store_enabled=store_enabled
+            ),
         )
         super().__init__(card)
         self._manager = manager

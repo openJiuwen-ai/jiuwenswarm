@@ -15,6 +15,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { MarkdownRenderer } from '../MarkdownRenderer';
 import { useSessionStore } from '../../stores/sessionStore';
+import { selectMemberExecutionEvents } from '../../features/teamMemberExecutionMerge';
 import type { WorkflowAgent, WorkflowAgentActivity, WorkflowRun } from './workflowTypes';
 import { findWorkflowAgent, parseVerifyOutcome, verifyVoteText } from './workflowTypes';
 import { buildProcessItems, Chevron } from './shared';
@@ -243,18 +244,12 @@ function CallRecordsSection({ source }: { source: CallRecordsSource }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
-  const executionEvents = useSessionStore(
-    (s) => s.runtimes[source.sessionId]?.teamMemberExecutionEvents ?? [],
-  );
-
-  const memberEvents = useMemo(
-    () => executionEvents.filter((e) => e.member_id === source.memberId),
-    [executionEvents, source.memberId],
+  const memberEvents = useSessionStore(
+    (s) => selectMemberExecutionEvents(s.runtimes[source.sessionId]?.teamMemberExecutionStore, source.memberId),
   );
   // 徽章计数：调用记录 = 该成员的 tool_call 条数（折叠时也显示）。
-  const callCount = useMemo(
-    () => memberEvents.filter((e) => e.kind === 'tool_call' && !e.tool_update_only).length,
-    [memberEvents],
+  const callCount = useSessionStore(
+    (s) => s.runtimes[source.sessionId]?.teamMemberExecutionStore?.toolCountByMember[source.memberId] ?? 0,
   );
   // 懒挂载：仅展开时构造卡片数据（任务/消息源传空，只留执行项）。
   const items = useMemo(

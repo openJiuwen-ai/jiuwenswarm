@@ -15,7 +15,7 @@ RenderNode(
 )
 ```
 
-Declaring a component does not enable its browser renderer. Plugin validation covers 21 catalog components (including `Avatar`, `FileTree`, `FilePreview`, `Dropdown` and `Icon`).
+Declaring a component does not enable its browser renderer. See S_17 for the AgentServer component list (including `Avatar`, `FileTree`, `FilePreview`, `Dropdown` and `Icon`).
 See the [component contract](../../channels/web/frontend/src/features/webui/docs/specs/S_01_components.md).
 
 All browser interactions use `webui.dispatch`. The host takes the node path and revision from the displayed instance:
@@ -49,15 +49,130 @@ RenderNode(
 
 The `ui.change` handler receives composition drafts and a committed value with `isComposing=False`.
 Check that flag when processing complete text only. The clear button submits an empty string.
-The value and defaultValue props initialize the local draft. A valid replace reinitializes it;
-a rejected frame preserves the current input. Disabled, read-only and disconnected inputs do not send changes.
+On mount, the draft starts with `value` or `defaultValue`, in that order. In retained views, pass `value` to
+synchronize the field on redraw. A rejected frame preserves the current input. Disabled, read-only and disconnected inputs do not send changes.
 
 The `ui.press_enter` handler receives `{value}` with the current draft when Enter is pressed, including an empty string.
 Bind it independently of change; an input can declare Enter alone. Enter used to confirm composition does not submit.
-Disabled, read-only and disconnected inputs do not submit. Each valid submission is sent without waiting for prior receipts.
+Page and AgentServer plugins can bind `ui.press_enter` on read-only Input and TextArea fields to receive the current value.
+Unbound, disabled or disconnected fields send no Enter event. Each event is sent without waiting for prior receipts.
 
 Bind `"ui.click": {"id": "city.inspect"}` to receive input clicks with the current draft as `{value}`.
 Read-only inputs allow clicks. Disabled or disconnected inputs do not send them; unbound clicks keep the default input behavior.
+
+Page and AgentServer plugins can set `maxLength` on Input and TextArea. Lowering the limit to 500 preserves an existing
+600-character value. Users can shorten it gradually. The plugin receives the full text on each change and decides
+whether to check the length when saving. Protocol byte limits still apply.
+
+This example uses `TextArea` for a multiline description. The plugin chooses the row count and length limit. For content-based height, replace `rows` with `"autoSize": {"minRows": 3, "maxRows": 6}`.
+
+```python
+RenderNode(
+    "TextArea",
+    {
+        "value": description,
+        "placeholder": {"zh": "请输入描述", "en": "Enter a description"},
+        "rows": 3,
+        "maxLength": 500,
+        "showCount": True,
+        "allowClear": True,
+    },
+    events={"ui.change": {"id": "description.edit"}},
+)
+```
+
+Enter inserts a newline only in editable fields. Read the complete text, including line breaks, from `ui.change` in `data.value`.
+Update the draft for saving when `data.isComposing` is false. Bind change separately on the name Input and
+description TextArea. Pass the draft back on redraw and restore the original values when reopening after cancellation.
+A regular save button in a custom footer sends an empty object. Read both fields from the plugin draft in its
+`ui.click` handler. For validation across fields, see the form example below.
+
+Page plugins and AgentServer plugins can use Checkbox. Omit `label` to show just the checkbox. This AgentServer example includes a label.
+
+```python
+RenderNode(
+    "Checkbox",
+    {"label": {"zh": "选项", "en": "Option"}, "checked": False},
+    events={"ui.change": {"id": "option.change"}},
+)
+```
+
+Click the label or focus the checkbox and press Space to send the new boolean in `data.checked`.
+When the plugin supplies `checked`, it must render again with the new value to update the check mark.
+Page plugins should render the current value each time they receive `ui.ready`. Omit `checked` to let AntD manage
+the state for the lifetime of the mounted control. Set `disabled=True` to disable it. Omit `events` to skip notifications.
+
+Page and AgentServer plugins share the [Box style allowlist](../../resources/extensions_v2/webui/components/box.json).
+The list fills the available width up to 640 pixels and scrolls vertically when its content exceeds 180 pixels.
+Place actions that should remain visible outside this Box.
+
+```json
+{
+  "component": "Box",
+  "props": {
+    "direction": "column",
+    "style": { "width": "100%", "maxWidth": 640, "marginInline": "auto", "padding": 12, "maxHeight": 180, "overflowY": "auto" }
+  }
+}
+```
+
+Plugins can migrate one property at a time. With a top-level `width` of 400 and a `style.width` of 300, the width is 300.
+Host styles take precedence over both. Supply the image URL in `style.backgroundImage` and set scaling with `style.backgroundSize`.
+Keep `visibleFrom` at the top level. For predictable updates, use either a shorthand or its individual properties
+consistently. For example, set all four padding sides separately if they change independently.
+See [S_17 section 4.1](../docs/specs/S_17_webui-component-props.md#41-box) for the mapping.
+
+Page and AgentServer plugins can use `Popover`. Put the trigger button in the node's `children`.
+Use a string, a localized text object or a list of components for `content`. In this example, click More to open,
+then click More again or click outside to close. The default trigger is hover.
+
+```python
+RenderNode(
+    "Popover",
+    {
+        "trigger": "click",
+        "placement": "rightBottom",
+        "title": {"zh": "操作", "en": "Actions"},
+        "content": [
+            RenderNode("Text", {"value": {"zh": "选择操作", "en": "Choose an action"}}),
+            RenderNode(
+                "Button",
+                {"value": {"zh": "编辑", "en": "Edit"}},
+                events={"ui.click": {"id": "item.edit"}},
+            ),
+        ],
+    },
+    children=(RenderNode("Button", {"value": {"zh": "更多", "en": "More"}}),),
+)
+```
+
+To refresh the list on opening or close it after a selection, supply `open` in `props` and bind
+`"events": {"ui.change": {"id": "menu.toggle"}}` on the Popover node. In the `menu.toggle` handler, read
+`data.open`, refresh the content when opening and render with the requested value. In `item.edit`, you can set
+`open` to false and open a sibling Modal in the same render. When you omit `open`, `defaultOpen` only sets the
+initial state. Replacing the sidebar tree resets this state.
+
+The plugin controls the visibility of the trigger and the popover. To hide both, set `open` to false in the
+same render that hides the trigger, or remove the entire Popover node. Hiding the outer Box with CSS alone
+can leave the popover visible. On a page that keeps components mounted, set
+`destroyOnHidden: true` on the Popover to remove an expanded Dropdown along with the content when the plugin
+closes the Popover programmatically.
+
+Page and AgentServer plugins can show a `Modal` by setting `open` to true. Supply an optional localized
+`title` and put the body in the node's `children`. The default buttons follow the interface language.
+OK triggers `ui.ok`. Cancel, the close button, a mask click and Escape trigger `ui.cancel`. Both send empty
+`data` objects. To close the dialog, render again with `open` set to false or remove the node.
+Without a cancel handler, even the close button leaves the dialog open. In `application.entry`, provide a clickable
+way to close the dialog because the entry intercepts keyboard events before Escape can reach AntD.
+
+Omit `footer` for the default buttons and use `okText` and `cancelText` for localized labels.
+`confirmLoading` also blocks cancellation. To keep cancellation available, set only `okButtonProps.loading`.
+Use `null` in a page plugin or `None` in Python to remove the footer. To replace the default buttons, pass
+a list of component nodes in `props.footer`. Each custom Button sends its own `ui.click` without an extra
+`ui.ok` or `ui.cancel` from the Modal.
+
+To confirm before discarding edits, keep the draft from Input's `ui.change` and show a second Modal.
+In slots that rebuild the tree, pass the latest draft back as the Input's `value` on each render.
 
 Declare a switch as follows:
 
@@ -153,13 +268,56 @@ Hidden pages do not dispatch events and keep their local state by default; with 
 Disabled tabs and disconnected sessions cannot switch, and tab content also counts toward the depth and node budgets.
 
 Legacy action components and legacy event names (`ui.press`, `ui.toggle`, `ui.input`) are removed:
-nodes only accept catalog components, and interactions are declared through `events` with `ui.click`,
-`ui.change`, `ui.press_enter`, `ui.select`, `ui.search` and `ui.clear`.
+nodes only accept catalog components. Declare interactions through `events`. See
+[S_17, section 5](../docs/specs/S_17_webui-component-props.md) for each component's events and data.
 Handlers read event data from `payload["data"]`; action declarations are no longer supported.
 Downstream frames use schema_version=1.
 
 `application.entry` uses application scope and the current Web connection, without a session. It mounts on first visit and stores a browser visit marker after ready is accepted; later refreshes skip it. Clear or failure closes the entry. `application.sidebar.footer`, `application.menu`, `application.menu.main`, `task.function` and `task.function.main` also use application scope. Menu and task navigation and their pages work in an empty conversation and retain their instances across session changes. Handlers for application-scoped slots receive `ops.session_context = None` and should pass `session_id=""` (or reuse `request.target.session_id`) without `scope="session"`; legacy `application.menu` plugins that require `ops.session_context` or specify `scope="session"` must migrate and reload. Other slots default to a real session; the settings slot also accepts explicit application scope.
 See [F_07](../docs/features/F_07_ui-contributions.md) for file components, request validation and acknowledgements.
+
+## Save a draft and submit a form in a modal
+
+Page and AgentServer plugins can combine Form, Button and Modal. Omit the Form event binding for submit-only flows.
+This AgentServer example also supports drafts and a prompt before discarding edits, so it subscribes to `ui.values_change`.
+
+```python
+initial = {"title": "", "notes": ""}
+form = RenderNode(
+    "Form",
+    {"id": "editor", "initialValues": initial},
+    children=(
+        RenderNode(
+            "Form.Item",
+            {"name": "title", "label": {"zh": "标题", "en": "Title"}, "rules": [{"required": True}]},
+            children=(RenderNode("Input"),),
+        ),
+        RenderNode("Form.Item", {"name": "notes"}, children=(RenderNode("TextArea"),)),
+    ),
+    events={"ui.values_change": {"id": "edit"}},
+)
+footer = [
+    RenderNode(
+        "Button",
+        {"value": {"zh": "保存草稿", "en": "Save draft"}, "htmlType": "button"},
+        events={"ui.click": {"id": "draft"}},
+    ),
+    RenderNode(
+        "Button",
+        {"value": {"zh": "提交", "en": "Submit"}, "form": "editor", "htmlType": "submit"},
+        events={"ui.click": {"id": "publish"}},
+    ),
+]
+dialog = RenderNode("Modal", {"open": True, "footer": footer}, (form,), events={"ui.cancel": {"id": "close"}})
+```
+
+- Keep the last saved values and the current draft per instance, starting from the same initial values. On `edit`, update the draft from `data.allValues` without rendering on every keystroke. For a single field, bind its own `ui.change` instead.
+- **Save draft** sends `draft` with `{}`. Save the draft even when the title is empty. **Submit** and Enter in the title field send `publish` only after AntD validation succeeds. Its `data` contains the title and notes directly. Enter in the notes field inserts a newline.
+- The close icon sends `close` with `{}`. Close immediately if the draft matches the saved values. Otherwise, ask for confirmation. To continue editing, render the form with the draft as `initialValues`.
+- A reset button's `ui.click` only reports the click. An external button can still send this event while the form is in an inactive tab, even though the form blocks the reset. If the click handler restores the draft to its initial values, enable the reset button only while the target form is mounted and active.
+- Keep a copy of the submitted values and update the saved values on success. On failure, keep the draft and use the field's `validateStatus` and `help` to show the error. Replacing the view initializes the form again.
+
+A form change subscription sends every field on each edit, including password fields. Bind just the submit button on login forms. Remote handlers should account for delivery order. Ordinary buttons and cancel events carry no field values.
 
 ## Plugin file pages
 
@@ -184,3 +342,257 @@ async with directory:
 
 Cancellation propagates after the operation finishes; a simultaneous I/O failure becomes its `__cause__`.
 File routes permit sandboxed ES modules and relative JSON requests while retaining sandbox and resource validation.
+
+## Build a WebUI page plugin
+
+This example adds a sidebar button for a density preference, shows a message above the composer in an existing conversation, and edits the same preference in workspace settings. It displays and saves the preference while the host manages the layout.
+
+### 1. Create two files
+
+```text
+webui-quickstart/
+  manifest.json
+  assets/
+    index.mjs
+```
+
+Save the following as `manifest.json`. The package ID and version together identify the installed package. To update an installed copy of the example, increase the version, for example to `1.0.1`.
+
+```json
+{
+  "schemaVersion": 1,
+  "package_type": "extension",
+  "package": {
+    "id": "example.webui.quickstart",
+    "version": "1.0.0",
+    "domain": "webui"
+  },
+  "display": {
+    "name": {
+      "zh": "插件入门",
+      "en": "Plugin quickstart"
+    },
+    "description": {
+      "zh": "体验页内槽位和本地存储",
+      "en": "Try page slots and local storage"
+    }
+  },
+  "frontend": {
+    "entry": "assets/index.mjs"
+  },
+  "ui": {
+    "apiVersion": 1,
+    "items": [
+      {
+        "type": "web.slot.contribution",
+        "id": "sidebar",
+        "slot": "application.sidebar.footer",
+        "scope": "application",
+        "renderer": {
+          "kind": "webui-tree"
+        }
+      },
+      {
+        "type": "web.slot.contribution",
+        "id": "conversation",
+        "slot": "conversation.input.above",
+        "scope": "session",
+        "renderer": {
+          "kind": "webui-tree"
+        }
+      },
+      {
+        "type": "web.slot.contribution",
+        "id": "preferences",
+        "slot": "application.settings",
+        "kind": "menu",
+        "title": {
+          "zh": "插件入门",
+          "en": "Plugin quickstart"
+        },
+        "icon": "image",
+        "location": {}
+      },
+      {
+        "type": "web.slot.contribution",
+        "id": "display",
+        "slot": "application.settings",
+        "kind": "section",
+        "title": {
+          "zh": "显示",
+          "en": "Display"
+        },
+        "location": {
+          "menu": "example.webui.quickstart::preferences"
+        }
+      },
+      {
+        "type": "web.slot.contribution",
+        "id": "density",
+        "slot": "application.settings",
+        "scope": "application",
+        "renderer": {
+          "kind": "webui-tree"
+        },
+        "kind": "item",
+        "instanceKey": "display-density",
+        "title": {
+          "zh": "密度偏好",
+          "en": "Density preference"
+        },
+        "location": {
+          "menu": "example.webui.quickstart::preferences",
+          "section": "example.webui.quickstart::display"
+        }
+      }
+    ]
+  }
+}
+```
+
+In the [slot catalog](../../resources/extensions_v2/webui/slots.json), `id` identifies a slot and `scopes` lists the scopes it accepts. The sidebar footer `application.sidebar.footer` uses `application`. The area above the composer `conversation.input.above` uses `session` and mounts in an existing conversation. `rootComponents` lists the allowed root components where applicable, `strictRoot` requires a listed root type, and `declarationOnly` marks a slot that receives declarations. See [S_17](../docs/specs/S_17_webui-component-props.md) for components and events.
+
+Use `location` to place menus and sections in `application.settings`. Only `kind: "item"` mounts a WebUI control. The item has `id: "density"`, so the `ui.ready` handler matches `{ viewId: "density" }`. Its `instanceKey` is `display-density`, which the handler can read through `ops.page.instanceKey`. See [S_18 settings locations](../docs/specs/S_18_settings-location.md).
+
+Save the following as `assets/index.mjs`. The host imports the ES module and calls `register(registrar)` synchronously. A view receives `ui.ready` when it mounts. The button routes `ui.click` to its package handler by `actionId`, and `ops.ui.render` updates the mounted view. The views share a value through the same `ops.localStorage` key. Each view reads the saved value when it mounts.
+
+```js
+const key = 'display.density';
+
+function densityLabel(compact, fromSettings) {
+  const zh = compact ? '紧凑' : '舒适';
+  const en = compact ? 'Compact' : 'Comfortable';
+  return fromSettings
+    ? { zh: '设置密度：' + zh, en: 'Settings density: ' + en }
+    : { zh: '侧栏密度：' + zh, en: 'Sidebar density: ' + en };
+}
+
+function toggleButton(props) {
+  return { component: 'Button', props, events: { 'ui.click': { id: 'toggle-density' } } };
+}
+
+async function renderPreference(ops) {
+  const compact = (await ops.localStorage.get(key)) === 'compact';
+  const fromSettings = ops.page.instanceKey === 'display-density';
+  const label = densityLabel(compact, fromSettings);
+  if (fromSettings) {
+    await ops.ui.render({
+      root: {
+        component: 'Box',
+        children: [
+          { component: 'Text', props: { value: label } },
+          toggleButton({ value: { zh: '在设置切换', en: 'Toggle in settings' } }),
+        ],
+      },
+    });
+    return;
+  }
+
+  await ops.ui.render({
+    root: toggleButton({
+      value: compact ? { zh: '紧凑', en: 'Fit' } : { zh: '舒适', en: 'Wide' },
+      'aria-label': label,
+      type: 'text',
+      size: 'small',
+    }),
+  });
+}
+
+export function register(registrar) {
+  registrar.registerEventHandler('ui.ready', (_, ops) => renderPreference(ops), { viewId: 'sidebar' });
+  registrar.registerEventHandler('ui.ready', (_, ops) => renderPreference(ops), { viewId: 'density' });
+  registrar.registerEventHandler('ui.ready', (_, ops) => ops.ui.render({
+    root: { component: 'Text', props: { value: { zh: '插件入门 · 当前会话', en: 'Plugin quickstart · Current conversation' } } },
+  }), { viewId: 'conversation' });
+  registrar.registerEventHandler('ui.click', async (_, ops) => {
+    const mode = await ops.localStorage.get(key);
+    await ops.localStorage.set(key, mode === 'compact' ? 'comfortable' : 'compact');
+    await renderPreference(ops);
+  }, { actionId: 'toggle-density' });
+}
+```
+
+### 2. Build and import the ZIP
+
+Run the following from the parent of the example directory. The resulting ZIP contains `manifest.json` and `assets/` at its root. The browser loads the ES module directly.
+
+```sh
+cd webui-quickstart
+zip -r ../webui-quickstart-1.0.0.zip manifest.json assets
+```
+
+Open **Extensions → My Extensions** in the workspace. Use **Create from file** to import the ZIP. Enable the package if its switch is off.
+
+### 3. Verify the example
+
+1. Stay in the current section. The sidebar button shows **Wide**. Click it and check that its label changes to **Fit**.
+2. Open an existing conversation. **Plugin quickstart · Current conversation** appears above the composer. Return to the blank new-conversation page and the conversation view unmounts.
+3. Open **Settings → Plugin quickstart → Display**. The **Density preference** item shows **Settings density: Compact**. Click **Toggle in settings** and check that it shows **Settings density: Comfortable**.
+4. Reload and confirm that the sidebar button shows **Wide**. Reopen the item and check that it still shows **Settings density: Comfortable**.
+
+### Common installation errors
+
+Installation details may include the English validation reason. Use these phrases to find the field to check.
+
+| Validation reason | What to check |
+| --- | --- |
+| `package_type must be 'extension'`, `schemaVersion must be 1` | Use `package_type: "extension"` and the number `1` for `schemaVersion`. |
+| `package.domain must be a nonempty string` | Set `package.domain` to `webui`. |
+| `WebUI packages may contain browser modules only` | Omit `extensions` and declare the browser entry under `frontend.entry`. |
+| `Unknown WebUI frontend field` | Use only `entry` under `frontend`. |
+| `WebUI asset is missing or has an unsupported format` | Confirm that the entry exists under `assets/`, ends in `.js` or `.mjs`, and matches the exact path and case. |
+| `Unsupported WebUI contributions` | Use the number `1` for `ui.apiVersion` and an array for `ui.items`. |
+| `Invalid WebUI slot contribution`, `Invalid WebUI slot scope` | Check `type: "web.slot.contribution"`, the slot ID and its `scope`. |
+| `Invalid WebUI slot renderer`, `settings items require the webui-tree renderer` | Add `renderer: { "kind": "webui-tree" }` to views and settings items. Omit `renderer` from menus and sections. |
+| `invalid settings location` | Check the `location` of the menu, section or item. Reference a parent declared by a plugin as `package ID::declaration ID`. |
+| `zip must contain manifest.json at its root or below one or two unambiguous wrapper directories` | Use the command above and check that the package root includes `manifest.json`. |
+
+If a control is missing after installation, check that its slot is mounted. The console error `Invalid WebUI ready registration` indicates a `viewId` that does not match a view or settings item ID in the manifest.
+
+Use `application.appearance` in the slot catalog for appearance declarations. This example focuses on page interaction. Other available operations are listed in the [page host types](../../channels/web/frontend/src/features/webuiExtensionsV2/extensionSdkTypes.ts).
+
+### Add and remove instances with ops.ui.render
+
+Page plugins and backend plugins share one instance management. They differ only in how a render request reaches the frontend: the request of a backend plugin is pushed over the WebSocket, the request of a page plugin is handed to the frontend inside the browser. Content from both sides passes the same validation and enters the same instance table.
+
+The host mounts the slot before sending `ui.ready` to matching views. When switching plugin pages, the host releases the previous page before mounting the next one. A view can draw immediately on `ui.ready`. The notification reserves no space. The first frame creates the instance. Use `target` to add or remove instances in the same slot.
+
+```js
+const a = { viewId: 'inputProbe', instanceKey: 'A' };
+await ops.ui.render({ target: a, root: cardA });          // Add A for the first time
+await ops.ui.render({ target: a, root: updatedCardA });   // Update the same A; it keeps its place
+await ops.ui.render({ target: a, mode: 'clear' });        // Remove A, free its place and revoke its callbacks
+```
+
+An instance leaves with its place, as a backend instance does. When the host of a place leaves, for example on a conversation switch or when the settings page closes, the frontend removes every instance of that place. When the place is back, the frontend notifies the plugin again, and the plugin submits the instances it wants shown. A page plugin therefore keeps the instances it added itself, and submits them again when it receives `ui.ready`. When a view is no longer shown, for example after its reply left the page or the conversation changed, the `ops.page.signal` it received with `ui.ready` aborts; a plugin can use it to drop what belonged to that time the view was shown.
+
+- `viewId` has to name a view this package declared; the host derives the slot and scope from it. The plugin chooses `instanceKey`. Two views of one package may use the same `instanceKey`: their instances are independent. In the right panel, two such instances are two separate tabs, each opened by its own title from the plus list.
+- The scope of the calling view decides where an instance can be added. A view in the application scope addresses application slots. A view in a conversation addresses the conversation slots of that conversation and the application slots. A plugin never changes instances of another package or another conversation.
+- For the reply slots (`message.assistant.meta`, `conversation.turn.footer.actions`, `conversation.session.content.after`), `instanceKey` has to be the `requestId` of an assistant reply the conversation shows. For `application.settings`, it has to be a settings item key this package declared. A reply id needs no query: when a view of a reply slot receives `ui.ready`, `ops.page.instanceKey` is the id of the reply that view is shown for.
+- A request without `target` applies to the instance that received the call. `target` only names the instance a frame goes to; it does not decide how long an instance stays. `ops.page.viewId` and `ops.page.instanceKey` name that instance.
+- `visibleWhen: { key, default }` ties the instance to a client preference, the same one `Switch` uses through `preference`. With the preference off, the instance is hidden and frees its display place while the instance and its latest frame are kept. With the preference on, the latest frame shows again.
+- `clear` accepts `mode` and an optional `target` only. A request with a `root`, with a `visibleWhen`, with a `target` that has extra fields, or with a string `target` is refused, and every current frame stays as it was.
+- A new instance needs a free display place in its slot. Each application scope or conversation keeps at most 32 instances that page plugins added; the frame a view draws at the position its host gave it is not counted, whichever key the host used, hidden ones included. When no place is left, `await ops.ui.render(...)` rejects with `error.code` `SLOT_FULL` or `INSTANCE_LIMIT`. Updating or clearing an instance that exists is never limited. A record that only reports an error takes no place and makes room for a frame.
+- The frame of a view itself, sent without a `target` or with the position its host gave the view, is never limited: while a backend frame holds the place, it waits behind, and it shows when the place is free. A backend frame is shown first.
+- A place that frees brings no new `ui.ready`; the next notification comes when the position appears again.
+- When the position of the target is not shown, for example while the settings page is closed or shows another item, `render` rejects with `error.code` `TARGET_UNMOUNTED`. Keep the instance in the plugin and submit it after the view received `ui.ready`. Frames of backend plugins are not subject to this; that difference is kept.
+- An `ApplicationSurface` has to show a page published for its own package: either the assets the service published for the package, or a page published with the package in this page. The rule is the same for both kinds of plugin, and neither may show a page of another package.
+- After an instance clears itself from its own handler, the host runs no further render of that call. To clear other instances as well, clear them first and itself last.
+
+The records a plugin keeps live in the memory of the current page only, so its instances have to be added again after a reload. The host releases them when their conversation is deleted or their package is deactivated.
+
+### When page plugin changes appear
+
+The workspace loads ordinary page plugins after receiving the initial service configuration. If loading fails, users can retry just the plugins without losing the current page or draft. Render views when they receive `ui.ready`.
+
+Each launch automatically attempts at most one `application.splash`. The host selects the first WebUI declaration in ascending order of `order`, package ID and view ID, then registers its package and dependencies early. The workspace reuses those registrations and exposes the remaining views and settings only after configuration. If no WebUI splash is declared, the first enabled Gateway provider in the effective order is selected. Failure, skipping, or timeout ends the attempt. Manual previews and theme layering are unchanged.
+
+After a user installs, enables, disables, reloads, or uninstalls a plugin in My Extensions, the current window checks the published index and applies any changes on the same page. Mounted views are retained when the publication is unchanged. A WebUI plugin waiting for a dependency may finish publishing in the background after the dependency is installed. Once publication succeeds, WebSocket windows that have signaled readiness automatically read the index again on the same page. Other windows check when the user enters another workspace section or reopens the app.
+
+When the full index confirms that a plugin has been disabled or uninstalled, the browser immediately stops sending it events. If several packages leave together, the browser unregisters consumers before their dependencies. Running handlers can finish cleanup, but their old `ops` can no longer update the page or write to storage. Use `ops.page.signal` to cancel pending work. Re-enabling the plugin does not restore access for old handlers.
+
+### Page plugin local storage
+
+Page handlers use `ops.localStorage.get(key)`, `set(key, value)`, and `delete(key)` asynchronously. Every view of an active package shares its keys in the current browser, including when no Gateway is connected. An absent key returns `undefined`; a stored JSON `null` returns `null`. The last successful write wins and failures reject the Promise. Keys are nonblank strings of at most 128 UTF-8 bytes. JSON values are limited to 64 KiB and a nesting depth of 8. The host determines ownership from the active package. Gateway plugins retain their separate package and Gateway instance scope and queue commands with `ops.client.local_storage.set/delete`.
+
+Page plugins can declare menus, sections and items in `application.settings`. The host composes the catalog and mounts the owning plugin. The plugin handles control events and decides how to persist values. See [S_18 settings locations](../docs/specs/S_18_settings-location.md).

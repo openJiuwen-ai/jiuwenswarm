@@ -2,6 +2,7 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 # WorkSwarm Electron macOS Build Script
 # Usage:
+# After a version change, run python scripts/build_config.py --sync and uv lock from the repo root, then review the lockfile.
 #   Local:      NOSIGN=1 bash scripts/build-electron-exe.sh
 #   Release:    NOTARIZE=1 bash scripts/build-electron-exe.sh
 #   Test:       bash scripts/build-electron-exe.sh --test
@@ -137,9 +138,6 @@ echo ""
 
 # ── 1. Install Python dependencies ───────────────────────────────────────────
 if [ "$FRONTEND_ONLY" = false ]; then
-    echo "[1/6] Refreshing JiuwenMemory from release/0.2.3..."
-    uv lock --upgrade-package jiuwenmemory \
-      --default-index https://repo.huaweicloud.com/repository/pypi/simple
     echo "[1/6] Installing locked Python dependencies (uv sync --locked --extra dev)..."
     uv sync --locked --extra dev
 else

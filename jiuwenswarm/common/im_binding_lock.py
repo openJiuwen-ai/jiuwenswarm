@@ -8,7 +8,7 @@ import tempfile
 
 from filelock import AsyncFileLock
 
-from jiuwenswarm.common.utils import get_config_file
+from jiuwenswarm.common.paths import get_config_file
 
 
 @asynccontextmanager

@@ -5065,10 +5065,12 @@ class TopicPipeline:
             f"{SHORT_INTENT_SNAPSHOT_PREFIX}:{context_scope}:"
             f"{revision_digest}:{boundary}"
         )
-        short_store = ShortIntentStateStore(self.store)
-        if short_store.load_for_snapshot(snapshot_id) is not None:
+        short_store = await asyncio.to_thread(ShortIntentStateStore, self.store)
+        if await asyncio.to_thread(short_store.load_for_snapshot, snapshot_id) is not None:
             return ""
-        latest = short_store.load_latest_for_scope(context_scope)
+        latest = await asyncio.to_thread(
+            short_store.load_latest_for_scope, context_scope
+        )
         if latest is None:
             current = [item for _, item in natural[-20:]]
             anchor = current if len(current) >= MIN_DRIFT_SAMPLES else []
@@ -5078,7 +5080,8 @@ class TopicPipeline:
                 current_behaviors=current,
                 high_intent_behaviors=current,
             )
-            short_store.persist(
+            await asyncio.to_thread(
+                short_store.persist,
                 replace(
                     initial,
                     drift_anchor_snapshot_id=(snapshot_id if anchor else None),
@@ -5120,8 +5123,8 @@ class TopicPipeline:
                 for event_id, cluster in _source_items
             ]
         else:
-            legacy_candidate = short_store.load_legacy_anchor_for_scope(
-                context_scope
+            legacy_candidate = await asyncio.to_thread(
+                short_store.load_legacy_anchor_for_scope, context_scope
             )
             reference = []
             if legacy_candidate is not None:
@@ -5184,7 +5187,8 @@ class TopicPipeline:
                 if baseline_is_ready
                 else ()
             )
-        short_store.persist(
+        await asyncio.to_thread(
+            short_store.persist,
             replace(
                 decision,
                 drift_anchor_snapshot_id=anchor_snapshot_id,
@@ -5519,8 +5523,11 @@ class TopicPipeline:
                     "payload": abstention_receipt,
                     "created_at": float(abstention_receipt.get("decision_time", 0.0)),
                 }
-                if not self.store.record_event(abstention_event):
-                    existing = self.store.query_events(
+                if not await asyncio.to_thread(
+                    self.store.record_event, abstention_event
+                ):
+                    existing = await asyncio.to_thread(
+                        self.store.query_events,
                         event_type="rid_abstention",
                         topic_id=abstention_event["topic_id"],
                         policy_id=POLICY_ID,
@@ -6596,7 +6603,8 @@ class TopicPipeline:
         """
 
         receipts = getattr(invoke_stage, "invocation_receipts", None)
-        rows = self.store.query_events(
+        rows = await asyncio.to_thread(
+            self.store.query_events,
             event_type=RID_DECISION_EVENT_TYPE,
             slate_id=context_scope,
             policy_id=POLICY_ID,

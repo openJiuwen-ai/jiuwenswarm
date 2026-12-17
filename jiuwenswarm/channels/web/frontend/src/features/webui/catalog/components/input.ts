@@ -1,3 +1,5 @@
+import textArea from '@webui-resources/components/textarea.json';
+import type { WebUIComponentRule } from '../types.ts';
 import { bool, component, inputProps, integer, object, text, token, valueData } from './shared.ts';
 import { localizedTextRule } from './localizedText.ts';
 
@@ -12,10 +14,26 @@ export const inputRule = component('Input', {
     'ui.change': object({ value: text, isComposing: bool }, ['value', 'isComposing']),
     'ui.press_enter': valueData(text),
   },
-  validate: (p) => p.maxLength !== undefined && [p.value, p.defaultValue].some(
-    (value) => typeof value === 'string' && value.length > (p.maxLength as number),
-  ) ? 'initial text exceeds maxLength' : null,
-  validateEvent: (event, data, p) => (p.readOnly && event !== 'ui.click')
-    || (p.maxLength !== undefined && (data.value as string).length > (p.maxLength as number))
-    ? 'input value is not allowed' : null,
+  validateEvent: validateTextEvent,
 });
+
+export const textAreaRule: WebUIComponentRule = {
+  ...(textArea as WebUIComponentRule),
+  validate: (props) => {
+    const autoSize = props.autoSize;
+    if (autoSize && typeof autoSize === 'object') {
+      const { minRows, maxRows } = autoSize as { minRows?: number; maxRows?: number };
+      if (minRows !== undefined && maxRows !== undefined && minRows > maxRows) return 'minRows exceeds maxRows';
+    }
+    return null;
+  },
+  validateEvent: validateTextEvent,
+};
+
+function validateTextEvent(
+  event: string,
+  _data: Readonly<Record<string, unknown>>,
+  props: Readonly<Record<string, unknown>>,
+) {
+  return props.readOnly && event === 'ui.change' ? 'input value is not allowed' : null;
+}

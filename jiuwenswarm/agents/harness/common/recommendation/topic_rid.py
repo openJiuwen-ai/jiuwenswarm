@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import math
@@ -428,7 +429,8 @@ class ArkSpecificInterestMatcher:
             "provider_config": self._config.safe_provenance(),
             "provider_receipt": provider_receipt,
         }
-        recorded = self._store.record_event(
+        recorded = await asyncio.to_thread(
+            self._store.record_event,
             {
                 "session_id": later.session_id,
                 "slate_id": request_id,

@@ -6,6 +6,34 @@ import { systemPluginApi, type SystemPluginConflict } from '../../services/exten
 import { useSystemPluginStore } from '../../stores/systemPluginStore';
 import './SystemPluginConflictModal.css';
 
+/** No action can resolve a publishing error. Mount this instead of the application. */
+export function BuiltinConflictModal({ issues }: { issues: { zh: string; en: string }[] }) {
+  const { t, i18n } = useTranslation();
+  const locale = i18n.language.startsWith('en') ? 'en' : 'zh';
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    dialog?.showModal();
+    return () => { dialog?.close(); };
+  }, []);
+
+  return (
+    <dialog ref={dialogRef} className="system-conflict-overlay" aria-labelledby="builtin-conflict-title"
+      aria-describedby="builtin-conflict-reasons" onCancel={event => event.preventDefault()}>
+      <section className="system-conflict-dialog" data-testid="builtin-conflict-dialog">
+        <div className="system-conflict-heading">
+          <span className="system-conflict-mark" aria-hidden="true">!</span>
+          <h2 id="builtin-conflict-title">{t('connectorMarket.systemPlugin.builtinConflictTitle')}</h2>
+        </div>
+        <div id="builtin-conflict-reasons">
+          {issues.map((issue, index) => <p className="system-conflict-reason" key={index}>{issue[locale]}</p>)}
+        </div>
+        <p className="system-conflict-reason">{t('connectorMarket.systemPlugin.builtinConflictHelp')}</p>
+      </section>
+    </dialog>
+  );
+}
+
 interface Props {
   isConnected: boolean;
 }

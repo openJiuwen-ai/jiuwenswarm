@@ -1,0 +1,11 @@
+
+
+
+.web-extensions-warning {
+  position: absolute;
+  z-index: 20;
+  inset: 0 0 auto;
+  text-align: center;
+  color: var(--color-text-primary);
+  background: var(--color-surface-panel);
+}

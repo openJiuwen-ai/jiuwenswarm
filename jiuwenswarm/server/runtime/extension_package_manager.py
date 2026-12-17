@@ -29,11 +29,11 @@ import yaml
 
 from jiuwenswarm.common.filesystem_paths import extended_path
 from jiuwenswarm.common.paths import get_workspace_root_dir
-from jiuwenswarm.common.utils import (
+from jiuwenswarm.common.paths import (
     get_agent_skills_dir,
     get_agent_workspace_dir,
-    mask_sensitive,
 )
+from jiuwenswarm.common.utils import mask_sensitive
 from jiuwenswarm.server.runtime.mcp.state_store import get_mcp_record
 from jiuwenswarm.server.runtime.package_avatars import resolve_package_avatar_url
 from jiuwenswarm.server.runtime.marketplace.hub_asset_installer import (
@@ -82,6 +82,16 @@ class AgentGroupPackageError(ValueError):
         self.code = code
 
 
+class AgentGroupConnectorsPending(AgentGroupPackageError):
+    """The group definition is available, but its connectors are not ready."""
+
+    detail_key = "agentManagement.group.states.connectorsPending"
+
+    def __init__(self, pending: list[str]) -> None:
+        super().__init__(f"connector not connected: {', '.join(pending)}", "AGENT_GROUP_CONNECTORS_PENDING")
+        self.pending_connectors = pending
+
+
 _CATALOG_PREVIEWABLE_EXTS: frozenset[str] = frozenset(
     {".md", ".mdx", ".json", ".py", ".pdf"}
 )
@@ -123,8 +133,13 @@ class _HubPreviewArchive(NamedTuple):
 _HUB_PREVIEW_ARCHIVES: OrderedDict[tuple[str, str, str, bool], _HubPreviewArchive] = OrderedDict()
 
 
-def _create_package_hub_downloader(kind: HubAssetKind) -> HubPackageDownloader:
-    return HubPackageDownloader(verify=verify_package_hub_tls(kind))
+def _create_package_hub_downloader(
+    kind: HubAssetKind, *, retry_transient_errors: bool = False
+) -> HubPackageDownloader:
+    return HubPackageDownloader(
+        verify=verify_package_hub_tls(kind),
+        retry_transient_errors=retry_transient_errors,
+    )
 
 
 def reject_package_name(name: Any, kind: str) -> str:
@@ -3861,6 +3876,20 @@ def unready_connectors(names: list[str]) -> list[str]:
     return unready
 
 
+def pending_agent_group_connectors(package_dir: Path) -> list[str]:
+    """Check the group manifest and its declared members in roster order."""
+    from openjiuwen.agent_teams.experts import load_agent_group_card
+
+    root = Path(extended_path(package_dir))
+    manifest = read_package_manifest(root)
+    if manifest is None:
+        raise ValueError(f"agent_group package missing/corrupt manifest.json: {package_dir.name}")
+    names = _connector_names_from_manifest(manifest)
+    for member in load_agent_group_card(root).members:
+        names.extend(member.card.connectors)
+    return unready_connectors(list(dict.fromkeys(names)))
+
+
 def install_equipment_gated(kind: str, params: dict) -> tuple[bool, dict[str, Any]]:
     """Gate connector readiness then install. Returns ``(ok, payload)``.
 
@@ -4305,7 +4334,9 @@ async def _load_hub_preview_archive(
     version = str(detail.version or "").strip()
     if not version:
         raise ValueError(f"Hub package has no public version: {asset_id}")
-    package_downloader = downloader or _create_package_hub_downloader(hub_asset_kind)
+    package_downloader = downloader or _create_package_hub_downloader(
+        hub_asset_kind, retry_transient_errors=True
+    )
     transport = getattr(port, "transport", None)
     verified = (
         getattr(transport, "verify", True) is not False
@@ -5683,14 +5714,19 @@ def import_agent_template(params: dict) -> dict:
     )
 
 
-def import_agent_group(params: dict) -> dict:
-    """Import and install one AgentGroup definition."""
-    result = _import_package_from_path(
+def import_agent_group_definition(params: dict) -> dict:
+    """Store a local AgentGroup definition without installing it."""
+    return _import_package_from_path(
         params,
         kind=_AGENT_GROUP_KIND,
         kind_label="agent_group",
         package_type="agent_group",
     )
+
+
+def import_agent_group(params: dict) -> dict:
+    """Import and install one AgentGroup definition for legacy callers."""
+    result = import_agent_group_definition(params)
     install_agent_group(result)
     return result
 
@@ -5892,9 +5928,12 @@ def install_agent_group(params: dict) -> None:
     resolved = _resolve_agent_group_definition_dir(package_id)
     if resolved is None:
         raise ValueError(f"agent_group package not found: {package_id}")
-    package_dir, _ = resolved
+    package_dir, source = resolved
     assert_no_symlinks(package_dir)
     templates = load_agent_group_package(Path(extended_path(package_dir)))
+    pending = pending_agent_group_connectors(package_dir)
+    if pending:
+        raise AgentGroupConnectorsPending(pending)
     already_installed = is_agent_group_installed(package_id)
     _install_package(
         package_id,
@@ -5903,6 +5942,12 @@ def install_agent_group(params: dict) -> None:
         package_type="agent_group",
         is_plugin=False,
     )
+    # A deferred shelf item may be installed and uninstalled manually before the next startup.
+    if source == "builtin":
+        try:
+            mark_builtin_package_seeded(_AGENT_GROUP_KIND, package_id)
+        except OSError as exc:
+            logger.warning("Installed builtin agent_group %r but could not record its seed marker: %s", package_id, exc)
     if not already_installed:
         try:
             from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
@@ -5939,11 +5984,14 @@ def ensure_builtin_agent_groups_installed() -> list[str]:
         try:
             if _package_dir_if_present(get_local_root(_AGENT_GROUP_KIND), package_id):
                 continue
-            if not is_agent_group_installed(package_id):
+            if is_agent_group_installed(package_id):
+                mark_builtin_package_seeded(_AGENT_GROUP_KIND, package_id)
+            else:
                 install_agent_group({"id": package_id})
                 installed.append(package_id)
-            mark_builtin_package_seeded(_AGENT_GROUP_KIND, package_id)
             seeded.add(package_id)
+        except AgentGroupConnectorsPending as exc:
+            logger.info("Deferring builtin agent_group %r until connectors are ready: %s", package_id, exc)
         except Exception as exc:  # noqa: BLE001 - one bad shelf package must not block startup
             logger.warning("builtin agent_group %r not installed: %s", package_id, exc)
             continue

@@ -141,8 +141,8 @@ def test_catalog_finds_agent_and_team_references(monkeypatch, tmp_path):
     selection = {"type": "model_group", "id": "mgp_a"}
     config["agents"] = [{"id": "agent-a", "model_selection": selection}]
     config["team"] = {"name": "team-a", "binding": {"model_selection": selection}}
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_agent_sessions_dir", lambda: tmp_path / "sessions")
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_cron_jobs_path", lambda: tmp_path / "cron.json")
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_agent_sessions_dir", lambda: tmp_path / "sessions")
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_cron_jobs_path", lambda: tmp_path / "cron.json")
 
     refs = ModelCatalog(config).find_references(ModelSelection(**selection))
 

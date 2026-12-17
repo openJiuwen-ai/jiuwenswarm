@@ -34,13 +34,15 @@ from jiuwenswarm.dotenv_early import parse_dotenv_early
 parse_dotenv_early("jiuwenswarm-start")
 
 # --- Now safe to import jiuwenswarm modules ---
-from jiuwenswarm.common.utils import (
+from jiuwenswarm.common.paths import (
     get_env_file,
     get_root_dir,
     get_user_workspace_dir,
+    migrate_profile_data_root_layout,
+)
+from jiuwenswarm.common.utils import (
     is_package_installation,
     is_windows_installer_restore,
-    migrate_profile_data_root_layout,
 )
 from jiuwenswarm.common.process_supervision import application_shutdown, terminate_service_tree
 from jiuwenswarm.common.process_identity import ProcessIdentity, read_process_identity
@@ -814,6 +816,8 @@ def _is_python_service(name: str, cmd: list[str]) -> bool:
 # This must outlast ``process_supervision._TERMINATE_GRACE`` (12s), which the
 # ``jiuwenswarm.app`` supervisor spends waiting for its own children.
 _GRACEFUL_STOP_SECONDS = 15.0
+# Allow Windows Workers to finish already-admitted local memory requests.
+_WINDOWS_WORKER_SHUTDOWN_TIMEOUT = 135.0
 _TERMINATE_WAIT_SECONDS = 8.0
 
 
@@ -891,6 +895,8 @@ def _shutdown_services(processes: dict[str, subprocess.Popen[bytes]],
         logging.error("[start_services] Cannot retire Worker while Front cleanup is incomplete: %s", exc)
         return False
     if any(name == "app" for name, _, _ in commands):
+        if os.name == "nt":
+            return shutdown_application_worker(workspace=workspace, timeout=_WINDOWS_WORKER_SHUTDOWN_TIMEOUT)
         return shutdown_application_worker(workspace=workspace)
     return True
 
@@ -1126,6 +1132,9 @@ def _run(mode: str) -> int:
     if not commands:
         logging.info(f"[start_services] no commands to run for mode: {mode}")
         return 2
+    from jiuwenswarm.extensions_v2.installation import prepare_for_launch
+
+    prepare_for_launch()
     return _run_processes(commands, cmd.config.ports)
 
 
@@ -1285,6 +1294,14 @@ def _start_named_instance(name: str, mode: str) -> int:
             logging.info(f"[start_services] ERROR: No commands for mode: {mode}")
             return 2
 
+        from jiuwenswarm.common.paths import reset_path_caches
+        from jiuwenswarm.dotenv_early import load_dotenv_runtime
+        from jiuwenswarm.extensions_v2.installation import prepare_for_launch
+
+        # A named instance has its own install ledger and environment.
+        load_dotenv_runtime(dotenv_path, override=True)
+        reset_path_caches()
+        prepare_for_launch()
         return _run_instance_with_pid(commands, config)
     finally:
         lock.release()

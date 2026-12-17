@@ -66,7 +66,9 @@ from jiuwenswarm.agents.harness.code.prompt.plan_approval import PLAN_MODE_EXITE
 from jiuwenswarm.agents.harness.code.rails.code_agent_mode_rail import exit_plan_result_succeeded
 from jiuwenswarm.common.log_preview import DEFAULT_PREVIEW_MAX_CHARS, preview_text
 from jiuwenswarm.common.permission_mode import read_permission_selection
-from jiuwenswarm.common.utils import get_agent_skills_dir, mask_sensitive
+from jiuwenswarm.common.paths import get_agent_skills_dir
+from jiuwenswarm.common.model_error_messages import is_rejected_model_api_key
+from jiuwenswarm.common.utils import mask_sensitive
 from jiuwenswarm.common.config import (
     coerce_config_bool,
     get_config,
@@ -1844,21 +1846,17 @@ def _resolve_channel_id(channel_id: str | None) -> str:
 def _resolve_request_language(request: Any) -> str:
     """Lead-in language for a team send, from the single turn resolver.
 
-    An existing session lock keeps the lead-in. ``with_language`` replaces
-    only that field, so the envelope set on the prepared ``UserTurn`` stays.
+    Calls ``_resolved_turn`` so the team check, ``detect`` and the fallback
+    language come from one place. An existing session lock keeps the lead-in.
+    ``with_language`` replaces only that field, so the envelope set on the
+    prepared ``UserTurn`` stays.
     """
     from jiuwenswarm.enterprise.config.preferred_language import (
-        resolve_preferred_language,
-        resolve_turn_language_state,
+        configured_preferred_language,
     )
-    from jiuwenswarm.server.runtime.agent_adapter.interface import get_session_language
+    from jiuwenswarm.server.runtime.agent_adapter.interface import _resolved_turn
 
-    stored = get_session_language(getattr(request, "session_id", None))
-    return resolve_turn_language_state(
-        request,
-        resolve_preferred_language(),
-        session_language=stored,
-    ).language
+    return _resolved_turn(request, configured_preferred_language()).language
 
 
 def _resolve_team_notice_language(request: Any | None = None) -> str:
@@ -4403,12 +4401,7 @@ async def _consume_attach_only_stream(
         generation=generation,
         attach_only=True,
     )
-    if not _has_team_stream_task(team_manager, session_id, generation=generation):
-        # The Team stream is already idle (e.g. attaching after a finished
-        # round): no round transition will ever park this execution, so align
-        # it to WAITING_FOR_INPUT now — otherwise the RUNNING execution keeps
-        # the Session busy (undeletable) until the connection drops.
-        team_manager.report_round_state(session_id, generation, running=False)
+    # Observers own no round. A missing stream can also mean the owner is still starting.
     try:
         await startup.aclose()
         while True:
@@ -4915,6 +4908,22 @@ def _bound_spec_permission_profile(spec: dict[str, Any]) -> str:
     return "default"
 
 
+def _is_unstarted_group(
+    session_id: str, metadata: dict[str, Any], selection: dict[str, Any] | None,
+) -> bool:
+    """Group creation reserves a team name before the first runtime binds its permissions."""
+    if metadata.get("type") != "group_chat" or metadata.get("round_id") != 0:
+        return False
+    if selection is None or selection["revision"] != 0:
+        return False
+    from jiuwenswarm.server.runtime.group_metadata import read_group
+
+    group = read_group(session_id)
+    if not group or group["status"] != "ready" or group["session_id"] != session_id:
+        return False
+    return all(group[key] == metadata.get(key) for key in ("team_name", "channel_id", "user_id"))
+
+
 async def resolve_team_permission_selection(
     session_id: str, manager: Any, team_name: str | None = None, *, bound_only: bool = False,
 ) -> dict[str, Any] | None:
@@ -4945,6 +4954,8 @@ async def resolve_team_permission_selection(
         from openjiuwen.core.session.checkpointer import CheckpointerFactory
 
         if not await CheckpointerFactory.get_checkpointer().session_exists(session_id):
+            if spec is None and _is_unstarted_group(session_id, metadata, selected):
+                return None if bound_only else selected
             raise RuntimeError("team_permission_checkpoint_missing")
         checkpoint = create_agent_team_session(session_id=session_id)
         await checkpoint.pre_run()
@@ -5062,7 +5073,7 @@ async def process_team_message_stream(
                     state = manager.accept_smart_permission_turn(
                         session_id, request.request_id, original_user_turn, permissions=permissions,
                     )
-                    if team_name:
+                    if team_name and selection and selection.get("bound_team_name") == team_name:
                         state.team_name = team_name
                         state.recover_checkpoints = True
                         state.context = replace(
@@ -8210,6 +8221,16 @@ async def _consume_stream_with_query(
                     )
                     continue
                 elif parsed.get("event_type") == "chat.error":
+                    error = parsed.get("error")
+                    if isinstance(error, str) and is_rejected_model_api_key(error):
+                        logger.warning(
+                            "[TeamStream] Model API key rejected (HTTP 401, SDK 181001) "
+                            "session_id=%s round_id=%s",
+                            session_id,
+                            round_id,
+                        )
+                        parsed["detail_key"] = "chat.modelApiKeyRejected"
+                        parsed["error"] = "The model provider rejected the API key."
                     await _deliver(parsed)
                     if is_leader:
                         await _deliver(

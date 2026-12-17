@@ -6,6 +6,9 @@ from shutil import copytree
 
 import pytest
 
+from openjiuwen.core.common.exception.codes import StatusCode
+from openjiuwen.core.extension import ExtensionFailure
+
 import jiuwenswarm.extensions_v2.assembly as assembly
 from jiuwenswarm.extensions_v2.webui.models import RenderNode, RenderTarget, UiRenderInput
 from tests.unit_tests.extensions_v2.core_compat import requires_rooted_startup
@@ -127,6 +130,95 @@ async def test_assembly_failure_keeps_the_server_usable(tmp_path: Path, monkeypa
 
     monkeypatch.setattr(assembly, "resolve_install_dir", fail)
     assert await assembly.install_extensions(FakeServer()) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure",
+    [
+        ExtensionFailure(
+            StatusCode.EXTENSION_PACKAGE_BUSY,
+            package_id="*",
+            reason="installation scope already has an owner",
+        ),
+        ExtensionFailure(
+            StatusCode.EXTENSION_REPORT_FAILED,
+            reason="report lock timeout",
+        ),
+        ExtensionFailure(
+            StatusCode.EXTENSION_REPORT_FAILED,
+            reason="report missing while an installation owner is alive",
+        ),
+    ],
+)
+async def test_assembly_retries_transient_startup_contention(
+    tmp_path: Path, monkeypatch, failure: ExtensionFailure,
+) -> None:
+    monkeypatch.setattr(assembly, "_ASSEMBLY", None)
+    monkeypatch.setattr(assembly, "resolve_install_report_path", lambda: tmp_path / "report.yaml")
+    monkeypatch.setattr(assembly, "resolve_install_dir", lambda: tmp_path / "store")
+    monkeypatch.setattr(assembly, "_ASSEMBLY_RETRY_DELAYS", (0, 0))
+    attempts: list[int] = []
+    original_init = assembly.ExtensionManager.init
+
+    async def fail_once(self, *args, **kwargs):
+        attempts.append(len(attempts) + 1)
+        if len(attempts) == 1:
+            raise failure
+        return await original_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(assembly.ExtensionManager, "init", fail_once)
+    instance = await assembly.install_extensions(FakeServer())
+    try:
+        assert instance is not None
+        assert len(attempts) == 2
+        assert assembly.get_extension_manager() is instance.manager
+    finally:
+        await assembly.shutdown_extensions()
+
+
+@pytest.mark.asyncio
+async def test_assembly_stops_retrying_when_contention_persists(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    monkeypatch.setattr(assembly, "_ASSEMBLY", None)
+    monkeypatch.setattr(assembly, "resolve_install_report_path", lambda: tmp_path / "report.yaml")
+    monkeypatch.setattr(assembly, "resolve_install_dir", lambda: tmp_path / "store")
+    monkeypatch.setattr(assembly, "_ASSEMBLY_RETRY_DELAYS", (0, 0))
+    attempts: list[int] = []
+
+    async def always_busy(self, *args, **kwargs):
+        attempts.append(len(attempts) + 1)
+        raise ExtensionFailure(
+            StatusCode.EXTENSION_PACKAGE_BUSY,
+            package_id="*",
+            reason="installation scope already has an owner",
+        )
+
+    monkeypatch.setattr(assembly.ExtensionManager, "init", always_busy)
+    assert await assembly.install_extensions(FakeServer()) is None
+    assert len(attempts) == len(assembly._ASSEMBLY_RETRY_DELAYS) + 1
+
+
+@pytest.mark.asyncio
+async def test_assembly_does_not_retry_deterministic_failure(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    monkeypatch.setattr(assembly, "_ASSEMBLY", None)
+    monkeypatch.setattr(assembly, "resolve_install_report_path", lambda: tmp_path / "report.yaml")
+    monkeypatch.setattr(assembly, "resolve_install_dir", lambda: tmp_path / "store")
+    attempts: list[int] = []
+
+    async def always_mismatched(self, *args, **kwargs):
+        attempts.append(len(attempts) + 1)
+        raise ExtensionFailure(
+            StatusCode.EXTENSION_REPORT_FAILED,
+            reason="report belongs to another installation directory",
+        )
+
+    monkeypatch.setattr(assembly.ExtensionManager, "init", always_mismatched)
+    assert await assembly.install_extensions(FakeServer()) is None
+    assert len(attempts) == 1
 
 
 def test_extension_host_version_matches_the_runtime_distribution(monkeypatch) -> None:

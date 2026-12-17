@@ -4,9 +4,10 @@
  * 不考虑作为通用 UI 组件复用。
  */
 
+import { useRef, useLayoutEffect } from 'react';
+import { useContentActivity } from '../../ContentActivity.tsx';
 import { Button as AntButton, type ButtonProps } from 'antd';
 import type { WebUIAdapterProps } from '../../types.ts';
-import { isWebUIInteractionFailed } from '../../../contracts/interaction.ts';
 import { buttonIcon } from './buttonIcon.tsx';
 import { useWebUIForms } from '../webuiForm/WebUIForm.tsx';
 import type { LocalizedText } from '../../../catalog/components/localizedText.ts';
@@ -28,6 +29,7 @@ const TYPE_VARIANT: Readonly<Record<NonNullable<ButtonProps['type']>, NonNullabl
 export function WebUIButton({ node, context, emit, appearance }: WebUIAdapterProps) {
   const p = node.props as Pick<
     ButtonProps,
+    | 'htmlType'
     | 'type'
     | 'color'
     | 'variant'
@@ -51,28 +53,37 @@ export function WebUIButton({ node, context, emit, appearance }: WebUIAdapterPro
   const label = useLocalizedText(p.value) ?? '';
   // antd Button 没有 ariaLabel 属性；纯图标按钮的可访问名来自 HTML aria-label。
   const ariaLabel = useLocalizedText(p['aria-label'])?.trim() || undefined;
-  const size = typeof p.size === 'string' ? (SIZE_MAP[p.size] ?? 'medium') : 'medium';
-  const disabled = p.disabled === true || !context.connected;
+  const size = p.size && SIZE_MAP[p.size];
+  const active = useContentActivity();
+  const formAction = node.formKey !== undefined && p.htmlType !== 'button';
+  const disabled = !context.connected || (formAction && !active) ? true : p.disabled;
+  const ref = useRef<HTMLButtonElement | HTMLAnchorElement>(null);
+  const formId = node.formKey ? forms?.domId(node.formKey) : undefined;
   const submit = async (data: Record<string, unknown>) => {
+    if (!node.events['ui.click']) return;
     const result = await emit('ui.click', data);
-    if (!isWebUIInteractionFailed(result) && typeof node.props.openPanel === 'string') {
+    if (result.status === 'sent' && result.receipt?.accepted === true && typeof node.props.openPanel === 'string') {
       context.openPanel?.(node.props.openPanel);
     }
   };
-  const onClick = node.events?.['ui.click'] ? async () => {
-      if (typeof p.form !== 'string') {
-        await submit({});
-        return;
-      }
-    const form = forms?.get(p.form);
-    if (!form) return;
-    try {
-      const values = await form.validateFields();
-      await submit(values);
-    } catch {
-      // AntD Form.Item presents local validation errors; no event is sent.
-    }
-  } : undefined;
+  useLayoutEffect(() => {
+    const button = ref.current;
+    if (!forms || !button || disabled || p.loading || p.htmlType !== 'submit') return;
+    forms.submitters.set(button, submit);
+    return () => {
+      forms.submitters.delete(button);
+    };
+  });
+  const onClick =
+    node.events['ui.click'] && !p.loading && p.htmlType !== 'submit'
+      ? () => {
+          if (node.formKey && p.htmlType === undefined) {
+            forms?.legacy.get(node.formKey)?.(submit);
+          } else {
+            void submit({});
+          }
+        }
+      : undefined;
   const className = [appearance?.className, context.selected ? appearance?.activeClassName : undefined].filter(Boolean).join(' ');
   const artwork = appearance?.icon ?? buttonIcon(p.icon);
   const icon = artwork && <span className={appearance?.iconClassName} aria-hidden="true">{artwork}</span>;
@@ -87,7 +98,9 @@ export function WebUIButton({ node, context, emit, appearance }: WebUIAdapterPro
   if (appearance?.unstyled) {
     return (
       <button
-        type="button"
+        ref={ref as React.Ref<HTMLButtonElement>}
+        form={formId}
+        type={p.htmlType ?? 'button'}
         className={className}
         style={appearance.style}
         disabled={disabled}
@@ -103,6 +116,9 @@ export function WebUIButton({ node, context, emit, appearance }: WebUIAdapterPro
   }
   return (
     <AntButton
+      ref={ref}
+      form={formId}
+      htmlType={p.htmlType}
       type={p.type}
       color={p.color ?? (p.variant && p.variant !== 'solid' ? 'default' : undefined)}
       variant={p.variant ?? (p.color ? TYPE_VARIANT[p.type ?? 'default'] : undefined)}
