@@ -1,5 +1,6 @@
 import asyncio
 import json
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -380,3 +381,65 @@ def test_all_missing_files_return_non_retryable_contract(tmp_path):
     assert payload["suggested_tool"] == "read_file"
     assert "does_not_exist.md" in payload["error"]
     assert pushed == []
+
+
+def test_duplicate_skip_enterprise_authorized_uses_obs_link(tmp_path):
+    """企业 + 授权会话组合：skip-link 分支顺序镜像投递路径（企业 obs 优先），
+    不因 asset_owner 缺失回退纯路径文本（检视 SF-12818-R2-001 回归）。"""
+    file_path = tmp_path / "ent_report.md"
+    file_path.write_text("ent", encoding="utf-8")
+
+    toolkit = sfu.SendFileToolkit(
+        request_id="r-skip-ent",
+        session_id="sess-skip-ent",
+        channel_id="officeclaw",
+    )
+    pushed: list[dict] = []
+
+    async def _push(message: dict) -> bool:
+        pushed.append(message)
+        return True
+
+    fake_obs = MagicMock(
+        return_value={"download_url": "https://obs.example/file", "size": 3}
+    )
+    fake_verified = MagicMock(
+        side_effect=AssertionError("verified builder must not run in enterprise branch")
+    )
+    real_snapshot = toolkit._snapshot_runtime_envelope
+
+    def _fake_snapshot():
+        import dataclasses
+
+        env = real_snapshot()
+        # 企业 + 授权组合：asset_owner 恒 None（快照层注入规则）。
+        return dataclasses.replace(
+            env, require_execution_authorization=True, asset_owner=None
+        )
+
+    with patch.object(sfu, "send_runtime_push", _push), patch(
+        "jiuwenswarm.server.runtime.session.session_history.append_history_record",
+    ), patch(
+        "jiuwenswarm.enterprise.is_enterprise", return_value=True,
+    ), patch.object(
+        toolkit, "_snapshot_runtime_envelope", _fake_snapshot,
+    ), patch.object(
+        sfu.SendFileToolkit,
+        "_consume_execution_authorization",
+        staticmethod(lambda **kwargs: (SimpleNamespace(resolved_path=file_path),)),
+    ), patch(
+        "jiuwenswarm.agents.harness.common.tools.obs_file_delivery."
+        "build_object_file_download_info",
+        fake_obs,
+    ), patch(
+        "jiuwenswarm.agents.harness.common.tools.web_file_download."
+        "build_verified_asset_download_info",
+        fake_verified,
+    ):
+        asyncio.run(toolkit.send_file(str(file_path)))
+        skipped = asyncio.run(toolkit.send_file(str(file_path)))
+
+    # 第二次（去重跳过）必须给 obs 下载链接，而不是回退纯路径文本。
+    assert "https://obs.example/file" in skipped
+    fake_obs.assert_called()
+    fake_verified.assert_not_called()

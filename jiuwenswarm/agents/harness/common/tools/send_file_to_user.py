@@ -193,10 +193,22 @@ def _format_skipped_file_links(
         name = os.path.basename(path)
         url = ""
         try:
-            if envelope.require_execution_authorization:
-                # 授权会话与投递路径同契约：链接必须基于封存资产（verified
-                # asset，sealed_path 即原始路径），不得对原始工作区路径自签
-                # 普通下载令牌；封存/构建失败走下方 except 回退原始路径文本。
+            # 分支顺序镜像投递路径 _build_files_payload：企业版优先走 obs；
+            # 非企业 + 授权会话走封存资产 verified 链路（asset_owner 仅在
+            # 非企业会注入），不得对原始工作区路径自签普通下载令牌；构建
+            # 失败走下方 except 回退原始路径文本。
+            if is_enterprise():
+                from jiuwenswarm.agents.harness.common.tools.obs_file_delivery import (
+                    build_object_file_download_info,
+                )
+
+                info = build_object_file_download_info(
+                    Path(path),
+                    envelope.session_id,
+                    envelope.user_id,
+                    metadata=envelope.metadata,
+                )
+            elif envelope.require_execution_authorization:
                 owner = envelope.asset_owner
                 if owner is None:
                     raise RuntimeError("send_file_asset_owner_missing")
@@ -215,17 +227,6 @@ def _format_skipped_file_links(
                     name,
                     envelope.session_id,
                     envelope.user_id,
-                )
-            elif is_enterprise():
-                from jiuwenswarm.agents.harness.common.tools.obs_file_delivery import (
-                    build_object_file_download_info,
-                )
-
-                info = build_object_file_download_info(
-                    Path(path),
-                    envelope.session_id,
-                    envelope.user_id,
-                    metadata=envelope.metadata,
                 )
             else:
                 # 与投递主流程同一导入视图（web_file_download re-export），
