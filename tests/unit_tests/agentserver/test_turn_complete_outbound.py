@@ -29,15 +29,18 @@ from tests.unit_tests.agentserver.test_error_terminal_outbound_guard import (
 )
 
 
-def _turn_complete(outcome: str = "completed") -> SimpleNamespace:
+def _turn_complete(outcome: str = "completed", *, notice: str | None = None) -> SimpleNamespace:
+    payload = {
+        "request_id": "req-turn",
+        "outcome": outcome,
+        "unfinished_todo_ids": [],
+        "todo_summary": {"total": 1, "completed": 1},
+    }
+    if notice:
+        payload["undelivered_notice"] = notice
     return SimpleNamespace(
         type=TURN_COMPLETE_STREAM_TYPE,
-        payload={
-            "request_id": "req-turn",
-            "outcome": outcome,
-            "unfinished_todo_ids": [],
-            "todo_summary": {"total": 1, "completed": 1},
-        },
+        payload=payload,
     )
 
 
@@ -154,3 +157,46 @@ async def test_stream_without_turn_complete_is_unchanged(monkeypatch) -> None:
 
     assert TURN_COMPLETE_STREAM_TYPE not in events
     assert "chat.final" in events
+
+
+@pytest.mark.anyio
+async def test_non_terminal_frames_do_not_flush_pending_turn_complete(monkeypatch) -> None:
+    """非终态帧不得消费暂存帧：turn.complete 仍须排在 chat.final 之后。"""
+    chunks = await _stream_events(monkeypatch, [
+        _turn_complete("completed", notice="有 1 个产物未送达。"),
+        SimpleNamespace(type="llm_reasoning", payload={"content": "先确认交付范围"}),
+        SimpleNamespace(type="llm_output", payload={"content": "正在整理中间结果"}),
+        SimpleNamespace(type="answer", payload={"output": "任务已完成。"}),
+    ], "req-turn-7")
+    events = _events_of(chunks)
+
+    assert events.count(TURN_COMPLETE_STREAM_TYPE) == 1
+    final_index = events.index("chat.final")
+    notice_index = events.index("chat.system_notice")
+    turn_index = events.index(TURN_COMPLETE_STREAM_TYPE)
+    assert events.index("chat.reasoning") < final_index
+    assert events.index("chat.delta") < final_index
+    assert final_index < notice_index < turn_index
+
+
+@pytest.mark.anyio
+async def test_goal_intermediate_demoted_frame_keeps_turn_complete_pending(monkeypatch) -> None:
+    """goal 中间轮降级成 chat.delta 的帧同样不得提前放出 turn.complete。"""
+    adapter = _adapter_ready_for_stream(monkeypatch)
+    monkeypatch.setattr(adapter, "_should_demote_goal_intermediate_final", lambda: True)
+    adapter._instance.attach_output = AsyncMock(  # pylint: disable=protected-access
+        return_value=_FakeInteractionStream([
+            _turn_complete("completed"),
+            SimpleNamespace(type="answer", payload={"output": "中间轮结论"}),
+        ])
+    )
+    adapter._instance.send_input = AsyncMock(return_value=None)  # pylint: disable=protected-access
+    chunks = await _collect_stream_events(
+        adapter, _chat_request("req-turn-8", "sess-req-turn-8"), {"query": "测试任务"},
+    )
+    events = _events_of(chunks)
+
+    assert events.count(TURN_COMPLETE_STREAM_TYPE) == 1
+    final_index = events.index("chat.final")
+    assert events[final_index + 1] == TURN_COMPLETE_STREAM_TYPE
+    assert events.index("chat.delta") < final_index

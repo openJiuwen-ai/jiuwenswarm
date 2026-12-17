@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import asyncio
-import importlib
 import json
 import os
 from pathlib import Path
@@ -15,7 +14,7 @@ import pytest
 from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY
 from openjiuwen.harness.schema.task import TodoStatus
 
-from jiuwenswarm.agents.harness.common.rails import turn_finalizer_rail
+from jiuwenswarm.agents.harness.common.rails import artifact_delivery, turn_finalizer_rail
 from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import (
     TODO_TOOL_NAMES,
     TURN_COMPLETE_STREAM_TYPE,
@@ -26,7 +25,6 @@ from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import (
     record_turn_artifacts,
     reset_turn_request,
 )
-from jiuwenswarm.agents.harness.common.tools.send_file_to_user import DirectDelivery
 
 # 适配层装配（J2）：三处装配点共用同一 rail，待办读写入口各不相同。
 from jiuwenswarm.server.runtime.agent_adapter.interface_code import (
@@ -39,7 +37,6 @@ from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
 from jiuwenswarm.server.runtime.agent_adapter.interface_flash import (
     JiuwenSwarmFlashAdapter,
 )
-from jiuwenswarm.server.runtime.skill_turbo.execution_contract import capture_delivery
 
 
 class _FakeSession:
@@ -118,7 +115,6 @@ async def test_new_question_without_todos_emits_no_todos() -> None:
     assert payload["unfinished_todo_ids"] == []
     assert payload["todo_verdicts"] == []
     assert payload["todo_summary"]["total"] == 0
-    assert payload["delivery_source"] == "none"
     assert payload["request_id"]  # 未注入时兜底生成，必填
     assert payload["timestamp"] > 0
 
@@ -247,22 +243,14 @@ async def test_interrupted_turn_emits_nothing() -> None:
 
 
 @pytest.mark.asyncio
-async def test_cancelled_turn_skips_closing_writes_and_delivery(monkeypatch) -> None:
+async def test_cancelled_turn_skips_closing_writes(monkeypatch) -> None:
     """用户停止（回合任务被 cancel）后 AFTER_INVOKE 仍触发，但不得再做收尾动作。"""
     rows = [_row("t1", TodoStatus.IN_PROGRESS)]
     rail, ctx, session, loader = _ctx(query="继续", rows=rows)
     writes: list[list[str]] = []
     rail.todo_completer = _fake_completer(writes)
-    pushes: list[list[str]] = []
-
-    async def _send(paths: list[str], **_kwargs) -> DirectDelivery:
-        pushes.append(list(paths))
-        return DirectDelivery(sent=list(paths), detail="ok")
-
-    monkeypatch.setattr(turn_finalizer_rail, "send_files_directly", _send)
     await rail.before_invoke(ctx)
     await _call_tool(rail, ctx, "write_file", {"path": "report.docx"}, {"success": True})
-    record_turn_artifacts(ctx, "write_file", ["report.docx"])
     _fake_model(monkeypatch, [], None)
 
     started = asyncio.Event()
@@ -282,7 +270,6 @@ async def test_cancelled_turn_skips_closing_writes_and_delivery(monkeypatch) -> 
     await task
 
     assert writes == []
-    assert pushes == []
     assert session.frames == []
     assert loader.calls == 1  # 收尾连待办读盘都不做
 
@@ -360,226 +347,6 @@ def test_rail_shape() -> None:
     assert "todo" in TODO_TOOL_NAMES
 
 
-# -- 系统直发（S3 契约 §5.4 / J9）-------------------------------------------------
-
-
-@pytest.fixture
-def send_state():
-    """隔离 send_file 的会话级去重表，并绑定请求级发送上下文。"""
-    module = importlib.import_module("jiuwenswarm.agents.harness.common.tools.send_file_to_user")
-    token = module.set_send_file_request_context(
-        request_id="req-turn", session_id="sess-turn", channel_id="web"
-    )
-    module._SENT_FILE_PATHS_BY_SESSION.pop("sess-turn", None)
-    module._SENT_FILE_DELIVERY_REQUESTS_BY_SESSION.pop("sess-turn", None)
-    module._SENT_CONTENT_BY_SESSION.clear()
-    module._INFLIGHT_CONTENT_BY_SESSION.clear()
-    yield module
-    module._SENT_FILE_PATHS_BY_SESSION.pop("sess-turn", None)
-    module._SENT_FILE_DELIVERY_REQUESTS_BY_SESSION.pop("sess-turn", None)
-    module._SENT_CONTENT_BY_SESSION.clear()
-    module._INFLIGHT_CONTENT_BY_SESSION.clear()
-    module.reset_send_file_request_context(token)
-
-
-async def _turn_with_artifact(tmp_path, name: str, *, mention: bool = True, body: str | None = None):
-    """登记一个产物并把本轮正文写进 ctx，返回 (path, rail, ctx, session)。"""
-    path = str(tmp_path / name)
-    Path(path).write_bytes(b"artifact")
-    rail, ctx, session, _ = _ctx(rows=[])
-    await rail.before_invoke(ctx)
-    record_turn_artifacts(ctx, "bash", [path])
-    if body is None:
-        body = f"已生成报告：{path}" if mention else "任务已完成。"
-    ctx.inputs = SimpleNamespace(response=SimpleNamespace(content=body))
-    await rail.after_model_call(ctx)
-    return path, rail, ctx, session
-
-
-def _fake_sender(monkeypatch, calls: list, *, sent: list[str] | None = None) -> None:
-    async def _send(paths: list[str], **_kwargs) -> DirectDelivery:
-        calls.append(list(paths))
-        return DirectDelivery(sent=list(paths) if sent is None else list(sent), detail="ok")
-
-    monkeypatch.setattr(turn_finalizer_rail, "send_files_directly", _send)
-
-
-@pytest.mark.asyncio
-async def test_undelivered_office_artifact_in_body_is_delivered(tmp_path, monkeypatch, send_state) -> None:
-    path, rail, ctx, session = await _turn_with_artifact(tmp_path, "年度报告.pptx")
-    calls: list[list[str]] = []
-    _fake_sender(monkeypatch, calls)
-
-    await rail.after_invoke(ctx)
-    payload = session.frames[-1][1]
-
-    assert calls == [[path]]
-    assert payload["outcome"] == "no_todos"  # 交付兜底独立于待办结果
-    assert payload["delivery_source"] == "fallback"
-    assert payload["auto_delivered_artifacts"] == [path]
-
-
-@pytest.mark.asyncio
-async def test_process_artifacts_are_not_delivered(tmp_path, monkeypatch, send_state) -> None:
-    script = tmp_path / "build_report.py"
-    script.write_text("print(1)", encoding="utf-8")
-    image = tmp_path / "page-01.png"
-    image.write_bytes(b"png")
-    rail, ctx, session, _ = _ctx(rows=[])
-    await rail.before_invoke(ctx)
-    record_turn_artifacts(ctx, "bash", [str(script), str(image)])
-    ctx.inputs = SimpleNamespace(response=SimpleNamespace(content=f"脚本 {script}，渲染图 {image}"))
-    await rail.after_model_call(ctx)
-    calls: list[list[str]] = []
-    _fake_sender(monkeypatch, calls)
-
-    await rail.after_invoke(ctx)
-    payload = session.frames[-1][1]
-
-    assert calls == []  # 构建脚本与渲染中间图即使写进正文也不补发
-    assert payload["delivery_source"] == "none"
-    assert "auto_delivered_artifacts" not in payload
-
-
-@pytest.mark.asyncio
-async def test_artifact_absent_from_body_is_not_delivered(tmp_path, monkeypatch, send_state) -> None:
-    _path, rail, ctx, session = await _turn_with_artifact(tmp_path, "报告.docx", mention=False)
-    calls: list[list[str]] = []
-    _fake_sender(monkeypatch, calls)
-
-    await rail.after_invoke(ctx)
-
-    assert calls == []
-    assert session.frames[-1][1]["delivery_source"] == "none"
-
-
-@pytest.mark.asyncio
-async def test_same_version_already_sent_is_not_delivered_again(tmp_path, monkeypatch, send_state) -> None:
-    path, rail, ctx, session = await _turn_with_artifact(tmp_path, "报告.xlsx")
-    receipt = await capture_delivery([path], "sess-turn")
-    send_state._mark_files_sent("sess-turn", [path], receipt)
-    calls: list[list[str]] = []
-    _fake_sender(monkeypatch, calls)
-
-    await rail.after_invoke(ctx)
-
-    assert calls == []
-    assert session.frames[-1][1]["delivery_source"] == "none"
-
-
-@pytest.mark.asyncio
-async def test_same_request_rewrite_is_not_delivered_again(tmp_path, monkeypatch, send_state) -> None:
-    """同请求内首推后文件被系统改写（marker/水印）：收尾不得再直发（S_30 不变量 2）。"""
-    path, rail, ctx, session = await _turn_with_artifact(tmp_path, "报告.xlsx")
-    receipt = await capture_delivery([path], "sess-turn")
-    send_state._mark_files_sent("sess-turn", [path], receipt)
-    Path(path).write_bytes(b"marker rewritten")  # 首推后系统改写：同请求内不构成改版
-    calls: list[list[str]] = []
-    _fake_sender(monkeypatch, calls)
-
-    await rail.after_invoke(ctx)
-
-    assert calls == []
-    assert session.frames[-1][1]["delivery_source"] == "none"
-
-
-@pytest.mark.asyncio
-async def test_cross_request_regenerated_artifact_is_delivered_as_new_version(
-    tmp_path, monkeypatch, send_state
-) -> None:
-    """跨请求的真实重生成（同路径新内容）：按"改版后可以重发"放行（S_30 不变量 3）。"""
-    path, rail, ctx, session = await _turn_with_artifact(tmp_path, "报告.xlsx")
-    receipt = await capture_delivery([path], "sess-turn")
-    send_state._mark_files_sent("sess-turn", [path], receipt)
-    Path(path).write_bytes(b"regenerated")  # 推送后重新生成：算未推送的新版本
-    # 模拟下一请求：换绑定请求 id，会话不变——同请求闸不再命中，按版本比对放行。
-    # pytest-asyncio 下 fixture 建的 token 不能在测试体内 reset——测试内 set shadow。
-    tokens = [
-        send_state.set_send_file_request_context(
-            request_id="req-turn-2", session_id="sess-turn", channel_id="web"
-        )
-    ]
-    calls: list[list[str]] = []
-    _fake_sender(monkeypatch, calls)
-
-    try:
-        await rail.after_invoke(ctx)
-
-        assert calls == [[path]]
-        assert session.frames[-1][1]["auto_delivered_artifacts"] == [path]
-    finally:
-        for token in reversed(tokens):
-            send_state.reset_send_file_request_context(token)
-
-
-@pytest.mark.asyncio
-async def test_contract_governed_turn_skips_direct_delivery(tmp_path, monkeypatch, send_state) -> None:
-    _path, rail, ctx, session = await _turn_with_artifact(tmp_path, "报告.pdf")
-    monkeypatch.setattr(
-        "jiuwenswarm.server.runtime.skill_turbo.execution_contract.current_turn",
-        lambda session=None: SimpleNamespace(contracts={"c1": {"policy": {}}}),
-    )
-    calls: list[list[str]] = []
-    _fake_sender(monkeypatch, calls)
-
-    await rail.after_invoke(ctx)
-
-    assert calls == []  # 交付判定以执行契约为准，不做系统直发
-    assert session.frames[-1][1]["delivery_source"] == "none"
-
-
-@pytest.mark.asyncio
-async def test_failed_or_interrupted_turn_does_not_deliver(tmp_path, monkeypatch, send_state) -> None:
-    calls: list[list[str]] = []
-    _fake_sender(monkeypatch, calls)
-
-    _, rail, ctx, session = await _turn_with_artifact(tmp_path, "报告.pptx")
-    ctx.exception = RuntimeError("retry exhausted")
-    await rail.on_model_exception(ctx)
-    await rail.after_invoke(ctx)
-    assert session.frames[-1][1]["outcome"] == "failed"
-    assert session.frames[-1][1]["delivery_source"] == "none"
-
-    _, rail, ctx, session = await _turn_with_artifact(tmp_path, "附录.pdf")
-    session.interrupted = {"reason": "ask_user"}
-    await rail.after_invoke(ctx)
-    assert session.frames == []
-    assert calls == []
-
-
-@pytest.mark.asyncio
-async def test_delivery_runs_even_when_todo_rows_unavailable(tmp_path, monkeypatch, send_state) -> None:
-    path = str(tmp_path / "报告.pptx")
-    Path(path).write_bytes(b"artifact")
-    rail, ctx, session, _ = _ctx(rows=None)
-    await rail.before_invoke(ctx)
-    record_turn_artifacts(ctx, "bash", [path])
-    ctx.inputs = SimpleNamespace(response=SimpleNamespace(content=f"已生成 {path}"))
-    await rail.after_model_call(ctx)
-    calls: list[list[str]] = []
-    _fake_sender(monkeypatch, calls)
-
-    await rail.after_invoke(ctx)
-
-    assert calls == [[path]]  # 读盘失败只是不发终态帧，已生成的文件照补
-    assert session.frames == []
-
-
-@pytest.mark.asyncio
-async def test_delivery_error_does_not_break_turn_end(tmp_path, monkeypatch, send_state) -> None:
-    _, rail, ctx, session = await _turn_with_artifact(tmp_path, "报告.pptx")
-
-    async def _boom(paths: list[str]) -> DirectDelivery:
-        raise RuntimeError("push channel down")
-
-    monkeypatch.setattr(turn_finalizer_rail, "send_files_directly", _boom)
-
-    await rail.after_invoke(ctx)
-
-    assert session.frames[-1][1]["outcome"] == "no_todos"
-    assert session.frames[-1][1]["delivery_source"] == "none"
-
-
 def test_record_turn_artifacts_keeps_latest_detection_last(tmp_path) -> None:
     first = str(tmp_path / "a.pptx")
     second = str(tmp_path / "b.docx")
@@ -624,201 +391,6 @@ def _fake_completer(calls: list[list[str]], *, error: Exception | None = None) -
 async def _call_tool(rail: TurnFinalizerRail, ctx, tool_name: str, args, result=None) -> None:
     ctx.inputs = SimpleNamespace(tool_name=tool_name, tool_args=args, tool_result=result)
     await rail.after_tool_call(ctx)
-
-
-@pytest.mark.asyncio
-async def test_model_delivery_selection_intersects_candidates(tmp_path, monkeypatch, send_state) -> None:
-    report = str(tmp_path / "终稿.pptx")
-    draft = str(tmp_path / "草稿.docx")
-    outside = str(tmp_path / "not-an-artifact.pdf")
-    Path(report).write_bytes(b"final")
-    Path(draft).write_bytes(b"draft")
-    rail, ctx, session, _ = _ctx(rows=[])
-    await rail.before_invoke(ctx)
-    record_turn_artifacts(ctx, "bash", [report, draft])
-    prompts: list[str] = []
-    _fake_model(monkeypatch, prompts, json.dumps({
-        "todo_verdicts": [],
-        "deliver": [{"path": report, "reason": "用户要的终稿"}, {"path": outside, "reason": "越界"}],
-    }))
-    sent: list[list[str]] = []
-    _fake_sender(monkeypatch, sent)
-
-    await rail.after_invoke(ctx)
-    payload = session.frames[-1][1]
-
-    assert sent == [[report]]  # 只发候选集内的路径，越界路径丢弃
-    assert payload["delivery_source"] == "model"
-    assert payload["auto_delivered_artifacts"] == [report]
-    assert len(prompts) == 1  # 同回合只调用一次
-    prompt = json.loads(prompts[0])
-    assert [item["path"] for item in prompt["candidates"]] == [report, draft]
-    assert prompt["candidates"][0]["type"] == ".pptx"
-    assert prompt["candidates"][0]["order"] == 0
-
-
-@pytest.mark.asyncio
-async def test_model_empty_delivery_list_is_authoritative(tmp_path, monkeypatch, send_state) -> None:
-    path, rail, ctx, session = await _turn_with_artifact(tmp_path, "中间稿.docx")  # 正文提到：兜底会发
-    prompts: list[str] = []
-    _fake_model(monkeypatch, prompts, json.dumps({"todo_verdicts": [], "deliver": []}))
-    sent: list[list[str]] = []
-    _fake_sender(monkeypatch, sent)
-
-    await rail.after_invoke(ctx)
-
-    assert sent == []  # 模型给出的空清单是结论，不再兜底
-    assert session.frames[-1][1]["delivery_source"] == "none"
-
-
-@pytest.mark.asyncio
-async def test_punctuation_body_with_empty_check_delivers_typed_artifact(
-    tmp_path, monkeypatch, send_state
-) -> None:
-    path, rail, ctx, session = await _turn_with_artifact(
-        tmp_path, "随机姓名_20个.xlsx", body=":\n"
-    )
-    ctx.inputs.query = "做一个表格，内容是20个随机名字"
-    prompts: list[str] = []
-    _fake_model(monkeypatch, prompts, json.dumps({"todo_verdicts": [], "deliver": []}))
-    sent: list[list[str]] = []
-    _fake_sender(monkeypatch, sent)
-
-    await rail.after_invoke(ctx)
-
-    # 正文只有冒号时核对模型的空清单不可信，按用户请求类型兜底补发
-    assert sent == [[path]]
-    assert session.frames[-1][1]["delivery_source"] == "fallback"
-
-
-@pytest.mark.asyncio
-async def test_punctuation_body_with_check_failure_delivers_typed_artifact(
-    tmp_path, monkeypatch, send_state
-) -> None:
-    path, rail, ctx, session = await _turn_with_artifact(
-        tmp_path, "随机姓名_20个.xlsx", body=":\n"
-    )
-    ctx.inputs.query = "做一个表格，内容是20个随机名字"
-    _fake_model(monkeypatch, [], None, error=RuntimeError("timeout"))
-    sent: list[list[str]] = []
-    _fake_sender(monkeypatch, sent)
-
-    await rail.after_invoke(ctx)
-
-    assert sent == [[path]]
-    assert session.frames[-1][1]["delivery_source"] == "fallback"
-
-
-@pytest.mark.asyncio
-async def test_punctuation_body_without_type_keyword_does_not_deliver(
-    tmp_path, monkeypatch, send_state
-) -> None:
-    _, rail, ctx, session = await _turn_with_artifact(
-        tmp_path, "随机姓名_20个.xlsx", body=":\n"
-    )
-    ctx.inputs.query = "帮我看看这个"
-    _fake_model(monkeypatch, [], json.dumps({"todo_verdicts": [], "deliver": []}))
-    sent: list[list[str]] = []
-    _fake_sender(monkeypatch, sent)
-
-    await rail.after_invoke(ctx)
-
-    assert sent == []
-    assert session.frames[-1][1]["delivery_source"] == "none"
-
-
-@pytest.mark.asyncio
-async def test_punctuation_body_with_keyword_inside_other_word_does_not_deliver(
-    tmp_path, monkeypatch, send_state
-) -> None:
-    _, rail, ctx, session = await _turn_with_artifact(
-        tmp_path, "账号安全说明.docx", body=":\n"
-    )
-    ctx.inputs.query = "帮我看看 password 是不是泄露了"
-    _fake_model(monkeypatch, [], json.dumps({"todo_verdicts": [], "deliver": []}))
-    sent: list[list[str]] = []
-    _fake_sender(monkeypatch, sent)
-
-    await rail.after_invoke(ctx)
-
-    # password 不是 word 类型请求，不能按词内子串误命中兜底直发
-    assert sent == []
-    assert session.frames[-1][1]["delivery_source"] == "none"
-
-
-@pytest.mark.asyncio
-async def test_punctuation_body_with_english_type_keyword_delivers(
-    tmp_path, monkeypatch, send_state
-) -> None:
-    path, rail, ctx, session = await _turn_with_artifact(
-        tmp_path, "年度报告.docx", body=":\n"
-    )
-    ctx.inputs.query = "Please generate a Word document for the annual report"
-    _fake_model(monkeypatch, [], json.dumps({"todo_verdicts": [], "deliver": []}))
-    sent: list[list[str]] = []
-    _fake_sender(monkeypatch, sent)
-
-    await rail.after_invoke(ctx)
-
-    assert sent == [[path]]
-    assert session.frames[-1][1]["delivery_source"] == "fallback"
-
-
-@pytest.mark.asyncio
-async def test_punctuation_body_with_pptx_extension_in_request_delivers(
-    tmp_path, monkeypatch, send_state
-) -> None:
-    path, rail, ctx, session = await _turn_with_artifact(
-        tmp_path, "report.pptx", body=":\n"
-    )
-    ctx.inputs.query = "导出 report.pptx"
-    _fake_model(monkeypatch, [], json.dumps({"todo_verdicts": [], "deliver": []}))
-    sent: list[list[str]] = []
-    _fake_sender(monkeypatch, sent)
-
-    await rail.after_invoke(ctx)
-
-    # 词边界匹配后 "ppt" 不再命中 "pptx"，需由 "pptx" 关键词覆盖扩展名写法
-    assert sent == [[path]]
-    assert session.frames[-1][1]["delivery_source"] == "fallback"
-
-
-@pytest.mark.asyncio
-async def test_punctuation_body_with_ambiguous_artifacts_does_not_deliver(
-    tmp_path, monkeypatch, send_state
-) -> None:
-    _, rail, ctx, session = await _turn_with_artifact(
-        tmp_path, "随机姓名_20个.xlsx", body=":\n"
-    )
-    second = str(tmp_path / "随机姓名_20个_备份.xlsx")
-    Path(second).write_bytes(b"artifact-backup")  # 两个不同内容的同类型产物，才构成歧义
-    record_turn_artifacts(ctx, "bash", [second])
-    ctx.inputs.query = "做一个表格，内容是20个随机名字"
-    _fake_model(monkeypatch, [], json.dumps({"todo_verdicts": [], "deliver": []}))
-    sent: list[list[str]] = []
-    _fake_sender(monkeypatch, sent)
-
-    await rail.after_invoke(ctx)
-
-    # 同类型产物多于一个时保守放弃，避免把中间版本一并发出
-    assert sent == []
-    assert session.frames[-1][1]["delivery_source"] == "none"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("reply, error", [("不是 JSON", None), (None, RuntimeError("timeout"))])
-async def test_model_failure_falls_back_to_conservative_delivery(
-    tmp_path, monkeypatch, send_state, reply, error
-) -> None:
-    path, rail, ctx, session = await _turn_with_artifact(tmp_path, "报告.pdf")
-    _fake_model(monkeypatch, [], reply, error=error)
-    sent: list[list[str]] = []
-    _fake_sender(monkeypatch, sent)
-
-    await rail.after_invoke(ctx)
-
-    assert sent == [[path]]
-    assert session.frames[-1][1]["delivery_source"] == "fallback"
 
 
 @pytest.mark.asyncio
@@ -1124,16 +696,39 @@ def test_parse_closing_check_drops_invalid_entries() -> None:
             {"todo_id": "t2", "verdict": "bogus"},  # 非法枚举
             "junk",
         ],
-        "deliver": [{"path": "a.docx", "reason": "final"}, {"reason": "no path"}, "junk"],
+        # 待办判定不再消费交付字段：混入的 deliver 被忽略。
+        "deliver": [{"path": "a.docx", "reason": "final"}],
     })
 
     check = turn_finalizer_rail.parse_closing_check(raw, ["t1", "t2"])
 
     assert check is not None
     assert check.verdicts == {"t1": ("completed", "ok")}
-    assert check.deliver == [("a.docx", "final")]
+    assert not hasattr(check, "deliver")
     assert turn_finalizer_rail.parse_closing_check("not json", ["t1"]) is None
     assert turn_finalizer_rail.parse_closing_check('{"foo": 1}', ["t1"]) is None
+    assert turn_finalizer_rail.parse_closing_check('{"deliver": []}', ["t1"]) is None
+
+
+def test_parse_delivery_check_keeps_only_candidates() -> None:
+    parse = artifact_delivery.parse_delivery_check
+    raw = json.dumps({
+        "deliver": ["a.pptx", {"path": "outside.pdf"}, " "],
+        "skip_reason": "Draft",
+        "missing": ["a.pptx"],
+    })
+
+    check = parse(raw, ["a.pptx", "b.docx"])
+
+    assert check == artifact_delivery.DeliveryCheck(
+        deliver=["a.pptx"], skip_reason="draft", missing=["a.pptx"]
+    )
+    assert check.exempt
+    assert check.wanted(["a.pptx", "b.docx"]) == ["a.pptx"]
+    plain = parse('{"deliver": ["b.docx"], "missing": []}', ["a.pptx", "b.docx"])
+    assert plain is not None and not plain.exempt
+    assert parse('{"deliver": "a.pptx"}', ["a.pptx"]) is None
+    assert parse("not json", ["a.pptx"]) is None
 
 
 # ── J2：deep / code 适配层装配 ──────────────────────────────────────────────
@@ -1385,22 +980,23 @@ async def test_failure_mark_set_in_model_layer_ends_the_invoke_layer_turn() -> N
 
 
 @pytest.mark.asyncio
-async def test_artifacts_registered_in_tool_layer_reach_turn_end(tmp_path, monkeypatch, send_state) -> None:
+async def test_artifacts_registered_in_tool_layer_reach_closing_check(tmp_path, monkeypatch) -> None:
+    """工具层登记的产物经回合级 extra 进入外层收尾：作为证据直接判定待办完成。"""
     path = str(tmp_path / "报告.docx")
     Path(path).write_bytes(b"report")
-    rail, outer, session, _ = _ctx(rows=[])
+    rail, outer, session, _ = _ctx(rows=[_row("t1", TodoStatus.IN_PROGRESS)])
     await rail.before_invoke(outer)
+    await _touch(rail, _inner_ctx(session), {"action": "modify", "todos": [{"id": "t1", "status": "in_progress"}]})
     record_turn_artifacts(_inner_ctx(session), "bash", [path])
-    _fake_model(monkeypatch, [], json.dumps({
-        "todo_verdicts": [], "deliver": [{"path": path, "reason": "最终成果"}],
-    }))
-    sent: list[list[str]] = []
-    _fake_sender(monkeypatch, sent)
+    calls: list[str] = []
+    _fake_model(monkeypatch, calls, json.dumps({"todo_verdicts": []}))
 
     await rail.after_invoke(outer)
 
-    assert sent == [[path]]
-    assert session.frames[-1][1]["auto_delivered_artifacts"] == [path]
+    # 证据判定未命中时进入模型核对：工具层登记的产物出现在核对输入里。
+    assert len(calls) == 1
+    assert [item["path"] for item in json.loads(calls[0])["artifacts"]] == [path]
+
 
 
 @pytest.mark.asyncio
@@ -1576,29 +1172,4 @@ def test_process_artifact_rules_exclude_runtime_files_only() -> None:
     assert not is_process("D:/ws/用户名单.json")
     assert not is_process("D:/ws/报告.pptx")
     assert not is_process("D:/ws/指标.csv")
-
-
-@pytest.mark.asyncio
-async def test_delivery_candidates_skip_process_artifacts(tmp_path) -> None:
-    from jiuwenswarm.agents.harness.common.tools import send_file_to_user
-
-    report = tmp_path / "报告.pptx"
-    report.write_bytes(b"ppt")
-    user_data = tmp_path / "用户名单.json"
-    user_data.write_bytes(b'{"k": 1}')
-    snapshot = tmp_path / "报告.pptx.copy.json"
-    snapshot.write_bytes(b"{}")
-    progress = tmp_path / "native_progress.json"
-    progress.write_bytes(b"{}")
-
-    turn_finalizer_rail._INVOKE_EXTRAS.pop("sess-turn", None)
-    send_file_to_user._SENT_FILE_PATHS_BY_SESSION.pop("default", None)
-    _, ctx, _, _ = _ctx(rows=[])
-    record_turn_artifacts(
-        ctx, "write_file", [str(report), str(user_data), str(snapshot), str(progress)]
-    )
-
-    candidates = await TurnFinalizerRail._delivery_candidates(ctx)
-
-    assert candidates == [str(report), str(user_data)]
 

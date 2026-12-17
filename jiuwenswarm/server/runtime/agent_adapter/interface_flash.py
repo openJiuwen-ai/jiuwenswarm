@@ -1031,12 +1031,15 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
 
     @staticmethod
     def _build_flash_artifact_post_process_rail():
-        """复用独立产物后处理组件；Flash 不注入 Code 署名或任务生命周期。"""
-        from jiuwenswarm.agents.harness.code.rails.coding_artifact_post_process_rail import (
-            CodingArtifactPostProcessRail,
+        """Flash 的产物 rail：检测与后处理同公共父类，署名关闭，另带交付守卫。
+
+        交付守卫负责漏发：提醒模型自己补发，系统不代发，仍未送达的在回合末提示用户。
+        """
+        from jiuwenswarm.agents.harness.flash.rails.flash_artifact_delivery_rail import (
+            FlashArtifactDeliveryRail,
         )
 
-        return CodingArtifactPostProcessRail(coauthor_header_enabled=False)
+        return FlashArtifactDeliveryRail()
 
     def _build_turn_finalizer_rail(self) -> TurnFinalizerRail:
         """回合收尾 rail；待办读盘复用 FlashTodoRail 的 todo 引擎（磁盘权威）。
