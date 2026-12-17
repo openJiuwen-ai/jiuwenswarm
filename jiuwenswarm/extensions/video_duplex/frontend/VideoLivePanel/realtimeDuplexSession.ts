@@ -303,11 +303,11 @@ export class RealtimeDuplexSession {
     this.microphone = microphone;
     this.emitDiagnostic('realtime_microphone_ready', {});
     this.captureContext = new AudioContext({ sampleRate: INPUT_RATE });
-    await this.captureContext.audioWorklet.addModule(new URL('./duplex-capture.js', import.meta.url));
+    await this.captureContext.audioWorklet.addModule(new URL('/worklets/pcm-capture.js', import.meta.url));
     if (lifecycle !== this.lifecycle) return;
     const source = this.captureContext.createMediaStreamSource(this.microphone);
     this.detachMeters.push(attachDuplexAudioMeter('input', this.captureContext, source));
-    this.captureNode = new AudioWorkletNode(this.captureContext, 'jiuwen-duplex-capture', this.protocol.policy.capture.workletOptions);
+    this.captureNode = new AudioWorkletNode(this.captureContext, 'jiuwen-pcm-capture', this.protocol.policy.capture.workletOptions);
     this.captureNode.port.onmessage = ({ data }) => {
       const input = new Int16Array(data);
       if (this.microphoneMuted) input.fill(0);

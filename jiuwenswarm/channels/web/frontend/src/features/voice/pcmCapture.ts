@@ -24,12 +24,10 @@ export class BrowserPcmCapture implements PcmCapture {
     try {
       const context = new AudioContext({ sampleRate: 16_000 });
       this.context = context;
-      await context.audioWorklet.addModule(
-        new URL('../../../../../../extensions/video_duplex/frontend/VideoLivePanel/duplex-capture.js', import.meta.url),
-      );
+      await context.audioWorklet.addModule(new URL('/worklets/pcm-capture.js', import.meta.url));
       if (this.stopped) return;
       this.source = context.createMediaStreamSource(this.stream);
-      this.capture = new AudioWorkletNode(context, 'jiuwen-duplex-capture');
+      this.capture = new AudioWorkletNode(context, 'jiuwen-pcm-capture');
       this.capture.port.onmessage = ({ data }) => {
         if (!this.stopped) this.onPcm(resamplePcm16(new Int16Array(data), context.sampleRate, 16_000));
       };
