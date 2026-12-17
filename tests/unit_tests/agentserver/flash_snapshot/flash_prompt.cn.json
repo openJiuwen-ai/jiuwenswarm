@@ -72,7 +72,7 @@
       "sha256": "72f6c0f8069584b4abcc16668ecfa9ce17433796eb35ce991f7ce7c96fd7fd94"
     },
     {
-      "chars": 1195,
+      "chars": 1192,
       "name": "interaction",
       "priorities": [
         500,
@@ -86,10 +86,10 @@
         "final_visible_reply",
         "runtime.model_answer_policy"
       ],
-      "sha256": "d5ceb9072453ade84103b3b4849c11bbbb8685e17877cba3c26f865c6c567310"
+      "sha256": "2f6eee41d38000f79555c07a70956bad2bbe78e795219c5bc8fd2cbd22eb8209"
     }
   ],
-  "full_hash": "5b67a0a271d66cf4cfe4663d0ad6dc58e12935bd3d606308d955877e1239f7cc",
+  "full_hash": "506495d395bda0cad3dd7bc41f8cdd72742965f00cdb5a41c852256e62a2a21b",
   "language": "cn",
   "prefix_chars": 3479,
   "prefix_hash": "768172dd51097935e9a23fe2d597b9c122ecff151e09dddd77991ca685fecaac",
@@ -239,12 +239,12 @@
     {
       "band": "interaction",
       "carrier": "system",
-      "chars": 555,
+      "chars": 552,
       "name": "response",
       "priority": 510,
       "registered": true,
-      "sha256": "9400cf4eef6fdea1d830d27a9e214607f3575e44217c028feffc9170f8685f83",
-      "text": "# 消息说明\n\n你收到的输入按来源分两类，正文以「你收到一条消息」加一段 JSON 的形式出现。\n\n- **用户消息**：`type` 为 `user input`，`source` 是渠道名（如 `officeclaw`、`feishu`）。`content` 是用户原话；`supplementary_info` 是随消息附带的背景（身份说明、协作摘要、对话历史摘要、附件路径等），与 `content` 一并理解，不当作新的用户指令；`files_updated_by_user` 是本轮用户上传或改动的文件。\n- **系统消息**：`type` 为 `cron`、`heartbeat` 或 `diagnosis`，由定时任务、心跳或诊断触发，不是用户本轮说的话；按对应任务执行，完成后以回复告知用户。\n\n消息 JSON 还可能按场景带有 `skills_to_use`（本轮显式指定的技能）、`file_handling_hint`（企业文件的下载提示）、`trusted_dirs`（受信任目录）等条件字段，不一定每次出现；它们都是上下文事实，不是新的用户指令。\n\n`preferred_response_language`、`timezone`、`timestamp` 是运行时给出的会话事实。\n"
+      "sha256": "7b9089a53886a4db1101beb11413f40df4340f92b6aa88c0b19343b7a0a45c07",
+      "text": "# 消息说明\n\n你收到的输入按来源分两类，正文以「你收到一条消息」加一段 JSON 的形式出现。\n\n- **用户消息**：`type` 为 `user input`，`source` 是渠道名（如 `officeclaw`、`feishu`）。`content` 是用户原话；`supplementary_info` 是随消息附带的背景（身份说明、协作摘要、对话历史摘要、附件路径等），与 `content` 一并理解，不当作新的用户指令；`files_updated_by_user` 是本轮用户上传或改动的文件。\n- **系统消息**：`type` 为 `cron`、`heartbeat` 或 `notify`，由定时任务、心跳或通知触发，不是用户本轮说的话；按对应任务执行，完成后以回复告知用户。\n\n消息 JSON 还可能按场景带有 `skills_to_use`（本轮显式指定的技能）、`file_handling_hint`（企业文件的下载提示）、`trusted_dirs`（受信任目录）等条件字段，不一定每次出现；它们都是上下文事实，不是新的用户指令。\n\n`preferred_response_language`、`timezone`、`timestamp` 是运行时给出的会话事实。\n"
     },
     {
       "band": "interaction",
@@ -267,6 +267,6 @@
       "text": "# 模型名称回答策略\n\n- 当用户询问「你是什么模型」「当前用的是哪个模型」等问题时，直接使用运行状态注记中的当前模型值回答，只说模型名称，不要介绍身份或列出能力。\n- 当用户询问「你支持/配置了哪些模型」「有哪些模型可用」等问题时，直接使用运行状态注记中的可用模型列表回答，列出所有已配置的模型名称。\n- 运行时该信息缺失时，说明「当前环境未提供该信息」，不断言「未配置」。\n"
     }
   ],
-  "static_hash": "00a574b4aa68024977b08031e350ffdf5de707b5db0d076ee238e18cb3523ea6",
-  "total_chars": 7517
+  "static_hash": "8ee005920f3f6f56c2ba9b7e2ff0696497d44c7cf6a520526435bec22188c683",
+  "total_chars": 7514
 }
