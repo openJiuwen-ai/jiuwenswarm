@@ -11,6 +11,7 @@ from jiuwenswarm.clouddoc.providers.base import (
     DocCapabilities,
     DocComment,
     DocSnapshot,
+    DocSummary,
     EditResult,
     ProviderError,
 )
@@ -183,6 +184,56 @@ async def test_provider_error_becomes_structured_failure(fake):
     assert out["ok"] is False and "not_found" in out["detail"]
 
 
+def test_tool_cards_match_the_settled_contract(fake):
+    tools = CloudDocToolkit(fake).get_tools()
+    by_name = {t.card.name: t for t in tools}
+
+    # The allowlist and denylist **cover all tools exactly** -- no third category.
+    # Resolving went away because closing a comment is the commenter's acceptance, not
+    # the agent's to give; the single-edit tool went away because the batch tool does
+    # the same job atomically with one confirmation. PR2a adds the two workmode tools
+    # (deny-listed: conventions cannot rewrite conventions), and D15 adds the region
+    # write (deny-listed too: the unattended path's bound is the range a comment
+    # anchored, and whether a spreadsheet comment yields a region is still open):
+    # 8 document-operation tools + 2 workmode tools, and the lifecycle increment adds
+    # share and trash (deny-listed: a comment must not hand out access or make a
+    # document disappear): 12. Then add_page makes 13 -- deny-listed for a reason
+    # of its own: a comment authorizes the passage it marks, and a page that does not
+    # exist yet is outside every passage. It exists because its absence was reaching
+    # the platform anyway: unable to create a worksheet, the model made one with the
+    # platform's CLI through a shell and filled it with no receipt (2026-09-10).
+    assert set(by_name) == UNATTENDED_ALLOWLIST | UNATTENDED_DENYLIST
+    assert len(tools) == 13
+
+    # Writing tools must run serially: concurrent writes to one document shift each
+    # other's indices
+    for name in ("clouddoc_batch_edit", "clouddoc_write_region",
+                 "clouddoc_apply_for_comment", "clouddoc_reply_comment"):
+        assert by_name[name].card.parallel_safe is False, name
+
+    # Reading tools may run in parallel
+    for name in ("clouddoc_read", "clouddoc_list_comments"):
+        assert by_name[name].card.parallel_safe is True, name
+
+    # The parameter name is the safety contract: authorization compares by name.
+    # clouddoc_list_documents is the one tool that names no document -- it is how the
+    # chat path finds out which documents exist, so it cannot take one as input.
+    # clouddoc_create_document names no document either: it brings one into existence.
+    for name in (UNATTENDED_ALLOWLIST | UNATTENDED_DENYLIST) - {
+        "clouddoc_list_documents",
+        "clouddoc_create_document",
+        # Deployment-level tools: workmode is per-deployment style, no document param.
+        "clouddoc_workmode_get",
+        "clouddoc_workmode_edit",
+    }:
+        props = by_name[name].card.input_params["properties"]
+        assert "doc_id" in props, f"{name} 必须以 doc_id 为参数名，不能是 doc"
+
+    # The timeout must be set explicitly and stay far below the turn timeout
+    for t in tools:
+        assert t.card.properties["resilience"]["timeout_s"] == 60
+
+
 def test_allowlist_and_denylist_are_disjoint_and_literal():
     """The allowlist has to be a literal list.
 
@@ -326,6 +377,29 @@ async def test_batch_edit_allows_an_incidental_asterisk():
 
 
 @pytest.mark.asyncio
+async def test_preserving_markup_the_document_already_has_is_allowed():
+    """The test is on what the edit **adds**, not on what the text contains.
+
+    An absolute test refused any rewrite that merely carried existing markers along --
+    and the live test document holds ``**Agent Identity and Workspace**``, so rewriting
+    that sentence was impossible until this was narrowed to an increase.
+    """
+    prov = _BatchProvider(body="1. **Agent Identity**: 每个 agent 都有独立身份。")
+    out = await _kit(prov).batch_edit(doc_id=DOCID, edits=[{
+        "old_string": "每个 agent 都有独立身份。",
+        "new_string": "每个 agent 都有自己的身份与工作区。",
+    }])
+    assert out["ok"], out
+
+    # carrying the markers through a rewrite of the whole line is fine too
+    out = await _kit(prov).batch_edit(doc_id=DOCID, edits=[{
+        "old_string": "1. **Agent Identity**: 每个 agent 都有独立身份。",
+        "new_string": "1. **Agent Identity**: 每个 agent 拥有独立身份。",
+    }])
+    assert out["ok"], out
+
+
+@pytest.mark.asyncio
 async def test_batch_edit_writes_into_an_empty_document():
     """A first draft has nothing to anchor to; without this the whole chain stops at the
     step where the document is still empty.
@@ -439,6 +513,149 @@ async def test_replying_to_a_resolved_comment_is_refused():
     assert "重新打开" in out["detail"]
 
 
+def test_no_dangling_workmode_references_remain():
+    """Configurable work conventions were moved out of this change, onto agent-core's
+    WorkspaceNode mechanism shared with team mode.
+
+    What happened: one string replacement during the removal **missed silently**, leaving
+    a dangling reference to ``self._read_clouddoc_workmode``. It is evaluated while the
+    tool set is being built, so **every agent session** -- not just clouddoc, the code
+    adapter too -- failed on an AttributeError. Another defect happened to mask that
+    exception as "cannot access local variable", and the real cause stayed unknowable for
+    two full rounds.
+    """
+    # PR2a inverted this guard's duty: workmode **landed** (D4), so the danger is no
+    # longer a dangling reference to a removed feature but an incomplete wiring of a
+    # present one. The original incident (a silent missed replacement producing an
+    # AttributeError at tool-build time in every session) is still what we guard:
+    # every workmode symbol referenced must resolve.
+    from jiuwenswarm.clouddoc.tools.toolkit import (
+        UNATTENDED_ALLOWLIST,
+        UNATTENDED_DENYLIST,
+    )
+    from jiuwenswarm.clouddoc.tools.toolkit import (
+        CloudDocToolkit as _Kit,
+    )
+
+    assert {"clouddoc_workmode_get", "clouddoc_workmode_edit"} <= UNATTENDED_DENYLIST
+    assert not any("workmode" in n for n in UNATTENDED_ALLOWLIST)
+    assert callable(_Kit.workmode_get)
+    assert callable(_Kit.workmode_edit)
+
+    from jiuwenswarm.clouddoc.workmode import (  # noqa: F401
+        edit_workmode,
+        load_workmode,
+        resolve_workmode_path,
+    )
+
+
+@pytest.mark.asyncio
+async def test_chat_can_find_out_which_documents_it_watches(fake):
+    """Without this the chat path is stuck: it has no doc_id and no way to get one.
+
+    Observed on the first live chat run -- asked to write into "the shared doc", the
+    agent stopped and asked the user to paste a link, while the Docs panel was already
+    listing that document.
+    """
+    fake.accessible = [DocSummary(doc_id=DOC, title="Onboarding Rollout Plan", can_edit=True)]
+    tk = CloudDocToolkit(fake, watched_docs=lambda: [DOC])
+
+    out = await tk.list_documents()
+    assert out["ok"]
+    assert out["documents"] == [
+        {"doc_id": DOC, "title": "Onboarding Rollout Plan", "user_named": False, "platform": "fake"}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_listing_survives_a_provider_that_cannot_supply_titles(fake):
+    """Titles are a convenience; the ids are the part the agent actually needs. A
+    listing that fails degrades to one title lookup per document, not to nothing.
+    """
+    async def boom():
+        raise ProviderError("forbidden", "Drive API has not been enabled")
+
+    fake.list_accessible_documents = boom
+    tk = CloudDocToolkit(fake, watched_docs=lambda: [DOC])
+
+    out = await tk.list_documents()
+    assert out["ok"]
+    assert [d["doc_id"] for d in out["documents"]] == [DOC]
+    assert out["documents"][0]["title"] == await fake.title(DOC)
+
+
+@pytest.mark.asyncio
+async def test_an_unattended_turn_never_sees_the_document_list(fake):
+    """A comment-triggered turn is scoped to the document that triggered it.
+
+    Handing it the whole list would widen what it can reach past the thing it was
+    asked about, which is the opposite of what the scope is for.
+    """
+    assert "clouddoc_list_documents" in UNATTENDED_DENYLIST
+    assert "clouddoc_list_documents" not in UNATTENDED_ALLOWLIST
+
+
+@pytest.mark.asyncio
+async def test_several_documents_come_back_titled_so_the_ask_can_be_specific(fake):
+    """Titles are what make disambiguation possible at all.
+
+    With ids alone the agent can only offer two 44-character strings, and a user who
+    cannot tell them apart will guess -- which is the outcome the titles exist to
+    prevent. Choosing wrongly writes into a real shared document with no undo.
+    """
+    fake.accessible = [
+        DocSummary(doc_id=DOC, title="Onboarding Rollout Plan", can_edit=True),
+        DocSummary(doc_id=OTHER, title="Q3 Launch Note", can_edit=True),
+    ]
+    tk = CloudDocToolkit(fake, watched_docs=lambda: [DOC, OTHER])
+
+    out = await tk.list_documents()
+    assert [d["title"] for d in out["documents"]] == [
+        "Onboarding Rollout Plan",
+        "Q3 Launch Note",
+    ]
+
+
+def test_the_tool_tells_the_model_not_to_guess():
+    """The rule lives in the description, so the description is what has to carry it.
+
+    "有多篇要问清楚" alone reads as a preference; the model needs to be told that
+    picking one is wrong, and why.
+    """
+    tools = {t.card.name: t for t in CloudDocToolkit(FakeProvider()).get_tools()}
+    text = tools["clouddoc_list_documents"].card.description
+    assert "必须停下来问" in text
+    assert "没有撤销" in text
+
+
+@pytest.mark.asyncio
+async def test_the_list_says_so_when_it_covers_only_one_of_several_connections(fake):
+    """One toolkit holds one provider, so the list is per-connection, not per-deployment.
+
+    Left unsaid, a one-document answer sends the model down the "只有一篇就直接用" fast
+    path -- and if the document the user meant belongs to the *other* connection, that
+    path writes into the wrong shared document without ever asking.
+    """
+    fake.accessible = [DocSummary(doc_id=DOC, title="Onboarding Rollout Plan", can_edit=True)]
+    tk = CloudDocToolkit(fake, watched_docs=lambda: [DOC], connection_count=lambda: 2)
+
+    out = await tk.list_documents()
+    assert out["ok"]
+    assert "只覆盖当前连接" in out["detail"]
+    assert "先问清楚" in out["detail"]
+
+
+@pytest.mark.asyncio
+async def test_a_single_connection_gets_no_such_warning(fake):
+    """The usual deployment has one connection; a caveat there is noise that trains the
+    model to ask when it does not need to.
+    """
+    fake.accessible = [DocSummary(doc_id=DOC, title="Onboarding Rollout Plan", can_edit=True)]
+    tk = CloudDocToolkit(fake, watched_docs=lambda: [DOC], connection_count=lambda: 1)
+
+    assert (await tk.list_documents())["detail"] == ""
+
+
 @pytest.mark.asyncio
 async def test_a_write_is_refused_when_several_docs_and_the_user_named_none(fake):
     """Two documents managed and the user said only "the shared doc": a model left to
@@ -546,6 +763,22 @@ async def test_reading_is_gated_too_not_only_writing(fake):
 
 
 @pytest.mark.asyncio
+async def test_listing_documents_is_never_gated(fake):
+    """It is the way out of the ambiguity, so gating it would deadlock the turn: the
+    model could not discover the titles it needs in order to ask.
+    """
+    fake.accessible = [
+        DocSummary(doc_id=DOC, title="Rollout Plan", can_edit=True),
+        DocSummary(doc_id=OTHER, title="Q3 Launch Note", can_edit=True),
+    ]
+    tk = CloudDocToolkit(fake, watched_docs=lambda: [DOC, OTHER], user_text=lambda: "共享文档")
+
+    out = await tk.list_documents()
+    assert out["ok"] is True
+    assert len(out["documents"]) == 2
+
+
+@pytest.mark.asyncio
 async def test_the_rail_sits_at_the_chokepoint_so_new_tools_inherit_it(fake):
     """Every document-taking tool resolves through _resolve, so the rail cannot be
     bypassed by adding a tool and forgetting to guard it.
@@ -554,6 +787,58 @@ async def test_the_rail_sits_at_the_chokepoint_so_new_tools_inherit_it(fake):
 
     canonical, err = await tk._resolve(DOC)
     assert canonical is None and err["reason"] == "ambiguous_document"
+
+
+def test_a_literally_escaped_newline_anchor_is_repaired():
+    r"""The exact payload from the live failure.
+
+    The model sent ``"Phased Release\\nPhase 1 …"`` -- backslash and n, two characters --
+    where the body holds a real newline, so the anchor could never match. It then resent
+    the identical payload **42 times**, because "未应用（not_found）" told it nothing.
+    """
+    from jiuwenswarm.clouddoc.tools.editing import _repair_escapes
+
+    body = "Phased Release\nPhase 1 involves internal beta testing.\n"
+    pairs = [("Phased Release\\nPhase 1 involves internal beta testing.",
+              "Staged Release\\nStage 1 involves internal beta testing.")]
+
+    fixed, changed = _repair_escapes(pairs, body)
+    assert changed is True
+    assert fixed[0][0] == "Phased Release\nPhase 1 involves internal beta testing."
+    assert fixed[0][1] == "Staged Release\nStage 1 involves internal beta testing."
+
+
+def test_repair_never_redirects_an_anchor_that_already_matches():
+    r"""Only anchors that are **absent** get repaired, and only when the repair is
+    present. Otherwise a document legitimately containing the characters ``\n`` would
+    have its edits silently pointed somewhere else.
+    """
+    from jiuwenswarm.clouddoc.tools.editing import _repair_escapes
+
+    body = "a literal \\n lives here"
+    pairs = [("a literal \\n lives here", "replaced")]
+
+    fixed, changed = _repair_escapes(pairs, body)
+    assert changed is False
+    assert fixed == pairs
+
+
+@pytest.mark.asyncio
+async def test_an_unfixable_anchor_says_so_instead_of_inviting_a_retry(fake):
+    """A generic "未应用" invites the model to resend the same thing forever. The refusal
+    has to name the offending anchor and say that resending will not work.
+    """
+    async def not_found(doc_ref, pairs, *, required_revision_id=None, window=None, highlight=False):
+        return EditResult("invalid", detail="anchor missing")
+
+    fake.edit_batch = not_found
+    tk = CloudDocToolkit(fake, watched_docs=lambda: [DOC], user_text=lambda: "x")
+
+    out = await tk.batch_edit(doc_id=DOC, edits=[{"old_string": "nowhere to be found", "new_string": "y"}])
+    assert out["ok"] is False
+    assert "原样重发不会成功" in out["detail"]
+    assert "nowhere to be found" in out["detail"]
+    assert "clouddoc_read" in out["detail"]
 
 
 @pytest.mark.asyncio
@@ -628,6 +913,89 @@ async def test_naming_both_falls_back_to_asking(fake):
 
 
 @pytest.mark.asyncio
+async def test_the_listing_marks_the_document_the_user_already_named(fake):
+    """Correcting the model after it picks still costs a wrong guess every turn.
+
+    Observed: the user confirmed one document, and on the very next turn the model went
+    back to the other one, was refused by the rail, and had to ask again. The fact has to
+    be in front of it **before** it chooses, not only in the refusal afterwards.
+    """
+    fake.accessible = [
+        DocSummary(doc_id=DOC, title="Rollout Plan", can_edit=True),
+        DocSummary(doc_id=OTHER, title="Q3 Launch Note", can_edit=True),
+    ]
+    tk = CloudDocToolkit(
+        fake,
+        watched_docs=lambda: [DOC, OTHER],
+        user_text=lambda: "draft it\nPlease select the document:: Rollout Plan",
+    )
+
+    out = await tk.list_documents()
+    by_id = {d["doc_id"]: d for d in out["documents"]}
+    assert by_id[DOC]["user_named"] is True
+    assert by_id[OTHER]["user_named"] is False
+    assert "已指明「Rollout Plan」" in out["detail"]
+    assert "不要重新挑" in out["detail"]
+
+
+@pytest.mark.asyncio
+async def test_no_hint_when_the_user_named_nothing(fake):
+    """With nothing confirmed there is nothing to carry forward, and a hint would be an
+    invitation to pick one anyway.
+    """
+    fake.accessible = [
+        DocSummary(doc_id=DOC, title="Rollout Plan", can_edit=True),
+        DocSummary(doc_id=OTHER, title="Q3 Launch Note", can_edit=True),
+    ]
+    tk = CloudDocToolkit(fake, watched_docs=lambda: [DOC, OTHER], user_text=lambda: "在共享文档里写点东西")
+
+    out = await tk.list_documents()
+    assert all(d["user_named"] is False for d in out["documents"])
+    assert "已指明" not in out["detail"]
+
+
+@pytest.mark.asyncio
+async def test_no_hint_when_a_single_document_is_managed(fake):
+    """One document needs no disambiguation, and the hint would be noise that trains the
+    model to look for a choice that is not there.
+    """
+    fake.accessible = [DocSummary(doc_id=DOC, title="Rollout Plan", can_edit=True)]
+    tk = CloudDocToolkit(fake, watched_docs=lambda: [DOC], user_text=lambda: "update Rollout Plan")
+
+    out = await tk.list_documents()
+    assert "已指明" not in out["detail"]
+
+
+def test_the_description_explains_user_named():
+    """A field the model does not understand is a field it ignores."""
+    tools = {t.card.name: t for t in CloudDocToolkit(FakeProvider()).get_tools()}
+    text = tools["clouddoc_list_documents"].card.description
+    assert "user_named" in text
+    assert "不要重新挑" in text
+
+
+@pytest.mark.asyncio
+async def test_a_missing_title_never_counts_as_named(fake):
+    """The empty string is a substring of everything.
+
+    With titles unavailable (a Drive hiccup degrades the listing to bare ids), an
+    unguarded ``normalize(title) in said`` marks **every** document as user-named --
+    which would switch the whole ambiguity rail off exactly when the tool knows least.
+    """
+    async def boom():
+        raise ProviderError("forbidden", "Drive API has not been enabled")
+
+    fake.list_accessible_documents = boom
+    tk = CloudDocToolkit(
+        fake, watched_docs=lambda: [DOC, OTHER], user_text=lambda: "写点东西"
+    )
+
+    out = await tk.list_documents()
+    assert all(d["user_named"] is False for d in out["documents"]), out
+    assert "已指明" not in out["detail"]
+
+
+@pytest.mark.asyncio
 async def test_a_missing_title_still_refuses_an_ambiguous_write(fake):
     """Same trap on the rail side: an empty title must not satisfy the check."""
     async def no_title(doc_ref):
@@ -644,6 +1012,60 @@ async def test_a_missing_title_still_refuses_an_ambiguous_write(fake):
 
 
 @pytest.mark.asyncio
+async def test_create_document_creates_and_shares_as_one_operation():
+    prov = FakeProvider()
+    tk = CloudDocToolkit(prov, user_text=lambda: "共享给 a@example.com、good@example.com、bad@example.com、a@b.c、ou_1")
+    out = await tk.create_document(title="Meeting Notes", share_with=["a@example.com"])
+    assert out["ok"], out
+    assert prov.created == ["Meeting Notes"]
+    assert prov.shares == [("doc-CREATED-000000000000", "a@example.com", "writer")]
+    # The link comes from the provider, so what matters is that it names this document
+    # and was not templated here. Asserting a Google editor's "/edit" suffix is what let
+    # the hard-coded template survive: it described one platform's URL as the contract.
+    assert out["url"] == prov.doc_url("doc-CREATED-000000000000", "document")
+    assert "doc-CREATED-000000000000" in out["url"]
+
+
+@pytest.mark.asyncio
+async def test_create_document_refuses_without_a_share_target():
+    """Born in the service account's Drive, an unshared document 404s for the very
+    person who asked for it. Refusing is kinder than succeeding uselessly.
+    """
+    prov = FakeProvider()
+    tk = CloudDocToolkit(prov)
+    out = await tk.create_document(title="Meeting Notes", share_with=[])
+    assert not out["ok"] and "share_with" in out["detail"]
+    assert not getattr(prov, "created", [])
+
+
+@pytest.mark.asyncio
+async def test_create_document_refused_on_unattended_turns():
+    prov = FakeProvider()
+    tk = CloudDocToolkit(prov, turn_doc_id=lambda: DOC)
+    out = await tk.create_document(title="X", share_with=["a@example.com"])
+    assert not out["ok"]
+    assert not getattr(prov, "created", [])
+
+
+@pytest.mark.asyncio
+async def test_create_document_reports_partial_share_failures_loudly():
+    prov = FakeProvider()
+    prov.share_fails = ("bad@example.com",)
+    tk = CloudDocToolkit(prov, user_text=lambda: "共享给 a@example.com、good@example.com、bad@example.com、a@b.c、ou_1")
+    out = await tk.create_document(
+        title="X", share_with=["good@example.com", "bad@example.com"]
+    )
+    assert out["ok"]
+    assert out["shared_with"] == ["good@example.com"]
+    assert "bad@example.com" in out["detail"]
+
+
+def test_create_document_is_denylisted_for_unattended_turns():
+    assert "clouddoc_create_document" in UNATTENDED_DENYLIST
+    assert "clouddoc_create_document" not in UNATTENDED_ALLOWLIST
+
+
+@pytest.mark.asyncio
 async def test_batch_edit_passes_highlight_through_to_the_provider():
     prov = FakeProvider()
     tk = CloudDocToolkit(prov)
@@ -654,6 +1076,68 @@ async def test_batch_edit_passes_highlight_through_to_the_provider():
     assert prov.highlights == [True]
     out = await tk.batch_edit(doc_id=DOC, edits=[{"old_string": "hi", "new_string": "yo"}])
     assert prov.highlights == [True, False], "不传 highlight 必须落为 False"
+
+
+def test_edit_requests_paint_exactly_the_changed_middle():
+    """The replacement and the style request must cover only the text that actually
+    differs -- common prefix and suffix are carried by the document, not resent --
+    and spans are measured in UTF-16 code units like every other index the API sees.
+    """
+    from jiuwenswarm.clouddoc.providers.google.provider import (
+        _edit_requests,
+        _trim_common_affixes,
+    )
+
+    # Whole-paragraph rewrite where only the middle word changed: the request must
+    # shrink to that word. old = "Hello brave world", new = "Hello bright world".
+    reqs = _edit_requests([(10, 27, "Hello brave world", "Hello bright world")],
+                          highlight=True)
+    kinds = [next(iter(r)) for r in reqs]
+    assert kinds == ["deleteContentRange", "insertText", "updateTextStyle"]
+    # prefix "Hello br" (8) and suffix " world" shared → middle "ave" → "ight"
+    assert reqs[0]["deleteContentRange"]["range"] == {"startIndex": 18, "endIndex": 21}
+    assert reqs[1]["insertText"] == {"location": {"index": 18}, "text": "ight"}
+    style = reqs[2]["updateTextStyle"]
+    assert style["range"] == {"startIndex": 18, "endIndex": 22}
+    assert style["fields"] == "backgroundColor"
+
+    # Surrogate pairs in the shared prefix must offset in UTF-16 units. 𝄞 = 2 units.
+    reqs = _edit_requests([(10, 15, "𝄞ab", "𝄞xb")], highlight=True)
+    assert reqs[0]["deleteContentRange"]["range"] == {"startIndex": 12, "endIndex": 13}
+    assert reqs[1]["insertText"]["text"] == "x"
+
+    # Identical text produces no requests at all -- nothing changed, nothing painted.
+    assert _edit_requests([(10, 15, "same", "same")], highlight=True) == []
+
+    # A pure deletion leaves nothing to paint.
+    reqs = _edit_requests([(10, 15, "abcde", "")], highlight=True)
+    assert [next(iter(r)) for r in reqs] == ["deleteContentRange"]
+
+    # A pure insertion (empty old, the first-write path goes elsewhere, but the
+    # helper must still be sane) deletes nothing.
+    reqs = _edit_requests([(10, 10, "", "new text")], highlight=False)
+    assert [next(iter(r)) for r in reqs] == ["insertText"]
+
+    # Overlap safety inside the trimmer: shared runs must not be counted twice.
+    assert _trim_common_affixes("aaa", "aa") == (2, "a", "")
+    assert _trim_common_affixes("aa", "aaa") == (2, "", "a")
+
+
+@pytest.mark.asyncio
+async def test_create_document_translates_the_quota_lie():
+    """Consumer Google gives service accounts zero Drive storage; Drive reports the
+    resulting failure as "storage quota exceeded", which reads like a full mailbox.
+    The tool must say what is actually wrong and what to do instead.
+    """
+    prov = FakeProvider()
+    prov.raise_on_create = ProviderError(
+        "forbidden", "The user's Drive storage quota has been exceeded."
+    )
+    tk = CloudDocToolkit(prov, user_text=lambda: "共享给 a@example.com、good@example.com、bad@example.com、a@b.c、ou_1")
+    out = await tk.create_document(title="X", share_with=["a@example.com"])
+    assert not out["ok"]
+    assert "共享给本账号" in out["detail"]
+    assert "quota" not in out["detail"]
 
 
 class _FarProvider(_RangeProvider):
@@ -876,6 +1360,20 @@ async def test_a_single_edit_still_lands_without_atomic_batches():
     assert prov.edits
 
 
+@pytest.mark.asyncio
+async def test_a_provider_that_cannot_answer_is_treated_as_capable():
+    """Silence must not take the write tool away for reasons unrelated to the write:
+    a provider predating the flag, or one whose capability call fails, keeps working.
+    """
+    prov = _RangeProvider()  # implements no capabilities() at all
+    tk = CloudDocToolkit(prov)
+    out = await tk.batch_edit(doc_id="doc-AAAAAAAAAA", edits=[
+        {"old_string": "这一句需要被改写。", "new_string": "改过了。"},
+        {"old_string": "填充。", "new_string": "换掉。"},
+    ])
+    assert out["ok"], out
+
+
 def test_no_tier_can_hand_an_unattended_turn_a_revert():
     """Reverting is authorised from the principal's attended surfaces only. A comment
     that talked an unattended turn into undoing the last batch would erase someone's
@@ -1000,6 +1498,34 @@ async def test_a_chat_write_records_who_commissioned_it():
 
 
 @pytest.mark.asyncio
+async def test_the_rail_uses_the_quote_limit_the_provider_measured():
+    """The provider measures where its platform truncates a quote. A rail comparing
+    against the configured default instead would refuse quotes between the two numbers
+    that had not been truncated.
+    """
+    from jiuwenswarm.clouddoc.edits.range_rail import RangeRailConfig
+
+    class _Measured(FakeProvider):
+        """FakeProvider declares no capabilities at all, so this one answers for it."""
+
+        limit: int | None = 418
+
+        async def capabilities(self, doc_ref):
+            return DocCapabilities(
+                can_read=True, can_edit=True, can_comment=True, can_resolve=True,
+                has_revision_control=True, max_quote_chars=self.limit, atomic_batch=True,
+            )
+
+    prov = _Measured()
+    kit = CloudDocToolkit(prov)
+    assert (await kit._rail_cfg(DOC)).max_quote_chars == 418
+
+    # A provider that declares no limit leaves the deployment's configured value alone.
+    prov.limit = None
+    assert (await kit._rail_cfg(DOC)).max_quote_chars == RangeRailConfig().max_quote_chars
+
+
+@pytest.mark.asyncio
 async def test_write_region_records_who_commissioned_the_write():
     """Ring ⑤: a receipt must point back at what commissioned the write, not only at
     the code that carried it out.
@@ -1054,6 +1580,85 @@ async def test_write_region_resets_meta_even_when_the_provider_refuses():
     out = await tk.write_region(DOC, "Sheet1!A1", [["x"]])
     assert not out["ok"]
     assert prov.receipt_meta is None
+
+
+def test_every_tool_schema_matches_its_callable_signature():
+    """The parameter schema is a hand-written second copy of the signature, and a
+    copy drifts. Measured live: the regions form was added to apply_for_comment's
+    signature but not its schema, and the model -- correctly reading its tools --
+    reported the form 'is not among my available tools' while the code sat there
+    ready. The declared surface IS the capability as far as the model is concerned;
+    this pins schema properties to signature parameters for every clouddoc tool.
+    """
+    import inspect
+
+    kit = CloudDocToolkit(FakeProvider(), turn_doc_id=lambda: None)
+    checked = 0
+    for tool in kit.get_tools():
+        card = getattr(tool, "card", None) or getattr(tool, "tool_card", None) or tool
+        name = getattr(card, "name", "?")
+        params = (getattr(card, "input_params", None) or {}).get("properties", {})
+        func = getattr(tool, "func", None) or getattr(tool, "_func", None)
+        if func is None:
+            continue
+        sig = {p for p in inspect.signature(func).parameters if p != "self"}
+        declared = set(params)
+        assert declared <= sig, f"{name}: schema 声明了签名没有的参数 {declared - sig}"
+        assert sig <= declared, f"{name}: 签名参数未暴露给模型 {sig - declared}"
+        checked += 1
+    assert checked >= 10, f"只检查了 {checked} 个工具——遍历本身失效了"
+
+
+def test_every_tool_declares_an_effect_class_on_its_card():
+    """D16: a mode reasons about classes, so a tool without one is invisible to the
+    whole coordinate system -- a registration error, not a default.
+    """
+    from jiuwenswarm.clouddoc.tools.toolkit import (
+        ALL_TOOL_NAMES,
+        EFFECT_CLASSES,
+    )
+
+    assert set(EFFECT_CLASSES) == set(ALL_TOOL_NAMES)
+    assert set(EFFECT_CLASSES.values()) <= {
+        "read", "communicate", "revertible_write", "irreversible_write", "grant"
+    }
+    kit = CloudDocToolkit(FakeProvider(), turn_doc_id=lambda: None)
+    seen = 0
+    for tool in kit.get_tools():
+        card = getattr(tool, "card", None) or tool
+        props = getattr(card, "properties", None) or {}
+        name = getattr(card, "name", "?")
+        assert props.get("effect_class") == EFFECT_CLASSES[name], name
+        seen += 1
+    assert seen >= 10
+
+
+@pytest.mark.asyncio
+async def test_the_grant_floor_holds_under_full_access(monkeypatch):
+    """D16 floor: creating-and-sharing hands out access, and Full Access has no
+    confirmation channel -- so 'always ask' realizes as a refusal naming the way
+    back. No mode may lift this.
+    """
+    import jiuwenswarm.clouddoc.tools.base as ct
+
+    monkeypatch.setattr(ct, "_ask_channel_available", lambda: False)
+    kit = CloudDocToolkit(FakeProvider(), turn_doc_id=lambda: None)
+    out = await kit.create_document(title="t", share_with=["a@b.c"])
+    assert not out["ok"]
+    assert "授权类" in out["detail"] and "Full Access" in out["detail"]
+
+
+@pytest.mark.asyncio
+async def test_the_grant_floor_stands_aside_when_the_channel_exists(monkeypatch):
+    """With a confirmation channel present the ordinary ask machinery owns the
+    decision; the floor must not double-refuse.
+    """
+    import jiuwenswarm.clouddoc.tools.base as ct
+
+    monkeypatch.setattr(ct, "_ask_channel_available", lambda: True)
+    kit = CloudDocToolkit(FakeProvider(), turn_doc_id=lambda: None, user_text=lambda: "a@b.c")
+    out = await kit.create_document(title="t", share_with=["a@b.c"])
+    assert out["ok"] and out["shared_with"] == ["a@b.c"], out
 
 
 @pytest.mark.asyncio
@@ -1130,6 +1735,19 @@ async def test_a_full_doc_id_in_the_users_words_exempts_the_ambiguity_rail():
     )
     out = await kit.write_region(hid, "Sheet1!A1", [["x"]])
     assert out["ok"], out.get("detail")
+
+
+@pytest.mark.asyncio
+async def test_the_ask_channel_override_beats_the_deployment_config(monkeypatch):
+    """An exported surface has no dialog to raise whatever the config says; the
+    override pins the floor by declaration rather than by luck.
+    """
+    import jiuwenswarm.clouddoc.tools.base as ct
+
+    monkeypatch.setattr(ct, "_ask_channel_available", lambda: True)  # config says ask exists
+    kit = CloudDocToolkit(FakeProvider(), turn_doc_id=lambda: None, ask_channel=False)
+    out = await kit.create_document(title="t", share_with=["a@b.c"])
+    assert not out["ok"] and "授权类" in out["detail"]
 
 
 @pytest.mark.asyncio
@@ -1225,6 +1843,18 @@ def test_unknown_mode_falls_back_to_mandate_never_bare():
 
 
 @pytest.mark.asyncio
+async def test_grant_floor_survives_every_mode():
+    """Creating and sharing hands out access -- a change to authorization, not to
+    content. Direct mode is about content friction; the grant floor stays.
+    """
+    prov = _BatchProvider()
+    kit = _kit_mode(prov, "direct", ask_channel=False)
+    out = await kit.create_document(title="t", share_with=["a@b.c"])
+    assert not out["ok"]
+    assert "授权类动作" in out["detail"]
+
+
+@pytest.mark.asyncio
 async def test_a_write_into_an_unread_document_is_refused_under_mandate():
     """Formerly a per-persona rail; now the toolkit's own law. Writing from
     memory of an unread shared document is how other people's edits die.
@@ -1261,6 +1891,30 @@ async def test_direct_mode_is_exempt_from_read_before_write():
 
 
 @pytest.mark.asyncio
+async def test_a_document_this_surface_created_counts_as_read():
+    """Demanding a read of a document the same call just made would be ritual:
+    the creator knows the content -- it is empty.
+    """
+    prov = _BatchProvider()
+    prov.created = []
+
+    async def create_document(title):
+        prov.created.append(title)
+        return DOCID
+
+    async def share_document(doc, email):
+        return None
+
+    prov.create_document = create_document
+    prov.share_document = share_document
+    kit = _kit(prov, read=False)
+    kit._user_text = lambda: "建一篇，共享给 a@b.c"
+    out = await kit.create_document(title="t", share_with=["a@b.c"])
+    assert out["ok"], out
+    assert DOCID in kit._read_docs
+
+
+@pytest.mark.asyncio
 async def test_batch_edit_hands_back_the_receipt_id():
     """The receipt id is what a person quotes to find and revert the write. A model
     that is not told it invents one (measured: a revision id reported as "the
@@ -1273,6 +1927,68 @@ async def test_batch_edit_hands_back_the_receipt_id():
     )
     assert out["ok"], out
     assert out["receipt_id"] == "ab12cd34ef56"
+
+
+@pytest.mark.asyncio
+async def test_list_documents_fills_titles_and_formats_the_listing_could_not_give():
+    """A Feishu app cannot enumerate what is shared with it, so its documents came
+    back as bare tokens; the model then read each to learn what it was and was
+    refused by the ambiguity rail. One metadata call per unlisted document instead.
+    """
+    class _P(_BatchProvider):
+        async def list_accessible_documents(self):
+            raise ProviderError("invalid", "cannot enumerate")
+        async def title(self, ref):
+            return {"tokAAAAAAA1": "我的文档", "tokBBBBBBB2": "预算表"}.get(ref, "")
+        async def doc_kind(self, ref):
+            return {"tokAAAAAAA1": "document", "tokBBBBBBB2": "spreadsheet"}.get(ref, "")
+    prov = _P()
+    kit = CloudDocToolkit(prov, turn_address=lambda: "x@x", watched_docs=lambda: ["tokAAAAAAA1", "tokBBBBBBB2"])
+    out = await kit.list_documents()
+    by = {d["doc_id"]: d for d in out["documents"]}
+    assert by["tokAAAAAAA1"]["title"] == "我的文档" and by["tokAAAAAAA1"]["kind"] == "document"
+    assert by["tokBBBBBBB2"]["title"] == "预算表" and by["tokBBBBBBB2"]["kind"] == "spreadsheet"
+
+
+@pytest.mark.asyncio
+async def test_create_document_honours_the_platform_the_person_named():
+    """With several connections the document is born where the person said, and a
+    platform the deployment lacks is refused rather than silently redirected.
+    """
+    class _Child(_BatchProvider):
+        def __init__(self, kind):
+            super().__init__()
+            self._kind = kind
+            self.created = []
+            self.shared = []
+        @property
+        def kind(self):
+            return self._kind
+        async def create_document(self, title):
+            self.created.append(title)
+            return f"{self._kind}-new-{len(self.created)}"
+        async def share_document(self, ref, addr, *, role="writer"):
+            self.shared.append((ref, addr))
+        def doc_url(self, ref, kind=""):
+            return f"https://{self._kind}/{ref}"
+    class _Routing(_Child):
+        def __init__(self, g, f):
+            super().__init__("google")
+            self.g, self.f = g, f
+            self.learned = {}
+        def for_platform(self, kind):
+            return {"google": self.g, "feishu": self.f}.get(kind)
+        def learn(self, ref, prov):
+            self.learned[ref] = prov
+    g, f = _Child("google"), _Child("feishu")
+    kit = CloudDocToolkit(_Routing(g, f), turn_address=lambda: "x@x", ask_channel=True,
+                          user_text=lambda: "共享给 a@example.com、good@example.com、bad@example.com、a@b.c、ou_1")
+    out = await kit.create_document(title="T", share_with=["ou_1"], platform="feishu")
+    assert out["ok"], out
+    assert f.created == ["T"] and f.shared == [("feishu-new-1", "ou_1")] and g.created == []
+    assert out["url"].startswith("https://feishu/")
+    out = await kit.create_document(title="T", share_with=["a@b.c"], platform="wps")
+    assert not out["ok"] and "wps" in out["detail"]
 
 
 class _ShortSelectionProvider(_RangeProvider):
@@ -1507,6 +2223,32 @@ async def test_the_anchor_diagnosis_does_not_depend_on_the_providers_status_word
 
 
 @pytest.mark.asyncio
+async def test_the_escape_repair_runs_whatever_the_provider_calls_a_missing_anchor(fake):
+    """The live shape on Google: the provider answers ``invalid`` with its own sentence."""
+    body = "Phased Release\nPhase 1 involves internal beta testing.\n"
+
+    async def read(doc_ref):
+        return DocSnapshot(doc_id=doc_ref, kind="document", revision_id="rev1", text=body)
+
+    async def edit_batch(doc_ref, pairs, *, required_revision_id=None, window=None, highlight=False):
+        for old, _new in pairs:
+            if old and old not in body:
+                return EditResult("invalid", detail=f"{old[:40]!r} not found in the body")
+        fake.edits.append((doc_ref, list(pairs)))
+        return EditResult("applied", new_revision_id="rev2")
+
+    fake.read = read
+    fake.edit_batch = edit_batch
+    tk = CloudDocToolkit(fake, watched_docs=lambda: [DOC], user_text=lambda: "x")
+    out = await tk.batch_edit(doc_id=DOC, edits=[{
+        "old_string": "Phased Release\\nPhase 1 involves internal beta testing.",
+        "new_string": "Staged Release\\nStage 1 involves internal beta testing.",
+    }])
+    assert out["ok"] is True, out
+    assert fake.edits[-1][1][0][0] == "Phased Release\nPhase 1 involves internal beta testing."
+
+
+@pytest.mark.asyncio
 async def test_a_refusal_that_is_not_about_an_anchor_keeps_the_providers_reason(fake):
     """An ``invalid`` for another reason -- overlapping edits, a non-text element --
     must not be re-diagnosed as a missing anchor: every old_string is in the body, so
@@ -1521,6 +2263,49 @@ async def test_a_refusal_that_is_not_about_an_anchor_keeps_the_providers_reason(
     assert out["ok"] is False
     assert "overlap" in out["detail"]
     assert "原样重发不会成功" not in out["detail"]
+
+
+@pytest.mark.asyncio
+async def test_a_hyphenated_id_the_user_typed_is_named_in_the_listing_and_the_rail(fake):
+    """``user_named`` and the "the user already named X" correction compared a raw id
+    against the alnum-only haystack, so a Google id carrying ``-`` or ``_`` -- most do --
+    never matched on either. Only the target-id branch had been fixed.
+    """
+    hid = "1Ryx-ATR4_h1dV-DBeHS0000"
+    fake.accessible = [
+        DocSummary(doc_id=hid, title="Hyphen Doc", can_edit=True),
+        DocSummary(doc_id=OTHER, title="Q3 Launch Note", can_edit=True),
+    ]
+    tk = CloudDocToolkit(
+        fake, watched_docs=lambda: [hid, OTHER], user_text=lambda: f"write into {hid} please",
+    )
+    out = await tk.list_documents()
+    by_id = {d["doc_id"]: d for d in out["documents"]}
+    assert by_id[hid]["user_named"] is True
+    assert by_id[OTHER]["user_named"] is False
+
+    refused = await tk.read(doc_id=OTHER)
+    assert refused["ok"] is False
+    # FakeProvider.title knows neither id, so the correction names the id itself.
+    assert refused.get("user_named") == hid, refused
+
+
+@pytest.mark.asyncio
+async def test_the_listing_hands_the_managed_ids_to_a_provider_that_takes_them(fake):
+    """Feishu derives the wiki space to walk from the nodes it manages. The chat
+    listing called discovery bare, so on that platform it depended on a warm cache.
+    """
+    seen = {}
+
+    async def listing(known=()):
+        seen["known"] = list(known)
+        return [DocSummary(doc_id=DOC, title="T", can_edit=True)]
+
+    fake.list_accessible_documents = listing
+    tk = CloudDocToolkit(fake, watched_docs=lambda: [DOC, OTHER])
+    out = await tk.list_documents()
+    assert out["ok"]
+    assert seen["known"] == [DOC, OTHER]
 
 
 @pytest.mark.asyncio
@@ -1598,6 +2383,21 @@ async def test_an_unconfirmed_chat_write_forbids_a_blind_resend():
     assert not out["ok"]
     assert out.get("status") == "unknown"
     assert "不要原样重发" in out["detail"]
+
+
+@pytest.mark.asyncio
+async def test_the_repaired_resend_reports_platform_failures_the_same_way():
+    """The escape-repair retry is a second platform write and gets the same boundary."""
+    prov = _RaisingProvider(
+        ProviderError("forbidden", "permission revoked"),
+        first=EditResult("invalid", detail="anchor not located"),
+        body="正文第一句。\n正文第二句。",
+    )
+    out = await _kit(prov).batch_edit(
+        doc_id=DOCID, edits=[{"old_string": "正文第一句。\\n正文第二句。", "new_string": "改后"}])
+    assert not out["ok"] and "forbidden" in out["detail"]
+    assert len(prov.submitted) == 2, "第一次定位失败后应带修复过的锚点重发一次"
+    assert prov.receipt_meta is None
 
 
 class _PageProvider(FakeProvider):
@@ -1878,6 +2678,26 @@ async def test_an_abbreviated_read_still_opens_the_write_path():
     assert (await first.read(DOCID))["unchanged"] is True
     out = await first.batch_edit(doc_id=DOCID, edits=[{"old_string": "第一句", "new_string": "改后"}])
     assert out["ok"], out
+
+
+# ------------------------- adversarial review: denied tools, per-call windows,
+# ------------------------- names that prove nothing, malformed arguments
+
+
+@pytest.mark.parametrize("call", [
+    lambda tk: tk.batch_edit(doc_id=DOC, edits=[{"old_string": "hello", "new_string": "HELLO"}]),
+    lambda tk: tk.list_documents(),
+    lambda tk: tk.workmode_edit(old_string="a", new_string="b"),
+])
+@pytest.mark.asyncio
+async def test_denied_tools_refuse_an_unattended_turn_themselves(fake, call):
+    """On UNATTENDED_DENYLIST, and refusing in the tool as well, so a host that does
+    not filter the tool list still cannot reach them.
+    """
+    tk = CloudDocToolkit(fake, turn_doc_id=lambda: DOC, turn_comment_id=lambda: "c1")
+    out = await call(tk)
+    assert out["ok"] is False and "无人值守" in out["detail"], out
+    assert fake.edits == []
 
 
 @pytest.mark.asyncio

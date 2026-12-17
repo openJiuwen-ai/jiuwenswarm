@@ -67,6 +67,7 @@ from jiuwenswarm.agents.harness.code.rails.code_agent_mode_rail import exit_plan
 from jiuwenswarm.common.log_preview import DEFAULT_PREVIEW_MAX_CHARS, preview_text
 from jiuwenswarm.common.permission_mode import read_permission_selection
 from jiuwenswarm.common.paths import get_agent_skills_dir
+from jiuwenswarm.common.model_error_messages import is_rejected_model_api_key
 from jiuwenswarm.common.utils import mask_sensitive
 from jiuwenswarm.common.config import (
     coerce_config_bool,
@@ -4404,12 +4405,7 @@ async def _consume_attach_only_stream(
         generation=generation,
         attach_only=True,
     )
-    if not _has_team_stream_task(team_manager, session_id, generation=generation):
-        # The Team stream is already idle (e.g. attaching after a finished
-        # round): no round transition will ever park this execution, so align
-        # it to WAITING_FOR_INPUT now — otherwise the RUNNING execution keeps
-        # the Session busy (undeletable) until the connection drops.
-        team_manager.report_round_state(session_id, generation, running=False)
+    # Observers own no round. A missing stream can also mean the owner is still starting.
     try:
         await startup.aclose()
         while True:
@@ -8229,6 +8225,16 @@ async def _consume_stream_with_query(
                     )
                     continue
                 elif parsed.get("event_type") == "chat.error":
+                    error = parsed.get("error")
+                    if isinstance(error, str) and is_rejected_model_api_key(error):
+                        logger.warning(
+                            "[TeamStream] Model API key rejected (HTTP 401, SDK 181001) "
+                            "session_id=%s round_id=%s",
+                            session_id,
+                            round_id,
+                        )
+                        parsed["detail_key"] = "chat.modelApiKeyRejected"
+                        parsed["error"] = "The model provider rejected the API key."
                     await _deliver(parsed)
                     if is_leader:
                         await _deliver(

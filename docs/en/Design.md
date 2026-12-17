@@ -42,6 +42,8 @@ This version only supports **AI video creation based on characters and scenes**:
 
 ## 2. Before you start: what to configure
 
+> **Permissions** — Design always uses full access. Work and Code approval settings do not restrict file access or command execution by the Design team. Use only trusted assets and instructions.
+
 Design uses several kinds of models. Open the model control beside the Design composer to view them under **Model configuration**.
 
 | Model | Used for | Required? | Where to configure |

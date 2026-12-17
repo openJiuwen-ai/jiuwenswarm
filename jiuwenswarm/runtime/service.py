@@ -1878,6 +1878,16 @@ class AgentRuntime:
                     response.payload.get("success")
                     if isinstance(response.payload, dict) else None,
                 )
+                if intent == "cancel" and not cancellation_drained:
+                    # Cancellation was requested, but the execution is still
+                    # active (#12412): the authoritative projection keeps the
+                    # session processing until it really exits, so the response
+                    # must not claim a confirmed stop.
+                    if isinstance(response.payload, dict):
+                        response.payload["success"] = False
+                        response.payload["cancellation_pending"] = True
+                        response.payload["has_active_task"] = True
+                        response.payload["message"] = "取消请求已受理，任务仍在停止中"
                 if team_paused and not cancellation_drained:
                     logger.warning(
                         "[Runtime] Team pause completion skipped after cancellation timeout: session_id=%s "
@@ -4154,6 +4164,7 @@ class AgentRuntime:
         snapshot = self._session_coordinator.snapshot_session(session_id)
         if snapshot and any(
             execution.state is SessionExecutionState.RUNNING
+            and not (execution.team is not None and execution.team.observation_only)
             and not (
                 ignore_heartbeats
                 and execution.work_kind is SessionWorkKind.HEARTBEAT

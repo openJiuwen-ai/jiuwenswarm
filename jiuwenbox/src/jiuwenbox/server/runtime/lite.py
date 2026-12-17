@@ -42,8 +42,6 @@ from jiuwenbox.enclio import (
     SandboxPolicy,
 )
 from jiuwenbox.models.policy import SecurityPolicy
-from jiuwenbox.supervisor.network import build_network_rules, ResolutionSession
-from jiuwenbox.supervisor.visible_proc import ensure_visible_proc
 from jiuwenbox.models.sandbox import (
     BackgroundExecResult,
     BackgroundJobStatus,
@@ -62,6 +60,7 @@ from jiuwenbox.server.runtime.errors import (
     SandboxNotFoundError,
     SandboxStateError,
 )
+from jiuwenbox.supervisor.network import ResolutionSession, build_network_rules
 
 # How long cleanup waits for an in-flight run to drain before it gives up and
 # records the workspace as pending. Manager calls cleanup outside its lock, so
@@ -419,9 +418,6 @@ class LiteRuntime(RuntimeAdapter):
             state.cancel = ev
             state.inflight += 1
             try:
-                # Ubuntu 5.15 blocks bwrap's fresh proc mount when the
-                # container /proc carries runtime masks. Mirror process.py.
-                ensure_visible_proc()
                 result = await self._engine_for(sandbox_id).run(
                     self._policies[sandbox_id],
                     CommandRequest(

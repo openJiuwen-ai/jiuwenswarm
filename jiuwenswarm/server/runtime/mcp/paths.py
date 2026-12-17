@@ -1,6 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Shared utility helpers for the MCP runtime — things that don't touch the
-filesystem layout (``_mcp_root`` / ``_packages_dir``) so they can be imported
+"""Shared utility helpers for the MCP runtime — helpers without global workspace lookups so they can be imported
 by any module without interfering with per-module ``get_workspace_dir`` patches.
 """
 from __future__ import annotations
@@ -11,6 +10,11 @@ from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+
+def package_roots(root: Path, builtins: Path) -> tuple[Path, Path, Path]:
+    """Use the same package precedence for listing, credentials and OAuth."""
+    return builtins, root / "mcp_hub", root / "mcp_local"
 
 
 def load_json(path: Path) -> dict[str, Any] | None:

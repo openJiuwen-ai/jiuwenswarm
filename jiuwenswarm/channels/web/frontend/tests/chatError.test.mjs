@@ -247,3 +247,21 @@ test('JEV configuration errors point selected groups to the connection settings'
   assert.equal(describeChatError({ code: 'JEV_CONFIGURATION_REQUIRED' }, 'configure JEV', t),
     '<chat.modelSelector.jevConfigurationRequired>');
 });
+
+test('a model failure can replace a placeholder without exposing provider credentials', () => {
+  const reason = '[181001] model call failed, reason: upstream busy';
+  const message = reason + ' Authorization: Bearer private';
+  assert.equal(describeChatError({ message }, 'Runtime execution failed', t), reason);
+  assert.equal(describeChatError({ detail: { message } }, '未知错误', t), reason);
+  assert.equal(describeChatError({ message }, 'Session expired', t), 'Session expired');
+});
+
+test('non-model diagnostics and missing reasons keep the original error', () => {
+  assert.equal(describeChatError({ detail: 'tool failed' }, 'Task failed', t), 'Task failed');
+  assert.equal(describeChatError({}, 'Model call failed', t), 'Model call failed');
+});
+
+test('model fallback text is capped at 160 characters', () => {
+  const detail = '[181001] ' + 'x'.repeat(200);
+  assert.equal(describeChatError({ detail }, 'Task failed', t), detail.slice(0, 159) + '…');
+});

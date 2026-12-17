@@ -40,6 +40,32 @@ def test_the_feishu_write_never_pins_a_revision():
     assert '"--revision-id"' not in src
 
 
+def test_the_canonical_tool_list_matches_what_the_toolkit_builds():
+    """Four places need this list -- the toolkit, the team whitelist, the scene hook and
+    the permission config -- and each kept its own copy. A copy drifts silently: a tool
+    missing from the team whitelist just does not appear, filtered at debug level.
+
+    The drift had already happened when the list was first written down in one place:
+    the design's as-built section named seven tools and the toolkit built nine, the
+    workmode pair having arrived with PR2a without the count following.
+    """
+    from jiuwenswarm.clouddoc.tools.toolkit import (
+        ALL_TOOL_NAMES,
+        CloudDocToolkit,
+    )
+
+    class _Provider:
+        text_domain = "plain"
+
+        def parse_doc_ref(self, ref):
+            return ref
+
+    built = {t.card.name for t in CloudDocToolkit(_Provider()).get_tools()}
+    assert built == set(ALL_TOOL_NAMES), (
+        f"权威清单与工具集不一致：{built ^ set(ALL_TOOL_NAMES)}"
+    )
+
+
 @pytest.mark.asyncio
 async def test_reading_a_spreadsheet_reports_cell_addresses():
     """The flat text is what the range rail anchors on, and for a grid it is not enough
