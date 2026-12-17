@@ -51,6 +51,25 @@ test('mentionOptions lists labelled nodes newest first, without placeholder outp
   assert.equal(filterMentionOptions(options, '').length, 5);
 });
 
+test('filterMentionOptions offers every labelled node, not just the first eight', () => {
+  // GitCode #8125 / GitHub #15141: a canvas with 9 assets only offered 8 "@"
+  // candidates. The menu already scrolls (CSS max-height + overflow-y: auto,
+  // plus revealMentionOption keeping the highlighted row in view), so there
+  // is no reason to drop matches past an arbitrary count.
+  const manyNodesGraph = {
+    ...graph,
+    nodes: Array.from({ length: 9 }, (_, i) => ({
+      id: `n_asset_${i}`,
+      type: 'image',
+      label: `Asset ${i}`,
+      output_ref: { kind: 'image', uri: `file:///C:/w/asset_${i}.png` },
+    })),
+  };
+  const options = mentionOptions(manyNodesGraph);
+  assert.equal(options.length, 9);
+  assert.equal(filterMentionOptions(options, '').length, 9);
+});
+
 test('insertMention replaces the typed token and places the caret after it', () => {
   const value = '把 @cha 表情改开心';
   const token = detectAtToken(value, 6);
