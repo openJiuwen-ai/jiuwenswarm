@@ -13,7 +13,13 @@ from jiuwenswarm.server.runtime.designer.graph_store import DesignerGraphStore
 
 @pytest.fixture()
 def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    monkeypatch.setattr(graph_store_module, "get_agent_root_dir", lambda: tmp_path)
+    # 落盘根经 _designer_root() → paths.get_designer_dir() → paths.get_agent_root_dir()
+    # 派生（函数内局部 import），graph_store 模块内的 get_agent_root_dir 名并未被
+    # 实际使用，patch 需落在 paths 层，否则 save_graph/get_graph 会写到真实数据目录。
+    monkeypatch.setattr(
+        "jiuwenswarm.common.paths.get_agent_root_dir",
+        lambda tenant_key=None: tmp_path,
+    )
     return tmp_path
 
 
