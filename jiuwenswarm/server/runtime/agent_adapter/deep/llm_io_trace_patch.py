@@ -15,6 +15,7 @@ from typing import Any, List, Tuple
 
 from openjiuwen.core.foundation.llm import Model
 
+from jiuwenswarm.perf.timing_log import emit_timing
 from jiuwenswarm.server.runtime.agent_adapter.deep.observability_helpers import (
     _extract_iteration_from_obj,
 )
@@ -164,6 +165,10 @@ def _apply_llm_io_trace_patch() -> None:
                 except Exception:
                     logger.debug("[llm_trace] log_stream_input failed", exc_info=True)
                 _log_latency_pre_llm_once(trace_rid)
+                emit_timing(
+                    "pre_llm", request_id=trace_rid, session_id=trace_sid, model=model_name, turn=resolved_iter,
+                    request_purpose=kwargs.get("request_purpose"),
+                )
                 accumulated: Any = None
                 reasoning_seq = 0
                 reasoning_trace_pending: List[Tuple[int, str]] = []

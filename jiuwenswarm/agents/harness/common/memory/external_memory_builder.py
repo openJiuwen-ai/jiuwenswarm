@@ -16,14 +16,10 @@ Dispatches on `memory.external.provider`:
 Any failure returns None — the main flow is never blocked.
 """
 
-import asyncio
 import logging
 import os
-import time
 from typing import Any, Dict, Optional
 
-from jiuwenswarm.perf.config import get_perf_summary_config
-from jiuwenswarm.perf.context import get_request_context
 from jiuwenswarm.perf.timing_log import emit_timing
 
 from .external_memory_config import (
@@ -51,8 +47,7 @@ def build_memory_provider(
 
     Args:
         config: Full config dict (``memory.external.*`` selects the provider).
-        session_id: Only consumed by the ``officeace_cloud`` timing wrapper
-            (perf request context); every provider ignores it otherwise.
+        session_id: Optional session identifier for provider construction logs.
     """
     ext_cfg = get_external_memory_config(config)
     provider_name = ext_cfg.get("provider", "")
@@ -281,6 +276,7 @@ def _build_officeace_cloud_provider(
         api_key: str     # 凭据（config 或 AGENTARTS_MEMORY_API_KEY 环境变量）
         space_id: str    # space/library id（云端消费，PC 端不用）
     """
+    emit_timing("memory_build_start", session_id=session_id)
     oa_cfg = ext_cfg.get("officeace_cloud") or {}
     base_url = oa_cfg.get("base_url") or os.environ.get("AGENTARTS_MEMORY_BASE_URL", "")
     api_key = oa_cfg.get("api_key") or os.environ.get("AGENTARTS_MEMORY_API_KEY", "")
@@ -298,6 +294,7 @@ def _build_officeace_cloud_provider(
             space_id=space_id,
             actor_id=actor_id,
         )
+        emit_timing("memory_build_end", session_id=session_id, provider=provider.name)
         logger.info(
             "[ExternalMemoryBuilder] OfficeAce cloud provider built: "
             "base_url=%s, api_key=%s, space_id=%s",
@@ -309,41 +306,12 @@ def _build_officeace_cloud_provider(
         OfficeAceMemoryPcProvider,
     )
 
-    provider_class = OfficeAceMemoryPcProvider
-    if get_perf_summary_config().timing_logs_enabled:
-        class TimedPcProvider(OfficeAceMemoryPcProvider):
-            async def prefetch(self, query: str, **kwargs: Any) -> str:
-                if not query:
-                    return await super().prefetch(query, **kwargs)
-                ctx = get_request_context(session_id=session_id) or {}
-                started_at = time.monotonic()
-                status = "error"
-                try:
-                    result = await super().prefetch(query, **kwargs)
-                    status = "ok" if result else "empty_or_fallback"
-                    return result
-                except asyncio.CancelledError:
-                    # The SDK's wait_for also cancels prefetch on timeout.
-                    status = "cancelled"
-                    raise
-                except TimeoutError:
-                    status = "timeout"
-                    raise
-                finally:
-                    emit_timing(
-                        "agent.memory.recall", (time.monotonic() - started_at) * 1000,
-                        status=status, source="prefetch", provider="officeace_cloud",
-                        rid=ctx.get("request_id"), sid=ctx.get("session_id") or session_id,
-                        trace_id=ctx.get("trace_id"),
-                    )
-
-        provider_class = TimedPcProvider
-
-    provider = provider_class(
+    provider = OfficeAceMemoryPcProvider(
         base_url=base_url or None,
         api_key=api_key,
         actor_id=actor_id,
     )
+    emit_timing("memory_build_end", session_id=session_id, provider=provider.name)
     logger.info(
         "[ExternalMemoryBuilder] OfficeAce pc provider built: "
         "base_url=%s, api_key=%s, actor_id=%s",

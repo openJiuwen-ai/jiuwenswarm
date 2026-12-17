@@ -46,23 +46,10 @@ from jiuwenswarm.perf.extract import (
     tool_status_from_result,
 )
 from jiuwenswarm.perf.guard import run_perf_safe
-from jiuwenswarm.perf.timing_log import CallTimingKey
+from jiuwenswarm.perf.timing_log import emit_timing
 
 logger = logging.getLogger(__name__)
-_MODEL_TIMING = "agent.model.call"
-_TOOL_TIMING = "agent.tool.call"
-_TOOL_TIMING_SEQ_ATTR = "jiuwenswarm_tool_timing_sequence"
-_MEMORY_SEARCH_TOOLS = frozenset({"memory_search", "external_memory_search"})
 _timing_call_sequence = itertools.count()
-
-
-def _timing_iteration(ctx: Any) -> int:
-    # The summary's perf counter also advances on retries. Use the SDK's
-    # iteration for detail logs so retries stay in the same ReAct round.
-    iteration = getattr(getattr(ctx, "inputs", None), "react_iteration", 0)
-    if not iteration:
-        iteration = (getattr(ctx, "extra", None) or {}).get("_react_iteration", 0)
-    return iteration if isinstance(iteration, int) else 0
 
 
 def _hook_safe(method):
@@ -238,10 +225,9 @@ class RequestSummaryRail(DeepAgentRail):
             collector.mark_llm_in_flight(request_id, True)
             if config.timing_logs_enabled and not getattr(ctx, "has_force_finish_request", False):
                 model, _ = extract_model_info(getattr(ctx, "agent", None))
-                collector.begin_call_timing(
-                    request_id, _MODEL_TIMING, call_id, started_at,
-                    llm_call_id=call_id, model=model, agent_id=self._event_agent_id(ctx),
-                    iteration=_timing_iteration(ctx), attempt=getattr(ctx, "retry_attempt", 0) + 1,
+                emit_timing(
+                    "llm_call_start", request_id=request_id, llm_call_id=call_id, model=model,
+                    agent_id=self._fixed_agent_id, ctx=ctx,
                 )
 
     @_hook_safe
@@ -272,8 +258,6 @@ class RequestSummaryRail(DeepAgentRail):
             acc.cache_read_tokens += cache_read
 
         llm_status = llm_status_from_ctx(ctx)
-        if get_perf_summary_config().timing_logs_enabled:
-            get_perf_collector().finish_call_timing(request_id, _MODEL_TIMING, call_id, llm_status)
         event = LlmPerfEvent(
             llm_call_id=str(call_id),
             duration_ms=duration_ms,
@@ -286,6 +270,12 @@ class RequestSummaryRail(DeepAgentRail):
             task_id=resolve_task_id(request_ctx=req_ctx),
             stream_source_id=extract_stream_source_id(ctx),
             error_message=extract_llm_error(ctx) if llm_status != "ok" else None,
+            reasoning_tokens=reasoning_tokens,
+        )
+        emit_timing(
+            "llm_call_end", request_id=request_id, llm_call_id=call_id, model=model_name, agent_id=event.agent_id,
+            ctx=ctx, status=llm_status,
+            input_tokens=input_tokens, output_tokens=output_tokens, cache_read_tokens=cache_read,
             reasoning_tokens=reasoning_tokens,
         )
         get_perf_collector().record_llm(request_id, event)
@@ -307,9 +297,6 @@ class RequestSummaryRail(DeepAgentRail):
             return
         get_perf_collector().mark_llm_in_flight(request_id, False)
 
-        if get_perf_summary_config().timing_logs_enabled:
-            get_perf_collector().finish_call_timing(request_id, _MODEL_TIMING, call_id, "error")
-
         duration_ms = max(0.0, (time.monotonic() - start_monotonic) * 1000.0)
         agent = getattr(ctx, "agent", None)
         model_name, _ = extract_model_info(agent)
@@ -326,6 +313,10 @@ class RequestSummaryRail(DeepAgentRail):
             stream_source_id=extract_stream_source_id(ctx),
             error_message=extract_llm_error(ctx) or "model exception",
         )
+        emit_timing(
+            "llm_call_end", request_id=request_id, llm_call_id=call_id, model=model_name, agent_id=event.agent_id,
+            ctx=ctx, status=event.status,
+        )
         get_perf_collector().record_llm(request_id, event)
         clear_current_llm_call()
 
@@ -333,7 +324,7 @@ class RequestSummaryRail(DeepAgentRail):
     async def before_tool_call(self, ctx: Any) -> None:
         if not get_perf_summary_config().enabled:
             return
-        tool_name, tool_call_id, arguments = extract_tool_call_info(ctx)
+        tool_name, tool_call_id, _ = extract_tool_call_info(ctx)
         started_at = time.monotonic()
         set_tool_start(tool_call_id, tool_name, started_at)
         self._record_skill_usage(ctx, tool_name)
@@ -346,42 +337,10 @@ class RequestSummaryRail(DeepAgentRail):
                 extra = getattr(ctx, "extra", None) or {}
                 if extra.get("_skip_tool") or getattr(ctx, "has_force_finish_request", False):
                     return
-                memory_search = tool_name in _MEMORY_SEARCH_TOOLS or (
-                    tool_name == "memory" and arguments.get("mode") == "search"
+                emit_timing(
+                    "tool_call_start", request_id=request_id, tool_name=tool_name, tool_call_id=tool_call_id,
+                    agent_id=self._fixed_agent_id, ctx=ctx,
                 )
-                if not tool_call_id:
-                    # AbilityManager shares ctx.extra across parallel tools. The
-                    # fallback token belongs on the individual callback context.
-                    setattr(ctx, _TOOL_TIMING_SEQ_ATTR, next(_timing_call_sequence))
-                key = self._tool_timing_key(ctx, tool_call_id)
-                if key is None:
-                    return
-                collector.begin_call_timing(
-                    request_id, _TOOL_TIMING, key, started_at,
-                    tool_call_id=tool_call_id or f"tool_{key}",
-                    tool=tool_name or "unknown", agent_id=self._event_agent_id(ctx),
-                    iteration=_timing_iteration(ctx), attempt=getattr(ctx, "retry_attempt", 0) + 1,
-                    tool_category="memory_recall" if memory_search else "",
-                )
-
-    @_hook_safe
-    async def on_tool_exception(self, ctx: Any) -> None:
-        if not get_perf_summary_config().timing_logs_enabled:
-            return
-        request_id = _resolve_request_id(self._active_request_context(ctx))
-        if request_id is not None:
-            _, tool_call_id, _ = extract_tool_call_info(ctx)
-            self._finish_tool_timing(ctx, request_id, tool_call_id, "error")
-
-    def _tool_timing_key(self, ctx: Any, tool_call_id: str) -> CallTimingKey | None:
-        if tool_call_id:
-            return (self._fixed_agent_id, _timing_iteration(ctx), getattr(ctx, "retry_attempt", 0), tool_call_id)
-        return getattr(ctx, _TOOL_TIMING_SEQ_ATTR, None)
-
-    def _finish_tool_timing(self, ctx: Any, request_id: str, tool_call_id: str, status: str) -> None:
-        key = self._tool_timing_key(ctx, tool_call_id)
-        if key is not None:
-            get_perf_collector().finish_call_timing(request_id, _TOOL_TIMING, key, status)
 
     def _record_skill_usage(self, ctx: Any, tool_name: str) -> None:
         """Attribute skill_tool / skill_complete invocations on the summary.
@@ -428,8 +387,6 @@ class RequestSummaryRail(DeepAgentRail):
 
         result = extract_tool_result(ctx)
         tool_status = tool_status_from_result(result)
-        if get_perf_summary_config().timing_logs_enabled:
-            self._finish_tool_timing(ctx, request_id, tool_call_id, tool_status)
         event = ToolPerfEvent(
             tool_call_id=tool_call_id or f"tool_{time.monotonic_ns()}",
             name=tool_name or "unknown",
@@ -439,5 +396,9 @@ class RequestSummaryRail(DeepAgentRail):
             task_id=resolve_task_id(request_ctx=req_ctx),
             iteration=extract_react_iteration(ctx),
             error_message=extract_tool_error(result) if tool_status != "ok" else None,
+        )
+        emit_timing(
+            "tool_call_end", request_id=request_id, tool_name=tool_name, tool_call_id=tool_call_id,
+            agent_id=event.agent_id, ctx=ctx, status=tool_status,
         )
         get_perf_collector().record_tool(request_id, event)

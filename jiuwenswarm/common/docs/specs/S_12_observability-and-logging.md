@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_12 / observability-and-logging |
 | 关联模块 | jiuwenswarm/common/{audit_emit, audit_gate, audit_net, log_context, log_preview, openjiuwen_logging, debug_dump, openjiuwen_rail_compat, stage_timer}.py |
-| 最近一次修订日期 | 2026-11-30 |
+| 最近一次修订日期 | 2026-12-17 |
 | 关联 feature | [F_04_agent-timing-logs](../../server/docs/features/F_04_agent-timing-logs.md) |
 
 ## 范围 / 边界
@@ -92,25 +92,24 @@
 
 ## Agent 耗时明细
 
-耗时明细默认关闭。设置环境变量 `PERF_TIMING_LOGS_ENABLED=true` 或 YAML `perf.timing_logs.enabled: true` 即可启用。
-进程初始化性能配置（或首次读取）时，环境变量优先于 YAML，显式设为 `false` 可关闭。模型和工具明细使用
-现有 `perf.summary` 采集，需保持其开启。事件走 `jiuwenswarm.server.timing` 的 INFO
-日志及既有文件级别、轮转和队列。`logging.format: json` 或 `dual` 时，`event`、
-`duration_ms`、`status` 和可用的 `rid`、`sid`、`trace_id` 位于 JSON 顶层。
-`rid` 是本次请求 ID，`sid` 是运行时会话 ID。预热请求与后续对话可共享 `sid`。
+启动前设置 `PERF_TIMING_LOGS_ENABLED=true`，将日志级别设为 INFO。默认关闭。
+JiuwenSwarm 也支持 YAML `perf.timing_logs.enabled: true`，环境变量优先。
+Core 独立读取环境变量。模型和工具的 Rail 事件依赖现有请求汇总，需保留 `PERF_SUMMARY_ENABLED=true`。
 
-| 事件 | 计时边界 |
-|---|---|
-| `agent.process.startup` | Python AgentServer 入口的单调时钟锚点到服务 ready |
-| `agent.session.startup` | 实际装配会话 adapter 到交互启动及历史恢复结束 |
-| `agent.session.prepare_wait` | 首次聊天命中或等待预热的路径，无需再次装配 |
-| `agent.memory.recall` | OfficeAce PC Provider 一次实际自动 `prefetch`。主动检索由工具事件的 `tool_category=memory_recall` 表示 |
-| `agent.model.call` / `agent.tool.call` | 复用框架模型 / 工具回调，一次有起止配对的尝试一条。`iteration` 是框架 ReAct 轮次（未知为 0），`attempt` 从 1 开始 |
+```text
+[TIMING-V2] event=<name> request_id=<rid> timestamp=<ISO-UTC> [k=v ...]
+```
 
-模型首包耗时 `ttft_ms` 仅在能关联到该次调用的一份流式样本存在时输出。取消或请求异常
-导致 SDK 未触发终结回调时，收尾事件带 `timing_end=request_end`，耗时计算至请求结束。
-OfficeAce PC 返回空上下文时用 `empty_or_fallback` 表示，SDK 超时取消 prefetch 与外部取消
-在 Provider 边界均可表现为 `cancelled`。明细字段不保存提示词、记忆正文、参数、结果或原始异常。
+JiuwenSwarm 使用 `jiuwenswarm.server.timing`，Core 使用 `openjiuwen.timing`。
+Core 默认日志后端为计时日志配置控制台输出时，不再把同一条事件传播给根 logger。
+Swarm 优先保留显式请求号。没有请求号时先使用现有性能上下文，再取日志前缀使用的请求上下文。
+事件字段位于消息正文。时间戳为 UTC，精确到微秒。无请求 ID 时记为 `-`，缺失的附加字段省略。
+字段值采用百分号编码，解析时先按空格拆分，再解码值。禁止记录提示词、记忆正文、工具参数和结果。
+
+按请求和已有调用标识配对 `*_start`、`*_end`，离线计算时间差。取消或异常可缺少结束点。
+`pre_llm` 和 `llm_stream_start` 可携带同一次模型尝试的 `llm_call_id`。流内按有效 `span_id` 配对。
+明确标为辅助用途或处于上下文压缩中的流不继承主调用 ID。轮次缺失时可按调用 ID 查对应的 Rail 记录。
+不推断并发调用归属，不补造结束时间。详见 [F_04](../../server/docs/features/F_04_agent-timing-logs.md)。
 
 ## 修改检查单
 

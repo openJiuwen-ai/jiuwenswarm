@@ -31,6 +31,7 @@ from jiuwenswarm.server.runtime.agent_adapter.mcp_app_context import (
     turn_metadata_with_mcp_app_context,
 )
 from jiuwenswarm.perf.interface_hooks import mark_request_stage
+from jiuwenswarm.perf.timing_log import emit_timing
 from jiuwenswarm.server.runtime.reload_result import ReloadResult
 from jiuwenswarm.server.runtime.agent_adapter.agent_adapters import (
     AgentAdapter,
@@ -4039,6 +4040,7 @@ class JiuWenSwarm:
                                 f" tasks={_n_tasks}" if _n_tasks else "",
                             )
                         if _put_count == 1:
+                            emit_timing("first_token", request_id=rid, event_type=_et, frame_seq=_put_count)
                             logger.info(
                                 "[latency] stage=4 name=first_token request_id=%s",
                                 rid,
@@ -4061,6 +4063,7 @@ class JiuWenSwarm:
                         rid, _put_count,
                     )
                     stream_done.set()
+                    emit_timing("stream_producer_done", request_id=rid, frame_count=_put_count)
             finally:
                 self._reset_tenant_request_context(tenant_tokens, mem_token)
 
