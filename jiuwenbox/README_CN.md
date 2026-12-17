@@ -384,10 +384,11 @@ ls /tmp/jiuwenbox-logs
 
 #### 内置 Lite 策略
 
-`lite-policy.yaml` 是 OCP Lite 验证通道的内置策略：`enterprise-policy.yaml`
-的完整副本，仅 `name` 为 `server-lite`、顶层 `runtime: lite`、`network.mode: host`
-三处不同。host 模式下沙箱共享 Pod 网络，Lite 引擎不安装 egress/ingress
-防火墙规则（见[网络策略](#网络策略)），隔离依赖容器边界；`cgroup` 保持为空。
+`lite-policy.yaml` 是 OCP Lite 验证通道的内置策略，基于 `enterprise-policy.yaml`，
+设置了 `name: server-lite`、`runtime: lite` 和 `network.mode: isolated`。
+在 `egress.default: allow` 且拒绝列表为空时，Lite 代理允许连接通过公网地址校验的
+TCP 目标。需要直接访问 Pod 网络的部署可以设置 `network.mode: host`。
+`cgroup` 保持为空。
 部署包通过 `SANDBOX_TYPE=jiuwenbox-lite` 选中该文件；user namespace、非 root
 UID 权限与 bwrap 仍待现场验证。
 

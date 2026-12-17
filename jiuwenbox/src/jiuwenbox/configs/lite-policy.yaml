@@ -4,11 +4,9 @@ version: 1
 # Human-readable policy name shown by the server policy API.
 name: "server-lite"
 
-# Lite runtime: one-shot isolated process per command. This file is a full
-# copy of enterprise-policy.yaml except name/runtime/network.mode; keep
-# `cgroup` empty. Network uses host mode: the sandbox shares the pod network
-# with no policy-level egress control, so isolation relies on the container
-# boundary. Keep in sync with enterprise-policy.yaml when it changes.
+# Lite runtime: one-shot isolated process per command. This policy is based
+# on enterprise-policy.yaml and keeps `cgroup` empty. The default isolated
+# network uses the Lite proxy to enforce outbound rules.
 runtime: lite
 
 # Environment variables injected into every process running inside the sandbox.
@@ -244,14 +242,9 @@ network:
   #     No implicit 80/443 ports are injected.
   #   host: share the pod network with no namespace firewall; egress/ingress
   #     rules below are not applied by the Lite engine in this mode
-  # Lite on OCP uses host mode: the restricted pod/container boundary provides
-  # isolation, and outbound access follows the pod network by default.
-  mode: host
+  mode: isolated
 
-  # Uplink for isolated network namespaces. Each sandbox gets a veth pair,
-  # a default route, and optional NAT through the host/container default route.
-  # When subnet is omitted, jiuwenbox selects a private IPv4 range that does
-  # not overlap with current routes.
+  # Uplink settings apply to the Process backend. Lite isolated uses its proxy.
   uplink:
     nat: true
     interface: ""

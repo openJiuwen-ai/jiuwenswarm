@@ -406,12 +406,13 @@ not enabled.
 
 #### Bundled Lite policy
 
-`lite-policy.yaml` is the bundled policy for the OCP Lite validation channel: a
-full copy of `enterprise-policy.yaml` with `name: server-lite`, top-level
-`runtime: lite`, and `network.mode: host`. In host mode the sandbox shares the
-pod network and the Lite engine installs no egress/ingress firewall rules (see
-[Network modes](#network-policy)), so isolation relies on the container
-boundary. Keep `cgroup` empty. Deployment packages select this file with
+`lite-policy.yaml` is the bundled policy for the OCP Lite validation channel.
+It is based on `enterprise-policy.yaml` and sets `name: server-lite`,
+`runtime: lite`, and `network.mode: isolated`. With `egress.default: allow`
+and empty block lists, the Lite proxy permits outbound TCP connections to
+destinations that pass its public-address checks. Deployments that require
+direct access to the pod network can set `network.mode: host`. Keep `cgroup`
+empty. Deployment packages select this file with
 `SANDBOX_TYPE=jiuwenbox-lite`; user namespaces, non-root UID permissions and
 bwrap still require on-site validation.
 
