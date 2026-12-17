@@ -1137,7 +1137,8 @@ async def test_real_loopback_180_second_stall_logs_business_before_replacing_wor
         pid = supervisor.worker_pid
         creation_time = supervisor._worker_create_time
         request = _request(1)
-        request.request_id = "diagnostic-blocked-request"
+        # Random UUIDs can contain phone-like digits that log masking redacts.
+        request.request_id = "diagnostic-stall-request"
         request.session_id = "diagnostic-blocked-session"
         async with _gateway(supervisor) as (url, gateway, attached):
             async with ws_connect(url, proxy=None) as client:

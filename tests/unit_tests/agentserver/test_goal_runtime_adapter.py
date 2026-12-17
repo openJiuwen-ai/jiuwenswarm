@@ -1292,7 +1292,9 @@ def test_task_failure_projects_the_same_safe_reason_for_sdk_and_dict_frames():
         assert event["error"] == "RateLimitError"
 
 
-@pytest.mark.parametrize("text", ["Tool execution timed out after 300s", "任务执行超时", "CLI timeout"])
+@pytest.mark.parametrize("text", [
+    "Tool execution timed out after 300s", "任务执行超时", "CLI timeout", "internal wrapper: CLI timeout",
+])
 def test_unrelated_timeout_is_not_a_model_failure(text):
     payload = SimpleNamespace(type="task_failed", data=[SimpleNamespace(text=text)])
     frame = SimpleNamespace(type="controller_output", payload=payload)
@@ -1311,3 +1313,13 @@ def test_empty_task_failure_uses_configured_language(monkeypatch, language, expe
     assert parse_stream_chunk(frame)["error"] == expected
     assert JiuWenSwarmDeepAdapter.parse_stream_chunk(frame)["error"] == expected
     assert JiuWenSwarmDeepAdapter.parse_stream_chunk(vars(frame))["error"] == expected
+
+
+@pytest.mark.parametrize(("detail", "expected"), [
+    ("[181001] model call failed, reason: busy Authorization: Bearer private", "busy"),
+    ("tool failed", "Runtime execution failed"),
+])
+def test_placeholder_only_recovers_model_diagnostics(detail, expected):
+    payload = {"message": "Runtime execution failed", "detail": detail}
+    event = JiuWenSwarmDeepAdapter.parse_stream_chunk({"type": "execution.error", "payload": payload})
+    assert event["message"] == expected

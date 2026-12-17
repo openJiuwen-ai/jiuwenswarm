@@ -103,12 +103,16 @@ def test_callback_exchanges_full_code_from_persisted_state(oauth_callback):
 
 def test_callback_rejects_unknown_state_without_exchanging_code(oauth_callback):
     client, _authorize_query, token_requests, workspace = oauth_callback
+    before = CredentialStore(workspace_dir=workspace).get_all("canva")
     response = client.get("/mcp/oauth/callback", params={"code": "mock-code", "state": "unknown-state"})
 
     assert response.status_code == 400
     assert "OAuth flow is unknown or expired" in response.text
     assert token_requests == []
-    assert CredentialStore(workspace_dir=workspace).get_all("canva") == {}
+    stored = CredentialStore(workspace_dir=workspace).get_all("canva")
+    assert stored == before
+    assert not stored.get("OAUTH_ACCESS_TOKEN")
+    assert not stored.get("OAUTH_REFRESH_TOKEN")
 
 
 def test_callback_reports_missing_code(oauth_callback):
