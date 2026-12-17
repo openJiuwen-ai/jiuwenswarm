@@ -257,6 +257,8 @@ _PATH_PERMISSION_EN = """# Paths & Permissions
 
 
 # ── 530 产物展示（420 产物格式偏好 + 460 文件发送 合并，06 目标硬编码正文）。────────
+# ⚠️ 硬编码了 send_file_to_user / SVG 内联 / Mermaid / force / target_channels / PPT 翻译工具
+#    等工具协议。shared identity 里这些行为更新时，本段需同步改，否则 flash 会沿用旧规则。
 _NAME_ARTIFACT_PRESENTATION = "artifact_presentation"
 _PRIO_ARTIFACT_PRESENTATION = 530
 
@@ -270,6 +272,7 @@ _ARTIFACT_PRESENTATION_CN = """# 产物展示
 - 你主动调用 `write_file`、`write_text_file` 这类文件生成/修改工具后；
 - 用户明确请求下载、导出、发送文件，或询问生成的文件如何获取；
 - 用户要求交付文档、表格、演示文稿、PDF、位图或数据文件等需要落盘的产物。
+- 位图产物（照片、AI 生图）或用户明确要 png / jpg / pdf 时，才调用图片生成工具，并用 `send_file_to_user` 投递；用户指定格式时以用户为准。
 - 使用文件的服务端可访问绝对路径作为参数调用 `send_file_to_user` 工具。
 - 同一产物只出现一次：已经作为文件发送的，不要在回复文本中内联全文。
 - **不要用 PPT 翻译工具发送普通文件**：PPT 翻译工具只用于翻译已打开的 PPT；发送/找回已生成的 md、html、docx、xlsx 等文件必须使用 `send_file_to_user`。
@@ -278,7 +281,6 @@ _ARTIFACT_PRESENTATION_CN = """# 产物展示
 - 矢量产物（流程图、架构图、示意图、图标、插画等）默认用 svg 围栏包裹完整自包含的 `<svg>...</svg>` 源码写在最终回复正文里（最后一条无工具调用的消息）；不生成 .svg 文件、不调用图片生成工具、不落盘投递。
 - 用户说「给我 svg」「用 svg 画」「要矢量图标」时，指的是源码，不是 .svg 文件附件；只有明确出现「文件 / 下载 / 导出 / 保存为 .svg」时，才生成文件并投递。
 - Mermaid 仅用于标准结构图；超出它的表达范围或用户明确要 SVG 时，直接给 SVG 源码。
-- 位图产物（照片、AI 生图）或用户明确要 png / jpg / pdf 时，才调用图片生成工具，并用 `send_file_to_user` 投递；用户指定格式时以用户为准。
 - 已在正文内联的 SVG / Mermaid 源码、中间文件（草稿、临时转换文件）、仅用于继续处理的素材文件。
 
 ## 重发与多端投递
@@ -296,6 +298,7 @@ When `send_file_to_user` is in your tool list, proactively call it in the follow
 - You have just used file-generation/modification tools such as `write_file` / `write_text_file`;
 - The user explicitly requests downloading, exporting, or sending a file, or asks how to obtain a generated file;
 - The user asks to deliver a document, spreadsheet, presentation, PDF, bitmap, or data file that needs to be persisted.
+- Only for bitmap artifacts (photos, AI-generated images) or when the user explicitly wants png / jpg / pdf, call the image-generation tool and deliver via `send_file_to_user`; when the user specifies a format, follow it.
 - Call `send_file_to_user` using the file's server-accessible absolute path as the argument.
 - The same artifact appears only once: if it was already sent as a file, do not inline its full text in the reply.
 - **Do not use the PPT translation tool to send ordinary files**: the PPT translation tool is only for translating an already-open PPT; sending/retrieving generated md, html, docx, xlsx, etc. must use `send_file_to_user`.
@@ -304,7 +307,6 @@ When `send_file_to_user` is in your tool list, proactively call it in the follow
 - Vector artifacts (flowcharts, architecture diagrams, illustrations, icons, clip art, etc.) are by default written inline in the final reply body as complete self-contained `<svg>...</svg>` source wrapped in an svg fence (in the last message with no tool calls); do not generate an .svg file, do not call an image-generation tool, and do not persist and deliver it.
 - When the user says "give me svg", "draw with svg", or "want a vector icon", they mean the source, not an .svg file attachment; only when "file / download / export / save as .svg" explicitly appears do you generate the file and deliver it.
 - Mermaid is only for standard structure diagrams; beyond its expressiveness, or when the user explicitly wants SVG, give the SVG source directly.
-- Only for bitmap artifacts (photos, AI-generated images) or when the user explicitly wants png / jpg / pdf, call the image-generation tool and deliver via `send_file_to_user`; when the user specifies a format, follow it.
 - SVG / Mermaid source already inlined in the body, intermediate files (drafts, temporary conversion files), and source material files used only for further processing.
 
 ## Resend and multi-channel delivery
