@@ -27,12 +27,13 @@ from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 
 
-_MINIMAL_TOOL_NAMES = ["bash", "read_file", "read_project_instructions", "skill_tool"]
+_MINIMAL_TOOL_NAMES = sorted(["bash", "read_file", "read_project_instructions", "skill_tool",
+                              "edit_file", "glob", "write_file"] + (["grep"] if os.name != "nt" else []))
 
 
 @contextmanager
 def local_model(tool_path: Path | None = None, *, tool_name="read_file", tool_args=None, tool_batch=None,
-                reviewer_reply=None, tool_call_at=1):
+                reviewer_reply=None, tool_call_at=1, tool_sequence=None):
     calls = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -42,14 +43,19 @@ def local_model(tool_path: Path | None = None, *, tool_name="read_file", tool_ar
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             calls.append(body)
-            if (tool_path is not None or tool_batch is not None) and len(calls) == tool_call_at:
+            batch = None
+            if tool_sequence is not None and len(calls) <= len(tool_sequence):
+                batch = tool_sequence[len(calls) - 1]
+            elif (tool_path is not None or tool_batch is not None) and len(calls) == tool_call_at:
                 batch = tool_batch if tool_batch is not None else [{
                     "name": tool_name, "arguments": tool_args or {
                         "file_path": str(tool_path), "offset": 1, "limit": 1,
                     },
                 }]
+            if batch is not None:
                 delta = {"role": "assistant", "tool_calls": [{
-                    "index": index, "id": "read-probe" if len(batch) == 1 else f"probe-{index}",
+                    "index": index, "id": (f"sequence-{len(calls)}-{index}" if tool_sequence is not None
+                                           else "read-probe" if len(batch) == 1 else f"probe-{index}"),
                     "type": "function", "function": {"name": item["name"],
                     "arguments": json.dumps(item["arguments"])},
                 } for index, item in enumerate(batch)]}
@@ -359,7 +365,12 @@ async def test_minimal_tool_schemas_match_sdk(sdk, monkeypatch, tmp_path):
             state = adapter._sessions[req.session_id]
             expected = [minimal.BashTool(state.operation, language="en"),
                         minimal.ReadFileTool(state.operation, language="en", enable_image_multimodal=True),
-                        minimal.SkillTool(state.operation, get_skills=adapter._skills, language="en")]
+                        minimal.SkillTool(state.operation, get_skills=adapter._skills, language="en"),
+                        minimal.EditFileTool(state.operation, language="en"),
+                        minimal.GlobTool(state.operation, language="en"),
+                        minimal.WriteFileTool(state.operation, language="en")]
+            if os.name != "nt":
+                expected.append(minimal.GrepTool(state.operation, language="en"))
             actual = {tool["function"]["name"]: tool["function"] for tool in calls[0]["tools"]}
             for tool in expected:
                 if tool.card.name == "skill_tool":
@@ -370,7 +381,8 @@ async def test_minimal_tool_schemas_match_sdk(sdk, monkeypatch, tmp_path):
                 if "call_goal" not in tool.card.input_params["properties"]:
                     parameters["properties"].pop("call_goal", None)
                 if tool.card.name == "read_file":
-                    assert actual["read_file"]["description"] == minimal.READ_FILE_DESCRIPTION
+                    assert actual["read_file"]["description"] == minimal.READ_FILE_DESCRIPTION.format(
+                        search_tool="bash" if os.name == "nt" else "grep")
                     assert tool.card.description != minimal.READ_FILE_DESCRIPTION
                     limit = parameters["properties"]["limit"]
                     assert limit["description"] == minimal.READ_FILE_LIMIT_DESCRIPTION
@@ -381,9 +393,11 @@ async def test_minimal_tool_schemas_match_sdk(sdk, monkeypatch, tmp_path):
                 assert parameters == tool.card.input_params
             assert "run_in_background" in actual["bash"]["parameters"]["properties"]
             description = actual["bash"]["description"]
-            for unavailable in ("edit_file", "write_file", "grep tool", "glob tool", "read_file/grep/glob"):
-                assert unavailable not in description
-            assert "use bash for file discovery, content search, file edits" in description
+            search_tool = "bash" if os.name == "nt" else "grep"
+            assert f"{search_tool} for content search" in description
+            assert "edit_file for existing" in description
+            assert "write_file for file creation" in description
+            assert ("grep" in actual) is (os.name != "nt")
             assert "Use read_file for bounded text and image reads" in description
             assert "Run focused tests first" in description
             assert "avoid long sleeps" in description
@@ -954,3 +968,91 @@ async def test_minimal_reload_handles_sessions_changing_while_waiting(monkeypatc
         if not reload_task.done():
             reload_task.cancel()
         await asyncio.gather(reload_task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool_name", [
+    "edit_file", "write_file", "glob",
+    pytest.param("grep", marks=pytest.mark.skipif(os.name == "nt", reason="Normal uses bash on Windows")),
+])
+async def test_normal_file_tools_execute_through_model(sdk, monkeypatch, tmp_path, tool_name):
+    target = tmp_path / "probe.py"
+    target.write_text("NEEDLE = 'before'\n", encoding="utf-8")
+    created = tmp_path / "created.py"
+    arguments = {
+        "edit_file": {"file_path": str(target), "old_string": "'before'", "new_string": "'after'"},
+        "write_file": {"file_path": str(created), "content": "CREATED = True\n"},
+        "grep": {"pattern": "NEEDLE", "path": str(tmp_path)},
+        "glob": {"pattern": "*.py", "path": str(tmp_path)},
+    }
+    sequence = []
+    if tool_name == "edit_file":
+        sequence.append([{"name": "read_file", "arguments": {"file_path": str(target)}}])
+    sequence.append([{"name": tool_name, "arguments": arguments[tool_name]}])
+    with local_model(tool_sequence=sequence) as (url, calls):
+        adapter = await adapter_for(monkeypatch, tmp_path, url)
+        req = request()
+        try:
+            result = await adapter.process_message_impl(req, {"query": "Inspect or update the probe file."})
+            assert result.ok
+            assert len(calls) == len(sequence) + 1
+            expected = set(_MINIMAL_TOOL_NAMES)
+            for call in calls:
+                names = [tool["function"]["name"] for tool in call["tools"]]
+                assert set(names) == expected and len(names) == len(expected)
+            results = [m for m in calls[-1]["messages"] if m["role"] == "tool"]
+            if tool_name == "edit_file":
+                assert target.read_text(encoding="utf-8") == "NEEDLE = 'after'\n"
+            elif tool_name == "write_file":
+                assert created.read_text(encoding="utf-8") == "CREATED = True\n"
+            elif tool_name == "grep":
+                assert any("probe.py:1:NEEDLE = 'before'" in str(message["content"]) for message in results)
+            else:
+                assert "probe.py" in str(results)
+        finally:
+            await adapter.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool_name", ["edit_file", "write_file"])
+@pytest.mark.parametrize("permission_mode", ["manual", "auto"])
+async def test_normal_denied_file_tools_preserve_file(sdk, monkeypatch, tmp_path, tool_name, permission_mode):
+    target = tmp_path / "protected.txt"
+    target.write_text("UNCHANGED\n", encoding="utf-8")
+    args = {"file_path": str(target), "content": "CHANGED\n"}
+    if tool_name == "edit_file":
+        args = {"file_path": str(target), "old_string": "UNCHANGED", "new_string": "CHANGED"}
+    with local_model(target, tool_name=tool_name, tool_args=args) as (url, calls):
+        adapter = await adapter_for(monkeypatch, tmp_path, url, permissions={
+            "enabled": True, "mode": permission_mode, "tools": {tool_name: "deny"},
+        })
+        try:
+            await adapter.process_message_impl(request(), {"query": "Change the protected file."})
+            assert target.read_text(encoding="utf-8") == "UNCHANGED\n"
+            results = [m for m in calls[-1]["messages"] if m["role"] == "tool"]
+            assert results
+            assert "denied" in str(results).lower() or "permission" in str(results).lower()
+        finally:
+            await adapter.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("host_os", ["nt", "posix"])
+async def test_normal_tool_declarations_follow_host_platform(sdk, monkeypatch, tmp_path, host_os):
+    monkeypatch.setattr(minimal, "os", SimpleNamespace(name=host_os))
+    with local_model() as (url, calls):
+        adapter = await adapter_for(monkeypatch, tmp_path, url)
+        try:
+            result = await adapter.process_message_impl(request(), {"query": "Say PONG."})
+            assert result.ok
+            tools = {tool["function"]["name"]: tool["function"] for tool in calls[0]["tools"]}
+            expected = {"bash", "read_file", "skill_tool", "read_project_instructions",
+                        "edit_file", "glob", "write_file"}
+            if host_os == "posix":
+                expected.add("grep")
+            assert set(tools) == expected
+            search_tool = "bash" if host_os == "nt" else "grep"
+            assert f"{search_tool} for content search" in tools["bash"]["description"]
+            assert f"Use {search_tool} for content searches" in tools["read_file"]["description"]
+        finally:
+            await adapter.cleanup()

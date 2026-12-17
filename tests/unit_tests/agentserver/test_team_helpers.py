@@ -3762,15 +3762,26 @@ async def test_concurrent_team_cold_start_delivers_output_once(monkeypatch, firs
 
     monkeypatch.setattr(team_helpers, "increment_session_round_count", _increment_round)
     monkeypatch.setattr(team_helpers, "_handle_team_slash_command", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        team_helpers, "_load_unanswered_cold_start_user_queries", AsyncMock(return_value=[]),
+    )
+
+    # This test exercises startup ownership, not session storage or cold config I/O.
+    # Keep every outcome isolated; the success/error paths also read and write metadata.
+    team_helpers.get_config()
+    monkeypatch.setattr("jiuwenswarm.agents.harness.team.team_manager.sync_team_observability", lambda: None)
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: False)
+    monkeypatch.setattr(team_helpers, "get_session_metadata", lambda *_a, **_kw: {})
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.session_metadata._read_metadata", lambda *_a, **_kw: {},
+    )
+    monkeypatch.setattr(team_helpers, "update_session_metadata", Mock())
+    monkeypatch.setattr(team_helpers, "append_history_record", Mock())
 
     if mixed:
         config = {**team_helpers.get_config(), "permissions": {"enabled": True, "mode": "auto"}}
         monkeypatch.setattr("jiuwenswarm.common.config.get_config", lambda: config)
-        monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: False)
         monkeypatch.setattr("jiuwenswarm.common.team_runtime_registry.get_existing_team_manager", lambda: manager)
-        monkeypatch.setattr(team_helpers, "get_session_metadata", lambda *_a, **_kw: {})
-        monkeypatch.setattr(team_helpers, "update_session_metadata", Mock())
-        monkeypatch.setattr(team_helpers, "append_history_record", Mock())
 
         def persist_notice(*_args, event, **_kwargs):
             assert published.is_set() and manager.has_stream_task(session_id)
@@ -3873,6 +3884,7 @@ async def test_concurrent_team_fallback_starts_one_replacement_stream(monkeypatc
     both_prepared = asyncio.Event()
     deliver_inputs = asyncio.Event()
     both_attempted = asyncio.Event()
+    activation_started = asyncio.Event()
     allow_activation = asyncio.Event()
     interacted = asyncio.Event()
     finish = asyncio.Event()
@@ -3897,6 +3909,7 @@ async def test_concurrent_team_fallback_starts_one_replacement_stream(monkeypatc
 
         async def prepare_runtime_activation(self, session_id, team_name):
             self.activation_calls += 1
+            activation_started.set()
             await allow_activation.wait()
             await super().prepare_runtime_activation(session_id, team_name)
 
@@ -3929,6 +3942,10 @@ async def test_concurrent_team_fallback_starts_one_replacement_stream(monkeypatc
     monkeypatch.setattr(team_helpers, "_persist_team_file_monitor_roots", lambda *args: None)
     monkeypatch.setattr(team_helpers, "increment_session_round_count", lambda _: 1)
     monkeypatch.setattr(team_helpers, "_handle_team_slash_command", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        team_helpers, "_load_unanswered_cold_start_user_queries", AsyncMock(return_value=[]),
+    )
+    monkeypatch.setattr("jiuwenswarm.agents.harness.team.team_manager.sync_team_observability", lambda: None)
 
     async def _submit(request_id, query):
         request = AgentRequest(
@@ -3950,6 +3967,7 @@ async def test_concurrent_team_fallback_starts_one_replacement_stream(monkeypatc
         manager.old_stream_active = False
         deliver_inputs.set()
         await asyncio.wait_for(both_attempted.wait(), timeout=1)
+        await asyncio.wait_for(activation_started.wait(), timeout=1)
         assert manager.activation_calls == 1
         allow_activation.set()
         await asyncio.wait_for(interacted.wait(), timeout=1)
