@@ -1305,29 +1305,33 @@ agent_ras:
       semantic_content_enabled: true
       # 累计字符达到该门槛后才开始 L1/L2/L3 检测
       detection_start_chars: 30000
-      # L1/L2 近窗大小 = 扫描间隔 = 最小可检长度（FIFO 截断最旧内容）
-      window_max_chars: 2000
+      # L1/L2 近窗大小 = 最小可检长度（FIFO 截断最旧内容）；扫描步长由下方
+      # window_overlap_ratio 决定（step = window_max_chars * (1 - ratio)）
+      window_max_chars: 4096
+      # 相邻两次 L1/L2 扫描的重叠比例：扫描步长 = window_max_chars * (1 - ratio)
+      # 0.5 表示每半个窗口扫一次（仍扫完整窗口），0 表示与旧行为一致（不重叠）
+      window_overlap_ratio: 0.5
       # suffix_cycle / similar_clauses 重复次数阈值
       loop_repeat_threshold: 5
       # 分句相似度阈值（0~1，越高越严格）
       similar_clause_sim_threshold: 0.95
       # 启动后，自上次 L3 eval 起新增字符达到该门槛才触发语义检测
       semantic_eval_chars: 10000
-      # overthinking 推进豁免：L3 判 overthinking 但证据
-      # 显示结论在推进（复核者 has_progress=true）时降级为仅观察，不软停；
-      # 新颖度不足（子句大量复用旧内容）视为伪推进，不豁免。
+      # 推进豁免总开关（legacy 键名保留兼容）：须与下方
+      # semantic_deadlock_progress_exempt 同时为 true 才生效（两者 AND 门控，
+      # 任一 false 则全部推进豁免关闭）；novelty 证据与门控已删除（2026-12-16）。
       overthinking_progress_exempt: true
       # 同一通道单次模型调用的连续豁免上限；达到后恢复原判定（0 = 关闭豁免）
       overthinking_progress_exempt_max: 3
-      # 豁免所需最小新颖度（0~1）：本轮 eval 窗口内新子句占比低于该值不豁免
-      overthinking_progress_min_novelty: 0.3
       # 通道累计字符超过该值后豁免不再适用（兜底真死循环；0 = 不限量）
       overthinking_progress_exempt_max_chars: 200000
       # semantic_deadlock 置信度门控：判官置信度低于该值的死锁判定降级为
-      # 仅观察（不软停、不恢复）；置信度缺失/不可解析时不门控
-      semantic_deadlock_min_confidence: 0.8
-      # 死锁推进豁免：判官标死锁但程序化证据显示有推进（has_progress=true
-      # + 新颖度达标）时判为误判，降级仅观察；与 overthinking 豁免共享计数上限
+      # 仅观察（不软停、不恢复）；置信度缺失/不可解析同样降级为仅观察，
+      # 日志 reason=confidence_missing / low_confidence 区分原因
+      semantic_deadlock_min_confidence: 0.9
+      # 死锁推进豁免：判官标死锁但自述有推进（has_progress=true）
+      # 时判为误判，降级仅观察；须与上方总开关同时为 true（AND 门控），
+      # 与语义豁免共享计数上限
       semantic_deadlock_progress_exempt: true
       # 契约完整性兜底（bf337187）：死锁判决缺失必填 has_progress 字段时视为
       # 不完整判决，降级仅观察而非必杀；false 恢复旧的 fail-closed 行为
