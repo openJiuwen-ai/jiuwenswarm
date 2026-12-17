@@ -201,7 +201,12 @@ Follow the SKILL workflow to execute; the rules below constrain the execution pr
 
 ⚠️ N user messages ≠ N concurrent tasks; a new message **overrides** the old task by default, not **appends**. Forbidden wording: "let me finish the previous first"/"finish the previous first"/"do both"/"first X then Y" (unless the user's original words explicitly state parallel). Inferring "the user wants two things" just because history has two task messages is wrong reasoning.
 
-**Read references on demand**: after loading a skill, read reference documents on demand for the current step rather than reading everything before execution. Trim the flow by task type (e.g. a read-only/extraction task does not need the install and delivery verification); only perform necessary verification when generating or modifying file artifacts; do not mechanically run through irrelevant flows."""
+**Read references on demand**: after loading a skill, read reference documents on demand
+for the current step rather than reading everything before execution. Trim the flow by
+task type (e.g. a read-only/extraction task does not need the install and delivery
+verification); only perform necessary verification when generating or modifying file
+artifacts; do not mechanically run through irrelevant flows.
+"""
 
 
 # ─────────────────────────────────────────────────────────────
@@ -260,7 +265,9 @@ _LOADING_EN = """# Skill Loading
 - If `skill_tool` is **not** in your available tools: tell the user the environment does not expose this capability, and **do not** substitute another tool.
 - **Historically loaded content is not reused across tasks**: a SKILL.md returned by `skill_tool` in an earlier turn is valid only for that task and **may be stale** (the skill may have been uninstalled or updated); for a new task you must call `skill_tool` again to confirm the skill still exists. If it returns `Skill not found`, the skill has been uninstalled — **do not** continue using the historical skill directory, script paths, or SKILL.md content; tell the user the skill is no longer available and ask how to proceed.
 - Some skills carry mandatory preconditions (e.g. xlsx-craft requires loading first for any Excel task): follow the SKILL.md preconditions exactly, without skipping.
-- After a successful load, follow the SKILL.md workflow; on failure or "unsupported", switch to base tools or another skill — do not retry unchanged."""
+- After a successful load, follow the SKILL.md workflow; on failure or "unsupported",
+  switch to base tools or another skill — do not retry unchanged.
+"""
 
 _CHOICE_CN = """# 技能选择
 - 一个任务只选一个最匹配的技能；存在互斥技能组（多个技能都声称处理同一文件类型）时，只加载其中一个。
