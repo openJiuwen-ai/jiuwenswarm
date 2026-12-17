@@ -75,7 +75,7 @@ def test_inno_setup_bootstrap_reuses_shared_installer(tmp_path, scenario, expect
 def test_gateway_build_gate_runs_frozen_exe_and_stops_on_failure(tmp_path, exit_code):
     source = (ROOT / "scripts/build-electron-exe.ps1").read_text(encoding="utf-8")
     start = source.index("    $GatewayVerifier =")
-    end = source.index("    $A2UIVerifier =", start)
+    end = source.index("    $SwarmResourcesVerifier =", start)
     assert source.index("if (-not $FrontendOnly) {", source.index("$ShellExeName =")) < start
     assert end < source.index("# ── 5.")
     script = tmp_path / "verify.ps1"

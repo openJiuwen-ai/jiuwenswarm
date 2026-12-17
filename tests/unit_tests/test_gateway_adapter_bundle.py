@@ -24,6 +24,10 @@ def test_verifier_resolves_lazy_exports_before_backend_import(monkeypatch, missi
     def import_module(name):
         if name == "jiuwenswarm.server.runtime.gateway_adapter":
             return exports
+        if name == "jiuwenswarm.common._build_config":
+            return SimpleNamespace(VERSION="1.2.3.beta1")
+        if name == "agent_gateway.common.version":
+            return SimpleNamespace(__version__="1.2.3.beta1")
         imports.append(name)
     monkeypatch.setattr(verifier, "import_module", import_module)
     monkeypatch.setattr(verifier, "verify_gateway_extensions", lambda: imports.append("extensions"))
@@ -37,6 +41,18 @@ def test_verifier_resolves_lazy_exports_before_backend_import(monkeypatch, missi
         assert "agent_gateway.channel_manager.im_platforms.welink.welink_runtime" in imports
         assert "jiuwenswarm.gateway.channel_manager.web.rea_setup_handlers" in imports
         assert imports[-1] == "extensions"
+
+
+def test_verifier_rejects_stale_gateway_version(monkeypatch):
+    monkeypatch.setattr(verifier.sys, "frozen", True, raising=False)
+    modules = {
+        "jiuwenswarm.server.runtime.gateway_adapter": SimpleNamespace(__all__=[]),
+        "jiuwenswarm.common._build_config": SimpleNamespace(VERSION="1.2.3.beta1"),
+        "agent_gateway.common.version": SimpleNamespace(__version__="1.2.2"),
+    }
+    monkeypatch.setattr(verifier, "import_module", modules.get)
+    with pytest.raises(RuntimeError, match="1[.]2[.]2 differs from host 1[.]2[.]3[.]beta1"):
+        verifier.verify_gateway_adapter_bundle()
 
 
 def test_spec_collects_lazy_gateway_modules():

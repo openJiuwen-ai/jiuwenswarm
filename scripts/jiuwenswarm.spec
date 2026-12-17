@@ -741,6 +741,23 @@ if os.name == "nt":
                     if os.path.normcase(item[0]) != os.path.normcase(_ssl_dll)
                 ] + [(_ssl_dll, str(_ssl_source), "BINARY")]
 
+# Gateway compares desktop releases using its own build config. Bundle the
+# validated host config in both archives and in the on-disk Gateway sources.
+# Pass fresh lists to PYZ so it won't reuse Analysis's cached Gateway bytecode.
+def with_gateway_build_config(entries, target):
+    return [
+        (name, str(runtime_config_path) if name == target else source, kind)
+        for name, source, kind in entries
+    ]
+
+
+gateway_config_module = "agent_gateway.common._build_config"
+a.pure, mcp_a.pure = (
+    with_gateway_build_config(analysis.pure, gateway_config_module)
+    for analysis in (a, mcp_a)
+)
+a.datas = with_gateway_build_config(a.datas, os.path.join("agent_gateway", "common", "_build_config.py"))
+
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 mcp_pyz = PYZ(mcp_a.pure, mcp_a.zipped_data, cipher=block_cipher)
 

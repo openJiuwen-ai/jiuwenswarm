@@ -68,6 +68,10 @@ def verify_gateway_adapter_bundle() -> None:
         "jiuwenswarm.gateway.channel_manager.web.rea_setup_handlers",
     ):
         import_module(module_name)
+    host_version = import_module("jiuwenswarm.common._build_config").VERSION
+    gateway_version = import_module("agent_gateway.common.version").__version__
+    if gateway_version != host_version:
+        raise RuntimeError(f"Frozen Gateway version {gateway_version} differs from host {host_version}")
     verify_gateway_extensions()
 
 
