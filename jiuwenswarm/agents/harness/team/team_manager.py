@@ -3311,7 +3311,7 @@ class TeamManager:
         token = set_session_id(session_id)
         try:
             logger.info("[TeamManager] creating TeamAgent from spec")
-            team_agent = spec.build()
+            team_agent = await spec.build_async()
             team_agent.channel_id = channel_id  # 记录 channel，供 _destroy_other_sessions 按 channel 隔离
             self._team_agents[session_id] = team_agent
             # The team-level Skill visibility document is seeded by
