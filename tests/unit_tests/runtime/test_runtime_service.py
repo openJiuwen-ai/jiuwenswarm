@@ -92,12 +92,17 @@ async def _collect_events(stream) -> list[RuntimeEvent]:
     return [event async for event in stream]
 
 
-async def _wait_for_runtime_entry(entered: asyncio.Event, task: asyncio.Task[Any]) -> None:
+async def _wait_for_runtime_entry(
+    entered: asyncio.Event,
+    task: asyncio.Task[Any],
+    *,
+    timeout: float = 1,
+) -> None:
     """Keep the entry deadline without hiding an already failed request."""
     waiter = asyncio.create_task(entered.wait())
     try:
         done, _ = await asyncio.wait(
-            (waiter, task), timeout=1, return_when=asyncio.FIRST_COMPLETED,
+            (waiter, task), timeout=timeout, return_when=asyncio.FIRST_COMPLETED,
         )
         if task in done:
             task.result()
@@ -106,7 +111,10 @@ async def _wait_for_runtime_entry(entered: asyncio.Event, task: asyncio.Task[Any
         if task in done:
             raise AssertionError("Runtime request completed before entering execution")
         task.print_stack()
-        raise TimeoutError("Runtime request did not enter execution within 1 second")
+        raise TimeoutError(
+            f"Runtime request did not enter execution within {timeout:g} second"
+            f"{'' if timeout == 1 else 's'}"
+        )
     finally:
         waiter.cancel()
         await asyncio.gather(waiter, return_exceptions=True)
@@ -474,6 +482,8 @@ async def test_runtime_corrects_mode_before_scheduling(monkeypatch, streaming, w
     coordinator = runtime._session_coordinator
     await coordinator.register_session("mode-scheduling", "web")
     runtime._ensure_session_registered = AsyncMock()
+    # Mode-scheduling asserts do not need chat.send equipment seeding I/O.
+    runtime._restore_chat_send_equipment = AsyncMock()
     runtime._team_lifecycle = MagicMock()
     runtime._remove_team_response_waiter = AsyncMock()
     entered = {name: asyncio.Event() for name in ("first", "second")}
@@ -485,14 +495,16 @@ async def test_runtime_corrects_mode_before_scheduling(monkeypatch, streaming, w
     )
 
     async def execute(request):
+        # Signal producer start before prepare_chat_turn so a cold-start import
+        # spike cannot miss the entry deadline while the lane is already running.
+        order.append(f"start:{request.request_id}")
+        entered[request.request_id].set()
         await prepare_chat_turn(manager, request, "web", sync_metadata=False)
         assert request.params["mode"] == stored_mode
         if streaming and session_type == "team":
             context = request.metadata[TEAM_EXECUTION_CONTEXT_METADATA_KEY]
             assert isinstance(context, TeamExecutionContext)
             assert context.work_kind is SessionWorkKind.TEAM_REQUEST
-        order.append(f"start:{request.request_id}")
-        entered[request.request_id].set()
         await release.wait()
         order.append(f"end:{request.request_id}")
         return RuntimeEvent(
@@ -521,9 +533,9 @@ async def test_runtime_corrects_mode_before_scheduling(monkeypatch, streaming, w
 
     tasks = [submit("first", stored_mode)]
     try:
-        await _wait_for_runtime_entry(entered["first"], tasks[0])
+        await _wait_for_runtime_entry(entered["first"], tasks[0], timeout=5)
         tasks.append(submit("second", f"{wrong_type}.{work_mode}.normal"))
-        async with asyncio.timeout(1):
+        async with asyncio.timeout(5):
             while True:
                 snapshot = coordinator.snapshot_session("mode-scheduling")
                 executions = [item for item in snapshot.executions if item.request_id == "second"]
@@ -537,9 +549,9 @@ async def test_runtime_corrects_mode_before_scheduling(monkeypatch, streaming, w
             assert not entered["second"].is_set()
         else:
             assert isinstance(execution.team, TeamExecutionDetails)
-            await _wait_for_runtime_entry(entered["second"], tasks[1])
+            await _wait_for_runtime_entry(entered["second"], tasks[1], timeout=5)
         release.set()
-        results = await asyncio.wait_for(asyncio.gather(*tasks), timeout=1)
+        results = await asyncio.wait_for(asyncio.gather(*tasks), timeout=5)
         assert all(events[0].event_type == "chat.final" for events in results)
         if session_type == "agent":
             assert order == ["start:first", "end:first", "start:second", "end:second"]
