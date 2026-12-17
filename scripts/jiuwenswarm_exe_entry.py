@@ -304,6 +304,8 @@ def _windows_app_running() -> bool:
             kernel32.CloseHandle(handle)
             return True
         error = ctypes.get_last_error()
+        if error == 5:  # ERROR_ACCESS_DENIED: preserve shared settings across sessions.
+            return True
         if error != 2:  # ERROR_FILE_NOT_FOUND
             raise ctypes.WinError(error)
     return False
