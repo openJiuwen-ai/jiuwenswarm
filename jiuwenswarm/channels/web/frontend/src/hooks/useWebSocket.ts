@@ -5676,14 +5676,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           logDecision('ignored_stale_committed_revision');
           return;
         }
-        // Heartbeat prompts arrive separately from the versioned session state.
-        // Merge them by run ID without granting the frame authority over processing.
+        const isProactiveRecommendation = isProactiveRecommendationPayload(payload);
+        // Heartbeat prompts can arrive on an unversioned start frame.
         const hbAutomation = payload.is_processing === true ? extractAutomation(payload) : null;
-        if (hbAutomation && !statusRuntimeEarly?.isLoadingHistory && !isProactiveRecommendationPayload(payload)) {
-          // bug003：触发瞬间后端 claim_run 已推进 next_run_at 并把 job 置 running，
-          // 这里立即派发一次心跳列表刷新（面板没打开时没有 listener，事件本身无副作用），
-          // 让卡片上的「下次触发时间/状态」在本轮执行期间就更新，而不是等本轮结束。
-          // 同一 run 可能收到重复的 processing=true 帧，按 run_id 去重只刷一次。
+        if (hbAutomation && !statusRuntimeEarly?.isLoadingHistory && !isProactiveRecommendation) {
           refreshHeartbeatListAtRunStart(
             heartbeatStartRefreshedRunIdsRef.current,
             hbAutomation.run_id,
@@ -5715,8 +5711,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         }
 
         if (!committedState) {
-          // Same-repo delivery: every authoritative frame carries a revision.
-          // Unversioned frames are legacy noise and never own session state.
+          // Only versioned frames can change session processing state.
           logDecision('ignored_unversioned_frame');
           return;
         }
@@ -5733,7 +5728,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         }
         // 主动推荐来源的 processing_status 不参与会话级状态机：它不该拉起/打断
         // 用户轮的 processing，更不该触发 setThinking/stopStreaming/taskQueue 自动排空。
-        if (isProactiveRecommendationPayload(payload)) {
+        if (isProactiveRecommendation) {
           logDecision('ignored_proactive_recommendation');
           return;
         }
