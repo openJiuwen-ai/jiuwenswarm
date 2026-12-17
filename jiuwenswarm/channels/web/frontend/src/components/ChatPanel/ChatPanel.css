@@ -4481,6 +4481,19 @@
 }
 
 @container (max-width: 440px) {
+  .chat-input-toolbar {
+    gap: 8px;
+    padding-inline: 12px;
+  }
+
+  .chat-input-toolbar-left {
+    gap: 8px;
+  }
+
+  .chat-input-actions {
+    gap: 4px;
+  }
+
   /* Collapse plugin slot controls with an icon to icon-only before the toolbar
      runs out of horizontal space alongside the left pickers and model selector. */
   .chat-input-actions__plugin-btn.ant-btn:has(.chat-input-actions__plugin-btn-icon) {
@@ -4516,11 +4529,34 @@
   }
 }
 
+@container (max-width: 360px) {
+  .chat-mode-select__trigger {
+    width: 28px;
+    padding-inline: 0;
+    justify-content: center;
+  }
+
+  .chat-mode-select__trigger .chat-mode-select__label,
+  .chat-mode-select__trigger .chat-mode-select__chevron {
+    display: none;
+  }
+
+  .chat-work-select__trigger {
+    width: 28px;
+    padding-inline: 0;
+    justify-content: center;
+  }
+
+  .chat-work-select__trigger span {
+    display: none;
+  }
+}
+
 @container (max-width: 300px) {
   .chat-input-toolbar {
     flex-wrap: wrap;
-    gap: 8px;
-    padding-inline: 12px;
+    gap: 6px;
+    padding-inline: 10px;
   }
 
   .chat-input-attachment-grid {
@@ -4535,19 +4571,21 @@
   .chat-input-toolbar-left {
     flex: 0 1 auto;
     flex-wrap: wrap;
-    gap: 8px;
+    gap: 6px;
   }
 
   .chat-input-actions {
     flex-shrink: 0;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    gap: 4px;
     max-width: 100%;
     margin-inline-start: auto;
   }
 
   .chat-mode-select__trigger {
-    width: 34px;
-    padding-inline: 10px;
+    width: 28px;
+    padding-inline: 0;
+    justify-content: center;
   }
 
   .chat-mode-select__trigger .chat-mode-select__label,
@@ -4556,8 +4594,9 @@
   }
 
   .chat-work-select__trigger {
-    width: 30px;
-    padding-inline: 8px;
+    width: 28px;
+    padding-inline: 0;
+    justify-content: center;
   }
 
   .chat-work-select__trigger span {
