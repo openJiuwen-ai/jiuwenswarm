@@ -635,6 +635,7 @@ async def _ensure_auto_team_binding_for_chat(ctx, request: AgentRequest) -> Any 
     from jiuwenswarm.agents.harness.team.team_manager import TeamManager
     from jiuwenswarm.server.runtime.session.session_metadata import (
         get_session_metadata,
+        get_session_team_template_snapshot,
         update_session_metadata,
     )
     from jiuwenswarm.server.runtime.swarm_skill_session import (
@@ -642,6 +643,7 @@ async def _ensure_auto_team_binding_for_chat(ctx, request: AgentRequest) -> Any 
         assert_chat_swarm_skill_policy,
         inject_swarm_sop_into_params,
         parse_request_skill_ids,
+        swarm_sop_language,
     )
 
     sessions_root = _sessions_dir_for_request(request)
@@ -710,6 +712,42 @@ async def _ensure_auto_team_binding_for_chat(ctx, request: AgentRequest) -> Any 
                 skill_ids=skill_ids, metadata=metadata,
             )
 
+    sop_config: Any = None
+    try:
+        loaded = _effective_config_for_request(request)
+    except Exception:
+        logger.debug(
+            "[AgentWebSocketServer] swarm SOP language config lookup failed",
+            exc_info=True,
+        )
+        loaded = None
+    if isinstance(loaded, dict):
+        sop_config = loaded
+    elif loaded is not None:
+        sop_config = {
+            "preferred_language": getattr(loaded, "preferred_language", None),
+            "language": getattr(loaded, "language", None),
+            "preferred_response_language": getattr(loaded, "preferred_response_language", None),
+        }
+
+    def _swarm_language(current_metadata: dict[str, Any] | None) -> str:
+        snapshot = None
+        try:
+            snapshot = get_session_team_template_snapshot(
+                session_id, sessions_root=sessions_root,
+            )
+        except Exception:
+            logger.debug(
+                "[AgentWebSocketServer] swarm SOP team snapshot lookup failed",
+                exc_info=True,
+            )
+        return swarm_sop_language(
+            params,
+            current_metadata,
+            config=sop_config,
+            team_spec=snapshot if isinstance(snapshot, dict) else None,
+        )
+
     user_id = _request_user_id(request)
     if existing_team_name and user_id and not str(metadata.get("user_id") or "").strip():
         await asyncio.to_thread(
@@ -737,7 +775,9 @@ async def _ensure_auto_team_binding_for_chat(ctx, request: AgentRequest) -> Any 
             params.setdefault("team_template_id", template_id)
         # Same-skill Swarm continuation: keep Leader SOP on later turns too.
         if swarm_ids:
-            inject_swarm_sop_into_params(params, swarm_ids[0])
+            inject_swarm_sop_into_params(
+                params, swarm_ids[0], language=_swarm_language(metadata),
+            )
         return existing_team_name
 
     # Capture user text BEFORE SOP inject so titles / generated-team names stay clean.
@@ -748,7 +788,9 @@ async def _ensure_auto_team_binding_for_chat(ctx, request: AgentRequest) -> Any 
         query = f"Follow Swarm Skill {swarm_ids[0]}"
 
     if swarm_ids:
-        inject_swarm_sop_into_params(params, swarm_ids[0])
+        inject_swarm_sop_into_params(
+            params, swarm_ids[0], language=_swarm_language(metadata),
+        )
 
     async with _session_team_binding_lock(session_id), AsyncExitStack() as lifecycle:
         metadata = get_session_metadata(
@@ -770,7 +812,9 @@ async def _ensure_auto_team_binding_for_chat(ctx, request: AgentRequest) -> Any 
             if template_id:
                 params.setdefault("team_template_id", template_id)
             if swarm_ids:
-                inject_swarm_sop_into_params(params, swarm_ids[0])
+                inject_swarm_sop_into_params(
+                    params, swarm_ids[0], language=_swarm_language(metadata),
+                )
             return existing_team_name
 
         from jiuwenswarm.server.runtime.team_binding_store import (

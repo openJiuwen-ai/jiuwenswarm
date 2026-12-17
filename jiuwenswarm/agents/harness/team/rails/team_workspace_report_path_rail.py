@@ -63,11 +63,32 @@ class TeamWorkspaceReportPathRail(DeepAgentRail):
         if self.system_prompt_builder is None:
             return
 
-        if self._access_root:
+        durable = self._root_dir
+        alias = self._access_root if self._access_root and self._access_root != durable else None
+        if alias:
+            collaboration = (
+                f"- Team collaboration root for file tools and Shell: `{alias}`\n"
+                "- That path is a short alias of the durable team workspace. "
+                "Use it in file tools and Shell. Pass that draft path to teammates.\n"
+                f"- Durable team workspace: `{durable}`\n"
+            )
+            unset_delivery = (
+                "- If the runtime directory context shows the session project directory as unset "
+                "(当前项目目录：未设置) or that section is missing, keep writing through the short alias, "
+                f"and give the user and `send_file_to_user` the same file under `{durable}`. "
+                "Do not tell the user the temporary alias path, and do not invent another directory.\n"
+            )
+        elif self._access_root:
             collaboration = (
                 f"- Team collaboration root: `{self._access_root}`\n"
                 "- Use that absolute path in file tools and Shell for shared drafts. "
                 "Pass the draft path to teammates when handing off work in progress.\n"
+            )
+            unset_delivery = (
+                "- If the runtime directory context shows the session project directory as unset "
+                "(当前项目目录：未设置) or that section is missing, use the current working directory "
+                "(cwd) / task work path from that context as the user-facing delivery root instead; "
+                "still do not invent a path under the team collaboration root.\n"
             )
         elif self._operation_mode == OperationMode.SANDBOX:
             collaboration = (
@@ -76,32 +97,59 @@ class TeamWorkspaceReportPathRail(DeepAgentRail):
                 "Use that link only if its target is accessible inside the sandbox. "
                 "If the sandbox has no accessible team workspace, report that the shared directory is unavailable.\n"
             )
+            unset_delivery = (
+                "- If the runtime directory context shows the session project directory as unset "
+                "(当前项目目录：未设置) or that section is missing, use the sandbox team workspace "
+                "as the user-facing delivery root. Do not invent another directory.\n"
+            )
         else:
             collaboration = (
                 "- Use the existing `.team/` link in the member workspace for shared drafts. "
                 "In Shell, resolve that link from the member workspace.\n"
             )
+            unset_delivery = (
+                "- If the runtime directory context shows the session project directory as unset "
+                "(当前项目目录：未设置) or that section is missing, use the current working directory "
+                "(cwd) / task work path from that context as the user-facing delivery root instead; "
+                "still do not invent a path under the team collaboration root.\n"
+            )
+        if alias:
+            delivery_rule = (
+                "- When the session project directory is set, user-facing final deliverables live under it. "
+                "When it is unset, they live in the durable team workspace above. "
+                "Do not invent another directory, and do not give the user the temporary alias.\n"
+            )
+            send_rule = (
+                "- Call `send_file_to_user` once per user-facing deliverable with the real absolute "
+                "path of the file on disk. When the session project directory is set, that path is under it. "
+                f"When it is unset, pass the file under `{durable}`, not the temporary alias. "
+                "Send each file once even if it is reachable through multiple path aliases.\n"
+            )
+        else:
+            delivery_rule = (
+                "- User-facing final deliverables must exist under the session project directory "
+                "(write there directly, or copy once into it before delivery). "
+                "Do not invent an absolute path under the team collaboration root for user delivery.\n"
+            )
+            send_rule = (
+                "- Call `send_file_to_user` once per user-facing deliverable with the real absolute "
+                "path of the file on disk (prefer the path returned by `write_file`, the generator, "
+                "or realpath). That path must be under the session project directory when set, "
+                "otherwise under the cwd / task work path above. "
+                "Send each file once even if it is reachable through multiple path aliases.\n"
+            )
 
         content = (
             "# Team Workspace Artifact Paths\n\n"
             "- Session project directory (`project_dir` / 当前项目目录，见运行时目录上下文): "
-            "user-facing open/preview root for deliverables.\n"
+            "user-facing open/preview root when it is set.\n"
             f"{collaboration}"
-            "- User-facing final deliverables must exist under the session project directory "
-            "(write there directly, or copy once into it before delivery). "
-            "Do not invent an absolute path under the team collaboration root for user delivery.\n"
-            "- If the runtime directory context shows the session project directory as unset "
-            "(当前项目目录：未设置) or that section is missing, use the current working directory "
-            "(cwd) / task work path from that context as the user-facing delivery root instead; "
-            "still do not invent a path under the team collaboration root.\n"
-            "- Call `send_file_to_user` once per user-facing deliverable with the real absolute "
-            "path of the file on disk (prefer the path returned by `write_file`, the generator, "
-            "or realpath). That path must be under the session project directory when set, "
-            "otherwise under the cwd / task work path above. "
-            "Send each file once even if it is reachable through multiple path aliases.\n"
+            f"{delivery_rule}"
+            f"{unset_delivery}"
+            f"{send_rule}"
             "- A file name or path in `send_message`, the final response, or a task-completion "
             "summary does not deliver the file and must not replace `send_file_to_user`.\n"
-            "- For final deliverables, report to teammates the same absolute project path used for user delivery.\n"
+            "- For final deliverables, report to teammates the same absolute path used for user delivery.\n"
         )
         self.system_prompt_builder.add_section(
             PromptSection(

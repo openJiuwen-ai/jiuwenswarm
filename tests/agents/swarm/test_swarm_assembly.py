@@ -1463,7 +1463,13 @@ async def test_team_workspace_report_path_matches_execution_mode(monkeypatch, tm
     )
 
     prompt = builder.build()
-    if scenario in {"alias", "physical", "empty", "failure"}:
+    if scenario == "alias":
+        resolver.assert_called_once_with(ctx.team_ws_root)
+        assert f"Team collaboration root for file tools and Shell: `{access_path}`" in prompt
+        assert f"Durable team workspace: `{rail._root_dir}`" in prompt
+        assert "temporary alias" in prompt
+        assert ".team/" not in prompt
+    elif scenario in {"physical", "empty", "failure"}:
         resolver.assert_called_once_with(ctx.team_ws_root)
         assert f"Team collaboration root: `{access_path}`" in prompt
         assert ".team/" not in prompt
@@ -1481,9 +1487,16 @@ async def test_team_workspace_report_path_matches_execution_mode(monkeypatch, tm
     assert "当前项目目录，见运行时目录上下文" in prompt
     assert "once per user-facing deliverable" in prompt
     assert "Send each file once even if it is reachable through multiple path aliases." in prompt
-    assert "For final deliverables, report to teammates the same absolute project path" in prompt
+    assert "For final deliverables, report to teammates the same absolute path used for user delivery." in prompt
     assert "当前项目目录：未设置" in prompt
-    assert "cwd) / task work path" in prompt
+    if scenario == "alias":
+        assert "cwd) / task work path" not in prompt
+        assert f"the same file under `{rail._root_dir}`" in prompt
+    elif scenario == "sandbox":
+        assert "cwd) / task work path" not in prompt
+        assert "sandbox team workspace" in prompt
+    else:
+        assert "cwd) / task work path" in prompt
     assert "Example absolute path to pass to `send_file_to_user`" not in prompt
     assert "prd-review-memo.md" not in prompt
     assert "do not also send `.team/` collaboration copies" not in prompt
