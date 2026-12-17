@@ -28,7 +28,8 @@ def _schedule_runtime_state(adapter, *, language: str) -> None:
 
 @pytest.mark.asyncio
 async def test_runtime_state_git_probe_is_non_blocking_and_coalesced(monkeypatch):
-    """A second schedule while the git probe is in flight does not run."""
+    """A second schedule while in flight is parked and chained after the
+    in-flight write completes (merge-write semantics, latest params win)."""
     adapter = JiuWenSwarmDeepAdapter()
     started = threading.Event()
     release = threading.Event()
@@ -48,7 +49,15 @@ async def test_runtime_state_git_probe_is_non_blocking_and_coalesced(monkeypatch
     assert adapter._runtime_state_write_task is first_task
     release.set()
     await asyncio.wait_for(first_task, timeout=1)
-    assert languages == ["cn"]
+    # _clear done 回调里链式创建补写任务；让出事件循环使其先执行。
+    await asyncio.sleep(0)
+    chained_task = adapter._runtime_state_write_task
+    assert chained_task is not None and chained_task is not first_task
+    await asyncio.wait_for(chained_task, timeout=1)
+    # 合并写契约：在飞期间到达的最新参数（en）在首写（cn）完成后补写。
+    assert languages == ["cn", "en"]
+    assert adapter._runtime_state_write_task is None
+    assert adapter._runtime_state_pending is None
 
 
 def _stub_runtime_config_adapter(monkeypatch, tmp_path):
