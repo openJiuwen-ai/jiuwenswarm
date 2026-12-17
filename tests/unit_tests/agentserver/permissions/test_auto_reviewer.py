@@ -1722,7 +1722,7 @@ async def test_non_chat_dispatch_does_not_receive_chat_format(monkeypatch, api_m
     )
     send = AsyncMock(return_value=AssistantMessage(content="{}"))
     if auth_mode == "openai_account_oauth":
-        monkeypatch.setattr(model._client, "_invoke_once", send)
+        monkeypatch.setattr(model._client, "_create_response", send)
     else:
         model.model_config.text = {"format": {"type": "json_object"}}
         monkeypatch.setattr(model._client, "_make_responses_transport",
