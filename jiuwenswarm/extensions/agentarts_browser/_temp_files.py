@@ -81,8 +81,11 @@ def _get_current_windows_sid() -> str:
                 return sid
         finally:
             kernel32.CloseHandle(handle)
-    except Exception:  # noqa: BLE001
-        pass
+    except (OSError, AttributeError, ValueError) as exc:
+        logger.debug(
+            "[AgentArtsBrowser] Win32 SID lookup fallback: err=%s",
+            type(exc).__name__,
+        )
 
     out = subprocess.check_output(
         ["whoami", "/user", "/fo", "csv", "/nh"],
@@ -274,7 +277,12 @@ class ControlledTempConfigManager:
                 continue
             try:
                 meta = json.loads(marker.read_text(encoding="utf-8"))
-            except Exception:  # noqa: BLE001
+            except (OSError, ValueError) as exc:
+                logger.debug(
+                    "[AgentArtsBrowser] skip unreadable orphan marker: dir=%s err=%s",
+                    entry.name,
+                    type(exc).__name__,
+                )
                 continue
             if not isinstance(meta, dict):
                 continue
@@ -353,8 +361,11 @@ class ControlledTempConfigManager:
         except Exception:
             try:
                 target.unlink(missing_ok=True)
-            except OSError:
-                pass
+            except OSError as cleanup_exc:
+                logger.debug(
+                    "[AgentArtsBrowser] cleanup failed temp file skipped: err=%s",
+                    type(cleanup_exc).__name__,
+                )
             raise
 
     def track_pending_delete(self, path: Path) -> None:

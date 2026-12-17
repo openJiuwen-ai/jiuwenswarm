@@ -456,3 +456,36 @@ async def test_delete_reaper_order_and_late_create_shutdown_drain(
         assert len(client.stop_calls) == 3
     finally:
         await mgr.shutdown()
+
+
+async def test_release_owner_scope_cancel_releases_held_flag_for_reaper(
+    tmp_path: Path,
+) -> None:
+    """Host 10s wait_for cancelling release_owner_scope hands reclaim to reaper."""
+    client = ControllableClient()
+    mgr = AgentArtsSessionManager(
+        client_factory=lambda _c: client,
+        reaper_interval_s=0,
+        temp_root=tmp_path,
+    )
+    await mgr.start(_cfg())
+    try:
+        lease = await mgr.acquire(RuntimeResourceScope(owner_scope="s1", slot_key="s1"))
+        await mgr.finish_use("s1", lease.use_id)
+
+        client.slow_stop_ids.add(lease.lease_id)
+        client.slow_stop_delay_s = 30.0
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(mgr.release_owner_scope("s1"), timeout=0.1)
+
+        rec = mgr.store.pending_reclaim.get(lease.lease_id)
+        assert rec is not None
+        assert rec.held_by_caller is False
+
+        # Once cloud recovers, reaper immediately reclaims the released entry.
+        client.slow_stop_ids.clear()
+        await mgr.reap_once()
+        assert lease.lease_id not in mgr.store.pending_reclaim
+    finally:
+        client.slow_stop_ids.clear()
+        await mgr.shutdown()

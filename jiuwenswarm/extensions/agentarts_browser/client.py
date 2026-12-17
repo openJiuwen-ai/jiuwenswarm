@@ -132,7 +132,7 @@ def build_cloud_session_name(hint: str) -> str:
 def _extract_error_meta(response: httpx.Response) -> tuple[str, str]:
     try:
         body = response.json()
-    except Exception:  # noqa: BLE001
+    except (ValueError, TypeError):
         return "", ""
     if not isinstance(body, dict):
         return "", ""
@@ -313,7 +313,7 @@ class AgentArtsClient:
 
         try:
             body = response.json()
-        except Exception as exc:  # noqa: BLE001
+        except (ValueError, TypeError) as exc:
             raise AgentArtsCreateTimeoutError(
                 "AgentArts sessions-start returned invalid JSON"
             ) from exc
@@ -379,7 +379,7 @@ class AgentArtsClient:
 
         try:
             body = response.json()
-        except Exception as exc:  # noqa: BLE001
+        except (ValueError, TypeError) as exc:
             raise AgentArtsTransientError(
                 "AgentArts sessions-get returned invalid JSON"
             ) from exc

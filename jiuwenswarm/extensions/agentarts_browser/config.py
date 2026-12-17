@@ -76,7 +76,7 @@ class AgentArtsBrowserConfig(BaseModel):
             raise ValueError("endpoint must be a non-empty string")
         text = value.strip()
         if text.startswith("https://"):
-            text = text[len("https://") :]
+            text = text.removeprefix("https://")
         elif "://" in text:
             raise ValueError("endpoint must be a hostname or https:// URL")
         text = text.rstrip("/")

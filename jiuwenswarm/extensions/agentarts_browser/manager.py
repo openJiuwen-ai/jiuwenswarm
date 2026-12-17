@@ -305,7 +305,7 @@ class AgentArtsSessionManager:
                         "[AgentArtsBrowser] shutdown stop unconfirmed: session=%s",
                         redact_session_id(lid),
                     )
-            except (TimeoutError, Exception) as exc:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
                 logger.warning(
                     "[AgentArtsBrowser] shutdown stop failed: session=%s err=%s",
                     redact_session_id(lid),
@@ -412,7 +412,7 @@ class AgentArtsSessionManager:
                 recreated_notice=notice.message if notice else "",
                 metadata=metadata,
             )
-        except BaseException:
+        except (Exception, asyncio.CancelledError):
             if untracked_tmp_path is not None:
                 self._temp_mgr.track_pending_delete(untracked_tmp_path)
                 await self._temp_mgr.remove_file_with_retry(untracked_tmp_path)
@@ -446,10 +446,8 @@ class AgentArtsSessionManager:
             async with self._lock():
                 q = self._wait_queues.get(slot_key)
                 if q is not None:
-                    try:
+                    if waiter in q:
                         q.remove(waiter)
-                    except ValueError:
-                        pass
                     if not q:
                         self._wait_queues.pop(slot_key, None)
                 handed_use_id: str | None = None
@@ -590,7 +588,12 @@ class AgentArtsSessionManager:
         """Probe a known ``session_id`` once to recover a missing stream URL."""
         try:
             status = await client.show_session(session_id)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(
+                "[AgentArtsBrowser] incomplete create probe failed: session=%s err=%s",
+                redact_session_id(session_id),
+                type(exc).__name__,
+            )
             return None
         if status is None or not status.stream_endpoint:
             return None
@@ -930,71 +933,82 @@ class AgentArtsSessionManager:
                     owner, asyncio.Event()
                 )
 
-        # Step 2: close local MCP bindings & drain in-flight tasks (bounded).
-        if on_close_local is not None:
-            try:
-                await on_close_local()
-            except Exception as exc:  # noqa: BLE001
-                logger.warning(
-                    "[AgentArtsBrowser] on_close_local failed during release: err=%s",
-                    type(exc).__name__,
-                )
-
-        if drain_event is not None:
-            try:
-                await asyncio.wait_for(
-                    drain_event.wait(), timeout=self._drain_timeout_s
-                )
-            except TimeoutError:
-                logger.warning(
-                    "[AgentArtsBrowser] drain timed out for owner_scope (%.1fs)",
-                    self._drain_timeout_s,
-                )
-            finally:
-                async with self._lock():
-                    self._owner_drain_events.pop(owner, None)
-
-        # Force-clean any remaining temp files associated with this owner's uses.
-        leftover_paths: list[Path] = []
-        async with self._lock():
-            for uid in inflight_use_ids:
-                path = self._store.use_temp_files.pop(uid, None)
-                if path is not None:
-                    leftover_paths.append(path)
-        for path in leftover_paths:
-            await self._temp_mgr.remove_file_with_retry(path)
-
-        # Step 3: stop cloud sessions concurrently (single failure never blocks others).
-        client = self._client
-        if client is not None and leases_to_stop:
-
-            async def _stop_one(lid: str) -> None:
+        try:
+            # Step 2: close local MCP bindings & drain in-flight tasks (bounded).
+            if on_close_local is not None:
                 try:
-                    ok = await client.stop_session(lid)
-                except Exception:  # noqa: BLE001
-                    ok = False
-                async with self._lock():
-                    if ok:
-                        self._store.pending_reclaim.pop(lid, None)
-                    else:
-                        rec = self._store.pending_reclaim.get(lid)
-                        if rec is not None:
-                            rec.held_by_caller = False
-                            rec.attempts += 1
-                            rec.next_retry_at = self._clock() + min(
-                                60.0, 2.0 ** min(rec.attempts, 5)
-                            )
+                    await on_close_local()
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "[AgentArtsBrowser] on_close_local failed during release: "
+                        "err=%s",
+                        type(exc).__name__,
+                    )
 
-            await asyncio.gather(
-                *(_stop_one(lid) for lid in leases_to_stop),
-                return_exceptions=True,
-            )
-        elif leases_to_stop:
+            if drain_event is not None:
+                try:
+                    await asyncio.wait_for(
+                        drain_event.wait(), timeout=self._drain_timeout_s
+                    )
+                except TimeoutError:
+                    logger.warning(
+                        "[AgentArtsBrowser] drain timed out for owner_scope (%.1fs)",
+                        self._drain_timeout_s,
+                    )
+                finally:
+                    async with self._lock():
+                        self._owner_drain_events.pop(owner, None)
+
+            # Force-clean any remaining temp files associated with this owner's uses.
+            leftover_paths: list[Path] = []
             async with self._lock():
-                for lid in leases_to_stop:
-                    rec = self._store.pending_reclaim.get(lid)
-                    if rec is not None:
-                        rec.held_by_caller = False
+                for uid in inflight_use_ids:
+                    path = self._store.use_temp_files.pop(uid, None)
+                    if path is not None:
+                        leftover_paths.append(path)
+            for path in leftover_paths:
+                await self._temp_mgr.remove_file_with_retry(path)
+
+            # Step 3: stop cloud sessions concurrently (single failure never blocks).
+            client = self._client
+            if client is not None and leases_to_stop:
+
+                async def _stop_one(lid: str) -> None:
+                    try:
+                        ok = await client.stop_session(lid)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.debug(
+                            "[AgentArtsBrowser] release stop failed: session=%s err=%s",
+                            redact_session_id(lid),
+                            type(exc).__name__,
+                        )
+                        ok = False
+                    async with self._lock():
+                        if ok:
+                            self._store.pending_reclaim.pop(lid, None)
+                        else:
+                            rec = self._store.pending_reclaim.get(lid)
+                            if rec is not None:
+                                rec.held_by_caller = False
+                                rec.attempts += 1
+                                rec.next_retry_at = self._clock() + min(
+                                    60.0, 2.0 ** min(rec.attempts, 5)
+                                )
+
+                await asyncio.gather(
+                    *(_stop_one(lid) for lid in leases_to_stop),
+                    return_exceptions=True,
+                )
+        finally:
+            self._owner_drain_events.pop(owner, None)
+            released_held = False
+            for lid in leases_to_stop:
+                rec = self._store.pending_reclaim.get(lid)
+                if rec is not None and rec.held_by_caller:
+                    rec.held_by_caller = False
+                    released_held = True
+            if released_held and self._is_running():
+                self._schedule_reclaim()
 
         async with self._lock():
             if (
@@ -1160,7 +1174,12 @@ class AgentArtsSessionManager:
                 return
             try:
                 ok = await client.stop_session(lid)
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                logger.debug(
+                    "[AgentArtsBrowser] reclaim stop failed: session=%s err=%s",
+                    redact_session_id(lid),
+                    type(exc).__name__,
+                )
                 ok = False
             async with self._lock():
                 if ok:
@@ -1214,7 +1233,12 @@ class AgentArtsSessionManager:
                 return
             try:
                 status = await client.show_session(lease_id)
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                logger.debug(
+                    "[AgentArtsBrowser] reaper show_session skipped: session=%s err=%s",
+                    redact_session_id(lease_id),
+                    type(exc).__name__,
+                )
                 continue
             if status is None:
                 async with self._lock():
