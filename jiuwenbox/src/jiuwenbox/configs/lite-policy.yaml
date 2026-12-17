@@ -10,7 +10,10 @@ name: "server-lite"
 runtime: lite
 
 # Environment variables injected into every process running inside the sandbox.
-environment: {}
+environment:
+  # 用户 site 根指向镜像内置共享安装根，使 sitecustomize.py（zipfile 权限归一化补丁）
+  # 随解释器启动被自动导入；/opt 已按只读挂入沙箱，文件可见。
+  PYTHONUSERBASE: "/opt/jiuwenbox-pip"
 
 # Filesystem access rules. Paths are sandbox-visible absolute paths.
 filesystem_policy:
