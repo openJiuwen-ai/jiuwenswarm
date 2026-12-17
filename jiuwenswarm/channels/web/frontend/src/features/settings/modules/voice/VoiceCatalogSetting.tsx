@@ -58,7 +58,7 @@ export function VoiceCatalogSetting({ disabled }: SettingsCustomItemProps) {
         { timeoutMs: 30_000 },
       );
       if (!response.success) {
-        throw new Error(t('settingsPanel.voice.catalogFailed'));
+        throw new Error(response.error || t('settingsPanel.voice.catalogFailed'));
       }
       setCatalog(response);
       setFeedback({
