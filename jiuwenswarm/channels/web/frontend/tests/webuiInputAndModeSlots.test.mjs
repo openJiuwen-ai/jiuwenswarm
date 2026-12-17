@@ -252,12 +252,12 @@ test('InputArea mounts conversation.input.model.before left of model selector in
       assert.match(css, /\.chat-input-actions__plugin-slot[\s\S]*white-space:\s*nowrap/);
       assert.match(
         css,
-        /@container\s*\(max-width:\s*300px\)[\s\S]*\.chat-input-actions__plugin-btn-label\s*\{\s*display:\s*none;/,
+        /@container\s*\(max-width:\s*440px\)[\s\S]*\.chat-input-actions__plugin-btn-label\s*\{\s*display:\s*none;/,
         'narrow container query should hide plugin button label when icon is present',
       );
       assert.match(
         css,
-        /@container\s*\(max-width:\s*300px\)[\s\S]*\.chat-input-actions__plugin-dropdown/,
+        /@container\s*\(max-width:\s*440px\)[\s\S]*\.chat-input-actions__plugin-dropdown/,
         'narrow container query should collapse plugin dropdown label',
       );
     });

@@ -175,7 +175,7 @@ import { WebUIHost, type WebUIStyleOverrides } from '../../features/webui';
 
 const pluginModelBeforeStyles: WebUIStyleOverrides = {
   Button: {
-    className: 'chat-input-actions__plugin-btn shrink-0',
+    className: 'chat-input-actions__plugin-btn',
     iconClassName: 'chat-input-actions__plugin-btn-icon',
     labelClassName: 'chat-input-actions__plugin-btn-label',
   },

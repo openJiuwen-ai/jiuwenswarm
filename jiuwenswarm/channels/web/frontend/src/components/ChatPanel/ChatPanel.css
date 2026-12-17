@@ -4315,11 +4315,14 @@
 }
 
 .chat-input-actions__plugin-btn.ant-btn {
+  max-width: 100%;
+  min-width: 0;
   height: 28px;
   padding-inline: 8px;
   font-size: 12px;
   line-height: 1;
   white-space: nowrap;
+  overflow: hidden;
 }
 
 .chat-input-actions__plugin-btn-icon {
@@ -4330,6 +4333,7 @@
 }
 
 .chat-input-actions__plugin-btn-label {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -4349,9 +4353,16 @@
   font-size: 12px;
   line-height: 1;
   white-space: nowrap;
+  overflow: hidden;
+}
+
+.chat-input-actions__plugin-dropdown .webui-box {
+  max-width: 100%;
+  min-width: 0;
 }
 
 .chat-input-actions__plugin-dropdown .ant-typography {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -4469,6 +4480,42 @@
   height: 16px;
 }
 
+@container (max-width: 440px) {
+  /* Collapse plugin slot controls with an icon to icon-only before the toolbar
+     runs out of horizontal space alongside the left pickers and model selector. */
+  .chat-input-actions__plugin-btn.ant-btn:has(.chat-input-actions__plugin-btn-icon) {
+    width: 28px;
+    padding: 0;
+    gap: 0;
+  }
+
+  .chat-input-actions__plugin-btn.ant-btn:has(.chat-input-actions__plugin-btn-icon) .chat-input-actions__plugin-btn-label {
+    display: none;
+  }
+
+  .chat-input-actions__plugin-dropdown:has([data-testid='webui-avatar'], [data-testid='webui-image'], [data-testid='webui-icon']) {
+    width: 28px;
+    padding: 0;
+  }
+
+  .chat-input-actions__plugin-dropdown:has([data-testid='webui-avatar'], [data-testid='webui-image'], [data-testid='webui-icon']) [data-testid='webui-text'] {
+    display: none;
+  }
+
+  .chat-input-actions__plugin-dropdown:has([data-testid='webui-text']:nth-child(2)) {
+    width: 28px;
+    padding: 0;
+  }
+
+  .chat-input-actions__plugin-dropdown:has([data-testid='webui-text']:nth-child(2)) [data-testid='webui-text']:not(:first-child) {
+    display: none;
+  }
+
+  .chat-input-actions__plugin-slot .ant-select {
+    max-width: 120px;
+  }
+}
+
 @container (max-width: 300px) {
   .chat-input-toolbar {
     flex-wrap: wrap;
@@ -4515,41 +4562,6 @@
 
   .chat-work-select__trigger span {
     display: none;
-  }
-
-  /* Match narrow-mode selectors: collapse icon+label plugin controls to icon-only. */
-  .chat-input-actions__plugin-btn.ant-btn:has(.chat-input-actions__plugin-btn-icon) {
-    width: 28px;
-    padding: 0;
-    gap: 0;
-  }
-
-  .chat-input-actions__plugin-btn.ant-btn:has(.chat-input-actions__plugin-btn-icon) .chat-input-actions__plugin-btn-label {
-    display: none;
-  }
-
-  /* Dropdown trigger with an icon/avatar/image alongside text collapses text to icon-only. */
-  .chat-input-actions__plugin-dropdown:has([data-testid='webui-avatar'], [data-testid='webui-image'], [data-testid='webui-icon']) {
-    width: 28px;
-    padding: 0;
-  }
-
-  .chat-input-actions__plugin-dropdown:has([data-testid='webui-avatar'], [data-testid='webui-image'], [data-testid='webui-icon']) [data-testid='webui-text'] {
-    display: none;
-  }
-
-  .chat-input-actions__plugin-dropdown:has([data-testid='webui-text']:nth-child(2)) {
-    width: 28px;
-    padding: 0;
-  }
-
-  .chat-input-actions__plugin-dropdown:has([data-testid='webui-text']:nth-child(2)) [data-testid='webui-text']:not(:first-child) {
-    display: none;
-  }
-
-  /* Keep Select compact when toolbar narrows. */
-  .chat-input-actions__plugin-slot .ant-select {
-    max-width: 120px;
   }
 
 }
