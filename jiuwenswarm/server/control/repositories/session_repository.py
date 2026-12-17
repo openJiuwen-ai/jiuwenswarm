@@ -52,6 +52,9 @@ def _is_previewable(item: object) -> bool:
     content = item.get("content")
     has_content = isinstance(content, str) and bool(content.strip())
     if role == "user":
+        # 设计模式内部记录（design.*）不是用户可见对话，与网关适配器预览语义保持一致。
+        if str(item.get("event_type") or "").startswith("design."):
+            return False
         return has_content
     return item.get("event_type") in _PREVIEW_CHAT_EVENT_TYPES and has_content
 
