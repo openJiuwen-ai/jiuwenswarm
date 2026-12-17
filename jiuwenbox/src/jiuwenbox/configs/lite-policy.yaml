@@ -128,8 +128,9 @@ namespace:
   #   false: reuse the current user namespace
   # The one-shot engine builds its own namespace policy and always runs the
   # sandbox in a user namespace; this field is not forwarded to the engine.
-  # Keep the enterprise default here.
-  user: false
+  # Keep true: in an unprivileged sidecar (no CAP_SYS_ADMIN), bwrap needs a
+  # user namespace to unshare the other namespaces.
+  user: true
 
   # pid:
   #   true: create a new PID namespace
