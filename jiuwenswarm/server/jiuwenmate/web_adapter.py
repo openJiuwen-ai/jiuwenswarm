@@ -217,6 +217,9 @@ def configured_model_catalog() -> dict[str, Any]:
 
     entries = get_default_models()
     catalog = ConfiguredModelProvider(lambda: entries).catalog().to_dict()
+    from jiuwenswarm.server.jiuwenmate.service import placeholder_model_records
+
+    catalog["placeholder_models"] = placeholder_model_records(entries)
     for model in catalog["models"]:
         index = int(model["selection_key"].rpartition("#")[2])
         vendor_key = entries[index]["model_client_config"].get("vendor_key")
