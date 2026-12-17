@@ -3617,6 +3617,20 @@ class MessageHandler(FileTransferMixin, ABC):
         rid = str(request_id or "").strip()
         if not sid or not rid:
             return
+        # chat.file 产物快照（累计于 publish 检查之前）：轮次结束即取出清空，
+        # 无论本轮是否落通知都不遗留——定时任务轮的产物计数由调度器侧
+        # （state.file_items → run_store）负责，此处取后即弃。
+        turn_files = getattr(self, "_session_turn_files", None)
+        turn_artifacts: list[dict[str, Any]] = []
+        if isinstance(turn_files, dict):
+            raw_bucket = turn_files.pop(sid, None)
+            if isinstance(raw_bucket, list) and raw_bucket:
+                try:
+                    from jiuwenswarm.gateway.cron import run_store as _run_store_mod
+
+                    turn_artifacts, _total = _run_store_mod.normalize_artifacts(raw_bucket)
+                except Exception:  # noqa: BLE001
+                    turn_artifacts = [f for f in raw_bucket if isinstance(f, dict)]
         meta = request_metadata if isinstance(request_metadata, dict) else {}
         cron_meta = meta.get("cron") if isinstance(meta.get("cron"), dict) else {}
         if cron_meta.get("job_id") or cron_meta.get("run_id") or sid.startswith("cron_"):
@@ -3662,6 +3676,8 @@ class MessageHandler(FileTransferMixin, ABC):
                 title=title,
                 session_id=sid,
                 request_id=rid,
+                # 产物计数取本轮 chat.file 快照（publish 检查前累计的 bucket）。
+                artifacts=turn_artifacts or None,
                 # 身份随连接路由：跨租户同名用户的通知互不可见。
                 group_id=routing.get("group_id"),
                 bot_id=routing.get("bot_id"),
