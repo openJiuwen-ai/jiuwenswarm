@@ -121,7 +121,7 @@ async def test_skill_sections_use_h1_heading(tmp_path) -> None:
     assert builder.sections["skill_overview"].content["cn"].startswith("# 技能总则\n")
     assert builder.sections["skill_loading"].content["cn"].startswith("# 技能加载\n")
     assert builder.sections["skill_selection_policy"].content["cn"].startswith("# 技能选择\n")
-    assert builder.sections["skill_execution_rules"].content["cn"].startswith("随后按 SKILL 工作流执行")
+    assert builder.sections["skill_execution_rules"].content["cn"].startswith("# 技能执行规范\n")
     assert builder.sections["skill_catalog"].content["cn"].startswith("# 技能清单\n")
 
 
@@ -162,6 +162,10 @@ async def test_730_execution_rules_strip_todo_when_disabled() -> None:
     assert "todo_create" not in content
     assert "todo_modify" not in content
     assert "3. **严格顺序**" in content
+    # 规则 9 中和：不再指示调用 todo 标 cancelled。
+    assert "标为 `cancelled`" not in content
+    assert "todo(action=" not in content
+    assert "直接回应新请求" in content
 
 
 def test_load_enabled_skills_returns_none_on_bad_structure(tmp_path) -> None:
