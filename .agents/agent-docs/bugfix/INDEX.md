@@ -170,6 +170,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261214_1650_stream-cancel-late-output](jiuwenswarm/server/runtime/agent_adapter/B_20261214_1650_stream-cancel-late-output.md) | B | 单 Agent 停止后迟到的输出阻塞生产者退出 | zhongxiaotian | 无独立 D：修复已有的流式执行清理逻辑，沿用 ExecutionDriver 的取消和输出所有权约定。 |
+| [B_20261216_1529_a4p-hot-reload](jiuwenswarm/server/runtime/agent_adapter/B_20261216_1529_a4p-hot-reload.md) | B | 个人版 A4P 开关保存后会话仍沿用旧值 | yukuanj | 无独立 D：修复既有 Web 配置保存与下一轮请求的行为不一致，无独立设计。 |
+<a id="module-agent-server"></a>
+
+## agent-server
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261215_1039_team-observer-round-state](jiuwenswarm/server/runtime/session/B_20261215_1039_team-observer-round-state.md) | B | 集群首轮挂流提前置闲与后续轮次恢复漏提交 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D-20261207-1057-session-execution-state-boundaries/design.md) |
 
 <a id="module-agent-server"></a>
 
