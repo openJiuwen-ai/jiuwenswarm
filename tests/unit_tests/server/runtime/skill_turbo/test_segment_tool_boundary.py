@@ -293,6 +293,20 @@ async def test_skill_only_lists_exact_candidates_without_model(segment, invoke_s
     assert not segment.calls
 
 
+def test_blocked_segment_shows_recovery_without_overwriting_display():
+    raw = {
+        'mode': 'segment', 'status': 'blocked', 'success': False, 'accelerator': 'prep',
+        'next_steps': ['修复输入文件'], 'task_progress': {'task_complete': False},
+        'facts': {'internal': 'hidden'},
+    }
+    result = tools._wrap_segment_result(raw, {})
+    view = render_tool_result_for_llm(normalize_tool_result(result))
+    assert '修复输入文件' in view and 'blocked' in view and 'hidden' not in view
+    assert 'display' not in raw and result['facts'] == raw['facts']
+    custom = tools._wrap_segment_result({**raw, 'display': '专属提示'}, {})
+    assert custom['display'] == '专属提示'
+
+
 async def test_segment_ignores_fresh_start_for_existing_task(segment, invoke_segment):
     first = await invoke_segment.invoke()
     second = await invoke_segment.invoke({'query': '导出已有 PPT 页面', 'skill': 'demo-craft',
