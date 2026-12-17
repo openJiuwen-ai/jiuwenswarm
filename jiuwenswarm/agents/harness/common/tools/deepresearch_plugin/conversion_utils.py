@@ -133,6 +133,28 @@ MERMAID_BLOCK_WITH_ADJACENT_CAPTION_RE = re.compile(
     r'</div>[ \t]*'
     r')?'
 )
+SUP_CITATION_RE = re.compile(
+    r'<sup\b[^>]*\bclass="citation"[^>]*>\s*'
+    r'<a\b[^>]*\bhref="(?P<url>[^"]+)"[^>]*>\s*\[(?P<index>\d+)\]\s*</a>\s*'
+    r'</sup>',
+    flags=re.IGNORECASE,
+)
+FIGURE_CAPTION_DIV_RE = re.compile(
+    r'(?P<prefix>\n)?(?P<indent>[ \t]*)'
+    r'<div\b(?P<attrs>[^>]*\bclass="figure-caption"[^>]*)>[ \t]*\r?\n?'
+    r'(?P<body>.*?)'
+    r'[ \t]*\r?\n?[ \t]*</div>[ \t]*(?P<suffix>\n)?',
+    flags=re.IGNORECASE | re.DOTALL,
+)
+CENTER_WRAPPED_BLOCK_RE = re.compile(
+    r'(?P<prefix>\n)?(?P<indent>[ \t]*)'
+    r'<div\b(?P<attrs>[^>]*\bstyle="[^"]*text-align:\s*center[^"]*"[^>]*)>'
+    r'[ \t]*\r?\n?'
+    r'(?P<body>.*?)'
+    r'[ \t]*\r?\n?[ \t]*</div>[ \t]*(?P<suffix>\n)?',
+    flags=re.IGNORECASE | re.DOTALL,
+)
+_MULTIPLE_BLANK_LINES_RE = re.compile(r'\n{3,}')
 
 try:
     from PIL import Image, ImageEnhance
@@ -455,6 +477,239 @@ def normalize_legacy_font_caption_blocks(text: str) -> str:
     return LEGACY_FONT_CAPTION_LINE_RE.sub(_replace, text)
 
 
+def _caption_inline_to_markdown(fragment: str) -> str:
+    """把图注内联内容从 HTML 形态清理成可改写的 Markdown 行内内容。
+
+    选区改写的源码映射只认纯 Markdown 行内结构（文本 / 强调 / 链接），
+    因此图注里的 ``<sup class="citation">`` 引用要还原成 ``[[N]](url)``
+    链接，其余标签只保留文字。HTML 实体随文字一起反转义。
+    """
+    fragment = SUP_CITATION_RE.sub(
+        lambda match: f"[[{match.group('index')}]]({html.unescape(match.group('url'))})",
+        fragment,
+    )
+    fragment = re.sub(r"<br\b[^>]*>", "\n", fragment, flags=re.IGNORECASE)
+    fragment = HTML_TAG_RE.sub("", fragment)
+    return html.unescape(fragment)
+
+
+def _indent_width_exceeds_paragraph(indent: str) -> bool:
+    """缩进达到 4 列以上时原样保留，避免归一化产物变成缩进代码块。"""
+    return indent.expandtabs(4).startswith("    ")
+
+
+# 图注内联白名单：这些标签在图注里是合法行内结构，归一化时按内联处理
+# （sup/a 转链接、br 转换行、其余剥标签留文字）。白名单之外的任意 HTML
+# 开标签（table/figure/p/section/hr/ul/...）视为块级结构——center /
+# figure-caption 容器内出现即整块原样保留，宁可保持不可改写的旧行为，
+# 也不破坏正文结构（CR-12665-002：原仅检测 div，table 等被静默剥标签）。
+_CAPTION_INLINE_TAGS = frozenset({
+    "a", "b", "br", "code", "em", "font", "i", "mark", "small", "span",
+    "strike", "strong", "sub", "sup", "u",
+})
+_CAPTION_OPEN_TAG_RE = re.compile(r"<([A-Za-z][A-Za-z0-9:-]*)\b")
+
+
+def _caption_body_has_block_structure(body: str) -> bool:
+    """图注体内是否含内联白名单之外的 HTML 块级标签。
+
+    命中即说明容器里嵌套了非图注的块级结构（table/figure/p/section 等），
+    归一化会破坏其行列或段落结构，应整块原样保留。
+    """
+    for match in _CAPTION_OPEN_TAG_RE.finditer(body):
+        if match.group(1).lower() not in _CAPTION_INLINE_TAGS:
+            return True
+    return False
+
+
+def _emit_caption_block(content: str, indent: str) -> str:
+    """以独立段落边界输出归一化产物，防止与前后文懒续行合并。"""
+    if not content.strip():
+        return "\n\n"
+    body = "\n".join(
+        f"{indent}{line}" if line.strip() else line for line in content.split("\n")
+    )
+    return f"\n\n{body}\n\n"
+
+
+def _legacy_font_captions_to_markdown(text: str) -> str:
+    """legacy font 图注行（含尾随 sup 引用）转 Markdown 图注段落。"""
+
+    def _replace(match: re.Match[str]) -> str:
+        indent = match.group("indent")
+        if _indent_width_exceeds_paragraph(indent):
+            return match.group(0)
+        inline = _caption_inline_to_markdown(
+            f"{match.group('body')}{match.group('citations')}"
+        )
+        inline = inline.strip()
+        if not inline:
+            return "\n"
+        if indent:
+            return f"{indent}{inline}"
+        return f"\n\n{inline}\n\n"
+
+    return LEGACY_FONT_CAPTION_LINE_RE.sub(_replace, text)
+
+
+def _caption_divs_to_markdown(text: str) -> str:
+    """figure-caption div 块整体转 Markdown 图注段落。
+
+    容器内若嵌套内联白名单之外的块级标签（table/figure/p 等），整块原样保留，
+    不破坏正文结构。
+    """
+
+    def _replace(match: re.Match[str]) -> str:
+        indent = match.group("indent")
+        body = match.group("body")
+        if _indent_width_exceeds_paragraph(indent):
+            return match.group(0)
+        if _caption_body_has_block_structure(body):
+            return match.group(0)
+        inline = _caption_inline_to_markdown(body)
+        return _emit_caption_block(inline, indent)
+
+    return FIGURE_CAPTION_DIV_RE.sub(_replace, text)
+
+
+def _center_wrapped_blocks_to_markdown(text: str) -> str:
+    """解开 center div 包裹：图片行保留，文字行归一化为图注段落。
+
+    center div 内若嵌套内联白名单之外的块级标签（table/figure/p/div 等，
+    说明结构超出已知图注形状），整块原样保留——宁可保持不可改写的旧行为，
+    也不破坏正文结构。
+    """
+
+    def _replace(match: re.Match[str]) -> str:
+        indent = match.group("indent")
+        body = match.group("body")
+        if _indent_width_exceeds_paragraph(indent):
+            return match.group(0)
+        if _caption_body_has_block_structure(body):
+            return match.group(0)
+        emitted: list[str] = []
+        for line in body.split("\n"):
+            if not line.strip():
+                emitted.append("")
+                continue
+            if MARKDOWN_IMAGE_LINE_RE.match(line.strip()):
+                # 缩进统一由 _emit_caption_block 补，这里不再预加，避免双重缩进。
+                emitted.append(line.strip())
+                continue
+            inline = _caption_inline_to_markdown(line).strip()
+            if inline:
+                emitted.append(inline)
+        content = "\n".join(emitted).strip("\n")
+        if not content.strip():
+            return "\n\n"
+        return _emit_caption_block(content, indent)
+
+    return CENTER_WRAPPED_BLOCK_RE.sub(_replace, text)
+
+
+def _protect_fenced_code(text: str, transform) -> str:
+    """围栏代码块内的 HTML 图注示例不参与归一化，避免改写代码样例。"""
+    stored: list[str] = []
+
+    def _stash(match: re.Match[str]) -> str:
+        stored.append(match.group(0))
+        return CODE_PLACEHOLDER.format(len(stored) - 1)
+
+    masked = FENCED_CODE_RE.sub(_stash, text)
+    transformed = transform(masked)
+    return CODE_PLACEHOLDER_RE.sub(
+        lambda match: stored[int(match.group(1))], transformed
+    )
+
+
+def normalize_caption_blocks_to_markdown(text: str) -> str:
+    """把原生 HTML 图注归一化为可改写的纯 Markdown 图注段落。
+
+    选区改写引擎的前后端源码映射都把 HTML 块登记为不可改写区域，
+    模型按原生 HTML 书写的图注（figure-caption div、center 包裹、
+    legacy font 行）因此整块不可选区改写。交付前的报告正文统一
+    归一化为紧跟图表的普通 Markdown 段落（引用还原为 ``[[N]](url)``
+    链接），映射两侧零改动即可获得改写能力。
+
+    幂等：产物不含已知 HTML 图注形状，重复执行无变化；未知结构
+    （嵌套 div、深缩进、围栏代码内示例）原样保留。
+    """
+    if not re.search(
+        r'<div\b|<font\b|<sup\b[^>]*\bclass="citation"', text, flags=re.IGNORECASE
+    ):
+        return text
+
+    def _transform(masked: str) -> str:
+        transformed = _legacy_font_captions_to_markdown(masked)
+        transformed = _caption_divs_to_markdown(transformed)
+        transformed = _center_wrapped_blocks_to_markdown(transformed)
+        if transformed == masked:
+            # 未命中任何图注形状时不折叠既有空行，避免无关正文字节抖动。
+            return masked
+        return _MULTIPLE_BLANK_LINES_RE.sub("\n\n", transformed)
+
+    return _protect_fenced_code(text, _transform)
+
+
+def markdown_captions_to_figure_divs(text: str) -> str:
+    """把紧跟图片段落的单行文字段落还原为 figure-caption div（HTML 转换侧）。
+
+    与 :func:`normalize_caption_blocks_to_markdown` 互逆：Markdown 交付
+    物里的图注是普通段落，转 HTML 时按「图片段落后的单行短段落」约定
+    还原成带 figure-caption 样式的 div，保持既有 HTML 产物的图注样式。
+    误判上限是一次样式差异（正文短段落被当作图注），不影响语义。
+    """
+    lines = text.split("\n")
+    total = len(lines)
+    index = 0
+    output: list[str] = []
+    while index < total:
+        line = lines[index]
+        if not line.strip():
+            output.append(line)
+            index += 1
+            continue
+        block_start = index
+        while index < total and lines[index].strip():
+            index += 1
+        block = lines[block_start:index]
+        previous = _previous_nonempty_line(output)
+        if (
+            len(block) == 1
+            and previous is not None
+            and MARKDOWN_IMAGE_LINE_RE.match(previous.strip())
+            and not _looks_like_markdown_block_prefix(block[0])
+            and len(block[0]) <= _CAPTION_RESTORE_MAX_LINE_LENGTH
+        ):
+            caption = block[0].strip()
+            output.append('<div class="figure-caption" markdown="1">')
+            output.append(caption)
+            output.append("</div>")
+            continue
+        output.extend(block)
+    return "\n".join(output)
+
+
+def _previous_nonempty_line(lines: list[str]) -> str | None:
+    for line in reversed(lines):
+        if line.strip():
+            return line
+    return None
+
+
+def _looks_like_markdown_block_prefix(line: str) -> bool:
+    """标题 / 列表 / 引用 / 表格行不是图注，跳过还原。"""
+    stripped = line.lstrip()
+    return bool(
+        LIST_ITEM_RE.match(line)
+        or NUMBERED_HEADING_RE.match(line)
+        or stripped.startswith((">", "|", "#"))
+    )
+
+
+_CAPTION_RESTORE_MAX_LINE_LENGTH = 300
+
+
 def normalize_interrupted_nested_list_blocks(text: str) -> str:
     """Keep image and caption blocks inside the list items they interrupt."""
     lines = text.split("\n")
@@ -618,7 +873,8 @@ def preprocess_markdown_text(text: str) -> str:
 
     Note:
         Processing order: whitespace normalization → citation replacement
-        → reference line normalization → center caption block fixing.
+        → reference line normalization → center caption block fixing
+        → markdown caption paragraph restoring (B_23).
     """
     text = normalize_whitespace(text)
     text = normalize_interrupted_nested_list_blocks(text)
@@ -628,6 +884,7 @@ def preprocess_markdown_text(text: str) -> str:
     text = normalize_reference_lines(text)
     text = fix_center_caption_blocks(text)
     text = normalize_legacy_font_caption_blocks(text)
+    text = markdown_captions_to_figure_divs(text)
     text = normalize_orphan_indented_list_items(text)
     text = normalize_list_boundaries(text)
     return strip_mermaid_blocks(text)
