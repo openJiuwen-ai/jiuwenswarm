@@ -944,6 +944,14 @@ export class CliPiAppState {
     const isActiveResponseStream = this.hasActiveResponseStream();
     if (isActiveResponseStream && !wasActiveResponseStream) {
       this.noteStreamActivity();
+      // A late delta can pull a "final dropped" round back to Responding after
+      // the processing_status(idle) frame already moved us to Idle (the frame
+      // path clears the convergence timer synchronously). Re-arm it: the last
+      // server evidence still says idle, so the stale Responding must converge
+      // instead of sticking until the 30s trust window expires.
+      if (this.isServerRecentlyIdle()) {
+        this.scheduleServerIdleConvergence();
+      }
       return;
     }
     if (!isActiveResponseStream) {
@@ -1977,6 +1985,9 @@ export class CliPiAppState {
   readonly updateSession = (newId: string): void => {
     this.sessionId = newId;
     this.lastVisibleUserRequest = null;
+    // Switching sessions invalidates any cached server status: it described
+    // the previous session and must not gate the new one.
+    this.invalidateServerProcessingStatus();
     this.usageByModel.clear();
     this.resetCurrentUsageTokens();
     this.workflowRuns = [];
@@ -2376,6 +2387,9 @@ export class CliPiAppState {
       params,
       true,
     );
+    // Locally submitted new round: the previous server idle status is stale
+    // evidence now, otherwise isProcessing misreports false for up to 30s.
+    this.invalidateServerProcessingStatus();
     if (planEntrySource) {
       this.pendingPlanEntrySource = null;
     }
@@ -2404,6 +2418,16 @@ export class CliPiAppState {
     return requestId;
   };
 
+  /**
+   * A locally initiated turn outranks any stale server idle: clear the cached
+   * chat.processing_status so the new round is not misreported as idle (and
+   * busy-guarded commands not unlocked) for up to SERVER_IDLE_TRUST_MS.
+   */
+  private invalidateServerProcessingStatus(): void {
+    this.serverProcessingStatus = null;
+    this.clearServerIdleConvergence();
+  }
+
   supplement(content: string, attachments?: FileAttachment[]): string | null {
     if (this.connectionStatus !== "connected") return null;
     const trimmed = content.trim();
@@ -2421,6 +2445,9 @@ export class CliPiAppState {
       mode: this.mode,
       ...(attachments?.length ? { attachments } : {}),
     });
+    // Supplement keeps the current round running: the server's idle status,
+    // if any, predates this input and must not gate the new turn.
+    this.invalidateServerProcessingStatus();
     this.lastError = null;
     this.resetCurrentUsageTokens();
     // 用户发言后重置自动回顾状态（supplement 也是用户消息）

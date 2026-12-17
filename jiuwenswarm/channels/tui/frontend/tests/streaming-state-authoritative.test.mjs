@@ -135,6 +135,36 @@ function streamingStateOf(state) {
   assert.equal(streamingStateOf(state), "responding", "silent long task is untouched");
 }
 
+// 7. After a locally submitted round, the stale server idle must not mask
+//    isProcessing for up to the 30s trust window (busy guards stay closed).
+{
+  const { state } = await newState();
+  deliver(state, "chat.processing_status", { is_processing: false });
+  assert.equal(state.getSnapshot().isProcessing, false, "server idle reported");
+
+  state.sendMessage("new question");
+  assert.equal(state.getSnapshot().isProcessing, true, "locally submitted round is busy");
+
+  deliver(state, "chat.delta", { request_id: "req-7", content: "streaming" });
+  assert.equal(state.getSnapshot().isProcessing, true, "new round stays busy on delta");
+}
+
+// 8. A late delta that resurrects Responding after the idle frame must still
+//    converge: the re-armed timer drives the real frame path (no direct calls).
+{
+  const { state } = await newState();
+  deliver(state, "chat.delta", { request_id: "req-8", content: "streaming" });
+  deliver(state, "chat.processing_status", { is_processing: false });
+  assert.equal(streamingStateOf(state), "idle", "idle frame converges the round");
+
+  // chat.final was dropped, but a late delta arrives and flips Responding back.
+  deliver(state, "chat.delta", { request_id: "req-8", content: "late" });
+  assert.equal(streamingStateOf(state), "responding", "late delta resurrects responding");
+
+  await new Promise((resolve) => setTimeout(resolve, 3_400));
+  assert.equal(streamingStateOf(state), "idle", "re-armed timer converges the stale state");
+}
+
 console.log("streaming-state-authoritative.test.mjs passed");
 // Watchdog timers stay armed for a live session; end the test process anyway.
 process.exit(0);
