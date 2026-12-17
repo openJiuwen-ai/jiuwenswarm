@@ -1,9 +1,11 @@
 import checkboxRule from '@webui-resources/components/checkbox.json';
+import popoverRule from '@webui-resources/components/popover.json';
 import modalRule from '@webui-resources/components/modal.json';
 import { createCatalog, type WebUIComponentRule } from './types.ts';
+import { boxRule } from './components/box.ts';
 import { basicComponentRules } from './components/basic.ts';
 import { webUISlots } from './slots.ts';
-import { inputRule } from './components/input.ts';
+import { inputRule, textAreaRule } from './components/input.ts';
 import { switchRule } from './components/switch.ts';
 import { selectRule } from './components/select.ts';
 import { treeSelectRule } from './components/treeSelect.ts';
@@ -29,10 +31,13 @@ import { applicationSurfaceRule } from './components/applicationSurface.ts';
 /** Component contract; Box/Text/Button retain their existing props. */
 export const componentCatalog = createCatalog({
   components: [
+    boxRule,
     ...basicComponentRules,
     inputRule,
+    textAreaRule,
     checkboxRule as WebUIComponentRule,
     modalRule as WebUIComponentRule,
+    popoverRule as WebUIComponentRule,
     switchRule,
     selectRule,
     treeSelectRule,

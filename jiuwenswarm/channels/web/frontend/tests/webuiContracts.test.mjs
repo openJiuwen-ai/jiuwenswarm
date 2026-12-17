@@ -51,12 +51,14 @@ test('catalog contains the supported components', () => {
       'MediaSurface',
       'Modal',
       'Panel',
+      'Popover',
       'Select',
       'Slider',
       'Switch',
       'Tabs',
       'Tag',
       'Text',
+      'TextArea',
       'TreeSelect',
     ].sort(),
   );
@@ -158,7 +160,12 @@ test('Icon keeps its leaf contract and rejects blank accessible labels', () => {
 
 test('Box keeps source layout defaults and supports column direction', () => {
   assert.deepEqual(checkProps('Box').value, {
-    direction: 'row', gap: 'md', align: 'stretch', justify: 'start', wrap: false,
+    direction: 'row',
+    gap: 'md',
+    align: 'stretch',
+    justify: 'start',
+    wrap: false,
+    backgroundFit: 'cover',
   });
   assert.equal(checkProps('Box', { direction: 'column', gap: 'none', flex: 2 }).error, undefined);
   assert.equal(componentCatalog.getComponent('Box').allowChildren, true);
@@ -182,6 +189,7 @@ for (const [index, [name, props]] of valid.entries()) {
 }
 
 test('preparation preserves explicit false and empty values and uses source defaults', () => {
+  assert.deepEqual(checkProps('TextArea').value, {});
   assert.equal(checkProps('Switch', { checked: false, defaultChecked: true }).value.checked, false);
   assert.deepEqual(checkProps('TreeSelect', { treeData: [], multiple: true, value: [] }).value.value, []);
   assert.equal(checkProps('Select', { options: [], mode: 'tags' }).value.showSearch, true);

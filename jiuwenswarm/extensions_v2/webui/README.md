@@ -70,15 +70,41 @@ RenderNode(
 
 `ui.change` Handler 收到组合输入过程中的草稿，以及 `isComposing=False` 的提交值。
 只处理完整文本时先检查该标志；清空按钮提交空字符串。
-`value` 和 `defaultValue` 用于初始化编辑值，合法 replace 会重新初始化草稿，
+重建组件时按 `value`、`defaultValue` 的顺序初始化草稿。保留挂载时，显式传入 `value` 可在重绘后同步编辑值。
 下行帧校验失败则保留当前输入。disabled、readOnly 或断连时不发送 change。
 
 `ui.press_enter` Handler 收到 `{value}`，取按下 Enter 时的当前编辑值，允许空字符串。
 它与 change 独立绑定，可以只声明 Enter；组合输入期间用于确认候选词的 Enter 不触发提交。
-disabled、readOnly 或断连时不发送 Enter，每次有效提交独立发送，不等待上一次回执。
+页内插件和 AgentServer 插件可为只读的 Input 和 TextArea 绑定 `ui.press_enter`，按回车时读取当前值。
+未绑定、禁用或断连时不发送。每次有效回调独立发送，不等待上一次回执。
 
 需要响应输入框点击时可绑定 `"ui.click": {"id": "city.inspect"}`，Handler 收到当前编辑值 `{value}`。
 只读输入仍允许点击；禁用或断连时不发送，未绑定 click 时只保留输入框的默认点击行为。
+
+页内插件和 AgentServer 插件可以为 Input 和 TextArea 设置 `maxLength`。如果把上限改为 500，已有的 600 字仍会完整显示。
+用户可以逐步删减，插件会收到每次修改后的全文。插件决定保存时是否检查长度。协议的文本字节数限制仍然生效。
+
+下面用 `TextArea` 编辑多行描述，行数和长度上限由插件指定。
+需要随内容增高时，可将 `rows` 换成 `"autoSize": {"minRows": 3, "maxRows": 6}`。
+
+```python
+RenderNode(
+    "TextArea",
+    {
+        "value": description,
+        "placeholder": {"zh": "请输入描述", "en": "Enter a description"},
+        "rows": 3,
+        "maxLength": 500,
+        "showCount": True,
+        "allowClear": True,
+    },
+    events={"ui.change": {"id": "description.edit"}},
+)
+```
+
+可编辑时按 Enter 换行，只读时保留原文。用 `ui.change` 的 `data.value` 读取包含换行的全文，`data.isComposing` 为 false 时更新待保存的描述。
+弹窗内的名称 Input 和描述 TextArea 各自绑定 change。重绘时回填草稿，取消后重新打开时传入原值。
+自定义底栏的普通保存按钮只发送空对象，处理 `ui.click` 时从插件草稿读取两项值。Form.Item 仅支持 Input。
 
 页内插件和 AgentServer 插件都能使用 Checkbox。省略 `label` 时只显示复选框。下面是带文字的 AgentServer 示例。
 
@@ -93,6 +119,57 @@ RenderNode(
 点击“选项”或聚焦后按空格，插件会收到 `data.checked`。传了 `checked` 时，插件用新值重绘才会改变勾选状态。
 页内插件再次收到 `ui.ready` 时也应使用当前值。省略 `checked` 时由 AntD 在本次挂载期间管理勾选。
 可用 `disabled=True` 禁用。无需接收变化时省略整个 `events` 字段。
+
+页内插件和 AgentServer 插件共用 [Box 样式白名单](../../resources/extensions_v2/webui/components/box.json)。
+下面的列表占满可用宽度，最大宽度为 640 像素。内容高度超过 180 像素时可纵向滚动。把需要始终可见的操作按钮放在该 Box 外。
+
+```json
+{
+  "component": "Box",
+  "props": {
+    "direction": "column",
+    "style": { "width": "100%", "maxWidth": 640, "marginInline": "auto", "padding": 12, "maxHeight": 180, "overflowY": "auto" }
+  }
+}
+```
+
+旧插件可以按字段迁移。例如，顶层 `width` 是 400，`style.width` 是 300 时，宽度取 300。宿主有同名样式时以宿主为准。
+`style.backgroundImage` 填图片地址，`style.backgroundSize` 控制缩放。响应式断点 `visibleFrom` 仍写在顶层。
+重绘时尽量使用同一种写法。例如需要分别调整四边的内边距时，统一使用四个分项，避免同时设置 `padding` 和 `paddingLeft`。
+完整映射见 [S_17 第 4.1 节](../docs/specs/S_17_webui-component-props.md#41-box)。
+
+页内插件和 AgentServer 插件都可以用 `Popover`。将触发按钮放在节点的 `children` 中。
+`content` 可以是字符串、中英文对象或一组组件。下面的按钮点击展开，再次点击或点击外部关闭。省略 `trigger` 时默认悬停展开。
+
+```python
+RenderNode(
+    "Popover",
+    {
+        "trigger": "click",
+        "placement": "rightBottom",
+        "title": {"zh": "操作", "en": "Actions"},
+        "content": [
+            RenderNode("Text", {"value": {"zh": "选择操作", "en": "Choose an action"}}),
+            RenderNode(
+                "Button",
+                {"value": {"zh": "编辑", "en": "Edit"}},
+                events={"ui.click": {"id": "item.edit"}},
+            ),
+        ],
+    },
+    children=(RenderNode("Button", {"value": {"zh": "更多", "en": "More"}}),),
+)
+```
+
+要在打开时刷新列表或选择后关闭，请在 `props` 中传入 `open`，并在气泡节点绑定
+`"events": {"ui.change": {"id": "menu.toggle"}}`。处理 `menu.toggle` 时读取 `data.open`，
+在打开时刷新内容，再用请求的开关值重绘。处理 `item.edit` 时可将 `open` 设为 false，同时打开同级 Modal。
+省略 `open` 时，`defaultOpen` 只决定初始状态，侧栏替换整棵树时会重新初始化。
+
+插件负责协调入口与气泡的显示状态。要隐藏入口并收起气泡，请在同一次重绘中将气泡的 `open` 设为 false，
+或移除整个 Popover 节点。仅用 CSS 隐藏外层 Box 时，气泡可能仍然可见。
+在保留挂载的页面，如果插件需要在内层 Dropdown 展开时主动收起整个气泡，可在气泡上设置
+`destroyOnHidden: true`，让菜单随正文一起销毁。
 
 页内插件和 AgentServer 插件可用 `Modal` 显示弹窗。`open` 为 true 时显示，`title` 可省略或使用中英文对象，
 正文放在节点的 `children` 中。默认按钮随界面语言切换。确定触发 `ui.ok`，取消、右上角关闭按钮、遮罩和 Esc

@@ -124,7 +124,7 @@ async def test_event_for_static_node_is_rejected_without_raising():
 
 
 @pytest.mark.parametrize("root", [
-    RenderNode("Input", {"value": 1}), RenderNode("Input", {"maxLength": 1, "value": "😀"}),
+    RenderNode("Input", {"value": 1}), RenderNode("Input", {"maxLength": -1}),
     RenderNode("Input", {"maxLength": True}), RenderNode("Box", {"padding": "xl"}),
     RenderNode("Modal", {"open": True}, events={"ui.click": {"id": "save"}}),
     RenderNode("Modal", children=(RenderNode("Unknown"),)),
@@ -250,6 +250,50 @@ async def test_direct_node_property_uses_its_declared_name(monkeypatch):
     assert validate_upstream(_action(node_key="0.tags.0"), registry) is not None
 
 
+@pytest.mark.asyncio
+async def test_popover_content_paths_and_actions():
+    root = RenderNode(
+        "Popover",
+        {"trigger": ["click", "hover"], "content": [RenderNode("Text"), _button()]},
+        children=(RenderNode("Button", {"value": "Open"}),),
+        events={"ui.change": {"id": "toggle"}},
+    )
+    assert validate_root(root).ok
+    assert node_to_payload(root)["props"]["content"][1]["events"]["ui.click"]["id"] == "refresh"
+    registry = await _registered(root)
+    toggle = replace(_action(action_id="toggle", data={"open": False}), event_type="ui.change")
+    assert validate_upstream(toggle, registry) is None
+    assert validate_upstream(_action(node_key="0.content.1"), registry) is None
+    for key in ("0.0", "0.content.0", "0.content.01", "0.trigger.0", "0.props.content.1"):
+        assert validate_upstream(_action(node_key=key), registry) is not None
+    assert validate_upstream(_action(node_key="0.content.1", revision=0), registry).status == "stale"
+    for child in (RenderNode("Unknown"), RenderNode("Panel", {"title": "Root"}), "text"):
+        assert not validate_root(RenderNode("Popover", {"content": [child]})).ok
+    for _ in range(7):
+        root = RenderNode("Popover", {"content": [root]})
+    assert not validate_root(root).ok
+
+
+def test_box_accepts_shared_layout_without_expanding_defaults_on_the_wire():
+    bare = RenderNode("Box")
+    assert validate_root(bare).ok
+    assert node_to_payload(bare)["props"] == {}
+    props = {
+        "direction": "column", "gap": 0, "align": "center", "justify": "between", "wrap": False, "flex": 0,
+        "width": "100%", "height": "auto", "minHeight": "0px", "maxWidth": 480,
+        "marginInline": "auto", "padding": "sm",
+        "style": {
+            "width": 300, "maxHeight": 180, "overflowX": "hidden", "overflowY": "auto",
+            "padding": 0, "gap": 8, "backgroundImage": "/other.svg", "backgroundSize": "cover",
+        },
+        "backgroundImage": "/banner.svg", "backgroundFit": "contain", "visibleFrom": "lg",
+    }
+    assert props.keys() == COMPONENT_RULES["Box"]["props"].keys()
+    node = RenderNode("Box", props)
+    assert validate_root(node).ok
+    assert node_to_payload(node)["props"] == props
+
+
 def test_modal_footer_validation_and_budget():
     root = RenderNode("Modal", {"footer": [_button()]})
     assert validate_root(root).ok
@@ -372,9 +416,12 @@ async def test_registry_keeps_delivered_event_declarations_after_plugin_mutation
 @pytest.mark.parametrize("component,props,event,data,accepted", [
     ("Input", {}, "ui.change", {"value": "x", "isComposing": False}, True),
     ("Input", {}, "ui.change", {"value": "x"}, False),
-    ("Input", {"maxLength": 1}, "ui.press_enter", {"value": "😀"}, False),
+    ("Input", {"maxLength": 1}, "ui.press_enter", {"value": "😀"}, True),
     ("Input", {"readOnly": True}, "ui.change", {"value": "x", "isComposing": False}, False),
     ("Input", {"readOnly": True}, "ui.click", {"value": "x"}, True),
+    ("TextArea", {"readOnly": True}, "ui.press_enter", {"value": "a\nb"}, True),
+    ("TextArea", {"readOnly": True}, "ui.change", {"value": "x", "isComposing": False}, False),
+    ("TextArea", {"disabled": True}, "ui.press_enter", {"value": ""}, False),
     ("Input", {"disabled": True}, "ui.click", {"value": "x"}, False),
     ("Modal", {"open": True}, "ui.ok", {}, True),
     ("Modal", {"open": True}, "ui.cancel", {}, True),
@@ -439,8 +486,8 @@ async def test_valid_handler_can_replace_and_reply_and_old_revision_is_rejected(
 
 
 def test_component_event_catalog_excludes_deferred_features():
-    assert len(COMPONENT_RULES) == 23
-    assert {"Avatar", "FileTree", "FilePreview", "Dropdown"} <= COMPONENT_RULES.keys()
+    assert len(COMPONENT_RULES) == 25
+    assert {"Avatar", "FileTree", "FilePreview", "Dropdown", "Popover", "TextArea"} <= COMPONENT_RULES.keys()
     assert {name for rule in COMPONENT_RULES.values() for name in rule.get("events", {})} <= UPSTREAM_EVENTS
 
 
@@ -574,3 +621,26 @@ def test_iframe_permission_contract(props, valid):
     if valid and "srcDoc" in props:
         assert node_to_payload(root)["props"] == {"title": "Editor", "srcDoc": props["srcDoc"]}
         assert root.props["permissions"] == props["permissions"]
+
+
+@pytest.mark.asyncio
+async def test_text_area_modal_events_preserve_newlines_and_text_over_max_length():
+    field = RenderNode("TextArea", {
+        "rows": 3, "value": "文\n😀", "maxLength": 2, "autoSize": {"minRows": 1, "maxRows": 3},
+        "placeholder": {"zh": "描述", "en": "Description"}, "showCount": True, "allowClear": True,
+    }, events={"ui.change": {"id": "edit"}})
+    root = RenderNode("Modal", {"open": True, "footer": [_button()]}, children=(field,))
+    assert validate_root(root).ok
+    registry = await _registered(root)
+    assert validate_upstream(_action(node_key="0.footer.0"), registry) is None
+    for value in ("", "文\n😀", "文\n😀!", "a\n\n"):
+        data = {"value": value, "isComposing": False}
+        request = replace(_action(node_key="0.0", action_id="edit", data=data), event_type="ui.change")
+        assert validate_upstream(request, registry) is None
+    for data in ({"value": "文" * 6000, "isComposing": False}, {"value": ""}, {"value": "", "isComposing": 1}):
+        request = replace(_action(node_key="0.0", action_id="edit", data=data), event_type="ui.change")
+        assert validate_upstream(request, registry) is not None
+    assert validate_event_data("TextArea", "ui.press_enter", {"value": ""}, {"readOnly": True})
+    assert not validate_event_data("TextArea", "ui.change", {"value": "", "isComposing": False}, {"disabled": True})
+    assert validate_event_data("TextArea", "ui.click", {"value": ""}, {"readOnly": True})
+    assert not validate_root(RenderNode("TextArea", children=(_button(),))).ok
