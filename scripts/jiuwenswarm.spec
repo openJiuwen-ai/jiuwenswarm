@@ -742,7 +742,10 @@ if os.name == "nt":
                     if os.path.normcase(item[0]) != os.path.normcase(_ssl_dll)
                 ] + [(_ssl_dll, str(_ssl_source), "BINARY")]
 
-build_config_module["sync_gateway_build_config"](a, mcp_a, runtime_config_path)
+try:
+    build_config_module["sync_gateway_build_config"](a, mcp_a, runtime_config_path)
+except build_config_module["BuildConfigError"] as exc:
+    raise SystemExit(str(exc)) from exc
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 mcp_pyz = PYZ(mcp_a.pure, mcp_a.zipped_data, cipher=block_cipher)
