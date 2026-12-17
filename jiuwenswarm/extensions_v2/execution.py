@@ -34,7 +34,8 @@ def _workspace(context, expected=None):
         sid = context.session_id
         user = context.metadata.get("user_id") or ""
         lifecycle.guard(sid)
-        if (not user and is_enterprise()) or not path.is_absolute() or not path.is_dir():
+        missing_tenant = not user and is_enterprise()
+        if missing_tenant or not path.is_absolute() or not path.is_dir():
             raise ValueError("No accessible project")
         if meta.get("team_name") or not is_single_agent_mode(meta.get("mode")):
             raise ValueError("Single-agent session required")
@@ -112,8 +113,6 @@ class ExecutionHost:
 
     def prepare(self, owner, request, inputs):
         if not self.provider or not self.provider.supports(request.channel_id):
-            return inputs
-        if not owner._is_host_permission_update_input(request):
             return inputs
         self.local.pop(request.session_id, None)
         if getattr(getattr(owner, "_sys_operation_card", None), "mode", None) != "local":

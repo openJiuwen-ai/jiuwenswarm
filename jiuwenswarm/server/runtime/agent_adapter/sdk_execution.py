@@ -185,7 +185,7 @@ class SDKExecutionDriver:
                 ),
             )
             dispatch_inputs = owner._permission_inputs_for_dispatch(request, inputs, mode)
-            if os.environ.get("JIUWENSWARM_EXECUTION_EXTENSION"):
+            if os.environ.get("JIUWENSWARM_EXECUTION_EXTENSION") and owner._is_host_permission_update_input(request):
                 from jiuwenswarm.extensions_v2.assembly import prepare_execution
                 dispatch_inputs = prepare_execution(owner, request, dispatch_inputs)
             dispatched = await owner._send_input_with_permission_resume_guard(
