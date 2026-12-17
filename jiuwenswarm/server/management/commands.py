@@ -248,10 +248,12 @@ class CommandsManagement:
                     mode=agent_mode,
                     project_dir=resolve_request_project_dir(request),
                     sub_mode=sub_mode,
+                    request=request,
                 )
             if agent is None:
                 raise ValueError("Failed to get agent")
-            await agent.ensure_instance()
+            # compress_context delegates to the session-scoped child adapter;
+            # building the root DeepAgent here would bypass request-bound bootstrap.
             await asyncio.to_thread(sync_agent_observability)
             execution_subject = None
             if is_team_mode(canonical_mode):
@@ -275,6 +277,7 @@ class CommandsManagement:
                     session_id=session_id,
                     return_state=True,
                     processor_types=_MANUAL_COMPACT_PROCESSOR_TYPES,
+                    request=request,
                 )
                 result = result_data.get("result")
                 stats = result_data.get("stats")
@@ -385,6 +388,7 @@ class CommandsManagement:
                 mode=agent_mode,
                 project_dir=resolve_request_project_dir(request),
                 sub_mode=sub_mode,
+                request=request,
             )
             if agent is None:
                 raise ValueError("Failed to get agent")

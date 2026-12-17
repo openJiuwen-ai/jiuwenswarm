@@ -4481,6 +4481,7 @@ class JiuWenSwarm:
             *,
             return_state: bool = False,
             processor_types: list[str] | None = None,
+            request: AgentRequest | None = None,
             # TODO(compact): Reserve instructions until native integration resumes.
             # instructions: str | None = None,
     ) -> dict[str, Any]:
@@ -4490,6 +4491,7 @@ class JiuWenSwarm:
             session_id: 会话ID
             session: Session 对象（可选）
             processor_types: 可选的上下文压缩处理器白名单
+            request: 触发压缩的请求（用于冷启动会话子适配器时加载请求级配置）
 
         Returns:
             包含压缩结果的字典:
@@ -4504,6 +4506,7 @@ class JiuWenSwarm:
             session=session,
             return_state=return_state,
             processor_types=processor_types,
+            request=request,
             # instructions=instructions,
         )
 

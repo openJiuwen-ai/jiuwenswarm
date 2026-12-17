@@ -287,6 +287,8 @@ type SlashCommandMeta = {
   mode?: string;
   plan_entry_source?: string;
   requires_session?: boolean;
+  /** 企业版命令目录返回的已勾选参数；compact 为 []（无参数），缺省按不管控处理。 */
+  allowed_args?: string[];
 };
 
 /** 已安装插件信息（用于判定技能是否已安装） */
@@ -1674,7 +1676,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     const items = getComposerSuggestionItems(
       composerSuggestion,
       mentionCandidates,
-      getWebSlashCommandsForMode(slashCommands, mode)
+      getWebSlashCommandsForMode(slashCommands, mode, enterprise)
         .filter((command) =>
           canUseSlashCommand(
             findSlashCommand(command.name),
@@ -1699,6 +1701,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     activeSessionId,
     commandDescriptionLanguage,
     composerSuggestion,
+    enterprise,
     hasUnfinishedGoal,
     isTeamMode,
     mentionCandidates,
@@ -1718,6 +1721,12 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     [composerSuggestionItems],
   );
 
+  // 切换 Agent 时重置已加载标记并重拉命令目录：企业版目录按当前 Agent 的勾选配置过滤。
+  useEffect(() => {
+    setSlashCatalogLoaded(false);
+    setSlashCommands([]);
+  }, [selectedAgentId]);
+
   useEffect(() => {
     if (
       !composerSuggestion ||
@@ -1727,17 +1736,23 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       return;
     }
     setSlashCatalogLoading(true);
-    void Promise.all([
-      webRequest<{ commands?: SlashCommandMeta[] }>('commands.list', {
-        work_mode: activeSession?.work_mode ?? workMode,
-      }),
-      webRequest<{ skills?: InputAreaSkillItem[]; plugins?: InputAreaInstalledPlugin[] }>(
-        'skills.list',
-        { with_installed: true },
-        { timeoutMs: 30_000 },
-      ),
-    ])
-      .then(([commandData, skillData]) => {
+    // 命令目录与技能目录独立加载、独立兜底：一侧失败不影响另一侧。
+    const commandCatalog = webRequest<{ commands?: SlashCommandMeta[] }>('commands.list', {
+      work_mode: activeSession?.work_mode ?? workMode,
+    })
+      .then((commandData) => {
+        setSlashCommands(commandData.commands ?? []);
+      })
+      .catch((error) => {
+        console.error('Failed to load slash command catalog:', error);
+        setSlashCommands([]);
+      });
+    const skillCatalog = webRequest<{ skills?: InputAreaSkillItem[]; plugins?: InputAreaInstalledPlugin[] }>(
+      'skills.list',
+      { with_installed: true },
+      { timeoutMs: 30_000 },
+    )
+      .then((skillData) => {
         const installedNames = buildInstalledSkillNames(skillData.plugins ?? []);
         // skills.list 的 frontmatter 标量字段可能被 YAML 写成 mapping/list（如坏数据技能），
         // 渲染与搜索过滤双重兜底：先规整类型再过滤，避免非字符串字段触发 React #31。
@@ -1751,17 +1766,16 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
           })),
           installedNames,
         );
-        setSlashCommands(commandData.commands ?? []);
         setSlashSkills(availableSkills);
-        setSlashCatalogLoaded(true);
       })
       .catch((error) => {
-        console.error('Failed to load slash command catalog:', error);
-      })
-      .finally(() => {
-        setSlashCatalogLoading(false);
+        console.error('Failed to load slash skill catalog:', error);
       });
-  }, [activeSession?.work_mode, composerSuggestion?.kind, slashCatalogLoaded, workMode]);
+    void Promise.all([commandCatalog, skillCatalog]).finally(() => {
+      setSlashCatalogLoaded(true);
+      setSlashCatalogLoading(false);
+    });
+  }, [activeSession?.work_mode, composerSuggestion?.kind, selectedAgentId, slashCatalogLoaded, workMode]);
 
   useEffect(() => {
     setComposerSuggestionIndex(selectableComposerSuggestionIndices[0] ?? -1);
@@ -2963,6 +2977,16 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     [onClearGoal, onPauseGoal, onRefreshGoal, onResumeGoal, onSetGoal, onSubmit],
   );
 
+  // 企业版执行判断按命令目录的勾选结果：未勾选的命令或参数不执行，按普通文本发送。
+  const slashExecutionOptions = useCallback(
+    (name: string) => {
+      if (!enterprise) return {};
+      const meta = slashCommands.find((command) => command.name.toLowerCase() === name.toLowerCase());
+      return { enterprise: true, allowedArgs: meta ? meta.allowed_args ?? [] : null };
+    },
+    [enterprise, slashCommands],
+  );
+
   const executeSlashCommand = useCallback(
     async (command: SlashCommand, context: SlashCommandContext, args: string) => {
       // /plan 是计划开关的命令入口。两条调用路径都汇聚到这里：
@@ -3040,7 +3064,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       const cmd = findSlashCommand(name);
       const slashSid = useChatStore.getState().activeSessionId;
       const slashMode = useSessionStore.getState().getRuntime(slashSid)?.mode ?? mode;
-      if (cmd && shouldExecuteRegisteredSlashCommand(name, args, slashMode)) {
+      if (cmd && shouldExecuteRegisteredSlashCommand(name, args, slashMode, slashExecutionOptions(name))) {
         if (!canUseSlashCommand(cmd, Boolean(slashSid && slashSid !== NEW_CONVERSATION_ID))) {
           pushAttachmentAlert(t('chat.commandRequiresSession'));
           return;
@@ -3239,6 +3263,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     attachments,
     clearSelectedSkills,
     executeSlashCommand,
+    slashExecutionOptions,
     extractRichContent,
     readyMediaItems,
     hasUploadingAttachments,
@@ -3445,7 +3470,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         const slashSid = useChatStore.getState().activeSessionId;
         const slashMode = useSessionStore.getState().getRuntime(slashSid)?.mode ?? mode;
         const slashCmd = findSlashCommand(value);
-        if (!slashCmd || !shouldExecuteRegisteredSlashCommand(value, '', slashMode)) {
+        if (!slashCmd || !shouldExecuteRegisteredSlashCommand(value, '', slashMode, slashExecutionOptions(value))) {
           setComposerSuggestion(null);
           return;
         }
@@ -3619,6 +3644,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     },
     [
       executeSlashCommand,
+      slashExecutionOptions,
       extractPlainText,
       getCurrentComposerTrigger,
       releaseUnsentUploads,
@@ -3688,7 +3714,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
             const slashMode = useSessionStore.getState().getRuntime(slashSid)?.mode ?? mode;
             if (
               command &&
-              shouldExecuteRegisteredSlashCommand(name, args, slashMode) &&
+              shouldExecuteRegisteredSlashCommand(name, args, slashMode, slashExecutionOptions(name)) &&
               (!item || !canUseSlashCommand(command, Boolean(slashSid && slashSid !== NEW_CONVERSATION_ID)))
             ) {
               handleSubmit();
@@ -3728,6 +3754,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       moveComposerSuggestionHighlight,
       notifyKVCInputIntent,
       onEmptyComposerTab,
+      slashExecutionOptions,
     ],
   );
 
@@ -4682,7 +4709,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                 }}
                 onPick={insertComposerToken}
                 loading={slashCatalogLoading}
-                slashSkillsOnly={isTeamMode || composerSuggestion.kind === 'skill'}
+                slashSkillsOnly={(isTeamMode && !enterprise) || composerSuggestion.kind === 'skill'}
               />
             )}
             <div
@@ -6084,7 +6111,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                   }}
                   onPick={insertComposerToken}
                   loading={slashCatalogLoading}
-                  slashSkillsOnly={isTeamMode || composerSuggestion.kind === 'skill'}
+                  slashSkillsOnly={(isTeamMode && !enterprise) || composerSuggestion.kind === 'skill'}
                   placement="below"
                 />
               )}

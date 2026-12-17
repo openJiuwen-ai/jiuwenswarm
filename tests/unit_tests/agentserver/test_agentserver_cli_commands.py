@@ -557,7 +557,7 @@ async def test_handle_command_compact_keeps_original_path_while_extension_is_def
         async def ensure_instance(self):
             # /compact 同 /btw：server 会先 ensure_instance 懒构建根 DeepAgent。
             return None
-        async def compress_context(self, session_id, *, return_state=False, processor_types=None):
+        async def compress_context(self, session_id, *, return_state=False, processor_types=None, request=None):
             captured["processor_types"] = processor_types
             return {
                 "result": "compressed",
@@ -569,7 +569,7 @@ async def test_handle_command_compact_keeps_original_path_while_extension_is_def
 
     mock_agent = MockAgent()
 
-    async def mock_get_agent(channel_id, mode, project_dir=None, sub_mode=None):
+    async def mock_get_agent(channel_id, mode, project_dir=None, sub_mode=None, request=None):
         return mock_agent
 
     async def mock_send_push(msg):
@@ -607,6 +607,45 @@ async def test_handle_command_compact_keeps_original_path_while_extension_is_def
     ]
 
 
+@pytest.mark.parametrize("use_dispatch_handler", [True, False])
+@pytest.mark.asyncio
+async def test_handle_command_compact_forwards_request_to_cold_started_agent(
+    server, fake_ws, monkeypatch, use_dispatch_handler,
+):
+    request = AgentRequest(
+        request_id="req-compact-cold",
+        channel_id="web",
+        session_id="session-compact-cold",
+        req_method=ReqMethod.COMMAND_COMPACT,
+        params={"mode": "agent"},
+    )
+    captured: dict = {}
+
+    class MockAgent:
+        ensure_instance = AsyncMock(side_effect=AssertionError("/compact must not build the root DeepAgent"))
+
+        async def compress_context(self, session_id, *, return_state=False, processor_types=None, request=None):
+            captured["compress_request"] = request
+            return {"result": "noop", "stats": None}
+
+    mock_agent = MockAgent()
+
+    async def mock_get_agent(**kwargs):
+        captured["get_agent"] = kwargs
+        return mock_agent
+
+    monkeypatch.setattr(server.get_agent_manager_for_test(), "get_agent_for_session_nowait", lambda **_: None)
+    monkeypatch.setattr(server.get_agent_manager_for_test(), "get_agent", mock_get_agent)
+    monkeypatch.setattr(server, "send_push", AsyncMock())
+    handler = server.handle_command_compact_for_test if use_dispatch_handler else server._handle_command_compact
+
+    await handler(fake_ws, request, asyncio.Lock())
+
+    assert captured["get_agent"]["request"] is request
+    assert captured["compress_request"] is request
+    assert fake_ws.sent[-1]["ok"] is True
+
+
 @pytest.mark.asyncio
 async def test_handle_command_compact_pushes_current_compression_state_event(server, fake_ws, monkeypatch):
     request = AgentRequest(
@@ -621,7 +660,7 @@ async def test_handle_command_compact_pushes_current_compression_state_event(ser
         async def ensure_instance(self):
             # /compact 同 /btw：server 会先 ensure_instance 懒构建根 DeepAgent。
             return None
-        async def compress_context(self, session_id, *, return_state=False, processor_types=None):
+        async def compress_context(self, session_id, *, return_state=False, processor_types=None, request=None):
             return {
                 "result": "compressed",
                 "stats": {
@@ -638,7 +677,7 @@ async def test_handle_command_compact_pushes_current_compression_state_event(ser
 
     pushed = []
 
-    async def mock_get_agent(channel_id, mode, project_dir=None, sub_mode=None):
+    async def mock_get_agent(channel_id, mode, project_dir=None, sub_mode=None, request=None):
         return MockAgent()
 
     async def mock_send_push(msg):
@@ -756,7 +795,7 @@ async def test_handle_command_compact_pushes_and_persists_usage_event(server, fa
         async def ensure_instance(self):
             return None
 
-        async def compress_context(self, session_id, *, return_state=False, processor_types=None):
+        async def compress_context(self, session_id, *, return_state=False, processor_types=None, request=None):
             return {
                 "result": "compressed",
                 "stats": {"raw_total_tokens": 1_000, "total_tokens": 300},
@@ -770,7 +809,7 @@ async def test_handle_command_compact_pushes_and_persists_usage_event(server, fa
     pushed = []
     persisted = []
 
-    async def mock_get_agent(channel_id, mode, project_dir=None, sub_mode=None):
+    async def mock_get_agent(channel_id, mode, project_dir=None, sub_mode=None, request=None):
         return MockAgent()
 
     async def mock_send_push(msg):
@@ -831,7 +870,7 @@ async def test_handle_command_compact_attributes_team_work_to_live_leader(server
         async def ensure_instance(self):
             return None
 
-        async def compress_context(self, session_id, *, return_state=False, processor_types=None):
+        async def compress_context(self, session_id, *, return_state=False, processor_types=None, request=None):
             return {"result": "noop", "stats": None}
     subject = SimpleNamespace(
         subject_id="team-member:session-team:demo:leader",
@@ -898,7 +937,7 @@ async def test_handle_command_compact_opens_run_span_with_canonical_mode(
         async def ensure_instance(self):
             return None
 
-        async def compress_context(self, session_id, *, return_state=False):
+        async def compress_context(self, session_id, *, return_state=False, request=None):
             return {"result": "noop", "stats": None}
     captured = {}
 

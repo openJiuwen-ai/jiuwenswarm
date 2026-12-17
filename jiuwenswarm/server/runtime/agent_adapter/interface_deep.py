@@ -23902,6 +23902,7 @@ class JiuWenSwarmDeepAdapter:
             *,
             return_state: bool = False,
             processor_types: list[str] | None = None,
+            request: AgentRequest | None = None,
             # Native compaction: Reserve instructions until native integration resumes.
             # instructions: str | None = None,
     ) -> dict[str, Any]:
@@ -23911,6 +23912,7 @@ class JiuWenSwarmDeepAdapter:
             session_id: 会话ID
             session: Session 对象（可选）
             processor_types: 可选的上下文压缩处理器白名单
+            request: 触发压缩的请求（用于冷启动会话子适配器时加载请求级配置）
 
         Returns:
             包含压缩结果的字典:
@@ -23918,13 +23920,16 @@ class JiuWenSwarmDeepAdapter:
             - stats: 压缩成功且前后统计可用时返回压缩统计信息
         """
         if not self._is_session_scoped_adapter:
-            session_adapter = await self._get_or_create_session_adapter(session_id)
+            session_adapter = await self._get_or_create_session_adapter(
+                session_id, execution_request=request,
+            )
             try:
                 return await session_adapter.compress_context(
                     session_id=session_id,
                     session=session,
                     return_state=return_state,
                     processor_types=processor_types,
+                    request=request,
                     # instructions=instructions,
                 )
             finally:
@@ -23934,6 +23939,11 @@ class JiuWenSwarmDeepAdapter:
             return {"result": "noop", "stats": None}
         if self._instance is None or self._instance.react_agent is None:
             raise ValueError("Agent instance not available")
+
+        if request is not None:
+            await self._ensure_enterprise_models(request)
+            resolved_model = self._resolve_model_for_request(request)
+            self._apply_model_to_react_agent(resolved_model, session_id=session_id)
 
         context_engine = self._instance.react_agent.context_engine
         react_agent = self._instance.react_agent

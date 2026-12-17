@@ -503,15 +503,14 @@ async def handle_command_compact(ctx: RequestContext) -> None:
                 mode=agent_mode,
                 project_dir=resolve_request_project_dir(request),
                 sub_mode=sub_mode,
+                request=request,
             )
 
         if agent is None:
             raise ValueError("Failed to get agent")
 
-        # /compact 同 /btw：非 chat 通道 RPC 需先 ensure_instance 懒构建根 DeepAgent，
-        # 否则 self._instance 为 None 时 compress_context 会直接 noop（误报"无需压缩"）。
-        await agent.ensure_instance()
-
+        # compress_context delegates to the session-scoped child adapter; building the
+        # root DeepAgent here would bypass request-bound enterprise bootstrap.
         # 手动压缩发生在 agent turn 之外，本无录制中的 root span，compaction.completed
         # 轨迹事件会因 ContextCompressionObservabilityBridge 找不到 parent 而被丢弃。
         # 与 chat 流式路径一致，先同步 observability 再开一个 run root span（session-keyed
@@ -552,6 +551,7 @@ async def handle_command_compact(ctx: RequestContext) -> None:
                 session_id=session_id,
                 return_state=True,
                 processor_types=_MANUAL_COMPACT_PROCESSOR_TYPES,
+                request=request,
             )
 
             result = result_data.get("result")
@@ -667,6 +667,7 @@ async def handle_command_compact_partial(ctx: RequestContext) -> None:
             mode=agent_mode,
             project_dir=resolve_request_project_dir(request),
             sub_mode=sub_mode,
+            request=request,
         )
 
         if agent is None:
