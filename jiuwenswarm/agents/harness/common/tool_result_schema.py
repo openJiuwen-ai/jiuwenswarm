@@ -196,16 +196,39 @@ def has_failure_signal(payload: dict) -> bool:
     return False
 
 
+_NESTED_ERROR_TEXT_KEYS = ("message", "msg", "detail", "error_message", "reason", "error")
+
+
+def _nested_error_text(value: Any, *, _depth: int = 0) -> str:
+    """从 dict 形态的错误值里取人读文本（如 ``{"error": {"message": ...}}``）。"""
+    if _depth > 3:
+        return ""
+    if isinstance(value, str):
+        return value.strip() if _is_failure_error_value(value) else ""
+    if not isinstance(value, dict):
+        return ""
+    for key in _NESTED_ERROR_TEXT_KEYS:
+        text = _nested_error_text(value.get(key), _depth=_depth + 1)
+        if text:
+            return text
+    return ""
+
+
 def error_text_from_payload(payload: dict) -> str:
     """从 dict 载荷提取人读错误文本（error 之外的兜底键链）。
 
     仅返回有意义的文本：占位字面量 "none" 不当作错误信息（与
-    has_failure_signal 的哨兵规则一致）。
+    has_failure_signal 的哨兵规则一致）。``error`` / ``error_message`` 可以是
+    MCP 返回的嵌套对象，此时取其中的 message / detail。
     """
     for key in _ERROR_TEXT_KEYS:
         value = payload.get(key)
         if isinstance(value, str) and _is_failure_error_value(value):
             return value
+        if isinstance(value, dict):
+            text = _nested_error_text(value)
+            if text:
+                return text
     if has_failure_signal(payload):
         for key in ("message", "content"):
             value = payload.get(key)

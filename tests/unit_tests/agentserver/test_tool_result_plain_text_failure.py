@@ -88,6 +88,14 @@ def test_envelope_structural_failure_is_error() -> None:
         assert normalized["error_message"]
 
 
+def test_nested_error_object_keeps_message() -> None:
+    payload = {"result": json.dumps({"error": {"code": "INTERNAL_ERROR", "message": "boom"}})}
+    normalized = normalize_tool_result(payload)
+
+    assert normalized["status"] == "error"
+    assert normalized["error_message"] == "boom"
+
+
 def test_envelope_clean_payload_and_nested_list_stay_success() -> None:
     # 干净载荷不应被信封规则判失败；嵌套列表不按批结果扫描。
     clean = {"result": json.dumps({"content": "done"})}
