@@ -63,7 +63,11 @@ function pickQueryAlias(query: URLSearchParams, ...keys: string[]): string | und
 }
 
 function encodeHttpHeaderValue(value: string): string {
-  return isByteString(value) ? value : encodeURIComponent(value);
+  // 控制字符（含 CR/LF，码点 ≤255 会被 isByteString 判真）在浏览器
+  // fetch/XHR 中属非法 header 值，必须与 >255 一并编码。
+  return isByteString(value) && !/[\u0000-\u001f\u007f]/.test(value)
+    ? value
+    : encodeURIComponent(value);
 }
 
 /** 按 REQUEST_EXT_FIELDS 过滤并归一化扩展字段（未知键丢弃，值 trim）。 */
@@ -84,6 +88,10 @@ export function requestExtEntries(
   const entries: Array<[string, string]> = [];
   if (!scope?.ext) return entries;
   for (const field of REQUEST_EXT_FIELDS) {
+    // Authorization 只走 header 通道：进 WS 握手 query / 入口 URL 会把凭据
+    // 留在浏览器历史、Referer 与网关访问日志（与 buildRuntimeIdentityHeaders
+    // 的特例保持一致）。
+    if (field.name === AUTH_FIELD) continue;
     const value = scope.ext[field.name];
     if (value) entries.push([field.name, value]);
   }
@@ -141,7 +149,8 @@ export function getRuntimeScope(): RuntimeScope {
     agentId: current.agentId ?? runtimeScope.agentId,
     runtimeTemplateId: current.runtimeTemplateId ?? runtimeScope.runtimeTemplateId,
     agentTemplateId: current.agentTemplateId ?? runtimeScope.agentTemplateId,
-    // URL query 只用于嵌入入口在整页跳转后恢复透传上下文；内存值优先。
+    // URL query 只用于嵌入入口在整页跳转后恢复透传上下文；
+    // 同名键以 URL 值优先（与 dev-stable 源版合并方向一致），内存值兜底。
     ext: { ...runtimeScope.ext, ...current.ext },
   };
   // 个人版兼容：URL/内存均无 user_id 时回落 localStorage

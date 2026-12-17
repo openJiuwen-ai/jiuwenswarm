@@ -169,12 +169,19 @@ export function EnterpriseEntry({ children }: { children: ReactNode }) {
           setPhase('empty');
           return;
         }
-        // 入口 URL 带的透传字段只在路由三元组与选中上下文一致时随整页跳转恢复，
-        // 换上下文视为新会话：ext 清空（与 setRuntimeScope 的 ext 语义一致）。
+        // 入口 URL 带的透传字段只在路由三元组与选中上下文一致时随整页跳转恢复；
+        // URL 未带三元组（身份来自登录态，如仅注入 orgCode 的接入方式）时
+        // 原样保留 preferred，不视为换上下文；URL 带三元组但与选中上下文
+        // 不一致才视为换上下文：ext 清空（与 setRuntimeScope 的 ext 语义一致）。
+        const urlHasIdentity =
+          preferred.userId !== undefined ||
+          preferred.groupId !== undefined ||
+          preferred.botId !== undefined;
         const launchScope =
-          preferred.userId === selected.user_id &&
-          preferred.groupId === selected.group_id &&
-          preferred.botId === selected.bot_id
+          !urlHasIdentity ||
+          (preferred.userId === selected.user_id &&
+            preferred.groupId === selected.group_id &&
+            preferred.botId === selected.bot_id)
             ? preferred
             : undefined;
         await ensureActiveCluster(provider, selected.cluster_id);

@@ -6,6 +6,7 @@ import {
   appendRuntimeScopeQuery,
   buildRuntimeIdentityHeaders,
   parseRuntimeScope,
+  requestExtEntries,
 } from '../node_modules/.cache/runtime-scope/runtimeScope.mjs';
 
 test('factory empty registry keeps runtime scope ext empty', () => {
@@ -112,6 +113,39 @@ test('setRuntimeScope drops keys outside the registry', () => {
     const scope = parseRuntimeScope('?user_id=u1&orgCode=001');
     // 未注册键在 set 阶段即被过滤，注册键保留。
     assert.deepEqual(scope.ext, { orgCode: '001' });
+  } finally {
+    REQUEST_EXT_FIELDS.pop();
+  }
+});
+
+test('requestExtEntries excludes Authorization from URL/query channels', () => {
+  REQUEST_EXT_FIELDS.push({ name: 'orgCode' }, { name: 'Authorization' });
+  try {
+    const entries = requestExtEntries({
+      userId: 'u1',
+      ext: { orgCode: '001', Authorization: 'Bearer host-token' },
+    });
+    // Authorization 只走 header 通道：绝不进 WS 握手 query / 入口 URL。
+    assert.deepEqual(entries, [['orgCode', '001']]);
+  } finally {
+    REQUEST_EXT_FIELDS.pop();
+    REQUEST_EXT_FIELDS.pop();
+  }
+});
+
+test('header values encode CR/LF and other control characters', () => {
+  REQUEST_EXT_FIELDS.push({ name: 'orgCode' });
+  try {
+    // URLSearchParams 会把 %0D%0A 解码成真实 CR/LF，这里直接用解码后的形态。
+    const headers = buildRuntimeIdentityHeaders(
+      'req-7',
+      {},
+      { userId: 'u1', ext: { orgCode: 'bad\r\nX-Injected: 1' } },
+    );
+    // 含 CR/LF 的值原样进 header 会让 fetch 抛 TypeError（或退化为头注入）；
+    // 必须与 >255 字符一样走百分号编码。
+    assert.equal(headers.orgCode, encodeURIComponent('bad\r\nX-Injected: 1'));
+    assert.ok(!/[\r\n]/.test(headers.orgCode));
   } finally {
     REQUEST_EXT_FIELDS.pop();
   }
