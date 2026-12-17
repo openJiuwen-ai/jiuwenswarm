@@ -222,8 +222,7 @@ export interface Message {
 
 /** Selected queued message sent by the existing non-interrupting send button. */
 export interface ChatSendOptions {
-  queuedTaskId?: string;
-  onRequestId?: (requestId: string) => void;
+  queuedTaskId: string;
 }
 
 export interface MessageForkPoint {

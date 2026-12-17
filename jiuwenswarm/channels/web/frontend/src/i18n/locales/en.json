@@ -1676,8 +1676,7 @@
       "skillPack": "Skill Packs",
       "toolOptimize": "Tool retrieval optimization",
       "designMode": "Design Mode",
-      "computerControl": "Computer control",
-      "tts": "SiliconFlow speech synthesis"
+      "computerControl": "Computer control"
     },
     "taskAsr": {
       "dialogTitle": "Configure speech transcription model",
@@ -1849,16 +1848,6 @@
         "title": "Speech transcription model",
         "description": "Model used for general speech transcription.",
         "placeholder": "e.g. FunAudioLLM/SenseVoiceSmall"
-      },
-      "meeting_vad_start_threshold": {
-        "title": "Speech-start confidence",
-        "description": "0-1, default 0.5. Lower values are more sensitive. Restart voice streaming to apply.",
-        "placeholder": "0.5"
-      },
-      "meeting_vad_start_frames": {
-        "title": "Speech-start confirmation frames",
-        "description": "1-10, default 5. Fewer frames respond faster. Restart voice streaming to apply.",
-        "placeholder": "5"
       },
       "task_asr_enabled": {
         "title": "Speech transcription",
@@ -2130,26 +2119,6 @@
         "description": "The JEV service credential.",
         "placeholder": "Enter API Key"
       },
-      "tts_api_base": {
-        "title": "TTS API URL",
-        "description": "The SiliconFlow HTTP(S) base URL or a compatible /audio/speech endpoint.",
-        "placeholder": "https://api.siliconflow.cn/v1"
-      },
-      "tts_api_key": {
-        "title": "TTS API key",
-        "description": "Saved keys are hidden. Enter a key to replace it; ASR credentials are configured separately.",
-        "placeholder": "Enter API key"
-      },
-      "tts_model": {
-        "title": "TTS model",
-        "description": "Model used for speech synthesis.",
-        "placeholder": "FunAudioLLM/CosyVoice2-0.5B"
-      },
-      "tts_voice": {
-        "title": "Default TTS voice",
-        "description": "Default voice used for speech synthesis.",
-        "placeholder": "Anna"
-      },
       "memory_portal_enabled": {
         "description": "Whether to enable the memory management page.",
         "title": "Memory management",
@@ -2169,15 +2138,6 @@
         "apiBaseInvalid": "Enter a valid HTTP or HTTPS URL without login credentials.",
         "scoreInvalid": "Enter a finite number between 0 and 1."
       }
-    },
-    "tts": {
-      "testTitle": "Test speech synthesis",
-      "testDescription": "Ask SiliconFlow to synthesize “this is working” with CosyVoice2, then play the response.",
-      "testButton": "Test TTS",
-      "testing": "Testing…",
-      "testSuccess": "TTS responded and audio playback started.",
-      "testFailed": "TTS test failed: no audio was returned.",
-      "playbackFailed": "TTS responded, but audio playback failed. Check your browser audio permissions and try again."
     }
   },
   "trajectory": {
@@ -9392,30 +9352,6 @@
       "actionOutcome": ": {{outcome}}",
       "message": " ({{message}})",
       "reasonSeparator": "; "
-    }
-  },
-  "voiceStreaming": {
-    "settingsTitle": "Microphone streaming",
-    "start": "Start voice streaming",
-    "stop": "Stop voice streaming",
-    "pause": "Pause microphone and finish the current utterance",
-    "resume": "Resume microphone",
-    "states": {
-      "starting": "Starting voice input…",
-      "listening": "Voice input listening",
-      "paused": "Microphone paused"
-    },
-    "errors": {
-      "unsupported": "Voice streaming requires a supported browser and a secure connection.",
-      "microphoneFailed": "Could not access the microphone. Check browser permissions.",
-      "microphoneEnded": "The microphone was disconnected.",
-      "disconnected": "Voice input stopped because the connection was lost.",
-      "inputStreamFailed": "Voice input could not keep up with the connection. Start it again.",
-      "recordingFailed": "Could not capture microphone audio.",
-      "asrNotConfigured": "Configure speech transcription in Settings → Voice before starting voice streaming.",
-      "transcriptionFailed": "Could not transcribe this utterance.",
-      "deliveryFailed": "Could not submit the transcript. Check the chat for details.",
-      "deliveryBacklog": "Too many transcripts are waiting for delivery. Start voice input again."
     }
   }
 }

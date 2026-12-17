@@ -49,23 +49,10 @@ export function TaskFullDuplexAction({
   ensureSession,
   labels,
   hasTextDraft = false,
-  microphoneBusy = false,
-  onMicrophoneActiveChange,
 }: ApplicationPluginTaskInputActionProps) {
   const enabled = useTaskFullDuplexEnabled();
   const { state: runtimeState, sessionId: runtimeSessionId, error } = useTaskFullDuplexRuntime();
   const state = runtimeSessionId === sessionId ? runtimeState : 'idle';
-  // Duplex reserves the shared microphone even when another conversation is open.
-  const microphoneActive = runtimeState !== 'idle';
-  const reportMicrophoneActive = useRef(onMicrophoneActiveChange);
-  useEffect(() => {
-    reportMicrophoneActive.current = onMicrophoneActiveChange;
-  }, [onMicrophoneActiveChange]);
-  useEffect(() => {
-    if (!microphoneActive) return;
-    reportMicrophoneActive.current?.(true);
-    return () => reportMicrophoneActive.current?.(false);
-  }, [microphoneActive]);
   useEffect(() => {
     let cancelled = false;
     let retryTimer: number | undefined;
@@ -116,7 +103,7 @@ export function TaskFullDuplexAction({
         <button
           type="button"
           onClick={() => void handleClick()}
-          disabled={!sessionId || (state === 'idle' && microphoneBusy)}
+          disabled={!sessionId}
           className={`chat-input-btn chat-input-btn--send task-full-duplex-action is-${state}`}
           title={title}
           aria-label={title}

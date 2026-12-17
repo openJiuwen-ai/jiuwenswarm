@@ -1676,8 +1676,7 @@
       "skillPack": "技能包",
       "toolOptimize": "工具检索优化",
       "designMode": "设计模式",
-      "computerControl": "电脑操控",
-      "tts": "硅基流动语音合成"
+      "computerControl": "电脑操控"
     },
     "taskAsr": {
       "dialogTitle": "配置语音转写模型",
@@ -1849,16 +1848,6 @@
         "title": "语音转写模型",
         "description": "用于通用语音转写的模型名称。",
         "placeholder": "例如：FunAudioLLM/SenseVoiceSmall"
-      },
-      "meeting_vad_start_threshold": {
-        "title": "语音起始置信度",
-        "description": "0-1，默认 0.5。值越低越灵敏。重启麦克风流式输入后生效。",
-        "placeholder": "0.5"
-      },
-      "meeting_vad_start_frames": {
-        "title": "语音起始确认帧数",
-        "description": "1-10，默认 5。帧数越少响应越快。重启麦克风流式输入后生效。",
-        "placeholder": "5"
       },
       "task_asr_enabled": {
         "title": "语音转写",
@@ -2130,26 +2119,6 @@
         "description": "JEV 服务的密钥。",
         "placeholder": "输入 API Key"
       },
-      "tts_api_base": {
-        "title": "语音合成 API 地址",
-        "description": "填写硅基流动的 HTTP(S) 基础地址，或兼容的 /audio/speech 地址。",
-        "placeholder": "https://api.siliconflow.cn/v1"
-      },
-      "tts_api_key": {
-        "title": "语音合成 API 密钥",
-        "description": "已保存的密钥不会显示，输入新密钥可替换。与语音识别密钥独立配置。",
-        "placeholder": "输入 API 密钥"
-      },
-      "tts_model": {
-        "title": "语音合成模型",
-        "description": "用于语音合成的模型。",
-        "placeholder": "FunAudioLLM/CosyVoice2-0.5B"
-      },
-      "tts_voice": {
-        "title": "默认语音合成音色",
-        "description": "用于语音合成的默认音色。",
-        "placeholder": "Anna"
-      },
       "memory_portal_enabled": {
         "description": "是否启用记忆管理页面。",
         "title": "记忆管理",
@@ -2169,15 +2138,6 @@
         "apiBaseInvalid": "请输入有效的 HTTP 或 HTTPS 地址，且不包含登录凭据。",
         "scoreInvalid": "请输入 0 到 1 之间的有限数值。"
       }
-    },
-    "tts": {
-      "testTitle": "测试语音合成",
-      "testDescription": "通过硅基流动的 CosyVoice2 合成“this is working”，并播放返回的音频。",
-      "testButton": "测试 TTS",
-      "testing": "测试中…",
-      "testSuccess": "语音合成服务已响应，音频已开始播放。",
-      "testFailed": "语音合成测试失败：未返回音频。",
-      "playbackFailed": "语音合成服务已响应，但音频播放失败。请检查浏览器音频权限后重试。"
     }
   },
   "trajectory": {
@@ -9391,30 +9351,6 @@
       "actionOutcome": "：{{outcome}}",
       "message": "（{{message}}）",
       "reasonSeparator": "；"
-    }
-  },
-  "voiceStreaming": {
-    "settingsTitle": "麦克风流式输入",
-    "start": "开始语音流式输入",
-    "stop": "停止语音流式输入",
-    "pause": "暂停麦克风并发送当前语句",
-    "resume": "恢复麦克风",
-    "states": {
-      "starting": "正在启动语音输入…",
-      "listening": "正在聆听语音输入",
-      "paused": "麦克风已暂停"
-    },
-    "errors": {
-      "unsupported": "语音流式输入需要支持的浏览器和安全连接。",
-      "microphoneFailed": "无法访问麦克风，请检查浏览器权限。",
-      "microphoneEnded": "麦克风已断开。",
-      "disconnected": "连接已断开，语音输入已停止。",
-      "inputStreamFailed": "连接无法继续处理语音流，请重新开始。",
-      "recordingFailed": "无法采集麦克风音频。",
-      "asrNotConfigured": "请先在设置 → 语音中配置语音转写，再开始流式语音输入。",
-      "transcriptionFailed": "无法转写当前语句。",
-      "deliveryFailed": "无法提交语音转写内容，请查看聊天中的错误信息。",
-      "deliveryBacklog": "等待发送的语音转写过多，请重新开始语音输入。"
     }
   }
 }

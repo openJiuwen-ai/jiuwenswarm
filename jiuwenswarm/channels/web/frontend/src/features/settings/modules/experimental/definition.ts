@@ -11,7 +11,6 @@ import {
 } from './ExperimentalSettings';
 import { A4PSettings } from './A4PSettings';
 import { MusicGenSettings } from '../agent/AgentSettings';
-import { TtsSynthesisCheck, ttsModelOptions, ttsModelUpdates, ttsVoiceOptions } from './TtsSettings';
 
 export const experimentalModule: SettingsModuleDefinition = {
   id: 'experimental',
@@ -19,18 +18,6 @@ export const experimentalModule: SettingsModuleDefinition = {
   icon: settingsNavigationIcons.experimental,
   source: 'config',
   sections: [
-    {
-      id: 'tts',
-      titleKey: 'settingsPanel.experimental.tts',
-      exclusiveEditing: true,
-      items: [
-        { id: 'tts-api-base', component: 'input', key: 'tts_api_base', required: true },
-        { id: 'tts-api-key', component: 'input', key: 'tts_api_key', inputType: 'password', required: true, optimistic: false },
-        { id: 'tts-model', component: 'select', key: 'tts_model', options: ttsModelOptions, buildUpdates: ttsModelUpdates },
-        { id: 'tts-voice', component: 'select', key: 'tts_voice', options: ttsVoiceOptions },
-        { id: 'tts-test', component: 'custom', render: TtsSynthesisCheck },
-      ],
-    },
     {
       id: 'acp-session-sidebar',
       items: [{
@@ -44,14 +31,6 @@ export const experimentalModule: SettingsModuleDefinition = {
       id: 'external-cli-custom-agents',
       titleKey: 'settingsPanel.experimental.externalCliAgents',
       items: [{ id: 'external-cli-custom-agents', component: 'custom', render: ExternalCliCustomAgentsItem }],
-    },
-    {
-      id: 'microphone-streaming',
-      titleKey: 'voiceStreaming.settingsTitle',
-      items: [
-        { id: 'meeting-vad-start-threshold', component: 'input', key: 'meeting_vad_start_threshold' },
-        { id: 'meeting-vad-start-frames', component: 'input', key: 'meeting_vad_start_frames' },
-      ],
     },
     {
       id: 'rsi',

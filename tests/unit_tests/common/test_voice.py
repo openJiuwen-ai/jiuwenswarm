@@ -2,31 +2,13 @@
 
 import asyncio
 import base64
-import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
-import httpx
 import pytest
 
-from jiuwenswarm.common import voice_matching
-from jiuwenswarm.common.config_panel.config_set_handlers import config_get_handler
 from jiuwenswarm.common.voice import input_audio, input_stream
-from jiuwenswarm.common.voice.config import TtsConfig, tts_panel_defaults
-from jiuwenswarm.common.voice.providers import siliconflow
-from jiuwenswarm.common.voice.tts import TtsError, TtsSession
 from jiuwenswarm.extensions.voice.extension import SharedVoiceApplicationPlugin
-from jiuwenswarm.server.control import config_service
-
-
-async def test_tts_key_is_write_only(monkeypatch, tmp_path):
-    monkeypatch.setenv("TTS_API_KEY", "saved-tts-key")
-    monkeypatch.setattr(config_service, "get_env_file", lambda: tmp_path / ".env")
-    channel = SimpleNamespace(send_response=AsyncMock())
-    await config_get_handler(channel, None, "config", {}, None)
-    for panel in (channel.send_response.await_args.kwargs["payload"], config_service.get_panel()):
-        assert "tts_api_key" not in panel
-        assert panel["tts_key_configured"] is True
 
 
 @pytest.fixture
@@ -141,125 +123,3 @@ def test_segmenter_requires_speech_then_silence(monkeypatch):
     assert segmenter.flush() is None
     assert segmenter.feed(speech * 5 + silence * 19) == []
     assert segmenter.feed(silence) == [speech * 5 + silence * 20]
-
-
-@pytest.fixture
-async def siliconflow_session(monkeypatch):
-    settings = tts_panel_defaults({})
-    config = TtsConfig(settings["tts_api_base"], "test-key", settings["tts_model"], settings["tts_voice"])
-    session = None
-
-    def create(respond):
-        nonlocal session
-        client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-        monkeypatch.setattr(siliconflow.httpx, "AsyncClient", lambda **_: client)
-        session = TtsSession(config)
-        return session, client
-
-    yield create
-    if session is not None:
-        await session.aclose()
-
-
-async def test_siliconflow_synthesis_uses_the_cosyvoice2_model(siliconflow_session):
-    def respond(request: httpx.Request) -> httpx.Response:
-        assert request.method == "POST"
-        assert str(request.url) == "https://api.siliconflow.cn/v1/audio/speech"
-        assert request.headers["Authorization"] == "Bearer test-key"
-        assert json.loads(request.content) == {
-            "model": "FunAudioLLM/CosyVoice2-0.5B",
-            "input": "Hello",
-            "voice": "FunAudioLLM/CosyVoice2-0.5B:anna",
-            "response_format": "mp3",
-        }
-        return httpx.Response(200, content=b"test audio")
-
-    session, _ = siliconflow_session(respond)
-    audio = await session.synthesize("Hello", session.config.voice)
-    assert (audio.audio, audio.audio_mime) == (b"test audio", "audio/mpeg")
-
-
-async def test_siliconflow_close_waits_for_synthesis(siliconflow_session):
-    reading, release = asyncio.Event(), asyncio.Event()
-
-    class PausedAudio(httpx.AsyncByteStream):
-        async def __aiter__(self):
-            reading.set()
-            await release.wait()
-            yield b"test audio"
-
-    session, client = siliconflow_session(lambda _: httpx.Response(200, stream=PausedAudio()))
-    voice = session.config.voice
-
-    async with asyncio.timeout(3), asyncio.TaskGroup() as tasks:
-        synthesis = tasks.create_task(session.synthesize("Hello", voice))
-        await reading.wait()
-        closing = tasks.create_task(session.aclose())
-        await asyncio.sleep(0)  # Let the close task run while the audio stream is paused.
-        assert not client.is_closed
-        assert not closing.done()
-        release.set()
-
-    assert synthesis.result().audio == b"test audio"
-    assert client.is_closed
-    with pytest.raises(TtsError) as exc:
-        await session.synthesize("Hello", voice)
-    assert exc.value.code == "SESSION_CLOSED"
-
-
-@pytest.mark.parametrize("timeout_error", [httpx.ReadTimeout, TimeoutError])
-async def test_siliconflow_reports_timeout(siliconflow_session, timeout_error):
-    class TimedOutAudio(httpx.AsyncByteStream):
-        async def __aiter__(self):
-            yield b"partial"
-            raise timeout_error("audio stream timed out")
-
-    session, _ = siliconflow_session(lambda _: httpx.Response(200, stream=TimedOutAudio()))
-    with pytest.raises(TtsError) as exc:
-        await session.synthesize("Hello", session.config.voice)
-    assert exc.value.code == "TIMEOUT"
-
-
-async def test_siliconflow_cancellation_closes_response(siliconflow_session):
-    reading, closed = asyncio.Event(), asyncio.Event()
-
-    class PausedAudio(httpx.AsyncByteStream):
-        async def __aiter__(self):
-            yield b"partial"
-            reading.set()
-            await asyncio.Future()
-
-        async def aclose(self):
-            closed.set()
-
-    session, _ = siliconflow_session(lambda _: httpx.Response(200, stream=PausedAudio()))
-    async with asyncio.timeout(3), asyncio.TaskGroup() as tasks:
-        synthesis = tasks.create_task(session.synthesize("Hello", session.config.voice))
-        await reading.wait()
-        synthesis.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await synthesis
-    assert closed.is_set()
-
-
-async def test_siliconflow_rejects_oversized_audio(monkeypatch, siliconflow_session):
-    class OversizedAudio(httpx.AsyncByteStream):
-        async def __aiter__(self):
-            yield b"1234"
-            yield b"5"
-
-    monkeypatch.setattr(siliconflow, "MAX_AUDIO_BYTES", 4)
-    session, _ = siliconflow_session(lambda _: httpx.Response(200, stream=OversizedAudio()))
-    with pytest.raises(TtsError) as exc:
-        await session.synthesize("Hello", session.config.voice)
-    assert exc.value.code == "AUDIO_TOO_LARGE"
-
-
-@pytest.mark.parametrize(("url", "error"), [
-    ("https://tts.example.test/v1/audio/transcriptions", "ASR endpoint"),
-    ("wss://tts.example.test/realtime", r"valid HTTP\(S\)"),
-])
-def test_tts_rejects_endpoints_for_other_transports(url, error):
-    catalog = voice_matching.load_tts_voice_catalog()
-    with pytest.raises(ValueError, match=error):
-        TtsConfig(url, "key", catalog.default_model, catalog.default_voice).validate()

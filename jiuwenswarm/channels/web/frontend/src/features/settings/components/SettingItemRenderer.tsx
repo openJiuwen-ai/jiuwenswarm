@@ -69,7 +69,7 @@ function InlineSettingInput({
   };
   const save = async () => {
     setError('');
-    await source.save({ [item.key]: draft.trim() }, item.id, { optimistic: item.optimistic });
+    await source.save({ [item.key]: draft.trim() }, item.id);
     setEditing(false);
   };
 
@@ -97,7 +97,7 @@ function InlineSettingInput({
           <Button
             size="sm"
             variant="primary"
-            disabled={disabled || saving || !hasChanges || (item.required === true && !draft.trim())}
+            disabled={disabled || saving || !hasChanges}
             onClick={() => void save().catch((cause) => {
               if (item.errorDisplay === 'inline') setError(cause instanceof Error ? cause.message : t('common.error'));
             })}
@@ -238,8 +238,7 @@ function SimpleSettingItem({
   if (item.component === 'select') {
     if (item.optionsFromSource && !source.optionsFor) throw new Error(`Settings source has no options for ${item.key}`);
     const entries: readonly SettingsSourceOption[] = item.optionsFromSource ? source.optionsFor!(item.key)
-      : (typeof item.options === 'function' ? item.options(source.values) : item.options)
-        .map((option) => ({ ...option, label: option.labelKey ? t(option.labelKey) : option.label ?? '' }));
+      : item.options.map((option) => ({ ...option, label: t(option.labelKey) }));
     const selectedIndex = entries.findIndex((option) => Object.is(option.value, source.values[item.key]));
     const options: SelectOption[] = entries.map((option, index) => ({
       value: String(index),
@@ -260,7 +259,7 @@ function SimpleSettingItem({
         title={entries[selectedIndex]?.label}
         allowReselect={item.allowReselect}
         value={String(selectedIndex)}
-        disabled={controlDisabled || (entries.length === 0 && !item.configure)}
+        disabled={controlDisabled}
         options={options}
         onChange={(index) => {
           if (index === 'configure') {
@@ -268,13 +267,7 @@ function SimpleSettingItem({
             return;
           }
           const option = entries[Number(index)];
-          if (!option || (!item.allowReselect && Object.is(option.value, source.values[item.key]))) return;
-          try {
-            const updates = item.buildUpdates?.(option.value, source.values) ?? { [item.key]: option.value };
-            void source.save(updates, item.id).catch(() => undefined);
-          } catch {
-            toast.open({ content: t('settingsPanel.feedback.saveFailed'), variant: 'error' });
-          }
+          if (option) void source.save({ [item.key]: option.value }, item.id).catch(() => undefined);
         }}
         data-testid="settings-select"
         data-variant={item.id}

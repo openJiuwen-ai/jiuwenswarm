@@ -1,1 +1,1 @@
-"""Shared voice application services."""
+"""Shared microphone input application services."""

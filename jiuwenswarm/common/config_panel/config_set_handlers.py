@@ -45,9 +45,6 @@ from jiuwenswarm.common.team_session_control import (
     flatten_team_session_control_for_config_panel,
 )
 from jiuwenswarm.common.team_goal_config import leader_goal_enabled, resolve_leader_goal_update
-from jiuwenswarm.common.voice.config import (
-    SPEECH_START_ENV, speech_start_settings, tts_panel_defaults, validate_speech_start_setting, validate_tts_update,
-)
 from jiuwenswarm.common.config import (
     DEFAULT_SWARMFLOW_ENABLED,
     DEFAULT_SWARMFLOW_WORKTREE_ENABLED,
@@ -219,13 +216,9 @@ MULTIMODAL_RELOAD_ENV_KEYS = {
     "MUSIC_GEN_PROTOCOL",
 }
 ASR_ENV_KEYS = {
-    *SPEECH_START_ENV.values(),
     "ASR_API_BASE",
     "ASR_API_KEY",
     "ASR_MODEL_NAME",
-}
-TTS_ENV_KEYS = {
-    "TTS_API_BASE", "TTS_API_KEY", "TTS_MODEL_NAME", "TTS_VOICE",
 }
 
 
@@ -250,7 +243,7 @@ class ConfigChangeSet:
             scopes.add("model")
         if MULTIMODAL_RELOAD_ENV_KEYS & set(self.env_updates):
             scopes.add("multimodal")
-        if (ASR_ENV_KEYS | TTS_ENV_KEYS) & set(self.env_updates):
+        if ASR_ENV_KEYS & set(self.env_updates):
             scopes.add("web_ui")
         if SEARCH_RELOAD_ENV_KEYS & set(self.env_updates):
             scopes.add("search")
@@ -318,7 +311,6 @@ ENV_FILE = get_env_file()
 # 配置信息：config.get 返回、config.set 可修改的键（前端 param 名 -> 环境变量名）
 # default 模型 + video/audio/vision 多模型
 CONFIG_SET_ENV_MAP = {
-    **SPEECH_START_ENV,
     # default 模型（主对话）
     "model_provider": "MODEL_PROVIDER",
     "model": "MODEL_NAME",
@@ -406,10 +398,6 @@ CONFIG_SET_ENV_MAP = {
     "asr_api_base": "ASR_API_BASE",
     "asr_api_key": "ASR_API_KEY",
     "asr_model": "ASR_MODEL_NAME",
-    "tts_api_base": "TTS_API_BASE",
-    "tts_api_key": "TTS_API_KEY",
-    "tts_model": "TTS_MODEL_NAME",
-    "tts_voice": "TTS_VOICE",
     # agents
     "skills": "SKILLS",
     "max_iterations": "MAX_ITERATIONS",
@@ -1633,22 +1621,11 @@ def apply_config_payload(
     except ValueError as exc:
         raise ConfigPanelBadRequest(str(exc)) from exc
     params = {key: value for key, value in params.items() if key not in MEMORY_FIELDS}
-    params = dict(params)
-    for key in SPEECH_START_ENV.keys() & params.keys():
-        try:
-            params[key] = validate_speech_start_setting(key, params[key])
-        except ValueError as exc:
-            raise ConfigPanelBadRequest(str(exc)) from exc
     moa_params = {key: value for key, value in params.items() if key in MOA_CONFIG_KEYS}
     if moa_params:
         try:
             # Reject invalid collaboration settings before any .env/YAML mutation.
             build_moa_config_from_frontend(moa_params, get_config_raw(), resolve_value=resolve_env_vars)
-        except ValueError as exc:
-            raise ConfigPanelBadRequest(str(exc)) from exc
-    if any(key.startswith("tts_") for key in params):
-        try:
-            validate_tts_update(params)
         except ValueError as exc:
             raise ConfigPanelBadRequest(str(exc)) from exc
     # Collaboration writes only its switches and interval; Jev credentials use the shared env fields.
@@ -1691,8 +1668,7 @@ def apply_config_payload(
                     f"{param_key} must be a positive integer or a value such as 256K or 1M"
                 )
             val = str(parsed_context_window)
-        is_model_provider = param_key.endswith("_provider")
-        if is_model_provider and val and val not in available_model_providers:
+        if param_key.endswith("_provider") and val and val not in available_model_providers:
             raise ConfigPanelBadRequest(f"Model provider must in: {available_model_providers} ")
         if val is None:
             env_updates[env_key] = ""
@@ -2071,18 +2047,13 @@ async def config_get_handler(
     params: Any,
     session_id: Any,
 ) -> None:
-    """Return current panel settings while keeping the TTS credential write-only."""
+    """返回 CONFIG_SET_ENV_MAP 里所有键对应的环境变量当前值（Web 契约）。"""
     payload = {
         param_key: os.getenv(env_key) or ""
         for param_key, env_key in CONFIG_SET_ENV_MAP.items()
-        if param_key != "tts_api_key"
     }
-    payload.update(tts_panel_defaults())
     payload["app_version"] = get_runtime_version()
     runtime_platform = (os.getenv("JIUWENSWARM_RUNTIME_PLATFORM") or "").strip().lower() or "default"
-    speech_start = speech_start_settings()
-    payload["meeting_vad_start_threshold"] = str(speech_start["startThreshold"])
-    payload["meeting_vad_start_frames"] = str(speech_start["startFrames"])
     payload["runtime_platform"] = runtime_platform
     payload["runtime_os"] = get_runtime_os()
     payload["external_cli_agents_supported"] = "false" if runtime_platform == "harmony" else "true"

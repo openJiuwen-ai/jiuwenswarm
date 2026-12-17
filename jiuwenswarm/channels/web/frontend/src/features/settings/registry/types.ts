@@ -35,7 +35,8 @@ type SettingItemBase = {
 };
 export type SettingSelectOption = {
   value: SettingValue;
-} & ({ labelKey: I18nKey; label?: never } | { label: string; labelKey?: never });
+  labelKey: I18nKey;
+};
 export type SettingSubItems = {
   show: 'always' | 'when-parent-checked';
   disabled: 'never' | 'when-parent-unchecked';
@@ -65,7 +66,7 @@ export type SettingItemDefinition =
   | (SettingItemBase & {
       component: 'select';
       key: string;
-      options: readonly SettingSelectOption[] | ((values: Readonly<Record<string, unknown>>) => readonly SettingSelectOption[]);
+      options: readonly SettingSelectOption[];
       optionsFromSource?: boolean;
       placeholderKey?: I18nKey;
       controlSuffix?: ComponentType;
@@ -74,7 +75,6 @@ export type SettingItemDefinition =
       /** A newer choice may replace an in-flight asynchronous validation. */
       interactiveWhileSaving?: boolean;
       configure?: ComponentType<{ onClose: () => void }>;
-      buildUpdates?: (value: SettingValue, values: Readonly<Record<string, unknown>>) => Record<string, SettingValue>;
     })
   | (SettingItemBase & {
       component: 'input';
@@ -82,8 +82,6 @@ export type SettingItemDefinition =
       errorDisplay?: 'inline';
       inputType?: 'text' | 'password';
       inputMode?: 'text' | 'numeric';
-      required?: boolean;
-      optimistic?: boolean;
     })
   | (SettingItemBase & {
       component: 'custom';
@@ -94,8 +92,6 @@ export interface SettingsSectionDefinition {
   titleKey?: I18nKey;
   descriptionKey?: I18nKey;
   separatedRows?: boolean;
-  /** Keep related editors and asynchronous actions from changing each other's configuration. */
-  exclusiveEditing?: boolean;
   items: readonly SettingItemDefinition[];
 }
 export interface SettingsModuleDefinition {
