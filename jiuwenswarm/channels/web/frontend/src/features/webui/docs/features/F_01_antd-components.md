@@ -198,7 +198,13 @@ PDF 复用旧文件预览的原生 iframe 方式，不设置 sandbox，但只允
 检查只收集前 5 字节，收到足够数据即取消读取，避免服务端忽略 Range 时下载整份文件；切换文件时中止检查。
 后端也检查 PDF 文件头并沿用受管快照签发。文件头检查不保证 PDF 结构完整，最终展示仍取决于浏览器内建查看器。
 
-Input 和 TextArea 共用[输入草稿与事件处理](../../renderer/adapters/webuiInput/useTextInput.ts)，避免两个输入框在重绘、清空或确认候选词时产生不同的结果。
+[Title](../../renderer/adapters/webuiTitle/WebUITitle.tsx) 直接渲染 Typography.Title，标题层级由插件选择，字号和间距沿用主题。
+Text 的职责保持不变。
+
+Input、Input.Password 和 TextArea 共用[输入草稿与事件处理](../../renderer/adapters/webuiInput/useTextInput.ts)。
+[Input](../../../../../../../../resources/extensions_v2/webui/components/input.json) 和 [Input.Password](../../../../../../../../resources/extensions_v2/webui/components/input-password.json) 各自完整声明属性、默认值、子节点许可和事件。
+Web Client 与 AgentServer 读取对应的组件定义，修改其中一个组件的白名单不会改变另一个组件的可用属性。普通 Input 的 `autoComplete` 仍仅供页内插件和 Gateway 使用。
+密码框使用 Ant Design 自带的显隐图标和状态，表单只管理字段值。插件通过 `autoFocus` 指定希望首次聚焦的输入框，宿主无需查找 DOM 或在更新时移动焦点。
 [TextArea 适配器](../../renderer/adapters/webuiTextArea/WebUITextArea.tsx) 将行数和自动高度交给 Ant Design，浏览器负责换行、粘贴和选区。
 Web Client 和 AgentServer 从同一份 [TextArea 定义](../../../../../../../../resources/extensions_v2/webui/components/textarea.json) 读取属性和事件规则。
 
@@ -209,7 +215,7 @@ Ant Design 6.7.1 的多行输入框在组合输入结束时依次调用 `onChang
 Ant Design 的只读输入框仍能接收焦点和回车。页内插件与 AgentServer 插件可独立绑定 `ui.press_enter`，
 由插件决定如何使用当前值。只读状态继续阻止编辑和 `ui.change`，回车不会更改输入内容。
 
-插件可能收紧输入上限，已有文本仍需完整显示，以便用户逐步删减。Input 和 TextArea 将 `maxLength` 原样传给 Ant Design。
+插件可能收紧输入上限，已有文本仍需完整显示，以便用户逐步删减。Input、Input.Password 和 TextArea 将 `maxLength` 原样传给 Ant Design。
 前端和 AgentServer 在文本仍超过新上限时继续传递当前值，插件在保存时决定是否接受。
 
 独立输入框在本地保留编辑值。插件需要在组件重建后恢复草稿时，使用 `value` 回填内容。
@@ -220,6 +226,7 @@ Switch 使用 Ant Design Switch 管理本地开关状态，按 checked、default
 disabled、loading 或断连时禁用；rebuild 槽位的合法 replace 重新初始化状态，不因初始化或更新主动派发 change。
 可独立绑定 `ui.click` 接收切换后的 `{checked}`；同时绑定 change 和 click 时，一次点击依次派发两个事件。
 
+Select 将 `popupMatchSelectWidth` 原样交给 Ant Design，保留其宽度计算和虚拟滚动规则。
 Select 使用 Ant Design Select 管理本地选择值，value 优先于 defaultValue；合法 replace 重新初始化选择。
 选择选项为已绑定的 `ui.select` 发送单个选项值 `{value}`，多选模式也按本次选择的选项发送。
 搜索按 label 过滤，为已绑定的 `ui.search` 发送 `{searchValue}`；清空为已绑定的 `ui.clear` 发送 `{}`。
@@ -342,6 +349,15 @@ AgentServer 按同一份规则校验节点和定位事件来源。正文和底�
 入口页中的弹窗需要提供可点击的退出方式。交互边界见 [S_01](../specs/S_01_components.md)。
 
 ## 验证入口
+
+### 标题、密码框与下拉宽度
+
+React 18.3.1 和 Ant Design 6.7.1 下，组件、契约、事件及渲染测试共 1,075 项通过，AgentServer WebUI 测试 943 项通过。
+浏览器验证使用 Chrome 159、WebUIHost、当前组件目录和模拟传输。中英文标题可切换，首次挂载输入框获得焦点，
+密码显隐不发送编辑事件，按回车仅提交一次表单。选择框宽度为 180px 时，默认及显式 true 的下拉框均为 180px，
+false 时长选项可撑宽下拉框，指定 340 时下拉框为 340px。
+使用插件指南中的登录表单示例，进程内 WebUIRuntime 下发渲染树，Chrome 中的 Web Client 适配器构造提交请求，经测试通道送至 WebUIDispatchAdapter。
+正常提交仅触发一次处理器，密码字段被改成布尔值时请求被拒绝。未覆盖真实 Gateway 连接或桌面安装包。
 
 ### 表单校验和操作分发
 

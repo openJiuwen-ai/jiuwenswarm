@@ -76,6 +76,11 @@ def _load_component_rule(filename: str) -> dict[str, Any]:
 
 
 _BOX = _load_component_rule("box.json")
+_TITLE = _load_component_rule("title.json")
+_INPUT = _load_component_rule("input.json")
+# Only page and Gateway plugins support autoComplete on plain Input (S_17 section 4.4).
+_INPUT["props"].pop("autoComplete")
+_PASSWORD = _load_component_rule("input-password.json")
 _TEXT_AREA = _load_component_rule("textarea.json")
 _CHECKBOX = _load_component_rule("checkbox.json")
 _MODAL = _load_component_rule("modal.json")
@@ -88,6 +93,7 @@ FIELD_BINDINGS = _load_definition("form-fields.json")
 # The same rule vocabulary as catalog/types.ts, without UI adapters or callbacks.
 COMPONENT_RULES: dict[str, dict[str, Any]] = {
     _BOX["name"]: _BOX,
+    _TITLE["name"]: _TITLE,
     _FORM["name"]: _FORM,
     _FORM_ITEM["name"]: _FORM_ITEM,
     "Text": {"props": {
@@ -106,16 +112,8 @@ COMPONENT_RULES: dict[str, dict[str, Any]] = {
         "loading": union(BOOL, obj({"delay": NUMBER})), "href": TEXT, "target": token("_self", "_blank"),
         "icon": token(*WEBUI_ICON_NAMES), "iconPlacement": token("start", "end"), "aria-label": LOCALIZED_TEXT,
     }, "events": _FORM_BUTTON["events"]},
-    "Input": {"props": {
-        **INPUT_PROPS,
-        "ariaLabel": LOCALIZED_TEXT, "value": TEXT, "defaultValue": TEXT,
-        "placeholder": TEXT, "maxLength": INTEGER,
-        "allowClear": BOOL, "showCount": BOOL, "type": token("text", "email", "tel", "url", "password"),
-        "readOnly": BOOL,
-    }, "events": {
-        "ui.click": VALUE_TEXT, "ui.change": obj({"value": TEXT, "isComposing": BOOL}, "value", "isComposing"),
-        "ui.press_enter": VALUE_TEXT,
-    }},
+    _INPUT["name"]: _INPUT,
+    _PASSWORD["name"]: _PASSWORD,
     _TEXT_AREA["name"]: _TEXT_AREA,
     _CHECKBOX["name"]: _CHECKBOX,
     _MODAL["name"]: _MODAL,
@@ -136,6 +134,7 @@ COMPONENT_RULES: dict[str, dict[str, Any]] = {
         "defaultValue": union(OPTION_VALUE, NIL, array(OPTION_VALUE)), "placeholder": TEXT, "allowClear": BOOL,
         "mode": token("multiple", "tags"), "maxCount": {"kind": "number", "integer": True, "min": 1},
         "maxTagCount": union(INTEGER, token("responsive")), "showSearch": BOOL,
+        "popupMatchSelectWidth": union(BOOL, NUMBER),
     }, "required": ("options",), "events": {
         "ui.change": obj({"value": union(OPTION_VALUE, NIL, array(OPTION_VALUE))}, "value"),
         "ui.select": obj({"value": OPTION_VALUE}, "value"),
@@ -698,7 +697,7 @@ def validate_event_data(component: str, event: str, data: Mapping[str, Any], pro
         return False
     if component == "Button":
         return submits_form(props) or not data
-    if component in ("Input", "TextArea"):
+    if component in ("Input", "Input.Password", "TextArea"):
         return not (props.get("readOnly") and event == "ui.change")
     if component == "Slider":
         return slider_value_allowed(props, data["value"])

@@ -1285,6 +1285,18 @@ const selectTree = (props = {}, bindings = selectEvents) => ({
   component: 'Select', props: { options: selectOptions, showSearch: true, allowClear: true, ...props }, events: bindings,
 });
 
+test('Select passes a numeric popup width to the dropdown without resizing the control', async () => {
+  const app = await setup(selectTree({ popupMatchSelectWidth: 320 }));
+  try {
+    const control = app.container.querySelector('[data-testid="webui-select"]');
+    await changeInput(control.querySelector('input'), 'Shanghai');
+    assert.equal(document.querySelector('.ant-select-dropdown').style.width, '320px');
+    assert.equal(control.style.width, '180px');
+  } finally {
+    await app.close();
+  }
+});
+
 test('Select handles search, selection and clearing through the existing event bindings', async () => {
   const app = await setup(selectTree({ defaultValue: 'a', ariaLabel: 'City' }));
   try {
@@ -2158,6 +2170,82 @@ test('Switch change respects replacement, unbound edits, disabled, loading and d
   } finally { await app.close(); }
 });
 
+test('Title uses native heading levels and localizes its value', async () => {
+  const value = { zh: '账号', en: 'Account' };
+  const app = await setup({ component: 'Title', props: { value } });
+  const language = i18n.language;
+  try {
+    await act(async () => i18n.changeLanguage('zh'));
+    assert.equal(app.container.querySelector('h1').textContent, value.zh);
+    await act(async () => i18n.changeLanguage('en'));
+    assert.equal(app.container.querySelector('h1').textContent, value.en);
+    await app.replace({ component: 'Title', props: { value, level: 5 } });
+    assert.equal(app.container.querySelector('h5').textContent, value.en);
+  } finally {
+    await app.close();
+    await i18n.changeLanguage(language);
+  }
+});
+
+test('Input autoFocus only requests focus on mount and keeps the plain password input', async () => {
+  const tree = (autoFocus) => rightPanelTree({ component: 'Input', props: { autoFocus, type: 'password' } });
+  const app = await setup(tree(true), rightPanelTarget);
+  try {
+    const field = app.container.querySelector('input');
+    assert.equal(document.activeElement, field);
+    assert.equal(field.type, 'password');
+    assert.equal(app.container.querySelector('.ant-input-password-icon'), null);
+    await act(async () => field.blur());
+    await app.replace(tree(false));
+    await app.replace(tree(true), 3);
+    assert.equal(app.container.querySelector('input'), field);
+    assert.notEqual(document.activeElement, field);
+  } finally {
+    await app.close();
+  }
+});
+
+test('Input.Password toggles locally and submits only the bound value through Form', async () => {
+  const app = await setup({
+    component: 'Form',
+    children: [
+      {
+        component: 'Form.Item',
+        props: { name: 'secret', initialValue: 'initial' },
+        children: [{ component: 'Input.Password', props: { autoFocus: true, autoComplete: 'current-password' } }],
+      },
+      { component: 'Button', props: { htmlType: 'submit', value: 'Submit' }, events },
+      { component: 'Button', props: { htmlType: 'reset', value: 'Reset' } },
+    ],
+  });
+  const field = () => app.container.querySelector('input');
+  const toggle = () => app.container.querySelector('.ant-input-password-icon');
+  try {
+    assert.equal(document.activeElement, field());
+    assert.equal(field().type, 'password');
+    assert.equal(field().autocomplete, 'current-password');
+    assert.equal(field().value, 'initial');
+    await changeInput(field(), 'draft');
+    await click(toggle());
+    assert.equal(field().type, 'text');
+    assert.equal(field().value, 'draft');
+    assert.deepEqual(app.business(), []);
+    await click(app.container.querySelector('button[type="submit"]'));
+    assert.deepEqual(
+      app.business().map(({ payload }) => payload.data),
+      [{ secret: 'draft' }],
+    );
+    await click(app.container.querySelector('button[type="reset"]'));
+    assert.equal(field().value, 'initial');
+    assert.equal(field().type, 'password');
+    await app.replace({ component: 'Input.Password', props: { visibilityToggle: false } });
+    assert.equal(toggle(), null);
+    assert.equal(field().type, 'password');
+  } finally {
+    await app.close();
+  }
+});
+
 const inputTree = (props = {}, bindings = inputEvents) => ({ component: 'Input', props, events: bindings });
 const inputClickEvents = { 'ui.click': { id: 'inspect', args: { field: 'city' } } };
 
@@ -2348,6 +2436,7 @@ test('Input ignores Enter during composition and keyCode 229, then submits after
 
 for (const [component, selector, value] of [
   ['Input', 'input', 'Read only'],
+  ['Input.Password', 'input', 'Read only'],
   ['TextArea', 'textarea', 'one\ntwo'],
 ]) {
   test(`${component} preserves existing text when the plugin lowers maxLength`, async () => {

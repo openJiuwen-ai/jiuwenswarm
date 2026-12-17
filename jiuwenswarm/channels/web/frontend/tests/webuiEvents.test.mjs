@@ -116,7 +116,7 @@ test('in-flight receipt becomes stale after replacement, without claiming side e
   } finally { app.dispose(); }
 });
 
-for (const component of ['Input', 'TextArea']) {
+for (const component of ['Input', 'Input.Password', 'TextArea']) {
   test(`${component} distinguishes disabled controls from read-only fields`, async () => {
     const app = setup();
     const bind = (props, revision) => {

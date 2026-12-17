@@ -1,4 +1,21 @@
 [
+  { "component": "Input.Password", "props": {}, "event": "ui.click", "data": { "value": "" }, "allowed": true },
+  {
+    "component": "Input.Password",
+    "props": {},
+    "event": "ui.change",
+    "data": { "value": "x", "isComposing": true },
+    "allowed": true
+  },
+  { "component": "Input.Password", "props": {}, "event": "ui.change", "data": { "value": "x" }, "allowed": false },
+  {
+    "component": "Input.Password",
+    "props": { "readOnly": true },
+    "event": "ui.change",
+    "data": { "value": "x", "isComposing": false },
+    "allowed": false
+  },
+  { "component": "Input.Password", "props": {}, "event": "ui.press_enter", "data": { "value": "x" }, "allowed": true },
   { "component": "Popover", "props": {}, "event": "ui.change", "data": { "open": true }, "allowed": true },
   { "component": "Popover", "props": {}, "event": "ui.change", "data": { "open": false }, "allowed": true },
   { "component": "Popover", "props": {}, "event": "ui.change", "data": {}, "allowed": false },

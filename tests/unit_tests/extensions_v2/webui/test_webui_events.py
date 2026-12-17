@@ -485,9 +485,15 @@ async def test_valid_handler_can_replace_and_reply_and_old_revision_is_rejected(
     assert (await runtime.dispatch(_action(revision=2))).status == "inactive"
 
 
+def test_agent_server_accepts_auto_complete_on_password_but_not_plain_input() -> None:
+    assert validate_root(RenderNode("Input.Password", {"autoComplete": "current-password"})).ok
+    assert not validate_root(RenderNode("Input", {"autoComplete": "off"})).ok
+
+
 def test_component_event_catalog_excludes_deferred_features():
-    assert len(COMPONENT_RULES) == 27
-    assert {"Avatar", "FileTree", "FilePreview", "Dropdown", "Popover", "TextArea"} <= COMPONENT_RULES.keys()
+    assert len(COMPONENT_RULES) == 29
+    assert {"Avatar", "FileTree", "FilePreview", "Dropdown", "Popover", "TextArea",
+            "Title", "Input.Password"} <= COMPONENT_RULES.keys()
     assert {"Form", "Form.Item"} <= COMPONENT_RULES.keys()
     assert {name for rule in COMPONENT_RULES.values() for name in rule.get("events", {})} <= UPSTREAM_EVENTS
 

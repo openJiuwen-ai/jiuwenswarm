@@ -3,7 +3,7 @@
 The [S_17 authoritative props specification](../docs/specs/S_17_webui-component-props.md) defines all component fields, defaults, nested structures, events and affected features.
 Plugin declarations, backend validation and frontend rendering must follow it. Update that specification first, then synchronize the three implementations and their callers. This guide provides usage examples rather than a separate property reference.
 
-Button and Text use the string prop `value` for text and reject `props.children`. Their adapters render `value` as React content. Node-level `children` remains reserved for components that allow nested nodes.
+Button, Text and Title accept a string or a localized object in `value` and reject `props.children`. Their adapters render `value` as React content. Node-level `children` remains reserved for components that allow nested nodes.
 
 Plugins publish trees through `ops.ui.render` and bind business actions with node events:
 
@@ -34,6 +34,21 @@ Handlers read editable values from `event.event_input.payload["data"]`. The args
 Input changes carry `{value, isComposing}`, Switch events carry `{checked}`, and Slider changes carry `{value}`.
 The initial `ui.ready` normally has an empty payload and requires no existing instance; `application.entry` uses `{"reason": "first_visit"}`.
 
+Page and AgentServer plugins can use `Title` for headings and `Input.Password` for password visibility. This example sends form values only on submission.
+
+```python
+RenderNode("Form", children=(
+    RenderNode("Title", {"value": {"zh": "登录", "en": "Sign in"}, "level": 2}),
+    RenderNode("Form.Item", {"name": "account"}, (RenderNode("Input", {"autoFocus": True}),)),
+    RenderNode("Form.Item", {"name": "secret"}, (RenderNode("Input.Password", {"visibilityToggle": True}),)),
+    RenderNode("Button", {"value": {"zh": "登录", "en": "Sign in"}, "htmlType": "submit"},
+               events={"ui.click": {"id": "sign-in"}}),
+))
+```
+
+Masking only affects the display. If the plugin only needs the password at submission, avoid subscribing to field events or form changes.
+To keep the password masked, set `visibilityToggle=False` from the first render. If the user has revealed the password and the field stays mounted, hiding the toggle leaves the password visible.
+
 Declare a text input as follows:
 
 ```python
@@ -54,13 +69,13 @@ synchronize the field on redraw. A rejected frame preserves the current input. D
 
 The `ui.press_enter` handler receives `{value}` with the current draft when Enter is pressed, including an empty string.
 Bind it independently of change; an input can declare Enter alone. Enter used to confirm composition does not submit.
-Page and AgentServer plugins can bind `ui.press_enter` on read-only Input and TextArea fields to receive the current value.
+Page and AgentServer plugins can bind `ui.press_enter` on read-only Input, Input.Password and TextArea fields to receive the current value.
 Unbound, disabled or disconnected fields send no Enter event. Each event is sent without waiting for prior receipts.
 
 Bind `"ui.click": {"id": "city.inspect"}` to receive input clicks with the current draft as `{value}`.
 Read-only inputs allow clicks. Disabled or disconnected inputs do not send them; unbound clicks keep the default input behavior.
 
-Page and AgentServer plugins can set `maxLength` on Input and TextArea. Lowering the limit to 500 preserves an existing
+Page and AgentServer plugins can set `maxLength` on Input, Input.Password and TextArea. Lowering the limit to 500 preserves an existing
 600-character value. Users can shorten it gradually. The plugin receives the full text on each change and decides
 whether to check the length when saving. Protocol byte limits still apply.
 
@@ -190,7 +205,7 @@ without a change binding, the switch can still update its local state.
 Bind `"ui.click": {"id": "enabled.inspect"}` independently to receive the new `{checked}` state after a click.
 When both events are bound, a click sends change followed by click. Bind change alone to handle state changes only.
 
-A select can bind selection, search and clear actions together:
+A Select can bind selection, search and clear actions together. For long options, set `popupMatchSelectWidth` to a pixel width or use `False` to let the popup expand to fit its content and disable virtual scrolling.
 
 ```python
 RenderNode(

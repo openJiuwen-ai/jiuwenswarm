@@ -12,8 +12,8 @@
 Ant Design 文档、示例插件、前后端规则表和已经安装的插件副本都不能独立定义另一套属性。
 后端负责最终拒绝非法输入，但“后端负责校验”不代表后端可以脱离本文件修改契约。
 
-前端可用组件见[组件目录](../../../channels/web/frontend/src/features/webui/catalog/componentCatalog.ts)。页内插件和 AgentServer 共用 Box、Form、Form.Item 与表单按钮的声明规则，并支持 Popover 和 TextArea。
-Gateway 使用独立校验器。Gateway 插件支持 Box 的既有顶层布局属性，不支持 `Box.props.style`、Popover 或 TextArea。
+前端可用组件见[组件目录](../../../channels/web/frontend/src/features/webui/catalog/componentCatalog.ts)。页内插件和 AgentServer 共用 Box、Form、Form.Item 与表单按钮的声明规则，并支持 Popover、TextArea、Title、Input 和 Input.Password。
+Gateway 使用独立校验器。Gateway 插件支持 Box 的既有顶层布局属性，不支持 `Box.props.style`、Popover、TextArea、Title、Input.Password、Input.autoFocus 或 Select.popupMatchSelectWidth。
 Gateway 支持 Form / Form.Item、MediaSurface、FileImport、Button.form、Input.autoComplete、Image.fit、Dropdown 富菜单及 ApplicationSurface，暂不支持独立 Icon 节点和 Dropdown.icon。
 
 Gateway 与 AgentServer 共同支持的属性使用相同名称和语义；宿主支持范围不同不代表可以恢复旧版 Button、Text 或 Avatar 属性。
@@ -254,6 +254,15 @@ AgentServer 校验插件提供的字段，浏览器在渲染前补入缺省值�
 省略 value 显示空文案，字号显示回退 medium；不接受任何 children 或事件。宿主 appearance.style 在适配器中最后覆盖排版样式。
 天气等业务状态通过普通 Text.value 的本地化符号与文案、Text.type 的语义色表达；状态分级由插件负责，不新增专用组件或属性。
 
+#### 4.2.1 Title
+
+独立标题使用 Ant Design `Typography.Title`。两项属性均可省略，不接受子节点或事件。普通 Text 的排版规则保持不变。
+
+| 属性 | 类型 | 语义 |
+| --- | --- | --- |
+| `value` | LocalizedText | 标题文案，省略时为空 |
+| `level` | 1 至 5 的整数 | 对应 h1 至 h5，Ant Design 默认为 1，字号由主题决定 |
+
 ### 4.3 Button
 
 | 属性 | 类型 | 必填 | 默认值 | 含义 |
@@ -305,9 +314,10 @@ AgentServer 校验插件提供的字段，浏览器在渲染前补入缺省值�
 | `showCount` | boolean | 否 | — | 显示字符计数 |
 | `type` | `text` / `email` / `tel` / `url` / `password` | 否 | `"text"` | 输入类型 |
 | `readOnly` | boolean | 否 | — | 禁止编辑，点击与回车规则见第 5 章 |
-| `autoComplete` | string | 否 | — | Gateway 原生自动填充提示；浏览器可以忽略 off |
+| `autoComplete` | string | 否 | — | 页内插件和 Gateway 的原生自动填充提示，浏览器可以忽略 off |
+| `autoFocus` | boolean | 否 | — | 挂载时由 React 处理自动聚焦，更新属性不会重新请求焦点 |
 
-页内插件和 AgentServer 插件可为 Input 和 TextArea 指定 `maxLength`。前端将通过类型校验的值原样交给 Ant Design。
+页内插件和 AgentServer 插件可为 Input、Input.Password 和 TextArea 指定 `maxLength`。前端将通过类型校验的值原样交给 Ant Design。
 宿主不按此值拒绝或截断 `value`、`defaultValue` 或事件中的 `data.value`。保存时的业务校验由插件负责。
 第 2.2 节的文本字节数和整帧大小限制独立生效。Gateway 的独立校验器仍按 `maxLength` 校验 Input 初值和事件值。
 
@@ -316,6 +326,15 @@ AgentServer 校验插件提供的字段，浏览器在渲染前补入缺省值�
 在保留组件树的槽位中，同一位置的独立 Input 在 `ariaLabel`、`type`、生效的 `defaultValue` 或事件绑定变更时重新初始化。未提供 `value` 时，仅更新 `placeholder` 等展示属性会保留草稿。绑定参数的对象字段顺序不影响判断。由 Form.Item 管理的 Input 使用表单本身的草稿规则。
 
 独立 Input 在输入法组合期间保留正在编辑的文本。组合期间收到的 `value` 不覆盖草稿，组合结束后收到的新帧会应用显式 `value`。同一 `value` 在新帧中重复下发时也会同步到输入框。
+
+#### 4.4.1 Input.Password
+
+[密码输入框](../../../resources/extensions_v2/webui/components/input-password.json) 独立声明属性和事件，支持 Form.Item 绑定。
+输入值、草稿和事件行为与 Input 一致。页内插件与 AgentServer 均可指定 `autoComplete`。不接受 `type`，显隐状态由 Ant Design `Input.Password` 管理。
+`visibilityToggle` 是可选布尔值，默认 `true`，设为 `false` 时隐藏切换按钮。仅使用原生图标，不接受受控显隐对象、回调或自定义图标。
+普通 `Input` 的 `type="password"` 仍只提供掩码输入。
+
+切换显隐不会修改字段值。密码掩码仅影响显示，绑定的输入事件和表单事件仍按第 5 章传送字段值。
 
 ### 4.5 Switch
 
@@ -352,6 +371,7 @@ checked 优先于 defaultChecked。支持 ui.click、ui.change，初始化不派
 | `maxCount` | integer（>= 1） | 否 | — | 多选或 tags 的最大选择数 |
 | `maxTagCount` | integer（>= 0） / `responsive` | 否 | — | 显示标签数量或自适应标签数量 |
 | `showSearch` | boolean | 否 | — | 允许搜索 |
+| `popupMatchSelectWidth` | boolean 或 number | 否 | — | 默认匹配选择框宽度。false 允许下拉框更宽并关闭虚拟滚动，数值指定下拉框宽度，最小宽度仍为选择框宽度 |
 
 options 的 value 非空、唯一且同类型；tags 仅接受字符串，允许创建非空新值。单选 value / defaultValue 为标量或 null，多选 / tags 必须为无重复数组，且不超过 maxCount。未提供 showSearch 时，准备阶段按是否声明 mode 决定。支持 ui.select、ui.change、ui.search、ui.clear，门禁见第 5 章。
 
@@ -875,9 +895,9 @@ TextArea 可作为表单字段。独立 TextArea 通过 `ui.change` 上报全文
 | --- | --- | --- | --- |
 | Button | ui.click | 普通和重置按钮为 {}；提交按钮直接携带已注册字段的键值对象 | 见第 4.3 节，字段必须属于关联表单且类型匹配 |
 | Form | ui.values_change | {changedValues, allValues} | 用户编辑后派发。变化字段非空且与当前字段值一致。初始化、重置不会派发 |
-| Input、TextArea | ui.click | value: string（必填） | 当前编辑值；readOnly 仍允许 click |
-| Input、TextArea | ui.change | value: string、isComposing: boolean（均必填） | 只读时禁止修改，组合输入期间 isComposing 为 true |
-| Input、TextArea | ui.press_enter | value: string（必填） | 页内插件与 AgentServer 的只读输入框仍可绑定回车。禁用、断连及输入法组合期间不派发。Gateway 独立校验器仍拒绝只读 Input 的回车事件 |
+| Input、Input.Password、TextArea | ui.click | value: string（必填） | 当前编辑值；readOnly 仍允许 click |
+| Input、Input.Password、TextArea | ui.change | value: string、isComposing: boolean（均必填） | 只读时禁止修改，组合输入期间 isComposing 为 true |
+| Input、Input.Password、TextArea | ui.press_enter | value: string（必填） | 页内插件与 AgentServer 的只读输入框仍可绑定回车。禁用、断连及输入法组合期间不派发。Gateway 独立校验器仍拒绝只读 Input 的回车事件 |
 | Popover | ui.change | open: boolean（必填） | 原生 onOpenChange 请求打开或关闭，且已绑定 |
 | Modal | ui.ok | {} | 点击默认确定按钮且已绑定 |
 | Modal | ui.cancel | {} | 取消按钮、右上角关闭按钮、遮罩或 Esc 触发原生 onCancel，且已绑定 |
@@ -944,9 +964,10 @@ TextArea 可作为表单字段。独立 TextArea 通过 `ui.change` 上报全文
 | --- | --- | --- | --- |
 | Box | [共享规则](../../../resources/extensions_v2/webui/components/box.json)、[box.ts](../../../channels/web/frontend/src/features/webui/catalog/components/box.ts) | webuiBox：行列布局、尺寸、溢出与宿主覆盖 | 工作台组合视图、Token Weather、用户菜单布局 |
 | Text | basic.ts | webuiText：文案、语义色与排版 | 工作台文字、Token Weather、Tabs / Divider 内容 |
+| Title | [共享规则](../../../resources/extensions_v2/webui/components/title.json) | webuiTitle：本地化标题与标题层级 | 页内插件、AgentServer |
 | Button | basic.ts | webuiButton：标签、图标、链接、loading、点击 | 侧栏入口、任务入口、聊天头部、轮次用量与操作、登录 / 登出视图 |
 | Form、Form.Item | [表单](../../../resources/extensions_v2/webui/components/form.json)、[字段](../../../resources/extensions_v2/webui/components/form-item.json)、[按钮](../../../resources/extensions_v2/webui/components/form-button.json) | webuiForm、webuiButton：编辑、重置、校验与提交 | 页内插件、AgentServer，Gateway 仅支持既有登录子集 |
-| Input | input.ts | webuiInput：编辑、输入法组合、Enter | 插件输入与参数编辑 |
+| Input、Input.Password | [Input](../../../resources/extensions_v2/webui/components/input.json)、[Input.Password](../../../resources/extensions_v2/webui/components/input-password.json)、input.ts | webuiInput：编辑、输入法组合、Enter、自动聚焦与密码显隐 | 插件输入与参数编辑 |
 | TextArea | [共享规则](../../../resources/extensions_v2/webui/components/textarea.json)、[input.ts](../../../channels/web/frontend/src/features/webui/catalog/components/input.ts) | webuiTextArea：多行编辑、换行与自适应高度 | 页内插件、AgentServer |
 | Popover | [共享规则](../../../resources/extensions_v2/webui/components/popover.json) | webuiPopover：触发区、正文和开关请求 | 页内插件、AgentServer |
 | Modal | [共享规则](../../../resources/extensions_v2/webui/components/modal.json) | webuiModal：标题、正文、显隐和确定、取消事件 | 页内插件、AgentServer |

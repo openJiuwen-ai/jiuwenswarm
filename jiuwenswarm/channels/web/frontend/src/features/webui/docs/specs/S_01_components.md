@@ -23,6 +23,8 @@
   style 只接受 backgroundColor、color（3/4/6/8 位 CSS 十六进制颜色）和 fontSize（1–4096 的数值像素）；gap 接受 0–4096。
   图像优先、加载失败后的 children 显示及文本缩放由 AntD 处理；允许空头像，不再接受 name。
   首字母、配色、字色和字号由插件声明，宿主不推导账号展示。显式 src 仍须为合法的非空资源地址。
+- Title 使用原生标题层级，显示本地化的 `value`。Text 保持普通文本语义。
+- Input 和 Input.Password 在挂载时将 `autoFocus` 交给 React。密码显隐由 Ant Design 在当前组件内管理，切换显隐不触发字段编辑或表单提交。
 - Input.autoComplete 为可选字符串，直接传给 AntD Input 的原生自动填充属性；插件可声明 off，但浏览器密码管理器可以忽略此偏好，宿主不承诺禁止保存密码弹窗。
 - Form 可匿名、可空，禁止嵌套。若提供标识，同一实例内按 `id ?? name` 唯一关联。无名 Form.Item 仅负责布局，可包含多个节点。
   具名 Form.Item 必须位于 Form 内，同一表单中的字段名按单段字面值解释且不得重复，每项直接绑定一个[支持的控件](../../../../../../../../resources/extensions_v2/webui/components/form-fields.json)。
@@ -59,6 +61,8 @@ The host owns slot placement, baseline spacing, theme and lifecycle. Plugins dec
 
 Avatar passes props.children text, alt, gap, size, shape and controlled style directly to AntD, using src for images. AntD owns image priority, children rendering after image failure and text scaling. Empty avatars are allowed; name is rejected. Style accepts only backgroundColor/color in 3-, 4-, 6- or 8-digit CSS hexadecimal notation, and numeric fontSize from 1 to 4096 pixels; gap is numeric from 0 to 4096. Plugins provide initials, colors and typography. An explicit src must be a valid, nonempty resource address.
 
+Title renders a localized heading. Input and Input.Password pass autoFocus to React on mount. Toggling password visibility leaves the field value unchanged.
+
 Input.autoComplete is an optional string passed directly to AntD Input. Plugins may declare off; browser password managers can override this preference, so it does not guarantee suppression of browser credential prompts.
 
 Dropdown menu entries support native AntD disabled and type=item properties; dividers use type=divider with an optional key. Explicit keys must be unique. Disabled entries and dividers cannot dispatch actions. A label is a nonempty string or an array of display nodes (Box, Text, Avatar, Image, Tag), using the same validation and tree limits as the trigger; interactive content and image previews are prohibited. Plugins can compose an avatar and regular theme-colored Text. Optional autoFocus follows AntD's false default and preserves native keyboard behavior. Optional destroyOnHidden maps directly to AntD; true destroys the menu on close so reopening does not retain its previous focus highlight. Optional styles.root.width passes a 0–4096 pixel number directly to AntD; plugins choose the actual width, such as 200.
@@ -71,7 +75,7 @@ Box supports bounded dimensions, spacing, backgrounds and responsive visibility.
 
 ## 接口与不变量
 
-槽位重渲染策略影响 replace 语义：`application.menu.main`、`task.function.main` 与 `conversation.panel.right` 使用 `keep-mounted`，实例存活期内新帧保留仍然匹配的组件；其余槽位默认整树重建。下文“合法 replace 重新初始化/重置”的通用规则适用于 rebuild 槽位。`keep-mounted` 中的独立 Input 和 TextArea 按 [S_17](../../../../../../../../extensions_v2/docs/specs/S_17_webui-component-props.md#44-input) 判断字段是否变化。需要由服务端决定跨帧值时，使用受控属性并处理对应事件。
+槽位重渲染策略影响 replace 语义：`application.menu.main`、`task.function.main` 与 `conversation.panel.right` 使用 `keep-mounted`，实例存活期内新帧保留仍然匹配的组件；其余槽位默认整树重建。下文“合法 replace 重新初始化/重置”的通用规则适用于 rebuild 槽位。`keep-mounted` 中的独立 Input、Input.Password 和 TextArea 按 [S_17](../../../../../../../../extensions_v2/docs/specs/S_17_webui-component-props.md#44-input) 判断字段是否变化。需要由服务端决定跨帧值时，使用受控属性并处理对应事件。
 
 - C-01：`createCatalog` 拒绝重复组件、重复槽位、未声明的默认属性和白名单之外的组件事件。
 - C-02：组件事件白名单为 ui.click、ui.change、ui.values_change、ui.press_enter、ui.search、ui.clear、ui.select、ui.ok、ui.cancel。
@@ -104,7 +108,7 @@ Box supports bounded dimensions, spacing, backgrounds and responsive visibility.
 - C-13：交互绑定同时关联挂载句柄、实例、localFrameId 与节点。只有当前代次已确认显示、
   渲染成功且连接有效时才能发送。禁用或加载中的控件不能发送交互。禁用表单中显式启用的字段仍可触发表单变化。
   内容停用期间普通按钮保留原有外观，统一渲染器释放其事件绑定。关联表单的提交和重置按钮同时停用，避免触发表单操作。
-  Input 和 TextArea 的 ui.click 携带当前编辑值 `{value}`；只读时允许 ui.click，禁止 ui.change。
+  Input、Input.Password 和 TextArea 的 ui.click 携带当前编辑值 `{value}`；只读时允许 ui.click，禁止 ui.change。
 - C-14：replace、clear、断连、渲染失败或所属消费者释放均使旧节点绑定失效。
   同 revision 重建也分配新的 localFrameId；旧显示确认和失败反馈不能作用于新代次。
 - C-15：每次合法组件回调独立发送，包括值相同且前一个请求未完成的回调。
@@ -126,17 +130,18 @@ Box supports bounded dimensions, spacing, backgrounds and responsive visibility.
   插件通过 minWidth 声明最小视口宽度，默认为 0；容器较窄时由外层横向滚动容器承载，
   不再提供宽度模式切换，容器尺寸变化不重建文档；replace 仍整树重建。重新加载操作重建当前文档；新标签页入口打开配置的 src 并隔离 opener。
   加载 15 秒后显示非阻塞慢加载提示，继续接受 load；超时不等同加载失败，load 不证明远端业务可用。
-- C-19：Input 和 TextArea 只为已绑定的 ui.change 派发 `{value, isComposing}`；组合输入结束发送一次提交值，
+- C-19：Input、Input.Password 和 TextArea 只为已绑定的 ui.change 派发 `{value, isComposing}`；组合输入结束发送一次提交值，
   其后浏览器重复的同值提交不再派发。未绑定 change 时允许本地编辑；disabled、readOnly 和断连时不派发。
   草稿重置遵循所在槽位的重绘策略。拒绝的更新保留当前草稿，清空发送空字符串。
   `maxLength` 由插件指定并交给原生控件处理，前端不据此过滤初始文本或编辑事件。
-- C-20：Input 和 TextArea 仅在声明 ui.press_enter 时将 Enter 回调派发为 `{value}`，value 取当前编辑值，允许空字符串。
+- C-20：Input、Input.Password 和 TextArea 仅在声明 ui.press_enter 时将 Enter 回调派发为 `{value}`，value 取当前编辑值，允许空字符串。
   只读时仍可接收已绑定的回车事件。禁用、断连、组合输入中、原生事件标记 isComposing 或 keyCode 为 229 时不派发。
   Enter 与 change 分别绑定，每次有效回调独立发送，不等待前一请求完成。可编辑的 TextArea 保留原生换行。
 - C-21：Switch 的 checked 优先于 defaultChecked，均未指定时初始化为 false；初始化和合法 replace 不派发事件。
   本地切换仅为已绑定的 ui.change 发送布尔值 `{checked}`；未绑定时仍可切换，disabled、loading 和断连时禁用。
   ui.click 独立绑定并携带切换后的 `{checked}`；同时绑定两项时，点击先派发 change，再派发 click。
-- C-22：Select 的 ui.select 发送本次选择的单个选项值 `{value}`，ui.search 发送 `{searchValue}`，ui.clear 发送 `{}`。
+- C-22：Select 的 `popupMatchSelectWidth` 只控制下拉列表的宽度匹配与虚拟滚动行为，选择框本身的宽度不变。
+  Select 的 ui.select 发送本次选择的单个选项值 `{value}`，ui.search 发送 `{searchValue}`，ui.clear 发送 `{}`。
   可选 ui.change 发送完整选择值 `{value}`，单选为字符串或数值，多选/tags 为数组，清空后分别为 null 和空数组。
   四项分别绑定，取消选项也发送 change；未绑定事件时仍可本地操作。disabled 或断连时禁用。
   change 检查模式、选项、重复值和 maxCount；禁用选项只能保留下发的初始选择，不能通过事件新增。

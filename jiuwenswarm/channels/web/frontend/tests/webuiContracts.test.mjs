@@ -48,6 +48,7 @@ test('catalog contains the supported components', () => {
       'Iframe',
       'Image',
       'Input',
+      'Input.Password',
       'MediaSurface',
       'Modal',
       'Panel',
@@ -59,6 +60,7 @@ test('catalog contains the supported components', () => {
       'Tag',
       'Text',
       'TextArea',
+      'Title',
       'TreeSelect',
     ].sort(),
   );
@@ -251,7 +253,7 @@ test('component event sets retain the source restrictions', () => {
 
 test('size aliases normalize consistently and compact components reject large sizes', () => {
   const cases = [
-    ['Text', {}], ['Button', {}], ['Input', {}], ['Select', { options: [] }],
+    ['Text', {}], ['Button', {}], ['Input', {}], ['Input.Password', {}], ['Select', { options: [] }],
     ['TreeSelect', { treeData: [] }], ['Tabs', { items: [] }], ['Divider', {}], ['Avatar', { src: '/logo.svg' }],
     ['Icon', { name: 'search' }],
   ];

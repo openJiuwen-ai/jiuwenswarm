@@ -3,7 +3,7 @@
 完整组件属性统一维护在 [S_17 Props 权威规约](../docs/specs/S_17_webui-component-props.md)，覆盖全部字段、默认值、嵌套结构、事件和受影响功能。
 插件声明、后端校验与前端渲染都遵循该文件；变更先更新规范，再同步三端和调用方。本文保留使用示例，不另行定义属性全集。
 
-Button 和 Text 的文案字段统一为字符串 `value`，不接受 `props.children`；适配器将 `value` 渲染为 React 子内容。节点级 `children` 仅用于允许嵌套的容器组件。
+Button、Text 和 Title 的文案字段统一为 `value`，支持字符串和中英文对象，不接受 `props.children`；适配器将 `value` 渲染为 React 子内容。节点级 `children` 仅用于允许嵌套的容器组件。
 
 插件通过 `ops.ui.render` 发布树，并用节点上的 `events` 绑定业务动作。例如：
 
@@ -55,6 +55,21 @@ Handler 从 `event.event_input.payload["data"]` 读取输入值，`args` 保持�
 例如 Input 的 `ui.change` 使用 `{value, isComposing}`，Switch 使用 `{checked}`，Slider 使用 `{value}`。
 `ui.ready` 通常使用空 payload，首次挂载时不要求已有实例；`application.entry` 使用 `{"reason": "first_visit"}`。
 
+页内插件与 AgentServer 插件可用 `Title` 声明标题，用 `Input.Password` 提供密码显隐。以下示例仅在提交时发送表单值。
+
+```python
+RenderNode("Form", children=(
+    RenderNode("Title", {"value": {"zh": "登录", "en": "Sign in"}, "level": 2}),
+    RenderNode("Form.Item", {"name": "account"}, (RenderNode("Input", {"autoFocus": True}),)),
+    RenderNode("Form.Item", {"name": "secret"}, (RenderNode("Input.Password", {"visibilityToggle": True}),)),
+    RenderNode("Button", {"value": {"zh": "登录", "en": "Sign in"}, "htmlType": "submit"},
+               events={"ui.click": {"id": "sign-in"}}),
+))
+```
+
+密码框的掩码只影响显示。仅在提交时需要密码的插件应避免订阅输入事件和整表变化事件。
+如果密码应始终保持掩码显示，请从首次渲染起设置 `visibilityToggle=False`。在保留挂载的输入框中，用户已显示密码后再关闭显隐按钮，已显示的密码仍然可见。
+
 文本输入可这样声明：
 
 ```python
@@ -75,13 +90,13 @@ RenderNode(
 
 `ui.press_enter` Handler 收到 `{value}`，取按下 Enter 时的当前编辑值，允许空字符串。
 它与 change 独立绑定，可以只声明 Enter；组合输入期间用于确认候选词的 Enter 不触发提交。
-页内插件和 AgentServer 插件可为只读的 Input 和 TextArea 绑定 `ui.press_enter`，按回车时读取当前值。
+页内插件和 AgentServer 插件可为只读的 Input、Input.Password 和 TextArea 绑定 `ui.press_enter`，按回车时读取当前值。
 未绑定、禁用或断连时不发送。每次有效回调独立发送，不等待上一次回执。
 
 需要响应输入框点击时可绑定 `"ui.click": {"id": "city.inspect"}`，Handler 收到当前编辑值 `{value}`。
 只读输入仍允许点击；禁用或断连时不发送，未绑定 click 时只保留输入框的默认点击行为。
 
-页内插件和 AgentServer 插件可以为 Input 和 TextArea 设置 `maxLength`。如果把上限改为 500，已有的 600 字仍会完整显示。
+页内插件和 AgentServer 插件可以为 Input、Input.Password 和 TextArea 设置 `maxLength`。如果把上限改为 500，已有的 600 字仍会完整显示。
 用户可以逐步删减，插件会收到每次修改后的全文。插件决定保存时是否检查长度。协议的文本字节数限制仍然生效。
 
 下面用 `TextArea` 编辑多行描述，行数和长度上限由插件指定。
@@ -199,7 +214,7 @@ Handler 从 data 读取布尔值 checked。checked 优先于 defaultChecked；�
 开关也可独立绑定 `"ui.click": {"id": "enabled.inspect"}`，接收切换后的 `{checked}`。
 同时绑定 change 和 click 时，一次点击依次发送 change、click；只需处理开关状态变化时绑定 change 即可。
 
-选择框可以同时绑定选择、搜索和清空动作：
+选择框可以同时绑定选择、搜索和清空动作。长选项需要更宽的下拉列表时，可设置 `popupMatchSelectWidth` 为像素数值，或用 `False` 让列表按内容展开并关闭虚拟滚动。
 
 ```python
 RenderNode(
