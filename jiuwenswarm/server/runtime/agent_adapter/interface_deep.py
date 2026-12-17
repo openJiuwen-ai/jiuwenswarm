@@ -452,9 +452,9 @@ from jiuwenswarm.server.runtime.agent_adapter.evolution_slash import (
     EvolutionSlashContext,
     handle_evolution_slash_command,
 )
+from jiuwenswarm.common.model_error_messages import model_failure_summary
 from jiuwenswarm.server.utils.stream_utils import (
     is_model_retry_payload,
-    model_failure_summary,
     normalize_context_usage_payload,
     parse_ask_user_question_payload,
     parse_model_retry_notice,
@@ -22360,6 +22360,19 @@ class JiuWenSwarmDeepAdapter:
                 or model_failure_summary(fields.get("detail"))
                 or "execution error"
             )
+        if message.strip().lower() in {
+            "runtime execution failed", "execution error", "task failed", "unknown error",
+            "internal error", "model call failed", "任务执行失败", "未知错误", "内部错误", "模型调用失败",
+        }:
+            for value in (fields.get("error"), fields.get("detail")):
+                if not isinstance(value, str) or not re.match(
+                    r"^\s*(?:\[181001\]|model (?:call|invoke) failed[:,]|模型调用失败[：:])", value, re.I,
+                ):
+                    continue
+                reason = model_failure_summary(value)
+                if reason:
+                    message = reason
+                    break
         return {
             "event_type": ERROR_EVENT_TYPE,
             "code": fields.get("code", "execution_error"),
