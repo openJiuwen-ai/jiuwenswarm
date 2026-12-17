@@ -9,6 +9,8 @@ import math
 import re
 from typing import TYPE_CHECKING, Any
 
+from jiuwenswarm.common.model_error_messages import is_rejected_model_api_key, strip_model_retry_prefix
+
 if TYPE_CHECKING:
     from jiuwenswarm.server.runtime.agent_adapter.subagent_projection import SubagentStreamEvent
 
@@ -273,20 +275,33 @@ def decode_stream_chunk(
 
 def task_failure_text(payload: Any) -> str | None:
     """Read a task failure from either a Core object or a serialized payload."""
+    event = task_failure_event(payload)
+    return event["error"] if event is not None else None
+
+
+def task_failure_event(payload: Any) -> dict[str, str] | None:
+    """Build the complete chat error for an SDK task failure."""
     kind = payload.get("type") if isinstance(payload, dict) else getattr(payload, "type", None)
     if getattr(kind, "value", kind) != "task_failed":
         return None
     data = payload.get("data") if isinstance(payload, dict) else getattr(payload, "data", None)
     for item in data or ():
         text = item.get("text") if isinstance(item, dict) else getattr(item, "text", None)
+        # Identify rejected keys before the summary strips provider diagnostics.
+        if isinstance(text, str) and is_rejected_model_api_key(text):
+            return {
+                "event_type": "chat.error",
+                "detail_key": "chat.modelApiKeyRejected",
+                "error": "The model provider rejected the API key.",
+            }
         reason = model_failure_summary(text)
         if reason:
-            return reason
+            return {"event_type": "chat.error", "error": reason}
 
     from jiuwenswarm.common.i18n import t
     from jiuwenswarm.enterprise.config.preferred_language import configured_preferred_language
 
-    return t("task.failure", language=configured_preferred_language())
+    return {"event_type": "chat.error", "error": t("task.failure", language=configured_preferred_language())}
 
 
 def model_failure_summary(content: object) -> str | None:
@@ -295,7 +310,7 @@ def model_failure_summary(content: object) -> str | None:
 
     if not isinstance(content, str):
         return None
-    text = re.sub(r"^(?:\[Retry \d+/\d+\]\s*)+", "", content.strip(), flags=re.I)
+    text = strip_model_retry_prefix(content)
     text = re.sub(r"^\[\d+\]\s*", "", text)
     text = re.sub(r"^model call failed,\s*reason:\s*", "", text, flags=re.I)
     # Drop the sensitive tail before truncation so partial credentials cannot survive.
@@ -369,6 +384,10 @@ def _parse_dict_chunk(chunk: dict[str, Any], _has_streamed_content: bool) -> dic
             retry_notice = parse_model_retry_notice(chunk.get("payload"))
             if retry_notice is not None:
                 return retry_notice
+        if event_type == "controller_output":
+            failure = task_failure_event(chunk.get("payload"))
+            if failure is not None:
+                return failure
         if event_type == "tool_call":
             return {
                 "event_type": "tool.use",
@@ -469,9 +488,9 @@ def _parse_typed_chunk(chunk: Any, _has_streamed_content: bool) -> dict[str, Any
             if len(interactions) == 1 and isinstance(interactions[0], list | tuple):
                 return _parse_interaction_payload(interactions[0])
             return _parse_interaction_payload(interactions)
-        error = task_failure_text(payload)
-        if error is not None:
-            return {"event_type": "chat.error", "error": error}
+        failure = task_failure_event(payload)
+        if failure is not None:
+            return failure
         kind = payload.get("type") if isinstance(payload, dict) else getattr(payload, "type", None)
         if getattr(kind, "value", kind) == "task_completion":
             return None

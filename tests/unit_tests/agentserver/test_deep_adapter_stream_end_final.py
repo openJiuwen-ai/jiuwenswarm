@@ -17,6 +17,7 @@ import pytest
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+from jiuwenswarm.server.utils.stream_utils import parse_stream_chunk
 
 pytestmark = pytest.mark.asyncio
 
@@ -583,3 +584,34 @@ async def test_nonstreaming_failure_does_not_return_raw_dict_diagnostics(monkeyp
 
     assert not result.ok
     assert result.payload["error"] == "ReadTimeout"
+    assert "detail_key" not in result.payload
+
+
+@pytest.mark.parametrize("serialized", [False, True])
+async def test_rejected_model_key_retains_localization(
+    monkeypatch: pytest.MonkeyPatch, serialized: bool,
+) -> None:
+    text = " [Retry 1/10] [181001] Error code: 401 - Incorrect API key provided"
+    if serialized:
+        chunk = {"type": "controller_output", "payload": {"type": "task_failed", "data": [{"text": text}]}}
+    else:
+        payload = SimpleNamespace(type="task_failed", data=[SimpleNamespace(text=text)])
+        chunk = SimpleNamespace(type="controller_output", payload=payload)
+
+    expected = {
+        "event_type": "chat.error",
+        "error": "The model provider rejected the API key.",
+        "detail_key": "chat.modelApiKeyRejected",
+    }
+    assert parse_stream_chunk(chunk) == expected
+    events = await _run_stream(_adapter_ready(monkeypatch), [chunk])
+    assert [event for event in events if event.get("event_type") == "chat.error"] == [expected]
+    assert not any(event.get("event_type") == "chat.final" for event in events)
+
+    adapter = _adapter_ready(monkeypatch)
+    _install_stream(adapter, [chunk])
+    request = _chat_request()
+    request.is_stream = False
+    result = await adapter.process_message_impl(request, {"query": "hello"})
+    assert not result.ok
+    assert result.payload == {"error": expected["error"], "detail_key": expected["detail_key"]}
