@@ -26,6 +26,7 @@ generated: true
 | [agent_teams/workflow](#module-agent_teams-workflow) |
 | [channel-access](#module-channel-access) |
 | [channels/web/frontend](#module-channels-web-frontend) |
+| [connectors](#module-connectors) |
 | [docs](#module-docs) |
 | [gateway](#module-gateway) |
 | [jiuwenmate](#module-jiuwenmate) |
@@ -56,6 +57,7 @@ generated: true
 | [jiuwenswarm/server/jiuwenmate](#module-jiuwenswarm-server-jiuwenmate) |
 | [jiuwenswarm/server/runtime](#module-jiuwenswarm-server-runtime) |
 | [jiuwenswarm/server/runtime/agent_adapter](#module-jiuwenswarm-server-runtime-agent_adapter) |
+| [jiuwenswarm/server/runtime/mcp](#module-jiuwenswarm-server-runtime-mcp) |
 | [jiuwenswarm/server/runtime/session](#module-jiuwenswarm-server-runtime-session) |
 | [jiuwenswarm/server/runtime/skill](#module-jiuwenswarm-server-runtime-skill) |
 | [jiuwenswarm/server/supervisor](#module-jiuwenswarm-server-supervisor) |
@@ -208,6 +210,16 @@ generated: true
 
 ## channels/web/frontend
 
+<a id="module-connectors"></a>
+
+## connectors
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261215-1106-qcc-mcp-oauth](proposals/D-20261215-1106-qcc-mcp-oauth/design.md) | 企查查 MCP 连接器 OAuth 2.0 授权接入设计方案 | draft | dufengyang | core | 2026-12-16 |
+
 <a id="module-docs"></a>
 
 ## docs
@@ -338,6 +350,7 @@ generated: true
 
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
+| [D-20261215-1106-qcc-mcp-oauth](proposals/D-20261215-1106-qcc-mcp-oauth/design.md) | 企查查 MCP 连接器 OAuth 2.0 授权接入设计方案 | draft | dufengyang | core | 2026-12-16 |
 | [SDD-0026](proposals/D_20260915_trajectory-observability-web-ui/design.md) | 轨迹观测前端：单 Agent、Subagent 与 Team 多 Agent 轨迹 UI | draft | @alan_cheng | observability | 2026-09-15 |
 | [D-20261120-1701-swarmchat-auto-reply](proposals/D_20261120_1701_swarmchat-auto-reply/design.md) | SwarmChat 群成员自动判断是否回复设计方案 | draft | weichenhao | messaging | 2026-11-24 |
 
@@ -575,6 +588,16 @@ generated: true
 | [D-20261103-1444-app-role-session](active/D_20261103_1444_app-role-session/design.md) | 应用角色会话的最小提示词运行配置 | in-development | kdgmpw | harness | 2026-11-03 |
 | [D-20261104-1141-npc-team-member-sessions](active/D_20261104_1141_npc-team-member-sessions/design.md) | NPC 主从会话与按需搜索工具 | in-development | kdgmpw | harness | 2026-11-04 |
 | [D-20261202-1105-ptc-mode](active/D_20261202_1105_ptc-mode/design.md) | JiuwenSwarm PTC（程序化工具调用）模式设计方案（主进程协程 + rusty_v8 内嵌引擎版） | in-development | yangzequ | harness | 2026-12-02 |
+
+<a id="module-jiuwenswarm-server-runtime-mcp"></a>
+
+## jiuwenswarm/server/runtime/mcp
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261215-1106-qcc-mcp-oauth](proposals/D-20261215-1106-qcc-mcp-oauth/design.md) | 企查查 MCP 连接器 OAuth 2.0 授权接入设计方案 | draft | dufengyang | core | 2026-12-16 |
 
 <a id="module-jiuwenswarm-server-runtime-session"></a>
 

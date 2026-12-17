@@ -2080,6 +2080,15 @@ const webuiResourcesDir = path.resolve(__dirname, '../../../resources/extensions
 export default defineConfig({
   // Both Web editions use root URLs; Electron loads relative local assets.
   base: process.env.ELECTRON === 'true' ? './' : '/',
+  // Loopback OAuth callback base: the /mcp/oauth/callback route lives on the
+  // WebChannel HTTP server (webPort), not on the frontend origin. Baking the
+  // port in lets connectorApi.startOAuth pin the RFC 8252 loopback base even
+  // when the page origin is the Vite dev server (localhost:5173) or a desktop
+  // bundle, where window.location.origin would either fail the loopback
+  // check or swallow the redirect into the SPA fallback.
+  define: {
+    __WEB_CHANNEL_PORT__: JSON.stringify(webPort),
+  },
   plugins: [suppressWsProxySocketErrors(), devWsTrafficLogger(), devFileContentApi(), react(), svgr(), devWebAccess()],
   build: {
     rollupOptions: {

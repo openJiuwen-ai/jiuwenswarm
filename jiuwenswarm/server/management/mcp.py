@@ -2018,33 +2018,61 @@ class McpManagement:
     async def _command_mcp_oauth_callback(self, ws: Any, request: AgentRequest) -> AgentResponse:
         """``oauth_callback`` 的异步形态：换码经 to_thread 执行（见分发处注释）。
 
-        门控为**连接级身份**（P1 修正）：``X-Jiuwen-Gateway-Internal`` 握手
-        头部须携带与 ``JIUWENSWARM_GATEWAY_INTERNAL_TOKEN`` 一致的共享密
-        钥——头部在 WS 握手时绑定到连接，浏览器/任意客户端无法经请求
-        载荷伪造（channel_id 是载荷字段，不能作权限判据）。密钥未配置
-        时 fail-closed（内部 action 一律拒绝并给出运维指引）。
+        门控分两层，按 ``JIUWENSWARM_GATEWAY_INTERNAL_TOKEN`` 是否配置分层：
+
+        - 配置了共享密钥（企业部署）：**连接级强门控**（P1 修正）——
+          ``X-Jiuwen-Gateway-Internal`` 握手头部须携带一致密钥。头部在 WS
+          握手时绑定到连接，浏览器/任意客户端无法经请求载荷伪造
+          （channel_id 是载荷字段，不能作权限判据）。密钥不匹配时
+          fail-closed（内部 action 一律拒绝）。
+
+        - 未配置密钥（个人版默认部署）：放行到协议级校验。
+          ``complete_oauth_callback_async`` 自身就是 OAuth 回调的授权证据：
+          state（256bit 随机，查 pending flow + ``hmac.compare_digest``）、
+          一次性消费（pending→complete 后重放报 already completed）、
+          10 分钟 TTL、PKCE verifier 仅服务端持有（伪造 code 换不出 token）、
+          generation 防解绑后旧回调复活。伪造/重放的 callback 在该层被拒，
+          不会写入任何凭据。
+
+        Front/Worker 分离部署下，执行分发传入的 ``ws`` 是
+        ``WorkerGatewayBridge``（无 ``request_headers``）；连接级身份改由
+        supervisor 从协议连接握手头读出并经 IPC 信封（``gateway_internal``
+        字段）透传，Worker 侧以进程内属性 ``_gateway_internal_ticket`` 挂回
+        request 后在此比对（外部 wire JSON 无法构造该属性）。直连/兼容
+        路径 ``ws`` 即协议连接对象，仍走握手头直读。
         """
         host = self.host
         expected = os.getenv("JIUWENSWARM_GATEWAY_INTERNAL_TOKEN", "").strip()
-        headers = getattr(ws, "request_headers", None) or {}
-        provided = ""
-        try:
-            provided = str(headers.get("X-Jiuwen-Gateway-Internal", "") or "").strip()
-        except Exception:
+        if expected:
+            headers = getattr(ws, "request_headers", None) or {}
             provided = ""
-        if not expected or not provided or provided != expected:
-            logger.warning(
-                "[AgentWebSocketServer] oauth_callback rejected: gateway internal token mismatch"
-            )
-            return AgentResponse(
-                request_id=request.request_id,
-                channel_id=request.channel_id,
-                ok=False,
-                payload={
-                    "error": "gateway internal actions require a connection-level token "
-                    "(set JIUWENSWARM_GATEWAY_INTERNAL_TOKEN on both Gateway and AgentServer)",
-                    "code": "PERMISSION",
-                },
+            try:
+                provided = str(headers.get("X-Jiuwen-Gateway-Internal", "") or "").strip()
+            except Exception:
+                provided = ""
+            ticket = str(getattr(request, "_gateway_internal_ticket", "") or "").strip()
+            if ticket:
+                provided = ticket
+            if not provided or provided != expected:
+                logger.warning(
+                    "[AgentWebSocketServer] oauth_callback rejected: gateway internal token mismatch"
+                )
+                return AgentResponse(
+                    request_id=request.request_id,
+                    channel_id=request.channel_id,
+                    ok=False,
+                    payload={
+                        "error": "gateway internal actions require a connection-level token "
+                        "(set JIUWENSWARM_GATEWAY_INTERNAL_TOKEN on both Gateway and AgentServer)",
+                        "code": "PERMISSION",
+                    },
+                )
+        else:
+            # 个人版默认（未配密钥）：授权证据由协议层承担（见 docstring）。
+            # 不打 WARNING：合法回调是常态路径，协议层失败自有其日志。
+            logger.debug(
+                "[AgentWebSocketServer] oauth_callback admitted via protocol-level "
+                "validation (no gateway internal token configured)"
             )
         params = request.params if isinstance(request.params, dict) else {}
         try:
