@@ -76,7 +76,8 @@ def _strip_todo_rules(text: str, language: str) -> str | None:
         )
         # 终态拼写（730 硬编码正文）：todo(action="modify")。
         text = text.replace(
-            'first mark all `in_progress`/`pending` items `cancelled` via `todo(action="modify")`, then respond to the new request.',
+            'first mark all `in_progress`/`pending` items `cancelled` via '
+            '`todo(action="modify")`, then respond to the new request.',
             "respond to the new request directly.",
         )
         text = re.sub(
