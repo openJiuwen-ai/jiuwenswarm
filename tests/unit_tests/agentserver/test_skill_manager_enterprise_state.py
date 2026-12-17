@@ -562,6 +562,38 @@ def test_enterprise_uninstall_does_not_fall_back_from_unknown_origin(tmp_path: P
     assert skill_dir.exists()
 
 
+def test_skills_uninstall_does_not_fall_back_from_unknown_origin(tmp_path: Path) -> None:
+    """Gateway skills.uninstall：未知 origin 不得回退按名称误删（#8297）。"""
+    manager = SkillManager(workspace_dir=str(tmp_path), service_id="svc", agent_id="agent")
+    skill_dir = _write_skill(tmp_path, "sds-contract-skill")
+    manager.record_skill_installation(
+        name="sds-contract-skill",
+        source_type="user",
+        origin="sds-fixture:sds-contract-skill",
+    )
+
+    missed = asyncio.run(
+        manager.handle_skills_uninstall(
+            {"name": "sds-contract-skill", "origin": "unknown-sds-b5b0917b69e0"}
+        )
+    )
+    assert missed["success"] is False
+    assert missed["error_code"] == "not_found"
+    assert skill_dir.is_dir()
+    assert [row["origin"] for row in manager.list_skill_installations()] == [
+        "sds-fixture:sds-contract-skill"
+    ]
+
+    removed = asyncio.run(
+        manager.handle_skills_uninstall(
+            {"name": "sds-contract-skill", "origin": "sds-fixture:sds-contract-skill"}
+        )
+    )
+    assert removed["success"] is True
+    assert not skill_dir.exists()
+    assert manager.list_skill_installations() == []
+
+
 def test_web_uninstall_rejects_non_string_name(tmp_path: Path) -> None:
     """name 声明为 string，非法类型必须被类型校验拒绝而非巧合落入 missing_params。"""
     manager = SkillManager(workspace_dir=str(tmp_path), service_id="svc", agent_id="agent")
