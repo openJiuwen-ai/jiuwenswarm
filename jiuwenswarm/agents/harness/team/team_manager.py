@@ -3233,6 +3233,15 @@ class TeamManager:
             session_id=session_id,
             reason=reason,
         )
+        from jiuwenswarm.server.runtime.runtime_resource_lifecycle import (
+            release_runtime_resources_for_session,
+        )
+
+        await release_runtime_resources_for_session(
+            session_id,
+            reason="team_session_delete",
+            sessions_root=sessions_root,
+        )
 
         try:
             if team_name:

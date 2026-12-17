@@ -12,6 +12,7 @@ the single place that copies the tip (and saved browser config) back into
 
 from __future__ import annotations
 
+import copy
 import logging
 import os
 import sys
@@ -58,6 +59,68 @@ def _load_bundled_chromium_candidates() -> list[str]:
         from playwright_runtime.drivers.managed_browser import _bundled_chromium_candidates
 
     return _bundled_chromium_candidates()
+
+
+def _resolve_effective_config(
+    config_base: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Load and resolve ``${VAR}`` placeholders from ``config_base`` or active config."""
+    if config_base is None:
+        from jiuwenswarm.common.config import get_config
+
+        config_base = get_config()
+    if not isinstance(config_base, dict):
+        return {}
+    from jiuwenswarm.common.config import resolve_env_vars
+
+    resolved = resolve_env_vars(config_base)
+    return resolved if isinstance(resolved, dict) else {}
+
+
+def resolve_browser_resource_provider(
+    config_base: dict[str, Any] | None = None,
+) -> str:
+    """Resolve external browser resource provider name.
+
+    Precedence: ``read_env_if_set`` > ``os.getenv`` > ``config.yaml``
+    (``browser.resource_provider``). Empty string keeps legacy local driver
+    behavior.
+    """
+    tip_val = read_env_if_set("BROWSER_RESOURCE_PROVIDER")
+    if isinstance(tip_val, str) and tip_val.strip():
+        return tip_val.strip()
+    env_val = (os.getenv("BROWSER_RESOURCE_PROVIDER") or "").strip()
+    if env_val:
+        return env_val
+    cfg = _resolve_effective_config(config_base)
+    browser_cfg = cfg.get("browser") if isinstance(cfg, dict) else None
+    if isinstance(browser_cfg, dict):
+        raw = browser_cfg.get("resource_provider")
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip()
+    return ""
+
+
+def resolve_browser_resource_provider_config(
+    provider_name: str,
+    config_base: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Return an opaque copy of plugin config.
+
+    ``browser.<name>`` overrides ``extensions.<name>``.
+    """
+    name = (provider_name or "").strip()
+    if not name:
+        return {}
+    cfg = _resolve_effective_config(config_base)
+    merged: dict[str, Any] = {}
+    ext_root = cfg.get("extensions") if isinstance(cfg, dict) else None
+    if isinstance(ext_root, dict) and isinstance(ext_root.get(name), dict):
+        merged.update(ext_root[name])
+    browser_root = cfg.get("browser") if isinstance(cfg, dict) else None
+    if isinstance(browser_root, dict) and isinstance(browser_root.get(name), dict):
+        merged.update(browser_root[name])
+    return copy.deepcopy(merged)
 
 
 def resolve_managed_browser_binary(config_base: dict[str, Any] | None = None) -> str:
@@ -153,6 +216,15 @@ def sync_browser_runtime_environment(
     config_base: dict[str, Any] | None = None,
 ) -> str:
     """Synchronize headless, Chrome path, and driver mode before browser start."""
+    provider_name = resolve_browser_resource_provider(config_base)
+    if provider_name:
+        logger.info(
+            "browser runtime config: external resource_provider=%s "
+            "(skipping local driver env sync)",
+            provider_name,
+        )
+        return f"provider:{provider_name}"
+
     headless = resolve_headless(config_base)
     mcp_args_raw = (read_env("PLAYWRIGHT_MCP_ARGS") or "-y @playwright/mcp@latest").strip()
     mcp_args = mcp_args_raw.split() if mcp_args_raw else ["-y", "@playwright/mcp@latest"]
@@ -193,6 +265,8 @@ def sync_browser_runtime_environment(
 
 __all__ = [
     "materialize_browser_driver_env",
+    "resolve_browser_resource_provider",
+    "resolve_browser_resource_provider_config",
     "resolve_headless",
     "resolve_managed_browser_binary",
     "sync_browser_runtime_environment",
