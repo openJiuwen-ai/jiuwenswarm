@@ -193,7 +193,30 @@ def _format_skipped_file_links(
         name = os.path.basename(path)
         url = ""
         try:
-            if is_enterprise():
+            if envelope.require_execution_authorization:
+                # 授权会话与投递路径同契约：链接必须基于封存资产（verified
+                # asset，sealed_path 即原始路径），不得对原始工作区路径自签
+                # 普通下载令牌；封存/构建失败走下方 except 回退原始路径文本。
+                owner = envelope.asset_owner
+                if owner is None:
+                    raise RuntimeError("send_file_asset_owner_missing")
+                asset = owner.stage(
+                    Path(path),
+                    file_name=name,
+                    expires_at=0.0,
+                    reference_only=True,
+                )
+                from jiuwenswarm.agents.harness.common.tools.web_file_download import (
+                    build_verified_asset_download_info,
+                )
+
+                info = build_verified_asset_download_info(
+                    asset,
+                    name,
+                    envelope.session_id,
+                    envelope.user_id,
+                )
+            elif is_enterprise():
                 from jiuwenswarm.agents.harness.common.tools.obs_file_delivery import (
                     build_object_file_download_info,
                 )
@@ -205,7 +228,9 @@ def _format_skipped_file_links(
                     metadata=envelope.metadata,
                 )
             else:
-                from jiuwenswarm.common.file_download_token import (
+                # 与投递主流程同一导入视图（web_file_download re-export），
+                # 避免未来令牌策略层只挂一边造成链接分叉。
+                from jiuwenswarm.agents.harness.common.tools.web_file_download import (
                     build_file_download_info,
                 )
 
@@ -497,6 +522,12 @@ class SendFileToolkit:
         Returns:
             Success message or error description.
         """
+        # 工具入参经 JSON 透传，宿主可能传字符串布尔（如 "false"——非空串
+        # 为真值会误触重发）；统一归一化。
+        if isinstance(force, str):
+            force = force.strip().lower() in ("1", "true", "yes", "on")
+        else:
+            force = bool(force)
         # skills.rebuild / 知识转 Skill 静默 Agent：禁止 push / chat.file，避免保存卡片污染 UI
         if isinstance(self._request_metadata, dict) and (
             self._request_metadata.get("skills_rebuild_silent")
@@ -644,9 +675,9 @@ class SendFileToolkit:
                 authorized_delivered_paths.add(normalized_path)
 
         if not valid_files:
-            error = self._t("tools.send_file.all_missing") + ": " + ", ".join(
-                missing_files
-            )
+            error = self._t("tools.send_file.all_missing")
+            if missing_files:
+                error = error + ": " + ", ".join(missing_files)
             return build_non_retryable_tool_result(error, "read_file")
 
         if force:
