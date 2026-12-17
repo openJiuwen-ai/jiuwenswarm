@@ -18,6 +18,7 @@ from dataclasses import replace
 from typing import Any
 from weakref import WeakValueDictionary
 
+from e2a.constants import E2A_RESPONSE_KIND_CRON, E2A_WIRE_SERVER_PUSH_KEY
 from jiuwenswarm.server.ipc.protocol import IpcSendBusy, KIND_WIRE
 from jiuwenswarm.server.ipc.stream import IpcConnection
 from jiuwenswarm.server.worker.event_store import WorkerEventStore
@@ -44,6 +45,14 @@ _DISPATCH_ID: ContextVar[str] = ContextVar("runtime_dispatch_id", default="")
 # The Front allows ten seconds for Gateway forwarding. Leave time for its
 # failure acknowledgement before treating the IPC delivery itself as lost.
 _DELIVERY_TIMEOUT = 15.0
+
+
+def _is_cron_command(wire: dict[str, Any]) -> bool:
+    """Gateway executes both typed cron commands and legacy cron.response chunks."""
+    if wire.get("response_kind") == E2A_RESPONSE_KIND_CRON:
+        return True
+    body = wire.get("body") or wire.get("payload")
+    return isinstance(body, dict) and body.get("event_type") == "cron.response"
 
 
 class ConnHolder:
@@ -125,11 +134,12 @@ class WorkerGatewayBridge:
         # Streams belong to the execution, not to the connection on which it
         # began. Unary replies retain delivery semantics for session transactions.
         metadata = payload.get("metadata") or {}
-        from e2a.constants import E2A_WIRE_SERVER_PUSH_KEY
-
         stream = bool(payload.get("is_stream") or payload.get("is_complete") is not None)
-        replayable = stream or bool(metadata.get(E2A_WIRE_SERVER_PUSH_KEY))
-        critical = bool(dispatch_id) and not replayable
+        # Cron pushes instruct Gateway to act. Deliver them live and await the
+        # forwarding acknowledgement. Only their chat tool results belong in history.
+        cron_command = _is_cron_command(payload)
+        replayable = not cron_command and (stream or bool(metadata.get(E2A_WIRE_SERVER_PUSH_KEY)))
+        critical = cron_command or (bool(dispatch_id) and not replayable)
         wire_id = uuid.uuid4().hex
         future = asyncio.get_running_loop().create_future() if critical else None
         try:

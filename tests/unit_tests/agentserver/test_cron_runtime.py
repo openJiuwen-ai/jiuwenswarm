@@ -76,6 +76,9 @@ class _FakeCronTools:
         _ = job_id
         return True
 
+    async def delete_job_receipt(self, job_id: str):
+        return {"job_id": job_id, "status": "deleted", "deleted": True, "message": ""}
+
     async def toggle_job(self, job_id: str, enabled: bool):
         return {"id": job_id, "enabled": enabled}
 
@@ -481,6 +484,91 @@ async def test_cron_tools_delete_missing_job_returns_false_without_push(
     assert push.payloads == []
 
 
+def _make_ack_cron_tools(tmp_path, monkeypatch, ack: dict) -> tuple[CronTools, list[dict]]:
+    """CronTools on the production transport: Gateway answers each command with ``ack``."""
+    payloads: list[dict] = []
+
+    async def _send(payload: dict) -> bool:
+        payloads.append(payload)
+        cron_tools_module.resolve_gateway_cron_command_ack(payload["body"]["command_id"], ack)
+        return True
+
+    monkeypatch.setattr(cron_tools_module, "send_runtime_push", _send)
+    tools = CronTools(agent_client=object(), message_handler=object())
+    tools._local_store = CronJobStore(path=tmp_path / "cron_jobs.json")
+    job = _make_job("job-live", name="live")
+    monkeypatch.setattr(cron_tools_module, "_gateway_jobs_snapshots", {"user-a": {job.id: job}})
+    return tools, payloads
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ack, status, deleted, still_listed",
+    [
+        ({"data": {"deleted": True}}, "deleted", True, False),
+        ({"data": {"deleted": False}}, "not_deleted", False, True),
+        ({"data": {"id": "job-live"}}, "pending", True, False),
+    ],
+)
+async def test_cron_tools_delete_receipt_follows_the_gateway_ack(
+    tmp_path, monkeypatch, ack, status, deleted, still_listed,
+) -> None:
+    """Only Gateway's ``deleted: true`` confirms a delete; ``deleted: false`` keeps the job in view."""
+    from openjiuwen.harness.tools.cron import delete_receipt
+
+    tools, payloads = _make_ack_cron_tools(tmp_path, monkeypatch, ack)
+    token = tools.push_cron_route(CronToolRoute(request_id="req-del", user_id="user-a"))
+    try:
+        receipt = await tools.delete_job_receipt("job-live")
+        listed = {job.id for job in await tools._view_jobs()}  # This process's view of the jobs.
+    finally:
+        tools.reset_cron_route(token)
+
+    assert receipt["job_id"] == "job-live" and receipt["status"] == status
+    assert receipt["deleted"] is (status == "deleted") and receipt["message"]
+    assert ("job-live" in listed) is still_listed
+    assert [p["body"]["action"] for p in payloads] == ["delete"]
+    assert delete_receipt("job-live", receipt)["status"] == status, "the core tool reads it as is"
+    tools2, _ = _make_ack_cron_tools(tmp_path, monkeypatch, ack)
+    token = tools2.push_cron_route(CronToolRoute(request_id="req-del-2", user_id="user-a"))
+    try:
+        assert await tools2.delete_job("job-live") is deleted, "the bool API keeps its meaning"
+    finally:
+        tools2.reset_cron_route(token)
+
+
+@pytest.mark.asyncio
+async def test_cron_tools_delete_gateway_error_still_raises(tmp_path, monkeypatch) -> None:
+    """A Gateway error (e.g. an unknown job) raises, as before; the revert reports it as failed."""
+    tools, _ = _make_ack_cron_tools(tmp_path, monkeypatch, {"error": "job not found"})
+    token = tools.push_cron_route(CronToolRoute(request_id="req-err", user_id="user-a"))
+    try:
+        with pytest.raises(RuntimeError, match="job not found"):
+            await tools.delete_job_receipt("job-gone")
+    finally:
+        tools.reset_cron_route(token)
+
+
+@pytest.mark.asyncio
+async def test_cron_tools_delete_on_a_transport_without_ack_is_pending(tmp_path, monkeypatch) -> None:
+    """A transport that only accepts the frame cannot confirm the delete: the job may still exist."""
+    tools, push = _make_cron_tools(tmp_path, monkeypatch)
+    job = _make_job("job-live", name="live")
+    monkeypatch.setattr(cron_tools_module, "_gateway_jobs_snapshots", {"user-a": {job.id: job}})
+    token = tools.push_cron_route(CronToolRoute(request_id="req-sub", user_id="user-a"))
+    try:
+        receipt = await tools.delete_job_receipt("job-live")
+    finally:
+        tools.reset_cron_route(token)
+
+    assert receipt["status"] == "pending" and receipt["deleted"] is False
+    assert "not confirmed" in receipt["message"]
+    assert [p["body"]["action"] for p in push.payloads] == ["delete"]
+    missing = await tools.delete_job_receipt("no-such-job")
+    assert missing == {"job_id": "no-such-job", "status": "not_deleted", "deleted": False, "message": "job not found"}
+    assert len(push.payloads) == 1, "an unknown job is not sent"
+
+
 @pytest.mark.asyncio
 async def test_cron_tools_toggle_missing_job_raises_key_error(
     tmp_path, monkeypatch,
@@ -726,6 +814,8 @@ async def test_cron_backend_create_job_inherits_team_session_mode(monkeypatch) -
 @pytest.mark.asyncio
 async def test_cron_backend_uses_bound_context_for_operations_without_context() -> None:
     """list/get/delete/toggle/preview/run_now 无显式 context 时回退 build_tools() 绑定的稳定上下文。"""
+    from openjiuwen.harness.tools.cron import delete_receipt
+
     cron_tools = _FakeCronTools()
     backend = _CronToolsCronBackend(cron_tools=cron_tools, message_handler=None)
     context = SimpleNamespace(
@@ -738,7 +828,8 @@ async def test_cron_backend_uses_bound_context_for_operations_without_context() 
 
     await backend.list_jobs()
     await backend.get_job("job-1")
-    assert await backend.delete_job("job-1") is True
+    receipt = await backend.delete_job_receipt("job-1")
+    assert delete_receipt("job-1", receipt)["status"] == "deleted", "the backend passes the receipt on"
     await backend.toggle_job("job-1", True)
     await backend.preview_job("job-1", 3)
     await backend.run_now("job-1")
@@ -1661,3 +1752,14 @@ class TestEnsureSchedulerStartedBackgroundTask:
             for rec in caplog.records
             if rec.levelno == logging.WARNING
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deleted", [True, False])
+async def test_ordinary_core_cron_delete_still_returns_a_boolean(deleted):
+    from unittest.mock import AsyncMock
+
+    tools = _FakeCronTools()
+    tools.delete_job = AsyncMock(return_value=deleted)
+    backend = _CronToolsCronBackend(cron_tools=tools, message_handler=None)
+    assert await backend.delete_job("sample") is deleted
