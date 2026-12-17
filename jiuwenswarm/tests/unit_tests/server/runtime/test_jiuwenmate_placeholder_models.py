@@ -8,9 +8,9 @@ from jiuwenswarm.server.jiuwenmate.service import (
 )
 
 
-def _client(api_base="https://memory-test.invalid/v1", api_key="unit-test-key", model_name="unit-test-model"):
+def _client(api_base="https://memory-test.invalid/v1", api_key="unit-test-key", model_name="unit-test-model", client_provider="OpenAI"):
     return {
-        "client_provider": "OpenAI",
+        "client_provider": client_provider,
         "api_base": api_base,
         "api_key": api_key,
         "model_name": model_name,
@@ -49,3 +49,18 @@ def test_placeholder_records_classify_reasons():
 
 def test_valid_entries_produce_no_records():
     assert placeholder_model_records([{"alias": "ok", "model_client_config": _client()}]) == []
+
+def test_invalid_branch_and_alias_fallback_chain():
+    """invalid 分支（ModelClientConfig 构造失败）与 alias 回退链（alias→model_name→model#N）。"""
+    entries = [
+        {"alias": "bad-provider", "model_client_config": _client(client_provider="NoSuchProvider")},
+        {"model_client_config": _client()},
+        {"model_client_config": _client(model_name="")},
+    ]
+    records = placeholder_model_records(entries)
+    assert [r["reason_key"] for r in records] == ["invalid", "incomplete"], (
+        "client_provider 非法 → invalid；合法条目不产生记录"
+    )
+    assert records[0]["alias"] == "bad-provider", "alias 显式存在 → 直接使用"
+    assert records[1]["alias"] == "model#2", "alias 与 model_name 均缺 → model#N 兜底"
+    assert all(r["index"] != 1 for r in records), "合法条目（index 1）不产生占位记录"
