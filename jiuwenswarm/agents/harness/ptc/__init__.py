@@ -17,8 +17,10 @@ from jiuwenswarm.agents.harness.ptc.config import (
     PTC_NATIVE_RUNTIME_UNAVAILABLE,
     PTC_REQUIRES_FULL_ACCESS,
     PTC_REQUIRES_FULL_ACCESS_ENFORCED,
+    PTC_STORE_ENABLED_ENV_VAR,
     is_ptc_enabled,
     is_ptc_permission_satisfied,
+    is_ptc_store_enabled,
     load_ptc_config,
     validate_ptc_request_gate,
 )
@@ -31,8 +33,10 @@ __all__ = [
     "PTC_NATIVE_RUNTIME_UNAVAILABLE",
     "PTC_REQUIRES_FULL_ACCESS",
     "PTC_REQUIRES_FULL_ACCESS_ENFORCED",
+    "PTC_STORE_ENABLED_ENV_VAR",
     "is_ptc_enabled",
     "is_ptc_permission_satisfied",
+    "is_ptc_store_enabled",
     "load_ptc_config",
     "validate_ptc_request_gate",
 ]

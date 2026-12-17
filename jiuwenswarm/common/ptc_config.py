@@ -11,6 +11,7 @@ from typing import Any
 from jiuwenswarm.common.permission_mode import permission_profile
 
 PTC_ENABLED_ENV_VAR = "JIUWENSWARM_PTC_ENABLED"
+PTC_STORE_ENABLED_ENV_VAR = "JIUWENSWARM_PTC_STORE_ENABLED"
 PTC_DEFAULT_ENABLED = False
 
 # P0 hard gate (Plan A): PTC requires full_access until P2 lands.
@@ -58,6 +59,22 @@ def is_ptc_enabled(config: Mapping[str, Any] | None = None) -> bool:
     return PTC_DEFAULT_ENABLED
 
 
+def is_ptc_store_enabled(config: Mapping[str, Any] | None = None) -> bool:
+    """Return whether PTC ``store``/``load`` primitives are enabled.
+
+    The dedicated environment variable is intentionally a process-level
+    ablation switch and takes precedence over ``ptc.store_enabled``.
+    """
+    env_raw = os.getenv(PTC_STORE_ENABLED_ENV_VAR)
+    if env_raw is not None and env_raw.strip():
+        return _parse_bool(env_raw, default=True)
+    root = _resolve_root_config(config)
+    ptc_section = root.get("ptc")
+    if isinstance(ptc_section, Mapping):
+        return _parse_bool(ptc_section.get("store_enabled"), default=True)
+    return True
+
+
 def is_ptc_permission_satisfied(config: Mapping[str, Any] | None = None) -> bool:
     """Return whether the current permission profile satisfies PTC's P0 gate."""
     if not PTC_REQUIRES_FULL_ACCESS_ENFORCED:
@@ -69,7 +86,9 @@ def is_ptc_permission_satisfied(config: Mapping[str, Any] | None = None) -> bool
 __all__ = [
     "PTC_DEFAULT_ENABLED",
     "PTC_ENABLED_ENV_VAR",
+    "PTC_STORE_ENABLED_ENV_VAR",
     "PTC_REQUIRES_FULL_ACCESS_ENFORCED",
     "is_ptc_enabled",
+    "is_ptc_store_enabled",
     "is_ptc_permission_satisfied",
 ]

@@ -1409,18 +1409,80 @@ class WorkflowRunState(BaseModel):
             return self._build_phases_delta([parent, phase])
         return self._build_phase_delta(phase)
 
+    def _has_live_child_phases(self, parent: WorkflowPhaseState) -> bool:
+        """True when ``parent`` owns any child sub-workflow phase not yet terminal."""
+        fallback_parent = self._find_parent_author_phase()
+        for ph in self.phases:
+            if ph.phase_type != "child":
+                continue
+            if self._is_terminal_status(ph.status):
+                continue
+            if ph.parent_phase == parent.name:
+                return True
+            if ph.parent_phase is None and fallback_parent is parent:
+                return True
+        return False
+
+    def _find_activatable_author_phase(
+        self, phase_name: str
+    ) -> Optional[WorkflowPhaseState]:
+        """Return the first declared author phase awaiting activation or resume."""
+        for ph in self.phases:
+            if ph.phase_type == "child":
+                continue
+            if ph.name == phase_name and ph.status in ("planned", "paused"):
+                return ph
+        return None
+
+    def _can_seal_previous_phase(
+        self,
+        prev: WorkflowPhaseState,
+        target: WorkflowPhaseState,
+    ) -> bool:
+        """True when ``prev`` is a quiescent running phase safe to seal on transition."""
+        if prev is target or prev.status != "running":
+            return False
+        return self._phase_quiescent(prev) and not self._has_live_child_phases(prev)
+
     def _on_phase(self, progress: WorkflowProgress) -> Optional[dict[str, Any]]:
-        """Handle phase event: fork to child card builder when phase_type="child"."""
+        """Handle phase event: fork to child card builder when phase_type="child",
+        or activate an already-declared ``planned``/``paused`` author phase card."""
         self._apply_nested_phase(progress, "on_phase")
         if progress.phase_type == "child":
             return self._on_child_phase_declared(progress)
-        logger.info(
-            "[WF_DBG WorkflowRunState] id=%s name=%s phase event: %s (ignored, state unchanged)",
-            self.id,
-            self.name,
-            progress.phase or _UNNAMED_PHASE,
-        )
-        return None
+        phase_name = progress.phase
+        if not phase_name or not self._phase_may_run():
+            return None
+        target = self._find_activatable_author_phase(phase_name)
+        if target is None:
+            logger.info(
+                "[WF_DBG WorkflowRunState] id=%s name=%s phase event: %s (ignored, state unchanged)",
+                self.id,
+                self.name,
+                phase_name,
+            )
+            return None
+
+        target.status = "running"
+        if target.iteration is None:
+            target.iteration = 1
+
+        sealed: Optional[WorkflowPhaseState] = None
+        prev = self._last_phase
+        if prev is not None and self._can_seal_previous_phase(prev, target):
+            prev.status = self._phase_status_from_agents(prev)
+            self._finalize_running_agents(prev, prev.status)
+            sealed = prev
+            logger.info(
+                "[WF_DBG WorkflowRunState] phase %s -> %s (sealed on phase %s)",
+                prev.name,
+                prev.status,
+                phase_name,
+            )
+
+        self._last_phase = target
+        changed = [sealed, target] if sealed is not None else [target]
+        return self._build_phases_delta(changed)
 
     # -- nested_phase override (shared) --------------------------------------
     @staticmethod

@@ -78,7 +78,7 @@ def test_recovery_page_renders_collapsible_details() -> None:
     assert ".chevron::before" in page
     assert "flex: 1 1 auto;" in page
     assert "width: auto;" in page
-    assert 'font: 400 14px/1.55 "Microsoft YaHei", "PingFang SC", "Segoe UI", sans-serif;' in page
+    assert 'font: 400 14px/1.55 system-ui, "Microsoft YaHei", "PingFang SC", "Segoe UI", sans-serif;' in page
     assert "#status:empty { display: none; }" in page
     assert ".record-selector" in page
     assert "selector.type = 'radio';" in page

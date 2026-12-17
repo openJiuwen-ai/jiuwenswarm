@@ -286,6 +286,30 @@ async def test_statically_resolvable_commands_keep_policy_verdict(boundary, args
     assert asked == []
 
 
+async def test_execution_tools_stay_on_human_gate_even_when_policy_allows(boundary):
+    """执行类工具在 Process CLI 必须人工批准：manager 策略放行不豁免门闩。
+
+    旧 ``ProcessCliPermissionEngine`` 把这类调用的判定级别抬成 ASK；迁移后
+    判定在 manager，defaults ``*`` 放行会让 ``code`` 等执行类工具静默执行，
+    门闩只在已弹卡的场景生效。判定级别必须在宿主入口抬回 ASK。
+    """
+    asked = []
+
+    async def confirm(request):
+        asked.append(request)
+        return PermissionConfirmResponse(approved=True)
+
+    rail = _cli_rail(boundary, request_permission_confirmation=confirm)
+    ctx = SimpleNamespace(session=None, extra={})
+    decision = await rail.resolve_interrupt(
+        ctx, _call("code", {"message": "print('hi')"}), None, {},
+    )
+    assert type(decision).__name__ == "ApproveResult"
+    assert len(asked) == 1
+    assert asked[0].result.permission == PermissionLevel.ASK
+    assert asked[0].auto_confirm_key == ""
+
+
 async def test_no_workspace_fails_closed_like_before(boundary):
     """Missing workspace keeps the fail-closed manual verdict (old behavior)."""
     component = UndeterminedShellGuardComponent()
@@ -541,6 +565,22 @@ def test_process_cli_rail_forces_undetermined_shell_guard_on(boundary):
     # Runtime patches go through the same override.
     rail.set_workspace_root(boundary.project)
     assert rail.installed_permission_config()["undetermined_shell_guard"] == {"enabled": True}
+
+
+def test_admission_consumes_the_published_config_not_the_raw_payload(boundary):
+    """Sparse republish must not split the gate facts from the verdict facts.
+
+    core ``update_config`` 是 replace + keep-key 恢复语义：发布副本
+    （``installed_permission_config()``）才是 manager 实际生效的策略。
+    admission 若直接消费调用方原始入参，稀疏 payload 缺 ``enabled`` 等键时
+    门闩会与裁决劈开（入参 False / 发布副本 True），fail-closed 兜底随之
+    走样。两条通道必须永远同源。
+    """
+    rail = _cli_rail(boundary)
+    rail.update_config({"enabled": True, "defaults": {"*": "allow"}})
+    installed = rail.installed_permission_config()
+    for key in ("enabled", "host_guard", "always_on_components", "undetermined_shell_guard"):
+        assert rail._admission._config.get(key) == installed.get(key)
 
 
 async def test_undetermined_guard_survives_snapshot_refresh(boundary):

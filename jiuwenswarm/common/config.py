@@ -86,7 +86,7 @@ EXTERNAL_TRANSPORT_CONFIG_PATH = ("modes", "team", "jiuwen_team", "external_tran
 _BUILTIN_EXTERNAL_CLI_AGENTS = ("claude", "codex")
 # Keep progressive tool search enabled by default for existing user workspaces
 # whose config.yaml predates this switch.
-DEFAULT_PROGRESSIVE_TOOL_ENABLED = False
+DEFAULT_PROGRESSIVE_TOOL_ENABLED = True
 # Opt-in gate for the tool_search retrieval layer: the layer mounts only when
 # progressive_tool_enabled (AbilityManager deferred assignment) and this switch
 # are both true.
@@ -1550,6 +1550,24 @@ def update_acp_session_sidebar_enabled_in_config(enabled: bool) -> None:
         return data
 
     update_config(mutate)
+
+
+def update_team_session_control_in_config(key: str, enabled: bool) -> None:
+    """Persist one session control switch under ``experimental``.
+
+    Args:
+        key: A key of ``TEAM_SESSION_CONTROL_DEFAULTS``.
+        enabled: New switch value.
+    """
+    from jiuwenswarm.common.team_session_control import TEAM_SESSION_CONTROL_DEFAULTS
+
+    if key not in TEAM_SESSION_CONTROL_DEFAULTS:
+        raise ValueError(f"Unknown team session control key: {key}")
+    data = load_yaml_round_trip(CONFIG_YAML_PATH)
+    if "experimental" not in data or data["experimental"] is None:
+        data["experimental"] = {}
+    data["experimental"][key] = bool(enabled)
+    dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
 
 def update_comfyui_workflow_enabled_in_config(enabled: bool) -> None:

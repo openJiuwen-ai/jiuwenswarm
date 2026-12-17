@@ -879,6 +879,9 @@
         "persist_history": "保存历史",
         "vad_error": "检测人声",
         "parse_event": "解析模型事件",
+        "send_response": "发送模型回应请求",
+        "send_tool_receipt": "发送工具回执",
+        "update_context": "更新模型背景",
         "getDisplayMedia": "申请屏幕共享",
         "videoTrack": "读取视频轨道",
         "attachStream": "挂载画面",
@@ -988,6 +991,9 @@
           "mute_speaker": "未能切换语音播放开关，请确认当前播放状态后重试。",
           "provider_event": "实时模型处理本轮对话时返回错误，具体原因请查看详情。",
           "parse_event": "收到的模型消息无法解析，本条消息未能正常处理。",
+          "send_response": "模型回应请求未能发送完成，部分内容可能已提交。",
+          "send_tool_receipt": "工具回执未能发送完成。可在任务列表或原聊天中核对执行结果。",
+          "update_context": "模型背景未能更新。可以在界面中处理卡片。",
           "response_failed": "本轮模型回应已失败，请重新提问；具体原因请查看详情。",
           "execute_task": "本次任务调用未能提交，请查看详情并调整要求后重试。",
           "cancel": "未能确认停止任务是否成功，正在核对该任务的状态。",
@@ -1026,7 +1032,7 @@
           "realtime_session_create": "创建实时语音会话时，{{reason}}",
           "realtime_session_start": "启动实时语音会话时，{{reason}}",
           "connect": "建立实时语音连接时，{{reason}}",
-          "socket_closed": "实时语音连接已断开。{{reason}}",
+          "socket_closed": "实时语音连接已断开。{{reason}} 请重新开启语音对话。",
           "socket_error": "实时语音通信时，{{reason}}",
           "gateway_closed": "应用服务连接已中断。{{reason}}",
           "load_vad": "加载人声检测组件时，{{reason}}",
@@ -1040,6 +1046,9 @@
           "mute_speaker": "切换语音播放开关时，{{reason}}",
           "provider_event": "实时模型处理本轮对话时，{{reason}}",
           "parse_event": "解析模型返回的消息时，{{reason}}",
+          "send_response": "发送模型回应请求时，{{reason}}",
+          "send_tool_receipt": "向模型发送工具回执时，{{reason}}",
+          "update_context": "更新模型背景时，{{reason}}",
           "response_failed": "生成本轮模型回应时，{{reason}}",
           "execute_task": "提交任务调用时，{{reason}}",
           "cancel": "请求停止任务时，{{reason}}",
@@ -1086,6 +1095,7 @@
           "screen_permission": "浏览器未能获得屏幕共享许可，请检查浏览器和系统的屏幕共享权限后重新选择。",
           "browser_audio_unsupported": "当前浏览器缺少实时语音所需的音频能力，请使用支持该能力的浏览器。",
           "model_image_unsupported": "所选实时模型不支持共享画面输入，请选择支持图像输入的实时模型。",
+          "model_image_disabled": "当前实时模型未启用图像理解，请在模型设置中启用后再共享屏幕。",
           "missing_address": "尚未配置实时语音服务地址，请在实时模型设置中填写 WebSocket 地址。",
           "missing_key": "尚未配置实时语音服务密钥，请在实时模型设置中填写服务密钥。",
           "missing_model": "尚未配置实时语音模型，请在设置中选择或填写实时模型。",
@@ -1156,6 +1166,7 @@
       "generation": "多模态生成",
       "selectCapabilities": "请选择模型能力",
       "capabilityHint": "请仅勾选该模型实际支持的能力。",
+      "realtimeImageUnsupported": "豆包实时模型 1.2.6.1 不支持图像理解，请取消勾选该能力或选择其他模型版本。",
       "displayName": "模型展示名称",
       "displayNamePlaceholder": "默认使用模型名称，可自行修改",
       "nameInvalid": "请输入 1–100 个字符的模型展示名称",
@@ -1661,7 +1672,7 @@
       "kvCacheAffinity": "算力亲和",
       "teamMessageDelivery": "团队消息交互",
       "teamOrganization": "Swarm Organization",
-      "teamScheduledDispatch": "调度模式",
+      "teamCluster": "集群模式",
       "skillPack": "技能包",
       "toolOptimize": "工具检索优化",
       "designMode": "设计模式",
@@ -1707,11 +1718,6 @@
       "vllmEndpoint": "WebSocket 地址",
       "vllmModel": "部署模型",
       "doubaoRequiredFields": "填写已开通实时音视频服务的豆包 API Key。其余字段留空时使用灰色显示的默认值。",
-      "replyLanguageLabel": "回复语言",
-      "replyLanguageDescription": "控制语音与文字回复使用的语言。下次启动全双工后生效。",
-      "replyLanguageMatch": "跟随对话",
-      "replyLanguageZhCN": "简体中文",
-      "replyLanguageEn": "英语",
       "deleteTitle": "删除全双工模型配置",
       "deleteConfirm": "删除后将清除已保存的全双工模型地址、模型和密钥。",
       "requiredFields": "只需填写 API Key。其余字段留空时使用灰色显示的默认值。已保存的密钥无需重新输入。"
@@ -1721,11 +1727,6 @@
         "title": "实时模型",
         "description": "",
         "placeholder": "选择实时模型"
-      },
-      "realtime_reply_language": {
-        "title": "回复语言",
-        "description": "",
-        "placeholder": ""
       },
       "vision_model_ref": {
         "title": "辅助视觉模型",
@@ -1766,6 +1767,11 @@
       "preferred_language": {
         "title": "语言",
         "description": "设置应用程序界面的显示语言。"
+      },
+      "model_response_language": {
+        "title": "模型回复语言",
+        "description": "未在单次发送中指定语言时，模型按此偏好回复。自动表示跟随本轮内容。",
+        "auto": "自动"
       },
       "max_context_size_mb": {
         "title": "知识容量上限（MB）",
@@ -2056,6 +2062,22 @@
       "team_code_todo_reminder_disabled": {
         "title": "禁用 Code Todo 提醒",
         "description": "停止向调度模式下的 Code Agent 上下文注入周期性 Todo 提醒，成员仍可使用 Todo 工具。"
+      },
+      "team_session_control_enabled": {
+        "title": "会话控制",
+        "description": "在集群模式输入框的“+”菜单中提供会话级选项，可在下方逐项开放。关闭后这些选项全部隐藏，团队按默认配置运行。"
+      },
+      "team_session_git_identity_enabled": {
+        "title": "开放 Git 提交身份配置",
+        "description": "在 Code 模式下显示「独立 Git 身份」开关，可让成员以各自名称署名 Git 提交。"
+      },
+      "team_session_leader_harness_enabled": {
+        "title": "开放 Leader 引擎切换",
+        "description": "显示「Leader 引擎」选择，可为本次对话的 Leader 选用 Jiuwen、Claude 或 Codex。"
+      },
+      "team_session_hitt_enabled": {
+        "title": "开放人类成员开关",
+        "description": "显示「人类成员」开关，可决定 Leader 是否能把人类成员拉入团队协作。"
       },
       "task_full_duplex_enabled": {
         "title": "全双工实时对话",
@@ -2498,20 +2520,26 @@
   },
   "team": {
     "delivery": {
+      "system": "系统通知（system）",
+      "default": "默认投递",
+      "noExplicitMode": "普通私信（未标注来源和模式）",
+      "loading": "正在获取",
+      "refreshFailed": "更新失败，已有值为上次记录",
+      "missingRecord": "本次未获取到投递状态，已有值为上次记录",
       "requested": "发送模式",
       "receipt": "接收处理",
       "receiverDecision": "接收方决策",
       "handled": "已处理",
       "pending": "待处理",
-      "unrecorded": "未记录",
-      "unavailable": "尚未获取",
-      "evidenceTip": "模式来自原生消息元数据。已处理仅表示消息已消费，不保证任务完成；旧广播可能缺少具体模式。",
+      "unrecorded": "暂无接收方决策记录",
+      "unavailable": "暂无接收回执",
+      "evidenceTip": "系统通知由框架生成。默认投递表示发送者没有指定模式。私信不由 Jev 决策。已处理仅表示消息已消费，不保证任务完成。",
       "modes": {
         "steer": "steer：在工具调用边界通知",
         "follow_up": "follow_up：当前任务结束后处理",
         "abort": "abort：立即停止",
         "drop": "drop：丢弃",
-        "legacy": "legacy：Jev未配置或失败，回退原机制"
+        "legacy": "未获得 Jev 决策，已回退到原投递规则。请检查 Jev 配置和可用额度。"
       }
     },
     "members": "团队成员",
@@ -2940,6 +2968,7 @@
     "placeholderCompacting": "压缩进行中，暂时无法发送消息",
     "modelNotConfigured": "还没有配置可用的模型。请在「设置 → 模型」里配置一个模型，或登录获取限时免费模型。",
     "modelOutputLimit": "模型输出达到单次上限，回答未能完成。请在「设置 → 模型」中检查并适当调大该模型的「单次最大输出」，然后重试。",
+    "modelApiKeyRejected": "模型服务商拒绝了 API Key。请在「设置 → 模型」中检查密钥后重试。",
     "modelNameAmbiguousHint": "模型目录中存在多条同名配置，无法确定要使用哪一条。聊天会话：在模型选择器中重新选择具体模型即可恢复；定时任务：请编辑该任务并重新选择模型，或删除后重新创建（在执行会话里换模型不会更新任务配置）。",
     "sessionArchived": "该会话已归档，无法继续对话。请恢复会话或新建会话。",
     "sessionDeleted": "该会话已被删除，无法继续对话。",
@@ -3916,7 +3945,9 @@
       "viaChatPrompt": "我们一起来设置一个定时任务吧。首先，说明定时任务在 WorkSwarm 中的工作方式。然后询问我需要安排什么，以及应该在什么时候运行。"
     },
     "stats": {
-      "total": "任务总数 {{count}}"
+      "total": "任务总数 {{count}}",
+      "quotaHint": "每位用户最多可同时启用 {{max}} 个定时任务（当前已启用 {{running}} 个）",
+      "quotaMetaFallback": "（配额配置暂不可用，当前按默认 {{default}} 限制）"
     },
     "tabs": {
       "list": "任务列表",
@@ -4021,7 +4052,8 @@
       "every": "每",
       "everyHoursPlaceholder": "小时数",
       "everyMinutesPlaceholder": "分钟数",
-      "integerOnlyHint": "间隔必须为大于等于 1 的整数",
+      "hoursIntegerHint": "间隔必须为大于等于 {{min}} 的整数小时",
+      "minutesIntegerHint": "间隔必须为大于等于 {{min}} 的整数分钟",
       "hoursUnit": "小时",
       "minutesUnit": "分钟",
       "intervalUnit": {
@@ -4171,6 +4203,7 @@
       "expiredCannotRunNow": "任务过期，无法执行",
       "disabledCannotRunNow": "任务已停止，无法执行",
       "expiredCannotEnable": "任务过期，无法启动",
+      "quotaReached": "运行中的定时任务已达上限（{{max}}），请先停止部分任务",
       "loadDetailFailed": "获取任务详情失败",
       "nameRequired": "任务名称不能为空",
       "cronRequired": "Cron 表达式不能为空",
@@ -5327,7 +5360,8 @@
       "rebuilding": "正在重建技能，请耐心等待",
       "rebuildStillRunning": "重建仍在后台进行，请稍后在版本列表查看。",
       "rebuildCompleted": "技能重建完成",
-      "rebuildFailed": "重建失败: {{detail}}"
+      "rebuildFailed": "重建失败: {{detail}}",
+      "overwriteCancelled": "已取消覆盖导入。若未看到确认弹窗，请检查浏览器是否拦截了对话框后重试。"
     },
     "errors": {
       "installFailed": "安装失败",
@@ -5374,7 +5408,8 @@
       "skillPackageSingleFileTooLargeStreaming": "技能包内单个文件「{{fileName}}」解压后超过 {{limitMB}}MB 上限。请从技能包中移除或拆分该文件后重新上传。",
       "skillPackageUncompressedTooLarge": "技能包解压后总大小超过 {{limitMB}}MB 上限。请减少文件数量或压缩文件体积后重新上传。",
       "uninstallFailed": "卸载失败",
-      "uninstallFailedHint": "卸载失败，请稍后重试"
+      "uninstallFailedHint": "卸载失败，请稍后重试",
+      "builtinCapability": "技能 {{name}} 是平台内置能力，无需安装，可直接在对话中使用"
     }
   },
   "agent": {
@@ -6871,6 +6906,8 @@
       "connectTimeout": "连接超时，请检查服务是否可用后重试",
       "unreachable": "无法连接到服务器，请检查地址与网络",
       "commandNotFound": "启动命令「{{command}}」不存在，请检查命令或 PATH",
+      "notFoundNamed": "连接器「{{name}}」在本机不存在或已被移除",
+      "notFound": "连接器在本机不存在或已被移除",
       "handshakeFailed": "服务握手失败，请检查连接器配置后重试",
       "invalidConfig": "连接器配置有误，请检查地址与必填参数",
       "connectFailed": "连接失败，请检查配置后重试"
@@ -7077,6 +7114,9 @@
       "multiEnableMessage": "同时开启多个系统插件可能导致功能冲突，是否确认开启此插件？",
       "multiEnableConfirm": "确认开启",
       "conflictStatus": "需要处理",
+      "builtinConflictTitle": "内置系统插件冲突",
+      "builtinConflictHelp": "请发布方检查随应用提供的插件和排除配置，修正后完全退出并重新启动应用。",
+      "builtinId": "插件 ID “{{id}}” 已被内置系统插件使用，请修改 manifest.json 中的 package.id 后重新安装。",
       "conflictTitle": "检测到系统插件冲突",
       "conflictInvolved": "涉及插件",
       "conflictChoose": "选择要处理的插件",
@@ -9017,7 +9057,21 @@
       "pending": "待开始",
       "in_progress": "执行中",
       "blocked": "等待中",
-      "stopped": "已停止"
+      "stopped": "已停止",
+      "paused": "已暂停",
+      "pausing": "停止中..."
+    },
+    "taskActions": {
+      "stop": "停止",
+      "stopping": "停止中...",
+      "resume": "恢复",
+      "resuming": "恢复中...",
+      "retry": "重试",
+      "retrying": "重试中...",
+      "stopTitle": "暂停此任务并保留当前进展",
+      "resumeTitle": "从暂停处继续执行",
+      "retryTitle": "重新执行此任务",
+      "failed": "任务操作失败，请稍后重试。"
     },
     "autoReply": {
       "title": "自动判断回复",
@@ -9114,6 +9168,92 @@
     }
   },
   "assetPublish": {
+    "hubErrors": {
+      "validation_error": "上传参数校验失败，请检查文件及发布表单中的必填项。",
+      "missingConfig": "发布包缺少 plugin.yaml，请补齐后重新打包。",
+      "yamlAliases": "YAML 别名或锚点数量不能超过 {{limit}}。",
+      "yamlNodes": "YAML 节点数量不能超过 {{limit}}。",
+      "yamlDepth": "YAML 嵌套深度不能超过 {{limit}} 层。",
+      "yamlScalar": "YAML 中单个字符串不能超过 {{limit}} KB。",
+      "duplicatePath": "发布包中包含重复文件路径，请去重后重新打包。",
+      "emptyPackage": "市场包内没有资源文件，请检查后重新打包。",
+      "packageLayout": "无法识别发布包结构，请检查 Skill 目录和 SKILL.md，或使用标准市场包。",
+      "wrapUnsupported": "当前资源类型不支持自动打包或覆盖元数据，请上传标准市场包。",
+      "wrappedSize": "写入发布信息后，资源包超过大小限制，请缩小发布包。",
+      "skillNameLength": "Skill 名称无效或超过 {{limit}} 个字符，请检查名称。",
+      "skillDescriptionLength": "Skill 简介不能超过 {{limit}} 个字符。",
+      "frontmatterName": "请在 SKILL.md 开头填写字符串类型的 name。",
+      "previewSize": "预览图压缩后仍超过 {{limit}} MB，请缩小 preview.png。",
+      "mcpVersion": "请为连接器包提供版本号。",
+      "checksum_required": "缺少有效的 SHA-256 校验值，请重新检查发布包。",
+      "checksum_mismatch": "文件校验值不匹配，请重新打包并上传。",
+      "invalid_file_format": "请上传有效的 ZIP 文件，检查文件格式及内容是否损坏。",
+      "invalid_version": "请使用 1.0.0 这样的版本号（不带 v 前缀），或 7 位小写十六进制 Git 提交号。",
+      "invalid_plugin_config": "发布包配置无效，请检查 plugin.yaml 的格式和必填字段。",
+      "invalid_skill_md": "SKILL.md 校验失败，请检查文件编码和开头的 YAML 元数据。",
+      "zip_too_large": "ZIP 包超过解压限制，请减少文件数量或解压后的大小。",
+      "invalid_agent_plugin_manifest": "请检查智能体插件清单的格式和必填字段。",
+      "invalid_agent_plugin_capability": "智能体插件能力声明无效，请检查清单中的能力配置。",
+      "invalid_manifest_json": "manifest.json 无效，请检查 JSON 格式和必填字段。",
+      "missing_persona": "发布包缺少角色定义，请补齐后重新发布。",
+      "dangerous_content": "发布包包含不允许的内容，请检查并移除后重新发布。",
+      "invalid_visibility": "可见范围只能选择公开或私有。",
+      "unauthorized": "SkillHub 登录凭据无效，请重新登录后发布。",
+      "permission_denied": "当前账号没有权限发布或更新该资源。",
+      "plugin_name_exists": "同名资源已存在，请更换名称或为已有资源添加新版本。",
+      "plugin_type_immutable": "发布新版本时不能更改资源类型，请沿用原类型。",
+      "rate_limited": "上传请求过于频繁，请稍后再试。",
+      "visibility_immutable": "发布新版本时不能修改 Skill 可见性，请沿用现有设置。",
+      "skill_name_immutable": "发布新版本时不能更改 Skill 名称，请沿用原 plugin.yaml 中的 name。",
+      "plugin_type_publish_disabled": "当前 SkillHub 不支持发布此资源类型。",
+      "plugin_id_mismatch": "目标资源 ID 与发布包不匹配，请检查目标 ID、包名和类型。",
+      "manifest_validation_failed": "发布包清单校验失败，请检查资源名称、类型及目标 ID。",
+      "skill_limit_exceeded": "已达到当前账号的 Skill 发布数量上限。",
+      "skill_review_model_not_configured": "Skill 审查模型配置不完整，请联系 SkillHub 管理员。",
+      "agentos_scan_not_configured": "安全扫描服务尚未配置，请联系 SkillHub 管理员。",
+      "storage_error": "SkillHub 存储文件失败，请在“我的上传”中确认提交状态后联系管理员。",
+      "internal_error": "SkillHub 处理上传时发生内部错误，请先在“我的上传”中确认提交状态。",
+      "invalid_oauth_provider": "SkillHub 不支持当前登录方式，请检查登录配置。",
+      "detailBytes": "详情描述超过 {{limit}} 字节。发布 Skill 时，请精简 SKILL.md 正文（按 UTF-8 计算）。",
+      "configRequired": "请在 plugin.yaml 中填写必填字段 {{field}}。",
+      "configLength": "plugin.yaml 中的 {{field}} 不能超过 {{limit}} 个字符。",
+      "tagCount": "plugin.yaml 中的 metadata.tags 最多允许 {{limit}} 个标签。",
+      "tagComma": "metadata.tags[{{index}}] 不能包含逗号。",
+      "tagEmpty": "metadata.tags[{{index}}] 不能为空或只包含空格。",
+      "tagType": "请将 plugin.yaml 中的 metadata.tags 设置为字符串数组。",
+      "runtimeType": "SkillHub 不支持 plugin.yaml 中的 runtime.type，请检查运行时类型。",
+      "configName": "Skill 名称只允许小写字母和数字，段落间用单个连字符分隔。",
+      "configMapping": "plugin.yaml 的根节点必须为键值映射。",
+      "configKB": "plugin.yaml 不能超过 {{limit}} KB。",
+      "configEncoding": "请使用 UTF-8 编码保存 plugin.yaml。",
+      "yamlParse": "无法解析 YAML，请检查缩进、引号及字段格式。",
+      "frontmatterLength": "SKILL.md 开头的 {{field}} 不能超过 {{limit}} 个字符。",
+      "frontmatterType": "SKILL.md 开头的 {{field}} 必须为字符串。",
+      "frontmatterDescription": "请填写 SKILL.md 开头的 description，内容不能为空。",
+      "frontmatterKB": "SKILL.md 开头的 YAML 元数据不能超过 {{limit}} KB。",
+      "frontmatterFence": "SKILL.md 必须以 --- 开头，并用单独一行 --- 结束 YAML 元数据。",
+      "frontmatterMapping": "SKILL.md 开头的 YAML 元数据必须为键值映射。",
+      "skillEncoding": "请使用 UTF-8 编码保存 SKILL.md。",
+      "skillNameMismatch": "请保持 SKILL.md 和 plugin.yaml 中的 name 与 Skill 子目录名一致。",
+      "rolesList": "请将 SKILL.md 中的 roles 设置为列表。",
+      "rolesMinimum": "SKILL.md 中的 roles 至少需要 {{limit}} 个角色。",
+      "roleId": "请为 SKILL.md 中的 roles[{{index}}] 填写有效的 id。",
+      "missingSkillFile": "Skill 子目录中缺少 SKILL.md，请补齐后重新打包。",
+      "skillDirectory": "发布包必须包含且仅包含一个非隐藏的 Skill 子目录。",
+      "multipleConfigs": "发布包只能包含一个市场外层 plugin.yaml。",
+      "zipPath": "ZIP 包中有非法路径或符号链接，请移除后重新打包。",
+      "imageSize": "发布包中的 PNG 图片不能超过 {{limit}} MB。",
+      "imagePixels": "发布包中的图片不能超过 {{limit}} 百万像素。",
+      "invalidImage": "发布包中的 PNG 图片无效，请检查图标和预览图。",
+      "imageProcessor": "SkillHub 缺少图片处理组件 Pillow，请联系管理员。",
+      "fileMB": "上传文件不能超过 {{limit}} MB，请缩小发布包。",
+      "zipEntries": "ZIP 包内最多允许 {{limit}} 个条目。",
+      "zipMB": "ZIP 包解压后总大小不能超过 {{limit}} MB。",
+      "zipRatio": "ZIP 包内文件的压缩比不能超过 {{limit}}:1。",
+      "skillQuota": "已发布 {{used}} 个 Skill，已达到 {{limit}} 个的发布上限。",
+      "sameNameOtherType": "已存在同名但类型不同的资源，请更换名称。",
+      "ambiguousPlugin": "存在多个同名同类型的资源，请指定目标资源 ID。"
+    },
     "auth": {
       "portalAccount": "企业门户账号",
       "checking": "正在检查发布登录方式…",

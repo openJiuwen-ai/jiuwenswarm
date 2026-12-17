@@ -75,7 +75,7 @@ def test_inno_setup_bootstrap_reuses_shared_installer(tmp_path, scenario, expect
 def test_gateway_build_gate_runs_frozen_exe_and_stops_on_failure(tmp_path, exit_code):
     source = (ROOT / "scripts/build-electron-exe.ps1").read_text(encoding="utf-8")
     start = source.index("    $GatewayVerifier =")
-    end = source.index("    $A2UIVerifier =", start)
+    end = source.index("    $SwarmResourcesVerifier =", start)
     assert source.index("if (-not $FrontendOnly) {", source.index("$ShellExeName =")) < start
     assert end < source.index("# ── 5.")
     script = tmp_path / "verify.ps1"
@@ -103,11 +103,30 @@ def test_gateway_build_gate_runs_frozen_exe_and_stops_on_failure(tmp_path, exit_
     assert ("Frozen Gateway adapter bundle verification failed" if exit_code else "gate passed") in result.stdout
 
 
+def test_electron_uninstall_checks_only_its_own_executables():
+    source = (ROOT / "scripts/installer-electron.iss").read_text(encoding="utf-8")
+    assert "\nAppMutex=" not in source
+    setup = source.split("function InitializeSetup", 1)[1].split("end;", 1)[0]
+    assert r"CheckForMutexes('JiuwenSwarm.App,Global\JiuwenSwarm.App,WorkSwarm.App,Global\WorkSwarm.App')" in setup
+    uninstall = source.split("function InstallationRunning", 1)[1].split("function IsExistingPerUserInstallDir", 1)[0]
+    assert "CheckForMutexes" not in uninstall
+    assert r"Desktop := ExpandConstant('{app}\{#MyAppExeName}')" in uninstall
+    assert r"Backend := ExpandConstant('{app}\resources\backend\{#BackendExecutableName}')" in uninstall
+    shutdown = uninstall.index("--shutdown-worker --legacy-worker-pid ")
+    recheck = uninstall.index("Continue;", shutdown)
+    warning = uninstall.index("SuppressibleMsgBox(ShutdownWarning", recheck)
+    assert "ShutdownWarning :=" in uninstall[shutdown:recheck]
+    assert "Log(ShutdownWarning)" in uninstall[recheck:warning]
+    assert "Result := True;" in uninstall[warning:]
+
+
 def test_only_legacy_admin_migration_waits_until_install_confirmation():
     source = (ROOT / "scripts/installer-electron.iss").read_text(encoding="utf-8")
     shared = (ROOT / "scripts/windows-cli-preservation.iss").read_text(encoding="utf-8")
     helper = (ROOT / "scripts/preserve-windows-cli.ps1").read_text(encoding="utf-8")
-    assert "function InitializeSetup" not in source
+    setup = source.split("function InitializeSetup", 1)[1].split("end;", 1)[0]
+    assert "GetLegacyAdminUninstaller" not in setup
+    assert "RunLegacyAdminUninstaller" not in setup
     prepare = source[source.index("function PrepareToInstall"):]
     assert prepare.index("GetLegacyAdminUninstaller(AdminUninstaller)") < prepare.index(
         "RunLegacyAdminUninstaller(AdminUninstaller)"

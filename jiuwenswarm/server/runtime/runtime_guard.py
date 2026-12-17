@@ -181,7 +181,15 @@ def assemble_guarded_agent(adapter: Any, workspace: str) -> RuntimeGuardManager:
 
 
 def _bind_agent(agent: Any, manager: RuntimeGuardManager) -> None:
-    invoke, stream = agent.invoke, agent.stream
+    # 幂等绑定：重复初始化会先 close(permanent=True) 旧 manager 再重新装配，
+    # 但 agent.invoke / agent.stream 已是上一层的 guard 闭包——直接再包一层
+    # 会让工具实际跑在已关闭的旧 manager 上下文里（内层绑定覆盖外层）。
+    # 始终从最初捕获的原始入口重新包装，保证任意次重复装配都只有一层 guard。
+    original = getattr(agent, "dll_guard_entry", None)
+    if original is None:
+        original = (agent.invoke, agent.stream)
+        agent.dll_guard_entry = original
+    invoke, stream = original
 
     @wraps(invoke)
     async def guarded_invoke(*args, **kwargs):
