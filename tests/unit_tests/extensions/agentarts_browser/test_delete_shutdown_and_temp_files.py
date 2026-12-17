@@ -489,3 +489,113 @@ async def test_release_owner_scope_cancel_releases_held_flag_for_reaper(
     finally:
         client.slow_stop_ids.clear()
         await mgr.shutdown()
+
+
+async def test_shutdown_wakes_prewarm_waiter_without_starting_new_session(
+    tmp_path: Path,
+) -> None:
+    """Prewarm waiter woken by shutdown fails fast and never calls start_session."""
+    client = ControllableClient()
+    client.start_entered = asyncio.Event()
+    client.start_gate = asyncio.Event()
+    start_calls = 0
+    orig_start = client.start_session
+
+    async def _counting_start(
+        name: str, session_timeout: int = 900, *, timeout_s: float | None = None
+    ) -> CloudSessionInfo:
+        nonlocal start_calls
+        start_calls += 1
+        return await orig_start(name, session_timeout, timeout_s=timeout_s)
+
+    client.start_session = _counting_start  # type: ignore[method-assign]
+    mgr = AgentArtsSessionManager(
+        client_factory=lambda _c: client,
+        reaper_interval_s=0,
+        shutdown_timeout_s=2.0,
+        temp_root=tmp_path,
+    )
+    await mgr.start(_cfg(prewarm_count=1, max_sessions=1))
+    try:
+        await asyncio.wait_for(client.start_entered.wait(), timeout=2.0)
+        assert start_calls == 1
+
+        # Acquire blocks on prewarm_done_events because quota (1) is held by prewarm.
+        waiter_task = asyncio.create_task(
+            mgr.acquire(RuntimeResourceScope(owner_scope="w1", slot_key="w1"))
+        )
+        await asyncio.sleep(0.05)
+        assert not waiter_task.done()
+
+        await mgr.shutdown()
+        with pytest.raises(RuntimeResourceNonRetryableError, match="shutting down"):
+            await asyncio.wait_for(waiter_task, timeout=2.0)
+        assert start_calls == 1
+    finally:
+        client.start_gate.set()
+        await mgr.shutdown()
+
+
+async def test_shutdown_waits_for_sole_inflight_create_and_stops_it(
+    tmp_path: Path,
+) -> None:
+    """Sole gated in-flight create with no other leases is stopped before exit."""
+    client = ControllableClient()
+    client.start_entered = asyncio.Event()
+    client.start_gate = asyncio.Event()
+    mgr = AgentArtsSessionManager(
+        client_factory=lambda _c: client,
+        reaper_interval_s=0,
+        shutdown_timeout_s=5.0,
+        temp_root=tmp_path,
+    )
+    await mgr.start(_cfg())
+    try:
+        acq_task = asyncio.create_task(
+            mgr.acquire(RuntimeResourceScope(owner_scope="sole", slot_key="sole"))
+        )
+        await asyncio.wait_for(client.start_entered.wait(), timeout=2.0)
+
+        shut_task = asyncio.create_task(mgr.shutdown())
+        await asyncio.sleep(0.05)
+        assert not shut_task.done()
+
+        client.start_gate.set()
+        with pytest.raises(RuntimeResourceNonRetryableError):
+            await asyncio.wait_for(acq_task, timeout=2.0)
+        await asyncio.wait_for(shut_task, timeout=3.0)
+
+        assert len(client.stop_calls) == 1
+        assert client.live == {}
+        assert mgr.store.pending_reclaim == {}
+    finally:
+        client.start_gate.set()
+        await mgr.shutdown()
+
+
+async def test_shutdown_under_matching_host_wait_for_cleans_secrets_and_closes_client(
+    tmp_path: Path,
+) -> None:
+    """Matching outer wait_for timeout still cleans cfg-*.json and closes client."""
+    client = ControllableClient()
+    shutdown_budget = 0.4
+    mgr = AgentArtsSessionManager(
+        client_factory=lambda _c: client,
+        reaper_interval_s=0,
+        shutdown_timeout_s=shutdown_budget,
+        temp_root=tmp_path,
+    )
+    await mgr.start(_cfg())
+    lease = await mgr.acquire(RuntimeResourceScope(owner_scope="s1", slot_key="s1"))
+    cfg_file = Path(lease.extra_args[1])
+    proc_dir = mgr.temp_manager.process_dir
+    assert cfg_file.exists()
+    assert proc_dir is not None and proc_dir.exists()
+
+    client.slow_stop_ids.add(lease.lease_id)
+    client.slow_stop_delay_s = 30.0
+    await asyncio.wait_for(mgr.shutdown(), timeout=shutdown_budget)
+
+    assert not cfg_file.exists()
+    assert not proc_dir.exists()
+    assert client.closed is True

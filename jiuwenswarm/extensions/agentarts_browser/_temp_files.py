@@ -552,7 +552,8 @@ class ControlledTempConfigManager:
             return
         try:
             if deadline is not None:
-                rmtree_timeout = max(0.2, deadline - clock())
+                remaining = deadline - clock()
+                rmtree_timeout = max(0.05, remaining)
                 await asyncio.wait_for(
                     asyncio.to_thread(shutil.rmtree, proc_dir, True),
                     timeout=rmtree_timeout,

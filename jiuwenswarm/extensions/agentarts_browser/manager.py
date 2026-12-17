@@ -106,6 +106,7 @@ class AgentArtsSessionManager:
         self._wait_queues: dict[str, deque[_SlotWaiter]] = {}
         self._owner_drain_events: dict[str, asyncio.Event] = {}
         self._prewarm_done_events: set[asyncio.Event] = set()
+        self._inflight_changed_events: set[asyncio.Event] = set()
 
         self._replenish_task: asyncio.Task[None] | None = None
         self._reaper_task: asyncio.Task[None] | None = None
@@ -237,49 +238,73 @@ class AgentArtsSessionManager:
         if tasks_to_cancel:
             await asyncio.gather(*tasks_to_cancel, return_exceptions=True)
 
-        if client is not None:
-            attempted: set[str] = set()
-            batch = list(lease_ids)
-            while True:
+        # Reserve tail budget inside the shutdown deadline so local credential
+        # cleanup and client.aclose() always finish before an outer host
+        # wait_for(timeout=shutdown_timeout_s) cancels this coroutine.
+        cleanup_reserve = min(1.0, self._shutdown_timeout_s * 0.25)
+        cloud_deadline = deadline - cleanup_reserve
+
+        try:
+            if client is not None:
+                attempted: set[str] = set()
+                batch = list(lease_ids)
+                while True:
+                    wait_inflight: asyncio.Event | None = None
+                    async with self._lock():
+                        for lid in self._store.pending_reclaim:
+                            if lid not in attempted and lid not in batch:
+                                batch.append(lid)
+                        if not batch and self._store.inflight_creating:
+                            wait_inflight = asyncio.Event()
+                            self._inflight_changed_events.add(wait_inflight)
+                    if batch:
+                        attempted.update(batch)
+                        await self._stop_leases_within_deadline(
+                            client, batch, cloud_deadline
+                        )
+                        batch = []
+                        if cloud_deadline - self._clock() <= 0.05:
+                            break
+                        continue
+                    if wait_inflight is None:
+                        break
+                    remaining = cloud_deadline - self._clock()
+                    if remaining <= 0.05:
+                        self._inflight_changed_events.discard(wait_inflight)
+                        break
+                    try:
+                        await asyncio.wait_for(wait_inflight.wait(), timeout=remaining)
+                    except TimeoutError:
+                        break
+                    finally:
+                        self._inflight_changed_events.discard(wait_inflight)
+
                 async with self._lock():
-                    for lid in self._store.pending_reclaim:
-                        if lid not in attempted and lid not in batch:
-                            batch.append(lid)
-                if not batch:
-                    break
-                attempted.update(batch)
-                await self._stop_leases_within_deadline(client, batch, deadline)
-                batch = []
-                if deadline - self._clock() <= 0.05:
-                    break
-
-            async with self._lock():
-                unconfirmed = len(self._store.pending_reclaim) + len(
-                    self._store.inflight_creating
-                )
-            if unconfirmed > 0:
-                logger.warning(
-                    "[AgentArtsBrowser] shutdown finished with %d unconfirmed "
-                    "cloud session(s)",
-                    unconfirmed,
-                )
-
-        await self._temp_mgr.remove_files_concurrent(
-            temp_paths, deadline=deadline, clock=self._clock
-        )
-        await self._temp_mgr.cleanup_process_dir(
-            deadline=deadline, clock=self._clock, retry_pending=False
-        )
-
-        if client is not None and hasattr(client, "aclose"):
-            try:
-                close_timeout = max(0.1, deadline - self._clock())
-                await asyncio.wait_for(client.aclose(), timeout=close_timeout)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning(
-                    "[AgentArtsBrowser] client close failed: err=%s",
-                    type(exc).__name__,
-                )
+                    unconfirmed = len(self._store.pending_reclaim) + len(
+                        self._store.inflight_creating
+                    )
+                if unconfirmed > 0:
+                    logger.warning(
+                        "[AgentArtsBrowser] shutdown finished with %d unconfirmed "
+                        "cloud session(s)",
+                        unconfirmed,
+                    )
+        finally:
+            await self._temp_mgr.remove_files_concurrent(
+                temp_paths, deadline=deadline, clock=self._clock
+            )
+            await self._temp_mgr.cleanup_process_dir(
+                deadline=deadline, clock=self._clock, retry_pending=False
+            )
+            if client is not None and hasattr(client, "aclose"):
+                try:
+                    close_timeout = max(0.05, deadline - self._clock())
+                    await asyncio.wait_for(client.aclose(), timeout=close_timeout)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "[AgentArtsBrowser] client close failed: err=%s",
+                        type(exc).__name__,
+                    )
 
     async def _stop_leases_within_deadline(
         self, client: Any, lease_ids: list[str], deadline: float
@@ -613,6 +638,7 @@ class AgentArtsSessionManager:
         self._store.inflight_creating.pop(create_id, None)
         self._store.enqueue_reclaim(session_id, reason=reason, now=self._clock())
         self._schedule_reclaim()
+        self._notify_inflight_changed()
 
     async def _allocate_fresh_binding(
         self,
@@ -635,7 +661,14 @@ class AgentArtsSessionManager:
             async with self._lock():
                 now = self._clock()
                 self._store.prune_expired_unknown_inflight(now)
-                if owner_scope in self._store.closing_owners:
+                if not self._is_running():
+                    raise RuntimeResourceNonRetryableError(
+                        "AgentArts browser provider is shutting down"
+                    )
+                if (
+                    owner_scope in self._store.closing_owners
+                    or self._active_use_id.get(slot_key) != use_id
+                ):
                     raise RuntimeResourceNonRetryableError("owner scope is closing")
 
                 # 1. Pop first fresh instance from prewarm_pool.
@@ -720,6 +753,7 @@ class AgentArtsSessionManager:
                         now=self._clock(),
                         cooldown_s=UNKNOWN_CREATE_COOLDOWN_S,
                     )
+                    self._notify_inflight_changed()
                 logger.warning(
                     "[AgentArtsBrowser] realtime create timed out; 960s cooldown"
                 )
@@ -731,6 +765,7 @@ class AgentArtsSessionManager:
                         now=self._clock(),
                         cooldown_s=UNKNOWN_CREATE_COOLDOWN_S,
                     )
+                    self._notify_inflight_changed()
                 raise
             except (
                 AgentArtsAuthError,
@@ -739,10 +774,12 @@ class AgentArtsSessionManager:
             ) as exc:
                 async with self._lock():
                     self._store.inflight_creating.pop(create_id, None)
+                    self._notify_inflight_changed()
                 raise RuntimeResourceNonRetryableError(str(exc)) from exc
             except Exception as exc:  # noqa: BLE001
                 async with self._lock():
                     self._store.inflight_creating.pop(create_id, None)
+                    self._notify_inflight_changed()
                 raise RuntimeResourceError(str(exc)) from exc
 
             async with self._lock():
@@ -761,6 +798,7 @@ class AgentArtsSessionManager:
                         now=self._clock(),
                     )
                     self._schedule_reclaim()
+                    self._notify_inflight_changed()
                     raise RuntimeResourceNonRetryableError("owner scope is closing")
 
                 binding = self._store.bind_slot(
@@ -771,6 +809,7 @@ class AgentArtsSessionManager:
                     created_at=self._clock(),
                 )
                 binding.current_use_id = use_id
+                self._notify_inflight_changed()
                 return binding, False
 
     def _pop_fresh_prewarm_locked(self, now: float) -> PrewarmRecord | None:
@@ -1028,6 +1067,10 @@ class AgentArtsSessionManager:
         for ev in list(self._prewarm_done_events):
             ev.set()
 
+    def _notify_inflight_changed(self) -> None:
+        for ev in list(self._inflight_changed_events):
+            ev.set()
+
     def _schedule_replenish(self) -> None:
         if not self._started or self._shutting_down:
             return
@@ -1113,6 +1156,7 @@ class AgentArtsSessionManager:
                         cooldown_s=UNKNOWN_CREATE_COOLDOWN_S,
                     )
                     self._notify_prewarm_waiters()
+                    self._notify_inflight_changed()
                 await asyncio.sleep(self._replenish_backoff_s)
                 self._replenish_backoff_s = min(60.0, self._replenish_backoff_s * 2.0)
                 continue
@@ -1124,11 +1168,13 @@ class AgentArtsSessionManager:
                         cooldown_s=UNKNOWN_CREATE_COOLDOWN_S,
                     )
                     self._notify_prewarm_waiters()
+                    self._notify_inflight_changed()
                 raise
             except Exception as exc:  # noqa: BLE001
                 async with self._lock():
                     self._store.inflight_creating.pop(create_id, None)
                     self._notify_prewarm_waiters()
+                    self._notify_inflight_changed()
                 logger.warning(
                     "[AgentArtsBrowser] prewarm create failed: err=%s",
                     type(exc).__name__,
@@ -1161,6 +1207,7 @@ class AgentArtsSessionManager:
                     )
                     self._replenish_backoff_s = 2.0
                 self._notify_prewarm_waiters()
+                self._notify_inflight_changed()
 
     async def _drain_pending_reclaim(self) -> None:
         client = self._client
