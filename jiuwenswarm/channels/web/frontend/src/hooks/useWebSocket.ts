@@ -4,6 +4,7 @@
  * 管理 WebSocket 连接和消息处理
  */
 
+import type { HeartbeatAutomationMetadata, HeartbeatJobDTO } from '../types/heartbeat';
 import { freezeTeamExecutionPresentation } from '../features/teamRuntimeInterruption';
 import { deleteSessionViewport } from '../features/chatTimeline/sessionViewportCache';
 import { parseModelSelection } from '../features/settings/modules/models/modelGroupAdapters';
@@ -3488,6 +3489,49 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     return true;
   }, [flushPendingStreamDelta, updateSession]);
 
+  const showHeartbeatStart = useCallback((
+    sessionId: string, automation: HeartbeatAutomationMetadata, prompt: string, restore = false,
+  ) => {
+    refreshHeartbeatListAtRunStart(
+      heartbeatStartRefreshedRunIdsRef.current, automation.run_id, sessionId,
+      () => window.dispatchEvent(new CustomEvent('heartbeat-list-refresh', { detail: { sessionId } })),
+    );
+    const chat = useChatStore.getState();
+    const id = heartbeatUserMessageId(automation.run_id);
+    const existing = chat.getRuntime(sessionId)?.messages.find(
+      m => m.id === id || (m.role === 'user' && m.automation?.run_id === automation.run_id),
+    );
+    if (existing) {
+      if (!restore && prompt && existing.content !== prompt) {
+        chat.updateMessage(sessionId, existing.id, { content: prompt });
+      }
+      return;
+    }
+    const startedAt = restore && automation.triggered_at > 0 ? automation.triggered_at * 1000 : Date.now();
+    chat.addMessage(sessionId, {
+      id, role: 'user', content: prompt, timestamp: new Date(startedAt).toISOString(), automation,
+    }, { restore });
+  }, []);
+
+  // The start frame can expire from the replay window while the heartbeat is still running.
+  const restoreHeartbeat = useCallback(async (sessionId: string, executionId: string, runId: string) => {
+    if (heartbeatStartRefreshedRunIdsRef.current.has(runId)) return;
+    try {
+      const { jobs } = await request<{ jobs: HeartbeatJobDTO[] }>('heartbeat.job.list', { session_id: sessionId });
+      const runtime = useChatStore.getState().getRuntime(sessionId);
+      if (runtime?.activeExecutionId !== executionId || !runtime.foregroundIsProcessing) return;
+      const job = jobs.find(item => item.run_state.current_run_id === runId);
+      if (!job) return;
+      const automation = extractAutomation({ automation: {
+        kind: 'heartbeat', job_id: job.id, run_id: runId, source: job.metadata?.source,
+        trigger: job.run_state.current_trigger, triggered_at: job.run_state.current_run_started_at,
+      } });
+      if (automation) showHeartbeatStart(sessionId, automation, job.prompt, true);
+    } catch (error) {
+      console.warn('[WebSocket] Heartbeat recovery failed', sessionId, error);
+    }
+  }, [request, showHeartbeatStart]);
+
   const restoreForegroundFromSnapshot = useCallback((payload: Record<string, unknown>): void => {
     const sessionId = getPayloadSessionId(payload);
     console.info('[WebSocket] runtime.snapshot received', JSON.stringify({
@@ -3521,13 +3565,16 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           );
           if (owned) {
             processingRequestIdsRef.current.set(sessionId, owned.request_id as string);
+            if (owned.work_kind === 'heartbeat' && owned.state === 'running') {
+              void restoreHeartbeat(sessionId, executionId, owned.request_id as string);
+            }
           }
         }
       }
       return;
     }
     // Snapshots without a revision are legacy noise and own nothing.
-  }, [applyCommittedProcessingState, updateSession]);
+  }, [applyCommittedProcessingState, restoreHeartbeat, updateSession]);
 
   const clearThinkingForVisibleOutput = useCallback((sessionId: string) => {
     const currentMode = useSessionStore.getState().getRuntime(sessionId)?.mode;
@@ -5679,36 +5726,13 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           return;
         }
         const isProactiveRecommendation = isProactiveRecommendationPayload(payload);
-        // Only a live heartbeat start opens a user turn. Replay must not close current reasoning.
-        const hbAutomation = payload.is_processing === true && !replayed ? extractAutomation(payload) : null;
+        const hbAutomation = payload.is_processing === true ? extractAutomation(payload) : null;
         if (hbAutomation && !statusRuntimeEarly?.isLoadingHistory && !isProactiveRecommendation) {
-          refreshHeartbeatListAtRunStart(
-            heartbeatStartRefreshedRunIdsRef.current,
-            hbAutomation.run_id,
-            sessionId,
-            (heartbeatSessionId) => {
-              window.dispatchEvent(
-                new CustomEvent('heartbeat-list-refresh', { detail: { sessionId: heartbeatSessionId } }),
-              );
-            },
-          );
-          const userMsgId = heartbeatUserMessageId(hbAutomation.run_id);
-          const prompt = typeof payload.content === 'string' ? payload.content : '';
-          const existing = useChatStore.getState().getRuntime(sessionId)?.messages.find((m) => m.id === userMsgId);
-          if (existing) {
-            // 同一 run 重复帧：只在内容非空且发生变化时更新，避免空 content 的重复/延迟帧
-            // 覆盖掉已经正确显示的提示词（§2.1：空 content 不能覆盖此前已经显示的非空提示词）。
-            if (prompt && existing.content !== prompt) {
-              useChatStore.getState().updateMessage(sessionId, userMsgId, { content: prompt });
-            }
-          } else {
-            useChatStore.getState().addMessage(sessionId, {
-              id: userMsgId,
-              role: 'user',
-              content: prompt,
-              timestamp: new Date().toISOString(),
-              automation: hbAutomation,
-            });
+          // A replay can supply the first prompt, but cannot open a new turn.
+          if (!replayed || (statusRuntimeEarly?.foregroundIsProcessing &&
+              processingRequestIdsRef.current.get(sessionId) === hbAutomation.run_id)) {
+            const prompt = typeof payload.content === 'string' ? payload.content : '';
+            showHeartbeatStart(sessionId, hbAutomation, prompt, replayed);
           }
         }
 
@@ -7174,6 +7198,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     resolveEventSessionId,
     restoreForegroundProcessing,
     restoreForegroundFromSnapshot,
+    showHeartbeatStart,
     backfillOptimisticBubbleTimestamp,
     shouldDropDuplicatedEvent,
     t,

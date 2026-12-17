@@ -776,6 +776,9 @@ class HeartbeatSchedulerService:
         now = self._now_fn()
         cancelled_run_id: str | None = None
         cancel_status = "idle"
+        # Persist the pause before cancellation can race with natural completion.
+        if pause_schedule:
+            await self._store.disable(job.id, now)
         if run_id:
             self._cancel_intents[run_id] = bool(pause_schedule)
             try:
@@ -793,9 +796,6 @@ class HeartbeatSchedulerService:
                         consume_queue=False,
                     )
                     self._active_runs.pop(run_id, None)
-                elif pause_schedule:
-                    # Stop future scheduling while preserving the still-live run.
-                    await self._store.disable(job.id, now)
             finally:
                 self._cancel_intents.pop(run_id, None)
             await self._store.record_cancel_result(
@@ -805,8 +805,6 @@ class HeartbeatSchedulerService:
                 now=self._now_fn(),
             )
             cancelled_run_id = run_id
-        elif pause_schedule:
-            await self._store.disable(job.id, now)
         return {
             "job_id": job.id,
             "cancelled_run_id": cancelled_run_id,

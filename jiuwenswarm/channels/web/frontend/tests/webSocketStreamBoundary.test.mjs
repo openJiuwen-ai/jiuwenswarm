@@ -1259,6 +1259,66 @@ test('heartbeat start shows the prompt and refreshes once without owning process
     assert.equal(connection.runtime().isProcessing, true);
     assert.deepEqual(refreshed, [sessionId]);
     assert.deepEqual(connection.runtime().messages.map((m) => [m.role, m.content]), [['user', start.content]]);
+
+    connection.receive('chat.processing_status', {
+      session_id: sessionId, request_id: 'run-2', is_processing: true, runtime_state_revision: 2,
+    });
+    const replay = {
+      ...start, request_id: 'run-2', content: 'Missed prompt', runtime_event: { replayed: true },
+      metadata: { automation: { ...start.metadata.automation, run_id: 'run-2' } },
+    };
+    connection.receive('chat.processing_status', replay);
+    connection.receive('chat.processing_status', replay);
+    assert.deepEqual(connection.runtime().messages.map(m => m.content), [start.content, replay.content]);
+    assert.deepEqual(refreshed, [sessionId, sessionId]);
+  } finally {
+    await connection.dispose();
+  }
+});
+
+test('reconnect restores only the active heartbeat when the start was missed', async (context) => {
+  const sessionId = 'offline-heartbeat';
+  const connection = await mountConnection(context, [sessionId]);
+  const refreshed = [];
+  window.addEventListener('heartbeat-list-refresh', (event) => refreshed.push(event.detail.sessionId));
+  try {
+    const snapshot = {
+      session_id: sessionId, revision: 6, is_processing: true, execution_id: 'current',
+      executions: [{ execution_id: 'current', request_id: 'run-2', work_kind: 'heartbeat', state: 'running' }],
+    };
+    await act(async () => connection.receive('runtime.snapshot', snapshot));
+    useChatStore.getState().appendReasoning(sessionId, 'Already streaming');
+    const list = connection.requests.find(frame => frame.method === 'heartbeat.job.list');
+    assert.ok(list);
+    await connection.respond(list, { jobs: [
+      { id: 'old', prompt: 'Previous', run_state: { current_run_id: 'run-1' } },
+      { id: 'active', prompt: 'Current', run_state: { current_run_id: 'run-2' } },
+    ] });
+    await act(async () => connection.receive('runtime.snapshot', snapshot));
+    assert.deepEqual(connection.runtime().messages.map(m => m.content), ['Current']);
+    assert.equal(connection.runtime().reasoningSegments.at(-1).closed, false);
+    assert.deepEqual(refreshed, [sessionId]);
+    assert.equal(connection.requests.filter(frame => frame.method === 'heartbeat.job.list').length, 1);
+  } finally {
+    await connection.dispose();
+  }
+});
+
+test('late heartbeat recovery cannot reopen a settled turn', async (context) => {
+  const sessionId = 'settled-heartbeat';
+  const connection = await mountConnection(context, [sessionId]);
+  try {
+    await act(async () => connection.receive('runtime.snapshot', {
+      session_id: sessionId, revision: 6, is_processing: true, execution_id: 'old',
+      executions: [{ execution_id: 'old', request_id: 'run-1', work_kind: 'heartbeat', state: 'running' }],
+    }));
+    const list = connection.requests.find(frame => frame.method === 'heartbeat.job.list');
+    connection.receive('chat.processing_status', { session_id: sessionId, is_processing: false, runtime_state_revision: 7 });
+    await connection.respond(list, { jobs: [
+      { id: 'old', prompt: 'Late', run_state: { current_run_id: 'run-1' } },
+    ] });
+    assert.equal(connection.runtime().isProcessing, false);
+    assert.equal(connection.runtime().messages.length, 0);
   } finally {
     await connection.dispose();
   }
