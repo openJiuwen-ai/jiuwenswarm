@@ -104,7 +104,7 @@ RenderNode(
 
 可编辑时按 Enter 换行，只读时保留原文。用 `ui.change` 的 `data.value` 读取包含换行的全文，`data.isComposing` 为 false 时更新待保存的描述。
 弹窗内的名称 Input 和描述 TextArea 各自绑定 change。重绘时回填草稿，取消后重新打开时传入原值。
-自定义底栏的普通保存按钮只发送空对象，处理 `ui.click` 时从插件草稿读取两项值。Form.Item 仅支持 Input。
+自定义底栏的普通保存按钮只发送空对象，处理 `ui.click` 时从插件草稿读取两项值。需要统一校验时，见下文的表单示例。
 
 页内插件和 AgentServer 插件都能使用 Checkbox。省略 `label` 时只显示复选框。下面是带文字的 AgentServer 示例。
 
@@ -274,12 +274,55 @@ RenderNode(
 禁用页签与断连时不可切换，页签内容同样计入层级与节点预算。
 
 旧 action 组件与旧事件名（`ui.press`、`ui.toggle`、`ui.input`）已移除：节点只接受目录内的组件，
-交互只通过 `events` 声明 `ui.click`、`ui.change`、`ui.press_enter`、`ui.select`、`ui.search`、`ui.clear`、`ui.ok`、`ui.cancel`。
+交互通过 `events` 声明。各组件可用的事件和数据见 [S_17 第 5 章](../docs/specs/S_17_webui-component-props.md)。
 Handler 从 `payload["data"]` 读取事件数据；单个节点不再支持 action 声明。
 下行帧的 schema_version 为 1。
 
 `application.entry` 为应用范围，以当前 Web 连接为身份，不要求会话。首次访问时挂载，ready 被接受后保存浏览器访问标记，后续刷新跳过；clear 或失败关闭入口。`application.sidebar.footer`、`application.menu`、`application.menu.main`、`task.function` 与 `task.function.main` 同样使用应用范围；菜单和任务入口及其页面在空对话中可用，切换会话保持实例。应用范围槽位的 Handler 中 `ops.session_context` 为 `None`，插件应使用 `session_id=""`（或直接复用 `request.target.session_id`）且不得显式指定 `scope="session"`；旧版按会话作用域编写的 `application.menu` 插件如强依赖 `ops.session_context` 或显式 `scope="session"` 需同步迁移并重载。其余槽位默认使用真实会话，设置槽位也允许显式应用范围。文件组件与请求校验、回执见
 [F_07](../docs/features/F_07_ui-contributions.md)。
+
+## 在弹窗里保存草稿和提交表单
+
+页内插件和 AgentServer 插件都可以组合 Form、Button 和 Modal。只需提交时，省略 Form 上的事件声明。
+下面的 AgentServer 示例还需要保存草稿和关闭确认，因此显式订阅了 `ui.values_change`。
+
+```python
+initial = {"title": "", "notes": ""}
+form = RenderNode(
+    "Form",
+    {"id": "editor", "initialValues": initial},
+    children=(
+        RenderNode(
+            "Form.Item",
+            {"name": "title", "label": {"zh": "标题", "en": "Title"}, "rules": [{"required": True}]},
+            children=(RenderNode("Input"),),
+        ),
+        RenderNode("Form.Item", {"name": "notes"}, children=(RenderNode("TextArea"),)),
+    ),
+    events={"ui.values_change": {"id": "edit"}},
+)
+footer = [
+    RenderNode(
+        "Button",
+        {"value": {"zh": "保存草稿", "en": "Save draft"}, "htmlType": "button"},
+        events={"ui.click": {"id": "draft"}},
+    ),
+    RenderNode(
+        "Button",
+        {"value": {"zh": "提交", "en": "Submit"}, "form": "editor", "htmlType": "submit"},
+        events={"ui.click": {"id": "publish"}},
+    ),
+]
+dialog = RenderNode("Modal", {"open": True, "footer": footer}, (form,), events={"ui.cancel": {"id": "close"}})
+```
+
+- 插件按实例保存上次成功保存的值和当前草稿，两者从相同的初值开始。处理 `edit` 时用 `data.allValues` 更新草稿，无需逐字重绘。只需一个字段时可单独监听该控件的 `ui.change`。
+- 点击“保存草稿”触发 `draft`，数据为 `{}`。插件保存当前草稿，即使标题为空也能保存。点击“提交”或在标题框按回车时，AntD 校验通过才发送 `publish`，`data` 直接包含标题和备注。备注框回车换行。
+- 点击 × 触发 `close`，数据为 `{}`。草稿与已保存值相同就关闭，否则插件显示确认框。选择继续编辑时用当前草稿重新设置 `initialValues`。
+- 重置按钮的 `ui.click` 只表示用户点击了按钮。表单位于已停用的页签时，外部按钮仍可发送点击事件，但表单会拒绝重置。若插件在点击处理器中将草稿恢复为初值，应仅在目标表单已挂载且处于活动状态时启用重置按钮。
+- 插件记录本次保存的数据，成功后更新已保存值。失败时保留草稿并用字段的 `validateStatus`、`help` 显示错误。重新渲染会重新初始化表单。
+
+订阅整表变化会在每次编辑时发送全部字段，包括密码。登录表单只绑定提交按钮即可。远端插件处理草稿时应考虑事件送达顺序，普通按钮和关闭事件不会补发字段值。
 
 ## 插件文件页面
 

@@ -1,6 +1,6 @@
 # WebUI 组件规则规约
 
-最近修订：2026-12-16。关联实现：[F_01](../features/F_01_antd-components.md)、[F_02](../features/F_02_client-capabilities.md)。
+最近修订：2026-12-17。关联实现：[F_01](../features/F_01_antd-components.md)、[F_02](../features/F_02_client-capabilities.md)。
 
 ## 范围与适用条件
 
@@ -24,10 +24,17 @@
   图像优先、加载失败后的 children 显示及文本缩放由 AntD 处理；允许空头像，不再接受 name。
   首字母、配色、字色和字号由插件声明，宿主不推导账号展示。显式 src 仍须为合法的非空资源地址。
 - Input.autoComplete 为可选字符串，直接传给 AntD Input 的原生自动填充属性；插件可声明 off，但浏览器密码管理器可以忽略此偏好，宿主不承诺禁止保存密码弹窗。
-- Form.name 在同一渲染实例内唯一；禁止嵌套 Form。可选 requiredMark 为布尔值，直接传给 AntD Form；false 隐藏必填星号，不改变 rules 的必填校验。Form.Item 仅接收 name、可选 label/rules 和一个 Input，字段名按字面解释，同一 Form 内不得重复。
+- Form 可匿名、可空，禁止嵌套。若提供标识，同一实例内按 `id ?? name` 唯一关联。无名 Form.Item 仅负责布局，可包含多个节点。
+  具名 Form.Item 必须位于 Form 内，同一表单中的字段名按单段字面值解释且不得重复，每项直接绑定一个[支持的控件](../../../../../../../../resources/extensions_v2/webui/components/form-fields.json)。
+  每张表单的具名字段总数受协议对象的键数上限约束。未编辑时也提交当前已注册字段的初值，保留空字符串、布尔值、数值、单选空值和多选数组。
+  表单和偏好存储不能同时控制 Switch。字段初值依次取 Form.initialValues、Form.Item.initialValue 和控件初值。字段未显式设置的尺寸、外观和禁用状态沿用表单设置。
 - Form 在保留的隐藏页签或暂时停用的内容中保留字段值；断连、replace、clear、实例结束或 destroyOnHidden 导致实际销毁时重新初始化。
-- rules 支持字符串 required/min/max/pattern/message；前端使用 AntD Form 在 blur 和按钮确认时本地校验，Form.Item 展示关联错误。禁止函数、自定义 validator 和表单输入的上行事件声明。
-- Button.form 引用当前实例内的 Form.name；校验通过后，以字段名为键直接放入 ui.click.data。无 form 的按钮保持 data={}，无效引用不执行普通点击。
+- WebUI 表单默认在字段失焦时执行本地校验。`validateTrigger` 控制自动校验时机，设为 `false` 仍会在提交时校验。字段标记与校验规则分开配置。
+  绑定 `ui.values_change` 的表单发送 `{changedValues, allValues}`，只接受与整表数据一致的非空变更。初始化和重置不派发此事件。控件事件可独立绑定。
+- Button.form 引用同一实例中的表单。提交与重置按钮省略引用时使用所在表单，匿名表单只支持内部关联。
+  `htmlType="submit"` 使用浏览器提交顺序，校验成功后只有实际提交按钮发送 `ui.click`，数据为按字段名平铺的值。禁用表单不可提交。
+  浏览器触发无提交按钮的隐式提交时，Ant Design 执行本地校验，不派发按钮事件。停用表单拒绝外部提交和重置。
+  声明 form 并省略 htmlType 的按钮只在点击时校验提交。普通按钮和重置按钮发送空对象，重置恢复初值。链接按钮不能声明 form 或 htmlType。
 - Dropdown.items 的普通菜单项声明唯一非空 key、label，可选 type=item 和 disabled；分隔项使用 AntD 原生 type=divider，可选 key。所有显式 key 唯一；禁用项及分隔项不接受点击事件。触发器使用 icon 或一棵展示型 children 内容，不接受嵌套交互组件；触发子树中的 Image 必须由插件显式设置 preview=false。展开/收起在本地处理，可点击菜单项发送 ui.select.data.key。
   label 接受非空字符串或非空展示节点数组，复用 Box、Text、Avatar、Image、Tag；节点数组与触发内容使用相同的校验和树规模限制，不接受嵌套交互或图片预览。插件可组合头像与正文 Text，正文颜色由主题决定。
   autoFocus 为可选布尔值，遵循 AntD 默认 false；鼠标展开不主动聚焦菜单项，键盘交互沿用 AntD 行为。styles.root.width 接受 0–4096 的数值（px），直接传给 AntD；具体菜单宽度由插件声明，例如 200。
@@ -56,7 +63,9 @@ Input.autoComplete is an optional string passed directly to AntD Input. Plugins 
 
 Dropdown menu entries support native AntD disabled and type=item properties; dividers use type=divider with an optional key. Explicit keys must be unique. Disabled entries and dividers cannot dispatch actions. A label is a nonempty string or an array of display nodes (Box, Text, Avatar, Image, Tag), using the same validation and tree limits as the trigger; interactive content and image previews are prohibited. Plugins can compose an avatar and regular theme-colored Text. Optional autoFocus follows AntD's false default and preserves native keyboard behavior. Optional destroyOnHidden maps directly to AntD; true destroys the menu on close so reopening does not retain its previous focus highlight. Optional styles.root.width passes a 0–4096 pixel number directly to AntD; plugins choose the actual width, such as 200.
 
-Form owns controlled string fields and local blur/confirmation validation. Retained hidden tabs and temporary content inactivity preserve field values; disconnection, replacement, clearing, instance disposal or destroyed tab content resets them. Its optional boolean requiredMark maps directly to AntD Form: false hides the required marker while preserving required validation. Button.form references a unique Form in the same rendering instance and sends its fields directly in ui.click.data. Ordinary buttons keep empty data. Dropdown declares key/label items, opens locally, and sends the selected key through ui.select. The trigger uses either icon or one display-only child subtree. Images in its trigger subtree must explicitly set preview=false. Optional placement and align use native AntD positioning, with two anchor points and optional offsets bounded to -128..128px. The entry consumer survives clear and uses native modal focus isolation. The sidebar footer is application scoped, accepts at most three vertically arranged contributions without a chat session, prioritizes delivered frames over error-only records, caps each at the sidebar width and 48px high with its own clipping, and leaves 12px at the bottom. The rail navigation scrolls independently when vertical space is tight; the footer sits outside that scroll area and always renders in full.
+A named Form.Item binds one control. Form preserves typed values while mounted and resets them on disconnect, replacement or disposal. Individual controls may emit events alongside the optional Form event `ui.values_change`. Native submission validates locally and sends the successful submitter's `ui.click` with flat field values. An explicit Button.form reference resolves to `id ?? name` within this rendering instance. Omitting htmlType on a linked button keeps click-only validation. Ordinary and reset buttons send empty data.
+
+Dropdown declares key/label items, opens locally, and sends the selected key through ui.select. The trigger uses either icon or one display-only child subtree. Images in its trigger subtree must explicitly set preview=false. Optional placement and align use native AntD positioning, with two anchor points and optional offsets bounded to -128..128px. The entry consumer survives clear and uses native modal focus isolation. The sidebar footer is application scoped, accepts at most three vertically arranged contributions without a chat session, prioritizes delivered frames over error-only records, caps each at the sidebar width and 48px high with its own clipping, and leaves 12px at the bottom. The rail navigation scrolls independently when vertical space is tight; the footer sits outside that scroll area and always renders in full.
 
 Box supports bounded dimensions, spacing, backgrounds and responsive visibility. Host overrides take priority over the allowed `props.style` fields, which take priority over corresponding top-level properties. Its gap accepts none/sm/md/lg or a finite nonnegative number passed directly to AntD Flex.gap in pixels. marginInline accepts auto, bounded nonnegative numbers or px/% values and maps directly to native CSS. Image.fit supports contain/cover. Entry content fills the viewport; plugins compose split or centered pages without a login-specific layout component. See [page layout properties](S_03_page-composition.md).
 
@@ -65,7 +74,7 @@ Box supports bounded dimensions, spacing, backgrounds and responsive visibility.
 槽位重渲染策略影响 replace 语义：`application.menu.main`、`task.function.main` 与 `conversation.panel.right` 使用 `keep-mounted`，实例存活期内新帧保留仍然匹配的组件；其余槽位默认整树重建。下文“合法 replace 重新初始化/重置”的通用规则适用于 rebuild 槽位。`keep-mounted` 中的独立 Input 和 TextArea 按 [S_17](../../../../../../../../extensions_v2/docs/specs/S_17_webui-component-props.md#44-input) 判断字段是否变化。需要由服务端决定跨帧值时，使用受控属性并处理对应事件。
 
 - C-01：`createCatalog` 拒绝重复组件、重复槽位、未声明的默认属性和白名单之外的组件事件。
-- C-02：组件事件白名单为 ui.click、ui.change、ui.press_enter、ui.search、ui.clear、ui.select、ui.ok、ui.cancel。
+- C-02：组件事件白名单为 ui.click、ui.change、ui.values_change、ui.press_enter、ui.search、ui.clear、ui.select、ui.ok、ui.cancel。
   组件只能声明自身规则中的事件，不因事件名在白名单中就自动支持该事件。
 - C-03：`checkPropValue(rule, value, limits, depth?)` 校验单项属性或事件数据，合法时返回 `null`，
   非法时返回字符串；它不执行组件 `validate`、`prepare`，也不发送请求。
@@ -93,13 +102,14 @@ Box supports bounded dimensions, spacing, backgrounds and responsive visibility.
   其余槽位的 rootComponents 只声明可用的专用根组件，普通 Box/Card 等仍可作为根；
   application.menu.main 和 task.function.main 均接受普通组件树。
 - C-13：交互绑定同时关联挂载句柄、实例、localFrameId 与节点。只有当前代次已确认显示、
-  渲染成功且连接有效时才能发送；禁用或加载中的节点不能发送交互。
+  渲染成功且连接有效时才能发送。禁用或加载中的控件不能发送交互。禁用表单中显式启用的字段仍可触发表单变化。
+  内容停用期间普通按钮保留原有外观，统一渲染器释放其事件绑定。关联表单的提交和重置按钮同时停用，避免触发表单操作。
   Input 和 TextArea 的 ui.click 携带当前编辑值 `{value}`；只读时允许 ui.click，禁止 ui.change。
 - C-14：replace、clear、断连、渲染失败或所属消费者释放均使旧节点绑定失效。
   同 revision 重建也分配新的 localFrameId；旧显示确认和失败反馈不能作用于新代次。
 - C-15：每次合法组件回调独立发送，包括值相同且前一个请求未完成的回调。
   等待回执期间绑定或代次失效时返回 `stale` 并保留已收到的回执，不表示服务端副作用已撤销。
-- C-16：渲染器只接受规范化节点，插件不能注入 `className` 或任意样式。Box 和 Avatar 仅接受各自白名单中的 `style` 字段。宿主外观优先。
+- C-16：渲染器只接受规范化节点，插件只能使用组件白名单内的样式。Form 和 Form.Item 允许声明 `className`，不加载外部样式表。宿主外观优先。
   Box/Button 的 unstyled 外观使用原生元素，Button 仍保留禁用、可访问标签与事件派发语义。
 - C-17：WebUI 主题配置仅作用于 Provider 子树，使用宿主语义 token 和语言设置；
   Button 逐字显示插件标签，不自动在两个中文字之间添加空格。
@@ -134,7 +144,7 @@ Box supports bounded dimensions, spacing, backgrounds and responsive visibility.
 - C-23：TreeSelect 的 ui.select 发送本次选中节点的单个 `{value}`；ui.change 发送整体选择值，
   单选为字符串，multiple 或 treeCheckable 为数组，清空后分别为 null 与空数组；ui.clear 发送 `{}`。
   三项分别绑定，未绑定事件时仍可本地选择。disabled 或断连时禁用；初始化与合法 replace 不派发事件。
-  节点 key 缺省取 value，搜索按 title 过滤。普通点选检查 selectable；treeCheckable 模式检查 checkable 和 disableCheckbox，两者均拒绝 disabled 节点。
+  节点 key 缺省取 value，搜索按 title 过滤。普通点选检查 selectable；treeCheckable 模式检查 checkable 和 disableCheckbox，两者均拒绝新增 disabled 节点，整体选择允许保留初始禁用值。
 - C-24：Slider 的 ui.change 发送数值 `{value}`，拖动与键盘调整的每次有效变化都独立派发，不合并、不等待回执。
   仅在已绑定时派发；未绑定时仍可本地调整。初始化与合法 replace 不派发事件，disabled 或断连时禁用。
   数值需满足 min/max 以及 step（或 dots/marks）允许的取值。
@@ -180,7 +190,7 @@ Box supports bounded dimensions, spacing, backgrounds and responsive visibility.
   语言切换即时更新文字，不重建实例、不派发业务事件，不改变开关状态或包级偏好。
   纯图标 Button 的两种语言标签均须非空；无障碍标签和显示标签使用同一选定语言。
 - C-35：Checkbox 省略 label 时只显示复选框，提供时按界面语言显示文字。
-  传入 checked 时以插件最新帧为准，省略时由 AntD 管理当前挂载期间的勾选状态。
+  独立使用时，传入 checked 以插件最新帧为准，省略时由 AntD 管理当前挂载期间的勾选状态。
   禁用或断连时不可操作。仅为绑定的 ui.change 发送用户操作后的布尔值，未绑定不额外禁用。
   页内视图随界面语言重新挂载时，插件在 ui.ready 中决定重新绘制的值。
 - C-36：插件通过 `open` 控制 Modal 的显隐。用户操作只触发已绑定的回调，弹窗不会自行关闭。

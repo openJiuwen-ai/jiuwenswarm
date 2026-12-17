@@ -3,7 +3,7 @@
 | 项目 | 约定 |
 | --- | --- |
 | 维护范围 | 插件侧声明、AgentServer / Gateway 后端校验、Web 前端校验与渲染 |
-| 最近修订 | 2026-12-16 |
+| 最近修订 | 2026-12-17 |
 | 适用协议 | `webui-tree`，`schema_version=1`；本文件修订不等于自动升级 wire 版本 |
 | 相关设计与验证记录 | [F_01 组件目录与渲染适配](../../../channels/web/frontend/src/features/webui/docs/features/F_01_antd-components.md) |
 | 相邻行为契约 | [S_01 组件运行与交互](../../../channels/web/frontend/src/features/webui/docs/specs/S_01_components.md) |
@@ -12,7 +12,7 @@
 Ant Design 文档、示例插件、前后端规则表和已经安装的插件副本都不能独立定义另一套属性。
 后端负责最终拒绝非法输入，但“后端负责校验”不代表后端可以脱离本文件修改契约。
 
-前端可用组件见[组件目录](../../../channels/web/frontend/src/features/webui/catalog/componentCatalog.ts)。页内插件和 AgentServer 共用 Box 的全部属性定义，并支持 Popover 和 TextArea。
+前端可用组件见[组件目录](../../../channels/web/frontend/src/features/webui/catalog/componentCatalog.ts)。页内插件和 AgentServer 共用 Box、Form、Form.Item 与表单按钮的声明规则，并支持 Popover 和 TextArea。
 Gateway 使用独立校验器。Gateway 插件支持 Box 的既有顶层布局属性，不支持 `Box.props.style`、Popover 或 TextArea。
 Gateway 支持 Form / Form.Item、MediaSurface、FileImport、Button.form、Input.autoComplete、Image.fit、Dropdown 富菜单及 ApplicationSurface，暂不支持独立 Icon 节点和 Dropdown.icon。
 
@@ -70,7 +70,7 @@ Gateway 与 AgentServer 共同支持的属性使用相同名称和语义；宿�
 普通数据数组不参与组件路径解析。
 
 Python `RenderNode.children=()` 是模型默认值，序列化时省略；直接构造 JSON 时，叶子组件应省略节点级 children，不能传 `children: []`。
-插件不能传入任意 `className`、`style`、`onClick`、`srcdoc` 或 ReactNode。Box 和 Avatar 的 `style` 分别遵循第 4.1 节和第 4.19 节的字段白名单。
+插件不能传入任意 `className`、`style`、`onClick`、`srcdoc` 或 ReactNode。Box、Avatar 和表单样式分别遵循第 4.1、4.19、4.22 节的白名单。
 宿主的 `appearance`、主题 token、连接状态和本地交互状态也不是插件 props。
 
 ### 2.2 基础类型、尺寸与默认值
@@ -110,8 +110,8 @@ Tabs 隐藏页签的节点也计入整树预算。更小的组件字段限制优
 | Panel | 必须非空 | 只能作为树根；不能嵌套其他专用根组件 |
 | Divider | 允许 | 只能包含 Text；不能同时提供 props.children；vertical 时不能包含非空标题 |
 | Dropdown | 与 icon 二选一 | 自定义触发区恰有一个展示型子树；Gateway 只支持此方式，其他宿主提供 icon 时不得再提供子节点 |
-| Form | 必须非空 | Gateway 页面使用；仅包含 Form.Item，不允许嵌套 Form |
-| Form.Item | 必须一个 | Gateway 页面使用；必须位于 Form 内，仅包含一个不声明上行事件的 Input |
+| Form | 允许 | 不允许嵌套 Form。可以放置布局、说明、字段和按钮 |
+| Form.Item | 见第 4.23 节 | 无名项用于布局；具名项在表单内绑定一个直接子控件 |
 | MediaSurface | 不允许 | Gateway 应用背景使用；只能作为树根 |
 | ApplicationSurface | 不允许 | Gateway 应用形态与 WebUI 域（浏览器里运行的页内包）使用；只能作为 application.presentation 的树根 |
 | Tabs | 不允许 | 内容必须放在 items[].children |
@@ -172,7 +172,7 @@ MediaSurface 只能作为 Gateway 槽位 `application.background`、`application
 | `DropdownItem` | key: string（必填）；label: string / RenderNode[]（必填）；type: item；disabled / danger: boolean | key 去空白后非空且唯一；label 字符串去空白后非空，节点数组非空。type 与节点数组仅在 Gateway 支持；items 非空 |
 | `DropdownDivider` | type: divider（必填）；key: string | Gateway 分隔项；显式 key 去空白后非空且与普通项一起检查唯一性；不可选择 |
 | `DropdownAlign` | points: string[]（必填）；offset: number[] | Gateway 定位；points 恰有两个 tl/tc/tr/cl/cc/cr/bl/bc/br 锚点；offset 提供时恰有两个 -128..128px 偏移 |
-| `FormRule` | required: boolean；min / max: integer >= 0；pattern / message: string | 至少包含 required/min/max/pattern 之一；min <= max；pattern 为有效正则；提供 message 时去空白后非空 |
+| `FormRule` | [Form.Item 规则](#423-formitem) | Ant Design 可序列化校验规则，禁止函数和自定义 validator |
 | `FileTreeNode` | key / title / path: string（必填）；kind: file / directory（必填）；children: FileTreeNode[]；loaded / truncated: boolean | key 非空且唯一，path 唯一；目录数据最多 8 层 / 512 项；file 不接受 children / loaded / truncated；loaded=false 时不得提供 children |
 | `PreviewFile` | name / path: string（必填）；mimeType / content / downloadUrl: string；size: integer >= 0 | name 去空白后非空；至少提供 content 或 downloadUrl；downloadUrl 遵循 URL 规则 |
 | `ImagePreview` | src: string（必填） | 预览原图地址，遵循 URL 规则 |
@@ -274,12 +274,18 @@ AgentServer 校验插件提供的字段，浏览器在渲染前补入缺省值�
 | `icon` | IconName | 否 | — | 白名单图标名 |
 | `iconPlacement` | `start` / `end` | 否 | — | 图标在文案前或后 |
 | `aria-label` | LocalizedText | 否 | — | 纯图标按钮必需的无障碍名称 |
-| `form` | string，最多 200 UTF-8 字节 | 否 | — | Gateway 页面中同一实例的 Form.name；去空白后非空 |
+| `form` | string，最多 200 UTF-8 字节 | 否 | — | 同一渲染实例内的表单标识，见第 4.22 节 |
+| `htmlType` | button / submit / reset | 否 | 见下文 | 页内插件与 AgentServer 的按钮原生类型，独立于外观属性 type |
 | `openPanel` | string，最多 128 UTF-8 字节 | 否 | — | 同包右侧面板的实例 key |
 
 字号显示回退 medium。icon 存在且 value 去空白后为空时，必须提供非空 aria-label；target 只能与 href 一起提供。loading.delay 当前只要求有限数值。支持 ui.click；加载、禁用或断连时不能派发。
-form 引用必须有效；点击时先校验表单，成功后直接发送字段值，失败时展示本地错误并且不发送事件。
-普通按钮始终发送空 data。表单能力不改变 value、type、variant 或无障碍属性的名称。
+`form` 引用必须有效，外部按钮（包括 Modal 自定义底栏）可通过它关联表单。没有引用的提交和重置按钮使用所在 Form。
+`htmlType="submit"` 由点击或单行输入框原生回车触发，多个提交按钮遵循浏览器默认顺序。
+校验成功后仅派发实际提交按钮绑定的一次 `ui.click`，失败时就地显示字段错误。禁用的表单不能提交。
+没有提交按钮时，若浏览器在单行输入框按回车后触发隐式提交，Ant Design 仍执行本地校验，表单不会派发按钮的 `ui.click`。
+输入法选词不触发提交，TextArea 回车保留换行。`reset` 恢复字段初始值，普通按钮和重置按钮的点击数据均为 `{}`。
+省略 `htmlType` 的普通按钮默认是 button。已声明 `form` 且省略 `htmlType` 的按钮沿用点击时校验提交的行为，
+不成为默认回车按钮。链接按钮不声明表单关联或原生按钮类型。
 `openPanel` 遵循 `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`。用户点击且 `ui.click` 返回明确的 `accepted` 回执后，当前客户端可以打开并选中目标，此时源实例和 `conversation.panel.right` 中已渲染的目标都须保持挂载且活动。目标包取自可信源实例。会话范围源使用源实例的会话，application 范围源使用宿主当前会话。没有当前会话、收到普通渲染帧、失败回执、未知回执或交互已失效时，不切换页签。显式再次打开可恢复本客户端关闭的插件 Tab。关闭或隐藏 Tab 会释放 iframe 浏览上下文，后台观测继续运行。
 
 ### 4.4 Input
@@ -643,28 +649,55 @@ Gateway 仅支持展示型触发子树，不接受 icon。展示子树和菜单 
 
 名称使用共享白名单。size 省略时显示回退 medium；提供 aria-label 时以其去空白后的值作为 img 名称，省略时 aria-hidden。无子节点或事件，不接受任意 SVG、CSS 类或样式。
 
-### 4.22 Form（Gateway）
+### 4.22 Form
 
-| 属性 | 类型 | 必填 | 默认值 | 含义 |
-| --- | --- | --- | --- | --- |
-| `name` | string，最多 200 UTF-8 字节 | 是 | — | 去空白后非空，同一实例内唯一 |
-| `layout` | vertical / horizontal / inline | 否 | — | 显示回退 vertical |
-| `disabled` | boolean | 否 | — | 禁用表单输入 |
-| `ariaLabel` | string | 否 | — | 无障碍名称 |
-| `requiredMark` | boolean | 否 | — | false 隐藏必填星号，不改变必填校验 |
+页内插件和 AgentServer 使用[共享属性定义](../../../resources/extensions_v2/webui/components/form.json)。所有属性可省略。
+每张表单的具名字段总数沿用第 2 章的对象键数上限，布局容器不改变此预算。提交和变化事件仍受文本及帧大小限制。
 
-仅允许非空 Form.Item 子节点，不允许嵌套 Form；本身不声明事件。隐藏页签和暂时停用保留字段值；
-断连、replace、clear、实例释放或内容实际销毁时重新初始化。失焦及 Button.form 确认时本地校验。
+| 属性 | 类型与默认行为 |
+| --- | --- |
+| `name`、`id` | 非空字符串，最多 200 UTF-8 字节。引用键为 `id ?? name`，在当前实例内唯一。未提供两者时只能从表单内部提交或重置。实际 DOM 标识按实例隔离 |
+| `initialValues` | 以字段名为键的对象，用于初始化和重置。只能提供已声明字段的合法值 |
+| `layout` | vertical（默认）、horizontal、inline |
+| `labelCol`、`wrapperCol` | {span?: integer, offset?: integer}，各为 0..24 |
+| `colon`、`labelWrap`、`labelAlign` | 前两项为 boolean，默认显示横向标签冒号、不换行。对齐为 start / end |
+| `requiredMark` | boolean 或 optional，默认 true。只改变标记，不改变校验 |
+| `size`、`variant` | small / medium / large 或原生旧名 middle；InputVariant。子控件未显式指定时继承表单配置 |
+| `disabled` | boolean，默认 false。字段显式设置优先，禁用表单不允许提交 |
+| `validateTrigger` | 默认 onBlur。支持 onChange、onBlur、二者的数组或 false；关闭自动校验仍保留提交校验 |
+| `scrollToFirstError` | boolean 或 {focus?: boolean}，默认关闭 |
+| `autoComplete`、`aria-label` | 原生字符串，Form 不接受 `ariaLabel` 别名 |
+| `className`、`style` | 根节点类名和内联样式。样式限 Box 的 CSS 字段白名单，排除 backgroundImage，尺寸沿用第 4.1 节约束 |
+| `classNames`、`styles` | root、label、content、help、helpItem、extra 可选，分别为类名字符串或上述样式对象。不接收函数，不加载外部样式表 |
 
-### 4.23 Form.Item（Gateway）
+浏览器负责编辑和校验。保留挂载的隐藏页签和暂时停用保留字段值；断连、replace、clear、实例释放或内容销毁后重新初始化。
+`ui.values_change` 仅在显式绑定时发送，见第 5 章。草稿、保存时机、关闭前确认和业务错误由插件管理。
 
-| 属性 | 类型 | 必填 | 默认值 | 含义 |
-| --- | --- | --- | --- | --- |
-| `name` | string，最多 200 UTF-8 字节 | 是 | — | 去空白后非空，同一 Form 内唯一；按字面解释，不接受 __proto__ / constructor / prototype |
-| `label` | string | 否 | — | 字段标签 |
-| `rules` | FormRule[] | 否 | — | 字符串校验规则，不接受函数和自定义 validator |
+### 4.23 Form.Item
 
-必须位于 Form 内且恰有一个 Input 子节点，Input 不得声明上行事件。初始值取 Input.value、Input.defaultValue 或空字符串。
+[字段定义](../../../resources/extensions_v2/webui/components/form-item.json)与[控件绑定](../../../resources/extensions_v2/webui/components/form-fields.json)由页内插件和 AgentServer 共用。
+无 `name` 时用于布局，允许多个子节点，不占用字段名。具名项必须在 Form 内，只有一个可绑定的直接子控件。
+不按名称猜测控件能力。字段使用控件自己的值类型及选项、范围约束。初值依次取 Form.initialValues、Form.Item.initialValue、控件初值。
+不能将 Switch 的 preference 存储与表单绑定同时作为字段值来源。控件本身的事件可独立绑定。
+
+| 属性 | 类型与语义 |
+| --- | --- |
+| `name` | 非空字符串，最多 200 UTF-8 字节，在同一表单内唯一，按单段字面字段名处理，禁止 `__proto__`、`constructor`、`prototype` |
+| `label`、`tooltip`、`extra`、`help` | LocalizedText。tooltip 对应标签旁的提示 |
+| `layout`、`labelAlign`、`labelCol`、`wrapperCol`、`colon` | layout 限 horizontal / vertical，其他类型同 Form |
+| `hidden`、`noStyle` | boolean。隐藏项仍收集并校验，noStyle 用于仅绑定字段 |
+| `initialValue` | 按控件类型提供的单字段初值 |
+| `rules`、`required` | FormRule[]、boolean。required 是标记，要求非空需声明 rules |
+| `validateTrigger`、`validateFirst` | 触发时机同 Form，优先于表单配置。validateFirst 为 boolean 或 parallel |
+| `validateStatus`、`hasFeedback` | success / warning / error / validating 或空字符串；boolean |
+| `className`、`style` | 同 Form 根节点 |
+
+FormRule 支持 required、type、len、min、max、pattern、enum、whitespace 中至少一项，另可给出 warningOnly 和非空 message（LocalizedText）。
+最小值不得超过最大值，pattern 是交由浏览器构造正则的字符串。字符串长度、数值大小和数组长度按相应规则类型处理。
+具体枚举与类型以共享定义为准。插件负责保存时的业务校验，不应把浏览器校验当作服务端业务授权。
+
+Gateway 插件沿用独立校验器，仅支持具名非空 Form 直接包含具名 Form.Item，每项一个不声明事件的 Input，
+使用字符串校验和 `Button.form` 点击提交。Gateway 不接受 `htmlType` 或表单变化事件。
 
 ### 4.24 MediaSurface（Gateway）
 
@@ -831,7 +864,7 @@ TextArea 接受多行纯文本，所有属性均可省略，不接受子节点�
 | `autoComplete` | string | 原生自动填充提示，省略时沿用宿主和浏览器配置 |
 
 可编辑时，Enter 保留原生换行。`ui.press_enter` 通知按键时的值，换行后的完整文本由 `ui.change` 传递。只读时回车不插入换行。
-Form.Item 只接收 Input。独立 TextArea 通过 `ui.change` 上报全文，普通按钮的 `ui.click` 不包含输入框的值。
+TextArea 可作为表单字段。独立 TextArea 通过 `ui.change` 上报全文，普通按钮的 `ui.click` 不包含输入框的值。
 
 ## 5. 事件、状态与错误
 
@@ -840,7 +873,8 @@ Form.Item 只接收 Input。独立 TextArea 通过 `ui.change` 上报全文，�
 
 | 组件 | 事件 | data 全部字段 | 门禁 |
 | --- | --- | --- | --- |
-| Button | ui.click | 普通按钮为 {}；Gateway 表单按钮为 {字段名: string} | 节点已绑定，未 disabled / loading，连接有效；表单字段集合与引用 Form 完全一致 |
+| Button | ui.click | 普通和重置按钮为 {}；提交按钮直接携带已注册字段的键值对象 | 见第 4.3 节，字段必须属于关联表单且类型匹配 |
+| Form | ui.values_change | {changedValues, allValues} | 用户编辑后派发。变化字段非空且与当前字段值一致。初始化、重置不会派发 |
 | Input、TextArea | ui.click | value: string（必填） | 当前编辑值；readOnly 仍允许 click |
 | Input、TextArea | ui.change | value: string、isComposing: boolean（均必填） | 只读时禁止修改，组合输入期间 isComposing 为 true |
 | Input、TextArea | ui.press_enter | value: string（必填） | 页内插件与 AgentServer 的只读输入框仍可绑定回车。禁用、断连及输入法组合期间不派发。Gateway 独立校验器仍拒绝只读 Input 的回车事件 |
@@ -854,7 +888,7 @@ Form.Item 只接收 Input。独立 TextArea 通过 `ui.change` 上报全文，�
 | Select | ui.search | searchValue: string（必填） | showSearch 有效时发送，允许空串 |
 | Select | ui.clear | {} | allowClear 有效时发送 |
 | TreeSelect | ui.select | value: string（必填） | 本次单项；节点必须可选或可勾选且未禁用 |
-| TreeSelect | ui.change | value: TreeSelection（必填） | 整体选择，必须匹配 multiple / treeCheckable；值唯一且有效 |
+| TreeSelect | ui.change | value: TreeSelection（必填） | 整体选择须匹配 multiple / treeCheckable，值唯一且有效。初始选择中的禁用、不可选或不可勾选节点可保留，不能通过事件新增这类节点 |
 | TreeSelect | ui.clear | {} | allowClear 有效时发送 |
 | Slider | ui.change | value: number（必填） | 检查区间、步长或 dots 候选；每次有效变更独立发送 |
 | Tabs | ui.change | activeKey: string（必填） | 必须对应已存在且未禁用的页签 |
@@ -911,6 +945,7 @@ Form.Item 只接收 Input。独立 TextArea 通过 `ui.change` 上报全文，�
 | Box | [共享规则](../../../resources/extensions_v2/webui/components/box.json)、[box.ts](../../../channels/web/frontend/src/features/webui/catalog/components/box.ts) | webuiBox：行列布局、尺寸、溢出与宿主覆盖 | 工作台组合视图、Token Weather、用户菜单布局 |
 | Text | basic.ts | webuiText：文案、语义色与排版 | 工作台文字、Token Weather、Tabs / Divider 内容 |
 | Button | basic.ts | webuiButton：标签、图标、链接、loading、点击 | 侧栏入口、任务入口、聊天头部、轮次用量与操作、登录 / 登出视图 |
+| Form、Form.Item | [表单](../../../resources/extensions_v2/webui/components/form.json)、[字段](../../../resources/extensions_v2/webui/components/form-item.json)、[按钮](../../../resources/extensions_v2/webui/components/form-button.json) | webuiForm、webuiButton：编辑、重置、校验与提交 | 页内插件、AgentServer，Gateway 仅支持既有登录子集 |
 | Input | input.ts | webuiInput：编辑、输入法组合、Enter | 插件输入与参数编辑 |
 | TextArea | [共享规则](../../../resources/extensions_v2/webui/components/textarea.json)、[input.ts](../../../channels/web/frontend/src/features/webui/catalog/components/input.ts) | webuiTextArea：多行编辑、换行与自适应高度 | 页内插件、AgentServer |
 | Popover | [共享规则](../../../resources/extensions_v2/webui/components/popover.json) | webuiPopover：触发区、正文和开关请求 | 页内插件、AgentServer |
@@ -937,7 +972,7 @@ Form.Item 只接收 Input。独立 TextArea 通过 `ui.change` 上报全文，�
 | FileImport | fileImport.ts | webuiFileImport：系统文件选择、经导入凭据上传、进度与错误提示 | 外观插件导入主题与恢复备份 |
 | ApplicationSurface | applicationSurface.ts | webuiApplicationSurface 与 presentation：原生形态入口、受控会话桥接与沙箱 | Gateway 应用形态插件、WebUI 域页内包 |
 
-除 Box、TextArea、Checkbox、Modal 和 Popover 的共享规则外，上述规则文件均位于前端 catalog/components，适配器目录均位于 renderer/adapters。
+除已注明的共享规则外，上述规则文件位于前端 catalog/components，适配器目录位于 renderer/adapters。
 修改专用根组件 title、生命周期或布局时，要同时核对这些入口；修改某个普通文案字段不要求重写网关和所有宿主。
 
 ### 6.3 页面宿主与全部槽位

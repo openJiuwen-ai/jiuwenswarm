@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
@@ -65,8 +65,12 @@ _FILE_NODE: dict[str, Any] = obj({
 }, "key", "title", "path", "kind")
 
 
+def _load_definition(filename: str) -> dict[str, Any]:
+    return json.loads(WEBUI_RESOURCES.joinpath("components", filename).read_text(encoding="utf-8"))
+
+
 def _load_component_rule(filename: str) -> dict[str, Any]:
-    rule = json.loads(WEBUI_RESOURCES.joinpath("components", filename).read_text(encoding="utf-8"))
+    rule = _load_definition(filename)
     rule["children"] = rule.pop("allowChildren")
     return rule
 
@@ -76,16 +80,23 @@ _TEXT_AREA = _load_component_rule("textarea.json")
 _CHECKBOX = _load_component_rule("checkbox.json")
 _MODAL = _load_component_rule("modal.json")
 _POPOVER = _load_component_rule("popover.json")
+_FORM = _load_component_rule("form.json")
+_FORM_ITEM = _load_component_rule("form-item.json")
+_FORM_BUTTON = _load_definition("form-button.json")
+FIELD_BINDINGS = _load_definition("form-fields.json")
 
 # The same rule vocabulary as catalog/types.ts, without UI adapters or callbacks.
 COMPONENT_RULES: dict[str, dict[str, Any]] = {
     _BOX["name"]: _BOX,
+    _FORM["name"]: _FORM,
+    _FORM_ITEM["name"]: _FORM_ITEM,
     "Text": {"props": {
         "value": LOCALIZED_TEXT, "type": token("secondary", "success", "warning", "danger"),
         "size": SIZE, "strong": BOOL, "italic": BOOL, "underline": BOOL, "delete": BOOL,
         "code": BOOL, "mark": BOOL, "keyboard": BOOL, "disabled": BOOL, "ellipsis": BOOL,
     }},
     "Button": {"props": {
+        **_FORM_BUTTON["props"],
         "openPanel": {"kind": "string", "maxBytes": 128},
         "value": LOCALIZED_TEXT, "type": token("default", "primary", "dashed", "link", "text"),
         "color": token("default", "primary", "danger", *PRESET_COLORS),
@@ -94,7 +105,7 @@ COMPONENT_RULES: dict[str, dict[str, Any]] = {
         "size": SIZE, "danger": BOOL, "ghost": BOOL, "disabled": BOOL, "block": BOOL,
         "loading": union(BOOL, obj({"delay": NUMBER})), "href": TEXT, "target": token("_self", "_blank"),
         "icon": token(*WEBUI_ICON_NAMES), "iconPlacement": token("start", "end"), "aria-label": LOCALIZED_TEXT,
-    }, "events": {"ui.click": NO_DATA}},
+    }, "events": _FORM_BUTTON["events"]},
     "Input": {"props": {
         **INPUT_PROPS,
         "ariaLabel": LOCALIZED_TEXT, "value": TEXT, "defaultValue": TEXT,
@@ -304,6 +315,21 @@ def node_prop_children(node: RenderNode, name: str) -> Sequence[RenderNode]:
     return ()
 
 
+def node_children(node: RenderNode) -> Iterator[RenderNode]:
+    """Visit only declared node positions, never ordinary arrays such as options."""
+    yield from node.children
+    for name in node.props:
+        yield from node_prop_children(node, name)
+    if node.component == "Tabs":
+        for item in node.props["items"]:
+            yield from item.get("children", ())
+
+
+def submits_form(props: Mapping[str, Any]) -> bool:
+    """An explicit HTML type takes priority over the existing Button.form click."""
+    return props.get("htmlType") == "submit" or ("htmlType" not in props and "form" in props)
+
+
 def _unique(values: list[Any]) -> bool:
     return len(set(values)) == len(values)
 
@@ -398,6 +424,29 @@ def _valid_dimension(value: Any) -> bool:
     return match is not None and float(match[1]) <= (100 if match[2] == "%" else 4096)
 
 
+def _validate_form_props(component: str, props: Mapping[str, Any]) -> str | None:
+    if any(not props[key].strip() for key in ("name", "id") if key in props):
+        return "form identifiers must not be blank"
+    if props.get("validateTrigger") is True:
+        return "validateTrigger accepts false or field event names"
+    if component == "Form.Item" and props.get("name") in ("__proto__", "constructor", "prototype"):
+        return "invalid field name"
+    for style in (props.get("style", {}), *props.get("styles", {}).values()):
+        if "backgroundImage" in style or validate_props("Box", {"style": style}):
+            return "invalid form style"
+    for rule in props.get("rules", ()):
+        if not set(rule).difference({"message", "warningOnly"}):
+            return "missing form constraint"
+        if "message" in rule:
+            message = rule["message"]
+            texts = message.values() if isinstance(message, Mapping) else (message,)
+            if not all(text.strip() for text in texts):
+                return "empty form validation message"
+        if "min" in rule and "max" in rule and rule["min"] > rule["max"]:
+            return "form minimum exceeds maximum"
+    return None
+
+
 def validate_props(component: str, props: Mapping[str, Any]) -> str | None:
     """Validate types, required fields and dependent component properties."""
     rule = COMPONENT_RULES[component]
@@ -407,12 +456,18 @@ def validate_props(component: str, props: Mapping[str, Any]) -> str | None:
     for key, value in props.items():
         if key not in rule["props"] or not check_value(rule["props"][key], value):
             return f"invalid {component}.{key}"
+    if component in ("Form", "Form.Item"):
+        return _validate_form_props(component, props)
     preference = props.get("preference") if component == "Switch" else None
     if preference is not None and not preference["key"].strip():
         return "preference key must not be empty"
     if component == "Switch" and "preference" in props and any(key in props for key in ("checked", "defaultChecked")):
         return "preference cannot be combined with checked or defaultChecked"
     if component == "Button":
+        if "form" in props and not props["form"].strip():
+            return "empty form reference"
+        if "href" in props and ("form" in props or "htmlType" in props):
+            return "link buttons do not support form actions"
         label = props.get("value", "")
         labels = label.values() if isinstance(label, Mapping) else (label,)
         accessible = props.get("aria-label", "")
@@ -601,13 +656,48 @@ def _selection_allowed(
             and all((isinstance(item, str) and bool(item)) if tags else item in values for item in selected))
 
 
+def selection_change_allowed(component: str, props: Mapping[str, Any], value: Any) -> bool:
+    """Allow existing unavailable values to be retained, but never newly selected."""
+    initial = props.get("value", props.get("defaultValue"))
+    retained = initial if isinstance(initial, (list, tuple)) else ([] if initial is None else [initial])
+    if component == "Select":
+        if value is None and not props.get("allowClear"):
+            return False
+        options = props["options"]
+        values = [item["value"] for item in options]
+        if not _selection_allowed(
+            value, values, "mode" in props, tags=props.get("mode") == "tags", maximum=props.get("maxCount"),
+        ):
+            return False
+        selected = value if isinstance(value, (list, tuple)) else [value]
+        return not any(
+            item.get("disabled") and item["value"] in selected and item["value"] not in retained
+            for item in options
+        )
+    values = [item["value"] for item in _tree_options(props["treeData"]) if _tree_selectable(item, props)]
+    return _selection_allowed(value, [*values, *retained], bool(props.get("treeCheckable") or props.get("multiple")))
+
+
+def _tree_selectable(item: Mapping[str, Any], props: Mapping[str, Any]) -> bool:
+    if item.get("disabled"):
+        return False
+    if props.get("treeCheckable"):
+        return item.get("checkable", True) and not item.get("disableCheckbox")
+    return item.get("selectable", True)
+
+
 def validate_event_data(component: str, event: str, data: Mapping[str, Any], props: Mapping[str, Any]) -> bool:
     """Check event data before business handlers, including mutable selection values."""
     rule = COMPONENT_RULES.get(component, {}).get("events", {}).get(event)
     if rule is None or not check_value(rule, data):
         return False
-    if props.get("disabled") or props.get("loading"):
+    if component == "Form":
+        # Form.disabled can be overridden on individual fields.
+        return bool(data["changedValues"])
+    if props.get("disabled") or props.get("loading", False) is not False:
         return False
+    if component == "Button":
+        return submits_form(props) or not data
     if component in ("Input", "TextArea"):
         return not (props.get("readOnly") and event == "ui.change")
     if component == "Slider":
@@ -619,34 +709,15 @@ def validate_event_data(component: str, event: str, data: Mapping[str, Any], pro
             return props.get("allowClear", False)
         if event == "ui.search":
             return props.get("showSearch", "mode" in props)
-        options = props["options"] if component == "Select" else _tree_options(props["treeData"])
         value = data["value"]
-        if component == "Select" and event == "ui.change":
-            initial = props.get("value", props.get("defaultValue"))
-            retained = initial if isinstance(initial, (list, tuple)) else ([] if initial is None else [initial])
-            values = [item["value"] for item in options if not item.get("disabled") or item["value"] in retained]
-            if value is None and not props.get("allowClear"):
-                return False
-            if not _selection_allowed(value, values, "mode" in props,
-                                      tags=props.get("mode") == "tags", maximum=props.get("maxCount")):
-                return False
-            selected = value if isinstance(value, (list, tuple)) else ([] if value is None else [value])
-            return not any(item.get("disabled") and item["value"] in selected and item["value"] not in retained
-                           for item in options)
+        if event == "ui.change":
+            return selection_change_allowed(component, props, value)
         if component == "Select" and props.get("mode") == "tags":
             return isinstance(value, str) and bool(value)
-        values = []
-        for item in options:
-            if item.get("disabled"):
-                continue
-            if component == "TreeSelect" and props.get("treeCheckable"):
-                allowed = item.get("checkable", True) and not item.get("disableCheckbox")
-            else:
-                allowed = item.get("selectable", True)
-            if allowed:
-                values.append(item["value"])
-        if component == "TreeSelect" and event == "ui.change":
-            return _selection_allowed(value, values, props.get("treeCheckable", False) or props.get("multiple", False))
+        if component == "Select":
+            values = [item["value"] for item in props["options"] if not item.get("disabled")]
+        else:
+            values = [item["value"] for item in _tree_options(props["treeData"]) if _tree_selectable(item, props)]
         for item in values:
             if value.__class__ is item.__class__ and value == item:
                 return True

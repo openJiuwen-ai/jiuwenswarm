@@ -85,7 +85,7 @@ Enter inserts a newline only in editable fields. Read the complete text, includi
 Update the draft for saving when `data.isComposing` is false. Bind change separately on the name Input and
 description TextArea. Pass the draft back on redraw and restore the original values when reopening after cancellation.
 A regular save button in a custom footer sends an empty object. Read both fields from the plugin draft in its
-`ui.click` handler. Form.Item accepts only Input.
+`ui.click` handler. For validation across fields, see the form example below.
 
 Page plugins and AgentServer plugins can use Checkbox. Omit `label` to show just the checkbox. This AgentServer example includes a label.
 
@@ -268,13 +268,56 @@ Hidden pages do not dispatch events and keep their local state by default; with 
 Disabled tabs and disconnected sessions cannot switch, and tab content also counts toward the depth and node budgets.
 
 Legacy action components and legacy event names (`ui.press`, `ui.toggle`, `ui.input`) are removed:
-nodes only accept catalog components, and interactions are declared through `events` with `ui.click`,
-`ui.change`, `ui.press_enter`, `ui.select`, `ui.search`, `ui.clear`, `ui.ok` and `ui.cancel`.
+nodes only accept catalog components. Declare interactions through `events`. See
+[S_17, section 5](../docs/specs/S_17_webui-component-props.md) for each component's events and data.
 Handlers read event data from `payload["data"]`; action declarations are no longer supported.
 Downstream frames use schema_version=1.
 
 `application.entry` uses application scope and the current Web connection, without a session. It mounts on first visit and stores a browser visit marker after ready is accepted; later refreshes skip it. Clear or failure closes the entry. `application.sidebar.footer`, `application.menu`, `application.menu.main`, `task.function` and `task.function.main` also use application scope. Menu and task navigation and their pages work in an empty conversation and retain their instances across session changes. Handlers for application-scoped slots receive `ops.session_context = None` and should pass `session_id=""` (or reuse `request.target.session_id`) without `scope="session"`; legacy `application.menu` plugins that require `ops.session_context` or specify `scope="session"` must migrate and reload. Other slots default to a real session; the settings slot also accepts explicit application scope.
 See [F_07](../docs/features/F_07_ui-contributions.md) for file components, request validation and acknowledgements.
+
+## Save a draft and submit a form in a modal
+
+Page and AgentServer plugins can combine Form, Button and Modal. Omit the Form event binding for submit-only flows.
+This AgentServer example also supports drafts and a prompt before discarding edits, so it subscribes to `ui.values_change`.
+
+```python
+initial = {"title": "", "notes": ""}
+form = RenderNode(
+    "Form",
+    {"id": "editor", "initialValues": initial},
+    children=(
+        RenderNode(
+            "Form.Item",
+            {"name": "title", "label": {"zh": "标题", "en": "Title"}, "rules": [{"required": True}]},
+            children=(RenderNode("Input"),),
+        ),
+        RenderNode("Form.Item", {"name": "notes"}, children=(RenderNode("TextArea"),)),
+    ),
+    events={"ui.values_change": {"id": "edit"}},
+)
+footer = [
+    RenderNode(
+        "Button",
+        {"value": {"zh": "保存草稿", "en": "Save draft"}, "htmlType": "button"},
+        events={"ui.click": {"id": "draft"}},
+    ),
+    RenderNode(
+        "Button",
+        {"value": {"zh": "提交", "en": "Submit"}, "form": "editor", "htmlType": "submit"},
+        events={"ui.click": {"id": "publish"}},
+    ),
+]
+dialog = RenderNode("Modal", {"open": True, "footer": footer}, (form,), events={"ui.cancel": {"id": "close"}})
+```
+
+- Keep the last saved values and the current draft per instance, starting from the same initial values. On `edit`, update the draft from `data.allValues` without rendering on every keystroke. For a single field, bind its own `ui.change` instead.
+- **Save draft** sends `draft` with `{}`. Save the draft even when the title is empty. **Submit** and Enter in the title field send `publish` only after AntD validation succeeds. Its `data` contains the title and notes directly. Enter in the notes field inserts a newline.
+- The close icon sends `close` with `{}`. Close immediately if the draft matches the saved values. Otherwise, ask for confirmation. To continue editing, render the form with the draft as `initialValues`.
+- A reset button's `ui.click` only reports the click. An external button can still send this event while the form is in an inactive tab, even though the form blocks the reset. If the click handler restores the draft to its initial values, enable the reset button only while the target form is mounted and active.
+- Keep a copy of the submitted values and update the saved values on success. On failure, keep the draft and use the field's `validateStatus` and `help` to show the error. Replacing the view initializes the form again.
+
+A form change subscription sends every field on each edit, including password fields. Bind just the submit button on login forms. Remote handlers should account for delivery order. Ordinary buttons and cancel events carry no field values.
 
 ## Plugin file pages
 

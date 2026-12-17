@@ -210,7 +210,7 @@ test('TreeSelect accepts eight levels and rejects excessive depth and total opti
 });
 
 const eventCases = [
-  ['Button', 'ui.click', {}, { value: 12 }],
+  ['Button', 'ui.click', {}, { value: {} }],
   ['Input', 'ui.change', { value: '北京', isComposing: false }, { value: '北京' }],
   ['Input', 'ui.press_enter', { value: '' }, { value: null }],
   ['Switch', 'ui.change', { checked: false }, { checked: 'false' }],
@@ -234,6 +234,7 @@ test('component event sets retain the source restrictions', () => {
   assert.deepEqual(WEBUI_COMPONENT_EVENTS, [
     'ui.click',
     'ui.change',
+    'ui.values_change',
     'ui.press_enter',
     'ui.search',
     'ui.clear',
