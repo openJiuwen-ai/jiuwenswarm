@@ -568,7 +568,10 @@ async def test_ptc_v10_user_stop_cascade_kills_shell_process_tree_and_grandchild
     parent_script = (
         "import pathlib, subprocess, sys, time\n"
         f"gc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
-        f"pathlib.Path({str(pid_file)!r}).write_text(str(gc.pid), encoding='utf-8')\n"
+        f"pid_file = pathlib.Path({str(pid_file)!r})\n"
+        "pending = pid_file.with_suffix('.tmp')\n"
+        "pending.write_text(str(gc.pid), encoding='utf-8')\n"
+        "pending.replace(pid_file)\n"
         "time.sleep(60)\n"
     )
 
