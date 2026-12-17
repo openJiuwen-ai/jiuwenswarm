@@ -135,10 +135,14 @@ def _request(
     )
 
 
-def test_session_slot_still_requires_a_chat_id() -> None:
-    report = validate_target(RenderTarget("", "conversation.panel.right"))
+@pytest.mark.parametrize("slot_id", ["conversation.panel.right", "conversation.input.model.before"])
+def test_session_slot_still_requires_a_chat_id(slot_id: str) -> None:
+    report = validate_target(RenderTarget("", slot_id))
     assert report.ok is False
     assert report.code == CODE_SCHEMA_ERROR
+    ok_target = RenderTarget("chat-a", slot_id, "pkg.demo", "main")
+    assert ok_target.resolved_scope == "session"
+    assert validate_target(ok_target).ok
 
 
 @pytest.mark.parametrize(
@@ -146,7 +150,6 @@ def test_session_slot_still_requires_a_chat_id() -> None:
     [
         "application.menu",
         "application.menu.main",
-        "conversation.input.model.before",
         "task.function",
         "task.function.main",
         "task.mode.menu",

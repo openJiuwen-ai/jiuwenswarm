@@ -119,7 +119,7 @@ test('catalog contains the supported components', () => {
   assert.deepEqual(componentCatalog.getSlot('conversation.input.model.before'), {
     id: 'conversation.input.model.before',
     display: 'list',
-    scopes: ['application'],
+    scopes: ['session'],
     maxVisible: 3,
   });
   assert.deepEqual(componentCatalog.getSlot('task.mode.menu'), {

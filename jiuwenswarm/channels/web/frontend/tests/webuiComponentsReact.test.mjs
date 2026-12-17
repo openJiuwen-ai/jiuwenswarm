@@ -3863,8 +3863,8 @@ test('footer errors do not hide delivered contributions and recovered errors upd
   } finally { await app.close(); }
 });
 
-test('conversation.input.model.before keeps three contributions without a session', async () => {
-  const scope = { scope: 'application', slot_id: 'conversation.input.model.before', package_id: 'pkg.one', instance_key: 'main' };
+test('conversation.input.model.before keeps three session contributions', async () => {
+  const scope = { session_id: 'chat-1', slot_id: 'conversation.input.model.before', package_id: 'pkg.one', instance_key: 'main' };
   const app = await setup({ component: 'Text', props: { value: 'First' } }, scope);
   try {
     for (const [packageId, value] of [['pkg.two', 'Second'], ['pkg.three', 'Third']]) {
@@ -3879,8 +3879,8 @@ test('conversation.input.model.before keeps three contributions without a sessio
       { ...scope, package_id: 'pkg.four' })));
     assert.doesNotMatch(app.container.textContent, /Fourth/);
     assert.equal(app.container.querySelectorAll('[data-testid="webui-host-instance"]').length, 3);
-    assert.equal(app.transport.dispatches[0].target.scope, 'application');
-    assert.equal(app.transport.dispatches[0].target.sessionId, '');
+    assert.notEqual(app.transport.dispatches[0].target.scope, 'application');
+    assert.equal(app.transport.dispatches[0].target.sessionId, 'chat-1');
     await act(async () => app.transport.injectClearFrame({ target: scope, revision: 2 }));
     assert.doesNotMatch(app.container.textContent, /First/);
     assert.match(app.container.textContent, /Second/);

@@ -143,7 +143,7 @@ async function withWebUI(run) {
   }
 }
 
-test('InputArea mounts conversation.input.model.before left of model selector in both new and active sessions', async () => {
+test('InputArea mounts session-scoped conversation.input.model.before left of model selector in active sessions', async () => {
   const stores = [useChatStore, useSessionStore, useWorkspaceStore, useAuthStore];
   const previous = stores.map((store) => store.getState());
   const originalRequest = webClient.request;
@@ -194,20 +194,32 @@ test('InputArea mounts conversation.input.model.before left of model selector in
         });
       };
 
-      // New conversation: sessionId in WebUISlotProvider is null.
+      // New conversation: sessionId in WebUISlotProvider is null, so session-scoped slot does not dispatch ui.ready.
       await renderForSession(null);
+
+      const newConvReady = transport.dispatches.find(
+        (d) => d.event === 'ui.ready' && d.target.slotId === 'conversation.input.model.before',
+      );
+      assert.equal(newConvReady, undefined, 'session-scoped slot must not dispatch ui.ready without a sessionId');
+
+      // Active conversation: session-scoped slot dispatches ui.ready with sessionId and renders left of model selector.
+      useChatStore.getState().ensureRuntime('sess-active');
+      useSessionStore.getState().ensureRuntime('sess-active');
+      useChatStore.getState().setActiveSessionId('sess-active');
+      await renderForSession('sess-active');
 
       const ready = transport.dispatches.find(
         (d) => d.event === 'ui.ready' && d.target.slotId === 'conversation.input.model.before',
       );
-      assert.ok(ready, 'InputArea must dispatch ui.ready for conversation.input.model.before on new conversation');
-      assert.equal(ready.target.scope, 'application');
-      assert.equal(ready.target.sessionId, '');
+      assert.ok(ready, 'InputArea must dispatch ui.ready for conversation.input.model.before in an active session');
+      assert.notEqual(ready.target.scope, 'application');
+      assert.equal(ready.target.sessionId, 'sess-active');
 
       await act(async () => {
         transport.injectRenderFrame({
           target: {
-            scope: 'application',
+            scope: 'session',
+            session_id: 'sess-active',
             slot_id: 'conversation.input.model.before',
             package_id: 'pkg.effort',
             instance_key: 'main',
@@ -225,27 +237,16 @@ test('InputArea mounts conversation.input.model.before left of model selector in
 
       const actions = document.querySelector('[data-testid="chat-panel-input-actions"]');
       assert.ok(actions, 'chat-panel-input-actions should exist');
-      const host = actions.querySelector('[data-testid="webui-host"][data-variant="conversation.input.model.before"]');
-      assert.ok(host, 'conversation.input.model.before host should render inside chat-panel-input-actions');
-      assert.match(host.textContent, /深度分析/);
+      const activeHost = actions.querySelector('[data-testid="webui-host"][data-variant="conversation.input.model.before"]');
+      assert.ok(activeHost, 'conversation.input.model.before host should render inside chat-panel-input-actions');
+      assert.match(activeHost.textContent, /深度分析/);
 
       const modelTrigger = actions.querySelector('[data-testid="chat-panel-model-selector-trigger"], .chat-model-selector');
       assert.ok(modelTrigger, 'model selector should exist in chat-panel-input-actions');
       assert.ok(
-        Boolean(host.compareDocumentPosition(modelTrigger) & Node.DOCUMENT_POSITION_FOLLOWING),
+        Boolean(activeHost.compareDocumentPosition(modelTrigger) & Node.DOCUMENT_POSITION_FOLLOWING),
         'plugin slot must appear to the left of (before in DOM order) the model selector',
       );
-
-      // Active conversation: plugin slot stays visible.
-      useChatStore.getState().ensureRuntime('sess-active');
-      useSessionStore.getState().ensureRuntime('sess-active');
-      useChatStore.getState().setActiveSessionId('sess-active');
-      await renderForSession('sess-active');
-      const activeHost = document.querySelector(
-        '[data-testid="chat-panel-input-actions"] [data-testid="webui-host"][data-variant="conversation.input.model.before"]',
-      );
-      assert.ok(activeHost, 'slot must remain mounted in an active session');
-      assert.match(activeHost.textContent, /深度分析/);
 
       // Button exposes dedicated icon/label classes so narrow-mode CSS can collapse label to icon-only.
       const btnLabel = activeHost.querySelector('.chat-input-actions__plugin-btn-label');
@@ -254,6 +255,7 @@ test('InputArea mounts conversation.input.model.before left of model selector in
 
       const css = readFileSync(new URL('../src/components/ChatPanel/ChatPanel.css', import.meta.url), 'utf8');
       assert.match(css, /\.chat-input-actions__plugin-slot[\s\S]*white-space:\s*nowrap/);
+      assert.match(css, /\.chat-input-actions__plugin-slot--hidden\s*\{\s*display:\s*none;/);
       assert.match(
         css,
         /@container\s*\(max-width:\s*440px\)[\s\S]*\.chat-input-actions__plugin-btn-label\s*\{\s*display:\s*none;/,
@@ -261,8 +263,13 @@ test('InputArea mounts conversation.input.model.before left of model selector in
       );
       assert.match(
         css,
-        /@container\s*\(max-width:\s*440px\)[\s\S]*\.chat-input-actions__plugin-dropdown/,
-        'narrow container query should collapse plugin dropdown label',
+        /@container\s*\(max-width:\s*440px\)[\s\S]*\.chat-input-actions__plugin-dropdown:has\(\.chat-input-actions__plugin-media\)/,
+        'narrow container query should collapse plugin dropdown label via semantic classes without data-testid coupling',
+      );
+      assert.doesNotMatch(
+        css,
+        /\.chat-input-actions__plugin-dropdown[\s\S]*data-testid/,
+        'production CSS should not couple to data-testid selectors',
       );
     });
   } finally {
@@ -333,10 +340,16 @@ test('ConversationSidebar preloads task.mode.menu, renders items below built-in 
         });
       });
 
-      // Open dropdown menu -> plugin item renders immediately below Design mode button.
+      // Open dropdown menu -> plugin item renders immediately below Design mode button,
+      // and opening the dropdown does not send a duplicate ui.ready.
       const trigger = document.querySelector('[data-testid="multi-session-work-mode-trigger"]');
       assert.ok(trigger);
       await act(async () => trigger.click());
+
+      const readyCount = transport.dispatches.filter(
+        (d) => d.event === 'ui.ready' && d.target.slotId === 'task.mode.menu',
+      ).length;
+      assert.equal(readyCount, 1, 'opening the work mode menu must not dispatch a duplicate ui.ready');
 
       const menu = document.querySelector('[data-testid="multi-session-work-mode-menu"]');
       assert.ok(menu, 'mode menu should open');

@@ -52,7 +52,7 @@ import PanelCollapseIcon from '../../assets/panel-collapse.svg?react';
 import {
   WebUIHost,
   WebUINavigationHost,
-  useOptionalWebUIAppContext,
+  type WebUIHostProps,
   type WebUIStyleOverrides,
 } from '../../features/webui';
 
@@ -77,6 +77,9 @@ const pluginModeMenuStyles: WebUIStyleOverrides = {
   },
   Box: { unstyled: true, className: 'flex min-w-0 flex-col gap-1' },
 };
+
+// Display-only host inside the dropdown reuses the pre-mounted slot owner without re-sending ui.ready.
+const MODE_MENU_DISPLAY_OPTIONS: WebUIHostProps['mountOptions'] = { notifyReady: false };
 
 const UNREAD_KEY = 'jiuwenswarm_session_unread';
 const RELATIVE_TIME_REFRESH_MS = 60_000;
@@ -845,14 +848,6 @@ export function ConversationSidebar({
     };
   }, [peek, acpView, loadAcpSessions]);
 
-  const webUIApp = useOptionalWebUIAppContext();
-  useEffect(() => {
-    if (enterprise || peek || !webUIApp) return undefined;
-    const handle = webUIApp.runtime.mountSlot('', 'task.mode.menu', { scope: 'application' });
-    void handle.notifyReady();
-    return () => handle.release();
-  }, [enterprise, peek, webUIApp]);
-
   const cronJobs = useCronStore((s) => s.jobs);
   const loadCronJobs = useCronStore((s) => s.loadJobs);
   const expandedCronGroups = useCronStore((s) => s.expandedCronGroups);
@@ -1325,6 +1320,7 @@ export function ConversationSidebar({
               </span>
               {!enterprise && <ChevronDown size={15} className={workModeMenuOpen ? 'is-open' : ''} />}
             </button>
+            {!enterprise && <WebUIHost slotId="task.mode.menu" mountOnly workMode={workMode} />}
             {!enterprise && workModeMenuOpen ? (
               <div className="conversation-sidebar__mode-menu" role="menu" data-testid="multi-session-work-mode-menu">
                 <button
@@ -1391,6 +1387,8 @@ export function ConversationSidebar({
                 )}
                 <WebUIHost
                   slotId="task.mode.menu"
+                  mountLocal={false}
+                  mountOptions={MODE_MENU_DISPLAY_OPTIONS}
                   className="conversation-sidebar__mode-menu-plugins"
                   instanceClassName="flex min-w-0 flex-col gap-1"
                   styles={pluginModeMenuStyles}

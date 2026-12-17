@@ -181,6 +181,10 @@ const pluginModelBeforeStyles: WebUIStyleOverrides = {
   },
   Dropdown: { className: 'chat-input-actions__plugin-dropdown' },
   Box: { unstyled: true, className: 'flex min-w-0 items-center gap-1.5' },
+  Icon: { className: 'chat-input-actions__plugin-media' },
+  Avatar: { className: 'chat-input-actions__plugin-media' },
+  Image: { className: 'chat-input-actions__plugin-media' },
+  Text: { className: 'chat-input-actions__plugin-text' },
 };
 // 个人上下文图标——文档/知识库隐喻，与 SessionSidebar 的 personalContextNavIcon 同源内联 SVG。
 function PersonalContextIcon(props: SVGProps<SVGSVGElement>) {
@@ -5976,15 +5980,13 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
 
                 {(isAgentMode || isTeamMode) && <ContextUsageIndicator />}
 
-                {!isListening && (
-                  <WebUIHost
-                    slotId="conversation.input.model.before"
-                    layout="row"
-                    className="chat-input-actions__plugin-slot"
-                    instanceClassName="flex min-w-0 items-center gap-1.5"
-                    styles={pluginModelBeforeStyles}
-                  />
-                )}
+                <WebUIHost
+                  slotId="conversation.input.model.before"
+                  layout="row"
+                  className={cx('chat-input-actions__plugin-slot', isListening && 'chat-input-actions__plugin-slot--hidden')}
+                  instanceClassName="flex min-w-0 items-center gap-1.5"
+                  styles={pluginModelBeforeStyles}
+                />
 
                 {isListening ? <RecordingWaveform level={audioLevel} /> : workMode === 'design' ? (
                   <DesignerModelSelector sessionId={activeSessionId ?? undefined}
