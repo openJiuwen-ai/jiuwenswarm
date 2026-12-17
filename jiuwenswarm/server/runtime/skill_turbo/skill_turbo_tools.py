@@ -1191,11 +1191,12 @@ def _wrap_segment_result(result, holder):
         or bool(get_skill_turbo_outer_todo_active())
         or bool((get_skill_turbo_outer_todo_pending() or {}).get('count'))
     )
-    if (
+    blocked_segment = (
         result.get('mode') == 'segment' and result.get('status') == 'blocked'
-        and result.get('success') is False and not result.get('display')
-        and (result.get('error') or result.get('next_steps'))
-    ):
+        and result.get('success') is False
+    )
+    has_details = bool(result.get('error') or result.get('next_steps'))
+    if blocked_segment and not result.get('display') and has_details:
         display_keys = (
             'mode', 'skill', 'accelerator', 'status', 'error', 'error_code',
             'next_steps', 'task_progress', 'next_action',
