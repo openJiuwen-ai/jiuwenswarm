@@ -412,21 +412,26 @@ function ActiveTeamGroupEntry({
   const messages = useChatStore((s) => s.runtimes[activeSessionId ?? '']?.messages ?? []);
   const mode = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.mode ?? 'agent');
   const teamHistoryMessages = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamHistoryMessages ?? []);
-  const teamMemberExecutionEvents = useSessionStore(
-    (s) => s.runtimes[activeSessionId ?? '']?.teamMemberExecutionEvents ?? [],
+  const teamMemberExecutionStore = useSessionStore(
+    (s) => s.runtimes[activeSessionId ?? '']?.teamMemberExecutionStore,
   );
   const teamTaskEvents = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamTaskEvents ?? []);
   const teamTasks = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamTasks ?? []);
   const teamMembers = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamMembers ?? []);
   const todos = useTodoStore((s) => s.runtimes[activeSessionId ?? '']?.todos ?? []);
+  const hasHumanMembers = useMemo(
+    () => teamMembers.some((m) => m.mode === 'human' || m.role === 'human_agent' || m.role === 'passive_human'),
+    [teamMembers],
+  );
   useEffect(() => {
-    if (!activeSessionId || mode !== 'team') return;
+    if (!activeSessionId || mode !== 'team' || !hasHumanMembers || !teamMemberExecutionStore) return;
     const chat = useChatStore.getState();
     const existing = new Set(chat.runtimes[activeSessionId]?.messages.map(m => m.id));
-    for (const message of humanMemberDeliveries(teamMemberExecutionEvents, teamMembers)) {
+    const events = useSessionStore.getState().runtimes[activeSessionId]?.teamMemberExecutionEvents ?? [];
+    for (const message of humanMemberDeliveries(events, teamMembers)) {
       if (!existing.has(message.id)) chat.addMessage(activeSessionId, message);
     }
-  }, [activeSessionId, mode, teamMemberExecutionEvents, teamMembers]);
+  }, [activeSessionId, mode, hasHumanMembers, teamMemberExecutionStore, teamMembers]);
   const activeTeamMessages = useMemo(
     () => getActiveTeamMessages(teamHistoryMessages, messages),
     [teamHistoryMessages, messages],
@@ -454,7 +459,7 @@ function ActiveTeamGroupEntry({
       tasks={teamTasks}
       taskEvents={teamTaskEvents}
       todos={todos}
-      executionEvents={teamMemberExecutionEvents}
+      executionStore={teamMemberExecutionStore}
     />
   );
 }

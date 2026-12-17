@@ -10,6 +10,11 @@ import TeamProcessIcon from '../../assets/team-process.svg?react';
 import { TeamMemberAvatar } from '../TeamMemberAvatar';
 import { useChatStore, useSessionStore } from '../../stores';
 import type { TeamMemberExecutionEvent, TeamTask, TeamTaskEvent } from '../../stores/sessionStore';
+import {
+  EMPTY_EXECUTION_EVENTS,
+  selectMemberExecutionEvents,
+  type ExecutionEventStore,
+} from '../../features/teamMemberExecutionMerge';
 import { groupByWorkflowRun } from '../teamArea/runGrouping';
 import { RunGroupHeader } from '../teamArea/RunGroupHeader';
 
@@ -22,7 +27,8 @@ interface AgentTeamActivityCardProps {
   tasks: TeamTask[];
   taskEvents: TeamTaskEvent[];
   todos: TodoItem[];
-  executionEvents: TeamMemberExecutionEvent[];
+  executionEvents?: TeamMemberExecutionEvent[];
+  executionStore?: ExecutionEventStore;
 }
 
 interface TeamMemberLike {
@@ -183,13 +189,26 @@ function pickMessageActivity(memberId: string, eventItems: TeamEventItem[], t: T
   };
 }
 
+function getMemberEvents(
+  memberId: string,
+  executionStore: ExecutionEventStore | undefined,
+  executionEvents: TeamMemberExecutionEvent[],
+): TeamMemberExecutionEvent[] {
+  if (executionStore) {
+    return selectMemberExecutionEvents(executionStore, memberId);
+  }
+  return executionEvents.filter((event) => event.member_id === memberId);
+}
+
 function pickToolActivity(
   memberId: string,
   executionEvents: TeamMemberExecutionEvent[],
   t: Translate,
+  executionStore?: ExecutionEventStore,
 ): ActivityCandidate | null {
+  const memberEvents = getMemberEvents(memberId, executionStore, executionEvents);
   const latest = getLatestByTimestamp(
-    executionEvents.filter((event) => event.member_id === memberId && event.kind !== 'final'),
+    memberEvents.filter((event) => event.kind !== 'final'),
     (event) => event.timestamp,
   );
   if (!latest) {
@@ -250,6 +269,7 @@ function buildMemberActivities(
   todos: TodoItem[],
   executionEvents: TeamMemberExecutionEvent[],
   t: Translate,
+  executionStore?: ExecutionEventStore,
 ): MemberActivity[] {
   const eventItems = parseTeamEventItems(messages);
   const memberIds = members.filter(isActiveTeamMember).map((member) => member.member_id);
@@ -258,7 +278,7 @@ function buildMemberActivities(
     .map((memberId) => {
       const taskActivity = pickTaskActivity(memberId, tasks, todos, t);
       const messageActivity = pickMessageActivity(memberId, eventItems, t);
-      const toolActivity = pickToolActivity(memberId, executionEvents, t);
+      const toolActivity = pickToolActivity(memberId, executionEvents, t, executionStore);
       const selected = pickLatestActivity([toolActivity, messageActivity, taskActivity]);
       if (!selected) {
         return {
@@ -291,14 +311,23 @@ function buildMemberCompletionSummaries(
   todos: TodoItem[],
   taskEvents: TeamTaskEvent[],
   executionEvents: TeamMemberExecutionEvent[],
+  executionStore?: ExecutionEventStore,
 ): MemberActivityWithCounts[] {
   const eventItems = parseTeamEventItems(messages);
   const memberIds = members.filter(isActiveTeamMember).map((member) => member.member_id);
 
   return memberIds
     .map((memberId) => {
-      const counts = countMemberActivity(memberId, eventItems, tasks, todos, taskEvents, executionEvents);
-      const latestTimestamp = getLatestMemberTimestamp(memberId, eventItems, tasks, todos, taskEvents, executionEvents);
+      const counts = countMemberActivity(memberId, eventItems, tasks, todos, taskEvents, executionEvents, executionStore);
+      const latestTimestamp = getLatestMemberTimestamp(
+        memberId,
+        eventItems,
+        tasks,
+        todos,
+        taskEvents,
+        executionEvents,
+        executionStore,
+      );
 
       return {
         memberId,
@@ -319,11 +348,14 @@ function countMemberActivity(
   todos: TodoItem[],
   taskEvents: TeamTaskEvent[],
   executionEvents: TeamMemberExecutionEvent[],
+  executionStore?: ExecutionEventStore,
 ): MemberCounts {
   return {
     taskCount: countMemberTasks(memberId, tasks, todos, taskEvents),
     messageCount: eventItems.filter(({ event }) => event.fromMember === memberId).length,
-    toolCount: executionEvents.filter((event) => event.member_id === memberId && event.kind === 'tool_call').length,
+    toolCount: executionStore
+      ? (executionStore.toolCountByMember[memberId] ?? 0)
+      : executionEvents.filter((event) => event.member_id === memberId && event.kind === 'tool_call').length,
   };
 }
 
@@ -354,7 +386,9 @@ function getLatestMemberTimestamp(
   todos: TodoItem[],
   taskEvents: TeamTaskEvent[],
   executionEvents: TeamMemberExecutionEvent[],
+  executionStore?: ExecutionEventStore,
 ): number {
+  const memberEvents = getMemberEvents(memberId, executionStore, executionEvents);
   const timestamps = [
     ...eventItems
       .filter(({ event }) => event.fromMember === memberId)
@@ -364,7 +398,7 @@ function getLatestMemberTimestamp(
     ...taskEvents
       .filter((event) => event.assignee === memberId || event.member_id === memberId)
       .map((event) => event.timestamp || 0),
-    ...executionEvents.filter((event) => event.member_id === memberId).map((event) => event.timestamp || 0),
+    ...memberEvents.map((event) => event.timestamp || 0),
   ];
 
   return Math.max(0, ...timestamps);
@@ -506,7 +540,8 @@ export function AgentTeamActivityCard({
   tasks,
   taskEvents,
   todos,
-  executionEvents,
+  executionEvents = EMPTY_EXECUTION_EVENTS,
+  executionStore,
 }: AgentTeamActivityCardProps) {
   const [expanded, setExpanded] = useState(false);
   const { t } = useTranslation();
@@ -517,12 +552,20 @@ export function AgentTeamActivityCard({
   const { activities, activeCount } = useMemo(() => {
     const count = members.filter(isActiveTeamMember).length;
     if (!isProcessing) {
-      const acts = buildMemberCompletionSummaries(messages, members, tasks, todos, taskEvents, executionEvents);
+      const acts = buildMemberCompletionSummaries(
+        messages,
+        members,
+        tasks,
+        todos,
+        taskEvents,
+        executionEvents,
+        executionStore,
+      );
       return { activities: acts, activeCount: count };
     }
-    const acts = buildMemberActivities(messages, members, tasks, todos, executionEvents, t);
+    const acts = buildMemberActivities(messages, members, tasks, todos, executionEvents, t, executionStore);
     return { activities: acts, activeCount: count };
-    }, [messages, members, tasks, todos, taskEvents, executionEvents, isProcessing, t]);
+  }, [messages, members, tasks, todos, taskEvents, executionEvents, executionStore, isProcessing, t]);
   // 镜像 worker 按 run 分组；真实队友（无 workflow_run_id）平铺。先按名册排序再分组，
   // 组内与组间都沿用名册顺序（groupByWorkflowRun 按首见顺序稳定成组）。
   const sortedActivities = useMemo(
