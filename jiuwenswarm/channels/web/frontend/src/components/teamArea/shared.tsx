@@ -118,7 +118,7 @@ export type TeamAreaProps = BaseTeamAreaProps &
 export type TabType = 'planning' | 'team' | 'organization' | 'artifacts' | 'review' | 'browser';
 export type TeamDetailTab = 'members' | 'group';
 export type TaskStatus = 'pending' | 'in_progress' | 'completed' | 'cancelled' | 'error';
-export type TaskColumnKey = 'waiting' | 'running' | 'completed' | 'cancelled';
+export type TaskColumnKey = 'waiting' | 'running' | 'completed' | 'failed' | 'cancelled';
 
 const GENERIC_TASK_TITLES = new Set(['task', '任务', '任务 task']);
 
@@ -147,10 +147,16 @@ export const BOARD_COLUMNS: Array<{
       dotClassName: 'bg-[var(--color-team-status-completed)]',
     },
     {
+      key: 'failed',
+      labelKey: 'team.planning.columns.failed',
+      pillClassName: 'bg-danger-subtle text-danger',
+      dotClassName: 'bg-danger',
+    },
+    {
       key: 'cancelled',
       labelKey: 'team.planning.columns.cancelled',
-      pillClassName: 'bg-[var(--color-team-status-cancelled-surface)] text-[var(--color-team-status-cancelled)]',
-      dotClassName: 'bg-[var(--color-team-status-cancelled)]',
+      pillClassName: 'bg-[var(--color-source-selected-surface)] text-text-muted',
+      dotClassName: 'bg-text-muted',
     },
   ];
 
@@ -606,7 +612,7 @@ export function buildProcessItems(
 
   // 处理所有 execution 事件
   executionEvents
-    .filter(event => event.member_id === memberId && event.kind !== 'final')
+    .filter(event => event.member_id === memberId && event.kind !== 'final' && !event.tool_update_only)
     .forEach(event => {
       // 如果是 tool_call，尝试关联其 tool_result
       if (event.kind === 'tool_call' && event.tool_call_id) {

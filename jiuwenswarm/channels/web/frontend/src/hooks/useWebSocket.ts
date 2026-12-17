@@ -47,6 +47,7 @@ import {
   type ChatSendOptions,
   AgentMode,
   Session,
+  type PermissionSelection,
   ToolResult,
   ToolCall,
   UsageSummary,
@@ -101,7 +102,7 @@ import {
   swarmflowHumanQuestions,
 } from '../stores/pendingQuestionQueue';
 import { requestLogin } from '../stores/authStore';
-import { describeChatError, isFinishedTurnWorkerLifecycleError } from '../features/free-models/chatError';
+import { describeChatError, isFinishedTurnWorkerLifecycleError, modelErrorText } from '../features/free-models/chatError';
 import { webClient, requestGoalAction, sendGoalStreamCommand } from '../services/webClient';
 import { WebHttpClient } from '../services/webHttpClient';
 import { getWebTransport } from '../utils/env';
@@ -140,7 +141,7 @@ import {
   findOverlappingFileExecutionEvent,
   mergeFileDownloadItems,
 } from '../utils/fileDownloadDedup';
-import { buildExtensionSendPayload } from '../utils/enabledExtensions';
+import { buildExtensionSendPayload, disableUnavailableEnterprisePresets } from '../utils/enabledExtensions';
 import {
   clearMemberCompressionEntriesForSession,
   memberCompressionKey,
@@ -205,6 +206,15 @@ import { clearConversationPluginPanelTabs } from '../features/webui/react/plugin
 import { browserClientCapabilities } from '../features/webui/client/browserClient';
 import { dedupeSessionMetadataRequest, metadataRequestKey } from '../services/sessionMetadataDedup';
 import { isTeamRosterToolName } from './teamRosterTools';
+import { useOptionalWebUIAppContext } from '../features/webui/react/WebUIProvider';
+import { isTeamSessionOptionEnabled } from '../features/teamDispatch/sessionControl';
+
+import {
+  memberToolCallFields,
+  memberToolResultFields,
+  memberToolUpdateEvent,
+  resolveMemberToolOwner,
+} from '../features/teamMemberExecutionMerge';
 
 const WS_RECONNECT_EVENT = 'jiuwenclaw:ws-reconnect-request';
 const TEAM_CONNECTION_GRACE_MS = 5000;
@@ -215,6 +225,21 @@ export function applyToolUpdatePayload(
 ): void {
   const update = normalizeToolUpdatePayload(payload);
   if (!update.toolCallId) return;
+  const memberStore = useSessionStore.getState();
+  const runtime = memberStore.getRuntime(sessionId);
+  if (runtime?.mode === 'team') {
+    const memberUpdate = memberToolUpdateEvent(
+      runtime.teamMemberExecutionStore ?? runtime.teamMemberExecutionEvents,
+      payload,
+      update,
+      eventTimestampMs(payload),
+    );
+    if (memberUpdate) {
+      memberStore.addTeamMemberExecutionEvent(sessionId, memberUpdate);
+      return;
+    }
+    if (isTeamTeammateMessagePayload(payload)) return;
+  }
   if (update.beamSearch) {
     useChatStore.getState().updateToolProgress(sessionId, update.toolCallId, {
       toolName: update.toolName,
@@ -1080,6 +1105,8 @@ const ARCHIVE_EVENT_REFRESH_DEBOUNCE_MS = 300;
 
 export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   useOrganizationEvents();
+  // The runtime of this page, provided by WebUIAppRoot around the app; absent without a WebUI host.
+  const webUIRuntime = useOptionalWebUIAppContext()?.runtime;
   const { t } = useTranslation();
   const {
     activeSessionId,
@@ -1174,7 +1201,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   // 真正跑完（processing_status=false）才能发下一条，否则两条消息会同时打到后端。
   const pendingPlanExecuteRef = useRef<Set<string>>(new Set());
   const recentEventRef = useRef<Map<string, number>>(new Map());
-  const teamToolCallMemberRef = useRef<Map<string, string>>(new Map());
   const shutdownMemberToolCallRef = useRef<Map<string, string>>(new Map());
   const pendingSubagentQueryRef = useRef<Map<string, { sessionId: string; subagentId: string; query: string }>>(new Map());
   const pendingSubagentSpawnQueriesRef = useRef<Array<{ sessionId: string; displayName: string; query: string }>>([]);
@@ -1554,9 +1580,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
 
   useEffect(() => {
     if (connectionState !== 'ready' || !activeSessionId || activeSessionMode !== 'team') return;
-    const runtime = useSessionStore.getState().getRuntime(activeSessionId);
-    if (!runtime?.teamConnectionPresentation) return;
-    void reconcileTeamMembersFromSnapshot(activeSessionId);
+    if (activeSessionId === NEW_CONVERSATION_ID) return;
+    if (useSessionStore.getState().getRuntime(activeSessionId)?.teamConnectionPresentation) {
+      void reconcileTeamMembersFromSnapshot(activeSessionId);
+    }
   }, [activeSessionId, activeSessionMode, connectionState, reconcileTeamMembersFromSnapshot]);
 
   const clearPendingAgentGroupBinding = useCallback((sessionId: string) => {
@@ -2634,7 +2661,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           ...(inputMode ? { input_mode: inputMode } : {}),
           ...resolvePlanEntryPayload(sessionId, outgoingMode),
           ...(requestMetadata ? { metadata: requestMetadata } : {}),
-          ...(outgoingMode.startsWith('team') && getSessionWorkMode(sessionId) === 'code' && sessionRt?.independentGitIdentity !== undefined
+          // 会话控制未开放的选项不下发，后端沿用会话持久化值或团队配置。
+          ...(outgoingMode.startsWith('team') && getSessionWorkMode(sessionId) === 'code'
+            && isTeamSessionOptionEnabled('gitIdentity') && sessionRt?.independentGitIdentity !== undefined
             ? { execution_settings: { independent_git_identity: sessionRt.independentGitIdentity } }
             : {}),
           // swarmflow 开关只在用户表态过（swarmflowTouched）时下发：未表态时
@@ -2658,11 +2687,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             ? { team_bootstrap_mode: sessionRt.teamBootstrapMode }
             : {}),
           // 人类成员（HITT）开关：同样只在显式值存在时下发。
-          ...(sessionRt?.teamEnableHitt !== undefined
+          ...(isTeamSessionOptionEnabled('hitt') && sessionRt?.teamEnableHitt !== undefined
             ? { team_enable_hitt: sessionRt.teamEnableHitt }
             : {}),
           // Leader harness：同样只在显式值存在时下发；团队建好后后端以持久化值为准。
-          ...(sessionRt?.teamLeaderHarness !== undefined
+          ...(isTeamSessionOptionEnabled('leaderHarness') && sessionRt?.teamLeaderHarness !== undefined
             ? { team_leader_harness: sessionRt.teamLeaderHarness }
             : {}),
         }, {
@@ -3563,7 +3592,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       }
       const id = getOrCreateTeamMemberOutputEventId(payload, memberId);
       const existingContent =
-        useSessionStore.getState().getRuntime(sessionId)?.teamMemberExecutionEvents.find((event) => event.id === id)?.content || '';
+        useSessionStore.getState().getRuntime(sessionId)?.teamMemberExecutionStore?.byId[id]?.content || '';
       useSessionStore.getState().addTeamMemberExecutionEvent(sessionId, {
         id,
         member_id: memberId,
@@ -3907,6 +3936,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       webClient.on('team.runtime_ready', ({ payload }) => {
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
+        if (payload.permission_selection && typeof payload.permission_selection === 'object') {
+          useSessionStore.getState().updateSession(sessionId, {
+            permission_selection: payload.permission_selection as PermissionSelection,
+          });
+        }
         const runtime = useSessionStore.getState().getRuntime(sessionId);
         if (runtime?.mode !== 'team') return;
         if (
@@ -5016,7 +5050,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             const runtime = useSessionStore.getState().getRuntime(sessionId);
             // 仅当存在相同文件身份时合并（刷新 download token）；不同文件仍新建 execution
             const existingFileEvent = findOverlappingFileExecutionEvent(
-              runtime?.teamMemberExecutionEvents,
+              runtime?.teamMemberExecutionStore
+                ? runtime.teamMemberExecutionStore.eventsByMember[memberId]
+                : runtime?.teamMemberExecutionEvents,
               mappedFiles,
               (event) => event.member_id === memberId && event.kind === 'file'
             );
@@ -5090,16 +5126,39 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (isProactiveRecommendationPayload(payload)) return;
         const sessionId = resolveEventSessionId(payload, 'chat.tool_call');
         if (!sessionId) return;
-        if (shouldDropDuplicatedEvent('chat.tool_call', payload)) return;
+        const duplicate = shouldDropDuplicatedEvent('chat.tool_call', payload);
         if (teamCancelLiveSuppressRef.current.has(sessionId)) return;
+        const currentMode = useSessionStore.getState().getRuntime(sessionId)?.mode;
+        const memberCall = isHiddenTeamTeammateMessagePayload(currentMode ?? 'agent', payload);
+        if (duplicate && !memberCall) return;
+        const toolCall = normalizeToolCallPayload(payload);
+        // Member rows have their own scoped upsert. The generic event key can
+        // collide when different members reuse a tool call ID.
+        if (memberCall) {
+          const memberId = getTeamPayloadMemberName(payload) || (toolCall.memberName !== 'teammate' ? toolCall.memberName : undefined);
+          if (memberId) {
+            const timestamp = memberEventTimestampMs(payload);
+            useSessionStore.getState().addTeamMemberExecutionEvent(sessionId, {
+              id: stableEventId('tool-call', payload.session_id, memberId, toolCall.id, timestamp),
+              member_id: memberId,
+              kind: 'tool_call',
+              timestamp,
+              title: t('team.process.execution.toolCallTitle', { tool: toolCall.name }),
+              content: toolCall.description || toolCall.formatted_args || stringifyCompact(toolCall.arguments),
+              tool_name: toolCall.name,
+              tool_call_id: toolCall.id,
+              ...memberToolCallFields(payload, toolCall),
+              ...(isReplayedFrame(payload) ? { replayed: true } : {}),
+            });
+          }
+        }
+        if (duplicate) return;
         // 页面刷新后收到活跃事件时恢复执行状态；已暂停会话的迟到事件不得重新拉起 processing
         restoreForegroundProcessing(sessionId, payload);
-        const currentMode = useSessionStore.getState().getRuntime(sessionId)?.mode;
         clearThinkingForVisibleOutput(sessionId);
         useChatStore.getState().closeReasoning(sessionId, {
           atMs: eventTimestampMs(payload),
         });
-        const toolCall = normalizeToolCallPayload(payload);
         if (toolCall.name) {
           emitToolCallSignal(sessionId, toolCall.name);
         }
@@ -5142,27 +5201,8 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (shutdownMemberId) {
           shutdownMemberToolCallRef.current.set(toolCall.id, shutdownMemberId);
         }
-        if (isHiddenTeamTeammateMessagePayload(currentMode ?? 'agent', payload)) {
-          if (currentMode === 'team') {
-            applyTeamTaskToolCall(sessionId, toolCall);
-          }
-          const memberId = getTeamPayloadMemberName(payload) || toolCall.memberName;
-          if (memberId) {
-            teamToolCallMemberRef.current.set(toolCall.id, memberId);
-            const timestamp = memberEventTimestampMs(payload);
-            useSessionStore.getState().addTeamMemberExecutionEvent(sessionId, {
-              id: stableEventId('tool-call', payload.session_id, memberId, toolCall.id, timestamp),
-              member_id: memberId,
-              kind: 'tool_call',
-              timestamp,
-              title: t('team.process.execution.toolCallTitle', { tool: toolCall.name }),
-              content: toolCall.description || toolCall.formatted_args || stringifyCompact(toolCall.arguments),
-              tool_name: toolCall.name,
-              tool_call_id: toolCall.id,
-              tool_arguments: toolCall.arguments,
-              ...(isReplayedFrame(payload) ? { replayed: true } : {}),
-            });
-          }
+        if (memberCall) {
+          applyTeamTaskToolCall(sessionId, toolCall);
           return;
         }
         // 拆分气泡前提交已收到的正文，避免待合批的尾部在流结束后被丢弃。
@@ -5199,10 +5239,39 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       webClient.on('chat.tool_result', ({ payload }) => {
         const sessionId = resolveEventSessionId(payload, 'chat.tool_result');
         if (!sessionId) return;
-        if (shouldDropDuplicatedEvent('chat.tool_result', payload)) return;
+        const duplicate = shouldDropDuplicatedEvent('chat.tool_result', payload);
         const currentMode = useSessionStore.getState().getRuntime(sessionId)?.mode;
         const toolResult = normalizeToolResultPayload(payload);
         const toolResultPayload = isRecord(payload.tool_result) ? payload.tool_result : payload;
+        // The member lifecycle must receive later pending/final frames even
+        // when the general WebSocket deduplicator treats the call ID as repeated.
+        const currentRuntime = useSessionStore.getState().getRuntime(sessionId);
+        const memberId = currentMode === 'team'
+          ? resolveMemberToolOwner(
+              currentRuntime?.teamMemberExecutionStore ?? currentRuntime?.teamMemberExecutionEvents ?? [],
+              payload,
+              toolResult.toolCallId,
+            )
+          : undefined;
+        if (memberId) {
+          const timestamp = memberEventTimestampMs(payload);
+          useSessionStore.getState().addTeamMemberExecutionEvent(sessionId, {
+            id: stableEventId('tool-result', payload.session_id, memberId, toolResult.toolCallId, timestamp),
+            member_id: memberId,
+            kind: 'tool_result',
+            timestamp,
+            title: t('team.process.execution.toolResultTitle', { tool: toolResult.toolName }),
+            content: toolResult.summary || stringifyCompact(toolResult.result),
+            tool_name: toolResult.toolName,
+            tool_call_id: toolResult.toolCallId,
+            ...memberToolResultFields(payload, toolResult),
+            ...(toolResult.toolName === 'send_message' ? {
+              tool_output: toolResultPayload.raw_output ?? toolResultPayload.rawOutput ?? toolResultPayload.result,
+            } : {}),
+            ...(isReplayedFrame(payload) ? { replayed: true } : {}),
+          });
+        }
+        if (duplicate) return;
         if (toolResult.toolCallId && typeof toolResult.result === 'string') {
           usePtcStore.getState().applyToolResult(sessionId, toolResult.toolCallId, toolResult.result);
         }
@@ -5267,28 +5336,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (toolResult.success && isTeamRosterToolName(toolResult.toolName)) {
           void reconcileTeamMembersFromSnapshot(sessionId);
         }
-        if (isHiddenTeamTeammateMessagePayload(currentMode ?? 'agent', payload)) {
-          const memberId =
-            getTeamPayloadMemberName(payload) ||
-            (toolResult.toolCallId ? teamToolCallMemberRef.current.get(toolResult.toolCallId) : undefined);
-          if (memberId) {
-            const timestamp = memberEventTimestampMs(payload);
-            useSessionStore.getState().addTeamMemberExecutionEvent(sessionId, {
-              id: stableEventId('tool-result', payload.session_id, memberId, toolResult.toolCallId, timestamp),
-              member_id: memberId,
-              kind: 'tool_result',
-              timestamp,
-              title: t('team.process.execution.toolResultTitle', { tool: toolResult.toolName }),
-              content: toolResult.summary || stringifyCompact(toolResult.result),
-              tool_name: toolResult.toolName,
-              tool_call_id: toolResult.toolCallId,
-              tool_success: toolResult.success,
-              ...(toolResult.toolName === 'send_message' ? {
-                tool_output: toolResultPayload.raw_output ?? toolResultPayload.rawOutput ?? toolResultPayload.result,
-              } : {}),
-              ...(isReplayedFrame(payload) ? { replayed: true } : {}),
-            });
-          }
+        if (memberId || isHiddenTeamTeammateMessagePayload(currentMode ?? 'agent', payload)) {
           if (shutdownMemberId) {
             if (toolResult.toolCallId) {
               shutdownMemberToolCallRef.current.delete(toolResult.toolCallId);
@@ -5441,10 +5489,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
         if (shouldDropDuplicatedEvent('execution.error', payload)) return;
-        const errorMsg =
+        const rawError =
           typeof payload.message === 'string' && payload.message.trim()
             ? payload.message
             : t('network.unknownError');
+        const errorMsg = modelErrorText(payload, rawError);
         useChatStore.getState().setThinking(sessionId, false);
         useChatStore.getState().closeReasoning(sessionId, {
           atMs: eventTimestampMs(payload),
@@ -5502,8 +5551,14 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const previousMode = currentSession?.session_id === sessionId
           ? currentSession.mode
           : sessions.find((session) => session.session_id === sessionId)?.mode;
-        updateSession(sessionId, payload as Partial<Session>);
-        useWorkspaceStore.getState().patchSession(sessionId, payload as Partial<Session>);
+        const local = (currentSession?.session_id === sessionId ? currentSession
+          : sessions.find((item) => item.session_id === sessionId))?.permission_selection;
+        const patch = { ...payload } as Partial<Session>;
+        if (local && patch.permission_selection && patch.permission_selection.revision < local.revision) {
+          delete patch.permission_selection;
+        }
+        updateSession(sessionId, patch);
+        useWorkspaceStore.getState().patchSession(sessionId, patch);
         if (typeof payload.mode === 'string') {
           const nextMode = normalizeAgentMode(payload.mode);
           useSessionStore.getState().setMode(sessionId, nextMode);
@@ -5532,6 +5587,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (deletedSessionId) {
           resetHostPanelSignals(deletedSessionId);
           clearPanelNavigationSession(deletedSessionId);
+          // Only a deleted conversation drops its instances from the runtime of this page; a disconnect
+          // keeps them until the service replays them.
+          webUIRuntime?.clearSession(deletedSessionId);
           clearConversationPluginPanelTabs(deletedSessionId);
           deleteSessionViewport(deletedSessionId);
           committedStateRevisionRef.current.delete(deletedSessionId);
@@ -5553,6 +5611,12 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
         usePlanStore.getState().setActive(sessionId, false);
+      }),
+      webClient.on('heartbeat.run.finished', ({ payload }) => {
+        const sessionId = getPayloadSessionId(payload);
+        if (sessionId && !shouldDropDuplicatedEvent('heartbeat.run.finished', payload)) {
+          window.dispatchEvent(new CustomEvent('heartbeat-list-refresh', { detail: { sessionId } }));
+        }
       }),
       webClient.on('chat.processing_status', ({ payload }) => {
         const diagnosticSessionId = getPayloadSessionId(payload);
@@ -5619,9 +5683,42 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           logDecision('ignored_stale_committed_revision');
           return;
         }
+        const isProactiveRecommendation = isProactiveRecommendationPayload(payload);
+        // Heartbeat prompts can arrive on an unversioned start frame.
+        const hbAutomation = payload.is_processing === true ? extractAutomation(payload) : null;
+        if (hbAutomation && !statusRuntimeEarly?.isLoadingHistory && !isProactiveRecommendation) {
+          refreshHeartbeatListAtRunStart(
+            heartbeatStartRefreshedRunIdsRef.current,
+            hbAutomation.run_id,
+            sessionId,
+            (heartbeatSessionId) => {
+              window.dispatchEvent(
+                new CustomEvent('heartbeat-list-refresh', { detail: { sessionId: heartbeatSessionId } }),
+              );
+            },
+          );
+          const userMsgId = heartbeatUserMessageId(hbAutomation.run_id);
+          const prompt = typeof payload.content === 'string' ? payload.content : '';
+          const existing = useChatStore.getState().getRuntime(sessionId)?.messages.find((m) => m.id === userMsgId);
+          if (existing) {
+            // 同一 run 重复帧：只在内容非空且发生变化时更新，避免空 content 的重复/延迟帧
+            // 覆盖掉已经正确显示的提示词（§2.1：空 content 不能覆盖此前已经显示的非空提示词）。
+            if (prompt && existing.content !== prompt) {
+              useChatStore.getState().updateMessage(sessionId, userMsgId, { content: prompt });
+            }
+          } else {
+            useChatStore.getState().addMessage(sessionId, {
+              id: userMsgId,
+              role: 'user',
+              content: prompt,
+              timestamp: new Date().toISOString(),
+              automation: hbAutomation,
+            });
+          }
+        }
+
         if (!committedState) {
-          // Same-repo delivery: every authoritative frame carries a revision.
-          // Unversioned frames are legacy noise and never own session state.
+          // Only versioned frames can change session processing state.
           logDecision('ignored_unversioned_frame');
           return;
         }
@@ -5638,7 +5735,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         }
         // 主动推荐来源的 processing_status 不参与会话级状态机：它不该拉起/打断
         // 用户轮的 processing，更不该触发 setThinking/stopStreaming/taskQueue 自动排空。
-        if (isProactiveRecommendationPayload(payload)) {
+        if (isProactiveRecommendation) {
           logDecision('ignored_proactive_recommendation');
           return;
         }
@@ -5669,45 +5766,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             prompt,
             normalizeEventTimestampIso(payload.timestamp)
           );
-        }
-
-        // §8 步骤1：Heartbeat 自动触发开始时（processing_status=true 带 metadata.automation），
-        // 用 payload.content upsert 本轮 user 消息（id=heartbeat-user-<run_id>）。
-        // 不走全局 currentStreamId，避免覆盖上一条普通回答。
-        const hbAutomation = extractAutomation(payload);
-        if (hbAutomation && isProcessingNow && !statusRuntime?.isLoadingHistory) {
-          // bug003：触发瞬间后端 claim_run 已推进 next_run_at 并把 job 置 running，
-          // 这里立即派发一次心跳列表刷新（面板没打开时没有 listener，事件本身无副作用），
-          // 让卡片上的「下次触发时间/状态」在本轮执行期间就更新，而不是等本轮结束。
-          // 同一 run 可能收到重复的 processing=true 帧，按 run_id 去重只刷一次。
-          refreshHeartbeatListAtRunStart(
-            heartbeatStartRefreshedRunIdsRef.current,
-            hbAutomation.run_id,
-            sessionId,
-            (heartbeatSessionId) => {
-              window.dispatchEvent(
-                new CustomEvent('heartbeat-list-refresh', { detail: { sessionId: heartbeatSessionId } }),
-              );
-            },
-          );
-          const userMsgId = heartbeatUserMessageId(hbAutomation.run_id);
-          const prompt = typeof payload.content === 'string' ? payload.content : '';
-          const existing = useChatStore.getState().getRuntime(sessionId)?.messages.find((m) => m.id === userMsgId);
-          if (existing) {
-            // 同一 run 重复帧：只在内容非空且发生变化时更新，避免空 content 的重复/延迟帧
-            // 覆盖掉已经正确显示的提示词（§2.1：空 content 不能覆盖此前已经显示的非空提示词）。
-            if (prompt && existing.content !== prompt) {
-              useChatStore.getState().updateMessage(sessionId, userMsgId, { content: prompt });
-            }
-          } else {
-            useChatStore.getState().addMessage(sessionId, {
-              id: userMsgId,
-              role: 'user',
-              content: prompt,
-              timestamp: new Date().toISOString(),
-              automation: hbAutomation,
-            });
-          }
         }
 
         // 后端确认 processing=true 时清除本地发送标记——新任务已由后端接管
@@ -5992,6 +6050,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           void reconcileAgentGroupBinding(sessionId);
         }
         if (shouldDropDuplicatedEvent('chat.error', payload)) return;
+        if (!isReplayedFrame(payload)) {
+          disableUnavailableEnterprisePresets(sessionId, payload);
+        }
         useChatStore.getState().clearMoaStatus(sessionId);
         useChatStore.getState().setThinking(sessionId, false);
         // 错误是本轮终态，思考段必须在此封口：MessageList 以 !closed 判定
@@ -6349,6 +6410,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           }
           if (shouldClearPermissionQuestionsForLifecycleEvent('cancel', resultPayload.success)) {
             useChatStore.getState().clearPermissionQuestions(sessionId);
+          }
+          if (resultPayload.cancellation_pending === true) {
+            // 取消已受理但执行仍在退出（#12412 权威状态投影）：不能置闲，
+            // 等真实终态（processing_status(false)/chat.final/chat.error）收敛。
+            return;
           }
           useChatStore.getState().setPaused(sessionId, false);
           useChatStore.getState().setProcessing(sessionId, false);
@@ -7119,6 +7185,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     shouldDropDuplicatedEvent,
     t,
     takeTeamMemberOutputEventId,
+    webUIRuntime,
   ]);
 
   useEffect(() => {

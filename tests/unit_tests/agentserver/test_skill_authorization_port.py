@@ -6,9 +6,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from agent_shield.tool_permission.engine import PermissionEngine
 from openjiuwen.core.runner.callback.errors import AbortError
 from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
-from openjiuwen.harness.security.core import PermissionEngine
 from openjiuwen.harness.security.host import ToolPermissionHost
 from openjiuwen.harness.security.skill_authorization import (
     GrantDecision, SkillGrantStore, SkillTrustLevel,
@@ -229,7 +229,7 @@ async def test_prewarmed_session_registers_gate_and_complete_tool(stores, baseli
     assert instance.register_rail.await_count == 2
     assert instance.ability_manager.get("skill_complete") is not None
     assert "exposure" in instance.ability_manager.get("skill_complete").model_fields_set
-    assert adapter._skill_authorization_rail.uses_permission_engine(permission.permission_engine)
+    assert adapter._skill_authorization_rail.uses_permission_engine(permission)
 
 
 @pytest.mark.asyncio
@@ -268,6 +268,8 @@ def test_enterprise_sandboxes_keep_same_project_in_separate_tenant_workspaces(
     project.mkdir()
     monkeypatch.setattr(paths, "_workspace_base_dir", data_dir)
     monkeypatch.chdir(data_dir)
+    # The ops env pin must not leak into a test that asserts the unpinned default.
+    monkeypatch.delenv("JIUSWARM_SANDBOX_PROJECT_DIR", raising=False)
 
     assert sysop_builder._resolve_project_dir(None) is None
     assert sysop_builder._resolve_project_dir(data_dir / "profile") is None

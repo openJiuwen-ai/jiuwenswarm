@@ -45,6 +45,7 @@ from openjiuwen.agent_teams.skill.visibility import (
 )
 
 from jiuwenswarm.common.utils import migrate_team_skill_views
+from jiuwenswarm.common import paths
 
 test_logger = logging.getLogger("tests.skill_view_migration")
 
@@ -181,7 +182,6 @@ def test_preparation_accepts_sdk_member_workspace_links(
     from openjiuwen.agent_teams.team_workspace.dir_links import is_dir_link
     from openjiuwen.agent_teams.team_workspace.paths import member_real_dir
     from jiuwenswarm.agents.harness.team import bootstrap
-    from jiuwenswarm.common import utils
 
     library = _make_library(tmp_path, ["skill-a", "skill-b"])
     workspace = MemberWorkspaceBinder().setup(TeamMemberBinding(TEAM_NAME, MEMBER_NAME, mode=mode))
@@ -193,7 +193,7 @@ def test_preparation_accepts_sdk_member_workspace_links(
     if legacy_view:
         _make_legacy_view(target / "skills", library, ["skill-a"])
     monkeypatch.setattr(bootstrap, "get_workspace_root_dir", lambda: openjiuwen_home)
-    monkeypatch.setattr(utils, "get_agent_skills_dir", lambda: library)
+    monkeypatch.setattr(paths, "get_agent_skills_dir", lambda: library)
     migration = Mock(wraps=bootstrap.migrate_team_skill_views)
     monkeypatch.setattr(bootstrap, "migrate_team_skill_views", migration)
     preparation = bootstrap.TeamStoragePreparation()
@@ -306,6 +306,7 @@ def test_migration_rejects_visibility_paths_outside_team_home(
     openjiuwen_home, tmp_path, monkeypatch, parent_reference,
 ):
     from openjiuwen.agent_teams import paths
+    from jiuwenswarm.common import paths as jw_paths
 
     library = _make_library(tmp_path, ["skill-a"])
     view = _member_view_dir()
@@ -332,7 +333,7 @@ def test_strict_preparation_retries_unreadable_or_corrupt_visibility_without_del
 ):
     from openjiuwen.agent_teams.skill import visibility
     from jiuwenswarm.agents.harness.team import bootstrap
-    from jiuwenswarm.common import utils
+    from jiuwenswarm.common import paths as jw_paths
 
     library = _make_library(tmp_path, ["skill-a", "skill-b"])
     view = _member_view_dir()
@@ -355,7 +356,7 @@ def test_strict_preparation_retries_unreadable_or_corrupt_visibility_without_del
     seed = Mock(wraps=visibility.bootstrap_skill_visibility)
     monkeypatch.setattr(visibility, "bootstrap_skill_visibility", seed)
     monkeypatch.setattr(bootstrap, "get_workspace_root_dir", lambda: openjiuwen_home)
-    monkeypatch.setattr(utils, "get_agent_skills_dir", lambda: library)
+    monkeypatch.setattr(jw_paths, "get_agent_skills_dir", lambda: library)
     preparation = bootstrap.TeamStoragePreparation()
 
     if failure == "non-object":

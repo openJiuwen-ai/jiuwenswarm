@@ -288,8 +288,12 @@ async def test_authorization_error_preserves_unapproved_actions(authorization_se
 async def test_pattern_is_never_prechecked_as_literal(authorization_session, monkeypatch):
     rail = _rail({})
     assert rail is not None
+    # P3-2：preflight 经 OpenJiuwenPolicyEvaluator → manager 判定；在 manager
+    # 单例上断言 pattern 参数绝不触达判定入口。
+    from agent_shield.tool_permission import get_permission_manager
+
     check = AsyncMock(side_effect=AssertionError("Patterns must not reach the permission engine"))
-    monkeypatch.setattr(rail._engine, "check_permission", check)
+    monkeypatch.setattr(get_permission_manager(), "check_permission", check)
     action = _action("write_file", file_path="/reports/*.md")
 
     result = await _request([action])
@@ -308,7 +312,13 @@ async def test_preflight_failure_keeps_action_in_request(authorization_session, 
     if failure == "missing_rail":
         preflight.unregister_preflight_rail("preflight-session")
     elif failure == "engine":
-        monkeypatch.setattr(rail._engine, "check_permission", AsyncMock(side_effect=RuntimeError("failed")))
+        # P3-2：判定入口在 manager 单例（preflight 经 OpenJiuwenPolicyEvaluator）。
+        from agent_shield.tool_permission import get_permission_manager
+
+        monkeypatch.setattr(
+            get_permission_manager(), "check_permission",
+            AsyncMock(side_effect=RuntimeError("failed")),
+        )
     elif failure == "snapshot":
         monkeypatch.setattr(rail, "get_permission_snapshot", Mock(side_effect=ValueError("snapshot unavailable")))
     else:
@@ -351,7 +361,12 @@ async def test_execution_policy_change_is_not_bypassed_by_preflight(authorizatio
     })
 
     assert await preflight.evaluate_action("preflight-session", action) == "deny"
-    result = await rail._engine.check_permission("bash", action["params"])
+    # P3-2：判定经 manager 按 rail 的 key 寻址（rail 不再持有 _engine）。
+    from agent_shield.tool_permission import get_permission_manager
+
+    result = await get_permission_manager().check_permission(
+        "bash", action["params"], key=rail.permission_key,
+    )
     assert result.permission.value == "deny"
 
 

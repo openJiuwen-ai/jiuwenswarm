@@ -6,32 +6,49 @@ from jiuwenswarm.agents.harness.common.prompt.prompt_builder import _input_promp
 
 
 @pytest.mark.parametrize(
-    ("language", "hard", "follow", "thinking", "forbidden"),
+    ("language", "hard", "follow", "thinking", "forbidden", "retired"),
     [
         (
             "cn",
-            "显式指定语种时，最终回复使用该语种",
-            "该字段缺省或值为 `auto`、`match` 时，跟随用户正文的语言",
+            "为 `zh` / `en` 时用该语种，不要跟随 `content`",
+            (
+                "字段缺省等同于 `auto`",
+                "本轮用户指令的语言",
+                "材料不决定回复语言",
+            ),
             "思考与推理不必与最终回复使用同一语言",
             "可见推理与回复同语",
+            (
+                "跟随用户正文的语言",
+                "为 `auto` 时跟随 `content`",
+            ),
         ),
         (
             "en",
-            "Use the language explicitly set in `preferred_response_language` for the final reply",
-            "When the field is absent, `auto`, or `match`, follow the language of the user's message",
+            "For `zh` / `en`, use that language and do not follow `content`",
+            (
+                "an absent field means `auto`",
+                "language of the user's instruction on this turn",
+                "does not set the reply language",
+            ),
             "Reasoning need not use the same language as the final reply",
             "Match visible reasoning",
+            (
+                "follow the language of the user's message",
+                "When it is `auto`, follow `content`",
+            ),
         ),
     ],
 )
 def test_response_language_is_an_envelope_hard_constraint(
-    language, hard, follow, thinking, forbidden,
+    language, hard, follow, thinking, forbidden, retired,
 ):
     body = _output_prompt(language).render(language)
     assert hard in body
-    assert follow in body
+    assert all(piece in body for piece in follow)
     assert thinking in body
     assert forbidden not in body
+    assert all(piece not in body for piece in retired)
 
 
 @pytest.mark.parametrize("language", ["cn", "en"])

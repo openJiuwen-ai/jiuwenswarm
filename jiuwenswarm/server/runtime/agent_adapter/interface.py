@@ -38,6 +38,7 @@ from agent_gateway.common.mode_matrix import (
     is_team_plan_mode,
     is_web_composable_mode,
     read_request_work_mode,
+    resolve_new_canonical_mode,
 )
 
 from e2a.constants import (
@@ -46,7 +47,7 @@ from e2a.constants import (
 )
 from e2a.hooks import AgentServerHookEvents
 from e2a.hooks import MemoryHookContext
-from jiuwenswarm.common.utils import get_agent_home_dir
+from jiuwenswarm.common.paths import get_agent_home_dir
 from jiuwenswarm.common.utils import mask_sensitive
 from jiuwenswarm.enterprise import is_enterprise
 from jiuwenswarm.runtime.client_tools import client_tool_answers
@@ -128,11 +129,11 @@ from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.runtime.agent_adapter.prompt_context import prepare_prompt_context
 from jiuwenswarm.server.runtime.skill.skill_manager import SkillRpcError
 from jiuwenswarm.common.input_guard import InputTooLongError
-from jiuwenswarm.common.utils import (
-    apply_free_search_runtime_defaults,
+from jiuwenswarm.common.paths import (
     get_agent_workspace_dir,
     get_env_file,
 )
+from jiuwenswarm.common.utils import apply_free_search_runtime_defaults
 from jiuwenswarm.server.runtime.agent_adapter.deferred_capabilities import deferred
 from jiuwenswarm.agents.harness.common.auto_memory import (
     _execute_auto_memory_extraction,
@@ -246,7 +247,7 @@ def _person_drove_turn(request: AgentRequest, *, is_team_mode: bool) -> bool:
     """
     if request.channel_id == "ag-ui" or is_team_mode or _session_message_owns_completion(request):
         return False
-    if is_interrupt_resume_payload(request.params):
+    if is_interrupt_resume_payload(request.params, request.channel_id):
         return True
     return is_external_user_authored_dispatch(
         request.params, channel_id=request.channel_id, request_method=request.req_method, metadata=request.metadata,
@@ -613,7 +614,7 @@ def is_external_user_authored_dispatch(
         return False
     if params.get("attach_goal") is True:
         return False
-    if is_interrupt_resume_payload(params):
+    if is_interrupt_resume_payload(params, channel_id):
         return False
     if request_method == ReqMethod.COMMAND_GOAL:
         return False
@@ -622,7 +623,7 @@ def is_external_user_authored_dispatch(
     return not str(params.get("source") or "").strip()
 
 
-def _should_record_user_history(params: Any) -> bool:
+def _should_record_user_history(params: Any, channel_id: str = "") -> bool:
     # History visibility is not permission authority: retain Heartbeat turns.
     if not isinstance(params, dict):
         return True
@@ -635,7 +636,7 @@ def _should_record_user_history(params: Any) -> bool:
     # leave a dangling user turn that makes the frontend wait forever.
     if params.get(TEAM_ATTACH_ONLY_PARAM) is True:
         return False
-    if is_interrupt_resume_payload(params):
+    if is_interrupt_resume_payload(params, channel_id):
         return False
     return str(params.get("source") or "") != "proactive_recommendation"
 
@@ -672,7 +673,7 @@ async def _reload_workspace_quota_policies_if_enabled() -> None:
     await reload_quota_policies_from_gateway_db()
 
 
-def _is_ask_user_answer_resume(params: Any) -> bool:
+def _is_ask_user_answer_resume(params: Any, channel_id: str = "") -> bool:
     """问题澄清答案 resume：source=ask_user_interrupt 且带非空 answers 数组。
 
     这类 resume 被 _should_record_user_history 排除（不写 user 消息），但答案需要
@@ -684,7 +685,7 @@ def _is_ask_user_answer_resume(params: Any) -> bool:
         is_subagent_approval_answer,
     )
 
-    if is_subagent_approval_answer(params):
+    if is_subagent_approval_answer(params, channel_id):
         return True
     if str(params.get("source") or "").strip() != "ask_user_interrupt":
         return False
@@ -907,10 +908,19 @@ async def _team_preflight_failure_chunks(
         exc,
     )
     if not isinstance(exc, HistoryReplayError):
+        error_payload: dict[str, Any] = {
+            "event_type": "chat.error",
+            "error": mask_sensitive(str(exc)),
+        }
+        wire_fields = getattr(exc, "wire_fields", None)
+        if callable(wire_fields):
+            extra = wire_fields()
+            if isinstance(extra, dict):
+                error_payload.update(extra)
         yield AgentResponseChunk(
             request_id=request_id,
             channel_id=channel_id,
-            payload={"event_type": "chat.error", "error": mask_sensitive(str(exc))},
+            payload=error_payload,
             is_complete=False,
         )
     if not team_session_has_active_work(session_id):
@@ -942,7 +952,7 @@ async def _persist_ask_user_answer_history(
     params: dict[str, Any],
 ) -> None:
     """Persist an answered question under the original question request ID."""
-    if not _is_ask_user_answer_resume(params):
+    if not _is_ask_user_answer_resume(params, request.channel_id):
         return
     answer_request_id = str(params.get("request_id") or "").strip()
     if not answer_request_id:
@@ -2094,6 +2104,34 @@ class JiuWenSwarm:
             return "code"
         return "agent"
 
+    @staticmethod
+    def _adapter_kwargs_for_request(request: AgentRequest) -> dict[str, str | None]:
+        """Preserve PTC composition when lazily selecting the SDK adapter.
+
+        PTC's code profile uses the CodeAdapter implementation, but its
+        ``mode`` must remain ``ptc`` so the adapter installs ``PTCRail``.  The
+        ordinary profile selector intentionally returns ``code`` for code
+        profiles, which is correct for non-PTC requests but loses the PTC rail
+        when a control or deferred entry point initializes the adapter first.
+        """
+        params = request.params if isinstance(request.params, dict) else {}
+        work_mode = read_request_work_mode(params)
+        resolved = resolve_new_canonical_mode(params.get("mode", ""))
+        if resolved is not None and resolved[0] == "ptc":
+            requested_sub_mode = str(work_mode or "").strip().lower()
+            if requested_sub_mode not in {"work", "code", "code.plan"}:
+                requested_sub_mode = resolved[1]
+            return {"mode": "ptc", "sub_mode": requested_sub_mode}
+        return {"mode": JiuWenSwarm._adapter_mode_for_request(request)}
+
+    @staticmethod
+    def _adapter_kwargs_for_mode(mode: str) -> dict[str, str | None]:
+        """Keep canonical PTC modes intact for non-request initialization paths."""
+        resolved = resolve_new_canonical_mode(mode)
+        if resolved is not None and resolved[0] == "ptc":
+            return {"mode": "ptc", "sub_mode": resolved[1]}
+        return {"mode": "code" if str(mode or "").startswith("code") else "agent"}
+
     async def create_instance(
         self,
         config: dict[str, Any] | None = None,
@@ -2228,7 +2266,7 @@ class JiuWenSwarm:
         from jiuwenswarm.server.worker.profile_prewarm import prewarm_checkpoint
 
         await prewarm_checkpoint()
-        adapter = self._ensure_adapter(mode="code" if mode.startswith("code") else "agent")
+        adapter = self._ensure_adapter(**self._adapter_kwargs_for_mode(mode))
         await prewarm_checkpoint()
         prepare = getattr(adapter, "prepare_kernel", None)
         if callable(prepare):
@@ -2247,7 +2285,7 @@ class JiuWenSwarm:
         speculative_prewarm: bool = False,
     ) -> None:
         """Initialize and start the session-owned DeepAgent without sending input."""
-        adapter = self._ensure_adapter(mode="code" if mode.startswith("code") else "agent")
+        adapter = self._ensure_adapter(**self._adapter_kwargs_for_mode(mode))
         prepare = getattr(adapter, "prepare_session", None)
         if not callable(prepare):
             raise RuntimeError("active adapter does not support session prewarming")
@@ -2513,6 +2551,10 @@ class JiuWenSwarm:
         # Only Host-authenticated provenance may select Agent/tool input. Never
         # trust a client-supplied copy inside the SDK's extensible run context.
         run_extra = inputs["run"]["context"]["extra"]
+        from jiuwenswarm.common.schema.chat_params import CHAT_PARAMS_RUN_KEY, read_chat_params
+
+        # Replace even an empty snapshot so reused runs cannot inherit old values.
+        run_extra[CHAT_PARAMS_RUN_KEY] = read_chat_params(request)
         # Explicit selectors belong to this turn, not history or a reused run
         # context. Keep the prompt and routing on the same parsing rules, and
         # clear stale nested selections even when this turn selects nothing.
@@ -3105,7 +3147,7 @@ class JiuWenSwarm:
                 session_id=session_id,
             )
 
-        adapter = self._ensure_adapter(mode=self._adapter_mode_for_request(request))
+        adapter = self._ensure_adapter(**self._adapter_kwargs_for_request(request))
         external_session_checker = getattr(
             adapter,
             "is_external_harness_session",
@@ -3400,6 +3442,7 @@ class JiuWenSwarm:
                         request, schedule_session=True
                     )
 
+    @history_context_request
     async def execute_message(self, request: AgentRequest) -> AgentResponse:
         """Execute one request when scheduling is owned by AgentRuntime."""
         from jiuwenswarm.enterprise.capabilities.experts.request_packages import bind_request_subject
@@ -3450,7 +3493,7 @@ class JiuWenSwarm:
                 from jiuwenswarm.server.runtime.video_task.design_execution import answer_design_task
 
                 return await answer_design_task(request, self._build_inputs)
-            adapter = self._ensure_adapter(mode=self._adapter_mode_for_request(request))
+            adapter = self._ensure_adapter(**self._adapter_kwargs_for_request(request))
             validator = getattr(
                 adapter, "validate_auto_permission_workspace_request", None
             )
@@ -3459,7 +3502,7 @@ class JiuWenSwarm:
             return await adapter.handle_user_answer(request)
 
         if request.req_method == ReqMethod.CHAT_SWARMFLOW_REPLY:
-            adapter = self._ensure_adapter(mode=self._adapter_mode_for_request(request))
+            adapter = self._ensure_adapter(**self._adapter_kwargs_for_request(request))
             response = await adapter.handle_swarmflow_reply(request)
             if response.ok:
                 try:
@@ -3484,7 +3527,7 @@ class JiuWenSwarm:
         # Non-stream goal command (GET, PAUSE, CLEAR)
         if request.req_method == ReqMethod.COMMAND_GOAL:
             try:
-                adapter = self._ensure_adapter(mode=self._adapter_mode_for_request(request))
+                adapter = self._ensure_adapter(**self._adapter_kwargs_for_request(request))
                 params = request.params if isinstance(request.params, dict) else {}
                 action = params.get("action", "get")
                 session_id = self._session_manager.get_session_id(request.session_id)
@@ -3628,7 +3671,7 @@ class JiuWenSwarm:
             )
             return method_not_found_response(request)
 
-        adapter = self._ensure_adapter(mode=self._adapter_mode_for_request(request))
+        adapter = self._ensure_adapter(**self._adapter_kwargs_for_request(request))
         validator = getattr(adapter, "validate_auto_permission_workspace_request", None)
         if callable(validator):
             validator(request)
@@ -3676,7 +3719,7 @@ class JiuWenSwarm:
         await _reload_workspace_quota_policies_if_enabled()
         _a2ui_turn = None
         try:
-            if _should_record_user_history(request.params):
+            if _should_record_user_history(request.params, request.channel_id):
                 try:
                     await _check_user_input_guard(adapter, request, query)
                 except InputTooLongError:
@@ -3906,7 +3949,7 @@ class JiuWenSwarm:
         from jiuwenswarm.runtime.session_input import resolve_session_input_mode, validate_session_input
 
         input_mode = resolve_session_input_mode(request.params)
-        if is_interrupt_resume_payload(request.params) or input_mode is None:
+        if is_interrupt_resume_payload(request.params, request.channel_id) or input_mode is None:
             raise ValueError("supplemental input requires an explicit input mode")
         validate_session_input(request.params)
         adapter = self._adapter
@@ -3954,20 +3997,40 @@ class JiuWenSwarm:
         self, request: AgentRequest
     ) -> AsyncIterator[AgentResponseChunk]:
         """Inject an interaction answer into this Session's active execution."""
-        if not is_interrupt_resume_payload(request.params):
+        if not is_interrupt_resume_payload(request.params, request.channel_id):
             raise ValueError("control input must answer an active interaction")
         from jiuwenswarm.enterprise.capabilities.experts.request_packages import bind_request_subject
+        from jiuwenswarm.enterprise.config.preferred_language import (
+            bind_preferred_language,
+            bind_preferred_language_memo,
+            current_preferred_language_user_id,
+        )
 
-        # 续聊不经过 process_message。这里绑定当次请求的名单，深研适配器里的 allows 才能放行已授权专家。
+        # 续聊不经过 process_message。绑定当次请求的名单，深研适配器里的 allows 才能放行已授权专家。
+        # 作答轮只恢复 metadata/ContextVar 中已有会话锁；无锁则 session_language=None。
+        # 不把偏好、检测值或显式 zh/en 写成新锁（与普通 chat.send 按 resolved.session 落锁分轨）。
         # 不把 ContextVar token 留过 yield。关流可能发生在另一个 Task，跨上下文 reset 会抛 ValueError。
+        # preference_language= 仅流式/续跑需要：外层 bind 在 yield 前已 reset。
+        async with bind_preferred_language(request) as preferred_lang:
+            preferred_user_id = current_preferred_language_user_id()
+            resolved = _resolved_turn(request, preferred_lang)
+        # Same lock read as _resolved_turn; bind session CV from the stored lock only.
+        session_language = get_session_language(getattr(request, "session_id", None))
+
         stream = self._stream_control_input(request)
         try:
             while True:
                 with bind_request_subject(request.metadata):
-                    try:
-                        chunk = await anext(stream)
-                    except StopAsyncIteration:
-                        return
+                    with bind_preferred_language_memo(
+                        user_id=preferred_user_id,
+                        language=resolved.language,
+                        session_language=session_language,
+                        preference_language=preferred_lang,
+                    ):
+                        try:
+                            chunk = await anext(stream)
+                        except StopAsyncIteration:
+                            return
                 yield chunk
         finally:
             await stream.aclose()
@@ -3992,6 +4055,9 @@ class JiuWenSwarm:
         )
 
         # 先预取语言；流式路径不把 ContextVar token 留过 yield（关流可能在另一 Task）。
+        # preference_language= 仅流式需要：外层 bind 在 yield 前已 reset。
+        # 同步 process_message / execute_message 不传该参数（外层 bind 包住整次调用、不 yield）。
+        # session_language=resolved.session：无锁时可落偏好/检测/显式（既有首轮语义；与续跑只恢复锁分轨）。
         async with bind_preferred_language(request) as preferred_lang:
             preferred_user_id = current_preferred_language_user_id()
             resolved = _resolved_turn(request, preferred_lang)
@@ -4004,6 +4070,7 @@ class JiuWenSwarm:
                         user_id=preferred_user_id,
                         language=resolved.language,
                         session_language=resolved.session,
+                        preference_language=preferred_lang,
                     ):
                         try:
                             chunk = await anext(stream)
@@ -4119,7 +4186,7 @@ class JiuWenSwarm:
         if not needs_preparation:
             return NotImplemented
 
-        adapter = self._ensure_adapter(mode=self._adapter_mode_for_request(request))
+        adapter = self._ensure_adapter(**self._adapter_kwargs_for_request(request))
         prepare = getattr(adapter, "prepare_live_session_instance", None)
         if not callable(prepare):
             return NotImplemented
@@ -4642,8 +4709,8 @@ class JiuWenSwarm:
         )
 
         params = request.params if isinstance(request.params, dict) else {}
-        if is_subagent_approval_answer(params):
-            adapter = self._ensure_adapter(mode=self._adapter_mode_for_request(request))
+        if is_subagent_approval_answer(params, request.channel_id):
+            adapter = self._ensure_adapter(**self._adapter_kwargs_for_request(request))
             session_id = self._session_manager.get_session_id(request.session_id)
             response = await adapter.handle_user_answer(request)
             if response.payload.get("resolved") is True:

@@ -267,7 +267,9 @@ def test_stop_helper_still_refuses_a_reused_pid(boot_time_platform, monkeypatch,
 async def test_front_attach_accepts_worker_with_older_boot_time_cache(boot_time_platform, monkeypatch, tmp_path):
     hello = _hello_from(_view(tmp_path, cached_boot_time=BOOT_TIME - 1.0))
     front_view = _view(tmp_path, cached_boot_time=BOOT_TIME)
-    peer = SimpleNamespace(recv=AsyncMock(return_value=hello), send=AsyncMock(), close=AsyncMock())
+    hello["ipc_flow_control"] = "receive-credits-v1"
+    peer = SimpleNamespace(recv=AsyncMock(return_value=hello), send=AsyncMock(), close=AsyncMock(),
+                           enable_flow_control=AsyncMock())
     monkeypatch.setattr(identity_probe, "probe_identity", AsyncMock(return_value=("a" * 64, {})))
     monkeypatch.setattr(supervisor_module, "try_connect", AsyncMock(return_value=peer))
     monkeypatch.setattr(supervisor_module, "endpoint_is_listening", lambda _path: True)

@@ -89,6 +89,9 @@ async def dispatch_session_query(
             raise SessionQueryError("INVALID_QUERY_RESULT")
         if "deny" in result:
             raise SessionQueryDenied(result["deny"])
+        if event_type == "session.state" and result["value"] is not None:
+            if result["value"]["session_id"] != context.session_id:
+                raise SessionQueryError("INVALID_QUERY_RESULT")
         return detached_copy(result["value"])
     finally:
         # Child tasks inherit a tuple pointing at this frame. Marking it inactive

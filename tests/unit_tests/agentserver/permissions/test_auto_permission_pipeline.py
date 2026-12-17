@@ -1201,3 +1201,40 @@ async def test_trusted_web_delivery_request_reaches_reviewer(tmp_path, targets, 
         clear_send_file_execution_grant()
         TOOL_PERMISSION_REQUEST_ID.reset(request)
         TOOL_PERMISSION_CHANNEL_ID.reset(channel)
+
+
+@pytest.mark.parametrize("changed", [False, True, "tail"])
+async def test_team_task_is_rechecked_before_auto_allow(tmp_path, changed):
+    rail, _, reviewer, base = _rail(tmp_path, PolicyEvaluation(level="ask", reason="default_ask"))
+    task = SimpleNamespace(evidence={"title": "QA"}, revision=1)
+    base.reviewer_team_context = lambda ctx: {"execution_member": {"name": "qa", "role": "teammate"}}
+    reread = None if changed else task
+    if changed == "tail":
+        from jiuwenswarm.agents.harness.team.rails.team_smart_permission_rail import _ReviewerTask
+        prefix = "测" * 1400
+        task = _ReviewerTask("t1", 1, "QA", prefix + "first")
+        reread = _ReviewerTask("t1", 1, "QA", prefix + "second")
+    base.reviewer_current_task = AsyncMock(side_effect=[task, reread])
+    ctx = _runtime_ctx(_Session(), tool_name="edit_file", tool_args={"file_path": str(tmp_path / "report.md")})
+    facts = build_tool_decision_facts(
+        "edit_file", ctx.inputs.tool_args, workspace_root=tmp_path, original_args_were_valid_object=True,
+    )
+    rail._issue_send_file_authorization = Mock(return_value=None)
+    result = await rail._maybe_run_reviewer(
+        facts, policy_level="ask", policy_reason="configured ask", session_id="session-a",
+        request_id="current", tool_call_id="call", user_input=None, original_user_intent=None,
+        domain_route=None, runtime_ctx=ctx,
+    )
+    submitted = reviewer.requests[0].review_evidence["team_context"]["current_task"]
+    if changed == "tail":
+        assert submitted == {"title": "QA", "content": "测" * 1365, "content_truncated": True}
+    else:
+        assert submitted == task.evidence
+    assert base.reviewer_current_task.await_count == 2
+    if changed:
+        assert result.result is not None
+        rail._issue_send_file_authorization.assert_not_called()
+        assert "team_task_unconfirmed" in str(result)
+    else:
+        assert result.result is None
+        rail._issue_send_file_authorization.assert_called_once()

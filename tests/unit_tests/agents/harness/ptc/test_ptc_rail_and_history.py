@@ -36,6 +36,7 @@ from jiuwenswarm.agents.harness.ptc.declarations import (
     PTC_HIGH_FREQ_DIRECT_TOOLS,
     PTCTypeDeclarationGenerator,
 )
+from jiuwenswarm.agents.harness.ptc.config import PTCConfig
 from jiuwenswarm.agents.harness.ptc.rail import PTC_PROMPT_SECTION_NAME, PTCRail
 from jiuwenswarm.agents.harness.ptc.prompts import render_ptc_prompt_section, render_run_code_description
 from jiuwenswarm.agents.harness.ptc.tools import (
@@ -277,7 +278,7 @@ async def test_ptc_v15_rail_prompt_partition_and_11_tool_ts_signatures():
     assert "task_tool" not in run_code_card.description
     assert "visual_question_answering" not in run_code_card.description
     assert "filenames: string[]" in run_code_card.description
-    assert "start_line: number" in run_code_card.description
+    assert "start_line?: number" in run_code_card.description
 
     # Class C originally-DIRECT tool normalized to DEFERRED on this PTC-only instance
     mem_card = next(c for c in cards if c.name == "memory_search")
@@ -292,12 +293,20 @@ async def test_ptc_v15_rail_prompt_partition_and_11_tool_ts_signatures():
     ptc_ts = PTCTypeDeclarationGenerator.render_ts_declarations(
         PTCTypeDeclarationGenerator.partition_tools(_sample_tool_cards()).high_freq_direct_cards
     )
+    assert "Promise<any>" not in ptc_ts
+    for name in PTC_HIGH_FREQ_DIRECT_TOOLS:
+        assert f"{name}(" in ptc_ts
+    assert "todo_write(args?: Record<string, any>): Promise<{ revision: string | null; todos: Array<{ id: string; content: string; status: string }> }>;" in ptc_ts
+    assert "fetch_webpage(args?: Record<string, any>): Promise<string>;" in ptc_ts
+    assert "write_file(args?: Record<string, any>): Promise<{ file_path: string; bytes_written: number; type: string; created: boolean; original_file: string | null }>;" in ptc_ts
+    assert "tool_call(args: {" in ptc_ts
+    assert "}): Promise<unknown>;" in ptc_ts
     assert (
         "tool_search(args: {\n"
         "      query: string;\n"
         "      limit?: number; // default 5\n"
         "    }): Promise<{ query: string; results: Array<{ name: string; description: string; "
-        "parameters: Record<string, any> }>; count: number }>;"
+        "parameters: Record<string, unknown> }>; count: number }>;"
     ) in ptc_ts
     assert "use its return value according to the TypeScript signature below" in render_run_code_description(
         opt_partition.high_freq_direct_cards, language="en"
@@ -392,6 +401,7 @@ def test_ptc_v12_dual_channel_history_isolation_and_oversized_output_spill(
     assert "HEAD_MARKER" in rendered
     assert "TAIL_MARKER" in rendered
     assert str(spilled) in rendered
+    assert "Do NOT read and print the whole log verbatim" in rendered
 
     # Activity transformer format_outer_result also respects budget
     tf = PTCActivityTransformer(max_output_bytes=24_576)
@@ -661,3 +671,241 @@ async def test_ptc_rail_before_model_call_emits_valid_context_window_tool_infos(
 
     window = ContextWindow(system_messages=[], context_messages=[], tools=inputs.tools)
     assert [tool.name for tool in window.get_tools()] == names
+
+
+def test_ptc_prompts_enforce_batching_concurrency_session_discovery_and_single_run():
+    """C3/C4/C5/C6/C7: bilingual prompt & run_code contract prevent serial loops, raw dumps, duplicate searches, and parallel run_code."""
+    cards = _sample_tool_cards(optimized_search=False)
+    partition = PTCTypeDeclarationGenerator.partition_tools(cards)
+
+    en_prompt = render_ptc_prompt_section(partition.deferred_cards, language="en")
+    zh_prompt = render_ptc_prompt_section(partition.deferred_cards, language="zh")
+    en_desc = render_run_code_description(partition.high_freq_direct_cards, language="en")
+    zh_desc = render_run_code_description(partition.high_freq_direct_cards, language="zh")
+
+    # C3: Promise.all remains a runtime primitive, while the prompt steers models to frozen helpers.
+    for text in (en_prompt, zh_prompt, en_desc, zh_desc):
+        assert "Promise.all" in text
+    assert "helpers.mapConcurrent" in en_prompt
+    assert "helpers.mapConcurrent" in zh_prompt
+    assert "items.slice(i, i + 8)" not in en_prompt
+    assert "items.slice(i, i + 8)" not in zh_prompt
+
+    # C4: Coarse-grained phases & anti-raw-dump / spill extraction rules
+    assert "single-step REPL" in en_prompt
+    assert "单步 REPL" in zh_prompt
+    assert "ptc_outputs/*.log" in en_prompt
+    assert "ptc_outputs/*.log" in zh_prompt
+
+    # C8: store/load, return, and console are separate channels; helpers reduce fragile script boilerplate.
+    for text in (en_prompt, zh_prompt, en_desc, zh_desc):
+        assert "helpers.mapConcurrent" in text
+        assert "helpers.preview" in text
+    assert "await store(\"pages\"" in en_prompt
+    assert "await store(\"pages\"" in zh_prompt
+    assert "Do not store values that no later script will load" in en_prompt
+    assert "不要存储后续脚本不会 `load` 的值" in zh_prompt
+    assert "Never print raw tool/file/web data" in en_desc
+    assert "严禁打印原始大包" in zh_desc
+
+    # C5: Session-scoped discovery reuse (no mandatory same-script re-search)
+    assert "In the **same script**, first call" not in en_prompt
+    assert "必须在**同一脚本内**先调用" not in zh_prompt
+    assert "without repeating `tool_search`" in en_prompt
+    assert "无需每次重搜" in zh_prompt
+    assert "session-scoped" in en_desc
+    assert "会话级复用" in zh_desc
+
+    # C6: Single run_code per assistant turn + ACTIVE_RUN_EXISTS warning
+    for text in (en_prompt, zh_prompt, en_desc, zh_desc):
+        assert "ACTIVE_RUN_EXISTS" in text
+    assert "one run_code per turn" in build_run_code_input_params(language="en")["properties"]["code"]["description"]
+    assert "每轮仅调用 1 次 run_code" in build_run_code_input_params(language="zh")["properties"]["code"]["description"]
+
+    # C7: Sandbox module ban & no blind repo-root ls in system prompt
+    assert "`import`/`export`" in en_prompt
+    assert "`import`/`export`" in zh_prompt
+    assert "ls -la" in en_prompt
+    assert "ls -la" in zh_prompt
+
+
+@pytest.mark.asyncio
+async def test_active_run_exists_error_guides_single_script_promise_all():
+    """C6: ACTIVE_RUN_EXISTS message explicitly tells the model to batch into one run_code with Promise.all."""
+    from jiuwenswarm.agents.harness.ptc.config import PTCConfig
+    from jiuwenswarm.agents.harness.ptc.manager import (
+        ACTIVE_RUN_EXISTS,
+        PTCExecutionContext,
+        PTCScriptRunManager,
+        ScriptRunStatus,
+    )
+    from jiuwenswarm.agents.harness.ptc.runtime.base import ScriptExecutionOutcome, SessionMetrics
+
+    gate = asyncio.Event()
+
+    class _FakeSession:
+        async def start(self, request, bridge, *, console_sink=None, yield_cb=None, store=None):
+            if yield_cb is not None:
+                yield_cb(1)
+            await gate.wait()
+            return ScriptExecutionOutcome(ok=True, metrics=SessionMetrics())
+
+        async def terminate(self, reason: str, *, grace_ms: int = 1000) -> None:
+            gate.set()
+
+        async def close(self) -> None:
+            pass
+
+        def metrics(self) -> SessionMetrics:
+            return SessionMetrics()
+
+    class _FakeRuntime:
+        def create_session(self, **kwargs: Any) -> _FakeSession:
+            return _FakeSession()
+
+    async def _noop(name: str, args: dict[str, Any]) -> Any:
+        return {}
+
+    mgr = PTCScriptRunManager(runtime=_FakeRuntime())  # type: ignore[arg-type]
+    ctx = PTCExecutionContext(
+        session_id="sess-c6",
+        tool_names=("read_file",),
+        all_tools=({"name": "read_file", "category": "filesystem", "description": "read"},),
+        executor=_noop,
+        config=PTCConfig(enabled=True),
+    )
+
+    first = await mgr.start_run("sess-c6", code="await yield_control();", description="first", ctx=ctx)
+    assert first.status == ScriptRunStatus.YIELDED
+
+    second = await mgr.start_run("sess-c6", code="return 2;", description="second", ctx=ctx)
+    assert second.ok is False
+    assert second.error_code == ACTIVE_RUN_EXISTS
+    assert "Emit only ONE run_code call per turn" in second.rendered_text
+    assert "Promise.all" in second.rendered_text
+    assert "wait_code(run_id)" in second.rendered_text
+
+    await mgr.cleanup_session("sess-c6", reason="test_cleanup")
+
+
+def test_transformer_separates_console_budget_and_deduplicates_return(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.ptc.transformer.get_agent_sessions_dir",
+        lambda: tmp_path / "sessions",
+    )
+    transformer = PTCActivityTransformer(max_output_bytes=8_192, max_console_output_bytes=64)
+
+    duplicate, duplicate_truncated, duplicate_spill = transformer.format_outer_result(
+        status_label="Completed",
+        run_id="ptc_duplicate",
+        session_id="sess-output",
+        duration_seconds=0.1,
+        subcall_count=0,
+        console_delta='{"items":[1,2,3]}',
+        has_return_value=True,
+        return_value={"items": [1, 2, 3]},
+    )
+    assert "Console Output" not in duplicate
+    assert '"items": [1, 2, 3]' in duplicate
+    assert duplicate_truncated is False
+    assert duplicate_spill is None
+
+    bounded, bounded_truncated, bounded_spill = transformer.format_outer_result(
+        status_label="Completed",
+        run_id="ptc_console_cap",
+        session_id="sess-output",
+        duration_seconds=0.1,
+        subcall_count=0,
+        console_delta="x" * 1024,
+        has_return_value=True,
+        return_value={"count": 1},
+    )
+    assert "Console Output (truncated)" in bounded
+    assert "PTC_CONSOLE_TRUNCATED" in bounded
+    assert '"count": 1' in bounded
+    assert bounded_truncated is False
+    assert bounded_spill is None
+def test_store_prompt_and_run_code_description_follow_the_feature_flag():
+    cards = _sample_tool_cards()
+    enabled_prompt = render_ptc_prompt_section(cards, language="en", store_enabled=True)
+    enabled_description = render_run_code_description(cards, language="en", store_enabled=True)
+    disabled_prompt = render_ptc_prompt_section(cards, language="en", store_enabled=False)
+    disabled_description = render_run_code_description(cards, language="en", store_enabled=False)
+    disabled_input_description = build_run_code_input_params(
+        language="en", store_enabled=False
+    )["properties"]["code"]["description"]
+
+    assert "await store(key, value, desc?)" in enabled_prompt
+    assert "await load(key)" in enabled_description
+    assert "store" not in disabled_prompt.lower()
+    assert "load" not in disabled_description.lower()
+    assert "store only values" not in disabled_input_description.lower()
+    assert "script will load" not in disabled_input_description.lower()
+
+
+@pytest.mark.asyncio
+async def test_compaction_store_reminder_is_emitted_once_per_window(tmp_path, monkeypatch):
+    from jiuwenswarm.agents.harness.ptc.store.program_store import ProgramStore
+    from jiuwenswarm.agents.harness.ptc.store.session_store import PTCSessionStore
+
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.ptc.store.session_store.get_agent_sessions_dir",
+        lambda: tmp_path / "sessions",
+    )
+    session_store = PTCSessionStore("sess-reminder")
+    program_store = ProgramStore(session_store=session_store, run_id="run-reminder")
+    await program_store.prepare()
+    await program_store.stage("scan", '{"hits":2}', "grep results")
+    await program_store.commit()
+
+    ability_mgr = _FakeAbilityManager(_sample_tool_cards())
+
+    class _Agent:
+        ability_manager = ability_mgr
+
+    class _Session:
+        session_id = "sess-reminder"
+
+        def __init__(self) -> None:
+            self.state: dict[str, Any] = {}
+
+        def get_session_id(self) -> str:
+            return self.session_id
+
+        def get_state(self, key: str) -> Any:
+            return self.state.get(key)
+
+        def update_state(self, values: dict[str, Any]) -> None:
+            self.state.update(values)
+
+    class _Context:
+        summary_compaction_id = "compact-1"
+
+        def __init__(self) -> None:
+            self.messages: list[Any] = []
+
+        def get_messages(self, *, with_history: bool = False) -> list[Any]:
+            return list(self.messages)
+
+        async def add_messages(self, message: Any) -> None:
+            self.messages.append(message)
+
+    session = _Session()
+    context = _Context()
+    rail = PTCRail(profile="work", language="en", config=PTCConfig(enabled=True))
+    rail.init(_Agent())
+    ctx = type(
+        "_Ctx",
+        (),
+        {"agent": _Agent(), "session": session, "context": context, "inputs": type("_Inputs", (), {"tools": []})()},
+    )()
+
+    await rail.before_model_call(ctx)  # type: ignore[arg-type]
+    await rail.before_model_call(ctx)  # type: ignore[arg-type]
+    assert len(context.messages) == 1
+    assert context.messages[0].metadata["ptc_store_compaction_reminder"] is True
+    assert "scan" in context.messages[0].content
+
+    context.summary_compaction_id = "compact-2"
+    await rail.before_model_call(ctx)  # type: ignore[arg-type]
+    assert len(context.messages) == 2

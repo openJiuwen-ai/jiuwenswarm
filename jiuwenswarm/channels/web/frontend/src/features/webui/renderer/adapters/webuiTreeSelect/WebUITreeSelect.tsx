@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { TreeSelect, type TreeSelectProps } from 'antd';
-import type { WebUIAdapterProps } from '../../types.ts';
+import { fieldAttributes, type WebUIAdapterProps } from '../../types.ts';
 
 type Selection = string | string[] | null;
 interface TreeOption {
@@ -23,7 +23,7 @@ function prepareTree(items: TreeOption[]): TreeOption[] {
   }));
 }
 
-export function WebUITreeSelect({ node, context, emit, appearance }: WebUIAdapterProps) {
+export function WebUITreeSelect({ node, context, emit, appearance, fieldControl }: WebUIAdapterProps) {
   const p = node.props as Pick<TreeSelectProps<Selection>, 'value' | 'defaultValue' | 'disabled' | 'placeholder'
     | 'allowClear' | 'multiple' | 'treeCheckable' | 'showSearch' | 'treeDefaultExpandAll' | 'treeDefaultExpandedKeys'
     | 'size' | 'status' | 'variant' | 'maxTagCount'> & {
@@ -66,10 +66,12 @@ export function WebUITreeSelect({ node, context, emit, appearance }: WebUIAdapte
       return p.defaultValue ?? null;
     });
   }, [node]);
-  const disabled = p.disabled || !context.connected;
+  const disabled = context.connected ? p.disabled : true;
   return <TreeSelect<Selection>
     className={appearance?.className} style={appearance?.style}
-    data-testid="webui-tree-select" aria-label={p.ariaLabel} treeData={treeData} value={value} disabled={disabled}
+    {...fieldAttributes(fieldControl)}
+    data-testid="webui-tree-select" aria-label={p.ariaLabel} treeData={treeData}
+    value={fieldControl?.onChange ? (fieldControl.value as Selection) : value} disabled={disabled}
     placeholder={p.placeholder} allowClear={p.allowClear} multiple={p.multiple} treeCheckable={p.treeCheckable}
     showCheckedStrategy={checkedStrategies[p.showCheckedStrategy ?? 'SHOW_CHILD']} showSearch={p.showSearch}
     treeNodeFilterProp="title" treeDefaultExpandAll={p.treeDefaultExpandAll}
@@ -81,7 +83,8 @@ export function WebUITreeSelect({ node, context, emit, appearance }: WebUIAdapte
     onChange={(next: Selection) => {
       if (disabled) return;
       const normalized = next ?? (p.multiple ? [] : null);
-      setValue(normalized);
+      if (fieldControl?.onChange) fieldControl.onChange(normalized);
+      else setValue(normalized);
       if (node.events['ui.change']) void emit('ui.change', { value: normalized });
     }}
     onClear={() => {

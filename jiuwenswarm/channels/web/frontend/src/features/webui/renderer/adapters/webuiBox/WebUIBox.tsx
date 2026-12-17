@@ -1,13 +1,14 @@
 /**
  * Schema 组件：Box。
  * 只服务插件渲染层：接收上层 schema 节点，把目录白名单里的布局 token 映射为 antd Flex 的受控属性，
- * 不接收插件提供的 style/className；宿主可从独立外观参数覆盖布局。Box 取代旧渲染链的 Row，
+ * style 只接收白名单字段，宿主可从独立外观参数覆盖布局。Box 取代旧渲染链的 Row，
  * 是插件渲染树里唯一的多方向布局容器（direction 决定行/列）。
  */
 
 import { useMemo, useSyncExternalStore, type CSSProperties } from 'react';
 import { Flex, theme } from 'antd';
 import type { FlexProps } from 'antd';
+import boxDefinition from '@webui-resources/components/box.json';
 import type { WebUIAdapterProps } from '../../types.ts';
 import { WebUIContentActivity } from '../../ContentActivity.tsx';
 import { useGatewayResource } from '../../../client/GatewayResources.tsx';
@@ -25,9 +26,7 @@ export interface WebUIBoxLayout {
   flex: FlexProps['flex'];
 }
 
-const DEFAULT_GAP: FlexProps['gap'] = 'middle';
-const DEFAULT_ALIGN: FlexProps['align'] = 'stretch';
-const DEFAULT_JUSTIFY: FlexProps['justify'] = 'flex-start';
+const defaults = boxDefinition.defaults;
 
 /** 间距 token 复用 antd 的尺寸档位：sm/middle/large 对应主题 spacing，none 显式归零。 */
 const GAP_MAP: Readonly<Record<string, FlexProps['gap']>> = {
@@ -65,17 +64,17 @@ function readToken(value: unknown): string {
  * 非法/缺失值一律回落到组件默认值，避免插件数据影响宿主布局；flex 只接受非负有限数。
  */
 export function resolveBoxLayout(props: Readonly<Record<string, unknown>>): WebUIBoxLayout {
-  const direction = readToken(props.direction);
+  const direction = readToken(props.direction) || defaults.direction;
   const gap = props.gap;
   const align = readToken(props.align);
   const justify = readToken(props.justify);
   const flex = props.flex;
   return {
     vertical: direction === 'column',
-    gap: typeof gap === 'number' ? gap : GAP_MAP[readToken(gap)] ?? DEFAULT_GAP,
-    align: ALIGN_MAP[align] ?? DEFAULT_ALIGN,
-    justify: JUSTIFY_MAP[justify] ?? DEFAULT_JUSTIFY,
-    wrap: props.wrap === true,
+    gap: typeof gap === 'number' ? gap : (GAP_MAP[readToken(gap)] ?? GAP_MAP[defaults.gap]),
+    align: ALIGN_MAP[align] ?? ALIGN_MAP[defaults.align],
+    justify: JUSTIFY_MAP[justify] ?? JUSTIFY_MAP[defaults.justify],
+    wrap: typeof props.wrap === 'boolean' ? props.wrap : defaults.wrap,
     flex: typeof flex === 'number' && Number.isFinite(flex) && flex >= 0 ? flex : undefined,
   };
 }
@@ -84,21 +83,43 @@ export function WebUIBox({ node, children, appearance }: WebUIAdapterProps) {
   const layout = resolveBoxLayout(node.props);
   const { token } = theme.useToken();
   const p = node.props;
-  const background = useGatewayResource(p.backgroundImage as string | undefined);
+  // The shared rule validates style keys before rendering. Images still use the host resource loader.
+  const { backgroundImage, padding, gap, ...boxStyle } = (p.style ?? {}) as CSSProperties;
+  const background = useGatewayResource(backgroundImage ?? (p.backgroundImage as string | undefined));
   const media = useMemo(() => typeof p.visibleFrom === 'string' && typeof window !== 'undefined'
     ? window.matchMedia(`(min-width: ${BREAKPOINTS[p.visibleFrom]}px)`) : undefined, [p.visibleFrom]);
   const visible = useSyncExternalStore(
     (listener) => { media?.addEventListener('change', listener); return () => media?.removeEventListener('change', listener); },
     () => media?.matches ?? true, () => true,
   );
-  const padding = { none: 0, sm: token.paddingSM, md: token.padding, lg: token.paddingLG };
+  const paddingSizes = { none: 0, sm: token.paddingSM, md: token.padding, lg: token.paddingLG };
+  const paddingValue = padding ?? (p.padding as string | undefined);
+  const gapSizes = { none: 0, sm: token.paddingXS, md: token.padding, lg: token.paddingLG };
   const style: CSSProperties = {
-    minWidth: 0, boxSizing: 'border-box', width: p.width as CSSProperties['width'], height: p.height as CSSProperties['height'],
-    minHeight: p.minHeight as CSSProperties['minHeight'], maxWidth: p.maxWidth as CSSProperties['maxWidth'],
+    minWidth: 0,
+    boxSizing: 'border-box',
+    // Published plugins use top-level dimensions, spacing and background props.
+    // Consider retiring these only after hosts and plugins have migrated to the style allowlist.
+    width: p.width as CSSProperties['width'],
+    height: p.height as CSSProperties['height'],
+    minHeight: p.minHeight as CSSProperties['minHeight'],
+    maxWidth: p.maxWidth as CSSProperties['maxWidth'],
     marginInline: p.marginInline as CSSProperties['marginInline'],
-    padding: padding[p.padding as keyof typeof padding],
-    ...(background ? { backgroundImage: `url(${JSON.stringify(background)})`, backgroundSize: (p.backgroundFit ?? 'cover') as string,
-      backgroundRepeat: 'no-repeat', backgroundPosition: 'center' } : {}),
+    padding:
+      typeof paddingValue === 'string' && Object.hasOwn(paddingSizes, paddingValue)
+        ? paddingSizes[paddingValue as keyof typeof paddingSizes]
+        : paddingValue,
+    ...(background
+      ? {
+          backgroundImage: `url(${JSON.stringify(background)})`,
+          backgroundSize: p.backgroundFit as string,
+          backgroundRepeat: 'no-repeat',
+          backgroundPosition: 'center',
+        }
+      : {}),
+    gap: typeof gap === 'string' && Object.hasOwn(gapSizes, gap) ? gapSizes[gap as keyof typeof gapSizes] : gap,
+    ...boxStyle,
+    ...(!visible && { display: 'none' }),
     ...appearance?.style,
   };
   const className = ['webui-box', p.visibleFrom ? `webui-box--from-${p.visibleFrom}` : '', appearance?.className].filter(Boolean).join(' ');
@@ -112,11 +133,11 @@ export function WebUIBox({ node, children, appearance }: WebUIAdapterProps) {
       className={className}
       style={style}
       vertical={layout.vertical}
-      gap={layout.gap}
+      gap={style.gap === undefined ? layout.gap : undefined}
       align={layout.align}
       justify={layout.justify}
       wrap={layout.wrap}
-      flex={layout.flex}
+      flex={style.flex === undefined ? layout.flex : undefined}
     >
       {content}
     </Flex>

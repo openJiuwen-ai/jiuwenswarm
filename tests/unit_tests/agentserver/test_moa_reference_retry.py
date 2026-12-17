@@ -112,8 +112,11 @@ async def test_trusted_completion_prevents_retry_when_diagnostics_fail(events, m
 
     model = _model(invoke)
     model.supports_reference_streaming = lambda: True
+    # The provider's error must come straight back, so the deadline only has to stay
+    # out of the way. A loaded CI worker spent 2 s in this test: a 0.5 s deadline
+    # expired first and the call raised TimeoutError in place of the error.
     with pytest.raises(ConnectionError) as caught:
-        await ReferenceProgressModel(model, reference_timeout=0.5).invoke([])
+        await ReferenceProgressModel(model, reference_timeout=30).invoke([])
     assert caught.value is original and calls == 1
 
 
@@ -531,15 +534,18 @@ async def test_jev_score_retry_does_not_generate_reference_again(events, monkeyp
 async def test_jev_deadline_and_cancel_propagate_once(events, monkeypatch):
     calls = 0
 
+    # The first attempt must end before the deadline and the second must not, on any
+    # runner: a loaded CI worker with coverage on can spend tens of milliseconds
+    # before the first attempt starts, so the margin is 100 ms rather than 15.
     async def invoke(**kwargs):
         nonlocal calls
         calls += 1
-        await asyncio.sleep(0.025)
+        await asyncio.sleep(0.2)
         raise httpx.ConnectError("transient")
 
     monkeypatch.setattr(jev_diagnostics, "retry_delay", lambda _error, _attempt: (0, "test"))
     with pytest.raises(TimeoutError):
-        await jev_diagnostics.invoke_jev(invoke, {}, {}, model=None, request_timeout=0.04,
+        await jev_diagnostics.invoke_jev(invoke, {}, {}, model=None, request_timeout=0.3,
                                          max_attempts=3, default_timeout=30)
     assert calls == 2
     assert [event for event in events if event["event"] == "terminal"][0]["outcome"] == "deadline_exceeded"

@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import os
+import re
 import logging
 from typing import Any
 from typing import NamedTuple
@@ -30,6 +31,21 @@ from jiuwenswarm.common.config import set_mcp_server_enabled
 from jiuwenswarm.common.config import upsert_mcp_server
 
 logger = logging.getLogger(__name__)
+
+
+def _oauth_start_reason(message: str) -> str:
+    """Log only known diagnostics, never provider bodies or callback parameters."""
+    if message in {
+        "OAuth callback must be a loopback base URL",
+        "OAuth resource discovery failed",
+        "Advertised OAuth resource metadata is unavailable",
+        "OAuth resource metadata does not match the configured MCP URL",
+        "OAuth issuer mismatch",
+        "OAuth server does not support PKCE S256",
+        "OAuth client registration returned no client_id",
+    } or re.fullmatch(r"OAuth (?:metadata fetch|client registration) failed [(][0-9]{3}[)]", message):
+        return message
+    return "OAuth startup rejected"
 
 
 class McpUpsertTypes(NamedTuple):
@@ -196,13 +212,17 @@ class McpManagement:
         rationale.
         """
         from jiuwenswarm.common.mcp_config import (
+            build_mcp_credential_resolver,
             build_mcp_server_config,
             preflight_mcp_server_reachable,
         )
 
         name = str(server_payload.get("name", "") or "").strip()
         transport = str(server_payload.get("transport", "") or "").strip().lower()
-        cfg = build_mcp_server_config(server_payload, server_id_scope="jiuwenswarm")
+        cfg = build_mcp_server_config(
+            server_payload, server_id_scope="jiuwenswarm",
+            credential_resolver=build_mcp_credential_resolver(name),
+        )
         if cfg is None:
             return (
                 False,
@@ -1253,13 +1273,14 @@ class McpManagement:
         """
         host = self.host
         from jiuwenswarm.server.runtime.mcp.oauth_flow import is_host_oauth_mcp
-        from jiuwenswarm.server.runtime.mcp.registry import CliConnectError
+        from jiuwenswarm.server.runtime.mcp.registry import (
+            CliConnectError,
+            validate_mcp_name_path,
+        )
 
         try:
             params = request.params or {}
-            name = str(params.get("name", "")).strip()
-            if not name:
-                raise ValueError("mcp name is required")
+            name = validate_mcp_name_path(str(params.get("name", "")))
             step_index = int(params.get("step_index", 0) or 0)
             if is_host_oauth_mcp(name):
                 result = await host._await_host_oauth_auth(name)
@@ -2080,6 +2101,11 @@ class McpManagement:
                 payload=payload,
             )
         except McpOAuthError as exc:
+            logger.warning(
+                "[AgentWebSocketServer] mcp.oauth.start failed for %s: %s",
+                name if re.fullmatch(r"[\w.-]{1,128}", name) else "<invalid>",
+                _oauth_start_reason(str(exc)),
+            )
             resp = AgentResponse(
                 request_id=request.request_id,
                 channel_id=request.channel_id,

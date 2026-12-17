@@ -16,7 +16,7 @@ files:
 
 # minimal 运行契约
 
-修订日期：2026-12-02。
+修订日期：2026-12-17。
 
 ## 范围与边界
 
@@ -26,7 +26,7 @@ MinimalAdapter 是独立产品适配器，与 CodeAdapter、Work 适配器平级
 
 1. `minimal` 固定路由至内部 minimal，work_mode 和 Plan 状态不能把它改为 Code/Work。它不提供自定义 Agent 定义、Team、MCP、子 Agent 或额外后台任务管理工具。
    它与 `agent`、`team` 并列，不属于 `agent.*`，只使用正式值 `minimal`，不提供旧名兼容映射。
-2. 系统提示词固定为 `You are JiuwenSwarm, an interactive coding agent that helps users understand, modify, and test software.`；模型只看到 bash、read_file、skill_tool。三项工具的参数结构与执行行为直接复用 SDK，不删参数或增加前台执行限制；Bash 保留既有 `run_in_background` 能力。Bash 说明按可用工具适配：允许 Shell 搜索及修改文件，保留工作目录、实际 Shell、路径引用、输出范围、针对性测试、并行与依赖顺序、超时、后台结果获取和避免长等待等必要指导，删除未提供工具的要求及冗长示例、通用 Git 工作流。read_file 的工具说明和 limit 参数说明也在本模式的 prompt.py 中维护，强调按需读取、通过 Bash 搜索；skill_tool 说明强调按已知名称读取技能，已有附件正文直接使用，缺失或需要刷新时才重新读取，通过 relative_file_path 获取补充文件或子技能。说明覆盖只作用于 minimal 的工具实例；read_file 的绝对行号、按需分页和图片限制修复继续使用公共 SDK 实现，两个图片输入开关均为 True。
+2. 系统提示词固定为 `You are JiuwenSwarm, an interactive coding agent that helps users understand, modify, and test software.`；基础工具为 bash、read_file、edit_file、glob、write_file、skill_tool，非 Windows 另外注册 grep；现有 AgentsMdPromptRail 继续提供 read_project_instructions。工具的参数结构与执行行为直接复用 SDK，不删参数或增加前台执行限制；Bash 保留既有 `run_in_background` 能力。Bash 说明按可用工具适配：优先 glob 定位文件、edit_file 编辑、write_file 创建；非 Windows 优先 grep 搜索，Windows 不注册 grep 并使用 bash 搜索。保留工作目录、实际 Shell、路径引用、输出范围、针对性测试、并行与依赖顺序、超时、后台结果获取和避免长等待等必要指导，删除未提供工具的要求及冗长示例、通用 Git 工作流。read_file 的工具说明和 limit 参数说明也在本模式的 prompt.py 中维护，强调按需读取、通过当前平台的搜索工具查找内容；skill_tool 说明强调按已知名称读取技能，已有附件正文直接使用，缺失或需要刷新时才重新读取，通过 relative_file_path 获取补充文件或子技能。说明覆盖只作用于 minimal 的工具实例；read_file 的绝对行号、按需分页和图片限制修复继续使用公共 SDK 实现，两个图片输入开关均为 True。
 3. 用户任务保持原文。选中 Skill 经启用状态校验后，完整读取 SKILL.md，包括 YAML；以 `<skill>`、`<name>`、`<path>` 和英文用途说明组成补充 user 消息，位于本轮任务之后。多个 Skill 合成一条补充消息，本轮工具循环只加入一次。未选中的全量技能目录不注入。
    附件由宿主在调用模型前组装，不经过 skill_tool。模型随后调用 skill_tool 读取的内容作为普通 tool 消息进入下一次请求，不自动转成附件；该工具不提供按任务搜索全局技能的能力。
    异步输入入口保留 `prompt.context` 的准备阶段；准备后的上下文块和 instructionFiles 随同本轮附件送给模型，用户原文不改写为 Work 模式的 JSON 提示词。宿主返回的新 UserTurn 同步交给 minimal 适配器，不能继续使用准备前的副本。

@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from jiuwenswarm.common.external_cli_runtime import _safe_extract_wheel
-from jiuwenswarm.common.utils import get_user_workspace_dir
+from jiuwenswarm.common.paths import get_user_workspace_dir
 
 logger = logging.getLogger(__name__)
 

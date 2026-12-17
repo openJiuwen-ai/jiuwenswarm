@@ -34,6 +34,7 @@ function normalizeContext(raw: Partial<EnterpriseAgentContext> | null | undefine
     runtime_template_id: String(raw?.runtime_template_id || '').trim() || undefined,
     agent_template_id: String(raw?.agent_template_id || '').trim() || undefined,
     allow_local_skill_upload: raw?.allow_local_skill_upload === true,
+    allow_skill_publish: raw?.allow_skill_publish === true,
     allow_custom_connector: raw?.allow_custom_connector === true,
     group_name: String(raw?.group_name || '').trim(),
   };
@@ -77,7 +78,7 @@ function applyScope(selected: EnterpriseAgentContext): void {
     userId: selected.user_id,
     groupId: selected.group_id,
     botId: selected.bot_id,
-    agentId: selected.agent_id ?? selected.agent_name,
+    agentId: selected.agent_id,
     runtimeTemplateId: selected.runtime_template_id,
     agentTemplateId: selected.agent_template_id,
   });

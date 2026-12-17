@@ -33,7 +33,7 @@ from jiuwenswarm.agents.harness.common.rails.project_memory import (
     discover_and_load_memory_files,
     merge_memory_content,
 )
-from jiuwenswarm.common.utils import logger
+from jiuwenswarm.common.paths import logger
 
 if TYPE_CHECKING:
     from openjiuwen.harness.deep_agent import DeepAgent

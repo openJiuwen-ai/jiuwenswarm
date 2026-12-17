@@ -45,12 +45,12 @@ from jiuwenswarm.common.builtin_skills import (
     builtin_catalog_member_conflict,
     builtin_catalog_name_conflict,
 )
-from jiuwenswarm.common.utils import (
+from jiuwenswarm.common.paths import (
     get_agent_root_dir,
     get_agent_skills_dir,
     get_builtin_skills_dir,
-    is_package_installation,
 )
+from jiuwenswarm.common.utils import is_package_installation
 from jiuwenswarm.enterprise import is_enterprise
 from jiuwenswarm.extensions.sdk.skill_source import (
     ArtifactDescriptor,
@@ -59,15 +59,13 @@ from jiuwenswarm.extensions.sdk.skill_source import (
     ProviderInvocationContext,
     SkillArtifactVerificationError,
     SkillCandidate,
+    SkillDownloadError,
     SkillRef,
     SkillSearchRequest,
     SkillSourceProvider,
     SkillVerificationResult,
     SourceConfig,
     SkillSourceExtension,
-)
-from jiuwenswarm.server.runtime.skill.artifact_security import (
-    verify_skill_download_hmac,
 )
 from jiuwenswarm.server.runtime.skill.skill_state_lock import (
     skill_state_lock,
@@ -681,6 +679,28 @@ _IMPORT_LOCAL_FORBIDDEN_DIRS_ENV = "IMPORT_LOCAL_FORBIDDEN_DIRS"
 _SKILL_FRONTMATTER_RE = re.compile(r"^(?:\s*\n)*---\s*\n(.*?)\n---\s*\n?(.*)", re.DOTALL)
 
 
+class SkillFrontmatterError(ValueError):
+    """SKILL.md frontmatter 解析失败的结构化错误（#8130）。
+
+    ``reason`` 供入口层映射独立 i18n detail_key，避免中文原文经
+    ``skills.errors.invalidMetadata`` 的 {{error}} 插值泄漏到英文界面；
+    message 保留原中文文案用于日志与兜底。继承 ValueError，既有
+    ``except ValueError`` 调用方兼容。
+    """
+
+    def __init__(self, reason: str, message: str) -> None:
+        self.reason = reason
+        super().__init__(message)
+
+
+# frontmatter 解析失败 reason → 前端独立本地化 key（zh/en 文案见 locales）。
+_FRONTMATTER_ERROR_DETAIL_KEYS = {
+    "missing_header": "skills.errors.frontmatterMissingHeader",
+    "invalid_yaml": "skills.errors.frontmatterInvalidYaml",
+    "not_object": "skills.errors.frontmatterNotObject",
+}
+
+
 def parse_skill_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     """SKILL.md frontmatter 的解析实现与公开入口（跨模块复用）。
 
@@ -689,13 +709,13 @@ def parse_skill_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     """
     match = _SKILL_FRONTMATTER_RE.match(text)
     if not match:
-        raise ValueError("SKILL.md 开头必须是 --- frontmatter（仅允许前置空行）")
+        raise SkillFrontmatterError("missing_header", "SKILL.md 开头必须是 --- frontmatter（仅允许前置空行）")
     try:
         metadata = yaml.safe_load(match.group(1))
     except (yaml.YAMLError, RecursionError) as exc:
-        raise ValueError("SKILL.md frontmatter YAML 无效") from exc
+        raise SkillFrontmatterError("invalid_yaml", "SKILL.md frontmatter YAML 无效") from exc
     if not isinstance(metadata, dict):
-        raise ValueError("SKILL.md frontmatter 必须是 YAML 对象")
+        raise SkillFrontmatterError("not_object", "SKILL.md frontmatter 必须是 YAML 对象")
     return metadata, match.group(2).strip()
 _ONLINE_SEARCH_RRF_K = 60
 _ONLINE_SEARCH_SOURCE_ORDER = {"skillnet": 0, "teamskillshub": 1, "clawhub": 2}
@@ -5823,7 +5843,7 @@ class SkillManager:
             origin: 可选。企业版按 origin 精确删除，避免同名另一条被清掉。
         """
         try:
-            return await asyncio.to_thread(self._handle_enterprise_skills_uninstall, params)
+            return await asyncio.to_thread(self._handle_skills_uninstall, params)
         except InventoryLockTimeout:
             return _inventory_busy_result()
 
@@ -6042,7 +6062,7 @@ class SkillManager:
 
     @inventory_mutation
     @_state_transactional
-    def _handle_enterprise_skills_uninstall(self, params: dict) -> dict:
+    def _handle_skills_uninstall(self, params: dict) -> dict:
         name_raw = params.get("name")
         # name=[] / 非字符串曾被 str(...) 或 Gateway 编成 "%5B%5D"，校验失败应在门口拒绝（#169）。
         if name_raw is not None and not isinstance(name_raw, str):
@@ -6052,8 +6072,7 @@ class SkillManager:
                 "error_message": "name must be a string",
                 "detail": "name must be a string",
             }
-        # origin={} 等假值非字符串曾被 `or ""` 当成缺省，退化成按 name 误删；
-        # 与 handle_skills_web_uninstall 对齐，类型非法直接拒绝。
+        # origin={} 等假值非字符串曾被 `or ""` 当成缺省，退化成按 name 误删。
         origin_raw = params.get("origin")
         if origin_raw is not None and not isinstance(origin_raw, str):
             return {
@@ -6064,11 +6083,26 @@ class SkillManager:
             }
         raw_name = str(name_raw or "").strip()
         raw_origin = str(origin_raw or "").strip() or None
-        installation = (
-            self._find_skill_installation(name=raw_name, origin=raw_origin)
-            if raw_name
-            else None
-        )
+        # 有 origin 时复用 web/batch 兼容解析（含 local_skills 旧账本）；
+        # 未命中不得回退按 name 误删同名安装（#8297）。
+        if not raw_name:
+            installation = None
+        elif raw_origin:
+            installation = self._find_web_uninstall_installation(
+                name=raw_name, origin=raw_origin
+            )
+            if installation is None:
+                return {
+                    "success": False,
+                    "error_code": "not_found",
+                    "error_message": f"skill `{raw_name}` is not installed",
+                    "detail": f"未找到 skill: {raw_name}",
+                }
+            raw_name = str(installation.get("name") or raw_name).strip() or raw_name
+            raw_origin = str(installation.get("origin") or raw_origin).strip() or None
+            params = {**params, "name": raw_name, "origin": raw_origin or ""}
+        else:
+            installation = self._find_skill_installation(name=raw_name)
         # 预置与内置在各版本都不可卸载。内置安装副本和源码目录一样不能删；
         # 账本已标明 user/prebuilt 的同名技能仍按原记录卸载。
         source_type = (
@@ -6201,6 +6235,18 @@ class SkillManager:
                 _log_rejected_name("skills.uninstall", "skill", raw_name, exc)
                 return {"success": False, "detail": str(exc)}
 
+        # 显式 origin 须经兼容解析命中后再删目录，避免未知来源按名称误删（#8297）。
+        origin = str(origin_raw or "").strip() or None
+        if origin is not None:
+            lookup_name = str(raw_name or name).strip()
+            if self._find_web_uninstall_installation(name=lookup_name, origin=origin) is None:
+                return {
+                    "success": False,
+                    "error_code": "not_found",
+                    "error_message": f"skill `{lookup_name}` is not installed",
+                    "detail": f"未找到 skill: {lookup_name}",
+                }
+
         # 使用 _resolve_local_skill_dir 正确解析技能目录（处理 name 与文件夹名称不一致的情况）
         dest = self._resolve_local_skill_dir(name)
         if dest is None:
@@ -6242,7 +6288,6 @@ class SkillManager:
         if not removed:
             return self._skill_remove_failed_result(name)
 
-        origin = str(origin_raw or "").strip() or None
         self._remove_installed_plugin(str(name or raw_name), origin=origin)
         self._remove_local_skill(str(name or raw_name), origin=origin)
         # 卸载时一并清掉该 skill 的 enabled 配置，避免重装同名 skill 时沿用旧的禁用状态。
@@ -7067,6 +7112,14 @@ class SkillManager:
         try:
             metadata, _ = SkillManager._parse_skill_frontmatter(_read_text_long(path))
         except (OSError, ValueError) as exc:
+            # 已知的 frontmatter 解析失败走独立本地化 key，不透传中文原文（#8130）。
+            frontmatter_key = _FRONTMATTER_ERROR_DETAIL_KEYS.get(getattr(exc, "reason", ""))
+            if frontmatter_key:
+                raise SkillRpcError(
+                    ERROR_SKILL_INVALID_METADATA,
+                    str(exc),
+                    detail_key=frontmatter_key,
+                ) from exc
             raise SkillRpcError(
                 ERROR_SKILL_INVALID_METADATA,
                 str(exc),
@@ -12256,31 +12309,6 @@ class SkillManager:
             display_name=display_name,
         )
 
-    async def handle_skills_enterprise_list(self, params: dict) -> dict:
-        """企业兼容列表：复用 workspace 安装 DTO，并保留租户标识字段。"""
-        payload = await self.handle_skills_installed(params)
-        service_id = str(
-            params.get("service_id") or self._service_id or ""
-        ).strip()
-        agent_id = str(
-            params.get("agent_id") or self._agent_id or ""
-        ).strip()
-        for skill in payload.get("skills", []):
-            if not isinstance(skill, dict):
-                continue
-            skill.update(
-                {
-                    "skill_name": skill.get("name"),
-                    "skill_source": skill.get("origin"),
-                    "skill_version": skill.get("version"),
-                    "service_id": service_id,
-                    "agent_id": agent_id,
-                }
-            )
-        payload["service_id"] = service_id
-        payload["agent_id"] = agent_id
-        return payload
-
     @staticmethod
     def _source_error(code: str, message: str) -> dict[str, Any]:
         return {
@@ -12382,15 +12410,21 @@ class SkillManager:
 
         try:
             provider = await self._source_registry.get(source_id, "search")
-            result = await provider.search(
-                SkillSearchRequest(
-                    q=str(params.get("q") or "").strip(),
-                    page=page,
-                    page_size=page_size,
-                    filters=filters,
-                ),
-                self._source_context(params),
-            )
+            try:
+                result = await provider.search(
+                    SkillSearchRequest(
+                        q=str(params.get("q") or "").strip(),
+                        page=page,
+                        page_size=page_size,
+                        filters=filters,
+                    ),
+                    self._source_context(params),
+                )
+            except SourceRegistryError:
+                raise
+            except Exception as exc:
+                self._reraise_public_source_error(exc)
+                raise
             items: list[dict[str, Any]] = []
             seen: set[tuple[str, str]] = set()
             for candidate in result.items:
@@ -12443,6 +12477,38 @@ class SkillManager:
         return None
 
     @staticmethod
+    def _reraise_public_source_error(exc: Exception) -> None:
+        """Promote a Provider error that already carries a stable public code."""
+        code = str(getattr(exc, "code", "") or "").strip()
+        if code in {
+            "source_response_invalid",
+            "artifact_descriptor_invalid",
+            "artifact_download_failed",
+            "artifact_checksum_mismatch",
+            "invalid_package",
+            "skill_name_conflict",
+        }:
+            raise SourceRegistryError(code, str(exc)) from exc
+
+    @staticmethod
+    def _source_error_from_download(exc: SkillDownloadError) -> SourceRegistryError | None:
+        """Map SDK download codes onto the public install error codes."""
+        public = {
+            "invalid_download_url": "artifact_descriptor_invalid",
+            "network_error": "artifact_download_failed",
+            "redirect_forbidden": "artifact_download_failed",
+            "content_too_large": "artifact_download_failed",
+            "checksum_mismatch": "artifact_checksum_mismatch",
+            "empty_content": "invalid_package",
+            "not_zip": "invalid_package",
+            "zip_corrupt": "invalid_package",
+            "invalid_zip": "invalid_package",
+        }.get(str(getattr(exc, "code", "") or ""))
+        if not public:
+            return None
+        return SourceRegistryError(public, str(exc))
+
+    @staticmethod
     def _validate_source_artifact(
         descriptor: ArtifactDescriptor,
         *,
@@ -12462,6 +12528,11 @@ class SkillManager:
         content_sha = str(descriptor.content_sha256 or "").strip().lower()
         if content_sha and not re.fullmatch(r"[0-9a-f]{64}", content_sha):
             raise SourceRegistryError("source_response_invalid", "invalid artifact SHA-256")
+        if not str(descriptor.download_url or "").strip():
+            raise SourceRegistryError(
+                "artifact_descriptor_invalid",
+                "artifact descriptor is missing download_url",
+            )
 
     async def _fetch_verified_source_artifact(
         self,
@@ -12473,11 +12544,17 @@ class SkillManager:
     ) -> tuple[ArtifactDescriptor, bytes, dict[str, Any] | None]:
         """Fetch and verify one exact artifact for both install and update."""
         provider = await self._source_registry.get(source_id, "get_artifact")
-        descriptor = await provider.get_artifact(
-            SkillRef(source_id=source_id, skill_id=skill_id),
-            version_id,
-            self._source_context(params),
-        )
+        try:
+            descriptor = await provider.get_artifact(
+                SkillRef(source_id=source_id, skill_id=skill_id),
+                version_id,
+                self._source_context(params),
+            )
+        except SourceRegistryError:
+            raise
+        except Exception as exc:
+            self._reraise_public_source_error(exc)
+            raise
         self._validate_source_artifact(
             descriptor,
             source_id=source_id,
@@ -12500,7 +12577,13 @@ class SkillManager:
             descriptor.download_url,
             allowed_hosts=allowed_hosts,
         )
-        body = await provider.download_artifact(descriptor, download_policy)
+        try:
+            body = await provider.download_artifact(descriptor, download_policy)
+        except SkillDownloadError as exc:
+            mapped = self._source_error_from_download(exc)
+            if mapped is not None:
+                raise mapped from exc
+            raise
         if descriptor.content_length is not None and len(body) != descriptor.content_length:
             raise SourceRegistryError(
                 "artifact_download_failed", "artifact content length does not match"
@@ -12892,6 +12975,8 @@ class SkillManager:
                     skill_payload[key] = value
             self._promote_market_display_name(skill_payload)
             return {"success": True, "skill": skill_payload}
+        except SkillNameConflictError as exc:
+            return self._source_error("skill_name_conflict", str(exc))
         except SourceRegistryError as exc:
             return self._source_error(exc.code, str(exc))
         except ValueError as exc:
@@ -13146,333 +13231,6 @@ class SkillManager:
             _copytree_long(skill_dir, dest)
             self._normalize_skill_permissions(dest)
         return {"ok": True, "skill_name": skill_name, "meta": meta}
-
-    def _download_web_skill_bytes(self, download_url: str) -> bytes:
-        """同步下载技能归档（仅 Web 验签安装使用；不改 import_local 远程路径）。"""
-        self._assert_import_local_download_url_allowed(download_url)
-        timeout = max(30.0, _IMPORT_LOCAL_REMOTE_TIMEOUT)
-        ssl_verify = _get_ssl_verify()
-        _maybe_disable_insecure_warning()
-        with requests.Session() as session:
-            # 仅在关闭证书校验时挂载跳过校验的 Adapter；开启时走 requests 默认校验。
-            if not ssl_verify:
-                session.mount("https://", _ImportLocalTLSAdapter())
-            logger.info(
-                "[SkillManager] web skill download: url=%s ssl_verify=%s",
-                download_url,
-                ssl_verify,
-            )
-            with session.get(
-                download_url.strip(),
-                timeout=timeout,
-                stream=True,
-                allow_redirects=False,
-                verify=ssl_verify,
-            ) as response:
-                response.raise_for_status()
-                chunks: list[bytes] = []
-                for chunk in response.iter_content(chunk_size=8192):
-                    if chunk:
-                        chunks.append(chunk)
-                body = b"".join(chunks)
-        if not body:
-            raise RuntimeError("下载内容为空")
-        return body
-
-    def _install_web_skill_dir(self, skill_dir: Path, *, skill_name: str) -> dict[str, Any]:
-        """企业 Web 安装专用：先完成实体落盘，再由调用方提交 workspace 状态。"""
-        name = str(skill_name or "").strip()
-        if not name:
-            return {"success": False, "detail": "skill name is required"}
-        if not _is_dir_long(skill_dir):
-            return {"success": False, "detail": f"skill dir missing: {skill_dir}"}
-        try:
-            safe = _safe_path_name(name, "skill")
-        except ValueError as exc:
-            return {"success": False, "detail": str(exc)}
-        dest = _safe_child_path(self._skills_dir, safe, "skill")
-        if _exists_long(dest):
-            _safe_rmtree(dest)
-        _copytree_long(skill_dir, dest)
-        self._normalize_skill_permissions(dest)
-        logger.info(
-            "[SkillManager] web skill installed to disk: name=%s dest=%s",
-            safe,
-            dest,
-        )
-        return {"success": True, "skill": {"name": safe}}
-
-    def remove_skill_directory(self, skill_name: str) -> None:
-        name = str(skill_name or "").strip()
-        if not name:
-            return
-        try:
-            safe = _safe_path_name(name, "skill")
-        except ValueError:
-            return
-        dest = _safe_child_path(self._skills_dir, safe, "skill")
-        if _is_dir_long(dest):
-            _safe_rmtree(dest)
-
-    @_state_transactional
-    def _commit_web_skill_install(
-        self,
-        skill_dir: Path,
-        *,
-        skill_name: str,
-        skill_version: str | None,
-        source_url: str,
-    ) -> dict[str, Any]:
-        """Commit the user Skill entity and ledger record in one transaction."""
-        conflict = builtin_catalog_name_conflict(self._skills_dir, skill_name)
-        if conflict:
-            return {
-                "success": False,
-                "installed": False,
-                "error_code": "skill_name_conflict",
-                "error_message": conflict,
-            }
-        existing = self._find_skill_installation(name=skill_name)
-        if existing is not None:
-            existing_type = str(existing.get("source_type") or "").strip()
-            existing_origin = str(existing.get("origin") or "").strip()
-            existing_version = str(existing.get("version") or "").strip()
-            if existing_type == "prebuilt":
-                return {
-                    "success": False,
-                    "installed": False,
-                    "error_code": "skill_name_conflict",
-                    "error_message": (
-                        f"skill `{skill_name}` is prebuilt and cannot be overwritten"
-                    ),
-                }
-            if existing_type != "user" or existing_origin != source_url:
-                return {
-                    "success": False,
-                    "installed": False,
-                    "error_code": "skill_name_conflict",
-                    "error_message": f"skill name already installed: {skill_name}",
-                }
-            if existing_version == str(skill_version or ""):
-                return {
-                    "success": False,
-                    "installed": False,
-                    "already_installed": True,
-                    "error_code": "skill_already_installed",
-                    "name": skill_name,
-                    "error_message": (
-                        f"skill `{skill_name}` already installed with the same version"
-                    ),
-                }
-
-        import_result = self._install_web_skill_dir(skill_dir, skill_name=skill_name)
-        if not import_result.get("success"):
-            return {
-                "success": False,
-                "error_code": "install_failed",
-                "error_message": str(import_result.get("detail") or "install failed"),
-            }
-        installed_name = str(
-            (import_result.get("skill") or {}).get("name") or skill_name
-        ).strip()
-
-        try:
-            self.record_skill_installation(
-                name=installed_name,
-                source_type="user",
-                source="web",
-                origin=source_url,
-                version=str(skill_version or ""),
-            )
-        except SkillNameConflictError as exc:
-            self.remove_skill_directory(installed_name)
-            return {
-                "success": False,
-                "installed": False,
-                "error_code": "skill_name_conflict",
-                "error_message": str(exc),
-            }
-        except Exception as exc:  # noqa: BLE001
-            self.remove_skill_directory(installed_name)
-            return {
-                "success": False,
-                "error_code": "state_write_failed",
-                "error_message": str(exc)[:500],
-            }
-        return {
-            "success": True,
-            "skill": {"name": installed_name, "version": skill_version},
-        }
-
-    async def handle_skills_web_install(self, params: dict) -> dict:
-        """企业 Web 安装兼容入口：下载、校验、落盘并提交 workspace JSON。"""
-        url = str(params.get("url") or "").strip()
-        signature = str(params.get("signature") or "").strip()
-        if not url:
-            return {
-                "success": False,
-                "error_code": "missing_params",
-                "error_message": "url is required",
-            }
-
-        service_id = str(params.get("service_id") or self._service_id or "").strip()
-        agent_id = str(params.get("agent_id") or self._agent_id or "").strip()
-        if not service_id or not agent_id:
-            return {
-                "success": False,
-                "error_code": "missing_tenant",
-                "error_message": "service_id and agent_id are required",
-            }
-
-        try:
-            content = await asyncio.to_thread(self._download_web_skill_bytes, url)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("[SkillManager] enterprise install download failed: %s", exc)
-            return {
-                "success": False,
-                "error_code": "download_failed",
-                "error_message": str(exc)[:500],
-            }
-
-        # 签名可选：有则验 HMAC；无则跳过验签直接解压安装
-        if signature and not verify_skill_download_hmac(content, signature):
-            return {
-                "success": False,
-                "error_code": "signature_invalid",
-                "error_message": "HMAC verification failed",
-            }
-
-        with tempfile.TemporaryDirectory(prefix="jiuwenclaw_enterprise_install_") as tmpdir:
-            tmp_path = Path(tmpdir)
-            try:
-                self._extract_archive_bytes_to_dir(content, tmp_path)
-            except Exception as exc:  # noqa: BLE001
-                return {
-                    "success": False,
-                    "error_code": "extract_failed",
-                    "error_message": str(exc)[:500],
-                }
-            skill_dir = self._locate_skill_dir(tmp_path)
-            if skill_dir is None:
-                return {
-                    "success": False,
-                    "error_code": "invalid_package",
-                    "error_message": "downloaded content missing SKILL.md",
-                }
-            md = self._try_find_skill_file(skill_dir)
-            meta = self._parse_skill_md(md) if md is not None else {}
-            meta = meta or {}
-            raw_name = meta.get("name") or skill_dir.name
-            try:
-                skill_name = _safe_path_name(str(raw_name), "skill")
-            except ValueError as exc:
-                return {
-                    "success": False,
-                    "error_code": "invalid_skill_name",
-                    "error_message": str(exc),
-                }
-            skill_version = str(meta.get("version") or "").strip() or None
-
-            return await asyncio.to_thread(
-                self._commit_web_skill_install,
-                skill_dir,
-                skill_name=skill_name,
-                skill_version=skill_version,
-                source_url=url,
-            )
-
-    async def handle_skills_web_uninstall(self, params: dict) -> dict:
-        """Web 卸载兼容入口。
-
-        与 ``handle_skills_uninstall`` 一致：预置各版本不可卸；内置仅企业版不可卸；
-        user / 未标记可卸。真正删除仍委托 ``handle_skills_uninstall``。
-        """
-
-        name_raw = params.get("name")
-        if name_raw is not None and not isinstance(name_raw, str):
-            return {
-                "success": False,
-                "error_code": "invalid_params",
-                "error_message": "name must be a string",
-            }
-        name = str(name_raw or "").strip()
-        if not name:
-            return {
-                "success": False,
-                "error_code": "missing_params",
-                "error_message": "name is required",
-            }
-        try:
-            name = _safe_path_name(name, "skill")
-        except ValueError as exc:
-            return {
-                "success": False,
-                "error_code": "invalid_skill_name",
-                "error_message": str(exc),
-            }
-
-        service_id = str(params.get("service_id") or self._service_id or "").strip()
-        agent_id = str(params.get("agent_id") or self._agent_id or "").strip()
-        if not service_id or not agent_id:
-            return {
-                "success": False,
-                "error_code": "missing_tenant",
-                "error_message": "service_id and agent_id are required",
-            }
-
-        # Type-invalid origins must never silently degrade to name-only
-        # matching: a wrongly-typed origin would otherwise uninstall a
-        # different same-named installation (#5882).
-        origin_raw = params.get("origin")
-        if origin_raw is not None and not isinstance(origin_raw, str):
-            return {
-                "success": False,
-                "error_code": "invalid_params",
-                "error_message": "origin must be a string",
-            }
-        origin = str(origin_raw or "").strip()
-        installation = self._find_web_uninstall_installation(name=name, origin=origin)
-        if installation is None:
-            logger.warning(
-                "[SkillManager] web uninstall not found: service_id=%s agent_id=%s name=%s origin=%s",
-                service_id,
-                agent_id,
-                name,
-                origin,
-            )
-            return {
-                "success": False,
-                "error_code": "not_found",
-                "error_message": f"skill `{name}` is not installed",
-            }
-        # 与 handle_skills_uninstall 一致：内置、预置在各版本都不可卸载。
-        source_type = str(installation.get("source_type") or "").strip()
-        if self._is_builtin_installation_record(installation):
-            return {
-                "success": False,
-                "error_code": "prebuilt_not_removable",
-                "error_message": "内置技能不允许删除",
-            }
-        if source_type == "prebuilt":
-            return {
-                "success": False,
-                "error_code": "prebuilt_not_removable",
-                "error_message": f"skill `{name}` is prebuilt and cannot be uninstalled",
-            }
-
-        name = str(installation.get("name") or "").strip()
-        result = await self.handle_skills_uninstall(
-            {"name": name, "origin": str(installation.get("origin") or "")}
-        )
-        if result.get("success"):
-            return {"success": True, "name": name}
-        return {
-            "success": False,
-            "error_code": str(result.get("error_code") or "uninstall_failed"),
-            "error_message": str(
-                result.get("error_message") or result.get("detail") or "uninstall failed"
-            ),
-        }
 
     def _assert_skill_download_url_allowed(
         self,

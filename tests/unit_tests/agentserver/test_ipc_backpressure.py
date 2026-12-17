@@ -455,11 +455,13 @@ async def _worker(mode, tmp_path, monkeypatch, *, max_restarts=0):
     )
     process = None
     try:
-        await asyncio.wait_for(supervisor.run_until_ipc_ready(), 10)
+        # A real Worker spawns a fresh interpreter; loaded CI runners regularly
+        # exceed 10s before the IPC pipe answers, so keep a comfortable window.
+        await asyncio.wait_for(supervisor.run_until_ipc_ready(), 30)
         process = supervisor._process
         assert process is not None and supervisor.worker_pid != os.getpid()
         assert await supervisor._readiness.wait_agent_ready(
-            15 if mode == "slow-shell" else 5
+            30 if mode == "slow-shell" else 15
         )
         yield supervisor, process
     finally:
@@ -560,7 +562,7 @@ async def test_slow_front_query_keeps_real_worker_stream_consuming(tmp_path, mon
         release.wait(20)
         return {"projects": [], "sessions": [], "total": 0}, None, None
 
-    def slow_sessions(limit=20, offset=0):
+    def slow_sessions(limit=20, offset=0, channel_id=None):
         started.set()
         release.wait(20)
         return [], 0
@@ -942,7 +944,7 @@ async def test_real_missing_heartbeats_triggers_transport_watchdog(
 
 @pytest.mark.asyncio
 @pytest.mark.slow
-@pytest.mark.timeout(150)
+@pytest.mark.timeout(240)
 @pytest.mark.parametrize("transport", ["resident", "front_loopback"])
 async def test_real_worker_keeps_heartbeat_with_requests_queued_during_stall(
     tmp_path, monkeypatch, caplog, transport,
@@ -1010,7 +1012,7 @@ async def test_real_worker_keeps_heartbeat_with_requests_queued_during_stall(
 
 @pytest.mark.asyncio
 @pytest.mark.slow
-@pytest.mark.timeout(150)
+@pytest.mark.timeout(240)
 async def test_real_freeze_worker_survives_loop_stall(tmp_path, monkeypatch, caplog):
     """A blocked business loop keeps transport liveness and must not be killed.
 
@@ -1135,6 +1137,8 @@ async def test_real_loopback_180_second_stall_logs_business_before_replacing_wor
         pid = supervisor.worker_pid
         creation_time = supervisor._worker_create_time
         request = _request(1)
+        # Random UUIDs can contain phone-like digits that log masking redacts.
+        request.request_id = "diagnostic-stall-request"
         request.session_id = "diagnostic-blocked-session"
         async with _gateway(supervisor) as (url, gateway, attached):
             async with ws_connect(url, proxy=None) as client:

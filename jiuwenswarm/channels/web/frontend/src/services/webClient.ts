@@ -235,8 +235,20 @@ class WebClient {
     this.connectPromise = new Promise<void>((resolve, reject) => {
       const ws = new WebSocket(url);
       this.ws = ws;
-      const rejectClosedConnection = () =>
+      // 连接尝试只允许结算一次：open / error / close 三者存在竞态（某些失败形态只有
+      // close 没有 error），若 onclose 不结算 connectPromise，ensureReady 的调用方会
+      // 永久挂起且不触发任何超时——表现为上传/请求“无成功也无失败”的静默卡死。
+      let settled = false;
+      const settleOpen = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      const rejectClosedConnection = () => {
+        if (settled) return;
+        settled = true;
         reject(this.createWebError(i18n.t('network.connectionClosed'), 'WS_CLOSED', undefined, false));
+      };
 
       ws.onopen = () => {
         if (this.ws !== ws) {
@@ -250,7 +262,7 @@ class WebClient {
         this.reconnectAttempts = 0;
         this.updateState('ready');
         this.connectPromise = null;
-        resolve();
+        settleOpen();
         if (this.connectedOnce) void this.resumeExecutions();
         this.connectedOnce = true;
       };
@@ -271,7 +283,8 @@ class WebClient {
         });
         const error = this.createWebError(i18n.t('network.wsError'), 'WS_ERROR', undefined, true);
         this.connectPromise = null;
-        if (this.state !== 'ready') {
+        if (this.state !== 'ready' && !settled) {
+          settled = true;
           reject(error);
         }
       };
@@ -301,6 +314,9 @@ class WebClient {
             true,
           ),
         );
+        // 本 socket 的连接尝试尚未结算时（close 先于 open/error 的失败形态），
+        // 必须在这里结算 connectPromise，避免调用方永久挂起。
+        rejectClosedConnection();
         if (this.manualClose || closeEvent.code === 1000) {
           this.updateState('closed');
           return;
@@ -454,6 +470,8 @@ class WebClient {
         if (
           metadata &&
           (runtime?.recovery_pending === true ||
+            (Array.isArray(runtime?.dispatches) && runtime.dispatches.some(dispatch =>
+              Array.isArray(dispatch?.pending_interactions) && dispatch.pending_interactions.length > 0)) ||
             (runtime?.is_processing === true && typeof runtime.worker_instance === 'string') ||
             (this.resumeRetryTimers.has(params.session_id) &&
               runtime?.is_processing === false && runtime.history_required === true))
@@ -811,17 +829,15 @@ class WebClient {
             },
           });
         }
-        if (runtime.history_required === true) {
-          for (const dispatch of dispatches) {
-            const interactions = Array.isArray(dispatch.pending_interactions) ? dispatch.pending_interactions : [];
-            for (const interaction of interactions) {
-              if (typeof interaction.event_type === 'string') {
-                this.dispatchEvent({
-                  type: 'event',
-                  event: interaction.event_type,
-                  payload: { ...interaction, session_id: query.session_id },
-                });
-              }
+        for (const dispatch of dispatches) {
+          const interactions = Array.isArray(dispatch.pending_interactions) ? dispatch.pending_interactions : [];
+          for (const interaction of interactions) {
+            if (typeof interaction.event_type === 'string') {
+              this.dispatchEvent({
+                type: 'event',
+                event: interaction.event_type,
+                payload: { ...interaction, session_id: query.session_id },
+              });
             }
           }
         }

@@ -22,8 +22,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy import URL, insert
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from jiuwenswarm.channels.web.enterprise_backend import Settings, create_app
-from jiuwenswarm.channels.web.enterprise_catalog import Catalog
+from jiuwenswarm.channels.web.enterprise_web_server.enterprise_backend import Settings, create_app
+from jiuwenswarm.channels.web.enterprise_web_server.enterprise_catalog import Catalog
 
 _COOKIE = "cluster_id=X"
 
@@ -202,7 +202,7 @@ def served(monkeypatch, tmp_path):
 
         return _Connection()
 
-    monkeypatch.setattr("jiuwenswarm.channels.web.enterprise_backend.connect_ws", connect)
+    monkeypatch.setattr("jiuwenswarm.channels.web.enterprise_web_server.enterprise_backend.connect_ws", connect)
     server = uvicorn.Server(uvicorn.Config(
         create_app(settings), host="127.0.0.1", port=0, log_level="warning", lifespan="on",
     ))

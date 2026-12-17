@@ -338,7 +338,8 @@ class UserTurn:
         System (cron / heartbeat / ``__cron__``) and cross-session turns keep
         the configured preference — they have no user utterance to follow.
         User-authored turns use ``envelope_response_language``, defaulting to
-        ``auto`` so the model follows ``content``.
+        ``auto``. ``auto`` does not treat the whole ``content`` as the reply
+        language anchor; the final reply follows this turn's instruction.
         """
         if self._keeps_configured_response_language(prompt_channel):
             # 系统类回合没有用户原文，跟随配置偏好（而非回合检测值）。
@@ -402,7 +403,7 @@ class UserTurn:
         if self._prompt_channel() == "agent_session":
             return []
         from jiuwenswarm.common.builtin_skills import with_builtin_catalog
-        from jiuwenswarm.common.utils import get_agent_skills_dir
+        from jiuwenswarm.common.paths import get_agent_skills_dir
 
         if self.skills:
             return with_builtin_catalog(list(self.skills), get_agent_skills_dir())

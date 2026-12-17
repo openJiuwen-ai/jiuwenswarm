@@ -133,6 +133,12 @@ TEAM_EVENT_QUEUE_MAXSIZE = 64
 _WAITER_PUT_RECHECK_TIMEOUT_SEC = 0.1
 _WAITER_PUT_TIMEOUT_LOG_INTERVAL_SEC = 5.0
 _TEAM_ROUND_FINAL_GRACE_SECONDS = 2.0
+
+# team.message.p2p frames name the human user with this roster placeholder:
+# a routing from "user" starts a direct member interaction, a frame to "user"
+# is the member's direct reply (#8510).
+_TEAM_USER_MEMBER_NAME = "user"
+
 # Short TTL for live paused-runner lookups (session.get_metadata burst).
 _PAUSED_RUNNER_CACHE_TTL_SEC = 1.5
 _paused_runner_cache: dict[str, tuple[float, str | None]] = {}
@@ -659,7 +665,11 @@ class TeamManager:
     def notify_permissions_changed(self, permissions: dict, session_id: str | None = None) -> None:
         for sid, state in self._smart_permission_sessions.items():
             if session_id is None or session_id == sid:
-                state.pending_permissions = copy.deepcopy(permissions)
+                from jiuwenswarm.common.permission_mode import (
+                    project_permission_profile,
+                )
+
+                state.pending_permissions = project_permission_profile(copy.deepcopy(permissions), "automatic")
 
     def can_reload_smart_permissions(self, session_id: str, state: Any) -> bool:
         return not (
@@ -1019,15 +1029,16 @@ class TeamManager:
             #     late and would truncate the new round's event stream
             #     (issue #7303, variant 2);
             #   - while a round is active and HAS produced work — its final
-            #     seen, or tasks it dispatched finished — the frame is that
-            #     round's own close-up whose attribution was polluted by the
-            #     previous round's broadcast record (the core idle marker
-            #     carries no round identity, and a task.created after an
-            #     interim final resets the completion latch, so the close-up
-            #     may well be the round's only terminal). Re-attribute it to
-            #     the active round so delivery keeps the legacy behavior:
-            #     the round closes and releases instead of hanging with its
-            #     only terminal frame dropped;
+            #     seen, or tasks it dispatched finished, or a direct @member
+            #     round whose member already replied to the user (#8510) —
+            #     the frame is that round's own close-up whose attribution
+            #     was polluted by the previous round's broadcast record (the
+            #     core idle marker carries no round identity, and a
+            #     task.created after an interim final resets the completion
+            #     latch, so the close-up may well be the round's only
+            #     terminal). Re-attribute it to the active round so delivery
+            #     keeps the legacy behavior: the round closes and releases
+            #     instead of hanging with its only terminal frame dropped;
             #   - in the inter-round window the unarmed guard above is blind,
             #     so a terminal repeating the last finalized round is a
             #     duplicate close-up and is dropped (issue #7303, variant 1).
@@ -1061,6 +1072,15 @@ class TeamManager:
                             current_round.awaiting_user_input
                             or current_round.completion_state.get("tasks_ever_created")
                         )
+                    )
+                    or (
+                        # The user may address a member directly without the
+                        # leader speaking or creating a task (#8510); the
+                        # member's reply to the user is then the round's only
+                        # work evidence, and the team.idle close-up its only
+                        # terminal. Open tasks still keep the round running.
+                        current_round.completion_state.get("member_reply_seen")
+                        and not current_round.completion_state.get("open_team_tasks")
                     )
                 )
                 if not has_work:
@@ -1368,6 +1388,43 @@ class TeamManager:
                 event.get("rid"),
             )
 
+    @staticmethod
+    def _observe_member_reply_round_evidence(
+        current_round: _ActiveTeamRound,
+        inner: dict[str, Any],
+    ) -> None:
+        """Record direct @member interaction evidence on the current round (#8510).
+
+        The user may address a member with the leader staying silent; the
+        member's direct reply to the user is then the round's only work, and
+        the team.idle close-up its only terminal. The reply counts only after
+        this round routed the user's own message to that member: the routing
+        is produced after the round began, so a previous round's late reply
+        — whose monitor frame precedes this round's routing in the ordered
+        monitor stream — can never re-arm a stale terminal attribution.
+
+        ``inner`` is the monitor frame's ``event`` payload: the outer
+        ``event_type`` is the ``team.message`` category and the p2p subtype,
+        sender and recipient live inside it.
+        """
+        if str(inner.get("type") or "") != "team.message.p2p":
+            return
+        state = current_round.completion_state
+        from_member = str(inner.get("from_member") or "").strip()
+        to_member = str(inner.get("to_member") or "").strip()
+        if from_member == _TEAM_USER_MEMBER_NAME:
+            if to_member and to_member != _TEAM_USER_MEMBER_NAME:
+                addressed = state.setdefault("member_addressed", set())
+                if isinstance(addressed, set):
+                    addressed.add(to_member)
+            return
+        if (
+            to_member == _TEAM_USER_MEMBER_NAME
+            and from_member
+            and from_member in state.get("member_addressed", ())
+        ):
+            state["member_reply_seen"] = True
+
     def _observe_interactive_round_event(
         self,
         session_id: str,
@@ -1380,6 +1437,10 @@ class TeamManager:
         apply_cron_team_round_event(current_round.completion_state, event)
         kind = str(event.get("event_type") or "")
         role = str(event.get("role") or "").strip().lower()
+        if kind == "team.message":
+            inner = event.get("event")
+            if isinstance(inner, dict):
+                self._observe_member_reply_round_evidence(current_round, inner)
         if kind == "chat.ask_user_question":
             current_round.awaiting_user_input = True
         elif kind == "chat.ask_user_question_expired" or (
@@ -1488,6 +1549,8 @@ class TeamManager:
         current.awaiting_user_input = False
         current.completion_state["waiting_user"] = False
         current.completion_state["leader_final_seen"] = False
+        current.completion_state.pop("member_addressed", None)
+        current.completion_state.pop("member_reply_seen", None)
         pending_task = current.completion_task
         if pending_task is not None and not pending_task.done():
             pending_task.cancel()
@@ -2709,6 +2772,8 @@ class TeamManager:
             spec.leader.goal = None
         if enable_hitt is not None:
             spec.enable_hitt = enable_hitt
+        if metadata.get("type") == "group_chat":
+            request_metadata = {**(request_metadata or {}), "type": "group_chat"}
         self.apply_team_plan_mode(spec, request_metadata=request_metadata)
         permission_state = self.get_smart_permission_session(session_id)
         if permission_state is None:
@@ -2721,6 +2786,10 @@ class TeamManager:
             if not is_auto_permission_enabled(request_config.get("permissions", {})):
                 # The spec is only used after the old cutover has completed.
                 permission_state = None
+        if leader_harness is not None:
+            from jiuwenswarm.common.team_leader_harness import apply_leader_harness
+
+            apply_leader_harness(spec, leader_harness)
         enrich_team_spec_for_swarm(
             spec,
             session_id=session_id,
@@ -2816,10 +2885,6 @@ class TeamManager:
                 spec.worktree = None
         if bootstrap_mode is not None:
             spec.bootstrap_mode = bootstrap_mode
-        if leader_harness is not None:
-            from jiuwenswarm.common.team_leader_harness import apply_leader_harness
-
-            apply_leader_harness(spec, leader_harness)
         if spec.bootstrap_mode == "framework" and spec.dispatch_mode != "scheduled":
             raise ValueError(
                 "team_bootstrap_mode='framework' requires scheduled dispatch "

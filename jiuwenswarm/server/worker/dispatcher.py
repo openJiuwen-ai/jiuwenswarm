@@ -65,7 +65,6 @@ from jiuwenswarm.server.worker.gateway_bridge import (
 
 logger = logging.getLogger(__name__)
 
-_MAX_QUEUED_REQUESTS = 32
 _DRAIN_TIMEOUT = 5.0
 _COMPLETION_REPLY_LIMIT = 2048
 _COMPLETION_REPLY_TIMEOUT = 5.0
@@ -234,6 +233,7 @@ class WorkerDispatcher:
                     owner_instance=owner_instance,
                     state=snapshot.state.value,
                     reason=snapshot.error or "",
+                    wait_kind=snapshot.wait_kind.value if snapshot.wait_kind else None,
                     channel_id=snapshot.channel_id,
                     owner_pid=owner_pid,
                     owner_identity=owner_identity,
@@ -712,37 +712,31 @@ class WorkerDispatcher:
                 self._bridge.events.complete(dispatch_id, state="cancelled", error="worker shutting down")
                 return
             runtime = self._runtime
-            if self._failure:
-                overflow = True
-            elif runtime is None or not self._ready:
-                if len(self._queued) >= _MAX_QUEUED_REQUESTS:
-                    overflow = True
-                else:
-                    self._queued.append((generation, request, dispatch_id))
-                    logger.info(
-                        "[Worker] request_queued request_id=%s session_id=%s "
-                        "dispatch_id=%s generation=%s queue_depth=%s",
-                        request.request_id, request.session_id, dispatch_id, generation, len(self._queued),
-                    )
-                    return
-            else:
-                overflow = False
-        if overflow:
+            failure = self._failure
+            if not failure and (runtime is None or not self._ready):
+                # Waiting requests already occupy active dispatch slots.
+                self._queued.append((generation, request, dispatch_id))
+                logger.info(
+                    "[Worker] request_queued request_id=%s session_id=%s "
+                    "dispatch_id=%s generation=%s queue_depth=%s",
+                    request.request_id, request.session_id, dispatch_id, generation, len(self._queued),
+                )
+                return
+        if failure:
             logger.warning(
-                "[Worker] request_rejected request_id=%s dispatch_id=%s generation=%s reason=%s",
+                "[Worker] request_rejected request_id=%s dispatch_id=%s generation=%s reason=runtime_failed",
                 request.request_id, dispatch_id, generation,
-                "runtime_failed" if self._failure else "queue_full",
             )
             self._release_startup_priority(dispatch_id)
             await self._finish(
                 generation,
                 str(request.request_id or ""),
                 ok=False,
-                error=self._failure or "worker queue is full",
+                error=failure,
                 delivered=False,
                 dispatch_id=dispatch_id,
             )
-            self._bridge.events.complete(dispatch_id, state="failed", error=self._failure or "worker queue is full")
+            self._bridge.events.complete(dispatch_id, state="failed", error=failure)
             return
         if request.req_method == ReqMethod.CHAT_CANCEL:
             await self._cancel_target_dispatch(request)

@@ -1,4 +1,17 @@
 {
+  "chatParams": {
+    "invalid": "Custom chat parameters are invalid or exceed the limit.",
+    "denied": "An extension rejected this chat request: {{reason}}",
+    "timeout": "Preparing custom chat parameters timed out.",
+    "unavailable": "The custom chat parameter extension service is unavailable.",
+    "invalidResult": "The custom chat parameter extension returned an invalid result."
+  },
+  "webuiExtensions": {
+    "startupFailed": "The workspace extensions could not be loaded.",
+    "packageInUse": "A workspace extension is in use. The change is pending on this page.",
+    "actionFailed": "The extension could not complete this action.",
+    "retry": "Retry"
+  },
   "pluginReplacement": {
     "title": "Plugin already exists",
     "message": "Local plugin {{id}} (version {{localVersion}}) already exists. Replace it with marketplace version {{hubVersion}}? Local changes will be overwritten.",
@@ -63,6 +76,7 @@
     "packageIdHint": "package_id identifies a package. Find it with /extension query.",
     "installZipOnly": "Only ZIP extension packages are supported. Provide an absolute .zip file path.",
     "installSourceInvalid": "Check that the .zip file exists and its path is absolute. Directories cannot be installed.",
+    "conflictPending": "Installation is paused. Resolve the plugin conflicts in the dialog first.",
     "packageIdRule": "Use a 1-128 character package_id: start with a letter or digit; use letters, digits, . _ -; no '..'.",
     "install": "installation",
     "query": "query",
@@ -865,6 +879,9 @@
         "persist_history": "Persist history",
         "vad_error": "Detect speech",
         "parse_event": "Parse model event",
+        "send_response": "Send model response request",
+        "send_tool_receipt": "Send tool receipt",
+        "update_context": "Update model context",
         "getDisplayMedia": "Request screen sharing",
         "videoTrack": "Read video track",
         "attachStream": "Attach screen stream",
@@ -974,6 +991,9 @@
           "mute_speaker": "Could not toggle voice playback. Check its current state and retry.",
           "provider_event": "The real-time model returned an error while processing this turn. See details for diagnostic information.",
           "parse_event": "A received model message could not be parsed or processed.",
+          "send_response": "The response request could not be sent in full. Some content may have been submitted.",
+          "send_tool_receipt": "The tool receipt could not be sent in full. Check the result in the task list or original chat.",
+          "update_context": "The model context could not be updated. You can handle cards on screen.",
           "response_failed": "The model response failed. Ask again; see details for diagnostic information.",
           "execute_task": "This task call could not be submitted. Check the details, adjust the request and retry.",
           "cancel": "Could not confirm whether the task stopped. Its status is being checked.",
@@ -1012,7 +1032,7 @@
           "realtime_session_create": "While creating the real-time voice session. {{reason}}",
           "realtime_session_start": "While starting the real-time voice session. {{reason}}",
           "connect": "While establishing the real-time voice connection. {{reason}}",
-          "socket_closed": "The real-time voice connection has closed. {{reason}}",
+          "socket_closed": "The real-time voice connection has closed. {{reason}} Start voice conversation again.",
           "socket_error": "During real-time voice communication. {{reason}}",
           "gateway_closed": "The app service connection was interrupted. {{reason}}",
           "load_vad": "While loading speech detection. {{reason}}",
@@ -1026,6 +1046,9 @@
           "mute_speaker": "While toggling voice playback. {{reason}}",
           "provider_event": "While the real-time model was processing this turn. {{reason}}",
           "parse_event": "While parsing a model message. {{reason}}",
+          "send_response": "While sending a model response request. {{reason}}",
+          "send_tool_receipt": "While sending the tool receipt to the model. {{reason}}",
+          "update_context": "While updating the model context. {{reason}}",
           "response_failed": "While generating this model response. {{reason}}",
           "execute_task": "While submitting a task call. {{reason}}",
           "cancel": "While requesting to stop the task. {{reason}}",
@@ -1072,6 +1095,7 @@
           "screen_permission": "Screen-sharing access was not granted. Check browser and system permissions, then select a source again.",
           "browser_audio_unsupported": "This browser lacks the audio capabilities required for real-time voice. Use a browser that supports them.",
           "model_image_unsupported": "The selected real-time model does not support shared-screen input. Select a real-time model with image input support.",
+          "model_image_disabled": "Image understanding is not enabled for the current real-time model. Enable it in model settings before sharing your screen.",
           "missing_address": "The real-time voice service address is missing. Enter its WebSocket address in the real-time model settings.",
           "missing_key": "The real-time voice service key is missing. Enter it in the real-time model settings.",
           "missing_model": "No real-time voice model is configured. Select or enter a real-time model in settings.",
@@ -1142,6 +1166,7 @@
       "generation": "Multimodal generation",
       "selectCapabilities": "Select model capabilities",
       "capabilityHint": "Select only capabilities that this model supports.",
+      "realtimeImageUnsupported": "Doubao realtime model 1.2.6.1 does not support image understanding. Clear this capability or choose another model version.",
       "displayName": "Model display name",
       "displayNamePlaceholder": "Defaults to the model name; you can change it",
       "nameInvalid": "Enter a model display name between 1 and 100 characters",
@@ -1647,7 +1672,7 @@
       "kvCacheAffinity": "Compute affinity",
       "teamMessageDelivery": "Team message interaction",
       "teamOrganization": "Swarm Organization",
-      "teamScheduledDispatch": "Scheduled dispatch",
+      "teamCluster": "Cluster Mode",
       "skillPack": "Skill Packs",
       "toolOptimize": "Tool retrieval optimization",
       "designMode": "Design Mode",
@@ -1693,11 +1718,6 @@
       "vllmEndpoint": "WebSocket endpoint",
       "vllmModel": "Deployment model",
       "doubaoRequiredFields": "Enter a Doubao API key with realtime audio/video access. Leave other fields blank to use the defaults shown in gray.",
-      "replyLanguageLabel": "Reply language",
-      "replyLanguageDescription": "Controls the spoken and written reply language. Takes effect the next time Full-duplex starts.",
-      "replyLanguageMatch": "Match conversation",
-      "replyLanguageZhCN": "Simplified Chinese",
-      "replyLanguageEn": "English",
       "deleteTitle": "Delete full-duplex model settings",
       "deleteConfirm": "This clears the saved full-duplex endpoint, model, and API key.",
       "requiredFields": "Only the API key is required. Leave other fields blank to use the defaults shown in gray. Saved keys do not need to be entered again."
@@ -1707,11 +1727,6 @@
         "title": "Realtime model",
         "description": "",
         "placeholder": "Select a realtime model"
-      },
-      "realtime_reply_language": {
-        "title": "Reply language",
-        "description": "",
-        "placeholder": ""
       },
       "vision_model_ref": {
         "title": "Auxiliary vision model",
@@ -2003,6 +2018,10 @@
         "title": "Enable Swarm Organization UI",
         "description": "Show experimental multi-Team views and the organization task pool."
       },
+      "acp_session_sidebar_enabled": {
+        "title": "Show ACP sessions",
+        "description": "Add an ACP entry to the personal sidebar to view sessions and message history from external clients."
+      },
       "comfyui_workflow_enabled": {
         "title": "ComfyUI workflow integration",
         "description": "Currently supports importing ComfyUI vLLM-Omni nodes and workflows into the design canvas."
@@ -2038,6 +2057,22 @@
       "team_code_todo_reminder_disabled": {
         "title": "Disable Code Todo reminders",
         "description": "Stop adding periodic Todo reminders to the context of Code agents in scheduled teams. Members can still use Todo tools."
+      },
+      "team_session_control_enabled": {
+        "title": "Session controls",
+        "description": "Offer per-session options in the Cluster Mode \"+\" menu, enabled one by one below. When off, all of them are hidden and the team runs with its default configuration."
+      },
+      "team_session_git_identity_enabled": {
+        "title": "Allow Git commit identity setting",
+        "description": "Show the Independent Git identity switch in Code mode so members sign Git commits with their own names."
+      },
+      "team_session_leader_harness_enabled": {
+        "title": "Allow Leader engine switching",
+        "description": "Show the Leader engine selector to run this conversation's Leader on Jiuwen, Claude, or Codex."
+      },
+      "team_session_hitt_enabled": {
+        "title": "Allow human members switch",
+        "description": "Show the Human members switch to decide whether the Leader can bring human members into the team."
       },
       "task_full_duplex_enabled": {
         "title": "Full-duplex realtime conversation",
@@ -2480,20 +2515,26 @@
   },
   "team": {
     "delivery": {
+      "system": "System notification",
+      "default": "Default delivery",
+      "noExplicitMode": "Private message (source and mode unspecified)",
+      "loading": "Loading",
+      "refreshFailed": "Refresh failed; existing values are from the last observation",
+      "missingRecord": "Delivery status unavailable. Any values shown are from the last update.",
       "requested": "Requested mode",
       "receipt": "Receipt",
       "receiverDecision": "Receiver decision",
       "handled": "Handled",
       "pending": "Pending",
-      "unrecorded": "Not recorded",
-      "unavailable": "Not yet available",
-      "evidenceTip": "Modes come from native message metadata. Handled means consumed, not task completion. Historical broadcasts may lack a mode.",
+      "unrecorded": "No receiver decision recorded yet",
+      "unavailable": "No receipt yet",
+      "evidenceTip": "System notifications come from the framework. Default delivery means the sender omitted the mode. Jev does not route private messages. Handled means consumed, not task completion.",
       "modes": {
         "steer": "steer: notify at a tool boundary",
         "follow_up": "follow_up: process after the current task",
         "abort": "abort: stop immediately",
         "drop": "drop: discard",
-        "legacy": "legacy: Jev unavailable; original behavior"
+        "legacy": "No Jev decision was available. Default delivery rules apply. Check your Jev configuration and remaining quota."
       }
     },
     "members": "Team Members",
@@ -2921,6 +2962,8 @@
     "placeholder": "What can I do for you? Type \"/\" to quickly reference skills and commands",
     "placeholderCompacting": "Context compression in progress. Messages are temporarily disabled",
     "modelNotConfigured": "No model is configured yet. Configure one in Settings → Models, or sign in to get the limited-time free models.",
+    "modelOutputLimit": "The model reached its output limit before completing the response. In Settings → Models, check and increase the model's maximum output per request, then try again.",
+    "modelApiKeyRejected": "The model provider rejected the API key. Check it in Settings → Models, then try again.",
     "modelNameAmbiguousHint": "Multiple model entries share this name, so the target model cannot be determined. For a conversation, re-select a specific model in the model picker. For a scheduled task, edit the task and re-pick its model, or delete and recreate the task (changing the model inside the run session does not update the task).",
     "sessionArchived": "This session has been archived. Restore it or start a new session to continue.",
     "sessionDeleted": "This session has been deleted and can no longer be used.",
@@ -3241,6 +3284,8 @@
       },
       "permission": {
         "teamProfileLabel": "Profile not recorded",
+        "httpReadOnly": "Permissions are read-only over HTTP for existing sessions. Choose a profile when starting a new session.",
+        "reloadDraft": "The permission change is unconfirmed. Save your input and reload before retrying.",
         "teamStatusOnly": "Changing permissions here is unavailable for this Team.",
         "default": "Default",
         "defaultDesc": "Always ask when editing external files or accessing the internet",
@@ -3408,6 +3453,8 @@
     "executePrompt": "The plan is approved. Start executing it.",
     "approvalExecute": "Execute",
     "approvalSkip": "Skip",
+    "approvalDecision": "Plan approval",
+    "approvalRevise": "Request changes",
     "approvalNext": "Next",
     "approvalInputPlaceholder": "Add revision notes then click Next; leave empty and click Skip"
   },
@@ -3893,7 +3940,9 @@
       "viaChatPrompt": "Let's set up a scheduled task together. First, explain how scheduled tasks work in WorkSwarm. Then ask me what I'd like to schedule and when it should run."
     },
     "stats": {
-      "total": "Total tasks {{count}}"
+      "total": "Total tasks {{count}}",
+      "quotaHint": "Each user may keep up to {{max}} scheduled tasks enabled at once ({{running}} currently enabled)",
+      "quotaMetaFallback": "(Quota config unavailable; using the default limit of {{default}})"
     },
     "tabs": {
       "list": "Tasks",
@@ -3931,6 +3980,8 @@
       "history": "Run history",
       "triggeredSessions": "Run history",
       "noTriggeredSessions": "No trigger records",
+      "sessionsLoadFailed": "Failed to load run history",
+      "retry": "Retry",
       "viewMore": "View more ({{count}} remaining)"
     },
     "empty": {
@@ -3996,7 +4047,8 @@
       "every": "Every",
       "everyHoursPlaceholder": "Hours",
       "everyMinutesPlaceholder": "Minutes",
-      "integerOnlyHint": "Interval must be an integer of at least 1",
+      "hoursIntegerHint": "Interval must be an integer of at least {{min}} hour(s)",
+      "minutesIntegerHint": "Interval must be an integer of at least {{min}} minute(s)",
       "hoursUnit": "hours",
       "minutesUnit": "minutes",
       "intervalUnit": {
@@ -4042,7 +4094,12 @@
       },
       "wakeOffset": "Wake early",
       "wakeOffsetUnit": "minutes",
-      "wakeOffsetHelp": "Start the agent this many minutes before the scheduled push time; 0 means run at the scheduled time"
+      "wakeOffsetHelp": "Start the agent this many minutes before the scheduled push time; 0 means run at the scheduled time",
+      "timeout": "Execution timeout (seconds)",
+      "timeoutPlaceholder": "default 3600",
+      "timeoutHelp": "Range 60-259200 seconds; leave empty to use the default 3600",
+      "timeoutRangeError": "Value must be between {{min}} and {{max}} seconds (or leave empty to use the default)",
+      "timeoutPasteNotice": "Non-digit characters ignored (only digits kept)"
     },
     "timePicker": {
       "hour": "Hr",
@@ -4141,6 +4198,7 @@
       "expiredCannotRunNow": "Task has expired and cannot be run",
       "disabledCannotRunNow": "Task is stopped and cannot be run",
       "expiredCannotEnable": "Task has expired and cannot be enabled",
+      "quotaReached": "Running scheduled tasks have reached the limit ({{max}}). Stop some tasks first.",
       "loadDetailFailed": "Failed to load task details",
       "nameRequired": "Task name is required",
       "cronRequired": "Cron expression is required",
@@ -4226,6 +4284,37 @@
       "textSucceededImageFailed": "Text succeeded, images failed",
       "imagesSucceeded": "Understood {{count}} images",
       "imagesFailed": "{{count}} images could not be processed"
+    },
+    "bilibili": {
+      "speechRequired": "Videos without subtitles need speech recognition settings. Available content has been kept.",
+      "localSpeechRequired": "Local transcription is unavailable. Prepare the component again in the Bilibili connection settings. Available content has been kept.",
+      "speechSettings": "Set up speech recognition",
+      "pendingItems": "{{count}} works pending",
+      "discoveryIncomplete": "Some feeds are not fully collected",
+      "prepareLocal": "Enable local transcription",
+      "prepareTitle": "Prepare Bilibili collection",
+      "prepareHint": "Download the video transcription component before connecting. Audio stays on this computer. No model configuration is needed.",
+      "downloadContinue": "Download and continue",
+      "downloading": "Preparing video transcription",
+      "verifying": "Verifying components",
+      "downloadProgress": "Video transcription download progress",
+      "downloadSize": "{{downloaded}} / {{total}} MB",
+      "cancelDownload": "Cancel download",
+      "downloadFailed": "Preparation failed. Retry or import the Tiny model file.",
+      "importModel": "Import model file",
+      "scanTitle": "Connect a Bilibili account",
+      "scanHint": "Scan with the Bilibili app and confirm login. The QR code expires in three minutes.",
+      "connected": "Connected",
+      "close": "Close connection dialog",
+      "expired": "The QR code expired. Please generate a new one.",
+      "verificationRequired": "Bilibili requires verification. Complete it on Bilibili before retrying.",
+      "coreUpgradeRequired": "The installed Core does not support Bilibili yet. Update to the matching release.",
+      "failed": "Connection could not be completed. Please try again later.",
+      "retry": "Generate another QR code",
+      "connectionHint": "Share this connection across UP profiles. Collection does not post comments or messages.",
+      "profileLabel": "UP profile",
+      "profileHint": "Enter an UP profile URL on space.bilibili.com.",
+      "sourceHint": "Videos, articles and posts share one source. Videos without subtitles use your speech settings; incomplete content will be retried."
     },
     "intro": {
       "title": "Personal Context — weaving knowledge into a network",
@@ -4544,6 +4633,7 @@
       }
     },
     "provider": {
+      "bilibili": "Bilibili",
       "localFiles": "Local files",
       "github": "GitHub",
       "gitcode": "GitCode",
@@ -4742,6 +4832,14 @@
       "gitcodeLogin": "Login with GitCode",
       "githubLogin": "Login with GitHub",
       "loading": "Logging in..."
+    },
+    "uploadProgress": {
+      "reading": "Reading file…",
+      "uploading": "Uploading ({{percent}}%)…",
+      "uploadingLabel": "Uploading",
+      "staging": "Server is receiving the file…",
+      "installing": "Installing skill…",
+      "cancel": "Cancel"
     },
     "uploadSkillModal": {
       "title": "Upload Skill",
@@ -5260,7 +5358,8 @@
       "rebuilding": "Rebuilding skill, please wait…",
       "rebuildStillRunning": "Rebuild is still running in the background. Check the version list later.",
       "rebuildCompleted": "Skill rebuild completed",
-      "rebuildFailed": "Rebuild failed: {{detail}}"
+      "rebuildFailed": "Rebuild failed: {{detail}}",
+      "overwriteCancelled": "Overwrite import cancelled. If no confirm dialog appeared, check that your browser is not blocking dialogs, then retry."
     },
     "errors": {
       "installFailed": "Install failed",
@@ -5277,6 +5376,8 @@
       "knowledgeSkillExists": "Skill \"{{name}}\" already exists. Use another name or uninstall it first.",
       "knowledgeSkillExistsGeneric": "A skill with this name already exists. Use another name or uninstall it first.",
       "uploadFailed": "File upload failed. Please try again.",
+      "uploadTimeout": "Upload timed out. Check your network and try again.",
+      "uploadInterrupted": "Upload interrupted. Please try again.",
       "uploadUnsafePath": "The filename contains disallowed characters or uses a reserved system name. Rename the file and upload it again.",
       "uploadInvalidRequest": "The upload request is invalid or missing a file. Select the file again and upload it.",
       "uploadMissingPath": "Upload file path is required",
@@ -5296,6 +5397,9 @@
       "invalidMetadataDescription": "SKILL.md YAML must include a non-empty string description",
       "invalidMetadata": "Invalid skill metadata: {{error}}",
       "invalidMetadataUnparsable": "Could not parse SKILL.md",
+      "frontmatterMissingHeader": "SKILL.md must start with --- frontmatter (only leading blank lines allowed)",
+      "frontmatterInvalidYaml": "SKILL.md frontmatter is not valid YAML",
+      "frontmatterNotObject": "SKILL.md frontmatter must be a YAML mapping",
       "reservedArchivePath": "Skill packages must not include a root-level .archive/ directory",
       "skillPackageTooLarge": "The skill package is {{sizeMB}}MB, exceeding the {{limitMB}}MB limit. Reduce its size and upload it again.",
       "skillPackageSingleFileTooLarge": "The file \"{{fileName}}\" in the skill package is {{sizeMB}}MB after extraction, exceeding the {{limitMB}}MB per-file limit. Remove or split it, then upload the package again.",
@@ -5672,8 +5776,10 @@
         "memberUnavailable": "A selected Expert is unavailable or not Team-compatible.",
         "packageValidationError": "Expert Team package validation failed: {{reason}}",
         "createSuccess": "Expert Team \"{{name}}\" was created.",
+        "createdPending": "Created \"{{name}}\". Connect {{connectors}} in Extensions, then install from team details.",
         "installSuccess": "Expert Team \"{{name}}\" was installed.",
         "uploadSuccess": "Expert Team package {{id}} was imported. Review it in My Expert Teams.",
+        "connectorsPending": "Installation failed. Connect {{connectors}} in Extensions, then retry from team details.",
         "uploadError": "Unable to import the Expert Team package. Check the file and try again.",
         "catalogEmpty": "No Expert Teams to show",
         "mineEmpty": "You do not have any Expert Teams yet",
@@ -6122,6 +6228,7 @@
     "title": "App Updates",
     "subtitle": "Check for new versions and download the installer.",
     "configTitle": "Update Source Config",
+    "configHint": "Config file: config/config-gateway.yaml (updater section)",
     "checkNow": "Check for updates",
     "checking": "Checking...",
     "downloadAndInstall": "Download update",
@@ -6399,6 +6506,13 @@
   "multiSession": {
     "title": "Work",
     "conversations": "Tasks",
+    "acp": {
+      "label": "ACP",
+      "description": "Sessions started by external clients over ACP",
+      "sessions": "ACP sessions",
+      "empty": "No ACP sessions",
+      "loadFailed": "Failed to load ACP sessions"
+    },
     "newConversation": "New task",
     "empty": "No chat yet",
     "untitled": "Untitled conversation",
@@ -6789,6 +6903,8 @@
       "connectTimeout": "Connection timed out. Check that the service is available",
       "unreachable": "Cannot reach the server. Check the address and network",
       "commandNotFound": "Startup command \"{{command}}\" was not found. Check the command or PATH",
+      "notFoundNamed": "Connector \"{{name}}\" was not found on this machine. It may have been removed",
+      "notFound": "The connector was not found on this machine. It may have been removed",
       "handshakeFailed": "MCP handshake failed. Check the connector configuration",
       "invalidConfig": "Invalid connector configuration. Check the address and required fields",
       "connectFailed": "Connection failed. Check the configuration and retry"
@@ -6902,6 +7018,8 @@
       "batchConnectIncomplete": "Some connectors were not connected; they need authorization or credentials: {{names}}",
       "mcpCreated": "Connector created successfully.",
       "mcpCreatedAndConnected": "Connector created and connected successfully.",
+      "mcpUpdated": "Connector saved successfully.",
+      "mcpUpdatedAndConnected": "Connector saved and connected successfully.",
       "pluginInstalled": "Plugin installed successfully.",
       "pluginUninstalled": "Plugin uninstalled successfully.",
       "pluginUpdated": "Plugin updated."
@@ -6942,11 +7060,15 @@
       "key": "Key",
       "value": "Value",
       "bearerTokenEnvKey": "Bearer token env var",
+      "bearerTokenEnvKeyHint": "Automatically sent as Authorization: Bearer <resolved value> at connect time.",
       "headers": "Headers",
       "headersRequest": "Request headers",
       "headersHint": "Optional. Auth example: key Authorization, value Bearer ${MCP_BEARER_TOKEN}.",
       "headersFromEnv": "Headers from env var",
+      "headersFromEnvValuePlaceholder": "Env variable name, e.g. AUTH_TOKEN",
       "envPassthrough": "Env passthrough",
+      "envPassthroughHint": "Value is taken from the env var of the same name.",
+      "envPassthroughPlaceholder": "e.g. API_KEY",
       "envVarName": "Env var name",
       "timeoutS": "Timeout (seconds)",
       "timeoutSHint": "Optional",
@@ -6958,6 +7080,7 @@
       "addJson": "Add JSON config",
       "addJsonHint": "Copy the config JSON from the MCP server's docs (prefer NPX or UVX config) and paste it below.",
       "addJsonHintHttpOnly": "Paste a remote MCP Servers JSON config (must include url; streamable-http / sse supported; stdio / NPX / UVX are not supported).",
+      "optional": "(optional)",
       "removeRow": "Remove row",
       "addRow": "Add row"
     },
@@ -6987,6 +7110,26 @@
       "multiEnableTitle": "Enable multiple system plugins",
       "multiEnableMessage": "Enabling multiple system plugins at the same time may cause feature conflicts. Do you want to enable this plugin?",
       "multiEnableConfirm": "Enable anyway",
+      "conflictStatus": "Action required",
+      "builtinConflictTitle": "Built-in system plugin conflict",
+      "builtinConflictHelp": "Ask the publisher to check the included plugins and exclusions. After the fix, quit the entire application and restart it.",
+      "builtinId": "Plugin ID “{{id}}” is used by a built-in system plugin. Change package.id in manifest.json before reinstalling.",
+      "conflictTitle": "System plugin conflict",
+      "conflictInvolved": "Plugins involved",
+      "conflictChoose": "Choose a plugin to resolve",
+      "conflictDisableHint": "Disable to keep the plugin, or uninstall to remove the conflicting version.",
+      "conflictBundle": "Bundle: {{name}} {{version}}",
+      "conflictBundleHint": "Disabling affects only this plugin. Uninstalling removes this entire bundle version.",
+      "conflictStagedBundleHint": "Disabling affects only this plugin. Uninstalling cancels this bundle installation and keeps any installed versions.",
+      "conflictRequired": "Plugins will be checked again",
+      "conflictConfirm": "Disable plugin",
+      "conflictUninstall": "Uninstall",
+      "conflictUninstallBundle": "Uninstall bundle",
+      "conflictProcessing": "Processing…",
+      "conflictRetry": "Could not resolve the conflict. Please try again.",
+      "conflictInstallFailed": "The conflict was resolved, but the plugin could not be installed. Please try installing it again.",
+      "conflictInstallCancelled": "Installation was cancelled as requested.",
+      "conflictInstallTimeout": "The plugin is still being installed. Check My Extensions shortly.",
       "enableFailedTitle": "Unable to update system plugin",
       "enableFailedMessage": "The operation failed. Please try again. The plugin switch has not changed.",
       "disable": "Disable",
@@ -8909,7 +9052,21 @@
       "pending": "Pending",
       "in_progress": "In progress",
       "blocked": "Waiting",
-      "stopped": "Stopped"
+      "stopped": "Stopped",
+      "paused": "Paused",
+      "pausing": "Stopping..."
+    },
+    "taskActions": {
+      "stop": "Stop",
+      "stopping": "Stopping...",
+      "resume": "Resume",
+      "resuming": "Resuming...",
+      "retry": "Retry",
+      "retrying": "Retrying...",
+      "stopTitle": "Pause this task while keeping its progress",
+      "resumeTitle": "Continue from where it paused",
+      "retryTitle": "Retry this task",
+      "failed": "Task control request failed. Please try again."
     },
     "autoReply": {
       "title": "Auto reply",
@@ -9006,6 +9163,92 @@
     }
   },
   "assetPublish": {
+    "hubErrors": {
+      "validation_error": "Upload validation failed. Check the file and required publishing fields.",
+      "missingConfig": "Add the missing plugin.yaml and rebuild the package.",
+      "yamlAliases": "Use at most {{limit}} YAML aliases or anchors.",
+      "yamlNodes": "Use at most {{limit}} YAML nodes.",
+      "yamlDepth": "Limit YAML nesting to {{limit}} levels.",
+      "yamlScalar": "Each YAML string must be at most {{limit}} KB.",
+      "duplicatePath": "Remove duplicate file paths and rebuild the package.",
+      "emptyPackage": "The marketplace package contains no resource files. Check its contents and rebuild it.",
+      "packageLayout": "Unrecognized package layout. Check the Skill folder and SKILL.md or use the standard marketplace layout.",
+      "wrapUnsupported": "Automatic packaging or metadata overrides are unavailable for this resource type. Upload a standard marketplace package.",
+      "wrappedSize": "The package exceeds the size limit after adding publishing metadata. Reduce the package size.",
+      "skillNameLength": "The Skill name is invalid or exceeds {{limit}} characters.",
+      "skillDescriptionLength": "The Skill description must be at most {{limit}} characters.",
+      "frontmatterName": "Provide a string name in the SKILL.md frontmatter.",
+      "previewSize": "The compressed preview still exceeds {{limit}} MB. Reduce the size of preview.png.",
+      "mcpVersion": "Provide a version for the connector package.",
+      "checksum_required": "The SHA-256 checksum is missing or invalid. Check the package again.",
+      "checksum_mismatch": "The file checksum does not match. Rebuild and upload the package.",
+      "invalid_file_format": "Upload a valid ZIP file. Check the file format and make sure the archive is intact.",
+      "invalid_version": "Use a version such as 1.0.0 without a leading v, or a seven-character lowercase hexadecimal Git commit ID.",
+      "invalid_plugin_config": "The package configuration is invalid. Check the format and required fields in plugin.yaml.",
+      "invalid_skill_md": "SKILL.md validation failed. Check the file encoding and YAML frontmatter.",
+      "zip_too_large": "The ZIP archive exceeds extraction limits. Reduce the file count or uncompressed size.",
+      "invalid_agent_plugin_manifest": "Check the agent plugin manifest format and required fields.",
+      "invalid_agent_plugin_capability": "The agent plugin declares an invalid capability. Check the manifest.",
+      "invalid_manifest_json": "Invalid manifest.json. Check the JSON syntax and required fields.",
+      "missing_persona": "The package is missing a persona definition. Add it and publish again.",
+      "dangerous_content": "The package contains prohibited content. Remove it before publishing again.",
+      "invalid_visibility": "Choose either public or private visibility.",
+      "unauthorized": "Your SkillHub credentials are invalid. Sign in again to publish.",
+      "permission_denied": "This account cannot publish or update this resource.",
+      "plugin_name_exists": "A resource with this name already exists. Choose another name or add a version to the existing resource.",
+      "plugin_type_immutable": "Keep the original resource type when publishing a new version.",
+      "rate_limited": "Too many upload requests. Try again later.",
+      "visibility_immutable": "Keep the existing Skill visibility when publishing a new version.",
+      "skill_name_immutable": "Keep the original Skill name in plugin.yaml when publishing a new version.",
+      "plugin_type_publish_disabled": "This SkillHub does not accept uploads of this resource type.",
+      "plugin_id_mismatch": "The target resource ID does not match the package. Check the ID, package name and type.",
+      "manifest_validation_failed": "Package manifest validation failed. Check the resource name, type and target ID.",
+      "skill_limit_exceeded": "This account has reached its Skill publishing limit.",
+      "skill_review_model_not_configured": "The Skill review model is not fully configured. Contact your SkillHub administrator.",
+      "agentos_scan_not_configured": "The security scanner is not configured. Contact your SkillHub administrator.",
+      "storage_error": "SkillHub could not store the files. Check My Uploads for the submission status and contact your administrator.",
+      "internal_error": "SkillHub encountered an internal error during upload. Check the submission status in My Uploads first.",
+      "invalid_oauth_provider": "SkillHub does not support this sign-in method. Check your sign-in settings.",
+      "detailBytes": "The detailed description exceeds {{limit}} bytes. For a Skill, shorten the body of SKILL.md (measured in UTF-8 bytes).",
+      "configRequired": "Set the required field {{field}} in plugin.yaml.",
+      "configLength": "In plugin.yaml, {{field}} must be at most {{limit}} characters.",
+      "tagCount": "In plugin.yaml, metadata.tags accepts at most {{limit}} tags.",
+      "tagComma": "Remove the comma from metadata.tags[{{index}}].",
+      "tagEmpty": "metadata.tags[{{index}}] cannot be empty or contain only whitespace.",
+      "tagType": "Set metadata.tags in plugin.yaml to an array of strings.",
+      "runtimeType": "SkillHub does not support the runtime.type specified in plugin.yaml.",
+      "configName": "Use lowercase letters and digits in the Skill name. Separate words with single hyphens.",
+      "configMapping": "The root of plugin.yaml must be a YAML mapping.",
+      "configKB": "plugin.yaml must not exceed {{limit}} KB.",
+      "configEncoding": "Save plugin.yaml with UTF-8 encoding.",
+      "yamlParse": "Could not parse YAML. Check indentation, quotation marks and field syntax.",
+      "frontmatterLength": "The {{field}} field in SKILL.md frontmatter must be at most {{limit}} characters.",
+      "frontmatterType": "The {{field}} field in SKILL.md frontmatter must be a string.",
+      "frontmatterDescription": "Provide a non-empty description in the SKILL.md frontmatter.",
+      "frontmatterKB": "The YAML frontmatter in SKILL.md must not exceed {{limit}} KB.",
+      "frontmatterFence": "Start SKILL.md with --- and close its YAML frontmatter with --- on a separate line.",
+      "frontmatterMapping": "The YAML frontmatter in SKILL.md must be a mapping.",
+      "skillEncoding": "Save SKILL.md with UTF-8 encoding.",
+      "skillNameMismatch": "The name in SKILL.md and plugin.yaml must match the Skill folder name.",
+      "rolesList": "Set roles in SKILL.md to a list.",
+      "rolesMinimum": "The roles list in SKILL.md must contain at least {{limit}} entries.",
+      "roleId": "Provide a valid id for roles[{{index}}] in SKILL.md.",
+      "missingSkillFile": "The Skill folder is missing SKILL.md. Add it and rebuild the package.",
+      "skillDirectory": "The package must contain exactly one non-hidden Skill folder.",
+      "multipleConfigs": "Include only one top-level marketplace plugin.yaml in the package.",
+      "zipPath": "Remove invalid paths or symbolic links from the ZIP archive and rebuild it.",
+      "imageSize": "PNG images in the package must not exceed {{limit}} MB.",
+      "imagePixels": "Images in the package must not exceed {{limit}} megapixels.",
+      "invalidImage": "Invalid PNG image. Check the package icon and preview.",
+      "imageProcessor": "SkillHub requires Pillow for image processing. Contact your administrator.",
+      "fileMB": "The upload exceeds {{limit}} MB. Reduce the package size.",
+      "zipEntries": "The ZIP archive may contain at most {{limit}} entries.",
+      "zipMB": "The uncompressed ZIP contents must not exceed {{limit}} MB.",
+      "zipRatio": "The compression ratio of files in the ZIP archive must not exceed {{limit}}:1.",
+      "skillQuota": "You have published {{used}} Skills and reached the limit of {{limit}}.",
+      "sameNameOtherType": "A resource of another type already uses this name. Choose a different name.",
+      "ambiguousPlugin": "Several resources share this name and type. Specify the target resource ID."
+    },
     "auth": {
       "portalAccount": "Portal account",
       "checking": "Checking the publishing sign-in method…",
@@ -9089,6 +9332,119 @@
     },
     "summary": {
       "quotaExpand": "Requested quota {{size}}"
+    }
+  },
+  "toolRevert": {
+    "title": "Tool revert",
+    "busy": "The agent is running; revert after this round ends.",
+    "unavailable": "This session cannot revert: {{reason}}",
+    "workspaceAlreadyRecording": "Another session is recording changes in this workspace. You can continue editing, but operations from this session won’t appear in its revert history.",
+    "empty": "No operations yet. Send a message; after the round this lists what each tool call changed.",
+    "round": "Round {{round}}",
+    "revertRound": "Revert round",
+    "revertSelected": "Revert selected ({{count}})",
+    "noChanges": "Nothing changed in this round.",
+    "resumed": "(continued after a confirmation)",
+    "revertedBy": "Reverted by #{{id}}",
+    "revertedPartlyBy": "Partly reverted by #{{id}}",
+    "cannotRevert": "Cannot revert",
+    "interrupted": "Interrupted",
+    "interruptedReason": "Interrupted, outcome unknown: this {{tool}} call stopped before it returned, so what it changed is unknown and it cannot be reverted safely. Check the affected files yourself if needed.",
+    "running": "Running",
+    "runningReason": "This call is still running; what it changed is known once it ends.",
+    "byModel": "By the model",
+    "byHuman": "By a person",
+    "revertOf": "Revert of {{ids}}",
+    "summary": {
+      "createdEnvironment": "Created dependency environment {{path}}",
+      "changedPackages": "Changed packages in {{path}}",
+      "createdPath": "Created {{path}}",
+      "changedPath": "Changed {{path}}",
+      "changedPaths": "Changed {{count}} paths including {{path}}",
+      "startedProcess": "Started background process {{path}}",
+      "program": "Ran {{program}}",
+      "shell": "Ran a terminal command",
+      "code": "Ran code",
+      "tool": "Called {{tool}}"
+    },
+    "files": "Changed: {{files}}",
+    "how": "Revert: {{how}}",
+    "reason": "Reason: {{reason}}",
+    "partlyReason": "Stays after the revert: {{reason}}",
+    "plan": {
+      "title": "Revert {{count}} operations",
+      "hint": "Runs newest first; unchecked commands are not run. The chat is not rolled back; the model hears what was reverted at the next round.",
+      "loading": "Planning the revert…",
+      "pulledIn": "Taken along: it changed the same things later",
+      "pulledInBy": "Taken along: it changed {{objects}} after #{{id}}, so #{{id}} cannot be reverted without it",
+      "selectedTag": "Selected",
+      "pulledInTag": "Taken along",
+      "irreversible": "Cannot be reverted: its effect outside the workspace (such as a notice or request already sent) stays in effect; the revert only restores what it changed in the workspace",
+      "verified": "I verified that this command has taken effect. Mark it complete.",
+      "changedAfter": "Changed by someone after the agent; the revert overwrites or deletes: {{changes}}",
+      "unchecked": "Not recorded after the call, so later changes by someone else cannot be told; the revert still puts it back to before the call",
+      "blocker": "Cannot revert: {{reason}}",
+      "confirm": "Revert",
+      "refused": "Cannot revert"
+    },
+    "action": {
+      "stop": "Stop process",
+      "command": "Run command",
+      "remove_env": "Remove environment",
+      "restore_env": "Restore dependencies",
+      "write": "Write back",
+      "delete": "Delete",
+      "mode": "Restore permissions",
+      "external": "Write back outside path"
+    },
+    "outcome": {
+      "unknown": "Result unknown. Verify its effect manually.",
+      "reverted": "done",
+      "failed": "failed",
+      "pending": "submitted, not confirmed (the effect may still be there)",
+      "cancelled": "cancelled",
+      "skipped": "skipped (a revert of the same object failed)"
+    },
+    "later": {
+      "changed": "changed",
+      "added": "added",
+      "removed": "removed",
+      "item": "{{what}} ({{kind}})",
+      "package": "package {{name}} in {{env}}",
+      "separator": ", "
+    },
+    "done": {
+      "stop": "Stopped process",
+      "command": "Ran command",
+      "remove_env": "Removed environment",
+      "restore_env": "Restored dependencies",
+      "write": "Wrote back",
+      "delete": "Deleted",
+      "mode": "Restored permissions",
+      "external": "Wrote back outside path"
+    },
+    "mode": {
+      "plan": "Restore the permissions of {{path}}: {{change}}",
+      "done": "Restored the permissions of {{path}}: {{change}}"
+    },
+    "result": {
+      "verified": "Manually verified",
+      "title": "Revert result",
+      "completed": "Completed",
+      "partial": "Partly done",
+      "reverted": "reverted",
+      "partlyReverted": "partly reverted",
+      "notReverted": "not fully reverted",
+      "pulledInBy": " (taken along: it changed {{objects}} after #{{id}})",
+      "irreversible": "Still in effect, cannot be reverted: its effect outside the workspace was not undone ({{reason}})",
+      "blocker": "Not reverted: {{reason}}",
+      "overwrote": "Overwrote or deleted later changes by someone else: {{changes}}",
+      "unchecked": "Not recorded after the call, so whether this overwrote later changes by someone else is unknown",
+      "noteTitle": "At the next round the model gets this note:",
+      "modeOutcome": ", {{outcome}}",
+      "actionOutcome": ": {{outcome}}",
+      "message": " ({{message}})",
+      "reasonSeparator": "; "
     }
   }
 }

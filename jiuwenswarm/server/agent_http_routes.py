@@ -35,6 +35,7 @@ from jiuwenswarm.enterprise import edition
 from jiuwenswarm.server import http_chat
 from jiuwenswarm.server.app_services import AppServices
 from jiuwenswarm.server.context import AgentServerServices, RequestContext
+from jiuwenswarm.server.front.http import FrontHTTPServices
 from jiuwenswarm.server.handlers import agents as agent_handlers
 from jiuwenswarm.server.http_invoke import invoke_stream, invoke_unary
 from jiuwenswarm.server.runtime.marketplace.asset_publish_context import (
@@ -150,6 +151,8 @@ def build_http_app(app_services: AppServices) -> FastAPI:
             return JSONResponse({"ok": False, "error": {"code": "METHOD_NOT_FOUND"}}, status_code=404)
         return await _runtime_asset_publish(app_services, request, req_method)
 
+    dispatch = app_services.dispatch if isinstance(app_services, FrontHTTPServices) else None
+
     @app.post(f"{API_PREFIX}/agents/list")
     async def agents_list(request: Request) -> JSONResponse:
         ctx = await _context_from_body(
@@ -158,7 +161,7 @@ def build_http_app(app_services: AppServices) -> FastAPI:
             req_method=ReqMethod.AGENTS_LIST,
             sink=UnaryHTTPSink(),
         )
-        await invoke_unary(ctx, agent_handlers.handle_agents_list)
+        await invoke_unary(ctx, dispatch or agent_handlers.handle_agents_list)
         return JSONResponse(ctx.sink.body or {}, status_code=ctx.sink.status_code)
 
     @app.post(f"{API_PREFIX}/chat")
@@ -176,7 +179,7 @@ def build_http_app(app_services: AppServices) -> FastAPI:
             )
 
             async def _frames():
-                task = asyncio.create_task(invoke_stream(ctx, http_chat.handle_http_chat))
+                task = asyncio.create_task(invoke_stream(ctx, dispatch or http_chat.handle_http_chat))
                 try:
                     async for frame in sink.frames():
                         yield frame
@@ -193,7 +196,7 @@ def build_http_app(app_services: AppServices) -> FastAPI:
             sink=sink,
             is_stream=False,
         )
-        await invoke_unary(ctx, http_chat.handle_http_chat)
+        await invoke_unary(ctx, dispatch or http_chat.handle_http_chat)
         return JSONResponse(ctx.sink.body or {}, status_code=ctx.sink.status_code)
 
     @app.post(f"{API_PREFIX}/chat/completions")
@@ -224,7 +227,7 @@ def _register_declared_routes(app: FastAPI, app_services: AppServices) -> None:
     for method, verb, path in declared_http_routes():
         _add_declared_route(app, app_services, method, verb, path)
     _register_enterprise_expert_routes(app, app_services)
-    history = _handler_for(ReqMethod.HISTORY_GET.value)
+    history = _handler_for(ReqMethod.HISTORY_GET.value, app_services)
     if history is not None:
         app.add_api_route(
             f"{API_PREFIX}/sessions/{{session_id}}/history/stream",
@@ -237,7 +240,7 @@ def _register_declared_routes(app: FastAPI, app_services: AppServices) -> None:
 
 
 def _add_declared_route(app: FastAPI, app_services: AppServices, method: str, verb: str, path: str) -> None:
-    handler = _handler_for(method)
+    handler = _handler_for(method, app_services)
     if handler is None:
         return
     app.add_api_route(
@@ -256,21 +259,24 @@ def _register_enterprise_expert_routes(app: FastAPI, app_services: AppServices) 
         expert_http_route_rows,
         install_expert_http_handlers,
     )
-    from jiuwenswarm.server.dispatch import HANDLERS
+    if not isinstance(app_services, FrontHTTPServices):
+        from jiuwenswarm.server.dispatch import HANDLERS
 
-    install_expert_http_handlers(HANDLERS)
+        install_expert_http_handlers(HANDLERS)
     for method, verb, path in expert_http_route_rows():
         _add_declared_route(app, app_services, method, verb, path)
 
 
-def _handler_for(method_name: str):
+def _handler_for(method_name: str, app_services: AppServices | None = None):
     """注册网址时就定下处理函数。聊天交给聊天适配，其余直接用处理函数表里的那一个。"""
-    from jiuwenswarm.server.dispatch import HANDLERS
-
     try:
         req_method = ReqMethod(method_name)
     except ValueError:
         return None
+    if isinstance(app_services, FrontHTTPServices):
+        return app_services.dispatch
+    from jiuwenswarm.server.dispatch import HANDLERS
+
     if http_chat.is_http_chat_method(req_method):
         return http_chat.handle_http_chat
     return HANDLERS.get(req_method)
@@ -372,6 +378,16 @@ async def _serve_method(
     params: dict[str, Any] = dict(request.query_params)
     params.update(dict(request.path_params or {}))
     params.update(await _read_json(request))
+    if req_method == ReqMethod.HISTORY_GET:
+        # REST omits a null cursor on the first page and encodes numbers as text.
+        for key in ("limit", "page_idx"):
+            value = params.get(key)
+            if isinstance(value, str) and len(value) <= 20 and value.strip().isdecimal():
+                params[key] = int(value)
+        if "limit" in params and "page_idx" not in params:
+            params.setdefault("cursor", None)
+        if isinstance(params.get("cursor"), str) and not params["cursor"].strip():
+            params["cursor"] = None
     is_stream = force_stream or _wants_stream(request)
     sink = SSESink() if is_stream else UnaryHTTPSink()
     ctx = _context_from_runtime(
@@ -431,6 +447,7 @@ def _chat_sink() -> SSESink:
 
 async def _runtime_chat(app_services: AppServices, request: Request, req_method: ReqMethod):
     """runtime 客户端的聊天。请求体是业务参数，身份在请求头里。"""
+    dispatch = app_services.dispatch if isinstance(app_services, FrontHTTPServices) else None
     body = await _read_json(request)
     is_stream = _wants_stream(request)
     sink = _chat_sink() if is_stream else UnaryHTTPSink()
@@ -443,8 +460,8 @@ async def _runtime_chat(app_services: AppServices, request: Request, req_method:
         is_stream=is_stream,
     )
     if is_stream:
-        return _stream_response(ctx, http_chat.handle_http_chat)
-    await invoke_unary(ctx, http_chat.handle_http_chat)
+        return _stream_response(ctx, dispatch or http_chat.handle_http_chat)
+    await invoke_unary(ctx, dispatch or http_chat.handle_http_chat)
     return JSONResponse(_client_json(ctx.sink.body or {}), status_code=ctx.sink.status_code)
 
 
@@ -554,7 +571,10 @@ def _rebuild_identity_from_headers(request: Request) -> tuple[str, dict[str, Any
     """从 Gateway 透传的 ``X-*`` 头重建 ``user_id`` 和 ``metadata``。
 
     Gateway 的 REST 正文只有业务参数。身份在头里：``X-User-Id``、路由三维、
-    企业租户三字段，以及内部扩展头。定时任务字段与 WebSocket 对齐重建：
+    企业租户三字段，以及内部扩展头。Web 逻辑路由经 ``X-App-Id`` /
+    ``X-Agent-Ref-Mode`` / ``X-Agent-Ref-Id``（及可选 ``X-Ws-Id``）重建到
+    ``metadata``，供 A4P 授权路由匹配；头存在且值为空表示「跳过该匹配维」，
+    与缺失后填 ``default`` 不同。定时任务字段与 WebSocket 对齐重建：
     ``X-Cron-Targets`` → ``metadata["targets"]``，``X-Cron-Meta`` →
     ``metadata["cron"]``（个人版 WS 路径由整份 ``channel_context`` 直接作为
     metadata，HTTP 用头补齐同一字段）。企业版的专家包名单在
@@ -591,6 +611,20 @@ def _rebuild_identity_from_headers(request: Request) -> tuple[str, dict[str, Any
         value = _header(request, header_name, "")
         if value:
             metadata[field] = value
+    # Web logical route (A4P authorizer). Header presence matters: empty means
+    # "skip this match dimension"; missing means fall back to defaults later.
+    if "x-app-id" in request.headers:
+        metadata["app_id"] = _header(request, "x-app-id", "")
+    has_ref_mode = "x-agent-ref-mode" in request.headers
+    has_ref_id = "x-agent-ref-id" in request.headers
+    if has_ref_mode or has_ref_id:
+        metadata["agent_ref"] = {
+            "mode": _header(request, "x-agent-ref-mode", "") if has_ref_mode else "",
+            "id": _header(request, "x-agent-ref-id", "") if has_ref_id else "",
+        }
+    ws_id = _header(request, "x-ws-id", "")
+    if ws_id:
+        metadata["ws_id"] = ws_id
     cron_targets = _header(request, "x-cron-targets", "")
     if cron_targets:
         metadata["targets"] = cron_targets

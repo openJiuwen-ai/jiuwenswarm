@@ -121,7 +121,7 @@ def get_projectless_tasks_dir() -> Path:
     from jiuwenswarm.enterprise import is_enterprise
 
     if is_enterprise():
-        from jiuwenswarm.common.utils import get_default_project_workspace_dir
+        from jiuwenswarm.common.paths import get_default_project_workspace_dir
 
         return get_default_project_workspace_dir().resolve()
 
@@ -129,7 +129,7 @@ def get_projectless_tasks_dir() -> Path:
     if _is_writable_tasks_dir(documents_tasks):
         return documents_tasks
 
-    from jiuwenswarm.common.utils import get_default_project_workspace_dir
+    from jiuwenswarm.common.paths import get_default_project_workspace_dir
 
     fallback = get_default_project_workspace_dir().resolve()
     _logger.warning(
@@ -324,7 +324,7 @@ def _get_session_task_date(session_id: str | None) -> str | None:
         # Keep this dependency lazy: projectless workspace resolution is used
         # during bootstrap, while the session metadata module imports the
         # broader runtime stack.
-        from jiuwenswarm.common.utils import get_agent_sessions_dir
+        from jiuwenswarm.common.paths import get_agent_sessions_dir
 
         session_dir = get_agent_sessions_dir() / raw_session
     except (OSError, TypeError, ValueError):
@@ -440,7 +440,7 @@ def _registry_root() -> Path:
 
     # Import lazily so the workspace module remains cheap and avoids coupling
     # its import order to the broader JiuwenSwarm bootstrap sequence.
-    from jiuwenswarm.common.utils import get_agent_workspace_dir
+    from jiuwenswarm.common.paths import get_agent_workspace_dir
 
     return (get_agent_workspace_dir() / _REGISTRY_SUBDIR).resolve()
 

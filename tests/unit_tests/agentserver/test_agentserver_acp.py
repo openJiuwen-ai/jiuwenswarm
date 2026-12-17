@@ -310,7 +310,7 @@ def patch_session_roots(monkeypatch, sessions_root):
         lambda: sessions_root,
     )
     monkeypatch.setattr(
-        "jiuwenswarm.common.utils.get_agent_sessions_dir",
+        "jiuwenswarm.common.paths.get_agent_sessions_dir",
         lambda: sessions_root,
     )
 
@@ -1813,6 +1813,7 @@ async def test_handle_session_create_injected_default_work_mode_does_not_mismatc
                 "projectDir": code_project.project_dir,
                 "workMode": "code",
                 "persist_session": False,
+                "permission_selection": {"profile": "full_access", "revision": 0},
                 "moa_enabled": False,
                 "prewarm_hit": True,
                 "prewarm_status": "ready",
@@ -1978,6 +1979,7 @@ async def test_handle_session_create_prepares_team_before_ack(monkeypatch, tmp_p
                 "projectDir": "",
                 "workMode": "work",
                 "persist_session": False,
+                "permission_selection": {"profile": "full_access", "revision": 0},
                 "moa_enabled": False,
                 "prewarm_hit": False,
                 "prewarm_status": "bypassed",
@@ -2300,6 +2302,7 @@ async def test_handle_session_create_prewarm_miss_preserves_success_contract(
                 "projectDir": "",
                 "workMode": "work",
                 "persist_session": False,
+                "permission_selection": {"profile": "full_access", "revision": 0},
                 "moa_enabled": False,
                 "prewarm_hit": False,
                 "prewarm_status": "warming",
@@ -3963,7 +3966,7 @@ async def test_handle_session_delete_initializes_persistent_checkpointer(monkeyp
         fake_encode_agent_response_for_wire,
     )
     monkeypatch.setattr(
-        "jiuwenswarm.common.utils.get_agent_sessions_dir",
+        "jiuwenswarm.common.paths.get_agent_sessions_dir",
         lambda: sessions_root,
     )
     monkeypatch.setattr(
@@ -4066,7 +4069,7 @@ async def legacy_handle_session_delete_drains_runtime_before_kvc_and_checkpoint_
         fake_encode_agent_response_for_wire,
     )
     monkeypatch.setattr(
-        "jiuwenswarm.common.utils.get_agent_sessions_dir",
+        "jiuwenswarm.common.paths.get_agent_sessions_dir",
         lambda: sessions_root,
     )
     monkeypatch.setattr(
@@ -4162,7 +4165,7 @@ async def legacy_handle_session_delete_keeps_state_when_cleanup_fails(
         fake_encode_agent_response_for_wire,
     )
     monkeypatch.setattr(
-        "jiuwenswarm.common.utils.get_agent_sessions_dir",
+        "jiuwenswarm.common.paths.get_agent_sessions_dir",
         lambda: sessions_root,
     )
     monkeypatch.setattr(
@@ -4240,7 +4243,7 @@ async def legacy_handle_session_delete_unbinds_team_session(monkeypatch, tmp_pat
         fake_encode_agent_response_for_wire,
     )
     monkeypatch.setattr(
-        "jiuwenswarm.common.utils.get_agent_sessions_dir",
+        "jiuwenswarm.common.paths.get_agent_sessions_dir",
         lambda: sessions_root,
     )
     monkeypatch.setattr(
@@ -4321,7 +4324,7 @@ async def test_handle_session_delete_defers_when_checkpointer_unavailable(monkey
         fake_encode_agent_response_for_wire,
     )
     monkeypatch.setattr(
-        "jiuwenswarm.common.utils.get_agent_sessions_dir",
+        "jiuwenswarm.common.paths.get_agent_sessions_dir",
         lambda: sessions_root,
     )
     monkeypatch.setattr(
