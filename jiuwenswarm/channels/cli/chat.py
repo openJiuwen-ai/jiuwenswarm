@@ -65,6 +65,21 @@ from jiuwenswarm.common.paths import get_agent_workspace_dir
 _STATE_FILE = get_agent_workspace_dir() / "cli_trusted_dirs_state.json"
 
 
+def _interaction_options(primary: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return the well-formed options carried by an interaction payload.
+
+    ``options`` may be missing, or JSON null when the question only wants free
+    text. ``primary.get("options", [])`` returns the stored None in that case,
+    and iterating it raises ``TypeError: 'NoneType' object is not iterable``.
+    Only a list contributes options; every other shape degrades to free-form
+    input.
+    """
+    raw_options = primary.get("options")
+    if not isinstance(raw_options, list):
+        return []
+    return [option for option in raw_options if isinstance(option, dict)]
+
+
 def _normalize_dir(path: str) -> str:
     """将目录路径归一化为绝对、去除末尾分隔符的形式。
 
@@ -801,10 +816,9 @@ async def _run_interactive_loop(
                         and isinstance(questions[0], dict)
                         else payload
                     )
-                    options = primary.get("options", [])
-                    all_options: list[dict[str, Any]] = [opt for opt in options if isinstance(opt, dict)]
+                    all_options = _interaction_options(primary)
 
-                    if options:
+                    if all_options:
                         write_stderr(
                             f"\n[{event_type}] "
                             f"{primary.get('question') or primary.get('message', 'Input needed')}\n"
