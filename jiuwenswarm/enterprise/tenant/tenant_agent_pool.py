@@ -24,6 +24,7 @@ from jiuwenswarm.enterprise.tenant.tenant_paths import (
 )
 from jiuwenswarm.enterprise import is_enterprise
 from jiuwenswarm.enterprise.tenant.async_lru_cache import AsyncLRUCache
+from jiuwenswarm.enterprise.tenant.memory import seed_tenant_memory_plugin
 from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 from jiuwenswarm.server.runtime.agent_manager import AgentManager
 
@@ -322,6 +323,7 @@ class TenantAgentPool:
             if is_enterprise():
                 tenant_root = get_multi_tenant_user_workspace_dir(tenant_key)
                 seed_tenant_agent_workspace(tenant_root)
+                await seed_tenant_memory_plugin(tenant_key)
 
             manager = AgentManager()
             await self._agent_wrappers.put(cache_key, manager)
