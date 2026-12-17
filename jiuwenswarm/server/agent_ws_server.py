@@ -59,44 +59,13 @@ _session_mode_sync_locks = _SERVER_PLAN_CONTROLLER.sync_locks
 _plan_exited_sessions = _SERVER_PLAN_CONTROLLER.exited_sessions
 _plan_active_sessions = _SERVER_PLAN_CONTROLLER.active_sessions
 
-try:  # legacy API still ships with websockets 15.x; fall back to the default
-    # protocol when a future version removes it (see _bind_transport fallback).
-    from websockets.frames import OP_PONG
-    from websockets.legacy.framing import prepare_ctrl
-    from websockets.legacy.server import WebSocketServerProtocol
-    from websockets.protocol import State
-    from websockets.typing import Data
-
-    class _FastPongServerProtocol(WebSocketServerProtocol):
-        """Server protocol whose pong() bypasses drain() and writes synchronously.
-
-        Outage OA.05000010 (2026-10-26, enterprise dev-stable line): the default
-        pong() goes through write_frame() = write_frame_sync() + await drain().
-        While the outbound buffer is backed up, the read loop parks on pong's
-        drain line, so later pings from the gateway are never read and the
-        connection gets closed after repeated pong misses. RFC 6455 5.5.2 only
-        requires answering a ping "as soon as is practical", and the library
-        itself already writes close frames / broadcasts without waiting for
-        drain — a synchronous pong follows the same control-plane /
-        data-plane split.
-        """
-
-        async def pong(self, data: Data = b"") -> None:
-            if self.state is not State.OPEN:
-                return
-            self.write_frame_sync(True, OP_PONG, prepare_ctrl(data))
-
-except ImportError:  # pragma: no cover
-    _FastPongServerProtocol = None  # type: ignore[assignment,misc]
-    # The availability fallback must stay observable: once websockets.legacy is
-    # removed by a future version, this fix silently degrades to the default
-    # protocol (pong waits for drain again) and this warning is the only signal
-    # before the regression resurfaces in production.
-    logger.warning(
-        "[AgentWebSocketServer] _FastPongServerProtocol unavailable "
-        "(websockets.legacy import failed); falling back to the default "
-        "protocol, pong drain suppression disabled"
-    )
+# The fast-pong protocol lives in ws_fast_pong so every legacy serve site
+# (this adapter and the Front Gateway listener) shares one implementation;
+# re-exported here for backwards-compatible imports and tests.
+from jiuwenswarm.server.ws_fast_pong import (  # noqa: E402 - module logger above
+    _FastPongServerProtocol,
+    fast_pong_serve_kwargs,
+)
 
 
 def _renew_server_plan_controller() -> PlanModeController:
@@ -288,8 +257,7 @@ class AgentWebSocketServer(WorkerExecutionHost):
             # gateway no longer kill the connection (OA.05000010). The legacy
             # protocol class is incompatible with the new asyncio serve API,
             # so the injection only applies to the legacy path.
-            if _FastPongServerProtocol is not None:
-                serve_kwargs["create_protocol"] = _FastPongServerProtocol
+            serve_kwargs.update(fast_pong_serve_kwargs())
         self._server = await serve(
             self._connection_handler,
             self._host,

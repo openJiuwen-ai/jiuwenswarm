@@ -7,7 +7,9 @@ author_email: yintong3@huawei.com
 modules:
   - jiuwenswarm/server
 files:
+  - jiuwenswarm/server/ws_fast_pong.py
   - jiuwenswarm/server/agent_ws_server.py
+  - jiuwenswarm/server/front/server.py
   - tests/unit_tests/agentserver/test_agent_ws_fast_pong.py
 designs: []
 design_note: 协议层缺陷修复，无独立设计文档；移植自 dev-stable 线 !9192（原始事故 OA.05000010）。
@@ -34,9 +36,13 @@ serve 注入部分，dev-stable 修复中同步 IO 卸载的另一半不随迁�
 
 ## 修复与取舍
 
-- 新增 `_FastPongServerProtocol(WebSocketServerProtocol)`：覆写 `pong()` 为纯同步路径
-  （`State.OPEN` 检查 + `prepare_ctrl` 校验 + `write_frame_sync` 直写 transport，永无
-  await）；`_bind_transport` 在 legacy serve 分支经 `create_protocol` 注入。
+- 新增共享模块 `jiuwenswarm/server/ws_fast_pong.py`：`_FastPongServerProtocol(WebSocketServerProtocol)`
+  覆写 `pong()` 为纯同步路径（`State.OPEN` 检查 + `prepare_ctrl` 校验 + `write_frame_sync`
+  直写 transport，永无 await）；`fast_pong_serve_kwargs()` 统一产出注入参数。两处 legacy
+  serve 站点共用同一实现，避免路径漂移：
+  - `AgentWebSocketServer._bind_transport`（AgentServer 兼容适配器）；
+  - `AgentServerFront.start` 的 `legacy_serve` 分支（Front↔Gateway 监听，与 AgentServer
+    同样面临网关周期 ping + 出站积压场景，检视意见确认后补齐注入）。
 - 依据：RFC 6455 §5.5.2 对 pong 只要求 "as soon as is practical"；控制帧是协议独立
   类别（≤125 字节、可穿插分片消息中间）；`websockets` 库自身对 close 帧与 `broadcast()`
   均用 `write_frame_sync` 不等 drain——"重要小帧不等数据面反压"是库内既有惯例。
@@ -46,10 +52,11 @@ serve 注入部分，dev-stable 修复中同步 IO 卸载的另一半不随迁�
 
 ## 验证
 
-- `tests/unit_tests/agentserver/test_agent_ws_fast_pong.py` 三例：
+- `tests/unit_tests/agentserver/test_agent_ws_fast_pong.py` 四例：
   1. `drain()` 永不返回时 `pong()` 须在 1s 内完成且 pong 帧（`0x8A`）已同步写入
      transport（修复前该用例超时失败，正是故障形态）；
   2. 连接非 OPEN 时静默跳过、不写帧；
-  3. `_bind_transport` 向 legacy serve 注入 `create_protocol=_FastPongServerProtocol`。
+  3. `_bind_transport` 向 legacy serve 注入 `create_protocol=_FastPongServerProtocol`；
+  4. `AgentServerFront.start` 同样注入（两站点不漂移）。
 - 本地 `uv run pytest tests/unit_tests/agentserver/test_agent_ws_fast_pong.py` 全过；
   113 环境（17g.beta01，websockets 15.0.1）热替换模块后行为用例复验通过。

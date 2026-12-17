@@ -80,6 +80,8 @@ class AgentServerFront:
         try:
             from websockets.legacy.server import serve as legacy_serve
 
+            from jiuwenswarm.server.ws_fast_pong import fast_pong_serve_kwargs
+
             self._server = await legacy_serve(
                 self.connection,
                 self._host,
@@ -89,6 +91,7 @@ class AgentServerFront:
                 ping_interval=self._ping_interval,
                 ping_timeout=self._ping_timeout,
                 max_size=AGENT_WS_MAX_MESSAGE_BYTES,
+                **fast_pong_serve_kwargs(),
             )
         except ImportError:
             import websockets
