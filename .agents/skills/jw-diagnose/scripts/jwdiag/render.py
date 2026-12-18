@@ -267,6 +267,16 @@ def markdown(result: dict, lang: str) -> str:
             lines.append(f"- {change['source']} · {change['stage']} · {state} · #{change['step']}  " +
                          " → ".join(f"{change[k].get('type', '∅')} {change[k].get('tool_name') or ''} "
                                     f"{change[k].get('ref', '')}" for k in ("baseline", "target")))
+            for call in change["call_count_changes"]:
+                lines.append("  - " + tr("Observed calls", "观测调用次数") +
+                             f" · {call['tool']}  {call['counts'][0]} → {call['counts'][1]}")
+            for key in ("ok", "delivered", "delivered_to_gateway", "status_code", "rendered", "error_type"):
+                a, b = change["baseline"].get(key), change["target"].get(key)
+                if a != b:
+                    lines.append(f"  - {key}  " + " → ".join(
+                        switch(value) if isinstance(value, bool) else str(value) if value is not None else "?"
+                        for value in (a, b)
+                    ))
         if stages["median_durations"]:
             lines.append("## " + tr("Median duration by stage", "各阶段耗时中位数"))
             for stage, values in stages["median_durations"].items():
