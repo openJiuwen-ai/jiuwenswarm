@@ -2591,7 +2591,8 @@ class JiuWenSwarmDeepAdapter:
                         wait_ms=(time.monotonic() - lock_requested_at) * 1000,
                     )
                 emit_timing(
-                    "session_prepare_end", request_id=getattr(request, "request_id", None), session_id=sid, status="reused",
+                    "session_prepare_end", request_id=getattr(request, "request_id", None),
+                    session_id=sid, status="reused",
                 )
                 return existing
 
