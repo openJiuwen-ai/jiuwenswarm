@@ -138,6 +138,36 @@ def test_register_team_ops_forwards_the_host_hide_dm(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("policy", [True, False])
+async def test_session_history_follows_the_host_hide_dm_and_callers_cannot_change_it(monkeypatch, policy) -> None:
+    """The policy resolved at assembly binds ``ops.session.history``; a caller cannot pass it."""
+
+    import jiuwenswarm.agents.harness.team.config_loader as team_config_loader
+    from jiuwenswarm.extensions_v2.handler_ops import session_ops
+
+    reads: list = []
+
+    def recording_read(session_id, limit, cursor, *, hide_team_dm=False):
+        reads.append((session_id, limit, cursor, hide_team_dm))
+        return {"messages": [], "next_cursor": None, "has_more": False, "snapshot_id": None, "revision": 0}
+
+    async def _no_database():
+        return None
+
+    monkeypatch.setattr(team_config_loader, "resolve_team_hide_dm", lambda: policy)
+    monkeypatch.setattr(session_ops, "read_session_history", recording_read)
+    monkeypatch.setattr(bootstrap, "_team_db_factory", _no_database)
+
+    builder = await _ready_bus().trigger(Event(OPS_BUILD_EVENT_TYPE, None))
+    ops = builder.build(None, SessionContext(session_id="session-1"))
+    await ops.session.history(limit=3)
+    assert reads == [("session-1", 3, None, policy)]
+    with pytest.raises(TypeError):
+        await ops.session.history(limit=3, hide_team_dm=not policy)
+    assert len(reads) == 1
+
+
+@pytest.mark.asyncio
 async def test_assembly_injects_the_bus_into_the_team_manager(tmp_path: Path, monkeypatch) -> None:
     """install_extensions hands the assembled bus to the team runtime manager."""
     monkeypatch.setattr(assembly, "_ASSEMBLY", None)
