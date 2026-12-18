@@ -5,6 +5,43 @@
 from datetime import datetime, timezone
 
 MESSAGES = {
+    "worker_stack": ("Three stale heartbeats showed the same Worker business stack. Inspect the top frame.",
+                     "三次心跳滞后时 Worker 业务栈一致，请检查栈顶调用。"),
+    "gateway_lock": ("Gateway delivery waited for the Front send lock. Check the lock holder.",
+                     "向 Gateway 投递时等待 Front 发送锁，请检查锁持有者。"),
+    "gateway_send": ("The WebSocket write to Gateway was slow. Check transport and peer consumption.",
+                     "向 Gateway 发送 WebSocket 消息耗时较长，请检查传输及对端消费。"),
+    "ipc_lock": ("IPC writers waited for the write lock. Check the current writer and flow control.",
+                 "IPC 写入方等待写锁，请检查当前写入者和流控状态。"),
+    "schedule": ("Loop callback delayed. Inspect this loop's thread and awaiting tasks.",
+                 "事件循环回调延迟，请查看对应线程和等待中的协程。"),
+    "repeated_stack": ("The delayed loop thread repeated a stack. Check the blocking call.",
+                       "延迟的事件循环线程连续出现相同调用栈，请检查阻塞点。"),
+    "busy_loop": ("High CPU coincided with a delayed loop. Compare GIL-holder stacks and business progress.",
+                  "事件循环延迟期间出现高 CPU，请对比 GIL 持有栈和业务进展，排查忙循环。"),
+    "lock_cycle": ("A directed wait cycle persisted. Verify ownership, cancellation and timeouts.",
+                   "连续快照显示循环等待，请核实持有关系、取消机制和超时，排查死锁。"),
+    "pool": ("Default executor at capacity with repeated queueing. Check pool starvation.",
+             "默认线程池达到容量上限且持续排队，请排查线程池饥饿。"),
+    "fd_pressure": ("File descriptor usage reached 90% of the soft limit.", "文件描述符使用量达到软限制的 90%。"),
+    "rss_jump": ("RSS increased by at least 32 MiB in one interval.", "单个采样间隔内 RSS 增长至少 32 MiB。"),
+    "competition": ("High host CPU with competing processes. Check external load.",
+                    "主机 CPU 繁忙且有其他高占用进程，请检查外部负载。"),
+    "attach": ("CPU capture unavailable. Check tool, target compatibility and attach permissions.",
+               "CPU 采样不可用，请检查工具、目标解释器兼容性和附加权限。"),
+    "ack_missing": ("Required ACK unseen in this window. Check later logs and generation.",
+                    "窗口内未观察到必需的 ACK，请核对后续日志和连接代次。"),
+    "transport": ("First observed delivery or sequence deviation. Selective logging may omit stream frames.",
+                  "观测到首个投递或序号偏差。流式帧可能未逐条记入日志。"),
+    "backlog": ("Queue grew in three observations. Check consumer progress.",
+                "连续三次观测到队列增长，请核对消费进度。"),
+    "credits": ("Credit pressure observed. Check receive and release rates at the peer.",
+                "观测到流控额度紧张，请核对对端接收和释放速率。"),
+    "post_idle": ("Retained growth after equal batches. Inspect owner lifetime and cache bounds.",
+                  "等量负载空闲后仍持续增长，请核实持有者生命周期和缓存上限。"),
+    "plateau": ("Tracked heap returned near baseline. Check warm reuse.", "跟踪堆已回落至基线附近，请核对预热复用。"),
+    "untraced": ("RSS grew without matching traced growth. Check native allocation and allocator retention.",
+                 "RSS 增长与跟踪堆趋势不一致，请检查原生分配和分配器保留。"),
     "custom_dir": (
         "Core has a custom log_path. Verify its resolved destination and pass --core-log-dir if needed.",
         "Core 配置了 log_path。请核对实际输出位置，必要时通过 --core-log-dir 指定目录。"),
@@ -64,6 +101,7 @@ STATUS = {
     "unreadable": ("unreadable", "不可读"), "too_large": ("over budget", "超过读取上限"),
 }
 GAPS = {
+    "probe_missing": ("Target has no fresh verified probe", "目标进程缺少有效的实时探针记录"),
     "log_truncated": ("Log truncated", "日志被截断"),
     "log_tail_only": ("Only the log tail was read", "仅检查了日志尾部"),
     "log_unreadable": ("Log unavailable", "日志不可读"),
@@ -101,7 +139,31 @@ def clock(value: float | None) -> str:
     return datetime.fromtimestamp(value, timezone.utc).isoformat(timespec="milliseconds")
 
 
+PROFILE_STATUS = {
+    "manual_required": (
+        "Run this single command in your own terminal within 15 minutes. Enter the password only there. "
+        "Only py-spy runs as root. The result and flame graph are generated automatically.",
+        "请在 15 分钟内在本机终端执行下方整条命令，密码只在终端输入。仅 py-spy 以管理员权限运行，完成后自动分析并生成火焰图。",
+    ),
+    "ready": ("Process identity verified. Starting capture.", "已核对进程身份，即将开始采样。"),
+    "pending": ("Waiting for the manual capture. Resume with the same profile ID.",
+                "正在等待手动采样完成，可用同一采样编号继续读取。"),
+    "expired": ("This capture request expired. Rediscover the target before requesting another sample.",
+                "采样请求已过期，请重新发现目标进程并生成采样命令。"),
+    "manual_failed": ("Capture failed or was cancelled. Check the terminal and request a new sample.",
+                      "采样失败或已取消，请查看终端提示，重新生成采样命令。"),
+}
+
+
 def localize(result: dict, lang: str) -> None:
+    if result.get("attach") in PROFILE_STATUS:
+        result["message"] = PROFILE_STATUS[result["attach"]][int(lang == "zh")]
+    if result.get("hotspot"):
+        top = result["hotspot"]
+        description = "样本中最常见的最深 Python 栈帧" if lang == "zh" else "Most frequent deepest Python frame"
+        result["message"] = (
+            f"{description}  {top['frame']} · {top['samples']}/{result['stack_samples']} ({top['share_pct']}%)"
+        )
     for entry in result.get("observations", []):
         entry["message"] = MESSAGES[entry["code"]][int(lang == "zh")]
     for key in ("baseline", "target"):
@@ -123,9 +185,43 @@ def markdown(result: dict, lang: str) -> str:
         return tr("yes", "是") if flag else tr("no", "否")
 
     lines = ["# " + tr("JiuwenSwarm diagnosis", "JiuwenSwarm 诊断结果")]
+    if result.get("profile_id"):
+        lines.append(tr("CPU profile ID", "CPU 采样编号") + f"  {result['profile_id']}")
+    if result.get("identity"):
+        lines.append(f"- {result.get('role', '')} {result['identity']}")
+    if result.get("attach") in PROFILE_STATUS:
+        lines.append(result["message"])
+        if result["attach"] == "manual_required":
+            lines.extend(["", "```sh", result["command"], "```"])
+        return "\n".join(lines)
+    if "live_bytes" in result:
+        lines.extend(["## " + tr("Memray allocations live at capture end", "Memray 采集结束时仍存活的分配"),
+                      tr("Native frames", "原生栈") + " " + switch(result["native_traces"]),
+                      tr("Peak / live", "峰值 / 存活") + f" {size(result['peak_bytes'])} / {size(result['live_bytes'])}"])
+        lines.extend(f"- {size(value)}  {stack}" for stack, value in result["live_stacks"])
+        return "\n".join(lines)
     if "stack_samples" in result:
+        if result.get("profile_id"):
+            lines.append(tr("Capture window (UTC)", "采样窗口（UTC）") +
+                         f"  {clock(result['started'])} — {clock(result['ended'])}")
+            lines.append(tr("Requested duration and rate", "指定采样时长与频率") +
+                         f"  {result['duration']} s · {result['rate_hz']} Hz")
+        if result.get("gil_only"):
+            lines.append(tr("Only GIL holders sampled.", "仅采样 GIL 持有线程。"))
         total = result["stack_samples"]
+        if result.get("svg"):
+            lines.append(tr("Flame graph", "火焰图") + f"  `{result['svg']}`")
+        if result.get("report"):
+            lines.append(tr("Saved report", "已保存报告") + f"  `{result['report']}`")
         lines.append(tr("Stack samples", "调用栈样本数") + f"  {total}")
+        if result.get("hotspot"):
+            lines.append(result["message"])
+            if result.get("hot_path"):
+                path = result["hot_path"]
+                lines.append(tr("Most frequent call path", "最常见的调用路径") +
+                             f"  {path['samples']}/{total}  " + " → ".join(path["frames"]))
+            lines.append(tr("This share describes sampled stacks. Check workload progress and thread CPU before attribution.",
+                            "该比例表示调用栈样本占比。请结合业务进展和线程 CPU 判断原因。"))
         lines.append(tr("Skipped lines", "跳过的行数") + f"  {result['skipped_lines']}")
         for key, title in (("deepest_python", tr("Deepest recognized frame", "最深的可识别栈帧")),
                            ("inclusive", tr("Stacks containing this frame", "包含该栈帧的样本"))):
@@ -152,6 +248,17 @@ def markdown(result: dict, lang: str) -> str:
                                ("objects", tr("Object counts", "对象数量")), ("tasks", tr("Pending tasks", "等待任务"))):
             lines.append("## " + title)
             lines.extend(f"- {key}  {value:+}" for key, value in result["matched_delta"][section])
+        for group, entries in result.get("entered_top", {}).items():
+            if entries:
+                lines.append("## " + tr("New in top entries", "新进入前列的条目") + f" · {group}")
+                lines.extend(f"- {key}  {value}" for key, value in entries[:8])
+        for chain in result.get("holders", []):
+            lines.append(tr("Possible retaining path", "可能的持有路径") + "  " + " ← ".join(chain))
+        if result.get("trends"):
+            lines.append("## " + tr("After idle · per workload unit", "空闲后趋势及每单位工作量增量"))
+            for key, trend in result["trends"].items():
+                lines.append(f"- {key}  {trend['idle']}  Δ {trend.get('per_unit', '?')}")
+            lines.extend("- " + item["message"] + " " + item["subject"] for item in result["observations"])
         return "\n".join(lines)
     if result.get("diagnosis_id"):
         lines.append(tr("Collection ID", "诊断编号") + f"  {result['diagnosis_id']}")
@@ -174,6 +281,52 @@ def markdown(result: dict, lang: str) -> str:
                       "- " + tr("Log files found", "找到的日志文件数") + f"  {len(caps['logs'])}",
                       "- " + tr("Collector tools", "采集器可用工具") + "  " +
                       " · ".join(f"{k} {switch(v)}" for k, v in caps["tools"].items())])
+    if result.get("preparation"):
+        plan = result["preparation"]
+        lines.append("## " + tr("Controlled reproduction in two terminals", "受控复现（两个终端分别执行）"))
+        lines.append(tr("Only run after authorizing a new launch and instrumentation.",
+                        "仅在已授权新启动和探针采集后执行。"))
+        lines.extend(["```", *plan["commands"], "```"])
+        lines.append(tr("Tool versions", "工具版本") + "  " + str(plan["tool_versions"]))
+        if any(item.get("attach") == "permission_required" for item in result["processes"]):
+            lines.append(tr(
+                "py-spy needs permission. Use profile --identity for the selected target to get a manual command.",
+                "py-spy 需要额外权限。选定目标后，用 profile --identity 获取手动执行的采样命令。",
+            ))
+        for target in result["processes"]:
+            runtime = target.get("runtime")
+            lines.append(f"- {target['identity']} " + (runtime["python"] if runtime else
+                         tr("Runtime unverified", "运行时未验证")))
+    for target in result.get("runtime", []) or result.get("processes", []):
+        runtime = target.get("runtime")
+        if not runtime:
+            continue
+        lines.append("## " + tr("Verified runtime", "已核实的运行时") + f" · {target['role']} {target['identity']}")
+        lines.append(f"- Python {runtime['python']} · faulthandler {switch(runtime['fault_handler'])} · "
+                     f"tracemalloc {switch(runtime['tracing'])}")
+        for name, package in runtime["packages"].items():
+            version = package.get("loaded_version") or package.get("distribution_version") or "?"
+            lines.append(f"- {name} {version}")
+        for logger in runtime["loggers"][:10]:
+            handlers = ", ".join(f"{s['kind']}({s['level']})" for s in logger["handlers"])
+            lines.append(f"- {logger['name']} · {logger['effective_level']} · {handlers}")
+    if caps and caps.get("log_bounds"):
+        lines.append("## " + tr("Observed log bounds, continuity unverified", "日志可见起止时间（连续性待核实）"))
+        for key, bounds in caps["log_bounds"].items():
+            lines.append(f"- {key}  {clock(bounds[0])} — {clock(bounds[1])}")
+    if result.get("partial_log_bounds"):
+        lines.append(tr("Observed timestamps do not span the entire window", "已有时间戳未覆盖整个窗口")
+                     + "  " + ", ".join(result["partial_log_bounds"]))
+    if result.get("observer"):
+        cost = result["observer"]
+        lines.append(tr("Collector sample loop", "采集循环开销") +
+                     f"  {cost['seconds']} s · CPU {cost['cpu_pct_one_core']}% · RSS {size(cost['rss_peak'])}")
+    if result.get("incident"):
+        info = result["incident"]
+        lines.append("## " + tr("First incident", "首次触发现场") + "  " + clock(info["timestamp"]))
+        lines.append(tr("Before / after / dropped", "触发前 / 触发后 / 丢弃") +
+                     f"  {info['before']} / {info['after']} / {info['dropped']}")
+        lines.extend("- " + MESSAGES[k][int(zh)] for k in info["reasons"])
     if "observations" in result:
         lines.extend(["", "## " + tr("Observations and next checks", "诊断线索与验证建议"),
                       tr("These observations need verification against the workload and code.",
@@ -193,6 +346,14 @@ def markdown(result: dict, lang: str) -> str:
         if io:
             lines.append("- " + tr("Average disk read / write per second", "磁盘每秒平均读取 / 写入") +
                          f"  {size(io.get('read_bytes'))} / {size(io.get('write_bytes'))}")
+        if "read_ms" in system or "write_ms" in system:
+            lines.append("- " + tr("Mean disk read / write time", "平均磁盘读 / 写耗时") +
+                         f"  {system.get('read_ms', '?')} / {system.get('write_ms', '?')} ms")
+    if result.get("competitors"):
+        lines.append("## " + tr("External load at last detailed sample", "最近一次详细采样的外部负载"))
+        for process in result["competitors"][-1]["processes"]:
+            lines.append(f"- PID {process['pid']} · CPU {process.get('cpu_pct', '?')}% · RSS {size(process['rss'])} · "
+                         f"IO {size(process.get('io_bytes_per_sec'))}/s")
     if "processes" in result and not result["processes"]:
         lines.append(tr("No matching processes in this sample.", "此样本中没有匹配的进程。"))
     if result.get("processes") and "samples" not in result:
@@ -208,6 +369,37 @@ def markdown(result: dict, lang: str) -> str:
         for p in result["processes"]:
             lines.append(f"| {p['role']} | {p['identity']} | {p.get('samples', 1)} | {p.get('cpu_pct_one_core', '?')} "
                          f"| {size(p.get('rss'))} | {size(p.get('rss_delta'))} | {p.get('threads', '?')} |")
+    if result.get("runtime"):
+        lines.append("## " + tr("Runtime probes", "运行时探针"))
+        for row in result["runtime"]:
+            lines.append(f"- {row['role']} {row['identity']} · Python {row['runtime']['python']} · "
+                         + tr("Peak loop lag", "事件循环最大延迟") + f" {row['peak_lag']:.3f} s")
+            for edge in row["locks"][:8]:
+                lines.append(f"  - {edge['waiter']} → {edge['lock']} → {edge['owner'] or '?'}")
+            for stack in row["persistent"][:4]:
+                lines.append(f"  - {stack['actor']} ×{stack['count']} " + " → ".join(stack["stack"][-5:]))
+    transport = result.get("transport", {})
+    if transport.get("lifecycle"):
+        lines.append("## " + tr("Lifecycle and recovery", "生命周期与恢复"))
+        for event in transport["lifecycle"][-12:]:
+            facts = " · ".join(f"{key}={event[key]}" for key in (
+                "worker_pid", "worker_instance", "generation", "worker_exit_code", "reason_code", "attempt",
+                "backoff_ms", "outcome",
+            ) if key in event)
+            lines.append(f"- {clock(event['timestamp'])} {event['type']} {facts} {event['ref']}")
+    if transport.get("routes"):
+        lines.append("## " + tr("Protocol handoffs", "协议交接"))
+        for route in transport["routes"][-12:]:
+            lines.append(f"- {route['request_id']} · {route.get('dispatch_id', '?')} · "
+                         + tr("Generation", "代次") + f" {route.get('generation', '?')} · {route['last_observed']}")
+            for hop in route["hops"][:16]:
+                lines.append(f"  - {hop['from']} → {hop['to']}  {hop['ms']} ms  " + " · ".join(hop["refs"]))
+    if transport.get("queues") or transport.get("credit_rates"):
+        lines.append("## " + tr("Queues and flow control per second", "队列与流控（每秒）"))
+        for queue in transport["queues"]:
+            lines.append(f"- {queue['queue']}  Δ {queue['net_per_sec']}  " + " · ".join(queue["refs"]))
+        for rate in transport["credit_rates"][-8:]:
+            lines.append(f"- {rate['identity']}  {rate['per_second']}  " + " · ".join(rate["refs"]))
     if result.get("counts"):
         lines.extend(["", "## " + tr("Event counts", "事件统计"),
                       " · ".join(f"{name} × {count}" for name, count in result["counts"].items())])
@@ -230,6 +422,7 @@ def markdown(result: dict, lang: str) -> str:
             details = [str(event[key]) for key in ("request_id", "frame", "tool_name", "severity") if event.get(key)]
             details.extend(f"{key}={event[key]}" for key in (
                 "duration_ms", "worker_loop_beat_age", "last_rx_age", "send_pending", "receive_pending",
+                "lock_wait_seconds", "ws_send_seconds", "write_lock_seconds", "worker_exit_code",
                 "forward_queued", "pending", "waiters", "delivered_to_gateway",
             ) if key in event)
             if event.get("stack"):

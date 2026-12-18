@@ -1,6 +1,6 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Explicit in-process L3 probe for controlled reproductions. Importing it starts nothing."""
+"""Explicit in-process probe for controlled reproductions. Importing it starts nothing."""
 
 import asyncio
 import gc
@@ -11,13 +11,49 @@ import threading
 import time
 import tracemalloc
 from collections import Counter
+from contextlib import contextmanager
 from pathlib import Path
+from types import FrameType
+from typing import Callable, Iterator
 
 import psutil
 
 
-def snapshot(destination: str | Path) -> None:
-    """Export aggregate counts only, never arbitrary object representations or pickles."""
+def _label(text: str) -> str:
+    return re.sub(r"[^\w.-]", "_", text)[:100]
+
+
+def _holders(obj: object, depth: int = 4) -> list[list[str]]:
+    """Follow one bounded owner path, retaining only types and module names."""
+    chain = [_label(type(obj).__name__)]
+    seen = {id(obj)}
+    for _ in range(depth):
+        candidates = []
+        for parent in gc.get_referrers(obj):
+            if id(parent) in seen or isinstance(parent, FrameType):
+                continue
+            if type(parent) is dict and type(parent.get("__name__")) is str and "__builtins__" in parent:
+                return [chain + ["module." + _label(parent["__name__"])]]
+            if type(parent) is dict and parent.get("chain") is chain:
+                continue
+            candidates.append(parent)
+        if not candidates:
+            break
+        obj = candidates[0]
+        seen.add(id(obj))
+        chain.append(_label(type(obj).__name__))
+        del candidates, parent
+    return [chain] if len(chain) > 1 else []
+
+
+def _write(destination: str | Path, data: dict) -> None:
+    fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as output:
+        json.dump(data, output, ensure_ascii=False)
+
+
+def snapshot(destination: str | Path, retained_type: str | None = None) -> dict:
+    """Capture a bounded structural heap summary without object values or local variables."""
     if not tracemalloc.is_tracing():
         raise RuntimeError("Enable tracemalloc before the measured workload.")
     proc = psutil.Process()
@@ -25,25 +61,82 @@ def snapshot(destination: str | Path) -> None:
     rss = proc.memory_info().rss
     size, peak = tracemalloc.get_traced_memory()
     allocations = Counter()
-    for stat in tracemalloc.take_snapshot().statistics("lineno"):
-        frame = stat.traceback[0]
-        allocations[f"{Path(frame.filename).name}:{frame.lineno}"] += stat.size
+    traces = Counter()
+    stats = tracemalloc.take_snapshot().statistics("traceback")
+    for stat in stats:
+        frame = stat.traceback[-1]
+        allocations[f"{_label(Path(frame.filename).name)}:{frame.lineno}"] += stat.size
+        if len(traces) < 150:
+            stack = [f"{_label(Path(f.filename).name)}:{f.lineno}" for f in stat.traceback[-16:]]
+            traces[" > ".join(stack)] += stat.size
+    del stats
     objects = Counter()
     tasks = Counter()
+    target = None
+    task_ids = []
     for obj in gc.get_objects():
         name = type(obj).__name__
-        if re.fullmatch(r"[\w.]{1,100}", name):
+        if name == retained_type and target is None:
+            target = obj
+        if re.fullmatch(r"[\w.]{1,100}", name) and name not in ("None", "null"):
             objects[name] += 1
         if type(obj) is asyncio.Task and not obj.done():
             code = getattr(obj.get_coro(), "cr_code", None)
             if code:
-                tasks[f"{Path(code.co_filename).name}:{code.co_firstlineno}:{code.co_name}"] += 1
+                site = f"{_label(Path(code.co_filename).name)}:{code.co_firstlineno}:{_label(code.co_name)}"
+                tasks[site] += 1
+                if len(task_ids) < 500:
+                    task_ids.append(f"{id(obj)}@{site}")
     data = {
         "format": "jw-heap-1", "time": now, "identity": f"{proc.pid}@{proc.create_time()}",
         "rss": rss, "traced_bytes": size, "traced_peak": peak, "threads": threading.active_count(),
-        "gc": gc.get_stats(), "objects": dict(objects.most_common(1000)),
+        "handles": proc.num_handles() if os.name == "nt" else proc.num_fds(),
+        "children": len(proc.children()), "pending_tasks": sum(tasks.values()), "task_ids": task_ids,
+        "coroutines": objects["coroutine"], "futures": objects["Future"],
+        "thread_ids": [t.ident for t in threading.enumerate()[:256] if t.ident is not None],
+        "gc": gc.get_stats(), "objects": dict(objects.most_common(1000)), "traces": dict(traces),
         "allocations": dict(allocations.most_common(1000)), "tasks": dict(tasks.most_common(500)),
+        "holders": _holders(target) if target is not None else [],
     }
-    fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as output:
-        json.dump(data, output)
+    try:
+        connections = proc.net_connections()
+        data["connections"] = len(connections)
+        data["socket_states"] = dict(Counter(sock.status for sock in connections))
+    except (psutil.Error, OSError, NotImplementedError):
+        pass
+    _write(destination, data)
+    return {key: value for key, value in data.items() if isinstance(value, (int, float))}
+
+
+def experiment(
+    directory: str | Path, work: Callable[[], object], *, units: int = 1,
+    rounds: int = 3, idle: float = 1.0, retained_type: str | None = None, force_gc: bool = False,
+) -> None:
+    """Run a trusted, repeatable synchronous workload in this interpreter only."""
+    if not 3 <= rounds <= 20 or not 1 <= units <= 10000 or not 0 <= idle <= 300:
+        raise ValueError("bounds")
+    if not tracemalloc.is_tracing():
+        raise RuntimeError("Enable tracemalloc before the experiment.")
+    root = Path(directory)
+    root.mkdir(parents=True, mode=0o700, exist_ok=False)
+    for index in range(rounds + 1):
+        for _ in range(units):
+            work()
+        snapshot(root / f"{index}-busy.json")
+        time.sleep(idle)
+        if force_gc:
+            gc.collect()
+        snapshot(root / f"{index}-idle.json", retained_type)
+    _write(root / "experiment.json", {"units": units, "rounds": rounds, "idle": idle, "force_gc": force_gc})
+
+
+@contextmanager
+def native(destination: str | Path) -> Iterator[None]:
+    """Record an explicitly authorized workload with the optional Memray package."""
+    import memray
+
+    path = Path(destination)
+    if path.exists() or path.is_symlink():
+        raise FileExistsError("native")
+    with memray.Tracker(str(path), native_traces=True):
+        yield

@@ -13,7 +13,10 @@ from pathlib import Path
 import psutil
 
 from jwdiag.evidence import LogReader, read_session, selection
-from jwdiag.host import capabilities, sample, space
+from jwdiag.host import capabilities, competition, discover, external_load, sample, space
+from jwdiag.incident import Incident, triggers
+from jwdiag.readiness import enrich, log_bounds
+from jwdiag.transport import correlate
 from jwdiag.stores import runtime_spans, session_spans, team_state
 
 
@@ -82,12 +85,17 @@ def live(sid: str | None, since: float, until: float) -> dict:
     rows.extend(reader.poll(first=True))
     if not sid:
         rows.extend(runtime_spans(reader.gaps, since))
+    caps = capabilities()
+    caps["log_bounds"] = log_bounds()
     return {"session": summary, "events": rows, "samples": [], "gaps": reader.gaps,
-            "capabilities": capabilities(), "since": since, "until": until}
+            "capabilities": caps, "since": since, "until": until}
 
 
-def collect(root: Path, duration: float, interval: float, budget: int,
-            sid: str | None, scenario: str, lookback: float) -> str:
+def collect(
+    root: Path, duration: float, interval: float, budget: int,
+    sid: str | None, scenario: str, lookback: float,
+    probe_dir: Path | None = None, window: float = 10, storage: int = 1024,
+) -> str:
     """Write a new private run only. A zero duration takes a single external sample."""
     started = time.time()
     since = started - lookback
@@ -95,14 +103,34 @@ def collect(root: Path, duration: float, interval: float, budget: int,
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     if (space(root) or 0) < 32 * 1024**2:
         raise OSError("space")
+    used = sum(
+        path.stat().st_size for folder in root.iterdir() if not folder.is_symlink() and folder.is_dir()
+        for path in folder.iterdir() if not path.is_symlink() and path.is_file()
+    )
+    if used + (budget + 4) * 1024**2 > storage * 1024**2:
+        raise OSError("storage")
     directory = root / run
     directory.mkdir(mode=0o700)
     manifest = {"schema": 1, "diagnosis_id": run, "scenario": scenario, "started": started,
-                "since": since, "session_id": sid, "interval": interval, "budget_mib": budget}
+                "since": since, "session_id": sid, "interval": interval, "budget_mib": budget, "trigger_window": window,
+                "probe_requested": bool(probe_dir)}
     write_new(directory / "manifest.json", encode(manifest))
-    write_new(directory / "capabilities.json", encode(capabilities()))
+    caps = capabilities()
+    write_new(directory / "capabilities.json", encode(caps))
     reader = LogReader()
-    journal = Journal(directory, budget * 1024**2)
+    reserve = min(budget * 1024**2 // 3, 4 * 1024**2) if duration else 0
+    journal = Journal(directory, budget * 1024**2 - reserve)
+    incident = Incident(directory, reserve, window)
+    previous = {}
+    next_discovery = 0
+    identities = []
+    burst_until = 0
+    outsiders = []
+    last_detail = 0
+    observer = psutil.Process()
+    peak_rss = 0
+    start_cpu = sum(observer.cpu_times()[:2])
+    begin = time.monotonic()
     psutil.cpu_times_percent()
     psutil.cpu_percent(percpu=True)
     time.sleep(0.1)
@@ -115,13 +143,34 @@ def collect(root: Path, duration: float, interval: float, budget: int,
             detailed = now >= next_detail
             if detailed:
                 next_detail = now + 15
-            current = sample(detailed)
+            if now >= next_discovery:
+                identities = discover()
+                next_discovery = now + (5 if identities else 2)
+            current = sample(detailed, identities)
+            if current["not_sampled"]:
+                next_discovery = 0
+            enrich(current["processes"], probe_dir)
+            if detailed:
+                candidates = external_load({p["pid"] for p in current["processes"]})
+                current["system"]["external"] = competition(outsiders, candidates, now - last_detail)
+                outsiders, last_detail = candidates, now
             if current["not_sampled"]:
                 reader.gaps["process_unavailable"] += current["not_sampled"]
+            events = [event for event in reader.poll(first=first) if in_window(event, since, time.time() + 1)]
+            reasons = triggers(previous, current, events)
+            if reasons:
+                current["triggers"] = reasons
+                if now > burst_until + window:
+                    burst_until = now + window
+                    if not detailed and next_detail - now < 12:
+                        next_detail = now
+            if duration:
+                incident.record(current, events, reasons)
+            previous = current
             journal.append({"sample": current})
-            for event in reader.poll(first=first):
-                if in_window(event, since, time.time() + 1):
-                    journal.append({"event": event})
+            for event in events:
+                journal.append({"event": event})
+            peak_rss = max(peak_rss, observer.memory_info().rss)
             first = False
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -129,7 +178,10 @@ def collect(root: Path, duration: float, interval: float, budget: int,
             if (space(root) or 0) < 32 * 1024**2:
                 reader.gaps["space_limit"] += 1
                 break
-            time.sleep(min(remaining, max(0.1, interval - (time.monotonic() - now))))
+            cadence = min(interval, 0.5) if now < burst_until else interval
+            if not next_discovery:
+                cadence = min(cadence, 0.5)
+            time.sleep(min(remaining, max(0.1, cadence - (time.monotonic() - now))))
     except KeyboardInterrupt:
         reader.gaps["interrupted"] += 1
     if sid:
@@ -148,7 +200,13 @@ def collect(root: Path, duration: float, interval: float, budget: int,
         reader.gaps["segments_evicted"] += journal.rolls - 1
     if journal.dropped:
         reader.gaps["records_dropped"] += journal.dropped
-    write_new(directory / "end.json", encode({"ended": time.time(), "gaps": reader.gaps}))
+    elapsed = time.monotonic() - begin
+    cost = {"seconds": round(elapsed, 3), "rss_peak": peak_rss,
+            "cpu_pct_one_core": round(100 * (sum(observer.cpu_times()[:2]) - start_cpu) / elapsed, 3)}
+    write_new(directory / "end.json", encode({
+        "ended": time.time(), "gaps": reader.gaps, "incident": incident.meta, "observer": cost,
+        "log_bounds": log_bounds(),
+    }))
     return run
 
 
@@ -161,7 +219,7 @@ def read_object(path: Path) -> dict:
     return data
 
 
-def replay(root: Path, run: str) -> dict:
+def replay(root: Path, run: str, incident: bool = False) -> dict:
     directory = run_folder(root, run)
     info = read_object(directory / "manifest.json")
     if info.get("schema") != 1 or info.get("diagnosis_id") != run:
@@ -174,7 +232,9 @@ def replay(root: Path, run: str) -> dict:
         gaps["incomplete"] += 1
     samples = deque(maxlen=12000)
     events = deque(maxlen=10000)
-    for filename in ("previous.jsonl", "samples.jsonl"):
+    if incident and not (directory / "incident.jsonl").is_file():
+        raise ValueError("incident")
+    for filename in (("incident.jsonl",) if incident else ("previous.jsonl", "samples.jsonl")):
         path = directory / filename
         if not path.exists() or path.is_symlink():
             continue
@@ -194,7 +254,14 @@ def replay(root: Path, run: str) -> dict:
                         events.append(row["event"])
                 except ValueError:
                     gaps["incomplete_line"] += 1
+    if incident and samples:
+        # A polled record may predate the first sample or arrive during the last poll.
+        stamps = [e["timestamp"] for e in events if e.get("timestamp") is not None]
+        info["since"] = max(info["since"], min([samples[0]["timestamp"], *stamps]))
+        end["ended"] = min(end.get("ended", time.time()), max([samples[-1]["timestamp"], *stamps]))
+    caps["log_bounds"] = end.get("log_bounds", {})
     return {"manifest": info, "capabilities": caps, "session": summary, "samples": list(samples),
+            "incident": end.get("incident"), "observer": end.get("observer"),
             "events": list(events), "gaps": gaps, "since": info["since"], "until": end.get("ended", time.time())}
 
 
@@ -209,6 +276,7 @@ def scope(data: dict, sid: str | None, request: str | None, since: float, until:
     if start > stop:
         raise ValueError("window")
     events = [e for e in data["events"] if in_window(e, start, stop)]
+    correlate(events)
     events = selection(events, sid, request)
     events.sort(key=lambda e: (e["timestamp"] is None, e["timestamp"] or 0))
     if not events and (sid or request):

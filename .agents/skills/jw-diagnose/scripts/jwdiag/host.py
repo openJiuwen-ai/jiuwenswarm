@@ -20,15 +20,8 @@ from jiuwenswarm.common import paths
 from jiuwenswarm.common.process_identity import read_process_identity
 from jiuwenswarm.server.supervisor.identity import deployment_scope
 
-MODULES = {
-    "jiuwenswarm.start_services": "launcher",
-    "jiuwenswarm.app": "app",
-    "jiuwenswarm.channels.web.app_web": "web",
-    "agent_gateway.app_gateway": "gateway",
-    "jiuwenswarm.server.app_agentserver": "agentserver",
-    "jiuwenswarm.server.worker.main": "worker",
-    "jiuwenswarm.common.system_plugin_recovery_sidecar": "recovery",
-}
+from jwdiag.roles import role_from_argv
+
 OS_ERRORS = (psutil.Error, OSError, NotImplementedError)
 
 
@@ -51,13 +44,31 @@ def mapping(value: object) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+def core_directory() -> Path:
+    override = os.environ.get("JW_DIAGNOSE_CORE_DIR")
+    if override:
+        return Path(override)
+    root = paths.get_user_workspace_dir()
+    _, config = read_yaml(root / "config/logging.yaml")
+    custom = mapping(config.get("logging")).get("log_path")
+    if isinstance(custom, str) and custom and "\x00" not in custom:
+        candidate = root / custom
+        # Offline configurations cannot redirect the reader outside the selected deployment.
+        try:
+            if candidate.resolve().is_relative_to(root.resolve()) and candidate.resolve() != root.resolve():
+                return candidate
+        except (OSError, RuntimeError):
+            pass
+    return paths.get_core_logs_dir()
+
+
 def log_sources() -> dict[str, Path]:
     logs = paths.get_logs_dir()
     agent = paths.get_agent_logs_dir()
     return {
         "agent": agent,
         "gateway": paths.get_gateway_log_dir(),
-        "core": Path(os.environ.get("JW_DIAGNOSE_CORE_DIR") or paths.get_core_logs_dir()),
+        "core": core_directory(),
         "core_run": logs / "run",
         "runtime": paths.get_runtime_logs_dir(),
         "worker": Path(os.environ.get("JIUWEN_WORKER_LOG_DIR") or paths.get_run_dir() / "worker-logs"),
@@ -128,6 +139,7 @@ def capabilities() -> dict:
         "core_level": str(level).upper() if str(level).upper() in levels else None,
         "core_output": [v for v in ("file", "console") if isinstance(output, list) and v in output],
         "core_custom_path": bool(mapping(core.get("logging")).get("log_path")),
+        "core_path_resolved": roots["core"] != paths.get_core_logs_dir() and roots["core"].is_dir(),
         "core_dir_override": bool(os.environ.get("JW_DIAGNOSE_CORE_DIR")),
         "runtime_trace_configured": mapping(cfg.get("runtime_observability")).get("enabled") is True,
         "session_trace_configured": any(str(session.get(key)).lower() in {"true", "yes", "1", "on"}
@@ -143,19 +155,6 @@ def capabilities() -> dict:
 def spec_origin(name: str) -> str | None:
     spec = util.find_spec(name)
     return spec.origin if spec else None
-
-
-def role_from_argv(argv: list[str]) -> str | None:
-    """Accept exact service entrypoints, never a substring in a shell or user argument."""
-    if not argv or "--dotenv" in argv or "--name" in argv:
-        return None
-    if "-m" in argv:
-        index = argv.index("-m")
-        if index + 1 < len(argv) and all(arg.startswith("-") for arg in argv[1:index]):
-            return MODULES.get(argv[index + 1])
-    if any(Path(arg).stem in {"jiuwenswarm-start", "jiuwenswarm-start-script"} for arg in argv[:2]):
-        return "launcher"
-    return None
 
 
 def worker_matches(argv: list[str]) -> bool:
@@ -245,6 +244,10 @@ def process_sample(identity: dict, detailed: bool) -> dict | None:
                 if io:
                     result.update(read_bytes=io.read_bytes, write_bytes=io.write_bytes)
             if detailed:
+                if hasattr(proc, "rlimit") and hasattr(psutil, "RLIMIT_NOFILE"):
+                    limits = optional(lambda: proc.rlimit(psutil.RLIMIT_NOFILE))
+                    if limits and limits[0] > 0:
+                        result["fd_limit"] = limits[0]
                 extended = optional(proc.memory_full_info)
                 for key in ("uss", "pss"):
                     if hasattr(extended, key):
@@ -255,6 +258,10 @@ def process_sample(identity: dict, detailed: bool) -> dict | None:
                     result["states"] = dict(Counter(sock.status for sock in sockets))
                     result["listeners"] = sorted({sock.laddr.port for sock in sockets
                                                   if sock.status == psutil.CONN_LISTEN and sock.laddr})
+                result["local_links"] = [
+                        [s.laddr.port, s.raddr.port, s.status] for s in sockets
+                        if s.laddr and s.raddr and s.raddr.ip in {"127.0.0.1", "::1"}
+                    ][:80]
                 threads = optional(proc.threads)
                 if threads is not None:
                     cpu_times = {t.id: t.user_time + t.system_time for t in threads}
@@ -272,12 +279,51 @@ def space(path: Path) -> int | None:
     return optional(lambda: shutil.disk_usage(path).free)
 
 
-def sample(detailed: bool) -> dict:
+def external_load(excluded: set[int]) -> list[dict]:
+    """Avoid collecting command lines, memory contents or external paths."""
+    rows = []
+    for proc in psutil.process_iter(["pid", "create_time", "memory_info", "cpu_times"]):
+        if proc.pid in excluded or proc.pid == os.getpid():
+            continue
+        info = proc.info
+        if not all(info.get(k) for k in ("cpu_times", "create_time", "memory_info")):
+            continue
+        cpu = info["cpu_times"]
+        row = {"pid": proc.pid, "birth": info["create_time"], "rss": info["memory_info"].rss,
+               "cpu": cpu.user + cpu.system}
+        if hasattr(proc, "io_counters"):
+            io = optional(proc.io_counters)
+            if io and min(io.read_bytes, io.write_bytes) >= 0:
+                row["io"] = io.read_bytes + io.write_bytes
+        rows.append(row)
+    return rows
+
+
+def competition(before: list[dict], after: list[dict], seconds: float) -> list[dict]:
+    prior = {(p["pid"], p["birth"]): p for p in before}
+    result = []
+    for p in after:
+        old = prior.get((p["pid"], p["birth"]))
+        entry = {"pid": p["pid"], "birth": p["birth"], "rss": p["rss"]}
+        if old and seconds > 0:
+            entry["cpu_pct"] = round((p["cpu"] - old["cpu"]) * 100 / seconds, 2)
+            if "io" in p and "io" in old:
+                entry["io_bytes_per_sec"] = round((p["io"] - old["io"]) / seconds)
+        result.append(entry)
+    top = {}
+    for key in ("cpu_pct", "rss", "io_bytes_per_sec"):
+        for row in sorted(result, key=lambda p: -p.get(key, 0))[:3]:
+            if row.get(key, 0) > 0:
+                top[row["pid"]] = row
+    return list(top.values())
+
+
+def sample(detailed: bool, known: list[dict] | None = None) -> dict:
     """Sample OS counters even if the business loop cannot answer."""
     now = time.time()
     monotonic = time.monotonic()
     procs = []
-    identities = discover()
+    identities = discover() if known is None else known
     for identity in identities[:128]:
         row = process_sample(identity, detailed)
         if row:

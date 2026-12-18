@@ -13,10 +13,15 @@ from pathlib import Path
 from agent_gateway.common.protocol_ids import is_valid_session_id
 from jiuwenswarm.common import paths
 
-from jwdiag.analysis import analyze, compare, compare_heaps, cpu_profile
+from jwdiag import handoff
+from jwdiag.analysis import analyze, compare, compare_heaps
+from jwdiag.browser import har_events
 from jwdiag.capture import collect, live, read_object, replay, run_folder, scope, write_new
 from jwdiag.evidence import label, timestamp
 from jwdiag.host import capabilities, discover
+from jwdiag.memory import native_summary, series
+from jwdiag.profiles import cpu_profile
+from jwdiag.readiness import prepare
 from jwdiag.render import localize, markdown
 
 
@@ -33,17 +38,36 @@ def arguments() -> argparse.Namespace:
     def add(name: str, help_text: str) -> argparse.ArgumentParser:
         return commands.add_parser(name, help=help_text, parents=[common])
 
-    add("prepare", "Inspect logging, trace settings, tool availability and process identity")
+    scenarios = ("general", "stall", "memory", "cpu", "ipc")
+    readiness = add("prepare", "Inspect logging, trace settings, tool availability and process identity")
+    readiness.add_argument("--scenario", choices=scenarios, default="general")
+    readiness.add_argument("--probe-dir", type=Path)
     add("discover", "Find the default deployment and resident Worker")
-    profile = add("profile", "Read an existing py-spy folded stack profile without attaching")
-    profile.add_argument("--input", required=True, type=Path)
+    memory = add("memory", "Inspect a controlled experiment or Memray recording")
+    inputs = memory.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("--experiment", type=Path)
+    inputs.add_argument("--native", type=Path)
+    profile = add("profile", "Analyze folded CPU stacks or explicitly profile a target by identity")
+    source = profile.add_mutually_exclusive_group(required=True)
+    source.add_argument("--input", type=Path)
+    source.add_argument("--identity", help="Explicitly attach py-spy to a discovered PID@birth")
+    source.add_argument("--resume", metavar="PROFILE_ID", help="Read an existing CPU capture result")
+    source.add_argument("--begin", type=Path, help=argparse.SUPPRESS)
+    source.add_argument("--finish", type=Path, help=argparse.SUPPRESS)
+    profile.add_argument("--wait", type=float, default=0, help="Seconds to wait with --resume (0-600)")
+    profile.add_argument("--duration", type=int, default=10)
+    profile.add_argument("--gil", action="store_true", help="Sample only GIL holders during attach")
+    profile.add_argument("--svg", type=Path, help="New flame graph file")
     for name in ("observe", "snapshot"):
         sub = add(name, "Create a bounded local collection without signalling application processes")
-        sub.add_argument("--scenario", choices=("general", "stall", "memory", "cpu", "ipc"), default="general")
+        sub.add_argument("--scenario", choices=scenarios, default="general")
+        sub.add_argument("--probe-dir", type=Path)
+        sub.add_argument("--storage-mib", type=int, default=1024, help="Admission budget across collections")
         sub.add_argument("--budget-mib", type=int, default=32, help="Total rolling journal budget (2-256)")
         sub.add_argument("--lookback", type=float, help="Seconds of recent events to include")
         sub.add_argument("--session-id")
         if name == "observe":
+            sub.add_argument("--trigger-window", type=float, default=10, help="Seconds before and after first incident")
             sub.add_argument("--duration", type=float, required=True, help="Seconds (up to 24 hours)")
             sub.add_argument("--interval", type=float, help="Sampling interval in seconds (1-300)")
     for name in ("session", "timeline", "analyze", "report", "compare"):
@@ -52,6 +76,8 @@ def arguments() -> argparse.Namespace:
         sub.add_argument("--until", help="Unix time or ISO 8601, including UTC offset")
         sub.add_argument("--request-id")
         sub.add_argument("--limit", type=int, default=60, help="Maximum visible timeline entries")
+        if name in {"analyze", "timeline", "report"}:
+            sub.add_argument("--har", type=Path, help="Include explicit browser HAR timings only")
         if name == "compare":
             sub.add_argument("--baseline", required=True)
             sub.add_argument("--target", required=True)
@@ -59,6 +85,7 @@ def arguments() -> argparse.Namespace:
         else:
             sub.add_argument("--session-id", required=name == "session")
             if name != "session":
+                sub.add_argument("--incident", action="store_true", help="Replay the frozen incident only")
                 sub.add_argument("--diagnosis-id", required=name == "report")
             if name == "report":
                 sub.add_argument("--save", action="store_true", help="Create a new report in the run directory")
@@ -85,8 +112,24 @@ def summarize(data: dict, limit: int = 12) -> dict:
 
 def execute(args: argparse.Namespace, root: Path) -> dict:
     name = args.command
+    if name == "memory":
+        return series(args.experiment) if args.experiment else native_summary(args.native)
     if name == "profile":
-        return cpu_profile(args.input)
+        if args.resume:
+            if args.gil or args.svg:
+                raise ValueError("resume")
+            return handoff.resume(root, args.resume, args.wait)
+        if args.wait:
+            raise ValueError("wait")
+        if args.begin:
+            return handoff.begin(args.begin)
+        if args.finish:
+            return handoff.finish(args.finish, args.svg, args.lang)
+        if args.identity:
+            return handoff.capture(root, args.identity, args.duration, args.gil, args.svg, args.lang)
+        if args.gil:
+            raise ValueError("gil")
+        return cpu_profile(args.input, args.svg)
     sid = getattr(args, "session_id", None)
     if sid is not None and (not is_valid_session_id(sid) or Path(sid).name != sid):
         raise ValueError("session_id")
@@ -97,7 +140,10 @@ def execute(args: argparse.Namespace, root: Path) -> dict:
         caps = capabilities()
         result = analyze({"session": {}, "events": [], "samples": [], "capabilities": caps, "gaps": {},
                           "since": 0, "until": time.time()})
-        return {"capabilities": caps, "processes": processes,
+        plan = prepare(args.scenario, processes, args.probe_dir)
+        caps["log_bounds"] = plan.pop("log_bounds")
+        plan["commands"][-1] += f" --lang {args.lang}"
+        return {"capabilities": caps, "processes": processes, "preparation": plan,
                 "observations": [item for item in result["observations"] if item["code"] != "no_data"]}
     if name in {"observe", "snapshot"}:
         interval = getattr(args, "interval", None)
@@ -109,7 +155,11 @@ def execute(args: argparse.Namespace, root: Path) -> dict:
             raise ValueError("budget")
         if name == "observe" and not 0 < duration <= 86400:
             raise ValueError("duration")
-        run = collect(root, duration, interval, args.budget_mib, sid, args.scenario, lookback)
+        window = getattr(args, "trigger_window", 10)
+        if not 1 <= window <= 300 or args.storage_mib < args.budget_mib + 4:
+            raise ValueError("storage")
+        run = collect(root, duration, interval, args.budget_mib, sid, args.scenario, lookback,
+                      args.probe_dir, window, args.storage_mib)
         data = replay(root, run)
         scope(data, sid, None, 0, time.time())
         return summarize(data)
@@ -121,7 +171,12 @@ def execute(args: argparse.Namespace, root: Path) -> dict:
         raise ValueError("request_id")
 
     def load(run: str | None, session: str | None) -> dict:
-        data = replay(root, run) if run else live(session, start, stop)
+        incident = getattr(args, "incident", False)
+        if incident and not run:
+            raise ValueError("incident")
+        data = replay(root, run, incident) if run else live(session, start, stop)
+        if getattr(args, "har", None):
+            data["events"].extend(har_events(args.har))
         scope(data, session, args.request_id, start, stop)
         return data
 
@@ -135,7 +190,7 @@ def execute(args: argparse.Namespace, root: Path) -> dict:
     data = load(run, sid)
     result = summarize(data, args.limit)
     if name == "timeline":
-        return {key: result[key] for key in ("diagnosis_id", "session_id", "window", "events", "gaps", "counts")}
+        return {key: result[key] for key in ("diagnosis_id", "session_id", "window", "events", "gaps", "counts", "transport", "observations")}
     return result
 
 
@@ -165,6 +220,9 @@ def main() -> int:
         code = type(exc).__name__
         message = ("请检查数据目录、会话或诊断编号、输入格式、采样范围和可用空间。" if args.lang == "zh" else
                    "Check the data root, session or collection ID, input format, sampling bounds and free space.")
+        if getattr(args, "begin", None) or getattr(args, "finish", None):
+            message = ("未完成采样。请核对进程身份、请求有效期和输出文件，重新申请采样。" if args.lang == "zh" else
+                       "Capture incomplete. Check process identity, request expiry and output files before a fresh request.")
         print(json.dumps({"error": code, "message": message}, ensure_ascii=False) if output_json
               else f"{code} — {message}", file=sys.stderr)
         return 2
