@@ -76,6 +76,32 @@ async def test_manifest_missing_still_injects_rules_and_empty_catalog(tmp_path) 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("language", ["cn", "en"])
+async def test_todo_disabled_neutralizes_rule2_and_rule9_in_730(tmp_path, language) -> None:
+    """todo 禁用时，730 硬编码段注入前经 _strip_todo_rules 删规则 2 并中和规则 9 的 todo 指引。"""
+    builder = _FakeBuilder(language)
+    agent = _FakeAgent(builder)
+    rail = FlashSkillRail(
+        manifest_path=tmp_path / "nope" / "manifest.yaml",
+        disabled_tools_provider=lambda: ["todo"],
+    )
+    rail.init(agent)
+    await rail.before_model_call(SimpleNamespace(agent=agent))
+
+    content = builder.sections["skill_execution_rules"].content[language]
+    if language == "cn":
+        assert "必须使用 todo" not in content          # 规则 2 删除
+        assert "无需维护 todo" in content              # 规则 2 中性替代
+        assert "todo(action=" not in content           # 规则 9 的 todo 指引被中和
+        assert "直接回应新请求" in content             # 规则 9 中性替代
+    else:
+        assert "Use todo (mandatory)" not in content
+        assert "No todo needed" in content
+        assert "todo(action=" not in content
+        assert "respond to the new request directly" in content
+
+
+@pytest.mark.asyncio
 async def test_manifest_present_catalog_lists_enabled_skills(tmp_path) -> None:
     """manifest 可用时 740 清单列出 default_enabled 技能名，且仍撤下原生段。"""
     manifest = tmp_path / "manifest.yaml"
