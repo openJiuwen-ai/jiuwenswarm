@@ -4499,6 +4499,7 @@
       "actionRetry": "重试",
       "actionStop": "停止采集",
       "deleteConfirm": "确认删除该采集服务？",
+      "deleteLocalConfirm": "删除该本地文件夹来源，并移除仅由此来源生成的知识库页面？本地原文件会保留。",
       "cancel": "取消",
       "empty": "暂无采集内容，点击右上角「添加内容」创建",
       "noContentInCategory": "暂无内容",

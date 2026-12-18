@@ -4502,6 +4502,7 @@
       "actionRetry": "Retry",
       "actionStop": "Stop",
       "deleteConfirm": "Delete this fetch service?",
+      "deleteLocalConfirm": "Delete this local folder source and remove knowledge pages generated solely from it? Your original files will be kept.",
       "cancel": "Cancel",
       "empty": "No content yet. Click \"Add content\" at the top right to create one.",
       "noContentInCategory": "No content",

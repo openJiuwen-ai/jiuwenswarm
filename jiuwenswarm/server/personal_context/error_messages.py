@@ -141,6 +141,10 @@ _MESSAGES = {
         "来源不存在，请刷新来源列表后重试。",
         "The source does not exist. Refresh the source list and retry.",
     ),
+    "core_upgrade_required": (
+        "当前版本不支持清理本地来源的知识库页面，请升级后重试。",
+        "This version cannot clean up knowledge pages from a local source. Update and try again.",
+    ),
     "service_running": (
         "采集任务正在执行，请停止任务或等待结束后重试。",
         "A collection task is running. Stop it or wait for it to finish, then retry.",

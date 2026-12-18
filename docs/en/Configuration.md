@@ -22,6 +22,10 @@ The configuration panel is organized into three tabs:
 
 > 💡 **Tip**: Model configuration (`api_base`, `api_key`, `model`, `model_provider`) is required; all other configurations are optional.
 
+### Local folder sources in Knowledge
+
+After a successful scan of a local folder, Knowledge removes generated pages whose source files are confirmed missing. A failed scan leaves existing pages in place. When deleting a local folder source, the confirmation dialog explains that pages generated solely from that source will also be removed. Original files, pages backed by other active sources, and generated pages with detected manual edits are kept.
+
 ### Project instructions
 
 Place `AGENTS.md` in the project directory or in the working directory assigned to the agent. JiuwenSwarm's native runtimes load the closest file within the bound workspace. Small edits append only the changed ranges. Long files and larger changes provide a revision and section index, with a bounded reader for the current revision. When context is compacted or the revision budget is spent, the active instructions are rebuilt from the workspace file. Existing Code instruction and project-memory files retain their own behavior.
