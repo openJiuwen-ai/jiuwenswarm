@@ -397,12 +397,15 @@ async def test_flash_assembly_enforces_lifecycle_on_real_unified_tool(env, has_m
     adapter = object.__new__(JiuwenSwarmFlashAdapter)
     adapter._instance = SimpleNamespace()
     adapter._task_planning_rail = rail
-    adapter._stream_event_rail = SimpleNamespace(_format_todos_for_frontend=lambda todos: [t.to_dict() for t in todos])
+    adapter._stream_event_rail = adapter._build_stream_event_rail()
+    adapter._bind_flash_task_outputs()
+    rail.set_runtime_request("stop-request")
+    await rail.before_invoke(ctx)
     assert adapter._get_todo_modify_tool("s") is rail.engines["modify"]
-    cancelled = await adapter._cancel_pending_todos("s")
-    assert [(row["id"], row["status"]) for row in cancelled] == [
-        ("A", "completed"), ("B", "cancelled"), ("C", "cancelled"),
-    ]
+    # 用户停止只结束本次执行，原计划与版本必须完整保留，供下一轮继续。
+    assert await adapter._cancel_pending_todos("s") is None
+    assert rail.was_stopped("stop-request")
+    assert path.read_bytes() == before
     path.unlink()
     await rail.before_invoke(ctx)
     with pytest.raises(Exception, match="first initialization"):
