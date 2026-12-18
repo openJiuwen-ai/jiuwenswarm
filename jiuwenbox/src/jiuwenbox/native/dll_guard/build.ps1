@@ -34,7 +34,7 @@ if ($LASTEXITCODE -ne 0) { throw 'DLL Guard compilation failed' }
     "$objectDirectory/trampoline.obj" "$objectDirectory/hde64.obj" kernel32.lib user32.lib ws2_32.lib winhttp.lib dnsapi.lib
 if ($LASTEXITCODE -ne 0) { throw 'DLL Guard build failed' }
 $manifest = @{
-    protocol = 5
+    protocol = 6
     behavior_events = 1
     architecture = 'x64'
     sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath "$OutputDirectory/jiuwen_runtime_guard.dll").Hash.ToLowerInvariant()

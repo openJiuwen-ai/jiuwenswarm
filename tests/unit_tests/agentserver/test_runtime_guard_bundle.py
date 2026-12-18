@@ -28,7 +28,7 @@ def test_runtime_validation_caches_success_but_rechecks_both_artifacts(tmp_path,
     dll = tmp_path / "guard.dll"
     dll.write_bytes(binary)
     manifest = bundle.guard_manifest_path(dll)
-    data = {"protocol": 5, "architecture": "x64", "sha256": hashlib.sha256(binary).hexdigest()}
+    data = {"protocol": 6, "architecture": "x64", "sha256": hashlib.sha256(binary).hexdigest()}
     manifest.write_text(json.dumps(data))
     monkeypatch.setattr(bundle, "locate_guard_dll", lambda: dll)
     monkeypatch.setattr(bundle.sys, "platform", "win32")
@@ -82,7 +82,7 @@ def test_packaging_validates_prebuilt_artifacts_before_collection(tmp_path, monk
     if change != "missing_dll":
         dll.write_bytes(binary)
     manifest = {
-        "protocol": 4 if change == "protocol" else 5,
+        "protocol": 4 if change == "protocol" else 6,
         "behavior_events": 0 if change == "missing_cp5" else 1,
         "architecture": "arm64" if change == "manifest_architecture" else "x64",
         "sha256": "wrong" if change == "checksum" else hashlib.sha256(binary).hexdigest(),
@@ -128,7 +128,7 @@ def test_collection_injection_exclusions_match_soft_delete(tmp_path):
     assert skip_behavior_injection(tmp_path / "git.exe")
 
 
-@pytest.mark.parametrize("change", ["none", "checksum", "architecture", "protocol", "missing", "platform"])
+@pytest.mark.parametrize("change", ["none", "checksum", "architecture", "protocol", "legacy_protocol", "missing", "platform"])
 def test_bundle_validation(tmp_path, monkeypatch, change):
     binary = bytearray(256)
     binary[:2], binary[128:132] = b"MZ", b"PE\0\0"
@@ -136,7 +136,8 @@ def test_bundle_validation(tmp_path, monkeypatch, change):
     struct.pack_into("<H", binary, 132, 0x8664 if change != "architecture" else 0x14C)
     path = tmp_path / "jiuwen_runtime_guard.dll"
     path.write_bytes(binary)
-    manifest = {"protocol": 5 if change != "protocol" else 4, "architecture": "x64",
+    manifest = {"protocol": 4 if change == "protocol" else 5 if change == "legacy_protocol" else 6,
+                "architecture": "x64",
                 "sha256": hashlib.sha256(binary).hexdigest() if change != "checksum" else "wrong"}
     if change != "missing":
         bundle.guard_manifest_path(path).write_text(json.dumps(manifest))

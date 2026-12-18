@@ -1267,6 +1267,186 @@ async def test_exec_only_is_not_treated_as_image_load(tmp_path):
         await execution.close()
 
 
+def make_probe_execution(tmp_path, *, full_access=False):
+    target = Path.home() / "AppData/Local/Temp/__PSScriptPolicyTest_zzzzzzzz.zzz.ps1"
+    target.unlink(missing_ok=True)
+    engine = PermissionEngine({"enabled": not full_access, "package_builtin_rules": False,
+        "defer_unmatched": True, "file_guard": {"enabled": True,
+            "defaults": {"read": "allow", "write": "ask", "exec": "allow"}}}, workspace_root=tmp_path / "workspace")
+    operation = AsyncMock(side_effect=lambda _name, _arguments, _pid, local, _config: local)
+    execution = WindowsGuardExecution(session_id="s", tool_call_id="call", dll=tmp_path / "guard.dll",
+        directory=tmp_path, engine=lambda: engine, emit=AsyncMock(), approvals=RuntimeApprovalRequests(),
+        operation_decision=operation)
+    execution.job = SimpleNamespace(
+        contains=lambda pid: pid == 123, close=lambda: None,
+        process_image=lambda _pid: r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        process_start_time=lambda _pid: 100,
+    )
+    execution.emit = AsyncMock(side_effect=lambda card: execution.approvals.resolve(
+        "s", card["request_id"], PermissionConfirmResponse(approved=False),
+    ))
+    return target, execution, operation
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell policy probe")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("full_access", [False, True])
+async def test_policy_probe_create_write_delete_lifecycle(tmp_path, full_access):
+    target, execution, operation = make_probe_execution(tmp_path, full_access=full_access)
+    try:
+        assert await execution.check_file_batch(123, [(str(target), 3)],
+            event_name="file_write", event_arguments=str(target), probe_metadata="create:5:3")
+        target.write_bytes(b"")
+        assert await execution.check_file_batch(123, [(str(target), 2)],
+            event_name="file_write", event_arguments=str(target),
+            probe_metadata="write:60:0:# PowerShell test file to determine AppLocker lockdown mode ")
+        target.write_text("# PowerShell test file to determine AppLocker lockdown mode ")
+        assert await execution.check_file_batch(123, [(str(target), 1)],
+            event_name="file_read", event_arguments=str(target))
+        assert await execution.check_file_batch(123, [(str(target), 8)],
+            event_name="file_delete", event_arguments=str(target))
+        operation.assert_not_called()
+        execution.emit.assert_not_called()
+        assert not execution.native_decision_grants
+        assert not execution._policy_probe_artifacts
+    finally:
+        target.unlink(missing_ok=True)
+        await execution.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell policy probe")
+@pytest.mark.asyncio
+async def test_policy_probe_rejects_wrong_content(tmp_path):
+    target, execution, operation = make_probe_execution(tmp_path)
+    try:
+        assert await execution.check_file_batch(123, [(str(target), 2)],
+            event_name="file_write", event_arguments=str(target), probe_metadata="create:5:2")
+        assert not await execution.check_file_batch(123, [(str(target), 2)],
+            event_name="file_write", event_arguments=str(target), probe_metadata="write:60:0:wrong")
+        operation.assert_awaited_once()
+        execution.emit.assert_awaited_once()
+    finally:
+        target.unlink(missing_ok=True)
+        await execution.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell policy probe")
+@pytest.mark.asyncio
+async def test_policy_probe_rejects_existing_file(tmp_path):
+    target, execution, operation = make_probe_execution(tmp_path)
+    target.write_text("existing")
+    try:
+        assert not await execution.check_file_batch(123, [(str(target), 2)],
+            event_name="file_write", event_arguments=str(target), probe_metadata="create:5:2")
+        operation.assert_awaited_once()
+        execution.emit.assert_awaited_once()
+    finally:
+        target.unlink(missing_ok=True)
+        await execution.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell policy probe")
+@pytest.mark.asyncio
+async def test_policy_probe_rejects_mismatched_create_access_mask(tmp_path):
+    target, execution, operation = make_probe_execution(tmp_path)
+    try:
+        assert not await execution.check_file_batch(123, [(str(target), 2)],
+            event_name="file_write", event_arguments=str(target), probe_metadata="create:5:3")
+        operation.assert_awaited_once()
+        execution.emit.assert_awaited_once()
+    finally:
+        target.unlink(missing_ok=True)
+        await execution.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell policy probe")
+@pytest.mark.asyncio
+async def test_policy_probe_rejects_replacement_before_delete(tmp_path):
+    target, execution, operation = make_probe_execution(tmp_path)
+    try:
+        assert await execution.check_file_batch(123, [(str(target), 2)],
+            event_name="file_write", event_arguments=str(target), probe_metadata="create:5:2")
+        target.write_bytes(b"")
+        assert await execution.check_file_batch(123, [(str(target), 2)],
+            event_name="file_write", event_arguments=str(target),
+            probe_metadata="write:60:0:# PowerShell test file to determine AppLocker lockdown mode ")
+        target.unlink()
+        target.write_text("replacement")
+        assert not await execution.check_file_batch(123, [(str(target), 8)],
+            event_name="file_delete", event_arguments=str(target))
+        operation.assert_awaited_once()
+        execution.emit.assert_awaited_once()
+    finally:
+        target.unlink(missing_ok=True)
+        await execution.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell policy probe")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mask,event_name,expected", [(1, "file_read", True), (8, "file_delete", False)])
+async def test_policy_probe_untracked_read_or_delete_uses_original_flow(tmp_path, mask, event_name, expected):
+    target, execution, operation = make_probe_execution(tmp_path)
+    target.write_text("# PowerShell test file to determine AppLocker lockdown mode ")
+    try:
+        assert await execution.check_file_batch(123, [(str(target), mask)],
+            event_name=event_name, event_arguments=str(target)) is expected
+        operation.assert_awaited_once()
+        assert execution.emit.await_count == (0 if expected else 1)
+    finally:
+        target.unlink(missing_ok=True)
+        await execution.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell policy probe")
+@pytest.mark.asyncio
+async def test_policy_probe_rejects_nonzero_offset_and_wrong_process(tmp_path):
+    target, execution, operation = make_probe_execution(tmp_path)
+    execution.job.process_image = lambda _pid: r"C:\Windows\System32\rundll32.exe"
+    try:
+        assert not await execution.check_file_batch(123, [(str(target), 2)],
+            event_name="file_write", event_arguments=str(target), probe_metadata="create:5:2")
+        operation.assert_awaited_once()
+        execution.emit.assert_awaited_once()
+    finally:
+        target.unlink(missing_ok=True)
+        await execution.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell policy probe")
+@pytest.mark.asyncio
+async def test_policy_probe_rejects_nonzero_offset(tmp_path):
+    target, execution, operation = make_probe_execution(tmp_path)
+    try:
+        assert await execution.check_file_batch(123, [(str(target), 2)],
+            event_name="file_write", event_arguments=str(target), probe_metadata="create:5:2")
+        assert not await execution.check_file_batch(123, [(str(target), 2)],
+            event_name="file_write", event_arguments=str(target),
+            probe_metadata="write:60:1:# PowerShell test file to determine AppLocker lockdown mode ")
+        operation.assert_awaited_once()
+        execution.emit.assert_awaited_once()
+    finally:
+        target.unlink(missing_ok=True)
+        await execution.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell policy probe")
+@pytest.mark.asyncio
+async def test_policy_probe_does_not_override_user_ask(tmp_path):
+    target, execution, operation = make_probe_execution(tmp_path)
+    execution.engine().update_config({**execution.engine().config, "file_guard": {
+        "enabled": True, "defaults": {"read": "allow", "write": "ask", "exec": "allow"},
+        "paths": [{"path": str(target), "read": "allow", "write": "ask", "exec": "ask"}],
+    }})
+    try:
+        assert not await execution.check_file_batch(123, [(str(target), 2)],
+            event_name="file_write", event_arguments=str(target), probe_metadata="create:5:2")
+        operation.assert_awaited_once()
+        execution.emit.assert_awaited_once()
+    finally:
+        target.unlink(missing_ok=True)
+        await execution.close()
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows file metadata")
 def test_windows_file_identity_contains_version_metadata(tmp_path):
     from jiuwenswarm.server.runtime.win_file_identity import read_file_identity

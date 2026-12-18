@@ -70,6 +70,8 @@ Agent Core 提供工具上下文内的 I/O 观察接口；Swarm 绑定实际权�
   当前名单仅包括 clr.dll、mscoreei.dll、kernel.appcore.dll、version.dll、rpcss.dll、cryptsp.dll 的既定系统路径。
   非默认 ASK/DENY 不被覆盖，证据查询后重新核对策略版本和进程创建时间，且不生成后续原生操作可消费的授权。
   exec-only、其他进程、其他路径和多资源操作不适用；本批不做 Authenticode 校验，事件也不能区分自动依赖加载与脚本显式加载同一可信系统 DLL。
+- 对 `__PSScriptPolicyTest_[a-z0-5]{8}.[a-z0-5]{3}.(ps1|psm1)`，仅在当前用户 Temp/LocalLow Temp 内新建文件、实际访问范围不含执行或删除、一次完整写入精确的 60 字节注释、随后以同一 File ID 和内容读取或删除时，跳过本地审批和云端 authorize/report。创建、写入使用内部 action 70/71（协议 6），不向桌面或云端发送正文。
+  创建时核对实际 read/write 掩码，偏移必须从 0 开始；已有同名文件、错误内容、分片或非零偏移、文件被替换、无写入记录、硬链接、错误进程、错误目录、跨执行、跨进程或非默认 ASK/DENY 均回退原审核；普通工作区外删除保护不因此变成通用豁免。
 - 文件、命令、网络继续使用已有 PermissionEngine 和运行时授权链路，未新建独立的策略优先级。
 
 ### 覆盖边界

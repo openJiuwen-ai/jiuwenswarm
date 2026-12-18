@@ -153,6 +153,21 @@ static int runtime_device(LPCWSTR path) {
     }
     return 0;
 }
+static int policy_probe_char(wchar_t value) {
+    return (value>=L'a'&&value<=L'z')||(value>=L'0'&&value<=L'5');
+}
+static int policy_probe_name(LPCWSTR path) {
+    static const wchar_t prefix[]=L"__PSScriptPolicyTest_";
+    if(!path)return 0;
+    LPCWSTR name=path;
+    for(LPCWSTR cursor=path;*cursor;cursor++)if(*cursor==L'\\'||*cursor==L'/')name=cursor+1;
+    if(_wcsnicmp(name,prefix,21))return 0;
+    name+=21;
+    for(int index=0;index<8;index++)if(!policy_probe_char(name[index]))return 0;
+    if(name[8]!=L'.'||!policy_probe_char(name[9])||!policy_probe_char(name[10])||
+       !policy_probe_char(name[11])||name[12]!=L'.')return 0;
+    return !_wcsicmp(name+13,L"ps1")||!_wcsicmp(name+13,L"psm1");
+}
 #ifdef GUARD_DIAGNOSTICS
 static void trace_status(LPCWSTR api,LPCWSTR path,NTSTATUS status,ACCESS_MASK access) {
     if(status!=(NTSTATUS)0xc0000022L)return;
@@ -170,13 +185,25 @@ static NTSTATUS NTAPI hook_create(PHANDLE h,ACCESS_MASK a,POBJECT_ATTRIBUTES o,P
     if(busy()) return original_create(h,a,o,io,z,at,sh,disp,op,ea,el);
     guard(1);
     wchar_t path[2048]=L"<unresolved>";
-    int resolved=object_path(o,path,2048),allowed=resolved;
+    int resolved=object_path(o,path,2048),allowed=resolved,probe_create=0;
     if(allowed&&!runtime_device(path)) {
         /* Creation/truncation and delete-on-close can mutate without a later
            NtWriteFile/DeleteFile call. Each is a separate single-target event. */
-        if(disp!=1)allowed=decide(65,path);
+        DWORD mask=action(a,disp,op,directory_object(o,op));
+        if(disp!=1) {
+            if(policy_probe_name(path)&&(mask&2)&&!(mask&~3)) {
+                wchar_t metadata[64];
+                /* The create decision covers this exact read/write mask. Other
+                   access types keep the ordinary creation and access checks. */
+                wsprintfW(metadata,L"create:%lu:%lu",disp,mask);
+                allowed=decide_pair(70,path,metadata);
+                probe_create=allowed;
+            } else {
+                allowed=decide(65,path);
+            }
+        }
         if(allowed&&(op&0x1000)&&!softdelete_decision_delegated())allowed=decide(66,path);
-        if(allowed)allowed=decide(action(a,disp,op,directory_object(o,op)),path);
+        if(allowed&&!probe_create)allowed=decide(mask,path);
     }
     NTSTATUS status=!allowed?
         denied(h,io):original_create(h,a,o,io,z,at,sh,disp,op,ea,el);

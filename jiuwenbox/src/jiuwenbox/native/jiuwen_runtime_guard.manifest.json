@@ -1,6 +1,6 @@
-{
-  "protocol": 5,
-  "architecture": "x64",
-  "sha256": "91b24cd2d5ca8eaac0792c4d7de9cda9fa49f0924f092b37abe99aaa09a95a97",
-  "behavior_events": 1
+﻿{
+    "protocol":  6,
+    "behavior_events":  1,
+    "architecture":  "x64",
+    "sha256":  "8ec395ce95d5d3d8d4d80d6693a604dcc8467fa7be9c9d3b3dc6883615a7dad0"
 }
