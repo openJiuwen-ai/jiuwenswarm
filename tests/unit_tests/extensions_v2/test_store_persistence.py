@@ -128,7 +128,7 @@ async def _trigger(bus, session_id: str) -> None:
     result = await bus.trigger(
         Event("session.measure", {
             "context_tokens": None, "context_window_tokens": None, "usage_percent": None,
-            "rateLimits": [], "turns": 1, "changed": ["turns"],
+            "turns": 1, "changed": ["turns"],
         }),
         SessionContext(session_id),
     )

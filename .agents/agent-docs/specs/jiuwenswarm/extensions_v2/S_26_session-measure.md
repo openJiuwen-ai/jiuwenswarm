@@ -35,12 +35,6 @@ Event 输入为平台提供的只读 Mapping。插件直接用 `event.event_inpu
 | context_tokens | 非负有限 number 或 null，必有 | 当前上下文窗口已占用的输入 Token 数，含缓存命中部分。无权威读数时为 null，实际空窗口为 0 |
 | context_window_tokens | number 或 null，必有 | 当前窗口容量。优先取原生入口的值，缺失时取用量快照的 window |
 | usage_percent | number 或 null，必有 | 占用百分数，保留原生精度和真实零值。原生值缺失时用同一容量下的快照百分数 |
-| rateLimits | 数组，必有 | 提供商速率窗口；当前生产来源未接入，固定 []，不表示无限额度 |
-| rateLimits[].kind | 非空 str | 速率窗口种类；同一快照内唯一 |
-| rateLimits[].percentUsed | 非负有限 number | 提供商额度窗口的已用百分比，可大于 100，与会话占用 usage_percent 分开使用 |
-| rateLimits[].resetsAt | 可选非空 str | 上游提供的重置时刻；当前生产未提供此数组元素 |
-| cost | 可选 Mapping | 只有可信宿主读到金额时出现；当前生产省略，不根据 token 推算费用 |
-| cost.usd | 非负有限 number | 已观测美元累计金额；当前生产无读数 |
 | turns | 可选 int>=0 | 当前保留主历史里已提交、去重后的原生用户轮次数；未知会话省略，已知空会话可为 0 |
 | changed | 非空数组 | 仅含 context、turns 中发生变化的项，按此顺序排列，无重复 |
 
@@ -63,7 +57,7 @@ Deep 或 Team 主 Agent 自动通知时，输入顶层同时提供下列本次�
 
 ## 3. 变化、并发与生命周期
 
-比较使用平台默认 usage 视图的 context（tokens、window、percent）和已提交 turns。首次遇到非空窗口视图或可用轮数时通知对应单元，已知的 0 轮也是有效读数。比较完成后才整理通知字段，原生占用百分数与查询整数之间的精度差不会产生重复通知。仅请求 ID、时间戳或提供商本轮计数变化不会发通知。rateLimits 和 cost 保留原字段含义，本期不参与变化判定。缺失值不当作 0。
+测量服务从默认 usage 查询中只提取窗口读数（tokens、window、percent），与已提交的 turns 一起用于比较。首次遇到非空窗口视图或可用轮数时通知对应单元，已知的 0 轮也是有效读数。比较完成后才整理通知字段，原生占用百分数与查询整数之间的精度差不会产生重复通知。仅请求 ID、时间戳或提供商本轮计数变化不会发通知。缺失值不当作 0。
 
 宿主按租户、会话目录及 `session_id` 识别同一个会话。自动入口有时没有渠道或用户字段，故 `channel_id` 和 `user_id` 不参与比较记录的键。插件仍从本次 Handler 的 `ops.session_context` 取当前身份。服务不缓存渠道、用户或整个 SessionContext。
 
@@ -89,7 +83,7 @@ USER 可记录变化、刷新自己的缓存或查询 usage 明细。建议原�
 
 `context.usage.updated` 已移除，无兼容别名。旧插件需要先改为订阅 `session.measure`，按只读 Mapping 读取通知，从 `ops.session_context.session_id` 取得会话身份。原生通知保留逐请求字段，默认回执只含 changed。插件不得假设每个请求都会产生通知。使用 `ops.session.usage()` 和 `ops.session.turns()` 查询已有数据时不会触发通知。需要主动检查变化时才调用 `ops.session.measure()`。
 
-参考 Claude Mods 固定提交 `bf2323b3021c9d3db7a31e1e7d61068c3f704497` 的输入和结果字段。本地适配使用无参 Ops，由宿主读取数据，并加入 `turns`。窗口指标直接放在通知顶层，未知值为 null。当前生产环境未提供速率和费用读数。
+参考 Claude Mods 固定提交 `bf2323b3021c9d3db7a31e1e7d61068c3f704497` 的输入和结果字段。本地适配使用无参 Ops，由宿主读取数据，并加入 `turns`。窗口指标直接放在通知顶层，未知值为 null。
 
 - [事件与 Ops 功能测试](../../../../../tests/unit_tests/extensions_v2/test_session_measure.py)
 - [宿主关闭测试](../../../../../tests/unit_tests/extensions_v2/management/test_local_cli.py)

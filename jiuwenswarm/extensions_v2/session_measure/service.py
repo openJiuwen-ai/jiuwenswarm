@@ -34,8 +34,9 @@ def _freeze(value: object) -> object:
 
 async def read_measurement(context: SessionContext) -> dict:
     """Use the platform readers directly, independent of plugin query policies."""
-    view = await read_session_query("session.usage", {}, context)
+    usage = await read_session_query("session.usage", {}, context)
     turns = await read_session_query("session.turns", {}, context)
+    view = {"context": usage["context"]}
     if turns is not None:
         view["turns"] = turns
     return view

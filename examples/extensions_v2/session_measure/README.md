@@ -12,13 +12,12 @@
   "turns": 2,
   "notifications": [
     {"context_tokens": 120, "context_window_tokens": 1000, "usage_percent": 12,
-     "rateLimits": [], "turns": 2,
-     "changed": ["context", "turns"]}
+     "turns": 2, "changed": ["context", "turns"]}
   ]
 }
 ```
 
-数值来自实际会话，上例仅说明格式。若原生通知已先到或再次检查没有变化，receipt.changed 为 []，不会新增通知。未知会话/无读数也可返回空 changed，不表示用量为0。生产暂未提供 rateLimits/cost 读数，不推算费用。
+数值来自实际会话，上例仅说明格式。若原生通知已先到或再次检查没有变化，receipt.changed 为 []，不会新增通知。未知会话/无读数也可返回空 changed，不表示用量为0。`usage` 来自独立查询，`notifications` 中每一项才是插件收到的事件输入。
 
 自动入口是原生可接受用量快照发布；显式入口是插件 Handler 中 `await ops.session.measure()`。`await ops.session.usage()` 和 `turns()` 只查询，不触发通知。通知 Handler 可用 `await next_handler(event)` 继续派发，需要详细数据时直接查询 usage，无需再次调用 measure。
 

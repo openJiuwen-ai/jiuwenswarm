@@ -116,7 +116,7 @@ async def ui_render(ops_view: EventHandlerOps, request: UiRenderInput) -> object
 | `ui.select` | 前端（`Select`、`TreeSelect`、`FileTree`） | 选中单个选项、节点或文件 | 同上 |
 | `ui.search` | 前端（`Select`） | 搜索值变化 | 同上 |
 | `ui.clear` | 前端（`Select`、`TreeSelect`） | 清空选择 | 同上 |
-| `session.measure` | Deep、Team leader 或 `ops.session.measure()` | context_tokens、context_window_tokens、usage_percent、changed、rateLimits 及可用的 turns 等。原生通知另含会话和请求 ID、Token、缓存与模型 | 回显 changed，插件按变化更新 |
+| `session.measure` | Deep、Team leader 或 `ops.session.measure()` | context_tokens、context_window_tokens、usage_percent、changed 和可选的 turns。原生通知另含会话和请求 ID、Token、缓存与模型 | 回显 changed，插件按变化更新 |
 
 `Avatar` 与 `FilePreview` 是展示组件，不发送交互事件；`FileTree` 的事件与文件 Ops 见 [F_07 第 4.4 节](F_07_ui-contributions.md#44-文件能力目录与预览)。
 

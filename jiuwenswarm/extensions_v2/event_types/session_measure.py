@@ -31,8 +31,6 @@ class SessionMeasureInput(SessionRequestUsage):
     """Host observations, with unavailable optional readings omitted."""
 
     context_tokens: int | float | None
-    rateLimits: list[dict[str, object]]
-    cost: NotRequired[dict[str, int | float]]
     turns: NotRequired[int]
     changed: list[UsageUnit]
 
