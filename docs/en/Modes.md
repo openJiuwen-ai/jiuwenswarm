@@ -11,6 +11,15 @@ find files, `edit_file` to modify them, and `write_file` to create them. With
 evaluation trimming, `skill_tool` is also available. This evaluation mode is
 separate from Code's normal execution phase.
 
+Normal's system prompt guides the model to issue multiple tool calls in one
+response for independent operations, wait for prerequisite results, and avoid
+concurrent edits to the same file. The read-before-edit requirement uses Core
+`edit_file`'s native description. After a test timeout, the Bash description asks
+the model to inspect logs and isolate the blocking test instead of repeating the full suite
+unchanged. Preserve the test's exit code when displaying logs and report blocked
+verification accurately. This guidance adds no enforced runtime budget and does
+not guarantee fewer model calls.
+
 > **Note**: In the Web frontend, users can switch between **Agent mode** and **Cluster mode** using the **mode selector** in the chat input area. The `/mode` command is primarily for IM controlled channels and TUI.
 
 ---

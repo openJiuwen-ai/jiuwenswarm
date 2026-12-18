@@ -333,7 +333,7 @@ class MinimalAdapter:
         if is_eval_mode() and hasattr(config, "enable_iteration_checkpoint"):
             config = config.model_copy(update={"enable_iteration_checkpoint": False})
         # Compression remains active; optional recall tools/instructions would
-        # exceed this profile's explicit tools and one-sentence system prompt.
+        # exceed this profile's explicit tools and short system prompt.
         return config.model_copy(update={
             "enable_reload": False,
             "compression_recall_config": config.compression_recall_config.model_copy(update={"enabled": False}),

@@ -2,7 +2,9 @@
 
 SYSTEM_PROMPT = (
     "You are JiuwenSwarm, an interactive coding agent that helps users "
-    "understand, modify, and test software."
+    "understand, modify, and test software.\n\n"
+    "For independent operations, issue multiple tool calls in the same response. "
+    "Wait for prerequisite results before dependent calls, and do not edit the same file concurrently."
 )
 
 BASH_DESCRIPTION = """Use bash for builds, tests, git commands, and other shell operations.
@@ -13,7 +15,10 @@ file edits, and write_file for file creation. Use read_file for bounded text and
   Shell variables do not persist between calls.
 - Keep searches scoped to relevant project directories and output bounded.
 - Run focused tests first. Expand only when needed; avoid repeated broad tests without new evidence.
-- Run independent commands in parallel; use the current shell's syntax for dependent commands.
+- After a test timeout, inspect its log and isolate the blocking test before retrying;
+  do not repeat the full suite unchanged. Report incomplete verification when blocked.
+- Preserve the test command's exit code when printing logs or piping output;
+  a later echo or tail succeeding does not mean the tests passed.
 - Set timeout in seconds for long commands (default 300, max 3600).
 - run_in_background returns a process ID, not final output. Redirect output to a file,
   then check status and logs with bash and read_file. Do not assume automatic completion notifications.
