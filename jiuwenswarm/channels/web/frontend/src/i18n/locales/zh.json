@@ -3352,6 +3352,7 @@
       "compactDoneWithoutStats": "✓ 上下文已压缩",
       "compactIncomplete": "压缩未完成，请稍后再试。",
       "compactFailed": "压缩失败：网络异常或请求超时。",
+      "compactFailedDetail": "压缩失败：{{reason}}",
       "compactForbidden": "不支持当前操作",
       "compactLost": "压缩任务已丢失，请重试。",
       "planTeamUnsupported": "计划模式仅对单 agent 开放，集群会话不支持。",

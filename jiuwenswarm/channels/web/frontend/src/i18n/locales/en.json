@@ -3352,6 +3352,7 @@
       "compactDoneWithoutStats": "✓ Context compacted",
       "compactIncomplete": "Compaction did not finish. Try again later.",
       "compactFailed": "Compaction failed: network error or request timeout.",
+      "compactFailedDetail": "Compaction failed: {{reason}}",
       "compactForbidden": "This operation is not supported.",
       "compactLost": "The compaction task was lost. Please try again.",
       "planTeamUnsupported": "Plan mode is only available for single agents, not team sessions.",

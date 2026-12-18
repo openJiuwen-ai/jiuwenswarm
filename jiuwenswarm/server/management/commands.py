@@ -296,6 +296,8 @@ class CommandsManagement:
                     if isinstance(result_data.get("state"), dict)
                     else {}
                 )
+                if result != "compressed" and state.get("status") == "failed":
+                    raise RuntimeError(str(state.get("error") or "Context compaction failed"))
                 summary = str(
                     result_data.get("compact_summary")
                     or state.get("compact_summary")

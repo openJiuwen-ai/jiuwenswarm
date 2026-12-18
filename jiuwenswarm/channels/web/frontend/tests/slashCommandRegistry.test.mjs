@@ -423,12 +423,25 @@ test('enterprise /compact prompts retry when the task is lost', async (t) => {
   assert.equal(state.messages[0].commandOutput, '压缩任务已丢失，请重试。');
 });
 
-test('enterprise /compact reports failure with the generic failure copy', async (t) => {
+test('enterprise /compact reports the server failure reason', async (t) => {
   withEnterpriseEdition(t);
   mockImmediateTimers(t);
   t.mock.method(webClient, 'request', async (method) => {
     if (method === 'command.compact') return { operation_id: 'cmp_fail', status: 'accepted' };
     return { operation_id: 'cmp_fail', status: 'failed', error: { code: 'INTERNAL_ERROR', message: 'boom' } };
+  });
+  const state = createContext('existing-session', '/compact');
+  await findSlashCommand('compact').execute(state.context, '');
+
+  assert.equal(state.messages[0].commandOutput, '压缩失败：boom');
+});
+
+test('enterprise /compact falls back to the generic failure copy without an error message', async (t) => {
+  withEnterpriseEdition(t);
+  mockImmediateTimers(t);
+  t.mock.method(webClient, 'request', async (method) => {
+    if (method === 'command.compact') return { operation_id: 'cmp_fail', status: 'accepted' };
+    return { operation_id: 'cmp_fail', status: 'failed', error: { code: 'INTERNAL_ERROR' } };
   });
   const state = createContext('existing-session', '/compact');
   await findSlashCommand('compact').execute(state.context, '');
@@ -519,6 +532,21 @@ test('restore reports a lost task with the retry copy', async (t) => {
     (_sessionId, message) => messages.push(message),
   );
   assert.equal(messages[0].commandOutput, '压缩任务已丢失，请重试。');
+});
+
+test('restore shows a failed compact task error reason', async (t) => {
+  withEnterpriseEdition(t);
+  const messages = [];
+  await restoreCompactOperationFromHistory(
+    'existing-session',
+    {
+      operation_id: 'cmp_failed',
+      status: 'failed',
+      error: { code: 'INTERNAL_ERROR', message: 'context model timeout' },
+    },
+    (_sessionId, message) => messages.push(message),
+  );
+  assert.equal(messages[0].commandOutput, '压缩失败：context model timeout');
 });
 
 test('restore ignores compact task records on personal edition', async (t) => {

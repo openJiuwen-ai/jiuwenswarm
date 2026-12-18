@@ -261,12 +261,18 @@ export const COMPACT_POLL_INTERVAL_MS = 3000;
 /** 正在轮询的会话：提交与刷新恢复共用，避免同一会话重复轮询/重复提交。 */
 const compactPollingSessions = new Set<string>();
 
+type CompactTaskError = {
+  code?: string;
+  message?: string;
+};
+
 type CompactStatusResponse = {
   operation_id?: string;
   status?: string;
   result?: string;
   stats?: CompactStats;
   reason?: string;
+  error?: CompactTaskError;
 };
 
 function compactSubmitErrorOutput(error: unknown): string {
@@ -275,8 +281,12 @@ function compactSubmitErrorOutput(error: unknown): string {
   return i18n.t('chat.slash.compactFailed');
 }
 
-function compactStatusErrorOutput(status: CompactStatusResponse): string {
+function compactStatusErrorOutput(status: Pick<CompactStatusResponse, 'reason' | 'error'>): string {
   if (status.reason === 'lost') return i18n.t('chat.slash.compactLost');
+  const reason = status.error?.message?.trim();
+  if (reason) {
+    return i18n.t('chat.slash.compactFailedDetail', { reason });
+  }
   return i18n.t('chat.slash.compactFailed');
 }
 
@@ -340,6 +350,7 @@ export type CompactTaskReplay = {
   result?: string;
   stats?: Record<string, unknown> | null;
   reason?: string;
+  error?: CompactTaskError;
 };
 
 /**

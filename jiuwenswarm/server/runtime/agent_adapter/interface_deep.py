@@ -2383,14 +2383,20 @@ def _build_context_processor_rail(
 
         compressor_cfg = context_engine_cfg.get("dialogue_compressor_config", {})
         if isinstance(compressor_cfg, dict) and compressor_cfg:
+            compressor_cfg = dict(compressor_cfg)
+            compressor_cfg.setdefault("use_streaming", True)
             user_processors.append(("DialogueCompressor", compressor_cfg))
 
         current_round_cfg = context_engine_cfg.get("current_round_compressor_config", {})
         if isinstance(current_round_cfg, dict) and current_round_cfg:
+            current_round_cfg = dict(current_round_cfg)
+            current_round_cfg.setdefault("use_streaming", True)
             user_processors.append(("CurrentRoundCompressor", current_round_cfg))
 
         round_level_cfg = context_engine_cfg.get("round_level_compressor_config", {})
         if isinstance(round_level_cfg, dict) and round_level_cfg:
+            round_level_cfg = dict(round_level_cfg)
+            round_level_cfg.setdefault("use_streaming", True)
             user_processors.append(("RoundLevelCompressor", round_level_cfg))
 
         symphony_retrieval_spec = symphony_retrieval_compact_processor_spec()

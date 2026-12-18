@@ -743,6 +743,8 @@ async def _run_compact_core(ctx: RequestContext, agent_manager: Any) -> dict[str
         result = result_data.get("result")
         stats = result_data.get("stats")
         state = result_data.get("state") if isinstance(result_data.get("state"), dict) else {}
+        if result != "compressed" and state.get("status") == "failed":
+            raise RuntimeError(str(state.get("error") or "Context compaction failed"))
         summary = str(
             result_data.get("compact_summary")
             or state.get("compact_summary")

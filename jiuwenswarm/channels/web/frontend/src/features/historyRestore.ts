@@ -531,6 +531,32 @@ export interface HistoryCompactTaskReplay {
   result?: string;
   stats?: Record<string, unknown> | null;
   reason?: string;
+  error?: { code?: string; message?: string };
+}
+
+/** 解析 context.compact_task 记录，保留失败态的错误码/真实原因供恢复展示。 */
+export function parseHistoryCompactTaskReplay(
+  record: Record<string, unknown>
+): HistoryCompactTaskReplay | null {
+  const operationId = pickFirstString(record, ['operation_id']) ?? '';
+  const status = pickFirstString(record, ['status']) ?? '';
+  if (!operationId || !status) return null;
+  const result = pickFirstString(record, ['result']);
+  const reason = pickFirstString(record, ['reason']);
+  const rawError = isRecord(record.error) ? record.error : null;
+  const code = rawError ? pickFirstString(rawError, ['code']) : undefined;
+  const message = rawError ? pickFirstString(rawError, ['message']) : undefined;
+  const error = code || message
+    ? { ...(code ? { code } : {}), ...(message ? { message } : {}) }
+    : undefined;
+  return {
+    operation_id: operationId,
+    status,
+    ...(result ? { result } : {}),
+    ...(isRecord(record.stats) ? { stats: record.stats } : {}),
+    ...(reason ? { reason } : {}),
+    ...(error ? { error } : {}),
+  };
 }
 
 interface BeginHistoryRestoreOptions {
@@ -1243,21 +1269,12 @@ function parseSessionHistoryTimelineEntry(
 
   // 任务状态记录只用于恢复压缩任务进度，不进对话展示。
   if (eventType === 'context.compact_task') {
-    const operationId = pickFirstString(record, ['operation_id']) ?? '';
-    const status = pickFirstString(record, ['status']) ?? '';
-    if (!operationId || !status) return null;
-    const result = pickFirstString(record, ['result']);
-    const reason = pickFirstString(record, ['reason']);
+    const task = parseHistoryCompactTaskReplay(record);
+    if (!task) return null;
     return {
       kind: 'compact_task',
       at,
-      task: {
-        operation_id: operationId,
-        status,
-        ...(result ? { result } : {}),
-        ...(isRecord(record.stats) ? { stats: record.stats } : {}),
-        ...(reason ? { reason } : {}),
-      },
+      task,
     };
   }
 

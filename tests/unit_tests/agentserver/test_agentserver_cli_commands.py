@@ -2164,6 +2164,51 @@ async def test_enterprise_web_compact_failure_reports_internal_error(
 
 
 @pytest.mark.asyncio
+async def test_enterprise_web_compact_reports_failed_state_error(
+    server, fake_ws, monkeypatch, compact_operations_clean,
+):
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    session_id = "compact-async-failed-state"
+    compress = AsyncMock(return_value={
+        "result": "noop",
+        "stats": None,
+        "state": {
+            "status": "failed",
+            "reason": "processor_error",
+            "error": "openAI API async invoke error: APITimeoutError: Request timed out.",
+        },
+    })
+    agent = SimpleNamespace(ensure_instance=AsyncMock(), compress_context=compress)
+    monkeypatch.setattr(server.get_agent_manager_for_test(), "get_agent_for_session_nowait", lambda **_: agent)
+    monkeypatch.setattr(server, "send_push", AsyncMock())
+    request = AgentRequest(
+        request_id="req-compact-failed-state", channel_id="web", session_id=session_id,
+        req_method=ReqMethod.COMMAND_COMPACT, params={"mode": "agent"},
+    )
+
+    await server.handle_command_compact_for_test(fake_ws, request, asyncio.Lock())
+    operation_id = fake_ws.sent[-1]["payload"]["operation_id"]
+    operation = await _wait_compact_operation(session_id)
+    assert operation.status == "failed"
+    expected_error = "openAI API async invoke error: APITimeoutError: Request timed out."
+    assert operation.error == expected_error
+
+    status_request = AgentRequest(
+        request_id="req-compact-failed-state-status", channel_id="web", session_id=session_id,
+        req_method=ReqMethod.COMMAND_COMPACT_STATUS, params={"operation_id": operation_id},
+    )
+    await server.handle_command_compact_status_for_test(fake_ws, status_request, asyncio.Lock())
+    payload = fake_ws.sent[-1]["payload"]
+    assert payload["status"] == "failed"
+    assert payload["error"]["code"] == "INTERNAL_ERROR"
+    assert payload["error"]["message"] == expected_error
+
+    task_records = _compact_task_records(session_id)
+    assert [record["status"] for record in task_records] == ["running", "failed"]
+    assert task_records[1]["error"] == {"code": "INTERNAL_ERROR", "message": expected_error}
+
+
+@pytest.mark.asyncio
 async def test_compact_status_unknown_or_restarted_operation_is_lost(
     server, fake_ws, monkeypatch, compact_operations_clean,
 ):
