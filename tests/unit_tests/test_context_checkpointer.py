@@ -7,11 +7,109 @@ import pytest
 
 from openjiuwen.core.context_engine import ContextEngine
 from openjiuwen.core.foundation.llm import UserMessage, ToolMessage
+from openjiuwen.core.runner.callback import ContextEvents, get_callback_framework
+from openjiuwen.core.session.state.agent_state import StateCollection
 
-from jiuwenswarm.runtime.context_checkpointer import bind_context_checkpoint
+from jiuwenswarm.runtime.context_checkpointer import (
+    ContextCheckpointer, OWNER_KEY, bind_context_checkpoint, prepared_context_checkpoint,
+)
 from jiuwenswarm.server.runtime.session import context_snapshot as snapshots
 from jiuwenswarm.server.runtime.session.history_replay import HistoryReplayError
 from tests.unit_tests.test_context_snapshots import stored, user, save, native_session
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("custom", [False, True])
+async def test_prepared_checkpoint_freezes_each_state_once(custom):
+    copies = []
+
+    class Marker:
+        def __deepcopy__(self, memo):
+            copies.append(self)
+            return Marker()
+
+    custom_trace = {}
+
+    class LiveState(StateCollection):
+        def dump(self):
+            return {**self.get_state(copied=False), "trace_state": custom_trace}
+
+    owner = {"session_id": "sid", "agent_id": "agent", "token": "prepared"}
+    state = LiveState() if custom else StateCollection()
+    state.update_global({OWNER_KEY: owner, "data": [Marker()]})
+    state.update({"agent": [Marker()]})
+    live = state.get_state(copied=False)
+    trace = state.dump()["trace_state"]
+    trace["events"] = [Marker()]
+    native = SimpleNamespace(session_id=lambda: "sid", agent_id=lambda: "agent", state=lambda: state)
+
+    async def persist(frozen):
+        assert len(copies) == 3
+        live["global_state"]["data"].clear()
+        live["agent_state"]["agent"].clear()
+        trace["events"].clear()
+        saved = frozen.state().dump()
+        assert len(saved["global_state"]["data"]) == 1
+        assert len(saved["agent_state"]["agent"]) == 1
+        assert len(saved["trace_state"]["events"]) == 1
+
+    checkpointer = ContextCheckpointer(SimpleNamespace(post_agent_execute=persist))
+    copies.clear()
+    with prepared_context_checkpoint(SimpleNamespace(token=owner["token"])):
+        await checkpointer.post_agent_execute(native)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["normal", "explicit", "interrupt"])
+async def test_checkpoint_installs_all_contexts_once_after_preparation(stored, monkeypatch, mode):
+    _, delegate = await native_session(stored, monkeypatch)
+    stored.write([user("old")])
+    engine = await save(stored, [UserMessage(content="before")])
+    context = engine.get_context(session_id=stored.sid)
+    context.set_messages([UserMessage(content="after", metadata={"jiuwenswarm_request_ids": ["old"]})])
+    helper = await engine.create_context(context_id="helper", session=stored.session)
+    helper.set_messages([UserMessage(content="aux")])
+    updates = []
+    update = stored.session.update_state
+
+    def track(data):
+        if data.get("context"):
+            updates.append(data["context"]["default_context_id"]["messages"][0].metadata.copy())
+        update(data)
+
+    monkeypatch.setattr(stored.session, "update_state", track)
+    if mode == "explicit":
+        await snapshots.save_context_snapshot(context_engine=engine, session=stored.session)
+    elif mode == "interrupt":
+        await stored.session.commit_interrupt()
+    else:
+        await stored.session.commit()
+
+    assert len(updates) == 1
+    assert updates[0]["jiuwenswarm_recovery_recorded"] is True
+    assert delegate.disk["context"]["helper"]["messages"][0].content == "aux"
+    assert delegate.disk["context"]["default_context_id"]["messages"][0].content == "after"
+    assert not context.get_messages()[0].metadata.get("jiuwenswarm_recovery_recorded")
+
+
+@pytest.mark.asyncio
+async def test_context_offload_subscriber_still_sees_intermediate_state(stored, monkeypatch):
+    await native_session(stored, monkeypatch)
+    stored.write([user("old")])
+    engine = await save(stored, [UserMessage(content="before")])
+    engine.get_context(session_id=stored.sid).set_messages([UserMessage(content="after")])
+    framework = get_callback_framework()
+    observed = []
+
+    async def record(result):
+        observed.append(stored.session.get_state("context")["default_context_id"]["messages"][0].content)
+
+    await framework.register(ContextEvents.CONTEXT_OFFLOADED, record)
+    try:
+        await stored.session.commit()
+    finally:
+        await framework.unregister(ContextEvents.CONTEXT_OFFLOADED, record)
+    assert observed == ["after"]
 
 
 @pytest.mark.asyncio

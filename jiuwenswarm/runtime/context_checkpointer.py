@@ -13,6 +13,7 @@ import weakref
 
 from openjiuwen.core.session.checkpointer.base import Checkpointer
 from openjiuwen.core.session.agent import Session as NativeSession
+from openjiuwen.core.session.state.agent_state import StateCollection
 
 OWNER_KEY = "jiuwenswarm_context_checkpoint_owner_v1"
 _prepared = ContextVar("swarm_prepared_context_checkpoint", default=None)
@@ -69,7 +70,14 @@ async def context_checkpoint_lock(binding: _Binding | None):
 
 class _CheckpointState:
     def __init__(self, state: Any):
-        self.value = deepcopy(state.dump())
+        snapshot = state.dump()
+        # Only the native dump already deep-copies global and agent state.
+        # Its trace still aliases the live Session. Custom dumps may alias any field.
+        if type(state) is StateCollection:
+            snapshot["trace_state"] = deepcopy(snapshot["trace_state"])
+            self.value = snapshot
+        else:
+            self.value = deepcopy(snapshot)
 
     def dump(self) -> dict[str, Any]:
         return self.value
@@ -135,7 +143,7 @@ class ContextCheckpointer(Checkpointer):
 
     async def _commit_bound(self, native_session: Any, method: Any, binding: _Binding,
                             owner: dict[str, Any]) -> Any:
-        from jiuwenswarm.server.runtime.session.context_snapshot import SNAPSHOT_KEY, prepare_context_snapshot
+        from jiuwenswarm.server.runtime.session.context_snapshot import SNAPSHOT_KEY, stage_context_snapshot
         from jiuwenswarm.server.runtime.session.history_replay import HistoryReplayError
 
         if _by_key.get(binding.key) is not binding:
@@ -149,10 +157,7 @@ class ContextCheckpointer(Checkpointer):
         previous_reference = session.get_state(SNAPSHOT_KEY)
         previous_context = session.get_state("context")
         try:
-            states = await engine.save_contexts(session)
-            states = await prepare_context_snapshot(context_engine=engine, session=session, states=states)
-            session.update_state({"context": None})
-            session.update_state({"context": states})
+            await stage_context_snapshot(context_engine=engine, session=session)
             if _by_key.get(binding.key) is not binding:
                 raise HistoryReplayError("The context checkpoint owner changed", code="HISTORY_RESTORE_CHANGED")
             return await method(_CheckpointSession(native_session))

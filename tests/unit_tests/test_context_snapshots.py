@@ -115,6 +115,39 @@ async def save(stored, messages):
     return engine
 
 
+def test_snapshot_message_chunks_match_history_encoding():
+    messages = [
+        UserMessage(content='换行\n"quoted" 🚀', metadata={"ids": ["a", "b"], "flag": True}),
+        AssistantMessage(content="", tool_calls=[{"id": "t", "type": "function", "name": "test", "arguments": "{}"}]),
+        ToolMessage(content="result", tool_call_id="t", metadata={"score": 0.25}),
+    ]
+    expected = json.dumps([m.model_dump(mode="json") for m in messages], ensure_ascii=False, separators=(",", ":"))
+    chunks = list(artifacts.json_chunks(messages, batch_models=True))
+    assert b"".join(chunks) == expected.encode() == b"".join(artifacts.json_chunks(messages))
+    assert len(chunks) == 7  # Three whole messages, two commas and the two brackets.
+    assert len(list(artifacts.json_chunks(messages))) > len(chunks)
+
+
+def test_snapshot_large_message_keeps_streaming_and_limit_checks():
+    message = UserMessage(content="🙂" * 100_000)
+    chunks = list(artifacts.json_chunks(message, batch_models=True))
+    assert max(map(len, chunks)) <= artifacts.MAX_CHUNK_BYTES
+    assert b"".join(chunks) == b"".join(artifacts.json_chunks(message))
+
+    nested = []
+    for _ in range(64):
+        nested = [nested]
+    invalid = AssistantMessage(content="text", metadata={"nested": nested})
+    with pytest.raises(ValueError, match="nesting"):
+        list(artifacts.json_chunks(invalid, batch_models=True))
+    invalid.metadata = {"number": float("nan")}
+    with pytest.raises(ValueError):
+        list(artifacts.json_chunks(invalid, batch_models=True))
+    invalid.metadata = {"child": {42: "not a string key"}}
+    with pytest.raises(TypeError, match="keys must be strings"):
+        list(artifacts.json_chunks(invalid, batch_models=True))
+
+
 @pytest.mark.asyncio
 async def test_snapshot_reuses_file_only_with_same_payload_and_recovery_boundary(stored):
     stored.write([user("old")])
@@ -198,12 +231,12 @@ def pause_snapshot(monkeypatch):
             if not release.wait(20):
                 raise TimeoutError("test did not release snapshot writer")
 
-        def paused_chunks(value):
+        def paused_chunks(value, *, batch_models=False):
             nonlocal writer
             writer = threading.get_ident()
             if phase == "serialize":
                 pause()
-            yield from chunks(value)
+            yield from chunks(value, batch_models=batch_models)
 
         def paused_fsync(fd):
             nonlocal fsyncs
@@ -391,7 +424,7 @@ async def test_failed_staging_cleans_temp_and_keeps_committed_snapshot(stored, m
     original = copy.deepcopy(stored.session.disk)
     engine.get_context(session_id=stored.sid).set_messages([UserMessage(content="UNCOMMITTED")])
 
-    def fail(*_args):
+    def fail(*_args, batch_models=False):
         raise OSError("controlled staging failure")
 
     with monkeypatch.context() as patch:

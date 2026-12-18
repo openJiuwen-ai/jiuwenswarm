@@ -175,7 +175,7 @@ def _write_snapshot(session_id: str, states: dict[str, Any], cursor: HistoryRepl
             value["voice_source"] = _cursor_payload(voice_cursor)
 
     reuse_bytes = _reusable_snapshot_bytes(previous, owner)
-    chunks = iter(json_chunks(value))
+    chunks = iter(json_chunks(value, batch_models=True))
     if reuse_bytes is not None:
         # Buffer only up to the previous file's size. Changed or large windows
         # still stream once through the regular publication path.
@@ -418,10 +418,7 @@ async def save_context_snapshot(*, context_engine: Any, session: Any,
             previous_reference = session.get_state(SNAPSHOT_KEY)
             previous_context = session.get_state("context")
             try:
-                states = await context_engine.save_contexts(session)
-                states = await prepare_context_snapshot(context_engine=context_engine, session=session, states=states)
-                session.update_state({"context": None})
-                session.update_state({"context": states})
+                await stage_context_snapshot(context_engine=context_engine, session=session)
                 if prepare_commit is not None:
                     prepare_commit()
                 if finish_agent_steps:
@@ -454,6 +451,40 @@ async def save_context_snapshot(*, context_engine: Any, session: Any,
         except (OSError, TypeError, KeyError):
             logger.warning("Snapshot cleanup failed for %s", session_id, exc_info=True)
         return True
+
+
+async def _collect_checkpoint_contexts(engine: Any, session: Any) -> dict[str, Any]:
+    """Read native windows without publishing an intermediate copy to the Session."""
+    from openjiuwen.core.context_engine import ContextEngine
+    from openjiuwen.core.runner.callback import ContextEvents, get_callback_framework
+    from openjiuwen.core.session.agent import Session
+
+    # Custom saves and offload observers may depend on the intermediate Session state.
+    if type(engine) is not ContextEngine or type(session) is not Session:
+        return await engine.save_contexts(session)
+    if getattr(engine.save_contexts, "__func__", None) is not ContextEngine.save_contexts:
+        return await engine.save_contexts(session)
+    if get_callback_framework().has_subscribers(ContextEvents.CONTEXT_OFFLOADED):
+        return await engine.save_contexts(session)
+
+    session_id = session.get_session_id()
+    states = {}
+    for context_id in engine.list_context_ids(session_id):
+        context = engine.get_context(context_id=context_id, session_id=session_id)
+        if context is not None:
+            states[context_id] = context.save_state()
+    if not states:
+        # Preserve Core's empty-pool semantics before resolving a previous reference.
+        return await engine.save_contexts(session)
+    return states
+
+
+async def stage_context_snapshot(*, context_engine: Any, session: Any) -> None:
+    """Install the prepared window under the caller's checkpoint locks and rollback guard."""
+    states = await _collect_checkpoint_contexts(context_engine, session)
+    states = await prepare_context_snapshot(context_engine=context_engine, session=session, states=states)
+    session.update_state({"context": None})
+    session.update_state({"context": states})
 
 
 async def prepare_context_snapshot(*, context_engine: Any, session: Any, states: dict[str, Any]) -> dict[str, Any]:

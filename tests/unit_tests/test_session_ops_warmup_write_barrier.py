@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from jiuwenswarm.agents.harness.common import session_ops_service as ops
-from jiuwenswarm.common import utils
+from jiuwenswarm.common import paths
 from jiuwenswarm.server.runtime.session import session_history as history
 from jiuwenswarm.server.runtime.session.history_replay import HistoryReplayError
 
@@ -34,7 +34,7 @@ async def test_restore_waits_for_queued_history(tmp_path, monkeypatch, refresh_e
     path = sessions / sid / "history.jsonl"
     path.parent.mkdir(parents=True)
     path.write_text(json.dumps({"id": "old", "role": "user", "content": "Original task"}) + "\n")
-    for module in (utils, history, ops):
+    for module in (paths, history, ops):
         monkeypatch.setattr(module, "get_agent_sessions_dir", lambda: sessions)
     entered = threading.Event()
     release = threading.Event()

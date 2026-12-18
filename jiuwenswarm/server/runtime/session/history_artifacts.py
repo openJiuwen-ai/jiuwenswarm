@@ -27,13 +27,45 @@ class ArtifactCopyError(ValueError):
     """A fork cannot retain a complete payload from its source session."""
 
 
-def json_chunks(value: Any, depth: int = 0) -> Iterable[bytes]:
+def _model_chunk_budget(value: Any, depth: int, remaining: int) -> int:
+    """Conservatively bound compact UTF-8 JSON. Negative means use the streaming encoder."""
+    if depth > 64 or remaining < 0:
+        return -1
+    if type(value) is str:
+        # A control character can expand to six ASCII bytes.
+        return remaining - 2 - 6 * len(value)
+    if value is None or type(value) is bool:
+        return remaining - 5
+    if type(value) is float or (type(value) is int and value.bit_length() <= 64):
+        return remaining - 32
+    remaining -= 2  # Container delimiters.
+    if type(value) is dict:
+        for key, item in value.items():
+            if type(key) is not str:
+                return -1
+            remaining = _model_chunk_budget(item, depth + 1, remaining - 4 - 6 * len(key))
+            if remaining < 0:
+                break
+    elif type(value) in (list, tuple):
+        for item in value:
+            remaining = _model_chunk_budget(item, depth + 1, remaining - 1)
+            if remaining < 0:
+                break
+    else:
+        return -1
+    return remaining
+
+
+def json_chunks(value: Any, depth: int = 0, *, batch_models: bool = False) -> Iterable[bytes]:
     """Encode large strings incrementally instead of copying an escaped value."""
     if depth > 64:
         raise ValueError("Artifact JSON nesting exceeds the budget")
     dump = getattr(value, "model_dump", None)
     if callable(dump):
         value = dump(mode="json")
+        if batch_models and _model_chunk_budget(value, depth, MAX_CHUNK_BYTES) >= 0:
+            yield json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+            return
     if isinstance(value, str):
         yield b'"'
         for index in range(0, len(value), 16384):
@@ -48,14 +80,14 @@ def json_chunks(value: Any, depth: int = 0) -> Iterable[bytes]:
                 raise TypeError("Artifact JSON object keys must be strings")
             yield from json_chunks(key, depth + 1)
             yield b":"
-            yield from json_chunks(item, depth + 1)
+            yield from json_chunks(item, depth + 1, batch_models=batch_models)
         yield b"}"
     elif isinstance(value, (list, tuple)):
         yield b"["
         for index, item in enumerate(value):
             if index:
                 yield b","
-            yield from json_chunks(item, depth + 1)
+            yield from json_chunks(item, depth + 1, batch_models=batch_models)
         yield b"]"
     else:
         yield json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
