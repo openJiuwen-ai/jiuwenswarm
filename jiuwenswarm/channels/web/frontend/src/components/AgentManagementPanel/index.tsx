@@ -339,6 +339,7 @@ export function AgentManagementPanel({
   const groupCatalogRevisionRef = useRef(0);
   const groupMineRevisionRef = useRef(0);
   const catalogSearchActiveRef = useRef(false);
+  const catalogQueryRef = useRef('');
   const groupCatalogSearchActiveRef = useRef(false);
   const groupDetailRevisionRef = useRef(0);
   const groupFilesRevisionRef = useRef(0);
@@ -439,6 +440,9 @@ export function AgentManagementPanel({
     () => collectCategories(plazaCatalog.map((item) => item.category)),
     [plazaCatalog],
   );
+  useEffect(() => {
+    if (state.catalogStatus === 'success' && category && !categories.includes(category)) setCategory('');
+  }, [categories, category, state.catalogStatus]);
   // 组目录侧 groupCatalog 已是 builtin+hub（buildGroupCatalogViewModel 在 catalog 作用域过滤），
   // 直接统计全部分类，保持与市场一致。
   const groupCategories = useMemo(
@@ -489,7 +493,14 @@ export function AgentManagementPanel({
     [groupMine, groupMineQuery, groupInstallationFilter],
   );
 
-  const loadCatalog = useCallback(async (options: { includeTeamCompatibility?: boolean; query?: string } = {}) => {
+  // An install may finish after the user has changed the search or opened a detail page.
+  useEffect(() => {
+    const inPlaza = view === 'catalog' || (view === 'detail' && detailOrigin === 'catalog');
+    catalogQueryRef.current = inPlaza ? query.trim() : '';
+  }, [detailOrigin, query, view]);
+
+  const loadCatalog = useCallback(async (options: { includeTeamCompatibility?: boolean } = {}) => {
+    const searchQuery = options.includeTeamCompatibility ? '' : catalogQueryRef.current;
     const revision = ++catalogRevisionRef.current;
     const requestScope = catalogScope();
     if (options.includeTeamCompatibility) dispatch({ type: 'catalog.compatibility.loading' });
@@ -506,7 +517,7 @@ export function AgentManagementPanel({
         client.listCatalog({
           filter: equipmentListFilter('agent', 'catalog'),
           ...compatibilityOptions,
-          ...(options.query ? { query: options.query } : {}),
+          ...(searchQuery ? { query: searchQuery } : {}),
           onPodStarting,
         }),
         client.listCatalog({
@@ -515,18 +526,18 @@ export function AgentManagementPanel({
           onPodStarting,
         }),
       ]);
-      if (requestScope !== catalogScope()) return;
+      if (requestScope !== catalogScope() || revision !== catalogRevisionRef.current) return;
       const cache = scheduleCatalogRefresh('agent-catalog', marketplaceCatalog.cache, () => { void loadCatalog(options); }, () => catalogRevisionRef.current === revision);
-      const catalog = Array.from(
+      // Keep all installed experts for lookups, but trust server-side matches during a search.
+      const lookupCatalog = Array.from(
         new Map([...mineCatalog, ...marketplaceCatalog].map(item => [item.id, item])).values(),
       );
-      if (revision !== catalogRevisionRef.current) return;
-      withCatalogCache(catalog, cache);
-      catalogRef.current = catalog;
+      const catalog = withCatalogCache(searchQuery ? marketplaceCatalog : lookupCatalog, cache);
+      catalogRef.current = lookupCatalog;
       setCatalogPodStarting(false);
       if (options.includeTeamCompatibility) dispatch({ type: 'catalog.compatibility.loaded' });
       // 回填共享目录缓存：聊天输入区的专家 tag 依赖它首帧解析 displayName/头像。
-      if (!options.query) seedAgentCatalog(catalog);
+      if (!searchQuery) seedAgentCatalog(lookupCatalog);
       dispatch({ type: 'catalog.loaded', catalog, mineCatalog });
     } catch (error) {
       if (revision !== catalogRevisionRef.current) return;
@@ -656,7 +667,7 @@ export function AgentManagementPanel({
     }
     catalogSearchActiveRef.current = true;
     const timer = window.setTimeout(() => {
-      void loadCatalog({ query: searchQuery });
+      void loadCatalog();
     }, 500);
     return () => window.clearTimeout(timer);
   }, [isActive, loadCatalog, query, view]);
@@ -1817,9 +1828,7 @@ export function AgentManagementPanel({
               loadingText={catalogPodStarting ? t('experts.podStarting') : undefined}
               busyIds={busyIds}
               onCategoryChange={setCategory}
-              onRetry={() => void loadCatalog(
-                !isMine && query.trim() ? { query: query.trim() } : {},
-              )}
+              onRetry={() => void loadCatalog()}
               onOpen={openDetail}
               onUse={handleUse}
               onReconnect={handleReconnect}
