@@ -22,8 +22,8 @@ Find the last verified normal step, the earliest demonstrated deviation, and how
 | Currently frozen, crashed, high CPU, unexpected restart | Capture volatile evidence first with `snapshot --scenario stall`. Then observe several samples if still live. | [Stalls and CPU](references/stalls.md) |
 | Slow calls, missing delivery, IPC or UI mismatch | Follow the request and response independently with `timeline`. Use `--har PATH` for explicit browser timing evidence. | [Processes and communication](references/transport.md) |
 | Memory growth, leaked tasks, handles or child processes | Establish a warm baseline and compare equal work plus idle recovery | [Memory and resources](references/memory.md) |
-| Wrong answer, failed use case, tools, Team, Skill or context | `session --session-id ID`, then inspect the implicated boundary | [Application behavior](references/application.md) |
-| Existing capture, two runs, offline evidence | `analyze` or `compare`. Keep the original time windows and software versions. | [Collections and replay](references/collections.md) |
+| Wrong answer, failed use case, tools, Team, Skill or context | `session --session-id ID`, optionally with `--test-report FILE` for JUnit or Web E2E failures and `--related` for local precedents | [Application behavior](references/application.md) |
+| Existing capture, two runs, offline evidence | `analyze` or `compare`. Inspect stage differences and per-role metrics. Use `report --save` for charts. | [Collections and replay](references/collections.md) |
 
 A normal snapshot reads existing evidence. For an authorized reproduction needing internal stacks, read [preparation](references/preparation.md) before launch. Pass the same private `--probe-dir` to the observer. Replay the first frozen window with `analyze --diagnosis-id RUN --incident`. Inspect the rest of the run separately. For repeatable memory experiments use [the heap harness](references/memory.md). Do not run any launch command from a diagnostic result without checking its scope and arguments.
 

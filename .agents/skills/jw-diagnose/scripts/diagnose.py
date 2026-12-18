@@ -17,6 +17,7 @@ from jwdiag import handoff
 from jwdiag.analysis import analyze, compare, compare_heaps
 from jwdiag.browser import har_events
 from jwdiag.capture import collect, live, read_object, replay, run_folder, scope, write_new
+from jwdiag.cases import test_evidence
 from jwdiag.charts import diagram
 from jwdiag.evidence import label, timestamp
 from jwdiag.host import capabilities, discover
@@ -79,6 +80,7 @@ def arguments() -> argparse.Namespace:
         sub.add_argument("--request-id")
         sub.add_argument("--limit", type=int, default=60, help="Maximum visible timeline entries")
         if name in {"session", "analyze", "report"}:
+            sub.add_argument("--test-report", type=Path, help="Associate failures from a local JUnit XML or Web E2E JSON")
             sub.add_argument("--related", action="store_true", help="Look up local bugfix and spec references")
         if name in {"analyze", "timeline", "report"}:
             sub.add_argument("--har", type=Path, help="Include explicit browser HAR timings only")
@@ -193,6 +195,8 @@ def execute(args: argparse.Namespace, root: Path) -> dict:
     run = getattr(args, "diagnosis_id", None)
     data = load(run, sid)
     result = summarize(data, args.limit)
+    if getattr(args, "test_report", None):
+        result["test_evidence"] = test_evidence(args.test_report, data["events"])
     if getattr(args, "related", False):
         result["related"] = related(result["observations"])
     if name == "report" and args.save:
