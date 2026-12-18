@@ -21,7 +21,7 @@ const SURFACE_GROUPS = {
   page: ['--color-surface-page', '--color-surface-page-accent', '--color-extension-section-surface'],
   side: ['--color-sidebar-surface', '--color-settings-nav-surface', '--color-surface-chrome', '--color-rsi-canvas-bg'],
   panel: ['--color-surface-content', '--color-surface-panel', '--color-rsi-page-bg'],
-  card: ['--color-surface-card', '--color-surface-elevated'],
+  card: ['--color-surface-card', '--color-surface-card-hover', '--color-surface-elevated'],
 } as const;
 export const SURFACE_BASE_VARIABLES: readonly string[] = Object.values(SURFACE_GROUPS).flat();
 
