@@ -14,6 +14,9 @@ from .config import speech_start_settings
 
 SAMPLE_RATE = 16_000
 FRAME_SAMPLES = 512
+MIN_SPEECH_RMS_LEVEL = 80
+CONTINUATION_PROBABILITY_THRESHOLD = 0.45
+MAX_SILENT_FRAMES = 20
 MAX_UTTERANCE_FRAMES = 937  # Less than 30 seconds, including pre-roll.
 
 
@@ -98,12 +101,15 @@ class UtteranceSegmenter:
             level = float(np.sqrt(np.mean(np.frombuffer(frame, dtype="<i2").astype(np.float32) ** 2)))
             if self.frames:
                 self.frames.append(frame)
-                self.silence = 0 if probability >= 0.45 and level >= 80 else self.silence + 1
-                if self.silence >= 20 or len(self.frames) >= MAX_UTTERANCE_FRAMES:
+                has_speech = (
+                    probability >= CONTINUATION_PROBABILITY_THRESHOLD and level >= MIN_SPEECH_RMS_LEVEL
+                )
+                self.silence = 0 if has_speech else self.silence + 1
+                if self.silence >= MAX_SILENT_FRAMES or len(self.frames) >= MAX_UTTERANCE_FRAMES:
                     utterances.append(self.finish())
             else:
                 self.pre_roll.append(frame)
-                speech = probability >= self.start_threshold and level >= 80
+                speech = probability >= self.start_threshold and level >= MIN_SPEECH_RMS_LEVEL
                 self.evidence.append(speech)
                 if speech and sum(self.evidence) >= self.start_frames:
                     self.frames = list(self.pre_roll)
