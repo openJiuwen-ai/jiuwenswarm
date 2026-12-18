@@ -2,7 +2,7 @@ import { createContext, useContext } from 'react';
 import type { WebUINormalizedTarget } from '../contracts/normalized.ts';
 
 export interface WebUIPageTarget extends WebUINormalizedTarget {
-  slotId: 'application.menu.main' | 'task.function.main';
+  slotId: 'application.menu.main' | 'task.function.main' | 'task.mode.main';
 }
 
 export interface WebUISlotContextValue {

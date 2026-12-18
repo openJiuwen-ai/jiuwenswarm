@@ -33,6 +33,7 @@ for (const [name, value] of Object.entries({
   navigator: dom.window.navigator,
   Node: dom.window.Node,
   HTMLElement: dom.window.HTMLElement,
+  SVGElement: dom.window.SVGElement,
   Element: dom.window.Element,
   CustomEvent: dom.window.CustomEvent,
   MutationObserver: dom.window.MutationObserver,
@@ -104,7 +105,7 @@ try {
 const [
   { InputArea },
   { ConversationSidebar },
-  { WebUIProvider, WebUISlotProvider, createComponentRendererRegistry },
+  { WebUIProvider, WebUISlotProvider, WebUIPageHost, createComponentRendererRegistry },
   { componentCatalog },
   { createWebUIRuntime },
   { createMockTransport },
@@ -280,37 +281,54 @@ test('InputArea mounts session-scoped conversation.input.model.before left of mo
   }
 });
 
-test('ConversationSidebar preloads task.mode.menu, renders items below built-in modes, and closes menu on click', async () => {
+test('ConversationSidebar renders ModeItem with native mode-menu DOM, links header/selection, and opens task.mode.main', async () => {
   const previousWorkspace = useWorkspaceStore.getState();
   window.__JIUWENSWARM_EDITION__ = 'personal';
   useWorkspaceStore.setState({ workMode: 'work', projects: [], pinnedSessions: [], loadProjects: async () => true });
 
   try {
     await withWebUI(async ({ transport, runtime, registry, root }) => {
-      await act(async () => {
-        root.render(
-          createElement(
-            I18nextProvider,
-            { i18n },
+      let activePage = null;
+      let newCalls = 0;
+
+      const renderHost = async () => {
+        await act(async () => {
+          root.render(
             createElement(
-              WebUIProvider,
-              { runtime, registry },
+              I18nextProvider,
+              { i18n },
               createElement(
-                WebUISlotProvider,
-                { sessionId: null },
-                createElement(ConversationSidebar, {
-                  activeSessionId: null,
-                  onNew: noop,
-                  onSelect: noop,
-                  onOpenCron: noop,
-                  isCronActive: false,
-                  peek: false,
-                }),
+                WebUIProvider,
+                { runtime, registry },
+                createElement(
+                  WebUISlotProvider,
+                  {
+                    sessionId: null,
+                    activePage,
+                    onOpenPage: (target) => {
+                      activePage = target;
+                    },
+                  },
+                  createElement(ConversationSidebar, {
+                    activeSessionId: null,
+                    onNew: () => {
+                      newCalls += 1;
+                      activePage = null;
+                    },
+                    onSelect: noop,
+                    onOpenCron: noop,
+                    isCronActive: false,
+                    peek: false,
+                  }),
+                  activePage ? createElement(WebUIPageHost, { target: activePage }) : null,
+                ),
               ),
             ),
-          ),
-        );
-      });
+          );
+        });
+      };
+
+      await renderHost();
 
       // Menu is closed initially, yet task.mode.menu has already registered and sent ui.ready.
       assert.equal(document.querySelector('[data-testid="multi-session-work-mode-menu"]'), null);
@@ -327,21 +345,25 @@ test('ConversationSidebar preloads task.mode.menu, renders items below built-in 
             scope: 'application',
             slot_id: 'task.mode.menu',
             package_id: 'pkg.dataswarm',
-            instance_key: 'main',
+            instance_key: 'data-analysis',
           },
           schema_version: 1,
           revision: 1,
           mode: 'replace',
           root: {
-            component: 'Button',
-            props: { value: '数据分析' },
+            component: 'ModeItem',
+            props: {
+              title: { zh: '数据分析', en: 'Data Analysis' },
+              description: { zh: '连接数据源并进行智能分析', en: 'Connect data sources for analysis' },
+              icon: 'database',
+            },
             events: { 'ui.click': { id: 'mode.dataswarm' } },
           },
         });
       });
 
-      // Open dropdown menu -> plugin item renders immediately below Design mode button,
-      // and opening the dropdown does not send a duplicate ui.ready.
+      // Open dropdown menu -> plugin ModeItem renders directly as a sibling menuitemradio button
+      // with icon + strong title + small description, no divider wrapper and no native title tooltip.
       const trigger = document.querySelector('[data-testid="multi-session-work-mode-trigger"]');
       assert.ok(trigger);
       await act(async () => trigger.click());
@@ -354,29 +376,102 @@ test('ConversationSidebar preloads task.mode.menu, renders items below built-in 
       const menu = document.querySelector('[data-testid="multi-session-work-mode-menu"]');
       assert.ok(menu, 'mode menu should open');
       const designBtn = menu.querySelector('[data-testid="multi-session-work-mode-menu-design"]');
-      const pluginHost = menu.querySelector('[data-testid="webui-host"][data-variant="task.mode.menu"]');
-      assert.ok(designBtn && pluginHost, 'task.mode.menu host must render inside work mode menu');
+      const pluginBtn = menu.querySelector('[data-testid="multi-session-work-mode-menu-plugin"]');
+      assert.ok(designBtn && pluginBtn, 'plugin ModeItem must render inside work mode menu');
+      assert.equal(pluginBtn.parentElement, menu, 'plugin ModeItem must be a direct child of mode menu (no divider wrapper)');
+      assert.equal(pluginBtn.getAttribute('role'), 'menuitemradio');
+      assert.equal(pluginBtn.getAttribute('aria-checked'), 'false');
+      assert.equal(pluginBtn.getAttribute('title'), null, 'native title attribute must not be set on mode item');
+      assert.equal(pluginBtn.querySelector('strong')?.textContent, '数据分析');
+      assert.equal(pluginBtn.querySelector('small')?.textContent, '连接数据源并进行智能分析');
+      assert.ok(pluginBtn.querySelector('svg'), 'plugin ModeItem should render icon svg');
       assert.ok(
-        Boolean(designBtn.compareDocumentPosition(pluginHost) & Node.DOCUMENT_POSITION_FOLLOWING),
-        'task.mode.menu must appear below the design mode button',
+        Boolean(designBtn.compareDocumentPosition(pluginBtn) & Node.DOCUMENT_POSITION_FOLLOWING),
+        'plugin ModeItem must appear below the design mode button',
       );
-      assert.match(pluginHost.textContent, /数据分析/);
 
-      // Clicking the plugin button dispatches ui.click AND closes the dropdown menu.
-      const pluginBtn = pluginHost.querySelector('button');
-      assert.ok(pluginBtn);
+      // No divider border CSS rule between built-in modes and plugin modes.
+      const sidebarCss = readFileSync(
+        new URL('../src/multi-session/sidebar/ConversationSidebar.css', import.meta.url),
+        'utf8',
+      );
+      assert.doesNotMatch(
+        sidebarCss,
+        /\.conversation-sidebar__mode-menu-plugins/,
+        'mode menu should not have a divider wrapper class between built-in and plugin modes',
+      );
+
+      // Clicking the plugin ModeItem dispatches ui.click, closes dropdown, and requests task.mode.main.
       await act(async () => pluginBtn.click());
+      await renderHost();
 
       const clickEvent = transport.dispatches.find(
         (d) => d.event === 'ui.click' && d.target.slotId === 'task.mode.menu',
       );
-      assert.ok(clickEvent, 'clicking plugin button must dispatch ui.click');
+      assert.ok(clickEvent, 'clicking plugin ModeItem must dispatch ui.click');
       assert.equal(clickEvent.payload.action_id, 'mode.dataswarm');
       assert.equal(
         document.querySelector('[data-testid="multi-session-work-mode-menu"]'),
         null,
-        'clicking plugin button must close the work mode dropdown',
+        'clicking plugin ModeItem must close the work mode dropdown',
       );
+      assert.deepEqual(activePage, {
+        scope: 'application',
+        sessionId: '',
+        slotId: 'task.mode.main',
+        packageId: 'pkg.dataswarm',
+        instanceKey: 'data-analysis',
+      });
+
+      // Top trigger label now displays the active plugin mode title.
+      const label = document.querySelector('[data-testid="multi-session-work-mode-label"]');
+      assert.equal(label?.textContent, '数据分析');
+
+      // task.mode.main receives ui.ready with matching package/instance identity and renders its page.
+      const pageReady = transport.dispatches.find(
+        (d) => d.event === 'ui.ready' && d.target.slotId === 'task.mode.main',
+      );
+      assert.ok(pageReady, 'opening plugin mode must send ui.ready for task.mode.main');
+      assert.deepEqual(pageReady.target, {
+        scope: 'application',
+        sessionId: '',
+        slotId: 'task.mode.main',
+        packageId: 'pkg.dataswarm',
+        instanceKey: 'data-analysis',
+      });
+
+      await act(async () => {
+        transport.injectRenderFrame({
+          target: {
+            scope: 'application',
+            slot_id: 'task.mode.main',
+            package_id: 'pkg.dataswarm',
+            instance_key: 'data-analysis',
+          },
+          schema_version: 1,
+          revision: 1,
+          mode: 'replace',
+          root: {
+            component: 'Box',
+            children: [{ component: 'Text', props: { value: '数据分析工作台' } }],
+          },
+        });
+      });
+      assert.match(document.body.textContent, /数据分析工作台/);
+
+      // Reopen menu: plugin item is checked, built-in "work" item is unchecked (radio mutual exclusion).
+      await act(async () => trigger.click());
+      const workBtn = document.querySelector('[data-testid="multi-session-work-mode-menu-work"]');
+      const activePluginBtn = document.querySelector('[data-testid="multi-session-work-mode-menu-plugin"]');
+      assert.equal(workBtn?.getAttribute('aria-checked'), 'false');
+      assert.equal(activePluginBtn?.getAttribute('aria-checked'), 'true');
+      assert.ok(activePluginBtn?.classList.contains('is-active'));
+
+      // Switching back to the already-selected workMode ('work') still exits the plugin mode page.
+      await act(async () => workBtn.click());
+      await renderHost();
+      assert.equal(newCalls, 1, 'selecting current built-in mode while in plugin mode must return to chat');
+      assert.equal(document.querySelector('[data-testid="multi-session-work-mode-label"]')?.textContent, '工作');
     });
   } finally {
     useWorkspaceStore.setState(previousWorkspace, true);

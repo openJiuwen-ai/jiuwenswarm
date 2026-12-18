@@ -12,7 +12,9 @@ import { isRecord, jsonByteLength, readNonEmptyString, utf8ByteLength } from './
 import { validateFormStructure } from './formStructure.ts';
 
 /** 只能作为整棵渲染树根、不能嵌套的组件。 */
-export const ROOT_ONLY_COMPONENTS: readonly string[] = ['Panel', 'Iframe', 'MediaSurface', 'ApplicationSurface'];
+export const ROOT_ONLY_COMPONENTS: readonly string[] = [
+  'Panel', 'Iframe', 'MediaSurface', 'ApplicationSurface', 'ModeItem',
+];
 
 /** Explain why a normalized tree cannot be rendered at this slot. */
 export function slotRootError(slot: WebUISlotRule | undefined, component: string): string | undefined {

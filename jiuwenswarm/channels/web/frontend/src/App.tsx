@@ -857,7 +857,8 @@ function AppContent({
   const isRsiNarrowViewport = useMediaQuery('(max-width: 1250px)');
   const rsiHasExperiments = useRsiStore((s) => s.list.length > 0);
   const rsiListKnownEmpty = useRsiStore((s) => s.listLoadedOnce && s.list.length === 0);
-  const webUITaskPageVisible = activeNav === 'webui' && webUIPage?.slotId === 'task.function.main';
+  const webUITaskPageVisible = activeNav === 'webui'
+    && (webUIPage?.slotId === 'task.function.main' || webUIPage?.slotId === 'task.mode.main');
 
   const [modelSetupGuideStep, setModelSetupGuideStep] = useState<ModelSetupGuideStep | null>(null);
   // peek 内点击“新建实验”时递增：跳转实验页后自动打开创建对话框；handleNavigate 统一归零防重挂载误触发
@@ -6541,8 +6542,8 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
             <ApplicationPluginOutlet contribution={activeApplicationPlugin} />
           </div>
         )}
-        {/* 任务功能区的右侧页面：会话列表保留在左，插件页面进入工作区；菜单主页面仍为独立整页 */}
-        {webUIPageSection && webUIPage?.slotId === 'task.function.main' ? (
+        {/* 任务功能区与自定义模式的右侧页面：会话列表保留在左，插件页面进入工作区；菜单主页面仍为独立整页 */}
+        {webUIPageSection && (webUIPage?.slotId === 'task.function.main' || webUIPage?.slotId === 'task.mode.main') ? (
           <div
             className="chat-layout flex-1 flex min-h-0 overflow-hidden"
             style={{ display: activeNav === 'webui' ? undefined : 'none' }}
@@ -6550,7 +6551,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
           >
             {activeNav === 'webui' && (
               <ConversationSidebar
-                activeSessionId={sessionId === NEW_CONVERSATION_ID ? null : sessionId}
+                activeSessionId={null}
                 onNew={(options) => requestSessionNavigation('new', options)}
                 onSelect={requestSessionNavigation}
                 onSelectDesignSession={handleSelectDesignSession}

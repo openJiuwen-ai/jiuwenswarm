@@ -3890,15 +3890,19 @@ test('conversation.input.model.before keeps three session contributions', async 
   } finally { await app.close(); }
 });
 
-test('task.mode.menu renders application contributions without a session', async () => {
+test('task.mode.menu accepts only ModeItem roots without a session', async () => {
   const scope = { scope: 'application', slot_id: 'task.mode.menu', package_id: 'pkg.one', instance_key: 'main' };
-  const app = await setup({ component: 'Text', props: { value: 'ModeOne' } }, scope);
+  const app = await setup({ component: 'ModeItem', props: { title: 'ModeOne', description: 'First mode', icon: 'database' } }, scope);
   try {
-    await act(async () => app.transport.injectRenderFrame(frame({ component: 'Text', props: { value: 'ModeTwo' } }, 1,
-      { ...scope, package_id: 'pkg.two' })));
-    assert.match(app.container.textContent, /ModeOne/);
-    assert.match(app.container.textContent, /ModeTwo/);
-    assert.equal(app.container.querySelectorAll('[data-testid="webui-host-instance"]').length, 2);
+    await act(async () => app.transport.injectRenderFrame(frame(
+      { component: 'ModeItem', props: { title: 'ModeTwo' } }, 1,
+      { ...scope, package_id: 'pkg.two' },
+    )));
+    await act(async () => app.transport.injectRenderFrame(frame(
+      { component: 'Button', props: { value: 'RejectedButton' } }, 1,
+      { ...scope, package_id: 'pkg.rejected' },
+    )));
+    assert.equal(app.runtime.getScopeSnapshot('', 'task.mode.menu').instanceKeys.length, 2);
     assert.equal(app.transport.dispatches[0].target.scope, 'application');
     assert.equal(app.transport.dispatches[0].target.sessionId, '');
   } finally { await app.close(); }

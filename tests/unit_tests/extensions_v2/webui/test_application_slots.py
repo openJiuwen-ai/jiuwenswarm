@@ -153,6 +153,7 @@ def test_session_slot_still_requires_a_chat_id(slot_id: str) -> None:
         "task.function",
         "task.function.main",
         "task.mode.menu",
+        "task.mode.main",
     ],
 )
 def test_navigation_slots_require_a_connection_instead_of_a_chat(slot_id: str) -> None:
@@ -408,3 +409,44 @@ async def test_gateway_forwards_the_socket_id(monkeypatch) -> None:
     await channel.handler(socket, "req-1", {"event": "ui.ready", "target": {}}, None)
     assert captured["metadata"] == {"ws_id": "sock-1"}
     assert captured["session_id"] is None
+
+
+def test_task_mode_menu_and_main_root_validation() -> None:
+    from jiuwenswarm.extensions_v2.webui.schema import validate_request
+
+    menu_target = RenderTarget("", "task.mode.menu", "pkg.dataswarm", "data-mode", connection_id="sock-1")
+    main_target = RenderTarget("", "task.mode.main", "pkg.dataswarm", "data-mode", connection_id="sock-1")
+    other_target = RenderTarget("", "task.function", "pkg.dataswarm", "data-mode", connection_id="sock-1")
+
+    ok_item = RenderNode(
+        "ModeItem",
+        {
+            "title": {"zh": "数据分析", "en": "Data Analysis"},
+            "description": {"zh": "连接数据源并分析", "en": "Connect and analyze data"},
+            "icon": "database",
+        },
+        events={"ui.click": {"id": "mode.select"}},
+    )
+    assert validate_request(UiRenderInput(target=menu_target, root=ok_item)).ok is True
+    assert validate_request(
+        UiRenderInput(target=menu_target, root=RenderNode("Button", {"value": "数据分析"}))
+    ).ok is False
+    assert validate_request(UiRenderInput(target=other_target, root=ok_item)).ok is False
+    assert validate_request(
+        UiRenderInput(target=menu_target, root=RenderNode("ModeItem", {"title": "   "}))
+    ).ok is False
+    assert validate_request(
+        UiRenderInput(target=menu_target, root=RenderNode("ModeItem", {"title": "OK", "description": ""}))
+    ).ok is False
+    assert validate_request(
+        UiRenderInput(
+            target=main_target,
+            root=RenderNode("Box", {}, children=(RenderNode("Text", {"value": "Workbench"}),)),
+        )
+    ).ok is True
+    assert validate_request(
+        UiRenderInput(
+            target=main_target,
+            root=RenderNode("Iframe", {"title": "Workbench", "src": "/workbench"}),
+        )
+    ).ok is True

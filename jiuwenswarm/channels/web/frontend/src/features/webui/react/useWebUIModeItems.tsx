@@ -1,0 +1,169 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useTranslation } from 'react-i18next';
+import type { LocalizedText } from '../catalog/components/localizedText.ts';
+import { preferenceVersion, readInstanceVisibility, subscribePreferences } from '../client/preferences.ts';
+import type { WebUINormalizedTarget } from '../contracts/normalized.ts';
+import { resolveLocalizedText } from '../renderer/useLocalizedText.ts';
+import type { WebUIMountHandle } from '../runtime/types.ts';
+import { useOptionalWebUIAppContext } from './WebUIProvider.tsx';
+import type { ExtensionContext } from '../../webuiExtensionsV2/extensionSdkTypes';
+import { WebUIExtensionSlot, useWebUIExtensionContext } from '../../webuiExtensionsV2/WebUIExtensionRoot';
+
+export const TASK_MODE_MENU_SLOT = 'task.mode.menu';
+export const TASK_MODE_MAIN_SLOT = 'task.mode.main';
+
+export interface WebUIModeMenuItem {
+  /** Opaque instance key in the runtime instance table. */
+  key: string;
+  target: WebUINormalizedTarget;
+  title: string;
+  description?: string;
+  icon?: string;
+  disabled: boolean;
+  /** Whether the ModeItem root declared an upstream ui.click action. */
+  hasClickEvent: boolean;
+  revision: number;
+  localFrameId: number;
+}
+
+const noopSubscribe = (): (() => void) => () => undefined;
+const emptySnapshot = () => '';
+const noItems: readonly WebUIModeMenuItem[] = Object.freeze([]);
+
+/**
+ * Mounts the application-scoped `task.mode.menu` slot and exposes structured `ModeItem`
+ * declarations for the host mode switcher to render with native menu DOM and styles.
+ */
+export function useWebUIModeItems({
+  enabled = true,
+  workMode,
+}: {
+  enabled?: boolean;
+  workMode?: ExtensionContext['workMode'];
+} = {}) {
+  const context = useOptionalWebUIAppContext();
+  const runtime = context?.runtime;
+  const extensions = useWebUIExtensionContext()?.registry;
+  const { i18n } = useTranslation();
+  const language = i18n.resolvedLanguage ?? i18n.language ?? 'zh';
+  const [handle, setHandle] = useState<WebUIMountHandle | null>(null);
+  const preferences = useSyncExternalStore(subscribePreferences, preferenceVersion, preferenceVersion);
+
+  const store = useMemo(() => {
+    if (!runtime || !enabled) return null;
+    return {
+      subscribe(listener: () => void) {
+        let unsubscribeInstances: (() => void)[] = [];
+        const subscribeInstances = () => {
+          unsubscribeInstances.forEach((unsubscribe) => unsubscribe());
+          unsubscribeInstances = runtime.getScopeSnapshot('', TASK_MODE_MENU_SLOT).instanceKeys
+            .map((key) => runtime.subscribeInstance(key, listener));
+        };
+        const unsubscribeScope = runtime.subscribeScope('', TASK_MODE_MENU_SLOT, () => {
+          subscribeInstances();
+          listener();
+        });
+        subscribeInstances();
+        return () => {
+          unsubscribeScope();
+          unsubscribeInstances.forEach((unsubscribe) => unsubscribe());
+        };
+      },
+      getSnapshot: () => JSON.stringify([
+        runtime.getScopeVersion('', TASK_MODE_MENU_SLOT),
+        ...runtime.getScopeSnapshot('', TASK_MODE_MENU_SLOT).instanceKeys.map((key) => [
+          key,
+          runtime.getInstanceVersion(key),
+        ]),
+      ]),
+    };
+  }, [runtime, enabled]);
+
+  const version = useSyncExternalStore(
+    store?.subscribe ?? noopSubscribe,
+    store?.getSnapshot ?? emptySnapshot,
+    store?.getSnapshot ?? emptySnapshot,
+  );
+
+  const aliveRef = useRef(true);
+  useLayoutEffect(() => {
+    aliveRef.current = true;
+    if (!runtime || !enabled) {
+      setHandle(null);
+      return () => {
+        aliveRef.current = false;
+      };
+    }
+    const owner = runtime.mountSlot('', TASK_MODE_MENU_SLOT, { scope: 'application' });
+    setHandle(owner);
+    void owner.notifyReady();
+    return () => {
+      aliveRef.current = false;
+      owner.release();
+    };
+  }, [runtime, enabled]);
+
+  const items = useMemo<readonly WebUIModeMenuItem[]>(() => {
+    if (!runtime || !enabled || !handle) return noItems;
+    const scope = runtime.getScopeSnapshot('', TASK_MODE_MENU_SLOT);
+    if (!scope.mounted) return noItems;
+    const resolved: WebUIModeMenuItem[] = [];
+    for (const key of scope.instanceKeys) {
+      const instance = runtime.getInstance(key);
+      const frame = instance?.frame;
+      const root = frame?.tree;
+      if (!instance || !frame || !root || root.component !== 'ModeItem') continue;
+      let visible = true;
+      try {
+        visible = readInstanceVisibility(frame);
+      } catch {
+        continue;
+      }
+      if (!visible) continue;
+      const title = resolveLocalizedText(root.props.title as LocalizedText | undefined, language)?.trim();
+      if (!title) continue;
+      const description = resolveLocalizedText(root.props.description as LocalizedText | undefined, language)?.trim() || undefined;
+      const icon = typeof root.props.icon === 'string' ? root.props.icon : undefined;
+      const disabled = root.props.disabled === true || !instance.connected;
+      resolved.push({
+        key,
+        target: instance.target,
+        title,
+        ...(description ? { description } : {}),
+        ...(icon ? { icon } : {}),
+        disabled,
+        hasClickEvent: Object.prototype.hasOwnProperty.call(root.events, 'ui.click'),
+        revision: frame.revision,
+        localFrameId: instance.localFrameId,
+      });
+    }
+    return resolved;
+  }, [runtime, enabled, handle, version, language, preferences]);
+
+  // Confirm displayed frames so upstream ui.click dispatches pass binding liveness checks.
+  useEffect(() => {
+    if (!runtime || !enabled || items.length === 0) return;
+    for (const item of items) {
+      runtime.reportDisplayed(item.key, item.revision, item.localFrameId);
+    }
+  }, [runtime, enabled, items]);
+
+  const activateItem = useCallback((item: WebUIModeMenuItem) => {
+    if (!runtime || !handle || item.disabled || !item.hasClickEvent) return;
+    const instance = runtime.getInstance(item.key);
+    const frame = instance?.frame;
+    if (!instance || !frame || frame.tree.component !== 'ModeItem') return;
+    runtime.reportDisplayed(item.key, frame.revision, instance.localFrameId);
+    const isPage = instance.target.source === 'page';
+    const binding = isPage
+      ? runtime.bindPageNode(item.key, instance.localFrameId, frame.tree.key, () => aliveRef.current)
+      : runtime.bindNode(item.key, instance.localFrameId, frame.tree.key, handle.mountLeaseId);
+    void binding.emit('ui.click', {}).finally(() => binding.release());
+  }, [runtime, handle]);
+
+  const localViews = enabled && extensions
+    ? <WebUIExtensionSlot mountOnly slot={TASK_MODE_MENU_SLOT} scope="application" workMode={workMode} />
+    : null;
+
+  return { items, activateItem, localViews };
+}

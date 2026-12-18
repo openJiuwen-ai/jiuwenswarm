@@ -25,6 +25,7 @@ import { formRule, formItemRule } from './components/form.ts';
 import { dropdownRule } from './components/dropdown.ts';
 import { iconRule } from './components/icon.ts';
 import { mediaSurfaceRule } from './components/mediaSurface.ts';
+import { modeItemRule } from './components/modeItem.ts';
 import { fileImportRule } from './components/fileImport.ts';
 import { applicationSurfaceRule } from './components/applicationSurface.ts';
 
@@ -58,6 +59,7 @@ export const componentCatalog = createCatalog({
     dropdownRule,
     iconRule,
     mediaSurfaceRule,
+    modeItemRule,
     fileImportRule,
     applicationSurfaceRule,
   ],

@@ -37,7 +37,15 @@ export { WebUIHost } from './react/WebUIHost.tsx';
 export type { WebUIHostProps } from './react/WebUIHost.tsx';
 export { WebUISlotProvider } from './react/WebUISlotProvider.tsx';
 export { WebUINavigationHost, WebUIPageHost } from './react/WebUINavigation.tsx';
+export { useWebUISlotContext } from './react/WebUISlotContext.ts';
 export type { WebUIPageTarget } from './react/WebUISlotContext.ts';
+export {
+  TASK_MODE_MAIN_SLOT,
+  TASK_MODE_MENU_SLOT,
+  useWebUIModeItems,
+} from './react/useWebUIModeItems.tsx';
+export type { WebUIModeMenuItem } from './react/useWebUIModeItems.tsx';
+export { WEBUI_ICONS } from './icons/registry.generated.ts';
 export { useWebUIPanels } from './react/useWebUIPanels.tsx';
 export type { WebUIPanelEntry, WebUIPanelOpenTarget } from './react/useWebUIPanels.tsx';
 export { useWebUIPluginPanelTabs } from './react/useWebUIPluginPanelTabs.tsx';
