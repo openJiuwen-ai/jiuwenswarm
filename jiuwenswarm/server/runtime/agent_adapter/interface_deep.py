@@ -292,10 +292,14 @@ from jiuwenswarm.server.runtime.agent_adapter.deep.checkpoint_db import (
     _gateway_db_pool_kwargs,
     attach_enterprise_db_client_if_needed,
     build_checkpointer_conf,
+    check_sqlite_checkpoint_integrity,
     create_or_reuse_checkpointer,
     ensure_persistent_checkpointer,
     format_checkpointer_log_target,
+    get_checkpoint_generation,
     get_configured_checkpoint_type,
+    is_sqlite_checkpoint_error,
+    rebuild_local_sqlite_checkpoint,
     reset_shared_checkpoint_for_tests,
     tenant_checkpoint_location,
 )
@@ -13030,6 +13034,63 @@ class JiuWenSwarmDeepAdapter:
         stage_timer.mark("memory_tools")
 
 
+    async def _pre_run_session(self, session_id: str) -> Any:
+        """Create a fresh agent session and restore its checkpoint state."""
+        from openjiuwen.core.session.agent import create_agent_session
+
+        session = create_agent_session(
+            session_id=session_id,
+            card=getattr(self._instance, "card", None),
+        )
+        await session.pre_run(inputs={})
+        return session
+
+    async def _pre_run_session_with_checkpoint_recovery(self, session_id: str) -> Any:
+        generation = get_checkpoint_generation()
+        try:
+            return await self._pre_run_session(session_id)
+        except Exception as exc:
+            if not is_sqlite_checkpoint_error(exc):
+                raise
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] session checkpoint read failed with sqlite error, "
+                "attempting recovery: session_id=%s error=%s",
+                session_id,
+                exc,
+            )
+            return await self._recover_checkpoint_read_failure(session_id, exc, generation)
+
+    async def _recover_checkpoint_read_failure(
+        self,
+        session_id: str,
+        original_exc: Exception,
+        generation: int,
+    ) -> Any:
+        integrity = await check_sqlite_checkpoint_integrity()
+        if integrity is not False:
+            try:
+                return await self._pre_run_session(session_id)
+            except Exception as retry_exc:
+                if not is_sqlite_checkpoint_error(retry_exc):
+                    raise
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] session checkpoint retry still failed: "
+                    "session_id=%s error=%s",
+                    session_id,
+                    retry_exc,
+                )
+        rebuilt = await rebuild_local_sqlite_checkpoint(generation)
+        if rebuilt is None:
+            raise original_exc
+        self._checkpointer = rebuilt
+        self._bind_checkpointer_to_rails()
+        recovered = await self._pre_run_session(session_id)
+        logger.warning(
+            "[JiuWenSwarmDeepAdapter] session checkpoint rebuilt and reset: session_id=%s",
+            session_id,
+        )
+        return recovered
+
     async def start_interaction(self, session_id: str) -> None:
         """Bind a product Session and start this adapter's DeepAgent interaction loop.
 
@@ -13039,13 +13100,7 @@ class JiuWenSwarmDeepAdapter:
         """
         if self._instance is None:
             raise RuntimeError("DeepAgent instance is not initialized")
-        from openjiuwen.core.session.agent import create_agent_session
-
-        session = create_agent_session(
-            session_id=session_id,
-            card=getattr(self._instance, "card", None),
-        )
-        await session.pre_run(inputs={})
+        session = await self._pre_run_session_with_checkpoint_recovery(session_id)
         # Bind env overlay and session id so the DeepAgent supervisor task
         # (created by start() via asyncio.create_task) copies them. One
         # supervisor serves one session, so this value is not updated later.
