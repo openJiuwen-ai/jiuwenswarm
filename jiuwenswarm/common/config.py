@@ -2949,9 +2949,11 @@ def get_available_models(
     # 登录送的模型始终叠加进列表（不再受 enable_free_models / Opencode Zen 开关约束；
     # Zen 已停用，免费模型来源就是登录）。
     try:
-        from jiuwenswarm.common.auth.model_catalog import list_login_model_entries
+        from jiuwenswarm.common.auth.model_catalog import list_login_model_entries_nowait
 
-        login_entries = list_login_model_entries(session_id)
+        # Must not wait for the network: a stalled login service would time out
+        # the whole list, including the user's own configured models.
+        login_entries = list_login_model_entries_nowait(session_id)
     except Exception as exc:  # noqa: BLE001 — 登录模型拿不到不该影响已配置模型
         logger.debug("Skip login-provided models: %s", exc)
         return configured
