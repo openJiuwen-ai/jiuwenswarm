@@ -826,18 +826,22 @@ class CronSchedulerService:
                     task.add_done_callback(self._notify_resumed_tasks.discard)
                 except RuntimeError:  # noqa: BLE001
                     pass
-        # 内存态可能已不在（网关在暂停与答复之间重启过）：DB 侧兜底
-        # 把该会话滞留的 awaiting_approval 行收口（fire-and-forget）。
-        try:
-            settle_task = asyncio.create_task(
-                self._settle_stale_awaiting_runs(
-                    sid, result_summary=summary, file_items=files
+        # 内存态可能已不在（网关在暂停与答复之间重启过）：DB 侧兜底把该会话
+        # 滞留的 awaiting_approval 行收口（fire-and-forget）。
+        # 手上没有终稿时不抢跑：答复流的收口早于续跑真正的 chat.final 到达
+        # （终稿多经 push 通道迟到），此刻收口会把行锁死在「无摘要的完成」，
+        # 迟到的终稿反而修不进去——留给迟到终稿的收口补齐。
+        if summary or files:
+            try:
+                settle_task = asyncio.create_task(
+                    self._settle_stale_awaiting_runs(
+                        sid, result_summary=summary, file_items=files
+                    )
                 )
-            )
-            self._notify_resumed_tasks.add(settle_task)
-            settle_task.add_done_callback(self._notify_resumed_tasks.discard)
-        except RuntimeError:  # noqa: BLE001
-            pass
+                self._notify_resumed_tasks.add(settle_task)
+                settle_task.add_done_callback(self._notify_resumed_tasks.discard)
+            except RuntimeError:  # noqa: BLE001
+                pass
         self.release_permission_hold_for_session(sid)
 
     async def _settle_stale_awaiting_runs(

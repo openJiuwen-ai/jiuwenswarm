@@ -3544,6 +3544,29 @@ class MessageHandler(FileTransferMixin, ABC):
                 exc_info=True,
             )
 
+    async def _settle_awaiting_cron_runs(
+        self,
+        session_id: str,
+        *,
+        result_summary: str | None = None,
+    ) -> None:
+        """迟到终稿修正：DB 侧把该会话滞留待审批的行修正为完成。
+
+        审批续跑的终稿多经 push 通道迟到（答复流收口早于终稿），
+        释放链路手上没终稿时不抢跑收口，由这里带终稿补齐。"""
+        try:
+            from jiuwenswarm.gateway.cron import run_store
+
+            await run_store.settle_awaiting_runs_for_session(
+                session_id, result_summary=result_summary
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "[MessageHandler] settle awaiting cron runs failed session=%s",
+                session_id,
+                exc_info=True,
+            )
+
     async def _settle_cron_permission_hold_after_interrupt_stream(
         self,
         *,
@@ -5543,6 +5566,16 @@ class MessageHandler(FileTransferMixin, ABC):
                         )
                         _late_tasks.add(_late_task)
                         _late_task.add_done_callback(_late_tasks.discard)
+                        # 待审批行的迟到终稿同源：审批续跑的真正终稿多经 push
+                        # 迟到，释放链路收口早于终稿时行还停在待审批，这里带终稿补齐。
+                        _await_task = asyncio.create_task(
+                            self._settle_awaiting_cron_runs(
+                                _late_sid,
+                                result_summary=_extract_final_answer_text(_cf_final) or None,
+                            )
+                        )
+                        _late_tasks.add(_await_task)
+                        _await_task.add_done_callback(_late_tasks.discard)
                     except RuntimeError:  # noqa: BLE001
                         pass
                 published = await self.publish_stream_chunk(
