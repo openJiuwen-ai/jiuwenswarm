@@ -4914,6 +4914,29 @@ async def _resume_team_smart_permission(request: Any, incoming: Any, manager: An
         raise
 
 
+def _has_only_always_on_checks(agents: dict[str, Any]) -> bool:
+    """Require consistent, explicit guard-only policies on both native role templates."""
+    from jiuwenswarm.agents.harness.common.rails.permissions.permission_compose import permission_rail_required
+    from jiuwenswarm.agents.swarm.registry import PERMISSION_INTERRUPT, TEAM_PERMISSION, TEAM_PERMISSION_POLICY
+
+    roles = {"leader", "teammate"}
+    if not roles.issubset(agents):
+        return False
+    for name, member in agents.items():
+        policies = [
+            rail for rail in member.get("rails") or ()
+            if rail.get("type") in (PERMISSION_INTERRUPT, TEAM_PERMISSION, TEAM_PERMISSION_POLICY)
+        ]
+        if not policies and name not in roles:
+            continue
+        if len(policies) != 1 or policies[0]["type"] != PERMISSION_INTERRUPT:
+            return False
+        config = (policies[0].get("params") or {}).get("permissions_config")
+        if not isinstance(config, dict) or config.get("enabled") is not False or not permission_rail_required(config):
+            return False
+    return True
+
+
 def _bound_spec_permission_profile(spec: dict[str, Any]) -> str:
     from jiuwenswarm.agents.swarm.providers.member_rails import TEAM_PERMISSION
 
@@ -4925,6 +4948,9 @@ def _bound_spec_permission_profile(spec: dict[str, Any]) -> str:
         for rail in leader_spec.get("rails") or ()
     ):
         return "automatic"
+    # A mounted tool rail can enforce host guards even with ordinary approvals disabled.
+    if spec.get("enable_permissions") is True and _has_only_always_on_checks(spec.get("agents") or {}):
+        return "full_access"
     return "default"
 
 
