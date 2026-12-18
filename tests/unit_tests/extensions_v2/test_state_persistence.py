@@ -11,10 +11,7 @@ from zipfile import ZipFile
 from openjiuwen.core.events import Event, SessionContext
 
 from jiuwenswarm.extensions_v2 import assembly
-from jiuwenswarm.extensions_v2.event_types.context_usage import (
-    ContextUsageUpdate,
-    register_context_usage_events,
-)
+from jiuwenswarm.extensions_v2.event_types.session_measure import register_session_measure_event
 from jiuwenswarm.extensions_v2.management import ExtensionManager
 from tests.unit_tests.extensions_v2.core_compat import requires_rooted_startup
 from tests.unit_tests.extensions_v2.management.support import make_bus
@@ -35,7 +32,7 @@ class StateProbe:
         self._lock = asyncio.Lock()
 
     def register(self, registrar: ExtensionRegistrar) -> None:
-        registrar.register_event_handler("context.usage.updated", self.on_usage, {})
+        registrar.register_event_handler("session.measure", self.on_usage, {})
 
     async def on_usage(self, event: Event, ops: EventHandlerOps, next_handler: EventNext) -> object:
         async with self._lock:
@@ -82,7 +79,7 @@ def _session_state_path(state_dir: Path, session_id: str) -> Path:
 
 async def _manager(tmp_path: Path):
     bus = make_bus()
-    register_context_usage_events(bus)
+    register_session_measure_event(bus)
     manager = ExtensionManager(
         tmp_path / "installed",
         store_dir=tmp_path / "data",
@@ -95,13 +92,13 @@ async def _manager(tmp_path: Path):
 
 async def _trigger(bus, session_id: str) -> None:
     result = await bus.trigger(
-        Event(
-            "context.usage.updated",
-            ContextUsageUpdate(session_id=session_id, request_id=f"req-{session_id}"),
-        ),
+        Event("session.measure", {
+            "context_tokens": None, "context_window_tokens": None, "usage_percent": None,
+            "turns": 1, "changed": ["turns"],
+        }),
         SessionContext(session_id),
     )
-    assert result.accepted
+    assert result["changed"] == ["turns"]
 
 
 @requires_rooted_startup

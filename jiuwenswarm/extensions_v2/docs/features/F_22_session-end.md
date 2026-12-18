@@ -116,7 +116,7 @@ class SessionEndExample:
         self.cache = {}
 
     def register(self, registrar):
-        registrar.register_event_handler("context.usage.updated", self.on_usage, {}, "user")
+        registrar.register_event_handler("session.measure", self.on_usage, {}, "user")
         registrar.register_event_handler("session.end", self.on_end, {}, "user")
 
     async def on_usage(self, event, ops, next_handler):

@@ -49,7 +49,7 @@ Worker 启动：登记 session.authorize / 校验 / 唯一 CORE
   → Ops 解包 value → 原 USER 使用结果，再 next 原业务事件
 ```
 
-只在方法调用时触发，一次方法一条独立链；不依赖 notify_context_usage，也不在每轮或启动时自动执行。现成示例把方法调用放在 context.usage.updated 的 on_usage 中，因而在该示例的用量通知时申请引用；其它有有效会话的活动受管 Handler 同样可用。Core 缺活动调用校验时，在触发内层事件前返回 None；Core 能力齐全但宿主没有绑定时，仍执行事件链，由 CORE 返回空结果。
+只在方法调用时触发，一次方法一条独立链；不依赖 notify_context_usage，也不在每轮或启动时自动执行。现成示例把方法调用放在 session.measure 的 on_usage 中，因而在该示例的用量通知时申请引用；其它有有效会话的活动受管 Handler 同样可用。Core 缺活动调用校验时，在触发内层事件前返回 None；Core 能力齐全但宿主没有绑定时，仍执行事件链，由 CORE 返回空结果。
 
 自行 trigger 没有可信私有调用帧会被拒绝；这种直接调用可表现为 Core ValidationError。用户在 `session.authorize` Handler 内通过 next 继续当前链，不再调用同名 Ops，以免 AUTHORIZATION_REENTRANT。普通 USER 异常或伪造结果可能被 Core 的 USER 故障隔离跳过，主动拒绝必须返回合法 deny；不能把抛异常当成可靠拒绝。
 
@@ -111,7 +111,7 @@ class Extension:
         self.hide_authorization = False
 
     def register(self, registrar):
-        registrar.register_event_handler("context.usage.updated", self.on_usage, {})
+        registrar.register_event_handler("session.measure", self.on_usage, {})
         registrar.register_event_handler("session.authorize", self.on_authorize, {})
 
     async def on_usage(self, event, ops, next_handler):

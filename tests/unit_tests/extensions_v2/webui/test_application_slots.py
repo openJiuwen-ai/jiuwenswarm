@@ -257,7 +257,6 @@ async def test_capacity_is_per_connection_for_application_slots() -> None:
 
 @pytest.mark.asyncio
 async def test_render_uses_the_caller_connection_and_rejects_a_mismatch(tmp_path: Path) -> None:
-    from jiuwenswarm.extensions_v2.event_types.context_usage import register_context_usage_events
     from jiuwenswarm.extensions_v2.management import ExtensionManager
     from jiuwenswarm.extensions_v2.webui.contributions import WebUICatalogService
     from openjiuwen.core.events import ExtensionEventBus
@@ -285,11 +284,7 @@ async def test_render_uses_the_caller_connection_and_rejects_a_mismatch(tmp_path
         catalog=WebUICatalogService(manager.active_packages),
     )
 
-    def host_event_types(event_bus: ExtensionEventBus) -> None:
-        runtime.register_event_types(event_bus)
-        register_context_usage_events(event_bus)
-
-    await manager.init(bus, host_event_types=host_event_types, host_handlers=runtime.register_handlers)
+    await manager.init(bus, host_event_types=runtime.register_event_types, host_handlers=runtime.register_handlers)
     target = RenderTarget("", "application.test", "pkg", "home", connection_id="other")
     output = await runtime.render(
         UiRenderInput(target=target, root=RenderNode("Text", {"value": "x"})),

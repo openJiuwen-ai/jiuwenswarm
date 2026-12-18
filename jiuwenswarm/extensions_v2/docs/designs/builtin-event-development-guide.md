@@ -389,7 +389,7 @@ def register(bus: ExtensionEventBus) -> None:
 ```python
 # bootstrap.py：本章新增内容的接入示意。
 from openjiuwen.core.events import ExtensionEventBus
-from jiuwenswarm.extensions_v2.event_types.context_usage import register_context_usage_events
+from jiuwenswarm.extensions_v2.event_types.session_measure import register_session_measure_event
 from jiuwenswarm.extensions_v2.event_types import webui as webui_types
 from jiuwenswarm.extensions_v2.event_handlers import webui_handler
 from jiuwenswarm.extensions_v2.handler_ops import ui as ui_ops
@@ -397,7 +397,7 @@ from jiuwenswarm.extensions_v2.webui.runtime import WebUIRuntime
 
 
 def register_event_types(bus: ExtensionEventBus, webui: WebUIRuntime) -> None:
-    register_context_usage_events(bus)  # 保留现有用量事件。
+    register_session_measure_event(bus)  # 保留现有用量事件。
     webui_types.register(bus, webui)    # 新汇总入口保留原有及新增 UI 类型。
     # 采用本入口后，不再额外调用 webui.register_event_types 重复登记同一类型。
 
@@ -721,7 +721,7 @@ def register(bus: ExtensionEventBus) -> None:
 ```python
 # bootstrap.py：本章新增内容的接入示意。
 from openjiuwen.core.events import ExtensionEventBus
-from jiuwenswarm.extensions_v2.event_types.context_usage import register_context_usage_events
+from jiuwenswarm.extensions_v2.event_types.session_measure import register_session_measure_event
 from jiuwenswarm.extensions_v2.event_types import channel_event
 from jiuwenswarm.extensions_v2.event_handlers import channel_handler
 from jiuwenswarm.extensions_v2.handler_ops import channel_ops
@@ -730,7 +730,7 @@ from jiuwenswarm.extensions_v2.webui.runtime import WebUIRuntime
 
 def register_event_types(bus: ExtensionEventBus, webui: WebUIRuntime) -> None:
     webui.register_event_types(bus)      # 保留现有 UI 事件。
-    register_context_usage_events(bus)  # 保留现有用量事件。
+    register_session_measure_event(bus)  # 保留现有用量事件。
     channel_event.register(bus)
 
 
@@ -1028,7 +1028,7 @@ def register(bus: ExtensionEventBus) -> None:
 ```python
 # bootstrap.py：本章新增内容的接入示意。
 from openjiuwen.core.events import ExtensionEventBus
-from jiuwenswarm.extensions_v2.event_types.context_usage import register_context_usage_events
+from jiuwenswarm.extensions_v2.event_types.session_measure import register_session_measure_event
 from jiuwenswarm.extensions_v2.event_types import agent_event
 from jiuwenswarm.extensions_v2.event_handlers import agent_handler
 from jiuwenswarm.extensions_v2.handler_ops import agent_ops
@@ -1037,7 +1037,7 @@ from jiuwenswarm.extensions_v2.webui.runtime import WebUIRuntime
 
 def register_event_types(bus: ExtensionEventBus, webui: WebUIRuntime) -> None:
     webui.register_event_types(bus)      # 保留现有 UI 事件。
-    register_context_usage_events(bus)  # 保留现有用量事件。
+    register_session_measure_event(bus)  # 保留现有用量事件。
     agent_event.register(bus)
 
 

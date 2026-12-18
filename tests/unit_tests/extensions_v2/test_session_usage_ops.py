@@ -15,7 +15,7 @@ from openjiuwen.core.events import Event, SessionContext
 
 from agent_gateway.common.session_message import SESSION_MESSAGE_ORIGIN
 from jiuwenswarm.extensions_v2 import assembly
-from jiuwenswarm.extensions_v2.event_types import context_usage
+from jiuwenswarm.extensions_v2.session_measure.context_usage import notify_context_usage
 from jiuwenswarm.extensions_v2.handler_ops.session_ops import session_turns, session_usage
 from jiuwenswarm.server.runtime.session import lifecycle
 from jiuwenswarm.server.runtime.session import session_history as history
@@ -28,7 +28,7 @@ USER_CODE = '''
 class Reader:
     def register(self, registrar):
         registrar.register_event_handler("test.statistics", self.handle, {})
-        registrar.register_event_handler("context.usage.updated", self.handle, {})
+        registrar.register_event_handler("session.measure", self.handle, {})
 
     async def handle(self, event, ops, next_handler):
         usage = await ops.session.usage(breakdown="summary")
@@ -405,8 +405,8 @@ async def test_notify_binds_current_facts_before_summary_is_durable(host, sessio
 
     monkeypatch.setattr(host.bus, "trigger", record)
     raw = _window(request="r2")
-    task = context_usage.notify_context_usage(
-        context_usage.ContextUsageUpdate("s1", "r2", input_tokens=20, total_tokens=20),
+    task = notify_context_usage(
+        "s1", "r2", usage={"input_tokens": 20, "total_tokens": 20},
         context_usage=raw,
     )
     raw["context_window"]["input_tokens"] = 999
@@ -416,10 +416,10 @@ async def test_notify_binds_current_facts_before_summary_is_durable(host, sessio
     assert result["bound_usage"]["turn"]["total_tokens"] == 20
     assert result["bound_usage"]["turn"]["request_id"] == "r2"
     assert result["bound_usage"]["context"]["context_window"]["input_tokens"] == 120
-    assert result["receipt"].accepted
+    assert result["receipt"]["changed"] == ("context", "turns")
 
 
-async def _notify_query(host, monkeypatch, update, window):
+async def _notify_query(host, monkeypatch, usage, window):
     seen = []
     original = host.bus.trigger
 
@@ -429,7 +429,7 @@ async def _notify_query(host, monkeypatch, update, window):
         return result
 
     monkeypatch.setattr(host.bus, "trigger", record)
-    await context_usage.notify_context_usage(update, context_usage=window)
+    await notify_context_usage("s1", "current-request", usage=usage, context_usage=window)
     return seen[-1]
 
 
@@ -444,13 +444,12 @@ async def test_invalid_window_keeps_current_turn_instead_of_reading_old_history(
         window["context_window"]["input_tokens"] = -1
     else:
         window["parts"]["messages"]["category"] = "unsupported-category"
-    result = await _notify_query(host, monkeypatch,
-        context_usage.ContextUsageUpdate("s1", "current-request", input_tokens=20, total_tokens=20), window)
+    result = await _notify_query(host, monkeypatch, {"input_tokens": 20, "total_tokens": 20}, window)
     assert result["bound_usage"]["source"] == "host"
     assert result["bound_usage"]["context"] is None
     assert result["bound_usage"]["turn"]["request_id"] == "current-request"
     assert result["bound_usage"]["turn"]["total_tokens"] == 20
-    assert result["receipt"].accepted
+    assert result["receipt"]["changed"] == ("turns",)
 
 
 @pytest.mark.asyncio
@@ -458,23 +457,22 @@ async def test_invalid_window_keeps_current_turn_instead_of_reading_old_history(
 async def test_invalid_turn_keeps_valid_context_snapshot(host, sessions, monkeypatch, invalid_input):
     _save(sessions, "s1", [_summary("old-request", 900)])
     result = await _notify_query(host, monkeypatch,
-        context_usage.ContextUsageUpdate("s1", "current-request", input_tokens=invalid_input, total_tokens=20),
+        {"input_tokens": invalid_input, "total_tokens": 20},
         _window(request="current-window"))
     assert result["bound_usage"]["source"] == "host" and result["bound_usage"]["turn"] is None
     assert result["bound_usage"]["context"]["request_id"] == "current-window"
-    assert result["receipt"].accepted
+    assert result["receipt"]["changed"] == ("context", "turns")
 
 
 @pytest.mark.asyncio
-async def test_invalid_host_components_do_not_fall_back_to_a_previous_turn(host, sessions, monkeypatch):
+async def test_invalid_host_components_do_not_publish_a_previous_turn(host, sessions, monkeypatch):
     _save(sessions, "s1", [_summary("old-request", 900)])
     window = _window()
     window.pop("request_id")
-    result = await _notify_query(host, monkeypatch,
-        context_usage.ContextUsageUpdate("s1", "current-request", input_tokens=-1, total_tokens=-1), window)
-    assert result["bound_usage"] is None
-    assert result["usage"] == result["compact"] == {"context": {}, "rateLimits": []}
-    assert result["receipt"].accepted
+    monkeypatch.setattr(host.measurement, "publish", lambda context: pytest.fail("invalid snapshot published"))
+    assert notify_context_usage(
+        "s1", "current-request", usage={"input_tokens": -1, "total_tokens": -1}, context_usage=window,
+    ) is None
 
 
 @pytest.mark.asyncio
@@ -483,9 +481,9 @@ async def test_cache_presence_matches_current_notification_and_committed_summary
     host, sessions, monkeypatch, input_tokens, cache_tokens, expected,
 ):
     _save(sessions, "s1", [_summary("old-request", 900)])
-    update = context_usage.ContextUsageUpdate("s1", "current-request", input_tokens=input_tokens,
-        output_tokens=20, total_tokens=input_tokens + 20, cache_tokens=cache_tokens)
-    result = await _notify_query(host, monkeypatch, update, _window(request="current-window"))
+    usage = {"input_tokens": input_tokens, "output_tokens": 20, "total_tokens": input_tokens + 20,
+             "cache_tokens": cache_tokens}
+    result = await _notify_query(host, monkeypatch, usage, _window(request="current-window"))
     assert result["bound_usage"]["turn"]["cache_tokens"] == expected
     summary = {"input_tokens": input_tokens, "output_tokens": 20, "total_tokens": input_tokens + 20}
     if input_tokens > 0:

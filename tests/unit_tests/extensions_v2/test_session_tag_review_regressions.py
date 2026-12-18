@@ -10,12 +10,15 @@ import pytest
 from openjiuwen.core.events import Event
 
 from jiuwenswarm.extensions_v2 import assembly
-from jiuwenswarm.extensions_v2.event_types import context_usage
+from jiuwenswarm.extensions_v2.event_types.session_measure import SESSION_MEASURE_EVENT
+from jiuwenswarm.extensions_v2.session_measure.context_usage import notify_context_usage
+from jiuwenswarm.extensions_v2.session_measure.service import SessionMeasurementService
 from jiuwenswarm.runtime.service import AgentRuntime
 from jiuwenswarm.runtime.session import RuntimeSessionCoordinator
 from jiuwenswarm.server.runtime.session import history_context
 from .management.support import write_package
 from .test_session_tags import host, storage, _command, _example
+from .test_session_usage_ops import _window, sessions
 
 
 async def test_tag_changes_preserve_non_tag_metadata(host):
@@ -87,8 +90,8 @@ def create_extension():
 
 def _usage_bus(monkeypatch):
     bus = SimpleNamespace(trigger=AsyncMock())
-    monkeypatch.setattr(assembly, "get_extension_bus", lambda: bus)
-    monkeypatch.setattr(context_usage, "build_usage_snapshot", lambda *args, **kwargs: None)
+    service = SessionMeasurementService(bus, invocation_guard=lambda ops: True)
+    monkeypatch.setattr(assembly, "get_measurement_service", lambda: service)
     return bus
 
 
@@ -96,15 +99,17 @@ def _usage_bus(monkeypatch):
     None,
     MappingProxyType({"channel_id": "web", "user_id": "alice", "private": "not public"}),
 ])
-async def test_usage_identity_accepts_missing_or_readonly_metadata(monkeypatch, metadata):
+async def test_usage_identity_accepts_missing_or_readonly_metadata(monkeypatch, metadata, sessions):
     bus = _usage_bus(monkeypatch)
     monkeypatch.setattr(history_context, "bound_history_context", lambda session_id: SimpleNamespace(metadata=metadata))
-    task = context_usage.notify_context_usage(context_usage.ContextUsageUpdate("session-a", "round-a"))
+    task = notify_context_usage(
+        "session-a", "round-a", usage={"total_tokens": 1}, context_usage=_window("session-a"),
+    )
     assert task is not None
     await task
     bus.trigger.assert_awaited_once()
     event, context = bus.trigger.await_args.args
-    assert event.event_type == context_usage.CONTEXT_USAGE_EVENT
+    assert event.event_type == SESSION_MEASURE_EVENT
     assert context.session_id == "session-a"
     identities = {key: value for key, value in context.metadata.items() if key in ("channel_id", "user_id")}
     assert identities == ({} if metadata is None else {"channel_id": "web", "user_id": "alice"})
@@ -133,7 +138,9 @@ async def test_usage_identity_capture_failure_cannot_escape_or_dispatch_anonymou
         return SimpleNamespace(metadata=metadata)
 
     monkeypatch.setattr(history_context, "bound_history_context", lookup)
-    task = context_usage.notify_context_usage(context_usage.ContextUsageUpdate("session-a", "round-a"))
+    task = notify_context_usage(
+        "session-a", "round-a", usage={"total_tokens": 1}, context_usage=_window("session-a"),
+    )
     if task is not None:
         await task
     assert task is None

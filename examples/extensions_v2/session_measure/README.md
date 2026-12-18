@@ -11,22 +11,31 @@
   "usage": {"context": {"tokens": 120, "window": 1000, "percent": 12}, "rateLimits": []},
   "turns": 2,
   "notifications": [
-    {"context": {"tokens": 120, "window": 1000, "percent": 12}, "turns": 2,
-     "changed": ["context", "turns"]}
+    {"context_tokens": 120, "context_window_tokens": 1000, "usage_percent": 12,
+     "turns": 2, "changed": ["context", "turns"]}
   ]
 }
 ```
 
-数值来自实际会话，上例仅说明格式。若原生通知已先到或再次检查没有变化，receipt.changed 为 []，不会新增通知。未知会话/无读数也可返回空 changed，不表示用量为0。示例命令的 `usage` 来自独立查询，`notifications` 才是收到的事件内容。
+数值来自实际会话，上例仅说明格式。若原生通知已先到或再次检查没有变化，receipt.changed 为 []，不会新增通知。未知会话/无读数也可返回空 changed，不表示用量为0。`usage` 来自独立查询，`notifications` 中每一项才是插件收到的事件输入。
 
 自动入口是原生可接受用量快照发布；显式入口是插件 Handler 中 `await ops.session.measure()`。`await ops.session.usage()` 和 `turns()` 只查询，不触发通知。通知 Handler 可用 `await next_handler(event)` 继续派发，需要详细数据时直接查询 usage，无需再次调用 measure。
 
 示例只缓存最近 64 条通知，按租户、会话目录和会话 ID 筛选，插件重载时清空。自动通知和命令共用比较记录，即使自动入口缺少渠道或用户信息，重复检查相同读数也不会再发通知。日志可搜索 `session.measure session=`。测试入口：`tests/unit_tests/extensions_v2/test_session_measure.py`，包含真实安装ZIP和EventBus往返，使用受控历史，不依赖模型或前端。
 
+## 从旧订阅迁移
 
-## 如何选择订阅
+已移除 `context.usage.updated`。旧插件需要修改注册名称和 Handler 取值方式，更新插件包后重新加载。用 `ops.session_context.session_id` 识别会话，用 `event.event_input["changed"]` 判断变化。当 `changed` 含 `"context"` 时，直接读取顶层的 `context_tokens`、`context_window_tokens` 和 `usage_percent`，分别表示窗口已用量、容量和占用百分数。未知值为 null。已提交轮数见 `event.event_input.get("turns")`。原生通知还带有本次请求明细。字段名保持不变，读取方式从属性访问改为字典取值。
 
-- 查看每次请求的 Token 和缓存消耗，继续订阅 `context.usage.updated`，按 `event.event_input.request_id` 识别请求。原有插件无需迁移。
-- 只在窗口占用或已提交轮数变化时刷新，订阅 `session.measure`。通过 `event.event_input["changed"]` 判断变化项，使用 `event.event_input["context"].get("percent")` 获取占用百分比。
+例如，执行一次对话后再发送 `/session_measure`，在 `notifications` 中找到带 `request_id` 的通知。下面只展示其中从旧事件沿用的十个字段。
 
-例如，首次读数为 120/1000、1 轮。下一个请求只改变请求 ID 和输入 Token 时，逐请求插件会收到两次通知，测量插件只收到首次通知。随后窗口变为 240/1000 且轮数仍为 1 时，测量插件收到 `["context"]`。两个事件独立调度。
+```json
+{
+  "session_id": "A", "request_id": "r1", "model": "main",
+  "input_tokens": 320, "output_tokens": 40, "total_tokens": 360,
+  "cache_tokens": 80, "cache_hit_rate": "25.0%",
+  "context_window_tokens": 1000, "usage_percent": 12.04
+}
+```
+
+本次输入的 320 个 Token 包含 80 个缓存命中。一次请求可能经过多次模型调用，`context_tokens` 表示窗口占用。Team 只汇总已配对的主 Agent 调用，使用外层请求 ID。输入为零或缺少读数时命中率为 null。主动检查触发的通知保留窗口容量和占用百分数，省略其余八项。原生读数 12.04 表示 12.04%，查询结果 `usage.context.percent` 仍是整数 12。仅请求数据变化不会触发通知，不能按通知次数累计轮数或重建账单。

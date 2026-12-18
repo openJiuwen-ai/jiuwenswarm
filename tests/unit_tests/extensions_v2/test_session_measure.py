@@ -2,16 +2,15 @@
 
 """Exercise native and explicit measurement with a real extension package."""
 
-import asyncio
 import json
 from pathlib import Path
 from unittest.mock import AsyncMock
 from zipfile import ZipFile
 
 import pytest
-from openjiuwen.core.events import Event, HandlerLevel, SessionContext
+from openjiuwen.core.events import Event, SessionContext
 
-from jiuwenswarm.extensions_v2.event_types.context_usage import ContextUsageUpdate, notify_context_usage
+from jiuwenswarm.extensions_v2.session_measure.context_usage import notify_context_usage
 from jiuwenswarm.extensions_v2.event_types.server_run_command import CommandOrigin
 from jiuwenswarm.server.runtime.commands.run_command_events import dispatch_server_run_command
 from .test_session_usage_ops import _save, _window, host, sessions
@@ -47,9 +46,10 @@ async def test_measure_reports_only_changes_for_the_bound_session(probe, session
     result = await _command(probe)
     assert result["receipt"] == {"changed": ["context", "turns"]}
     assert result["notifications"] == [{
-        "context": {"tokens": 120, "window": 1000, "percent": 12},
+        "context_tokens": 120, "context_window_tokens": 1000, "usage_percent": 12,
         "turns": 1, "changed": ["context", "turns"],
     }]
+    assert result["usage"]["context"] == {"tokens": 120, "window": 1000, "percent": 12}
     assert (await _command(probe))["receipt"] == {"changed": []}
     assert (await _command(probe, "s2"))["receipt"] == result["receipt"]
 
@@ -59,30 +59,23 @@ async def test_measure_reports_only_changes_for_the_bound_session(probe, session
     assert (await _command(probe))["receipt"] == {"changed": ["turns"]}
 
 
-async def test_each_request_reaches_usage_but_only_session_changes_notify_measure(host, probe, sessions):
+async def test_native_and_command_share_baseline_without_channel_metadata(probe, sessions):
     _save(sessions, "s1", [{"role": "user", "request_id": "r1"}, _window()])
-    requests = []
-
-    async def observe(event, ops, next_handler):
-        requests.append(event.event_input)
-        return await next_handler(event)
-
-    probe.register_event_handler("context.usage.updated", observe, {}, HandlerLevel.BUILTIN)
-    updates = [
-        ContextUsageUpdate("s1", "r1", input_tokens=320, cache_tokens=80, cache_hit_rate="25.0%"),
-        ContextUsageUpdate("s1", "r2", input_tokens=640, cache_tokens=80, cache_hit_rate="12.5%"),
-    ]
-    for update in updates:
-        await notify_context_usage(update, context_usage=_window(request=update.request_id))
-        # The returned task covers the per-request event. Measurement runs independently.
-        await asyncio.gather(*host.measurement._tasks)
-
-    assert requests == updates
+    for request, inputs in (("r1", 320), ("r2", 640)):
+        await notify_context_usage(
+            "s1", request, context_usage=_window(request="model-call"),
+            usage={"input_tokens": inputs, "output_tokens": 40, "total_tokens": inputs + 40,
+                   "cache_tokens": 80, "input_cost": 1.25},
+            model="main", context_window_tokens=1000, usage_percent=12.04,
+        )
     result = await _command(probe)
     assert result["receipt"] == {"changed": []}
     assert result["notifications"] == [{
-        "context": {"tokens": 120, "window": 1000, "percent": 12},
-        "turns": 1, "changed": ["context", "turns"],
+        "context_tokens": 120,
+        "turns": 1, "changed": ["context", "turns"], "session_id": "s1", "request_id": "r1",
+        "input_tokens": 320, "output_tokens": 40, "total_tokens": 360,
+        "cache_tokens": 80, "cache_hit_rate": "25.0%", "model": "main",
+        "context_window_tokens": 1000, "usage_percent": 12.04,
     }]
 
 
