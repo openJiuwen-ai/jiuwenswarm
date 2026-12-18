@@ -510,6 +510,23 @@ def get_profile_data_dir() -> Path:
     return get_user_workspace_dir() / _PROFILE_DIR_NAME
 
 
+def iter_enterprise_tenant_profile_dirs() -> list[tuple[str, Path]]:
+    """
+    枚举已存在的企业版租户 profile 目录，返回 ``(tenant_key, 目录 Path)``。
+
+    仅统计真实目录：跳过仅前缀同名的目录项、符号链接与非目录项，
+    供启动期按租户遍历派生数据使用。
+    """
+    prefix = _ENTERPRISE_TENANT_DIR_PREFIX
+    tenants: list[tuple[str, Path]] = []
+    for directory in get_profile_data_dir().glob(f"{prefix}*"):
+        key = directory.name[len(prefix):]
+        if not key or directory.is_symlink() or not directory.is_dir():
+            continue
+        tenants.append((key, directory))
+    return tenants
+
+
 def get_application_plugins_dir() -> Path:
     """
     获取运维部署的应用插件目录（profile 下 ``application_plugins/``）。
@@ -777,6 +794,11 @@ def get_agent_sessions_dir() -> Path:
     获取会话轨迹目录（agent 根下 ``sessions/``）。
     """
     return get_agent_root_dir() / "sessions"
+
+
+def get_agent_sessions_index_dir() -> Path:
+    """Return the tenant-local derived project query index."""
+    return get_agent_root_dir() / "sessions_index"
 
 
 def get_default_project_workspace_dir() -> Path:

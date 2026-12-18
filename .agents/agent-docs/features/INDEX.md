@@ -20,6 +20,7 @@ generated: true
 | [agent-plugin-runtime](#module-agent-plugin-runtime) |
 | [agent-runtime](#module-agent-runtime) |
 | [agent-runtime/applications/manager/identity_center](#module-agent-runtime-applications-manager-identity_center) |
+| [agent-server](#module-agent-server) |
 | [agent_gateway/channel_manager/web](#module-agent_gateway-channel_manager-web) |
 | [agent_gateway/common](#module-agent_gateway-common) |
 | [agent_gateway/message_handler](#module-agent_gateway-message_handler) |
@@ -102,8 +103,10 @@ generated: true
 | [mcpApps](#module-mcpApps) |
 | [packages/ptc-v8-native](#module-packages-ptc-v8-native) |
 | [scripts](#module-scripts) |
+| [session-management](#module-session-management) |
 | [tenant-management](#module-tenant-management) |
 | [tests](#module-tests) |
+| [web-ui](#module-web-ui) |
 
 <a id="module-E-project-workswarm-agent-security-agent_shield-tool_permission-runtime"></a>
 
@@ -152,6 +155,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261203_1441_federation-session-expiry](F_20261203_1441_federation-session-expiry.md) | F | 企业用户登录授权到期与静默续期 | u010240195 | 无独立 D：需求方直接确认了续期默认值、退出条件和登录页提示的交互。 |
+
+<a id="module-agent-server"></a>
+
+## agent-server
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261217_1148_project-session-index](F_20261217_1148_project-session-index.md) | F | 项目会话索引首次构建与查询回退 | kdgmpw | [D-20261217-1148-project-session-index](../designs/active/D_20261217_1148_project-session-index/design.md) |
 
 <a id="module-agent_gateway-channel_manager-web"></a>
 
@@ -480,6 +491,8 @@ generated: true
 | [F_20261207_1601_session_state_demolition](F_20261207_1601_session_state_demolition.md) | F | 会话执行态旧代偿拆除与权威状态重建 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D_20261207_1057_session-execution-state-boundaries/design.md) |
 | [F_20261209_1122_mcp-api-v2](F_20261209_1122_mcp-api-v2.md) | F | 连接器（MCP）接口 v2 | ray_le | 无独立 D：本文整理现有 v2 接口契约并与实现核对，未单独编写设计文档。 |
 | [F_20261209_1122_plugin-package-api-v2](F_20261209_1122_plugin-package-api-v2.md) | F | Agent 插件接口 v2 | ray_le | 无独立 D：本文整理现有 v2 接口契约并与实现核对，未单独编写设计文档。 |
+| [F_20261209_1122_mcp-api-v2](F_20261209_1122_mcp-api-v2.md) | F | 连接器（MCP）接口 v2 | 待确认 | 无独立 D：— |
+| [F_20261209_1122_plugin-package-api-v2](F_20261209_1122_plugin-package-api-v2.md) | F | Agent 插件接口 v2 | 待确认 | 无独立 D：— |
 | [F_20261210_1701_web-project-workspace-snapshot](F_20261210_1701_web-project-workspace-snapshot.md) | F | Web 项目多目录与聊天目录快照 | zhongxiaotian | D-20261208-1508-multi-root-workspace（非本仓或待定位） |
 | [F_20261215_1715_mcp-user-only](F_20261215_1715_mcp-user-only.md) | F | 企业 MCP 保留用户鉴权并移除 Agent 令牌 | u010240195 | 无独立 D：按已确认的分步回退要求执行，保留 MCP 用户令牌，未单独立项设计。 |
 
@@ -787,6 +800,8 @@ generated: true
 | [F_20261208_1650_server-memory-equivalent-changes](F_20261208_1650_server-memory-equivalent-changes.md) | F | Server 首批等价内存优化 | kdgmpw | [D-20261208-1641-server-memory-optimization](../designs/proposals/D_20261208_1641_server-memory-optimization/design.md) |
 | [F_20261209_1122_mcp-api-v2](F_20261209_1122_mcp-api-v2.md) | F | 连接器（MCP）接口 v2 | ray_le | 无独立 D：本文整理现有 v2 接口契约并与实现核对，未单独编写设计文档。 |
 | [F_20261209_1122_plugin-package-api-v2](F_20261209_1122_plugin-package-api-v2.md) | F | Agent 插件接口 v2 | ray_le | 无独立 D：本文整理现有 v2 接口契约并与实现核对，未单独编写设计文档。 |
+| [F_20261209_1122_mcp-api-v2](F_20261209_1122_mcp-api-v2.md) | F | 连接器（MCP）接口 v2 | 待确认 | 无独立 D：— |
+| [F_20261209_1122_plugin-package-api-v2](F_20261209_1122_plugin-package-api-v2.md) | F | Agent 插件接口 v2 | 待确认 | 无独立 D：— |
 
 <a id="module-jiuwenswarm-server-control"></a>
 
@@ -844,6 +859,7 @@ generated: true
 | [F_20261207_1125_always-on-tool-permissions](F_20261207_1125_always-on-tool-permissions.md) | F | 接入工具权限常驻组件 | NickFuryXXX | 无独立 D：沿用 OfficeAce 的常驻组件配置，并将相同组件选择语义接入本地 DLL 运行时。 |
 | [F_20261208_1655_revert-session-purge](F_20261208_1655_revert-session-purge.md) | F | 永久删除聊天时清理撤销快照 | Song Haoran | D-20261129-1937-tool-undo（非本仓或待定位） |
 | [F_20261209_1122_plugin-package-api-v2](F_20261209_1122_plugin-package-api-v2.md) | F | Agent 插件接口 v2 | ray_le | 无独立 D：本文整理现有 v2 接口契约并与实现核对，未单独编写设计文档。 |
+| [F_20261209_1122_plugin-package-api-v2](F_20261209_1122_plugin-package-api-v2.md) | F | Agent 插件接口 v2 | 待确认 | 无独立 D：— |
 | [F_20261215_1715_mcp-user-only](F_20261215_1715_mcp-user-only.md) | F | 企业 MCP 保留用户鉴权并移除 Agent 令牌 | u010240195 | 无独立 D：按已确认的分步回退要求执行，保留 MCP 用户令牌，未单独立项设计。 |
 
 <a id="module-jiuwenswarm-server-runtime-agent_adapter"></a>
@@ -873,6 +889,7 @@ generated: true
 | [F_20261205_1755_session-leader-harness](F_20261205_1755_session-leader-harness.md) | F | 会话级 Leader 引擎（harness）选择 | alan_cheng | 无独立 D：沿用会话级调度模式 / 人类成员开关的既有链路，落到 core 已有的 LeaderSpec.cli_agent，无独立设计文档。 |
 | [F_20261207_1540_session-state](F_20261207_1540_session-state.md) | F | session.state / ops.session.state 会话运行状态只读查询 | 刘瑜 | 无独立 D：用户已确认本地《会话状态查询方案.html》的 01、04、05、06、08 节并要求开发；没有独立 D 标识，不补造历史设计编号。 |
 | [F_20261209_1122_plugin-package-api-v2](F_20261209_1122_plugin-package-api-v2.md) | F | Agent 插件接口 v2 | ray_le | 无独立 D：本文整理现有 v2 接口契约并与实现核对，未单独编写设计文档。 |
+| [F_20261209_1122_plugin-package-api-v2](F_20261209_1122_plugin-package-api-v2.md) | F | Agent 插件接口 v2 | 待确认 | 无独立 D：— |
 | [F_20261209_1537_design-dead-code-cleanup](F_20261209_1537_design-dead-code-cleanup.md) | F | Design 废弃编排、旧入口与状态通信清理 | 一个不留意 | 无独立 D：用户明确授权分析、迭代清理 Design 死代码并推送分支；沿用现有运行契约，无独立设计。 |
 | [F_20261210_1050_deferred_tool_catalog_prefix](F_20261210_1050_deferred_tool_catalog_prefix.md) | F | 默认渐进式工具目录前置与短描述 | yanzhijun | 无独立 D：用户明确指定仅调整默认延迟工具的首份逐项目录，未独立建 D。 |
 | [F_20261210_1702_request-time-runtime-attachment](F_20261210_1702_request-time-runtime-attachment.md) | F | 用户请求时间移入运行时附件 | yanzhijun | 无独立 D：用户直接指定此次提示词投影调整，未单独建立设计文档。 |
@@ -1007,6 +1024,34 @@ generated: true
 
 ## tenant-management
 
+<a id="module-session-management"></a>
+
+## session-management
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261217_1148_project-session-index](F_20261217_1148_project-session-index.md) | F | 项目会话索引首次构建与查询回退 | kdgmpw | [D-20261217-1148-project-session-index](../designs/active/D_20261217_1148_project-session-index/design.md) |
+
+<a id="module-tenant-management"></a>
+
+## tenant-management
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261215_2023_enterprise-http-memory](F_20261215_2023_enterprise-http-memory.md) | F | 企业版单人会话接入集群 HTTP 记忆服务 | xy3pe | 无独立 D：按已明确的业务集群单实例和跨会话要求直接适配已有插件，未单独立项设计。 |
+
+<a id="module-tests"></a>
+
+## tests
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261113_1040_del-ut-slim](F_20261113_1040_del-ut-slim.md) | F | develop 测试库瘦身第一批：删除 agent-gateway 镜像测试层与死代码副本 | kdgmpw | 无独立 D：基于会话内对 develop 测试库的两轮静态扫描（10 个分组深扫 + 17,316 个用例级 AST 指纹比对）与上游 agent-gateway 仓的逐字节校验，用户在会话中直接确认执行，无独立设计编号。 |
+
+<a id="module-web-ui"></a>
+
+## web-ui
+
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261214_1520_request-method](F_20261214_1520_request-method.md) | F | request.method / ops.request.method 自定义方法分发 | 刘瑜 | 无独立 D：用户明确要求在 develop 实现自定义方法命名空间；沿用既有 EventBus 与 Ops Builder，不另设独立架构设计或审批结论。 |
@@ -1023,3 +1068,5 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261113_1040_del-ut-slim](F_20261113_1040_del-ut-slim.md) | F | develop 测试库瘦身第一批：删除 agent-gateway 镜像测试层与死代码副本 | kdgmpw | 无独立 D：基于会话内对 develop 测试库的两轮静态扫描（10 个分组深扫 + 17,316 个用例级 AST 指纹比对）与上游 agent-gateway 仓的逐字节校验，用户在会话中直接确认执行，无独立设计编号。 |
+| [F_20261215_2310_builtin_system_plugins](F_20261215_2310_builtin_system_plugins.md) | F | 内置系统插件交付与普通插件开关迁移 | lizhiyuan | 无独立 D：沿用现有系统插件管理协议，把文件准备和旧工作区迁移集中到应用启动流程。 |
+| [F_20261217_1148_project-session-index](F_20261217_1148_project-session-index.md) | F | 项目会话索引首次构建与查询回退 | kdgmpw | [D-20261217-1148-project-session-index](../designs/active/D_20261217_1148_project-session-index/design.md) |

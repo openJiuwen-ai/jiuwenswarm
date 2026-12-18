@@ -760,3 +760,4 @@ generated: true
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
 | [SDD-0030](proposals/D_20261120_session-default-equipment/design.md) | 全局默认装备（Default Equipment）：新会话自动挂载默认扩展/连接器 | implemented | StoneChan_ | core | 2026-11-24 |
+| [D-20261217-1148-project-session-index](active/D_20261217_1148_project-session-index/design.md) | 项目展示查询的会话投影索引 | approved | kdgmpw | core | 2026-12-17 |

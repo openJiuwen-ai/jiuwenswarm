@@ -6578,6 +6578,7 @@
       "pin": "Pin",
       "unpin": "Unpin",
       "pinFailed": "Pin action failed",
+      "pinMetadataUnreadable": "Could not read session details. The pin order is unchanged. Try again later.",
       "rename": "Rename",
       "renamePlaceholder": "Enter a new name",
       "archiveConversation": "Archive",
