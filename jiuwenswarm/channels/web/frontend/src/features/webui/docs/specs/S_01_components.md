@@ -97,6 +97,8 @@ Box supports bounded dimensions, spacing, backgrounds and responsive visibility.
   适配器校验目标包的槽位贡献；包、实例、会话身份不做字符串强制转换。
   同一宿主切换目标时，先释放旧挂载，再登记新挂载，随后才向匹配的插件发送 `ui.ready`。页内视图可以立即提交首帧。
   Runtime 按槽位挂载记录校验页内绘制目标。视图地址只用于区分自身画面和插件新增实例，不授予绘制权限。
+  已挂载的页内会话视图在 `ui.ready` 成功后可通过 [registerWsEventHandler](../../../../../../../../extensions_v2/webui/README.md#订阅当前会话的-websocket-事件) 接收当前会话的 WebSocket 事件。订阅随挂载生效，不依赖实例首帧，清屏和替换内容不撤销订阅。
+  订阅按事件名和会话 ID 匹配。连接断开时，旧连接的待投递事件失效，正在执行的回调失去写权限。仍挂载的视图在重连后沿用原订阅。
 - C-10：插件 registry 保留已下发树的只读快照，后续原始字典修改不改变已声明事件。
   门禁只保证进入事件链时有效，不锁住 Handler 的整个执行期。
 - C-11：独立前端协议管线只接受 events 节点，拒绝 action 和未知节点字段；规范化树与输入隔离并递归冻结。

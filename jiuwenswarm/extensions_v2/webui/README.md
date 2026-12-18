@@ -568,6 +568,41 @@ zip -r ../webui-quickstart-1.0.0.zip manifest.json assets
 
 仅声明外观的插件使用槽位目录中的 `application.appearance`。本例聚焦页面交互，其他已交付接口可在[页内宿主类型](../../channels/web/frontend/src/features/webuiExtensionsV2/extensionSdkTypes.ts)中查询。
 
+### 订阅当前会话的 WebSocket 事件
+
+在上例的 `register` 中加入以下代码。清单中的 `conversation` 是会话视图。保留它的 `ui.ready` 注册。如果要等消息到达后再显示内容，可将该回调改为空函数。成功初始化后即可接收事件，清屏和替换画面都会保留订阅。
+
+```js
+registrar.registerWsEventHandler(
+  'chat.usage_summary',
+  async (frame, ops) => {
+    const total = frame.payload.usage?.total_tokens;
+    if (!Number.isSafeInteger(total) || total < 0) return;
+    await ops.ui.render({
+      root: {
+        component: 'Text',
+        props: { value: { zh: `本轮用量：${total} token`, en: `This turn used ${total} tokens` } },
+      },
+    });
+  },
+  { viewId: 'conversation' },
+);
+```
+
+同一视图对同一名称只能登记一次。宿主按完整名称精确匹配，拼写错误不会触发回调。只传 `viewId`，会话由实际挂载决定。回调收到 Web Client 解析的只读事件帧，字段以实际帧为准。示例由插件判断是否包含本轮用量。
+
+同一视图在一个会话中挂载多次时，每个订阅已生效的实例都会收到匹配的事件。例如，`message.assistant.meta` 在两条回复下各挂载一个实例，即使事件只涉及第二条回复，两个实例的回调也都会执行。宿主按会话和事件名分发，具体更新哪条回复由插件决定。
+
+如果事件的 `payload.request_id` 表示对应回复的请求 ID，可在回调开头筛选，只更新匹配的实例。字段缺失时也跳过本次更新。
+
+```js
+if (frame.payload.request_id !== ops.page.instanceKey) return;
+```
+
+每帧按 Web Client 分发顺序独立调用，后一次调用无需等待前一次完成。异步结果可能乱序返回，显示策略由插件决定。`ops` 沿用同一视图的权限。请在回调中等待写入完成，用 `ops.page.signal` 取消异步工作。回调结束、切换会话、断线、卸载或替换插件都会撤销旧调用的写权限。
+
+Web Client 统一管理登录身份。切换账号触发重连时，旧连接上尚未投递的事件和正在执行的回调随断线失效。仍挂载的视图会继续接收新连接上属于当前会话的事件。
+
 ### 为页内视图设置样式
 
 在上例的 `register` 中注册侧栏视图，保留原有的 `ui.ready` 处理器。`styleSheet` 接收 CSS 文本。使用构建工具时也可以把 CSS 文件作为文本导入。

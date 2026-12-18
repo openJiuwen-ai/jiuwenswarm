@@ -1,3 +1,4 @@
+import type { WsEvent } from '../../types';
 import type { WebUIComponentEvent, WebUIWireNode, WebUIPreferenceBinding } from '../webui/contracts/wire.js';
 import type { WebUISlotScope } from '../webui/catalog/types';
 import type { WebUIAppearanceChange } from '../webui/appearance/appearance';
@@ -137,11 +138,21 @@ export interface ExtensionView {
   readonly styleSheet?: string;
 }
 
+/** A WebSocket event frame as the Web Client parsed it, read-only, for the session event handler of a view. */
+export type WebUIWsFrame = Readonly<Omit<WsEvent, 'payload'>> & {
+  readonly payload: Readonly<WsEvent['payload']>;
+};
+
 export interface WebUIRegistrar {
   registerEventHandler(
     type: 'ui.closed', handler: (event: WebUIEvent<'ui.closed', { readonly viewId: string; readonly reason: string;
       readonly revision?: number; readonly presentation_id?: number }>,
       ops: WebUIOps) => MaybePromise<void>, matchPattern: { readonly viewId: string },
+  ): number;
+  registerWsEventHandler(
+    eventName: string,
+    handler: (frame: WebUIWsFrame, ops: WebUIOps) => MaybePromise<void>,
+    matchPattern: { readonly viewId: string },
   ): number;
   registerEventHandler(
     type: 'ui.ready', handler: (event: WebUIEvent<'ui.ready', { readonly viewId: string }>, ops: WebUIOps) => MaybePromise<void>,

@@ -566,6 +566,41 @@ If a control is missing after installation, check that its slot is mounted. The 
 
 Use `application.appearance` in the slot catalog for appearance declarations. This example focuses on page interaction. Other available operations are listed in the [page host types](../../channels/web/frontend/src/features/webuiExtensionsV2/extensionSdkTypes.ts).
 
+### Subscribe to WebSocket events for the current session
+
+Add this code inside the example's `register` function. The manifest declares `conversation` as a session view. Keep its `ui.ready` registration. To leave the view empty until an event arrives, use an empty ready handler. The subscription starts when initialization succeeds and survives both clearing and replacing the content.
+
+```js
+registrar.registerWsEventHandler(
+  'chat.usage_summary',
+  async (frame, ops) => {
+    const total = frame.payload.usage?.total_tokens;
+    if (!Number.isSafeInteger(total) || total < 0) return;
+    await ops.ui.render({
+      root: {
+        component: 'Text',
+        props: { value: { zh: `本轮用量：${total} token`, en: `This turn used ${total} tokens` } },
+      },
+    });
+  },
+  { viewId: 'conversation' },
+);
+```
+
+Register each event name once per view. Names match exactly, so a typo never triggers the handler. Supply only `viewId`. The mounted view determines the session. The read-only frame retains the fields parsed by the Web Client. In this example the plugin checks whether the frame contains usage for the turn.
+
+When the same view is mounted more than once in a session, each instance with an active subscription receives matching events. For example, if two replies each have a `message.assistant.meta` instance, both handlers run even when an event concerns only the second reply. The host matches the session and event name. The plugin decides which reply to update.
+
+If the event uses `payload.request_id` to identify the reply, add this check at the start of the handler to update only the matching instance. It also skips events that omit the request ID.
+
+```js
+if (frame.payload.request_id !== ops.page.instanceKey) return;
+```
+
+Handlers start in Web Client dispatch order without waiting for earlier calls. Async results may arrive out of order. The plugin decides what to display. The same view permissions apply to `ops`. Await writes inside the handler and use `ops.page.signal` to cancel async work. Returning from a handler, switching sessions, disconnecting, unloading or replacing the plugin revokes the old call's write access.
+
+The Web Client manages sign-in. When an account switch triggers a reconnect, the client discards pending plugin events from the old connection and revokes write access for its running handlers. Mounted views continue to receive events for their current session on the new connection.
+
 ### Style a page view
 
 Add this declaration to the example's `register` function and keep its `ui.ready` handler. The optional `styleSheet` takes CSS text. A bundler can also import a CSS file as text.

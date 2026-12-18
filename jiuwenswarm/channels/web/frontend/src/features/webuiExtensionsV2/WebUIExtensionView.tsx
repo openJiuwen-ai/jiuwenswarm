@@ -14,6 +14,7 @@ import { combineSignals } from './combineSignals';
 import {
   pageCaller, pageInvocation, pageSource, retainViewAddress, type PageContext, type PageHostBindings,
 } from './pageInstances';
+import { subscribeWsEvents } from './pageWsEvents';
 import type { Invocation } from './webuiOps';
 import type { RegisteredView, WebUIRegistry } from './webuiRegistry';
 
@@ -67,7 +68,9 @@ function ExtensionMount({ registry, view, bindings, target: mountedTarget, sessi
   locale }: WebUIExtensionViewProps & {
   locale: Locale;
 }) {
-  const runtime = useOptionalWebUIAppContext()?.runtime;
+  const app = useOptionalWebUIAppContext();
+  const runtime = app?.runtime;
+  const events = app?.events;
   const mountId = useId();
   const current = useRef({ bindings, onFrameStatus, onReadySettled });
   useLayoutEffect(() => {
@@ -127,11 +130,23 @@ function ExtensionMount({ registry, view, bindings, target: mountedTarget, sessi
       current.current.onFrameStatus?.('failed');
     }
 
-    const ready = registry.ready(view, pageInvocation(pageCaller(context, target), signal));
-    void ready.catch(reportStartupFailure).finally(() => current.current.onReadySettled?.(view));
+    const caller = pageCaller(context, target);
+    let unsubscribeWsEvents: (() => void) | undefined;
+    void registry
+      .ready(view, pageInvocation(caller, signal))
+      .then(() => {
+        if (events && !signal.aborted && view.wsEventTypes.length) {
+          unsubscribeWsEvents = subscribeWsEvents(events, caller, signal);
+        }
+      })
+      .catch(reportStartupFailure)
+      .finally(() => current.current.onReadySettled?.(view));
 
-    return () => controller.abort();
-  }, [registry, view, mountId, locale, sessionKey, runtime]);
+    return () => {
+      controller.abort();
+      unsubscribeWsEvents?.();
+    };
+  }, [registry, view, mountId, locale, sessionKey, runtime, events]);
 
   return !mountOnly && runtime ? (
     <OwnFrame runtime={runtime} view={view} target={target}
