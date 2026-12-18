@@ -1,0 +1,30 @@
+# Process identity and communication
+
+## Launch and ownership
+
+Read `jiuwenswarm/start_services.py::_build_commands` and `_run`. Plain startup uses all mode, launches App with --keep-worker and serves built Web assets. App supervises Gateway and AgentServer, with optional recovery assistance. Front and Runtime Supervisor share the AgentServer process. Supervisor can attach to a resident Worker. Tools can be additional children of that Worker. Check observed listeners and active startup records, since default ports may be reassigned.
+
+Match PID and birth first. Verify the Worker socket under the selected root's run directory or the deployment-specific fallback for a long Unix path. A separate PID can be a resident, a replacement or an overlapping shutdown. Compare worker_instance, generation, attachment time and retirement records. If a process is hidden by permissions, record missing coverage. Never open a fresh Supervisor connection to inspect a live Worker.
+
+## Follow both directions
+
+| Boundary | Evidence to match |
+|---|---|
+| Browser and Web proxy | Browser console, network timing, HTTP status, WebSocket open/close, reconnect and first visible change |
+| Web to Gateway | Proxy route, attempted send, Gateway receipt, connection identity and outbound queue |
+| Gateway to Front | Request ID, Front receipt, routing, rejection or admission |
+| Front to Supervisor | request_forwarding, request_received, request_sent, dispatch identity |
+| Supervisor to Worker | IPC receive, request_queued, runtime_dispatch_started, generation |
+| Worker to Front | Published event, sequence, wire_delivered, delivery_ack_received, completion_sent, completed |
+| Front to browser | Gateway receipt, actual client receive, reducer decision, history reconciliation and rendered state |
+| Tool or provider | Local start, connection or pool wait, first byte/event, inter-event gaps, retry and local terminal state |
+
+Not every route traverses every component. Check `tests/unit_tests/agentserver/test_request_delivery_diagnostics.py` for current request handoffs. Keep dispatch, session, round, connection and sequence distinct. Match response and retry to the same attempt. Treat measured adjacent gaps as intervals that may contain queueing and application work. A successful Gateway handoff proves only that boundary. HTTP success can precede an SSE failure. To examine subprocess pipes, check that stdout and stderr are drained while the producer waits.
+
+## IPC and backpressure
+
+Default resident IPC uses a Unix socket on POSIX or a named pipe on Windows. Inspect `jiuwenswarm/server/ipc/{session,stream,flow_control,send_budget}.py`. Distinguish pending message count from bytes and priority messages from business output. Check the direction relative to the process that reported it.
+
+Compare consecutive values of `receive_pending`, `send_pending`, their byte counts, `forward_queued`, `forward_seconds`, `last_rx_age`, `worker_loop_beat_age` and `event_loop_lag_seconds`. Check negotiated receive credits and ACK progress. Inspect the oldest queued item and the consumer's progress. A single nonempty queue is normal during bursts. A live control thread may answer heartbeats while the business loop is blocked.
+
+For interrupted flows check wrong-generation rejection, route replacement, replay cursors and duplicate delivery. Verify the final state after reconnect. Historical cases include `B_20261204_1057_control-thread-isolation` and `B_20261214_1425_session-burst-backpressure`. Look up the evidence and version in the bugfix index only after reconstructing the incident.
