@@ -55,6 +55,7 @@ export type WebUIPageMessage =
 
 /** How the handlers of an instance rendered in this page are reached. */
 export interface WebUIPageBinding {
+  readonly styleScope?: string;
   /** The runtime removes the record when this aborts, for example when its package is deactivated. */
   readonly signal: AbortSignal;
   readonly deliver: (
@@ -118,6 +119,7 @@ export interface WebUIInstanceSnapshot {
    * mounted view, `chosen` to an address the package picked for an instance it added.
    */
   page?: 'declared' | 'chosen';
+  readonly styleScope?: string;
   /** The package rendering this instance in the page failed to handle an event of the current frame. */
   actionFailed?: boolean;
 }

@@ -2755,6 +2755,100 @@ test('Box retains native layout and host override priority on both scroll axes',
   }
 });
 
+test('native inline and semantic styles reach their DOM regions on controls and a portal', async () => {
+  const app = await setup({
+    component: 'Box',
+    props: { className: 'panel' },
+    children: [
+      {
+        component: 'Button',
+        props: {
+          value: 'Run',
+          className: 'action',
+          classNames: { content: 'action-label' },
+          styles: { content: { fontSize: 17 } },
+          style: { width: 140 },
+        },
+      },
+      { component: 'Text', props: { value: 'Label', styles: { root: { fontSize: 24 } } } },
+      {
+        component: 'Slider',
+        props: { orientation: 'vertical', classNames: { root: 'height-control' }, styles: { root: { minHeight: 273 } } },
+      },
+      { component: 'Select', props: { options: [], styles: { root: { width: 240 } } } },
+      {
+        component: 'Input.Password',
+        props: { classNames: { input: 'password-input' }, styles: { input: { fontSize: 16 } } },
+      },
+      {
+        component: 'Modal',
+        props: {
+          open: true,
+          classNames: { body: 'dialog-body' },
+          styles: { body: { padding: 22 } },
+        },
+        children: [{ component: 'Text', props: { value: 'Dialog' } }],
+      },
+    ],
+  });
+  try {
+    const button = app.container.querySelector('.panel button.action');
+    assert.equal(button.style.width, '140px');
+    assert.equal(button.querySelector('.action-label').style.fontSize, '17px');
+    assert.equal(app.container.querySelector('[data-testid="webui-text"]').style.fontSize, '24px');
+    assert.equal(app.container.querySelector('.height-control').style.minHeight, '273px');
+    assert.equal(app.container.querySelector('[data-testid="webui-select"]').style.width, '240px');
+    assert.equal(app.container.querySelector('input.password-input').style.fontSize, '16px');
+    assert.equal(document.querySelector('.dialog-body').style.padding, '22px');
+  } finally {
+    await app.close();
+  }
+});
+
+test('Select keeps host overrides, plugin classes and the view scope on its popup', async () => {
+  const result = createProtocolPipeline(componentCatalog).processRenderFrame(
+    frame(
+      selectTree({
+        className: 'city',
+        classNames: { root: 'city-control', popup: { root: 'city-options', listItem: 'city-option' } },
+        style: { width: 260 },
+        styles: { root: { width: 240 }, popup: { root: { padding: 12 } } },
+      }),
+    ),
+  );
+  assert.equal(result.ok, true);
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () =>
+      root.render(
+        createElement(WebUISchemaRenderer, {
+          tree: result.value.tree,
+          registry: componentRendererRegistry,
+          renderGeneration: 1,
+          context: {
+            instanceKey: 'test',
+            connected: true,
+            styleScope: 'webui-view-scope-test webui-view-scope-boundary',
+            styles: { Select: { className: 'host-select', style: { width: 280 } } },
+          },
+        }),
+      ),
+    );
+    const control = container.querySelector('.host-select.city.city-control');
+    assert.equal(control.style.width, '280px');
+    await changeInput(control.querySelector('input'), 'Shanghai');
+    const popup = document.querySelector('.city-options.webui-view-scope-test.webui-view-scope-boundary');
+    assert.equal(popup.style.padding, '12px');
+    assert.ok(popup.querySelector('.city-option'));
+    assert.equal(container.contains(popup), false);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 test('host appearance supplies native layout, selection, icons and accessible icon-only buttons', async () => {
   const result = createProtocolPipeline(componentCatalog).processRenderFrame(frame({
     component: 'Box', children: [{ component: 'Button', props: { value: 'Open' }, events }],
@@ -2842,7 +2936,7 @@ test('Text respects theme sizes, semantic types and host style precedence', asyn
   try {
     await act(async () => root.render(createElement(componentRendererRegistry.get('Text'), {
       node: { props: { value: 'Status', type: 'danger', size: 'lg', strong: true, code: true, ellipsis: true } },
-      appearance: { className: 'host-text', style: { fontSize: 21, fontWeight: 500, fontFamily: 'serif', overflow: 'visible' } },
+      hostStyle: { className: 'host-text', style: { fontSize: 21, fontWeight: 500, fontFamily: 'serif', overflow: 'visible' } },
     })));
     const text = container.querySelector('[data-testid="webui-text"]');
     assert.equal(text.textContent, 'Status');

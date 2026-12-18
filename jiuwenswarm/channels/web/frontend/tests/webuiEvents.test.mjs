@@ -69,7 +69,7 @@ test('replace and same-revision recreation invalidate callbacks and late display
 test('invalid updates retain current frame; failed render and released bindings cannot send', async () => {
   const app = setup(); app.display();
   try {
-    app.transport.injectRenderFrame(componentMockFrame(input({ style: {} }), 1));
+    app.transport.injectRenderFrame(componentMockFrame(input({ style: { position: 'fixed' } }), 1));
     assert.equal(app.runtime.getInstance(key).localFrameId, app.snapshot.localFrameId);
     assert.equal((await app.binding.emit('ui.change', { value: 'still valid', isComposing: false })).status, 'sent');
     app.runtime.reportRenderFailure(key, 0, 'crash', app.snapshot.localFrameId);

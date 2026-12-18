@@ -117,7 +117,7 @@ When the plugin supplies `checked`, it must render again with the new value to u
 Page plugins should render the current value each time they receive `ui.ready`. Omit `checked` to let AntD manage
 the state for the lifetime of the mounted control. Set `disabled=True` to disable it. Omit `events` to skip notifications.
 
-Page and AgentServer plugins share the [Box style allowlist](../../resources/extensions_v2/webui/components/box.json).
+Both page and AgentServer plugins can use `Box.style`. AgentServer accepts only the [allowed Box style fields](../../resources/extensions_v2/webui/components/box.json).
 The list fills the available width up to 640 pixels and scrolls vertically when its content exceeds 180 pixels.
 Place actions that should remain visible outside this Box.
 
@@ -228,7 +228,7 @@ value takes precedence over defaultValue; a valid replace reinitializes selectio
 Prefer small/medium/large component sizes; sm/md/lg remain aliases. Switch/Card support small/medium only,
 and Avatar uses `src` and also accepts default and numeric pixel sizes.
 Text style props follow Ant Design `Typography.Text` (`type`, `strong`, `italic`, `underline`, `delete`, `code`, `mark`, `keyboard`, `disabled`, `ellipsis`); Button style props follow Ant Design `Button` (`type`, `color`, `variant`, `shape`, `size`, `danger`, `ghost`, `disabled`, `block`, `loading`, `href`, `target`, `icon`, `iconPlacement`, `aria-label`): `color` accepts the 13 preset colors, `loading` accepts a boolean or `{delay}`, `href` is validated as HTTP(S) or relative, and `target` requires `href`. Icon-only buttons require a nonempty `aria-label`.
-Avatar accepts text through props.children and native style.backgroundColor/color/fontSize. Colors use 3-, 4-, 6- or 8-digit hexadecimal notation; fontSize is numeric from 1 to 4096 pixels and gap from 0 to 4096. AntD handles image priority and text after image failure. Empty avatars are allowed, name is rejected, and the host does not derive initials or colors.
+Avatar accepts text through props.children and native style.backgroundColor/color/fontSize. For AgentServer, colors use 3-, 4-, 6- or 8-digit hexadecimal notation; fontSize is numeric from 1 to 4096 pixels and gap from 0 to 4096. AntD handles image priority and text after image failure. Empty avatars are allowed, name is rejected, and the host does not derive initials or colors.
 Dropdown requires exactly one trigger source: icon or nonempty children; icon triggers also require a nonempty ariaLabel.
 An `Icon` renders one whitelisted Lucide icon on its own. `name` is required and limited to the shared whitelist (including the `refresh` alias); `size` accepts small/medium/large (sm/md/lg aliases). Without `aria-label` it is decorative and hidden from the accessibility tree; when provided it must be nonempty and becomes the accessible name. Icon has no children and no events.
 application.menu.main accepts native Box/Card trees without an Iframe. Panel/Iframe root-only restrictions still apply.
@@ -565,6 +565,24 @@ Installation details may include the English validation reason. Use these phrase
 If a control is missing after installation, check that its slot is mounted. The console error `Invalid WebUI ready registration` indicates a `viewId` that does not match a view or settings item ID in the manifest.
 
 Use `application.appearance` in the slot catalog for appearance declarations. This example focuses on page interaction. Other available operations are listed in the [page host types](../../channels/web/frontend/src/features/webuiExtensionsV2/extensionSdkTypes.ts).
+
+### Style a page view
+
+Add this declaration to the example's `register` function and keep its `ui.ready` handler. The optional `styleSheet` takes CSS text. A bundler can also import a CSS file as text.
+
+```js
+registrar.view('sidebar', {
+  styleSheet: `
+    .density { border-radius: 12px; }
+    .density:hover:not(:disabled) { opacity: 0.85; }
+    .density-label { font-weight: 500; }
+  `,
+});
+```
+
+Add `className: 'density'` and `classNames: { content: 'density-label' }` to the sidebar button props. Use `style` and `styles` for inline styles. See [S_17 section 2.1.1](../docs/specs/S_17_webui-component-props.md#211-组件样式与页内视图样式表) for each component's regions. When migrating, replace node-level `part` with a class name and update the selectors.
+
+Instances of the target view and their popups share the stylesheet until the last instance is released. Relative URLs such as `url(assets/banner.png)` resolve from the package root and must reference published assets. Use the host font. Omit `fonts`, `@font-face` and `@import`. Choose positions and stacking order carefully to avoid covering other views.
 
 ### Add and remove instances with ops.ui.render
 

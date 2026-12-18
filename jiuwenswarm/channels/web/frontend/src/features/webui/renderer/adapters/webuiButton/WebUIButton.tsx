@@ -4,6 +4,8 @@
  * 不考虑作为通用 UI 组件复用。
  */
 
+import type { ButtonSemanticType } from 'antd/es/button/button';
+import { clsx } from 'clsx';
 import { useRef, useLayoutEffect } from 'react';
 import { useContentActivity } from '../../ContentActivity.tsx';
 import { Button as AntButton, type ButtonProps } from 'antd';
@@ -26,7 +28,7 @@ const TYPE_VARIANT: Readonly<Record<NonNullable<ButtonProps['type']>, NonNullabl
   primary: 'solid', default: 'outlined', dashed: 'dashed', link: 'link', text: 'text',
 };
 
-export function WebUIButton({ node, context, emit, appearance }: WebUIAdapterProps) {
+export function WebUIButton({ node, context, emit, hostStyle }: WebUIAdapterProps) {
   const p = node.props as Pick<
     ButtonProps,
     | 'htmlType'
@@ -43,12 +45,15 @@ export function WebUIButton({ node, context, emit, appearance }: WebUIAdapterPro
     | 'href'
     | 'target'
     | 'iconPlacement'
-  > & {
-    value?: LocalizedText;
-    form?: string;
-    icon?: string;
-    'aria-label'?: LocalizedText;
-  };
+    | 'className'
+    | 'style'
+  > &
+    ButtonSemanticType & {
+      value?: LocalizedText;
+      form?: string;
+      icon?: string;
+      'aria-label'?: LocalizedText;
+    };
   const forms = useWebUIForms();
   const label = useLocalizedText(p.value) ?? '';
   // antd Button 没有 ariaLabel 属性；纯图标按钮的可访问名来自 HTML aria-label。
@@ -84,29 +89,44 @@ export function WebUIButton({ node, context, emit, appearance }: WebUIAdapterPro
           }
         }
       : undefined;
-  const className = [appearance?.className, context.selected ? appearance?.activeClassName : undefined].filter(Boolean).join(' ');
-  const artwork = appearance?.icon ?? buttonIcon(p.icon);
-  const icon = artwork && <span className={appearance?.iconClassName} aria-hidden="true">{artwork}</span>;
-  const hideLabel = appearance?.hideLabel ?? label.length === 0;
+  const classes = hostStyle?.unstyled ? p.classNames : undefined;
+  const styles = hostStyle?.unstyled ? p.styles : undefined;
+  const className = clsx(p.className, hostStyle?.className, context.selected && hostStyle?.activeClassName);
+  const style = { ...p.style, ...hostStyle?.style };
+  const artwork = hostStyle?.icon ?? buttonIcon(p.icon);
+  const icon = artwork && (
+    <span className={clsx(classes?.icon, hostStyle?.iconClassName)} style={styles?.icon} aria-hidden="true">
+      {artwork}
+    </span>
+  );
+  const hideLabel = hostStyle?.hideLabel ?? label.length === 0;
   const accessibleLabel = ariaLabel ?? (hideLabel && label ? label : undefined);
   const content = (
     <>
       {icon}
-      {!hideLabel && <span className={appearance?.labelClassName} data-testid="webui-button-label">{label}</span>}
+      {!hideLabel && (
+        <span
+          className={clsx(classes?.content, hostStyle?.labelClassName)}
+          style={styles?.content}
+          data-testid="webui-button-label"
+        >
+          {label}
+        </span>
+      )}
     </>
   );
-  if (appearance?.unstyled) {
+  if (hostStyle?.unstyled) {
     return (
       <button
         ref={ref as React.Ref<HTMLButtonElement>}
         form={formId}
         type={p.htmlType ?? 'button'}
-        className={className}
-        style={appearance.style}
+        className={clsx(className, classes?.root)}
+        style={{ ...styles?.root, ...style }}
         disabled={disabled}
         title={accessibleLabel ?? (label || undefined)}
         aria-label={accessibleLabel ?? (label || undefined)}
-        aria-pressed={appearance.activeClassName ? !!context.selected : undefined}
+        aria-pressed={hostStyle.activeClassName ? !!context.selected : undefined}
         onClick={onClick}
         data-testid="webui-button"
       >
@@ -132,19 +152,21 @@ export function WebUIButton({ node, context, emit, appearance }: WebUIAdapterPro
       target={p.href ? p.target : undefined}
       iconPlacement={p.iconPlacement}
       disabled={disabled}
-      className={className || undefined}
-      style={appearance?.style}
+      className={className}
+      style={style}
+      classNames={p.classNames}
+      styles={p.styles}
       icon={icon}
-      title={accessibleLabel ?? (appearance && label ? label : undefined)}
+      title={accessibleLabel ?? (hostStyle && label ? label : undefined)}
       aria-label={accessibleLabel}
-      aria-pressed={appearance?.activeClassName ? !!context.selected : undefined}
+      aria-pressed={hostStyle?.activeClassName ? !!context.selected : undefined}
       onClick={onClick}
       // schema 文本来自插件数据，必须逐字渲染；关闭 antd 对两个中文字的自动空格。
       autoInsertSpace={false}
       data-testid="webui-button"
     >
-      {hideLabel ? null : appearance?.labelClassName
-        ? <span className={appearance.labelClassName} data-testid="webui-button-label">{label}</span> : label}
+      {hideLabel ? null : hostStyle?.labelClassName
+        ? <span className={hostStyle.labelClassName} data-testid="webui-button-label">{label}</span> : label}
     </AntButton>
   );
 }

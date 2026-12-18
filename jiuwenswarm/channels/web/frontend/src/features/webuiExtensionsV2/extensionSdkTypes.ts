@@ -132,14 +132,10 @@ export interface ExtensionContext {
 }
 
 
-/**
- * A declared view takes no options. It receives `ui.ready` when its slot is ready, and draws its frame
- * then. An instance added under another key of the view leaves with the slot like every instance, so the
- * package keeps the instances it adds and submits them again from that notification.
- */
-export type ExtensionView = Readonly<Record<string, never>>;
-
-
+export interface ExtensionView {
+  /** CSS text shared by the instances and portals of this registered view. */
+  readonly styleSheet?: string;
+}
 
 export interface WebUIRegistrar {
   registerEventHandler(

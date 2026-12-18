@@ -135,7 +135,7 @@ RenderNode(
 页内插件再次收到 `ui.ready` 时也应使用当前值。省略 `checked` 时由 AntD 在本次挂载期间管理勾选。
 可用 `disabled=True` 禁用。无需接收变化时省略整个 `events` 字段。
 
-页内插件和 AgentServer 插件共用 [Box 样式白名单](../../resources/extensions_v2/webui/components/box.json)。
+页内插件和 AgentServer 插件都可以通过 `Box.style` 设置布局。AgentServer 只接受 [Box 样式白名单](../../resources/extensions_v2/webui/components/box.json)内的字段。
 下面的列表占满可用宽度，最大宽度为 640 像素。内容高度超过 180 像素时可纵向滚动。把需要始终可见的操作按钮放在该 Box 外。
 
 ```json
@@ -236,7 +236,7 @@ value 优先于 defaultValue；合法 replace 重新初始化选择。禁用或�
 组件 size 统一推荐 small/medium/large，兼容 sm/md/lg；Switch/Card 只有 small/medium，
 Avatar 使用 `src` 指定图片地址，额外兼容 default 和像素数值；Icon 同样使用 small/medium/large。
 Text 样式对齐 Ant Design `Typography.Text`（`type`、`strong`、`italic`、`underline`、`delete`、`code`、`mark`、`keyboard`、`disabled`、`ellipsis`）；Button 样式对齐 Ant Design `Button`（`type`、`color`、`variant`、`shape`、`size`、`danger`、`ghost`、`disabled`、`block`、`loading`、`href`、`target`、`icon`、`iconPlacement`、`aria-label`）：`color` 含 13 个预设色，`loading` 支持布尔或 `{delay}`，`href` 走 HTTP(S)/相对地址校验，`target` 需与 `href` 同时声明。纯图标按钮要求非空 `aria-label`。
-Avatar 可通过 props.children 声明文本，通过 style.backgroundColor/color/fontSize 声明原生样式；颜色接受 3/4/6/8 位十六进制形式，fontSize 为 1–4096 数值像素，gap 为 0–4096。图像优先与图像失败后的文本显示由 AntD 处理；允许空头像，不接受 name，宿主不生成首字母或配色。
+Avatar 可通过 props.children 声明文本，通过 style.backgroundColor/color/fontSize 声明原生样式。AgentServer 的颜色接受 3/4/6/8 位十六进制形式，fontSize 为 1–4096 数值像素，gap 为 0–4096。图像优先与图像失败后的文本显示由 AntD 处理；允许空头像，不接受 name，宿主不生成首字母或配色。
 Dropdown 必须选择 icon 或非空 children 作为触发区，不能同时提供；图标入口仍要求非空 ariaLabel。
 application.menu.main 接受普通 Box/Card 组件树，页面无需 Iframe；Panel/Iframe 的专用根限制保持原样。
 
@@ -567,6 +567,24 @@ zip -r ../webui-quickstart-1.0.0.zip manifest.json assets
 如果包已安装但控件未出现，先检查当前槽位是否已挂载。浏览器控制台里的 `Invalid WebUI ready registration` 表示 `viewId` 与清单中的视图或设置项 ID 对不上。
 
 仅声明外观的插件使用槽位目录中的 `application.appearance`。本例聚焦页面交互，其他已交付接口可在[页内宿主类型](../../channels/web/frontend/src/features/webuiExtensionsV2/extensionSdkTypes.ts)中查询。
+
+### 为页内视图设置样式
+
+在上例的 `register` 中注册侧栏视图，保留原有的 `ui.ready` 处理器。`styleSheet` 接收 CSS 文本。使用构建工具时也可以把 CSS 文件作为文本导入。
+
+```js
+registrar.view('sidebar', {
+  styleSheet: `
+    .density { border-radius: 12px; }
+    .density:hover:not(:disabled) { opacity: 0.85; }
+    .density-label { font-weight: 500; }
+  `,
+});
+```
+
+在侧栏按钮的 props 中加入 `className: 'density'` 和 `classNames: { content: 'density-label' }`。内联样式使用 `style` 和 `styles`。各组件可用的区域见 [S_17 第 2.1.1 节](../docs/specs/S_17_webui-component-props.md#211-组件样式与页内视图样式表)。从旧版迁移时，将节点的 `part` 改为对应的类名并同步更新选择器。
+
+样式表作用于目标视图及其弹层，按视图共享，最后一个实例释放时移除。相对地址如 `url(assets/banner.png)` 从包根目录解析，文件必须随包发布。沿用宿主字体，不声明 `fonts`、`@font-face` 或 `@import`。请自行控制定位和层级，避免遮挡其他界面。
 
 ### 用 ops.ui.render 增删实例
 

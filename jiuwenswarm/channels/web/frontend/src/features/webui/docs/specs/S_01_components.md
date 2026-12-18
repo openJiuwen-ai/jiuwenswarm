@@ -20,7 +20,7 @@
   低于 `visibleFrom` 指定的视口宽度时，容器退出布局，子树停止派发事件。尺寸、滚动与背景图行为见 [S_03 页面布局](S_03_page-composition.md)。
 - Image.fit 支持 contain/cover，preview=false 可用于 Logo 和宣传图。背景图和内容图均由插件提供 URL，不内置登录图片或官网样式。
 - Avatar 使用 props.children 声明原样显示的文本；src 传给 AntD，alt 只作为图片描述，gap、size、shape 使用原生行为。
-  style 只接受 backgroundColor、color（3/4/6/8 位 CSS 十六进制颜色）和 fontSize（1–4096 的数值像素）；gap 接受 0–4096。
+  AgentServer 下发的 style 只接受 backgroundColor、color（3/4/6/8 位 CSS 十六进制颜色）和 fontSize（1–4096 的数值像素）；gap 接受 0–4096。
   图像优先、加载失败后的 children 显示及文本缩放由 AntD 处理；允许空头像，不再接受 name。
   首字母、配色、字色和字号由插件声明，宿主不推导账号展示。显式 src 仍须为合法的非空资源地址。
 - Title 使用原生标题层级，显示本地化的 `value`。Text 保持普通文本语义。
@@ -59,7 +59,7 @@
 
 The host owns slot placement, baseline spacing, theme and lifecycle. Plugins declare page presentation through the exposed AntD and native layout properties; the renderer performs generic validation and adaptation without login-specific styling branches.
 
-Avatar passes props.children text, alt, gap, size, shape and controlled style directly to AntD, using src for images. AntD owns image priority, children rendering after image failure and text scaling. Empty avatars are allowed; name is rejected. Style accepts only backgroundColor/color in 3-, 4-, 6- or 8-digit CSS hexadecimal notation, and numeric fontSize from 1 to 4096 pixels; gap is numeric from 0 to 4096. Plugins provide initials, colors and typography. An explicit src must be a valid, nonempty resource address.
+Avatar passes props.children text, alt, gap, size, shape and controlled style directly to AntD, using src for images. AntD owns image priority, children rendering after image failure and text scaling. Empty avatars are allowed; name is rejected. AgentServer style accepts only backgroundColor/color in 3-, 4-, 6- or 8-digit CSS hexadecimal notation, and numeric fontSize from 1 to 4096 pixels; gap is numeric from 0 to 4096. Plugins provide initials, colors and typography. An explicit src must be a valid, nonempty resource address.
 
 Title renders a localized heading. Input and Input.Password pass autoFocus to React on mount. Toggling password visibility leaves the field value unchanged.
 
@@ -113,7 +113,8 @@ Box supports bounded dimensions, spacing, backgrounds and responsive visibility.
   同 revision 重建也分配新的 localFrameId；旧显示确认和失败反馈不能作用于新代次。
 - C-15：每次合法组件回调独立发送，包括值相同且前一个请求未完成的回调。
   等待回执期间绑定或代次失效时返回 `stale` 并保留已收到的回执，不表示服务端副作用已撤销。
-- C-16：渲染器只接受规范化节点，插件只能使用组件白名单内的样式。Form 和 Form.Item 允许声明 `className`，不加载外部样式表。宿主外观优先。
+- C-16：组件及语义区域采用 [S_17 第 2.1.1 节](../../../../../../../../extensions_v2/docs/specs/S_17_webui-component-props.md#211-组件样式与页内视图样式表) 的样式属性。组件根节点合并类名，宿主外观优先于同名内联属性。
+  页内视图的 CSS 归目标视图所有。声明实例与动态实例共享样式，隐藏但保留挂载时继续生效，最后一个实例释放或插件停用后移除。弹层沿用原生挂载容器。Popover 的 `className` 和 `style` 用于触发容器，弹层外观使用 `classNames` 和 `styles`。
   Box/Button 的 unstyled 外观使用原生元素，Button 仍保留禁用、可访问标签与事件派发语义。
 - C-17：WebUI 主题配置仅作用于 Provider 子树，使用宿主语义 token 和语言设置；
   Button 逐字显示插件标签，不自动在两个中文字之间添加空格。
@@ -175,7 +176,7 @@ Box supports bounded dimensions, spacing, backgrounds and responsive visibility.
 - C-29：尺寸统一推荐 small/medium/large，sm/md/lg 为兼容别名并在前端准备阶段转换。
   Switch/Card 只有 small/medium 两档；Avatar 使用 `src` 指定图片地址，还接受 default（medium 的别名）与原有像素数值。
 - C-30：Button 和 Text 的文案统一使用字符串 `value`，不接受 `props.children` 或节点子组件；宿主将 `value` 映射为 React 子内容。
-  Text 样式对齐 Ant Design `Typography.Text`（`type`、`strong`、`italic`、`underline`、`delete`、`code`、`mark`、`keyboard`、`disabled`、`ellipsis`）；宿主 `appearance.style` 最后覆盖外观。
+  Text 样式对齐 Ant Design `Typography.Text`（`type`、`strong`、`italic`、`underline`、`delete`、`code`、`mark`、`keyboard`、`disabled`、`ellipsis`）；宿主 `hostStyle.style` 最后覆盖外观。
   Button 文案使用 `value`，样式对齐 Ant Design `Button` 属性（`type`、`color`、`variant`、`shape`、`size`、`danger`、`ghost`、`disabled`、`block`、`loading`、`href`、`target`、`icon`、`iconPlacement`、`aria-label`）：`color` 使用 Ant Design 预设色，`loading` 支持布尔或 `{delay}`，`href` 走 HTTP(S)/相对地址校验，`target` 需与 `href` 同时声明；纯图标按钮要求非空 `aria-label`。
 - C-31：Icon 是叶子组件，只接受图标白名单中的 `name`（含 `refresh` 兼容别名），不声明子节点与事件。
   `size` 可选 small/medium/large，兼容 sm/md/lg，缺省 medium；省略 `aria-label` 时按装饰图标渲染 `aria-hidden`，

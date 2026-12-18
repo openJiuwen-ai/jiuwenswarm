@@ -89,6 +89,7 @@ _FORM = _load_component_rule("form.json")
 _FORM_ITEM = _load_component_rule("form-item.json")
 _FORM_BUTTON = _load_definition("form-button.json")
 FIELD_BINDINGS = _load_definition("form-fields.json")
+_PRESENTATION = _load_definition("presentation.json")
 
 # The same rule vocabulary as catalog/types.ts, without UI adapters or callbacks.
 COMPONENT_RULES: dict[str, dict[str, Any]] = {
@@ -246,6 +247,29 @@ COMPONENT_RULES: dict[str, dict[str, Any]] = {
         "required": ("name",),
     },
 }
+
+
+def _semantic_fields(spec: Mapping[str, Any], value: dict[str, Any]) -> dict[str, Any]:
+    fields = {region: value for region in spec["regions"]}
+    if "popup" in spec:
+        fields["popup"] = obj({region: value for region in spec["popup"]})
+    return obj(fields)
+
+
+def _install_presentation_rules() -> None:
+    """Share semantic keys with the Web Client while retaining server style restrictions."""
+    style = obj({key: rule for key, rule in _BOX["props"]["style"]["fields"].items() if key != "backgroundImage"})
+    for component, spec in _PRESENTATION["components"].items():
+        props = COMPONENT_RULES[component]["props"]
+        if not spec.get("semanticOnly"):
+            props.setdefault("className", TEXT)
+            props.setdefault("style", style)
+        if "regions" in spec:
+            props["classNames"] = _semantic_fields(spec, TEXT)
+            props["styles"] = spec.get("serviceStyles") or _semantic_fields(spec, style)
+
+
+_install_presentation_rules()
 
 
 def finite_number(value: Any) -> bool:
@@ -430,9 +454,6 @@ def _validate_form_props(component: str, props: Mapping[str, Any]) -> str | None
         return "validateTrigger accepts false or field event names"
     if component == "Form.Item" and props.get("name") in ("__proto__", "constructor", "prototype"):
         return "invalid field name"
-    for style in (props.get("style", {}), *props.get("styles", {}).values()):
-        if "backgroundImage" in style or validate_props("Box", {"style": style}):
-            return "invalid form style"
     for rule in props.get("rules", ()):
         if not set(rule).difference({"message", "warningOnly"}):
             return "missing form constraint"
@@ -446,6 +467,12 @@ def _validate_form_props(component: str, props: Mapping[str, Any]) -> str | None
     return None
 
 
+def _uses_scope_class(value: object) -> bool:
+    if isinstance(value, str):
+        return any(token.startswith(_PRESENTATION["scopeClassPrefix"]) for token in value.split())
+    return isinstance(value, Mapping) and any(_uses_scope_class(child) for child in value.values())
+
+
 def validate_props(component: str, props: Mapping[str, Any]) -> str | None:
     """Validate types, required fields and dependent component properties."""
     rule = COMPONENT_RULES[component]
@@ -455,6 +482,16 @@ def validate_props(component: str, props: Mapping[str, Any]) -> str | None:
     for key, value in props.items():
         if key not in rule["props"] or not check_value(rule["props"][key], value):
             return f"invalid {component}.{key}"
+    if _uses_scope_class(props.get("className")) or _uses_scope_class(props.get("classNames")):
+        return "reserved view scope class"
+    if component not in ("Avatar", "Box"):
+        styles = props.get("styles", {})
+        regions = [value for key, value in styles.items() if key != "popup"]
+        regions.extend(styles.get("popup", {}).values())
+        if "style" in props:
+            regions.append(props["style"])
+        if any("backgroundImage" in style or validate_props("Box", {"style": style}) for style in regions):
+            return "invalid component style"
     if component in ("Form", "Form.Item"):
         return _validate_form_props(component, props)
     preference = props.get("preference") if component == "Switch" else None

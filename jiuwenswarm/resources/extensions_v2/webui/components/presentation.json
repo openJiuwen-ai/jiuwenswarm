@@ -1,0 +1,60 @@
+{
+  "scopeClassPrefix": "webui-view-scope-",
+  "components": {
+    "Box": {},
+    "Text": { "regions": ["root"] },
+    "Title": { "regions": ["root"] },
+    "Button": { "regions": ["root", "icon", "content"] },
+    "Input": { "regions": ["root", "input", "prefix", "suffix", "clear", "count"] },
+    "Input.Password": { "regions": ["root", "input", "prefix", "suffix", "clear", "count"] },
+    "TextArea": { "regions": ["root", "textarea", "clear", "count"] },
+    "Checkbox": { "regions": ["root", "icon", "label"] },
+    "Switch": { "regions": ["root", "content", "indicator"] },
+    "Select": {
+      "regions": [
+        "root",
+        "prefix",
+        "suffix",
+        "input",
+        "placeholder",
+        "content",
+        "item",
+        "itemContent",
+        "itemRemove",
+        "clear"
+      ],
+      "popup": ["root", "listItem", "list"]
+    },
+    "TreeSelect": {
+      "regions": ["root", "prefix", "input", "suffix", "content", "placeholder", "item", "itemContent", "itemRemove"],
+      "popup": ["root", "item", "itemTitle", "itemSwitcher"]
+    },
+    "Modal": { "regions": ["root", "header", "body", "footer", "container", "title", "wrapper", "mask", "close"] },
+    "Popover": { "regions": ["root", "container", "arrow", "title", "content"] },
+    "Dropdown": {
+      "regions": ["root", "menu", "item", "itemTitle", "itemIcon", "itemContent"],
+      "semanticOnly": true,
+      "serviceStyles": {
+        "kind": "object",
+        "fields": {
+          "root": {
+            "kind": "object",
+            "fields": { "width": { "kind": "number", "min": 0, "max": 4096 } },
+            "required": []
+          }
+        },
+        "required": []
+      }
+    },
+    "Slider": { "regions": ["root", "track", "rail", "handle"] },
+    "Tabs": { "regions": ["root", "item", "indicator", "body", "content", "header"], "popup": ["root"] },
+    "Image": { "regions": ["root", "image", "cover"], "popup": ["root", "mask", "body", "footer", "actions", "close"] },
+    "Card": { "regions": ["root", "header", "body", "extra", "title", "cover"] },
+    "Empty": { "regions": ["root", "image", "description"] },
+    "Divider": { "regions": ["root", "rail", "content"] },
+    "Tag": { "regions": ["root", "content"] },
+    "Avatar": {},
+    "Form": {},
+    "Form.Item": {}
+  }
+}

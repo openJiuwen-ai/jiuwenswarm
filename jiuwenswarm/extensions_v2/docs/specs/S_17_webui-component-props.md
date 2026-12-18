@@ -70,8 +70,16 @@ Gateway 与 AgentServer 共同支持的属性使用相同名称和语义；宿�
 普通数据数组不参与组件路径解析。
 
 Python `RenderNode.children=()` 是模型默认值，序列化时省略；直接构造 JSON 时，叶子组件应省略节点级 children，不能传 `children: []`。
-插件不能传入任意 `className`、`style`、`onClick`、`srcdoc` 或 ReactNode。Box、Avatar 和表单样式分别遵循第 4.1、4.19、4.22 节的白名单。
-宿主的 `appearance`、主题 token、连接状态和本地交互状态也不是插件 props。
+插件只能使用组件公开的样式属性。禁止传入任意事件回调、`srcdoc` 或 ReactNode。
+宿主的 `hostStyle`、主题 token、连接状态和本地交互状态也不是插件 props。
+
+#### 2.1.1 组件样式与页内视图样式表
+
+第 4 章各组件的字段表与[样式区域清单](../../../resources/extensions_v2/webui/components/presentation.json)共同定义可用属性。除仅开放语义区域的 Dropdown 外，清单内的组件支持可选的 `className`（字符串）和 `style`（React 驼峰属性对象）。Popover 的 `style` 和 `className` 作用于触发容器，`styles` 和 `classNames` 作用于弹层。Dropdown 只开放弹层语义区域，服务端下发的 `styles` 仅支持第 4.20 节的菜单宽度。声明了区域的组件还支持 `classNames` 与 `styles`，分别将区域映射到类名和样式对象。弹层区域按 `popup.root` 等嵌套对象传递。所有区域均可省略，不接受函数、未知区域或节点级 `part`。Form 的区域见第 4.22 节。类名中的 `webui-view-scope-` 前缀由宿主保留，适用于根节点与所有语义区域。
+
+页内插件的内联样式值为字符串或有限数值。Box 的背景图片仍填写图片地址。AgentServer 的样式沿用第 4.1 节 Box 的字段和尺寸约束，除 Box 外不接受 `backgroundImage`，Avatar 仍按第 4.19 节校验。Gateway 使用独立规则。组件先应用自身默认值，再应用插件内联样式，最后合并宿主外观，类名并存。样式表按浏览器层叠规则生效。
+
+可信页内插件可在 `registrar.view(id, { styleSheet })` 注册 CSS 文本。样式表属于目标视图，在本次插件激活期间由该视图的实例共享，覆盖其所属弹层。最后一个实例释放或插件停用后移除。支持选择器列表、嵌套样式、媒体查询、条件规则和关键帧动画。定位和层级可能超出视图的可见范围，作用域只限制样式匹配，不提供安全沙箱。`url()` 和 `image-set()` 的包内相对地址从插件包根目录解析。关键帧名称应直接写在样式表的动画声明或 `var()` 回退值中。运行时由自定义属性提供的动画名称不会自动转换。沿用宿主字体，不支持 `fonts`、`@font-face` 或 `@import`。渲染树不能声明 `styleSheet`。
 
 ### 2.2 基础类型、尺寸与默认值
 
@@ -184,7 +192,7 @@ FileTree 子项路径必须以父目录路径加 `/` 为前缀。
 
 ## 4. 组件属性完整清单
 
-本章各表是该组件的全部顶层 props；表后列出依赖字段、交互和显示行为。
+本章各表和第 2.1.1 节共同定义组件的顶层 props；表后列出依赖字段、交互和显示行为。
 “必填”不包含子节点要求，子节点另见第 2.3 节。第 5 章列出事件 data 的完整结构。
 
 ### 4.1 Box
@@ -217,7 +225,7 @@ AgentServer 校验插件提供的字段，浏览器在渲染前补入缺省值�
 
 `style` 是可选对象。完整字段和类型见 [box.json 的 props.style.fields](../../../resources/extensions_v2/webui/components/box.json)。
 字段名使用 React 的驼峰写法。浏览器解析 CSS 值，协议校验字段类型、枚举、尺寸和图片地址。
-不接受白名单外的字段，包括定位、层级、变换和可直接加载资源的样式简写。
+AgentServer 不接受白名单外的字段，包括定位、层级、变换和可直接加载资源的样式简写。
 
 | 用途 | 顶层属性 | 对应的 `style` 写法 |
 | --- | --- | --- |
@@ -251,7 +259,7 @@ AgentServer 校验插件提供的字段，浏览器在渲染前补入缺省值�
 | `disabled` | boolean | 否 | — | 禁用文字样式 |
 | `ellipsis` | boolean | 否 | — | 单行省略 |
 
-省略 value 显示空文案，字号显示回退 medium；不接受任何 children 或事件。宿主 appearance.style 在适配器中最后覆盖排版样式。
+省略 value 显示空文案，字号显示回退 medium；不接受任何 children 或事件。宿主 `hostStyle.style` 在适配器中最后覆盖排版样式。
 天气等业务状态通过普通 Text.value 的本地化符号与文案、Text.type 的语义色表达；状态分级由插件负责，不新增专用组件或属性。
 
 #### 4.2.1 Title
@@ -637,7 +645,7 @@ FrontendOnly mode loads the local frontend through `file://`. V2 iframes use the
 
 src 显式提供时须为非空合法 URL；允许仅有文本或空头像。图片优先，图片失败后的 children 显示、文本缩放和 gap 使用 AntD 原生行为。
 alt 只描述图片，不作为显示文本；宿主不从账号名推导首字素、配色或字号，相关展示由插件声明。
-style 不接受其他键，宿主 appearance.style 最后覆盖组件样式。size 的 default 别名映射为 medium，
+AgentServer 的 style 不接受其他键，宿主 `hostStyle.style` 最后覆盖组件样式。size 的 default 别名映射为 medium，
 数值只要求有限且在 1..4096，不额外要求整数。无节点级 children 或事件。
 
 ### 4.20 Dropdown
@@ -653,7 +661,7 @@ style 不接受其他键，宿主 appearance.style 最后覆盖组件样式。si
 | `align` | DropdownAlign | 否 | — | Gateway 菜单锚点与偏移 |
 | `autoFocus` | boolean | 否 | — | Gateway 菜单自动聚焦；显示回退 false |
 | `destroyOnHidden` | boolean | 否 | — | Gateway 菜单隐藏时销毁 |
-| `styles` | {root?: {width?: number}} | 否 | — | Gateway 菜单宽度，0..4096px；不接受其他样式字段 |
+| `styles` | {root?: {width?: number}} | 否 | — | 服务端菜单宽度，0..4096px。页内视图可用第 2.1.1 节的弹层语义区域 |
 
 items 必须非空，key 非空且唯一，label 去空白后非空。非空节点 children 与 icon 必须且只能提供一种；icon 模式要求非空 ariaLabel。支持 ui.select，仅允许选择有效未禁用项；菜单开关为本地状态。
 Gateway 仅支持展示型触发子树，不接受 icon。展示子树和菜单 label 节点数组只允许 Box、Text、Avatar、Image、Tag，
@@ -687,7 +695,7 @@ Gateway 仅支持展示型触发子树，不接受 icon。展示子树和菜单 
 | `validateTrigger` | 默认 onBlur。支持 onChange、onBlur、二者的数组或 false；关闭自动校验仍保留提交校验 |
 | `scrollToFirstError` | boolean 或 {focus?: boolean}，默认关闭 |
 | `autoComplete`、`aria-label` | 原生字符串，Form 不接受 `ariaLabel` 别名 |
-| `className`、`style` | 根节点类名和内联样式。样式限 Box 的 CSS 字段白名单，排除 backgroundImage，尺寸沿用第 4.1 节约束 |
+| `className`、`style` | 根节点类名和内联样式。样式规则见第 2.1.1 节 |
 | `classNames`、`styles` | root、label、content、help、helpItem、extra 可选，分别为类名字符串或上述样式对象。不接收函数，不加载外部样式表 |
 
 浏览器负责编辑和校验。保留挂载的隐藏页签和暂时停用保留字段值；断连、replace、clear、实例释放或内容销毁后重新初始化。
@@ -1016,7 +1024,7 @@ TextArea 可作为表单字段。独立 TextArea 通过 `ui.change` 上报全文
 
 普通槽位通过 [WebUIHost.tsx](../../../channels/web/frontend/src/features/webui/react/WebUIHost.tsx) 挂载实例；
 右侧页签由 useWebUIPanels 管理，二者共用 WebUIInstanceView 和运行时的挂载租约。
-宿主 React props（如 appearance、layout、active）不属于第 4 章的插件 props，不可直接下发到渲染树。
+宿主 React props（如 hostStyle、layout、active）不属于第 4 章的插件 props，不可直接下发到渲染树。
 
 ## 7. 变更同步与验收
 

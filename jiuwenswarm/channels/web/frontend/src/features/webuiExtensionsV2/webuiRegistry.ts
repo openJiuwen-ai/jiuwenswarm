@@ -21,6 +21,7 @@ import {
   registerWebUICapabilityProvider, WebUIOpsBuilder, WebUIOpsFactory,
   type Invocation, type ExtensionActivation,
 } from './webuiOps';
+import { prepareViewStyles } from './viewStyles';
 import { combineSignals } from './combineSignals';
 import type { Declaration as SettingsDeclaration } from '../settings/registry/pluginSettingsCatalog';
 
@@ -29,6 +30,7 @@ export interface RegisteredView {
   readonly id: string;
   readonly kind: 'view' | 'entry';
   readonly declaration?: ViewDeclaration;
+  readonly acquireStyles?: ReturnType<typeof prepareViewStyles>;
 }
 
 interface ActivePackage {
@@ -460,9 +462,10 @@ export class WebUIRegistry {
       view: (id, view) => {
         assertCollecting();
         if (!pkg.views.some((item) => item.id === id) || views.has(id)) throw new Error(`Unexpected WebUI view: ${id}`);
-        // A declared view takes no options: it is notified when its slot mounts, and its first frame creates its instance.
-        if (!isRecord(view) || Object.keys(view).length !== 0) throw new Error(`Invalid WebUI view declaration: ${id}`);
-        views.set(id, view);
+        if (!isRecord(view) || Object.keys(view).some((field) => field !== 'styleSheet')) {
+          throw new Error(`Invalid WebUI view declaration: ${id}`);
+        }
+        views.set(id, { styleSheet: view.styleSheet });
       },
       registerEventHandler: (type: string, handler: unknown, pattern: Record<string, unknown>, level: ExtensionHandlerLevel = 'user') => {
         assertCollecting();
@@ -544,7 +547,9 @@ export class WebUIRegistry {
       || !this.bus.hasTarget(activation, readyTarget(id))) {
       throw new Error(`Invalid WebUI view: ${id}`);
     }
-    return Object.freeze({ activation, id, kind, declaration });
+    const acquireStyles =
+      view.styleSheet === undefined ? undefined : prepareViewStyles(view.styleSheet, activation.assetUrl);
+    return Object.freeze({ activation, id, kind, declaration, acquireStyles });
   }
 
 }
