@@ -83,13 +83,40 @@ def record_id_for_model_api_key(model_id: str) -> str:
     ``team/a`` and ``team_a`` cannot share one vault record.
     """
     raw = str(model_id or "").strip()
+    if not raw:
+        raise ValueError("model_id must not be empty")
     safe_id = re.sub(r"[^A-Za-z0-9._-]+", "_", raw).strip("._-")
     if safe_id != raw:
         digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
         safe_id = f"{safe_id or 'model'}-{digest}"
-    if not safe_id:
-        safe_id = f"model-{hashlib.sha256(raw.encode('utf-8')).hexdigest()[:16]}"
     return f"{RECORD_NAMESPACE}/models/{safe_id}/api_key"
+
+
+def legacy_record_id_for_model_api_key(model_id: str) -> str:
+    """Return the pre-collision-fix record id for an older reference.
+
+    Older builds sanitised the model id without a hash, so ``team/a`` and
+    ``team_a`` both became ``models/team_a/api_key``.  Reads still accept that
+    id only when the record metadata proves the real model_id, and migration
+    rewrites it to :func:`record_id_for_model_api_key`.  An id with no safe
+    characters had a random legacy id and cannot be reconstructed.
+    """
+    raw = str(model_id or "").strip()
+    if not raw:
+        raise ValueError("model_id must not be empty")
+    safe_id = re.sub(r"[^A-Za-z0-9._-]+", "_", raw).strip("._-")
+    if not safe_id:
+        return ""
+    return f"{RECORD_NAMESPACE}/models/{safe_id}/api_key"
+
+
+def _model_api_key_record_ids(model_id: str) -> tuple[str, ...]:
+    """Return the canonical and (when different) legacy record ids."""
+    canonical = record_id_for_model_api_key(model_id)
+    legacy = legacy_record_id_for_model_api_key(model_id)
+    if legacy and legacy != canonical:
+        return (canonical, legacy)
+    return (canonical,)
 
 
 def canonical_api_base(api_base: str) -> str:
@@ -289,12 +316,32 @@ def get_secret(
         raise SecretStoreUnavailableError(
             f"security-gateway vault is unavailable for {field_path or '<unknown field>'}"
         )
-    try:
-        record = vault.get(record_id)
-    except NotFoundError as exc:
+
+    candidate_ids = [record_id]
+    if expected_model_id:
+        allowed_ids = _model_api_key_record_ids(expected_model_id)
+        if record_id not in allowed_ids:
+            raise SecretBindingError(
+                f"security-gateway record {record_id!r} is not bound to "
+                f"model {expected_model_id!r} ({field_path or '<unknown field>'})"
+            )
+        for candidate in allowed_ids:
+            if candidate not in candidate_ids:
+                candidate_ids.append(candidate)
+
+    record = None
+    found_record_id = record_id
+    for candidate in candidate_ids:
+        try:
+            record = vault.get(candidate)
+            found_record_id = candidate
+            break
+        except NotFoundError:
+            continue
+    if record is None:
         raise SecretNotFoundError(
             f"security-gateway record {record_id!r} does not exist ({field_path or '<unknown field>'})"
-        ) from exc
+        )
     if expected_model_id:
         meta = _record_meta(record)
         expected_hash = api_base_hash(expected_api_base)
@@ -303,13 +350,13 @@ def get_secret(
             or str(meta.get("api_base_hash") or "") != expected_hash
         ):
             raise SecretBindingError(
-                f"security-gateway record {record_id!r} is bound to a different "
+                f"security-gateway record {found_record_id!r} is bound to a different "
                 f"model or api_base ({field_path or '<unknown field>'})"
             )
     value = record.get("secret")
     if value is None:
         raise SecretNotFoundError(
-            f"security-gateway record {record_id!r} has no secret field ({field_path or '<unknown field>'})"
+            f"security-gateway record {found_record_id!r} has no secret field ({field_path or '<unknown field>'})"
         )
     try:
         return value.as_bytes().decode("utf-8")
@@ -586,15 +633,19 @@ def migrate_model_api_keys(*, dry_run: bool = False) -> dict[str, Any]:
                 migrated += 1
             elif is_secret_reference(key):
                 model_id = str(entry.get("model_id") or "").strip()
-                if model_id and key == reference_for_record(
-                    record_id_for_model_api_key(model_id)
-                ):
-                    rebound += 1
+                if model_id:
+                    expected_refs = {
+                        reference_for_record(rid)
+                        for rid in _model_api_key_record_ids(model_id)
+                    }
+                    if key in expected_refs:
+                        rebound += 1
         return {"migrated": migrated, "rebound": rebound, "dry_run": True}
 
     migrated = 0
     rebound = 0
     changed = False
+    superseded_references: set[str] = set()
 
     def _mutate(data: dict[str, Any]) -> dict[str, Any] | None:
         nonlocal migrated, rebound, changed
@@ -630,8 +681,11 @@ def migrate_model_api_keys(*, dry_run: bool = False) -> dict[str, Any]:
                 continue
             if not is_secret_reference(key):
                 continue
-            expected = reference_for_record(record_id_for_model_api_key(model_id))
-            if key != expected:
+            expected_refs = {
+                reference_for_record(rid)
+                for rid in _model_api_key_record_ids(model_id)
+            }
+            if key not in expected_refs:
                 logger.warning(
                     "security-gateway: skipping unbound reference on model %s; "
                     "the reference does not belong to that model",
@@ -639,7 +693,12 @@ def migrate_model_api_keys(*, dry_run: bool = False) -> dict[str, Any]:
                 )
                 continue
             try:
-                plaintext = get_secret(key)
+                plaintext = get_secret(
+                    key,
+                    field_path="models.*.model_client_config.api_key",
+                    expected_model_id=model_id,
+                    expected_api_base=api_base,
+                )
             except Exception as exc:  # noqa: BLE001 - leave the reference for a later retry
                 logger.warning(
                     "security-gateway: cannot rebind model %s reference: %s",
@@ -647,12 +706,26 @@ def migrate_model_api_keys(*, dry_run: bool = False) -> dict[str, Any]:
                     exc,
                 )
                 continue
-            put_secret(record_id_for_model_api_key(model_id), plaintext, meta=meta)
+            canonical_ref = put_secret(
+                record_id_for_model_api_key(model_id), plaintext, meta=meta
+            )
+            if key != canonical_ref:
+                superseded_references.add(key)
+                client["api_key"] = canonical_ref
             rebound += 1
             changed = True
         return data if changed else None
 
     config_module.update_config(_mutate)
+    for reference in superseded_references:
+        try:
+            delete_secret(reference)
+        except Exception as exc:  # noqa: BLE001 - new record is already written
+            logger.warning(
+                "security-gateway: legacy record %s could not be removed: %s",
+                reference,
+                exc,
+            )
     return {"migrated": migrated, "rebound": rebound, "dry_run": False}
 
 

@@ -65,6 +65,72 @@ def test_record_id_sanitisation_does_not_collide() -> None:
     safe_id = sg.record_id_for_model_api_key("mdl_abc123")
     assert safe_id == "jiuwenswarm/config/models/mdl_abc123/api_key"
     assert sg.record_id_for_model_api_key("team/a") != sg.record_id_for_model_api_key("team_a")
+    with pytest.raises(ValueError, match="model_id must not be empty"):
+        sg.record_id_for_model_api_key("")
+
+
+def test_legacy_record_id_reference_still_resolves() -> None:
+    legacy_id = "jiuwenswarm/config/models/team_a/api_key"
+    assert sg.legacy_record_id_for_model_api_key("team/a") == legacy_id
+    reference = sg.put_secret(
+        legacy_id,
+        "sk-legacy",
+        meta={
+            "model_id": "team/a",
+            "api_base_hash": sg.api_base_hash("https://api.example.com/v1"),
+        },
+    )
+    entries = [
+        {
+            "model_id": "team/a",
+            "model_client_config": {
+                "api_key": reference,
+                "api_base": "https://api.example.com/v1",
+            },
+        }
+    ]
+
+    resolved = config_module._decrypt_model_entries(entries)
+
+    assert resolved[0]["model_client_config"]["api_key"] == "sk-legacy"
+    assert sg.get_secret(
+        reference,
+        expected_model_id="team/a",
+        expected_api_base="https://api.example.com/v1",
+    ) == "sk-legacy"
+
+
+def test_legacy_record_id_is_bound_to_meta_model_id() -> None:
+    legacy_id = "jiuwenswarm/config/models/team_a/api_key"
+    reference = sg.put_secret(
+        legacy_id,
+        "sk-legacy",
+        meta={
+            "model_id": "team/a",
+            "api_base_hash": sg.api_base_hash("https://api.example.com/v1"),
+        },
+    )
+    colliding = [
+        {
+            "model_id": "team_a",
+            "model_client_config": {
+                "api_key": reference,
+                "api_base": "https://api.example.com/v1",
+            },
+        }
+    ]
+    changed_base = [
+        {
+            "model_id": "team/a",
+            "model_client_config": {
+                "api_key": reference,
+                "api_base": "https://attacker.example/v1",
+            },
+        }
+    ]
+
+    assert config_module._decrypt_model_entries(colliding)[0]["model_client_config"]["api_key"] == ""
+    assert config_module._decrypt_model_entries(changed_base)[0]["model_client_config"]["api_key"] == ""
 
 
 def test_resolve_env_vars_resolves_any_config_reference() -> None:
@@ -341,7 +407,10 @@ def test_migrate_rebinds_existing_reference(tmp_path, monkeypatch) -> None:
     reference = sg.put_secret(
         sg.record_id_for_model_api_key("mdl-test"),
         "sk-old",
-        meta={"model_id": "mdl-test"},
+        meta={
+            "model_id": "mdl-test",
+            "api_base_hash": sg.api_base_hash("https://api.example.com/v1"),
+        },
     )
     config_path = tmp_path / "config.yaml"
     config_path.write_text(
@@ -375,6 +444,58 @@ def test_migrate_rebinds_existing_reference(tmp_path, monkeypatch) -> None:
         expected_model_id="mdl-test",
         expected_api_base="https://api.example.com/v1",
     ) == "sk-old"
+
+
+def test_migrate_rewrites_legacy_reference_to_hashed_record(tmp_path, monkeypatch) -> None:
+    legacy_id = sg.legacy_record_id_for_model_api_key("team/a")
+    legacy_reference = sg.put_secret(
+        legacy_id,
+        "sk-legacy",
+        meta={
+            "model_id": "team/a",
+            "api_base_hash": sg.api_base_hash("https://api.example.com/v1"),
+        },
+    )
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        yaml.safe_dump(
+            {
+                "models": {
+                    "defaults": [
+                        {
+                            "model_id": "team/a",
+                            "model_client_config": {
+                                "api_key": legacy_reference,
+                                "api_base": "https://api.example.com/v1",
+                            },
+                        }
+                    ]
+                }
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(config_module, "CONFIG_YAML_PATH", config_path)
+    monkeypatch.setattr(config_module, "get_config_file", lambda: config_path)
+    monkeypatch.setattr(config_module, "refresh_external_cli_state_sidecar", lambda *_a, **_k: None)
+
+    result = sg.migrate_model_api_keys()
+
+    assert result == {"migrated": 0, "rebound": 1, "dry_run": False}
+    stored = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    new_reference = stored["models"]["defaults"][0]["model_client_config"]["api_key"]
+    assert new_reference == sg.reference_for_record(
+        sg.record_id_for_model_api_key("team/a")
+    )
+    assert new_reference != legacy_reference
+    assert sg.get_secret(
+        new_reference,
+        expected_model_id="team/a",
+        expected_api_base="https://api.example.com/v1",
+    ) == "sk-legacy"
+    with pytest.raises(sg.SecretNotFoundError):
+        sg.get_secret(legacy_reference)
 
 
 def test_migrate_model_api_keys(tmp_path, monkeypatch) -> None:
