@@ -233,3 +233,190 @@ async def test_expiry_skips_hitl_and_retires_grant_without_cross_scope_cleanup(s
     await rail.before_invoke(ctx)
     assert s.store.get_active("parent", "main") is None
     assert s.store.get_active("parent", "child") is not None
+
+
+@pytest.mark.asyncio
+async def test_child_gate_member_deny_blocks_skill_tool(setup):
+    """Member-level skill_tool deny must block loading via composed config_provider (issue #8372)."""
+    s = setup
+    from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.subagents import (
+        compose_member_config_provider,
+    )
+    composed_provider = compose_member_config_provider(lambda: s.policy, {"skill_tool": "deny"})
+    gate = SubagentSkillAuthorizationRail(
+        session_id="parent", agent_scope_id="child", permission_key=session_permission_key("parent"),
+        grant_store=s.store,
+        config_provider=composed_provider,
+        skill_resolver=lambda name: (s.skill, str(s.skill), None),
+        trust_resolver=lambda path: SkillTrustLevel.OTHER,
+    )
+    gate.set_sessions_root(s.root)
+    ctx = context("skill_tool", {"skill_name": "probe"})
+    await gate.before_tool_call(ctx)
+    assert ctx.extra.get("_skip_tool") is True
+    assert gate_handled(ctx)
+
+
+@pytest.mark.asyncio
+async def test_child_gate_member_ask_fail_closed_not_approved(setup):
+    """Member-level skill_tool ask must not be silently approved.
+
+    The subagent gate owns skill_tool and ``_proceed_tool_call`` approves
+    unconditionally; its approval flow is tied to manifest overlay diffs, so
+    member-level ASK cannot be routed to the approval flow.  Fail-closed
+    (reject) instead of falling through to approve.
+    """
+    s = setup
+    from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.subagents import (
+        compose_member_config_provider,
+    )
+    composed_provider = compose_member_config_provider(lambda: s.policy, {"skill_tool": "ask"})
+    gate = SubagentSkillAuthorizationRail(
+        session_id="parent", agent_scope_id="child", permission_key=session_permission_key("parent"),
+        grant_store=s.store,
+        config_provider=composed_provider,
+        skill_resolver=lambda name: (s.skill, str(s.skill), None),
+        trust_resolver=lambda path: SkillTrustLevel.OTHER,
+        member_overlay=True,
+    )
+    gate.set_sessions_root(s.root)
+    ctx = context("skill_tool", {"skill_name": "probe"})
+    await gate.before_tool_call(ctx)
+    assert ctx.extra.get("_skip_tool") is True
+    assert gate_handled(ctx)
+
+
+@pytest.mark.asyncio
+async def test_child_gate_no_member_overlay_proceeds_to_approval(setup):
+    """Without member overlay the gate follows the normal approval flow."""
+    s = setup
+    emitted = asyncio.Queue()
+    gate = child_gate(s, approval_sender=emitted.put)
+    ctx = context("skill_tool", {"skill_name": "probe"})
+    waiting = asyncio.create_task(gate.before_tool_call(ctx))
+    request = await asyncio.wait_for(emitted.get(), 2)
+    assert resolve_subagent_approval(session_id="parent", request_id=request.approval_id,
+                                    params={"source": "subagent_skill_load",
+                                            "answers": [{"action": "approve_once"}]})
+    await waiting
+    assert gate_handled(ctx)
+
+
+@pytest.mark.asyncio
+async def test_member_allow_does_not_override_parent_deny(setup):
+    """Member allow must NOT override parent deny (only-tighten semantics)."""
+    s = setup
+    from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.subagents import (
+        compose_member_config_provider,
+    )
+    parent_policy = dict(s.policy)
+    parent_policy["tools"] = {**parent_policy.get("tools", {}), "skill_tool": "deny"}
+    parent_policy["deny_tools"] = [*parent_policy.get("deny_tools", []), "skill_tool"]
+    composed_provider = compose_member_config_provider(
+        lambda: parent_policy, {"skill_tool": "allow"},
+    )
+    config = composed_provider()
+    assert config["tools"].get("skill_tool") == "deny"
+    assert "skill_tool" in config.get("deny_tools", [])
+
+
+@pytest.mark.asyncio
+async def test_extract_member_tool_levels_from_team_rail(setup):
+    """_extract_member_tool_levels reads cap from a mock team smart-permission rail."""
+    from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.subagents import (
+        _extract_member_tool_levels,
+    )
+
+    mock_scope = SimpleNamespace(cap={"skill_tool": "deny", "bash": "ask"})
+    mock_rail = SimpleNamespace(scope=mock_scope)
+    mock_child = SimpleNamespace(configured_rails=lambda: [mock_rail])
+    levels = _extract_member_tool_levels(mock_child)
+    assert levels == {"skill_tool": "deny", "bash": "ask"}
+
+    mock_child_empty = SimpleNamespace(configured_rails=lambda: [])
+    assert _extract_member_tool_levels(mock_child_empty) == {}
+
+
+@pytest.mark.asyncio
+async def test_compose_member_config_provider_deny_evaluation(setup):
+    """compose_member_config_provider with deny yields DENY from evaluate_global_policy_directly."""
+    from agent_shield.tool_permission import get_permission_manager
+    from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.subagents import (
+        compose_member_config_provider,
+    )
+
+    s = setup
+    provider = compose_member_config_provider(lambda: s.policy, {"skill_tool": "deny"})
+    config = provider()
+    assert config["tools"].get("skill_tool") == "deny"
+    assert "skill_tool" in config.get("deny_tools", [])
+    level, _ = await get_permission_manager().evaluate_global_policy_directly(
+        "skill_tool", {"skill_name": "probe"}, config=config,
+    )
+    assert level.value == "deny"
+
+
+@pytest.mark.asyncio
+async def test_e2e_member_deny_via_install_subagent_authorization(setup, tmp_path):
+    """End-to-end: install_subagent_authorization + member cap {skill_tool: deny} blocks skill_tool.
+
+    Verifies the full assembly path: parent gate → install_subagent_authorization
+    → create_subagent → child gate's _evaluate_skill_tool_deny uses composed
+    config_provider → member deny blocks loading.
+
+    The mock team rail is injected *before* the authorization wrapper runs so
+    ``_extract_member_tool_levels`` sees the member cap during assembly (NT-003).
+    """
+    s = setup
+    permission = SkillAuthorizationPermissionRail(config=s.policy)
+    gate = SkillAuthorizationRail(permission_key=permission.permission_key, config_provider=lambda: s.policy,
+                                  grant_store=s.store)
+    gate.bind_session("parent", s.root)
+    parent = create_deep_agent(
+        model=Model(model_client_config=ModelClientConfig(client_provider="OpenAI", api_key="test",
+                                                          api_base="http://127.0.0.1:1"),
+                    model_config=ModelRequestConfig(model="test")),
+        rails=[gate, permission], add_general_purpose_agent=True,
+        workspace=str(tmp_path / "workspace"), auto_create_workspace=False,
+    )
+
+    # Wrap create_subagent so the child already carries a mock team rail with
+    # cap={"skill_tool": "deny"} *before* the authorization wrapper inspects it.
+    mock_scope = SimpleNamespace(cap={"skill_tool": "deny"})
+    mock_team_rail = SimpleNamespace(scope=mock_scope)
+    original_create_subagent = parent.create_subagent
+
+    def create_with_team_rail(subagent_type, subsession_id, *args, **kwargs):
+        child = original_create_subagent(subagent_type, subsession_id, *args, **kwargs)
+        original_configured_rails = child.configured_rails
+        child.configured_rails = lambda: [*original_configured_rails(), mock_team_rail]
+        return child
+
+    parent.create_subagent = create_with_team_rail
+    install_subagent_authorization(parent, lambda: gate)
+
+    child = parent.create_subagent("general-purpose", "parent_sub_child")
+
+    # The wrapper ran with the mock team rail present, so the child gate's
+    # config_provider already carries the member deny overlay.
+    child_rails = child.configured_rails()
+    skill_gates = [r for r in child_rails if isinstance(r, SubagentSkillAuthorizationRail)]
+    assert len(skill_gates) == 1
+
+    from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.subagents import (
+        _extract_member_tool_levels,
+    )
+    levels = _extract_member_tool_levels(child)
+    assert "skill_tool" in levels and levels["skill_tool"] == "deny"
+
+    # Verify the child gate's config_provider already carries the composed
+    # member deny (it was wired during install_subagent_authorization).
+    cfg = skill_gates[0]._config_provider()
+    assert cfg["tools"].get("skill_tool") == "deny"
+
+    # Evaluate via manager to confirm DENY
+    from agent_shield.tool_permission import get_permission_manager
+    level, _ = await get_permission_manager().evaluate_global_policy_directly(
+        "skill_tool", {"skill_name": "probe"}, config=cfg,
+    )
+    assert level.value == "deny"

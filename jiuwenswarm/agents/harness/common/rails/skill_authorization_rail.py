@@ -101,22 +101,38 @@ class SkillAuthorizationRail(CoreSkillAuthorizationRail):
             return getattr(engine, "permission_key", None) == self._permission_key
         return self._engine is engine
 
-    def build_child_rails(self, scope: str, workspace, registry):
-        from .subagent_permission_rail import SubagentPermissionRail, build_tool_permission_approval_sender
+    def build_child_rails(self, scope: str, workspace, registry, *, member_tool_levels=None):
+        from .permissions.skill_authorization.subagents import (
+            compose_member_config_provider,
+        )
+        from .subagent_permission_rail import (
+            SubagentPermissionRail,
+            build_tool_permission_approval_sender,
+        )
         from .subagent_skill_authorization_rail import (
-            SubagentSkillAuthorizationRail, build_context_approval_sender, build_context_expiry_sender,
+            SubagentSkillAuthorizationRail,
+            build_context_approval_sender,
+            build_context_expiry_sender,
         )
 
         def approval_session():
             return getattr(self, "_approval_stream_session", None)
 
+        config_provider = self._config_provider
+        member_overlay = False
+        if member_tool_levels:
+            config_provider = compose_member_config_provider(
+                self._config_provider, member_tool_levels,
+            )
+            member_overlay = True
         expiry = build_context_expiry_sender(approval_session)
         child_gate = SubagentSkillAuthorizationRail(
             session_id=self.session_id, agent_scope_id=scope, permission_key=self._permission_key,
             grant_store=self.store, skill_resolver=self._skill_resolver, trust_resolver=self._trust_resolver,
-            config_provider=self._config_provider, scene_bypass=self._scene_bypass,
+            config_provider=config_provider, scene_bypass=self._scene_bypass,
             approval_sender=build_context_approval_sender(approval_session),
             approval_expiry_sender=expiry, approval_registry=registry,
+            member_overlay=member_overlay,
         )
         permission = SubagentPermissionRail(
             session_id=self.session_id, agent_scope_id=scope, workspace_root=workspace,

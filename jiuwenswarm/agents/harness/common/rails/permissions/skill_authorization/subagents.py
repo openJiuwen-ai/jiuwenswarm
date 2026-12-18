@@ -2,16 +2,119 @@
 
 """Attach dev-stable delegated authorization to the SDK child-agent factory."""
 
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable, Mapping
+from copy import deepcopy
 from functools import wraps
+from typing import Any
 
-from openjiuwen.harness.security.skill_authorization import get_subagent_approval_registry
+from openjiuwen.harness.security.skill_authorization import (
+    get_subagent_approval_registry,
+)
 
-from jiuwenswarm.agents.harness.common.rails.leader_exclusive_tools import EXCLUDED_TOOLS_SPAWN
+from jiuwenswarm.agents.harness.common.rails.leader_exclusive_tools import (
+    EXCLUDED_TOOLS_SPAWN,
+)
 from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.file_store import (
     bind_session_file_context,
 )
-
+from jiuwenswarm.common.permission_tools import normalize_permission_tool_name
 from jiuwenswarm.enterprise import is_enterprise
+
+logger = logging.getLogger(__name__)
+
+_TOOL_LEVELS = frozenset({"allow", "ask", "deny"})
+
+
+def _extract_member_tool_levels(child: Any) -> dict[str, str]:
+    """Read per-member tool levels from team smart-permission rails if present.
+
+    Team smart-permission stores per-member capability overrides (``cap``) on
+    ``_MemberScope``; the gate needs them for the skill_tool deny pre-check
+    (issue #8372).  Non-team modes or rails without ``scope.cap`` return ``{}``.
+    Tool names are normalized with ``normalize_permission_tool_name`` to match
+    the team-side ``_MemberScope.level()`` lookup (NT-002).
+    """
+    try:
+        rails = child.configured_rails()
+    except Exception:
+        logger.warning(
+            "[skill_auth] failed to read configured_rails for member cap extraction",
+            exc_info=True,
+        )
+        return {}
+    for rail in rails:
+        scope = getattr(rail, "scope", None)
+        cap = getattr(scope, "cap", None)
+        if isinstance(cap, dict) and cap:
+            levels: dict[str, str] = {}
+            for k, v in cap.items():
+                if str(v) not in _TOOL_LEVELS:
+                    continue
+                name = normalize_permission_tool_name(k)
+                if name:
+                    levels[name] = str(v)
+            return levels
+    return {}
+
+
+def compose_member_config_provider(
+    base_provider: Callable[[], Any],
+    member_tool_levels: Mapping[str, str],
+) -> Callable[[], dict[str, Any]]:
+    """Wrap a base config provider to overlay per-member tool levels.
+
+    Only-tighten semantics: member ``allow`` does NOT remove a tool from the
+    parent's ``deny_tools`` or ``ask_tools`` — it can only relax an unset tool
+    to ``allow``.  Member ``deny`` / ``ask`` always override the parent level.
+    """
+
+    def config_provider() -> dict[str, Any]:
+        try:
+            base = base_provider()
+        except Exception:
+            logger.warning(
+                "[skill_auth] base config_provider raised; "
+                "member overlay applied to empty config",
+                exc_info=True,
+            )
+            base = {}
+        if not isinstance(base, dict):
+            base = {}
+        if not member_tool_levels:
+            return base
+        config = deepcopy(base)
+        tools = dict(config.get("tools", {}))
+        deny_tools = list(config.get("deny_tools", []))
+        ask_tools = list(config.get("ask_tools", []))
+        allow_tools = list(config.get("allow_tools", []))
+        for name, level in member_tool_levels.items():
+            name = str(name).strip()
+            if not name:
+                continue
+            parent_level = tools.get(name)
+            # Only-tighten: member allow cannot override parent deny/ask.
+            if level == "allow" and parent_level in ("deny", "ask"):
+                continue
+            tools[name] = level
+            for lst in (deny_tools, ask_tools, allow_tools):
+                while name in lst:
+                    lst.remove(name)
+            if level == "deny":
+                deny_tools.append(name)
+            elif level == "ask":
+                ask_tools.append(name)
+            elif level == "allow":
+                allow_tools.append(name)
+        config["tools"] = tools
+        config["deny_tools"] = deny_tools
+        config["ask_tools"] = ask_tools
+        config["allow_tools"] = allow_tools
+        return config
+
+    return config_provider
 
 
 def install_subagent_authorization(parent, get_gate):
@@ -36,7 +139,11 @@ def install_subagent_authorization(parent, get_gate):
         root = gate.sessions_root
         workspace = getattr(child.deep_config.workspace, "root_path", child.deep_config.workspace)
         registry = get_subagent_approval_registry()
-        child_gate, permission = gate.build_child_rails(scope, workspace, registry)
+        member_tool_levels = _extract_member_tool_levels(child)
+        child_gate, permission = gate.build_child_rails(
+            scope, workspace, registry,
+            member_tool_levels=member_tool_levels if member_tool_levels else None,
+        )
         child.add_rail(child_gate).add_rail(permission)
         # Filter at construction and also enforce at execution in the child rail.
         child.deep_config.tools = [
