@@ -58,59 +58,78 @@ export class VoiceStreamingSession {
       return;
     }
     this.media = media;
-    media.getAudioTracks().forEach((track) => {
-      track.onended = () => this.fail('microphoneEnded');
+    try {
+      media.getAudioTracks().forEach((track) => {
+        track.onended = () => this.fail('microphoneEnded');
+      });
+      this.off.push(
+        this.transport.onStateChange((state) => {
+          if (state !== 'ready') this.fail('disconnected');
+        }),
+      );
+      this.off.push(
+        this.transport.on('voice.input.transcript', ({ payload }) => {
+          if (!this.accept(payload)) return;
+          const text = typeof payload.transcript === 'string' ? payload.transcript.trim() : '';
+          if (!text) return;
+          if (this.pendingDeliveries >= 7) return this.fail('deliveryBacklog');
+          this.pendingDeliveries++;
+          this.deliveryTail = this.deliveryTail
+            .then(async () => {
+              if (!this.disposed) await this.callbacks.transcript(text);
+            })
+            .catch(() => {
+              if (!this.disposed) this.callbacks.error('deliveryFailed');
+            })
+            .finally(() => {
+              this.pendingDeliveries--;
+            });
+        }),
+      );
+      this.off.push(
+        this.transport.on('voice.input.error', ({ payload }) => {
+          if (this.accept(payload)) {
+            this.callbacks.error(payload.code === 'ASR_NOT_CONFIGURED' ? 'asrNotConfigured' : 'transcriptionFailed');
+          }
+        }),
+      );
+      this.requested = true;
+      const result = await this.transport.request<{ ready?: boolean; stream_id?: string }>(
+        'voice.input.start',
+        {
+          ...this.identity(),
+        },
+        { timeoutMs: 60000 },
+      );
+      if (this.disposed) return;
+      if (!result.ready || !result.stream_id) throw new Error('inputStreamFailed');
+      this.streamId = result.stream_id;
+      this.capture = new BrowserPcmCapture(
+        media,
+        (pcm) => this.sendPcm(pcm),
+        () => this.fail('recordingFailed'),
+      );
+      this.listening = true;
+      await this.capture.start();
+      if (!this.disposed) this.callbacks.state('listening');
+    } catch (error) {
+      if (!this.disposed) this.cleanupFailedStart(media);
+      throw error;
+    }
+  }
+
+  private cleanupFailedStart(media: MediaStream): void {
+    this.listening = false;
+    this.capture?.stop();
+    this.capture = null;
+    this.off.splice(0).forEach((off) => off());
+    media.getTracks().forEach((track) => {
+      track.onended = null;
+      track.stop();
     });
-    this.off.push(
-      this.transport.onStateChange((state) => {
-        if (state !== 'ready') this.fail('disconnected');
-      }),
-    );
-    this.off.push(
-      this.transport.on('voice.input.transcript', ({ payload }) => {
-        if (!this.accept(payload)) return;
-        const text = typeof payload.transcript === 'string' ? payload.transcript.trim() : '';
-        if (!text) return;
-        if (this.pendingDeliveries >= 7) return this.fail('deliveryBacklog');
-        this.pendingDeliveries++;
-        this.deliveryTail = this.deliveryTail
-          .then(async () => {
-            if (!this.disposed) await this.callbacks.transcript(text);
-          })
-          .catch(() => {
-            if (!this.disposed) this.callbacks.error('deliveryFailed');
-          })
-          .finally(() => {
-            this.pendingDeliveries--;
-          });
-      }),
-    );
-    this.off.push(
-      this.transport.on('voice.input.error', ({ payload }) => {
-        if (this.accept(payload)) {
-          this.callbacks.error(payload.code === 'ASR_NOT_CONFIGURED' ? 'asrNotConfigured' : 'transcriptionFailed');
-        }
-      }),
-    );
-    this.requested = true;
-    const result = await this.transport.request<{ ready?: boolean; stream_id?: string }>(
-      'voice.input.start',
-      {
-        ...this.identity(),
-      },
-      { timeoutMs: 60000 },
-    );
-    if (this.disposed) return;
-    if (!result.ready || !result.stream_id) throw new Error('inputStreamFailed');
-    this.streamId = result.stream_id;
-    this.capture = new BrowserPcmCapture(
-      media,
-      (pcm) => this.sendPcm(pcm),
-      () => this.fail('recordingFailed'),
-    );
-    this.listening = true;
-    await this.capture.start();
-    if (!this.disposed) this.callbacks.state('listening');
+    if (this.media === media) this.media = null;
+    if (this.requested) void this.transport.request('voice.input.stop', this.identity()).catch(() => {});
+    this.streamId = null;
   }
 
   private identity(): Payload {

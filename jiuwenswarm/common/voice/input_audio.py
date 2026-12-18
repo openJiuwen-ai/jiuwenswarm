@@ -80,6 +80,7 @@ class UtteranceSegmenter:
         self.pre_roll.clear()
         self.evidence.clear()
         self.silence = 0
+        self.probability.reset()
         return pcm
 
     def flush(self) -> bytes | None:

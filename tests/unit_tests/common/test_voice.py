@@ -199,3 +199,17 @@ def test_segmenter_requires_speech_then_silence(monkeypatch):
     assert segmenter.flush() is None
     assert segmenter.feed(speech * 5 + silence * 19) == []
     assert segmenter.feed(silence) == [speech * 5 + silence * 20]
+
+
+def test_segmenter_resets_probability_state_after_utterance(monkeypatch):
+    monkeypatch.setenv("MEETING_VAD_START_THRESHOLD", "0.5")
+    monkeypatch.setenv("MEETING_VAD_START_FRAMES", "5")
+    silence = b"\x00\x00" * input_audio.FRAME_SAMPLES
+    speech = b"\x00\x04" * input_audio.FRAME_SAMPLES
+    probability = Mock(side_effect=lambda frame: 0.9 if frame == speech else 0.0)
+    segmenter = input_audio.UtteranceSegmenter(probability)
+
+    assert segmenter.feed(speech * 5 + silence * 19) == []
+    probability.reset.reset_mock()
+    assert segmenter.feed(silence) == [speech * 5 + silence * 20]
+    probability.reset.assert_called_once()

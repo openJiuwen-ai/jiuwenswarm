@@ -204,7 +204,10 @@ class VoiceInputStream:
                         await self.deliver_results(batch)
                     except Exception:
                         logger.exception("Voice transcript batch delivery failed")
-                        await self.emit("voice.input.error", utterance_id=batch[-1][0], code="transcriptionFailed")
+                        try:
+                            await self.emit("voice.input.error", utterance_id=batch[-1][0], code="transcriptionFailed")
+                        except Exception:
+                            logger.exception("Failed to deliver voice input error event")
                     finally:
                         for utterance_id, _ in batch:
                             self.results.pop(utterance_id)
