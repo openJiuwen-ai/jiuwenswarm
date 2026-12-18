@@ -689,6 +689,83 @@ async def test_team_cross_session_steer_uses_team_request_path() -> None:
 
 
 @pytest.mark.asyncio
+async def test_team_stream_passes_active_team_work_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+    states = {"round": False, "stream": False}
+
+    class TeamCoordinator:
+        def snapshot_session(self, session_id: str) -> None:
+            return None
+
+        def run_team_stream(
+            self,
+            session_id: str,
+            request_id: str,
+            work_kind: SessionWorkKind,
+            operation: Any,
+            **kwargs: Any,
+        ) -> AsyncIterator[RuntimeEvent]:
+            captured["kwargs"] = kwargs
+            captured["operation"] = operation
+
+            async def events() -> AsyncIterator[RuntimeEvent]:
+                yield RuntimeEvent(
+                    request_id=request_id,
+                    channel_id="web",
+                    session_id=session_id,
+                    payload={"event_type": "runtime.accepted"},
+                )
+
+            return events()
+
+    def is_round_active(session_id: str) -> bool:
+        captured["probe_session"] = session_id
+        return states["round"]
+
+    def has_stream_task(session_id: str, *, generation: int | None = None) -> bool:
+        captured["probe_session"] = session_id
+        captured["probe_generation"] = generation
+        return states["stream"]
+
+    manager = SimpleNamespace(
+        is_round_active=is_round_active,
+        has_stream_task=has_stream_task,
+        has_interactive_waiter=lambda _session_id: False,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.team.get_team_manager",
+        lambda _channel_id=None: manager,
+    )
+    runtime = AgentRuntime(agent_manager=FakeAgentManager())
+    runtime._started = True
+    runtime._session_coordinator = cast(Any, TeamCoordinator())
+    runtime._ensure_session_registered = AsyncMock()
+    runtime._team_lifecycle = MagicMock(return_value=object())
+    request = AgentRequest(
+        request_id="team-probe",
+        channel_id="web",
+        session_id="team-session",
+        req_method=ReqMethod.CHAT_SEND,
+        is_stream=True,
+        params={"query": "hello", "mode": "team.work.normal"},
+    )
+
+    events = await _collect_events(runtime.stream(request))
+
+    assert events[0].event_type == "runtime.accepted"
+    probe = captured["kwargs"]["team_work_active"]
+    assert callable(probe)
+    assert probe("team-session", 7) is False
+    assert captured["probe_session"] == "team-session"
+    assert captured["probe_generation"] == 7
+    states["round"] = True
+    assert probe("team-session", 7) is True
+    states["round"] = False
+    states["stream"] = True
+    assert probe("team-session", 7) is True
+
+
+@pytest.mark.asyncio
 async def test_team_attach_only_registers_persistent_waiter_kind() -> None:
     """Entering a Team Session as an observer owns a persistent waiter slot."""
     captured: dict[str, object] = {}
