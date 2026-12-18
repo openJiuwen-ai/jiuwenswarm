@@ -142,6 +142,49 @@ async def test_sdk_auto_batch_schema_is_nullable_and_defaults_to_none():
     assert schema['type'] == 'boolean' and schema['nullable'] is True
 
 
+@pytest.mark.parametrize('mode', ['auto', 'explicit', 'failed', 'outer'])
+async def test_batch_progress_keeps_the_plan(batch_fixture, invoke_segment, monkeypatch, mode):
+    from test_accelerator_manifest import declaration
+    from test_batch_execution import SOURCE
+
+    names = ['prep', 'outline', 'generate', 'export']
+    batch_fixture.specs.append(declaration('export', 40))
+    (batch_fixture.segment.code.parent / 'accel_export.py').write_text(
+        SOURCE.replace('STAGE', 'export'), encoding='utf-8',
+    )
+    for spec, successor in zip(batch_fixture.specs, names[1:]):
+        spec['batch'] = {'auto_next': successor}
+    batch_fixture.save()
+    monkeypatch.setattr(agent, 'SkillTurbo', lambda config: batch_fixture.new())
+    if mode == 'failed':
+        batch_fixture.control['outline'] = {'status': 'failed'}
+    selection = {'accelerator': 'prep', 'auto_batch': True}
+    if mode == 'explicit':
+        selection = {'accelerators': [{'id': name} for name in names]}
+    result = await invoke_segment.invoke({'query': 'original', 'skill': 'demo-craft', **selection},
+                                         outer_todo=mode == 'outer')
+    assert result['status'] == ('failed' if mode == 'failed' else 'ok')
+    rows = [call.args[0].payload['tasks'] for call in invoke_segment.writes.await_args_list
+            if call.args[0].type == 'task.update']
+    if mode == 'outer':
+        assert not rows
+        return
+    ids = [task['task_id'] for task in rows[0]]
+    assert len(set(ids)) == len(names)
+    for tasks in rows:
+        assert [task['task_content'] for task in tasks] == names
+        assert [task['task_id'] for task in tasks] == ids
+    statuses = [[task['status'] for task in tasks] for tasks in rows]
+    assert statuses[0] == ['in_progress', 'pending', 'pending', 'pending']
+    assert ['completed', 'in_progress', 'pending', 'pending'] in statuses
+    if mode == 'failed':
+        assert statuses[-1] == ['completed', 'failed', 'skipped', 'skipped']
+    else:
+        assert ['completed', 'completed', 'in_progress', 'pending'] in statuses
+        assert ['completed', 'completed', 'completed', 'in_progress'] in statuses
+        assert statuses[-1] == ['completed'] * 4
+
+
 @pytest.mark.parametrize('mode', [{}, {'auto_batch': None}, {'auto_batch': True}, {'auto_batch': False}])
 async def test_sdk_start_mode_controls_real_chain(batch_fixture, invoke_segment, monkeypatch, mode):
     batch_fixture.specs[0]['batch'] = {'auto_next': 'outline'}
@@ -155,6 +198,10 @@ async def test_sdk_start_mode_controls_real_chain(batch_fixture, invoke_segment,
     assert batch_fixture.calls['outline'] == (0 if mode.get('auto_batch') is False else 1)
     assert batch_fixture.calls['generate'] == 0
     assert result['ledger']['revision'] == (1 if mode.get('auto_batch') is False else 2)
+    expected = ['prep'] if mode.get('auto_batch') is False else ['prep', 'outline']
+    rows = [call.args[0].payload['tasks'] for call in invoke_segment.writes.await_args_list
+            if call.args[0].type == 'task.update']
+    assert rows and all([task['task_content'] for task in tasks] == expected for tasks in rows)
     assert result['delivery_confirmed'] is False
 
 
@@ -213,6 +260,11 @@ async def test_sdk_default_batch_resumes_original_call(batch_fixture, invoke_seg
     assert result['status'] == 'ok' and result['planned_steps'] == ['prep', 'outline'], result
     assert batch_fixture.calls['leaf:prep'] == 1 and batch_fixture.calls['prep'] == 1
     assert batch_fixture.calls['outline'] == 1 and not batch_fixture.calls['generate']
+    snapshots = [call.args[0].payload['tasks'] for call in invoke_segment.writes.await_args_list
+                 if call.args[0].type == 'task.update']
+    assert [task['task_content'] for task in snapshots[0]] == ['prep', 'outline']
+    assert len({tuple(task['task_id'] for task in tasks) for tasks in snapshots}) == 1
+    assert [task['status'] for task in snapshots[-1]] == ['completed', 'completed']
 
 
 @pytest.mark.parametrize('mode', [{}, {'auto_batch': None}, {'auto_batch': False}])
@@ -312,18 +364,28 @@ async def test_segment_ignores_fresh_start_for_existing_task(segment, invoke_seg
     second = await invoke_segment.invoke({'query': '导出已有 PPT 页面', 'skill': 'demo-craft',
                                           'accelerator': 'prep', 'auto_batch': False, 'fresh_start': True})
     assert second['already_done'] is True
+    snapshots = [call.args[0].payload['tasks'] for call in invoke_segment.writes.await_args_list
+                 if call.args[0].type == 'task.update']
+    assert snapshots[-1][0]['status'] == 'skipped'
+    assert snapshots[-1][0]['task_id'] == snapshots[0][0]['task_id']
     assert first['ledger']['task_key'] == second['ledger']['task_key']
     assert segment.calls == {'first': 1, 'root': 1}
 
 
 @pytest.mark.parametrize('outer_todo', [False, True])
-async def test_all_segments_suppress_inner_tasks(segment, invoke_segment, outer_todo):
+async def test_segment_pushes_only_visible_task_snapshots(segment, invoke_segment, outer_todo, monkeypatch):
+    push = AsyncMock()
+    monkeypatch.setattr(tools, '_push_task_event_out_of_band', push)
     result = await invoke_segment.invoke(outer_todo=outer_todo)
     assert result['success'] is True
     outputs = [call.args[0] for call in invoke_segment.writes.await_args_list]
-    assert outputs
-    assert all(output.type not in {'task.start', 'task.complete', 'task.update'} for output in outputs)
-    assert all(not str(getattr(output, 'payload', {}).get('task_id', '')).startswith('task_') for output in outputs)
+    snapshots = [output.payload for output in outputs if output.type == 'task.update']
+    assert bool(snapshots) is not outer_todo
+    assert [call.args for call in push.await_args_list] == [('task.update', snapshot) for snapshot in snapshots]
+    if snapshots:
+        assert all([task['task_content'] for task in snap['tasks']] == ['prep'] for snap in snapshots)
+        assert any(task['status'] == 'in_progress' for snap in snapshots for task in snap['tasks'])
+        assert all(task['status'] == 'completed' for task in snapshots[-1]['tasks'])
 
 
 @pytest.mark.parametrize('outer_todo', [None, False, True])
@@ -332,7 +394,7 @@ async def test_all_segments_suppress_inner_tasks(segment, invoke_segment, outer_
     {'accelerator': 'prep'},
     {'accelerators': [{'id': 'prep'}]},
 ])
-async def test_stage_rows_hidden_for_single_auto_and_explicit_batch(
+async def test_stage_rows_for_single_auto_and_explicit_batch(
     segment, invoke_segment, outer_todo, selection,
 ):
     segment.control['root_output'] = {'message': '内部工作内容保留'}
@@ -342,9 +404,40 @@ async def test_stage_rows_hidden_for_single_auto_and_explicit_batch(
     assert segment.calls == {'first': 1, 'root': 1}
     outputs = [call.args[0] for call in invoke_segment.writes.await_args_list]
     assert outputs
-    assert all(output.type not in {'task.start', 'task.complete', 'task.update'} for output in outputs)
+    assert not any(output.type in {'task.start', 'task.complete'} for output in outputs)
     assert all(not str(output.payload.get('task_id', '')).startswith('task_') for output in outputs)
+    snapshots = [output.payload['tasks'] for output in outputs if output.type == 'task.update']
+    assert bool(snapshots) == (not outer_todo)
+    for tasks in snapshots:
+        assert [task['task_content'] for task in tasks] == ['prep']
     assert any('内部工作内容保留' in output.payload.get('content', '') for output in outputs)
+
+
+async def test_segment_preserves_work_events_without_inner_task_ids(invoke_segment, monkeypatch):
+    from _segment_fixture import SkillTurbo
+
+    original = SkillTurbo.run_accelerator_stream
+    events = [
+        {'event_type': 'chat.reasoning', 'content': '分析', 'task_id': 'task_inner'},
+        {'event_type': 'chat.tool_call', 'name': 'read_file', 'tool_call_id': 'read', 'task_id': 'task_inner'},
+        {'event_type': 'chat.tool_result', 'content': '结果', 'tool_call_id': 'read', 'task_id': 'task_inner'},
+        {'event_type': 'chat.delta', 'content': '回复', 'task_id': 'todo:outer'},
+    ]
+
+    async def stream(self, **kwargs):
+        async for chunk in original(self, **kwargs):
+            yield chunk
+        for event in events:
+            yield SimpleNamespace(payload=event)
+
+    monkeypatch.setattr(SkillTurbo, 'run_accelerator_stream', stream)
+    result = await invoke_segment.invoke()
+    assert result['success']
+    outputs = [call.args[0].payload for call in invoke_segment.writes.await_args_list
+               if call.args[0].type != 'task.update']
+    work = [{k: v for k, v in item.items() if k != 'turbo_context'} for item in outputs[-4:]]
+    assert work == [{k: v for k, v in item.items() if k != 'task_id'} for item in events[:3]] + events[3:]
+    assert all(item['task_id'] == 'task_inner' for item in events[:3])
 
 
 async def test_tool_answers_without_checkpoint_do_not_fresh_execute(segment, invoke_segment):
@@ -366,8 +459,10 @@ async def test_tool_pause_marker_and_resume_complete(segment, invoke_segment):
     assert segment.calls == {'first': 1, 'root': 1}
     outputs = [call.args[0] for call in invoke_segment.writes.await_args_list]
     assert outputs
-    assert all(output.type not in {'task.start', 'task.complete', 'task.update'} for output in outputs)
-    assert all(not str(output.payload.get('task_id', '')).startswith('task_') for output in outputs)
+    snapshots = [output.payload['tasks'] for output in outputs if output.type == 'task.update']
+    assert snapshots
+    assert [task['task_id'] for task in snapshots[0]] == [task['task_id'] for task in snapshots[-1]]
+    assert all(task['status'] == 'completed' for task in snapshots[-1])
 
 
 @pytest.mark.parametrize('mode', [{}, {'auto_batch': None}, {'auto_batch': False}])
@@ -449,7 +544,7 @@ async def test_parent_stream_control_signal_propagates(segment, invoke_segment, 
         await tools._invoke_segment_tool(
             adapter=invoke_segment.adapter, skill='demo-craft', accelerator='prep', params=None,
             inputs=segment.inputs, parent_session=parent, request_id='req', channel_id='test',
-            external_session_id=parent.get_session_id(), outer_task_id='', auto_batch=False,
+            external_session_id=parent.get_session_id(), outer_task_id='', has_outer_todo=False, auto_batch=False,
         )
 
     assert raised.value is signal
