@@ -7016,6 +7016,7 @@
       "mcpCreatedAndConnected": "Connector created and connected successfully.",
       "mcpUpdated": "Connector saved successfully.",
       "mcpUpdatedAndConnected": "Connector saved and connected successfully.",
+      "pluginCreated": "Plugin created successfully.",
       "pluginInstalled": "Plugin installed successfully.",
       "pluginUninstalled": "Plugin uninstalled successfully.",
       "pluginUpdated": "Plugin updated."
