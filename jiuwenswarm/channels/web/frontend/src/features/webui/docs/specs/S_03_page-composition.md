@@ -2,32 +2,40 @@
 
 application.entry 提供整个视口的承载区域。插件使用通用 Box、Image、Card 和 Form 组合页面；没有登录专用布局组件，也不需要额外引入 AntD Layout/Grid/Splitter。
 
-## 通用属性
+## 尺寸与排列
 
-| 组件 | 属性 | 约束 |
-| --- | --- | --- |
-| Box | width、height、minHeight、maxWidth | 有界数值表示 px，或 px/% 字符串；width/height 另支持 auto；尺寸上限 4096px 或 100% |
-| Box | padding | none/sm/md/lg，使用 AntD 主题间距 |
-| Box | marginInline | auto、非负数值或 px/%；数值按 px，尺寸上限与 width 相同，直接使用 CSS margin-inline |
-| Box | gap | none/sm/md/lg 或非负有限数值；数字直接作为 AntD Flex.gap 的 px 值，由插件指定 |
-| Box | backgroundImage、backgroundFit | 插件图片 URL；fit 为 cover/contain，默认 cover，居中且不重复 |
-| Box | visibleFrom | sm/md/lg 分别从 576/768/992px 开始显示；隐藏区域同时停用交互 |
-| Image | fit | contain 完整显示 Logo/宣传图，cover 裁切填满；其余尺寸和 preview 沿用已有属性 |
+页内插件和 AgentServer 插件使用相同的 Box 属性和默认值。各属性的取值范围见 [S_17 第 4.1 节](../../../../../../../../extensions_v2/docs/specs/S_17_webui-component-props.md#41-box)。
 
-背景地址、Logo、宣传图、文案和规则由插件提供。官网只作为视觉参考，本实现不复制官网背景，不内置登录页面素材。
+Box 默认使用弹性布局，顶层 `direction`、`align` 和 `justify` 决定排列与对齐。插件也可在 `props.style` 中设置
+`flexDirection`、`alignItems` 和 `justifyContent`。同一项以宿主外观优先，其次是插件的 `style`，最后是顶层属性。
 
-## 布局语义
+百分比宽度相对于父容器的可用内容宽度计算。设置 `width="100%"`、`maxWidth` 和 `marginInline="auto"` 时，
+内容在窄容器中占满可用宽度，在宽容器中保持最大宽度并水平居中。
 
-Box.direction 控制横向或纵向排列，align/justify 控制子节点对齐，gap 控制节点间距。width=100% 相对父容器的可用内容区计算；maxWidth 限定内容区上限，marginInline=auto 在可用空间内提供对称留白。具体尺寸和间距由插件声明。
+## 滚动区域
 
-插件可用 visibleFrom 隐藏指定断点以下的内容。隐藏节点不占布局空间，其他节点继续按父容器的对齐配置排列；宿主不根据宣传图、表单或其他业务角色决定显示方式。
+页内插件和 AgentServer 插件通过 Box 的 `props.style` 设置滚动区域。
+`style.maxHeight` 限制容器高度，百分比高度需要父容器有可计算的高度。
+当内容高于容器时，`style.overflowY="auto"` 允许纵向滚动。内容宽于容器时，`style.overflowX="auto"` 允许横向滚动。
 
-背景图和 Image.src 均为插件提供的 URL。受保护的 Gateway 资源经通用资源适配器获取，外部资源不携带请求绑定值。
+插件通过子节点的位置决定滚动范围。标题、列表、操作区并列时，只给列表所在的 Box 设置高度上限和滚动属性，
+滚动列表就不会移动标题和操作区。
+
+## 响应式显示与图片
+
+低于 `visibleFrom` 指定的视口宽度时，Box 不占布局空间，子树停止派发事件。其余子节点按父容器的对齐方式重新排列。
+
+Box 的背景图默认居中且不重复。`style.backgroundSize` 优先于顶层 `backgroundFit`，`Image.fit` 控制独立图片缩放。
+`contain` 保留完整图片，`cover` 填满区域并裁切超出部分。插件提供图片地址，浏览器通过通用资源适配器加载受保护的 Gateway 资源。
+外部图片请求不携带宿主的请求绑定值。
 
 ## English contract summary
 
-Entry fills the viewport. Plugins compose pages with generic Box, Image, Card and Form components. The host defines slot placement and baseline spacing; it does not embed a login template or artwork.
+Entry fills the viewport. Plugins compose pages with generic Box, Image, Card and Form components. The host defines slot placement and baseline spacing. Plugins supply the layout and artwork.
 
-Box.direction, align and justify control arrangement and alignment. Numeric gap is passed directly to native AntD Flex.gap in pixels. Width percentages resolve against the available parent content area. maxWidth and native marginInline=auto allow bounded content with symmetric margins. Specific dimensions and spacing belong to the plugin declaration.
+Page and AgentServer plugins share the same Box properties and defaults. Host styles override `props.style`, which overrides the corresponding top-level fields. Box.direction, align and justify control arrangement and alignment. Numeric gap is passed directly to native AntD Flex.gap in pixels. Width percentages resolve against the available parent content area. maxWidth and native marginInline=auto allow bounded content with symmetric margins. Specific dimensions and spacing belong to the plugin declaration.
 
-Box.visibleFrom uses minimum widths of 576/768/992px. Hidden nodes leave the layout and stop accepting interaction; remaining nodes follow their parent alignment. Image.fit supports contain/cover. Backgrounds and images are plugin-provided resource URLs. Gateway resources use the shared resource adapter; external URLs receive no request binding values.
+Page and AgentServer plugins set the height limit and overflow behavior in `Box.props.style` using `maxHeight`, `overflowX` and `overflowY`.
+Place fixed actions outside the scrollable Box so they remain accessible when the list is long.
+
+Box.visibleFrom uses minimum widths of 576/768/992px. Hidden nodes leave the layout and stop dispatching events. Remaining nodes follow their parent alignment. Image.fit supports contain/cover. Backgrounds and images are plugin-provided resource URLs. Gateway resources use the shared resource adapter. External URLs receive no request binding values.

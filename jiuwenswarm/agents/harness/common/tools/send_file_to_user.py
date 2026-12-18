@@ -44,6 +44,24 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _audit_send_file(envelope: Any, *, success: bool, message: str) -> None:
+    """UA/EVT for the enterprise object-store delivery back to the user."""
+    try:
+        from jiuwenswarm.telemetry.audit import audit_claw_log
+
+        audit_claw_log(
+            submdl="file",
+            proc="send_file_to_user",
+            success=success,
+            uid=getattr(envelope, "user_id", None) or None,
+            session_id=getattr(envelope, "session_id", None) or None,
+            request_id=getattr(envelope, "routing_request_id", None) or None,
+            message=message or "send_file_to_user",
+        )
+    except Exception:  # noqa: BLE001
+        logger.warning("send_file_to_user audit skipped", exc_info=True)
+
+
 def looks_like_skill_package(path: str | Path) -> bool:
     """轻量判断交付文件是否为 Skill 包（不解压全量内容）.
 
@@ -605,6 +623,7 @@ class SendFileToolkit:
         owned_assets: list[VerifiedDownloadAsset] = []
         assets_by_path: dict[str, VerifiedDownloadAsset] = {}
         exposure_started = False
+        enterprise_delivery = False
         try:
             from jiuwenswarm.server.runtime.session.session_history import (
                 append_history_record,
@@ -612,7 +631,8 @@ class SendFileToolkit:
 
             from jiuwenswarm.enterprise import is_enterprise
 
-            if envelope.require_execution_authorization and not is_enterprise():
+            enterprise_delivery = is_enterprise()
+            if envelope.require_execution_authorization and not enterprise_delivery:
                 if envelope.asset_owner is None:
                     raise RuntimeError("send_file_asset_owner_missing")
                 for file_path in valid_files:
@@ -652,7 +672,7 @@ class SendFileToolkit:
             # and fall back to the host push unchanged.
             delivered = False
             push_needed = True
-            if is_enterprise():
+            if enterprise_delivery:
                 from jiuwenswarm.enterprise.team.session_live import (
                     publish_team_session_file,
                 )
@@ -691,6 +711,10 @@ class SendFileToolkit:
                 exposure_started = False
                 raise RuntimeError(
                     "send_file_to_user requires an active Runtime push host"
+                )
+            if enterprise_delivery:
+                _audit_send_file(
+                    envelope, success=True, message="send_file_to_user",
                 )
             if envelope.asset_owner is not None:
                 for asset in owned_assets:
@@ -738,6 +762,10 @@ class SendFileToolkit:
                 for mf in missing_files:
                     result_parts.append(f"  - {mf}")
             return "\n".join(result_parts)
+        except Exception as exc:
+            if enterprise_delivery:
+                _audit_send_file(envelope, success=False, message=str(exc))
+            raise
         finally:
             if (
                 owned_assets

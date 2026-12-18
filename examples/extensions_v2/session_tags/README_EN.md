@@ -17,7 +17,9 @@ The native host request supplies the trusted SessionContext and identity. This p
 
 Labels are NFC-normalized, trimmed and case-sensitive: 1–64 characters each, at most 32 per session. Control characters are rejected. Labels are shared session data, not authorization. Errors return `{"error":"CODE"}`; wrong/missing identity, lifecycle barriers and corrupted data do not become empty collections.
 
-For add/remove, change `event.event_input["tag"]` in `on_change`; for rename, only `new_tag` is editable and the source tag is protected. You may return `{"deny":"reason"}` before next. The action and target identity are protected. After CORE commits, fabricated success/denial outputs cannot replace its actual receipt.
+In `on_change`, construct new input to rewrite valid `tag`, `action` and `new_tag` fields, or return `{"deny":"reason"}` before next. Ops consume the event chain's final result. The default CORE performs storage operations; USER handlers may handle the request or adjust its result. Ops retain the host-bound session. The current chain does not rematch handlers; call Ops again to start a new matching chain.
+
+Tag events do not require private invocation frames. Cancellation follows normal asynchronous call semantics: an existing storage thread may still finish its write. Read again when confirmation is needed.
 
 Only current-session read/add/remove/atomic rename are implemented. List queries and filtering are out of scope. Independently inspect `tags` in the session's `metadata.json`; uninstall/reinstall the example and read again to verify session-owned persistence.
 

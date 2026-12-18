@@ -1338,7 +1338,7 @@ test('the v2 reducer rebuilds only subjects whose events changed', () => {
 
 test('schema-v2 sequence validation is isolated across runtime epochs', () => {
   const beforeRestart = contextMessage('before-restart', 'user', 'before restart');
-  const afterRestart = contextMessage('after-restart', 'user', 'after restart');
+  const afterRestart = { ...contextMessage('after-restart', 'user', 'after restart'), source_kind: 'query' };
   const records = [
     v2Record({
       eventId: 'event-before-restart',
@@ -1461,6 +1461,53 @@ test('new epoch baseline does not replay unchanged logical system slots', () => 
   assert.equal(cells.filter(cell => cell.kind === 'system').length, 2);
   assert.deepEqual(cells.filter(cell => cell.kind === 'user').map(cell => cell.text), [
     'current input',
+  ]);
+});
+
+test('unchanged epoch baseline stays silent and still seeds the next delta', () => {
+  const system = contextMessage('openjiuwen:request-system-slot:0', 'system', 'stable prompt');
+  const original = { ...contextMessage('original-query', 'user', 'same text'), source_kind: 'query' };
+  const repeated = { ...original, message_id: 'new-query' };
+  const records = [
+    v2Record({
+      eventId: 'event-before-recovery',
+      sequence: 1,
+      sequenceEpoch: 'before-recovery',
+      time: 1_000_000,
+      turn: 1,
+      payload: contextCommit('window-before-recovery', null, [system, original], []),
+    }),
+    v2Record({
+      eventId: 'event-after-recovery',
+      sequence: 1,
+      sequenceEpoch: 'after-recovery',
+      traceId: '88888888888888888888888888888888',
+      time: 2_000_000,
+      turn: 2,
+      payload: contextCommit('window-after-recovery', null, [system, original], []),
+    }),
+    v2Record({
+      eventId: 'event-follow-up',
+      sequence: 2,
+      sequenceEpoch: 'after-recovery',
+      traceId: '88888888888888888888888888888888',
+      time: 3_000_000,
+      turn: 3,
+      payload: contextCommit('window-follow-up', 'window-after-recovery', [system, original, repeated], [{
+        op: 'insert',
+        message_id: repeated.message_id,
+        index: 2,
+        message: repeated,
+      }]),
+    }),
+  ];
+
+  const cells = cellsOf(projectOtelTrajectory(records));
+
+  assert.equal(cells.filter(cell => cell.kind === 'system').length, 1);
+  assert.deepEqual(cells.filter(cell => cell.kind === 'user').map(cell => cell.messageSource.messageId), [
+    'original-query',
+    'new-query',
   ]);
 });
 
@@ -3371,7 +3418,7 @@ test('a resumed run does not present the messages it resumed with as newly said'
     source_kind: 'query',
   };
   const askedNow = {
-    ...contextMessage('msg-second', 'user', 'what was asked after the restart'),
+    ...contextMessage('msg-second', 'user', askedBefore.content),
     source_kind: 'query',
   };
   const records = [
@@ -3392,14 +3439,13 @@ test('a resumed run does not present the messages it resumed with as newly said'
   ];
 
   const snapshot = projectOtelTrajectory(records);
-  const userText = snapshot.turns
-    .flatMap(turn => turn.groups.flatMap(group => group.cells))
+  const userMessageIds = cellsOf(snapshot)
     .filter(cell => cell.kind === 'user')
-    .map(cell => String(cell.text ?? ''));
+    .map(cell => cell.messageSource.messageId);
 
   // Each message appears once. Presenting the baseline as all-new would show
   // the first one twice, which is what a reader saw after every restart.
-  assert.deepEqual(userText, ['the first thing asked', 'what was asked after the restart']);
+  assert.deepEqual(userMessageIds, ['msg-first', 'msg-second']);
 });
 
 test('tool payload unwraps a recorded invocation signature to the model arguments', async () => {

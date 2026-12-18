@@ -876,7 +876,8 @@ def _task_text(value: Any, limit: int | None = None) -> str:
 
 class _TeamPermissionBase(JiuwenSwarmPermissionInterruptRail):
     def __init__(self, *, config: dict, tool_names: Any, llm: Any, model_name: Any,
-                 host: Any, exact_persist_callback: Any, scope: _MemberScope) -> None:
+                 host: Any, exact_persist_callback: Any, scope: _MemberScope,
+                 permission_key: str | None = None) -> None:
         self.scope = scope
         scene_hook = host.permission_scene_hook
 
@@ -889,6 +890,10 @@ class _TeamPermissionBase(JiuwenSwarmPermissionInterruptRail):
         super().__init__(
             config=config, tool_names=tool_names, llm=llm, model_name=model_name,
             host=replace(host, permission_scene_hook=scene), exact_persist_callback=exact_persist_callback,
+            # build_permission_rail 按 manager key 寻址，固定下发会话
+            # permission_key；必须原样透传，丢弃会让本 rail 落到默认 key 上，
+            # 与同会话配置发布和 uninit 回收错位（并行会话互相覆盖）。
+            permission_key=permission_key,
         )
 
     async def reviewer_current_task(self, ctx: Any) -> _ReviewerTask | None:

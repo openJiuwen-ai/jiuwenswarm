@@ -18,11 +18,18 @@ generated: true
 | [agent-gateway/agent_gateway/channel_manager/web](#module-agent-gateway-agent_gateway-channel_manager-web) |
 | [agent-gateway/agent_gateway/common](#module-agent-gateway-agent_gateway-common) |
 | [agent-gateway/agent_gateway/message_handler](#module-agent-gateway-agent_gateway-message_handler) |
+| [agent-harness](#module-agent-harness) |
+| [agent-plugin-runtime](#module-agent-plugin-runtime) |
+| [agent-runtime](#module-agent-runtime) |
+| [agent-server](#module-agent-server) |
 | [agent_teams](#module-agent_teams) |
 | [agent_teams/workflow](#module-agent_teams-workflow) |
+| [channel-access](#module-channel-access) |
 | [channels/web/frontend](#module-channels-web-frontend) |
+| [connectors](#module-connectors) |
 | [docs](#module-docs) |
 | [gateway](#module-gateway) |
+| [jiuwenmate](#module-jiuwenmate) |
 | [jiuwenswarm](#module-jiuwenswarm) |
 | [jiuwenswarm/acp](#module-jiuwenswarm-acp) |
 | [jiuwenswarm/agents/harness](#module-jiuwenswarm-agents-harness) |
@@ -50,6 +57,7 @@ generated: true
 | [jiuwenswarm/server/jiuwenmate](#module-jiuwenswarm-server-jiuwenmate) |
 | [jiuwenswarm/server/runtime](#module-jiuwenswarm-server-runtime) |
 | [jiuwenswarm/server/runtime/agent_adapter](#module-jiuwenswarm-server-runtime-agent_adapter) |
+| [jiuwenswarm/server/runtime/mcp](#module-jiuwenswarm-server-runtime-mcp) |
 | [jiuwenswarm/server/runtime/session](#module-jiuwenswarm-server-runtime-session) |
 | [jiuwenswarm/server/runtime/skill](#module-jiuwenswarm-server-runtime-skill) |
 | [jiuwenswarm/server/supervisor](#module-jiuwenswarm-server-supervisor) |
@@ -62,6 +70,11 @@ generated: true
 | [server/runtime/agent_adapter](#module-server-runtime-agent_adapter) |
 | [server/runtime/mcp](#module-server-runtime-mcp) |
 | [server/runtime/session](#module-server-runtime-session) |
+| [session-management](#module-session-management) |
+| [team-agent](#module-team-agent) |
+| [tool-discovery](#module-tool-discovery) |
+| [web-gateway](#module-web-gateway) |
+| [web-ui](#module-web-ui) |
 
 <a id="module-agent-core-openjiuwen-agent_teams"></a>
 
@@ -113,6 +126,54 @@ generated: true
 |---|---|---|---|---|---|
 | [D-20261202-1105-ptc-mode](active/D_20261202_1105_ptc-mode/design.md) | JiuwenSwarm PTC（程序化工具调用）模式设计方案（主进程协程 + rusty_v8 内嵌引擎版） | in-development | yangzequ | harness | 2026-12-02 |
 
+<a id="module-agent-harness"></a>
+
+## agent-harness
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261123-1040-plugin-runtime-lifecycle](proposals/D_20261123_1040_plugin-runtime-lifecycle/design.md) | 原生插件服务注入与装备生命周期 | draft | henry hu | harness | 2026-11-23 |
+
+<a id="module-agent-plugin-runtime"></a>
+
+## agent-plugin-runtime
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261123-1040-plugin-runtime-lifecycle](proposals/D_20261123_1040_plugin-runtime-lifecycle/design.md) | 原生插件服务注入与装备生命周期 | draft | henry hu | harness | 2026-11-23 |
+
+<a id="module-agent-runtime"></a>
+
+## agent-runtime
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261123-1040-plugin-runtime-lifecycle](proposals/D_20261123_1040_plugin-runtime-lifecycle/design.md) | 原生插件服务注入与装备生命周期 | draft | henry hu | harness | 2026-11-23 |
+
+### 开发后 (archive)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261123-1040-mcp-app-messaging-and-context](archive/D_20261123_1040_mcp-app-messaging-and-context/design.md) | MCP App 消息与上下文投递 | shipped | henry hu | protocol | 2026-11-23 |
+| [D-20261123-1040-swarmflow-host-recovery](archive/D_20261123_1040_swarmflow-host-recovery/design.md) | Team SwarmFlow 宿主归因与恢复协作 | shipped | henry hu | harness | 2026-11-23 |
+| [D-20261123-1625-bilingual-progressive-tool-discovery](archive/D_20261123_1625_bilingual-progressive-tool-discovery/design.md) | 渐进式工具发现与双语目录 | shipped | henry hu | harness | 2026-11-23 |
+
+<a id="module-agent-server"></a>
+
+## agent-server
+
+### 开发后 (archive)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261106-1713-jiuwenmate-im-ingress-and-result-delivery](archive/D_20261106_1713_jiuwenmate-im-ingress-delivery/design.md) | JiuwenMate IM 接入与候选结果投递 | shipped | henry hu | core | 2026-11-06 |
+
 <a id="module-agent_teams"></a>
 
 ## agent_teams
@@ -135,9 +196,29 @@ generated: true
 | [SDD-0010](archive/D_20260730_jiuwen-tui-nested-workflow-and-budget-observability/design.md) | jiuwen TUI 嵌套 Workflow 与 Budget 可观测性 | shipped | @chenchunzhou | observability | 2026-08-06 |
 | [SDD-0028](archive/D_20260922_swarmflow-verify-fork-observability/design.md) | swarmflow verify / fork 可观测与前端呈现 | shipped | @xiajing | observability | 2026-09-29 |
 
+<a id="module-channel-access"></a>
+
+## channel-access
+
+### 开发后 (archive)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261123-1638-gateway-session-e2a](archive/D_20261123_1638_gateway-session-e2a/design.md) | Web 会话管理与 E2A 转发 | shipped | henry hu | protocol | 2026-11-23 |
+
 <a id="module-channels-web-frontend"></a>
 
 ## channels/web/frontend
+
+<a id="module-connectors"></a>
+
+## connectors
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261215-1106-qcc-mcp-oauth](proposals/D-20261215-1106-qcc-mcp-oauth/design.md) | 企查查 MCP 连接器 OAuth 2.0 授权接入设计方案 | draft | dufengyang | core | 2026-12-16 |
 
 <a id="module-docs"></a>
 
@@ -152,6 +233,30 @@ generated: true
 <a id="module-gateway"></a>
 
 ## gateway
+
+<a id="module-jiuwenmate"></a>
+
+## jiuwenmate
+
+### 开发后 (archive)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261106-1713-jiuwenmate-agent-mail-runtime](archive/D_20261106_1713_jiuwenmate-agent-mail/design.md) | JiuwenMate 员工 Agent Mail 授权与邮件工具 | shipped | henry hu | core | 2026-11-06 |
+| [D-20261106-1713-jiuwenmate-dingtalk-cli-and-user-identity](archive/D_20261106_1713_jiuwenmate-dingtalk-cli-access/design.md) | JiuwenMate 钉钉 CLI、用户身份与群文档能力 | shipped | henry hu | core | 2026-11-06 |
+| [D-20261106-1713-jiuwenmate-colleague-configuration-and-connections](archive/D_20261106_1713_jiuwenmate-employee-config-and-connections/design.md) | JiuwenMate 员工配置发布与连接身份 | shipped | henry hu | core | 2026-11-06 |
+| [D-20261106-1713-jiuwenmate-group-records-search-and-sharing](archive/D_20261106_1713_jiuwenmate-group-collaboration/design.md) | JiuwenMate 群协作、历史检索与来源分享 | shipped | henry hu | core | 2026-11-06 |
+| [D-20261106-1713-jiuwenmate-im-ingress-and-result-delivery](archive/D_20261106_1713_jiuwenmate-im-ingress-delivery/design.md) | JiuwenMate IM 接入与候选结果投递 | shipped | henry hu | core | 2026-11-06 |
+| [D-20261106-1713-jiuwenmate-employee-permissions-and-approvals](archive/D_20261106_1713_jiuwenmate-permissions-and-approvals/design.md) | JiuwenMate 员工权限模式与工具审批 | shipped | henry hu | core | 2026-11-06 |
+| [D-20261106-1713-jiuwenmate-request-dispatch-and-control](archive/D_20261106_1713_jiuwenmate-request-dispatch-and-control/design.md) | JiuwenMate 请求产生、执行与恢复运行时 | shipped | henry hu | core | 2026-11-06 |
+| [D-20261106-1713-jiuwenmate-web-private-conversations](archive/D_20261106_1713_jiuwenmate-web-workbench/design.md) | JiuwenMate Web 会话工作台与管理观测 | shipped | henry hu | core | 2026-11-06 |
+| [D-20261106-1713-jiuwenmate-workspace-resources-and-knowledge](archive/D_20261106_1713_jiuwenmate-workspace-and-knowledge/design.md) | JiuwenMate 资源、知识与 Lark 用户环境装配 | shipped | henry hu | core | 2026-11-06 |
+| [D-20261123-1247-jiuwenmate-welink-office](archive/D_20261123_1247_jiuwenmate-welink-office/design.md) | JiuwenMate WeLink 邮件、日历与会议 | shipped | henry hu | messaging | 2026-11-23 |
+| [D-20261106-1641-jiuwenmate-persistent-agent-host-integration](archive/D_20261106_1641_jiuwenmate-persistent-agent-host/design.md) | JiuwenMate Core 宿主契约适配 | superseded | henry hu | core | 2026-11-06 |
+| [D-20261106-1713-jiuwenmate-personal-data-cli-access](archive/D_20261106_1713_jiuwenmate-lark-personal-data/design.md) | JiuwenMate 个人资料与 Lark CLI 用户身份 | superseded | henry hu | core | 2026-11-06 |
+| [D-20261106-1713-jiuwenmate-management-observability](archive/D_20261106_1713_jiuwenmate-management-queries-and-stats/design.md) | JiuwenMate 管理查询与执行统计 | superseded | henry hu | core | 2026-11-06 |
+| [D-20261106-1713-jiuwenmate-request-recovery](archive/D_20261106_1713_jiuwenmate-request-recovery/design.md) | JiuwenMate 遗留请求结清与恢复调度 | superseded | henry hu | core | 2026-11-06 |
+| [D-20261106-1713-jiuwenmate-scheduled-requests](archive/D_20261106_1713_jiuwenmate-scheduled-requests/design.md) | JiuwenMate 定时任务与到期请求派发 | superseded | henry hu | core | 2026-11-06 |
 
 <a id="module-jiuwenswarm"></a>
 
@@ -245,6 +350,7 @@ generated: true
 
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
+| [D-20261215-1106-qcc-mcp-oauth](proposals/D-20261215-1106-qcc-mcp-oauth/design.md) | 企查查 MCP 连接器 OAuth 2.0 授权接入设计方案 | draft | dufengyang | core | 2026-12-16 |
 | [SDD-0026](proposals/D_20260915_trajectory-observability-web-ui/design.md) | 轨迹观测前端：单 Agent、Subagent 与 Team 多 Agent 轨迹 UI | draft | @alan_cheng | observability | 2026-09-15 |
 | [D-20261120-1701-swarmchat-auto-reply](proposals/D_20261120_1701_swarmchat-auto-reply/design.md) | SwarmChat 群成员自动判断是否回复设计方案 | draft | weichenhao | messaging | 2026-11-24 |
 
@@ -483,6 +589,16 @@ generated: true
 | [D-20261104-1141-npc-team-member-sessions](active/D_20261104_1141_npc-team-member-sessions/design.md) | NPC 主从会话与按需搜索工具 | in-development | kdgmpw | harness | 2026-11-04 |
 | [D-20261202-1105-ptc-mode](active/D_20261202_1105_ptc-mode/design.md) | JiuwenSwarm PTC（程序化工具调用）模式设计方案（主进程协程 + rusty_v8 内嵌引擎版） | in-development | yangzequ | harness | 2026-12-02 |
 
+<a id="module-jiuwenswarm-server-runtime-mcp"></a>
+
+## jiuwenswarm/server/runtime/mcp
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261215-1106-qcc-mcp-oauth](proposals/D-20261215-1106-qcc-mcp-oauth/design.md) | 企查查 MCP 连接器 OAuth 2.0 授权接入设计方案 | draft | dufengyang | core | 2026-12-16 |
+
 <a id="module-jiuwenswarm-server-runtime-session"></a>
 
 ## jiuwenswarm/server/runtime/session
@@ -588,8 +704,60 @@ generated: true
 
 ## server/runtime/session
 
+<a id="module-session-management"></a>
+
+## session-management
+
+### 开发后 (archive)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261123-1638-gateway-session-e2a](archive/D_20261123_1638_gateway-session-e2a/design.md) | Web 会话管理与 E2A 转发 | shipped | henry hu | protocol | 2026-11-23 |
+
+<a id="module-team-agent"></a>
+
+## team-agent
+
+### 开发后 (archive)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261123-1040-swarmflow-host-recovery](archive/D_20261123_1040_swarmflow-host-recovery/design.md) | Team SwarmFlow 宿主归因与恢复协作 | shipped | henry hu | harness | 2026-11-23 |
+
+<a id="module-tool-discovery"></a>
+
+## tool-discovery
+
+### 开发后 (archive)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261123-1625-bilingual-progressive-tool-discovery](archive/D_20261123_1625_bilingual-progressive-tool-discovery/design.md) | 渐进式工具发现与双语目录 | shipped | henry hu | harness | 2026-11-23 |
+
+<a id="module-web-gateway"></a>
+
+## web-gateway
+
+### 开发后 (archive)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261123-1638-gateway-session-e2a](archive/D_20261123_1638_gateway-session-e2a/design.md) | Web 会话管理与 E2A 转发 | shipped | henry hu | protocol | 2026-11-23 |
+
+<a id="module-web-ui"></a>
+
+## web-ui
+
+### 开发后 (archive)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261123-1040-mcp-app-messaging-and-context](archive/D_20261123_1040_mcp-app-messaging-and-context/design.md) | MCP App 消息与上下文投递 | shipped | henry hu | protocol | 2026-11-23 |
+| [D-20261123-1040-swarmflow-host-recovery](archive/D_20261123_1040_swarmflow-host-recovery/design.md) | Team SwarmFlow 宿主归因与恢复协作 | shipped | henry hu | harness | 2026-11-23 |
+
 ## 生命周期状态待核实
 
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
 | [SDD-0030](proposals/D_20261120_session-default-equipment/design.md) | 全局默认装备（Default Equipment）：新会话自动挂载默认扩展/连接器 | implemented | StoneChan_ | core | 2026-11-24 |
+| [D-20261217-1148-project-session-index](active/D_20261217_1148_project-session-index/design.md) | 项目展示查询的会话投影索引 | approved | kdgmpw | core | 2026-12-17 |

@@ -78,14 +78,14 @@ def test_external_skill_install_rejects_catalog_child_name(tmp_path, monkeypatch
         for force in (False, True):
             with pytest.raises(skill_manager.SkillRpcError) as error:
                 asyncio.run(manager.handle_skills_import_local({"path": str(path), "force": force}))
-            assert error.value.code == skill_manager.ERROR_SKILL_NAME_CONFLICT
+            assert error.value.code == skill_manager.ERROR_SKILL_IS_BUILTIN
     market_results = (
         asyncio.run(manager.handle_skills_install({"spec": "sample@market", "force": True})),
         asyncio.run(manager.handle_skills_clawhub_download({"slug": "sample", "force": True})),
         manager._commit_skillnet_install(package, "sample", {}, "https://example.com/sample", force=True),
     )
     for result in market_results:
-        assert result["code"] == skill_manager.ERROR_SKILL_NAME_CONFLICT
+        assert result["code"] == skill_manager.ERROR_SKILL_IS_BUILTIN
 
     asset_package = tmp_path / "imported" / "sample"
     shutil.copytree(package, asset_package)
@@ -121,11 +121,11 @@ def test_builtin_install_rejects_catalog_member_name(tmp_path, monkeypatch):
 
     result = asyncio.run(manager.handle_skills_install_builtin({"name": "sample"}))
     assert result["success"] is False
-    assert result["code"] == skill_manager.ERROR_SKILL_NAME_CONFLICT
+    assert result["code"] == skill_manager.ERROR_SKILL_IS_BUILTIN
     assert not (skills / "sample").exists()
 
     bare = asyncio.run(manager.handle_skills_install({"spec": "sample"}))
-    assert bare["code"] == skill_manager.ERROR_SKILL_NAME_CONFLICT
+    assert bare["code"] == skill_manager.ERROR_SKILL_IS_BUILTIN
     assert not (skills / "sample").exists()
 
 
@@ -148,7 +148,7 @@ def test_builtin_install_rejects_catalog_member_before_workspace_migration(tmp_p
 
     result = asyncio.run(manager.handle_skills_install_builtin({"name": "sample"}))
     assert result["success"] is False
-    assert result["code"] == skill_manager.ERROR_SKILL_NAME_CONFLICT
+    assert result["code"] == skill_manager.ERROR_SKILL_IS_BUILTIN
     assert not (skills / "sample").exists()
 
 
@@ -189,13 +189,13 @@ def test_skill_sync_rejects_catalog_child_during_preflight(tmp_path, monkeypatch
 
     with pytest.raises(skill_manager.SkillRpcError) as error:
         asyncio.run(manager.handle_skill_sync_apply(params))
-    assert error.value.code == skill_manager.ERROR_SKILL_NAME_CONFLICT
+    assert error.value.code == skill_manager.ERROR_SKILL_IS_BUILTIN
     assert not (skills / "external").exists()
 
     result = asyncio.run(manager.handle_skill_sync_apply({**params, "mode": "best_effort"}))
     assert [entry["name"] for entry in result["applied"]] == ["external"]
     assert [(entry["name"], entry["reason"]) for entry in result["skipped"]] == [
-        ("sample", skill_manager.ERROR_SKILL_NAME_CONFLICT),
+        ("sample", skill_manager.ERROR_SKILL_IS_BUILTIN),
     ]
     assert not (skills / "sample").exists()
 
@@ -229,7 +229,7 @@ def test_force_install_preserves_builtin_catalog(tmp_path, monkeypatch):
             manager._commit_skillnet_install(package, name, {}, "https://example.com/skill", force=True),
         )
         for result in results:
-            assert result["code"] == skill_manager.ERROR_SKILL_NAME_CONFLICT
+            assert result["code"] == skill_manager.ERROR_SKILL_IS_BUILTIN
         assert skill_tree_digest(catalog) == original_catalog
         assert state_file.read_bytes() == original_state
 

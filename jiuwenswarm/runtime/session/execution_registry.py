@@ -43,6 +43,7 @@ class SessionExecutionRegistry:
             snapshot = handle.snapshot()
             self._before_change(replace(
                 snapshot, state=state,
+                wait_kind=handle.control_wait_kind if state is SessionExecutionState.WAITING_FOR_CONTROL else None,
                 error=str(error) if error is not None else snapshot.error,
             ))
 
@@ -119,6 +120,7 @@ class SessionExecutionRegistry:
         self._commit_before_change(handle, state, error=error)
         handle.state = state
         handle.waiting_control_ids = frozenset()
+        handle.user_input_ids = frozenset()
         handle.agent = None
         handle.finished_at = time.monotonic()
         if error is not None:

@@ -115,14 +115,6 @@ class ChatSendParams(TypedDict, total=False):
     只控制 Web 界面自身的语言（前端 i18n），不参与回复语言、lead-in 或团队文案决议。
     """
 
-    preferred_response_language: NotRequired[Literal["auto", "zh", "en"]]
-    """模型最终回复语言。
-
-    省略与 ``auto`` 都不把整段 ``content`` 当成回复语锚，最终回复跟本轮指令。
-    ``zh`` / ``en`` 约束最终回复使用该语言。
-    已有会话锁时，lead-in 与团队文案保持该锁，不因本字段重检。
-    """
-
     attachments: NotRequired[list[dict]]
     """附件列表（@file 等）。结构待统一定义。"""
 

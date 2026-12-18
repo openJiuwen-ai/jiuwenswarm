@@ -21,6 +21,7 @@ from openjiuwen.core.extension.data.json_values import valid_package_id
 from openjiuwen.core.extension.errors import ExtensionFailure
 from openjiuwen.core.extension.versions import parse_version
 
+from agent_gateway.common.extension_packages import STATE_VERSION, collision_message, masked_packages
 from jiuwenswarm.extensions_v2.management.containers import bundle_overall_status
 from jiuwenswarm.extensions_v2.manifest_io import (
     DOMAIN_AGENT_SERVER,
@@ -674,7 +675,10 @@ def _summary(
     if claim is not None and not _root_on_disk(claim.root):
         # A stale active row can outlive a manually deleted copy.
         claim = None
-    if recorded is not None:
+    data = store.shared.read() if store is not None else {}
+    if recorded is not None and data.get("schema_version") == STATE_VERSION:
+        enabled = recorded.enabled and recorded.status not in {"standby", "uninstalling"}
+    elif recorded is not None:
         if recorded.status == "failed":
             enabled = False
         elif recorded.install_path and _has_live_claim(recorded, claim):
@@ -720,6 +724,12 @@ def _summary(
         overall = "enabled" if enabled else "disabled"
     else:
         overall = "enabled" if enabled else "disabled"
+    conflict = masked_packages(data).get(entry.package_id) if installed else None
+    description = _localized(display.get("description"), "")
+    if conflict:
+        active = enabled = False
+        overall = "failed"
+        description = {language: collision_message(conflict, language) for language in ("zh", "en")}
     return {
         "id": entry.package_id,
         "packageId": entry.package_id,
@@ -732,7 +742,7 @@ def _summary(
         "installedVersion": installed_version_value,
         "versions": versions,
         "displayName": _localized(display.get("name"), entry.package_id),
-        "displayDescription": _localized(display.get("description"), ""),
+        "displayDescription": description,
         "tags": _localized_list(display.get("tags")),
         "category": _category(display),
         "update_time": _update_time(entry, origin_record, bundle_record),

@@ -111,6 +111,10 @@ def main() -> None:
         # Early parsing failed - error was already printed
         raise SystemExit(1)
 
+    from jiuwenswarm.extensions_v2.installation import prepare_for_launch
+
+    prepare_for_launch()
+
     # gateway 专属配置：config/config-gateway.yaml（get_gateway_config_file），
     # env 注入 config 目录（gateway 子进程读取 <env>/config-gateway.yaml）。
     gateway_config_dir = get_gateway_config_dir()

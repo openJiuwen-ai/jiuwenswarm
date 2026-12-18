@@ -571,7 +571,10 @@ def _rebuild_identity_from_headers(request: Request) -> tuple[str, dict[str, Any
     """从 Gateway 透传的 ``X-*`` 头重建 ``user_id`` 和 ``metadata``。
 
     Gateway 的 REST 正文只有业务参数。身份在头里：``X-User-Id``、路由三维、
-    企业租户三字段，以及内部扩展头。定时任务字段与 WebSocket 对齐重建：
+    企业租户三字段，以及内部扩展头。Web 逻辑路由经 ``X-App-Id`` /
+    ``X-Agent-Ref-Mode`` / ``X-Agent-Ref-Id``（及可选 ``X-Ws-Id``）重建到
+    ``metadata``，供 A4P 授权路由匹配；头存在且值为空表示「跳过该匹配维」，
+    与缺失后填 ``default`` 不同。定时任务字段与 WebSocket 对齐重建：
     ``X-Cron-Targets`` → ``metadata["targets"]``，``X-Cron-Meta`` →
     ``metadata["cron"]``（个人版 WS 路径由整份 ``channel_context`` 直接作为
     metadata，HTTP 用头补齐同一字段）。企业版的专家包名单在
@@ -608,6 +611,20 @@ def _rebuild_identity_from_headers(request: Request) -> tuple[str, dict[str, Any
         value = _header(request, header_name, "")
         if value:
             metadata[field] = value
+    # Web logical route (A4P authorizer). Header presence matters: empty means
+    # "skip this match dimension"; missing means fall back to defaults later.
+    if "x-app-id" in request.headers:
+        metadata["app_id"] = _header(request, "x-app-id", "")
+    has_ref_mode = "x-agent-ref-mode" in request.headers
+    has_ref_id = "x-agent-ref-id" in request.headers
+    if has_ref_mode or has_ref_id:
+        metadata["agent_ref"] = {
+            "mode": _header(request, "x-agent-ref-mode", "") if has_ref_mode else "",
+            "id": _header(request, "x-agent-ref-id", "") if has_ref_id else "",
+        }
+    ws_id = _header(request, "x-ws-id", "")
+    if ws_id:
+        metadata["ws_id"] = ws_id
     cron_targets = _header(request, "x-cron-targets", "")
     if cron_targets:
         metadata["targets"] = cron_targets

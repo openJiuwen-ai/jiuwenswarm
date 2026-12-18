@@ -6,8 +6,9 @@ from __future__ import annotations
 
 import logging
 import math
-import re
 from typing import TYPE_CHECKING, Any
+
+from jiuwenswarm.common.model_error_messages import model_failure_summary
 
 if TYPE_CHECKING:
     from jiuwenswarm.server.runtime.agent_adapter.subagent_projection import SubagentStreamEvent
@@ -287,27 +288,6 @@ def task_failure_text(payload: Any) -> str | None:
     from jiuwenswarm.enterprise.config.preferred_language import resolve_team_notice_language
 
     return t("task.failure", language=resolve_team_notice_language())
-
-
-def model_failure_summary(content: object) -> str | None:
-    """Keep the first diagnostic line, excluding headers and provider bodies."""
-    from jiuwenswarm.common.utils import mask_sensitive
-
-    if not isinstance(content, str):
-        return None
-    text = re.sub(r"^(?:\[Retry \d+/\d+\]\s*)+", "", content.strip(), flags=re.I)
-    text = re.sub(r"^\[\d+\]\s*", "", text)
-    text = re.sub(r"^model call failed,\s*reason:\s*", "", text, flags=re.I)
-    # Drop the sensitive tail before truncation so partial credentials cannot survive.
-    reason = re.split(
-        r"[\r\n{<\[]|https?://|\b(?:authorization|bearer|cookie|password|secret|sk-[\w-]+)\b|"
-        r"\b(?:[\w-]+[_-])?(?:api[_ -]?key|(?:access[_ -]?)?token)\s*[:=]",
-        text, maxsplit=1, flags=re.I,
-    )[0].strip(" \t:-,;")
-    if not reason:
-        return None
-    reason = mask_sensitive(reason)
-    return reason if len(reason) <= 160 else reason[:159] + "…"
 
 
 def is_model_retry_payload(payload: Any) -> bool:
