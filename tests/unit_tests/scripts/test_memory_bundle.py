@@ -127,7 +127,7 @@ def test_collection_scope_covers_security_and_excludes_optional_model_backends()
     packages = memory_bundle.MEMORY_RUNTIME_PACKAGES
     modules = memory_bundle.MEMORY_RUNTIME_MODULES
     assert "jiuwen_memory.common.security" in packages
-    assert "jiuwen_memory_entry.local" in packages
+    assert "jiuwen_memory_entry.local" not in packages
     assert "jiuwen_memory_adapter.continuity" in packages
     assert "jiuwen_memory.common.trace.trace_impl" in packages
     assert "jiuwen_memory.common.normalizer.normalizer_impl" in packages
@@ -139,7 +139,33 @@ def test_collection_scope_covers_security_and_excludes_optional_model_backends()
     assert not any("bge" in name or "spacy" in name or "milvus" in name for name in modules)
 
 
+def test_spec_collects_http_memory_resources_without_local():
+    hooks = pytest.importorskip("PyInstaller.utils.hooks", reason="Requires the dev packaging extra")
+    spec = Path(__file__).resolve().parents[3] / "scripts" / "jiuwenswarm.spec"
+    source = spec.read_text(encoding="utf-8")
+    start = source.index("memory_prompt_datas = collect_data_files(")
+    end = source.index("# Gateway reads the product version", start)
+    packages = []
+
+    def collect(package, **kwargs):
+        assert package != "jiuwen_memory_entry.local", "HTTP packaging must not require Local resources"
+        packages.append(package)
+        return hooks.collect_data_files(package, **kwargs)
+
+    namespace = {"datas": [], "collect_data_files": collect}
+    exec(compile(source[start:end], str(spec), "exec"), namespace)
+
+    assert set(packages) == {
+        "jiuwen_memory.construction", "jiuwen_memory_entry.portal",
+        "jiuwen_memory_adapter.continuity", "jiuwen_memory_entry.core",
+    }
+    paths = [Path(path) for path, _ in namespace["datas"]]
+    assert paths and all(path.is_file() for path in paths)
+    assert {"index.html", "config_loader.py"} <= {path.name for path in paths}
+
+
 def test_local_bundle_verifier_creates_config_without_starting_a_service(tmp_path, monkeypatch):
+    pytest.importorskip("jiuwen_memory_entry.local", reason="Local code retained; unavailable in JiuwenMemory 0.2.2")
     from jiuwen_memory_entry.local import cli, discovery, mcp_check
 
     def unexpected_start(*_args, **_kwargs):
@@ -155,6 +181,7 @@ def test_local_bundle_verifier_creates_config_without_starting_a_service(tmp_pat
 
 
 def test_local_bundle_verifier_rejects_missing_mcp_bridge(monkeypatch, tmp_path):
+    pytest.importorskip("jiuwen_memory_entry.local", reason="Local code retained; unavailable in JiuwenMemory 0.2.2")
     original = verifier.import_module
 
     def without_bridge(name):
@@ -169,6 +196,7 @@ def test_local_bundle_verifier_rejects_missing_mcp_bridge(monkeypatch, tmp_path)
 
 
 def test_real_local_memory_bridge_bundle_verifier(tmp_path):
+    pytest.importorskip("jiuwen_memory_entry.local", reason="Local code retained; unavailable in JiuwenMemory 0.2.2")
     from jiuwen_memory_entry.local.discovery import live_discovery
     from jiuwen_memory_entry.local.home import MemoryHome
 
@@ -181,6 +209,7 @@ def test_real_local_memory_bridge_bundle_verifier(tmp_path):
 def test_explicit_local_mcp_probe_always_stops_its_isolated_service(
     tmp_path, monkeypatch, caplog, failure, stop_failure,
 ):
+    pytest.importorskip("jiuwen_memory_entry.local", reason="Local code retained; unavailable in JiuwenMemory 0.2.2")
     from jiuwen_memory_entry.local import cli, discovery, mcp_check
 
     calls = []
@@ -240,7 +269,7 @@ def test_explicit_local_mcp_probe_always_stops_its_isolated_service(
     assert calls == (["start", "stop"] if failure == "service" else ["start", "bridge", "stop"])
 
 
-def test_frozen_verifier_explicitly_enables_local_mcp_probe(tmp_path, monkeypatch):
+def test_frozen_verifier_does_not_run_local_mcp_probe(tmp_path, monkeypatch):
     calls = []
 
     def local(root, *, check_mcp=False):
@@ -258,7 +287,7 @@ def test_frozen_verifier_explicitly_enables_local_mcp_probe(tmp_path, monkeypatc
     monkeypatch.setattr(verifier, "verify_memory_runtime", runtime)
 
     assert verifier.main() == 0
-    assert calls == ["local", "runtime"]
+    assert calls == ["runtime"]
 
 
 def test_frozen_failure_preserves_diagnostics_without_logging(monkeypatch, tmp_path):
