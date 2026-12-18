@@ -24008,7 +24008,7 @@ class JiuWenSwarmDeepAdapter:
             response["stats"] = None
             context = context_engine.get_context(session_id=session_id)
             if context:
-                from jiuwenswarm.server.runtime.session.context_snapshot import save_context_snapshot
+                from jiuwenswarm.server.runtime.session.context_snapshot import commit_context
                 from jiuwenswarm.agents.harness.common.session_ops_service import resolve_live_agent_session
 
                 effective_session = session or resolve_live_agent_session(self._instance, session_id)
@@ -24016,7 +24016,7 @@ class JiuWenSwarmDeepAdapter:
                     effective_session = context.get_session_ref()
                 if effective_session is None:
                     raise RuntimeError("The compacted context has no persistent session")
-                await save_context_snapshot(context_engine=context_engine, session=effective_session)
+                await commit_context(context_engine=context_engine, session=effective_session)
                 if raw_total_tokens is not None:
                     try:
                         total_tokens = await self._count_full_context_tokens(context, react_agent, session_id)

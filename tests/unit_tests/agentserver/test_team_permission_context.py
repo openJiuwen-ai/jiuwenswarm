@@ -612,7 +612,7 @@ async def test_team_recovery_retains_or_commits_native_checkpoint(monkeypatch, c
         return True
 
     save = AsyncMock(side_effect=persist)
-    monkeypatch.setattr(team_permission_recovery, "save_context_snapshot", save)
+    monkeypatch.setattr(team_permission_recovery, "commit_context", save)
     state = SimpleNamespace(session_id=sid, team_name=TEAM, members={}, paused_intent=None)
     spec = SimpleNamespace(resolve_db_config=lambda: None)
 

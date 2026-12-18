@@ -114,16 +114,13 @@ async def _suspend(hosts, stored, monkeypatch, mode, count):
     state = instance.loop_session.get_state(INTERRUPTION_KEY)
     assert [call.index for call in state.ai_message.tool_calls] == list(range(count))
     reference = instance.loop_session.get_state(snapshots.SNAPSHOT_KEY)
-    raw = json.loads(
-        (snapshots.snapshot_directory(stored.sid) / reference["file"]).read_text(
-            encoding="utf-8"
-        )
-    )
+    assert reference["version"] == 2 and "contexts" not in reference
+    assert not snapshots.snapshot_directory(stored.sid).exists()
     pending_ids = {call.id for call in state.ai_message.tool_calls}
-    saved_calls = [call for context in raw["contexts"].values() for message in context["messages"]
-                   for call in message.get("tool_calls", []) if call["id"] in pending_ids]
-    assert {call["id"] for call in saved_calls} == pending_ids
-    assert all("index" not in call for call in saved_calls)
+    contexts = instance.loop_session.get_state("context")
+    saved_calls = [call for context in contexts.values() for message in context["messages"]
+                   for call in getattr(message, "tool_calls", ()) or () if call.id in pending_ids]
+    assert {call.id for call in saved_calls} == pending_ids
     assert not h.executions
     return h, pending_ids
 
@@ -181,26 +178,28 @@ async def _recorded_turn(runtime, request):
 
 def _observe_native_interrupt(monkeypatch, stored, pending_ids, result_id):
     """Capture actual native storage commits, without adding a repair commit."""
-    delegate = CheckpointerFactory._default_checkpointer.delegate
+    delegate = CheckpointerFactory._default_checkpointer.backend
     ready, snapshots_at_commit = asyncio.Event(), []
 
-    def observe(commit):
-        async def wrapped(session):
-            result = await commit(session)
-            state = session.state().get_global()
-            pending = state.get(INTERRUPTION_KEY)
-            if pending and set(pending.interrupted_tools) == pending_ids:
-                reference = state[snapshots.SNAPSHOT_KEY]
-                saved = snapshots.load_checkpoint_snapshot(stored.sid, reference)
-                messages = saved.contexts["default_context_id"]["messages"]
-                if any(getattr(message, "tool_call_id", None) == result_id for message in messages):
-                    snapshots_at_commit.append(saved)
-                    ready.set()
-            return result
-        return wrapped
+    # Core closes ReAct via end_agent_steps(interrupted=True). A later
+    # post_agent_execute may already include the user's next history write.
+    append = delegate._step_storage.append
 
-    for name in ("interrupt_agent_execute", "post_agent_execute"):
-        monkeypatch.setattr(delegate, name, observe(getattr(delegate, name)))
+    async def observe(session, **kwargs):
+        await append(session, **kwargs)
+        if kwargs["kind"] != "interrupt":
+            return
+        state = session.state().get_global(None)
+        pending = state.get(INTERRUPTION_KEY)
+        if pending and set(pending.interrupted_tools) == pending_ids:
+            reference = state[snapshots.SNAPSHOT_KEY]
+            saved = snapshots.load_checkpoint_snapshot(stored.sid, reference, state["context"])
+            messages = saved.contexts["default_context_id"]["messages"]
+            if any(getattr(message, "tool_call_id", None) == result_id for message in messages):
+                snapshots_at_commit.append(saved)
+                ready.set()
+
+    monkeypatch.setattr(delegate._step_storage, "append", observe)
     return ready, snapshots_at_commit
 
 
@@ -282,12 +281,7 @@ async def test_two_tool_batches_keep_consumption_through_real_runtime_and_restar
     pending = instance.loop_session.get_state(INTERRUPTION_KEY)
     assert [call.id for call in pending.ai_message.tool_calls] == ["unanswered-read"]
     reference = instance.loop_session.get_state(snapshots.SNAPSHOT_KEY)
-    raw = json.loads(
-        (snapshots.snapshot_directory(stored.sid) / reference["file"]).read_text(
-            encoding="utf-8"
-        )
-    )
-    assert raw["source"]["offset"] > 0 or "original-query" in raw["covered_requests"]
+    assert reference["source"]["offset"] > 0 or "original-query" in reference["covered_requests"]
     await old.adapter._isolate_permission_instance()
     await snapshot_checkpoint()
 
@@ -321,7 +315,7 @@ async def test_two_tool_batches_keep_consumption_through_real_runtime_and_restar
     assert not again.executions
 
 
-async def test_legacy_bad_boundary_is_not_silently_healed(hosts, stored, snapshot_checkpoint, monkeypatch):
+async def test_bad_boundary_is_not_silently_healed(hosts, stored, snapshot_checkpoint, monkeypatch):
     from jiuwenswarm.server.runtime.agent_adapter.session_input import SessionInputGuard
     # Generate a minimal legacy fixture through Core, without the new producers.
     with monkeypatch.context() as legacy:
@@ -330,17 +324,14 @@ async def test_legacy_bad_boundary_is_not_silently_healed(hosts, stored, snapsho
         old, runtime, card = await _two_batch_first_card(hosts, stored, monkeypatch, "auto")
         await _recorded_turn(runtime, _first_answer(old, stored, card, "auto"))
     reference = old.adapter._instance.loop_session.get_state(snapshots.SNAPSHOT_KEY)
-    path = snapshots.snapshot_directory(stored.sid) / reference["file"]
-    original = path.read_bytes()
-    raw = json.loads(original)
-    assert raw["source"]["offset"] == 0 and not raw["covered_requests"]
+    assert reference["source"]["offset"] == 0 and not reference["covered_requests"]
     await old.adapter._isolate_permission_instance()
     await snapshot_checkpoint()
     new = await hosts("legacy-bad", stored.sid)
     with pytest.raises(continuation.RootPermissionQueueError, match="permission_continuation_.*(mismatch|failed)"):
         await _select(_parent(new, monkeypatch), _fresh(new))
     assert old.executions == [{"value": "FIRST_ONCE"}] and not new.executions
-    assert path.read_bytes() == original
+    assert not snapshots.snapshot_directory(stored.sid).exists()
 
 
 @pytest.mark.parametrize("mode", ["manual", "auto"])
@@ -430,7 +421,7 @@ async def test_streaming_snapshot_cancels_old_approval_and_survives_second_resta
         context = h.adapter._instance.react_agent.context_engine.get_context(session_id=stored.sid)
         restored = [call for message in context.get_messages()
                     for call in getattr(message, "tool_calls", None) or [] if call.id in pending_ids]
-        assert [call.index for call in restored] == [None] * count
+        assert [call.index for call in restored] == list(range(count))
     assert await _select(parent, request) is h.adapter
     assert not h.adapter._instance.loop_session.get_state(INTERRUPTION_KEY)
     cancellations = _cancellations(h, pending_ids)

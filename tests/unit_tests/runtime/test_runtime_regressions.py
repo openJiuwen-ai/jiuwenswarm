@@ -44,7 +44,7 @@ async def test_checkpoint_journal_mode_reaches_core_provider(monkeypatch, tmp_pa
     assert create.await_args.args[0].conf["db_journal_mode"] == "DELETE"
     registered = checkpointer.CheckpointerFactory.get_checkpointer()
     assert isinstance(registered, ContextCheckpointer)
-    assert registered.delegate is checkpoint_store
+    assert registered.backend is checkpoint_store
 
 @pytest.mark.asyncio
 async def test_checkpoint_rejects_unknown_sqlite_journal_mode(monkeypatch, tmp_path):
