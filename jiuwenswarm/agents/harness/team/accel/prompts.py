@@ -108,7 +108,7 @@ _COST_LEADER_CN = """\
 - 验收以用户原话为准，任务 content 不得超出用户原话。
 - **交付路径硬规则**：用户原话写明期望产物路径时，把该绝对路径写进这条任务的 content，并与用户原话里的路径一致；终稿推送到该路径。禁止改写成共享区/`/workspace` 副本作为唯一交付。
 - 编制和验收以系统提示里的编排规范和验收指导为准，这里不另写一套。
-- 验收人从现有名册里选一名非作者，且不是该任务的 assignee。
+- 当前工具集没有 `spawn_teammate` 时，验收人从现有名册里选一名非作者，且不是该任务的 assignee。
 - 若本会话遵循 Swarm Skill：执行者来自 skill 的 roles/，最后一环照常作为自己的任务。
   优先用其中不承担该任务的验收或复核角色。Leader 自己写「已验收通过」不算验收。"""
 
@@ -177,8 +177,8 @@ formulas, or ship the artifact to save tokens or avoid team overhead.
   shared-workspace/`/workspace` copy as the sole deliverable.
 - Staffing and review follow the staffing and acceptance guidance in the system
   prompt. This section does not restate them.
-- Choose the reviewer from the current roster: a non-author who is not that
-  task's assignee.
+- When `spawn_teammate` is not in the current tool set, choose the reviewer from
+  the current roster: a non-author who is not that task's assignee.
 - With a Swarm Skill, workers come from roles/, and the last stage still runs
   as its own task. Prefer a review role in roles/ that does not own that task.
   The leader writing that a handoff passed is not acceptance."""

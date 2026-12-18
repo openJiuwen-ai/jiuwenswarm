@@ -15,7 +15,7 @@
 3. 保留 `TEAM_COST_DISCIPLINE` 最小交付（不要加活）；补交付路径硬规则。  
 4. 与 agent-core `contract_verifier` 对齐：用户点名路径未落地 / 仅验收 `/workspace` 副本 → fail。  
 5. 成本段澄清：**压成本 ≠ Leader 自己动手**；最小编制仍须 `build_team` + 派任务。  
-6. Leader 成本段不再要求 `build_team(topology=…)`，也不再给所有团队复述编制，也不写拉起 `contract-verifier` 的调用。验收人从现有名册里选一名非作者，且不是该任务的 assignee。编制和验收指回 Leader 流程。「若本会话遵循 Swarm Skill」只保留：执行者来自 roles/，最后一环照常作为自己的任务，优先用不承担该任务的验收或复核角色。拉起 `contract-verifier` 的调用留在带 `spawn_teammate` 的工作流和 `build_swarm_sop_hint`。语言先看请求参数和会话 metadata，再看团队 spec 与配置里的 `preferred_language`；缺省中文，英文传 `language='en'`。
+6. Leader 成本段不再要求 `build_team(topology=…)`，也不再给所有团队复述编制，也不写拉起 `contract-verifier` 的调用。成本段只写：没有 `spawn_teammate` 时，验收人从现有名册里选一名非作者，且不是该任务的 assignee。编制和验收指回 Leader 流程。「若本会话遵循 Swarm Skill」只保留：执行者来自 roles/，最后一环照常作为自己的任务，优先用不承担该任务的验收或复核角色。拉起 `contract-verifier` 的调用留在带 `spawn_teammate` 的工作流和 `build_swarm_sop_hint`。语言先看请求参数和会话 metadata，再看团队 spec 与配置里的 `preferred_language`；缺省中文，英文传 `language='en'`。
 
 ## 放置判断
 

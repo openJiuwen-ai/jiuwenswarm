@@ -130,7 +130,7 @@ async def test_accel_prompt_leader_gets_leader_cost_copy():
     assert "可并行且独立" not in rendered
     assert "Swarm Skill" in rendered
     assert "roles/" in rendered
-    assert "从现有名册里选一名非作者" in rendered
+    assert "没有 `spawn_teammate` 时，验收人从现有名册里选一名非作者" in rendered
     assert "contract-verifier" not in rendered
     assert "团队成本意识（成员）" not in rendered
 
@@ -168,6 +168,7 @@ async def test_accel_prompt_leader_topology_bias_en():
     assert "topology" not in rendered
     assert "parallel independent" not in rendered
     assert "a single line" not in rendered
+    assert "When `spawn_teammate` is not in the current tool set" in rendered
     assert "non-author who is not that" in rendered
     assert "contract-verifier" not in rendered
     assert "Default delivery prefers `reviewed`" not in rendered
