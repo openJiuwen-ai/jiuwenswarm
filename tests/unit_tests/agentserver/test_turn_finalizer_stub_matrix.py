@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
@@ -62,6 +62,7 @@ from jiuwenswarm.agents.harness.common.tools.subagent_executor.context_vars impo
 )
 from jiuwenswarm.agents.harness.common.tools.todo_resume import (
     bump_todo_generation_token,
+    is_persistent_todo,
 )
 from jiuwenswarm.common.schema.agent import AgentResponseChunk
 from jiuwenswarm.server.runtime.agent_adapter import interface_deep, interface_flash
@@ -825,5 +826,88 @@ async def test_deep_auto_continued_round_inherits_unfinished_todos(monkeypatch, 
         final = frames[-1]
         assert final["outcome"] in {"completed", "no_todos"}, final
         assert turn.disk == {todo_id: "completed" for todo_id in ids}
+    finally:
+        await rig.stop()
+
+
+@pytest.mark.asyncio
+async def test_personal_reminder_lifecycle_without_execution_events(monkeypatch, tmp_path):
+    """#8570 的四轮输入，再按不含日期的标题删除。"""
+    rig = _Rig(monkeypatch, tmp_path)
+    await rig.start()
+    model_calls = AsyncMock(wraps=rig.model.invoke)
+    monkeypatch.setattr(rig.model, "invoke", model_calls)
+    item = {"id": "report", "content": "明天下午2点提交测试报告"}
+    revised = dict(item, content="后天下午3点提交测试报告", status="pending")
+    try:
+        for text, args, expected in [
+            ("帮我添加一个待办：明天下午2点提交测试报告", {"action": "create", "todos": [item]}, item),
+            ("我有哪些待办事项？", {"action": "list"}, item),
+            ("把'提交测试报告'的截止时间改为后天下午3点",
+             {"action": "modify", "modify_action": "update", "todos": [revised]}, revised),
+            ("我有哪些待办事项？", {"action": "list"}, revised),
+            ("把提交测试报告这个待办删了", {"action": "modify", "modify_action": "delete", "ids": ["report"]}, None),
+        ]:
+            query = "你收到一条消息：\n" + json.dumps({
+                "type": "user input", "source": "officeclaw", "preferred_response_language": "cn", "content": text,
+            }, ensure_ascii=False)
+            calls = rig.model.main_calls
+            turn = await rig.turn([("tools", [("todo", args)]), _text("已处理。")], query=query)
+            rows = await rig._disk_rows()
+            if expected:
+                assert turn.disk == {"report": "pending"}
+                assert is_persistent_todo(rows[0]) and rows[0].content == expected["content"]
+                if args["action"] == "list":
+                    reply = model_calls.await_args.args[0][-1]
+                    content = reply["content"] if isinstance(reply, dict) else reply.content
+                    assert expected["content"] in content and "pending" in content
+                assert "task.update" not in turn.types
+            else:
+                assert rows == []
+            assert rig.model.main_calls == calls + 2
+            assert turn.answer == "已处理。"
+            assert "task.start" not in turn.types
+            assert turn.turn_complete["outcome"] == "no_todos"
+    finally:
+        await rig.stop()
+
+
+@pytest.mark.asyncio
+async def test_unfinished_notice_shown_once_and_excluded_from_next_model_input(monkeypatch, tmp_path):
+    rig = _Rig(monkeypatch, tmp_path)
+    await rig.start()
+    marker = "本轮仍未完成的待办："
+    try:
+        first = await rig.turn([_create(rig, ["report"]), _text("草稿"), _text("等待核实。")])
+        assert first.answer.count(marker) == 1
+        seen = []
+        invoke = rig.model.invoke
+
+        async def capture(messages, **kwargs):
+            seen.extend(m.get("content") if isinstance(m, dict) else m.content for m in messages)
+            return await invoke(messages, **kwargs)
+
+        monkeypatch.setattr(rig.model, "invoke", capture)
+        second = await rig.turn([_text("草稿"), _text(first.answer)], query="继续")
+        assert any("等待核实。" in str(text) for text in seen)
+        assert not any(marker in str(text) for text in seen)
+        assert second.answer == first.answer
+    finally:
+        await rig.stop()
+
+
+@pytest.mark.asyncio
+async def test_continue_restores_existing_plan_until_explicit_replacement(monkeypatch, tmp_path):
+    rig = _Rig(monkeypatch, tmp_path)
+    await rig.start()
+    try:
+        first = await rig.turn([_create(rig, ["X", "Y"]), _text("暂停"), _text("等待下一步。")])
+        original = next(body["todo_meta"] for kind, body in first.frames if kind == "task.update")
+        resumed = await rig.turn([
+            ("tools", [("todo", {"action": "list"})]), _work(), _done(rig, ["X", "Y"]), _text("已复核。"),
+        ], query="继续")
+        updates = [body["todo_meta"] for kind, body in resumed.frames if kind == "task.update"]
+        assert updates == [original, {"plan_id": original["plan_id"], "revision": original["revision"] + 1}]
+        assert resumed.disk == {"X": "completed", "Y": "completed"}
     finally:
         await rig.stop()

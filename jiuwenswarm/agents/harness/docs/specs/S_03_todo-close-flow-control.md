@@ -206,6 +206,8 @@ S_14 未完成契约在 nudge 已使用或最后一轮仍保持 hold，以便作
 
 只有待办暂存正文时，流式路径用本次票据确认正文仍在缓冲区才丢弃。交付守卫同时暂存正文时，内层 `flash_todo_hold_check` 仅核对缓冲状态，适配器消费后不出站。待办先声明意图，回合协调器只提交一次 DROP 或 RELEASE。写入成功后才替换回复，确认或写入失败保留原答复。待办提醒最多一次，不占用交付守卫的提醒预算。交付方按自己的回执和规则判定后续轮次。
 
+普通任务未获确认时，程序保留用户可见的未完成说明。回复已带相同尾注时不重复写流。回复元数据中的 `todo_unfinished_notice` 记录尾注原文。下轮首次模型调用前，Rail 仅从带该标记的助手消息末尾移除完全匹配的内容，保留正文、用户消息和无标记引用。不追溯改写旧版历史。见 [[B_29]]。
+
 回归入口：`test_flash_todo_close_nudge.py`、`test_todo_close_text_hold.py`，普通模式兼容入口为 `rails/test_task_execution_todo_close_nudge.py`。故障与验证边界见 [B_05](../bugfix/B_05_flash-todo-pending-completion.md)。
 - `server/runtime/skill_turbo/AGENTS.md`：guide 文本与 PPT 交付 hint 的"先单独 todo_modify"是 prompt 层配合，减少 nudge 触发概率；机制本体在本 spec
 - `server/runtime/agent_adapter/AGENTS.md`：`TodoCloseTextHold` 的消费循环、first_chunk 排除、parse 剔除落在 adapter 侧（接缝登记处）

@@ -883,3 +883,23 @@ async def test_saved_reminder_does_not_trigger_execution_nudge() -> None:
     final = await _final_turn(rail, session, "已记下提醒。")
     assert final.inputs.response.content == "已记下提醒。"
     assert final.inputs.response.tool_calls == []
+
+
+@pytest.mark.asyncio
+async def test_reminder_query_survives_card_answer_but_not_a_new_user_message():
+    from jiuwenswarm.agents.harness.common.tools.todo_resume import read_turn_user_query
+
+    rail, _ = _rail({})
+    session = _FakeSession()
+    state = {}
+    session.update_state = state.update
+    session.get_state = state.get
+    request = "添加待办：提交测试报告"
+    for query, expected in [
+        (InteractiveInput(_envelope(request)), request),
+        (InteractiveInput(), request),
+        (_envelope("我有哪些待办事项？"), "我有哪些待办事项？"),
+        (_envelope(""), ""),
+    ]:
+        await rail.before_invoke(SimpleNamespace(session=session, inputs=SimpleNamespace(query=query)))
+        assert read_turn_user_query(session) == expected

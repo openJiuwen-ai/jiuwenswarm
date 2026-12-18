@@ -4,7 +4,7 @@
 |---|---|
 | Spec ID | S_05 |
 | 状态 | 当前实现的真实描述（含未装配遗留的登记） |
-| 修订日期 | 2026-12-16 |
+| 修订日期 | 2026-12-18 |
 | 关联模块 | `jiuwenswarm/agents/harness/code/rails/code_task_planning_rail.py`（code 侧装配 rail，~290 行）<br>`jiuwenswarm/agents/harness/code/tools/code_todo_tools.py`（四子类，115 行）<br>`jiuwenswarm/agents/harness/code/prompt/code_todo_tool_prompts.py`（CC 对齐描述与 schema，174 行）<br>`jiuwenswarm/agents/harness/flash/tools/flash_todo.py`（UnifiedTodoTool 4 合 1，222 行）<br>`jiuwenswarm/agents/harness/flash/rails/flash_todo_rail.py`（flash 侧挂载 rail，310 行）<br>`jiuwenswarm/agents/harness/flash/permissions/tool_policy_projection.py`（统一名权限投影，~95-126）<br>`jiuwenswarm/agents/harness/common/tools/todo_compat.py`（openjiuwen 兼容 shim + 持久提醒，404 行）<br>`jiuwenswarm/agents/harness/common/tools/todo_resume.py`（持久提醒 / 代际 token / 续跑词汇层，476 行）<br>`jiuwenswarm/agents/harness/common/tools/user_todo_tool.py`（用户个人待办，400 行）<br>`jiuwenswarm/agents/harness/common/tools/todo_toolkits.py`（markdown 行式工具链，**未装配遗留**，367 行） |
 | 装配点 | code：`server/runtime/agent_adapter/interface_code.py` `_build_code_task_planning_rail()`（~885）+ `agents/swarm/providers/code_rails.py`（~434，swarm 编排路径）<br>flash：`server/runtime/agent_adapter/interface_flash.py` `_build_task_planning_rail()`（~994，替换 stock `TaskPlanningRail` 的 4→1 位点）<br>compat：`interface_deep.py` 模块级 `install_todo_modify_compat_patch()`（~744，import 时执行，详见 [[S_01]]）<br>user_todos：`interface_code.py` 工具构建映射 `"user_todos" → _build_user_todos_tool`（~309/~1593）+ `agents/swarm/providers/tools.py` `build_user_todos`（~565）+ `resources/config*.yaml` 三份的工具清单 |
 | 消费点 | 前端 `channels/web/frontend/src/utils/toolProtocol.ts`（工具名白名单 + `todo_` 前缀兜底）、`AvatarPermEditor.tsx`（权限编辑器列五个历史名）、subagent 展示层（`includes('todo')` 宽匹配） |
@@ -109,10 +109,15 @@ Flash 主会话从已提交结果的 todo_snapshot 取得计划与版本。显�
 `install_todo_modify_compat_patch()` 以模块级标志防重入；在 `interface_deep.py` **模块 import 时**执行，必须早于任何 `TodoModifyTool` 实例化（flash 的 modify 引擎因此天然拿到兼容类）。装配时序与双命名空间换类细节归 [[S_01]]；本条在 S_05 的意义是：flash 统一工具的 modify 通道 = 兼容类的入口。
 
 **N14 持久提醒双视图**
+
+FlashTodoRail 在 `before_invoke` 从普通输入或首次交互输入中提取应用信封正文，保存本轮用户原话。空正文覆盖上一轮内容，卡片应答沿用原请求。创建时按 [[S_01]] 的规则识别个人提醒，写入 `pending` 与 `meta_data.persistent=true`。提醒不参加执行段、催办与未完成汇总。见 [[B_29]]。
+
 `filter_todos_for_execution`（执行地图视图，TaskExecutionRail 绑定用）**排除** persistent 标记条目；`filter_todos_for_display`（list/read 视图）**保留**（persistent 无条件保留，非 persistent 按代际 token 过滤）。"记一条待办"永远不进执行地图，但 todo_list 可见。快照面（`snapshot_includes_persistent_todos`）：list/get 恒展示；create 仅当产物含 persistent 条目；modify 仅当目标 id 命中 persistent——技能计划自身的快照留在执行地图上。
 
 **N15 删除意图判定：动词 + 名词共现**
 持久提醒仅当用户**点名删除**或**清全部**时才移除。`user_query_drops_reminder` 要求删除动词（删/去掉/不要了/移除/清空/退掉/划掉…）与「待办/提醒」名词**共现**，或命中显式短语（取消待办/不要这条提醒…）；**「取消」单独出现判为放弃执行计划，不带走提醒**。`user_query_drops_all_reminders` 在此之上再要求清全标记（都删/全删/所有待办/待办都…）——单独的「都」太宽。
+
+删除保护按 [[S_01]] N8 对修改前的全部提醒判定。始终以用户原话为准，按省略日期的标题删除时要求明确的指令和唯一匹配。允许删除后附带核对要求。
 
 **N16 代际重打**
 `CompatibleTodoModifyTool._update_todos` 更新条目时**重打 generation_token**——被修改的旧代条目重新归入当代，续跑轮可见（否则修改动作本身会把条目"改丢"）。
@@ -151,7 +156,7 @@ Flash 主会话从已提交结果的 todo_snapshot 取得计划与版本。显�
 | `filter_todos_for_execution` / `filter_todos_for_display` | `common/tools/todo_resume.py` | TaskExecutionRail（[[S_02]]）/ StreamEventRail |
 | `is_backlog_todo_query` / `user_query_drops_reminder` / `user_query_drops_all_reminders` | `common/tools/todo_resume.py` | agent_adapter prepare hooks / todo_compat |
 | `bump_todo_generation_token` / `get_todo_generation_token` | `common/tools/todo_resume.py` | prepare hook（生产）/ 广播层（消费） |
-| `remember_turn_user_query` / `read_turn_user_query` | `common/tools/todo_resume.py` | prepare hook（写）/ todo_compat（读） |
+| `remember_turn_user_query` / `read_turn_user_query` | `common/tools/todo_resume.py` | FlashTodoRail 或原 prepare hook（写）/ todo_compat（读） |
 | `has_active_todo_items` / `is_resume_user_query` / `format_todo_snapshot_lines` / `build_interrupt_resume_*` / `todo_create_blocked_message` / `todo_create_read_failed_message` | `common/tools/todo_resume.py` | 中断续跑与 todo_create 守门文案（中断交互域消费） |
 | `user_todos` 工具 + `get_decorated_tools()` + `set_global_workspace_dir` / `set_global_channel_id` / `set_created_by` | `common/tools/user_todo_tool.py` | `interface_code._build_user_todos_tool` / `swarm build_user_todos` |
 | `TodoToolkit` / `get_tools()`（**未装配**） | `common/tools/todo_toolkits.py` | 无生产消费（R1） |
@@ -179,7 +184,7 @@ Flash 主会话从已提交结果的 todo_snapshot 取得计划与版本。显�
 `interface_deep` import → `install_todo_modify_compat_patch()`（幂等）→ openjiuwen 命名空间 `TodoModifyTool = CompatibleTodoModifyTool` → flash 的 modify 引擎实例化时即兼容类（deleted/canceled 容忍）。细节归 [[S_01]]。
 
 **P5 持久提醒生命周期**
-用户说「记一条待办」→ prepare hook `remember_turn_user_query` 存轮次 query → `TodoCreateTool.invoke`（被 patch）读 turn query → `is_backlog_todo_query`：命中 backlog 标记（添加待办/记个待办/提醒我…）且**无** execute-now 标记（现在就做/马上做/开始执行…）→ `persist_backlog_create`：状态改 pending + `mark_persistent_todo` + 去 execute-now 提示 → 后续轮：prepare hook bump token，旧代条目被代际过滤，但 `filter_todos_for_display` 保留 persistent / `filter_todos_for_execution` 排除 → 新计划 `todo_create` 整文件替换时 `restore_persistent_reminders` 回填活跃提醒 / `todo_list` 的 `merge_persistent_list_items` 合并被 generation 过滤掉的提醒 → 用户点名删除或清全部（N15 判定）→ `_delete_todos` / `_cancel_todos` 解除豁免。
+用户说「添加一个待办」→ FlashTodoRail 或原 prepare hook `remember_turn_user_query` 存轮次 query → `TodoCreateTool.invoke`（被 patch）读 turn query → `is_backlog_todo_query`：命中 backlog 标记（添加待办/记个待办/提醒我…）且**无** execute-now 标记（现在就做/马上做/开始执行…）→ `persist_backlog_create`：状态改 pending + `mark_persistent_todo` + 去 execute-now 提示 → 后续轮：prepare hook bump token，旧代条目被代际过滤，但 `filter_todos_for_display` 保留 persistent / `filter_todos_for_execution` 排除 → 新计划 `todo_create` 整文件替换时 `restore_persistent_reminders` 回填活跃提醒 / `todo_list` 的 `merge_persistent_list_items` 合并被 generation 过滤掉的提醒 → 用户点名删除或清全部（N15 判定）→ `_delete_todos` / `_cancel_todos` 解除豁免。
 
 **P6 user_todos 流**
 adapter 构建时 `set_global_workspace_dir` + `set_global_channel_id`（cron 上下文）→ 请求级 ContextVar set → 模型调 `user_todos`（六动作）→ YAML frontmatter markdown 读写 → 返回 dict。ImportError 时工具整体 skip（不阻断 agent）。

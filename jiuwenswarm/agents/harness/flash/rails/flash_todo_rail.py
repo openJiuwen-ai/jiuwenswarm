@@ -39,6 +39,7 @@ from jiuwenswarm.agents.harness.common.tools.todo_resume import (
     get_todo_generation_token,
     has_pending_step_resume,
     is_resume_user_query,
+    remember_turn_user_query,
 )
 from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import get_turn_request
 from jiuwenswarm.agents.harness.flash.rails.flash_task_plan import FlashTaskPlan
@@ -108,6 +109,21 @@ def _has_no_cache_hit(response: Any) -> bool:
         return int(_usage_value(usage, "cache_tokens", 0) or 0) == 0
     except (TypeError, ValueError):
         return False
+
+
+_NOTICE_KEY = "todo_unfinished_notice"
+
+
+def _remove_previous_notices(context: Any) -> None:
+    """Core 在 Rail 之后从上下文重建模型输入。只去掉本 Rail 标记的展示尾注。"""
+    if context is None:
+        return
+    for message in context.get_messages():
+        if message.role != "assistant" or not isinstance(message.content, str):
+            continue
+        notice = message.metadata.pop(_NOTICE_KEY, None)
+        if isinstance(notice, str) and notice:
+            message.content = message.content.removesuffix(notice)
 
 
 def _is_resume_turn(inputs: Any) -> bool:
@@ -393,6 +409,9 @@ class FlashTodoRail(DeepAgentRail):
         # raw_inputs 非空的首次交互与普通文本消息（含“继续”/“重新推进”）都会开启新气泡，照常重置。
         query = getattr(getattr(ctx, "inputs", None), "query", None)
         is_hitl_resume = isinstance(query, InteractiveInput) and query.raw_inputs is None
+        if not is_hitl_resume:
+            text = retrieval_text(query.raw_inputs if isinstance(query, InteractiveInput) else query)
+            remember_turn_user_query(getattr(ctx, "session", None), text)
         if (
             "create" in self.engines
             and ctx.session is not None
@@ -466,6 +485,8 @@ class FlashTodoRail(DeepAgentRail):
     async def before_model_call(self, ctx) -> None:
         if self._expired(ctx, bind=True):
             return
+        if getattr(getattr(ctx, "inputs", None), "react_iteration", None) == 1:
+            _remove_previous_notices(getattr(ctx, "context", None))
         # 每轮从 ctx.agent 现取活 builder（评审 D3）：热重载重建 builder 时用旧实例会把
         # todo@430 写进旧 builder。
         builder = getattr(getattr(ctx, "agent", None), "system_prompt_builder", None) or self.system_prompt_builder
@@ -536,10 +557,14 @@ class FlashTodoRail(DeepAgentRail):
         if response is None or getattr(response, "tool_calls", None):
             return
         if (getattr(response, "finish_reason", None) == "length"
-                or not str(getattr(response, "content", "") or "").strip()):
+                or not isinstance(getattr(response, "content", None), str) or not response.content.strip()):
             return
         remaining = ", ".join(f"{todo_id} ({meta['status']})" for todo_id, meta in self._unfinished_todos)
         suffix = f"\n\n本轮仍未完成的待办：{remaining}。这些待办尚未确认完成，本轮执行已结束。"
+        if isinstance(getattr(response, "metadata", None), dict):
+            response.metadata[_NOTICE_KEY] = suffix
+        if response.content.endswith(suffix):
+            return
         response.content += suffix
         await self._write_control(ctx.session, "llm_output", {"content": suffix, "result_type": "answer"})
 
