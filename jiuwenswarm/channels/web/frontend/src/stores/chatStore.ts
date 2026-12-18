@@ -724,7 +724,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
               toolCallDedupDropped: 0,
               toolResultDedupDropped: 0,
             },
-            taskQueue: [],
+            // 本地待发任务不属于历史消息，停止后的历史刷新也应保留暂停队列。
             // pendingQuestions 是后端通过 chat.ask_user_question 实时推送的交互状态，
             // 不属于历史消息范畴。历史恢复只重建消息列表，不应清空 pendingQuestions——
             // 否则切到/切回一个正在等待 ask_user/权限确认的会话时，吸附条会永久消失
