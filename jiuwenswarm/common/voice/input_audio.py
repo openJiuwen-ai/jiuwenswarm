@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+import io
+import wave
 from collections import deque
 from functools import lru_cache
 from pathlib import Path
-import io
-import wave
 
 import numpy as np
 
