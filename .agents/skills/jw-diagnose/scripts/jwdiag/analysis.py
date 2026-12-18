@@ -4,40 +4,9 @@
 
 import re
 from collections import Counter, defaultdict
-from pathlib import Path
 
-from jwdiag.evidence import frame_name, label
-
-
-def cpu_profile(path: Path) -> dict:
-    """Summarize py-spy folded stacks without rendering process labels or full paths."""
-    if not path.is_file() or path.stat().st_size > 64 * 1024**2:
-        raise ValueError("profile")
-    leaves = Counter()
-    inclusive = Counter()
-    count = skipped = 0
-    with path.open(encoding="utf-8", errors="replace") as stream:
-        for line in stream:
-            raw, _, weight = line.rstrip().rpartition(" ")
-            if not re.fullmatch(r"[1-9][0-9]{0,9}", weight) or len(raw) > 100_000:
-                skipped += 1
-                continue
-            frames = []
-            for part in raw.split(";"):
-                match = re.fullmatch(r"([\w.<>]+) \((.+):(\d+)\)", part.strip())
-                if match:
-                    frames.append(frame_name(match[2], match[3], match[1]))
-            if not frames:
-                skipped += 1
-                continue
-            count += int(weight)
-            leaves[frames[-1]] += int(weight)
-            for frame in set(frames):
-                inclusive[frame] += int(weight)
-    if count == 0:
-        raise ValueError("profile")
-    return {"stack_samples": count, "skipped_lines": skipped, "deepest_python": leaves.most_common(25),
-            "inclusive": inclusive.most_common(25)}
+from jwdiag.runtime import inspect_runtime
+from jwdiag.transport import communication
 
 
 def finding(code: str, refs: list[str], subject: str = "") -> dict:
@@ -115,6 +84,13 @@ def system_trends(samples: list[dict], leads: list[dict]) -> dict:
                 key: round(value / elapsed) for key, value in system["disk_delta"].items()
                 if key in {"read_bytes", "write_bytes"}
             }
+            disk = system["disk_delta"]
+            for operation in ("read", "write"):
+                count = disk.get(operation + "_count")
+                if count and operation + "_time" in disk:
+                    system[operation + "_ms"] = round(disk[operation + "_time"] / count, 3)
+            if "busy_time" in disk:
+                system["disk_busy_ms_per_s"] = round(disk["busy_time"] / elapsed, 2)
     return system
 
 
@@ -125,7 +101,7 @@ def analyze(data: dict) -> dict:
         leads.append(finding("core_missing", ["config/logging.yaml"]))
     elif caps.get("core_config") != "present":
         leads.append(finding("core_unknown", ["config/logging.yaml"]))
-    if caps.get("core_custom_path") and not caps.get("core_dir_override"):
+    if caps.get("core_custom_path") and not (caps.get("core_dir_override") or caps.get("core_path_resolved")):
         leads.append(finding("custom_dir", ["config/logging.yaml"]))
     if not caps.get("runtime_trace_configured") or not caps.get("session_trace_configured"):
         leads.append(finding("trace", ["config/config.yaml"]))
@@ -135,6 +111,7 @@ def analyze(data: dict) -> dict:
     tools = []
     paths = defaultdict(list)
     signals = defaultdict(list)
+    stalled = {}
     for event in events:
         kind = event["type"]
         counts[kind] += 1
@@ -150,9 +127,26 @@ def analyze(data: dict) -> dict:
                                   "rendered": event.get("rendered"), "elapsed_ms": delta_ms(call, event)})
                 else:
                     signals["orphan_result"].append(ref)
+        if event.get("lock_wait_seconds", 0) >= 1:
+            signals["gateway_lock"].append(ref)
+        if event.get("ws_send_seconds", 0) >= 1:
+            signals["gateway_send"].append(ref)
+        if event.get("write_lock_seconds", 0) >= 1:
+            signals["ipc_lock"].append(ref)
         if event.get("worker_loop_beat_age", 0) >= 5:
             signals["loop"].append(ref)
-            if event.get("last_rx_age") is not None and event["last_rx_age"] < 2:
+            if event.get("stack") and event.get("worker_instance") and event.get("timestamp") is not None:
+                worker = (event["worker_instance"], event.get("generation"), event.get("dispatch_id"))
+                prior = stalled.get(worker)
+                if prior and prior[0] == event["stack"] and prior[1] < event["timestamp"]:
+                    prior[1] = event["timestamp"]
+                    prior[2].append(ref)
+                    if len(prior[2]) == 3:
+                        leads.append(finding("worker_stack", prior[2], event["stack"][0]))
+                elif not prior or prior[1] != event["timestamp"]:
+                    stalled[worker] = [event["stack"], event["timestamp"], [ref]]
+            if (event.get("last_rx_age") is not None and event["last_rx_age"] < 2
+                    and max(event.get("lock_wait_seconds", 0), event.get("ws_send_seconds", 0)) < 1):
                 signals["ipc_alive"].append(ref)
         if event.get("event_loop_lag_seconds", 0) >= 1:
             signals["front_lag"].append(ref)
@@ -188,20 +182,29 @@ def analyze(data: dict) -> dict:
                              "refs": [previous["ref"], current["ref"]]})
     system = system_trends(data["samples"], leads)
     processes = process_trends(data["samples"], leads)
+    details = inspect_runtime(data, leads)
+    details["transport"] = communication(events, data["samples"], leads)
+    for bucket, bounds in caps.get("log_bounds", {}).items():
+        if data.get("since") and (bounds[0] > data["since"] or bounds[1] < data["until"]):
+            details.setdefault("partial_log_bounds", []).append(bucket)
     if data.get("manifest") and not processes:
         leads.append(finding("no_process", ["samples.jsonl"]))
     if data["gaps"]:
         leads.append(finding("gaps", list(data["gaps"])[:4]))
     if not events and not processes:
         leads.append(finding("no_data", []))
-    return {"diagnosis_id": data.get("manifest", {}).get("diagnosis_id"),
+    if data.get("incident"):
+        details["incident"] = data["incident"]
+    if data.get("observer"):
+        details["observer"] = data["observer"]
+    return {**details, "diagnosis_id": data.get("manifest", {}).get("diagnosis_id"),
             "session_id": data.get("session_id"), "request_id": data.get("request_id"),
             "window": [data["since"], data["until"]], "counts": dict(counts), "gaps": dict(data["gaps"]),
             "system": system, "processes": processes, "session": data.get("session", {}),
             "tool_pairs": len(tools), "unmatched": len(pending),
             "tools": tools[-40:], "open_tools": list(pending.values())[-20:],
             "longest_intervals": sorted(hops, key=lambda h: -h["gap_ms"])[:20],
-            "observations": leads, "samples": len(data["samples"]),
+            "observations": leads[:100], "samples": len(data["samples"]),
             "latest": data["samples"][-1] if data["samples"] else None}
 
 
@@ -237,10 +240,20 @@ def compare_heaps(before: dict, after: dict) -> dict:
     if not before.get("identity") or before["identity"] != after["identity"] or before["time"] >= after["time"]:
         raise ValueError("identity")
     differences = {}
-    for group in ("allocations", "objects", "tasks"):
-        matched = before[group].keys() & after[group].keys()
-        delta = {key: after[group][key] - before[group][key] for key in matched
-                 if label(key) and after[group][key] != before[group][key]}
+    appeared = {}
+    disappeared = {}
+    for group in ("allocations", "objects", "tasks", "traces"):
+        first, last = before.get(group, {}), after.get(group, {})
+        for key in first.keys() | last.keys():
+            if len(key) > 2048 or not all(re.fullmatch(r"[\w.:@+-]{1,240}", f) for f in key.split(" > ")):
+                raise ValueError("heap")
+        delta = {k: last[k] - first[k] for k in first.keys() & last.keys() if last[k] != first[k]}
         differences[group] = sorted(delta.items(), key=lambda kv: -abs(kv[1]))[:30]
+        appeared[group] = sorted(((k, last[k]) for k in last.keys() - first.keys()), key=lambda p: -p[1])[:20]
+        disappeared[group] = sorted(((k, first[k]) for k in first.keys() - last.keys()), key=lambda p: -p[1])[:20]
     return {"seconds": after["time"] - before["time"], "rss_delta": after["rss"] - before["rss"],
-            "traced_bytes_delta": after["traced_bytes"] - before["traced_bytes"], "matched_delta": differences}
+            "traced_bytes_delta": after["traced_bytes"] - before["traced_bytes"], "matched_delta": differences,
+            "entered_top": appeared, "left_top": disappeared, "holders": after.get("holders", []),
+            "resource_delta": {k: after[k] - before[k] for k in (
+                "handles", "threads", "connections", "children", "pending_tasks", "coroutines", "futures",
+            ) if k in before and k in after}}
