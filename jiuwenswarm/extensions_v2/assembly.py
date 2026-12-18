@@ -11,7 +11,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from openjiuwen.core.events import ExtensionEventBus
+from openjiuwen.core.events import (
+    EventHandler, EventType, ExtensionEventBus, HandlerId, HandlerLevel, MatchPattern, PackageMetadata,
+)
 from openjiuwen.core.extension import ExtensionFailure, PackageResourceCleanup
 
 from jiuwenswarm.extensions_v2 import bootstrap
@@ -20,6 +22,7 @@ from jiuwenswarm.extensions_v2.session_authorization.service import Authorizatio
 from jiuwenswarm.extensions_v2.session_compaction.service import SessionCompactionService
 from jiuwenswarm.extensions_v2.session_measure.service import SessionMeasurementService
 from jiuwenswarm.extensions_v2.session_tags.dispatch import SessionTagService
+from jiuwenswarm.extensions_v2.event_types.session_measure import SESSION_MEASURE_EVENT
 from jiuwenswarm.extensions_v2.event_types.session_queries import SessionQueryError
 from jiuwenswarm.server.runtime.session.query_state import SessionStateReader
 from jiuwenswarm.extensions_v2.config import (
@@ -35,6 +38,42 @@ from jiuwenswarm.extensions_v2.webui.transport import RenderTransport
 from jiuwenswarm.common.system_plugin_recovery import begin_system_plugin_recovery_session
 
 logger = logging.getLogger(__name__)
+
+
+class _AgentServerEventBus(SessionStartEventBus):
+    """Track live measurement subscriptions through the public registration API."""
+
+    def __init__(self) -> None:
+        self._measure_handlers: set[HandlerId] = set()
+        super().__init__()
+
+    def register_event_handler(
+        self,
+        event_type: EventType,
+        handler: EventHandler,
+        match_pattern: MatchPattern,
+        handler_level: HandlerLevel = HandlerLevel.USER,
+        *,
+        package_metadata: PackageMetadata | None = None,
+    ) -> HandlerId:
+        handler_id = super().register_event_handler(
+            event_type, handler, match_pattern, handler_level, package_metadata=package_metadata,
+        )
+        if event_type == SESSION_MEASURE_EVENT:
+            self._measure_handlers.add(handler_id)
+        return handler_id
+
+    def unregister_event_handler(self, handler_id: HandlerId) -> None:
+        super().unregister_event_handler(handler_id)
+        self._measure_handlers.discard(handler_id)
+
+    def unregister_event_type(self, event_type: EventType) -> None:
+        super().unregister_event_type(event_type)
+        if event_type == SESSION_MEASURE_EVENT:
+            self._measure_handlers.clear()
+
+    def has_measure_subscribers(self) -> bool:
+        return bool(self._measure_handlers)
 
 
 @dataclass(frozen=True, slots=True)
@@ -323,7 +362,7 @@ def _build_assembly(
     store_dir: Path,
     state_dir: Path,
 ) -> ExtensionAssembly:
-    bus = SessionStartEventBus()
+    bus = _AgentServerEventBus()
     manager = ExtensionManager(
         install_dir,
         report_path=report_path,
@@ -347,7 +386,9 @@ def _build_assembly(
     )
     authorization = _build_authorization_service(bus, manager)
     tags = SessionTagService(bus, invocation_guard=manager.is_active_invocation)
-    measurement = SessionMeasurementService(bus, invocation_guard=manager.is_active_invocation)
+    measurement = SessionMeasurementService(
+        bus, invocation_guard=manager.is_active_invocation, has_subscribers=bus.has_measure_subscribers,
+    )
 
     def snapshot(session_id: str):
         # Peek at the existing host runtime; _execution_runtime() may create one.

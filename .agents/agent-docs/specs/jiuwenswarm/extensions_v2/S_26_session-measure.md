@@ -57,7 +57,9 @@ Deep 或 Team 主 Agent 自动通知时，输入顶层同时提供下列本次�
 
 ## 3. 变化、并发与生命周期
 
-测量服务从默认 usage 查询中只提取窗口读数（tokens、window、percent），与已提交的 turns 一起用于比较。首次遇到非空窗口视图或可用轮数时通知对应单元，已知的 0 轮也是有效读数。比较完成后才整理通知字段，原生占用百分数与查询整数之间的精度差不会产生重复通知。仅请求 ID、时间戳或提供商本轮计数变化不会发通知。缺失值不当作 0。
+自动入口只在 `session.measure` 已有 USER 或 BUILTIN 订阅时调度测量任务。没有订阅时跳过用量和轮数读取，保留上次测量记录。单独注册 CORE 或订阅 `context.usage.updated` 不会启动自动测量。事件的匹配条件仍由 EventBus 在派发时判断。显式调用 `ops.session.measure()` 无需订阅。
+
+测量服务先合并默认 usage 查询和原生入口的窗口读数，变化判断与通知使用同一份结果。即使没有主窗口明细，原生占用比例或窗口容量变化也能触发 `context`。同一占用量和容量下，整数查询保留上次原生百分数的精度。首次获得有效窗口或轮数时通知对应单元，已知的 0 轮也有效。缺失读数不当作零，单独更新轮数时保留上次窗口基准。仅请求 ID、时间戳或本轮消耗变化不会发通知。
 
 宿主按租户、会话目录及 `session_id` 识别同一个会话。自动入口有时没有渠道或用户字段，故 `channel_id` 和 `user_id` 不参与比较记录的键。插件仍从本次 Handler 的 `ops.session_context` 取当前身份。服务不缓存渠道、用户或整个 SessionContext。
 
@@ -67,7 +69,7 @@ Deep 或 Team 主 Agent 自动通知时，输入顶层同时提供下列本次�
 
 `register_session_ops` 在已有 `ops.build` BUILTIN 登记宿主的 `measure` 方法。宿主在数据变化时触发 `session.measure`，匹配的 USER、可选 BUILTIN、CORE 依次执行，结果逐层返回。
 
-USER 可记录变化、刷新自己的缓存或查询 usage 明细。建议原样调用 `await next_handler(event)`。CORE 只回显通知中的 changed。宿主独立返回本次计算的 changed，事件链的返回值不会改写比较基线、统计数据或 Ops 回执。没有插件订阅时仍可走默认 CORE。
+USER 可记录变化、刷新自己的缓存或查询 usage 明细。建议原样调用 `await next_handler(event)`。CORE 只回显通知中的 changed。宿主独立返回本次计算的 changed，事件链的返回值不会改写比较基线、统计数据或 Ops 回执。没有订阅时，显式检查发现变化仍会走默认 CORE。
 
 | 错误 | 触发条件 |
 | --- | --- |

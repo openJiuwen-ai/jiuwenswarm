@@ -36,9 +36,28 @@ async def read_measurement(context: SessionContext) -> dict:
     return view
 
 
+def _effective_window(window: Mapping, update: ContextUsageUpdate | None, previous: Mapping) -> dict:
+    """Resolve the window once for both change detection and delivery."""
+    result = dict(window)
+    if update is not None:
+        capacity = update.context_window_tokens
+        if capacity is not None and capacity != result.get("window"):
+            result["window"] = capacity
+            result.pop("percent", None)
+        if update.usage_percent is not None:
+            result["percent"] = update.usage_percent
+            return result
+
+    # A query rounds percentages. Keep the native precision for the same window.
+    if "percent" in result and all(result.get(key) == previous.get(key) for key in ("tokens", "window")):
+        result["percent"] = previous.get("percent", result["percent"])
+    return result
+
+
 def _changed(previous: Mapping, current: Mapping) -> list[UsageUnit]:
     changes: list[UsageUnit] = []
-    if current["context"] and current["context"] != previous.get("context"):
+    prior_window = previous.get("context", {})
+    if any(value != prior_window.get(key) for key, value in current["context"].items()):
         changes.append("context")
     if "turns" in current and current["turns"] != previous.get("turns"):
         changes.append("turns")
@@ -50,15 +69,9 @@ def _notification_input(
 ) -> SessionMeasureInput:
     """Attach request data only after the window and turn comparison."""
     window = view["context"]
-    capacity = update.context_window_tokens if update else None
-    percent = update.usage_percent if update else None
-    if capacity is None:
-        capacity = window.get("window")
-    if percent is None and capacity == window.get("window"):
-        percent = window.get("percent")
     data = SessionMeasureInput(
-        context_tokens=window.get("tokens"), context_window_tokens=capacity,
-        usage_percent=percent, changed=tuple(changes),
+        context_tokens=window.get("tokens"), context_window_tokens=window.get("window"),
+        usage_percent=window.get("percent"), changed=tuple(changes),
     )
     if "turns" in view:
         data["turns"] = view["turns"]
@@ -76,9 +89,13 @@ def _notification_input(
 class SessionMeasurementService:
     """Share one comparison baseline between native updates and explicit Ops."""
 
-    def __init__(self, bus: ExtensionEventBus, *, invocation_guard: Callable[[EventHandlerOps], bool]) -> None:
+    def __init__(
+        self, bus: ExtensionEventBus, *, invocation_guard: Callable[[EventHandlerOps], bool],
+        has_subscribers: Callable[[], bool],
+    ) -> None:
         self._bus = bus
         self._guard = invocation_guard
+        self._has_subscribers = has_subscribers
         self._previous: OrderedDict[SessionKey, dict] = OrderedDict()
         self._tasks: set[asyncio.Task] = set()
 
@@ -96,10 +113,13 @@ class SessionMeasurementService:
         # Channel and user may be absent on a native update for this same session.
         key = (TenantContext.current_tenant_key(), paths.get_agent_sessions_dir(), context.session_id)
         view = await read_measurement(context)
-        changes = _changed(self._previous.get(key, {}), view)
+        previous = self._previous.get(key, {})
+        view["context"] = _effective_window(view["context"], update, previous.get("context", {}))
+        changes = _changed(previous, view)
         if changes:
-            # Commit before awaiting handlers. Their replies cannot change the baseline.
-            self._previous[key] = view
+            # A turn-only observation must not discard the last known window.
+            previous.update((unit, view[unit]) for unit in changes)
+            self._previous[key] = previous
             self._previous.move_to_end(key)
             if len(self._previous) > 256:
                 self._previous.popitem(last=False)
@@ -110,6 +130,8 @@ class SessionMeasurementService:
 
     def publish(self, context: SessionContext, update: ContextUsageUpdate) -> None:
         """Keep automatic measurement off the chat response path."""
+        if not self._has_subscribers():
+            return
         task = asyncio.create_task(self._notify(context, update))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)

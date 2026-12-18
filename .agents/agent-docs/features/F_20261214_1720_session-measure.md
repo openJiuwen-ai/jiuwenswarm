@@ -47,7 +47,7 @@ design_note: 沿用会话用量读取和 EventBus 的现有设计，增加快照
 
 | 项 | 本次行为 | 对齐 / 本地差异 |
 | --- | --- | --- |
-| 自动入口 | 已有普通 Deep/Team leader 用量发布完成筛选后，接受快照、比较变化并通知 | 复用本平台每轮可得的观测入口；不是持续向模型轮询 |
+| 自动入口 | 已有 USER 或 BUILTIN 订阅时，平台接受 Deep 或 Team leader 用量快照后检查变化 | 无订阅时跳过测量，避免为统计轮数扫描主历史 |
 | 窗口与变化项 | 用顶层 `context_tokens`、`context_window_tokens`、`usage_percent` 表示窗口，`changed` 列出变化项 | 窗口变化仍标记为 `context`。平台没有可靠的额度和费用来源，因此不发布这两项 |
 | Ops 输入 | 无参，读取绑定会话平台数据 | 按用户确认适配；Claude 的 EventCalls.measure(input) 接受完整测量输入 |
 | turns | 已提交原生用户轮数；可在 changed 中出现 turns | 本平台增加，不能把模型调用次数填入该字段 |
@@ -75,8 +75,9 @@ Worker 启动
   → notify_context_usage 接收 ContextUsageUpdate，构造绑定会话的 SessionContext
       ├─ 逐请求通知 → _dispatch → bus.trigger(Event("context.usage.updated", update), context)
       │    → 匹配的 USER / BUILTIN → context_usage_core 校验类型，返回 accepted 和 request_id
-      └─ 快照有效时 → SessionMeasurementService.publish(context, update) → _notify → _measure
-           → 比较会话窗口和轮数，只有发生变化时才派发 session.measure
+      └─ 快照有效时 → SessionMeasurementService.publish(context, update)
+           ├─ 没有 session.measure 订阅 → 返回，不创建任务
+           └─ 已有 USER 或 BUILTIN 订阅 → _notify → _measure
 
 显式入口
   → 例如用户执行示例命令 /session_measure
@@ -86,9 +87,10 @@ Worker 启动
 
 两个入口共用 _measure
   → read_measurement 读取默认 usage 视图和已提交 turns
-  → 由租户、会话目录、会话 ID 找到比较记录，_changed 比较本次和上次读数
+  → 由租户、会话目录、会话 ID 找到比较记录
+  → _effective_window 合并原生读数和查询窗口，_changed 比较本次和上次读数
       ├─ 无变化 → 不派发，显式调用得到 {"changed": []}
-      └─ 有变化 → 先保存比较记录，_notification_input 整理窗口和轮次，自动通知额外附带本轮请求明细
+      └─ 有变化 → 保存变化项，_notification_input 复用比较时的窗口，自动通知额外附带本轮请求明细
           → bus.trigger(Event("session.measure", input), 当前 SessionContext)
           → 匹配的 USER Handler 观察变化，调用 next_handler(event)
           → 其余 USER → 已订阅的 BUILTIN → session_measure_core
@@ -240,7 +242,9 @@ async def read_measurement(context):
 | 本次请求明细 | `ContextUsageUpdate` 提供外层请求 ID、模型和原生窗口，`build_usage_snapshot` 的 `turn` 提供请求计数 | 在确定有变化后才整理本次请求明细，不写入比较记录。缓存命中率由有效的缓存和输入计数计算 |
 | 目标会话 | 平台事件提供 SessionContext，Core EventBus 创建当前 Handler 的 Ops | 不新增 session.context Event，不由插件采集宿主身份 |
 
-原生通知只在现有 Deep/Team leader 有可接受用量快照时自动进入，其他尚未提供快照的执行方式不凭空补测。没有插件仍可完成默认通知 CORE；有插件才会执行它订阅的 USER。
+AgentServer 通过公开的 Handler 注册和注销接口跟踪 `session.measure` 订阅。最后一个订阅移除后，后续原生快照跳过自动测量，旧事件照常派发。插件在其他 Handler 中显式调用 Ops 仍会检查用量。
+
+即使主窗口明细缺失，Adapter 提供的比例从 12% 增至 24% 也会触发 `context`。此时通知中的 `usage_percent` 为 24，未知的 `context_tokens` 为 `null`。相同读数再次到达且轮数不变时不重复通知。
 
 ## 6. 异常与生命周期
 
@@ -273,7 +277,7 @@ python -m pytest -o addopts= --asyncio-mode=auto tests/unit_tests/extensions_v2/
 | 两条异步通知 | 用量查询测试按事件名读取 `context.usage.updated` 的回执，避免把后完成的 `session.measure` 回执当成查询结果。 |
 | CLI 关闭 | 原测试替身遗漏 measurement 导致 AttributeError。补齐替身后，验证正在执行的请求先完成，测量服务只关闭一次。 |
 
-2026-12-17 的历史验证在 Windows、Python 3.11.15 上，使用 develop `b36f774ba1` 固定的依赖，运行完整的 `extensions_v2` 单测目录和下列 3 个 AgentServer 测试文件。共 2,298 项通过、1 项跳过。跳过项需要当前平台不提供的命名管道测试能力。该次记录包含当时的 3 个测量用例及 CLI 关闭回归。现有测量测试精简为主动检查和自动通知两个用例。
+2026-12-17 的历史验证在 Windows、Python 3.11.15 上，使用 develop `b36f774ba1` 固定的依赖，运行完整的 `extensions_v2` 单测目录和下列 3 个 AgentServer 测试文件。共 2,298 项通过、1 项跳过。跳过项需要当前平台不提供的命名管道测试能力。该次记录包含当时的 3 个测量用例及 CLI 关闭回归。
 
 ```bash
 python -m pytest -o addopts= --asyncio-mode=auto --strict-markers tests/unit_tests/extensions_v2/ tests/unit_tests/agentserver/test_context_usage.py tests/unit_tests/agentserver/test_adapter_execution_services.py tests/unit_tests/agentserver/test_deep_adapter_stream_end_final.py
@@ -287,3 +291,11 @@ python -m pytest -o addopts= --asyncio-mode=auto --strict-markers tests/unit_tes
 逐请求用量与窗口占用各自有独立的消费者。恢复原有事件和订阅入口后，Token Weather 仍可按请求 ID 维护明细。变化事件在窗口或轮次变化时通知，自动通知同时携带触发这次变化的请求明细。显式检查和自动测量使用同一比较记录。
 
 使用本机隔离数据目录同时安装旧接口监听包和会话测量示例包。按第 3.2 节的五次输入，逐请求通知累计 5 次，变化通知累计 3 次。Deep 和 Team 适配器使用受控模型输出，核对了原事件的请求 ID、输入、输出、缓存及新事件中的窗口和轮次。未连接外部模型或浏览器。
+
+### 2026-12-18 窗口读数与订阅验证
+
+在与 develop `4ff9ff3ea5` 的隔离合并结果上验证了以下行为。Deep 使用受控模型输出。
+
+- 没有主窗口明细时，占用比例依次为 12%、24%、24%，已提交轮数相同。插件收到两次通知，第二次只报告 `context`。同一窗口的 12.04% 原生读数和后续整数查询不会重复通知。
+- 在含 2,000 条历史记录的会话中，未安装插件时连续上报三次，原事件派发三次，测量服务没有扫描主历史。
+- 只保留 USER 或 BUILTIN 任一订阅仍可收到通知。移除最后一个订阅后自动测量停止，重新订阅后可以再次收到变化。没有订阅的插件也能通过其他 Handler 主动调用 `ops.session.measure()` 获取回执。

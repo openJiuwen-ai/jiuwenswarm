@@ -13,6 +13,7 @@ from openjiuwen.core.events import Event, SessionContext
 
 from jiuwenswarm.extensions_v2.event_types.context_usage import ContextUsageUpdate, notify_context_usage
 from jiuwenswarm.extensions_v2.event_types.server_run_command import CommandOrigin
+from jiuwenswarm.extensions_v2.session_measure import service
 from jiuwenswarm.server.runtime.commands.run_command_events import dispatch_server_run_command
 from .test_session_usage_ops import _save, _window, host, sessions
 
@@ -73,3 +74,26 @@ async def test_native_measure_notifies_once_for_an_unchanged_snapshot(host, prob
         "context_tokens": 120, "context_window_tokens": 1000, "usage_percent": 12.04,
         "turns": 1, "changed": ["context", "turns"],
     }]
+
+
+async def test_native_percentage_without_window_snapshot(host, probe, sessions):
+    _save(sessions, "s1", [{"role": "user", "request_id": "u1"}])
+    for number, percent in enumerate((12, 24, 24)):
+        await notify_context_usage(ContextUsageUpdate(
+            "s1", f"r{number}", input_tokens=10, context_window_tokens=1000, usage_percent=percent,
+        ))
+        await asyncio.gather(*host.measurement._tasks)
+
+    result = await _command(probe)
+    assert [(item["usage_percent"], item["changed"]) for item in result["notifications"]] == [
+        (12, ["context", "turns"]), (24, ["context"]),
+    ]
+
+
+async def test_native_measure_skips_reads_after_last_unsubscribe(host, probe, monkeypatch):
+    assert (await host.manager.uninstall("example.session-measure")).status == "SUCCESS"
+    read = AsyncMock()
+    monkeypatch.setattr(service, "read_measurement", read)
+    await notify_context_usage(ContextUsageUpdate("s1", "r1"), context_usage=_window())
+    await asyncio.gather(*host.measurement._tasks)
+    read.assert_not_awaited()
