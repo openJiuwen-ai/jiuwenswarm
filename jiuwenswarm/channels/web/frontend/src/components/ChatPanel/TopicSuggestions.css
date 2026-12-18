@@ -1,0 +1,159 @@
+.chat-suggestions {
+  --topic-suggestions-gap: 8px;
+  --topic-suggestions-line-height: 22px;
+  --topic-suggestions-title-spacing: 4px;
+  --topic-suggestion-card-padding-block: 6px;
+  --topic-suggestion-card-border-width: 1px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--topic-suggestions-gap);
+}
+
+/* Reserve a heading and four single-line cards during scope changes. Cards with
+   sources or wrapped text can grow beyond this minimum. */
+.chat-suggestions--reserve-space {
+  --topic-suggestion-single-line-height: calc(
+    var(--topic-suggestions-line-height) + 2 * var(--topic-suggestion-card-padding-block) +
+      2 * var(--topic-suggestion-card-border-width)
+  );
+  min-height: calc(
+    var(--topic-suggestions-line-height) + var(--topic-suggestions-title-spacing) +
+      4 * (var(--topic-suggestion-single-line-height) + var(--topic-suggestions-gap))
+  );
+  flex-shrink: 0;
+}
+
+.chat-suggestions__title {
+  margin: 0 0 var(--topic-suggestions-title-spacing);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-base);
+  font-weight: 400;
+  line-height: var(--topic-suggestions-line-height);
+}
+
+.chat-suggestion-card {
+  --topic-suggestion-card-padding-inline: 18px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  width: fit-content;
+  max-width: 100%;
+  border-radius: var(--radius-full);
+  border: var(--topic-suggestion-card-border-width) solid var(--color-border-pill);
+  background: var(--color-surface-card);
+  color: var(--color-text-weak);
+  transition:
+    background-color var(--duration-fast) ease,
+    border-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+
+.chat-suggestion-card__main {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding: var(--topic-suggestion-card-padding-block) var(--topic-suggestion-card-padding-inline);
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chat-suggestion-card__main:disabled {
+  cursor: default;
+}
+
+.chat-suggestion-card:has(> .chat-suggestion-card__main:enabled):hover,
+.chat-suggestion-card:has(> .chat-suggestion-card__main:focus-visible, .chat-suggestion-card__source:is(:hover, :focus-visible)) {
+  background: var(--color-surface-card-hover);
+  border-color: var(--color-border-strong);
+  color: var(--color-text-primary);
+}
+
+.chat-suggestion-card__main:focus-visible {
+  outline: 2px solid var(--color-action-primary);
+  outline-offset: -2px;
+  border-radius: inherit;
+}
+
+.chat-suggestion-card__text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--font-size-base);
+  font-weight: 400;
+  line-height: var(--topic-suggestions-line-height);
+}
+
+.chat-suggestion-card--sourced {
+  gap: 4px;
+  border-radius: var(--radius-xl);
+}
+
+.chat-suggestion-card__sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px var(--topic-suggestion-card-padding-inline) 0;
+}
+
+.chat-suggestion-card--sourced .chat-suggestion-card__main {
+  padding: 2px var(--topic-suggestion-card-padding-inline) 10px;
+}
+
+.chat-suggestion-card__source {
+  min-width: 0;
+  overflow: hidden;
+  padding: 1px 6px;
+  border-radius: var(--radius-full);
+  font-size: var(--font-size-2xs);
+  line-height: 16px;
+  color: var(--color-chat-accent);
+  background: var(--color-chat-accent-subtle);
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-suggestion-card__date-source {
+  flex-shrink: 0;
+}
+
+.chat-suggestion-card__source:hover {
+  text-decoration: underline;
+}
+
+.chat-suggestion-card__source:focus-visible {
+  outline: 2px solid var(--color-action-primary);
+  outline-offset: 1px;
+}
+
+.chat-suggestion-card--hot-list .chat-suggestion-card__sources {
+  display: block;
+}
+
+.chat-suggestion-card--hot-list summary {
+  cursor: pointer;
+}
+
+.chat-suggestion-card__source-preview {
+  margin-top: 8px;
+  font-size: var(--font-size-xs);
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+}
+
+.chat-suggestion-card__source-preview p {
+  margin: 4px 0 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-suggestion-card {
+    transition: none;
+  }
+}
