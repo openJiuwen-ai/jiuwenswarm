@@ -58,7 +58,7 @@ import {
 } from '../../features/agentManagement';
 import { agentAccessDeniedCopyKey } from '../../features/agentManagement/accessDenied';
 import { clearAgentGroupUnavailable } from '../../features/agentManagement/agentGroupAvailability';
-import { assetIssueKeyForKind, importAssetFromPath } from '../../features/assetTransfer';
+import { assetIssueKeyForKind, discardAssetPackage, importAssetFromPath } from '../../features/assetTransfer';
 import { AGENT_TAG_OPTIONS } from '../../features/agentManagement/tagOptions';
 import { AGENT_CUSTOM_TAG_MAX_LENGTH } from '../../features/agentManagement/limits';
 import { findDefaultDefinitionFile } from './DefinitionFilePreview';
@@ -1469,12 +1469,20 @@ export function AgentManagementPanel({
     setActionNotice(null);
     setUploadError(null);
     setGroupUploadError(null);
+    // 仅在 assets.import 收到明确响应（成功或业务失败）后才释放暂存包；
+    // 传输层不确定码意味着 RPC 未必到达终态：服务端可能仍在按路径读取
+    // 暂存 zip，立即 discard 会把可能成功的导入变成必败，此时交给服务端
+    // 终态清理与 TTL 兜底（与 SkillPanel rpcSettled 判定同构，#8399）。
+    let importSettled = false;
     try {
       // Unified import entry (design contract: two-step import = staged path,
       // then assets.import). Both dialog channels hand over a staged path:
       // browser files via upload-temp, desktop local picks via
       // assets.stage_local. Import saves a definition. Installation is separate.
       const result = await importAssetFromPath(path, kind === 'group' ? 'agent_group' : 'agent_template');
+      // 收到响应即确认 import 终态，此后暂存包不再被导入链路使用；后续
+      // install/回滚/刷新无论成败均可安全释放。
+      importSettled = true;
       let installFailed = false;
       let installOutcomeUnknown = false;
       let installQueued = false;
@@ -1552,12 +1560,22 @@ export function AgentManagementPanel({
       // Import failures carrying an ASSET_* contract code map to precise i18n
       // guidance (e.g. ASSET_ALREADY_EXISTS tells the user to delete or rename
       // first); anything else keeps the legacy generic fallback with details.
+      const code = (error as { code?: string } | null)?.code;
+      // 传输层与网关层不确定码（前端超时 REQUEST_*、WS 断连 WS_*、上下文切换
+      // CONTEXT_CHANGED_*、网关等待 Agent 响应超时/断连 AGENT_SERVER_*）下
+      // import 未必到达终态，暂存包不释放；其余错误（含服务端错误响应）视为
+      // 已终态。判定口径与 SkillPanel rpcSettled / commitSessionMode
+      // UNCERTAIN_CODES 对齐。
+      if (!/^(REQUEST_|WS_|CONTEXT_CHANGED|AGENT_SERVER_)/.test(code ?? '')) importSettled = true;
       const issueKey = assetIssueKeyForKind(error, kind);
       const message = issueKey === 'assetTransfer.errors.requestFailed'
         ? formatActionError(error, t(kind === 'group' ? 'agentManagement.group.states.uploadError' : 'agentManagement.states.uploadError'))
         : t(issueKey);
       if (kind === 'group') setGroupUploadError(message);
       else setUploadError(message);
+    } finally {
+      // best-effort：非 2xx 与网络异常静默（assetTransfer 内部吞掉），不拖住 UI。
+      if (importSettled) void discardAssetPackage(path);
     }
   };
 
