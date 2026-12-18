@@ -293,6 +293,9 @@ def markdown(result: dict, lang: str) -> str:
                 lines.append(f"- {key}  [{readings}]  Δ {trend.get('per_unit', '?')}")
             lines.extend("- " + item["message"] + " " + item["subject"] for item in result["observations"])
         return "\n".join(lines)
+    if result.get("chart"):
+        caption = tr("Resource and communication charts", "资源与通信图表")
+        lines.extend(["", f"![{caption}]({result['chart']})", ""])
     if result.get("diagnosis_id"):
         lines.append(tr("Collection ID", "诊断编号") + f"  {result['diagnosis_id']}")
     if result.get("session_id"):

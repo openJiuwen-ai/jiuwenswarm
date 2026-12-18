@@ -13,7 +13,7 @@ Use the repository-root invocation in SKILL.md. Examples below use English. Subs
 | Restrict the interval | `analyze --diagnosis-id RUN --since START --until END --lang en` |
 | Compare runs or sessions | `compare --kind run --baseline A --target B --lang en` or `--kind session` |
 | Render a second language | `report --diagnosis-id RUN --lang zh` |
-| Export new Markdown and JSON files in the run directory | `report --diagnosis-id RUN --lang en --save` |
+| Export Markdown, JSON and a self-contained SVG in the run directory | `report --diagnosis-id RUN --lang en --save` |
 
 Use ISO timestamps with an offset or Unix seconds. Naive log timestamps use the collector's local zone. For offline analysis first check the source zone. Wall time aligns sources, monotonic deltas measure a process within one run. Untimed events are listed last and flagged. They cannot establish order against timed events.
 
@@ -31,6 +31,10 @@ Use ISO timestamps with an offset or Unix seconds. Naive log timestamps use the 
 The observer checks CPU, memory jumps and pressure, disk space, Worker identity, heartbeats, loop delay, lock waits, queue depth, file limits and delivery failures. A trigger increases cadence to 0.5 s for `--trigger-window` seconds (default 10), then returns to the baseline. The duration is a hard observation boundary. It keeps the first trigger plus bounded pre/post samples in `incident.jsonl`. Inspect the actual counts, drops and time coverage before drawing conclusions. Use `report --diagnosis-id RUN --incident --lang en` for this copy. Later bursts are in the rotating journal. A trigger during startup can be normal. Start another run after warm-up if necessary.
 
 The first sample discovers the deployment. The observer checks known births before each sample, refreshes discovery every five seconds and accelerates refresh after loss. Short-lived children may be missed. Detailed counters are normally sampled every 15 s. External contenders are identified only by PID and birth. IO counters, open files, handles and thread CPU are OS-dependent. Disk timings are host counter deltas. `observer` measures sampling-loop CPU as a percentage of one core and sampled RSS, excluding post-processing, separately instrumented target processes and startup imports. Compare equivalent runs with probes off and on.
+
+## Saved charts
+
+`report --save` writes a local SVG next to the Markdown report. Keep both together. Use `--incident` or the same request and time filters as the analysis. The chart uses the scoped samples before the visible event limit. Host and Worker readings use independent vertical scales and a shared time axis. One point is a snapshot. Lines connect observations and do not establish continuity between samples. Check the numeric report for missing counters. Queue lines stay separate by Worker and generation. Parent PIDs show process ancestry. Protocol links count observed handoffs. The longest measured hop selects the request shown in the timing bars. Hops may overlap, so do not sum their durations. Lock edges require a cooperative probe.
 
 ## Comparison discipline
 
