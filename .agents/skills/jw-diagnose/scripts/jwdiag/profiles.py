@@ -15,6 +15,7 @@ from pathlib import Path
 
 from jwdiag.evidence import frame_name
 from jwdiag.host import discover
+from jwdiag.profile_window import counters, resources
 
 SAMPLE_RATE = 50
 
@@ -98,6 +99,7 @@ def attach(
     failure = {"attach": "failed", "observations": [{"code": "attach", "refs": [], "subject": identity}]}
     with tempfile.TemporaryDirectory(prefix="jw-cpu-") as temp:
         target = Path(temp) / "stacks.raw"
+        before = counters(row)
         started = time.time()
         try:
             completed = subprocess.run(
@@ -112,15 +114,17 @@ def attach(
                 return manual
             return failure
         ended = time.time()
-        if target_process(identity)["role"] != row["role"]:
+        current = target_process(identity)
+        if current["role"] != row["role"]:
             raise ValueError("identity")
+        after = counters(current)
         if directory:
             directory.mkdir(mode=0o700, parents=True)
             svg = svg or directory / "flame.svg"
         result = cpu_profile(target, svg)
         result.update(
             identity=identity, role=row["role"], attach="verified", gil_only=gil,
-            started=started, ended=ended, duration=seconds,
+            started=started, ended=ended, duration=seconds, resources=resources(before, after),
         )
         return result
 

@@ -105,6 +105,9 @@ def test_user_command_and_automatic_readback(data: Path, simulated_sudo: Path, w
     report = json.loads(stdout)
     assert report["attach"] == "verified" and report["identity"] == selected["identity"]
     assert report["gil_only"] and report["report_lang"] == "zh"
+    assert report["resources"]["cpu_pct_one_core"] >= 0
+    assert min(report["resources"]["rss"]) > 0 and min(report["resources"]["threads"]) >= 1
+    assert report["worker_progress"]["received"] == 0
     assert report["hotspot"] == {"frame": "hot.py:5:work", "samples": 9, "share_pct": 90.0}
     assert report["inclusive"][0] == ["main.py:4:run", 10]
     assert report["hot_path"] == {"frames": ["main.py:4:run", "hot.py:5:work"], "samples": 9}
@@ -233,3 +236,31 @@ def test_profile_rejects_partial_replaced_or_expired_data(
     with pytest.raises(ValueError):
         handoff.begin(expired)
     assert not (expired / "started.json").exists()
+
+
+def test_window_correlates_only_matching_worker_file_generation_and_pid(data: Path, monkeypatch: pytest.MonkeyPatch):
+    from jwdiag import evidence
+    from jwdiag.profile_window import resources, worker_progress
+
+    monkeypatch.setattr(evidence, "log_sources", lambda: {"worker": data})
+    monkeypatch.setattr(evidence, "log_files", lambda: [("worker", f, f.stat()) for f in data.glob("*.log")])
+    first = {"timestamp": 100, "message": "[Worker] request_received", "pid": 42, "generation": 4,
+             "request_id": "r1", "dispatch_id": "d1", "content": PRIVATE}
+    last = {"timestamp": 100.25, "message": "[Worker] request_finished", "ok": True,
+            "delivered_to_gateway": True, "request_id": "r1", "dispatch_id": "d1", "generation": 4}
+    rows = [
+        first, last, dict(first, dispatch_id="wrong", pid=40), dict(last, dispatch_id="wrong"),
+        dict(first, dispatch_id="epoch"), dict(last, dispatch_id="epoch", generation=5),
+        dict(first, dispatch_id="other_file"), dict(first, dispatch_id="partial"),
+        dict(last, dispatch_id="partial", timestamp=300),
+    ]
+    (data / "worker.log").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    (data / "unrelated.log").write_text(json.dumps(dict(last, dispatch_id="other_file")) + "\n")
+    result = worker_progress(42, 99, 102)
+    assert result["received"] == 4 and result["finished"] == result["ok"] == result["delivered"] == 1
+    assert result["median_ms"] == 250 and result["slowest"]["refs"][0] == "worker/worker.log@0"
+    assert PRIVATE not in json.dumps(result)
+    start = {"monotonic": 100, "cpu_seconds": 1, "identity": "42@1", "rss": 2000, "threads": 1}
+    end = dict(start, monotonic=102, cpu_seconds=1.25)
+    assert resources(start, end)["cpu_pct_one_core"] == 12.5
+    assert resources(start, dict(end, identity="42@2")) == {}
