@@ -77,7 +77,7 @@ def _coerce_int(value: object, default: int) -> int:
     return default
 
 
-async def _todo_snapshot_for_history(ctx: RequestContext, session_id: str) -> FrontendTodos | None:
+async def _todo_snapshot_for_history(ctx: RequestContext, session_id: str) -> FrontendTodos | dict | None:
     """所属后端不可用时不回退宿主旧副本；历史消息仍可正常返回。"""
     try:
         if _uses_tenant_pool(ctx.request):
@@ -139,6 +139,9 @@ async def _todo_snapshot_for_history(ctx: RequestContext, session_id: str) -> Fr
         if result is None:
             return None
         snapshot, generation_token = result
+        project = getattr(type(adapter), "project_task_history", None)
+        if callable(project):
+            return project(adapter, snapshot, generation_token, ctx.request.channel_id)
         return project_todo_snapshot(snapshot, generation_token)
     except Exception:
         logger.warning("[history.get] owning Todo snapshot unavailable: session_id=%s", session_id, exc_info=True)
@@ -1051,9 +1054,11 @@ async def handle_history_get_stream(ctx: RequestContext) -> None:
                 request_id=request.request_id,
                 channel_id=request.channel_id,
                 payload={
-                    "event_type": "todo.updated",
-                    "todos": todos,
-                    **({"todo_meta": todos.todo_meta} if todos.todo_meta is not None else {}),
+                    **(todos if isinstance(todos, dict) else {
+                        "event_type": "todo.updated",
+                        "todos": todos,
+                        **({"todo_meta": todos.todo_meta} if todos.todo_meta is not None else {}),
+                    }),
                     "session_id": session_id.strip(),
                 },
                 is_complete=False,
@@ -1064,12 +1069,14 @@ async def handle_history_get_stream(ctx: RequestContext) -> None:
                 sequence=next_sequence,
             )
             if not await ctx.sink.send_wire(wire_todo):
+                payload = todo_chunk.payload or {}
+                rows = payload.get("tasks", payload.get("todos", []))
                 logger.warning(
                     "[history.get] todo snapshot send failed: request_id=%s "
                     "session_id=%s todo_count=%s",
                     request.request_id,
                     session_id.strip(),
-                    len(todos),
+                    len(rows),
                 )
             next_sequence += 1
 
