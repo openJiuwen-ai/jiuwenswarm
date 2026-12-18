@@ -214,6 +214,15 @@ def _nested_error_text(value: Any, *, _depth: int = 0) -> str:
     return ""
 
 
+def _error_text_value(value: Any) -> str:
+    """从单个错误键值取人读文本：字符串排除占位哨兵，dict 递归取 message 一族。"""
+    if isinstance(value, str):
+        return value if _is_failure_error_value(value) else ""
+    if isinstance(value, dict):
+        return _nested_error_text(value)
+    return ""
+
+
 def error_text_from_payload(payload: dict) -> str:
     """从 dict 载荷提取人读错误文本（error 之外的兜底键链）。
 
@@ -221,14 +230,10 @@ def error_text_from_payload(payload: dict) -> str:
     has_failure_signal 的哨兵规则一致）。``error`` / ``error_message`` 可以是
     MCP 返回的嵌套对象，此时取其中的 message / detail。
     """
-    for key in _ERROR_TEXT_KEYS:
-        value = payload.get(key)
-        if isinstance(value, str) and _is_failure_error_value(value):
-            return value
-        if isinstance(value, dict):
-            text = _nested_error_text(value)
-            if text:
-                return text
+    for key in (*_ERROR_TEXT_KEYS, "error_message"):
+        text = _error_text_value(payload.get(key))
+        if text:
+            return text
     if has_failure_signal(payload):
         for key in ("message", "content"):
             value = payload.get(key)
@@ -373,22 +378,22 @@ def _nested_business_failure(value: Any, *, _depth: int = 0) -> tuple[bool, str]
     """识别业务拒绝态，并下探 result/data 信封（外层 success 不掩盖内层失败）。
 
     嵌套层只在载荷包含 ``applied`` / ``failures`` / ``errors`` 时判业务拒绝，
-    避免把查询结果里的业务字段 ``status=rejected`` 误判成工具失败；不扫描列表。
+    避免把查询结果里的业务字段 ``status=rejected`` 误判成工具失败；不扫描列表，
+    也不对非 JSON 文本做失败启发式，避免把业务正文字段误标成业务拒绝。
     """
     if _depth > 4:
         return False, ""
     if isinstance(value, str):
         stripped = value.strip()
-        if stripped[:1] in "{[":
-            try:
-                parsed = json.loads(stripped)
-            except ValueError:
-                parsed = None
-            if isinstance(parsed, dict):
-                return _nested_business_failure(parsed, _depth=_depth + 1)
-            if isinstance(parsed, list):
-                return False, ""
-        return business_failure_signal(value)
+        if stripped[:1] not in "{[":
+            return False, ""
+        try:
+            parsed = json.loads(stripped)
+        except ValueError:
+            return False, ""
+        if isinstance(parsed, dict):
+            return _nested_business_failure(parsed, _depth=_depth + 1)
+        return False, ""
     if isinstance(value, (list, tuple)):
         return False, ""
     if not isinstance(value, dict):
@@ -417,12 +422,17 @@ def is_legacy_text_failure(value: Any) -> bool:
     return any(upper.startswith(prefix) for prefix, _ in _LEGACY_TEXT_PREFIX_CODES)
 
 
-def _envelope_structural_failure(value: dict) -> tuple[bool, str]:
+def _envelope_structural_failure(
+    value: dict, *, _depth: int = 0
+) -> tuple[bool, str]:
     """信封键下的结构化失败：外层 success 只代表包装调用成功。
 
     只下探 ``result`` / ``raw_output`` / ``rawOutput`` 的 dict 或 JSON 对象；
     ``data`` 由调用方单独判定，列表不解包——嵌套列表可能是业务数据而非批结果。
+    多层包装继续沿相同信封键下探，深度上限与 ``_nested_business_failure`` 一致。
     """
+    if _depth > 4:
+        return False, ""
     for key in _ENVELOPE_KEYS:
         if key == "data":
             continue
@@ -437,9 +447,13 @@ def _envelope_structural_failure(value: dict) -> tuple[bool, str]:
                 inner = json.loads(stripped)
             except ValueError:
                 continue
-        if not isinstance(inner, dict) or not _is_failure_payload(inner):
+        if not isinstance(inner, dict):
             continue
-        return True, _failure_detail_text(inner, allow_text_fallback=True)
+        if _is_failure_payload(inner):
+            return True, _failure_detail_text(inner, allow_text_fallback=True)
+        failed, text = _envelope_structural_failure(inner, _depth=_depth + 1)
+        if failed:
+            return True, text
     return False, ""
 
 
@@ -454,9 +468,6 @@ def _failure_detail_text(payload: dict, *, allow_text_fallback: bool = False) ->
     text = error_text_from_payload(payload)
     if text:
         return text
-    message_value = payload.get("error_message")
-    if isinstance(message_value, str) and _is_failure_error_value(message_value):
-        return message_value
     if not allow_text_fallback and not _is_failure_payload(payload):
         return ""
     for key in ("message", "content"):
@@ -635,8 +646,8 @@ def _normalize_dict(result: dict) -> dict[str, Any]:
             status=status,
             error_code=error_code,
             error_message=(
-                normalized.get("error_message")
-                or normalized.get("error")
+                _error_text_value(normalized.get("error_message"))
+                or _error_text_value(normalized.get("error"))
                 or nested_error
                 or detail_error
             ),

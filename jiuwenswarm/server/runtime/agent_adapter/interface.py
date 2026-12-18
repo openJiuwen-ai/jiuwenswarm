@@ -2497,7 +2497,7 @@ class JiuWenSwarm:
                 "action": "continue_without_overlay",
                 "approved": False,
                 "auto_confirm": False,
-                "feedback": custom_input or "用户选择仅加载不授权",
+                "feedback": f"[PERMISSION_REJECTED] {custom_input or '用户选择仅加载不授权'}",
             }
         elif is_permission_interrupt and explicit_action == "approve_once":
             confirm_payload = {
@@ -2518,7 +2518,7 @@ class JiuWenSwarm:
                 "action": "continue_without_overlay",
                 "approved": False,
                 "auto_confirm": False,
-                "feedback": custom_input or "用户选择仅加载不授权",
+                "feedback": f"[PERMISSION_REJECTED] {custom_input or '用户选择仅加载不授权'}",
             }
         elif value in ("approve", "本次允许", "Approve", "Proceed", "批准", "开始执行"):
             confirm_payload = {"approved": True, "auto_confirm": False, "feedback": ""}
@@ -2567,11 +2567,21 @@ class JiuWenSwarm:
             feedback = custom_input or (
                 "用户希望继续规划" if value in ("Keep planning", "继续规划", "其他意见") else "用户拒绝"
             )
+            if is_permission_interrupt:
+                feedback = f"[PERMISSION_REJECTED] {feedback}"
             confirm_payload = {"approved": False, "auto_confirm": False, "feedback": feedback}
         elif custom_input:
-            confirm_payload = {"approved": False, "auto_confirm": False, "feedback": custom_input}
+            feedback = (
+                f"[PERMISSION_REJECTED] {custom_input}"
+                if is_permission_interrupt
+                else custom_input
+            )
+            confirm_payload = {"approved": False, "auto_confirm": False, "feedback": feedback}
         else:
-            confirm_payload = {"approved": False, "auto_confirm": False, "feedback": f"未知选项: {value}"}
+            feedback = f"未知选项: {value}"
+            if is_permission_interrupt:
+                feedback = f"[PERMISSION_REJECTED] {feedback}"
+            confirm_payload = {"approved": False, "auto_confirm": False, "feedback": feedback}
 
         interactive_input.update(request_id, confirm_payload)
         logger.info(

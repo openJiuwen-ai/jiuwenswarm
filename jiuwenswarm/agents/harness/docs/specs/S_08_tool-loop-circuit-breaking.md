@@ -119,28 +119,30 @@ a2a forwarded/cancelled、deepresearch kind 等**任务态**不得映射为工�
 成功是真实业务语义，见 S1/S6）；递归深度上限 4 层。**同一层显式 `success=true` 优先**
 （与 `has_failure_signal` / `_dict_has_error` 的 success 优先序一致，避免把
 `{"success": true, "errors": [...]}` 这类成功载荷误判成失败）；包装器自己的 `success`
-不掩盖内层失败——`_unwrap_tool_failure` 与 `_infer_tool_result_error` 都逐层下探同一组
-键 `result` / `data` / `raw_output` / `rawOutput`（两处必须保持一致，否则模型侧结论与
-`tool_result` 帧会分叉），且**任一键命中失败即失败**：多键载荷可能同时带一个干净的
-`result` 与一个被拒的 `data`，不能由首个非 None 结论决定。消费方是 `_unwrap_tool_failure`（模型可见的
+不掩盖内层失败——嵌套层统一由 `_nested_business_failure` 门控：只对含 `applied` /
+`failures` / `errors` 的载荷判业务拒绝，且不扫描列表或嵌套裸文本。`_unwrap_tool_failure`
+复用归一器 `normalize_tool_result` 的结论；`_infer_tool_result_error` 的嵌套分支复用
+`_nested_business_failure` + `_envelope_structural_failure` + 直接 `data` dict 的
+`_is_failure_payload`。两处下探同一组键 `result` / `data` / `raw_output` / `rawOutput`，
+**任一键命中失败即失败**：多键载荷可能同时带一个干净的 `result` 与一个被拒的 `data`，
+不能由首个非 None 结论决定。消费方是 `_unwrap_tool_failure`（模型可见的
 `invoke_tool.success`）与 `_infer_tool_result_error`（`tool_result` 帧，见 [[S_20]]）。
 新增业务态词表按 N10 的准入标准评估（失败独有、成功绝不出现），不要放宽成模糊匹配。
 
 `_infer_tool_result_error` 的字符串分支**JSON 解析成功即返回**：dict / list 分支已经覆盖
 `success` / `is_error` / `status` / exit code / 业务拒绝态与嵌套信封，落到文本正则既会
 重复解析同一字符串（每条 `tool_result` 帧都会触发），也会把正文里恰好出现的
-`success: False` 误判成失败。
+`success: False` 误判成失败。顶层裸文本仍保留失败前缀/短文本启发式；嵌套裸文本不扫描。
 
-list 口径三处统一（`business_failure_signal` / `_unwrap_tool_failure` /
+顶层 list 口径三处统一（`business_failure_signal` / `_unwrap_tool_failure` /
 `_infer_tool_result_error`）：**全部单项失败才算失败**，混合批量结果一律按部分成功处理。
-避免同一份 list 在模型侧（`invoke_tool.success` + `tool_failure_loop`）与帧侧
+避免同一份顶层 list 在模型侧（`invoke_tool.success` + `tool_failure_loop`）与帧侧
 （`tool_result.is_error`）给出相反结论。
 
 归一器的嵌套下探（`_nested_business_failure`）只在载荷**含 `applied` / `failures` /
-`errors`** 时判业务拒绝，且**不扫描列表**——域数据里的 `status=rejected` 与批量列表都可能
-是业务内容，不能据此把工具判失败。`has_error` 复用同一对下探函数（
-`_envelope_structural_failure` + `_nested_business_failure`），保证熔断器与归一器的信封
-判定面一致。
+`errors`** 时判业务拒绝，且**不扫描列表/非 JSON 文本**——域数据里的 `status=rejected`
+、批量列表与普通正文都可能是业务内容，不能据此把工具判失败。`has_error`、`_unwrap_tool_failure`
+与 `_infer_tool_result_error` 的嵌套层复用同一组门控，保证熔断器、模型侧与帧的判定面一致。
 
 ### 装配（interface_deep）
 

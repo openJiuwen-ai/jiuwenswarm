@@ -75,6 +75,21 @@ def test_nested_business_requires_operation_keys_and_skips_lists() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"success": True, "data": "Exit code 1\nboom"},
+        {"data": "Error: short error"},
+        {"result": "[PERMISSION_DENIED] denied"},
+    ],
+)
+def test_nested_plain_text_is_not_business_rejection(payload: dict) -> None:
+    normalized = normalize_tool_result(payload)
+
+    assert normalized["status"] == "success"
+    assert normalized.get("error_code") is None
+
+
 def test_envelope_structural_failure_is_error() -> None:
     # MCP 包装器把真实结果放在 result 下；外层 success 只代表包装调用成功。
     for payload in (
@@ -93,6 +108,31 @@ def test_nested_error_object_keeps_message() -> None:
     normalized = normalize_tool_result(payload)
 
     assert normalized["status"] == "error"
+    assert normalized["error_message"] == "boom"
+
+
+@pytest.mark.parametrize(
+    ("payload", "error_code"),
+    [
+        ({"status": "error", "error": {"code": "E", "message": "boom"}}, "tool_error"),
+        ({"status": "error", "error_message": {"message": "boom"}}, "tool_error"),
+        (
+            {"status": "success", "error": {"code": "E", "message": "boom"}},
+            "contract_inconsistent",
+        ),
+        (
+            {"status": "success", "error_message": {"message": "boom"}},
+            "contract_inconsistent",
+        ),
+    ],
+)
+def test_structured_nested_error_object_keeps_message(
+    payload: dict, error_code: str
+) -> None:
+    normalized = normalize_tool_result(payload)
+
+    assert normalized["status"] == "error"
+    assert normalized["error_code"] == error_code
     assert normalized["error_message"] == "boom"
 
 

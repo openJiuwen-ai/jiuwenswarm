@@ -96,7 +96,7 @@ stream_output(first_frame_timeout=-1, timeout=-1, need_close=True)
 - `display_name` 优先级：模型 `call_goal` 文案 → `build_tool_display_name(name, arguments)` 规则兜底
 - `source_skill`：`_resolve_source_skill(session)`（经 `get_current_skill_name`）
 - `success` / `status` / `is_error` 仅在 `_infer_tool_result_error` 判定非 None 时写入（success 取反、error 时三键齐发）
-- `_infer_tool_result_error` 判定顺序：`success=false` → `is_error`/`isError`/`ok=false` → `status`/`result_type`/`kind` → exit code → `business_failure_signal`（业务拒绝态，见 [[S_08]]）→ **嵌套** `data`/`raw_output`/`result` 递归（嵌套失败优先于外层 `success=true`）→ 最后才用 `success=true` 收尾。嵌套字符串只在 JSON 文本、失败独有前缀（`MCP error`/`[ERROR]`/`[TOOL_NOT_AVAILABLE]`）或 ≤500 字符时做全文判定——`invoke_tool` 的 `result` 常是目标工具完整正文，长正文里的 `exit code` 字样不能算失败
+- `_infer_tool_result_error` 判定顺序：顶层 `success=false` → `is_error`/`isError`/`ok=false` → `status`/`result_type`/`kind` → exit code → `business_failure_signal`（顶层业务拒绝态，见 [[S_08]]）→ **嵌套**层复用归一器门控（`_nested_business_failure` 仅含操作键的载荷、`_envelope_structural_failure` + 直接 `data` dict 的结构化失败；嵌套裸文本和列表不扫描）→ 最后才用 `success=true` 收尾。顶层裸文本保留失败前缀/短文本启发式；嵌套字符串只按 JSON 结构或操作键业务态判定
 - `raw_output`：`_structured_tool_result_payload(result)` 非 dict-like 时为 None；symphony 富化只发生在 raw_output 非 None 分支
 
 ### 装配 API
