@@ -5,6 +5,11 @@
 from datetime import datetime, timezone
 
 MESSAGES = {
+    "skill_omitted": ("Skill prompt branches omitted. Check selection before inferring invocation.",
+                      "Skill 提示中有分支被省略，请核对检索和实际调用记录。"),
+    "skill_stale": ("The session used a stale skill index snapshot.", "该会话的 Skill 索引快照已过期。"),
+    "ambiguous_tool": ("Repeated call ID in the same scope. Pairing is ambiguous.",
+                       "同一作用域内调用编号重复，无法唯一匹配工具结果。"),
     "worker_stack": ("Three stale heartbeats showed the same Worker business stack. Inspect the top frame.",
                      "三次心跳滞后时 Worker 业务栈一致，请检查栈顶调用。"),
     "gateway_lock": ("Gateway delivery waited for the Front send lock. Check the lock holder.",
@@ -102,6 +107,7 @@ STATUS = {
     "unreadable": ("unreadable", "不可读"), "too_large": ("over budget", "超过读取上限"),
 }
 GAPS = {
+    "skill_profile_invalid": ("Skill snapshot unavailable or failed validation", "Skill 检索快照不可读或校验失败"),
     "probe_missing": ("Target has no fresh verified probe", "目标进程缺少有效的实时探针记录"),
     "log_truncated": ("Log truncated", "日志被截断"),
     "log_tail_only": ("Only the log tail was read", "仅检查了日志尾部"),
@@ -412,6 +418,47 @@ def markdown(result: dict, lang: str) -> str:
                       "- " + tr("Archived", "已归档") + "  " + switch(meta["archived"]),
                       "- " + tr("Matched / unmatched tool calls", "已匹配 / 未匹配的工具调用") +
                       f"  {result.get('tool_pairs', 0)} / {result.get('unmatched', 0)}"])
+        profile = meta.get("skill_profile", {})
+        if profile:
+            lines.append("## " + tr("Skill retrieval snapshot", "Skill 检索快照"))
+            lines.append(tr("Enabled", "已启用") + "  " + switch(profile["enabled"]) + " · " + profile["ref"])
+            if profile["enabled"]:
+                lines.append(tr("Estimated candidate tokens / budget", "候选估算词元数 / 预算") +
+                             f"  {profile.get('estimated_candidate_tokens', '?')} / {profile.get('candidate_budget_tokens', '?')}")
+                lines.append(tr("Prompt entries / total candidates", "提示条目 / 候选总数") +
+                             f"  {profile.get('entry_count', '?')} / {profile.get('total_count', '?')}")
+                lines.append(tr("Omitted branches", "省略分支") + f"  {profile.get('omitted_branch_count', '?')}")
+        execution = result.get("execution", {})
+        if execution.get("turns"):
+            lines.append("## " + tr("Requests and context windows", "请求与上下文窗口"))
+            for turn in execution["turns"][-16:]:
+                scope = " · ".join(turn[k] for k in ("request_id", "member_name", "subagent_id", "context_owner_id")
+                                   if turn.get(k))
+                lines.append(f"- {scope or '?'}  " + " → ".join(turn["outcomes"]) + " · " + " → ".join(turn["refs"]))
+                if turn["tool_calls"]:
+                    lines.append("  - " + tr("Calls", "工具调用") + "  " +
+                                 " · ".join(f"{k} × {v}" for k, v in turn["tool_calls"].items()))
+                point = turn.get("latest_context")
+                if point:
+                    lines.append("  - " + tr("Window tokens", "窗口词元数") +
+                                 f"  {point.get('tokens_used', '?')} / {point.get('context_max', '?')} "
+                                 f"({point.get('usage_pct', '?')}%) · {point['ref']}")
+                    for name, part in point.get("parts", {}).items():
+                        lines.append(f"    - {name}  {part.get('tokens', '?')}")
+                for boundary in turn["compactions"]:
+                    before = boundary.get("before", {}).get("tokens_used", "?")
+                    after = boundary.get("after", {}).get("tokens_used", "?")
+                    lines.append("  - " + tr("Windows around compaction", "压缩前后观测窗口") +
+                                 f"  {before} → {after} · {boundary['ref']}")
+        team = execution.get("team_snapshot", {})
+        if team:
+            lines.append("## " + tr("Team snapshot at collection", "采集时的团队快照"))
+            if "unread_direct" in team:
+                lines.append(tr("Unread direct messages", "未读直达消息") + f"  {team['unread_direct']}")
+            for member, count in team.get("broadcasts_after_cursor", {}).items():
+                lines.append(tr("Broadcasts after read cursor", "读取游标后的广播") + f"  {member} · {count}")
+            for edge in team.get("unresolved", [])[:20]:
+                lines.append(f"- {edge['task']} " + tr("depends on", "依赖") + f" {edge['requires']}")
         for table, rows in meta.get("team", {}).items():
             lines.append(f"- {table}  {len(rows)}")
     if result.get("longest_intervals"):
