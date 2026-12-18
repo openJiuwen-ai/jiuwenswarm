@@ -9,6 +9,7 @@ modules:
   - agent-harness
 files:
   - jiuwenswarm/agents/harness/common/rails/stream_event_rail.py
+  - jiuwenswarm/agents/harness/common/session_ops_service.py
   - jiuwenswarm/runtime/context_checkpointer.py
   - jiuwenswarm/server/runtime/session/context_snapshot.py
   - jiuwenswarm/server/runtime/agent_adapter/team_permission_recovery.py
@@ -42,3 +43,11 @@ design_note: 沿用 Core 的 S_02_session-step-checkpoints 和 Swarm 的历史�
 独立进程在首轮工具完成且步骤写入后直接退出。新进程用同一会话、Agent 和查询从第二轮继续，模型看到一份用户输入和一份工具结果，完成后步骤键已清理。自动回归另覆盖部分审批、排队输入、失败重试、旧文件迁移和跨成员提交。重新打开独立 SQLite 后端验证预热后的三条历史均保留，中断写入期间追加的第二条输入只恢复一次，历史读取恢复且提交成功后没有残留的续跑点。
 
 该对照未接入线上模型或网关，不足以判断生产环境 60 秒超时的全部成因。
+
+## 冷启动后首次提交的修正
+
+Swarm 在预热前绑定 Session，此时引擎可能还没有上下文。若用户输入先进入引擎，派发提交随后发生，缺少初始消息版本号会使提交跳过同步。此时历史游标已经越过该输入，Core 保存的消息仍是旧问答。若在首个步骤写入前退出，恢复时就会漏掉这条输入。
+
+从检查点恢复或从历史重建成功后，Swarm 立即记录当前消息版本号。首次派发沿用普通提交的版本判断。这样既能识别预热后新接收的输入，也能在原引擎没有编辑时保留其他写入者已装入 Session 的新消息。预热本身不增加提交，也不强制做全量消息比对。
+
+在 Windows 上使用独立 SQLite 后端，首个模型调用前让进程退出，新进程通过同一会话恢复出一份新输入。回归用例还覆盖排队输入只回放一次、Core 已同步时不重复保存，以及另一引擎更新 Session 后原引擎不覆盖新消息。8 个会话并发提交未编辑的上下文，每个会话约 270 KB，分别使用 1 条、256 条、带用量信息的 256 条和 1024 条消息。首次及后续提交均未额外调用 `save_contexts()`，每批 SQLite 写语句与修正前相同。

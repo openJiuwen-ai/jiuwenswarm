@@ -1745,10 +1745,11 @@ async def warmup_session_context(
 
     context_engine = react_agent.context_engine
     live_session = resolve_live_agent_session(deep_agent, session_id)
+    binding = None
     if live_session is not None:
         from jiuwenswarm.runtime.context_checkpointer import bind_context_checkpoint
 
-        bind_context_checkpoint(context_engine, live_session)
+        binding = bind_context_checkpoint(context_engine, live_session)
     existing_context = context_engine.get_context(session_id=session_id)
     if existing_context is not None and existing_context.get_messages() and not refresh_existing:
         # 内存上下文已存在（进程未重启 / 已 warmup / rewind 重建过）
@@ -1789,15 +1790,21 @@ async def warmup_session_context(
         if existing_context is not None and existing_context.get_messages() and not refresh_existing:
             return True
         # Another owner may have published a checkpoint while this request waited.
-        if callable(get_state) and await restore_checkpoint_context(
+        restored = callable(get_state) and await restore_checkpoint_context(
             context_engine=context_engine, session=session, processors=_get_context_processors(react_agent),
             before_request_id=history_before_request_id,
-        ):
-            return True
-        return await _restore_history_prefix(
-            deep_agent, session_id, react_agent, context_engine, session, existing_context,
-            boundary_request_id, history_snapshot, refresh_existing,
         )
+        if not restored:
+            restored = await _restore_history_prefix(
+                deep_agent, session_id, react_agent, context_engine, session, existing_context,
+                boundary_request_id, history_snapshot, refresh_existing,
+            )
+        if restored and binding is not None:
+            # Bindings created before warmup have no revision to compare against on first dispatch.
+            context = context_engine.get_context(session_id=session_id)
+            if context is not None:
+                binding.last_revision = context.message_revision()
+        return restored
 
 
 async def _restore_history_prefix(

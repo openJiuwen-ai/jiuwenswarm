@@ -404,6 +404,86 @@ async def test_failed_step_does_not_advance_cursor_and_retry_covers_the_input(st
     assert backend.disk[snapshots.SNAPSHOT_KEY]["source"]["offset"] == stored.path.stat().st_size
 
 
+async def _seed_cold_dispatch(open_checkpoint, source):
+    async with open_checkpoint() as (session, _):
+        engine = ContextEngine()
+        await engine.create_context(session=session, history_messages=[UserMessage(content="first")])
+        if source == "checkpoint":
+            assert await snapshots.commit_context(context_engine=engine, session=session, consumed_request_ids={"old"})
+        else:
+            # A native-only window forces warmup to rebuild the prefix from history.
+            await engine.save_contexts(session)
+            await session.commit()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["checkpoint", "history"])
+@pytest.mark.parametrize("already_synced", [False, True])
+async def test_cold_dispatch_keeps_input_before_first_step(
+    stored, open_checkpoint, monkeypatch, source, already_synced,
+):
+    from jiuwenswarm.agents.harness.common.session_ops_service import warmup_session_context
+    from jiuwenswarm.observability.turn import SessionTurnTracker
+
+    stored.write([user("old", "first"), user("live", "second"), user("queued", "third")])
+    await _seed_cold_dispatch(open_checkpoint, source)
+
+    async with open_checkpoint() as (session, _):
+        engine = ContextEngine()
+        host = SimpleNamespace(_loop_session=session, react_agent=SimpleNamespace(context_engine=engine))
+        assert await warmup_session_context(deep_agent=host, session_id=stored.sid, history_before_request_id="live")
+        tracker = SessionTurnTracker()
+        tracker.resolve(session, continues_turn=False)
+        session.begin_agent_steps()
+        context = engine.get_context(session_id=stored.sid)
+        context.history_recovery_covered.add("live")
+        snapshots.stage_history_inputs(session, {"live"})
+        await context.add_messages([UserMessage(content="second")])
+        if already_synced:
+            await engine.save_contexts(session)
+
+            async def unexpected_save(*args, **kwargs):
+                pytest.fail("Cold dispatch reinstalled an up-to-date Core window")
+
+            monkeypatch.setattr(engine, "save_contexts", unexpected_save)
+        await tracker.sync(session)
+
+    # The worker exits before the first step. Replay only the queued input.
+    async with open_checkpoint() as (session, _):
+        messages = session.get_state("context")["default_context_id"]["messages"]
+        assert [m.content for m in messages] == ["first", "second"]
+        restored = ContextEngine()
+        assert await snapshots.restore_checkpoint_context(
+            context_engine=restored, session=session, processors=[], before_request_id=None,
+        )
+        context = restored.get_context(session_id=stored.sid)
+        assert [m.content for m in context.get_messages()] == ["first", "second", "third"]
+
+
+@pytest.mark.asyncio
+async def test_cold_dispatch_preserves_newer_session_without_host_edits(stored, open_checkpoint):
+    from jiuwenswarm.agents.harness.common.session_ops_service import warmup_session_context
+
+    stored.write([user("old", "first")])
+    await _seed_cold_dispatch(open_checkpoint, "checkpoint")
+
+    async with open_checkpoint() as (session, _):
+        engine = ContextEngine()
+        host = SimpleNamespace(_loop_session=session, react_agent=SimpleNamespace(context_engine=engine))
+        assert await warmup_session_context(deep_agent=host, session_id=stored.sid)
+
+        # A Core save replaces the installed window while the original engine stays unchanged.
+        writer = ContextEngine()
+        context = await writer.create_context(session=session)
+        await context.add_messages([AssistantMessage(content="newer")])
+        await writer.save_contexts(session)
+        await session.commit()
+
+    async with open_checkpoint() as (session, _):
+        messages = session.get_state("context")["default_context_id"]["messages"]
+        assert [m.content for m in messages] == ["first", "newer"]
+
+
 @pytest.mark.asyncio
 async def test_warmup_replaces_native_only_state_before_dispatch(stored, open_checkpoint):
     from jiuwenswarm.agents.harness.common.session_ops_service import warmup_session_context
