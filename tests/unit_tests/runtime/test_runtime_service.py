@@ -5064,7 +5064,7 @@ async def test_dispose_error_resets_checkpointer_state_and_reinitializes(
     assert len(installed) == 2
     assert installed[0] is None
     assert isinstance(installed[1], ContextCheckpointer)
-    assert installed[1].backend is replacement_checkpointer
+    assert installed[1].delegate is replacement_checkpointer
     assert checkpointer._shared_checkpointer is installed[1]
     assert checkpointer._PERSISTENT_CHECKPOINTER_READY is True
 

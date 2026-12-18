@@ -178,7 +178,7 @@ async def _recorded_turn(runtime, request):
 
 def _observe_native_interrupt(monkeypatch, stored, pending_ids, result_id):
     """Capture actual native storage commits, without adding a repair commit."""
-    delegate = CheckpointerFactory._default_checkpointer.backend
+    delegate = CheckpointerFactory._default_checkpointer.delegate
     ready, snapshots_at_commit = asyncio.Event(), []
 
     # Core closes ReAct via end_agent_steps(interrupted=True). A later

@@ -14,14 +14,12 @@ import weakref
 
 from openjiuwen.core.session.agent import Session as NativeSession
 from openjiuwen.core.session.checkpointer.base import Checkpointer, safe_agent_id
-from openjiuwen.core.session.state.agent_state import StateCollection
 from openjiuwen.core.session.state.base import GLOBAL_STATE_KEY
 
 OWNER_KEY = "jiuwenswarm_context_checkpoint_owner_v1"
 _prepared = ContextVar("swarm_prepared_context_checkpoint", default=None)
 _by_session = weakref.WeakKeyDictionary()
 _by_key = weakref.WeakValueDictionary()
-_recovered_ids = weakref.WeakKeyDictionary()
 
 
 def _installed_context(native: Any) -> dict[str, Any] | None:
@@ -36,22 +34,11 @@ class _Binding:
     engine: Any
     lock: asyncio.Lock
     loop: Any
-    pending_close: bool | None = None
     last_revision: int | None = None
 
-    @property
-    def native(self) -> Any:
-        # Core passes this exact session to the checkpointer. The host's
-        # get_state() returns a deep copy, unsuitable for a version check.
-        return self.session()._inner
-
     def installed_context(self) -> dict[str, Any] | None:
-        return _installed_context(self.native)
-
-    def restore_request_ids(self, context: Any) -> None:
-        recovered = _recovered_ids.pop(self.native, None)
-        if recovered and not hasattr(context, "history_recovery_recorded_ids"):
-            context.history_recovery_recorded_ids = recovered
+        # The host's get_state() returns a deep copy, unsuitable for a version check.
+        return _installed_context(self.session()._inner)
 
 
 def bind_context_checkpoint(context_engine: Any, session: Any) -> _Binding | None:
@@ -72,6 +59,11 @@ def bind_context_checkpoint(context_engine: Any, session: Any) -> _Binding | Non
     context = context_engine.get_context(session_id=key[0])
     if context is not None:
         binding.last_revision = context.message_revision()
+        admitted = getattr(context, "history_recovery_covered", None)
+        if admitted:
+            from jiuwenswarm.server.runtime.session.context_snapshot import stage_history_inputs
+
+            stage_history_inputs(session, admitted)
     _by_session[session] = binding
     _by_key[key] = binding
     session.update_state({OWNER_KEY: {"session_id": key[0], "agent_id": key[1], "token": binding.token}})
@@ -117,55 +109,58 @@ async def context_checkpoint_lock(binding: _Binding | None):
             yield
 
 
-class _CommitView:
-    """Keep the same Core state across an interrupt append and its later blob.
-
-    ContextEngine.save_contexts replaces the installed context mapping. Keep
-    that already detached mapping and isolate only the mutable session fields
-    which update_state can merge in place. No context serialization or disk I/O.
-    """
-
-    def __init__(self, native: Any):
-        self._native = native
-        state = native.state().get_state(copied=False)
-        contexts = state[GLOBAL_STATE_KEY].get("context")
-        # update_state may also merge a single context field. Detach the
-        # dictionaries, while sharing the installed message and offload lists.
+class _CheckpointState:
+    def __init__(self, state: Any):
+        # Core replaces the installed window on save. Isolate mutable
+        # dictionaries for the two reads during interrupt consolidation, but
+        # reuse the detached message lists instead of copying the window.
+        value = state.get_state(copied=False)
+        contexts = value[GLOBAL_STATE_KEY].get("context")
         memo = {}
         if isinstance(contexts, dict):
-            memo[id(contexts)] = {key: dict(value) for key, value in contexts.items()}
-        self._state = StateCollection()
-        self._state.set_state(deepcopy(state, memo))
+            memo[id(contexts)] = {key: dict(item) for key, item in contexts.items()}
+        self.value = deepcopy(value, memo)
 
-    def state(self) -> StateCollection:
-        return self._state
+    def dump(self) -> dict[str, Any]:
+        return self.value
+
+    def get_state(self, *, copied: bool = True, **kwargs: Any) -> dict[str, Any]:
+        return deepcopy(self.value) if copied else self.value
+
+    def get_global(self, key: Any = None) -> Any:
+        value = self.value.get("global_state", {})
+        return value if key is None else value.get(key)
+
+
+class _CheckpointSession:
+    """Freeze this commit while the original Session can continue receiving state."""
+
+    def __init__(self, session: Any):
+        self.delegate = session
+        self.frozen_state = _CheckpointState(session.state())
 
     def __getattr__(self, name: str) -> Any:
-        return getattr(self._native, name)
+        return getattr(self.delegate, name)
+
+    def state(self) -> _CheckpointState:
+        return self.frozen_state
 
 
 class ContextCheckpointer(Checkpointer):
-    """Couple a history cursor to the exact Session state that Core will persist.
+    """Prepare Swarm history metadata only at existing Core commit boundaries.
 
-    Core unwraps "delegate" for its step API. Implement that API explicitly:
-    steps and interrupts also need the cursor when a process dies before post_run.
-    Core owns every storage operation, including diffing and final consolidation.
+    Keep the native delegate visible. Session routes the entire step lifecycle
+    directly to it, without invoking Swarm or reading the history file.
     """
 
-    def __init__(self, backend: Checkpointer):
-        self.backend = backend
+    def __init__(self, delegate: Checkpointer):
+        self.delegate = delegate
 
     def __getattr__(self, name: str) -> Any:
-        return getattr(self.backend, name)
+        return getattr(self.delegate, name)
 
     @asynccontextmanager
-    async def _prepare(
-        self,
-        native: Any,
-        *,
-        step: bool = False,
-        closing: bool | None = None,
-    ) -> AsyncIterator[_Binding | None]:
+    async def _prepare(self, native: Any) -> AsyncIterator[_Binding | None]:
         from jiuwenswarm.server.runtime.session.context_snapshot import (
             SNAPSHOT_KEY, context_snapshot_lock, prepare_history_boundary,
         )
@@ -187,10 +182,6 @@ class ContextCheckpointer(Checkpointer):
             session, engine = binding.session(), binding.engine()
             if session is None or engine is None or _by_key.get(key) is not binding:
                 raise HistoryReplayError("The context checkpoint owner changed", code="HISTORY_RESTORE_CHANGED")
-            # Core catches failures in end_agent_steps. Record the requested
-            # transition before any fallible history reads so post can retry.
-            if closing is not None:
-                binding.pending_close = closing
             context = engine.get_context(session_id=key[0])
             if context is None:
                 states = _installed_context(native)
@@ -199,20 +190,19 @@ class ContextCheckpointer(Checkpointer):
                 yield binding
                 return
             async with context_snapshot_lock(context):
-                binding.restore_request_ids(context)
-
-                # ReAct installs its own step state. A host can also edit the
-                # live window between ordinary commits without taking a step.
+                # ReAct has already installed its window. Only synchronize
+                # host edits that have not passed through ContextEngine yet.
                 states = _installed_context(native)
                 revision = context.message_revision()
                 changed = binding.last_revision is not None and revision != binding.last_revision
-                if not states or (not step and changed):
+                installed = (states or {}).get(context.context_id())
+                if installed is None or (changed and installed.get("messages") != context.get_messages()):
                     if states and len(states) > 1:
                         await engine.save_contexts(session, context_ids=[context.context_id()])
                     else:
                         await engine.save_contexts(session)
                     states = _installed_context(native)
-                async with prepare_history_boundary(session, context, states, step=step):
+                async with prepare_history_boundary(session, context, states):
                     if _current_binding(native) is not binding:
                         raise HistoryReplayError("The context checkpoint owner changed", code="HISTORY_RESTORE_CHANGED")
                     if _installed_context(native) is not states:
@@ -220,82 +210,36 @@ class ContextCheckpointer(Checkpointer):
                     yield binding
                 binding.last_revision = revision
 
-    async def save_agent_step(self, session: Any, iteration: int, query: str = "", final: bool = False) -> None:
-        async with self._prepare(session, step=True):
-            await self.backend.save_agent_step(session, iteration=iteration, query=query, final=final)
-
-    def begin_agent_steps(self, session: Any) -> Any:
-        binding = _current_binding(session)
-        resume = self.backend.begin_agent_steps(session)
-        if binding is not None:
-            # A failed close may only be retried for the run that requested it.
-            binding.pending_close = None
-        return resume
-
-    def peek_agent_step_resume(self, session: Any) -> Any:
-        return self.backend.peek_agent_step_resume(session)
-
-    async def end_agent_steps(self, session: Any, interrupted: bool) -> None:
-        async with self._prepare(session, step=True, closing=interrupted) as binding:
-            await self.backend.end_agent_steps(session, interrupted=interrupted)
-            if binding is not None:
-                binding.pending_close = None
-
-    def settle_agent_steps(self, session: Any) -> None:
-        self.backend.settle_agent_steps(session)
-
-    def forget_agent_steps(self, session_id: str) -> None:
-        self.backend.forget_agent_steps(session_id)
-
     async def pre_agent_execute(self, session: Any, inputs: Any) -> Any:
-        from jiuwenswarm.server.runtime.session.context_snapshot import SNAPSHOT_KEY, recorded_request_ids
-
-        result = await self.backend.pre_agent_execute(session, inputs)
-        state = session.state().get_state(copied=False)[GLOBAL_STATE_KEY]
-        reference = state.get(SNAPSHOT_KEY)
-        _recovered_ids.pop(session, None)
-        if isinstance(reference, dict) and reference.get("version") == 2 and isinstance(state.get("context"), dict):
-            # A native resume can skip Swarm warmup. Capture only previously
-            # persisted tags, before any new query or tool result is added.
-            _recovered_ids[session] = recorded_request_ids(state["context"])
-        return result
+        return await self.delegate.pre_agent_execute(session, inputs)
 
     async def post_agent_execute(self, session: Any) -> Any:
         async with self._prepare(session) as binding:
             if binding is None:
-                return await self.backend.post_agent_execute(session)
-            view = _CommitView(session)
-            if binding.pending_close is not None:
-                # Without end, Core treats this as an in-flight commit and
-                # returns successfully without writing or clearing old steps.
-                await self.backend.end_agent_steps(view, interrupted=binding.pending_close)
-                binding.pending_close = None
-            return await self.backend.post_agent_execute(view)
+                return await self.delegate.post_agent_execute(session)
+            return await self.delegate.post_agent_execute(_CheckpointSession(session))
 
     async def interrupt_agent_execute(self, session: Any) -> Any:
-        async with self._prepare(session) as binding:
-            result = await self.backend.interrupt_agent_execute(session)
-            if binding is not None:
-                binding.pending_close = None
-            return result
+        async with self._prepare(session):
+            return await self.delegate.interrupt_agent_execute(session)
 
     async def pre_agent_team_execute(self, session: Any, inputs: Any) -> Any:
-        return await self.backend.pre_agent_team_execute(session, inputs)
+        return await self.delegate.pre_agent_team_execute(session, inputs)
 
     async def post_agent_team_execute(self, session: Any) -> Any:
-        return await self.backend.post_agent_team_execute(session)
+        return await self.delegate.post_agent_team_execute(session)
 
     async def pre_workflow_execute(self, session: Any, inputs: Any) -> Any:
-        return await self.backend.pre_workflow_execute(session, inputs)
+        return await self.delegate.pre_workflow_execute(session, inputs)
 
     async def post_workflow_execute(self, session: Any, result: Any, exception: Any) -> Any:
-        return await self.backend.post_workflow_execute(session, result, exception)
+        return await self.delegate.post_workflow_execute(session, result, exception)
 
     async def session_exists(self, session_id: str) -> bool:
-        return await self.backend.session_exists(session_id)
+        return await self.delegate.session_exists(session_id)
 
     async def release(self, session_id: str) -> Any:
-        return await self.backend.release(session_id)
+        return await self.delegate.release(session_id)
 
     def graph_store(self) -> Any:
-        return self.backend.graph_store()
+        return self.delegate.graph_store()

@@ -81,7 +81,7 @@ class _ColdFinalStep:
 
 def _member_writer(child):
     checkpointer = child._inner.checkpointer()  # pylint: disable=protected-access
-    return checkpointer.backend if isinstance(checkpointer, ContextCheckpointer) else checkpointer
+    return checkpointer.delegate if isinstance(checkpointer, ContextCheckpointer) else checkpointer
 
 
 async def prepare_team_permission_recovery(
@@ -406,7 +406,7 @@ def _digest(value: Any) -> str:
 def _checkpoint_reader(*, allow_memory: bool = False, readonly: bool = False):
     """Read the effective store with fresh native storage/step readers."""
     writer = CheckpointerFactory.get_checkpointer()
-    delegate = writer.backend if isinstance(writer, ContextCheckpointer) else writer
+    delegate = writer.delegate if isinstance(writer, ContextCheckpointer) else writer
     if isinstance(delegate, PersistenceCheckpointer):
         # A new checkpointer has no writer _tracks baseline. KV reads create
         # fresh SQL sessions against the exact effective backend, not a guessed

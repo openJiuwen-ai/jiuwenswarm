@@ -261,9 +261,14 @@ async def test_reopen_sqlite_before_final_commit_resumes_native_step_once(stored
         context = engine.get_context(session_id=stored.sid)
         context.history_recovery_covered = {"old"}
         bind_context_checkpoint(engine, session)
+        assert session.checkpointer().delegate is writer
         assert session.begin_agent_steps() is None
         await engine.save_contexts(session)
-        await session.save_agent_step(iteration=0, query="question")
+        with monkeypatch.context() as patch:
+            def unexpected_scan(*args, **kwargs):
+                pytest.fail("first native step tried to read Swarm history")
+            patch.setattr(snapshots, "_history_boundary", unexpected_scan)
+            await session.save_agent_step(iteration=0, query="question")
         await context.add_messages([
             AssistantMessage(content="", tool_calls=[{"id": "tc", "name": "read", "arguments": "{}",
                                                       "type": "function"}]),
@@ -299,6 +304,65 @@ async def test_reopen_sqlite_before_final_commit_resumes_native_step_once(stored
         await recovered.post_run()
         assert not await reader._kv_store.get_by_prefix(stored.sid + ":agent-step:")
         assert not snapshots.snapshot_directory(stored.sid).exists()
+
+
+@pytest.mark.asyncio
+async def test_input_admission_survives_native_step_without_swarm_commit(stored, open_checkpoint):
+    from jiuwenswarm.server.runtime.agent_adapter.session_input import SessionInputGuard
+
+    stored.write([user("first", "query"), user("queued", "later")])
+    async with open_checkpoint() as (session, backend):
+        engine = ContextEngine()
+        context = await engine.create_context(session=session)
+        bind_context_checkpoint(engine, session)
+        agent = object()
+        owner = SimpleNamespace(react_agent=agent, loop_session=session,
+            active_round=SimpleNamespace(work=SimpleNamespace(kind="user", request_id="first")))
+        callback = SimpleNamespace(agent=agent, session=session, context=context,
+            inputs=SimpleNamespace(source="query", parts=["query"]), extra={})
+        await SessionInputGuard(owner).on_user_message(callback)
+        await context.add_messages([UserMessage(content="query")])
+        assert not await backend._kv_store.get_by_prefix(stored.sid + ":")
+        session.begin_agent_steps()
+        await engine.save_contexts(session)
+        await session.save_agent_step(iteration=0, query="query")
+    async with open_checkpoint() as (recovered, _):
+        assert recovered.peek_agent_step_resume().query == "query"
+        engine = ContextEngine()
+        assert await snapshots.restore_checkpoint_context(
+            context_engine=engine, session=recovered, processors=[], before_request_id=None,
+        )
+        assert [m.content for m in engine.get_context(session_id=stored.sid).get_messages()] == ["query", "later"]
+
+
+@pytest.mark.asyncio
+async def test_first_step_after_legacy_restore_uses_new_native_window(stored, open_checkpoint):
+    from tests.unit_tests.test_context_snapshots import install_legacy_checkpoint
+
+    stored.write([user("old", "saved")])
+    await save(stored, [UserMessage(content="old")])
+    reference, path = install_legacy_checkpoint(stored)
+    original = path.read_bytes()
+    async with open_checkpoint() as (session, backend):
+        session.update_state({snapshots.SNAPSHOT_KEY: reference})
+        engine = ContextEngine()
+        bind_context_checkpoint(engine, session)
+        assert await snapshots.restore_checkpoint_context(
+            context_engine=engine, session=session, processors=[], before_request_id=None,
+        )
+        assert not await backend._kv_store.get_by_prefix(stored.sid + ":")
+        session.begin_agent_steps()
+        context = engine.get_context(session_id=stored.sid)
+        await context.add_messages([AssistantMessage(content="new result")])
+        await engine.save_contexts(session)
+        await session.save_agent_step(iteration=0, query="saved")
+    async with open_checkpoint() as (session, _):
+        engine = ContextEngine()
+        assert await snapshots.restore_checkpoint_context(
+            context_engine=engine, session=session, processors=[], before_request_id=None,
+        )
+        assert [m.content for m in engine.get_context(session_id=stored.sid).get_messages()] == ["saved", "new result"]
+        assert path.read_bytes() == original
 
 
 @pytest.mark.asyncio
@@ -419,7 +483,7 @@ async def test_interrupt_blob_and_step_use_same_state_during_concurrent_input(st
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("interrupted", [True, False])
-async def test_failed_close_retries_before_post_and_clears_stale_resume(
+async def test_native_close_is_independent_of_swarm_history_errors(
     stored, open_checkpoint, monkeypatch, interrupted,
 ):
     stored.write([user("a", "first"), user("b", "second")])
@@ -441,10 +505,15 @@ async def test_failed_close_retries_before_post_and_clears_stale_resume(
 
         with monkeypatch.context() as patch:
             patch.setattr(snapshots, "_history_boundary", fail)
-            with pytest.raises(OSError, match="temporary history error"):
-                await session.end_agent_steps(interrupted=interrupted)
+            # Core closes the step exactly once even while Swarm history is unavailable.
+            await session.end_agent_steps(interrupted=interrupted)
             with pytest.raises(OSError, match="temporary history error"):
                 await session.commit()
+
+        async def unexpected_close(*args, **kwargs):
+            pytest.fail("Swarm tried to close a Core step during commit")
+
+        monkeypatch.setattr(backend, "end_agent_steps", unexpected_close)
         await session.commit()
         assert not await backend._kv_store.get_by_prefix(stored.sid + ":agent-step:")
     async with open_checkpoint() as (session, _):
@@ -456,7 +525,7 @@ async def test_failed_close_retries_before_post_and_clears_stale_resume(
 
 
 @pytest.mark.asyncio
-async def test_failed_close_does_not_settle_a_new_active_round(stored, open_checkpoint, monkeypatch):
+async def test_failed_history_commit_does_not_settle_a_new_active_round(stored, open_checkpoint, monkeypatch):
     stored.write([user("a"), user("b")])
     async with open_checkpoint() as (session, backend):
         engine = ContextEngine()
@@ -473,8 +542,9 @@ async def test_failed_close_does_not_settle_a_new_active_round(stored, open_chec
 
         with monkeypatch.context() as patch:
             patch.setattr(snapshots, "_history_boundary", fail)
+            await session.end_agent_steps(interrupted=False)
             with pytest.raises(OSError, match="history unavailable"):
-                await session.end_agent_steps(interrupted=False)
+                await session.commit()
         session.begin_agent_steps()
         await context.add_messages([UserMessage(content="second")])
         await engine.save_contexts(session)

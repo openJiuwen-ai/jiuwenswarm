@@ -125,7 +125,7 @@ async def _read_team_state(session_id: str) -> Mapping[str, Any]:
     from jiuwenswarm.server.runtime.agent_adapter.team_permission_recovery import _checkpoint_reader
 
     writer = CheckpointerFactory.get_checkpointer()
-    delegate = writer.backend if isinstance(writer, ContextCheckpointer) else writer
+    delegate = writer.delegate if isinstance(writer, ContextCheckpointer) else writer
     session = AgentTeamSession(session_id=session_id, team_id="agent_team", config=Config(), checkpointer=delegate)
     if isinstance(delegate, InMemoryCheckpointer):
         storage = delegate._agent_team_stores.get(session_id)  # pylint: disable=protected-access

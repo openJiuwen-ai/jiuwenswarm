@@ -108,6 +108,26 @@ def bind_recovery_boundary(context: Any, cursor: HistoryReplayCursor, covered: s
         context.duplex_history_cursor = cursor
 
 
+def _initial_boundary(session_id: str) -> dict[str, Any]:
+    # The first Core step may precede the first host commit. No history prefix
+    # has been consumed yet, so only explicitly admitted inputs can be skipped.
+    return {"version": 2, "session_id": session_id, "source": {"from_start": True},
+            "covered_requests": [], "voice_ids": []}
+
+
+def stage_history_inputs(session: Any, request_ids: set[str]) -> None:
+    """Attach receipt IDs to the live Session without saving or reading history."""
+    if not callable(getattr(session, "update_state", None)) or not callable(getattr(session, "get_state", None)):
+        return
+    reference = session.get_state(SNAPSHOT_KEY)
+    if reference is None:
+        reference = _initial_boundary(str(session.get_session_id()))
+    if not isinstance(reference, dict) or reference.get("version") != 2:
+        return
+    reference["covered_requests"] = sorted(set(reference["covered_requests"]) | request_ids)
+    session.update_state({SNAPSHOT_KEY: reference})
+
+
 def recorded_request_ids(states: dict[str, Any]) -> set[str]:
     """Remember tags from the committed window, before any new inputs are added."""
     return {
@@ -143,6 +163,8 @@ def _read_cursor(session_id: str, value: dict[str, Any]) -> HistoryReplayCursor 
     identity = _identity(path) if path.exists() else (0, 0, 0, 0, 0)
     if not isinstance(value, dict):
         raise HistoryReplayError("Invalid context snapshot boundary")
+    if value == {"from_start": True}:
+        return HistoryReplayCursor(path, generation, identity, 0)
     old_identity = value.get("identity")
     offset = value.get("offset")
     if not isinstance(old_identity, list) or len(old_identity) != 5:
@@ -250,11 +272,29 @@ def load_checkpoint_snapshot(session_id: str, reference: Any, contexts: Any = No
             for state in contexts.values()
         ):
             raise ValueError("missing native context")
-        return ContextSnapshot(contexts, cursor, set(covered), voice_cursor or cursor, set(voice_ids))
+        consumed = set(covered)
+        if not legacy:
+            # A native step can contain newer tool results than the last host
+            # commit. Only tags actually in that window prove consumption.
+            settled = value.get("settled_requests", [])
+            if (not isinstance(settled, list) or len(settled) > MAX_COVERED_REQUESTS
+                    or any(not isinstance(item, str) or not item or len(item) > 256 for item in settled)):
+                raise ValueError("invalid settled request set")
+            consumed.update(recorded_request_ids(contexts) - set(settled))
+        return ContextSnapshot(contexts, cursor, consumed, voice_cursor or cursor, set(voice_ids))
     except MemoryError as exc:
         raise HistoryReplayError("Insufficient memory for the saved context", code="HISTORY_RESTORE_RESOURCE") from exc
     except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
         raise HistoryReplayError("The committed context snapshot is missing or invalid") from exc
+
+
+def _replay_metadata(session_id: str, cursor: HistoryReplayCursor, covered: set[str],
+                     voice_cursor: HistoryReplayCursor | None, voice_ids: set[str]) -> dict[str, Any]:
+    value = {"version": 2, "session_id": session_id, "source": _cursor_payload(cursor),
+             "covered_requests": sorted(covered), "voice_ids": sorted(voice_ids)}
+    if voice_cursor is not None and voice_cursor.offset > cursor.offset:
+        value["voice_source"] = _cursor_payload(voice_cursor)
+    return value
 
 
 def _history_boundary(
@@ -302,11 +342,7 @@ def _history_boundary(
         current = HistoryReplayCursor(path, generation, identity, offset)
         if len(covered) > MAX_COVERED_REQUESTS:
             raise HistoryReplayError("Too many consumed requests await a durable boundary", code="HISTORY_RESTORE_LIMIT")
-        value = {"version": 2, "session_id": session_id, "source": _cursor_payload(current),
-                 "covered_requests": sorted(covered), "voice_ids": sorted(voice_ids)}
-        if voice_cursor is not None and voice_cursor.offset > current.offset:
-            value["voice_source"] = _cursor_payload(voice_cursor)
-        return value, current
+        return _replay_metadata(session_id, current, covered, voice_cursor, voice_ids), current
 
 
 @asynccontextmanager
@@ -315,7 +351,6 @@ async def prepare_history_boundary(
     context: Any,
     states: dict[str, Any],
     *,
-    step: bool = False,
     consumed_request_ids: set[str] | None = None,
 ) -> AsyncIterator[None]:
     """Stage replay metadata for Core. Only advance the live cursor after success."""
@@ -338,6 +373,7 @@ async def prepare_history_boundary(
             raise HistoryReplayError("History revision changed before checkpoint", code="HISTORY_RESTORE_CHANGED")
         cursor = loaded.cursor
         covered.update(loaded.covered_requests)
+        remembered.update(recorded_request_ids(loaded.contexts))
         voice_cursor = voice_cursor or loaded.voice_cursor
         voice_ids.update(loaded.voice_ids)
     current_ids = set()
@@ -357,21 +393,14 @@ async def prepare_history_boundary(
     if len(voice_ids) > 8192 or any(not isinstance(item, str) or len(item) > 512 for item in voice_ids):
         raise HistoryReplayError("Invalid voice identities", code="HISTORY_RESTORE_LIMIT")
 
-    # Consecutive tool steps without new inputs share a durable prefix. Their
-    # actual messages are tracked independently by Core's step deltas.
-    if (step and not resumed and cursor is not None and isinstance(previous, dict)
-            and previous.get("version") == 2 and previous.get("session_id") == session_id
-            and previous["source"]["file"] == cursor.path.name
-            and previous["source"]["offset"] == cursor.offset
-            and previous["source"]["generation"] == cursor.generation
-            and previous.get("voice_source", previous["source"])["offset"] == (
-                voice_cursor.offset if voice_cursor else cursor.offset)
-            and covered == set(previous["covered_requests"]) and voice_ids == set(previous["voice_ids"])):
-        yield
-        return
     value, current = await run_history_io(
         _history_boundary, session_id, cursor, covered, voice_cursor, voice_ids,
     )
+    settled = current_ids - covered
+    if len(settled) > MAX_COVERED_REQUESTS:
+        raise HistoryReplayError("Too many retained request tags", code="HISTORY_RESTORE_LIMIT")
+    if settled:
+        value["settled_requests"] = sorted(settled)
     try:
         session.update_state({SNAPSHOT_KEY: None})
         session.update_state({SNAPSHOT_KEY: value})
@@ -403,8 +432,6 @@ async def commit_context(*, context_engine: Any, session: Any,
         return False
     binding = bind_context_checkpoint(context_engine, session)
     async with context_checkpoint_lock(binding), context_snapshot_lock(context):
-        if binding is not None:
-            binding.restore_request_ids(context)
         previous_context = binding.installed_context() if binding is not None else session.get_state("context")
         revision = context.message_revision() if binding is not None else None
         states = None
@@ -436,7 +463,10 @@ async def commit_context(*, context_engine: Any, session: Any,
 def has_checkpoint_reference(session: Any) -> bool:
     """Classify failures reading the native reference before entering admission."""
     try:
-        return isinstance(session.get_state(SNAPSHOT_KEY), dict)
+        if isinstance(session.get_state(SNAPSHOT_KEY), dict):
+            return True
+        peek = getattr(session, "peek_agent_step_resume", None)
+        return callable(peek) and peek() is not None
     except HistoryReplayError:
         raise
     except MemoryError as exc:
@@ -467,9 +497,7 @@ async def _restore_checkpoint_context(*, context_engine: Any, session: Any, proc
                                        before_request_id: str | None) -> bool:
     """Restore the committed window and only its unconsumed durable tail."""
     session_id = str(session.get_session_id())
-    reference = session.get_state(SNAPSHOT_KEY)
-    if not isinstance(reference, dict):
-        return False
+    reference = session.get_state(SNAPSHOT_KEY) or _initial_boundary(session_id)
     native = session.get_state("context") if reference.get("version") == 2 else None
     loaded = await run_history_io(load_checkpoint_snapshot, session_id, reference, native)
     if loaded is None:
@@ -531,6 +559,17 @@ async def _restore_checkpoint_context(*, context_engine: Any, session: Any, proc
     additions, _ = _build_context_messages_from_history(records)
     context_id = next(iter(states))
     previous = native if native is not None else session.get_state("context")
+    next_cursor = HistoryReplayCursor(cursor.path, cursor.generation, cursor.identity, prefix)
+    refreshed = None
+    if reference.get("version") == 1 or prefix != cursor.offset:
+        # A native step may be the next durable write. Pair its restored window
+        # with the replayed prefix now, without making an extra commit.
+        refreshed = await run_history_io(
+            _replay_metadata, session_id, next_cursor, covered, voice_cursor, saved_voice_ids,
+        )
+        settled = recorded_request_ids(loaded.contexts) - covered
+        if settled:
+            refreshed["settled_requests"] = sorted(settled)
     if additions:
         states = dict(states)
         states[context_id] = {**states[context_id], "messages": [*states[context_id]["messages"], *additions]}
@@ -542,7 +581,9 @@ async def _restore_checkpoint_context(*, context_engine: Any, session: Any, proc
         context = context_engine.get_context(session_id=session_id)
         if context is None:
             raise HistoryReplayError("Core did not install the committed context")
-        next_cursor = HistoryReplayCursor(cursor.path, cursor.generation, cursor.identity, prefix)
+        if refreshed is not None:
+            session.update_state({SNAPSHOT_KEY: None})
+            session.update_state({SNAPSHOT_KEY: refreshed})
         bind_checkpoint_boundary(context, loaded, next_cursor)
         context.duplex_history_ids = saved_voice_ids
         for message in additions:
@@ -554,4 +595,7 @@ async def _restore_checkpoint_context(*, context_engine: Any, session: Any, proc
         await context_engine.clear_context(session_id=session_id)
         session.update_state({"context": None})
         session.update_state({"context": previous})
+        if refreshed is not None:
+            session.update_state({SNAPSHOT_KEY: None})
+            session.update_state({SNAPSHOT_KEY: reference})
         raise
