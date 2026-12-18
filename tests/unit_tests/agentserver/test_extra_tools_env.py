@@ -22,7 +22,6 @@ from uuid import uuid4
 
 import pytest
 
-import jiuwenswarm.enterprise as enterprise_pkg
 from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
 
 
@@ -205,36 +204,30 @@ def fake_resource_mgr(monkeypatch: pytest.MonkeyPatch) -> _FakeResourceMgr:
     return mgr
 
 
-@pytest.fixture
-def enterprise(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The loader resolves is_enterprise via a local import on every call, so
-    # patching the source package attribute intercepts it.
-    monkeypatch.setattr(enterprise_pkg, "is_enterprise", lambda: True)
-
-
 # ---------------------------------------------------------------------------
 # loader gating and per-module isolation
 # ---------------------------------------------------------------------------
 
 
-def test_not_enterprise_ignores_env(
+def test_loads_without_enterprise_gate(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pathlib.Path,
 ) -> None:
-    """The env var only takes effect under the enterprise edition."""
+    """The loader is deployment-universal: no enterprise gating
+    (reviewer decision on !12822 — env presence itself is the opt-in)."""
     _write_tool_module(
         tmp_path, monkeypatch, "xtool_valid", _TOOL_MODULE_TEMPLATE.format(prefix="gating")
     )
-    monkeypatch.setattr(enterprise_pkg, "is_enterprise", lambda: False)
     monkeypatch.setenv("AGENT_EXTRA_TOOLS", "xtool_valid")
 
-    assert JiuWenSwarmDeepAdapter._load_extra_tools_from_env() == []
+    tools = JiuWenSwarmDeepAdapter._load_extra_tools_from_env()
+
+    assert [tool.card.name for tool in tools] == ["biz_system_tool", "get_current_user"]
 
 
 @pytest.mark.parametrize("env_value", [None, "", "   "])
 def test_empty_env_returns_empty(
     monkeypatch: pytest.MonkeyPatch,
-    enterprise: None,
     env_value: str | None,
 ) -> None:
     """Missing, empty, and whitespace-only env values all load nothing."""
@@ -248,7 +241,6 @@ def test_empty_env_returns_empty(
 
 def test_module_without_register_tools_is_skipped(
     monkeypatch: pytest.MonkeyPatch,
-    enterprise: None,
     tmp_path: pathlib.Path,
 ) -> None:
     """A module without a register_tools() factory is skipped; the rest load."""
@@ -265,7 +257,6 @@ def test_module_without_register_tools_is_skipped(
 
 def test_single_tool_factory_result_is_wrapped(
     monkeypatch: pytest.MonkeyPatch,
-    enterprise: None,
     tmp_path: pathlib.Path,
 ) -> None:
     """A factory returning a bare tool (not a list) is auto-wrapped."""
@@ -281,7 +272,6 @@ def test_single_tool_factory_result_is_wrapped(
 
 def test_factory_exception_is_skipped_and_retried(
     monkeypatch: pytest.MonkeyPatch,
-    enterprise: None,
     tmp_path: pathlib.Path,
 ) -> None:
     """A raising factory is isolated and — unlike success — not cached."""
@@ -307,7 +297,6 @@ def test_factory_exception_is_skipped_and_retried(
 
 def test_extra_tool_cards_enter_tool_cards_with_conflict_and_nameless_skip(
     monkeypatch: pytest.MonkeyPatch,
-    enterprise: None,
     tmp_path: pathlib.Path,
     fake_resource_mgr: _FakeResourceMgr,
 ) -> None:
@@ -345,7 +334,6 @@ def test_extra_tool_cards_enter_tool_cards_with_conflict_and_nameless_skip(
 
 def test_single_registration_failure_does_not_block_others(
     monkeypatch: pytest.MonkeyPatch,
-    enterprise: None,
     tmp_path: pathlib.Path,
     fake_resource_mgr: _FakeResourceMgr,
 ) -> None:
@@ -382,7 +370,6 @@ def test_single_registration_failure_does_not_block_others(
 
 def test_repeat_and_concurrent_builds_share_cached_instances(
     monkeypatch: pytest.MonkeyPatch,
-    enterprise: None,
     tmp_path: pathlib.Path,
 ) -> None:
     """register_tools() runs once per process; every build gets the same batch."""
@@ -410,7 +397,6 @@ def test_repeat_and_concurrent_builds_share_cached_instances(
 
 def test_two_session_adapters_register_the_tool_once(
     monkeypatch: pytest.MonkeyPatch,
-    enterprise: None,
     tmp_path: pathlib.Path,
     fake_resource_mgr: _FakeResourceMgr,
 ) -> None:
