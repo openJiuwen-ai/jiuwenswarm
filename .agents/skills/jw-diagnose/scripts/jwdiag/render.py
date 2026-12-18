@@ -236,6 +236,31 @@ def markdown(result: dict, lang: str) -> str:
             lines.extend(f"- {frame}  {weight} / {total} ({weight / total:.1%})" for frame, weight in result[key])
         return "\n".join(lines)
     if "baseline" in result:
+        stages = result["stages"]
+        lines.append("## " + tr("Execution comparison", "执行阶段对比"))
+        lines.append(tr("Matched executions / differences", "匹配执行数 / 差异数") +
+                     f"  {stages['matched']} / {stages['difference_count']}")
+        for change in stages["differences"][:12]:
+            state = {"added": tr("added", "新增"), "missing": tr("missing", "缺失"),
+                     "changed": tr("changed", "变化")}[change["kind"]]
+            lines.append(f"- {change['source']} · {change['stage']} · {state} · #{change['step']}  " +
+                         " → ".join(f"{change[k].get('type', '∅')} {change[k].get('tool_name') or ''} "
+                                    f"{change[k].get('ref', '')}" for k in ("baseline", "target")))
+        if stages["median_durations"]:
+            lines.append("## " + tr("Median duration by stage", "各阶段耗时中位数"))
+            for stage, values in stages["median_durations"].items():
+                lines.append(f"- {stage}  {values['baseline_ms']} → {values['target_ms']} ms "
+                             f"({values['delta_ms']:+} ms) · n={values['counts']}")
+        if stages["resources"]:
+            lines.append("## " + tr("Resource changes by role", "各进程角色的资源变化"))
+            for role, row in stages["resources"].items():
+                if not row["delta"]:
+                    lines.append(f"- {role}  " + tr("No unique comparable sample", "缺少可唯一匹配的样本"))
+                    continue
+                lines.append(f"- {role}  " + " · ".join(
+                    f"{k} {v:+}" if k == "cpu_pct_one_core" else f"{k} {size(v)}" +
+                    ("/s" if k.endswith("_per_sec") else "") for k, v in row["delta"].items()
+                ))
         diff = result["first_difference"]
         lines.append(tr("First observed sequence difference", "首个可见的事件序列差异"))
         if diff:

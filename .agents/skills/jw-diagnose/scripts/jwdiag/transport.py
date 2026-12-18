@@ -56,7 +56,9 @@ def correlate(events: list[dict]) -> None:
             for key, candidates in values.items():
                 if len(candidates) == 1:
                     for row in rows:
-                        row.setdefault(key, next(iter(candidates)))
+                        # Later transport attempts cannot identify an earlier unnumbered history turn.
+                        if row.get("source") != "history":
+                            row.setdefault(key, next(iter(candidates)))
 
 
 def _attempt(rows: list[dict], leads: list[dict]) -> dict:
