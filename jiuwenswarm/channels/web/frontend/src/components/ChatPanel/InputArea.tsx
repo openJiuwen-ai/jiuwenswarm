@@ -24,6 +24,7 @@ import {
   type RefObject,
   type SVGProps,
 } from 'react';
+import { create } from 'zustand';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
@@ -856,6 +857,10 @@ function buildSubmitContent(
   );
 }
 
+// Switching to the welcome page unmounts InputArea, but the command keeps running.
+// A single timestamp per session tracks both the input lock and elapsed time.
+const useCompactStarts = create<ReadonlyMap<string, number>>(() => new Map());
+
 export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function InputArea(
   {
     onSubmit,
@@ -984,7 +989,6 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const [composerSuggestionNavigationMode, setComposerSuggestionNavigationMode] = useState<'keyboard' | 'pointer'>(
     'pointer',
   );
-  const [compactingSessionIds, setCompactingSessionIds] = useState<ReadonlySet<string>>(() => new Set());
   const [slashCommands, setSlashCommands] = useState<SlashCommandMeta[]>([]);
   const [slashSkills, setSlashSkills] = useState<InputAreaSkillItem[]>([]);
   const [slashCatalogLoading, setSlashCatalogLoading] = useState(false);
@@ -1016,10 +1020,8 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   // Floating presentation launchers anchored to the bottom-right corner must
   // move before they cover the send button and model picker.
   usePresentationLauncherObstacle(composerFrameRef);
-  const compactingSessionIdsRef = useRef<Set<string>>(new Set());
   const designLandingGateRef = useRef(false);
   const [checkingDesignModels, setCheckingDesignModels] = useState(false);
-  const compactStartedAtRef = useRef<Map<string, number>>(new Map());
   const skillPanelRef = useRef<HTMLDivElement>(null);
   const swarmflowConfigBtnRef = useRef<HTMLButtonElement>(null);
   const swarmflowConfigPanelRef = useRef<HTMLDivElement>(null);
@@ -1037,9 +1039,8 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     (s) => s.runtimes[activeSessionId ?? '']?.agentGroupUnavailable ?? false,
   );
   const hasPendingQuestion = useChatStore((s) => Boolean(s.runtimes[activeSessionId ?? '']?.pendingQuestions[0]));
-  const isCompactRunning = Boolean(activeSessionId && compactingSessionIds.has(activeSessionId));
-  // 起始时刻按会话记录；这里按当前活跃会话取值，避免多会话并发压缩时读到别的会话的起点。
-  const compactStartedAt = resolveCompactStartedAt(compactStartedAtRef.current, activeSessionId);
+  const compactStartedAt = useCompactStarts((starts) => resolveCompactStartedAt(starts, activeSessionId));
+  const isCompactRunning = compactStartedAt !== undefined;
   const compactElapsedSeconds = useElapsedSeconds(compactStartedAt, isCompactRunning);
   // 并行场景：一个 agent 等人工、其它 agent 还在跑时开放输入以便 supplement，故要
   // pendingQuestion 且无 running agent 才锁（而不是有 pendingQuestion 即锁）。
@@ -2999,17 +3000,17 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       }
 
       const sessionId = context.sessionId;
-      if (compactingSessionIdsRef.current.has(sessionId)) return;
+      if (useCompactStarts.getState().has(sessionId)) return;
 
-      compactingSessionIdsRef.current.add(sessionId);
-      compactStartedAtRef.current.set(sessionId, Date.now());
-      setCompactingSessionIds(new Set(compactingSessionIdsRef.current));
+      useCompactStarts.setState((starts) => new Map(starts).set(sessionId, Date.now()), true);
       try {
         await command.execute(context, args);
       } finally {
-        compactingSessionIdsRef.current.delete(sessionId);
-        compactStartedAtRef.current.delete(sessionId);
-        setCompactingSessionIds(new Set(compactingSessionIdsRef.current));
+        useCompactStarts.setState((starts) => {
+          const next = new Map(starts);
+          next.delete(sessionId);
+          return next;
+        }, true);
       }
     },
     [activeSessionId, planActive, pushAttachmentAlert, t],
