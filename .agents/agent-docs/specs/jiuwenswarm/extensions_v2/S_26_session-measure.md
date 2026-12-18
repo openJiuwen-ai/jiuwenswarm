@@ -32,18 +32,20 @@ Event 输入为只读 Mapping；使用 `event.event_input["context"]` 访问。�
 
 | 字段 | 类型 / 出现条件 | 含义与约束 |
 | --- | --- | --- |
-| context | Mapping，必有；无可靠读数为 {} | 当前主模型上下文窗口视图，不是 Core 的 SessionContext |
+| context | Mapping，必有，无可靠占用读数时为 {} | 只保留当前窗口占用 tokens |
 | context.tokens | 非负有限 number，可缺省 | 已有权威观测的输入侧窗口占用；不是本轮累计消耗，也不是输出 token |
-| context.window | 正有限 number，可缺省 | 当前观测模型的上下文容量；未知不填 0 |
-| context.percent | int，0～100，可缺省 | tokens/window×100 四舍五入并限制至 100；仅两个原始数都可用时出现 |
+| context_window_tokens | number 或 null，必有 | 当前窗口容量。优先取原生入口的值，缺失时取用量快照的 window |
+| usage_percent | number 或 null，必有 | 占用百分数，保留原生精度和真实零值。原生值缺失时用同一容量下的快照百分数 |
 | rateLimits | 数组，必有 | 提供商速率窗口；当前生产来源未接入，固定 []，不表示无限额度 |
 | rateLimits[].kind | 非空 str | 速率窗口种类；同一快照内唯一 |
-| rateLimits[].percentUsed | 非负有限 number | 该窗口已用百分比，可大于 100；不是 context.percent |
+| rateLimits[].percentUsed | 非负有限 number | 提供商额度窗口的已用百分比，可大于 100，与会话占用 usage_percent 分开使用 |
 | rateLimits[].resetsAt | 可选非空 str | 上游提供的重置时刻；当前生产未提供此数组元素 |
 | cost | 可选 Mapping | 只有可信宿主读到金额时出现；当前生产省略，不根据 token 推算费用 |
 | cost.usd | 非负有限 number | 已观测美元累计金额；当前生产无读数 |
 | turns | 可选 int>=0 | 当前保留主历史里已提交、去重后的原生用户轮次数；未知会话省略，已知空会话可为 0 |
 | changed | 非空数组 | 仅含 context、turns 中发生变化的项，按此顺序排列，无重复 |
+
+两类通知都使用顶层 `context_window_tokens` 和 `usage_percent`。通知不再重复提供 `context.window` 和 `context.percent`，原有 `ops.session.usage()` 查询结构保持不变。
 
 Deep 或 Team 主 Agent 自动通知时，输入顶层同时提供下列本次请求字段。主动调用 `ops.session.measure()` 只检查会话读数，不附带这组字段，避免把历史摘要误认为当前请求。插件可用 `event.event_input.get("request_id")` 判断。字段只供通知使用，不写入比较记录。
 
@@ -54,7 +56,6 @@ Deep 或 Team 主 Agent 自动通知时，输入顶层同时提供下列本次�
 | input_tokens、output_tokens、total_tokens | number 或 null | 本次输入、输出和报告总量。Team 只汇总与主 Agent 窗口配对成功的模型调用 |
 | cache_tokens | number 或 null | 本次命中的输入 Token 数。无缓存读数时为 null，实际报告零命中时为 0 |
 | cache_hit_rate | str 或 null | 缓存命中数除以正的输入数，保留一位小数和百分号，如 `25.0%`。缺少读数或分母为零时为 null |
-| context_window_tokens、usage_percent | number 或 null | 原生入口报告的窗口容量和占用百分数。保留原始精度，可与公开 `context.percent` 的整数有差异 |
 | model | str 或 null | Deep 汇总中的模型名或 Team 最后一次配对的主 Agent 模型名 |
 
 返回形如 `{"changed":["context","turns"]}`。只有这一个字段，没有 value/accepted/deny；CORE 回显平台本次变化列表。Ops 无变化或无任何可用读数时返回 `{"changed":[]}`，不会为这个空列表触发 Event。成功结果是普通独立字典/列表。
@@ -63,7 +64,7 @@ Deep 或 Team 主 Agent 自动通知时，输入顶层同时提供下列本次�
 
 ## 3. 变化、并发与生命周期
 
-首次遇到非空 context 或可用的 turns 时通知对应单元，已知的 0 轮也是有效读数。之后只比较非空的公开上下文字段和可用的轮数。仅请求 ID、时间戳或提供商本轮计数变化不会发通知。rateLimits 和 cost 保留原字段含义，本期不参与变化判定。缺失值不当作 0。
+比较使用平台默认 usage 视图的 context（tokens、window、percent）和已提交 turns。首次遇到非空窗口视图或可用轮数时通知对应单元，已知的 0 轮也是有效读数。比较完成后才整理通知字段，原生占用百分数与查询整数之间的精度差不会产生重复通知。仅请求 ID、时间戳或提供商本轮计数变化不会发通知。rateLimits 和 cost 保留原字段含义，本期不参与变化判定。缺失值不当作 0。
 
 宿主按租户、会话目录及 `session_id` 识别同一个会话。自动入口有时没有渠道或用户字段，故 `channel_id` 和 `user_id` 不参与比较记录的键。插件仍从本次 Handler 的 `ops.session_context` 取当前身份。服务不缓存渠道、用户或整个 SessionContext。
 

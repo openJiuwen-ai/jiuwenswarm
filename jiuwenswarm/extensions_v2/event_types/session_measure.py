@@ -2,7 +2,7 @@
 
 """Contract for read-only session measurement notifications."""
 
-from typing import Literal, NotRequired, TypedDict
+from typing import Literal, NotRequired, Required, TypedDict
 
 from openjiuwen.core.events import ExtensionEventBus
 
@@ -13,7 +13,7 @@ UsageUnit = Literal["context", "turns"]
 
 
 class SessionRequestUsage(TypedDict, total=False):
-    """Request fields attached only to measurements from a native round."""
+    """Window readings shared by both sources, plus optional native round details."""
 
     session_id: str
     request_id: str
@@ -22,15 +22,21 @@ class SessionRequestUsage(TypedDict, total=False):
     total_tokens: int | float | None
     cache_tokens: int | float | None
     cache_hit_rate: str | None
-    context_window_tokens: int | None
-    usage_percent: float | None
+    context_window_tokens: Required[int | float | None]
+    usage_percent: Required[float | None]
     model: str | None
+
+
+class SessionMeasureContext(TypedDict, total=False):
+    """Current occupancy, independent of the request's cumulative input tokens."""
+
+    tokens: int | float
 
 
 class SessionMeasureInput(SessionRequestUsage):
     """Host observations, with unavailable optional readings omitted."""
 
-    context: dict[str, int | float]
+    context: SessionMeasureContext
     rateLimits: list[dict[str, object]]
     cost: NotRequired[dict[str, int | float]]
     turns: NotRequired[int]

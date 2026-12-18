@@ -50,6 +50,22 @@ def _changed(previous: Mapping, current: Mapping) -> list[UsageUnit]:
     return changes
 
 
+def _notification_input(
+    view: Mapping, request: SessionRequestUsage | None, changes: list[UsageUnit],
+) -> dict:
+    """Keep native window readings without changing the shared query snapshot."""
+    window = view["context"]
+    data = {**view, **(request or {}), "changed": changes}
+    data["context"] = {"tokens": window["tokens"]} if "tokens" in window else {}
+    if data.get("context_window_tokens") is None:
+        data["context_window_tokens"] = window.get("window")
+    if data.get("usage_percent") is None:
+        # A percentage computed for another window size would be misleading.
+        same_capacity = data["context_window_tokens"] == window.get("window")
+        data["usage_percent"] = window.get("percent") if same_capacity else None
+    return data
+
+
 class SessionMeasurementService:
     """Share one comparison baseline between native updates and explicit Ops."""
 
@@ -80,9 +96,8 @@ class SessionMeasurementService:
             self._previous.move_to_end(key)
             if len(self._previous) > 256:
                 self._previous.popitem(last=False)
-            # Per-request counters describe this notification only, never the comparison baseline.
-            data = _freeze({**view, **(request or {}), "changed": changes})
-            event = Event(SESSION_MEASURE_EVENT, data)
+            data = _notification_input(view, request, changes)
+            event = Event(SESSION_MEASURE_EVENT, _freeze(data))
             async with asyncio.timeout(5):
                 await self._bus.trigger(event, context)
         return {"changed": changes}

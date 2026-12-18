@@ -304,7 +304,7 @@ PDF iframe 不设置 sandbox；前端只允许带 token 的同源下载端点，
 
 ### 4.5 Workbench 本轮用量展示（2026-11-03）
 
-> 2026-12-17 迁移说明。下方逐轮用量方案记录旧插件的行为。当前 `session.measure` 仅通知上下文占用或轮次变化，窗口用量见 `event.event_input["context"]`。不能从通知次数或占用差值还原逐轮消耗。
+> 2026-12-17 迁移说明。下方逐轮用量方案记录旧插件的行为。当前 `session.measure` 仅通知上下文占用或轮次变化，窗口已用量见 `context.tokens`，容量和占用百分数见顶层 `context_window_tokens` 和 `usage_percent`。不能从通知次数或占用差值还原逐轮消耗。
 
 工作台原来的固定用量按钮用于占位。本次在 `conversation.session.content.after` 保留
 `Button(variant="ghost", size="md", icon="database")` 的外观，不绑定点击动作，仅展示用量，
