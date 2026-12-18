@@ -18,7 +18,7 @@ from jiuwenswarm.common import paths
 from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 from jiuwenswarm.extensions_v2.event_types.context_usage import ContextUsageUpdate
 from jiuwenswarm.extensions_v2.event_types.session_measure import (
-    SESSION_MEASURE_EVENT, SessionMeasureError, SessionMeasureInput, SessionMeasureResult, UsageUnit,
+    SESSION_MEASURE_EVENT, SessionMeasureError, SessionMeasureInput, SessionMeasureResult,
 )
 from jiuwenswarm.server.runtime.session.query_views import read_session_query
 from jiuwenswarm.server.runtime.session.session_statistics import SESSION_USAGE_INFO_KEY
@@ -41,13 +41,9 @@ class _Measurement:
 
 
 async def read_measurement(context: SessionContext) -> dict:
-    """Use the platform readers directly, independent of plugin query policies."""
+    """Read the host window without invoking plugin query policies."""
     usage = await read_session_query("session.usage", {}, context)
-    turns = await read_session_query("session.turns", {}, context)
-    view = {"context": usage["context"]}
-    if turns is not None:
-        view["turns"] = turns
-    return view
+    return usage["context"]
 
 
 def _effective_window(window: Mapping, update: ContextUsageUpdate | None, previous: Mapping) -> dict:
@@ -68,27 +64,14 @@ def _effective_window(window: Mapping, update: ContextUsageUpdate | None, previo
     return result
 
 
-def _changed(previous: Mapping, current: Mapping) -> list[UsageUnit]:
-    changes: list[UsageUnit] = []
-    prior_window = previous.get("context", {})
-    if any(value != prior_window.get(key) for key, value in current["context"].items()):
-        changes.append("context")
-    if "turns" in current and current["turns"] != previous.get("turns"):
-        changes.append("turns")
-    return changes
-
-
 def _notification_input(
-    view: Mapping, changes: list[UsageUnit], context: SessionContext, update: ContextUsageUpdate | None,
+    window: Mapping, context: SessionContext, update: ContextUsageUpdate | None,
 ) -> SessionMeasureInput:
-    """Attach request data only after the window and turn comparison."""
-    window = view["context"]
+    """Attach request data only after detecting a window change."""
     data = SessionMeasureInput(
         context_tokens=window.get("tokens"), context_window_tokens=window.get("window"),
-        usage_percent=window.get("percent"), changed=tuple(changes),
+        usage_percent=window.get("percent"), changed=("context",),
     )
-    if "turns" in view:
-        data["turns"] = view["turns"]
     if update is not None:
         turn = context.metadata[SESSION_USAGE_INFO_KEY]["turn"] or {}
         inputs, cached = turn.get("input_tokens"), turn.get("cache_tokens")
@@ -150,21 +133,19 @@ class SessionMeasurementService:
         await item.ready.wait()
         item.owner = asyncio.current_task()
         context, update = item.context, item.update
-        view = await read_measurement(context)
+        reading = await read_measurement(context)
         previous = self._previous.get(key, {})
-        view["context"] = _effective_window(view["context"], update, previous.get("context", {}))
-        changes = _changed(previous, view)
-        if changes:
-            # A turn-only observation must not discard the last known window.
-            previous.update((unit, view[unit]) for unit in changes)
-            self._previous[key] = previous
-            self._previous.move_to_end(key)
-            if len(self._previous) > 256:
-                self._previous.popitem(last=False)
-            payload = MappingProxyType(_notification_input(view, changes, context, update))
-            async with asyncio.timeout(5):
-                await self._bus.trigger(Event(SESSION_MEASURE_EVENT, payload), context)
-        return {"changed": changes}
+        window = _effective_window(reading, update, previous)
+        if all(value == previous.get(name) for name, value in window.items()):
+            return {"changed": []}
+        self._previous[key] = window
+        self._previous.move_to_end(key)
+        if len(self._previous) > 256:
+            self._previous.popitem(last=False)
+        payload = MappingProxyType(_notification_input(window, context, update))
+        async with asyncio.timeout(5):
+            await self._bus.trigger(Event(SESSION_MEASURE_EVENT, payload), context)
+        return {"changed": ["context"]}
 
     def publish(self, context: SessionContext, update: ContextUsageUpdate) -> None:
         """Keep automatic measurement off the chat response path."""

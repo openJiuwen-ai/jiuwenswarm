@@ -6,7 +6,7 @@ import asyncio
 import json
 from pathlib import Path
 from shutil import make_archive
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from openjiuwen.core.events import Event, HandlerLevel, SessionContext
@@ -15,6 +15,7 @@ from jiuwenswarm.extensions_v2.event_types.context_usage import ContextUsageUpda
 from jiuwenswarm.extensions_v2.event_types.server_run_command import CommandOrigin
 from jiuwenswarm.extensions_v2.session_measure import service
 from jiuwenswarm.server.runtime.commands.run_command_events import dispatch_server_run_command
+from jiuwenswarm.server.runtime.session import session_statistics
 from .test_session_usage_ops import _save, _window, host, sessions
 
 
@@ -35,27 +36,34 @@ async def _command(bus, sid="s1"):
     return json.loads(result.output.text)
 
 
-async def test_measure_reports_only_changed_fields(probe, sessions):
-    assert (await _command(probe))["receipt"] == {"changed": []}
+async def test_measure_only_reports_window_changes(probe, sessions):
     first = {"role": "user", "request_id": "r1"}
+    _save(sessions, "s1", [first])
+    assert (await _command(probe))["receipt"] == {"changed": []}
     _save(sessions, "s1", [first, _window()])
     # A query alone must not consume the first measurement.
     await probe.trigger(Event("test.statistics", {}), SessionContext("s1"))
     result = await _command(probe)
-    assert result["receipt"] == {"changed": ["context", "turns"]}
+    assert result["receipt"] == {"changed": ["context"]}
     assert result["notifications"] == [{
         "context_tokens": 120, "context_window_tokens": 1000, "usage_percent": 12,
-        "turns": 1, "changed": ["context", "turns"],
+        "changed": ["context"],
     }]
     assert (await _command(probe))["receipt"] == {"changed": []}
 
     _save(sessions, "s1", [first, _window(tokens=200)])
     assert (await _command(probe))["receipt"] == {"changed": ["context"]}
     _save(sessions, "s1", [first, {"role": "user", "request_id": "r2"}, _window(tokens=200)])
-    assert (await _command(probe))["receipt"] == {"changed": ["turns"]}
+    result = await _command(probe)
+    assert result["receipt"] == {"changed": []}
+    assert len(result["notifications"]) == 2
 
 
-async def test_native_measure_notifies_once_for_an_unchanged_snapshot(host, probe, sessions):
+async def test_native_measure_uses_bound_window_without_reading_history(host, probe, sessions, monkeypatch):
+    # The fixture's other plugin explicitly queries turns on context.usage.updated.
+    await host.manager.uninstall("statistics.reader")
+    history = Mock(wraps=session_statistics.open_committed_main_history)
+    monkeypatch.setattr(session_statistics, "open_committed_main_history", history)
     _save(sessions, "s1", [{"role": "user", "request_id": "r1"}, _window()])
     for request_id, tokens in (("r1", 320), ("r2", 640)):
         update = ContextUsageUpdate(
@@ -65,6 +73,7 @@ async def test_native_measure_notifies_once_for_an_unchanged_snapshot(host, prob
         await notify_context_usage(update, context_usage=_window(request=request_id))
         await asyncio.gather(*host.measurement._tasks)
 
+    history.assert_not_called()
     result = await _command(probe)
     assert result["receipt"] == {"changed": []}
     assert result["notifications"] == [{
@@ -72,7 +81,7 @@ async def test_native_measure_notifies_once_for_an_unchanged_snapshot(host, prob
         "input_tokens": 320, "output_tokens": 40, "total_tokens": 360,
         "cache_tokens": 80, "cache_hit_rate": "25.0%",
         "context_tokens": 120, "context_window_tokens": 1000, "usage_percent": 12.04,
-        "turns": 1, "changed": ["context", "turns"],
+        "changed": ["context"],
     }]
 
 
@@ -86,7 +95,7 @@ async def test_native_percentage_without_window_snapshot(host, probe, sessions):
 
     result = await _command(probe)
     assert [(item["usage_percent"], item["changed"]) for item in result["notifications"]] == [
-        (12, ["context", "turns"]), (24, ["context"]),
+        (12, ["context"]), (24, ["context"]),
     ]
 
 

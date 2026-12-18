@@ -31,8 +31,7 @@ class SessionMeasureProbe:
     async def on_measure(self, event, ops, next_handler):
         context = ops.session_context
         observation = event.event_input
-        logger.info("session.measure session=%s changed=%s turns=%s", context.session_id,
-                    observation["changed"], observation.get("turns"))
+        logger.info("session.measure session=%s usage_percent=%s", context.session_id, observation["usage_percent"])
         result = await next_handler(event)
         self._notifications.append((_identity(context), observation))
         return result
@@ -40,12 +39,11 @@ class SessionMeasureProbe:
     async def on_command(self, event, ops, next_handler):
         receipt = await ops.session.measure()
         usage = await ops.session.usage()
-        turns = await ops.session.turns()
         key = _identity(ops.session_context)
         notifications = [value for identity, value in self._notifications if identity == key]
         return ServerRunCommandResult(text=json.dumps({
             "session_id": ops.session_context.session_id, "receipt": receipt,
-            "usage": usage, "turns": turns, "notifications": notifications,
+            "usage": usage, "notifications": notifications,
         }, ensure_ascii=False, default=dict))
 
 

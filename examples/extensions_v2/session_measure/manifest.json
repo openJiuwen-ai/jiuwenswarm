@@ -5,8 +5,8 @@
   "display": {
     "name": {"zh": "会话用量变化通知示例", "en": "Session measurement notification example"},
     "description": {
-      "zh": "监听用量快照变化，通过 /session_measure 检查现有观测值并读回通知。",
-      "en": "Observe usage changes and inspect existing measurements with /session_measure."
+      "zh": "监听上下文占用变化，通过 /session_measure 检查当前窗口并读回通知。",
+      "en": "Observe context window changes and inspect notifications with /session_measure."
     }
   },
   "extensions": [{"id": "main", "runtime": "backend", "module": "extension.py"}]

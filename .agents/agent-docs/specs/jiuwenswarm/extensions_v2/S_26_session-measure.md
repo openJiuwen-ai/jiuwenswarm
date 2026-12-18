@@ -20,11 +20,11 @@ files:
 
 ## 1. 范围与事实来源
 
-会话用量快照提交后触发，通知上下文占用或轮次统计变化；查询用量不触发。`session.measure` 是只读通知，`await ops.session.measure()` 是当前 Handler 绑定会话的无参异步检查入口。方法不接受 session_id、用量数字、changed 或修改指令，不调用模型、不重新计算 token、不写历史、不压缩上下文。
+会话用量快照提交后，`session.measure` 仅在首次取得可用窗口读数，或已占用 Token 数、窗口容量、占用百分比发生变化时派发。`await ops.session.measure()` 是当前 Handler 检查绑定会话的无参异步方法。平台负责取值。检查不调用模型、不写历史、不压缩上下文。
 
-宿主装配持有一个 SessionMeasurementService。原生 Deep Adapter / Team leader 的已有 `notify_context_usage` 入口完成快照筛选、复制后，把可信 SessionContext 交给服务。服务复用 `query_views.read_session_query("session.usage", {}, context)` 的平台默认读取，以及 `read_session_query("session.turns", {}, context)` 的已提交历史统计；不信任 USER 对 usage/turns 查询结果的改写。有绑定用量快照时读取其中的主窗口，整个用量快照缺失时才读取已提交历史。轮次统计沿用原生用户输入去重规则，不把模型调用、工具、子 Agent、跨会话通知或扩展留档计为用户轮次。
+宿主在 Deep Adapter 和 Team leader 现有的 `notify_context_usage` 入口接收快照。测量服务调用 `query_views.read_session_query("session.usage", {}, context)`，仅取其 `context`。自动测量直接使用绑定快照，无需读取主历史。显式检查未绑定用量快照时，沿用 `read_session_usage` 从已提交历史获取窗口的逻辑。两个入口均不调用 `session.turns`。
 
-本规约的“提交”指平台成功读取、校验并接受本次公开观测快照，在派发 session.measure 前保存比较基线；不是新增 JSONL/SQLite 写事务。轮次读取经过既有历史写入边界；上下文窗口和轮次读取不承诺跨内存/文件的单一原子时点。通知失败不能回滚已经观测的事实，也不改变原生会话结果。
+平台接受快照后在内存中保存比较基线，再派发 `session.measure`。通知失败不会回滚读数。请求明细只附在自动通知上，不参与比较。
 
 ## 2. 输入输出与字段
 
@@ -35,8 +35,7 @@ Event 输入为平台提供的只读 Mapping。插件直接用 `event.event_inpu
 | context_tokens | 非负有限 number 或 null，必有 | 当前上下文窗口已占用的输入 Token 数，含缓存命中部分。无权威读数时为 null，实际空窗口为 0 |
 | context_window_tokens | number 或 null，必有 | 当前窗口容量。优先取原生入口的值，缺失时取用量快照的 window |
 | usage_percent | number 或 null，必有 | 占用百分数，保留原生精度和真实零值。原生值缺失时用同一容量下的快照百分数 |
-| turns | 可选 int>=0 | 当前保留主历史里已提交、去重后的原生用户轮次数；未知会话省略，已知空会话可为 0 |
-| changed | 非空数组 | 仅含 context、turns 中发生变化的项，按此顺序排列，无重复 |
+| changed | 非空数组 | 固定为 `["context"]`，代表窗口首次可用或有变化 |
 
 自动通知和主动检查产生的通知都使用顶层 `context_tokens`、`context_window_tokens` 和 `usage_percent`。`changed` 中的 `"context"` 标识窗口变化，通知中没有 `context` 对象。单独查询 `ops.session.usage()` 仍返回 `context.tokens`、`context.window` 和 `context.percent`。
 
@@ -51,15 +50,15 @@ Deep 或 Team 主 Agent 自动通知时，输入顶层同时提供下列本次�
 | cache_hit_rate | str 或 null | 缓存命中数除以正的输入数，保留一位小数和百分号，如 `25.0%`。缺少读数或分母为零时为 null |
 | model | str 或 null | Deep 汇总中的模型名或 Team 最后一次配对的主 Agent 模型名 |
 
-返回形如 `{"changed":["context","turns"]}`。只有这一个字段，没有 value/accepted/deny；CORE 回显平台本次变化列表。Ops 无变化或无任何可用读数时返回 `{"changed":[]}`，不会为这个空列表触发 Event。成功结果是普通独立字典/列表。
+CORE 回显 `{"changed":["context"]}`。Ops 在有变化时返回相同结构，无变化或没有有效窗口读数时返回 `{"changed":[]}`。空列表不会触发事件。每次返回独立的字典和列表。
 
 字段示例、填写来源、完整链路、用户示例和获取规则见 [F_20261214_1720_session-measure](../../../features/F_20261214_1720_session-measure.md)。
 
 ## 3. 变化、并发与生命周期
 
-自动入口只在 `session.measure` 已有 USER 或 BUILTIN 订阅时调度测量任务。没有订阅时跳过用量和轮数读取，保留上次测量记录。单独注册 CORE 或订阅 `context.usage.updated` 不会启动自动测量。事件的匹配条件仍由 EventBus 在派发时判断。显式调用 `ops.session.measure()` 无需订阅。
+仅有 USER 或 BUILTIN 订阅 `session.measure` 时，平台才为新上报调度自动测量。只注册 CORE 或订阅 `context.usage.updated` 不会启动自动测量。EventBus 在派发时检查匹配条件。显式检查无需订阅。
 
-测量服务先合并默认 usage 查询和原生入口的窗口读数，变化判断与通知使用同一份结果。即使没有主窗口明细，原生占用比例或窗口容量变化也能触发 `context`。同一占用量和容量下，整数查询保留上次原生百分数的精度。首次获得有效窗口或轮数时通知对应单元，已知的 0 轮也有效。缺失读数不当作零，单独更新轮数时保留上次窗口基准。仅请求 ID、时间戳或本轮消耗变化不会发通知。
+测量服务先合并默认 usage 查询和原生入口的窗口读数，变化判断与通知使用同一份结果。即使没有窗口 Token 数，原生占用比例或容量变化也会触发 `context`。同一占用量和容量下，整数查询保留上次原生百分数的精度。缺失读数不当作零。仅轮数、请求 ID、时间戳、请求消耗或缓存命中变化时不通知。
 
 宿主按租户、会话目录及 `session_id` 识别同一个会话。自动入口有时没有渠道或用户字段，故 `channel_id` 和 `user_id` 不参与排队和比较记录的键。插件从本次 Handler 的 `ops.session_context` 取当前身份。比较记录只保留公开读数。
 
@@ -85,11 +84,11 @@ USER 可记录变化、刷新自己的缓存或查询 usage 明细。建议原�
 
 ## 5. 兼容与验证
 
-`context.usage.updated` 保留原有触发条件、`ContextUsageUpdate` 类型和 CORE 回执。需要逐请求明细的插件继续订阅它。需要窗口或轮数变化的插件订阅 `session.measure`。它在自动通知时附带本次请求明细。两次请求的窗口和轮数相同时，第二次请求只通过 `context.usage.updated` 送达。两条通知共用原生入口提供的会话上下文，独立异步派发，不保证先后顺序。测量失败或快照不变不会阻断逐请求通知。
+`context.usage.updated` 保留原有触发条件、`ContextUsageUpdate` 类型和 CORE 回执。需要逐请求明细的插件继续订阅它。需要窗口变化的插件订阅 `session.measure`。两次请求的窗口相同时，即使新增用户轮次，第二次请求也只通过 `context.usage.updated` 送达。两条通知共用原生入口提供的会话上下文，独立异步派发，不保证先后顺序。
 
 `ops.session.measure()` 只检查会话快照，不产生 `context.usage.updated`。调用 `ops.session.usage()` 或 `ops.session.turns()` 只读取数据，不触发上述两条通知。
 
-参考 Claude Mods 固定提交 `bf2323b3021c9d3db7a31e1e7d61068c3f704497` 的输入和结果字段。本地适配使用无参 Ops，由宿主读取数据，并加入 `turns`。没有可靠读数的窗口字段为 `null`。平台无可靠额度和费用来源，因此两者均不进入事件或变化比较。
+参考 Claude Mods 固定提交 `bf2323b3021c9d3db7a31e1e7d61068c3f704497` 的输入和结果字段。本地适配使用无参 Ops，由宿主读取窗口。没有可靠读数的窗口字段为 `null`。平台无可靠额度和费用来源，两者均不进入事件或变化比较。
 
 - [事件与 Ops 功能测试](../../../../../tests/unit_tests/extensions_v2/test_session_measure.py)
 - [宿主关闭测试](../../../../../tests/unit_tests/extensions_v2/management/test_local_cli.py)

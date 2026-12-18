@@ -9,7 +9,7 @@ from openjiuwen.core.events import ExtensionEventBus
 from jiuwenswarm.extensions_v2.event_types.matching import match_pattern_subset
 
 SESSION_MEASURE_EVENT = "session.measure"
-UsageUnit = Literal["context", "turns"]
+UsageUnit = Literal["context"]
 
 
 class SessionMeasureInput(TypedDict):
@@ -18,8 +18,7 @@ class SessionMeasureInput(TypedDict):
     context_tokens: int | float | None
     context_window_tokens: int | float | None
     usage_percent: float | None
-    turns: NotRequired[int]
-    changed: tuple[UsageUnit, ...]
+    changed: tuple[UsageUnit]
     session_id: NotRequired[str]
     request_id: NotRequired[str]
     input_tokens: NotRequired[int | float | None]
@@ -31,7 +30,7 @@ class SessionMeasureInput(TypedDict):
 
 
 class SessionMeasureResult(TypedDict):
-    """Units changed since the previous observation of this session."""
+    """Report a changed context window or an empty list."""
 
     changed: list[UsageUnit]
 
