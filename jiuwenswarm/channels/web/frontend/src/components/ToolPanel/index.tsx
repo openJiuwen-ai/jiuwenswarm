@@ -17,7 +17,7 @@ import { OrganizationTeamsList } from '../teamArea/OrganizationTeamsList';
 import { useSessionArtifacts, useSessionArtifactsCount } from '../ArtifactsPanel';
 import { useTaskPlanningMetrics } from '../teamArea';
 import { ExpandedPanel } from '../teamArea/ExpandedPanel';
-import { isEnterprise } from '../../edition';
+import { isEnterprise, supportsWebUIExtensions } from '../../edition';
 import { loadTeamHistoryPanelState } from '../../features/teamHistoryPanelRestore';
 import { restoreOrganizationGroupHistory } from '../../features/teamOrganization/groupHistory';
 import { mergeTaskTimeline } from '../teamArea/groupChatTimeline';
@@ -484,6 +484,7 @@ export function ToolPanel({
 
   const panelExpanded = mode === 'team' ? teamAreaExpanded : singleAgentPanelExpanded;
   const nativePanelTab = mode === 'team' ? teamAreaActiveTab : singleAgentPanelActiveTab;
+  const pluginTabsEnabled = supportsWebUIExtensions() && mode !== 'auto_harness';
   // Discovery mounts the slot and keeps every contribution available; the plus button creates a
   // blank plugin tab whose picker converts that tab into the chosen plugin tab.
   const pluginTabs = useWebUIPluginPanelTabs({
@@ -494,7 +495,7 @@ export function ToolPanel({
     renderPanel: webUIPanels.renderPanel,
     openRequest: webUIPanels.openRequest,
     consumeOpenRequest: webUIPanels.consumeOpenRequest,
-    enabled: mode !== 'auto_harness',
+    enabled: pluginTabsEnabled,
     expanded: panelExpanded,
   });
 
@@ -536,10 +537,10 @@ export function ToolPanel({
             activeTab={pluginTabs.activeTabKey ?? nativePanelTab}
             onTabChange={handlePanelTabChange}
             additionalPanels={pluginTabs.tabs}
-            addTab={{
+            addTab={pluginTabsEnabled ? {
               label: t('toolPanel.plugins.add'),
               onOpen: pluginTabs.openDraft,
-            }}
+            } : undefined}
             onTabClose={handleTabClose}
             onCollapse={
               isTeam

@@ -289,6 +289,27 @@ function renderToolPanel(props = {}) {
   });
 }
 
+for (const edition of ['enterprise', 'personal']) {
+  for (const mode of ['agent', 'team']) {
+    test(`${edition} ${mode} keeps native tabs and only offers WebUI tabs in personal edition`, () =>
+      withChatTools(edition, async ({ render, byId }) => {
+        const sid = `panel-${edition}-${mode}`;
+        useChatStore.getState().ensureRuntime(sid);
+        useSessionStore.getState().ensureRuntime(sid);
+        useSessionStore.getState().setMode(sid, mode);
+        useChatStore.getState().setActiveSessionId(sid);
+        await render(renderToolPanel({ teamAreaExpanded: true, singleAgentPanelExpanded: true }));
+        assert.ok(byId('tool-panel-tab'));
+        const add = byId('tool-panel-tab-add');
+        assert.equal(Boolean(add), edition === 'personal');
+        if (add) {
+          await act(async () => add.click());
+          assert.ok(byId('webui-panel-home-title'));
+        }
+      }));
+  }
+}
+
 test('reopening a promoted team shows the roster before any tasks or member events', () =>
   withChatTools('enterprise', async ({ render, byId }) => {
     const sid = 'browser-team-42';
