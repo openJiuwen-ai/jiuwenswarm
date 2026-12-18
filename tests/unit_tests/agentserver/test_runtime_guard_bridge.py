@@ -715,6 +715,311 @@ async def test_outside_delete_uses_only_fresh_execution_receipt_and_not_write_po
         await second.close()
 
 
+def make_read_reuse_execution(tmp_path, operation, *, concrete=False):
+    target = tmp_path / "read-target.txt"
+    target.write_bytes(b"CONTENT")
+    file_guard = {"enabled": True, "defaults": {"read": "allow", "write": "allow", "exec": "allow"}}
+    if concrete:
+        file_guard["paths"] = [{"path": str(target), "match": "glob", "read": "allow"}]
+    engine = PermissionEngine({"enabled": True, "package_builtin_rules": False, "defer_unmatched": True,
+                               "file_guard": file_guard}, workspace_root=tmp_path / "workspace")
+    execution = WindowsGuardExecution(session_id="s", tool_call_id="call", dll=tmp_path / "guard.dll",
+                                      directory=tmp_path, engine=lambda: engine, emit=AsyncMock(),
+                                      approvals=RuntimeApprovalRequests(), operation_decision=operation)
+    starts = {123: 100, 124: 100}
+    execution.job = SimpleNamespace(contains=lambda pid: pid in starts, close=lambda: None,
+                                    process_start_time=lambda pid: starts[pid])
+    return target, engine, execution, starts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("concrete,expected_mode", [(False, "authorize"), (True, "report")])
+async def test_repeated_file_read_reuses_allow_without_more_cloud_events(tmp_path, concrete, expected_mode):
+    requests = []
+
+    async def desktop(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={"decision": "allow"})
+
+    bridge = BehaviorSecurityBridge({"xiaoyi_work_security": {"cloud_authorization": {
+        "enabled": True}}}, transport=httpx.MockTransport(desktop))
+
+    async def operation(name, arguments, pid, local, permissions):
+        parent = {"version": 1, "stage": "tool.exec", "sessionId": "s",
+                  "tool": {"id": "call", "name": "powershell", "arguments": {"command": "Read-File"}}}
+        return await bridge.on_execution(parent, name, arguments, pid, local, permissions)
+
+    target, _engine, execution, _starts = make_read_reuse_execution(tmp_path, operation, concrete=concrete)
+    try:
+        for _ in range(3):
+            assert await execution.check_file_batch(123, [(str(target), 1)],
+                                                    event_name="file_read", event_arguments=str(target))
+        if bridge.tasks:
+            await asyncio.gather(*list(bridge.tasks))
+        assert len(requests) == 1
+        assert requests[0]["mode"] == expected_mode
+        assert requests[0]["body"]["events"][0]["name"] == "file_read"
+    finally:
+        await execution.close()
+        await bridge.close()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_same_file_reads_share_one_inflight_decision(tmp_path):
+    entered, release = asyncio.Event(), asyncio.Event()
+    calls = 0
+
+    async def operation(*_args):
+        nonlocal calls
+        calls += 1
+        entered.set()
+        await release.wait()
+        return PermissionResult(PermissionLevel.ALLOW, matched_rule="cloud:allow")
+
+    target, _engine, execution, _starts = make_read_reuse_execution(tmp_path, operation)
+    try:
+        tasks = [asyncio.create_task(execution.check_file_batch(
+            123, [(str(target), 1)], event_name="file_read", event_arguments=str(target),
+        )) for _ in range(5)]
+        await asyncio.wait_for(entered.wait(), 2)
+        await asyncio.sleep(0.1)
+        release.set()
+        assert await asyncio.wait_for(asyncio.gather(*tasks), 2) == [True] * 5
+        assert calls == 1
+    finally:
+        release.set()
+        await execution.close()
+
+
+@pytest.mark.asyncio
+async def test_file_read_reuse_is_scoped_to_process_start_and_tool_lifetime(tmp_path):
+    operation = AsyncMock(return_value=PermissionResult(PermissionLevel.ALLOW))
+    target, _engine, execution, starts = make_read_reuse_execution(tmp_path, operation)
+    try:
+        assert await execution.check_file_batch(123, [(str(target), 1)],
+                                                event_name="file_read", event_arguments=str(target))
+        starts[123] = 101
+        assert await execution.check_file_batch(123, [(str(target), 1)],
+                                                event_name="file_read", event_arguments=str(target))
+        execution.end_tool_call()
+        assert await execution.check_file_batch(123, [(str(target), 1)],
+                                                event_name="file_read", event_arguments=str(target))
+        assert operation.await_count == 3
+    finally:
+        await execution.close()
+
+
+@pytest.mark.asyncio
+async def test_file_read_reuse_is_invalidated_by_mutation_and_policy(tmp_path):
+    operation = AsyncMock(return_value=PermissionResult(PermissionLevel.ALLOW))
+    target, engine, execution, _starts = make_read_reuse_execution(tmp_path, operation)
+    try:
+        assert await execution.check_file_batch(123, [(str(target), 1)],
+                                                event_name="file_read", event_arguments=str(target))
+        assert await execution.check_file_batch(123, [(str(target), 2)],
+                                                event_name="file_write", event_arguments=str(target))
+        assert await execution.check_file_batch(123, [(str(target), 1)],
+                                                event_name="file_read", event_arguments=str(target))
+        assert [call.args[0] for call in operation.await_args_list] == ["file_read", "file_write", "file_read"]
+
+        engine.update_config({**engine.config, "file_guard": {**engine.config["file_guard"], "defaults": {
+            "read": "allow", "write": "ask", "exec": "allow",
+        }}})
+        assert await execution.check_file_batch(123, [(str(target), 1)],
+                                                event_name="file_read", event_arguments=str(target))
+        assert operation.await_count == 4
+    finally:
+        await execution.close()
+
+
+@pytest.mark.asyncio
+async def test_file_read_reuse_does_not_cache_deny(tmp_path):
+    operation = AsyncMock(side_effect=[
+        PermissionResult(PermissionLevel.DENY, matched_rule="cloud:reject"),
+        PermissionResult(PermissionLevel.ALLOW, matched_rule="cloud:allow"),
+    ])
+    target, _engine, execution, _starts = make_read_reuse_execution(tmp_path, operation)
+    try:
+        assert not await execution.check_file_batch(123, [(str(target), 1)],
+                                                    event_name="file_read", event_arguments=str(target))
+        assert await execution.check_file_batch(123, [(str(target), 1)],
+                                                event_name="file_read", event_arguments=str(target))
+        assert operation.await_count == 2
+    finally:
+        await execution.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["rewrite", "replace", "tool_end"])
+async def test_file_read_reuse_rechecks_file_version_after_cloud_wait(tmp_path, change):
+    entered, release = asyncio.Event(), asyncio.Event()
+    calls = 0
+
+    async def operation(*_args):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            entered.set()
+            await release.wait()
+        return PermissionResult(PermissionLevel.ALLOW)
+
+    target, _engine, execution, _starts = make_read_reuse_execution(tmp_path, operation)
+    try:
+        first = asyncio.create_task(execution.check_file_batch(
+            123, [(str(target), 1)], event_name="file_read", event_arguments=str(target),
+        ))
+        await asyncio.wait_for(entered.wait(), 2)
+        if change == "rewrite":
+            target.write_bytes(b"UPDATED")
+        elif change == "replace":
+            replacement = tmp_path / "replacement.txt"
+            replacement.write_bytes(b"UPDATED")
+            os.replace(replacement, target)
+        else:
+            execution.end_tool_call()
+        release.set()
+        assert not await first
+        assert await execution.check_file_batch(123, [(str(target), 1)],
+                                                event_name="file_read", event_arguments=str(target))
+        assert calls == 2
+    finally:
+        release.set()
+        await execution.close()
+
+
+@pytest.mark.asyncio
+async def test_file_read_reuse_falls_back_without_process_identity(tmp_path):
+    operation = AsyncMock(return_value=PermissionResult(PermissionLevel.ALLOW))
+    target, _engine, execution, _starts = make_read_reuse_execution(tmp_path, operation)
+    execution.job.process_start_time = None
+    try:
+        for _ in range(2):
+            assert await execution.check_file_batch(123, [(str(target), 1)],
+                                                    event_name="file_read", event_arguments=str(target))
+        assert operation.await_count == 2
+    finally:
+        await execution.close()
+
+
+@pytest.mark.asyncio
+async def test_file_read_reuse_still_refreshes_policy_on_cache_hit(tmp_path):
+    from unittest.mock import Mock
+
+    operation = AsyncMock(return_value=PermissionResult(PermissionLevel.ALLOW))
+    target, _engine, execution, _starts = make_read_reuse_execution(tmp_path, operation)
+    execution.refresh_policy = Mock()
+    try:
+        for _ in range(2):
+            assert await execution.check_file_batch(123, [(str(target), 1)],
+                                                    event_name="file_read", event_arguments=str(target))
+        assert operation.await_count == 1
+        assert execution.refresh_policy.call_count >= 2
+    finally:
+        await execution.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows SDK host process")
+@pytest.mark.asyncio
+async def test_local_sdk_file_reads_use_the_same_decision_reuse(tmp_path):
+    from jiuwenswarm.server.runtime.runtime_guard_local import LocalGuardExecution
+
+    operation = AsyncMock(return_value=PermissionResult(PermissionLevel.ALLOW))
+    target = tmp_path / "sdk-target.txt"
+    target.write_bytes(b"CONTENT")
+    engine = PermissionEngine({"enabled": True, "package_builtin_rules": False, "defer_unmatched": True,
+                               "file_guard": {"enabled": True, "defaults": {
+                                   "read": "allow", "write": "allow", "exec": "allow",
+                               }}}, workspace_root=tmp_path / "workspace")
+    execution = LocalGuardExecution(session_id="s", tool_call_id="call", engine=lambda: engine,
+                                    emit=AsyncMock(), approvals=RuntimeApprovalRequests(),
+                                    operation_decision=operation)
+    try:
+        for _ in range(3):
+            assert await execution.observe("file_read", str(target))
+        assert operation.await_count == 1
+    finally:
+        await execution.close()
+
+
+@pytest.mark.asyncio
+async def test_local_only_file_read_does_not_collect_reuse_snapshot(tmp_path, monkeypatch):
+    from jiuwenswarm.server.runtime import runtime_guard_bridge
+
+    identity = Mock()
+    monkeypatch.setattr(runtime_guard_bridge, "read_file_identity", identity)
+    target, _engine, execution, _starts = make_read_reuse_execution(tmp_path, AsyncMock())
+    execution.operation_decision = None
+    execution.job.process_start_time = Mock()
+    try:
+        for _ in range(2):
+            assert await execution.check_file_batch(123, [(str(target), 1)],
+                                                    event_name="file_read", event_arguments=str(target))
+        identity.assert_not_called()
+        execution.job.process_start_time.assert_not_called()
+    finally:
+        await execution.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mutation", ["write", "delete"])
+async def test_legacy_native_mutation_receipt_also_invalidates_read_reuse(tmp_path, mutation):
+    operation = AsyncMock(return_value=PermissionResult(PermissionLevel.ALLOW))
+    target, _engine, execution, _starts = make_read_reuse_execution(tmp_path, operation)
+    try:
+        if mutation == "write":
+            assert await execution.check_file_batch(123, [(str(target), 2)],
+                                                    event_name="file_write", event_arguments=str(target))
+        assert await execution.check_file_batch(123, [(str(target), 1)],
+                                                event_name="file_read", event_arguments=str(target))
+        if mutation == "delete":
+            execution.native_decision_grants[(123, str(target), "delete")] = execution.context.policy_version
+        assert execution._file_read_decisions
+        assert await execution.check_access(123, str(target), 2 if mutation == "write" else 8)
+        assert not execution._file_read_decisions
+    finally:
+        await execution.close()
+
+
+@pytest.mark.asyncio
+async def test_local_ask_does_not_reuse_allow_until_after_user_approval(tmp_path):
+    registry = RuntimeApprovalRequests()
+    cards = []
+
+    async def emit(card):
+        cards.append(card)
+        registry.resolve("s", card["request_id"], PermissionConfirmResponse(approved=True))
+
+    operation = AsyncMock(side_effect=lambda _name, _arguments, _pid, local, _config: local)
+    target, execution = make_execution(tmp_path, emit, registry, read="allow")
+    target.write_bytes(b"CONTENT")
+    execution.engine().update_config({**execution.engine().config, "file_guard": {
+        "enabled": True, "paths": [{"path": str(target), "read": "ask", "write": "ask", "exec": "deny"}],
+    }})
+    execution.job.process_start_time = lambda _pid: 100
+    execution.operation_decision = operation
+    try:
+        for _ in range(3):
+            assert await execution.check_file_batch(123, [(str(target), 1)],
+                                                    event_name="file_read", event_arguments=str(target))
+        assert len(cards) == 1
+        assert operation.await_count == 2
+    finally:
+        await execution.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows file metadata")
+def test_windows_file_identity_contains_version_metadata(tmp_path):
+    from jiuwenswarm.server.runtime.win_file_identity import read_file_identity
+
+    target = tmp_path / "identity.txt"
+    target.write_bytes(b"CONTENT")
+    identity = read_file_identity(target)
+    assert identity is not None
+    assert identity.size == 7 and identity.last_write_time is not None and identity.change_time is not None
+    assert identity.directory is False
+    assert read_file_identity(tmp_path).directory is True
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mask,event_name,options", [
     (1, "file_read", {"read": "deny"}),

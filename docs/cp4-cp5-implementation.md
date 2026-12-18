@@ -62,7 +62,8 @@ Agent Core 提供工具上下文内的 I/O 观察接口；Swarm 绑定实际权�
 
 - SDK 文件读写、上传/下载及流式文件传输在 I/O 和文件锁之前判断。拒绝写入不会先创建目标父目录。
 - Core 的同步和异步 HTTP 出口逐次检查请求和重定向。Swarm 搜索/网页获取已有的 `asyncio.to_thread` 路径可把同步 I/O 的授权交给所属事件循环；禁止在同一个事件循环中同步等待它自己处理授权。
-- Windows DLL 捕获 NtReadFile/NtWriteFile、创建/截断、删除和重命名、进程创建/终止、WinHTTP 以及 Winsock 收发。重复 ReadFile 调用逐次上报；重命名拆成单目标操作，不合并 scopeMatch。
+- Windows DLL 捕获 NtReadFile/NtWriteFile、创建/截断、删除和重命名、进程创建/终止、WinHTTP 以及 Winsock 收发。重命名拆成单目标操作，不合并 scopeMatch。
+- 同一工具调用内，同一进程对同一未变化文件的重复 ReadFile 复用首次允许结论，后续不再发送 authorize 或 report。每次读取仍重新执行本地权限判断和真实文件读取；文件写删或版本变化、进程创建时间变化、策略变化、工具调用结束都会使复用失效。ASK、DENY 和 cloud unavailable 不缓存，取证失败退回逐次审核。进程内 SDK 文件读取遵循同一规则。
 - 文件、命令、网络继续使用已有 PermissionEngine 和运行时授权链路，未新建独立的策略优先级。
 
 ### 覆盖边界

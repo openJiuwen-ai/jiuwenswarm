@@ -81,6 +81,22 @@ class WindowsJob:
         finally:
             self.close_handle(process)
 
+    def process_start_time(self, pid: int) -> int:
+        """Return the kernel creation time so a recycled PID cannot reuse a verdict."""
+        process = self.open_process(pid)
+        try:
+            creation, exit_, kernel, user = (wt.FILETIME() for _ in range(4))
+            query = self.api(
+                "GetProcessTimes", wt.BOOL, wt.HANDLE,
+                ct.POINTER(wt.FILETIME), ct.POINTER(wt.FILETIME),
+                ct.POINTER(wt.FILETIME), ct.POINTER(wt.FILETIME),
+            )
+            self.check_result(query(process, ct.byref(creation), ct.byref(exit_),
+                                    ct.byref(kernel), ct.byref(user)), "Query process creation time")
+            return (creation.dwHighDateTime << 32) | creation.dwLowDateTime
+        finally:
+            self.close_handle(process)
+
     def inject_and_resume(self, pid: int, dll: Path, config: bytes) -> bool:
         process = self.open_process(pid, 0x1FFFFF)
         try:

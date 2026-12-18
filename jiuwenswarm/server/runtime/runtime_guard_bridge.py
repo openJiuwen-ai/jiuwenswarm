@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
 import ctypes as ct
@@ -255,7 +256,7 @@ class WindowsGuardExecution:
                  approvals: RuntimeApprovalRequests = APPROVALS, approval_timeout: float = 120,
                  persist=None, policy_revision=None, notify=None, session_grants=None, root_command_approved=False,
                  channel=None, program_decision=None, source_tool=None, source_shell=None, git_plan=None,
-                 operation_decision=None, collection_only=False):
+                 operation_decision=None, refresh_policy=None, collection_only=False):
         self.context = RuntimeGuardContext(session_id, tool_call_id, "initial")
         # directory is accepted for existing callers; executions no longer stage files.
         self.dll_source = Path(dll).resolve()
@@ -271,7 +272,12 @@ class WindowsGuardExecution:
         self.source_tool = source_tool
         self.source_shell = source_shell
         self.operation_decision = operation_decision
+        self.refresh_policy = refresh_policy
         self.collection_only = collection_only
+        self._file_read_decisions = OrderedDict()
+        self._file_read_cache_active = True
+        self._file_read_cache_generation = 0
+        self._file_read_reuse_count = 0
         self.approved_programs = []
         self.approved_glob_read = None
         self.approved_programs_version = None
@@ -285,7 +291,7 @@ class WindowsGuardExecution:
         self.ready = None
         self._ready_wait: asyncio.Task | None = None
         self.connections: set[_PipeRequest] = set()
-        self.pending: dict[str, asyncio.Task[str | None]] = {}
+        self.pending: dict[object, asyncio.Task] = {}
         self.native_decision_grants: dict[tuple[int, str, str], str] = {}
         self.processes: list[asyncio.subprocess.Process] = []
         self.launch_lock = asyncio.Lock()
@@ -407,13 +413,35 @@ class WindowsGuardExecution:
             await self.close()
             raise
 
+    def _clear_file_read_decisions(self, reason: str) -> None:
+        self._file_read_cache_generation += 1
+        cleared = len(self._file_read_decisions)
+        self._file_read_decisions.clear()
+        for key in [key for key in self.native_decision_grants if key[2] == "read"]:
+            self.native_decision_grants.pop(key, None)
+        if cleared:
+            logging.getLogger(__name__).info(
+                "CP5 file read decision cache invalidated session=%s tool_call=%s execution=%s reason=%s cleared=%s",
+                self.context.session_id, self.context.tool_call_id, self.context.execution_id, reason, cleared,
+            )
+
+    def end_tool_call(self) -> None:
+        """Do not let background processes inherit the foreground read verdicts."""
+        if not self._file_read_cache_active and not self._file_read_decisions:
+            return
+        self._file_read_cache_active = False
+        self._clear_file_read_decisions("tool_end")
+
     def _policy(self, *, added_grant=None):
+        if self.refresh_policy is not None:
+            self.refresh_policy()
         engine = self.engine()
         state = {"config": engine.config, "trusted_dirs": engine.trusted_dirs,
                  "permission_checks_enabled": engine.permission_checks_enabled,
                  "host_revision": self.policy_revision() if self.policy_revision else None}
         if state != self._policy_state:
             self.pending_dns.clear()
+            self._clear_file_read_decisions("policy")
             revision = hashlib.sha256(json.dumps(state, sort_keys=True, default=str).encode()).hexdigest()
             preserve = added_grant is not None and self._only_added_grant(state, added_grant)
             previous_version = self.context.policy_version
@@ -588,6 +616,8 @@ class WindowsGuardExecution:
         # identity they bypass the cloud decision and prompt again after ACCEPT.
         if not self.context.active or not self.job.contains(pid):
             return False
+        if action & (2 | 8):
+            self._clear_file_read_decisions("file_mutation")
         path = str(self.file_path(raw_path))
         engine, version = self._policy()
         remaining = action
@@ -615,6 +645,44 @@ class WindowsGuardExecution:
             **({"event_name": event_name, "event_arguments": path} if event_name is not None else {}),
         )
 
+    def _file_read_decision_snapshot(self, pid, resources, event_name):
+        if (not self._file_read_cache_active or self.operation_decision is None
+                or sys.platform != "win32" or event_name != "file_read"
+                or len(resources) != 1 or resources[0][1] != 1):
+            return None
+        query_start = getattr(self.job, "process_start_time", None)
+        if query_start is None:
+            return None
+        raw_path = str(resources[0][0])
+        try:
+            normalized_raw = raw_path[4:] if raw_path.startswith(("\\??\\", "\\\\?\\")) else raw_path
+            drive = Path(normalized_raw).drive
+            if ":" in normalized_raw[len(drive):]:
+                return None
+            started = query_start(pid)
+            path = self.file_path(raw_path)
+            identity = read_file_identity(path)
+            if (type(started) is not int or started <= 0 or identity is None or identity.directory
+                    or identity.size is None or identity.last_write_time is None or identity.change_time is None):
+                return None
+            return pid, started, str(path), identity
+        except (OSError, RuntimeError, ValueError):
+            return None
+
+    @staticmethod
+    def _file_read_decision_key(snapshot, version, result):
+        if result.permission not in {PermissionLevel.ALLOW, PermissionLevel.UNDETERMINED}:
+            return None
+        fingerprint = (
+            result.permission, result.matched_rule, result.reason, tuple(result.external_paths or ()),
+            result.matches, result.targets,
+        )
+        try:
+            hash(fingerprint)
+        except TypeError:
+            return None
+        return snapshot, version, fingerprint
+
     def _file_access_snapshot(self, resources):
         accesses, identities = set(), {}
         for raw_path, mask in resources:
@@ -631,10 +699,15 @@ class WindowsGuardExecution:
         resources = tuple(resources)
         if not resources or any(mask not in range(1, 16) for _, mask in resources):
             return False
+        if any(mask & (2 | 8) for _, mask in resources):
+            self._clear_file_read_decisions("file_mutation")
         check_identity = sys.platform == "win32" and any(mask & 2 for _, mask in resources)
+        read_snapshot = None
         try:
             original = (await asyncio.to_thread(self._file_access_snapshot, resources)
                         if check_identity else self._file_access_snapshot(resources))
+            if event_name == "file_read" and len(resources) == 1 and resources[0][1] == 1:
+                read_snapshot = await asyncio.to_thread(self._file_read_decision_snapshot, pid, resources, event_name)
             requested, identities = original
             accesses = set(requested)
             linked = []
@@ -647,21 +720,27 @@ class WindowsGuardExecution:
             if linked:
                 subject[LINKED_FILE_IDENTITIES] = linked
             event = {"event_name": event_name, "event_arguments": event_arguments} if event_name is not None else {}
+            if read_snapshot is not None:
+                event["read_snapshot"] = read_snapshot
             if not await self.check_resource(pid, subject, **event):
                 return False
             version = self.context.policy_version
             # Recheck after an approval wait, before returning to the native API.
             current = (await asyncio.to_thread(self._file_access_snapshot, resources)
                        if check_identity else self._file_access_snapshot(resources))
+            current_read_snapshot = (await asyncio.to_thread(
+                self._file_read_decision_snapshot, pid, resources, event_name,
+            ) if read_snapshot is not None else None)
         except (OSError, RuntimeError) as exc:
             logging.getLogger(__name__).warning(
                 "DLL Guard file identity or path could not be verified pid=%s error_type=%s winerror=%s",
                 pid, type(exc).__name__, getattr(exc, "winerror", None),
             )
             return False
-        if original != current:
+        if original != current or read_snapshot != current_read_snapshot:
+            self._clear_file_read_decisions("file_version")
             return False
-        return (not check_identity or
+        return (not (check_identity or read_snapshot is not None) or
                 (self.context.active and self.job.contains(pid) and self._policy()[1] == version))
 
     async def check_transport_resource(self, pid, subject):
@@ -804,7 +883,7 @@ class WindowsGuardExecution:
         )
 
     async def check_resource(self, pid, subject, *, _transport=False, event_name=None, event_arguments=None,
-                             actor_pid=None, socket_id=None, connecting=False):
+                             actor_pid=None, socket_id=None, connecting=False, read_snapshot=None):
         if not self.context.active or not self.job.contains(pid):
             logging.getLogger(__name__).warning(
                 "CP5 program startup resource check failed before evaluation session=%s execution=%s active=%s contains=%s",
@@ -901,8 +980,41 @@ class WindowsGuardExecution:
             # Each real operation is observed once, before confirmation. Rechecks
             # inside _approve deliberately do not create a second event.
             local_result = result
-            result = await self.operation_decision(event_name, event_arguments,
-                                                   pid if actor_pid is None else actor_pid, result, engine.config)
+            cache_key = None
+            if (read_snapshot is not None and event_name == "file_read" and not force_once
+                    and self._file_read_cache_active and len(subject.get("accesses", [])) == 1
+                    and subject["accesses"][0][1] == "read"):
+                cache_key = self._file_read_decision_key(read_snapshot, version, result)
+                if cache_key is not None:
+                    cache_key = (self._file_read_cache_generation, *cache_key)
+            cached = self._file_read_decisions.get(cache_key) if cache_key is not None else None
+            if cached is not None:
+                result = deepcopy(cached)
+                via = "file_read_decision_reuse"
+                self._file_read_reuse_count += 1
+                logging.getLogger(__name__).debug(
+                    "CP5 file read decision reused session=%s tool_call=%s execution=%s pid=%s target=%s reuse_count=%s",
+                    self.context.session_id, self.context.tool_call_id, self.context.execution_id,
+                    pid, read_snapshot[2], self._file_read_reuse_count,
+                )
+            else:
+                decision_actor = pid if actor_pid is None else actor_pid
+                if cache_key is None:
+                    result = await self.operation_decision(
+                        event_name, event_arguments, decision_actor, result, engine.config,
+                    )
+                else:
+                    pending_key = ("file_read_decision", cache_key)
+                    if pending_key not in self.pending:
+                        self.pending[pending_key] = asyncio.create_task(self.operation_decision(
+                            event_name, event_arguments, decision_actor, result, engine.config,
+                        ))
+                    task = self.pending[pending_key]
+                    try:
+                        result = await asyncio.shield(task)
+                    finally:
+                        if task.done():
+                            self.pending.pop(pending_key, None)
             if local_result.is_denied and not result.is_denied:
                 result = local_result
             if version != self._policy()[1]:
@@ -911,13 +1023,23 @@ class WindowsGuardExecution:
                     self.context.session_id, self.context.execution_id, version, self._policy()[1], result.permission.value,
                 )
                 return False
-            if not self.context.active or not self.job.contains(pid):
+            if not self.context.active or not self.job.contains(pid) or (cached is not None and not self._file_read_cache_active):
                 logging.getLogger(__name__).warning(
                     "CP5 program startup decision could not be finalized session=%s execution=%s active=%s contains=%s result=%s",
                     self.context.session_id, self.context.execution_id, self.context.active, self.job.contains(pid),
                     result.permission.value,
                 )
                 return False
+            if cache_key is not None and cached is None and result.is_allowed and self._file_read_cache_active:
+                self._file_read_decisions[cache_key] = deepcopy(result)
+                self._file_read_decisions.move_to_end(cache_key)
+                while len(self._file_read_decisions) > 512:
+                    self._file_read_decisions.popitem(last=False)
+                logging.getLogger(__name__).debug(
+                    "CP5 file read decision cached session=%s tool_call=%s execution=%s pid=%s target=%s size=%s",
+                    self.context.session_id, self.context.tool_call_id, self.context.execution_id,
+                    pid, read_snapshot[2], len(self._file_read_decisions),
+                )
         if _transport and result.matched_rule == "net_guard:defaults":
             return self._resource_decision(pid, subject, version, result, True, "transport_default")
         if (subject["kind"] == "file" and event_name is not None
@@ -1048,6 +1170,7 @@ class WindowsGuardExecution:
             await asyncio.wait_for(process.wait(), 5)
 
     async def _close(self):
+        self.end_tool_call()
         errors = []
 
         def cleanup(action, *args):

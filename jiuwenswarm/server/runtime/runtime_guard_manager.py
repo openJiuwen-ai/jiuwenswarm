@@ -79,13 +79,18 @@ class RuntimeGuardManager:
             parent["sessionId"] = self.session_id
         report_owner = active_behavior[1].extra.get(REPORT_OWNER_ID) if collecting else None
 
-        async def operation_decision(name, arguments, pid, local, permissions):
+        def refresh_policy():
+            if active_behavior is None:
+                return
             bridge = active_behavior[0]
-            # Match CP4's live config refresh, including background executions.
+            # Match CP4's live config refresh even when a cached read skips the cloud callback.
             current = _guard_config_cache.config()
             if current != bridge.config:
                 bridge.update_config(current)
-            return await bridge.on_execution(
+
+        async def operation_decision(name, arguments, pid, local, permissions):
+            refresh_policy()
+            return await active_behavior[0].on_execution(
                 parent, name, arguments, pid, local, permissions, owner_id=report_owner,
                 workspace_root=getattr(self.engine(), "_workspace_root", None),
             )
@@ -160,7 +165,7 @@ class RuntimeGuardManager:
                         root_command_approved=is_command_tool(tool_name),
                         program_decision=decide_program, source_tool=tool_name,
                         operation_decision=operation_decision if collecting else None,
-                        collection_only=not strict_guard,
+                        refresh_policy=refresh_policy, collection_only=not strict_guard,
                     )
                     self.active[execution] = owner
                     self._execution_requests[execution] = owner_request_id
@@ -189,6 +194,7 @@ class RuntimeGuardManager:
             session_id=self.session_id, tool_call_id=tool_call_id, engine=self.engine, emit=emit,
             policy_revision=self.revision, persist=persist_resource_grant, session_grants=self.session_grants,
             channel=channel, source_tool=tool_name, operation_decision=operation_decision,
+            refresh_policy=refresh_policy,
         ) if collecting else None
         approval, approval_version = {}, None
         try:
@@ -209,6 +215,9 @@ class RuntimeGuardManager:
                     await await_request_cleanup(local_execution.close())
             finally:
                 if execution is not None:
+                    end_tool_call = getattr(execution, "end_tool_call", None)
+                    if end_tool_call is not None:
+                        end_tool_call()
                     if success and not self.closing and execution.context.active and execution.job.active_processes():
                         # The root may already have exited; Job membership is authoritative.
                         self.active[execution] = None

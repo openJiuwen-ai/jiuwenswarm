@@ -27,11 +27,23 @@ class _FileStandardInfo(ct.Structure):
     ]
 
 
+class _FileBasicInfo(ct.Structure):
+    _fields_ = [
+        ("creation_time", ct.c_longlong), ("last_access_time", ct.c_longlong),
+        ("last_write_time", ct.c_longlong), ("change_time", ct.c_longlong),
+        ("attributes", wt.DWORD),
+    ]
+
+
 @dataclass(frozen=True)
 class WindowsFileIdentity:
     volume_serial: int
     file_id: str
     link_paths: tuple[Path, ...] = ()
+    size: int | None = None
+    last_write_time: int | None = None
+    change_time: int | None = None
+    directory: bool = False
 
 
 @lru_cache(maxsize=1)
@@ -79,6 +91,23 @@ def _standard_info(kernel, handle):
     if not kernel.GetFileInformationByHandleEx(handle, 1, ct.byref(info), ct.sizeof(info)):
         raise ct.WinError(ct.get_last_error())
     return info
+
+
+def _basic_info(kernel, handle):
+    info = _FileBasicInfo()
+    if not kernel.GetFileInformationByHandleEx(handle, 0, ct.byref(info), ct.sizeof(info)):
+        raise ct.WinError(ct.get_last_error())
+    return info
+
+
+def _version_matches(standard, basic, observed_standard, observed_basic) -> bool:
+    return (
+        observed_standard.end_of_file == standard.end_of_file
+        and observed_standard.links == standard.links
+        and not observed_standard.delete_pending
+        and observed_basic.last_write_time == basic.last_write_time
+        and observed_basic.change_time == basic.change_time
+    )
 
 
 def _file_key(kernel, handle) -> tuple[int, str]:
@@ -141,15 +170,19 @@ def read_file_identity(path: Path) -> WindowsFileIdentity | None:
             opened = True
             key = _file_key(kernel, handle)
             info = _standard_info(kernel, handle)
+            basic = _basic_info(kernel, handle)
             if info.delete_pending or not info.links:
                 raise OSError("File identity is pending deletion")
             links = ()
             if not info.directory and info.links > 1:
                 links = _link_paths(kernel, path, key, info.links)
                 observed = _standard_info(kernel, handle)
-                if observed.delete_pending or observed.links != info.links:
-                    raise OSError("The file's link count changed during enumeration")
-            return WindowsFileIdentity(*key, links)
+                observed_basic = _basic_info(kernel, handle)
+                if not _version_matches(info, basic, observed, observed_basic):
+                    raise OSError("The file changed during hard link enumeration")
+            return WindowsFileIdentity(
+                *key, links, info.end_of_file, basic.last_write_time, basic.change_time, bool(info.directory),
+            )
     except FileNotFoundError:
         if opened:
             raise

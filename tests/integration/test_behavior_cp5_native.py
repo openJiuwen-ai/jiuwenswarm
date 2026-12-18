@@ -73,7 +73,9 @@ async def test_seven_events_and_kill_cloud_decision(tmp_path, reply, returncode)
                                                         "network_fetch", "process_spawn", "process_kill"}
         assert len({request["eventId"] for request in requests}) == len(requests)
         assert all(event["callerId"] == "call-test" and event["pid"] > 0 for event in events)
-        assert len([event for event in events if event["name"] == "file_read" and event["arguments"] == str(source)]) == 3, [
+        # The native client still performs three ReadFile calls. Only the first
+        # unchanged read needs a cloud decision; later reads reuse it locally.
+        assert len([event for event in events if event["name"] == "file_read" and event["arguments"] == str(source)]) == 1, [
             (event["name"], Path(event["arguments"]).name, event["localResult"]) for event in events
             if event["name"].startswith("file_")
         ]
@@ -86,6 +88,52 @@ async def test_seven_events_and_kill_cloud_decision(tmp_path, reply, returncode)
         kill = kills[0]
         assert kill["pid"] == process.pid and int(kill["arguments"]) != process.pid
         assert kill["localResult"] == "accept" and kill["scopeMatch"] == 0
+    finally:
+        await bridge.close()
+
+
+@pytest.mark.skipif(shutil.which("powershell.exe") is None, reason="Windows PowerShell is required")
+@pytest.mark.asyncio
+async def test_powershell_repeated_reads_share_one_cloud_decision(tmp_path):
+    source = tmp_path / "source.txt"
+    source.write_text("CONTENT")
+    requests = []
+
+    async def desktop(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={"decision": "allow"})
+
+    bridge = BehaviorSecurityBridge({"xiaoyi_work_security": {"cloud_authorization": {
+        "enabled": True}}}, transport=httpx.MockTransport(desktop))
+    engine = PermissionEngine({"enabled": True, "package_builtin_rules": False, "defer_unmatched": True,
+        "tools": {"powershell": "allow"}, "file_guard": {"enabled": True,
+            "defaults": {"read": "allow", "write": "allow", "exec": "allow"}},
+        "net_guard": {"enabled": True, "defaults": "allow"}}, workspace_root=tmp_path)
+    parent = {"version": 1, "stage": "tool.exec", "sessionId": "s",
+              "tool": {"id": "call-powershell", "name": "powershell", "arguments": {"command": "repeat-read"}}}
+
+    async def operation(name, arguments, pid, local, permissions):
+        return await bridge.on_execution(parent, name, arguments, pid, local, permissions)
+
+    async def emit(card):
+        # DLL execution prompts are a separate policy concern. Approve them here
+        # so this case only measures repeated file_read decisions.
+        execution.approvals.resolve("s", card["request_id"], PermissionConfirmResponse(approved=True))
+
+    command = f"$p='{source}'; 1..3 | ForEach-Object {{ [IO.File]::ReadAllText($p) | Out-Null }}"
+    try:
+        async with WindowsGuardExecution(session_id="s", tool_call_id="call-powershell", dll=DLL,
+            engine=lambda: engine, emit=emit, operation_decision=operation, root_command_approved=True) as execution:
+            process = await execution.launch(asyncio.create_subprocess_exec, shutil.which("powershell.exe"),
+                "-NoProfile", "-NonInteractive", "-Command", command,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            output = await asyncio.wait_for(process.communicate(), 30)
+            assert process.returncode == 0, output
+        if bridge.tasks:
+            await asyncio.gather(*list(bridge.tasks))
+        reads = [request for request in requests if request["body"]["events"][0]["name"] == "file_read"
+                 and request["body"]["events"][0]["arguments"] == str(source)]
+        assert len(reads) == 1
     finally:
         await bridge.close()
 
