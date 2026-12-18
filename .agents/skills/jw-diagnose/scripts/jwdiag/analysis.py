@@ -6,6 +6,7 @@ import re
 from collections import Counter, defaultdict
 
 from jwdiag.application import OWNER, execution
+from jwdiag.comparison import compare_stages
 from jwdiag.runtime import inspect_runtime
 from jwdiag.transport import communication
 
@@ -234,7 +235,8 @@ def compare(before: dict, after: dict) -> dict:
     """Compare matching workload shapes. Do not pair individual PIDs across launches."""
     lhs = analyze(before)
     rhs = analyze(after)
-    result = {"baseline": lhs, "target": rhs, "first_difference": None}
+    result = {"baseline": lhs, "target": rhs, "first_difference": None,
+              "stages": compare_stages(before, after, lhs, rhs)}
     for i in range(max(len(before["events"]), len(after["events"]))):
         pair = [data["events"][i] if i < len(data["events"]) else {} for data in (before, after)]
         shapes = [(row.get("type"), row.get("tool_name"), row.get("ok")) for row in pair]

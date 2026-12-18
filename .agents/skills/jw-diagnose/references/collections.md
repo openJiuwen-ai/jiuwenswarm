@@ -39,3 +39,9 @@ Align model, prompt shape, software revision, tool configuration, concurrency, i
 ## Maintainer acceptance
 
 After explicit authorization to start a fresh isolated application, use the opt-in pytest case from the repository root. Activate the project environment first. Set `JW_DIAGNOSE_SOAK_SECONDS` in the test environment to a duration between 60 and 86300, for example 7200 for a two-hour run. Then run `python -B -m pytest --no-cov tests/unit_tests/test_jw_diagnose_p0.py -k default_launch_soak_and_overhead`. The test uses a temporary home, ephemeral loopback ports and installed launch commands. It checks process roles, observer cost and bilingual replay, then retires only test-owned processes. This measures an idle local deployment. Use equivalent real workloads separately for performance comparisons.
+
+## Comparing business steps
+
+For `compare --kind session` or `compare --kind run`, inspect `stages` before interpreting the first raw timeline difference. Each side groups observed steps by request, actor or dispatch, round and attempt. Within each actor or method, equivalent sequences cancel irrespective of random IDs and interleaving. Remaining sequences are compared by occurrence and show the first changed step with evidence references. Review the raw order separately for serial dependencies. An added attempt can indicate a retry. A missing step can also reflect a truncated log.
+
+Median timings include matched tool calls, Worker receive-to-finish intervals and completed session spans. Compare sample counts and coverage before attributing a regression. CPU is expressed as a percentage of one core, memory in bytes and IO as bytes per second in JSON. The helper skips resource deltas for roles with multiple process identities or missing counters. Use a retained collection ID as a baseline and keep its workload and observation settings with the test.

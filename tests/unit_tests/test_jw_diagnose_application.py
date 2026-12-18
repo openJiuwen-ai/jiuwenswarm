@@ -8,7 +8,9 @@ import sqlite3
 import time
 from pathlib import Path
 
-from tests.unit_tests.test_jw_diagnose import PRIVATE, data, invoke, put_session
+import pytest
+
+from tests.unit_tests.test_jw_diagnose import PRIVATE, SCRIPTS, data, invoke, put_session
 
 
 def test_budget_and_context_survive_offline_replay(data: Path):
@@ -86,3 +88,48 @@ def test_team_pending_edges_and_distinct_read_cursors(data: Path):
         "unresolved": [{"task": "a", "requires": "b"}], "unread_direct": 1,
         "broadcasts_after_cursor": {"a": 0, "b": 1, "c": 0},
     }
+
+
+def test_comparison_reorders_concurrent_requests_but_keeps_retry(data: Path):
+    for sid, order in (("baseline", ["search", "read"]), ("other", ["read", "search"])):
+        rows = []
+        for index, name in enumerate(order):
+            key = f"{sid}-{name}"
+            rows.append({"event_type": "chat.tool_call", "request_id": key, "tool_call_id": key,
+                         "timestamp": 100 + index, "tool_name": name})
+            rows.append({"event_type": "chat.tool_result", "request_id": key, "tool_call_id": key,
+                         "timestamp": 102 + index + (sid == "other"), "rendered_result": PRIVATE})
+        put_session(data, sid, rows)
+    args = ["compare", "--kind", "session", "--baseline", "baseline", "--target", "other"]
+    comparison = invoke(data, *args)
+    assert comparison["first_difference"]
+    stages = comparison["stages"]
+    assert stages["matched"] == 2 and stages["difference_count"] == 0
+    assert stages["median_durations"]["tool.search"] == {
+        "baseline_ms": 2000, "target_ms": 3000, "delta_ms": 1000, "counts": [1, 1],
+    }
+    with (data / "profile/agent/sessions/other/history.jsonl").open("a") as output:
+        output.write('\n{"event_type":"chat.error","request_id":"other-read","attempt":2,"timestamp":110}\n')
+    changes = invoke(data, *args)["stages"]["differences"]
+    assert len(changes) == 1 and changes[0]["kind"] == "added"
+    assert changes[0]["target"]["type"] == "chat.error"
+    assert "各阶段耗时中位数" in invoke(data, *args, "--lang", "zh", text=True)
+
+
+def test_comparison_keeps_missing_io_and_worker_replacements_unknown(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    from jwdiag.comparison import compare_stages
+
+    baseline = {"role": "worker", "identity": "1@0", "seconds": 5, "rss_peak": 100, "read_bytes_delta": 100,
+                "cpu_pct_one_core": 5, "refs": ["a", "b"]}
+    target = dict(baseline, identity="4@20", seconds=10, rss_peak=130, cpu_pct_one_core=7)
+    left, right = {"processes": [baseline]}, {"processes": [target]}
+    empty = {"events": []}
+    result = compare_stages(empty, empty, left, right)["resources"]["worker"]
+    assert result["delta"] == {"cpu_pct_one_core": 2, "rss_peak": 30, "read_bytes_per_sec": -10}
+    del target["read_bytes_delta"]
+    result = compare_stages(empty, empty, left, right)["resources"]["worker"]
+    assert "read_bytes_per_sec" not in result["delta"]
+    right["processes"].append(dict(target, identity="5@21"))
+    result = compare_stages(empty, empty, left, right)["resources"]["worker"]
+    assert result["target"]["identities"] == 2 and not result["delta"]
