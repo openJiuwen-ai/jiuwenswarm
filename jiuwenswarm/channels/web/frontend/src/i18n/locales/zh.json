@@ -8214,7 +8214,8 @@
         "cancelling": "正在取消…",
         "cancel": "取消",
         "failed": "停止失败：{{reason}}"
-      }
+      },
+      "placeholderModelsHint": "有 {{count}} 个模型连接未生效（API Key 占位值或配置不完整），请到「设置 → 模型」修改后重试"
     },
     "intro": {
       "title": "员工中心",

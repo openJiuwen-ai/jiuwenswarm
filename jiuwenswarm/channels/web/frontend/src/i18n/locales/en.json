@@ -8215,7 +8215,8 @@
         "cancelling": "Cancelling…",
         "cancel": "Cancel",
         "failed": "Could not stop: {{reason}}"
-      }
+      },
+      "placeholderModelsHint": "{{count}} model connection(s) are inactive (placeholder API key or incomplete config) — fix them in Settings → Models, then retry"
     },
     "intro": {
       "title": "Employee Center",
