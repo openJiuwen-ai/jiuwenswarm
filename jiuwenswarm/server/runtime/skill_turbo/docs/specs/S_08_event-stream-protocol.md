@@ -205,7 +205,7 @@ call_llm / stream_llm
 | `chat.error` | error, plan_name?, task_id?, code? | `_make_error_chunk` / `_make_node_error_chunk`（统一经 `server.utils.stream_utils.build_chat_error_event` 构造，按错误正文兜底补 `code`，如 `image_url_unsafe`） | 先 drain task 事件再发 | 映射 `error`（gateway：is_complete+chat.error → E2A final FAILED） |
 | `task.start` | task_id, task_content(显示名), task_index, status="in_progress", source="skill_turbo", timestamp | `_build_task_start_event` + `_before_subplan_execute`（仅 depth=1） | 延期至开始横幅之后 | 仅完整入口无活动外层待办时转发，分段入口始终过滤 |
 | `task.complete` | task_id, status="completed"/"failed", duration_ms, error? | `_build_task_complete_event` + `_after_subplan_execute`（业务失败 `export_status=failed` / `status=error` 也标 failed） | 先 flush deferred start 再入队 | 同上；FIFO 禁 OOB |
-| `task.update` | tasks[全量快照(深拷贝,按 index 排序)], total/completed/in_progress/pending/failed_tasks, parent_request_id, timestamp | `_build_task_update_event` / `_emit_task_update_event` | 幂等快照后到覆盖 | 按入口选择节点或加速器快照，再按不变量 5 判断转发与带外推送 |
+| `task.update` | tasks[全量快照(深拷贝,按 index 排序)], total/completed/in_progress/pending/failed_tasks, parent_request_id, timestamp | `build_task_update_event` / `_emit_task_update_event` | 幂等快照后到覆盖 | 按入口选择节点或加速器快照，再按不变量 5 判断转发与带外推送 |
 | `fallback.started` / `fallback.finished` | node_name, error?, timestamp | fallback_handler `_fallback_stream_impl` | 与 chat 流 FIFO | 原样转发（不在 skip / 映射集） |
 | complete 帧 | payload=None, is_complete=True | `_make_complete_chunk` | 每条非 raise 终态路径最后一帧 | 流结束信号 |
 

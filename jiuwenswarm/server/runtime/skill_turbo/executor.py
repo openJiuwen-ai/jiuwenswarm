@@ -3293,10 +3293,10 @@ class SkillTurboExecutor:
             )
             return
 
-        events_queue.append(self._build_task_update_event(task_states))
+        events_queue.append(self.build_task_update_event(task_states))
 
     @staticmethod
-    def _build_task_update_event(
+    def build_task_update_event(
         task_states: dict[str, dict[str, Any]]
     ) -> dict[str, Any]:
         """构建 task.update 事件（不入队）。"""
@@ -3482,7 +3482,7 @@ class SkillTurboExecutor:
             self._build_task_start_event(subplan, task_id, task_state, task_states, timestamp)
         )
         self._deferred_task_lifecycle_events.append(
-            self._build_task_update_event(task_states)
+            self.build_task_update_event(task_states)
         )
 
     async def _after_subplan_execute(

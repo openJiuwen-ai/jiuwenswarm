@@ -1599,7 +1599,7 @@ async def _invoke_segment_tool(*, adapter, skill, accelerator, params, inputs, p
         task_key = ''
 
         async def publish_progress():
-            payload = SkillTurboExecutor._build_task_update_event(tasks)['payload']
+            payload = SkillTurboExecutor.build_task_update_event(tasks)['payload']
             payload.update(parent_request_id=request_id, accelerator=active, batch_id=batch_id, task_key=task_key)
             if not has_outer_todo:
                 await forward('task.update', payload)
