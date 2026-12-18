@@ -2,9 +2,11 @@
 
 The package subscribes to `session.measure`, logs context window changes, and provides `/session_measure`. The host supplies SessionContext and existing observations. No Adapter changes, model credentials, UI code or ui.render calls are needed.
 
-Place this directory's four files at the root of a ZIP and install it using the existing AgentServer extension installer. Run `/session_measure` in an existing conversation. The command returns `session_id`, the measurement `receipt`, read-only `usage`, and recorded `notifications` for that host-bound identity.
+Place this directory's four files at the root of a ZIP and install it using the existing AgentServer extension installer. Run `/session_measure` in an existing conversation. The command returns `session_id`, the measurement `receipt`, and recorded `notifications` for that host-bound identity.
 
-For example, a first explicit check can produce `{"context_tokens":120,"context_window_tokens":1000,"usage_percent":12,"changed":["context"]}`. If readings have not changed since the last observation, the receipt is `{"changed":[]}` and no new event is emitted. Missing observations also produce no notification. The command reports the separate usage query under `usage` and the event payloads under `notifications`.
+For example, a first explicit check can produce `{"context_tokens":120,"context_window_tokens":1000,"usage_percent":12,"changed":["context"]}`. Rechecking the same snapshot preserves the adapter's capacity and percentage. It returns `{"changed":[]}` without another notification. A missing reading also produces an empty receipt. Older notifications represent past observations.
+
+The command calls `ops.session.measure()` once. The separate `usage` field was removed to avoid a second history read. Use `notifications` for observations received by the example, or call `ops.session.usage()` directly when you only need the current usage.
 
 The host checks incoming usage snapshots automatically only while a USER or BUILTIN handler subscribes to `session.measure`. A live handler can still call `await ops.session.measure()` without a subscription. The host compares and publishes the same window readings, so a change in the native percentage triggers `context` even when the token count is missing. Automatic checks use the bound snapshot and skip history reads. An explicit check without a bound snapshot may read history through the existing usage query. Forward the notification with `await next_handler(event)`.
 

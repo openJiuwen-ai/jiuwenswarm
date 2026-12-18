@@ -38,12 +38,11 @@ class SessionMeasureProbe:
 
     async def on_command(self, event, ops, next_handler):
         receipt = await ops.session.measure()
-        usage = await ops.session.usage()
         key = _identity(ops.session_context)
         notifications = [value for identity, value in self._notifications if identity == key]
         return ServerRunCommandResult(text=json.dumps({
             "session_id": ops.session_context.session_id, "receipt": receipt,
-            "usage": usage, "notifications": notifications,
+            "notifications": notifications,
         }, ensure_ascii=False, default=dict))
 
 

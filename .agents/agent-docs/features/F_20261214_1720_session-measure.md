@@ -89,6 +89,7 @@ Worker 启动
   → 等待同一会话的上一项完成，包含它的整条 Handler 链
   → read_measurement 调用默认的 session.usage 读取窗口
   → 由租户、会话目录、会话 ID 找到比较记录
+  → 显式检查命中同一份窗口快照时沿用上次有效读数，直接返回 {"changed": []}
   → _effective_window 整理出本次窗口，比较可用的 tokens、window、percent
       ├─ 无窗口读数或读数未变 → 不派发，显式调用得到 {"changed": []}
       └─ 首次获得读数或窗口变化 → 保存窗口，_notification_input 复用同一份读数，自动通知附带本轮请求明细
@@ -96,10 +97,10 @@ Worker 启动
           → 匹配的 USER Handler 观察变化，调用 next_handler(event)
           → 其余 USER → 已订阅的 BUILTIN → session_measure_core
           → CORE 回显 changed，沿原链返回
-  → 显式调用收到平台计算的 changed，示例命令另查 usage 展示实际用量
+  → 显式调用收到平台计算的 changed，示例命令同时展示插件已收到的通知
 ```
 
-例如同一会话先自动发布 120/1000，再从 Web 执行命令。即使第二次带上了 `channel_id` 和 `user_id`，只要窗口读数相同，仍返回 `{"changed":[]}`。比较记录只保留窗口读数，每次通知使用当次入口的上下文。
+例如，某份快照记录占用 120、容量 1000，Adapter 确认实际容量为 2000、比例为 6%。自动测量按 120/2000 通知。插件在逐请求 Handler 内显式检查，或从 Web 执行命令读到同一份快照，都返回 `{"changed":[]}`。后续新快照确实采用 1000 的容量时，仍能通知这次变化。
 
 ### 3.2 两个事件如何选择
 
@@ -206,21 +207,19 @@ USER 可以选择如何展示用量。平台保留自己的比较记录，处理
 
 ```python
 # 当前外层 Handler 已经由平台绑定 SessionContext。
-receipt = await ops.session.measure()  # 不接受参数；检查已有真实观测
-usage = await ops.session.usage()      # 只读查询，不触发新通知
+receipt = await ops.session.measure()  # 检查已有观测，窗口变化时通知
 ```
 
-普通函数可以在本次 Handler 调用内接收并使用 ops。需要用量明细时直接查询 usage，无需再次调用 measure。
+普通函数可以在本次 Handler 调用内接收并使用 ops。只需要查询用量时，直接调用 `await ops.session.usage()`，无需先测量。
 
-[平台读取入口](../../../jiuwenswarm/extensions_v2/session_measure/service.py) 只投影用量视图中的窗口。
+[平台读取入口](../../../jiuwenswarm/extensions_v2/session_measure/service.py) 的 `read_measurement` 优先使用绑定快照。缺少绑定时，先读取一次历史，把结果交给默认查询函数投影窗口。下面是读取部分。
 
 ```python
-from jiuwenswarm.server.runtime.session.query_views import read_session_query
-
-
-async def read_measurement(context):
-    usage = await read_session_query("session.usage", {}, context)
-    return usage["context"]
+if SESSION_USAGE_INFO_KEY not in context.metadata:
+    snapshot = await asyncio.to_thread(read_session_usage, context.session_id)
+    context = replace(context, metadata={**context.metadata, SESSION_USAGE_INFO_KEY: snapshot})
+usage = await read_session_query("session.usage", {}, context)
+window = usage["context"]
 ```
 
 这里直接调用平台的默认查询函数，跳过公开的 `session.usage` 查询事件。插件改写查询展示结果不会影响平台测量。检测到窗口变化时，平台触发 `session.measure`。
@@ -252,7 +251,7 @@ AgentServer 通过公开的 Handler 注册和注销接口跟踪 `session.measure
 
 示例目录：[examples/extensions_v2/session_measure](../../../examples/extensions_v2/session_measure/)。将目录内 manifest.json、extension.py、README.md、README_EN.md 打包在 ZIP 根，使用现有扩展安装入口安装，激活后在已有会话发送 `/session_measure`。
 
-示例订阅 `session.measure`，记录占用比例并保留最近的通知。另一个 Handler 订阅 `server.run_command`，匹配 `/session_measure`，调用 measure 后再查询 usage，将会话 ID、回执、用量和通知作为命令文本返回。
+示例订阅 `session.measure`，记录占用比例并保留最近的通知。另一个 Handler 订阅 `server.run_command`，匹配 `/session_measure`，只调用一次 `ops.session.measure()`，返回 `session_id`、`receipt` 和 `notifications`。命令已移除另查一次得到的 `usage` 字段。查看已通知的窗口可读取 `notifications`，没有新通知时，列表中的历史读数不代表本次查询结果。
 
 可在已有 120/1000 占用观测的会话中执行命令。首次检查收到 `["context"]`，如果自动通知已先到则返回空列表。再次检查同一窗口不增加通知。仅增加用户轮数时也不通知，之后占用变为 240/1000 时才再次通知。
 
@@ -312,3 +311,10 @@ python -m pytest -o addopts= --asyncio-mode=auto --strict-markers tests/unit_tes
 - 在含 2,000 条历史记录的会话中，安装已适配测量输入的 Token Weather 测试副本，连续三次上报相同窗口。测量服务检查三次、通知一次，三次均未打开主历史。
 - 同时安装原版 Token Weather 和测量示例包，Deep Adapter 连续提交四轮用户输入，窗口占用依次为 120、120、240、360。原插件保留四条请求记录，测量插件收到第 1、3、4 次通知。
 - 保持占用为 120/1000，连续提交三轮用户输入，测量插件只收到首次通知。独立调用 `ops.session.turns()` 仍返回 3。
+
+### 2026-12-18 同一快照的重复检查
+
+在与 develop `0307619ad2` 的隔离合并环境中安装测试包，用受控的 Deep Adapter 输出对照修改前后的结果。
+
+- 连续两轮保持占用 120。原始快照容量为 1000，Adapter 确认容量为 2000、占用为 6%。插件在每次 `context.usage.updated` 中再调用测量 Ops。修改前依次通知 6%、12%、6%、12%，修改后仅通知一次 6%。若下一份新快照实际使用 1000 的容量，显式检查仍会通知变化。
+- 在包含 2000 条历史记录的会话执行一次 `/session_measure`，主历史打开次数从两次降为一次。命令保留会话 ID、测量回执和通知列表。绑定快照的自动测量与显式复查均未打开主历史。

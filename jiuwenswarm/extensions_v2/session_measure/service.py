@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 from collections import OrderedDict, deque
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import logging
 from pathlib import Path
 from types import MappingProxyType
@@ -21,7 +21,7 @@ from jiuwenswarm.extensions_v2.event_types.session_measure import (
     SESSION_MEASURE_EVENT, SessionMeasureError, SessionMeasureInput, SessionMeasureResult,
 )
 from jiuwenswarm.server.runtime.session.query_views import read_session_query
-from jiuwenswarm.server.runtime.session.session_statistics import SESSION_USAGE_INFO_KEY
+from jiuwenswarm.server.runtime.session.session_statistics import SESSION_USAGE_INFO_KEY, read_session_usage
 
 logger = logging.getLogger(__name__)
 SessionKey = tuple[str | None, Path, str]
@@ -40,10 +40,29 @@ class _Measurement:
     owner: asyncio.Task | None = None
 
 
-async def read_measurement(context: SessionContext) -> dict:
-    """Read the host window without invoking plugin query policies."""
+@dataclass(slots=True)
+class _Reading:
+    window: dict
+    source: tuple | None
+
+
+async def read_measurement(context: SessionContext) -> _Reading:
+    """Identify and project the same host snapshot, including on a history fallback."""
+    if SESSION_USAGE_INFO_KEY not in context.metadata:
+        snapshot = await asyncio.to_thread(read_session_usage, context.session_id)
+        context = replace(context, metadata={**context.metadata, SESSION_USAGE_INFO_KEY: snapshot})
     usage = await read_session_query("session.usage", {}, context)
-    return usage["context"]
+    window = usage["context"]
+    snapshot = context.metadata[SESSION_USAGE_INFO_KEY]
+    raw = snapshot.get("context") if snapshot else None
+    if not raw:
+        return _Reading(window, None)
+    # Use the model observation, not the outer request ID shared by multiple calls.
+    source = (
+        raw.get("request_id"), raw.get("timestamp"), raw.get("sequence"), raw.get("phase"),
+        window.get("tokens"), window.get("window"),
+    )
+    return _Reading(window, source)
 
 
 def _effective_window(window: Mapping, update: ContextUsageUpdate | None, previous: Mapping) -> dict:
@@ -93,7 +112,7 @@ class SessionMeasurementService:
         self._bus = bus
         self._guard = invocation_guard
         self._has_subscribers = has_subscribers
-        self._previous: OrderedDict[SessionKey, dict] = OrderedDict()
+        self._previous: OrderedDict[SessionKey, _Reading] = OrderedDict()
         self._queues: dict[SessionKey, deque[_Measurement]] = {}
         self._tasks: set[asyncio.Task] = set()
 
@@ -134,11 +153,16 @@ class SessionMeasurementService:
         item.owner = asyncio.current_task()
         context, update = item.context, item.update
         reading = await read_measurement(context)
-        previous = self._previous.get(key, {})
-        window = _effective_window(reading, update, previous)
-        if all(value == previous.get(name) for name, value in window.items()):
+        previous = self._previous.get(key, _Reading({}, None))
+        if update is None and reading.source is not None and reading.source == previous.source:
+            # A repeat check must not replace the adapter's capacity with the raw limit.
             return {"changed": []}
-        self._previous[key] = window
+        window = _effective_window(reading.window, update, previous.window)
+        if all(value == previous.window.get(name) for name, value in window.items()):
+            if window:
+                previous.source = reading.source
+            return {"changed": []}
+        self._previous[key] = _Reading(window, reading.source)
         self._previous.move_to_end(key)
         if len(self._previous) > 256:
             self._previous.popitem(last=False)

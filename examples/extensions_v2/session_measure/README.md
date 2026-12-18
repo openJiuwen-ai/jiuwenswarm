@@ -8,7 +8,6 @@
 {
   "session_id": "A",
   "receipt": {"changed": ["context"]},
-  "usage": {"context": {"tokens": 120, "window": 1000, "percent": 12}, "rateLimits": []},
   "notifications": [
     {"context_tokens": 120, "context_window_tokens": 1000, "usage_percent": 12,
      "changed": ["context"]}
@@ -16,7 +15,9 @@
 }
 ```
 
-数值来自实际会话，上例仅说明格式。若原生通知已先到或再次检查没有变化，receipt.changed 为 []，不会新增通知。未知会话/无读数也可返回空 changed，不表示用量为0。示例命令的 `usage` 来自独立查询，`notifications` 才是收到的事件内容。
+数值来自实际会话，上例仅说明格式。命令只调用一次 `ops.session.measure()`，从 `notifications` 查看本插件收到的窗口读数。旧版命令中的 `usage` 字段已移除，避免重复读取历史。只需要查询当前用量时可直接调用 `ops.session.usage()`。
+
+若已自动测量同一份快照，命令返回 `{"changed":[]}`，保留 Adapter 确认的容量和占用比例，不重复通知。没有有效读数时也会返回空变化列表。通知列表中的旧记录只代表此前收到的读数。
 
 有插件或内置处理器订阅 `session.measure` 时，平台在收到有效用量快照后自动检查。没有订阅时跳过自动测量，插件仍可在 Handler 中显式调用 `await ops.session.measure()`。平台用同一份窗口数据比较和通知，即使没有 Token 明细，原生占用比例变化也会触发 `context`。自动测量直接使用已绑定的快照，不扫描主历史。显式检查缺少绑定快照时，沿用用量查询的历史读取逻辑。通知 Handler 可用 `await next_handler(event)` 继续派发。
 

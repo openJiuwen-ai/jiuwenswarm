@@ -36,20 +36,25 @@ async def _command(bus, sid="s1"):
     return json.loads(result.output.text)
 
 
-async def test_measure_only_reports_window_changes(probe, sessions):
+async def test_measure_only_reports_window_changes(probe, sessions, monkeypatch):
     first = {"role": "user", "request_id": "r1"}
     _save(sessions, "s1", [first])
     assert (await _command(probe))["receipt"] == {"changed": []}
     _save(sessions, "s1", [first, _window()])
     # A query alone must not consume the first measurement.
     await probe.trigger(Event("test.statistics", {}), SessionContext("s1"))
+    history = Mock(wraps=session_statistics.open_committed_main_history)
+    monkeypatch.setattr(session_statistics, "open_committed_main_history", history)
     result = await _command(probe)
+    history.assert_called_once_with("s1")
     assert result["receipt"] == {"changed": ["context"]}
     assert result["notifications"] == [{
         "context_tokens": 120, "context_window_tokens": 1000, "usage_percent": 12,
         "changed": ["context"],
     }]
+    history.reset_mock()
     assert (await _command(probe))["receipt"] == {"changed": []}
+    history.assert_called_once_with("s1")
 
     _save(sessions, "s1", [first, _window(tokens=200)])
     assert (await _command(probe))["receipt"] == {"changed": ["context"]}
@@ -64,11 +69,12 @@ async def test_native_measure_uses_bound_window_without_reading_history(host, pr
     await host.manager.uninstall("statistics.reader")
     history = Mock(wraps=session_statistics.open_committed_main_history)
     monkeypatch.setattr(session_statistics, "open_committed_main_history", history)
-    _save(sessions, "s1", [{"role": "user", "request_id": "r1"}, _window()])
+    # The adapter has a different effective capacity from the raw 1000-token snapshot.
+    _save(sessions, "s1", [{"role": "user", "request_id": "r1"}, _window(request="r2")])
     for request_id, tokens in (("r1", 320), ("r2", 640)):
         update = ContextUsageUpdate(
             "s1", request_id, input_tokens=tokens, output_tokens=40, total_tokens=tokens + 40,
-            cache_tokens=80, model="main", context_window_tokens=1000, usage_percent=12.04,
+            cache_tokens=80, model="main", context_window_tokens=2000, usage_percent=6.04,
         )
         await notify_context_usage(update, context_usage=_window(request=request_id))
         await asyncio.gather(*host.measurement._tasks)
@@ -80,9 +86,14 @@ async def test_native_measure_uses_bound_window_without_reading_history(host, pr
         "session_id": "s1", "request_id": "r1", "model": "main",
         "input_tokens": 320, "output_tokens": 40, "total_tokens": 360,
         "cache_tokens": 80, "cache_hit_rate": "25.0%",
-        "context_tokens": 120, "context_window_tokens": 1000, "usage_percent": 12.04,
+        "context_tokens": 120, "context_window_tokens": 2000, "usage_percent": 6.04,
         "changed": ["context"],
     }]
+    # A new snapshot can legitimately report the old raw capacity.
+    _save(sessions, "s1", [_window(request="r3")])
+    result = await _command(probe)
+    assert result["receipt"] == {"changed": ["context"]}
+    assert result["notifications"][-1]["context_window_tokens"] == 1000
 
 
 async def test_native_percentage_without_window_snapshot(host, probe, sessions):
