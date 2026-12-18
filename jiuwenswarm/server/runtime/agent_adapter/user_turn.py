@@ -216,10 +216,15 @@ class UserTurn:
             build_user_prompt_if_a2ui_event,
         )
 
+        # A2UI events carry no user text for ``auto`` to follow, so a concrete
+        # envelope language wins; otherwise keep the framework language.
+        envelope_language = self._envelope_response_language(self._prompt_channel())
         a2ui_prompt = build_user_prompt_if_a2ui_event(
             self.text,
             channel=self.channel,
-            language=self.language,
+            language=envelope_language
+            if envelope_language in {"zh", "en"}
+            else self.language,
         )
         if a2ui_prompt is not None:
             return a2ui_prompt
@@ -321,8 +326,13 @@ class UserTurn:
         self._add_prepared_context_carrier(envelope)
         return envelope
 
-    def _keeps_configured_response_language(self, prompt_channel: str) -> bool:
-        """Whether this turn keeps the configured preference instead of the envelope."""
+    def _uses_content_response_language(self, prompt_channel: str) -> bool:
+        """Whether this turn's envelope follows content when no explicit language is set.
+
+        Cron, heartbeat, ``__cron__`` and cross-session turns have no user
+        instruction for ``auto`` to follow, so the envelope uses the framework
+        language unless a model preference or an explicit ``zh`` / ``en`` applies.
+        """
         if prompt_channel in _SYSTEM_CHANNELS or prompt_channel in {
             "agent_session",
             "__cron__",
@@ -335,16 +345,21 @@ class UserTurn:
     def _envelope_response_language(self, prompt_channel: str) -> str:
         """Return envelope ``preferred_response_language``.
 
-        System (cron / heartbeat / ``__cron__``) and cross-session turns keep
-        the configured preference — they have no user utterance to follow.
-        User-authored turns use ``envelope_response_language``, defaulting to
-        ``auto``. ``auto`` does not treat the whole ``content`` as the reply
-        language anchor; the final reply follows this turn's instruction.
+        User turns use ``envelope_response_language``, then the model language
+        preference, then ``auto``. System and cross-session turns use a
+        concrete ``zh`` / ``en`` from that same value; otherwise they follow
+        the framework language of this turn.
         """
-        if self._keeps_configured_response_language(prompt_channel):
-            # 系统类回合没有用户原文，跟随配置偏好（而非回合检测值）。
-            return self.system_language or self.language
-        return self.envelope_response_language or "auto"
+        from jiuwenswarm.enterprise.config.preferred_language import (
+            current_model_response_language,
+        )
+
+        envelope = self.envelope_response_language or current_model_response_language()
+        if self._uses_content_response_language(prompt_channel):
+            if envelope in {"zh", "en"}:
+                return envelope
+            return self.language or "en"
+        return envelope or "auto"
 
     def with_language(self, language: str) -> "UserTurn":
         """Return a copy with the lead-in language replaced.
@@ -403,7 +418,7 @@ class UserTurn:
         if self._prompt_channel() == "agent_session":
             return []
         from jiuwenswarm.common.builtin_skills import with_builtin_catalog
-        from jiuwenswarm.common.utils import get_agent_skills_dir
+        from jiuwenswarm.common.paths import get_agent_skills_dir
 
         if self.skills:
             return with_builtin_catalog(list(self.skills), get_agent_skills_dir())

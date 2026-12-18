@@ -80,7 +80,7 @@ function todoItemToTeamTask(todo: TodoItem): TeamTask {
   return {
     task_id: todo.id,
     title: todo.content || todo.activeForm || todo.id,
-    content: todo.activeForm && todo.activeForm !== todo.content ? todo.activeForm : undefined,
+    content: todo.description?.trim() || undefined,
     status: statusMap[todo.status] ?? 'pending',
     assignee: todo.claimedBy,
     timestamp: Number.isFinite(ts) ? ts : undefined,

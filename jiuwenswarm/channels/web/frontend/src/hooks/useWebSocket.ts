@@ -4,6 +4,7 @@
  * 管理 WebSocket 连接和消息处理
  */
 
+import type { HeartbeatAutomationMetadata } from '../types/heartbeat';
 import { freezeTeamExecutionPresentation } from '../features/teamRuntimeInterruption';
 import { deleteSessionViewport } from '../features/chatTimeline/sessionViewportCache';
 import { parseModelSelection } from '../features/settings/modules/models/modelGroupAdapters';
@@ -102,7 +103,7 @@ import {
   swarmflowHumanQuestions,
 } from '../stores/pendingQuestionQueue';
 import { requestLogin } from '../stores/authStore';
-import { describeChatError, isFinishedTurnWorkerLifecycleError } from '../features/free-models/chatError';
+import { describeChatError, isFinishedTurnWorkerLifecycleError, modelErrorText } from '../features/free-models/chatError';
 import { webClient, requestGoalAction, sendGoalStreamCommand } from '../services/webClient';
 import { WebHttpClient } from '../services/webHttpClient';
 import { getWebTransport } from '../utils/env';
@@ -207,6 +208,7 @@ import { browserClientCapabilities } from '../features/webui/client/browserClien
 import { dedupeSessionMetadataRequest, metadataRequestKey } from '../services/sessionMetadataDedup';
 import { isTeamRosterToolName } from './teamRosterTools';
 import { useOptionalWebUIAppContext } from '../features/webui/react/WebUIProvider';
+import { isTeamSessionOptionEnabled } from '../features/teamDispatch/sessionControl';
 
 import {
   memberToolCallFields,
@@ -228,7 +230,10 @@ export function applyToolUpdatePayload(
   const runtime = memberStore.getRuntime(sessionId);
   if (runtime?.mode === 'team') {
     const memberUpdate = memberToolUpdateEvent(
-      runtime.teamMemberExecutionEvents, payload, update, eventTimestampMs(payload),
+      runtime.teamMemberExecutionStore ?? runtime.teamMemberExecutionEvents,
+      payload,
+      update,
+      eventTimestampMs(payload),
     );
     if (memberUpdate) {
       memberStore.addTeamMemberExecutionEvent(sessionId, memberUpdate);
@@ -2657,7 +2662,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           ...(inputMode ? { input_mode: inputMode } : {}),
           ...resolvePlanEntryPayload(sessionId, outgoingMode),
           ...(requestMetadata ? { metadata: requestMetadata } : {}),
-          ...(outgoingMode.startsWith('team') && getSessionWorkMode(sessionId) === 'code' && sessionRt?.independentGitIdentity !== undefined
+          // 会话控制未开放的选项不下发，后端沿用会话持久化值或团队配置。
+          ...(outgoingMode.startsWith('team') && getSessionWorkMode(sessionId) === 'code'
+            && isTeamSessionOptionEnabled('gitIdentity') && sessionRt?.independentGitIdentity !== undefined
             ? { execution_settings: { independent_git_identity: sessionRt.independentGitIdentity } }
             : {}),
           // swarmflow 开关只在用户表态过（swarmflowTouched）时下发：未表态时
@@ -2681,11 +2688,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             ? { team_bootstrap_mode: sessionRt.teamBootstrapMode }
             : {}),
           // 人类成员（HITT）开关：同样只在显式值存在时下发。
-          ...(sessionRt?.teamEnableHitt !== undefined
+          ...(isTeamSessionOptionEnabled('hitt') && sessionRt?.teamEnableHitt !== undefined
             ? { team_enable_hitt: sessionRt.teamEnableHitt }
             : {}),
           // Leader harness：同样只在显式值存在时下发；团队建好后后端以持久化值为准。
-          ...(sessionRt?.teamLeaderHarness !== undefined
+          ...(isTeamSessionOptionEnabled('leaderHarness') && sessionRt?.teamLeaderHarness !== undefined
             ? { team_leader_harness: sessionRt.teamLeaderHarness }
             : {}),
         }, {
@@ -3485,6 +3492,30 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     return true;
   }, [flushPendingStreamDelta, updateSession]);
 
+  const showHeartbeatStart = useCallback((
+    sessionId: string, automation: HeartbeatAutomationMetadata, prompt: string, restore = false,
+  ) => {
+    refreshHeartbeatListAtRunStart(
+      heartbeatStartRefreshedRunIdsRef.current, automation.run_id, sessionId,
+      () => window.dispatchEvent(new CustomEvent('heartbeat-list-refresh', { detail: { sessionId } })),
+    );
+    const chat = useChatStore.getState();
+    const id = heartbeatUserMessageId(automation.run_id);
+    const existing = chat.getRuntime(sessionId)?.messages.find(
+      m => m.id === id || (m.role === 'user' && m.automation?.run_id === automation.run_id),
+    );
+    if (existing) {
+      if (prompt && existing.content !== prompt && (!restore || !existing.content)) {
+        chat.updateMessage(sessionId, existing.id, { content: prompt });
+      }
+      return;
+    }
+    const startedAt = restore && automation.triggered_at > 0 ? automation.triggered_at * 1000 : Date.now();
+    chat.addMessage(sessionId, {
+      id, role: 'user', content: prompt, timestamp: new Date(startedAt).toISOString(), automation,
+    }, { restore });
+  }, []);
+
   const restoreForegroundFromSnapshot = useCallback((payload: Record<string, unknown>): void => {
     const sessionId = getPayloadSessionId(payload);
     console.info('[WebSocket] runtime.snapshot received', JSON.stringify({
@@ -3518,13 +3549,20 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           );
           if (owned) {
             processingRequestIdsRef.current.set(sessionId, owned.request_id as string);
+            if (owned.work_kind === 'heartbeat' && owned.state === 'running') {
+              const start = owned.heartbeat_start;
+              const automation = isRecord(start) ? extractAutomation(start) : null;
+              if (automation && automation.run_id === owned.request_id && typeof start.content === 'string') {
+                showHeartbeatStart(sessionId, automation, start.content, true);
+              }
+            }
           }
         }
       }
       return;
     }
     // Snapshots without a revision are legacy noise and own nothing.
-  }, [applyCommittedProcessingState, updateSession]);
+  }, [applyCommittedProcessingState, showHeartbeatStart, updateSession]);
 
   const clearThinkingForVisibleOutput = useCallback((sessionId: string) => {
     const currentMode = useSessionStore.getState().getRuntime(sessionId)?.mode;
@@ -3586,7 +3624,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       }
       const id = getOrCreateTeamMemberOutputEventId(payload, memberId);
       const existingContent =
-        useSessionStore.getState().getRuntime(sessionId)?.teamMemberExecutionEvents.find((event) => event.id === id)?.content || '';
+        useSessionStore.getState().getRuntime(sessionId)?.teamMemberExecutionStore?.byId[id]?.content || '';
       useSessionStore.getState().addTeamMemberExecutionEvent(sessionId, {
         id,
         member_id: memberId,
@@ -5044,7 +5082,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             const runtime = useSessionStore.getState().getRuntime(sessionId);
             // 仅当存在相同文件身份时合并（刷新 download token）；不同文件仍新建 execution
             const existingFileEvent = findOverlappingFileExecutionEvent(
-              runtime?.teamMemberExecutionEvents,
+              runtime?.teamMemberExecutionStore
+                ? runtime.teamMemberExecutionStore.eventsByMember[memberId]
+                : runtime?.teamMemberExecutionEvents,
               mappedFiles,
               (event) => event.member_id === memberId && event.kind === 'file'
             );
@@ -5237,9 +5277,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const toolResultPayload = isRecord(payload.tool_result) ? payload.tool_result : payload;
         // The member lifecycle must receive later pending/final frames even
         // when the general WebSocket deduplicator treats the call ID as repeated.
+        const currentRuntime = useSessionStore.getState().getRuntime(sessionId);
         const memberId = currentMode === 'team'
           ? resolveMemberToolOwner(
-              useSessionStore.getState().getRuntime(sessionId)?.teamMemberExecutionEvents ?? [],
+              currentRuntime?.teamMemberExecutionStore ?? currentRuntime?.teamMemberExecutionEvents ?? [],
               payload,
               toolResult.toolCallId,
             )
@@ -5480,10 +5521,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
         if (shouldDropDuplicatedEvent('execution.error', payload)) return;
-        const errorMsg =
+        const rawError =
           typeof payload.message === 'string' && payload.message.trim()
             ? payload.message
             : t('network.unknownError');
+        const errorMsg = modelErrorText(payload, rawError);
         useChatStore.getState().setThinking(sessionId, false);
         useChatStore.getState().closeReasoning(sessionId, {
           atMs: eventTimestampMs(payload),
@@ -5661,11 +5703,12 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const statusRuntimeEarly = useChatStore.getState().getRuntime(sessionId);
         // Goal 面板簿记仍需识别终帧（settleGoalStreamTerminal）；它不参与加载守卫。
         const isGoalStreamTerminal = payload.goal_stream_terminal === true && payload.is_processing === false;
+        const replayed = isReplayedFrame(payload);
         const completedLiveRound = payload.is_processing === false
           && payload.is_complete === true
-          && !isReplayedFrame(payload);
+          && !replayed;
         if (statusRuntimeEarly?.isLoadingHistory && payload.is_processing === false
-            && !completedLiveRound && !isReplayedFrame(payload)) {
+            && !completedLiveRound && !replayed) {
           logDecision('ignored_loading_history');
           return;
         }
@@ -5673,9 +5716,19 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           logDecision('ignored_stale_committed_revision');
           return;
         }
+        const isProactiveRecommendation = isProactiveRecommendationPayload(payload);
+        const hbAutomation = payload.is_processing === true ? extractAutomation(payload) : null;
+        if (hbAutomation && !statusRuntimeEarly?.isLoadingHistory && !isProactiveRecommendation) {
+          // A replay can supply the first prompt, but cannot open a new turn.
+          if (!replayed || (statusRuntimeEarly?.foregroundIsProcessing &&
+              processingRequestIdsRef.current.get(sessionId) === hbAutomation.run_id)) {
+            const prompt = typeof payload.content === 'string' ? payload.content : '';
+            showHeartbeatStart(sessionId, hbAutomation, prompt, replayed);
+          }
+        }
+
         if (!committedState) {
-          // Same-repo delivery: every authoritative frame carries a revision.
-          // Unversioned frames are legacy noise and never own session state.
+          // Only versioned frames can change session processing state.
           logDecision('ignored_unversioned_frame');
           return;
         }
@@ -5692,7 +5745,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         }
         // 主动推荐来源的 processing_status 不参与会话级状态机：它不该拉起/打断
         // 用户轮的 processing，更不该触发 setThinking/stopStreaming/taskQueue 自动排空。
-        if (isProactiveRecommendationPayload(payload)) {
+        if (isProactiveRecommendation) {
           logDecision('ignored_proactive_recommendation');
           return;
         }
@@ -5725,45 +5778,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           );
         }
 
-        // §8 步骤1：Heartbeat 自动触发开始时（processing_status=true 带 metadata.automation），
-        // 用 payload.content upsert 本轮 user 消息（id=heartbeat-user-<run_id>）。
-        // 不走全局 currentStreamId，避免覆盖上一条普通回答。
-        const hbAutomation = extractAutomation(payload);
-        if (hbAutomation && isProcessingNow && !statusRuntime?.isLoadingHistory) {
-          // bug003：触发瞬间后端 claim_run 已推进 next_run_at 并把 job 置 running，
-          // 这里立即派发一次心跳列表刷新（面板没打开时没有 listener，事件本身无副作用），
-          // 让卡片上的「下次触发时间/状态」在本轮执行期间就更新，而不是等本轮结束。
-          // 同一 run 可能收到重复的 processing=true 帧，按 run_id 去重只刷一次。
-          refreshHeartbeatListAtRunStart(
-            heartbeatStartRefreshedRunIdsRef.current,
-            hbAutomation.run_id,
-            sessionId,
-            (heartbeatSessionId) => {
-              window.dispatchEvent(
-                new CustomEvent('heartbeat-list-refresh', { detail: { sessionId: heartbeatSessionId } }),
-              );
-            },
-          );
-          const userMsgId = heartbeatUserMessageId(hbAutomation.run_id);
-          const prompt = typeof payload.content === 'string' ? payload.content : '';
-          const existing = useChatStore.getState().getRuntime(sessionId)?.messages.find((m) => m.id === userMsgId);
-          if (existing) {
-            // 同一 run 重复帧：只在内容非空且发生变化时更新，避免空 content 的重复/延迟帧
-            // 覆盖掉已经正确显示的提示词（§2.1：空 content 不能覆盖此前已经显示的非空提示词）。
-            if (prompt && existing.content !== prompt) {
-              useChatStore.getState().updateMessage(sessionId, userMsgId, { content: prompt });
-            }
-          } else {
-            useChatStore.getState().addMessage(sessionId, {
-              id: userMsgId,
-              role: 'user',
-              content: prompt,
-              timestamp: new Date().toISOString(),
-              automation: hbAutomation,
-            });
-          }
-        }
-
         // 后端确认 processing=true 时清除本地发送标记——新任务已由后端接管
         if (isProcessingNow) {
           localSendPendingRef.current.delete(sessionId);
@@ -5780,8 +5794,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           flushPendingStreamDelta(sessionId);
         }
         const processingRequestId = getPayloadRequestId(payload);
-        const marker = payload.runtime_event;
-        const replayed = isRecord(marker) && marker.replayed === true;
         logDecision('applied');
         if (isProcessingNow && typeof payload.execution_id === 'string' && payload.execution_id) {
           useChatStore.getState().setActiveExecutionId(sessionId, payload.execution_id);
@@ -6406,6 +6418,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           }
           if (shouldClearPermissionQuestionsForLifecycleEvent('cancel', resultPayload.success)) {
             useChatStore.getState().clearPermissionQuestions(sessionId);
+          }
+          if (resultPayload.cancellation_pending === true) {
+            // 取消已受理但执行仍在退出（#12412 权威状态投影）：不能置闲，
+            // 等真实终态（processing_status(false)/chat.final/chat.error）收敛。
+            return;
           }
           useChatStore.getState().setPaused(sessionId, false);
           useChatStore.getState().setProcessing(sessionId, false);
@@ -7172,6 +7189,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     resolveEventSessionId,
     restoreForegroundProcessing,
     restoreForegroundFromSnapshot,
+    showHeartbeatStart,
     backfillOptimisticBubbleTimestamp,
     shouldDropDuplicatedEvent,
     t,

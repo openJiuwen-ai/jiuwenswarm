@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Select, type SelectProps } from 'antd';
-import type { WebUIAdapterProps } from '../../types.ts';
+import { fieldAttributes, type WebUIAdapterProps } from '../../types.ts';
 import { useTranslation } from 'react-i18next';
 import type { LocalizedText } from '../../../catalog/components/localizedText.ts';
 import { createSelectValueFilter } from '../../../catalog/components/select.ts';
@@ -9,7 +9,7 @@ import { resolveLocalizedText, useLocalizedText } from '../../useLocalizedText.t
 type Selection = string | number | (string | number)[] | null;
 const DEFAULT_SELECT_WIDTH = 180;
 
-export function WebUISelect({ node, context, emit, appearance }: WebUIAdapterProps) {
+export function WebUISelect({ node, context, emit, appearance, fieldControl }: WebUIAdapterProps) {
   const { i18n } = useTranslation();
   const p = node.props as Pick<SelectProps<Selection>, 'value' | 'defaultValue' | 'mode' | 'disabled'
     | 'placeholder' | 'allowClear' | 'size' | 'maxCount' | 'variant' | 'status' | 'maxTagCount'>
@@ -35,10 +35,12 @@ export function WebUISelect({ node, context, emit, appearance }: WebUIAdapterPro
       return fallback;
     });
   }, [p]);
-  const disabled = p.disabled || !context.connected;
+  const disabled = context.connected ? p.disabled : true;
   return <Select<Selection>
     className={appearance?.className} style={{ width: DEFAULT_SELECT_WIDTH, maxWidth: '100%', ...appearance?.style }}
-    data-testid="webui-select" aria-label={ariaLabel} options={options} value={value} mode={p.mode}
+    {...fieldAttributes(fieldControl)}
+    data-testid="webui-select" aria-label={ariaLabel} options={options}
+    value={fieldControl?.onChange ? (fieldControl.value as Selection) : value} mode={p.mode}
     disabled={disabled} placeholder={p.placeholder} allowClear={p.allowClear} size={p.size} maxCount={p.maxCount}
     variant={p.variant} status={p.status} maxTagCount={p.maxTagCount}
     showSearch={p.showSearch ? { optionFilterProp: 'label', onSearch: (searchValue) => {
@@ -47,7 +49,8 @@ export function WebUISelect({ node, context, emit, appearance }: WebUIAdapterPro
     onChange={(next) => {
       if (disabled) return;
       const normalized = next ?? (p.mode ? [] : null);
-      setValue(normalized);
+      if (fieldControl?.onChange) fieldControl.onChange(normalized);
+      else setValue(normalized);
       if (node.events['ui.change']) void emit('ui.change', { value: normalized });
     }}
     onSelect={(next) => { if (!disabled && node.events['ui.select']) void emit('ui.select', { value: next }); }}

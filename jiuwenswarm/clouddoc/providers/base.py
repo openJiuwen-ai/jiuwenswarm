@@ -16,8 +16,9 @@ Coordinate system:
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Iterable, Literal
+from typing import Literal
 
 from jiuwenswarm.clouddoc.wording import normalize
 
@@ -336,7 +337,7 @@ class DocComment:
     quoted_text: str
     resolved: bool
     mentioned_addresses: tuple[str, ...] = ()
-    replies: tuple["DocReply", ...] = ()
+    replies: tuple[DocReply, ...] = ()
     # Who the comment is assigned to, if anyone -- Google carries the field, Feishu
     # has none. It is **displayed, never read for authority**: a mention is the one
     # summons on both platforms (see ``summons``), and the field is kept on the
@@ -392,6 +393,11 @@ async def list_accessible(provider, known=()) -> list:
     if takes:
         return await fn(known=list(known))
     return await fn()
+
+
+# The prefix that makes a top-level comment the document's conventions rather than a
+# request. Here, below both the watcher and the toolkit, so they skip the same comments.
+DEFAULT_CONVENTIONS_MARKER = "co-scribe 约定"
 
 
 def summons(c: DocComment, sa_address: str) -> bool:
@@ -650,7 +656,7 @@ class DocProvider(ABC):
         ``EditResult(status="conflict")``.
         """
 
-    async def add_page(self, doc_ref: DocRef, title: str = "") -> "str | PageAdded":
+    async def add_page(self, doc_ref: DocRef, title: str = "") -> str | PageAdded:
         """Add a worksheet to a spreadsheet, or a slide to a deck; answer its address.
 
         A provider that records the write answers ``PageAdded`` so the receipt id
@@ -845,7 +851,7 @@ class DocProvider(ABC):
         refreshing dislodges it. A provider that cannot be wrong about formats does
         nothing here.
         """
-        return None
+        return
 
     @property
     def discovery_available(self) -> bool:

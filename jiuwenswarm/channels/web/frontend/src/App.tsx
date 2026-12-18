@@ -273,7 +273,7 @@ import {
 } from './features/a2ui/actionBridge';
 import { setMcpAppMessageHandler } from './features/mcpApps/mcpAppContext';
 import { executeDesktopSave } from './utils/desktopSave';
-import { restoreSessionEquipment } from './utils/enabledExtensions';
+import { restoreSessionEquipment, shouldApplyEquipmentSnapshot } from './utils/enabledExtensions';
 import { generateUuidV4 } from './utils/uuid';
 import { ApplicationPluginOutlet } from './applicationPlugins/ApplicationPluginOutlet';
 import { enabledApplicationPlugins } from './applicationPlugins/manifest';
@@ -337,6 +337,7 @@ import {
   resolveNewSessionLeaderHarness,
   setTeamLeaderHarnessConfig,
 } from './features/teamDispatch/leaderHarness';
+import { setTeamSessionControlConfig } from './features/teamDispatch/sessionControl';
 
 const LazyTrajectoryAnalysisPage = lazy(async () => {
   const module = await import('./features/trajectory/TrajectoryAnalysisPage');
@@ -962,6 +963,7 @@ function AppContent({
     historyRefreshQueueRef.current.request(targetSessionId);
     setHistoryRecoveryRevision((revision) => revision + 1);
   }), []);
+  const sessionSelectionRef = useRef(0);
   const sessionRestoreQueueRef = useRef<Promise<void>>(Promise.resolve());
   const sessionMetadataRequestsRef = useRef(new Map<string, Promise<Session | null>>());
   // 断线重连后的首次元数据快照允许纠正运行态：断线期间终态事件可能已经丢失。
@@ -2397,6 +2399,9 @@ function AppContent({
     const ownerStateRevision = organizationOwnerStateRevision(targetSessionId);
     const initialRuntime = useChatStore.getState().getRuntime(targetSessionId);
     const snapshotTurnRevision = initialRuntime?.turnRevision ?? 0;
+    // A metadata read can be served before the turn's equipment persist; keep
+    // the turn state at request time so a late response stays recognizable.
+    const snapshotTurnInFlight = initialRuntime?.isProcessing === true;
     const queueSnapshot = useChatStore.getState().beginQueuedSessionMessageSnapshot(targetSessionId);
     let requestEpoch = browserClientCapabilities.getEpoch();
     try {
@@ -2484,7 +2489,21 @@ function AppContent({
         stale_pause: stalePause,
       }));
       if (session.session_equipment && typeof session.session_equipment === 'object') {
-        restoreSessionEquipment(targetSessionId, session.session_equipment);
+        // This read can precede the equipment persist of a turn that just
+        // started (the first message of a conversation created from the
+        // connector market); see shouldApplyEquipmentSnapshot.
+        const localExtensionsHydrated =
+          useSessionStore.getState().getRuntime(targetSessionId)?.extensionsHydrated === true;
+        const turnInFlight = session.is_processing === true
+          || useChatStore.getState().getRuntime(targetSessionId)?.isProcessing === true;
+        if (shouldApplyEquipmentSnapshot({
+          turnInFlight,
+          turnInFlightAtRequest: snapshotTurnInFlight,
+          turnStartedSinceRequest: !snapshotMatchesCurrentTurn,
+          extensionsHydrated: localExtensionsHydrated,
+        })) {
+          restoreSessionEquipment(targetSessionId, session.session_equipment);
+        }
       }
       if (sessionIdRef.current === targetSessionId) {
         setMissingSessionId((current) => (current === targetSessionId ? null : current));
@@ -2745,7 +2764,9 @@ function AppContent({
       const config = await request<Record<string, unknown>>('config.get');
       if (contextEpoch !== browserClientCapabilities.getEpoch() || revision !== configRequestRevisionRef.current) return false;
       applyMemorySnapshot(config.memory_portal_enabled, memoryRevision);
-      setA2UIFeatureEnabled(normalizeA2UIEnabled(config.a2ui_enabled));
+      // 企业版设置页没有 A2UI 开关，config.get 又只在进页时拉一次。展示侧恒开，
+      // 避免管理面已开但页面仍按旧的 false 把 <a2ui-json> 当纯文本。个人版仍跟配置。
+      setA2UIFeatureEnabled(isEnterprise() ? true : normalizeA2UIEnabled(config.a2ui_enabled));
       setRSIFeatureEnabled(normalizeRSIEnabled(config.rsi_enabled));
       setREAFeatureEnabled(normalizeREAEnabled(config.rea_enabled));
       setTrajectoryDiagnosisEnabled(
@@ -2756,6 +2777,7 @@ function AppContent({
       useAcpSessionStore.getState().setEnabled(config.acp_session_sidebar_enabled);
       setTeamScheduledDispatchEnabled(config.team_scheduled_dispatch_enabled);
       setTeamLeaderHarnessConfig(config);
+      setTeamSessionControlConfig(config);
       // 企业门禁权威首屏信号：欢迎页（NEW_CONVERSATION_ID）没有 metadata 快照可读，
       // 欢迎页的 swarmflow 开关可见性靠 config.get 的 swarmflow_allowed 收口——
       // 企业 fail-closed（未下发策略/解析失败）时隐藏。键缺失（个人版 payload 不产
@@ -5169,24 +5191,27 @@ function AppContent({
       targetMode?: string,
       targetSession?: Session,
       seedUserMessage?: string,
-      options?: { canActivate?: () => boolean; cronDeliveryChannel?: string },
+      options?: { canActivate?: () => boolean; cronDeliveryChannel?: string; coalesce?: boolean },
     ): Promise<void> => {
-      // WebSocket requests are processed concurrently by AgentServer. Queue
-      // navigation here so rapid A -> B -> C clicks cannot race and let an
-      // older response overwrite the latest selected session.
+      // Skip superseded clicks only before starting a switch. In-flight switches
+      // must finish so the next request sees the correct previous session.
+      const selection = options?.coalesce ? ++sessionSelectionRef.current : undefined;
       const queuedRestore = sessionRestoreQueueRef.current
         .catch(() => undefined)
-        .then(() => performSessionRestore(
-          targetSessionId,
-          targetMode,
-          targetSession,
-          seedUserMessage,
-          options,
-        ));
+        .then(() => {
+          if (selection !== undefined && selection !== sessionSelectionRef.current) return;
+          return performSessionRestore(targetSessionId, targetMode, targetSession, seedUserMessage, options);
+        });
       sessionRestoreQueueRef.current = queuedRestore.catch(() => undefined);
       return queuedRestore;
     },
     [performSessionRestore],
+  );
+
+  const handleSessionSelection = useCallback(
+    (id: string, targetMode?: string, session?: Session) =>
+      handleRestoreSession(id, targetMode, session, undefined, { coalesce: true }),
+    [handleRestoreSession],
   );
 
   const preparePresentationConversation = useCallback(async (conversation: PresentationConversation | null) => {
@@ -5347,14 +5372,14 @@ function AppContent({
       if (isToolPanelAutoHideViewport) {
         setToolPanelHidden(true);
       }
-      void handleRestoreSession(target.session_id, target.mode, target);
+      void handleSessionSelection(target.session_id, target.mode, target);
     },
     [
       confirmLeaveSettings,
       closeSidebarPeek,
       navigate,
       enterNewConversation,
-      handleRestoreSession,
+      handleSessionSelection,
       isToolPanelAutoHideViewport,
       mode,
       setToolPanelHidden,
@@ -5848,7 +5873,11 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
   });
   const promptSuggestionBox = usePromptSuggestionBox(promptSuggestionSessionId, hasSuggestionConversation, activeNav === 'chat');
   useEffect(() => {
-    promptSuggestionBox.setEnabled(normalizeConfigBoolean(serverConfig?.prompt_suggestion_enabled));
+    // 企业版不跟 config.get 的 prompt_suggestion_enabled。芯片是否出现仍由
+    // prompt_suggestion.get 的后端开关决定，关着时静默收起。
+    promptSuggestionBox.setEnabled(
+      isEnterprise() || normalizeConfigBoolean(serverConfig?.prompt_suggestion_enabled),
+    );
   }, [promptSuggestionBox.setEnabled, serverConfig?.prompt_suggestion_enabled]);
   const renderJiuwenMateExistingPage = (nav: JiuwenMateExistingPage, settingsNavigation?: SettingsNavigationTarget) => {
     if (nav === 'memory') {
@@ -6199,9 +6228,10 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                     chat={(
                       <ChatPanel
                         promptSuggestionBox={promptSuggestionBox}
-                        topicRecommendationEnabled={normalizeConfigBoolean(
-                          serverConfig?.topic_recommendation_enabled,
-                        )}
+                        topicRecommendationEnabled={
+                          isEnterprise()
+                            || normalizeConfigBoolean(serverConfig?.topic_recommendation_enabled)
+                        }
                         onOpenGeneralSettings={() => requestSettingsModule('general')}
                         onSendMessage={handleSendMessage}
                         onEnsureSession={ensureApplicationPluginSession}
@@ -6434,7 +6464,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                 isConnected={isConnected}
                 isProcessing={isProcessing}
                 mode={mode}
-                onRestoreSession={handleRestoreSession}
+                onRestoreSession={handleSessionSelection}
             />
           </div>
         )}
@@ -6474,7 +6504,9 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
             <SettingsPage
               definition={settingsPageDefinition}
               appVersion={typeof serverConfig?.app_version === 'string' ? serverConfig.app_version : undefined}
-              onRecommendationEnabledChange={promptSuggestionBox.setEnabled}
+              onRecommendationEnabledChange={(enabled) => {
+                promptSuggestionBox.setEnabled(isEnterprise() || enabled);
+              }}
               isConnected={isConnected}
               connectionState={connectionState}
               request={settingsRequest}

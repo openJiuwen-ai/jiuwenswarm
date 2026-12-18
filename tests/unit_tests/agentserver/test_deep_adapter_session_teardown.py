@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from openjiuwen.core.single_agent.interrupt.response import InterruptRequest
@@ -605,3 +606,54 @@ def test_subagent_control_attr_name_contract() -> None:
     from openjiuwen.harness.tools.subagent._control_registry import _CONTROL_ATTR
 
     assert _CONTROL_ATTR == "_subagent_controls"
+
+
+@pytest.mark.asyncio
+async def test_schedule_idle_session_eviction_coalesces_requests() -> None:
+    """请求路径调度回收：同一父 Adapter 只允许一个后台扫任务在飞。"""
+    evict = AsyncMock()
+    parent = _make_adapter(
+        _is_session_scoped_adapter=False,
+        _session_adapters={},
+        _session_adapter_locks={},
+        _session_adapter_last_used={},
+        _session_adapter_versions={},
+        _session_adapter_reload_failures={},
+        _idle_eviction_task=None,
+        _evict_idle_session_adapters=evict,
+    )
+
+    parent._schedule_idle_session_eviction()
+    first_task = parent._idle_eviction_task
+    assert first_task is not None
+    parent._schedule_idle_session_eviction()
+    assert parent._idle_eviction_task is first_task
+
+    await asyncio.wait_for(first_task, timeout=2)
+    evict.assert_awaited_once()
+
+    # A finished sweep allows scheduling a fresh one.
+    parent._schedule_idle_session_eviction()
+    second_task = parent._idle_eviction_task
+    assert second_task is not None and second_task is not first_task
+    await asyncio.wait_for(second_task, timeout=2)
+    assert evict.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_idle_session_eviction_propagates_cancellation() -> None:
+    parent = _make_adapter(
+        _evict_idle_session_adapters=AsyncMock(side_effect=asyncio.CancelledError),
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await parent._run_idle_session_eviction()
+
+
+@pytest.mark.asyncio
+async def test_schedule_idle_session_eviction_ignores_session_scoped_adapter() -> None:
+    """session-scoped 子 Adapter 没有 idle 回收语义，也不得创建后台任务。"""
+    parent = _make_adapter(_is_session_scoped_adapter=True, _idle_eviction_task=None)
+
+    parent._schedule_idle_session_eviction()
+
+    assert parent._idle_eviction_task is None

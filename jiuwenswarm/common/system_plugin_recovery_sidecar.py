@@ -57,8 +57,7 @@ body {
   margin: 0;
   color: var(--text);
   background: transparent;
-  font: 400 14px/1.55 "Microsoft YaHei", "PingFang SC", "Segoe UI", sans-serif;
-  letter-spacing: -0.02em;
+  font: 400 14px/1.55 system-ui, "Microsoft YaHei", "PingFang SC", "Segoe UI", sans-serif;
 }
 main {
   width: min(920px, calc(100vw - 32px));
@@ -673,6 +672,8 @@ def main() -> None:
     recovery.publish_endpoint(f"http://127.0.0.1:{port}{_PATH}?token={token}", session_id)
     try:
         server.serve_forever(poll_interval=0.5)
+    except KeyboardInterrupt:
+        pass
     finally:
         server.server_close()
 

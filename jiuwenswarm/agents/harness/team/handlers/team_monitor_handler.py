@@ -266,6 +266,7 @@ class TeamMonitorHandler(BaseMonitorHandler):
     def _handle_member_execution_changed(base: dict[str, Any], event: MonitorEvent) -> dict[str, Any]:
         base.update({
             "member_id": event.member_name,
+            "timestamp": event.timestamp,
             "old_status": event.old_status,
             "new_status": event.new_status,
         })

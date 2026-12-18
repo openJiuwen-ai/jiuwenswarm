@@ -8,6 +8,7 @@ Supports ``--dotenv <path>`` for multi-instance isolation.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import base64
 import codecs
 import errno
@@ -27,7 +28,7 @@ import ssl
 import sys
 import threading
 import time
-from contextlib import closing
+from contextlib import closing, redirect_stdout
 from dataclasses import asdict
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -53,7 +54,6 @@ _resolve_agent_http_base = resolve_agent_http_base
 _resolve_agent_upload_base = resolve_agent_upload_base
 
 from jiuwenswarm.channels.web.pane_logins import PaneLogins, PaneSuite  # noqa: E402
-from jiuwenswarm.common.path_boundaries import is_allowed_project_dir, path_contains
 from jiuwenswarm.common.projectless_workspace import get_projectless_tasks_dir
 
 if TYPE_CHECKING:
@@ -97,26 +97,50 @@ def _get_share_image_export_manager() -> ShareImageExportManager:
     return get_share_image_export_manager()
 
 
+def _canonicalized(path: Path) -> Path:
+    """Resolve ``path``, degrading to lexical normalization on failure.
+
+    ``Path.resolve(strict=False)`` needs no existing target but can still
+    raise ``OSError`` (unreachable network/mapped drives, broken junctions on
+    Windows) or ``RuntimeError`` (symlink loops). Startup must survive those:
+    fall back to ``os.path.abspath`` — it still collapses ``..`` segments (one
+    trigger of the allowlist asymmetry) — and log a warning; the remaining
+    non-canonical forms (symlinks, drive-letter case) merely restore the old
+    fail-closed behavior instead of breaking channel initialization.
+    """
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError) as exc:
+        logging.getLogger(__name__).warning(
+            "Workspace path %s could not be resolved (%s); "
+            "falling back to lexical normalization",
+            path,
+            exc,
+        )
+        return Path(os.path.abspath(path))
+
+
 def _get_user_workspace_dir() -> Path:
-    """Resolve the Web process workspace without importing the agent runtime."""
+    """Resolve the Web process workspace without importing the agent runtime.
+
+    The returned path should be canonical (symlink/junction segments, ``..``
+    segments and Windows drive-letter case are normalized): the file-api
+    allowlist derives its roots (``auto-harness``, ``.organizations``) from
+    this directory and compares them against ``Path.resolve()`` targets, so a
+    non-canonical root would fail the lexical containment check and turn
+    otherwise-readable workspace files into fail-closed 403s. Canonicalization
+    never raises: see ``_canonicalized`` for the failure fallback.
+    """
     configured = os.getenv("JIUWENSWARM_DATA_DIR", "").strip()
     if configured:
-        return Path(configured)
+        return _canonicalized(Path(configured))
     user_home = os.getenv("JIUWENSWARM_HOME", "").strip()
-    return (Path(user_home) if user_home else Path.home()) / ".jiuwenswarm"
+    return _canonicalized((Path(user_home) if user_home else Path.home()) / ".jiuwenswarm")
 
 
 def _profile_data_root() -> Path:
-    """获取统一用户数据目录。
-
-    ``JIUWENSWARM_DATA_LAYOUT=legacy`` 旧布局开关，设置后业务路径回到老平铺布局。
-    """
-    from jiuwenswarm.common.paths import _legacy_data_layout_enabled
-
-    project_root = _get_user_workspace_dir()
-    if _legacy_data_layout_enabled():
-        return project_root
-    return project_root / "profile"
+    """获取统一用户数据目录。"""
+    return _get_user_workspace_dir() / "profile"
 
 
 #: Startup gate hint: splash candidates and appearance providers (Gateway S_09 section 4);
@@ -552,6 +576,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
     """Static file handler with SPA fallback to index.html."""
 
     _TOP_LEVEL_DOCUMENT_CSP = "frame-ancestors 'none'"
+    builtin_conflicts: tuple[dict[str, str], ...] = ()
     _EMBEDDABLE_DOCUMENT_CSP = "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads"
     _RECOVERY_DOCUMENT_CSP = (
         "sandbox allow-scripts allow-same-origin allow-modals; default-src 'none'; "
@@ -1881,14 +1906,17 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                     resolved = Path(raw).expanduser().resolve()
                 except (OSError, RuntimeError):
                     continue
-                if resolved.is_absolute() and is_allowed_project_dir(resolved):
+                if resolved.is_absolute():
                     dirs.append(resolved)
         cls._registered_project_dir_cache = (mtime, dirs)
         return dirs
 
     @staticmethod
     def _is_path_under(root: Path, target: Path) -> bool:
-        return path_contains(root, target)
+        try:
+            return os.path.commonpath([str(root), str(target)]) == str(root)
+        except ValueError:
+            return False
 
     @classmethod
     def _is_path_under_allowed_root(cls, target: Path) -> bool:
@@ -1917,17 +1945,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         if "\x00" in rel_path:
             raise _BadRequestError("invalid_path")
         try:
-            project_root = Path(self.project_root).expanduser().resolve()
-            candidate = Path(rel_path).expanduser()
-            if candidate.is_absolute():
-                # Resolve first, then apply the same allowlist used by every file
-                # endpoint. Session uploads, team artifacts and organization
-                # summaries are legitimate absolute paths outside project roots.
-                return candidate.resolve()
-            target = (project_root / candidate).resolve()
-            if not self._is_path_under(project_root, target):
-                raise _BadRequestError("forbidden_path")
-            return target
+            return (self.project_root / rel_path).resolve()
         except (OSError, ValueError) as exc:
             raise _BadRequestError("invalid_path") from exc
 
@@ -2936,9 +2954,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                 from jiuwenswarm.agents.harness.common.tools.web_file_download import (
                     validate_file_download_token,
                 )
-                from jiuwenswarm.common.utils import (
-                    get_user_workspace_dir as _get_user_workspace_dir,
-                )
+                from jiuwenswarm.common.paths import get_user_workspace_dir as _get_user_workspace_dir
 
                 payload = validate_file_download_token(token)
                 target_rel_path = str((payload or {}).get("path") or "").strip()
@@ -3126,6 +3142,9 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/file-api/assets/upload-temp":
             self._handle_assets_upload_temp()
             return
+        if parsed.path == "/file-api/assets/upload-discard":
+            self._handle_assets_upload_discard()
+            return
         if parsed.path == "/file-api/skills/upload-discard":
             self._handle_skills_upload_discard()
             return
@@ -3292,6 +3311,27 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             content_type=self.headers.get("Content-Type", ""),
             body=self._read_request_body(),
         )
+        self._write_json(status, payload)
+
+    def _handle_assets_upload_discard(self) -> None:
+        from jiuwenswarm.server.runtime.assets.upload_http import (
+            MAX_ASSETS_DISCARD_BYTES,
+            AssetErrorCode,
+            asset_http_error_body,
+            handle_assets_upload_discard_http,
+        )
+
+        length = self._parse_content_length()
+        if length > MAX_ASSETS_DISCARD_BYTES:
+            # 先消费请求体再应答：未读完就回包会复位连接，浏览器收不到 413 JSON
+            # （与 _handle_skills_upload_discard 同一处理）。
+            self._discard_request_body(length)
+            self._write_json(
+                413,
+                asset_http_error_body(AssetErrorCode.LIMIT_EXCEEDED, "请求体超过限制"),
+            )
+            return
+        status, payload = handle_assets_upload_discard_http(body=self._read_request_body())
         self._write_json(status, payload)
 
     def _handle_skills_upload_discard(self) -> None:
@@ -3828,6 +3868,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         document = _inject_user_web_runtime_config(file_path.read_text(encoding="utf-8"))
         body = inject_webui_startup(
             document, _get_user_workspace_dir(), locale, deployment_path=webui_deployment_path(),
+            builtin_conflicts=self.builtin_conflicts,
         ).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -3846,7 +3887,9 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
 
         try:
             root = _get_user_workspace_dir()
-            if self.command == "GET" and self.headers.get("Prefer") == "wait=15":
+            if self.builtin_conflicts:
+                startup = {"schemaVersion": 1, "indexUrl": None, "builtin_conflicts": self.builtin_conflicts}
+            elif self.command == "GET" and self.headers.get("Prefer") == "wait=15":
                 startup = wait_for_webui_startup(root, timeout=15)
             else:
                 startup = read_webui_startup(root)
@@ -3992,6 +4035,20 @@ def _serve_for_vite(server: ThreadingHTTPServer) -> None:
             thread.join()
 
 
+async def _prepare_webui_packages() -> tuple[dict[str, str], ...]:
+    """Publish WebUI resources independently of both backend registries."""
+    from jiuwenswarm.extensions_v2.installation import prepare_packages
+    from jiuwenswarm.extensions_v2.webui_loading import publish_webui_packages
+
+    data = await prepare_packages()
+    issues = [{"zh": item["zh"], "en": item["en"]} for item in data.get("builtin_conflicts", ())]
+    try:
+        await publish_webui_packages(data)
+    except Exception:
+        logging.exception("Could not publish the WebUI package selection")
+    return tuple(issues)
+
+
 def main() -> None:
     from jiuwenswarm.dotenv_early import get_parsed_dotenv
 
@@ -4061,6 +4118,10 @@ def main() -> None:
 
     class _ConfiguredHandler(_SpaStaticHandler):
         pass
+
+    # Vite reads the bound port from stdout. Keep startup diagnostics on stderr.
+    with redirect_stdout(sys.stderr if args.vite else sys.stdout):
+        _ConfiguredHandler.builtin_conflicts = asyncio.run(_prepare_webui_packages())
 
     desktop_token = (
         args.desktop_token

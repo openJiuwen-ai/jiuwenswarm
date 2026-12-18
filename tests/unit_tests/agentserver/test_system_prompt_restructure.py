@@ -1247,7 +1247,7 @@ def test_runtime_prompt_leaves_extension_package_query_to_the_builtin_skill(lang
 
 @pytest.mark.asyncio
 async def test_runtime_dynamic_sections_go_to_prompt_attachment_when_manager_available(tmp_path, monkeypatch):
-    monkeypatch.setattr(_utils_mod, "get_config_dir", lambda: tmp_path)
+    monkeypatch.setattr(swarm_paths, "get_config_dir", lambda: tmp_path)
     builder = SystemPromptBuilder(language="en")
     agent = _FakeAgent(builder)
     runtime_rail = RuntimePromptRail(language="en", channel="web")
@@ -1316,7 +1316,7 @@ async def test_runtime_setting_attachment_carries_current_external_user_timestam
     from jiuwenswarm.server.runtime.a2ui import integration as a2ui_integration
     from jiuwenswarm.server.runtime.agent_adapter.user_turn import UserTurn
 
-    monkeypatch.setattr(_utils_mod, "get_config_dir", lambda: tmp_path)
+    monkeypatch.setattr(swarm_paths, "get_config_dir", lambda: tmp_path)
     monkeypatch.setattr(
         a2ui_integration,
         "_get_runtime_a2ui_config",
@@ -1594,6 +1594,45 @@ async def test_a4p_guidance_is_cleared_without_interactive_authorizer(monkeypatc
         assert "A4P Intent Authorization" in restored
 
 
+@pytest.mark.asyncio
+async def test_a4p_web_update_refreshes_existing_code_adapter(tmp_path, monkeypatch):
+    from jiuwenswarm.agents.harness.common.a4p import rpc, runtime
+    from jiuwenswarm.common import config
+    from jiuwenswarm.common.schema.agent import AgentRequest, ReqMethod
+    from jiuwenswarm.server.runtime.agent_adapter.interface_code import JiuwenSwarmCodeAdapter
+
+    path = tmp_path / "config.yaml"
+    path.write_text("a4p: {enabled: false}\n", encoding="utf-8")
+    monkeypatch.setattr(config, "CONFIG_YAML_PATH", path)
+    monkeypatch.setattr(config, "get_config_file", lambda: path)
+    monkeypatch.setattr(rpc, "is_enterprise", lambda: False)
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: False)
+    monkeypatch.setattr(runtime, "_runtime", None)
+    adapter = object.__new__(JiuwenSwarmCodeAdapter)
+    adapter._config_base_cache = config.get_config()
+
+    for enabled in (True, False):
+        response = await rpc.dispatch_a4p_request(
+            AgentRequest(
+                request_id="settings",
+                channel_id="web",
+                req_method=ReqMethod.A4P_CONFIG_UPDATE,
+                params={"enabled": enabled},
+            )
+        )
+        assert response.ok, response.payload
+        assert response.payload == {"enabled": enabled}
+        assert adapter._a4p_runtime_config()["a4p"]["enabled"] is enabled
+
+
+def test_a4p_runtime_config_keeps_enterprise_switch(monkeypatch):
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: True)
+    monkeypatch.setattr(interface_module, "get_config", lambda: {"a4p": {"enabled": False}})
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter._config_base_cache = {"a4p": {"enabled": True}}
+    assert adapter._a4p_runtime_config()["a4p"]["enabled"] is True
+
+
 @pytest.mark.parametrize("channel,permissions", [
     ("tui", {}),
     ("web", "cron"),
@@ -1632,11 +1671,21 @@ def test_deep_adapter_exposes_a4p_tool_only_for_interactive_web(monkeypatch, cha
         )
     )
     try:
-        adapter._sync_a4p_tools_for_runtime(
-            {"a4p": {"enabled": True}},
-            "web",
-            "session-1",
-        )
+        from jiuwenswarm.agents.harness.common.a4p.runtime import is_a4p_preauthorization_active
+
+        monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: False)
+        adapter._config_base_cache = {"a4p": {"enabled": True}, "permissions": {"enabled": True}}
+        live = {"permissions": {"enabled": False}}
+        monkeypatch.setattr(interface_module, "get_config", lambda: live)
+        for enabled in (True, False, True):
+            live["a4p"] = {"enabled": enabled}
+            config = adapter._a4p_runtime_config()
+            adapter._sync_a4p_tools_for_runtime(config, "web", "session-1")
+            assert is_a4p_preauthorization_active(config) is enabled
+            assert is_a4p_preauthorization_active(session_id="session-1") is enabled
+            assert adapter._a4p_tools_registered is enabled
+            assert bool(adapter._tool_cards) is enabled
+            assert adapter._config_base_cache["a4p"]["enabled"] is True
         assert adapter._a4p_tools_registered is True
         assert [card.name for card in adapter._tool_cards] == [
             "request_a4p_intent_authorization"
@@ -1712,7 +1761,7 @@ async def test_cron_a4p_scope_is_injected_as_runtime_attachment(monkeypatch, cha
 
 @pytest.mark.asyncio
 async def test_child_runtime_rail_keeps_its_own_model_after_a_parent_switch(tmp_path, monkeypatch):
-    monkeypatch.setattr(_utils_mod, "get_config_dir", lambda: tmp_path)
+    monkeypatch.setattr(swarm_paths, "get_config_dir", lambda: tmp_path)
     parent = _FakeAgent(SystemPromptBuilder(language="en"))
     child = _FakeAgent(SystemPromptBuilder(language="en"))
     parent_rail = RuntimePromptRail(language="en", channel="web")
@@ -1748,7 +1797,7 @@ async def test_child_runtime_rail_keeps_its_own_model_after_a_parent_switch(tmp_
 
 @pytest.mark.asyncio
 async def test_runtime_attachment_request_mode_wins_over_localized_snapshot(tmp_path, monkeypatch):
-    monkeypatch.setattr(_utils_mod, "get_config_dir", lambda: tmp_path)
+    monkeypatch.setattr(swarm_paths, "get_config_dir", lambda: tmp_path)
     builder = SystemPromptBuilder(language="cn")
     agent = _FakeAgent(builder)
     runtime_rail = RuntimePromptRail(language="cn", channel="web")
@@ -1781,7 +1830,7 @@ async def test_runtime_attachment_request_mode_wins_over_localized_snapshot(tmp_
 
 @pytest.mark.asyncio
 async def test_runtime_attachment_tracks_request_mode_change(tmp_path, monkeypatch):
-    monkeypatch.setattr(_utils_mod, "get_config_dir", lambda: tmp_path)
+    monkeypatch.setattr(swarm_paths, "get_config_dir", lambda: tmp_path)
     builder = SystemPromptBuilder(language="en")
     agent = _FakeAgent(builder)
     runtime_rail = RuntimePromptRail(language="en", channel="web")
@@ -1973,7 +2022,7 @@ def test_sandbox_main_agent_registers_todo_without_conditional_write(profile):
 
 @pytest.mark.asyncio
 async def test_runtime_attachment_tracks_live_code_agent_mode(tmp_path, monkeypatch):
-    monkeypatch.setattr(_utils_mod, "get_config_dir", lambda: tmp_path)
+    monkeypatch.setattr(swarm_paths, "get_config_dir", lambda: tmp_path)
     runtime_state = tmp_path / "runtime_state" / "default.yaml"
     runtime_state.parent.mkdir(parents=True, exist_ok=True)
     runtime_state.write_text(
@@ -2538,7 +2587,7 @@ async def test_runtime_prompt_language_output_prefers_rail_language_over_runtime
         "model: test-model\nmode: team.plan\nlanguage: en\nchannel: tui\n",
         encoding="utf-8",
     )
-    monkeypatch.setattr(_utils_mod, "get_config_dir", lambda: config_dir)
+    monkeypatch.setattr(swarm_paths, "get_config_dir", lambda: config_dir)
 
     builder = SystemPromptBuilder(language="cn")
     agent = _FakeAgent(builder)
@@ -2565,7 +2614,7 @@ async def test_runtime_prompt_language_output_prefers_rail_language_over_runtime
     assert "Always respond in English." not in prompt
     # Runtime context is attached separately and rendered by the attachment
     # manager, rather than being part of the main system-prompt sections.
-    assert "当前语言：cn" in rendered
+    assert "框架语言（仅界面与文案；回复语言以 preferred_response_language 和本轮指令为准）：cn" in rendered
 
 
 @pytest.mark.parametrize("language", ["cn", "en"])

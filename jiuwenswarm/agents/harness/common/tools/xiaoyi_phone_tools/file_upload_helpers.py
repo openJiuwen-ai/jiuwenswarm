@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 import aiohttp
 
-from jiuwenswarm.common.utils import logger
+from jiuwenswarm.common.paths import logger
 
 
 @dataclass

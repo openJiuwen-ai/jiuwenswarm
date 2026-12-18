@@ -51,12 +51,13 @@ export const treeSelectRule = component('TreeSelect', {
     showSearch: p.showSearch ?? (p.treeCheckable === true || p.multiple === true) }),
   validateEvent(event, data, p) {
     if (event === 'ui.clear') return p.allowClear ? null : 'clearing is disabled';
+    const initial = p.value !== undefined ? p.value : p.defaultValue;
+    const retained = event === 'ui.change' ? (Array.isArray(initial) ? initial : [initial]) : [];
     const values = new Set<string>();
     function walk(items: Record<string, unknown>[]): void {
       for (const item of items) {
-        const enabled = p.treeCheckable
-          ? item.checkable !== false && !item.disableCheckbox : item.selectable !== false;
-        if (!item.disabled && enabled) values.add(item.value as string);
+        const enabled = p.treeCheckable ? item.checkable !== false && !item.disableCheckbox : item.selectable !== false;
+        if ((!item.disabled && enabled) || retained.includes(item.value)) values.add(item.value as string);
         walk((item.children ?? []) as Record<string, unknown>[]);
       }
     }

@@ -101,7 +101,7 @@ def test_selector_requires_evidence_for_each_unmapped_source(tmp_path, changes, 
 
     scripts = tmp_path / 'scripts'
     scripts.mkdir()
-    for name in ('select_ut.py', 'ut_imports.py'):
+    for name in ('select_ut.py', 'ut_imports.py', 'ut_resources.py'):
         copyfile(repo_root / 'scripts' / name, scripts / name)
     selection_rules = json.loads((repo_root / 'scripts' / 'ut_selection.json').read_text(encoding='utf-8'))
     (scripts / 'ut_selection.json').write_text(

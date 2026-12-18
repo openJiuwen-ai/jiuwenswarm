@@ -8,7 +8,8 @@ from typing import Any, Callable
 
 from jiuwenswarm.common import speech
 from jiuwenswarm.common.service_errors import service_failure
-from jiuwenswarm.common.utils import append_jsonl_log, get_user_workspace_dir
+from jiuwenswarm.common.paths import get_user_workspace_dir
+from jiuwenswarm.common.utils import append_jsonl_log
 
 logger = logging.getLogger(__name__)
 

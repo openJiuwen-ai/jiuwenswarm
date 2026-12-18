@@ -44,11 +44,11 @@ description: 在 JiuwenSwarm 项目中分析需求、制定架构或特性方案
 
 ## 命名与生命周期
 
-- 新设计目录及 `id`：`D-YYYYMMDD-HHMM-<slug>`，例如 `D-20261021-1530-message-routing`。
+- 新设计的稳定 `id` 使用 `D-YYYYMMDD-HHMM-<slug>`，例如 `D-20261021-1530-message-routing`。
   时间使用 Asia/Singapore，精确到分钟；slug 为小写英文短横线主题，属于完整标识的一部分。
   完整名称存在时，先辨认是同一设计的续写还是不同设计；不同设计使用更具体的 slug，不覆盖、不分配递增号。
 - 每目录含 `design.md` 和可选 `assets/`，初始位置是 `designs/proposals/`。
-- 新文档的 `modules` 填已登记的逻辑模块 ID，外仓使用 `<repository>/<module-id>`；
+- 新文档的 `modules` 可不关联（缺省、null 或 [] 只告警）；填写时必须使用已登记的逻辑模块 ID，错误关联报错，外仓使用 `<repository>/<module-id>`；
   实际代码范围填 `files`。旧目录声明随对应类型批次迁移，分类索引继续兼容原有模块与生命周期展示；
   总索引显式保留待映射及历史声明，`domain` 不代替逻辑模块。
 - 已有 SDD 编号及历史文件名保持不变。[sdd-id-registry.md](../../agent-docs/history/document-governance/sdd-id-registry.md) 仅是历史台账，新设计不登记、不取号。
@@ -70,7 +70,7 @@ python .agents/skills/jw-design/scripts/generate_index.py --root .agents/agent-d
 ```
 
 工具依赖 PyYAML，复用 JiuwenSwarm 环境，不创建独立虚拟环境。迁入的 `validate_frontmatter.py` 为可选文档工具，
-不作为流程门禁；仓库禁止静态检查时不执行。旧格式资料仍保留原路径，见 designs 的 README。
+不作为流程门禁；仓库禁止静态检查时不执行。旧格式资料保留原格式与历史标识，由文档总索引和 DOCUMENT_HISTORY_INDEX.md 定位；原路径通过固定 Git 版本追溯。
 遵循仓库的提交与权限规则，设计确认不授权提交或创建 PR。
 
 ## 文档元数据与索引
@@ -92,3 +92,5 @@ overview 与 architecture 固定维护于 architecture/<模块父链>/，不进�
 architecture/INDEX.md 仅导航实际存在的概览与架构文档。
 现有 D/F/S/P/B 的未迁移目录与历史元信息继续兼容，迁移随对应类型批次交付。
 模块文档写入使用 sync_documents.py --scope architecture，只读核对使用 --check。
+
+设计命名、迁移证据与历史入口见 [展示路径与稳定标识](references/document-metadata.md#展示路径与稳定标识)，生命周期见 [lifecycle.md](references/lifecycle.md)。

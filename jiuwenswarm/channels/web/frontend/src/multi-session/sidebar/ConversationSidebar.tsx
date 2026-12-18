@@ -800,8 +800,12 @@ export function ConversationSidebar({
     if (enterprise && nextMode !== 'work') return;
     if (acpViewActive) setAcpViewActive(false);
     if (nextMode === workMode) return;
-    await setWorkMode(nextMode);
+    // setWorkMode applies the new mode synchronously and then refreshes the project list.
+    // Entering the new conversation before that refresh resolves keeps a slow project.list
+    // response from navigating the user back to the welcome page after they already started.
+    const switching = setWorkMode(nextMode);
     onNew();
+    await switching;
   };
 
   const openAcpView = () => {
@@ -911,15 +915,21 @@ export function ConversationSidebar({
     localStorage.setItem(UNREAD_KEY, JSON.stringify([...unreadSessions]));
   }, [unreadSessions]);
 
-  const projectIdSnapshot = useMemo(() => projects.map((project) => project.project_id).join('\0'), [projects]);
+  const previousExpansion = useRef({ workMode, ids: new Set<string>() });
 
   useEffect(() => {
-    for (const projectId of projectIdSnapshot.split('\0')) {
-      if (projectId && expandedProjectIds[projectId]) {
-        void loadProjectSessions(projectId);
+    // A list refresh replaces the expansion map even when no project was opened.
+    const previous = previousExpansion.current;
+    const ids = new Set<string>();
+    for (const { project_id: id } of projects) {
+      if (!id || !expandedProjectIds[id]) continue;
+      ids.add(id);
+      if (previous.workMode !== workMode || !previous.ids.has(id)) {
+        void loadProjectSessions(id);
       }
     }
-  }, [expandedProjectIds, loadProjectSessions, projectIdSnapshot]);
+    previousExpansion.current = { workMode, ids };
+  }, [expandedProjectIds, loadProjectSessions, projects, workMode]);
 
   const defaultProject = useMemo(() => projects.find(isDefaultProject), [projects]);
 

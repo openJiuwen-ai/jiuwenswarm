@@ -249,7 +249,7 @@ class TestCredentialSource:
         )
         with (
             patch(
-                "jiuwenswarm.common.utils.get_agent_workspace_dir",
+                "jiuwenswarm.common.paths.get_agent_workspace_dir",
                 return_value=str(tmp_path),
             ),
             patch(

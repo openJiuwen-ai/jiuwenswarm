@@ -1,0 +1,9 @@
+{
+  "Input": { "valuePropName": "value", "defaultValueProp": "defaultValue" },
+  "TextArea": { "valuePropName": "value", "defaultValueProp": "defaultValue" },
+  "Switch": { "valuePropName": "checked", "defaultValueProp": "defaultChecked" },
+  "Checkbox": { "valuePropName": "checked", "defaultValueProp": "defaultChecked" },
+  "Select": { "valuePropName": "value", "defaultValueProp": "defaultValue" },
+  "TreeSelect": { "valuePropName": "value", "defaultValueProp": "defaultValue" },
+  "Slider": { "valuePropName": "value", "defaultValueProp": "defaultValue" }
+}

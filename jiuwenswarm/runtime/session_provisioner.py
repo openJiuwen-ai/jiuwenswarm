@@ -969,7 +969,7 @@ class RuntimeSessionProvisioner:
                 prewarm_hit = claim.prewarm_hit
                 prewarm_status = claim.prewarm_status
 
-            from jiuwenswarm.common.utils import get_agent_sessions_dir
+            from jiuwenswarm.common.paths import get_agent_sessions_dir
 
             metadata_exists = (
                 get_agent_sessions_dir() / session_id / "metadata.json"
@@ -1270,7 +1270,7 @@ class RuntimeSessionProvisioner:
     @staticmethod
     def _remove_created_session_dirs(session_ids: list[str]) -> None:
         """Best-effort removal of half-written session dirs after a failed create."""
-        from jiuwenswarm.common.utils import get_agent_sessions_dir
+        from jiuwenswarm.common.paths import get_agent_sessions_dir
 
         root = get_agent_sessions_dir()
         for sid in dict.fromkeys(session_ids):
@@ -1781,7 +1781,7 @@ class RuntimeSessionProvisioner:
         """Delete one Session while preserving the established transaction."""
         target = str(session_id or "").strip()
 
-        from jiuwenswarm.common.utils import get_agent_sessions_dir
+        from jiuwenswarm.common.paths import get_agent_sessions_dir
         from jiuwenswarm.server.runtime.session.session_history import (
             resolve_session_dir,
         )
@@ -1830,6 +1830,7 @@ class RuntimeSessionProvisioner:
                 code="BAD_REQUEST",
                 message="session is not a directory",
             )
+        had_ptc_store = (session_dir / "ptc_store").exists() if session_dir.exists() else False
 
         # Keep one participant for the whole transaction.  AgentServer only
         # replaces this dependency while constructing/rebuilding Runtime, but
@@ -1964,6 +1965,10 @@ class RuntimeSessionProvisioner:
                 deleted = True
             if deleted and session_dir.exists():
                 shutil.rmtree(session_dir)
+            if deleted and had_ptc_store:
+                from jiuwenswarm.agents.harness.ptc.store.manager import evict_ptc_store_cache
+
+                evict_ptc_store_cache(target)
             if deleted and isinstance(metadata.get("npc_member_sessions"), dict):
                 await self._delete_npc_member_sessions(
                     metadata["npc_member_sessions"],
@@ -2197,7 +2202,7 @@ class RuntimeSessionProvisioner:
         binding_session_ids: tuple[str, ...],
     ) -> list[str]:
         from agent_gateway.common.mode_matrix import is_team_mode
-        from jiuwenswarm.common.utils import get_agent_sessions_dir
+        from jiuwenswarm.common.paths import get_agent_sessions_dir
         from jiuwenswarm.server.runtime.session.session_metadata import (
             get_session_metadata,
         )

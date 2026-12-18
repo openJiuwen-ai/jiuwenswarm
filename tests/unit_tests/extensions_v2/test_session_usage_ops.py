@@ -13,7 +13,6 @@ from types import SimpleNamespace
 import pytest
 from openjiuwen.core.events import Event, SessionContext
 
-from jiuwenswarm.common import utils
 from agent_gateway.common.session_message import SESSION_MESSAGE_ORIGIN
 from jiuwenswarm.extensions_v2 import assembly
 from jiuwenswarm.extensions_v2.event_types import context_usage
@@ -22,6 +21,7 @@ from jiuwenswarm.server.runtime.session import lifecycle
 from jiuwenswarm.server.runtime.session import session_history as history
 from jiuwenswarm.server.runtime.session import session_statistics as stats
 from .management.support import write_package
+from jiuwenswarm.common import paths
 
 
 USER_CODE = '''
@@ -53,7 +53,7 @@ def create_extension():
 def sessions(tmp_path, monkeypatch):
     root = tmp_path / "sessions"
     root.mkdir()
-    monkeypatch.setattr(utils, "get_agent_sessions_dir", lambda: root)
+    monkeypatch.setattr(paths, "get_agent_sessions_dir", lambda: root)
     monkeypatch.setattr(history, "get_agent_sessions_dir", lambda: root)
     monkeypatch.delenv("JIUWENSWARM_USE_LEGACY_HISTORY_JSON", raising=False)
     yield root

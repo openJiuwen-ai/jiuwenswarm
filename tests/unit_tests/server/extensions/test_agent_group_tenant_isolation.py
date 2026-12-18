@@ -10,7 +10,6 @@ from pathlib import Path
 import pytest
 
 import jiuwenswarm.common.paths as paths
-import jiuwenswarm.common.utils as utils
 from jiuwenswarm.enterprise.capabilities.experts.request_packages import allows
 from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 from jiuwenswarm.server.runtime import extension_package_manager as catalog
@@ -44,7 +43,7 @@ def test_unbound_enterprise_does_not_write_the_data_root(
 ) -> None:
     del extension_workspace
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
-    data_root = utils.get_user_workspace_dir()
+    data_root = paths.get_user_workspace_dir()
     source = _seed_valid_agent_group(
         tmp_path / "source" / "agent" / "workspace",
         "finance-team",
@@ -69,7 +68,7 @@ def test_bound_tenants_do_not_see_each_others_groups(
 ) -> None:
     del extension_workspace
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
-    data_root = utils.get_user_workspace_dir()
+    data_root = paths.get_user_workspace_dir()
     source = _seed_valid_agent_group(
         tmp_path / "source" / "agent" / "workspace",
         "finance-team",

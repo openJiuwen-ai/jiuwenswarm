@@ -13,7 +13,7 @@ from openjiuwen.symphony.flow import PackageReviewGate
 
 from jiuwenswarm.common.host_services import install_runtime_push_handler, restore_runtime_push_handler
 from jiuwenswarm.common.symphony_config import symphony_config_from_dict
-from jiuwenswarm.common.utils import get_agent_workspace_dir
+from jiuwenswarm.common.paths import get_agent_workspace_dir
 from jiuwenswarm.runtime.symphony.service import SwarmSymphonyService
 from jiuwenswarm.runtime.symphony.skillpack_candidates import CandidateEvidenceScope, CandidateScopeStore
 from jiuwenswarm.server.runtime.session.session_metadata import init_session_metadata, update_session_metadata

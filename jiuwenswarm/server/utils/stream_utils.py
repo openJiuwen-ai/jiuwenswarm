@@ -8,6 +8,8 @@ import logging
 import math
 from typing import TYPE_CHECKING, Any
 
+from jiuwenswarm.common.model_error_messages import model_failure_summary
+
 if TYPE_CHECKING:
     from jiuwenswarm.server.runtime.agent_adapter.subagent_projection import SubagentStreamEvent
 
@@ -270,27 +272,57 @@ def decode_stream_chunk(
     }
 
 
-def _parse_model_retry_notice(payload: Any) -> dict[str, Any] | None:
+def task_failure_text(payload: Any) -> str | None:
+    """Read a task failure from either a Core object or a serialized payload."""
+    kind = payload.get("type") if isinstance(payload, dict) else getattr(payload, "type", None)
+    if getattr(kind, "value", kind) != "task_failed":
+        return None
+    data = payload.get("data") if isinstance(payload, dict) else getattr(payload, "data", None)
+    for item in data or ():
+        text = item.get("text") if isinstance(item, dict) else getattr(item, "text", None)
+        reason = model_failure_summary(text)
+        if reason:
+            return reason
+
+    from jiuwenswarm.common.i18n import t
+    from jiuwenswarm.enterprise.config.preferred_language import resolve_team_notice_language
+
+    return t("task.failure", language=resolve_team_notice_language())
+
+
+def is_model_retry_payload(payload: Any) -> bool:
+    """Only Core's explicit retry flag identifies a synthetic llm_output."""
+    return isinstance(payload, dict) and payload.get("retrying") is True
+
+
+def parse_model_retry_notice(payload: Any) -> dict[str, Any] | None:
     """Project Core retry diagnostics as status, never assistant answer text."""
-    if not isinstance(payload, dict) or payload.get("retrying") is not True:
+    if not is_model_retry_payload(payload):
         return None
 
-    # Core logs the provider error before emitting this synthetic llm_output.
-    # Keep only numeric retry metadata on the wire; the raw error can contain
-    # a large provider response and is not part of the model's answer.
+    from jiuwenswarm.common.i18n import t
+    from jiuwenswarm.enterprise.config.preferred_language import resolve_team_notice_language
+
     metadata = {
         key: payload[key]
         for key in ("attempt", "max_attempts", "error_code")
         if type(payload.get(key)) is int and payload[key] > 0
     }
-    content = "Model call failed; retrying"
+    count = ""
     if "attempt" in metadata and "max_attempts" in metadata:
-        content += f" ({metadata['attempt']}/{metadata['max_attempts']})"
+        count = f"{metadata['attempt']}/{metadata['max_attempts']}"
+    reason = model_failure_summary(payload.get("content"))
+    if reason:
+        language = resolve_team_notice_language()
+        counter = f"（{count}）" if language == "zh" else f" ({count})"
+        content = t("model_retry.notice", language=language, reason=reason, counter=counter if count else "")
+    else:
+        content = f"Model call failed; retrying ({count})." if count else "Model call failed; retrying."
     return {
         "event_type": "chat.notice",
         "notice_type": "model_retry",
         "level": "warning",
-        "content": content + ".",
+        "content": content,
         "retrying": True,
         **metadata,
     }
@@ -314,7 +346,7 @@ def _parse_dict_chunk(chunk: dict[str, Any], _has_streamed_content: bool) -> dic
     if "type" in chunk:
         event_type = chunk.get("type")
         if event_type == "llm_output":
-            retry_notice = _parse_model_retry_notice(chunk.get("payload"))
+            retry_notice = parse_model_retry_notice(chunk.get("payload"))
             if retry_notice is not None:
                 return retry_notice
         if event_type == "tool_call":
@@ -431,39 +463,15 @@ def _parse_typed_chunk(chunk: Any, _has_streamed_content: bool) -> dict[str, Any
             if len(interactions) == 1 and isinstance(interactions[0], list | tuple):
                 return _parse_interaction_payload(interactions[0])
             return _parse_interaction_payload(interactions)
-        inner_t = getattr(payload, "type", None)
-        if inner_t is None and isinstance(payload, dict):
-            inner_t = payload.get("type")
-        inner_val = (
-            getattr(inner_t, "value", inner_t) if inner_t is not None else None
-        )
-        if inner_val == "task_completion":
-            return None
-        if inner_val == "task_failed":
-            data = getattr(payload, "data", None)
-            if data is None and isinstance(payload, dict):
-                data = payload.get("data", [])
-            error = next(
-                (
-                    item.text
-                    for item in data
-                    if hasattr(item, "text") and str(item.text or "").strip()
-                ),
-                None,
-            )
-            if error is None:
-                error = next(
-                    (
-                        str(item.get("text"))
-                        for item in data
-                        if isinstance(item, dict) and str(item.get("text") or "").strip()
-                    ),
-                    "任务执行失败",
-                )
+        error = task_failure_text(payload)
+        if error is not None:
             return {"event_type": "chat.error", "error": error}
+        kind = payload.get("type") if isinstance(payload, dict) else getattr(payload, "type", None)
+        if getattr(kind, "value", kind) == "task_completion":
+            return None
 
     if chunk_type == "llm_output":
-        retry_notice = _parse_model_retry_notice(payload)
+        retry_notice = parse_model_retry_notice(payload)
         if retry_notice is not None:
             return retry_notice
         content = (

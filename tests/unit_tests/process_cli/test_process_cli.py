@@ -984,7 +984,7 @@ async def test_interaction_displays_nested_questions_and_collects_each_answer(
                                 {"label": "BLUE", "value": "color_blue"},
                             ],
                         },
-                        {"question": "Provide the reason", "options": []},
+                        {"question": "Provide the reason", "options": None},
                     ],
                 },
             )

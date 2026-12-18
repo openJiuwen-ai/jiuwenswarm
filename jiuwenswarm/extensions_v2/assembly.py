@@ -6,11 +6,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from openjiuwen.core.events import ExtensionEventBus
+from openjiuwen.core.extension import ExtensionFailure, PackageResourceCleanup
 
 from jiuwenswarm.extensions_v2 import bootstrap
 from jiuwenswarm.common.version import get_runtime_version
@@ -52,9 +54,81 @@ _ASSEMBLY: ExtensionAssembly | None = None
 _LOCK = asyncio.Lock()
 _LOCAL_CLI: Any = None
 
+#: Delays between bounded retries when another host still owns the install scope.
+_ASSEMBLY_RETRY_DELAYS = (0.5, 2.0)
+_TRANSIENT_REPORT_REASONS = (
+    "report lock timeout",
+    "report I/O failed",
+    "cannot read report",
+    "report missing while an installation owner is alive",
+    "owner lock has no matching process registration",
+)
+
+
+def _is_transient_assembly_failure(exc: BaseException) -> bool:
+    """True when another host is still releasing the shared install scope."""
+
+    if not isinstance(exc, ExtensionFailure):
+        return False
+    status = getattr(getattr(exc, "status", None), "name", "")
+    if status == "EXTENSION_PACKAGE_BUSY":
+        return True
+    if status != "EXTENSION_REPORT_FAILED":
+        return False
+    reason = str((getattr(exc, "params", None) or {}).get("reason") or "")
+    return any(reason.startswith(prefix) for prefix in _TRANSIENT_REPORT_REASONS)
+
+
+def _package_cleanup_callbacks(
+    assembly: ExtensionAssembly,
+) -> tuple[PackageResourceCleanup, PackageResourceCleanup]:
+    """Return the cleanup callbacks bound to one assembly attempt."""
+
+    async def cleanup_package_views(package_id: str, generation: int, reason: str) -> None:
+        # Shutdown clears views in webui.shutdown(); do not fail package
+        # release because a single clear could not be delivered.
+        if reason == "shutdown":
+            return
+        await assembly.webui.drop_package(package_id, generation=generation)
+        if reason == "reload":
+            await assembly.webui.notify_packages_changed([package_id])
+
+    async def cleanup_package_authorization(package_id: str, generation: int, reason: str) -> None:
+        del reason
+        assembly.authorization.revoke_package(package_id, generation)
+
+    return cleanup_package_views, cleanup_package_authorization
+
+
+def _host_registrations(
+    assembly: ExtensionAssembly, server: Any,
+) -> tuple[Callable[[ExtensionEventBus], None], Callable[[ExtensionEventBus], None]]:
+    """Return the host event/handler registrations for one assembly attempt."""
+
+    def register_event_types(bus: ExtensionEventBus) -> None:
+        bootstrap.register_event_types(bus, assembly.webui, state_reader=assembly.state_reader)
+
+    def register_handlers(bus: ExtensionEventBus) -> None:
+        bootstrap.register_handlers(
+            bus,
+            assembly.webui,
+            file_service=getattr(server, "session_workspace_files", None),
+            compact_service=assembly.compact,
+            authorization_service=assembly.authorization,
+            request_invocation_guard=assembly.manager.is_active_invocation,
+            tag_service=assembly.tags,
+        )
+
+    return register_event_types, register_handlers
+
 
 async def install_extensions(server: Any = None) -> ExtensionAssembly | None:
-    """Assemble Extensions V2 once; a failure disables the feature, not the server."""
+    """Assemble Extensions V2 once; a failure disables the feature, not the server.
+
+    Startup contention on the shared install scope is retried a bounded number
+    of times; every other failure stays one-shot. Each retry builds a fresh
+    event bus, so a failed attempt leaves no registry bound to the next one.
+    """
 
     global _ASSEMBLY, _LOCAL_CLI
     async with _LOCK:
@@ -85,52 +159,45 @@ async def install_extensions(server: Any = None) -> ExtensionAssembly | None:
                 "[ExtensionsV2] could not create system plugin recovery startup record",
                 exc_info=True,
             )
-        try:
-            assembly = _build_assembly(
-                server,
-                install_dir=install_dir,
-                report_path=report_path,
-                settings=settings,
-                store_dir=store_dir,
-                state_dir=state_dir,
-            )
-
-            async def cleanup_package_views(package_id: str, generation: int, reason: str) -> None:
-                # Shutdown clears views in webui.shutdown(); do not fail package
-                # release because a single clear could not be delivered.
-                if reason == "shutdown":
-                    return
-                await assembly.webui.drop_package(package_id, generation=generation)
-                if reason == "reload":
-                    await assembly.webui.notify_packages_changed([package_id])
-
-            async def cleanup_package_authorization(package_id: str, generation: int, reason: str) -> None:
-                del reason
-                assembly.authorization.revoke_package(package_id, generation)
-
-            await assembly.manager.init(
-                assembly.bus,
-                host_version=_host_version(),
-                cleanup_callbacks=(cleanup_package_views, cleanup_package_authorization),
-                host_event_types=lambda bus: bootstrap.register_event_types(
-                    bus, assembly.webui, state_reader=assembly.state_reader,
-                ),
-                host_handlers=lambda bus: bootstrap.register_handlers(
-                    bus,
-                    assembly.webui,
-                    file_service=getattr(server, "session_workspace_files", None),
-                    compact_service=assembly.compact,
-                    authorization_service=assembly.authorization,
-                    tag_service=assembly.tags,
-                ),
-            )
-            if assembly.manager.state_store is not None and assembly.manager.state_dependencies is not None:
-                assembly.webui.bind_state(
-                    assembly.manager.state_store,
-                    assembly.manager.state_dependencies,
+        assembly: ExtensionAssembly | None = None
+        for delay in (*_ASSEMBLY_RETRY_DELAYS, None):
+            try:
+                candidate = _build_assembly(
+                    server,
+                    install_dir=install_dir,
+                    report_path=report_path,
+                    settings=settings,
+                    store_dir=store_dir,
+                    state_dir=state_dir,
                 )
-        except Exception:  # noqa: BLE001 - extensions must not block chat startup
-            logger.exception("[ExtensionsV2] assembly failed; extension features are unavailable")
+                views_cleanup, authorization_cleanup = _package_cleanup_callbacks(candidate)
+                host_event_types, host_handlers = _host_registrations(candidate, server)
+                await candidate.manager.init(
+                    candidate.bus,
+                    host_version=_host_version(),
+                    cleanup_callbacks=(views_cleanup, authorization_cleanup),
+                    host_event_types=host_event_types,
+                    host_handlers=host_handlers,
+                )
+                if candidate.manager.state_store is not None and candidate.manager.state_dependencies is not None:
+                    candidate.webui.bind_state(
+                        candidate.manager.state_store,
+                        candidate.manager.state_dependencies,
+                    )
+            except Exception as exc:  # noqa: BLE001 - extensions must not block chat startup
+                if delay is None or not _is_transient_assembly_failure(exc):
+                    logger.exception("[ExtensionsV2] assembly failed; extension features are unavailable")
+                    return None
+                logger.warning(
+                    "[ExtensionsV2] assembly failed transiently; retrying in %.1fs: %s",
+                    delay,
+                    exc,
+                )
+                await asyncio.sleep(delay)
+                continue
+            assembly = candidate
+            break
+        if assembly is None:  # pragma: no cover - every failure above returns or retries
             return None
 
         await _activate_installed(
@@ -268,13 +335,10 @@ def _build_assembly(
     )
     compact = SessionCompactionService(
         bus, policy_epoch=lambda: tuple((record.package_id, id(record)) for record in manager.active_packages()),
-        invocation_guard=lambda ops: manager.registry.is_ready and manager.registry.runtime.is_active_invocation(ops),
+        invocation_guard=manager.is_active_invocation,
     )
     authorization = _build_authorization_service(bus, manager)
-    tags = SessionTagService(
-        bus, invocation_guard=lambda ops: manager.registry.is_ready
-        and manager.registry.runtime.is_active_invocation(ops),
-    )
+    tags = SessionTagService(bus, invocation_guard=manager.is_active_invocation)
 
     def snapshot(session_id: str):
         # Peek at the existing host runtime; _execution_runtime() may create one.
@@ -308,7 +372,7 @@ def _build_authorization_service(bus: ExtensionEventBus, manager: ExtensionManag
                     and active.version == metadata.package_version and active.root == metadata.root)
 
     def caller_for_ops(ops) -> AuthorizationCaller | None:
-        if not supported() or not manager.registry.runtime.is_active_invocation(ops):
+        if not supported() or not manager.is_active_invocation(ops):
             return None
         metadata = ops.package_metadata
         if metadata is None:

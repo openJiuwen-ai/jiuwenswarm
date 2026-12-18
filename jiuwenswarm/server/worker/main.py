@@ -169,6 +169,10 @@ def _run_worker() -> int:
         payload = read_launch_payload()
         code_identity_value = payload["code_identity"]
     if not args.stub:
+        from jiuwenswarm.common.model_client_extensions import load_extra_model_clients
+
+        # Load customer model clients before runtime modules resolve client_provider.
+        load_extra_model_clients()
         from jiuwenswarm.server.worker.early_import import start_early_import
 
         start_early_import()

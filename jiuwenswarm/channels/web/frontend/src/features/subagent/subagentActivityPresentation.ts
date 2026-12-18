@@ -1,3 +1,4 @@
+// Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 import type { SubagentActivity } from '../../types/subagent';
 
 export interface SubagentActivityGroup {
@@ -54,31 +55,25 @@ function extractStringField(value: string, field: string): string {
 /** Suffix the subagent activity projector appends when it truncates a summary. */
 const TRUNCATION_SUFFIX = /\.\.\.$/;
 
-/**
- * Read the shell command from a tool-call summary in each shape the activity
- * projector produces:
- * - `bash({"command": "..."})`: string arguments, rendered as given.
- * - `bash({"command": "...` (no closing quote): the same, cut off at the
- *   projector's length limit.
- * - `bash(command=..., description=...)`: dict arguments, rendered as
- *   `key=value` pairs with unescaped values. A command that itself contains
- *   `, <name>=` is cut there; the preview is a single bounded line anyway.
- */
+/** Read only unambiguous JSON arguments; legacy key=value summaries are not escaped. */
 function extractShellCommand(callSummary: string): string {
-  const quoted = extractStringField(callSummary, 'command');
-  if (quoted) return quoted;
-
-  // The cut can split an escape sequence. After the "..." suffix is removed, an odd run of trailing
-  // backslashes ends in a dangling one, which is dropped before unescaping.
-  const truncated = callSummary.match(/"command"\s*:\s*"((?:\\.|[^"\\])*\\?)$/);
+  const payload = callSummary.match(/^[^(]+\((\{[\s\S]*\})\)$/)?.[1];
+  if (payload) {
+    try {
+      const args = JSON.parse(payload);
+      return typeof args.command === 'string' ? args.command : '';
+    } catch {
+      return '';
+    }
+  }
+  // Only the first top-level JSON field is safe to recover from an incomplete payload.
+  const truncated = callSummary.match(/^[^(]+\(\{\s*"command"\s*:\s*"((?:\\.|[^"\\])*\\?)$/);
   if (truncated) {
     const value = truncated[1].replace(TRUNCATION_SUFFIX, '');
     const trailingBackslashes = value.match(/\\*$/)?.[0].length ?? 0;
     return unescapeQuotedValue(trailingBackslashes % 2 ? value.slice(0, -1) : value);
   }
-
-  const keyword = callSummary.match(/(?:\(|, )command=([\s\S]*?)(?=, [A-Za-z_]\w*=|\)$|$)/);
-  return keyword ? keyword[1].replace(TRUNCATION_SUFFIX, '') : '';
+  return '';
 }
 
 function resultPreview(value: string): string {
@@ -278,7 +273,7 @@ export function getSubagentActivityPreview(group: SubagentActivityGroup): string
     return resultPreview(resultSummary) || extractStringField(callSummary, 'url');
   }
   if (toolName.includes('bash') || toolName.includes('terminal') || toolName.includes('shell')) {
-    return extractShellCommand(callSummary) || resultPreview(resultSummary);
+    return extractShellCommand(callSummary) || resultPreview(resultSummary) || boundedPreview(callSummary);
   }
   return resultPreview(resultSummary) || firstNonEmptyLine(callSummary || group.summary);
 }

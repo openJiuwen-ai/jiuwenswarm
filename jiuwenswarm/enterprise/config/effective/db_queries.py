@@ -10,7 +10,7 @@ from typing import Any
 
 from agent_gateway.storage.backends.db import reader as _db_reader
 
-from jiuwenswarm.common.utils import logger
+from jiuwenswarm.common.paths import logger
 from .schemas import (
     ADVANCED_CONFIG_ENTITY_TABLE,
     ADVANCED_CONFIG_SLOT,

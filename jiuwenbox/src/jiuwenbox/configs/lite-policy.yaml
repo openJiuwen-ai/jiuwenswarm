@@ -4,11 +4,9 @@ version: 1
 # Human-readable policy name shown by the server policy API.
 name: "server-lite"
 
-# Lite runtime: one-shot isolated process per command. This file is a full
-# copy of enterprise-policy.yaml except name/runtime/network.mode; keep
-# `cgroup` empty. Network uses host mode: the sandbox shares the pod network
-# with no policy-level egress control, so isolation relies on the container
-# boundary. Keep in sync with enterprise-policy.yaml when it changes.
+# Lite runtime: one-shot isolated process per command. This policy is based
+# on enterprise-policy.yaml and keeps `cgroup` empty. The default isolated
+# network uses the Lite proxy to enforce outbound rules.
 runtime: lite
 
 # Environment variables injected into every process running inside the sandbox.
@@ -126,12 +124,11 @@ namespace:
   # user:
   #   true: create a new user namespace
   #   false: reuse the current user namespace
-  # Enterprise/k8s (origin/dev-stable): keep false. With user:true, bwrap's
-  # single-id userns map makes host-owned parents (/home/app) show up as
-  # root/nobody inside the sandbox and blocks traversal to bind-mounted
-  # workspaces (write_file → Permission denied / HTTP 409). Container
-  # isolation already covers the multi-tenant boundary here.
-  user: false
+  # The one-shot engine builds its own namespace policy and always runs the
+  # sandbox in a user namespace; this field is not forwarded to the engine.
+  # Keep true: in an unprivileged sidecar (no CAP_SYS_ADMIN), bwrap needs a
+  # user namespace to unshare the other namespaces.
+  user: true
 
   # pid:
   #   true: create a new PID namespace
@@ -237,18 +234,18 @@ syscall:
 # Network policy. Egress controls outbound traffic; ingress controls inbound traffic.
 network:
   # mode:
-  #   isolated: dedicated netns with a positive egress allow-list; the Lite
-  #     engine rejects an empty allow-list at create time
+  #   isolated: dedicated netns with Process-compatible egress rules
+  #     (default allow/deny + allow/block IP/CIDR/domain/port lists).
+  #     An empty allow-list with default: deny is valid and blocks all
+  #     egress except TCP 53 (DNS), which the proxy always permits under
+  #     default: deny so the sandbox can resolve names. Add 53 to
+  #     blocked_ports to also deny proxied TCP 53.
+  #     No implicit 80/443 ports are injected.
   #   host: share the pod network with no namespace firewall; egress/ingress
   #     rules below are not applied by the Lite engine in this mode
-  # Lite on OCP uses host mode: the restricted pod/container boundary provides
-  # isolation, and outbound access follows the pod network by default.
-  mode: host
+  mode: isolated
 
-  # Uplink for isolated network namespaces. Each sandbox gets a veth pair,
-  # a default route, and optional NAT through the host/container default route.
-  # When subnet is omitted, jiuwenbox selects a private IPv4 range that does
-  # not overlap with current routes.
+  # Uplink settings apply to the Process backend. Lite isolated uses its proxy.
   uplink:
     nat: true
     interface: ""
@@ -275,6 +272,8 @@ network:
     blocked_ips: []
 
     # TCP destination ports allowed for outbound traffic when default is deny.
+    # Omitting the field or leaving it empty ([]) means "all ports" — no
+    # port restriction is applied. No implicit 80/443 ports are injected.
     allowed_ports: []
 
     # TCP destination ports blocked for outbound traffic. Block rules take precedence.

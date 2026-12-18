@@ -11,7 +11,6 @@ import type { DesignerExecutionGraph } from './executionGraphTypes';
 
 /** First line of the appendix; everything from here on is for the leader only. */
 export const DESIGNER_REFS_MARKER = '[[designer-canvas-refs]]';
-const MAX_MENTION_OPTIONS = 8;
 
 export type DesignerMentionOption = {
   nodeId: string;
@@ -79,10 +78,19 @@ export function detectMentionQuery(
   return options.some((item) => item.label.toLowerCase().startsWith(needle)) ? { start: at, query } : null;
 }
 
-/** Options whose label contains ``query`` (case-insensitive), at most eight. */
+/**
+ * Options whose label contains ``query`` (case-insensitive).
+ *
+ * Every match is kept, not just the first few -- the menu scrolls
+ * (``designer-chat-panel__at-menu`` has a fixed max-height with
+ * ``overflow-y: auto``, and ``revealMentionOption`` already keeps the
+ * keyboard-highlighted option in view), so there is no display reason to
+ * drop matches past an arbitrary count. A canvas with N labelled nodes must
+ * offer all N as "@" candidates.
+ */
 export function filterMentionOptions(options: DesignerMentionOption[], query: string): DesignerMentionOption[] {
   const needle = query.trim().toLowerCase();
-  return options.filter((item) => item.label.toLowerCase().includes(needle)).slice(0, MAX_MENTION_OPTIONS);
+  return options.filter((item) => item.label.toLowerCase().includes(needle));
 }
 
 /** Reveal only the clipped part of a mention without scrolling the surrounding canvas. */

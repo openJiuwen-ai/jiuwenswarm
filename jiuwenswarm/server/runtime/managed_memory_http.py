@@ -21,8 +21,9 @@ from urllib.parse import urlsplit
 import httpx
 
 from jiuwenswarm.common.config import get_config
+from jiuwenswarm.common.memory_config import external_memory_enabled, uses_personal_memory_service
 from jiuwenswarm.common.memory_portal_endpoint import PortalEndpoint, publish_portal_endpoint
-from jiuwenswarm.common.utils import get_agent_root_dir
+from jiuwenswarm.common.paths import get_agent_root_dir
 from jiuwenswarm.enterprise import is_enterprise
 
 logger = logging.getLogger(__name__)
@@ -32,7 +33,9 @@ _READ_TIMEOUT = 5.0
 _SHUTDOWN_TIMEOUT = 5.0
 _REVOCATION_DB = "pending-revocations.sqlite3"
 _WRITE_TICKET_HEADER = "X-Jiuwen-Memory-Write-Ticket"
-_SCOPED_WRITE_PATHS = {"/v1/add", "/v1/batch_add", "/v1/edit_md_file"}
+_SCOPED_WRITE_PATHS = {"/v1/add", "/v1/batch_add", "/v1/edit_md_file", "/v1/delete_md_file"}
+# MD-file writes carry scope inside "context"; other write endpoints use top-level scope.
+_CONTEXT_SCOPED_WRITE_PATHS = {"/v1/edit_md_file", "/v1/delete_md_file"}
 
 
 def _memory_root() -> Path:
@@ -108,7 +111,9 @@ class _ScopedWriteClient:
         payload = kwargs.get("json")
         if target.path not in _SCOPED_WRITE_PATHS or not isinstance(payload, dict):
             return await self._client.post(url, **kwargs)
-        scope_container = payload.get("context") if target.path == "/v1/edit_md_file" else payload
+        scope_container = (
+            payload.get("context") if target.path in _CONTEXT_SCOPED_WRITE_PATHS else payload
+        )
         scope = scope_container.get("scope") if isinstance(scope_container, dict) else None
         if not isinstance(scope, dict):
             return await self._client.post(url, **kwargs)
@@ -458,7 +463,7 @@ class ManagedMemoryHttp:
                     self._model_worker = None
                     return
             try:
-                if not is_enterprise() and bundled_memory_uses_local(pending[1]):
+                if bundled_memory_uses_local(pending[1]):
                     _sync_bundled_local_model(pending[1])
                 else:
                     self._sync_model_settings(pending[0], _default_model_settings(pending[1]))
@@ -729,6 +734,9 @@ async def open_bundled_memory_portal(host: dict[str, Any]) -> tuple[str, str]:
 
 def _bundled_local_access(host: dict[str, Any]) -> dict[str, Any] | None:
     """Describe the Local configuration without starting the service."""
+    if not uses_personal_memory_service():
+        return None
+
     from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
         local_memory_install_id,
         supports_local_memory,
@@ -756,14 +764,20 @@ def bundled_memory_uses_local(host: dict[str, Any]) -> bool:
 
 def bundled_memory_available(host: dict[str, Any]) -> bool:
     """Check whether to mount memory without starting the Local service."""
+    if external_memory_enabled():
+        from jiuwenswarm.agents.harness.common.memory.plugin import external_memory_options
+
+        return external_memory_options(host) is not None
     local = _bundled_local_access(host)
     if local is not None:
         return local["configured"] and local["supported"]
-    return managed_memory_http.status()["running"]
+    return uses_personal_memory_service() and managed_memory_http.status()["running"]
 
 
 def bundled_memory_unavailable_reason(host: dict[str, Any]) -> str:
     """Explain why the bundled memory plugin will not mount on this turn."""
+    if external_memory_enabled():
+        return "no valid external HTTP memory configuration"
     local = _bundled_local_access(host)
     if local is None:
         return "the built-in memory HTTP service is not running"
@@ -777,7 +791,7 @@ def bundled_memory_unavailable_reason(host: dict[str, Any]) -> str:
 
 def start_bundled_memory_http() -> None:
     """Prepare Local credentials or start the legacy personal edition listener."""
-    if not is_enterprise():
+    if uses_personal_memory_service():
         host, options = bundled_memory_http_config()
         if bundled_memory_uses_local(host):
             connection = bundled_memory_plugin_options(host)
@@ -810,7 +824,7 @@ async def warm_bundled_memory_http() -> None:
     that cost stays off the request path. Any failure is non-fatal: the real
     request still performs its own prefetch.
     """
-    if is_enterprise():
+    if not uses_personal_memory_service():
         return
     from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
         build_jiuwen_memory_provider,

@@ -46,18 +46,21 @@ def test_format_todos_for_frontend_keeps_completed_and_cancelled():
             "id": "a",
             "content": "pending task",
             "activeForm": "doing pending",
+            "description": "",
             "status": "pending",
         },
         {
             "id": "b",
             "content": "done task",
             "activeForm": "finishing",
+            "description": "",
             "status": "completed",
         },
         {
             "id": "c",
             "content": "cancelled task",
             "activeForm": "canceling",
+            "description": "",
             "status": "cancelled",
         },
     ]
@@ -84,12 +87,14 @@ def test_format_todos_for_frontend_accepts_raw_json_dicts():
             "id": "day1",
             "content": "西湖",
             "activeForm": "规划西湖",
+            "description": "",
             "status": "in_progress",
         },
         {
             "id": "day2",
             "content": "灵隐",
             "activeForm": "规划灵隐",
+            "description": "",
             "status": "cancelled",
         },
     ]
@@ -155,6 +160,7 @@ def test_load_todo_snapshot_for_frontend_reads_workspace_file(tmp_path, monkeypa
                     "id": "t1",
                     "content": "task one",
                     "activeForm": "doing one",
+                    "description": "saved task details",
                     "status": "pending",
                 }
             ]
@@ -171,6 +177,7 @@ def test_load_todo_snapshot_for_frontend_reads_workspace_file(tmp_path, monkeypa
             "id": "t1",
             "content": "task one",
             "activeForm": "doing one",
+            "description": "saved task details",
             "status": "pending",
         }
     ]
@@ -238,7 +245,7 @@ def test_load_todo_snapshot_prefers_project_dir_for_code_profile(tmp_path, monke
         mode="agent.code.normal",
     )
     assert loaded == [
-        {"id": "p1", "content": "from project", "activeForm": "doing", "status": "pending"}
+        {"id": "p1", "content": "from project", "activeForm": "doing", "description": "", "status": "pending"}
     ]
 
 
@@ -273,7 +280,7 @@ def test_load_todo_snapshot_ignores_project_dir_for_work_profile(tmp_path, monke
         mode="agent.work.normal",
     )
     assert loaded == [
-        {"id": "d1", "content": "work todos", "activeForm": "doing", "status": "pending"}
+        {"id": "d1", "content": "work todos", "activeForm": "doing", "description": "", "status": "pending"}
     ]
 
 
@@ -308,7 +315,7 @@ def test_load_todo_snapshot_team_code_stays_on_default_workspace(tmp_path, monke
         mode="team.code.normal",
     )
     assert loaded == [
-        {"id": "d1", "content": "team default", "activeForm": "doing", "status": "pending"}
+        {"id": "d1", "content": "team default", "activeForm": "doing", "description": "", "status": "pending"}
     ]
 
 
@@ -338,5 +345,22 @@ def test_load_todo_snapshot_falls_back_to_default_when_project_file_missing(
         mode="agent.code.normal",
     )
     assert loaded == [
-        {"id": "d1", "content": "legacy default", "activeForm": "doing", "status": "pending"}
+        {"id": "d1", "content": "legacy default", "activeForm": "doing", "description": "", "status": "pending"}
     ]
+
+
+@pytest.mark.parametrize("as_object", [False, True])
+@pytest.mark.parametrize("description", ["查询未来七天天气和降雨情况", "", None])
+def test_format_todos_preserves_description(as_object, description):
+    item = {
+        "id": "weather",
+        "content": "查询天气",
+        "status": "pending",
+        "activeForm": "查询天气",
+        "description": description,
+    }
+    source = SimpleNamespace(**item) if as_object else item
+    result = format_todos_for_frontend([source])
+    assert result[0]["description"] == (description or "")
+    assert result[0]["content"] == "查询天气"
+    assert result[0]["activeForm"] == "查询天气"

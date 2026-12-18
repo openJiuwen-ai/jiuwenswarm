@@ -10,7 +10,7 @@ import os
 from typing import Any
 
 from jiuwenswarm.common.config import get_config
-from jiuwenswarm.common.utils import get_heartbeat_jobs_path
+from jiuwenswarm.common.paths import get_heartbeat_jobs_path
 
 from .controller import HeartbeatController
 from .execution import (

@@ -9,7 +9,10 @@ from __future__ import annotations
 
 from jiuwenswarm.agents.harness.ptc.runtime.base import (
     ConsoleSink,
+    PTCProgramStore,
     PTCExecutionSession,
+    PTCStoreError,
+    PTCStoreErrorCode,
     PTCScriptRuntime,
     PTCSubCallError,
     PTCSubCallInvoker,
@@ -17,6 +20,8 @@ from jiuwenswarm.agents.harness.ptc.runtime.base import (
     ScriptExecutionOutcome,
     ScriptExecutionRequest,
     SessionMetrics,
+    StoreIndexEntry,
+    StoreRunTelemetry,
     ToolCallErrorCode,
     YieldCallback,
 )
@@ -29,7 +34,10 @@ __all__ = [
     "ConsoleSink",
     "InProcessV8Runtime",
     "InProcessV8Session",
+    "PTCProgramStore",
     "PTCExecutionSession",
+    "PTCStoreError",
+    "PTCStoreErrorCode",
     "PTCScriptRuntime",
     "PTCSubCallError",
     "PTCSubCallInvoker",
@@ -37,6 +45,8 @@ __all__ = [
     "ScriptExecutionOutcome",
     "ScriptExecutionRequest",
     "SessionMetrics",
+    "StoreIndexEntry",
+    "StoreRunTelemetry",
     "ToolCallErrorCode",
     "YieldCallback",
 ]
