@@ -264,3 +264,38 @@ def test_window_correlates_only_matching_worker_file_generation_and_pid(data: Pa
     end = dict(start, monotonic=102, cpu_seconds=1.25)
     assert resources(start, end)["cpu_pct_one_core"] == 12.5
     assert resources(start, dict(end, identity="42@2")) == {}
+
+
+def test_worker_recommendation_separates_legacy_missing_and_shared_endpoints(
+    data: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    from jwdiag import host
+
+    monkeypatch.delenv("JIUWENSWARM_RUNTIME_SOCKET", raising=False)
+    monkeypatch.setattr(host, "deployment_scope", lambda: "a" * 64)
+    legacy = host.worker_endpoint(["--socket", str(data / "runtime-worker.sock")])
+    current = host.worker_endpoint(["--socket", str(data / ("runtime-" + "a" * 16 + ".sock"))])
+    assert current["scope"] == "current" and legacy["scope"] == "legacy"
+    if os.name == "posix":
+        assert current["state"] == "missing"
+    rows = [{"role": "worker", "identity": "1@a", "endpoint": legacy},
+            {"role": "worker", "identity": "2@b", "endpoint": current}]
+    assert host.preferred_worker(rows) is None
+    current.update(state="socket", agentserver_parent=True)
+    assert host.preferred_worker(rows) == "2@b"
+    rows.append(dict(rows[-1], identity="3@c"))
+    assert host.preferred_worker(rows) is None
+
+
+def test_denied_socket_inspection_keeps_other_process_measurements(monkeypatch: pytest.MonkeyPatch):
+    import psutil
+    from jwdiag import host
+
+    def denied(process: psutil.Process):
+        raise psutil.AccessDenied(process.pid)
+
+    monkeypatch.setattr(psutil.Process, "net_connections", denied)
+    process = psutil.Process()
+    sampled = host.process_sample({"pid": process.pid, "birth": process.create_time()}, True)
+    assert sampled["rss"] > 0
+    assert "connections" not in sampled and "local_links" not in sampled

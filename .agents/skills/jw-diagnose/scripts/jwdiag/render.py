@@ -436,6 +436,27 @@ def markdown(result: dict, lang: str) -> str:
         for p in result["processes"]:
             lines.append(f"| {p['role']} | {p['identity']} | {p.get('samples', 1)} | {p.get('cpu_pct_one_core', '?')} "
                          f"| {size(p.get('rss'))} | {size(p.get('rss_delta'))} | {p.get('threads', '?')} |")
+    if "worker_candidate" in result:
+        for proc in result.get("processes", []):
+            endpoint = proc.get("endpoint")
+            if not endpoint:
+                continue
+            state = {
+                "socket": tr("socket present", "套接字存在"), "missing": tr("socket missing", "套接字缺失"),
+                "not_socket": tr("unexpected file type", "文件类型异常"), "unknown": tr("unverified", "未验证"),
+            }[endpoint["state"]]
+            scope = {
+                "current": tr("current deployment", "当前部署"), "legacy": tr("legacy endpoint", "旧版端点"),
+                "override": tr("explicit override", "指定端点"), "unverified": tr("scope unverified", "归属未核实"),
+            }[endpoint["scope"]]
+            lines.append(f"- {proc['identity']} · {scope} · {state} · " +
+                         tr("AgentServer parent", "父进程为 AgentServer") + " " + switch(endpoint["agentserver_parent"]))
+        if result["worker_candidate"]:
+            lines.append(tr("Worker candidate, verify workload before attaching", "候选 Worker，采样前请核对业务进展") +
+                         "  " + result["worker_candidate"])
+        elif any(p["role"] == "worker" for p in result["processes"]):
+            lines.append(tr("No unambiguous Worker candidate. Check launch and endpoint evidence.",
+                            "无法选出唯一的候选 Worker，请核对启动与端点证据。"))
     if result.get("runtime"):
         lines.append("## " + tr("Runtime probes", "运行时探针"))
         for row in result["runtime"]:
