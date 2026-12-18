@@ -165,8 +165,11 @@ def test_posix_backslash_member_name_preserved(tmp_path, _umask_077):
         zf.extractall(str(target))
         members = zf.namelist()
     fixed = normalize_extracted_perms(str(target), members=members)
-    # a\b.txt 与 sub/c.txt 两个文件被归一化；不存在也不触碰 a/ 目录。
-    assert fixed == 2
+    # umask 077 下解压落盘：a\b.txt 0600、sub/ 0700（zipfile 不恢复 zip 内
+    # 权限位，目录落 0777&~umask）、sub/c.txt 0600——成员路径重建逐段纳入
+    # 父目录 sub/，三项全部归一化；不存在也不触碰 a/ 目录。
+    assert fixed == 3
     assert (os.stat(str(target / "a\\b.txt")).st_mode & 0o777) == 0o644
     assert not os.path.exists(str(target / "a"))
+    assert (os.stat(str(target / "sub")).st_mode & 0o777) == 0o755
     assert (os.stat(str(target / "sub" / "c.txt")).st_mode & 0o777) == 0o644
