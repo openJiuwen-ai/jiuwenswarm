@@ -20,7 +20,7 @@ from jwdiag.capture import collect, live, read_object, replay, run_folder, scope
 from jwdiag.cases import test_evidence
 from jwdiag.charts import diagram
 from jwdiag.evidence import label, timestamp
-from jwdiag.host import capabilities, discover
+from jwdiag.host import capabilities, discover, preferred_worker
 from jwdiag.memory import native_summary, series
 from jwdiag.profiles import cpu_profile
 from jwdiag.readiness import prepare
@@ -142,7 +142,7 @@ def execute(args: argparse.Namespace, root: Path) -> dict:
     if name in {"discover", "prepare"}:
         processes = discover()
         if name == "discover":
-            return {"processes": processes}
+            return {"processes": processes, "worker_candidate": preferred_worker(processes)}
         caps = capabilities()
         result = analyze({"session": {}, "events": [], "samples": [], "capabilities": caps, "gaps": {},
                           "since": 0, "until": time.time()})
@@ -150,6 +150,7 @@ def execute(args: argparse.Namespace, root: Path) -> dict:
         caps["log_bounds"] = plan.pop("log_bounds")
         plan["commands"][-1] += f" --lang {args.lang}"
         return {"capabilities": caps, "processes": processes, "preparation": plan,
+                "worker_candidate": preferred_worker(processes),
                 "observations": [item for item in result["observations"] if item["code"] != "no_data"]}
     if name in {"observe", "snapshot"}:
         interval = getattr(args, "interval", None)

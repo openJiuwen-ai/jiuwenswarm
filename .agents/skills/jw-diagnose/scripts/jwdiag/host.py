@@ -5,6 +5,7 @@
 import os
 import platform
 import shutil
+import stat
 import sys
 import tempfile
 import time
@@ -171,9 +172,44 @@ def worker_matches(argv: list[str]) -> bool:
             and path.suffix == ".sock" and path.stem.split("-")[:2] == ["runtime", deployment_scope()[:16]])
 
 
+def worker_endpoint(argv: list[str]) -> dict:
+    """Inspect endpoint metadata without connecting, creating directories or revealing paths."""
+    path = Path(argv[argv.index("--socket") + 1])
+    override = os.environ.get("JIUWENSWARM_RUNTIME_SOCKET", "").strip()
+    scope = "unverified"
+    if override:
+        scope = "override" if path == Path(override) else "unverified"
+    elif path.stem.split("-")[:2] == ["runtime", deployment_scope()[:16]]:
+        scope = "current"
+    elif path.stem == "runtime-worker":
+        scope = "legacy"
+    state = "unknown"
+    if os.name == "posix" and path.suffix == ".sock":
+        try:
+            state = "socket" if stat.S_ISSOCK(path.lstat().st_mode) else "not_socket"
+        except FileNotFoundError:
+            state = "missing"
+        except OSError:
+            pass
+    return {"scope": scope, "state": state}
+
+
+def preferred_worker(processes: list[dict]) -> str | None:
+    """Suggest one candidate only with deployment evidence and no competing endpoint claims."""
+    candidates = []
+    for row in processes:
+        endpoint = row.get("endpoint", {})
+        if row["role"] != "worker" or endpoint.get("scope") not in {"current", "override"}:
+            continue
+        if endpoint["state"] == "socket" or (os.name == "nt" and endpoint.get("agentserver_parent")):
+            candidates.append(row["identity"])
+    return candidates[0] if len(candidates) == 1 else None
+
+
 def discover() -> list[dict]:
     """Match the default launcher, workspace-bound services and independently resident Worker."""
     roles = {}
+    endpoints = {}
     parents = {}
     for proc in psutil.process_iter(["pid", "ppid", "name"]):
         info = proc.info
@@ -189,6 +225,7 @@ def discover() -> list[dict]:
             if role == "worker":
                 if not worker_matches(argv):
                     continue
+                endpoints[proc.pid] = worker_endpoint(argv)
             elif role != "launcher" and Path(proc.cwd()).resolve() != paths.get_user_workspace_dir().resolve():
                 continue
             roles[proc.pid] = role
@@ -209,8 +246,10 @@ def discover() -> list[dict]:
         try:
             proc = psutil.Process(pid)
             birth = read_process_identity(pid, process=proc)
-            found.append({"pid": pid, "ppid": parents[pid], "role": role, "birth": birth,
-                          "identity": f"{pid}@{birth}"})
+            row = {"pid": pid, "ppid": parents[pid], "role": role, "birth": birth, "identity": f"{pid}@{birth}"}
+            if role == "worker":
+                row["endpoint"] = dict(endpoints[pid], agentserver_parent=roles.get(parents[pid]) == "agentserver")
+            found.append(row)
         except OS_ERRORS:
             continue
     return sorted(found, key=lambda item: item["pid"])
@@ -258,7 +297,7 @@ def process_sample(identity: dict, detailed: bool) -> dict | None:
                     result["states"] = dict(Counter(sock.status for sock in sockets))
                     result["listeners"] = sorted({sock.laddr.port for sock in sockets
                                                   if sock.status == psutil.CONN_LISTEN and sock.laddr})
-                result["local_links"] = [
+                    result["local_links"] = [
                         [s.laddr.port, s.raddr.port, s.status] for s in sockets
                         if s.laddr and s.raddr and s.raddr.ip in {"127.0.0.1", "::1"}
                     ][:80]
