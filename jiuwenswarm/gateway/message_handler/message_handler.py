@@ -127,6 +127,25 @@ def apply_a2ui_text_fallback_to_gateway_payload(
 
 
 
+def _extract_final_answer_text(payload: dict[str, Any]) -> str:
+    """从 chat.final 帧提取终稿正文（字符串 content 或 content.output 结构）。"""
+    if not isinstance(payload, dict):
+        return ""
+    content = payload.get("content")
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, dict):
+        out = content.get("output")
+        if isinstance(out, str):
+            return out.strip()
+        if out is not None:
+            return str(out).strip()
+    text = payload.get("text")
+    if isinstance(text, str):
+        return text.strip()
+    return ""
+
+
 class ChannelMode(str, Enum):
     AGENT = "agent"
     # 历史值：plan / fast 已合并为 agent，保留以兼容旧持久化 channel state。
@@ -3403,18 +3422,41 @@ class MessageHandler(FileTransferMixin, ABC):
     def set_cron_registry(self, registry: Any) -> None:
         self._cron_registry = registry
 
-    def _release_cron_permission_hold(self, session_id: str) -> None:
+    def _release_cron_permission_hold(
+        self,
+        session_id: str,
+        *,
+        resume_summary: str | None = None,
+        resume_file_items: list | None = None,
+    ) -> None:
         registry = self._cron_registry or self._cron_controller
         if registry is None:
             return
         release = getattr(registry, "release_cron_permission_hold", None)
         if callable(release):
-            release(session_id)
+            try:
+                release(
+                    session_id,
+                    resume_summary=resume_summary,
+                    resume_file_items=resume_file_items,
+                )
+            except TypeError:
+                release(session_id)
             return
         scheduler = getattr(registry, "_scheduler", None)
         direct = getattr(scheduler, "release_permission_hold_for_session", None)
         if callable(direct):
             direct(session_id)
+
+    def _pop_cron_session_final_text(self, session_id: str) -> str | None:
+        """弹出续跑终稿正文（_mirror_cron_live_stream_chunk 捕获，最新一条）。"""
+        text_map = getattr(self, "_cron_session_final_text", None)
+        return text_map.pop(session_id, None) if text_map else None
+
+    def _pop_cron_session_turn_files(self, session_id: str) -> list | None:
+        """弹出本会话累计的产物项（交给续跑收口写运行历史行）。"""
+        files_map = getattr(self, "_session_turn_files", None)
+        return files_map.pop(session_id, None) if files_map else None
 
     @classmethod
     def _is_cron_interrupt_resume_env(
@@ -3422,19 +3464,13 @@ class MessageHandler(FileTransferMixin, ABC):
         env: Any,
         session_id: str | None,
     ) -> bool:
-        """Whether this stream is a cron_* interrupt-resume ``chat.send``."""
+        """Whether this stream is a chat.send on a cron_* execution session.
+
+        宽口径：不限制答复来源——用户答复可能走审批卡、追问卡或普通
+        消息，任何在该会话上完全收口的轮次都释放暂停挂起并回写终态。
+        危险态由 settle 侧守卫拦（多轮审批仍暂停/取消/出错不触发）。"""
         sid = str(session_id or "").strip()
-        if not sid.startswith("cron_"):
-            return False
-        params = getattr(env, "params", None)
-        if not isinstance(params, dict):
-            return False
-        source = str(params.get("source") or "").strip()
-        if source not in _INTERRUPT_RESUME_SOURCES:
-            return False
-        answers = params.get("answers")
-        request_id = str(params.get("request_id") or "").strip()
-        return bool(request_id) and isinstance(answers, list)
+        return sid.startswith("cron_")
 
     @staticmethod
     def _is_outer_hitl_ask_user_payload(payload: dict[str, Any]) -> bool:
@@ -3488,12 +3524,19 @@ class MessageHandler(FileTransferMixin, ABC):
                 exc_info=True,
             )
 
-    async def _settle_timedout_cron_runs(self, session_id: str) -> None:
-        """Late final correction: settle timed-out cron run rows in DB."""
+    async def _settle_timedout_cron_runs(
+        self,
+        session_id: str,
+        *,
+        result_summary: str | None = None,
+    ) -> None:
+        """迟到终稿修正：DB 侧把该会话已按超时收口的行修正为完成。"""
         try:
             from jiuwenswarm.gateway.cron import run_store
 
-            await run_store.settle_timedout_runs_for_session(session_id)
+            await run_store.settle_timedout_runs_for_session(
+                session_id, result_summary=result_summary
+            )
         except Exception:  # noqa: BLE001
             logger.warning(
                 "[MessageHandler] settle timed-out cron runs failed session=%s",
@@ -3526,7 +3569,11 @@ class MessageHandler(FileTransferMixin, ABC):
             return
         sid = str(session_id or "").strip()
         try:
-            self._release_cron_permission_hold(sid)
+            self._release_cron_permission_hold(
+                sid,
+                resume_summary=self._pop_cron_session_final_text(sid),
+                resume_file_items=self._pop_cron_session_turn_files(sid),
+            )
             logger.info(
                 "[MessageHandler] released cron permission hold after interrupt "
                 "resume settled session_id=%s",
@@ -3580,6 +3627,15 @@ class MessageHandler(FileTransferMixin, ABC):
         ).strip()
         if event_name != "chat.final":
             return
+        # 捕获续跑终稿正文（按会话留最新一条）：调度器暂停后已停读流，
+        # 收口时用它补运行历史行的摘要，不捕获只能写成空摘要。
+        final_text = _extract_final_answer_text(payload)
+        if final_text:
+            text_map = getattr(self, "_cron_session_final_text", None)
+            if text_map is None:
+                text_map = {}
+                setattr(self, "_cron_session_final_text", text_map)
+            text_map[sid] = final_text
         content = payload.get("content")
         if not (isinstance(content, str) and content.strip()):
             return
@@ -3617,6 +3673,14 @@ class MessageHandler(FileTransferMixin, ABC):
         rid = str(request_id or "").strip()
         if not sid or not rid:
             return
+        meta = request_metadata if isinstance(request_metadata, dict) else {}
+        cron_meta = meta.get("cron") if isinstance(meta.get("cron"), dict) else {}
+        if cron_meta.get("job_id") or cron_meta.get("run_id") or sid.startswith("cron_"):
+
+            # 定时任务轮由调度器侧/续跑收口负责（收口会消费 _session_turn_files
+            # 里的产物项），这里不 pop，避免把产物项从续跑收口手里抢走。
+            return
+
         # chat.file 产物快照（累计于 publish 检查之前）：轮次结束即取出清空，
         # 无论本轮是否落通知都不遗留——定时任务轮的产物计数由调度器侧
         # （state.file_items → run_store）负责，此处取后即弃。
@@ -3631,10 +3695,6 @@ class MessageHandler(FileTransferMixin, ABC):
                     turn_artifacts, _total = _run_store_mod.normalize_artifacts(raw_bucket)
                 except Exception:  # noqa: BLE001
                     turn_artifacts = [f for f in raw_bucket if isinstance(f, dict)]
-        meta = request_metadata if isinstance(request_metadata, dict) else {}
-        cron_meta = meta.get("cron") if isinstance(meta.get("cron"), dict) else {}
-        if cron_meta.get("job_id") or cron_meta.get("run_id") or sid.startswith("cron_"):
-            return
         routing = meta.get("routing") if isinstance(meta.get("routing"), dict) else {}
         owner = str(
             routing.get("user_id") or meta.get("user_id") or ""
@@ -5475,7 +5535,12 @@ class MessageHandler(FileTransferMixin, ABC):
                         if _late_tasks is None:
                             _late_tasks = set()
                             setattr(self, "_late_final_settle_tasks", _late_tasks)
-                        _late_task = asyncio.create_task(self._settle_timedout_cron_runs(_late_sid))
+                        _late_task = asyncio.create_task(
+                            self._settle_timedout_cron_runs(
+                                _late_sid,
+                                result_summary=_extract_final_answer_text(_cf_final) or None,
+                            )
+                        )
                         _late_tasks.add(_late_task)
                         _late_task.add_done_callback(_late_tasks.discard)
                     except RuntimeError:  # noqa: BLE001

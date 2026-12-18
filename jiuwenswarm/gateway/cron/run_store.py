@@ -321,12 +321,51 @@ async def update_run_session(run_id: str, exec_session_id: str) -> None:
 
 
 
-async def settle_awaiting_runs_for_session(exec_session_id: str) -> int:
+def _settled_row_updates(
+    row: dict[str, Any],
+    now: datetime,
+    result_summary: str | None,
+    file_items: list[dict[str, Any]] | None,
+) -> dict[str, Any]:
+    """收口行的更新集：状态之外补齐耗时/摘要/产物（有数据才写，不覆盖旧值）。"""
+    updates: dict[str, Any] = {
+        "status": "completed",
+        "finished_at": now,
+        "updated_at": now,
+    }
+    if row.get("started_at") is not None:
+        try:
+            started = row["started_at"]
+            if isinstance(started, str):
+                started = datetime.fromisoformat(str(started).replace("Z", "+00:00"))
+            if started.tzinfo is None:
+                started = started.replace(tzinfo=dt_timezone.utc)
+            updates["duration_ms"] = int(max(0.0, (now - started).total_seconds() * 1000))
+        except Exception:  # noqa: BLE001
+            pass
+    summary = str(result_summary or "").strip()
+    if summary:
+        updates["result_summary"] = _truncate_summary(summary)
+    if file_items:
+        artifacts, artifact_count = normalize_artifacts(file_items)
+        if artifacts:
+            updates["artifacts"] = artifacts
+            updates["artifact_count"] = artifact_count
+            updates["workspace_dir"] = _common_workspace_dir(artifacts)
+    return updates
+
+
+async def settle_awaiting_runs_for_session(
+    exec_session_id: str,
+    *,
+    result_summary: str | None = None,
+    file_items: list[dict[str, Any]] | None = None,
+) -> int:
     """续跑收口兜底：把该执行会话上滞留 awaiting_approval 的行标为完成。
 
     网关在暂停与用户答复之间重启过时，调度器内存态已无该 run，仅靠
     内存回写会漏——按 exec_session_id 直接修库（幂等，无行则零改）。
-    """
+    续跑终稿正文/产物由调用方随收口一并传入，摘要与耗时同步刷新。"""
     sid = str(exec_session_id or "").strip()
     if not sid:
         return 0
@@ -343,7 +382,7 @@ async def settle_awaiting_runs_for_session(exec_session_id: str) -> int:
             await store.update(
                 _TABLE,
                 {"run_id": row.get("run_id")},
-                {"status": "completed", "finished_at": now, "updated_at": now},
+                _settled_row_updates(row, now, result_summary, file_items),
             )
             settled += 1
             logger.info(
@@ -358,13 +397,18 @@ async def settle_awaiting_runs_for_session(exec_session_id: str) -> int:
     return settled
 
 
-async def settle_timedout_runs_for_session(exec_session_id: str) -> int:
+async def settle_timedout_runs_for_session(
+    exec_session_id: str,
+    *,
+    result_summary: str | None = None,
+    file_items: list[dict[str, Any]] | None = None,
+) -> int:
     """迟到终稿修正：把该执行会话上已按超时收口的行修正为完成。
 
     超时分支的标记与 CHAT_CANCEL 和 AgentServer 端完成是异步赛跑：
     agent 先完成时会话保留完整结果而运行历史行已记超时。迟到终稿
-    落在 push 路径时按 exec_session_id 直接修库（幂等，无行则零改）。
-    """
+    落在 push 路径时按 exec_session_id 直接修库（幂等，无行则零改），
+    摘要与耗时随迟到终稿一并刷新。"""
     sid = str(exec_session_id or "").strip()
     if not sid:
         return 0
@@ -381,7 +425,7 @@ async def settle_timedout_runs_for_session(exec_session_id: str) -> int:
             await store.update(
                 _TABLE,
                 {"run_id": row.get("run_id")},
-                {"status": "completed", "finished_at": now, "updated_at": now},
+                _settled_row_updates(row, now, result_summary, file_items),
             )
             settled += 1
             logger.info(

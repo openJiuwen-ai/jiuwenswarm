@@ -771,23 +771,38 @@ class CronSchedulerService:
                 exc_info=True,
             )
 
-    def mark_permission_resume_succeeded(self, session_id: str) -> None:
-        """Resume ``chat.final`` arrived: leave awaiting_approval and release hold."""
+    def mark_permission_resume_succeeded(
+        self,
+        session_id: str,
+        *,
+        resume_summary: str | None = None,
+        resume_file_items: list[dict] | None = None,
+    ) -> None:
+        """Resume ``chat.final`` arrived: leave awaiting_approval and release hold.
+
+        续跑终稿正文/产物由流侧随收口传入：调度器在暂停后已停读 agent 流，
+        ``state.result_text`` 停在暂停前，不回填会把旧行写成空摘要。"""
         sid = str(session_id or "").strip()
         if not sid:
             return
+        summary = str(resume_summary or "").strip()
+        files = list(resume_file_items or [])
         for state in list(self._runs.values()):
             if str(getattr(state, "exec_session_id", "") or "").strip() != sid:
                 continue
             if state.status == "awaiting_approval":
                 state.status = "succeeded"
                 state.finished_at = self._now_fn()
+                if summary:
+                    state.result_text = summary
+                if files:
+                    state.file_items = list(state.file_items or []) + files
                 # 审批续跑完成：运行历史该行仍是暂停时刻的 awaiting_approval，
                 # 这里补一次终态回写（best-effort，fire-and-forget，不阻塞释放）。
-                # 任务持强引用防 GC（asyncio 仅弱引用裸任务）。
                 resumed = state
                 try:
                     task = asyncio.create_task(self._record_resumed_run_finished(resumed))
+                    # 任务持强引用防 GC（asyncio 仅弱引用裸任务）。
                     self._notify_resumed_tasks.add(task)
                     task.add_done_callback(self._notify_resumed_tasks.discard)
                 except RuntimeError:  # noqa: BLE001
@@ -795,26 +810,39 @@ class CronSchedulerService:
         # 内存态可能已不在（网关在暂停与答复之间重启过）：DB 侧兜底
         # 把该会话滞留的 awaiting_approval 行收口（fire-and-forget）。
         try:
-            settle_task = asyncio.create_task(self._settle_stale_awaiting_runs(sid))
+            settle_task = asyncio.create_task(
+                self._settle_stale_awaiting_runs(
+                    sid, result_summary=summary, file_items=files
+                )
+            )
             self._notify_resumed_tasks.add(settle_task)
             settle_task.add_done_callback(self._notify_resumed_tasks.discard)
         except RuntimeError:  # noqa: BLE001
             pass
         self.release_permission_hold_for_session(sid)
 
-    async def _settle_stale_awaiting_runs(self, session_id: str) -> None:
+    async def _settle_stale_awaiting_runs(
+        self,
+        session_id: str,
+        *,
+        result_summary: str | None = None,
+        file_items: list[dict] | None = None,
+    ) -> None:
         """续跑收口兜底：DB 侧清理该会话滞留的待审批行。"""
         try:
             from jiuwenswarm.gateway.cron import run_store
 
-            await run_store.settle_awaiting_runs_for_session(session_id)
+            await run_store.settle_awaiting_runs_for_session(
+                session_id,
+                result_summary=result_summary,
+                file_items=file_items,
+            )
         except Exception:  # noqa: BLE001
             logger.warning(
                 "[CronRun] settle stale awaiting runs failed session=%s",
                 session_id,
                 exc_info=True,
             )
-
 
     async def _record_resumed_run_finished(self, state: CronRunState) -> None:
         """审批续跑后的终态回写：用续跑结果覆盖 awaiting_approval 行。"""
