@@ -2520,10 +2520,6 @@
   },
   "team": {
     "delivery": {
-      "system": "System notification",
-      "default": "Default delivery",
-      "noExplicitMode": "Private message (source and mode unspecified)",
-      "loading": "Loading",
       "refreshFailed": "Refresh failed; existing values are from the last observation",
       "missingRecord": "Delivery status unavailable. Any values shown are from the last update.",
       "requested": "Requested mode",
@@ -2531,9 +2527,8 @@
       "receiverDecision": "Receiver decision",
       "handled": "Handled",
       "pending": "Pending",
-      "unrecorded": "No receiver decision recorded yet",
       "unavailable": "No receipt yet",
-      "evidenceTip": "System notifications come from the framework. Default delivery means the sender omitted the mode. Jev does not route private messages. Handled means consumed, not task completion.",
+      "evidenceTip": "Jev does not route private messages. A handled receipt confirms message consumption only.",
       "modes": {
         "steer": "steer: notify at a tool boundary",
         "follow_up": "follow_up: process after the current task",

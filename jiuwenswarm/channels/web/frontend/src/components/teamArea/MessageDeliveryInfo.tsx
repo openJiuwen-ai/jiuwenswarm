@@ -12,7 +12,6 @@ export interface DeliveryState {
   observation?: 'missing' | 'error';
   meta: {
     private_delivery_mode?: string;
-    delivery_source?: 'system' | 'default';
     receiver_routed?: boolean;
     delivery_feedback?: Record<string, { mode?: string; handled?: boolean }>;
   };
@@ -23,7 +22,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function normalizeDeliveryMeta(raw: unknown): DeliveryState['meta'] {
-  if (!isRecord(raw)) return {};
+  if (!isRecord(raw) || raw.template || raw.delivery_source === 'system') return {};
   const feedback: NonNullable<DeliveryState['meta']['delivery_feedback']> = Object.create(null);
   const entries = isRecord(raw.delivery_feedback) ? raw.delivery_feedback : {};
   for (const member of Object.keys(entries).sort()) {
@@ -35,8 +34,6 @@ function normalizeDeliveryMeta(raw: unknown): DeliveryState['meta'] {
     };
   }
   return {
-    delivery_source: raw.template || raw.delivery_source === 'system' ? 'system'
-      : raw.delivery_source === 'default' ? 'default' : undefined,
     private_delivery_mode: typeof raw.private_delivery_mode === 'string' ? raw.private_delivery_mode : undefined,
     receiver_routed: typeof raw.receiver_routed === 'boolean' ? raw.receiver_routed : undefined,
     delivery_feedback: feedback,
@@ -153,7 +150,7 @@ export function MessageDeliveryInfo({ event }: { event: ParsedTeamEvent }) {
 export function MessageDeliveryDetails({ event, state }: { event: ParsedTeamEvent; state?: DeliveryState }) {
   const { t } = useTranslation();
   const meta = normalizeDeliveryMeta(state?.meta);
-  if (!isAgentExchange(event) || meta.delivery_source === 'system') return null;
+  if (!isAgentExchange(event)) return null;
   const mode = meta.private_delivery_mode;
   const feedback = Object.entries(meta.delivery_feedback ?? {}).filter(([, entry]) =>
     ['steer', 'follow_up', 'drop', 'legacy'].includes(entry.mode ?? ''));
