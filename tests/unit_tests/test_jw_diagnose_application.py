@@ -159,3 +159,42 @@ def test_saved_evidence_chart_is_local_scoped_and_bilingual(data: Path):
         assert saved["chart"] in (directory / (saved["saved"] + ".md")).read_text()
     filtered = invoke(data, *args, "--save", "--request-id", "unrelated")
     assert "visible" not in (directory / filtered["chart"]).read_text()
+
+
+def test_local_records_require_matching_signals_and_existing_files(
+    data: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    from jwdiag import related
+
+    folder = data / "bugfix"
+    folder.mkdir()
+    monkeypatch.setattr(related, "DOCS", data)
+    name = "B_20261124_1214_event-loop-block"
+    (folder / (name + ".md")).write_text(PRIVATE)
+    row = f"| [{name}]({name}.md) | B | Worker 事件循环阻塞 | {PRIVATE} |\n"
+    (folder / "INDEX.md").write_text(row + row + row.replace(name, "B_absent"))
+    assert related.related([])["matches"] == []
+    result = related.related([{"code": "worker_stack", "refs": ["a", "b"]}])
+    assert result["unavailable"] == ["specs"]
+    assert result["matches"] == [{
+        "id": name, "path": f".agents/agent-docs/bugfix/{name}.md", "signals": {"worker_stack": ["a", "b"]},
+    }]
+
+
+def test_related_replays_stall_evidence_without_session_text(data: Path):
+    for index in range(3):
+        row = {"observed_at": time.time() - 5 + index, "worker_loop_beat_age": 15, "last_rx_age": 0.5,
+               "worker_instance": "wk", "worker_stall_context": {"stack": [
+                   {"file": "skill.py", "line": 30, "function": "scan"},
+               ]}}
+        with (data / "logs/agent/agent_server.log").open("a") as output:
+            output.write("[Supervisor] runtime diagnostics: " + json.dumps(row) + "\n")
+    run = invoke(data, "snapshot")["diagnosis_id"]
+    args = ["report", "--diagnosis-id", run, "--related"]
+    report = invoke(data, *args, "--lang", "en")
+    assert not report["related"]["unavailable"]
+    matches = report["related"]["matches"]
+    assert any("worker_stack" in item["signals"] for item in matches)
+    assert len({item["path"] for item in matches}) == len(matches)
+    assert "本地相关记录" in invoke(data, *args, "--lang", "zh", text=True)
