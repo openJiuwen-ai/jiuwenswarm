@@ -145,12 +145,14 @@ documents:
         disposition: mapped
         targets:
         - skill-management
-        reason: 本批涉及的文档均明确是技能卸载、批量卸载或列表分页；SkillManager/skills handler 与 skill-management 定义一致。只为这些文档承接旧适配层引用，不把整个扩展目录全局归到技能管理。
+        reason: 本批涉及的文档均明确是技能卸载、批量卸载或列表分页；SkillManager/skills handler 与 skill-management
+          定义一致。只为这些文档承接旧适配层引用，不把整个扩展目录全局归到技能管理。
       jiuwenswarm/extensions/runtime_management_extension:
         disposition: mapped
         targets:
         - skill-management
-        reason: 本批涉及的文档均明确是技能卸载、批量卸载或列表分页；SkillManager/skills handler 与 skill-management 定义一致。只为这些文档承接旧适配层引用，不把整个扩展目录全局归到技能管理。
+        reason: 本批涉及的文档均明确是技能卸载、批量卸载或列表分页；SkillManager/skills handler 与 skill-management
+          定义一致。只为这些文档承接旧适配层引用，不把整个扩展目录全局归到技能管理。
       agent-gateway/channel_manager/web:
         disposition: mapped
         targets:
@@ -165,9 +167,10 @@ documents:
     references:
       jiuwenswarm/extensions_v2/webui:
         disposition: mapped
-        targets: &id014
+        targets: &id012
         - extension-webui
-        reason: 新增 extension-webui，父级 extension-runtime，承接插件界面的后端渲染协议、实例与槽位管理、前端宿主挂载及交互路由；现有公共 web-ui 关联保留。
+        reason: 新增 extension-webui，父级 extension-runtime，承接插件界面的后端渲染协议、实例与槽位管理、前端宿主挂载及交互路由；现有公共
+          web-ui 关联保留。
   bugfix/gateway/channel_manager/B_20261102_1644_cron-web-default-project-id.md:
     source_sha256: 5fc55e629b50882ab800bfec9f50e5972e6bcddde778c6cb86fb6e818e658dff
     references:
@@ -202,9 +205,10 @@ documents:
     references:
       jiuwenbox/src/jiuwenbox/server:
         disposition: mapped
-        targets: &id001
+        targets:
         - sandbox-service
-        reason: 新增顶层 sandbox-service，承接本仓 jiuwenbox 沙箱服务的生命周期、隔离执行、文件和命令接口及部署；与 Core sandbox 调用侧适配分别登记，privacyproxy 单独确认。
+        reason: 新增顶层 sandbox-service，承接本仓 jiuwenbox 沙箱服务的生命周期、隔离执行、文件和命令接口及部署；与 Core
+          sandbox 调用侧适配分别登记，privacyproxy 单独确认。
   bugfix/jiuwenswarm/B_20261031_0946_ttse-codecheck-boundaries.md:
     source_sha256: 4234d55a64e86d0a9146c9d0812f4c26ecdc05639ba57f91a5e1251c14d36ac7
     references:
@@ -217,7 +221,8 @@ documents:
         disposition: mapped
         targets:
         - agent-plugin-runtime
-        reason: OPT-04-C：按本文实际 Agent 插件运行服务、Rail 挂载和资源生命周期范围归入 agent-plugin-runtime；原 SDK/适配器声明保留，不据父目录推断其他文档。
+        reason: OPT-04-C：按本文实际 Agent 插件运行服务、Rail 挂载和资源生命周期范围归入 agent-plugin-runtime；原
+          SDK/适配器声明保留，不据父目录推断其他文档。
   bugfix/jiuwenswarm/B_20261120_1958_debug-worker-shutdown-budget.md:
     source_sha256: 63259e45bfe85d5eb938293d99e99be495f47aa63e7eb858b3f5e19c976e707f
     references:
@@ -234,8 +239,8 @@ documents:
         targets:
         - agent-runtime
         - session-management
-        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有 agent-runtime/session-management，不把整个
-          runtime 根目录视为单一全局别名。
+        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有
+          agent-runtime/session-management，不把整个 runtime 根目录视为单一全局别名。
   bugfix/jiuwenswarm/B_20261121_1817_parked-team-busy-snapshot-reseed.md:
     source_sha256: 32985f6be58b64acf54239462d65404ddebbf60bacd799be9707648952ae18cf
     references:
@@ -244,8 +249,8 @@ documents:
         targets:
         - agent-runtime
         - session-management
-        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有 agent-runtime/session-management，不把整个
-          runtime 根目录视为单一全局别名。
+        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有
+          agent-runtime/session-management，不把整个 runtime 根目录视为单一全局别名。
   bugfix/jiuwenswarm/B_20261201_1112_debug-state-atomic-write.md:
     source_sha256: 363caacd96e09326ab6bab17f043d77232eaaa2aa3ddf7a2f9633c04aa5685d2
     references:
@@ -259,12 +264,12 @@ documents:
     references:
       jiuwenswarm/common:
         disposition: mapped
-        targets: &id002
+        targets: &id001
         - ptc-runtime
         reason: 新增 ptc-runtime，父级 agent-harness，统一描述 PTC 执行模式、进程内 V8 引擎、工具调用桥接及对应会话配置；原生引擎暂不另设子模块，外仓协议后续单独确认。
       jiuwenswarm/common/config_panel:
         disposition: mapped
-        targets: *id002
+        targets: *id001
         reason: 新增 ptc-runtime，父级 agent-harness，统一描述 PTC 执行模式、进程内 V8 引擎、工具调用桥接及对应会话配置；原生引擎暂不另设子模块，外仓协议后续单独确认。
   bugfix/jiuwenswarm/B_20261208_1446_team-pause-mailbox-round-fence.md:
     source_sha256: a190f48f259988d8a32f409a43de22bbe31311343e59255b190eba3dbf4054ec
@@ -274,8 +279,8 @@ documents:
         targets:
         - agent-runtime
         - session-management
-        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有 agent-runtime/session-management，不把整个
-          runtime 根目录视为单一全局别名。
+        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有
+          agent-runtime/session-management，不把整个 runtime 根目录视为单一全局别名。
   bugfix/jiuwenswarm/B_20261208_2038_user-backend-proxy-link-binding.md:
     source_sha256: a6331dfee719ae6a3cd5d325c05091792f348c493ffedcf3c6affe5927ae62c7
     references: {}
@@ -292,8 +297,8 @@ documents:
         targets:
         - agent-runtime
         - session-management
-        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有 agent-runtime/session-management，不把整个
-          runtime 根目录视为单一全局别名。
+        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有
+          agent-runtime/session-management，不把整个 runtime 根目录视为单一全局别名。
   bugfix/jiuwenswarm/agents/harness/common/rails/B_20261126_1625_enterprise-cron-permission-rail-a4p-decouple.md:
     source_sha256: 6c14bfa51df6079a1e5c56d05eae9cdbc5588f5e11f9e337393abb76117a9859
     references: {}
@@ -305,7 +310,8 @@ documents:
     source_sha256: 132868e73f848f367017968292ce048476acfd58e5cfe823a5358d306236458c
     references:
       jiuwenswarm/enterprise/team:
-        reason: 真实调用 enterprise/team/session_live.py 的 publish_team_session_file，修复企业团队 Web live 投递与非 Web push 补发边界。
+        reason: 真实调用 enterprise/team/session_live.py 的 publish_team_session_file，修复企业团队
+          Web live 投递与非 Web push 补发边界。
         targets:
         - enterprise-team
         disposition: mapped
@@ -314,22 +320,24 @@ documents:
     references:
       jiuwenswarm/channels/desktop/electron:
         disposition: mapped
-        targets: &id003
+        targets: &id002
         - desktop
-        reason: 新增 desktop，父级 channel-access，承接 Desktop/Electron 桌面入口及宿主权限、下载、浏览器容器和打包生命周期；Office/WPS 插件单独确认。
+        reason: 新增 desktop，父级 channel-access，承接 Desktop/Electron 桌面入口及宿主权限、下载、浏览器容器和打包生命周期；Office/WPS
+          插件单独确认。
   bugfix/jiuwenswarm/channels/desktop/B_20261202_2305_desktop-export-zip-mime.md:
     source_sha256: 7ed11ebe0d05eba05fc9eef1eaf48ab757576cf49cbd9b4034fca73a03baae05
     references:
       jiuwenswarm/common:
         targets:
         - channel-access
-        reason: common/file_download_token.py 提供 Web、AgentServer 分块下载等入口共用的规范 MIME 与下载票据，归多入口交付聚合 channel-access；桌面保存逻辑保留已确认
-          desktop 关联。
+        reason: common/file_download_token.py 提供 Web、AgentServer 分块下载等入口共用的规范 MIME
+          与下载票据，归多入口交付聚合 channel-access；桌面保存逻辑保留已确认 desktop 关联。
         disposition: mapped
       jiuwenswarm/channels/desktop:
         disposition: mapped
-        targets: *id003
-        reason: 新增 desktop，父级 channel-access，承接 Desktop/Electron 桌面入口及宿主权限、下载、浏览器容器和打包生命周期；Office/WPS 插件单独确认。
+        targets: *id002
+        reason: 新增 desktop，父级 channel-access，承接 Desktop/Electron 桌面入口及宿主权限、下载、浏览器容器和打包生命周期；Office/WPS
+          插件单独确认。
   bugfix/jiuwenswarm/channels/desktop/B_20261203_1908_frozen-python-script-import.md:
     source_sha256: 10ffeaaf486d54dccf736cea2f10b46d070b90288e217bcc27a8ba4fc7e75947
     references:
@@ -342,16 +350,18 @@ documents:
     references:
       jiuwenswarm/channels/desktop/electron:
         disposition: mapped
-        targets: *id003
-        reason: 新增 desktop，父级 channel-access，承接 Desktop/Electron 桌面入口及宿主权限、下载、浏览器容器和打包生命周期；Office/WPS 插件单独确认。
+        targets: *id002
+        reason: 新增 desktop，父级 channel-access，承接 Desktop/Electron 桌面入口及宿主权限、下载、浏览器容器和打包生命周期；Office/WPS
+          插件单独确认。
   bugfix/jiuwenswarm/channels/desktop/office_addins/B_20261128_1728_addin-atomic-write.md:
     source_sha256: 0ba96dd8f0e0122b5ef771be8f9082b1b8d853be4dc7b6dc6c29c19c6b0cba92
     references:
       jiuwenswarm/channels/desktop/office_addins:
         disposition: mapped
-        targets: &id005
+        targets: &id004
         - office-integration
-        reason: 新增顶层 office-integration，统一承接 Office/WPS 客户端任务窗格、桌面插件接入及服务端 Office 工具合同和文档协作能力，暂不细分子模块。
+        reason: 新增顶层 office-integration，统一承接 Office/WPS 客户端任务窗格、桌面插件接入及服务端 Office
+          工具合同和文档协作能力，暂不细分子模块。
   bugfix/jiuwenswarm/channels/web/B_20261125_1146_design-shared-path-regressions.md:
     source_sha256: ca5c1fbbe335ddb0c17a223cb2b58d8257ef6fb499a64152f70a09b385b4a85a
     references:
@@ -378,41 +388,47 @@ documents:
     references:
       jiuwenswarm/common:
         disposition: mapped
-        targets: &id004
+        targets: &id003
         - rea-integration
-        reason: 新增顶层 rea-integration，承接 REA 安装配置、平台适配、能力就绪探测及 MCP 集成，保留既有公共 MCP 和 Web UI 关联。
+        reason: 新增顶层 rea-integration，承接 REA 安装配置、平台适配、能力就绪探测及 MCP 集成，保留既有公共 MCP 和
+          Web UI 关联。
   bugfix/jiuwenswarm/channels/web/B_20261127_1718_rea-live-mcp-availability.md:
     source_sha256: 06b47a52d78223f5eed8d146f8b4f1c93297b2c6bf5039d42c619a970012cba4
     references:
       jiuwenswarm/common:
         disposition: mapped
-        targets: *id004
-        reason: 新增顶层 rea-integration，承接 REA 安装配置、平台适配、能力就绪探测及 MCP 集成，保留既有公共 MCP 和 Web UI 关联。
+        targets: *id003
+        reason: 新增顶层 rea-integration，承接 REA 安装配置、平台适配、能力就绪探测及 MCP 集成，保留既有公共 MCP 和
+          Web UI 关联。
   bugfix/jiuwenswarm/channels/web/B_20261130_1120_rea-assigned-issue-closure.md:
     source_sha256: a81d7eec09eb5d4d9f6da697fd94feee7f6e3334da50a3634615dc6d70636767
     references:
       jiuwenswarm/common:
         disposition: mapped
-        targets: *id004
-        reason: 新增顶层 rea-integration，承接 REA 安装配置、平台适配、能力就绪探测及 MCP 集成，保留既有公共 MCP 和 Web UI 关联。
+        targets: *id003
+        reason: 新增顶层 rea-integration，承接 REA 安装配置、平台适配、能力就绪探测及 MCP 集成，保留既有公共 MCP 和
+          Web UI 关联。
   bugfix/jiuwenswarm/channels/web/B_20261130_1528_rea-macos-clean-install-and-empty-ask.md:
     source_sha256: 3910782b6c6f130075a293ab88e84cb9d1875f19b530f783c5e20a210e3d7f00
     references:
       jiuwenswarm/common:
         disposition: mapped
-        targets: *id004
-        reason: 新增顶层 rea-integration，承接 REA 安装配置、平台适配、能力就绪探测及 MCP 集成，保留既有公共 MCP 和 Web UI 关联。
+        targets: *id003
+        reason: 新增顶层 rea-integration，承接 REA 安装配置、平台适配、能力就绪探测及 MCP 集成，保留既有公共 MCP 和
+          Web UI 关联。
       jiuwenswarm/resources/rea:
         disposition: not-applicable
         targets: []
-        reason: 这是内置技能、提示词、能力资料或运行资源的物理范围；保留资源路径，不给资源子目录逐个建立业务模块。目录/安装功能可关联现有 skill-management，实际应用或 REA 能力的逻辑定义另行确认。
+        reason: 这是内置技能、提示词、能力资料或运行资源的物理范围；保留资源路径，不给资源子目录逐个建立业务模块。目录/安装功能可关联现有 skill-management，实际应用或
+          REA 能力的逻辑定义另行确认。
   bugfix/jiuwenswarm/channels/web/B_20261201_1720_pane-borrows-desktop-login.md:
     source_sha256: 122c7c2ded5878e2ef2f4a433f823d1fbe5903dfaeae5fa97139ea72a46b1043
     references:
       jiuwenswarm/channels/desktop/office_addins:
         disposition: mapped
-        targets: *id005
-        reason: 新增顶层 office-integration，统一承接 Office/WPS 客户端任务窗格、桌面插件接入及服务端 Office 工具合同和文档协作能力，暂不细分子模块。
+        targets: *id004
+        reason: 新增顶层 office-integration，统一承接 Office/WPS 客户端任务窗格、桌面插件接入及服务端 Office
+          工具合同和文档协作能力，暂不细分子模块。
   bugfix/jiuwenswarm/channels/web/frontend/B_20261117_1727_model-output-token-limit.md:
     source_sha256: 3d3a8f1f46143445a011b7b32b6111747a88acf20f3b0236bfe67bdf483264c3
     references:
@@ -420,7 +436,8 @@ documents:
         disposition: mapped
         targets:
         - model-management
-        reason: 公共模型资源与配置整类确认：新增 model-management，父级 agent-server；8篇文档的9项公共模型配置声明关联该模块。企业模板解析和企业 Team 模型选择保留已确认企业子模块关联，原文、历史引用与代码路径保留。
+        reason: 公共模型资源与配置整类确认：新增 model-management，父级 agent-server；8篇文档的9项公共模型配置声明关联该模块。企业模板解析和企业
+          Team 模型选择保留已确认企业子模块关联，原文、历史引用与代码路径保留。
   bugfix/jiuwenswarm/channels/web/frontend/B_20261121_1529_skill-install-toast-display-name-width.md:
     source_sha256: 9c2adb2f2c6278e07ef9c24d10b8897c4ca1fb8a52b9e83fe285b2e2ebaa8aa6
     references: {}
@@ -449,7 +466,8 @@ documents:
         disposition: mapped
         targets:
         - model-management
-        reason: 公共模型资源与配置整类确认：新增 model-management，父级 agent-server；8篇文档的9项公共模型配置声明关联该模块。企业模板解析和企业 Team 模型选择保留已确认企业子模块关联，原文、历史引用与代码路径保留。
+        reason: 公共模型资源与配置整类确认：新增 model-management，父级 agent-server；8篇文档的9项公共模型配置声明关联该模块。企业模板解析和企业
+          Team 模型选择保留已确认企业子模块关联，原文、历史引用与代码路径保留。
   bugfix/jiuwenswarm/common/B_20261120_2339_singleton-model-is-default.md:
     source_sha256: ac056b7807221a110225621b543c78afc35fcb482ce02a1dbac2c22dcdb68995
     references:
@@ -457,7 +475,8 @@ documents:
         disposition: mapped
         targets:
         - model-management
-        reason: 公共模型资源与配置整类确认：新增 model-management，父级 agent-server；8篇文档的9项公共模型配置声明关联该模块。企业模板解析和企业 Team 模型选择保留已确认企业子模块关联，原文、历史引用与代码路径保留。
+        reason: 公共模型资源与配置整类确认：新增 model-management，父级 agent-server；8篇文档的9项公共模型配置声明关联该模块。企业模板解析和企业
+          Team 模型选择保留已确认企业子模块关联，原文、历史引用与代码路径保留。
   bugfix/jiuwenswarm/common/B_20261121_0108_pypi-update-version-baseline.md:
     source_sha256: 1750d1ba0905f7f6317df0496b6d68fbac5fe2d02a9a07b2a844fbc4d8dbb708
     references:
@@ -471,8 +490,9 @@ documents:
     references:
       jiuwenswarm/common:
         disposition: mapped
-        targets: *id004
-        reason: 新增顶层 rea-integration，承接 REA 安装配置、平台适配、能力就绪探测及 MCP 集成，保留既有公共 MCP 和 Web UI 关联。
+        targets: *id003
+        reason: 新增顶层 rea-integration，承接 REA 安装配置、平台适配、能力就绪探测及 MCP 集成，保留既有公共 MCP 和
+          Web UI 关联。
   bugfix/jiuwenswarm/common/B_20261126_1631_shared-workspace-dir-metadata.md:
     source_sha256: e3cd4df10688c99714217facfc5732bc5bf7ccc05b6e15231d1c8035b98c0408
     references:
@@ -486,10 +506,10 @@ documents:
     references:
       jiuwenswarm/common:
         disposition: mapped
-        targets: &id011
+        targets: &id010
         - symphony-integration
-        reason: 新增 symphony-integration，父级 agent-runtime，承接 Swarm 对 Core Symphony 的宿主集成、配置与图谱迁移、SkillPack 候选及编排服务适配；Core 实现仍归
-          agent-core:symphony，保留跨仓消费关系。
+        reason: 新增 symphony-integration，父级 agent-runtime，承接 Swarm 对 Core Symphony
+          的宿主集成、配置与图谱迁移、SkillPack 候选及编排服务适配；Core 实现仍归 agent-core:symphony，保留跨仓消费关系。
   bugfix/jiuwenswarm/common/B_20261128_1414_call-goal-ui-language.md:
     source_sha256: b50bb5f7424c80fdf50e9ea14f11629a78b32eee4ad940a68f26cfaae8cdc68b
     references:
@@ -503,8 +523,8 @@ documents:
         targets:
         - language-context
         - enterprise-language-preferences
-        reason: OPT-02：区分公共语言决议、个人版回退与企业偏好 DB/memo；企业专属来源保持 enterprise 子模块，原代码路径不变。 历史依据（本次仅细分职责）：按用户指定的企业分类，将 language-context
-          归属 enterprise；保留语言偏好、请求/会话上下文与运行本地化的已提议职责。
+        reason: OPT-02：区分公共语言决议、个人版回退与企业偏好 DB/memo；企业专属来源保持 enterprise 子模块，原代码路径不变。
+          历史依据（本次仅细分职责）：按用户指定的企业分类，将 language-context 归属 enterprise；保留语言偏好、请求/会话上下文与运行本地化的已提议职责。
   bugfix/jiuwenswarm/common/B_20261130_1533_team-migration-links.md:
     source_sha256: 5ab62d9119537c64169877bc99694f7df14b48d4b99b8c5282fa352cef97e2ab
     references:
@@ -533,8 +553,9 @@ documents:
     references:
       jiuwenswarm/common:
         disposition: mapped
-        targets: *id004
-        reason: 新增顶层 rea-integration，承接 REA 安装配置、平台适配、能力就绪探测及 MCP 集成，保留既有公共 MCP 和 Web UI 关联。
+        targets: *id003
+        reason: 新增顶层 rea-integration，承接 REA 安装配置、平台适配、能力就绪探测及 MCP 集成，保留既有公共 MCP 和
+          Web UI 关联。
   bugfix/jiuwenswarm/common/config_panel/B_20261118_1127_tui-env-atomic-write.md:
     source_sha256: 1518b5631a65d4e1d5b6006cd245e119f400793c0b1c50bc80a7104ef7ff91fe
     references:
@@ -547,7 +568,8 @@ documents:
         disposition: mapped
         targets:
         - tui
-        reason: files 明确为 tui_models_handlers.py，正文是 TUI config.get/set；原目录混合 Web/TUI 的问题应按文档分开，不给整个 config_panel 定归属。
+        reason: files 明确为 tui_models_handlers.py，正文是 TUI config.get/set；原目录混合 Web/TUI
+          的问题应按文档分开，不给整个 config_panel 定归属。
       tests/unit_tests/common:
         disposition: not-applicable
         targets: []
@@ -557,34 +579,39 @@ documents:
     references:
       jiuwenswarm/common/credentials:
         disposition: mapped
-        targets: &id006
+        targets: &id005
         - credential-resolution
-        reason: 通用凭据解析整类确认：新增 credential-resolution，父级 agent-server，负责配置凭据字段识别、exec 引用解析、命令参数处理、输出解码和缓存；企业身份与授权仍归 enterprise-access。
+        reason: 通用凭据解析整类确认：新增 credential-resolution，父级 agent-server，负责配置凭据字段识别、exec
+          引用解析、命令参数处理、输出解码和缓存；企业身份与授权仍归 enterprise-access。
   bugfix/jiuwenswarm/common/credentials/B_20261201_1438_exec-stdout-decoding.md:
     source_sha256: 6710f7252ae117b71dcf8ea9b093d8dd298d887d0450ef8ef3b53dcca847efb1
     references:
       jiuwenswarm/common/credentials:
         disposition: mapped
-        targets: *id006
-        reason: 通用凭据解析整类确认：新增 credential-resolution，父级 agent-server，负责配置凭据字段识别、exec 引用解析、命令参数处理、输出解码和缓存；企业身份与授权仍归 enterprise-access。
+        targets: *id005
+        reason: 通用凭据解析整类确认：新增 credential-resolution，父级 agent-server，负责配置凭据字段识别、exec
+          引用解析、命令参数处理、输出解码和缓存；企业身份与授权仍归 enterprise-access。
   bugfix/jiuwenswarm/enterprise/B_20261201_2140_agent-id-quota-policy-match.md:
     source_sha256: 68cf498ca3360739b0e3e692ca61c74bfd08778e356ebed4e10e4a94008cade6
     references:
       jiuwenswarm/enterprise/team:
         disposition: mapped
-        targets: &id007
+        targets: &id006
         - quota-management
-        reason: 新增 quota-management，父级 enterprise，与 enterprise-policy、tenant-management 平级；承接团队和工作区配额的策略匹配、用量占用、写入门禁及删除清理。
+        reason: 新增 quota-management，父级 enterprise，与 enterprise-policy、tenant-management
+          平级；承接团队和工作区配额的策略匹配、用量占用、写入门禁及删除清理。
       jiuwenswarm/enterprise/capabilities/workspace:
         disposition: mapped
-        targets: *id007
-        reason: 新增 quota-management，父级 enterprise，与 enterprise-policy、tenant-management 平级；承接团队和工作区配额的策略匹配、用量占用、写入门禁及删除清理。
+        targets: *id006
+        reason: 新增 quota-management，父级 enterprise，与 enterprise-policy、tenant-management
+          平级；承接团队和工作区配额的策略匹配、用量占用、写入门禁及删除清理。
       jiuwenswarm/enterprise/tenant:
         disposition: mapped
-        targets: &id008
+        targets: &id007
         - tenant-management
-        reason: 新增 enterprise，父级 agent-server；enterprise-policy 与 tenant-management 为其平级子模块。enterprise-policy 保留已确认策略模板职责，tenant-management
-          负责多租户身份上下文、请求绑定及租户 Agent 资源池管理。
+        reason: 新增 enterprise，父级 agent-server；enterprise-policy 与 tenant-management
+          为其平级子模块。enterprise-policy 保留已确认策略模板职责，tenant-management 负责多租户身份上下文、请求绑定及租户
+          Agent 资源池管理。
   bugfix/jiuwenswarm/enterprise/config/B_20261126_1045_ui-lang-over-yaml-zh.md:
     source_sha256: 96a95cd961bc575fdc85e97d393d059cc2437bb3409dc2448c751f6dcb06d095
     references:
@@ -593,8 +620,8 @@ documents:
         targets:
         - language-context
         - enterprise-language-preferences
-        reason: OPT-02：区分公共语言决议、个人版回退与企业偏好 DB/memo；企业专属来源保持 enterprise 子模块，原代码路径不变。 历史依据（本次仅细分职责）：按用户指定的企业分类，将 language-context
-          归属 enterprise；保留语言偏好、请求/会话上下文与运行本地化的已提议职责。
+        reason: OPT-02：区分公共语言决议、个人版回退与企业偏好 DB/memo；企业专属来源保持 enterprise 子模块，原代码路径不变。
+          历史依据（本次仅细分职责）：按用户指定的企业分类，将 language-context 归属 enterprise；保留语言偏好、请求/会话上下文与运行本地化的已提议职责。
   bugfix/jiuwenswarm/enterprise/config/B_20261201_2100_turn-language-follows-query.md:
     source_sha256: 657c6eb9189aaba091d8908ed5c113b371c45d1abc959d7181d7b2226ee0281d
     references:
@@ -603,125 +630,132 @@ documents:
         targets:
         - language-context
         - enterprise-language-preferences
-        reason: OPT-02：区分公共语言决议、个人版回退与企业偏好 DB/memo；企业专属来源保持 enterprise 子模块，原代码路径不变。 历史依据（本次仅细分职责）：按用户指定的企业分类，将 language-context
-          归属 enterprise；保留语言偏好、请求/会话上下文与运行本地化的已提议职责。
+        reason: OPT-02：区分公共语言决议、个人版回退与企业偏好 DB/memo；企业专属来源保持 enterprise 子模块，原代码路径不变。
+          历史依据（本次仅细分职责）：按用户指定的企业分类，将 language-context 归属 enterprise；保留语言偏好、请求/会话上下文与运行本地化的已提议职责。
       jiuwenswarm/common/i18n:
         disposition: mapped
         targets:
         - language-context
-        reason: OPT-02：区分公共语言决议、个人版回退与企业偏好 DB/memo；企业专属来源保持 enterprise 子模块，原代码路径不变。 历史依据（本次仅细分职责）：按用户指定的企业分类，将 language-context
-          归属 enterprise；保留语言偏好、请求/会话上下文与运行本地化的已提议职责。
+        reason: OPT-02：区分公共语言决议、个人版回退与企业偏好 DB/memo；企业专属来源保持 enterprise 子模块，原代码路径不变。
+          历史依据（本次仅细分职责）：按用户指定的企业分类，将 language-context 归属 enterprise；保留语言偏好、请求/会话上下文与运行本地化的已提议职责。
   bugfix/jiuwenswarm/enterprise/tenant/B_20261130_2207_agent-pool-aging-limits.md:
     source_sha256: ead9beddd9d0849f2d17f66fc3bcdd357ae1f0e4e2209939f4231aeab40fa778
     references:
       jiuwenswarm/enterprise/tenant:
         disposition: mapped
-        targets: *id008
-        reason: 新增 enterprise，父级 agent-server；enterprise-policy 与 tenant-management 为其平级子模块。enterprise-policy 保留已确认策略模板职责，tenant-management
-          负责多租户身份上下文、请求绑定及租户 Agent 资源池管理。
+        targets: *id007
+        reason: 新增 enterprise，父级 agent-server；enterprise-policy 与 tenant-management
+          为其平级子模块。enterprise-policy 保留已确认策略模板职责，tenant-management 负责多租户身份上下文、请求绑定及租户
+          Agent 资源池管理。
   bugfix/jiuwenswarm/extensions/app_market/B_20261119_1416_builtin-extension-discovery.md:
     source_sha256: e99981f1ab8e2af4e71cce37abfcd1abdb13460038a0e6c5081b242f780524ab
     references:
       jiuwenswarm/common:
         targets:
         - app-market
-        reason: 本篇 common/config.py 与 utils.py 的扩展目录、dotenv 和 Gateway 配置迁移用于恢复内置 app_market 扩展发现和 RPC 可用性，按本文产品职责关联 app-market。
+        reason: 本篇 common/config.py 与 utils.py 的扩展目录、dotenv 和 Gateway 配置迁移用于恢复内置 app_market
+          扩展发现和 RPC 可用性，按本文产品职责关联 app-market。
         disposition: mapped
       jiuwenswarm/channels/desktop:
         disposition: mapped
-        targets: *id003
-        reason: 新增 desktop，父级 channel-access，承接 Desktop/Electron 桌面入口及宿主权限、下载、浏览器容器和打包生命周期；Office/WPS 插件单独确认。
+        targets: *id002
+        reason: 新增 desktop，父级 channel-access，承接 Desktop/Electron 桌面入口及宿主权限、下载、浏览器容器和打包生命周期；Office/WPS
+          插件单独确认。
       jiuwenswarm/extensions/app_market:
         disposition: mapped
-        targets: &id009
+        targets: &id008
         - app-market
         reason: 新增顶层 app-market，承接应用登记、Hub 安装分发、运行启停、删除及应用角色和项目绑定等配套能力，暂不细分子模块；公共扩展框架单独确认。
   bugfix/jiuwenswarm/extensions/app_market/B_20261124_1429_local-app-removal-and-conversion.md:
-    source_sha256: 12778de32d09c83fcaa4560948ae1dac3b7ddd526ed148d723a5e406256ed35f
+    source_sha256: 38ccd91a8bb68fbcdbf969461e2c856c88bc7743f62e3636bc162623544a17d8
     references:
       jiuwenswarm/extensions/app_market:
         disposition: mapped
-        targets: *id009
+        targets: *id008
         reason: 新增顶层 app-market，承接应用登记、Hub 安装分发、运行启停、删除及应用角色和项目绑定等配套能力，暂不细分子模块；公共扩展框架单独确认。
   bugfix/jiuwenswarm/extensions/app_market/B_20261126_2025_installed-app-icon-expiry.md:
     source_sha256: da00f62bc90a8fb689d0a79aea09aef8436735e8326939d7cbe712ea71f6f4af
     references:
       jiuwenswarm/extensions/app_market:
         disposition: mapped
-        targets: *id009
+        targets: *id008
         reason: 新增顶层 app-market，承接应用登记、Hub 安装分发、运行启停、删除及应用角色和项目绑定等配套能力，暂不细分子模块；公共扩展框架单独确认。
   bugfix/jiuwenswarm/extensions/app_market/B_20261128_0955_local-app-delete-safeguards.md:
     source_sha256: 07b278e7fbe057d603797aace7a85fdd9f673053ef4568df6a89aa0962a833c3
     references:
       jiuwenswarm/extensions/app_market:
         disposition: mapped
-        targets: *id009
+        targets: *id008
         reason: 新增顶层 app-market，承接应用登记、Hub 安装分发、运行启停、删除及应用角色和项目绑定等配套能力，暂不细分子模块；公共扩展框架单独确认。
   bugfix/jiuwenswarm/extensions/app_market/B_20261130_0958_app-reinstall-isolation.md:
     source_sha256: 154a66160dc784d09fbd2fa5d397b9b2e16696174bec187068667c78c844290a
     references:
       jiuwenswarm/extensions/app_market:
         disposition: mapped
-        targets: *id009
+        targets: *id008
         reason: 新增顶层 app-market，承接应用登记、Hub 安装分发、运行启停、删除及应用角色和项目绑定等配套能力，暂不细分子模块；公共扩展框架单独确认。
   bugfix/jiuwenswarm/extensions/app_market/B_20261130_1519_app-publish-version-authority.md:
     source_sha256: 98a043afdafb8f9e08a4678a47014c303369188cf01f9a82b8f4f8f5f66a079f
     references:
       jiuwenswarm/extensions/app_market:
         disposition: mapped
-        targets: *id009
+        targets: *id008
         reason: 新增顶层 app-market，承接应用登记、Hub 安装分发、运行启停、删除及应用角色和项目绑定等配套能力，暂不细分子模块；公共扩展框架单独确认。
   bugfix/jiuwenswarm/extensions/app_market/app-stop-graceful-and-page-close.md:
     source_sha256: d69a11f99b1a1523f3ef5dcf0699643e5b1cdb10665d99b070a9d3a099f5dae0
     references:
       jiuwenswarm/extensions/app_market:
         disposition: mapped
-        targets: *id009
+        targets: *id008
         reason: 新增顶层 app-market，承接应用登记、Hub 安装分发、运行启停、删除及应用角色和项目绑定等配套能力，暂不细分子模块；公共扩展框架单独确认。
   bugfix/jiuwenswarm/extensions/app_market/npc-session-project.md:
     source_sha256: 3f15fccb40695b477ad9938d3f1ebfec91ef9f551b3c11893c070514b16e47a0
     references:
       jiuwenswarm/extensions/app_market:
         disposition: mapped
-        targets: *id009
+        targets: *id008
         reason: 新增顶层 app-market，承接应用登记、Hub 安装分发、运行启停、删除及应用角色和项目绑定等配套能力，暂不细分子模块；公共扩展框架单独确认。
       jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin:
         disposition: not-applicable
         targets: []
-        reason: 这是内置技能、提示词、能力资料或运行资源的物理范围；保留资源路径，不给资源子目录逐个建立业务模块。目录/安装功能可关联现有 skill-management，实际应用或 REA 能力的逻辑定义另行确认。
+        reason: 这是内置技能、提示词、能力资料或运行资源的物理范围；保留资源路径，不给资源子目录逐个建立业务模块。目录/安装功能可关联现有 skill-management，实际应用或
+          REA 能力的逻辑定义另行确认。
   bugfix/jiuwenswarm/extensions/app_market/stale-page-cache-port-reuse.md:
     source_sha256: 1167496f402860027bd704f9e0c9272f7a0fe1b3b944c952aed3aad8578a5c13
     references:
       jiuwenswarm/extensions/app_market:
         disposition: mapped
-        targets: *id009
+        targets: *id008
         reason: 新增顶层 app-market，承接应用登记、Hub 安装分发、运行启停、删除及应用角色和项目绑定等配套能力，暂不细分子模块；公共扩展框架单独确认。
   bugfix/jiuwenswarm/extensions/app_market/web-url-host-403.md:
     source_sha256: 9d05a7f974d1a6e8f9ab5d0f3bfa78a732d14be60e909b64b2833b12824da5b5
     references:
       jiuwenswarm/extensions/app_market:
         disposition: mapped
-        targets: *id009
+        targets: *id008
         reason: 新增顶层 app-market，承接应用登记、Hub 安装分发、运行启停、删除及应用角色和项目绑定等配套能力，暂不细分子模块；公共扩展框架单独确认。
       jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/references/capabilities/workswarm-app-builder:
         disposition: not-applicable
         targets: []
-        reason: 这是内置技能、提示词、能力资料或运行资源的物理范围；保留资源路径，不给资源子目录逐个建立业务模块。目录/安装功能可关联现有 skill-management，实际应用或 REA 能力的逻辑定义另行确认。
+        reason: 这是内置技能、提示词、能力资料或运行资源的物理范围；保留资源路径，不给资源子目录逐个建立业务模块。目录/安装功能可关联现有 skill-management，实际应用或
+          REA 能力的逻辑定义另行确认。
   bugfix/jiuwenswarm/extensions_v2/B_20261126_2208_application-menu-slot-flicker.md:
     source_sha256: 756023650cbb0fadc9455f30eb1699900f3331ff5d774ade304eaecb4fc19b04
     references:
       jiuwenswarm/extensions_v2:
         disposition: mapped
-        targets: &id010
+        targets: &id009
         - extension-runtime
-        reason: 新增顶层 extension-runtime，承接 V2 扩展宿主装配、包加载与管理、启停恢复以及事件和上下文适配；宿主 WebUI 单独确认，plugin-sdk 保留原有职责。
+        reason: 新增顶层 extension-runtime，承接 V2 扩展宿主装配、包加载与管理、启停恢复以及事件和上下文适配；宿主 WebUI
+          单独确认，plugin-sdk 保留原有职责。
   bugfix/jiuwenswarm/extensions_v2/B_20261128_1406_system-plugin-zip-confirmation.md:
     source_sha256: e7b444f1dea15fd95ac19beba92302861c149f78f8373e7aae1a16b18bbcba32
     references:
       jiuwenswarm/extensions_v2:
         disposition: mapped
-        targets: *id010
-        reason: 新增顶层 extension-runtime，承接 V2 扩展宿主装配、包加载与管理、启停恢复以及事件和上下文适配；宿主 WebUI 单独确认，plugin-sdk 保留原有职责。
+        targets: *id009
+        reason: 新增顶层 extension-runtime，承接 V2 扩展宿主装配、包加载与管理、启停恢复以及事件和上下文适配；宿主 WebUI
+          单独确认，plugin-sdk 保留原有职责。
   bugfix/jiuwenswarm/instance_manager/B_20261128_1746_pid-file-atomic-write.md:
     source_sha256: c017fabb0ec24aec48d36d844e7ac7f4c35ad94aaef11a12271303dfce3309f7
     references:
@@ -734,8 +768,9 @@ documents:
     references:
       jiuwenswarm/office/word:
         disposition: mapped
-        targets: *id005
-        reason: 新增顶层 office-integration，统一承接 Office/WPS 客户端任务窗格、桌面插件接入及服务端 Office 工具合同和文档协作能力，暂不细分子模块。
+        targets: *id004
+        reason: 新增顶层 office-integration，统一承接 Office/WPS 客户端任务窗格、桌面插件接入及服务端 Office
+          工具合同和文档协作能力，暂不细分子模块。
   bugfix/jiuwenswarm/resources/B_20261104_1509_catalog-script-paths.md:
     source_sha256: caec6ad5ffe08e74669f5368b95eb6396c8e7a770fe8e7eac0d0ea927014e022
     references:
@@ -751,7 +786,8 @@ documents:
         disposition: mapped
         targets:
         - daily-report
-        reason: 新增顶层 builtin-skills 作为内置业务技能的逻辑分组；daily-report 归属 builtin-skills，保留在技能自身目录中的实现与文档；skill-management 继续承担技能安装管理。
+        reason: 新增顶层 builtin-skills 作为内置业务技能的逻辑分组；daily-report 归属 builtin-skills，保留在技能自身目录中的实现与文档；skill-management
+          继续承担技能安装管理。
   bugfix/jiuwenswarm/runtime/B_20261120_0927_unknown-answer-source-hang.md:
     source_sha256: 6e4a9f36824c905d9bb41336279cf9b3d6a7418e4d242dd8d0beee2a074caa0b
     references:
@@ -760,16 +796,16 @@ documents:
         targets:
         - agent-runtime
         - session-management
-        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有 agent-runtime/session-management，不把整个
-          runtime 根目录视为单一全局别名。
+        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有
+          agent-runtime/session-management，不把整个 runtime 根目录视为单一全局别名。
   bugfix/jiuwenswarm/runtime/B_20261128_1100_legacy-skill-graph-migration.md:
     source_sha256: 30ac5d8fc813daecb412547798f0cd5b6cc397d045a35ac8b0746b825bd1559d
     references:
       jiuwenswarm/common:
         disposition: mapped
-        targets: *id011
-        reason: 新增 symphony-integration，父级 agent-runtime，承接 Swarm 对 Core Symphony 的宿主集成、配置与图谱迁移、SkillPack 候选及编排服务适配；Core 实现仍归
-          agent-core:symphony，保留跨仓消费关系。
+        targets: *id010
+        reason: 新增 symphony-integration，父级 agent-runtime，承接 Swarm 对 Core Symphony
+          的宿主集成、配置与图谱迁移、SkillPack 候选及编排服务适配；Core 实现仍归 agent-core:symphony，保留跨仓消费关系。
   bugfix/jiuwenswarm/runtime/B_20261128_1105_npc-team-attachment-mode.md:
     source_sha256: a45ace52c0adf521b03df1f3029edd1bbb9dbfc28f46982a8c083584670b743a
     references:
@@ -778,8 +814,8 @@ documents:
         targets:
         - agent-runtime
         - session-management
-        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有 agent-runtime/session-management，不把整个
-          runtime 根目录视为单一全局别名。
+        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有
+          agent-runtime/session-management，不把整个 runtime 根目录视为单一全局别名。
   bugfix/jiuwenswarm/runtime/B_20261130_1225_team-worker-interruption.md:
     source_sha256: 25401d9597d7b57b119adab2d20597693b6ebd552372f827f8a87368b81e46dc
     references:
@@ -788,24 +824,24 @@ documents:
         targets:
         - agent-runtime
         - session-management
-        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有 agent-runtime/session-management，不把整个
-          runtime 根目录视为单一全局别名。
+        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有
+          agent-runtime/session-management，不把整个 runtime 根目录视为单一全局别名。
   bugfix/jiuwenswarm/runtime/B_20261202_1147_skillpack-candidate-storage.md:
     source_sha256: 489702fd25e3109f31fe373bd856cfb66c53a7ddc0e53549a6593b433ee3be49
     references:
       jiuwenswarm/runtime/symphony:
         disposition: mapped
-        targets: *id011
-        reason: 新增 symphony-integration，父级 agent-runtime，承接 Swarm 对 Core Symphony 的宿主集成、配置与图谱迁移、SkillPack 候选及编排服务适配；Core 实现仍归
-          agent-core:symphony，保留跨仓消费关系。
+        targets: *id010
+        reason: 新增 symphony-integration，父级 agent-runtime，承接 Swarm 对 Core Symphony
+          的宿主集成、配置与图谱迁移、SkillPack 候选及编排服务适配；Core 实现仍归 agent-core:symphony，保留跨仓消费关系。
   bugfix/jiuwenswarm/runtime/B_20261203_2355_symphony-snapshot-off-loop.md:
     source_sha256: 72d2cb68c9d4678d9ff36a6cf307ab0d1b86a56748a91126191447e8740d0387
     references:
       jiuwenswarm/runtime/symphony:
         disposition: mapped
-        targets: *id011
-        reason: 新增 symphony-integration，父级 agent-runtime，承接 Swarm 对 Core Symphony 的宿主集成、配置与图谱迁移、SkillPack 候选及编排服务适配；Core 实现仍归
-          agent-core:symphony，保留跨仓消费关系。
+        targets: *id010
+        reason: 新增 symphony-integration，父级 agent-runtime，承接 Swarm 对 Core Symphony
+          的宿主集成、配置与图谱迁移、SkillPack 候选及编排服务适配；Core 实现仍归 agent-core:symphony，保留跨仓消费关系。
   bugfix/jiuwenswarm/server/B_20261031_1053_atomgit-review.md:
     source_sha256: 9707b37f9b7e3360c64ec1648b775d1deb24a0f7445899204e9536576f5d6603
     references:
@@ -818,7 +854,8 @@ documents:
         disposition: mapped
         targets:
         - agent-plugin-runtime
-        reason: OPT-04-C：按本文实际 Agent 插件运行服务、Rail 挂载和资源生命周期范围归入 agent-plugin-runtime；原 SDK/适配器声明保留，不据父目录推断其他文档。
+        reason: OPT-04-C：按本文实际 Agent 插件运行服务、Rail 挂载和资源生命周期范围归入 agent-plugin-runtime；原
+          SDK/适配器声明保留，不据父目录推断其他文档。
   bugfix/jiuwenswarm/server/B_20261112_2025_permission-profile-refresh.md:
     source_sha256: 60ec51e15c001bd04abe4b6de48ee9267431c758308445181020514119903645
     references:
@@ -835,8 +872,8 @@ documents:
         targets:
         - agent-runtime
         - session-management
-        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有 agent-runtime/session-management，不把整个
-          runtime 根目录视为单一全局别名。
+        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有
+          agent-runtime/session-management，不把整个 runtime 根目录视为单一全局别名。
   bugfix/jiuwenswarm/server/B_20261125_1412_personal-edition-enterprise-team-methods.md:
     source_sha256: 3f87022fbf39daf8dbeee25e4f05771fa6006b6138fc016a3ee2c76d2ce76778
     references: {}
@@ -849,29 +886,33 @@ documents:
     references:
       jiuwenswarm/enterprise/team:
         disposition: mapped
-        targets: *id007
-        reason: 新增 quota-management，父级 enterprise，与 enterprise-policy、tenant-management 平级；承接团队和工作区配额的策略匹配、用量占用、写入门禁及删除清理。
+        targets: *id006
+        reason: 新增 quota-management，父级 enterprise，与 enterprise-policy、tenant-management
+          平级；承接团队和工作区配额的策略匹配、用量占用、写入门禁及删除清理。
   bugfix/jiuwenswarm/server/B_20261127_1615_team-leader-context-usage.md:
     source_sha256: fefc0fa977527e332cd83eb1fb23a89236816b09ffb2bb7a6e606e6734c7c9eb
     references:
       jiuwenswarm/extensions_v2:
         disposition: mapped
-        targets: *id010
-        reason: 新增顶层 extension-runtime，承接 V2 扩展宿主装配、包加载与管理、启停恢复以及事件和上下文适配；宿主 WebUI 单独确认，plugin-sdk 保留原有职责。
+        targets: *id009
+        reason: 新增顶层 extension-runtime，承接 V2 扩展宿主装配、包加载与管理、启停恢复以及事件和上下文适配；宿主 WebUI
+          单独确认，plugin-sdk 保留原有职责。
   bugfix/jiuwenswarm/server/B_20261130_1035_command-session-context.md:
     source_sha256: 0de82e8a7464f420e5fd52c381c9b08f045d968d5efdd046f05f941f1918ae40
     references:
       jiuwenswarm/extensions_v2:
         disposition: mapped
-        targets: *id010
-        reason: 新增顶层 extension-runtime，承接 V2 扩展宿主装配、包加载与管理、启停恢复以及事件和上下文适配；宿主 WebUI 单独确认，plugin-sdk 保留原有职责。
+        targets: *id009
+        reason: 新增顶层 extension-runtime，承接 V2 扩展宿主装配、包加载与管理、启停恢复以及事件和上下文适配；宿主 WebUI
+          单独确认，plugin-sdk 保留原有职责。
   bugfix/jiuwenswarm/server/B_20261130_1423_web-composer-command-text.md:
     source_sha256: 95c478aebb4a669b93266afd4cdd7b03413806ac4aa8aff8bbfc4ad4396eb888
     references:
       jiuwenswarm/extensions_v2:
         disposition: mapped
-        targets: *id010
-        reason: 新增顶层 extension-runtime，承接 V2 扩展宿主装配、包加载与管理、启停恢复以及事件和上下文适配；宿主 WebUI 单独确认，plugin-sdk 保留原有职责。
+        targets: *id009
+        reason: 新增顶层 extension-runtime，承接 V2 扩展宿主装配、包加载与管理、启停恢复以及事件和上下文适配；宿主 WebUI
+          单独确认，plugin-sdk 保留原有职责。
   bugfix/jiuwenswarm/server/B_20261208_0913_7871-team-stream-cleanup.md:
     source_sha256: 812da895953f4c15a5c9848b01100a0126ab702ca359e922d7c7c6d7861da45a
     references:
@@ -880,8 +921,8 @@ documents:
         targets:
         - agent-runtime
         - session-management
-        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有 agent-runtime/session-management，不把整个
-          runtime 根目录视为单一全局别名。
+        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有
+          agent-runtime/session-management，不把整个 runtime 根目录视为单一全局别名。
   bugfix/jiuwenswarm/server/control/B_20261112_1716_affinity-status-read.md:
     source_sha256: 35c9de49c2a5e8c96ce8a9d19522f9f712ca1da847f3858a8705eb51bc853e5b
     references:
@@ -889,7 +930,8 @@ documents:
         disposition: mapped
         targets:
         - model-management
-        reason: 公共模型资源与配置整类确认：新增 model-management，父级 agent-server；8篇文档的9项公共模型配置声明关联该模块。企业模板解析和企业 Team 模型选择保留已确认企业子模块关联，原文、历史引用与代码路径保留。
+        reason: 公共模型资源与配置整类确认：新增 model-management，父级 agent-server；8篇文档的9项公共模型配置声明关联该模块。企业模板解析和企业
+          Team 模型选择保留已确认企业子模块关联，原文、历史引用与代码路径保留。
   bugfix/jiuwenswarm/server/front/B_20261124_2055_tui-config-get-contract.md:
     source_sha256: 471c303d78fb019877f128e6c5ac3d83bb2bd670168da676e8b282643b3c936f
     references:
@@ -903,7 +945,8 @@ documents:
         disposition: mapped
         targets:
         - tui
-        reason: files 明确为 tui_models_handlers.py，正文是 TUI config.get/set；原目录混合 Web/TUI 的问题应按文档分开，不给整个 config_panel 定归属。
+        reason: files 明确为 tui_models_handlers.py，正文是 TUI config.get/set；原目录混合 Web/TUI
+          的问题应按文档分开，不给整个 config_panel 定归属。
       tests/unit_tests/agentserver:
         disposition: not-applicable
         targets: []
@@ -941,7 +984,8 @@ documents:
         targets:
         - agent-runtime
         - code-agent
-        reason: 正文范围表/目标章节已经明确相应 Agent、会话或 Team 装配职责，可建立文档级关联；保留空声明及历史证据，不把历史设计标为当前实现。重复 ID 的两份路径分别列出。
+        reason: 正文范围表/目标章节已经明确相应 Agent、会话或 Team 装配职责，可建立文档级关联；保留空声明及历史证据，不把历史设计标为当前实现。重复
+          ID 的两份路径分别列出。
   bugfix/jiuwenswarm/server/runtime/agent_adapter/B_20261030_2020_pause-refires-consumed-popups.md:
     source_sha256: aead70053b1a4bfd70e33c23fa2db4b5973aea02ac38294c412cfa29a8844391
     references:
@@ -965,7 +1009,8 @@ documents:
         disposition: mapped
         targets:
         - model-management
-        reason: 公共模型资源与配置整类确认：新增 model-management，父级 agent-server；8篇文档的9项公共模型配置声明关联该模块。企业模板解析和企业 Team 模型选择保留已确认企业子模块关联，原文、历史引用与代码路径保留。
+        reason: 公共模型资源与配置整类确认：新增 model-management，父级 agent-server；8篇文档的9项公共模型配置声明关联该模块。企业模板解析和企业
+          Team 模型选择保留已确认企业子模块关联，原文、历史引用与代码路径保留。
       scripts:
         disposition: not-applicable
         targets: []
@@ -997,7 +1042,8 @@ documents:
         targets:
         - agent-runtime
         - code-agent
-        reason: 正文范围表/目标章节已经明确相应 Agent、会话或 Team 装配职责，可建立文档级关联；保留空声明及历史证据，不把历史设计标为当前实现。重复 ID 的两份路径分别列出。
+        reason: 正文范围表/目标章节已经明确相应 Agent、会话或 Team 装配职责，可建立文档级关联；保留空声明及历史证据，不把历史设计标为当前实现。重复
+          ID 的两份路径分别列出。
   bugfix/jiuwenswarm/server/runtime/session/B_20261026_1606_issue-5753-session-project-binding.md:
     source_sha256: b7069c577e7a7b7e149f3dd170040450562ce98d4fc6de41be09ac6a9533531e
     references:
@@ -1005,7 +1051,8 @@ documents:
         disposition: mapped
         targets:
         - session-management
-        reason: 正文范围表/目标章节已经明确相应 Agent、会话或 Team 装配职责，可建立文档级关联；保留空声明及历史证据，不把历史设计标为当前实现。重复 ID 的两份路径分别列出。
+        reason: 正文范围表/目标章节已经明确相应 Agent、会话或 Team 装配职责，可建立文档级关联；保留空声明及历史证据，不把历史设计标为当前实现。重复
+          ID 的两份路径分别列出。
   bugfix/jiuwenswarm/server/runtime/session/B_20261207_0902_swarm-request-latency.md:
     source_sha256: f48e01cf5c5700d34836375d23deb833b71ee12502cb3516913b55b6e25a290c
     references:
@@ -1014,8 +1061,8 @@ documents:
         targets:
         - agent-runtime
         - session-management
-        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有 agent-runtime/session-management，不把整个
-          runtime 根目录视为单一全局别名。
+        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有
+          agent-runtime/session-management，不把整个 runtime 根目录视为单一全局别名。
   bugfix/jiuwenswarm/server/runtime/session/issue-5753-session-project-binding.md:
     source_sha256: b7069c577e7a7b7e149f3dd170040450562ce98d4fc6de41be09ac6a9533531e
     references:
@@ -1023,7 +1070,8 @@ documents:
         disposition: mapped
         targets:
         - session-management
-        reason: 正文范围表/目标章节已经明确相应 Agent、会话或 Team 装配职责，可建立文档级关联；保留空声明及历史证据，不把历史设计标为当前实现。重复 ID 的两份路径分别列出。
+        reason: 正文范围表/目标章节已经明确相应 Agent、会话或 Team 装配职责，可建立文档级关联；保留空声明及历史证据，不把历史设计标为当前实现。重复
+          ID 的两份路径分别列出。
   bugfix/jiuwenswarm/server/runtime/skill/B_20261103_0936_skill-action-param-type-validation.md:
     source_sha256: c7e9114000a1b1673bc0d0ccce3d1620c2be1b3dea0e4b2e6e5977fd56853a74
     references: {}
@@ -1072,7 +1120,8 @@ documents:
       jiuwenswarm/resources/agent/workspace/skills:
         disposition: not-applicable
         targets: []
-        reason: 这是内置技能、提示词、能力资料或运行资源的物理范围；保留资源路径，不给资源子目录逐个建立业务模块。目录/安装功能可关联现有 skill-management，实际应用或 REA 能力的逻辑定义另行确认。
+        reason: 这是内置技能、提示词、能力资料或运行资源的物理范围；保留资源路径，不给资源子目录逐个建立业务模块。目录/安装功能可关联现有 skill-management，实际应用或
+          REA 能力的逻辑定义另行确认。
   bugfix/jiuwenswarm/server/supervisor/B_20261127_1636_macos-resident-worker-clock-drift.md:
     source_sha256: 6c8e2726bb31f6694fa386c08a6d25577f52dd3f0807a119dff293c9eeece1c5
     references:
@@ -1088,7 +1137,7 @@ documents:
       - quota-management
       reason: 故障历史追加前的企业工作区配额门禁；公共 Worker 故障处理保留。
   bugfix/observability/B_20261124_1602_issue-4327-observability.md:
-    source_sha256: ddea6372bb95ee2b9969ba2028817b4062bf285a6cbbd564ab48ded1e131b499
+    source_sha256: 05ef57cd18550600623955f947e5d9552f3a6751b406ffc9fbc23f1426d43a0a
     references:
       jiuwenswarm/common:
         disposition: mapped
@@ -1105,22 +1154,25 @@ documents:
     references:
       packages/jiuwenswarm-office-addin:
         disposition: mapped
-        targets: *id005
-        reason: 新增顶层 office-integration，统一承接 Office/WPS 客户端任务窗格、桌面插件接入及服务端 Office 工具合同和文档协作能力，暂不细分子模块。
+        targets: *id004
+        reason: 新增顶层 office-integration，统一承接 Office/WPS 客户端任务窗格、桌面插件接入及服务端 Office
+          工具合同和文档协作能力，暂不细分子模块。
   bugfix/packages/jiuwenswarm-office-addin/B_20261202_1120_wps-closed-document-leaves.md:
     source_sha256: d03af59bbdd638809aa53d21b55a62647fc2ddb2b1c41004cfdf887abb9308c6
     references:
       packages/jiuwenswarm-office-addin:
         disposition: mapped
-        targets: *id005
-        reason: 新增顶层 office-integration，统一承接 Office/WPS 客户端任务窗格、桌面插件接入及服务端 Office 工具合同和文档协作能力，暂不细分子模块。
+        targets: *id004
+        reason: 新增顶层 office-integration，统一承接 Office/WPS 客户端任务窗格、桌面插件接入及服务端 Office
+          工具合同和文档协作能力，暂不细分子模块。
   bugfix/packages/jiuwenswarm-office-addin/B_20261204_1500_word-edit-card-undo.md:
     source_sha256: 0b965e050072a67dac39c3c65d8794d418e4aa4158a21f2c7f8338e961ec8f83
     references:
       packages/jiuwenswarm-office-addin:
         disposition: mapped
-        targets: *id005
-        reason: 新增顶层 office-integration，统一承接 Office/WPS 客户端任务窗格、桌面插件接入及服务端 Office 工具合同和文档协作能力，暂不细分子模块。
+        targets: *id004
+        reason: 新增顶层 office-integration，统一承接 Office/WPS 客户端任务窗格、桌面插件接入及服务端 Office
+          工具合同和文档协作能力，暂不细分子模块。
   bugfix/scripts/B_20261118_1150_memory-frozen-registration.md:
     source_sha256: 6a5de1e8e393feaa72e7ffce60f437c5dce1f6746171ca0377e89ade0431650b
     references:
@@ -1205,12 +1257,13 @@ documents:
         targets: []
         reason: 正文是 Gateway 拆包后的测试收集修复；保留测试范围，不为测试层新增业务模块。两份同 ID 路径分别保留。
   designs/active/D_20261103_1123_builtin-skill-catalog/design.md:
-    source_sha256: be842cae6da6c89d14915d9e30c14433f433f8ff1280c6603a10388c3936b684
+    source_sha256: 4b564ac8473e766d2ad4646eda67878cb5f83969361326a67aa09ba9f574d37b
     references:
       jiuwenswarm/resources/agent/workspace/skills:
         disposition: not-applicable
         targets: []
-        reason: 这是内置技能、提示词、能力资料或运行资源的物理范围；保留资源路径，不给资源子目录逐个建立业务模块。目录/安装功能可关联现有 skill-management，实际应用或 REA 能力的逻辑定义另行确认。
+        reason: 这是内置技能、提示词、能力资料或运行资源的物理范围；保留资源路径，不给资源子目录逐个建立业务模块。目录/安装功能可关联现有 skill-management，实际应用或
+          REA 能力的逻辑定义另行确认。
       jiuwenswarm/common:
         disposition: mapped
         targets:
@@ -1218,39 +1271,40 @@ documents:
         - agent-harness
         reason: 正文为内置 Skill 目录和按需加载，关联已有技能管理与 Harness 装配；不按资源目录创业务模块。
   designs/active/D_20261103_1444_app-role-session/design.md:
-    source_sha256: 197080abd104e98c5433ec9807fcbf42ad30808080dcc9d232ca4946700003b2
+    source_sha256: cf2d16a4850edaa0336390ecccb44e34e52543b8806119f85a4e6509dd1bd4d9
     references:
       jiuwenswarm/runtime:
         disposition: mapped
         targets:
         - agent-runtime
         - session-management
-        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有 agent-runtime/session-management，不把整个
-          runtime 根目录视为单一全局别名。
+        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有
+          agent-runtime/session-management，不把整个 runtime 根目录视为单一全局别名。
       jiuwenswarm/extensions/app_market:
         disposition: mapped
-        targets: *id009
+        targets: *id008
         reason: 新增顶层 app-market，承接应用登记、Hub 安装分发、运行启停、删除及应用角色和项目绑定等配套能力，暂不细分子模块；公共扩展框架单独确认。
       jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin:
         disposition: not-applicable
         targets: []
-        reason: 这是内置技能、提示词、能力资料或运行资源的物理范围；保留资源路径，不给资源子目录逐个建立业务模块。目录/安装功能可关联现有 skill-management，实际应用或 REA 能力的逻辑定义另行确认。
+        reason: 这是内置技能、提示词、能力资料或运行资源的物理范围；保留资源路径，不给资源子目录逐个建立业务模块。目录/安装功能可关联现有 skill-management，实际应用或
+          REA 能力的逻辑定义另行确认。
   designs/active/D_20261104_1141_npc-team-member-sessions/design.md:
-    source_sha256: cebc18885796b29ef83987803e5b7de303d96ff5a8e8906b84a3dcc9a990949f
+    source_sha256: 5c8d6895bf6dedb6f5be9ec083f62bf1e4eeb6fc296c4cabc2575a0262f78053
     references:
       jiuwenswarm/runtime:
         disposition: mapped
         targets:
         - agent-runtime
         - session-management
-        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有 agent-runtime/session-management，不把整个
-          runtime 根目录视为单一全局别名。
+        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有
+          agent-runtime/session-management，不把整个 runtime 根目录视为单一全局别名。
       docs:
         disposition: not-applicable
         targets: []
         reason: 测试、夹具、脚本、使用文档或部署配置属于辅助范围；按仓库既定边界保留代码域，不为这些物理目录新增业务模块。业务功能已明确时只在文档级关联。
   designs/active/D_20261111_1722_team-goal-config/design.md:
-    source_sha256: 54634c1e27fa7eb8d2b568af76197795864365b99a71cb5e7579073a6bbe5a1a
+    source_sha256: 21b190a5833cef94a21b0febdf57a6b610f1a65f7f5328a7d6db4d251e4169cd
     references:
       jiuwenswarm/common/config_panel:
         disposition: mapped
@@ -1258,18 +1312,18 @@ documents:
         - team-agent
         reason: 正文为 Team Leader Goal 设置，team_goal_config 只是配置载体，已有 team-agent 的装配职责明确。
   designs/active/D_20261202_1105_ptc-mode/design.md:
-    source_sha256: 33287b4dc7d56605599a30f70099ecde3c51340d9bab5ac2ad5a7307c5616cf9
+    source_sha256: 8ebac32f91c9ec4b4bdc481761ef4f546c2ec4b3e8e9f08ddf770bc3d7209ebf
     references:
       jiuwenswarm/runtime:
         disposition: mapped
         targets:
         - agent-runtime
         - session-management
-        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有 agent-runtime/session-management，不把整个
-          runtime 根目录视为单一全局别名。
+        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有
+          agent-runtime/session-management，不把整个 runtime 根目录视为单一全局别名。
       packages/ptc-v8-native:
         disposition: mapped
-        targets: *id002
+        targets: *id001
         reason: 新增 ptc-runtime，父级 agent-harness，统一描述 PTC 执行模式、进程内 V8 引擎、工具调用桥接及对应会话配置；原生引擎暂不另设子模块，外仓协议后续单独确认。
       scripts:
         disposition: not-applicable
@@ -1293,7 +1347,7 @@ documents:
             - 552a708ff141ebb861100cb5d5ce28c64bf6bce8a8703fe787528b18be3a2bcb
             - 6ca26348031d4c2596ad1d9f6430e3da366fa33d4af5b64464bc190fe1613749
   designs/active/D_20261204_1016_my-skills-batch-uninstall/design.md:
-    source_sha256: 2375c836f40e4bfdf996adb148bfe1521de5797641336eaf432834468cdd3b75
+    source_sha256: c734e36db3f93899d2c16e4c9ae04729eb1654e41606a5464f0f88c5eedfcfef
     references:
       jiuwenswarm/common:
         disposition: mapped
@@ -1304,13 +1358,14 @@ documents:
         disposition: mapped
         targets:
         - skill-management
-        reason: 本批涉及的文档均明确是技能卸载、批量卸载或列表分页；SkillManager/skills handler 与 skill-management 定义一致。只为这些文档承接旧适配层引用，不把整个扩展目录全局归到技能管理。
+        reason: 本批涉及的文档均明确是技能卸载、批量卸载或列表分页；SkillManager/skills handler 与 skill-management
+          定义一致。只为这些文档承接旧适配层引用，不把整个扩展目录全局归到技能管理。
     associations:
     - targets:
       - enterprise-skills
       reason: 企业技能批量卸载的协议接缝设计部分。
   designs/active/D_20261204_1537_skills-list-page/design.md:
-    source_sha256: bfef6f21bb708ae987d6d6f33d938fa56a2df9782800ca27bfc1a13ac6754cd3
+    source_sha256: 43be3ace50fce21893533f21fefceec55b9261f1ed3a217b0e8b23fc75de6407
     references:
       jiuwenswarm/common:
         disposition: mapped
@@ -1321,7 +1376,8 @@ documents:
         disposition: mapped
         targets:
         - skill-management
-        reason: 本批涉及的文档均明确是技能卸载、批量卸载或列表分页；SkillManager/skills handler 与 skill-management 定义一致。只为这些文档承接旧适配层引用，不把整个扩展目录全局归到技能管理。
+        reason: 本批涉及的文档均明确是技能卸载、批量卸载或列表分页；SkillManager/skills handler 与 skill-management
+          定义一致。只为这些文档承接旧适配层引用，不把整个扩展目录全局归到技能管理。
     associations:
     - targets:
       - enterprise-skills
@@ -1358,7 +1414,8 @@ documents:
         targets:
         - team-agent
         - agent-harness
-        reason: 正文范围表/目标章节已经明确相应 Agent、会话或 Team 装配职责，可建立文档级关联；保留空声明及历史证据，不把历史设计标为当前实现。重复 ID 的两份路径分别列出。
+        reason: 正文范围表/目标章节已经明确相应 Agent、会话或 Team 装配职责，可建立文档级关联；保留空声明及历史证据，不把历史设计标为当前实现。重复
+          ID 的两份路径分别列出。
   designs/archive/team_permission_design.md:
     source_sha256: 49818a151a97395ac6a3368deae743faea63e7ee8b1634f241e325935808182b
     references:
@@ -1367,7 +1424,8 @@ documents:
         targets:
         - team-agent
         - agent-harness
-        reason: 正文范围表/目标章节已经明确相应 Agent、会话或 Team 装配职责，可建立文档级关联；保留空声明及历史证据，不把历史设计标为当前实现。重复 ID 的两份路径分别列出。
+        reason: 正文范围表/目标章节已经明确相应 Agent、会话或 Team 装配职责，可建立文档级关联；保留空声明及历史证据，不把历史设计标为当前实现。重复
+          ID 的两份路径分别列出。
   designs/archive/team_plan_design.md:
     source_sha256: 3d98186c585605f2367588b1a6bcaac28b94a4b395734c5728693f1deefaed63
     references:
@@ -1375,7 +1433,8 @@ documents:
         disposition: mapped
         targets:
         - team-agent
-        reason: 正文范围表/目标章节已经明确相应 Agent、会话或 Team 装配职责，可建立文档级关联；保留空声明及历史证据，不把历史设计标为当前实现。重复 ID 的两份路径分别列出。
+        reason: 正文范围表/目标章节已经明确相应 Agent、会话或 Team 装配职责，可建立文档级关联；保留空声明及历史证据，不把历史设计标为当前实现。重复
+          ID 的两份路径分别列出。
   designs/archive/team_worktree_isolation_agenttool_cn.md:
     source_sha256: d54ff2a623dc0d96cd52c35e0497a87402649e5e268c828d8b6c7a6530144082
     references:
@@ -1385,24 +1444,26 @@ documents:
         - team-agent
         - agent-core/agent-teams
         - agent-core/harness
-        reason: 正文范围表/目标章节已经明确相应 Agent、会话或 Team 装配职责，可建立文档级关联；保留空声明及历史证据，不把历史设计标为当前实现。重复 ID 的两份路径分别列出。
+        reason: 正文范围表/目标章节已经明确相应 Agent、会话或 Team 装配职责，可建立文档级关联；保留空声明及历史证据，不把历史设计标为当前实现。重复
+          ID 的两份路径分别列出。
   designs/proposals/D_20261202_2112_vllm-omni-duplex-protocol/design.md:
-    source_sha256: 53a5c35bccad0874bf88732bee1f146ffc0b63c6ab9d13c07747afb54d6c55ee
+    source_sha256: 540c93db99da62d53c264d78ab751127e51e525817eab9233b579347f0c22ba2
     references:
       jiuwenswarm/extensions/video_duplex:
         disposition: mapped
-        targets: &id012
+        targets: &id011
         - multimodal-duplex
-        reason: 新增 multimodal-duplex，父级 agent-runtime，承接实时音视频双工会话、模型协议适配、工具调用桥接及配套界面和配置；通用工具调用协调器仍归 agent-runtime。
+        reason: 新增 multimodal-duplex，父级 agent-runtime，承接实时音视频双工会话、模型协议适配、工具调用桥接及配套界面和配置；通用工具调用协调器仍归
+          agent-runtime。
       jiuwenswarm/runtime:
         disposition: mapped
         targets:
         - agent-runtime
         - session-management
-        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有 agent-runtime/session-management，不把整个
-          runtime 根目录视为单一全局别名。
+        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有
+          agent-runtime/session-management，不把整个 runtime 根目录视为单一全局别名。
   designs/proposals/D_20261208_1641_server-memory-optimization/design.md:
-    source_sha256: a0f541021b4edff2b5593634a676954169904883cfb3d17d377fa21c9decb8b9
+    source_sha256: 87e840cfe9fc60b39cd0387fd373a252f9814ae35c4dc54dbd6eca075e62ad67
     references:
       jiuwenswarm/common:
         disposition: mapped
@@ -1410,7 +1471,7 @@ documents:
         - agent-server
         reason: 本文明确为 Server 内存优化；common 只是共享实现范围，不需要给目录新增逻辑定义。
   designs/proposals/D_20261120_session-default-equipment/design.md:
-    source_sha256: 5f14b565db496316fa67f3485b6a6cdad237296eec527ac45c98cae20dd0d870
+    source_sha256: b4f0eacdac153560ab9f3004f9da429e6fb95c6af8e9bf1f61dcb62401ad92c0
     references:
       server/runtime/agent_adapter:
         disposition: mapped
@@ -1442,597 +1503,6 @@ documents:
     - targets:
       - enterprise-policy
       reason: 提案中的企业模板优先与加载回退部分，保留提案状态。
-  features/F_20261027_1843_ttse-plugin-rail.md:
-    source_sha256: bbd1cf2cc5d1fbf75f657b2498a2c7bc94b19daf2567fa50a9bf91d6d7fe5d71
-    references:
-      jiuwenswarm/resources/plugins/ttse:
-        disposition: not-applicable
-        targets: []
-        reason: 本文已显式关联 agent-runtime/agent-harness/plugin-sdk；此项是 TTSE 插件包资源与装配入口，保留资源路径，不因物理包新增本仓业务模块，也不机械归到 Core 同名 TTSE。
-      jiuwenswarm/server/runtime/agent_adapter:
-        disposition: mapped
-        targets:
-        - agent-plugin-runtime
-        reason: OPT-04-C：按本文实际 Agent 插件运行服务、Rail 挂载和资源生命周期范围归入 agent-plugin-runtime；原 SDK/适配器声明保留，不据父目录推断其他文档。
-      jiuwenswarm/extensions/sdk:
-        disposition: mapped
-        targets:
-        - agent-plugin-runtime
-        reason: OPT-04-C：按本文实际 Agent 插件运行服务、Rail 挂载和资源生命周期范围归入 agent-plugin-runtime；原 SDK/适配器声明保留，不据父目录推断其他文档。
-  features/F_20261030_2018_teammate-swarmflow-adaptation.md:
-    source_sha256: 70e553b53417d006749ed2159c016af918393be1ddf2f059909e96280360cd0c
-    references:
-      jiuwenswarm:
-        disposition: mapped
-        targets:
-        - team-agent
-        reason: 仓库根名不是逻辑模块。正文及 files 已明确本篇功能，可关联既有模块；这是文档级收窄，不建立 jiuwenswarm 根目录的全局别名。
-  features/F_20261031_1139_gateway-session-e2a.md:
-    source_sha256: f6d0e448e7cb229c7d7bac18440f31065e4f9cb5a832767e49b001737d710467
-    references:
-      gateway/channel_manager/web:
-        disposition: mapped
-        targets:
-        - web-gateway
-        reason: 缺少仓库/包前缀或采用旧短路径；原登记已有同一职责的完整路径。可结合本文明确的范围补兼容写法，保留原字符串，不改变仓库归属。
-  features/F_20261103_1124_sdk-web-retrieval.md:
-    source_sha256: 6709e4218e6b8b2cd1e11166a11438a6525687d220b154f30e9395d92d77f256
-    references:
-      jiuwenswarm/resources:
-        disposition: not-applicable
-        targets: []
-        reason: 资源目录是配置/模板载体，保留路径；本文实际检索工具功能可在 agent-runtime/agent-harness 关联。
-      jiuwenswarm/common/config_panel:
-        disposition: mapped
-        targets:
-        - agent-runtime
-        - agent-harness
-        reason: 正文明确为 SDK 检索工具的宿主装配/配置传递，可作现有 Agent/Harness 文档级关联；不宣称登记全仓检索能力。
-      scripts:
-        disposition: not-applicable
-        targets: []
-        reason: 测试、夹具、脚本、使用文档或部署配置属于辅助范围；按仓库既定边界保留代码域，不为这些物理目录新增业务模块。业务功能已明确时只在文档级关联。
-  features/F_20261104_1225_npc-team-member-sessions.md:
-    source_sha256: e0369d555c283f2fb9d90eaffbd8387a838a538817e02250bbbce7c0633ae0f2
-    references:
-      jiuwenswarm/runtime:
-        disposition: mapped
-        targets:
-        - agent-runtime
-        - session-management
-        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有 agent-runtime/session-management，不把整个
-          runtime 根目录视为单一全局别名。
-      docs:
-        disposition: not-applicable
-        targets: []
-        reason: 测试、夹具、脚本、使用文档或部署配置属于辅助范围；按仓库既定边界保留代码域，不为这些物理目录新增业务模块。业务功能已明确时只在文档级关联。
-      jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin:
-        disposition: not-applicable
-        targets: []
-        reason: 这是内置技能、提示词、能力资料或运行资源的物理范围；保留资源路径，不给资源子目录逐个建立业务模块。目录/安装功能可关联现有 skill-management，实际应用或 REA 能力的逻辑定义另行确认。
-  features/F_20261110_1438_opencode-go-provider.md:
-    source_sha256: a782bda9ade35627689949e26721a9f0dc4d87e33cfa93201f591785683a901f
-    references:
-      jiuwenswarm/common:
-        disposition: mapped
-        targets:
-        - model-management
-        reason: 公共模型资源与配置整类确认：新增 model-management，父级 agent-server；8篇文档的9项公共模型配置声明关联该模块。企业模板解析和企业 Team 模型选择保留已确认企业子模块关联，原文、历史引用与代码路径保留。
-      jiuwenswarm/common/config_panel:
-        disposition: mapped
-        targets:
-        - model-management
-        reason: 公共模型资源与配置整类确认：新增 model-management，父级 agent-server；8篇文档的9项公共模型配置声明关联该模块。企业模板解析和企业 Team 模型选择保留已确认企业子模块关联，原文、历史引用与代码路径保留。
-  features/F_20261110_2026_affinity-settings.md:
-    source_sha256: 6d8bf037632e52a6967cf7062d5d25e36baf38c9cf969a7ff20b9dd03215482d
-    references:
-      jiuwenswarm/common:
-        disposition: mapped
-        targets:
-        - model-management
-        reason: 公共模型资源与配置整类确认：新增 model-management，父级 agent-server；8篇文档的9项公共模型配置声明关联该模块。企业模板解析和企业 Team 模型选择保留已确认企业子模块关联，原文、历史引用与代码路径保留。
-  features/F_20261111_1528_unified-observability-config.md:
-    source_sha256: d771a76ccadad25c1548c63512e3d36e4ce3bc53ba4f02f8a2c153336d2e2d0a
-    references:
-      jiuwenswarm/common:
-        disposition: mapped
-        targets:
-        - observability
-        reason: 统一观测配置与分端导出已由 observability 定义覆盖。
-      jiuwenswarm/resources:
-        disposition: mapped
-        targets:
-        - observability
-        reason: 本篇资源变更明确为 observability 配置段，复用已有观测能力定义；不全局映射 resources。
-      deploy/yuanrong:
-        disposition: not-applicable
-        targets: []
-        reason: 测试、夹具、脚本、使用文档或部署配置属于辅助范围；按仓库既定边界保留代码域，不为这些物理目录新增业务模块。业务功能已明确时只在文档级关联。
-      scripts:
-        disposition: not-applicable
-        targets: []
-        reason: 测试、夹具、脚本、使用文档或部署配置属于辅助范围；按仓库既定边界保留代码域，不为这些物理目录新增业务模块。业务功能已明确时只在文档级关联。
-  features/F_20261111_1755_team-leader-goal.md:
-    source_sha256: 24714a7f0574076e3830be09ec6d89bbb92407169266e91254790aec15ff9626
-    references:
-      jiuwenswarm/common:
-        disposition: mapped
-        targets:
-        - team-agent
-        reason: 正文为 Team Leader Goal 设置，team_goal_config 只是配置载体，已有 team-agent 的装配职责明确。
-      jiuwenswarm/common/config_panel:
-        disposition: mapped
-        targets:
-        - team-agent
-        reason: 正文为 Team Leader Goal 设置，team_goal_config 只是配置载体，已有 team-agent 的装配职责明确。
-  features/F_20261113_1040_del-ut-slim.md:
-    source_sha256: 096e3b51f78a5823efb79548aae369b93061bcab57b1a86f47fc906af58885cb
-    references:
-      tests:
-        disposition: not-applicable
-        targets: []
-        reason: 测试、夹具、脚本、使用文档或部署配置属于辅助范围；按仓库既定边界保留代码域，不为这些物理目录新增业务模块。业务功能已明确时只在文档级关联。
-  features/F_20261116_1710_web-session-mode-switch.md:
-    source_sha256: 71372e53a27faef2a11ad1fa211afe63fb7c2d03273ca1c8bdfe7846651839e8
-    references:
-      jiuwenswarm/runtime:
-        disposition: mapped
-        targets:
-        - agent-runtime
-        - session-management
-        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有 agent-runtime/session-management，不把整个
-          runtime 根目录视为单一全局别名。
-      jiuwenswarm/common:
-        disposition: mapped
-        targets:
-        - agent-runtime
-        - session-management
-        reason: 会话内模式状态切换明确属于现有 Runtime 执行及会话状态管理。
-  features/F_20261116_2021_local-req-method.md:
-    source_sha256: 3010e541fe091aa34c0dc620555e2ebafc2ed153ce953ed2759458f9b061e0b3
-    references:
-      jiuwenswarm/common/schema:
-        disposition: mapped
-        targets:
-        - protocol-contracts
-        reason: Swarm 本地 ReqMethod、请求消息模型和 E2A 字符串归一化协议，不限定为单一 Web 路由。
-      jiuwenswarm/common/e2a:
-        disposition: mapped
-        targets:
-        - protocol-contracts
-        reason: Swarm 本地 ReqMethod、请求消息模型和 E2A 字符串归一化协议，不限定为单一 Web 路由。
-      jiuwenswarm/extensions/app_market:
-        disposition: mapped
-        targets: *id009
-        reason: 新增顶层 app-market，承接应用登记、Hub 安装分发、运行启停、删除及应用角色和项目绑定等配套能力，暂不细分子模块；公共扩展框架单独确认。
-      jiuwenswarm/extensions/video_duplex:
-        disposition: mapped
-        targets: *id012
-        reason: 新增 multimodal-duplex，父级 agent-runtime，承接实时音视频双工会话、模型协议适配、工具调用桥接及配套界面和配置；通用工具调用协调器仍归 agent-runtime。
-  features/F_20261117_1752_colleague-swarmchat.md:
-    source_sha256: 3398f4a7b321115cda3b48f73998346f97177fc4a2e40ef325b21c16fc41395d
-    references:
-      jiuwenswarm/enterprise/team:
-        reason: 原记录既包含同事与团队成员接入，也续写 host_managed、公开群名册与普通团队配额分离；企业团队接缝和配额职责分别保留，已有 jiuwenmate 关联不变。
-        targets:
-        - enterprise-team
-        - quota-management
-        disposition: mapped
-  features/F_20261119_1039_app-hub.md:
-    source_sha256: 76b7f52455c3545c218a52c5e0353480363a52572f78ae93caae3bacddbead66
-    references:
-      jiuwenswarm/extensions/app_market:
-        disposition: mapped
-        targets: *id009
-        reason: 新增顶层 app-market，承接应用登记、Hub 安装分发、运行启停、删除及应用角色和项目绑定等配套能力，暂不细分子模块；公共扩展框架单独确认。
-    associations:
-    - targets:
-      - enterprise-access
-      reason: 企业安装与项目绑定的已认证所有者约束；应用市场实现仍归 app-market。
-  features/F_20261119_1624_beta3-extensions-develop-port.md:
-    source_sha256: cd1a39f991f7ef378eeb3cf125560a355fff7cd1b66e2478947b7cf8a1232443
-    references:
-      jiuwenswarm/extensions_v2:
-        disposition: mapped
-        targets: *id010
-        reason: 新增顶层 extension-runtime，承接 V2 扩展宿主装配、包加载与管理、启停恢复以及事件和上下文适配；宿主 WebUI 单独确认，plugin-sdk 保留原有职责。
-      jiuwenswarm/common:
-        targets:
-        - extension-runtime
-        reason: 本篇 common 中 system_plugin_recovery、recovery_sidecar、process_supervision 等承担 V2 系统插件还原和受控重启，按本文扩展启动恢复职责关联 extension-runtime；技能服务和服务端已有其他关联保持。
-        disposition: mapped
-      jiuwenswarm/channels/desktop:
-        disposition: mapped
-        targets: *id003
-        reason: 新增 desktop，父级 channel-access，承接 Desktop/Electron 桌面入口及宿主权限、下载、浏览器容器和打包生命周期；Office/WPS 插件单独确认。
-  features/F_20261120_1534_session-default-equipment.md:
-    source_sha256: 84dd912b26a7a5b200677f6c97955404f411a32e1935ab0d666575e9765e56a0
-    references:
-      jiuwenswarm:
-        disposition: mapped
-        targets:
-        - agent-runtime
-        - session-management
-        reason: 仓库根名不是逻辑模块。正文及 files 已明确本篇功能，可关联既有模块；这是文档级收窄，不建立 jiuwenswarm 根目录的全局别名。
-  features/F_20261120_1707_multica_acp.md:
-    source_sha256: d6c9305b44bc99d65626ee1ef1b381bef059d44469eaa037c6b63ab7500d8026
-    references:
-      scripts:
-        disposition: mapped
-        targets:
-        - acp-channel
-        reason: 复核：新增原生 ACP Work/Code 会话恢复、简报交付和并行路由验收，启动脚本与接入文档仍服务 ACP 接入，归属 acp-channel；不将外仓验收当成本仓结果。
-      docs:
-        disposition: mapped
-        targets:
-        - acp-channel
-        reason: 复核：新增原生 ACP Work/Code 会话恢复、简报交付和并行路由验收，启动脚本与接入文档仍服务 ACP 接入，归属 acp-channel；不将外仓验收当成本仓结果。
-  features/F_20261123_1526_bundled-agent-memory.md:
-    source_sha256: 97d14906e04bea990e04b41e412b6c7d6b96c98994562acf97b58500948bca60
-    references:
-      jiuwenswarm/runtime:
-        disposition: mapped
-        targets:
-        - agent-runtime
-        - session-management
-        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有 agent-runtime/session-management，不把整个
-          runtime 根目录视为单一全局别名。
-      jiuwenswarm/server/runtime/agent_adapter:
-        disposition: mapped
-        targets:
-        - agent-plugin-runtime
-        reason: OPT-04-C：按本文实际 Agent 插件运行服务、Rail 挂载和资源生命周期范围归入 agent-plugin-runtime；原 SDK/适配器声明保留，不据父目录推断其他文档。
-    associations:
-    - targets:
-      - work-agent
-      - code-agent
-      reason: OPT-08：正文明确约定 Work/Code 的模式装配与共同契约，补充具体模式关联；原公共运行、Code、插件运行及其他历史关联均保留，不按适配器目录推广归属。
-  features/F_20261123_1801_team-worker-automatic-recovery.md:
-    source_sha256: 06d837f70580afb88e0a3dc2689cfbda4c554b1e6ad0965af7dfa7cad5e44586
-    references:
-      jiuwenswarm/runtime:
-        disposition: mapped
-        targets:
-        - agent-runtime
-        - session-management
-        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有 agent-runtime/session-management，不把整个
-          runtime 根目录视为单一全局别名。
-  features/F_20261124_1130_prompt-source-consolidation.md:
-    source_sha256: d64f3d0c40c13e78098711e70fe8d45beba837e99ac32197cdfb1bfc1b5b0736
-    references:
-      jiuwenswarm/common:
-        disposition: mapped
-        targets:
-        - agent-harness
-        - code-agent
-        reason: 普通 Code 提示词与 tool_display 维护属于已有 agent-harness/code-agent。
-  features/F_20261124_1556_app-market-ai-roles.md:
-    source_sha256: e05b6914541a04718fda79903edfd56159b0ca9172b33590e792acce7d0c8b84
-    references:
-      jiuwenswarm/common:
-        disposition: mapped
-        targets:
-        - skill-management
-        reason: common 的 builtin_skills.py 承担目录入口；可关联 skill-management，但应用市场本体仍需确认。
-      jiuwenswarm/extensions/app_market:
-        disposition: mapped
-        targets: *id009
-        reason: 新增顶层 app-market，承接应用登记、Hub 安装分发、运行启停、删除及应用角色和项目绑定等配套能力，暂不细分子模块；公共扩展框架单独确认。
-      jiuwenswarm/resources/agent/workspace/skills:
-        disposition: not-applicable
-        targets: []
-        reason: 这是内置技能、提示词、能力资料或运行资源的物理范围；保留资源路径，不给资源子目录逐个建立业务模块。目录/安装功能可关联现有 skill-management，实际应用或 REA 能力的逻辑定义另行确认。
-  features/F_20261125_1245_memory-portal-team-migration.md:
-    source_sha256: cb67321a2c30464589a966960074f28a489718f73662f4c307bcd0ed81cd78ff
-    references:
-      jiuwenswarm/common/config_panel:
-        disposition: mapped
-        targets: &id016
-        - memory-portal
-        reason: 新增 memory-portal，父级 agent-server，承接 Swarm 记忆管理页面开关、服务绑定、授权链接获取和同源代理接入；Memory 业务自身保持外部归属。
-  features/F_20261126_0957_enterprise-execution-guard.md:
-    source_sha256: 8dad10f4787d902494fd2da4cf64744f761ca31d3453ea69385f010b1ce56a3a
-    references:
-      jiuwenswarm/enterprise:
-        disposition: mapped
-        targets: &id015
-        - enterprise-policy
-        reason: 新增 enterprise-policy，父级 agent-server，承接企业策略模板读取、校验、生效配置套用和默认回退；执行护栏与高级配置两篇文档关联本模块。
-  features/F_20261126_1110_presentation-team-companion.md:
-    source_sha256: 271f52d90f0d8cb210956f59b1f483a9e57cc2a821d148a65acf4b4d91557e70
-    references:
-      jiuwenswarm/channels/desktop/electron:
-        disposition: mapped
-        targets: *id003
-        reason: 新增 desktop，父级 channel-access，承接 Desktop/Electron 桌面入口及宿主权限、下载、浏览器容器和打包生命周期；Office/WPS 插件单独确认。
-  features/F_20261127_1419_enterprise-swarmflow-policy.md:
-    source_sha256: a3475cec38bc2ef032a10a3b70e49c73099e3ff20c75516906448ff971683b63
-    references:
-      jiuwenswarm:
-        disposition: mapped
-        targets:
-        - team-agent
-        reason: 仓库根名不是逻辑模块。正文及 files 已明确本篇功能，可关联既有模块；这是文档级收窄，不建立 jiuwenswarm 根目录的全局别名。
-    associations:
-    - targets:
-      - enterprise-policy
-      - enterprise-team
-      - quota-management
-      reason: 企业 Swarmflow 策略来源、模板套用、门禁与预算封顶。
-  features/F_20261129_2306_host-plugin-panel-auto-open.md:
-    source_sha256: 0daf856b335131343901ee51c575ec4a223e940f52c60021abf3ea45e1ecdd7f
-    references:
-      jiuwenswarm/extensions_v2/webui:
-        disposition: mapped
-        targets: *id014
-        reason: 新增 extension-webui，父级 extension-runtime，承接插件界面的后端渲染协议、实例与槽位管理、前端宿主挂载及交互路由；现有公共 web-ui 关联保留。
-  features/F_20261130_1419_ag-ui-host-execution.md:
-    source_sha256: ac8ccaeb8e23d4f551ab8a99a970016b483aa57038b304ad1f2f518725fb15e3
-    references:
-      jiuwenswarm/runtime:
-        disposition: mapped
-        targets:
-        - agent-runtime
-        - session-management
-        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有 agent-runtime/session-management，不把整个
-          runtime 根目录视为单一全局别名。
-  features/F_20261130_enterprise-advanced-config.md:
-    source_sha256: d3ea1e370780b17ec84e65d9f1060cd63c5a15964e50eff9262965bb449d4432
-    references:
-      jiuwenswarm/enterprise:
-        disposition: mapped
-        targets: *id015
-        reason: 新增 enterprise-policy，父级 agent-server，承接企业策略模板读取、校验、生效配置套用和默认回退；执行护栏与高级配置两篇文档关联本模块。
-  features/F_20261201_1200_todo-write-consumer-migration.md:
-    source_sha256: dea6a88f346df4080e1e487c4ce25572ee70e7ddc71aaac194d4b69b9b845217
-    references:
-      deploy/adx/conf:
-        disposition: not-applicable
-        targets: []
-        reason: 测试、夹具、脚本、使用文档或部署配置属于辅助范围；按仓库既定边界保留代码域，不为这些物理目录新增业务模块。业务功能已明确时只在文档级关联。
-  features/F_20261201_1515_enterprise-link-mtls.md:
-    source_sha256: a94e5749962f3bfeccdb7e93e2db326b94a2909a74a1a8daa8bc46e0cb3aa835
-    references:
-      docker/jiuwenswarm-ee:
-        disposition: not-applicable
-        targets: []
-        reason: 测试、夹具、脚本、使用文档或部署配置属于辅助范围；按仓库既定边界保留代码域，不为这些物理目录新增业务模块。业务功能已明确时只在文档级关联。
-    associations:
-    - targets:
-      - enterprise-transport
-      reason: 企业 enforce 链路的 mTLS、角色证书和服务端监听策略；部署路径仍保留辅助标记。
-  features/F_20261202_1605_ptc-mode-p0.md:
-    source_sha256: 2c008d00cc1d1cdda7bc12d4a1e13d5aa3e1fb7ed4af0196ef8436f129b7caf9
-    references:
-      agent_gateway/common:
-        disposition: external
-        targets: []
-        external_repository: agent-gateway
-        external_scope: agent_gateway/common 的模式与协议契约
-        reason: 原文已明确 Gateway 外仓归属，邻仓没有提供 MODULES.yaml；只确认外仓业务引用，不编造外仓逻辑 ID、不登记成本仓实现。
-      agent_gateway/message_handler:
-        disposition: mapped
-        targets:
-        - gateway-messaging
-        reason: 缺少仓库/包前缀或采用旧短路径；原登记已有同一职责的完整路径。可结合本文明确的范围补兼容写法，保留原字符串，不改变仓库归属。
-      agent_gateway/channel_manager/web:
-        disposition: mapped
-        targets:
-        - web-gateway
-        reason: 缺少仓库/包前缀或采用旧短路径；原登记已有同一职责的完整路径。可结合本文明确的范围补兼容写法，保留原字符串，不改变仓库归属。
-      packages/ptc-v8-native:
-        disposition: mapped
-        targets: *id002
-        reason: 新增 ptc-runtime，父级 agent-harness，统一描述 PTC 执行模式、进程内 V8 引擎、工具调用桥接及对应会话配置；原生引擎暂不另设子模块，外仓协议后续单独确认。
-      jiuwenswarm/runtime:
-        disposition: mapped
-        targets:
-        - agent-runtime
-        - session-management
-        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有 agent-runtime/session-management，不把整个
-          runtime 根目录视为单一全局别名。
-      jiuwenswarm/common/config_panel:
-        disposition: mapped
-        targets: *id002
-        reason: 新增 ptc-runtime，父级 agent-harness，统一描述 PTC 执行模式、进程内 V8 引擎、工具调用桥接及对应会话配置；原生引擎暂不另设子模块，外仓协议后续单独确认。
-  features/F_20261202_2305_vllm-omni-duplex-protocol.md:
-    source_sha256: 97e6ab13edcec6b8dcf07a99edead48042d709fbb583d7ea315b9b0cdbf1a558
-    references:
-      jiuwenswarm/extensions/video_duplex:
-        disposition: mapped
-        targets: *id012
-        reason: 新增 multimodal-duplex，父级 agent-runtime，承接实时音视频双工会话、模型协议适配、工具调用桥接及配套界面和配置；通用工具调用协调器仍归 agent-runtime。
-      jiuwenswarm/runtime/tool_calls:
-        disposition: mapped
-        targets:
-        - agent-runtime
-        reason: 本文明确为宿主受管工具调用的协调/委托；可按文档关联已有 agent-runtime，媒体协议实现仍单独判断。
-      jiuwenswarm/common:
-        disposition: mapped
-        targets: *id012
-        reason: 新增 multimodal-duplex，父级 agent-runtime，承接实时音视频双工会话、模型协议适配、工具调用桥接及配套界面和配置；通用工具调用协调器仍归 agent-runtime。
-  features/F_20261203_1441_federation-session-expiry.md:
-    source_sha256: 9dba928e65de3e82900d42977ed5e20c5c8a3e66b6d4be1476ea496e615e89fe
-    references:
-      agent-runtime/applications/manager/identity_center:
-        disposition: external
-        targets: []
-        external_repository: agent-runtime
-        external_scope: applications/manager/identity_center（按原文保留）
-        reason: 身份中心实现为原文登记的外仓范围，当前环境未提供其源码与模块登记；本仓企业登录集成已归 enterprise-access，外部实现仍保留原归属与历史路径，不编造逻辑 ID。
-    associations:
-    - targets:
-      - enterprise-access
-      reason: 本仓企业登录态、联邦续期和过期退出；外仓身份中心仍保留外仓归属。
-  features/F_20261203_1735_macos-hopper-manual-configuration.md:
-    source_sha256: 5d96a472196d25c836929d6753f4606cd19cdb2e94f2bce1a8289296926ab82c
-    references:
-      jiuwenswarm/common:
-        disposition: mapped
-        targets: *id004
-        reason: 新增顶层 rea-integration，承接 REA 安装配置、平台适配、能力就绪探测及 MCP 集成，保留既有公共 MCP 和 Web UI 关联。
-      jiuwenswarm/resources/rea:
-        disposition: not-applicable
-        targets: []
-        reason: 这是内置技能、提示词、能力资料或运行资源的物理范围；保留资源路径，不给资源子目录逐个建立业务模块。目录/安装功能可关联现有 skill-management，实际应用或 REA 能力的逻辑定义另行确认。
-  features/F_20261204_1022_session-hitt-toggle.md:
-    source_sha256: 7c79f9553dabf430af11643c884b09c0b14544c7f902c96f4c96af2bd8fe1998
-    references: {}
-    associations:
-    - targets:
-      - enterprise-team
-      reason: 会话 HITT 开关与企业团队席位补充的契约接缝，公共会话开关保留。
-  features/F_20261204_1044_my-skills-batch-uninstall.md:
-    source_sha256: dfa70c2e80a63be93d3d0c482366483dc47f4fb11a6c4f023ec67471b57b0036
-    references:
-      jiuwenswarm/common:
-        disposition: mapped
-        targets:
-        - skill-management
-        reason: 本篇 message.py 改动专为技能批量卸载，按功能关联 skill-management，不给整个 schema 目录定归属。
-      jiuwenswarm/extensions/runtime_management_extension:
-        disposition: mapped
-        targets:
-        - skill-management
-        reason: 本批涉及的文档均明确是技能卸载、批量卸载或列表分页；SkillManager/skills handler 与 skill-management 定义一致。只为这些文档承接旧适配层引用，不把整个扩展目录全局归到技能管理。
-    associations:
-    - targets:
-      - enterprise-skills
-      reason: 批量卸载中的企业 HTTP 接入部分；公共 SkillManager 保留原归属。
-  features/F_20261204_1150_tool-call-timeout.md:
-    source_sha256: 31b1fdeb1514f30e6e4046cc5c386100b6c5b68b660630d99ff6c8ff87b6d199
-    references:
-      jiuwenswarm/common:
-        disposition: mapped
-        targets:
-        - agent-harness
-        reason: 单工具与子任务超时配置传给既有 Agent/Harness，tool_timeouts.py 为此篇实现。
-      jiuwenswarm/resources/agent/workspace/plugins/agent_groups/designer:
-        disposition: not-applicable
-        targets: []
-        reason: 本文是单工具超时配置，designer 目录为配置/模板载体；保留代码范围，功能关联由 agent-harness 承担，不为模板目录新增业务模块。
-  features/F_20261204_1551_skills-list-page.md:
-    source_sha256: 1cb5c9ccb3639862a5f10ec93e7df8ec84b9ce1aa06788b78d0d24133e6171c5
-    references:
-      jiuwenswarm/common:
-        disposition: mapped
-        targets:
-        - skill-management
-        reason: 本篇 message.py 改动专为技能分页，按功能关联 skill-management。
-      jiuwenswarm/extensions/runtime_management_extension:
-        disposition: mapped
-        targets:
-        - skill-management
-        reason: 本批涉及的文档均明确是技能卸载、批量卸载或列表分页；SkillManager/skills handler 与 skill-management 定义一致。只为这些文档承接旧适配层引用，不把整个扩展目录全局归到技能管理。
-    associations:
-    - targets:
-      - enterprise-skills
-      reason: 分页契约中的企业候选集规则和 HTTP 接入部分。
-  features/F_20261204_1654_mcp-server-tls.md:
-    source_sha256: 5d6a9a79ecfdb31e6f845ebc655e95310bde3b5afa26e3a694a30b4af7d15b34
-    references:
-      jiuwenswarm/common:
-        disposition: mapped
-        targets:
-        - agent-runtime
-        - agent-harness
-        reason: 本文明确为 AgentServer 侧 MCP 工具装配传递 TLS 参数，可按现有 agent-runtime/agent-harness 关联，独立 MCP 管理粒度另议。
-    associations:
-    - targets:
-      - enterprise-policy
-      reason: 企业模板和自定义连接器的 MCP TLS 配置套用；公共 MCP 能力保留。
-  features/F_20261205_0004_session-model-mode.md:
-    source_sha256: 9b2edc897b965bf134571e517d69365b9a41c8dde8dde62675aec80d23232ef3
-    references:
-      jiuwenswarm/common:
-        disposition: mapped
-        targets:
-        - session-management
-        reason: 会话选模状态持久化与恢复，已有 session-management 的会话状态职责覆盖；不全局把模型配置归入此模块。
-      jiuwenswarm/runtime:
-        disposition: mapped
-        targets:
-        - agent-runtime
-        - session-management
-        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有 agent-runtime/session-management，不把整个
-          runtime 根目录视为单一全局别名。
-  features/F_20261205_1755_session-leader-harness.md:
-    source_sha256: 98386fcfe116e0841dfb29e1ea2c15898d8347996413058f8e5ef3db46254b27
-    references:
-      jiuwenswarm/common:
-        disposition: mapped
-        targets:
-        - team-agent
-        - session-management
-        reason: 会话级 Leader 引擎选择，正文明确为 Team 配置与会话状态，可做文档级关联。
-  features/F_20261205_1817_user-backend-passthrough.md:
-    source_sha256: 19e7aacf9b1e6c9ddb2868faff9cb32ebf42161da098a8252b357f5e43aaad2a
-    references: {}
-    associations:
-    - targets:
-      - enterprise-access
-      reason: 企业用户面认证归一、实例准入和 Gateway 认证交接。
-  features/F_20261207_0143_external-cli-history-and-hint-fixes.md:
-    source_sha256: 288435b5be6b0326af20fab3bcb0d1af5303cafcb997488a9b9c8226404801e5
-    references:
-      jiuwenswarm/common:
-        disposition: mapped
-        targets:
-        - agent-harness
-        reason: CLI 路径/落闸配置由本文具体三方 Harness 入口消费，可按 agent-harness 关联；不映射整个 config.py。
-      jiuwenswarm/common/config_panel:
-        disposition: mapped
-        targets:
-        - agent-harness
-        reason: CLI 路径/落闸配置由本文具体三方 Harness 入口消费，可按 agent-harness 关联；不映射整个 config.py。
-  features/F_20261208_1650_server-memory-equivalent-changes.md:
-    source_sha256: 734f7b8eb56bd64eb3b4ef5199d004a05c2164d9979f58e80b37eaecaee2093b
-    references:
-      jiuwenswarm/office:
-        disposition: mapped
-        targets: *id005
-        reason: 新增顶层 office-integration，统一承接 Office/WPS 客户端任务窗格、桌面插件接入及服务端 Office 工具合同和文档协作能力，暂不细分子模块。
-  features/app-market-implementation.md:
-    source_sha256: b0f8736c04dcaba2901561df4e329f529ff968dff3fa68192ce8121a4c73eadb
-    references:
-      jiuwenswarm/channels/desktop/electron:
-        disposition: mapped
-        targets: *id003
-        reason: 新增 desktop，父级 channel-access，承接 Desktop/Electron 桌面入口及宿主权限、下载、浏览器容器和打包生命周期；Office/WPS 插件单独确认。
-      jiuwenswarm/extensions/app_market:
-        disposition: mapped
-        targets: *id009
-        reason: 新增顶层 app-market，承接应用登记、Hub 安装分发、运行启停、删除及应用角色和项目绑定等配套能力，暂不细分子模块；公共扩展框架单独确认。
-  features/app-role-session.md:
-    source_sha256: e7128701bc824f4cfdcb9a0e9cc4c1f8c9a5f670a4660f50889975e5d38fed0e
-    references:
-      jiuwenswarm/runtime:
-        disposition: mapped
-        targets:
-        - agent-runtime
-        - session-management
-        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有 agent-runtime/session-management，不把整个
-          runtime 根目录视为单一全局别名。
-      jiuwenswarm/extensions/app_market:
-        disposition: mapped
-        targets: *id009
-        reason: 新增顶层 app-market，承接应用登记、Hub 安装分发、运行启停、删除及应用角色和项目绑定等配套能力，暂不细分子模块；公共扩展框架单独确认。
-      jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin:
-        disposition: not-applicable
-        targets: []
-        reason: 这是内置技能、提示词、能力资料或运行资源的物理范围；保留资源路径，不给资源子目录逐个建立业务模块。目录/安装功能可关联现有 skill-management，实际应用或 REA 能力的逻辑定义另行确认。
-  features/builtin-skill-catalog.md:
-    source_sha256: c3a9ac08b5f855a0f5f6f461c1444dfa5a34f1d432f6a5a019e741b94b6de630
-    references:
-      jiuwenswarm/resources/agent/workspace/skills:
-        disposition: not-applicable
-        targets: []
-        reason: 这是内置技能、提示词、能力资料或运行资源的物理范围；保留资源路径，不给资源子目录逐个建立业务模块。目录/安装功能可关联现有 skill-management，实际应用或 REA 能力的逻辑定义另行确认。
-      jiuwenswarm/common:
-        disposition: mapped
-        targets:
-        - skill-management
-        reason: 内置目录实施与入口生成，已有 skill-management 覆盖。
   specs/jiuwenswarm/agents/harness/common/tools/S_01_tool-discovery-language.md:
     source_sha256: ff066b049bbb8cd4201c28d7692a94aee88e348f3b0f4712698d1c5db227b881
     references: {}
@@ -2040,23 +1510,24 @@ documents:
     - targets:
       - language-context
       - enterprise-language-preferences
-      reason: 复核：新增首份目录和环境附件投影，原语言选择章节仍同时约定公共用户可见语言与企业偏好来源，保留 language-context 与 enterprise-language-preferences 的分列关联。
+      reason: 复核：新增首份目录和环境附件投影，原语言选择章节仍同时约定公共用户可见语言与企业偏好来源，保留 language-context 与 enterprise-language-preferences
+        的分列关联。
   specs/jiuwenswarm/agents/harness/ptc/S_01_ptc-runtime-contract.md:
     source_sha256: 11a45273092243afc69e7d777685ed7f32a12a76a8c3c3ec18dd784fd7207a74
     references:
       packages/ptc-v8-native:
         disposition: mapped
-        targets: *id002
+        targets: *id001
         reason: 新增 ptc-runtime，父级 agent-harness，统一描述 PTC 执行模式、进程内 V8 引擎、工具调用桥接及对应会话配置；原生引擎暂不另设子模块，外仓协议后续单独确认。
       jiuwenswarm/runtime:
         disposition: mapped
         targets:
         - agent-runtime
         - session-management
-        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有 agent-runtime/session-management，不把整个
-          runtime 根目录视为单一全局别名。
+        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有
+          agent-runtime/session-management，不把整个 runtime 根目录视为单一全局别名。
   specs/jiuwenswarm/agents/harness/team/S_01_team-goal-config.md:
-    source_sha256: 9da2e7b071cd842b1de7de302bab38f6ed1874b792ee56837b497d7d28930259
+    source_sha256: cdfb5f5724c5a21fa4a85d3602b9e1ffea588169498e29a43ca45b07a3bf8ffb
     references:
       jiuwenswarm/common/config_panel:
         disposition: mapped
@@ -2068,8 +1539,9 @@ documents:
     references:
       jiuwenswarm/channels/desktop/electron:
         disposition: mapped
-        targets: *id003
-        reason: 新增 desktop，父级 channel-access，承接 Desktop/Electron 桌面入口及宿主权限、下载、浏览器容器和打包生命周期；Office/WPS 插件单独确认。
+        targets: *id002
+        reason: 新增 desktop，父级 channel-access，承接 Desktop/Electron 桌面入口及宿主权限、下载、浏览器容器和打包生命周期；Office/WPS
+          插件单独确认。
   specs/jiuwenswarm/common/S_01_process-identity.md:
     source_sha256: 55c07799aec71685f763d536a73e0d99e2985a282b9d642a8c6d5f0531730619
     references:
@@ -2086,12 +1558,14 @@ documents:
     references:
       jiuwenswarm/common:
         disposition: mapped
-        targets: *id004
-        reason: 新增顶层 rea-integration，承接 REA 安装配置、平台适配、能力就绪探测及 MCP 集成，保留既有公共 MCP 和 Web UI 关联。
+        targets: *id003
+        reason: 新增顶层 rea-integration，承接 REA 安装配置、平台适配、能力就绪探测及 MCP 集成，保留既有公共 MCP 和
+          Web UI 关联。
       jiuwenswarm/resources/rea:
         disposition: not-applicable
         targets: []
-        reason: 这是内置技能、提示词、能力资料或运行资源的物理范围；保留资源路径，不给资源子目录逐个建立业务模块。目录/安装功能可关联现有 skill-management，实际应用或 REA 能力的逻辑定义另行确认。
+        reason: 这是内置技能、提示词、能力资料或运行资源的物理范围；保留资源路径，不给资源子目录逐个建立业务模块。目录/安装功能可关联现有 skill-management，实际应用或
+          REA 能力的逻辑定义另行确认。
   specs/jiuwenswarm/common/kv_cache_affinity_config/S_01_affinity-settings.md:
     source_sha256: 24e2e23f634f5e845a5e1c81801e667bfb29fa1f6ed20df50a32dab6c9dd588e
     references:
@@ -2099,7 +1573,8 @@ documents:
         disposition: mapped
         targets:
         - model-management
-        reason: 公共模型资源与配置整类确认：新增 model-management，父级 agent-server；8篇文档的9项公共模型配置声明关联该模块。企业模板解析和企业 Team 模型选择保留已确认企业子模块关联，原文、历史引用与代码路径保留。
+        reason: 公共模型资源与配置整类确认：新增 model-management，父级 agent-server；8篇文档的9项公共模型配置声明关联该模块。企业模板解析和企业
+          Team 模型选择保留已确认企业子模块关联，原文、历史引用与代码路径保留。
   specs/jiuwenswarm/debug_launcher/S_01_debug-shutdown.md:
     source_sha256: e118ce3214781d52393791b2add6227d48d796685339bf5fe370a88e79a35357
     references:
@@ -2113,7 +1588,7 @@ documents:
     references:
       jiuwenswarm/extensions/app_market:
         disposition: mapped
-        targets: *id009
+        targets: *id008
         reason: 新增顶层 app-market，承接应用登记、Hub 安装分发、运行启停、删除及应用角色和项目绑定等配套能力，暂不细分子模块；公共扩展框架单独确认。
     associations:
     - targets:
@@ -2124,26 +1599,28 @@ documents:
     references:
       jiuwenswarm/extensions/app_market:
         disposition: mapped
-        targets: *id009
+        targets: *id008
         reason: 新增顶层 app-market，承接应用登记、Hub 安装分发、运行启停、删除及应用角色和项目绑定等配套能力，暂不细分子模块；公共扩展框架单独确认。
   specs/jiuwenswarm/extensions/app_market/app-session-project.md:
     source_sha256: b65f1d38eb13b32cf40893b1729319590d67ee190c84535644b8ca354aa369cb
     references:
       jiuwenswarm/extensions/app_market:
         disposition: mapped
-        targets: *id009
+        targets: *id008
         reason: 新增顶层 app-market，承接应用登记、Hub 安装分发、运行启停、删除及应用角色和项目绑定等配套能力，暂不细分子模块；公共扩展框架单独确认。
       jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin:
         disposition: not-applicable
         targets: []
-        reason: 这是内置技能、提示词、能力资料或运行资源的物理范围；保留资源路径，不给资源子目录逐个建立业务模块。目录/安装功能可关联现有 skill-management，实际应用或 REA 能力的逻辑定义另行确认。
+        reason: 这是内置技能、提示词、能力资料或运行资源的物理范围；保留资源路径，不给资源子目录逐个建立业务模块。目录/安装功能可关联现有 skill-management，实际应用或
+          REA 能力的逻辑定义另行确认。
   specs/jiuwenswarm/extensions/video_duplex/S_01_vllm-omni-duplex.md:
     source_sha256: 04d0045d5f93b0d49a9dbfecd4c89396467c9f5f17599b7313d12bb0500dbfdc
     references:
       jiuwenswarm/extensions/video_duplex:
         disposition: mapped
-        targets: *id012
-        reason: 新增 multimodal-duplex，父级 agent-runtime，承接实时音视频双工会话、模型协议适配、工具调用桥接及配套界面和配置；通用工具调用协调器仍归 agent-runtime。
+        targets: *id011
+        reason: 新增 multimodal-duplex，父级 agent-runtime，承接实时音视频双工会话、模型协议适配、工具调用桥接及配套界面和配置；通用工具调用协调器仍归
+          agent-runtime。
       jiuwenswarm/runtime/tool_calls:
         disposition: mapped
         targets:
@@ -2151,8 +1628,9 @@ documents:
         reason: 本文明确为宿主受管工具调用的协调/委托；可按文档关联已有 agent-runtime，媒体协议实现仍单独判断。
       jiuwenswarm/common:
         disposition: mapped
-        targets: *id012
-        reason: 新增 multimodal-duplex，父级 agent-runtime，承接实时音视频双工会话、模型协议适配、工具调用桥接及配套界面和配置；通用工具调用协调器仍归 agent-runtime。
+        targets: *id011
+        reason: 新增 multimodal-duplex，父级 agent-runtime，承接实时音视频双工会话、模型协议适配、工具调用桥接及配套界面和配置；通用工具调用协调器仍归
+          agent-runtime。
   specs/jiuwenswarm/server/runtime/S_02_colleague-swarmchat.md:
     source_sha256: 2c5e1d4c84377ad9029f9cd4f3b878774877296234fa2b8f642aa74024824434
     references: {}
@@ -2168,7 +1646,8 @@ documents:
         disposition: mapped
         targets:
         - memory-portal
-        reason: 复核 develop 066d830a6：新增个人版 Local Operator 会话、服务登记续接与同源代理边界，仍由 Swarm 宿主完成页面入口、服务绑定和授权链接签发，关联 memory-portal；Memory 业务及 Operator 权限执行保持外仓职责，企业版和显式连接沿用既有选择规则。
+        reason: 复核 develop 066d830a6：新增个人版 Local Operator 会话、服务登记续接与同源代理边界，仍由 Swarm
+          宿主完成页面入口、服务绑定和授权链接签发，关联 memory-portal；Memory 业务及 Operator 权限执行保持外仓职责，企业版和显式连接沿用既有选择规则。
   specs/jiuwenswarm/server/runtime/S_04_team-automatic-recovery.md:
     source_sha256: e34470fe3e51fffcde54d7a1731a0a5af4bc23953f5d3e72e2ee8ee1f1cd5caf
     references:
@@ -2177,8 +1656,8 @@ documents:
         targets:
         - agent-runtime
         - session-management
-        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有 agent-runtime/session-management，不把整个
-          runtime 根目录视为单一全局别名。
+        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有
+          agent-runtime/session-management，不把整个 runtime 根目录视为单一全局别名。
   specs/jiuwenswarm/server/runtime/agent_adapter/S_01_multimodal-tool-loading.md:
     source_sha256: d61692b130b2aa110a46fbf70c29b816beff857ff0217993b9a1712da9ea63ad
     references: {}
@@ -2187,7 +1666,8 @@ documents:
       - agent-runtime
       - code-agent
       - work-agent
-      reason: 复核：现已显式声明模块与 user_prompt_builder.py、runtime_prompt_rail.py；删除不再适用的 <未声明> 决策。正文明确 Work/Code 应用装配、配置热更新及附件投影，补充关联 agent-runtime、code-agent、work-agent；历史代码路径和原文保持不变。
+      reason: 复核：现已显式声明模块与 user_prompt_builder.py、runtime_prompt_rail.py；删除不再适用的 <未声明>
+        决策。正文明确 Work/Code 应用装配、配置热更新及附件投影，补充关联 agent-runtime、code-agent、work-agent；历史代码路径和原文保持不变。
   specs/jiuwenswarm/server/runtime/agent_adapter/S_02_app-role-npc-team.md:
     source_sha256: 310eb9c21b97ae85c737d2eac43010f519634d542d0419d41ed69e69c0e25265
     references:
@@ -2196,8 +1676,8 @@ documents:
         targets:
         - agent-runtime
         - session-management
-        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有 agent-runtime/session-management，不把整个
-          runtime 根目录视为单一全局别名。
+        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有
+          agent-runtime/session-management，不把整个 runtime 根目录视为单一全局别名。
       gateway/channel_manager/web:
         disposition: mapped
         targets:
@@ -2209,7 +1689,8 @@ documents:
       jiuwenswarm/resources/plugins/ttse:
         disposition: not-applicable
         targets: []
-        reason: 本文已显式关联 agent-runtime/agent-harness/plugin-sdk；此项是 TTSE 插件包资源与装配入口，保留资源路径，不因物理包新增本仓业务模块，也不机械归到 Core 同名 TTSE。
+        reason: 本文已显式关联 agent-runtime/agent-harness/plugin-sdk；此项是 TTSE 插件包资源与装配入口，保留资源路径，不因物理包新增本仓业务模块，也不机械归到
+          Core 同名 TTSE。
   specs/jiuwenswarm/server/runtime/agent_adapter/S_02_web-retrieval.md:
     source_sha256: 132c69b9342488590e8088b30dc46a7277b8fb370c5b7e4023d45fc709da2396
     references:
@@ -2230,7 +1711,8 @@ documents:
         disposition: mapped
         targets:
         - agent-harness
-        reason: 复核：新增 browser_agent 简单/复杂任务时限和配置路径修正，仍由 tool_timeouts.py 与 Agent 装配转换控制单工具及子任务预算，common 声明按本文职责关联 agent-harness。
+        reason: 复核：新增 browser_agent 简单/复杂任务时限和配置路径修正，仍由 tool_timeouts.py 与 Agent 装配转换控制单工具及子任务预算，common
+          声明按本文职责关联 agent-harness。
   specs/jiuwenswarm/server/runtime/agent_adapter/multimodal-tool-loading.md:
     source_sha256: 700d216981ea83ded2af572462c6049c13a5a6fc966aafc114c5d23ce3191cb6
     references:
@@ -2239,7 +1721,8 @@ documents:
         targets:
         - agent-runtime
         - code-agent
-        reason: 正文范围表/目标章节已经明确相应 Agent、会话或 Team 装配职责，可建立文档级关联；保留空声明及历史证据，不把历史设计标为当前实现。重复 ID 的两份路径分别列出。
+        reason: 正文范围表/目标章节已经明确相应 Agent、会话或 Team 装配职责，可建立文档级关联；保留空声明及历史证据，不把历史设计标为当前实现。重复
+          ID 的两份路径分别列出。
     associations:
     - targets:
       - work-agent
@@ -2251,7 +1734,8 @@ documents:
         disposition: mapped
         targets:
         - skill-management
-        reason: 本批涉及的文档均明确是技能卸载、批量卸载或列表分页；SkillManager/skills handler 与 skill-management 定义一致。只为这些文档承接旧适配层引用，不把整个扩展目录全局归到技能管理。
+        reason: 本批涉及的文档均明确是技能卸载、批量卸载或列表分页；SkillManager/skills handler 与 skill-management
+          定义一致。只为这些文档承接旧适配层引用，不把整个扩展目录全局归到技能管理。
     associations:
     - targets:
       - enterprise-skills
@@ -2263,7 +1747,8 @@ documents:
         disposition: mapped
         targets:
         - skill-management
-        reason: 本批涉及的文档均明确是技能卸载、批量卸载或列表分页；SkillManager/skills handler 与 skill-management 定义一致。只为这些文档承接旧适配层引用，不把整个扩展目录全局归到技能管理。
+        reason: 本批涉及的文档均明确是技能卸载、批量卸载或列表分页；SkillManager/skills handler 与 skill-management
+          定义一致。只为这些文档承接旧适配层引用，不把整个扩展目录全局归到技能管理。
     associations:
     - targets:
       - enterprise-skills
@@ -2279,7 +1764,8 @@ documents:
       jiuwenswarm/resources/agent/workspace/skills:
         disposition: not-applicable
         targets: []
-        reason: 这是内置技能、提示词、能力资料或运行资源的物理范围；保留资源路径，不给资源子目录逐个建立业务模块。目录/安装功能可关联现有 skill-management，实际应用或 REA 能力的逻辑定义另行确认。
+        reason: 这是内置技能、提示词、能力资料或运行资源的物理范围；保留资源路径，不给资源子目录逐个建立业务模块。目录/安装功能可关联现有 skill-management，实际应用或
+          REA 能力的逻辑定义另行确认。
   specs/jiuwenswarm/server/runtime/agent_adapter/S_03_native-plugin-runtime.md:
     source_sha256: 67981b24871b588d2c3f65b0abdd468a01b7e856bac5e247e458e6eb32bf1387
     references:
@@ -2287,12 +1773,14 @@ documents:
         disposition: mapped
         targets:
         - agent-plugin-runtime
-        reason: OPT-04-C：按本文实际 Agent 插件运行服务、Rail 挂载和资源生命周期范围归入 agent-plugin-runtime；原 SDK/适配器声明保留，不据父目录推断其他文档。
+        reason: OPT-04-C：按本文实际 Agent 插件运行服务、Rail 挂载和资源生命周期范围归入 agent-plugin-runtime；原
+          SDK/适配器声明保留，不据父目录推断其他文档。
       jiuwenswarm/extensions/sdk:
         disposition: mapped
         targets:
         - agent-plugin-runtime
-        reason: OPT-04-C：按本文实际 Agent 插件运行服务、Rail 挂载和资源生命周期范围归入 agent-plugin-runtime；原 SDK/适配器声明保留，不据父目录推断其他文档。
+        reason: OPT-04-C：按本文实际 Agent 插件运行服务、Rail 挂载和资源生命周期范围归入 agent-plugin-runtime；原
+          SDK/适配器声明保留，不据父目录推断其他文档。
   specs/jiuwenswarm/server/runtime/agent_adapter/S_04_coding-document-memory.md:
     source_sha256: f7e578db4e19f9c2b35c844298e11335f084319dc28bb736b26a92e767b9290d
     references:
@@ -2300,7 +1788,8 @@ documents:
         disposition: mapped
         targets:
         - agent-plugin-runtime
-        reason: 复核：新增 TUI 管理和 IM 权限边界仍复用 agent-memory-plugin、plugin_runtime.py 与 Memory Rail 生命周期，适配器声明继续关联 agent-plugin-runtime，不归为应用扩展或 V2 包管理。
+        reason: 复核：新增 TUI 管理和 IM 权限边界仍复用 agent-memory-plugin、plugin_runtime.py 与 Memory
+          Rail 生命周期，适配器声明继续关联 agent-plugin-runtime，不归为应用扩展或 V2 包管理。
     associations:
     - targets:
       - tenant-management
@@ -2312,7 +1801,8 @@ documents:
         disposition: mapped
         targets:
         - agent-plugin-runtime
-        reason: OPT-04-C：按本文实际 Agent 插件运行服务、Rail 挂载和资源生命周期范围归入 agent-plugin-runtime；原 SDK/适配器声明保留，不据父目录推断其他文档。
+        reason: OPT-04-C：按本文实际 Agent 插件运行服务、Rail 挂载和资源生命周期范围归入 agent-plugin-runtime；原
+          SDK/适配器声明保留，不据父目录推断其他文档。
   bugfix/jiuwenswarm/agents/harness/common/plugins/B_20261204_1820_rail-extensions-config-atomic-write.md:
     source_sha256: abf6f19d390508277ae6f9623fd87bdf45f419eae77b6992c17193f080cd9a4b
     references:
@@ -2320,7 +1810,628 @@ documents:
         disposition: mapped
         targets:
         - agent-plugin-runtime
-        reason: OPT-04-C：按本文实际 Agent 插件运行服务、Rail 挂载和资源生命周期范围归入 agent-plugin-runtime；原 SDK/适配器声明保留，不据父目录推断其他文档。
+        reason: OPT-04-C：按本文实际 Agent 插件运行服务、Rail 挂载和资源生命周期范围归入 agent-plugin-runtime；原
+          SDK/适配器声明保留，不据父目录推断其他文档。
+  feature-impl/F_20261027_1843_ttse-plugin-rail.md:
+    source_sha256: beb9413164829d7a3aa83e5ccbf63eec91593c237242f8c988f17dc678b01a19
+    references:
+      jiuwenswarm/resources/plugins/ttse:
+        disposition: not-applicable
+        targets: []
+        reason: 本文已显式关联 agent-runtime/agent-harness/plugin-sdk；此项是 TTSE 插件包资源与装配入口，保留资源路径，不因物理包新增本仓业务模块，也不机械归到
+          Core 同名 TTSE。
+      jiuwenswarm/server/runtime/agent_adapter:
+        disposition: mapped
+        targets:
+        - agent-plugin-runtime
+        reason: OPT-04-C：按本文实际 Agent 插件运行服务、Rail 挂载和资源生命周期范围归入 agent-plugin-runtime；原
+          SDK/适配器声明保留，不据父目录推断其他文档。
+      jiuwenswarm/extensions/sdk:
+        disposition: mapped
+        targets:
+        - agent-plugin-runtime
+        reason: OPT-04-C：按本文实际 Agent 插件运行服务、Rail 挂载和资源生命周期范围归入 agent-plugin-runtime；原
+          SDK/适配器声明保留，不据父目录推断其他文档。
+  feature-impl/F_20261030_2018_teammate-swarmflow-adaptation.md:
+    source_sha256: 927cccef4b852aa0f94cac23bf2a21b78c089df823b411d65f103ad82e64a46e
+    references:
+      jiuwenswarm:
+        disposition: mapped
+        targets:
+        - team-agent
+        reason: 仓库根名不是逻辑模块。正文及 files 已明确本篇功能，可关联既有模块；这是文档级收窄，不建立 jiuwenswarm 根目录的全局别名。
+  feature-impl/F_20261031_1139_gateway-session-e2a.md:
+    source_sha256: 0969bd47e6202251c57f68630b42c937f2367763346ca5f33daf2872f02eb2db
+    references:
+      gateway/channel_manager/web:
+        disposition: mapped
+        targets:
+        - web-gateway
+        reason: 缺少仓库/包前缀或采用旧短路径；原登记已有同一职责的完整路径。可结合本文明确的范围补兼容写法，保留原字符串，不改变仓库归属。
+  feature-impl/F_20261103_1124_sdk-web-retrieval.md:
+    source_sha256: a5d704969a3e6271f29a06febeeab696f02690a09313f26b3dadea8a64ab649c
+    references:
+      jiuwenswarm/resources:
+        disposition: not-applicable
+        targets: []
+        reason: 资源目录是配置/模板载体，保留路径；本文实际检索工具功能可在 agent-runtime/agent-harness 关联。
+      jiuwenswarm/common/config_panel:
+        disposition: mapped
+        targets:
+        - agent-runtime
+        - agent-harness
+        reason: 正文明确为 SDK 检索工具的宿主装配/配置传递，可作现有 Agent/Harness 文档级关联；不宣称登记全仓检索能力。
+      scripts:
+        disposition: not-applicable
+        targets: []
+        reason: 测试、夹具、脚本、使用文档或部署配置属于辅助范围；按仓库既定边界保留代码域，不为这些物理目录新增业务模块。业务功能已明确时只在文档级关联。
+  feature-impl/F_20261104_1225_npc-team-member-sessions.md:
+    source_sha256: 87ba4765d6a6e05ac6f09f55bd9375a6b272e21e34e81fc484fd0efbf208a2b3
+    references:
+      jiuwenswarm/runtime:
+        disposition: mapped
+        targets:
+        - agent-runtime
+        - session-management
+        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有
+          agent-runtime/session-management，不把整个 runtime 根目录视为单一全局别名。
+      docs:
+        disposition: not-applicable
+        targets: []
+        reason: 测试、夹具、脚本、使用文档或部署配置属于辅助范围；按仓库既定边界保留代码域，不为这些物理目录新增业务模块。业务功能已明确时只在文档级关联。
+      jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin:
+        disposition: not-applicable
+        targets: []
+        reason: 这是内置技能、提示词、能力资料或运行资源的物理范围；保留资源路径，不给资源子目录逐个建立业务模块。目录/安装功能可关联现有 skill-management，实际应用或
+          REA 能力的逻辑定义另行确认。
+  feature-impl/F_20261110_1438_opencode-go-provider.md:
+    source_sha256: cd5e599238a0a32f1f34119729f68d11000507bd94ca9b020be45dc8376dc2e6
+    references:
+      jiuwenswarm/common:
+        disposition: mapped
+        targets:
+        - model-management
+        reason: 公共模型资源与配置整类确认：新增 model-management，父级 agent-server；8篇文档的9项公共模型配置声明关联该模块。企业模板解析和企业
+          Team 模型选择保留已确认企业子模块关联，原文、历史引用与代码路径保留。
+      jiuwenswarm/common/config_panel:
+        disposition: mapped
+        targets:
+        - model-management
+        reason: 公共模型资源与配置整类确认：新增 model-management，父级 agent-server；8篇文档的9项公共模型配置声明关联该模块。企业模板解析和企业
+          Team 模型选择保留已确认企业子模块关联，原文、历史引用与代码路径保留。
+  feature-impl/F_20261110_2026_affinity-settings.md:
+    source_sha256: 744a648449fbb4194bf028ac9ed2466ca9c671f85df9ebb37fb652c11bee58fc
+    references:
+      jiuwenswarm/common:
+        disposition: mapped
+        targets:
+        - model-management
+        reason: 公共模型资源与配置整类确认：新增 model-management，父级 agent-server；8篇文档的9项公共模型配置声明关联该模块。企业模板解析和企业
+          Team 模型选择保留已确认企业子模块关联，原文、历史引用与代码路径保留。
+  feature-impl/F_20261111_1528_unified-observability-config.md:
+    source_sha256: ee877f395b4fcdc93fdf72ef5a375ea19cba38eb97f8381b588af1fe2ec44831
+    references:
+      jiuwenswarm/common:
+        disposition: mapped
+        targets:
+        - observability
+        reason: 统一观测配置与分端导出已由 observability 定义覆盖。
+      jiuwenswarm/resources:
+        disposition: mapped
+        targets:
+        - observability
+        reason: 本篇资源变更明确为 observability 配置段，复用已有观测能力定义；不全局映射 resources。
+      deploy/yuanrong:
+        disposition: not-applicable
+        targets: []
+        reason: 测试、夹具、脚本、使用文档或部署配置属于辅助范围；按仓库既定边界保留代码域，不为这些物理目录新增业务模块。业务功能已明确时只在文档级关联。
+      scripts:
+        disposition: not-applicable
+        targets: []
+        reason: 测试、夹具、脚本、使用文档或部署配置属于辅助范围；按仓库既定边界保留代码域，不为这些物理目录新增业务模块。业务功能已明确时只在文档级关联。
+  feature-impl/F_20261111_1755_team-goal-config_team-leader-goal.md:
+    source_sha256: 9e9ebaf5bc18312645575406e9f6ab11580c54a68250036345379191627629f7
+    references:
+      jiuwenswarm/common:
+        disposition: mapped
+        targets:
+        - team-agent
+        reason: 正文为 Team Leader Goal 设置，team_goal_config 只是配置载体，已有 team-agent 的装配职责明确。
+      jiuwenswarm/common/config_panel:
+        disposition: mapped
+        targets:
+        - team-agent
+        reason: 正文为 Team Leader Goal 设置，team_goal_config 只是配置载体，已有 team-agent 的装配职责明确。
+  feature-impl/F_20261113_1040_del-ut-slim.md:
+    source_sha256: c0e86eb7672eb218cc917a835498c1a16f5115128f735167afd326eea08959d1
+    references:
+      tests:
+        disposition: not-applicable
+        targets: []
+        reason: 测试、夹具、脚本、使用文档或部署配置属于辅助范围；按仓库既定边界保留代码域，不为这些物理目录新增业务模块。业务功能已明确时只在文档级关联。
+  feature-impl/F_20261116_1710_web-session-mode-switch.md:
+    source_sha256: cd1fc64f5d99fb1043890183f0ebae5a400d0cfe36b9346f2a7ac8d1f23f7225
+    references:
+      jiuwenswarm/runtime:
+        disposition: mapped
+        targets:
+        - agent-runtime
+        - session-management
+        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有
+          agent-runtime/session-management，不把整个 runtime 根目录视为单一全局别名。
+      jiuwenswarm/common:
+        disposition: mapped
+        targets:
+        - agent-runtime
+        - session-management
+        reason: 会话内模式状态切换明确属于现有 Runtime 执行及会话状态管理。
+  feature-impl/F_20261116_2021_local-req-method.md:
+    source_sha256: 117aad5bd91d9c617ad0182ccd0e619525e8aed6cddf06e022ad1fc025d179a1
+    references:
+      jiuwenswarm/common/schema:
+        disposition: mapped
+        targets:
+        - protocol-contracts
+        reason: Swarm 本地 ReqMethod、请求消息模型和 E2A 字符串归一化协议，不限定为单一 Web 路由。
+      jiuwenswarm/common/e2a:
+        disposition: mapped
+        targets:
+        - protocol-contracts
+        reason: Swarm 本地 ReqMethod、请求消息模型和 E2A 字符串归一化协议，不限定为单一 Web 路由。
+      jiuwenswarm/extensions/app_market:
+        disposition: mapped
+        targets: *id008
+        reason: 新增顶层 app-market，承接应用登记、Hub 安装分发、运行启停、删除及应用角色和项目绑定等配套能力，暂不细分子模块；公共扩展框架单独确认。
+      jiuwenswarm/extensions/video_duplex:
+        disposition: mapped
+        targets: *id011
+        reason: 新增 multimodal-duplex，父级 agent-runtime，承接实时音视频双工会话、模型协议适配、工具调用桥接及配套界面和配置；通用工具调用协调器仍归
+          agent-runtime。
+  feature-impl/F_20261117_1752_colleague-swarmchat.md:
+    source_sha256: 5a07539f0edb2406dcaf637efbc7ae667ed638d5bab7a68095e4f51840500d26
+    references:
+      jiuwenswarm/enterprise/team:
+        reason: 原记录既包含同事与团队成员接入，也续写 host_managed、公开群名册与普通团队配额分离；企业团队接缝和配额职责分别保留，已有
+          jiuwenmate 关联不变。
+        targets:
+        - enterprise-team
+        - quota-management
+        disposition: mapped
+  feature-impl/F_20261119_1039_app-hub.md:
+    source_sha256: 380c82c6c3cd217c1ee4d53d3c726a9fb3765ee2d450070d363be5ed1ba94d50
+    references:
+      jiuwenswarm/extensions/app_market:
+        disposition: mapped
+        targets: *id008
+        reason: 新增顶层 app-market，承接应用登记、Hub 安装分发、运行启停、删除及应用角色和项目绑定等配套能力，暂不细分子模块；公共扩展框架单独确认。
+    associations:
+    - targets:
+      - enterprise-access
+      reason: 企业安装与项目绑定的已认证所有者约束；应用市场实现仍归 app-market。
+  feature-impl/F_20261119_1624_beta3-extensions-develop-port.md:
+    source_sha256: 3abb1ea83ba25e501a5df18756aeb26ff98536060ce9f516b827340f1bca5a7a
+    references:
+      jiuwenswarm/extensions_v2:
+        disposition: mapped
+        targets: *id009
+        reason: 新增顶层 extension-runtime，承接 V2 扩展宿主装配、包加载与管理、启停恢复以及事件和上下文适配；宿主 WebUI
+          单独确认，plugin-sdk 保留原有职责。
+      jiuwenswarm/common:
+        targets:
+        - extension-runtime
+        reason: 本篇 common 中 system_plugin_recovery、recovery_sidecar、process_supervision
+          等承担 V2 系统插件还原和受控重启，按本文扩展启动恢复职责关联 extension-runtime；技能服务和服务端已有其他关联保持。
+        disposition: mapped
+      jiuwenswarm/channels/desktop:
+        disposition: mapped
+        targets: *id002
+        reason: 新增 desktop，父级 channel-access，承接 Desktop/Electron 桌面入口及宿主权限、下载、浏览器容器和打包生命周期；Office/WPS
+          插件单独确认。
+  feature-impl/F_20261120_1534_session-default-equipment.md:
+    source_sha256: 701f12d635a0bd164cbfbff00e999d7cad44c8ba05b576bed098c8975d346185
+    references:
+      jiuwenswarm:
+        disposition: mapped
+        targets:
+        - agent-runtime
+        - session-management
+        reason: 仓库根名不是逻辑模块。正文及 files 已明确本篇功能，可关联既有模块；这是文档级收窄，不建立 jiuwenswarm 根目录的全局别名。
+  feature-impl/F_20261120_1707_multica-acp-code_multica-acp.md:
+    source_sha256: 67d11bdde7686de8c068eb14d48fadb9fe708367d4372232c341b03985516086
+    references:
+      scripts:
+        disposition: mapped
+        targets:
+        - acp-channel
+        reason: 复核：新增原生 ACP Work/Code 会话恢复、简报交付和并行路由验收，启动脚本与接入文档仍服务 ACP 接入，归属 acp-channel；不将外仓验收当成本仓结果。
+      docs:
+        disposition: mapped
+        targets:
+        - acp-channel
+        reason: 复核：新增原生 ACP Work/Code 会话恢复、简报交付和并行路由验收，启动脚本与接入文档仍服务 ACP 接入，归属 acp-channel；不将外仓验收当成本仓结果。
+  feature-impl/F_20261123_1526_bundled-agent-memory.md:
+    source_sha256: 97d14906e04bea990e04b41e412b6c7d6b96c98994562acf97b58500948bca60
+    references:
+      jiuwenswarm/runtime:
+        disposition: mapped
+        targets:
+        - agent-runtime
+        - session-management
+        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有
+          agent-runtime/session-management，不把整个 runtime 根目录视为单一全局别名。
+      jiuwenswarm/server/runtime/agent_adapter:
+        disposition: mapped
+        targets:
+        - agent-plugin-runtime
+        reason: OPT-04-C：按本文实际 Agent 插件运行服务、Rail 挂载和资源生命周期范围归入 agent-plugin-runtime；原
+          SDK/适配器声明保留，不据父目录推断其他文档。
+    associations:
+    - targets:
+      - work-agent
+      - code-agent
+      reason: OPT-08：正文明确约定 Work/Code 的模式装配与共同契约，补充具体模式关联；原公共运行、Code、插件运行及其他历史关联均保留，不按适配器目录推广归属。
+  feature-impl/F_20261123_1801_team-worker-automatic-recovery.md:
+    source_sha256: 61889d9875107096491a91c917786702a546a2132c0e81522c32718bb2587a27
+    references:
+      jiuwenswarm/runtime:
+        disposition: mapped
+        targets:
+        - agent-runtime
+        - session-management
+        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有
+          agent-runtime/session-management，不把整个 runtime 根目录视为单一全局别名。
+  feature-impl/F_20261124_1130_prompt-source-consolidation.md:
+    source_sha256: e777bca3160bb2f66e66258ecf7b53e68faaa49464c99f3c2cfdbbf645bcb358
+    references:
+      jiuwenswarm/common:
+        disposition: mapped
+        targets:
+        - agent-harness
+        - code-agent
+        reason: 普通 Code 提示词与 tool_display 维护属于已有 agent-harness/code-agent。
+  feature-impl/F_20261124_1556_app-market-ai-roles.md:
+    source_sha256: ca5b0004f3acbae3fba7f5f36e85f91c8cf460e1522a35a06a373d14c8cf8ffc
+    references:
+      jiuwenswarm/common:
+        disposition: mapped
+        targets:
+        - skill-management
+        reason: common 的 builtin_skills.py 承担目录入口；可关联 skill-management，但应用市场本体仍需确认。
+      jiuwenswarm/extensions/app_market:
+        disposition: mapped
+        targets: *id008
+        reason: 新增顶层 app-market，承接应用登记、Hub 安装分发、运行启停、删除及应用角色和项目绑定等配套能力，暂不细分子模块；公共扩展框架单独确认。
+      jiuwenswarm/resources/agent/workspace/skills:
+        disposition: not-applicable
+        targets: []
+        reason: 这是内置技能、提示词、能力资料或运行资源的物理范围；保留资源路径，不给资源子目录逐个建立业务模块。目录/安装功能可关联现有 skill-management，实际应用或
+          REA 能力的逻辑定义另行确认。
+  feature-impl/F_20261125_1245_memory-portal-team-migration.md:
+    source_sha256: 243b59b646cc41079ca139e091ce9add211a119eedd576953ea465f1262e637e
+    references:
+      jiuwenswarm/common/config_panel:
+        disposition: mapped
+        targets:
+        - memory-portal
+        reason: 新增 memory-portal，父级 agent-server，承接 Swarm 记忆管理页面开关、服务绑定、授权链接获取和同源代理接入；Memory
+          业务自身保持外部归属。
+  feature-impl/F_20261126_0957_enterprise-execution-guard.md:
+    source_sha256: 16b1784bec37d6d5520a23cbd4792e1004e4e0c54a76486d938e7f5542b1c991
+    references:
+      jiuwenswarm/enterprise:
+        disposition: mapped
+        targets: &id013
+        - enterprise-policy
+        reason: 新增 enterprise-policy，父级 agent-server，承接企业策略模板读取、校验、生效配置套用和默认回退；执行护栏与高级配置两篇文档关联本模块。
+  feature-impl/F_20261126_1110_presentation-team-companion.md:
+    source_sha256: a3154cefe93417c542f0b9c7d5ca8593a131c68eeaf270521a5bf77c428da1fb
+    references:
+      jiuwenswarm/channels/desktop/electron:
+        disposition: mapped
+        targets: *id002
+        reason: 新增 desktop，父级 channel-access，承接 Desktop/Electron 桌面入口及宿主权限、下载、浏览器容器和打包生命周期；Office/WPS
+          插件单独确认。
+  feature-impl/F_20261127_1419_enterprise-swarmflow-policy.md:
+    source_sha256: feea7f9b434d43d490a172acb4b8779a1bd663341ddfc251d19f1152b914a5fa
+    references:
+      jiuwenswarm:
+        disposition: mapped
+        targets:
+        - team-agent
+        reason: 仓库根名不是逻辑模块。正文及 files 已明确本篇功能，可关联既有模块；这是文档级收窄，不建立 jiuwenswarm 根目录的全局别名。
+    associations:
+    - targets:
+      - enterprise-policy
+      - enterprise-team
+      - quota-management
+      reason: 企业 Swarmflow 策略来源、模板套用、门禁与预算封顶。
+  feature-impl/F_20261129_2306_host-plugin-panel-auto-open.md:
+    source_sha256: caad7f69baed49f8d842d5c34484e36df1ee9a80879ffe06abc0d7012d3291d4
+    references:
+      jiuwenswarm/extensions_v2/webui:
+        disposition: mapped
+        targets: *id012
+        reason: 新增 extension-webui，父级 extension-runtime，承接插件界面的后端渲染协议、实例与槽位管理、前端宿主挂载及交互路由；现有公共
+          web-ui 关联保留。
+  feature-impl/F_20261130_1419_ag-ui-host-execution.md:
+    source_sha256: cc654dc520fbc1f2dd6d7b9200ec4be4dd7b0f8adbc9b1902fb37aba52ab7916
+    references:
+      jiuwenswarm/runtime:
+        disposition: mapped
+        targets:
+        - agent-runtime
+        - session-management
+        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有
+          agent-runtime/session-management，不把整个 runtime 根目录视为单一全局别名。
+  feature-impl/F_20261130_enterprise-advanced-config.md:
+    source_sha256: 446f1222fa2e1c7e07c2ed5342b3e5ba1308b16d2d0e8d2e42a9a475faf75330
+    references:
+      jiuwenswarm/enterprise:
+        disposition: mapped
+        targets: *id013
+        reason: 新增 enterprise-policy，父级 agent-server，承接企业策略模板读取、校验、生效配置套用和默认回退；执行护栏与高级配置两篇文档关联本模块。
+  feature-impl/F_20261201_1200_todo-write-consumer-migration.md:
+    source_sha256: c6821a3ac0adb7758aeafaab908218e1593839d95bab7f066b96e5db7bf4aaf2
+    references:
+      deploy/adx/conf:
+        disposition: not-applicable
+        targets: []
+        reason: 测试、夹具、脚本、使用文档或部署配置属于辅助范围；按仓库既定边界保留代码域，不为这些物理目录新增业务模块。业务功能已明确时只在文档级关联。
+  feature-impl/F_20261201_1515_enterprise-link-mtls.md:
+    source_sha256: 7058e0a82c979cfff3e84cf03e8087394fa44df39c0de8794851d85b3e6a6361
+    references:
+      docker/jiuwenswarm-ee:
+        disposition: not-applicable
+        targets: []
+        reason: 测试、夹具、脚本、使用文档或部署配置属于辅助范围；按仓库既定边界保留代码域，不为这些物理目录新增业务模块。业务功能已明确时只在文档级关联。
+    associations:
+    - targets:
+      - enterprise-transport
+      reason: 企业 enforce 链路的 mTLS、角色证书和服务端监听策略；部署路径仍保留辅助标记。
+  feature-impl/F_20261202_1605_ptc-mode_ptc-mode-p0.md:
+    source_sha256: 2c008d00cc1d1cdda7bc12d4a1e13d5aa3e1fb7ed4af0196ef8436f129b7caf9
+    references:
+      agent_gateway/common:
+        disposition: external
+        targets: []
+        external_repository: agent-gateway
+        external_scope: agent_gateway/common 的模式与协议契约
+        reason: 原文已明确 Gateway 外仓归属，邻仓没有提供 MODULES.yaml；只确认外仓业务引用，不编造外仓逻辑 ID、不登记成本仓实现。
+      agent_gateway/message_handler:
+        disposition: mapped
+        targets:
+        - gateway-messaging
+        reason: 缺少仓库/包前缀或采用旧短路径；原登记已有同一职责的完整路径。可结合本文明确的范围补兼容写法，保留原字符串，不改变仓库归属。
+      agent_gateway/channel_manager/web:
+        disposition: mapped
+        targets:
+        - web-gateway
+        reason: 缺少仓库/包前缀或采用旧短路径；原登记已有同一职责的完整路径。可结合本文明确的范围补兼容写法，保留原字符串，不改变仓库归属。
+      packages/ptc-v8-native:
+        disposition: mapped
+        targets: *id001
+        reason: 新增 ptc-runtime，父级 agent-harness，统一描述 PTC 执行模式、进程内 V8 引擎、工具调用桥接及对应会话配置；原生引擎暂不另设子模块，外仓协议后续单独确认。
+      jiuwenswarm/runtime:
+        disposition: mapped
+        targets:
+        - agent-runtime
+        - session-management
+        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有
+          agent-runtime/session-management，不把整个 runtime 根目录视为单一全局别名。
+      jiuwenswarm/common/config_panel:
+        disposition: mapped
+        targets: *id001
+        reason: 新增 ptc-runtime，父级 agent-harness，统一描述 PTC 执行模式、进程内 V8 引擎、工具调用桥接及对应会话配置；原生引擎暂不另设子模块，外仓协议后续单独确认。
+  feature-impl/F_20261202_2305_vllm-omni-duplex-protocol.md:
+    source_sha256: 6b3eba81c8331f6587e02aaac1ed609d594c135c7db788a5baa5b5aa02167226
+    references:
+      jiuwenswarm/extensions/video_duplex:
+        disposition: mapped
+        targets: *id011
+        reason: 新增 multimodal-duplex，父级 agent-runtime，承接实时音视频双工会话、模型协议适配、工具调用桥接及配套界面和配置；通用工具调用协调器仍归
+          agent-runtime。
+      jiuwenswarm/runtime/tool_calls:
+        disposition: mapped
+        targets:
+        - agent-runtime
+        reason: 本文明确为宿主受管工具调用的协调/委托；可按文档关联已有 agent-runtime，媒体协议实现仍单独判断。
+      jiuwenswarm/common:
+        disposition: mapped
+        targets: *id011
+        reason: 新增 multimodal-duplex，父级 agent-runtime，承接实时音视频双工会话、模型协议适配、工具调用桥接及配套界面和配置；通用工具调用协调器仍归
+          agent-runtime。
+  feature-impl/F_20261203_1441_federation-session-expiry.md:
+    source_sha256: 6b0b4a29f5a8f03c3f7368f45c06c0a429d70f864c0fe6b5e5fe0a4895ecd68c
+    references:
+      agent-runtime/applications/manager/identity_center:
+        disposition: external
+        targets: []
+        external_repository: agent-runtime
+        external_scope: applications/manager/identity_center（按原文保留）
+        reason: 身份中心实现为原文登记的外仓范围，当前环境未提供其源码与模块登记；本仓企业登录集成已归 enterprise-access，外部实现仍保留原归属与历史路径，不编造逻辑
+          ID。
+    associations:
+    - targets:
+      - enterprise-access
+      reason: 本仓企业登录态、联邦续期和过期退出；外仓身份中心仍保留外仓归属。
+  feature-impl/F_20261203_1735_macos-hopper-manual-configuration.md:
+    source_sha256: 1897e6f35660b481ef9045a32ceb70180e062dc02e9a93a93382d06337e448a1
+    references:
+      jiuwenswarm/common:
+        disposition: mapped
+        targets: *id003
+        reason: 新增顶层 rea-integration，承接 REA 安装配置、平台适配、能力就绪探测及 MCP 集成，保留既有公共 MCP 和
+          Web UI 关联。
+      jiuwenswarm/resources/rea:
+        disposition: not-applicable
+        targets: []
+        reason: 这是内置技能、提示词、能力资料或运行资源的物理范围；保留资源路径，不给资源子目录逐个建立业务模块。目录/安装功能可关联现有 skill-management，实际应用或
+          REA 能力的逻辑定义另行确认。
+  feature-impl/F_20261204_1022_session-hitt-toggle.md:
+    source_sha256: d55b3f8b2bdc55893eb68fe4e7ee714a9f7fbb6a79e90b9e66f42937d5ee6f49
+    references: {}
+    associations:
+    - targets:
+      - enterprise-team
+      reason: 会话 HITT 开关与企业团队席位补充的契约接缝，公共会话开关保留。
+  feature-impl/F_20261204_1044_my-skills-batch-uninstall.md:
+    source_sha256: 055697fc3467cd9e8bec57c51fd6e4d87f519f032f0212b1cbf21b85a2ec19d7
+    references:
+      jiuwenswarm/common:
+        disposition: mapped
+        targets:
+        - skill-management
+        reason: 本篇 message.py 改动专为技能批量卸载，按功能关联 skill-management，不给整个 schema 目录定归属。
+      jiuwenswarm/extensions/runtime_management_extension:
+        disposition: mapped
+        targets:
+        - skill-management
+        reason: 本批涉及的文档均明确是技能卸载、批量卸载或列表分页；SkillManager/skills handler 与 skill-management
+          定义一致。只为这些文档承接旧适配层引用，不把整个扩展目录全局归到技能管理。
+    associations:
+    - targets:
+      - enterprise-skills
+      reason: 批量卸载中的企业 HTTP 接入部分；公共 SkillManager 保留原归属。
+  feature-impl/F_20261204_1150_tool-call-timeout.md:
+    source_sha256: a779af513b61c2ae57145df86f5a60645bdd8c7f6e11a4505c6aaf7c06c4b8f2
+    references:
+      jiuwenswarm/common:
+        disposition: mapped
+        targets:
+        - agent-harness
+        reason: 单工具与子任务超时配置传给既有 Agent/Harness，tool_timeouts.py 为此篇实现。
+      jiuwenswarm/resources/agent/workspace/plugins/agent_groups/designer:
+        disposition: not-applicable
+        targets: []
+        reason: 本文是单工具超时配置，designer 目录为配置/模板载体；保留代码范围，功能关联由 agent-harness 承担，不为模板目录新增业务模块。
+  feature-impl/F_20261204_1551_skills-list-page.md:
+    source_sha256: bcd2e5f52f14fa0c6af43a136da74a642cf6dc3a598c3a31650d923efae88680
+    references:
+      jiuwenswarm/common:
+        disposition: mapped
+        targets:
+        - skill-management
+        reason: 本篇 message.py 改动专为技能分页，按功能关联 skill-management。
+      jiuwenswarm/extensions/runtime_management_extension:
+        disposition: mapped
+        targets:
+        - skill-management
+        reason: 本批涉及的文档均明确是技能卸载、批量卸载或列表分页；SkillManager/skills handler 与 skill-management
+          定义一致。只为这些文档承接旧适配层引用，不把整个扩展目录全局归到技能管理。
+    associations:
+    - targets:
+      - enterprise-skills
+      reason: 分页契约中的企业候选集规则和 HTTP 接入部分。
+  feature-impl/F_20261204_1654_mcp-server-tls.md:
+    source_sha256: f09942b8ec4a14519871e2c3232317a17adf2f3959d9a3993c31a66a504174e8
+    references:
+      jiuwenswarm/common:
+        disposition: mapped
+        targets:
+        - agent-runtime
+        - agent-harness
+        reason: 本文明确为 AgentServer 侧 MCP 工具装配传递 TLS 参数，可按现有 agent-runtime/agent-harness
+          关联，独立 MCP 管理粒度另议。
+    associations:
+    - targets:
+      - enterprise-policy
+      reason: 企业模板和自定义连接器的 MCP TLS 配置套用；公共 MCP 能力保留。
+  feature-impl/F_20261205_0004_session-model-mode.md:
+    source_sha256: 44c2fe3e00dd65d7ae424a79c9bc97ff7b2a1cfa1745f26ff0c291f34bdccb4b
+    references:
+      jiuwenswarm/common:
+        disposition: mapped
+        targets:
+        - session-management
+        reason: 会话选模状态持久化与恢复，已有 session-management 的会话状态职责覆盖；不全局把模型配置归入此模块。
+      jiuwenswarm/runtime:
+        disposition: mapped
+        targets:
+        - agent-runtime
+        - session-management
+        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有
+          agent-runtime/session-management，不把整个 runtime 根目录视为单一全局别名。
+  feature-impl/F_20261205_1755_session-leader-harness.md:
+    source_sha256: 59145b212f969955412c2d1eef94ed4b08c9b55e886edb58ac8c43ebfdb2f797
+    references:
+      jiuwenswarm/common:
+        disposition: mapped
+        targets:
+        - team-agent
+        - session-management
+        reason: 会话级 Leader 引擎选择，正文明确为 Team 配置与会话状态，可做文档级关联。
+  feature-impl/F_20261205_1817_user-backend-passthrough.md:
+    source_sha256: ee914508f92eb1a94a8fd06903be5e3e2857f7b9061eb19ebcfa48ed55df2fe5
+    references: {}
+    associations:
+    - targets:
+      - enterprise-access
+      reason: 企业用户面认证归一、实例准入和 Gateway 认证交接。
+  feature-impl/F_20261207_0143_external-cli-history-and-hint-fixes.md:
+    source_sha256: 8042d6603c801a307141885929fc56f6716af5d8abd505bcb53965ba64c17924
+    references:
+      jiuwenswarm/common:
+        disposition: mapped
+        targets:
+        - agent-harness
+        reason: CLI 路径/落闸配置由本文具体三方 Harness 入口消费，可按 agent-harness 关联；不映射整个 config.py。
+      jiuwenswarm/common/config_panel:
+        disposition: mapped
+        targets:
+        - agent-harness
+        reason: CLI 路径/落闸配置由本文具体三方 Harness 入口消费，可按 agent-harness 关联；不映射整个 config.py。
+  feature-impl/F_20261208_1650_server-memory-optimization_server-memory-equivalent-changes.md:
+    source_sha256: f57dd12423ad20dda2cb16e2dd5fa5742de7e983dcbb260bce680a531e39b019
+    references:
+      jiuwenswarm/office:
+        disposition: mapped
+        targets: *id004
+        reason: 新增顶层 office-integration，统一承接 Office/WPS 客户端任务窗格、桌面插件接入及服务端 Office
+          工具合同和文档协作能力，暂不细分子模块。
+  feature-impl/F_20261103_1106_app-market-containers-and-editing.md:
+    source_sha256: 9efde715d5a5faeda0a0694c9f27592eabcbe8843f6d8992eb269b0dc8c790c0
+    references:
+      jiuwenswarm/channels/desktop/electron:
+        disposition: mapped
+        targets: *id002
+        reason: 新增 desktop，父级 channel-access，承接 Desktop/Electron 桌面入口及宿主权限、下载、浏览器容器和打包生命周期；Office/WPS
+          插件单独确认。
+      jiuwenswarm/extensions/app_market:
+        disposition: mapped
+        targets: *id008
+        reason: 新增顶层 app-market，承接应用登记、Hub 安装分发、运行启停、删除及应用角色和项目绑定等配套能力，暂不细分子模块；公共扩展框架单独确认。
+  feature-impl/F_20261103_1501_app-role-session.md:
+    source_sha256: ca7bc9fd9dae311f9df11e8b0be5faa3f292824a2c3a7a05087d43aea7b7ac93
+    references:
+      jiuwenswarm/runtime:
+        disposition: mapped
+        targets:
+        - agent-runtime
+        - session-management
+        reason: 包公开导出与 service.py 明确 AgentRuntime 为生命周期所有者；按每份文档的执行、插件运行和会话事务范围关联已有
+          agent-runtime/session-management，不把整个 runtime 根目录视为单一全局别名。
+      jiuwenswarm/extensions/app_market:
+        disposition: mapped
+        targets: *id008
+        reason: 新增顶层 app-market，承接应用登记、Hub 安装分发、运行启停、删除及应用角色和项目绑定等配套能力，暂不细分子模块；公共扩展框架单独确认。
+      jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin:
+        disposition: not-applicable
+        targets: []
+        reason: 这是内置技能、提示词、能力资料或运行资源的物理范围；保留资源路径，不给资源子目录逐个建立业务模块。目录/安装功能可关联现有 skill-management，实际应用或
+          REA 能力的逻辑定义另行确认。
+  feature-impl/F_20261103_1149_builtin-skill-catalog.md:
+    source_sha256: a0ae447eebde42666dc97ac2b76764f0cb54636dff5e778016110770e6a1bf6a
+    references:
+      jiuwenswarm/resources/agent/workspace/skills:
+        disposition: not-applicable
+        targets: []
+        reason: 这是内置技能、提示词、能力资料或运行资源的物理范围；保留资源路径，不给资源子目录逐个建立业务模块。目录/安装功能可关联现有 skill-management，实际应用或
+          REA 能力的逻辑定义另行确认。
+      jiuwenswarm/common:
+        disposition: mapped
+        targets:
+        - skill-management
+        reason: 内置目录实施与入口生成，已有 skill-management 覆盖。
 module_renames:
   plugin-sdk:
     target: app-plugin-sdk

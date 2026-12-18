@@ -95,3 +95,6 @@ Worker 崩溃后，不得为了补齐输出而自动重新执行可能已有外�
 
 开发交接以本设计标识 `D-20261207-1057-session-execution-state-boundaries` 为准。[本地转测文档](../../testing/D-20261207-1057-session-execution-state-boundaries/testing.md)定义场景与证据层级；其中[207 条验收 Issue 台账](../../testing/D-20261207-1057-session-execution-state-boundaries/cohort-207.md)冻结了 10 月 69 条、11 月 114 条和 12 月 24 条。历史复现并非新实现验收通过；开发时应按本节跨层契约补充自动化，再逐条更新台账的候选版本验证状态。
 
+## 关联导航（文档迁移补充）
+
+- [F_20261207_1601_session_state_demolition](../../../feature-impl/F_20261207_1601_session-execution-state-boundaries_session-state-demolition.md)

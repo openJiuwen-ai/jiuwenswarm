@@ -8,9 +8,9 @@
 | 编号 / slug | S_03 / im-direct-message-and-delivery |
 | 关联模块 | Gateway 钉钉渠道与投递选择、AgentServer 钉钉入站、jiuwenmate 请求与投递账本 |
 | 最近一次修订日期 | 2026-11-09 |
-| 关联 feature | [F_21_02 钉钉单聊](../features/F_21_02_dingtalk-direct-message.md)、[F_02_02 配置与连接](../features/F_02_02_colleague-connections.md)、[F_08](../features/F_08_feishu-group-fanout.md)、[F_09](../features/F_09_web-and-feishu-result-delivery.md) |
+| 关联 feature | [F_21_02 钉钉单聊](../../../../../.agents/agent-docs/feature-impl/F_20261025_jiuwenmate-im-ingress-delivery_dingtalk-direct-message.md)、[F_02_02 配置与连接](../../../../../.agents/agent-docs/feature-impl/F_20261026_jiuwenmate-employee-config-and-connections_colleague-connections.md)、[F_08](../../../../../.agents/agent-docs/feature-impl/F_20261014_jiuwenmate-im-ingress-delivery_feishu-group-fanout.md)、[F_09](../../../../../.agents/agent-docs/feature-impl/F_20261015_jiuwenmate-im-ingress-delivery_web-and-feishu-result-delivery.md) |
 
-本规约维护 Swarm 宿主的钉钉单聊、群聊接线契约，不改变 PA 执行协议。同事、连接与运行 Agent 的关系及飞书、钉钉共用的连接检查见 [S_04](S_04_colleague-connections.md)。群聊回复模式复用 [F_23](../features/F_23_group-reply-mode.md)。源码与替身验证通过不等于平台联调通过，证据见 F_21_02。
+本规约维护 Swarm 宿主的钉钉单聊、群聊接线契约，不改变 PA 执行协议。同事、连接与运行 Agent 的关系及飞书、钉钉共用的连接检查见 [S_04](S_04_colleague-connections.md)。群聊回复模式复用 [F_23](../../../../../.agents/agent-docs/feature-impl/F_20261021_jiuwenmate-group-collaboration_group-reply-mode.md)。源码与替身验证通过不等于平台联调通过，证据见 F_21_02。
 
 ## 1. 范围、术语与适用条件
 

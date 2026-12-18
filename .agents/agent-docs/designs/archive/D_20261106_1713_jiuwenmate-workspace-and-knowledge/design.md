@@ -25,7 +25,7 @@ related:
 plan: ../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md
 files: []
 archived-date: null
-legacy_plan: ../../../implementation-records/jiuwenmate-development-plan.md
+legacy_plan: ../../../feature-impl/jiuwenmate-development-plan.md
 path_topic: jiuwenmate-workspace-and-knowledge
 lifecycle_history:
 - date: '2026-11-07'
@@ -102,12 +102,12 @@ F_14、F_22、F_24 分别保留办公目录/资源、知识副本、用户资料
 
 ## 当前实施与原稿导航
 
-- [F_20261022_jiuwenmate_workspace-and-knowledge_auth-and-calendar.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_24_personal-data-access.md)
-- [F_20261017_jiuwenmate_workspace-and-knowledge_knowledge-selection.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_22_employee-knowledge.md)
-- [F_20261015_jiuwenmate_workspace-and-knowledge_office-files.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_14_workspace-read.md)
+- [F_20261022_jiuwenmate_workspace-and-knowledge_auth-and-calendar.md](../../../feature-impl/F_20261022_jiuwenmate-workspace-and-knowledge_personal-data-access.md)
+- [F_20261017_jiuwenmate_workspace-and-knowledge_knowledge-selection.md](../../../feature-impl/F_20261017_jiuwenmate-workspace-and-knowledge_employee-knowledge.md)
+- [F_20261015_jiuwenmate_workspace-and-knowledge_office-files.md](../../../feature-impl/F_20261015_jiuwenmate-workspace-and-knowledge_workspace-read.md)
 
 - [被承接 D 的完整原文与附件](../D_20261106_1713_jiuwenmate-lark-personal-data/design.md)
-- [原附件 jiuwenmate-f-24-personal-data-access-design.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_24_personal-data-access.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4)
+- [原附件 jiuwenmate-f-24-personal-data-access-design.md](../../../feature-impl/F_20261022_jiuwenmate-workspace-and-knowledge_personal-data-access.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4)
 
 <details>
 <summary>承接 D 合并前完整元数据</summary>
@@ -139,7 +139,7 @@ related:
 plan: ../../../development-plans/P_jiuwenmate_development-plan_20261029.md#plan-D-20261106-1713-jiuwenmate-workspace-resources-and-knowledge
 files: []
 archived-date: null
-legacy_plan: ../../../implementation-records/jiuwenmate-development-plan.md
+legacy_plan: ../../../feature-impl/jiuwenmate-development-plan.md
 path_topic: workspace-and-knowledge
 lifecycle_history:
 - date: '2026-11-07'
@@ -183,8 +183,8 @@ path_date_note: "原设计输入 F_14_workspace-read、F_22_employee-knowledge �
 
 | 实施单元 | 当前代码输入 | 适用边界 |
 | --- | --- | --- |
-| [F_14](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_14_workspace-read.md) | HostWorkspaceAccess、assemble_resources 和 Bash 运行时负责宿主读写范围、资源装配与工具接线。 | 资源副本、工作空间根、命令执行及权限模式分别生效；提示词不是系统级隔离。 |
-| [F_22](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_22_employee-knowledge.md) | 发布装配复制所选知识页面并保存 knowledge_root；仅知识授权分支限定到该版本目录，通用 workspace_read 分支按工作空间授权范围读取。 | 这是宿主发布副本能力，不是 Core KnowledgePort 接入；Core 的 PA-13 知识导航仍拒绝。 |
+| [F_14](../../../feature-impl/F_20261015_jiuwenmate-workspace-and-knowledge_workspace-read.md) | HostWorkspaceAccess、assemble_resources 和 Bash 运行时负责宿主读写范围、资源装配与工具接线。 | 资源副本、工作空间根、命令执行及权限模式分别生效；提示词不是系统级隔离。 |
+| [F_22](../../../feature-impl/F_20261017_jiuwenmate-workspace-and-knowledge_employee-knowledge.md) | 发布装配复制所选知识页面并保存 knowledge_root；仅知识授权分支限定到该版本目录，通用 workspace_read 分支按工作空间授权范围读取。 | 这是宿主发布副本能力，不是 Core KnowledgePort 接入；Core 的 PA-13 知识导航仍拒绝。 |
 
 ## 4. 总体方案与设计取舍
 
@@ -255,8 +255,8 @@ ResourceCatalog/AssembledResources 表达已核实资源，ConfigSnapshot.knowle
 
 | 实施单元 | 实施记录与独立边界 | 现有回归入口 |
 | --- | --- | --- |
-| F_14 | [F_14 JiuwenMate 同事办公目录读写访问：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_14_workspace-read.md) | [test_resource_scope.py](../../../../../tests/unit_tests/server/jiuwenmate/test_resource_scope.py)、[test_resource_assembly.py](../../../../../tests/unit_tests/server/jiuwenmate/test_resource_assembly.py) |
-| F_22 | [F_22 JiuwenMate 员工知识选择：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_22_employee-knowledge.md) | [test_resource_assembly.py](../../../../../tests/unit_tests/server/jiuwenmate/test_resource_assembly.py)、[test_resource_scope.py](../../../../../tests/unit_tests/server/jiuwenmate/test_resource_scope.py) |
+| F_14 | [F_14 JiuwenMate 同事办公目录读写访问：实施与决策记录](../../../feature-impl/F_20261015_jiuwenmate-workspace-and-knowledge_workspace-read.md) | [test_resource_scope.py](../../../../../tests/unit_tests/server/jiuwenmate/test_resource_scope.py)、[test_resource_assembly.py](../../../../../tests/unit_tests/server/jiuwenmate/test_resource_assembly.py) |
+| F_22 | [F_22 JiuwenMate 员工知识选择：实施与决策记录](../../../feature-impl/F_20261017_jiuwenmate-workspace-and-knowledge_employee-knowledge.md) | [test_resource_assembly.py](../../../../../tests/unit_tests/server/jiuwenmate/test_resource_assembly.py)、[test_resource_scope.py](../../../../../tests/unit_tests/server/jiuwenmate/test_resource_scope.py) |
 
 最低开发前置是取得本专题实际消费的已有 DTO、可信上下文、配置或端口，可用可控时钟、存储和平台替身独立验证本职责。真实模型、应用凭据或平台条件只在相应联合验收中要求；不把所有关联专题互相列为必须等待的开工条件。
 
@@ -298,7 +298,7 @@ ResourceCatalog/AssembledResources 表达已核实资源，ConfigSnapshot.knowle
 
 ### 2026-11-07 生命周期校准
 
-依据用户本次授权，核对[既有开发计划](../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md)中的 JM-14、JM-22 及 [F_14_workspace-read](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_14_workspace-read.md)、[F_22_employee-knowledge](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_22_employee-knowledge.md)，仅校准已有专题的管理阶段。资源装配、知识副本和各类工作空间 Scope 已有实现；F_14、F_22 仍保留真实飞书、模型读取及浏览器验收缺口，本专题尚无整体交付确认。Core KnowledgePort 和 OS 沙箱是范围外能力，不列为迁入归档的新增门槛。
+依据用户本次授权，核对[既有开发计划](../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md)中的 JM-14、JM-22 及 [F_14_workspace-read](../../../feature-impl/F_20261015_jiuwenmate-workspace-and-knowledge_workspace-read.md)、[F_22_employee-knowledge](../../../feature-impl/F_20261017_jiuwenmate-workspace-and-knowledge_employee-knowledge.md)，仅校准已有专题的管理阶段。资源装配、知识副本和各类工作空间 Scope 已有实现；F_14、F_22 仍保留真实飞书、模型读取及浏览器验收缺口，本专题尚无整体交付确认。Core KnowledgePort 和 OS 沙箱是范围外能力，不列为迁入归档的新增门槛。
 
 实际实施已发生，迁入 active，status 为 in-development；等待验收或交付确认不自动等于 on-hold，本次没有新的暂停决定。原作者、created、历史确认和验证事实保留；不补 approved-date、验收日期或评审人。本次未重跑业务测试，也未重新执行平台验收；2026-11-06 的 draft 记录保留为当日事实，当前阶段以 frontmatter 为准。
 
@@ -312,8 +312,8 @@ ResourceCatalog/AssembledResources 表达已核实资源，ConfigSnapshot.knowle
 
 | 原实施标识 | 历史设计输入 | 实际实施与证据 |
 | --- | --- | --- |
-| F_14_workspace-read | [F_14_workspace-read.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_14_workspace-read.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_14 JiuwenMate 同事办公目录读写访问：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_14_workspace-read.md) |
-| F_22_employee-knowledge | [F_22_employee-knowledge.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_22_employee-knowledge.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_22 JiuwenMate 员工知识选择：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_22_employee-knowledge.md) |
+| F_14_workspace-read | [F_14_workspace-read.md](../../../feature-impl/F_20261015_jiuwenmate-workspace-and-knowledge_workspace-read.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_14 JiuwenMate 同事办公目录读写访问：实施与决策记录](../../../feature-impl/F_20261015_jiuwenmate-workspace-and-knowledge_workspace-read.md) |
+| F_22_employee-knowledge | [F_22_employee-knowledge.md](../../../feature-impl/F_20261017_jiuwenmate-workspace-and-knowledge_employee-knowledge.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_22 JiuwenMate 员工知识选择：实施与决策记录](../../../feature-impl/F_20261017_jiuwenmate-workspace-and-knowledge_employee-knowledge.md) |
 
 开发交接以本目标、现行契约、第 5 节权威边界和第 8 节通过条件为依据；需要决策的目标变化先确认。本文不授权功能实现、提交、推送、平台操作或 PR；实际结果和未覆盖范围继续由关联 F 记录。
 

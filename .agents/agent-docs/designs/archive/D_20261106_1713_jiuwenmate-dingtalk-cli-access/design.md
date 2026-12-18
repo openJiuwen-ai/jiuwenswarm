@@ -24,7 +24,7 @@ related:
 plan: ../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md
 files: []
 archived-date: null
-legacy_plan: ../../../implementation-records/jiuwenmate-development-plan.md
+legacy_plan: ../../../feature-impl/jiuwenmate-development-plan.md
 path_topic: jiuwenmate-dingtalk-cli-access
 lifecycle_history:
 - date: '2026-11-07'
@@ -73,7 +73,7 @@ source_plan: ../../../development-plans/P_20261029_jiuwenmate.md#plan-D-20261106
 
 | 实施单元 | 当前代码输入 | 适用边界 |
 | --- | --- | --- |
-| [F_27](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_27_employee-dingtalk-cli.md) | 当前 provider 已含员工授权状态、独立 profile、群历史及在线文档操作；不能只按最初 App Token 方案描述。 | 机器人应用身份、员工 OAuth 用户身份与可信消息发送者必须区分；历史 App Token 范围已由后续修订扩展或替代。 |
+| [F_27](../../../feature-impl/F_20261029_jiuwenmate-dingtalk-cli-access_employee-dingtalk-cli.md) | 当前 provider 已含员工授权状态、独立 profile、群历史及在线文档操作；不能只按最初 App Token 方案描述。 | 机器人应用身份、员工 OAuth 用户身份与可信消息发送者必须区分；历史 App Token 范围已由后续修订扩展或替代。 |
 
 ## 4. 总体方案与设计取舍
 
@@ -139,7 +139,7 @@ DingTalkCliScope、应用修订、员工 profile、平台群 ID、可信 sender 
 
 | 实施单元 | 实施记录与独立边界 | 现有回归入口 |
 | --- | --- | --- |
-| F_27 | [F_27 JiuwenMate 员工钉钉 DWS CLI 应用身份接入：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_27_employee-dingtalk-cli.md) | [test_dingtalk_cli_local_provider.py](../../../../../tests/unit_tests/server/jiuwenmate/test_dingtalk_cli_local_provider.py)、[test_dingtalk_cli_tool.py](../../../../../tests/unit_tests/server/jiuwenmate/test_dingtalk_cli_tool.py) |
+| F_27 | [F_27 JiuwenMate 员工钉钉 DWS CLI 应用身份接入：实施与决策记录](../../../feature-impl/F_20261029_jiuwenmate-dingtalk-cli-access_employee-dingtalk-cli.md) | [test_dingtalk_cli_local_provider.py](../../../../../tests/unit_tests/server/jiuwenmate/test_dingtalk_cli_local_provider.py)、[test_dingtalk_cli_tool.py](../../../../../tests/unit_tests/server/jiuwenmate/test_dingtalk_cli_tool.py) |
 
 最低开发前置是取得本专题实际消费的已有 DTO、可信上下文、配置或端口，可用可控时钟、存储和平台替身独立验证本职责。真实模型、应用凭据或平台条件只在相应联合验收中要求；不把所有关联专题互相列为必须等待的开工条件。
 
@@ -181,7 +181,7 @@ DingTalkCliScope、应用修订、员工 profile、平台群 ID、可信 sender 
 
 ### 2026-11-07 生命周期校准
 
-依据用户本次授权，核对[既有开发计划](../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md)中的 JM-27 及 [F_27_employee-dingtalk-cli](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_27_employee-dingtalk-cli.md)，仅校准已有专题的管理阶段。F_27 已有真实在线文档与日程操作，以及员工授权、群读取和页面展示的局部验收；后续客户端、设备授权交错和共享读取回归仍需按最新修订核对。F_27 §27 仍明确真实双员工群验收待新消息，且未找到涵盖本专题全部操作和后续修订的整体交付确认，不将已验收的局部范围重新写为未实现或全未验收。
+依据用户本次授权，核对[既有开发计划](../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md)中的 JM-27 及 [F_27_employee-dingtalk-cli](../../../feature-impl/F_20261029_jiuwenmate-dingtalk-cli-access_employee-dingtalk-cli.md)，仅校准已有专题的管理阶段。F_27 已有真实在线文档与日程操作，以及员工授权、群读取和页面展示的局部验收；后续客户端、设备授权交错和共享读取回归仍需按最新修订核对。F_27 §27 仍明确真实双员工群验收待新消息，且未找到涵盖本专题全部操作和后续修订的整体交付确认，不将已验收的局部范围重新写为未实现或全未验收。
 
 实际实施已发生，迁入 active，status 为 in-development；等待验收或交付确认不自动等于 on-hold，本次没有新的暂停决定。原作者、created、历史确认和验证事实保留；不补 approved-date、验收日期或评审人。本次未重跑业务测试，也未重新执行平台验收；2026-11-06 的 draft 记录保留为当日事实，当前阶段以 frontmatter 为准。
 
@@ -195,7 +195,7 @@ DingTalkCliScope、应用修订、员工 profile、平台群 ID、可信 sender 
 
 | 原实施标识 | 历史设计输入 | 实际实施与证据 |
 | --- | --- | --- |
-| F_27_employee-dingtalk-cli | [F_27_employee-dingtalk-cli.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_27_employee-dingtalk-cli.md#1-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_27 JiuwenMate 员工钉钉 DWS CLI 应用身份接入：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_27_employee-dingtalk-cli.md) |
+| F_27_employee-dingtalk-cli | [F_27_employee-dingtalk-cli.md](../../../feature-impl/F_20261029_jiuwenmate-dingtalk-cli-access_employee-dingtalk-cli.md#1-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_27 JiuwenMate 员工钉钉 DWS CLI 应用身份接入：实施与决策记录](../../../feature-impl/F_20261029_jiuwenmate-dingtalk-cli-access_employee-dingtalk-cli.md) |
 
 开发交接以本目标、现行契约、第 5 节权威边界和第 8 节通过条件为依据；需要决策的目标变化先确认。本文不授权功能实现、提交、推送、平台操作或 PR；实际结果和未覆盖范围继续由关联 F 记录。
 

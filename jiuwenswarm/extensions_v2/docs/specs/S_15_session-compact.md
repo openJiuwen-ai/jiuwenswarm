@@ -4,7 +4,7 @@
 | --- | --- |
 | 编号 | S_15 |
 | 最近修订 | 2026-11-03 |
-| 关联特性 | [F_28_session-compact.md](../features/F_28_session-compact.md) |
+| 关联特性 | [F_28_session-compact.md](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_session-compact.md) |
 | 计划 | EXTV2-26；依赖新的 Core 压缩 Hook 与 Extension Runtime 调用校验 |
 
 ## 1. 范围与职责

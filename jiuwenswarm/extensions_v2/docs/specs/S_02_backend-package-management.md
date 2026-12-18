@@ -7,7 +7,7 @@
 | 类型 / 编号 | spec / S_02 |
 | 最近修订 | 2026-12-16 |
 | 所属模块 | `extensions_v2/management/adapter.py` |
-| 特性依据 | [F_09](../features/F_09_backend-management-requests.md)、[F_10](../features/F_10_management-failure-recovery.md)、[F_35](../features/F_35_system-plugin-recovery.md) |
+| 特性依据 | [F_09](../../../../.agents/agent-docs/feature-impl/F_20261023_extensions-v2_backend-management-requests.md)、[F_10](../../../../.agents/agent-docs/feature-impl/F_20261023_extensions-v2_management-failure-recovery.md)、[F_35](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_system-plugin-recovery.md) |
 
 门面契约沿用 [S_01](S_01_extension-management-facade.md)。
 
@@ -111,7 +111,7 @@ Gateway 不实现本地读取，`files` 与 `file.read` 始终转发给 AgentSer
 | `enable` | 否 | Core / 宿主 | 是否登记该包 Handler。缺失按 `true`；受管副本会补写为 `true`，`false` 时保留文件但不生效 |
 | `expose` | 否 | 宿主 | 本地预设扫描用；为 `true` 才出现在本地插件广场 |
 | `display` | 否 | 宿主 | 展示信息，字段见 1.3 |
-| `ui` | 否 | 宿主 | 槽位贡献，见 [F_07](../features/F_07_ui-contributions.md) |
+| `ui` | 否 | 宿主 | 槽位贡献，见 [F_07](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_ui-contributions.md) |
 | `client` | 否 | Gateway | `requestBindings`，安装激活后随 client.declarations 下发 |
 
 Core 解析并校验 `package.domain`；`expose`、`display`、`ui`、`client` 等宿主字段由宿主从生效记录的包根读取原始文件。
@@ -299,7 +299,7 @@ WebUI 管理操作重新检查当前选中的安装副本。校验失败的非�
 
 ## 5. 本机 CLI
 
-特性设计见 [F_31](../features/F_31_extension-cli.md)。源码、Wheel 使用 `jiuwenswarm extension`；
+特性设计见 [F_31](../../../../.agents/agent-docs/feature-impl/F_20261104_extensions-v2_extension-cli.md)。源码、Wheel 使用 `jiuwenswarm extension`；
 EXE、DMG 使用现有后端程序的 `extension` 分发，参数与结果使用同一实现。
 
 | 命令参数 | 语义 |

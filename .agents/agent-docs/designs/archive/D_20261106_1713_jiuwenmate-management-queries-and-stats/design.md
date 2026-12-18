@@ -22,7 +22,7 @@ related:
 plan: ../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md
 files: []
 archived-date: null
-legacy_plan: ../../../implementation-records/jiuwenmate-development-plan.md
+legacy_plan: ../../../feature-impl/jiuwenmate-development-plan.md
 path_topic: jiuwenmate-management-queries-and-stats
 lifecycle_history:
 - date: '2026-11-07'
@@ -69,7 +69,7 @@ related:
 plan: ../../../development-plans/P_jiuwenmate_development-plan_20261029.md#plan-D-20261106-1713-jiuwenmate-management-observability
 files: []
 archived-date: null
-legacy_plan: ../../../implementation-records/jiuwenmate-development-plan.md
+legacy_plan: ../../../feature-impl/jiuwenmate-development-plan.md
 path_topic: management-queries-and-stats
 lifecycle_history:
 - date: '2026-11-07'
@@ -113,7 +113,7 @@ path_date_note: "原设计输入摘自 F_16_management-query，来源记录日�
 
 | 实施单元 | 当前代码输入 | 适用边界 |
 | --- | --- | --- |
-| [F_16](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_16_management-query.md) | ActivityQuery 与 ChannelRecords 组装管理统计、渠道及执行历史视图。 | 这些是已保存事件的派生视图，不作为执行状态权威；历史修订中的统计口径继续保留。 |
+| [F_16](../../../feature-impl/F_20261016_jiuwenmate-web-workbench_management-query.md) | ActivityQuery 与 ChannelRecords 组装管理统计、渠道及执行历史视图。 | 这些是已保存事件的派生视图，不作为执行状态权威；历史修订中的统计口径继续保留。 |
 
 ## 4. 总体方案与设计取舍
 
@@ -169,7 +169,7 @@ path_date_note: "原设计输入摘自 F_16_management-query，来源记录日�
 
 | 实施单元 | 实施记录与独立边界 | 现有回归入口 |
 | --- | --- | --- |
-| F_16 | [F_16 JiuwenMate 管理查询：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_16_management-query.md) | [test_management_query.py](../../../../../tests/unit_tests/server/jiuwenmate/test_management_query.py) |
+| F_16 | [F_16 JiuwenMate 管理查询：实施与决策记录](../../../feature-impl/F_20261016_jiuwenmate-web-workbench_management-query.md) | [test_management_query.py](../../../../../tests/unit_tests/server/jiuwenmate/test_management_query.py) |
 
 最低开发前置是取得本专题实际消费的已有 DTO、可信上下文、配置或端口，可用可控时钟、存储和平台替身独立验证本职责。真实模型、应用凭据或平台条件只在相应联合验收中要求；不把所有关联专题互相列为必须等待的开工条件。
 
@@ -211,7 +211,7 @@ path_date_note: "原设计输入摘自 F_16_management-query，来源记录日�
 
 ### 2026-11-07 生命周期校准
 
-依据用户本次授权，核对[既有开发计划](../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md)中的 JM-16 及 [F_16_management-query](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_16_management-query.md)，仅校准已有专题的管理阶段。活动、渠道、标题和短任务统计已有实现及定向证据；F_16 和计划仍为进行中，没有该管理视图专题的整体交付确认。任务中心已明确排除，不把它作为本次未归档的理由。
+依据用户本次授权，核对[既有开发计划](../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md)中的 JM-16 及 [F_16_management-query](../../../feature-impl/F_20261016_jiuwenmate-web-workbench_management-query.md)，仅校准已有专题的管理阶段。活动、渠道、标题和短任务统计已有实现及定向证据；F_16 和计划仍为进行中，没有该管理视图专题的整体交付确认。任务中心已明确排除，不把它作为本次未归档的理由。
 
 实际实施已发生，迁入 active，status 为 in-development；等待验收或交付确认不自动等于 on-hold，本次没有新的暂停决定。原作者、created、历史确认和验证事实保留；不补 approved-date、验收日期或评审人。本次未重跑业务测试，也未重新执行平台验收；2026-11-06 的 draft 记录保留为当日事实，当前阶段以 frontmatter 为准。
 
@@ -225,7 +225,7 @@ path_date_note: "原设计输入摘自 F_16_management-query，来源记录日�
 
 | 原实施标识 | 历史设计输入 | 实际实施与证据 |
 | --- | --- | --- |
-| F_16_management-query | [F_16_management-query.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_16_management-query.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_16 JiuwenMate 管理查询：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_16_management-query.md) |
+| F_16_management-query | [F_16_management-query.md](../../../feature-impl/F_20261016_jiuwenmate-web-workbench_management-query.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_16 JiuwenMate 管理查询：实施与决策记录](../../../feature-impl/F_20261016_jiuwenmate-web-workbench_management-query.md) |
 
 开发交接以本目标、现行契约、第 5 节权威边界和第 8 节通过条件为依据；需要决策的目标变化先确认。本文不授权功能实现、提交、推送、平台操作或 PR；实际结果和未覆盖范围继续由关联 F 记录。
 

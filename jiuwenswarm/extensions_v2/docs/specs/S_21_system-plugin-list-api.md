@@ -7,7 +7,7 @@
 | 类型 / 编号 | spec / S_21 |
 | 最近修订 | 2026-12-08 |
 | 所属模块 | `extensions_v2/management/adapter.py`、`extensions_v2/management/catalog.py` |
-| 特性依据 | [F_36](../features/F_36_system-plugin-list-api.md) |
+| 特性依据 | [F_36](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_system-plugin-list-api.md) |
 | 基础协议 | [S_02 后端包管理协议](S_02_backend-package-management.md) |
 
 本规约补充系统插件在接口 2.0 下的目录查询、过滤、排序、分页和批量启停/卸载。

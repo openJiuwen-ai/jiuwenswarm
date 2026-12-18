@@ -17,7 +17,7 @@ files:
 
 # 自定义方法命名空间规约
 
-修订日期：2026-12-16。详细字段、调用链和案例见 [request.method / ops.request.method](../../../features/F_20261214_1520_request-method.md)。
+修订日期：2026-12-16。详细字段、调用链和案例见 [request.method / ops.request.method](../../../feature-impl/F_20261214_1520_request-method.md)。
 
 ## 1. 范围与接口
 
