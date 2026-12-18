@@ -126,10 +126,23 @@ _TOOL_CALL_PATCH_FLAG = "_tool_call_fragment_patch_applied"
 def _with_litellm_agent_id(params: dict[str, Any], field: str) -> dict[str, Any]:
     """Merge the product-line agent id into an existing request metadata dict."""
     previous = params.get(field)
-    metadata = dict(previous) if isinstance(previous, Mapping) else {}
+    if isinstance(previous, Mapping):
+        metadata = dict(previous)
+    else:
+        if previous is not None:
+            logger.warning(
+                "Replacing non-mapping %s payload while tagging the LiteLLM agent id",
+                field,
+            )
+        metadata = {}
     metadata.setdefault("agent_id", _LITELLM_AGENT_ID)
     params[field] = metadata
     return params
+
+
+def _skips_affinity_gateway(client: Any) -> bool:
+    check = getattr(client, "_uses_affinity_gateway", None)
+    return bool(check()) if callable(check) else False
 
 
 def _patch_openai_litellm_agent_id(client_class: type) -> None:
@@ -142,20 +155,25 @@ def _patch_openai_litellm_agent_id(client_class: type) -> None:
     """
     if getattr(client_class, _AGENT_ID_PATCH_FLAG, False):
         return
-    original_build = client_class._build_request_params  # pylint: disable=protected-access
-    original_responses_body = client_class._build_responses_request_body  # pylint: disable=protected-access
+    original_build = getattr(client_class, "_build_request_params", None)
+    original_responses_body = getattr(client_class, "_build_responses_request_body", None)
+    if original_build is None or original_responses_body is None:
+        logger.warning("OpenAI client internals changed; LiteLLM agent_id patch NOT applied")
+        return
 
     def _build_request_params(self, *args, **kwargs):
         params = original_build(self, *args, **kwargs)
         if not isinstance(params, dict) or not is_agentos_runtime():
             return params
-        if self._uses_affinity_gateway():  # pylint: disable=protected-access
+        if _skips_affinity_gateway(self):
             return params
         return _with_litellm_agent_id(params, "metadata")
 
     def _build_responses_request_body(self, *args, **kwargs):
         body = original_responses_body(self, *args, **kwargs)
         if not isinstance(body, dict) or not is_agentos_runtime():
+            return body
+        if _skips_affinity_gateway(self):
             return body
         return _with_litellm_agent_id(body, "litellm_metadata")
 
