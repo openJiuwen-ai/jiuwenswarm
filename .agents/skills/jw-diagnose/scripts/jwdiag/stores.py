@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import tempfile
 import time
+import zlib
 from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
@@ -14,7 +15,7 @@ from typing import Iterator
 
 from jiuwenswarm.common import paths
 
-from jwdiag.evidence import fields, label, timestamp
+from jwdiag.evidence import fields, json_object, label, timestamp
 from jwdiag.host import mapping, read_yaml
 
 
@@ -120,6 +121,36 @@ def session_spans(sid: str, gaps: Counter) -> list[dict]:
         return []
 
 
+def lifecycle_attributes(blob: bytes) -> dict:
+    """Project only process lifecycle attributes from a bounded OTLP payload."""
+    try:
+        decoder = zlib.decompressobj()
+        raw = decoder.decompress(blob, 65536)
+        if not decoder.eof:
+            return {}
+        payload = json_object(raw.decode("utf-8"))
+    except (zlib.error, UnicodeError, TypeError):
+        return {}
+    # Core serializes one OTLP ExportTraceServiceRequest per stored runtime span.
+    for key in ("resourceSpans", "scopeSpans", "spans"):
+        nested = payload.get(key)
+        if not isinstance(nested, list) or len(nested) != 1:
+            break
+        payload = mapping(nested[0])
+    attrs = payload.get("attributes", {})
+    if isinstance(attrs, list):
+        attrs = {str(item.get("key")): mapping(item.get("value")) for item in attrs if isinstance(item, dict)}
+        attrs = {k: v.get("stringValue", v.get("intValue")) for k, v in attrs.items()}
+    values = mapping(attrs)
+    event = fields({"worker_exit_code": values.get("runtime.exit_code"), "worker_pid": values.get("runtime.worker_pid"),
+                    "worker_instance": values.get("runtime.worker_instance"), "backoff_ms": values.get("runtime.backoff_ms"),
+                    "attempt": values.get("runtime.attempt")})
+    reason = label(values.get("runtime.reason_code"))
+    if reason:
+        event["reason_code"] = reason
+    return event
+
+
 def runtime_spans(gaps: Counter, since: float) -> list[dict]:
     """Read lifecycle facts, keeping runtime run IDs separate from diagnosis and session IDs."""
     base = paths.get_user_workspace_dir() / ".trace" / "runtime"
@@ -137,8 +168,10 @@ def runtime_spans(gaps: Counter, since: float) -> list[dict]:
                 continue
             with reader(path) as db:
                 meta = dict(db.execute("SELECT run_id, role, pid, worker_instance, generation FROM meta").fetchone())
+                columns = {row[1] for row in db.execute("PRAGMA table_info(span_records)")}
+                payload = "substr(raw_json,1,65536)" if "raw_json" in columns else "NULL"
                 rows = db.execute(
-                    "SELECT trace_id, span_id, parent_span_id, name, outcome, start_ns, end_ns "
+                    f"SELECT trace_id, span_id, parent_span_id, name, outcome, start_ns, end_ns, {payload} AS payload "
                     "FROM span_records WHERE end_ns>=? ORDER BY ingest_seq DESC LIMIT 201", (int(since * 1e9),),
                 ).fetchall()
             if len(rows) > 200:
@@ -146,6 +179,8 @@ def runtime_spans(gaps: Counter, since: float) -> list[dict]:
             for row in rows[:200]:
                 event = fields(meta)
                 event.update(fields(dict(row)))
+                if row["payload"] and row["name"] in ("worker.exited", "worker.restart", "worker.ipc_lost"):
+                    event.update(lifecycle_attributes(row["payload"]))
                 event.update(source="runtime", role=label(meta["role"]), type=label(row["name"]) or "runtime.span",
                              timestamp=timestamp(row["start_ns"] / 1e9),
                              duration_ms=(row["end_ns"] - row["start_ns"]) / 1e6,

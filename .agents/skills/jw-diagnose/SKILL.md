@@ -1,6 +1,6 @@
 ---
 name: jw-diagnose
-description: Diagnose failed, slow, stuck or memory-growing JiuwenSwarm use cases on the single local deployment started by plain jiuwenswarm-start. Use for pre-run profiling readiness, live observation, postmortems, session and Team behavior, Worker restarts, IPC backpressure, leaks, baseline comparisons and evidence-backed Chinese or English reports. Use jw-dev for authorized fixes.
+description: Diagnose failed, slow, stuck or memory-growing JiuwenSwarm use cases on the single local deployment started by plain jiuwenswarm-start. Use for pre-run profiling readiness, py-spy sampling with manual sudo, flame graph analysis, live observation, postmortems, session and Team behavior, Worker restarts, IPC backpressure, leaks, baseline comparisons and evidence-backed Chinese or English reports. Use jw-dev for authorized fixes.
 ---
 
 # JiuwenSwarm diagnosis
@@ -18,12 +18,14 @@ Find the last verified normal step, the earliest demonstrated deviation, and how
 
 | Request | First action | Further reading |
 |---|---|---|
-| Prepare a test, missing Core logs or no traces | `prepare`, then confirm the required capabilities per process | [Preparation and profiling](references/preparation.md) |
+| Prepare a test, missing Core logs or no traces | `prepare --scenario stall` (or `cpu`, `ipc`, `memory`), then confirm actual runtime capabilities per process | [Preparation and profiling](references/preparation.md) |
 | Currently frozen, crashed, high CPU, unexpected restart | Capture volatile evidence first with `snapshot --scenario stall`. Then observe several samples if still live. | [Stalls and CPU](references/stalls.md) |
-| Slow calls, missing delivery, IPC or UI mismatch | Follow the request and response independently with `timeline` | [Processes and communication](references/transport.md) |
+| Slow calls, missing delivery, IPC or UI mismatch | Follow the request and response independently with `timeline`. Use `--har PATH` for explicit browser timing evidence. | [Processes and communication](references/transport.md) |
 | Memory growth, leaked tasks, handles or child processes | Establish a warm baseline and compare equal work plus idle recovery | [Memory and resources](references/memory.md) |
 | Wrong answer, failed use case, tools, Team, Skill or context | `session --session-id ID`, then inspect the implicated boundary | [Application behavior](references/application.md) |
 | Existing capture, two runs, offline evidence | `analyze` or `compare`. Keep the original time windows and software versions. | [Collections and replay](references/collections.md) |
+
+A normal snapshot reads existing evidence. For an authorized reproduction needing internal stacks, read [preparation](references/preparation.md) before launch. Pass the same private `--probe-dir` to the observer. Replay the first frozen window with `analyze --diagnosis-id RUN --incident`. Inspect the rest of the run separately. For repeatable memory experiments use [the heap harness](references/memory.md). Do not run any launch command from a diagnostic result without checking its scope and arguments.
 
 Read only the relevant guides. Avoid collecting the whole application for one failed assertion. For a fresh failure obtain the expected behavior, actual outcome, approximate time and test identity from the request and existing artifacts. Ask only when ambiguity affects attribution.
 
@@ -38,6 +40,10 @@ python -B .agents/skills/jw-diagnose/scripts/diagnose.py session --session-id ID
 ```
 
 The guides abbreviate this prefix as `diagnose`. Replace placeholders with actual IDs and paths. Use `--format json` for structured inspection and text for Markdown. Keep large reports out of the conversation. Use `--help` on the selected command for bounds and options.
+
+## CPU sampling
+
+For authorized CPU profiling, follow [the py-spy workflow](references/stalls.md#py-spy-sampling). Select one live `PID@birth` from `discover`. Use `profile --identity` and inspect the JSON status. If it returns `manual_required`, show the complete verified command to the user and immediately wait for that profile ID with `profile --resume` as the ordinary user. Never run sudo, handle a password or ask the user to process output. Interpret the completed profile and link the local flame graph and report.
 
 ## Investigate and conclude
 

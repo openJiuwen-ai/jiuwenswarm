@@ -18,19 +18,21 @@ from jwdiag.host import log_files, log_sources, mapping, read_yaml
 
 IDENTIFIERS = (
     "session_id", "request_id", "dispatch_id", "round_id", "tool_call_id", "task_id", "subagent_id",
-    "trace_id", "span_id", "parent_span_id", "connection_id", "worker_instance", "run_id", "query_id",
+    "attempt", "trace_id", "span_id", "parent_span_id", "connection_id", "worker_instance", "wire_id", "run_id", "query_id",
 )
 NUMBERS = (
     "pid", "sequence", "generation", "duration_ms", "worker_loop_beat_age", "event_loop_lag_seconds",
     "forward_queued", "forward_seconds", "last_rx_age", "receive_pending", "receive_pending_bytes",
     "send_pending", "send_pending_bytes", "priority_send_pending", "priority_send_pending_bytes",
     "worker_exit_code", "after_interactions", "tokens_used", "context_max", "input_tokens", "output_tokens",
+    "last_tx_age", "send_seconds", "recv_seconds", "write_lock_seconds", "lock_wait_seconds", "ws_send_seconds",
+    "backoff_ms", "owner_generation", "status_code", "sent", "filtered", "frame_count", "worker_pid",
     "total_tokens", "rss", "threads", "system_memory_available", "pending_messages", "pending_bytes",
 )
-FLAGS = ("delivered_to_gateway", "is_processing", "after_processing", "ok", "receive_credit_control")
-TEXT_KEYS = ("method", "event", "code", "stage", "outcome", "status", "tool_name")
+FLAGS = ("requires_ack", "delivered", "delivered_to_gateway", "is_processing", "after_processing", "ok", "receive_credit_control")
+TEXT_KEYS = ("method", "event", "code", "stage", "outcome", "status", "tool_name", "via", "error_type")
 STAMP = re.compile(r"(\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:\d\d)?)")
-MARK = re.compile(r"\[(Front|Worker|Supervisor|Runtime|Gateway|Web|WebSocket|WebClient|WebHttpClient|IPC)\] ([\w.]+)")
+MARK = re.compile(r"\[(Front|Worker|Supervisor|Runtime|Gateway|Web|WebSocket|WebClient|WebHttpClient|IPC|Socket|HTTP|SSE|Client)\] ([\w.]+)")
 PAIR = re.compile(r"\b(\w+)=([A-Za-z0-9_.:@-]+)")
 FRAME = re.compile(r'File "([^"]+)", line (\d+)(?:, in ([\w.<>]+))?')
 MAX_LINE = 1024 * 1024
@@ -62,11 +64,18 @@ def fields(data: dict) -> dict:
         value = label(data.get(key))
         if value:
             result[key] = value
+    if data.get("reason") in ("duplicate_sequence", "wrong_generation", "route_replaced", "no_ipc",
+                              "send_failed", "connection_changed", "delivery_generation_changed", "retired_stream",
+                              "ipc_send_failed", "sender_returned_false", "unknown_wire", "generation_mismatch"):
+        result["reason"] = data["reason"]
     for key in NUMBERS:
         val = data.get(key)
         if val is None:
             continue
         try:
+            if type(val) is int or (isinstance(val, str) and re.fullmatch(r"-?\d{1,32}", val)):
+                result[key] = int(val)
+                continue
             num = float(val)
             if math.isfinite(num):
                 result[key] = int(num) if num.is_integer() else num
@@ -106,9 +115,15 @@ def parse_log(text: str, source: str, ref: str) -> dict | None:
     if "worker_loop_beat_age" in data or ("ipc" in data and "observed_at" in data):
         item.update(fields(data))
         item.update(fields(mapping(data.get("ipc"))))
+        item.update(fields(mapping(data.get("gateway"))))
+        forward = label(data.get("forward_request_id"))
+        if forward:
+            item["request_id"] = forward
         item.update(fields(mapping(data.get("resources"))))
         item["timestamp"] = timestamp(data.get("observed_at")) or clock
         item["type"] = "supervisor.diagnostics"
+        if "generation" in item:
+            item["supervisor_generation"] = item["generation"]
         stall = mapping(data.get("worker_stall_context"))
         if stall:
             item["stall"] = fields(stall)
@@ -122,7 +137,11 @@ def parse_log(text: str, source: str, ref: str) -> dict | None:
         return item
     if mark:
         item["type"] = f"{mark.group(1).lower()}.{mark.group(2)[:64]}"
-        item.update(fields(dict(PAIR.findall(message))))
+        values = dict(PAIR.findall(message))
+        item.update(fields(values))
+        if item["type"] == "front.slow" and "slow Gateway send" in message:
+            for key in ("lock_wait", "ws_send"):
+                item.update(fields({key + "_seconds": values.get(key, "").removesuffix("s")}))
         if "{" in message:
             item.update(fields(json_object(message[message.index("{"):])))
     elif data:
