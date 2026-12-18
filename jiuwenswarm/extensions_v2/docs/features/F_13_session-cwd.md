@@ -119,7 +119,7 @@ class Extension:
             "session.cwd", self.format_directory, {}, "user",
         )
         registrar.register_event_handler(
-            "session.measure", self.on_usage, {}, "user",
+            "context.usage.updated", self.on_usage, {}, "user",
         )
 
     async def format_directory(self, event, ops, next_handler):
@@ -144,7 +144,7 @@ def create_extension():
 
 Matcher 为等值条件合取，空字典匹配该事件全部合法输入。本事件输入为空映射，没有会话 ID 或输出字段可用作输入 matcher；用户规则可读取绑定上下文或默认结果。 查询 Handler 中的 next 继续当前 `session.cwd` 链；在其中再次调用同名 Ops 会报 QUERY_REENTRANT。
 
-安装只发布订阅。下一次平台真实发布 `session.measure` 并绑定会话时，on_usage 才调用 Ops、等待查询链、保存本扩展的 parameters，再 next 原外层事件。这里不要求 UI 渲染；`self.parameters[session_id]` 是本例可观察的消费结果，属于用户扩展自己的内存状态。其他由平台绑定了所需上下文的事件也可调用同一 Ops，不要求用户先调用 notify 或修改 Adapter。
+安装只发布订阅。下一次平台真实发布 `context.usage.updated` 并绑定会话时，on_usage 才调用 Ops、等待查询链、保存本扩展的 parameters，再 next 原外层事件。这里不要求 UI 渲染；`self.parameters[session_id]` 是本例可观察的消费结果，属于用户扩展自己的内存状态。其他由平台绑定了所需上下文的事件也可调用同一 Ops，不要求用户先调用 notify 或修改 Adapter。
 
 ## 4. 方法契约
 
@@ -192,9 +192,7 @@ event_types/session_queries.py 定义查询映射、Matcher、Validator 并注�
 
 ```python
 notify_context_usage(
-    session_id,
-    request_id,
-    usage=summary,
+    update,
     cwd=cwd,
     project_root=project_root,
     model_info=model_info,
@@ -202,7 +200,7 @@ notify_context_usage(
 )
 ```
 
-平台的 `notify_context_usage` 把会话 ID、可信目录与本轮快照整理为 SessionContext。`SessionMeasurementService` 比较当前读数，只有上下文占用或已提交轮数变化时才保存读数并调用 `bus.trigger(Event("session.measure", input), context)`。插件 on_usage 使用绑定了这份会话资料的 Ops。其他提供会话上下文的事件也可调用查询 Ops，查询本身不触发用量通知。
+notify_context_usage 把会话 ID、可信目录与可得快照整理为 SessionContext，调度 _dispatch；后者调用 `bus.trigger(Event("context.usage.updated", update), context)`。用户 on_usage 使用 Core 已绑定到 Ops 的同一份会话资料。这个通知仅是现成示例入口；平台其他业务已绑定了有效上下文时，同样可以调用查询 Ops，无需先执行用量通知。
 
 业务查询的默认 CORE 落点：**CORE 读取 SessionContext.cwd，校验为宿主绝对路径或 None**。CORE 不回调公共同名 Ops，以免递归；查询 USER 执行本包规则，共享 BUILTIN 计时、记录原调用来源并复制结果，然后反向返回。它与启动时创建 Builder 的 ops.build CORE 是两种不同职责。
 
@@ -212,7 +210,7 @@ notify_context_usage(
 
 七个查询 Ops 统一由 `handler_ops/session_ops.py` 提供。共享机制、来源及取消边界见[公共协议的接入与资源边界](../specs/S_08_session-query-events.md#6-平台接入与资源边界)。
 
-源码位置：[事件与校验](../../event_types/session_queries.py)、[Ops 登记](../../handler_ops/session_ops.py)、[查询代理](../../handler_ops/session_queries.py)、[分派](../../query_dispatch.py)、[查询 CORE／BUILTIN](../../event_handlers/session_queries.py)、[平台读取](../../../server/runtime/session/query_views.py)、[现有平台通知入口](../../session_measure/context_usage.py)。
+源码位置：[事件与校验](../../event_types/session_queries.py)、[Ops 登记](../../handler_ops/session_ops.py)、[查询代理](../../handler_ops/session_queries.py)、[分派](../../query_dispatch.py)、[查询 CORE／BUILTIN](../../event_handlers/session_queries.py)、[平台读取](../../../server/runtime/session/query_views.py)、[现有平台通知入口](../../event_types/context_usage.py)。
 
 ### 5.2 查询结果如何获取
 

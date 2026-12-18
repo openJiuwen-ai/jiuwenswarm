@@ -578,7 +578,7 @@ async def test_native_request_command_builds_its_own_usable_context(state_host, 
 
 @pytest.mark.parametrize("scope", ["active", "expired", "other-session"])
 async def test_usage_notification_carries_only_the_matching_active_request_identity(state_host, scope):
-    from jiuwenswarm.extensions_v2.session_measure.context_usage import notify_context_usage
+    from jiuwenswarm.extensions_v2.event_types.context_usage import ContextUsageUpdate, notify_context_usage
     from jiuwenswarm.server.runtime.session.history_context import history_context_scope
 
     fixture = state_host
@@ -591,17 +591,16 @@ async def test_usage_notification_carries_only_the_matching_active_request_ident
             observed.append(error.code)
         return await next_handler(event)
 
-    fixture.host.bus.register_event_handler("session.measure", on_usage, {}, HandlerLevel.USER)
+    fixture.host.bus.register_event_handler("context.usage.updated", on_usage, {}, HandlerLevel.USER)
     await fixture.coordinator.register_session("session-a", "web")
     request = AgentRequest("usage-state-probe", session_id="session-a", channel_id="web", user_id="alice")
     if scope == "other-session":
         _metadata("session-b")
-    session_id = "session-b" if scope == "other-session" else "session-a"
+    update = ContextUsageUpdate("session-b" if scope == "other-session" else "session-a", "usage-state-probe")
     with history_context_scope("session-a", request_id=request.request_id, request=request):
-        if scope != "expired":
-            task = notify_context_usage(session_id, request.request_id, usage={"input_tokens": 1})
+        task = notify_context_usage(update) if scope != "expired" else None
     if scope == "expired":
-        task = notify_context_usage(session_id, request.request_id, usage={"input_tokens": 1})
+        task = notify_context_usage(update)
     assert task is not None
     await task
     if scope == "active":
