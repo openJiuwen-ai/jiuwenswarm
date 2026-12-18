@@ -439,8 +439,8 @@ class FlashSkillRail(DeepAgentRail):
             content={language: _CHOICE_CN if language == "cn" else _CHOICE_EN},
             priority=_PRIORITY_CHOICE,
         ))
-        # 730 收口：todo 禁用时删「必须使用 todo」整条（规则 2）并中和规则 9 的 todo 指引；
-        # todo 可用时正文已终态化（todo(action=…) 统一拼写 + PR 11000 消歧已并入），无需运行时改写。
+        # 730 收口：待办工具被禁用时删「必须使用待办」整条（规则 2）并中和规则 9 的待办指引；
+        # 待办可用时正文已终态化（统一拼写 + PR 11000 消歧已并入），无需运行时改写。
         if self._todo_disabled():
             neutralized = _strip_todo_rules(execution_rules, language)
             if neutralized is not None:
