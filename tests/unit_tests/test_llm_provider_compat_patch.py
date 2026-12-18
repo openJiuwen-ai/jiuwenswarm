@@ -1,10 +1,13 @@
 from types import SimpleNamespace
 
+import pytest
+
 from jiuwenswarm.common import reasoning_injector
 from jiuwenswarm.common.llm_provider_compat_patch import (
     _coalesce_tool_call_fragments,
     _drop_orphan_tool_calls,
     _patch_anthropic_modelarts,
+    _patch_openai_litellm_agent_id,
     _patch_openai_modelarts_tool_choice,
 )
 
@@ -112,6 +115,92 @@ def test_other_models_and_hosts_keep_auto_tool_choice():
 
     assert other_model["tool_choice"] == "auto"
     assert other_host["tool_choice"] == "auto"
+
+
+class _FakeAgentIdClient:
+    """Minimal stand-in for the two request-body builders the patch wraps."""
+
+    _calls = 0
+
+    def __init__(self, api_mode="Chat", affinity=False, metadata=None):
+        self.model_client_config = SimpleNamespace(client_provider="OpenAI")
+        self.api_mode = api_mode
+        self.affinity = affinity
+        self.extra_metadata = metadata
+        _FakeAgentIdClient._calls += 1
+        self.kind = f"fake-{_FakeAgentIdClient._calls}"
+
+    def _uses_affinity_gateway(self):
+        return self.affinity
+
+    def _build_request_params(self, *args, **kwargs):
+        del args, kwargs
+        params = {"model": "glm-5.2", "messages": [{"role": "user", "content": "hi"}]}
+        if self.extra_metadata is not None:
+            params["metadata"] = dict(self.extra_metadata)
+        return params
+
+    def _build_responses_request_body(self, *args, **kwargs):
+        del args, kwargs
+        return {"model": "glm-5.2", "input": [{"role": "user", "content": "hi"}]}
+
+
+@pytest.fixture
+def agentos_runtime(monkeypatch):
+    monkeypatch.setenv("JIUWENSWARM_RUNTIME_PROFILE", "agentos")
+
+
+def test_agent_id_is_added_to_chat_request_metadata_on_appliance(agentos_runtime):
+    client = _FakeAgentIdClient()
+    _patch_openai_litellm_agent_id(_FakeAgentIdClient)
+
+    params = client._build_request_params()
+
+    assert params["metadata"] == {"agent_id": "jiuwenswarm"}
+
+
+def test_agent_id_is_added_to_responses_litellm_metadata(agentos_runtime):
+    client = _FakeAgentIdClient(api_mode="Responses")
+    _patch_openai_litellm_agent_id(_FakeAgentIdClient)
+
+    body = client._build_responses_request_body()
+
+    assert body["litellm_metadata"] == {"agent_id": "jiuwenswarm"}
+    assert "metadata" not in body
+
+
+def test_agent_id_merges_into_existing_metadata_without_overwriting(agentos_runtime):
+    client = _FakeAgentIdClient(metadata={"keep": "yes", "agent_id": "caller-choice"})
+    _patch_openai_litellm_agent_id(_FakeAgentIdClient)
+
+    params = client._build_request_params()
+
+    assert params["metadata"] == {"keep": "yes", "agent_id": "caller-choice"}
+    assert client.extra_metadata == {"keep": "yes", "agent_id": "caller-choice"}
+
+
+def test_agent_id_is_skipped_outside_appliance(monkeypatch):
+    monkeypatch.delenv("JIUWENSWARM_RUNTIME_PROFILE", raising=False)
+    client = _FakeAgentIdClient(api_mode="Responses")
+    _patch_openai_litellm_agent_id(_FakeAgentIdClient)
+
+    assert "metadata" not in client._build_request_params()
+    assert "litellm_metadata" not in client._build_responses_request_body()
+
+
+def test_agent_id_is_skipped_for_affinity_gateway_requests(agentos_runtime):
+    client = _FakeAgentIdClient(affinity=True)
+    _patch_openai_litellm_agent_id(_FakeAgentIdClient)
+
+    assert "metadata" not in client._build_request_params()
+
+
+def test_agent_id_patch_is_idempotent(agentos_runtime):
+    _patch_openai_litellm_agent_id(_FakeAgentIdClient)
+    patched = _FakeAgentIdClient._build_request_params
+    _patch_openai_litellm_agent_id(_FakeAgentIdClient)
+
+    assert _FakeAgentIdClient._build_request_params is patched
 
 
 def test_shared_model_builder_installs_provider_patches(monkeypatch):
