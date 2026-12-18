@@ -40,7 +40,7 @@ def patched(monkeypatch):
     def _apply(configured: list[dict], login: list[dict]):
         monkeypatch.setattr(config_mod, "get_default_models", lambda _c=None: list(configured))
         monkeypatch.setattr(
-            "jiuwenswarm.common.auth.model_catalog.list_login_model_entries_nowait",
+            "jiuwenswarm.common.auth.model_catalog.list_login_model_entries_bounded",
             lambda _s=None: list(login),
         )
 
@@ -102,7 +102,7 @@ def test_login_module_failure_is_non_fatal(monkeypatch):
         raise RuntimeError("catalog exploded")
 
     monkeypatch.setattr(
-        "jiuwenswarm.common.auth.model_catalog.list_login_model_entries_nowait", _boom
+        "jiuwenswarm.common.auth.model_catalog.list_login_model_entries_bounded", _boom
     )
     assert [e["model_client_config"]["model_name"] for e in get_available_models(None, "sess-1")] == ["a"]
 
@@ -167,9 +167,9 @@ def test_stalled_login_service_does_not_delay_configured_models(monkeypatch, tmp
         LoginOutcome(credential=Credential("id", "rt", time.time() + 60), user_id="u", user_name="u")
     )
     monkeypatch.setattr(model_catalog, "get_auth_service", lambda: service)
-    monkeypatch.setattr(model_catalog, "_syncing", set())
+    monkeypatch.setattr(model_catalog, "_syncing", {})
     monkeypatch.setattr(model_catalog, "_updated_listeners", [])
-    monkeypatch.setattr(model_catalog, "_load_cached", lambda: ([model_catalog.LoginModel("glm-5", "glm-5")], True))
+    monkeypatch.setattr(model_catalog, "_load_cached", lambda _user_id: ([model_catalog.LoginModel("glm-5", "glm-5")], True))
     monkeypatch.setattr(model_catalog, "login_model_settings", lambda config=None: {})
     monkeypatch.setattr(remote_config, "config_url", lambda: "https://config.example.com")
     remote_config.set_config_for_test(
