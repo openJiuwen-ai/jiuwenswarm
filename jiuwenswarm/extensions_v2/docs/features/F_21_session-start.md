@@ -119,7 +119,7 @@ class SessionStartExample:
 
     def register(self, registrar):
         registrar.register_event_handler("session.start", self.on_start, {}, "user")
-        registrar.register_event_handler("session.measure", self.on_usage, {}, "user")
+        registrar.register_event_handler("context.usage.updated", self.on_usage, {}, "user")
 
     async def on_start(self, event, ops, next_handler):
         self.start_count += 1

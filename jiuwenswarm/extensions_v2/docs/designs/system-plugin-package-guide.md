@@ -62,7 +62,7 @@ example.fs-probe/
     },
     "events": [
       {
-        "name": "session.measure",
+        "name": "context.usage.updated",
         "description": { "zh": "会话上下文变化时刷新面板", "en": "Refresh the panel when context usage changes" }
       }
     ]

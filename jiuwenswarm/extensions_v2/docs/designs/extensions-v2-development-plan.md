@@ -402,7 +402,7 @@ PR !99 的四份生命周期规约统一登记为 S_09（start）、S_10（end�
 | --- | --- | --- |
 | 扩展模块回归 | 632 项通过 | 生产装配、七项查询、包加载/卸载、原历史与既有扩展行为；源码使用已合入 Core bdde48a8 |
 | 相关平台回归 | 140 项通过 | 原生用量入口、历史路径/写入/游标、模型选择迁移及运行配置 |
-| 独立进程参数验收 | 通过，7 项返回值逐字段一致 | 历史验收使用旧通知。现行入口为 session.measure，插件可在 Handler 调用七个 Ops 并获取返回值。 |
+| 独立进程参数验收 | 通过，7 项返回值逐字段一致 | 真实 ZIP 包→平台 notify→context.usage.updated→七个 Ops/同名查询 Event→返回参数→卸载/释放 |
 | 不进入渲染链 | ui.render 调用 0 次 | 验收中 render 一旦被调用即失败；原 Token Weather 渲染文件保持原样 |
 
 验证命令（Python 环境中把本仓与已合入 Core 放入 PYTHONPATH；-o addopts= 时显式保留 asyncio auto）：

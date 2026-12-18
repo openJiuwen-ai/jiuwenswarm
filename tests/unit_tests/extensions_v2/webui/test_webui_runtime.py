@@ -8,6 +8,7 @@ import pytest
 from openjiuwen.core.events import Event, ExtensionEventBus, SessionContext
 from openjiuwen.core.extension.data import StateAddress
 
+from jiuwenswarm.extensions_v2.event_types.context_usage import register_context_usage_events
 from jiuwenswarm.extensions_v2.management import ExtensionManager
 from jiuwenswarm.extensions_v2.webui.contributions import WebUICatalogService
 from jiuwenswarm.extensions_v2.webui.models import (
@@ -162,9 +163,13 @@ async def _runtime(tmp_path: Path, transport: FakeTransport, registry=None) -> t
         catalog=WebUICatalogService(manager.active_packages),
     )
     manager.set_inactive_callback(runtime.drop_package)
+    def host_event_types(bus: ExtensionEventBus) -> None:
+        runtime.register_event_types(bus)
+        register_context_usage_events(bus)
+
     await manager.init(
         bus,
-        host_event_types=runtime.register_event_types,
+        host_event_types=host_event_types,
         host_handlers=runtime.register_handlers,
     )
     assert manager.state_store is not None
