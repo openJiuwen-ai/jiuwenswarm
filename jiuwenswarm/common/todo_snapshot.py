@@ -53,30 +53,6 @@ _CANCELLED_STATUSES = frozenset({
     "canceled",
     "deleted",
 })
-_SERIAL_TODO_DONE_STATUSES = frozenset({"completed", "cancelled"})
-
-
-def overlay_serial_todo_statuses(
-    items: list[dict[str, Any]],
-    *,
-    done_statuses: frozenset[str] | None = None,
-) -> list[dict[str, Any]]:
-    """Hide out-of-order completed/in-progress rows from a UI snapshot."""
-    done = done_statuses if done_statuses is not None else _SERIAL_TODO_DONE_STATUSES
-    overlay: list[dict[str, Any]] = []
-    found_open = False
-    for item in items:
-        copied = dict(item)
-        status = str(copied.get("status", "pending")).lower()
-        if status in done:
-            if found_open and status == "completed":
-                copied["status"] = "pending"
-        elif found_open:
-            copied["status"] = "pending"
-        else:
-            found_open = True
-        overlay.append(copied)
-    return overlay
 
 
 def format_todos_for_frontend(todos_data: list[Any]) -> list[dict[str, Any]]:
@@ -128,8 +104,6 @@ def project_todo_snapshot(snapshot, generation_token=None) -> FrontendTodos:
     versioned = versioned_todo_output()
     items = snapshot.todos if versioned else filter_todos_by_generation(snapshot.todos, generation_token)
     todos = format_todos_for_frontend(items)
-    if not versioned:
-        todos = overlay_serial_todo_statuses(todos)
     meta = {"plan_id": snapshot.plan_id, "revision": snapshot.revision} if versioned else None
     return FrontendTodos(todos, meta)
 

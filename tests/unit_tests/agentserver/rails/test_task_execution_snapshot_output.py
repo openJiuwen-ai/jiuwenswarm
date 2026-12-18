@@ -56,7 +56,7 @@ async def test_task_update_projects_snapshot(tmp_path, monkeypatch, mode, includ
         assert "todo_meta" not in payload
     assert [t["task_id"] for t in payload["tasks"]] == expected_ids
     second = next(t for t in payload["tasks"] if t["task_id"] == "second")
-    assert second["status"] == ("completed" if mode == "versioned" else "pending")
+    assert second["status"] == "completed"
     assert payload["total_tasks"] == len(expected_ids)
     assert payload["parent_request_id"] == "request"
     assert snapshot == original
@@ -123,8 +123,7 @@ def test_external_completion_uses_the_consumer_policy(tmp_path, monkeypatch, mod
         TODO_SNAPSHOT_MODE.reset(token)
     if mode == "legacy":
         assert "todo_meta" not in complete.payload and "todo_meta" not in update.payload
-        assert update.payload["tasks"][1]["status"] == "pending"
     else:
         meta = {"plan_id": "legacy", "revision": 0} if old_array else {"plan_id": "P", "revision": 7}
         assert complete.payload["todo_meta"] == update.payload["todo_meta"] == meta
-        assert update.payload["tasks"][1]["status"] == "completed"
+    assert update.payload["tasks"][1]["status"] == "completed"

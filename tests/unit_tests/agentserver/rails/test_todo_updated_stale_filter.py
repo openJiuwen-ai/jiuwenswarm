@@ -128,10 +128,10 @@ def test_token_roundtrip_and_filter() -> None:
     "mode,tool_name,arguments,expected_ids,expected_status",
     [
         ("legacy", "todo_modify", {"todos": [{"id": "A"}]}, ["A"], ["in_progress"]),
-        ("legacy", "todo_list", {}, ["R", "A"], ["pending", "pending"]),
-        ("legacy", "todo", {"action": "list"}, ["R", "A"], ["pending", "pending"]),
+        ("legacy", "todo_list", {}, ["R", "A"], ["pending", "in_progress"]),
+        ("legacy", "todo", {"action": "list"}, ["R", "A"], ["pending", "in_progress"]),
         ("legacy", "todo", {"action": "modify", "todos": [{"id": "A"}]}, ["A"], ["in_progress"]),
-        ("legacy", "todo", {"action": "modify", "todos": [{"id": "R"}]}, ["R", "A"], ["pending", "pending"]),
+        ("legacy", "todo", {"action": "modify", "todos": [{"id": "R"}]}, ["R", "A"], ["pending", "in_progress"]),
         ("versioned", "todo_modify", {"todos": [{"id": "A"}]}, ["R", "A", "old"],
          ["pending", "in_progress", "completed"]),
     ],
@@ -260,10 +260,10 @@ async def test_emit_todo_updated_no_filter_without_token(
 
 
 @pytest.mark.asyncio
-async def test_emit_todo_updated_overlays_later_completed(
+async def test_emit_todo_updated_preserves_later_completed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """todo.updated must use the same serial overlay as task.update."""
+    """todo.updated keeps real statuses even when an earlier item is open."""
     from jiuwenswarm.agents.harness.common.rails import stream_event_rail
 
     rail = object.__new__(stream_event_rail.JiuSwarmStreamEventRail)
@@ -292,4 +292,4 @@ async def test_emit_todo_updated_overlays_later_completed(
     assert len(pushed) == 1
     by_id = {row["id"]: row["status"] for row in pushed[0]["todos"]}
     assert by_id["search_temp"] == "in_progress"
-    assert by_id["load_skill"] == "pending"
+    assert by_id["load_skill"] == "completed"
