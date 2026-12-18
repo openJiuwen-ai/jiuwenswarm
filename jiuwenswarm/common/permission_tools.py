@@ -90,6 +90,10 @@ def stricter_permission_level(left: str, right: str) -> str:
     """Return the stricter permission level, defaulting unknown input to ask."""
     left_level = str(left or "ask").strip().lower()
     right_level = str(right or "ask").strip().lower()
-    left_rank = PERMISSION_LEVEL_RANK.get(left_level, PERMISSION_LEVEL_RANK["ask"])
-    right_rank = PERMISSION_LEVEL_RANK.get(right_level, PERMISSION_LEVEL_RANK["ask"])
-    return left_level if left_rank >= right_rank else right_level
+    if left_level not in PERMISSION_LEVEL_RANK:
+        left_level = "ask"
+    if right_level not in PERMISSION_LEVEL_RANK:
+        right_level = "ask"
+    if PERMISSION_LEVEL_RANK[left_level] >= PERMISSION_LEVEL_RANK[right_level]:
+        return left_level
+    return right_level
