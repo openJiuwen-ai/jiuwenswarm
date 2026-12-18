@@ -11,8 +11,8 @@
   "usage": {"context": {"tokens": 120, "window": 1000, "percent": 12}, "rateLimits": []},
   "turns": 2,
   "notifications": [
-    {"context": {"tokens": 120, "window": 1000, "percent": 12}, "turns": 2,
-     "changed": ["context", "turns"]}
+    {"context_tokens": 120, "context_window_tokens": 1000, "usage_percent": 12,
+     "turns": 2, "changed": ["context", "turns"]}
   ]
 }
 ```
@@ -27,6 +27,20 @@
 ## 如何选择订阅
 
 - 查看每次请求的 Token 和缓存消耗，继续订阅 `context.usage.updated`，按 `event.event_input.request_id` 识别请求。原有插件无需迁移。
-- 只在窗口占用或已提交轮数变化时刷新，订阅 `session.measure`。通过 `event.event_input["changed"]` 判断变化项，使用 `event.event_input["context"].get("percent")` 获取占用百分比。
+- 只在窗口占用或已提交轮数变化时刷新，订阅 `session.measure`。通过 `event.event_input["changed"]` 判断变化项，使用 `event.event_input["usage_percent"]` 获取占用百分比。
+
+上面展示的是插件主动检查产生的通知。平台自动通知时还会附上本次请求明细。两种入口都用顶层窗口字段，`changed` 中的 `context` 表示窗口发生变化。以下是一次自动通知的完整输入。
+
+```json
+{
+  "session_id": "A", "request_id": "r1", "model": "main",
+  "input_tokens": 320, "output_tokens": 40, "total_tokens": 360,
+  "cache_tokens": 80, "cache_hit_rate": "25.0%",
+  "context_tokens": 120, "context_window_tokens": 1000, "usage_percent": 12.04,
+  "turns": 2, "changed": ["context", "turns"]
+}
+```
+
+插件可用 `event.event_input.get("request_id")` 判断是否有本轮明细。无参 Ops 主动检查时省略请求字段。独立查询 `ops.session.usage()` 仍使用嵌套的 `context` 对象。
 
 例如，首次读数为 120/1000、1 轮。下一个请求只改变请求 ID 和输入 Token 时，逐请求插件会收到两次通知，测量插件只收到首次通知。随后窗口变为 240/1000 且轮数仍为 1 时，测量插件收到 `["context"]`。两个事件独立调度。

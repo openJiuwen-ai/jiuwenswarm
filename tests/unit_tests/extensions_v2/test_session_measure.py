@@ -40,7 +40,12 @@ async def test_measure_reports_only_changed_fields(probe, sessions):
     _save(sessions, "s1", [first, _window()])
     # A query alone must not consume the first measurement.
     await probe.trigger(Event("test.statistics", {}), SessionContext("s1"))
-    assert (await _command(probe))["receipt"] == {"changed": ["context", "turns"]}
+    result = await _command(probe)
+    assert result["receipt"] == {"changed": ["context", "turns"]}
+    assert result["notifications"] == [{
+        "context_tokens": 120, "context_window_tokens": 1000, "usage_percent": 12,
+        "turns": 1, "changed": ["context", "turns"],
+    }]
     assert (await _command(probe))["receipt"] == {"changed": []}
 
     _save(sessions, "s1", [first, _window(tokens=200)])
@@ -52,13 +57,19 @@ async def test_measure_reports_only_changed_fields(probe, sessions):
 async def test_native_measure_notifies_once_for_an_unchanged_snapshot(host, probe, sessions):
     _save(sessions, "s1", [{"role": "user", "request_id": "r1"}, _window()])
     for request_id, tokens in (("r1", 320), ("r2", 640)):
-        update = ContextUsageUpdate("s1", request_id, input_tokens=tokens)
+        update = ContextUsageUpdate(
+            "s1", request_id, input_tokens=tokens, output_tokens=40, total_tokens=tokens + 40,
+            cache_tokens=80, model="main", context_window_tokens=1000, usage_percent=12.04,
+        )
         await notify_context_usage(update, context_usage=_window(request=request_id))
         await asyncio.gather(*host.measurement._tasks)
 
     result = await _command(probe)
     assert result["receipt"] == {"changed": []}
     assert result["notifications"] == [{
-        "context": {"tokens": 120, "window": 1000, "percent": 12},
+        "session_id": "s1", "request_id": "r1", "model": "main",
+        "input_tokens": 320, "output_tokens": 40, "total_tokens": 360,
+        "cache_tokens": 80, "cache_hit_rate": "25.0%",
+        "context_tokens": 120, "context_window_tokens": 1000, "usage_percent": 12.04,
         "turns": 1, "changed": ["context", "turns"],
     }]

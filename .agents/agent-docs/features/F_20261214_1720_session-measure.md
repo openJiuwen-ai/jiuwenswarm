@@ -16,6 +16,7 @@ files:
   - jiuwenswarm/extensions_v2/event_types/context_usage.py
   - examples/extensions_v2/session_measure/
   - tests/unit_tests/extensions_v2/test_session_measure.py
+  - tests/unit_tests/extensions_v2/test_session_usage_ops.py
   - tests/unit_tests/extensions_v2/management/test_local_cli.py
   - tests/unit_tests/extensions_v2/test_session_authorize.py
   - tests/unit_tests/extensions_v2/test_session_start.py
@@ -47,12 +48,12 @@ design_note: 沿用会话用量读取和 EventBus 的现有设计，增加快照
 | 项 | 本次行为 | 对齐 / 本地差异 |
 | --- | --- | --- |
 | 自动入口 | 已有普通 Deep/Team leader 用量发布完成筛选后，接受快照、比较变化并通知 | 复用本平台每轮可得的观测入口；不是持续向模型轮询 |
-| context 和 changed | 通过 context 提供窗口读数，changed 列出与上次相比有变化的项目 | 与 Claude 的变化通知和回执语义一致。平台没有可靠的额度和费用来源，因此不发布这两项 |
+| 窗口与变化项 | 用顶层 `context_tokens`、`context_window_tokens`、`usage_percent` 表示窗口，`changed` 列出变化项 | 窗口变化仍标记为 `context`。平台没有可靠的额度和费用来源，因此不发布这两项 |
 | Ops 输入 | 无参，读取绑定会话平台数据 | 按用户确认适配；Claude 的 EventCalls.measure(input) 接受完整测量输入 |
 | turns | 已提交原生用户轮数；可在 changed 中出现 turns | 本平台增加，不能把模型调用次数填入该字段 |
 | 结果 | changed 列表；通知回显、无变化检查为空列表 | 不返回整个用量对象，不支持 deny/skip |
 | 去重 | 同一租户、会话目录和会话 ID 共用上次读数 | 自动发布与显式检查不会因渠道或用户字段缺失而重复通知 |
-| 缺失窗口 | context={} 或只保留已有字段 | 与 Claude window 必填存在明确差异；未知不填 0 |
+| 缺失窗口 | 三个顶层窗口字段各自保留可用读数，缺失项为 `null` | 读数为 0 表示确实测得零值 |
 | 查询 | usage/turns 查询只读、不进入通知服务 | 避免“为了展示查询一次，又触发新的通知”循环 |
 
 “提交”指服务保存本次比较结果再调用插件。这个步骤只更新内存，不会向 `history.jsonl` 追加消息。上下文窗口取自当前观测或已有历史，轮次取自已提交的主历史，两次读取不构成跨数据源事务。
@@ -74,7 +75,7 @@ Worker 启动
   → notify_context_usage 接收 ContextUsageUpdate，构造绑定会话的 SessionContext
       ├─ 逐请求通知 → _dispatch → bus.trigger(Event("context.usage.updated", update), context)
       │    → 匹配的 USER / BUILTIN → context_usage_core 校验类型，返回 accepted 和 request_id
-      └─ 快照有效时 → SessionMeasurementService.publish → _notify → _measure
+      └─ 快照有效时 → SessionMeasurementService.publish(context, update) → _notify → _measure
            → 比较会话窗口和轮数，只有发生变化时才派发 session.measure
 
 显式入口
@@ -87,7 +88,7 @@ Worker 启动
   → read_measurement 读取默认 usage 视图和已提交 turns
   → 由租户、会话目录、会话 ID 找到比较记录，_changed 比较本次和上次读数
       ├─ 无变化 → 不派发，显式调用得到 {"changed": []}
-      └─ 有变化 → 先保存比较记录，再冻结本次通知输入
+      └─ 有变化 → 先保存比较记录，_notification_input 整理窗口和轮次，自动通知额外附带本轮请求明细
           → bus.trigger(Event("session.measure", input), 当前 SessionContext)
           → 匹配的 USER Handler 观察变化，调用 next_handler(event)
           → 其余 USER → 已订阅的 BUILTIN → session_measure_core
@@ -102,7 +103,8 @@ Worker 启动
 | 插件需求 | 订阅事件 | Handler 读取示例 |
 | --- | --- | --- |
 | 记录每次请求的输入、输出、缓存命中和模型 | `context.usage.updated` | `event.event_input.request_id`、`event.event_input.input_tokens`、`event.event_input.cache_tokens`。原有 `ContextUsageUpdate` 保持属性访问 |
-| 刷新上下文进度条或显示已提交轮数 | `session.measure` | `event.event_input["changed"]`、`event.event_input["context"].get("percent")`、`event.event_input.get("turns")` |
+| 在会话用量变化时查看本次请求消耗 | `session.measure` | 自动通知可用 `event.event_input.get('request_id')` 关联外层请求，用 `event.event_input.get('input_tokens')` 读取输入消耗。只统计变化时收到的请求会漏掉读数相同的请求 |
+| 刷新上下文进度条或显示已提交轮数 | `session.measure` | `event.event_input["changed"]`、`event.event_input["usage_percent"]`、`event.event_input.get("turns")` |
 
 两条事件在同一入口独立调度，不依赖另一条事件的 Handler 或返回值。逐请求以原有 Adapter 实际上报为准。一次请求可能包含多次模型调用，Team 继续汇总已配对的主 Agent 用量。缓存命中率允许为空。查询、执行 `ops.session.measure()` 都不会补发逐请求通知。
 
@@ -118,28 +120,64 @@ Worker 启动
 
 ### 3.3 session.measure 输入字段
 
-实际类型位于 `jiuwenswarm.extensions_v2.event_types.session_measure`；类型声明用 TypedDict，运行时由平台构造只读 Mapping，嵌套数组冻结为 tuple。插件读字段用 `[...]`，不需要自己实例化输入。
+平台按 `SessionMeasureInput` 提供只读字段。插件通过 `event.event_input["context_tokens"]` 直接读数。Python 的 `changed` 是元组，以下 JSON 示例中显示为数组。
 
 ```json
 {
-  "context": {"tokens": 120, "window": 1000, "percent": 12},
+  "session_id": "s1",
+  "request_id": "r1",
+  "input_tokens": 320,
+  "output_tokens": 40,
+  "total_tokens": 360,
+  "cache_tokens": 80,
+  "cache_hit_rate": "25.0%",
+  "context_tokens": 120,
+  "context_window_tokens": 1000,
+  "usage_percent": 12.04,
+  "model": "main",
   "turns": 2,
   "changed": ["context", "turns"]
 }
 ```
 
-示例中窗口占用 120/1000，保留的主历史有两个原生用户轮次。窗口占用与本次请求累计消耗可以不同。
+这是一次自动通知。这次请求累计输入 320 个 Token，其中 80 个命中缓存，命中率为 25.0%。最后一次观测的上下文占用为 120/1000。一次请求可能包含多次模型调用，窗口占用和累计输入可以不同。turns=2 表示主历史里已有两轮用户输入。
+
+原生通知保留旧事件的十个同名字段。其中窗口容量和占用百分数由两个入口共用，见下方共用字段表。下列八个字段仅在 Deep 或 Team 主 Agent 自动通知时提供。显式检查省略这八项，插件可用 `if "request_id" in data` 判断是否有本次请求明细。
+
+| 输入字段 | 类型 | 代表什么、如何使用 | 取值来源与示例 |
+| --- | --- | --- | --- |
+| session_id | str | 标识当前会话，可用于区分多个插件面板 | 宿主绑定值，如 s1，与 ops.session_context.session_id 相同 |
+| request_id | str | 定位产生这次通知的外层请求，用于关联一次对话输入 | 如 r1，Team 使用整轮 ID，不能填最后一次模型调用 ID |
+| input_tokens | number 或 null | 本次请求累计输入，含命中缓存的部分 | 如 320，不能把 cache_tokens 再加一次 |
+| output_tokens | number 或 null | 本次请求累计输出 | 如 40，表示模型生成的 Token 数 |
+| total_tokens | number 或 null | 汇总中报告的 Token 总量 | 如 360，按提供方读数展示，缺失时不由插件推算 |
+| cache_tokens | number 或 null | 输入中命中缓存的 Token 数 | 如 80。输入为正且汇总报告零命中时为 0，缺少读数时为 null |
+| cache_hit_rate | str 或 null | 用于显示输入缓存命中率 | 80 ÷ 320 得到 "25.0%"，输入为零或缺少读数时为 null |
+| model | str 或 null | 产生本次观测的模型显示名 | Deep 取用量汇总，Team 取最后一次配对的主 Agent 模型，没有模型配置或凭据对象 |
+
+下面的字段由两个入口共用。通知中的窗口指标都在顶层，独立查询 `ops.session.usage()` 仍返回 `context.tokens`、`context.window` 和 `context.percent`。平台在整理通知之前比较用量快照，两个入口的显示精度差异不会触发额外通知。
 
 | 输入字段 | 类型 / 默认 / 必有 | 代表什么意思与作用 | 填写什么、谁填写、例子 | 用户能否改 |
 | --- | --- | --- | --- | --- |
-| context | 对象；必有；无可靠数据为 {} | 当前主模型输入侧窗口占用；用于百分比/容量展示 | 平台从已接受主窗口观测投影；如上例 | 只读 |
-| context.tokens | number>=0；可省略 | 当前窗口已用输入 token，缓存命中的输入仍属于占用；不是工具/所有 Agent 累计量 | 平台仅在 authoritative_total=true 时填真实 input_tokens，如 120；估算不冒充权威量 | 只读 |
-| context.window | number>0；可省略 | 当前窗口总容量，作为比例分母 | 平台从 limit_tokens 读取，如 1000；未知不填 0 | 只读 |
-| context.percent | int 0～100；可省略 | 整数百分比，便于阈值显示；tokens/window×100 四舍五入并封顶 | 上例 12；仅 tokens 和 window 都可靠时提供 | 只读 |
+| context_tokens | 必有，非负 number 或 null | 当前窗口已占用的输入 Token 数，包含命中缓存的输入。与本次请求累计的 input_tokens 分开统计 | 如 120。平台读取权威窗口观测，实际为零时返回 0，只有估算或缺少观测时返回 null | 只读 |
+| context_window_tokens | 必有，number 或 null | 当前上下文窗口总容量，单位为 Token | 例如 1000。优先使用原生入口的容量，缺失时从用量快照读取，未知时为 null | 只读 |
+| usage_percent | 必有，number 或 null | 上下文占用百分数，12.04 表示 12.04%，直接加 % 显示 | 优先保留原生读数的精度和零值。缺失时使用同一容量下的快照整数百分数，例如 12。没有匹配的读数时为 null | 只读 |
 | turns | 可选整数>=0 | 当前保留主历史去重后的原生用户输入轮数；供“已聊几轮”展示 | 平台复用 read_session_turns；两条不同 request_id 的 user 输入为2；未知会话省略，空历史为0 | 只读 |
-| changed | 非空字符串数组；必有 | 本次哪些统计单元变化；提示插件只刷新需要的部分 | 可为 `["context"]`、`["turns"]` 或 `["context", "turns"]`，首次列出已有读数 | 只读 |
+| changed | 非空字符串数组；必有 | 本次哪些统计单元变化；提示插件只刷新需要的部分 | 只取 context 和 turns，有序且不重复。例如 ["turns"] 只表示轮数变化 | 只读 |
 
-插件从 `ops.session_context.session_id` 读取绑定会话 ID。显式检查没有目标 ID 参数。`event.event_input["context"]` 是用量对象；`ops.session_context` 是 Core 给当前 Handler 的身份/运行资料，两者用途不同。
+插件从 `ops.session_context.session_id` 读取绑定会话 ID。显式检查没有目标 ID 参数。`changed` 中的 `"context"` 表示窗口指标发生变化，插件用 `event.event_input["context_tokens"]` 读取当前占用量。
+
+插件显式调用 `await ops.session.measure()` 时，宿主只检查当前会话。若首次测得同一组窗口读数和轮次，事件输入如下。若之前已经自动通知过且读数未变，Ops 返回 `{"changed":[]}`，没有新事件。
+
+```json
+{
+  "context_tokens": 120,
+  "context_window_tokens": 1000,
+  "usage_percent": 12,
+  "turns": 2,
+  "changed": ["context", "turns"]
+}
+```
 
 ### 3.4 输出字段与消费方式
 
@@ -178,15 +216,13 @@ turns = await ops.session.turns()      # 只读查询已提交原生用户轮数
 平台读取入口（完整实现见 `session_measure/service.py`）：
 
 ```python
-from types import MappingProxyType
-
 from jiuwenswarm.server.runtime.session.query_views import read_session_query
 
 
 async def read_measurement(context):
     usage = await read_session_query("session.usage", {}, context)
     turns = await read_session_query("session.turns", {}, context)
-    view = {"context": MappingProxyType(usage["context"])}
+    view = {"context": usage["context"]}
     if turns is not None:
         view["turns"] = turns
     return view
@@ -201,6 +237,7 @@ async def read_measurement(context):
 | 主窗口容量/占用 | 已有 build_usage_snapshot 过滤普通主窗口/Team leader；query_views 的 usage 投影 | 接受后比较、冻结与派发通知；不新写 token 计算算法 |
 | 没有绑定用量快照 | 已有 read_session_usage 读取已提交主历史 context.usage/chat.usage_summary | 复用读取兜底，不按 session_id 创建 Agent |
 | 原生用户轮数 | 已有 read_session_turns；历史写边界后按 request_id/原记录键去重 | 只增加 turns 通知字段及差值检测 |
+| 本次请求明细 | `ContextUsageUpdate` 提供外层请求 ID、模型和原生窗口，`build_usage_snapshot` 的 `turn` 提供请求计数 | 在确定有变化后才整理本次请求明细，不写入比较记录。缓存命中率由有效的缓存和输入计数计算 |
 | 目标会话 | 平台事件提供 SessionContext，Core EventBus 创建当前 Handler 的 Ops | 不新增 session.context Event，不由插件采集宿主身份 |
 
 原生通知只在现有 Deep/Team leader 有可接受用量快照时自动进入，其他尚未提供快照的执行方式不凭空补测。没有插件仍可完成默认通知 CORE；有插件才会执行它订阅的 USER。
@@ -232,7 +269,8 @@ python -m pytest -o addopts= --asyncio-mode=auto tests/unit_tests/extensions_v2/
 | 场景 | 核对结果 |
 | --- | --- |
 | 插件主动调用 `ops.session.measure()` | 无读数时返回空列表。查询不会消耗首次通知。首次测量报告 context 和 turns，重复测量返回空列表，之后只报告有变化的字段。 |
-| 原生快照提交后订阅 `session.measure` | 两次请求的输入消耗不同，窗口占用和轮次相同，插件只收到一次通知。随后通过命令检查同一会话，返回空变化列表。 |
+| 原生快照提交后订阅 `session.measure` | 两次请求的输入消耗不同，窗口占用和轮次相同。插件只收到第一次请求的 13 个顶层字段，随后通过命令检查同一会话，返回空变化列表。 |
+| 两条异步通知 | 用量查询测试按事件名读取 `context.usage.updated` 的回执，避免把后完成的 `session.measure` 回执当成查询结果。 |
 | CLI 关闭 | 原测试替身遗漏 measurement 导致 AttributeError。补齐替身后，验证正在执行的请求先完成，测量服务只关闭一次。 |
 
 2026-12-17 的历史验证在 Windows、Python 3.11.15 上，使用 develop `b36f774ba1` 固定的依赖，运行完整的 `extensions_v2` 单测目录和下列 3 个 AgentServer 测试文件。共 2,298 项通过、1 项跳过。跳过项需要当前平台不提供的命名管道测试能力。该次记录包含当时的 3 个测量用例及 CLI 关闭回归。现有测量测试精简为主动检查和自动通知两个用例。
@@ -246,6 +284,6 @@ python -m pytest -o addopts= --asyncio-mode=auto --strict-markers tests/unit_tes
 
 ### 2026-12-18 恢复逐请求通知
 
-逐请求用量与窗口占用各自有独立的消费者。恢复原有事件和订阅入口后，Token Weather 仍可按请求 ID 维护明细。变化事件只传窗口、可用的轮数及变化项。显式检查和自动测量使用同一比较记录。
+逐请求用量与窗口占用各自有独立的消费者。恢复原有事件和订阅入口后，Token Weather 仍可按请求 ID 维护明细。变化事件在窗口或轮次变化时通知，自动通知同时携带触发这次变化的请求明细。显式检查和自动测量使用同一比较记录。
 
 使用本机隔离数据目录同时安装旧接口监听包和会话测量示例包。按第 3.2 节的五次输入，逐请求通知累计 5 次，变化通知累计 3 次。Deep 和 Team 适配器使用受控模型输出，核对了原事件的请求 ID、输入、输出、缓存及新事件中的窗口和轮次。未连接外部模型或浏览器。

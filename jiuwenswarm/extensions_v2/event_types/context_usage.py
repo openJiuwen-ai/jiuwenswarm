@@ -151,7 +151,7 @@ def notify_context_usage(
     )
     measurement = get_measurement_service()
     if measurement is not None and metadata.get(SESSION_USAGE_INFO_KEY) is not None:
-        measurement.publish(context)
+        measurement.publish(context, update)
     task = loop.create_task(_dispatch(bus, update, context))
     _PENDING.add(task)
     task.add_done_callback(_PENDING.discard)

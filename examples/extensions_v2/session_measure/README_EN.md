@@ -4,7 +4,7 @@ The package subscribes to `session.measure`, logs changes, and provides `/sessio
 
 Place this directory's four files at the root of a ZIP and install it using the existing AgentServer extension installer. Run `/session_measure` in an existing conversation. The command returns `session_id`, the measurement `receipt`, read-only `usage`, retained native-user `turns`, and recorded `notifications` for that host-bound identity.
 
-For example, a first available reading can report `{"changed":["context","turns"]}` with context `{ "tokens":120, "window":1000, "percent":12 }` and turns=2. These numbers are illustrative; actual data comes from the session. If an automatic notification already arrived or readings did not change, the receipt is `{"changed":[]}` and no new event is emitted. Missing observations also produce no notification, not fabricated zero usage. The command reports the independent usage query under `usage` and the event payloads under `notifications`.
+For example, a first explicit check can produce `{"context_tokens":120,"context_window_tokens":1000,"usage_percent":12,"turns":2,"changed":["context","turns"]}`. If readings have not changed since the last observation, the receipt is `{"changed":[]}` and no new event is emitted. Missing observations also produce no notification. The command reports the separate usage query under `usage` and the event payloads under `notifications`.
 
 Native accepted usage snapshots publish automatically. A plugin may explicitly call no-argument `await ops.session.measure()` inside a live host-bound Handler. `usage()` and `turns()` only query data and never cause measurement notifications. Forward the notification with `await next_handler(event)`. To inspect details, query usage directly.
 
@@ -14,6 +14,20 @@ The example keeps the latest 64 notifications and clears them on reload. The nat
 ## Choosing a subscription
 
 - Keep `context.usage.updated` for per-request token and cache totals. Existing handlers can continue reading `event.event_input.request_id`.
-- Use `session.measure` for changes to the context window and committed turn count. Check `event.event_input["changed"]` and read the percentage with `event.event_input["context"].get("percent")`.
+- Use `session.measure` for changes to the context window and committed turn count. Check `event.event_input["changed"]` and read the percentage with `event.event_input["usage_percent"]`.
+
+Automatic notifications also include the current request. An example payload follows.
+
+```json
+{
+  "session_id": "A", "request_id": "r1", "model": "main",
+  "input_tokens": 320, "output_tokens": 40, "total_tokens": 360,
+  "cache_tokens": 80, "cache_hit_rate": "25.0%",
+  "context_tokens": 120, "context_window_tokens": 1000, "usage_percent": 12.04,
+  "turns": 2, "changed": ["context", "turns"]
+}
+```
+
+Use `event.event_input.get("request_id")` to identify native request details. Explicit checks omit those fields. Both notification paths use top-level window fields. The independent `ops.session.usage()` query still returns its nested `context` object.
 
 For two accepted requests with the same window and turn count, the first reading triggers a measurement. The second request still reaches the per-request listener even if only the request ID and input tokens change. If the window fill then increases from 120 to 240 tokens with the same turn count, the next measurement reports `["context"]`. The two events run independently.
