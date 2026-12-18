@@ -183,9 +183,26 @@ async def prepare_project_memory(config, project: str, *, sdk_media_globals=None
     )
 
 
+def _team_membership_config(ctx) -> dict | None:
+    """Use the same HTTP scope for the roster and the document client."""
+    from jiuwenswarm.common.memory_config import external_memory_enabled
+    from jiuwenswarm.common.team_memory_binding import uses_enterprise_work_team
+
+    if not uses_enterprise_work_team(ctx.mode):
+        return ctx.config or {}
+    from jiuwenswarm.enterprise.tenant.memory import tenant_memory_options
+
+    options = tenant_memory_options() if external_memory_enabled() else None
+    if not options:
+        return None
+    return {"memory": {"builtin": {"provider": "jiuwen", "jiuwen": options}}}
+
+
 async def prepare_team_memory(ctx, *, seed: dict | None = None) -> bool:
     """Prepare the roster and sync the readiness result to the member build seed."""
-    from jiuwenswarm.common.team_memory_binding import expert_memory_subject, uses_jiuwen_team_memory
+    from jiuwenswarm.common.team_memory_binding import (
+        expert_memory_subject, uses_enterprise_work_team, uses_jiuwen_team_memory,
+    )
 
     if ctx is None or not getattr(ctx, "memory_team", None):
         return False
@@ -193,9 +210,10 @@ async def prepare_team_memory(ctx, *, seed: dict | None = None) -> bool:
     if not uses_jiuwen_team_memory(config, ctx.mode):
         return False
     roster = tuple(expert_memory_subject(ctx.memory_group, name) for name in ctx.memory_experts)
-    ready = await _prepare_members(
-        config, {"project": ctx.memory_project, "team": ctx.memory_team},
-        ("main_agent", *roster),
+    membership = _team_membership_config(ctx)
+    ready = membership is not None and await _prepare_members(
+        membership, {"project": ctx.memory_project, "team": ctx.memory_team},
+        ("main_agent", *roster), managed_only=not uses_enterprise_work_team(ctx.mode),
     )
     ctx.extras["team.memory_members_ready"] = ready
     if seed is not None:
@@ -304,20 +322,24 @@ async def revoke_expert_template_memory(template: str) -> None:
 
 async def change_expert_membership(ctx, member_name: str, template_ref: dict, added: bool) -> None:
     """Mirror a deliberate roster change through the trusted management lease."""
-    from jiuwenswarm.common.team_memory_binding import resolve_expert_memory_subject
+    from jiuwenswarm.common.team_memory_binding import resolve_expert_memory_subject, uses_enterprise_work_team
 
     agent = resolve_expert_memory_subject(ctx.memory_group, ctx.memory_experts, member_name, template_ref)
     if agent is None:
         return
 
     try:
-        if not added:
+        tenant_http = uses_enterprise_work_team(ctx.mode)
+        if not added and not tenant_http:
             await _revoke_membership(
                 "member", agent, config=ctx.config, team=ctx.memory_team, project=ctx.memory_project,
             )
             return
 
-        async with _membership_client(ctx.config, create=True) as session:
+        config = _team_membership_config(ctx)
+        if config is None:
+            return
+        async with _membership_client(config, create=True, managed_only=not tenant_http) as session:
             if session is None:
                 return
             from jiuwen_memory.api import Member, Scope, dimensions_of
@@ -328,7 +350,10 @@ async def change_expert_membership(ctx, member_name: str, template_ref: dict, ad
             if ctx.memory_project:
                 coordinates["project"] = ctx.memory_project
             for dimension in dimensions_of(scope, coordinates):
-                await client.attach_collective(dimension, [Member(scope)], admin)
+                if added:
+                    await client.attach_collective(dimension, [Member(scope)], admin)
+                else:
+                    await client.detach_collective(dimension, [scope], admin)
     except Exception as exc:
         # Local mode has no journal replay, so name the subject for manual follow-up.
         logger.warning(

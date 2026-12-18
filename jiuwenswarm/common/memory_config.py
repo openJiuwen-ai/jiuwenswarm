@@ -29,10 +29,16 @@ def _valid_memory_url(url: str) -> bool:
     return endpoint.username is None and not endpoint.query and not endpoint.fragment
 
 
-def external_memory_connection(key: str) -> tuple[str, str] | None:
-    """Validate the deployment endpoint and the caller's own Bearer credential."""
+def external_memory_url() -> str | None:
+    """Read the deployment endpoint without accepting credentials in the URL."""
     url = os.getenv("JIUWEN_MEMORY_BASE_URL", "").strip().rstrip("/")
-    if not _valid_memory_url(url) or not key or " " in key:
+    return url if _valid_memory_url(url) else None
+
+
+def external_memory_connection(key: str) -> tuple[str, str] | None:
+    """Personal external connections require a Bearer credential."""
+    url = external_memory_url()
+    if not url or not key or " " in key:
         return None
     if not key.isascii() or not key.isprintable():
         return None

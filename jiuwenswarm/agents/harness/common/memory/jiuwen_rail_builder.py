@@ -217,7 +217,19 @@ def resolve_jiuwen_http_api_key(settings: Mapping[str, Any]) -> str:
         return value
 
 
-def _http_memory_options(settings: Mapping[str, Any]) -> dict[str, str]:
+def _http_memory_options(settings: Mapping[str, Any]) -> dict[str, Any]:
+    from jiuwenswarm.enterprise import is_enterprise
+
+    if is_enterprise() and memory_config.external_memory_enabled():
+        from jiuwenswarm.enterprise.tenant.memory import tenant_memory_options
+
+        identity = tenant_memory_options()
+        if not identity:
+            raise ValueError("Missing enterprise memory scope")
+        return {
+            "base_url": identity["base_url"], "ee_http": True,
+            "identity_org": identity["identity_org"], "identity_user": identity["identity_user"],
+        }
     return {
         "base_url": str(settings.get("base_url") or os.environ.get("JIUWEN_MEMORY_BASE_URL", "")).strip()
         or _DEFAULT_BASE_URL,
