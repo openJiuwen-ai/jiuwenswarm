@@ -505,6 +505,20 @@ def markdown(result: dict, lang: str) -> str:
             if event.get("stack"):
                 details.append(" → ".join(event["stack"][:3]))
             lines.append(f"- {clock(event['timestamp'])}  {event['type']}  {' · '.join(details)}  {event['ref']}")
+    if "test_evidence" in result:
+        evidence = result["test_evidence"]
+        labels = {"session": tr("session only", "仅会话匹配"), "request": tr("request", "请求匹配"),
+                  "unlinked": tr("no match", "未关联"), "ambiguous": tr("ambiguous request", "请求归属不明确")}
+        lines.append("## " + tr("Test failures and runtime evidence", "失败用例与运行证据"))
+        lines.append(tr("Failures / cases", "失败数 / 用例数") + f"  {evidence['failed']} / {evidence['cases']}")
+        for case in evidence["failures"]:
+            lines.append(f"- {evidence['source']} #{case['case']} · {labels[case['match']]}  " +
+                         " → ".join(case["refs"]))
+            if case.get("errors"):
+                lines.append("  - " + tr("Error signals", "异常信号") + "  " + " · ".join(case["errors"]))
+            if case.get("final_seen"):
+                lines.append("  - " + tr("Final response recorded. Verify the assertion and UI projection.",
+                                         "已记录最终响应，请核对断言与界面展示。"))
     if "related" in result:
         related = result["related"]
         lines.append("## " + tr("Related local records", "本地相关记录"))

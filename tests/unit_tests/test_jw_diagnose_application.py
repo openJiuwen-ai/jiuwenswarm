@@ -198,3 +198,41 @@ def test_related_replays_stall_evidence_without_session_text(data: Path):
     assert any("worker_stack" in item["signals"] for item in matches)
     assert len({item["path"] for item in matches}) == len(matches)
     assert "本地相关记录" in invoke(data, *args, "--lang", "zh", text=True)
+
+
+def test_case_failures_join_by_explicit_request_and_hide_assertions(data: Path):
+    put_session(data, "one", [
+        {"event_type": "chat.error", "request_id": "r", "timestamp": 10},
+        {"event_type": "chat.final", "request_id": "ok", "timestamp": 12},
+    ])
+    path = data / "cases.xml"
+    path.write_text(f"""<testsuites><testsuite><testcase name="{PRIVATE}"><properties>
+      <property name="session_id" value="one"/><property name="request_id" value="r"/></properties>
+      <failure message="{PRIVATE}">{PRIVATE}</failure></testcase>
+      <testcase name="ok"><properties><property name="request_id" value="ok"/></properties><error/></testcase>
+      <testcase><failure/></testcase><testcase><skipped/></testcase></testsuite></testsuites>""")
+    args = ["session", "--session-id", "one", "--test-report", str(path), "--limit", "1"]
+    evidence = invoke(data, *args)["test_evidence"]
+    assert evidence["failed"] == 3 and evidence["cases"] == 4
+    assert evidence["failures"][0]["errors"] == ["history.jsonl#1"]
+    assert evidence["failures"][1]["final_seen"]
+    assert evidence["failures"][2]["match"] == "unlinked"
+    assert "失败用例与运行证据" in invoke(data, *args, "--lang", "zh", text=True)
+    path.write_text('<!DOCTYPE testsuite><testsuite/>')
+    assert invoke(data, *args, expected=2)["error"] == "ValueError"
+
+
+def test_web_test_session_match_is_not_request_attribution(data: Path):
+    put_session(data, "one", [{"event_type": "chat.error", "request_id": "r", "timestamp": 10}])
+    path = data / "report.json"
+    path.write_text(json.dumps({
+        "context": {"session_id": "one", "workspace_home": PRIVATE, "backend_log": PRIVATE},
+        "cases": [{"status": "PASS"}, {"status": "FAIL", "details": PRIVATE, "screenshots": [PRIVATE]},
+                  {"status": "FAIL", "request_id": "r", "session_id": "foreign"}],
+    }))
+    args = ["session", "--session-id", "one", "--test-report", str(path)]
+    result = invoke(data, *args)["test_evidence"]
+    first, second = result["failures"]
+    assert first["case"] == 2 and first["match"] == "session" and "errors" not in first
+    assert second["match"] == "unlinked"
+    assert "session only" in invoke(data, *args, "--lang", "en", text=True)

@@ -40,3 +40,7 @@ The helper verifies the exact session digest, schema, session ID and producer ch
 ## Local precedents
 
 Add `--related` to `session`, `analyze` or `report` for local bugfix and spec candidates. The lookup uses supported observation codes and compound terms in the repository's current indexes. It returns existing paths, matching codes and original evidence references without copying document bodies. Read the relevant records and verify the same preconditions and running code. A match cannot establish recurrence. Replay uses the current checkout for this optional lookup.
+
+## Correlating a failing test
+
+Pass `--test-report PATH` to `session`, `analyze` or `report`. Accepted inputs are UTF-8 pytest JUnit XML with per-test `session_id` and/or `request_id` properties, and Web E2E JSON with `context` and `cases`. The helper reads a single file up to 4 MiB and 5,000 cases. Use the one-based case number to inspect an assertion locally. Results show the first 50 failures. Only explicit IDs link a case to the selected events. A session match alone cannot identify the failing turn. A backend final response does not establish browser delivery. No assertions, test names, screenshots, file locations or message bodies are copied from the report.
