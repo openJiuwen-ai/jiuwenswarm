@@ -64,11 +64,12 @@ def _document_scope(session: SessionScope) -> DocumentScope:
     )
 
     from .jiuwen_rail_builder import get_collective_memory_owner, get_jiuwen_memory_scope
-    from .local_documents import local_document_binding
 
     config, options = bundled_memory_http_config()
     project = resolve_coding_memory_project_name(session.project_dir)
     if bundled_memory_uses_local(config):
+        from .local_documents import local_document_binding
+
         root, agent = local_document_binding(config)
         # Match SwarmBuildContext's stable team key, not the installation's space.
         owner = get_collective_memory_owner(config)
@@ -85,8 +86,7 @@ def _document_scope(session: SessionScope) -> DocumentScope:
     ]
     for kind, key in (("agent", agent), ("project", project), ("team", team)):
         if key:
-            parent_project = project if kind == "team" else ""
-            path = collective_document_path(kind, key, project=parent_project)
+            path = collective_document_path(kind, key)
             documents.append((root / path, "document_" + kind))
     return DocumentScope(session.session_id, session.mode, session.project_dir, session.agent_group,
                          project, team, root, tuple(documents))

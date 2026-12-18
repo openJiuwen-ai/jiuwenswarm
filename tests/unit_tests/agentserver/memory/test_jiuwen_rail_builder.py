@@ -168,7 +168,10 @@ async def test_local_task_tool_normalizes_legacy_error(monkeypatch):
     try:
         args = {"request": {"operation": "find"}}
         result = await provider.handle_tool_call("agent_memory_continuity_task", args)
-        upstream.assert_awaited_once_with("agent_memory_continuity_task", args, host_session_id="chat-id")
+        upstream.assert_awaited_once_with(
+            "agent_memory_continuity_task", args, host_session_id="chat-id",
+            host_turn_id=provider._memory_turn(ctx)[1],
+        )
         assert json.loads(result) == {"success": False, "error": "provider not initialized"}
     finally:
         provider.leave_memory_turn(ctx)
