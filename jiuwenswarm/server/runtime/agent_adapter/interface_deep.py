@@ -3177,6 +3177,7 @@ class JiuWenSwarmDeepAdapter:
         self._session_messaging_toolkit: SessionMessagingToolkit | None = None
         self._session_messaging_route_rail: SessionMessagingRouteRail | None = None
         self._runtime_state_write_task: asyncio.Task[None] | None = None
+        self._runtime_state_pending: dict[str, Any] | None = None
         self._channel_id: str | None = None
         self._is_cron_execution: bool = False
         # (name, load_record, manifest.version)
@@ -11157,8 +11158,7 @@ class JiuWenSwarmDeepAdapter:
                 "induce_llm_policy": _ttse_induce_llm_policy(),
             }
             try:
-                import inspect
-
+                # 模块顶部已 import inspect，此处不再局部导入（G.VAR.03 遮蔽）。
                 params = inspect.signature(TTSEConfig).parameters
                 allowed_kinds = (
                     inspect.Parameter.POSITIONAL_OR_KEYWORD,
