@@ -100,11 +100,11 @@ async def test_broadcast_reattributes_closeup_of_round_with_work(monkeypatch):
     manager = TeamManager()
     manager.begin_round(SESSION, "rid-current")
     manager._active_rounds[SESSION].terminal_armed = True
-    state = manager._active_rounds[SESSION].completion_state
+    state = manager._active_rounds[SESSION].completion
     # Interim final was seen, then a task was dispatched: the latch reset.
-    state["leader_final_seen"] = False
-    state["tasks_ever_created"] = True
-    state["open_team_tasks"] = {}
+    state.leader_final_seen = False
+    state.tasks_ever_created = True
+    state.open_team_tasks.clear()
     push_mock = await _drop_push(monkeypatch, manager)
 
     delivered = await manager.broadcast_event(SESSION, _terminal_event("rid-previous"))
@@ -149,9 +149,9 @@ async def test_broadcast_drops_terminal_of_previous_round_while_tasks_open(monke
     manager = TeamManager()
     manager.begin_round(SESSION, "rid-new")
     manager._active_rounds[SESSION].terminal_armed = True
-    state = manager._active_rounds[SESSION].completion_state
-    state["tasks_ever_created"] = True
-    state["open_team_tasks"] = {"task-1": True}
+    state = manager._active_rounds[SESSION].completion
+    state.tasks_ever_created = True
+    state.open_team_tasks.add("task-1")
     push_mock = await _drop_push(monkeypatch, manager)
 
     dropped = await manager.broadcast_event(SESSION, _terminal_event("rid-old"))
@@ -192,7 +192,7 @@ async def test_broadcast_reattributes_closeup_of_round_with_final(monkeypatch):
     manager = TeamManager()
     manager.begin_round(SESSION, "rid-current")
     manager._active_rounds[SESSION].terminal_armed = True
-    manager._active_rounds[SESSION].completion_state["leader_final_seen"] = True
+    manager._active_rounds[SESSION].completion.leader_final_seen = True
     push_mock = await _drop_push(monkeypatch, manager)
 
     delivered = await manager.broadcast_event(SESSION, _terminal_event("rid-previous"))
@@ -332,13 +332,13 @@ async def test_broadcast_drops_stale_closeup_after_leader_resumes_past_hitl(monk
         SESSION,
         {"event_type": "chat.ask_user_question", "request_id": "intr-1", "role": "leader"},
     )
-    assert manager._active_rounds[SESSION].awaiting_user_input is True
+    assert manager._active_rounds[SESSION].completion.awaiting_user_input is True
 
     await manager.broadcast_event(
         SESSION,
         {"event_type": "chat.delta", "content": "continuing work", "role": "leader"},
     )
-    assert manager._active_rounds[SESSION].awaiting_user_input is False
+    assert manager._active_rounds[SESSION].completion.awaiting_user_input is False
 
     dropped = await manager.broadcast_event(SESSION, _terminal_event("rid-old"))
     assert dropped is False
@@ -381,7 +381,7 @@ async def test_broadcast_drops_mismatched_closeup_when_teammate_interrupt_has_op
         SESSION,
         {"event_type": "chat.delta", "content": "waiting", "role": "teammate"},
     )
-    assert manager._active_rounds[SESSION].awaiting_user_input is True
+    assert manager._active_rounds[SESSION].completion.awaiting_user_input is True
 
     dropped = await manager.broadcast_event(SESSION, _terminal_event("rid-previous"))
     assert dropped is False
@@ -408,7 +408,7 @@ async def test_broadcast_reattributes_closeup_of_permission_interrupt_without_op
             "role": "leader",
         },
     )
-    assert manager._active_rounds[SESSION].awaiting_user_input is True
+    assert manager._active_rounds[SESSION].completion.awaiting_user_input is True
 
     delivered = await manager.broadcast_event(SESSION, _terminal_event("rid-previous"))
     assert delivered is False  # no waiter registered: pushed, not enqueued
@@ -428,7 +428,7 @@ async def test_broadcast_keeps_deferred_round_dropping_closeup_after_ask_user(mo
         SESSION,
         {"event_type": "chat.ask_user_question", "request_id": "intr-1", "role": "leader"},
     )
-    assert manager._active_rounds[SESSION].awaiting_user_input is False
+    assert manager._active_rounds[SESSION].completion.awaiting_user_input is False
 
     dropped = await manager.broadcast_event(SESSION, _terminal_event("rid-previous"))
     assert dropped is False
@@ -448,20 +448,20 @@ async def test_broadcast_ignores_retired_permission_and_resets_on_expired_questi
         SESSION,
         {"event_type": "team.permission.retired", "session_id": SESSION},
     )
-    assert manager._active_rounds[SESSION].awaiting_user_input is False
+    assert manager._active_rounds[SESSION].completion.awaiting_user_input is False
 
     # A real question arms the latch, and expiration clears it again.
     await manager.broadcast_event(
         SESSION,
         {"event_type": "chat.ask_user_question", "request_id": "intr-exp", "role": "leader"},
     )
-    assert manager._active_rounds[SESSION].awaiting_user_input is True
+    assert manager._active_rounds[SESSION].completion.awaiting_user_input is True
 
     await manager.broadcast_event(
         SESSION,
         {"event_type": "chat.ask_user_question_expired", "request_id": "intr-exp"},
     )
-    assert manager._active_rounds[SESSION].awaiting_user_input is False
+    assert manager._active_rounds[SESSION].completion.awaiting_user_input is False
 
     dropped = await manager.broadcast_event(SESSION, _terminal_event("rid-old"))
     assert dropped is False
@@ -511,7 +511,7 @@ async def test_broadcast_reattributes_closeup_of_member_reply_round(monkeypatch)
     await manager.broadcast_event(
         SESSION, _p2p_event("solution-architect", "user", "m-2"),
     )
-    assert manager._active_rounds[SESSION].completion_state["member_reply_seen"] is True
+    assert manager._active_rounds[SESSION].completion.member_reply_seen is True
 
     delivered = await manager.broadcast_event(SESSION, _terminal_event("rid-previous"))
     assert delivered is False  # no waiter registered: pushed, not enqueued
@@ -530,7 +530,7 @@ async def test_broadcast_drops_closeup_while_member_reply_pending(monkeypatch):
     push_mock = await _drop_push(monkeypatch, manager)
 
     await manager.broadcast_event(SESSION, _p2p_event("user", "solution-architect", "m-1"))
-    assert manager._active_rounds[SESSION].completion_state.get("member_reply_seen") is None
+    assert manager._active_rounds[SESSION].completion.member_reply_seen is False
 
     dropped = await manager.broadcast_event(SESSION, _terminal_event("rid-old"))
     assert dropped is False
@@ -544,16 +544,16 @@ async def test_broadcast_drops_closeup_of_member_reply_round_with_open_tasks(mon
     manager = TeamManager()
     manager.begin_round(SESSION, "rid-member")
     manager._active_rounds[SESSION].terminal_armed = True
-    state = manager._active_rounds[SESSION].completion_state
-    state["tasks_ever_created"] = True
-    state["open_team_tasks"] = {"task-1": True}
+    state = manager._active_rounds[SESSION].completion
+    state.tasks_ever_created = True
+    state.open_team_tasks.add("task-1")
     push_mock = await _drop_push(monkeypatch, manager)
 
     await manager.broadcast_event(SESSION, _p2p_event("user", "solution-architect", "m-1"))
     await manager.broadcast_event(
         SESSION, _p2p_event("solution-architect", "user", "m-2"),
     )
-    assert state["member_reply_seen"] is True
+    assert state.member_reply_seen is True
 
     dropped = await manager.broadcast_event(SESSION, _terminal_event("rid-old"))
     assert dropped is False
@@ -577,8 +577,8 @@ async def test_late_member_reply_from_previous_round_does_not_arm_new_round(monk
     await manager.broadcast_event(
         SESSION, _p2p_event("solution-architect", "user", "m-late"),
     )
-    state = manager._active_rounds[SESSION].completion_state
-    assert state.get("member_reply_seen") is None
+    state = manager._active_rounds[SESSION].completion
+    assert state.member_reply_seen is False
 
     dropped = await manager.broadcast_event(SESSION, _terminal_event("rid-old"))
     assert dropped is False
@@ -590,7 +590,7 @@ async def test_late_member_reply_from_previous_round_does_not_arm_new_round(monk
     await manager.broadcast_event(
         SESSION, _p2p_event("solution-architect", "user", "m-2"),
     )
-    assert state["member_reply_seen"] is True
+    assert state.member_reply_seen is True
     delivered = await manager.broadcast_event(SESSION, _terminal_event("rid-old"))
     assert delivered is False
     push_mock.assert_awaited_once()
@@ -627,7 +627,7 @@ async def test_member_to_member_messages_do_not_arm_closeup(monkeypatch):
             "from_member": "solution-architect",
         },
     })
-    assert manager._active_rounds[SESSION].completion_state.get("member_reply_seen") is None
+    assert manager._active_rounds[SESSION].completion.member_reply_seen is False
 
     dropped = await manager.broadcast_event(SESSION, _terminal_event("rid-old"))
     assert dropped is False
