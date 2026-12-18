@@ -5,6 +5,7 @@
 import re
 from collections import Counter, defaultdict
 
+from jwdiag.application import OWNER, execution
 from jwdiag.runtime import inspect_runtime
 from jwdiag.transport import communication
 
@@ -117,14 +118,20 @@ def analyze(data: dict) -> dict:
         counts[kind] += 1
         ref = event["ref"]
         if event.get("source") == "history" and event.get("tool_call_id"):
-            key = (event.get("session_id"), event.get("request_id"), event.get("subagent_id"), event["tool_call_id"])
+            key = tuple(event.get(k) for k in (*OWNER, "round_id", "attempt", "tool_call_id"))
             if kind == "chat.tool_call":
-                pending[key] = event
+                if key in pending:
+                    signals["ambiguous_tool"].append(ref)
+                pending.setdefault(key, []).append(event)
             elif kind == "chat.tool_result":
-                call = pending.pop(key, None)
-                if call:
+                candidates = pending.get(key, [])
+                if len(candidates) == 1:
+                    call = pending.pop(key)[0]
                     tools.append({"name": call.get("tool_name"), "refs": [call["ref"], ref],
-                                  "rendered": event.get("rendered"), "elapsed_ms": delta_ms(call, event)})
+                                  "rendered": event.get("rendered"), "elapsed_ms": delta_ms(call, event),
+                                  "ok": event.get("ok"), "request_id": call.get("request_id")})
+                elif candidates:
+                    signals["ambiguous_tool"].append(ref)
                 else:
                     signals["orphan_result"].append(ref)
         if event.get("lock_wait_seconds", 0) >= 1:
@@ -163,8 +170,9 @@ def analyze(data: dict) -> dict:
         if kind.startswith(("front.", "worker.", "supervisor.", "gateway.", "web.")) and event.get("request_id"):
             key = (event["request_id"], event.get("dispatch_id"), event.get("generation"))
             paths[key].append(event)
+    open_calls = [call for group in pending.values() for call in group]
     if pending:
-        signals["unmatched_tool"] = [event["ref"] for event in pending.values()]
+        signals["unmatched_tool"] = [event["ref"] for event in open_calls]
     for code, refs in signals.items():
         leads.append(finding(code, refs, str(len(refs))))
     hops = []
@@ -184,6 +192,13 @@ def analyze(data: dict) -> dict:
     processes = process_trends(data["samples"], leads)
     details = inspect_runtime(data, leads)
     details["transport"] = communication(events, data["samples"], leads)
+    if data.get("session"):
+        details["execution"] = execution(events, data["session"])
+        skill = data["session"].get("skill_profile", {})
+        if skill.get("omitted_branch_count"):
+            leads.append(finding("skill_omitted", [skill["ref"]], str(skill["omitted_branch_count"])))
+        if skill.get("index_state") == "stale":
+            leads.append(finding("skill_stale", [skill["ref"]]))
     for bucket, bounds in caps.get("log_bounds", {}).items():
         if data.get("since") and (bounds[0] > data["since"] or bounds[1] < data["until"]):
             details.setdefault("partial_log_bounds", []).append(bucket)
@@ -201,8 +216,8 @@ def analyze(data: dict) -> dict:
             "session_id": data.get("session_id"), "request_id": data.get("request_id"),
             "window": [data["since"], data["until"]], "counts": dict(counts), "gaps": dict(data["gaps"]),
             "system": system, "processes": processes, "session": data.get("session", {}),
-            "tool_pairs": len(tools), "unmatched": len(pending),
-            "tools": tools[-40:], "open_tools": list(pending.values())[-20:],
+            "tool_pairs": len(tools), "unmatched": len(open_calls),
+            "tools": tools[-40:], "open_tools": open_calls[-20:],
             "longest_intervals": sorted(hops, key=lambda h: -h["gap_ms"])[:20],
             "observations": leads[:100], "samples": len(data["samples"]),
             "latest": data["samples"][-1] if data["samples"] else None}

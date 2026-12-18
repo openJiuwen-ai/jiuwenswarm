@@ -30,3 +30,9 @@ The helper projects identifiers and measurements. It intentionally omits content
 - **Test harness.** Check timestamps, fixtures, assertions, retries, timing and cleanup. The root pytest configuration can use a temporary home removed at teardown. Preserve authorized evidence while it exists. For Web E2E inspect report.json, backend.log, ui.log, screenshots and captured browser console. Separate a failing assertion from a product defect.
 
 For related historical evidence search by event or function in `.agents/agent-docs/{specs,bugfix,features}`. Use the same input, deployed code and observable outcome for verification. Do not create a project asset during investigation.
+
+## Reading the execution evidence
+
+Use `session --session-id SID --format json --lang en` or the same selection in a saved collection. Inspect `execution.turns` for the most recent 100 request and context-owner groups. Follow the history references to the last recorded usage, category token counts, observed ordering when supplied, compaction boundaries, calls and outcomes. Compare windows only within one request and owner. A token decrease cannot prove which information survived. Missing request IDs prevent reliable attribution. A repeated tool ID with more than one outstanding call in a scope remains ambiguous.
+
+The helper verifies the exact session digest, schema, session ID and producer checksum before showing the Skill snapshot. It projects budget, entry counts, stale index state and omitted branches. Check the same turn's actual tool calls and context parts before asserting a Skill was loaded. Candidate descriptions and model input are excluded. Team data is a point-in-time snapshot across the session even with a request filter. Inspect unresolved dependencies, unread direct messages and broadcasts newer than an observed member cursor separately. Missing cursors and truncated tables cannot establish consumption.

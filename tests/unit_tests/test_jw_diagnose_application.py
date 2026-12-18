@@ -1,0 +1,88 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
+"""Session and team evidence with deliberately overlapping identifiers."""
+
+import hashlib
+import json
+import sqlite3
+import time
+from pathlib import Path
+
+from tests.unit_tests.test_jw_diagnose import PRIVATE, data, invoke, put_session
+
+
+def test_budget_and_context_survive_offline_replay(data: Path):
+    now = time.time() - 10
+    main = {"event_type": "context.usage", "request_id": "r", "timestamp": now, "content": PRIVATE,
+            "context_window": {"input_tokens": 900, "limit_tokens": 1000},
+            "parts": {"system_prompt": {"tokens": 100, "content": PRIVATE}, PRIVATE: {"tokens": 42}}}
+    put_session(data, "one", [
+        main,
+        {"event_type": "context.compact_boundary", "request_id": "r", "timestamp": now + 1,
+         "compact_metadata": {"summarized_messages": 3, "body": PRIVATE}},
+        dict(main, member_name="child", timestamp=now + 2),
+        dict(main, timestamp=now + 3, context_window={"input_tokens": 200, "limit_tokens": 1000}),
+        {"event_type": "chat.usage_summary", "request_id": "r", "timestamp": now + 4, "usage": {"total_tokens": 333}},
+    ])
+    folder = data / "profile/runtime_state"
+    folder.mkdir()
+    path = folder / f"one.{hashlib.sha256(b'one').hexdigest()[:16]}.skill-retrieval.json"
+    payload = {
+        "session_id": "one", "enabled": True, "schema_version": 2, "selection_cards": {PRIVATE: PRIVATE},
+        "candidate_budget_tokens": 120, "estimated_candidate_tokens": 150,
+        "prompt_snapshot": {"mode": "indexed-stale", "index_state": "stale", "total_count": 9,
+                            "entries": [{"worker_id": PRIVATE}], "omitted_branch_count": 2},
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    payload["profile_checksum"] = hashlib.sha256(canonical.encode()).hexdigest()
+    path.write_text(json.dumps(payload))
+    result = invoke(data, "snapshot", "--session-id", "one")
+    assert {"skill_stale", "skill_omitted"} <= {item["code"] for item in result["observations"]}
+    assert result["session"]["skill_profile"]["entry_count"] == 1
+    main_turn, child = result["execution"]["turns"]
+    assert main_turn["latest_context"]["usage_pct"] == 20
+    assert main_turn["latest_context"]["parts"] == {"system_prompt": {"tokens": 100}}
+    assert main_turn["usage"][0]["total_tokens"] == 333
+    assert child["latest_context"]["usage_pct"] == 90
+    assert main_turn["compactions"][0]["after"]["tokens_used"] == 200
+    payload["candidate_budget_tokens"] = 100
+    path.write_text(json.dumps(payload))
+    changed = invoke(data, "session", "--session-id", "one")
+    assert changed["gaps"]["skill_profile_invalid"] == 1 and not changed["session"]["skill_profile"]
+    args = ["report", "--diagnosis-id", result["diagnosis_id"]]
+    assert "压缩前后观测窗口  900 → 200" in invoke(data, *args, "--lang", "zh", text=True)
+    assert "Skill retrieval snapshot" in invoke(data, *args, "--lang", "en", text=True)
+
+
+def test_parallel_rounds_and_ambiguous_tool_ids(data: Path):
+    call = {"event_type": "chat.tool_call", "request_id": "r", "tool_call_id": "x", "tool_name": "memory_search"}
+    end = {"event_type": "chat.tool_result", "request_id": "r", "tool_call_id": "x", "rendered_result": PRIVATE}
+    put_session(data, "s", [
+        dict(call, timestamp=1, round_id="a"), dict(call, timestamp=2, round_id="b"),
+        dict(end, timestamp=3, round_id="a"), dict(end, timestamp=5, round_id="b"),
+        dict(call, timestamp=6), dict(call, timestamp=7), dict(end, timestamp=8),
+    ])
+    report = invoke(data, "session", "--session-id", "s")
+    assert [row["elapsed_ms"] for row in report["tools"]] == [2000, 3000]
+    assert report["unmatched"] == 2
+    assert any(o["code"] == "ambiguous_tool" for o in report["observations"])
+
+
+def test_team_pending_edges_and_distinct_read_cursors(data: Path):
+    put_session(data, "s", [])
+    suffix = hashlib.blake2s(b"s", digest_size=8).hexdigest()
+    db = sqlite3.connect(data / "profile/.agent_teams/team.db")
+    db.executescript(f"""
+        CREATE TABLE team_task_dependency_{suffix}(team_name,task_id,depends_on_task_id,resolved);
+        INSERT INTO team_task_dependency_{suffix} VALUES ('alpha','a','b',0),('alpha','b','c',1);
+        CREATE TABLE team_message_{suffix}(team_name,message_id,from_member_name,to_member_name,timestamp,broadcast,is_read);
+        INSERT INTO team_message_{suffix} VALUES ('alpha','m1','a','b',10,0,0),('alpha','m2','a',NULL,12,1,NULL);
+        CREATE TABLE message_read_status_{suffix}(team_name,member_name,read_at);
+        INSERT INTO message_read_status_{suffix} VALUES ('alpha','a',1),('alpha','b',11),('alpha','c',12);
+    """)
+    db.close()
+    report = invoke(data, "session", "--session-id", "s")
+    assert report["execution"]["team_snapshot"] == {
+        "unresolved": [{"task": "a", "requires": "b"}], "unread_direct": 1,
+        "broadcasts_after_cursor": {"a": 0, "b": 1, "c": 0},
+    }

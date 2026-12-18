@@ -13,11 +13,13 @@ from pathlib import Path
 from agent_gateway.common.protocol_ids import is_valid_session_id
 from jiuwenswarm.common import paths
 
+from jwdiag.application import enrich_history, skill_profile
 from jwdiag.host import log_files, log_sources, mapping, read_yaml
 
 
 IDENTIFIERS = (
     "session_id", "request_id", "dispatch_id", "round_id", "tool_call_id", "task_id", "subagent_id",
+    "member_name", "context_owner_id", "execution_session_id", "invocation_id",
     "attempt", "trace_id", "span_id", "parent_span_id", "connection_id", "worker_instance", "wire_id", "run_id", "query_id",
 )
 NUMBERS = (
@@ -267,6 +269,7 @@ def history_rows(data: dict, sid: str, line: int) -> list[dict]:
     item = fields(data)
     item.update(source="history", type=kind, session_id=sid, ref=f"history.jsonl#{line}",
                 timestamp=timestamp(data.get("timestamp")))
+    enrich_history(item, data)
     if kind == "chat.tool_result":
         item["rendered"] = "rendered_result" in data
     if kind == "chat.tool_call":
@@ -312,11 +315,12 @@ def read_session(sid: str) -> tuple[dict, list[dict], Counter]:
         summary["model_name"] = label(model.get("model_name"))
     except (ValueError, OSError):
         gaps["metadata_unavailable"] += 1
-    state = profile / "runtime_state"
-    status, runtime = read_yaml(state / f"{sid}.yaml")
+    state = paths.get_runtime_state_path(sid)
+    status, runtime = read_yaml(state)
     summary["runtime_state"] = status
     summary["runtime_model"] = label(runtime.get("model_name") or runtime.get("model"))
-    summary["skill_budget_files"] = sum(1 for _ in state.glob(f"{sid}.*.skill-retrieval.json"))
+    summary["skill_budget_files"] = sum(1 for _ in state.parent.glob(f"{state.stem}.*.skill-retrieval.json"))
+    summary["skill_profile"] = skill_profile(state, sid, gaps)
     events = deque(maxlen=5000)
     counts = Counter()
     try:
