@@ -14,6 +14,7 @@ from pathlib import Path
 from jiuwenswarm.common import paths
 
 from jwdiag.capture import encode, read_object, run_folder, write_new
+from jwdiag.profile_window import counters, resources, worker_progress
 from jwdiag.profiles import SAMPLE_RATE, attach, cpu_profile, record_args, target_process
 from jwdiag.render import localize, markdown
 
@@ -86,8 +87,10 @@ def _verify(directory: Path, starting: bool) -> dict:
         raise ValueError("expired")
     if paths.get_user_workspace_dir().resolve() != Path(info.pop("data_dir")):
         raise ValueError("data_dir")
-    if target_process(info["identity"])["role"] != info["role"]:
+    current = target_process(info["identity"])
+    if current["role"] != info["role"]:
         raise ValueError("identity")
+    info["counters"] = counters(current)
     return info
 
 
@@ -97,7 +100,8 @@ def begin(directory: Path) -> dict:
     with (directory / "stacks.part").open("xb") as stream:
         os.fchmod(stream.fileno(), 0o600)
         proof = os.fstat(stream.fileno())
-    write_new(directory / "started.json", encode({"inode": proof.st_ino, "start": time.time()}))
+    start = {"inode": proof.st_ino, "start": time.time(), "counters": info["counters"]}
+    write_new(directory / "started.json", encode(start))
     return {"attach": "ready", "identity": info["identity"]}
 
 
@@ -113,6 +117,7 @@ def finish(directory: Path, svg: Path | None, lang: str) -> dict:
         raise ValueError("profile_output")
     graph = svg or directory / "flame.svg"
     result = cpu_profile(partial, graph)
+    result["resources"] = resources(started.get("counters", {}), info.pop("counters"))
     result.update(info, attach="verified", started=started["start"], ended=ended)
     partial.rename(directory / "stacks.raw")
     return _publish(directory, result, lang)
@@ -123,6 +128,12 @@ def _publish(directory: Path, result: dict, lang: str) -> dict:
     result.update(
         profile_id=directory.name, report=str(directory / "profile.md"), report_lang=lang, rate_hz=SAMPLE_RATE,
     )
+    if result["role"] == "worker":
+        pid = int(result["identity"].split("@")[0])
+        try:
+            result["worker_progress"] = worker_progress(pid, result["started"], result["ended"])
+        except (OSError, ValueError, OverflowError):
+            result["worker_progress"] = {"gaps": {"log_unreadable": 1}}
     localize(result, lang)
     write_new(directory / "profile.md", markdown(result, lang) + "\n")
     write_new(directory / "profile.tmp", encode(result))

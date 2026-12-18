@@ -180,7 +180,7 @@ class LogReader:
         self.offsets: dict[tuple, int] = {}
         self.gaps: Counter = Counter()
 
-    def poll(self, first: bool = False) -> list[dict]:
+    def poll(self, first: bool = False, worker_since: float | None = None) -> list[dict]:
         events = deque(maxlen=3000)
         current = {}
         roots = log_sources()
@@ -189,6 +189,8 @@ class LogReader:
         for bucket, path, stat in sorted(log_files(), key=lambda row: (
             row[1].name.startswith("full.log"), row[2].st_mtime,
         )):
+            if worker_since is not None and (bucket != "worker" or stat.st_mtime < worker_since):
+                continue
             file_id = (bucket, stat.st_dev, stat.st_ino or path.name)
             pos = self.offsets.get(file_id, 0)
             if pos > stat.st_size:

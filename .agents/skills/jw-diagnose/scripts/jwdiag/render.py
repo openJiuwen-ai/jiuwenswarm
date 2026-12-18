@@ -213,6 +213,27 @@ def markdown(result: dict, lang: str) -> str:
                          f"  {clock(result['started'])} — {clock(result['ended'])}")
             lines.append(tr("Requested duration and rate", "指定采样时长与频率") +
                          f"  {result['duration']} s · {result['rate_hz']} Hz")
+        resource = result.get("resources")
+        if resource:
+            lines.append(tr("Process CPU (% of one core)", "进程 CPU（单核占比）") +
+                         f"  {resource['cpu_pct_one_core']}% · {resource['seconds']} s")
+            lines.append("- RSS  " + " → ".join(size(v) for v in resource["rss"]))
+            lines.append("- " + tr("Threads", "线程数") + "  " + " → ".join(map(str, resource["threads"])))
+        progress = result.get("worker_progress")
+        if progress:
+            if progress.get("received"):
+                lines.append(tr("Worker received / finished / OK / delivered to Gateway",
+                                "Worker 接收 / 完成 / 成功 / 已投递 Gateway") + "  " +
+                             " / ".join(str(progress[k]) for k in ("received", "finished", "ok", "delivered")))
+                if progress.get("finished"):
+                    slow = progress["slowest"]
+                    lines.append(tr("Median / longest measured dispatch", "已匹配请求耗时中位数 / 最大值") +
+                                 f"  {progress['median_ms']} / {slow['ms']} ms · " + " → ".join(slow["refs"]))
+            else:
+                lines.append(tr("No attributable Worker receive events in the sampled log window.",
+                                "日志窗口内未找到可归属到该 Worker 的请求接收记录。"))
+            if progress["gaps"]:
+                lines.append(tr("Worker log coverage is incomplete.", "Worker 日志覆盖不完整。"))
         if result.get("gil_only"):
             lines.append(tr("Only GIL holders sampled.", "仅采样 GIL 持有线程。"))
         total = result["stack_samples"]
