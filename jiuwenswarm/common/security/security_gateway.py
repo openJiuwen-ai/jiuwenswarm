@@ -76,10 +76,19 @@ def reference_for_record(record_id: str) -> str:
 
 
 def record_id_for_model_api_key(model_id: str) -> str:
-    """Return the stable vault record id for one model's api_key."""
-    safe_id = re.sub(r"[^A-Za-z0-9._-]+", "_", str(model_id or "").strip()).strip("._-")
+    """Return the stable vault record id for one model's api_key.
+
+    Only ``[A-Za-z0-9._-]`` is safe in a reference.  An id that needs
+    sanitising gets a hash of the original appended so that, for example,
+    ``team/a`` and ``team_a`` cannot share one vault record.
+    """
+    raw = str(model_id or "").strip()
+    safe_id = re.sub(r"[^A-Za-z0-9._-]+", "_", raw).strip("._-")
+    if safe_id != raw:
+        digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+        safe_id = f"{safe_id or 'model'}-{digest}"
     if not safe_id:
-        safe_id = uuid.uuid4().hex
+        safe_id = f"model-{hashlib.sha256(raw.encode('utf-8')).hexdigest()[:16]}"
     return f"{RECORD_NAMESPACE}/models/{safe_id}/api_key"
 
 
@@ -138,7 +147,7 @@ def security_gateway_vault_dir() -> Path:
     raw = os.getenv("JIUWENSWARM_SECURITY_GATEWAY_VAULT_DIR", "").strip()
     if raw:
         return Path(raw).expanduser()
-    from jiuwenswarm.common.utils import get_config_dir
+    from jiuwenswarm.common.paths import get_config_dir
 
     return get_config_dir().parent / "security-gateway" / "vault"
 

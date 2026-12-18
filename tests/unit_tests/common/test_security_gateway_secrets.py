@@ -43,6 +43,15 @@ def _store(model_id: str = "mdl-test", value: str = "sk-test", api_base: str = "
     )
 
 
+def test_default_vault_dir_uses_config_parent(tmp_path, monkeypatch) -> None:
+    from jiuwenswarm.common import paths
+
+    monkeypatch.delenv("JIUWENSWARM_SECURITY_GATEWAY_VAULT_DIR", raising=False)
+    monkeypatch.setattr(paths, "get_config_dir", lambda: tmp_path / "root" / "config")
+
+    assert sg.security_gateway_vault_dir() == tmp_path / "root" / "security-gateway" / "vault"
+
+
 def test_reference_round_trip() -> None:
     reference = _store()
 
@@ -50,6 +59,12 @@ def test_reference_round_trip() -> None:
     assert sg.is_secret_reference(reference)
     assert not sg.is_secret_reference("sk-plain")
     assert sg.get_secret(reference) == "sk-test"
+
+
+def test_record_id_sanitisation_does_not_collide() -> None:
+    safe_id = sg.record_id_for_model_api_key("mdl_abc123")
+    assert safe_id == "jiuwenswarm/config/models/mdl_abc123/api_key"
+    assert sg.record_id_for_model_api_key("team/a") != sg.record_id_for_model_api_key("team_a")
 
 
 def test_resolve_env_vars_resolves_any_config_reference() -> None:
