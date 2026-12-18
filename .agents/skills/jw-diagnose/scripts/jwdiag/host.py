@@ -1,0 +1,304 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
+"""Discover only the local default launch and measure it from a separate process."""
+
+import os
+import platform
+import shutil
+import sys
+import tempfile
+import time
+from collections import Counter
+from importlib import metadata, util
+from pathlib import Path
+from typing import Callable
+
+import psutil
+import yaml
+
+from jiuwenswarm.common import paths
+from jiuwenswarm.common.process_identity import read_process_identity
+from jiuwenswarm.server.supervisor.identity import deployment_scope
+
+MODULES = {
+    "jiuwenswarm.start_services": "launcher",
+    "jiuwenswarm.app": "app",
+    "jiuwenswarm.channels.web.app_web": "web",
+    "agent_gateway.app_gateway": "gateway",
+    "jiuwenswarm.server.app_agentserver": "agentserver",
+    "jiuwenswarm.server.worker.main": "worker",
+    "jiuwenswarm.common.system_plugin_recovery_sidecar": "recovery",
+}
+OS_ERRORS = (psutil.Error, OSError, NotImplementedError)
+
+
+def read_yaml(path: Path) -> tuple[str, dict]:
+    """Read small local configuration files without initializing the application."""
+    try:
+        if path.stat().st_size > 2_000_000:
+            return "too_large", {}
+        config = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return "missing", {}
+    except (ValueError, yaml.YAMLError, RecursionError):
+        return "invalid", {}
+    except OSError:
+        return "unreadable", {}
+    return ("present", config) if isinstance(config, dict) else ("invalid", {})
+
+
+def mapping(value: object) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def log_sources() -> dict[str, Path]:
+    logs = paths.get_logs_dir()
+    agent = paths.get_agent_logs_dir()
+    return {
+        "agent": agent,
+        "gateway": paths.get_gateway_log_dir(),
+        "core": Path(os.environ.get("JW_DIAGNOSE_CORE_DIR") or paths.get_core_logs_dir()),
+        "core_run": logs / "run",
+        "runtime": paths.get_runtime_logs_dir(),
+        "worker": Path(os.environ.get("JIUWEN_WORKER_LOG_DIR") or paths.get_run_dir() / "worker-logs"),
+        "legacy_worker": paths.get_worker_logs_dir(),
+        "fault": agent / "runtime_diagnostics",
+        "supervisor": logs / "runtime_diagnostics",
+        "async": logs / "async_dump",
+        "agent_async": agent / "async_dump",
+    }
+
+
+def log_files() -> list[tuple[str, Path, os.stat_result]]:
+    """Collect bounded, per-source inventories including rotated files."""
+    records = []
+    for bucket, root in log_sources().items():
+        candidates = []
+        patterns = ["*"] + (["*/*"] if bucket == "core" else [])
+        for pattern in patterns:
+            for path in root.glob(pattern):
+                try:
+                    if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
+                        continue
+                    if ".log" not in path.name and path.suffix not in {".txt", ".jsonl"}:
+                        continue
+                    if path.suffix in {".gz", ".zip", ".tmp"}:
+                        continue
+                    candidates.append((bucket, path, path.stat()))
+                except OSError:
+                    continue
+        records.extend(sorted(candidates, key=lambda item: item[2].st_mtime, reverse=True)[:24])
+    return records
+
+
+def version(package: str) -> str | None:
+    try:
+        return metadata.version(package)
+    except metadata.PackageNotFoundError:
+        return None
+
+
+def capabilities() -> dict:
+    config = paths.get_user_workspace_dir() / "config"
+    status, cfg = read_yaml(config / "config.yaml")
+    core_status, core = read_yaml(config / "logging.yaml")
+    if core_status == "present" and not isinstance(core.get("logging"), dict):
+        core_status = "invalid"
+    level = mapping(core.get("logging")).get("level")
+    output = mapping(core.get("logging")).get("output")
+    levels = {"DEBUG", "INFO", "WARNING", "WARN", "ERROR", "CRITICAL", "NOTSET"}
+    session = mapping(cfg.get("trajectory_ui"))
+    files = log_files()
+    roots = log_sources()
+    root = paths.get_user_workspace_dir()
+    return {
+        "collector": {
+            "platform": platform.system(), "python": platform.python_version(), "executable": sys.executable,
+            "packages": {name: version(name) for name in ("workswarm", "openjiuwen", "agent-gateway", "psutil")},
+            "modules": {name: spec_origin(name) for name in ("jiuwenswarm", "openjiuwen", "agent_gateway")},
+        },
+        "data_dir": str(root),
+        "free_bytes": {"data": space(root), "logs": space(paths.get_logs_dir()),
+                       "temp": space(Path(tempfile.gettempdir()))},
+        "config": status,
+        "logging": {key: str(value).upper() for key, value in mapping(cfg.get("logging")).items()
+                    if key in ("level", "gateway", "agent_server", "channel", "full", "console_level")
+                    and str(value).upper() in levels},
+        "core_config": core_status,
+        "core_level": str(level).upper() if str(level).upper() in levels else None,
+        "core_output": [v for v in ("file", "console") if isinstance(output, list) and v in output],
+        "core_custom_path": bool(mapping(core.get("logging")).get("log_path")),
+        "core_dir_override": bool(os.environ.get("JW_DIAGNOSE_CORE_DIR")),
+        "runtime_trace_configured": mapping(cfg.get("runtime_observability")).get("enabled") is True,
+        "session_trace_configured": any(str(session.get(key)).lower() in {"true", "yes", "1", "on"}
+                                        for key in ("enabled", "diagnosis_enabled")),
+        "tools": {name: bool(shutil.which(name)) for name in ("py-spy", "memray")},
+        "modules_available": {name: util.find_spec(name) is not None
+                              for name in ("tracemalloc", "faulthandler", "objgraph", "memray")},
+        "logs": [{"source": key, "file": str(path.relative_to(roots[key])),
+                  "bytes": stat.st_size, "modified": stat.st_mtime} for key, path, stat in files],
+    }
+
+
+def spec_origin(name: str) -> str | None:
+    spec = util.find_spec(name)
+    return spec.origin if spec else None
+
+
+def role_from_argv(argv: list[str]) -> str | None:
+    """Accept exact service entrypoints, never a substring in a shell or user argument."""
+    if not argv or "--dotenv" in argv or "--name" in argv:
+        return None
+    if "-m" in argv:
+        index = argv.index("-m")
+        if index + 1 < len(argv) and all(arg.startswith("-") for arg in argv[1:index]):
+            return MODULES.get(argv[index + 1])
+    if any(Path(arg).stem in {"jiuwenswarm-start", "jiuwenswarm-start-script"} for arg in argv[:2]):
+        return "launcher"
+    return None
+
+
+def worker_matches(argv: list[str]) -> bool:
+    """A detached Worker can own a long-path fallback socket outside the data root."""
+    if "--socket" not in argv or argv[-1] == "--socket":
+        return False
+    path = Path(argv[argv.index("--socket") + 1])
+    override = os.environ.get("JIUWENSWARM_RUNTIME_SOCKET")
+    if override:
+        return path == Path(override)
+    if path.parent.resolve() == paths.get_run_dir().resolve():
+        return path.name.startswith("runtime-") and path.suffix in {".sock", ".pipe"}
+    return (os.name != "nt" and path.parent.name == f"jiuwenswarm-runtime-{os.getuid()}"
+            and path.suffix == ".sock" and path.stem.split("-")[:2] == ["runtime", deployment_scope()[:16]])
+
+
+def discover() -> list[dict]:
+    """Match the default launcher, workspace-bound services and independently resident Worker."""
+    roles = {}
+    parents = {}
+    for proc in psutil.process_iter(["pid", "ppid", "name"]):
+        info = proc.info
+        parents[proc.pid] = info.get("ppid")
+        name = (info.get("name") or "").lower()
+        if "python" not in name and "jiuwenswarm" not in name:
+            continue
+        try:
+            argv = proc.cmdline()
+            role = role_from_argv(argv)
+            if not role:
+                continue
+            if role == "worker":
+                if not worker_matches(argv):
+                    continue
+            elif role != "launcher" and Path(proc.cwd()).resolve() != paths.get_user_workspace_dir().resolve():
+                continue
+            roles[proc.pid] = role
+        except OS_ERRORS:
+            continue
+    for pid, role in list(roles.items()):
+        if role == "launcher" and not any(
+            parents.get(child) == pid and roles[child] in {"app", "web"} for child in roles
+        ):
+            del roles[pid]
+    # Attribute optional tools only through the selected Worker's descendants.
+    children = {pid for pid, role in roles.items() if role == "worker"}
+    while children:
+        children = {pid for pid, parent in parents.items() if parent in children and pid not in roles}
+        roles.update(dict.fromkeys(children, "worker_child"))
+    found = []
+    for pid, role in roles.items():
+        try:
+            proc = psutil.Process(pid)
+            birth = read_process_identity(pid, process=proc)
+            found.append({"pid": pid, "ppid": parents[pid], "role": role, "birth": birth,
+                          "identity": f"{pid}@{birth}"})
+        except OS_ERRORS:
+            continue
+    return sorted(found, key=lambda item: item["pid"])
+
+
+def optional(fn: Callable) -> object:
+    try:
+        return fn()
+    except OS_ERRORS:
+        return None
+
+
+def process_sample(identity: dict, detailed: bool) -> dict | None:
+    """Do not join counters across an exited or replaced process."""
+    try:
+        pid = identity["pid"]
+        proc = psutil.Process(pid)
+        if read_process_identity(pid, process=proc) != identity["birth"]:
+            return None
+        with proc.oneshot():
+            cpu = proc.cpu_times()
+            result = dict(identity, status=proc.status(), rss=proc.memory_info().rss,
+                          vms=proc.memory_info().vms, threads=proc.num_threads(),
+                          cpu_seconds=cpu.user + cpu.system)
+            result["handles"] = optional(proc.num_handles if os.name == "nt" else proc.num_fds)
+            switches = optional(proc.num_ctx_switches)
+            if switches:
+                result["switches"] = sum(switches)
+            if hasattr(proc, "io_counters"):
+                io = optional(proc.io_counters)
+                if io:
+                    result.update(read_bytes=io.read_bytes, write_bytes=io.write_bytes)
+            if detailed:
+                extended = optional(proc.memory_full_info)
+                for key in ("uss", "pss"):
+                    if hasattr(extended, key):
+                        result[key] = getattr(extended, key)
+                sockets = optional(proc.net_connections)
+                if sockets is not None:
+                    result["connections"] = len(sockets)
+                    result["states"] = dict(Counter(sock.status for sock in sockets))
+                    result["listeners"] = sorted({sock.laddr.port for sock in sockets
+                                                  if sock.status == psutil.CONN_LISTEN and sock.laddr})
+                threads = optional(proc.threads)
+                if threads is not None:
+                    cpu_times = {t.id: t.user_time + t.system_time for t in threads}
+                    result["thread_cpu_seconds"] = sorted(cpu_times.items(), key=lambda t: -t[1])[:20]
+        if proc.is_running():
+            return result
+    except OS_ERRORS:
+        pass
+    return None
+
+
+def space(path: Path) -> int | None:
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    return optional(lambda: shutil.disk_usage(path).free)
+
+
+def sample(detailed: bool) -> dict:
+    """Sample OS counters even if the business loop cannot answer."""
+    now = time.time()
+    monotonic = time.monotonic()
+    procs = []
+    identities = discover()
+    for identity in identities[:128]:
+        row = process_sample(identity, detailed)
+        if row:
+            procs.append(row)
+    vm = psutil.virtual_memory()
+    swap = optional(psutil.swap_memory)
+    disk = optional(psutil.disk_io_counters)
+    net = optional(psutil.net_io_counters)
+    cpu = psutil.cpu_times_percent()
+    root = paths.get_user_workspace_dir()
+    system = {
+        "load_average": optional(psutil.getloadavg),
+        "cpu_pct": round(max(0, 100 - cpu.idle - getattr(cpu, "iowait", 0)), 2),
+        "cpu_user": cpu.user, "cpu_system": cpu.system, "iowait": getattr(cpu, "iowait", None),
+        "cpu_per_core": psutil.cpu_percent(percpu=True)[:256],
+        "memory_available": vm.available, "memory_total": vm.total, "memory_pct": vm.percent,
+        "free_bytes": {"data": space(root), "logs": space(paths.get_logs_dir()),
+                       "temp": space(Path(tempfile.gettempdir())), "program": space(Path(sys.executable))},
+        "disk": disk._asdict() if disk else None,
+        "swap": swap._asdict() if swap else None,
+        "network": net._asdict() if net else None,
+    }
+    return {"timestamp": now, "monotonic": monotonic, "system": system, "processes": procs,
+            "not_sampled": len(identities) - len(procs)}
