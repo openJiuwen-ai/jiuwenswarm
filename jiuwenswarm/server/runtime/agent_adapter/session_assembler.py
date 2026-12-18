@@ -619,7 +619,7 @@ class SessionAssembler:
                     # The same-class child retains the selection used to build its runtime.
                     adapter._collaboration_model_selection = selection  # pylint: disable=protected-access
                     adapter._collaboration_model_name = str(model_name or "")  # pylint: disable=protected-access
-                    adapter.persist_skill_retrieval_session_profile()
+                    await self._history_io(adapter.persist_skill_retrieval_session_profile)
                     instance_ready_at = time.monotonic()
                     await adapter.start_interaction(session_id=sid)
                 except BaseException:

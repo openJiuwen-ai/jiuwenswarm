@@ -965,17 +965,9 @@ async def _wait_record(
         await asyncio.sleep(0.05)
 
 
-def _free_port() -> int:
-    import socket
-
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
-
-
 @contextlib.asynccontextmanager
 async def _serve(app: Any):
-    """在独立端口运行真实 uvicorn 服务器，yield (base_url, records)。"""
+    """在独立端口运行真实 uvicorn 服务器，yield base_url。"""
     import uvicorn
     from sse_starlette.sse import AppStatus
 
@@ -983,9 +975,8 @@ async def _serve(app: Any):
     # Each probe server needs a fresh SSE lifetime; restore the caller's state.
     previous_should_exit = AppStatus.should_exit
     AppStatus.should_exit = False
-    port = _free_port()
     config = uvicorn.Config(
-        app, host="127.0.0.1", port=port, log_level="error", lifespan="on"
+        app, host="127.0.0.1", port=0, log_level="error", lifespan="on"
     )
     server = uvicorn.Server(config)
     task = asyncio.create_task(server.serve())
@@ -995,6 +986,7 @@ async def _serve(app: Any):
                 break
             await asyncio.sleep(0.01)
         assert server.started, "uvicorn test server failed to start"
+        port = server.servers[0].sockets[0].getsockname()[1]
         yield f"http://127.0.0.1:{port}"
     finally:
         server.should_exit = True

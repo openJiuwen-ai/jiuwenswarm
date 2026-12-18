@@ -31,6 +31,8 @@ export interface WebUINormalizedNode {
   /** 实例内唯一的路径 key，例如根节点 "0"、第一个子节点 "0.0"。 */
   key: string;
   component: string;
+  /** Resolved path of the associated Form for a Button, local to this tree. */
+  formKey?: string;
   props: Readonly<Record<string, unknown>>;
   children: readonly WebUINormalizedNode[];
   events: Readonly<Record<string, WebUINormalizedAction>>;

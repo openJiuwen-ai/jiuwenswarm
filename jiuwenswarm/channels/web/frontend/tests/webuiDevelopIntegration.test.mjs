@@ -141,6 +141,17 @@ test('an HTTP document without an embedded publication discovers the current rel
   } finally { await view.close(); }
 });
 
+test('startup includes blocking built-in conflicts even without a WebUI release', () => {
+  const read = (issue) => http.readWebUIStartup({
+    getElementById: () => ({
+      textContent: JSON.stringify({ schemaVersion: 1, indexUrl: null, builtin_conflicts: [issue] }),
+    }),
+  });
+  const reason = { zh: '内置系统插件 ID 重复', en: 'Duplicate built-in package ID' };
+  assert.deepEqual(read(reason).builtin_conflicts, [reason]);
+  assert.throws(() => read({ zh: reason.zh }), /Invalid WebUI startup descriptor/);
+});
+
 test('a local file or an explicitly empty publication starts without a discovery request', async (t) => {
   const empty = { schemaVersion: 1, indexUrl: null };
   const reads = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected request'); });
@@ -814,16 +825,19 @@ test('persistent JiuwenMate is not disabled by a stale recovery URL', async () =
 test('login and standalone export entry points clear the neutral layer without opening the WebUI gate', async () => {
   const main = readFileSync(new URL('../src/main.tsx', import.meta.url), 'utf8');
   const bootstrap = main.slice(main.indexOf('const runnerQuery ='), main.indexOf('ReactDOM.createRoot('));
-  const { code } = await transform(bootstrap, { loader: 'ts' });
+  // Execute the entry point up to the render call, without mounting the application.
+  const { code } = await transform(bootstrap + '}\nmountApplication(extensionStartup);', { loader: 'ts' });
   const run = Function('window', 'document', 'isEnterprise', 'isUserLoginRoute', 'userWebPaths', 'readWebUIStartup', code);
-  for (const [pathname, search, route, cleared] of [
+  for (const [pathname, search, route, cleared, conflicts = []] of [
     ['/portal/auth', '', '/auth', true],
     ['/share-export-runner', '?client=1', '/share-export-runner', true],
     ['/portal/chat/new', '', '/chat/new', false],
+    ['/portal/chat/new', '', '/chat/new', true, [{ zh: '内置插件冲突', en: 'Built-in conflict' }]],
   ]) {
     let removals = 0;
     run({ location: { pathname, search } }, { getElementById: () => ({ remove: () => { removals++; } }) },
-      () => true, (value) => value === '/auth', () => ({ route }), () => ({ schemaVersion: 1, indexUrl: null }));
+      () => true, (value) => value === '/auth', () => ({ route }),
+      () => ({ schemaVersion: 1, indexUrl: null, builtin_conflicts: conflicts }));
     assert.equal(removals > 0, cleared, pathname);
   }
 });

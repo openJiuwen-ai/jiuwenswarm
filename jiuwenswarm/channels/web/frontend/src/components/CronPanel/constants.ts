@@ -28,6 +28,13 @@ export const CRON_TIMEOUT_MIN_SECONDS = 60;
 export const CRON_TIMEOUT_DEFAULT_SECONDS = 3600;
 export const CRON_TIMEOUT_MAX_SECONDS = 72 * 60 * 60; // 259200
 
+/** 按间隔调度：分钟单位下限（与管理面/转测文档 PR 7904 对齐） */
+export const CRON_INTERVAL_MIN_MINUTES = 5;
+/** 按间隔调度：小时单位下限 */
+export const CRON_INTERVAL_MIN_HOURS = 1;
+/** Web 面板每位用户可启用定时任务数：meta 读失败时的前端兜底 */
+export const CRON_DEFAULT_MAX_JOBS_PER_USER = 5;
+
 // 沿用旧 CronPanel/index.tsx 的时区选项列表
 export const TIMEZONE_OPTIONS = [
   'Asia/Shanghai',

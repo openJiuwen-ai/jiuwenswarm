@@ -43,14 +43,8 @@ from agent_gateway.common.mode_matrix import (
     is_team_plan_mode,
 )
 from agent_gateway.common.session_message import with_cross_session_history_metadata
-from agent_gateway.common.cron_team_completion import (
-    _drain_cron_delegation_grace_events,
-    apply_cron_team_round_event,
-    cron_team_round_should_end,
-    new_cron_team_round_state,
-)
+from jiuwenswarm.agents.harness.team.round_completion import TeamRoundCompletion
 
-from jiuwenswarm.common.cron_team_completion import cron_solo_harness_end_pending
 from jiuwenswarm.server.runtime.session.history_io import (
     run_history_io, run_stream_parser, stream_chunk_writes_history,
 )
@@ -1846,21 +1840,17 @@ def _resolve_channel_id(channel_id: str | None) -> str:
 def _resolve_request_language(request: Any) -> str:
     """Lead-in language for a team send, from the single turn resolver.
 
-    An existing session lock keeps the lead-in. ``with_language`` replaces
-    only that field, so the envelope set on the prepared ``UserTurn`` stays.
+    Calls ``_resolved_turn`` so the team check, ``detect`` and the fallback
+    language come from one place. An existing session lock keeps the lead-in.
+    ``with_language`` replaces only that field, so the envelope set on the
+    prepared ``UserTurn`` stays.
     """
     from jiuwenswarm.enterprise.config.preferred_language import (
-        resolve_preferred_language,
-        resolve_turn_language_state,
+        configured_preferred_language,
     )
-    from jiuwenswarm.server.runtime.agent_adapter.interface import get_session_language
+    from jiuwenswarm.server.runtime.agent_adapter.interface import _resolved_turn
 
-    stored = get_session_language(getattr(request, "session_id", None))
-    return resolve_turn_language_state(
-        request,
-        resolve_preferred_language(),
-        session_language=stored,
-    ).language
+    return _resolved_turn(request, configured_preferred_language()).language
 
 
 def _resolve_team_notice_language(request: Any | None = None) -> str:
@@ -2694,10 +2684,34 @@ def _is_group_heartbeat_request(request: Any) -> bool:
     return metadata.get("type") == "group_chat"
 
 
+async def _drain_cron_delegation_grace_events(
+    *,
+    request_queue: asyncio.Queue,
+    round_state: TeamRoundCompletion,
+    grace_seconds: float = 2.0,
+) -> list[dict[str, Any]]:
+    """Wait briefly after a solo harness final in case task.created events follow."""
+    drained: list[dict[str, Any]] = []
+    deadline = asyncio.get_running_loop().time() + grace_seconds
+    while asyncio.get_running_loop().time() < deadline:
+        timeout = max(0.0, deadline - asyncio.get_running_loop().time())
+        try:
+            event = await asyncio.wait_for(request_queue.get(), timeout=timeout)
+        except asyncio.TimeoutError:
+            break
+        if not isinstance(event, dict):
+            continue
+        drained.append(event)
+        round_state.observe(event)
+        if round_state.tasks_ever_created:
+            break
+    return drained
+
+
 async def _wait_for_bounded_team_round_events(
     *,
     request_queue: asyncio.Queue,
-    round_state: dict[str, Any],
+    round_state: TeamRoundCompletion,
     request_id: str,
     channel_id: str | None,
     session_id: str,
@@ -2708,7 +2722,7 @@ async def _wait_for_bounded_team_round_events(
         try:
             event = await asyncio.wait_for(request_queue.get(), timeout=0.1)
         except asyncio.TimeoutError:
-            if not require_terminal and cron_team_round_should_end(round_state):
+            if not require_terminal and round_state.can_complete():
                 break
             # Fallback: if the underlying team stream task has ended, no more
             # events will arrive.  Break so the agent stream can finalise and
@@ -2725,9 +2739,9 @@ async def _wait_for_bounded_team_round_events(
                         _resolve_channel_id(channel_id),
                         session_id,
                         request_id,
-                        round_state.get("workflow_completed"),
-                        round_state.get("leader_final_seen"),
-                        round_state.get("team_round_completed"),
+                        round_state.workflow_completed,
+                        round_state.leader_final_seen,
+                        round_state.team_round_completed,
                     )
                     break
             except Exception as exc:
@@ -2754,15 +2768,15 @@ async def _wait_for_bounded_team_round_events(
             break
         if require_terminal:
             continue
-        apply_cron_team_round_event(round_state, event)
-        if cron_team_round_should_end(round_state):
-            if cron_solo_harness_end_pending(round_state):
+        round_state.observe(event)
+        if round_state.can_complete():
+            if round_state.should_wait_for_delegation():
                 for grace_event in await _drain_cron_delegation_grace_events(
                     request_queue=request_queue,
                     round_state=round_state,
                 ):
                     yield grace_event
-                if not cron_team_round_should_end(round_state):
+                if not round_state.can_complete():
                     continue
             logger.info(
                 "[TeamHelpers] cron team round complete: channel_id=%s request_id=%s "
@@ -2770,11 +2784,11 @@ async def _wait_for_bounded_team_round_events(
                 "open_tasks=%s active_members=%s",
                 _resolve_channel_id(channel_id),
                 request_id,
-                round_state.get("workflow_completed"),
-                round_state.get("leader_final_seen"),
-                round_state.get("team_round_completed"),
-                len(round_state.get("open_team_tasks") or {}),
-                len(round_state.get("active_team_members") or {}),
+                round_state.workflow_completed,
+                round_state.leader_final_seen,
+                round_state.team_round_completed,
+                len(round_state.open_team_tasks),
+                len(round_state.active_team_members),
             )
             break
 
@@ -2794,10 +2808,11 @@ async def _finish_cron_team_stream_after_delegation_grace(
     completion = get_team_manager(channel_id).get_cron_completion(session_id)
     if completion is None or (expected_completion is not None and completion is not expected_completion):
         return
-    if completion.get("tasks_ever_created"):
+    facts: TeamRoundCompletion = completion["facts"]
+    if facts.tasks_ever_created:
         completion["finish_scheduled"] = False
         return
-    if not cron_team_round_should_end(completion):
+    if not facts.can_complete():
         completion["finish_scheduled"] = False
         return
     await _finish_cron_team_stream_after_round(channel_id, session_id, round_id, completion)
@@ -2858,21 +2873,22 @@ def _try_finish_cron_team_stream(
     completion = team_manager.setdefault_cron_completion(
         session_id,
         {
-            **new_cron_team_round_state(),
+            "facts": TeamRoundCompletion(),
             **team_manager.cron_completion_owner(session_id, cron_request_id),
             "channel_id": _resolve_channel_id(channel_id),
             "round_id": None,
             "finish_scheduled": False,
         },
     )
-    apply_cron_team_round_event(completion, event)
+    facts: TeamRoundCompletion = completion["facts"]
+    facts.observe(event)
     if isinstance(event, dict) and str(event.get("event_type") or "").strip() == "chat.final":
         completion["round_id"] = event.get("rid")
 
-    if cron_team_round_should_end(completion) and not completion.get("finish_scheduled"):
+    if facts.can_complete() and not completion.get("finish_scheduled"):
         completion["finish_scheduled"] = True
         round_id = completion.get("round_id")
-        if cron_solo_harness_end_pending(completion):
+        if facts.should_wait_for_delegation():
             asyncio.create_task(
                 _finish_cron_team_stream_after_delegation_grace(
                     channel_id,
@@ -6736,7 +6752,7 @@ async def _process_team_message_stream(
                         session_id,
                         rid,
                     )
-                    round_state = new_cron_team_round_state()
+                    round_state = TeamRoundCompletion()
                     try:
                         async for event in _wait_for_bounded_team_round_events(
                             request_queue=request_queue,
@@ -7010,7 +7026,7 @@ async def _process_team_message_stream(
 
         try:
             if is_bounded_round and request_queue is not None:
-                cron_round_state = new_cron_team_round_state()
+                cron_round_state = TeamRoundCompletion()
                 async for event in _wait_for_bounded_team_round_events(
                     request_queue=request_queue,
                     round_state=cron_round_state,

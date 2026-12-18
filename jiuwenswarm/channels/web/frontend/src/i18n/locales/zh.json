@@ -1768,6 +1768,11 @@
         "title": "语言",
         "description": "设置应用程序界面的显示语言。"
       },
+      "model_response_language": {
+        "title": "模型回复语言",
+        "description": "未在单次发送中指定语言时，模型按此偏好回复。自动表示跟随本轮内容。",
+        "auto": "自动"
+      },
       "max_context_size_mb": {
         "title": "知识容量上限（MB）",
         "description": "采集后超限时，回收至上限的60%。",
@@ -3940,7 +3945,9 @@
       "viaChatPrompt": "我们一起来设置一个定时任务吧。首先，说明定时任务在 WorkSwarm 中的工作方式。然后询问我需要安排什么，以及应该在什么时候运行。"
     },
     "stats": {
-      "total": "任务总数 {{count}}"
+      "total": "任务总数 {{count}}",
+      "quotaHint": "每位用户最多可同时启用 {{max}} 个定时任务（当前已启用 {{running}} 个）",
+      "quotaMetaFallback": "（配额配置暂不可用，当前按默认 {{default}} 限制）"
     },
     "tabs": {
       "list": "任务列表",
@@ -4045,7 +4052,8 @@
       "every": "每",
       "everyHoursPlaceholder": "小时数",
       "everyMinutesPlaceholder": "分钟数",
-      "integerOnlyHint": "间隔必须为大于等于 1 的整数",
+      "hoursIntegerHint": "间隔必须为大于等于 {{min}} 的整数小时",
+      "minutesIntegerHint": "间隔必须为大于等于 {{min}} 的整数分钟",
       "hoursUnit": "小时",
       "minutesUnit": "分钟",
       "intervalUnit": {
@@ -4195,6 +4203,7 @@
       "expiredCannotRunNow": "任务过期，无法执行",
       "disabledCannotRunNow": "任务已停止，无法执行",
       "expiredCannotEnable": "任务过期，无法启动",
+      "quotaReached": "运行中的定时任务已达上限（{{max}}），请先停止部分任务",
       "loadDetailFailed": "获取任务详情失败",
       "nameRequired": "任务名称不能为空",
       "cronRequired": "Cron 表达式不能为空",
@@ -5399,7 +5408,8 @@
       "skillPackageSingleFileTooLargeStreaming": "技能包内单个文件「{{fileName}}」解压后超过 {{limitMB}}MB 上限。请从技能包中移除或拆分该文件后重新上传。",
       "skillPackageUncompressedTooLarge": "技能包解压后总大小超过 {{limitMB}}MB 上限。请减少文件数量或压缩文件体积后重新上传。",
       "uninstallFailed": "卸载失败",
-      "uninstallFailedHint": "卸载失败，请稍后重试"
+      "uninstallFailedHint": "卸载失败，请稍后重试",
+      "builtinCapability": "技能 {{name}} 是平台内置能力，无需安装，可直接在对话中使用"
     }
   },
   "agent": {
@@ -6565,6 +6575,7 @@
       "pin": "置顶",
       "unpin": "取消置顶",
       "pinFailed": "置顶操作失败",
+      "pinMetadataUnreadable": "无法读取会话信息，置顶顺序未更改。请稍后重试。",
       "rename": "重命名",
       "renamePlaceholder": "输入新名称",
       "archiveConversation": "归档",
@@ -7104,6 +7115,9 @@
       "multiEnableMessage": "同时开启多个系统插件可能导致功能冲突，是否确认开启此插件？",
       "multiEnableConfirm": "确认开启",
       "conflictStatus": "需要处理",
+      "builtinConflictTitle": "内置系统插件冲突",
+      "builtinConflictHelp": "请发布方检查随应用提供的插件和排除配置，修正后完全退出并重新启动应用。",
+      "builtinId": "插件 ID “{{id}}” 已被内置系统插件使用，请修改 manifest.json 中的 package.id 后重新安装。",
       "conflictTitle": "检测到系统插件冲突",
       "conflictInvolved": "涉及插件",
       "conflictChoose": "选择要处理的插件",
@@ -8200,7 +8214,8 @@
         "cancelling": "正在取消…",
         "cancel": "取消",
         "failed": "停止失败：{{reason}}"
-      }
+      },
+      "placeholderModelsHint": "有 {{count}} 个模型连接未生效（API Key 占位值或配置不完整），请到「设置 → 模型」修改后重试"
     },
     "intro": {
       "title": "员工中心",

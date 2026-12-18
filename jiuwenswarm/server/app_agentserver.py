@@ -299,6 +299,10 @@ async def _run(host: str, port: int) -> None:
                 exc_info=True,
             )
 
+    from jiuwenswarm.extensions_v2.installation import prepare_packages
+
+    await prepare_packages()
+
     # Runtime trace is assembled before the Front import so a WS bind failure
     # still leaves a startup root on disk. Disabled settings load nothing heavy.
     trace_recorder = None
@@ -628,7 +632,11 @@ async def _run(host: str, port: int) -> None:
                     begin_drain = getattr(front, "begin_drain", None)
                     if callable(begin_drain):
                         begin_drain()
-                    await asyncio.sleep(0)
+                    drain = getattr(front, "drain", None)
+                    if callable(drain):
+                        await drain()
+                    else:
+                        await asyncio.sleep(0)
                 except BaseException:
                     _end_shutdown_step(
                         "shutdown.step.drain", drain_start_ns, "error"

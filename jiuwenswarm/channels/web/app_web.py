@@ -8,6 +8,7 @@ Supports ``--dotenv <path>`` for multi-instance isolation.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import base64
 import codecs
 import errno
@@ -27,7 +28,7 @@ import ssl
 import sys
 import threading
 import time
-from contextlib import closing
+from contextlib import closing, redirect_stdout
 from dataclasses import asdict
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -96,13 +97,45 @@ def _get_share_image_export_manager() -> ShareImageExportManager:
     return get_share_image_export_manager()
 
 
+def _canonicalized(path: Path) -> Path:
+    """Resolve ``path``, degrading to lexical normalization on failure.
+
+    ``Path.resolve(strict=False)`` needs no existing target but can still
+    raise ``OSError`` (unreachable network/mapped drives, broken junctions on
+    Windows) or ``RuntimeError`` (symlink loops). Startup must survive those:
+    fall back to ``os.path.abspath`` — it still collapses ``..`` segments (one
+    trigger of the allowlist asymmetry) — and log a warning; the remaining
+    non-canonical forms (symlinks, drive-letter case) merely restore the old
+    fail-closed behavior instead of breaking channel initialization.
+    """
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError) as exc:
+        logging.getLogger(__name__).warning(
+            "Workspace path %s could not be resolved (%s); "
+            "falling back to lexical normalization",
+            path,
+            exc,
+        )
+        return Path(os.path.abspath(path))
+
+
 def _get_user_workspace_dir() -> Path:
-    """Resolve the Web process workspace without importing the agent runtime."""
+    """Resolve the Web process workspace without importing the agent runtime.
+
+    The returned path should be canonical (symlink/junction segments, ``..``
+    segments and Windows drive-letter case are normalized): the file-api
+    allowlist derives its roots (``auto-harness``, ``.organizations``) from
+    this directory and compares them against ``Path.resolve()`` targets, so a
+    non-canonical root would fail the lexical containment check and turn
+    otherwise-readable workspace files into fail-closed 403s. Canonicalization
+    never raises: see ``_canonicalized`` for the failure fallback.
+    """
     configured = os.getenv("JIUWENSWARM_DATA_DIR", "").strip()
     if configured:
-        return Path(configured)
+        return _canonicalized(Path(configured))
     user_home = os.getenv("JIUWENSWARM_HOME", "").strip()
-    return (Path(user_home) if user_home else Path.home()) / ".jiuwenswarm"
+    return _canonicalized((Path(user_home) if user_home else Path.home()) / ".jiuwenswarm")
 
 
 def _profile_data_root() -> Path:
@@ -543,6 +576,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
     """Static file handler with SPA fallback to index.html."""
 
     _TOP_LEVEL_DOCUMENT_CSP = "frame-ancestors 'none'"
+    builtin_conflicts: tuple[dict[str, str], ...] = ()
     _EMBEDDABLE_DOCUMENT_CSP = "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads"
     _RECOVERY_DOCUMENT_CSP = (
         "sandbox allow-scripts allow-same-origin allow-modals; default-src 'none'; "
@@ -3810,6 +3844,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         document = _inject_user_web_runtime_config(file_path.read_text(encoding="utf-8"))
         body = inject_webui_startup(
             document, _get_user_workspace_dir(), locale, deployment_path=webui_deployment_path(),
+            builtin_conflicts=self.builtin_conflicts,
         ).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -3828,7 +3863,9 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
 
         try:
             root = _get_user_workspace_dir()
-            if self.command == "GET" and self.headers.get("Prefer") == "wait=15":
+            if self.builtin_conflicts:
+                startup = {"schemaVersion": 1, "indexUrl": None, "builtin_conflicts": self.builtin_conflicts}
+            elif self.command == "GET" and self.headers.get("Prefer") == "wait=15":
                 startup = wait_for_webui_startup(root, timeout=15)
             else:
                 startup = read_webui_startup(root)
@@ -3974,6 +4011,20 @@ def _serve_for_vite(server: ThreadingHTTPServer) -> None:
             thread.join()
 
 
+async def _prepare_webui_packages() -> tuple[dict[str, str], ...]:
+    """Publish WebUI resources independently of both backend registries."""
+    from jiuwenswarm.extensions_v2.installation import prepare_packages
+    from jiuwenswarm.extensions_v2.webui_loading import publish_webui_packages
+
+    data = await prepare_packages()
+    issues = [{"zh": item["zh"], "en": item["en"]} for item in data.get("builtin_conflicts", ())]
+    try:
+        await publish_webui_packages(data)
+    except Exception:
+        logging.exception("Could not publish the WebUI package selection")
+    return tuple(issues)
+
+
 def main() -> None:
     from jiuwenswarm.dotenv_early import get_parsed_dotenv
 
@@ -4043,6 +4094,10 @@ def main() -> None:
 
     class _ConfiguredHandler(_SpaStaticHandler):
         pass
+
+    # Vite reads the bound port from stdout. Keep startup diagnostics on stderr.
+    with redirect_stdout(sys.stderr if args.vite else sys.stdout):
+        _ConfiguredHandler.builtin_conflicts = asyncio.run(_prepare_webui_packages())
 
     desktop_token = (
         args.desktop_token

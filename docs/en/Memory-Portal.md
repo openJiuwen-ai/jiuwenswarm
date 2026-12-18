@@ -44,6 +44,13 @@ In Personal Edition, **Model settings** changes the supported LLMs used by the b
 Saved overrides apply to subsequent model calls and survive restarts. They are stored in Memory's local configuration database,
 not written back to Swarm's YAML. Restoring a field removes its override and uses the startup value again.
 
+### Video memory
+
+When Memory reports that video resources are available, the memory repository shows **Video Memory** after **Experience Memory**.
+Capability discovery, resource lists, details, covers and clip images use the same Swarm Web same-origin proxy; no separate Memory port needs to be exposed.
+Video uploads and media responses are streamed, including range reads. Available operations, upload limits and parsing requirements remain controlled by Memory.
+If the service has not enabled video resources, the entry remains hidden; Swarm does not bypass capability or permission checks by forcing it visible.
+
 ## Optional HTTP deployment
 
 Set `memory.builtin.jiuwen.mode: http` and provide `base_url`, `api_key`, `identity_org` and `identity_user` in the config file.

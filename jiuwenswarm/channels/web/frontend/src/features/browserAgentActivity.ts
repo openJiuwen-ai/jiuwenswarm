@@ -49,11 +49,16 @@ export function useBrowserAgentActivity(sessionId: string): boolean {
       (subagent) => subagent.subagent_type === 'browser_agent',
     ),
   );
-  const hasBrowserToolEvent = useSessionStore((state) =>
-    (state.runtimes[sessionId]?.teamMemberExecutionEvents ?? []).some(
+  const hasBrowserToolEvent = useSessionStore((state) => {
+    const runtime = state.runtimes[sessionId];
+    if (!runtime) return false;
+    if (runtime.teamMemberExecutionStore) {
+      return runtime.teamMemberExecutionStore.hasBrowserToolEvent;
+    }
+    return (runtime.teamMemberExecutionEvents ?? []).some(
       (event) => typeof event.tool_name === 'string' && event.tool_name.startsWith('browser_'),
-    ),
-  );
+    );
+  });
   return desktop?.isElectron && isTeam
     ? memberPanel.sessionId === sessionId && memberPanel.present
     : hasBrowserSubagent || hasBrowserToolEvent;

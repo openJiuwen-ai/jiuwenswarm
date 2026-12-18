@@ -95,6 +95,12 @@ export function ColleagueModelPicker({
               {t('chat.modelSelector.addModel')}
             </DropdownMenuItem>
           ) : null}
+
+        {(catalog.placeholderModels?.length ?? 0) > 0 ? (
+          <div className="px-2 py-1.5 text-xs text-[var(--color-text-secondary)] border-t border-[var(--color-border-default)] mt-1" data-testid="jiuwenmate-model-placeholder-hint">
+            {t('jiuwenmate.chat.placeholderModelsHint', { count: catalog.placeholderModels?.length ?? 0 })}
+          </div>
+        ) : null}
         </DropdownMenuContent>
       </div>
     </DropdownMenu>
