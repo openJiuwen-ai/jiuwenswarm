@@ -286,11 +286,13 @@ def get_secret(
     field_path: str = "",
     expected_model_id: str = "",
     expected_api_base: str = "",
+    require_api_base: bool = True,
 ) -> str:
     """Resolve an ``sg://`` reference to plaintext.
 
     When ``expected_model_id`` is given, the record must carry matching
-    ``model_id`` and ``api_base_hash`` metadata.  This binds a secret to one
+    ``model_id`` and (unless ``require_api_base`` is false for an explicit
+    migration rebind) ``api_base_hash`` metadata.  This binds a secret to one
     model endpoint: changing the endpoint in config can no longer redirect
     another model's key to an attacker.
 
@@ -344,11 +346,12 @@ def get_secret(
         )
     if expected_model_id:
         meta = _record_meta(record)
-        expected_hash = api_base_hash(expected_api_base)
-        if (
-            str(meta.get("model_id") or "") != expected_model_id
-            or str(meta.get("api_base_hash") or "") != expected_hash
-        ):
+        model_matches = str(meta.get("model_id") or "") == expected_model_id
+        api_base_matches = (
+            not require_api_base
+            or str(meta.get("api_base_hash") or "") == api_base_hash(expected_api_base)
+        )
+        if not (model_matches and api_base_matches):
             raise SecretBindingError(
                 f"security-gateway record {found_record_id!r} is bound to a different "
                 f"model or api_base ({field_path or '<unknown field>'})"
@@ -698,6 +701,7 @@ def migrate_model_api_keys(*, dry_run: bool = False) -> dict[str, Any]:
                     field_path="models.*.model_client_config.api_key",
                     expected_model_id=model_id,
                     expected_api_base=api_base,
+                    require_api_base=False,
                 )
             except Exception as exc:  # noqa: BLE001 - leave the reference for a later retry
                 logger.warning(
