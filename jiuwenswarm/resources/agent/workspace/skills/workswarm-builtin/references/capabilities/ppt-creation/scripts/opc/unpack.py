@@ -101,8 +101,13 @@ def unpack(archive: Path, target: Path) -> int:
         _root = str(target.resolve())
         _targets = set()
         for _name in member_names:
-            _parts = [p for p in str(_name).replace("\\", "/").lstrip("/").split("/")
-                      if p and p not in (".", "..")]
+            # 镜像 CPython zipfile._extract_member 路径规整：'/' 转 os.sep
+            # （POSIX 不把 '\' 当分隔符）、去盘符、丢弃 "."/".." 段。
+            _arcname = str(_name).replace("/", os.sep)
+            if os.path.altsep:
+                _arcname = _arcname.replace(os.path.altsep, os.sep)
+            _arcname = os.path.splitdrive(_arcname)[1]
+            _parts = [p for p in _arcname.split(os.sep) if p and p not in (".", "..")]
             _path = _root
             for _part in _parts:
                 _path = os.path.join(_path, _part)

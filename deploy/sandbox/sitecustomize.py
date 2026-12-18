@@ -82,8 +82,14 @@ else:
         root_abs = _os.path.abspath(root)
         targets = set()
         for name in members:
-            rel = str(name).replace("\\", "/").lstrip("/")
-            parts = [p for p in rel.split("/") if p and p not in (".", "..")]
+            # 镜像 CPython zipfile._extract_member 的路径规整：'/' 转 os.sep
+            # （POSIX 不把 '\' 当分隔符——反斜杠保留在文件名内）、去盘符、
+            # 丢弃 "."/".." 段。
+            arcname = str(name).replace("/", _os.sep)
+            if _os.path.altsep:
+                arcname = arcname.replace(_os.path.altsep, _os.sep)
+            arcname = _os.path.splitdrive(arcname)[1]
+            parts = [p for p in arcname.split(_os.sep) if p and p not in (".", "..")]
             if not parts:
                 continue
             path = root_abs

@@ -4235,8 +4235,14 @@ def normalize_extracted_perms(root: str, members=None) -> int:
         # then keep only the ones that stayed inside root.
         candidates = set()
         for name in members:
-            rel = str(name).replace("\\", "/").lstrip("/")
-            parts = [p for p in rel.split("/") if p and p not in (".", "..")]
+            # 镜像 CPython zipfile._extract_member 的路径规整：'/' 转 os.sep
+            # （POSIX 不把 '\' 当分隔符——反斜杠保留在文件名内）、去盘符、
+            # 丢弃 "."/".." 段，保证候选路径与实际落盘一致。
+            arcname = str(name).replace("/", os.sep)
+            if os.path.altsep:
+                arcname = arcname.replace(os.path.altsep, os.sep)
+            arcname = os.path.splitdrive(arcname)[1]
+            parts = [p for p in arcname.split(os.sep) if p and p not in (".", "..")]
             if not parts:
                 continue
             path = root_abs

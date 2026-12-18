@@ -151,3 +151,22 @@ def test_safe_extractall_integration_scope(tmp_path, _umask_077):
         assert (os.stat(str(keep)).st_mode & 0o777) == 0o600
     else:
         assert fixed == 0
+
+
+@pytest.mark.skipif(not IS_POSIX, reason="POSIX 反斜杠文件名语义")
+def test_posix_backslash_member_name_preserved(tmp_path, _umask_077):
+    """POSIX 上 zipfile 不把 '\\' 当分隔符：成员 a\\b.txt 是单个文件名，
+    候选重建必须与之对应，不得拆成 a/b.txt（检视意见回归）。"""
+    target = tmp_path / "out"
+    target.mkdir(parents=True)
+    zp = tmp_path / "a.zip"
+    _make_zip(str(zp), [("a\\b.txt", 0o600, "x"), ("sub/c.txt", 0o600, "y")])
+    with zipfile.ZipFile(str(zp)) as zf:
+        zf.extractall(str(target))
+        members = zf.namelist()
+    fixed = normalize_extracted_perms(str(target), members=members)
+    # a\b.txt 与 sub/c.txt 两个文件被归一化；不存在也不触碰 a/ 目录。
+    assert fixed == 2
+    assert (os.stat(str(target / "a\\b.txt")).st_mode & 0o777) == 0o644
+    assert not os.path.exists(str(target / "a"))
+    assert (os.stat(str(target / "sub" / "c.txt")).st_mode & 0o777) == 0o644
