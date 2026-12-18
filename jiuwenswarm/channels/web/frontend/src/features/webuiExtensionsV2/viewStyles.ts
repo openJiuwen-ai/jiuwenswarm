@@ -41,15 +41,70 @@ function resolveAsset(node: parseValue.Node | undefined, assetUrl: (path: string
   node.value = assetUrl(file.replace(/^\.\//, '')) + suffix;
 }
 
-function prepareDeclaration(decl: Declaration, names: Map<string, string>, assetUrl: (path: string) => string) {
-  const animation = /^(?:-webkit-)?animation(?:-name)?$/i.test(decl.prop);
-  if (!animation && !/(?:url|image-set)\(/i.test(decl.value)) return;
-  // Let the browser disambiguate a keyframe called "linear" from a timing function.
-  // Shorthands containing var() have no resolved longhands until computed-value time.
-  const shorthand = animation && !decl.prop.endsWith('-name') ? document.createElement('span').style : undefined;
+// In a shorthand each non-name component takes its first matching token.
+// For example, "ease linear" uses ease for timing and linear as the name.
+function animationComponent(node: parseValue.Node) {
+  if (node.type === 'function') {
+    if (/^(linear|steps|cubic-bezier)$/i.test(node.value)) return 'timing';
+    return;
+  }
+  if (node.type !== 'word') return;
+  const word = node.value.toLowerCase();
+  if (['linear', 'ease', 'ease-in', 'ease-out', 'ease-in-out', 'step-start', 'step-end'].includes(word)) return 'timing';
+  if (['normal', 'reverse', 'alternate', 'alternate-reverse'].includes(word)) return 'direction';
+  if (['none', 'forwards', 'backwards', 'both'].includes(word)) return 'fill';
+  if (word === 'running' || word === 'paused') return 'play';
+  const dimension = parseValue.unit(word);
+  if (word === 'infinite' || (dimension && !dimension.unit)) return 'iterations';
+  if (word === 'auto' || (dimension && ['s', 'ms'].includes(dimension.unit))) return 'duration';
+}
+
+function scopeAnimationNames(nodes: parseValue.Node[], names: Map<string, string>, occupied?: Set<string>) {
+  for (const node of nodes) {
+    if (node.type === 'div' && node.value === ',') {
+      occupied?.clear();
+      continue;
+    }
+    if (node.type === 'function' && node.value.toLowerCase() === 'var') {
+      // The variable is resolved at runtime. Only its fallback is part of the stylesheet.
+      const comma = node.nodes.findIndex((part) => part.type === 'div' && part.value === ',');
+      if (comma !== -1) scopeAnimationNames(node.nodes.slice(comma + 1), names, occupied);
+      continue;
+    }
+    const component = occupied && animationComponent(node);
+    if (occupied && component && !occupied.has(component)) {
+      occupied.add(component);
+    } else if (node.type === 'word' || node.type === 'string') {
+      node.value = names.get(node.value) ?? node.value;
+    }
+  }
+}
+
+function prepareAnimation(decl: Declaration, names: Map<string, string>) {
+  // Prefer the browser's parsed names. Shorthands with var() have no longhands until computed-value time.
+  const shorthand = decl.prop.toLowerCase().endsWith('-name') ? undefined : document.createElement('span').style;
   if (shorthand) shorthand.animation = decl.value;
   const value = parseValue(shorthand?.animationName || decl.value);
-  value.walk((node, index, siblings) => {
+  scopeAnimationNames(value.nodes, names, shorthand && !shorthand.animationName ? new Set() : undefined);
+  const result = value.toString();
+  if (shorthand?.animationName) {
+    if (result !== shorthand.animationName) {
+      shorthand.animationName = result;
+      decl.value = shorthand.animation;
+    }
+  } else {
+    decl.value = result;
+  }
+}
+
+function prepareDeclaration(decl: Declaration, names: Map<string, string>, assetUrl: (path: string) => string) {
+  if (/^(?:-webkit-)?animation(?:-name)?$/i.test(decl.prop)) {
+    if (names.size) prepareAnimation(decl, names);
+    return;
+  }
+  if (!/(?:url|image-set)\(/i.test(decl.value)) return;
+  const value = parseValue(decl.value);
+  value.walk((node) => {
     if (node.type === 'function') {
       const call = node.value.toLowerCase();
       if (call === 'url') {
@@ -61,27 +116,9 @@ function prepareDeclaration(decl: Declaration, names: Map<string, string>, asset
           if (child.type === 'string') resolveAsset(child, assetUrl);
         }
       }
-      // Only var() fallbacks can name keyframes inside an animation function.
-      return !animation || call === 'var';
-    }
-    if (animation && (node.type === 'string' || node.type === 'word')) {
-      if (
-        siblings !== value.nodes &&
-        !siblings.slice(0, index).some((part) => part.type === 'div' && part.value === ',')
-      )
-        return;
-      node.value = names.get(node.value) ?? node.value;
     }
   });
-  const result = value.toString();
-  if (shorthand?.animationName) {
-    if (result !== shorthand.animationName) {
-      shorthand.animationName = result;
-      decl.value = shorthand.animation;
-    }
-  } else {
-    decl.value = result;
-  }
+  decl.value = value.toString();
 }
 
 /** Compile once per registered view. The returned closure belongs to this activation only. */

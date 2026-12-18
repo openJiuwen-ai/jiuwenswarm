@@ -922,6 +922,49 @@ function installDom(t) {
   return { window: dom.window, defer: (cleanup) => cleanups.push(cleanup) };
 }
 
+test('scoped animations distinguish shorthand keywords from names when variables defer CSS parsing', async (t) => {
+  installDom(t);
+  const runtime = createWebUIRuntime({ catalog: componentCatalog });
+  runtime.start();
+  t.after(() => runtime.dispose());
+  const page = await loadPage(t, [
+    {
+      ...descriptor('pkg.motion', [view('motion', BELOW, 'session')]),
+      source: `
+        export function register(registrar) {
+          registrar.view('motion', {styleSheet: \`
+            @keyframes linear { from { opacity: 0; } }
+            @keyframes infinite { from { opacity: 0; } }
+            @keyframes fade { from { opacity: 0; } }
+            .idle { animation: var(--duration) linear 1s; }
+            .loop { animation: fade var(--duration, 1s) linear infinite; }
+            .pair { animation: var(--duration) linear linear, fade 2s linear; }
+            .timing { animation: fade 1s var(--timing, linear); }
+            .steps { animation: steps(3) var(--duration) linear; }
+            .count { animation: 2 var(--duration) infinite; }
+            .named { animation-name: var(--name, linear), infinite; }
+          \`});
+          registrar.registerEventHandler('ui.ready', () => {}, {viewId:'motion'});
+        }`,
+    },
+  ]);
+  const mount = mountView(runtime, page.registry, page.view('motion'), 's1');
+  t.after(() => mount.unmount());
+  renderPage({ root: text('Motion') }, mount.caller);
+  const scope = runtime.getInstance(webUIInstanceKey(mount.target)).styleScope.split(' ')[0];
+  const css = document.head.querySelector('style').textContent;
+  const linear = scope + '-animation-0';
+  const infinite = scope + '-animation-1';
+  const fade = scope + '-animation-2';
+  assert.ok(css.includes('animation: var(--duration) linear 1s;'));
+  assert.ok(css.includes(`animation: ${fade} var(--duration, 1s) linear infinite;`));
+  assert.ok(css.includes(`animation: var(--duration) linear ${linear}, ${fade} 2s linear;`));
+  assert.ok(css.includes(`animation: ${fade} 1s var(--timing, linear);`));
+  assert.ok(css.includes(`animation: steps(3) var(--duration) ${linear};`));
+  assert.ok(css.includes(`animation: 2 var(--duration) ${infinite};`));
+  assert.ok(css.includes(`animation-name: var(--name, ${linear}), ${infinite};`));
+});
+
 test('styles belong to the target activation and view until its last instance leaves', async (t) => {
   installDom(t);
   const runtime = createWebUIRuntime({ catalog: componentCatalog });
