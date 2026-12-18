@@ -75,7 +75,9 @@ async def test_seven_events_and_kill_cloud_decision(tmp_path, reply, returncode)
         assert all(event["callerId"] == "call-test" and event["pid"] > 0 for event in events)
         # The native client still performs three ReadFile calls. Only the first
         # unchanged read needs a cloud decision; later reads reuse it locally.
-        assert len([event for event in events if event["name"] == "file_read" and event["arguments"] == str(source)]) == 1, [
+        source_reads = [event for event in events if event["name"] == "file_read"
+                        and event["arguments"] == str(source)]
+        assert len(source_reads) == 1, [
             (event["name"], Path(event["arguments"]).name, event["localResult"]) for event in events
             if event["name"].startswith("file_")
         ]

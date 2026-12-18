@@ -1079,7 +1079,8 @@ class WindowsGuardExecution:
                 via = "file_read_decision_reuse"
                 self._file_read_reuse_count += 1
                 logging.getLogger(__name__).debug(
-                    "CP5 file read decision reused session=%s tool_call=%s execution=%s pid=%s target=%s reuse_count=%s",
+                    "CP5 file read decision reused session=%s tool_call=%s execution=%s "
+                    "pid=%s target=%s reuse_count=%s",
                     self.context.session_id, self.context.tool_call_id, self.context.execution_id,
                     pid, read_snapshot[2], self._file_read_reuse_count,
                 )
@@ -1109,7 +1110,8 @@ class WindowsGuardExecution:
                     self.context.session_id, self.context.execution_id, version, self._policy()[1], result.permission.value,
                 )
                 return False
-            if not self.context.active or not self.job.contains(pid) or (cached is not None and not self._file_read_cache_active):
+            if (not self.context.active or not self.job.contains(pid)
+                    or (cached is not None and not self._file_read_cache_active)):
                 logging.getLogger(__name__).warning(
                     "CP5 program startup decision could not be finalized session=%s execution=%s active=%s contains=%s result=%s",
                     self.context.session_id, self.context.execution_id, self.context.active, self.job.contains(pid),

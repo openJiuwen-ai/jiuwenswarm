@@ -735,6 +735,7 @@ def make_read_reuse_execution(tmp_path, operation, *, concrete=False):
     return target, engine, execution, starts
 
 
+@pytest.mark.skipif(os.name != "nt", reason="file read decision reuse is win32-only")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("concrete,expected_mode", [(False, "authorize"), (True, "report")])
 async def test_repeated_file_read_reuses_allow_without_more_cloud_events(tmp_path, concrete, expected_mode):
@@ -767,6 +768,7 @@ async def test_repeated_file_read_reuses_allow_without_more_cloud_events(tmp_pat
         await bridge.close()
 
 
+@pytest.mark.skipif(os.name != "nt", reason="file read decision reuse is win32-only")
 @pytest.mark.asyncio
 async def test_concurrent_same_file_reads_share_one_inflight_decision(tmp_path):
     entered, release = asyncio.Event(), asyncio.Event()
@@ -852,6 +854,7 @@ async def test_file_read_reuse_does_not_cache_deny(tmp_path):
         await execution.close()
 
 
+@pytest.mark.skipif(os.name != "nt", reason="file read decision reuse is win32-only")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("change", ["rewrite", "replace", "tool_end"])
 async def test_file_read_reuse_rechecks_file_version_after_cloud_wait(tmp_path, change):
@@ -904,6 +907,7 @@ async def test_file_read_reuse_falls_back_without_process_identity(tmp_path):
         await execution.close()
 
 
+@pytest.mark.skipif(os.name != "nt", reason="file read decision reuse is win32-only")
 @pytest.mark.asyncio
 async def test_file_read_reuse_still_refreshes_policy_on_cache_hit(tmp_path):
     from unittest.mock import Mock
@@ -963,6 +967,7 @@ async def test_local_only_file_read_does_not_collect_reuse_snapshot(tmp_path, mo
         await execution.close()
 
 
+@pytest.mark.skipif(os.name != "nt", reason="file read decision reuse is win32-only")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mutation", ["write", "delete"])
 async def test_legacy_native_mutation_receipt_also_invalidates_read_reuse(tmp_path, mutation):
@@ -983,6 +988,7 @@ async def test_legacy_native_mutation_receipt_also_invalidates_read_reuse(tmp_pa
         await execution.close()
 
 
+@pytest.mark.skipif(os.name != "nt", reason="file read decision reuse is win32-only")
 @pytest.mark.asyncio
 async def test_local_ask_does_not_reuse_allow_until_after_user_approval(tmp_path):
     registry = RuntimeApprovalRequests()
@@ -1045,6 +1051,7 @@ async def test_trusted_system_image_skips_execution_prompt_and_cloud(tmp_path):
         await execution.close()
 
 
+@pytest.mark.skipif(os.name != "nt", reason="file read decision reuse is win32-only")
 @pytest.mark.asyncio
 async def test_execution_only_force_once_does_not_disable_pure_read_reuse(tmp_path):
     operation = AsyncMock(return_value=PermissionResult(PermissionLevel.ALLOW))
@@ -1187,7 +1194,12 @@ async def test_trusted_image_rechecks_process_start_after_evidence_wait(tmp_path
         "enabled": True, "defaults": {"read": "allow", "write": "allow", "exec": "allow"},
     })
     original = execution._trusted_system_image_evidence
-    execution._trusted_system_image_evidence = lambda pid, path: (pid, 100, original(pid, path)[2], original(pid, path)[3])
+
+    def process_start_with_mismatch(pid, path):
+        evidence = original(pid, path)
+        return pid, 100, evidence[2], evidence[3]
+
+    execution._trusted_system_image_evidence = process_start_with_mismatch
     execution.job.process_start_time = lambda _pid: 101
     try:
         assert not await execution.check_resource(123, {"kind": "file", "accesses": [
