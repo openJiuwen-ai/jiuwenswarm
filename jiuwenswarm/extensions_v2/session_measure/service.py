@@ -54,9 +54,9 @@ def _notification_input(
     view: Mapping, request: SessionRequestUsage | None, changes: list[UsageUnit],
 ) -> dict:
     """Keep native window readings without changing the shared query snapshot."""
-    window = view["context"]
     data = {**view, **(request or {}), "changed": changes}
-    data["context"] = {"tokens": window["tokens"]} if "tokens" in window else {}
+    window = data.pop("context")
+    data["context_tokens"] = window.get("tokens")
     if data.get("context_window_tokens") is None:
         data["context_window_tokens"] = window.get("window")
     if data.get("usage_percent") is None:

@@ -38,7 +38,10 @@ async def test_core_echoes_changed_units() -> None:
     register_session_measure_event(bus)
     await bus.trigger(Event(OPS_BUILD_EVENT_TYPE, None))
     changed = ("context",)
-    data = {"context": {"tokens": 120}, "rateLimits": [], "changed": changed}
+    data = {
+        "context_tokens": 120, "context_window_tokens": 1000, "usage_percent": 12,
+        "rateLimits": [], "changed": changed,
+    }
     result = await bus.trigger(Event(SESSION_MEASURE_EVENT, data))
     assert result == {"changed": changed}
 

@@ -27,16 +27,10 @@ class SessionRequestUsage(TypedDict, total=False):
     model: str | None
 
 
-class SessionMeasureContext(TypedDict, total=False):
-    """Current occupancy, independent of the request's cumulative input tokens."""
-
-    tokens: int | float
-
-
 class SessionMeasureInput(SessionRequestUsage):
     """Host observations, with unavailable optional readings omitted."""
 
-    context: SessionMeasureContext
+    context_tokens: int | float | None
     rateLimits: list[dict[str, object]]
     cost: NotRequired[dict[str, int | float]]
     turns: NotRequired[int]

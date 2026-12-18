@@ -28,12 +28,11 @@ files:
 
 ## 2. 输入输出与字段
 
-Event 输入为只读 Mapping；使用 `event.event_input["context"]` 访问。平台填写全部字段，插件只读。
+Event 输入为平台提供的只读 Mapping。插件直接用 `event.event_input["context_tokens"]` 读取窗口已用量。
 
 | 字段 | 类型 / 出现条件 | 含义与约束 |
 | --- | --- | --- |
-| context | Mapping，必有，无可靠占用读数时为 {} | 只保留当前窗口占用 tokens |
-| context.tokens | 非负有限 number，可缺省 | 已有权威观测的输入侧窗口占用；不是本轮累计消耗，也不是输出 token |
+| context_tokens | 非负有限 number 或 null，必有 | 当前上下文窗口已占用的输入 Token 数，含缓存命中部分。无权威读数时为 null，实际空窗口为 0 |
 | context_window_tokens | number 或 null，必有 | 当前窗口容量。优先取原生入口的值，缺失时取用量快照的 window |
 | usage_percent | number 或 null，必有 | 占用百分数，保留原生精度和真实零值。原生值缺失时用同一容量下的快照百分数 |
 | rateLimits | 数组，必有 | 提供商速率窗口；当前生产来源未接入，固定 []，不表示无限额度 |
@@ -45,7 +44,7 @@ Event 输入为只读 Mapping；使用 `event.event_input["context"]` 访问。�
 | turns | 可选 int>=0 | 当前保留主历史里已提交、去重后的原生用户轮次数；未知会话省略，已知空会话可为 0 |
 | changed | 非空数组 | 仅含 context、turns 中发生变化的项，按此顺序排列，无重复 |
 
-两类通知都使用顶层 `context_window_tokens` 和 `usage_percent`。通知不再重复提供 `context.window` 和 `context.percent`，原有 `ops.session.usage()` 查询结构保持不变。
+自动通知和主动检查产生的通知都使用顶层 `context_tokens`、`context_window_tokens` 和 `usage_percent`。`changed` 中的 `"context"` 标识窗口变化，通知中没有 `context` 对象。单独查询 `ops.session.usage()` 仍返回 `context.tokens`、`context.window` 和 `context.percent`。
 
 Deep 或 Team 主 Agent 自动通知时，输入顶层同时提供下列本次请求字段。主动调用 `ops.session.measure()` 只检查会话读数，不附带这组字段，避免把历史摘要误认为当前请求。插件可用 `event.event_input.get("request_id")` 判断。字段只供通知使用，不写入比较记录。
 
@@ -90,7 +89,7 @@ USER 可记录变化、刷新自己的缓存或查询 usage 明细。建议原�
 
 `context.usage.updated` 已移除，无兼容别名。旧插件需要先改为订阅 `session.measure`，按只读 Mapping 读取通知，从 `ops.session_context.session_id` 取得会话身份。原生通知保留逐请求字段，默认回执只含 changed。插件不得假设每个请求都会产生通知。使用 `ops.session.usage()` 和 `ops.session.turns()` 查询已有数据时不会触发通知。需要主动检查变化时才调用 `ops.session.measure()`。
 
-参考 Claude Mods 固定提交 `bf2323b3021c9d3db7a31e1e7d61068c3f704497` 的输入和结果字段。本地适配使用无参 Ops，由宿主读取数据，并加入 `turns`。没有可靠窗口时允许 `context={}`。当前生产环境未提供速率和费用读数。
+参考 Claude Mods 固定提交 `bf2323b3021c9d3db7a31e1e7d61068c3f704497` 的输入和结果字段。本地适配使用无参 Ops，由宿主读取数据，并加入 `turns`。窗口指标直接放在通知顶层，未知值为 null。当前生产环境未提供速率和费用读数。
 
 - [事件与 Ops 功能测试](../../../../../tests/unit_tests/extensions_v2/test_session_measure.py)
 - [宿主关闭测试](../../../../../tests/unit_tests/extensions_v2/management/test_local_cli.py)

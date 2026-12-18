@@ -46,7 +46,7 @@ async def test_measure_reports_only_changes_for_the_bound_session(probe, session
     result = await _command(probe)
     assert result["receipt"] == {"changed": ["context", "turns"]}
     assert result["notifications"] == [{
-        "context": {"tokens": 120}, "context_window_tokens": 1000, "usage_percent": 12,
+        "context_tokens": 120, "context_window_tokens": 1000, "usage_percent": 12,
         "rateLimits": [], "turns": 1, "changed": ["context", "turns"],
     }]
     assert result["usage"]["context"] == {"tokens": 120, "window": 1000, "percent": 12}
@@ -71,7 +71,7 @@ async def test_native_and_command_share_baseline_without_channel_metadata(probe,
     result = await _command(probe)
     assert result["receipt"] == {"changed": []}
     assert result["notifications"] == [{
-        "context": {"tokens": 120}, "rateLimits": [],
+        "context_tokens": 120, "rateLimits": [],
         "turns": 1, "changed": ["context", "turns"], "session_id": "s1", "request_id": "r1",
         "input_tokens": 320, "output_tokens": 40, "total_tokens": 360,
         "cache_tokens": 80, "cache_hit_rate": "25.0%", "model": "main",
