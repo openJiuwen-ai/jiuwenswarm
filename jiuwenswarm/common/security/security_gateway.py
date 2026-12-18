@@ -286,15 +286,15 @@ def get_secret(
     field_path: str = "",
     expected_model_id: str = "",
     expected_api_base: str = "",
-    require_api_base: bool = True,
+    api_base_check: str = "strict",
 ) -> str:
     """Resolve an ``sg://`` reference to plaintext.
 
     When ``expected_model_id`` is given, the record must carry matching
-    ``model_id`` and (unless ``require_api_base`` is false for an explicit
-    migration rebind) ``api_base_hash`` metadata.  This binds a secret to one
-    model endpoint: changing the endpoint in config can no longer redirect
-    another model's key to an attacker.
+    ``model_id`` metadata.  ``api_base_check`` controls the endpoint binding:
+    ``"strict"`` (default, config loading) requires ``api_base_hash`` to match;
+    ``"allow_missing"`` (migration) accepts a legacy record without that hash;
+    ``"ignore"`` (explicit migration rebind) skips the endpoint check.
 
     Raises:
         SecretStoreUnavailableError: the package or vault is unavailable.
@@ -345,12 +345,22 @@ def get_secret(
             f"security-gateway record {record_id!r} does not exist ({field_path or '<unknown field>'})"
         )
     if expected_model_id:
+        if api_base_check not in ("strict", "allow_missing", "ignore"):
+            raise ValueError(f"unknown api_base_check mode: {api_base_check!r}")
         meta = _record_meta(record)
         model_matches = str(meta.get("model_id") or "") == expected_model_id
-        api_base_matches = (
-            not require_api_base
-            or str(meta.get("api_base_hash") or "") == api_base_hash(expected_api_base)
-        )
+        meta_api_base_hash = str(meta.get("api_base_hash") or "")
+        if api_base_check == "ignore":
+            api_base_matches = True
+        elif api_base_check == "allow_missing":
+            api_base_matches = (
+                not meta_api_base_hash
+                or meta_api_base_hash == api_base_hash(expected_api_base)
+            )
+        else:
+            api_base_matches = (
+                meta_api_base_hash == api_base_hash(expected_api_base)
+            )
         if not (model_matches and api_base_matches):
             raise SecretBindingError(
                 f"security-gateway record {found_record_id!r} is bound to a different "
@@ -613,12 +623,18 @@ def _is_migratable_api_key(value: Any) -> bool:
     return True
 
 
-def migrate_model_api_keys(*, dry_run: bool = False) -> dict[str, Any]:
+def migrate_model_api_keys(
+    *, dry_run: bool = False, rebind_api_base: bool = False
+) -> dict[str, Any]:
     """Move plaintext model api_keys into the vault and leave references.
 
-    Existing ``exec:``, ``${VAR}`` and ``sg://`` values are skipped.  The
-    function writes the config through ``update_config`` so the file lock and
-    YAML round-trip are the same as every other configuration write.
+    Existing ``exec:``, ``${VAR}`` values are skipped.  Existing ``sg://``
+    references are rewritten to the current record id and rebound to the
+    current ``api_base`` only when the record has no ``api_base_hash`` yet or
+    when ``rebind_api_base`` is explicitly requested; a reference whose record
+    is bound to another endpoint is otherwise left untouched.  The function
+    writes the config through ``update_config`` so the file lock and YAML
+    round-trip are the same as every other configuration write.
     """
     from jiuwenswarm.common import config as config_module
 
@@ -642,13 +658,31 @@ def migrate_model_api_keys(*, dry_run: bool = False) -> dict[str, Any]:
                         for rid in _model_api_key_record_ids(model_id)
                     }
                     if key in expected_refs:
+                        api_base = str(
+                            config_module.resolve_env_vars(
+                                str(client.get("api_base") or "")
+                            )
+                            or ""
+                        )
+                        try:
+                            get_secret(
+                                key,
+                                field_path="models.*.model_client_config.api_key",
+                                expected_model_id=model_id,
+                                expected_api_base=api_base,
+                                api_base_check=(
+                                    "ignore" if rebind_api_base else "allow_missing"
+                                ),
+                            )
+                        except Exception:  # noqa: BLE001 - not rebindable in this mode
+                            continue
                         rebound += 1
         return {"migrated": migrated, "rebound": rebound, "dry_run": True}
 
     migrated = 0
     rebound = 0
     changed = False
-    superseded_references: set[str] = set()
+    api_base_mode = "ignore" if rebind_api_base else "allow_missing"
 
     def _mutate(data: dict[str, Any]) -> dict[str, Any] | None:
         nonlocal migrated, rebound, changed
@@ -701,7 +735,7 @@ def migrate_model_api_keys(*, dry_run: bool = False) -> dict[str, Any]:
                     field_path="models.*.model_client_config.api_key",
                     expected_model_id=model_id,
                     expected_api_base=api_base,
-                    require_api_base=False,
+                    api_base_check=api_base_mode,
                 )
             except Exception as exc:  # noqa: BLE001 - leave the reference for a later retry
                 logger.warning(
@@ -714,22 +748,12 @@ def migrate_model_api_keys(*, dry_run: bool = False) -> dict[str, Any]:
                 record_id_for_model_api_key(model_id), plaintext, meta=meta
             )
             if key != canonical_ref:
-                superseded_references.add(key)
                 client["api_key"] = canonical_ref
             rebound += 1
             changed = True
         return data if changed else None
 
     config_module.update_config(_mutate)
-    for reference in superseded_references:
-        try:
-            delete_secret(reference)
-        except Exception as exc:  # noqa: BLE001 - new record is already written
-            logger.warning(
-                "security-gateway: legacy record %s could not be removed: %s",
-                reference,
-                exc,
-            )
     return {"migrated": migrated, "rebound": rebound, "dry_run": False}
 
 
@@ -744,6 +768,11 @@ def main(argv: list[str] | None = None) -> int:
         help="move plaintext model api_keys into the security-gateway vault",
     )
     migrate.add_argument("--dry-run", action="store_true", help="report without writing")
+    migrate.add_argument(
+        "--rebind-api-base",
+        action="store_true",
+        help="also rebind existing references whose api_base_hash no longer matches",
+    )
     set_key = subparsers.add_parser(
         "set-model-api-key",
         help="store one model api_key and update its config.yaml reference",
@@ -758,7 +787,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "migrate-model-api-keys":
         try:
-            result = migrate_model_api_keys(dry_run=args.dry_run)
+            result = migrate_model_api_keys(
+                dry_run=args.dry_run, rebind_api_base=args.rebind_api_base
+            )
         except Exception as exc:  # noqa: BLE001 - CLI reports a single actionable line
             os.write(2, f"migration failed: {exc}\n".encode("utf-8"))
             return 1

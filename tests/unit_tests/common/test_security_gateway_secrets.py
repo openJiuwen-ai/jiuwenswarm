@@ -446,7 +446,7 @@ def test_migrate_rebinds_existing_reference(tmp_path, monkeypatch) -> None:
     ) == "sk-old"
 
 
-def test_migrate_rebinds_record_after_api_base_change(tmp_path, monkeypatch) -> None:
+def test_migrate_rejects_record_bound_to_other_api_base_without_flag(tmp_path, monkeypatch) -> None:
     reference = sg.put_secret(
         sg.record_id_for_model_api_key("mdl-test"),
         "sk-old",
@@ -481,13 +481,75 @@ def test_migrate_rebinds_record_after_api_base_change(tmp_path, monkeypatch) -> 
 
     result = sg.migrate_model_api_keys()
 
+    assert result == {"migrated": 0, "rebound": 0, "dry_run": False}
+    stored = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert stored["models"]["defaults"][0]["model_client_config"]["api_key"] == reference
+    assert sg.get_secret(
+        reference,
+        expected_model_id="mdl-test",
+        expected_api_base="https://old.example.com/v1",
+    ) == "sk-old"
+    with pytest.raises(sg.SecretBindingError):
+        sg.get_secret(
+            reference,
+            expected_model_id="mdl-test",
+            expected_api_base="https://new.example.com/v1",
+        )
+
+    result = sg.migrate_model_api_keys(rebind_api_base=True)
+
     assert result == {"migrated": 0, "rebound": 1, "dry_run": False}
     assert sg.get_secret(
         reference,
         expected_model_id="mdl-test",
         expected_api_base="https://new.example.com/v1",
     ) == "sk-old"
+    with pytest.raises(sg.SecretBindingError):
+        sg.get_secret(
+            reference,
+            expected_model_id="mdl-test",
+            expected_api_base="https://old.example.com/v1",
+        )
 
+
+def test_migrate_rebinds_record_without_api_base_hash(tmp_path, monkeypatch) -> None:
+    reference = sg.put_secret(
+        sg.record_id_for_model_api_key("mdl-test"),
+        "sk-old",
+        meta={"model_id": "mdl-test"},
+    )
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        yaml.safe_dump(
+            {
+                "models": {
+                    "defaults": [
+                        {
+                            "model_id": "mdl-test",
+                            "model_client_config": {
+                                "api_key": reference,
+                                "api_base": "https://new.example.com/v1",
+                            },
+                        }
+                    ]
+                }
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(config_module, "CONFIG_YAML_PATH", config_path)
+    monkeypatch.setattr(config_module, "get_config_file", lambda: config_path)
+    monkeypatch.setattr(config_module, "refresh_external_cli_state_sidecar", lambda *_a, **_k: None)
+
+    result = sg.migrate_model_api_keys()
+
+    assert result == {"migrated": 0, "rebound": 1, "dry_run": False}
+    assert sg.get_secret(
+        reference,
+        expected_model_id="mdl-test",
+        expected_api_base="https://new.example.com/v1",
+    ) == "sk-old"
 
 def test_migrate_rewrites_legacy_reference_to_hashed_record(tmp_path, monkeypatch) -> None:
     legacy_id = sg.legacy_record_id_for_model_api_key("team/a")
@@ -537,8 +599,7 @@ def test_migrate_rewrites_legacy_reference_to_hashed_record(tmp_path, monkeypatc
         expected_model_id="team/a",
         expected_api_base="https://api.example.com/v1",
     ) == "sk-legacy"
-    with pytest.raises(sg.SecretNotFoundError):
-        sg.get_secret(legacy_reference)
+    assert sg.get_secret(legacy_reference) == "sk-legacy"
 
 
 def test_migrate_model_api_keys(tmp_path, monkeypatch) -> None:
