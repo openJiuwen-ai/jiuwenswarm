@@ -56,7 +56,7 @@ async def test_auto_memory_uses_live_session_adapter(
         params={"project_dir": str(tmp_path), "mode": "code.normal"},
     )
 
-    interface_module._trigger_auto_memory_extraction(
+    await interface_module._trigger_auto_memory_extraction(
         RootAdapter(),
         request,
         "sess-auto-memory",
@@ -97,7 +97,7 @@ async def test_auto_memory_keeps_adapter_without_session_cache_accessor(
         params={"project_dir": str(tmp_path), "mode": "code.normal"},
     )
 
-    interface_module._trigger_auto_memory_extraction(
+    await interface_module._trigger_auto_memory_extraction(
         adapter,
         request,
         "sess-auto-memory-fallback",

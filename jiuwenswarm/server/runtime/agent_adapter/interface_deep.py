@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 import asyncio
 import copy
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -3176,6 +3177,7 @@ class JiuWenSwarmDeepAdapter:
         self._session_messaging_toolkit: SessionMessagingToolkit | None = None
         self._session_messaging_route_rail: SessionMessagingRouteRail | None = None
         self._runtime_state_write_task: asyncio.Task[None] | None = None
+        self._runtime_state_pending: dict[str, Any] | None = None
         self._channel_id: str | None = None
         self._is_cron_execution: bool = False
         # (name, load_record, manifest.version)
@@ -3318,7 +3320,10 @@ class JiuWenSwarmDeepAdapter:
         """Persist diagnostic Git/runtime state without delaying chat handling.
 
         One write runs at a time. A call that arrives while a write is in
-        flight returns without starting another. The worker thread receives
+        flight does not start another immediately: the newest parameters are
+        parked on the instance and a follow-up write is chained from the
+        in-flight task's done callback, so the latest mode/language/channel/
+        project state is never dropped. The worker thread receives
         ``language`` already resolved by the caller and does not read
         ContextVar.
         """
@@ -3328,6 +3333,14 @@ class JiuWenSwarmDeepAdapter:
         # break request configuration.
         current = getattr(self, "_runtime_state_write_task", None)
         if current is not None and not current.done():
+            # 在飞时不丢更新：挂起最新参数，在飞写完成后的回调补写一次。
+            self._runtime_state_pending = {
+                "mode": mode,
+                "language": language,
+                "channel": channel,
+                "session_id": session_id,
+                "project_dir": project_dir,
+            }
             return
 
         async def _write() -> None:
@@ -3361,6 +3374,18 @@ class JiuWenSwarmDeepAdapter:
                     "[JiuWenSwarmDeepAdapter] async runtime_state write failed",
                     exc_info=True,
                 )
+            # 在飞期间到达的调用只挂起参数不落盘；这里补写，保证最新
+            # mode/language/channel/project 状态最终落盘（合并写语义）。
+            pending = getattr(self, "_runtime_state_pending", None)
+            if pending:
+                self._runtime_state_pending = None
+                try:
+                    self._schedule_runtime_state_write(**pending)
+                except Exception:
+                    logger.debug(
+                        "[JiuWenSwarmDeepAdapter] chained runtime_state write failed",
+                        exc_info=True,
+                    )
 
         task.add_done_callback(_clear)
 
@@ -11133,8 +11158,7 @@ class JiuWenSwarmDeepAdapter:
                 "induce_llm_policy": _ttse_induce_llm_policy(),
             }
             try:
-                import inspect
-
+                # 模块顶部已 import inspect，此处不再局部导入（G.VAR.03 遮蔽）。
                 params = inspect.signature(TTSEConfig).parameters
                 allowed_kinds = (
                     inspect.Parameter.POSITIONAL_OR_KEYWORD,
@@ -21095,7 +21119,9 @@ class JiuWenSwarmDeepAdapter:
                     authorization_context.is_interactive_web
                 )
                 self._runtime_prompt_rail.set_request_metadata(request.metadata)
-            self._write_runtime_state(
+            # Offload git/subprocess + file write like the configure path so
+            # streaming turns do not stall the Worker event loop (/health).
+            self._schedule_runtime_state_write(
                 mode=mode,
                 language=resolved_language,
                 channel=resolved_channel,
@@ -24147,6 +24173,8 @@ class JiuWenSwarmDeepAdapter:
         )
 
         messages = self._get_recent_messages(session_id, window=RECENT_MESSAGE_WINDOW)
+        if inspect.isawaitable(messages):
+            messages = await messages
         if not messages:
             return {"status": "no_turn"}
 
@@ -24164,7 +24192,7 @@ class JiuWenSwarmDeepAdapter:
 
         return {"status": "ok", "summary": summary_text.strip()}
 
-    def _get_recent_messages(self, session_id: str, window: int = 30) -> list[Any]:
+    async def _get_recent_messages(self, session_id: str, window: int = 30) -> list[Any]:
         """从当前 agent 对话上下文中提取最近N条消息。
 
         查找顺序：
@@ -24172,7 +24200,7 @@ class JiuWenSwarmDeepAdapter:
         2. 父 adapter 查找 session-scoped child adapter 的 context_engine
            （解决 /btw 等侧查询在 parent adapter 上执行时，会话上下文在 child adapter
            中而 parent 的 context_engine 未加载该 session 的问题）
-        3. 回退到从磁盘读取兼容格式的 history 文件
+        3. 回退到从磁盘读取兼容格式的 history 文件（``asyncio.to_thread``）
         """
         # --- 快速路径：当前 adapter 的 context_engine 已加载 ---
         if self._instance is not None and self._instance.react_agent is not None:
@@ -24216,13 +24244,13 @@ class JiuWenSwarmDeepAdapter:
                                 exc,
                             )
 
-        # --- 回退路径：从磁盘读取兼容格式 history ---
+        # --- 回退路径：从磁盘读取兼容格式 history（off event loop）---
         # 典型场景：/resume 之后，context_engine 还未加载新 session 的上下文，
         # 但磁盘上已有该 session 的历史消息。
         try:
             from types import SimpleNamespace
 
-            records = load_history_records(session_id)
+            records = await asyncio.to_thread(load_history_records, session_id)
             if not records:
                 logger.debug(
                     "[JiuWenSwarmDeepAdapter] _get_recent_messages: no history records on disk for session %s",
@@ -24475,6 +24503,8 @@ class JiuWenSwarmDeepAdapter:
 
         # 2) 获取最近对话消息（保持原始格式，不做 str() 转换）
         messages = self._get_recent_messages(session_id, window=RECENT_MESSAGE_WINDOW)
+        if inspect.isawaitable(messages):
+            messages = await messages
         if not messages and not system_prompt:
             return {"status": "no_context"}
 

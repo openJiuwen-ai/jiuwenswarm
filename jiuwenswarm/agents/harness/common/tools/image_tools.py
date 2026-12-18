@@ -137,6 +137,15 @@ def _make_missing_key_error() -> str:
     )
 
 
+def _read_local_image_bytes(src: str) -> bytes:
+    """Sync local image file read. Run via asyncio.to_thread.
+
+    Local IO failures raise and must stay outside ``_RetryExecutor``.
+    """
+    with open(src, "rb") as img_f:
+        return img_f.read()
+
+
 async def _invoke_openai_vision(src: str, q: str) -> str:
     api_key, api_base, model = _get_vision_api_credentials()
     if not api_key:
@@ -144,8 +153,7 @@ async def _invoke_openai_vision(src: str, q: str) -> str:
 
     try:
         if os.path.exists(src):
-            with open(src, "rb") as img_f:
-                img_bytes = img_f.read()
+            img_bytes = await asyncio.to_thread(_read_local_image_bytes, src)
             b64 = base64.b64encode(img_bytes).decode("utf-8")
             mime = _MimeResolver.from_path(src)
             img_block = {
@@ -191,8 +199,7 @@ async def _invoke_gemini_vision(src: str, q: str) -> str:
     try:
         mime = _MimeResolver.from_path(src)
         if os.path.exists(src):
-            with open(src, "rb") as f:
-                data = f.read()
+            data = await asyncio.to_thread(_read_local_image_bytes, src)
             part = types.Part.from_bytes(data=data, mime_type=mime)
         elif _PathHelper.is_sandbox(src):
             return _make_sandbox_error_msg()

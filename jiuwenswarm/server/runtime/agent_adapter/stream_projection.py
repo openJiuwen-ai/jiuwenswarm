@@ -1124,7 +1124,7 @@ class StreamResponsePipeline:
         if not self.plugin_owns_memory and self.ports.is_auto_memory_enabled(
             mode, config
         ) and self.ports.is_memory_enabled(mode, config):
-            self.ports.trigger_auto_memory_extraction(
+            await self.ports.trigger_auto_memory_extraction(
                 self.adapter, self.request, self.session_id, is_stream=True
             )
 
