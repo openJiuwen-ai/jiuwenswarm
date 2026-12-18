@@ -5454,21 +5454,21 @@ class MessageHandler(FileTransferMixin, ABC):
                 # 部分路径的 cron 身份只在 metadata（job_id/run_id）里，不在
                 # session_id 前缀上，仅看前缀会漏 settle。
                 _cf_final = chunk.payload or {}
+                _cf_is_chat_final = isinstance(_cf_final, dict) and (
+                    str(_cf_final.get("event_type") or "") == "chat.final"
+                )
                 _cron_meta = (
                     request_metadata.get("cron")
                     if isinstance(request_metadata, dict)
                     and isinstance(request_metadata.get("cron"), dict)
                     else {}
                 )
-                if (
-                    isinstance(_cf_final, dict)
-                    and str(_cf_final.get("event_type") or "") == "chat.final"
-                    and (
-                        _cron_meta.get("job_id")
-                        or _cron_meta.get("run_id")
-                        or str(session_id or "").strip().startswith("cron_")
-                    )
-                ):
+                _cf_is_cron_session = bool(
+                    _cron_meta.get("job_id")
+                    or _cron_meta.get("run_id")
+                    or str(session_id or "").strip().startswith("cron_")
+                )
+                if _cf_is_chat_final and _cf_is_cron_session:
                     try:
                         _late_sid = str(session_id or "").strip()
                         _late_tasks = getattr(self, "_late_final_settle_tasks", None)
