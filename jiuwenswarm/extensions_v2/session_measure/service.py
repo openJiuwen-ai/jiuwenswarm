@@ -198,7 +198,11 @@ class SessionMeasurementService:
         try:
             await self._measure(key, item)
         except Exception:  # A telemetry failure must not interrupt a completed round.
-            logger.warning("[ExtensionsV2] session.measure failed for session=%s", item.context.session_id, exc_info=True)
+            logger.warning(
+                "[ExtensionsV2] session.measure failed for session=%s",
+                item.context.session_id,
+                exc_info=True,
+            )
 
     async def close(self) -> None:
         """Stop outstanding native notifications before unloading plugins."""
