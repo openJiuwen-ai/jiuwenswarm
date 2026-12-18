@@ -64,6 +64,7 @@ Agent Core 提供工具上下文内的 I/O 观察接口；Swarm 绑定实际权�
 - Core 的同步和异步 HTTP 出口逐次检查请求和重定向。Swarm 搜索/网页获取已有的 `asyncio.to_thread` 路径可把同步 I/O 的授权交给所属事件循环；禁止在同一个事件循环中同步等待它自己处理授权。
 - Windows DLL 捕获 NtReadFile/NtWriteFile、创建/截断、删除和重命名、进程创建/终止、WinHTTP 以及 Winsock 收发。重命名拆成单目标操作，不合并 scopeMatch。
 - 同一工具调用内，同一进程对同一未变化文件的重复 ReadFile 复用首次允许结论，后续不再发送 authorize 或 report。每次读取仍重新执行本地权限判断和真实文件读取；文件写删或版本变化、进程创建时间变化、策略变化、工具调用结束都会使复用失效。ASK、DENY 和 cloud unavailable 不缓存，取证失败退回逐次审核。进程内 SDK 文件读取遵循同一规则。
+- 对精确名单内系统 DLL 的 read+exec 映像加载，只有实际进程为预期 PowerShell、规范化路径精确匹配、文件身份和全部硬链接均位于可信系统目录时才本地允许且不再送云。当前名单仅包括 clr.dll、mscoreei.dll、kernel.appcore.dll、version.dll、rpcss.dll、cryptsp.dll 的既定系统路径。非默认 ASK/DENY 不被覆盖，证据查询后重新核对策略版本和进程创建时间，且不生成后续原生操作可消费的授权。exec-only、其他进程、其他路径和多资源操作不适用；本批不做 Authenticode 校验，事件也不能区分自动依赖加载与脚本显式加载同一可信系统 DLL。
 - 文件、命令、网络继续使用已有 PermissionEngine 和运行时授权链路，未新建独立的策略优先级。
 
 ### 覆盖边界

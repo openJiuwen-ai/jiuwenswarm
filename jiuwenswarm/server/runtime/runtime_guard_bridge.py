@@ -38,6 +38,21 @@ from jiuwenswarm.server.runtime.win_file_identity import read_file_identity
 _REQUEST = struct.Struct("<5I")
 _REPLY = struct.Struct("<3I")
 _MAX_REQUEST_BYTES = 128 * 1024  # Matches GUARD_MAX_REQUEST_BYTES in guard.c.
+_TRUSTED_SYSTEM_IMAGE_FILES = {
+    "c:/windows/microsoft.net/framework64/v4.0.30319/clr.dll",
+    "c:/windows/microsoft.net/framework64/v4.0.30319/mscoreei.dll",
+    "c:/windows/system32/kernel.appcore.dll",
+    "c:/windows/system32/version.dll",
+    "c:/windows/system32/rpcss.dll",
+    "c:/windows/system32/cryptsp.dll",
+}
+_TRUSTED_SYSTEM_IMAGE_ROOTS = (
+    "c:/windows/system32/", "c:/windows/microsoft.net/", "c:/windows/winsxs/",
+)
+_TRUSTED_SHELL_IMAGES = {
+    "c:/windows/system32/windowspowershell/v1.0/powershell.exe",
+    "c:/program files/powershell/7/pwsh.exe",
+}
 
 
 class RuntimeApprovalRequests:
@@ -683,6 +698,54 @@ class WindowsGuardExecution:
             return None
         return snapshot, version, fingerprint
 
+    @staticmethod
+    def _canonical_image_path(path):
+        return os.path.normcase(str(Path(path).resolve())).replace("\\", "/")
+
+    def _trusted_system_image_evidence(self, pid, raw_path):
+        if sys.platform != "win32":
+            return None
+        query_image = getattr(self.job, "process_image", None)
+        query_start = getattr(self.job, "process_start_time", None)
+        if query_image is None or query_start is None:
+            return None
+        try:
+            image = self._canonical_image_path(query_image(pid))
+            if image not in _TRUSTED_SHELL_IMAGES:
+                return None
+            started = query_start(pid)
+            path = self._canonical_image_path(self.file_path(raw_path))
+            if path not in _TRUSTED_SYSTEM_IMAGE_FILES:
+                return None
+            identity = read_file_identity(Path(path))
+            if (type(started) is not int or started <= 0 or identity is None or identity.directory
+                    or identity.size is None or identity.last_write_time is None or identity.change_time is None):
+                return None
+            for alias in identity.link_paths:
+                if not self._canonical_image_path(alias).startswith(_TRUSTED_SYSTEM_IMAGE_ROOTS):
+                    return None
+            return pid, started, path, identity
+        except (OSError, RuntimeError, ValueError):
+            return None
+
+    def _is_trusted_system_image_load(self, pid, subject, result):
+        if result.is_denied or subject.get("kind") != "file":
+            return None
+        accesses = subject.get("accesses", [])
+        actions = [action for _path, action in accesses]
+        if (not accesses or any(action not in {"read", "exec"} for _path, action in accesses)
+                or "read" not in actions or "exec" not in actions
+                or len({path for path, _action in accesses}) != 1):
+            return None
+        # Only the host's execution-configuration fallback can be replaced.
+        # Every other ASK, including user and user-group rules, stays intact.
+        if (result.permission == PermissionLevel.ASK
+                and (result.matched_rule != "immutable_project_execution_config"
+                     or any(match.permission == PermissionLevel.ASK and not match.is_default
+                            for match in result.matches))):
+            return None
+        return self._trusted_system_image_evidence(pid, accesses[0][0])
+
     def _file_access_snapshot(self, resources):
         accesses, identities = set(), {}
         for raw_path, mask in resources:
@@ -905,8 +968,10 @@ class WindowsGuardExecution:
                 if name is not None:
                     result = engine.check_network_access(f"{name}:{subject['port']}")
                     via = f"resolved_domain:{name}"
+        single_file_read = (event_name == "file_read" and len(subject.get("accesses", [])) == 1
+                            and subject["accesses"][0][1] == "read")
         force_once = (bool(subject.get(LINKED_FILE_IDENTITIES))
-                      or result.matched_rule == "immutable_project_execution_config"
+                      or (result.matched_rule == "immutable_project_execution_config" and not single_file_read)
                       or "del_guard" in (result.matched_rule or "") or subject["kind"] == "process")
         if subject.get("kind") == "file" and len(subject.get("accesses", [])) > 1:
             split = await self._split_remembered_file_accesses(
@@ -968,6 +1033,27 @@ class WindowsGuardExecution:
                     PermissionMatch(category, "", PermissionLevel.ALLOW, remembered, "user"),
                 ))
 
+        trusted_image_load = None
+        accesses = subject.get("accesses", [])
+        actions = [action for _path, action in accesses]
+        if (subject.get("kind") == "file" and not result.is_denied and len({path for path, _action in accesses}) == 1
+                and "read" in actions and "exec" in actions and all(action in {"read", "exec"} for action in actions)):
+            trusted_image_load = await asyncio.to_thread(self._is_trusted_system_image_load, pid, subject, result)
+            # Evidence lookup must not revive a verdict after a policy or process change.
+            if version != self._policy()[1] or not self.context.active or not self.job.contains(pid):
+                return False
+            if trusted_image_load is not None:
+                try:
+                    current_start = await asyncio.to_thread(self.job.process_start_time, pid)
+                except (OSError, RuntimeError):
+                    return False
+                if current_start != trusted_image_load[1]:
+                    return False
+                if version != self._policy()[1] or not self.context.active or not self.job.contains(pid):
+                    return False
+                result = PermissionResult(PermissionLevel.ALLOW, matched_rule="trusted_system_image",
+                                          matches=result.matches, targets=result.targets)
+                via = "trusted_system_image"
         if subject["kind"] == "program":
             event_name, event_arguments = "process_spawn", subject["exe"]
         if subject["kind"] == "file" and event_name == "file_delete" and not result.is_denied:
@@ -976,7 +1062,7 @@ class WindowsGuardExecution:
                 for key in keys:
                     self.native_decision_grants.pop(key, None)
                 return self._resource_decision(pid, subject, version, result, True, "native_decision_reuse")
-        if self.operation_decision is not None and event_name is not None:
+        if self.operation_decision is not None and event_name is not None and not trusted_image_load:
             # Each real operation is observed once, before confirmation. Rechecks
             # inside _approve deliberately do not create a second event.
             local_result = result
@@ -1042,7 +1128,7 @@ class WindowsGuardExecution:
                 )
         if _transport and result.matched_rule == "net_guard:defaults":
             return self._resource_decision(pid, subject, version, result, True, "transport_default")
-        if (subject["kind"] == "file" and event_name is not None
+        if (subject["kind"] == "file" and event_name is not None and not trusted_image_load
                 and result.is_allowed and self.operation_decision is not None):
             for path, operation in subject["accesses"]:
                 self.native_decision_grants[(pid, path, operation)] = version

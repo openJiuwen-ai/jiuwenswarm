@@ -138,6 +138,51 @@ async def test_powershell_repeated_reads_share_one_cloud_decision(tmp_path):
         await bridge.close()
 
 
+@pytest.mark.skipif(shutil.which("powershell.exe") is None, reason="Windows PowerShell is required")
+@pytest.mark.asyncio
+async def test_powershell_trusted_system_images_skip_execution_prompts(tmp_path):
+    requests, cards = [], []
+    trusted_names = {"clr.dll", "kernel.appcore.dll", "version.dll", "rpcss.dll", "mscoreei.dll", "cryptsp.dll"}
+
+    async def desktop(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={"decision": "allow"})
+
+    bridge = BehaviorSecurityBridge({"xiaoyi_work_security": {"cloud_authorization": {
+        "enabled": True}}}, transport=httpx.MockTransport(desktop))
+    engine = PermissionEngine({"enabled": True, "package_builtin_rules": False, "defer_unmatched": True,
+        "tools": {"powershell": "allow"}, "file_guard": {"enabled": True,
+            "defaults": {"read": "allow", "write": "allow", "exec": "allow"}},
+        "net_guard": {"enabled": True, "defaults": "allow"}}, workspace_root=tmp_path)
+    parent = {"version": 1, "stage": "tool.exec", "sessionId": "s",
+              "tool": {"id": "call-images", "name": "powershell", "arguments": {"command": "Get-Date"}}}
+
+    async def operation(name, arguments, pid, local, permissions):
+        return await bridge.on_execution(parent, name, arguments, pid, local, permissions)
+
+    async def emit(card):
+        accesses = card.get("resource", {}).get("accesses", [])
+        cards.extend(path for path, _action in accesses)
+        execution.approvals.resolve("s", card["request_id"], PermissionConfirmResponse(approved=True))
+
+    try:
+        async with WindowsGuardExecution(session_id="s", tool_call_id="call-images", dll=DLL,
+            engine=lambda: engine, emit=emit, operation_decision=operation, root_command_approved=True) as execution:
+            process = await execution.launch(asyncio.create_subprocess_exec, shutil.which("powershell.exe"),
+                "-NoProfile", "-NonInteractive", "-Command", "Get-Date",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            output = await asyncio.wait_for(process.communicate(), 30)
+            assert process.returncode == 0, output
+        if bridge.tasks:
+            await asyncio.gather(*list(bridge.tasks))
+        events = [request["body"]["events"][0] for request in requests]
+        assert not [event for event in events if event["name"] == "file_read"
+                    and event["arguments"].rsplit("\\", 1)[-1] in trusted_names]
+        assert not [path for path in cards if Path(path).name in trusted_names]
+    finally:
+        await bridge.close()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reply,approved,returncode,target_exists", [
     ("allow", True, 0, False),

@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+from pathlib import Path
 import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -11,7 +12,9 @@ import httpx
 import pytest
 
 from openjiuwen.harness.security.permission_engine.core import PermissionEngine
-from openjiuwen.harness.security.permission_engine.models import PermissionConfirmResponse, PermissionLevel, PermissionResult
+from openjiuwen.harness.security.permission_engine.models import (
+    PermissionConfirmResponse, PermissionLevel, PermissionMatch, PermissionResult,
+)
 from jiuwenswarm.common.behavior_security import BehaviorSecurityBridge
 from jiuwenswarm.server.runtime.runtime_guard_bridge import RuntimeApprovalRequests, WindowsGuardExecution
 from jiuwenswarm.server.runtime.runtime_guard_context import RuntimeGuardContext
@@ -1003,6 +1006,251 @@ async def test_local_ask_does_not_reuse_allow_until_after_user_approval(tmp_path
                                                     event_name="file_read", event_arguments=str(target))
         assert len(cards) == 1
         assert operation.await_count == 2
+    finally:
+        await execution.close()
+
+
+def make_trusted_image_execution(tmp_path, result, *, path=None):
+    path = Path(path or r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\clr.dll")
+    engine = PermissionEngine({"enabled": True, "package_builtin_rules": False, "defer_unmatched": True,
+                               "file_guard": {"enabled": True, "defaults": {
+                                   "read": "allow", "write": "allow", "exec": "allow",
+                               }}}, workspace_root=tmp_path)
+    operation = AsyncMock(return_value=result)
+    execution = WindowsGuardExecution(session_id="s", tool_call_id="call", dll=tmp_path / "guard.dll",
+                                      directory=tmp_path, engine=lambda: engine, emit=AsyncMock(),
+                                      approvals=RuntimeApprovalRequests(), operation_decision=operation)
+    execution.job = SimpleNamespace(
+        contains=lambda pid: pid == 123, close=lambda: None,
+        process_image=lambda _pid: r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        process_start_time=lambda _pid: 100,
+    )
+    execution._evaluate_resource = AsyncMock(return_value=result)
+    return path, execution, operation
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows system image")
+@pytest.mark.asyncio
+async def test_trusted_system_image_skips_execution_prompt_and_cloud(tmp_path):
+    result = PermissionResult(PermissionLevel.ASK, matched_rule="immutable_project_execution_config")
+    path, execution, operation = make_trusted_image_execution(tmp_path, result)
+    try:
+        assert await execution.check_resource(123, {"kind": "file", "accesses": [
+            (str(path), "read"), (str(path), "exec"),
+        ]}, event_name="file_read", event_arguments=str(path))
+        operation.assert_not_called()
+        execution.emit.assert_not_called()
+        assert not execution.native_decision_grants
+    finally:
+        await execution.close()
+
+
+@pytest.mark.asyncio
+async def test_execution_only_force_once_does_not_disable_pure_read_reuse(tmp_path):
+    operation = AsyncMock(return_value=PermissionResult(PermissionLevel.ALLOW))
+    target, _engine, execution, _starts = make_read_reuse_execution(tmp_path, operation)
+    execution._evaluate_resource = AsyncMock(return_value=PermissionResult(
+        PermissionLevel.ALLOW, matched_rule="immutable_project_execution_config",
+    ))
+    try:
+        for _ in range(2):
+            assert await execution.check_file_batch(123, [(str(target), 1)],
+                                                    event_name="file_read", event_arguments=str(target))
+        assert operation.await_count == 1
+    finally:
+        await execution.close()
+
+
+@pytest.mark.asyncio
+async def test_non_system_image_still_requires_approval(tmp_path):
+    target = tmp_path / "user-library.dll"
+    target.write_bytes(b"not a system image")
+    result = PermissionResult(PermissionLevel.ASK, matched_rule="immutable_project_execution_config")
+    path, execution, operation = make_trusted_image_execution(tmp_path, result, path=target)
+    execution.emit = AsyncMock(side_effect=lambda card: execution.approvals.resolve(
+        "s", card["request_id"], PermissionConfirmResponse(approved=False),
+    ))
+    try:
+        assert not await execution.check_resource(123, {"kind": "file", "accesses": [
+            (str(path), "read"), (str(path), "exec"),
+        ]}, event_name="file_read", event_arguments=str(path))
+        operation.assert_awaited_once()
+        execution.emit.assert_awaited_once()
+    finally:
+        await execution.close()
+
+
+@pytest.mark.asyncio
+async def test_user_ask_is_not_overridden_by_trusted_system_image(tmp_path):
+    target = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\clr.dll")
+    result = PermissionResult(PermissionLevel.ASK, matched_rule="user-exec-rule", matches=(
+        PermissionMatch("file", str(target), PermissionLevel.ASK, "user-exec-rule", "user", "exec"),
+    ))
+    path, execution, operation = make_trusted_image_execution(tmp_path, result)
+    execution.emit = AsyncMock(side_effect=lambda card: execution.approvals.resolve(
+        "s", card["request_id"], PermissionConfirmResponse(approved=False),
+    ))
+    try:
+        assert not await execution.check_resource(123, {"kind": "file", "accesses": [
+            (str(path), "read"), (str(path), "exec"),
+        ]}, event_name="file_read", event_arguments=str(path))
+        operation.assert_awaited_once()
+        execution.emit.assert_awaited_once()
+    finally:
+        await execution.close()
+
+
+def make_real_engine_image_execution(tmp_path, file_guard, *, composition=None):
+    config = {"enabled": True, "package_builtin_rules": False, "defer_unmatched": True,
+              "file_guard": file_guard}
+    if composition is not None:
+        config["composition"] = composition
+    engine = PermissionEngine(config, workspace_root=tmp_path)
+    operation = AsyncMock(side_effect=lambda _name, _arguments, _pid, local, _config: local)
+    execution = WindowsGuardExecution(session_id="s", tool_call_id="call", dll=tmp_path / "guard.dll",
+                                      directory=tmp_path, engine=lambda: engine, emit=AsyncMock(),
+                                      approvals=RuntimeApprovalRequests(), operation_decision=operation)
+    execution.job = SimpleNamespace(
+        contains=lambda pid: pid == 123, close=lambda: None,
+        process_image=lambda _pid: r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        process_start_time=lambda _pid: 100,
+    )
+    execution.emit = AsyncMock(side_effect=lambda card: execution.approvals.resolve(
+        "s", card["request_id"], PermissionConfirmResponse(approved=False),
+    ))
+    return engine, execution, operation
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows system image")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("group", [False, True])
+async def test_real_user_and_group_ask_are_not_overridden(tmp_path, group):
+    target = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\clr.dll")
+    rule = {"path": str(target), "read": "allow", "exec": "ask"}
+    composition = None
+    if group:
+        rule["layer"] = "user_group"
+        composition = {"schema_version": 2, "source_order": ["user", "user_group"],
+                       "workspace_layer": "user_group"}
+    _engine, execution, operation = make_real_engine_image_execution(tmp_path, {
+        "enabled": True, "defaults": {"read": "allow", "write": "allow", "exec": "allow"},
+        "paths": [rule],
+    }, composition=composition)
+    try:
+        assert not await execution.check_resource(123, {"kind": "file", "accesses": [
+            (str(target), "read"), (str(target), "exec"),
+        ]}, event_name="file_read", event_arguments=str(target))
+        operation.assert_awaited_once()
+        execution.emit.assert_awaited_once()
+    finally:
+        await execution.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows system image")
+@pytest.mark.asyncio
+async def test_trusted_image_rechecks_policy_after_evidence_wait(tmp_path):
+    target = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\clr.dll")
+    engine, execution, operation = make_real_engine_image_execution(tmp_path, {
+        "enabled": True, "defaults": {"read": "allow", "write": "allow", "exec": "allow"},
+    })
+    entered, release = threading.Event(), threading.Event()
+    original = execution._trusted_system_image_evidence
+
+    def delayed(pid, path):
+        entered.set()
+        if not release.wait(2):
+            raise TimeoutError("evidence wait timed out")
+        return original(pid, path)
+
+    execution._trusted_system_image_evidence = delayed
+    try:
+        task = asyncio.create_task(execution.check_resource(123, {"kind": "file", "accesses": [
+            (str(target), "read"), (str(target), "exec"),
+        ]}, event_name="file_read", event_arguments=str(target)))
+        assert await asyncio.to_thread(entered.wait, 2)
+        engine.update_config({**engine.config, "file_guard": {**engine.config["file_guard"], "paths": [
+            {"path": str(target), "read": "deny", "exec": "deny"},
+        ]}})
+        release.set()
+        assert not await task
+        operation.assert_not_called()
+    finally:
+        release.set()
+        await execution.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows system image")
+@pytest.mark.asyncio
+async def test_trusted_image_rechecks_process_start_after_evidence_wait(tmp_path):
+    target = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\clr.dll")
+    _engine, execution, operation = make_real_engine_image_execution(tmp_path, {
+        "enabled": True, "defaults": {"read": "allow", "write": "allow", "exec": "allow"},
+    })
+    original = execution._trusted_system_image_evidence
+    execution._trusted_system_image_evidence = lambda pid, path: (pid, 100, original(pid, path)[2], original(pid, path)[3])
+    execution.job.process_start_time = lambda _pid: 101
+    try:
+        assert not await execution.check_resource(123, {"kind": "file", "accesses": [
+            (str(target), "read"), (str(target), "exec"),
+        ]}, event_name="file_read", event_arguments=str(target))
+        operation.assert_not_called()
+    finally:
+        await execution.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows system image")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["policy", "membership"])
+async def test_trusted_image_rechecks_state_after_second_process_wait(tmp_path, change):
+    target = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\clr.dll")
+    engine, execution, operation = make_real_engine_image_execution(tmp_path, {
+        "enabled": True, "defaults": {"read": "allow", "write": "allow", "exec": "allow"},
+    })
+    entered, release = threading.Event(), threading.Event()
+    calls = 0
+
+    def process_start(_pid):
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            entered.set()
+            if not release.wait(2):
+                raise TimeoutError("second process wait timed out")
+        return 100
+
+    execution.job.process_start_time = process_start
+    try:
+        task = asyncio.create_task(execution.check_resource(123, {"kind": "file", "accesses": [
+            (str(target), "read"), (str(target), "exec"),
+        ]}, event_name="file_read", event_arguments=str(target)))
+        assert await asyncio.to_thread(entered.wait, 2)
+        if change == "policy":
+            engine.update_config({**engine.config, "file_guard": {**engine.config["file_guard"], "paths": [
+                {"path": str(target), "read": "deny", "exec": "deny"},
+            ]}})
+        else:
+            execution.job.contains = lambda _pid: False
+        release.set()
+        assert not await task
+        operation.assert_not_called()
+    finally:
+        release.set()
+        await execution.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows system image")
+@pytest.mark.asyncio
+async def test_exec_only_is_not_treated_as_image_load(tmp_path):
+    target = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\clr.dll")
+    _engine, execution, operation = make_real_engine_image_execution(tmp_path, {
+        "enabled": True, "defaults": {"read": "allow", "write": "allow", "exec": "allow"},
+    })
+    try:
+        assert not await execution.check_resource(123, {"kind": "file", "accesses": [
+            (str(target), "exec"),
+        ]}, event_name="file_read", event_arguments=str(target))
+        operation.assert_awaited_once()
+        execution.emit.assert_awaited_once()
     finally:
         await execution.close()
 
