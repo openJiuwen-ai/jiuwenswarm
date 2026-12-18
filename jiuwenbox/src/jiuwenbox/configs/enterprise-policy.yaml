@@ -1,4 +1,4 @@
-# Keep in sync with lite-policy.yaml (full copy except name/runtime/network.mode).
+# Keep shared fields (filesystem_policy, process, syscall, network.egress) in sync with lite-policy.yaml.
 # Policy schema version. Currently only version 1 is supported.
 version: 1
 
