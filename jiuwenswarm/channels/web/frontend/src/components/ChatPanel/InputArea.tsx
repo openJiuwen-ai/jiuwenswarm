@@ -995,6 +995,9 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const [slashSkills, setSlashSkills] = useState<InputAreaSkillItem[]>([]);
   const [slashCatalogLoading, setSlashCatalogLoading] = useState(false);
   const [slashCatalogLoaded, setSlashCatalogLoaded] = useState(false);
+  const slashCatalogRequestIdRef = useRef(0);
+  const slashCatalogAbortRef = useRef<AbortController | null>(null);
+  const slashCatalogInFlightRef = useRef(false);
   const [modeMenuAnchor, setModeMenuAnchor] = useState<DOMRect | null>(null);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [attachMenuAnchor, setAttachMenuAnchor] = useState<DOMRect | null>(null);
@@ -1721,38 +1724,64 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     [composerSuggestionItems],
   );
 
-  // 切换 Agent 时重置已加载标记并重拉命令目录：企业版目录按当前 Agent 的勾选配置过滤。
+  // 切换 Agent 时重置已加载标记并中止在飞请求，避免旧目录迟到响应覆盖新 Agent。
   useEffect(() => {
+    slashCatalogRequestIdRef.current += 1;
+    slashCatalogInFlightRef.current = false;
+    slashCatalogAbortRef.current?.abort();
+    slashCatalogAbortRef.current = null;
     setSlashCatalogLoaded(false);
+    setSlashCatalogLoading(false);
     setSlashCommands([]);
+    return () => {
+      slashCatalogRequestIdRef.current += 1;
+      slashCatalogInFlightRef.current = false;
+      slashCatalogAbortRef.current?.abort();
+      slashCatalogAbortRef.current = null;
+    };
   }, [selectedAgentId]);
 
   useEffect(() => {
     if (
       !composerSuggestion ||
       (composerSuggestion.kind !== 'slash' && composerSuggestion.kind !== 'skill') ||
-      slashCatalogLoaded || slashCatalogLoading
+      slashCatalogLoaded || slashCatalogInFlightRef.current
     ) {
       return;
     }
+    const requestId = ++slashCatalogRequestIdRef.current;
+    const controller = new AbortController();
+    slashCatalogAbortRef.current = controller;
+    slashCatalogInFlightRef.current = true;
     setSlashCatalogLoading(true);
-    // 命令目录与技能目录独立加载、独立兜底：一侧失败不影响另一侧。
-    const commandCatalog = webRequest<{ commands?: SlashCommandMeta[] }>('commands.list', {
-      work_mode: activeSession?.work_mode ?? workMode,
-    })
+    const isCurrent = () => slashCatalogRequestIdRef.current === requestId && !controller.signal.aborted;
+    let commandsOk = false;
+    let skillsOk = false;
+    // 命令目录与技能目录独立加载、独立兜底：一侧失败不影响另一侧；
+    // 任一失败都保持 loaded=false，下次打开建议面板时重试。
+    const commandCatalog = webRequest<{ commands?: SlashCommandMeta[] }>(
+      'commands.list',
+      { work_mode: activeSession?.work_mode ?? workMode },
+      { signal: controller.signal },
+    )
       .then((commandData) => {
+        if (!isCurrent()) return;
+        commandsOk = true;
         setSlashCommands(commandData.commands ?? []);
       })
       .catch((error) => {
+        if (!isCurrent()) return;
         console.error('Failed to load slash command catalog:', error);
         setSlashCommands([]);
       });
     const skillCatalog = webRequest<{ skills?: InputAreaSkillItem[]; plugins?: InputAreaInstalledPlugin[] }>(
       'skills.list',
       { with_installed: true },
-      { timeoutMs: 30_000 },
+      { timeoutMs: 30_000, signal: controller.signal },
     )
       .then((skillData) => {
+        if (!isCurrent()) return;
+        skillsOk = true;
         const installedNames = buildInstalledSkillNames(skillData.plugins ?? []);
         // skills.list 的 frontmatter 标量字段可能被 YAML 写成 mapping/list（如坏数据技能），
         // 渲染与搜索过滤双重兜底：先规整类型再过滤，避免非字符串字段触发 React #31。
@@ -1769,11 +1798,15 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         setSlashSkills(availableSkills);
       })
       .catch((error) => {
+        if (!isCurrent()) return;
         console.error('Failed to load slash skill catalog:', error);
       });
-    void Promise.all([commandCatalog, skillCatalog]).finally(() => {
-      setSlashCatalogLoaded(true);
+    void Promise.allSettled([commandCatalog, skillCatalog]).then(() => {
+      if (!isCurrent()) return;
+      slashCatalogInFlightRef.current = false;
+      if (slashCatalogAbortRef.current === controller) slashCatalogAbortRef.current = null;
       setSlashCatalogLoading(false);
+      if (commandsOk && skillsOk) setSlashCatalogLoaded(true);
     });
   }, [activeSession?.work_mode, composerSuggestion?.kind, selectedAgentId, slashCatalogLoaded, workMode]);
 
@@ -2982,7 +3015,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     (name: string) => {
       if (!enterprise) return {};
       const meta = slashCommands.find((command) => command.name.toLowerCase() === name.toLowerCase());
-      return { enterprise: true, allowedArgs: meta ? meta.allowed_args ?? [] : null };
+      return { enterprise: true, allowedArgs: meta ? meta.allowed_args : null };
     },
     [enterprise, slashCommands],
   );

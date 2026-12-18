@@ -410,6 +410,33 @@ test('enterprise /compact keeps polling while the task is running', async (t) =>
   assert.equal(state.messages[0].commandOutput, '上下文已是最优，无需压缩。');
 });
 
+test('enterprise /compact reports busy while the same session is already polling', async (t) => {
+  withEnterpriseEdition(t);
+  mockImmediateTimers(t);
+  let statusStarted;
+  const statusStartedPromise = new Promise((resolve) => { statusStarted = resolve; });
+  let resolveStatus;
+  const statusPromise = new Promise((resolve) => { resolveStatus = resolve; });
+  t.mock.method(webClient, 'request', async (method) => {
+    if (method === 'command.compact') return { operation_id: 'cmp_busy', status: 'accepted' };
+    if (method === 'command.compact.status') {
+      statusStarted();
+      return statusPromise;
+    }
+    throw new Error(`unexpected method ${method}`);
+  });
+  const first = createContext('existing-session', '/compact');
+  const firstRun = findSlashCommand('compact').execute(first.context, '');
+  await statusStartedPromise;
+  const second = createContext('existing-session', '/compact');
+  await findSlashCommand('compact').execute(second.context, '');
+  assert.equal(second.messages.length, 1);
+  assert.equal(second.messages[0].commandOutput, '压缩已在进行中，请稍候。');
+  resolveStatus({ operation_id: 'cmp_busy', status: 'succeeded', result: 'noop', stats: null });
+  await firstRun;
+  assert.equal(first.messages[0].commandOutput, '上下文已是最优，无需压缩。');
+});
+
 test('enterprise /compact prompts retry when the task is lost', async (t) => {
   withEnterpriseEdition(t);
   mockImmediateTimers(t);

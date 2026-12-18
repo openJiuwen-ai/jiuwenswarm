@@ -96,9 +96,16 @@ class _CompactOperation:
     error: str | None = None
 
 
+def _compact_operation_key(request: Any) -> tuple[str, str]:
+    """压缩任务登记键：租户 + 会话，避免多租户同进程同名 session 串扰。"""
+    from jiuwenswarm.enterprise.tenant.tenant_identity import extract_tenant_key
+
+    return (extract_tenant_key(request), request.session_id or "default")
+
+
 # 每会话只保留最近一个任务；终态条目保留到进程重启，供查询读取；
 # 重启后登记丢失，查询按 lost 处理。
-_COMPACT_OPERATIONS: dict[str, _CompactOperation] = {}
+_COMPACT_OPERATIONS: dict[tuple[str, str], _CompactOperation] = {}
 
 # /simplify prompt template — adapted /simplify skill for jiuwenswarm.
 # Guides the agent through three phases: identify changes → three-dimension review
@@ -526,9 +533,10 @@ async def _submit_compact_operation(ctx: RequestContext) -> None:
     """企业版 web 提交：登记内存任务并立即返回 operation_id；进行中重复提交幂等。"""
     request = ctx.request
     session_id = request.session_id or "default"
+    operation_key = _compact_operation_key(request)
     params = request.params or {}
     try:
-        operation = _COMPACT_OPERATIONS.get(session_id)
+        operation = _COMPACT_OPERATIONS.get(operation_key)
         if operation is None or operation.status not in {"accepted", "running"}:
             operation = _CompactOperation(
                 operation_id=f"cmp_{uuid.uuid4().hex}",
@@ -546,7 +554,7 @@ async def _submit_compact_operation(ctx: RequestContext) -> None:
                 extra={"operation_id": operation.operation_id, "status": "running"},
                 mode=params.get("mode", "agent"),
             )
-            _COMPACT_OPERATIONS[session_id] = operation
+            _COMPACT_OPERATIONS[operation_key] = operation
             # 在请求作用域内捕获租户 Manager：回包后 bind_request_tenant 会清掉
             # services 上的 scoped 槽位，后台任务不能再从 ctx.services 读。
             agent_manager = ctx.services.agent_manager
@@ -624,7 +632,7 @@ async def handle_command_compact_status(ctx: RequestContext) -> None:
     params = request.params or {}
     session_id = request.session_id or "default"
     operation_id = str(params.get("operation_id") or "").strip()
-    operation = _COMPACT_OPERATIONS.get(session_id)
+    operation = _COMPACT_OPERATIONS.get(_compact_operation_key(request))
     payload: dict[str, Any]
     if operation is None or operation.operation_id != operation_id:
         payload = {

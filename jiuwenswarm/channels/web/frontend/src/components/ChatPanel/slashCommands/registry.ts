@@ -317,7 +317,10 @@ async function pollCompactOperation(sessionId: string, operationId: string): Pro
 /** 企业版：提交压缩任务并轮询到终态；个人版保持同步请求。 */
 async function executeEnterpriseCompact(ctx: SlashCommandContext): Promise<void> {
   const sessionId = ctx.sessionId;
-  if (compactPollingSessions.has(sessionId)) return;
+  if (compactPollingSessions.has(sessionId)) {
+    ctx.addMessage(sessionId, commandResultMessage(ctx.inputLine, i18n.t('chat.slash.compactBusy')));
+    return;
+  }
   let submitted: { operation_id?: string; status?: string };
   try {
     submitted = await webRequest<{ operation_id?: string; status?: string }>(

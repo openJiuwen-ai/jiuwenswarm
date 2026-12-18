@@ -2008,15 +2008,19 @@ def compact_operations_clean():
     command_handlers._COMPACT_OPERATIONS.clear()
 
 
-async def _wait_compact_operation(session_id, *, timeout=5.0):
+async def _wait_compact_operation(session_id, *, operation_id=None, timeout=5.0):
     from jiuwenswarm.server.handlers import commands as command_handlers
 
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
     while loop.time() < deadline:
-        operation = command_handlers._COMPACT_OPERATIONS.get(session_id)
-        if operation is not None and operation.status in {"succeeded", "failed"}:
-            return operation
+        for operation in command_handlers._COMPACT_OPERATIONS.values():
+            if operation.session_id != session_id:
+                continue
+            if operation_id is not None and operation.operation_id != operation_id:
+                continue
+            if operation.status in {"succeeded", "failed"}:
+                return operation
         await asyncio.sleep(0.01)
     raise AssertionError(f"compact operation for {session_id} did not finish in {timeout}s")
 
@@ -2126,6 +2130,64 @@ async def test_enterprise_web_compact_repeat_submit_is_idempotent(
     compress.assert_awaited_once()
     # 重复提交不追加新的进行中记录。
     assert [record["status"] for record in _compact_task_records(session_id)] == ["running", "succeeded"]
+
+
+@pytest.mark.asyncio
+async def test_enterprise_web_compact_operations_are_isolated_by_tenant(
+    server, fake_ws, monkeypatch, compact_operations_clean,
+):
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    session_id = "compact-async-shared-session"
+    release = asyncio.Event()
+
+    async def gated_compress(**kwargs):
+        await release.wait()
+        return {"result": "noop", "stats": None}
+
+    compress = AsyncMock(side_effect=gated_compress)
+    agent = SimpleNamespace(ensure_instance=AsyncMock(), compress_context=compress)
+    monkeypatch.setattr(server.get_agent_manager_for_test(), "get_agent_for_session_nowait", lambda **_: agent)
+    monkeypatch.setattr(server, "send_push", AsyncMock())
+
+    def tenant_request(request_id, user_id, group_id, bot_id):
+        return AgentRequest(
+            request_id=request_id,
+            channel_id="web",
+            session_id=session_id,
+            user_id=user_id,
+            metadata={"routing": {"group_id": group_id, "bot_id": bot_id}},
+            req_method=ReqMethod.COMMAND_COMPACT,
+            params={"mode": "agent"},
+        )
+
+    request_a = tenant_request("req-tenant-a", "user-a", "group-a", "bot-a")
+    request_b = tenant_request("req-tenant-b", "user-b", "group-b", "bot-b")
+    await server.handle_command_compact_for_test(fake_ws, request_a, asyncio.Lock())
+    operation_a = fake_ws.sent[-1]["payload"]["operation_id"]
+    await server.handle_command_compact_for_test(fake_ws, request_b, asyncio.Lock())
+    operation_b = fake_ws.sent[-1]["payload"]["operation_id"]
+    assert operation_a != operation_b
+    assert len(compact_operations_clean) == 2
+
+    # B 租户拿 A 的 operation_id 查询不能读到 A 的任务。
+    status_request_b = AgentRequest(
+        request_id="req-tenant-b-status-a",
+        channel_id="web",
+        session_id=session_id,
+        user_id="user-b",
+        metadata={"routing": {"group_id": "group-b", "bot_id": "bot-b"}},
+        req_method=ReqMethod.COMMAND_COMPACT_STATUS,
+        params={"operation_id": operation_a},
+    )
+    await server.handle_command_compact_status_for_test(fake_ws, status_request_b, asyncio.Lock())
+    payload = fake_ws.sent[-1]["payload"]
+    assert payload["status"] == "failed"
+    assert payload["reason"] == "lost"
+
+    release.set()
+    await _wait_compact_operation(session_id, operation_id=operation_a)
+    await _wait_compact_operation(session_id, operation_id=operation_b)
+    assert compress.await_count == 2
 
 
 @pytest.mark.asyncio
