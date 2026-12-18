@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import inspect
+import json
 import sys
 from copy import deepcopy
 from pathlib import Path
@@ -2798,6 +2799,115 @@ async def test_delete_fetch_service_removes_config_cursor_and_preserves_context(
     assert [name for name, _value in core.calls].count("remove_fetch_cursor") == 1
     assert [name for name, _value in core.calls].count("restore_fetch_cursor") == 0
     discard.assert_called_once_with("local-notes")
+
+
+@pytest.mark.asyncio
+async def test_local_source_cleanup_retires_pages_and_allows_unchanged_file_to_return(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _pin_models(monkeypatch, [])
+    monkeypatch.setattr(host_module, "get_config", lambda: {})
+    root = tmp_path / "source"
+    root.mkdir()
+    original = root / "会话记录.md"
+    original.write_text("# 会话记录\n\n这是可以重新采集的文档内容。\n", encoding="utf-8")
+    home = tmp_path / "personal-context"
+    host = PersonalContextHostAPI(home=home)
+    service = {**_local_service("notes", root), "enabled": False}
+    await host.configure({**_config_with_services([service]), "collection_enabled": True})
+
+    async def collect(expected_state: str = "succeeded") -> dict:
+        accepted = await host.run_fetch(service_id="notes")
+        run_id = accepted["runs"][0]["run_id"]
+        async with asyncio.timeout(10):
+            while True:
+                status = await host.get_fetch_run_status("notes", run_id=run_id)
+                service_state = (await host.get_status()).fetch_service_states["notes"]
+                if status.get("finished_at") and service_state not in {"RUNNING", "STARTING", "STOPPING"}:
+                    assert status["run_state"] == expected_state
+                    return status
+                await asyncio.sleep(0.01)
+
+    async def document_paths() -> list[str]:
+        graph = await host.get_graph(depth=8)
+        return [node["path"] for node in graph["nodes"] if node["kind"] == "document"]
+
+    try:
+        await collect()
+        first = await document_paths()
+        assert len(first) == 1
+        unavailable = root.rename(tmp_path / "unavailable")
+        await collect("failed")
+        assert await document_paths() == first
+        unavailable.rename(root)
+
+        outside = original.rename(tmp_path / original.name)
+        missing_run = await collect()
+        assert missing_run["total_items"] == 0
+        assert await document_paths() == []
+        ledger = home / "state" / "context_usage.json"
+        assert not json.loads(ledger.read_text())["pages"][first[0]]["present"]
+
+        outside.rename(original)
+        restored_run = await collect()
+        assert restored_run["completed_items"] == 1
+        assert await document_paths() == first
+
+        await host.delete_fetch_service("notes", cleanup_collected_pages=True)
+        assert await host.list_fetch_services() == []
+        assert await document_paths() == []
+        assert not json.loads(ledger.read_text())["pages"][first[0]]["present"]
+        assert original.read_text() == "# 会话记录\n\n这是可以重新采集的文档内容。\n"
+    finally:
+        await host.stop()
+
+
+@pytest.mark.asyncio
+async def test_delete_local_source_cleanup_failure_restores_configuration(
+    fake_host: tuple[PersonalContextHostAPI, FakeCore],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    host, core = fake_host
+    await host.configure(_config(enabled=False, root_dir=tmp_path))
+    core.cursor_payloads["local-notes"] = b"previous-cursor"
+    core.snapshot_result = SimpleNamespace(state="CONFIGURED", fetch_service_states={"local-notes": "STOPPED"})
+
+    async def fail_cleanup(_service) -> None:
+        raise OSError("test cleanup failure")
+
+    monkeypatch.setattr(core, "cleanup_deleted_local_service", fail_cleanup, raising=False)
+    with pytest.raises(PersonalContext.Error):
+        await host.delete_fetch_service("local-notes", cleanup_collected_pages=True)
+
+    assert core.cursor_payloads["local-notes"] == b"previous-cursor"
+    assert [service["service_id"] for service in await host.list_fetch_services()] == ["local-notes"]
+    saved = yaml.safe_load(host._config_path.read_text(encoding="utf-8"))
+    assert [service["service_id"] for service in saved["fetch_services"]] == ["local-notes"]
+
+
+@pytest.mark.asyncio
+async def test_start_recovers_cleanup_only_after_the_service_deletion_was_persisted(
+    fake_host: tuple[PersonalContextHostAPI, FakeCore],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    host, core = fake_host
+    await host.configure(_config_with_services([_local_service("retained", tmp_path)]))
+    pending = host._local_cleanup_dir()
+    pending.mkdir(parents=True)
+    for service_id in ("retained", "removed"):
+        (pending / f"{service_id}.yaml").write_text(yaml.safe_dump(_local_service(service_id, tmp_path)))
+    cleaned = []
+
+    async def cleanup(service) -> None:
+        cleaned.append(service.service_id)
+
+    monkeypatch.setattr(core, "cleanup_deleted_local_service", cleanup, raising=False)
+    await host.start()
+
+    assert cleaned == ["removed"]
+    assert not list(pending.glob("*.yaml"))
 
 
 @pytest.mark.asyncio

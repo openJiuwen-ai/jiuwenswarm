@@ -395,9 +395,10 @@ export const pcApi = {
       service,
     }, { timeoutMs: FETCH_CONFIG_TIMEOUT_MS }),
 
-  deleteService: (service_id: string) =>
+  deleteService: (service_id: string, cleanupCollectedPages = false) =>
     webRequest<{ ok: true }>('personal_context.fetch.delete_service', {
       service_id,
+      cleanup_collected_pages: cleanupCollectedPages,
     }, { timeoutMs: FETCH_CONFIG_TIMEOUT_MS }),
 
   patchService: (service_id: string, patch: FetchServicePatch) =>

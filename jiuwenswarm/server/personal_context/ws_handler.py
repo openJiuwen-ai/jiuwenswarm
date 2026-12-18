@@ -269,7 +269,14 @@ async def _execute(
             raise ValueError("service must be an object")
         return await host.create_fetch_service(cast(dict[str, object], service))
     if method == ReqMethod.PERSONAL_CONTEXT_FETCH_DELETE_SERVICE:
-        await host.delete_fetch_service(_text(params, "service_id"))
+        cleanup = params.get("cleanup_collected_pages", False)
+        if not isinstance(cleanup, bool):
+            raise ValueError("cleanup_collected_pages must be a boolean")
+        service_id = _text(params, "service_id")
+        if cleanup:
+            await host.delete_fetch_service(service_id, cleanup_collected_pages=True)
+        else:
+            await host.delete_fetch_service(service_id)
         return {"ok": True}
     if method == ReqMethod.PERSONAL_CONTEXT_FETCH_PATCH_SERVICE:
         return await host.patch_fetch_service(

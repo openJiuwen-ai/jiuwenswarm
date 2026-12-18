@@ -204,15 +204,20 @@ export function PersonalContextServicesPanel({
   );
 
   const handleDelete = useCallback(
-    async (serviceId: string, state?: FetchServiceState) => {
+    async (service: FetchServiceConfig, state?: FetchServiceState) => {
       setNotice(null);
-      if (!window.confirm(t('personalContext.services.deleteConfirm'))) return;
+      const cleanupCollectedPages = service.provider === 'local_files';
+      const confirmKey = cleanupCollectedPages
+        ? 'personalContext.services.deleteLocalConfirm'
+        : 'personalContext.services.deleteConfirm';
+      if (!window.confirm(t(confirmKey))) return;
+      const serviceId = service.service_id;
       // 后端要求 STOPPED 才能删；非 STOPPED 先停（走 store 有 pending+乐观更新）
       try {
         if (state && state !== 'STOPPED') {
           await setServiceEnabled(serviceId, false);
         }
-        await deleteService(serviceId);
+        await deleteService(serviceId, cleanupCollectedPages);
       } catch (e) {
         if (isFetchTaskRunningError(e)) {
           toast.open({ content: t('personalContext.services.fetchTaskRunning'), variant: 'warning' });
@@ -559,7 +564,7 @@ const ServiceCard = memo(function ServiceCard({
   onRun: (id: string) => void;
   onStop: (id: string) => void;
   onToggle: (id: string, enabled: boolean) => void;
-  onDelete: (id: string, state?: FetchServiceState) => void;
+  onDelete: (service: FetchServiceConfig, state?: FetchServiceState) => void;
   onEdit: (s: FetchServiceConfig) => void;
 }) {
   const { t } = useTranslation();
@@ -769,7 +774,7 @@ const ServiceCard = memo(function ServiceCard({
           <button type="button" className="pc-services__action-link" onClick={() => onEdit(service)}>
             {t('personalContext.services.actionEdit')}
           </button>
-          <button type="button" className="pc-services__action-link pc-services__action-link--danger" onClick={() => onDelete(service.service_id, state)} disabled={delPending}>
+          <button type="button" className="pc-services__action-link pc-services__action-link--danger" onClick={() => onDelete(service, state)} disabled={delPending}>
             {t('personalContext.services.actionDelete')}
           </button>
           <span className="w-[1px] h-[10px] -translate-x-1/2 rounded-full bg-border" aria-hidden="true" />

@@ -18,12 +18,14 @@ import sys
 import tempfile
 from collections.abc import Awaitable, Callable
 from typing import Any, NoReturn, cast
+from uuid import uuid4
 
 import httpx
 import yaml
 
 from openjiuwen.core.foundation.llm import ModelClientConfig, ModelRequestConfig
 from openjiuwen.harness.personal_context import PersonalContext
+from openjiuwen.harness.personal_context.config import PersonalContextFetchServiceConfig
 
 from jiuwenswarm.common.config import get_config, get_default_models
 from jiuwenswarm.common.model_retry import build_model_anomaly_detection_rail
@@ -1533,8 +1535,22 @@ class PersonalContextHostAPI:
             )
             return _project_service(created)
 
-    async def delete_fetch_service(self, service_id: str) -> None:
-        """Remove one stopped service and its cursor while retaining Context files."""
+    async def delete_fetch_service(self, service_id: str, *, cleanup_collected_pages: bool = False) -> None:
+        """Remove a stopped service, optionally retiring its exclusive local-file pages."""
+        if not cleanup_collected_pages:
+            await self._delete_fetch_service(service_id, cleanup_collected_pages=False)
+            return
+        # A disconnected Web client must not roll back the service after the
+        # page cleanup has committed.
+        task = asyncio.create_task(self._delete_fetch_service(service_id, cleanup_collected_pages=True))
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            with contextlib.suppress(Exception):
+                await asyncio.shield(task)
+            raise
+
+    async def _delete_fetch_service(self, service_id: str, *, cleanup_collected_pages: bool) -> None:
 
         async with self._operation_lock:
             if self._stored_config is None:
@@ -1548,10 +1564,16 @@ class PersonalContextHostAPI:
             normalized_id = service_id.strip()
             stored = deepcopy(self._stored_config)
             services = cast(list[dict[str, object]], stored["fetch_services"])
-            if not any(item["service_id"] == normalized_id for item in services):
+            service = next((item for item in services if item["service_id"] == normalized_id), None)
+            if service is None:
                 _raise_host_error(
                     "unknown PersonalContext fetch service", reason="unknown_service"
                 )
+            if cleanup_collected_pages:
+                if service["provider"] != "local_files":
+                    _raise_host_error("only local-file services support page cleanup", reason="parameter_invalid")
+                if not callable(getattr(self._personal_context, "cleanup_deleted_local_service", None)):
+                    _raise_host_error("PersonalContext cleanup requires a newer Core", reason="core_upgrade_required")
             try:
                 status = await self._personal_context.snapshot()
             except asyncio.CancelledError:
@@ -1580,6 +1602,7 @@ class PersonalContextHostAPI:
                     status_name="CONTEXT_PROACTIVE_FILE_EXECUTION_ERROR",
                 ) from None
             history_payload: list[dict[str, object]] | None = None
+            cleanup_intent: Path | None = None
             try:
                 history_payload = self._personal_context.remove_fetch_run_history(
                     normalized_id
@@ -1590,22 +1613,30 @@ class PersonalContextHostAPI:
                     for service in original_candidate.fetch_services
                     if service.service_id == normalized_id
                 )
+                if cleanup_collected_pages:
+                    cleanup_intent = self._local_cleanup_dir() / f"{uuid4().hex}.yaml"
+                    _publish_yaml(cleanup_intent, _serialize_config(removed_service.model_dump(mode="json")))
                 stored["fetch_services"] = [
                     item for item in services if item["service_id"] != normalized_id
                 ]
                 stored, candidate = _prepare_stored_config(stored)
+
+                async def remove_service() -> None:
+                    await self._personal_context._remove_fetch_service_config(normalized_id)  # pylint: disable=protected-access
+                    if cleanup_collected_pages:
+                        await self._personal_context.cleanup_deleted_local_service(removed_service)
+
                 await self._apply_live_update_locked(
                     candidate,
                     stored,
                     _serialize_config(stored),
-                    apply=lambda: self._personal_context._remove_fetch_service_config(  # pylint: disable=protected-access
-                        normalized_id
-                    ),
+                    apply=remove_service,
                     rollback=lambda: (
                         self._personal_context._append_fetch_service_config(  # pylint: disable=protected-access
                             removed_service
                         )
                     ),
+                    publish_before_apply=cleanup_collected_pages,
                 )
             except BaseException as exc:
                 restore_error: BaseException | None = None
@@ -1635,10 +1666,35 @@ class PersonalContextHostAPI:
                     exc,
                     "PersonalContext fetch service could not be deleted",
                 ) from None
+            with contextlib.suppress(OSError):
+                _cleanup_temporary(cleanup_intent)
             with contextlib.suppress(Exception):
                 discard_usage = getattr(self._personal_context, "_discard_run_token_usage", None)
                 if callable(discard_usage):
                     discard_usage(normalized_id)
+
+    def _local_cleanup_dir(self) -> Path:
+        return self._home / "state" / "local-source-cleanups"
+
+    async def _resume_local_source_cleanups(self, config: PersonalContext.Config) -> None:
+        """Complete removals that committed their configuration before a process exit."""
+        cleanup = getattr(self._personal_context, "cleanup_deleted_local_service", None)
+        directory = self._local_cleanup_dir()
+        if not callable(cleanup) or not directory.is_dir():
+            return
+        _reject_symlink_chain(directory)
+        active = {service.service_id for service in config.fetch_services}
+        for intent in directory.glob("*.yaml"):
+            try:
+                raw = await asyncio.to_thread(_read_yaml, intent)
+                if raw is None:
+                    continue
+                service = PersonalContextFetchServiceConfig.model_validate(raw)
+                if service.provider == "local_files" and service.service_id not in active:
+                    await cleanup(service)
+                _cleanup_temporary(intent)
+            except Exception as exc:
+                _LOGGER.warning("PersonalContext source cleanup recovery deferred (%s)", type(exc).__name__)
 
     async def patch_fetch_service(
         self,
@@ -2166,7 +2222,10 @@ class PersonalContextHostAPI:
                 self._config = config
                 self._stored_config = stored
             config = self._config
-            if config is None or not config.collection_enabled:
+            if config is None:
+                return
+            await self._resume_local_source_cleanups(config)
+            if not config.collection_enabled:
                 return
             try:
                 self._refresh_error_language()

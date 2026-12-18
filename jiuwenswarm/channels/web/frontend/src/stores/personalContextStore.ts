@@ -84,7 +84,7 @@ interface PersonalContextState {
   createService: (service: FetchServiceConfig) => Promise<void>;
   /** 保存（编辑）已有采集任务：只更新参数，名称/来源不可改。 */
   updateService: (serviceId: string, patch: FetchServicePatch) => Promise<void>;
-  deleteService: (serviceId: string) => Promise<void>;
+  deleteService: (serviceId: string, cleanupCollectedPages?: boolean) => Promise<void>;
   setServiceEnabled: (serviceId: string, enabled: boolean) => Promise<void>;
   runOne: (serviceId: string) => Promise<void>;
   /** 停止单次采集任务（不改 enabled 自动调度开关）。 */
@@ -457,11 +457,12 @@ export const usePersonalContextStore = create<PersonalContextState>((set, get) =
     }
   },
 
-  deleteService: async (serviceId) => {
+  deleteService: async (serviceId, cleanupCollectedPages = false) => {
     set({ pendingWrites: { ...get().pendingWrites, [`del:${serviceId}`]: true } });
     try {
-      await pcApi.deleteService(serviceId);
+      await pcApi.deleteService(serviceId, cleanupCollectedPages);
       await get().loadServices();
+      if (cleanupCollectedPages) await get().loadGraph().catch(() => {});
     } finally {
       const next = { ...get().pendingWrites };
       delete next[`del:${serviceId}`];
