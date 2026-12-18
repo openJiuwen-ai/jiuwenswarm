@@ -755,7 +755,9 @@ for (const [name, labelUrl, bareUrl, before, after] of [
 }
 
 test('preserves internal link handling with either MathML export setting', async () => {
-  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>');
+  const dom = new JSDOM('<!doctype html><h2 id="标题">Other preview</h2><div id="root"></div>', {
+    url: 'https://example.org/chat/new',
+  });
   const restore = installGlobals({
     HTMLElement: dom.window.HTMLElement,
     IS_REACT_ACT_ENVIRONMENT: true,
@@ -772,7 +774,11 @@ test('preserves internal link handling with either MathML export setting', async
       await act(async () => {
         root.render(createElement(MarkdownIncludeMathMLContext.Provider, { value: includeMathML },
           createElement(MarkdownRenderer, {
-            content: '$x^2$ [internal](./guide.md) [external](https://example.com) [anchor](#section)',
+            content: [
+              '$x^2$ [internal](./guide.md) [external](https://example.com)',
+              '[missing](#section) [anchor](#%E6%A0%87%E9%A2%98) [invalid](#%FF)',
+              '## 标题',
+            ].join('\n\n'),
             onLinkClick: (href) => {
               handledLinks.push(href);
               return true;
@@ -789,6 +795,18 @@ test('preserves internal link handling with either MathML export setting', async
       assert.equal(event.defaultPrevented, true);
       assert.equal(container.querySelector('a[href="https://example.com"]').target, '_blank');
       assert.equal(container.querySelector('a[href="#section"]').hasAttribute('target'), false);
+      const heading = container.querySelector('h2');
+      let scrolls = 0;
+      heading.scrollIntoView = () => {
+        scrolls += 1;
+      };
+      for (const link of container.querySelectorAll('a[href^="#"]')) {
+        const click = new dom.window.MouseEvent('click', { bubbles: true, cancelable: true });
+        link.dispatchEvent(click);
+        assert.equal(click.defaultPrevented, true);
+      }
+      assert.equal(scrolls, 1);
+      assert.equal(dom.window.location.hash, '');
     }
     assert.deepEqual(handledLinks, ['./guide.md', './guide.md']);
   } finally {

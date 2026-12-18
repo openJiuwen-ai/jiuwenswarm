@@ -42,6 +42,22 @@ function MarkdownLink({ href, children, ...props }: AnchorHTMLAttributes<HTMLAnc
   const isExternalLink = /^https?:/i.test(href ?? '');
 
   const handleClick = (event: React.MouseEvent<HTMLAnchorElement>) => {
+    // Native fragment navigation can trigger the chat route's popstate listener.
+    if (href && isFragmentLink && onLinkClick) {
+      event.preventDefault();
+      let id: string;
+      try {
+        id = decodeURIComponent(href.slice(1));
+      } catch {
+        return;
+      }
+      const preview = event.currentTarget.closest('[data-markdown-preview]');
+      const headings = preview?.querySelectorAll('h1, h2, h3, h4, h5, h6');
+      if (id && headings) {
+        Array.from(headings).find(heading => heading.id === id)?.scrollIntoView({ block: 'start' });
+      }
+      return;
+    }
     if (!href || isFragmentLink || isExternalLink || !onLinkClick) {
       props.onClick?.(event);
       return;
@@ -109,7 +125,7 @@ export function MarkdownRenderer({ content, className, testId, isStreaming = fal
   const includeMathML = useContext(MarkdownIncludeMathMLContext);
 
   return (
-    <div className={className} data-testid={testId}>
+    <div className={className} data-testid={testId} data-markdown-preview={onLinkClick ? '' : undefined}>
       <MarkdownContentLinesContext.Provider value={contentLines}>
         <MarkdownStreamingContext.Provider value={isStreaming}>
           <MermaidCanvasMinHeightContext.Provider value={mermaidCanvasMinHeight}>
