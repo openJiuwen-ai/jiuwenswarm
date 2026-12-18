@@ -4,7 +4,7 @@
  * 不考虑作为通用 UI 组件复用。
  */
 
-import type { ButtonSemanticType } from 'antd/es/button/button';
+import type { ButtonSemanticType } from 'antd/es/button/Button';
 import { clsx } from 'clsx';
 import { useRef, useLayoutEffect } from 'react';
 import { useContentActivity } from '../../ContentActivity.tsx';
