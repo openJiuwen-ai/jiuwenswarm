@@ -787,6 +787,25 @@ class CronSchedulerService:
             return
         summary = str(resume_summary or "").strip()
         files = list(resume_file_items or [])
+        # 流侧产物为原始 chat.file 项：OBS url 形态须转成网关同源代理
+        # 下载链接，与暂停前读流采集口径一致（读流侧同款分流）；否则
+        # 同一产物在暂停前累计（代理链接）与续跑累加（内网 url）两侧
+        # 形态不同，normalize_artifacts 去重键失效造成双计（检视
+        # SF-12669-R6-001）。转换失败保留原始项兜底；白名单拒绝的项
+        # 不保留原始外链（与出站路径一致）。
+        if files:
+            obs_items = [f for f in files if _file_item_needs_materialize(f)]
+            keep_items = [f for f in files if not _file_item_needs_materialize(f)]
+            if obs_items:
+                try:
+                    from jiuwenswarm.gateway.message_handler.outbound_file_materialize import (
+                        materialize_outbound_files,
+                    )
+
+                    obs_items = materialize_outbound_files(obs_items)
+                except Exception:  # noqa: BLE001
+                    pass
+            files = keep_items + obs_items
         for state in list(self._runs.values()):
             if str(getattr(state, "exec_session_id", "") or "").strip() != sid:
                 continue

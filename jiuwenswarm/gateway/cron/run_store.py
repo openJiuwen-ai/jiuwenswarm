@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from datetime import datetime, timezone as dt_timezone
@@ -327,7 +328,12 @@ def _settled_row_updates(
     result_summary: str | None,
     file_items: list[dict[str, Any]] | None,
 ) -> dict[str, Any]:
-    """收口行的更新集：状态之外补齐耗时/摘要/产物（有数据才写，不覆盖旧值）。"""
+    """收口行的更新集：状态之外补齐耗时/摘要/产物（有数据才写，不覆盖旧值）。
+
+    产物为合并语义：行上既有产物（网关重启兜底场景已带首轮产物）与
+    传入增量合并后统一去重（同键新帧覆盖、保留首帧顺序），仅合并集
+    为空不写，避免重启场景丢行上既有产物（检视 SF-12669-R6-002）。
+    """
     updates: dict[str, Any] = {
         "status": "completed",
         "finished_at": now,
@@ -347,7 +353,20 @@ def _settled_row_updates(
     if summary:
         updates["result_summary"] = _truncate_summary(summary)
     if file_items:
-        artifacts, artifact_count = normalize_artifacts(file_items)
+        existing = row.get("artifacts")
+        if isinstance(existing, str):
+            try:
+                existing = json.loads(existing)
+            except Exception:  # noqa: BLE001
+                existing = []
+        if not isinstance(existing, list):
+            existing = []
+        # 行上既有在前、新传入在后：normalize 同键取最新帧（新值胜出）、
+        # 保留首帧顺序，新键追加尾部。
+        merged = [it for it in existing if isinstance(it, dict)] + [
+            it for it in file_items if isinstance(it, dict)
+        ]
+        artifacts, artifact_count = normalize_artifacts(merged)
         if artifacts:
             updates["artifacts"] = artifacts
             updates["artifact_count"] = artifact_count
