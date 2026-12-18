@@ -477,6 +477,16 @@ async def test_minimal_tool_schemas_match_sdk(sdk, monkeypatch, tmp_path):
             assert "Use bash for builds, tests, git commands" in description
             assert "Use read_file for bounded text and image reads" in description
             assert "Run focused tests first" in description
+            system = [item["content"] for item in calls[0]["messages"] if item["role"] == "system"]
+            assert system == [SYSTEM_PROMPT]
+            assert "issue multiple tool calls in the same response" in system[0]
+            assert "Wait for prerequisite results" in system[0]
+            assert "do not edit the same file concurrently" in system[0]
+            assert "issue multiple tool calls" not in description
+            assert "Before editing an existing file, use read_file" in actual["edit_file"]["description"]
+            assert "do not repeat the full suite unchanged" in description
+            assert "Report incomplete verification when blocked" in description
+            assert "Preserve the test command's exit code" in description
             assert "avoid long sleeps" in description
             assert "Do not assume automatic completion notifications" in description
             assert "you will be notified" not in description
