@@ -130,13 +130,15 @@ def stage_history_inputs(session: Any, request_ids: set[str]) -> None:
 
 def recorded_request_ids(states: dict[str, Any]) -> set[str]:
     """Remember tags from the committed window, before any new inputs are added."""
-    return {
-        request_id
-        for state in states.values() if isinstance(state, dict)
-        for message in state.get("messages") or ()
-        for request_id in (getattr(message, "metadata", None) or {}).get("jiuwenswarm_request_ids") or ()
-        if isinstance(request_id, str)
-    }
+    recorded = set()
+    for state in states.values():
+        if not isinstance(state, dict):
+            continue
+        for message in state.get("messages") or ():
+            metadata = getattr(message, "metadata", None) or {}
+            ids = metadata.get("jiuwenswarm_request_ids") or ()
+            recorded.update(item for item in ids if isinstance(item, str))
+    return recorded
 
 
 def bind_checkpoint_boundary(context: Any, snapshot: ContextSnapshot, cursor: HistoryReplayCursor) -> None:
@@ -250,8 +252,9 @@ def load_checkpoint_snapshot(session_id: str, reference: Any, contexts: Any = No
         with lc.resource_lock("session", session_id):
             lc.guard(session_id)
             value = _read_legacy_snapshot(session_id, reference) if legacy else reference
-            if (not isinstance(value, dict) or value.get("version") != reference["version"]
-                    or value.get("session_id") != session_id or not isinstance(value.get("source"), dict)):
+            if not isinstance(value, dict) or not isinstance(value.get("source"), dict):
+                raise ValueError("invalid snapshot payload")
+            if value.get("version") != reference["version"] or value.get("session_id") != session_id:
                 raise ValueError("snapshot identity mismatch")
             cursor = _read_cursor(session_id, value["source"])
             if cursor is None:
@@ -341,7 +344,9 @@ def _history_boundary(
                     covered.discard(str(record.get("request_id") or ""))
         current = HistoryReplayCursor(path, generation, identity, offset)
         if len(covered) > MAX_COVERED_REQUESTS:
-            raise HistoryReplayError("Too many consumed requests await a durable boundary", code="HISTORY_RESTORE_LIMIT")
+            raise HistoryReplayError(
+                "Too many consumed requests await a durable boundary", code="HISTORY_RESTORE_LIMIT"
+            )
         return _replay_metadata(session_id, current, covered, voice_cursor, voice_ids), current
 
 
@@ -432,13 +437,12 @@ async def commit_context(*, context_engine: Any, session: Any,
         return False
     binding = bind_context_checkpoint(context_engine, session)
     async with context_checkpoint_lock(binding), context_snapshot_lock(context):
-        previous_context = binding.installed_context() if binding is not None else session.get_state("context")
+        # Only a host-initiated edit needs a rollback value. Native steps bypass this path.
+        previous_context = session.get_state("context")
         revision = context.message_revision() if binding is not None else None
         states = None
         try:
             states = await context_engine.save_contexts(session)
-            if binding is not None:
-                states = binding.installed_context()
             async with prepare_history_boundary(session, context, states, consumed_request_ids=consumed_request_ids):
                 with prepared_context_checkpoint(binding, states):
                     if prepare_commit is not None:
@@ -453,7 +457,7 @@ async def commit_context(*, context_engine: Any, session: Any,
                 binding.last_revision = revision
         except BaseException:
             # Do not undo a newer Core save that raced with the history read.
-            if binding is None or states is None or binding.installed_context() is states:
+            if binding is None or states is None or session.get_state("context") == states:
                 session.update_state({"context": None})
                 session.update_state({"context": previous_context})
             raise

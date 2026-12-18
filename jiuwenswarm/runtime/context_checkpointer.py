@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, contextmanager
-from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
@@ -17,7 +16,6 @@ from openjiuwen.core.session.checkpointer.base import Checkpointer, safe_agent_i
 from openjiuwen.core.session.state.base import GLOBAL_STATE_KEY
 
 OWNER_KEY = "jiuwenswarm_context_checkpoint_owner_v1"
-_prepared = ContextVar("swarm_prepared_context_checkpoint", default=None)
 _by_session = weakref.WeakKeyDictionary()
 _by_key = weakref.WeakValueDictionary()
 
@@ -35,10 +33,7 @@ class _Binding:
     lock: asyncio.Lock
     loop: Any
     last_revision: int | None = None
-
-    def installed_context(self) -> dict[str, Any] | None:
-        # The host's get_state() returns a deep copy, unsuitable for a version check.
-        return _installed_context(self.session()._inner)
+    prepared: tuple[asyncio.Task, dict[str, Any]] | None = None
 
 
 def bind_context_checkpoint(context_engine: Any, session: Any) -> _Binding | None:
@@ -91,13 +86,16 @@ def _current_binding(native: Any) -> _Binding | None:
 @contextmanager
 def prepared_context_checkpoint(binding: _Binding | None, states: dict[str, Any]):
     """A manual commit already prepared the boundary under the same Session lock."""
-    # Keep only identities in the ContextVar so child tasks cannot retain a window.
-    key = (binding.token, id(asyncio.current_task()), id(states)) if binding is not None else None
-    token = _prepared.set(key)
+    if binding is None:
+        yield
+        return
+    # The binding lock serializes manual edits. Child tasks must neither
+    # inherit this shortcut nor keep the prepared window alive after commit.
+    binding.prepared = (asyncio.current_task(), states)
     try:
         yield
     finally:
-        _prepared.reset(token)
+        binding.prepared = None
 
 
 @asynccontextmanager
@@ -171,9 +169,10 @@ class ContextCheckpointer(Checkpointer):
             yield None
             return
         key = binding.key
-        prepared = _prepared.get()
-        if prepared and prepared[:2] == (binding.token, id(asyncio.current_task())):
-            if prepared[2] != id(_installed_context(native)):
+        prepared = binding.prepared
+        if prepared is not None and prepared[0] is asyncio.current_task():
+            # Core installs a detached copy of the state returned by save_contexts.
+            if _installed_context(native) != prepared[1]:
                 raise HistoryReplayError("The native context changed", code="HISTORY_RESTORE_CHANGED")
             yield binding
             return
