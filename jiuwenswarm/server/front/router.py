@@ -68,6 +68,13 @@ def _load_project_service() -> None:
     _HANDLE_PROJECT = handle_project_request
 
 
+def _prepare_project_service() -> None:
+    _load_project_service()
+    from jiuwenswarm.server.control.project_service import start_background_build
+
+    start_background_build()
+
+
 def _load_config_service() -> None:
     global _HANDLE_CONFIG
     if _HANDLE_CONFIG is not None:
@@ -151,7 +158,7 @@ class MethodRouter:
         # Give an already queued connection/request priority over background imports.
         await asyncio.sleep(0)
         for loader in (_prepare_config_service, _load_session_service,
-                       _load_project_service, _load_history_service):
+                       _prepare_project_service, _load_history_service):
             while self._active_controls:
                 await asyncio.sleep(0.01)
             began = time.monotonic()

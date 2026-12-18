@@ -14,13 +14,14 @@ import pytest
 from jiuwenswarm.extensions.sdk.skill_source import (
     ArtifactDescriptor,
     ProviderInvocationContext,
+    SkillDownloadError,
     SkillRef,
     SkillSearchRequest,
     SkillSearchResult,
     SkillSourceProvider,
     SourceConfig,
 )
-from jiuwenswarm.server.runtime.skill.skill_manager import SkillManager
+from jiuwenswarm.server.runtime.skill.skill_manager import SkillManager, SkillNameConflictError
 from jiuwenswarm.server.runtime.skill.skill_prebuilt import (
     SkillPrebuiltItem,
     SkillPrebuiltSyncResult,
@@ -49,6 +50,42 @@ class _StubSkillSourceProvider(SkillSourceProvider):
         context: ProviderInvocationContext,
     ) -> ArtifactDescriptor:
         raise NotImplementedError
+
+
+class _CodedSearchError(RuntimeError):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class _InstallProbeProvider(_StubSkillSourceProvider):
+    def __init__(self, *, download_url: str = "https://example.com/skill.zip", error: Exception | None = None):
+        super().__init__("hub-a")
+        self.download_allowed_hosts = ("example.com",)
+        self.download_url = download_url
+        self.error = error
+        self.downloaded = False
+
+    async def get_artifact(
+        self,
+        skill_ref: SkillRef,
+        version_id: str,
+        context: ProviderInvocationContext,
+    ) -> ArtifactDescriptor:
+        del context
+        return ArtifactDescriptor(
+            source_id=self.source_id,
+            skill_id=skill_ref.skill_id,
+            version_id=version_id,
+            download_url=self.download_url,
+        )
+
+    async def download_artifact(self, descriptor: ArtifactDescriptor, download_policy=None) -> bytes:
+        del descriptor, download_policy
+        self.downloaded = True
+        if self.error is not None:
+            raise self.error
+        return b"PK\x03\x04"
 
 
 def _write_skill(workspace: Path, name: str) -> Path:
@@ -523,6 +560,38 @@ def test_enterprise_uninstall_does_not_fall_back_from_unknown_origin(tmp_path: P
     assert result["success"] is False
     assert result["results"][0]["error_code"] == "not_found"
     assert skill_dir.exists()
+
+
+def test_skills_uninstall_does_not_fall_back_from_unknown_origin(tmp_path: Path) -> None:
+    """Gateway skills.uninstall：未知 origin 不得回退按名称误删（#8297）。"""
+    manager = SkillManager(workspace_dir=str(tmp_path), service_id="svc", agent_id="agent")
+    skill_dir = _write_skill(tmp_path, "sds-contract-skill")
+    manager.record_skill_installation(
+        name="sds-contract-skill",
+        source_type="user",
+        origin="sds-fixture:sds-contract-skill",
+    )
+
+    missed = asyncio.run(
+        manager.handle_skills_uninstall(
+            {"name": "sds-contract-skill", "origin": "unknown-sds-b5b0917b69e0"}
+        )
+    )
+    assert missed["success"] is False
+    assert missed["error_code"] == "not_found"
+    assert skill_dir.is_dir()
+    assert [row["origin"] for row in manager.list_skill_installations()] == [
+        "sds-fixture:sds-contract-skill"
+    ]
+
+    removed = asyncio.run(
+        manager.handle_skills_uninstall(
+            {"name": "sds-contract-skill", "origin": "sds-fixture:sds-contract-skill"}
+        )
+    )
+    assert removed["success"] is True
+    assert not skill_dir.exists()
+    assert manager.list_skill_installations() == []
 
 
 def test_web_uninstall_rejects_non_string_name(tmp_path: Path) -> None:
@@ -1183,3 +1252,114 @@ def test_async_skill_handler_acquires_state_lock_off_event_loop(
     assert result["success"] is True
     assert len(lock_threads) >= 2
     assert all(thread_id != event_loop_thread for thread_id in lock_threads)
+
+
+def _register_install_probe(manager: SkillManager, provider: _InstallProbeProvider) -> None:
+    manager.register_skill_source_provider(
+        SourceConfig(
+            source_id="hub-a",
+            provider_type="stub",
+            capabilities=frozenset({"search", "get_artifact"}),
+        ),
+        provider,
+    )
+
+
+def test_source_install_maps_download_and_descriptor_errors(tmp_path: Path) -> None:
+    manager = SkillManager(workspace_dir=str(tmp_path))
+    cases = [
+        (
+            _InstallProbeProvider(download_url=""),
+            "artifact_descriptor_invalid",
+            False,
+        ),
+        (
+            _InstallProbeProvider(error=SkillDownloadError("network_error", "404")),
+            "artifact_download_failed",
+            True,
+        ),
+        (
+            _InstallProbeProvider(error=SkillDownloadError("checksum_mismatch", "sha")),
+            "artifact_checksum_mismatch",
+            True,
+        ),
+        (
+            _InstallProbeProvider(error=SkillDownloadError("not_zip", "not zip")),
+            "invalid_package",
+            True,
+        ),
+    ]
+    for provider, code, downloaded in cases:
+        manager = SkillManager(workspace_dir=str(tmp_path / code))
+        _register_install_probe(manager, provider)
+        result = asyncio.run(manager.handle_skills_source_install({
+            "source_id": "hub-a",
+            "skill_id": "asset-1",
+            "version_id": "v1",
+        }))
+        assert result["success"] is False
+        assert result["error_code"] == code
+        assert provider.downloaded is downloaded
+
+
+def test_source_install_maps_prebuilt_overwrite_to_skill_name_conflict(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = SkillManager(workspace_dir=str(tmp_path))
+
+    async def _conflict(**_kwargs: object) -> tuple[object, object, object]:
+        raise SkillNameConflictError("cannot overwrite prebuilt skill with user: demo")
+
+    monkeypatch.setattr(manager, "_fetch_verified_source_artifact", _conflict)
+    result = asyncio.run(manager.handle_skills_source_install({
+        "source_id": "hub-a",
+        "skill_id": "asset-1",
+        "version_id": "v2",
+        "force": True,
+    }))
+    assert result["success"] is False
+    assert result["error_code"] == "skill_name_conflict"
+
+
+def test_source_search_maps_incomplete_item_and_keeps_unavailable(tmp_path: Path) -> None:
+    manager = SkillManager(workspace_dir=str(tmp_path))
+
+    class _SearchProvider(_StubSkillSourceProvider):
+        def __init__(self, exc: Exception) -> None:
+            super().__init__("hub-a")
+            self.exc = exc
+
+        async def search(self, request, context):
+            del request, context
+            raise self.exc
+
+    manager.register_skill_source_provider(
+        SourceConfig(
+            source_id="hub-a",
+            provider_type="stub",
+            capabilities=frozenset({"search", "get_artifact"}),
+        ),
+        _SearchProvider(_CodedSearchError("source_response_invalid", "item 缺少 name")),
+    )
+    invalid = asyncio.run(manager.handle_skills_source_search({
+        "source_id": "hub-a",
+        "q": "demo",
+    }))
+    assert invalid["success"] is False
+    assert invalid["error_code"] == "source_response_invalid"
+
+    manager = SkillManager(workspace_dir=str(tmp_path / "down"))
+    manager.register_skill_source_provider(
+        SourceConfig(
+            source_id="hub-a",
+            provider_type="stub",
+            capabilities=frozenset({"search", "get_artifact"}),
+        ),
+        _SearchProvider(RuntimeError("无法连接 SwarmSkillHub")),
+    )
+    unavailable = asyncio.run(manager.handle_skills_source_search({
+        "source_id": "hub-a",
+    }))
+    assert unavailable["success"] is False
+    assert unavailable["error_code"] == "source_unavailable"

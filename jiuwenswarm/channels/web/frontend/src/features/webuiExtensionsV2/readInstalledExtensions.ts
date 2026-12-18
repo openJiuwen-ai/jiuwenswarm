@@ -17,6 +17,7 @@ export { validPackagePath } from './packagePaths';
 export interface WebUIStartup {
   schemaVersion: 1;
   indexUrl: string | null;
+  builtin_conflicts?: { zh: string; en: string }[];
   deploymentPath?: string;
 }
 
@@ -73,7 +74,7 @@ export function packageResourceUrl(indexUrl: string, pkg: Pick<InstalledWebUIExt
 
 export function readWebUIStartup(doc: Document): WebUIStartup | null {
   const embedded = doc.getElementById(WEBUI_STARTUP_ID);
-  // Vite serves the source HTML. The splash gate or the first configured page discovers the publication.
+  // Vite serves the source HTML. The entry point requests the current publication before mounting.
   if (!embedded) return doc.location?.protocol === 'file:' ? standardStartup : null;
   const value: unknown = JSON.parse(embedded.textContent ?? '');
   // The Web server embeds {} until a publication is available for this launch.
@@ -123,6 +124,8 @@ export async function readCurrentWebUIStartup(
 
 function parseWebUIStartup(value: unknown): WebUIStartup {
   if (!isRecord(value) || value.schemaVersion !== 1
+    || (value.builtin_conflicts !== undefined && (!Array.isArray(value.builtin_conflicts)
+      || value.builtin_conflicts.some(item => !isRecord(item) || typeof item.zh !== 'string' || typeof item.en !== 'string')))
     || (value.indexUrl !== null && typeof value.indexUrl !== 'string')
     || (value.deploymentPath !== undefined && (typeof value.deploymentPath !== 'string'
       || !deploymentPathPattern.test(value.deploymentPath)))) {

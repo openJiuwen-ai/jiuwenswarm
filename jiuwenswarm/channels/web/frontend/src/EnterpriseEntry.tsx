@@ -78,7 +78,7 @@ function applyScope(selected: EnterpriseAgentContext): void {
     userId: selected.user_id,
     groupId: selected.group_id,
     botId: selected.bot_id,
-    agentId: selected.agent_id ?? selected.agent_name,
+    agentId: selected.agent_id,
     runtimeTemplateId: selected.runtime_template_id,
     agentTemplateId: selected.agent_template_id,
   });

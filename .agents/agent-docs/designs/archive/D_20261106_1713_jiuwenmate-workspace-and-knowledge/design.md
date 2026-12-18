@@ -19,6 +19,8 @@ legacy_module_refs:
 related:
 - D-20261106-1713-jiuwenmate-colleague-configuration-and-connections
 - D-20261106-1713-jiuwenmate-request-dispatch-and-control
+- agent-core/D-20261106-1713-persistent-agent-workspace-and-tool-effects
+- agent-core/D-20261106-1641-persistent-agent-execution-and-context
 - D-20261106-1713-jiuwenmate-im-ingress-and-result-delivery
 plan: ../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md
 files: []
@@ -46,10 +48,6 @@ related_history:
   basis: 宿主契约合并到请求执行运行时，当前关联改指承接 D，原 related 列表完整保留。
 source_path_date: null
 source_path_date_note: 原设计输入 F_14_workspace-read、F_22_employee-knowledge 未提供唯一原日期。
-related_pending:
-- agent-core/D-20261106-1713-persistent-agent-workspace-and-tool-effects
-- agent-core/D-20261106-1641-persistent-agent-execution-and-context
-related_note: 这些专题原稿的身份已核实，待配套专题落地后补正式 related；本次仅保留可独立核验的当前关联。
 history_note: 本篇为既有专题原稿补整理，保留原 stage/status 作为当时记录。原稿缺少 reviewers、approved-date、archived-date，正式历史审批及验收仍待凭据核实。
 source_plan: ../../../development-plans/P_20261029_jiuwenmate.md#plan-D-20261106-1713-jiuwenmate-workspace-resources-and-knowledge
 ---
@@ -180,7 +178,7 @@ path_date_note: "原设计输入 F_14_workspace-read、F_22_employee-knowledge �
 ## 3. 设计约束、假设与待决问题
 
 - 模块依据：[概览](../../../architecture/jiuwenmate/overview.md)、[架构](../../../architecture/jiuwenmate/architecture.md)。以已核实代码和当前 S 校准设计，不用旧方案覆盖现行接口。
-- 宿主负责提供 workspace、资源和知识端口，工具约束与文件副作用边界见对应 Core D（原入口待配套交付）。
+- 宿主负责提供 workspace、资源和知识端口，工具约束与文件副作用边界见[对应 Core D](../../../../../../agent-core/.agents/agent-docs/designs/archive/D_20261106_1713_persistent-agent-workspace-and-tool-effects/design.md)。
 - 第 5 节源码映射和下表是设计输入，不是本次运行测试报告；所有原执行结果仍在 F，未知环境与平台条件不能由替身结果补齐。
 
 | 实施单元 | 当前代码输入 | 适用边界 |
@@ -262,7 +260,7 @@ ResourceCatalog/AssembledResources 表达已核实资源，ConfigSnapshot.knowle
 
 最低开发前置是取得本专题实际消费的已有 DTO、可信上下文、配置或端口，可用可控时钟、存储和平台替身独立验证本职责。真实模型、应用凭据或平台条件只在相应联合验收中要求；不把所有关联专题互相列为必须等待的开工条件。
 
-协作与契约阅读入口：[JiuwenMate 员工配置发布与连接身份](../D_20261106_1713_jiuwenmate-employee-config-and-connections/design.md)、[JiuwenMate Core 宿主契约适配](../D_20261106_1641_jiuwenmate-persistent-agent-host/design.md)、Persistent Agent 工作空间访问与工具副作用（原入口待配套交付）、Persistent Agent 上下文、窗口与会话历史（原入口待配套交付）。跨仓契约在其归属仓维护，不把对端内部机制复制成另一份相同方案。
+协作与契约阅读入口：[JiuwenMate 员工配置发布与连接身份](../D_20261106_1713_jiuwenmate-employee-config-and-connections/design.md)、[JiuwenMate Core 宿主契约适配](../D_20261106_1641_jiuwenmate-persistent-agent-host/design.md)、[Persistent Agent 工作空间访问与工具副作用](../../../../../../agent-core/.agents/agent-docs/designs/archive/D_20261106_1713_persistent-agent-workspace-and-tool-effects/design.md)、[Persistent Agent 上下文、窗口与会话历史](../../../../../../agent-core/.agents/agent-docs/designs/archive/D_20261106_1641_persistent-agent-execution-context/design.md)。跨仓契约在其归属仓维护，不把对端内部机制复制成另一份相同方案。
 
 ### 6.2 文档与交付同步
 
@@ -321,12 +319,6 @@ ResourceCatalog/AssembledResources 表达已核实资源，ConfigSnapshot.knowle
 
 
 ## 补整理时的来源核对
-
-下列原入口涉及后续类型或配套专题，当前保留原定位及边界，交付后补可用链接。
-
-- `../../../../../../agent-core/.agents/agent-docs/designs/archive/D_20261106_1713_persistent-agent-workspace-and-tool-effects/design.md`
-- `../../../../../../agent-core/.agents/agent-docs/designs/archive/D_20261106_1641_persistent-agent-execution-context/design.md`
-
 
 <a id="source-scope-jiuwenmate-f-22-employee-knowledge-design"></a>
 

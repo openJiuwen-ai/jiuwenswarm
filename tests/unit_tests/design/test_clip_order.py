@@ -24,6 +24,19 @@ def _graph(*clips: dict[str, Any]) -> dict[str, Any]:
     return {"graph_id": "g_clips", "nodes": list(clips), "edges": []}
 
 
+@pytest.mark.parametrize(("language", "rule"), [("cn", "禁止在镜头之间新增连线"), ("en", "Never link clips")])
+def test_leader_keeps_numbering_separate_from_clip_links(
+    monkeypatch: pytest.MonkeyPatch, language: str, rule: str,
+) -> None:
+    from jiuwenswarm.agents.swarm.assembly import _design_leader_system_prompt
+
+    monkeypatch.setattr("jiuwenswarm.common.i18n.resolved_runtime_language", lambda: language)
+    prompt = _design_leader_system_prompt()
+    assert "config.clip_index" in prompt and "clip_order_warning" in prompt
+    assert rule in prompt
+    assert "上一镜→下一镜" not in prompt
+
+
 def test_built_clip_chain_has_no_problems() -> None:
     graph = _graph(
         _clip("n_clip_1", 1),
@@ -35,7 +48,11 @@ def test_built_clip_chain_has_no_problems() -> None:
     assert "clip_order_warning" not in _graph_patch_summary(graph)
 
 
-def test_inserted_shot_without_renumbering_is_reported() -> None:
+@pytest.mark.parametrize(("language", "guidance"), [("cn", "保留镜头 ID 和连线"), ("en", "edges unchanged")])
+def test_inserted_shot_without_renumbering_is_reported(
+    monkeypatch: pytest.MonkeyPatch, language: str, guidance: str,
+) -> None:
+    monkeypatch.setattr("jiuwenswarm.common.i18n.resolved_runtime_language", lambda: language)
     graph = _graph(
         _clip("n_clip_1", 1),
         _clip("n_clip_beans", None, "n_clip_1"),
@@ -47,25 +64,46 @@ def test_inserted_shot_without_renumbering_is_reported() -> None:
 
     assert "clip_index 1 is shared by n_clip_1, n_clip_beans" in problems
     assert "clip_index skips 4 (expected 1..4)" in problems
-    assert "n_clip_beans follows n_clip_1 (clip_index 1) but has clip_index 1" in problems
-    assert "n_clip_2 follows n_clip_beans (clip_index 1) but has clip_index 2" not in problems
     summary = _graph_patch_summary(graph)
+    assert guidance in summary["clip_order_warning"]
     assert summary["nodes"] == ["n_clip_1", "n_clip_beans", "n_clip_2", "n_clip_3"]
     assert "clip_index 1 is shared by n_clip_1, n_clip_beans" in summary["clip_order_warning"]
 
 
-def test_new_id_wired_mid_chain_keeps_its_suffix_number() -> None:
-    graph = _graph(
-        _clip("n_clip_1", None),
-        _clip("n_clip_4", None, "n_clip_1"),
-        _clip("n_clip_2", None, "n_clip_4"),
-        _clip("n_clip_3", None, "n_clip_2"),
-    )
+def test_same_setting_handoff_keeps_clips_independent_when_editing_music() -> None:
+    from jiuwenswarm.common.schema.designer_graph import apply_graph_patch
+    from jiuwenswarm.server.runtime.designer.orchestration import _identity_consistency_patch
 
-    assert clip_order_problems(graph) == [
-        "n_clip_4 follows n_clip_1 (clip_index 1) but has clip_index 4",
-        "n_clip_2 follows n_clip_4 (clip_index 4) but has clip_index 2",
-    ]
+    graph = _graph(*[_clip(f"n_clip_{i}", i) for i in range(1, 6)])
+    graph.update(schema_version="designer-execution-graph.v1", project_id="proj_test")
+    for node in graph["nodes"]:
+        node["label"] = node["id"]
+        node["config"]["setting_id"] = "lawn"
+    graph["nodes"].append({"id": "n_music", "type": "audio", "label": "BGM", "config": {"pipeline": "music"}})
+
+    _identity_consistency_patch(graph)
+    updated = apply_graph_patch(graph, {"upsert_nodes": [{"id": "n_music", "config": {"prompt": "upbeat"}}]})
+
+    assert "clip_order_warning" not in _graph_patch_summary(updated)
+    assert updated["edges"] == []
+    for node in updated["nodes"][1:5]:
+        assert node["config"]["scene_prompt_handoff_from"] == "n_clip_1"
+        assert node["config"]["inputs"] == []
+
+
+def test_scene_master_inputs_do_not_define_shot_order() -> None:
+    graph = _graph(_clip("n_clip_1", 1), *[
+        _clip(f"n_clip_{i}", i, "n_clip_1") for i in range(2, 6)
+    ])
+
+    assert clip_order_problems(graph) == []
+
+
+def test_nonadjacent_video_reference_does_not_define_shot_order() -> None:
+    graph = _graph(_clip("n_clip_1", 1), _clip("n_clip_2", 2), _clip("n_clip_3", 3))
+    graph["edges"] = [{"source": "n_clip_1", "target": "n_clip_3", "kind": "data"}]
+
+    assert clip_order_problems(graph) == []
 
 
 def test_clip_index_beyond_the_clip_count_is_named() -> None:

@@ -1,4 +1,19 @@
 [
+  { "component": "Popover", "props": {}, "event": "ui.change", "data": { "open": true }, "allowed": true },
+  { "component": "Popover", "props": {}, "event": "ui.change", "data": { "open": false }, "allowed": true },
+  { "component": "Popover", "props": {}, "event": "ui.change", "data": {}, "allowed": false },
+  { "component": "Popover", "props": {}, "event": "ui.change", "data": { "open": 0 }, "allowed": false },
+  { "component": "Popover", "props": {}, "event": "ui.change", "data": { "open": true, "extra": 1 }, "allowed": false },
+  { "component": "Modal", "props": { "open": true }, "event": "ui.ok", "data": {}, "allowed": true },
+  { "component": "Modal", "props": { "open": true }, "event": "ui.cancel", "data": {}, "allowed": true },
+  { "component": "Modal", "props": { "open": true }, "event": "ui.ok", "data": { "open": false }, "allowed": false },
+  {
+    "component": "Modal",
+    "props": { "open": true },
+    "event": "ui.cancel",
+    "data": { "reason": "esc" },
+    "allowed": false
+  },
   {"component": "Checkbox", "props": {"label": "Option"}, "event": "ui.change", "data": {"checked": false}, "allowed": true},
   {"component": "Checkbox", "props": {"label": "Option"}, "event": "ui.change", "data": {}, "allowed": false},
   {"component": "Checkbox", "props": {"label": "Option"}, "event": "ui.change", "data": {"checked": 1}, "allowed": false},
@@ -22,10 +37,69 @@
   {"component": "Select", "props": {"options": [{"value": "a", "label": "A", "disabled": true}], "mode": "multiple", "defaultValue": ["a"]}, "event": "ui.change", "data": {"value": ["a"]}, "allowed": true},
   {"component": "Select", "props": {"options": [{"value": "a", "label": "A", "disabled": true}], "mode": "multiple", "defaultValue": ["a"], "value": []}, "event": "ui.change", "data": {"value": ["a"]}, "allowed": false},
   {"component": "Select", "props": {"options": [{"value": "a", "label": "A", "disabled": true}], "mode": "tags"}, "event": "ui.change", "data": {"value": ["a"]}, "allowed": false},
-  {"component": "Input", "props": {"maxLength": 2}, "event": "ui.change", "data": {"value": "ab", "isComposing": false}, "allowed": true},
-  {"component": "Input", "props": {"maxLength": 2}, "event": "ui.change", "data": {"value": "abc", "isComposing": false}, "allowed": false},
-  {"component": "Input", "props": {"maxLength": 2}, "event": "ui.change", "data": {"value": "😀", "isComposing": false}, "allowed": true},
-  {"component": "Input", "props": {"maxLength": 2}, "event": "ui.change", "data": {"value": "😀a", "isComposing": false}, "allowed": false},
+  {
+    "component": "Input",
+    "props": { "maxLength": 2 },
+    "event": "ui.change",
+    "data": { "value": "ab", "isComposing": false },
+    "allowed": true
+  },
+  {
+    "component": "Input",
+    "props": { "maxLength": 2 },
+    "event": "ui.change",
+    "data": { "value": "abc", "isComposing": false },
+    "allowed": true
+  },
+  {
+    "component": "Input",
+    "props": { "maxLength": 2 },
+    "event": "ui.change",
+    "data": { "value": "😀", "isComposing": false },
+    "allowed": true
+  },
+  {
+    "component": "Input",
+    "props": { "maxLength": 2 },
+    "event": "ui.change",
+    "data": { "value": "😀a", "isComposing": false },
+    "allowed": true
+  },
+  {
+    "component": "Input",
+    "props": { "maxLength": 1 },
+    "event": "ui.click",
+    "data": { "value": "😀" },
+    "allowed": true
+  },
+  {
+    "component": "Input",
+    "props": { "maxLength": 1 },
+    "event": "ui.press_enter",
+    "data": { "value": "😀" },
+    "allowed": true
+  },
+  {
+    "component": "TextArea",
+    "props": { "maxLength": 1 },
+    "event": "ui.click",
+    "data": { "value": "😀" },
+    "allowed": true
+  },
+  {
+    "component": "TextArea",
+    "props": { "maxLength": 1 },
+    "event": "ui.press_enter",
+    "data": { "value": "😀" },
+    "allowed": true
+  },
+  {
+    "component": "TextArea",
+    "props": { "maxLength": 1 },
+    "event": "ui.change",
+    "data": { "value": "a\nb", "isComposing": false },
+    "allowed": true
+  },
   {"component": "Slider", "props": {"min": 0, "max": 10, "step": 2}, "event": "ui.change", "data": {"value": 0}, "allowed": true},
   {"component": "Slider", "props": {"min": 0, "max": 10, "step": 2}, "event": "ui.change", "data": {"value": 10}, "allowed": true},
   {"component": "Slider", "props": {"min": 0, "max": 10, "step": 2}, "event": "ui.change", "data": {"value": 2}, "allowed": true},

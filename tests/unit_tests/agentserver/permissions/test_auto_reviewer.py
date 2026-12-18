@@ -1714,22 +1714,27 @@ async def test_json_mode_reaches_chat_transport_without_mutating_agent(
 ])
 async def test_non_chat_dispatch_does_not_receive_chat_format(monkeypatch, api_mode, auth_mode):
     from openjiuwen.core.foundation.llm import AssistantMessage
+    from openjiuwen.core.foundation.llm.utils.responses_transport import OpenAIAccountResponsesTransport
 
+    # Both authentication modes build the real request before reaching this shared transport.
+    send = AsyncMock(return_value=AssistantMessage(content="{}"))
+    monkeypatch.setattr(OpenAIAccountResponsesTransport, "create_response", send)
+    auth = SimpleNamespace(resolve_access_token=lambda: "synthetic-account-token")
     model = Model(
-        model_client_config=ModelClientConfig(client_provider="OpenAI", api_key="synthetic-test-key",
-            api_base="https://models.example.invalid/v1", api_mode=api_mode, auth_mode=auth_mode),
+        model_client_config=ModelClientConfig(
+            client_provider="OpenAI", api_key="synthetic-test-key", api_base="https://models.example.invalid/v1",
+            api_mode=api_mode, auth_mode=auth_mode, openai_account_auth_manager=auth,
+        ),
         model_config=ModelRequestConfig(model="reviewer-test"),
     )
-    send = AsyncMock(return_value=AssistantMessage(content="{}"))
-    if auth_mode == "openai_account_oauth":
-        monkeypatch.setattr(model._client, "_invoke_once", send)
-    else:
+    if auth_mode == "api_key":
         model.model_config.text = {"format": {"type": "json_object"}}
-        monkeypatch.setattr(model._client, "_make_responses_transport",
-                            lambda **_: SimpleNamespace(create_response=send, aclose=AsyncMock()))
     assert await IsolatedModelReviewerClient(model=model).assess(ReviewerActionView({}, "ask", {})) == "{}"
+    send.assert_awaited_once()
     body = send.call_args.kwargs["body"]
     assert "response_format" not in body
+    if auth_mode == "openai_account_oauth":
+        assert send.call_args.kwargs["access_token"] == "synthetic-account-token"
     if auth_mode == "api_key":
         assert body["text"] == {"format": {"type": "json_object"}}
 

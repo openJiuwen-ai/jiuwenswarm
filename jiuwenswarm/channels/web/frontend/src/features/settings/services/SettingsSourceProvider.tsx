@@ -368,11 +368,73 @@ function PersonalContextSourceProvider({ children }: { children: ReactNode }) {
   return <SettingsSourceContext.Provider value={controller}>{children}</SettingsSourceContext.Provider>;
 }
 
+function ModelResponseLanguageSourceProvider({ children }: { children: ReactNode }) {
+  const { request, saveQueue, isConnected } = useSettingsServices();
+  const [language, setLanguage] = useState('auto');
+  const [visible, setVisible] = useState(false);
+  const [savingKeys, setSavingKeys] = useState<ReadonlySet<string>>(() => new Set());
+
+  useEffect(() => {
+    if (!isConnected) {
+      setVisible(false);
+      return;
+    }
+    let cancelled = false;
+    void request<Record<string, unknown>>('locale.get_conf', {}).then((payload) => {
+      if (cancelled) return;
+      const value = payload?.model_response_language;
+      if (value !== 'auto' && value !== 'zh' && value !== 'en') {
+        setVisible(false);
+        return;
+      }
+      setLanguage(value);
+      setVisible(true);
+    }).catch(() => {
+      if (!cancelled) setVisible(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isConnected, request]);
+
+  const save = useCallback(async (updates: Record<string, SettingValue>, operation: string) => {
+    if (Object.keys(updates).length !== 1 || typeof updates.model_response_language !== 'string') {
+      throw new Error('Model response language source only accepts model_response_language');
+    }
+    const next = updates.model_response_language;
+    if (next !== 'auto' && next !== 'zh' && next !== 'en') {
+      throw new Error(`Unsupported model response language: ${next}`);
+    }
+    const previous = language;
+    setLanguage(next);
+    setSavingKeys(new Set(['model_response_language']));
+    try {
+      return await saveQueue.enqueue(operation, () => request('locale.set_conf', { model_response_language: next }));
+    } catch (saveError) {
+      setLanguage(previous);
+      throw saveError;
+    } finally {
+      setSavingKeys(new Set());
+    }
+  }, [language, request, saveQueue]);
+  const patchLocal = useCallback((updates: Record<string, unknown>) => {
+    const next = updates.model_response_language;
+    if (next === 'auto' || next === 'zh' || next === 'en') setLanguage(next);
+  }, []);
+  const value = useMemo<SettingsSourceController>(
+    () => ({ values: { model_response_language: language }, savingKeys, save, patchLocal }),
+    [language, patchLocal, save, savingKeys],
+  );
+  if (!visible) return null;
+  return <SettingsSourceContext.Provider value={value}>{children}</SettingsSourceContext.Provider>;
+}
+
 export function SettingsSourceProvider({ source, children }: { source?: SettingsSource; children: ReactNode }) {
   if (source === 'config') return <ConfigSourceProvider>{children}</ConfigSourceProvider>;
   if (source === 'browser') return <BrowserSourceProvider>{children}</BrowserSourceProvider>;
   if (source === 'locale') return <LocaleSourceProvider>{children}</LocaleSourceProvider>;
   if (source === 'multimodal') return <MultimodalSourceProvider>{children}</MultimodalSourceProvider>;
   if (source === 'personalContext') return <PersonalContextSourceProvider>{children}</PersonalContextSourceProvider>;
+  if (source === 'modelResponseLanguage') return <ModelResponseLanguageSourceProvider>{children}</ModelResponseLanguageSourceProvider>;
   return children;
 }

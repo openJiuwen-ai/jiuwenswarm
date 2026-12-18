@@ -1778,6 +1778,11 @@
         "title": "Language",
         "description": "Set the display language for the application interface."
       },
+      "model_response_language": {
+        "title": "Model reply language",
+        "description": "When a single send does not name a language, the model follows this preference. Auto follows this turn's content.",
+        "auto": "Auto"
+      },
       "max_context_size_mb": {
         "title": "Knowledge capacity (MB)",
         "description": "After collection, trim over-limit content to 60%.",
@@ -3970,7 +3975,9 @@
       "viaChatPrompt": "Let's set up a scheduled task together. First, explain how scheduled tasks work in WorkSwarm. Then ask me what I'd like to schedule and when it should run."
     },
     "stats": {
-      "total": "Total tasks {{count}}"
+      "total": "Total tasks {{count}}",
+      "quotaHint": "Each user may keep up to {{max}} scheduled tasks enabled at once ({{running}} currently enabled)",
+      "quotaMetaFallback": "(Quota config unavailable; using the default limit of {{default}})"
     },
     "tabs": {
       "list": "Tasks",
@@ -4075,7 +4082,8 @@
       "every": "Every",
       "everyHoursPlaceholder": "Hours",
       "everyMinutesPlaceholder": "Minutes",
-      "integerOnlyHint": "Interval must be an integer of at least 1",
+      "hoursIntegerHint": "Interval must be an integer of at least {{min}} hour(s)",
+      "minutesIntegerHint": "Interval must be an integer of at least {{min}} minute(s)",
       "hoursUnit": "hours",
       "minutesUnit": "minutes",
       "intervalUnit": {
@@ -4225,6 +4233,7 @@
       "expiredCannotRunNow": "Task has expired and cannot be run",
       "disabledCannotRunNow": "Task is stopped and cannot be run",
       "expiredCannotEnable": "Task has expired and cannot be enabled",
+      "quotaReached": "Running scheduled tasks have reached the limit ({{max}}). Stop some tasks first.",
       "loadDetailFailed": "Failed to load task details",
       "nameRequired": "Task name is required",
       "cronRequired": "Cron expression is required",
@@ -5432,7 +5441,8 @@
       "skillPackageSingleFileTooLargeStreaming": "A file in the skill package exceeds the {{limitMB}}MB per-file limit after extraction (\"{{fileName}}\"). Remove or split it, then upload the package again.",
       "skillPackageUncompressedTooLarge": "The skill package exceeds the {{limitMB}}MB total limit after extraction. Reduce the number or size of files and upload it again.",
       "uninstallFailed": "Uninstall failed",
-      "uninstallFailedHint": "Uninstall failed. Please try again later."
+      "uninstallFailedHint": "Uninstall failed. Please try again later.",
+      "builtinCapability": "Skill {{name}} is a built-in platform capability — no install needed; use it directly in chat."
     }
   },
   "agent": {
@@ -6598,6 +6608,7 @@
       "pin": "Pin",
       "unpin": "Unpin",
       "pinFailed": "Pin action failed",
+      "pinMetadataUnreadable": "Could not read session details. The pin order is unchanged. Try again later.",
       "rename": "Rename",
       "renamePlaceholder": "Enter a new name",
       "archiveConversation": "Archive",
@@ -7137,6 +7148,9 @@
       "multiEnableMessage": "Enabling multiple system plugins at the same time may cause feature conflicts. Do you want to enable this plugin?",
       "multiEnableConfirm": "Enable anyway",
       "conflictStatus": "Action required",
+      "builtinConflictTitle": "Built-in system plugin conflict",
+      "builtinConflictHelp": "Ask the publisher to check the included plugins and exclusions. After the fix, quit the entire application and restart it.",
+      "builtinId": "Plugin ID “{{id}}” is used by a built-in system plugin. Change package.id in manifest.json before reinstalling.",
       "conflictTitle": "System plugin conflict",
       "conflictInvolved": "Plugins involved",
       "conflictChoose": "Choose a plugin to resolve",
@@ -8231,7 +8245,8 @@
         "cancelling": "Cancelling…",
         "cancel": "Cancel",
         "failed": "Could not stop: {{reason}}"
-      }
+      },
+      "placeholderModelsHint": "{{count}} model connection(s) are inactive (placeholder API key or incomplete config) — fix them in Settings → Models, then retry"
     },
     "intro": {
       "title": "Employee Center",

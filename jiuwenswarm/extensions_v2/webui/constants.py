@@ -21,9 +21,12 @@ class WebUIEvent(StrEnum):
     SELECT = "ui.select"
     CLICK = "ui.click"
     CHANGE = "ui.change"
+    VALUES_CHANGE = "ui.values_change"
     PRESS_ENTER = "ui.press_enter"
     SEARCH = "ui.search"
     CLEAR = "ui.clear"
+    OK = "ui.ok"
+    CANCEL = "ui.cancel"
 
 
 # Downstream frames consumed by the browser.
@@ -41,9 +44,12 @@ UPSTREAM_EVENTS: Final[frozenset[str]] = frozenset(
         WebUIEvent.SELECT.value,
         WebUIEvent.CLICK.value,
         WebUIEvent.CHANGE.value,
+        WebUIEvent.VALUES_CHANGE.value,
         WebUIEvent.PRESS_ENTER.value,
         WebUIEvent.SEARCH.value,
         WebUIEvent.CLEAR.value,
+        WebUIEvent.OK.value,
+        WebUIEvent.CANCEL.value,
     }
 )
 

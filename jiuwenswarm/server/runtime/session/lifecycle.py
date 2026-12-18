@@ -164,6 +164,10 @@ def save_locked(kind: str, resource_id: str, value: dict) -> None:
             / f"{operation['operation_id']}.json",
             operation,
         )
+    if kind == "session":
+        from jiuwenswarm.server.runtime.session.project_index import mark_dirty
+
+        mark_dirty(resource_id)
     atomic_json(resource_path(kind, resource_id), value)
 
 
