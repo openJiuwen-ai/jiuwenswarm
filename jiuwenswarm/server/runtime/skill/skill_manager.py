@@ -44,6 +44,7 @@ from openjiuwen.agent_evolving.checkpointing.evolution_store import (
 from jiuwenswarm.common.builtin_skills import (
     BUILTIN_CATALOG_NAME,
     builtin_catalog_member_conflict,
+    builtin_capability_install_hint,
     builtin_catalog_name_conflict,
     catalog_capability_available,
     list_installed_catalog_capabilities,
@@ -152,6 +153,7 @@ ERROR_SKILL_IMPORT_OVERWRITE_REQUIRED = "SKILL_IMPORT_OVERWRITE_REQUIRED"
 ERROR_SKILL_BUILTIN_READ_ONLY = "SKILL_BUILTIN_READ_ONLY"
 ERROR_SKILL_ALREADY_EXISTS = "SKILL_ALREADY_EXISTS"
 ERROR_SKILL_NAME_CONFLICT = "SKILL_NAME_CONFLICT"
+ERROR_SKILL_IS_BUILTIN = "SKILL_IS_BUILTIN"
 ERROR_SKILL_REMOVE_FAILED = "SKILL_REMOVE_FAILED"
 BATCH_UNINSTALL_LIMIT = 50
 # 开源未纳管技能统一写 origin=local，项目技能写 project。它们不是唯一安装身份。
@@ -2750,6 +2752,7 @@ class SkillManager:
         params = params if isinstance(params, dict) else {}
         session_profile = params.get("_session_profile")
         session_profile = session_profile if isinstance(session_profile, dict) else None
+        from contextlib import nullcontext
         from types import SimpleNamespace
 
         from openjiuwen.symphony import SymphonyRuntime
@@ -2778,45 +2781,58 @@ class SkillManager:
         artifact = SimpleNamespace(layout="flat", index_state="missing")
         candidate_scale = "small"
         if enabled:
+            from jiuwenswarm.runtime.symphony.skill_retrieval.runtime import read_bound_catalog
+            from jiuwenswarm.server.runtime.session.history_io import run_history_io
+
             runtime = SymphonyRuntime(None, policy)
-            try:
-                flat_config = settings.model_copy(update={"use_existing_index": False})
-                all_count = len(runtime.retrieval.bind_search(config=flat_config).records())
-                directory = runtime.retrieval.bind_search(
-                    config=flat_config,
-                    disabled_capability_ids=lambda: disabled_skills_from_directories(roots),
-                    source_by_id=lambda: skill_sources_from_directories(roots),
-                )
-                visible_documents = directory.records()
-                installed_enabled_count = len(visible_documents)
-                snapshot = directory.prompt_snapshot(refresh=False)
-                candidate_scale = "small" if snapshot.all_candidates_included else "large"
-                if candidate_scale == "large" and settings.use_existing_index:
+
+            def read_directory():
+                with getattr(runtime.retrieval, "search_initialization", nullcontext)():
+                    flat_config = settings.model_copy(update={"use_existing_index": False})
+                    complete = runtime.retrieval.bind_search(config=flat_config)
+                    total = len(complete.artifact.inventory.items)
                     directory = runtime.retrieval.bind_search(
-                        config=settings,
+                        config=flat_config,
                         disabled_capability_ids=lambda: disabled_skills_from_directories(roots),
                         source_by_id=lambda: skill_sources_from_directories(roots),
                     )
-                artifact = directory.artifact
+                    documents = directory.artifact.inventory.items
+                    prompt = directory.prompt_snapshot(refresh=False)
+                    scale = "small" if prompt.all_candidates_included else "large"
+                    if scale == "large" and settings.use_existing_index:
+                        directory = runtime.retrieval.bind_search(
+                            config=settings,
+                            disabled_capability_ids=lambda: disabled_skills_from_directories(roots),
+                            source_by_id=lambda: skill_sources_from_directories(roots),
+                        )
+                return total, documents, prompt, scale, directory.artifact
+
+            try:
+                all_count, visible_documents, snapshot, candidate_scale, artifact = await run_history_io(
+                    read_bound_catalog, runtime.retrieval.artifact_root, read_directory,
+                )
+                installed_enabled_count = len(visible_documents)
             finally:
                 await runtime.aclose()
         else:
             from jiuwenswarm.server.runtime.skill.skilldev.state_utils import load_skill_state
 
-            identifiers = set()
-            for root in roots:
-                state = load_skill_state(skills_dir=root)
-                for key in ("local_skills", "installed_plugins"):
-                    items = state.get(key)
-                    for item in items if isinstance(items, list) else []:
-                        if isinstance(item, dict):
-                            identifier = str(
-                                item.get("worker_id") or item.get("dir_name") or item.get("name") or "",
-                            ).strip()
-                            if identifier:
-                                identifiers.add(identifier)
-            all_count = len(identifiers)
-            installed_enabled_count = len(identifiers - set(disabled_skills_from_directories(roots)))
+            def count_disabled_directory() -> tuple[int, int]:
+                identifiers = set()
+                for root in roots:
+                    state = load_skill_state(skills_dir=root)
+                    for key in ("local_skills", "installed_plugins"):
+                        items = state.get(key)
+                        for item in items if isinstance(items, list) else []:
+                            if isinstance(item, dict):
+                                identifier = str(
+                                    item.get("worker_id") or item.get("dir_name") or item.get("name") or "",
+                                ).strip()
+                                if identifier:
+                                    identifiers.add(identifier)
+                return len(identifiers), len(identifiers - set(disabled_skills_from_directories(roots)))
+
+            all_count, installed_enabled_count = await asyncio.to_thread(count_disabled_directory)
         build = await asyncio.to_thread(self._skill_taxonomy_runtime().status,
                                         build_id=str(params.get("build_id") or "") or None)
         profile_scope = "default"
@@ -3064,10 +3080,12 @@ class SkillManager:
                     "error_code": "skill_retrieval_disabled", "matches": [],
                     "detail": "Enable Skill retrieval before searching its directory."}
         roots = configured_skill_roots(policy)
-        toolkit = SkillRetrievalToolkit(
-            skill_directories=roots, config_base=config,
-            disabled_skills=lambda: disabled_skills_from_directories(roots),
-            source_by_name=lambda: skill_sources_from_directories(roots),
+        toolkit = await SkillRetrievalToolkit.create_async(
+            lambda: SkillRetrievalToolkit(
+                skill_directories=roots, config_base=config,
+                disabled_skills=lambda: disabled_skills_from_directories(roots),
+                source_by_name=lambda: skill_sources_from_directories(roots),
+            )
         )
         try:
             result = await toolkit.runtime.retrieval.search(query=query, type="skill", top_k=10)
@@ -3463,7 +3481,13 @@ class SkillManager:
 
         conflict = builtin_catalog_name_conflict(self._skills_dir, plugin_name)
         if conflict:
-            return {"success": False, "code": ERROR_SKILL_NAME_CONFLICT, "detail": conflict}
+            return {
+                "success": False,
+                "code": ERROR_SKILL_IS_BUILTIN,
+                "detail": conflict,
+                "detail_key": "skills.errors.builtinCapability",
+                "detail_params": {"name": plugin_name},
+            }
 
         # 查找 marketplace 配置
         marketplace = None
@@ -3502,7 +3526,13 @@ class SkillManager:
 
         conflict = builtin_catalog_name_conflict(self._skills_dir, plugin_name)
         if conflict:
-            return {"success": False, "code": ERROR_SKILL_NAME_CONFLICT, "detail": conflict}
+            return {
+                "success": False,
+                "code": ERROR_SKILL_IS_BUILTIN,
+                "detail": conflict,
+                "detail_key": "skills.errors.builtinCapability",
+                "detail_params": {"name": skill_name},
+            }
 
         # 复制到本地 skills 目录
         dest = _safe_child_path(self._skills_dir, plugin_name, "skill")
@@ -3554,7 +3584,13 @@ class SkillManager:
         if conflict is None:
             conflict = builtin_catalog_member_conflict(get_builtin_skills_dir(), name)
         if conflict:
-            return {"success": False, "code": ERROR_SKILL_NAME_CONFLICT, "detail": conflict}
+            return {
+                "success": False,
+                "code": ERROR_SKILL_IS_BUILTIN,
+                "detail": conflict,
+                "detail_key": "skills.errors.builtinCapability",
+                "detail_params": {"name": name},
+            }
 
         return await asyncio.to_thread(self._install_builtin_skill_sync, name)
 
@@ -4288,7 +4324,13 @@ class SkillManager:
 
         conflict = builtin_catalog_name_conflict(self._skills_dir, slug)
         if conflict:
-            return {"success": False, "code": ERROR_SKILL_NAME_CONFLICT, "detail": conflict}
+            return {
+                "success": False,
+                "code": ERROR_SKILL_IS_BUILTIN,
+                "detail": conflict,
+                "detail_key": "skills.errors.builtinCapability",
+                "detail_params": {"name": slug},
+            }
 
         token = self._get_clawhub_token()
         if not token:
@@ -4359,7 +4401,12 @@ class SkillManager:
 
                         conflict = builtin_catalog_name_conflict(self._skills_dir, slug)
                         if conflict:
-                            raise SkillRpcError(ERROR_SKILL_NAME_CONFLICT, conflict)
+                            raise SkillRpcError(
+                                ERROR_SKILL_IS_BUILTIN,
+                                conflict,
+                                detail_key="skills.errors.builtinCapability",
+                                detail_params={"name": skill_name},
+                            )
 
                         # 删除已存在的
                         if _exists_long(dest):
@@ -5178,7 +5225,12 @@ class SkillManager:
                             ready = self._catalog_capability_ready(install_root, skill_name)
                             if ready is not None and not use_custom_output:
                                 return ready
-                            raise SkillRpcError(ERROR_SKILL_NAME_CONFLICT, conflict)
+                            raise SkillRpcError(
+                                ERROR_SKILL_IS_BUILTIN,
+                                conflict,
+                                detail_key="skills.errors.builtinCapability",
+                                detail_params={"name": skill_name},
+                            )
                         _mkdir_long(install_root)
                         dest = install_root / skill_name
 
@@ -5804,7 +5856,9 @@ class SkillManager:
             self.reload_state()
             conflict = builtin_catalog_name_conflict(self._skills_dir, skill_name)
             if conflict:
-                return {"ok": False, "code": ERROR_SKILL_NAME_CONFLICT, "detail": conflict}
+                return {"ok": False, "code": ERROR_SKILL_IS_BUILTIN, "detail": conflict,
+                "detail_key": "skills.errors.builtinCapability",
+                "detail_params": {"name": skill_name}}
             dest = _safe_child_path(self._skills_dir, skill_name, "skill")
             if _exists_long(dest):
                 if not force:
@@ -7258,7 +7312,12 @@ class SkillManager:
 
         conflict = builtin_catalog_name_conflict(self._skills_dir, skill_name)
         if conflict:
-            raise SkillRpcError(ERROR_SKILL_NAME_CONFLICT, conflict)
+            raise SkillRpcError(
+                ERROR_SKILL_IS_BUILTIN,
+                conflict,
+                detail_key="skills.errors.builtinCapability",
+                detail_params={"name": skill_name},
+            )
         dest = _safe_child_path(self._skills_dir, skill_name, "skill")
         existing = _exists_long(dest)
         preserved_source = "local"
@@ -7672,7 +7731,12 @@ class SkillManager:
             description = meta["description"].strip()
             conflict = builtin_catalog_name_conflict(self._skills_dir, skill_name)
             if conflict:
-                raise SkillRpcError(ERROR_SKILL_NAME_CONFLICT, conflict)
+                raise SkillRpcError(
+                    ERROR_SKILL_IS_BUILTIN,
+                    conflict,
+                    detail_key="skills.errors.builtinCapability",
+                    detail_params={"name": skill_name},
+                )
             dest = _safe_child_path(self._skills_dir, skill_name, "skill")
             if _exists_long(dest):
                 if self._is_builtin_skill(skill_name, self._get_installed_plugins(), dest):
@@ -11606,7 +11670,12 @@ class SkillManager:
             seen_names.add(safe_name)
             conflict = builtin_catalog_name_conflict(self._skills_dir, safe_name)
             if conflict:
-                raise SkillRpcError(ERROR_SKILL_NAME_CONFLICT, conflict)
+                raise SkillRpcError(
+                    ERROR_SKILL_IS_BUILTIN,
+                    conflict,
+                    detail_key="skills.errors.builtinCapability",
+                    detail_params={"name": safe_name},
+                )
             dest = _safe_child_path(self._skills_dir, safe_name, "skill")
             # builtin 判定用 is_builtin_source（builtin 目录存在同名技能），
             # 不用 _is_builtin_skill：自动登记会把用户目录副本补进
@@ -11649,7 +11718,7 @@ class SkillManager:
         if frontmatter_name != item["name"]:
             return ERROR_SKILL_SYNC_INVALID_PAYLOAD
         if builtin_catalog_name_conflict(self._skills_dir, frontmatter_name):
-            return ERROR_SKILL_NAME_CONFLICT
+            return ERROR_SKILL_IS_BUILTIN
         if item["builtin"]:
             return ERROR_SKILL_BUILTIN_READ_ONLY
         if item["existing"] and not overwrite:
@@ -12063,7 +12132,7 @@ class SkillManager:
                     detail = {
                         ERROR_SKILL_ALREADY_EXISTS: "同名技能已存在且 overwrite=false",
                         ERROR_SKILL_BUILTIN_READ_ONLY: "内置 Skill 不可覆盖",
-                        ERROR_SKILL_NAME_CONFLICT: "与内置技能重名",
+                        ERROR_SKILL_IS_BUILTIN: "与内置能力重名（无需安装，可直接使用）",
                         ERROR_SKILL_OPERATION_UNSUPPORTED: "暂不支持导入 SkillPack",
                     }.get(skip_reason, "包校验未通过")
                     skipped.append(
@@ -12706,7 +12775,7 @@ class SkillManager:
         if not conflict and entity_dir != skill_name:
             conflict = builtin_catalog_name_conflict(self._skills_dir, entity_dir)
         if conflict:
-            raise SourceRegistryError("skill_name_conflict", conflict)
+            raise SourceRegistryError("skill_is_builtin", conflict)
         dest = _safe_child_path(self._skills_dir, entity_dir, "skill")
         if _exists_long(dest) and existing_ref is None:
             raise SourceRegistryError(
@@ -13236,7 +13305,7 @@ class SkillManager:
             skill_name = _safe_path_name(str(raw_name), "skill")
             conflict = builtin_catalog_name_conflict(self._skills_dir, skill_name)
             if conflict:
-                return {"ok": False, "error_code": "skill_name_conflict", "detail": conflict, "skill_name": skill_name}
+                return {"ok": False, "error_code": "skill_is_builtin", "detail": conflict, "skill_name": skill_name}
             existing = self._find_skill_installation(name=skill_name)
             existing_type = str((existing or {}).get("source_type") or "").strip()
             if existing is not None and existing_type in protected_source_types:

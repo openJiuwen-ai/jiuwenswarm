@@ -2614,7 +2614,7 @@ async def test_runtime_prompt_language_output_prefers_rail_language_over_runtime
     assert "Always respond in English." not in prompt
     # Runtime context is attached separately and rendered by the attachment
     # manager, rather than being part of the main system-prompt sections.
-    assert "当前语言：cn" in rendered
+    assert "框架语言（仅界面与文案；回复语言以 preferred_response_language 和本轮指令为准）：cn" in rendered
 
 
 @pytest.mark.parametrize("language", ["cn", "en"])

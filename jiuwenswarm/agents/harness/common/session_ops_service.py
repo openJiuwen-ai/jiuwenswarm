@@ -1515,9 +1515,12 @@ def _build_context_messages_from_history(
                         resolve_preferred_language,
                     )
 
+                    saved_language = cross_session.get("framework_language")
+                    if not saved_language:
+                        saved_language = cross_session.get("language")
                     language = normalize_preferred_language(
-                        cross_session.get("language")
-                        if cross_session.get("language")
+                        saved_language
+                        if saved_language
                         else resolve_preferred_language()
                     )
                     content = render_cross_session_history_content(

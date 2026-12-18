@@ -94,7 +94,7 @@ def test_resolve_request_language_keeps_session_lock(monkeypatch):
     )
     request = SimpleNamespace(
         session_id="locked",
-        params={"content": "请用中文回答。", "preferred_response_language": "auto"},
+        params={"mode": "team.work.normal", "content": "请用中文回答。"},
     )
     assert team_helpers._resolve_request_language(request) == "en"
 
