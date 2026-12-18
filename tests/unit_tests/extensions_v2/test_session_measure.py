@@ -9,7 +9,7 @@ from shutil import make_archive
 from unittest.mock import AsyncMock
 
 import pytest
-from openjiuwen.core.events import Event, SessionContext
+from openjiuwen.core.events import Event, HandlerLevel, SessionContext
 
 from jiuwenswarm.extensions_v2.event_types.context_usage import ContextUsageUpdate, notify_context_usage
 from jiuwenswarm.extensions_v2.event_types.server_run_command import CommandOrigin
@@ -97,3 +97,29 @@ async def test_native_measure_skips_reads_after_last_unsubscribe(host, probe, mo
     await notify_context_usage(ContextUsageUpdate("s1", "r1"), context_usage=_window())
     await asyncio.gather(*host.measurement._tasks)
     read.assert_not_awaited()
+
+
+async def test_native_burst_delivers_latest_after_slow_handler(host, probe):
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    received = []
+
+    async def observe(event, ops, next_handler):
+        data = event.event_input
+        if data["request_id"] == "r1":
+            entered.set()
+            await release.wait()
+        received.append((data["request_id"], data["context_tokens"]))
+        return await next_handler(event)
+
+    probe.register_event_handler("session.measure", observe, {}, HandlerLevel.BUILTIN)
+    async with asyncio.timeout(5):
+        for number in (1, 2, 3):
+            update = ContextUsageUpdate("s1", f"r{number}", input_tokens=10)
+            await notify_context_usage(update, context_usage=_window(request=update.request_id, tokens=100 * number))
+            if number == 1:
+                await entered.wait()
+        release.set()
+        await asyncio.gather(*host.measurement._tasks)
+
+    assert received == [("r1", 100), ("r3", 300)]

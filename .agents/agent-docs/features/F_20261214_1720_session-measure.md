@@ -77,15 +77,17 @@ Worker 启动
       │    → 匹配的 USER / BUILTIN → context_usage_core 校验类型，返回 accepted 和 request_id
       └─ 快照有效时 → SessionMeasurementService.publish(context, update)
            ├─ 没有 session.measure 订阅 → 返回，不创建任务
-           └─ 已有 USER 或 BUILTIN 订阅 → _notify → _measure
+           └─ 已有 USER 或 BUILTIN 订阅 → 按会话排队，连续等待的自动上报保留最新一份
+                → _notify → _measure
 
 显式入口
   → 例如用户执行示例命令 /session_measure
   → server.run_command 的 USER Handler 获得绑定当前会话的 Ops
   → await ops.session.measure()
-  → service.measure 检查当前插件调用和会话绑定，进入 _measure
+  → service.measure 检查当前插件调用和会话绑定，按会话排队后进入 _measure
 
 两个入口共用 _measure
+  → 等待同一会话的上一项完成，包含它的整条 Handler 链
   → read_measurement 读取默认 usage 视图和已提交 turns
   → 由租户、会话目录、会话 ID 找到比较记录
   → _effective_window 合并原生读数和查询窗口，_changed 比较本次和上次读数
@@ -250,7 +252,11 @@ AgentServer 通过公开的 Handler 注册和注销接口跟踪 `session.measure
 
 无效插件调用报 `UNBOUND_INVOCATION`，缺少绑定会话报 `MISSING_SESSION_CONTEXT`，传入额外参数报 `TypeError`。自动任务在通知失败时记录会话 ID 和异常堆栈，原会话照常完成。显式调用由调用方等待并接收异常。通知失败不回滚已接受的读数。
 
-每个 Worker 最多保留 256 份会话比较记录。服务只在读取完成后比较并更新，更新到触发事件之间没有等待。插件处理不同通知时可能重叠，调用完成顺序不代表快照时间顺序。事件链限时 5 秒，关闭宿主时先停止自动通知任务，再卸载插件。完整语义见 [S_26](../specs/jiuwenswarm/extensions_v2/S_26_session-measure.md)。
+每个 Worker 最多保留 256 份会话比较记录。平台从读取前开始按会话排队，直到 Handler 返回才允许下一项读取，避免较慢的旧读数覆盖新读数。事件链限时 5 秒。处理失败或取消会让出执行位置，队列排空即释放。关闭宿主时先停止自动通知任务，再卸载插件。完整语义见 [S_26](../specs/jiuwenswarm/extensions_v2/S_26_session-measure.md)。
+
+例如，会话 A 的插件正在处理 12%，期间同一会话连续上报 24% 和 36%。平台等 12% 处理完成后，只对 36% 再检查一次。若最终读数回到 12% 且轮数未变，则不重复通知。会话 B 可以同时处理自己的用量变化。`context.usage.updated` 仍独立逐请求派发。
+
+显式调用 `ops.session.measure()` 保留自己的排队位置和回执，前后的自动更新分别处理。在当前通知 Handler 内直接再次检查同一会话，返回 `{"changed": []}`。读取明细可直接使用 `ops.session.usage()`。
 
 ## 7. 可安装示例与验证办法
 
@@ -299,3 +305,11 @@ python -m pytest -o addopts= --asyncio-mode=auto --strict-markers tests/unit_tes
 - 没有主窗口明细时，占用比例依次为 12%、24%、24%，已提交轮数相同。插件收到两次通知，第二次只报告 `context`。同一窗口的 12.04% 原生读数和后续整数查询不会重复通知。
 - 在含 2,000 条历史记录的会话中，未安装插件时连续上报三次，原事件派发三次，测量服务没有扫描主历史。
 - 只保留 USER 或 BUILTIN 任一订阅仍可收到通知。移除最后一个订阅后自动测量停止，重新订阅后可以再次收到变化。没有订阅的插件也能通过其他 Handler 主动调用 `ops.session.measure()` 获取回执。
+
+### 2026-12-18 串行通知验证
+
+参考 [Claude Code Mods 的串行通知约定](https://github.com/anthropics/claude-code/blob/bf2323b3021c9d3db7a31e1e7d61068c3f704497/mods/types/claude-code.d.ts#L3528-L3538)。在同一 Worker 内安装测量示例包，分别暂停快照读取和通知 Handler。
+
+- 暂停会话 A 的第一次读取，连续提交 20 份快照。会话 B 在 A 恢复前完成通知。A 恢复后依次收到第 1 份和第 20 份的请求 ID 及对应窗口读数。
+- 在同一会话的 Handler 处理期间连续上报两次，三次上报共收到两次测量通知，Handler 最大并发数为 1。旧事件仍收到三次。
+- 在自动上报之间插入显式检查，按提交顺序收到各自结果。当前 Handler 直接再次调用测量 Ops 时得到空变化回执。取消等待中的检查或首次读取失败后，后续更新仍可处理。

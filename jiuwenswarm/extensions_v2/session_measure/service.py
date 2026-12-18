@@ -5,8 +5,9 @@
 from __future__ import annotations
 
 import asyncio
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 import logging
 from pathlib import Path
 from types import MappingProxyType
@@ -24,6 +25,19 @@ from jiuwenswarm.server.runtime.session.session_statistics import SESSION_USAGE_
 
 logger = logging.getLogger(__name__)
 SessionKey = tuple[str | None, Path, str]
+
+
+def _session_key(context: SessionContext) -> SessionKey:
+    # Native updates may omit the channel and user of the same session.
+    return TenantContext.current_tenant_key(), paths.get_agent_sessions_dir(), context.session_id
+
+
+@dataclass(eq=False, slots=True)
+class _Measurement:
+    context: SessionContext
+    update: ContextUsageUpdate | None = None
+    ready: asyncio.Event = field(default_factory=asyncio.Event)
+    owner: asyncio.Task | None = None
 
 
 async def read_measurement(context: SessionContext) -> dict:
@@ -97,7 +111,22 @@ class SessionMeasurementService:
         self._guard = invocation_guard
         self._has_subscribers = has_subscribers
         self._previous: OrderedDict[SessionKey, dict] = OrderedDict()
+        self._queues: dict[SessionKey, deque[_Measurement]] = {}
         self._tasks: set[asyncio.Task] = set()
+
+    def _enqueue(self, key: SessionKey, item: _Measurement) -> None:
+        queue = self._queues.setdefault(key, deque())
+        queue.append(item)
+        if len(queue) == 1:
+            item.ready.set()
+
+    def _finish(self, key: SessionKey, item: _Measurement) -> None:
+        queue = self._queues[key]
+        queue.remove(item)
+        if queue:
+            queue[0].ready.set()
+        else:
+            del self._queues[key]
 
     async def measure(self, ops: EventHandlerOps) -> SessionMeasureResult:
         """Check the active plugin's bound session without accepting caller data."""
@@ -105,13 +134,22 @@ class SessionMeasurementService:
             raise SessionMeasureError("UNBOUND_INVOCATION")
         if ops.session_context is None:
             raise SessionMeasureError("MISSING_SESSION_CONTEXT")
-        return await self._measure(ops.session_context)
+        key = _session_key(ops.session_context)
+        queue = self._queues.get(key)
+        if queue and queue[0].owner is asyncio.current_task():
+            # The notifying handler already observes the committed measurement.
+            return {"changed": []}
+        item = _Measurement(ops.session_context)
+        self._enqueue(key, item)
+        try:
+            return await self._measure(key, item)
+        finally:
+            self._finish(key, item)
 
-    async def _measure(
-        self, context: SessionContext, update: ContextUsageUpdate | None = None,
-    ) -> SessionMeasureResult:
-        # Channel and user may be absent on a native update for this same session.
-        key = (TenantContext.current_tenant_key(), paths.get_agent_sessions_dir(), context.session_id)
+    async def _measure(self, key: SessionKey, item: _Measurement) -> SessionMeasureResult:
+        await item.ready.wait()
+        item.owner = asyncio.current_task()
+        context, update = item.context, item.update
         view = await read_measurement(context)
         previous = self._previous.get(key, {})
         view["context"] = _effective_window(view["context"], update, previous.get("context", {}))
@@ -132,15 +170,30 @@ class SessionMeasurementService:
         """Keep automatic measurement off the chat response path."""
         if not self._has_subscribers():
             return
-        task = asyncio.create_task(self._notify(context, update))
+        key = _session_key(context)
+        queue = self._queues.get(key)
+        # Fold a burst into the last waiting native check, never across an explicit call.
+        if queue and len(queue) > 1 and queue[-1].update is not None:
+            queue[-1].context = context
+            queue[-1].update = update
+            return
+        item = _Measurement(context, update)
+        self._enqueue(key, item)
+        task = asyncio.create_task(self._notify(key, item))
         self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
 
-    async def _notify(self, context: SessionContext, update: ContextUsageUpdate) -> None:
+        def done(completed: asyncio.Task) -> None:
+            # Also release a task cancelled before its first coroutine step.
+            self._tasks.discard(completed)
+            self._finish(key, item)
+
+        task.add_done_callback(done)
+
+    async def _notify(self, key: SessionKey, item: _Measurement) -> None:
         try:
-            await self._measure(context, update)
+            await self._measure(key, item)
         except Exception:  # A telemetry failure must not interrupt a completed round.
-            logger.warning("[ExtensionsV2] session.measure failed for session=%s", context.session_id, exc_info=True)
+            logger.warning("[ExtensionsV2] session.measure failed for session=%s", item.context.session_id, exc_info=True)
 
     async def close(self) -> None:
         """Stop outstanding native notifications before unloading plugins."""

@@ -31,3 +31,5 @@ Automatic notifications also include the current request. An example payload fol
 Use `event.event_input.get("request_id")` to identify native request details. Explicit checks omit those fields. Both notification paths use top-level window fields. The independent `ops.session.usage()` query still returns its nested `context` object.
 
 For two accepted requests with the same window and turn count, the first reading triggers a measurement. The second request still reaches the per-request listener even if only the request ID and input tokens change. If the window fill then increases from 120 to 240 tokens with the same turn count, the next measurement reports `["context"]`. The two events run independently.
+
+Each session waits for the previous notification to finish before measuring again. During a burst, the host keeps only the latest consecutive pending automatic update and checks it for changes when its turn arrives. Explicit checks keep their own place in the queue. Different sessions can run in parallel. Subscribe to `context.usage.updated` for per-request accounting.
