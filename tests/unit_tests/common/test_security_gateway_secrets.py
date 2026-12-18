@@ -602,6 +602,65 @@ def test_migrate_rewrites_legacy_reference_to_hashed_record(tmp_path, monkeypatc
     assert sg.get_secret(legacy_reference) == "sk-legacy"
 
 
+def test_migrate_keeps_legacy_record_shared_with_sanitized_model(tmp_path, monkeypatch) -> None:
+    legacy_reference = sg.put_secret(
+        sg.legacy_record_id_for_model_api_key("team/a"),
+        "sk-legacy",
+        meta={
+            "model_id": "team/a",
+            "api_base_hash": sg.api_base_hash("https://api.example.com/v1"),
+        },
+    )
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        yaml.safe_dump(
+            {
+                "models": {
+                    "defaults": [
+                        {
+                            "model_id": "team/a",
+                            "model_client_config": {
+                                "api_key": legacy_reference,
+                                "api_base": "https://api.example.com/v1",
+                            },
+                        },
+                        {
+                            "model_id": "team_a",
+                            "model_client_config": {
+                                "api_key": "sk-plain",
+                                "api_base": "https://api.example.com/v1",
+                            },
+                        },
+                    ]
+                }
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(config_module, "CONFIG_YAML_PATH", config_path)
+    monkeypatch.setattr(config_module, "get_config_file", lambda: config_path)
+    monkeypatch.setattr(config_module, "refresh_external_cli_state_sidecar", lambda *_a, **_k: None)
+
+    result = sg.migrate_model_api_keys()
+
+    assert result == {"migrated": 1, "rebound": 1, "dry_run": False}
+    stored = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    entries = {entry["model_id"]: entry for entry in stored["models"]["defaults"]}
+    ref_slash = entries["team/a"]["model_client_config"]["api_key"]
+    ref_plain = entries["team_a"]["model_client_config"]["api_key"]
+    assert ref_slash != ref_plain
+    assert sg.get_secret(
+        ref_slash,
+        expected_model_id="team/a",
+        expected_api_base="https://api.example.com/v1",
+    ) == "sk-legacy"
+    assert sg.get_secret(
+        ref_plain,
+        expected_model_id="team_a",
+        expected_api_base="https://api.example.com/v1",
+    ) == "sk-plain"
+
 def test_migrate_model_api_keys(tmp_path, monkeypatch) -> None:
     config_path = tmp_path / "config.yaml"
     config_path.write_text(
