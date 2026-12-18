@@ -800,8 +800,12 @@ export function ConversationSidebar({
     if (enterprise && nextMode !== 'work') return;
     if (acpViewActive) setAcpViewActive(false);
     if (nextMode === workMode) return;
-    await setWorkMode(nextMode);
+    // setWorkMode applies the new mode synchronously and then refreshes the project list.
+    // Entering the new conversation before that refresh resolves keeps a slow project.list
+    // response from navigating the user back to the welcome page after they already started.
+    const switching = setWorkMode(nextMode);
     onNew();
+    await switching;
   };
 
   const openAcpView = () => {
