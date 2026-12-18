@@ -1754,7 +1754,10 @@
       "pattern": "Regex",
       "add": "Add rule",
       "remove": "Remove",
-      "loadFailed": "Failed to load masking settings"
+      "loadFailed": "Failed to load masking settings",
+      "save": "Save",
+      "saved": "Saved",
+      "saveFailed": "Failed to save masking settings"
     }
   },
   "cron": {
@@ -3703,6 +3706,11 @@
         "interval": "Return to this session every {{minutes}} min",
         "cron": "{{expr}} ({{timezone}}), return to this session",
         "once": "Return to this session once at {{date}} {{time}}"
+      },
+      "tab": {
+        "interval": "Interval",
+        "cron": "Cron expression",
+        "once": "Once"
       }
     },
     "errors": {
@@ -3760,7 +3768,46 @@
       "resumed": "Future schedule resumed",
       "deleteConflict": "Could not cancel the active run, try again later",
       "runNowAccepted": "Accepted, starting shortly",
-      "runNowQueued": "Queued for execution"
+      "runNowQueued": "Queued for execution",
+      "runNowRejected": {
+        "session_missing": "Original session missing, not executed",
+        "session_busy": "Session is running, please try again later",
+        "previous_run_active": "Previous run still active, skipped",
+        "already_queued": "A run is already queued, not duplicated",
+        "replacement_pending": "Replacing the previous run, please wait",
+        "replacement_cancel_failed": "Could not cancel the previous run, not executed",
+        "job_disabled_during_replace": "Job was disabled during replacement, not executed",
+        "job_completed": "Job already completed. Edit the schedule/stop conditions and resume it first",
+        "unknown": "Not executed, reason unknown"
+      },
+      "cancel": {
+        "idle": "No run currently active",
+        "cancelled": "Current run cancelled",
+        "not_found": "Current run already finished or missing",
+        "failed": "Cancel failed, status unconfirmed"
+      }
+    },
+    "status": {
+      "running": "Running",
+      "scheduled": "Scheduled",
+      "paused": "Paused",
+      "completed": "Completed",
+      "expired": "Expired"
+    },
+    "concurrencyPolicy": {
+      "skip": "Skip",
+      "queue": "Queue",
+      "replace": "Replace"
+    },
+    "sessionDeletedPolicy": {
+      "disable": "Disable job",
+      "completed": "Mark completed"
+    },
+    "runState": {
+      "succeeded": "Last run succeeded",
+      "failed": "Last run failed",
+      "skipped": "Last run skipped",
+      "cancelled": "Last run cancelled"
     }
   },
   "rsi": {
@@ -3858,10 +3905,22 @@
       "presentationTemplatePlaceholder": "Select a local template .pptx or .html file",
       "presentationMaterialsLabel": "Source materials (optional; folder of PDF, Word, or images)",
       "presentationMaterialsPlaceholder": "Select a source-materials folder",
-      "presentationInfoBar": "Presentation optimization produces a PPTX artifact. Provide an instruction, a baseline PPTX, or both; template PPTX and related-materials folder are optional. After creation, confirm intent first, then open the PPT workbench to preview and iterate."
+      "presentationInfoBar": "Presentation optimization produces a PPTX artifact. Provide an instruction, a baseline PPTX, or both; template PPTX and related-materials folder are optional. After creation, confirm intent first, then open the PPT workbench to preview and iterate.",
+      "subtypePpt": "PPT",
+      "pptHint": "Chat and return a brief. Optimization does not start.",
+      "pptStart": "Start chat",
+      "pptModelLabel": "Chat model",
+      "browse": "Browse",
+      "searchWidthLabel": "Max search width",
+      "paperPickerTitle": "Select paper folder",
+      "validate": "Validate",
+      "validating": "Validating…",
+      "freeModels": "Free models",
+      "customModels": "Custom models"
     },
     "configDialog": {
-      "title": "Configuration"
+      "title": "Configuration",
+      "readonly": "Read-only"
     },
     "artifact": {
       "noHarnessSnapshot": "No Harness package has been generated for this node yet",
@@ -3943,10 +4002,40 @@
       "stopTitle": "Stop RSI task",
       "stopBody": "Stopping will terminate the current optimization task. Stop this RSI task?",
       "queuedTitle": "This RSI task is queued",
-      "queuedHint": "1 more task is optimizing. Please wait."
+      "queuedHint": "1 more task is optimizing. Please wait.",
+      "viewPaper": "View paper",
+      "viewArtifact": "View artifact",
+      "runningStage": "Running",
+      "nodeHint": "Nodes show each candidate, stage, and evaluation result; select one for details",
+      "selectedNode": "Selected",
+      "inherit": "inherits",
+      "statusCreated": "Created",
+      "statusQueued": "Queued",
+      "statusRunning": "Optimizing",
+      "statusCompleted": "Completed",
+      "statusFailed": "Task failed",
+      "statusPaused": "Paused",
+      "statusTerminated": "Terminated",
+      "actionStart": "Start training",
+      "actionTerminate": "Terminate",
+      "tagStatus": "Status",
+      "tagMaxSearchWidth": "Max search width",
+      "candidate": "Candidate ",
+      "processing": "Processing…"
     },
     "stage": {
-      "scoreSuffix": " · {{score}}"
+      "scoreSuffix": " · {{score}}",
+      "caseRunning": "Evaluating case {{index}}/{{total}}",
+      "casePassed": "Case {{index}}/{{total}} passed",
+      "caseFailed": "Case {{index}}/{{total}} failed",
+      "caseError": "Case {{index}}/{{total}} execution error",
+      "caseSkipped": "Case {{index}}/{{total}} skipped",
+      "analysisRunning": "Analyzing failed cases",
+      "analysisDone": "Failure analysis completed",
+      "analysisError": "Failure analysis failed",
+      "candidateRunning": "Generating candidate {{index}}/{{total}}",
+      "candidateDone": "Candidate {{index}}/{{total}} generated",
+      "candidateError": "Candidate {{index}}/{{total}} generation failed"
     },
     "pptCompare": {
       "title": "Compare versions",
@@ -3964,7 +4053,17 @@
       "noSummaryEvidence": "There are too few evaluation records to summarize.",
       "summaryFailed": "Could not generate the summary. Check the task's optimizer model and try again.",
       "noTracking": "Issue tracking data is unavailable.",
-      "partial": "Some rounds are missing tracking data or have incomplete evaluation coverage. Totals reflect recorded changes."
+      "partial": "Some rounds are missing tracking data or have incomplete evaluation coverage. Totals reflect recorded changes.",
+      "before": "Earlier version",
+      "after": "Later version",
+      "new": "New issues",
+      "resolved": "Resolved issues",
+      "reopened": "Reopened issues",
+      "new_issues": "New issue summary",
+      "resolved_issues": "Resolved issue summary",
+      "previewUnavailable": "A PPT preview is unavailable for this version.",
+      "loadError": "Could not load the comparison. Reopen it or choose different versions.",
+      "loading": "Loading versions…"
     },
     "pptWorkbench": {
       "slides": "Slides",
@@ -3997,7 +4096,47 @@
       "openFullscreen": "Open",
       "closeFullscreen": "Close",
       "totalScore": "Score",
-      "briefSubmitted": "Confirmed. Generation continues"
+      "briefSubmitted": "Confirmed. Generation continues",
+      "scoreContent": "Content completeness",
+      "scoreVisual": "Visual consistency",
+      "scoreStory": "Narrative pace",
+      "scoreInstruction": "Instruction following",
+      "scoreQuality": "Presentation quality",
+      "feedbackSoon": "Feedback wiring lands in P1",
+      "briefConfirmTitle": "Confirm optimization goal",
+      "briefConfirmHint": "One Brief clarification is needed before generation continues.",
+      "briefAnswerLabel": "Your answer",
+      "briefAnswerPlaceholder": "e.g. For a tourism pitch, highlight attractions and itinerary tips",
+      "briefConfirmSubmit": "Confirm and continue",
+      "briefSubmitting": "Submitting…"
+    },
+    "empty": {
+      "title": "No RSI tasks",
+      "hint": "Create RSI tasks for Harness, paper, and program optimization"
+    },
+    "pptChat": {
+      "title": "PPT Brief",
+      "back": "Back",
+      "empty": "Write a topic, attach sources or a template, or choose a pptx to modify. A confirmed brief for a new deck starts the first draft.",
+      "placeholder": "For example: a 10-page product launch for the sales team",
+      "send": "Send",
+      "waiting": "Preparing the brief…",
+      "drafting": "Creating the first draft from the brief…",
+      "editing": "Editing the deck from the brief…",
+      "draftReady": "Draft created",
+      "draftFailed": "Draft was not created",
+      "addMaterial": "Add materials",
+      "addTemplateFile": "Template file",
+      "addTemplateDir": "Template folder",
+      "addEditFile": "File to edit",
+      "removeFile": "Remove",
+      "pickFailed": "No local path was returned",
+      "kind": {
+        "material": "Material",
+        "template-file": "Template file",
+        "template-dir": "Template folder",
+        "edit-file": "File to edit"
+      }
     }
   },
   "swarmflow": {
@@ -4056,7 +4195,21 @@
     "charUnit": "chars",
     "clickToViewDetail": "Click to view details",
     "forkFromSession": "Forked from {{name}}",
-    "forkChildSession": "Forked child session"
+    "forkChildSession": "Forked child session",
+    "layoutIndented": "Indented Tree",
+    "layoutOrgChart": "Org Chart",
+    "toggleLabel": "SwarmFlow",
+    "tagHint": "SwarmFlow is active for this session",
+    "closeTag": "Close SwarmFlow",
+    "closeTagDisabled": "Cannot close while processing",
+    "configTitle": "SwarmFlow Configuration",
+    "configReadonlyHint": "Session is active, config is read-only",
+    "budgetPanelTitle": "SwarmFlow Budget",
+    "budgetPanelHint": "Set the Token limit for this session.",
+    "budgetPlaceholder": "Enter number",
+    "budgetActualHint": "Configured limit: {{count}} tokens",
+    "workflowList": "Workflow List",
+    "runIdTooltip": "Run ID: {{id}}"
   },
   "mcpApp": {
     "loading": "Loading app…",
@@ -4069,5 +4222,8 @@
     "deny": "Deny",
     "allowAlways": "Always allow in this app",
     "readOnlyHint": "The server marks this tool as read-only (not verified)."
+  },
+  "security": {
+    "contentRetracted": "Content retracted for security reasons"
   }
 }

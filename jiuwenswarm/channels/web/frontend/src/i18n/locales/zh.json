@@ -1754,7 +1754,10 @@
       "pattern": "正则",
       "add": "添加规则",
       "remove": "删除",
-      "loadFailed": "读取脱敏配置失败"
+      "loadFailed": "读取脱敏配置失败",
+      "save": "保存",
+      "saved": "已保存",
+      "saveFailed": "保存脱敏配置失败"
     }
   },
   "cron": {
@@ -3706,6 +3709,11 @@
         "interval": "每 {{minutes}} 分钟回到当前会话",
         "cron": "{{expr}}（{{timezone}}）回到当前会话",
         "once": "{{date}} {{time}} 回到当前会话一次"
+      },
+      "tab": {
+        "interval": "按间隔",
+        "cron": "Cron 表达式",
+        "once": "单次"
       }
     },
     "errors": {
@@ -3763,7 +3771,46 @@
       "resumed": "已恢复后续计划",
       "deleteConflict": "当前有运行未能取消，请稍后重试",
       "runNowAccepted": "已接收，即将执行",
-      "runNowQueued": "已加入待执行队列"
+      "runNowQueued": "已加入待执行队列",
+      "runNowRejected": {
+        "session_missing": "原会话不存在，未执行",
+        "session_busy": "当前会话正在运行，请稍后重试",
+        "previous_run_active": "上一轮尚未结束，已跳过",
+        "already_queued": "已有一个待执行触发，未重复排队",
+        "replacement_pending": "正在替换上一轮运行，请稍候",
+        "replacement_cancel_failed": "无法取消上一轮运行，未执行",
+        "job_disabled_during_replace": "替换期间任务已被停用，未执行",
+        "job_completed": "任务已完成，请先编辑调度/停止条件并恢复任务",
+        "unknown": "未执行，原因未知"
+      },
+      "cancel": {
+        "idle": "当前没有运行中的执行",
+        "cancelled": "已取消当前执行",
+        "not_found": "当前执行已结束或不存在",
+        "failed": "取消失败，状态待确认"
+      }
+    },
+    "status": {
+      "running": "执行中",
+      "scheduled": "已排期",
+      "paused": "已暂停",
+      "completed": "已完成",
+      "expired": "已过期"
+    },
+    "concurrencyPolicy": {
+      "skip": "跳过（skip）",
+      "queue": "排队（queue）",
+      "replace": "替换（replace）"
+    },
+    "sessionDeletedPolicy": {
+      "disable": "停用任务",
+      "completed": "标记为已完成"
+    },
+    "runState": {
+      "succeeded": "上次运行成功",
+      "failed": "上次运行失败",
+      "skipped": "上次运行已跳过",
+      "cancelled": "上次运行已取消"
     }
   },
   "rsi": {
@@ -3861,10 +3908,22 @@
       "presentationTemplatePlaceholder": "选择本地模板 .pptx 或 .html 文件",
       "presentationMaterialsLabel": "原材料（可选，PDF、Word 或图片所在文件夹）",
       "presentationMaterialsPlaceholder": "选择原材料文件夹",
-      "presentationInfoBar": "演示文稿优化将以 PPTX 为产物。可提供优化指令、基线 PPTX，或两者都提供；模板 PPTX 与相关材料文件夹可选。创建后先进入意图洞察确认需求，再进入 PPT 工作台预览与迭代。"
+      "presentationInfoBar": "演示文稿优化将以 PPTX 为产物。可提供优化指令、基线 PPTX，或两者都提供；模板 PPTX 与相关材料文件夹可选。创建后先进入意图洞察确认需求，再进入 PPT 工作台预览与迭代。",
+      "subtypePpt": "PPT",
+      "pptHint": "只对话并生成 Brief，不进入优化。",
+      "pptStart": "开始对话",
+      "pptModelLabel": "对话模型",
+      "browse": "浏览",
+      "searchWidthLabel": "最大搜索宽度",
+      "paperPickerTitle": "选择论文文件夹",
+      "validate": "校验",
+      "validating": "校验中…",
+      "freeModels": "免费模型",
+      "customModels": "自定义模型"
     },
     "configDialog": {
-      "title": "配置信息"
+      "title": "配置信息",
+      "readonly": "只读"
     },
     "artifact": {
       "empty": "暂无产物文件",
@@ -3946,10 +4005,40 @@
       "stopTitle": "停止 RSI 任务",
       "stopBody": "停止后将终止当前优化任务，确定停止该 RSI 任务吗？",
       "queuedTitle": "当前 RSI 任务正在排队",
-      "queuedHint": "下面还有 1 个任务正在优化中，请耐心等待"
+      "queuedHint": "下面还有 1 个任务正在优化中，请耐心等待",
+      "viewPaper": "查看论文",
+      "viewArtifact": "查看产物",
+      "runningStage": "运行中",
+      "nodeHint": "节点展示每轮候选、阶段和评测结果；点击节点查看完整信息",
+      "selectedNode": "当前选中",
+      "inherit": "继承",
+      "statusCreated": "已创建",
+      "statusQueued": "排队中",
+      "statusRunning": "优化中",
+      "statusCompleted": "已完成",
+      "statusFailed": "任务失败",
+      "statusPaused": "已暂停",
+      "statusTerminated": "已终止",
+      "actionStart": "开始训练",
+      "actionTerminate": "终止",
+      "tagStatus": "状态",
+      "tagMaxSearchWidth": "最大搜索宽度",
+      "candidate": "候选",
+      "processing": "处理中…"
     },
     "stage": {
-      "scoreSuffix": " · 得分 {{score}}"
+      "scoreSuffix": " · 得分 {{score}}",
+      "caseRunning": "评测用例 {{index}}/{{total}} 评测中",
+      "casePassed": "评测用例 {{index}}/{{total}} 通过",
+      "caseFailed": "评测用例 {{index}}/{{total}} 未通过",
+      "caseError": "评测用例 {{index}}/{{total}} 执行异常",
+      "caseSkipped": "评测用例 {{index}}/{{total}} 已跳过",
+      "analysisRunning": "正在分析失败用例",
+      "analysisDone": "失败用例分析完成",
+      "analysisError": "失败用例分析异常",
+      "candidateRunning": "正在生成候选 {{index}}/{{total}}",
+      "candidateDone": "候选 {{index}}/{{total}} 生成完成",
+      "candidateError": "候选 {{index}}/{{total}} 生成失败"
     },
     "pptCompare": {
       "title": "对比版本",
@@ -3967,7 +4056,17 @@
       "noSummaryEvidence": "暂无足够的评估记录可供概括。",
       "summaryFailed": "摘要生成失败。请确认任务的优化模型可用后重试。",
       "noTracking": "暂无可用的问题追踪数据。",
-      "partial": "部分轮次缺少追踪数据或评估覆盖不完整，统计仅包含已记录的变动。"
+      "partial": "部分轮次缺少追踪数据或评估覆盖不完整，统计仅包含已记录的变动。",
+      "before": "较早版本",
+      "after": "较新版本",
+      "new": "新增问题",
+      "resolved": "已解决问题",
+      "reopened": "重新打开",
+      "new_issues": "新增问题摘要",
+      "resolved_issues": "已解决问题摘要",
+      "previewUnavailable": "此版本暂无可预览的 PPT。",
+      "loadError": "加载对比失败，请重新打开对比或选择其他版本。",
+      "loading": "正在加载版本…"
     },
     "pptWorkbench": {
       "slides": "幻灯片",
@@ -4000,7 +4099,47 @@
       "openFullscreen": "打开",
       "closeFullscreen": "关闭",
       "totalScore": "总分",
-      "briefSubmitted": "已确认，继续生成中"
+      "briefSubmitted": "已确认，继续生成中",
+      "scoreContent": "内容完整度",
+      "scoreVisual": "视觉一致性",
+      "scoreStory": "叙事节奏",
+      "scoreInstruction": "指令遵循",
+      "scoreQuality": "演示质量",
+      "feedbackSoon": "反馈联调将在 P1 接入",
+      "briefConfirmTitle": "确认优化目标",
+      "briefConfirmHint": "生成前需要补充一点 Brief 信息，确认后将继续生成演示文稿。",
+      "briefAnswerLabel": "你的回答",
+      "briefAnswerPlaceholder": "例如：面向旅游推介会，突出景点与行程建议",
+      "briefConfirmSubmit": "确认并继续",
+      "briefSubmitting": "提交中…"
+    },
+    "empty": {
+      "title": "暂无 RSI 任务",
+      "hint": "支持创建 Harness 优化、论文优化和程序优化的 RSI 任务"
+    },
+    "pptChat": {
+      "title": "PPT Brief",
+      "back": "返回",
+      "empty": "可以只写主题，也可以附上素材、模板，或选择一份要修改的 pptx。新建的 Brief 确认后会开始生成初稿。",
+      "placeholder": "例如：给销售团队做一份新品发布，大约 10 页",
+      "send": "发送",
+      "waiting": "正在整理 Brief…",
+      "drafting": "正在根据 Brief 生成初稿…",
+      "editing": "正在根据 Brief 编辑…",
+      "draftReady": "初稿已生成",
+      "draftFailed": "初稿没有生成",
+      "addMaterial": "添加素材",
+      "addTemplateFile": "模板文件",
+      "addTemplateDir": "模板目录",
+      "addEditFile": "修改文件",
+      "removeFile": "移除",
+      "pickFailed": "没有拿到本机路径",
+      "kind": {
+        "material": "素材",
+        "template-file": "模板文件",
+        "template-dir": "模板目录",
+        "edit-file": "修改文件"
+      }
     }
   },
   "swarmflow": {
@@ -4059,7 +4198,21 @@
     "charUnit": "字符",
     "clickToViewDetail": "点击查看详情",
     "forkFromSession": "分叉自 {{name}}",
-    "forkChildSession": "子会话分叉"
+    "forkChildSession": "子会话分叉",
+    "layoutIndented": "缩进树",
+    "layoutOrgChart": "架构图",
+    "toggleLabel": "动态工作流",
+    "tagHint": "本次会话已启用动态工作流",
+    "closeTag": "关闭动态工作流",
+    "closeTagDisabled": "会话进行中，无法关闭",
+    "configTitle": "动态工作流配置",
+    "configReadonlyHint": "会话已开启，配置不可修改",
+    "budgetPanelTitle": "SwarmFlow 预算",
+    "budgetPanelHint": "设置本次会话的 Token 上限。",
+    "budgetPlaceholder": "输入数字",
+    "budgetActualHint": "本次配置上限：{{count}} tokens",
+    "workflowList": "工作流列表",
+    "runIdTooltip": "运行 ID：{{id}}"
   },
   "mcpApp": {
     "loading": "正在加载应用…",
