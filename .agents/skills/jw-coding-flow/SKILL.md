@@ -21,6 +21,7 @@ description: 串联 JiuwenSwarm AI coding 的需求澄清、设计、开发、�
 
 ## 阶段路由
 
+- 本地默认 `jiuwenswarm-start` 用例异常、卡顿、资源增长或需提前准备观测时，使用 [jw-diagnose](../jw-diagnose/SKILL.md)。仅定位时交付证据和结论，已授权修复时将运行版本、异常边界与回归场景交给 `jw-dev`。
 - 目标、范围或关键方案未明确：使用 [jw-design](../jw-design/SKILL.md)，形成可评审的方案。
   用户只要求计划或设计时停在该阶段；进入实现必须符合用户已给出的授权。
 - 已有确认方案或明确的开发任务：使用 [jw-dev](../jw-dev/SKILL.md)，执行实现、测试与开发记忆维护。
