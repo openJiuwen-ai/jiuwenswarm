@@ -287,7 +287,7 @@ async def start_voice_input(channel, ws, req_id, params, session_id, user_id=Non
                 )
                 return
             stream = VoiceInputStream(channel, ws, target, startup_id)
-            ws._voice_input_stream = stream
+            setattr(ws, "_voice_input_stream", stream)  # noqa: B010 - connection-scoped voice stream state
         await stream.start()
         if stream.closed:
             raise ValueError("Voice input startup was cancelled")
