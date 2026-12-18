@@ -185,6 +185,11 @@ export default function RunHistoryList({ jobs, focusJobId, onSelectSession }: Ru
   }, [loadRuns, selectedJobId, page, pageSize]);
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  // 运行记录因清理/轮转减少导致 total 缩小时，当前页码可能越界——
+  // 与 index.tsx 任务列表分页同款钳制，回合法范围避免空态误导与范围倒挂。
+  useEffect(() => {
+    setPage((p) => Math.min(Math.max(1, p), totalPages));
+  }, [totalPages]);
   const jobOptions = useMemo(
     () => jobs.map((job) => ({ value: job.id, label: job.name })),
     [jobs],
