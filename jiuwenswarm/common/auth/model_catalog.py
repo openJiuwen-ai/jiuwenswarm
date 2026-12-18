@@ -40,7 +40,7 @@ from agent_gateway.auth.model_catalog import (  # noqa: F401
     is_login_model,
     json,
     list_login_model_entries,
-    list_login_model_entries_nowait,
+    list_login_model_entries_bounded,
     logger,
     logging,
     login_model_settings,

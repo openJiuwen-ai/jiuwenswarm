@@ -14,6 +14,7 @@ from jiuwenswarm.server.worker.execution_host import WorkerExecutionHost
 @pytest.fixture
 def host(monkeypatch) -> SimpleNamespace:
     monkeypatch.setattr(model_catalog, "_updated_listeners", [])
+    monkeypatch.setattr(model_catalog, "_update_missed", False)
     worker = object.__new__(WorkerExecutionHost)
     pushes: asyncio.Queue = asyncio.Queue()
 
@@ -42,6 +43,20 @@ async def test_catalog_change_in_a_background_thread_pushes_models_updated(host)
         assert message["channel_id"] == "web"
         assert message["payload"] == {"event_type": "models.updated"}
         assert thread is threading.current_thread(), "the push must run on the worker loop"
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await host.worker._close_background_tasks()
+
+
+@pytest.mark.asyncio
+async def test_change_before_the_listener_is_registered_is_still_pushed(host, monkeypatch):
+    """The Worker answers models.list seconds before it registers the listener."""
+    monkeypatch.setattr(model_catalog, "_update_missed", True)
+    task = await _start(host.worker)
+    try:
+        message, _ = await asyncio.wait_for(host.pushes.get(), 5)
+        assert message["payload"] == {"event_type": "models.updated"}
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
