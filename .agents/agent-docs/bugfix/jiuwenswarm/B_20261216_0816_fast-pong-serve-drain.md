@@ -44,8 +44,10 @@ serve 注入部分，dev-stable 修复中同步 IO 卸载的另一半不随迁�
   - `AgentServerFront.start` 的 `legacy_serve` 分支（Front↔Gateway 监听，与 AgentServer
     同样面临网关周期 ping + 出站积压场景，检视意见确认后补齐注入）。
 - 依据：RFC 6455 §5.5.2 对 pong 只要求 "as soon as is practical"；控制帧是协议独立
-  类别（≤125 字节、可穿插分片消息中间）；`websockets` 库自身对 close 帧与 `broadcast()`
-  均用 `write_frame_sync` 不等 drain——"重要小帧不等数据面反压"是库内既有惯例。
+  类别（≤125 字节、可穿插分片消息中间）；`websockets` 新版 asyncio API 的
+  `broadcast()` 路径亦用同步写不等 drain——"重要小帧不等数据面反压"与库内既有
+  惯例方向一致（legacy 15.0.1 的 `write_close_frame` 实际仍走 drain，不在此列，
+  勿以 close 帧为例）。
 - legacy 导入失败时回退默认协议并打 warning（可观测，静默退化不可接受）。
 - 备选与否决：不扩大出站帧礼让名单（治标且覆盖不了全部帧型）；不向新版 asyncio
   serve 注入（legacy 协议类与新 API 不兼容，留待 legacy 被移除的版本再评估）。
