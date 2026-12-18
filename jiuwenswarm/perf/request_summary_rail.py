@@ -223,7 +223,7 @@ class RequestSummaryRail(DeepAgentRail):
         if request_id is not None:
             collector = get_perf_collector()
             collector.mark_llm_in_flight(request_id, True)
-            if config.timing_logs_enabled and not getattr(ctx, "has_force_finish_request", False):
+            if config.timing_logs_enabled:
                 model, _ = extract_model_info(getattr(ctx, "agent", None))
                 emit_timing(
                     "llm_call_start", request_id=request_id, llm_call_id=call_id, model=model,
@@ -333,14 +333,10 @@ class RequestSummaryRail(DeepAgentRail):
         if request_id is not None:
             collector = get_perf_collector()
             collector.mark_tool_in_flight(request_id, True)
-            if get_perf_summary_config().timing_logs_enabled:
-                extra = getattr(ctx, "extra", None) or {}
-                if extra.get("_skip_tool") or getattr(ctx, "has_force_finish_request", False):
-                    return
-                emit_timing(
-                    "tool_call_start", request_id=request_id, tool_name=tool_name, tool_call_id=tool_call_id,
-                    agent_id=self._fixed_agent_id, ctx=ctx,
-                )
+            emit_timing(
+                "tool_call_start", request_id=request_id, tool_name=tool_name, tool_call_id=tool_call_id,
+                agent_id=self._fixed_agent_id, ctx=ctx,
+            )
 
     def _record_skill_usage(self, ctx: Any, tool_name: str) -> None:
         """Attribute skill_tool / skill_complete invocations on the summary.

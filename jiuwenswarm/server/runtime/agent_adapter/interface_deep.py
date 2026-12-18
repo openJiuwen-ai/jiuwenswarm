@@ -2531,7 +2531,7 @@ class JiuWenSwarmDeepAdapter:
 
         sid = _session_adapter_key(session_id)
         lock = self._session_adapter_lock(sid)
-        emit_timing("session_prepare_start", request=request, session_id=sid)
+        emit_timing("session_prepare_start", request_id=getattr(request, "request_id", None), session_id=sid)
         lock_requested_at = time.monotonic()
         background_reloading = sid in self._prepared_reloading_sessions()
         async with lock:
@@ -2590,7 +2590,9 @@ class JiuWenSwarmDeepAdapter:
                         reloaded=background_reloading or stale,
                         wait_ms=(time.monotonic() - lock_requested_at) * 1000,
                     )
-                emit_timing("session_prepare_end", request=request, session_id=sid, status="reused")
+                emit_timing(
+                    "session_prepare_end", request_id=getattr(request, "request_id", None), session_id=sid, status="reused",
+                )
                 return existing
 
             # Capture before create_instance awaits: a concurrent install may bump

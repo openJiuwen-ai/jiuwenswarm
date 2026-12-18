@@ -601,6 +601,9 @@ async def test_cold_and_prewarmed_sessions_emit_separate_timings(monkeypatch):
         "session_prepare_start", "session_prepare_end",
     ]
     assert rows[1][1]["request_id"] == "chat-1"
+    prepare = [fields for event, fields in rows if event in ("session_prepare_start", "session_prepare_end")]
+    assert [fields["request_id"] for fields in prepare] == ["chat-1", "chat-1", "chat-2", "chat-2"]
+    assert all("request" not in fields for fields in prepare)
     assert [fields["status"] for event, fields in rows if event == "session_prepare_end"] == ["ok", "reused"]
     assert all(fields["session_id"] == SESSION_ID for _, fields in rows)
     rows.clear()

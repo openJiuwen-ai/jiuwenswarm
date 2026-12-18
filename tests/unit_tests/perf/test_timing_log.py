@@ -6,6 +6,7 @@ from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
+from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, ModelCallInputs, ToolCallInputs
 
 from jiuwenswarm.perf import collector, context, request_summary_rail, timing_log
 from jiuwenswarm.perf.config import PerfSummaryConfig, load_perf_summary_config
@@ -172,7 +173,7 @@ async def test_model_retry_logs_each_attempt_remaining_in_same_iteration(timings
     await rail.before_model_call(ctx)
     call_id, _ = request_summary_rail.get_current_llm_call()
     perf.record_llm_stream_timing(
-        "req-1", ttft_ms=19.3, total_ms=25.0, chunk_count=3, status="ok", call_id=call_id,
+        "req-1", ttft_ms=19.3, total_ms=25.0, chunk_count=3, status="ok",
     )
     await rail.after_model_call(ctx)
     assert "must not leak" not in str(rows)
@@ -184,6 +185,42 @@ async def test_model_retry_logs_each_attempt_remaining_in_same_iteration(timings
     assert f"llm_call_id={call_id}" in rows[2] and f"llm_call_id={call_id}" in rows[3]
     assert "input_tokens=12 output_tokens=8 cache_read_tokens=4 reasoning_tokens=2" in rows[3]
     assert "duration_ms" not in str(rows)
+
+
+@pytest.mark.asyncio
+async def test_model_callbacks_stay_paired_on_force_finish(timings):
+    rows, _, rail = timings
+    ctx = AgentCallbackContext(agent=None, inputs=ModelCallInputs())
+    ctx.request_force_finish({})
+    await rail.before_model_call(ctx)
+    ctx.consume_force_finish()
+    await rail.after_model_call(ctx)
+
+    events = [dict(kv.split("=", 1) for kv in row.split()[1:]) for row in rows]
+    assert [e["event"] for e in events] == ["llm_call_start", "llm_call_end"]
+    assert events[0]["llm_call_id"] == events[1]["llm_call_id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["legacy_skip", "tool_skip", "force_finish"])
+async def test_tool_callbacks_stay_paired_when_execution_is_skipped(timings, reason):
+    rows, _, rail = timings
+    call = SimpleNamespace(id="t1", name="write_file", arguments={})
+    ctx = AgentCallbackContext(agent=None, inputs=ToolCallInputs(tool_call=call))
+    if reason == "legacy_skip":
+        ctx.extra["_skip_tool"] = True
+    elif reason == "tool_skip":
+        ctx.mark_tool_skipped()
+    else:
+        ctx.request_force_finish({})
+    await rail.before_tool_call(ctx)
+    ctx.extra.pop("_skip_tool", None)
+    ctx.consume_tool_skip()
+    ctx.consume_force_finish()
+    await rail.after_tool_call(ctx)
+
+    assert [row.split()[1] for row in rows] == ["event=tool_call_start", "event=tool_call_end"]
+    assert all("tool_call_id=t1" in row for row in rows)
 
 
 @pytest.mark.asyncio

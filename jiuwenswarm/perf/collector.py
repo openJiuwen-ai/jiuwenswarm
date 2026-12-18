@@ -202,7 +202,6 @@ class PerfCollector:
         total_ms: float,
         chunk_count: int,
         status: str,
-        call_id: str | None = None,
     ) -> None:
         acc = self.get_accumulator(request_id)
         if acc is None:
