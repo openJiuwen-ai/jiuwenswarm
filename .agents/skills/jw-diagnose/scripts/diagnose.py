@@ -17,6 +17,7 @@ from jwdiag import handoff
 from jwdiag.analysis import analyze, compare, compare_heaps
 from jwdiag.browser import har_events
 from jwdiag.capture import collect, live, read_object, replay, run_folder, scope, write_new
+from jwdiag.charts import diagram
 from jwdiag.evidence import label, timestamp
 from jwdiag.host import capabilities, discover
 from jwdiag.memory import native_summary, series
@@ -189,6 +190,8 @@ def execute(args: argparse.Namespace, root: Path) -> dict:
     run = getattr(args, "diagnosis_id", None)
     data = load(run, sid)
     result = summarize(data, args.limit)
+    if name == "report" and args.save:
+        result["_diagram"] = diagram(data, result, args.lang)
     if name == "timeline":
         return {key: result[key] for key in ("diagnosis_id", "session_id", "window", "events", "gaps", "counts", "transport", "observations")}
     return result
@@ -206,14 +209,17 @@ def main() -> int:
     try:
         result = execute(args, root)
         localize(result, args.lang)
-        text = markdown(result, args.lang)
         if getattr(args, "save", False):
             folder = run_folder(root, args.diagnosis_id)
             base = f"report-{args.lang}-{time.time_ns()}"
+            result["chart"] = base + ".svg"
+            write_new(folder / result["chart"], result.pop("_diagram"))
+        text = markdown(result, args.lang)
+        if getattr(args, "save", False):
             write_new(folder / (base + ".md"), text + "\n")
             write_new(folder / (base + ".json"), json.dumps(result, ensure_ascii=False, allow_nan=False, indent=2))
             result["saved"] = base
-            text += "\n\n" + ("已保存 " if args.lang == "zh" else "Saved ") + base + ".{md,json}"
+            text += "\n\n" + ("已保存 " if args.lang == "zh" else "Saved ") + base + ".{md,json,svg}"
         print(json.dumps(result, ensure_ascii=False, allow_nan=False) if output_json else text)
         return 0
     except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError) as exc:

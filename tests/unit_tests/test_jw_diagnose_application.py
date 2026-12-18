@@ -133,3 +133,29 @@ def test_comparison_keeps_missing_io_and_worker_replacements_unknown(monkeypatch
     right["processes"].append(dict(target, identity="5@21"))
     result = compare_stages(empty, empty, left, right)["resources"]["worker"]
     assert result["target"]["identities"] == 2 and not result["delta"]
+
+
+def test_saved_evidence_chart_is_local_scoped_and_bilingual(data: Path):
+    import xml.etree.ElementTree as xml
+
+    log = data / "logs/agent/agent_server.log"
+    now = time.time()
+    log.write_text("".join(
+        json.dumps({"timestamp": now - 3 + index, "request_id": "visible", "dispatch_id": "d",
+                    "message": f"[Worker] {stage}"}) + "\n"
+        for index, stage in enumerate(("request_received", "runtime_dispatch_started", "request_finished"))
+    ))
+    run = invoke(data, "snapshot")["diagnosis_id"]
+    directory = data / "diagnostics/jw-diagnose" / run
+    args = ["report", "--diagnosis-id", run, "--limit", "1"]
+    assert "chart" not in invoke(data, *args)
+    for lang, title in (("zh", "资源观测"), ("en", "Observed resources")):
+        saved = invoke(data, *args, "--lang", lang, "--save")
+        assert saved["chart"] == saved["saved"] + ".svg"
+        graph = (directory / saved["chart"]).read_text()
+        assert title in graph and "visible" in graph and "1,000.00 ms" in graph
+        assert "<script" not in graph and "href=" not in graph
+        assert xml.fromstring(graph).tag.endswith("svg")
+        assert saved["chart"] in (directory / (saved["saved"] + ".md")).read_text()
+    filtered = invoke(data, *args, "--save", "--request-id", "unrelated")
+    assert "visible" not in (directory / filtered["chart"]).read_text()
