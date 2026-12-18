@@ -485,7 +485,11 @@ export class WebUIRegistry {
         if (!isRecord(view) || Object.keys(view).some((field) => field !== 'styleSheet')) {
           throw new Error(`Invalid WebUI view declaration: ${id}`);
         }
-        views.set(id, { styleSheet: view.styleSheet });
+        const { styleSheet } = view;
+        if (styleSheet !== undefined && typeof styleSheet !== 'string') {
+          throw new Error(`Invalid WebUI view declaration: ${id}`);
+        }
+        views.set(id, { styleSheet });
       },
       registerWsEventHandler: (type, handler, pattern) => {
         assertCollecting();
