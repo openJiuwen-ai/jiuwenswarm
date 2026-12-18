@@ -61,6 +61,8 @@ interface MessageListProps {
   onForkFromMessage?: (message: Message) => Promise<void>;
   /** The designer dock is narrow; render in normal flow so expanding content reflows. */
   virtualized?: boolean;
+  /** Render long user messages verbatim without collapse toggle (static/readonly views). */
+  disableCollapse?: boolean;
 }
 
 interface ChatTimelineListProps {
@@ -78,6 +80,8 @@ interface ChatTimelineListProps {
   virtualized?: boolean;
   mode?: string;
   disableA2UIInteraction?: boolean;
+  /** Render long user messages verbatim without collapse toggle (static/readonly views). */
+  disableCollapse?: boolean;
   incrementalStaticRendering?: boolean;
   renderAfterMessage?: (message: Message) => ReactNode;
   teamLeaderIdentityOverride?: TeamLeaderIdentity | null;
@@ -570,6 +574,7 @@ export function ChatTimelineList({
   virtualized = !staticTimeline,
   mode = 'default',
   disableA2UIInteraction = false,
+  disableCollapse = false,
   incrementalStaticRendering = false,
   renderAfterMessage,
   sessionId = null,
@@ -817,6 +822,7 @@ export function ChatTimelineList({
             showAvatar={item.showAvatar}
             hideMeta={item.hideMeta}
             disableA2UIInteraction={disableA2UIInteraction}
+            disableCollapse={disableCollapse}
             enableAssistantAvatar={!isTeamMode}
             teamLeaderIdentityOverride={teamLeaderIdentity}
             teamGroupIdentityOverride={teamGroupIdentity}
@@ -1005,6 +1011,7 @@ export function MessageList({
   teamGroupIdentityOverride,
   onForkFromMessage,
   virtualized,
+  disableCollapse,
 }: MessageListProps) {
   const activeSessionId = useChatStore((s) => s.activeSessionId);
   const conversationId = useOrganizationConversationKey(activeSessionId);
@@ -1029,6 +1036,7 @@ export function MessageList({
       teamGroupIdentityOverride={teamGroupIdentityOverride}
       onForkFromMessage={onForkFromMessage}
       virtualized={virtualized}
+      disableCollapse={disableCollapse}
     />
   );
 }

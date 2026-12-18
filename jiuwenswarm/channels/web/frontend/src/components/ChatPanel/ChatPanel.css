@@ -5559,3 +5559,36 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* ── Req3: collapsible long message (#5242) ──────────────────────────── */
+.chat-collapsible {
+  position: relative;
+}
+.chat-collapsible__body--clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 6;
+  line-clamp: 6;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.chat-collapsible__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  /* Offset the button padding and the chevron glyph inset so the icon aligns
+     with the message text left edge while keeping the hover pill padding. */
+  margin-left: calc(-0.4rem - 1px);
+  margin-top: 0.35rem;
+  padding: 0.1rem 0.4rem;
+  border: none;
+  background: transparent;
+  color: var(--color-text-muted, inherit);
+  font-size: 0.75rem;
+  cursor: pointer;
+  border-radius: 4px;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.chat-collapsible__toggle:hover {
+  background: var(--color-surface-hover, rgba(0, 0, 0, 0.04));
+  color: var(--color-text-primary, inherit);
+}

@@ -36,6 +36,7 @@ import {
   WebError,
 } from '../../types';
 import { StreamingContent } from './StreamingContent';
+import { CollapsibleMessage } from './CollapsibleMessage';
 import { FileDownloadMediaPreviewContext } from './FileDownloadMediaPreviewContext';
 import { useAdaptiveTooltip } from '../../hooks/useAdaptiveTooltip';
 import { ToolCallDisplay } from './ToolCallDisplay';
@@ -597,6 +598,7 @@ interface MessageItemProps {
   showAvatar?: boolean;
   disableA2UIInteraction?: boolean;
   hideMeta?: boolean;
+  disableCollapse?: boolean;
   enableAssistantAvatar?: boolean;
   /** Explicit session-frozen identity override for Team leader rendering. */
   teamLeaderIdentityOverride?: TeamLeaderIdentity | null;
@@ -611,6 +613,7 @@ export const MessageItem = memo(function MessageItem({
   showAvatar = true,
   disableA2UIInteraction = false,
   hideMeta = false,
+  disableCollapse = false,
   enableAssistantAvatar = false,
   teamLeaderIdentityOverride,
   teamGroupIdentityOverride,
@@ -1227,9 +1230,14 @@ export const MessageItem = memo(function MessageItem({
               <>
                 {isUser ? (
                   hasDisplayText ? (
-                    <div className="chat-text" data-testid="chat-panel-message-text">
+                    <CollapsibleMessage
+                      length={displayContent.length}
+                      className="chat-text"
+                      testId="chat-panel-message-text"
+                      disableCollapse={disableCollapse}
+                    >
                       <span className="whitespace-pre-wrap">{renderRichContent(displayContent, mentionMatcher)}</span>
-                    </div>
+                    </CollapsibleMessage>
                   ) : null
                 ) : (
                   <A2UIMessageContent

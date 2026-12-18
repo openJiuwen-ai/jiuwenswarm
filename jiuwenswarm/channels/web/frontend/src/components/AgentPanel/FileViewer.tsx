@@ -487,6 +487,7 @@ export function FileViewer({ filePath, fileName, reloadNonce = 0 }: FileViewerPr
                   virtualized
                   mode={historyPreviewMode ?? undefined}
                   disableA2UIInteraction={true}
+                  disableCollapse={true}
                 />
               </div>
             )

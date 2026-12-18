@@ -6137,7 +6137,10 @@
       "question": "Activate extension **{{extensionName}}**?",
       "accept": "Activate",
       "reject": "Reject"
-    }
+    },
+    "collapse": "Collapse",
+    "expand": "Expand",
+    "collapseLinesSuffix": "line preview"
   },
   "share": {
     "export": "Export PNG",
