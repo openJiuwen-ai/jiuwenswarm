@@ -10,7 +10,8 @@ def _lanes(events: list[dict]) -> dict:
     groups = defaultdict(list)
     for row in events:
         if row.get("source") == "history":
-            keys = ("session_id", "request_id", "member_name", "subagent_id", "round_id", "attempt")
+            keys = ("session_id", "request_id", "member_name", "subagent_id", "context_owner_id",
+                    "execution_session_id", "round_id", "attempt")
             category = "history"
         elif row.get("request_id") and row["type"].split(".")[0] in {
             "front", "worker", "gateway", "supervisor", "web", "client", "http", "sse", "websocket", "socket",
@@ -35,7 +36,8 @@ def _lanes(events: list[dict]) -> dict:
                 calls[call] = name
             elif row["type"] == "chat.tool_result" and call:
                 name = name or calls.get(call)
-            steps.append((row["type"], name, row.get("ok"), row.get("delivered_to_gateway"), row.get("rendered")))
+            steps.append((row["type"], name, row.get("ok"), row.get("delivered_to_gateway"), row.get("rendered"),
+                          row.get("delivered"), row.get("status_code"), row.get("error_type")))
         lanes[category, stage].append((tuple(steps), rows))
     return lanes
 
@@ -45,9 +47,24 @@ def _summary(rows: list[dict], index: int) -> dict:
         return {}
     item = {"first_ref": rows[0]["ref"], "last_ref": rows[-1]["ref"]}
     if index < len(rows):
-        item.update({k: rows[index][k] for k in ("ref", "type", "tool_name", "ok", "delivered_to_gateway", "rendered")
-                     if k in rows[index]})
+        item.update({k: rows[index][k] for k in (
+            "ref", "type", "tool_name", "ok", "delivered_to_gateway", "rendered", "delivered", "status_code",
+            "error_type", "tool_call_id", "attempt",
+        ) if k in rows[index]})
     return item
+
+
+def _call_counts(before: list[dict], after: list[dict]) -> list[dict]:
+    """Expose repeated calls without assuming they are retries or assigning a new execution order."""
+    calls = defaultdict(lambda: [[], []])
+    for side, rows in enumerate((before, after)):
+        for event in rows:
+            if event["type"] == "chat.tool_call" and event.get("tool_name"):
+                calls[event["tool_name"]][side].append(event["ref"])
+    return [
+        {"tool": name, "counts": [len(a), len(b)], "baseline_refs": a[:4], "target_refs": b[:4]}
+        for name, (a, b) in calls.items() if len(a) != len(b)
+    ][:20]
 
 
 def _match(left: list, right: list) -> tuple[int, list]:
@@ -70,6 +87,7 @@ def _match(left: list, right: list) -> tuple[int, list]:
         step = next((i for i, pair in enumerate(zip(a, b)) if pair[0] != pair[1]), min(len(a), len(b)))
         changes.append({
             "step": step + 1, "baseline": _summary(before, step), "target": _summary(after, step),
+            "call_count_changes": _call_counts(before, after),
             "kind": "added" if not a else "missing" if not b else "changed",
         })
     return len(paired), changes

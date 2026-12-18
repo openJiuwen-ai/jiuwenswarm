@@ -236,3 +236,24 @@ def test_web_test_session_match_is_not_request_attribution(data: Path):
     assert first["case"] == 2 and first["match"] == "session" and "errors" not in first
     assert second["match"] == "unlinked"
     assert "session only" in invoke(data, *args, "--lang", "en", text=True)
+
+
+def test_compare_includes_repeated_call_counts_alongside_first_changed_result(data: Path):
+    call = {"event_type": "chat.tool_call", "tool_name": "lookup", "request_id": "r"}
+    result = {"event_type": "chat.tool_result", "request_id": "r"}
+    put_session(data, "a", [
+        dict(call, tool_call_id="first", timestamp=1), dict(result, tool_call_id="first", ok=False, timestamp=2),
+        dict(call, tool_call_id="next", timestamp=3), dict(result, tool_call_id="next", ok=True, timestamp=4),
+    ])
+    put_session(data, "b", [
+        dict(call, tool_call_id="new", timestamp=1), dict(result, tool_call_id="new", ok=True, timestamp=2),
+    ])
+    args = ["compare", "--kind", "session", "--baseline", "a", "--target", "b"]
+    change = invoke(data, *args)["stages"]["differences"][0]
+    assert change["step"] == 2 and change["target"]["ok"] and not change["baseline"]["ok"]
+    assert change["call_count_changes"] == [{
+        "tool": "lookup", "counts": [2, 1], "baseline_refs": ["history.jsonl#1", "history.jsonl#3"],
+        "target_refs": ["history.jsonl#1"],
+    }]
+    text = invoke(data, *args, "--lang", "zh", text=True)
+    assert "lookup  2 → 1" in text and "ok  否 → 是" in text
