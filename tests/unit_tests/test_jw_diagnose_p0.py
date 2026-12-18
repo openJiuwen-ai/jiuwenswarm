@@ -617,3 +617,33 @@ def test_large_peer_generations_and_supervisor_epoch_are_independent(data: Path)
     assert route["generation"] == generation and route["missing_ack"] == 1
     assert result["events"][-1]["supervisor_generation"] == 1
     assert any(r["code"] == "worker_stack" for r in result["observations"])
+
+
+def test_heap_series_keeps_missing_readings_in_their_round(data: Path):
+    (data / "experiment.json").write_text(json.dumps({"units": 2, "rounds": 3}))
+    for index in range(4):
+        for offset, phase in enumerate(("busy", "idle")):
+            row = {
+                "format": "jw-heap-1", "identity": "31@2", "time": index * 2 + offset,
+                "rss": 1024**2 * (index + 1), "traced_bytes": 40000, "handles": 3 + index,
+            }
+            if not index and phase == "idle":
+                del row["rss"]
+            if index == 2 and phase == "busy":
+                row["handles"] = None
+            (data / f"{index}-{phase}.json").write_text(json.dumps(row))
+    args = ["memory", "--experiment", str(data)]
+    result = invoke(data, *args)
+    assert result["rss_delta"] is None and result["trends"]["rss"]["idle"][0] is None
+    assert "per_unit" not in result["trends"]["rss"]
+    assert result["trends"]["handles"]["recovered"] == [0, 0, None, 0]
+    assert result["trends"]["handles"]["per_unit"] == 0.5
+    assert "部分读数缺失" in invoke(data, *args, "--lang", "zh", text=True)
+    path = data / "0-idle.json"
+    row = json.loads(path.read_text())
+    row.update(rss=1024**2, traced_bytes=None)
+    path.write_text(json.dumps(row))
+    result = invoke(data, *args, "--lang", "en")
+    assert result["trends"]["rss"]["persistent_growth"]
+    assert not any(item["code"] == "untraced" for item in result["observations"])
+    assert any("Missing readings" in item["message"] for item in result["observations"])

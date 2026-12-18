@@ -37,6 +37,7 @@ MESSAGES = {
                 "连续三次观测到队列增长，请核对消费进度。"),
     "credits": ("Credit pressure observed. Check receive and release rates at the peer.",
                 "观测到流控额度紧张，请核对对端接收和释放速率。"),
+    "heap_gap": ("Missing readings. Only compare complete idle series.", "部分读数缺失，仅比较完整的空闲期序列。"),
     "post_idle": ("Retained growth after equal batches. Inspect owner lifetime and cache bounds.",
                   "等量负载空闲后仍持续增长，请核实持有者生命周期和缓存上限。"),
     "plateau": ("Tracked heap returned near baseline. Check warm reuse.", "跟踪堆已回落至基线附近，请核对预热复用。"),
@@ -257,7 +258,8 @@ def markdown(result: dict, lang: str) -> str:
         if result.get("trends"):
             lines.append("## " + tr("After idle · per workload unit", "空闲后趋势及每单位工作量增量"))
             for key, trend in result["trends"].items():
-                lines.append(f"- {key}  {trend['idle']}  Δ {trend.get('per_unit', '?')}")
+                readings = ", ".join(str(value) if value is not None else "?" for value in trend["idle"])
+                lines.append(f"- {key}  [{readings}]  Δ {trend.get('per_unit', '?')}")
             lines.extend("- " + item["message"] + " " + item["subject"] for item in result["observations"])
         return "\n".join(lines)
     if result.get("diagnosis_id"):

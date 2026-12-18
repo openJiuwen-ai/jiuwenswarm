@@ -5,7 +5,7 @@
 from collections import Counter
 from pathlib import Path
 
-from jwdiag.analysis import compare_heaps, finding
+from jwdiag.analysis import compare_heaps, finding, heap_value
 from jwdiag.capture import read_object
 from jwdiag.evidence import frame_name
 
@@ -21,7 +21,7 @@ def series(root: Path) -> dict:
         raise ValueError("bounds")
     baseline = None
     previous = None
-    trends = {}
+    trends = {key: {"idle": [], "recovered": []} for key in METRICS}
     pending = set()
     new_pending = set()
     new_threads = set()
@@ -42,20 +42,27 @@ def series(root: Path) -> dict:
             new_pending.intersection_update(idle.get("task_ids", []))
             new_threads.intersection_update(idle.get("thread_ids", []))
         previous = idle
-        for key in METRICS:
-            if key not in busy or key not in idle:
-                continue
-            item = trends.setdefault(key, {"idle": [], "recovered": []})
-            item["idle"].append(idle[key])
-            item["recovered"].append(busy[key] - idle[key])
+        for key, item in trends.items():
+            peak, resting = heap_value(busy, key), heap_value(idle, key)
+            item["idle"].append(resting)
+            item["recovered"].append(peak - resting if peak is not None and resting is not None else None)
     result = compare_heaps(baseline, idle)
     refs = ["0-idle.json", f"{rounds}-idle.json"]
     leads = []
-    for key, item in trends.items():
+    for key in METRICS:
+        item = trends[key]
         values = item["idle"]
-        if len(values) != rounds + 1:
-            item["incomplete"] = True
+        if key not in {"rss", "traced_bytes"} and all(value is None for value in values):
+            del trends[key]
             continue
+        if None in values or None in item["recovered"]:
+            item["incomplete"] = True
+            missing = [f"{i}-idle.json" for i, value in enumerate(values) if value is None]
+            missing.extend(f"{i}-busy.json" for i, value in enumerate(item["recovered"])
+                           if value is None and values[i] is not None)
+            leads.append(finding("heap_gap", missing, key))
+            if None in values:
+                continue
         item["per_unit"] = (values[-1] - values[0]) / (units * rounds)
         deltas = [b - a for a, b in zip(values, values[1:])]
         minimum = {"rss": 1024**2, "traced_bytes": 64 * 1024}.get(key, 1)
@@ -64,7 +71,7 @@ def series(root: Path) -> dict:
             leads.append(finding("post_idle", refs, key))
         elif max(values) > values[0] and values[-1] <= values[0] + minimum and key == "traced_bytes":
             leads.append(finding("plateau", refs, key))
-    if trends["rss"].get("persistent_growth") and not trends["traced_bytes"].get("persistent_growth"):
+    if trends["rss"].get("persistent_growth") and trends["traced_bytes"].get("persistent_growth") is False:
         leads.append(finding("untraced", refs))
     result.update(experiment=plan, trends=trends, persistent_tasks=sorted(pending)[:30],
                   new_persistent_tasks=sorted(new_pending)[:30], new_persistent_threads=sorted(new_threads)[:30],

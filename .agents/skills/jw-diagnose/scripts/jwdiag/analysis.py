@@ -234,6 +234,11 @@ def compare(before: dict, after: dict) -> dict:
     return result
 
 
+def heap_value(snapshot: dict, key: str) -> int | None:
+    value = snapshot.get(key)
+    return value if type(value) is int and value >= 0 else None
+
+
 def compare_heaps(before: dict, after: dict) -> dict:
     if before.get("format") != "jw-heap-1" or after.get("format") != "jw-heap-1":
         raise ValueError("heap")
@@ -251,9 +256,15 @@ def compare_heaps(before: dict, after: dict) -> dict:
         differences[group] = sorted(delta.items(), key=lambda kv: -abs(kv[1]))[:30]
         appeared[group] = sorted(((k, last[k]) for k in last.keys() - first.keys()), key=lambda p: -p[1])[:20]
         disappeared[group] = sorted(((k, first[k]) for k in first.keys() - last.keys()), key=lambda p: -p[1])[:20]
-    return {"seconds": after["time"] - before["time"], "rss_delta": after["rss"] - before["rss"],
-            "traced_bytes_delta": after["traced_bytes"] - before["traced_bytes"], "matched_delta": differences,
+    deltas = {}
+    for key in (
+        "rss", "traced_bytes", "handles", "threads", "connections", "children", "pending_tasks", "coroutines", "futures",
+    ):
+        first_value = heap_value(before, key)
+        last_value = heap_value(after, key)
+        if first_value is not None and last_value is not None:
+            deltas[key] = last_value - first_value
+    return {"seconds": after["time"] - before["time"], "rss_delta": deltas.pop("rss", None),
+            "traced_bytes_delta": deltas.pop("traced_bytes", None), "matched_delta": differences,
             "entered_top": appeared, "left_top": disappeared, "holders": after.get("holders", []),
-            "resource_delta": {k: after[k] - before[k] for k in (
-                "handles", "threads", "connections", "children", "pending_tasks", "coroutines", "futures",
-            ) if k in before and k in after}}
+            "resource_delta": deltas}
