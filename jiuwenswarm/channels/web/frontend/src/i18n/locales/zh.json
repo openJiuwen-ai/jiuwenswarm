@@ -3129,6 +3129,8 @@
       "busy": "当前对话仍在执行，请停止后再切换模式。",
       "conflict": "未切换：该对话的模式已在其他地方更改。",
       "uncertain": "无法确认模式是否已切换，请检查连接后重试。",
+      "staleSession": "会话上下文已切换，权限档位未修改，请刷新后重试。",
+      "unsupportedTransport": "当前连接方式不支持修改权限档位。",
       "failed": "切换模式失败：{{error}}"
     },
     "teamSelect": {
