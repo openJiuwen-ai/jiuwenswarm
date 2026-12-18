@@ -38,6 +38,7 @@ import { createPersistCommand } from "./builtins/persist.js";
 import { createResumeCommand } from "./builtins/resume.js";
 import { createRenameCommand } from "./builtins/rename.js";
 import { createRewindCommand } from "./builtins/rewind.js";
+import { createRnsCommand } from "./builtins/rns.js";
 import { createSandboxCommand } from "./builtins/sandbox.js";
 import { createSessionCommand } from "./builtins/session.js";
 import { createSimplifyCommand } from "./builtins/simplify.js";
@@ -115,6 +116,7 @@ export function createBuiltinCommands(options: BuiltinCommandsOptions = {}): Sla
     createResumeCommand(),
     createRenameCommand(),
     createRewindCommand(),
+    createRnsCommand(),
     createSandboxCommand(),
     createSessionCommand(),
     createSimplifyCommand(),
