@@ -5,6 +5,7 @@ import {
   AssetTransferError,
   assetIssueKey,
   assetIssueKeyForKind,
+  discardAssetPackage,
   exportAssetToLocalFile,
   importAssetFromFile,
   importAssetFromPath,
@@ -203,6 +204,29 @@ test('import chain: upload then assets.import with optional kind', async () => {
   assert.deepEqual(sniffed, { kind: 'agent_group', id: 'team-1', pending_connectors: ['crm'] });
   await importAssetFromFile(zipFile(), 'agent_template', { request, fetchImpl });
   assert.deepEqual(calls[1], ['assets.import', { path: '/data/uploads/assets/y.zip', kind: 'agent_template' }]);
+});
+
+test('discard posts the staged path to the discard endpoint, best-effort', async () => {
+  const captured = [];
+  await discardAssetPackage('/data/uploads/assets/x.zip', {
+    fetchImpl: async (url, init) => {
+      captured.push([url, init]);
+      return fakeResponse();
+    },
+  });
+  assert.equal(captured[0][0], '/file-api/assets/upload-discard');
+  assert.equal(captured[0][1].method, 'POST');
+  assert.deepEqual(JSON.parse(captured[0][1].body), { path: '/data/uploads/assets/x.zip' });
+
+  // 非 2xx 与网络异常都不抛出：回收失败由服务端 TTL 兜底
+  await discardAssetPackage('/data/uploads/assets/x.zip', {
+    fetchImpl: async () => fakeResponse({ ok: false, status: 500 }),
+  });
+  await discardAssetPackage('/data/uploads/assets/x.zip', {
+    fetchImpl: async () => {
+      throw new Error('network down');
+    },
+  });
 });
 
 test('importAssetFromPath calls assets.import directly with no upload fetch', async () => {
