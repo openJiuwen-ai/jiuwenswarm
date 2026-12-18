@@ -32,6 +32,9 @@ from jiuwenswarm.common.config import upsert_mcp_server
 
 logger = logging.getLogger(__name__)
 
+# Leave time for gateway delivery before the 180s unary client deadline.
+_MCP_INSTALL_TIMEOUT_SECONDS = 160
+
 
 def _oauth_start_reason(message: str) -> str:
     """Log only known diagnostics, never provider bodies or callback parameters."""
@@ -944,50 +947,71 @@ class McpManagement:
     ) -> None:
         """Download, install, and connect a Hub MCP in one interaction."""
         host = self.host
+        stage = "hub install"
+        slow_log = asyncio.get_running_loop().call_later(
+            30, lambda: logger.warning(
+                "mcp.install still pending request_id=%s stage=%s", request.request_id, stage
+            )
+        )
         try:
             from jiuwenswarm.server.runtime.mcp.marketplace import install_hub_mcp
             from jiuwenswarm.server.runtime.mcp.registry import CliConnectError
 
             params = request.params or {}
             asset_id = str(params.get("id") or "").strip()
-            item = await install_hub_mcp(
-                asset_id,
-                source_id=str(params.get("source_id") or "").strip() or None,
-                version_id=str(params.get("version_id") or "").strip() or None,
-                package_name=str(params.get("package_name") or "").strip() or None,
-                metadata=request.metadata if isinstance(request.metadata, dict) else None,
-            )
-            name = str(item.get("name") or "").strip()
-            try:
-                connect = await host._run_mcp_connect_flow(
-                    name, rollback_on_probe_failure=False
+            async with asyncio.timeout(_MCP_INSTALL_TIMEOUT_SECONDS):
+                item = await install_hub_mcp(
+                    asset_id,
+                    source_id=str(params.get("source_id") or "").strip() or None,
+                    version_id=str(params.get("version_id") or "").strip() or None,
+                    package_name=str(params.get("package_name") or "").strip() or None,
+                    metadata=request.metadata if isinstance(request.metadata, dict) else None,
                 )
-            except CliConnectError as cli_exc:
-                connect = {
-                    "type": "connect_failed",
-                    "error": str(cli_exc),
-                    "code": cli_exc.code,
-                    "runtime": cli_exc.runtime,
-                    "install_cmd": cli_exc.install_cmd,
-                    "name": name,
-                }
-            except Exception as connect_exc:
-                logger.warning(
-                    "[AgentWebSocketServer] mcp.install connect step failed for '%s': %s",
-                    name,
-                    connect_exc,
-                )
-                connect = {
-                    "type": "connect_failed",
-                    "error": str(connect_exc),
-                    "code": "MCP_INTERNAL",
-                    "name": name,
-                }
+                name = str(item.get("name") or "").strip()
+                stage = "connect"
+                try:
+                    connect = await host._run_mcp_connect_flow(
+                        name, rollback_on_probe_failure=False
+                    )
+                except CliConnectError as cli_exc:
+                    connect = {
+                        "type": "connect_failed",
+                        "error": str(cli_exc),
+                        "code": cli_exc.code,
+                        "runtime": cli_exc.runtime,
+                        "install_cmd": cli_exc.install_cmd,
+                        "name": name,
+                    }
+                except TimeoutError:
+                    raise
+                except Exception as connect_exc:
+                    logger.warning(
+                        "[AgentWebSocketServer] mcp.install connect step failed for '%s': %s",
+                        name,
+                        connect_exc,
+                    )
+                    connect = {
+                        "type": "connect_failed",
+                        "error": str(connect_exc),
+                        "code": "MCP_INTERNAL",
+                        "name": name,
+                    }
             resp = AgentResponse(
                 request_id=request.request_id,
                 channel_id=request.channel_id,
                 ok=True,
                 payload={"type": "installed", "item": item, "connect": connect},
+            )
+        except TimeoutError:
+            message = f"mcp.install timed out during {stage}"
+            if stage == "connect":
+                message += "; package already installed"
+            logger.warning("%s request_id=%s", message, request.request_id)
+            resp = AgentResponse(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=False,
+                payload={"type": "install_failed", "error": message, "code": "MCP_INTERNAL"},
             )
         except (KeyError, ValueError) as exc:
             resp = AgentResponse(
@@ -1012,6 +1036,8 @@ class McpManagement:
                     "code": "MCP_INTERNAL",
                 },
             )
+        finally:
+            slow_log.cancel()
         wire = host.services.encode_response(resp, response_id=request.request_id)
         async with send_lock:
             await host.services.send(ws, wire)
