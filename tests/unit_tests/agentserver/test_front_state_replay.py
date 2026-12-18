@@ -198,3 +198,38 @@ def test_metadata_dispatch_without_window_sends_response_only(isolated_sessions,
 
     asyncio.run(router._dispatch_control(ws := object(), metadata_request, lock))
     assert len(forwarder.sent) == 1, "空窗口只发响应本身，不追加回放帧"
+
+
+def test_metadata_from_internal_channel_does_not_replay(isolated_sessions, monkeypatch):
+    """Gateway 侧例行读取会话元数据不是恢复查询，不得触发窗口回放。
+
+    非 web 入站轮次每轮都会读一次会话模型（登录提示判定），channel_id 为
+    ``gateway``。若这类读取也回放，该会话窗口内已结束 request 的状态帧会被
+    反复重推给渠道，追加型 IM 渠道每个状态帧渲染成一条消息，表现为重复气泡。
+    """
+    forwarder = RecordingForwarder()
+    admission = ExecutionAdmission(readiness=object(), forwarder=forwarder)
+    admission._state_replay.record("s1", {"body": {"event_type": "chat.processing_status"}})
+
+    async def stub_session(request):
+        return AgentResponse(
+            request_id=request.request_id, channel_id=request.channel_id,
+            ok=True, payload={"session_id": request.session_id},
+            metadata=request.metadata,
+        )
+
+    monkeypatch.setattr(front_router_module, "_HANDLE_SESSION", stub_session)
+    router = MethodRouter(readiness=object(), admission=admission, forwarder=forwarder)
+    lock = asyncio.Lock()
+
+    for channel_id in ("gateway", "video_tool", "tui"):
+        forwarder.sent.clear()
+        metadata_request = AgentRequest(
+            request_id=f"req-meta-{channel_id}", channel_id=channel_id, session_id="s1",
+            req_method=ReqMethod.SESSION_GET_METADATA, params={"session_id": "s1"},
+        )
+        asyncio.run(router._dispatch_control(object(), metadata_request, lock))
+        assert len(forwarder.sent) == 1, f"{channel_id} 只应收到响应，不回放窗口帧"
+
+    # 窗口本身不受影响：web 的恢复查询仍能取到同一帧。
+    assert admission._state_replay.replay("s1")

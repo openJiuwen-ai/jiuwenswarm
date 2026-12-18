@@ -1768,6 +1768,11 @@
         "title": "Language",
         "description": "Set the display language for the application interface."
       },
+      "model_response_language": {
+        "title": "Model reply language",
+        "description": "When a single send does not name a language, the model follows this preference. Auto follows this turn's content.",
+        "auto": "Auto"
+      },
       "max_context_size_mb": {
         "title": "Knowledge capacity (MB)",
         "description": "After collection, trim over-limit content to 60%.",
@@ -5406,7 +5411,8 @@
       "skillPackageSingleFileTooLargeStreaming": "A file in the skill package exceeds the {{limitMB}}MB per-file limit after extraction (\"{{fileName}}\"). Remove or split it, then upload the package again.",
       "skillPackageUncompressedTooLarge": "The skill package exceeds the {{limitMB}}MB total limit after extraction. Reduce the number or size of files and upload it again.",
       "uninstallFailed": "Uninstall failed",
-      "uninstallFailedHint": "Uninstall failed. Please try again later."
+      "uninstallFailedHint": "Uninstall failed. Please try again later.",
+      "builtinCapability": "Skill {{name}} is a built-in platform capability — no install needed; use it directly in chat."
     }
   },
   "agent": {
@@ -6572,6 +6578,7 @@
       "pin": "Pin",
       "unpin": "Unpin",
       "pinFailed": "Pin action failed",
+      "pinMetadataUnreadable": "Could not read session details. The pin order is unchanged. Try again later.",
       "rename": "Rename",
       "renamePlaceholder": "Enter a new name",
       "archiveConversation": "Archive",
@@ -8208,7 +8215,8 @@
         "cancelling": "Cancelling…",
         "cancel": "Cancel",
         "failed": "Could not stop: {{reason}}"
-      }
+      },
+      "placeholderModelsHint": "{{count}} model connection(s) are inactive (placeholder API key or incomplete config) — fix them in Settings → Models, then retry"
     },
     "intro": {
       "title": "Employee Center",

@@ -35,14 +35,10 @@ from openjiuwen.harness.rails import (
 )
 from openjiuwen.harness_protocol.state import HarnessState
 
-from agent_gateway.common.cron_team_completion import (
-    apply_cron_team_round_event,
-    cron_team_round_should_end,
-    new_cron_team_round_state,
-)
 from agent_gateway.common.model_selection import ModelSelection as SwarmModelSelection
+
 from jiuwenswarm.agents.harness.team.bootstrap import configure_agent_teams_home
-from jiuwenswarm.common.cron_team_completion import cron_solo_harness_end_pending
+from jiuwenswarm.agents.harness.team.round_completion import TeamRoundCompletion
 from jiuwenswarm.common.log_preview import preview_text
 from jiuwenswarm.common.paths import get_trace_dir
 from jiuwenswarm.common.team_mcp_auth import TeamMcpTurn, current_team_mcp_turn
@@ -133,11 +129,6 @@ TEAM_EVENT_QUEUE_MAXSIZE = 64
 _WAITER_PUT_RECHECK_TIMEOUT_SEC = 0.1
 _WAITER_PUT_TIMEOUT_LOG_INTERVAL_SEC = 5.0
 _TEAM_ROUND_FINAL_GRACE_SECONDS = 2.0
-
-# team.message.p2p frames name the human user with this roster placeholder:
-# a routing from "user" starts a direct member interaction, a frame to "user"
-# is the member's direct reply (#8510).
-_TEAM_USER_MEMBER_NAME = "user"
 
 # Short TTL for live paused-runner lookups (session.get_metadata burst).
 _PAUSED_RUNNER_CACHE_TTL_SEC = 1.5
@@ -413,16 +404,8 @@ class _ActiveTeamRound:
     saw_flow_terminal: bool = False
     # Terminal replays must not hide execution that continued after the flow.
     continued_after_flow: bool = False
-    # HITL rounds (e.g. plan approval, leader ask_user) settle via
-    # chat.ask_user_question + team.idle without emitting chat.final or team
-    # tasks; tracking this per round lets the #7303 close-up guard recognize
-    # their team.idle close-up as this round's own terminal when no team tasks
-    # are open (#7920).
-    awaiting_user_input: bool = False
     open_archive_tasks: set[str] = field(default_factory=set)
-    completion_state: dict[str, Any] = field(
-        default_factory=new_cron_team_round_state
-    )
+    completion: TeamRoundCompletion = field(default_factory=TeamRoundCompletion)
     completion_task: asyncio.Task | None = None
 
 
@@ -1045,57 +1028,9 @@ class TeamManager:
             # Frames without a request_id keep the legacy behavior (e.g. a
             # mailbox round's only terminal).
             if current_round is not None and frame_request_id != current_round.request_id:
-                # The frame carries another round's request_id. Whether it is
-                # THIS round's own close-up (whose attribution was polluted by
-                # the previous round's broadcast record) or the previous
-                # round's late quiescence is told by the round's own state of
-                # rest, never by work in flight: a round with tasks still
-                # open is running, so the quiescence the frame describes
-                # cannot be its own — drop it rather than deliver an early
-                # terminal (review: the round must not be cut short while its
-                # tasks are unfinished, even if a teammate raised a permission
-                # card). An interactive HITL wait (awaiting_user_input) counts
-                # as rest only when no open_team_tasks remain (#7920). A
-                # deferred round (cron / heartbeat) never feeds the completion
-                # state — the observer skips deferred rounds — so its
-                # latch-based signals are unusable and its close-up is dropped
-                # too; bounded rounds own a separate completion chain (the
-                # grace finisher emits their terminal), so dropping costs a
-                # short delay instead of a truncated round. Prefer dropping
-                # over mis-attribution.
-                no_open_tasks = not current_round.completion_state.get("open_team_tasks")
-                has_work = (
-                    current_round.completion_state.get("leader_final_seen")
-                    or (
-                        no_open_tasks
-                        and (
-                            current_round.awaiting_user_input
-                            or current_round.completion_state.get("tasks_ever_created")
-                        )
-                    )
-                    or (
-                        # The user may address a member directly without the
-                        # leader speaking or creating a task (#8510); the
-                        # member's reply to the user is then the round's only
-                        # work evidence, and the team.idle close-up its only
-                        # terminal. Open tasks still keep the round running.
-                        current_round.completion_state.get("member_reply_seen")
-                        and not current_round.completion_state.get("open_team_tasks")
-                    )
-                )
-                if not has_work:
-                    # Dropped frame note (self-healing paths): a round that
-                    # reached this branch without any recorded work is a
-                    # freshly admitted round whose own closing chain is still
-                    # ahead — the grace finisher synthesizes its terminal on
-                    # the leader's final, the stream finally emits a terminal
-                    # when the runtime ends without one, and rounds broken by
-                    # steering/interrupt release through the abort chain. The
-                    # core idle marker only fires once every member is at
-                    # rest, and a leader at rest has settled its round — so a
-                    # genuinely workless round seeing a close-up here is the
-                    # previous round's late quiescence, not this round's only
-                    # terminal.
+                # Native idle has no round identity. Only a settled interactive
+                # round can claim a close-up labelled with the prior owner.
+                if current_round.defer_terminal_release or not current_round.completion.can_claim_idle():
                     logger.warning(
                         "[TeamManager] ignored terminal attributed to a released round: "
                         "session_id=%s request_id=%s active_round=%s",
@@ -1388,43 +1323,6 @@ class TeamManager:
                 event.get("rid"),
             )
 
-    @staticmethod
-    def _observe_member_reply_round_evidence(
-        current_round: _ActiveTeamRound,
-        inner: dict[str, Any],
-    ) -> None:
-        """Record direct @member interaction evidence on the current round (#8510).
-
-        The user may address a member with the leader staying silent; the
-        member's direct reply to the user is then the round's only work, and
-        the team.idle close-up its only terminal. The reply counts only after
-        this round routed the user's own message to that member: the routing
-        is produced after the round began, so a previous round's late reply
-        — whose monitor frame precedes this round's routing in the ordered
-        monitor stream — can never re-arm a stale terminal attribution.
-
-        ``inner`` is the monitor frame's ``event`` payload: the outer
-        ``event_type`` is the ``team.message`` category and the p2p subtype,
-        sender and recipient live inside it.
-        """
-        if str(inner.get("type") or "") != "team.message.p2p":
-            return
-        state = current_round.completion_state
-        from_member = str(inner.get("from_member") or "").strip()
-        to_member = str(inner.get("to_member") or "").strip()
-        if from_member == _TEAM_USER_MEMBER_NAME:
-            if to_member and to_member != _TEAM_USER_MEMBER_NAME:
-                addressed = state.setdefault("member_addressed", set())
-                if isinstance(addressed, set):
-                    addressed.add(to_member)
-            return
-        if (
-            to_member == _TEAM_USER_MEMBER_NAME
-            and from_member
-            and from_member in state.get("member_addressed", ())
-        ):
-            state["member_reply_seen"] = True
-
     def _observe_interactive_round_event(
         self,
         session_id: str,
@@ -1434,37 +1332,9 @@ class TeamManager:
         """Synthesize a terminal for supported final-only Team runtimes."""
         from jiuwenswarm.enterprise.edition import is_enterprise
 
-        apply_cron_team_round_event(current_round.completion_state, event)
-        kind = str(event.get("event_type") or "")
-        role = str(event.get("role") or "").strip().lower()
-        if kind == "team.message":
-            inner = event.get("event")
-            if isinstance(inner, dict):
-                self._observe_member_reply_round_evidence(current_round, inner)
-        if kind == "chat.ask_user_question":
-            current_round.awaiting_user_input = True
-        elif kind == "chat.ask_user_question_expired" or (
-            role != "teammate"
-            and kind in {
-                "chat.delta",
-                "chat.reasoning",
-                "chat.tool_call",
-                "chat.final",
-            }
-        ):
-            current_round.awaiting_user_input = False
-        if is_enterprise():
-            if kind == "chat.ask_user_question" or "permission" in kind:
-                current_round.completion_state["waiting_user"] = True
-            elif kind in {
-                "chat.delta",
-                "chat.reasoning",
-                "chat.tool_call",
-                "chat.tool_result",
-                "chat.final",
-            }:
-                current_round.completion_state["waiting_user"] = False
-        should_end = cron_team_round_should_end(current_round.completion_state)
+        enterprise = is_enterprise()
+        current_round.completion.observe_interactive(event, track_permissions=enterprise)
+        should_end = current_round.completion.can_complete()
         pending_task = current_round.completion_task
         if not should_end:
             if pending_task is not None and not pending_task.done():
@@ -1476,8 +1346,8 @@ class TeamManager:
         grace_seconds = (
             _TEAM_ROUND_FINAL_GRACE_SECONDS
             if (
-                cron_solo_harness_end_pending(current_round.completion_state)
-                or is_enterprise()
+                current_round.completion.should_wait_for_delegation()
+                or enterprise
             )
             else 0.0
         )
@@ -1505,7 +1375,7 @@ class TeamManager:
         current.completion_task = None
         if current.defer_terminal_release:
             return
-        if not cron_team_round_should_end(current.completion_state):
+        if not current.completion.can_complete():
             return
         from jiuwenswarm.enterprise.edition import is_enterprise
 
@@ -1546,11 +1416,7 @@ class TeamManager:
         current = self._active_rounds.get(session_id)
         if current is None:
             return
-        current.awaiting_user_input = False
-        current.completion_state["waiting_user"] = False
-        current.completion_state["leader_final_seen"] = False
-        current.completion_state.pop("member_addressed", None)
-        current.completion_state.pop("member_reply_seen", None)
+        current.completion.on_new_user_input()
         pending_task = current.completion_task
         if pending_task is not None and not pending_task.done():
             pending_task.cancel()

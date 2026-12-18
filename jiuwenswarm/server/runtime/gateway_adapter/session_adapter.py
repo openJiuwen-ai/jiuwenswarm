@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from typing import Final
 
 from agent_gateway.common.work_mode import SUPPORTED_WORK_MODES
@@ -46,12 +45,10 @@ from jiuwenswarm.server.runtime.session.session_history import (
 from jiuwenswarm.server.runtime.session.session_info import to_session_info
 from jiuwenswarm.server.runtime.session import session_metadata as session_metadata_store
 from jiuwenswarm.server.runtime.session.session_metadata import (
-    SessionPinRejection,
     _read_metadata,
     _write_metadata_sync,
     get_all_sessions_metadata,
     get_session_metadata,
-    set_session_pinned,
 )
 from jiuwenswarm.server.runtime.session.session_rename import apply_session_rename
 
@@ -361,52 +358,10 @@ class SessionAdapter(GatewayAdapter):
         )
 
     async def _handle_pin(self, request: AgentRequest) -> AgentResponse:
-        params = request.params if isinstance(request.params, dict) else {}
-        sid = params.get("session_id")
-        if not isinstance(sid, str) or not sid.strip():
-            return build_error_response(
-                request, "session_id is required", code="BAD_REQUEST"
-            )
-        sid = sid.strip()
-        raw_pinned = params.get("pinned")
-        if not isinstance(raw_pinned, bool):
-            return build_error_response(
-                request, "pinned must be boolean", code="BAD_REQUEST"
-            )
-        started = time.perf_counter()
-        try:
-            result = await asyncio.to_thread(set_session_pinned, sid, raw_pinned)
-        except SessionPinRejection as exc:
-            # Pinning a cron session without job identity would make it vanish
-            # from every sidebar list; surface the refusal as a client error.
-            logger.info(
-                "[SessionAdapter] session.pin rejected request_id=%s session_id=%s",
-                request.request_id, sid,
-            )
-            return build_error_response(request, str(exc), code=exc.code)
-        except Exception as exc:  # noqa: BLE001
-            logger.exception(
-                "[SessionAdapter] session.pin failed request_id=%s session_id=%s elapsed_ms=%.1f",
-                request.request_id, sid, (time.perf_counter() - started) * 1000,
-            )
-            return build_error_response(request, str(exc), code="INTERNAL_ERROR")
-        logger.info(
-            "[SessionAdapter] session.pin request_id=%s session_id=%s pinned=%s elapsed_ms=%.1f found=%s",
-            request.request_id, sid, raw_pinned,
-            (time.perf_counter() - started) * 1000, result is not None,
-        )
-        if result is None:
-            return build_error_response(
-                request, "session not found", code="NOT_FOUND"
-            )
-        new_pinned, new_order = result
-        return AgentResponse(
-            request_id=request.request_id,
-            channel_id=request.channel_id,
-            ok=True,
-            payload={"pinned": new_pinned, "pin_order": new_order},
-            metadata=request.metadata,
-        )
+        """Keep direct adapter callers on the same error mapping as Front."""
+        from jiuwenswarm.server.control.repositories.session_repository import handle_pin
+
+        return await handle_pin(request)
 
     async def _handle_color_set(self, request: AgentRequest) -> AgentResponse:
         params = request.params if isinstance(request.params, dict) else {}
