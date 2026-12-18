@@ -2,13 +2,14 @@
 
 """Default receipt for the host's session.measure notification."""
 
-from collections.abc import Mapping
-from types import MappingProxyType
-
 from openjiuwen.core.events import Event, EventHandlerOps, EventNext
 
+from jiuwenswarm.extensions_v2.event_types.session_measure import SessionMeasureResult
 
-async def session_measure_core(event: Event, ops: EventHandlerOps | None, next_handler: EventNext) -> Mapping:
+
+async def session_measure_core(
+    event: Event, ops: EventHandlerOps | None, next_handler: EventNext,
+) -> SessionMeasureResult:
     """Echo the change list without re-reading or modifying session usage."""
     del ops, next_handler
-    return MappingProxyType({"changed": event.event_input["changed"]})
+    return {"changed": list(event.event_input["changed"])}

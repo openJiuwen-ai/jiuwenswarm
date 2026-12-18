@@ -24,19 +24,11 @@ logger = logging.getLogger(__name__)
 SessionKey = tuple[str | None, Path, str]
 
 
-def _freeze(value: object) -> object:
-    if isinstance(value, Mapping):
-        return MappingProxyType({key: _freeze(item) for key, item in value.items()})
-    if isinstance(value, (list, tuple)):
-        return tuple(_freeze(item) for item in value)
-    return value
-
-
 async def read_measurement(context: SessionContext) -> dict:
     """Use the platform readers directly, independent of plugin query policies."""
     usage = await read_session_query("session.usage", {}, context)
     turns = await read_session_query("session.turns", {}, context)
-    view = {"context": usage["context"]}
+    view = {"context": MappingProxyType(usage["context"])}
     if turns is not None:
         view["turns"] = turns
     return view
@@ -79,9 +71,9 @@ class SessionMeasurementService:
             self._previous.move_to_end(key)
             if len(self._previous) > 256:
                 self._previous.popitem(last=False)
-            event = Event(SESSION_MEASURE_EVENT, _freeze({**view, "changed": changes}))
+            payload = MappingProxyType({**view, "changed": tuple(changes)})
             async with asyncio.timeout(5):
-                await self._bus.trigger(event, context)
+                await self._bus.trigger(Event(SESSION_MEASURE_EVENT, payload), context)
         return {"changed": changes}
 
     def publish(self, context: SessionContext) -> None:

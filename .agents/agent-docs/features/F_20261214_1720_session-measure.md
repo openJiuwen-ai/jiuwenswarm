@@ -149,7 +149,7 @@ Worker 启动
 
 | 输出字段 | 类型 / 出现条件 | 含义与作用 | 谁填写、如何消费、例子 | 用户能否改 |
 | --- | --- | --- | --- | --- |
-| changed | 字符串数组；必有 | 本次平台接受的变化列表，不是重新查询得到的全部用量 | CORE 回显输入；Ops 返回普通独立列表。用 `if result["changed"]` 判断本次是否有通知 | 插件的返回值不会改变宿主记录和 Ops 回执 |
+| changed | 字符串数组，必有 | 本次有变化的统计项 | CORE 和 Ops 各自返回独立的 Python 列表。用 `if result["changed"]` 判断本次是否有通知 | 插件的返回值不会改变宿主记录和 Ops 回执 |
 | changed=[] | 仅显式 Ops 无变化/无有效读数时 | 没有派发新的通知；不能解释为会话不存在、使用量0或通知消费成功 | 调用 measure 后收到 [] 可继续读取 usage；Event 从不以空 changed 派发 | 平台决定 |
 
 无 value、deny、accepted、session_id、snapshot_id 或新的状态码字段。需要数值时读取 Event 输入，或另外调用 usage/turns。返回成功不意味着前端已渲染；本功能只完成内部通知与返回值。
@@ -178,10 +178,15 @@ turns = await ops.session.turns()      # 只读查询已提交原生用户轮数
 平台读取入口（完整实现见 `session_measure/service.py`）：
 
 ```python
+from types import MappingProxyType
+
+from jiuwenswarm.server.runtime.session.query_views import read_session_query
+
+
 async def read_measurement(context):
     usage = await read_session_query("session.usage", {}, context)
     turns = await read_session_query("session.turns", {}, context)
-    view = {"context": usage["context"]}
+    view = {"context": MappingProxyType(usage["context"])}
     if turns is not None:
         view["turns"] = turns
     return view
@@ -226,12 +231,11 @@ python -m pytest -o addopts= --asyncio-mode=auto tests/unit_tests/extensions_v2/
 
 | 场景 | 核对结果 |
 | --- | --- |
-| 已安装插件查询与检查 | 查询不通知。首次检查报告 context 和 turns，重复检查返回空列表。仅用量变化和仅轮次变化分别报告对应单元，另一个会话独立计算。 |
-| 原生发布后执行命令 | 两次请求只改变请求 ID、输入和缓存数据，旧事件送达两次，变化通知仅首次送达。随后带渠道和用户的命令返回空变化列表。 |
-| 无历史的会话 | 命令返回空变化列表和空通知列表。 |
+| 插件主动调用 `ops.session.measure()` | 无读数时返回空列表。查询不会消耗首次通知。首次测量报告 context 和 turns，重复测量返回空列表，之后只报告有变化的字段。 |
+| 原生快照提交后订阅 `session.measure` | 两次请求的输入消耗不同，窗口占用和轮次相同，插件只收到一次通知。随后通过命令检查同一会话，返回空变化列表。 |
 | CLI 关闭 | 原测试替身遗漏 measurement 导致 AttributeError。补齐替身后，验证正在执行的请求先完成，测量服务只关闭一次。 |
 
-2026-12-17 的历史验证在 Windows、Python 3.11.15 上，使用 develop `b36f774ba1` 固定的依赖，运行完整的 `extensions_v2` 单测目录和下列 3 个 AgentServer 测试文件。共 2,298 项通过、1 项跳过。跳过项需要当前平台不提供的命名管道测试能力。上述 3 个测量用例及 CLI 关闭回归均包含在通过数中。
+2026-12-17 的历史验证在 Windows、Python 3.11.15 上，使用 develop `b36f774ba1` 固定的依赖，运行完整的 `extensions_v2` 单测目录和下列 3 个 AgentServer 测试文件。共 2,298 项通过、1 项跳过。跳过项需要当前平台不提供的命名管道测试能力。该次记录包含当时的 3 个测量用例及 CLI 关闭回归。现有测量测试精简为主动检查和自动通知两个用例。
 
 ```bash
 python -m pytest -o addopts= --asyncio-mode=auto --strict-markers tests/unit_tests/extensions_v2/ tests/unit_tests/agentserver/test_context_usage.py tests/unit_tests/agentserver/test_adapter_execution_services.py tests/unit_tests/agentserver/test_deep_adapter_stream_end_final.py

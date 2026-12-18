@@ -2,6 +2,7 @@
 
 """Contract for read-only session measurement notifications."""
 
+from collections.abc import Mapping
 from typing import Literal, NotRequired, TypedDict
 
 from openjiuwen.core.events import ExtensionEventBus
@@ -15,9 +16,9 @@ UsageUnit = Literal["context", "turns"]
 class SessionMeasureInput(TypedDict):
     """Host observations, with unavailable optional readings omitted."""
 
-    context: dict[str, int | float]
+    context: Mapping[str, int | float]
     turns: NotRequired[int]
-    changed: list[UsageUnit]
+    changed: tuple[UsageUnit, ...]
 
 
 class SessionMeasureResult(TypedDict):
