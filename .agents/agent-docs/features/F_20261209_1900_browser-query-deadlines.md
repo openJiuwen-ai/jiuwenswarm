@@ -19,4 +19,4 @@ files:
 
 [Agent Core #3604](https://github.com/openJiuwen-ai/agent-core/pull/3604) 合入后，本仓依赖与锁文件已对齐到[官方 GitCode 提交 906bf9ec5](https://gitcode.com/openJiuwen/agent-core/commit/906bf9ec59c256c1fc39befbf68c5a66b18d3341)。安装时不需要本地 SDK 或个人 fork。回归测试要求配置往返后由 SDK 实际读到 300/600 秒默认值及 900/1800 秒自定义值。
 
-[用户示例](../../../docs/zh/extension/tool-call-timeouts.md) 与[时限规约](../specs/jiuwenswarm/server/runtime/agent_adapter/S_06_tool-call-timeouts.md) 描述使用范围。回归见 `tests/unit_tests/common/test_tool_timeouts.py`：YAML 到 Spec 的往返、类型隔离、缺省与非法值。
+自部署模型的配置示例和续跑计时规则见[浏览器指南第 5 节](../../../docs/zh/浏览器.md#5-配置)，配置契约见[时限规约](../specs/jiuwenswarm/server/runtime/agent_adapter/S_06_tool-call-timeouts.md)。回归见 `tests/unit_tests/common/test_tool_timeouts.py`：YAML 到 Spec 的往返、类型隔离、缺省与非法值。
