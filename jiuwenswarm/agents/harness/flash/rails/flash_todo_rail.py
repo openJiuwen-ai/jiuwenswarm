@@ -30,6 +30,7 @@ from openjiuwen.harness.tools.todo_store import (
 )
 
 from jiuwenswarm.agents.harness.common.rails.task_execution_rail import (
+    SKILL_TURBO_OUTER_TODO_ACTIVE_EXTRA_KEY,
     is_todo_close_nudge,
 )
 from jiuwenswarm.agents.harness.common.rails.todo_close_gate import round_hold_coordinator
@@ -605,6 +606,9 @@ class FlashTodoRail(DeepAgentRail):
         if self._expired(ctx, bind=True) or self._task_events_enabled is False:
             return
         bind_todo_batch(ctx, self.engines.get("modify"))
+        if isinstance(ctx.inputs, ToolCallInputs) and ctx.inputs.tool_name == "skill_acceleration_exec":
+            await self._ensure_rows_loaded(ctx.session)
+            ctx.extra[SKILL_TURBO_OUTER_TODO_ACTIVE_EXTRA_KEY] = bool(self._unfinished_todos)
         if not isinstance(ctx.inputs, ToolCallInputs) or not is_todo_close_nudge(ctx.inputs.tool_call):
             return
         nudge_id = self._close_gate.nudge_id
