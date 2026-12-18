@@ -240,7 +240,7 @@ def _resume_state(resume, signature):
 
 async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, inputs, session, params=None, task='',
                            request_id='', channel_id='', task_id='', resume_ctx=None, user_input=None,
-                           auto_batch=False, accelerator=''):
+                           auto_batch=False, accelerator='', on_step_start=None):
     from jiuwenswarm.server.runtime.skill_turbo import agent as agent_module
 
     start = time.monotonic()
@@ -368,6 +368,11 @@ async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, i
             for index in range(resume_cursor, len(plan.steps)):
                 active_index = index
                 step = plan.steps[index]
+                if on_step_start is not None:
+                    await on_step_start(
+                        [item.spec.id for item in plan.steps], index, state['skipped'],
+                        ledger.task_key, state['batch_id'],
+                    )
                 current = await SkillRunLedger.load(session, skill=skill, task_key=ledger.task_key)
                 if current is None:
                     raise SegmentInputError('failed', 'batch_task_missing')
