@@ -8,9 +8,13 @@
  * falling back to `execCommand('copy')` on hosts (jsdom, insecure contexts)
  * that omit it.
  * @param text - the exact text to place on the clipboard.
+ * @param options.preferSync - try the copy command within the click gesture before awaiting permission.
  * @returns true only when the host accepted a write.
  */
-export async function writeClipboard(text: string): Promise<boolean> {
+export async function writeClipboard(text: string, options: { preferSync?: boolean } = {}): Promise<boolean> {
+  const { preferSync = false } = options;
+  if (preferSync && writeClipboardFallback(text)) return true;
+
   // lib.dom types clipboard non-optional, but insecure contexts omit it —
   // that runtime gap is exactly what this guard detects.
   /* oxlint-disable-next-line typescript/no-unnecessary-condition */
@@ -19,10 +23,10 @@ export async function writeClipboard(text: string): Promise<boolean> {
       await navigator.clipboard.writeText(text);
       return true;
     } catch {
-      // Denied after a native dialog (common in Electron) — try execCommand.
+      // Denied after a native dialog (common in Electron) — fall through.
     }
   }
-  return writeClipboardFallback(text);
+  return !preferSync && writeClipboardFallback(text);
 }
 
 /** Copy within the owning document, keeping modal focus and reporting the actual result. */
