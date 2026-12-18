@@ -4,7 +4,7 @@
 | --- | --- |
 | 编号 | S_18 |
 | 最近修订 | 2026-11-07 |
-| 关联特性 | [F_32](../features/F_32_settings-location.md)、[F_33](../features/F_33_token-weather-glass.md) |
+| 关联特性 | [F_32](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_settings-location.md)、[F_33](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_token-weather-glass.md) |
 
 ## 1. 范围与职责
 

@@ -23,7 +23,7 @@ related:
 plan: ../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md
 files: []
 archived-date: null
-legacy_plan: ../../../implementation-records/jiuwenmate-development-plan.md
+legacy_plan: ../../../feature-impl/jiuwenmate-development-plan.md
 lifecycle_history:
 - date: '2026-11-07'
   action: archive
@@ -80,7 +80,7 @@ related:
 plan: ../../../development-plans/P_jiuwenmate_development-plan_20261029.md#plan-D-20261106-1713-jiuwenmate-scheduled-requests
 files: []
 archived-date: null
-legacy_plan: ../../../implementation-records/jiuwenmate-development-plan.md
+legacy_plan: ../../../feature-impl/jiuwenmate-development-plan.md
 lifecycle_history:
 - date: '2026-11-07'
   action: archive
@@ -132,7 +132,7 @@ related_history:
 
 | 实施单元 | 当前代码输入 | 适用边界 |
 | --- | --- | --- |
-| [F_19](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_19_scheduled-requests.md) | ScheduleService 与 ScheduleStore 提供计划管理、到期扫描和请求派发入口。 | 到期派发不等于真实模型完成或渠道送达；界面目标与原浏览器未验收项继续区分。 |
+| [F_19](../../../feature-impl/F_20261017_jiuwenmate-request-dispatch-and-control_scheduled-requests.md) | ScheduleService 与 ScheduleStore 提供计划管理、到期扫描和请求派发入口。 | 到期派发不等于真实模型完成或渠道送达；界面目标与原浏览器未验收项继续区分。 |
 
 ## 4. 总体方案与设计取舍
 
@@ -188,7 +188,7 @@ ScheduledPlan、发生身份、Request 来源与历史执行结果属于不同�
 
 | 实施单元 | 实施记录与独立边界 | 现有回归入口 |
 | --- | --- | --- |
-| F_19 | [F_19 JiuwenMate 定时任务：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_19_scheduled-requests.md) | [test_scheduled_requests.py](../../../../../tests/unit_tests/server/jiuwenmate/test_scheduled_requests.py) |
+| F_19 | [F_19 JiuwenMate 定时任务：实施与决策记录](../../../feature-impl/F_20261017_jiuwenmate-request-dispatch-and-control_scheduled-requests.md) | [test_scheduled_requests.py](../../../../../tests/unit_tests/server/jiuwenmate/test_scheduled_requests.py) |
 
 最低开发前置是取得本专题实际消费的已有 DTO、可信上下文、配置或端口，可用可控时钟、存储和平台替身独立验证本职责。真实模型、应用凭据或平台条件只在相应联合验收中要求；不把所有关联专题互相列为必须等待的开工条件。
 
@@ -230,7 +230,7 @@ ScheduledPlan、发生身份、Request 来源与历史执行结果属于不同�
 
 ### 2026-11-07 生命周期校准
 
-依据用户本次授权，核对[既有开发计划](../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md)中的 JM-19 及 [F_19_scheduled-requests](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_19_scheduled-requests.md)，仅校准已有专题的管理阶段。计划保存、到期扫描和普通请求派发已有本地数据库与可控时钟证据；F_19 和计划仍保留运行中浏览器及真实模型执行验收未完成的结论，不能仅以到期派发通过标记整体交付。
+依据用户本次授权，核对[既有开发计划](../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md)中的 JM-19 及 [F_19_scheduled-requests](../../../feature-impl/F_20261017_jiuwenmate-request-dispatch-and-control_scheduled-requests.md)，仅校准已有专题的管理阶段。计划保存、到期扫描和普通请求派发已有本地数据库与可控时钟证据；F_19 和计划仍保留运行中浏览器及真实模型执行验收未完成的结论，不能仅以到期派发通过标记整体交付。
 
 实际实施已发生，迁入 active，status 为 in-development；等待验收或交付确认不自动等于 on-hold，本次没有新的暂停决定。原作者、created、历史确认和验证事实保留；不补 approved-date、验收日期或评审人。本次未重跑业务测试，也未重新执行平台验收；2026-11-06 的 draft 记录保留为当日事实，当前阶段以 frontmatter 为准。
 
@@ -244,7 +244,7 @@ ScheduledPlan、发生身份、Request 来源与历史执行结果属于不同�
 
 | 原实施标识 | 历史设计输入 | 实际实施与证据 |
 | --- | --- | --- |
-| F_19_scheduled-requests | [F_19_scheduled-requests.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_19_scheduled-requests.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_19 JiuwenMate 定时任务：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_19_scheduled-requests.md) |
+| F_19_scheduled-requests | [F_19_scheduled-requests.md](../../../feature-impl/F_20261017_jiuwenmate-request-dispatch-and-control_scheduled-requests.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_19 JiuwenMate 定时任务：实施与决策记录](../../../feature-impl/F_20261017_jiuwenmate-request-dispatch-and-control_scheduled-requests.md) |
 
 开发交接以本目标、现行契约、第 5 节权威边界和第 8 节通过条件为依据；需要决策的目标变化先确认。本文不授权功能实现、提交、推送、平台操作或 PR；实际结果和未覆盖范围继续由关联 F 记录。
 

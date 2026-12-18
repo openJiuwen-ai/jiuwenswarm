@@ -175,3 +175,7 @@ skills/workswarm-builtin/
 | 2026-11-03 | 用户 | 执行确认 | 明确要求“实施修改，直接提交commit，commit msg用中文”，批准进入实施；不伪造独立评审。 |
 
 开发交接：以上述已明确方向为约束，先核实资源发现和迁移边界，再实施；实际改动、验证、偏差与遗留记录在关联 feature。关联实施归档：尚无。
+
+## 关联导航（文档迁移补充）
+
+- [F_20261103_1149_builtin-skill-catalog](../../../feature-impl/F_20261103_1149_builtin-skill-catalog.md)

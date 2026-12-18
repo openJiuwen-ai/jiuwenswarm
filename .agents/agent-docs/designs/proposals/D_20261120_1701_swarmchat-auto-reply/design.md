@@ -476,3 +476,7 @@ I-09 至 I-12 为 2026-11-24 增补，不依赖 core 新改动；I-13 待 Q-06 �
 - 开源参考：AutoGen `SelectorGroupChat`、Astrbot_plugin_Heartflow、LobeHub 群聊编排、OpenClaw 群激活模式。
 - 开发交接：方案确认后交 `jw-dev`；开发前先在 core 仓库确认通知入口的设计（改动点见 5.11）。
 - 关联实施归档：尚无。
+
+## 关联导航（文档迁移补充）
+
+- [F_20261121_0906_swarmchat-auto-reply](../../../feature-impl/F_20261121_0906_swarmchat-auto-reply.md)

@@ -115,12 +115,12 @@ def test_invalid_registry_parent_is_rejected(sync_module, tmp_path, modules):
         module_registry.module_registry(path)
 
 
-def test_explicit_plan_and_future_type_layouts_are_listed_without_migration(sync_module, tmp_path):
+def test_explicit_plan_future_design_and_legacy_f_layouts_are_listed_without_migration(sync_module, tmp_path):
     registry(tmp_path)
     sources = [
         document(tmp_path, "development-plans/old-plan.md", {"modules": ["runtime"], "type": "development-plan"}),
         document(tmp_path, "feature-designs/proposals/old/design.md", {"modules": ["runtime"], "type": "D"}),
-        document(tmp_path, "implementation-records/old.md", {"modules": ["runtime"], "type": "F"}),
+        document(tmp_path, "features/old.md", {"modules": ["runtime"], "type": "F"}),
     ]
     before = {p: p.read_bytes() for p in sources}
     sync_module.synchronize(tmp_path, sync_module.GitIdentity("Creator", "creator@example.invalid"))

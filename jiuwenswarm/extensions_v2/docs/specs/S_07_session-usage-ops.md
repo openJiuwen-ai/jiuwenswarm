@@ -1,6 +1,6 @@
 # session.turns / session.usage 与统计查询 Ops 规约
 
-最近修订 2026-11-27。七项查询公共机制见 [S_08](S_08_session-query-events.md)，usage 使用说明见 [F_17](../features/F_17_session-usage.md)，turns 使用说明见 [F_20](../features/F_20_session-turns.md)。本规约维护字段和默认语义，特性文档解释填写方式。
+最近修订 2026-11-27。七项查询公共机制见 [S_08](S_08_session-query-events.md)，usage 使用说明见 [F_17](../../../../.agents/agent-docs/feature-impl/F_20261028_extensions-v2_session-usage.md)，turns 使用说明见 [F_20](../../../../.agents/agent-docs/feature-impl/F_20261031_extensions-v2_session-turns.md)。本规约维护字段和默认语义，特性文档解释填写方式。
 
 ## 1. 能力与默认来源
 

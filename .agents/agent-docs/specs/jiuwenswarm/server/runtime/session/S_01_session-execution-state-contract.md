@@ -29,7 +29,7 @@ related: [F_20261207_1601_session_state_demolition]
 | 类型 | spec |
 | 关联模块 | `jiuwenswarm/server`、`jiuwenswarm/server/runtime/session`、`jiuwenswarm/server/worker`、`jiuwenswarm/server/supervisor`、`jiuwenswarm/channels/web/frontend` |
 | 最近一次修订日期 | 2026-12-16 |
-| 关联 feature | [F_20261207_1601_session_state_demolition](../../../features/F_20261207_1601_session_state_demolition.md) |
+| 关联 feature | [F_20261207_1601_session_state_demolition](../../../../../feature-impl/F_20261207_1601_session-execution-state-boundaries_session-state-demolition.md) |
 | 关联设计 | [D-20261207-1057](../../designs/active/D-20261207-1057-session-execution-state-boundaries/design.md) |
 
 ## 1. 权威存储（M0 冻结）

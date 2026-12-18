@@ -4,7 +4,7 @@
 | --- | --- |
 | 编号 | S_16 |
 | 最近修订 | 2026-11-04 |
-| 关联特性 | [F_29_session-authorize.md](../features/F_29_session-authorize.md) |
+| 关联特性 | [F_29_session-authorize.md](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_session-authorize.md) |
 
 ## 1. 范围
 

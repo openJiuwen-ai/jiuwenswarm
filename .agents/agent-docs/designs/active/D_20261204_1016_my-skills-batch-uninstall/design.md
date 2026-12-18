@@ -453,3 +453,7 @@ I-01 与 I-03 可以和 I-02 一起完成，页面依赖响应字段稳定后再
 - 关联设计、架构和 spec：无已有批量卸载设计。行为约束来自当前 `SkillManager.handle_skills_uninstall`，以及 bugfix `B_20261201_1448_skill-uninstall-remove-failure`、`B_20261124_1704_skills-uninstall-missing-name-400`、`B_20261103_0936_skill-action-param-type-validation`。这些记录继续有效；本方案不替代它们对单条卸载的结论。
 - 开发交接：确认前不实现。确认时需要接受的选择是 D-01 至 D-06，尤其是部分成功、先卸技能包、单次 50 项、按钮文案用「卸载」。验收场景为 `batch-uninstall-V-01` 至 `V-12`。未决的产品改口（整批回滚、详情页批量、自动分批）会改变目标，需要先修订本文。
 - 关联实施归档：尚无。
+
+## 关联导航（文档迁移补充）
+
+- [F_20261204_1044_my-skills-batch-uninstall](../../../feature-impl/F_20261204_1044_my-skills-batch-uninstall.md)

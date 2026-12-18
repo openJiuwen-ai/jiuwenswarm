@@ -1,5 +1,7 @@
 # JiuwenSwarm 包开发与文档维护规范
 
+> F 统一归档：所有正式特性记录统一放在仓库根 `.agents/agent-docs/feature-impl/`；本模块旧 F 已迁出，原路径通过固定 Git 来源和迁移表追溯。新 F 使用 `F_YYYYMMDD_HHMM_<design-topic>[_<implementation-topic>].md`，唯一关联本仓 D。下文 F_NN、旧目录和局部取号说明只保留为历史语境，不再用于新建 F；其他类型规则不变。
+
 本文适用于 `jiuwenswarm/` Python 包及其全部子目录，规定代码开发、测试验证与设计文档维护方式。
 具体接口、状态机和算法在所属模块的实现、测试及设计文档中维护。
 
@@ -100,7 +102,7 @@ make test-integration
 | 目录或文档 | 内容归属 | 更新时机 |
 | --- | --- | --- |
 | `specs/` | 已确认的接口、状态、边界和不变量 | 新契约形成或已有契约变化 |
-| `features/` | 一项完整特性或重要重构的背景、方案、取舍、验证与遗留 | 实现前形成方案，开发中补充决策和证据 |
+| `.agents/agent-docs/feature-impl/` | 一项完整特性或重要重构的背景、方案、取舍、验证与遗留 | 实现前形成方案，开发中补充决策和证据 |
 | `designs/` 中的概览、架构 | 整体定位、职责分工、关键流程和设计前提 | 整体设计、模块协作或关键约束变化 |
 | `designs/` 中的开发计划 | 工作拆分、依赖、负责人、进度及验收证据 | 多阶段开发或持续协作需要跟踪时 |
 | `templates/` | 公共模板及填写、维护规范，在 `jiuwenswarm/docs/templates/` 统一维护 | 通用写作要求变化 |
@@ -112,7 +114,7 @@ make test-integration
 
 ```text
 specs/S_NN_<slug>.md
-features/F_NN_<slug>.md
+.agents/agent-docs/feature-impl/F_YYYYMMDD_HHMM_<design-topic>[_<implementation-topic>].md
 designs/<slug>.md
 ```
 

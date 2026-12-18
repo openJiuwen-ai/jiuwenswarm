@@ -23,7 +23,7 @@ related:
 plan: ../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md
 files: []
 archived-date: null
-legacy_plan: ../../../implementation-records/jiuwenmate-development-plan.md
+legacy_plan: ../../../feature-impl/jiuwenmate-development-plan.md
 lifecycle_history:
 - date: '2026-11-07'
   action: archive
@@ -71,7 +71,7 @@ related:
 plan: ../../../development-plans/P_jiuwenmate_development-plan_20261029.md#plan-D-20261106-1713-jiuwenmate-request-recovery
 files: []
 archived-date: null
-legacy_plan: ../../../implementation-records/jiuwenmate-development-plan.md
+legacy_plan: ../../../feature-impl/jiuwenmate-development-plan.md
 lifecycle_history:
 - date: '2026-11-07'
   action: archive
@@ -114,7 +114,7 @@ path_date_note: "原设计输入摘自 F_13_recovery，来源记录日期一致�
 
 | 实施单元 | 当前代码输入 | 适用边界 |
 | --- | --- | --- |
-| [F_13](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_13_recovery.md) | RecoveryService 按日志或控制结果结清遗留执行，并把待续做请求登记为 awaiting_continuation。 | 登记续做意图与 Core 正式执行放行必须区分；当前 Core continuation_support 仍拒绝，不能宣称跨仓恢复已闭环。 |
+| [F_13](../../../feature-impl/F_20261015_jiuwenmate-request-dispatch-and-control_recovery.md) | RecoveryService 按日志或控制结果结清遗留执行，并把待续做请求登记为 awaiting_continuation。 | 登记续做意图与 Core 正式执行放行必须区分；当前 Core continuation_support 仍拒绝，不能宣称跨仓恢复已闭环。 |
 
 ## 4. 总体方案与设计取舍
 
@@ -171,7 +171,7 @@ RequestRecovery 保存执行标识、恢复判定、结局和未核实工具调�
 
 | 实施单元 | 实施记录与独立边界 | 现有回归入口 |
 | --- | --- | --- |
-| F_13 | [F_13 JiuwenMate 续做与恢复服务：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_13_recovery.md) | [test_recovery_service.py](../../../../../tests/unit_tests/server/jiuwenmate/test_recovery_service.py) |
+| F_13 | [F_13 JiuwenMate 续做与恢复服务：实施与决策记录](../../../feature-impl/F_20261015_jiuwenmate-request-dispatch-and-control_recovery.md) | [test_recovery_service.py](../../../../../tests/unit_tests/server/jiuwenmate/test_recovery_service.py) |
 
 最低开发前置是取得本专题实际消费的已有 DTO、可信上下文、配置或端口，可用可控时钟、存储和平台替身独立验证本职责。真实模型、应用凭据或平台条件只在相应联合验收中要求；不把所有关联专题互相列为必须等待的开工条件。
 
@@ -213,7 +213,7 @@ RequestRecovery 保存执行标识、恢复判定、结局和未核实工具调�
 
 ### 2026-11-07 生命周期校准
 
-依据用户本次授权，核对[既有开发计划](../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md)中的 JM-13 及 [F_13_recovery](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_13_recovery.md)，仅校准已有专题的管理阶段。遗留执行核对、已知终态结清及待续做登记已有实现；F_13 和计划仍为进行中，未找到本专题重启、控制与调度联合交付确认。正式 Core 续做放行属于明确保留的边界，不把其未开放单独当作本专题的完成条件。
+依据用户本次授权，核对[既有开发计划](../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md)中的 JM-13 及 [F_13_recovery](../../../feature-impl/F_20261015_jiuwenmate-request-dispatch-and-control_recovery.md)，仅校准已有专题的管理阶段。遗留执行核对、已知终态结清及待续做登记已有实现；F_13 和计划仍为进行中，未找到本专题重启、控制与调度联合交付确认。正式 Core 续做放行属于明确保留的边界，不把其未开放单独当作本专题的完成条件。
 
 实际实施已发生，迁入 active，status 为 in-development；等待验收或交付确认不自动等于 on-hold，本次没有新的暂停决定。原作者、created、历史确认和验证事实保留；不补 approved-date、验收日期或评审人。本次未重跑业务测试，也未重新执行平台验收；2026-11-06 的 draft 记录保留为当日事实，当前阶段以 frontmatter 为准。
 
@@ -227,7 +227,7 @@ RequestRecovery 保存执行标识、恢复判定、结局和未核实工具调�
 
 | 原实施标识 | 历史设计输入 | 实际实施与证据 |
 | --- | --- | --- |
-| F_13_recovery | [F_13_recovery.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_13_recovery.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_13 JiuwenMate 续做与恢复服务：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_13_recovery.md) |
+| F_13_recovery | [F_13_recovery.md](../../../feature-impl/F_20261015_jiuwenmate-request-dispatch-and-control_recovery.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_13 JiuwenMate 续做与恢复服务：实施与决策记录](../../../feature-impl/F_20261015_jiuwenmate-request-dispatch-and-control_recovery.md) |
 
 开发交接以本目标、现行契约、第 5 节权威边界和第 8 节通过条件为依据；需要决策的目标变化先确认。本文不授权功能实现、提交、推送、平台操作或 PR；实际结果和未覆盖范围继续由关联 F 记录。
 

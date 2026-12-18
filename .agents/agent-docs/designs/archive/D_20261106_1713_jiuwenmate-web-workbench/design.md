@@ -22,7 +22,7 @@ related:
 plan: ../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md
 files: []
 archived-date: null
-legacy_plan: ../../../implementation-records/jiuwenmate-development-plan.md
+legacy_plan: ../../../feature-impl/jiuwenmate-development-plan.md
 path_topic: jiuwenmate-web-workbench
 lifecycle_history:
 - date: '2026-11-07'
@@ -96,11 +96,11 @@ F_10_02 和 F_16 保留会话接线与管理查询各自执行证据。联合条
 
 ## 当前实施与原稿导航
 
-- [F_20261016_jiuwenmate_web-workbench_office-activity.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_16_management-query.md)
-- [F_20261014_jiuwenmate_web-workbench_history-and-state.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_10_02_web-private-chat.md)
+- [F_20261016_jiuwenmate_web-workbench_office-activity.md](../../../feature-impl/F_20261016_jiuwenmate-web-workbench_management-query.md)
+- [F_20261014_jiuwenmate_web-workbench_history-and-state.md](../../../feature-impl/F_20261014_jiuwenmate-web-workbench_web-private-chat.md)
 
 - [被承接 D 的完整原文与附件](../D_20261106_1713_jiuwenmate-management-queries-and-stats/design.md)
-- [原附件 jiuwenmate-f-16-management-query-design.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_16_management-query.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4)
+- [原附件 jiuwenmate-f-16-management-query-design.md](../../../feature-impl/F_20261016_jiuwenmate-web-workbench_management-query.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4)
 
 <details>
 <summary>承接 D 合并前完整元数据</summary>
@@ -130,7 +130,7 @@ related:
 plan: ../../../development-plans/P_jiuwenmate_development-plan_20261029.md#plan-D-20261106-1713-jiuwenmate-web-private-conversations
 files: []
 archived-date: null
-legacy_plan: ../../../implementation-records/jiuwenmate-development-plan.md
+legacy_plan: ../../../feature-impl/jiuwenmate-development-plan.md
 path_topic: web-private-chat
 lifecycle_history:
 - date: '2026-11-07'
@@ -174,7 +174,7 @@ path_date_note: "原设计输入摘自 F_10_02_web-private-chat，来源记录�
 
 | 实施单元 | 当前代码输入 | 适用边界 |
 | --- | --- | --- |
-| [F_10_02](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_10_02_web-private-chat.md) | WebConversationStore、Web 适配器与 AgentManager 实现私聊会话管理、请求提交和历史查询接线。 | 加载历史、断线重连与真实模型结果需要分别验证；旧验证仅支持各自版本和范围。 |
+| [F_10_02](../../../feature-impl/F_20261014_jiuwenmate-web-workbench_web-private-chat.md) | WebConversationStore、Web 适配器与 AgentManager 实现私聊会话管理、请求提交和历史查询接线。 | 加载历史、断线重连与真实模型结果需要分别验证；旧验证仅支持各自版本和范围。 |
 
 ## 4. 总体方案与设计取舍
 
@@ -233,7 +233,7 @@ WebConversationStore 维护属于当前员工与命名空间的会话元数据�
 
 | 实施单元 | 实施记录与独立边界 | 现有回归入口 |
 | --- | --- | --- |
-| F_10_02 | [F_10_02 JiuwenMate Web 私聊、历史与状态接入：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_10_02_web-private-chat.md) | [test_web_private_chat.py](../../../../../tests/unit_tests/server/jiuwenmate/test_web_private_chat.py) |
+| F_10_02 | [F_10_02 JiuwenMate Web 私聊、历史与状态接入：实施与决策记录](../../../feature-impl/F_20261014_jiuwenmate-web-workbench_web-private-chat.md) | [test_web_private_chat.py](../../../../../tests/unit_tests/server/jiuwenmate/test_web_private_chat.py) |
 
 最低开发前置是取得本专题实际消费的已有 DTO、可信上下文、配置或端口，可用可控时钟、存储和平台替身独立验证本职责。真实模型、应用凭据或平台条件只在相应联合验收中要求；不把所有关联专题互相列为必须等待的开工条件。
 
@@ -275,7 +275,7 @@ WebConversationStore 维护属于当前员工与命名空间的会话元数据�
 
 ### 2026-11-07 生命周期校准
 
-依据用户本次授权，核对[既有开发计划](../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md)中的 JM-10 私聊子范围 及 [F_10_02_web-private-chat](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_10_02_web-private-chat.md)，仅校准已有专题的管理阶段。会话、流式及历史补查已有组件和真实 Core/替代模型证据，F_10_02 还保留后续历史加载修复；真实模型的浏览器操作、流式与 Markdown 联合验收未完成，没有专题整体交付确认。
+依据用户本次授权，核对[既有开发计划](../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md)中的 JM-10 私聊子范围 及 [F_10_02_web-private-chat](../../../feature-impl/F_20261014_jiuwenmate-web-workbench_web-private-chat.md)，仅校准已有专题的管理阶段。会话、流式及历史补查已有组件和真实 Core/替代模型证据，F_10_02 还保留后续历史加载修复；真实模型的浏览器操作、流式与 Markdown 联合验收未完成，没有专题整体交付确认。
 
 实际实施已发生，迁入 active，status 为 in-development；等待验收或交付确认不自动等于 on-hold，本次没有新的暂停决定。原作者、created、历史确认和验证事实保留；不补 approved-date、验收日期或评审人。本次未重跑业务测试，也未重新执行平台验收；2026-11-06 的 draft 记录保留为当日事实，当前阶段以 frontmatter 为准。
 
@@ -289,7 +289,7 @@ WebConversationStore 维护属于当前员工与命名空间的会话元数据�
 
 | 原实施标识 | 历史设计输入 | 实际实施与证据 |
 | --- | --- | --- |
-| F_10_02_web-private-chat | [F_10_02_web-private-chat.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_10_02_web-private-chat.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_10_02 JiuwenMate Web 私聊、历史与状态接入：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_10_02_web-private-chat.md) |
+| F_10_02_web-private-chat | [F_10_02_web-private-chat.md](../../../feature-impl/F_20261014_jiuwenmate-web-workbench_web-private-chat.md#2-%E8%83%8C%E6%99%AF%E7%9B%AE%E6%A0%87%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_10_02 JiuwenMate Web 私聊、历史与状态接入：实施与决策记录](../../../feature-impl/F_20261014_jiuwenmate-web-workbench_web-private-chat.md) |
 
 开发交接以本目标、现行契约、第 5 节权威边界和第 8 节通过条件为依据；需要决策的目标变化先确认。本文不授权功能实现、提交、推送、平台操作或 PR；实际结果和未覆盖范围继续由关联 F 记录。
 
