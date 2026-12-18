@@ -505,6 +505,19 @@ def markdown(result: dict, lang: str) -> str:
             if event.get("stack"):
                 details.append(" → ".join(event["stack"][:3]))
             lines.append(f"- {clock(event['timestamp'])}  {event['type']}  {' · '.join(details)}  {event['ref']}")
+    if "related" in result:
+        related = result["related"]
+        lines.append("## " + tr("Related local records", "本地相关记录"))
+        lines.append(tr("Check the running revision before applying historical explanations.",
+                        "历史记录仅供排查，请核对当前运行版本。"))
+        for item in related["matches"]:
+            lines.append(f"- {item['id']} · `{item['path']}`")
+            for signal, refs in item["signals"].items():
+                lines.append(f"  - {signal} · " + " · ".join(refs))
+        if related["unavailable"]:
+            lines.append(tr("Unavailable indexes", "不可用索引") + "  " + ", ".join(related["unavailable"]))
+        if not related["matches"]:
+            lines.append(tr("No matching records found.", "未发现匹配记录。"))
     if result.get("gaps"):
         lines.extend(["", "## " + tr("Coverage gaps", "证据缺口"),
                       " · ".join(f"{GAPS.get(k, (k, k))[int(zh)]} × {v}" for k, v in result["gaps"].items())])

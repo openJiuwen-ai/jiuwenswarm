@@ -23,6 +23,7 @@ from jwdiag.host import capabilities, discover
 from jwdiag.memory import native_summary, series
 from jwdiag.profiles import cpu_profile
 from jwdiag.readiness import prepare
+from jwdiag.related import related
 from jwdiag.render import localize, markdown
 
 
@@ -77,6 +78,8 @@ def arguments() -> argparse.Namespace:
         sub.add_argument("--until", help="Unix time or ISO 8601, including UTC offset")
         sub.add_argument("--request-id")
         sub.add_argument("--limit", type=int, default=60, help="Maximum visible timeline entries")
+        if name in {"session", "analyze", "report"}:
+            sub.add_argument("--related", action="store_true", help="Look up local bugfix and spec references")
         if name in {"analyze", "timeline", "report"}:
             sub.add_argument("--har", type=Path, help="Include explicit browser HAR timings only")
         if name == "compare":
@@ -190,6 +193,8 @@ def execute(args: argparse.Namespace, root: Path) -> dict:
     run = getattr(args, "diagnosis_id", None)
     data = load(run, sid)
     result = summarize(data, args.limit)
+    if getattr(args, "related", False):
+        result["related"] = related(result["observations"])
     if name == "report" and args.save:
         result["_diagram"] = diagram(data, result, args.lang)
     if name == "timeline":
