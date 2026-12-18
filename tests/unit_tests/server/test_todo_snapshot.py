@@ -62,7 +62,7 @@ def test_load_snapshot_accepts_json_and_rejects_unsafe_session(tmp_path, monkeyp
     assert load_todo_snapshot_for_frontend("../web_session_1") is None
 
 
-def test_legacy_snapshot_keeps_generation_filter_and_serial_display(tmp_path):
+def test_legacy_snapshot_keeps_generation_filter_and_real_status(tmp_path):
     root = tmp_path / "tenant" / "agent" / "jiuwenclaw_workspace" / "todo"
     snapshot = root / "web_session_2" / "todo.json"
     snapshot.parent.mkdir(parents=True)
@@ -97,7 +97,7 @@ def test_legacy_snapshot_keeps_generation_filter_and_serial_display(tmp_path):
     )
 
     assert [item["id"] for item in restored] == ["current-open", "current-late"]
-    assert [item["status"] for item in restored] == ["in_progress", "pending"]
+    assert [item["status"] for item in restored] == ["in_progress", "completed"]
     assert restored.todo_meta is None
 
 
@@ -134,7 +134,7 @@ def test_unconfigured_consumer_keeps_legacy_shape_and_display():
     finally:
         TODO_SNAPSHOT_MODE.reset(token)
     assert [row["id"] for row in result] == ["A", "B"]
-    assert [row["status"] for row in result] == ["in_progress", "pending"]
+    assert [row["status"] for row in result] == ["in_progress", "completed"]
     assert result.todo_meta is None
     assert "plan_id" not in json.dumps(result)
     assert snapshot().todos[-1]["status"] == "completed"

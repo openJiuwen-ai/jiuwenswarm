@@ -2280,9 +2280,6 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
 
         # Parent StreamEventRail only: team-member rails use their own
         # workspace and must not feed request_summaries.tasks.
-        # Serial overlay is applied after format (same helper as task.update)
-        # so todo.updated cannot leak a later completed row while an earlier
-        # item is still open.
         if not self._member_name:
             from jiuwenswarm.perf.guard import run_perf_safe
             from jiuwenswarm.perf.todo_tracker import (
@@ -2313,9 +2310,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
             if todos.todo_meta is not None:
                 payload["todo_meta"] = todos.todo_meta
         else:
-            from jiuwenswarm.common.todo_snapshot import overlay_serial_todo_statuses
-
-            payload = {"todos": overlay_serial_todo_statuses(self._format_todos_for_frontend(todos_data))}
+            payload = {"todos": self._format_todos_for_frontend(todos_data)}
 
         try:
             await session.write_stream(

@@ -51,10 +51,7 @@ from jiuwenswarm.agents.harness.common.tools.todo_resume import (
     snapshot_includes_persistent_todos,
 )
 from jiuwenswarm.common.todo_generation import todo_item_generation_token
-from jiuwenswarm.common.todo_snapshot import (
-    overlay_serial_todo_statuses,
-    versioned_todo_output,
-)
+from jiuwenswarm.common.todo_snapshot import versioned_todo_output
 from jiuwenswarm.common.tool_display import build_tool_display_name
 from jiuwenswarm.common.utils import logger
 from jiuwenswarm.server.runtime.agent_adapter.todo_close_text_hold import (
@@ -1555,11 +1552,6 @@ class TaskExecutionRail(DeepAgentRail):
         # supervisor round task 不继承请求任务的 ContextVar，且本 rail 先于
         # StreamEventRail 执行（priority 大者先），workspace 须从副本直读
         self._skill_turbo_request_metadata: dict | None = None
-        # 并行工作工具同时 auto_advance 写 todo.json 时串行化，避免丢更新
-        # 后项已在磁盘标 completed/in_progress、但前面还有未完成项时
-        # 暂不发 task.start/complete，等前缀完成后按列表顺序补发。
-        self._todo_complete_deferred: set[str] = set()
-        self._todo_start_deferred: set[str] = set()
         # 同一次 invoke 只拦一次纯文本收尾。模型仍不改状态就放行，
         # 不伪造 completed，也不把未完成项全部 cancelled。
         self._todo_close_nudge_used: bool = False
@@ -1651,8 +1643,6 @@ class TaskExecutionRail(DeepAgentRail):
         self._todo_map_before_tool = {}
         self._active_tasks = {}
         self._todo_started = set()
-        self._todo_complete_deferred = set()
-        self._todo_start_deferred = set()
         self._todo_close_nudge_used = False
         self._todo_close_hold_pending = False
         self._todo_close_undelivered = None
@@ -1660,9 +1650,6 @@ class TaskExecutionRail(DeepAgentRail):
         _ACTIVE_TASK_ID.set(None)
         if isinstance(ctx.inputs, InvokeInputs):
             await self._init_task_tracking(ctx.session)
-            # 跨请求时实例上的 deferred 已被清空；从磁盘快照重建，
-            # 否则前缀完成后无法补发后项的 task.start/task.complete。
-            self._rebuild_serial_todo_deferred()
             has_active_tasks = any(
                 t.get("status") in ("pending", "in_progress")
                 for t in self._todo_map.values()
@@ -2479,41 +2466,6 @@ class TaskExecutionRail(DeepAgentRail):
                 completed += 1
         return completed
 
-    def _overlay_serial_todo_statuses(
-        self,
-        items: list[dict[str, Any]],
-    ) -> list[dict[str, Any]]:
-        """Hide out-of-order completed/in_progress rows from the UI snapshot."""
-        return overlay_serial_todo_statuses(
-            items, done_statuses=self._TODO_DONE_STATUSES
-        )
-
-    def _rebuild_serial_todo_deferred(self) -> None:
-        """Restore deferred start/complete from disk after a new invoke.
-
-        ``before_invoke`` clears in-memory deferred sets. Later items that
-        were already completed (or opened) while an earlier item is still
-        open must be re-queued so ``_flush_serial_todo_transitions`` can
-        emit ``task.start`` / ``task.complete`` in list order.
-        """
-        self._todo_complete_deferred = set()
-        self._todo_start_deferred = set()
-        for task_id, task in self._iter_todos_by_index(self._todo_map):
-            if not self._has_earlier_incomplete(task_id, self._todo_map):
-                continue
-            status = str(task.get("status", "")).lower()
-            if status == "completed":
-                self._todo_complete_deferred.add(task_id)
-            elif status == "in_progress":
-                self._todo_start_deferred.add(task_id)
-        if self._todo_start_deferred or self._todo_complete_deferred:
-            logger.info(
-                "[TaskExecutionRail] rebuilt serial deferred: "
-                "start=%s complete=%s",
-                sorted(self._todo_start_deferred),
-                sorted(self._todo_complete_deferred),
-            )
-
     # ------------------------------------------------------------------
     # State transition detection + event emission
     # ------------------------------------------------------------------
@@ -2531,11 +2483,8 @@ class TaskExecutionRail(DeepAgentRail):
           left task list falls back to task.start segments while streaming;
           without start/complete the stage is invisible until the frozen
           completed snapshot appears after the run finishes.
-        Always emits task.update (full snapshot) at the end.
-
-        Later items that become in_progress/completed while an earlier item
-        is still open do not emit start/complete; task.update overlays them
-        as pending until the prefix is done.
+        Always emits task.update (full snapshot) at the end with the real
+        statuses from disk; out-of-order progress is emitted immediately.
 
         ``todo_create`` always marks the first item ``in_progress`` and tells
         the model to execute immediately. Emitting ``task.start`` at create
@@ -2584,7 +2533,6 @@ class TaskExecutionRail(DeepAgentRail):
             prev = previous_map.get(task_id)
             prev_status = prev.get("status", "") if prev else ""
             curr_status = current.get("status", "")
-            blocked = self._has_earlier_incomplete(task_id, current_map)
 
             if (
                 curr_status == "in_progress"
@@ -2594,14 +2542,6 @@ class TaskExecutionRail(DeepAgentRail):
                     logger.info(
                         "[TaskExecutionRail] todo_create: defer task.start "
                         "for in_progress task_id=%s session_id=%s",
-                        task_id,
-                        session_id,
-                    )
-                elif blocked:
-                    self._todo_start_deferred.add(task_id)
-                    logger.info(
-                        "[TaskExecutionRail] serial todo: defer task.start "
-                        "task_id=%s session_id=%s",
                         task_id,
                         session_id,
                     )
@@ -2619,17 +2559,6 @@ class TaskExecutionRail(DeepAgentRail):
                 and prev_status != "completed"
             ):
                 completed_in_batch.append(task_id)
-                if blocked:
-                    self._todo_complete_deferred.add(task_id)
-                    logger.info(
-                        "[TaskExecutionRail] serial todo: defer "
-                        "task.start+task.complete: %s prev_status=%r "
-                        "session_id=%s",
-                        task_id,
-                        prev_status,
-                        session_id,
-                    )
-                    continue
                 # Include deferred todo_create in_progress (never emitted start):
                 # frontend still needs start+complete for a visible completed row.
                 if task_id not in self._todo_started:
@@ -2656,12 +2585,6 @@ class TaskExecutionRail(DeepAgentRail):
                     status="succeeded",
                     parent_request_id=parent_request_id,
                 )
-                self._todo_complete_deferred.discard(task_id)
-
-        if not defer_start_on_create:
-            await self._flush_serial_todo_transitions(
-                ctx.session, current_map, parent_request_id,
-            )
 
         self._todo_map = current_map
         self._todo_map_before_tool = {}
@@ -2679,54 +2602,6 @@ class TaskExecutionRail(DeepAgentRail):
             include_persistent=include_persistent,
             snapshot=snapshot,
         )
-
-    async def _flush_serial_todo_transitions(
-        self,
-        session: Session,
-        current_map: dict[str, dict[str, Any]],
-        parent_request_id: str,
-    ) -> None:
-        """Start/complete todos whose earlier prefix just became done."""
-        for task_id, current in self._iter_todos_by_index(current_map):
-            if self._has_earlier_incomplete(task_id, current_map):
-                continue
-            status = str(current.get("status", "")).lower()
-            if (
-                status == "in_progress"
-                and task_id in self._todo_start_deferred
-                and task_id not in self._todo_started
-            ):
-                await self._emit_task_start_event(
-                    session,
-                    task_id,
-                    current,
-                    parent_request_id,
-                    source="todo",
-                )
-                self._todo_started.add(task_id)
-                self._todo_start_deferred.discard(task_id)
-            elif (
-                status == "completed"
-                and task_id in self._todo_complete_deferred
-            ):
-                if task_id not in self._todo_started:
-                    await self._emit_task_start_event(
-                        session,
-                        task_id,
-                        current,
-                        parent_request_id,
-                        source="todo",
-                    )
-                    self._todo_started.add(task_id)
-                await self._emit_task_complete_event(
-                    session,
-                    task_id,
-                    current,
-                    status="succeeded",
-                    parent_request_id=parent_request_id,
-                )
-                self._todo_complete_deferred.discard(task_id)
-                self._todo_start_deferred.discard(task_id)
 
     async def _emit_task_start_event(
         self,
@@ -2881,14 +2756,10 @@ class TaskExecutionRail(DeepAgentRail):
         timestamp = time.time()
         if get_current_task_id() == full_task_id:
             _ACTIVE_TASK_ID.set(None)
-        self._todo_complete_deferred.discard(normalized_task_id)
-        self._todo_start_deferred.discard(normalized_task_id)
 
-        if versioned_todo_output():
-            from jiuwenswarm.common.todo_snapshot import format_todos_for_frontend
-            visible_items = format_todos_for_frontend(todo_items)
-        else:
-            visible_items = self._overlay_serial_todo_statuses(todo_items)
+        from jiuwenswarm.common.todo_snapshot import format_todos_for_frontend
+
+        visible_items = format_todos_for_frontend(todo_items)
         tasks = self._format_tasks_for_update(visible_items, source="todo")
         meta = task.get("todo_meta") if versioned_todo_output() else None
         complete = OutputSchema(
@@ -2962,8 +2833,6 @@ class TaskExecutionRail(DeepAgentRail):
             todo_items = filter_todos_for_display(snapshot["todos"], self._todo_generation_token)
         else:
             todo_items = filter_todos_for_execution(snapshot["todos"], self._todo_generation_token)
-        if not versioned_todo_output():
-            todo_items = self._overlay_serial_todo_statuses(todo_items)
         todo_tasks = self._format_tasks_for_update(
             todo_items, source="todo"
         )
