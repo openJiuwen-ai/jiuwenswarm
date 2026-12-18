@@ -15,6 +15,11 @@ from jiuwenswarm.agents.harness.common.recommendation.prompt_suggestion import U
 from jiuwenswarm.common.schema.agent import AgentResponseChunk
 from jiuwenswarm.common.schema.message import EventType
 from jiuwenswarm.common.chat_final import ensure_final_mode_inplace
+from jiuwenswarm.server.runtime.agent_adapter.evolution_stream_filter import (
+    EvolutionSentinelStreamFilter,
+    is_no_user_output_sentinel,
+    is_silent_evolution_tool_event,
+)
 from jiuwenswarm.server.runtime.agent_adapter.execution_driver import ExecutionDriver
 from jiuwenswarm.server.runtime.session.history_io import skips_process_history
 
@@ -101,6 +106,13 @@ class StreamResponsePipeline:
         self.proactive_pending_final: dict[str, Any] | None = None
         # 自上一个 chat.final 以来是否出现过 chat.tool_call（用于识别工具轮总结 final）。
         self.saw_proactive_tool_call_since_final = False
+        self._evolution_sentinel_filter = EvolutionSentinelStreamFilter()
+
+    def _silent_evolution_tool_names(self) -> frozenset[str]:
+        names = getattr(self.adapter, "silent_evolution_tool_names", None)
+        if not names:
+            return frozenset()
+        return frozenset(names)
 
     async def _persist_proactive_final_record(
         self,
@@ -476,6 +488,8 @@ class StreamResponsePipeline:
             data.payload.get("event_type"), str
         ):
             et = str(data.payload.get("event_type"))
+            if is_silent_evolution_tool_event(data.payload, self._silent_evolution_tool_names()):
+                return
             self.history_committer.note_goal_stream_payload(et, data.payload)
             should_record = (et.startswith("chat.") and et != "chat.moa_status") or et == "context.usage"
             if et == "chat.subtask_update" and data.payload.get("_cua_cancel_history_persisted"):
@@ -544,6 +558,16 @@ class StreamResponsePipeline:
                 yield data
                 return
             if et == "chat.delta":
+                emit_delta, resolved_delta = self._evolution_sentinel_filter.consume_delta(
+                    payload_content
+                )
+                if not emit_delta:
+                    return
+                if resolved_delta != payload_content:
+                    payload_content = resolved_delta
+                    updated_payload = dict(data.payload)
+                    updated_payload["content"] = resolved_delta
+                    data = replace(data, payload=updated_payload)
                 self.projector.final_answer_chunks.append(payload_content)
                 if self.projector.suppress_a2ui_stream or a2ui_split is not None:
                     first_a2ui_suppression = not self.projector.suppress_a2ui_stream
@@ -578,17 +602,45 @@ class StreamResponsePipeline:
                 should_record = False
             elif et == "chat.llm_call_start" and data.payload.get("team_output_segment_id"):
                 await self.history_committer.persist_pending_final_text()
+            elif et == "chat.llm_call_end" and is_no_user_output_sentinel(payload_content):
+                return
             elif et == "chat.reasoning":
                 self.history_committer.note_durable_reasoning_delta(data.payload)
                 self.history_committer.pending_reasoning_chunks.append(payload_content)
                 should_record = False
             elif et == "chat.tool_call" or et in USER_INTERACTION_EVENTS:
+                flushed = self._evolution_sentinel_filter.flush_buffered_delta()
+                if flushed:
+                    self.projector.final_answer_chunks.append(flushed)
+                    flushed_payload = {"event_type": "chat.delta", "content": flushed}
+                    self.history_committer.note_durable_pending_final_delta(
+                        flushed, flushed_payload
+                    )
+                    yield AgentResponseChunk(
+                        request_id=data.request_id,
+                        channel_id=data.channel_id,
+                        payload=flushed_payload,
+                        is_complete=False,
+                    )
                 if self.is_proactive_request and et == "chat.tool_call":
                     self.saw_proactive_tool_call_since_final = True
                 await self.history_committer.persist_pending_final_text()
                 if et in USER_INTERACTION_EVENTS:
                     await self.history_committer.persist_pending_reasoning()
             elif et == "chat.final":
+                emit_final, resolved_final = self._evolution_sentinel_filter.consume_final(
+                    payload_content
+                )
+                if not emit_final:
+                    self.history_committer.reset_durable_pending_final()
+                    self.history_committer.consume_durable_reasoning_content()
+                    self.history_committer.pending_reasoning_order = None
+                    return
+                if resolved_final != payload_content:
+                    payload_content = resolved_final
+                    updated_payload = dict(data.payload)
+                    updated_payload["content"] = resolved_final
+                    data = replace(data, payload=updated_payload)
                 if isinstance(data.payload, dict):
                     ensure_final_mode_inplace(data.payload)
                 if self.projector.suppress_a2ui_stream or a2ui_split is not None:
@@ -777,6 +829,8 @@ class StreamResponsePipeline:
             or data
         )
         et = str(data.get("event_type"))
+        if is_silent_evolution_tool_event(data, self._silent_evolution_tool_names()):
+            return
         self.history_committer.note_goal_stream_payload(et, data)
         should_record = (et.startswith("chat.") and et != "chat.moa_status") or et == "context.usage"
         if et == "chat.subtask_update" and data.get("_cua_cancel_history_persisted"):
@@ -847,6 +901,15 @@ class StreamResponsePipeline:
             )
             return
         if et == "chat.delta":
+            emit_delta, resolved_delta = self._evolution_sentinel_filter.consume_delta(
+                payload_content
+            )
+            if not emit_delta:
+                return
+            if resolved_delta != payload_content:
+                payload_content = resolved_delta
+                data = dict(data)
+                data["content"] = resolved_delta
             self.projector.final_answer_chunks.append(payload_content)
             if self.projector.suppress_a2ui_stream or a2ui_split is not None:
                 first_a2ui_suppression = not self.projector.suppress_a2ui_stream
@@ -881,17 +944,44 @@ class StreamResponsePipeline:
             should_record = False
         elif et == "chat.llm_call_start" and data.get("team_output_segment_id"):
             await self.history_committer.persist_pending_final_text()
+        elif et == "chat.llm_call_end" and is_no_user_output_sentinel(payload_content):
+            return
         elif et == "chat.reasoning":
             self.history_committer.note_durable_reasoning_delta(data)
             self.history_committer.pending_reasoning_chunks.append(payload_content)
             should_record = False
         elif et == "chat.tool_call" or et in USER_INTERACTION_EVENTS:
+            flushed = self._evolution_sentinel_filter.flush_buffered_delta()
+            if flushed:
+                self.projector.final_answer_chunks.append(flushed)
+                flushed_payload = {"event_type": "chat.delta", "content": flushed}
+                self.history_committer.note_durable_pending_final_delta(
+                    flushed, flushed_payload
+                )
+                yield AgentResponseChunk(
+                    request_id=self.rid,
+                    channel_id=self.cid,
+                    payload=flushed_payload,
+                    is_complete=False,
+                )
             if self.is_proactive_request and et == "chat.tool_call":
                 self.saw_proactive_tool_call_since_final = True
             await self.history_committer.persist_pending_final_text()
             if et in USER_INTERACTION_EVENTS:
                 await self.history_committer.persist_pending_reasoning()
         elif et == "chat.final":
+            emit_final, resolved_final = self._evolution_sentinel_filter.consume_final(
+                payload_content
+            )
+            if not emit_final:
+                self.history_committer.reset_durable_pending_final()
+                self.history_committer.consume_durable_reasoning_content()
+                self.history_committer.pending_reasoning_order = None
+                return
+            if resolved_final != payload_content:
+                payload_content = resolved_final
+                data = dict(data)
+                data["content"] = resolved_final
             if self.projector.suppress_a2ui_stream or a2ui_split is not None:
                 first_a2ui_suppression = not self.projector.suppress_a2ui_stream
                 if first_a2ui_suppression:

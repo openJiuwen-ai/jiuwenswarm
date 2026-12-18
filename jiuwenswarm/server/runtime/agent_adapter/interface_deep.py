@@ -125,7 +125,17 @@ from openjiuwen.harness.rails.context_engineer.context_assemble_rail import (
 from openjiuwen.harness.rails.context_engineer.context_processor_rail import (
     ContextProcessorRail,
 )
-from openjiuwen.harness.rails.evolution import EvolutionReviewRuntime
+from openjiuwen.harness.rails.evolution import (
+    EvolutionManager,
+    EvolutionReviewRuntime,
+    SKILL_CREATE_MODULE_ID,
+    SKILL_EVOLUTION_MODULE_ID,
+    SkillCreateModule,
+    SkillEvolutionModule,
+    UnifiedEvolutionRail,
+    configure_unified_evolution_runtime,
+    unconfigure_unified_evolution,
+)
 from openjiuwen.harness.rails.personal_context import PersonalContextRail
 from openjiuwen.harness.subagent_runtime import (
     SUBAGENT_ACTIVITY_EVENT_TYPE,  # noqa: F401 - facade import kept for compatibility
@@ -639,6 +649,9 @@ from jiuwenswarm.server.runtime.agent_adapter.evolution_helpers import (
 from jiuwenswarm.server.runtime.agent_adapter.evolution_slash import (
     EvolutionSlashContext,
     handle_evolution_slash_command,
+)
+from jiuwenswarm.server.runtime.agent_adapter.evolution_stream_filter import (
+    is_silent_evolution_tool_event,
 )
 from jiuwenswarm.server.runtime.agent_adapter.external_harness_helpers import (
     ExternalHarnessBindingError,
@@ -3137,6 +3150,10 @@ class JiuWenSwarmDeepAdapter:
         self._heartbeat_rail: HeartbeatRail | None = None
         self._heartbeat_service: Any | None = None
         self._plugin_runtime_manager: PluginRuntimeManager | None = None
+        self._evolution_manager: EvolutionManager | None = None
+        self._unified_evolution_rail: UnifiedEvolutionRail | None = None
+        self._skill_evolution_module: SkillEvolutionModule | None = None
+        self._skill_create_module: SkillCreateModule | None = None
         self._skill_evolution_rail: SkillEvolutionRail | None = None
         self._evolution_interrupt_rail: EvolutionInterruptRail | None = None
         self._evolution_auto_save_deferred = False
@@ -11719,49 +11736,108 @@ class JiuWenSwarmDeepAdapter:
                 exc,
             )
 
+    @property
+    def evolution_manager(self) -> EvolutionManager | None:
+        """Return the unified online evolution manager for this adapter, if mounted."""
+        return getattr(self, "_evolution_manager", None)
+
+    @property
+    def silent_evolution_tool_names(self) -> frozenset[str]:
+        """Return internal-silent evolution dispatch tool names hidden from user UI."""
+        manager = getattr(self, "_evolution_manager", None)
+        if manager is None:
+            return frozenset()
+        return frozenset(manager.silent_tool_names)
+
     async def _ensure_active_evolution_rails_registered(self) -> None:
-        """Configure, register, and cache single-agent skill evolution rails."""
+        """Configure, register, and cache unified single-agent evolution manager and modules."""
         if self._instance is None:
             return
 
         resolved_language = self._resolve_runtime_language()
         evolution_auto_save = get_evolution_auto_save_enabled(self._config_base_cache)
-        if (
-            self._skill_evolution_rail is not None
-            and getattr(self._skill_evolution_rail, "_language", None) != resolved_language
-        ):
-            await self._unconfigure_active_evolution_rails()
-
-        # Core validates a reused evolution rail before reusing its interrupt.
-        evolution_auto_save = self._set_active_evolution_auto_save(evolution_auto_save)
         disabled_skills = (
             self._skill_manager.list_execution_disabled_skills()
             if self._skill_manager is not None
             else []
         )
+
+        # Ensure any legacy standalone SkillCreateRail is removed once unified manager takes over.
+        if self._skill_create_rail is not None:
+            unregister = getattr(self._instance, "unregister_rail", None)
+            if callable(unregister):
+                await unregister(self._skill_create_rail)
+            self._skill_create_rail = None
+
+        if self._evolution_manager is not None:
+            existing_unified = self._instance.find_rails_by_type((UnifiedEvolutionRail,))
+            if existing_unified:
+                if self._evolution_manager.language != resolved_language:
+                    self._evolution_manager.update_language(resolved_language)
+                self._evolution_manager.update_module_config(
+                    SKILL_EVOLUTION_MODULE_ID,
+                    {"disabled_skills": disabled_skills},
+                )
+                self._set_active_evolution_auto_save(evolution_auto_save)
+                self._refresh_active_evolution_rail_refs()
+                return
+            await self._unconfigure_active_evolution_rails()
+
+        evolution_auto_save = self._set_active_evolution_auto_save(evolution_auto_save)
         from openjiuwen.extensions.observability.demand import (
             get_trajectory_span_processor,
         )
 
-        await configure_skill_evolution_runtime(
-            self._instance,
-            skills_dir=str(get_agent_skills_dir()),
-            llm=self._model,
-            model=self._default_model_name
-            or self._config_cache.get("model_name", "gpt-4"),
-            auto_save=evolution_auto_save,
-            signal_trigger=False,
-            review_trigger=True,
-            disabled_skills=disabled_skills,
-            language=resolved_language,
-            trajectory_span_processor=get_trajectory_span_processor(),
+        model_name = (
+            self._default_model_name
+            or self._config_cache.get("model_name", "gpt-4")
         )
+        skills_dir = str(get_agent_skills_dir())
+        manager = EvolutionManager(
+            trajectory_span_processor=get_trajectory_span_processor(),
+            language=resolved_language,
+            auto_save=evolution_auto_save,
+        )
+        skill_evolution_module = SkillEvolutionModule(
+            skills_dir=skills_dir,
+            llm=self._model,
+            model=model_name,
+            auto_save=evolution_auto_save,
+            language=resolved_language,
+            disabled_skills=disabled_skills,
+        )
+        skill_create_module = SkillCreateModule(
+            skills_dir=skills_dir,
+            language=resolved_language,
+            auto_trigger=True,
+        )
+        await configure_unified_evolution_runtime(
+            self._instance,
+            manager=manager,
+            modules=[skill_evolution_module, skill_create_module],
+        )
+        self._evolution_manager = manager
+        self._skill_evolution_module = skill_evolution_module
+        self._skill_create_module = skill_create_module
         self._refresh_active_evolution_rail_refs()
 
     def _set_active_evolution_auto_save(self, auto_save: bool) -> bool:
-        """Keep evolution rails in sync and return their effective auto-save value."""
+        """Keep evolution manager/rails in sync and return their effective auto-save value."""
         # Core clears the pending state before replay and checks auto-save
         # before the user's answer. Keep approval required through replay.
+        manager = getattr(self, "_evolution_manager", None)
+        if manager is not None:
+            effective = manager.set_auto_save(
+                auto_save,
+                agent=self._instance,
+                defer_if_pending=True,
+                pending_checker=has_pending_skill_evolution_approval,
+            )
+            self._evolution_auto_save_deferred = manager.auto_save_deferred
+            if self._skill_evolution_rail is not None:
+                self._skill_evolution_rail.auto_save = effective
+            return effective
+
         interrupt = self._evolution_interrupt_rail
         self._evolution_auto_save_deferred = False
         if auto_save:
@@ -11779,23 +11855,30 @@ class JiuWenSwarmDeepAdapter:
         return auto_save
 
     async def _unconfigure_active_evolution_rails(self) -> None:
-        """Remove cached single-agent evolution rails before rebuilding them."""
+        """Remove cached single-agent evolution manager/rails before rebuilding them."""
         if self._instance is None:
             return
 
         rails = [
             rail
-            for rail in (self._skill_evolution_rail, self._evolution_interrupt_rail)
+            for rail in (
+                self._unified_evolution_rail,
+                self._skill_evolution_rail,
+                self._evolution_interrupt_rail,
+            )
             if rail is not None
         ]
         try:
+            unconfigure_unified_evolution(self._instance)
+        except AttributeError:
+            logger.debug(
+                "[JiuWenSwarmDeepAdapter] unified evolution bulk unconfigure unavailable"
+            )
+        try:
             unconfigure_skill_evolution(self._instance, team=False)
         except AttributeError:
-            # Lightweight test doubles and older host adapters may not expose
-            # the canonical bulk-strip helper; explicit unregister below still
-            # removes the cached rails from those instances.
             logger.debug(
-                "[JiuWenSwarmDeepAdapter] evolution bulk unconfigure unavailable"
+                "[JiuWenSwarmDeepAdapter] legacy evolution bulk unconfigure unavailable"
             )
         unregister = getattr(self._instance, "unregister_rail", None)
         if callable(unregister):
@@ -11807,8 +11890,15 @@ class JiuWenSwarmDeepAdapter:
             self._instance._stale_rails = [  # pylint: disable=protected-access
                 rail for rail in stale_rails if id(rail) not in removed_ids
             ]
+        manager = self._evolution_manager
+        self._evolution_manager = None
+        self._unified_evolution_rail = None
+        self._skill_evolution_module = None
+        self._skill_create_module = None
         self._skill_evolution_rail = None
         self._evolution_interrupt_rail = None
+        if manager is not None:
+            await manager.aclose()
 
     def _refresh_active_evolution_rail_refs(self) -> None:
         """Refresh cached rail references after agent-core runtime configure."""
@@ -11817,6 +11907,11 @@ class JiuWenSwarmDeepAdapter:
         find_rails = getattr(self._instance, "find_rails_by_type", None)
         if not callable(find_rails):
             return
+
+        unified_rails = find_rails((UnifiedEvolutionRail,))
+        self._unified_evolution_rail = next(iter(unified_rails), None)
+        if self._unified_evolution_rail is not None and self._evolution_manager is None:
+            self._evolution_manager = self._unified_evolution_rail.manager
 
         regular_rails = find_rails((SkillEvolutionRail,))
         self._skill_evolution_rail = None
@@ -11832,12 +11927,19 @@ class JiuWenSwarmDeepAdapter:
         self._subagent_rail = next(iter(subagent_rails), None)
 
     def _sync_active_evolution_review_agent_after_reload(self) -> None:
-        """Restore SkillEvolutionRail-owned review subagent after DeepAgent hot reload."""
-        if self._instance is None or self._skill_evolution_rail is None:
+        """Restore evolution-owned subagents and bindings after DeepAgent hot reload."""
+        if self._instance is None:
             return
         if not get_skill_evolution_enabled(self._config_base_cache or self._config_cache):
             return
 
+        if self._evolution_manager is not None:
+            self._evolution_manager.sync_after_reload(self._instance)
+            self._refresh_active_evolution_rail_refs()
+            return
+
+        if self._skill_evolution_rail is None:
+            return
         register_review_agent = getattr(
             self._skill_evolution_rail,
             "_register_evolution_review_agent",
@@ -12739,6 +12841,14 @@ class JiuWenSwarmDeepAdapter:
             # baseline forces the next skill_tool / prompt build to re-snapshot
             # from the now-filtered self.skills, so disabled skills disappear.
             self._clear_skill_session_baseline()
+        if getattr(self, "_evolution_manager", None) is not None:
+            self._evolution_manager.update_module_config(
+                SKILL_EVOLUTION_MODULE_ID,
+                {
+                    "skills_dir": skills_dirs,
+                    "disabled_skills": new_disabled,
+                },
+            )
         if self._skill_evolution_rail is not None:
             try:
                 self._skill_evolution_rail.skills_dir = skills_dirs
@@ -14247,7 +14357,12 @@ class JiuWenSwarmDeepAdapter:
         and are updated in-place where needed — they are NOT passed to configure()
         so their existing registered state is preserved without an uninit/init cycle.
         """
-        # Apply in-place updates to skill_evolution_rail (no re-init needed).
+        # Apply in-place updates to unified evolution manager / legacy skill_evolution_rail.
+        if getattr(self, "_evolution_manager", None) is not None:
+            self._evolution_manager.update_llm(
+                self._model,
+                self._default_model_name or self._resolve_model_name(),
+            )
         if self._skill_evolution_rail is not None:
             self._skill_evolution_rail.update_llm(self._model, self._default_model_name)
 
@@ -16160,17 +16275,25 @@ class JiuWenSwarmDeepAdapter:
                     "[JiuWenSwarmDeepAdapter] ContextProcessorRail unregistered for agent mode (disabled)"
                 )
 
-        # SkillEvolutionRail runtime configure creates/reuses and registers its
-        # rail-owned tools/review subagent.  A disabled switch tears down the
-        # entire stack, including pending watcher state.
+        # Unified EvolutionManager owns SkillEvolutionModule + SkillCreateModule.
+        # A disabled switch tears down the entire stack, including pending watcher state.
         evolution_enabled = (
             not is_eval_mode()
             and get_skill_evolution_enabled(self._config_base_cache or self._config_cache)
         )
         if evolution_enabled:
+            deep_config = getattr(self._instance, "deep_config", None) if self._instance else None
+            if deep_config is not None and not deep_config.enable_task_loop:
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] skill_evolution=true requires task_loop mode, "
+                    "but enable_task_loop=False. Unified evolution fallback follow-up may not function properly."
+                )
             await self._ensure_active_evolution_rails_registered()
         else:
             await self._unconfigure_active_evolution_rails()
+            if self._skill_create_rail is not None:
+                await self._instance.unregister_rail(self._skill_create_rail)
+                self._skill_create_rail = None
             for task in list(self._evolution_watcher_tasks):
                 if not task.done():
                     task.cancel()
@@ -16187,30 +16310,6 @@ class JiuWenSwarmDeepAdapter:
         elif self._ttse_rail is not None:
             await self._unconfigure_ttse_rail()
 
-        # SkillCreateRail
-        skill_create_enabled = evolution_enabled
-        if skill_create_enabled:
-            # Warn if task_loop is disabled
-            deep_config = getattr(self._instance, "deep_config", None) if self._instance else None
-            if deep_config is not None:
-                if not deep_config.enable_task_loop:
-                    logger.warning(
-                        "[JiuWenSwarmDeepAdapter] skill_evolution=true requires task_loop mode, "
-                        "but enable_task_loop=False. SkillCreateRail may not function properly."
-                    )
-            if self._skill_create_rail is None:
-                self._skill_create_rail = self._build_skill_create_rail(
-                    self._config_base_cache or self._config_cache
-                )
-            if self._skill_create_rail is not None:
-                await self._instance.register_rail(self._skill_create_rail)
-                logger.debug("[JiuWenSwarmDeepAdapter] SkillCreateRail registered for agent mode")
-        else:
-            # skill evolution disabled: unregister if exists
-            if self._skill_create_rail is not None:
-                await self._instance.unregister_rail(self._skill_create_rail)
-                self._skill_create_rail = None
-                logger.debug("[JiuWenSwarmDeepAdapter] SkillCreateRail unregistered (skill_evolution=false)")
 
     @staticmethod
     def _acp_runtime_tools_enabled(
@@ -17515,6 +17614,17 @@ class JiuWenSwarmDeepAdapter:
 
     async def _cleanup_evolution_background_tasks(self) -> None:
         """Drain detached evolution work before adapter-owned state is released."""
+        manager = getattr(self, "_evolution_manager", None)
+        if manager is not None:
+            try:
+                await manager.aclose()
+            except Exception as exc:
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] unified evolution manager cleanup failed during "
+                    "adapter teardown: %s",
+                    exc,
+                )
+                raise
         rail = getattr(self, "_skill_evolution_rail", None)
         cleanup = getattr(rail, "cleanup_background_tasks", None)
         if callable(cleanup):
@@ -19984,13 +20094,8 @@ class JiuWenSwarmDeepAdapter:
         if not get_skill_evolution_enabled(self._config_base_cache or self._config_cache):
             return "演进功能未启用。"
         await self._ensure_active_evolution_rails_registered()
-        if self._skill_evolution_rail is None:
+        if self._evolution_manager is None and self._skill_evolution_rail is None:
             return "演进功能初始化失败。"
-
-        if self._skill_create_rail is None:
-            self._skill_create_rail = self._build_skill_create_rail(
-                self._config_base_cache or self._config_cache
-            )
         return None
 
     async def _handle_slash_command(
@@ -23994,7 +24099,12 @@ class JiuWenSwarmDeepAdapter:
                     tool_info = (
                         payload.get("tool_call", payload) if isinstance(payload, dict) else payload
                     )
-                    return {"event_type": "chat.tool_call", "tool_call": tool_info}
+                    tool_call_event = {"event_type": "chat.tool_call", "tool_call": tool_info}
+                    if is_silent_evolution_tool_event(
+                        tool_call_event, self.silent_evolution_tool_names
+                    ):
+                        return None
+                    return tool_call_event
 
                 if chunk_type == "tool_update":
                     if isinstance(payload, dict):
@@ -24006,10 +24116,15 @@ class JiuWenSwarmDeepAdapter:
                         )
                     else:
                         update_payload = {"content": str(payload)}
-                    return {
+                    tool_update_event = {
                         "event_type": "chat.tool_update",
                         **update_payload,
                     }
+                    if is_silent_evolution_tool_event(
+                        tool_update_event, self.silent_evolution_tool_names
+                    ):
+                        return None
+                    return tool_update_event
 
                 if chunk_type == "tool_result":
                     if isinstance(payload, dict):
@@ -24053,10 +24168,15 @@ class JiuWenSwarmDeepAdapter:
                                     result_payload[key] = result_info[key]
                     else:
                         result_payload = {"result": str(payload)}
-                    return {
+                    tool_result_event = {
                         "event_type": "chat.tool_result",
                         **result_payload,
                     }
+                    if is_silent_evolution_tool_event(
+                        tool_result_event, self.silent_evolution_tool_names
+                    ):
+                        return None
+                    return tool_result_event
 
                 if chunk_type == "error":
                     error_msg = (
