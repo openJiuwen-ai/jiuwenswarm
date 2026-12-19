@@ -1511,6 +1511,10 @@ def append_history_record(
             # 队列满时退化为同步写，避免丢历史记录。
             _write_item(sid, item)
 
+    # Statistical records share history retention/rewind, but never change the sidebar message count.
+    if event_type == "context.usage_snapshot":
+        return True
+
     # 更新会话元数据
     try:
         from jiuwenswarm.server.runtime.session.session_metadata import (

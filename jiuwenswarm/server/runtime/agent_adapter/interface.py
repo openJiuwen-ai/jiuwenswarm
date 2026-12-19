@@ -36,6 +36,7 @@ from jiuwenswarm.server.runtime.session.session_history import (
 )
 from jiuwenswarm.server.runtime.session.session_manager import SessionManager
 from jiuwenswarm.server.runtime.skill.skill_manager import SkillManager
+from jiuwenswarm.server.utils.stream_utils import context_usage_snapshot
 from jiuwenswarm.server.utils.utils import is_team_params
 from jiuwenswarm.common.config import get_config
 from jiuwenswarm.common.stall_watchdog import stall_watchdog
@@ -3021,6 +3022,23 @@ class JiuWenSwarm:
         a2ui_stream_probe = ""
         _yielded_from_queue = 0
         completed_yielded = False
+        last_usage: dict[str, Any] | None = None
+
+        def persist_usage() -> None:
+            # Separate non-chat record. Never hold chat.final pending a summary or an end marker.
+            nonlocal last_usage
+            if not last_usage or not rid:
+                return
+            try:
+                append_history_record(
+                    session_id=session_id, request_id=rid, channel_id=cid, role="assistant",
+                    event_type="context.usage_snapshot", content="", timestamp=time.time(),
+                    extra=last_usage, mode=request.params.get("mode", "unknown"),
+                )
+            except Exception:
+                logger.warning("Unable to persist context usage for request %s", rid, exc_info=True)
+            last_usage = None
+
         logger.info(
             "[JiuWenSwarm] consumer loop starting: request_id=%s is_team=%s is_first=%s",
             rid, is_team_mode, is_team_first_request,
@@ -3090,6 +3108,10 @@ class JiuWenSwarm:
                     )
                 else:
                     payload = data.payload if isinstance(data, AgentResponseChunk) else data
+                    if isinstance(payload, dict) and payload.get("event_type") == "context.usage":
+                        last_usage = context_usage_snapshot(payload) or last_usage
+                    if isinstance(data, AgentResponseChunk) and data.is_complete:
+                        persist_usage()
                     if expert_notice_stream is not None and isinstance(payload, dict):
                         updated_payload, notice_delta = expert_notice_stream.consume(payload)
                         if updated_payload is not payload:
@@ -3561,6 +3583,7 @@ class JiuWenSwarm:
                 )
             raise
         finally:
+            persist_usage()
             # The adapter producer owns RuntimeOutputStream.  Cancelling and
             # awaiting it releases the runtime output lease and aborts the
             # in-flight round when the outer WebSocket consumer disappears.
