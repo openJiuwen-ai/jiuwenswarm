@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from contextvars import ContextVar
+import json
 import logging
 import time
 from typing import Any
@@ -76,12 +77,148 @@ def _is_plan_blocked_exception(exc: BaseException) -> bool:
     return getattr(exc, "code", None) in {"PLAN_MODE_BLOCKED", "PLAN_READONLY"}
 
 
-def _unwrap_tool_result(result: Any) -> Any:
-    """Unwrap AgentCore ToolOutput / structured result envelopes for JS consumers."""
+def _is_mcp_tool_name(tool_name: str) -> bool:
+    """Recognize model-facing MCP tools without importing AgentCore types."""
+    normalized = str(tool_name or "").strip().lower()
+    return normalized.startswith(("mcp_", "mcp__"))
+
+
+def _decode_json_text(value: str) -> Any:
+    """Decode JSON object/array text while preserving ordinary text results."""
+    stripped = value.strip()
+    if not stripped or stripped[0] not in "[{":
+        return value
+    try:
+        decoded = json.loads(stripped)
+    except (TypeError, ValueError):
+        return value
+    return decoded if isinstance(decoded, (dict, list)) else value
+
+
+def _mcp_content_to_business_result(content: Any) -> Any:
+    """Project MCP content blocks to their business value, dropping transport metadata."""
+    if isinstance(content, str):
+        return _decode_json_text(content)
+    if isinstance(content, Mapping):
+        text = content.get("text")
+        if isinstance(text, str):
+            return _decode_json_text(text)
+        data = content.get("data")
+        if data is not None:
+            return data
+        return dict(content)
+    if not isinstance(content, (list, tuple)):
+        text = getattr(content, "text", None)
+        if isinstance(text, str):
+            return _decode_json_text(text)
+        data = getattr(content, "data", None)
+        return data if data is not None else content
+
+    values: list[Any] = []
+    for block in content:
+        if isinstance(block, Mapping):
+            block_type = str(block.get("type") or "").lower()
+            if block_type == "text" or "text" in block:
+                values.append(_mcp_content_to_business_result(block.get("text", block)))
+            elif "data" in block:
+                values.append(block["data"])
+            else:
+                values.append(dict(block))
+            continue
+        block_type = str(getattr(block, "type", "")).lower()
+        if block_type == "text" or getattr(block, "text", None) is not None:
+            values.append(_mcp_content_to_business_result(getattr(block, "text", block)))
+        elif getattr(block, "data", None) is not None:
+            values.append(getattr(block, "data"))
+        else:
+            values.append(block)
+    if len(values) == 1:
+        return values[0]
+    if all(isinstance(item, str) for item in values):
+        return "\n\n".join(values)
+    return values
+
+
+def _mcp_error_message(result: Any) -> str:
+    error = result.get("error") if isinstance(result, Mapping) else getattr(result, "error", None)
+    if isinstance(error, Mapping):
+        error = error.get("message") or error.get("error")
+    if error:
+        return str(error)
+    content = result.get("content") if isinstance(result, Mapping) else getattr(result, "content", None)
+    projected = _mcp_content_to_business_result(content)
+    if projected:
+        return str(projected)
+    return "MCP tool reported an error."
+
+
+def _unwrap_tool_result(
+    result: Any,
+    *,
+    tool_name: str = "",
+    _mcp_envelope_depth: int = 0,
+) -> Any:
+    """Return a JSON business value, never an MCP/AgentCore transport envelope.
+
+    MCP tools are identified by their model-facing ``mcp_`` name.  Only their
+    outer ``result``/``content``/``structuredContent`` envelope is projected;
+    ordinary tools keep their existing ``ToolOutput.data`` shape.  Limiting
+    ``result`` unwrapping to one level also preserves a legitimate business
+    object whose own field is named ``result``.
+    """
     if result is None:
         return None
-    if isinstance(result, (str, int, float, bool, list, dict)):
+    if isinstance(result, str):
+        return _decode_json_text(result) if _is_mcp_tool_name(tool_name) else result
+    if isinstance(result, (int, float, bool, list, tuple)):
         return result
+    if isinstance(result, Mapping):
+        mcp_hint = _is_mcp_tool_name(tool_name)
+        is_error = result.get("isError", result.get("is_error"))
+        if mcp_hint and is_error is True:
+            raise PTCSubCallError(
+                _mcp_error_message(result),
+                code=ToolCallErrorCode.TOOL_EXECUTION_ERROR,
+                tool_name=tool_name,
+            )
+        if mcp_hint and "structuredContent" in result and result.get("structuredContent") is not None:
+            return _unwrap_tool_result(
+                result["structuredContent"],
+                tool_name=tool_name,
+                _mcp_envelope_depth=1,
+            )
+        if mcp_hint and "structured_content" in result and result.get("structured_content") is not None:
+            return _unwrap_tool_result(
+                result["structured_content"],
+                tool_name=tool_name,
+                _mcp_envelope_depth=1,
+            )
+        if "result" in result and mcp_hint and _mcp_envelope_depth == 0:
+            return _unwrap_tool_result(
+                result["result"],
+                tool_name=tool_name,
+                _mcp_envelope_depth=1,
+            )
+        if mcp_hint and "content" in result and _mcp_envelope_depth == 0:
+            return _mcp_content_to_business_result(result["content"])
+        return result
+
+    # MCP CallToolResult-like objects expose these fields directly.  Handle
+    # them before generic ``model_dump`` so structuredContent wins over text.
+    if _is_mcp_tool_name(tool_name) and (
+        hasattr(result, "isError") or hasattr(result, "structuredContent")
+    ):
+        if getattr(result, "isError", False) is True:
+            raise PTCSubCallError(
+                _mcp_error_message(result),
+                code=ToolCallErrorCode.TOOL_EXECUTION_ERROR,
+                tool_name=tool_name,
+            )
+        structured = getattr(result, "structuredContent", None)
+        if structured is not None:
+            return _unwrap_tool_result(structured, tool_name=tool_name, _mcp_envelope_depth=1)
+        return _mcp_content_to_business_result(getattr(result, "content", None))
+
     # AgentCore ToolOutput(success, data, error)
     if hasattr(result, "success") and hasattr(result, "data"):
         success = getattr(result, "success")
@@ -89,9 +226,17 @@ def _unwrap_tool_result(result: Any) -> Any:
             err = getattr(result, "error", None) or "Tool execution failed"
             code = getattr(result, "code", None) or ToolCallErrorCode.TOOL_EXECUTION_ERROR
             raise PTCSubCallError(str(err), code=code)
-        return getattr(result, "data")
+        return _unwrap_tool_result(
+            getattr(result, "data"),
+            tool_name=tool_name,
+            _mcp_envelope_depth=_mcp_envelope_depth,
+        )
     if hasattr(result, "model_dump") and callable(result.model_dump):
-        return result.model_dump()
+        return _unwrap_tool_result(
+            result.model_dump(),
+            tool_name=tool_name,
+            _mcp_envelope_depth=_mcp_envelope_depth,
+        )
     return str(result)
 
 
@@ -242,7 +387,7 @@ class PTCSubCallBridge:
             result_summary: Any = ""
             try:
                 raw_result = await self._executor(actual_tool_name, actual_args)
-                unwrapped = _unwrap_tool_result(raw_result)
+                unwrapped = _unwrap_tool_result(raw_result, tool_name=actual_tool_name)
                 if isinstance(unwrapped, str) and unwrapped.lstrip().startswith("[ERROR]:"):
                     raise PTCSubCallError(
                         unwrapped.strip(),

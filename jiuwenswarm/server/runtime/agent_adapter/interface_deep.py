@@ -24,6 +24,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 import weakref
 from collections import Counter
 from collections.abc import Awaitable, Mapping
@@ -3508,9 +3509,10 @@ class JiuWenSwarmDeepAdapter:
             profile
         )
         path = self._skill_retrieval_profile_path(self._parent_session_id)
-        temporary = path.with_name(
-            f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
-        )
+        # Keep the temporary name independent of the session id. Long session
+        # ids can make the legacy ``.<final-name>.<pid>.<thread>.tmp`` path
+        # exceed Windows MAX_PATH even when the final profile path fits.
+        temporary = path.with_name(f".{uuid.uuid4().hex}.tmp")
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             descriptor = os.open(

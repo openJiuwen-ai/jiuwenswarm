@@ -688,6 +688,8 @@ def test_ptc_prompts_enforce_batching_concurrency_session_discovery_and_single_r
         assert "Promise.all" in text
     assert "helpers.mapConcurrent" in en_prompt
     assert "helpers.mapConcurrent" in zh_prompt
+    assert "helpers.mapConcurrentStream" in en_prompt
+    assert "helpers.mapConcurrentStream" in zh_prompt
     assert "items.slice(i, i + 8)" not in en_prompt
     assert "items.slice(i, i + 8)" not in zh_prompt
 
@@ -700,6 +702,7 @@ def test_ptc_prompts_enforce_batching_concurrency_session_discovery_and_single_r
     # C8: store/load, return, and console are separate channels; helpers reduce fragile script boilerplate.
     for text in (en_prompt, zh_prompt, en_desc, zh_desc):
         assert "helpers.mapConcurrent" in text
+        assert "helpers.mapConcurrentStream" in text
         assert "helpers.preview" in text
     assert "await store(\"pages\"" in en_prompt
     assert "await store(\"pages\"" in zh_prompt
