@@ -883,6 +883,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261202_1126_file-size-unit-carry-residual](bugfix/jiuwenswarm/channels/web/frontend/B_20261202_1126_file-size-unit-carry-residual.md) | B | 文件大小单位进位残留：7 处 formatBytes 仍显示 1024KB/1024MB | CharlesWang2030 | 无独立 D：前端展示层单位进位缺陷的收尾补丁，沿用既有 B_20261126_1055_file-size-unit-rounding 的修复约定，无独立设计。 |
+| [B_20261215_0915_heartbeat-once-time](bugfix/jiuwenswarm/channels/web/frontend/B_20261215_0915_heartbeat-once-time.md) | B | 一次性心跳任务阻止提交夏令时跳过的时间 | xiaoxd16 | 无独立 D：恢复单次心跳按表单时区保存用户所选时刻的既有约定，保持调度接口和有效时刻的转换规则。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-components-AgentManagementPanel"></a>
 

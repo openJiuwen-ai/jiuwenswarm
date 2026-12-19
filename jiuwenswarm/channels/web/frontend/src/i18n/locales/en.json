@@ -7344,6 +7344,7 @@
       "fieldSchedule": "Schedule",
       "fieldScheduleHint": "Choose how the heartbeat returns to this session: poll on an interval / fire on a cron schedule / fire once",
       "scheduleExpired": "The selected time is in the past; pick a new one",
+      "scheduleNonexistent": "This time does not exist in the selected time zone. Choose another time.",
       "fieldConcurrencyPolicy": "Concurrency policy",
       "fieldConcurrencyPolicyHint": "What happens if the previous run hasn't finished when the next trigger fires: skip it (default) / queue one follow-up run (queue) / cancel the previous run and start fresh (replace)",
       "fieldSessionDeletedPolicy": "On session deleted",
