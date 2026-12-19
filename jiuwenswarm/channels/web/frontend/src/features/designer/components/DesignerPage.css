@@ -786,7 +786,6 @@
 .designer-chat-panel__header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
   min-height: 44px;
   padding: 10px 10px 10px 14px;
@@ -795,7 +794,8 @@
 
 .designer-chat-panel__title {
   margin: 0;
-  min-width: 0;
+  margin-inline-end: auto;
+  flex-shrink: 0;
   font-size: 13px;
   font-weight: 650;
   color: var(--color-text-primary);
