@@ -149,6 +149,7 @@ def test_default_ttse_config_is_disabled():
     assert react["ttse"]["evolve_enabled"] is True
     assert react["ttse"]["inject_enabled"] is True
     assert react["ttse"]["dream_enabled"] is True
+    assert react["ttse"]["review_interval"] == 5
     assert "trajectory_export_enabled" not in react["ttse"]
     assert "trajectory_export_path" not in react["ttse"]
     assert "dream_interval" not in react["ttse"]
