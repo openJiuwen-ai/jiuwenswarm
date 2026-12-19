@@ -446,7 +446,8 @@ def restore_chat_send_equipment_params_sync(
         if key not in params and key in saved:
             value = saved[key]
             params[key] = list(value) if isinstance(value, list) else value
-    if seed_defaults and not team_mode and not saved and "mcp" not in params:
+    use_global_defaults = seed_defaults and not team_mode
+    if use_global_defaults and not saved and "mcp" not in params:
         from jiuwenswarm.common.config import get_default_equipment_mcp_names
 
         default_mcp = get_default_equipment_mcp_names()
