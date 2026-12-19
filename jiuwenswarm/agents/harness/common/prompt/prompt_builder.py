@@ -145,6 +145,7 @@ def _output_prompt(
         )
         delivery = (
             "需要交付独立文件或用户要求下载、导出、发送时，用 send_file_to_user 投递成品。用户指定目标时遵从，按实际回执说明结果。正文已足够时直接交付，避免重复发送或展示同一产物。"
+            "用户明确说没收到文件、要求再发一次时，调用 send_file_to_user 传 force=true 绕过本会话的重复发送保护；普通首次发送不要设置 force。"
             if send_file_enabled else
             "当前无法回传附件。尽量在最终回复给出完整内容或可复制源码；图片仅使用本渠道确能显示的形式。无法交付所需格式时说明限制。"
         )
@@ -178,7 +179,10 @@ def _output_prompt(
         delivery = (
             "When a separate file is needed or the user requests a download, export or transfer, deliver the "
             "finished file with send_file_to_user. Honor any specified destination and report the receipt. "
-            "Otherwise deliver inline and avoid duplicating the artifact."
+            "Otherwise deliver inline and avoid duplicating the artifact. "
+            "When the user explicitly says they did not receive the file and asks to resend it, call "
+            "send_file_to_user with force=true to bypass the session-level duplicate guard; do not set "
+            "force for an ordinary first delivery."
             if send_file_enabled else
             "Attachments are unavailable. Give the complete content or copyable source in the final reply "
             "where possible. Use images only in a form this channel can display. State any requested format "
