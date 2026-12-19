@@ -22,6 +22,7 @@ generated: true
 | [agent_gateway/channel_manager/im_platforms/xiaoyi](#module-agent_gateway-channel_manager-im_platforms-xiaoyi) |
 | [agent_gateway/message_handler](#module-agent_gateway-message_handler) |
 | [desktop](#module-desktop) |
+| [gateway-messaging](#module-gateway-messaging) |
 | [gateway/channel_manager/web](#module-gateway-channel_manager-web) |
 | [jiuwenbox/src/jiuwenbox/proxy](#module-jiuwenbox-src-jiuwenbox-proxy) |
 | [jiuwenbox/src/jiuwenbox/server](#module-jiuwenbox-src-jiuwenbox-server) |
@@ -182,6 +183,7 @@ generated: true
 |---|---|---|---|---|
 | [B_20261215_1039_team-observer-round-state](jiuwenswarm/server/runtime/session/B_20261215_1039_team-observer-round-state.md) | B | 集群首轮挂流提前置闲与后续轮次恢复漏提交 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D_20261207_1057_session-execution-state-boundaries/design.md) |
 | [B_20261215_1544_symphony-subagent-todo](jiuwenswarm/agents/harness/common/rails/B_20261215_1544_symphony-subagent-todo.md) | B | Symphony 子智能体提交产物后待办仍显示进行中 | lin-xiaoyu | 无独立 D：复用子智能体已有的待办存储和活动事件，沿用节点产物提交契约。 |
+| [B_20261216_0857_web-idle-echo](jiuwenswarm/server/front/B_20261216_0857_web-idle-echo.md) | B | 连续 Web 对话中上一轮重复 idle 提前结束下一轮收流 | 羿寒 王 | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D_20261207_1057_session-execution-state-boundaries/design.md) |
 | [B_20261216_1641_clip-order-video-references](jiuwenswarm/server/runtime/designer/B_20261216_1641_clip-order-video-references.md) | B | 修复重跑背景音乐后镜头被串联为视频参考 | Huang, Zeyu | 无独立 D：修复现有分镜排序与画布素材输入的语义冲突，沿用镜头独立生成的约定，无独立设计。 |
 | [B_20261218_1013_web-unanswered-clarification-admission](jiuwenswarm/server/runtime/B_20261218_1013_web-unanswered-clarification-admission.md) | B | Unanswered clarification blocks fresh Web chat input | Chu Phan Hien | 无独立 D：Restores existing fresh-input and explicit-answer semantics using the existing continuation recovery path. No independent design or wire contract change. |
 | [B_20261217_1611_design-media-worker-timeouts](jiuwenswarm/server/runtime/designer/B_20261217_1611_design-media-worker-timeouts.md) | B | 修复 Design 长程任务 Agent 遗漏超时覆写 | Huang, Zeyu | 无独立 D：修复已有媒体生成流程的超时配置，沿用各模型的执行时限，无独立设计。 |
@@ -210,6 +212,14 @@ generated: true
 |---|---|---|---|---|
 | [B_20261211_1511_app-market-pending-open](jiuwenswarm/channels/desktop/B_20261211_1511_app-market-pending-open.md) | B | 应用市场重复打开等待原生窗口实际加载结果 | taozhenyu | 无独立 D：局部修复桌面窗口打开结果，沿用应用市场窗口和导航所有权规约。 |
 | [B_20261215_1230_electron-locked-dependencies](scripts/B_20261215_1230_electron-locked-dependencies.md) | B | 修复 Windows Electron 打包重复刷新 JiuwenMemory 导致的依赖校验失败 | XinchenZzz | 无独立 D：恢复既有锁文件约束，沿用外层依赖准备和冻结产物校验流程。 |
+
+<a id="module-gateway-messaging"></a>
+
+## gateway-messaging
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261216_0857_web-idle-echo](jiuwenswarm/server/front/B_20261216_0857_web-idle-echo.md) | B | 连续 Web 对话中上一轮重复 idle 提前结束下一轮收流 | 羿寒 王 | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D_20261207_1057_session-execution-state-boundaries/design.md) |
 
 <a id="module-gateway-channel_manager-web"></a>
 

@@ -8,6 +8,7 @@
 """
 
 import asyncio
+import json
 
 import pytest
 
@@ -17,8 +18,11 @@ from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.server.execution_state import SessionStateProjection
 from jiuwenswarm.server.front import router as front_router_module
 from jiuwenswarm.server.front.admission import ExecutionAdmission
+from jiuwenswarm.server.front.event_forwarder import EventForwarder
 from jiuwenswarm.server.front.router import MethodRouter
 from jiuwenswarm.server.front.state_replay import FrontStateReplay
+from jiuwenswarm.server.gateway_push.wire import build_server_push_wire
+from jiuwenswarm.server.lifecycle import Readiness
 
 
 class RecordingForwarder:
@@ -69,6 +73,197 @@ def test_window_bounds_order_and_isolation():
     window.forget("s1")
     assert window.replay("s1") == []
     assert window.replay("missing") == []
+
+
+class _GatewaySocket:
+    def __init__(self):
+        self.frames = []
+
+    async def send(self, data):
+        self.frames.append(json.loads(data))
+
+
+def _worker_idle(request, revision):
+    return build_server_push_wire({
+        "channel_id": "web",
+        "session_id": request.session_id,
+        "request_id": request.request_id,
+        "payload": {
+            "event_type": "chat.processing_status",
+            "session_id": request.session_id,
+            "request_id": request.request_id,
+            "is_processing": False,
+            "is_complete": True,
+            "runtime_state_revision": revision,
+        },
+        "metadata": {"runtime_state_revision": revision},
+    })
+
+
+@pytest.mark.asyncio
+async def test_dispatch_does_not_echo_worker_idle_into_next_turn(isolated_sessions):
+    from jiuwenswarm.server.execution_state import SessionExecutionStateStore
+
+    socket = _GatewaySocket()
+    lock = asyncio.Lock()
+    forwarder = EventForwarder()
+    forwarder.attach(socket, lock)
+    readiness = Readiness()
+    readiness.mark_agent_ready()
+    admission = ExecutionAdmission(readiness, forwarder=forwarder)
+    worker_finished = asyncio.Event()
+    release_worker = asyncio.Event()
+
+    class Backend:
+        async def dispatch_parsed_request(self, ws, request, send_lock):
+            store = SessionExecutionStateStore()
+            for state in ("queued", "running", "succeeded"):
+                projection = store.apply(
+                    session_id=request.session_id, execution_id="exec-" + request.request_id,
+                    request_id=request.request_id, owner_instance="worker", state=state,
+                )
+            assert await forwarder.send(_worker_idle(request, projection.revision), ws=ws, send_lock=send_lock)
+            worker_finished.set()
+            await release_worker.wait()
+
+    admission.attach_backend(Backend())
+    first = _request(method=ReqMethod.CHAT_SEND)
+    dispatch = asyncio.create_task(admission.dispatch(socket, first, lock))
+    try:
+        await asyncio.wait_for(worker_finished.wait(), timeout=2)
+        # The client can submit the next turn as soon as it observes the first idle.
+        previous = len(socket.frames)
+    finally:
+        release_worker.set()
+        await dispatch
+    second = _request(method=ReqMethod.CHAT_SEND)
+    second.request_id = "req-2"
+    await admission.dispatch(socket, second, lock)
+    statuses = [
+        (wire["request_id"], wire["body"]["delta"]["is_processing"])
+        for wire in socket.frames
+    ]
+    assert statuses[:previous] == [("req-1", True), ("req-1", False)]
+    assert statuses[previous:] == [("req-2", True), ("req-2", False)]
+    # Explicit recovery is independent of live duplicate suppression.
+    assert await admission.replay_committed_state(socket, lock, "s1") == 4
+    assert [wire["body"]["delta"]["runtime_state_revision"] for wire in socket.frames[-4:]] == [1, 4, 5, 8]
+
+
+@pytest.mark.asyncio
+async def test_live_idle_receipt_is_scoped_to_connection_request_and_session():
+    forwarder = EventForwarder()
+    lock = asyncio.Lock()
+    socket = _GatewaySocket()
+    forwarder.attach(socket, lock)
+    request = _request()
+    idle = _worker_idle(request, 4)
+    assert await forwarder.send(idle)
+    assert await forwarder.send(idle, idle_fallback=True)
+    assert len(socket.frames) == 1
+    # Additional content and replay requests must reach an existing peer.
+    summary = _worker_idle(request, 4)
+    summary["body"]["delta"]["member_count"] = 2
+    assert await forwarder.send(summary)
+    assert socket.frames[-1]["body"]["delta"]["member_count"] == 2
+    assert await forwarder.send(_worker_idle(_request(session_id="other"), 4), idle_fallback=True)
+    other = _request()
+    other.request_id = "other-request"
+    assert await forwarder.send(_worker_idle(other, 4), idle_fallback=True)
+    assert await forwarder.send(_worker_idle(request, 5), idle_fallback=True)
+    assert len(socket.frames) == 5
+
+    replacement = _GatewaySocket()
+    new_lock = asyncio.Lock()
+    forwarder.attach(replacement, new_lock)
+    assert await forwarder.send(_worker_idle(request, 5), idle_fallback=True)
+    assert len(replacement.frames) == 1
+    # A newly accepted turn may reuse an ID after the session is reset.
+    busy = _worker_idle(request, 1)
+    busy["body"]["delta"]["is_processing"] = True
+    assert await forwarder.send(busy)
+    assert await forwarder.send(_worker_idle(request, 5), idle_fallback=True)
+    assert len(replacement.frames) == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replace_socket", [True, False])
+async def test_inflight_idle_cannot_acknowledge_a_replacement_connection(replace_socket):
+    forwarder = EventForwarder()
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class PausedSocket(_GatewaySocket):
+        async def send(self, data):
+            started.set()
+            await release.wait()
+            await super().send(data)
+
+    original = PausedSocket()
+    lock = asyncio.Lock()
+    forwarder.attach(original, lock)
+    idle = _worker_idle(_request(), 4)
+    pending = asyncio.create_task(forwarder.send(idle))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=2)
+        replacement = _GatewaySocket() if replace_socket else original
+        forwarder.attach(replacement, lock if replace_socket else asyncio.Lock())
+    finally:
+        release.set()
+        await pending
+
+    previous = len(replacement.frames)
+    assert await forwarder.send(idle, idle_fallback=True)
+    assert replacement.frames[previous:] == [idle]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fields", [
+    {"is_complete": False}, {"request_id": "other"}, {"source": "org_expert_direct"},
+])
+async def test_unrelated_or_incomplete_status_does_not_suppress_committed_idle(fields):
+    forwarder = EventForwarder()
+    socket = _GatewaySocket()
+    forwarder.attach(socket, asyncio.Lock())
+    request = _request()
+    partial = _worker_idle(request, 4)
+    partial["body"]["delta"].update(fields)
+    assert await forwarder.send(partial)
+    idle = _worker_idle(request, 4)
+    assert await forwarder.send(idle, idle_fallback=True)
+    assert socket.frames == [partial, idle]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed", [True, False])
+async def test_fallback_waits_for_actual_delivery_and_retries_failed_idle(failed):
+    began = asyncio.Event()
+    resume = asyncio.Event()
+
+    class DelayedSocket(_GatewaySocket):
+        async def send(self, data):
+            if not began.is_set():
+                began.set()
+                await resume.wait()
+                if failed:
+                    raise ConnectionError("first send failed")
+            await super().send(data)
+
+    socket = DelayedSocket()
+    forwarder = EventForwarder()
+    forwarder.attach(socket, asyncio.Lock())
+    idle = _worker_idle(_request(), 4)
+    first = asyncio.create_task(forwarder.send(idle))
+    await asyncio.wait_for(began.wait(), timeout=2)
+    fallback = asyncio.create_task(forwarder.send(idle, idle_fallback=True))
+    resume.set()
+    if failed:
+        with pytest.raises(ConnectionError, match="first send failed"):
+            await first
+    else:
+        assert await first
+    assert await fallback
+    assert socket.frames == [idle]
 
 
 def test_push_failure_keeps_frame_and_replay_delivers(isolated_sessions):
