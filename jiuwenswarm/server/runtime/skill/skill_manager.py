@@ -649,6 +649,8 @@ def _skillpack_validation_result(exc: SkillPackValidationError) -> dict[str, Any
     }
 
 _SKILLNET_DOWNLOAD_TIMEOUT: int = int(os.environ.get("SKILLNET_DOWNLOAD_TIMEOUT", "60"))
+# git 克隆/拉取的硬超时，避免 marketplace 仓库不可达时安装请求永久挂起。
+_SKILL_GIT_TIMEOUT: float = float(os.environ.get("SKILL_GIT_TIMEOUT", "120"))
 _SKILLNET_MAX_RETRIES: int = int(os.environ.get("SKILLNET_MAX_RETRIES", "3"))
 # SkillNet 异步安装 job 必须跨 SkillManager 实例共享：skills.* 无状态 RPC 在
 # AgentManager 缓存未命中时会临时 new JiuWenSwarm()，install 与 install_status
@@ -3505,11 +3507,21 @@ class SkillManager:
         # 确保 marketplace 仓库已 clone
         repo_dir = _safe_child_path(self._marketplace_dir, marketplace_name, "marketplace")
         if _exists_long(repo_dir):
-            await self._git_pull(repo_dir)
+            commit = await self._git_pull(repo_dir)
+            if commit is None:
+                # pull 失败时区分两种情况：本地仓库完整（如离线）继续用缓存，
+                # 不是完整仓库（如历史残缺 clone 残留）则清掉后重新 clone。
+                commit = await self._git_get_commit(repo_dir)
+                if commit is None:
+                    logger.warning(
+                        "marketplace 缓存不是完整 git 仓库，重新 clone: %s", repo_dir
+                    )
+                    _safe_rmtree(repo_dir)
+                    commit = await self._git_clone(git_url, repo_dir)
         else:
             commit = await self._git_clone(git_url, repo_dir)
-            if commit is None:
-                return {"success": False, "detail": f"git clone 失败: {git_url}"}
+        if commit is None:
+            return {"success": False, "detail": f"git clone 失败: {git_url}"}
 
         # 在仓库中查找 plugin 目录
         plugin_src = repo_dir / "skills" / plugin_name
@@ -10663,6 +10675,20 @@ class SkillManager:
     async def _git_clone(self, url: str, dest: Path) -> str | None:
         """浅克隆 git 仓库，返回 commit hash 或 None."""
         _mkdir_long(dest.parent)
+        dest_existed = _exists_long(dest)
+
+        def _discard_partial_clone() -> None:
+            """清理本次创建但未完成的 clone 目录。
+
+            git 被强杀（超时/取消）或 clone 失败时来不及自清理，残缺的 dest
+            会让调用方「目录存在即 pull」的分支误把它当成有效缓存；这里只删
+            本次新建的目录，调用前已存在的 dest 不动。
+            """
+            if dest_existed or not _exists_long(dest):
+                return
+            if not _safe_rmtree(dest):
+                logger.warning("清理残缺 clone 目录失败: %s", dest)
+
         try:
             proc = await asyncio.create_subprocess_exec(
                 "git",
@@ -10671,15 +10697,36 @@ class SkillManager:
                 "1",
                 url,
                 str(dest),
+                stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
             )
-            _, stderr = await proc.communicate()
+            try:
+                _, stderr = await asyncio.wait_for(
+                    proc.communicate(), timeout=_SKILL_GIT_TIMEOUT
+                )
+            except asyncio.TimeoutError:
+                proc.kill()
+                await proc.wait()
+                _discard_partial_clone()
+                logger.error("git clone 超时（%ss）: %s", _SKILL_GIT_TIMEOUT, url)
+                return None
+            except asyncio.CancelledError:
+                proc.kill()
+                await proc.wait()
+                _discard_partial_clone()
+                raise
             if proc.returncode != 0:
+                _discard_partial_clone()
                 logger.error("git clone 失败: %s", stderr.decode(errors="replace"))
                 return None
-            return await self._git_get_commit(dest)
+            commit = await self._git_get_commit(dest)
+            if commit is None:
+                _discard_partial_clone()
+            return commit
         except Exception as exc:
+            _discard_partial_clone()
             logger.error("git clone 异常: %s", exc)
             return None
 
