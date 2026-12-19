@@ -1381,6 +1381,17 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const teamScheduledDispatchEnabled = useTeamScheduledDispatchEnabled();
   const sessionTeamDispatchMode = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamDispatchMode);
   const teamDispatchScheduled = resolveTeamDispatchMode(sessionTeamDispatchMode) === 'scheduled';
+  // Metadata can count the first user message before team.runtime_ready binds the profile.
+  // Only a binding locks the editor, so keep this display fallback separate.
+  const firstTeamPermission = useSessionStore((s) => {
+    if (
+      !showTeamPermissionStatus || httpReadOnly || !isProcessing || teamDispatchScheduled || planActive ||
+      !activeSession || (activeSession.message_count !== 0 && activeSession.message_count !== 1) ||
+      activeSession.team_name || activeSession.cron_id || activeSession.agent_group_name
+    ) return null;
+    const selection = s.runtimes[activeSession.session_id]?.permissionSelection;
+    return selection && !selection.bound_team_name ? selection.profile : null;
+  });
   const teamDispatchToggleDisabled = swarmflowToggleDisabled;
   // 置灰原因二分，冻结优先：建队冻结是永久的，会话进行中只是暂时的，两者同时
   // 成立时报忙态会骗用户白等（团队活着期间常驻忙态，几乎永远轮不到冻结文案）。
@@ -5617,7 +5628,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                     ))}
                     teamSmartSupported={isTeamMode}
                     permissionProfile={permissionProfile}
-                    selectedTeamPermission={boundTeamPermission ?? null}
+                    selectedTeamPermission={boundTeamPermission ?? firstTeamPermission}
                     onSavePermission={onSavePermission}
                     controlPending={permissionControlPending}
                     retryNeeded={(isConversationDraft(activeSessionId) || pendingPermissionChange) && !permissionControlPending}
