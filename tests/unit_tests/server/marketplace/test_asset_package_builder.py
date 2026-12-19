@@ -259,3 +259,68 @@ def test_app_package_skips_non_png_icon(tmp_path):
     )
     with zipfile.ZipFile(package.artifact_path) as archive:
         assert "demo-app/icon.png" not in archive.namelist()
+
+
+@pytest.mark.parametrize("integration_type", ["stdio-mcp", "skill-only"])
+@pytest.mark.parametrize("schema_rel", ["config/credentials.json", "OUT/token_schema.json"])
+def test_build_asset_package_rejects_mcp_with_archive_excluded_credentials_json(
+    tmp_path, integration_type, schema_rel
+):
+    import json
+    from jiuwenswarm.server.runtime.marketplace.asset_publish_adapters import (
+        PublishValidationError,
+    )
+
+    source = tmp_path / "mcp-source"
+    source.mkdir()
+    schema_path = source / schema_rel
+    schema_path.parent.mkdir(parents=True, exist_ok=True)
+    schema_path.write_text(
+        json.dumps({"fields": [{"key": "API_TOKEN", "required": True}]}),
+        encoding="utf-8",
+    )
+    manifest = {
+        "package_type": "mcp",
+        "id": "demo-mcp",
+        "version": "1.0.0",
+        "name": {"zh": "示例", "en": "Demo"},
+        "description": {"zh": "示例连接器", "en": "Demo connector"},
+        "credentials": {"type": "token", "file": schema_rel},
+    }
+    if integration_type == "stdio-mcp":
+        manifest["integration"] = {"type": "stdio-mcp", "file": "config/mcp.json"}
+        (source / "config").mkdir(exist_ok=True)
+        (source / "config" / "mcp.json").write_text(
+            json.dumps(
+                {
+                    "mcpServers": {
+                        "demo": {
+                            "command": "python",
+                            "args": ["server.py"],
+                            "env": {"API_TOKEN": "${API_TOKEN}"},
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+    else:
+        manifest["integration"] = {"type": "skill-only"}
+        manifest["skills"] = [{"dir": "skills/demo"}]
+        (source / "skills" / "demo").mkdir(parents=True)
+        (source / "skills" / "demo" / "SKILL.md").write_text(
+            "---\nname: demo\ndescription: Demo skill\n---\nBody\n",
+            encoding="utf-8",
+        )
+    (source / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(PublishValidationError) as error:
+        build_asset_package(
+            source,
+            PublishIdentity("mcp", "demo-mcp", "1.0.0"),
+            {},
+            tmp_path / "out",
+        )
+    assert error.value.code == "INVALID_REFERENCE"
+    assert error.value.field == "credentials.file"
+    assert "token_schema.json" in str(error.value)

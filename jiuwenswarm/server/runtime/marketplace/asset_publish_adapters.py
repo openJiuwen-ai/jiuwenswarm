@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 import yaml
@@ -18,10 +18,19 @@ import yaml
 from jiuwenswarm.common.mcp_package_manifest import (
     MCP_PACKAGE_ENTRYPOINT_ARG,
     McpPackageError,
+    McpPackageManifest,
     load_mcp_package,
+)
+from jiuwenswarm.common.safe_archive import (
+    ALLOWED_ENV_TEMPLATES,
+    EXCLUDED_DIRS,
+    EXCLUDED_FILES,
 )
 
 from .asset_publish_models import PublishIdentity
+
+_EXCLUDED_DIRS_CASEFOLDED = frozenset(name.casefold() for name in EXCLUDED_DIRS)
+_EXCLUDED_FILES_CASEFOLDED = frozenset(name.casefold() for name in EXCLUDED_FILES)
 
 
 class PublishValidationError(ValueError):
@@ -628,6 +637,65 @@ def _app(root: Path, identity: PublishIdentity, metadata: dict[str, object]) -> 
     }
 
 
+def _is_archive_excluded_ref(relative_path: str) -> bool:
+    """Return True if *relative_path* would be stripped by ``safe_archive``.
+
+    Mirrors the case-folded directory, filename, suffix, and ``.env*`` rules in
+    :func:`jiuwenswarm.common.safe_archive.collect_archive_files` and
+    :func:`jiuwenswarm.common.safe_archive._should_exclude_rel_path` (keep in
+    sync if archive exclusion rules change).
+    """
+    parts = PurePosixPath(relative_path.replace("\\", "/")).parts
+    if not parts:
+        return False
+    if any(part.casefold() in _EXCLUDED_DIRS_CASEFOLDED for part in parts[:-1]):
+        return True
+    filename = parts[-1].casefold()
+    if filename in _EXCLUDED_FILES_CASEFOLDED:
+        return True
+    if filename.endswith((".key", ".p12", ".pfx")):
+        return True
+    return filename.startswith(".env") and filename not in ALLOWED_ENV_TEMPLATES
+
+
+def _validate_mcp_token_credentials(package: McpPackageManifest) -> None:
+    """Reject unpackageable or missing ``credentials.file`` for token MCP packages.
+
+    ``load_mcp_package`` intentionally degrades an unreadable ``credentials.file``
+    to ``none`` at local install time. During Hub publishing, silently degrading
+    hides archive-excluded filenames (e.g. ``credentials.json`` / ``token.json``)
+    behind a misleading ``UNDEFINED_PLACEHOLDER`` error or allows ``skill-only``
+    and ``cli`` packages to publish a manifest pointing to a stripped file.
+    """
+    raw_credentials = package.raw.get("credentials")
+    if not isinstance(raw_credentials, dict):
+        return
+    if str(raw_credentials.get("type") or "").strip() != "token":
+        return
+    declared_file = raw_credentials.get("file")
+    if not isinstance(declared_file, str) or not declared_file.strip():
+        _fail(
+            field="credentials.file",
+            message="Token credentials must declare a non-empty credentials.file path",
+        )
+    if _is_archive_excluded_ref(declared_file.strip()):
+        _fail(
+            "INVALID_REFERENCE",
+            "credentials.file",
+            (
+                "Token credentials.file cannot use an archive-excluded filename or "
+                "directory (such as credentials.json or token.json); rename it "
+                "(for example config/token_schema.json)"
+            ),
+        )
+    if package.credentials_file is None:
+        _fail(
+            "INVALID_REFERENCE",
+            "credentials.file",
+            "Token credentials.file must reference an existing valid JSON schema inside the package",
+        )
+
+
 def normalize_and_validate(
     snapshot: Path, identity: PublishIdentity, metadata: dict[str, object]
 ) -> dict[str, object]:
@@ -722,6 +790,7 @@ def normalize_and_validate(
                 field="manifest.json",
                 message="MCP package does not satisfy the local package contract",
             )
+        _validate_mcp_token_credentials(package)
         config = _json(package.integration_file) if package.integration_file else {}
         _check_config(config)
         for server in config.get("mcpServers", {}).values():
