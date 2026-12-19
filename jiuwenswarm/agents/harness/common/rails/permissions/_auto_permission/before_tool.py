@@ -19,6 +19,7 @@ from openjiuwen.harness.tools.subagent.subagent_tools import (
     SubagentWaitTool,
 )
 
+from jiuwenswarm.agents.harness.common.tools.windows_elevation import elevation_approval_block
 from jiuwenswarm.agents.harness.common.rails.permissions.permission_interrupt_rail import plan_hard_rejected
 from jiuwenswarm.agents.harness.common.rails.permissions._auto_permission.code_tool_bindings import trusted_code_route
 
@@ -361,6 +362,8 @@ class AutoPermissionBeforeToolMixin:
             decision_source: str,
             explicit_send_authorization: bool = False,
         ) -> Any:
+            if decision_source == "manual_approval" and classify_permission_result(result) == "user_rejection":
+                elevation_approval_block(invocation.tool_name, normalized_args, rejected=True)
             if result is None or classify_permission_result(result) == "allow":
                 if no_host_fallback:
                     require_no_host_fallback()
@@ -511,6 +514,12 @@ class AutoPermissionBeforeToolMixin:
             facts.tool_name,
             tool_category=facts.tool_category,
         )
+        elevation_error = elevation_approval_block(invocation.tool_name, normalized_args)
+        if elevation_error:
+            self._emit_audit(facts, decision=DENY_LEVEL, reason="windows_elevation_retry", degraded=False)
+            return runtime_result(
+                build_denied_permission_response(elevation_error), decision_source="deterministic_guard",
+            )
         subagent_runtime_control_verified = bool(
             facts.capability.operation_family == "subagent_runtime_control"
             and _trusted_subagent_runtime_control_binding(invocation)
