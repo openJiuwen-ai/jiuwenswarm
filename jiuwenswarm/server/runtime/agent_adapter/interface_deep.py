@@ -289,6 +289,7 @@ from jiuwenswarm.server.runtime.agent_adapter.deep.stream_parse import (
 )
 from jiuwenswarm.server.runtime.agent_adapter.deep.checkpoint_db import (
     CheckpointMigrationError,
+    CheckpointUnavailableError,
     _build_mysql_async_engine,
     _build_postgresql_async_engine,
     _gateway_db_pool_kwargs,
@@ -296,9 +297,11 @@ from jiuwenswarm.server.runtime.agent_adapter.deep.checkpoint_db import (
     build_checkpointer_conf,
     check_jsonl_migration,
     create_or_reuse_checkpointer,
+    diagnose_sqlite_checkpoint_failure,
     ensure_persistent_checkpointer,
     format_checkpointer_log_target,
     get_configured_checkpoint_type,
+    is_sqlite_checkpoint_error,
     reset_shared_checkpoint_for_tests,
     tenant_checkpoint_location,
 )
@@ -13109,6 +13112,59 @@ class JiuWenSwarmDeepAdapter:
         stage_timer.mark("memory_tools")
 
 
+    async def _pre_run_session(self, session_id: str) -> Any:
+        """Create a fresh agent session and restore its checkpoint state."""
+        from openjiuwen.core.session.agent import create_agent_session
+
+        session = create_agent_session(
+            session_id=session_id,
+            card=getattr(self._instance, "card", None),
+        )
+        await session.pre_run(inputs={})
+        emit_timing("session_pre_run_done", session_id=session_id)
+        return session
+
+    @staticmethod
+    async def _diagnose_checkpoint_failure_safely(
+        session_id: str,
+        exc: BaseException,
+    ) -> dict[str, Any]:
+        """Run diagnostics without masking the original pre_run failure.
+
+        checkpoint_db already guards path resolution and quick_check; this outer
+        guard covers remaining diagnostics/log formatting errors so callers still
+        make their retry decision and surface CheckpointUnavailableError.
+        """
+        try:
+            return await diagnose_sqlite_checkpoint_failure(session_id, exc)
+        except Exception as diag_exc:  # noqa: BLE001 - diagnostics must not mask the read failure
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] checkpoint diagnostics failed: session_id=%s error=%s",
+                session_id,
+                diag_exc,
+            )
+            return {
+                "integrity": "inconclusive",
+                "integrity_detail": f"diagnostics failed: {diag_exc}",
+            }
+
+    async def _pre_run_session_with_checkpoint_diagnostics(self, session_id: str) -> Any:
+        try:
+            return await self._pre_run_session(session_id)
+        except Exception as exc:
+            if not is_sqlite_checkpoint_error(exc):
+                raise
+            diagnostic = await self._diagnose_checkpoint_failure_safely(session_id, exc)
+            if diagnostic.get("integrity") == "corrupt":
+                raise CheckpointUnavailableError() from exc
+            try:
+                return await self._pre_run_session(session_id)
+            except Exception as retry_exc:
+                if not is_sqlite_checkpoint_error(retry_exc):
+                    raise
+                await self._diagnose_checkpoint_failure_safely(session_id, retry_exc)
+                raise CheckpointUnavailableError() from retry_exc
+
     async def start_interaction(self, session_id: str) -> None:
         """Bind a product Session and start this adapter's DeepAgent interaction loop.
 
@@ -13118,15 +13174,8 @@ class JiuWenSwarmDeepAdapter:
         """
         if self._instance is None:
             raise RuntimeError("DeepAgent instance is not initialized")
-        from openjiuwen.core.session.agent import create_agent_session
-
-        with self._jsonl_scope():
-            session = create_agent_session(
-                session_id=session_id,
-                card=getattr(self._instance, "card", None),
-            )
-            await session.pre_run(inputs={})
-        emit_timing("session_pre_run_done", session_id=session_id)
+with self._jsonl_scope():
+            session = await self._pre_run_session_with_checkpoint_diagnostics(session_id)
         # Bind env overlay and session id so the DeepAgent supervisor task
         # (created by start() via asyncio.create_task) copies them. One
         # supervisor serves one session, so this value is not updated later.
