@@ -30,7 +30,7 @@ This session runs in **PTC mode**. Instead of invoking individual tools one roun
 
 ## 2. Script Execution Strategy
 - **Batch full phases into one script**: Avoid using `run_code` as a single-step REPL with 1–2 tool calls per turn. Chain fetch → parse → filter → compute → aggregate inside one script so each turn completes a meaningful phase.
-- **Parallelize independent I/O with `helpers.mapConcurrent` (cap 8)**: Use the frozen helper for bounded, fault-isolated fan-out instead of handwritten `for` + `Promise.all` loops:
+- **Parallelize independent I/O with `helpers.mapConcurrent` (cap 8)**: By default, use the frozen helper for bounded, fault-isolated fan-out instead of handwritten `for` + `Promise.all` loops:
   ```js
   const { ok, failed } = await helpers.mapConcurrent(
     items,
@@ -39,6 +39,7 @@ This session runs in **PTC mode**. Instead of invoking individual tools one roun
   );
   return { count: ok.length, failed, sample: helpers.preview(ok[0]?.value) };
   ```
+- **Choose the concurrency primitive by failure semantics**: For independent I/O, default to `helpers.mapConcurrent` or `helpers.mapConcurrentStream`; use native `Promise.all` only for small batches when all-or-nothing semantics are explicitly required. Use `Promise.allSettled` or `helpers.mapConcurrent` when partial successes must be preserved.
 - **Process completed fan-out results with `helpers.mapConcurrentStream`** when each result can start follow-up work before the remaining items finish. Consume it with `for await`; it yields in completion order, preserves `index`/`item`, and keeps the same cap of 8. Breaking the loop stops new work but does not cancel already-started tools.
   ```js
   for await (const result of helpers.mapConcurrentStream(items, item => tools.read_file({ file_path: item }), 8)) {
@@ -69,7 +70,7 @@ _ZH_PROMPT_TEMPLATE = """# 程序化工具调用（PTC）
 
 ## 2. 脚本执行策略
 - **单脚本完成完整阶段**：避免把 `run_code` 当成每轮只调 1–2 个工具的单步 REPL；尽量在同一脚本内串完「获取 → 解析 → 过滤 → 计算 → 汇总」，减少无谓的 LLM 往返轮次。
-- **独立 I/O 务必使用 `helpers.mapConcurrent`（上限 8）**：对多个独立文件、URL 或 MCP/API 查询，优先使用冻结 helper 做有界、逐项容错的并发，不要手写 `for` + `Promise.all` 样板：
+- **独立 I/O 默认优先使用 `helpers.mapConcurrent`（上限 8）**：对多个独立文件、URL 或 MCP/API 查询，优先使用冻结 helper 做有界、逐项容错的并发，不要手写 `for` + `Promise.all` 样板：
   ```js
   const { ok, failed } = await helpers.mapConcurrent(
     items,
@@ -78,6 +79,7 @@ _ZH_PROMPT_TEMPLATE = """# 程序化工具调用（PTC）
   );
   return { count: ok.length, failed, sample: helpers.preview(ok[0]?.value) };
   ```
+- **按失败语义选择并发原语**：对独立 I/O，默认优先使用 `helpers.mapConcurrent` 或 `helpers.mapConcurrentStream`；只有调用数量很少且明确需要 all-or-nothing 语义时才直接使用 `Promise.all`。需要保留部分成功结果时，使用 `Promise.allSettled` 或 `helpers.mapConcurrent`。
 - **需要边完成边处理扇出结果时使用 `helpers.mapConcurrentStream`**：当一个结果可以在其他项目完成前启动后续操作时，用 `for await` 消费。它按完成顺序产出结果，保留 `index`/`item`，并使用同样的 8 路上限。跳出循环后不再启动新任务，但不会取消已经发出的工具调用。
   ```js
   for await (const result of helpers.mapConcurrentStream(items, item => tools.read_file({ file_path: item }), 8)) {
