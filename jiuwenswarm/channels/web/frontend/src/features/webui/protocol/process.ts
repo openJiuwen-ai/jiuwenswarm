@@ -3,7 +3,7 @@
  * 全部是纯函数：不读业务状态、不操作 DOM、不写实例状态。
  */
 
-import type { WebUICatalog } from '../catalog/types.ts';
+import { isPageOnlySlot, type WebUICatalog } from '../catalog/types.ts';
 import { WEBUI_COMPONENT_SCHEMA_VERSION, type WebUIPreferenceBinding } from '../contracts/wire.ts';
 import type {
   WebUINormalizedClearFrame,
@@ -37,13 +37,14 @@ export interface WebUIProtocol {
 export function createProtocolPipeline(
   catalog: WebUICatalog,
   limits: WebUILimits = DEFAULT_WEBUI_LIMITS,
+  source: 'service' | 'page' = 'service',
 ): WebUIProtocol {
   return {
     catalog,
     limits,
-    processRenderFrame: (input) => processRenderFrame(input, catalog, limits),
-    processClearFrame: (input) => processClearFrame(input, catalog, limits),
-    processErrorFrame: (input) => processErrorFrame(input, catalog, limits),
+    processRenderFrame: (input) => processRenderFrame(input, catalog, limits, source),
+    processClearFrame: (input) => processClearFrame(input, catalog, limits, source),
+    processErrorFrame: (input) => processErrorFrame(input, catalog, limits, source),
   };
 }
 
@@ -51,6 +52,7 @@ export function processRenderFrame(
   input: unknown,
   catalog: WebUICatalog,
   limits: WebUILimits = DEFAULT_WEBUI_LIMITS,
+  source: 'service' | 'page' = 'service',
 ): WebUIProtocolResult<WebUINormalizedRenderFrame> {
   if (!isRecord(input)) {
     return protocolReject('SCHEMA_ERROR', 'render frame must be an object');
@@ -60,7 +62,7 @@ export function processRenderFrame(
     return sizeFailure;
   }
 
-  const target = readTarget(input.target, catalog, limits);
+  const target = readTarget(input.target, catalog, limits, source);
   if (!target.ok) {
     return target;
   }
@@ -132,6 +134,12 @@ export function processRenderFrame(
   }
   const root: unknown = JSON.parse(JSON.stringify(input.root));
   const { result: tree } = normalizeSlotTree(root, catalog, limits, target.value.slotId, (node) => {
+    if (
+      catalog.getSlot(target.value.slotId)?.pageContext === 'conversationListItem' &&
+      (Object.keys(node.events).length || (node.component === 'Image' && node.props.preview !== false))
+    ) {
+      return 'Conversation list decorations must be non-interactive';
+    }
     if (node.component !== 'ApplicationSurface' || showsOwnPage(node.props.src, target.value.packageId)) {
       return undefined;
     }
@@ -175,6 +183,7 @@ export function processClearFrame(
   input: unknown,
   catalog: WebUICatalog,
   limits: WebUILimits = DEFAULT_WEBUI_LIMITS,
+  source: 'service' | 'page' = 'service',
 ): WebUIProtocolResult<WebUINormalizedClearFrame> {
   if (!isRecord(input)) {
     return protocolReject('SCHEMA_ERROR', 'clear frame must be an object');
@@ -189,7 +198,7 @@ export function processClearFrame(
   if (sizeFailure) {
     return sizeFailure;
   }
-  const target = readTarget(input.target, catalog, limits);
+  const target = readTarget(input.target, catalog, limits, source);
   if (!target.ok) {
     return target;
   }
@@ -212,6 +221,7 @@ export function processErrorFrame(
   input: unknown,
   catalog: WebUICatalog,
   limits: WebUILimits = DEFAULT_WEBUI_LIMITS,
+  source: 'service' | 'page' = 'service',
 ): WebUIProtocolResult<WebUINormalizedErrorFrame> {
   if (!isRecord(input)) {
     return protocolReject('SCHEMA_ERROR', 'error frame must be an object');
@@ -220,7 +230,7 @@ export function processErrorFrame(
   if (sizeFailure) {
     return sizeFailure;
   }
-  const target = readTarget(input.target, catalog, limits);
+  const target = readTarget(input.target, catalog, limits, source);
   if (!target.ok) {
     return target;
   }
@@ -275,6 +285,7 @@ function readTarget(
   raw: unknown,
   catalog: WebUICatalog,
   limits: WebUILimits,
+  source: 'service' | 'page',
 ): WebUIProtocolResult<WebUINormalizedTarget> {
   if (!isRecord(raw)) {
     return protocolReject('SCHEMA_ERROR', 'target is required');
@@ -290,7 +301,7 @@ function readTarget(
     return protocolReject('SCHEMA_ERROR', 'application targets are not supported');
   }
   const expectedScope = slot.scopes.find((scope) => scope === (raw.scope ?? slot.scopes[0]));
-  if (!expectedScope) {
+  if (!expectedScope || (source !== 'page' && isPageOnlySlot(slot))) {
     return protocolReject('SCHEMA_ERROR', `target.scope does not match slot ${raw.slot_id}`);
   }
   if (expectedScope === 'application' && raw.session_id !== undefined && raw.session_id !== '') {

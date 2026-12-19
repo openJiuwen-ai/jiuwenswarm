@@ -23,7 +23,7 @@ import { createWebUIInstance, type WebUIComponentAction, type WebUIInstance } fr
 import { createRestoreReconnectTracker } from './restoreReconnect.ts';
 import { selectShownInstances } from '../react/slotSelection.ts';
 import { readAppearanceFrame, type WebUIAppearanceChange, type WebUIAppearanceSnapshot } from '../appearance/appearance.ts';
-import type { WebUICatalog } from '../catalog/types.ts';
+import { isPageOnlySlot, type WebUICatalog } from '../catalog/types.ts';
 import { WEBUI_COMPONENT_SCHEMA_VERSION } from '../contracts/wire.ts';
 import type { WebUIProtocol } from '../protocol/process.ts';
 import type { WebUIConnectionState, WebUIDispatchReceipt, WebUITransportHandlers } from '../transport/types.ts';
@@ -368,8 +368,8 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
     // A page frame satisfies the catalog of the page package that submitted it; a service frame the catalog
     // of the runtime. The rules of the protocol are the same for both.
     let check = protocol;
-    if (page && page.catalog !== catalog) {
-      check = protocols.get(page.catalog) ?? createProtocolPipeline(page.catalog, options.limits);
+    if (page) {
+      check = protocols.get(page.catalog) ?? createProtocolPipeline(page.catalog, options.limits, 'page');
       protocols.set(page.catalog, check);
     }
     const result = kind === 'render' ? check.processRenderFrame(payload)
@@ -714,6 +714,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
     ownerCounter += 1;
     const owner: MountedOwner = {
       ...mountOptions,
+      notifyReady: isPageOnlySlot(slot) ? false : mountOptions.notifyReady,
       id: ownerCounter,
       scope,
       sessionId,

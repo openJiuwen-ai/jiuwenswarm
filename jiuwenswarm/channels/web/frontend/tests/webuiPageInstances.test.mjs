@@ -1083,6 +1083,198 @@ async function pageI18n() {
 
 const buttonIn = (scope, label) => [...scope.querySelectorAll('button')].find((node) => node.textContent === label);
 
+test('decorating the session list does not subscribe a package to inactive conversations', async (t) => {
+  await loadPage(
+    t,
+    [
+      {
+        ...descriptor('pkg.list', [view('badge', 'conversation.list.item.prefix', 'session')]),
+        source: `export function register(registrar){
+      registrar.view('badge',{});
+      registrar.registerEventHandler('ui.ready',()=>{},{viewId:'badge'});
+      registrar.registerWsEventHandler('chat.delta',()=>{},{viewId:'badge'});
+    }`,
+      },
+    ],
+    { refused: true },
+  ).then((page) => assert.ok(page.registry.getSnapshot().errors.has('pkg.list')));
+});
+
+test('conversation rows own the two page decorations and never notify a service', async (t) => {
+  const dom = installDom(t);
+  const transport = createMockTransport();
+  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+  runtime.start();
+  t.after(() => runtime.dispose());
+  const slots = ['prefix', 'suffix'].map((id) => view(id, 'conversation.list.item.' + id, 'session'));
+  const page = await loadPage(t, [
+    {
+      ...descriptor('pkg.rows', slots),
+      source: `
+    export const seen=[];
+    export function register(registrar) {
+      for (const viewId of ['prefix','suffix']){
+        registrar.view(viewId,{});
+        registrar.registerEventHandler('ui.ready',({input},ops)=>{
+          const row=input.session;
+          seen.push([viewId,ops.page.sessionId,row]);
+          if(!row.pinned && !row.processing) return;
+          return ops.ui.render({root:{component:'Icon',props:{name:viewId==='prefix'?'plus':'check','aria-label':row.sessionId}}});
+        },{viewId});
+      }
+    }`,
+    },
+  ]);
+  const i18n = await pageI18n();
+  let update;
+  function Rows() {
+    const [busy, setBusy] = useState(false);
+    update = setBusy;
+    return ['s1', 's2'].map((id) =>
+      createElement(
+        'section',
+        { key: id, id },
+        ...['prefix', 'suffix'].map((position) =>
+          createElement(host.ConversationDecoration, {
+            position,
+            key: position,
+            session: {
+              session_id: id,
+              mode: 'team',
+              project_id: 'project',
+              work_mode: 'code',
+              pinned: id === 's1',
+              user_id: 'private',
+              project_dir: '/secret',
+            },
+            processing: id === 's2' && busy,
+          }),
+        ),
+      ),
+    );
+  }
+  const tree = createElement(
+    WebUIExtensionRoot,
+    { startup: page.startup, subscribePublicationChanged: () => () => {} },
+    createElement(
+      I18nextProvider,
+      { i18n },
+      createElement(WebUIProvider, { runtime, registry: componentRendererRegistry }, createElement(Rows)),
+    ),
+  );
+  const { container } = await mountTree(dom, tree);
+  const icons = (id) =>
+    [...container.querySelectorAll('#' + id + ' [data-testid="webui-icon"]')].map((icon) => [
+      icon.dataset.variant,
+      icon.getAttribute('aria-label'),
+    ]);
+  await until(() => icons('s1').length === 2 && page.plugins['pkg.rows'].seen.length === 4, 'initial row decorations');
+  assert.deepEqual(icons('s1'), [
+    ['plus', 's1'],
+    ['check', 's1'],
+  ]);
+  assert.deepEqual(icons('s2'), []);
+  for (const [, id, row] of page.plugins['pkg.rows'].seen) {
+    assert.equal(id, row.sessionId);
+    assert.equal(row.workMode, 'code');
+    assert.deepEqual(Object.keys(row).sort(), [
+      'mode',
+      'pinned',
+      'processing',
+      'projectId',
+      'scheduled',
+      'sessionId',
+      'type',
+      'workMode',
+    ]);
+  }
+  await act(async () => update(true));
+  await until(() => icons('s2').length === 2, 'processing row draws both icons');
+  assert.deepEqual(icons('s2'), [
+    ['plus', 's2'],
+    ['check', 's2'],
+  ]);
+  await act(async () => update(false));
+  assert.deepEqual(icons('s2'), []);
+  assert.equal(icons('s1').length, 2);
+  assert.equal(transport.dispatches.length, 0);
+  const local = createProtocolPipeline(componentCatalog, undefined, 'page');
+  const remote = createProtocolPipeline(componentCatalog);
+  for (const item of slots) {
+    const frame = serviceFrame(serviceTarget(item.slot, item.id, 's1'));
+    const root = { component: 'Image', props: { src: '/picture.png', preview: false } };
+    assert.equal(local.processRenderFrame({ ...frame, root }).ok, true);
+    assert.equal(remote.processRenderFrame({ ...frame, root }).ok, false);
+    for (const bad of [
+      text('title'),
+      { component: 'Button' },
+      { component: 'Image', props: { src: '/picture.png' } },
+      { ...root, events: { 'ui.click': { id: 'bad' } } },
+    ]) {
+      assert.equal(local.processRenderFrame({ ...frame, root: bad }).ok, false);
+    }
+  }
+});
+
+test('page appearances verify every asset before replacing parts and withdraw on unmount', async (t) => {
+  const dom = installDom(t);
+  const runtime = createWebUIRuntime({ transport: createMockTransport(), catalog: componentCatalog });
+  runtime.start();
+  t.after(() => runtime.dispose());
+  const page = await loadPage(t, [
+    {
+      ...descriptor('pkg.appearance', [view('theme', 'application.appearance', 'application')]),
+      resources: ['assets/index.js', 'assets/picture.svg'],
+      source: `
+    export const rejected=[];
+    export function register(registrar){
+      registrar.view('theme',{});
+      registrar.registerEventHandler('ui.ready',async(_,ops)=>{
+        const src=ops.assets.url('assets/picture.svg');
+        await ops.appearance.apply({
+          colors:{surfaces:{sidebar:{backgroundImage:'url("'+src+'")'},newConversation:{backgroundColor:'red'}}},
+          welcome:{heading:{zh:'你好',en:'Hello'}},mascot:{src,hoverSrc:src,hoverMs:30000,playOn:'enter'},
+          replyAvatar:{done:src},subagentAvatar:{default:src},teamMemberAvatars:[{role:'leader',default:src}]
+        });
+        const other='/extension-assets/another/pkg/icon.svg';
+        for(const change of [{colors:{surfaces:{sidebar:{backgroundImage:'url('+other+')'}}}},{replyAvatar:{default:other}},
+          {teamMemberAvatars:[{memberId:'worker',default:other}]},{subagentAvatar:{running:other}}]){
+          try{await ops.appearance.apply(change);}catch{rejected.push(true);}
+        }
+      },{viewId:'theme'});
+    }`,
+    },
+  ]);
+  let remove;
+  function Theme() {
+    const [active, setActive] = useState(true);
+    remove = () => setActive(false);
+    return active
+      ? createElement(WebUIExtensionSlot, { slot: 'application.appearance', scope: 'application', mountOnly: true })
+      : null;
+  }
+  await mountTree(
+    dom,
+    createElement(
+      WebUIExtensionRoot,
+      { startup: page.startup, subscribePublicationChanged: () => () => {} },
+      createElement(
+        I18nextProvider,
+        { i18n: await pageI18n() },
+        createElement(WebUIProvider, { runtime, registry: componentRendererRegistry }, createElement(Theme)),
+      ),
+    ),
+  );
+  await until(() => page.plugins['pkg.appearance'].rejected.length === 4, 'foreign assets refused');
+  const parts = runtime.getAppearance().parts;
+  assert.equal(parts.welcome.value.heading.en, 'Hello');
+  assert.equal(parts.mascot.value.hoverMs, 30000);
+  assert.equal(parts.teamMemberAvatars.value[0].role, 'leader');
+  assert.ok(parts.colors.value.surfaces.sidebar.backgroundImage.includes(parts.replyAvatar.value.done));
+  await act(async () => remove());
+  assert.equal(runtime.getAppearance(), null);
+});
+
 const CARDS_SOURCE = `
 export const log = [];
 const button = (value, action) => ({ component: 'Button', props: { value }, events: { 'ui.click': { id: 'lab', args: { action } } } });

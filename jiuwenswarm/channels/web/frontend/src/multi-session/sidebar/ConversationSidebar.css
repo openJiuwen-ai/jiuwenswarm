@@ -626,6 +626,27 @@
   background: var(--color-sidebar-action-hover);
 }
 
+.conversation-list-item__decoration {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  overflow: hidden;
+  pointer-events: none;
+  align-items: center;
+  justify-content: center;
+}
+
+.conversation-list-item__decoration :is(.ant-image, img, svg) {
+  display: block;
+  max-width: 16px;
+  max-height: 16px;
+  object-fit: contain;
+}
+
+.conversation-list-item__main:has(.conversation-list-item__decoration) .conversation-list-item__title {
+  flex-grow: 0;
+}
+
 .conversation-list-item__title {
   min-width: 0;
   flex: 1 1 auto;
@@ -637,6 +658,7 @@
 
 .conversation-list-item__meta {
   display: flex;
+  margin-inline-start: auto;
   flex: 0 0 auto;
   min-width: 14px;
   align-items: center;

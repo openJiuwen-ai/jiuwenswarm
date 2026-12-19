@@ -154,6 +154,7 @@ import {
 import { useDesktopBrowserAutoOpen } from './features/desktopBrowserFile';
 import { useBrowserAgentActivity } from './features/browserAgentActivity';
 import {
+  useAppearancePart,
   WebUISlotProvider,
   WebUIPageHost,
   useWebUIPanels,
@@ -750,6 +751,7 @@ function AppContent({
     }
   }, [isJiuwenMate]);
   const openInstalledExpertRef = useRef<(packageName: string) => void>(() => {});
+  const newConversationStyle = useAppearancePart('colors')?.surfaces?.newConversation;
   const [webUIPage, setWebUIPage] = useState<WebUIPageTarget | null>(null);
   const memoryEnabled = useMemoryEnabled();
   const masterEnabled = usePersonalContextStore(
@@ -6256,6 +6258,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                 <div
                   className={`${showConversationNotFound || shouldFullscreen ? 'hidden' : 'flex'} chat-layout__surface  pt-0 flex-col ${effectiveTeamAreaExpanded ? '' : 'min-w-0'} min-h-0 ${effectiveTeamAreaExpanded ? '' : 'flex-1'}`}
                   style={{
+                    ...(sessionId === NEW_CONVERSATION_ID ? newConversationStyle : undefined),
                     ...(effectiveTeamAreaExpanded ? { width: `${chatPanelWidthPct}%` } : {}),
                     '--trajectory-composer-clearance': `${trajectoryComposerClearance(
                       composerDocked,

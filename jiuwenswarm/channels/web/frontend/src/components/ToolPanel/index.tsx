@@ -33,6 +33,7 @@ import { CollapsibleSection } from './CollapsibleSection';
 import { mergeById, mergeRestoredTeamRoster } from '../../features/teamRosterRestore';
 import { mergeRestoredExecutionEvents } from '../../features/teamMemberExecutionMerge';
 import { NEW_CONVERSATION_ID } from '../../multi-session/state/newConversationLifecycle';
+import { subagentAvatarState } from '../../features/subagent/subagentStatusPresentation';
 import { TeamMemberAvatar } from '../TeamMemberAvatar';
 import { isTeamPanelTeammate } from '../../features/teamLeaderIdentity';
 import { getMemberAvatarIdentity, getMemberAvatarKey, getMemberPlainName, type TabType, type TeamDetailTab } from '../teamArea/shared';
@@ -266,6 +267,7 @@ export function ToolPanel({
     const member = teamMembers.find((item) => item.member_id === task.assignee);
     return (
       <TeamMemberAvatar
+        memberId={member?.member_id ?? task.assignee ?? undefined}
         member={member ? getMemberAvatarKey(member) : task.assignee ?? ''}
         identity={member ? getMemberAvatarIdentity(member) : undefined}
         alt={task.title ?? ''}
@@ -813,15 +815,20 @@ export function ToolPanel({
             emptyText={t('subagent.empty')}
             emptyIllustration={emptyMembersIcon}
             renderStatusIcon={() => null}
-            renderTaskIcon={task => (
-              <TeamMemberAvatar
-                member={task.assignee ?? ''}
-                avatarUrl={subagentRuntime?.subagentsById[task.task_id]?.avatar}
-                alt={task.title ?? ''}
-                className="h-4 w-4 rounded-full shrink-0"
-                imageClassName="rounded-full"
-              />
-            )}
+            renderTaskIcon={(task) => {
+              const actor = subagentRuntime?.subagentsById[task.task_id];
+              return (
+                <TeamMemberAvatar
+                  avatarRole="subagent"
+                  avatarState={actor && subagentAvatarState(actor)}
+                  member={task.assignee ?? ''}
+                  avatarUrl={actor?.avatar}
+                  alt={task.title ?? ''}
+                  className="h-4 w-4 rounded-full shrink-0"
+                  imageClassName="rounded-full"
+                />
+              );
+            }}
             onTaskClick={taskId => {
               setSingleAgentPanelSelectedSubagentId(taskId);
               expandTo('subagents');

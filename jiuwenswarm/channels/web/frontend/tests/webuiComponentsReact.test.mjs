@@ -6831,6 +6831,86 @@ test('home-page brand spots show host defaults without an appearance', async () 
   });
 });
 
+test('page appearance parts preserve the Gateway boundary and reject invalid resources and selectors', () => {
+  const src = '/extension-assets/pkg.theme/g2/idle.webp';
+  const mascot = { src, hoverSrc: src, hoverMs: 30000, playOn: 'enter' };
+  const welcome = { heading: { zh: '欢迎', en: 'Welcome' } };
+  const surfaces = { sidebar: { backgroundImage: 'linear-gradient(45deg, red, blue)', backgroundSize: 'cover' } };
+  const change = {
+    welcome,
+    mascot,
+    colors: { surfaces },
+    teamMemberAvatars: [{ role: 'leader', default: src }, { default: src }],
+  };
+  const validate = (value) => appearanceModule.validateAppearance(value, 'page');
+  assert.deepEqual(validate(change), change);
+  assert.equal(appearanceModule.validateAppearance({ mascot }), null);
+  assert.equal(
+    appearanceModule.readAppearanceFrame({ revision: 1, parts: { welcome: { package_id: 'pkg', value: welcome } } }),
+    null,
+  );
+  for (const invalid of [
+    { welcome: { heading: { zh: ' ' } } },
+    { mascot: { ...mascot, hoverMs: 30001 } },
+    { mascot: { src, playOn: 'enter' } },
+    { mascot: { ...mascot, playOn: 'mount' } },
+    { replyAvatar: { running: src } },
+    { subagentAvatar: { generating: src } },
+    { teamMemberAvatars: [{ role: 'developer', default: src }] },
+    { teamMemberAvatars: [{ role: 'leader', memberId: 'x', default: src }] },
+    {
+      teamMemberAvatars: [
+        { role: 'leader', default: src },
+        { role: 'leader', done: src },
+      ],
+    },
+    {
+      teamMemberAvatars: [
+        { memberId: 'x', default: src },
+        { memberId: 'x', done: src },
+      ],
+    },
+    { colors: { surfaces: { body: { backgroundColor: 'red' } } } },
+    { colors: { surfaces: { sidebar: { position: 'fixed' } } } },
+    ...[
+      'url(https://example.com/a.svg)',
+      'var(--external)',
+      'linear-gradient(red,blue), url(/secret)',
+      'image-set("external" 1x)',
+    ].map((backgroundImage) => ({ colors: { surfaces: { sidebar: { backgroundImage } } } })),
+  ])
+    assert.equal(validate(invalid), null, JSON.stringify(invalid));
+});
+
+test('a page heading replaces the whole line and entry playback ignores ordinary rerenders', async () => {
+  const view = await renderBrandSpots(splashTransport({}));
+  const language = i18n.language;
+  const src = '/extension-assets/pkg.theme/g2/idle.webp';
+  const hoverSrc = '/extension-assets/pkg.theme/g2/active.webp';
+  try {
+    await act(async () => i18n.changeLanguage('en'));
+    await act(async () =>
+      view.runtime.setLocalAppearance('view', 'pkg.theme', 0, {
+        welcome: { heading: { zh: '欢迎', en: 'Welcome' } },
+        mascot: { src, hoverSrc, hoverMs: 500, playOn: 'enter' },
+      }),
+    );
+    assert.equal(view.query('heading').textContent, 'Welcome');
+    assert.equal(view.query('chat-panel-welcome-banner').getAttribute('src'), hoverSrc);
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 550)));
+    await act(async () => i18n.changeLanguage('zh'));
+    assert.equal(view.query('heading').textContent, '欢迎');
+    const img = view.query('chat-panel-welcome-banner');
+    await act(async () => img.dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true })));
+    assert.equal(img.getAttribute('src'), src);
+    await act(async () => view.runtime.setLocalAppearance('view', 'pkg.theme', 0, null));
+    assert.equal(view.query('chat-panel-welcome-heading-line'), null);
+  } finally {
+    await view.unmount();
+    await i18n.changeLanguage(language);
+  }
+});
+
 test('home-page brand spots follow the identity, welcome and mascot parts and fall back on errors', async () => {
   const previousLanguage = i18n.language;
   await withBrandRecords(async () => {

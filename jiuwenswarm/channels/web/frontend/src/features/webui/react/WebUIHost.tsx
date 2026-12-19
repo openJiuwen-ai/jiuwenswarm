@@ -11,7 +11,7 @@ import type { WebUIMountHandle, WebUIMountOptions, WebUIRuntime } from '../runti
 import type { WebUINormalizedTarget } from '../contracts/normalized.ts';
 import { componentCatalog } from '../catalog/componentCatalog.ts';
 import type { WebUISlotScope } from '../catalog/types.ts';
-import type { ExtensionContext } from '../../webuiExtensionsV2/extensionSdkTypes';
+import type { ConversationListItemContext, ExtensionContext } from '../../webuiExtensionsV2/extensionSdkTypes';
 import { WebUIExtensionSlot } from '../../webuiExtensionsV2/WebUIExtensionRoot';
 import { WebUIInstanceView } from './WebUIInstanceView.tsx';
 import { useOptionalWebUIAppContext } from './WebUIProvider.tsx';
@@ -23,6 +23,7 @@ const noopVersion = (): number => 0;
 
 export interface WebUIHostProps {
   slotId: string;
+  listItem?: ConversationListItemContext;
   sessionId?: string | null;
   scope?: WebUISlotScope;
   workMode?: ExtensionContext['workMode'];
@@ -52,6 +53,7 @@ interface WebUIHostScopeStore {
 
 export function WebUIHost({
   slotId,
+  listItem,
   sessionId: sessionOverride,
   scope: scopeOverride,
   workMode,
@@ -131,11 +133,21 @@ export function WebUIHost({
 
   /** Mount the page views of this slot; each is notified that the slot is ready. */
   function mounts(): ReactNode {
-    return legalScope && mountLocal && (isApplicationSlot || sessionKey)
-      ? <WebUIExtensionSlot mountOnly slot={slotId} scope={resolvedScope} sessionKey={sessionKey} workMode={workMode}
-        sessionId={resolvedScope === 'session' ? sessionId ?? undefined : undefined} instanceKey={instanceKey}
-        packageId={packageId} setDraft={setDraft} selectedTarget={selectedTarget} />
-      : null;
+    return legalScope && mountLocal && (isApplicationSlot || sessionKey) ? (
+      <WebUIExtensionSlot
+        mountOnly
+        listItem={listItem}
+        slot={slotId}
+        scope={resolvedScope}
+        sessionKey={sessionKey}
+        workMode={workMode}
+        sessionId={resolvedScope === 'session' ? (sessionId ?? undefined) : undefined}
+        instanceKey={instanceKey}
+        packageId={packageId}
+        setDraft={setDraft}
+        selectedTarget={selectedTarget}
+      />
+    ) : null;
   }
 
   if (!runtime || !registry || !hasTarget || sessionId === null || !scope || !scope.mounted || !selection) {

@@ -23,11 +23,13 @@ import {
   getSessionActivityAt,
   getSessionErrorMessage,
   getSessionIndicator,
+  isSessionProcessing,
   getTaskStatusLabel,
   getViewedSessionId,
   sortSessionsForSidebar,
 } from './sidebarModel';
 import { projectCreateErrorKey } from './projectCreateErrors';
+import { ConversationDecoration } from './ConversationDecoration';
 import { SidebarMenu } from './SidebarMenu';
 import { toggleSessionPin } from './useSidebarMenu';
 import {
@@ -49,7 +51,7 @@ import PinIcon from '../../assets/work-mode/pin.svg?react';
 import PlusIcon from '../../assets/work-mode/plus.svg?react';
 import UnpinIcon from '../../assets/work-mode/unpin.svg?react';
 import PanelCollapseIcon from '../../assets/panel-collapse.svg?react';
-import { WebUINavigationHost, type WebUIStyleOverrides } from '../../features/webui';
+import { WebUINavigationHost, useAppearancePart, type WebUIStyleOverrides } from '../../features/webui';
 
 const pluginTaskStyles: WebUIStyleOverrides = {
   Button: {
@@ -231,6 +233,7 @@ function ConversationListItem({
     },
   };
   const sessionProcessing = session.is_processing === true;
+  const processing = isSessionProcessing(runtime, sessionProcessing);
   const errorMessage = getSessionErrorMessage(runtime, sessionProcessing, session);
   const indicator = getSessionIndicator(runtime, unread, sessionProcessing, Boolean(errorMessage));
 
@@ -297,6 +300,7 @@ function ConversationListItem({
         onClick={onSelect}
         data-testid="multi-session-conversation-list-item-main"
       >
+        <ConversationDecoration position="prefix" session={session} processing={processing} />
         <span
           className="conversation-list-item__title"
           data-testid="multi-session-conversation-list-item-title"
@@ -305,6 +309,7 @@ function ConversationListItem({
         >
           {title}
         </span>
+        <ConversationDecoration position="suffix" session={session} processing={processing} />
         {session.npc_session && (
           <span className="shrink-0 text-xs text-text-muted" data-testid="multi-session-conversation-list-item-npc">
             {t('chat.npcSessionLabel')}
@@ -726,6 +731,7 @@ export function ConversationSidebar({
   onMouseLeave,
 }: ConversationSidebarProps) {
   const { t } = useTranslation();
+  const sidebarStyle = useAppearancePart('colors')?.surfaces?.sidebar;
   const enterprise = isEnterprise();
   const { tooltip: conversationsTooltip, handlers: conversationsTooltipHandlers } = useAdaptiveTooltip();
   const { tooltip: newProjectTooltip, handlers: newProjectTooltipHandlers } = useAdaptiveTooltip({ align: 'left' });
@@ -1282,6 +1288,7 @@ export function ConversationSidebar({
         />
       )}
       <aside
+        style={sidebarStyle}
         className={`conversation-sidebar${floating ? ' is-floating' : ''}${collapsed ? ' is-collapsed' : ''}`}
         onMouseEnter={onMouseEnter}
         onMouseLeave={onMouseLeave}

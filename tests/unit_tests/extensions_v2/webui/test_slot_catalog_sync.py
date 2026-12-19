@@ -22,6 +22,12 @@ _GATEWAY_ONLY_SLOTS = frozenset({
     "application.splash",
 })
 
+# Browser-owned contexts never send a service ready request.
+_PAGE_ONLY_SLOTS = frozenset({
+    "conversation.list.item.prefix",
+    "conversation.list.item.suffix",
+})
+
 # The input hosts limit visibility, while the backend intentionally allows
 # additional instances for consumers that choose their own presentation.
 _DISPLAY_ONLY_LIMITS = {"conversation.input.above": 3, "conversation.input.below": 2}
@@ -39,9 +45,11 @@ def test_frontend_slot_catalog_matches_backend_specs() -> None:
     assert _GATEWAY_ONLY_SLOTS <= set(rules), "gateway-only slots disappeared from the frontend catalog"
     assert not (_GATEWAY_ONLY_SLOTS & set(SLOT_SPECS)), "a backend slot was incorrectly marked gateway-only"
 
+    assert {key for key, rule in rules.items() if "pageContext" in rule} == _PAGE_ONLY_SLOTS
+    assert not (_PAGE_ONLY_SLOTS & set(SLOT_SPECS))
     missing = sorted(set(SLOT_SPECS) - set(rules))
     assert not missing, f"backend slots missing from frontend catalog: {missing}"
-    unexpected = sorted(set(rules) - set(SLOT_SPECS) - _GATEWAY_ONLY_SLOTS)
+    unexpected = sorted(set(rules) - set(SLOT_SPECS) - _GATEWAY_ONLY_SLOTS - _PAGE_ONLY_SLOTS)
     assert not unexpected, f"frontend slots missing from backend spec: {unexpected}"
 
     for slot_id, spec in SLOT_SPECS.items():

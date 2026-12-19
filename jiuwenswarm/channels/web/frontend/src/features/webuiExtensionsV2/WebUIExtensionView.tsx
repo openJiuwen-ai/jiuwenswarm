@@ -5,11 +5,11 @@ import { componentCatalog } from '../webui/catalog/componentCatalog';
 import { webUIInstanceKey, type WebUINormalizedNode, type WebUINormalizedTarget } from '../webui/contracts/normalized';
 import { WebUIInstanceView } from '../webui/react/WebUIInstanceView';
 import { useOptionalWebUIAppContext } from '../webui/react/WebUIProvider';
-import { validateAppearance, type WebUIAppearanceChange } from '../webui/appearance/appearance';
+import { appearanceAssets, validateAppearance, type WebUIAppearanceChange } from '../webui/appearance/appearance';
 import { componentRendererRegistry } from '../webui/renderer/adapters/componentRegistry';
 import type { WebUIStyleOverrides } from '../webui/renderer/types';
 import { WebUIPageInstanceError, type WebUIRuntime } from '../webui/runtime/types';
-import type { Locale } from './extensionSdkTypes';
+import type { ConversationListItemContext, Locale } from './extensionSdkTypes';
 import { combineSignals } from './combineSignals';
 import {
   pageCaller, pageInvocation, pageSource, retainViewAddress, type PageContext, type PageHostBindings,
@@ -27,6 +27,7 @@ interface WebUIExtensionViewProps {
   bindings?: Bindings;
   target?: WebUINormalizedTarget;
   sessionKey?: string;
+  listItem?: ConversationListItemContext;
   className?: string;
   style?: CSSProperties;
   styles?: WebUIStyleOverrides;
@@ -63,9 +64,25 @@ export function WebUIExtensionView(props: WebUIExtensionViewProps) {
   return <ExtensionMount key={contextKey} {...props} locale={locale} />;
 }
 
-function ExtensionMount({ registry, view, bindings, target: mountedTarget, sessionKey, className, style, styles, selected,
-  container, onActivate, onFrame, onFrameStatus, onReadySettled, mountOnly = false,
-  locale }: WebUIExtensionViewProps & {
+function ExtensionMount({
+  registry,
+  view,
+  bindings,
+  target: mountedTarget,
+  sessionKey,
+  listItem,
+  className,
+  style,
+  styles,
+  selected,
+  container,
+  onActivate,
+  onFrame,
+  onFrameStatus,
+  onReadySettled,
+  mountOnly = false,
+  locale,
+}: WebUIExtensionViewProps & {
   locale: Locale;
 }) {
   const app = useOptionalWebUIAppContext();
@@ -92,9 +109,9 @@ function ExtensionMount({ registry, view, bindings, target: mountedTarget, sessi
 
     const updateAppearance = componentCatalog.getSlot(target.slotId)?.declarationOnly && view.declaration
       ? (config?: WebUIAppearanceChange | null) => {
-        const change = config == null ? null : validateAppearance(config);
+        const change = config == null ? null : validateAppearance(config, 'page');
         if (config != null && !change) throw new Error('Invalid WebUI appearance');
-        const assets = [change?.identity?.logo, change?.identity?.favicon, change?.mascot?.src, change?.mascot?.hoverSrc];
+        const assets = change ? appearanceAssets(change) : [];
         const ownURLs = new Set(view.activation.extension.resources.map(view.activation.assetUrl));
         if (assets.some((url) => url && !ownURLs.has(url.split(/[?#]/, 1)[0]))) {
           throw new Error('WebUI appearance must use its own package assets');
@@ -133,7 +150,7 @@ function ExtensionMount({ registry, view, bindings, target: mountedTarget, sessi
     const caller = pageCaller(context, target);
     let unsubscribeWsEvents: (() => void) | undefined;
     void registry
-      .ready(view, pageInvocation(caller, signal))
+      .ready(view, pageInvocation(caller, signal), listItem)
       .then(() => {
         if (events && !signal.aborted && view.wsEventTypes.length) {
           unsubscribeWsEvents = subscribeWsEvents(events, caller, signal);
@@ -146,7 +163,7 @@ function ExtensionMount({ registry, view, bindings, target: mountedTarget, sessi
       controller.abort();
       unsubscribeWsEvents?.();
     };
-  }, [registry, view, mountId, locale, sessionKey, runtime, events]);
+  }, [registry, view, mountId, locale, sessionKey, runtime, events, listItem]);
 
   return !mountOnly && runtime ? (
     <OwnFrame runtime={runtime} view={view} target={target}

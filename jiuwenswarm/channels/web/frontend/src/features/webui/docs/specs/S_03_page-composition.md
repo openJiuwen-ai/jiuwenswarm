@@ -29,7 +29,27 @@ Box 的背景图默认居中且不重复。`style.backgroundSize` 优先于顶�
 `contain` 保留完整图片，`cover` 填满区域并裁切超出部分。插件提供图片地址，浏览器通过通用资源适配器加载受保护的 Gateway 资源。
 外部图片请求不携带宿主的请求绑定值。
 
+## 宿主区域与品牌
+
+页内插件在 `application.appearance` 声明视图，调用 `ops.appearance.apply` 按部件设置或撤回外观。资源使用本包的 `ops.assets.url`。同一部件整体替换，卸载后释放。Gateway 快照仍按 Gateway 原有协议接收。
+
+- `colors.surfaces` 可按 `sidebar`（导航栏与会话侧栏）和 `newConversation`（新会话）分别配置背景。允许字符串属性 `backgroundColor`、`backgroundImage`、`backgroundSize`、`backgroundPosition`、`backgroundRepeat`。图片支持单个本包 URL、原生渐变或 none。不能通过 CSS 变量或其他间接方式加载图片。
+- `welcome.heading` 指定本地化的完整标题。省略时使用品牌名称及当前模式的欢迎语。整行高亮由 `highlightScope` 决定。
+- `mascot.src` 是静态图。`hoverSrc` 与 `hoverMs` 成对提供，时长为 500 至 30000 毫秒的整数。有动画时可指定 `playOn`，默认 hover，enter 表示欢迎区域进入可见状态时播放一次。
+- `replyAvatar` 支持 default、generating、done、error、question、cancelled。`subagentAvatar` 支持 default、running、done、error、cancelled。`teamMemberAvatars` 为数组，每项支持 default、running、done、error、question、cancelled、restarting、dormant、shutdown。各状态对应图片地址，未配置时依次使用同一项的 default 和原生展示。
+- 团队头像优先匹配精确 `memberId`，其次匹配 `role: "leader"`。同一项最多指定其中一种，同一标识或角色不得重复。两者都省略的项组成普通队员头像池，按成员 ID 稳定分配。负责人、用户、人类成员、CLI 和专家不参与池分配。头像只影响展示。静态历史使用记录自身的身份，未指定会话时不从当前会话读取负责人 ID。
+
+## 会话列表标题
+
+页内插件通过 `conversation.list.item.prefix`、`conversation.list.item.suffix` 分别在标题前后提供图标。每处至多显示一个实例，随该行挂载和释放。短标题后紧跟后置图标，空间不足时标题单行截断，原生状态和操作区域靠右。无贡献时不占位。槽位只接收 Icon 和显式设置 `preview: false` 的 Image，不接受事件。
+
+槽位属于页内会话视图。每次挂载时，`ui.ready` 的 `input.session` 提供当前行的只读摘要，包含 `sessionId`、`projectId`、`type`、`mode`、可选的 `workMode`、`pinned`、`scheduled` 和 `processing`。当前运行态或会话列表数据任一标记正在处理时，`processing` 为真。摘要变化后释放旧实例并重新通知。列表行可以属于未打开的会话，因此不向服务端逐行通知就绪，也不允许通过列表视图注册会话 WebSocket 事件。
+
 ## English contract summary
+
+Page plugins contribute workspace backgrounds, a localized heading, mascot playback and status portraits through `application.appearance`. Removing a contribution restores the underlying appearance. A portrait changes only the image displayed for an existing state.
+
+The conversation list offers one non-interactive Icon or Image before and after the title. A page view receives the row summary in `input.session` on `ui.ready`. Changing the summary replaces the mount. List views do not receive session WebSocket events or send server ready requests.
 
 Entry fills the viewport. Plugins compose pages with generic Box, Image, Card and Form components. The host defines slot placement and baseline spacing. Plugins supply the layout and artwork.
 

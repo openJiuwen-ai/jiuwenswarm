@@ -568,6 +568,27 @@ zip -r ../webui-quickstart-1.0.0.zip manifest.json assets
 
 仅声明外观的插件使用槽位目录中的 `application.appearance`。本例聚焦页面交互，其他已交付接口可在[页内宿主类型](../../channels/web/frontend/src/features/webuiExtensionsV2/extensionSdkTypes.ts)中查询。
 
+### 工作台外观与会话列表图标
+
+在清单中将 `theme` 声明为 `application.appearance` 视图，将 `badge` 声明为 `conversation.list.item.suffix` 会话视图。前置图标使用 `conversation.list.item.prefix`。下例在团队会话标题后显示一个图标。
+
+```js
+registrar.view('theme', {});
+registrar.registerEventHandler('ui.ready', (_, ops) => ops.appearance.apply({
+  colors: { surfaces: { sidebar: { backgroundImage: 'linear-gradient(90deg, #eef2ff, #fff)' } } },
+  welcome: { heading: { zh: '欢迎回来', en: 'Welcome back' } },
+  teamMemberAvatars: [{ role: 'leader', default: ops.assets.url('assets/leader.svg') }],
+}), { viewId: 'theme' });
+
+registrar.view('badge', {});
+registrar.registerEventHandler('ui.ready', ({ input }, ops) => {
+  if (input.session?.mode !== 'team') return;
+  return ops.ui.render({ root: { component: 'Icon', props: { name: 'check' } } });
+}, { viewId: 'badge' });
+```
+
+使用 `ops.assets.url` 获取本包图片。示例中的 `assets/leader.svg` 需要随包发布。相同成员的精确配置优先于负责人角色。列表视图接收当前行摘要，不订阅会话 WebSocket 事件。摘要变化时重新收到 `ui.ready`，不绘制即可留空。字段与生命周期见[页面组合](../../channels/web/frontend/src/features/webui/docs/specs/S_03_page-composition.md#会话列表标题)。
+
 ### 订阅当前会话的 WebSocket 事件
 
 在上例的 `register` 中加入以下代码。清单中的 `conversation` 是会话视图。保留它的 `ui.ready` 注册。如果要等消息到达后再显示内容，可将该回调改为空函数。成功初始化后即可接收事件，清屏和替换画面都会保留订阅。

@@ -1,4 +1,4 @@
-import type { WsEvent } from '../../types';
+import type { Session, WsEvent } from '../../types';
 import type { WebUIComponentEvent, WebUIWireNode, WebUIPreferenceBinding } from '../webui/contracts/wire.js';
 import type { WebUISlotScope } from '../webui/catalog/types';
 import type { WebUIAppearanceChange } from '../webui/appearance/appearance';
@@ -79,6 +79,17 @@ export interface EntryFrame {
   readonly visibleWhen?: WebUIPreferenceBinding;
 }
 
+export interface ConversationListItemContext {
+  readonly sessionId: string;
+  readonly projectId: string;
+  readonly type: NonNullable<Session['type']>;
+  readonly mode: Session['mode'];
+  readonly workMode?: Session['work_mode'];
+  readonly pinned: boolean;
+  readonly scheduled: boolean;
+  readonly processing: boolean;
+}
+
 export interface WebUIActionInput {
   readonly actionId: string;
   readonly args: Readonly<Record<string, unknown>>;
@@ -155,7 +166,11 @@ export interface WebUIRegistrar {
     matchPattern: { readonly viewId: string },
   ): number;
   registerEventHandler(
-    type: 'ui.ready', handler: (event: WebUIEvent<'ui.ready', { readonly viewId: string }>, ops: WebUIOps) => MaybePromise<void>,
+    type: 'ui.ready',
+    handler: (
+      event: WebUIEvent<'ui.ready', { readonly viewId: string; readonly session?: ConversationListItemContext }>,
+      ops: WebUIOps,
+    ) => MaybePromise<void>,
     matchPattern: { readonly viewId: string },
   ): number;
   registerEventHandler<K extends WebUIComponentEvent>(

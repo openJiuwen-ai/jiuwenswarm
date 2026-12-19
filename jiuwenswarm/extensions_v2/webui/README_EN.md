@@ -566,6 +566,27 @@ If a control is missing after installation, check that its slot is mounted. The 
 
 Use `application.appearance` in the slot catalog for appearance declarations. This example focuses on page interaction. Other available operations are listed in the [page host types](../../channels/web/frontend/src/features/webuiExtensionsV2/extensionSdkTypes.ts).
 
+### Workspace appearance and conversation list icons
+
+Declare `theme` on `application.appearance` and `badge` on `conversation.list.item.suffix` with session scope. Use `conversation.list.item.prefix` for a leading icon. This example adds an icon after the title of each team conversation.
+
+```js
+registrar.view('theme', {});
+registrar.registerEventHandler('ui.ready', (_, ops) => ops.appearance.apply({
+  colors: { surfaces: { sidebar: { backgroundImage: 'linear-gradient(90deg, #eef2ff, #fff)' } } },
+  welcome: { heading: { zh: '欢迎回来', en: 'Welcome back' } },
+  teamMemberAvatars: [{ role: 'leader', default: ops.assets.url('assets/leader.svg') }],
+}), { viewId: 'theme' });
+
+registrar.view('badge', {});
+registrar.registerEventHandler('ui.ready', ({ input }, ops) => {
+  if (input.session?.mode !== 'team') return;
+  return ops.ui.render({ root: { component: 'Icon', props: { name: 'check' } } });
+}, { viewId: 'badge' });
+```
+
+Bundle `assets/leader.svg` with the plugin and resolve it through `ops.assets.url`. An exact member ID overrides the leader role. List views receive a row summary instead of session WebSocket events. Each changed summary triggers a new `ui.ready`. Return without rendering to leave the position empty. See the [page composition contract](../../channels/web/frontend/src/features/webui/docs/specs/S_03_page-composition.md#会话列表标题).
+
 ### Subscribe to WebSocket events for the current session
 
 Add this code inside the example's `register` function. The manifest declares `conversation` as a session view. Keep its `ui.ready` registration. To leave the view empty until an event arrives, use an empty ready handler. The subscription starts when initialization succeeds and survives both clearing and replacing the content.

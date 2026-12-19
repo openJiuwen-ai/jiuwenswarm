@@ -15,6 +15,8 @@
   { "id": "application.appearance", "display": "list", "scopes": ["application"], "declarationOnly": true },
   { "id": "conversation.session.content.after", "display": "list", "scopes": ["session"], "agentServer": {} },
   { "id": "conversation.turn.footer.actions", "display": "list", "scopes": ["session"], "agentServer": {} },
+  { "id": "conversation.list.item.prefix", "display": "single", "scopes": ["session"], "rootComponents": ["Icon", "Image"], "strictRoot": true, "pageContext": "conversationListItem" },
+  { "id": "conversation.list.item.suffix", "display": "single", "scopes": ["session"], "rootComponents": ["Icon", "Image"], "strictRoot": true, "pageContext": "conversationListItem" },
   { "id": "conversation.header.title.after", "display": "list", "scopes": ["session"], "maxVisible": 2, "agentServer": { "limitToVisible": true } },
   { "id": "conversation.header.actions", "display": "list", "scopes": ["session"], "maxVisible": 3, "agentServer": { "limitToVisible": true } },
   { "id": "message.assistant.meta", "display": "list", "scopes": ["session"], "agentServer": {} }

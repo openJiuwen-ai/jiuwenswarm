@@ -8,7 +8,7 @@ import {
   countResultWords,
   isSymphonyCommandTool,
 } from '../../utils/symphonyCommandDisplay';
-import { TeamMemberAvatar } from '../TeamMemberAvatar';
+import { TeamLeaderAvatar } from '../TeamMemberAvatar';
 import { AgentAvatar } from '../AgentAvatar';
 import { SkillTreePath } from './SkillTreePath';
 import { BeamSearchTree } from './BeamSearchTree';
@@ -514,13 +514,13 @@ export function ToolGroupDisplay({
             <AgentAvatar agentId={agentTemplateName} alt="" />
           ) : teamLeaderIdentity ? (
             <div className="flex items-center gap-3">
-              <AgentAvatar identityOverride={teamLeaderIdentity} alt="" />
+              <TeamLeaderAvatar originalFace={<AgentAvatar identityOverride={teamLeaderIdentity} alt="" />} />
               <span className="chat-avatar-name">
                 {resolveTeamLeaderDisplayName(teamLeaderIdentity, i18n.language)}
               </span>
             </div>
           ) : (
-            <TeamMemberAvatar member="team_leader" />
+            <TeamLeaderAvatar />
           )}
         </div>
       ) : null}
