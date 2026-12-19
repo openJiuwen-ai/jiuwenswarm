@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sys
 import time
 import uuid
 import threading
@@ -77,6 +78,13 @@ def resource_path(kind: str, resource_id: str) -> Path:
 # enough to ride out any tmp+rename replacement window, bounded so a genuinely
 # unreadable file still fails fast enough for request admission.
 _SHARING_RETRY_ATTEMPTS = 100
+# Test seams: retry policy reads these module attributes instead of the
+# process-global ``sys.platform`` / ``os.replace`` / ``time.sleep``.  Patching
+# the globals in tests would leak into unrelated threads and asyncio callbacks
+# running in the same pytest process.
+_PLATFORM = sys.platform
+_OS_REPLACE = os.replace
+_SLEEP = time.sleep
 
 
 def _read_text_ride_out_sharing(path: Path) -> str:
@@ -85,16 +93,20 @@ def _read_text_ride_out_sharing(path: Path) -> str:
     Atomic writers publish via tmp+rename; an unlocked reader that lands in
     the replacement window receives Errno 13 even though the file is healthy
     (issue #4923). Ride the window out instead of failing the whole request.
+    POSIX renames are atomic and never expose that window, so the retry is
+    gated to Windows; a PermissionError elsewhere is a real denial.
     """
     attempt = 0
     while True:
         try:
             return path.read_text(encoding="utf-8")
         except PermissionError:
+            if _PLATFORM != "win32":
+                raise
             attempt += 1
             if attempt >= _SHARING_RETRY_ATTEMPTS:
                 raise
-            time.sleep(min(0.001 * attempt, 0.01))
+            _SLEEP(min(0.001 * attempt, 0.01))
 
 
 def read_json(path: Path) -> dict:
@@ -106,6 +118,32 @@ def read_json(path: Path) -> dict:
     return value
 
 
+def _replace_ride_out_sharing(temporary: Path, path: Path) -> None:
+    """Publish via tmp+rename, retrying transient Windows sharing violations.
+
+    On Windows ``os.replace`` fails with PermissionError while any unlocked
+    handle (e.g. a concurrent ``read_json`` in another thread/process that has
+    not yet entered its own sharing retry) still holds the target open
+    (CPython opens files without FILE_SHARE_DELETE).  Ride the window out
+    instead of failing the whole lifecycle operation — same short-backoff
+    budget as the read side.  POSIX renames are atomic and PermissionError
+    there can only mean a real ACL/ownership denial that no retry heals, so
+    the retry is gated to Windows; other OSErrors always propagate.
+    """
+    attempt = 0
+    while True:
+        try:
+            _OS_REPLACE(temporary, path)
+            return
+        except PermissionError:
+            if _PLATFORM != "win32":
+                raise
+            attempt += 1
+            if attempt >= _SHARING_RETRY_ATTEMPTS:
+                raise
+            _SLEEP(min(0.001 * attempt, 0.01))
+
+
 def atomic_json(path: Path, value: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
@@ -114,7 +152,7 @@ def atomic_json(path: Path, value: dict) -> None:
             json.dump(value, stream, ensure_ascii=False)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        _replace_ride_out_sharing(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
 
