@@ -243,6 +243,27 @@ def test_upsert_preserves_enabled_when_not_passed(tmp_path: Path) -> None:
         assert rec["enabled"] is True
 
 
+def test_upsert_normalizes_legacy_string_enabled(tmp_path: Path) -> None:
+    """External state_upsert callers may still pass legacy string values."""
+    with patch.object(ss, "get_workspace_dir", return_value=tmp_path):
+        rec = ss.upsert_mcp_record("legacy-false", _mk_entry("legacy-false"), enabled="false")
+        assert rec["enabled"] is False
+        assert ss.get_mcp_record("legacy-false")["enabled"] is False
+
+
+def test_record_to_mcp_entry_normalizes_legacy_string_enabled() -> None:
+    """Historical state.json string values must not be pre-flipped by bool()."""
+    record = {
+        "transport": "sse",
+        "url": "https://x/sse",
+        "enabled": "false",
+        "server_id_scope": "mcp:legacy-false",
+    }
+    entry = ss.record_to_mcp_entry("legacy-false", record)
+    assert entry is not None
+    assert entry["enabled"] is False
+
+
 def test_set_mcp_enabled_flips_without_touching_state(tmp_path: Path) -> None:
     """TUI enable/disable flips only enabled; connection state stays. Off keeps
     the connection alive — it just hides the MCP from the TUI default set."""
