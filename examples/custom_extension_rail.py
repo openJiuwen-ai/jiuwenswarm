@@ -13,7 +13,6 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
 
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
 from openjiuwen.harness.rails.base import DeepAgentRail
@@ -24,22 +23,26 @@ logger = logging.getLogger(__name__)
 class CustomExtensionConfigRail(DeepAgentRail):
     """示例：自定义 Rail，演示钩子生命周期（只读日志，不拦截）。
 
-    ``priority`` 与内置 rail 的约定一致：数值越小越先执行 ``before_*``。
+    ``priority`` 与内置 rail 的约定一致：数值越大越先执行 ``before_*``
+    （higher=first）。
     """
 
     priority = 60
 
     async def before_invoke(self, ctx: AgentCallbackContext) -> None:
-        """invoke 开始时打印本次请求的会话标识（演示用）。"""
-        payload = getattr(ctx, "payload", None) or {}
-        request = payload.get("request") if isinstance(payload, dict) else None
+        """invoke 开始时打印回调上下文形态（演示用）。"""
         logger.info(
-            "[CustomExtensionConfigRail] before_invoke: request keys=%s",
-            sorted(request.keys()) if isinstance(request, dict) else type(request).__name__,
+            "[CustomExtensionConfigRail] before_invoke: ctx=%s",
+            type(ctx).__name__,
         )
 
-    async def after_invoke(self, ctx: AgentCallbackContext, result: Any) -> None:
-        """invoke 结束时打印结果类型（演示用）。"""
+    async def after_invoke(self, ctx: AgentCallbackContext) -> None:
+        """invoke 结束时打印结果类型（演示用）。
+
+        框架回调链只传 ``ctx`` 一个参数；本次回合结果在 ``ctx.inputs.result``。
+        """
+        inputs = getattr(ctx, "inputs", None)
+        result = getattr(inputs, "result", None) if inputs is not None else None
         logger.info("[CustomExtensionConfigRail] after_invoke: result=%s", type(result).__name__)
 
 
