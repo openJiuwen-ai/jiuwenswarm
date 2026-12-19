@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import base64
+from urllib.parse import parse_qs, urlparse
 import logging
 from collections.abc import Mapping
 from dataclasses import replace
@@ -13,6 +14,10 @@ from typing import Any
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.common.webui_resources import encode_resource_route
+from jiuwenswarm.extensions_v2.webui.artifact_preview import (
+    ArtifactPreviewError,
+    DEFAULT_PREVIEW_TIMEOUT_SECONDS,
+)
 from jiuwenswarm.extensions_v2.webui.constants import (
     CODE_CHANNEL_UNSUPPORTED,
     CODE_CONNECTION_REQUIRED,
@@ -22,6 +27,7 @@ from jiuwenswarm.extensions_v2.webui.constants import (
     CODE_WEBUI_DISABLED,
     DEFAULT_CHANNEL_ID,
     UPSTREAM_EVENTS,
+    WebUIEvent,
     SlotScope,
     slot_spec,
 )
@@ -91,6 +97,18 @@ class WebUIDispatchAdapter(GatewayAdapter):
 
         params = request.params if isinstance(request.params, dict) else {}
         event_name = params.get("event")
+        if event_name == WebUIEvent.ARTIFACT_PREVIEWERS_LIST.value:
+            return AgentResponse(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=True,
+                payload=runtime.catalog().current().artifact_previewers_payload(),
+                metadata=request.metadata,
+            )
+        if event_name == WebUIEvent.ARTIFACT_PREVIEW_CLOSE.value:
+            return self._handle_artifact_preview_close(request, runtime, params)
+        if event_name == WebUIEvent.ARTIFACT_PREVIEW_OPEN.value:
+            return await self._handle_artifact_preview_open(request, runtime, params, trusted_connection)
         if not isinstance(event_name, str) or event_name not in UPSTREAM_EVENTS:
             return build_error_response(request, f"unsupported webui event: {event_name}", code=CODE_SCHEMA_ERROR)
 
@@ -233,5 +251,134 @@ class WebUIDispatchAdapter(GatewayAdapter):
             channel_id=request.channel_id,
             ok=True,
             payload=result,
+            metadata=request.metadata,
+        )
+
+
+    @staticmethod
+    def _extract_download_token(artifact: dict[str, Any]) -> str | None:
+        token = artifact.get("download_token")
+        if isinstance(token, str) and token.strip():
+            return token.strip()
+        download_url = artifact.get("download_url")
+        if isinstance(download_url, str) and download_url.strip():
+            query = parse_qs(urlparse(download_url.strip()).query)
+            values = query.get("token")
+            if values and values[0].strip():
+                return values[0].strip()
+        return None
+
+    def _handle_artifact_preview_close(
+        self,
+        request: AgentRequest,
+        runtime: Any,
+        params: dict[str, Any],
+    ) -> AgentResponse:
+        payload = params.get("payload") if isinstance(params.get("payload"), dict) else {}
+        ref_id = str(payload.get("ref_id") or "").strip()
+        session_id = str(params.get("session_id") or request.session_id or "").strip()
+        if request.session_id and session_id and session_id != request.session_id:
+            return build_error_response(request, "session_id mismatch", code=CODE_SESSION_MISMATCH)
+        revoked = (
+            runtime.artifact_previews.revoke_reference(
+                ref_id,
+                user_id=request.user_id or "",
+                session_id=session_id or None,
+            )
+            if ref_id
+            else False
+        )
+        return AgentResponse(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            ok=True,
+            payload={
+                "event": WebUIEvent.ARTIFACT_PREVIEW_CLOSE.value,
+                "accepted": True,
+                "status": "revoked" if revoked else "noop",
+                "revoked": revoked,
+            },
+            metadata=request.metadata,
+        )
+
+    async def _handle_artifact_preview_open(
+        self,
+        request: AgentRequest,
+        runtime: Any,
+        params: dict[str, Any],
+        trusted_connection: str,
+    ) -> AgentResponse:
+        raw_target = params.get("target")
+        payload = params.get("payload")
+        if not isinstance(raw_target, dict) or not isinstance(payload, dict):
+            return build_error_response(request, "target and payload must be objects", code=CODE_SCHEMA_ERROR)
+        raw_session_id = params.get("session_id", request.session_id or "")
+        if not isinstance(raw_session_id, str):
+            return build_error_response(request, "session_id must be a string", code=CODE_SCHEMA_ERROR)
+        session_id = raw_session_id.strip() or str(request.session_id or "").strip()
+        if request.session_id and session_id != request.session_id:
+            return build_error_response(request, "session_id mismatch", code=CODE_SESSION_MISMATCH)
+        slot_id = str(raw_target.get("slot_id") or "").strip()
+        package_id = str(raw_target.get("package_id") or "").strip()
+        instance_key = str(raw_target.get("instance_key") or "").strip()
+        handler_id = str(payload.get("handler_id") or "").strip()
+        artifact = payload.get("artifact")
+        if not session_id or not slot_id or not package_id or not handler_id or not isinstance(artifact, dict):
+            return build_error_response(request, "missing artifact preview target or payload fields", code=CODE_SCHEMA_ERROR)
+        spec = slot_spec(slot_id)
+        if spec is None or spec.scope is not SlotScope.SESSION:
+            return build_error_response(request, f"slot not allowed: {slot_id}", code=CODE_SCHEMA_ERROR)
+        target = RenderTarget(
+            session_id=session_id,
+            slot_id=slot_id,
+            package_id=package_id,
+            instance_key=instance_key or handler_id,
+        )
+        target, report = apply_slot_scope(target)
+        if not report.ok:
+            return build_error_response(request, report.message, code=report.code or CODE_SCHEMA_ERROR)
+        raw_timeout = payload.get("timeout_seconds", DEFAULT_PREVIEW_TIMEOUT_SECONDS)
+        timeout_seconds = float(raw_timeout) if isinstance(raw_timeout, (int, float)) and not isinstance(raw_timeout, bool) else DEFAULT_PREVIEW_TIMEOUT_SECONDS
+        try:
+            output, file_ref = await runtime.open_artifact_preview(
+                target=target,
+                handler_id=handler_id,
+                user_id=request.user_id or "",
+                channel_id=request.channel_id or DEFAULT_CHANNEL_ID,
+                connection_id=trusted_connection,
+                display_name=str(artifact.get("name") or ""),
+                mime_type=str(artifact.get("mime_type") or ""),
+                download_token=self._extract_download_token(artifact),
+                relative_path=str(artifact.get("path") or "") or None,
+                timeout_seconds=timeout_seconds,
+            )
+        except ArtifactPreviewError as exc:
+            return AgentResponse(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=True,
+                payload={
+                    "event": WebUIEvent.ARTIFACT_PREVIEW_OPEN.value,
+                    "accepted": False,
+                    "status": exc.status,
+                    "code": exc.code,
+                    "message": exc.message,
+                },
+                metadata=request.metadata,
+            )
+        receipt_payload: dict[str, Any] = {
+            "event": WebUIEvent.ARTIFACT_PREVIEW_OPEN.value,
+            "accepted": output.accepted,
+            "status": output.status,
+        }
+        if output.code:
+            receipt_payload["code"] = output.code
+        if output.accepted:
+            receipt_payload["file_ref"] = file_ref.to_public_payload()
+        return AgentResponse(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            ok=True,
+            payload=receipt_payload,
             metadata=request.metadata,
         )
