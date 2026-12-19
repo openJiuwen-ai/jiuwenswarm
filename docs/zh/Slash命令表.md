@@ -23,28 +23,53 @@
 | `/keybindings` | 查看/编辑/重置 TUI 快捷键（别名 `/keybind`） |
 | `/theme` | 切换主题 |
 | `/config` | 修改配置（当前为本地实现，后续计划统一到 Gateway） |
-| `/context` | 查看上下文窗口占用与 Token 用量明细（见下文） |
+| `/context` | 查看上下文窗口占用与 Token 用量明细（见下文；不在 `/help` 显示） |
 | `/workspace` | 管理可信目录（见下文） |
-| `/teamskills` | TeamSkills 管理（`init/validate/pack/info/search/list/install/uninstall/config/publish/delete`） |
+| `/teamskills` | TeamSkills 管理（`init/validate/pack/info/search/list/install/uninstall/config/publish/delete`；不在 `/help` 显示） |
 | `/export` | 导出当前会话到文件或剪贴板（见下文） |
 | `/status` | 查看 jiuwenswarm 运行状态概览、用量统计、配置编辑（见下文） |
 | `/statusline` | 配置 TUI 底部状态栏的自定义命令（见下文） |
 | `/permissions` | 管理工具权限（`allow`/`ask`/`deny`） |
-| `/evolve` | Skill 自演进入口：触发 Skill 演进（见下文） |
+| `/evolve` | Skill 自演进入口：触发 Skill 演进（见下文；`/evolve*` 四个命令均不在 `/help` 显示） |
 | `/evolve_list` | 查看某个 Skill 的演进经验库（见下文） |
 | `/evolve_simplify` | 整理、合并某个 Skill 的演进经验（见下文） |
 | `/evolve_rebuild` | 基于归档与演进记录重建 `SKILL.md`（见下文） |
-| `/hooks` | 浏览已配置的 hooks（只读，见下文） |
+| `/hooks` | 浏览已配置的 hooks（只读，见下文；不在 `/help` 显示） |
 | `/simplify` | 代码精简审查：检查复用性、质量、效率并自动修复（仅 `code.*`，见下文） |
 | `/autofix-pr` | 修复当前分支的开放 PR，直到检查通过并处理完评审意见；自动识别平台（GitHub 走 `gh`，GitCode 走 REST）；`--watch` 持续复查直到绿/合并/关闭（仅 `code.*`，详见[自动修复 PR](自动修复PR.md)） |
 | `/sandbox` | 设置沙箱模式（见下文） |
-| `/agents` | 管理 Agent 配置（list, get, create, update, enable, disable, delete，见下文） |
+| `/agents` | 管理 Agent 配置（list, get, create, update, enable, disable, delete，见下文；不在 `/help` 显示） |
 | `/auto-harness` | Auto-Harness 任务管理（`run`/`schedule`/`issue`，见下文） |
 | `/btw` | 旁路快速提问，不中断主对话（见下文） |
 | `/swarmflow` | SwarmFlow 开关、状态查询与 token 预算（`on` / `off` / `--budget`，见 [TUI SwarmFlow 指南](TUI使用SwarmFlow指南.md)） |
 | `/swarmflows` | 全屏 SwarmFlow 运行树查看器（别名 `/swarmworkflows`，同上） |
+| `/mode` | 切换运行模式（TUI 本地解析；取值与受控通道白名单的差异见下文） |
+| `/switch` | 切换到第三方 agent TUI（仅 `/switch list`，交互选择目标；仅一体化托管模式下注册，未激活时不可见；与受控通道同名命令语义不同） |
+| `/new` | 新建并切换会话 |
+| `/rename` | 重命名当前会话标题 |
+| `/recap` | 立即生成一行会话回顾 |
+| `/plan` | 切换到 plan 模式，或发送规划请求 |
+| `/persist` | 创建 Persist 会话并发送首条任务 |
+| `/resume` | 恢复历史会话（别名 `/continue`，见下文） |
+| `/model` | 查看 / 新增 / 编辑 / 删除 / 切换模型（见下文） |
+| `/mcp` | MCP 服务管理（见下文） |
+| `/diff` | 交互式改动回顾（见下文） |
+| `/compact` | 压缩当前上下文（见下文） |
+| `/init` | 项目初始化（见下文） |
+| `/memory` | 记忆管理（别名 `/mem`，见下文） |
+| `/cron` | 定时任务管理（别名 `/crontab`，见下文） |
+| `/skills` | 技能管理（见下文；IM 受控通道只识别 `/skills list`） |
+| `/branch` | 从当前对话点创建分支会话（别名 `/fork`，见下文） |
+| `/rewind` | 回退对话到指定轮次之前（别名 `/checkpoint`，见下文） |
+| `/review` | 代码审查 PR（见下文） |
+| `/security-review` | 安全审查当前分支待定变更（见下文） |
+| `/session` | 查看远程会话 URL 与二维码（别名 `/remote`、`/sessions`；不在 `/help` 显示） |
+| `/usage` | 查看本次会话 token 用量（不在 `/help` 显示） |
+| `/debug` | 为本轮请求开启调试 dump |
+| `/plugin` | 管理插件（list/install/uninstall/enable/disable/marketplace；别名 `/plugins`、`/marketplace`；不在 `/help` 显示） |
+| `/reload-plugins` | 激活待生效的插件变更（不在 `/help` 显示） |
 
-> 说明：本页的 `/mode` 与 `/switch` 以 Gateway 受控通道行为为主。TUI 本地命令另支持 `/mode plan`、`/mode team.normal`，详见 [TUI 使用指南](TUI使用指南.md)。
+> 说明：`/mode` 与 `/switch` 同时存在 TUI 本地解析与 Gateway 受控通道两条路径，取值白名单不同，见下文「`/mode` 与 `/switch`」。
 
 ### Web 本地解析（输入框命令）
 
@@ -100,25 +125,21 @@ AgentServer 扩展包安装成功后，已打开会话中的 WebUI 槽位会自�
 
 由 Gateway 识别并转发到 AgentServer 等后端能力。
 
+Gateway 受控通道只解析下表命令（对应 `GatewaySlashCommand` 枚举），其余 `/xxx` 一律作为普通消息转发给 Agent。
+
 | 命令 | 说明 |
 |---|---|
-| `/plan` | 切换规划子模式 |
-| `/resume` | 历史会话恢复（见下文） |
 | `/new_session` | 新建会话（仅 IM 生效） |
-| `/mode` | 模式切换（支持一级入口与直达写法） |
-| `/switch` | 在当前模式族内切换二级模式 |
-| `/skills` | 技能管理（列表、安装、卸载、市场源、ClawHub、SkillNet） |
-| `/model` | 模型查看、新增、编辑、删除、切换（见下文） |
-| `/mcp` | MCP 服务管理（见下文） |
-| `/diff` | 交互式改动回顾：按轮次 diff + 未提交工作树改动（见下文） |
-| `/compact` | 压缩当前上下文（见下文） |
-| `/init` | 项目初始化（见下文） |
+| `/mode` | 模式切换（取值白名单见下文） |
+| `/switch` | 在当前模式族内切换二级模式（仅 `plan` / `fast` / `normal` / `team`） |
+| `/skills list` | 列出技能（其余 `/skills` 子命令由 TUI 本地解析，见上文） |
 | `/branch` | 从当前对话点创建分支会话（见下文） |
 | `/rewind` | 回退对话到指定轮次之前（见下文） |
-| `/memory` | 记忆管理（见下文） |
-| `/cron` | 定时任务管理（见下文） |
 | `/review` | 代码审查 PR（见下文） |
 | `/security-review` | 安全审查当前分支待定变更（见下文） |
+| `/join` | 认领 team 会话席位（仅 IM，认领后除 `/exit` 与只读 `/skills list` 外均被拒绝） |
+| `/exit` | 退出已认领的 team 席位（仅 IM） |
+| `/persist` | 创建 Persist 会话并提交首条任务正文（IM 受控通道；TUI 与 Web 的同名命令见上文） |
 
 ---
 
@@ -177,21 +198,23 @@ SwarmFlow 专用命令；完整流程见 **[TUI 使用 SwarmFlow 指南](TUI使�
 
 ### `/mode` 与 `/switch`（受控通道）
 
-- 一级入口映射：
-  - `/mode agent` -> `agent.plan`
-  - `/mode code` -> `code.normal`
-  - `/mode team` -> `team`
-- 直达写法：
-  - `/mode agent.plan` -> `agent.plan`
-  - `/mode agent.fast` -> `agent.fast`
-  - `/mode code.normal` -> `code.normal`
-  - `/mode code.team` -> `code.team`
-- 二级切换：
-  - agent 族：`/switch plan` <-> `agent.plan`，`/switch fast` <-> `agent.fast`
-  - code 族：`/switch normal` <-> `code.normal`，`/switch team` <-> `code.team`
-- 非法组合（如在 `code.*` 下执行 `/switch fast`）返回：`非法指令`。
-- 受控通道不接受 `/mode plan`、`/mode team.normal`。
+受控通道按 `ModeSubcommand` 白名单逐字匹配，命中后经 `DEPRECATION_MAP` 归一到当前 canonical；不在白名单的写法（如 `/mode plan`、`/mode team.normal`、`/mode agent.fast.plan`）直接返回 `非法指令`。
+
+- 一级入口及其归一结果：
+  - `/mode agent` -> `agent.work.normal`（agent 下原 plan / fast 已合并，均为同一 profile）
+  - `/mode code` -> `agent.code.normal`
+  - `/mode team` -> `team.work.normal`
+- 历史别名（仍可发送，静默归一）：
+  - `agent.plan` -> `agent.work.plan`，`agent.fast` -> `agent.work.normal`
+  - `code.normal` -> `agent.code.normal`，`code.plan` -> `agent.code.plan`，`code.team` -> `team.code.normal`
+  - `team.plan.normal` -> `team.work.plan`，`team.plan.code` -> `team.code.plan`
+- 可直接发送的完整取值：`agent`、`code`、`team`、`agent.plan`、`agent.fast`、`code.plan`、`code.normal`、`code.team`、`team.plan`、`team.plan.normal`、`team.plan.code`、`agent.work.normal`、`agent.work.plan`、`agent.code.normal`、`agent.code.plan`、`minimal`、`team.work.normal`、`team.work.plan`、`team.code.normal`、`team.code.plan`、`ptc`、`ptc.work`、`ptc.code`、`ptc.work.normal`、`ptc.work.plan`、`ptc.code.normal`、`ptc.code.plan`。
+- 二级切换（`/switch`，只接受 `plan` / `fast` / `normal` / `team`）：
+  - agent 族（`agent.work.normal`、`agent.work.plan`）：`/switch plan` 与 `/switch fast` 都回到 `agent.work.normal`（plan / fast 已合并，不产生切换）。
+  - code 族（`agent.code.normal`、`agent.code.plan`、`team.code.normal`）：`/switch plan` -> `agent.code.plan`，`/switch normal` -> `agent.code.normal`，`/switch team` -> `team.code.normal`；`/switch fast` 不在 code 族生效。
+  - 当前模式不属于上述两族（含 team 模式），或子命令在该族无对应目标时，返回：`非法指令`。
 - 备注：独立 `/team` 命令已移除，请统一使用 `/mode team`。
+- TUI 本地 `/mode` 的取值更宽：另接受 `plan`、`agent.plan`、`code.plan`、`team.plan`、`team.plan.normal`、`team.plan.code`、`agent.fast`、`code.normal`、`code.team` 与两段简写 `agent.work`、`agent.code`、`team.work`、`team.code`；其中 `agent`、`team`、`plan`、`team.normal` 会保留当前模式的环境段与 plan 相位（例如在 `agent.code.*` 下执行 `/mode plan` 得到 `agent.code.plan`）。`minimal`、`ptc.*` 只有受控通道接受。
 
 ### `/resume`
 
@@ -355,14 +378,14 @@ SwarmFlow 专用命令；完整流程见 **[TUI 使用 SwarmFlow 指南](TUI使�
 - 用法：
   - `/mcp list`：列出全部 MCP 服务（名称、transport、启用状态）；
   - `/mcp show [name]`：查看 MCP 配置；不带参数时展示当前启用项，带 `name` 时展示单个服务详情；
-  - `/mcp add --name <name> --transport <stdio|sse> ...`：新增 MCP 服务；
+  - `/mcp add --name <name> --transport <stdio|sse|http> ...`：新增 MCP 服务；
   - `/mcp update --name <name> ...`：更新指定 MCP 服务配置（支持更新 transport / 参数 / 启用状态）；
   - `/mcp enable <name>`：启用指定 MCP 服务；
   - `/mcp disable <name>`：禁用指定 MCP 服务；
   - `/mcp remove <name>`：删除指定 MCP 服务。
-- 传输参数：
+- 传输参数（`--transport` 取值 `stdio`、`sse`、`http`，另兼容 `streamable-http` / `streamable_http` 别名）：
   - `stdio`：需提供 `--command`，可选 `--args`、`--cwd`、`--env`；
-  - `sse`：需提供 `--url`，可选 `--headers`、`--timeout_s`。
+  - `sse`、`http`：需提供 `--url`，可选 `--headers`、`--timeout_s`。
 - 示例：
   - `/mcp list`
   - `/mcp show`
@@ -402,18 +425,19 @@ SwarmFlow 专用命令；完整流程见 **[TUI 使用 SwarmFlow 指南](TUI使�
 
 这组命令由 TUI 本地注册并解析，随后通过普通聊天通道把 slash 文本转发给后端。实际演进逻辑在 Agent / Team 侧完成：
 
-- Agent 模式：使用单 Agent 演进运行时，自动建议面向普通 Skill。
-- Team 模式：使用团队演进运行时，自动建议面向 Team/Swarm Skill。
-- Code 模式与 `agent.fast` 不支持这组命令。
+- 适用模式：只放行 `agent.work.plan` 与 team 全系列（`team.work.normal`、`team.work.plan`、`team.code.normal`、`team.code.plan`）。
+- `agent.work.normal`、`agent.code.*` 等其余模式下由 TUI 直接拒绝，提示 `<当前模式> 模式下演进功能不可用。`
+- 演进运行时按模式选择：`agent.work.plan` 走单 Agent 演进运行时，team 系列走团队演进运行时。
+- 本组四个命令的注册项均为 `hidden: true`，不在 `/help` 列表中显示，但可正常执行。
 
 #### 子命令
 
 | 命令 | 说明 |
 |---|---|
-| `/evolve <skill_name> [user_intent]` | 为指定 Skill 发起演进审查；尾随文本是可选的审查意图。显式命令按目标实际类型处理，支持 Team 模式手动演进普通 Skill，也支持普通模式手动演进 Team/Swarm Skill。 |
-| `/evolve_list <skill_name>` | 按分数查看某个 Skill 的演进经验，展示记录数、平均分、使用/反馈统计、section 与内容预览。 |
+| `/evolve <skill_name> [<user_query>...]` | 为指定 Skill 发起演进审查；尾随文本是可选的审查意图。显式命令按目标实际类型处理，支持 Team 模式手动演进普通 Skill，也支持普通模式手动演进 Team/Swarm Skill。 |
+| `/evolve_list <skill_name> [--sort score]` | 按分数查看某个 Skill 的演进经验，展示记录数、平均分、使用/反馈统计、section 与内容预览。 |
 | `/evolve_simplify <skill_name> [user_intent]` | 生成经验库整理方案，用于合并重复经验、拆分过长经验或清理低价值经验；尾随文本会作为整理意图传入后端。 |
-| `/evolve_rebuild <skill_name> [user_intent]` | 生成重建 `SKILL.md` 的 follow-up prompt，并继续作为一次普通 Agent / Team 任务执行。 |
+| `/evolve_rebuild <skill_name> [<user_query>...]` | 生成重建 `SKILL.md` 的 follow-up prompt，并继续作为一次普通 Agent / Team 任务执行。 |
 
 #### 审批流程
 
@@ -562,7 +586,7 @@ SwarmFlow 专用命令；完整流程见 **[TUI 使用 SwarmFlow 指南](TUI使�
 | `description` | 是 | 任务描述，即 Agent 执行时收到的输入指令 |
 | `targets` | 否 | 推送渠道，默认 `tui`；可选：`tui`、`web`、`feishu`、`whatsapp`、`wecom`、`xiaoyi`、`wechat`、`dingtalk` 或 `feishu_enterprise:<app_id>`。`targets=tui` 时结果会广播到所有已连接的 TUI 窗口，详见 [定时任务 — 推送到 TUI](定时任务.md#推送到-tui-频道) |
 | `timezone` | 否 | IANA 时区，默认 `Asia/Shanghai` |
-| `mode` | 否 | 执行模式，默认 `agent.fast`。可选：`agent`、`agent.fast`、`agent.plan`、`plan`、`team`、`team.plan`、`code.team`。`team` 系列走多 Agent 流式执行，详见 [定时任务 — Team 模式](定时任务.md#team-模式与-swarmflow多智能体定时任务) |
+| `mode` | 否 | 执行模式，默认 `agent`。合法取值以 `CRON_JOB_MODES` 为准：`agent`、`plan`、`team`、`agent.plan`、`agent.fast`、`team.plan`、`team.plan.normal`、`team.plan.code`、`code`、`code.normal`、`code.plan`、`code.team`、`team.code`、`proactive.tick`，以及 8 个三段式 canonical（`agent.work.*` / `agent.code.*` / `team.work.*` / `team.code.*`）；`plan`、`agent.fast` 写入时归一为 `agent`。`team` 系列走多 Agent 流式执行，详见 [定时任务 — Team 模式](定时任务.md#team-模式与-swarmflow多智能体定时任务) |
 | `timeout_seconds` | 否 | 单次执行超时（秒），范围 60～259200。未设置时普通模式与 Team 模式默认均为 3600（1 小时） |
 | `wake_offset_seconds` | 否 | 提前唤醒秒数，默认 0 |
 | `delete_after_run` | 否 | 执行一次后自动删除，默认 false |
@@ -1106,10 +1130,11 @@ hooks:
 | `session_id` | 当前会话 ID |
 | `session_name` | 会话标题（通过 `/rename` 设置） |
 | `cwd` | 当前工作目录 |
-| `mode` | 当前模式（`agent.plan` / `agent.fast` / `code.normal` / `code.team` / `team`） |
+| `mode` | 当前模式，取值为 8 个 canonical 之一：`agent.work.normal` / `agent.work.plan` / `agent.code.normal` / `agent.code.plan` / `team.work.normal` / `team.work.plan` / `team.code.normal` / `team.code.plan` |
 | `model` | 当前模型名称 |
 | `provider` | 模型提供商 |
 | `version` | jiuwenswarm 版本号 |
+| `preferred_language` | 当前首选语言（`zh` / `en`） |
 | `connection` | 连接状态（`idle` / `connecting` / `connected` / `reconnecting` / `auth_failed`） |
 | `theme` | 当前主题名 |
 | `accent_color` | 当前强调色名 |
