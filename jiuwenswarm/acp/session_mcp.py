@@ -304,6 +304,19 @@ class SessionMcpChannelMixin:
             for task in calls:
                 task.cancel()
             await asyncio.gather(*calls, return_exceptions=True)
-            await asyncio.gather(*(server.close() for server, _ in bindings))
+            # return_exceptions=True: one MCP server raising during close()
+            # must not abandon the remaining ones — their stdio subprocesses
+            # would stay alive until process exit.
+            results = await asyncio.gather(
+                *(server.close() for server, _ in bindings),
+                return_exceptions=True,
+            )
+            for result in results:
+                if isinstance(result, BaseException) and not isinstance(
+                    result, asyncio.CancelledError
+                ):
+                    logger.warning(
+                        "[session_mcp] MCP server close failed: %r", result
+                    )
         finally:
             await super().stop()
