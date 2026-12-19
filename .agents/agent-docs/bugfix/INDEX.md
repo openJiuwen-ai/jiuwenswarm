@@ -139,6 +139,7 @@ generated: true
 | [tests/unit_tests/personal_context](#module-tests-unit_tests-personal_context) |
 | [tests/unit_tests/server](#module-tests-unit_tests-server) |
 | [tests/unit_tests/server/extensions](#module-tests-unit_tests-server-extensions) |
+| [web-gateway](#module-web-gateway) |
 | [未分类](#module-unclassified) |
 
 <a id="module-agent-gateway-channel_manager-web"></a>
@@ -1542,6 +1543,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261031_1006_ttse-runtime-fixture](tests/unit_tests/agentserver/B_20261031_1006_ttse-runtime-fixture.md) | B | TTSE runtime UT 使用版本化夹具修复整批 setup error | xinyang_bali | 无独立 D：修复用户报告的 CI 测试数据缺失，保持现有 plugin_runtime v1 与生产默认打包路径，无独立 D。 |
+
+<a id="module-web-gateway"></a>
+
+## web-gateway
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261216_1613_rea-parallel-progress](jiuwenswarm/gateway/channel_manager/web/B_20261216_1613_rea-parallel-progress.md) | B | REA 并行安装时其他组件的进度提前结束下载步骤 | zhongxiaotian | 无独立 D：修正现有安装步骤的状态转换，沿用 rea.setup.progress 的字段和状态枚举。 |
 
 <a id="module-unclassified"></a>
 
