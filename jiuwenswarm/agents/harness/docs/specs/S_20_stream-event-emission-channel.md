@@ -8,7 +8,7 @@
 | 编号 / slug | S_20 / stream-event-emission-channel |
 | 关联模块（agent-core 仓） | `openjiuwen/core/session/stream/`（`base.py` 三 schema 与模式枚举 / `emitter.py` StreamEmitter + AsyncStreamQueue / `writer.py` StreamWriter 三型 / `manager.py` StreamWriterManager / `chunk_logging.py` 分块日志开关） |
 | 关联模块（jiuwenswarm 仓） | `agents/harness/common/rails/stream_event_rail.py`（发射面：六个 `_emit_*` + sid 解析 + cwd rebind + symphony 桥接）；`agents/harness/common/rails/symphony/tool_stream_events.py`（SymphonyToolStreamHandler）；装配层：`server/runtime/agent_adapter/interface_deep.py`（`_build_stream_event_rail` @9620 / `_RailBuildInfo` 注册 @10618）、`server/runtime/agent_adapter/interface_code.py`（@730）、`server/runtime/agent_adapter/interface_flash.py`（`_FLASH_RAIL_KEEP` @238 继承）、`server/runtime/skill_turbo/executor.py`（@471）、`agents/harness/team/team_runtime_inheritance.py`（@202）、`agents/harness/common/auto_harness/service.py`（@276）、`agents/swarm/providers/builtin_rails.py`（`swarm.stream_event` 命名空间）；消费侧：`jiuwenswarm/cli/events.py`（终态/交互判定）、`jiuwenswarm/perf/todo_tracker.py`（todo 快照旁路） |
-| 最近一次修订日期 | 2026-12-16 |
+| 最近一次修订日期 | 2026-12-19 |
 | 关联 feature | 暂无 |
 | 关联 bugfix | server/docs/bugfix/B_09_remote-cwd-rebind-and-enabled-gate.md（N5：remote 随路径存取） |
 
@@ -46,6 +46,8 @@
 - **N7（symphony force_finish 条件）**：`request_force_finish` 仅当结果 `direct_display` 为真、渲染内容非空、且 `continue_after_display` 为假时调 `ctx.request_force_finish`；`_RESULT_FIELDS` 五字段（graph_status / graph_build / direct_display / continue_after_display / followup_action）从 raw_output dict 富化进 tool_result payload。
 - **N8 Flash 专用流式出口**。FlashStreamEventRail 继承公共类，沿用优先级 80，ProgressiveToolRail 同值在先。子类覆写 _emit_todo_updated，跳过公共工具后与恢复时的重复投影。FlashTodoRail 在接纳有效快照后同步主任务统计，直接传入只读 OutputSchema 序列。publish_tasks 按序写出，返回已确认前缀长度和首个未确认位置。该返回约定优先于公共旁路事件的失败处理。其他模式不变。
   Flash 会话适配器收到主流 chat.final、chat.error 或 execution.error 后，在普通空结束帧之前至多发布一次只读 turn.complete。失败分类和原因优先取主流错误帧，缺字段时从同请求文件结果补足。子流镜像、等待交互和用户停止不触发主回合终态。
+  写入返回的两个位置只表示会话流的写入进度。超时、连接断开或未知异常时以 `UncertainTaskWrite` 标记首个未确认位置，由 [[S_05]] N23 区分可能已入队的帧和后续未尝试的帧。取消异常保留已写数量并向上传播。
+  `officeclaw` 默认使用带版本的 `task.update`。部署时先升级 Relay，再切换九问。需要推迟切换或回退时，按新请求读取 `todo.flash_task_channels.officeclaw`，显式设置 `task`（无版本）或 `todo`（旧列表）优先于默认值。列表格式不控制 `turn.complete`，接收方仍需支持回合结束事件。
 - **N9（发射跳过名单）**：`before_tool_call` 按当前工具调用 ID 区分外层权限回执和技能作答。`skill_acceleration_exec` 获批后首次执行正常发射事件，技能交互恢复时跳过 `_emit_tool_call` / `_emit_tool_update`，避免重复发射。`is_todo_close_nudge(tc)` 同跳。`after_tool_call` 对 deepresearch_execute 的 TIE 结果、todo close nudge 提前 return。
 - **N10（公共工厂装配失败降级，Flash 启用任务时须完整绑定）**：`_build_stream_event_rail`（deep @9620）try/except——构建失败记 warning 返回 None，adapter 以 `_stream_event_rail is None` 分支继续运行（无流式事件但功能不瘫）。
 

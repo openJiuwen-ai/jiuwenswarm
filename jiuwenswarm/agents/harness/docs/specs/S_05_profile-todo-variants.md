@@ -4,7 +4,7 @@
 |---|---|
 | Spec ID | S_05 |
 | 状态 | 当前实现的真实描述（含未装配遗留的登记） |
-| 修订日期 | 2026-12-18 |
+| 修订日期 | 2026-12-19 |
 | 关联模块 | `jiuwenswarm/agents/harness/code/rails/code_task_planning_rail.py`（code 侧装配 rail，~290 行）<br>`jiuwenswarm/agents/harness/code/tools/code_todo_tools.py`（四子类，115 行）<br>`jiuwenswarm/agents/harness/code/prompt/code_todo_tool_prompts.py`（CC 对齐描述与 schema，174 行）<br>`jiuwenswarm/agents/harness/flash/tools/flash_todo.py`（UnifiedTodoTool 4 合 1，222 行）<br>`jiuwenswarm/agents/harness/flash/rails/flash_todo_rail.py`（flash 侧挂载 rail，310 行）<br>`jiuwenswarm/agents/harness/flash/permissions/tool_policy_projection.py`（统一名权限投影，~95-126）<br>`jiuwenswarm/agents/harness/common/tools/todo_compat.py`（openjiuwen 兼容 shim + 持久提醒，404 行）<br>`jiuwenswarm/agents/harness/common/tools/todo_resume.py`（持久提醒 / 代际 token / 续跑词汇层，476 行）<br>`jiuwenswarm/agents/harness/common/tools/user_todo_tool.py`（用户个人待办，400 行）<br>`jiuwenswarm/agents/harness/common/tools/todo_toolkits.py`（markdown 行式工具链，**未装配遗留**，367 行） |
 | 装配点 | code：`server/runtime/agent_adapter/interface_code.py` `_build_code_task_planning_rail()`（~885）+ `agents/swarm/providers/code_rails.py`（~434，swarm 编排路径）<br>flash：`server/runtime/agent_adapter/interface_flash.py` `_build_task_planning_rail()`（~994，替换 stock `TaskPlanningRail` 的 4→1 位点）<br>compat：`interface_deep.py` 模块级 `install_todo_modify_compat_patch()`（~744，import 时执行，详见 [[S_01]]）<br>user_todos：`interface_code.py` 工具构建映射 `"user_todos" → _build_user_todos_tool`（~309/~1593）+ `agents/swarm/providers/tools.py` `build_user_todos`（~565）+ `resources/config*.yaml` 三份的工具清单 |
 | 消费点 | 前端 `channels/web/frontend/src/utils/toolProtocol.ts`（工具名白名单 + `todo_` 前缀兜底）、`AvatarPermEditor.tsx`（权限编辑器列五个历史名）、subagent 展示层（`includes('todo')` 宽匹配） |
@@ -99,7 +99,9 @@ modify 的 update/append 必须提供 `todos` 数组，单项修改也使用数�
 
 Flash 主会话从已提交结果的 todo_snapshot 取得计划与版本。显式恢复才可读取权威文件。查询、失败或无变化不刷新执行计划。同一份接纳快照先过滤旧代。N22 步骤守卫保留完整顺序和提醒标记，声明指向提醒时只提示，不自动切换。任务事件和统计另行排除个人提醒，任务索引从 0 连续编号，保留取消行与 activeForm，四类状态总数等于可见行数。用户停止仅停止执行，后续“继续”按原计划恢复。
 
-`FlashTaskPlan` 在调用范围内管理已接受版本、已写列表和已写段边界。会话锁覆盖接纳、守卫集合替换、组帧和有界写出，工具执行不持锁。旧版本和过期计划不得修改内存或产生事件。原生交互的内层控制器未继承外层调用上下文时，前置钩子必须核对会话和请求号，并在回调共享的 extra 中记录本轮标记。后置钩子不得按会话号重新绑定迟到回执。同版冲突须回查。写出失败按已写前缀恢复，同版允许补同步列表，不能重复开关已确认的段。
+`FlashTaskPlan` 在调用范围内管理已接受版本、已写列表和已写段边界。会话锁覆盖接纳、守卫集合替换、组帧和有界写出，工具执行不持锁。旧版本和过期计划不得修改内存或产生事件。原生交互的内层控制器未继承外层调用上下文时，前置钩子必须核对会话和请求号，并在回调共享的 extra 中记录本轮标记。后置钩子不得按会话号重新绑定迟到回执。同版冲突须回查。写出失败按已写前缀恢复，不能重复开关已确认的段。
+
+未写出的段边界与待同步列表分开保存。再次收到同版、更新版快照或工作回调时，依次补写可重试的边界和最新列表，保留原段号与时间。若写入结果不确定，跳过该帧。开段结果不确定时一并跳过对应的关段。换计划时只允许补关已确认打开的旧段，不得在新计划重开旧段。见 [[B_30]]。
 
 创建首项、恢复时先发布列表，实际工作后才开段。工作与创建同批且工作先返回时在列表后补开。明确切换时先关旧段再开新段，最后发布列表。当前修改直接完成或取消未开段项时补一对边界。成功为 succeeded，取消、退回、删除已开段项为 skipped。重开重新计时，纯文案变化不重开。列表和边界分别去重。任务帧只通过 S_20 的 publish_tasks 写出。
 

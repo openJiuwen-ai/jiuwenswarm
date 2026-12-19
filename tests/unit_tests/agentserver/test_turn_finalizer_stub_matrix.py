@@ -77,7 +77,7 @@ from jiuwenswarm.server.runtime.agent_adapter.interface_flash import (
 )
 from jiuwenswarm.server.runtime.skill_turbo import execution_contract
 
-# 每组连续跑的轮数（§7.2 要求 100）；本地快速验证可用环境变量调小。
+# 每组总轮数（§7.2 要求 100）。一轮内的前后请求必须共用会话。
 ROUNDS = int(os.environ.get("S3_TURN_STUB_ROUNDS", "100"))
 # 交付宣告组每轮跑 3 个 turn，奇偶轮已覆盖「模型选择 / 兜底降级 / 未变不重推 /
 # 重新生成重推」全部分支。100 轮压测在 CI 的 60s 用例超时（pytest-timeout）
@@ -85,6 +85,19 @@ ROUNDS = int(os.environ.get("S3_TURN_STUB_ROUNDS", "100"))
 _DELIVERY_ROUNDS = 4
 _UNFINISHED = {"in_progress", "pending"}
 _PPTX_MARKER = "💾 保存 PPTX"
+
+
+# 每个用例受 CI 的 60 秒上限约束。跨轮累积的历史每次都要复制，故在完整场景之间
+# 换会话。保留全部轮次和全局序号，不拆分“中断 → 恢复”等同一场景内的请求。
+_BATCH_SIZE = 20
+
+
+@pytest.fixture(params=[
+    pytest.param(range(start, min(start + _BATCH_SIZE, ROUNDS)), id=f"from-{start}")
+    for start in range(0, ROUNDS, _BATCH_SIZE)
+])
+def matrix_rounds(request) -> range:
+    return request.param
 
 
 _ADAPTERS = {
@@ -487,12 +500,12 @@ def _assert_single_terminal(turn: _Turn, turn_ids: list[str]) -> dict[str, Any]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("behavior", ["A", "B", "C"])
-async def test_group1_completion_announcement(monkeypatch, tmp_path, behavior):
+async def test_group1_completion_announcement(monkeypatch, tmp_path, behavior, matrix_rounds):
     rig = _Rig(monkeypatch, tmp_path)
     await rig.start()
     try:
-        rng = random.Random(20261209 + ord(behavior))
-        for _ in range(ROUNDS):
+        rng = random.Random(20261209 + ord(behavior) + matrix_rounds.start)
+        for _ in matrix_rounds:
             ids = _ids(rng.randint(1, 4))
             mode = rng.choice(["smart", "dumb", "mixed", "garbage", "timeout"])
             if behavior == "A":
@@ -629,12 +642,12 @@ async def _leave_unfinished(rig: _Rig) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_group3_resume_turn_judges_leftover_without_reopening_segment(monkeypatch, tmp_path):
+async def test_group3_resume_turn_judges_leftover_without_reopening_segment(monkeypatch, tmp_path, matrix_rounds):
     """stub I / M：续跑类请求（「继续」/ 补充说明轮）按续跑口径判定上一轮遗留项。"""
     rig = _Rig(monkeypatch, tmp_path)
     await rig.start()
     try:
-        for round_index in range(ROUNDS):
+        for round_index in matrix_rounds:
             ids = await _leave_unfinished(rig)
             supplement = bool(round_index % 2)
             query = "可以，开始生成吧" if supplement else "继续"
@@ -656,12 +669,12 @@ async def test_group3_resume_turn_judges_leftover_without_reopening_segment(monk
 
 
 @pytest.mark.asyncio
-async def test_group3_new_question_leaves_leftover_untouched(monkeypatch, tmp_path):
+async def test_group3_new_question_leaves_leftover_untouched(monkeypatch, tmp_path, matrix_rounds):
     """stub J：新问题不把上一轮的遗留项算进本回合，也不改写它们。"""
     rig = _Rig(monkeypatch, tmp_path)
     await rig.start()
     try:
-        for _ in range(ROUNDS):
+        for _ in matrix_rounds:
             await _leave_unfinished(rig)
             turn = await rig.turn([_text("今天是晴天。")], query="今天天气怎么样")
 
@@ -680,13 +693,13 @@ async def test_group3_new_question_leaves_leftover_untouched(monkeypatch, tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_group3_interrupt_wait_sends_no_terminal_and_resume_sends_one(monkeypatch, tmp_path):
+async def test_group3_interrupt_wait_sends_no_terminal_and_resume_sends_one(monkeypatch, tmp_path, matrix_rounds):
     """stub K：中断等待的请求零终态事件；用户作答后的续跑请求恰发一个终态事件。"""
     rig = _Rig(monkeypatch, tmp_path)
     await rig.start()
     try:
-        rng = random.Random(20261209)
-        for round_index in range(ROUNDS):
+        rng = random.Random(20261209 + matrix_rounds.start)
+        for round_index in matrix_rounds:
             ids = _ids(1 + round_index % 3)
             waiting = await rig.turn(
                 [_create(rig, ids), ("tools", [("request_review", {})])], stop_at=INTERACTION,
@@ -708,7 +721,7 @@ async def test_group3_interrupt_wait_sends_no_terminal_and_resume_sends_one(monk
 
 
 @pytest.mark.asyncio
-async def test_group3_contract_rejected_completion_is_unconfirmed(monkeypatch, tmp_path):
+async def test_group3_contract_rejected_completion_is_unconfirmed(monkeypatch, tmp_path, matrix_rounds):
     """stub L：执行契约未完成的待办，修改失败后收尾仍为未确认。"""
     rig = _Rig(monkeypatch, tmp_path)
     await rig.start()
@@ -718,7 +731,7 @@ async def test_group3_contract_rejected_completion_is_unconfirmed(monkeypatch, t
 
     monkeypatch.setattr(execution_contract, "check_completion", contract_still_open)
     try:
-        for round_index in range(ROUNDS):
+        for round_index in matrix_rounds:
             ids = _ids(2 + round_index % 2)
             steps = [_create(rig, ids)]
             if round_index % 2:
@@ -741,14 +754,14 @@ async def test_group3_contract_rejected_completion_is_unconfirmed(monkeypatch, t
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("profile", ["code", "deep"])
-async def test_matrix_code_and_deep_keep_todo_and_turn_events_apart(monkeypatch, tmp_path, profile):
+async def test_matrix_code_and_deep_keep_todo_and_turn_events_apart(monkeypatch, tmp_path, profile, matrix_rounds):
     """code / deep：保留原有的收尾判定；J6 双层并存——模型打卡的待办各有一个
     todo 级 task.complete，回合级 turn.complete 恰好一个，互不重复。"""
     rig = _Rig(monkeypatch, tmp_path, profile)
     await rig.start()
     try:
-        rng = random.Random(20261209)
-        for round_index in range(ROUNDS):
+        rng = random.Random(20261209 + matrix_rounds.start)
+        for round_index in matrix_rounds:
             ids = _ids(1 + round_index % 3)
             done = ids[:round_index % (len(ids) + 1)]
             steps = [_create(rig, ids)]
@@ -772,12 +785,12 @@ async def test_matrix_code_and_deep_keep_todo_and_turn_events_apart(monkeypatch,
 
 
 @pytest.mark.asyncio
-async def test_matrix_deep_generation_filter_excludes_stale_leftover(monkeypatch, tmp_path):
+async def test_matrix_deep_generation_filter_excludes_stale_leftover(monkeypatch, tmp_path, matrix_rounds):
     """deep：新问题切换待办代际后，上一轮的遗留项不再进入本回合判定。"""
     rig = _Rig(monkeypatch, tmp_path, "deep")
     await rig.start()
     try:
-        for _ in range(ROUNDS):
+        for _ in matrix_rounds:
             await _leave_unfinished(rig)
             # 适配层在新问题请求入口切换代际；这里直接 bump 会话态里的代际 token。
             bump_todo_generation_token(rig.session)

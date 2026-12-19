@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from openjiuwen.core.session.stream import OutputSchema
 
 from jiuwenswarm.agents.harness.common.rails.stream_event_rail import JiuSwarmStreamEventRail
+from jiuwenswarm.agents.harness.flash.rails.flash_task_plan import UncertainTaskWrite
 from jiuwenswarm.common.flash_task_snapshot import encode_task_list
 
 logger = logging.getLogger(__name__)
@@ -69,10 +70,14 @@ class FlashStreamEventRail(JiuSwarmStreamEventRail):
         except asyncio.CancelledError as exc:
             exc.written_task_frames = written
             raise
-        except Exception:
+        except Exception as exc:
             logger.warning("Task stream interrupted request=%s plan=%s rev=%s written=%s",
                            request_id, plan_id, revision, written, exc_info=True)
-            return written, written
+            # A timeout may interrupt the Core queue after put(). Only retry an
+            # explicit I/O rejection, never a timed-out or unknown write.
+            if isinstance(exc, OSError) and not isinstance(exc, (TimeoutError, ConnectionError)):
+                return written, written
+            return UncertainTaskWrite(written, written)
         return written, None
 
     @staticmethod

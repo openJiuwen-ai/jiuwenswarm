@@ -8,13 +8,20 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
 
 from openjiuwen.core.session.stream import OutputSchema
 
 from jiuwenswarm.common.flash_task_snapshot import TASK_STATUSES, execution_rows, task_update
 
 logger = logging.getLogger(__name__)
+
+
+class UncertainTaskWrite(NamedTuple):
+    """The failed frame may already have reached the queue. Preserve the two-field publisher contract."""
+
+    written: int
+    first_unconfirmed: int
 
 
 @dataclass
@@ -37,6 +44,7 @@ class FlashTaskPlan:
     segment: int = 0
     opened: dict[str, tuple[int, float]] = field(default_factory=dict)
     written_edges: set[tuple[int, str, str]] = field(default_factory=set)
+    pending_edges: list[tuple[tuple[int, str, str], OutputSchema]] = field(default_factory=list)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     def owns(self, session) -> bool:
@@ -79,7 +87,8 @@ class FlashTaskPlan:
         edge = (number, row["id"], kind)
         if kind == "task.complete":
             start = (number, row["id"], "task.start")
-            if start not in self.written_edges and not any(key == start for key, _ in batch):
+            if (start not in self.written_edges and not any(key == start for key, _ in batch)
+                    and not any(key == start for key, _ in self.pending_edges)):
                 # An unconfirmed start must not result in an orphan close.
                 return
         if edge not in self.written_edges:
@@ -95,6 +104,8 @@ class FlashTaskPlan:
     async def _write(self, session, batch, *, update=False):
         if not self.owns(session) or self.plan_id is None:
             return
+        # Keep the original edge order and timestamps, but only ever send the latest list.
+        batch = self.pending_edges + batch
         if update:
             self.dirty = True
             batch.append((None, OutputSchema(type="task.update", index=0,
@@ -103,10 +114,13 @@ class FlashTaskPlan:
             return
         written = 0
         try:
-            written, _ = await self.publish(session, tuple(frame for _, frame in batch),
-                                            request_id=self.request_id, plan_id=self.plan_id,
-                                            revision=self.revision)
+            result = await self.publish(session, tuple(frame for _, frame in batch),
+                                        request_id=self.request_id, plan_id=self.plan_id,
+                                        revision=self.revision)
+            written, _ = result
+            self.pending_edges = self._retryable_edges(batch[written:], isinstance(result, UncertainTaskWrite))
         except asyncio.CancelledError as exc:
+            self.pending_edges.clear()
             written = getattr(exc, "written_task_frames", 0)
             raise
         finally:
@@ -118,6 +132,18 @@ class FlashTaskPlan:
                     self.written_edges.add(edge)
             if written < len(batch):
                 self.dirty = True
+
+    @staticmethod
+    def _retryable_edges(remaining, uncertain):
+        # A timeout can interrupt the writer after enqueue. Do not duplicate that
+        # edge or replay its paired close without a confirmed start.
+        if uncertain and remaining:
+            unknown, _ = remaining[0]
+            remaining = remaining[1:]
+            if unknown and unknown[2] == "task.start":
+                close = (unknown[0], unknown[1], "task.complete")
+                remaining = [(key, frame) for key, frame in remaining if key != close]
+        return [(edge, frame) for edge, frame in remaining if edge is not None]
 
     async def work(self, session, iteration):
         async with self.lock:
@@ -200,6 +226,12 @@ class FlashTaskPlan:
             before = {row["id"]: row for row in self.rows}
             if changed_plan:
                 self.retired.add(self.plan_id)
+                # A retired plan must never open a segment on its replacement. Still close
+                # starts that actually reached the session before the replacement.
+                self.pending_edges = [
+                    (edge, frame) for edge, frame in self.pending_edges
+                    if edge[2] == "task.complete" and (edge[0], edge[1], "task.start") in self.written_edges
+                ]
                 for row in self.rows:
                     self._finish(row, batch)
                 before.clear()

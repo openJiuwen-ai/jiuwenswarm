@@ -682,8 +682,12 @@ async def test_delivery_guard_and_tasks_share_one_decision(tmp_path, monkeypatch
         if frame.type == "flash_todo_hold_check":
             assert todo.confirm_answer_drop(frame.payload["flash_drop"], hold.armed)
             return
-        if scenario == "write_failure" and frame.type == "todo_close_drop":
-            raise OSError("injected")
+        if frame.type == "todo_close_drop":
+            # Only the probe carries a ticket. A second ticket would send the
+            # coordinator decision back through the adapter's stale-ack filter.
+            assert "flash_drop" not in frame.payload
+            if scenario == "write_failure":
+                raise OSError("injected")
         hold.decide(frame.type)
         await write(frame)
 
@@ -721,3 +725,106 @@ async def test_delivery_guard_and_tasks_share_one_decision(tmp_path, monkeypatch
         assert result["outcome"] == "no_todos"
     else:
         assert result["unfinished_todo_ids"] == ["A"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail_at", [1, 2, 3])
+async def test_retry_unwritten_edges_in_order_without_repeating_written_prefix(fail_at):
+    session = Session()
+    _, rail, _ = await build(session)
+    await rail.after_tool_call(tool(session, snapshot(1, "in_progress", "pending"), "create"))
+    session.fail = fail_at
+    await rail.after_tool_call(tool(session, name="bash"))
+    if fail_at == 1:
+        session.fail = None
+        await rail.after_tool_call(tool(session, name="bash"))
+    change = snapshot(2, "completed", "in_progress")
+    await rail.after_tool_call(tool(session, change))
+    session.fail = None
+    await rail.after_tool_call(tool(session, change))
+    await rail.after_tool_call(tool(session, change))
+    assert [(e.type, e.payload["task_id"]) for e in session.events if e.type != "task.update"] == [
+        ("task.start", "todo:A"), ("task.complete", "todo:A"), ("task.start", "todo:B"),
+    ]
+    assert session.events[-1].payload["todo_meta"]["revision"] == 2
+
+
+@pytest.mark.asyncio
+async def test_missing_start_precedes_close_on_newer_snapshot_but_not_on_replacement():
+    for replace in (False, True):
+        session = Session()
+        _, rail, _ = await build(session)
+        await rail.after_tool_call(tool(session, snapshot(1, "in_progress"), "create"))
+        session.fail = 1
+        await rail.after_tool_call(tool(session, name="bash"))
+        session.fail = None
+        if replace:
+            replacement = tool(session, snapshot(1, "in_progress", plan="Q"), "create")
+            replacement.inputs.react_iteration = 2  # not the same iteration as the previous work tool
+            await rail.after_tool_call(replacement)
+            assert session.kinds() == ["task.update", "task.update"]
+        else:
+            await rail.after_tool_call(tool(session, snapshot(2, "completed")))
+            assert session.kinds() == ["task.update", "task.start", "task.complete", "task.update"]
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_timeout_after_enqueue_does_not_replay_start():
+    session = Session()
+    _, rail, _ = await build(session)
+    await rail.after_tool_call(tool(session, snapshot(1, "in_progress"), "create"))
+    write = session.write_stream
+
+    async def timeout_after_write(frame):
+        await write(frame)
+        raise TimeoutError
+
+    session.write_stream = timeout_after_write
+    await rail.after_tool_call(tool(session, name="bash"))
+    session.write_stream = write
+    await rail.after_tool_call(tool(session, name="bash"))
+    assert session.kinds() == ["task.update", "task.start", "task.update"]
+
+
+@pytest.mark.asyncio
+async def test_all_cancelled_is_a_closed_turn_with_no_completed_tasks():
+    session = Session()
+    _, rail, _ = await build(session)
+    await rail.after_tool_call(tool(session, snapshot(1, "in_progress"), "create"))
+    await rail.after_tool_call(tool(session, snapshot(2, "cancelled")))
+    result = rail.task_summary("r")
+    assert result["outcome"] == "completed"
+    assert result["todo_summary"] == {"total": 1, "pending": 0, "in_progress": 0, "cancelled": 1, "completed": 0}
+    assert result["todo_verdicts"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", [None, NS(id="A", content="task", status="pending")])
+async def test_invalid_committed_rows_do_not_clear_last_good_plan(invalid):
+    session = Session()
+    _, rail, _ = await build(session)
+    await rail.after_tool_call(tool(session, snapshot(1, "pending"), "create"))
+    malformed = snapshot(2)
+    malformed.todos.append(invalid)
+    await rail.after_tool_call(tool(session, malformed))
+    assert session.kinds() == ["task.update"]
+    assert rail._plan.revision == 1
+    assert rail.task_summary("r") is None
+
+
+@pytest.mark.asyncio
+async def test_unknown_synthetic_start_cannot_leave_an_orphan_close_on_retry():
+    session = Session()
+    _, rail, _ = await build(session)
+    await rail.after_tool_call(tool(session, snapshot(1, "pending"), "create"))
+    write = session.write_stream
+
+    async def timeout(_frame):
+        raise TimeoutError
+
+    session.write_stream = timeout
+    await rail.after_tool_call(tool(session, snapshot(2, "completed")))
+    session.write_stream = write
+    await rail.after_tool_call(tool(session, snapshot(2, "completed")))
+    assert session.kinds() == ["task.update", "task.update"]
+    assert session.events[-1].payload["completed_tasks"] == 1
