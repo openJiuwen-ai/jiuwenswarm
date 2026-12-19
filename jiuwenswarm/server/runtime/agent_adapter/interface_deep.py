@@ -20796,7 +20796,6 @@ class JiuWenSwarmDeepAdapter:
         self, request: AgentRequest, inputs: dict[str, Any],
     ) -> AsyncIterator[AgentResponseChunk]:
         """Project application execution facts around the existing session stream."""
-        import uuid
         from jiuwenswarm.runtime.client_tools import (
             APPLICATION_RUN_REF, _APPLICATION_RUNS, application_tool_cards, parse_client_tools,
         )
@@ -25864,7 +25863,6 @@ class JiuWenSwarmDeepAdapter:
 
 
     async def _register_static_mcp_server(self, cfg: McpServerConfig, *, tag: str) -> bool:
-        import uuid
         if self._instance is None:
             return False
         if str(cfg.client_type).strip().lower() == "stdio":
