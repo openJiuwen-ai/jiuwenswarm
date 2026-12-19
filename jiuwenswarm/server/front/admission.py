@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from typing import Any, Protocol
 
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
@@ -23,6 +24,15 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_QUEUE_LIMIT = 32
 _DEFAULT_WAIT_SECONDS = 120.0
+
+
+_ABS_PATH = re.compile(r"(?:[A-Za-z]:)?(?:/[\w.\-]+){2,}")
+
+
+def _sanitize_failure_reason(reason: str) -> str:
+    """One line, absolute paths masked, bounded length."""
+    collapsed = " ".join(reason.split())
+    return _ABS_PATH.sub("<path>", collapsed)[:200]
 
 
 class RuntimeBackend(Protocol):
@@ -299,13 +309,12 @@ class ExecutionAdmission:
         if state is ReadinessState.FAILED:
             recovered, budget_exhausted = await self._try_recover_after_failed(request)
             if not recovered:
-                detail = (
-                    "AgentServer runtime failed and the automatic recovery "
-                    "budget is exhausted; recover via config reload (设置→重载配置) "
-                    "or restart the AgentServer process"
-                    if budget_exhausted
-                    else "AgentServer runtime failed"
-                )
+                detail = self._runtime_failed_message()
+                if budget_exhausted:
+                    detail += (
+                        "; automatic recovery budget is exhausted, recover via config reload "
+                        "(设置→重载配置) or restart the AgentServer process"
+                    )
                 await self._reject(ws, request, send_lock, "RUNTIME_FAILED", detail)
                 return
             # Recovery path left FAILED behind; fall through so a warming
@@ -383,7 +392,7 @@ class ExecutionAdmission:
             await self._registry.complete(tracked.request_id, tracked=tracked)
             code = "RUNTIME_FAILED" if state is ReadinessState.FAILED else "RUNTIME_WARMING"
             message = (
-                "AgentServer runtime failed"
+                self._runtime_failed_message()
                 if code == "RUNTIME_FAILED"
                 else "AgentServer runtime is still warming"
             )
@@ -522,6 +531,19 @@ class ExecutionAdmission:
                 "[Front] failed to emit runtime.warming: request_id=%s",
                 request.request_id,
             )
+
+    def _runtime_failed_message(self) -> str:
+        """Carry the Worker failure reason so callers can tell config from crash.
+
+        The reason crosses to every front end (web, IM channels, cron), so it is
+        reduced to one line with absolute paths masked: the raw value can hold
+        local paths and exception text that must not leave the host
+        (same rule as ``process_cli/machine.py``).
+        """
+        reason = self._readiness.snapshot().get("failed_reason")
+        if isinstance(reason, str) and reason.strip():
+            return f"AgentServer runtime failed: {_sanitize_failure_reason(reason)}"
+        return "AgentServer runtime failed"
 
     async def _reject(
         self,
