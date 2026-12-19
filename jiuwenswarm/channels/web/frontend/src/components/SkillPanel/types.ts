@@ -30,6 +30,8 @@ export type SkillItem = {
   origin?: string;
   /** 是否为内置技能（不允许删除） */
   is_builtin?: boolean;
+  /** workswarm-builtin 已安装的子能力目录名 */
+  catalog_capabilities?: string[];
   /** 是否为内置技能的来源（源码中存在内置版本） */
   is_builtin_source?: boolean;
   /** 企业版来源类型：builtin / prebuilt / user 等 */

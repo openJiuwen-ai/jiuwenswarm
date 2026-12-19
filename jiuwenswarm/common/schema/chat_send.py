@@ -97,6 +97,8 @@ class ChatSendParams(TypedDict, total=False):
     """请求级元数据。创建/修改 Skill 时含 ``scene``（create_skill|edit_skill）、
     可选 ``target_skill``，以及编辑场景可选 ``target_skill_type``
     （``skill`` / ``swarm_skill`` / ``multimodal_skill``）。
+    广场打开已收入 ``workswarm-builtin`` 的子能力时，``scene`` 为
+    ``use_builtin_capability``，并带 ``capability``。
     """
 
     mode: NotRequired[str]
