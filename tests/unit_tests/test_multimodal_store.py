@@ -78,6 +78,21 @@ def test_env_updates_replace_complete_multiline_bindings_and_preserve_other_valu
     assert removed == "# unchanged\nOTHER='a\nb'\nTAIL=keep\n"
 
 
+def test_commit_surfaces_non_utf8_env_as_read_failure_and_keeps_files_intact(tmp_path):
+    # A hand-edited .env saved with a legacy ANSI codepage must fail like the
+    # loader does (MM_CONFIG_READ_FAILED) instead of letting the raw
+    # UnicodeDecodeError escape the commit's OSError-only rollback guard.
+    path = tmp_path / "config.yaml"
+    path.write_bytes(b"multimodal: {}\n")
+    env_path = path.with_name(".env")
+    env_path.write_bytes(b"VISION_API_KEY='\xd6\xd0\xce\xc4'\n")
+    with pytest.raises(MultimodalError, match="MM_CONFIG_READ_FAILED"):
+        config_persistence.commit_multimodal(path, b"multimodal: {}\n", {"VISION_ENABLED": "true"})
+    assert path.read_bytes() == b"multimodal: {}\n"
+    assert env_path.read_bytes() == b"VISION_API_KEY='\xd6\xd0\xce\xc4'\n"
+    assert not path.with_name(".multimodal-transaction.json").exists()
+
+
 def test_env_only_apply_failure_does_not_publish_or_report_saved(catalogue, monkeypatch):
     path, store = catalogue
     store.initialize()
