@@ -53,6 +53,7 @@ from jiuwenswarm.common.client.agent_http_bridge import (
 _resolve_agent_http_base = resolve_agent_http_base
 _resolve_agent_upload_base = resolve_agent_upload_base
 
+from jiuwenswarm.channels.web.download_headers import download_forward_headers
 from jiuwenswarm.channels.web.pane_logins import PaneLogins, PaneSuite  # noqa: E402
 from jiuwenswarm.common.projectless_workspace import get_projectless_tasks_dir
 
@@ -2849,10 +2850,10 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             if inline:
                 query_parts.append("inline=1")
             url = f"{base}/file-api/download?{'&'.join(query_parts)}"
-            headers: dict[str, str] = {}
-            range_header = self.headers.get("Range")
-            if range_header:
-                headers["Range"] = range_header
+            # The AgentServer authenticates the caller as well as the token: a
+            # preview opened as an iframe navigation carries the session cookie but
+            # no token-only fallback, and dropping it answered 401 (#7964).
+            headers = download_forward_headers(self.headers)
             req = urllib.request.Request(url, headers=headers)
             with urllib.request.urlopen(req, timeout=60) as upstream:  # noqa: S310
                 status = int(getattr(upstream, "status", 200))
