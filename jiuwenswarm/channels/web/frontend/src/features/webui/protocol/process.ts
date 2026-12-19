@@ -301,14 +301,14 @@ function readTarget(
     return protocolReject('SCHEMA_ERROR', 'application targets are not supported');
   }
   const expectedScope = slot.scopes.find((scope) => scope === (raw.scope ?? slot.scopes[0]));
-  if (!expectedScope || (source !== 'page' && isPageOnlySlot(slot))) {
+  if (!expectedScope || (source !== 'page' && isPageOnlySlot(slot, expectedScope))) {
     return protocolReject('SCHEMA_ERROR', `target.scope does not match slot ${raw.slot_id}`);
   }
-  if (expectedScope === 'application' && raw.session_id !== undefined && raw.session_id !== '') {
+  if (expectedScope !== 'session' && raw.session_id !== undefined && raw.session_id !== '') {
     return protocolReject('SCHEMA_ERROR', `${expectedScope} slot target must not include session_id`);
   }
-  const address = expectedScope === 'application' ? '' : raw.session_id;
-  if (typeof address !== 'string' || (expectedScope !== 'application' && !address.trim())) {
+  const address = expectedScope === 'session' ? raw.session_id : '';
+  if (typeof address !== 'string' || (expectedScope === 'session' && !address.trim())) {
     return protocolReject('SCHEMA_ERROR', `${expectedScope} target requires an address`);
   }
   if (typeof raw.package_id !== 'string' || typeof raw.instance_key !== 'string') {

@@ -92,8 +92,14 @@ test('catalog contains the supported components', () => {
   assert.deepEqual(componentCatalog.getSlot('conversation.input.below'), {
     id: 'conversation.input.below',
     display: 'list',
-    scopes: ['session'],
+    scopes: ['session', 'draft'],
     maxVisible: 2,
+  });
+  assert.deepEqual(componentCatalog.getSlot('conversation.input.footer.actions'), {
+    id: 'conversation.input.footer.actions',
+    display: 'list',
+    scopes: ['draft'],
+    maxVisible: 3,
   });
   assert.equal(componentCatalog.getSlot('conversation.header.title.after').maxVisible, 2);
   assert.equal(componentCatalog.getSlot('conversation.header.actions').maxVisible, 3);

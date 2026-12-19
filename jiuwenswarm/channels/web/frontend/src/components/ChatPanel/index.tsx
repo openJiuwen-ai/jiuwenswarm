@@ -1342,10 +1342,32 @@ export const ChatPanel = React.memo(function ChatPanel({
   const hasConversation = Boolean(
     npcSession || conversationCreated || isHistoryRestoring || historyPager || hasTimelineContent || hasPendingQuestion,
   );
-  const belowInputSlot = (
+  const isDraft = activeSessionId === NEW_CONVERSATION_ID;
+  const draftProps = isDraft
+    ? {
+        scope: 'draft' as const,
+        setDraft: (text: string) => inputAreaRef.current?.replaceDraft(text),
+      }
+    : undefined;
+  const workContextActions = isDraft && (
+    <WebUIHost
+      key={workMode}
+      slotId="conversation.input.footer.actions"
+      layout="row"
+      className="ml-auto min-w-0"
+      workMode={workMode}
+      scope="draft"
+    />
+  );
+  const belowInputSlot = (!isDraft || !hasConversation) && (
     <div className="chat-input-webui-below mt-1 min-h-10 px-1" data-testid="chat-panel-input-below">
-      <WebUIHost slotId="conversation.input.below" instanceClassName="chat-input-webui-content"
-        workMode={workMode} />
+      <WebUIHost
+        key={isDraft ? workMode : undefined}
+        slotId="conversation.input.below"
+        instanceClassName="chat-input-webui-content"
+        workMode={workMode}
+        {...draftProps}
+      />
     </div>
   );
   const isGroupCreateWelcome = welcomeVariant === 'group-create';
@@ -2423,7 +2445,6 @@ export const ChatPanel = React.memo(function ChatPanel({
             )}
             <WebUIHost
               slotId="conversation.header.title.after"
-              sessionId={activeSessionId}
               layout="row"
               className="chat-panel-header__plugin-title"
               workMode={workMode}
@@ -2449,7 +2470,6 @@ export const ChatPanel = React.memo(function ChatPanel({
             )}
             <WebUIHost
               slotId="conversation.header.actions"
-              sessionId={activeSessionId}
               layout="row"
               className="chat-panel-header__plugin-actions"
               workMode={workMode}
@@ -2707,6 +2727,7 @@ export const ChatPanel = React.memo(function ChatPanel({
                 <InteractionSlot onSubmit={onUserAnswer} />
                 <InputArea
                   ref={inputAreaRef}
+                  workContextActions={workContextActions}
                   onSubmit={handleSendMessage}
                   onEnsureSession={onEnsureSession}
                   onForkSession={onForkSession}
@@ -2835,6 +2856,7 @@ export const ChatPanel = React.memo(function ChatPanel({
           )}
           <InputArea
             ref={inputAreaRef}
+            workContextActions={workContextActions}
             onSubmit={handleSendMessage}
             onEnsureSession={onEnsureSession}
             onForkSession={onForkSession}

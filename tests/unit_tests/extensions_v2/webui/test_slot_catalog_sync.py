@@ -24,6 +24,7 @@ _GATEWAY_ONLY_SLOTS = frozenset({
 
 # Browser-owned contexts never send a service ready request.
 _PAGE_ONLY_SLOTS = frozenset({
+    "conversation.input.footer.actions",
     "conversation.list.item.prefix",
     "conversation.list.item.suffix",
 })
@@ -45,8 +46,10 @@ def test_frontend_slot_catalog_matches_backend_specs() -> None:
     assert _GATEWAY_ONLY_SLOTS <= set(rules), "gateway-only slots disappeared from the frontend catalog"
     assert not (_GATEWAY_ONLY_SLOTS & set(SLOT_SPECS)), "a backend slot was incorrectly marked gateway-only"
 
-    assert {key for key, rule in rules.items() if "pageContext" in rule} == _PAGE_ONLY_SLOTS
+    assert {key for key, rule in rules.items() if rule["scopes"] == ["draft"] or "pageContext" in rule} == _PAGE_ONLY_SLOTS
     assert not (_PAGE_ONLY_SLOTS & set(SLOT_SPECS))
+    draft_slots = {key for key, rule in rules.items() if "draft" in rule["scopes"]}
+    assert draft_slots == {"conversation.input.below", "conversation.input.footer.actions"}
     missing = sorted(set(SLOT_SPECS) - set(rules))
     assert not missing, f"backend slots missing from frontend catalog: {missing}"
     unexpected = sorted(set(rules) - set(SLOT_SPECS) - _GATEWAY_ONLY_SLOTS - _PAGE_ONLY_SLOTS)
@@ -61,7 +64,7 @@ def test_frontend_slot_catalog_matches_backend_specs() -> None:
             f"{slot_id}: scope={rule['scopes'][0]!r}, expected={spec.scope.value!r}"
         )
         expected_scopes = {scope.value for scope in spec.additional_scopes}
-        assert set(rule["scopes"][1:]) == expected_scopes, (
+        assert set(rule["scopes"][1:]) - {"draft"} == expected_scopes, (
             f"{slot_id}: additionalScopes={rule['scopes'][1:]!r}, expected={expected_scopes!r}"
         )
         if slot_id in _DISPLAY_ONLY_LIMITS:

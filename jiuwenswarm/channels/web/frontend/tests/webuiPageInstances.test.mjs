@@ -267,6 +267,35 @@ test('an instance hidden by its preference frees a display place and keeps its r
   assert.equal(runtime.countOccupiedPlaces('', FOOTER), 3, 'the slot shows three; the fourth is kept behind them');
 });
 
+test('only page frames can address draft slots and their registration limit is independent', (t) => {
+  const transport = createMockTransport();
+  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog, pageInstanceLimit: 1 });
+  runtime.start();
+  t.after(() => runtime.dispose());
+  const slot = 'conversation.input.footer.actions';
+  const pipeline = createProtocolPipeline(componentCatalog);
+  for (const target of [
+    { ...serviceTarget(BELOW, 'bad'), scope: 'draft' },
+    serviceTarget(slot, 'bad'),
+    { ...serviceTarget(slot, 'bad', 'new'), scope: 'draft' },
+  ]) {
+    assert.equal(pipeline.processRenderFrame(serviceFrame(target)).ok, false);
+    assert.equal(pipeline.processClearFrame({ target, revision: 2, reason: 'closed' }).ok, false);
+    assert.equal(pipeline.processErrorFrame({ target, code: 'FAILED', message: 'error' }).ok, false);
+  }
+  assert.throws(() => runtime.mountSlot('s1', slot, { scope: 'draft' }));
+  runtime.mountSlot('', FOOTER);
+  runtime.mountSlot('', slot, { scope: 'draft' });
+  targeted(runtime, address(FOOTER, 'app'));
+  const draft = { ...address(slot, 'draft'), scope: 'draft' };
+  targeted(runtime, draft);
+  assert.throws(() => targeted(runtime, { ...draft, instanceKey: 'second' }), { code: 'INSTANCE_LIMIT' });
+  assert.equal(runtime.listPageInstances('').length, 1);
+  clear(runtime, draft);
+  assert.deepEqual(keys(runtime, '', slot), []);
+  assert.equal(keys(runtime, '', FOOTER).length, 1);
+});
+
 test('each conversation and the application scope keep their own limit of registered instances', (t) => {
   const runtime = createWebUIRuntime({ catalog: componentCatalog, pageInstanceLimit: 2 });
   runtime.start();
@@ -376,7 +405,7 @@ test('a package release, a deleted conversation and the page end page instances;
   assert.equal(keys(runtime, '', 'application.menu').length, 1);
   // A conversation that was deleted has no position left to show anything in.
   assert.throws(() => targeted(runtime, note('s1', 'again')), { code: 'TARGET_UNMOUNTED' });
-  runtime.reportPageStartupFailure(note('s1', 'late'), { declared: true, catalog: componentCatalog, attach: sent });
+  runtime.reportPageStartupFailure(note('s1', 'late'));
   assert.deepEqual(keys(runtime, 's1', NOTES), [], 'a late ready failure cannot recreate a deleted view');
 });
 
@@ -1408,6 +1437,135 @@ export function register(registrar) {
     assert.deepEqual(page.plugins['pkg.weather'].log, ['ready', 'ready']);
   });
 
+test('draft views write only to the mounted editor and never notify the server', async (t) => {
+  const dom = installDom(t);
+  const transport = createMockTransport();
+  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+  runtime.start();
+  t.after(() => runtime.dispose());
+  const actions = 'conversation.input.footer.actions';
+  const views = [
+    view('tasks', BELOW, 'draft'),
+    view('tools', actions, 'draft'),
+    view('chat', BELOW, 'session'),
+    view('app', FOOTER, 'application'),
+  ];
+  const page = await loadPage(t, [
+    {
+      ...descriptor('pkg.draft', views),
+      source: `
+export const calls = [];
+export const errors = [];
+export let resume;
+const button = value => ({ component: 'Button', props: { value }, events: { 'ui.click': { id: 'write' } } });
+export function register(registrar) {
+  for (const id of ['tasks', 'tools', 'chat', 'app']) {
+    registrar.view(id, {});
+    registrar.registerEventHandler('ui.ready', async (_, ops) => {
+      calls.push([id, ops.page.scope, ops.page.sessionId, ops.page.workMode]);
+      if (id === 'app') return;
+      if (id === 'tools') {
+        await ops.ui.render({ target: { viewId: 'tasks', instanceKey: 'filled' }, root: button('prefill') });
+      }
+      await ops.ui.render({ root: button(id) });
+      if (id === 'tasks') {
+        await ops.ui.render({ target: { viewId: 'app', instanceKey: 'external' }, root: button('external') });
+        await ops.ui.render({ target: { viewId: 'tools', instanceKey: 'other' }, root: button('other') });
+      }
+      if (id !== 'tools') {
+        const viewId = id === 'tasks' ? 'chat' : 'tasks';
+        try { await ops.ui.render({ target: { viewId, instanceKey: 'other' }, root: button('bad') }); }
+        catch (error) { errors.push(error.code); }
+      }
+    }, { viewId: id });
+  }
+  registrar.registerEventHandler('ui.click', async (_, ops) => {
+    if (ops.page.viewId === 'tasks' && ops.page.workMode === 'code') await new Promise(resolve => { resume = resolve; });
+    if (ops.page.viewId === 'tasks' && ops.page.instanceKey === 'tasks' && ops.page.workMode === 'work') {
+      await ops.ui.render({ target: { viewId: 'tasks', instanceKey: 'filled' }, root: button('redrawn') });
+    }
+    if (ops.page.viewId === 'tools' && ops.page.instanceKey === 'tools') {
+      await ops.ui.render({ target: { viewId: 'tasks', instanceKey: 'tasks' }, root: button('updated') });
+    }
+    try { await ops.conversationInput.setDraft('write ' + ops.page.workMode); }
+    catch { errors.push('unavailable'); }
+  }, { actionId: 'write' });
+}`,
+    },
+  ]);
+  const plugin = page.plugins['pkg.draft'];
+  const edits = [];
+  let navigate;
+  function Page() {
+    const [mode, setMode] = useState('work');
+    navigate = setMode;
+    const props = { scope: 'draft', workMode: mode };
+    return createElement(
+      Fragment,
+      null,
+      createElement(WebUIHost, { slotId: FOOTER }),
+      mode === 'session'
+        ? createElement(WebUIHost, { slotId: BELOW, sessionId: 's1' })
+        : createElement(
+            Fragment,
+            { key: mode },
+            createElement(WebUIHost, { slotId: BELOW, ...props, setDraft: (text) => edits.push(text) }),
+            createElement(WebUIHost, { slotId: actions, ...props }),
+          ),
+    );
+  }
+  const mounted = await mountTree(
+    dom,
+    createElement(
+      WebUIExtensionRoot,
+      { startup: page.startup, subscribePublicationChanged: () => () => {} },
+      createElement(
+        I18nextProvider,
+        { i18n: await pageI18n() },
+        createElement(WebUIProvider, { runtime, registry: componentRendererRegistry }, createElement(Page)),
+      ),
+    ),
+  );
+  const click = (label) => act(async () => buttonIn(mounted.container, label).click());
+  await until(() => buttonIn(mounted.container, 'external'), 'the draft also renders an application instance');
+  assert.deepEqual(
+    plugin.calls.filter(([id]) => id !== 'app'),
+    [
+      ['tasks', 'draft', undefined, 'work'],
+      ['tools', 'draft', undefined, 'work'],
+    ],
+  );
+  await click('prefill');
+  await click('tasks');
+  await click('redrawn');
+  await click('external');
+  await click('tools');
+  await click('updated');
+  await click('other');
+  assert.deepEqual(edits, Array(4).fill('write work'));
+  assert.deepEqual(plugin.errors, ['SESSION_REQUIRED', 'unavailable', 'unavailable', 'unavailable']);
+  await act(async () => {
+    transport.setConnectionState('disconnected');
+    transport.setConnectionState('connected');
+    transport.injectPackagesChanged(['pkg.draft']);
+  });
+  assert.ok(transport.dispatches.every(({ target }) => target.slotId === FOOTER));
+  await act(async () => navigate('code'));
+  await click('tasks');
+  await until(() => plugin.resume, 'the draft action is pending');
+  await act(async () => navigate('session'));
+  assert.deepEqual(keys(runtime, '', BELOW), []);
+  assert.deepEqual(keys(runtime, '', actions), []);
+  assert.ok(transport.dispatches.some(({ target }) => target.slotId === BELOW && target.sessionId === 's1'));
+  assert.ok(plugin.calls.some(([id, scope, session]) => id === 'chat' && scope === 'session' && session === 's1'));
+  assert.equal(plugin.errors.filter((error) => error === 'SESSION_REQUIRED').length, 3);
+  await click('chat');
+  await act(async () => navigate('work'));
+  await act(async () => plugin.resume());
+  assert.deepEqual(edits, Array(4).fill('write work'));
+  assert.equal(plugin.errors.filter((error) => error === 'unavailable').length, 5);
+});
+
 test('a view of a slot can fill the slot again from its ready, although the last submission ends its offer', async (t) => {
   const dom = installDom(t);
   const runtime = createWebUIRuntime({ transport: createMockTransport(), catalog: componentCatalog });
@@ -2219,38 +2377,134 @@ export function register(registrar) {
     await until(() => dialog().textContent.includes('visible welcome'), 'without the service entry the page entry shows');
   });
 
-test('a view whose ready notification fails leaves a failure in its place, as a failed service frame does', async (t) => {
+test('a failed page ready leaves no placeholder and other packages still render', async (t) => {
   const dom = installDom(t);
-  t.mock.method(console, 'error', () => undefined);
-  const transport = createMockTransport();
-  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+  const reported = t.mock.method(console, 'error', () => undefined);
+  const runtime = createWebUIRuntime({ transport: createMockTransport(), catalog: componentCatalog });
   runtime.start();
   t.after(() => runtime.dispose());
   const page = await loadPage(t, [
-    { ...descriptor('pkg.broken', [view('menu', FOOTER, 'application')]), source: `
+    {
+      ...descriptor('pkg.broken', [view('menu', FOOTER, 'application')]),
+      source: `
 export function register(registrar) {
   registrar.registerEventHandler('ui.ready', () => { throw new Error('broken package'); }, { viewId: 'menu' });
-}` },
-    { ...descriptor('pkg.fine', [view('menu', FOOTER, 'application')]), source: `
+}`,
+    },
+    {
+      ...descriptor('pkg.fine', [view('menu', FOOTER, 'application')]),
+      source: `
 export function register(registrar) {
   registrar.registerEventHandler('ui.ready', (_event, ops) =>
     ops.ui.render({ root: { component: 'Text', props: { value: 'fine' } } }), { viewId: 'menu' });
-}` },
+}`,
+    },
   ]);
-  const mounted = await mountTree(dom, createElement(WebUIExtensionRoot,
-    { startup: page.startup, subscribePublicationChanged: () => () => {} },
-    createElement(I18nextProvider, { i18n: await pageI18n() },
-      createElement(WebUIProvider, { runtime, registry: componentRendererRegistry },
-        createElement(WebUIHost, { slotId: FOOTER, sessionId: '' })))));
-  const failures = () => [...mounted.container.querySelectorAll('[data-testid="web-extensions-view-error"]')];
-  await until(() => failures().length === 1, 'the failure of the view is shown in its place');
-  const failed = instances(runtime, '', FOOTER).find((instance) => instance.target.packageId === 'pkg.broken');
-  assert.equal(failed.page, 'declared');
-  assert.equal(failed.frame, null, 'the failed view has no frame');
-  assert.equal(failed.actionFailed, true);
-  assert.ok(instances(runtime, '', FOOTER).some((instance) => instance.frame?.tree.props.value === 'fine'),
-    'a package that answers its notification is not held back by another one that fails');
+  const mounted = await mountTree(
+    dom,
+    createElement(
+      WebUIExtensionRoot,
+      { startup: page.startup, subscribePublicationChanged: () => () => {} },
+      createElement(
+        I18nextProvider,
+        { i18n: await pageI18n() },
+        createElement(
+          WebUIProvider,
+          { runtime, registry: componentRendererRegistry },
+          createElement(WebUIHost, { slotId: FOOTER, sessionId: '' }),
+        ),
+      ),
+    ),
+  );
+  await until(() => mounted.container.textContent === 'fine', 'the healthy view renders');
+  assert.deepEqual(
+    instances(runtime, '', FOOTER).map((instance) => instance.target.packageId),
+    ['pkg.fine'],
+  );
+  assert.equal(mounted.container.querySelector('[role="alert"]'), null);
+  assert.deepEqual(
+    reported.mock.calls
+      .map((call) => call.arguments)
+      .filter(([message]) => message === 'WebUI extension handler failed'),
+    [['WebUI extension handler failed', 'pkg.broken', 'ui.ready', 'Error']],
+  );
 });
+
+for (const failure of ['Error', 'AbortError']) {
+  test(`a failed click keeps the entry and a ready ${failure} prevents late writes`, async (t) => {
+    const dom = installDom(t);
+    const reported = t.mock.method(console, 'error', () => undefined);
+    const runtime = createWebUIRuntime({ transport: createMockTransport(), catalog: componentCatalog });
+    runtime.start();
+    t.after(() => runtime.dispose());
+    const page = await loadPage(t, [
+      {
+        ...descriptor('pkg.entry', [view('welcome', 'application.entry', 'application')]),
+        source: `
+export let failReady;
+export let finishOtherTask;
+export let lateResult;
+export function register(registrar) {
+  registrar.registerEventHandler('ui.ready', async (_, ops) => {
+    await ops.ui.render({ root: { component: 'Button', props: { value: 'Try' }, events: { 'ui.click': { id: 'try' } } } });
+    const first = new Promise((_, reject) => { failReady = reject; });
+    const second = new Promise(resolve => { finishOtherTask = resolve; }).then(async () => {
+      try {
+        await ops.ui.render({ root: { component: 'Text', props: { value: 'late' } } });
+        lateResult = 'drawn';
+      } catch (error) { lateResult = error.name; }
+    });
+    await Promise.all([first, second]);
+  }, { viewId: 'welcome' });
+  registrar.registerEventHandler('ui.click', () => { throw new Error('click'); }, { actionId: 'try' });
+}`,
+      },
+    ]);
+    const mounted = await mountTree(
+      dom,
+      createElement(
+        WebUIExtensionRoot,
+        { startup: page.startup, subscribePublicationChanged: () => () => {} },
+        createElement(
+          I18nextProvider,
+          { i18n: await pageI18n() },
+          createElement(
+            WebUIProvider,
+            { runtime, registry: componentRendererRegistry },
+            createElement(WebUIEntryHost, null, createElement('main', null, 'Workspace')),
+          ),
+        ),
+      ),
+    );
+    const dialog = () => mounted.container.querySelector('dialog');
+    const workspace = () => mounted.container.querySelector('[data-testid="webui-entry-content"]');
+    await until(() => dialog()?.open && buttonIn(dialog(), 'Try'), 'ready draws the entry before finishing');
+    assert.ok(workspace().hasAttribute('inert'));
+    const button = buttonIn(dialog(), 'Try');
+    await act(async () => button.click());
+    assert.equal(buttonIn(dialog(), 'Try'), button);
+    assert.equal(dialog().querySelector('[role="alert"]'), null);
+    const plugin = page.plugins['pkg.entry'];
+    const error = failure === 'AbortError' ? new DOMException('cancelled request', 'AbortError') : new Error('startup');
+    await act(async () => plugin.failReady(error));
+    assert.equal(dialog().open, false, 'failed ready releases the modal dialog');
+    assert.equal(workspace().hasAttribute('inert'), false);
+    assert.deepEqual(keys(runtime, '', 'application.entry'), []);
+    await act(async () => plugin.finishOtherTask());
+    assert.equal(plugin.lateResult, 'AbortError');
+    assert.equal(dialog().open, false);
+    assert.equal(workspace().hasAttribute('inert'), false);
+    assert.deepEqual(keys(runtime, '', 'application.entry'), []);
+    const expected = [['WebUI extension handler failed', 'pkg.entry', 'ui.click', 'Error']];
+    if (failure === 'Error') expected.push(['WebUI extension handler failed', 'pkg.entry', 'ui.ready', 'Error']);
+    assert.deepEqual(
+      reported.mock.calls
+        .map((call) => call.arguments)
+        .filter(([message]) => message === 'WebUI extension handler failed'),
+      expected,
+    );
+  });
+}
 
 test('two panels of one package registered under the same key are two tabs, and a saved service tab keeps its place',
   async (t) => {

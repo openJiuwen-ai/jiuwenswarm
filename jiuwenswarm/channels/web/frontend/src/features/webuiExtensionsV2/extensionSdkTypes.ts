@@ -123,7 +123,7 @@ export interface WebUIOps {
     delete(key: string): Promise<void>;
   };
   readonly assets: { url(packagePath: string): string };
-  readonly composer: { setDraft(text: string): Promise<void> };
+  readonly conversationInput: { setDraft(text: string): Promise<void> };
   readonly messages: {
     send(name: string, payload: JsonValue): Promise<JsonValue>;
     /** Dispatch within the current Handler task using yield*. */
@@ -138,7 +138,7 @@ export interface ExtensionContext {
   /** Raw local WorkSwarm session ID. Use conversation.ref to identify any service session. */
   readonly sessionId?: string;
   readonly ops: WebUIOps;
-  readonly composer: WebUIOps['composer'];
+  readonly conversationInput: WebUIOps['conversationInput'];
   send(name: string, payload: JsonValue): Promise<JsonValue>;
   assetUrl(packagePath: string): string;
 }

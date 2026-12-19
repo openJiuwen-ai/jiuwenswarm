@@ -79,13 +79,12 @@ export function WebUIHost({
   const slotRule = (runtime?.getCatalog() ?? componentCatalog).getSlot(slotId);
   const resolvedScope = scopeOverride ?? mountOptions?.scope
     ?? (sessionOverride === '' && slotRule?.scopes.includes('application') ? 'application' : slotRule?.scopes[0]) ?? 'session';
-  const isApplicationSlot = resolvedScope === 'application';
-  const sessionId = sessionOverride === undefined ? (isApplicationSlot ? '' : viewContext.sessionId) : sessionOverride;
-  const sessionKey = isApplicationSlot ? undefined
-    : sessionOverride ?? sessionId ?? undefined;
+  const requiresSession = resolvedScope === 'session';
+  const sessionId = sessionOverride === undefined ? (requiresSession ? viewContext.sessionId : '') : sessionOverride;
+  const sessionKey = requiresSession ? (sessionId ?? undefined) : undefined;
   const legalScope = !!slotRule?.scopes.includes(resolvedScope) && !slotRule.declarationOnly;
   // A new-conversation draft belongs to the browser. There is no service-side session to notify.
-  const hasTarget = legalScope && (isApplicationSlot ? sessionId === '' : !!sessionId);
+  const hasTarget = legalScope && (requiresSession ? !!sessionId : sessionId === '');
   const [mountHandle, setMountHandle] = useState<WebUIMountHandle | null>(null);
   const preference = useSyncExternalStore(subscribePreferences, preferenceVersion, preferenceVersion);
 
@@ -133,7 +132,7 @@ export function WebUIHost({
 
   /** Mount the page views of this slot; each is notified that the slot is ready. */
   function mounts(): ReactNode {
-    return legalScope && mountLocal && (isApplicationSlot || sessionKey) ? (
+    return hasTarget && mountLocal ? (
       <WebUIExtensionSlot
         mountOnly
         listItem={listItem}

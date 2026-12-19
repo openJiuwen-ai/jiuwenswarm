@@ -8,11 +8,15 @@ import { useOptionalWebUIAppContext } from '../webui/react/WebUIProvider';
 import { appearanceAssets, validateAppearance, type WebUIAppearanceChange } from '../webui/appearance/appearance';
 import { componentRendererRegistry } from '../webui/renderer/adapters/componentRegistry';
 import type { WebUIStyleOverrides } from '../webui/renderer/types';
-import { WebUIPageInstanceError, type WebUIRuntime } from '../webui/runtime/types';
+import type { WebUIRuntime } from '../webui/runtime/types';
 import type { ConversationListItemContext, Locale } from './extensionSdkTypes';
 import { combineSignals } from './combineSignals';
 import {
-  pageCaller, pageInvocation, pageSource, retainViewAddress, type PageContext, type PageHostBindings,
+  pageCaller,
+  pageInvocation,
+  retainViewAddress,
+  type PageContext,
+  type PageHostBindings,
 } from './pageInstances';
 import { subscribeWsEvents } from './pageWsEvents';
 import type { Invocation } from './webuiOps';
@@ -97,7 +101,7 @@ function ExtensionMount({
   // Register every address during layout: a ready handler may also draw into a sibling view.
   const target = ownTarget(view, mountedTarget, bindings?.sessionId);
   useLayoutEffect(() => {
-    if (runtime) return retainViewAddress(registry, target);
+    if (runtime) return retainViewAddress(registry, target, () => current.current.bindings);
   }, [registry, view, sessionKey, runtime]);
 
   // Slot owners are replaced during layout. Only then may ui.ready submit the first frame.
@@ -125,7 +129,6 @@ function ExtensionMount({
     // Host capabilities follow the latest bindings of this mount, for the view and for what it renders.
     const host: PageHostBindings = {
       get workMode() { return current.current.bindings?.workMode; },
-      get setDraft() { return current.current.bindings?.setDraft; },
       ...(updateAppearance ? {
         applyAppearance: async (config?: WebUIAppearanceChange | null) => {
           signal.throwIfAborted();
@@ -133,20 +136,7 @@ function ExtensionMount({
         },
       } : {}),
     };
-    // The functions below are hoisted, so they read the runtime through a reference that the
-    // guard above has already proved to exist.
-    const pageRuntime = runtime;
     const context: PageContext = { registry, runtime, view, host };
-    const source = pageSource(context, true);
-
-    function reportStartupFailure(error: unknown) {
-      // Nothing is shown for a view that is gone or whose action is over.
-      if (signal.aborted || (error instanceof DOMException && error.name === 'AbortError')
-        || (error instanceof WebUIPageInstanceError && error.code === 'SLOT_FULL')) return;
-      pageRuntime.reportPageStartupFailure(target, source);
-      current.current.onFrameStatus?.('failed');
-    }
-
     const caller = pageCaller(context, target);
     let unsubscribeWsEvents: (() => void) | undefined;
     void registry
@@ -156,7 +146,13 @@ function ExtensionMount({
           unsubscribeWsEvents = subscribeWsEvents(events, caller, signal);
         }
       })
-      .catch(reportStartupFailure)
+      .catch(() => {
+        if (signal.aborted) return;
+        // Stop unfinished ready tasks before releasing the frame they could otherwise recreate.
+        controller.abort();
+        runtime.reportPageStartupFailure(target);
+        current.current.onFrameStatus?.('failed');
+      })
       .finally(() => current.current.onReadySettled?.(view));
 
     return () => {

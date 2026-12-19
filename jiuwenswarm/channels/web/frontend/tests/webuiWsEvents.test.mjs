@@ -1137,7 +1137,7 @@ test('view Ops keep package storage and enforce host bindings and handler lifeti
       registrar.registerWsEventHandler('async', async (frame, ops) => {
         await ops.localStorage.set('key','value');
         state.value = await ops.localStorage.get('key');
-        state.draft = await ops.composer.setDraft('x').then(()=>true,()=>false);
+        state.draft = await ops.conversationInput.setDraft('x').then(()=>true,()=>false);
         state.appearance = await ops.appearance.apply(null).then(()=>true,()=>false);
         state.ops=ops;
       }, {viewId:'sample'});
@@ -1154,6 +1154,7 @@ test('view Ops keep package storage and enforce host bindings and handler lifeti
   assert.equal(await state.microtask, 'AbortError');
   assert.equal(mount.shown(), undefined);
   assert.equal(state.value, 'value');
+  assert.equal('composer' in state.ops, false);
   assert.equal(state.draft, false);
   assert.equal(state.appearance, false);
   await assert.rejects(state.ops.localStorage.set('key', 'late'), { name: 'AbortError' });

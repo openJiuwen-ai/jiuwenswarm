@@ -41,7 +41,7 @@ export interface WebUIComponentRule {
   prepare?: (props: Record<string, unknown>) => Record<string, unknown>;
 }
 
-export type WebUISlotScope = 'session' | 'application';
+export type WebUISlotScope = 'session' | 'application' | 'draft';
 
 export interface WebUISlotRule {
   id: string;
@@ -65,8 +65,8 @@ export interface WebUISlotRule {
   rerender?: 'rebuild' | 'keep-mounted';
 }
 
-export function isPageOnlySlot(slot: WebUISlotRule): boolean {
-  return slot.pageContext !== undefined;
+export function isPageOnlySlot(slot: WebUISlotRule, scope: WebUISlotScope): boolean {
+  return scope === 'draft' || slot.pageContext !== undefined;
 }
 
 export interface WebUICatalog {
