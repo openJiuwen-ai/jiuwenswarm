@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Callable
 from typing import Any
 
@@ -246,11 +247,445 @@ def _validate_template_runtime_semantics(messages: list[dict[str, Any]]) -> None
                     )
 
 
+_CHART_ALLOWED_PROPS = frozenset(
+    {"type", "title", "categories", "series", "xAxis", "yAxis", "legend", "height"}
+)
+_CHART_TYPES = frozenset({"line", "bar", "column"})
+_CHART_SERIES_ALLOWED_PROPS = frozenset({"name", "data"})
+_CHART_AXIS_ALLOWED_PROPS = frozenset({"show", "title"})
+_CHART_LEGEND_ALLOWED_PROPS = frozenset({"show", "position"})
+_CHART_LEGEND_POSITIONS = frozenset({"top", "bottom"})
+_CHART_MAX_SERIES = 8
+_CHART_MAX_CATEGORIES = 2000
+_CHART_MAX_POINTS_PER_SERIES = 2000
+_CHART_MAX_TOTAL_POINTS = 10000
+_CHART_MAX_TITLE_LENGTH = 256
+_CHART_MAX_LABEL_LENGTH = 128
+_CHART_MAX_ABS_VALUE = 1e15
+_CHART_MIN_HEIGHT = 200
+_CHART_MAX_HEIGHT = 640
+
+_CHART_UNRESOLVED = object()
+
+
+def _entry_to_data_node(entry: dict[str, Any]) -> Any:
+    value_map = entry.get("valueMap")
+    if isinstance(value_map, list):
+        node: dict[str, Any] = {}
+        for child in value_map:
+            if isinstance(child, dict) and isinstance(child.get("key"), str):
+                node[child["key"]] = _entry_to_data_node(child)
+        return node
+    for key in ("valueString", "valueNumber", "valueBoolean"):
+        if key in entry:
+            return entry[key]
+    return None
+
+
+def _assign_data_entry(tree: dict[str, Any], path: str, entry: dict[str, Any]) -> None:
+    segments = [segment for segment in path.split("/") if segment]
+    node_value = _entry_to_data_node(entry)
+    if not segments:
+        if isinstance(node_value, dict):
+            tree.update(node_value)
+        return
+    target = tree
+    for segment in segments[:-1]:
+        child = target.get(segment)
+        if not isinstance(child, dict):
+            child = {}
+            target[segment] = child
+        target = child
+    target[segments[-1]] = node_value
+
+
+def _build_surface_data_models(messages: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    models: dict[str, dict[str, Any]] = {}
+    for message in messages:
+        update = message.get("dataModelUpdate")
+        if not isinstance(update, dict):
+            continue
+        surface_id = update.get("surfaceId")
+        if not isinstance(surface_id, str):
+            continue
+        base_path = _normalize_data_path(update.get("path", "/"))
+        tree = models.setdefault(surface_id, {})
+        contents = update.get("contents")
+        if not isinstance(contents, list):
+            continue
+        for entry in contents:
+            if not isinstance(entry, dict) or not isinstance(entry.get("key"), str):
+                continue
+            _assign_data_entry(tree, _join_data_path(base_path, entry["key"]), entry)
+    return models
+
+
+def _is_canonical_chart_index(key: str) -> bool:
+    # Chart arrays have at most 2000 entries. Bounding the key length also
+    # avoids Python's huge-integer conversion limit on untrusted input.
+    if not key.isascii() or not key.isdigit() or len(key) > 4:
+        return False
+    return key == str(int(key))
+
+
+def _data_node_to_value(node: Any) -> Any:
+    if not isinstance(node, dict):
+        return node
+    keys = list(node.keys())
+    if keys and all(_is_canonical_chart_index(key) for key in keys):
+        indices = sorted(int(key) for key in keys)
+        if indices == list(range(len(indices))):
+            return [_data_node_to_value(node[str(index)]) for index in range(len(indices))]
+    return {key: _data_node_to_value(child) for key, child in node.items()}
+
+
+def _resolve_chart_data_path(
+    models: dict[str, dict[str, Any]],
+    surface_id: str,
+    path: str,
+) -> Any:
+    tree = models.get(surface_id)
+    if tree is None:
+        return _CHART_UNRESOLVED
+    normalized = _normalize_data_path(path)
+    if normalized == "/":
+        return tree
+    node: Any = tree
+    for segment in [segment for segment in normalized.split("/") if segment]:
+        if not isinstance(node, dict) or segment not in node:
+            return _CHART_UNRESOLVED
+        node = node[segment]
+    return node
+
+
+def _resolve_chart_value_spec(
+    spec: Any,
+    field: str,
+    literal_key: str,
+    surface_id: str,
+    models: dict[str, dict[str, Any]],
+    where: str,
+    *,
+    required: bool,
+) -> Any:
+    if spec is None:
+        if required:
+            raise ValueError(f"{where}: {field} is required")
+        return None
+    if not isinstance(spec, dict):
+        raise ValueError(
+            f"{where}: {field} must be an object with exactly one of "
+            f"'{literal_key}' or 'path'"
+        )
+    unknown = sorted(set(spec) - {literal_key, "path"})
+    if unknown:
+        raise ValueError(
+            f"{where}: {field} has unsupported keys {unknown}; "
+            f"use exactly one of '{literal_key}' or 'path'"
+        )
+    has_literal = literal_key in spec
+    has_path = "path" in spec
+    if has_literal == has_path:
+        raise ValueError(
+            f"{where}: {field} must contain exactly one of '{literal_key}' or 'path'"
+        )
+    if has_literal:
+        return spec[literal_key]
+    path = spec["path"]
+    if not isinstance(path, str) or not path.strip():
+        raise ValueError(f"{where}: {field} path must be a non-empty string")
+    node = _resolve_chart_data_path(models, surface_id, path)
+    if node is _CHART_UNRESOLVED:
+        raise ValueError(
+            f"{where}: {field} path {path!r} does not resolve in the current "
+            f"response data model for surface {surface_id!r}"
+        )
+    return _data_node_to_value(node)
+
+
+def _resolve_chart_text(
+    spec: Any,
+    field: str,
+    max_length: int,
+    surface_id: str,
+    models: dict[str, dict[str, Any]],
+    where: str,
+) -> None:
+    if spec is None:
+        return
+    value = _resolve_chart_value_spec(
+        spec, field, "literalString", surface_id, models, where, required=False
+    )
+    if not isinstance(value, str):
+        raise ValueError(f"{where}: {field} must resolve to a string")
+    if len(value) > max_length:
+        raise ValueError(
+            f"{where}: {field} exceeds {max_length} characters ({len(value)})"
+        )
+
+
+def _coerce_chart_array(value: Any) -> Any:
+    """Treat an empty A2UI valueMap as an empty array for array-typed chart fields.
+
+    A2UI 0.8 encodes both maps and arrays as valueMap adjacency lists, so an
+    empty valueMap resolves to ``{}``; for categories/series/series.data the
+    empty array is the only valid reading. A non-empty plain object is still
+    rejected by the callers.
+    """
+    if isinstance(value, dict) and not value:
+        return []
+    return value
+
+
+def _resolve_chart_categories(
+    spec: Any,
+    surface_id: str,
+    models: dict[str, dict[str, Any]],
+    where: str,
+) -> list[str]:
+    value = _resolve_chart_value_spec(
+        spec, "categories", "literalArray", surface_id, models, where, required=True
+    )
+    value = _coerce_chart_array(value)
+    if not isinstance(value, list):
+        raise ValueError(f"{where}: categories must resolve to a string array")
+    if len(value) > _CHART_MAX_CATEGORIES:
+        raise ValueError(
+            f"{where}: categories exceeds {_CHART_MAX_CATEGORIES} entries ({len(value)})"
+        )
+    for index, item in enumerate(value):
+        if not isinstance(item, str):
+            raise ValueError(f"{where}: categories[{index}] must be a string")
+        if len(item) > _CHART_MAX_LABEL_LENGTH:
+            raise ValueError(
+                f"{where}: categories[{index}] exceeds {_CHART_MAX_LABEL_LENGTH} characters"
+            )
+    return value
+
+
+def _validate_chart_number(value: Any, field: str, where: str) -> None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{where}: {field} must be a number")
+    if not math.isfinite(value):
+        raise ValueError(f"{where}: {field} must be a finite number")
+    if abs(value) > _CHART_MAX_ABS_VALUE:
+        raise ValueError(
+            f"{where}: {field} exceeds the allowed magnitude {_CHART_MAX_ABS_VALUE}"
+        )
+
+
+def _resolve_chart_series(
+    spec: Any,
+    surface_id: str,
+    models: dict[str, dict[str, Any]],
+    where: str,
+) -> list[dict[str, Any]]:
+    value = _resolve_chart_value_spec(
+        spec, "series", "literalArray", surface_id, models, where, required=True
+    )
+    value = _coerce_chart_array(value)
+    if not isinstance(value, list):
+        raise ValueError(f"{where}: series must resolve to an array of series objects")
+    if len(value) > _CHART_MAX_SERIES:
+        raise ValueError(
+            f"{where}: series exceeds {_CHART_MAX_SERIES} entries ({len(value)})"
+        )
+    names: set[str] = set()
+    normalized: list[dict[str, Any]] = []
+    for index, item in enumerate(value):
+        if not isinstance(item, dict):
+            raise ValueError(
+                f"{where}: series[{index}] must be an object with 'name' and 'data'"
+            )
+        unknown = sorted(set(item) - _CHART_SERIES_ALLOWED_PROPS)
+        if unknown:
+            raise ValueError(
+                f"{where}: series[{index}] has unsupported keys {unknown}; "
+                "only 'name' and 'data' are allowed"
+            )
+        name = item.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"{where}: series[{index}].name must be a non-empty string")
+        if len(name) > _CHART_MAX_LABEL_LENGTH:
+            raise ValueError(
+                f"{where}: series[{index}].name exceeds {_CHART_MAX_LABEL_LENGTH} characters"
+            )
+        if name in names:
+            raise ValueError(f"{where}: duplicate series name {name!r}")
+        names.add(name)
+        data = _coerce_chart_array(item.get("data"))
+        if not isinstance(data, list):
+            raise ValueError(f"{where}: series[{index}].data must be a number array")
+        if len(data) > _CHART_MAX_POINTS_PER_SERIES:
+            raise ValueError(
+                f"{where}: series[{index}].data exceeds "
+                f"{_CHART_MAX_POINTS_PER_SERIES} points ({len(data)})"
+            )
+        for point_index, point in enumerate(data):
+            _validate_chart_number(point, f"series[{index}].data[{point_index}]", where)
+        normalized.append({"name": name, "data": data})
+    return normalized
+
+
+def _validate_chart_data_shape(
+    categories: list[str],
+    series: list[dict[str, Any]],
+    where: str,
+) -> None:
+    total_points = 0
+    for item in series:
+        if len(item["data"]) != len(categories):
+            raise ValueError(
+                f"{where}: series {item['name']!r} has {len(item['data'])} data "
+                f"points but categories has {len(categories)} entries; lengths "
+                "must match exactly"
+            )
+        total_points += len(item["data"])
+    if total_points > _CHART_MAX_TOTAL_POINTS:
+        raise ValueError(
+            f"{where}: total data points exceed {_CHART_MAX_TOTAL_POINTS} "
+            f"({total_points})"
+        )
+
+
+def _validate_chart_axis(
+    axis: Any,
+    axis_name: str,
+    surface_id: str,
+    models: dict[str, dict[str, Any]],
+    where: str,
+) -> None:
+    if axis is None:
+        return
+    if not isinstance(axis, dict):
+        raise ValueError(f"{where}: {axis_name} must be an object")
+    unknown = sorted(set(axis) - _CHART_AXIS_ALLOWED_PROPS)
+    if unknown:
+        raise ValueError(
+            f"{where}: {axis_name} has unsupported keys {unknown}; "
+            "only 'show' and 'title' are allowed"
+        )
+    show = axis.get("show")
+    if show is not None and not isinstance(show, bool):
+        raise ValueError(f"{where}: {axis_name}.show must be a boolean")
+    _resolve_chart_text(
+        axis.get("title"),
+        f"{axis_name}.title",
+        _CHART_MAX_LABEL_LENGTH,
+        surface_id,
+        models,
+        where,
+    )
+
+
+def _validate_chart_legend(legend: Any, where: str) -> None:
+    if legend is None:
+        return
+    if isinstance(legend, bool):
+        return
+    if not isinstance(legend, dict):
+        raise ValueError(f"{where}: legend must be a boolean or an object")
+    unknown = sorted(set(legend) - _CHART_LEGEND_ALLOWED_PROPS)
+    if unknown:
+        raise ValueError(
+            f"{where}: legend has unsupported keys {unknown}; "
+            "only 'show' and 'position' are allowed"
+        )
+    show = legend.get("show")
+    if show is not None and not isinstance(show, bool):
+        raise ValueError(f"{where}: legend.show must be a boolean")
+    position = legend.get("position")
+    if position is not None and position not in _CHART_LEGEND_POSITIONS:
+        raise ValueError(
+            f"{where}: legend.position must be one of {sorted(_CHART_LEGEND_POSITIONS)}"
+        )
+
+
+def _validate_chart_height(height: Any, where: str) -> None:
+    if height is None:
+        return
+    if isinstance(height, bool) or not isinstance(height, (int, float)):
+        raise ValueError(f"{where}: height must be a number")
+    if not float(height).is_integer():
+        raise ValueError(f"{where}: height must be an integer pixel value")
+    if height < _CHART_MIN_HEIGHT or height > _CHART_MAX_HEIGHT:
+        raise ValueError(
+            f"{where}: height must be between {_CHART_MIN_HEIGHT} and "
+            f"{_CHART_MAX_HEIGHT} pixels"
+        )
+
+
+def _validate_chart_component(
+    surface_id: str,
+    component_id: str,
+    props: Any,
+    models: dict[str, dict[str, Any]],
+) -> None:
+    where = f"Chart component {component_id!r}"
+    if not isinstance(props, dict):
+        raise ValueError(f"{where}: props must be an object")
+    unknown = sorted(set(props) - _CHART_ALLOWED_PROPS)
+    if unknown:
+        raise ValueError(
+            f"{where}: unsupported fields {unknown}; only "
+            f"{sorted(_CHART_ALLOWED_PROPS)} are allowed"
+        )
+    chart_type = props.get("type")
+    if chart_type not in _CHART_TYPES:
+        raise ValueError(
+            f"{where}: type must be one of {sorted(_CHART_TYPES)}, got {chart_type!r}"
+        )
+    _resolve_chart_text(
+        props.get("title"),
+        "title",
+        _CHART_MAX_TITLE_LENGTH,
+        surface_id,
+        models,
+        where,
+    )
+    categories = _resolve_chart_categories(
+        props.get("categories"), surface_id, models, where
+    )
+    series = _resolve_chart_series(props.get("series"), surface_id, models, where)
+    _validate_chart_data_shape(categories, series, where)
+    for axis_name in ("xAxis", "yAxis"):
+        _validate_chart_axis(props.get(axis_name), axis_name, surface_id, models, where)
+    _validate_chart_legend(props.get("legend"), where)
+    _validate_chart_height(props.get("height"), where)
+
+
+def _validate_chart_semantics(messages: list[dict[str, Any]]) -> None:
+    models = _build_surface_data_models(messages)
+    for message in messages:
+        surface_update = message.get("surfaceUpdate")
+        if not isinstance(surface_update, dict):
+            continue
+        surface_id = surface_update.get("surfaceId")
+        if not isinstance(surface_id, str):
+            surface_id = ""
+        components = surface_update.get("components")
+        if not isinstance(components, list):
+            continue
+        for component in components:
+            if not isinstance(component, dict):
+                continue
+            wrapper = component.get("component")
+            if not isinstance(wrapper, dict) or "Chart" not in wrapper:
+                continue
+            component_id = component.get("id")
+            if not isinstance(component_id, str):
+                component_id = "<unknown>"
+            _validate_chart_component(
+                surface_id, component_id, wrapper["Chart"], models
+            )
+
+
 def validate_a2ui_messages(catalog: Any, messages: list[dict[str, Any]]) -> None:
     if not messages:
         raise ValueError("A2UI message list is empty")
     catalog.validator.validate(messages)
     _validate_template_runtime_semantics(messages)
+    _validate_chart_semantics(messages)
 
 
 def validate_a2ui_response(
