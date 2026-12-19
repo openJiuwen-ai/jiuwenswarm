@@ -31,7 +31,10 @@ from openjiuwen.harness.tools.todo_store import (
 from jiuwenswarm.agents.harness.common.rails.task_execution_rail import (
     is_todo_close_nudge,
 )
-from jiuwenswarm.agents.harness.common.rails.todo_close_gate import TodoCloseGate
+from jiuwenswarm.agents.harness.common.rails.todo_close_gate import (
+    TodoCloseGate,
+    round_hold_coordinator,
+)
 from jiuwenswarm.agents.harness.common.skip_tool_compat import mark_skipped
 from jiuwenswarm.agents.harness.common.tools.todo_resume import (
     is_persistent_todo,
@@ -318,7 +321,10 @@ class FlashTodoRail(DeepAgentRail):
             return
         self._inject_step_warning()
         can_nudge = self._can_nudge(ctx)
-        await self._close_gate.arm(ctx.session, can_nudge=can_nudge)
+        # 与产物交付守卫共用正文缓冲时，HOLD 意图交给回合级协调器统一提交。
+        await self._close_gate.arm(
+            ctx.session, can_nudge=can_nudge, coordinator=round_hold_coordinator(ctx)
+        )
         # 待办 hold 会吞掉整段正文。它没挂上时（不能催办，或催办已经用过），
         # 只挂住仍可能是拒答的短前缀，避免原文和停止提示拼在一起。
         if not can_nudge or self._close_gate.used:
@@ -326,13 +332,14 @@ class FlashTodoRail(DeepAgentRail):
 
     async def after_model_call(self, ctx) -> None:
         prepare_todo_batch(ctx)
+        coordinator = round_hold_coordinator(ctx)
         if self._waiting_or_stopped(ctx):
-            await self._close_gate.finish(ctx.session, dropped=False)
+            await self._close_gate.finish(ctx.session, dropped=False, coordinator=coordinator)
             await self._refusal_scrub.finish(ctx.session, dropped=False)
             return
         if self._replace_canned_refusal(ctx):
             # 先丢掉挂起的拒答原文，再写提示。顺序反了会被同一次 hold 一起丢掉。
-            await self._close_gate.finish(ctx.session, dropped=True)
+            await self._close_gate.finish(ctx.session, dropped=True, coordinator=coordinator)
             await self._refusal_scrub.finish(ctx.session, dropped=True)
             # 进行中的待办会把后续正文收进任务卡。先收口，停止提示才落在回答气泡。
             await self._close_open_task_segment(ctx.session)
@@ -349,7 +356,7 @@ class FlashTodoRail(DeepAgentRail):
                     [todo_id for todo_id, _ in self._unfinished_todos],
                 )
         finally:
-            await self._close_gate.finish(ctx.session, dropped=dropped)
+            await self._close_gate.finish(ctx.session, dropped=dropped, coordinator=coordinator)
             await self._refusal_scrub.finish(ctx.session, dropped=False)
         if not dropped and ctx.session is not None:
             await self._track_step_declaration(ctx)

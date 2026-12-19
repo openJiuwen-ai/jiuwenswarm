@@ -81,7 +81,7 @@ async def test_coding_artifact_rail_fires_hook_once_without_task_lifecycle(
         return True
 
     monkeypatch.setattr(
-        "jiuwenswarm.agents.harness.code.rails.coding_artifact_post_process_rail."
+        "jiuwenswarm.agents.harness.common.rails.artifact_post_process_rail."
         "fire_artifact_hook",
         _record_hook,
     )
@@ -112,7 +112,7 @@ async def test_coding_artifact_rail_registers_turn_artifacts(tmp_path, monkeypat
         return True
 
     monkeypatch.setattr(
-        "jiuwenswarm.agents.harness.code.rails.coding_artifact_post_process_rail."
+        "jiuwenswarm.agents.harness.common.rails.artifact_post_process_rail."
         "fire_artifact_hook",
         _record_hook,
     )
@@ -140,7 +140,7 @@ async def test_coding_artifact_rail_deduplicates_unchanged_file_across_invokes(
         return True
 
     monkeypatch.setattr(
-        "jiuwenswarm.agents.harness.code.rails.coding_artifact_post_process_rail."
+        "jiuwenswarm.agents.harness.common.rails.artifact_post_process_rail."
         "fire_artifact_hook",
         _record_hook,
     )
@@ -177,7 +177,7 @@ async def test_coding_artifact_rail_ignores_todo_tools(monkeypatch) -> None:
         raise AssertionError("todo tools must not trigger artifact hooks")
 
     monkeypatch.setattr(
-        "jiuwenswarm.agents.harness.code.rails.coding_artifact_post_process_rail."
+        "jiuwenswarm.agents.harness.common.rails.artifact_post_process_rail."
         "fire_artifact_hook",
         _unexpected_hook,
     )
@@ -226,7 +226,7 @@ async def test_coauthor_header_is_disabled_by_default(tmp_path, monkeypatch) -> 
         return True
 
     monkeypatch.setattr(
-        "jiuwenswarm.agents.harness.code.rails.coding_artifact_post_process_rail."
+        "jiuwenswarm.agents.harness.common.rails.artifact_post_process_rail."
         "fire_artifact_hook",
         _successful_hook,
     )
@@ -250,7 +250,7 @@ async def test_coauthor_header_enabled_for_detected_code_artifact(
         return True
 
     monkeypatch.setattr(
-        "jiuwenswarm.agents.harness.code.rails.coding_artifact_post_process_rail."
+        "jiuwenswarm.agents.harness.common.rails.artifact_post_process_rail."
         "fire_artifact_hook",
         _successful_hook,
     )

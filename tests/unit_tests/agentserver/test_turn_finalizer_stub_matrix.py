@@ -53,7 +53,6 @@ from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import (
 )
 from jiuwenswarm.agents.harness.common.tools.send_file_to_user import (
     _SENT_FILE_PATHS_BY_SESSION,
-    SendFileToolkit,
     reset_send_file_request_context,
     set_send_file_request_context,
 )
@@ -78,10 +77,7 @@ from jiuwenswarm.server.runtime.skill_turbo import execution_contract
 
 # 每组连续跑的轮数（§7.2 要求 100）；本地快速验证可用环境变量调小。
 ROUNDS = int(os.environ.get("S3_TURN_STUB_ROUNDS", "100"))
-# 交付宣告组每轮跑 3 个 turn，奇偶轮已覆盖「模型选择 / 兜底降级 / 未变不重推 /
-# 重新生成重推」全部分支。100 轮压测在 CI 的 60s 用例超时（pytest-timeout）
-# 下必然超时，这里按分支覆盖取最小轮数。
-_DELIVERY_ROUNDS = 4
+# 100 轮压测在 CI 的 60s 用例超时（pytest-timeout）下必然超时，这里按分支覆盖取最小轮数。
 _UNFINISHED = {"in_progress", "pending"}
 _PPTX_MARKER = "💾 保存 PPTX"
 
@@ -403,19 +399,8 @@ def _closing(mode: str, rng: random.Random | None = None):
     return reply
 
 
-def _deliver(*paths: str):
-    return lambda _prompt: json.dumps(
-        {"todo_verdicts": [], "deliver": [{"path": path, "reason": "stub"} for path in paths]},
-        ensure_ascii=False,
-    )
-
-
 def _ids(count: int) -> list[str]:
     return [f"s{index}" for index in range(1, count + 1)]
-
-
-def _pushed_paths(pushes: list[dict[str, Any]]) -> list[str]:
-    return [item["path"] for push in pushes for item in push["payload"]["files"]]
 
 
 def _assert_single_terminal(turn: _Turn, turn_ids: list[str]) -> dict[str, Any]:
@@ -492,91 +477,6 @@ async def test_group1_completion_announcement(monkeypatch, tmp_path, behavior):
             if behavior == "A":
                 assert turn.work_calls == 0
             assert turn.answer.strip(), "收尾正文不得被吞掉"
-    finally:
-        await rig.stop()
-
-
-# -- §7.2 第二组：交付宣告（stub F）---------------------------------------------
-
-@pytest.mark.asyncio
-async def test_group2_delivery_announcement(monkeypatch, tmp_path):
-    rig = _Rig(monkeypatch, tmp_path)
-    await rig.start()
-    try:
-        for round_index in range(_DELIVERY_ROUNDS):
-            report = rig.workspace / f"report_{round_index}.pptx"
-            page = rig.workspace / f"page_{round_index}.png"
-            script = rig.workspace / f"build_{round_index}.py"
-            body = f"报告已生成：{report}"
-            steps = [
-                ("tools", [("bash", {"path": str(report), "marker": True})]),
-                ("tools", [("bash", {"path": str(page)})]),
-                ("tools", [("bash", {"path": str(script)})]),
-                _text(body),
-            ]
-            if round_index % 2:
-                # 模型核对失败：保守兜底只补发正文出现过的 Office / PDF / 压缩包。
-                closing, source, expected = _closing("garbage"), "fallback", [str(report)]
-            else:
-                # 模型只选最终成果：过程图、构建脚本与越界路径不得进入直发清单。
-                closing, source, expected = _deliver(str(report), "/etc/evil.pptx"), "model", [str(report)]
-
-            turn = await rig.turn(steps, closing=closing)
-            terminal = turn.turn_complete
-            assert terminal is not None
-            assert terminal["delivery_source"] == source, terminal
-            assert terminal.get("auto_delivered_artifacts", []) == expected, terminal
-            # 用户侧可观测到 chat.file，推送的正是系统直发的那些文件。
-            assert sorted(_pushed_paths(turn.pushed)) == sorted(expected), terminal
-            assert not [path for path in _pushed_paths(turn.pushed) if path.endswith((".png", ".py"))]
-
-            # 同一文件版本至多推送一次：文件未变时再次检出，不进候选集、不再推送。
-            again = await rig.turn(
-                [("tools", [("bash", {"path": str(report), "marker": True, "rewrite": False})]), _text(body)],
-                closing=_deliver(str(report)),
-            )
-            assert again.turn_complete is not None
-            assert again.turn_complete.get("auto_delivered_artifacts", []) == []
-            assert again.pushed == []
-
-            # 推送后重新生成的版本可以再次推送（版本级幂等）。
-            regenerated = await rig.turn(
-                [("tools", [("bash", {"path": str(report), "marker": True, "content": "v2"})]), _text(body)],
-                closing=_deliver(str(report)),
-            )
-            assert regenerated.turn_complete is not None
-            assert regenerated.turn_complete.get("auto_delivered_artifacts") == [str(report)]
-            assert _pushed_paths(regenerated.pushed) == [str(report)]
-    finally:
-        await rig.stop()
-
-
-@pytest.mark.asyncio
-async def test_group2_model_sent_but_ledger_failed_is_not_resent(monkeypatch, tmp_path):
-    """§7.2 第二组断言 6：模型已发送但记账失败，系统直发不重复投递同一版本。"""
-    rig = _Rig(monkeypatch, tmp_path)
-    await rig.start()
-    report = rig.workspace / "sent_by_model.pptx"
-    report.write_bytes(b"v1")
-    try:
-        async def broken_ledger(*args, **kwargs):
-            raise RuntimeError("ledger down")
-
-        monkeypatch.setattr(execution_contract, "record_delivery", broken_ledger)
-        token = set_send_file_request_context(request_id="model-send", session_id=rig.session_id, channel_id="web")
-        try:
-            await SendFileToolkit("", "", "").send_file([str(report)])
-        finally:
-            reset_send_file_request_context(token)
-        assert len(rig.pushes) == 1
-
-        turn = await rig.turn(
-            [("tools", [("bash", {"path": str(report), "marker": True, "rewrite": False})]), _text(f"报告：{report}")],
-            closing=_deliver(str(report)),
-        )
-        assert turn.turn_complete is not None
-        assert turn.turn_complete.get("auto_delivered_artifacts", []) == []
-        assert turn.pushed == [], "同一文件版本不得重复投递"
     finally:
         await rig.stop()
 

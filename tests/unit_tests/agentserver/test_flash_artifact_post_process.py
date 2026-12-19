@@ -29,6 +29,11 @@ from openjiuwen.harness import create_deep_agent
 from jiuwenswarm.agents.harness.code.rails.coding_artifact_post_process_rail import (
     CodingArtifactPostProcessRail,
 )
+from jiuwenswarm.agents.harness.common.rails.artifact_post_process_rail import (
+    ArtifactPostProcessRail,
+)
+from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import _EXTRA_ARTIFACTS
+from jiuwenswarm.agents.harness.flash.rails import FlashArtifactDeliveryRail
 from jiuwenswarm.agents.harness.common.tools.subagent_executor.context_vars import (
     reset_effective_request_workspace_dir, set_effective_request_workspace_dir,
 )
@@ -60,7 +65,7 @@ def _assemble_flash(monkeypatch, *, turbo_enabled=True):
     adapter = object.__new__(JiuwenSwarmFlashAdapter)
     config = adapter._apply_flash_react_override({"react": {
         "skill_turbo": {"enabled": turbo_enabled},
-    }})
+    }, "flash": {}})
     monkeypatch.setattr(interface_deep, "get_config", lambda: config)
     monkeypatch.setattr(interface_flash, "get_config", lambda: config)
     adapter._model = adapter._instance = None
@@ -96,7 +101,7 @@ def _assemble_flash(monkeypatch, *, turbo_enabled=True):
     # 技能执行规范（interface_flash 侧调用一次）。
     skill_protocol_builder.assert_not_called()
     flash_skill_protocol_builder.assert_called_once()
-    artifact_rails = [rail for rail in rails if isinstance(rail, CodingArtifactPostProcessRail)]
+    artifact_rails = [rail for rail in rails if isinstance(rail, ArtifactPostProcessRail)]
     assert artifact_rails == [adapter._flash_artifact_post_process_rail]
     assert not artifact_rails[0]._coauthor_header_enabled
     return adapter, rails
@@ -226,10 +231,10 @@ async def test_export_is_post_processed_before_send_and_reprocessed_after_edit(
 @pytest.mark.asyncio
 async def test_hello_and_turbo_outer_result_do_not_scan_or_post_process(monkeypatch, tmp_path):
     _, rails = _assemble_flash(monkeypatch)
-    rail = next(r for r in rails if isinstance(r, CodingArtifactPostProcessRail))
+    rail = next(r for r in rails if isinstance(r, ArtifactPostProcessRail))
     detector = Mock(side_effect=AssertionError("must not detect artifacts"))
     monkeypatch.setattr(
-        "jiuwenswarm.agents.harness.code.rails.coding_artifact_post_process_rail.detect_artifact_paths_safe",
+        "jiuwenswarm.agents.harness.common.rails.artifact_post_process_rail.detect_artifact_paths_safe",
         detector,
     )
     ctx = SimpleNamespace(session=SimpleNamespace(get_session_id=lambda: "flash"), inputs=None)
@@ -263,3 +268,49 @@ def test_config_reload_keeps_artifact_instance_without_reregistering(monkeypatch
         assert artifact not in replacements
         assert artifact not in removed
         assert adapter._flash_artifact_post_process_rail is artifact
+
+
+@pytest.mark.asyncio
+async def test_flash_mounts_only_delivery_rail_and_registers_once(monkeypatch, tmp_path):
+    adapter, rails = _assemble_flash(monkeypatch)
+    artifact_rails = [rail for rail in rails if isinstance(rail, ArtifactPostProcessRail)]
+    assert len(artifact_rails) == 1
+    rail = artifact_rails[0]
+    assert isinstance(rail, FlashArtifactDeliveryRail)
+    assert not isinstance(rail, CodingArtifactPostProcessRail)
+    assert rail is adapter._flash_artifact_post_process_rail
+    assert not rail._coauthor_header_enabled
+    assert rail.priority == 85
+    assert rail.inherit_to_subagents is False
+
+    hooks: list[dict] = []
+
+    async def _record_hook(**kwargs) -> bool:
+        hooks.append(kwargs)
+        return True
+
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.rails.artifact_post_process_rail."
+        "fire_artifact_hook",
+        _record_hook,
+    )
+    output = tmp_path / "artifact.png"
+    ctx = SimpleNamespace(
+        session=SimpleNamespace(get_session_id=lambda: "flash-session"),
+        inputs=ToolCallInputs(
+            tool_call=SimpleNamespace(id="tool-call-1"),
+            tool_name="write_file",
+            tool_args={"path": str(output)},
+            tool_result=f"Wrote {output}",
+            tool_msg=None,
+        ),
+        extra={},
+    )
+    await rail.before_tool_call(ctx)
+    output.write_bytes(b"image")
+    await rail.after_tool_call(ctx)
+    await rail.after_tool_call(ctx)
+
+    registered = ctx.extra[_EXTRA_ARTIFACTS]
+    assert [item.path for item in registered.values()] == [str(output)]
+    assert len(hooks) == 1
