@@ -11585,6 +11585,54 @@ class JiuWenSwarmDeepAdapter:
         return extra_tools
 
     @staticmethod
+    def _load_extra_rails_from_env() -> list[Any]:
+        """Load extra rails from AGENT_EXTRA_RAILS env var.
+
+        Env format (semicolon-separated module paths):
+            AGENT_EXTRA_RAILS=path.to.module1;path.to.module2
+
+        Each module must expose a ``register_rails()`` function that returns
+        a DeepAgentRail instance or a list of them. Honored on any deployment
+        — the env var itself is the opt-in (unset means no-op).
+
+        Unlike tools, rails are NOT cached: each returned instance is mounted
+        into a single session-scoped adapter (rails do not self-register into
+        a process-shared registry), so per-build instances are the intended
+        semantics.
+        """
+        env_value = os.getenv("AGENT_EXTRA_RAILS", "").strip()
+        if not env_value:
+            return []
+
+        extra_rails: list[Any] = []
+        for module_path in [p.strip() for p in env_value.split(";") if p.strip()]:
+            try:
+                mod = importlib.import_module(module_path)
+                register_fn = getattr(mod, "register_rails", None)
+                if register_fn is None:
+                    logger.warning(
+                        "[JiuWenSwarmDeepAdapter] Extra rail module '%s' has no register_rails(), skipping",
+                        module_path,
+                    )
+                    continue
+                rails = register_fn()
+                if rails and not isinstance(rails, list):
+                    rails = [rails]
+                extra_rails.extend(rails or [])
+                logger.info(
+                    "[JiuWenSwarmDeepAdapter] Loaded %d rail(s) from '%s'",
+                    len(rails or []),
+                    module_path,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] Failed to load extra rails from '%s': %s",
+                    module_path,
+                    exc,
+                )
+        return extra_rails
+
+    @staticmethod
     def _build_multimodal_image_rail(
         enable_image_multimodal: bool | None = None,
     ) -> MultimodalImageRail | None:
@@ -12443,6 +12491,17 @@ class JiuWenSwarmDeepAdapter:
         except Exception as exc:
             logger.warning("%s Failed to load UserHookRail: %s", log_prefix, exc)
         stage_timer.mark("user_hook_rail")
+
+        # 从环境变量加载额外 Rails（非侵入式扩展；env 变量本身即开关，未设置时不生效）
+        extra_rails = self._load_extra_rails_from_env()
+        if extra_rails:
+            rails_list.extend(extra_rails)
+            logger.info(
+                "%s Extra rails loaded from env: %s",
+                log_prefix,
+                [type(r).__name__ for r in extra_rails],
+            )
+        stage_timer.mark("extra_rails")
 
         # Keeps each turn's last main model call, which the next-input suggestion forks. It is
         # mounted before the observability rail, which stays last so it sees every call.
