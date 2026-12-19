@@ -117,25 +117,43 @@ def file_lock(data_path: Path, *, blocking: bool = True) -> Iterator[None]:
     """
     data_path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = data_path.with_suffix(data_path.suffix + _LOCK_SUFFIX)
-    with open(lock_path, "a+b") as f:
-        # Windows needs one byte before locking. Concurrent first openers may
-        # race while that byte is created, so retry its initialization.
-        deadline = time.monotonic() + _LOCK_TIMEOUT_SEC
-        while os.fstat(f.fileno()).st_size == 0:
+    while True:
+        with open(lock_path, "a+b") as f:
+            # Windows needs one byte before locking. Concurrent first openers may
+            # race while that byte is created, so retry its initialization.
+            deadline = time.monotonic() + _LOCK_TIMEOUT_SEC
+            while os.fstat(f.fileno()).st_size == 0:
+                try:
+                    f.seek(0)
+                    f.write(b"\x00")
+                    f.flush()
+                except PermissionError:
+                    if not blocking or time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.005)
+            f.seek(0)
+            _acquire(f.fileno(), blocking=blocking)
+            if os.name != "nt":
+                # 等待期间锁文件可能已被 GC unlink（或删后重建）：此时拿到
+                # 的是旧 inode 上的 flock，而新打开方会锁住新 inode，互斥
+                # 失效。确认路径仍指向同一 inode，否则释放后重新 open。
+                try:
+                    path_stat = os.stat(lock_path)
+                except FileNotFoundError:
+                    _release(f.fileno())
+                    continue
+                fd_stat = os.fstat(f.fileno())
+                if (path_stat.st_dev, path_stat.st_ino) != (
+                    fd_stat.st_dev,
+                    fd_stat.st_ino,
+                ):
+                    _release(f.fileno())
+                    continue
             try:
-                f.seek(0)
-                f.write(b"\x00")
-                f.flush()
-            except PermissionError:
-                if not blocking or time.monotonic() >= deadline:
-                    raise
-                time.sleep(0.005)
-        f.seek(0)
-        _acquire(f.fileno(), blocking=blocking)
-        try:
-            yield
-        finally:
-            _release(f.fileno())
+                yield
+            finally:
+                _release(f.fileno())
+            return
 
 
 @dataclass
