@@ -5714,6 +5714,55 @@ def import_agent_template(params: dict) -> dict:
     )
 
 
+async def import_agent_template_checked(params: dict) -> dict:
+    """Import an expert package, dropping the copy when a connector is unknown.
+
+    The copy used to land unconditionally: when a declared connector existed in no
+    catalogue, the package still occupied its id, the install then failed with the
+    generic web error and the half-imported expert stayed behind (#8103). Validate
+    the declared names as soon as the copy lands and roll it back instead.
+    """
+    result = import_agent_template(params)
+    package_id = result.get("id")
+    if not isinstance(package_id, str) or not package_id:
+        return result
+    try:
+        names = manifest_connector_names(_AGENT_TEMPLATE_KIND, package_id)
+    except Exception:  # noqa: BLE001 - the install path reports the same manifest damage
+        _discard_imported_agent_template(package_id)
+        raise
+    try:
+        missing = await _unknown_plugin_connectors(names)
+    except asyncio.CancelledError:
+        # A dropped client never installs; the copy must not stay.
+        _discard_imported_agent_template(package_id)
+        raise
+    except Exception:  # noqa: BLE001 - dependency probing must not fail the import
+        logger.warning(
+            "[extension_package_manager] connector check failed for %s", package_id,
+            exc_info=True,
+        )
+        return result
+    if not missing:
+        return result
+    _discard_imported_agent_template(package_id)
+    raise ValueError(f"mcp '{missing[0]}' not found")
+
+
+def _discard_imported_agent_template(package_id: str) -> None:
+    """Remove a just-imported expert copy whose connectors cannot be resolved."""
+    local_dir = Path(extended_path(get_local_root(_AGENT_TEMPLATE_KIND))) / package_id
+    try:
+        if local_dir.is_dir():
+            _rmtree(local_dir)
+        remove_agent_template_marketplace_entry(package_id)
+    except Exception:  # noqa: BLE001 - the connector error stays the user-facing one
+        logger.warning(
+            "[extension_package_manager] failed to roll back imported agent_template %s",
+            package_id,
+            exc_info=True,
+        )
+
 def import_agent_group_definition(params: dict) -> dict:
     """Store a local AgentGroup definition without installing it."""
     return _import_package_from_path(

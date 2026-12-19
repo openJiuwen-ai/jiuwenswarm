@@ -867,7 +867,7 @@ class ManagementRequests:
                         for item in raw_ids
                     ]
             elif method == ReqMethod.AGENT_TEMPLATES_IMPORT_LOCAL:
-                payload = package_manager.import_agent_template(params)
+                payload = await package_manager.import_agent_template_checked(params)
             elif method == ReqMethod.AGENT_TEMPLATES_UPDATE:
                 # 先卸载已加载到运行会话的模板，使本次更新对当前会话立即生效；
                 # 否则 _load_agent_template_for_request 的版本比对会命中旧 record
