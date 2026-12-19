@@ -491,6 +491,7 @@ class SessionAssembler:
                             await discard_restored_permission_batch(
                                 existing._instance, sid,  # pylint: disable=protected-access
                                 existing._deep_agent_loop_session_id(),  # pylint: disable=protected-access
+                                include_ask_user=execution_request.channel_id == "web",
                             )
                     except BaseException:
                         await existing._isolate_permission_instance()  # pylint: disable=protected-access
@@ -689,6 +690,7 @@ class SessionAssembler:
                     await discard_restored_permission_batch(
                         adapter._instance, sid,  # pylint: disable=protected-access
                         adapter._deep_agent_loop_session_id(),  # pylint: disable=protected-access
+                        include_ask_user=execution_request.channel_id == "web",
                     )
                     await owner._reload_session_adapter_if_stale(
                         sid, adapter, host_external_input=host_external_input, freshly_built=True,
