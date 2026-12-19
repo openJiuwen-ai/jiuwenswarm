@@ -70,6 +70,23 @@ def test_scan_counts_rail_rejections_as_failed(tmp_path: Path):
     assert stats["by_tool"]["bash"] == {"success": 1, "failed": 1, "success_rate": 0.5}
 
 
+def test_scan_counts_permission_rejected_as_failed(tmp_path: Path):
+    """``[PERMISSION_REJECTED]`` is the user-decision variant of a permission
+    rejection; the schema now produces ``permission_rejected`` and tool_stats
+    must agree with the stream frame instead of its own prefix list."""
+    sess = tmp_path / "sess_t"
+    sess.mkdir()
+    _write_history(sess, [
+        {"event_type": "chat.tool_call", "tool_call": {"name": "bash", "tool_call_id": "c1"}},
+        {"event_type": "chat.tool_result", "tool_call_id": "c1",
+         "result": "[PERMISSION_REJECTED] User rejected the request."},
+    ])
+    stats = _scan(tmp_path)["stats"]
+    assert stats["total"] == 1
+    assert stats["failed"] == 1
+    assert stats["success"] == 0
+
+
 def test_incremental_no_double_count(tmp_path: Path):
     sess = tmp_path / "sess_t"
     sess.mkdir()

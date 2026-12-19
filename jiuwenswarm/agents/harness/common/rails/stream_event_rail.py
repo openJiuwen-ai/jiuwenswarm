@@ -80,8 +80,11 @@ from jiuwenswarm.agents.harness.common.rails.tool_result_normalize_rail import (
     PRE_NORMALIZE_RESULT_KEY,
 )
 from jiuwenswarm.agents.harness.common.tool_result_schema import (
+    PLAIN_TEXT_FAILURE_PREFIXES,
     business_failure_signal,
     clip_tool_text,
+    plain_text_failure_signal,
+    tool_failure_signal,
 )
 from jiuwenswarm.agents.harness.common.tools.todo_resume import (
     filter_todos_for_display,
@@ -416,7 +419,6 @@ def _nonzero_exit(value: Any) -> bool | None:
 
 
 _NESTED_TEXT_SCAN_MAX_CHARS = 500
-_NESTED_FAILURE_PREFIXES = ("MCP error", "[ERROR]", "[TOOL_NOT_AVAILABLE]")
 
 
 def _nested_text_may_signal_error(text: str) -> bool:
@@ -432,7 +434,9 @@ def _nested_text_may_signal_error(text: str) -> bool:
         return False
     if stripped[0] in "{[":
         return True
-    if stripped.startswith(_NESTED_FAILURE_PREFIXES):
+    # 失败独有前缀命中即扫描，不受 500 字符上限约束——权限拒绝文案可能带
+    # 长路径 / 参数。准入表从 tool_result_schema 导出，避免双源漂移。
+    if stripped.startswith(PLAIN_TEXT_FAILURE_PREFIXES):
         return True
     return len(stripped) <= _NESTED_TEXT_SCAN_MAX_CHARS
 
@@ -462,6 +466,11 @@ def _infer_tool_result_error(value: Any) -> bool | None:
         # 不等于业务成功，见 tool_result_schema.business_failure_signal。
         business_failed, _ = business_failure_signal(value)
         if business_failed:
+            return True
+        # 统一 schema 的其余失败信号（error_message / ToolOutput 说谎 success /
+        # JSON 字符串 data 等）委托唯一判定器，避免流帧与 invoke/统计分叉。
+        schema_failed, _, _ = tool_failure_signal(value)
+        if schema_failed:
             return True
         # 嵌套信封：外层 success=True 只说明"包装调用"成功，内层失败仍然优先。
         # 这段递归此前永远走不到——success 为真时在上方提前 return False，
@@ -517,9 +526,13 @@ def _infer_tool_result_error(value: Any) -> bool | None:
         business_failed, _ = business_failure_signal(text)
         if business_failed:
             return True
-        if re.search(r"\bsuccess\s*[:=]\s*False\b", text, re.IGNORECASE):
+        # 纯文本失败前缀（权限拒绝 / 参数非法 / [ERROR] / MCP error / Exit code）
+        # 委托统一纯函数：code/team/auto_harness 未挂归一 rail，此处是它们
+        # 唯一的失败识别入口，不能各自维护前缀表。
+        plain_failed, _ = plain_text_failure_signal(text)
+        if plain_failed:
             return True
-        if text.startswith("[ERROR]"):
+        if re.search(r"\bsuccess\s*[:=]\s*False\b", text, re.IGNORECASE):
             return True
         exit_match = re.search(
             r"\b(?:exit(?:[_ ]?code)?|returncode|return[_ ]code)\s*[:= ]\s*(-?\d+)\b",

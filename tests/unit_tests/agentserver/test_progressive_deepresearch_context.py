@@ -246,6 +246,7 @@ async def test_deferred_deepresearch_rebinds_trusted_adapter_context():
                 ),
             )
         assert result == {
+            "status": "success",
             "success": True,
             "tool_name": "deepresearch_stream",
             "result": "ok",
@@ -444,7 +445,10 @@ async def test_deferred_target_preserves_its_own_timeout_error():
         )
 
     assert result == {
+        "status": "error",
         "success": False,
+        "error_code": "tool_error",
+        "error_message": "backend request timed out",
         "error": "backend request timed out",
         "tool_name": "ordinary_deferred",
     }
@@ -469,7 +473,10 @@ async def test_deferred_tool_lookup_keeps_default_timeout_boundary():
         )
 
     assert result == {
+        "status": "error",
         "success": False,
+        "error_code": "tool_timeout",
+        "error_message": "Tool lookup for 'missing_deferred' timed out after 0.01s",
         "error": "Tool lookup for 'missing_deferred' timed out after 0.01s",
         "tool_name": "missing_deferred",
     }
