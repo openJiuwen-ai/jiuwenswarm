@@ -988,6 +988,69 @@ class TestWorkspaceFileAdapter:
         assert resp.ok is True
         assert resp.payload["files"][0]["path"] == str(tmp_path / "y.txt")
 
+    async def test_import_url_rejects_unsafe_scheme(self, monkeypatch, tmp_path) -> None:
+        """file:// must not reach the downloader; the item carries an error."""
+        monkeypatch.setattr(
+            "jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter.get_agent_workspace_dir",
+            lambda: tmp_path,
+        )
+        resp = await self._adapter().handle(
+            _request(
+                ReqMethod.FILE_IMPORT_URL,
+                {"files": [{"url": "file:///etc/passwd", "name": "passwd"}]},
+            )
+        )
+        assert resp.ok is True
+        item = resp.payload["files"][0]
+        assert "error" in item
+        assert "unsupported url scheme" in item["error"]
+        assert list(tmp_path.iterdir()) == []
+
+    async def test_import_url_rejects_traversal_name(self, monkeypatch, tmp_path) -> None:
+        """A traversal name must not reach the downloader; the item carries an error."""
+        monkeypatch.setattr(
+            "jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter.get_agent_workspace_dir",
+            lambda: tmp_path,
+        )
+        resp = await self._adapter().handle(
+            _request(
+                ReqMethod.FILE_IMPORT_URL,
+                {"files": [{"url": "http://example.com/a.txt", "name": "../../escape.txt"}]},
+            )
+        )
+        assert resp.ok is True
+        item = resp.payload["files"][0]
+        assert "file import name must be a plain file name" in item["error"]
+        assert list(tmp_path.iterdir()) == []
+
+    async def test_import_url_rejects_local_url_and_path_traversal(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        """Local targets and names that choose a target path fail before any write."""
+        from jiuwenswarm.server.runtime.attachments import remote_fetch
+        from jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter import (
+            _import_url_file,
+        )
+
+        monkeypatch.setattr(remote_fetch, "getproxies", lambda: {})
+        monkeypatch.setattr(
+            "jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter.get_agent_workspace_dir",
+            lambda: tmp_path / "workspace",
+        )
+        outside = tmp_path / "outside.txt"
+        outside.write_text("do-not-overwrite", encoding="utf-8")
+        for item in (
+            {"url": "file:///etc/passwd", "name": "local.txt"},
+            {"url": "http://127.0.0.1/secret", "name": "private.txt"},
+            {"url": "https://example.com/payload", "name": str(outside)},
+            {"url": "https://example.com/payload", "name": "../../outside.txt"},
+            {"url": "https://example.com/payload", "name": "..\\outside.txt"},
+        ):
+            with pytest.raises(ValueError):
+                _import_url_file(item, overwrite=True)
+        assert outside.read_text(encoding="utf-8") == "do-not-overwrite"
+        assert list((tmp_path / "workspace").iterdir()) == []
+
     async def test_im_file_persist(self, monkeypatch, tmp_path) -> None:
         """IM 附件落盘注入目录；非法 base64 拒绝（决策 D6）。"""
         import base64 as _b64
