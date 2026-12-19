@@ -203,8 +203,11 @@ def test_permission_without_card_id_keys_answer_by_request_id(channel):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("card_id", ["call_1", "legacy-opaque-card"])
-async def test_permission_answer_submits_chat_send_with_card_id(channel, card_id):
+@pytest.mark.parametrize(
+    ("card_id", "sent"),
+    [("call_1", {"card_id": "call_1"}), ("legacy-opaque-card", {})],
+)
+async def test_permission_answer_sends_card_id_only_when_it_is_the_request_id(channel, card_id, sent):
     ctx = _ctx()
     ctx.questions[0]["card_id"] = card_id
     channel._save_card_context(ctx)
@@ -215,7 +218,7 @@ async def test_permission_answer_submits_chat_send_with_card_id(channel, card_id
     message = channel.published[0]
     assert message.req_method.value == "chat.send"
     assert message.params["source"] == "permission_interrupt"
-    assert message.params["answers"] == [{"selected_options": ["allow_once"], "card_id": card_id}]
+    assert message.params["answers"] == [{"selected_options": ["allow_once"], **sent}]
     assert message.session_id == "oc_chat"
     assert message.chat_id == "oc_chat"
 

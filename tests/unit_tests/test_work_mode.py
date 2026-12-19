@@ -12,7 +12,7 @@ from agent_gateway.common.work_mode import (
     normalize_work_mode,
     resolve_default_project_id,
 )
-from agent_gateway.cron.models import CronJob
+from agent_gateway.runtime.cron.models import CronJob
 from jiuwenswarm.server.runtime.session.project_store import Project
 from jiuwenswarm.server.runtime.session.work_mode import (
     DEFAULT_TUI_WORK_MODE,
