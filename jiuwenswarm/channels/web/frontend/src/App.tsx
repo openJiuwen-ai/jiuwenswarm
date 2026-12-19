@@ -138,7 +138,9 @@ import {
 import { readAgentTemplateName } from './features/agentIdentity';
 import { normalizeTeamLeaderIdentity } from './features/teamLeaderIdentity';
 import { normalizeTeamGroupIdentity } from './features/teamGroupIdentity';
-import { useWebSocket, mergePersistedGoalCompletionMessages, resolveOutgoingMode, stampGoalObjectiveMessages, useResponsiveLayout, useResponsivePanelResize } from './hooks';
+import { useWebSocket, mergePersistedGoalCompletionMessages, resolveOutgoingMode, stampGoalObjectiveMessages, useResponsiveLayout, useResponsivePanelResize, useNotificationSync } from './hooks';
+import { OPEN_SESSION_EVENT, type OpenSessionDetail } from './features/notifications/sessionNav';
+import { useNotificationStore } from './stores/notificationStore';
 import { webClient, webRequest } from './services/webClient';
 import { MODEL_LIST_RECOVERY_CODES, MODEL_LIST_RECOVERY_DELAYS_MS } from './services/modelCatalogRecovery';
 import { attachTeamSession, resetTeamAttachments } from './services/teamAttach';
@@ -843,6 +845,10 @@ function AppContent({
     toolPanelHidden,
     setToolPanelHidden,
   } = useResponsiveLayout();
+  // 通知铃铛：与业务形态解耦的通用能力——两种传输都轮询（WS 模式下
+  // notification.* 方法经 WebChannel 派发同样可达）；旧网关由 store 的
+  // 404/METHOD_NOT_FOUND 降级隐藏铃铛。
+  useNotificationSync(isEnterprise());
 
   const [secondarySidebarCollapsed, setSecondarySidebarCollapsed] = useSecondarySidebarPreference();
   const [designSidebarCollapsed, setDesignSidebarCollapsed] = useState(true);
@@ -5428,6 +5434,18 @@ function AppContent({
     ],
   );
 
+  // 通知铃铛跳转：OPEN_SESSION 事件 → 走统一会话恢复（恢复历史 + 置当前）。
+  // cron 来源的会话在侧栏 cron 组里，恢复按 session_id 直达。
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent<OpenSessionDetail>).detail;
+      if (!detail?.sessionId) return;
+      void handleRestoreSession(detail.sessionId);
+    };
+    window.addEventListener(OPEN_SESSION_EVENT, handler);
+    return () => window.removeEventListener(OPEN_SESSION_EVENT, handler);
+  }, [handleRestoreSession]);
+
   const handleTeamSessionsDeleted = useCallback(async (sessionIds: string[]) => {
     const deleted = new Set(sessionIds.filter(Boolean));
     for (const id of deleted) {
@@ -5448,6 +5466,8 @@ function AppContent({
       setMissingSessionId(routeSessionId);
     }
     await useWorkspaceStore.getState().refreshWorkspaceAndCron();
+    // 会话已删：重拉一次通知（服务端删除联动已清其通知，不等下一拍轮询）。
+    void useNotificationStore.getState().poll();
   }, [routeSessionId]);
 
   const handleNavigate = useCallback(
