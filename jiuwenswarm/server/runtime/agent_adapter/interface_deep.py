@@ -12130,10 +12130,19 @@ class JiuWenSwarmDeepAdapter:
             logger.warning("[JiuWenSwarmDeepAdapter] CronBudgetRail create failed: %s", exc)
             return None
 
-    def _build_circuit_breaker_rail(self) -> CircuitBreakerRail | None:
+    def _build_circuit_breaker_rail(
+        self,
+        config_base: dict[str, Any] | None = None,
+    ) -> CircuitBreakerRail | None:
         try:
-            guard_cfg = (get_config() or {}).get("execution_guard") or {}
-            cb_cfg = guard_cfg.get("circuit_breaker") or {}
+            from jiuwenswarm.enterprise.config.effective.circuit_breaker_config import (
+                resolve_circuit_breaker_cfg,
+            )
+
+            cb_cfg = resolve_circuit_breaker_cfg(
+                config_base,
+                config_cache=getattr(self, "_config_base_cache", None),
+            )
             if cb_cfg.get("enabled", False) is not True:
                 logger.info("[JiuWenSwarmDeepAdapter] CircuitBreakerRail disabled by config")
                 return None
@@ -12658,7 +12667,11 @@ class JiuWenSwarmDeepAdapter:
                 "_session_messaging_route_rail",
                 self._build_session_messaging_route_rail,
             ),
-            _RailBuildInfo("_circuit_breaker_rail", self._build_circuit_breaker_rail),
+            _RailBuildInfo(
+                "_circuit_breaker_rail",
+                self._build_circuit_breaker_rail,
+                {"config_base": config_base},
+            ),
             _RailBuildInfo("_cron_budget_rail", self._build_cron_budget_rail),
             _RailBuildInfo("_avatar_rail", self._build_avatar_rail),
             _RailBuildInfo("_memory_forbidden_rail", self._build_memory_forbidden_rail),
