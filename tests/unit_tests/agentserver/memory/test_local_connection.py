@@ -94,6 +94,38 @@ def test_first_connection_initializes_empty_home_and_merges_config(connection_en
     assert "# Keep user settings" in env.path.read_text(encoding="utf-8")
 
 
+def test_connection_uses_only_the_connect_options_the_installed_memory_accepts(connection_env, monkeypatch):
+    """#8166: an older JiuwenMemory connect() has no repair_token keyword."""
+    env = connection_env
+    env.settings["allow_capture_all"] = True
+    seen = {}
+
+    def pinned_connect(home, host, *, project=None, confirm=None, write_host_config=True):
+        seen.update(host=host, project=project, write_host_config=write_host_config)
+        return SimpleNamespace(state="complete", install_id="swarm-test")
+
+    monkeypatch.setattr(install, "connect", pinned_connect)
+    result = local.ensure_local_memory_connection(env.host, env.settings)
+    assert result["install_id"] == "swarm-test"
+    assert seen == {"host": "jiuwenswarm", "project": None, "write_host_config": False}
+
+
+def test_connection_keeps_repair_token_when_the_installed_memory_accepts_it(connection_env, monkeypatch):
+    env = connection_env
+    env.settings["allow_capture_all"] = True
+    seen = {}
+
+    def newer_connect(_home, _host, *, project=None, confirm=None, write_host_config=True, repair_token=False):
+        seen.update(confirm=confirm, write_host_config=write_host_config, repair_token=repair_token)
+        return SimpleNamespace(state="complete", install_id="swarm-test")
+
+    monkeypatch.setattr(install, "connect", newer_connect)
+    local.ensure_local_memory_connection(env.host, env.settings)
+    assert seen["repair_token"] is True
+    assert seen["write_host_config"] is False
+    assert seen["confirm"]("user prompt and final answer will be saved") is True
+
+
 def test_fresh_local_service_uses_lexical_index_and_keeps_later_vector_settings(connection_env):
     env = connection_env
     env.settings["allow_capture_all"] = True
