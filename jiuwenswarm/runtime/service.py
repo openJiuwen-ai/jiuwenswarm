@@ -418,6 +418,13 @@ def is_stateless_method_request(request: AgentRequest) -> bool:
         ReqMethod.ASSETS_STAGE_LOCAL,
     ):
         return True
+    # Connector plaza RPCs are answered by the facade before adapter setup.
+    # They must not enter chat-turn preparation when Worker falls through here.
+    if request.req_method is not None:
+        from jiuwenswarm.server.runtime.mcp.ops_dispatch import MCP_PLAZA_METHODS
+
+        if request.req_method in MCP_PLAZA_METHODS:
+            return True
     return request.req_method is not None and request.req_method.value.startswith(
         ("skills.", "skilldev.", "plugins.", "symphony.", "agent_groups.", "agent_templates.", "plugin_packages.")
     )

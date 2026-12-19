@@ -596,7 +596,7 @@ export function MarketplacePage({
   const pluginListFilter: 'plaza' | 'mine' = scope === 'mine' ? 'mine' : 'plaza';
   const listFilter = isMcpList ? mcpListFilter : pluginListFilter;
   // Category tabs only exist on the catalogue tabs; "mine" must not inherit a stale selection.
-  const activeCategory = topTab === 'my'
+  const activeCategory = topTab === 'my' || (enterpriseEdition && isMcpList)
     ? 'all'
     : isMcpList
       ? category
@@ -1155,7 +1155,8 @@ export function MarketplacePage({
         </div>
       )}
 
-      {topTab === 'mcp' && categoryTabs.length > 1 && (
+      {/* Enterprise connector plaza keeps the 17g layout: source tabs only, no category row. */}
+      {!enterpriseEdition && topTab === 'mcp' && categoryTabs.length > 1 && (
         <div className="page-shell">
           <CategoryTabs
             items={categoryTabs}
