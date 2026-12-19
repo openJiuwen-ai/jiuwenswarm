@@ -10,7 +10,6 @@ per-session instances, so every invocation re-runs the factories).
 
 from __future__ import annotations
 
-import importlib.util
 import logging
 import pathlib
 import sys
