@@ -2520,10 +2520,6 @@
   },
   "team": {
     "delivery": {
-      "system": "系统通知（system）",
-      "default": "默认投递",
-      "noExplicitMode": "普通私信（未标注来源和模式）",
-      "loading": "正在获取",
       "refreshFailed": "更新失败，已有值为上次记录",
       "missingRecord": "本次未获取到投递状态，已有值为上次记录",
       "requested": "发送模式",
@@ -2531,9 +2527,8 @@
       "receiverDecision": "接收方决策",
       "handled": "已处理",
       "pending": "待处理",
-      "unrecorded": "暂无接收方决策记录",
       "unavailable": "暂无接收回执",
-      "evidenceTip": "系统通知由框架生成。默认投递表示发送者没有指定模式。私信不由 Jev 决策。已处理仅表示消息已消费，不保证任务完成。",
+      "evidenceTip": "私信不由 Jev 决策。已处理仅表示消息已消费，不保证任务完成。",
       "modes": {
         "steer": "steer：在工具调用边界通知",
         "follow_up": "follow_up：当前任务结束后处理",
