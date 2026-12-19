@@ -17,6 +17,37 @@ static int file_event(HANDLE file,DWORD operation) {
     /* Pipes/console/device I/O are not file events. */
     return !size||size>=32768||runtime_device(path)||decide(operation,path);
 }
+static int file_write_event(HANDLE file,DWORD operation,PVOID buffer,ULONG size,PLARGE_INTEGER offset) {
+    wchar_t path[32768],metadata[8192];
+    DWORD path_size=GetFinalPathNameByHandleW(file,path,32768,0);
+    if(!path_size||path_size>=32768)return file_event(file,operation);
+    if(!policy_probe_name(path))return decide(operation,path);
+    LONGLONG position=-1;
+    int valid=size<=4096&&(!size||buffer);
+    if(valid&&!offset) {
+        /* A relative write is eligible only when its current position is zero.
+           Querying with a zero distance does not move the file pointer. */
+        LARGE_INTEGER zero={0},current={0};
+        if(!SetFilePointerEx(file,zero,&current,FILE_CURRENT))valid=0;
+        else position=current.QuadPart;
+    }
+    __try {
+        if(valid&&offset)position=offset->QuadPart;
+        if(valid) {
+            char content[4097];
+            for(ULONG index=0;index<size;index++) {
+                content[index]=((char*)buffer)[index];
+                if(content[index]==0)valid=0;
+            }
+            content[size]=0;
+            if(valid)wsprintfW(metadata,L"write:%lu:%I64d:%hs",size,position,content);
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        valid=0;
+    }
+    if(!valid)wcscpy_s(metadata,_countof(metadata),L"invalid");
+    return decide_pair(71,path,metadata);
+}
 static NTSTATUS NTAPI hook_readfile(HANDLE f,HANDLE e,PVOID apc,PVOID context,PIO_STATUS_BLOCK io,
                                    PVOID buffer,ULONG size,PLARGE_INTEGER offset,PULONG key) {
     if(busy())return original_readfile(f,e,apc,context,io,buffer,size,offset,key);
@@ -27,7 +58,7 @@ static NTSTATUS NTAPI hook_readfile(HANDLE f,HANDLE e,PVOID apc,PVOID context,PI
 static NTSTATUS NTAPI hook_writefile(HANDLE f,HANDLE e,PVOID apc,PVOID context,PIO_STATUS_BLOCK io,
                                     PVOID buffer,ULONG size,PLARGE_INTEGER offset,PULONG key) {
     if(busy())return original_writefile(f,e,apc,context,io,buffer,size,offset,key);
-    guard(1);int allowed=file_event(f,65);guard(0);
+    guard(1);int allowed=file_write_event(f,65,buffer,size,offset);guard(0);
     if(!allowed)return denied(NULL,io);
     return original_writefile(f,e,apc,context,io,buffer,size,offset,key);
 }

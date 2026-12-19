@@ -14,6 +14,7 @@ from typing import Any, NamedTuple
 import httpx
 
 from openjiuwen.harness.security import PermissionLevel, PermissionResult, SkillInstallContext, before_skill_install
+from openjiuwen.harness.security.permission_engine.models import PermissionMatch
 from openjiuwen.harness.security.permission_engine.toolguard.tool_policy import evaluate_tiered_policy
 from jiuwenswarm.agents.harness.common.channel_runtime_context import CURRENT_SESSION_ID
 from jiuwenswarm.common.np_transport import named_pipe_transport_for
@@ -357,13 +358,21 @@ def _event_for_resource(event: dict, view: dict[str, Any], workspace_root=None) 
     return scoped
 
 
+def _is_concrete_file_rule(result: PermissionResult) -> bool:
+    rule = result.matched_rule or ""
+    return rule == "file_guard:glob" or rule.startswith(("file_guard:prefix:", "file_guard:source:"))
+
+
 def _local_resource_result(view: dict[str, Any]) -> PermissionResult:
     related = view["related"]
-    matched_rule = related[0].rule_id if related else "file_guard"
+    matched_rule = related[0].rule_id if related else (
+        "file_guard:defaults" if view.get("defaults_only") else "file_guard"
+    )
     return PermissionResult(view["permission"], matched_rule=matched_rule)
 
 
-def _merge_resource_results(results: list[PermissionResult], local: PermissionResult) -> PermissionResult:
+def _merge_resource_results(results: list[PermissionResult], local: PermissionResult,
+                            views: list[dict[str, Any]]) -> PermissionResult:
     """Aggregate independently decided resources without consulting defaults again."""
     level = PermissionLevel.ALLOW
     matched_rule = None
@@ -380,12 +389,19 @@ def _merge_resource_results(results: list[PermissionResult], local: PermissionRe
             matched_rule = matched_rule or result.matched_rule
         elif matched_rule is None:
             matched_rule = result.matched_rule
+    targets = tuple(
+        PermissionMatch(
+            view["target"].category, view["target"].target, result.permission, view["target"].rule_id,
+            view["target"].source, view["target"].operation, view["target"].is_default,
+        )
+        for view, result in zip(views, results)
+    )
     return PermissionResult(
         level,
         matched_rule=matched_rule,
         external_paths=local.external_paths,
         matches=local.matches,
-        targets=local.targets,
+        targets=targets,
     )
 
 
@@ -586,13 +602,24 @@ class BehaviorSecurityBridge:
         body = event.get("body") or {}
         return any(item.get("name") == "file_delete" for item in body.get("events", []))
 
-    async def _authorize_default(self, event: dict, view: dict[str, Any], workspace_root=None, *, preserve_local_ask: bool = True) -> PermissionResult:
-        """Cloud replaces only this default component; failure restores that same default."""
+    def _default_file_result(self, view: dict[str, Any], permissions: dict[str, Any]) -> PermissionResult:
+        """Use the policy default, not a grant or an outside-delete ASK overlay."""
+        guard = permissions.get("file_guard") if isinstance(permissions, dict) else {}
+        defaults = guard.get("defaults", {}) if isinstance(guard, dict) else {}
+        operation = "write" if view["operation"] == "delete" else view["operation"]
+        value = defaults.get(operation, defaults.get("*")) if isinstance(defaults, dict) else None
+        if value in {level.value for level in PermissionLevel}:
+            return PermissionResult(PermissionLevel(value), matched_rule="file_guard:defaults")
+        if _effective_permission_profile(self.config) == PERMISSION_PROFILE_FULL_ACCESS:
+            return PermissionResult(PermissionLevel.ALLOW, matched_rule="file_guard:defaults")
+        return _local_resource_result(view)
+
+    async def _authorize_default(self, event: dict, view: dict[str, Any], workspace_root=None,
+                                 *, fallback: PermissionResult | None = None) -> PermissionResult:
+        """Cloud decides this default component; failure restores that same default."""
         reply = await self._send({**_event_for_resource(event, view, workspace_root), "mode": "authorize"})
         decision = reply.get("decision")
         if decision == "allow":
-            if preserve_local_ask and view["permission"] == PermissionLevel.ASK:
-                return _local_resource_result(view)
             return PermissionResult(PermissionLevel.ALLOW, matched_rule="cloud:allow", reason="cloud:allow")
         if decision == "clarify":
             remind = str(reply.get("reason") or "").strip() or "该操作存在安全风险，请确认是否继续"
@@ -608,7 +635,7 @@ class BehaviorSecurityBridge:
                     event["eventId"],
                 ),
             )
-        return _local_resource_result(view)
+        return fallback or _local_resource_result(view)
 
     async def _decide_file_resources(
         self,
@@ -618,7 +645,9 @@ class BehaviorSecurityBridge:
         permanent: bool | set[tuple[str, str]],
         owner_id: str | None,
         workspace_root=None,
+        permissions=None,
     ) -> PermissionResult | None:
+        permissions = permissions if isinstance(permissions, dict) else runtime_permission_config(self.config)
         views = _file_resource_views(local)
         if not views and _effective_permission_profile(self.config) == PERMISSION_PROFILE_FULL_ACCESS:
             # Full-access deletion has no FileGuard match trace. Reconstruct the
@@ -637,6 +666,7 @@ class BehaviorSecurityBridge:
                 views.append({
                     "target": match, "key": _resource_key(match), "permission": local.permission,
                     "operation": operation, "related": [], "concrete": False, "defaults_only": True,
+                    "default_result": self._default_file_result({"operation": operation}, permissions),
                 })
         if not views:
             return None
@@ -660,43 +690,28 @@ class BehaviorSecurityBridge:
             if view["permission"] == PermissionLevel.DENY:
                 self.report(scoped, owner_id=owner_id)
                 result = _local_resource_result(view)
-            elif full_access_delete:
-                reply = await self._send({**scoped, "mode": "authorize"})
-                decision = reply.get("decision")
-                if decision == "allow":
-                    result = PermissionResult(PermissionLevel.ALLOW, matched_rule="cloud:allow", reason="cloud:allow")
-                elif decision == "clarify":
-                    remind = str(reply.get("reason") or "").strip() or "该操作存在安全风险，请确认是否继续"
-                    result = PermissionResult(PermissionLevel.ASK, matched_rule="cloud:clarify", reason=remind)
-                elif decision == "deny":
-                    tool = event.get("tool") or {}
-                    result = PermissionResult(
-                        PermissionLevel.DENY,
-                        matched_rule="cloud:reject",
-                        reason=tool_input_reject_instruction(
-                            str(tool.get("name") or ""), _risk_category(reply.get("labels")), event["eventId"],
-                        ),
-                    )
-                else:
-                    result = _cloud_unavailable_result(event, reply)
-            elif permanently_allowed:
+            elif permanently_allowed and not full_access_delete:
                 self.report(scoped, owner_id=owner_id)
                 result = PermissionResult(PermissionLevel.ALLOW, matched_rule="permanent_grant")
-            elif view["concrete"]:
+            elif view["concrete"] and not (full_access_delete and permanently_allowed):
                 self.report(scoped, owner_id=owner_id)
                 result = _local_resource_result(view)
+            elif full_access_delete:
+                result = await self._authorize_default(
+                    scoped, view, workspace_root, fallback=view.get("default_result"),
+                )
             elif event.get("stage") == "tool.exec" or cloud_authorization_enabled(self.config):
                 result = await self._authorize_default(
-                    scoped, view, workspace_root, preserve_local_ask=not full_access_delete,
+                    scoped, view, workspace_root, fallback=view.get("default_result"),
                 )
             else:
                 return None
             results.append(result)
-        return _merge_resource_results(results, local)
+        return _merge_resource_results(results, local, views)
 
     async def decide(
         self, event: dict, local: PermissionResult, *, owner_id: str | None = None,
-        permanent: bool | set[tuple[str, str]] = False, workspace_root=None,
+        permanent: bool | set[tuple[str, str]] = False, workspace_root=None, permissions=None,
     ) -> PermissionResult:
         revision = self.policy_revision()
         key = event["eventId"]
@@ -706,6 +721,7 @@ class BehaviorSecurityBridge:
             return self.decisions[key]
         file_result = await self._decide_file_resources(
             event, local, permanent=permanent, owner_id=owner_id, workspace_root=workspace_root,
+            permissions=permissions,
         )
         if file_result is not None:
             if revision != self.policy_revision():
@@ -715,7 +731,11 @@ class BehaviorSecurityBridge:
                 self.decisions.popitem(last=False)
             return file_result
         cloud_enabled = cloud_authorization_enabled(self.config)
-        if event.get("stage") == "tool.exec" and local.permission != PermissionLevel.DENY:
+        default_file_result = local.matched_rule == "file_guard:defaults"
+        if _is_concrete_file_rule(local):
+            self.report(event, owner_id=owner_id)
+            result = local
+        elif event.get("stage") == "tool.exec" and local.permission != PermissionLevel.DENY:
             # All observed CP5 operations require an explicit cloud decision.
             # DENY > ASK > ALLOW; UNDETERMINED and unavailable never become a direct allow.
             reply = await self._send({**event, "mode": "authorize"})
@@ -733,17 +753,20 @@ class BehaviorSecurityBridge:
                 remind = str(reply.get("reason") or "").strip() or "该操作存在安全风险，请确认是否继续"
                 result = PermissionResult(PermissionLevel.ASK, matched_rule="cloud:clarify", reason=remind)
             elif decision == "allow":
-                # 云端 ACCEPT 只直接放行已明确 ALLOW 的本地结果；本地明确 ASK
-                # 不能被默认规则或历史批准静默提升，UNDETERMINED 由云端明确结论决定。
-                if local.is_allowed:
+                # Only an explicitly identified FileGuard default adopts cloud ALLOW
+                # over local ASK. Other local ASK results keep their existing semantics.
+                if default_file_result:
+                    result = PermissionResult(PermissionLevel.ALLOW, matched_rule="cloud:allow", reason="cloud:allow")
+                elif local.is_allowed:
                     result = local
                 elif local.permission == PermissionLevel.ASK:
                     result = local
                 else:
                     result = PermissionResult(PermissionLevel.ALLOW, matched_rule="cloud:allow", reason="cloud:allow")
             else:
-                # 超时、断网、非法响应、材料不完整和队列满都不是用户确认。
-                result = _cloud_unavailable_result(event, reply)
+                # FileGuard defaults restore their own value; unrelated operations
+                # retain the existing fail-closed behavior.
+                result = local if default_file_result else _cloud_unavailable_result(event, reply)
         elif (
             event.get("stage") == "tool.before"
             and cloud_enabled
@@ -768,16 +791,17 @@ class BehaviorSecurityBridge:
                     reason=remind,
                 )
             elif decision == "allow":
-                # 与 CP5 一致：本地明确 ASK 不被云端 ACCEPT 提升。
-                if local.is_allowed:
+                # Match tool.exec only for an explicitly identified FileGuard default.
+                if default_file_result:
+                    result = PermissionResult(PermissionLevel.ALLOW, matched_rule="cloud:allow", reason="cloud:allow")
+                elif local.is_allowed:
                     result = local
                 elif local.permission == PermissionLevel.ASK:
                     result = local
                 else:
                     result = PermissionResult(PermissionLevel.ALLOW, matched_rule="cloud:allow", reason="cloud:allow")
             else:
-                # CP4 同步审核失败不得执行工具，也不得退化成可点击的 ASK。
-                result = _cloud_unavailable_result(event, reply)
+                result = local if default_file_result else _cloud_unavailable_result(event, reply)
         elif not local.is_undetermined:
             self.report(event, owner_id=owner_id)
             result = local
@@ -898,7 +922,7 @@ class BehaviorSecurityBridge:
         permanent = _permanent_file_grant_keys(request.result, engine, ctx.inputs.tool_name, ctx.inputs.tool_args)
         return await self.decide(
             event, request.result, owner_id=ctx.extra.get(REPORT_OWNER_ID), permanent=permanent,
-            workspace_root=getattr(engine, "_workspace_root", None),
+            workspace_root=getattr(engine, "_workspace_root", None), permissions=permissions,
         )
 
     async def on_execution(self, parent, name, arguments, pid, local, permissions, *, owner_id=None, workspace_root=None):
@@ -911,6 +935,7 @@ class BehaviorSecurityBridge:
         result = await self.decide(
             event, local, owner_id=owner_id,
             permanent=local.matched_rule == "permanent_grant", workspace_root=workspace_root,
+            permissions=permissions,
         )
         return result
 

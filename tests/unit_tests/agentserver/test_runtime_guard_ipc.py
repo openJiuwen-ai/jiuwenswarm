@@ -51,10 +51,42 @@ def test_invalid_header_closes_before_policy(magic, pid, length):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("action,metadata,mask", [(70, "create:5:3", 3), (71, "write:60:0:content", 2)])
+async def test_policy_probe_metadata_reaches_file_batch(action, metadata, mask):
+    owner, protocol = request()
+    owner.file_path = lambda value: value
+    owner.check_file_batch = AsyncMock(return_value=True)
+    body = f"C:/probe.ps1\0{metadata}".encode()
+    await protocol._respond(7, action, body)
+    owner.check_file_batch.assert_awaited_once_with(
+        123, [("C:/probe.ps1", mask)], event_name="file_write", event_arguments="C:/probe.ps1",
+        probe_metadata=metadata,
+    )
+    assert _REPLY.unpack(protocol.transport.write.call_args.args[0]) == (0x44475031, 7, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action,body", [
+    (70, b"C:/probe.ps1\0create:5"),
+    (70, b"C:/probe.ps1\0create:5:not-a-mask"),
+    (71, b"C:/probe.ps1"),
+])
+async def test_policy_probe_rejects_missing_or_invalid_metadata(action, body):
+    owner, protocol = request()
+    owner.file_path = lambda value: value
+    owner.check_file_batch = AsyncMock(return_value=True)
+    await protocol._respond(7, action, body)
+    owner.check_file_batch.assert_not_awaited()
+    assert _REPLY.unpack(protocol.transport.write.call_args.args[0]) == (0x44475031, 7, 0)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("action,source_mask", [(16, 8), (17, 2)])
 async def test_rename_and_link_keep_distinct_source_actions(action, source_mask):
     owner, protocol = request()
     owner.check_file_batch = AsyncMock(return_value=True)
     await protocol._respond(7, action, b"C:/source.txt\0C:/target.txt")
-    owner.check_file_batch.assert_awaited_once_with(123, [("C:/source.txt", source_mask), ("C:/target.txt", 2)])
+    owner.check_file_batch.assert_awaited_once_with(123, [("C:/source.txt", source_mask), ("C:/target.txt", 2)],
+        event_name="file_delete" if action == 16 else "file_write",
+        event_arguments="C:/source.txt" if action == 16 else "C:/target.txt", compound_operation=True)
     assert _REPLY.unpack(protocol.transport.write.call_args.args[0]) == (0x44475031, 7, 1)

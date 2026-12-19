@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+from pathlib import Path
 import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -11,9 +12,13 @@ import httpx
 import pytest
 
 from openjiuwen.harness.security.permission_engine.core import PermissionEngine
-from openjiuwen.harness.security.permission_engine.models import PermissionConfirmResponse, PermissionLevel, PermissionResult
+from openjiuwen.harness.security.permission_engine.models import (
+    PermissionConfirmResponse, PermissionLevel, PermissionMatch, PermissionResult,
+)
 from jiuwenswarm.common.behavior_security import BehaviorSecurityBridge
-from jiuwenswarm.server.runtime.runtime_guard_bridge import RuntimeApprovalRequests, WindowsGuardExecution
+from jiuwenswarm.server.runtime.runtime_guard_bridge import (
+    RuntimeApprovalRequests, WindowsGuardExecution, _approval_subject,
+)
 from jiuwenswarm.server.runtime.runtime_guard_context import RuntimeGuardContext
 from jiuwenswarm.server.runtime.runtime_guard_dispatch import approval_card, resolve_runtime_reply, RuntimeReplyStatus
 from jiuwenswarm.server.runtime.runtime_guard_policy import git_replay_plan, SessionResourceGrants
@@ -602,6 +607,163 @@ async def test_mixed_permanent_and_default_file_resources_are_routed_independent
 
 
 @pytest.mark.asyncio
+async def test_multi_resource_approval_remembers_only_resources_that_still_need_confirmation(tmp_path):
+    first = tmp_path / "cloud-allowed.txt"
+    second = tmp_path / "needs-confirmation.txt"
+    engine = PermissionEngine({
+        "enabled": True, "package_builtin_rules": False,
+        "file_guard": {"enabled": True, "defaults": {"read": "allow", "write": "ask", "exec": "allow"}},
+    }, workspace_root=tmp_path / "workspace")
+    registry = RuntimeApprovalRequests()
+    cards = []
+
+    async def emit(card):
+        cards.append(card)
+        registry.resolve("s", card["request_id"], PermissionConfirmResponse(
+            approved=True, auto_confirm=True, persist_allow=True, authorization_scope="exact",
+        ))
+
+    persist = Mock(return_value=True)
+    execution = WindowsGuardExecution(
+        session_id="s", tool_call_id="call", dll=tmp_path / "guard.dll", directory=tmp_path,
+        engine=lambda: engine, emit=emit, approvals=registry, persist=persist,
+        session_grants=SessionResourceGrants(),
+    )
+    execution.job = SimpleNamespace(contains=lambda pid: pid == 123, close=lambda: None)
+    decisions = {str(first): "allow", str(second): "clarify"}
+    requests = []
+
+    async def desktop(request):
+        event = json.loads(request.content)
+        requests.append(event)
+        arguments = event["body"]["events"][0]["arguments"]
+        return httpx.Response(200, json={"decision": decisions.get(arguments, "allow")})
+
+    bridge = BehaviorSecurityBridge({"xiaoyi_work_security": {"cloud_authorization": {
+        "enabled": True}}}, transport=httpx.MockTransport(desktop))
+    parent = {"version": 1, "eventId": "parent", "stage": "tool.exec", "sessionId": "s",
+              "tool": {"id": "call", "name": "write_file", "arguments": {}}}
+
+    async def operation(name, arguments, pid, local, permissions):
+        return await bridge.on_execution(parent, name, arguments, pid, local, permissions)
+
+    execution.operation_decision = operation
+    try:
+        assert await execution.check_file_batch(
+            123, [(str(first), 2), (str(second), 2)],
+            event_name="file_write", event_arguments=str(second),
+        )
+        assert len(cards) == 1
+        assert cards[0]["resource"]["accesses"] == [(str(second), "write")]
+        persist.assert_called_once()
+        grant = persist.call_args.args[2]
+        approved = json.loads(grant["pattern"])["subject"]
+        assert approved["accesses"] == [[str(second), "write"]]
+
+        decisions[str(first)] = "deny"
+        decisions[str(second)] = "allow"
+        assert not await execution.check_file_batch(
+            123, [(str(first), 2)], event_name="file_write", event_arguments=str(first),
+        )
+        assert await execution.check_file_batch(
+            123, [(str(second), 2)], event_name="file_write", event_arguments=str(second),
+        )
+        assert len(cards) == 1
+    finally:
+        await execution.close()
+        await bridge.close()
+
+
+def test_same_path_write_delete_stays_in_approval_subject():
+    target = "C:/outside/delete-me.txt"
+    subject = {"kind": "file", "accesses": [(target, "write"), (target, "delete")]}
+    result = PermissionResult(PermissionLevel.ASK, targets=(
+        PermissionMatch("file", target, PermissionLevel.ASK, "", operation="write"),
+    ))
+    approved = _approval_subject(subject, result, False)
+    assert approved["accesses"] == [(target, "write"), (target, "delete")]
+    assert any(action == "delete" for _path, action in approved["accesses"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("trigger", ["clarify", "unavailable"])
+@pytest.mark.parametrize("remember", ["once", "session", "permanent"])
+async def test_default_ask_dynamic_approval_lifetime(tmp_path, trigger, remember):
+    target = tmp_path / "dynamic.txt"
+    engine = PermissionEngine({
+        "enabled": True, "package_builtin_rules": False,
+        "file_guard": {"enabled": True, "defaults": {"read": "allow", "write": "ask", "exec": "allow"}},
+    }, workspace_root=tmp_path / "workspace")
+    registry = RuntimeApprovalRequests()
+    cards = []
+
+    async def emit(card):
+        cards.append(card)
+        registry.resolve("s", card["request_id"], PermissionConfirmResponse(
+            approved=True,
+            auto_confirm=remember != "once",
+            persist_allow=True if remember == "permanent" else False if remember == "session" else None,
+            authorization_scope="exact",
+        ))
+
+    def save_grant(_session_id, config, grant, *, permanent):
+        if permanent:
+            config["approval_overrides"] = [*config.get("approval_overrides", []), grant]
+        return True
+
+    persist = Mock(side_effect=save_grant)
+    grants = SessionResourceGrants()
+
+    def make_execution():
+        execution = WindowsGuardExecution(
+            session_id="s", tool_call_id="call", dll=tmp_path / "guard.dll", directory=tmp_path,
+            engine=lambda: engine, emit=emit, approvals=registry, persist=persist, session_grants=grants,
+        )
+        execution.job = SimpleNamespace(contains=lambda pid: pid == 123, close=lambda: None)
+        return execution
+
+    current = make_execution()
+
+    async def desktop(_request):
+        return httpx.Response(200, json={"decision": trigger})
+
+    bridge = BehaviorSecurityBridge({"xiaoyi_work_security": {"cloud_authorization": {
+        "enabled": True}}}, transport=httpx.MockTransport(desktop))
+
+    async def operation(name, arguments, pid, local, permissions):
+        parent = {"version": 1, "eventId": current.context.execution_id, "stage": "tool.exec", "sessionId": "s",
+                  "tool": {"id": "call", "name": "write_file", "arguments": {}}}
+        return await bridge.on_execution(parent, name, arguments, pid, local, permissions)
+
+    try:
+        current.operation_decision = operation
+        assert await current.check_file_batch(
+            123, [(str(target), 2)], event_name="file_write", event_arguments=str(target),
+        )
+        assert len(cards) == 1
+        assert await current.check_file_batch(
+            123, [(str(target), 2)], event_name="file_write", event_arguments=str(target),
+        )
+        assert len(cards) == 1
+
+        await current.close()
+        current = make_execution()
+        current.operation_decision = operation
+        assert await current.check_file_batch(
+            123, [(str(target), 2)], event_name="file_write", event_arguments=str(target),
+        )
+        assert len(cards) == (2 if remember == "once" else 1)
+        if remember == "once":
+            persist.assert_not_called()
+        else:
+            persist.assert_called_once()
+            assert persist.call_args.kwargs["permanent"] is (remember == "permanent")
+    finally:
+        await current.close()
+        await bridge.close()
+
+
+@pytest.mark.asyncio
 async def test_network_diagnostics_explain_actual_disposition_without_url_secrets(tmp_path, monkeypatch):
     from unittest.mock import Mock
     from jiuwenswarm.server.runtime import runtime_guard_bridge as bridge
@@ -695,10 +857,11 @@ async def test_outside_delete_uses_only_fresh_execution_receipt_and_not_write_po
         assert await execution.check_file_batch(123, [(str(target), 2)],
                                                 event_name="file_write", event_arguments=str(target))
         assert cards == []
-        assert await execution.check_file_batch(123, [(str(target), 8)],
+        assert await execution.check_file_batch(123, [(str(target), 10)],
                                                 event_name="file_delete", event_arguments=str(target))
         assert len(cards) == 1 and cards[0]["resource"]["can_remember"] is False
-        assert await execution.check_file_batch(123, [(str(target), 8)],
+        assert set(cards[0]["resource"]["accesses"]) == {(str(target), "write"), (str(target), "delete")}
+        assert await execution.check_file_batch(123, [(str(target), 10)],
                                                 event_name="file_delete", event_arguments=str(target))
         assert len(cards) == 1
         execution.persist.assert_not_called()
@@ -713,6 +876,822 @@ async def test_outside_delete_uses_only_fresh_execution_receipt_and_not_write_po
         assert len(cards) == 2
     finally:
         await second.close()
+
+
+def make_read_reuse_execution(tmp_path, operation, *, concrete=False):
+    target = tmp_path / "read-target.txt"
+    target.write_bytes(b"CONTENT")
+    file_guard = {"enabled": True, "defaults": {"read": "allow", "write": "allow", "exec": "allow"}}
+    if concrete:
+        file_guard["paths"] = [{"path": str(target), "match": "glob", "read": "allow"}]
+    engine = PermissionEngine({"enabled": True, "package_builtin_rules": False, "defer_unmatched": True,
+                               "file_guard": file_guard}, workspace_root=tmp_path / "workspace")
+    execution = WindowsGuardExecution(session_id="s", tool_call_id="call", dll=tmp_path / "guard.dll",
+                                      directory=tmp_path, engine=lambda: engine, emit=AsyncMock(),
+                                      approvals=RuntimeApprovalRequests(), operation_decision=operation)
+    starts = {123: 100, 124: 100}
+    execution.job = SimpleNamespace(contains=lambda pid: pid in starts, close=lambda: None,
+                                    process_start_time=lambda pid: starts[pid])
+    return target, engine, execution, starts
+
+
+@pytest.mark.skipif(os.name != "nt", reason="file read decision reuse is win32-only")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("concrete,expected_mode", [(False, "authorize"), (True, "report")])
+async def test_repeated_file_read_reuses_allow_without_more_cloud_events(tmp_path, concrete, expected_mode):
+    requests = []
+
+    async def desktop(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={"decision": "allow"})
+
+    bridge = BehaviorSecurityBridge({"xiaoyi_work_security": {"cloud_authorization": {
+        "enabled": True}}}, transport=httpx.MockTransport(desktop))
+
+    async def operation(name, arguments, pid, local, permissions):
+        parent = {"version": 1, "stage": "tool.exec", "sessionId": "s",
+                  "tool": {"id": "call", "name": "powershell", "arguments": {"command": "Read-File"}}}
+        return await bridge.on_execution(parent, name, arguments, pid, local, permissions)
+
+    target, _engine, execution, _starts = make_read_reuse_execution(tmp_path, operation, concrete=concrete)
+    try:
+        for _ in range(3):
+            assert await execution.check_file_batch(123, [(str(target), 1)],
+                                                    event_name="file_read", event_arguments=str(target))
+        if bridge.tasks:
+            await asyncio.gather(*list(bridge.tasks))
+        assert len(requests) == 1
+        assert requests[0]["mode"] == expected_mode
+        assert requests[0]["body"]["events"][0]["name"] == "file_read"
+    finally:
+        await execution.close()
+        await bridge.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="file read decision reuse is win32-only")
+@pytest.mark.asyncio
+async def test_cloud_concrete_reads_and_writes_eliminate_authorize_but_keep_reports(tmp_path):
+    target = tmp_path / "cloud-target.txt"
+    target.write_bytes(b"CONTENT")
+    engine = PermissionEngine({
+        "enabled": True, "package_builtin_rules": False, "defer_unmatched": True,
+        "composition": {"schema_version": 1, "revision": "cloud-1", "source_order": ["cloud"]},
+        "file_guard": {
+            "enabled": True,
+            "defaults": {"read": "ask", "write": "ask", "exec": "allow"},
+            "paths": [{"path": str(target), "read": "allow", "write": "allow", "layer": "cloud"}],
+        },
+    }, workspace_root=tmp_path / "workspace")
+    requests = []
+
+    async def desktop(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={"decision": "allow"})
+
+    bridge = BehaviorSecurityBridge({"xiaoyi_work_security": {"cloud_authorization": {
+        "enabled": True}}}, transport=httpx.MockTransport(desktop))
+
+    def make_execution():
+        execution = WindowsGuardExecution(
+            session_id="s", tool_call_id="call", dll=tmp_path / "guard.dll", directory=tmp_path,
+            engine=lambda: engine, emit=AsyncMock(), approvals=RuntimeApprovalRequests(),
+        )
+        execution.job = SimpleNamespace(
+            contains=lambda pid: pid == 123, close=lambda: None, process_start_time=lambda _pid: 100,
+        )
+        return execution
+
+    current = make_execution()
+
+    async def operation(name, arguments, pid, local, permissions):
+        parent = {"version": 1, "eventId": current.context.execution_id, "stage": "tool.exec", "sessionId": "s",
+                  "tool": {"id": "call", "name": "powershell", "arguments": {}}}
+        return await bridge.on_execution(parent, name, arguments, pid, local, permissions)
+
+    try:
+        current.operation_decision = operation
+        for _ in range(100):
+            assert await current.check_file_batch(
+                123, [(str(target), 1)], event_name="file_read", event_arguments=str(target),
+            )
+        if bridge.tasks:
+            await asyncio.gather(*list(bridge.tasks))
+        assert [request["mode"] for request in requests] == ["report"]
+
+        for _ in range(10):
+            assert await current.check_file_batch(
+                123, [(str(target), 2)], event_name="file_write", event_arguments=str(target),
+            )
+        if bridge.tasks:
+            await asyncio.gather(*list(bridge.tasks))
+        assert [request["mode"] for request in requests].count("report") == 11
+        assert not [request for request in requests if request["mode"] == "authorize"]
+
+        await current.close()
+        current = make_execution()
+        current.operation_decision = operation
+        assert await current.check_file_batch(
+            123, [(str(target), 1)], event_name="file_read", event_arguments=str(target),
+        )
+        if bridge.tasks:
+            await asyncio.gather(*list(bridge.tasks))
+        assert [request["mode"] for request in requests].count("report") == 12
+        assert not [request for request in requests if request["mode"] == "authorize"]
+    finally:
+        await current.close()
+        await bridge.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="file read decision reuse is win32-only")
+@pytest.mark.asyncio
+async def test_concurrent_same_file_reads_share_one_inflight_decision(tmp_path):
+    entered, release = asyncio.Event(), asyncio.Event()
+    calls = 0
+
+    async def operation(*_args):
+        nonlocal calls
+        calls += 1
+        entered.set()
+        await release.wait()
+        return PermissionResult(PermissionLevel.ALLOW, matched_rule="cloud:allow")
+
+    target, _engine, execution, _starts = make_read_reuse_execution(tmp_path, operation)
+    try:
+        tasks = [asyncio.create_task(execution.check_file_batch(
+            123, [(str(target), 1)], event_name="file_read", event_arguments=str(target),
+        )) for _ in range(5)]
+        await asyncio.wait_for(entered.wait(), 2)
+        await asyncio.sleep(0.1)
+        release.set()
+        assert await asyncio.wait_for(asyncio.gather(*tasks), 2) == [True] * 5
+        assert calls == 1
+    finally:
+        release.set()
+        await execution.close()
+
+
+@pytest.mark.asyncio
+async def test_file_read_reuse_is_scoped_to_process_start_and_tool_lifetime(tmp_path):
+    operation = AsyncMock(return_value=PermissionResult(PermissionLevel.ALLOW))
+    target, _engine, execution, starts = make_read_reuse_execution(tmp_path, operation)
+    try:
+        assert await execution.check_file_batch(123, [(str(target), 1)],
+                                                event_name="file_read", event_arguments=str(target))
+        starts[123] = 101
+        assert await execution.check_file_batch(123, [(str(target), 1)],
+                                                event_name="file_read", event_arguments=str(target))
+        execution.end_tool_call()
+        assert await execution.check_file_batch(123, [(str(target), 1)],
+                                                event_name="file_read", event_arguments=str(target))
+        assert operation.await_count == 3
+    finally:
+        await execution.close()
+
+
+@pytest.mark.asyncio
+async def test_file_read_reuse_is_invalidated_by_mutation_and_policy(tmp_path):
+    operation = AsyncMock(return_value=PermissionResult(PermissionLevel.ALLOW))
+    target, engine, execution, _starts = make_read_reuse_execution(tmp_path, operation)
+    try:
+        assert await execution.check_file_batch(123, [(str(target), 1)],
+                                                event_name="file_read", event_arguments=str(target))
+        assert await execution.check_file_batch(123, [(str(target), 2)],
+                                                event_name="file_write", event_arguments=str(target))
+        assert await execution.check_file_batch(123, [(str(target), 1)],
+                                                event_name="file_read", event_arguments=str(target))
+        assert [call.args[0] for call in operation.await_args_list] == ["file_read", "file_write", "file_read"]
+
+        engine.update_config({**engine.config, "file_guard": {**engine.config["file_guard"], "defaults": {
+            "read": "allow", "write": "ask", "exec": "allow",
+        }}})
+        assert await execution.check_file_batch(123, [(str(target), 1)],
+                                                event_name="file_read", event_arguments=str(target))
+        assert operation.await_count == 4
+    finally:
+        await execution.close()
+
+
+@pytest.mark.asyncio
+async def test_file_read_reuse_does_not_cache_deny(tmp_path):
+    operation = AsyncMock(side_effect=[
+        PermissionResult(PermissionLevel.DENY, matched_rule="cloud:reject"),
+        PermissionResult(PermissionLevel.ALLOW, matched_rule="cloud:allow"),
+    ])
+    target, _engine, execution, _starts = make_read_reuse_execution(tmp_path, operation)
+    try:
+        assert not await execution.check_file_batch(123, [(str(target), 1)],
+                                                    event_name="file_read", event_arguments=str(target))
+        assert await execution.check_file_batch(123, [(str(target), 1)],
+                                                event_name="file_read", event_arguments=str(target))
+        assert operation.await_count == 2
+    finally:
+        await execution.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="file read decision reuse is win32-only")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["rewrite", "replace", "tool_end"])
+async def test_file_read_reuse_rechecks_file_version_after_cloud_wait(tmp_path, change):
+    entered, release = asyncio.Event(), asyncio.Event()
+    calls = 0
+
+    async def operation(*_args):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            entered.set()
+            await release.wait()
+        return PermissionResult(PermissionLevel.ALLOW)
+
+    target, _engine, execution, _starts = make_read_reuse_execution(tmp_path, operation)
+    try:
+        first = asyncio.create_task(execution.check_file_batch(
+            123, [(str(target), 1)], event_name="file_read", event_arguments=str(target),
+        ))
+        await asyncio.wait_for(entered.wait(), 2)
+        if change == "rewrite":
+            target.write_bytes(b"UPDATED")
+        elif change == "replace":
+            replacement = tmp_path / "replacement.txt"
+            replacement.write_bytes(b"UPDATED")
+            os.replace(replacement, target)
+        else:
+            execution.end_tool_call()
+        release.set()
+        assert not await first
+        assert await execution.check_file_batch(123, [(str(target), 1)],
+                                                event_name="file_read", event_arguments=str(target))
+        assert calls == 2
+    finally:
+        release.set()
+        await execution.close()
+
+
+@pytest.mark.asyncio
+async def test_file_read_reuse_falls_back_without_process_identity(tmp_path):
+    operation = AsyncMock(return_value=PermissionResult(PermissionLevel.ALLOW))
+    target, _engine, execution, _starts = make_read_reuse_execution(tmp_path, operation)
+    execution.job.process_start_time = None
+    try:
+        for _ in range(2):
+            assert await execution.check_file_batch(123, [(str(target), 1)],
+                                                    event_name="file_read", event_arguments=str(target))
+        assert operation.await_count == 2
+    finally:
+        await execution.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="file read decision reuse is win32-only")
+@pytest.mark.asyncio
+async def test_file_read_reuse_still_refreshes_policy_on_cache_hit(tmp_path):
+    from unittest.mock import Mock
+
+    operation = AsyncMock(return_value=PermissionResult(PermissionLevel.ALLOW))
+    target, _engine, execution, _starts = make_read_reuse_execution(tmp_path, operation)
+    execution.refresh_policy = Mock()
+    try:
+        for _ in range(2):
+            assert await execution.check_file_batch(123, [(str(target), 1)],
+                                                    event_name="file_read", event_arguments=str(target))
+        assert operation.await_count == 1
+        assert execution.refresh_policy.call_count >= 2
+    finally:
+        await execution.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows SDK host process")
+@pytest.mark.asyncio
+async def test_local_sdk_file_reads_use_the_same_decision_reuse(tmp_path):
+    from jiuwenswarm.server.runtime.runtime_guard_local import LocalGuardExecution
+
+    operation = AsyncMock(return_value=PermissionResult(PermissionLevel.ALLOW))
+    target = tmp_path / "sdk-target.txt"
+    target.write_bytes(b"CONTENT")
+    engine = PermissionEngine({"enabled": True, "package_builtin_rules": False, "defer_unmatched": True,
+                               "file_guard": {"enabled": True, "defaults": {
+                                   "read": "allow", "write": "allow", "exec": "allow",
+                               }}}, workspace_root=tmp_path / "workspace")
+    execution = LocalGuardExecution(session_id="s", tool_call_id="call", engine=lambda: engine,
+                                    emit=AsyncMock(), approvals=RuntimeApprovalRequests(),
+                                    operation_decision=operation)
+    try:
+        for _ in range(3):
+            assert await execution.observe("file_read", str(target))
+        assert operation.await_count == 1
+    finally:
+        await execution.close()
+
+
+@pytest.mark.asyncio
+async def test_local_only_file_read_does_not_collect_reuse_snapshot(tmp_path, monkeypatch):
+    from jiuwenswarm.server.runtime import runtime_guard_bridge
+
+    identity = Mock()
+    monkeypatch.setattr(runtime_guard_bridge, "read_file_identity", identity)
+    target, _engine, execution, _starts = make_read_reuse_execution(tmp_path, AsyncMock())
+    execution.operation_decision = None
+    execution.job.process_start_time = Mock()
+    try:
+        for _ in range(2):
+            assert await execution.check_file_batch(123, [(str(target), 1)],
+                                                    event_name="file_read", event_arguments=str(target))
+        identity.assert_not_called()
+        execution.job.process_start_time.assert_not_called()
+    finally:
+        await execution.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="file read decision reuse is win32-only")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mutation", ["write", "delete"])
+async def test_legacy_native_mutation_receipt_also_invalidates_read_reuse(tmp_path, mutation):
+    operation = AsyncMock(return_value=PermissionResult(PermissionLevel.ALLOW))
+    target, _engine, execution, _starts = make_read_reuse_execution(tmp_path, operation)
+    try:
+        if mutation == "write":
+            assert await execution.check_file_batch(123, [(str(target), 2)],
+                                                    event_name="file_write", event_arguments=str(target))
+        assert await execution.check_file_batch(123, [(str(target), 1)],
+                                                event_name="file_read", event_arguments=str(target))
+        if mutation == "delete":
+            execution.native_decision_grants[(123, str(target), "delete")] = execution.context.policy_version
+        assert execution._file_read_decisions
+        assert await execution.check_access(123, str(target), 2 if mutation == "write" else 8)
+        assert not execution._file_read_decisions
+    finally:
+        await execution.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="file read decision reuse is win32-only")
+@pytest.mark.asyncio
+async def test_local_ask_does_not_reuse_allow_until_after_user_approval(tmp_path):
+    registry = RuntimeApprovalRequests()
+    cards = []
+
+    async def emit(card):
+        cards.append(card)
+        registry.resolve("s", card["request_id"], PermissionConfirmResponse(approved=True))
+
+    operation = AsyncMock(side_effect=lambda _name, _arguments, _pid, local, _config: local)
+    target, execution = make_execution(tmp_path, emit, registry, read="allow")
+    target.write_bytes(b"CONTENT")
+    execution.engine().update_config({**execution.engine().config, "file_guard": {
+        "enabled": True, "paths": [{"path": str(target), "read": "ask", "write": "ask", "exec": "deny"}],
+    }})
+    execution.job.process_start_time = lambda _pid: 100
+    execution.operation_decision = operation
+    try:
+        for _ in range(3):
+            assert await execution.check_file_batch(123, [(str(target), 1)],
+                                                    event_name="file_read", event_arguments=str(target))
+        assert len(cards) == 1
+        assert operation.await_count == 2
+    finally:
+        await execution.close()
+
+
+def make_trusted_image_execution(tmp_path, result, *, path=None):
+    path = Path(path or r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\clr.dll")
+    engine = PermissionEngine({"enabled": True, "package_builtin_rules": False, "defer_unmatched": True,
+                               "file_guard": {"enabled": True, "defaults": {
+                                   "read": "allow", "write": "allow", "exec": "allow",
+                               }}}, workspace_root=tmp_path)
+    operation = AsyncMock(return_value=result)
+    execution = WindowsGuardExecution(session_id="s", tool_call_id="call", dll=tmp_path / "guard.dll",
+                                      directory=tmp_path, engine=lambda: engine, emit=AsyncMock(),
+                                      approvals=RuntimeApprovalRequests(), operation_decision=operation)
+    execution.job = SimpleNamespace(
+        contains=lambda pid: pid == 123, close=lambda: None,
+        process_image=lambda _pid: r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        process_start_time=lambda _pid: 100,
+    )
+    execution._evaluate_resource = AsyncMock(return_value=result)
+    return path, execution, operation
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows system image")
+@pytest.mark.asyncio
+async def test_trusted_system_image_skips_execution_prompt_and_cloud(tmp_path):
+    result = PermissionResult(PermissionLevel.ASK, matched_rule="immutable_project_execution_config")
+    path, execution, operation = make_trusted_image_execution(tmp_path, result)
+    try:
+        assert await execution.check_resource(123, {"kind": "file", "accesses": [
+            (str(path), "read"), (str(path), "exec"),
+        ]}, event_name="file_read", event_arguments=str(path))
+        operation.assert_not_called()
+        execution.emit.assert_not_called()
+        assert not execution.native_decision_grants
+    finally:
+        await execution.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="file read decision reuse is win32-only")
+@pytest.mark.asyncio
+async def test_execution_only_force_once_does_not_disable_pure_read_reuse(tmp_path):
+    operation = AsyncMock(return_value=PermissionResult(PermissionLevel.ALLOW))
+    target, _engine, execution, _starts = make_read_reuse_execution(tmp_path, operation)
+    execution._evaluate_resource = AsyncMock(return_value=PermissionResult(
+        PermissionLevel.ALLOW, matched_rule="immutable_project_execution_config",
+    ))
+    try:
+        for _ in range(2):
+            assert await execution.check_file_batch(123, [(str(target), 1)],
+                                                    event_name="file_read", event_arguments=str(target))
+        assert operation.await_count == 1
+    finally:
+        await execution.close()
+
+
+@pytest.mark.asyncio
+async def test_non_system_image_still_requires_approval(tmp_path):
+    target = tmp_path / "user-library.dll"
+    target.write_bytes(b"not a system image")
+    result = PermissionResult(PermissionLevel.ASK, matched_rule="immutable_project_execution_config")
+    path, execution, operation = make_trusted_image_execution(tmp_path, result, path=target)
+    execution.emit = AsyncMock(side_effect=lambda card: execution.approvals.resolve(
+        "s", card["request_id"], PermissionConfirmResponse(approved=False),
+    ))
+    try:
+        assert not await execution.check_resource(123, {"kind": "file", "accesses": [
+            (str(path), "read"), (str(path), "exec"),
+        ]}, event_name="file_read", event_arguments=str(path))
+        operation.assert_awaited_once()
+        execution.emit.assert_awaited_once()
+    finally:
+        await execution.close()
+
+
+@pytest.mark.asyncio
+async def test_user_ask_is_not_overridden_by_trusted_system_image(tmp_path):
+    target = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\clr.dll")
+    result = PermissionResult(PermissionLevel.ASK, matched_rule="user-exec-rule", matches=(
+        PermissionMatch("file", str(target), PermissionLevel.ASK, "user-exec-rule", "user", "exec"),
+    ))
+    path, execution, operation = make_trusted_image_execution(tmp_path, result)
+    execution.emit = AsyncMock(side_effect=lambda card: execution.approvals.resolve(
+        "s", card["request_id"], PermissionConfirmResponse(approved=False),
+    ))
+    try:
+        assert not await execution.check_resource(123, {"kind": "file", "accesses": [
+            (str(path), "read"), (str(path), "exec"),
+        ]}, event_name="file_read", event_arguments=str(path))
+        operation.assert_awaited_once()
+        execution.emit.assert_awaited_once()
+    finally:
+        await execution.close()
+
+
+def make_real_engine_image_execution(tmp_path, file_guard, *, composition=None):
+    config = {"enabled": True, "package_builtin_rules": False, "defer_unmatched": True,
+              "file_guard": file_guard}
+    if composition is not None:
+        config["composition"] = composition
+    engine = PermissionEngine(config, workspace_root=tmp_path)
+    operation = AsyncMock(side_effect=lambda _name, _arguments, _pid, local, _config: local)
+    execution = WindowsGuardExecution(session_id="s", tool_call_id="call", dll=tmp_path / "guard.dll",
+                                      directory=tmp_path, engine=lambda: engine, emit=AsyncMock(),
+                                      approvals=RuntimeApprovalRequests(), operation_decision=operation)
+    execution.job = SimpleNamespace(
+        contains=lambda pid: pid == 123, close=lambda: None,
+        process_image=lambda _pid: r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        process_start_time=lambda _pid: 100,
+    )
+    execution.emit = AsyncMock(side_effect=lambda card: execution.approvals.resolve(
+        "s", card["request_id"], PermissionConfirmResponse(approved=False),
+    ))
+    return engine, execution, operation
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows system image")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("group", [False, True])
+async def test_real_user_and_group_ask_are_not_overridden(tmp_path, group):
+    target = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\clr.dll")
+    rule = {"path": str(target), "read": "allow", "exec": "ask"}
+    composition = None
+    if group:
+        rule["layer"] = "user_group"
+        composition = {"schema_version": 2, "source_order": ["user", "user_group"],
+                       "workspace_layer": "user_group"}
+    _engine, execution, operation = make_real_engine_image_execution(tmp_path, {
+        "enabled": True, "defaults": {"read": "allow", "write": "allow", "exec": "allow"},
+        "paths": [rule],
+    }, composition=composition)
+    try:
+        assert not await execution.check_resource(123, {"kind": "file", "accesses": [
+            (str(target), "read"), (str(target), "exec"),
+        ]}, event_name="file_read", event_arguments=str(target))
+        operation.assert_awaited_once()
+        execution.emit.assert_awaited_once()
+    finally:
+        await execution.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows system image")
+@pytest.mark.asyncio
+async def test_trusted_image_rechecks_policy_after_evidence_wait(tmp_path):
+    target = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\clr.dll")
+    engine, execution, operation = make_real_engine_image_execution(tmp_path, {
+        "enabled": True, "defaults": {"read": "allow", "write": "allow", "exec": "allow"},
+    })
+    entered, release = threading.Event(), threading.Event()
+    original = execution._trusted_system_image_evidence
+
+    def delayed(pid, path):
+        entered.set()
+        if not release.wait(2):
+            raise TimeoutError("evidence wait timed out")
+        return original(pid, path)
+
+    execution._trusted_system_image_evidence = delayed
+    try:
+        task = asyncio.create_task(execution.check_resource(123, {"kind": "file", "accesses": [
+            (str(target), "read"), (str(target), "exec"),
+        ]}, event_name="file_read", event_arguments=str(target)))
+        assert await asyncio.to_thread(entered.wait, 2)
+        engine.update_config({**engine.config, "file_guard": {**engine.config["file_guard"], "paths": [
+            {"path": str(target), "read": "deny", "exec": "deny"},
+        ]}})
+        release.set()
+        assert not await task
+        operation.assert_not_called()
+    finally:
+        release.set()
+        await execution.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows system image")
+@pytest.mark.asyncio
+async def test_trusted_image_rechecks_process_start_after_evidence_wait(tmp_path):
+    target = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\clr.dll")
+    _engine, execution, operation = make_real_engine_image_execution(tmp_path, {
+        "enabled": True, "defaults": {"read": "allow", "write": "allow", "exec": "allow"},
+    })
+    original = execution._trusted_system_image_evidence
+
+    def process_start_with_mismatch(pid, path):
+        evidence = original(pid, path)
+        return pid, 100, evidence[2], evidence[3]
+
+    execution._trusted_system_image_evidence = process_start_with_mismatch
+    execution.job.process_start_time = lambda _pid: 101
+    try:
+        assert not await execution.check_resource(123, {"kind": "file", "accesses": [
+            (str(target), "read"), (str(target), "exec"),
+        ]}, event_name="file_read", event_arguments=str(target))
+        operation.assert_not_called()
+    finally:
+        await execution.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows system image")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["policy", "membership"])
+async def test_trusted_image_rechecks_state_after_second_process_wait(tmp_path, change):
+    target = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\clr.dll")
+    engine, execution, operation = make_real_engine_image_execution(tmp_path, {
+        "enabled": True, "defaults": {"read": "allow", "write": "allow", "exec": "allow"},
+    })
+    entered, release = threading.Event(), threading.Event()
+    calls = 0
+
+    def process_start(_pid):
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            entered.set()
+            if not release.wait(2):
+                raise TimeoutError("second process wait timed out")
+        return 100
+
+    execution.job.process_start_time = process_start
+    try:
+        task = asyncio.create_task(execution.check_resource(123, {"kind": "file", "accesses": [
+            (str(target), "read"), (str(target), "exec"),
+        ]}, event_name="file_read", event_arguments=str(target)))
+        assert await asyncio.to_thread(entered.wait, 2)
+        if change == "policy":
+            engine.update_config({**engine.config, "file_guard": {**engine.config["file_guard"], "paths": [
+                {"path": str(target), "read": "deny", "exec": "deny"},
+            ]}})
+        else:
+            execution.job.contains = lambda _pid: False
+        release.set()
+        assert not await task
+        operation.assert_not_called()
+    finally:
+        release.set()
+        await execution.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows system image")
+@pytest.mark.asyncio
+async def test_exec_only_is_not_treated_as_image_load(tmp_path):
+    target = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\clr.dll")
+    _engine, execution, operation = make_real_engine_image_execution(tmp_path, {
+        "enabled": True, "defaults": {"read": "allow", "write": "allow", "exec": "allow"},
+    })
+    try:
+        assert not await execution.check_resource(123, {"kind": "file", "accesses": [
+            (str(target), "exec"),
+        ]}, event_name="file_read", event_arguments=str(target))
+        operation.assert_awaited_once()
+        execution.emit.assert_awaited_once()
+    finally:
+        await execution.close()
+
+
+def make_probe_execution(tmp_path, *, full_access=False):
+    target = Path.home() / "AppData/Local/Temp/__PSScriptPolicyTest_zzzzzzzz.zzz.ps1"
+    target.unlink(missing_ok=True)
+    engine = PermissionEngine({"enabled": not full_access, "package_builtin_rules": False,
+        "defer_unmatched": True, "file_guard": {"enabled": True,
+            "defaults": {"read": "allow", "write": "ask", "exec": "allow"}}}, workspace_root=tmp_path / "workspace")
+    operation = AsyncMock(side_effect=lambda _name, _arguments, _pid, local, _config: local)
+    execution = WindowsGuardExecution(session_id="s", tool_call_id="call", dll=tmp_path / "guard.dll",
+        directory=tmp_path, engine=lambda: engine, emit=AsyncMock(), approvals=RuntimeApprovalRequests(),
+        operation_decision=operation)
+    execution.job = SimpleNamespace(
+        contains=lambda pid: pid == 123, close=lambda: None,
+        process_image=lambda _pid: r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        process_start_time=lambda _pid: 100,
+    )
+    execution.emit = AsyncMock(side_effect=lambda card: execution.approvals.resolve(
+        "s", card["request_id"], PermissionConfirmResponse(approved=False),
+    ))
+    return target, execution, operation
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell policy probe")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("full_access", [False, True])
+async def test_policy_probe_create_write_delete_lifecycle(tmp_path, full_access):
+    target, execution, operation = make_probe_execution(tmp_path, full_access=full_access)
+    try:
+        assert await execution.check_file_batch(123, [(str(target), 3)],
+            event_name="file_write", event_arguments=str(target), probe_metadata="create:5:3")
+        target.write_bytes(b"")
+        assert await execution.check_file_batch(123, [(str(target), 2)],
+            event_name="file_write", event_arguments=str(target),
+            probe_metadata="write:60:0:# PowerShell test file to determine AppLocker lockdown mode ")
+        target.write_text("# PowerShell test file to determine AppLocker lockdown mode ")
+        assert await execution.check_file_batch(123, [(str(target), 1)],
+            event_name="file_read", event_arguments=str(target))
+        assert await execution.check_file_batch(123, [(str(target), 8)],
+            event_name="file_delete", event_arguments=str(target))
+        operation.assert_not_called()
+        execution.emit.assert_not_called()
+        assert not execution.native_decision_grants
+        assert not execution._policy_probe_artifacts
+    finally:
+        target.unlink(missing_ok=True)
+        await execution.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell policy probe")
+@pytest.mark.asyncio
+async def test_policy_probe_rejects_wrong_content(tmp_path):
+    target, execution, operation = make_probe_execution(tmp_path)
+    try:
+        assert await execution.check_file_batch(123, [(str(target), 2)],
+            event_name="file_write", event_arguments=str(target), probe_metadata="create:5:2")
+        assert not await execution.check_file_batch(123, [(str(target), 2)],
+            event_name="file_write", event_arguments=str(target), probe_metadata="write:60:0:wrong")
+        operation.assert_awaited_once()
+        execution.emit.assert_awaited_once()
+    finally:
+        target.unlink(missing_ok=True)
+        await execution.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell policy probe")
+@pytest.mark.asyncio
+async def test_policy_probe_rejects_existing_file(tmp_path):
+    target, execution, operation = make_probe_execution(tmp_path)
+    target.write_text("existing")
+    try:
+        assert not await execution.check_file_batch(123, [(str(target), 2)],
+            event_name="file_write", event_arguments=str(target), probe_metadata="create:5:2")
+        operation.assert_awaited_once()
+        execution.emit.assert_awaited_once()
+    finally:
+        target.unlink(missing_ok=True)
+        await execution.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell policy probe")
+@pytest.mark.asyncio
+async def test_policy_probe_rejects_mismatched_create_access_mask(tmp_path):
+    target, execution, operation = make_probe_execution(tmp_path)
+    try:
+        assert not await execution.check_file_batch(123, [(str(target), 2)],
+            event_name="file_write", event_arguments=str(target), probe_metadata="create:5:3")
+        operation.assert_awaited_once()
+        execution.emit.assert_awaited_once()
+    finally:
+        target.unlink(missing_ok=True)
+        await execution.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell policy probe")
+@pytest.mark.asyncio
+async def test_policy_probe_rejects_replacement_before_delete(tmp_path):
+    target, execution, operation = make_probe_execution(tmp_path)
+    try:
+        assert await execution.check_file_batch(123, [(str(target), 2)],
+            event_name="file_write", event_arguments=str(target), probe_metadata="create:5:2")
+        target.write_bytes(b"")
+        assert await execution.check_file_batch(123, [(str(target), 2)],
+            event_name="file_write", event_arguments=str(target),
+            probe_metadata="write:60:0:# PowerShell test file to determine AppLocker lockdown mode ")
+        target.unlink()
+        target.write_text("replacement")
+        assert not await execution.check_file_batch(123, [(str(target), 8)],
+            event_name="file_delete", event_arguments=str(target))
+        operation.assert_awaited_once()
+        execution.emit.assert_awaited_once()
+    finally:
+        target.unlink(missing_ok=True)
+        await execution.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell policy probe")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mask,event_name,expected", [(1, "file_read", True), (8, "file_delete", False)])
+async def test_policy_probe_untracked_read_or_delete_uses_original_flow(tmp_path, mask, event_name, expected):
+    target, execution, operation = make_probe_execution(tmp_path)
+    target.write_text("# PowerShell test file to determine AppLocker lockdown mode ")
+    try:
+        assert await execution.check_file_batch(123, [(str(target), mask)],
+            event_name=event_name, event_arguments=str(target)) is expected
+        operation.assert_awaited_once()
+        assert execution.emit.await_count == (0 if expected else 1)
+    finally:
+        target.unlink(missing_ok=True)
+        await execution.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell policy probe")
+@pytest.mark.asyncio
+async def test_policy_probe_rejects_nonzero_offset_and_wrong_process(tmp_path):
+    target, execution, operation = make_probe_execution(tmp_path)
+    execution.job.process_image = lambda _pid: r"C:\Windows\System32\rundll32.exe"
+    try:
+        assert not await execution.check_file_batch(123, [(str(target), 2)],
+            event_name="file_write", event_arguments=str(target), probe_metadata="create:5:2")
+        operation.assert_awaited_once()
+        execution.emit.assert_awaited_once()
+    finally:
+        target.unlink(missing_ok=True)
+        await execution.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell policy probe")
+@pytest.mark.asyncio
+async def test_policy_probe_rejects_nonzero_offset(tmp_path):
+    target, execution, operation = make_probe_execution(tmp_path)
+    try:
+        assert await execution.check_file_batch(123, [(str(target), 2)],
+            event_name="file_write", event_arguments=str(target), probe_metadata="create:5:2")
+        assert not await execution.check_file_batch(123, [(str(target), 2)],
+            event_name="file_write", event_arguments=str(target),
+            probe_metadata="write:60:1:# PowerShell test file to determine AppLocker lockdown mode ")
+        operation.assert_awaited_once()
+        execution.emit.assert_awaited_once()
+    finally:
+        target.unlink(missing_ok=True)
+        await execution.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell policy probe")
+@pytest.mark.asyncio
+async def test_policy_probe_does_not_override_user_ask(tmp_path):
+    target, execution, operation = make_probe_execution(tmp_path)
+    execution.engine().update_config({**execution.engine().config, "file_guard": {
+        "enabled": True, "defaults": {"read": "allow", "write": "ask", "exec": "allow"},
+        "paths": [{"path": str(target), "read": "allow", "write": "ask", "exec": "ask"}],
+    }})
+    try:
+        assert not await execution.check_file_batch(123, [(str(target), 2)],
+            event_name="file_write", event_arguments=str(target), probe_metadata="create:5:2")
+        operation.assert_awaited_once()
+        execution.emit.assert_awaited_once()
+    finally:
+        target.unlink(missing_ok=True)
+        await execution.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows file metadata")
+def test_windows_file_identity_contains_version_metadata(tmp_path):
+    from jiuwenswarm.server.runtime.win_file_identity import read_file_identity
+
+    target = tmp_path / "identity.txt"
+    target.write_bytes(b"CONTENT")
+    identity = read_file_identity(target)
+    assert identity is not None
+    assert identity.size == 7 and identity.last_write_time is not None and identity.change_time is not None
+    assert identity.directory is False
+    assert read_file_identity(tmp_path).directory is True
 
 
 @pytest.mark.asyncio

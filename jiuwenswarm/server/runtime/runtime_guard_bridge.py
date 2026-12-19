@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
 import ctypes as ct
@@ -14,6 +15,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import secrets
 import socket
 import struct
@@ -37,6 +39,27 @@ from jiuwenswarm.server.runtime.win_file_identity import read_file_identity
 _REQUEST = struct.Struct("<5I")
 _REPLY = struct.Struct("<3I")
 _MAX_REQUEST_BYTES = 128 * 1024  # Matches GUARD_MAX_REQUEST_BYTES in guard.c.
+_TRUSTED_SYSTEM_IMAGE_FILES = {
+    "c:/windows/microsoft.net/framework64/v4.0.30319/clr.dll",
+    "c:/windows/microsoft.net/framework64/v4.0.30319/mscoreei.dll",
+    "c:/windows/system32/kernel.appcore.dll",
+    "c:/windows/system32/version.dll",
+    "c:/windows/system32/rpcss.dll",
+    "c:/windows/system32/cryptsp.dll",
+}
+_TRUSTED_SYSTEM_IMAGE_ROOTS = (
+    "c:/windows/system32/", "c:/windows/microsoft.net/", "c:/windows/winsxs/",
+)
+_TRUSTED_SHELL_IMAGES = {
+    "c:/windows/system32/windowspowershell/v1.0/powershell.exe",
+    "c:/program files/powershell/7/pwsh.exe",
+}
+_POLICY_PROBE_CONTENT = b"# PowerShell test file to determine AppLocker lockdown mode "
+_POLICY_PROBE_NAME = re.compile(r"__PSScriptPolicyTest_[a-z0-5]{8}\.[a-z0-5]{3}\.(?:ps1|psm1)$", re.IGNORECASE)
+_POLICY_PROBE_ASK_RULES = {
+    "immutable_project_execution_config", "del_guard:outside_workspace_delete", "file_guard:defaults",
+    "immutable_project_execution_config|del_guard:outside_workspace_delete",
+}
 
 
 class RuntimeApprovalRequests:
@@ -161,6 +184,23 @@ class _PipeRequest(asyncio.Protocol):
                 mask = {64: 1, 65: 2, 66: 8}[action]
                 allowed = await self.owner.check_file_batch(self.pid, [(path, mask)],
                                                            event_name=name, event_arguments=path)
+            elif action in (70, 71):
+                fields = resource.split("\0", 1)
+                if len(fields) != 2:
+                    raise ValueError("PowerShell policy probe metadata is incomplete")
+                mask = 2
+                if action == 70:
+                    create, separator, mask_text = fields[1].rpartition(":")
+                    if not separator or not create.startswith("create:"):
+                        raise ValueError("PowerShell policy probe access mask is missing")
+                    mask = int(mask_text)
+                    if mask not in range(1, 16):
+                        raise ValueError("PowerShell policy probe access mask is invalid")
+                path = str(self.owner.file_path(fields[0]))
+                allowed = await self.owner.check_file_batch(
+                    self.pid, [(path, mask)], event_name="file_write", event_arguments=path,
+                    probe_metadata=fields[1],
+                )
             elif action in (67, 68, 85, 86):
                 fields = resource.split("\0", 2 if action in (85, 86) else 1)
                 url = fields[0]
@@ -195,7 +235,7 @@ class _PipeRequest(asyncio.Protocol):
                     event_arguments = paths[0] if action == 16 else paths[1]
                     allowed = await self.owner.check_file_batch(
                         self.pid, [(paths[0], 8 if action == 16 else 2), (paths[1], 2)],
-                        event_name=event_name, event_arguments=event_arguments,
+                        event_name=event_name, event_arguments=event_arguments, compound_operation=True,
                     )
             elif action == 32:
                 allowed = await self.owner.check_resource(self.pid, {"kind": "url", "url": resource})
@@ -247,6 +287,27 @@ class _PipeRequest(asyncio.Protocol):
             self.task.cancel()
 
 
+def _approval_subject(subject, result, compound_operation):
+    """Keep long-lived approval grants to resources that still require confirmation."""
+    accesses = subject.get("accesses", [])
+    if (compound_operation or subject.get("kind") != "file" or len(accesses) <= 1
+            or subject.get(LINKED_FILE_IDENTITIES) or not result.targets):
+        return subject
+    # FileGuard evaluates deletion on the write axis. Normalize both sides so a
+    # native write+delete request cannot hide the delete from the approval card.
+    pending = {
+        (os.path.normcase(target.target), "write" if target.operation == "delete" else target.operation)
+        for target in result.targets if target.permission == PermissionLevel.ASK
+    }
+    selected = [
+        (path, action) for path, action in accesses
+        if (os.path.normcase(path), "write" if action == "delete" else action) in pending
+    ]
+    if not selected or len(selected) == len(accesses):
+        return subject
+    return {**subject, "accesses": selected}
+
+
 class WindowsGuardExecution:
     """Bind an explicit ToolCall to an injected process tree and live approvals."""
 
@@ -255,7 +316,7 @@ class WindowsGuardExecution:
                  approvals: RuntimeApprovalRequests = APPROVALS, approval_timeout: float = 120,
                  persist=None, policy_revision=None, notify=None, session_grants=None, root_command_approved=False,
                  channel=None, program_decision=None, source_tool=None, source_shell=None, git_plan=None,
-                 operation_decision=None, collection_only=False):
+                 operation_decision=None, refresh_policy=None, collection_only=False):
         self.context = RuntimeGuardContext(session_id, tool_call_id, "initial")
         # directory is accepted for existing callers; executions no longer stage files.
         self.dll_source = Path(dll).resolve()
@@ -271,7 +332,14 @@ class WindowsGuardExecution:
         self.source_tool = source_tool
         self.source_shell = source_shell
         self.operation_decision = operation_decision
+        self.refresh_policy = refresh_policy
         self.collection_only = collection_only
+        self._file_read_decisions = OrderedDict()
+        self._policy_probe_decisions = {}
+        self._policy_probe_artifacts = {}
+        self._file_read_cache_active = True
+        self._file_read_cache_generation = 0
+        self._file_read_reuse_count = 0
         self.approved_programs = []
         self.approved_glob_read = None
         self.approved_programs_version = None
@@ -285,7 +353,7 @@ class WindowsGuardExecution:
         self.ready = None
         self._ready_wait: asyncio.Task | None = None
         self.connections: set[_PipeRequest] = set()
-        self.pending: dict[str, asyncio.Task[str | None]] = {}
+        self.pending: dict[object, asyncio.Task] = {}
         self.native_decision_grants: dict[tuple[int, str, str], str] = {}
         self.processes: list[asyncio.subprocess.Process] = []
         self.launch_lock = asyncio.Lock()
@@ -407,13 +475,38 @@ class WindowsGuardExecution:
             await self.close()
             raise
 
+    def _clear_file_read_decisions(self, reason: str) -> None:
+        self._file_read_cache_generation += 1
+        if reason in {"policy", "tool_end"}:
+            self._policy_probe_decisions.clear()
+            self._policy_probe_artifacts.clear()
+        cleared = len(self._file_read_decisions)
+        self._file_read_decisions.clear()
+        for key in [key for key in self.native_decision_grants if key[2] == "read"]:
+            self.native_decision_grants.pop(key, None)
+        if cleared:
+            logging.getLogger(__name__).info(
+                "CP5 file read decision cache invalidated session=%s tool_call=%s execution=%s reason=%s cleared=%s",
+                self.context.session_id, self.context.tool_call_id, self.context.execution_id, reason, cleared,
+            )
+
+    def end_tool_call(self) -> None:
+        """Do not let background processes inherit the foreground read verdicts."""
+        if not self._file_read_cache_active and not self._file_read_decisions:
+            return
+        self._file_read_cache_active = False
+        self._clear_file_read_decisions("tool_end")
+
     def _policy(self, *, added_grant=None):
+        if self.refresh_policy is not None:
+            self.refresh_policy()
         engine = self.engine()
         state = {"config": engine.config, "trusted_dirs": engine.trusted_dirs,
                  "permission_checks_enabled": engine.permission_checks_enabled,
                  "host_revision": self.policy_revision() if self.policy_revision else None}
         if state != self._policy_state:
             self.pending_dns.clear()
+            self._clear_file_read_decisions("policy")
             revision = hashlib.sha256(json.dumps(state, sort_keys=True, default=str).encode()).hexdigest()
             preserve = added_grant is not None and self._only_added_grant(state, added_grant)
             previous_version = self.context.policy_version
@@ -588,6 +681,8 @@ class WindowsGuardExecution:
         # identity they bypass the cloud decision and prompt again after ACCEPT.
         if not self.context.active or not self.job.contains(pid):
             return False
+        if action & (2 | 8):
+            self._clear_file_read_decisions("file_mutation")
         path = str(self.file_path(raw_path))
         engine, version = self._policy()
         remaining = action
@@ -615,6 +710,205 @@ class WindowsGuardExecution:
             **({"event_name": event_name, "event_arguments": path} if event_name is not None else {}),
         )
 
+    def _file_read_decision_snapshot(self, pid, resources, event_name):
+        if (not self._file_read_cache_active or self.operation_decision is None
+                or sys.platform != "win32" or event_name != "file_read"
+                or len(resources) != 1 or resources[0][1] != 1):
+            return None
+        query_start = getattr(self.job, "process_start_time", None)
+        if query_start is None:
+            return None
+        raw_path = str(resources[0][0])
+        try:
+            normalized_raw = raw_path[4:] if raw_path.startswith(("\\??\\", "\\\\?\\")) else raw_path
+            drive = Path(normalized_raw).drive
+            if ":" in normalized_raw[len(drive):]:
+                return None
+            started = query_start(pid)
+            path = self.file_path(raw_path)
+            identity = read_file_identity(path)
+            if (type(started) is not int or started <= 0 or identity is None or identity.directory
+                    or identity.size is None or identity.last_write_time is None or identity.change_time is None):
+                return None
+            return pid, started, str(path), identity
+        except (OSError, RuntimeError, ValueError):
+            return None
+
+    @staticmethod
+    def _file_read_decision_key(snapshot, version, result):
+        if result.permission not in {PermissionLevel.ALLOW, PermissionLevel.UNDETERMINED}:
+            return None
+        fingerprint = (
+            result.permission, result.matched_rule, result.reason, tuple(result.external_paths or ()),
+            result.matches, result.targets,
+        )
+        try:
+            hash(fingerprint)
+        except TypeError:
+            return None
+        return snapshot, version, fingerprint
+
+    @staticmethod
+    def _canonical_image_path(path):
+        return os.path.normcase(str(Path(path).resolve())).replace("\\", "/")
+
+    def _trusted_system_image_evidence(self, pid, raw_path):
+        if sys.platform != "win32":
+            return None
+        query_image = getattr(self.job, "process_image", None)
+        query_start = getattr(self.job, "process_start_time", None)
+        if query_image is None or query_start is None:
+            return None
+        try:
+            image = self._canonical_image_path(query_image(pid))
+            if image not in _TRUSTED_SHELL_IMAGES:
+                return None
+            started = query_start(pid)
+            path = self._canonical_image_path(self.file_path(raw_path))
+            if path not in _TRUSTED_SYSTEM_IMAGE_FILES:
+                return None
+            identity = read_file_identity(Path(path))
+            if (type(started) is not int or started <= 0 or identity is None or identity.directory
+                    or identity.size is None or identity.last_write_time is None or identity.change_time is None):
+                return None
+            for alias in identity.link_paths:
+                if not self._canonical_image_path(alias).startswith(_TRUSTED_SYSTEM_IMAGE_ROOTS):
+                    return None
+            return pid, started, path, identity
+        except (OSError, RuntimeError, ValueError):
+            return None
+
+    def _is_trusted_system_image_load(self, pid, subject, result):
+        if result.is_denied or subject.get("kind") != "file":
+            return None
+        accesses = subject.get("accesses", [])
+        actions = [action for _path, action in accesses]
+        if (not accesses or any(action not in {"read", "exec"} for _path, action in accesses)
+                or "read" not in actions or "exec" not in actions
+                or len({path for path, _action in accesses}) != 1):
+            return None
+        # Only the host's execution-configuration fallback can be replaced.
+        # Every other ASK, including user and user-group rules, stays intact.
+        if (result.permission == PermissionLevel.ASK
+                and (result.matched_rule != "immutable_project_execution_config"
+                     or any(match.permission == PermissionLevel.ASK and not match.is_default
+                            for match in result.matches))):
+            return None
+        return self._trusted_system_image_evidence(pid, accesses[0][0])
+
+    def _policy_probe_path(self, pid, raw_path):
+        query_image = getattr(self.job, "process_image", None)
+        query_start = getattr(self.job, "process_start_time", None)
+        if query_image is None or query_start is None:
+            return None
+        try:
+            image = self._canonical_image_path(query_image(pid))
+            if image not in _TRUSTED_SHELL_IMAGES:
+                return None
+            started = query_start(pid)
+            if type(started) is not int or started <= 0:
+                return None
+            path = self._canonical_image_path(self.file_path(raw_path))
+            if _POLICY_PROBE_NAME.fullmatch(Path(path).name) is None:
+                return None
+            directories = {
+                self._canonical_image_path(Path.home() / "AppData/Local/Temp"),
+                self._canonical_image_path(Path.home() / "AppData/LocalLow/Temp"),
+            }
+            for name in ("TEMP", "TMP"):
+                value = os.environ.get(name)
+                if value:
+                    directories.add(self._canonical_image_path(Path(value)))
+            if self._canonical_image_path(Path(path).parent) not in directories:
+                return None
+            return pid, started, path
+        except (OSError, RuntimeError, ValueError):
+            return None
+
+    def _evaluate_policy_probe(self, pid, subject, event_name, result, probe_metadata):
+        accesses = subject.get("accesses", [])
+        if (result.is_denied or subject.get("kind") != "file" or not accesses
+                or len({path for path, _action in accesses}) != 1):
+            return None
+        if result.permission == PermissionLevel.ASK:
+            if result.matched_rule not in _POLICY_PROBE_ASK_RULES:
+                return None
+            if any(match.permission == PermissionLevel.ASK and not match.is_default for match in result.matches):
+                return None
+        path_result = self._policy_probe_path(pid, accesses[0][0])
+        if path_result is None:
+            return None
+        _, started, path = path_result
+        key = (pid, path, event_name)
+        if event_name == "file_write":
+            kind, separator, details = (probe_metadata or "").partition(":")
+            if not separator:
+                return None
+            if kind == "create":
+                disposition, separator, mask_text = details.partition(":")
+                actions = [action for _path, action in accesses]
+                if (not separator or disposition not in {"2", "3", "5"}
+                        or "write" not in actions or any(action not in {"read", "write"} for action in actions)):
+                    return None
+                try:
+                    mask = int(mask_text)
+                except ValueError:
+                    return None
+                actual_mask = sum({"read": 1, "write": 2}[action] for action in actions)
+                if mask != actual_mask or read_file_identity(Path(path)) is not None:
+                    return None
+                return {"kind": kind, "pid": pid, "started": started, "path": path}
+            if kind != "write" or accesses[0][1] != "write" or len(accesses) != 1:
+                return None
+            fields = details.split(":", 2)
+            if len(fields) != 3:
+                return None
+            size_text, offset_text, content = fields
+            try:
+                size, offset = int(size_text), int(offset_text)
+                payload = content.encode("utf-8")
+            except (ValueError, UnicodeError):
+                return None
+            if size > 4096 or offset != 0 or size != len(payload) or payload != _POLICY_PROBE_CONTENT:
+                return None
+            pending = self._policy_probe_decisions.get(key)
+            if pending is None or pending["kind"] != "create" or pending["started"] != started:
+                return None
+            identity = read_file_identity(Path(path))
+            if identity is None or identity.directory or identity.size != 0 or len(identity.link_paths) > 1:
+                return None
+            return {"kind": kind, "pid": pid, "started": started, "path": path, "identity": identity}
+        if event_name not in {"file_read", "file_delete"} or len(accesses) != 1:
+            return None
+        expected_action = "read" if event_name == "file_read" else "delete"
+        if accesses[0][1] != expected_action:
+            return None
+        artifact = self._policy_probe_artifacts.get((pid, path))
+        if artifact is None or artifact["started"] != started:
+            return None
+        identity = read_file_identity(Path(path))
+        previous = artifact["identity"]
+        if (identity is None or identity.volume_serial != previous.volume_serial
+                or identity.file_id != previous.file_id or identity.size != len(_POLICY_PROBE_CONTENT)
+                or len(identity.link_paths) > 1):
+            return None
+        try:
+            content = Path(path).read_bytes()
+        except OSError:
+            return None
+        if content != _POLICY_PROBE_CONTENT:
+            return None
+        kind = "read" if event_name == "file_read" else "delete"
+        return {"kind": kind, "pid": pid, "started": started, "path": path, "identity": identity}
+
+    def _commit_policy_probe(self, key, evidence):
+        if evidence["kind"] == "write":
+            self._policy_probe_artifacts[(evidence["pid"], evidence["path"])] = evidence
+        elif evidence["kind"] == "delete":
+            self._policy_probe_artifacts.pop((evidence["pid"], evidence["path"]), None)
+        if evidence["kind"] != "create":
+            self._policy_probe_decisions.pop(key, None)
+
     def _file_access_snapshot(self, resources):
         accesses, identities = set(), {}
         for raw_path, mask in resources:
@@ -625,16 +919,23 @@ class WindowsGuardExecution:
                 identities[path] = read_file_identity(path)
         return accesses, identities
 
-    async def check_file_batch(self, pid: int, resources, *, event_name=None, event_arguments=None) -> bool:
+    async def check_file_batch(self, pid: int, resources, *, event_name=None, event_arguments=None,
+                               probe_metadata=None, compound_operation=False) -> bool:
         if not self.context.active or not self.job.contains(pid):
             return False
         resources = tuple(resources)
         if not resources or any(mask not in range(1, 16) for _, mask in resources):
             return False
+        if any(mask & (2 | 8) for _, mask in resources):
+            self._clear_file_read_decisions("file_mutation")
         check_identity = sys.platform == "win32" and any(mask & 2 for _, mask in resources)
+        read_snapshot = None
+        probe_key = None
         try:
             original = (await asyncio.to_thread(self._file_access_snapshot, resources)
                         if check_identity else self._file_access_snapshot(resources))
+            if event_name == "file_read" and len(resources) == 1 and resources[0][1] == 1:
+                read_snapshot = await asyncio.to_thread(self._file_read_decision_snapshot, pid, resources, event_name)
             requested, identities = original
             accesses = set(requested)
             linked = []
@@ -647,22 +948,43 @@ class WindowsGuardExecution:
             if linked:
                 subject[LINKED_FILE_IDENTITIES] = linked
             event = {"event_name": event_name, "event_arguments": event_arguments} if event_name is not None else {}
+            if read_snapshot is not None:
+                event["read_snapshot"] = read_snapshot
+            if probe_metadata is not None:
+                event["probe_metadata"] = probe_metadata
+            if compound_operation:
+                event["compound_operation"] = True
+            probe_key = (pid, self._canonical_image_path(subject["accesses"][0][0]), event_name)
             if not await self.check_resource(pid, subject, **event):
+                self._policy_probe_decisions.pop(probe_key, None)
                 return False
+            probe_evidence = self._policy_probe_decisions.get(probe_key)
             version = self.context.policy_version
             # Recheck after an approval wait, before returning to the native API.
             current = (await asyncio.to_thread(self._file_access_snapshot, resources)
                        if check_identity else self._file_access_snapshot(resources))
+            current_read_snapshot = (await asyncio.to_thread(
+                self._file_read_decision_snapshot, pid, resources, event_name,
+            ) if read_snapshot is not None else None)
         except (OSError, RuntimeError) as exc:
+            self._policy_probe_decisions.pop(probe_key, None)
             logging.getLogger(__name__).warning(
                 "DLL Guard file identity or path could not be verified pid=%s error_type=%s winerror=%s",
                 pid, type(exc).__name__, getattr(exc, "winerror", None),
             )
             return False
-        if original != current:
+        if original != current or read_snapshot != current_read_snapshot:
+            self._policy_probe_decisions.pop(probe_key, None)
+            self._clear_file_read_decisions("file_version")
             return False
-        return (not check_identity or
-                (self.context.active and self.job.contains(pid) and self._policy()[1] == version))
+        allowed = (not (check_identity or read_snapshot is not None) or
+                   (self.context.active and self.job.contains(pid) and self._policy()[1] == version))
+        if not allowed:
+            self._policy_probe_decisions.pop(probe_key, None)
+            return False
+        if probe_evidence is not None:
+            self._commit_policy_probe(probe_key, probe_evidence)
+        return True
 
     async def check_transport_resource(self, pid, subject):
         """An authorized WinHTTP URL covers transport defaults, never explicit rules."""
@@ -804,7 +1126,8 @@ class WindowsGuardExecution:
         )
 
     async def check_resource(self, pid, subject, *, _transport=False, event_name=None, event_arguments=None,
-                             actor_pid=None, socket_id=None, connecting=False):
+                             actor_pid=None, socket_id=None, connecting=False, read_snapshot=None, probe_metadata=None,
+                             compound_operation=False):
         if not self.context.active or not self.job.contains(pid):
             logging.getLogger(__name__).warning(
                 "CP5 program startup resource check failed before evaluation session=%s execution=%s active=%s contains=%s",
@@ -826,8 +1149,10 @@ class WindowsGuardExecution:
                 if name is not None:
                     result = engine.check_network_access(f"{name}:{subject['port']}")
                     via = f"resolved_domain:{name}"
+        single_file_read = (event_name == "file_read" and len(subject.get("accesses", [])) == 1
+                            and subject["accesses"][0][1] == "read")
         force_once = (bool(subject.get(LINKED_FILE_IDENTITIES))
-                      or result.matched_rule == "immutable_project_execution_config"
+                      or (result.matched_rule == "immutable_project_execution_config" and not single_file_read)
                       or "del_guard" in (result.matched_rule or "") or subject["kind"] == "process")
         if subject.get("kind") == "file" and len(subject.get("accesses", [])) > 1:
             split = await self._split_remembered_file_accesses(
@@ -889,6 +1214,47 @@ class WindowsGuardExecution:
                     PermissionMatch(category, "", PermissionLevel.ALLOW, remembered, "user"),
                 ))
 
+        probe_evidence = None
+        if event_name in {"file_write", "file_delete", "file_read"}:
+            probe_evidence = await asyncio.to_thread(
+                self._evaluate_policy_probe, pid, subject, event_name, result, probe_metadata,
+            )
+            if probe_evidence is not None:
+                if version != self._policy()[1] or not self.context.active or not self.job.contains(pid):
+                    return False
+                try:
+                    current_start = await asyncio.to_thread(self.job.process_start_time, pid)
+                except (OSError, RuntimeError):
+                    return False
+                if current_start != probe_evidence["started"]:
+                    return False
+                if version != self._policy()[1] or not self.context.active or not self.job.contains(pid):
+                    return False
+                self._policy_probe_decisions[(pid, probe_evidence["path"], event_name)] = probe_evidence
+                result = PermissionResult(PermissionLevel.ALLOW, matched_rule="policy_probe",
+                                          matches=result.matches, targets=result.targets)
+                via = "policy_probe"
+        trusted_image_load = None
+        accesses = subject.get("accesses", [])
+        actions = [action for _path, action in accesses]
+        if (subject.get("kind") == "file" and not result.is_denied and len({path for path, _action in accesses}) == 1
+                and "read" in actions and "exec" in actions and all(action in {"read", "exec"} for action in actions)):
+            trusted_image_load = await asyncio.to_thread(self._is_trusted_system_image_load, pid, subject, result)
+            # Evidence lookup must not revive a verdict after a policy or process change.
+            if version != self._policy()[1] or not self.context.active or not self.job.contains(pid):
+                return False
+            if trusted_image_load is not None:
+                try:
+                    current_start = await asyncio.to_thread(self.job.process_start_time, pid)
+                except (OSError, RuntimeError):
+                    return False
+                if current_start != trusted_image_load[1]:
+                    return False
+                if version != self._policy()[1] or not self.context.active or not self.job.contains(pid):
+                    return False
+                result = PermissionResult(PermissionLevel.ALLOW, matched_rule="trusted_system_image",
+                                          matches=result.matches, targets=result.targets)
+                via = "trusted_system_image"
         if subject["kind"] == "program":
             event_name, event_arguments = "process_spawn", subject["exe"]
         if subject["kind"] == "file" and event_name == "file_delete" and not result.is_denied:
@@ -897,12 +1263,47 @@ class WindowsGuardExecution:
                 for key in keys:
                     self.native_decision_grants.pop(key, None)
                 return self._resource_decision(pid, subject, version, result, True, "native_decision_reuse")
-        if self.operation_decision is not None and event_name is not None:
+        if (self.operation_decision is not None and event_name is not None
+                and not trusted_image_load and probe_evidence is None):
             # Each real operation is observed once, before confirmation. Rechecks
             # inside _approve deliberately do not create a second event.
             local_result = result
-            result = await self.operation_decision(event_name, event_arguments,
-                                                   pid if actor_pid is None else actor_pid, result, engine.config)
+            cache_key = None
+            if (read_snapshot is not None and event_name == "file_read" and not force_once
+                    and self._file_read_cache_active and len(subject.get("accesses", [])) == 1
+                    and subject["accesses"][0][1] == "read"):
+                cache_key = self._file_read_decision_key(read_snapshot, version, result)
+                if cache_key is not None:
+                    cache_key = (self._file_read_cache_generation, *cache_key)
+            cached = self._file_read_decisions.get(cache_key) if cache_key is not None else None
+            if cached is not None:
+                result = deepcopy(cached)
+                via = "file_read_decision_reuse"
+                self._file_read_reuse_count += 1
+                logging.getLogger(__name__).debug(
+                    "CP5 file read decision reused session=%s tool_call=%s execution=%s "
+                    "pid=%s target=%s reuse_count=%s",
+                    self.context.session_id, self.context.tool_call_id, self.context.execution_id,
+                    pid, read_snapshot[2], self._file_read_reuse_count,
+                )
+            else:
+                decision_actor = pid if actor_pid is None else actor_pid
+                if cache_key is None:
+                    result = await self.operation_decision(
+                        event_name, event_arguments, decision_actor, result, engine.config,
+                    )
+                else:
+                    pending_key = ("file_read_decision", cache_key)
+                    if pending_key not in self.pending:
+                        self.pending[pending_key] = asyncio.create_task(self.operation_decision(
+                            event_name, event_arguments, decision_actor, result, engine.config,
+                        ))
+                    task = self.pending[pending_key]
+                    try:
+                        result = await asyncio.shield(task)
+                    finally:
+                        if task.done():
+                            self.pending.pop(pending_key, None)
             if local_result.is_denied and not result.is_denied:
                 result = local_result
             if version != self._policy()[1]:
@@ -911,16 +1312,27 @@ class WindowsGuardExecution:
                     self.context.session_id, self.context.execution_id, version, self._policy()[1], result.permission.value,
                 )
                 return False
-            if not self.context.active or not self.job.contains(pid):
+            if (not self.context.active or not self.job.contains(pid)
+                    or (cached is not None and not self._file_read_cache_active)):
                 logging.getLogger(__name__).warning(
                     "CP5 program startup decision could not be finalized session=%s execution=%s active=%s contains=%s result=%s",
                     self.context.session_id, self.context.execution_id, self.context.active, self.job.contains(pid),
                     result.permission.value,
                 )
                 return False
+            if cache_key is not None and cached is None and result.is_allowed and self._file_read_cache_active:
+                self._file_read_decisions[cache_key] = deepcopy(result)
+                self._file_read_decisions.move_to_end(cache_key)
+                while len(self._file_read_decisions) > 512:
+                    self._file_read_decisions.popitem(last=False)
+                logging.getLogger(__name__).debug(
+                    "CP5 file read decision cached session=%s tool_call=%s execution=%s pid=%s target=%s size=%s",
+                    self.context.session_id, self.context.tool_call_id, self.context.execution_id,
+                    pid, read_snapshot[2], len(self._file_read_decisions),
+                )
         if _transport and result.matched_rule == "net_guard:defaults":
             return self._resource_decision(pid, subject, version, result, True, "transport_default")
-        if (subject["kind"] == "file" and event_name is not None
+        if (subject["kind"] == "file" and event_name is not None and not trusted_image_load and probe_evidence is None
                 and result.is_allowed and self.operation_decision is not None):
             for path, operation in subject["accesses"]:
                 self.native_decision_grants[(pid, path, operation)] = version
@@ -932,10 +1344,15 @@ class WindowsGuardExecution:
                 if not self.context.active or self._policy()[1] != version:
                     return False
             return self._resource_decision(pid, subject, version, result, True, via)
+        approval_subject = _approval_subject(subject, result, compound_operation)
+        approval_outside_delete = outside_workspace_delete and any(
+            action == "delete" for _path, action in approval_subject.get("accesses", [])
+        )
         key = json.dumps([version, subject], sort_keys=True)
         if key not in self.pending:
             self.pending[key] = asyncio.create_task(self._approve(
-                subject, version, force_once, result, git_key, outside_workspace_delete=outside_workspace_delete,
+                approval_subject, version, force_once, result, git_key,
+                outside_workspace_delete=approval_outside_delete,
             ))
         task = self.pending[key]
         try:
@@ -1048,6 +1465,7 @@ class WindowsGuardExecution:
             await asyncio.wait_for(process.wait(), 5)
 
     async def _close(self):
+        self.end_tool_call()
         errors = []
 
         def cleanup(action, *args):

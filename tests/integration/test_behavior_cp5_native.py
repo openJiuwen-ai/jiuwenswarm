@@ -73,7 +73,11 @@ async def test_seven_events_and_kill_cloud_decision(tmp_path, reply, returncode)
                                                         "network_fetch", "process_spawn", "process_kill"}
         assert len({request["eventId"] for request in requests}) == len(requests)
         assert all(event["callerId"] == "call-test" and event["pid"] > 0 for event in events)
-        assert len([event for event in events if event["name"] == "file_read" and event["arguments"] == str(source)]) == 3, [
+        # The native client still performs three ReadFile calls. Only the first
+        # unchanged read needs a cloud decision; later reads reuse it locally.
+        source_reads = [event for event in events if event["name"] == "file_read"
+                        and event["arguments"] == str(source)]
+        assert len(source_reads) == 1, [
             (event["name"], Path(event["arguments"]).name, event["localResult"]) for event in events
             if event["name"].startswith("file_")
         ]
@@ -90,6 +94,154 @@ async def test_seven_events_and_kill_cloud_decision(tmp_path, reply, returncode)
         await bridge.close()
 
 
+@pytest.mark.skipif(shutil.which("powershell.exe") is None, reason="Windows PowerShell is required")
+@pytest.mark.asyncio
+async def test_powershell_repeated_reads_share_one_cloud_decision(tmp_path):
+    source = tmp_path / "source.txt"
+    source.write_text("CONTENT")
+    requests = []
+
+    async def desktop(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={"decision": "allow"})
+
+    bridge = BehaviorSecurityBridge({"xiaoyi_work_security": {"cloud_authorization": {
+        "enabled": True}}}, transport=httpx.MockTransport(desktop))
+    engine = PermissionEngine({"enabled": True, "package_builtin_rules": False, "defer_unmatched": True,
+        "tools": {"powershell": "allow"}, "file_guard": {"enabled": True,
+            "defaults": {"read": "allow", "write": "allow", "exec": "allow"}},
+        "net_guard": {"enabled": True, "defaults": "allow"}}, workspace_root=tmp_path)
+    parent = {"version": 1, "stage": "tool.exec", "sessionId": "s",
+              "tool": {"id": "call-powershell", "name": "powershell", "arguments": {"command": "repeat-read"}}}
+
+    async def operation(name, arguments, pid, local, permissions):
+        return await bridge.on_execution(parent, name, arguments, pid, local, permissions)
+
+    async def emit(card):
+        # DLL execution prompts are a separate policy concern. Approve them here
+        # so this case only measures repeated file_read decisions.
+        execution.approvals.resolve("s", card["request_id"], PermissionConfirmResponse(approved=True))
+
+    command = f"$p='{source}'; 1..3 | ForEach-Object {{ [IO.File]::ReadAllText($p) | Out-Null }}"
+    try:
+        async with WindowsGuardExecution(session_id="s", tool_call_id="call-powershell", dll=DLL,
+            engine=lambda: engine, emit=emit, operation_decision=operation, root_command_approved=True) as execution:
+            process = await execution.launch(asyncio.create_subprocess_exec, shutil.which("powershell.exe"),
+                "-NoProfile", "-NonInteractive", "-Command", command,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            output = await asyncio.wait_for(process.communicate(), 30)
+            assert process.returncode == 0, output
+        if bridge.tasks:
+            await asyncio.gather(*list(bridge.tasks))
+        reads = [request for request in requests if request["body"]["events"][0]["name"] == "file_read"
+                 and request["body"]["events"][0]["arguments"] == str(source)]
+        assert len(reads) == 1
+    finally:
+        await bridge.close()
+
+
+@pytest.mark.skipif(shutil.which("powershell.exe") is None, reason="Windows PowerShell is required")
+@pytest.mark.asyncio
+async def test_powershell_trusted_system_images_skip_execution_prompts(tmp_path):
+    requests, cards = [], []
+    trusted_names = {"clr.dll", "kernel.appcore.dll", "version.dll", "rpcss.dll", "mscoreei.dll", "cryptsp.dll"}
+
+    async def desktop(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={"decision": "allow"})
+
+    bridge = BehaviorSecurityBridge({"xiaoyi_work_security": {"cloud_authorization": {
+        "enabled": True}}}, transport=httpx.MockTransport(desktop))
+    engine = PermissionEngine({"enabled": True, "package_builtin_rules": False, "defer_unmatched": True,
+        "tools": {"powershell": "allow"}, "file_guard": {"enabled": True,
+            "defaults": {"read": "allow", "write": "allow", "exec": "allow"}},
+        "net_guard": {"enabled": True, "defaults": "allow"}}, workspace_root=tmp_path)
+    parent = {"version": 1, "stage": "tool.exec", "sessionId": "s",
+              "tool": {"id": "call-images", "name": "powershell", "arguments": {"command": "Get-Date"}}}
+
+    async def operation(name, arguments, pid, local, permissions):
+        return await bridge.on_execution(parent, name, arguments, pid, local, permissions)
+
+    async def emit(card):
+        accesses = card.get("resource", {}).get("accesses", [])
+        cards.extend(path for path, _action in accesses)
+        execution.approvals.resolve("s", card["request_id"], PermissionConfirmResponse(approved=True))
+
+    try:
+        async with WindowsGuardExecution(session_id="s", tool_call_id="call-images", dll=DLL,
+            engine=lambda: engine, emit=emit, operation_decision=operation, root_command_approved=True) as execution:
+            process = await execution.launch(asyncio.create_subprocess_exec, shutil.which("powershell.exe"),
+                "-NoProfile", "-NonInteractive", "-Command", "Get-Date",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            output = await asyncio.wait_for(process.communicate(), 30)
+            assert process.returncode == 0, output
+        if bridge.tasks:
+            await asyncio.gather(*list(bridge.tasks))
+        events = [request["body"]["events"][0] for request in requests]
+        assert not [event for event in events if event["name"] == "file_read"
+                    and event["arguments"].rsplit("\\", 1)[-1] in trusted_names]
+        assert not [event for event in events if "__PSScriptPolicyTest_" in event["arguments"]]
+        assert not [path for path in cards if Path(path).name in trusted_names]
+        assert not [path for path in cards if "__PSScriptPolicyTest_" in path]
+    finally:
+        await bridge.close()
+
+
+@pytest.mark.skipif(shutil.which("powershell.exe") is None, reason="Windows PowerShell is required")
+@pytest.mark.asyncio
+async def test_powershell_policy_probe_does_not_exempt_regular_file_writes_or_deletes(tmp_path):
+    target = tmp_path / "ordinary.txt"
+    requests, cards = [], []
+
+    async def desktop(request):
+        event = json.loads(request.content)
+        requests.append(event)
+        item = event["body"]["events"][0]
+        decision = "clarify" if item["arguments"] == str(target) and item["name"] in {
+            "file_write", "file_delete",
+        } else "allow"
+        return httpx.Response(200, json={"decision": decision})
+
+    bridge = BehaviorSecurityBridge({"xiaoyi_work_security": {"cloud_authorization": {
+        "enabled": True}}}, transport=httpx.MockTransport(desktop))
+    engine = PermissionEngine({"enabled": True, "package_builtin_rules": False, "defer_unmatched": True,
+        "tools": {"powershell": "allow"}, "file_guard": {"enabled": True,
+            "defaults": {"read": "allow", "write": "ask", "exec": "allow"}},
+        "net_guard": {"enabled": True, "defaults": "allow"}}, workspace_root=tmp_path)
+    parent = {"version": 1, "stage": "tool.exec", "sessionId": "s",
+              "tool": {"id": "call-probe-boundary", "name": "powershell", "arguments": {"command": "ordinary-file"}}}
+
+    async def operation(name, arguments, pid, local, permissions):
+        return await bridge.on_execution(parent, name, arguments, pid, local, permissions)
+
+    async def emit(card):
+        cards.extend(card.get("resource", {}).get("accesses", []))
+        execution.approvals.resolve("s", card["request_id"], PermissionConfirmResponse(approved=True))
+
+    command = (f"$p='{target}'; [IO.File]::WriteAllText($p,'ordinary'); "
+               "[IO.File]::ReadAllText($p) | Out-Null; [IO.File]::Delete($p)")
+    try:
+        async with WindowsGuardExecution(session_id="s", tool_call_id="call-probe-boundary", dll=DLL,
+            engine=lambda: engine, emit=emit, operation_decision=operation, root_command_approved=True) as execution:
+            process = await execution.launch(asyncio.create_subprocess_exec, shutil.which("powershell.exe"),
+                "-NoProfile", "-NonInteractive", "-Command", command,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            output = await asyncio.wait_for(process.communicate(), 30)
+            assert process.returncode == 0, output
+        if bridge.tasks:
+            await asyncio.gather(*list(bridge.tasks))
+        events = [request["body"]["events"][0] for request in requests]
+        assert not [event for event in events if "__PSScriptPolicyTest_" in event["arguments"]]
+        assert not [path for path, _action in cards if "__PSScriptPolicyTest_" in path]
+        target_events = {event["name"] for event in events if event["arguments"] == str(target)}
+        assert {"file_write", "file_read", "file_delete"} <= target_events
+        assert any(path == str(target) and action == "write" for path, action in cards)
+        assert any(path == str(target) and action == "delete" for path, action in cards)
+        assert not target.exists()
+    finally:
+        await bridge.close()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reply,approved,returncode,target_exists", [
     ("allow", True, 0, False),
@@ -97,6 +249,7 @@ async def test_seven_events_and_kill_cloud_decision(tmp_path, reply, returncode)
     ("deny", None, 7, True),
     ("clarify", True, 0, False),
     ("clarify", False, 7, True),
+    ("unavailable", None, 0, False),
 ])
 async def test_file_delete_cloud_decision_controls_native_side_effect(tmp_path, reply, approved, returncode, target_exists):
     source, target = tmp_path / "source.txt", tmp_path / "target.txt"
@@ -153,7 +306,12 @@ async def test_file_delete_cloud_decision_controls_native_side_effect(tmp_path, 
         assert len(deletes) == 1 and deletes[0]["mode"] == "authorize"
         assert deletes[0]["body"]["events"][0]["localResult"] == "clarify"
         assert target.exists() is target_exists
-        assert len(cards) == int(reply == "clarify")
+        # This case owns the target deletion decision. Other system DLL prompts
+        # are independent policy scenarios and must not obscure its outcome.
+        target_cards = [card for card in cards if any(
+            path == str(target) for path, _action in card.get("resource", {}).get("accesses", [])
+        )]
+        assert len(target_cards) == int(reply == "clarify")
         if returncode == 7:
             assert received == []
     finally:
@@ -195,7 +353,10 @@ async def test_full_access_delete_requires_cloud_allow_even_with_permanent_grant
         return await bridge.on_execution(parent, name, arguments, pid, local, permissions)
 
     async def emit(card):
-        raise AssertionError(f"Full-access delete must not use a remembered grant instead of cloud authorization: {card}")
+        accesses = card.get("resource", {}).get("accesses", [])
+        if any(path == str(target) for path, _action in accesses):
+            raise AssertionError(f"Full-access delete must not use a remembered grant instead of cloud authorization: {card}")
+        execution.approvals.resolve("s", card["request_id"], PermissionConfirmResponse(approved=True))
 
     try:
         async with WindowsGuardExecution(session_id="s", tool_call_id="call-delete-permanent", dll=DLL,

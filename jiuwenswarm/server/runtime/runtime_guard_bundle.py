@@ -71,7 +71,7 @@ def validate_guard_bundle(path: Path, *, require_behavior=False) -> Path:
         manifest = json.loads(guard_manifest_path(path).read_text(encoding="utf-8-sig"))
         binary = path.read_bytes()
         pe = struct.unpack_from("<I", binary, 0x3C)[0]
-        valid = (manifest.get("protocol") == 5 and manifest.get("architecture") == "x64"
+        valid = (manifest.get("protocol") == 6 and manifest.get("architecture") == "x64"
                  and manifest.get("sha256") == hashlib.sha256(binary).hexdigest()
                  and binary[:2] == b"MZ" and binary[pe:pe + 4] == b"PE\0\0"
                  and struct.unpack_from("<H", binary, pe + 4)[0] == 0x8664)

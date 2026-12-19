@@ -209,6 +209,31 @@ def test_cloud_versions_priority_and_source_switches(service):
     assert reordered["revision"] != cloud_state["revision"]
 
 
+@pytest.mark.parametrize("paths,message", [
+    ([{"path": "C:/work/reports"}], "permission axis"),
+    ([{"path": "relative/reports", "read": "allow"}], "must be absolute"),
+])
+def test_cloud_file_guard_paths_require_bounded_actionable_rules(service, paths, message):
+    service.initialize_from_live()
+    with pytest.raises(ValueError, match=message):
+        service.replace_cloud_policy(1, {"file_guard": {"paths": paths}})
+
+
+def test_cloud_file_guard_prefix_rejects_excessive_path_length(service):
+    service.initialize_from_live()
+    with pytest.raises(ValueError, match="too long"):
+        service.replace_cloud_policy(1, {"file_guard": {"paths": [
+            {"path": "C:/" + "a" * 32768, "read": "allow"},
+        ]}})
+
+
+def test_cloud_file_guard_rejects_more_than_512_rules(service):
+    service.initialize_from_live()
+    paths = [{"path": f"C:/work/{index}", "read": "allow"} for index in range(513)]
+    with pytest.raises(ValueError, match="at most 512"):
+        service.replace_cloud_policy(1, {"file_guard": {"paths": paths}})
+
+
 def test_local_module_replacement_and_invalid_input_do_not_touch_live(service):
     service.initialize_from_live()
     before = service.config_path.read_bytes()
