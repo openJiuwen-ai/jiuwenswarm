@@ -3981,10 +3981,16 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       chip.className = 'chat-input-chip-inline';
       chip.setAttribute('contenteditable', 'false');
       chip.setAttribute('data-skill', skillName);
-      chip.innerHTML = `
-      <span class="chat-input-chip-inline__icon" aria-hidden="true"></span>
-      <span class="chat-input-chip-inline__label">${skillName}</span>
-    `;
+
+      const iconEl = document.createElement('span');
+      iconEl.className = 'chat-input-chip-inline__icon';
+      iconEl.setAttribute('aria-hidden', 'true');
+
+      const labelEl = document.createElement('span');
+      labelEl.className = 'chat-input-chip-inline__label';
+      labelEl.textContent = skillName;
+
+      chip.append(iconEl, labelEl);
       // 删除按钮（覆盖在 icon 位置，悬浮时替换闪电）
       const removeBtn = document.createElement('button');
       removeBtn.type = 'button';
@@ -4003,12 +4009,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         if (sid) useChatStore.getState().setInputValue(sid, extractPlainText());
       });
       // 把 remove 按钮插入到 icon 容器内（覆盖闪电位置）
-      const iconEl = chip.querySelector('.chat-input-chip-inline__icon');
-      if (iconEl) {
-        iconEl.appendChild(removeBtn);
-      } else {
-        chip.appendChild(removeBtn);
-      }
+      iconEl.appendChild(removeBtn);
 
       // 插入 chip
       range.insertNode(chip);
