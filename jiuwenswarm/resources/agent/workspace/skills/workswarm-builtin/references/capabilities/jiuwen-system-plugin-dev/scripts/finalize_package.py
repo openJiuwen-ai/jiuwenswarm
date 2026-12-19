@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import os
@@ -10,13 +11,18 @@ import sys
 import tempfile
 from pathlib import Path
 from typing import TextIO
+from unittest.mock import patch
 
-from build_package import build_package
+from build_package import build_package, package_paths
 from run_tests import main as run_tests
 
 ZIP_ENV = "JIUWEN_SYSTEM_PLUGIN_ZIP"
 SOURCE_ENV = "JIUWEN_SYSTEM_PLUGIN_SOURCE"
 SKILL_ENV = "JIUWEN_SYSTEM_PLUGIN_SKILL_ROOT"
+UI_SLOT_ENV = "JIUWEN_SYSTEM_PLUGIN_UI_SLOT"
+UI_TEXT_ENV = "JIUWEN_SYSTEM_PLUGIN_UI_TEXT"
+SKILL_ROOT = Path(__file__).resolve().parent.parent
+UI_CHECK = SKILL_ROOT / "scripts" / "checks" / "test_ui_ready.py"
 
 
 def _emit(stream: TextIO, message: str, *, level: int = logging.INFO) -> None:
@@ -40,11 +46,9 @@ def _temporary_zip(output: Path) -> Path:
     return path
 
 
-def _restore_environment(name: str, previous: str | None) -> None:
-    if previous is None:
-        os.environ.pop(name, None)
-    else:
-        os.environ[name] = previous
+def _archive_digest(archive: Path) -> bytes:
+    with archive.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").digest()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -56,46 +60,62 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="测试系统插件的最终 ZIP，并在通过后生成交付文件")
     parser.add_argument("source", type=Path, help="系统插件源码目录")
     parser.add_argument("output", type=Path, help="源码目录之外的最终 ZIP")
-    parser.add_argument("tests", type=Path, nargs="+", help="本系统插件的测试目录或测试文件")
+    parser.add_argument("tests", type=Path, nargs="*", help="本系统插件的测试目录或测试文件")
+    parser.add_argument("--ui-slot", help="ui.ready 后应收到文字的会话槽位")
+    parser.add_argument("--ui-text", help="该槽位首次下发的完整 Text 文案")
     parser.add_argument("--force", action="store_true", help="通过全部验证后覆盖已有最终 ZIP")
-    arguments = parser.parse_args(sys.argv[1:] if argv is None else argv)
+    arguments = parser.parse_intermixed_args(argv)
 
-    source = arguments.source.expanduser().resolve()
-    output = arguments.output.expanduser().resolve()
+    try:
+        source, output = package_paths(arguments.source, arguments.output, overwrite=arguments.force)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
     tests = [path.expanduser().resolve() for path in arguments.tests]
-    if output.exists() and not arguments.force:
-        parser.error(f"输出已存在；确认替换时使用 --force：{output}")
+    check_ui = arguments.ui_slot is not None or arguments.ui_text is not None
+    if check_ui:
+        if not (arguments.ui_slot or "").strip() or not (arguments.ui_text or "").strip():
+            parser.error("--ui-slot 和 --ui-text 必须一起提供，且不能为空")
+        tests.insert(0, UI_CHECK)
+    if not tests:
+        parser.error("请指定测试路径或提供 --ui-slot 和 --ui-text。仅检查结构时使用 build_package.py")
     missing = [str(path) for path in tests if not path.exists()]
     if missing:
         parser.error(f"测试路径不存在：{', '.join(missing)}")
 
     temporary = _temporary_zip(output)
-    previous_zip = os.environ.get(ZIP_ENV)
-    previous_source = os.environ.get(SOURCE_ENV)
-    previous_skill = os.environ.get(SKILL_ENV)
+    environment = {
+        ZIP_ENV: str(temporary),
+        SOURCE_ENV: str(source),
+        SKILL_ENV: str(SKILL_ROOT),
+        UI_SLOT_ENV: arguments.ui_slot or "",
+        UI_TEXT_ENV: arguments.ui_text or "",
+    }
     try:
         build_package(source, temporary)
-        os.environ[ZIP_ENV] = str(temporary)
-        os.environ[SOURCE_ENV] = str(source)
-        os.environ[SKILL_ENV] = str(Path(__file__).resolve().parent.parent)
-        result = run_tests([str(path) for path in tests])
+        digest = _archive_digest(temporary)
+        with patch.dict(os.environ, environment):
+            result = run_tests([str(path) for path in tests], require_all=True)
         if result != 0:
             _emit(sys.stderr, "系统插件测试失败，未生成最终 ZIP。", level=logging.ERROR)
             return result
+        if temporary.is_symlink() or _archive_digest(temporary) != digest:
+            raise ValueError("测试期间 ZIP 发生变化，请重新打包验证")
         os.replace(temporary, output)
+        validated = ["core_manifest", "entry_paths", "zip_layout"]
+        if check_ui:
+            validated.append("ui_ready")
+        if arguments.tests:
+            validated.append("plugin_tests")
         _emit(sys.stdout, json.dumps({
             "zip": str(output),
             "tests": [str(path) for path in tests],
-            "validated": ["core_manifest", "entry_paths", "zip_layout", "plugin_tests"],
+            "validated": validated,
         }, ensure_ascii=False))
         return 0
     except Exception as error:
         _emit(sys.stderr, f"最终验证失败：{error}", level=logging.ERROR)
         return 1
     finally:
-        _restore_environment(ZIP_ENV, previous_zip)
-        _restore_environment(SOURCE_ENV, previous_source)
-        _restore_environment(SKILL_ENV, previous_skill)
         if temporary.exists():
             temporary.unlink()
 
