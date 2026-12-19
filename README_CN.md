@@ -87,8 +87,8 @@
 pip install workswarm
 
 ## 方式二：使用国内镜像源（推荐）
-# 清华源
-pip install workswarm -i https://pypi.tuna.tsinghua.edu.cn/simple
+# 华为云源
+pip install workswarm -i https://repo.huaweicloud.com/repository/pypi/simple
 
 # 初始化 JiuwenSwarm（首次启动）
 jiuwenswarm-init

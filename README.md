@@ -76,8 +76,8 @@ Requires Python `>=3.11,<3.15`.
 # Install JiuwenSwarm
 pip install workswarm
 
-# Use China mirror (recommended)
-pip install workswarm -i https://pypi.tuna.tsinghua.edu.cn/simple
+# Use Huawei Cloud mirror (recommended for users in China)
+pip install workswarm -i https://repo.huaweicloud.com/repository/pypi/simple
 
 # Initialize JiuwenSwarm (first-time setup)
 jiuwenswarm-init
