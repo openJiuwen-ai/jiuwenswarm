@@ -110,6 +110,19 @@ export function amountUnitFromBytes(bytes: number): { amount: string; unit: Quot
   );
 }
 
+/** Pick the largest input unit that preserves the exact byte count on submission. */
+export function exactQuotaInputFromBytes(bytes: number): { amount: string; unit: QuotaUnit } {
+  if (Number.isInteger(bytes) && bytes > 0) {
+    for (const unit of QUOTA_UNITS) {
+      const input = exactAmountUnit(bytes, unit);
+      if (input && bytesFromAmountUnit(input.amount, unit) === bytes) {
+        return input;
+      }
+    }
+  }
+  return { amount: '', unit: 'GiB' };
+}
+
 /**
  * 配额展示：≥1 GiB 时固定用 GiB 并保留足够小数，避免 10240 与 10240.1 都显示成 10 TB。
  */
