@@ -581,12 +581,9 @@ def _rebuild_identity_from_headers(request: Request) -> tuple[str, dict[str, Any
     ``X-Jiuwenswarm-Expert-Packages``。没有 ``X-User-Id`` 时 ``user_id`` 为空，
     表示这次请求按匿名处理，和 WebSocket 入口缺省身份时一样。
 
-    平台展示身份（``agent_id`` / 模板 id）由 Gateway 经
-    ``X-Agent-Identity-Id`` / ``X-Runtime-Template-Id`` /
-    ``X-Agent-Template-Id`` 透传，这里重建为 ``metadata.agent_identity``，
-    供租户作用域写入工作区留痕。展示名 ``agent_name`` 不进入身份链路，由
-    Manager 的 ``agent-contexts`` 接口直接提供给用户面；它与路由层
-    ``X-Agent-Id`` 是两个概念。
+    模板引用由 Gateway 经 ``X-Runtime-Template-Id`` / ``X-Agent-Template-Id``
+    透传，这里重建为 ``metadata.agent_identity``，供 scope 路由 / 装备包解析
+    等链路消费；它与路由层 ``X-Agent-Id`` 是两个概念。
     """
     from agent_gateway.common.request_identity import apply_agent_identity_metadata
     from jiuwenswarm.common.request_identity import (
@@ -642,7 +639,6 @@ def _rebuild_identity_from_headers(request: Request) -> tuple[str, dict[str, Any
     metadata = apply_agent_identity_metadata(
         metadata,
         {
-            "agent_id": _header(request, "x-agent-identity-id", ""),
             "runtime_template_id": _header(request, "x-runtime-template-id", ""),
             "agent_template_id": _header(request, "x-agent-template-id", ""),
         },
