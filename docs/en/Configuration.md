@@ -172,9 +172,11 @@ hold plaintext keys.
   in `config.yaml` with the reference.
 - **Migrate existing plaintext**: run
   `jiuwenswarm-secrets migrate-model-api-keys`; add `--dry-run` first to count
-  without writing. It encrypts plaintext and rebinds older `sg://` records to
-  the current `api_base`; `${VAR}`, `exec:` and references pointing at another
-  model are skipped.
+  without writing. It encrypts plaintext and adds a missing `api_base` binding
+  to older `sg://` records; a record whose `api_base_hash` does not match the
+  current `api_base` is skipped unless `--rebind-api-base` is passed
+  explicitly. `${VAR}`, `exec:` and references pointing at another model are
+  skipped.
 - **Settings page**: the edit dialog echoes the reference itself (`sg://...`),
   never the resolved plaintext; saving without edits preserves the reference.
 - **Model/endpoint binding**: the vault record stores `model_id` and a hash of
