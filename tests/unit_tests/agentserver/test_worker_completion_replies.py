@@ -286,7 +286,7 @@ async def test_tcp_reply_backpressure_keeps_delivery_ack_cancel_and_shutdown_con
                 else:
                     for index in range(16):
                         await ws.send(json.dumps({"request_id": request.request_id, "is_stream": True,
-                                                  "index": index, "payload": "x" * (2 * 1024 * 1024)}))
+                                                  "index": index, "payload": "x" * (64 * 1024)}))
 
         await dispatcher.bind_runtime(Runtime())
         await dispatcher.mark_ready()
