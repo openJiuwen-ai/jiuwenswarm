@@ -21,6 +21,7 @@ from prompt_toolkit import PromptSession
 
 from agent_gateway.common.mode_matrix import deprecate_mode
 from jiuwenswarm.channels.process_cli.commands import (
+    MODE_ARGUMENTS,
     ParsedSlashCommand,
     parse_slash_command,
     resolve_mode_target,
@@ -498,9 +499,10 @@ def _handle_mode_command(
     if not arguments:
         ui.notice(f"当前模式：{display_mode}")
         return display_mode
-    next_mode = resolve_mode_target(arguments)
+    next_mode = resolve_mode_target(arguments, args.mode or display_mode)
     if next_mode is None:
-        ui.notice("用法：/mode <agent.work|agent.code|team.work|team.code>")
+        options = "|".join(option.value for option in MODE_ARGUMENTS)
+        ui.notice(f"用法：/mode <{options}>")
         return display_mode
     args.mode = next_mode
     args.work_mode = _resolve_cli_work_mode(next_mode, args.work_mode)
@@ -780,6 +782,8 @@ async def _handle_control_command(
         requested = arguments.lower()
         if requested not in {"", "on", "off", "status"}:
             ui.notice("用法：/plan [on|off|status]")
+        elif state.display_mode == "minimal":
+            ui.notice("minimal 极简模式不支持 /plan。")
         elif not state.display_mode.startswith("agent."):
             ui.notice("/plan 仅支持单 Agent 模式。")
         elif requested == "status":

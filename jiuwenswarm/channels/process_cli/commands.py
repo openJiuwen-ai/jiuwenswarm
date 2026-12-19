@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from jiuwenswarm.channels.process_cli.display_context import resolve_cli_work_mode
+
 
 @dataclass(frozen=True, slots=True)
 class SlashCommand:
@@ -32,14 +34,20 @@ class SlashCommandArgument:
     description: str
 
 
-MODE_ARGUMENTS: tuple[SlashCommandArgument, ...] = (
+_NORMAL_MODE_ARGUMENTS: tuple[SlashCommandArgument, ...] = (
     SlashCommandArgument("agent.work", "单 Agent 通用模式"),
     SlashCommandArgument("agent.code", "单 Agent 代码模式"),
     SlashCommandArgument("team.work", "Team 通用模式"),
     SlashCommandArgument("team.code", "Team 代码模式"),
 )
 
+MODE_ARGUMENTS: tuple[SlashCommandArgument, ...] = (
+    *_NORMAL_MODE_ARGUMENTS,
+    SlashCommandArgument("minimal", "极简模式（bash、read_file、skill_tool）"),
+)
+
 _MODE_TARGETS = {
+    "minimal": "minimal",
     "agent": "agent.work.normal",
     "code": "agent.code.normal",
     "team": "team.work.normal",
@@ -48,11 +56,11 @@ _MODE_TARGETS = {
     "code.team": "team.code.normal",
     **{
         alias: f"{alias}.normal"
-        for alias in (argument.value for argument in MODE_ARGUMENTS)
+        for alias in (argument.value for argument in _NORMAL_MODE_ARGUMENTS)
     },
     **{
         f"{argument.value}.normal": f"{argument.value}.normal"
-        for argument in MODE_ARGUMENTS
+        for argument in _NORMAL_MODE_ARGUMENTS
     },
 }
 
@@ -116,9 +124,13 @@ def parse_slash_command(value: str) -> ParsedSlashCommand | None:
     )
 
 
-def resolve_mode_target(value: str) -> str | None:
-    """Resolve one non-plan Process CLI mode to Runtime's canonical value."""
-    return _MODE_TARGETS.get(value.strip().lower())
+def resolve_mode_target(value: str, current_mode: str | None = None) -> str | None:
+    """Resolve normal profiles or Minimal to Runtime's canonical value."""
+    token = value.strip().lower()
+    if current_mode == "minimal" and token in {"agent", "team"}:
+        environment = resolve_cli_work_mode(current_mode, "work")
+        return f"{token}.{environment}.normal"
+    return _MODE_TARGETS.get(token)
 
 
 def matching_slash_commands(prefix: str) -> tuple[SlashCommand, ...]:

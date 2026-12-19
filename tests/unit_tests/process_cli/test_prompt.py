@@ -83,11 +83,14 @@ def test_slash_command_parser_preserves_arguments() -> None:
         ("team.code", "team.code.normal"),
         ("CODE.NORMAL", "agent.code.normal"),
         ("code.team", "team.code.normal"),
+        ("minimal", "minimal"),
+        (" MINIMAL ", "minimal"),
+        ("minimal.normal", None),
         ("plan", None),
         ("unknown", None),
     ],
 )
-def test_mode_target_supports_only_normal_runtime_modes(
+def test_mode_target_supports_normal_profiles_and_minimal(
     value: str,
     expected: str | None,
 ) -> None:
@@ -106,6 +109,7 @@ def test_slash_prefix_filters_command_index() -> None:
 
 def test_slash_argument_index_filters_mode_and_skills_options() -> None:
     assert matching_slash_arguments("/mode ") == MODE_ARGUMENTS
+    assert [item.value for item in matching_slash_arguments("/mode min")] == ["minimal"]
     assert [item.value for item in matching_slash_arguments("/mode team.")] == [
         "team.work",
         "team.code",
@@ -212,3 +216,14 @@ def test_prompt_style_removes_default_menu_background_and_reverse() -> None:
 def test_non_tty_uses_plain_input_fallback() -> None:
     assert create_prompt_session(stdin=StringIO(), stdout=StringIO()) is None
     assert PROMPT_TEXT == "jiuwenswarm> "
+
+
+@pytest.mark.parametrize("role", ["agent", "team", "AGENT", "TEAM"])
+def test_minimal_role_alias_keeps_code_environment(role: str) -> None:
+    assert resolve_mode_target(role, "minimal") == f"{role.lower()}.code.normal"
+
+
+def test_role_alias_outside_minimal_retains_release_legacy_target() -> None:
+    assert resolve_mode_target("agent") == "agent.work.normal"
+    assert resolve_mode_target("agent", "agent.code.normal") == "agent.work.normal"
+    assert resolve_mode_target("team", "team.code.normal") == "team.work.normal"

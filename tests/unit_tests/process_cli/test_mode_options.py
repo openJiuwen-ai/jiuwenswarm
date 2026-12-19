@@ -88,7 +88,7 @@ def test_noninteractive_modes_rejected_before_setup(monkeypatch, capsys, mode):
     assert exc.value.code == 2
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert "非交互式命令仅支持单 Agent 普通模式" in captured.err
+    assert "非交互式命令支持 minimal 极简模式或单 Agent 普通模式" in captured.err
 
 
 def test_prompt_file_cannot_bypass_mode_restriction(monkeypatch, tmp_path):
@@ -121,6 +121,7 @@ def test_prompt_file_cannot_bypass_mode_restriction(monkeypatch, tmp_path):
         "agent.fast",
         "code",
         "code.normal",
+        "minimal",
     ),
 )
 def test_normal_single_agent_modes_reach_execution(monkeypatch, mode):
@@ -205,5 +206,5 @@ main()
     )
     assert result.returncode == 2
     assert result.stdout == ""
-    assert "非交互式命令仅支持单 Agent 普通模式" in result.stderr
+    assert "非交互式命令支持 minimal 极简模式或单 Agent 普通模式" in result.stderr
     assert not list(tmp_path.iterdir())
