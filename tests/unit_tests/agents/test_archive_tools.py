@@ -250,3 +250,94 @@ async def test_archive_tools_errors(tmp_path: Path) -> None:
 
     res_extract = await extract_archive.invoke({"archive_path": str(missing)})
     assert "[ERROR]: extract_archive failed:" in res_extract
+
+
+def test_is_suspicious_entry_cross_platform_paths() -> None:
+    """Reject Windows drive paths, UNC/rooted paths, and traversal on all OSes."""
+    from jiuwenswarm.agents.harness.common.tools.archive_tools import _is_suspicious_entry
+
+    assert _is_suspicious_entry(r"C:\Windows\System32\evil.dll") is True
+    assert _is_suspicious_entry("C:relative_drive.txt") is True
+    assert _is_suspicious_entry(r"\rooted\evil.txt") is True
+    assert _is_suspicious_entry("/etc/passwd") is True
+    assert _is_suspicious_entry("sub/../../escape.txt") is True
+    assert _is_suspicious_entry("normal/sub/file.txt") is False
+
+
+def test_safe_extract_zip_blocks_spoofed_header_zip_bomb(tmp_path: Path) -> None:
+    """Enforce actual streamed byte limit even when ZIP header file_size is spoofed."""
+    from jiuwenswarm.agents.harness.common.tools.archive_tools import _safe_extract_zip
+
+    zip_path = tmp_path / "spoofed_bomb.zip"
+    with zipfile.ZipFile(str(zip_path), "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("bomb.txt", "A")
+
+    dest_dir = tmp_path / "out_bomb"
+    dest_dir.mkdir()
+    with (
+        zipfile.ZipFile(str(zip_path), "r") as zf,
+        patch(
+            "jiuwenswarm.agents.harness.common.tools.archive_tools._MAX_EXTRACTION_BYTES",
+            50,
+        ),
+        patch.object(zf, "open", return_value=io.BytesIO(b"A" * 200)),
+    ):
+        # Header claims 1 byte, but decompressed stream yields 200 bytes (> 50 limit)
+        with pytest.raises(ValueError, match="exceeds limit"):
+            _safe_extract_zip(zf, dest_dir)
+
+    assert not (dest_dir / "bomb.txt").exists()
+
+
+def test_safe_extract_zip_skips_symlink_entries_and_handles_relative_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Skip Unix symlink entries in ZIPs and normalize relative target_dir."""
+    import stat
+
+    from jiuwenswarm.agents.harness.common.tools.archive_tools import _safe_extract_zip
+
+    zip_path = tmp_path / "sym.zip"
+    with zipfile.ZipFile(str(zip_path), "w") as zf:
+        zf.writestr("ok.txt", "safe")
+        sym_info = zipfile.ZipInfo("evil_link")
+        sym_info.create_system = 3  # Unix
+        sym_info.external_attr = (stat.S_IFLNK | 0o777) << 16
+        zf.writestr(sym_info, "/etc/passwd")
+
+    monkeypatch.chdir(tmp_path)
+    rel_dest = Path("rel_out")
+    rel_dest.mkdir()
+    with zipfile.ZipFile(str(zip_path), "r") as zf:
+        extracted = _safe_extract_zip(zf, rel_dest)
+
+    assert extracted == ["ok.txt"]
+    assert (tmp_path / "rel_out" / "ok.txt").read_text(encoding="utf-8") == "safe"
+    assert not (tmp_path / "rel_out" / "evil_link").exists()
+
+
+def test_is_safe_tar_link_resolves_hardlink_against_archive_root(tmp_path: Path) -> None:
+    """TAR hardlink linkname is relative to archive root, not dest_path.parent."""
+    from jiuwenswarm.agents.harness.common.tools.archive_tools import _is_safe_tar_link
+
+    root = tmp_path / "tar_root"
+    root.mkdir()
+    dest = root / "nested" / "sub" / "link.txt"
+
+    # Hardlink pointing to 'nested/sub/real.txt' (archive-root relative) -> safe
+    hl_safe = tarfile.TarInfo("nested/sub/link.txt")
+    hl_safe.type = tarfile.LNKTYPE
+    hl_safe.linkname = "nested/sub/real.txt"
+    assert _is_safe_tar_link(hl_safe, dest, root) is True
+
+    # Symlink '../real.txt' from nested/sub -> stays inside root -> safe
+    sym_safe = tarfile.TarInfo("nested/sub/sym.txt")
+    sym_safe.type = tarfile.SYMTYPE
+    sym_safe.linkname = "real.txt"
+    assert _is_safe_tar_link(sym_safe, dest, root) is True
+
+    # Hardlink with traversal -> rejected
+    hl_bad = tarfile.TarInfo("nested/sub/bad_link.txt")
+    hl_bad.type = tarfile.LNKTYPE
+    hl_bad.linkname = "../outside.txt"
+    assert _is_safe_tar_link(hl_bad, dest, root) is False
