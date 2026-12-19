@@ -269,5 +269,10 @@
       <td width="28%"><a href="zh/开发实践/JiuwenSwarm日报生成器开发实践.md">日报生成器</a></td>
       <td width="50%">自动汇总工作日报的 Agent 开发案例。</td>
     </tr>
+    <tr>
+      <td width="22%"><strong>确定性量化研究</strong></td>
+      <td width="28%"><a href="zh/开发实践/JiuwenSwarm确定性量化研究实践.md">确定性量化研究</a></td>
+      <td width="50%">将 JiuwenSwarm 作为受 Schema 校验的推理组件嵌入确定性守门量化流水线的实践案例。</td>
+    </tr>
   </tbody>
 </table>
