@@ -430,6 +430,7 @@ generated: true
 |---|---|---|---|---|
 | [F_20261204_0808_swarm-shield-cutover](F_20261204_0808_swarm-shield-cutover.md) | F | JiuwenSwarm develop 切换 agent_shield 判定（P3 接入与收尾） | GYHHelloworld | 无独立 D：方案与取舍见桌面任务规划《shield整合-任务规划.md》v2 及 P1-shield整合设计.md（跨仓设计， 本仓未建 D 记录）；本 F 记录 swarm 侧实际实施、决策与验证。 |
 | [F_20261207_1816_im-tui-document-memory](F_20261207_1816_im-tui-document-memory.md) | F | TUI 与 IM 适配 Jiuwen 文档记忆 | Wang Tao | 无独立 D：依据用户确认的 IM/TUI 接入方案；未另建受管 D 文档。IM 保留原能力，不扩展项目管理，TUI 不包含跨机器直连适配。 |
+| [F_20261214_0924_process-cli-minimal](F_20261214_0924_process-cli-minimal.md) | F | 进程式 CLI 接入极简模式 | 刘瑜 | 无独立 D：按用户明确要求拆分既有实现与验证；不增加独立设计或 Core 改动。 |
 
 <a id="module-jiuwenswarm-channels-tui"></a>
 

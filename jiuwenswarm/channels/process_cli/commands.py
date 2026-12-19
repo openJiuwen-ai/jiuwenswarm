@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from agent_gateway.common.mode_matrix import is_code_profile_mode
+from jiuwenswarm.channels.process_cli.display_context import resolve_cli_work_mode
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,14 +34,20 @@ class SlashCommandArgument:
     description: str
 
 
-MODE_ARGUMENTS: tuple[SlashCommandArgument, ...] = (
+_NORMAL_MODE_ARGUMENTS: tuple[SlashCommandArgument, ...] = (
     SlashCommandArgument("agent.work", "单 Agent 通用模式"),
     SlashCommandArgument("agent.code", "单 Agent 代码模式"),
     SlashCommandArgument("team.work", "Team 通用模式"),
     SlashCommandArgument("team.code", "Team 代码模式"),
 )
 
+MODE_ARGUMENTS: tuple[SlashCommandArgument, ...] = (
+    *_NORMAL_MODE_ARGUMENTS,
+    SlashCommandArgument("minimal", "极简模式（bash、read_file、skill_tool）"),
+)
+
 _MODE_TARGETS = {
+    "minimal": "minimal",
     "agent": "agent.work.normal",
     "code": "agent.code.normal",
     "team": "team.work.normal",
@@ -50,11 +56,11 @@ _MODE_TARGETS = {
     "code.team": "team.code.normal",
     **{
         alias: f"{alias}.normal"
-        for alias in (argument.value for argument in MODE_ARGUMENTS)
+        for alias in (argument.value for argument in _NORMAL_MODE_ARGUMENTS)
     },
     **{
         f"{argument.value}.normal": f"{argument.value}.normal"
-        for argument in MODE_ARGUMENTS
+        for argument in _NORMAL_MODE_ARGUMENTS
     },
 }
 
@@ -122,7 +128,7 @@ def resolve_mode_target(value: str, current_mode: str | None = None) -> str | No
     """Resolve role aliases within the current work/code environment."""
     token = value.strip().lower()
     if current_mode and token in {"agent", "team"}:
-        environment = "code" if is_code_profile_mode(current_mode) else "work"
+        environment = resolve_cli_work_mode(current_mode, "work")
         phase = "plan" if current_mode.endswith(".plan") else "normal"
         return f"{token}.{environment}.{phase}"
     return _MODE_TARGETS.get(token)
