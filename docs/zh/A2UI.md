@@ -2,6 +2,8 @@
 
 A2UI 是 JiuwenSwarm 的可选生成式界面能力，目前仅 Web channel 原生支持。它让 Agent 在适合表单、确认、结构化详情、多结果比较等场景时输出标准化 UI 消息，由 Web 前端渲染为可交互组件。
 
+> **适用读者**：普通用户只需阅读[配置](#配置)一节；模块位置、端到端链路、依赖与测试等章节面向开发者。
+
 ## 模块位置
 
 后端 A2UI 代码位于 `jiuwenswarm/server/runtime/a2ui/`。该能力依附 AgentServer 的运行时响应链路，不作为 `jiuwenswarm/` 顶层通用模块存在。
@@ -15,7 +17,7 @@ A2UI 是 JiuwenSwarm 的可选生成式界面能力，目前仅 Web channel 原�
 | `server/runtime/a2ui` | A2UI 后端实现 | 配置解析、Web channel 策略、协议 prompt、响应解析、schema 校验、repair/finalization |
 | `agents/harness/common/rails` | response prompt rail | Web channel 且功能开启时注入 A2UI runtime prompt；非 Web channel 或关闭时移除 |
 | `server/runtime/agent_adapter` | Agent 输入输出适配 | Web channel 将 A2UI client event 转换为模型可读 prompt，并在完整 assistant response 返回前执行 finalizer |
-| `gateway/message_handler` | 消息出口 | 保留兼容 hook；非 Web channel 不执行 A2UI fallback 或 renderer 逻辑 |
+| `agent_gateway/message_handler`（agent-gateway 仓库） | 消息出口 | 保留兼容 hook；非 Web channel 不执行 A2UI fallback 或 renderer 逻辑 |
 | `gateway/channel_manager/web` | Web 配置 API | 暴露 A2UI 总开关，不暴露协议内部参数 |
 | `channels/web/frontend/src/features/a2ui` | Web A2UI feature | 解析 `<a2ui-json>` block、注册 renderer、渲染组件、包装 action event、补齐 choice 默认值 |
 | `channels/web/frontend/src/hooks/useWebSocket.ts` | 通用传输 hook | 仅提供 `sendStructuredChatContent`，不导入 A2UI feature 代码 |
@@ -54,7 +56,7 @@ A2UI 默认关闭，需要显式开启后才会向 Web channel 注入 A2UI promp
 
 `non_web_fallback_enabled` 是兼容旧配置的保留字段；当前 A2UI 为 Web-only，非 Web channel 始终 bypass A2UI。
 
-旧的 `JIUWENCLAW_A2UI_*` 环境变量在本 PR 更新后不再支持，弃用时间线为 2026-06-04 起移除兼容；A2UI 运行时覆盖项统一使用 `JIUWENSWARM_A2UI_*` 前缀。
+旧的 `JIUWENCLAW_A2UI_*` 环境变量已移除，请统一使用 `JIUWENSWARM_A2UI_*` 前缀。
 
 ## 依赖版本
 
