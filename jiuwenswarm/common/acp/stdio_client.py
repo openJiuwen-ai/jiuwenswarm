@@ -142,7 +142,13 @@ def _resolved_path_inside_root(session_root: str, path_in: Any) -> str | None:
     if not isinstance(path_in, str) or not path_in.strip():
         return None
     try:
-        cand = os.path.realpath(os.path.abspath(os.path.expanduser(path_in.strip())))
+        # ACP agents address files relative to the session root they were
+        # launched with; resolve those against the session root instead of
+        # this process's cwd, which would deny every relative path.
+        cand = path_in.strip()
+        if not os.path.isabs(cand) and not cand.startswith("~"):
+            cand = os.path.join(session_root, cand)
+        cand = os.path.realpath(os.path.abspath(os.path.expanduser(cand)))
     except OSError:
         return None
     if cand == session_root:
@@ -304,7 +310,11 @@ class AcpStdioClient:
                 return
 
             def _load() -> str:
-                with open(abs_path, encoding="utf-8", errors="replace") as fh:
+                # newline="" mirrors the write side: default text mode would
+                # translate \r\n to \n while reading, so a read-modify-write
+                # round trip would silently rewrite CRLF files (.bat etc.)
+                # with LF endings.
+                with open(abs_path, encoding="utf-8", errors="replace", newline="") as fh:
                     return fh.read()
 
             try:
@@ -354,7 +364,10 @@ class AcpStdioClient:
 
             def _save() -> None:
                 os.makedirs(os.path.dirname(abs_path) or ".", exist_ok=True)
-                with open(abs_path, "w", encoding="utf-8") as fh:
+                # newline="" keeps the agent's bytes byte-exact; default text
+                # mode would translate \n to \r\n on Windows and silently
+                # corrupt LF-sensitive files (shell scripts, .git internals).
+                with open(abs_path, "w", encoding="utf-8", newline="") as fh:
                     fh.write(wbody)
 
             try:
