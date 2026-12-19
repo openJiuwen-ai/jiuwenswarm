@@ -2379,6 +2379,13 @@ class JiuWenSwarm:
         request: AgentRequest,
     ) -> Tuple[dict[str, Any], str, UserTurn]:
         """Build inputs after preparing the turn's prompt.context collection."""
+        from jiuwenswarm.server.runtime.attachments.media_attachments import (
+            prepare_remote_image_attachments,
+        )
+
+        # External url image attachments carry no local path; download them before
+        # the turn is rendered so the multimodal rails can inject the image (#8436).
+        await prepare_remote_image_attachments(request)
         try:
             inputs, memory_mode, turn = self._build_inputs(request, render_prompt=False)
         except TypeError as exc:
