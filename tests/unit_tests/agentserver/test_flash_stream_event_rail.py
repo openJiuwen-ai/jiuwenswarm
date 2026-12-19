@@ -11,6 +11,7 @@ from openjiuwen.core.session.stream import OutputSchema
 from openjiuwen.core.single_agent.rail.base import ToolCallInputs
 from openjiuwen.harness.tools.todo_store import TodoResult, TodoSnapshot
 
+from jiuwenswarm.agents.harness.common.rails import deep_artifact_delivery_rail as guard_module
 from jiuwenswarm.agents.harness.common.rails.stream_event_rail import JiuSwarmStreamEventRail
 from jiuwenswarm.agents.harness.flash.rails.flash_stream_event_rail import FlashStreamEventRail
 from jiuwenswarm.agents.harness.flash.rails.flash_todo_rail import FlashTodoRail
@@ -375,6 +376,7 @@ async def test_delivery_result_joins_one_read_only_summary(monkeypatch, same_req
         await collector._emit(ctx, {
             "request_id": "r" if same_request else "other", "outcome": "completed",
             "undelivered_artifacts": files, "undelivered_notice": notice,
+            "delivery_source": "fallback", "auto_delivered_artifacts": ["legacy.pdf"],
         })
         yield AgentResponseChunk(request_id="r", channel_id="officeclaw", payload={"event_type": "chat.final"})
         yield AgentResponseChunk(request_id="r", channel_id="officeclaw", is_complete=True)
@@ -644,13 +646,11 @@ async def test_flash_task_batch_validation_precedes_any_write():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scenario", ["both", "release", "write_failure", "delivery_only"])
+@pytest.mark.parametrize("scenario", [
+    "both", "release", "write_failure", "delivery_only", "refusal", "refusal_delivery_only",
+])
 async def test_delivery_guard_and_tasks_share_one_decision(tmp_path, monkeypatch, scenario):
-    """交付模块独立发布，使用实际守卫和协调器，判定模型与发送台账留在本地。"""
-    guard_module = pytest.importorskip(
-        "jiuwenswarm.agents.harness.common.rails.deep_artifact_delivery_rail",
-        reason="当前基线尚未装配交付守卫",
-    )
+    """使用实际守卫和协调器，判定模型与发送台账留在本地。"""
     from openjiuwen.core.single_agent.rail.base import ModelCallInputs
 
     from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import record_turn_artifacts
@@ -672,7 +672,13 @@ async def test_delivery_guard_and_tasks_share_one_decision(tmp_path, monkeypatch
     monkeypatch.setattr(guard_module, "resolve_delivery_candidates", AsyncMock(return_value=[str(report)]))
     check = AsyncMock(return_value=None)
     monkeypatch.setattr(guard_module, "call_delivery_check_model", check)
-    if scenario != "delivery_only":
+    if scenario == "refusal":
+        await todo.after_tool_call(tool(s, snapshot(1, "in_progress"), "create"))
+        await todo.after_tool_call(tool(s, name="bash"))
+        todo.engines["modify"] = NS(invoke=AsyncMock(
+            return_value=TodoResult({}, snapshot(2, "cancelled"), commit_state="committed"),
+        ))
+    elif scenario not in ("delivery_only", "refusal_delivery_only"):
         await todo.after_tool_call(tool(s, snapshot(1, "pending"), "create"))
     todo.set_streaming(True, "r")
     hold = TodoCloseTextHold()
@@ -698,10 +704,28 @@ async def test_delivery_guard_and_tasks_share_one_decision(tmp_path, monkeypatch
     ctx = NS(session=s, extra={}, agent=todo._agent, exception=None, inputs=ModelCallInputs(
         response=response, tools=[NS(name="send_file_to_user")], react_iteration=1,
     ))
+    if scenario.startswith("refusal"):
+        from jiuwenswarm.server.runtime.agent_adapter.refusal_text_scrub import CANNED_REFUSAL_MARK
+
+        response.content = CANNED_REFUSAL_MARK
+        ctx.request_force_finish = lambda _: setattr(ctx, "has_force_finish_request", True)
     try:
         await todo.before_model_call(ctx)
         await guard.before_model_call(ctx)
+        if scenario.startswith("refusal"):
+            assert hold.armed
+            hold.push({"content": response.content})
         await todo.after_model_call(ctx)
+        if scenario.startswith("refusal"):
+            await guard.after_model_call(ctx)
+            await guard.after_invoke(outer)
+            events = s.kinds()
+            assert events.count("todo_close_drop") == 1 and "todo_close_release" not in events
+            assert events.index("todo_close_drop") < events.index("llm_output")
+            if scenario == "refusal":
+                assert events.index("todo_close_drop") < events.index("task.complete")
+            check.assert_not_awaited()
+            return
         assert "todo_close_release" not in s.kinds() and "todo_close_drop" not in s.kinds()
         await guard.after_model_call(ctx)
         if scenario == "both":

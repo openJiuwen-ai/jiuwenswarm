@@ -21,20 +21,17 @@
 - 发射：按集合判定 ``no_todos / completed / closed_unconfirmed``，组装 payload 写流。
 - 适配层转发（J12，P1）：``deep/stream_parse.py`` 透传本帧；``interface_deep.py``
   流循环把它暂存到本回合 ``chat.final``（失败回合为 ``chat.error``）之后再出站。
-- 系统直发（J9，P2）：产物检测 rail 把本回合检出的产物登记到 ``ctx.extra``
-  （:func:`record_turn_artifacts`）；收尾时候选集（产物登记 − 推送回执）非空即
-  直发 chat.file，payload 记 ``auto_delivered_artifacts`` 与 ``delivery_source``。
+- 产物登记（J9）：产物检测 rail 把本回合检出的产物登记到 ``ctx.extra``
+  （:func:`record_turn_artifacts`），作为待办证据判定的输入。本 rail 不做文件交付：
+  漏发由 ``FlashArtifactDeliveryRail`` 在回合内提醒模型补发，系统不代发；回合结束时
+  仍未送达的产物由守卫写入 ``undelivered_artifacts`` / ``undelivered_notice``，本 rail
+  原样记入终态帧，适配层在 ``chat.final`` 之后以 ``chat.system_notice`` 提示用户。
 
-收尾核对（J10，P2）：有未完成待办或交付候选集非空时，发起一次独立模型调用
-（不进入对话历史），一次产出「未完成待办逐项判定」与「交付选择」：
+收尾核对（J10，P2）：有未完成待办时，发起一次独立模型调用（不进入对话历史）：
 - 待办判定：模型结构化核对 → 证据判定（唯一归属 / 类型匹配 / 时序归因）→
   仍未命中记 ``unconfirmed``。模型或证据判 completed 的项经修改引擎落盘
   （注入 ``todo_completer``，先补发 ``todo.updated``），被执行契约完成检查
   拒绝的改记 ``unconfirmed``。
-- 交付选择：模型选出的路径与候选集取交集后系统直发（``delivery_source=model``）；
-  模型超时 / 不可用 / 输出非法时降级为保守兜底（``fallback``）。
-- 改名补发：已投递文件被改名 / 移动后用户的旧卡片失效，这类文件不交给模型选择，
-  直接按新路径补发（只有这一类时 ``delivery_source=relocated``）。
 
 请求级注入（``params.is_supplement`` 等）走本模块的 ContextVar：适配层在请求入口
 调用 :func:`bind_turn_request`，请求结束调用 :func:`reset_turn_request`。
@@ -50,7 +47,7 @@ import re
 import time
 import uuid
 from contextvars import ContextVar, Token
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from typing import Any, Awaitable, Callable
 
@@ -59,10 +56,9 @@ from openjiuwen.core.session.stream import OutputSchema
 from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, AgentRail
 
-from jiuwenswarm.agents.harness.common.tools.send_file_to_user import (
-    find_moved_deliveries,
-    resolve_delivery_candidates,
-    send_files_directly,
+from jiuwenswarm.agents.harness.common.rails.artifact_delivery import (
+    DELIVERY_SUMMARY_EXTRA_KEY,
+    call_delivery_check_model,
 )
 from jiuwenswarm.agents.harness.common.tools.todo_resume import (
     is_persistent_todo,
@@ -89,15 +85,12 @@ _EXTRA_BODY_TEXT = "_turn_finalizer_body_text"
 _EXTRA_ARTIFACTS = "_turn_finalizer_artifacts"
 _EXTRA_CONTINUED = "_turn_finalizer_continued"
 
-# 保守兜底只补发 Office / PDF / 压缩包。Office 场景的过程产物大量是图片（逐页
-# 渲染图、图表中间态、截图），后缀与「用户是否要它」无关，图片不自动补发。
-_FALLBACK_DELIVERY_EXTENSIONS = frozenset({".docx", ".xlsx", ".pptx", ".pdf", ".zip"})
-# 交付候选集排除的中间过程文件：可确认为运行时快照 / 副本 / 临时文件的那一类。
-# 只排除明确的过程产物，其余文件（包括用户可能需要的 .json）照常进入候选集。
+# 证据判定要排除的中间过程文件：可确认为运行时快照 / 副本 / 临时文件的那一类。
+# 只排除明确的过程产物，其余文件（包括用户可能需要的 .json）照常作为证据。
 _PROCESS_ARTIFACT_NAMES = frozenset({"template-instance.json", "native_progress.json"})
 _PROCESS_ARTIFACT_SUFFIXES = (".copy.json", ".tmp", ".temp", ".lock", ".log", ".bak", ".partial")
 _PROCESS_ARTIFACT_DIRS = frozenset({"__pycache__", "node_modules", "site-packages"})
-# 本轮正文留存上限：兜底只需判断路径是否在正文出现过，超限保留尾部（最终回复在最后）。
+# 本轮正文留存上限：超限保留尾部（最终回复在最后）。
 _BODY_TEXT_MAX_CHARS = 200_000
 # 本轮工具轨迹（J10 模型核对的输入）：只留末尾若干条，单字段截断。
 _EXTRA_TOOL_TRACE = "_turn_finalizer_tool_trace"
@@ -109,9 +102,6 @@ _TOOL_TRACE_MAX_ENTRIES = 80
 _TOOL_TRACE_TOTAL_MAX_CHARS = 20_000
 _TOOL_TRACE_FIELD_MAX_CHARS = 600
 _REPLY_TEXT_MAX_CHARS = 4000
-# 独立模型调用的上限：超时 / 不可用 / 输出非法即降级，不重试。
-_MODEL_CALL_TIMEOUT_SECONDS = 20.0
-_CLOSING_CHECK_MAX_TOKENS = 1024
 # 修改引擎被 skill_turbo 完成检查拒绝时的错误标记。
 _TASK_INCOMPLETE_MARKER = "[TASK_INCOMPLETE]"
 
@@ -283,20 +273,17 @@ class TurnTodoCompleter:
 
 @dataclass(frozen=True)
 class ClosingCheck:
-    """One closing-check model call's structured output (S3 契约 §5.2 / J10)."""
+    """待办判定模型调用的结构化输出（S3 契约 §5.2 / J10）；只含待办，不含交付。"""
 
     verdicts: dict[str, tuple[str, str]]  # todo_id -> (verdict, reason)
-    deliver: list[tuple[str, str]]  # (path, reason); only paths inside the candidate set count
 
 
 @dataclass(frozen=True)
 class _ClosingContext:
-    """Per-turn closing inputs shared by delivery selection and todo verdicts."""
+    """收尾待办判定的结果。"""
 
-    candidates: list[str]
     check: ClosingCheck | None
     check_error: str = ""
-    relocated: tuple[str, ...] = ()  # 已投递后被改名 / 移动的文件，必发，不在 candidates 里
 
 
 @dataclass(frozen=True)
@@ -379,33 +366,28 @@ def _is_process_artifact(path: str) -> bool:
     return name in _PROCESS_ARTIFACT_NAMES or name.endswith(_PROCESS_ARTIFACT_SUFFIXES)
 
 
-def _fallback_delivery(candidates: list[str], body_text: str) -> list[str]:
-    """保守兜底清单：Office / PDF / 压缩包，且路径在本轮正文出现过。"""
-    body = body_text.replace("\\", "/").lower()
-    selected: list[str] = []
-    for path in candidates:
-        if os.path.splitext(path)[1].lower() not in _FALLBACK_DELIVERY_EXTENSIONS:
-            continue
-        if path.replace("\\", "/").lower() not in body:
-            continue
-        selected.append(path)
-    return selected
+def _is_work_scratch_artifact(path: str) -> bool:
+    """是否位于 ``_work`` 运行暂存目录（relay-claw 技能约定）。
+
+    relay-claw / office-claw-skills 把每次运行的契约、IR、回执、校验报告写在
+    ``_work/runs/<thread>/<invocation>/`` 下（``_work/`` 也被其 .gitignore 忽略），
+    交付物写在 workspace 根。这里只用于候选集过滤，且调用方须保留"整轮产物
+    全在 ``_work`` 时不过滤"的退路，避免用户确实要求在该目录产出时静默漏交付。
+    """
+    parts = _artifact_parts(path)
+    return any(part == "_work" for part in parts[:-1])
 
 
 # -- 收尾核对（J10）-------------------------------------------------------------
 
 _CLOSING_CHECK_SYSTEM_PROMPT = (
-    "你是任务收尾核对器。根据给定的证据，对本回合未完成的待办逐项判定，"
-    "并从候选文件中选出应交付给用户的文件。\n"
+    "你是任务收尾核对器。根据给定的证据，对本回合未完成的待办逐项判定。\n"
     "只输出一个 JSON 对象，不要输出任何其他文字。格式：\n"
-    '{"todo_verdicts": [{"todo_id": "...", "verdict": "completed|unconfirmed", "reason": "..."}],\n'
-    ' "deliver": [{"path": "...", "reason": "..."}]}\n'
+    '{"todo_verdicts": [{"todo_id": "...", "verdict": "completed|unconfirmed", "reason": "..."}]}\n'
     "判定规则：\n"
     "1. todo_verdicts 必须覆盖 unfinished_todos 中的每一项，且只能包含这些 id。\n"
     "2. verdict=completed 仅当工具轨迹、产物登记或交付记录能证明该项要求的结果已经产出或完成；"
-    "只有相关操作、但结果未产出或未验证的，记 unconfirmed，并在 reason 里写明还差什么。\n"
-    "3. deliver 只能从 candidates 中选路径，其它路径一律不得输出；只选用户本轮明确要求或作为"
-    "最终成果的文件，中间产物、过程文件不选。无法判断或用户未要求文件时输出空数组。"
+    "只有相关操作、但结果未产出或未验证的，记 unconfirmed，并在 reason 里写明还差什么。"
 )
 
 # 证据判定「类型匹配」：待办内容关键词 ↔ 产物扩展名。
@@ -417,11 +399,6 @@ _ARTIFACT_TYPE_KEYWORDS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
 )
 
 
-def _has_semantic_text(text: Any) -> bool:
-    """正文是否有可读内容：中文 / 字母 / 数字任一即真，纯标点、空白、符号为假。"""
-    return any(ch.isalnum() for ch in str(text or ""))
-
-
 def _type_keyword_hit(keyword: str, text: str) -> bool:
     """类型关键词是否命中文本：中文按子串匹配，英文按词边界匹配。
 
@@ -431,28 +408,6 @@ def _type_keyword_hit(keyword: str, text: str) -> bool:
     if not keyword.isascii():
         return keyword in text
     return re.search(rf"(?<![a-z0-9]){re.escape(keyword)}(?![a-z0-9])", text) is not None
-
-
-def _typed_fallback_delivery(candidates: list[str], user_text: Any) -> list[str]:
-    """正文无效时的保守兜底：用户请求类型命中的唯一 Office / PDF 产物。
-
-    仅在正文没有可读内容（如只剩「:」）时启用：此时核对模型的空清单不可信，
-    改按用户请求里的类型关键词兜底，避免「文件已生成但没交付」。命中多个则放弃，
-    避免把中间版本一并发出。
-    """
-    text = str(user_text or "").lower()
-    if not text:
-        return []
-    selected: list[str] = []
-    for path in candidates:
-        ext = os.path.splitext(path)[1].lower()
-        if ext not in _FALLBACK_DELIVERY_EXTENSIONS:
-            continue
-        for extensions, keywords in _ARTIFACT_TYPE_KEYWORDS:
-            if ext in extensions and any(_type_keyword_hit(k, text) for k in keywords):
-                selected.append(path)
-                break
-    return selected if len(selected) == 1 else []
 
 
 def _clip_text(value: Any, limit: int) -> str:
@@ -495,22 +450,10 @@ def _budget_tool_trace(trace: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [trace[index] for index in sorted(picked)]
 
 
-def _closing_check_user_prompt(
-    ctx: AgentCallbackContext, unfinished_rows: list[Any], candidates: list[str]
-) -> str:
+def _closing_check_user_prompt(ctx: AgentCallbackContext, unfinished_rows: list[Any]) -> str:
+    """待办判定的输入：只带待办与证据，不带交付候选（交付判定是独立调用）。"""
     extra = turn_extra(ctx)
     artifacts: dict[str, TurnArtifact] = extra.get(_EXTRA_ARTIFACTS) or {}
-    artifact_paths = [artifact.path for artifact in artifacts.values()]
-    candidate_set = set(candidates)
-    candidate_entries: list[dict[str, Any]] = []
-    for order, path in enumerate(candidates):
-        try:
-            size = os.path.getsize(path)
-        except OSError:
-            size = None
-        candidate_entries.append(
-            {"path": path, "type": os.path.splitext(path)[1].lower(), "size": size, "order": order}
-        )
     payload = {
         "user_request": _clip_text(_turn_user_text(ctx), _REPLY_TEXT_MAX_CHARS),
         "unfinished_todos": [
@@ -525,8 +468,6 @@ def _closing_check_user_prompt(
         "artifacts": [
             {"path": artifact.path, "tool": artifact.tool_name} for artifact in artifacts.values()
         ],
-        "delivered": [path for path in artifact_paths if path not in candidate_set],
-        "candidates": candidate_entries,
         "reply_text": (extra.get(_EXTRA_BODY_TEXT, "") or "")[-_REPLY_TEXT_MAX_CHARS:],
     }
     return json.dumps(payload, ensure_ascii=False, default=str)
@@ -536,51 +477,20 @@ async def call_closing_check_model(
     ctx: AgentCallbackContext, system_prompt: str, user_prompt: str
 ) -> str | None:
     """发起一次独立模型调用（不进入对话历史）；超时 / 不可用 / 无内容返回 None。"""
-    agent = getattr(ctx, "agent", None)
-    get_llm = getattr(agent, "_get_llm", None)
-    if not callable(get_llm):
-        # ctx.agent 是 DeepAgent 外壳：模型挂在内部 ReActAgent 上，外壳没有 _get_llm。
-        get_llm = getattr(getattr(agent, "_react_agent", None), "_get_llm", None)
-    if not callable(get_llm):
-        return None
-    try:
-        llm = get_llm()
-        response = await asyncio.wait_for(
-            llm.invoke(
-                [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-                max_tokens=_CLOSING_CHECK_MAX_TOKENS,
-                request_purpose="turn_closing_check",
-            ),
-            timeout=_MODEL_CALL_TIMEOUT_SECONDS,
-        )
-    except Exception as exc:  # noqa: BLE001 - 核对失败只降级，不让回合收尾失败
-        logger.warning("[TurnFinalizerRail] closing check model call failed: %s", exc)
-        return None
-    content = getattr(response, "content", response)
-    if isinstance(content, list):
-        content = "".join(
-            item if isinstance(item, str) else str(getattr(item, "text", "") or "")
-            for item in content
-        )
-    if not isinstance(content, str) or not content.strip():
-        return None
-    return content
+    return await call_delivery_check_model(ctx, system_prompt, user_prompt)
 
 
 def parse_closing_check(raw: str, unfinished_ids: list[str]) -> ClosingCheck | None:
-    """解析模型输出；结构非法返回 None（调用方降级）。越界 id 与非法枚举直接丢弃。"""
+    """解析待办判定输出；结构非法返回 None（调用方降级）。越界 id 与非法枚举直接丢弃。"""
     from jiuwenswarm.server.runtime.skill_turbo.json_utils import extract_llm_json
 
     try:
         data = extract_llm_json(raw)
     except Exception:  # noqa: BLE001 - 输出非法按核对失败处理
         return None
-    if not isinstance(data, dict) or not any(key in data for key in ("todo_verdicts", "deliver")):
+    if not isinstance(data, dict) or "todo_verdicts" not in data:
         return None
-    if not isinstance(data.get("todo_verdicts", []), list) or not isinstance(data.get("deliver", []), list):
+    if not isinstance(data.get("todo_verdicts"), list):
         return None
     allowed = set(unfinished_ids)
     verdicts: dict[str, tuple[str, str]] = {}
@@ -592,14 +502,7 @@ def parse_closing_check(raw: str, unfinished_ids: list[str]) -> ClosingCheck | N
         if todo_id not in allowed or verdict not in ("completed", "unconfirmed"):
             continue
         verdicts[todo_id] = (verdict, _clip_text(item.get("reason") or "", 300))
-    deliver: list[tuple[str, str]] = []
-    for item in data.get("deliver") or []:
-        if not isinstance(item, dict):
-            continue
-        path = str(item.get("path") or "").strip()
-        if path:
-            deliver.append((path, _clip_text(item.get("reason") or "", 300)))
-    return ClosingCheck(verdicts=verdicts, deliver=deliver)
+    return ClosingCheck(verdicts=verdicts)
 
 
 def _ids_with_status(value: Any, wanted: str, out: set[str], *, depth: int = 0) -> None:
@@ -684,7 +587,7 @@ def _incomplete_reason(exc: Exception) -> str:
 
 
 def _is_contract_governed() -> bool:
-    """回合已有 skill_turbo 执行契约时，交付判定以契约为准，不做系统直发。"""
+    """回合已有 skill_turbo 执行契约时，交付以契约为准，交付守卫不催办补发。"""
     try:
         from jiuwenswarm.server.runtime.skill_turbo.execution_contract import (
             current_turn,
@@ -1014,7 +917,7 @@ class TurnFinalizerRail(AgentRail):
 
     @staticmethod
     def _append_body_text(ctx: AgentCallbackContext, response: Any) -> None:
-        """留存本轮正文：保守兜底只补发路径在正文出现过的文件。"""
+        """留存本轮正文：收尾待办判定的输入（最终回复在最后）。"""
         content = getattr(response, "content", response)
         if isinstance(content, list):
             content = "".join(
@@ -1060,155 +963,50 @@ class TurnFinalizerRail(AgentRail):
             return
 
         rows = await self._load_rows(ctx)
-        turn_rows = self._turn_rows(ctx, rows) if rows is not None else []
-        # 同回合至多一次模型核对：待办判定与交付选择合并产出。
-        closing = await self._prepare_closing(ctx, turn_rows)
-        # 交付兜底独立于待办读盘：读盘失败只是不发终态帧，已生成的文件照补。
-        delivered, delivery_source = await self._close_delivery(ctx, closing)
         if rows is None:
             # 读盘失败：不编造判定，不发终态帧（fail-open，前端沿用现有收尾语义）。
             logger.warning(
                 "[TurnFinalizerRail] todo rows unavailable, skip %s", TURN_COMPLETE_STREAM_TYPE
             )
             return
+        turn_rows = self._turn_rows(ctx, rows)
+        closing = await self._prepare_closing(ctx, turn_rows)
         payload = await self._todo_payload(ctx, turn_rows, closing)
-        payload["delivery_source"] = delivery_source
-        if delivered:
-            payload["auto_delivered_artifacts"] = delivered
+        guard = extra.get(DELIVERY_SUMMARY_EXTRA_KEY)
+        undelivered = list(getattr(guard, "undelivered", None) or [])
+        if undelivered:
+            payload["undelivered_artifacts"] = undelivered
+        notice = str(getattr(guard, "notice", "") or "")
+        if notice:
+            # 适配层在 chat.final 之后、turn.complete 之前以 chat.system_notice 追加。
+            payload["undelivered_notice"] = notice
         await self._emit(ctx, payload)
 
     async def _prepare_closing(
         self, ctx: AgentCallbackContext, turn_rows: list[Any]
     ) -> _ClosingContext:
-        """交付候选集 + 一次模型核对；两项都不需要时不调用模型。"""
-        moved = tuple(await find_moved_deliveries(session=getattr(ctx, "session", None)))
-        pending = await self._delivery_candidates(ctx, moved)
-        relocated = tuple(path for path in pending if path in moved)
-        candidates = [path for path in pending if path not in moved]
+        """待办判定：有未完成待办时发起一次独立模型调用，否则不调用模型。"""
         unfinished = [row for row in turn_rows if _todo_status(row) in ("in_progress", "pending")]
-        if not unfinished and not candidates:
-            return _ClosingContext(candidates=candidates, check=None, relocated=relocated)
-        try:
-            raw = await call_closing_check_model(
-                ctx,
-                _CLOSING_CHECK_SYSTEM_PROMPT,
-                _closing_check_user_prompt(ctx, unfinished, candidates),
-            )
-        except Exception as exc:  # noqa: BLE001 - 核对失败只降级
-            logger.warning("[TurnFinalizerRail] closing check failed: %s", exc)
-            raw = None
-        if raw is None:
-            return _ClosingContext(
-                candidates=candidates, check=None, check_error="模型核对不可用或超时",
-                relocated=relocated,
-            )
-        check = parse_closing_check(raw, [str(_todo_field(row, "id")) for row in unfinished])
-        if check is None:
-            return _ClosingContext(
-                candidates=candidates, check=None, check_error="模型核对输出无法解析",
-                relocated=relocated,
-            )
-        return _ClosingContext(candidates=candidates, check=check, relocated=relocated)
-
-    @staticmethod
-    async def _delivery_candidates(
-        ctx: AgentCallbackContext, relocated: tuple[str, ...] = ()
-    ) -> list[str]:
-        """交付候选集 = 本回合产物登记 + 改名文件 − 推送回执；契约回合交付以契约为准，不取候选。
-
-        ``relocated`` 来自投递回执而非产物登记：flash / code 的产物检测按 mtime 过滤，
-        看不到 ``mv``。同一文件两边都有时只保留 ``relocated`` 的路径写法。
-        """
-        artifacts: dict[str, TurnArtifact] = turn_extra(ctx).get(_EXTRA_ARTIFACTS) or {}
-        if not (artifacts or relocated) or _is_contract_governed():
-            return []
-        relocated_keys = {os.path.normcase(path) for path in relocated}
-        registered = [
-            artifact.path for artifact in artifacts.values()
-            if os.path.normcase(os.path.realpath(artifact.path)) not in relocated_keys
-        ]
-        paths = [path for path in (*registered, *relocated) if not _is_process_artifact(path)]
-        if not paths:
-            return []
-        try:
-            return await resolve_delivery_candidates(
-                paths,
-                session=getattr(ctx, "session", None),
-            )
-        except Exception as exc:  # noqa: BLE001 - 候选集算不出按无候选处理
-            logger.warning("[TurnFinalizerRail] resolve delivery candidates failed: %s", exc)
-            return []
-
-    async def _close_delivery(
-        self, ctx: AgentCallbackContext, closing: _ClosingContext
-    ) -> tuple[list[str], str]:
-        """交付选择（S3 契约 §5.4 / J9 + J10）：返回 (系统补发的路径, delivery_source)。
-
-        模型核对成功时以其 ``deliver`` 为准：与候选集取交集（越界路径丢弃）后直发，
-        记 ``model``；模型给出的空清单同样是结论，不再兜底。模型核对失败才走保守
-        兜底：只补发 Office / PDF / 压缩包，且路径在本轮正文出现过（``fallback``）。
-        失败回合在调用前已返回，不补发。
-
-        正文只剩标点/空白（如模型异常只输出「:」）时，核对模型看不到可读依据，
-        其空清单不可信：改按用户请求类型匹配唯一 Office / PDF 产物兜底。
-
-        改名文件（``closing.relocated``）无条件补发：用户手里的卡片已经失效。
-        """
-        selected, source = self._select_delivery(ctx, closing)
-        if closing.relocated:
-            source = source if selected else "relocated"
-            selected = [*closing.relocated, *selected]
-        if not selected:
-            return [], "none"
-        return await self._deliver(ctx, selected, source)
-
-    @staticmethod
-    def _select_delivery(
-        ctx: AgentCallbackContext, closing: _ClosingContext
-    ) -> tuple[list[str], str]:
-        """从候选集中选出要补发的路径：模型核对优先，失败时保守兜底。"""
-        candidates = closing.candidates
-        if not candidates:
-            return [], "none"
-        body_text = turn_extra(ctx).get(_EXTRA_BODY_TEXT, "")
-        body_invalid = not _has_semantic_text(body_text)
-        source = "model"
-        if closing.check is not None:
-            candidate_set = set(candidates)
-            selected = list(dict.fromkeys(
-                path for path, _ in closing.check.deliver if path in candidate_set
-            ))
-            if not selected and body_invalid:
-                source = "fallback"
-                selected = _typed_fallback_delivery(candidates, _user_query_text(ctx))
-        else:
-            source = "fallback"
-            selected = _fallback_delivery(candidates, body_text)
-            if not selected and body_invalid:
-                selected = _typed_fallback_delivery(candidates, _user_query_text(ctx))
-        return selected, source
-
-    @staticmethod
-    async def _deliver(
-        ctx: AgentCallbackContext, selected: list[str], source: str
-    ) -> tuple[list[str], str]:
-        try:
-            delivery = await send_files_directly(selected, session=getattr(ctx, "session", None))
-        except Exception as exc:  # noqa: BLE001 - 交付兜底不得让回合收尾失败
-            logger.warning("[TurnFinalizerRail] direct delivery failed: %s", exc)
-            return [], "none"
-        if delivery.sent:
-            logger.info(
-                "[TurnFinalizerRail] direct delivery source=%s sent=%s", source, delivery.sent
-            )
-        else:
-            logger.warning(
-                "[TurnFinalizerRail] direct delivery sent nothing source=%s selected=%s detail=%s",
-                source,
-                selected,
-                delivery.detail,
-            )
-        return delivery.sent, source if delivery.sent else "none"
+        closing = _ClosingContext(check=None)
+        todo_ids = [str(_todo_field(row, "id")) for row in unfinished]
+        if unfinished:
+            check, error = None, "模型核对输出无法解析"
+            try:
+                raw = await call_closing_check_model(
+                    ctx, _CLOSING_CHECK_SYSTEM_PROMPT, _closing_check_user_prompt(ctx, unfinished)
+                )
+            except Exception as exc:  # noqa: BLE001 - 核对失败只降级
+                logger.warning("[TurnFinalizerRail] closing check failed: %s", exc)
+                raw = None
+            if raw is None:
+                error = "模型核对不可用或超时"
+            else:
+                check = parse_closing_check(raw, todo_ids)
+            if check is None:
+                closing = replace(closing, check_error=error)
+            else:
+                closing = replace(closing, check=check)
+        return closing
 
     # -- payload -----------------------------------------------------------------
 
@@ -1246,8 +1044,6 @@ class TurnFinalizerRail(AgentRail):
         return {
             "request_id": self._request_id(ctx),
             "timestamp": time.time(),
-            # 条款 D（系统直发）：未触发补发时为 none，收尾时按实际来源覆盖。
-            "delivery_source": "none",
         }
 
     def _failed_payload(self, ctx: AgentCallbackContext, failed: dict[str, str]) -> dict[str, Any]:

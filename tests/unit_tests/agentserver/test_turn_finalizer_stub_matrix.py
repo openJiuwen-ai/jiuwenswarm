@@ -2,7 +2,7 @@
 
 """S3 终态如实宣告 §7.1 / §7.2：可控捣乱模型 stub，flash 装配形态下连续多轮。
 
-真实装配（FlashTodoRail + FlashStreamEventRail + 文件过渡 Rail 经
+真实装配（FlashTodoRail + FlashStreamEventRail + FlashArtifactDeliveryRail 经
 ``JiuwenSwarmFlashAdapter._build_agent_rails`` 入表）+ 脚本化假模型 + 假工作工具。
 驱动方式与适配层一致：``attach_output`` 后 ``send_input``，再消费交互输出流。
 Flash 由适配器在流结束时发布只读终态。Code 和 Deep 仍从交互输出流读取终态。
@@ -52,7 +52,6 @@ from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import (
 )
 from jiuwenswarm.agents.harness.common.tools.send_file_to_user import (
     _SENT_FILE_PATHS_BY_SESSION,
-    SendFileToolkit,
     reset_send_file_request_context,
     set_send_file_request_context,
 )
@@ -79,10 +78,6 @@ from jiuwenswarm.server.runtime.skill_turbo import execution_contract
 
 # 每组总轮数（§7.2 要求 100）。一轮内的前后请求必须共用会话。
 ROUNDS = int(os.environ.get("S3_TURN_STUB_ROUNDS", "100"))
-# 交付宣告组每轮跑 3 个 turn，奇偶轮已覆盖「模型选择 / 兜底降级 / 未变不重推 /
-# 重新生成重推」全部分支。100 轮压测在 CI 的 60s 用例超时（pytest-timeout）
-# 下必然超时，这里按分支覆盖取最小轮数。
-_DELIVERY_ROUNDS = 4
 _UNFINISHED = {"in_progress", "pending"}
 _PPTX_MARKER = "💾 保存 PPTX"
 
@@ -218,7 +213,7 @@ class _Turn:
 class _Rig:
     """flash 装配形态的驱动器（§7.1）：一个会话上连续发请求。"""
 
-    def __init__(self, monkeypatch, tmp_path, profile="flash", *, auto_continue=False):
+    def __init__(self, monkeypatch, tmp_path, profile="flash", *, auto_continue=False, extra_tools=()):
         adapter, rails = _assemble(monkeypatch, profile)
         self.adapter = adapter
         if profile == "flash":
@@ -261,6 +256,7 @@ class _Rig:
                 _Tool("write_file", self._write),
                 _Tool("bash", self._bash),
                 _Tool("request_review", lambda _inputs: "review approved"),
+                *extra_tools,
             ],
             rails=[*rails, ConfirmInterruptRail(tool_names=["request_review"])],
             system_prompt="Test", enable_task_loop=profile != "flash", max_iterations=8,
@@ -347,9 +343,12 @@ class _Rig:
                     async for chunk in stream:
                         if type(chunk).__name__ == "OutputSchema":
                             if self.profile == "flash":
-                                if chunk.type == "todo_close_drop" and chunk.payload.get("flash_drop"):
+                                if chunk.type in ("todo_close_drop", "flash_todo_hold_check"):
                                     ticket = chunk.payload.get("flash_drop")
-                                    assert self.todo_rail.confirm_answer_drop(ticket, hold.armed)
+                                    if ticket:
+                                        assert self.todo_rail.confirm_answer_drop(ticket, hold.armed)
+                                    if chunk.type == "flash_todo_hold_check":
+                                        continue
                                 hold.decide(chunk.type)
                             record.frames.append((chunk.type, chunk.payload))
                             if chunk.type == TURN_COMPLETE_STREAM_TYPE:
@@ -370,7 +369,10 @@ class _Rig:
             if self.profile == "flash":
                 request = SimpleNamespace(request_id=request_id, channel_id="web")
                 async for frame in self.adapter.process_message_stream_impl(request, consume_round):
-                    if (frame.payload or {}).get("event_type") == TURN_COMPLETE_STREAM_TYPE:
+                    event = (frame.payload or {}).get("event_type")
+                    if event in ("chat.system_notice", "chat.final"):
+                        record.frames.append((event, frame.payload))
+                    if event == TURN_COMPLETE_STREAM_TYPE:
                         record.turn_complete = frame.payload
                         record.frames.append((TURN_COMPLETE_STREAM_TYPE, frame.payload))
             else:
@@ -449,19 +451,8 @@ def _closing(mode: str, rng: random.Random | None = None):
     return reply
 
 
-def _deliver(*paths: str):
-    return lambda _prompt: json.dumps(
-        {"todo_verdicts": [], "deliver": [{"path": path, "reason": "stub"} for path in paths]},
-        ensure_ascii=False,
-    )
-
-
 def _ids(count: int) -> list[str]:
     return [f"s{index}" for index in range(1, count + 1)]
-
-
-def _pushed_paths(pushes: list[dict[str, Any]]) -> list[str]:
-    return [item["path"] for push in pushes for item in push["payload"]["files"]]
 
 
 def _assert_single_terminal(turn: _Turn, turn_ids: list[str]) -> dict[str, Any]:
@@ -543,87 +534,45 @@ async def test_group1_completion_announcement(monkeypatch, tmp_path, behavior, m
         await rig.stop()
 
 
-# -- §7.2 第二组：交付宣告（stub F）---------------------------------------------
-
 @pytest.mark.asyncio
-async def test_group2_delivery_announcement(monkeypatch, tmp_path):
-    rig = _Rig(monkeypatch, tmp_path)
+async def test_todo_then_delivery_nudge_shares_one_turn_without_automatic_send(monkeypatch, tmp_path):
+    """同一请求先补任务状态，再提醒发文件。模型没有发送时只出通知，不代发。"""
+    from jiuwenswarm.agents.harness.common.rails import deep_artifact_delivery_rail as delivery
+
+    send = Mock(return_value="unexpected send")
+    rig = _Rig(monkeypatch, tmp_path, extra_tools=[_Tool("send_file_to_user", send)])
+    report = str(rig.workspace / "report.pdf")
+    check = AsyncMock(return_value=json.dumps({"deliver": [report], "missing": [report], "skip_reason": "none"}))
+    monkeypatch.setattr(delivery, "call_delivery_check_model", check)
+    monkeypatch.setattr(delivery, "_is_contract_governed", lambda: False)
     await rig.start()
     try:
-        for round_index in range(_DELIVERY_ROUNDS):
-            report = rig.workspace / f"report_{round_index}.pptx"
-            page = rig.workspace / f"page_{round_index}.png"
-            script = rig.workspace / f"build_{round_index}.py"
-            body = f"报告已生成：{report}"
-            steps = [
-                ("tools", [("bash", {"path": str(report), "marker": True})]),
-                ("tools", [("bash", {"path": str(page)})]),
-                ("tools", [("bash", {"path": str(script)})]),
-                _text(body),
-            ]
-            if round_index % 2:
-                # 模型核对失败：保守兜底只补发正文出现过的 Office / PDF / 压缩包。
-                closing, source, expected = _closing("garbage"), "fallback", [str(report)]
-            else:
-                # 模型只选最终成果：过程图、构建脚本与越界路径不得进入直发清单。
-                closing, source, expected = _deliver(str(report), "/etc/evil.pptx"), "model", [str(report)]
-
-            turn = await rig.turn(steps, closing=closing)
-            terminal = turn.turn_complete
-            assert terminal is not None
-            assert terminal["delivery_source"] == source, terminal
-            assert terminal.get("auto_delivered_artifacts", []) == expected, terminal
-            # 用户侧可观测到 chat.file，推送的正是系统直发的那些文件。
-            assert sorted(_pushed_paths(turn.pushed)) == sorted(expected), terminal
-            assert not [path for path in _pushed_paths(turn.pushed) if path.endswith((".png", ".py"))]
-
-            # 同一文件版本至多推送一次：文件未变时再次检出，不进候选集、不再推送。
-            again = await rig.turn(
-                [("tools", [("bash", {"path": str(report), "marker": True, "rewrite": False})]), _text(body)],
-                closing=_deliver(str(report)),
-            )
-            assert again.turn_complete is not None
-            assert again.turn_complete.get("auto_delivered_artifacts", []) == []
-            assert again.pushed == []
-
-            # 推送后重新生成的版本可以再次推送（版本级幂等）。
-            regenerated = await rig.turn(
-                [("tools", [("bash", {"path": str(report), "marker": True, "content": "v2"})]), _text(body)],
-                closing=_deliver(str(report)),
-            )
-            assert regenerated.turn_complete is not None
-            assert regenerated.turn_complete.get("auto_delivered_artifacts") == [str(report)]
-            assert _pushed_paths(regenerated.pushed) == [str(report)]
-    finally:
-        await rig.stop()
-
-
-@pytest.mark.asyncio
-async def test_group2_model_sent_but_ledger_failed_is_not_resent(monkeypatch, tmp_path):
-    """§7.2 第二组断言 6：模型已发送但记账失败，系统直发不重复投递同一版本。"""
-    rig = _Rig(monkeypatch, tmp_path)
-    await rig.start()
-    report = rig.workspace / "sent_by_model.pptx"
-    report.write_bytes(b"v1")
-    try:
-        async def broken_ledger(*args, **kwargs):
-            raise RuntimeError("ledger down")
-
-        monkeypatch.setattr(execution_contract, "record_delivery", broken_ledger)
-        token = set_send_file_request_context(request_id="model-send", session_id=rig.session_id, channel_id="web")
-        try:
-            await SendFileToolkit("", "", "").send_file([str(report)])
-        finally:
-            reset_send_file_request_context(token)
-        assert len(rig.pushes) == 1
-
-        turn = await rig.turn(
-            [("tools", [("bash", {"path": str(report), "marker": True, "rewrite": False})]), _text(f"报告：{report}")],
-            closing=_deliver(str(report)),
-        )
-        assert turn.turn_complete is not None
-        assert turn.turn_complete.get("auto_delivered_artifacts", []) == []
-        assert turn.pushed == [], "同一文件版本不得重复投递"
+        text = "生成报告并发送给我"
+        query = "你收到一条消息：\n" + json.dumps({
+            "type": "user input", "source": "officeclaw", "preferred_response_language": "cn", "content": text,
+        }, ensure_ascii=False)
+        turn = await rig.turn([
+            _create(rig, ["report"]),
+            ("tools", [("bash", {"path": report, "marker": True})]),
+            _text("已生成。"),
+            _done(rig, ["report"]),
+            _text("报告已准备好。"),
+            _text("文件尚未发送。"),
+        ], query=query)
+        result = _assert_single_terminal(turn, ["report"])
+        assert turn.disk == {"report": "completed"}
+        assert turn.answer == "文件尚未发送。"
+        assert turn.types.count("todo_close_drop") == 2
+        assert turn.types[-3:] == ["chat.final", "chat.system_notice", "turn.complete"]
+        assert turn.types.count("chat.system_notice") == 1
+        notice = turn.frames[-2][1]
+        assert notice["notice_type"] == "undelivered_artifacts"
+        assert report in notice["content"]
+        assert notice["content"] == result["undelivered_notice"]
+        assert result["undelivered_artifacts"] == [{"path": report, "reason": "not_attempted"}]
+        assert json.loads(check.await_args.args[2])["user_request"] == text
+        send.assert_not_called()
+        assert not turn.pushed
     finally:
         await rig.stop()
 

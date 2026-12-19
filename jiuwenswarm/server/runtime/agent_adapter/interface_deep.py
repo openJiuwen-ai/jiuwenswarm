@@ -9962,6 +9962,14 @@ class JiuWenSwarmDeepAdapter:
                 _RailBuildInfo("_turn_finalizer_rail", self._build_turn_finalizer_rail)
             )
 
+        # 产物交付守卫（S_30）：agent 装配挂 Deep 交付守卫。排在本表已登记的
+        # TaskExecutionRail 之后，同一文件的后处理 hook 不重复触发；team 装配不在
+        # 本契约范围，flash 经白名单裁剪。
+        if isinstance(mode, str) and mode.startswith("agent"):
+            rail_infos.append(
+                _RailBuildInfo("_deep_artifact_delivery_rail", self._build_deep_artifact_delivery_rail)
+            )
+
         rails = self._instantiate_rails(rail_infos, config_base)
         # 隐式契约显式校验（见 _validate_call_goal_rail_contract）：progressive /
         # stream 同 priority=80 保序，注册序或 priority 被改动会让 call_goal
@@ -9973,6 +9981,12 @@ class JiuWenSwarmDeepAdapter:
         # _instantiate_rails 覆写装配后仍回到本方法，契约保护不丢。
         _validate_call_goal_rail_contract(rails)
         return rails
+
+    @staticmethod
+    def _build_deep_artifact_delivery_rail():
+        from jiuwenswarm.agents.harness.common.rails.deep_artifact_delivery_rail import DeepArtifactDeliveryRail
+
+        return DeepArtifactDeliveryRail()
 
     def _build_turn_finalizer_rail(self) -> TurnFinalizerRail:
         """回合收尾 rail（S3 契约 §5.2，改造点 J2）——deep / code 共用装配。
@@ -19731,14 +19745,29 @@ class JiuWenSwarmDeepAdapter:
             # 其后转发；后到的直接转发。至多一帧（S3 §5.2 / J12）。
             pending_turn_complete: dict[str, Any] | None = None
 
+            def _undelivered_notice_payload(turn_complete: dict[str, Any]) -> dict[str, Any] | None:
+                # 未交付清单（交付守卫）：契约要求排在 chat.final 之后、turn.complete
+                # 之前，因此不单独出站，而是随终态帧一并转发。本期只做文本追加。
+                text = turn_complete.get("undelivered_notice")
+                if not text:
+                    return None
+                return {"event_type": "chat.system_notice", "content": text}
+
             def _terminal_payloads(terminal: dict[str, Any]) -> list[dict[str, Any]]:
                 nonlocal pending_turn_complete
                 if (
                     pending_turn_complete is None
                     or terminal.get("event_type") not in _TURN_TERMINAL_EVENT_TYPES
                 ):
+                    # turn.complete 晚到，或当前不是终态帧：原样转发，不得消费暂存帧。
+                    # 非终态帧（chat.delta / chat.reasoning / goal 中间轮降级帧）只是
+                    # 过程输出，提前放出 turn.complete 会让前端先 stopStreaming。
                     return [terminal]
-                outgoing = [terminal, note_chat_payload(pending_turn_complete)]
+                outgoing = [terminal]
+                notice = _undelivered_notice_payload(pending_turn_complete)
+                if notice:
+                    outgoing.append(notice)
+                outgoing.append(note_chat_payload(pending_turn_complete))
                 pending_turn_complete = None
                 return outgoing
             # HITL 暂停标志：本轮有 ask_user 卡片发出时置位，收尾据此发
@@ -20475,6 +20504,14 @@ class JiuWenSwarmDeepAdapter:
             # 写在钩子之前），暂存帧没赶上终态帧：流末补发，仍位于错误终态之后。
             # HITL 暂停（suppress 未清除）不出：回合未结束。
             if pending_turn_complete is not None and not suppress_stream_after_hitl:
+                notice = _undelivered_notice_payload(pending_turn_complete)
+                if notice:
+                    yield AgentResponseChunk(
+                        request_id=rid,
+                        channel_id=cid,
+                        payload=notice,
+                        is_complete=False,
+                    )
                 yield AgentResponseChunk(
                     request_id=rid,
                     channel_id=cid,

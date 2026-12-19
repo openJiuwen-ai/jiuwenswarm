@@ -4,7 +4,7 @@
 |---|---|
 | Spec ID | S_03 |
 | 状态 | 当前实现的真实描述 |
-| 修订日期 | 2026-12-18 |
+| 修订日期 | 2026-12-19 |
 | 关联模块 | `jiuwenswarm/agents/harness/common/rails/task_execution_rail.py`（与 [[S_02]] 同文件的另一机制面：`_todo_close_nudge_message` / `_attach_todo_close_nudge` / `_arm/_finish/_retry/_mark/_write_todo_close_control` / `_reject_todo_close_nudge` / `_is_last_react_iteration` / `_started_in_progress_tasks`）<br>`jiuwenswarm/server/runtime/agent_adapter/todo_close_text_hold.py`（117 行，adapter 侧缓冲状态机）<br>消费点：`jiuwenswarm/server/runtime/agent_adapter/interface_deep.py` stream() 主循环（实例创建 ~21056、first_chunk 判定 ~21121、decide 分派 ~21206、buffer push ~21298、`_parse_stream_chunk` 剔除 ~22402）<br>配合面（不展开）：`skill_turbo/rails/skill_prompt_rail.py` 的 guide 文本与 `_PPT_DELIVERY_SUMMARY_POST_TOOL_HINT`、`JiuSwarmStreamEventRail` 对 nudge 的静默处理 |
 | 装配点 | rail 侧随 [[S_02]]（config `enable_task_execution_rail`，默认 False）一并装配，无独立开关；adapter 侧在每条用户请求的 stream() 循环内新建 `TodoCloseTextHold()` 实例（per-request 生命周期） |
 
@@ -206,6 +206,8 @@ S_14 未完成契约在 nudge 已使用或最后一轮仍保持 hold，以便作
 
 只有待办暂存正文时，流式路径用本次票据确认正文仍在缓冲区才丢弃。交付守卫同时暂存正文时，内层 `flash_todo_hold_check` 仅核对缓冲状态，适配器消费后不出站。待办先声明意图，回合协调器只提交一次 DROP 或 RELEASE。写入成功后才替换回复，确认或写入失败保留原答复。待办提醒最多一次，不占用交付守卫的提醒预算。交付方按自己的回执和规则判定后续轮次。
 
+固定拒答触发强制收尾时，若交付守卫也在暂存正文，Todo 在关闭任务段和输出替换提示前先通过协调器提交 DROP。仅有交付侧暂存正文时同样适用。否则 task.complete 可能先放出原拒答，或替换提示仍被扣留。见 [[B_31]]。
+
 普通任务未获确认时，程序保留用户可见的未完成说明。回复已带相同尾注时不重复写流。回复元数据中的 `todo_unfinished_notice` 记录尾注原文。下轮首次模型调用前，Rail 仅从带该标记的助手消息末尾移除完全匹配的内容，保留正文、用户消息和无标记引用。不追溯改写旧版历史。见 [[B_29]]。
 
 回归入口：`test_flash_todo_close_nudge.py`、`test_todo_close_text_hold.py`，普通模式兼容入口为 `rails/test_task_execution_todo_close_nudge.py`。故障与验证边界见 [B_05](../bugfix/B_05_flash-todo-pending-completion.md)。
@@ -217,3 +219,18 @@ S_14 未完成契约在 nudge 已使用或最后一轮仍保持 hold，以便作
 原 TaskExecutionRail / FlashTodoRail 的展示、提醒和待办管理继续使用上述流程。SkillTurbo 的阶段/整项任务完成
 判断归 CompatibleTodoModifyTool 的保存前共用入口；不在 TaskExecutionRail 添加业务完成拦截、初始化执行上下文
 或专用调度。skill_complete 调用同一判定函数。详见 [[S_01]] 及 SkillTurbo 的 S_14。
+
+## 多守卫同轮 HOLD 的统一提交
+
+正文缓冲是全局单份、没有 hold id。同一轮里若有第二个守卫（Flash 产物交付守卫
+`FlashArtifactDeliveryRail`，见 [[S_30]]）也要 HOLD，后写者会清空前者的缓冲，先到的
+RELEASE 又会提前放出对方想丢弃的正文。约定：
+
+- 本轮写了 HOLD 的参与方只向回合级协调器 `RoundHoldCoordinator`（`todo_close_gate.py`，
+  状态放在回合级 extra）登记意图：DROP / RELEASE；全部登记后由最后登记的一方统一写入
+  一帧。任一方要 DROP 即 DROP，否则 RELEASE。
+- 只有一个参与方时，登记即提交，行为与无协调器时逐帧一致；Code 模式
+  `CodeTaskPlanningRail` 与普通模式 `TaskExecutionRail` 不接入协调器，收口不变。
+- 参与方异常退出没有登记时，`FlashArtifactDeliveryRail.after_invoke` 无条件提交；
+  未登记意图按 RELEASE。
+- 回归入口：`test_flash_artifact_delivery_guard.py`（双 HOLD 用例）。

@@ -523,7 +523,6 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
     def _record_file_result(self, payload):
         fields = (
             "request_id", "error_type", "reason", "undelivered_artifacts", "undelivered_notice",
-            "delivery_source", "auto_delivered_artifacts",
         )
         self._flash_file_result = {key: payload.get(key) for key in fields if key in payload}
 
@@ -549,8 +548,7 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
             summary.update(outcome="failed", error_type=code or files.get("error_type") or "unknown",
                            reason=str(reason or files.get("reason") or "")[:500])
         summary.update(request_id=request.request_id, timestamp=time.time())
-        # 只转发实际收尾结果。新交付守卫不提供旧的系统补发字段。
-        for key in ("undelivered_artifacts", "undelivered_notice", "delivery_source", "auto_delivered_artifacts"):
+        for key in ("undelivered_artifacts", "undelivered_notice"):
             value = files.get(key)
             if value:
                 summary[key] = value
@@ -1161,12 +1159,15 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
 
     @staticmethod
     def _build_flash_artifact_post_process_rail():
-        """复用独立产物后处理组件；Flash 不注入 Code 署名或任务生命周期。"""
-        from jiuwenswarm.agents.harness.code.rails.coding_artifact_post_process_rail import (
-            CodingArtifactPostProcessRail,
+        """Flash 的产物 rail：检测与后处理同公共父类，署名关闭，另带交付守卫。
+
+        交付守卫负责漏发：提醒模型自己补发，系统不代发，仍未送达的在回合末提示用户。
+        """
+        from jiuwenswarm.agents.harness.flash.rails.flash_artifact_delivery_rail import (
+            FlashArtifactDeliveryRail,
         )
 
-        return CodingArtifactPostProcessRail(coauthor_header_enabled=False)
+        return FlashArtifactDeliveryRail()
 
     def _build_turn_finalizer_rail(self) -> TurnFinalizerRail:
         """复用同一回合的文件处理与失败信息，保留原有 loader 接口。"""

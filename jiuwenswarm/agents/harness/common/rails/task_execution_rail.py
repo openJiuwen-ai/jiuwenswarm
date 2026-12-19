@@ -1753,6 +1753,10 @@ class TaskExecutionRail(DeepAgentRail):
         )
         if wrote:
             self._todo_close_hold_pending = True
+            # 本回合另有产物交付守卫挂了 HOLD 时，由回合级协调器统一提交。
+            from jiuwenswarm.agents.harness.common.rails.todo_close_gate import round_hold_coordinator
+
+            round_hold_coordinator(ctx).hold("todo", self._mark_todo_close_delivered)
 
     async def _finish_todo_close_text_hold(
         self,
@@ -1771,6 +1775,13 @@ class TaskExecutionRail(DeepAgentRail):
             self._todo_close_undelivered = None
             return
         want_drop = dropped or self._todo_close_undelivered == "drop"
+        from jiuwenswarm.agents.harness.common.rails.todo_close_gate import round_hold_coordinator
+        coordinator = round_hold_coordinator(ctx)
+        if self._todo_close_hold_pending and coordinator.holds("todo"):
+            coordinator.declare("todo", "drop" if want_drop else "release")
+            if coordinator.all_declared:
+                await coordinator.commit(ctx.session)
+            return
         if want_drop:
             if not self._todo_close_hold_pending and self._todo_close_undelivered != "drop":
                 return

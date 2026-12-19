@@ -32,6 +32,7 @@ from openjiuwen.harness.tools.todo_store import (
 from jiuwenswarm.agents.harness.common.rails.task_execution_rail import (
     is_todo_close_nudge,
 )
+from jiuwenswarm.agents.harness.common.rails.todo_close_gate import round_hold_coordinator
 from jiuwenswarm.agents.harness.flash.rails.flash_close_gate import FlashCloseGate
 from jiuwenswarm.agents.harness.common.skip_tool_compat import mark_skipped, was_skipped
 from jiuwenswarm.agents.harness.common.tools.todo_resume import (
@@ -509,31 +510,38 @@ class FlashTodoRail(DeepAgentRail):
         if self._expired(ctx):
             return
         prepare_todo_batch(ctx)
-        self._close_gate.join_delivery_hold(ctx)
+        # 两方 before_model_call 都已执行，此时才能区分单方票据和共享正文。
+        gate = self._close_gate
+        scrub = self._refusal_scrub
+        gate.join_delivery_hold(ctx)
         if self._waiting_or_stopped(ctx):
-            await self._close_gate.finish(ctx.session, dropped=False)
-            await self._refusal_scrub.finish(ctx.session, dropped=False)
+            await gate.finish(ctx.session, dropped=False)
+            await scrub.finish(ctx.session, dropped=False)
             return
         if self._replace_canned_refusal(ctx):
             # 先丢掉挂起的拒答原文，再写提示。顺序反了会被同一次 hold 一起丢掉。
-            await self._close_gate.finish(ctx.session, dropped=True)
-            await self._refusal_scrub.finish(ctx.session, dropped=True)
+            await gate.finish(ctx.session, dropped=True)
+            coordinator = round_hold_coordinator(ctx)
+            if coordinator.pending:
+                # 强制收尾后不能等后续钩子。先丢弃交付侧仍扣住的拒答，
+                # 否则 task.complete 会提前冲出原文，替换提示也会被缓冲。
+                coordinator.declare("todo", "drop")
+                await coordinator.commit(ctx.session)
+            await scrub.finish(ctx.session, dropped=True)
             # 进行中的待办会把后续正文收进任务卡。先收口，停止提示才落在回答气泡。
             await self._close_open_task_segment(ctx.session)
             await self._emit_refusal_body(ctx.session)
             return
         if getattr(self, "_hold_failed", False):
-            await self._close_gate.finish(ctx.session, dropped=False)
+            await gate.finish(ctx.session, dropped=False)
             return
-        gate = self._close_gate
-        scrub = self._refusal_scrub
         response = getattr(ctx.inputs, "response", None)
         dropped = False
         try:
             if self._expired(ctx) or self._waiting_or_stopped(ctx):
                 return
             if self._task_events_enabled is None:
-                dropped = self._close_gate.attach(response, can_nudge=self._can_nudge(ctx))
+                dropped = gate.attach(response, can_nudge=self._can_nudge(ctx))
             else:
                 can_nudge = self._can_nudge(ctx)
                 dropped = await gate.commit_nudge(ctx.session, response, can_nudge)
