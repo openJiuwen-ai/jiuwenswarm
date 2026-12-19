@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import builtins
 import hashlib
 import hmac
 import io
@@ -1132,3 +1133,103 @@ def test_agentos_download_proxy_upstream_truncation_appends_no_second_response(
         upstream.server_close()
 
     assert head + incomplete.value.partial == part1
+
+
+class _LocalDownloadHandlerStub:
+    """把真实 ``_serve_verified_local_download`` 绑到记录型 stub 上。"""
+
+    def __init__(self, *, command: str = "GET", headers: dict[str, str] | None = None) -> None:
+        self.command = command
+        self.headers = headers or {}
+        self.wfile = io.BytesIO()
+        self.status: int | None = None
+        self.response_headers: dict[str, str] = {}
+        self.headers_ended = False
+        self.json_responses: list[tuple[int, dict]] = []
+        self.close_connection = False
+        self.logger = logging.getLogger("test-local-download")
+
+    def send_response(self, status: int) -> None:
+        self.status = status
+
+    def send_header(self, name: str, value: str) -> None:
+        self.response_headers[name] = value
+
+    def end_headers(self) -> None:
+        self.headers_ended = True
+
+    def log_error(self, message: str, *args: object) -> None:
+        self.logger.warning(message, *args)
+
+    def _write_json(self, status: int, payload: dict) -> None:
+        self.json_responses.append((status, payload))
+
+    _serve_verified_local_download = _SpaStaticHandler._serve_verified_local_download
+    _apply_raw_file_security_headers = _SpaStaticHandler._apply_raw_file_security_headers
+    _DOCUMENT_MIME_TYPES = _SpaStaticHandler._DOCUMENT_MIME_TYPES
+
+
+def test_local_download_stream_failure_after_headers_appends_no_second_response(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """本地下载流式读盘中途失败：响应头已写出后不得追加第二条响应。
+
+    基线缺陷：``_serve_verified_local_download`` 在 ``end_headers()`` 之后的
+    ``open/seek/read`` 抛 OSError 时，最终 except 无条件 ``_write_json(500)``
+    ——向已写出 200/206 响应头的流上再写一条 JSON 响应，客户端下载流被
+    粘包破坏。修复语义与 ``_proxy_file_download`` 的 ``headers_sent`` 防护
+    对齐：标记连接关闭，截断本身即失败信号，不追加第二条响应。
+    """
+    file_path = tmp_path / "deliverable.bin"
+    file_path.write_bytes(b"\x00\x01\x02payload")
+
+    real_open = builtins.open
+
+    def failing_open(file, mode="r", *args, **kwargs):
+        if mode == "rb" and str(file) == str(file_path):
+            raise OSError("simulated mid-stream read failure")
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", failing_open)
+
+    handler = _LocalDownloadHandlerStub(command="GET")
+    handler._serve_verified_local_download(str(file_path), inline=False)
+
+    assert handler.status == 200
+    assert handler.headers_ended, "the 200 response head must have been written first"
+    assert handler.json_responses == [], (
+        "a second response must not be appended after headers were sent"
+    )
+    assert handler.close_connection is True, (
+        "the connection must be marked for closure so the truncation is visible"
+    )
+
+
+def test_local_download_header_flush_failure_appends_no_second_response(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """``end_headers()`` 刷写半途失败：不得向半截响应头追加第二条响应。
+
+    ``end_headers()`` 会把缓冲的响应头真正刷到 socket（可能分多次 write），
+    客户端断连/BrokenPipe 等会让它在写出部分头部后抛错。若 ``headers_sent``
+    在刷写之后才置位，except 分支会误判"响应头尚未写出"而追加一条 500
+    JSON——同一 socket 上出现第二条 HTTP 响应。修复语义：只要开始写头就
+    置位标记，从此不再追加任何响应。
+    """
+    file_path = tmp_path / "deliverable.bin"
+    file_path.write_bytes(b"\x00\x01\x02payload")
+
+    def failing_end_headers() -> None:
+        raise BrokenPipeError("client went away during header flush")
+
+    handler = _LocalDownloadHandlerStub(command="GET")
+    handler.end_headers = failing_end_headers
+    handler._serve_verified_local_download(str(file_path), inline=False)
+
+    assert handler.status == 200
+    assert handler.json_responses == [], (
+        "no second response may be appended once the header flush has started"
+    )
+    assert handler.close_connection is True, (
+        "the connection must be marked for closure so the truncation is visible"
+    )
