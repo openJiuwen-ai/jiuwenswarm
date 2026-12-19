@@ -163,12 +163,30 @@ def remove_custom_agent(name: str) -> None:
     Raises:
         CustomAgentError: When no custom agent has that name.
     """
+    trash: Path | None = None
     with _REGISTRY_LOCK:
         registry = _read_registry()
         if registry.pop(name, None) is None:
             raise CustomAgentError(f"custom agent not found: {name}")
         _write_registry(registry)
-    shutil.rmtree(custom_agents_root() / name, ignore_errors=True)
+        # Serialize the delete against install under the lock with one atomic
+        # rename: a concurrent reinstall of this name cannot publish a fresh
+        # directory that this deletion could walk and destroy. The slow
+        # rmtree then runs OUTSIDE the lock, so one large agent directory
+        # cannot stall every other install/uninstall on the same lock.
+        agent_dir = custom_agents_root() / name
+        if agent_dir.exists():
+            trash = agent_dir.parent / f".removing-{uuid.uuid4().hex}"
+            try:
+                os.replace(agent_dir, trash)
+            except OSError:
+                # Rare (a locked file on Windows): fall back to the bounded
+                # in-lock deletion rather than leaving the directory behind
+                # after the registry entry is gone.
+                trash = None
+                shutil.rmtree(agent_dir, ignore_errors=True)
+    if trash is not None:
+        shutil.rmtree(trash, ignore_errors=True)
     logger.info("[custom-agent] removed %s", name)
 
 
