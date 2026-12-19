@@ -11,6 +11,8 @@ and exposes MCP records for the ``mcp.*`` RPC handlers. Connection state is deri
 from __future__ import annotations
 
 import logging
+from contextvars import ContextVar
+from threading import Event
 import os
 from pathlib import Path
 from typing import Any
@@ -65,6 +67,10 @@ _LEGACY_BUILTIN_PACKAGE_IDS = frozenset({
 # boundaries in ``_connect_cli`` and by the wait_auth poller so the flow
 # unwinds promptly instead of waiting out the timeout.
 _CONNECT_CANCELLED: set[str] = set()
+# Copied into the CLI worker thread; a retry cannot clear an older attempt.
+CONNECT_ATTEMPT_CANCELLED: ContextVar[Event | None] = ContextVar(
+    "mcp_connect_attempt_cancelled", default=None,
+)
 
 # CLI connect error codes surfaced via mcp.connect's payload ``code`` field.
 # The frontend maps each to a friendly i18n string (connectorMarket.errors.*)
@@ -822,7 +828,8 @@ def cancel_connect(name: str) -> dict[str, Any]:
 
 def was_connect_cancelled(name: str) -> bool:
     """True when the user cancelled the in-flight connect/auth flow for name."""
-    return str(name or "").strip() in _CONNECT_CANCELLED
+    attempt = CONNECT_ATTEMPT_CANCELLED.get()
+    return (attempt is not None and attempt.is_set()) or str(name or "").strip() in _CONNECT_CANCELLED
 
 
 def clear_connect_cancel(name: str) -> None:
@@ -893,6 +900,8 @@ def connect_mcp(name: str, *, install_only: bool = False) -> dict[str, Any]:
         from jiuwenswarm.server.runtime.mcp.state_store import (
             set_mcp_state,
         )
+        if was_connect_cancelled(n):
+            return {"type": "cancelled", "name": n}
         set_mcp_state(n, state="connecting")
         # Return the definition so the handler can build McpServerConfig from it.
         mcp_entry = {
@@ -954,6 +963,8 @@ def connect_mcp(name: str, *, install_only: bool = False) -> dict[str, Any]:
             # No missing tokens (or a credentialless skill package with no
             # token-schema at all) — install the bundled skills + mark connected.
             skills = _install_bundled_skills_safe(n)
+            if was_connect_cancelled(n):
+                return {"type": "cancelled", "name": n}
             # skill-only MCPs have nothing BUT their bundled skills: an install
             # that produces zero skills (copy failed / swallowed) must NOT be
             # persisted as connected, or state.json claims "connected" while
@@ -967,6 +978,8 @@ def connect_mcp(name: str, *, install_only: bool = False) -> dict[str, Any]:
             from jiuwenswarm.server.runtime.mcp.state_store import (
                 upsert_mcp_record,
             )
+            if was_connect_cancelled(n):
+                return {"type": "cancelled", "name": n}
             upsert_mcp_record(
                 n, {"name": n, "server_id_scope": f"mcp:{n}"},
                 state="connected",
@@ -1022,6 +1035,8 @@ def connect_mcp(name: str, *, install_only: bool = False) -> dict[str, Any]:
         # install_mcp_skills is a no-op for packages without skills/, so form
         # A/B MCPs with skills (e.g. notion's 4 skills) get them too.
         skills = _install_bundled_skills_safe(n)
+        if was_connect_cancelled(n):
+            return {"type": "cancelled", "name": n}
         # Write to state.json as connecting (NOT connected): the MCP is not
         # loaded into an agent session here. connecting means "connect in
         # progress" — get_mcp_servers merges it, the frontend shows
@@ -1032,6 +1047,8 @@ def connect_mcp(name: str, *, install_only: bool = False) -> dict[str, Any]:
         from jiuwenswarm.server.runtime.mcp.state_store import (
             upsert_mcp_record,
         )
+        if was_connect_cancelled(n):
+            return {"type": "cancelled", "name": n}
         upsert_mcp_record(
             n, entry, state="connecting",
             integration_type=itype, skills=skills or None,
@@ -1241,6 +1258,8 @@ def _connect_cli(name: str, step_index: int, *, install_only: bool = False) -> d
     # authenticated. Resume calls (idx > 0, from complete_cli_auth) already
     # checked status upstream and must not re-probe here.
     status = drv.status() if idx == 0 else None
+    if was_connect_cancelled(n):
+        return {"type": "cancelled", "name": n}
     if idx == 0 and status.authenticated:
         return _finalize_cli(n, inst, install_only=install_only)
     # Zero-step env-token CLI MCPs (gitcode): the user provisioned the token
@@ -1265,6 +1284,8 @@ def _connect_cli(name: str, step_index: int, *, install_only: bool = False) -> d
         )
     if idx < steps_total:
         step = drv.auth_step(idx)
+        if was_connect_cancelled(n):
+            return {"type": "cancelled", "name": n}
         if step.needs_user_action:
             # If the CLI binary opens the browser itself (authSuppressBrowser),
             # don't surface auth_url to the frontend — the frontend would open a
@@ -1331,6 +1352,8 @@ def _finalize_cli(name: str, install_result: Any, *, install_only: bool = False)
         skills_installed: list[str] = []
     else:
         skills_installed = install_mcp_skills(n).get("installed", [])
+        if was_connect_cancelled(n):
+            return {"type": "cancelled", "name": n}
     entry: dict[str, Any] | None = None
     mcp_cfg = _marketplace_mcp_cfg(n)
     # Only register an MCP server when the package explicitly declares one
@@ -1351,6 +1374,8 @@ def _finalize_cli(name: str, install_result: Any, *, install_only: bool = False)
             from jiuwenswarm.server.runtime.mcp.state_store import (
                 upsert_mcp_record,
             )
+            if was_connect_cancelled(n):
+                return {"type": "cancelled", "name": n}
             upsert_mcp_record(
                 n, entry, state="connecting",
                 integration_type="cli", skills=skills_installed or None,
@@ -1372,6 +1397,8 @@ def _finalize_cli(name: str, install_result: Any, *, install_only: bool = False)
         from jiuwenswarm.server.runtime.mcp.state_store import (
             upsert_mcp_record,
         )
+        if was_connect_cancelled(n):
+            return {"type": "cancelled", "name": n}
         upsert_mcp_record(
             n, {"name": n, "server_id_scope": f"mcp:{n}"},
             state="connecting",
