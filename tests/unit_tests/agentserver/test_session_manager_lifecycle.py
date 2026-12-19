@@ -305,3 +305,38 @@ async def test_closing_old_generation_keeps_reconnected_processor() -> None:
     assert manager.has_active_processor("tui_reconnect") is True
     assert "tui_reconnect" in manager._session_queues
     await manager.close_session("tui_reconnect")
+
+
+@pytest.mark.asyncio
+async def test_close_session_cancels_superseded_processor_generation() -> None:
+    """被摘出映射的旧代 processor 也必须被取消。
+
+    回归：prewarm（``__prewarm___session``）与首条 chat 抢同一 session 时，
+    ``ensure_session_processor`` 会为同一 sid 建出新一代；旧代已不在
+    ``_session_processors``，``close_session`` 只取消当前代，旧代永远停在
+    ``queue.get()``，facade 回收时 asyncio 报
+    "Task was destroyed but it is pending!"。
+    """
+    manager = SessionManager()
+    await manager.ensure_session_processor("web_superseded")
+    first = manager._session_processors["web_superseded"]
+    # 让旧代真正进入 queue.get()：只 create_task 不 await 时，任务尚未启动，
+    # 会在第一轮映射检查处直接退出，复现不出泄漏。
+    await asyncio.sleep(0)
+
+    # 模拟 close_session 摘除旧代之后、旧代尚未退出时 ensure 出新代。
+    manager._session_processors.pop("web_superseded", None)
+    await manager.ensure_session_processor("web_superseded")
+    second = manager._session_processors["web_superseded"]
+    assert first is not second
+    assert not first.done()
+
+    try:
+        assert await manager.close_session("web_superseded") is True
+        assert first.done()
+        assert second.done()
+    finally:
+        for processor in (first, second):
+            if not processor.done():
+                processor.cancel()
+        await asyncio.gather(first, second, return_exceptions=True)

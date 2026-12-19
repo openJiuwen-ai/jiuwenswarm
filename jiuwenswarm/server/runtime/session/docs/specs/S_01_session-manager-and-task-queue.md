@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_01 / session-manager-and-task-queue |
 | 关联模块 | `jiuwenswarm/server/runtime/session/session_manager.py`（498 行）；协作：`work_mode.py`（179 行）、`session_rename.py`（69 行）、`jiuwenswarm/telemetry/session.py` |
-| 最近一次修订日期 | 2026-10-22 |
+| 最近一次修订日期 | 2026-12-07 |
 | 关联 feature | 暂无 |
 
 ## 范围 / 边界
@@ -53,6 +53,8 @@
   （`self._session_queues.get(session_id) is queue` 且 processor 一致，:321-326）。
   close_session 允许同一 session_id 在旧 processor 退出前重连成新一代——
   新一代先建新映射，旧 processor 退出时发现映射已不属于自己，不误删。
+  但被摘出 `_session_processors` 的旧代若已阻塞在 `queue.get()`，不会再被
+  映射检查唤醒，必须由 close_session 通过 `_processor_tasks` 统一取消（N7）。
 - **N6 空闲引用清空**：每轮任务收尾后显式置空
   `item = task_func = task_ctx = result_future = task = None`（:302-305）——
   queue.get() 的下一次 await 会保留当前协程帧，不清空则空闲 session 持有上轮
@@ -60,6 +62,7 @@
 - **N7 close_session 优雅关闭**：顺序固定（:150-218）——pop 全部映射 →
   标记当前任务 cancelled（telemetry）→ cancel 其 result_future → **排空队列**
   并 cancel 所有 pending future → cancel processor（若非 current_task）→
+  取消 `_processor_tasks` 中所有非当前代的旧 processor 并纳入 closing 集合 →
   `_track_closing_task` 挂 done_callback → `asyncio.wait(timeout=wait_timeout)`。
   默认 `wait_timeout=5.0`，超时只 warning **不抛错**。返回值 `had_runtime`
   表示本 session 此前是否持有运行时状态。
@@ -109,6 +112,7 @@
 | `_session_tasks` | `dict[session_id, Task \| None]` | processor 循环写（执行前置 task、结束置 None，:269/:300） |
 | `_task_result_futures` | `dict[Task, Future]` | submit_and_wait 建 / close_session cancel |
 | `_closing_tasks` | `dict[session_id, set[Task]]` | `_track_closing_task` 加、done_callback 自动移除 |
+| `_processor_tasks` | `dict[session_id, set[Task]]` | ensure_session_processor 建并登记、done_callback 自动移除；close_session 取消被顶替旧代 |
 | `_telemetry_sessions` | set | `_session_created` 写 / close_session discard |
 
 telemetry 钩子（`_session_created` / `_task_started` / `_task_finished` /
@@ -136,8 +140,10 @@ telemetry 钩子（`_session_created` / `_task_started` / `_task_finished` /
 - 改一次性 session 前缀（:62）→ 核对 [[S_03]] 的内部会话目录前缀
   （`heartbeat_` / `__prewarm__` / `diagnosis_` 等）语义是否需同步。
 - 改 close_session 的 cancel / wait 顺序 → 重跑会话关闭相关单测；`had_runtime`
-  的判定覆盖六个字典，新增状态字典时补进 `has_session_runtime` 与
-  `close_all_sessions` 的并集。
+  的判定覆盖五个字典（`_closing_tasks` / `_session_tasks` / `_session_priorities` /
+  `_session_queues` / `_session_processors`），新增状态字典时补进 `has_session_runtime`；
+  `_processor_tasks` 为**有意例外**，不参与 `had_runtime`，但必须并入
+  `close_all_sessions` 的 session 并集，否则只有旧代残留的 session 不会被关闭。
 - 改 work_mode 校验 → 四个调用方逐一确认；`common/work_mode` 的
   `SUPPORTED_WORK_MODES` 变更属于跨层契约（见 common/AGENTS.md 的配置 spec）。
 - 改 rename → 本地三调用方 + db_actor remote 路径语义对齐确认；200 上限与

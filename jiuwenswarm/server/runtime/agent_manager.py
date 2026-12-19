@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import json
+import inspect
 import logging
 import os
 import time
@@ -2188,6 +2189,7 @@ class AgentManager:
         bound_skill_dirs = disk_only_evolution_skill_dirs(params)
         skill_dirs_token = None
         overlay_token = None
+        ephemeral_agent: Any = None
         try:
             if bound_skill_dirs:
                 skill_dirs_token = bind_session_registered_skill_dirs(bound_skill_dirs)
@@ -2208,6 +2210,7 @@ class AgentManager:
                 service_id=self.service_id,
                 skill_manager=await self._get_or_create_skill_manager(),
             )
+            ephemeral_agent = agent
             setattr(agent, "_env_agent_id", self._env_agent_id)
             setattr(agent, "_env_service_id", self._env_service_id)
             setattr(agent, "_workspace_key", self._workspace_key)
@@ -2227,6 +2230,20 @@ class AgentManager:
                 reset_task_env_overlay(overlay_token)
             if skill_dirs_token is not None:
                 reset_session_registered_skill_dirs(skill_dirs_token)
+            # 临时 facade 不进缓存，必须显式 cleanup：否则它的 SessionManager
+            # 会带着 pending processor 被 GC（"Task was destroyed"）。
+            if ephemeral_agent is not None:
+                cleanup = getattr(ephemeral_agent, "cleanup", None)
+                if callable(cleanup):
+                    try:
+                        result = cleanup()
+                        if inspect.isawaitable(result):
+                            await result
+                    except Exception:  # noqa: BLE001
+                        logger.warning(
+                            "[AgentManager] disk-only evolution agent cleanup failed",
+                            exc_info=True,
+                        )
 
     def _resolve_request_mode(self, request: Any, params: dict) -> str:
         """解析请求的 agent 模式.

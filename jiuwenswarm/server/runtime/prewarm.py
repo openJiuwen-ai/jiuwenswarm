@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import inspect
 import logging
 import os
 import time
@@ -94,18 +95,29 @@ def _build_warmup_config_base() -> dict[str, Any]:
 
 
 async def _cleanup_prewarm_agent(agent: Any) -> None:
-    """释放预热 agent 持有的 sys_operation / tool / rails 引用。
+    """释放预热 agent 持有的 facade / adapter / SessionManager 资源。
 
-    预热 agent 独立构造，不进 AgentManager 缓存，用完即清理，避免与生产会话纠缠。
+    预热 agent 独立构造，不进 AgentManager 缓存，用完即清。必须走门面的
+    ``cleanup()``：它会先 ``close_all_sessions()`` 回收 ``__prewarm___session``
+    的 processor，再清理 adapter。只调 ``adapter.close`` 会漏掉 SessionManager，
+    预热 facade 被 GC 时 asyncio 报 "Task was destroyed but it is pending!"。
     ``agent`` 可能为 None（构造失败时），此时直接返回。
     """
     if agent is None:
         return
     try:
+        cleanup = getattr(agent, "cleanup", None)
+        if callable(cleanup):
+            # 门面 cleanup 是 async；用 isawaitable 判定，兼容测试替身等同步对象，
+            # 避免把非协程返回值直接 await。
+            result = cleanup()
+            if inspect.isawaitable(result):
+                await result
+                return
         adapter = getattr(agent, "_adapter", None)
         if adapter is None:
             return
-        # DeepAgent 资源释放：优先调用 adapter 的 close/teardown（若提供）。
+        # 兼容非门面实现：DeepAgent 资源释放优先调用 adapter 的 close/teardown。
         close = getattr(adapter, "close", None)
         if callable(close):
             await close()
