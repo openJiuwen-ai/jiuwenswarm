@@ -32,6 +32,7 @@ from jiuwenswarm.common.auth.model_catalog import is_login_model
 from jiuwenswarm.common.config import (
     _ensure_model_business_ids,
     _merge_config_dict,
+    _new_business_id,
     resolve_env_vars,
     _normalize_legacy_model_nulls,
     _parse_custom_headers,
@@ -41,11 +42,15 @@ from jiuwenswarm.common.config import (
     get_config_raw,
     get_available_models,
     get_default_models,
-    public_api_key,
     raw_model_credential_references_by_id,
     update_default_models_in_config,
 )
 from jiuwenswarm.common.credentials.resolver import is_reference, resolve_credential_ref
+from jiuwenswarm.common.security.security_gateway import (
+    encrypt_model_api_key,
+    get_security_gateway_crypto_provider,
+    is_secret_reference,
+)
 from jiuwenswarm.common.context_window import (
     DEFAULT_CONTEXT_WINDOW_TOKENS,
     parse_positive_int,
@@ -408,21 +413,27 @@ def _merge_models_for_replace_all(
     out: list[dict[str, Any]] = []
     for item in parsed:
         origin_idx = item.get("origin_index")
-        model_id = item.get("model_id")
-        if model_id:
+        requested_model_id = item.get("model_id")
+        model_id = requested_model_id
+        if requested_model_id:
             origin_idx = next((i for i, entry in enumerate(raw_defaults)
-                               if isinstance(entry, dict) and entry.get("model_id") == model_id), None)
+                               if isinstance(entry, dict) and entry.get("model_id") == requested_model_id), None)
             if origin_idx is None:
-                raise ConfigPanelBadRequest(f"unknown model_id: {model_id}")
+                raise ConfigPanelBadRequest(f"unknown model_id: {requested_model_id}")
+        if not model_id:
+            model_id = _new_business_id("mdl")
         raw_entry = None
         resolved_entry = None
         if isinstance(origin_idx, int) and 0 <= origin_idx < len(raw_defaults):
             raw_entry = raw_defaults[origin_idx]
+            if isinstance(raw_entry, dict) and raw_entry.get("model_id"):
+                model_id = str(raw_entry["model_id"])
             if 0 <= origin_idx < len(resolved_defaults):
                 resolved_entry = resolved_defaults[origin_idx]
 
         if raw_entry is not None and isinstance(raw_entry, dict):
             new_entry = _copy.deepcopy(raw_entry)
+            new_entry["model_id"] = model_id
             # setdefault 对"键存在但值为 null"的脏条目返回 None，归一回空 dict
             new_mcc = new_entry.setdefault("model_client_config", {})
             if not isinstance(new_mcc, dict):
@@ -490,21 +501,33 @@ def _merge_models_for_replace_all(
             # plaintext (would be encrypted, corrupting it) nor ciphertext.
             # Unchanged → keep raw (placeholder/ciphertext/reference);
             # changed → encrypt new plaintext value.
-            if is_reference(str(item["api_key"] or "")):
+            if is_reference(str(item["api_key"] or "")) or is_secret_reference(item["api_key"]):
                 new_mcc["api_key"] = item["api_key"]
             elif item.get("api_key_provided", True) and not _values_match(item["api_key"], resolved_mcc.get("api_key")):
-                new_mcc["api_key"] = (
-                    crypto.encrypt(item["api_key"]) if (item["api_key"] and crypto) else item["api_key"]
+                new_mcc["api_key"] = encrypt_model_api_key(
+                    item["api_key"],
+                    crypto=crypto,
+                    model_id=str(model_id or ""),
+                    api_base=str(item.get("api_base") or new_mcc.get("api_base") or ""),
+                    field_path="models.defaults.model_client_config.api_key",
                 )
         else:
             # New entry — frontend payload is the source of truth.
             new_entry = {
+                "model_id": model_id,
                 "model_client_config": {
                     "api_base": item["api_base"],
                     "api_key": (
                         item["api_key"]
                         if is_reference(str(item["api_key"] or ""))
-                        else (crypto.encrypt(item["api_key"]) if (item["api_key"] and crypto) else item["api_key"])
+                        or is_secret_reference(item["api_key"])
+                        else encrypt_model_api_key(
+                            item["api_key"],
+                            crypto=crypto,
+                            model_id=str(model_id or ""),
+                            api_base=str(item.get("api_base") or ""),
+                            field_path="models.defaults.model_client_config.api_key",
+                        )
                     ),
                     "model_name": item["model_name"],
                     "client_provider": item["model_provider"],
@@ -588,12 +611,16 @@ merge_models_for_replace_all = _merge_models_for_replace_all  # noqa: F401 — �
 
 
 def _get_crypto_provider() -> Any:
-    """经 common 钩子取 crypto provider（未注册/未就绪返回 None）。
+    """Return the model api_key provider.
 
-    gateway 进程由 ``extensions.registry`` 在 create_instance 时安装桥接；
-    AgentServer 进程无 crypto 扩展时 api_key 以明文落库（与原实现一致）。
+    A security-gateway-backed provider wins when the feature is enabled; the
+    legacy extension bridge is used otherwise.  Tests replace this function
+    directly, so the fallback chain stays local to production wiring.
     """
     try:
+        provider = get_security_gateway_crypto_provider()
+        if provider is not None:
+            return provider
         from jiuwenswarm.common.security.base_crypto import get_crypto_provider
 
         return get_crypto_provider()
