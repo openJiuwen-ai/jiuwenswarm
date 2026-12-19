@@ -231,6 +231,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
       : undefined;
     const instance = createWebUIInstance({
       key, catalog: page?.catalog ?? catalog, limits,
+      styleScope: page?.binding.styleScope,
       page: page ? (page.declared ? 'declared' : 'chosen') : undefined,
       deliver(action: WebUIComponentAction, frame, isBindingCurrent) {
         // A page instance is answered by its package in this page; a service instance over the connection.

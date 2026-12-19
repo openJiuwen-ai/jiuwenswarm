@@ -156,6 +156,7 @@ export function WebUIInstanceContent({
         registry={registry}
         context={{
           instanceKey: instance.key,
+          styleScope: instance.styleScope,
           sessionId: frame.target.sessionId,
           packageId: frame.target.packageId,
           messageBridge: allowsIframeMessageBridge(frame.target.packageId, frame.target.slotId),
@@ -176,6 +177,7 @@ export function WebUIInstanceContent({
     frame,
     registry,
     instance?.key,
+    instance?.styleScope,
     instance?.connected,
     frameId,
     componentState,

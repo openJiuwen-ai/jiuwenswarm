@@ -3,7 +3,7 @@
 完整组件属性统一维护在 [S_17 Props 权威规约](../docs/specs/S_17_webui-component-props.md)，覆盖全部字段、默认值、嵌套结构、事件和受影响功能。
 插件声明、后端校验与前端渲染都遵循该文件；变更先更新规范，再同步三端和调用方。本文保留使用示例，不另行定义属性全集。
 
-Button 和 Text 的文案字段统一为字符串 `value`，不接受 `props.children`；适配器将 `value` 渲染为 React 子内容。节点级 `children` 仅用于允许嵌套的容器组件。
+Button、Text 和 Title 的文案字段统一为 `value`，支持字符串和中英文对象，不接受 `props.children`；适配器将 `value` 渲染为 React 子内容。节点级 `children` 仅用于允许嵌套的容器组件。
 
 插件通过 `ops.ui.render` 发布树，并用节点上的 `events` 绑定业务动作。例如：
 
@@ -55,6 +55,21 @@ Handler 从 `event.event_input.payload["data"]` 读取输入值，`args` 保持�
 例如 Input 的 `ui.change` 使用 `{value, isComposing}`，Switch 使用 `{checked}`，Slider 使用 `{value}`。
 `ui.ready` 通常使用空 payload，首次挂载时不要求已有实例；`application.entry` 使用 `{"reason": "first_visit"}`。
 
+页内插件与 AgentServer 插件可用 `Title` 声明标题，用 `Input.Password` 提供密码显隐。以下示例仅在提交时发送表单值。
+
+```python
+RenderNode("Form", children=(
+    RenderNode("Title", {"value": {"zh": "登录", "en": "Sign in"}, "level": 2}),
+    RenderNode("Form.Item", {"name": "account"}, (RenderNode("Input", {"autoFocus": True}),)),
+    RenderNode("Form.Item", {"name": "secret"}, (RenderNode("Input.Password", {"visibilityToggle": True}),)),
+    RenderNode("Button", {"value": {"zh": "登录", "en": "Sign in"}, "htmlType": "submit"},
+               events={"ui.click": {"id": "sign-in"}}),
+))
+```
+
+密码框的掩码只影响显示。仅在提交时需要密码的插件应避免订阅输入事件和整表变化事件。
+如果密码应始终保持掩码显示，请从首次渲染起设置 `visibilityToggle=False`。在保留挂载的输入框中，用户已显示密码后再关闭显隐按钮，已显示的密码仍然可见。
+
 文本输入可这样声明：
 
 ```python
@@ -75,13 +90,13 @@ RenderNode(
 
 `ui.press_enter` Handler 收到 `{value}`，取按下 Enter 时的当前编辑值，允许空字符串。
 它与 change 独立绑定，可以只声明 Enter；组合输入期间用于确认候选词的 Enter 不触发提交。
-页内插件和 AgentServer 插件可为只读的 Input 和 TextArea 绑定 `ui.press_enter`，按回车时读取当前值。
+页内插件和 AgentServer 插件可为只读的 Input、Input.Password 和 TextArea 绑定 `ui.press_enter`，按回车时读取当前值。
 未绑定、禁用或断连时不发送。每次有效回调独立发送，不等待上一次回执。
 
 需要响应输入框点击时可绑定 `"ui.click": {"id": "city.inspect"}`，Handler 收到当前编辑值 `{value}`。
 只读输入仍允许点击；禁用或断连时不发送，未绑定 click 时只保留输入框的默认点击行为。
 
-页内插件和 AgentServer 插件可以为 Input 和 TextArea 设置 `maxLength`。如果把上限改为 500，已有的 600 字仍会完整显示。
+页内插件和 AgentServer 插件可以为 Input、Input.Password 和 TextArea 设置 `maxLength`。如果把上限改为 500，已有的 600 字仍会完整显示。
 用户可以逐步删减，插件会收到每次修改后的全文。插件决定保存时是否检查长度。协议的文本字节数限制仍然生效。
 
 下面用 `TextArea` 编辑多行描述，行数和长度上限由插件指定。
@@ -120,7 +135,7 @@ RenderNode(
 页内插件再次收到 `ui.ready` 时也应使用当前值。省略 `checked` 时由 AntD 在本次挂载期间管理勾选。
 可用 `disabled=True` 禁用。无需接收变化时省略整个 `events` 字段。
 
-页内插件和 AgentServer 插件共用 [Box 样式白名单](../../resources/extensions_v2/webui/components/box.json)。
+页内插件和 AgentServer 插件都可以通过 `Box.style` 设置布局。AgentServer 只接受 [Box 样式白名单](../../resources/extensions_v2/webui/components/box.json)内的字段。
 下面的列表占满可用宽度，最大宽度为 640 像素。内容高度超过 180 像素时可纵向滚动。把需要始终可见的操作按钮放在该 Box 外。
 
 ```json
@@ -199,7 +214,7 @@ Handler 从 data 读取布尔值 checked。checked 优先于 defaultChecked；�
 开关也可独立绑定 `"ui.click": {"id": "enabled.inspect"}`，接收切换后的 `{checked}`。
 同时绑定 change 和 click 时，一次点击依次发送 change、click；只需处理开关状态变化时绑定 change 即可。
 
-选择框可以同时绑定选择、搜索和清空动作：
+选择框可以同时绑定选择、搜索和清空动作。长选项需要更宽的下拉列表时，可设置 `popupMatchSelectWidth` 为像素数值，或用 `False` 让列表按内容展开并关闭虚拟滚动。
 
 ```python
 RenderNode(
@@ -221,7 +236,7 @@ value 优先于 defaultValue；合法 replace 重新初始化选择。禁用或�
 组件 size 统一推荐 small/medium/large，兼容 sm/md/lg；Switch/Card 只有 small/medium，
 Avatar 使用 `src` 指定图片地址，额外兼容 default 和像素数值；Icon 同样使用 small/medium/large。
 Text 样式对齐 Ant Design `Typography.Text`（`type`、`strong`、`italic`、`underline`、`delete`、`code`、`mark`、`keyboard`、`disabled`、`ellipsis`）；Button 样式对齐 Ant Design `Button`（`type`、`color`、`variant`、`shape`、`size`、`danger`、`ghost`、`disabled`、`block`、`loading`、`href`、`target`、`icon`、`iconPlacement`、`aria-label`）：`color` 含 13 个预设色，`loading` 支持布尔或 `{delay}`，`href` 走 HTTP(S)/相对地址校验，`target` 需与 `href` 同时声明。纯图标按钮要求非空 `aria-label`。
-Avatar 可通过 props.children 声明文本，通过 style.backgroundColor/color/fontSize 声明原生样式；颜色接受 3/4/6/8 位十六进制形式，fontSize 为 1–4096 数值像素，gap 为 0–4096。图像优先与图像失败后的文本显示由 AntD 处理；允许空头像，不接受 name，宿主不生成首字母或配色。
+Avatar 可通过 props.children 声明文本，通过 style.backgroundColor/color/fontSize 声明原生样式。AgentServer 的颜色接受 3/4/6/8 位十六进制形式，fontSize 为 1–4096 数值像素，gap 为 0–4096。图像优先与图像失败后的文本显示由 AntD 处理；允许空头像，不接受 name，宿主不生成首字母或配色。
 Dropdown 必须选择 icon 或非空 children 作为触发区，不能同时提供；图标入口仍要求非空 ariaLabel。
 application.menu.main 接受普通 Box/Card 组件树，页面无需 Iframe；Panel/Iframe 的专用根限制保持原样。
 
@@ -552,6 +567,59 @@ zip -r ../webui-quickstart-1.0.0.zip manifest.json assets
 如果包已安装但控件未出现，先检查当前槽位是否已挂载。浏览器控制台里的 `Invalid WebUI ready registration` 表示 `viewId` 与清单中的视图或设置项 ID 对不上。
 
 仅声明外观的插件使用槽位目录中的 `application.appearance`。本例聚焦页面交互，其他已交付接口可在[页内宿主类型](../../channels/web/frontend/src/features/webuiExtensionsV2/extensionSdkTypes.ts)中查询。
+
+### 订阅当前会话的 WebSocket 事件
+
+在上例的 `register` 中加入以下代码。清单中的 `conversation` 是会话视图。保留它的 `ui.ready` 注册。如果要等消息到达后再显示内容，可将该回调改为空函数。成功初始化后即可接收事件，清屏和替换画面都会保留订阅。
+
+```js
+registrar.registerWsEventHandler(
+  'chat.usage_summary',
+  async (frame, ops) => {
+    const total = frame.payload.usage?.total_tokens;
+    if (!Number.isSafeInteger(total) || total < 0) return;
+    await ops.ui.render({
+      root: {
+        component: 'Text',
+        props: { value: { zh: `本轮用量：${total} token`, en: `This turn used ${total} tokens` } },
+      },
+    });
+  },
+  { viewId: 'conversation' },
+);
+```
+
+同一视图对同一名称只能登记一次。宿主按完整名称精确匹配，拼写错误不会触发回调。只传 `viewId`，会话由实际挂载决定。回调收到 Web Client 解析的只读事件帧，字段以实际帧为准。示例由插件判断是否包含本轮用量。
+
+同一视图在一个会话中挂载多次时，每个订阅已生效的实例都会收到匹配的事件。例如，`message.assistant.meta` 在两条回复下各挂载一个实例，即使事件只涉及第二条回复，两个实例的回调也都会执行。宿主按会话和事件名分发，具体更新哪条回复由插件决定。
+
+如果事件的 `payload.request_id` 表示对应回复的请求 ID，可在回调开头筛选，只更新匹配的实例。字段缺失时也跳过本次更新。
+
+```js
+if (frame.payload.request_id !== ops.page.instanceKey) return;
+```
+
+每帧按 Web Client 分发顺序独立调用，后一次调用无需等待前一次完成。异步结果可能乱序返回，显示策略由插件决定。`ops` 沿用同一视图的权限。请在回调中等待写入完成，用 `ops.page.signal` 取消异步工作。回调结束、切换会话、断线、卸载或替换插件都会撤销旧调用的写权限。
+
+Web Client 统一管理登录身份。切换账号触发重连时，旧连接上尚未投递的事件和正在执行的回调随断线失效。仍挂载的视图会继续接收新连接上属于当前会话的事件。
+
+### 为页内视图设置样式
+
+在上例的 `register` 中注册侧栏视图，保留原有的 `ui.ready` 处理器。`styleSheet` 接收 CSS 文本。使用构建工具时也可以把 CSS 文件作为文本导入。
+
+```js
+registrar.view('sidebar', {
+  styleSheet: `
+    .density { border-radius: 12px; }
+    .density:hover:not(:disabled) { opacity: 0.85; }
+    .density-label { font-weight: 500; }
+  `,
+});
+```
+
+在侧栏按钮的 props 中加入 `className: 'density'` 和 `classNames: { content: 'density-label' }`。内联样式使用 `style` 和 `styles`。各组件可用的区域见 [S_17 第 2.1.1 节](../docs/specs/S_17_webui-component-props.md#211-组件样式与页内视图样式表)。从旧版迁移时，将节点的 `part` 改为对应的类名并同步更新选择器。
+
+样式表作用于目标视图及其弹层，按视图共享，最后一个实例释放时移除。相对地址如 `url(assets/banner.png)` 从包根目录解析，文件必须随包发布。沿用宿主字体，不声明 `fonts`、`@font-face` 或 `@import`。请自行控制定位和层级，避免遮挡其他界面。
 
 ### 用 ops.ui.render 增删实例
 

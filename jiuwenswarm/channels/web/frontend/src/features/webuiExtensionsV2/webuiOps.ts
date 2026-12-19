@@ -189,7 +189,8 @@ export class WebUIOpsFactory {
   private create(
     owner: ExtensionActivation | null, invocation: Invocation, path: ReadonlySet<number>, task: EventTaskOps,
   ): WebUIOps {
-    const signal = owner ? combineSignals(owner.signal, invocation.signal) : invocation.signal;
+    const parent = owner ? combineSignals(owner.signal, invocation.signal) : invocation.signal;
+    const signal = task.signal ? combineSignals(parent, task.signal) : parent;
     const perform = <T>(method: (() => T) | undefined): T => {
       signal.throwIfAborted();
       if (!method) throw new Error('WebUI operation is unavailable in the current context');

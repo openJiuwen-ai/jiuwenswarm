@@ -1285,6 +1285,18 @@ const selectTree = (props = {}, bindings = selectEvents) => ({
   component: 'Select', props: { options: selectOptions, showSearch: true, allowClear: true, ...props }, events: bindings,
 });
 
+test('Select passes a numeric popup width to the dropdown without resizing the control', async () => {
+  const app = await setup(selectTree({ popupMatchSelectWidth: 320 }));
+  try {
+    const control = app.container.querySelector('[data-testid="webui-select"]');
+    await changeInput(control.querySelector('input'), 'Shanghai');
+    assert.equal(document.querySelector('.ant-select-dropdown').style.width, '320px');
+    assert.equal(control.style.width, '180px');
+  } finally {
+    await app.close();
+  }
+});
+
 test('Select handles search, selection and clearing through the existing event bindings', async () => {
   const app = await setup(selectTree({ defaultValue: 'a', ariaLabel: 'City' }));
   try {
@@ -2158,6 +2170,82 @@ test('Switch change respects replacement, unbound edits, disabled, loading and d
   } finally { await app.close(); }
 });
 
+test('Title uses native heading levels and localizes its value', async () => {
+  const value = { zh: '账号', en: 'Account' };
+  const app = await setup({ component: 'Title', props: { value } });
+  const language = i18n.language;
+  try {
+    await act(async () => i18n.changeLanguage('zh'));
+    assert.equal(app.container.querySelector('h1').textContent, value.zh);
+    await act(async () => i18n.changeLanguage('en'));
+    assert.equal(app.container.querySelector('h1').textContent, value.en);
+    await app.replace({ component: 'Title', props: { value, level: 5 } });
+    assert.equal(app.container.querySelector('h5').textContent, value.en);
+  } finally {
+    await app.close();
+    await i18n.changeLanguage(language);
+  }
+});
+
+test('Input autoFocus only requests focus on mount and keeps the plain password input', async () => {
+  const tree = (autoFocus) => rightPanelTree({ component: 'Input', props: { autoFocus, type: 'password' } });
+  const app = await setup(tree(true), rightPanelTarget);
+  try {
+    const field = app.container.querySelector('input');
+    assert.equal(document.activeElement, field);
+    assert.equal(field.type, 'password');
+    assert.equal(app.container.querySelector('.ant-input-password-icon'), null);
+    await act(async () => field.blur());
+    await app.replace(tree(false));
+    await app.replace(tree(true), 3);
+    assert.equal(app.container.querySelector('input'), field);
+    assert.notEqual(document.activeElement, field);
+  } finally {
+    await app.close();
+  }
+});
+
+test('Input.Password toggles locally and submits only the bound value through Form', async () => {
+  const app = await setup({
+    component: 'Form',
+    children: [
+      {
+        component: 'Form.Item',
+        props: { name: 'secret', initialValue: 'initial' },
+        children: [{ component: 'Input.Password', props: { autoFocus: true, autoComplete: 'current-password' } }],
+      },
+      { component: 'Button', props: { htmlType: 'submit', value: 'Submit' }, events },
+      { component: 'Button', props: { htmlType: 'reset', value: 'Reset' } },
+    ],
+  });
+  const field = () => app.container.querySelector('input');
+  const toggle = () => app.container.querySelector('.ant-input-password-icon');
+  try {
+    assert.equal(document.activeElement, field());
+    assert.equal(field().type, 'password');
+    assert.equal(field().autocomplete, 'current-password');
+    assert.equal(field().value, 'initial');
+    await changeInput(field(), 'draft');
+    await click(toggle());
+    assert.equal(field().type, 'text');
+    assert.equal(field().value, 'draft');
+    assert.deepEqual(app.business(), []);
+    await click(app.container.querySelector('button[type="submit"]'));
+    assert.deepEqual(
+      app.business().map(({ payload }) => payload.data),
+      [{ secret: 'draft' }],
+    );
+    await click(app.container.querySelector('button[type="reset"]'));
+    assert.equal(field().value, 'initial');
+    assert.equal(field().type, 'password');
+    await app.replace({ component: 'Input.Password', props: { visibilityToggle: false } });
+    assert.equal(toggle(), null);
+    assert.equal(field().type, 'password');
+  } finally {
+    await app.close();
+  }
+});
+
 const inputTree = (props = {}, bindings = inputEvents) => ({ component: 'Input', props, events: bindings });
 const inputClickEvents = { 'ui.click': { id: 'inspect', args: { field: 'city' } } };
 
@@ -2348,6 +2436,7 @@ test('Input ignores Enter during composition and keyCode 229, then submits after
 
 for (const [component, selector, value] of [
   ['Input', 'input', 'Read only'],
+  ['Input.Password', 'input', 'Read only'],
   ['TextArea', 'textarea', 'one\ntwo'],
 ]) {
   test(`${component} preserves existing text when the plugin lowers maxLength`, async () => {
@@ -2666,6 +2755,100 @@ test('Box retains native layout and host override priority on both scroll axes',
   }
 });
 
+test('native inline and semantic styles reach their DOM regions on controls and a portal', async () => {
+  const app = await setup({
+    component: 'Box',
+    props: { className: 'panel' },
+    children: [
+      {
+        component: 'Button',
+        props: {
+          value: 'Run',
+          className: 'action',
+          classNames: { content: 'action-label' },
+          styles: { content: { fontSize: 17 } },
+          style: { width: 140 },
+        },
+      },
+      { component: 'Text', props: { value: 'Label', styles: { root: { fontSize: 24 } } } },
+      {
+        component: 'Slider',
+        props: { orientation: 'vertical', classNames: { root: 'height-control' }, styles: { root: { minHeight: 273 } } },
+      },
+      { component: 'Select', props: { options: [], styles: { root: { width: 240 } } } },
+      {
+        component: 'Input.Password',
+        props: { classNames: { input: 'password-input' }, styles: { input: { fontSize: 16 } } },
+      },
+      {
+        component: 'Modal',
+        props: {
+          open: true,
+          classNames: { body: 'dialog-body' },
+          styles: { body: { padding: 22 } },
+        },
+        children: [{ component: 'Text', props: { value: 'Dialog' } }],
+      },
+    ],
+  });
+  try {
+    const button = app.container.querySelector('.panel button.action');
+    assert.equal(button.style.width, '140px');
+    assert.equal(button.querySelector('.action-label').style.fontSize, '17px');
+    assert.equal(app.container.querySelector('[data-testid="webui-text"]').style.fontSize, '24px');
+    assert.equal(app.container.querySelector('.height-control').style.minHeight, '273px');
+    assert.equal(app.container.querySelector('[data-testid="webui-select"]').style.width, '240px');
+    assert.equal(app.container.querySelector('input.password-input').style.fontSize, '16px');
+    assert.equal(document.querySelector('.dialog-body').style.padding, '22px');
+  } finally {
+    await app.close();
+  }
+});
+
+test('Select keeps host overrides, plugin classes and the view scope on its popup', async () => {
+  const result = createProtocolPipeline(componentCatalog).processRenderFrame(
+    frame(
+      selectTree({
+        className: 'city',
+        classNames: { root: 'city-control', popup: { root: 'city-options', listItem: 'city-option' } },
+        style: { width: 260 },
+        styles: { root: { width: 240 }, popup: { root: { padding: 12 } } },
+      }),
+    ),
+  );
+  assert.equal(result.ok, true);
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () =>
+      root.render(
+        createElement(WebUISchemaRenderer, {
+          tree: result.value.tree,
+          registry: componentRendererRegistry,
+          renderGeneration: 1,
+          context: {
+            instanceKey: 'test',
+            connected: true,
+            styleScope: 'webui-view-scope-test webui-view-scope-boundary',
+            styles: { Select: { className: 'host-select', style: { width: 280 } } },
+          },
+        }),
+      ),
+    );
+    const control = container.querySelector('.host-select.city.city-control');
+    assert.equal(control.style.width, '280px');
+    await changeInput(control.querySelector('input'), 'Shanghai');
+    const popup = document.querySelector('.city-options.webui-view-scope-test.webui-view-scope-boundary');
+    assert.equal(popup.style.padding, '12px');
+    assert.ok(popup.querySelector('.city-option'));
+    assert.equal(container.contains(popup), false);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 test('host appearance supplies native layout, selection, icons and accessible icon-only buttons', async () => {
   const result = createProtocolPipeline(componentCatalog).processRenderFrame(frame({
     component: 'Box', children: [{ component: 'Button', props: { value: 'Open' }, events }],
@@ -2753,7 +2936,7 @@ test('Text respects theme sizes, semantic types and host style precedence', asyn
   try {
     await act(async () => root.render(createElement(componentRendererRegistry.get('Text'), {
       node: { props: { value: 'Status', type: 'danger', size: 'lg', strong: true, code: true, ellipsis: true } },
-      appearance: { className: 'host-text', style: { fontSize: 21, fontWeight: 500, fontFamily: 'serif', overflow: 'visible' } },
+      hostStyle: { className: 'host-text', style: { fontSize: 21, fontWeight: 500, fontFamily: 'serif', overflow: 'visible' } },
     })));
     const text = container.querySelector('[data-testid="webui-text"]');
     assert.equal(text.textContent, 'Status');

@@ -436,7 +436,7 @@ export function register(registrar) {
 
 let serial = 0;
 /** Publish test packages whose browser modules are sources; the registry imports them as a page would. */
-async function loadPage(t, packages, { refused = false } = {}) {
+async function loadPage(t, packages, { refused = false, registry = new WebUIRegistry() } = {}) {
   const release = '/webui/releases/' + (serial++).toString(16).padStart(64, '0') + '/';
   const publication = { schemaVersion: 1, indexUrl: release + 'index.json' };
   const entries = new Map(packages.map((pkg) => [release + 'packages/' + pkg.id + '/' + pkg.version + '/' + pkg.entry,
@@ -451,7 +451,6 @@ async function loadPage(t, packages, { refused = false } = {}) {
     const entry = ${table}.find(([candidate]) => candidate === path);
     return entry ? { url: entry[1], shortCircuit: true } : next(path, context);
   }`), import.meta.url);
-  const registry = new WebUIRegistry();
   t.after(() => registry.dispose());
   await registry.loadInstalled(publication);
   const errors = registry.getSnapshot().errors;
@@ -494,7 +493,7 @@ function mountView(runtime, registry, registered, sessionId = '', selection = {}
   };
 }
 
-test('every declared view answers a ready notification, and a view declaration takes no options', async (t) => {
+test('every declared view answers a ready notification, and view declarations accept only CSS text', async (t) => {
   // The registry reports each refused registration; the assertions below name the reason.
   t.mock.method(console, 'error', () => undefined);
   const page = await loadPage(t, [{ ...descriptor('pkg.lab', LAB_VIEWS), source: LAB_SOURCE }]);
@@ -504,7 +503,15 @@ test('every declared view answers a ready notification, and a view declaration t
     export function register(registrar) { registrar.view('probe', {}); }` }], { refused: true });
   assert.equal(silent.registry.getSnapshot().errors.get('pkg.silent'), 'REGISTRATION_FAILED');
   // The earlier mount option made a view that waits for a targeted render instead of a ready notification.
-  for (const [id, declaration] of [['pkg.demand', "{ mount: 'onDemand' }"], ['pkg.lazy', "{ mount: 'lazy' }"]]) {
+  for (const [id, declaration] of [
+    ['pkg.demand', "{ mount: 'onDemand' }"],
+    ['pkg.lazy', "{ mount: 'lazy' }"],
+    ['pkg.fonts', '{ fonts: [] }'],
+    ['pkg.object', '{ styleSheet: {} }'],
+    ['pkg.import', `{ styleSheet: '@import "other.css";' }`],
+    ['pkg.font', `{ styleSheet: '@font-face { font-family: custom; }' }`],
+    ['pkg.asset', `{ styleSheet: '.x { background: url(assets/missing.png); }' }`],
+  ]) {
     const refused = await loadPage(t, [{ ...descriptor(id, [view('probe', BELOW, 'session')]), source: `
       export function register(registrar) {
         registrar.view('probe', ${declaration});
@@ -914,6 +921,145 @@ function installDom(t) {
   });
   return { window: dom.window, defer: (cleanup) => cleanups.push(cleanup) };
 }
+
+test('scoped animations distinguish shorthand keywords from names when variables defer CSS parsing', async (t) => {
+  installDom(t);
+  const runtime = createWebUIRuntime({ catalog: componentCatalog });
+  runtime.start();
+  t.after(() => runtime.dispose());
+  const page = await loadPage(t, [
+    {
+      ...descriptor('pkg.motion', [view('motion', BELOW, 'session')]),
+      source: `
+        export function register(registrar) {
+          registrar.view('motion', {styleSheet: \`
+            @keyframes linear { from { opacity: 0; } }
+            @keyframes infinite { from { opacity: 0; } }
+            @keyframes fade { from { opacity: 0; } }
+            .idle { animation: var(--duration) linear 1s; }
+            .loop { animation: fade var(--duration, 1s) linear infinite; }
+            .pair { animation: var(--duration) linear linear, fade 2s linear; }
+            .timing { animation: fade 1s var(--timing, linear); }
+            .steps { animation: steps(3) var(--duration) linear; }
+            .count { animation: 2 var(--duration) infinite; }
+            .named { animation-name: var(--name, linear), infinite; }
+          \`});
+          registrar.registerEventHandler('ui.ready', () => {}, {viewId:'motion'});
+        }`,
+    },
+  ]);
+  const mount = mountView(runtime, page.registry, page.view('motion'), 's1');
+  t.after(() => mount.unmount());
+  renderPage({ root: text('Motion') }, mount.caller);
+  const scope = runtime.getInstance(webUIInstanceKey(mount.target)).styleScope.split(' ')[0];
+  const css = document.head.querySelector('style').textContent;
+  const linear = scope + '-animation-0';
+  const infinite = scope + '-animation-1';
+  const fade = scope + '-animation-2';
+  assert.ok(css.includes('animation: var(--duration) linear 1s;'));
+  assert.ok(css.includes(`animation: ${fade} var(--duration, 1s) linear infinite;`));
+  assert.ok(css.includes(`animation: var(--duration) linear ${linear}, ${fade} 2s linear;`));
+  assert.ok(css.includes(`animation: ${fade} 1s var(--timing, linear);`));
+  assert.ok(css.includes(`animation: steps(3) var(--duration) ${linear};`));
+  assert.ok(css.includes(`animation: 2 var(--duration) ${infinite};`));
+  assert.ok(css.includes(`animation-name: var(--name, ${linear}), ${infinite};`));
+});
+
+test('styles belong to the target activation and view until its last instance leaves', async (t) => {
+  installDom(t);
+  const runtime = createWebUIRuntime({ catalog: componentCatalog });
+  runtime.start();
+  t.after(() => runtime.dispose());
+  const source = `
+    export function register(registrar) {
+      registrar.view('source', {styleSheet: '.source { padding: 12px; }'});
+      registrar.view('target', {styleSheet: \`
+        @keyframes appear { from { opacity: 0; } to { opacity: 1; } }
+        @media (min-width: 1px) {
+          .box { & .item, &:hover::after { animation: appear 1s; background: url(./assets/icon.png); } }
+        }
+        .first , .last { padding: 1px; }
+        .set { background-image: image-set("assets/low.png" 1x, url("assets/icon.png") type("image/png") 2x); }
+        .fallback { animation: var(--animation-name, appear) 1s; }
+        :scope + button { position: fixed !important; }
+      \`});
+      for(const viewId of ['source','target']) registrar.registerEventHandler('ui.ready', () => {}, {viewId});
+    }`;
+  const page = await loadPage(
+    t,
+    ['pkg.one', 'pkg.two'].map((id) => ({
+      ...descriptor(id, [
+        view('source', BELOW, 'session'),
+        view('target', 'conversation.input.above', 'session'),
+      ]),
+      resources: ['assets/index.js', 'assets/icon.png', 'assets/low.png'],
+      source,
+    })),
+  );
+  const mount = (pkg, id) => mountView(runtime, page.registry, page.view(id, pkg), 's1');
+  const owner = mount('pkg.one', 'source');
+  const a = mount('pkg.one', 'target');
+  const b = mount('pkg.two', 'target');
+  const root = {
+    component: 'Button',
+    props: { className: 'item', style: { position: 'fixed' }, styles: { icon: { zIndex: 2 } } },
+  };
+  const styles = () => [...document.head.querySelectorAll('style')].map((s) => s.textContent);
+  const scope = (instance) => runtime.getInstance(webUIInstanceKey(instance.target)).styleScope.split(' ')[0];
+  assert.equal(styles().length, 0);
+  renderPage({ root }, a.caller);
+  renderPage({ root }, b.caller);
+  const other = { viewId: 'target', instanceKey: 'another' };
+  renderPage({ root, target: other }, owner.caller);
+  assert.equal(styles().length, 2);
+  assert.notEqual(scope(a), scope(b));
+  for (const instance of [a, b]) {
+    const css = styles().find((text) => text.includes(scope(instance) + '-animation-0'));
+    assert.ok(css.includes('animation: ' + scope(instance) + '-animation-0'));
+    assert.ok(css.includes('/packages/' + instance.target.packageId + '/1.0.0/assets/icon.png'));
+    assert.ok(css.includes('.box .item:where('));
+    assert.ok(css.includes('::after'));
+    assert.ok(css.includes('button:where('));
+    assert.ok(css.includes('.first:where('));
+    assert.ok(css.includes('/packages/' + instance.target.packageId + '/1.0.0/assets/low.png'));
+    assert.ok(css.includes('type("image/png")'));
+    assert.ok(css.includes('var(--animation-name, ' + scope(instance) + '-animation-0)'));
+  }
+  assert.throws(() =>
+    renderPage({ root: { component: 'Button', props: { styles: { body: { color: 'red' } } } } }, a.caller),
+  );
+  assert.throws(() => renderPage({ root: { component: 'Button', part: 'item' } }, a.caller));
+  for (const props of [{ className: 'item ' + scope(b) }, { classNames: { content: scope(b) } }]) {
+    assert.throws(() => renderPage({ root: { component: 'Button', props } }, a.caller));
+  }
+  renderPage({ mode: 'clear' }, a.caller);
+  assert.equal(styles().length, 2);
+  renderPage({ mode: 'clear', target: other }, owner.caller);
+  assert.equal(styles().length, 1);
+  const previous = scope(b);
+  await loadPage(
+    t,
+    [
+      {
+        ...descriptor('pkg.two', [view('target', 'conversation.input.above', 'session')]),
+        version: '1.0.1',
+        source: `export function register(registrar) {
+          registrar.view('target', { styleSheet: '.next { display: block; }' });
+          registrar.registerEventHandler('ui.ready', () => {}, { viewId: 'target' });
+        }`,
+      },
+    ],
+    { registry: page.registry },
+  );
+  assert.equal(styles().length, 0);
+  const replacement = mount('pkg.two', 'target');
+  renderPage({ root }, replacement.caller);
+  assert.notEqual(scope(replacement), previous);
+  assert.equal(styles().length, 1);
+  assert.ok(styles()[0].includes('.next'));
+  page.registry.dispose();
+  assert.equal(styles().length, 0);
+});
 
 async function until(predicate, message) {
   for (let round = 0; round < 400 && !predicate(); round++) {

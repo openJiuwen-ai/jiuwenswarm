@@ -1,3 +1,4 @@
+import { clsx } from 'clsx';
 import { useEffect, useState } from 'react';
 import { Popover, type PopoverProps } from 'antd';
 import type { LocalizedText } from '../../../catalog/components/localizedText.ts';
@@ -7,13 +8,23 @@ import { useLocalizedText } from '../../useLocalizedText.ts';
 
 type WebUIPopoverProps = Pick<
   PopoverProps,
-  'open' | 'defaultOpen' | 'trigger' | 'placement' | 'arrow' | 'autoAdjustOverflow' | 'destroyOnHidden'
+  | 'open'
+  | 'defaultOpen'
+  | 'trigger'
+  | 'placement'
+  | 'arrow'
+  | 'autoAdjustOverflow'
+  | 'destroyOnHidden'
+  | 'className'
+  | 'style'
+  | 'classNames'
+  | 'styles'
 > & {
   title?: LocalizedText;
   content?: LocalizedText;
 };
 
-export function WebUIPopover({ node, context, children, contentGroups, emit, appearance }: WebUIAdapterProps) {
+export function WebUIPopover({ node, context, children, contentGroups, emit, hostStyle }: WebUIAdapterProps) {
   const props = node.props as WebUIPopoverProps;
   const title = useLocalizedText(props.title);
   const content = useLocalizedText(props.content);
@@ -27,6 +38,9 @@ export function WebUIPopover({ node, context, children, contentGroups, emit, app
   const contentActive = active && (props.open ?? uncontrolledActive);
   return (
     <Popover
+      rootClassName={context.styleScope}
+      classNames={props.classNames}
+      styles={props.styles}
       title={title}
       content={
         contentGroups.content === undefined ? (
@@ -52,8 +66,8 @@ export function WebUIPopover({ node, context, children, contentGroups, emit, app
     >
       <span
         data-testid="webui-popover-trigger"
-        className={appearance?.className}
-        style={{ display: 'inline-flex', ...appearance?.style }}
+        className={clsx(props.className, hostStyle?.className)}
+        style={{ display: 'inline-flex', ...props.style, ...hostStyle?.style }}
       >
         {children}
       </span>

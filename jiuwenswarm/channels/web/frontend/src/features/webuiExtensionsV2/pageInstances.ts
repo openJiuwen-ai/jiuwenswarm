@@ -10,7 +10,7 @@
  * instances it adds itself, and submits them again when their view is notified that its slot is ready.
  */
 
-import { componentCatalog } from '../webui/catalog/componentCatalog';
+import { pageComponentCatalog } from '../webui/catalog/componentCatalog';
 import type { WebUISlotScope } from '../webui/catalog/types';
 import {
   webUIInstanceKey,
@@ -135,7 +135,7 @@ export function retainViewAddress(registry: WebUIRegistry, target: WebUINormaliz
 export function pageSource(context: PageContext, declared: boolean): WebUIPageSource {
   return {
     declared,
-    catalog: componentCatalog,
+    catalog: pageComponentCatalog,
     attach: (signal, target) => pageBinding(context, signal, target),
     checkFrame: (tree) => checkLocalTree(tree, context.registry, context.view),
   };
@@ -268,6 +268,7 @@ export function pageBinding(
   const lifetime = combineSignals(signal, view.activation.signal);
   return {
     signal: lifetime,
+    styleScope: view.acquireStyles?.(lifetime),
     deliver: (action, frame, isBindingCurrent) => deliverComponent(context, lifetime, action, frame, isBindingCurrent),
     // The host closed this instance of the view, so the package hears of it under its own address.
     closed: (reason, revision, presentationId) => {

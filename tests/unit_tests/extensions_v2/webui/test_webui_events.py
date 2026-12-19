@@ -281,7 +281,7 @@ def test_box_accepts_shared_layout_without_expanding_defaults_on_the_wire():
     props = {
         "direction": "column", "gap": 0, "align": "center", "justify": "between", "wrap": False, "flex": 0,
         "width": "100%", "height": "auto", "minHeight": "0px", "maxWidth": 480,
-        "marginInline": "auto", "padding": "sm",
+        "marginInline": "auto", "padding": "sm", "className": "welcome",
         "style": {
             "width": 300, "maxHeight": 180, "overflowX": "hidden", "overflowY": "auto",
             "padding": 0, "gap": 8, "backgroundImage": "/other.svg", "backgroundSize": "cover",
@@ -292,6 +292,24 @@ def test_box_accepts_shared_layout_without_expanding_defaults_on_the_wire():
     node = RenderNode("Box", props)
     assert validate_root(node).ok
     assert node_to_payload(node)["props"] == props
+
+
+def test_component_styles_follow_server_bounds_including_semantic_popup_regions():
+    props = {
+        "options": [], "className": "source", "style": {"width": "100%"},
+        "styles": {"popup": {"root": {"maxHeight": 120}}},
+        "classNames": {"popup": {"listItem": "source-option"}},
+    }
+    assert validate_root(RenderNode("Select", props)).ok
+    for invalid in (
+        {"styleSheet": ".source {}"}, {"className": 1}, {"style": {"position": "fixed"}},
+        {"styles": {"popup": {"root": {"maxHeight": 4097}}}},
+        {"styles": {"popup": {"root": {"backgroundImage": "/asset"}}}},
+        {"classNames": {"popup": {"itemTitle": "tree-only"}}},
+    ):
+        assert not validate_root(RenderNode("Select", {**props, **invalid})).ok
+    assert validate_root(RenderNode("Button", {"styles": {"icon": {"marginInline": 2}}})).ok
+    assert not validate_root(RenderNode("Button", {"styles": {"body": {"width": 10}}})).ok
 
 
 def test_modal_footer_validation_and_budget():
@@ -485,9 +503,15 @@ async def test_valid_handler_can_replace_and_reply_and_old_revision_is_rejected(
     assert (await runtime.dispatch(_action(revision=2))).status == "inactive"
 
 
+def test_agent_server_accepts_auto_complete_on_password_but_not_plain_input() -> None:
+    assert validate_root(RenderNode("Input.Password", {"autoComplete": "current-password"})).ok
+    assert not validate_root(RenderNode("Input", {"autoComplete": "off"})).ok
+
+
 def test_component_event_catalog_excludes_deferred_features():
-    assert len(COMPONENT_RULES) == 27
-    assert {"Avatar", "FileTree", "FilePreview", "Dropdown", "Popover", "TextArea"} <= COMPONENT_RULES.keys()
+    assert len(COMPONENT_RULES) == 29
+    assert {"Avatar", "FileTree", "FilePreview", "Dropdown", "Popover", "TextArea",
+            "Title", "Input.Password"} <= COMPONENT_RULES.keys()
     assert {"Form", "Form.Item"} <= COMPONENT_RULES.keys()
     assert {name for rule in COMPONENT_RULES.values() for name in rule.get("events", {})} <= UPSTREAM_EVENTS
 

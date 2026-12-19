@@ -105,7 +105,12 @@ function RuntimeWebUIAppRoot({ children, client }: WebUIAppRootProps & {
   if (startedApp !== app) return null;
 
   return (
-    <WebUIProvider runtime={app.runtime} registry={app.registry} presentationCommands={app.presentationCommands}>
+    <WebUIProvider
+      runtime={app.runtime}
+      registry={app.registry}
+      presentationCommands={app.presentationCommands}
+      events={client}
+    >
       <WebUIUploadContext.Provider value={uploads}>
       <WebUISplashGate launch={launch} hint={fetchStartupHint} requestProviders={requestProviders}
         workMode={workMode} subscribePreview={subscribePreview}>
