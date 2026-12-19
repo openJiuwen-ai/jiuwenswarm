@@ -637,7 +637,7 @@ def test_repository_editable_metadata_uses_actual_configuration(tmp_path):
     assert direct[0].url == f"git+{source['git']}@{source['rev']}"
     optional = [item for item in sdk_requirements if item.marker is not None]
     assert optional and all(item.url is None for item in optional)
-    assert any(item.name == "agent-gateway" and item.url for item in requirements)
+    assert any(item.name == "openjiuwen-agent-gateway" and item.url for item in requirements)
 
 
 @pytest.mark.parametrize("hook", ["build_wheel", "build_sdist", "build_editable"])
@@ -674,11 +674,11 @@ def test_official_sdk_pin_preserves_opt_in_extras():
     config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
     sdk = next(package for package in lock["package"] if package["name"] == "openjiuwen")
-    gateway = next(package for package in lock["package"] if package["name"] == "agent-gateway")
+    gateway = next(package for package in lock["package"] if package["name"] == "openjiuwen-agent-gateway")
     swarm = next(package for package in lock["package"] if package["name"] == "workswarm")
     overrides = [Requirement(raw) for raw in config["tool"]["uv"]["override-dependencies"]]
     requirements = [Requirement(raw) for raw in config["project"]["dependencies"]]
-    for name, package in (("openjiuwen", sdk), ("agent-gateway", gateway)):
+    for name, package in (("openjiuwen", sdk), ("openjiuwen-agent-gateway", gateway)):
         source = config["tool"]["uv"]["sources"][name]
         expected_url = f"git+{source['git']}@{source['rev']}"
         assert next(item.url for item in requirements if item.name == name) == expected_url
@@ -709,7 +709,7 @@ def test_installed_gateway_does_not_require_a_conflicting_sdk_revision():
     config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     source = config["tool"]["uv"]["sources"]["openjiuwen"]
     expected_url = f"git+{source['git']}@{source['rev']}"
-    requirements = [Requirement(raw) for raw in distribution("agent-gateway").requires or []]
+    requirements = [Requirement(raw) for raw in distribution("openjiuwen-agent-gateway").requires or []]
     sdk_requirements = [item for item in requirements if item.name == "openjiuwen"]
     assert sdk_requirements
     for requirement in sdk_requirements:

@@ -96,50 +96,6 @@ wheels = [
 ]
 
 [[package]]
-name = "agent-gateway"
-version = "0.0.1"
-source = { git = "https://gitcode.com/openJiuwen/agent-gateway.git?rev=4c7c1856ef065ab8dfe164b4d01c77158047dcf5#4c7c1856ef065ab8dfe164b4d01c77158047dcf5" }
-dependencies = [
-    { name = "ag-ui-protocol" },
-    { name = "aiohttp" },
-    { name = "aiosqlite" },
-    { name = "charset-normalizer" },
-    { name = "croniter" },
-    { name = "cryptography" },
-    { name = "dingtalk-stream" },
-    { name = "discord-py" },
-    { name = "fastapi" },
-    { name = "filelock" },
-    { name = "httpx", extra = ["http2", "socks"] },
-    { name = "imageio-ffmpeg" },
-    { name = "json-repair" },
-    { name = "lark-oapi" },
-    { name = "loguru" },
-    { name = "minio" },
-    { name = "openai" },
-    { name = "openjiuwen" },
-    { name = "openjiuwen-e2a" },
-    { name = "opentelemetry-api" },
-    { name = "opentelemetry-exporter-otlp-proto-grpc" },
-    { name = "opentelemetry-exporter-otlp-proto-http" },
-    { name = "opentelemetry-sdk" },
-    { name = "portalocker" },
-    { name = "psutil" },
-    { name = "pydantic" },
-    { name = "python-dotenv" },
-    { name = "python-telegram-bot" },
-    { name = "pyyaml" },
-    { name = "requests" },
-    { name = "ruamel-yaml" },
-    { name = "slack-bolt" },
-    { name = "starlette" },
-    { name = "uvicorn", extra = ["standard"] },
-    { name = "websocket-client" },
-    { name = "websockets" },
-    { name = "wecom-aibot-sdk" },
-]
-
-[[package]]
 name = "agentdescent"
 version = "0.4.6"
 source = { registry = "https://pypi.org/simple" }
@@ -4225,6 +4181,50 @@ zmq = [
 ]
 
 [[package]]
+name = "openjiuwen-agent-gateway"
+version = "0.1.2"
+source = { git = "https://gitcode.com/openJiuwen/agent-gateway.git?rev=6fe2da3698c08dc5301d15bdf2a1b6e98fd754a0#6fe2da3698c08dc5301d15bdf2a1b6e98fd754a0" }
+dependencies = [
+    { name = "ag-ui-protocol" },
+    { name = "aiohttp" },
+    { name = "aiosqlite" },
+    { name = "charset-normalizer" },
+    { name = "croniter" },
+    { name = "cryptography" },
+    { name = "dingtalk-stream" },
+    { name = "discord-py" },
+    { name = "fastapi" },
+    { name = "filelock" },
+    { name = "httpx", extra = ["http2", "socks"] },
+    { name = "imageio-ffmpeg" },
+    { name = "json-repair" },
+    { name = "lark-oapi" },
+    { name = "loguru" },
+    { name = "minio" },
+    { name = "openai" },
+    { name = "openjiuwen" },
+    { name = "openjiuwen-e2a" },
+    { name = "opentelemetry-api" },
+    { name = "opentelemetry-exporter-otlp-proto-grpc" },
+    { name = "opentelemetry-exporter-otlp-proto-http" },
+    { name = "opentelemetry-sdk" },
+    { name = "portalocker" },
+    { name = "psutil" },
+    { name = "pydantic" },
+    { name = "python-dotenv" },
+    { name = "python-telegram-bot" },
+    { name = "pyyaml" },
+    { name = "requests" },
+    { name = "ruamel-yaml" },
+    { name = "slack-bolt" },
+    { name = "starlette" },
+    { name = "uvicorn", extra = ["standard"] },
+    { name = "websocket-client" },
+    { name = "websockets" },
+    { name = "wecom-aibot-sdk" },
+]
+
+[[package]]
 name = "openjiuwen-computeruse"
 version = "0.0.1"
 source = { git = "https://gitcode.com/openJiuwen/computer-use.git?rev=c0e29a0fa0e1026934589b68564ac67c38a4c4e3#c0e29a0fa0e1026934589b68564ac67c38a4c4e3" }
@@ -7486,7 +7486,6 @@ source = { editable = "." }
 dependencies = [
     { name = "a2ui-agent-sdk" },
     { name = "a4p" },
-    { name = "agent-gateway" },
     { name = "aiosqlite" },
     { name = "anthropic" },
     { name = "asyncpg" },
@@ -7519,6 +7518,7 @@ dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "openjiuwen" },
+    { name = "openjiuwen-agent-gateway" },
     { name = "openjiuwen-computeruse" },
     { name = "openjiuwen-e2a" },
     { name = "openjiuwen-runtime-foundation" },
@@ -7580,7 +7580,6 @@ distribute = [
 harmony = [
     { name = "a2ui-agent-sdk" },
     { name = "a4p" },
-    { name = "agent-gateway" },
     { name = "aiosqlite" },
     { name = "croniter" },
     { name = "dingtalk-stream" },
@@ -7599,6 +7598,7 @@ harmony = [
     { name = "lxml" },
     { name = "mutagen" },
     { name = "openjiuwen" },
+    { name = "openjiuwen-agent-gateway" },
     { name = "openjiuwen-e2a" },
     { name = "opentelemetry-api" },
     { name = "opentelemetry-exporter-otlp-proto-grpc" },
@@ -7701,8 +7701,6 @@ requires-dist = [
     { name = "a2ui-agent-sdk", marker = "extra == 'harmony'", specifier = "==0.2.1" },
     { name = "a4p", specifier = "==0.1.0" },
     { name = "a4p", marker = "extra == 'harmony'", specifier = "==0.1.0" },
-    { name = "agent-gateway", git = "https://gitcode.com/openJiuwen/agent-gateway.git?rev=4c7c1856ef065ab8dfe164b4d01c77158047dcf5" },
-    { name = "agent-gateway", marker = "extra == 'harmony'", git = "https://gitcode.com/openJiuwen/agent-gateway.git?rev=4c7c1856ef065ab8dfe164b4d01c77158047dcf5" },
     { name = "aiosqlite", specifier = ">=0.22.1,<0.23" },
     { name = "aiosqlite", marker = "extra == 'harmony'", specifier = ">=0.22.1" },
     { name = "anthropic", specifier = ">=0.40.0,<1.0.0" },
@@ -7761,6 +7759,8 @@ requires-dist = [
     { name = "openjiuwen", extras = ["codex"], marker = "extra == 'codex'", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=871fd15a95c45fd2ddfd42f82f87f60cda52f22d" },
     { name = "openjiuwen", extras = ["cua"], marker = "extra == 'cua'", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=871fd15a95c45fd2ddfd42f82f87f60cda52f22d" },
     { name = "openjiuwen", extras = ["postgres", "zmq"], marker = "extra == 'distribute'", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=871fd15a95c45fd2ddfd42f82f87f60cda52f22d" },
+    { name = "openjiuwen-agent-gateway", git = "https://gitcode.com/openJiuwen/agent-gateway.git?rev=6fe2da3698c08dc5301d15bdf2a1b6e98fd754a0" },
+    { name = "openjiuwen-agent-gateway", marker = "extra == 'harmony'", git = "https://gitcode.com/openJiuwen/agent-gateway.git?rev=6fe2da3698c08dc5301d15bdf2a1b6e98fd754a0" },
     { name = "openjiuwen-computeruse", git = "https://gitcode.com/openJiuwen/computer-use.git?rev=c0e29a0fa0e1026934589b68564ac67c38a4c4e3" },
     { name = "openjiuwen-e2a", git = "https://gitcode.com/openJiuwen/agent-protocol.git?subdirectory=openjiuwen-e2a&rev=15146004031aa4b8328b944491d6c3b8473bcfea" },
     { name = "openjiuwen-e2a", marker = "extra == 'harmony'", git = "https://gitcode.com/openJiuwen/agent-protocol.git?subdirectory=openjiuwen-e2a&rev=15146004031aa4b8328b944491d6c3b8473bcfea" },

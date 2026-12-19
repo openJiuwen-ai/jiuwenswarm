@@ -43,7 +43,7 @@ def test_desktop_builds_run_the_frozen_gateway_extensions_check(builder):
 
 
 def test_plugin_only_modules_belong_to_the_installed_external_gateway():
-    package_root = Path(distribution("agent-gateway").locate_file("agent_gateway")).resolve()
+    package_root = Path(distribution("openjiuwen-agent-gateway").locate_file("agent_gateway")).resolve()
     for name in verifier.PLUGIN_ONLY_MODULES:
         assert name.startswith("agent_gateway.")
         module = import_module(name)
