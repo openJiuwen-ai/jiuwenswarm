@@ -11,6 +11,7 @@ Rules (ledger-driven, reversible):
   keys are cleared (copy verified first — never destroy without backup).
 * ``finished`` priors are allowed (stable cron sids legitimately reuse
   context across runs).
+* Quarantine copies expire after ``checkpoint.quarantine_retention_days``.
 * Guard-internal failures are fail-open (allow + warn).  Quarantine failures
   (backup write failed) never clear the original keys.
 
@@ -22,10 +23,12 @@ directly (prefix copy + delete), which is storage-format agnostic.
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import time
 from pathlib import Path
 
+from jiuwenswarm.common.edition import is_enterprise
 from jiuwenswarm.common.utils import logger
 
 from .ledger import (
@@ -47,6 +50,14 @@ def _like_escape(value: str) -> str:
 
 _LIKE_ESC = " ESCAPE '\\'"
 
+_QUARANTINE_NS = "quarantine"
+# Reconciliation marker kept out of the returned prefix: operators pass the
+# prefix straight to ``restore_quarantined``, and the quarantined rows never
+# carry this suffix (review SF-12160-R1-001).
+PARTIAL_MARKER = ":quarantine_partial"
+_ON_TRIP_MODES = frozenset({"warn", "quarantine_and_fail", "quarantine_and_fresh"})
+_DEFAULT_RETENTION_DAYS = 30
+
 
 class CronCheckpointQuarantined(Exception):
     """Raised when a scheduled run is refused because its checkpoint was quarantined."""
@@ -61,6 +72,52 @@ def _connect(path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(str(path), timeout=2.0)
     conn.execute("PRAGMA journal_mode=WAL")
     return conn
+
+
+def _retention_days(value: int | None) -> int:
+    if value is not None:
+        return int(value)
+    try:
+        from .config import get_cron_guard_config
+
+        cp_cfg = get_cron_guard_config().get("checkpoint") or {}
+        return int(cp_cfg.get("quarantine_retention_days", _DEFAULT_RETENTION_DAYS))
+    except Exception:  # noqa: BLE001
+        return _DEFAULT_RETENTION_DAYS
+
+
+def _purge_expired_quarantine(conn: sqlite3.Connection, days: int) -> int:
+    """Drop quarantine copies older than ``days`` (review SF-12160-R1-003).
+
+    Quarantine keys embed the epoch second they were taken:
+    ``quarantine:{ts}:{sid}:{original}``.  Keys whose timestamp falls outside
+    the window are deleted; a key whose second segment is not an integer is
+    not ours and is left alone.  Best effort: a purge failure must never fail
+    the quarantine itself, so callers wrap this and only log.
+    """
+    if days <= 0:
+        return 0
+    cutoff = int(time.time()) - int(days) * 86400
+    rows = conn.execute(
+        "SELECT key FROM kv_store WHERE key LIKE ?" + _LIKE_ESC,
+        (_like_escape(_QUARANTINE_NS) + ":%",),
+    ).fetchall()
+    expired = []
+    for (key,) in rows:
+        parts = key.split(":", 2)
+        if len(parts) < 3 or parts[0] != _QUARANTINE_NS:
+            continue
+        try:
+            taken_at = int(parts[1])
+        except ValueError:
+            continue
+        if taken_at < cutoff:
+            expired.append((key,))
+    if not expired:
+        return 0
+    conn.executemany("DELETE FROM kv_store WHERE key = ?", expired)
+    conn.commit()
+    return len(expired)
 
 
 def has_checkpoint_blob(sid: str, db_path: Path | None = None) -> bool:
@@ -82,21 +139,28 @@ def has_checkpoint_blob(sid: str, db_path: Path | None = None) -> bool:
         return False
 
 
-def quarantine_checkpoint(sid: str, db_path: Path | None = None) -> tuple[bool, str | None]:
+def quarantine_checkpoint(
+    sid: str, db_path: Path | None = None, retention_days: int | None = None
+) -> tuple[bool, str | None]:
     """Copy ``{sid}:agent:*`` keys into ``quarantine:{ts}:{sid}:*`` then clear.
 
     Returns ``(success, quarantine_prefix)`` with three distinct outcomes
     (review root 200900674 — the failure classes were previously conflated):
 
-    * ``(True, prefix)`` — quarantine completed.  A ``quarantine_partial``
-      suffix means the copy succeeded but the delete only partially cleared,
-      for operator reconciliation.
+    * ``(True, prefix)`` — quarantine completed.  The prefix is always usable
+      by :func:`restore_quarantined`; a delete that only partly cleared the
+      original keys is reported through the log instead of being appended to
+      the prefix (review SF-12160-R1-001).
     * ``(True, None)`` — benign no-op: the checkpoint DB is missing or holds
       no keys for this sid (e.g. another process already cleaned them, or a
       TOCTOU gap behind ``has_checkpoint_blob``).  Fail-open: there is
       nothing to quarantine, the caller allows the run.
     * ``(False, None)`` — a real backup failure (copy/verify/clear failed);
       the original keys are left untouched and the caller refuses the run.
+
+    ``retention_days`` bounds how long quarantine copies live: copies older
+    than the window are dropped in the same connection (review
+    SF-12160-R1-003).  ``None`` reads ``DEFAULTS.checkpoint``.
     """
     path = db_path or checkpoint_db_path()
     if not path.exists():
@@ -153,7 +217,21 @@ def quarantine_checkpoint(sid: str, db_path: Path | None = None) -> tuple[bool, 
                 (f"{_like_escape(sid)}:agent:%",),
             ).fetchone()[0]
             if int(remaining) > 0:
-                return True, prefix + ":quarantine_partial"
+                # The prefix stays restorable; the incomplete clear is a
+                # reconciliation signal, not part of the credential.
+                logger.error(
+                    "[cron_guard] quarantine left %s row(s) for sid=%s under %s"
+                    " (partial clear, restore still usable)",
+                    remaining, sid, prefix,
+                )
+            try:
+                purged = _purge_expired_quarantine(conn, _retention_days(retention_days))
+                if purged:
+                    logger.info(
+                        "[cron_guard] purged %s expired quarantine copy row(s)", purged
+                    )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[cron_guard] quarantine retention purge failed: %s", exc)
             return True, prefix
         finally:
             conn.close()
@@ -170,7 +248,13 @@ def restore_quarantined(sid: str, quarantine_prefix: str, db_path: Path | None =
     """Operator-side reversible restore: copy quarantined keys back.
 
     Not called by the agent automatically (design §3.3.5).
+
+    A prefix captured before the partial marker was moved out of the return
+    value may still carry it; strip it so those credentials keep working
+    (review SF-12160-R1-001).
     """
+    if quarantine_prefix.endswith(PARTIAL_MARKER):
+        quarantine_prefix = quarantine_prefix[: -len(PARTIAL_MARKER)]
     path = db_path or checkpoint_db_path()
     try:
         conn = _connect(path)
@@ -195,6 +279,23 @@ def restore_quarantined(sid: str, quarantine_prefix: str, db_path: Path | None =
         return False
 
 
+def _remote_checkpoint_backend() -> str | None:
+    """Return the configured MySQL/PG checkpoint backend, else ``None``.
+
+    Mirrors ``runtime/checkpointer.py:_enterprise_db_client``: the edition gate
+    comes first (community builds always checkpoint into local SQLite, even
+    when a stray MySQL/PG db type lingers in the environment), then the
+    backend type is ``CHECKPOINT_DB_TYPE`` with ``GATEWAY_DB_TYPE`` as
+    fallback.
+    """
+    if not is_enterprise():
+        return None
+    db_type = (os.getenv("CHECKPOINT_DB_TYPE") or os.getenv("GATEWAY_DB_TYPE") or "").strip().lower()
+    if not db_type or db_type in {"sqlite", "sqlite3"}:
+        return None
+    return db_type
+
+
 def govern_restore_at_entry(ctx) -> None:
     """L2 decision at scheduled-run entry (design §3.3.3/§3.3.4).
 
@@ -209,6 +310,16 @@ def govern_restore_at_entry(ctx) -> None:
     cfg = get_cron_guard_config()
     cp_cfg = cfg.get("checkpoint") or {}
     if not cfg.get("enabled") or not cp_cfg.get("enabled"):
+        return
+    if _remote_checkpoint_backend():
+        # L2 reads the local SQLite kv_store only: with a MySQL/PG checkpoint
+        # backend the probe below would always miss and L2 would silently stop
+        # working (review SF-12160-R1-004).  Say so once per entry.
+        logger.warning(
+            "[cron_guard] checkpoint backend is %s (remote) — L2 quarantine is"
+            " not enforced for sid=%s, run allowed",
+            _remote_checkpoint_backend(), ctx.sid,
+        )
         return
     if not ctx.trusted:
         # Untrusted identity: state-changing actions disabled (log only).
@@ -231,6 +342,15 @@ def govern_restore_at_entry(ctx) -> None:
         on_trip = "quarantine_and_fail"
     elif on_trip == "reset_and_fresh":
         on_trip = "quarantine_and_fresh"
+    if on_trip not in _ON_TRIP_MODES:
+        # A typo used to fall through into the fresh path, which is the
+        # opposite of the documented default (review SF-12160-R1-002).
+        logger.warning(
+            "[cron_guard] unknown checkpoint.on_trip=%r for sid=%s — falling back"
+            " to quarantine_and_fail",
+            on_trip, ctx.sid,
+        )
+        on_trip = "quarantine_and_fail"
 
     if not has_checkpoint_blob(ctx.sid):
         logger.debug("[cron_guard] no checkpoint blob for sid=%s, allow", ctx.sid)
@@ -243,6 +363,8 @@ def govern_restore_at_entry(ctx) -> None:
         )
         return
 
+    # Retention comes from ``checkpoint.quarantine_retention_days`` inside
+    # the quarantine itself, so callers (and their fakes) keep the old shape.
     ok, prefix = quarantine_checkpoint(ctx.sid)
     if ok and prefix is None:
         # review root 200900674: benign no-op (db missing / rows already
