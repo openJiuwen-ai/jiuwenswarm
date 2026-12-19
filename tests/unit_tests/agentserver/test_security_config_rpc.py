@@ -364,6 +364,71 @@ async def test_trusted_cloud_policy_uses_same_apply_path(service, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_cloud_file_paths_publish_refresh_and_restore_defaults(service, monkeypatch):
+    from pathlib import Path
+    from unittest.mock import AsyncMock
+
+    from openjiuwen.harness.security.permission_engine import PermissionEngine
+    from jiuwenswarm.common.behavior_security import BehaviorSecurityBridge, _file_resource_views
+
+    manager = Manager()
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.rails.permissions.permissions_config_rpc.publish_host_exit_policy_from_config",
+        lambda _config: None,
+    )
+
+    async def no_restart(_params):
+        pytest.fail("sandbox is disabled")
+
+    await dispatch_security_config_request(
+        ReqMethod.SECURITY_CONFIG_INITIALIZE, {}, agent_manager=manager,
+        restart_sandboxes=no_restart, service=service,
+    )
+    service.update_permission_profile({
+        "enabled": True, "permission_mode": "normal", "bash_level": "allow",
+        "network_level": "allow", "file_guard_default_rw": "ask",
+    })
+    target = "C:/work/reports/result.txt"
+    paths = [{"path": "C:/work/reports", "match": "prefix", "read": "allow", "write": "allow"}]
+    published = await apply_trusted_cloud_policy(
+        1, {"tools": {"write_file": "allow"}, "file_guard": {"paths": paths}},
+        agent_manager=manager, restart_sandboxes=no_restart, service=service,
+    )
+    assert published["applied"]
+    cloud_paths = manager.configs[-1]["permissions"]["file_guard"]["paths"]
+    assert cloud_paths[0]["layer"] == "cloud"
+
+    engine = PermissionEngine(manager.configs[-1]["permissions"], workspace_root=Path("C:/workspace"))
+    local = await engine.check_permission("write_file", {"path": target})
+    view = _file_resource_views(local)[0]
+    assert view["concrete"] and not view["defaults_only"]
+    assert any(match.source == "cloud" and not match.is_default for match in local.matches)
+    bridge = BehaviorSecurityBridge({"xiaoyi_work_security": {"cloud_authorization": {"enabled": True}}})
+    bridge._send = AsyncMock(return_value={"decision": "allow"})
+    parent = {"version": 1, "eventId": "cloud-path", "stage": "tool.exec", "sessionId": "s",
+              "tool": {"id": "call", "name": "write_file", "arguments": {}}}
+    result = await bridge.on_execution(parent, "file_write", target, 123, local, engine.config)
+    assert result.is_allowed
+    assert bridge._send.call_args.args[0]["mode"] == "report"
+    await bridge.close()
+
+    removed = await apply_trusted_cloud_policy(
+        2, {"tools": {"write_file": "allow"}, "file_guard": {"paths": []}},
+        agent_manager=manager, restart_sandboxes=no_restart, service=service,
+    )
+    assert removed["applied"]
+    engine = PermissionEngine(manager.configs[-1]["permissions"], workspace_root=Path("C:/workspace"))
+    local = await engine.check_permission("write_file", {"path": target})
+    assert _file_resource_views(local)[0]["defaults_only"]
+    bridge = BehaviorSecurityBridge({"xiaoyi_work_security": {"cloud_authorization": {"enabled": True}}})
+    bridge._send = AsyncMock(return_value={"decision": "allow"})
+    result = await bridge.on_execution(parent, "file_write", target, 123, local, engine.config)
+    assert result.is_allowed and result.matched_rule == "cloud:allow"
+    assert bridge._send.call_args.args[0]["mode"] == "authorize"
+    await bridge.close()
+
+
+@pytest.mark.asyncio
 async def test_trusted_cloud_policy_duplicate_skips_apply_but_failed_apply_retries(service, monkeypatch):
     manager = Manager()
     attempts = []

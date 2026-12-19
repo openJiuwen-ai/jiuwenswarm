@@ -233,7 +233,7 @@ class _PipeRequest(asyncio.Protocol):
                     event_arguments = paths[0] if action == 16 else paths[1]
                     allowed = await self.owner.check_file_batch(
                         self.pid, [(paths[0], 8 if action == 16 else 2), (paths[1], 2)],
-                        event_name=event_name, event_arguments=event_arguments,
+                        event_name=event_name, event_arguments=event_arguments, compound_operation=True,
                     )
             elif action == 32:
                 allowed = await self.owner.check_resource(self.pid, {"kind": "url", "url": resource})
@@ -283,6 +283,25 @@ class _PipeRequest(asyncio.Protocol):
             self.deadline.cancel()
         if self.task is not None and not self.task.done():
             self.task.cancel()
+
+
+def _approval_subject(subject, result, compound_operation):
+    """Keep long-lived approval grants to resources that still require confirmation."""
+    accesses = subject.get("accesses", [])
+    if (compound_operation or subject.get("kind") != "file" or len(accesses) <= 1
+            or subject.get(LINKED_FILE_IDENTITIES) or not result.targets):
+        return subject
+    pending = {
+        (os.path.normcase(target.target), target.operation)
+        for target in result.targets if target.permission == PermissionLevel.ASK
+    }
+    selected = [
+        (path, action) for path, action in accesses
+        if (os.path.normcase(path), action) in pending
+    ]
+    if not selected or len(selected) == len(accesses):
+        return subject
+    return {**subject, "accesses": selected}
 
 
 class WindowsGuardExecution:
@@ -897,7 +916,7 @@ class WindowsGuardExecution:
         return accesses, identities
 
     async def check_file_batch(self, pid: int, resources, *, event_name=None, event_arguments=None,
-                               probe_metadata=None) -> bool:
+                               probe_metadata=None, compound_operation=False) -> bool:
         if not self.context.active or not self.job.contains(pid):
             return False
         resources = tuple(resources)
@@ -929,6 +948,8 @@ class WindowsGuardExecution:
                 event["read_snapshot"] = read_snapshot
             if probe_metadata is not None:
                 event["probe_metadata"] = probe_metadata
+            if compound_operation:
+                event["compound_operation"] = True
             probe_key = (pid, self._canonical_image_path(subject["accesses"][0][0]), event_name)
             if not await self.check_resource(pid, subject, **event):
                 self._policy_probe_decisions.pop(probe_key, None)
@@ -1101,7 +1122,8 @@ class WindowsGuardExecution:
         )
 
     async def check_resource(self, pid, subject, *, _transport=False, event_name=None, event_arguments=None,
-                             actor_pid=None, socket_id=None, connecting=False, read_snapshot=None, probe_metadata=None):
+                             actor_pid=None, socket_id=None, connecting=False, read_snapshot=None, probe_metadata=None,
+                             compound_operation=False):
         if not self.context.active or not self.job.contains(pid):
             logging.getLogger(__name__).warning(
                 "CP5 program startup resource check failed before evaluation session=%s execution=%s active=%s contains=%s",
@@ -1317,10 +1339,15 @@ class WindowsGuardExecution:
                 if not self.context.active or self._policy()[1] != version:
                     return False
             return self._resource_decision(pid, subject, version, result, True, via)
+        approval_subject = _approval_subject(subject, result, compound_operation)
+        approval_outside_delete = outside_workspace_delete and any(
+            action == "delete" for _path, action in approval_subject.get("accesses", [])
+        )
         key = json.dumps([version, subject], sort_keys=True)
         if key not in self.pending:
             self.pending[key] = asyncio.create_task(self._approve(
-                subject, version, force_once, result, git_key, outside_workspace_delete=outside_workspace_delete,
+                approval_subject, version, force_once, result, git_key,
+                outside_workspace_delete=approval_outside_delete,
             ))
         task = self.pending[key]
         try:

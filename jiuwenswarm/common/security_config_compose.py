@@ -5,6 +5,7 @@ understand ``permissions.composition``.
 """
 
 from copy import deepcopy
+from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any
 
 from openjiuwen.harness.security.permission_engine.policy_sources import (
@@ -22,6 +23,23 @@ _LEVELS = frozenset({"allow", "ask", "deny"})
 _RULE_FIELDS = frozenset({
     "id", "tools", "pattern", "severity", "action", "description", "match_type", "profile_actions",
 })
+_MAX_CLOUD_PATH_RULES = 512
+_MAX_CLOUD_PATH_LENGTH = 32767
+
+
+def validate_cloud_paths(paths: list[dict[str, Any]]) -> None:
+    """Bound cloud rule size and require actionable, absolute prefix targets."""
+    if len(paths) > _MAX_CLOUD_PATH_RULES:
+        raise ValueError("cloud file_guard supports at most 512 path rules")
+    for rule in paths:
+        path = rule["path"]
+        if len(path) > _MAX_CLOUD_PATH_LENGTH:
+            raise ValueError("cloud file_guard path is too long")
+        if not any(axis in rule for axis in ("read", "write", "exec")):
+            raise ValueError("cloud file_guard path requires at least one permission axis")
+        if (rule.get("match", "prefix") == "prefix"
+                and not (PureWindowsPath(path).is_absolute() or PurePosixPath(path).is_absolute())):
+            raise ValueError("cloud file_guard prefix path must be absolute")
 
 
 def validate_settings(settings: Any) -> dict[str, Any]:
@@ -92,6 +110,8 @@ def validate_source(source: Any, *, cloud: bool = False) -> dict[str, Any]:
         if not isinstance(guard, dict) or set(guard) != {"paths"}:
             raise ValueError("source file_guard accepts paths only")
         guard["paths"] = validate_paths(guard["paths"])
+        if cloud:
+            validate_cloud_paths(guard["paths"])
     if "net_guard" in perms:
         guard = perms["net_guard"]
         if not isinstance(guard, dict) or set(guard) != {"urls"} or not isinstance(guard["urls"], dict):

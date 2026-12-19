@@ -88,5 +88,5 @@ async def test_rename_and_link_keep_distinct_source_actions(action, source_mask)
     await protocol._respond(7, action, b"C:/source.txt\0C:/target.txt")
     owner.check_file_batch.assert_awaited_once_with(123, [("C:/source.txt", source_mask), ("C:/target.txt", 2)],
         event_name="file_delete" if action == 16 else "file_write",
-        event_arguments="C:/source.txt" if action == 16 else "C:/target.txt")
+        event_arguments="C:/source.txt" if action == 16 else "C:/target.txt", compound_operation=True)
     assert _REPLY.unpack(protocol.transport.write.call_args.args[0]) == (0x44475031, 7, 1)

@@ -194,8 +194,13 @@ async def test_powershell_policy_probe_does_not_exempt_regular_file_writes_or_de
     requests, cards = [], []
 
     async def desktop(request):
-        requests.append(json.loads(request.content))
-        return httpx.Response(200, json={"decision": "allow"})
+        event = json.loads(request.content)
+        requests.append(event)
+        item = event["body"]["events"][0]
+        decision = "clarify" if item["arguments"] == str(target) and item["name"] in {
+            "file_write", "file_delete",
+        } else "allow"
+        return httpx.Response(200, json={"decision": decision})
 
     bridge = BehaviorSecurityBridge({"xiaoyi_work_security": {"cloud_authorization": {
         "enabled": True}}}, transport=httpx.MockTransport(desktop))
@@ -244,6 +249,7 @@ async def test_powershell_policy_probe_does_not_exempt_regular_file_writes_or_de
     ("deny", None, 7, True),
     ("clarify", True, 0, False),
     ("clarify", False, 7, True),
+    ("unavailable", None, 0, False),
 ])
 async def test_file_delete_cloud_decision_controls_native_side_effect(tmp_path, reply, approved, returncode, target_exists):
     source, target = tmp_path / "source.txt", tmp_path / "target.txt"
@@ -300,7 +306,12 @@ async def test_file_delete_cloud_decision_controls_native_side_effect(tmp_path, 
         assert len(deletes) == 1 and deletes[0]["mode"] == "authorize"
         assert deletes[0]["body"]["events"][0]["localResult"] == "clarify"
         assert target.exists() is target_exists
-        assert len(cards) == int(reply == "clarify")
+        # This case owns the target deletion decision. Other system DLL prompts
+        # are independent policy scenarios and must not obscure its outcome.
+        target_cards = [card for card in cards if any(
+            path == str(target) for path, _action in card.get("resource", {}).get("accesses", [])
+        )]
+        assert len(target_cards) == int(reply == "clarify")
         if returncode == 7:
             assert received == []
     finally:
@@ -342,7 +353,10 @@ async def test_full_access_delete_requires_cloud_allow_even_with_permanent_grant
         return await bridge.on_execution(parent, name, arguments, pid, local, permissions)
 
     async def emit(card):
-        raise AssertionError(f"Full-access delete must not use a remembered grant instead of cloud authorization: {card}")
+        accesses = card.get("resource", {}).get("accesses", [])
+        if any(path == str(target) for path, _action in accesses):
+            raise AssertionError(f"Full-access delete must not use a remembered grant instead of cloud authorization: {card}")
+        execution.approvals.resolve("s", card["request_id"], PermissionConfirmResponse(approved=True))
 
     try:
         async with WindowsGuardExecution(session_id="s", tool_call_id="call-delete-permanent", dll=DLL,

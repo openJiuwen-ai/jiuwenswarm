@@ -1,6 +1,6 @@
 # CP4 / CP5 九问侧实现与 Mock 联调说明
 
-依据 2026-11-19 的《CP4_CP5工具行为上报与授权需求及分工》和《Desktop_CP4_CP5对接改动说明及管道样例》实现。当前迁移以 toc-stable 为底座，CP4/CP5/CP6 的同步失败统一为 unavailable 并封闭执行，不能转成用户确认后放行。
+依据 2026-11-19 的《CP4_CP5工具行为上报与授权需求及分工》和《Desktop_CP4_CP5对接改动说明及管道样例》实现。当前迁移以 toc-stable 为底座；除 file-guard defaults 按本文规定回退外，CP4/CP5/CP6 的同步失败统一为 unavailable 并封闭执行，不能转成用户确认后放行。
 
 ## 1. 配套源码
 
@@ -20,9 +20,9 @@
 - **CP5**：`stage: tool.exec`；每次实际操作单独 eventId；`body.autonomyLevel: "3"`；events 数组固定一条、一个目标。调用身份来自宿主上下文，原生事件 PID 使用管道认证的进程 PID。
 - **本地结论**：ALLOW → accept/2，ASK → clarify/1，DENY → reject/1，UNDETERMINED → unknown/1。body 保留云端和本次确认之前的本地结果；已经保存、且此次命中的本地授权会参与判断。
 - **默认允许**：网络默认 allow 可以产生 accept/2；没有用户规则命中时不生成 user_allow 标签。
-- **等待**：七类 CP5 事件均为内置行为，不读取云端授权与 CP5 等待两个旧开关。本地 DENY 立即拒绝且仅 report；本地 ALLOW/ASK/UNDETERMINED 均同步请求云端 authorize。
+- **等待**：七类 CP5 事件均为内置行为，不读取云端授权与 CP5 等待两个旧开关。本地 DENY 立即拒绝且仅 report；file-guard 具体规则（含 workspace）命中后采用本地 ALLOW/ASK/DENY 且仅 report；defaults 及其他非文件操作的 ALLOW/ASK/UNDETERMINED 同步请求云端 authorize。
 - **目录外删除**：仅对显式 `file_delete` 事件追加工作区边界。默认、自动批准和完全访问权限下，工作区外、工作区根目录本身或无法证明位于区内的删除均为本地 ASK；普通写入、编辑、截断和无显式删除事件的复合操作不追加该规则。历史永久/会话授权不能跳过，本地确认仅保留当前执行内的精确路径一次性回执。
-- **返回**：本地与云端按 DENY > ASK > ALLOW 保守合并。任意一侧 DENY 最终 DENY；无 DENY 时任一侧 ASK/CLARIFY 最终 ASK；仅本地 ALLOW 且云端 ACCEPT 才直接 ALLOW。云端 ACCEPT 不再覆盖本地 ASK；UNDETERMINED 按 ASK。CP4/CP5 authorize 的超时、断网、非法响应、材料不完整、载荷超限和队列满均为 unavailable，直接阻断且不生成 ASK 确认卡。七类 CP5 authorize 的云端预算固定 10 秒，运行时只增加少量管道调度余量；其他事件沿用 `timeout_ms`。
+- **返回**：file-guard defaults 直接采用云端 ACCEPT/CLARIFY/REJECT；云端超时、断网、非法响应、材料不完整、载荷超限和队列满回退该资源的 defaults，defaults 为 ASK 时才生成本地确认卡。具体规则的 ASK/DENY 不被云端覆盖，多资源仍按各资源最终结果做 DENY > ASK > ALLOW 合并。完全访问模式下，永久授权删除仍须经云端裁决，但异常同样回退真正的 file-guard defaults，而不是永久授权或目录外删除保护生成的临时 ASK。非文件操作继续按 DENY > ASK > ALLOW 保守合并，authorize unavailable 直接阻断。七类 CP5 authorize 的云端预算固定 10 秒，运行时只增加少量管道调度余量；其他事件沿用 `timeout_ms`。
 
 - **运行中配置变化**：沿用 CP4 的配置刷新和策略版本复核；不单独实现“重启才生效”。
 - **取消与拒绝**：拒绝当前操作；取消任务清理等待、管道与受管进程，不重跑脚本。不增加事后结果或确认后的第二次事件。
@@ -40,7 +40,7 @@ xiaoyi_work_security:
     timeout_ms: 4000                  # 其他行为事件预算；七类 CP5 authorize 固定云端 10 秒
 ```
 
-七类 CP5 的同步等待与保守合并不新增配置键，不做存量配置迁移，也不提供用户关闭入口。Desktop 接受 `tool.exec` 后必须保留实际操作 body，并将来源标为 `toolExec`；authorize 只承认明确的 ACCEPT/CLARIFY/REJECT，未知结果、超时和传输错误返回 unavailable，由运行时封闭执行且不生成 ASK，不能归一为 allow。网络发送正文可按现有上限压缩；若压缩后仍超过云端 8192 字符限制，不截断实际目标、调用身份或本地结果，Desktop 返回 `payload_too_large`。同步裁决通知绑定接收事件时的对话轮次，迟到结果不得写入后续任务。
+七类 CP5 的同步等待不新增配置键，不做存量配置迁移，也不提供用户关闭入口。Desktop 接受 `tool.exec` 后必须保留实际操作 body，并将来源标为 `toolExec`；authorize 只承认明确的 ACCEPT/CLARIFY/REJECT。file-guard defaults 遇到未知结果、超时和传输错误时恢复对应 defaults，非文件操作继续封闭执行且不生成 ASK，不能归一为 allow。网络发送正文可按现有上限压缩；若压缩后仍超过云端 8192 字符限制，不截断实际目标、调用身份或本地结果，Desktop 返回 `payload_too_large`。同步裁决通知绑定接收事件时的对话轮次，迟到结果不得写入后续任务。
 
 ## 3. 七类事件与采集入口
 
@@ -63,6 +63,8 @@ Agent Core 提供工具上下文内的 I/O 观察接口；Swarm 绑定实际权�
 - SDK 文件读写、上传/下载及流式文件传输在 I/O 和文件锁之前判断。拒绝写入不会先创建目标父目录。
 - Core 的同步和异步 HTTP 出口逐次检查请求和重定向。Swarm 搜索/网页获取已有的 `asyncio.to_thread` 路径可把同步 I/O 的授权交给所属事件循环；禁止在同一个事件循环中同步等待它自己处理授权。
 - Windows DLL 捕获 NtReadFile/NtWriteFile、创建/截断、删除和重命名、进程创建/终止、WinHTTP 以及 Winsock 收发。重命名拆成单目标操作，不合并 scopeMatch。
+- file-guard 使用匹配明细中的默认标记区分 defaults 与具体规则，而不是用 scopeMatch 或本地 ALLOW 猜测。workspace 会生成非默认具体规则；云端也可通过受信策略入口整份发布带版本的 file-guard paths，发布后同样按具体规则仅 report。路径移除、版本回退或冲突按既有云策略校验处理，运行时只消费已发布快照。
+- 云端澄清或异常回退 defaults ASK 后，用户仅本次、会话和永久授权沿用现有审批链路。多资源长期授权只覆盖仍需确认的资源，云端已允许的邻居不得混入；重命名和硬链接按原子组合处理，不能拆用授权。
 - 同一工具调用内，同一进程对同一未变化文件的重复 ReadFile 复用首次允许结论，后续不再发送 authorize 或 report。
   每次读取仍重新执行本地权限判断和真实文件读取；文件写删或版本变化、进程创建时间变化、策略变化、工具调用结束都会使复用失效。
   ASK、DENY 和 cloud unavailable 不缓存，取证失败退回逐次审核。进程内 SDK 文件读取遵循同一规则。

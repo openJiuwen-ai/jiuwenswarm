@@ -605,6 +605,152 @@ async def test_mixed_permanent_and_default_file_resources_are_routed_independent
 
 
 @pytest.mark.asyncio
+async def test_multi_resource_approval_remembers_only_resources_that_still_need_confirmation(tmp_path):
+    first = tmp_path / "cloud-allowed.txt"
+    second = tmp_path / "needs-confirmation.txt"
+    engine = PermissionEngine({
+        "enabled": True, "package_builtin_rules": False,
+        "file_guard": {"enabled": True, "defaults": {"read": "allow", "write": "ask", "exec": "allow"}},
+    }, workspace_root=tmp_path / "workspace")
+    registry = RuntimeApprovalRequests()
+    cards = []
+
+    async def emit(card):
+        cards.append(card)
+        registry.resolve("s", card["request_id"], PermissionConfirmResponse(
+            approved=True, auto_confirm=True, persist_allow=True, authorization_scope="exact",
+        ))
+
+    persist = Mock(return_value=True)
+    execution = WindowsGuardExecution(
+        session_id="s", tool_call_id="call", dll=tmp_path / "guard.dll", directory=tmp_path,
+        engine=lambda: engine, emit=emit, approvals=registry, persist=persist,
+        session_grants=SessionResourceGrants(),
+    )
+    execution.job = SimpleNamespace(contains=lambda pid: pid == 123, close=lambda: None)
+    decisions = {str(first): "allow", str(second): "clarify"}
+    requests = []
+
+    async def desktop(request):
+        event = json.loads(request.content)
+        requests.append(event)
+        arguments = event["body"]["events"][0]["arguments"]
+        return httpx.Response(200, json={"decision": decisions.get(arguments, "allow")})
+
+    bridge = BehaviorSecurityBridge({"xiaoyi_work_security": {"cloud_authorization": {
+        "enabled": True}}}, transport=httpx.MockTransport(desktop))
+    parent = {"version": 1, "eventId": "parent", "stage": "tool.exec", "sessionId": "s",
+              "tool": {"id": "call", "name": "write_file", "arguments": {}}}
+
+    async def operation(name, arguments, pid, local, permissions):
+        return await bridge.on_execution(parent, name, arguments, pid, local, permissions)
+
+    execution.operation_decision = operation
+    try:
+        assert await execution.check_file_batch(
+            123, [(str(first), 2), (str(second), 2)],
+            event_name="file_write", event_arguments=str(second),
+        )
+        assert len(cards) == 1
+        assert cards[0]["resource"]["accesses"] == [(str(second), "write")]
+        persist.assert_called_once()
+        grant = persist.call_args.args[2]
+        approved = json.loads(grant["pattern"])["subject"]
+        assert approved["accesses"] == [[str(second), "write"]]
+
+        decisions[str(first)] = "deny"
+        decisions[str(second)] = "allow"
+        assert not await execution.check_file_batch(
+            123, [(str(first), 2)], event_name="file_write", event_arguments=str(first),
+        )
+        assert await execution.check_file_batch(
+            123, [(str(second), 2)], event_name="file_write", event_arguments=str(second),
+        )
+        assert len(cards) == 1
+    finally:
+        await execution.close()
+        await bridge.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("trigger", ["clarify", "unavailable"])
+@pytest.mark.parametrize("remember", ["once", "session", "permanent"])
+async def test_default_ask_dynamic_approval_lifetime(tmp_path, trigger, remember):
+    target = tmp_path / "dynamic.txt"
+    engine = PermissionEngine({
+        "enabled": True, "package_builtin_rules": False,
+        "file_guard": {"enabled": True, "defaults": {"read": "allow", "write": "ask", "exec": "allow"}},
+    }, workspace_root=tmp_path / "workspace")
+    registry = RuntimeApprovalRequests()
+    cards = []
+
+    async def emit(card):
+        cards.append(card)
+        registry.resolve("s", card["request_id"], PermissionConfirmResponse(
+            approved=True,
+            auto_confirm=remember != "once",
+            persist_allow=True if remember == "permanent" else False if remember == "session" else None,
+            authorization_scope="exact",
+        ))
+
+    def save_grant(_session_id, config, grant, *, permanent):
+        if permanent:
+            config["approval_overrides"] = [*config.get("approval_overrides", []), grant]
+        return True
+
+    persist = Mock(side_effect=save_grant)
+    grants = SessionResourceGrants()
+
+    def make_execution():
+        execution = WindowsGuardExecution(
+            session_id="s", tool_call_id="call", dll=tmp_path / "guard.dll", directory=tmp_path,
+            engine=lambda: engine, emit=emit, approvals=registry, persist=persist, session_grants=grants,
+        )
+        execution.job = SimpleNamespace(contains=lambda pid: pid == 123, close=lambda: None)
+        return execution
+
+    current = make_execution()
+
+    async def desktop(_request):
+        return httpx.Response(200, json={"decision": trigger})
+
+    bridge = BehaviorSecurityBridge({"xiaoyi_work_security": {"cloud_authorization": {
+        "enabled": True}}}, transport=httpx.MockTransport(desktop))
+
+    async def operation(name, arguments, pid, local, permissions):
+        parent = {"version": 1, "eventId": current.context.execution_id, "stage": "tool.exec", "sessionId": "s",
+                  "tool": {"id": "call", "name": "write_file", "arguments": {}}}
+        return await bridge.on_execution(parent, name, arguments, pid, local, permissions)
+
+    try:
+        current.operation_decision = operation
+        assert await current.check_file_batch(
+            123, [(str(target), 2)], event_name="file_write", event_arguments=str(target),
+        )
+        assert len(cards) == 1
+        assert await current.check_file_batch(
+            123, [(str(target), 2)], event_name="file_write", event_arguments=str(target),
+        )
+        assert len(cards) == 1
+
+        await current.close()
+        current = make_execution()
+        current.operation_decision = operation
+        assert await current.check_file_batch(
+            123, [(str(target), 2)], event_name="file_write", event_arguments=str(target),
+        )
+        assert len(cards) == (2 if remember == "once" else 1)
+        if remember == "once":
+            persist.assert_not_called()
+        else:
+            persist.assert_called_once()
+            assert persist.call_args.kwargs["permanent"] is (remember == "permanent")
+    finally:
+        await current.close()
+        await bridge.close()
+
+
+@pytest.mark.asyncio
 async def test_network_diagnostics_explain_actual_disposition_without_url_secrets(tmp_path, monkeypatch):
     from unittest.mock import Mock
     from jiuwenswarm.server.runtime import runtime_guard_bridge as bridge
@@ -765,6 +911,80 @@ async def test_repeated_file_read_reuses_allow_without_more_cloud_events(tmp_pat
         assert requests[0]["body"]["events"][0]["name"] == "file_read"
     finally:
         await execution.close()
+        await bridge.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="file read decision reuse is win32-only")
+@pytest.mark.asyncio
+async def test_cloud_concrete_reads_and_writes_eliminate_authorize_but_keep_reports(tmp_path):
+    target = tmp_path / "cloud-target.txt"
+    target.write_bytes(b"CONTENT")
+    engine = PermissionEngine({
+        "enabled": True, "package_builtin_rules": False, "defer_unmatched": True,
+        "composition": {"schema_version": 1, "revision": "cloud-1", "source_order": ["cloud"]},
+        "file_guard": {
+            "enabled": True,
+            "defaults": {"read": "ask", "write": "ask", "exec": "allow"},
+            "paths": [{"path": str(target), "read": "allow", "write": "allow", "layer": "cloud"}],
+        },
+    }, workspace_root=tmp_path / "workspace")
+    requests = []
+
+    async def desktop(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={"decision": "allow"})
+
+    bridge = BehaviorSecurityBridge({"xiaoyi_work_security": {"cloud_authorization": {
+        "enabled": True}}}, transport=httpx.MockTransport(desktop))
+
+    def make_execution():
+        execution = WindowsGuardExecution(
+            session_id="s", tool_call_id="call", dll=tmp_path / "guard.dll", directory=tmp_path,
+            engine=lambda: engine, emit=AsyncMock(), approvals=RuntimeApprovalRequests(),
+        )
+        execution.job = SimpleNamespace(
+            contains=lambda pid: pid == 123, close=lambda: None, process_start_time=lambda _pid: 100,
+        )
+        return execution
+
+    current = make_execution()
+
+    async def operation(name, arguments, pid, local, permissions):
+        parent = {"version": 1, "eventId": current.context.execution_id, "stage": "tool.exec", "sessionId": "s",
+                  "tool": {"id": "call", "name": "powershell", "arguments": {}}}
+        return await bridge.on_execution(parent, name, arguments, pid, local, permissions)
+
+    try:
+        current.operation_decision = operation
+        for _ in range(100):
+            assert await current.check_file_batch(
+                123, [(str(target), 1)], event_name="file_read", event_arguments=str(target),
+            )
+        if bridge.tasks:
+            await asyncio.gather(*list(bridge.tasks))
+        assert [request["mode"] for request in requests] == ["report"]
+
+        for _ in range(10):
+            assert await current.check_file_batch(
+                123, [(str(target), 2)], event_name="file_write", event_arguments=str(target),
+            )
+        if bridge.tasks:
+            await asyncio.gather(*list(bridge.tasks))
+        assert [request["mode"] for request in requests].count("report") == 11
+        assert not [request for request in requests if request["mode"] == "authorize"]
+
+        await current.close()
+        current = make_execution()
+        current.operation_decision = operation
+        assert await current.check_file_batch(
+            123, [(str(target), 1)], event_name="file_read", event_arguments=str(target),
+        )
+        if bridge.tasks:
+            await asyncio.gather(*list(bridge.tasks))
+        assert [request["mode"] for request in requests].count("report") == 12
+        assert not [request for request in requests if request["mode"] == "authorize"]
+    finally:
+        await current.close()
         await bridge.close()
 
 

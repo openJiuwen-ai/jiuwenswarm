@@ -64,7 +64,7 @@ async def test_concrete_file_rule_only_reports_and_does_not_wait():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cloud,expected", [
-    ("allow", PermissionLevel.ASK),
+    ("allow", PermissionLevel.ALLOW),
     ("clarify", PermissionLevel.ASK),
     ("deny", PermissionLevel.DENY),
 ])
@@ -96,7 +96,7 @@ async def test_default_write_without_match_trace_uses_cloud_result_directly(clou
 
 
 @pytest.mark.asyncio
-async def test_tool_input_default_ask_is_not_replaced_by_cloud_allow():
+async def test_tool_input_default_ask_adopts_cloud_allow():
     bridge_ = bridge("allow")
     event = raw_event(SimpleNamespace(
         session=SimpleNamespace(get_session_id=lambda: "session-1"),
@@ -107,7 +107,7 @@ async def test_tool_input_default_ask_is_not_replaced_by_cloud_allow():
     result = await bridge_.decide(event, PermissionResult(
         PermissionLevel.ASK, matched_rule="file_guard:defaults",
     ))
-    assert result.needs_approval
+    assert result.is_allowed and result.matched_rule == "cloud:allow"
     await bridge_.close()
 
 
@@ -143,6 +143,53 @@ async def test_cloud_failure_restores_the_same_default(default, expected):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cloud,expected", [
+    ("allow", PermissionLevel.ALLOW),
+    ("clarify", PermissionLevel.ASK),
+    ("deny", PermissionLevel.DENY),
+    ("unavailable", PermissionLevel.ASK),
+])
+async def test_explicit_default_without_trace_adopts_cloud_and_restores_default(cloud, expected):
+    bridge_ = bridge(cloud)
+    local = PermissionResult(PermissionLevel.ASK, matched_rule="file_guard:defaults")
+    result = await bridge_.on_execution(PARENT, "file_write", "C:/outside/a.txt", 111, local, {})
+    assert result.permission == expected
+    assert bridge_._send.call_args.args[0]["mode"] == "authorize"
+    await bridge_.close()
+
+
+@pytest.mark.asyncio
+async def test_concrete_file_rule_without_trace_only_reports():
+    bridge_ = bridge("deny")
+    local = PermissionResult(PermissionLevel.ASK, matched_rule="file_guard:prefix:C:/workspace")
+    result = await bridge_.on_execution(PARENT, "file_write", "C:/workspace/a.txt", 111, local, {})
+    assert result.needs_approval
+    assert bridge_._send.call_args.args[0]["mode"] == "report"
+    await bridge_.close()
+
+
+@pytest.mark.asyncio
+async def test_mixed_concrete_ask_and_default_cloud_allow_keeps_local_ask():
+    bridge_ = bridge("allow")
+    local = file_result(
+        ("C:/workspace/a.txt", PermissionLevel.ASK),
+        ("C:/outside/b.txt", PermissionLevel.ASK, "write", True),
+    )
+    event = raw_event(SimpleNamespace(
+        session=SimpleNamespace(get_session_id=lambda: "session-1"),
+        inputs=SimpleNamespace(tool_call=SimpleNamespace(id="call-1"),
+                               tool_name="write_file", tool_args={}),
+        extra={},
+    ), "tool.before")
+    event["body"] = input_body(event["tool"], local, {})
+    result = await bridge_.decide(event, local)
+    assert result.needs_approval
+    modes = [call.args[0]["mode"] for call in bridge_._send.call_args_list]
+    assert modes == ["report", "authorize"]
+    await bridge_.close()
+
+
+@pytest.mark.asyncio
 async def test_permanent_grant_overrides_old_cloud_reject_but_still_reports():
     bridge_ = bridge("deny")
     event = execution_event(PARENT, "file_write", "C:/outside/a.txt", 111,
@@ -168,9 +215,21 @@ async def test_full_access_delete_cannot_use_permanent_grant():
 
 
 @pytest.mark.asyncio
+async def test_full_access_delete_concrete_rule_only_reports():
+    bridge_ = bridge("deny", full_access=True)
+    local = file_result(("C:/outside/a.txt", PermissionLevel.ALLOW, "delete"))
+    result = await bridge_.on_execution(PARENT, "file_delete", "C:/outside/a.txt", 111, local, {})
+    assert result.is_allowed
+    assert bridge_._send.call_args.args[0]["mode"] == "report"
+    await bridge_.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("cloud,expected", [
     ("allow", PermissionLevel.ALLOW),
+    ("clarify", PermissionLevel.ASK),
     ("deny", PermissionLevel.DENY),
+    ("unavailable", PermissionLevel.ALLOW),
 ])
 async def test_full_access_delete_without_match_trace_still_uses_cloud(cloud, expected):
     bridge_ = bridge(cloud, full_access=True)
@@ -182,12 +241,12 @@ async def test_full_access_delete_without_match_trace_still_uses_cloud(cloud, ex
 
 
 @pytest.mark.asyncio
-async def test_full_access_delete_failure_is_fail_closed():
+async def test_full_access_delete_failure_restores_defaults():
     bridge_ = bridge("unavailable", full_access=True)
-    local = file_result(("C:/outside/a.txt", PermissionLevel.ALLOW, "delete"))
+    local = file_result(("C:/outside/a.txt", PermissionLevel.ALLOW, "delete", True))
     local.matched_rule = "permanent_grant"
     result = await bridge_.on_execution(PARENT, "file_delete", "C:/outside/a.txt", 111, local, {})
-    assert result.is_denied and result.matched_rule == "cloud:unavailable"
+    assert result.is_allowed and result.matched_rule == "file_guard:defaults"
     await bridge_.close()
 
 
@@ -206,7 +265,7 @@ async def test_mixed_resources_are_decided_independently_before_aggregation():
     ), "tool.before")
     event["body"] = input_body(event["tool"], local, {})
     result = await bridge_.decide(event, local)
-    assert result.needs_approval
+    assert result.is_allowed
     modes = [call.args[0]["mode"] for call in bridge_._send.call_args_list]
     assert modes == ["report", "authorize"]
     await bridge_.close()
@@ -291,6 +350,32 @@ async def test_real_permission_engine_concrete_allow_keeps_trace():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("level", [PermissionLevel.ALLOW, PermissionLevel.ASK, PermissionLevel.DENY])
+async def test_real_workspace_rule_is_concrete_and_only_reports(level):
+    from pathlib import Path
+    from openjiuwen.harness.security.permission_engine import PermissionEngine
+    from jiuwenswarm.common.behavior_security import _file_resource_views
+
+    engine = PermissionEngine({
+        "package_builtin_rules": False,
+        "tools": {"write_file": "allow"},
+        "file_guard": {
+            "enabled": True,
+            "defaults": {"read": "allow", "write": "ask", "exec": "allow"},
+            "workspace": {"read": "allow", "write": level.value, "exec": "allow"},
+        },
+    }, workspace_root=Path("C:/workspace"))
+    local = await engine.check_permission("write_file", {"path": "C:/workspace/a.txt"})
+    views = _file_resource_views(local)
+    assert len(views) == 1 and views[0]["concrete"] and not views[0]["defaults_only"]
+    bridge_ = bridge("allow")
+    result = await bridge_.on_execution(PARENT, "file_write", "C:/workspace/a.txt", 111, local, {})
+    assert result.permission == level
+    assert bridge_._send.call_args.args[0]["mode"] == "report"
+    await bridge_.close()
+
+
+@pytest.mark.asyncio
 async def test_real_permission_engine_defaults_are_the_only_cloud_input():
     from pathlib import Path
     from openjiuwen.harness.security.permission_engine import PermissionEngine
@@ -306,7 +391,7 @@ async def test_real_permission_engine_defaults_are_the_only_cloud_input():
     assert len(views) == 1 and views[0]["defaults_only"]
     bridge_ = bridge("allow")
     result = await bridge_.on_execution(PARENT, "file_write", "C:/outside/a.txt", 111, local, {})
-    assert result.needs_approval and result.matched_rule == "file_guard:defaults"
+    assert result.is_allowed and result.matched_rule == "cloud:allow"
     assert bridge_._send.call_args.args[0]["mode"] == "authorize"
     await bridge_.close()
 
