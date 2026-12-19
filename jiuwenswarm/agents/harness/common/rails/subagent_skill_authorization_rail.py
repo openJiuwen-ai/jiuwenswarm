@@ -6,8 +6,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from dataclasses import replace
-from typing import Any, Callable
+from typing import Any
 
 from openjiuwen.core.session.stream import OutputSchema
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
@@ -30,6 +31,7 @@ from openjiuwen.harness.security.skill_authorization.subagent_approval_registry 
     SubagentApprovalRequest,
 )
 from openjiuwen.harness.rails.skills.skill_authorization_rail import (
+    _POLICY_EVALUATION_FAILED,
     _SkillApprovalCall,
     _parse_answer_to_action,
     _resolve_session_id,
@@ -194,6 +196,7 @@ class SubagentSkillAuthorizationRail(SkillAuthorizationRail):
         approval_registry: SubagentApprovalRegistry | None = None,
         approval_timeout: float = 120.0,
         session_id: str | None = None,
+        member_overlay: bool = False,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -210,6 +213,7 @@ class SubagentSkillAuthorizationRail(SkillAuthorizationRail):
         self._approval_registry = approval_registry or get_subagent_approval_registry()
         self._approval_timeout = approval_timeout
         self._approval_session_id = (session_id or "").strip()
+        self._member_overlay = bool(member_overlay)
 
     def _resolve_scope(self, ctx: AgentCallbackContext) -> tuple[str, str] | None:
         return _resolve_subagent_scope(
@@ -222,6 +226,64 @@ class SubagentSkillAuthorizationRail(SkillAuthorizationRail):
     def _invoke_session_id(self, ctx: AgentCallbackContext) -> str | None:
         """子 Agent 委托审批统一绑定主会话 session。"""
         return self._approval_session_id or _resolve_session_id(ctx)
+
+    async def _evaluate_skill_tool_deny(self, tool_args: dict[str, Any]) -> str | None | object:
+        """Use the composed config_provider (parent + member overlay) for one-off deny/ask pre-check.
+
+        The child gate's ``config_provider`` may have been wrapped by
+        ``build_child_rails`` to include per-member tool-level overlays
+        (issue #8372).  Evaluate that composed config as a one-off before
+        falling through to the parent ``permission_key`` path, so both
+        member-level and global deny rules are enforced.
+
+        Member-level ASK is also enforced here: the subagent gate owns
+        ``skill_tool`` and ``_proceed_tool_call`` approves unconditionally, so
+        ASK would otherwise be bypassed (treated as allow).  Since the gate's
+        approval flow is tied to manifest overlay diffs (not policy ASK), ASK
+        is fail-closed here (rejected) rather than silently approved — the
+        member can use ``allow`` to permit, or ``deny`` to block.
+        """
+        try:
+            composed_cfg = self._config_provider()
+        except Exception:
+            logger.warning(
+                "[skill_authorization] subagent.skill.config_provider_read_failed",
+                exc_info=True,
+            )
+            return _POLICY_EVALUATION_FAILED
+        if isinstance(composed_cfg, dict) and composed_cfg:
+            try:
+                from agent_shield.tool_permission import (
+                    PermissionLevel as _ShieldPermissionLevel,
+                    get_permission_manager,
+                )
+
+                level, matched_rule = (
+                    await get_permission_manager().evaluate_global_policy_directly(
+                        "skill_tool",
+                        tool_args,
+                        config=composed_cfg,
+                    )
+                )
+            except Exception:
+                logger.warning(
+                    "[skill_authorization] subagent.skill.deny_precheck_failed",
+                    exc_info=True,
+                )
+                return _POLICY_EVALUATION_FAILED
+            if level == _ShieldPermissionLevel.DENY:
+                return str(matched_rule or "tiered_policy")
+            if level == _ShieldPermissionLevel.ASK and self._member_overlay:
+                # Member-level ASK: the subagent gate owns skill_tool and
+                # ``_proceed_tool_call`` approves unconditionally, and its approval
+                # flow is tied to manifest overlay diffs (not policy ASK), so a
+                # member-level ASK would be silently bypassed.  Fail-closed
+                # (reject) instead of approving.  Default-policy ASK (no member
+                # overlay) falls through to the manifest-based approval flow.
+                return str(matched_rule or "member_policy_ask")
+            # Non-DENY, or ASK without member overlay: fall through to parent
+            # permission_key / engine path.
+        return await super()._evaluate_skill_tool_deny(tool_args)
 
     # ---------- 门禁模板钩子 ----------
 
