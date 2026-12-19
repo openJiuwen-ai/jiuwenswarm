@@ -621,12 +621,15 @@ async def _dispatch(
             raise ValueError("version is only supported for bundle packages")
         record = store.get(parsed.package_id)
         if record is not None and record.domain == DOMAIN_WEBUI:
-            return await containers.apply_webui_action(
-                manager, store, parsed.package_id, "enable" if parsed.enable else "disable", "",
-            )
+            record = containers.webui_switch_target(store, parsed.package_id)
         if parsed.enable is True:
             if await manager.preflight_standalone(parsed.package_id, record):
                 return {"reports": [], "pending_conflict": True}
+        if record is not None and record.domain == DOMAIN_WEBUI:
+            return await containers.apply_webui_action(
+                manager, store, parsed.package_id, "enable" if parsed.enable else "disable",
+                record.version if parsed.enable else "",
+            )
         if record is not None and record.domain == DOMAIN_GATEWAY:
             if parsed.enable is True:
                 _ensure_gateway_host_requirement(record)
@@ -874,7 +877,12 @@ async def _install_package_containers(
         )
         if pending is not None:
             return pending
-        for item in resolved:
+        ordered = resolved
+        if len(resolved) > 1:
+            by_path = {item.source: item for item in resolved}
+            paths = await asyncio.to_thread(containers.reject_batch_cycles, install_dir, store, list(by_path))
+            ordered = [by_path[path] for path in paths]
+        for item in ordered:
             outcomes.extend(
                 await containers.install_sources(
                     manager,
@@ -891,6 +899,9 @@ async def _install_package_containers(
             _stamp_market_update_time(store, item)
             if outcomes[-1].overall_status not in {"failed", "disabled"} and item.source in reenabled:
                 reenabled.pop(item.source)
+        if ordered != resolved:
+            by_id = {outcome.container_id: outcome for outcome in outcomes}
+            outcomes = [by_id[item.package_id] for item in resolved]
     finally:
         for roots in reenabled.values():
             for root in roots:

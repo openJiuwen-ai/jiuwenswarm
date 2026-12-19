@@ -26,7 +26,9 @@ from openjiuwen.core.extension.versions import parse_version
 
 from jiuwenswarm.common import extension_config, paths
 from jiuwenswarm.common.system_plugin_recovery import index_bundle_members, index_install_records
+from jiuwenswarm.common.version import get_runtime_version
 from jiuwenswarm.extensions_v2.builtin_packages import sync_builtins
+from jiuwenswarm.extensions_v2.management.webui_conflicts import prepare_startup
 from jiuwenswarm.extensions_v2.manifest_io import DOMAIN_AGENT_SERVER, DOMAIN_GATEWAY, DOMAIN_WEBUI
 
 logger = logging.getLogger(__name__)
@@ -130,7 +132,9 @@ def _select_version(rows: list[dict], previous: list[dict], last: str) -> str:
         if not row["enabled"]:
             row["status"] = "disabled"
         elif not row["active"]:
-            row["status"] = "standby"
+            # An older host may have left an unfinished WebUI upgrade beside a live copy.
+            if row.get("domain") != DOMAIN_WEBUI or row.get("status") != "pending":
+                row["status"] = "standby"
         elif row.get("status") != "active":
             row["status"] = "pending"
     return selected["version"]
@@ -250,6 +254,7 @@ def _prepare_once(install_dir: Path, report: Path, state: InstallState, startup_
         install_dir, exclude=extension_config.builtin_exclusions(),
     )
     _refresh_conflicts(data, install_dir, report, legacy=legacy)
+    prepare_startup(install_dir, data, get_runtime_version())
     data.update(schema_version=STATE_VERSION, startup_id=startup_id)
 
     def persist(snapshot: dict[str, Any]) -> bool:
