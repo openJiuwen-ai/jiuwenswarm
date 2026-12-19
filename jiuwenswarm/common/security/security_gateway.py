@@ -671,10 +671,15 @@ def _iter_model_bindings(
     for section in MEDIA_MODEL_SECTIONS:
         entry = models.get(section)
         if isinstance(entry, dict):
+            client_key = (
+                "model_config"
+                if isinstance(entry.get("model_config"), dict)
+                else "model_client_config"
+            )
             yield (
                 section,
                 entry,
-                f"models.{section}.model_client_config.api_key",
+                f"models.{section}.{client_key}.api_key",
                 section,
             )
 
@@ -932,11 +937,7 @@ def migrate_model_api_keys(
             meta = _binding_meta(model_id, media_section, api_base, field_path)
             key = client.get("api_key")
             if _is_migratable_api_key(key):
-                plaintext_key = (
-                    _decrypt_legacy_for_migration(str(key))
-                    if media_section
-                    else str(key)
-                )
+                plaintext_key = _decrypt_legacy_for_migration(str(key))
                 _set_binding_api_key(
                     entry, media_section, put_secret(record_id, plaintext_key, meta=meta)
                 )

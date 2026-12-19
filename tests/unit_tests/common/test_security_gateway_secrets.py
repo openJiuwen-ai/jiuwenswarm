@@ -999,3 +999,58 @@ def test_defaults_model_id_named_video_still_addressable(tmp_path, monkeypatch) 
     assert stored["models"]["defaults"][0]["model_client_config"]["api_key"] == reference
     assert stored["models"]["video"]["model_client_config"]["api_key"] == "sk-video"
     assert reference == sg.reference_for_record(sg.record_id_for_model_api_key("video"))
+
+
+def test_migrate_decrypts_defaults_legacy_ciphertext(tmp_path, monkeypatch) -> None:
+    class LegacyCrypto:
+        def decrypt(self, value):
+            if not value.startswith("legacy:"):
+                raise ValueError("not legacy ciphertext")
+            return value.removeprefix("legacy:")
+
+    monkeypatch.setattr(config_module, "get_crypto_provider", lambda: LegacyCrypto())
+    config_path = _write_media_config(
+        tmp_path,
+        monkeypatch,
+        {
+            "defaults": [
+                {
+                    "model_id": "mdl-test",
+                    "model_client_config": {
+                        "api_key": "legacy:sk-plain",
+                        "api_base": "https://api.example.com/v1",
+                        "model_name": "test-model",
+                    },
+                }
+            ],
+            "agentos": [
+                {
+                    "model_id": "mdl-agentos",
+                    "model_client_config": {
+                        "api_key": "plain-when-decrypt-fails",
+                        "api_base": "https://agentos.example.com/v1",
+                        "model_name": "agentos-model",
+                    },
+                }
+            ],
+        },
+    )
+
+    assert sg.migrate_model_api_keys() == {"migrated": 2, "rebound": 0, "dry_run": False}
+    stored = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    defaults_ref = stored["models"]["defaults"][0]["model_client_config"]["api_key"]
+    agentos_ref = stored["models"]["agentos"][0]["model_client_config"]["api_key"]
+    assert sg.get_secret(
+        defaults_ref,
+        expected_model_id="mdl-test",
+        expected_api_base="https://api.example.com/v1",
+    ) == "sk-plain"
+    assert sg.get_secret(
+        agentos_ref,
+        expected_model_id="mdl-agentos",
+        expected_api_base="https://agentos.example.com/v1",
+    ) == "plain-when-decrypt-fails"
+    config_module._YAML_PARSE_CACHE.clear()
+    config_module._RESOLVED_CONFIG_CACHE.clear()
+    default_models = config_module.get_default_models()
+    assert default_models[0]["model_client_config"]["api_key"] == "sk-plain"

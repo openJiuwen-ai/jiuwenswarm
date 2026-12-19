@@ -81,9 +81,6 @@ def _model_crypto_provider():
     return get_crypto_provider()
 
 
-_BOUND_MODEL_SECTIONS = ("defaults", "default", "agentos") + MEDIA_MODEL_SECTIONS
-
-
 def _is_model_api_key_leaf(path: str) -> bool:
     return path.endswith(".model_client_config.api_key") or path.endswith(".model_config.api_key")
 
@@ -174,6 +171,12 @@ def _decrypt_media_model_sections(config: dict[str, Any]) -> None:
         entry = models.get(section)
         if not isinstance(entry, dict):
             continue
+        primary_client = entry.get("model_config")
+        if not isinstance(primary_client, dict):
+            primary_client = entry.get("model_client_config")
+        if not isinstance(primary_client, dict):
+            continue
+        primary_api_base = str(primary_client.get("api_base") or "")
         for client_key in ("model_config", "model_client_config"):
             client = entry.get(client_key)
             if not isinstance(client, dict):
@@ -184,7 +187,7 @@ def _decrypt_media_model_sections(config: dict[str, Any]) -> None:
                     key,
                     field_path=f"models.{section}.{client_key}.api_key",
                     media_section=section,
-                    api_base=str(client.get("api_base") or ""),
+                    api_base=primary_api_base,
                 )
 
 
