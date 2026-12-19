@@ -3382,24 +3382,32 @@ class XiaoyiChannel(BaseChannel):
 
         # ==================== DOWNLOAD AND SAVE MEDIA FILES ====================
         media_payload: dict[str, Any] = {}
+        media_failure_notice = ""
         if media_files:
             logger.info(f"XiaoYi: Downloading {len(media_files)} media file(s)...")
             from jiuwenswarm.gateway.channel_manager.im_platforms.xiaoyi.xiaoyi_utils.media import (
                 MediaFile,
                 MediaDownloadOptions,
-                download_and_save_media_list,
                 build_xiaoyi_media_payload,
+                download_and_save_media_list_with_failures,
+                format_media_download_failures,
             )
             files_to_download = [
                 MediaFile(uri=f["uri"], mime_type=f["mime_type"], name=f["name"])
                 for f in media_files
             ]
             options = MediaDownloadOptions(max_bytes=30_000_000, timeout_ms=60_000)
-            downloaded_media = await download_and_save_media_list(
+            downloaded_media, failed_media = await download_and_save_media_list_with_failures(
                 files_to_download, options, save_dir=client_workspace or None
             )
-            logger.info(f"XiaoYi: Successfully downloaded {len(downloaded_media)}/{len(media_files)} file(s)")
+            logger.info(
+                f"XiaoYi: Successfully downloaded {len(downloaded_media)}/{len(media_files)} file(s), "
+                f"failed={len(failed_media)}"
+            )
             media_payload = build_xiaoyi_media_payload(downloaded_media)
+            if failed_media:
+                media_failure_notice = format_media_download_failures(failed_media)
+                logger.warning(f"XiaoYi: {media_failure_notice}")
         # =================================================================
 
         # 将最近一次可回发的小艺身份写入 config.yaml，供 cron 推送时使用
@@ -3666,7 +3674,14 @@ class XiaoyiChannel(BaseChannel):
         # =================================================================
 
         # Add media payload to metadata
-        params = {"query": text, "task_id": task_id}
+        query_text = text
+        if media_failure_notice:
+            query_text = (
+                f"{query_text}\n\n{media_failure_notice}"
+                if query_text
+                else media_failure_notice
+            )
+        params = {"query": query_text, "task_id": task_id}
         if client_workspace:
             params["project_dir"] = client_workspace
             params["cwd"] = client_workspace
