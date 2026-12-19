@@ -10,6 +10,7 @@ from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
+from pathlib import Path
 from weakref import WeakValueDictionary
 
 from openjiuwen.core.events import (
@@ -30,7 +31,20 @@ from jiuwenswarm.extensions_v2.webui.call_context import (
     bind_connection,
     current_connection,
 )
-from jiuwenswarm.extensions_v2.webui.constants import CLEAR_REASON_SHUTDOWN, SlotScope, WebUIEvent, slot_spec
+from jiuwenswarm.extensions_v2.webui.artifact_preview import (
+    ArtifactPreviewError,
+    ArtifactPreviewFileRef,
+    ArtifactPreviewRefService,
+    DEFAULT_PREVIEW_TIMEOUT_SECONDS,
+)
+from jiuwenswarm.extensions_v2.webui.constants import (
+    CLEAR_REASON_SHUTDOWN,
+    CODE_DELIVERY_FAILED,
+    CODE_PREVIEW_TIMEOUT,
+    SlotScope,
+    WebUIEvent,
+    slot_spec,
+)
 from jiuwenswarm.extensions_v2.webui.contributions import WebUICatalogService
 from jiuwenswarm.extensions_v2.webui.core_handlers.action_core import build_action_core_handler
 from jiuwenswarm.extensions_v2.webui.core_handlers.render_core import build_render_core_handler, clear_frame
@@ -88,6 +102,7 @@ class WebUIRuntime:
         self.registry = registry or ActiveRenderRegistry()
         self._catalog = catalog or WebUICatalogService(lambda: ())
         self.resources = WebUIResourceService(self._catalog)
+        self.artifact_previews = ArtifactPreviewRefService(self._catalog)
         self._locate_workspace = workspace_locator
         self._ready_clients: dict[tuple[str, str], None] = {}
         self._connections: WeakValueDictionary[str, WebUIConnectionContext] = WeakValueDictionary()
@@ -137,7 +152,11 @@ class WebUIRuntime:
         target.register_event_handler(
             OPS_BUILD_EVENT_TYPE,
             build_webui_ops_build_handler(
-                target, WebUIEvent.RENDER.value, render=self.render, resources=self.resources,
+                target,
+                WebUIEvent.RENDER.value,
+                render=self.render,
+                resources=self.resources,
+                artifact_previews=self.artifact_previews,
             ),
             {},
             HandlerLevel.BUILTIN,
@@ -447,6 +466,80 @@ class WebUIRuntime:
             self._render_action.reset(token)
         return output if isinstance(output, UiActionOutput) else None
 
+    async def open_artifact_preview(
+        self,
+        *,
+        target: RenderTarget,
+        handler_id: str,
+        user_id: str = "",
+        channel_id: str = "web",
+        connection_id: str = "",
+        display_name: str = "",
+        mime_type: str = "",
+        download_token: str | None = None,
+        relative_path: str | None = None,
+        trusted_path: Path | None = None,
+        timeout_seconds: float = DEFAULT_PREVIEW_TIMEOUT_SECONDS,
+    ) -> tuple[UiActionOutput, ArtifactPreviewFileRef]:
+        """Issue a short-lived read-only file ref and dispatch ui.artifact.preview.open."""
+        session_id = target.session_id.strip()
+        cwd, project_root = await self._session_paths(session_id, channel_id) if session_id else (None, None)
+        workspace_root = Path(cwd) if cwd else (Path(project_root) if project_root else None)
+        file_ref = self.artifact_previews.issue_reference(
+            user_id=user_id,
+            session_id=session_id,
+            package_id=target.package_id,
+            handler_id=handler_id,
+            display_name=display_name,
+            mime_type=mime_type,
+            download_token=download_token,
+            relative_path=relative_path,
+            workspace_root=workspace_root,
+            trusted_path=trusted_path,
+        )
+        metadata = {"user_id": user_id, "channel_id": channel_id}
+        if connection_id:
+            metadata["ws_id"] = connection_id
+        if project_root:
+            metadata["project_root"] = project_root
+        context = SessionContext(session_id=session_id, cwd=cwd, metadata=metadata) if session_id else None
+        action = UiActionInput(
+            event_type=WebUIEvent.ARTIFACT_PREVIEW_OPEN.value,
+            target=target,
+            payload={
+                "handler_id": handler_id,
+                "file": file_ref.to_public_payload(),
+            },
+        )
+        effective_timeout = min(max(float(timeout_seconds), 0.05), 25.0)
+        try:
+            with self._connection_scope(connection_id, user_id=user_id, channel_id=channel_id):
+                output = await asyncio.wait_for(
+                    self.bus.trigger(Event(WebUIEvent.ARTIFACT_PREVIEW_OPEN.value, action), context),
+                    timeout=effective_timeout,
+                )
+        except asyncio.TimeoutError as exc:
+            self.artifact_previews.revoke_reference(file_ref.ref_id)
+            raise ArtifactPreviewError(
+                CODE_PREVIEW_TIMEOUT,
+                f"Artifact previewer timed out after {effective_timeout:.1f}s",
+                status="timeout",
+            ) from exc
+        except ArtifactPreviewError:
+            self.artifact_previews.revoke_reference(file_ref.ref_id)
+            raise
+        except Exception as exc:
+            self.artifact_previews.revoke_reference(file_ref.ref_id)
+            raise ArtifactPreviewError(
+                CODE_DELIVERY_FAILED,
+                f"Artifact previewer failed: {exc}",
+                status="handler_error",
+            ) from exc
+        result = output if isinstance(output, UiActionOutput) else UiActionOutput(True, "accepted")
+        if not result.accepted:
+            self.artifact_previews.revoke_reference(file_ref.ref_id)
+        return result, file_ref
+
     async def _session_paths(self, session_id: str, channel_id: str) -> tuple[str | None, str | None]:
         """Return the host-declared cwd and project root of one session."""
 
@@ -524,6 +617,7 @@ class WebUIRuntime:
                     raise RuntimeError(f"Could not clear package view: {instance.target.key}")
                 self.registry.drop_instance(instance.target, retired_revision=frame.revision)
                 self._drop_state_target(instance.target)
+        self.artifact_previews.revoke_package(package_id, generation=generation)
         await self.resources.drop(package_id=package_id, generation=generation)
 
     async def drop_session(self, session_id: str) -> None:
@@ -532,6 +626,7 @@ class WebUIRuntime:
         for key in tuple(self._ready_clients):
             if key[1] == session_id:
                 self._ready_clients.pop(key, None)
+        self.artifact_previews.revoke_session(session_id)
         await self.resources.drop(session_id=session_id)
         for instance in self.registry.drop_session(session_id):
             self._drop_state_target(instance.target)

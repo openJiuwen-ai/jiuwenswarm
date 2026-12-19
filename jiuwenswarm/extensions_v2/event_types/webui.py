@@ -18,5 +18,5 @@ def register_webui_events(
     """Register ui.render and all upstream ui.* event types."""
 
     bus.register_event_type(WebUIEvent.RENDER.value, match_pattern_subset, render_core)
-    for event_type in sorted(UPSTREAM_EVENTS):
+    for event_type in sorted(UPSTREAM_EVENTS | {WebUIEvent.ARTIFACT_PREVIEW_OPEN.value}):
         bus.register_event_type(event_type, match_pattern_subset, action_core)
