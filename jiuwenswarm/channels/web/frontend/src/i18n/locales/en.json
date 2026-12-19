@@ -1225,8 +1225,18 @@
       "testConnection": "Test model connection",
       "requiredFields": "Enter the provider endpoint, model and API key before saving.",
       "description": "Configure microphone input, full-duplex voice and screen sharing.",
+      "speechSynthesis": "Speech synthesis",
       "screenSharing": "Screen sharing",
-      "screenSharingDescription": "Choose a screen, window or camera when starting full duplex. Your browser asks for permission each time. Turn off to use voice only."
+      "screenSharingDescription": "Choose a screen, window or camera when starting full duplex. Your browser asks for permission each time. Turn off to use voice only.",
+      "catalogTitle": "Voice catalog",
+      "catalogDescription": "Upload a YAML file that defines the voices available to Agents. Each voice requires a name, voice_id and languages; description and models are optional.",
+      "catalogButton": "Upload voice catalog",
+      "catalogUploading": "Uploading...",
+      "catalogSuccess": "Voice catalog updated ({{count}} voices)",
+      "catalogFailed": "Voice catalog upload failed",
+      "catalogPath": "Catalog file",
+      "catalogFormat": "Required format",
+      "catalogNotConfigured": "No voice catalog uploaded yet."
     },
     "title": "Settings",
     "freeModels": {
@@ -1853,6 +1863,26 @@
         "title": "Speech transcription model",
         "description": "Model used for general speech transcription.",
         "placeholder": "e.g. FunAudioLLM/SenseVoiceSmall"
+      },
+      "tts_api_base": {
+        "title": "TTS API URL",
+        "description": "Enter an OpenAI-compatible base URL or the full /audio/speech endpoint.",
+        "placeholder": "e.g. https://api.example.com/v1"
+      },
+      "tts_api_key": {
+        "title": "TTS API key",
+        "description": "Used for speech synthesis. Stored encrypted on the server.",
+        "placeholder": "e.g. sk-..."
+      },
+      "tts_model": {
+        "title": "TTS model",
+        "description": "Model used for speech synthesis.",
+        "placeholder": "e.g. FunAudioLLM/CosyVoice2-0.5B"
+      },
+      "tts_voice": {
+        "title": "Default TTS voice",
+        "description": "Provider voice ID used when no per-request voice is specified.",
+        "placeholder": "e.g. FunAudioLLM/CosyVoice2-0.5B:anna"
       },
       "task_asr_enabled": {
         "title": "Speech transcription",

@@ -1,21 +1,24 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
 """Chat speech must remain available without loading the duplex plugin."""
 
 import base64
 import io
 import json
 import wave
-
-import openai
-import websockets
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import openai
 import pytest
+import websockets
 
-from jiuwenswarm.common import speech
+from jiuwenswarm.common import speech, voice_matching
 from jiuwenswarm.common.asr_client import AsrError
-from jiuwenswarm.gateway.channel_manager.web.speech_handlers import create_voice_handlers
 from jiuwenswarm.extensions.speech.extension import register_extensions
+from jiuwenswarm.gateway.channel_manager.web.speech_handlers import (
+    create_voice_handlers,
+)
 
 
 @pytest.mark.asyncio
@@ -29,7 +32,12 @@ async def test_speech_extension_registers_and_synthesizes_without_duplex(monkeyp
         send_response=AsyncMock(),
     )
     extension.bind_web_channel(channel, None)
-    assert set(methods) == {"tts.synthesize", "video.transcribe"}
+    assert set(methods) == {
+        "tts.synthesize",
+        "tts.voice_catalog.get",
+        "tts.voice_catalog.upload",
+        "video.transcribe",
+    }
     synthesize = AsyncMock(return_value=(b"audio", "audio/mpeg", "test-model"))
     monkeypatch.setattr(speech, "synthesize_speech", synthesize)
     await methods["tts.synthesize"](None, "speech-test", {"text": "hello"}, "session")
@@ -70,6 +78,39 @@ def test_tts_config_does_not_guess_other_endpoints(monkeypatch) -> None:
     monkeypatch.setenv("AUDIO_API_BASE", "https://wrong.example/v1")
 
     assert speech.tts_model_config() == ("", "", "", "")
+
+
+def test_tts_key_from_config_panel_is_decrypted(monkeypatch) -> None:
+    monkeypatch.setenv("TTS_API_BASE", "https://tts.example/v1")
+    monkeypatch.setenv("TTS_API_KEY", "encrypted-key")
+    monkeypatch.setenv("TTS_MODEL_NAME", "tts-model")
+    monkeypatch.setenv("TTS_VOICE", "anna")
+    monkeypatch.setattr(speech, "decrypt_api_key", lambda value: f"decrypted:{value}")
+
+    assert speech.tts_model_config() == (
+        "https://tts.example/v1",
+        "decrypted:encrypted-key",
+        "tts-model",
+        "anna",
+    )
+
+
+@pytest.mark.parametrize(
+    ("voice", "expected"),
+    [(None, "anna"), ("", "anna"), ("   ", "anna"), (" bella ", "bella")],
+)
+def test_resolve_tts_voice(voice, expected) -> None:
+    assert speech.resolve_tts_voice(voice, "anna") == expected
+
+
+def test_resolve_tts_voice_rejects_non_string() -> None:
+    with pytest.raises(TypeError):
+        speech.resolve_tts_voice(123, "anna")
+
+
+def test_resolve_tts_voice_rejects_overlong_voice() -> None:
+    with pytest.raises(ValueError):
+        speech.resolve_tts_voice("x" * (speech.MAX_TTS_VOICE_CHARS + 1), "anna")
 
 
 class _FakeHttpResponse:
@@ -262,6 +303,24 @@ async def test_synthesize_speech_uses_openai_tts(monkeypatch) -> None:
         "audio/mpeg",
         "FunAudioLLM/CosyVoice2-0.5B",
     )
+
+
+@pytest.mark.asyncio
+async def test_synthesize_speech_uses_requested_voice(monkeypatch) -> None:
+    calls = []
+    monkeypatch.setattr(
+        speech.httpx,
+        "AsyncClient",
+        _recording_http_client(calls, _FakeHttpResponse(content=b"mp3-audio")),
+    )
+    monkeypatch.setattr(
+        speech, "tts_model_config",
+        lambda: ("https://api.siliconflow.cn/v1", "secret-key", "tts-model", "anna"),
+    )
+
+    await speech.synthesize_speech("你好", voice=" bella ")
+
+    assert calls[1]["json"]["voice"] == "bella"
 
 
 @pytest.mark.asyncio
@@ -523,6 +582,130 @@ async def test_tts_handler_returns_audio(monkeypatch) -> None:
     assert [item["stage"] for item in event_logs] == ["tts_requested", "tts_completed"]
     assert event_logs[-1]["audio_bytes"] == 5
     assert event_logs[-1]["model"] == "speech-model"
+
+
+@pytest.mark.asyncio
+async def test_tts_handler_forwards_requested_voice(monkeypatch) -> None:
+    event_logs = []
+    channel = _speech_channel(event_logs=event_logs)
+    seen = {}
+
+    async def fake_synthesize(text, *, voice=None):
+        seen.update(text=text, voice=voice)
+        return b"audio", "audio/mpeg", "speech-model"
+
+    monkeypatch.setattr(speech, "synthesize_speech", fake_synthesize)
+    await channel.handlers["tts.synthesize"](
+        object(), "request-voice", {"text": "hello", "voice": " bella "}, "session"
+    )
+
+    assert seen == {"text": "hello", "voice": "bella"}
+    assert event_logs[0]["voice"] == "bella"
+    assert channel.responses[-1][1]["ok"] is True
+
+
+@pytest.mark.asyncio
+async def test_tts_handler_rejects_invalid_voice(monkeypatch) -> None:
+    synthesize = AsyncMock()
+    monkeypatch.setattr(speech, "synthesize_speech", synthesize)
+    event_logs = []
+    channel = _speech_channel(event_logs=event_logs)
+
+    await channel.handlers["tts.synthesize"](
+        object(), "request-bad-voice", {"text": "hello", "voice": ["bella"]}, "session"
+    )
+
+    assert channel.responses[-1][1]["code"] == "BAD_REQUEST"
+    assert event_logs[-1]["stage"] == "tts_failed"
+    synthesize.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_voice_catalog_upload_persists_valid_catalog(monkeypatch, tmp_path) -> None:
+    path = tmp_path / "voice_catalog.yaml"
+    monkeypatch.setattr(voice_matching, "user_voice_catalog_path", lambda: path)
+    event_logs = []
+    channel = _speech_channel(event_logs=event_logs)
+    content = (
+        "voices:\n"
+        "  - name: Custom\n"
+        "    voice_id: custom-voice\n"
+        "    languages: [en]\n"
+    )
+
+    await channel.handlers["tts.voice_catalog.upload"](
+        object(), "catalog-1", {"content": content}, "session"
+    )
+
+    assert channel.responses[-1][1]["ok"] is True
+    assert channel.responses[-1][1]["payload"]["path"] == str(path)
+    assert channel.responses[-1][1]["payload"]["configured"] is True
+    assert channel.responses[-1][1]["payload"]["voices"] == [
+        {"name": "Custom", "voice_id": "custom-voice", "languages": ["en"]}
+    ]
+    assert path.read_text(encoding="utf-8") == content
+    assert [item["stage"] for item in event_logs] == [
+        "tts_voice_catalog_upload_requested",
+        "tts_voice_catalog_uploaded",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_voice_catalog_upload_rejects_invalid_catalog(monkeypatch, tmp_path) -> None:
+    path = tmp_path / "voice_catalog.yaml"
+    monkeypatch.setattr(voice_matching, "user_voice_catalog_path", lambda: path)
+    event_logs = []
+    channel = _speech_channel(event_logs=event_logs)
+
+    await channel.handlers["tts.voice_catalog.upload"](
+        object(), "catalog-bad", {"content": "voices: []\n"}, "session"
+    )
+
+    assert channel.responses[-1][1]["code"] == "BAD_REQUEST"
+    assert not path.exists()
+    assert event_logs[-1]["stage"] == "tts_voice_catalog_upload_failed"
+
+
+@pytest.mark.asyncio
+async def test_voice_catalog_get_reports_path_and_voices(monkeypatch, tmp_path) -> None:
+    path = tmp_path / "voice_catalog.yaml"
+    path.write_text(
+        "voices:\n"
+        "  - name: Custom\n"
+        "    voice_id: custom-voice\n"
+        "    languages: [en]\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(voice_matching, "user_voice_catalog_path", lambda: path)
+    channel = _speech_channel()
+
+    await channel.handlers["tts.voice_catalog.get"](
+        object(), "catalog-get", {}, "session"
+    )
+
+    assert channel.responses[-1][1]["payload"] == {
+        "success": True,
+        "path": str(path),
+        "configured": True,
+        "voices": [{"name": "Custom", "voice_id": "custom-voice", "languages": ["en"]}],
+    }
+
+
+@pytest.mark.asyncio
+async def test_voice_catalog_get_reports_missing_file(monkeypatch, tmp_path) -> None:
+    path = tmp_path / "voice_catalog.yaml"
+    monkeypatch.setattr(voice_matching, "user_voice_catalog_path", lambda: path)
+    channel = _speech_channel()
+
+    await channel.handlers["tts.voice_catalog.get"](
+        object(), "catalog-get-missing", {}, "session"
+    )
+
+    assert channel.responses[-1][1]["payload"] == {
+        "success": True,
+        "path": str(path),
+        "configured": False,
+    }
 
 
 @pytest.mark.asyncio

@@ -106,6 +106,7 @@ generated: true
 | [session-management](#module-session-management) |
 | [tenant-management](#module-tenant-management) |
 | [tests](#module-tests) |
+| [web-gateway](#module-web-gateway) |
 | [web-ui](#module-web-ui) |
 
 <a id="module-E-project-workswarm-agent-security-agent_shield-tool_permission-runtime"></a>
@@ -163,6 +164,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261217_1148_project-session-index](F_20261217_1148_project-session-index.md) | F | 项目会话索引首次构建与查询回退 | kdgmpw | [D-20261217-1148-project-session-index](../designs/active/D_20261217_1148_project-session-index/design.md) |
+| [F_20261217_1440_tts-per-utterance-voice](F_20261217_1440_tts-per-utterance-voice.md) | F | TTS 按次音色选择、用户音色目录与语音设置 | Hiennoob123 | 无独立 D：按会议语音组件拆分先落地 TTS 部分；无独立 D 文档。MemberVoiceRegistry 为后续会议实现预留，本 PR 不接线会议路径。 |
 
 <a id="module-agent_gateway-channel_manager-web"></a>
 
@@ -1049,6 +1051,14 @@ generated: true
 |---|---|---|---|---|
 | [F_20261113_1040_del-ut-slim](F_20261113_1040_del-ut-slim.md) | F | develop 测试库瘦身第一批：删除 agent-gateway 镜像测试层与死代码副本 | kdgmpw | 无独立 D：基于会话内对 develop 测试库的两轮静态扫描（10 个分组深扫 + 17,316 个用例级 AST 指纹比对）与上游 agent-gateway 仓的逐字节校验，用户在会话中直接确认执行，无独立设计编号。 |
 
+<a id="module-web-gateway"></a>
+
+## web-gateway
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261217_1440_tts-per-utterance-voice](F_20261217_1440_tts-per-utterance-voice.md) | F | TTS 按次音色选择、用户音色目录与语音设置 | Hiennoob123 | 无独立 D：按会议语音组件拆分先落地 TTS 部分；无独立 D 文档。MemberVoiceRegistry 为后续会议实现预留，本 PR 不接线会议路径。 |
+
 <a id="module-web-ui"></a>
 
 ## web-ui
@@ -1057,6 +1067,7 @@ generated: true
 |---|---|---|---|---|
 | [F_20261214_1520_request-method](F_20261214_1520_request-method.md) | F | request.method / ops.request.method 自定义方法分发 | 刘瑜 | 无独立 D：用户明确要求在 develop 实现自定义方法命名空间；沿用既有 EventBus 与 Ops Builder，不另设独立架构设计或审批结论。 |
 | [F_20261215_1040_chat-params](F_20261215_1040_chat-params.md) | F | chat.params 聊天自定义参数特性与实施 | 刘瑜 | 无独立 D：按 2026-12-15 会话确认的 chat.send 自定义参数 HTML 方案开发第一版，无独立 D 文档；只实现 Event，不增加读取 Ops。 |
+| [F_20261217_1440_tts-per-utterance-voice](F_20261217_1440_tts-per-utterance-voice.md) | F | TTS 按次音色选择、用户音色目录与语音设置 | Hiennoob123 | 无独立 D：按会议语音组件拆分先落地 TTS 部分；无独立 D 文档。MemberVoiceRegistry 为后续会议实现预留，本 PR 不接线会议路径。 |
 
 
 <a id="module-extension-runtime"></a>

@@ -1225,8 +1225,18 @@
       "testConnection": "测试模型连接",
       "requiredFields": "保存前请填写模型接口地址、模型名称和 API Key。",
       "description": "配置麦克风、全双工实时语音及屏幕共享。",
+      "speechSynthesis": "语音合成",
       "screenSharing": "屏幕共享",
-      "screenSharingDescription": "启动全双工时可选择屏幕、窗口或摄像头，每次均需浏览器授权。关闭后仅进行语音对话。"
+      "screenSharingDescription": "启动全双工时可选择屏幕、窗口或摄像头，每次均需浏览器授权。关闭后仅进行语音对话。",
+      "catalogTitle": "语音目录",
+      "catalogDescription": "上传定义 Agent 可用语音的 YAML 文件。每个语音需填写 name、voice_id 和 languages；description 与 models 可选。",
+      "catalogButton": "上传语音目录",
+      "catalogUploading": "上传中...",
+      "catalogSuccess": "语音目录已更新（{{count}} 个语音）",
+      "catalogFailed": "语音目录上传失败",
+      "catalogPath": "目录文件",
+      "catalogFormat": "格式要求",
+      "catalogNotConfigured": "尚未上传语音目录。"
     },
     "title": "设置",
     "freeModels": {
@@ -1853,6 +1863,26 @@
         "title": "语音转写模型",
         "description": "用于通用语音转写的模型名称。",
         "placeholder": "例如：FunAudioLLM/SenseVoiceSmall"
+      },
+      "tts_api_base": {
+        "title": "语音合成 API 地址",
+        "description": "填写 OpenAI 兼容 Base URL 或完整的 /audio/speech 地址。",
+        "placeholder": "例如：https://api.example.com/v1"
+      },
+      "tts_api_key": {
+        "title": "语音合成 API 密钥",
+        "description": "用于语音合成，保存后加密存储。",
+        "placeholder": "例如：sk-..."
+      },
+      "tts_model": {
+        "title": "语音合成模型",
+        "description": "用于语音合成的模型名称。",
+        "placeholder": "例如：FunAudioLLM/CosyVoice2-0.5B"
+      },
+      "tts_voice": {
+        "title": "默认语音",
+        "description": "未按请求指定语音时使用的提供商语音 ID。",
+        "placeholder": "例如：FunAudioLLM/CosyVoice2-0.5B:anna"
       },
       "task_asr_enabled": {
         "title": "语音转写",
