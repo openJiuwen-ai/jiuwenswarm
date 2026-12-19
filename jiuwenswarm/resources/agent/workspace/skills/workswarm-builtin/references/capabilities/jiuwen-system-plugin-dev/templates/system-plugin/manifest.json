@@ -2,34 +2,34 @@
   "schemaVersion": 1,
   "package_type": "extension",
   "package": {
-    "id": "example.greeting-panel",
-    "version": "1.0.0",
+    "id": "example.ready-panel",
+    "version": "0.0.1",
     "domain": "agentserver"
   },
   "display": {
     "name": {
-      "zh": "问候面板系统插件",
-      "en": "Greeting Panel System Plugin"
+      "zh": "就绪提示",
+      "en": "Ready indicator"
     },
     "description": {
-      "zh": "在会话输入区上方显示后端问候语。",
-      "en": "Displays a backend greeting above the conversation input."
+      "zh": "打开会话时，在输入框上方显示插件已就绪。",
+      "en": "Show a ready message above the input when a conversation opens."
     },
     "events": [
       {
         "name": "ui.ready",
         "description": {
-          "zh": "输入区槽位挂载后渲染问候语",
-          "en": "Render the greeting after the input slot mounts"
+          "zh": "输入框上方的显示位置就绪后发送提示",
+          "en": "Send the message when the slot above the input is ready"
         }
       }
     ]
   },
   "extensions": [
     {
-      "id": "greeting-panel",
+      "id": "ready-panel",
       "runtime": "backend",
-      "module": "greeting/extension.py"
+      "module": "plugin/extension.py"
     }
   ],
   "ui": {
@@ -37,7 +37,7 @@
     "items": [
       {
         "type": "web.slot.contribution",
-        "id": "greeting-panel.main",
+        "id": "ready-panel.message",
         "slot": "conversation.input.above",
         "order": 30,
         "renderer": {

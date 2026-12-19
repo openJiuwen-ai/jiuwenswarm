@@ -11,3 +11,11 @@ If a confirmation-required error appears without a dialog, ensure the frontend b
 ## Uploading a disabled system plugin
 
 A system plugin with `enable=false` in its manifest stays off after upload. You will only see “Enable multiple system plugins” when you turn it on and another system plugin is already enabled. The same rule applies to bundles with all members turned off. Uploading a plugin that starts enabled still prompts for confirmation if another system plugin is already enabled.
+
+## Creating, editing or porting a system plugin
+
+Describe the behavior you want in chat, share an existing system plugin, or provide the name, link or files of a DeepSeek Harness (DSH) plugin to port. WorkSwarm Built-in Capabilities (`workswarm-builtin`) routes all three tasks to `jiuwen-system-plugin-dev`. No separate converter is required.
+
+The agent checks the requested behavior and packages the plugin. If an existing plugin excludes your host version, the agent asks before editing it. Continuing in this case produces an unverified ZIP without installing it.
+
+If you have not specified whether to install the result, the agent asks after packaging. Once a UI change is active, try it and describe any adjustments. The agent reloads the current version during this review. Later upgrades keep the plugin ID and increase the version.
