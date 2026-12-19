@@ -771,28 +771,101 @@ class CronSchedulerService:
                 exc_info=True,
             )
 
-    def mark_permission_resume_succeeded(self, session_id: str) -> None:
-        """Resume ``chat.final`` arrived: leave awaiting_approval and release hold."""
+    def mark_permission_resume_succeeded(
+        self,
+        session_id: str,
+        *,
+        resume_summary: str | None = None,
+        resume_file_items: list[dict] | None = None,
+    ) -> None:
+        """Resume ``chat.final`` arrived: leave awaiting_approval and release hold.
+
+        续跑终稿正文/产物由流侧随收口传入：调度器在暂停后已停读 agent 流，
+        ``state.result_text`` 停在暂停前，不回填会把旧行写成空摘要。"""
         sid = str(session_id or "").strip()
         if not sid:
             return
+        summary = str(resume_summary or "").strip()
+        files = list(resume_file_items or [])
+        # 流侧产物为原始 chat.file 项：OBS url 形态须转成网关同源代理
+        # 下载链接，与暂停前读流采集口径一致（读流侧同款分流）；否则
+        # 同一产物在暂停前累计（代理链接）与续跑累加（内网 url）两侧
+        # 形态不同，normalize_artifacts 去重键失效造成双计（检视
+        # SF-12669-R6-001）。转换失败保留原始项兜底；白名单拒绝的项
+        # 不保留原始外链（与出站路径一致）。
+        if files:
+            obs_items = [f for f in files if _file_item_needs_materialize(f)]
+            keep_items = [f for f in files if not _file_item_needs_materialize(f)]
+            if obs_items:
+                try:
+                    from jiuwenswarm.gateway.message_handler.outbound_file_materialize import (
+                        materialize_outbound_files,
+                    )
+
+                    obs_items = materialize_outbound_files(obs_items)
+                except Exception:  # noqa: BLE001
+                    pass
+            files = keep_items + obs_items
         for state in list(self._runs.values()):
             if str(getattr(state, "exec_session_id", "") or "").strip() != sid:
                 continue
             if state.status == "awaiting_approval":
                 state.status = "succeeded"
                 state.finished_at = self._now_fn()
+                if summary:
+                    state.result_text = summary
+                if files:
+                    state.file_items = list(state.file_items or []) + files
                 # 审批续跑完成：运行历史该行仍是暂停时刻的 awaiting_approval，
                 # 这里补一次终态回写（best-effort，fire-and-forget，不阻塞释放）。
-                # 任务持强引用防 GC（asyncio 仅弱引用裸任务）。
                 resumed = state
                 try:
                     task = asyncio.create_task(self._record_resumed_run_finished(resumed))
+                    # 任务持强引用防 GC（asyncio 仅弱引用裸任务）。
                     self._notify_resumed_tasks.add(task)
                     task.add_done_callback(self._notify_resumed_tasks.discard)
                 except RuntimeError:  # noqa: BLE001
                     pass
+        # 内存态可能已不在（网关在暂停与答复之间重启过）：DB 侧兜底把该会话
+        # 滞留的 awaiting_approval 行收口（fire-and-forget）。
+        # 手上没有终稿时不抢跑：答复流的收口早于续跑真正的 chat.final 到达
+        # （终稿多经 push 通道迟到），此刻收口会把行锁死在「无摘要的完成」，
+        # 迟到的终稿反而修不进去——留给迟到终稿的收口补齐。
+        if summary or files:
+            try:
+                settle_task = asyncio.create_task(
+                    self._settle_stale_awaiting_runs(
+                        sid, result_summary=summary, file_items=files
+                    )
+                )
+                self._notify_resumed_tasks.add(settle_task)
+                settle_task.add_done_callback(self._notify_resumed_tasks.discard)
+            except RuntimeError:  # noqa: BLE001
+                pass
         self.release_permission_hold_for_session(sid)
+
+    async def _settle_stale_awaiting_runs(
+        self,
+        session_id: str,
+        *,
+        result_summary: str | None = None,
+        file_items: list[dict] | None = None,
+    ) -> None:
+        """续跑收口兜底：DB 侧清理该会话滞留的待审批行。"""
+        try:
+            from jiuwenswarm.gateway.cron import run_store
+
+            await run_store.settle_awaiting_runs_for_session(
+                session_id,
+                result_summary=result_summary,
+                file_items=file_items,
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "[CronRun] settle stale awaiting runs failed session=%s",
+                session_id,
+                exc_info=True,
+            )
 
     async def _record_resumed_run_finished(self, state: CronRunState) -> None:
         """审批续跑后的终态回写：用续跑结果覆盖 awaiting_approval 行。"""

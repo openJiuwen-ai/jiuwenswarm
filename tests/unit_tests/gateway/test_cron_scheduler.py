@@ -2327,3 +2327,45 @@ class TestRemoteCronSessionCatalog:
             lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("db down")),
         )
         _touch_remote_cron_session_catalog("sid-1", now_ts=1.0)
+
+
+class TestReloadKeepsOverdueSlot:
+    """reload 不吞已到期的槽：重新启用时已由 controller 推进 next_run_at，
+    reload 若对刚到期的槽做重算，会与认领机制竞争，把这一趟静默丢掉
+    （任务看起来不再执行）。"""
+
+    @pytest.mark.asyncio
+    async def test_reload_keeps_overdue_next_run_at(self, tmp_path):
+        from dataclasses import replace as dc_replace
+
+        store = CronJobStore(path=tmp_path / "cron_jobs.json")
+        job = await _create_one_job(store)
+        # 停机重启等场景：启用中的任务 next_run_at 已在过去。
+        # （patch 白名单不含 next_run_at，直接改写 store 记录注入。）
+        overdue_ts = time.time() - 7200
+        stored = await store.get_job(job.id)
+        await store._upsert_job(dc_replace(stored, next_run_at=overdue_ts))
+        svc = _make_scheduler(store)
+
+        async def fail_ensure(j):
+            raise AssertionError("reload 不应重算已过期的 next_run_at")
+
+        with patch.object(
+            svc.__class__, "_use_db_schedule", staticmethod(lambda: True)
+        ), patch(
+            "jiuwenswarm.gateway.cron.db_schedule.next_run_at_to_datetime",
+            side_effect=lambda j: None if j.next_run_at is None else __import__(
+                "datetime"
+            ).datetime.fromtimestamp(float(j.next_run_at)),
+        ), patch(
+            "jiuwenswarm.gateway.cron.db_schedule.ensure_job_next_run_at",
+            side_effect=fail_ensure,
+        ):
+            await svc.reload()
+
+        # 过期槽按原时刻入队（是否执行由认领机制裁决），未被 reload 静默吞掉。
+        overdue_events = [
+            ev for (_, _, ev) in svc._events
+            if getattr(ev, "run_id", "").endswith(f":{int(overdue_ts)}")
+        ]
+        assert overdue_events, "过期槽应按原时刻入队，reload 不应静默重算"
