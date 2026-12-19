@@ -37,7 +37,18 @@ async def run_mcp_connect_flow(
         was_connect_cancelled,
     )
 
-    item = await asyncio.to_thread(connect_mcp, name)
+    from threading import Event
+    from jiuwenswarm.server.runtime.mcp.registry import CONNECT_ATTEMPT_CANCELLED
+
+    cancelled = Event()
+    token = CONNECT_ATTEMPT_CANCELLED.set(cancelled)
+    try:
+        item = await asyncio.to_thread(connect_mcp, name)
+    except asyncio.CancelledError:
+        cancelled.set()
+        raise
+    finally:
+        CONNECT_ATTEMPT_CANCELLED.reset(token)
     if was_connect_cancelled(name):
         # User cancelled while connect_mcp was still running (slow CLI
         # install / auth step); cancel_connect already killed the pending
