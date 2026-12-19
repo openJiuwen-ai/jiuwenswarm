@@ -13,6 +13,7 @@ from jiuwenswarm.extensions_v2.event_types.chat_params import register_chat_para
 from jiuwenswarm.extensions_v2.event_types.context_usage import register_context_usage_events
 from jiuwenswarm.extensions_v2.event_types.package_events import register_package_lifecycle_events
 from jiuwenswarm.extensions_v2.event_types.prompt_context import register_prompt_context_events
+from jiuwenswarm.extensions_v2.event_types.prompt_route import register_prompt_route_events
 from jiuwenswarm.extensions_v2.event_types.request_method import register_request_method_event
 from jiuwenswarm.extensions_v2.event_types.session_attach import register_session_attach_event
 from jiuwenswarm.extensions_v2.event_types.session_detach import register_session_detach_event
@@ -54,6 +55,7 @@ def register_event_types(
     register_session_measure_event(bus)
     register_package_lifecycle_events(bus)
     register_prompt_context_events(bus)
+    register_prompt_route_events(bus)
     register_request_method_event(bus)
     register_session_history_events(bus)
     register_session_start_event(bus)
