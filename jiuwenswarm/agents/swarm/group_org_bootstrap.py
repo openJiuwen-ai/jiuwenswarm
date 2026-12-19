@@ -173,6 +173,33 @@ _FOLLOWUP_PROMPT_SUFFIX = (
     "Finish with complete_team_run. A normal prose ending without that call is invalid."
 )
 
+# A reused instance keeps the role text baked into its private working agreement
+# at first launch; this section supersedes it when the round's role differs.
+_ROLE_OVERRIDE_SECTION = "swarm_org_role_override"
+
+_ROLE_OVERRIDE_OWNER = (
+    "\n\n[SWARM GROUP ORGANIZATION ROLE UPDATE — OWNER]\n"
+    "The SWARM GROUP role instruction in your private working agreement comes "
+    "from an earlier round and no longer applies, including any instruction "
+    "not to reply or that the organization round is finished. In this round "
+    "this Team is the Owner of the Team Organization. Follow the "
+    "[SWARM GROUP ORGANIZATION OWNER — MANDATORY] instructions."
+)
+
+_ROLE_OVERRIDE_MEMBER = (
+    "\n\n[SWARM GROUP ORGANIZATION ROLE UPDATE — MEMBER]\n"
+    "The SWARM GROUP role instruction in your private working agreement comes "
+    "from an earlier round and no longer applies, including any Owner duty or "
+    "complete_team_run requirement. In this round this Team is a member of the "
+    "Team Organization, not the Owner. Follow the "
+    "[SWARM GROUP ORGANIZATION MEMBER — DO NOT REPLY] instructions."
+)
+
+_ROLE_OVERRIDES = {
+    "owner": _ROLE_OVERRIDE_OWNER,
+    "member": _ROLE_OVERRIDE_MEMBER,
+}
+
 _OWNER_START_REMINDER = (
     "[SWARM GROUP ORGANIZATION OWNER — CONTINUE NOW]\n"
     "The group request is still waiting and its claimed root has no organization "
@@ -1612,6 +1639,7 @@ async def ensure_member_instance(
             session_id=session_id,
             member_name=member_name,
             is_owner=is_owner,
+            enable_organization=enable_organization,
         )
         if enable_organization:
             await install_organization_lifecycle(entry.agent, session_id=session_id, member_name=member_name)
@@ -1651,6 +1679,19 @@ async def ensure_member_instance(
     if enable_organization:
         entry = await runtime.pool.get(team_id)
         if entry is not None:
+            # A cold-recovered instance (after a restart) rebuilds its spec from
+            # the checkpoint and ignores this launch's role arguments, so sync it
+            # like a reused one. A genuine first launch matches and is untouched.
+            spec = getattr(entry.agent, "spec", None)
+            baked = _baked_role(spec)
+            role = "owner" if is_owner else "member"
+            if (baked is not None and baked != role) or getattr(spec, "enable_organization", True) is False:
+                await _sync_reused_member_role(
+                    entry.agent,
+                    session_id=session_id,
+                    member_name=member_name,
+                    is_owner=is_owner,
+                )
             await install_organization_lifecycle(entry.agent, session_id=session_id, member_name=member_name)
     return team_id
 
@@ -1661,11 +1702,17 @@ async def _sync_reused_member_role(
     session_id: str,
     member_name: str,
     is_owner: bool,
+    enable_organization: bool = True,
 ) -> None:
     """A live instance still has the previous round's role until this runs."""
     if agent is None:
         return
     spec = getattr(agent, "spec", None)
+    # An instance first launched for a follow-up has organization disabled;
+    # joining an organization round must turn it back on so activation mounts
+    # the org_* control tools and binding.
+    if enable_organization and getattr(spec, "enable_organization", True) is False:
+        spec.enable_organization = True
     metadata = getattr(spec, "metadata", None)
     if isinstance(metadata, dict):
         capabilities = [
@@ -1687,6 +1734,12 @@ async def _sync_reused_member_role(
     if builder is not None:
         builder.remove_section("swarm_org_owner")
         builder.remove_section("swarm_instance_followup")
+        if enable_organization:
+            _sync_role_override(builder, spec, role="owner" if is_owner else "member")
+        else:
+            # A follow-up turn carries its own section; the next organization
+            # round recomputes the override from the baked role.
+            builder.remove_section(_ROLE_OVERRIDE_SECTION)
     if not is_owner:
         return
     add_tool = getattr(harness, "add_tool", None)
@@ -1702,6 +1755,50 @@ async def _sync_reused_member_role(
         PromptSection(
             name="swarm_org_owner",
             content={"en": _OWNER_PROMPT_SUFFIX, "cn": _OWNER_PROMPT_SUFFIX},
+            priority=99,
+        )
+    )
+
+
+def _baked_role(spec: Any) -> str | None:
+    """Return the role whose suffix the first launch baked into the leader prompt."""
+    prompt = getattr(getattr(spec, "leader", None), "prompt", None)
+    if not isinstance(prompt, str):
+        return None
+    positions = {
+        "owner": prompt.rfind(_OWNER_PROMPT_SUFFIX),
+        "member": prompt.rfind(_MEMBER_SILENCE),
+        "followup": prompt.rfind(_FOLLOWUP_PROMPT_SUFFIX),
+    }
+    role, position = max(positions.items(), key=lambda item: item[1])
+    if position < 0:
+        return None
+    return role
+
+
+def _sync_role_override(builder: Any, spec: Any, *, role: str) -> None:
+    """Supersede the baked first-launch role text when this round's role differs.
+
+    The section changes only when the instance's role changes at a round
+    boundary, and its content is constant per role, so the prompt
+    prefix stays stable between turns of the same round.
+
+    Args:
+        builder: The leader harness system prompt builder.
+        spec: The live team spec whose leader prompt carries the baked role.
+        role: The organization role of this round: ``"owner"`` or ``"member"``.
+    """
+    builder.remove_section(_ROLE_OVERRIDE_SECTION)
+    baked = _baked_role(spec)
+    if baked is None or baked == role:
+        return
+    from openjiuwen.harness.prompts import PromptSection
+
+    content = _ROLE_OVERRIDES[role]
+    builder.add_section(
+        PromptSection(
+            name=_ROLE_OVERRIDE_SECTION,
+            content={"en": content, "cn": content},
             priority=99,
         )
     )
