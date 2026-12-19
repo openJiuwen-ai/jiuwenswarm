@@ -823,7 +823,7 @@ class SendFileToolkit:
             return None
 
     @staticmethod
-    def _normalize_target_channels(target_channels: Any) -> list[str]:
+    def normalize_target_channels(target_channels: Any) -> list[str]:
         """Normalize target_channels into a list of non-empty strings.
 
         Accepts a single string, a JSON array string, or a native list.
@@ -875,7 +875,7 @@ class SendFileToolkit:
             Success message or error description.
         """
         route = self._resolve_route()
-        target_channel_list = SendFileToolkit._normalize_target_channels(target_channels)
+        target_channel_list = SendFileToolkit.normalize_target_channels(target_channels)
         if target_channel_list:
             logger.info(
                 "[SendFileToolkit] send_file target_channels=%s session_id=%s",
@@ -1615,7 +1615,7 @@ def confirmed_delivery_versions(
     marks = _SENT_FILE_DELIVERY_REQUESTS_BY_SESSION.get(sid) or {}
     origins = _SENT_FILE_KEY_ORIGIN_PATHS_BY_SESSION.get(sid) or {}
     delivered = _SENT_FILE_DELIVERY_TARGETS_BY_SESSION.get(sid) or {}
-    targets = tuple(SendFileToolkit._normalize_target_channels(target_channels))
+    targets = tuple(SendFileToolkit.normalize_target_channels(target_channels))
     versions = {}
     for path in paths:
         keys = _file_keys(path)
