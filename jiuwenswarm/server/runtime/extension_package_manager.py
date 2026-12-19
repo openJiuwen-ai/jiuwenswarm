@@ -3876,8 +3876,12 @@ def unready_connectors(names: list[str]) -> list[str]:
     return unready
 
 
-def pending_agent_group_connectors(package_dir: Path) -> list[str]:
-    """Check the group manifest and its declared members in roster order."""
+def agent_group_connector_names(package_dir: Path) -> list[str]:
+    """Every connector a group declares: its own manifest plus each member card.
+
+    Member connectors live on the member card inside the group package, so a
+    group that names none itself can still depend on host connectors (#8164).
+    """
     from openjiuwen.agent_teams.experts import load_agent_group_card
 
     root = Path(extended_path(package_dir))
@@ -3887,7 +3891,12 @@ def pending_agent_group_connectors(package_dir: Path) -> list[str]:
     names = _connector_names_from_manifest(manifest)
     for member in load_agent_group_card(root).members:
         names.extend(member.card.connectors)
-    return unready_connectors(list(dict.fromkeys(names)))
+    return list(dict.fromkeys(names))
+
+
+def pending_agent_group_connectors(package_dir: Path) -> list[str]:
+    """Check the group manifest and its declared members in roster order."""
+    return unready_connectors(agent_group_connector_names(Path(package_dir)))
 
 
 def install_equipment_gated(kind: str, params: dict) -> tuple[bool, dict[str, Any]]:
@@ -5729,6 +5738,65 @@ def import_agent_group(params: dict) -> dict:
     result = import_agent_group_definition(params)
     install_agent_group(result)
     return result
+
+async def import_agent_group_checked(params: dict) -> dict:
+    """Import and install a group, rolling the copy back on an unknown connector.
+
+    A member that names a connector no catalogue can resolve used to be imported
+    anyway: the shelf then offered a group that could never install, and the
+    install failed later naming nothing (#8164). Validate the declared names as
+    soon as the copy lands and drop the import instead.
+    """
+    result = await import_agent_group_definition_checked(params)
+    install_agent_group(result)
+    return result
+
+
+async def import_agent_group_definition_checked(params: dict) -> dict:
+    """Store a local group definition, dropping it when a connector is unknown."""
+    result = import_agent_group_definition(params)
+    package_id = result.get("id")
+    if not isinstance(package_id, str) or not package_id:
+        return result
+    resolved = _resolve_agent_group_definition_dir(package_id)
+    if resolved is None:
+        return result
+    try:
+        names = agent_group_connector_names(resolved[0])
+    except Exception:  # noqa: BLE001 - the install gate reports the same manifest damage
+        _discard_imported_agent_group(package_id)
+        raise
+    try:
+        missing = await _unknown_plugin_connectors(names)
+    except asyncio.CancelledError:
+        # A dropped client never runs the install; the copy must not stay.
+        _discard_imported_agent_group(package_id)
+        raise
+    except Exception:  # noqa: BLE001 - dependency probing must not fail the import
+        logger.warning(
+            "[extension_package_manager] connector check failed for %s", package_id,
+            exc_info=True,
+        )
+        return result
+    if not missing:
+        return result
+    _discard_imported_agent_group(package_id)
+    raise ValueError(f"mcp '{missing[0]}' not found")
+
+
+def _discard_imported_agent_group(package_id: str) -> None:
+    """Remove a just-imported group copy whose connectors cannot be resolved."""
+    local_dir = Path(extended_path(get_local_root(_AGENT_GROUP_KIND))) / package_id
+    try:
+        if local_dir.is_dir():
+            _rmtree(local_dir)
+        remove_agent_group_marketplace_entry(package_id)
+    except Exception:  # noqa: BLE001 - the connector error stays the user-facing one
+        logger.warning(
+            "[extension_package_manager] failed to roll back imported agent_group %s",
+            package_id,
+            exc_info=True,
+        )
 
 
 def import_plugin_package(params: dict) -> dict:
