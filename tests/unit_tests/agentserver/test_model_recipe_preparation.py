@@ -14,6 +14,11 @@ from agent_gateway.common.model_selection import (
 )
 
 from jiuwenswarm.common.opencode_go import OPENCODE_GO_SESSION_HEADER, derive_session_id
+from jiuwenswarm.common.session_affinity import (
+    SESSION_AFFINITY_HEADER,
+    derive_session_affinity_value,
+    resolve_session_scope,
+)
 from jiuwenswarm.server.runtime.agent_adapter import interface_deep as module
 
 
@@ -382,10 +387,12 @@ def test_opencode_recipe_carries_session_header_without_mutating_config(monkeypa
 
     value._create_model(cfg)
 
-    assert _recipe_mcc(value)["custom_headers"] == {
-        "X-Trace": "trace-1",
-        OPENCODE_GO_SESSION_HEADER: derive_session_id("session:session-A"),
-    }
+    headers = _recipe_mcc(value)["custom_headers"]
+    assert headers["X-Trace"] == "trace-1"
+    assert headers[OPENCODE_GO_SESSION_HEADER] == derive_session_id("session:session-A")
+    assert headers[SESSION_AFFINITY_HEADER] == derive_session_affinity_value(
+        resolve_session_scope("session-A")
+    )
     assert cfg == snapshot
     assert (
         module.JiuWenSwarmDeepAdapter._models_config_fingerprint(cfg)
@@ -406,14 +413,19 @@ def test_same_session_is_stable_and_different_sessions_differ(monkeypatch):
     assert first_header != _recipe_mcc(other)["custom_headers"][OPENCODE_GO_SESSION_HEADER]
 
 
-def test_non_vendor_recipe_does_not_gain_a_session_header(monkeypatch):
+def test_non_vendor_recipe_gains_only_gateway_session_header(monkeypatch):
     value, _ = _new_adapter(monkeypatch, "session-A")
     cfg = _opencode_config()
     cfg["models"]["defaults"][0]["model_client_config"]["vendor_key"] = "deepseek"
 
     value._create_model(cfg)
 
-    assert _recipe_mcc(value)["custom_headers"] == {"X-Trace": "trace-1"}
+    headers = _recipe_mcc(value)["custom_headers"]
+    assert headers["X-Trace"] == "trace-1"
+    assert OPENCODE_GO_SESSION_HEADER not in headers
+    assert headers[SESSION_AFFINITY_HEADER] == derive_session_affinity_value(
+        resolve_session_scope("session-A")
+    )
 
 
 def test_cron_runtime_session_id_is_stable_within_one_run(monkeypatch):
@@ -489,9 +501,11 @@ def test_stable_group_selection_is_injected_before_building(monkeypatch):
     value._resolve_stable_model("model_group:mgp_oc")
 
     injected = built[0]
-    assert injected.routes[0].model.client_options["custom_headers"] == {
-        OPENCODE_GO_SESSION_HEADER: derive_session_id("session:session-stable")
-    }
+    headers = injected.routes[0].model.client_options["custom_headers"]
+    assert headers[OPENCODE_GO_SESSION_HEADER] == derive_session_id("session:session-stable")
+    assert headers[SESSION_AFFINITY_HEADER] == derive_session_affinity_value(
+        resolve_session_scope("session-stable")
+    )
     assert "custom_headers" not in resolved.routes[0].model.client_options
 
 
@@ -504,7 +518,9 @@ def test_configured_default_group_is_injected_before_building(monkeypatch):
     value._configured_default_model()
 
     injected = built[0]
-    assert injected.routes[0].model.client_options["custom_headers"] == {
-        OPENCODE_GO_SESSION_HEADER: derive_session_id("session:session-default")
-    }
+    headers = injected.routes[0].model.client_options["custom_headers"]
+    assert headers[OPENCODE_GO_SESSION_HEADER] == derive_session_id("session:session-default")
+    assert headers[SESSION_AFFINITY_HEADER] == derive_session_affinity_value(
+        resolve_session_scope("session-default")
+    )
     assert "custom_headers" not in resolved.routes[0].model.client_options

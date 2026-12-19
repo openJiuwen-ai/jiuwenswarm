@@ -82,6 +82,28 @@ ORGANIZATION_AVAILABILITY = "swarm.organization_availability"
 ORGANIZATION_MODEL = "swarm.organization_model"
 ORGANIZATION_OWNER_INBOX = "swarm.organization_owner_inbox"
 OPENCODE_SESSION = "swarm.opencode_session"
+SESSION_AFFINITY = "swarm.session_affinity"
+
+
+@harness_element(kind=ElementKind.RAIL, name=SESSION_AFFINITY,
+                 description="Give each Team teammate its own session-affinity header.")
+def _build_session_affinity_rail(params: dict[str, Any], context: SwarmBuildContext) -> Any:
+    from jiuwenswarm.agents.harness.team.rails.session_affinity_rail import (
+        SessionAffinityRail,
+    )
+
+    _ = params
+    if str(getattr(context, "role", "") or "") != "teammate":
+        return None
+    identity = str(
+        getattr(context, "member_card_id", None)
+        or getattr(context, "member_name", None)
+        or ""
+    )
+    session_id = str(getattr(context, "session_id", "") or "")
+    if not identity.strip() or not session_id.strip():
+        return None
+    return SessionAffinityRail(session_id, identity)
 
 
 @harness_element(kind=ElementKind.RAIL, name=OPENCODE_SESSION,
