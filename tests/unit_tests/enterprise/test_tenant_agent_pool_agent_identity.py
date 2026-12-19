@@ -1,6 +1,6 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""TenantAgentPool writes the workspace agent identity on scope entry."""
+"""TenantAgentPool skips workspace identity persistence when gateway strips agent_id."""
 
 from __future__ import annotations
 
@@ -54,14 +54,14 @@ def _request(agent_identity: dict[str, str] | None) -> SimpleNamespace:
 
 
 def test_tenant_scope_persists_agent_identity(pool: TenantAgentPool) -> None:
+    """agent-gateway !974 only preserves template refs, so no file is written."""
     async def _run() -> None:
         async with pool.tenant_scope(_request(_IDENTITY)) as manager:
             assert manager.name == "manager"
 
     asyncio.run(_run())
 
-    state = agent_identity_store.read_agent_identity_file("tk")
-    assert state["current_agent_id"] == _AGENT_ID
+    assert not agent_identity_path("tk").exists()
 
 
 def test_tenant_scope_skips_write_without_identity(pool: TenantAgentPool) -> None:
@@ -75,7 +75,7 @@ def test_tenant_scope_skips_write_without_identity(pool: TenantAgentPool) -> Non
 
 
 def test_bind_request_persists_agent_identity(pool: TenantAgentPool) -> None:
-    """HTTP 入口走 bind_request，不经过 tenant_scope，同样要落盘."""
+    """HTTP 入口走 bind_request；gateway !974 移除展示 agent_id 后不落盘."""
     strategy = MultiTenantStrategy(pool)
     manager = SimpleNamespace(name="manager")
 
@@ -85,6 +85,4 @@ def test_bind_request_persists_agent_identity(pool: TenantAgentPool) -> None:
 
     asyncio.run(_run())
 
-    state = agent_identity_store.read_agent_identity_file("tk")
-    assert state["current_agent_id"] == _AGENT_ID
-    assert "agent_name" not in state["current"]
+    assert not agent_identity_path("tk").exists()

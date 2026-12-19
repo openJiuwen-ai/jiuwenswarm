@@ -45,7 +45,6 @@ def test_rebuilds_agent_identity_from_display_headers() -> None:
 
     assert user_id == "u"
     assert metadata["agent_identity"] == {
-        "agent_id": _AGENT_ID,
         "runtime_template_id": "rt-1",
         "agent_template_id": "tpl-1",
     }
