@@ -139,6 +139,7 @@ generated: true
 | [tests/unit_tests/personal_context](#module-tests-unit_tests-personal_context) |
 | [tests/unit_tests/server](#module-tests-unit_tests-server) |
 | [tests/unit_tests/server/extensions](#module-tests-unit_tests-server-extensions) |
+| [tui](#module-tui) |
 | [未分类](#module-unclassified) |
 
 <a id="module-agent-gateway-channel_manager-web"></a>
@@ -1542,6 +1543,15 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261031_1006_ttse-runtime-fixture](tests/unit_tests/agentserver/B_20261031_1006_ttse-runtime-fixture.md) | B | TTSE runtime UT 使用版本化夹具修复整批 setup error | xinyang_bali | 无独立 D：修复用户报告的 CI 测试数据缺失，保持现有 plugin_runtime v1 与生产默认打包路径，无独立 D。 |
+
+<a id="module-tui"></a>
+
+## tui
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261216_2043_autofix-pr-canonical-code-modes](jiuwenswarm/channels/tui/B_20261216_2043_autofix-pr-canonical-code-modes.md) | B | TUI /autofix-pr 模式守卫在 canonical 模式下误拒绝 | xiaozou-second | 无独立 D：修正命令守卫到 canonical 模式命名，不改变 /autofix-pr 的业务流程与模式语义，无独立设计。 |
+
 
 <a id="module-unclassified"></a>
 
