@@ -14,6 +14,7 @@ from jiuwenswarm.common.utils import (
     get_multi_tenant_user_workspace_dir,
     seed_tenant_agent_workspace,
 )
+from jiuwenswarm.perf.timing_log import emit_timing
 from jiuwenswarm.server.runtime.reload_result import (
     ReloadAggregateResult,
     log_agent_config_hot_reload,
@@ -1383,7 +1384,9 @@ class TenantAgentPool:
         started = time.monotonic()
         # ``asyncio.wait`` joins without propagating the prewarm task's
         # exception.  Cancellation of the waiting chat request still propagates.
+        emit_timing("prewarm_wait_start", session_id=sid)
         await asyncio.wait({task})
+        emit_timing("prewarm_wait_end", session_id=sid)
         session_prepare_tracker.mark_joined(sid, (time.monotonic() - started) * 1000)
 
     async def prewarm_session_in_background(

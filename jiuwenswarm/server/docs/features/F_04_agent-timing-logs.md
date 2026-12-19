@@ -1,41 +1,47 @@
 # Agent 耗时明细日志
 
-## 元信息
+2026-12-17 · [S_12 日志规范](../../../common/docs/specs/S_12_observability-and-logging.md) · [B_19 日志归属](../bugfix/B_19_timing-correlation.md)
 
-| 项 | 值 |
+## 启用和读取
+
+启动前设置 `PERF_TIMING_LOGS_ENABLED=true`，保留默认启用的请求汇总（若已关闭，模型和工具 Rail 事件需要 `PERF_SUMMARY_ENABLED=true`），
+在两仓的 INFO 日志中搜索 `[TIMING-V2]`。旧版六类耗时明细停止输出。请求汇总及 latency 日志继续使用原格式。
+
+```text
+[TIMING-V2] event=request_start request_id=r1 timestamp=2026-12-16T01:00:00.000000Z method=chat.send channel_id=officeclaw
+```
+
+## 首帧和回答
+
+| 边界 | 含义 |
 |---|---|
-| 日期 | 2026-11-30 |
-| 范围 | AgentServer 启动、会话装配与预热、OfficeAce PC 召回、RequestSummaryRail 模型与工具尝试 |
-| 关联 spec | [S_12_observability-and-logging](../../../common/docs/specs/S_12_observability-and-logging.md) |
-| 测试基线 | 见验证 |
+| `request_start` → `llm_first_chunk` | 已解析请求进入分发至模型流返回首块，首块可能只有元数据 |
+| `request_start` → `first_token` | 至服务端流生产者收到首帧，用 `event_type` 区分推理、工具和正文 |
+| `request_start` → `first_answer` | 至已有回答事件判断首次命中，不能保证正文非空 |
+| `stream_producer_done` → `request_end` | 流生产完成信号至服务端分发收尾，不含客户端渲染 |
 
-## 背景
+## 调用和并行
 
-现有 AgentServer 启动文本日志和请求级汇总可以定位整轮慢请求，但逐次模型、工具和自动召回在主日志中缺少可筛选的耗时明细。
-
-## 决策
-
-- 沿用现有启动锚点、会话装配时间和请求性能回调。输出独立的 `jiuwenswarm.server.timing` 日志，现有请求汇总字段与 `request_summaries.jsonl` 格式保持兼容。
-- 仅在启用后保留在途调用元数据。完成和异常回调一次性消费该记录，SDK 跳过回调时由请求收尾消费。首包耗时只使用关联到调用 ID 的单份流式样本。
-- 工具计时按当前请求内的 agent、ReAct 轮次、重试序号和工具调用 ID 匹配。缺少工具调用 ID 时使用每次尝试的序号，保存在单个回调上下文中，避免并行工具共享 `extra` 时串号。
-- OfficeAce PC 走已有 Provider 的 `prefetch` 入口，保留 SDK 预热缓存、请求内容和返回语义。主动检索只在工具日志归类。
-- 从 JiuwenSwarm 的用户配置读取开关。RelayClaw 只负责启动 sidecar，沿用 sidecar 原有日志目录与配置入口。
-- 以 wheel 嵌入宿主时，可在进程启动前设置 `PERF_TIMING_LOGS_ENABLED=true` 覆盖 YAML。开关复用性能配置快照；模型和工具事件仍由已挂载的请求回调产生。
-
-## 拒绝的方案
-
-- 把调用列表塞进汇总会推迟记录到整轮结束，并把长请求的明细集中到单行。分次事件沿用现有日志轮转并可按请求 ID 追查。
-- 从文本 `[MODEL_HTTP]` 日志或 APM span 反推时长会混入辅助模型用途，并使本地日志依赖 SDK 文案或 Trace Provider。
+- DeepAgent 组织任务，ReActAgent 执行模型和工具循环。两层分别观察调用前钩子、主体和调用后钩子。
+- `memory_wait_done` 表示前台等待结束。出现 `memory_wait_pending` 时查询仍在后台继续。以 Provider 查询正常返回的 `memory_recall_end` 为召回终点，另看 `memory_attach_end` 判断是否写入提示词。
+- 主、子 Agent 使用相同的请求汇总 Rail。模型尝试用 `llm_call_id`，流用 `span_id`，工具用 `tool_call_id`。结合 Agent、轮次和重试序号区分并发调用。辅助模型流无法唯一归属时单独保留。
+- `llm_call_start/end` 和 `tool_call_start/end` 计量请求汇总 Rail 两次回调之间的耗时。拦截或 `force_finish` 后仍可能触发结束回调。`status` 沿用请求汇总的判定，单凭 `ok` 无法确认实际执行或业务成功。
+- `before_model_call_done` 表明已进入模型调用主体，流式调用看 `llm_stream_start/end`。工具是否进入执行函数看 `tool_execute_start`，与 `tool_execute_end` 配对计算执行耗时。执行函数正常返回也可能带有失败结果。
+- 只记录现有值。缺失标识、异常重试或取消时保留不完整记录。一次请求内并行区间不能直接相加。
+- `session_prepare_end` 在新建路径记录 `ok` 或 `degraded`，已有实例返回时记录 `reused`。同一请求可发生多次会话获取，分别配对。
+- `checkpoint_ready` 表示配置与检查点后端准备完成。`instance_create_end` 到 `session_pre_run_done` 覆盖创建 Session 以及检查点恢复。后面的 `history_loaded` 也可能只是检查后发现没有可恢复的历史。
 
 ## 验证
 
-- Windows 本地 `.venv` 运行 perf、请求汇总、会话预热、OfficeAce PC 召回、AgentServer 启动及 JSON 格式化相关测试，共 185 项通过。测试退出时，AgentServer 的 `atexit` 日志写入已关闭的 pytest 输出流，打印了一条日志告警。
-- PR 检视后用根目录 `pytest.ini` 的 AUTO 模式重跑上述范围，186 项通过。召回的三个参数化用例均实际运行。工具回归覆盖不同回调上下文、跨轮次复用工具调用 ID，以及无 ID 的并发工具。另通过锁定版 SDK 的 `AbilityManager.execute` 注入工具结果，核对了失败、重试成功和另一工具成功的三条记录。
-- 后续检视用扩展字段复现了保留字段重名导致的 `TypeError`。收集入口过滤保留字段后，重跑同一范围 187 项通过，覆盖保留字段优先级和无 ID 工具的独立计时。
-- 在临时目录通过用户 YAML 开启 `dual` 和耗时明细，确认实际 logger 同时生成 `agent_server.log` 和 `agent_server.json`，并逐行解析 JSON 核对 `event`、`duration_ms`、`status` 和 `rid`。
-- RelayClaw 登录后的完整 PC 对话尚未实测。
+`tests/unit_tests/perf/test_timing_log.py` 覆盖开关、UTC 格式、会话启动请求号、模型流关联、辅助调用隔离、重试、用量、并发工具和日志异常。
+会话和 Provider 的回归用例分别位于 `tests/unit_tests/server/handlers/test_session_prepare.py` 和
+`tests/unit_tests/agentserver/memory/test_external_memory_builder.py`。
 
-## 已知遗留
+### 2026-12-18 依赖与回调验证
 
-- 确认范围是 RelayClaw PC 单 Agent 对话。Team、独立 SDK 调用和压缩等旁路需要独立验证。
-- Provider 解读 `empty_or_fallback` 以及 SDK 超时取消的限制见 S_12。请求级挂起调用的时间截至请求结束，和底层调用实际退出时间可能不同。
+`uv.lock` 选用 Core `c5bb4bc85`，同时包含记忆打点和默认配置项 `window_overlap_ratio` 的支持。
+仅包含记忆打点的前一版本在创建普通 Agent 和 Flash Agent 会话时均未通过配置校验。
+更新后，两种模式均通过 `tests/integration/test_session_prepare_equivalence.py` 的会话等价性验证。
+
+工具拦截和强制结束用例验证了回调按调用 ID 配对。对照执行时，被拦截的工具没有产生
+`tool_execute_start`，正常执行和执行失败的工具都产生了执行事件。开关打点前后执行次数和请求汇总状态一致。
