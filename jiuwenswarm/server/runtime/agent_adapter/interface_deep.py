@@ -11616,9 +11616,12 @@ class JiuWenSwarmDeepAdapter:
                     )
                     continue
                 rails = register_fn()
-                if rails and not isinstance(rails, list):
-                    rails = [rails]
-                extra_rails.extend(rails or [])
+                if rails is None:
+                    continue
+                if isinstance(rails, (list, tuple)):
+                    extra_rails.extend(rails)
+                else:
+                    extra_rails.append(rails)
                 logger.info(
                     "[JiuWenSwarmDeepAdapter] Loaded %d rail(s) from '%s'",
                     len(rails or []),
