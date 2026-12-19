@@ -104,6 +104,7 @@ from jiuwenswarm.server.runtime.skill.skill_type import (
     SKILL_TYPE_SKILLPACK,
     SKILL_TYPE_SWARM,
     detect_skill_type,
+    is_swarm_kind,
 )
 from jiuwenswarm.server.runtime.skill.skillpack import (
     SkillPackDefinition,
@@ -4614,6 +4615,19 @@ class SkillManager:
             logger.error("Team Skills Hub init 失败: %s", exc)
             return {"success": False, "detail": str(exc)[:500]}
 
+    @staticmethod
+    def _is_script_only_swarmflow(root: Path, meta: dict) -> bool:
+        """Recognize the creator's role-free script layout without loading user code."""
+        if meta.get("kind") != "swarm-skill" or meta.get("roles") not in (None, []):
+            return False
+        if not _is_file_long(root / "scripts" / "workflow.py"):
+            return False
+        # Mirror swarmskill-creator's detect_structure. Mixed layouts still require roles.
+        return not any(
+            _exists_long(root / name)
+            for name in ("roles", "workflow.md", "bind.md", "dependencies.yaml", "prompts")
+        )
+
     async def handle_skills_team_skills_hub_validate(self, params: dict) -> dict:
         """校验 TeamSkills 目录结构与 SKILL.md 内容。"""
         path_raw = str(params.get("path") or "").strip()
@@ -4643,10 +4657,10 @@ class SkillManager:
             params.get("skill_type") or params.get("plugin_type") or params.get("type") or ""
         ).strip().lower()
         if skill_type not in {"teamskills", "skill"}:
-            skill_type = "teamskills" if str(meta.get("kind", "")).strip() == "team-skill" else "skill"
+            skill_type = "teamskills" if is_swarm_kind(meta.get("kind")) else "skill"
 
         errors: list[str] = []
-        if skill_type == "teamskills":
+        if skill_type == "teamskills" and not self._is_script_only_swarmflow(skill_root, meta):
             roles = meta.get("roles", [])
             if not isinstance(roles, list) or not roles:
                 errors.append("frontmatter `roles` must be a non-empty list")
