@@ -896,6 +896,21 @@ async def test_member_exhausted_error_terminal_with_cascade() -> None:
 
 
 @pytest.mark.asyncio
+async def test_member_exhausted_wrap_up_soft_clean_terminal() -> None:
+    """全员耗尽收尾轮：干净软终态，无 error、无级联。"""
+    h = _Harness()
+    arb = h.build()
+    outcome = await arb.propose(
+        {"source": ProposalSource.MEMBER_EXHAUSTED_WRAP_UP}
+    )
+    assert outcome == Outcome.EMITTED_SOFT
+    terminal = h.terminals()[0]
+    assert "error" not in terminal
+    assert terminal["is_complete"] is True
+    assert h.cascades == []
+
+
+@pytest.mark.asyncio
 async def test_settle_unknown_exhausted_degraded_soft_terminal(monkeypatch) -> None:
     """降级标记在场时耗尽兜底按「完成+告警」：终态携带降级详情。"""
     _fast_windows(monkeypatch, quiet=0.01)

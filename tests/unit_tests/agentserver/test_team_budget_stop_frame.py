@@ -11,6 +11,8 @@ from jiuwenswarm.server.runtime.agent_adapter import team_budget_guard
 from jiuwenswarm.server.runtime.agent_adapter.team_budget_guard import (
     _cancel_member_exhaustion_fallbacks,
     _handle_budget_stop_frame,
+    _maybe_arm_member_terminal_fallback,
+    _terminal_model_error_code,
 )
 
 
@@ -62,6 +64,23 @@ async def test_leader_total_scope() -> None:
     )
     assert finish is True
     assert arb.proposals[0]["scope"] == "total"
+
+
+@pytest.mark.asyncio
+async def test_leader_member_exhausted_wrap_up_proposal() -> None:
+    """全员耗尽收尾轮：leader 帧提案软终态源并即时收流。"""
+    arb = _Arbiter()
+    finish = await _handle_budget_stop_frame(
+        parsed={"stop_reason": "member_exhausted"},
+        is_leader=True,
+        chunk=SimpleNamespace(source_member=None),
+        channel_id="ch",
+        session_id="s1",
+        arbiter=arb,
+        round_id=7,
+    )
+    assert finish is True
+    assert arb.proposals == [{"source": "member_exhausted_wrap_up"}]
 
 
 @pytest.mark.asyncio
@@ -273,6 +292,102 @@ async def test_member_fallback_silent_without_unassigned(
     await asyncio.sleep(0.1)
     assert arb.proposals == []
     assert "s1:7:m1" not in team_budget_guard._member_exhaustion_timers
+
+
+@pytest.mark.asyncio
+async def test_repeated_arm_keeps_first_deadline(monkeypatch) -> None:
+    """同一回合同一成员重复报错不得重置 600s。"""
+    monkeypatch.setattr(
+        team_budget_guard, "_MEMBER_EXHAUSTED_KILL_FALLBACK_SEC", 3600.0,
+    )
+    arb = _Arbiter()
+    team_budget_guard._arm_member_exhaustion_fallback(
+        "ch", "s-arm", "m1", propose=arb.propose, round_id=7,
+    )
+    key = "s-arm:7:m1"
+    first = team_budget_guard._member_exhaustion_timers[key]
+    team_budget_guard._arm_member_exhaustion_fallback(
+        "ch", "s-arm", "m1", propose=arb.propose, round_id=7,
+    )
+    try:
+        assert team_budget_guard._member_exhaustion_timers[key] is first
+    finally:
+        team_budget_guard._cancel_member_exhaustion_fallbacks(
+            "s-arm", round_id=7,
+        )
+
+
+def test_terminal_model_error_code_uses_first_harness_prefix() -> None:
+    parsed = {"error": "[181006] model stream truncated: upstream [500]"}
+    assert _terminal_model_error_code(parsed) == 181006
+    assert _terminal_model_error_code({"error": "no code here"}) is None
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "upstream returned [500123] boom",
+        "tool output cites [123456]",
+        "[ERROR][181006] not a harness prefix",
+    ],
+)
+def test_terminal_model_error_code_requires_prefix(error) -> None:
+    """方括号数字不在行首时不得当作 harness 错误码（防误武装）。"""
+    assert _terminal_model_error_code({"error": error}) is None
+
+
+def test_terminal_model_error_code_allows_leading_whitespace() -> None:
+    assert _terminal_model_error_code({"error": "  [181006] boom"}) == 181006
+
+
+@pytest.mark.parametrize("code", [181001, 181006, 181002])
+def test_member_terminal_error_codes_arm_fallback(monkeypatch, code) -> None:
+    armed: list[tuple] = []
+
+    def _fake_arm(channel_id, session_id, member_name, *, propose, round_id=None):
+        armed.append((channel_id, session_id, member_name, round_id))
+
+    monkeypatch.setattr(
+        team_budget_guard, "_arm_member_exhaustion_fallback", _fake_arm,
+    )
+    _maybe_arm_member_terminal_fallback(
+        parsed={"error": f"[{code}] boom", "member_name": "m1"},
+        is_leader=False,
+        channel_id="ch",
+        session_id="s1",
+        arbiter=_Arbiter(),
+        round_id=7,
+    )
+    assert armed == [("ch", "s1", "m1", 7)]
+
+
+@pytest.mark.parametrize(
+    "parsed,is_leader",
+    [
+        ({"error": "[181006] boom", "member_name": "m1"}, True),
+        ({"error": "[181006] boom", "member_name": "m1",
+          "retry_notice": True}, False),
+        ({"error": "[181006] boom", "member_name": "m1",
+          "degraded": True}, False),
+        ({"error": "tool failed", "member_name": "m1"}, False),
+    ],
+)
+def test_member_terminal_fallback_not_armed(monkeypatch, parsed, is_leader) -> None:
+    armed: list[tuple] = []
+    monkeypatch.setattr(
+        team_budget_guard,
+        "_arm_member_exhaustion_fallback",
+        lambda *args, **kwargs: armed.append((args, kwargs)),
+    )
+    _maybe_arm_member_terminal_fallback(
+        parsed=parsed,
+        is_leader=is_leader,
+        channel_id="ch",
+        session_id="s1",
+        arbiter=_Arbiter(),
+        round_id=7,
+    )
+    assert armed == []
 
 
 def test_cancel_fallbacks_only_on_terminal_emitted(monkeypatch) -> None:
