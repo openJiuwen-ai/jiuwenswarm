@@ -172,6 +172,21 @@ import SkillIcon from '../../assets/agent-management/agent-skill.svg?react';
 import CommandIcon from '../../assets/chat/command.svg?react';
 import closeSvg from '../../assets/work-mode/close.svg?raw';
 import { insertPlainText } from '../../utils/textEditCommands';
+import { WebUIHost, type WebUIStyleOverrides } from '../../features/webui';
+
+const pluginModelBeforeStyles: WebUIStyleOverrides = {
+  Button: {
+    className: 'chat-input-actions__plugin-btn',
+    iconClassName: 'chat-input-actions__plugin-btn-icon',
+    labelClassName: 'chat-input-actions__plugin-btn-label',
+  },
+  Dropdown: { className: 'chat-input-actions__plugin-dropdown' },
+  Box: { unstyled: true, className: 'flex min-w-0 items-center gap-1.5' },
+  Icon: { className: 'chat-input-actions__plugin-media' },
+  Avatar: { className: 'chat-input-actions__plugin-media' },
+  Image: { className: 'chat-input-actions__plugin-media' },
+  Text: { className: 'chat-input-actions__plugin-text' },
+};
 // 个人上下文图标——文档/知识库隐喻，与 SessionSidebar 的 personalContextNavIcon 同源内联 SVG。
 function PersonalContextIcon(props: SVGProps<SVGSVGElement>) {
   return (
@@ -5965,6 +5980,14 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
           )} */}
 
                 {(isAgentMode || isTeamMode) && <ContextUsageIndicator />}
+
+                <WebUIHost
+                  slotId="conversation.input.model.before"
+                  layout="row"
+                  className={cx('chat-input-actions__plugin-slot', isListening && 'chat-input-actions__plugin-slot--hidden')}
+                  instanceClassName="flex min-w-0 items-center gap-1.5"
+                  styles={pluginModelBeforeStyles}
+                />
 
                 {isListening ? <RecordingWaveform level={audioLevel} /> : workMode === 'design' ? (
                   <DesignerModelSelector sessionId={activeSessionId ?? undefined}

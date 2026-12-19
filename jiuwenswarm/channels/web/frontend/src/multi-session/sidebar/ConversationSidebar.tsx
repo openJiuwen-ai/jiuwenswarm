@@ -49,7 +49,12 @@ import PinIcon from '../../assets/work-mode/pin.svg?react';
 import PlusIcon from '../../assets/work-mode/plus.svg?react';
 import UnpinIcon from '../../assets/work-mode/unpin.svg?react';
 import PanelCollapseIcon from '../../assets/panel-collapse.svg?react';
-import { WebUINavigationHost, type WebUIStyleOverrides } from '../../features/webui';
+import {
+  WebUIHost,
+  WebUINavigationHost,
+  type WebUIHostProps,
+  type WebUIStyleOverrides,
+} from '../../features/webui';
 
 const pluginTaskStyles: WebUIStyleOverrides = {
   Button: {
@@ -62,6 +67,19 @@ const pluginTaskStyles: WebUIStyleOverrides = {
   },
   Box: { unstyled: true, className: 'flex min-w-0 flex-col gap-2' },
 };
+
+const pluginModeMenuStyles: WebUIStyleOverrides = {
+  Button: {
+    unstyled: true,
+    className: 'conversation-sidebar__mode-plugin-item',
+    iconClassName: 'conversation-sidebar__mode-plugin-icon',
+    labelClassName: 'conversation-sidebar__mode-plugin-label',
+  },
+  Box: { unstyled: true, className: 'flex min-w-0 flex-col gap-1' },
+};
+
+// Display-only host inside the dropdown reuses the pre-mounted slot owner without re-sending ui.ready.
+const MODE_MENU_DISPLAY_OPTIONS: WebUIHostProps['mountOptions'] = { notifyReady: false };
 
 const UNREAD_KEY = 'jiuwenswarm_session_unread';
 const RELATIVE_TIME_REFRESH_MS = 60_000;
@@ -1312,6 +1330,7 @@ export function ConversationSidebar({
               </span>
               {!enterprise && <ChevronDown size={15} className={workModeMenuOpen ? 'is-open' : ''} />}
             </button>
+            {!enterprise && <WebUIHost slotId="task.mode.menu" mountOnly workMode={workMode} />}
             {!enterprise && workModeMenuOpen ? (
               <div className="conversation-sidebar__mode-menu" role="menu" data-testid="multi-session-work-mode-menu">
                 <button
@@ -1376,6 +1395,15 @@ export function ConversationSidebar({
                     {selectedMode === 'acp' ? <Check size={16} /> : null}
                   </button>
                 )}
+                <WebUIHost
+                  slotId="task.mode.menu"
+                  mountLocal={false}
+                  mountOptions={MODE_MENU_DISPLAY_OPTIONS}
+                  className="conversation-sidebar__mode-menu-plugins"
+                  instanceClassName="flex min-w-0 flex-col gap-1"
+                  styles={pluginModeMenuStyles}
+                  onActivate={() => setWorkModeMenuOpen(false)}
+                />
               </div>
             ) : null}
             {onToggleCollapse && !hideCollapseButton && (

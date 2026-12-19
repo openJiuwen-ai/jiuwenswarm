@@ -6,7 +6,12 @@
 export { createWebUIAppRuntime } from './assembly/index.ts';
 export type { WebUIAppRuntime, WebUIAppRuntimeOptions } from './assembly/index.ts';
 
-export { WebUIProvider, useWebUIRendererRegistry, useWebUIRuntime } from './react/WebUIProvider.tsx';
+export {
+  WebUIProvider,
+  useOptionalWebUIAppContext,
+  useWebUIRendererRegistry,
+  useWebUIRuntime,
+} from './react/WebUIProvider.tsx';
 export type { WebUIAppContextValue, WebUIProviderProps } from './react/WebUIProvider.tsx';
 export { WebUIAppRoot } from './react/WebUIAppRoot.tsx';
 export type { WebUIAppRootProps } from './react/WebUIAppRoot.tsx';

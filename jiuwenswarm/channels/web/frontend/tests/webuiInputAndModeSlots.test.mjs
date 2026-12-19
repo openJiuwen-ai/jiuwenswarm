@@ -1,0 +1,433 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { after, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import i18next from 'i18next';
+import { I18nextProvider } from 'react-i18next';
+import { JSDOM, VirtualConsole } from 'jsdom';
+import { createServer } from 'vite';
+import svgr from 'vite-plugin-svgr';
+
+const virtualConsole = new VirtualConsole();
+virtualConsole.on('jsdomError', (error) => {
+  if (error.type !== 'css parsing') throw error;
+});
+const dom = new JSDOM('<!doctype html><div id="root"></div>', {
+  url: 'http://localhost/',
+  pretendToBeVisual: true,
+  virtualConsole,
+});
+dom.window.matchMedia = (query) => ({
+  matches: false,
+  media: query,
+  addEventListener() {},
+  removeEventListener() {},
+});
+const previousGlobals = new Map();
+for (const [name, value] of Object.entries({
+  window: dom.window,
+  document: dom.window.document,
+  localStorage: dom.window.localStorage,
+  navigator: dom.window.navigator,
+  Node: dom.window.Node,
+  HTMLElement: dom.window.HTMLElement,
+  Element: dom.window.Element,
+  CustomEvent: dom.window.CustomEvent,
+  MutationObserver: dom.window.MutationObserver,
+  getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  ResizeObserver: class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
+  requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
+  cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
+  IS_REACT_ACT_ENVIRONMENT: true,
+})) {
+  previousGlobals.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+  Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+}
+after(() => {
+  dom.window.close();
+  for (const [name, descriptor] of previousGlobals) {
+    if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+    else delete globalThis[name];
+  }
+});
+
+const vite = await createServer({
+  configFile: false,
+  plugins: [
+    svgr(),
+    {
+      name: 'no-optional-application-plugins',
+      enforce: 'pre',
+      transform(code, id) {
+        if (!id.endsWith('/applicationPlugins/ApplicationPluginOutlet.tsx')) return;
+        return code.replace(
+          "import.meta.glob<BundledPluginModule>('../../../../../extensions/*/frontend/index.tsx', { eager: true })",
+          '{}',
+        );
+      },
+    },
+  ],
+  resolve: {
+    alias: { '@webui-resources': fileURLToPath(new URL('../../../../resources/extensions_v2/webui', import.meta.url)) },
+    dedupe: ['react', 'react-dom', 'react-i18next', 'i18next', 'zustand'],
+  },
+  cacheDir: 'node_modules/.cache/webui-input-mode-slots/vite',
+  server: { middlewareMode: true, hmr: false, watch: null },
+  define: { 'import.meta.env.DEV': false },
+});
+
+let modules;
+try {
+  modules = await Promise.all([
+    vite.ssrLoadModule('/src/components/ChatPanel/InputArea.tsx'),
+    vite.ssrLoadModule('/src/multi-session/sidebar/ConversationSidebar.tsx'),
+    vite.ssrLoadModule('/src/features/webui/index.ts'),
+    vite.ssrLoadModule('/src/features/webui/catalog/componentCatalog.ts'),
+    vite.ssrLoadModule('/src/features/webui/runtime/createWebUIRuntime.ts'),
+    vite.ssrLoadModule('/src/features/webui/transport/mockTransport.ts'),
+    vite.ssrLoadModule('/src/stores/chatStore.ts'),
+    vite.ssrLoadModule('/src/stores/sessionStore.ts'),
+    vite.ssrLoadModule('/src/stores/workspaceStore.ts'),
+    vite.ssrLoadModule('/src/stores/authStore.ts'),
+    vite.ssrLoadModule('/src/services/webClient.ts'),
+  ]);
+} finally {
+  await vite.close();
+}
+
+const [
+  { InputArea },
+  { ConversationSidebar },
+  { WebUIProvider, WebUISlotProvider, createComponentRendererRegistry },
+  { componentCatalog },
+  { createWebUIRuntime },
+  { createMockTransport },
+  { useChatStore },
+  { useSessionStore },
+  { useWorkspaceStore },
+  { useAuthStore },
+  { webClient },
+] = modules;
+
+const NEW_CONVERSATION_ID = 'new';
+
+const i18n = i18next.createInstance();
+await i18n.init({
+  lng: 'zh',
+  initImmediate: false,
+  showSupportNotice: false,
+  resources: {
+    zh: { translation: JSON.parse(readFileSync(new URL('../src/i18n/locales/zh.json', import.meta.url), 'utf8')) },
+  },
+});
+
+const noop = () => {};
+
+async function withWebUI(run) {
+  const transport = createMockTransport();
+  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+  runtime.start();
+  const registry = createComponentRendererRegistry();
+  const root = createRoot(document.getElementById('root'));
+  try {
+    await run({ transport, runtime, registry, root });
+  } finally {
+    await act(async () => root.unmount());
+    runtime.dispose();
+  }
+}
+
+test('InputArea mounts session-scoped conversation.input.model.before left of model selector in active sessions', async () => {
+  const stores = [useChatStore, useSessionStore, useWorkspaceStore, useAuthStore];
+  const previous = stores.map((store) => store.getState());
+  const originalRequest = webClient.request;
+  webClient.request = async () => ({ skills: [], commands: [], groups: [], agentGroups: [], items: [] });
+  window.__JIUWENSWARM_EDITION__ = 'personal';
+  useAuthStore.setState({ initialized: true, enabled: false, islogin: true, campaignState: 'off' });
+  useWorkspaceStore.setState({ workMode: 'work', projects: [], pinnedSessions: [], loadProjects: async () => true });
+  useChatStore.getState().ensureRuntime(NEW_CONVERSATION_ID);
+  useSessionStore.getState().ensureRuntime(NEW_CONVERSATION_ID);
+  useSessionStore.setState({
+    currentSession: null,
+    sessions: [],
+    chatAvailableModels: [{ model_name: 'demo-model', display_name: 'Demo Model', enabled: true }],
+    defaultModelName: 'demo-model',
+  });
+  useChatStore.getState().setActiveSessionId(NEW_CONVERSATION_ID);
+
+  try {
+    await withWebUI(async ({ transport, runtime, registry, root }) => {
+      const renderForSession = async (slotSessionId) => {
+        await act(async () => {
+          root.render(
+            createElement(
+              I18nextProvider,
+              { i18n },
+              createElement(
+                WebUIProvider,
+                { runtime, registry },
+                createElement(
+                  WebUISlotProvider,
+                  { sessionId: slotSessionId },
+                  createElement(InputArea, {
+                    onSubmit: noop,
+                    onEnsureSession: async () => null,
+                    onForkSession: async () => {},
+                    onPersistMedia: async () => ({}),
+                    onPersistDocuments: async () => ({}),
+                    onDiscardMedia: noop,
+                    onInterrupt: noop,
+                    onCancel: noop,
+                    onSwitchMode: noop,
+                    isProcessing: false,
+                  }),
+                ),
+              ),
+            ),
+          );
+        });
+      };
+
+      // New conversation: sessionId in WebUISlotProvider is null, so session-scoped slot does not dispatch ui.ready.
+      await renderForSession(null);
+
+      const newConvReady = transport.dispatches.find(
+        (d) => d.event === 'ui.ready' && d.target.slotId === 'conversation.input.model.before',
+      );
+      assert.equal(newConvReady, undefined, 'session-scoped slot must not dispatch ui.ready without a sessionId');
+
+      // Active conversation: session-scoped slot dispatches ui.ready with sessionId and renders left of model selector.
+      useChatStore.getState().ensureRuntime('sess-active');
+      useSessionStore.getState().ensureRuntime('sess-active');
+      useChatStore.getState().setActiveSessionId('sess-active');
+      await renderForSession('sess-active');
+
+      const ready = transport.dispatches.find(
+        (d) => d.event === 'ui.ready' && d.target.slotId === 'conversation.input.model.before',
+      );
+      assert.ok(ready, 'InputArea must dispatch ui.ready for conversation.input.model.before in an active session');
+      assert.notEqual(ready.target.scope, 'application');
+      assert.equal(ready.target.sessionId, 'sess-active');
+
+      await act(async () => {
+        transport.injectRenderFrame({
+          target: {
+            scope: 'session',
+            session_id: 'sess-active',
+            slot_id: 'conversation.input.model.before',
+            package_id: 'pkg.effort',
+            instance_key: 'main',
+          },
+          schema_version: 1,
+          revision: 1,
+          mode: 'replace',
+          root: {
+            component: 'Button',
+            props: { value: '深度分析', size: 'small' },
+            events: { 'ui.click': { id: 'effort.toggle' } },
+          },
+        });
+      });
+
+      const actions = document.querySelector('[data-testid="chat-panel-input-actions"]');
+      assert.ok(actions, 'chat-panel-input-actions should exist');
+      const activeHost = actions.querySelector('[data-testid="webui-host"][data-variant="conversation.input.model.before"]');
+      assert.ok(activeHost, 'conversation.input.model.before host should render inside chat-panel-input-actions');
+      assert.match(activeHost.textContent, /深度分析/);
+
+      const modelTrigger = actions.querySelector('[data-testid="chat-panel-model-selector-trigger"], .chat-model-selector');
+      assert.ok(modelTrigger, 'model selector should exist in chat-panel-input-actions');
+      assert.ok(
+        Boolean(activeHost.compareDocumentPosition(modelTrigger) & Node.DOCUMENT_POSITION_FOLLOWING),
+        'plugin slot must appear to the left of (before in DOM order) the model selector',
+      );
+
+      // Button exposes dedicated icon/label classes so narrow-mode CSS can collapse label to icon-only.
+      const btnLabel = activeHost.querySelector('.chat-input-actions__plugin-btn-label');
+      assert.ok(btnLabel, 'plugin Button should receive label class for narrow-mode icon collapse');
+      assert.equal(btnLabel.textContent, '深度分析');
+
+      const css = readFileSync(new URL('../src/components/ChatPanel/ChatPanel.css', import.meta.url), 'utf8');
+      assert.match(css, /\.chat-input-actions__plugin-slot[\s\S]*white-space:\s*nowrap/);
+      assert.match(css, /\.chat-input-actions__plugin-slot--hidden\s*\{\s*display:\s*none;/);
+      assert.match(
+        css,
+        /@container\s*\(max-width:\s*440px\)[\s\S]*\.chat-input-actions__plugin-btn-label\s*\{\s*display:\s*none;/,
+        'narrow container query should hide plugin button label when icon is present',
+      );
+      assert.match(
+        css,
+        /@container\s*\(max-width:\s*440px\)[\s\S]*\.chat-input-actions__plugin-dropdown:has\(\.chat-input-actions__plugin-media\)/,
+        'narrow container query should collapse plugin dropdown label via semantic classes without data-testid coupling',
+      );
+      assert.doesNotMatch(
+        css,
+        /\.chat-input-actions__plugin-dropdown[\s\S]*data-testid/,
+        'production CSS should not couple to data-testid selectors',
+      );
+    });
+  } finally {
+    stores.forEach((store, index) => store.setState(previous[index], true));
+    webClient.request = originalRequest;
+    delete window.__JIUWENSWARM_EDITION__;
+    localStorage.clear();
+  }
+});
+
+test('ConversationSidebar preloads task.mode.menu, renders items below built-in modes, and closes menu on click', async () => {
+  const previousWorkspace = useWorkspaceStore.getState();
+  window.__JIUWENSWARM_EDITION__ = 'personal';
+  useWorkspaceStore.setState({ workMode: 'work', projects: [], pinnedSessions: [], loadProjects: async () => true });
+
+  try {
+    await withWebUI(async ({ transport, runtime, registry, root }) => {
+      await act(async () => {
+        root.render(
+          createElement(
+            I18nextProvider,
+            { i18n },
+            createElement(
+              WebUIProvider,
+              { runtime, registry },
+              createElement(
+                WebUISlotProvider,
+                { sessionId: null },
+                createElement(ConversationSidebar, {
+                  activeSessionId: null,
+                  onNew: noop,
+                  onSelect: noop,
+                  onOpenCron: noop,
+                  isCronActive: false,
+                  peek: false,
+                }),
+              ),
+            ),
+          ),
+        );
+      });
+
+      // Menu is closed initially, yet task.mode.menu has already registered and sent ui.ready.
+      assert.equal(document.querySelector('[data-testid="multi-session-work-mode-menu"]'), null);
+      const ready = transport.dispatches.find(
+        (d) => d.event === 'ui.ready' && d.target.slotId === 'task.mode.menu',
+      );
+      assert.ok(ready, 'ConversationSidebar must preload task.mode.menu before menu opens');
+      assert.equal(ready.target.scope, 'application');
+      assert.equal(ready.target.sessionId, '');
+
+      await act(async () => {
+        transport.injectRenderFrame({
+          target: {
+            scope: 'application',
+            slot_id: 'task.mode.menu',
+            package_id: 'pkg.dataswarm',
+            instance_key: 'main',
+          },
+          schema_version: 1,
+          revision: 1,
+          mode: 'replace',
+          root: {
+            component: 'Button',
+            props: { value: '数据分析' },
+            events: { 'ui.click': { id: 'mode.dataswarm' } },
+          },
+        });
+      });
+
+      // Open dropdown menu -> plugin item renders immediately below Design mode button,
+      // and opening the dropdown does not send a duplicate ui.ready.
+      const trigger = document.querySelector('[data-testid="multi-session-work-mode-trigger"]');
+      assert.ok(trigger);
+      await act(async () => trigger.click());
+
+      const readyCount = transport.dispatches.filter(
+        (d) => d.event === 'ui.ready' && d.target.slotId === 'task.mode.menu',
+      ).length;
+      assert.equal(readyCount, 1, 'opening the work mode menu must not dispatch a duplicate ui.ready');
+
+      const menu = document.querySelector('[data-testid="multi-session-work-mode-menu"]');
+      assert.ok(menu, 'mode menu should open');
+      const designBtn = menu.querySelector('[data-testid="multi-session-work-mode-menu-design"]');
+      const pluginHost = menu.querySelector('[data-testid="webui-host"][data-variant="task.mode.menu"]');
+      assert.ok(designBtn && pluginHost, 'task.mode.menu host must render inside work mode menu');
+      assert.ok(
+        Boolean(designBtn.compareDocumentPosition(pluginHost) & Node.DOCUMENT_POSITION_FOLLOWING),
+        'task.mode.menu must appear below the design mode button',
+      );
+      assert.match(pluginHost.textContent, /数据分析/);
+
+      // Clicking the plugin button dispatches ui.click AND closes the dropdown menu.
+      const pluginBtn = pluginHost.querySelector('button');
+      assert.ok(pluginBtn);
+      await act(async () => pluginBtn.click());
+
+      const clickEvent = transport.dispatches.find(
+        (d) => d.event === 'ui.click' && d.target.slotId === 'task.mode.menu',
+      );
+      assert.ok(clickEvent, 'clicking plugin button must dispatch ui.click');
+      assert.equal(clickEvent.payload.action_id, 'mode.dataswarm');
+      assert.equal(
+        document.querySelector('[data-testid="multi-session-work-mode-menu"]'),
+        null,
+        'clicking plugin button must close the work mode dropdown',
+      );
+    });
+  } finally {
+    useWorkspaceStore.setState(previousWorkspace, true);
+    delete window.__JIUWENSWARM_EDITION__;
+    localStorage.clear();
+  }
+});
+
+test('ConversationSidebar does not mount task.mode.menu in enterprise mode', async () => {
+  const previousWorkspace = useWorkspaceStore.getState();
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  useWorkspaceStore.setState({ workMode: 'work', projects: [], pinnedSessions: [], loadProjects: async () => true });
+
+  try {
+    await withWebUI(async ({ transport, runtime, registry, root }) => {
+      await act(async () => {
+        root.render(
+          createElement(
+            I18nextProvider,
+            { i18n },
+            createElement(
+              WebUIProvider,
+              { runtime, registry },
+              createElement(
+                WebUISlotProvider,
+                { sessionId: null },
+                createElement(ConversationSidebar, {
+                  activeSessionId: null,
+                  onNew: noop,
+                  onSelect: noop,
+                  onOpenCron: noop,
+                  isCronActive: false,
+                  peek: false,
+                }),
+              ),
+            ),
+          ),
+        );
+      });
+
+      const ready = transport.dispatches.find(
+        (d) => d.event === 'ui.ready' && d.target.slotId === 'task.mode.menu',
+      );
+      assert.equal(ready, undefined, 'enterprise mode must not mount task.mode.menu');
+      const trigger = document.querySelector('[data-testid="multi-session-work-mode-trigger"]');
+      await act(async () => trigger.click());
+      assert.equal(document.querySelector('[data-testid="multi-session-work-mode-menu"]'), null);
+    });
+  } finally {
+    useWorkspaceStore.setState(previousWorkspace, true);
+    delete window.__JIUWENSWARM_EDITION__;
+    localStorage.clear();
+  }
+});

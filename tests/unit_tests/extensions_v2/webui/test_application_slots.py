@@ -135,13 +135,26 @@ def _request(
     )
 
 
-def test_session_slot_still_requires_a_chat_id() -> None:
-    report = validate_target(RenderTarget("", "conversation.panel.right"))
+@pytest.mark.parametrize("slot_id", ["conversation.panel.right", "conversation.input.model.before"])
+def test_session_slot_still_requires_a_chat_id(slot_id: str) -> None:
+    report = validate_target(RenderTarget("", slot_id))
     assert report.ok is False
     assert report.code == CODE_SCHEMA_ERROR
+    ok_target = RenderTarget("chat-a", slot_id, "pkg.demo", "main")
+    assert ok_target.resolved_scope == "session"
+    assert validate_target(ok_target).ok
 
 
-@pytest.mark.parametrize("slot_id", ["application.menu", "application.menu.main", "task.function", "task.function.main"])
+@pytest.mark.parametrize(
+    "slot_id",
+    [
+        "application.menu",
+        "application.menu.main",
+        "task.function",
+        "task.function.main",
+        "task.mode.menu",
+    ],
+)
 def test_navigation_slots_require_a_connection_instead_of_a_chat(slot_id: str) -> None:
     target = RenderTarget("", slot_id, "webui.workbench-v2", "task-inspector", connection_id="socket-a")
     assert target.resolved_scope == "application"
