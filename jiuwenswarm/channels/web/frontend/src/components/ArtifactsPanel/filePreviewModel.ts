@@ -1,3 +1,4 @@
+import { formatJsonPreview } from '../../utils/jsonPreview';
 import { fileExtension, isCodeLanguageExtension } from './codeLanguageExtensions';
 
 type PreviewFile = {
@@ -190,20 +191,7 @@ export function previewKind(file: PreviewFile): PreviewKind {
  * Returns null when the source is not valid JSON (the preview shows an error).
  */
 export function formatArtifactPreviewText(kind: PreviewKind, content: string): string | null {
-  try {
-    if (kind === 'json') {
-      return JSON.stringify(JSON.parse(content), null, 2);
-    }
-    if (kind === 'jsonl') {
-      const value = content
-        .split(/\r?\n/)
-        .filter(Boolean)
-        .map((line) => JSON.parse(line));
-      return JSON.stringify(value, null, 2);
-    }
-  } catch {
-    return null;
-  }
+  if (kind === 'json' || kind === 'jsonl') return formatJsonPreview(content, kind);
   if (kind === 'markdown' || kind === 'text' || kind === 'code') return content;
   return null;
 }

@@ -917,6 +917,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261202_0806_xlsx-preview-timezone](bugfix/jiuwenswarm/channels/web/frontend/B_20261202_0806_xlsx-preview-timezone.md) | B | XLSX 产物预览保留工作簿中的日期时间 | taozhenyu | 无独立 D：XLSX 预览中日期序列的局部格式化修复，沿用现有预览入口和工作簿格式。 |
+| [B_20261213_0921_json-preview-number-literals](bugfix/jiuwenswarm/channels/web/frontend/B_20261213_0921_json-preview-number-literals.md) | B | 成果和文件预览保留 JSON 中的原始数字 | xiaoxd16 | 无独立 D：沿用已有 JSON 缩进、JSON Lines 数组预览和复制行为，保留源文件中的数字。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-components-ChatPanel"></a>
 
