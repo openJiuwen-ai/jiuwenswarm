@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 import threading
 import time
 from pathlib import Path
@@ -24,8 +25,9 @@ from jiuwenswarm.agents.harness.common.tools.command_tools import (
 @pytest.mark.asyncio
 async def test_kill_asyncio_shell_process() -> None:
     proc = await asyncio.create_subprocess_exec(
-        "sleep",
-        "30",
+        sys.executable,
+        "-c",
+        "import time; time.sleep(30)",
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
@@ -56,14 +58,16 @@ def test_kill_sync_command_process() -> None:
 @pytest.mark.asyncio
 async def test_kill_shell_processes_for_session_tree() -> None:
     main_proc = await asyncio.create_subprocess_exec(
-        "sleep",
-        "30",
+        sys.executable,
+        "-c",
+        "import time; time.sleep(30)",
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
     sub_proc = await asyncio.create_subprocess_exec(
-        "sleep",
-        "30",
+        sys.executable,
+        "-c",
+        "import time; time.sleep(30)",
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )

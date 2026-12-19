@@ -9,8 +9,13 @@ unless we hook the harness tools here.
 
 from __future__ import annotations
 
+import contextlib
 import inspect
 import logging
+import os
+import pathlib
+import re
+import uuid
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -28,6 +33,8 @@ _COMPACT_BASH_DESCRIPTION = {
         "禁止按进程名/镜像名批量结束进程（taskkill /IM、Stop-Process -Name、"
         "wmic process delete、pkill/killall）：这类命令会连带杀掉宿主进程和用户"
         "自己的程序。停止自己启动的后台脚本时，用该进程的 PID 精确终止。"
+        "可设置 run_in_background=true 在后台运行；后台任务完成时会自动收到完成通知。"
+        "查询一次仍在运行就先去做别的，不要用 sleep 循环轮询。"
         "删除目录前必须打印并确认绝对路径；禁止对变量、通配符或盘根目标使用递归删除。"
     ),
     "en": (
@@ -39,6 +46,9 @@ _COMPACT_BASH_DESCRIPTION = {
         "Stop-Process -Name, wmic process delete, pkill/killall): such commands "
         "also kill the host runtime and the user's own programs. Stop a "
         "background script you started by its PID instead. "
+        "Set run_in_background=true to run in the background; a completion "
+        "notification arrives when a background task finishes. Check it once, "
+        "and if it is still running go do other work — do not poll in a loop. "
         "Before deleting a directory, print and verify the absolute path; never "
         "recursively delete a variable, wildcard, or drive-root target."
     ),
@@ -56,6 +66,8 @@ _COMPACT_POWERSHELL_DESCRIPTION = {
         "Stop-Process、taskkill /IM）：这类命令会连带杀掉宿主进程和用户自己的"
         "程序。停止自己启动的后台脚本时，用该进程的 PID 精确终止"
         "（`Stop-Process -Id <pid>` 或 `taskkill /F /PID <pid>`）。"
+        "可设置 background=true 在后台运行；后台任务完成时会自动收到完成通知，"
+        "输出可用输出查询工具读取。"
         "删除目录前必须打印并确认绝对路径；禁止对变量、通配符或盘根目标使用递归删除。"
     ),
     "en": (
@@ -74,8 +86,26 @@ _COMPACT_POWERSHELL_DESCRIPTION = {
         "the host runtime and the user's own programs. Stop a background script "
         "you started by its PID instead (`Stop-Process -Id <pid>` or "
         "`taskkill /F /PID <pid>`). "
+        "Set background=true to run in the background; a background launch "
+        "returns immediately and its output can be read later with the output "
+        "query tool. "
         "Before deleting a directory, print and verify the absolute path; never "
         "recursively delete a variable, wildcard, or drive-root target."
+    ),
+}
+
+_BASH_BACKGROUND_PARAM = {
+    "cn": "是否后台运行，默认 false；设为 true 时立即返回进程 PID，命令在后台继续执行",
+    "en": (
+        "Run in background (default false); returns the process PID immediately "
+        "while the command keeps running"
+    ),
+}
+_POWERSHELL_BACKGROUND_PARAM = {
+    "cn": "是否后台运行，默认 false；设为 true 时立即返回进程 PID，命令在后台继续执行",
+    "en": (
+        "Run in background (default false); returns the process PID immediately "
+        "while the command keeps running"
     ),
 }
 
@@ -175,6 +205,23 @@ def _shell_mismatch(tool_name: str, command: str) -> str | None:
     return None
 
 
+def _safe_path_component(value: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "_", value or "default")
+    return cleaned[:80] or "default"
+
+
+def _background_output_paths(session_id: str, task_id: str) -> tuple[str, str]:
+    from openjiuwen.core.sys_operation.cwd import get_cwd, get_workspace
+
+    base = pathlib.Path(get_workspace() or get_cwd()).resolve()
+    directory = base / ".jiuwenswarm" / "bg_tasks" / _safe_path_component(session_id)
+    directory.mkdir(parents=True, exist_ok=True)
+    return (
+        str(directory / f"{task_id}.stdout.log"),
+        str(directory / f"{task_id}.stderr.log"),
+    )
+
+
 def _remove_model_facing_shell_params(tool: Any) -> None:
     """Remove shell inputs that Swarm does not expose to the model."""
     card = getattr(tool, "card", None)
@@ -183,8 +230,7 @@ def _remove_model_facing_shell_params(tool: Any) -> None:
         return
     properties = params.get("properties")
     if isinstance(properties, dict):
-        for name in ("description", "run_in_background", "background"):
-            properties.pop(name, None)
+        properties.pop("description", None)
 
 
 def _ensure_bash_background_card(tool: Any, language: str) -> None:
@@ -202,6 +248,12 @@ def _ensure_bash_background_card(tool: Any, language: str) -> None:
             # the upstream tool. Do not expose a model-facing selector that
             # cannot affect execution.
             properties.pop("shell_type", None)
+            entry = properties.get("run_in_background")
+            if not isinstance(entry, dict):
+                entry = {"type": "boolean"}
+            entry["type"] = "boolean"
+            entry["description"] = _BASH_BACKGROUND_PARAM[lang]
+            properties["run_in_background"] = entry
     card.description = _COMPACT_BASH_DESCRIPTION[lang]
 
 
@@ -212,6 +264,16 @@ def _ensure_powershell_background_card(tool: Any, language: str) -> None:
         return
     _remove_model_facing_shell_params(tool)
     lang = language if language in _COMPACT_POWERSHELL_DESCRIPTION else "cn"
+    params = getattr(card, "input_params", None)
+    if isinstance(params, dict):
+        properties = params.setdefault("properties", {})
+        if isinstance(properties, dict):
+            entry = properties.get("background")
+            if not isinstance(entry, dict):
+                entry = {"type": "boolean"}
+            entry["type"] = "boolean"
+            entry["description"] = _POWERSHELL_BACKGROUND_PARAM[lang]
+            properties["background"] = entry
     card.description = _COMPACT_POWERSHELL_DESCRIPTION[lang]
 
 
@@ -238,6 +300,77 @@ def _wrap_card_init(
     return init
 
 
+def _file_size(path: str | None) -> int:
+    if not path:
+        return 0
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
+def _apply_background_contract(
+    data: dict[str, Any],
+    *,
+    timed_out: bool,
+    foreground_budget_seconds: int | None = None,
+) -> None:
+    task_id = str(data.get("task_id") or "")
+    if timed_out:
+        data["status"] = "detached"
+        decision_note = (
+            "The command is still running after the foreground timeout. "
+            "Keep it with bash_output(task_id) or discard it with bash_kill(task_id). "
+            "If the next command replaces this one (same goal, better approach), "
+            "bash_kill this task first; if it is a different task, you may keep "
+            "this running — a completion notification arrives. "
+            "Do not rerun the same command unchanged."
+        )
+        next_actions = [
+            f"bash_output(task_id={task_id!r}) to read the result",
+            f"bash_kill(task_id={task_id!r}) if it is no longer needed",
+            "If the next command replaces this one (same goal, better approach), "
+            f"bash_kill(task_id={task_id!r}) first — do not leave a superseded "
+            "command running; if it is a different task, you may keep this one "
+            "running and a completion notification arrives.",
+            "Do not rerun the same command unchanged.",
+            "For long outputs, read incrementally (offset=next_offset) or use "
+            "filter='<regex>' (e.g. 'error|warn|failed'); use mode=tail for the "
+            "latest status instead of pulling everything.",
+            "Check the task once with bash_output; if it is still running, go "
+            "do other work — a completion notification arrives when it finishes. "
+            "Do not poll in a loop.",
+        ]
+    else:
+        data["status"] = "background"
+        decision_note = "The command was explicitly started in the background."
+        next_actions = [
+            f"bash_output(task_id={task_id!r}) to read the result",
+            f"bash_kill(task_id={task_id!r}) if it is no longer needed",
+            "If the next command replaces this one (same goal, better approach), "
+            f"bash_kill(task_id={task_id!r}) first — do not leave a superseded "
+            "command running; if it is a different task, you may keep this one "
+            "running and a completion notification arrives.",
+            "For long outputs, read incrementally (offset=next_offset) or use "
+            "filter='<regex>' (e.g. 'error|warn|failed'); use mode=tail for the "
+            "latest status instead of pulling everything.",
+            "Check the task once with bash_output; if it is still running, go "
+            "do other work — a completion notification arrives when it finishes. "
+            "Do not poll in a loop.",
+        ]
+    data["kind"] = "background_task"
+    data["is_complete"] = False
+    if timed_out and foreground_budget_seconds is not None:
+        data["foreground_budget_seconds"] = int(foreground_budget_seconds)
+    data["decision"] = {"keep": "bash_output(task_id)", "discard": "bash_kill(task_id)", "note": decision_note}
+    data["next_actions"] = next_actions
+    data["output"] = {
+        "stdout_path": data.get("stdout_path"),
+        "stderr_path": data.get("stderr_path"),
+        "bytes_so_far": _file_size(data.get("stdout_path")),
+    }
+
+
 def _wrap_invoke(
         original: Callable[..., Awaitable[Any]],
         tool_name: str,
@@ -254,10 +387,87 @@ def _wrap_invoke(
             if err:
                 return ToolOutput(success=False, error=err)
         routed_inputs = dict(inputs)
-        routed_inputs.pop("run_in_background", None)
-        routed_inputs.pop("background", None)
         routed_inputs["shell_type"] = tool_name
-        return await original(self, routed_inputs, **kwargs)
+        background_ctx = None
+        session_id = "default"
+        if tool_name in ("bash", "powershell"):
+            from openjiuwen.core.sys_operation.shell_process_registry import (
+                resolve_shell_session_id,
+            )
+
+            session_id = resolve_shell_session_id() or "default"
+        bg_requested = bool(inputs.get("run_in_background") or inputs.get("background"))
+        if tool_name in ("bash", "powershell") and bg_requested:
+            # Always generate the task id server-side: a model-supplied value
+            # would flow into output file paths and must never be trusted.
+            task_id = f"cmd_{uuid.uuid4().hex[:12]}"
+            stdout_path, stderr_path = _background_output_paths(session_id, task_id)
+            routed_inputs["_task_id"] = task_id
+            routed_inputs["_stdout_path"] = stdout_path
+            routed_inputs["_stderr_path"] = stderr_path
+            background_ctx = (task_id, session_id, stdout_path, stderr_path)
+        output = await original(self, routed_inputs, **kwargs)
+        data = getattr(output, "data", None)
+        if (
+            tool_name in ("bash", "powershell")
+            and getattr(output, "success", False)
+            and isinstance(data, dict)
+            and data.get("task_id")
+            and (data.get("timed_out") or data.get("status") in {"started", "running"})
+        ):
+            from jiuwenswarm.agents.harness.common.channel_runtime_context import (
+                CURRENT_CHANNEL_ID,
+            )
+            from jiuwenswarm.agents.harness.common.tools.background_notifier import (
+                start_background_monitor,
+            )
+            from jiuwenswarm.agents.harness.common.tools.background_tasks import (
+                BackgroundTask,
+                register_background_task,
+            )
+            from jiuwenswarm.agents.harness.common.tools.turn_request_identity import (
+                resolve_artifact_delivery,
+            )
+
+            task_id = str(data["task_id"])
+            stdout_path = data.get("stdout_path")
+            stderr_path = data.get("stderr_path")
+            if background_ctx is not None:
+                _, session_id, default_stdout, default_stderr = background_ctx
+                stdout_path = stdout_path or default_stdout
+                stderr_path = stderr_path or default_stderr
+            delivery = resolve_artifact_delivery(
+                fallback_request_id=None,
+                fallback_session_id=session_id,
+                fallback_channel_id=CURRENT_CHANNEL_ID.get(),
+                metadata=None,
+            )
+            timed_out = bool(data.get("timed_out"))
+            _apply_background_contract(
+                data,
+                timed_out=timed_out,
+                foreground_budget_seconds=int(getattr(parsed, "timeout", 0) or 0) or None,
+            )
+            data.setdefault("session_id", session_id)
+            data.setdefault("output_file", stdout_path)
+            data.setdefault("output_stderr_file", stderr_path)
+            register_background_task(
+                BackgroundTask(
+                    task_id=task_id,
+                    session_id=session_id,
+                    pid=data.get("pid"),
+                    command=str(routed_inputs.get("command") or ""),
+                    cwd=str(routed_inputs.get("workdir") or getattr(parsed, "workdir", "") or ""),
+                    stdout_path=stdout_path,
+                    stderr_path=stderr_path,
+                    status=str(data.get("status") or "running"),
+                    request_id=delivery.turn_request_id,
+                    channel_id=delivery.channel_id,
+                    metadata=delivery.metadata,
+                )
+            )
+            start_background_monitor(task_id)
+        return output
 
     invoke.jiuwenswarm_safety_wrapped = True
     return invoke
@@ -341,6 +551,77 @@ def _patch_shell_execution_plan() -> None:
     operation_cls._resolve_execution_plan = staticmethod(resolve_execution_plan)
 
 
+def _kill_windows_descendants(pid: int | None) -> None:
+    """Kill every live descendant of *pid*, deepest first."""
+    if pid is None:
+        return
+    import psutil
+
+    try:
+        descendants = psutil.Process(pid).children(recursive=True)
+    except psutil.Error:
+        return
+    for proc in reversed(descendants):
+        with contextlib.suppress(psutil.Error):
+            proc.kill()
+
+
+def _install_windows_tree_kill() -> None:
+    """Make shell-tool timeouts and interrupts kill the whole tree on Windows.
+
+    openjiuwen kills only the direct child there (cmd / powershell / bash), so
+    everything a command started (python -> node -> chrome ...) kept running
+    after each timeout or interrupt. POSIX already kills the process group.
+    Processes whose parent has already exited cannot be found this way.
+
+    Deliberately patches openjiuwen private internals (hence the waiver
+    below) until the tree-kill moves into openjiuwen itself as one shared
+    helper; every access is guarded by the jiuwenswarm_tree_kill marker so
+    re-installation never double-wraps.
+    """
+    # pylint: disable=protected-access
+    from openjiuwen.core.sys_operation import shell_process_registry
+    from openjiuwen.core.sys_operation.local.utils import AsyncProcessHandler
+
+    from jiuwenswarm.agents.harness.common.tools import command_tools
+
+    original_kill_tree = AsyncProcessHandler._kill_process_tree
+    if not getattr(original_kill_tree, "jiuwenswarm_tree_kill", False):
+
+        def _kill_process_tree(self: Any) -> None:
+            # An exited-and-reaped process may have a recycled PID: its
+            # "descendants" would then belong to a stranger. asyncio fills
+            # returncode once it observes the exit, and until then the PID
+            # cannot be recycled, so a None check is a safe liveness gate.
+            if getattr(self._process, "returncode", None) is None:
+                _kill_windows_descendants(self._process.pid)
+            original_kill_tree(self)
+
+        _kill_process_tree.jiuwenswarm_tree_kill = True
+        AsyncProcessHandler._kill_process_tree = _kill_process_tree
+
+    original_terminate = shell_process_registry.terminate_shell_process
+    if not getattr(original_terminate, "jiuwenswarm_tree_kill", False):
+
+        def terminate_shell_process(proc: Any) -> bool:
+            # Popen-style handles keep returncode None until somebody polls,
+            # so an already-exited child would slip through a bare attribute
+            # check and its recycled PID's "descendants" would be killed.
+            if getattr(proc, "returncode", None) is None:
+                poll = getattr(proc, "poll", None)
+                if poll is not None:
+                    with contextlib.suppress(Exception):
+                        poll()
+            if getattr(proc, "returncode", None) is None:
+                _kill_windows_descendants(getattr(proc, "pid", None))
+            return original_terminate(proc)
+
+        terminate_shell_process.jiuwenswarm_tree_kill = True
+        shell_process_registry.terminate_shell_process = terminate_shell_process
+        # command_tools imported the function by name, so rebind it there too.
+        command_tools.terminate_shell_process = terminate_shell_process
+
+
 def install_shell_tool_safety_hooks() -> None:
     """Idempotently wire safety checks into harness shell tools.
 
@@ -363,12 +644,17 @@ def install_shell_tool_safety_hooks() -> None:
     except ImportError:
         pass
 
+    if os.name == "nt":
+        _install_windows_tree_kill()
+
     _installed = True
 
 
 def _on_bash_tool_loaded(module: Any) -> None:
     _patch_tool_class(module.BashTool, "bash")
     _patch_shell_execution_plan()
+    if os.name == "nt":
+        _install_windows_tree_kill()
     global _installed
     _installed = True
 
@@ -405,6 +691,8 @@ __all__ = [
     "_remove_model_facing_shell_params",
     "_ensure_bash_background_card",
     "_ensure_powershell_background_card",
+    "_install_windows_tree_kill",
+    "_kill_windows_descendants",
     "_patch_tool_class",
     "_pre_execute_shell_command",
     "_shell_mismatch",

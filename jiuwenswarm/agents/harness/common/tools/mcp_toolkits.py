@@ -8,6 +8,7 @@ import os
 from openjiuwen.core.foundation.tool import Tool
 from openjiuwen.core.sys_operation import SysOperation
 
+from jiuwenswarm.agents.harness.common.tools.background_tools import bash_kill, bash_output
 from jiuwenswarm.agents.harness.common.tools.command_tools import create_command_tool, mcp_exec_command
 from jiuwenswarm.agents.harness.common.tools.search_tools import mcp_free_search, mcp_paid_search
 from jiuwenswarm.agents.harness.common.tools.web_fetch_tools import mcp_fetch_webpage
@@ -47,10 +48,14 @@ def get_mcp_tools(*, sys_operation: SysOperation | None = None, agent_id: str = 
     tools.append(mcp_fetch_webpage)
     if sys_operation is not None:
         tools.append(create_command_tool(sys_operation, agent_id=agent_id))
+        tools.append(bash_output)
+        tools.append(bash_kill)
     return tools
 
 
 __all__ = [
+    "bash_kill",
+    "bash_output",
     "mcp_free_search",
     "mcp_paid_search",
     "mcp_fetch_webpage",
