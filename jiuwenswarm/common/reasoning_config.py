@@ -1,6 +1,8 @@
 # coding: utf-8
 from __future__ import annotations
 
+import re
+
 from enum import Enum
 from typing import Any, Literal
 from urllib.parse import urlparse
@@ -40,6 +42,34 @@ def _parse_api_base(api_base: str | None):
     if value and "://" not in value:
         value = f"https://{value}"
     return urlparse(value)
+
+
+# Kimi models pin or reject sampling values. Omit temperature/top_p entirely
+# for official endpoints and for aggregators that expose Kimi under their own
+# model IDs; the backend then applies its own sampling defaults.
+SAMPLING_OVERRIDE_RULES: dict[str, dict[str, float]] = {
+    "api.moonshot.cn": {"temperature": 1.0, "top_p": 0.95},
+    "api.kimi.com": {"temperature": 1.0, "top_p": 0.95},
+}
+
+# Aggregators do not keep the official "kimi-" spelling: Volcengine Ark hosts
+# Kimi under IDs such as "kimi_k2.6", and platform catalogues use "Kimi_K25" /
+# "Kimi_K3.1_Pro". Accept "-", "_", "." and whitespace as the separator; the
+# host alone is not enough because Ark also serves non-Kimi models.
+_KIMI_MODEL_PATTERN = re.compile(r"^kimi(?:[-_.\s]|$)")
+
+
+def is_kimi_sampling_target(
+    api_base: str | None,
+    model_name: str | None = None,
+) -> bool:
+    """Return whether temperature/top_p must be omitted for this request."""
+    host = (_parse_api_base(api_base).hostname or "").lower()
+    normalized_model = str(model_name or "").strip().lower().rsplit("/", 1)[-1]
+    return (
+        host in SAMPLING_OVERRIDE_RULES
+        or _KIMI_MODEL_PATTERN.match(normalized_model) is not None
+    )
 
 
 def resolve_reasoning_provider_kind(
@@ -99,6 +129,7 @@ def resolve_reasoning_target(
 __all__ = [
     "LEVEL_MAPPING",
     "OPENAI_SDK_REASONING_PROVIDERS",
+    "SAMPLING_OVERRIDE_RULES",
     "SUPPORTED_DEEPSEEK_V4_MODELS",
     "ReasoningEffort",
     "ReasoningLevel",
@@ -106,4 +137,5 @@ __all__ = [
     "normalize_reasoning_level",
     "resolve_reasoning_provider_kind",
     "resolve_reasoning_target",
+    "is_kimi_sampling_target",
 ]

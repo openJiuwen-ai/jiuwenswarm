@@ -352,6 +352,9 @@ from jiuwenswarm.common.mcp_config import (
 )
 from jiuwenswarm.common.mcp_call_timeout_patch import apply_mcp_call_timeout_patch
 from jiuwenswarm.common.mcp_register_failsoft_patch import apply_mcp_register_failsoft_patch
+from jiuwenswarm.common.kimi_sampling_patch import (
+    install_kimi_sampling_omission_patch,
+)
 from jiuwenswarm.common.reasoning_injector import build_reasoning_model_request_kwargs
 from jiuwenswarm.server.runtime.agent_adapter.sysop_builder import (
     build_filesystem_policy,
@@ -4201,6 +4204,7 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
         react_agent = getattr(self._instance, "_react_agent", None)
         if react_agent is None:
             return model
+        install_kimi_sampling_omission_patch()
         override = (model_name_override or "").strip() or None
         base_name = getattr(model.model_config, "model_name", None)
         effective_name = override or base_name
