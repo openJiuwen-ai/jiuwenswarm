@@ -548,6 +548,9 @@ async def test_session_sees_skills_added_or_removed_between_rounds(
     每轮对话开始时 agent-core 调用 ``SkillUseRail.before_invoke``，经 provider 取条目并
     刷新技能列表；``skill_tool`` 加载时经 ``get_skills_for_session`` 解析技能。
     """
+    # 生产装配经 apply_skill_refresh_env_defaults 写入 TTL=30；本用例验证同会话下一轮
+    # 立即可见扩展清单变化，必须关闭进程级 TTL，避免被同 worker 先前用例的默认值污染。
+    monkeypatch.setenv("SKILL_REFRESH_TTL_SECONDS", "0")
     from openjiuwen.harness.rails.skills.skill_use_rail import SkillUseRail
 
     # 本用例验证逐轮刷新，隔离宿主初始化时写入的技能缓存窗口。
