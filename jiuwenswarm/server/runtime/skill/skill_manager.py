@@ -969,17 +969,74 @@ def _map_github_api_error(exc: Exception) -> SkillNetInstallError:
     )
 
 
+def _is_non_public_ip_or_local_host(hostname: str) -> bool:
+    """Reject local and noncanonical numeric hosts before handing off to Git."""
+    import ipaddress
+
+    bare = (hostname or "").strip().strip("[]").lower().rstrip(".")
+    if not bare:
+        return True
+    if bare in {"localhost", "localhost.localdomain"} or bare.endswith(".localhost"):
+        return True
+    try:
+        ip_obj = ipaddress.ip_address(bare)
+    except ValueError:
+        # Git's HTTP transport also recognizes legacy numeric IPv4 spellings.
+        # Require canonical IP literals so both parsers agree on the host.
+        return re.fullmatch(r"(?:[0-9]+|0x[0-9a-f]+)(?:\.(?:[0-9]+|0x[0-9a-f]+)){0,3}", bare) is not None
+    return (
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    )
+
+
 def _is_valid_http_mirror_url(url: str) -> bool:
-    """Return True if url is a plausible http(s) mirror base (for SkillDownloader)."""
+    """Return True if url is a plausible public http(s) mirror base (for SkillDownloader)."""
     s = url.strip()
     if not s or len(s) > 2048:
         return False
     parsed = urlparse(s)
     if parsed.scheme not in ("http", "https"):
         return False
-    if not parsed.netloc:
+    if not parsed.netloc or not parsed.hostname:
+        return False
+    if _is_non_public_ip_or_local_host(parsed.hostname):
         return False
     return True
+
+
+def _is_trusted_github_token_host(url: str) -> bool:
+    """Return True only when url points to an official GitHub HTTPS host."""
+    parsed = urlparse((url or "").strip())
+    if parsed.scheme != "https":
+        return False
+    host = (parsed.hostname or "").strip().lower()
+    return host in {"github.com", "api.github.com", "raw.githubusercontent.com"} or host.endswith(
+        (".github.com", ".githubusercontent.com")
+    )
+
+
+def _validate_git_clone_url(url: str) -> str:
+    """Validate git clone URL to prevent option injection, ext:: RCE, and SSRF."""
+    s = str(url or "").strip()
+    if not s or len(s) > 2048:
+        raise ValueError("Invalid git URL: empty or too long")
+    if s.startswith("-"):
+        raise ValueError(f"Invalid git URL (leading dash rejected): {s!r}")
+    if any(ch in s for ch in ("\x00", "\r", "\n", " ", "\t")):
+        raise ValueError(f"Invalid git URL (control/whitespace rejected): {s!r}")
+    parsed = urlparse(s)
+    if parsed.scheme not in {"http", "https"}:
+        raise ValueError(f"Unsupported git URL scheme (only http/https allowed): {parsed.scheme!r}")
+    if not parsed.hostname:
+        raise ValueError(f"Invalid git URL (missing hostname): {s!r}")
+    if _is_non_public_ip_or_local_host(parsed.hostname):
+        raise ValueError(f"Blocked non-public git URL host: {parsed.hostname!r}")
+    return s
 
 
 def _env_bool(name: str, default: bool = True) -> bool:
@@ -10634,12 +10691,18 @@ class SkillManager:
             raise RuntimeError("未安装 skillnet-ai，请先安装依赖: pip install skillnet-ai") from exc
 
         token = SkillManager._get_github_token()
+        effective_token = token
+        if mirror_url and not _is_trusted_github_token_host(mirror_url):
+            # Never forward the server's GITHUB_TOKEN to an untrusted third-party mirror.
+            effective_token = None
         dl_kwargs: dict[str, Any] = {
-            "api_token": token,
+            "api_token": effective_token,
             "timeout": _SKILLNET_DOWNLOAD_TIMEOUT,
             "max_retries": _SKILLNET_MAX_RETRIES,
         }
         if mirror_url:
+            if not _is_valid_http_mirror_url(mirror_url):
+                raise ValueError(f"Invalid or non-public mirror_url rejected: {mirror_url!r}")
             dl_kwargs["mirror_url"] = mirror_url
         with _skillnet_network_context():
             downloader = SkillDownloader(**dl_kwargs)
@@ -10662,17 +10725,31 @@ class SkillManager:
 
     async def _git_clone(self, url: str, dest: Path) -> str | None:
         """浅克隆 git 仓库，返回 commit hash 或 None."""
+        try:
+            safe_url = _validate_git_clone_url(url)
+        except ValueError as exc:
+            logger.warning("git clone 拒绝不安全 URL: %s", exc)
+            return None
         _mkdir_long(dest.parent)
+        git_env = {
+            **os.environ,
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_ALLOW_PROTOCOL": "http:https",
+        }
         try:
             proc = await asyncio.create_subprocess_exec(
                 "git",
+                "-c",
+                "http.followRedirects=false",
                 "clone",
                 "--depth",
                 "1",
-                url,
+                "--",
+                safe_url,
                 str(dest),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                env=git_env,
             )
             _, stderr = await proc.communicate()
             if proc.returncode != 0:
