@@ -5,6 +5,13 @@ description: 在 JiuwenSwarm 项目中落实已确认方案，编写实现与测
 
 # jw-dev
 
+历史追溯优先复用已有 Git 版本与原路径，未入 Git 的原稿在授权清理前保留仓外备份；默认不把全文 history 快照、恢复 JSON 或 ZIP 备份带入提交。具体边界见 [历史证据与版本追溯](../jw-design/references/document-metadata.md#历史证据与版本追溯)。
+
+
+以下边界只区分实际 M/D/F/S/B/P 文档资产与技能维护：技能说明、模板和流程规范自身按普通文档维护，不因维护技能创建资产、取号、登记业务模块、建立关联或生命周期、生成迁移映射、强制保存原文或执行资产写入同步。任务明确要求保留证据时据实保留；模板实例化的实际文档仍遵循对应资产规则。
+
+仅维护已有文档的正文、命名、元信息、引用或索引，不因此补建业务 D/F/P 或进入业务方案设计。只读任务只检查和报告；检查失败先定位，不自动切换为写入或扩大授权。涉及产品行为时按其实际范围单独判断流程和验证。
+
 从已确认的设计或明确的开发任务接入，阅读目标目录的 AGENTS.md、当前代码、测试及相关 spec。
 先确定验收场景、实现边界与受影响契约，再按实际依赖安排开发。
 普通修复无需被强制扩成完整设计流程；出现未确认的方案选择或方向级变化时，返回 `jw-design`。
@@ -16,6 +23,9 @@ description: 在 JiuwenSwarm 项目中落实已确认方案，编写实现与测
    计划中的并行机会不是自动启动多代理的授权。
 2. 实现与必要测试同步推进，运行与变更相关的行为测试，记录真实结果、未执行项及限制。
    遵循现有 Python 环境与编码规范，不运行格式化工具、静态检查、`make check` 或 `make format`。
+   强制范围内的终端用户可见文案（见根 `AGENTS.md`「国际化」）须与 zh+en 资源同一变更集交付；
+   触及前端 locale 时可跑 `npm run test:i18n-locales`（非全仓双语证明），触及 catalog / `t()` 时跑
+   `tests/unit_tests/common/test_i18n_*.py`。
 3. 契约变化及时维护 `.agents/agent-docs/specs/<module>/`；写法见
    [spec-template.md](references/spec-template.md)。spec 描述当前有效约束，不积累进度日志。
 4. 设计是开发前资产；features 是开发落地后的实施与决策归档。一次连贯特性在
@@ -68,5 +78,5 @@ feature 的写法还可参考 [feature-design-template.md](../jw-design/referenc
 ## 文档元数据与索引
 
 遵循 [作者、设计关联与索引规则](../jw-design/references/document-metadata.md)：受管文档以 frontmatter 标注 Git author，移除 owner；新 F 平铺在 features/，F/B 显式声明 designs。
-写作/修改后自动运行文档同步工具刷新索引；检视只报告缺口，不改写待审资料。
+文档收尾遵循 [只读检查与必要同步](../jw-design/references/document-metadata.md#同步与索引)：只读任务使用 `--check`；仅改既有正文或链接，检查退出 0 即可收尾，不执行无变化的写入同步。新建、改名、迁移、元数据或实际过期索引仍在既有授权范围内同步；失败先定位，不扩大写入范围。技能维护本身不以资产同步为收尾前置条件。
 新故障记录可复制 [bugfix.md](assets/templates/bugfix.md)。

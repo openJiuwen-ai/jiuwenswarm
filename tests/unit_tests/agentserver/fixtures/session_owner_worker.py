@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 import os
 
-from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 from jiuwenswarm.runtime.service import AgentRuntime
 from jiuwenswarm.runtime.session.coordinator import RuntimeSessionCoordinator
 from jiuwenswarm.server.runtime.session.lifecycle import release_runtime
@@ -50,7 +50,7 @@ class OwnershipRuntime:
 
 
 def configure() -> None:
-    async def load_runtime(_host, _port, signals, dispatcher, loaded):
+    async def load_runtime(_host, _port, signals, dispatcher, loaded, trace_state=None):
         runtime = OwnershipRuntime()
         await dispatcher.bind_runtime(runtime)
         loaded["runtime"] = runtime

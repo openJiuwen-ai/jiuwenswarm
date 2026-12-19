@@ -302,6 +302,25 @@ def test_skills_list_uses_the_dedicated_url() -> None:
     assert sent.query["session_id"] == "sess-1"
 
 
+def test_skills_list_page_uses_the_query_url() -> None:
+    sent = assemble_rest_request(
+        E2AEnvelope(
+            request_id="req-1",
+            channel="web",
+            method="skills.list_page",
+            session_id="sess-1",
+            params={"session_id": "sess-1", "page": "2", "query": "weather"},
+        ),
+        base_url="http://10.0.0.8:8766",
+    )
+    assert sent.verb == "GET"
+    assert sent.url == "http://10.0.0.8:8766/api/v1/skills/query"
+    assert sent.used_rpc_fallback is False
+    assert sent.query is not None
+    assert sent.query["page"] == "2"
+    assert sent.query["query"] == "weather"
+
+
 def test_methods_without_handlers_are_not_sent_anywhere() -> None:
     for method in (
         "plugins.list",

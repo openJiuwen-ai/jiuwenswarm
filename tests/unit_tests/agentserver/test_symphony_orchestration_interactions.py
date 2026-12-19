@@ -26,6 +26,7 @@ from openjiuwen.core.single_agent.rail.base import (
     ToolCallInputs,
 )
 from openjiuwen.harness import create_deep_agent
+from openjiuwen.harness.prompts.prompt_attachment_manager import PromptAttachmentManager
 from openjiuwen.harness.rails import AskUserRail
 
 from jiuwenswarm.agents.harness.common.rails.symphony import SymphonyOrchestrationRail
@@ -695,6 +696,22 @@ async def test_completed_scope_releases_generation_but_paused_scope_keeps_it() -
     paused = _outer_ctx("task", session_id="paused")
     await _pause_for_test(rail, paused, "ask")
     assert len(rail._scope_generations) == 1
+
+
+@pytest.mark.asyncio
+async def test_compact_symphony_finishes_scope_when_attachment_session_id_is_missing() -> None:
+    rail = SymphonyOrchestrationRail(enable_expert_task_dispatch=True, compact=True)
+    rail.init(SimpleNamespace(prompt_attachment_manager=PromptAttachmentManager()))
+    ctx = _outer_ctx("task")
+    await rail.before_invoke(ctx)
+    assert rail._scope_generations
+
+    ctx.session = SimpleNamespace()
+    ctx.inputs.result = {"result_type": "answer"}
+    await rail.after_invoke(ctx)
+
+    assert not rail._outer_states
+    assert not rail._scope_generations
 
 
 def test_agent_and_team_leader_install_the_rail_but_member_does_not() -> None:

@@ -25,7 +25,7 @@ from jiuwenswarm.channels.process_cli.protocol import (
     WorkspaceSpec,
 )
 from jiuwenswarm.common.schema.message import ReqMethod
-from jiuwenswarm.runtime.events import RuntimeEvent
+from jiuwenswarm.runtime.events import RuntimeEvent, TERMINAL_ERROR_EVENT_TYPES
 from jiuwenswarm.runtime.interaction import InteractionAnswerInput
 from tests.unit_tests.process_cli.test_machine import (
     FakeClient,
@@ -945,7 +945,7 @@ async def test_reader_failure_is_safe_and_does_not_leave_pump_tasks(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "event_type", ["runtime.error", "chat.error", "failed.observation"]
+    "event_type", [*sorted(TERMINAL_ERROR_EVENT_TYPES), "failed.observation"]
 )
 async def test_runtime_error_after_pending_card_fails_without_host_answer_or_eof(
     event_type: str, run_factory

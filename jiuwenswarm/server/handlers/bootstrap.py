@@ -239,6 +239,7 @@ async def handle_session_create(ctx: RequestContext) -> None:
                     params.get("previous_session_id") or ""
                 ).strip(),
                 create_token=str(params.get("create_token") or "").strip(),
+                permissions_profile=params.get("permissions_profile"),
                 persist_session=raw_persist_session,
                 persist_session_supplied=persist_session_supplied,
                 mode=params.get("mode", "agent"),
@@ -262,6 +263,7 @@ async def handle_session_create(ctx: RequestContext) -> None:
                 ).strip(),
                 model_name=str(params.get("model_name") or "").strip(),
                 model_selection=params.get("model_selection"),
+                model_mode=params.get("model_mode"),
                 moa_enabled=params.get("moa_enabled"),
                 cron_id=str(params.get("cron_id") or "").strip(),
                 client_app=str(params.get("client_app") or "").strip(),
@@ -292,6 +294,8 @@ async def handle_session_create(ctx: RequestContext) -> None:
             "prewarm_hit": result.prewarm_hit,
             "prewarm_status": result.prewarm_status,
         }
+        if result.permission_selection is not None:
+            payload["permission_selection"] = result.permission_selection
         if result.session_equipment is not None:
             payload["session_equipment"] = result.session_equipment
         if result.execution_profile != "default":

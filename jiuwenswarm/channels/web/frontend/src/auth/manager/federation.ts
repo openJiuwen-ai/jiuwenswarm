@@ -1,6 +1,14 @@
 import { UserManager, WebStorageStateStore } from 'oidc-client-ts';
 import { AuthApi, setFederationToken, type FederationConfiguration } from './userLogin';
 
+import { expireFederatedSession, OIDC_USER_STORAGE_KEY } from './authSession';
+import {
+  beginFederatedSession,
+  FEDERATED_SESSION_KEY,
+  readFederatedHandoff,
+  readFederatedSession,
+  tokenSchedule,
+} from './federationExpiry';
 import { userWebPaths } from './userWebPaths';
 
 const OIDC_CONNECTION_KEY = 'openjiuwen_oidc_connection';
@@ -17,6 +25,7 @@ function client(connectionId: string): Promise<UserManager> {
       }
       const path = `${userWebPaths().login}/federation/${encodeURIComponent(connectionId)}`;
       configurations.set(connectionId, config);
+      sessionStorage.setItem(OIDC_USER_STORAGE_KEY, `oidc.user:${config.authority}:${config.client_id}`);
       return new UserManager({
         authority: config.authority,
         client_id: config.client_id,
@@ -67,7 +76,8 @@ export async function consumeSilentCallback(connectionId: string): Promise<void>
 
 export function rememberBrowserSession(connectionId: string): void {
   localStorage.setItem(OIDC_CONNECTION_KEY, connectionId);
-  if (configurations.get(connectionId)?.automatic_silent_renew) localStorage.setItem('openjiuwen_oidc_renew', 'true');
+  const config = configurations.get(connectionId);
+  if (config?.automatic_silent_renew) localStorage.setItem('openjiuwen_oidc_renew', 'true');
   else localStorage.removeItem('openjiuwen_oidc_renew');
 }
 
@@ -89,46 +99,91 @@ export async function endBrowserSession(): Promise<boolean> {
 export async function consumeLogoutCallback(connectionId: string): Promise<void> {
   const manager = await client(connectionId);
   await manager.signoutCallback(window.location.href);
+  sessionStorage.removeItem(OIDC_USER_STORAGE_KEY);
   await manager.removeUser();
   localStorage.removeItem(OIDC_CONNECTION_KEY);
   localStorage.removeItem('openjiuwen_oidc_renew');
 }
 
-/** Runs only when renewal was explicitly enabled, including while /chat is active. */
-export async function maintainBrowserSession(): Promise<() => void> {
+/** Observe the accepted access token even when silent renewal is disabled. */
+export function maintainBrowserSession(): () => void {
+  // Existing sessions may predate the stored deadline.
+  if (!readFederatedSession()) {
+    const previous = readFederatedHandoff();
+    if (previous) beginFederatedSession(previous.accessToken);
+  }
+  const session = readFederatedSession();
+  if (!session) return () => undefined;
   const connectionId = localStorage.getItem(OIDC_CONNECTION_KEY);
-  if (!connectionId || localStorage.getItem('openjiuwen_oidc_renew') !== 'true') return () => undefined;
-  const manager = await client(connectionId);
-  const original = await manager.getUser();
-  const before = localStorage.getItem('openjiuwen_federation');
-  if (!original || !before || !configurations.get(connectionId)?.automatic_silent_renew) return () => undefined;
-  const binding = JSON.parse(before) as { user_id: string; connection_id: string };
-  const update = async (user: typeof original) => {
-    const current = JSON.parse(localStorage.getItem('openjiuwen_federation') || 'null');
-    if (!user || user.profile.sub !== original.profile.sub || current?.user_id !== binding.user_id
-      || current?.connection_id !== connectionId || localStorage.getItem(OIDC_CONNECTION_KEY) !== connectionId) return;
+  const renewEnabled = connectionId && localStorage.getItem('openjiuwen_oidc_renew') === 'true';
+  let stopped = false;
+  let renewing = false;
+  let retryAt = 0;
+  let timer: ReturnType<typeof setTimeout>;
+
+  function current() {
+    const latest = readFederatedSession();
+    return !stopped && latest?.id === session?.id ? latest : null;
+  }
+
+  async function renew(id: string) {
+    const before = current();
+    if (!before) return;
+    renewing = true;
     try {
-      const federation = await AuthApi.refreshFederationHandoff(connectionId, user.access_token);
-      // Logout/account switch may have happened while verification was in flight.
-      const latest = JSON.parse(localStorage.getItem('openjiuwen_federation') || 'null');
-      if (latest?.user_id === binding.user_id && latest?.connection_id === connectionId
-        && localStorage.getItem(OIDC_CONNECTION_KEY) === connectionId) setFederationToken(federation);
+      const manager = await client(id);
+      const original = await manager.getUser();
+      if (!current() || (!original && !before.subject)) return;
+      const user = await manager.signinSilent();
+      if (!user || user.profile.sub !== (original?.profile.sub || before.subject) || !current()) return;
+      const schedule = tokenSchedule(user.access_token, user.expires_at);
+      if (!schedule || schedule.expiresAt <= Date.now()) return;
+      if (before.subject && schedule.subject !== before.subject) return;
+      const handoff = localStorage.getItem('openjiuwen_federation');
+      const verified = handoff ? await AuthApi.refreshFederationHandoff(id, user.access_token) : undefined;
+      const latest = current();
+      if (!latest || latest.expiresAt > schedule.expiresAt || localStorage.getItem('openjiuwen_federation') !== handoff) return;
+      if (handoff) {
+        if (!verified || verified.connection_id !== id || verified.user_id !== JSON.parse(handoff).user_id) return;
+        setFederationToken(verified);
+      }
+      localStorage.setItem(FEDERATED_SESSION_KEY, JSON.stringify({ ...schedule, id: latest.id }));
     } catch {
-      const latest = JSON.parse(localStorage.getItem('openjiuwen_federation') || 'null');
-      if (latest?.user_id === binding.user_id && latest?.connection_id === connectionId) setFederationToken();
+      // Keep the accepted token until its deadline and retry transient failures.
+    } finally {
+      renewing = false;
+      retryAt = Date.now() + 5000;
+      check();
     }
-  };
-  const expired = () => {
-    const current = JSON.parse(localStorage.getItem('openjiuwen_federation') || 'null');
-    if (current?.user_id === binding.user_id && current?.connection_id === connectionId) setFederationToken();
-  };
-  manager.events.addUserLoaded(update);
-  manager.events.addAccessTokenExpired(expired);
-  manager.startSilentRenew();
-  if (original.expired) await manager.signinSilent().catch(expired);
+  }
+
+  function check() {
+    clearTimeout(timer);
+    const latest = current();
+    if (!latest) return;
+    const now = Date.now();
+    if (now >= latest.expiresAt) {
+      expireFederatedSession();
+      return;
+    }
+    let next = latest.expiresAt;
+    if (renewEnabled && !renewing) {
+      const attemptAt = Math.max(latest.renewAt, retryAt);
+      if (attemptAt <= now) void renew(connectionId!);
+      else next = Math.min(next, attemptAt);
+    }
+    timer = setTimeout(check, Math.min(next - now, 2147483647));
+  }
+
+  window.addEventListener('storage', check);
+  window.addEventListener('pageshow', check);
+  document.addEventListener('visibilitychange', check);
+  check();
   return () => {
-    manager.stopSilentRenew();
-    manager.events.removeUserLoaded(update);
-    manager.events.removeAccessTokenExpired(expired);
+    stopped = true;
+    clearTimeout(timer);
+    window.removeEventListener('storage', check);
+    window.removeEventListener('pageshow', check);
+    document.removeEventListener('visibilitychange', check);
   };
 }

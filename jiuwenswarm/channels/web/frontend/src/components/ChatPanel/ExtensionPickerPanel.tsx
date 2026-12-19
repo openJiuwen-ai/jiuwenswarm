@@ -19,8 +19,13 @@ import { requestManageView } from '../ConnectorMarket';
 import { usePendingConnectorFlow, PendingConnectorModals } from '../ConnectorMarket/usePendingConnectorFlow';
 import { Switch } from '../Switch';
 import { Tabs, toast } from '../ui';
-import { isPluginBlockedInWorkMode, resolvePluginPickerIdentifiers } from '../../features/equipmentMarketplace';
+import {
+  isPluginBlockedInWorkMode,
+  isPresetConnectorSource,
+  resolvePluginPickerIdentifiers,
+} from '../../features/equipmentMarketplace';
 import { pruneEnabledExtensions } from '../../utils/enabledExtensions';
+import { getEquipmentDefaults } from '../../services/equipmentDefaultsApi';
 import { NEW_CONVERSATION_ID } from '../../multi-session/state/newConversationLifecycle';
 import PlusIcon from '../../assets/agent-management/agent-plus.svg?react';
 import { PickerSearchInput } from './PickerSearchInput';
@@ -76,9 +81,11 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
   const loadPluginList = usePluginPackageStore((s) => s.loadList);
   const loadPluginDetail = usePluginPackageStore((s) => s.loadDetail);
   const installPlugin = usePluginPackageStore((s) => s.install);
-  // 当前正在走连接续跑（安装或重连）的插件 id——用 ref 不用 state，原因同 PluginDetailPage.tsx
-  // 头注释：handleConnectPlugin/handleReconnectPlugin 里"记下 id"和"起串行连接"是同一个事件
-  // 处理函数内的同步调用，若用 state，串行连接内部的收尾闭包会读到这次渲染里还没生效的旧值。
+  // 当前正在走连接续跑（安装或重连）的插件 id——用 ref 不用 state：串行连接的收尾闭包在
+  // 事件处理之后触发，state 要等下一次渲染才生效，闭包会读到旧值（原因同 PluginDetailPage.tsx
+  // 头注释）。写入时机在 start 被单飞守卫接受之后（2026-12-09 修指针残留）：handleConnectPlugin
+  // 里指针先于 installPlugin 写入是因为下方 effect 靠它识别 pending 名单归属，install 流程
+  // 的 start 由带 !active 守卫的 effect 驱动，不存在用户点击拒绝路径。
   const connectingPluginIdRef = useRef<string | null>(null);
 
   const myConnectors = useConnectorStore((s) => s.myConnectors);
@@ -86,6 +93,31 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
   const busyMap = useConnectorStore((s) => s.busyMap);
   const loadConnectorList = useConnectorStore((s) => s.loadList);
   const connectMcp = useConnectorStore((s) => s.connect);
+
+  // 无快照新会话的默认装备预勾选：仅在会话未 hydrate 时触发一次——
+  // 已 hydrate 说明后端快照已恢复（App.tsx restoreSessionEquipment）或用户已手动改过，
+  // 默认集不得覆盖；团队模式不适用（装备走 team spec 级，后端 restore 对 team 直接跳过，
+  // 这里保持一致）。预填即 hydrate：首条消息带显式默认数组，所见即所发。默认集为空或
+  // 读取失败时不动——保持省略字段，后端回填在发送时兜底（活读取，晚于面板打开
+  // 的新增默认仍能生效），行为与旧前端完全一致。
+  const runtimeMode = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.mode ?? '');
+  useEffect(() => {
+    const sid = activeSessionId;
+    if (!sid || extensionsHydrated || runtimeMode.startsWith('team')) return;
+    let cancelled = false;
+    getEquipmentDefaults()
+      .then((view) => {
+        if (cancelled || !view.mcp?.length) return;
+        useSessionStore.getState().prefillDefaultMcps(sid, view.mcp);
+      })
+      .catch(() => {
+        // 默认装备读取失败不影响面板正常使用；后端回填兜底仍然有效。
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSessionId, extensionsHydrated, runtimeMode]);
 
   const [tokenTarget, setTokenTarget] = useState<{ name: string; response: ConnectorConnectResponse } | null>(null);
   const [authTarget, setAuthTarget] = useState<{ name: string; response: ConnectorConnectResponse } | null>(null);
@@ -225,6 +257,10 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
     const sid = useChatStore.getState().activeSessionId;
     if (!sid) return;
     const store = useSessionStore.getState();
+    const preset = isEnterprise() && isPresetConnectorSource(
+      myConnectors.find((connector) => connector.name === name)?.source,
+    );
+    if (preset) store.markPresetMcpApplied(sid, name);
     if (enabledMcps.includes(name)) store.removeEnabledMcp(sid, name);
     else store.addEnabledMcp(sid, name);
   }
@@ -240,14 +276,19 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
   // 已安装但依赖 connector 未就绪时点连接icon走 §1.6.4：先懒加载详情拿 pendingConnectors
   // （面板的 list 汇总数据没有这个字段），再串行连，全程不调 install。
   async function handleReconnectPlugin(id: string) {
-    connectingPluginIdRef.current = id;
     const ok = await loadPluginDetail(id);
-    if (!ok) {
-      connectingPluginIdRef.current = null;
-      return;
-    }
+    if (!ok) return;
     const detail = usePluginPackageStore.getState().detailCache[id];
-    pluginReconnectFlow.start(detail?.pendingConnectors ?? []);
+    // 空名单在 start 前拦截（对齐 AgentManagementPanel.handleReconnect 的口径）：start([])
+    // 会同步收尾——onAllConnected 在 start 返回之前触发，下方指针写入落在链终结之后，收尾
+    // 闭包读不到本次请求，残留指针还会被后续链的收尾闭包错位消费（检视 CR-001）。
+    const pending = detail?.pendingConnectors ?? [];
+    if (pending.length === 0) return;
+    // 请求指针只在 start 被单飞守卫接受后写入（2026-12-09 修指针残留）：被拒绝的点击不得
+    // 残留 connectingPluginIdRef，否则在途链的收尾闭包会把它当成这次请求消费（刷新错插件、
+    // 清错 pending、busy 指示漂移）。写指针与链收尾之间隔着真实 await，闭包不会读到未写入值。
+    if (!pluginReconnectFlow.start(pending)) return;
+    connectingPluginIdRef.current = id;
   }
 
   async function handleConnectMcp(name: string) {
@@ -402,7 +443,10 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
           tab === 'mcp' &&
           filteredMcps.map((connector) => {
             const avatar = getSkillAvatar(connector.displayName);
-            const linked = connector.connectionState === 'connected';
+            // Preset chrome is enterprise-only; personal edition UI stays unchanged.
+            const isPreset = isEnterprise() && isPresetConnectorSource(connector.source);
+            // Presets are template-delivered: always session-togglable, never Connect CTA.
+            const linked = isPreset || connector.connectionState === 'connected';
             const isEnabled = enabledMcps.includes(connector.name);
             const busy = Boolean(busyMap[connector.name]);
             return (
@@ -411,6 +455,7 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
                 className="chat-skill-select__item chat-extension-picker__item"
                 data-testid="chat-panel-extension-picker-item"
                 data-variant={connector.name}
+                data-source={connector.source}
               >
                 <EntityAvatar
                   iconUrl={connector.icon ?? undefined}
@@ -418,7 +463,14 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
                   className="chat-skill-select__avatar"
                 />
                 <ItemDescCell text={connector.description ?? undefined} handlers={tooltipHandlers}>
-                  <div className="chat-skill-select__item-name">{connector.displayName}</div>
+                  <div className="chat-skill-select__item-name">
+                    {connector.displayName}
+                    {isPreset ? (
+                      <span className="chat-extension-picker__preset-tag">
+                        {t('connectorMarket.filters.preset', { defaultValue: '预置' })}
+                      </span>
+                    ) : null}
+                  </div>
                 </ItemDescCell>
                 {busy ? (
                   <Loader2 className="chat-extension-picker__spinner" size={16} />

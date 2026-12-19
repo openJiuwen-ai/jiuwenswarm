@@ -25,7 +25,7 @@ from openjiuwen.core.runner import Runner
 from openjiuwen.core.single_agent.schema.agent_card import AgentCard
 
 from agent_gateway.common.protocol_ids import validate_session_id
-from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 from jiuwenswarm.server.runtime.group_metadata import (
     GROUP_METHODS, GroupError, normalize_group_member, read_group as read_group_metadata,
 )
@@ -36,6 +36,12 @@ from jiuwenswarm.server.runtime.session.session_metadata import update_session_m
 
 logger = logging.getLogger(__name__)
 _locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+_group_creation_revision = 0
+
+
+def group_creation_revision() -> int:
+    """Return the current worker's revision of newly persisted groups."""
+    return _group_creation_revision
 
 
 async def _finish_group_lock_io(task: asyncio.Task) -> asyncio.CancelledError | None:
@@ -348,9 +354,11 @@ def _public(state: dict) -> dict:
     result = {}
     for key in keys:
         result[key] = copy.deepcopy(state[key])
+    from jiuwenswarm.server.runtime.group_auto_reply import AUTO_REPLY_FEATURE_ENABLED
+
     settings = state.get("auto_reply") or {}
     result["auto_reply"] = {
-        "enabled": settings.get("enabled", True) is not False,
+        "enabled": AUTO_REPLY_FEATURE_ENABLED and (settings.get("enabled") is True),
         "model_selection": copy.deepcopy(settings.get("model_selection")),
     }
     for member in result.get("members", []):
@@ -533,6 +541,7 @@ class GroupService:
     async def prepare_create(
         self, params: dict, *, user_id: str, channel_id: str, request_id: str
     ):
+        global _group_creation_revision
         name = _text(params.get("name"), "name", maximum=200)
         description = _text(params.get("description", ""), "description", empty=True)
         create_token = _text(
@@ -619,6 +628,7 @@ class GroupService:
                 sync_write=True,
             )
             _save(state)
+            _group_creation_revision += 1
             return _public(state), prepared, True
         except BaseException:
             await self.runtime.abort_session_provision(prepared)
@@ -651,6 +661,19 @@ class GroupService:
         )
 
     async def update(self, group_id, params, *, user_id, channel_id):
+        if "execution_control" in params:
+            extra_fields = set(params) - {"group_id", "session_id", "execution_control"}
+            if extra_fields:
+                raise GroupError(
+                    "BAD_REQUEST",
+                    "execution_control cannot be combined with group metadata fields",
+                )
+            return await self.control_execution_task(
+                group_id,
+                params["execution_control"],
+                user_id=user_id,
+                channel_id=channel_id,
+            )
         async with group_lock(group_id):
             state = self.owned(group_id, user_id, channel_id)
             if set(params) - {"group_id", "session_id", "name", "description", "avatar", "auto_reply"}:
@@ -676,6 +699,22 @@ class GroupService:
                 sync_write=True,
             )
             return _public(state)
+
+    async def control_execution_task(self, group_id, control, *, user_id, channel_id):
+        state = self.owned(group_id, user_id, channel_id)
+        if not isinstance(control, dict):
+            raise GroupError("BAD_REQUEST", "execution_control must be an object")
+        allowed = {"execution_id", "action"}
+        if set(control) - allowed:
+            raise GroupError("BAD_REQUEST", "execution_control only accepts execution_id and action")
+        from jiuwenswarm.agents.swarm.group_task_control import control_execution_task
+
+        execution = await control_execution_task(
+            state,
+            execution_id=control.get("execution_id"),
+            action=control.get("action"),
+        )
+        return {"group_id": group_id, "execution": execution}
 
     async def add_member(self, group_id, params, *, user_id, channel_id, request_id):
         manager = self.manager_factory(channel_id)
@@ -905,9 +944,13 @@ class GroupService:
             from jiuwenswarm.server.runtime.group_execution import GroupExecutions
             from jiuwenswarm.server.runtime.group_questions import GroupQuestions
 
-            cancelled_executions = await GroupExecutions(group_id).cancel_for_member(member_name)
+            executions = GroupExecutions(group_id)
+            cancelled_executions = await executions.cancel_for_member(member_name)
+            # Failed runs also retain a restart handle until the member leaves.
+            await cancel_waiting_runs([
+                eid for eid, record in executions.read().items() if record.get("member_name") == member_name
+            ])
             if cancelled_executions:
-                await cancel_waiting_runs([item["execution_id"] for item in cancelled_executions])
                 for execution in cancelled_executions:
                     child_session = execution.get("team_session_id")
                     if child_session:
@@ -1315,12 +1358,14 @@ async def sync_group_roster(state: dict, backend) -> None:
                 if not result.ok:
                     raise GroupError("MEMBER_REGISTRATION_FAILED", result.reason)
                 continue
+            is_model_group = callable(getattr(backend, "is_model_group_pool", None)) and backend.is_model_group_pool()
+            requested_model = "*" if is_model_group and "external_cli" not in raw else raw.get("model_name")
             common = dict(
                 member_name=name,
                 display_name=raw["display_name"],
                 desc=raw["desc"],
                 prompt=raw["prompt"],
-                allocation=backend.allocate_model(raw.get("model_name")),
+                allocation=backend.allocate_model(requested_model),
             )
             if "external_cli" in raw:
                 member = ExternalCliMemberSpec.model_validate(raw)

@@ -199,7 +199,7 @@ test('saving an edited path validates it with a throwaway detect before committi
     'utf8',
   );
 
-  assert.match(sectionSource, /const probe = await detect\(cliAgent, requestedPath, false\)/);
+  assert.match(sectionSource, /const probe = await detect\(cliAgent, requestedPath, false, \{ clearError: true \}\)/);
   assert.match(sectionSource, /if \(!probe \|\| \(probe\.status !== 'ok' && probe\.status !== 'warning'\)\)/);
   assert.match(
     sectionSource,
@@ -285,11 +285,11 @@ test('installed cards keep the detect+install pair and not-installed ones show t
   // A force install on an already-installed agent finishes silently backend-side,
   // so installNow must always toast the outcome to stay responsive.
   assert.match(sectionSource, /showHint\(t\('config\.externalCli\.installSucceeded'\)\)/);
-  assert.match(sectionSource, /!installed && \(!result \|\| !detectingNow\)/);
+  assert.match(sectionSource, /showNotInstalled && \(!result \|\| !detectingNow\)/);
   assert.doesNotMatch(sectionSource, /manualDetectAgents/);
   // Built-in mode shows the actual built-in CLI path from detection instead of
   // the generic placeholder text.
-  assert.match(sectionSource, /useBuiltin && detectedPath \? \(/);
+  assert.match(sectionSource, /useBuiltin && detectedPath && !agentInstalling \? \(/);
   // The path dropdown merges the persisted backend history between the saved
   // path and the PATH-detected candidate, so switching addresses never loses
   // the previous ones; explicit actions prune stale entries via
@@ -333,8 +333,8 @@ test('an explicit detect or save prunes stale path-history entries through the b
     /\(result\.status === 'ok' \|\| result\.status === 'warning'\) && options\?\.cleanupHistory/,
   );
   assert.match(sectionSource, /onCleanupPathHistories\?\.\(cliAgent, result\.path \|\| ''\)/);
-  assert.match(sectionSource, /detect\(cliAgent, cliPath, useBuiltin, \{ cleanupHistory: true \}\)/);
-  assert.match(sectionSource, /detect\(cliAgent, requestedPath, false, \{ cleanupHistory: true \}\)/);
+  assert.match(sectionSource, /detect\(cliAgent, cliPath, useBuiltin, \{ cleanupHistory: true, clearError: true \}\)/);
+  assert.match(sectionSource, /detect\(cliAgent, requestedPath, false, \{ cleanupHistory: true, clearError: true \}\)/);
   // The settings module owns the cleanup: it validates history entries on
   // disk and hands only the confirmed misses to the backend prune, which
   // drops them from the on-disk history (never the whole key).
@@ -343,6 +343,14 @@ test('an explicit detect or save prunes stale path-history entries through the b
   // Only a confirmed miss evicts an entry; unreadable (null) stays put.
   assert.match(settingsSource, /const removePaths = histories\.filter\(\(path\) => !knownGood\.includes\(path\) && results\[path\] === false\);/);
   assert.match(settingsSource, /await onPruneExternalCliPathHistories\(cliAgent, removePaths\);/);
+  // The prune survivors must still contain every entry this snapshot did not
+  // ask to remove; a server-side snapshot from another config file (split
+  // gateway deployment) would erase still-valid addresses — skip instead.
+  assert.match(settingsSource, /const prunedSet = new Set\(next\);/);
+  assert.match(
+    settingsSource,
+    /histories\.some\(\(path\) => !removePaths\.includes\(path\) && !prunedSet\.has\(path\)\)/,
+  );
   assert.match(settingsSource, /onCleanupPathHistories=\{cleanupPersistedPathHistories\}/);
   // The service contract exposes the backend batch validator (three-valued)
   // and the server-side prune used by the cleanup.
@@ -362,14 +370,43 @@ test('a saved cli_path change appends the previous path to the local history', (
     'utf8',
   );
 
-  // persistUpdates mirrors the backend append so the dropdown offers the
+  // persistUpdates mirrors the backend merge so the dropdown offers the
   // replaced path immediately, without waiting for a config reload.
   assert.match(settingsSource, /const EXTERNAL_CLI_PATH_HISTORY_LIMIT = 10;/);
   assert.match(settingsSource, /if \(!oldPath \|\| oldPath === newPath\) continue;/);
-  assert.match(settingsSource, /historyPatch\[historyKey\] = JSON\.stringify\(/);
-  assert.match(settingsSource, /\[\.\.\.history, oldPath\]\.slice\(-EXTERNAL_CLI_PATH_HISTORY_LIMIT\)/);
+  assert.match(settingsSource, /historyPatch\[historyKey\] = JSON\.stringify\(next\);/);
+  // The replaced path moves to the tail (newest last): resolveEnabledChoice
+  // probes the tail first, so re-selecting an old address must refresh its
+  // position or the restart restore picks a stale entry (#6753).
+  assert.match(
+    settingsSource,
+    /\[\.\.\.history\.filter\(\(path\) => path !== oldPath\), oldPath\]\.slice\(\s*-EXTERNAL_CLI_PATH_HISTORY_LIMIT,\s*\)/,
+  );
   // The mirrored history reaches savedValues, draftValues, and the config store.
   assert.match(settingsSource, /for \(const \[key, value\] of Object\.entries\(historyPatch\)\) \{\s*next\[key\] = value;\s*\}/);
+});
+
+test('disabling moves the preserved path to the history tail even when already recorded', () => {
+  const settingsSource = readFileSync(
+    new URL('../src/features/settings/modules/agent/ExternalCliAgentsSettings.tsx', import.meta.url),
+    'utf8',
+  );
+  const sectionSource = readFileSync(
+    new URL('../src/components/ExternalCliAgentsSection.tsx', import.meta.url),
+    'utf8',
+  );
+
+  // The disable flow must keep the "tail = most recent" invariant for the
+  // same address too: a dedup-only skip leaves a stale position behind and
+  // the restart restore then picks the wrong entry (#6753 关闭重启后恢复旧地址).
+  assert.match(
+    settingsSource,
+    /const next = \[\.\.\.history\.filter\(\(path\) => path !== preservedPath\), preservedPath\]\.slice\(\s*-EXTERNAL_CLI_PATH_HISTORY_LIMIT,\s*\)/,
+  );
+  assert.match(settingsSource, /if \(JSON\.stringify\(next\) !== JSON\.stringify\(history\)\) \{\s*updates\[historyKey\] = JSON\.stringify\(next\);\s*\}/);
+  // The disable commit carries the preserved path (enabled=false) that feeds
+  // the move-to-end merge above.
+  assert.match(sectionSource, /await commit\(cliAgent, \{ enabled: false, useBuiltin, cliPath: requestedPath \}\);/);
 });
 
 test('the replay save hands its pre-save path to the server-side prune cleanup', () => {
@@ -472,7 +509,9 @@ async function mountCliSection(draftValues, onDetect, sectionProps = {}) {
     onChange: () => {},
     onCommitAgent: async (agent, choice) => { commits.push([agent, choice]); },
     initialResults: {
-      claude: { cli_agent: 'claude', status: 'ok', path: '/bundled/claude', reference_version: '2.1.206' },
+      // 生产网关每次探测都携带 builtin_path（#6647）；种子结果对齐该契约，
+      // 内置卡的已安装判定依赖 path === builtin_path（#6753）。
+      claude: { cli_agent: 'claude', status: 'ok', path: '/bundled/claude', builtin_path: '/bundled/claude', reference_version: '2.1.206' },
     },
     t: (key) => key,
     ...sectionProps,
@@ -525,8 +564,18 @@ for (const [name, enabled, detectionStatus, referenceVersion, expected] of [
     const draft = Object.fromEntries(agents.map((agent) => [
       `external_cli_agent_${agent}_enabled`, String(enabled),
     ]));
+    const managedProbePath = 'D:\\tools\\builtin\\cli.exe';
     const initialResults = detectionStatus === null ? {} : Object.fromEntries(agents.map((agent) => [
-      agent, { cli_agent: agent, status: detectionStatus, reference_version: referenceVersion },
+      agent, {
+        cli_agent: agent,
+        status: detectionStatus,
+        reference_version: referenceVersion,
+        // 完整内置路径探测形态：ok/warning 结果的 path 命中托管路径
+        // （#6753 已安装判定要求 path === builtin_path）。
+        ...(detectionStatus === 'ok' || detectionStatus === 'warning'
+          ? { path: managedProbePath, builtin_path: managedProbePath }
+          : {}),
+      },
     ]));
     const env = await mountCliSection(draft, undefined, { initialResults });
     try {
@@ -542,6 +591,116 @@ for (const [name, enabled, detectionStatus, referenceVersion, expected] of [
     }
   });
 }
+
+test('a PATH-fallback probe cannot mark a disabled builtin agent installed (#6753)', async () => {
+  const managed = 'D:\\每日构建\\20261202\\venv\\Lib\\site-packages\\codex_cli_bin\\bin\\codex.exe';
+  const switchSelector = '[data-testid="settings-panel-external-cli-agent-enable-switch"][data-variant="codex"]';
+  // 场景一：探测走 PATH 兜底命中外部 codex（path ≠ builtin_path）→ 未安装、开关锁死。
+  // 内置模式的禁用者经 disabled_modes 恢复 use_builtin=true，卡片处于内置模式。
+  const envPath = await mountCliSection(
+    { external_cli_agent_codex_enabled: 'false', external_cli_agent_codex_use_builtin: 'true' },
+    (agent, path, builtin) => Promise.resolve({
+      cli_agent: agent, status: 'ok', path: 'D:\\codex\\codex.exe', version: '0.171.0',
+      reference_version: '0.171.0', builtin_path: managed,
+    }),
+  );
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    // 状态行必须是"未安装"（内置不完整不得显示已安装态的"已关闭"），
+    // 但开关保持可点：PATH 上的可用 codex 允许用户直接启用或引导一键安装。
+    assertCliStatus('codex', 'notInstalled');
+    const sw = document.querySelector(switchSelector);
+    assert.ok(sw, 'codex switch');
+    assert.equal(sw.disabled, false, '内置不完整时开关不应锁死（PATH 可用仍可启用）');
+  } finally {
+    envPath.cleanup();
+  }
+  // 场景二：探测命中托管路径（path = builtin_path）且 reference_version 有值
+  // → 已关闭（已安装未启用，开关可点）
+  const envManaged = await mountCliSection(
+    { external_cli_agent_codex_enabled: 'false' },
+    (agent, path, builtin) => Promise.resolve({
+      cli_agent: agent, status: 'ok', path: managed, version: '0.144.4',
+      reference_version: '0.144.4', builtin_path: managed,
+    }),
+  );
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    assertCliStatus('codex', 'disabled');
+    const sw = document.querySelector(switchSelector);
+    assert.ok(sw, 'codex switch');
+    assert.equal(sw.disabled, false, '已安装未启用时开关应可点');
+  } finally {
+    envManaged.cleanup();
+  }
+  // 场景三：用户刻意配置的本地路径（禁用时保留在 cli_path 里）——探测结果
+  // 的 path 是本地地址、与托管路径不等，但不算"未安装"：本地 CLI 可用，
+  // 禁用后显示"已关闭"，不得引导重装内置包（#6753 检视）。
+  const envLocal = await mountCliSection(
+    { external_cli_agent_codex_enabled: 'false', external_cli_agent_codex_cli_path: 'D:\\claude.exe' },
+    (agent, path, builtin) => Promise.resolve({
+      cli_agent: agent, status: 'ok', path: 'D:\\claude.exe', version: '2.1.0',
+      reference_version: '2.1.0', builtin_path: managed,
+    }),
+  );
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    assertCliStatus('codex', 'disabled');
+    const sw = document.querySelector(switchSelector);
+    assert.ok(sw, 'codex switch');
+    assert.equal(sw.disabled, false, '已配置本地路径的禁用态开关应可点');
+  } finally {
+    envLocal.cleanup();
+  }
+  // 场景三：本地路径模式的禁用者——刷新页面后 flatten 对禁用者不回显
+  // cli_path（external_cli_read.py:89/104），自动探测走 PATH 兜底命中本地
+  // 可执行文件（ok + reference_version），但卡片处于本地模式、不属于
+  // "内置不完整"：状态行保持"已关闭"，不得退化为"未安装"引导重装
+  // （#6753 检视：builtinComplete 只在内置模式生效）。
+  const envLocalRefresh = await mountCliSection(
+    { external_cli_agent_codex_enabled: 'false' },
+    (agent, path, builtin) => Promise.resolve({
+      cli_agent: agent, status: 'ok', path: 'D:\\codex\\codex.exe', version: '0.171.0',
+      reference_version: '0.144.4', builtin_path: managed,
+    }),
+  );
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    assertCliStatus('codex', 'disabled');
+    const sw = document.querySelector(switchSelector);
+    assert.ok(sw, 'codex switch');
+    assert.equal(sw.disabled, false, '本地路径模式的禁用态开关应可点');
+  } finally {
+    envLocalRefresh.cleanup();
+  }
+});
+
+test('a disabled uploaded custom agent keeps the installed/disabled state (#6753)', async () => {
+  // 自定义（上传）agent 的 reference_version/builtin_path 恒为空（后端只对
+  // claude/codex 提供），builtinComplete 恒为 false——但 custom 卡片的状态行
+  // 由 statusText(displayResult) 驱动（探测状态），不消费 showNotInstalled，
+  // 所以禁用+探测 ok 显示 statusOk；!custom 守卫防御未来 custom 卡片引入
+  // showNotInstalled 消费时重蹈"未安装误判"（#6753 检视）。
+  const customAgent = { name: 'opencode', version: '0.1.0', summary: 'OpenCode', has_cli: true };
+  const env = await mountCliSection(
+    { external_cli_agent_opencode_enabled: 'false' },
+    (agent) => Promise.resolve({
+      cli_agent: agent, status: 'ok', path: '/uploaded/opencode-cli', version: '1.0.0',
+    }),
+    { customAgents: [customAgent] },
+  );
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    assertCliStatus('opencode', 'statusOk');
+    const sw = document.querySelector(
+      '[data-testid="settings-panel-external-cli-agent-toggle"][data-variant="opencode"]',
+    );
+    assert.ok(sw, 'opencode toggle');
+    assert.equal(sw.getAttribute('aria-checked'), 'false', 'custom 禁用态显示 OFF');
+  } finally {
+    env.cleanup();
+  }
+});
 
 test('external CLI status labels prioritize detection and installation over disabled or missing', async () => {
   const pending = [];
@@ -574,6 +733,7 @@ test('PATH remains selectable with a saved built-in choice and after changing ex
   };
   const onDetect = async (agent, path, builtin) => ({
     cli_agent: agent, status: 'ok', path: path || (builtin ? '/bundled/claude' : '/local/claude'),
+    builtin_path: '/bundled/claude',
     reference_version: '2.1.206',
   });
   const env = await mountCliSection(initial, onDetect);
@@ -608,6 +768,7 @@ test('enabling with an empty path falls back to the built-in CLI; explicit choic
   };
   const env = await mountCliSection(initial, async (agent, path) => ({
     cli_agent: agent, status: 'ok', path: path || '/local/claude',
+    builtin_path: '/local/claude',
     reference_version: '2.1.206',
   }));
   try {
@@ -681,6 +842,9 @@ test('the detection hint distinguishes PATH lookup from executable validation', 
   // 自动落闸只依据持久化快照决策与提交，不持久化未保存的草稿路径（!10406）。
   assert.match(section, /probedPersistedChoice/);
   assert.match(section, /await commit\(cliAgent, \{\s+enabled: false,\s+useBuiltin: persistedValues\[useBuiltinKey\] === 'true',/);
+  // 落闸后不用顶部成功弹窗，改在卡片内下方红字提醒无法启用该地址。
+  assert.match(section, /unableEnableDeletedPath/);
+  assert.match(section, /unableEnableDeletedBuiltin/);
 });
 
 test('a confirmed miss on the persisted path auto-disables the agent', async () => {
@@ -694,21 +858,48 @@ test('a confirmed miss on the persisted path auto-disables the agent', async () 
     external_cli_agent_codex_cli_path: '/local/codex',
   };
   let available = true;
-  const env = await mountCliSection(initial, async (agent, cliPath) => ({
+  const env = await mountCliSection(initial, async (agent, cliPath, useBuiltin) => ({
     cli_agent: agent,
-    status: available ? 'warning' : 'missing',
-    path: available ? (cliPath || '/local/codex') : '',
-    version: available ? '0.163.0' : '',
+    // 落闸后的自动探测以禁用兜底的内置模式（useBuiltin=true）跑：内置 CLI
+    // 完好时返回 ok——回归场景正是这个 ok 曾把落闸红字清掉（#6753）。
+    status: available ? 'warning' : (useBuiltin ? 'ok' : 'missing'),
+    path: available ? (cliPath || '/local/codex') : (useBuiltin ? '/bundled/codex' : ''),
+    version: available ? '0.163.0' : (useBuiltin ? '0.144.4' : ''),
     // installed 判定要求探测结果携带 reference_version（SDK 门控的前端映射）
-    reference_version: available ? '0.163.0' : '',
+    reference_version: available || useBuiltin ? '0.163.0' : '',
   }), { persistedValues: initial });
   try {
     await env.click('[data-testid="settings-panel-external-cli-agent-detect-btn"][data-variant="codex"]');
+    // 第一次点击探测可用：顶部成功弹窗出现，3 秒后自动消失。等它消失，
+    // 既验证自动消失，也为落闸断言清场（否则会把上一次成功提示误判为
+    // 落闸后仍弹窗）。
+    assert.ok(document.querySelector('[data-testid="settings-external-cli-toast"]'), 'passing detect toasts');
+    await act(() => new Promise((resolve) => setTimeout(resolve, 3200)));
+    // 元素存在性断言一律用 assert.ok：失败的 assert.equal(element, null) 会在
+    // 错误消息里无限深度 inspect react fiber 图（百 MB 级字符串），把进程拖到
+    // OOM（RangeError）而不是干净失败。
+    assert.ok(!document.querySelector('[data-testid="settings-external-cli-toast"]'), 'success toast auto-dismisses');
     available = false;
     await env.click('[data-testid="settings-panel-external-cli-agent-detect-btn"][data-variant="codex"]');
     assert.deepEqual(env.commits.at(-1), ['codex', {
       enabled: false, useBuiltin: false, cliPath: '/local/codex',
     }]);
+    // 落闸提示在卡片内下方红字呈现（t 桩返回 key），不再弹顶部成功提示。
+    const cardError = document.querySelector(
+      '[data-testid="settings-panel-external-cli-agent-error"][data-variant="codex"]',
+    );
+    assert.ok(cardError, 'in-card error hint should render');
+    assert.match(cardError.textContent, /unableEnableDeletedPath/);
+    assert.ok(!document.querySelector('[data-testid="settings-external-cli-toast"]'), 'gate path must not toast');
+    // 落闸提交的配置回显（enabled 变化）会触发自动探测重跑（400ms 防抖），
+    // 且探测以禁用兜底的内置模式跑出 ok：自动探测不得清落闸红字，否则提醒
+    // 一闪而过（#6753）。
+    await env.render({ ...initial, external_cli_agent_codex_enabled: 'false' });
+    await act(() => new Promise((resolve) => setTimeout(resolve, 1200)));
+    assert.ok(
+      document.querySelector('[data-testid="settings-panel-external-cli-agent-error"][data-variant="codex"]'),
+      'gate error hint survives the follow-up auto detect',
+    );
   } finally {
     env.cleanup();
   }
@@ -802,6 +993,7 @@ test('DIAG2: disable then re-enable keeps the local path', async () => {
     cli_agent: agent,
     status: 'ok',
     path: path || '/managed/claude',
+    builtin_path: '/managed/claude',
     message: '',
     // installed 判定要求探测结果携带 reference_version（SDK 门控的前端映射）
     reference_version: '0.171.0',
@@ -843,6 +1035,7 @@ test('DIAG3: disable then re-enable keeps the local path (full cycle)', async ()
     cli_agent: agent,
     status: 'ok',
     path: path || '/managed/claude',
+    builtin_path: '/managed/claude',
     message: '',
     // installed 判定要求探测结果携带 reference_version（SDK 门控的前端映射）
     reference_version: '0.171.0',
@@ -887,6 +1080,7 @@ test('re-enable restores the local path from histories written in the same sessi
     cli_agent: agent,
     status: 'ok',
     path: path || '/managed/claude',
+    builtin_path: '/managed/claude',
     message: '',
     // installed 判定要求探测结果携带 reference_version（SDK 门控的前端映射）
     reference_version: '0.171.0',
@@ -971,6 +1165,7 @@ test('the enable switch shows a loading spinner while the save is in flight (#68
     cli_agent: agent,
     status: 'ok',
     path: path || '/local/claude',
+    builtin_path: '/local/claude',
     reference_version: '0.171.0',
   });
   let releaseCommit;

@@ -3,12 +3,14 @@
  * 「team + 服务端 idle + 本地 busy → 强制灭灯」的回归测试。
  */
 import test from 'node:test';
+import { dedupeSessionMetadataRequest, metadataRequestKey } from '../src/services/sessionMetadataDedup.ts';
+
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { loadCallback } from './loadProductionCallback.mjs';
 import { useChatStore } from '../node_modules/.cache/team-sidebar-spin/stores/chatStore.mjs';
 import { useSessionStore } from '../node_modules/.cache/team-sidebar-spin/stores/sessionStore.mjs';
 import { isTeamAgentMode } from '../node_modules/.cache/team-sidebar-spin/features/planMode/wireMode.mjs';
-import { maySnapshotRelightProcessing } from '../node_modules/.cache/team-sidebar-spin/features/interruptSettleGuard.mjs';
 import {
   markCronOptimisticProcessing,
   resetCronOptimisticProcessingForTests,
@@ -21,6 +23,7 @@ function createRefresh({
   mode = 'team',
   metadata = { session_id: SESSION_ID, is_processing: false, status: 'idle' },
   recoveringExecution = false,
+  interruptSettled = false,
   patches = [],
   requestImpl = null,
   cronLastRunSessionId = {},
@@ -32,9 +35,16 @@ function createRefresh({
   assert.equal(useChatStore.getState().getRuntime(SESSION_ID).foregroundIsProcessing, true);
 
   const chat = useChatStore.getState();
+  if (interruptSettled) chat.markInterruptSettled(SESSION_ID);
   const listProcessing = {};
+  const requestFn = requestImpl ?? (async () => metadata);
+  const diagnostics = [];
   const refresh = loadCallback('App.tsx', 'fetchSessionMetadata', {
     browserClientCapabilities: { getEpoch: () => 0 },
+  dedupeSessionMetadataRequest, metadataRequestKey,
+    requestWithClientContextRetry: (clientRequest, method, params) => clientRequest(method, params),
+    sessionAuthRequiredRef: { current: new Set() },
+    isAuthRequiredError: () => false,
     organizationOwnerStateRevision: () => 0,
     isOrganizationOwnerStopped: () => false,
     setOrganizationOwnerStopped: () => {},
@@ -54,7 +64,6 @@ function createRefresh({
     webClient: {
       isRecoveringExecution: () => recoveringExecution,
     },
-    maySnapshotRelightProcessing,
     shouldKeepLocalCronProcessing,
     isTeamAgentMode,
     upsertSessionMetadata(session) { listProcessing.sessions = session.is_processing; },
@@ -71,11 +80,17 @@ function createRefresh({
     setMissingSessionId() {},
     setProcessing: (...args) => chat.setProcessing(...args),
     setThinking: (...args) => chat.setThinking(...args),
-    request: requestImpl ?? (async () => metadata),
-    console: { warn() {} },
+    request: requestFn,
+    console: {
+      warn() {},
+      info: (prefix, fields) => {
+        assert.ok(prefix.startsWith('[Web] '));
+        diagnostics.push({ event: prefix.slice('[Web] '.length), ...JSON.parse(fields) });
+      },
+    },
   });
 
-  return { refresh, patches, chat, listProcessing };
+  return { refresh, patches, chat, listProcessing, diagnostics };
 }
 
 function cleanup() {
@@ -165,7 +180,7 @@ test('team forced-idle is skipped when turnRevision advances during metadata fet
 
 test('a busy snapshot cannot relight a session that received idle while the read was in flight', async () => {
   const snapshot = { session_id: SESSION_ID, is_processing: true, status: 'processing', title: 'Updated' };
-  const { refresh, chat, listProcessing } = createRefresh({ mode: 'agent', metadata: snapshot });
+  const { refresh, chat, listProcessing, diagnostics } = createRefresh({ mode: 'agent', metadata: snapshot });
   try {
     chat.setProcessing(SESSION_ID, false); // The final segment triggers the metadata read.
     const pending = refresh(SESSION_ID);
@@ -176,6 +191,10 @@ test('a busy snapshot cannot relight a session that received idle while the read
     assert.equal(session.status, 'idle');
     assert.equal(session.title, 'Updated');
     assert.deepEqual(listProcessing, { sessions: false, workspace: false });
+    const rejected = diagnostics.find((entry) => entry.event === 'metadata.ignored_busy');
+    assert.equal(rejected.reason, 'live_idle_supersedes_snapshot');
+    assert.equal(rejected.session_id, SESSION_ID);
+    assert.equal(JSON.stringify(diagnostics).includes('Updated'), false);
 
     // A later independent read can still restore an active session.
     await refresh(SESSION_ID);
@@ -194,6 +213,7 @@ for (const scenario of [
     const { refresh, chat, listProcessing } = createRefresh({
       mode: 'agent',
       recoveringExecution: scenario.recoveringExecution,
+      interruptSettled: true,
       metadata: { session_id: SESSION_ID, is_processing: true, status: 'processing', runtime: scenario.runtime },
     });
     try {
@@ -234,4 +254,31 @@ test('team forced-idle respects cron optimistic processing grace', async () => {
   } finally {
     cleanup();
   }
+});
+
+test('an immediate cron run clears the previous settle barrier before becoming busy', () => {
+  const source = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const comment = source.indexOf('// mark 开启宽限期：');
+  const branch = source.indexOf('if (seedUserMessage?.trim()) {', comment);
+  const clear = source.indexOf(
+    'useChatStore.getState().clearInterruptSettled(targetSessionId);',
+    branch,
+  );
+  const gate = source.indexOf('shouldMarkCronOptimisticProcessing({', branch);
+  const mark = source.indexOf('markCronOptimisticProcessing(targetSessionId);', branch);
+  const processing = source.indexOf('setProcessing(targetSessionId, true);', branch);
+
+  assert.ok(comment >= 0 && branch > comment, 'the immediate-run branch exists');
+  assert.ok(clear > branch, 'the previous settle barrier is cleared');
+  assert.ok(gate > clear, 'personal non-web targets skip optimistic busy');
+  assert.ok(clear < mark && mark < processing, 'barrier clear precedes cron busy state');
+});
+
+test('personal run-now wires deliveryChannel into the optimistic-light gate', () => {
+  const app = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const panel = fs.readFileSync(new URL('../src/components/CronPanel/index.tsx', import.meta.url), 'utf8');
+  assert.match(panel, /deliveryChannel:\s*job\.deliveryChannel/);
+  assert.match(app, /cronDeliveryChannel:\s*selectOptions\?\.deliveryChannel/);
+  assert.match(app, /targets:\s*options\?\.cronDeliveryChannel/);
+  assert.doesNotMatch(app, /resolveCronRunSettleSessionId/);
 });

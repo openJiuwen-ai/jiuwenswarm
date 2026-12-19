@@ -107,6 +107,32 @@ test('history becoming available during an open SSE stream does not drop subsequ
   assert.equal(control.received[1].payload.content, 'new output');
 }));
 
+test('a mid-turn segment final must not drop later live deltas for the same request', () => fixture(async control => {
+  control.showHistory();
+  useChatStore.getState().addMessage(control.sid, {
+    id: 'segment-half',
+    role: 'assistant',
+    content: 'half sentence:',
+    timestamp: new Date().toISOString(),
+    isStreaming: false,
+    outputOrder: { requestId: 'req-tool-turn', segmentIndex: 0 },
+  });
+  const stream = await control.start();
+  stream.send('chat.delta', {
+    content: ' the rest after the tool',
+    live_seq: 20,
+    request_id: 'req-tool-turn',
+  });
+  stream.send('chat.final', {
+    content: 'half sentence: the rest after the tool',
+    live_seq: 21,
+    request_id: 'req-tool-turn',
+  });
+  await settle();
+  assert.deepEqual(control.received.map(event => event.event), ['chat.delta', 'chat.final']);
+  assert.equal(control.received[0].payload.content, ' the rest after the tool');
+}));
+
 test('placeholder output is still ignored while a live question is retained after history', () => fixture(async control => {
   control.showHistory();
   const stream = await control.start();
@@ -196,6 +222,25 @@ test('a replayed processing=false settles again but is not injected twice', () =
   assert.equal(control.received.length, 1);
   assert.equal(control.requests[1].init.signal.aborted, true);
 }, '__cron__replayed-idle-test'));
+
+test('foreground ignores replayed settle so a new run can still be watched', () => fixture(async control => {
+  const idleFrame = { is_processing: false, live_seq: 43 };
+  const first = await control.start({ stopOnSettled: true, stopOnReplaySettle: false });
+  first.send('chat.processing_status', idleFrame);
+  await settle();
+  assert.equal(control.received.length, 1);
+  assert.equal(control.requests[0].init.signal.aborted, true);
+
+  const second = await control.start({ stopOnSettled: true, stopOnReplaySettle: false });
+  second.send('chat.processing_status', { ...idleFrame, live_replay: true });
+  await settle();
+  assert.equal(control.received.length, 1);
+  assert.equal(control.requests[1].init.signal.aborted, false);
+
+  second.send('chat.delta', { content: 'next-run', live_seq: 44 });
+  await settle();
+  assert.equal(control.received.at(-1).payload.content, 'next-run');
+}, '__cron__foreground-replay-settle-test'));
 
 test('personal WebSocket and non-cron HTTP sessions do not start this listener', () => fixture(async control => {
   window.__JIUWENSWARM_EDITION__ = 'personal';

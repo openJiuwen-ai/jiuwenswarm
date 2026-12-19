@@ -19,6 +19,8 @@ $OutputEncoding = [System.Text.Encoding]::UTF8
 
 $PreviousProcessorArchitecture = $env:PROCESSOR_ARCHITECTURE
 $env:PROCESSOR_ARCHITECTURE = "AMD64"
+Import-Module (Join-Path $PSScriptRoot "build-ptc-v8.psm1") -Force
+$PtcBuildEnabled = Get-PtcBuildEnabled
 
 try {
 
@@ -342,11 +344,18 @@ $BuildErrorLogName = [string]$BuildConfig.error_log_name
 $BuildSetupBaseName = [string]$BuildConfig.setup_base_name
 $BuildSetupFilename = [string]$BuildConfig.setup_filename
 Write-Host "Build identity: $BuildDisplayName $BuildVersion" -ForegroundColor Gray
+Write-Host "PTC native packaging: $PtcBuildEnabled" -ForegroundColor Gray
 
 # 1. Install dependencies
 Write-Host "[1/4] Installing Python dependencies (uv sync --extra dev --extra cua)..." -ForegroundColor Yellow
 uv sync --extra dev --extra cua
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+if ($PtcBuildEnabled) {
+    $PtcPythonPath = (uv run --no-sync python -c "import sys; print(sys.executable)").Trim()
+    Invoke-PtcNativeBuild -ProjectRoot $ProjectRoot -PythonPath $PtcPythonPath | Out-Null
+} else {
+    Write-Host "[ptc] Native extension disabled; skipping Rust/V8 build" -ForegroundColor Gray
+}
 
 # 2. Build frontend
 Write-Host "`n[2/4] Building frontend (jiuwenswarm/channels/web/frontend)..." -ForegroundColor Yellow
@@ -373,7 +382,8 @@ Pop-Location
 
 # 3. Run PyInstaller
 Write-Host "`n[3/4] Running PyInstaller..." -ForegroundColor Yellow
-uv run pyinstaller scripts\jiuwenswarm.spec --noconfirm
+# The optional PTC wheel is installed after uv sync and is not in the lockfile.
+uv run --no-sync pyinstaller scripts\jiuwenswarm.spec --noconfirm
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 # Verify the actual frozen runtime, not only the PyInstaller source configuration.

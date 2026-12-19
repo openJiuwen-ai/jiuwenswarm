@@ -37,50 +37,50 @@ class TestPathResolution:
     @staticmethod
     def test_get_root_dir():
         """Test get_root_dir returns a Path."""
-        root = utils.get_root_dir()
+        root = paths.get_root_dir()
         assert isinstance(root, Path)
         assert root.exists()
 
     @staticmethod
     def test_get_config_dir():
         """Test get_config_dir returns a Path."""
-        config_dir = utils.get_config_dir()
+        config_dir = paths.get_config_dir()
         assert isinstance(config_dir, Path)
 
     @staticmethod
     def test_get_workspace_dir():
         """Test get_workspace_dir returns a Path."""
-        workspace = utils.get_workspace_dir()
+        workspace = paths.get_workspace_dir()
         assert isinstance(workspace, Path)
 
     @staticmethod
     def test_get_config_file():
         """Test get_config_file returns config.yaml path."""
-        config_file = utils.get_config_file()
+        config_file = paths.get_config_file()
         assert isinstance(config_file, Path)
         assert config_file.name == "config.yaml"
 
     @staticmethod
     def test_get_agent_workspace_dir():
         """Test get_agent_workspace_dir returns agent workspace."""
-        agent_workspace = utils.get_agent_workspace_dir()
+        agent_workspace = paths.get_agent_workspace_dir()
         assert isinstance(agent_workspace, Path)
         assert "agent" in str(agent_workspace)
 
     @staticmethod
     def test_get_default_project_workspace_dir():
         """Test no-project task workspace lives under agent workspace/projects."""
-        project_workspace = utils.get_default_project_workspace_dir()
+        project_workspace = paths.get_default_project_workspace_dir()
         assert isinstance(project_workspace, Path)
-        assert project_workspace == utils.get_agent_workspace_dir() / "projects"
+        assert project_workspace == paths.get_agent_workspace_dir() / "projects"
 
     @staticmethod
     def test_get_default_project_session_workspace_dir():
         """Test no-project task workspace is scoped by session."""
-        session_workspace = utils.get_default_project_session_workspace_dir("abc-123")
+        session_workspace = paths.get_default_project_session_workspace_dir("abc-123")
         assert isinstance(session_workspace, Path)
         assert session_workspace == (
-            utils.get_default_project_workspace_dir()
+            paths.get_default_project_workspace_dir()
             / "abc-123"
         )
         assert session_workspace.exists()
@@ -88,19 +88,42 @@ class TestPathResolution:
     @staticmethod
     def test_get_default_project_session_workspace_dir_without_session():
         """Test early initialization does not create a throwaway session folder."""
-        session_workspace = utils.get_default_project_session_workspace_dir()
+        session_workspace = paths.get_default_project_session_workspace_dir()
         assert isinstance(session_workspace, Path)
-        assert session_workspace == utils.get_default_project_workspace_dir()
+        assert session_workspace == paths.get_default_project_workspace_dir()
         assert session_workspace.exists()
 
     @staticmethod
     def test_path_caching():
         """Test that path results are cached."""
         # First call
-        root1 = utils.get_root_dir()
+        root1 = paths.get_root_dir()
         # Second call should return cached result
-        root2 = utils.get_root_dir()
+        root2 = paths.get_root_dir()
         assert root1 == root2
+
+
+def test_session_paths_do_not_collide_after_sanitizing(tmp_path, monkeypatch):
+    """Different session ids must not share runtime state or workspace paths."""
+    monkeypatch.setattr(paths, "get_runtime_state_dir", lambda: tmp_path / "runtime")
+    monkeypatch.setattr(
+        paths, "get_default_project_workspace_dir", lambda: tmp_path / "projects"
+    )
+
+    assert paths.get_runtime_state_path("a/b") != paths.get_runtime_state_path("a:b")
+    assert paths.get_runtime_state_path("my_project") != paths.get_runtime_state_path(
+        "my/project"
+    )
+    assert paths.get_default_project_session_workspace_dir(
+        "a/b"
+    ) != paths.get_default_project_session_workspace_dir("a:b")
+    assert paths.get_default_project_session_workspace_dir(
+        "my_project"
+    ) != paths.get_default_project_session_workspace_dir("my/project")
+
+    # Ids that survive sanitizing unchanged keep their historical paths.
+    assert paths.get_runtime_state_path("abc-123").name == "abc-123.yaml"
+    assert paths.get_default_project_session_workspace_dir("abc-123").name == "abc-123"
 
 
 class TestPackageDetection:
@@ -475,7 +498,7 @@ class TestUserWorkspace:
     """Test user workspace functions."""
 
     @patch("jiuwenswarm.common.paths.get_user_workspace_dir")
-    @patch("jiuwenswarm.common.utils._find_package_root")
+    @patch("jiuwenswarm.common.paths.find_package_root")
     @patch("pathlib.Path.exists")
     @patch("builtins.input")
     def test_init_user_workspace_cancelled(
@@ -508,11 +531,11 @@ def test_prepare_workspace_copies_rsi_program_dataset_creator(
     """Initial workspace preparation includes the new built-in skill."""
     workspace_dir = tmp_path / ".jiuwenswarm"
     if os.name == "nt":
-        source = utils.get_builtin_skills_dir()
+        source = paths.get_builtin_skills_dir()
         if not str(source).startswith("\\\\?\\"):
             source = Path("\\\\?\\" + str(source.resolve()))
         workspace_dir = Path("\\\\?\\" + str(workspace_dir.resolve()))
-        monkeypatch.setattr(utils, "get_builtin_skills_dir", lambda: source)
+        monkeypatch.setattr(paths, "get_builtin_skills_dir", lambda: source)
 
     utils.prepare_workspace(
         overwrite=False,
@@ -941,7 +964,7 @@ def test_sidecar_refreshes_through_the_config_write_exit(tmp_path, monkeypatch):
     utils.prepare_workspace(overwrite=True, preferred_language="en", workspace_dir=workspace_dir)
     config_path = workspace_dir / "config" / "config.yaml"
     monkeypatch.setattr(config_module, "CONFIG_YAML_PATH", config_path)
-    monkeypatch.setattr(utils, "get_user_workspace_dir", lambda: workspace_dir)
+    monkeypatch.setattr(paths, "get_user_workspace_dir", lambda: workspace_dir)
 
     update_external_cli_agents_in_config = config_module.update_external_cli_agents_in_config
     update_external_cli_agents_in_config([{"cli_agent": "claude", "cli_path": "D:/tools/claude.exe"}])
@@ -985,8 +1008,8 @@ def test_ensure_default_builtin_skills_installs_program_evolution_design(
         encoding="utf-8",
     )
     (source_skill / "legacy_hashes.json").write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(utils, "get_builtin_skills_dir", lambda: builtin_dir)
-    monkeypatch.setattr(utils, "get_agent_skills_dir", lambda: user_skills_dir)
+    monkeypatch.setattr(paths, "get_builtin_skills_dir", lambda: builtin_dir)
+    monkeypatch.setattr(paths, "get_agent_skills_dir", lambda: user_skills_dir)
 
     utils.ensure_default_builtin_skills()
 
@@ -1014,8 +1037,8 @@ class TestConstants:
     @staticmethod
     def test_get_user_home_defined():
         """Test get_user_home is defined and returns a Path."""
-        assert hasattr(utils, "get_user_home")
-        assert isinstance(utils.get_user_home(), Path)
+        assert hasattr(paths, "get_user_home")
+        assert isinstance(paths.get_user_home(), Path)
 
     @staticmethod
     def test_get_user_workspace_dir_defined(monkeypatch):
@@ -1023,9 +1046,9 @@ class TestConstants:
         monkeypatch.delenv("JIUWENSWARM_DATA_DIR", raising=False)
         monkeypatch.setattr(paths, "_workspace_base_dir", None)
         monkeypatch.setattr(paths, "_user_home", None)
-        assert hasattr(utils, "get_user_workspace_dir")
-        assert isinstance(utils.get_user_workspace_dir(), Path)
-        assert ".jiuwenswarm" in str(utils.get_user_workspace_dir())
+        assert hasattr(paths, "get_user_workspace_dir")
+        assert isinstance(paths.get_user_workspace_dir(), Path)
+        assert ".jiuwenswarm" in str(paths.get_user_workspace_dir())
 
 
 class TestMultiInstanceEnvVars:
@@ -1042,14 +1065,14 @@ class TestMultiInstanceEnvVars:
 
         try:
             # Test default behavior
-            default_workspace = utils.get_user_workspace_dir()
+            default_workspace = paths.get_user_workspace_dir()
             assert ".jiuwenswarm" in str(default_workspace)
 
             # Reset cache and set env var
             setattr(paths, '_workspace_base_dir', None)
             setattr(paths, '_user_home', None)
             os.environ["JIUWENSWARM_DATA_DIR"] = "/custom/workspace/path"
-            custom_workspace = utils.get_user_workspace_dir()
+            custom_workspace = paths.get_user_workspace_dir()
             # Use Path comparison for cross-platform compatibility
             assert custom_workspace == Path("/custom/workspace/path")
         finally:
@@ -1073,13 +1096,13 @@ class TestMultiInstanceEnvVars:
         try:
             # Set JIUWENSWARM_HOME
             os.environ["JIUWENSWARM_HOME"] = "/custom/home"
-            custom_home = utils.get_user_home()
+            custom_home = paths.get_user_home()
             assert custom_home == Path("/custom/home")
 
             # Workspace should derive from custom home
             setattr(paths, '_user_home', None)
             os.environ.pop("JIUWENSWARM_HOME", None)  # Clear for fresh test
-            workspace = utils.get_user_workspace_dir()
+            workspace = paths.get_user_workspace_dir()
             # Without env vars, should use Path.home()
             assert isinstance(workspace, Path)
         finally:
@@ -1107,7 +1130,7 @@ class TestMultiInstanceEnvVars:
             os.environ["JIUWENSWARM_DATA_DIR"] = "/workspace/b"
 
             # Workspace should use JIUWENSWARM_DATA_DIR directly, not derive from HOME
-            workspace = utils.get_user_workspace_dir()
+            workspace = paths.get_user_workspace_dir()
             assert workspace == Path("/workspace/b")
         finally:
             setattr(paths, '_workspace_base_dir', None)
@@ -1219,7 +1242,10 @@ class TestHardcodedPathsPhase2:
     @staticmethod
     def test_cron_tools_path_equivalence():
         """Test cron_tools.py path matches expected structure (cross-platform)."""
-        from jiuwenswarm.common.utils import get_agent_home_dir, get_user_workspace_dir
+        from jiuwenswarm.common.paths import (
+            get_agent_home_dir,
+            get_user_workspace_dir,
+        )
 
         # Original hardcoded: get_user_workspace_dir() / "agent" / "home" / "cron_jobs.json"
         # New: get_agent_home_dir() / "cron_jobs.json"
@@ -1243,7 +1269,7 @@ class TestHardcodedPathsPhase2:
         setattr(paths, '_root_dir', None)
 
         from jiuwenswarm.agents.harness.common.tools.task_tools import _get_task_data_path
-        from jiuwenswarm.common.utils import get_user_workspace_dir
+        from jiuwenswarm.common.paths import get_user_workspace_dir
 
         workspace = get_user_workspace_dir()
         expected_path = workspace / "profile" / "agent" / "workspace" / "task-data.json"
@@ -1262,7 +1288,10 @@ class TestHardcodedPathsPhase2:
         setattr(paths, '_workspace_dir', None)
         setattr(paths, '_root_dir', None)
 
-        from jiuwenswarm.common.utils import get_deepagent_user_md_path, get_user_workspace_dir
+        from jiuwenswarm.common.paths import (
+            get_deepagent_user_md_path,
+            get_user_workspace_dir,
+        )
 
         workspace = get_user_workspace_dir()
         expected_path = workspace / "profile" / "agent" / "workspace" / "USER.md"
@@ -1282,7 +1311,7 @@ class TestAdditionalHardcodedPaths:
     def test_rail_manager_path_structure(monkeypatch):
         """Test rail_manager.py uses get_agent_workspace_dir() for extensions path."""
         from jiuwenswarm.agents.harness.common.plugins.rail_manager import RailManager
-        from jiuwenswarm.common.utils import get_user_workspace_dir
+        from jiuwenswarm.common.paths import get_user_workspace_dir
 
         # RailManager is a singleton; drop any instance built under another test's workspace.
         monkeypatch.setattr(RailManager, "_instance", None)
@@ -1318,7 +1347,8 @@ class TestAdditionalHardcodedPaths:
         setattr(paths, '_user_home', None)
         setattr(paths, '_workspace_base_dir', None)
 
-        from jiuwenswarm.common.utils import get_interactions_dir, get_user_workspace_dir
+        from jiuwenswarm.common.paths import get_user_workspace_dir
+        from jiuwenswarm.common.utils import get_interactions_dir
 
         workspace = get_user_workspace_dir()
         expected_path = workspace / "profile" / "agent" / "workspace" / "interactions"
@@ -1508,6 +1538,17 @@ class TestCleanupStaleOpenjiuwenDescs:
         assert stages.count("cleanup") == (0 if workspace_ready else 1)
         assert stages[-2:] == ["logging", "patches"]
 
+    @staticmethod
+    def test_openjiuwen_home_falls_back_to_data_dir(monkeypatch):
+        """Packaged workers keep OpenJiuwen logs inside the isolated data root."""
+        from jiuwenswarm.server.worker import runtime_backend
+
+        monkeypatch.delenv("JIUWENSWARM_HOME", raising=False)
+        monkeypatch.delenv("HOME", raising=False)
+        monkeypatch.setenv("JIUWENSWARM_DATA_DIR", "D:/ptc-instance/data")
+
+        assert runtime_backend._get_openjiuwen_home() == "D:/ptc-instance/data"
+
 
 def test_gateway_logger_propagates_into_jiuwenswarm_handlers(tmp_path, monkeypatch):
     """M0-c 回归守护：顶层 gateway 包的日志必须仍能到达 jiuuwenswarm 的 handler。
@@ -1540,3 +1581,158 @@ def test_gateway_logger_propagates_into_jiuwenswarm_handlers(tmp_path, monkeypat
     assert "agent_gateway.app_gateway" in captured
     assert "agent_gateway.channel_manager.web.app_web_handlers" in captured
     del root
+
+
+def test_copy_gateway_owned_config_carries_over_disabled_modes(tmp_path):
+    """Gateway-owned keys round-trip to the rebuilt gateway config, including
+    the builtin-mode intent written by config.set when an agent was disabled
+    (#6753): dropping it makes the next re-enable fall back to the local CLI."""
+    from jiuwenswarm.common.utils import _copy_gateway_owned_config
+
+    legacy = {
+        "modes": {"team": {"jiuwen_team": {
+            "external_cli_agents": [{"cli_agent": "codex", "cli_path": "/local/codex"}],
+            "external_cli_path_histories": {"codex": ["/local/codex"]},
+            "external_cli_disabled_modes": {"codex": True},
+        }}},
+    }
+    generated = {"modes": {"team": {"jiuwen_team": {"team_name": "jiuwen_team"}}}}
+
+    _copy_gateway_owned_config(generated, legacy)
+
+    team = generated["modes"]["team"]["jiuwen_team"]
+    assert team["external_cli_path_histories"]["codex"] == ["/local/codex"]
+    assert team["external_cli_disabled_modes"] == {"codex": True}
+
+
+def test_restore_previous_external_cli_state_carries_over_disabled_modes(tmp_path, monkeypatch):
+    """覆盖式重部署的旁路恢复链必须把 disabled_modes 与 agents/path_histories
+    一并回写：内置模式的禁用者本就不在 agents 列表里，恢复链丢失该节点会让
+    重开回退本地 CLI（#6753 检视）。key 按允许清单过滤，不被支持的条目剔除。"""
+    import yaml
+
+    config_path = tmp_path / "config" / "config.yaml"
+    config_path.parent.mkdir(parents=True)
+    config_path.write_text("modes:\n  team: {}\n", encoding="utf-8")
+    state = {
+        "agents": [{"cli_agent": "codex", "cli_path": "/local/codex"}],
+        "histories": {"codex": ["/local/codex"]},
+        "transport": None,
+        "disabled_modes": {"codex": True, "legacy_agent": True},
+    }
+
+    utils._restore_previous_external_cli_state(config_path, state)
+
+    saved = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    team = saved["modes"]["team"]["jiuwen_team"]
+    assert team["external_cli_agents"] == [{"cli_agent": "codex", "cli_path": "/local/codex"}]
+    assert team["external_cli_disabled_modes"] == {"codex": True}
+
+
+def test_restore_previous_external_cli_state_keeps_disabled_modes_without_agents(tmp_path):
+    """全部条目被过滤（agents 为空）时，disabled_modes 仍要回写：全禁状态下
+    它是唯一的内置意图载体，直接短路返回会静默丢配（#6753 检视）。"""
+    import yaml
+
+    config_path = tmp_path / "config" / "config.yaml"
+    config_path.parent.mkdir(parents=True)
+    config_path.write_text("modes:\n  team: {}\n", encoding="utf-8")
+    state = {
+        "agents": [{"cli_agent": "legacy_agent", "cli_path": "/gone"}],
+        "disabled_modes": {"codex": True},
+    }
+
+    utils._restore_previous_external_cli_state(config_path, state)
+
+    saved = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    team = saved["modes"]["team"]["jiuwen_team"]
+    assert "external_cli_agents" not in team
+    assert team["external_cli_disabled_modes"] == {"codex": True}
+
+
+def test_read_previous_external_cli_state_keeps_disabled_modes_without_agents(tmp_path):
+    """agents 为空不代表空态：全禁时 disabled_modes 仍要进旁路镜像，
+    否则覆盖前唯一的恢复备份会被空态覆盖（#6753 检视）。"""
+    import yaml
+
+    config_path = tmp_path / "config" / "config.yaml"
+    config_path.parent.mkdir(parents=True)
+    config_path.write_text(
+        yaml.safe_dump({
+            "modes": {"team": {"jiuwen_team": {
+                "external_cli_disabled_modes": {"codex": True},
+            }}},
+        }),
+        encoding="utf-8",
+    )
+
+    state = utils._read_previous_external_cli_state(config_path)
+
+    assert state["agents"] == []
+    assert state["disabled_modes"] == {"codex": True}
+
+
+def test_sidecar_read_filter_restore_chain_carries_disabled_modes(tmp_path, monkeypatch):
+    """端到端覆盖意见场景：sidecar（混合态/全禁态）→ 读侧 → 条目过滤 →
+    _restore 回写，disabled_modes 全程不得丢失（#6753 检视）。
+
+    - 混合态（claude 可用 + codex 内置模式禁用）：claude 恢复启用，
+      disabled_modes 回写。
+    - 全禁态（agents 空但 disabled_modes 非空）：读侧不返回 None，
+      过滤不吞节点，config 落下 external_cli_disabled_modes。
+    """
+    import json as json_lib
+    import yaml
+
+    sidecar = tmp_path / "outside" / "external_cli_state.json"
+    sidecar.parent.mkdir(parents=True)
+    monkeypatch.setattr(utils, "external_cli_state_sidecar_path", lambda *a, **k: sidecar)
+    workspace_dir = tmp_path / ".jiuwenswarm"
+    config_dir = workspace_dir / "config"
+    config_dir.mkdir(parents=True)
+    config_path = config_dir / "config.yaml"
+    claude_cli = tmp_path / "tools" / "claude.exe"
+    claude_cli.parent.mkdir(parents=True)
+    claude_cli.write_text("stub", encoding="utf-8")
+
+    config_path.write_text("modes:\n  team: {}\n", encoding="utf-8")
+    # —— 混合态：claude 可用条目 + codex 的内置禁用意图 ——
+    sidecar.write_text(
+        json_lib.dumps({
+            "agents": [{"cli_agent": "claude", "cli_path": str(claude_cli)}],
+            "histories": {"claude": [str(claude_cli)]},
+            "transport": {"type": "hybrid"},
+            "disabled_modes": {"codex": True},
+        }),
+        encoding="utf-8",
+    )
+    pre = utils._read_external_cli_state_sidecar(workspace_dir)
+    assert pre is not None and pre["disabled_modes"] == {"codex": True}
+    pre = utils._filter_restorable_external_cli_state(pre)
+    assert pre is not None and pre["agents"]
+    utils._restore_previous_external_cli_state(config_path, pre)
+    saved = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    team = saved["modes"]["team"]["jiuwen_team"]
+    assert [item["cli_agent"] for item in team["external_cli_agents"]] == ["claude"]
+    assert team["external_cli_disabled_modes"] == {"codex": True}
+
+    # —— 全禁态：agents 空但 disabled_modes 非空，读侧不得返回 None ——
+    config_path.write_text("modes:\n  team: {}\n", encoding="utf-8")
+    sidecar.write_text(
+        json_lib.dumps({
+            "agents": [],
+            "histories": {},
+            "transport": {"type": "hybrid"},
+            "disabled_modes": {"codex": True},
+        }),
+        encoding="utf-8",
+    )
+    pre = utils._read_external_cli_state_sidecar(workspace_dir)
+    assert pre is not None and pre["agents"] == [] and pre["disabled_modes"] == {"codex": True}
+    pre = utils._filter_restorable_external_cli_state(pre)
+    assert pre is not None and pre["agents"] == [] and pre["disabled_modes"] == {"codex": True}
+    utils._restore_previous_external_cli_state(config_path, pre)
+    saved = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    team = saved["modes"]["team"]["jiuwen_team"]
+    assert "external_cli_agents" not in team
+    assert team["external_cli_disabled_modes"] == {"codex": True}

@@ -11,10 +11,9 @@ from io import StringIO
 from typing import Any
 
 from jiuwenswarm.channels.process_cli.protocol.model import RuntimeErrorInfo
-from jiuwenswarm.runtime.events import RuntimeEvent
+from jiuwenswarm.runtime.events import RuntimeEvent, TERMINAL_ERROR_EVENT_TYPES
 
 
-_RUN_ERROR_EVENTS = frozenset({"chat.error", "runtime.error"})
 _USAGE_COUNTERS = frozenset(
     {
         "input_tokens",
@@ -206,7 +205,9 @@ class RunSummary:
                     if _valid_counter(value):
                         self._usage[key] = self._usage.get(key, 0) + value
 
-        if self._error is None and (not event.ok or event_type in _RUN_ERROR_EVENTS):
+        if self._error is None and (
+            not event.ok or event_type in TERMINAL_ERROR_EVENT_TYPES
+        ):
             self._error = _error_info(event)
 
 

@@ -17,9 +17,8 @@ def compatible_modules(monkeypatch, caplog):
             RealtimeContextRestorer=Mock(), ContextRestoreExpired=RuntimeError,
         ),
         f"{backend}.error_details": SimpleNamespace(duplex_failure=Mock()),
-        f"{backend}.joyai_action_helper": SimpleNamespace(select_model=Mock()),
         "agent_gateway.extensions.video_duplex.backend.tasks.bridge": SimpleNamespace(GatewayTaskEndpoint=Mock()),
-        f"{backend}.qwen_omni_tools": SimpleNamespace(qwen_omni_tools=lambda queue_manager=False: []),
+        f"{backend}.realtime_tools": SimpleNamespace(qwen_omni_tools=lambda queue_manager=False: []),
         f"{backend}.video_live": SimpleNamespace(video_duplex_enabled=lambda: True),
     }
 
@@ -35,7 +34,6 @@ def compatible_modules(monkeypatch, caplog):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("missing", [
     "jiuwenswarm.extensions.video_duplex.backend.realtime_context",
-    "jiuwenswarm.extensions.video_duplex.backend.joyai_action_helper",
     "agent_gateway.extensions.video_duplex.backend.tasks.bridge",
 ])
 async def test_missing_dependency_skips_registration(compatible_modules, missing, caplog):
@@ -52,7 +50,7 @@ async def test_old_tool_signature_skips_registration(compatible_modules, caplog)
     def legacy_tools():
         return []
 
-    compatible_modules["jiuwenswarm.extensions.video_duplex.backend.qwen_omni_tools"].qwen_omni_tools = legacy_tools
+    compatible_modules["jiuwenswarm.extensions.video_duplex.backend.realtime_tools"].qwen_omni_tools = legacy_tools
     registry = Mock()
     assert await extension.register_extensions(registry) == []
     registry.register_application_plugin.assert_not_called()

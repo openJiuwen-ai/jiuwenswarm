@@ -3,16 +3,16 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { useTranslation } from 'react-i18next';
 import { useChatStore, useSessionStore, useWorkspaceStore } from '../../../stores/index.ts';
 import { WebUIHost } from '../react/WebUIHost.tsx';
-import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '../../../components/ui/DropdownMenu/DropdownMenu.tsx';
-import { PresentationHostContext, type PresentationDeclaration } from './hostContext.ts';
+import { PresentationHostContext, surfaceAvailable, type PresentationDeclaration } from './hostContext.ts';
+import { PresentationLauncher } from './PresentationLauncher.tsx';
+import '../renderer/adapters/webuiApplicationSurface/WebUIApplicationSurface.css';
 import { presentationConversations } from './conversations.ts';
 import { selectConversationModel } from '../../../multi-session/state/modelSelectionActions.ts';
 import { createPresentationReplyReader } from './reply.ts';
 import { createPresentationOverlay } from './overlay.ts';
 import { PresentationOverlay } from './PresentationOverlay.tsx';
-import { webClient } from '../../../services/webClient';
-import { useOptionalWebUIAppContext, useWebUIRuntime } from '../react/WebUIProvider.tsx';
-import { createPresentationStartHandler, PRESENTATION_START_EVENT, PRESENTATION_RESULT_METHOD } from './start.ts';
+import { useOptionalWebUIAppContext, useWebUIAppContext } from '../react/WebUIProvider.tsx';
+import { createPresentationStartHandler } from './start.ts';
 import {
   createPresentationRequests, parsePresentationRequest, PRESENTATION_SLOT,
   type PresentationConversation, type PresentationRequest, type PresentationState, type PresentationNativeApi, type PresentationChild,
@@ -33,6 +33,7 @@ const THEME_TOKENS = [
 ];
 
 const noSubscription = () => () => {};
+const conversationRequests = new Set<PresentationRequest['action']>(['createConversation', 'model', 'select', 'send', 'stop']);
 // Survives host remounts on the same browser connection; a page reload creates a new connection.
 let nextPresentationId = 0;
 
@@ -89,10 +90,9 @@ function ConnectedApplicationPresentationHost(props: ApplicationPresentationHost
   const autoStartAttempts = useRef(new Map<string, PresentationDeclaration>());
   const manualCandidates = useMemo(() => [...available.values()]
     .filter((item) => !item.autoStart), [available]);
-  const [menuOpen, setMenuOpen] = useState(false);
   const [opening, setOpening] = useState(false);
   const starting = useRef(false);
-  const runtime = useWebUIRuntime();
+  const { runtime, presentationCommands } = useWebUIAppContext();
   const desktopApi = window.jiuwenDesktop?.presentation;
   const overlay = useMemo(() => createPresentationOverlay(() => ({
     x: 0, y: 0, width: window.innerWidth, height: window.innerHeight,
@@ -183,13 +183,17 @@ function ConnectedApplicationPresentationHost(props: ApplicationPresentationHost
   const reportClosed = useCallback((declaration: PresentationDeclaration, id: number | null, reason: string) => {
     if (declaration.revision === undefined || id === null) return;
     const reportedReason = reason === 'workspace' ? 'closed' : reason;
+    if (declaration.onClosed) {
+      declaration.onClosed(reportedReason, declaration.revision, id);
+      return;
+    }
     void runtime.notifyClosed(declaration.key, reportedReason, declaration.revision, id).then((receipt) => {
       if (!receipt?.accepted) setNotice(words.current('webuiPresentation.updateFailed'));
     });
   }, [runtime]);
   const port = useMemo(() => ({
     async activate(declaration: PresentationDeclaration) {
-      if (!callbacks.current.connected) fail('DISCONNECTED');
+      if (!surfaceAvailable(declaration, callbacks.current.connected)) fail('DISCONNECTED');
       const api = declaration.mode === 'overlay' ? overlay.api : desktopApi;
       if (!api) fail('DESKTOP_REQUIRED');
       if (starting.current) fail('BUSY');
@@ -216,14 +220,14 @@ function ConnectedApplicationPresentationHost(props: ApplicationPresentationHost
         // Register the activation before open can synchronously close a previous in-app surface.
         pending = Promise.resolve().then(() => {
           if (pendingStart.current !== attempt) fail('STALE_REQUEST');
-          if (!callbacks.current.connected) fail('DISCONNECTED');
+          if (!surfaceAvailable(declaration, callbacks.current.connected)) fail('DISCONNECTED');
           return api!.open({ key: declaration.key, mode: declaration.mode, src: declaration.src,
             title: declaration.title, width: declaration.width, height: declaration.height, config: declaration.config,
             resourceUrl: new URL(declaration.resourceUrl, window.location.href).href, state: latest.current! });
         }).then(async (opened) => {
           if (activation.current !== pending) fail('STALE_REQUEST');
           const conversation = latest.current!.conversations.find((item) => item.conversationKey === selected.current);
-          if (conversation && conversation.conversationKey !== callbacks.current.sessionId) {
+          if (callbacks.current.connected && conversation && conversation.conversationKey !== callbacks.current.sessionId) {
             await callbacks.current.onSelect(conversation.sessionId === 'new'
               ? { ...conversation, mode: 'agent' } : conversation);
           }
@@ -287,8 +291,8 @@ function ConnectedApplicationPresentationHost(props: ApplicationPresentationHost
   }), [desktopApi, overlay, fail, clearActive, closeSurface, closePendingSurface, reportClosed]);
 
   useEffect(() => {
-    if (!props.connected) return;
     for (const declaration of available.values()) {
+      if (!surfaceAvailable(declaration, props.connected)) continue;
       if (!declaration.autoStart) {
         autoStartAttempts.current.delete(declaration.key);
         continue;
@@ -331,15 +335,16 @@ function ConnectedApplicationPresentationHost(props: ApplicationPresentationHost
   }, [overlay, closeSurface, closePendingSurface]);
 
   useEffect(() => {
+    if (!presentationCommands) return;
     const handle = createPresentationStartHandler({
       runtime, language: () => i18n.resolvedLanguage ?? i18n.language ?? 'zh', desktop: () => !!desktopApi,
       activate: port.activate,
-      result: (params) => webClient.request(PRESENTATION_RESULT_METHOD, params),
+      result: presentationCommands.reportResult,
     });
-    return webClient.on(PRESENTATION_START_EVENT, (event) => {
-      void handle(event.payload).catch(() => setNotice(words.current('webuiPresentation.openFailed')));
+    return presentationCommands.onStart((payload) => {
+      void handle(payload).catch(() => setNotice(words.current('webuiPresentation.openFailed')));
     });
-  }, [desktopApi, i18n, port, runtime]);
+  }, [desktopApi, i18n, port, presentationCommands, runtime]);
 
   useEffect(() => {
     const ledgers = requestLedgers.current;
@@ -353,10 +358,13 @@ function ConnectedApplicationPresentationHost(props: ApplicationPresentationHost
         && childWindows.current.get(windowKey)?.parentGeneration === generation.current);
     const execute = async (request: PresentationRequest, requestGeneration: string, windowKey: string, api: PresentationNativeApi) => {
       const declaration = active.current;
-      if (!declaration || !latest.current!.connected) return fail('DISCONNECTED');
+      if (!declaration || !surfaceAvailable(declaration, latest.current!.connected)) return fail('DISCONNECTED');
       if (!currentRequest(windowKey, requestGeneration)) fail('STALE_REQUEST');
       const p = request.params;
       const key = p.conversationKey as string | undefined;
+      if (!latest.current!.connected && (conversationRequests.has(request.action) || (request.action === 'workspace' && key))) {
+        return fail('DISCONNECTED');
+      }
       const conversation = key ? latest.current!.conversations.find((item) => item.conversationKey === key) : null;
       if (key && !conversation) fail('TARGET_INACTIVE');
       switch (request.action) {
@@ -518,7 +526,7 @@ function ConnectedApplicationPresentationHost(props: ApplicationPresentationHost
     const declaration = active.current;
     const api = activeApi.current;
     if (!api || !declaration || !snapshot) return;
-    if (!snapshot.connected) {
+    if (!surfaceAvailable(declaration, snapshot.connected)) {
       clearActive();
       void closeSurface(api, declaration.key).catch(() => setNotice(t('webuiPresentation.updateFailed')));
       return;
@@ -526,29 +534,24 @@ function ConnectedApplicationPresentationHost(props: ApplicationPresentationHost
     void api.update(declaration.key, { state: snapshot }).catch(() => setNotice(t('webuiPresentation.updateFailed')));
   }, [snapshot, t, clearActive, closeSurface]);
 
+  const handleClearNotice = useCallback(() => setNotice(''), []);
+  const handleActivateManual = useCallback((declaration: PresentationDeclaration) => {
+    setNotice('');
+    void port.activate(declaration).catch(() => setNotice(words.current('webuiPresentation.openFailed')));
+  }, [port]);
+
   return (
     <PresentationHostContext.Provider value={port}>
       <WebUIHost slotId={PRESENTATION_SLOT} />
       <PresentationOverlay controller={overlay} />
-      {manualCandidates.length ? <div className="webui-presentation-launcher" data-testid="webui-presentation-launcher">
-        <DropdownMenu open={menuOpen} onOpenChange={(open) => { setMenuOpen(open); if (open) setNotice(''); }}>
-          <DropdownMenuTrigger asChild><button type="button" className="webui-presentation-launcher__button"
-            data-testid="webui-presentation-open" disabled={!props.connected || opening
-              || (!desktopApi && !manualCandidates.some((item) => item.mode === 'overlay'))}>
-            {opening ? t('webuiPresentation.opening') : t('webuiPresentation.choose')}
-          </button></DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            {manualCandidates.map((declaration) => <DropdownMenuItem key={declaration.key}
-              disabled={declaration.mode !== 'overlay' && !desktopApi}
-              onSelect={() => {
-                setNotice('');
-                void port.activate(declaration).catch(() => setNotice(t('webuiPresentation.openFailed')));
-              }}>{declaration.title}</DropdownMenuItem>)}
-          </DropdownMenuContent>
-        </DropdownMenu>
-        {!desktopApi && manualCandidates.some((item) => item.mode !== 'overlay')
-          ? <span>{t('webuiPresentation.desktopRequired')}</span> : null}
-      </div> : null}
+      <PresentationLauncher
+        connected={props.connected}
+        opening={opening}
+        desktopAvailable={!!desktopApi}
+        candidates={manualCandidates}
+        onActivate={handleActivateManual}
+        onMenuOpen={handleClearNotice}
+      />
       {notice ? <div role="status" className="webui-presentation-notice" data-testid="webui-presentation-notice">{notice}</div> : null}
     </PresentationHostContext.Provider>
   );

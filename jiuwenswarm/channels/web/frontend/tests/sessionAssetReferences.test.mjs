@@ -45,7 +45,21 @@ test('no @ or no assets leaves the text untouched', () => {
 
 test('appends a path note for each referenced asset once', () => {
   const text = withAssetReferenceNote('use @fox and @fox again', [asset('fox', 'C:\\a\\fox.png')]);
-  assert.equal(text, 'use @fox and @fox again\n\n[引用素材]\n@fox = C:\\a\\fox.png (image)');
+  assert.equal(text, 'use @fox and @fox again\n\n[Referenced assets]\n@fox = C:\\a\\fox.png (image)');
+});
+
+test('chinese query keeps the chinese asset-reference header', () => {
+  const text = withAssetReferenceNote('用一下 @fox', [asset('fox', 'C:\\a\\fox.png')]);
+  assert.equal(text, '用一下 @fox\n\n[引用素材]\n@fox = C:\\a\\fox.png (image)');
+});
+
+test('chinese query keeps the chinese header after an ascii upload block', () => {
+  const text = withAssetReferenceNote(
+    '用一下 @fox\n[Uploaded documents]\n@C:\\uploads\\report.pdf\n@C:\\uploads\\notes.txt',
+    [asset('fox', 'C:\\a\\fox.png')],
+  );
+  assert.match(text, /\[引用素材\]/);
+  assert.equal(text.includes('[Referenced assets]'), false);
 });
 
 test('validates asset names like the backend', () => {

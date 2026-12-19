@@ -3,13 +3,15 @@ import type { SettingsSaveQueue } from './SettingsSaveQueue';
 
 export const MULTIMODAL_CAPABILITIES = ['vision', 'audio', 'video', 'visual_gen', 'video_gen'] as const;
 export type MultimodalCapability = (typeof MULTIMODAL_CAPABILITIES)[number];
-export type MultimodalPurpose = 'understanding' | 'generation';
+export type ModelCapability = MultimodalCapability | 'realtime' | 'realtime_vision';
+export type MultimodalPurpose = 'understanding' | 'generation' | 'realtime';
 export type MultimodalConnection = {
   provider: string;
   protocol: string;
   api_base: string;
   api_key: string;
   model_name: string;
+  voice?: string;
   endpoint_profile?: string;
   vendor_key?: string;
   plan?: string;
@@ -19,7 +21,7 @@ export type MultimodalModel = {
   model_id: string;
   display_name: string;
   purpose: MultimodalPurpose;
-  capabilities: MultimodalCapability[];
+  capabilities: ModelCapability[];
   connection: MultimodalConnection;
 };
 export type PublicMultimodalModel = Omit<MultimodalModel, 'connection'> & {
@@ -63,12 +65,25 @@ export function multimodalPurpose(tool: MultimodalCapability): MultimodalPurpose
  * vLLM-Omni still saves ``provider`` as OpenAI (the vendor preset's
  * ``client_provider``, a value ``ProviderType`` will accept). The protocol is
  * what distinguishes it, so the multimodal model list must not show OpenAI.
+ *
+ * Generation models (visual_gen/video_gen) are different: every real vendor
+ * preset for those slots (DashScope/MiniMax/VolcEngine/OpenRouter) already
+ * saves its own display name via ``generationProviderName`` -- only a true
+ * 自定义/custom selection saves the raw 'OpenAI' connector fallback, since
+ * ``ProviderType`` has no "Custom" member. So for this purpose, a stored
+ * 'OpenAI' unambiguously means custom, not the OpenAI brand.
  */
-export function multimodalProviderLabel(model: Pick<PublicMultimodalModel, 'provider' | 'protocol'>): string {
-  return String(model.protocol ?? '').trim().toLowerCase() === 'vllm-omni' ? 'vLLM-Omni' : model.provider;
+export function multimodalProviderLabel(
+  model: Pick<PublicMultimodalModel, 'provider' | 'protocol' | 'purpose'>,
+  t: (key: string) => string,
+): string {
+  if (String(model.protocol ?? '').trim().toLowerCase() === 'vllm-omni') return 'vLLM-Omni';
+  if (model.purpose === 'generation' && model.provider === 'OpenAI') return t('settingsPanel.models.customVendor');
+  return model.provider;
 }
 
-export function capabilitiesFor(purpose: MultimodalPurpose): MultimodalCapability[] {
+export function capabilitiesFor(purpose: MultimodalPurpose): ModelCapability[] {
+  if (purpose === 'realtime') return ['realtime', 'realtime_vision'];
   return MULTIMODAL_CAPABILITIES.filter((tool) => multimodalPurpose(tool) === purpose);
 }
 

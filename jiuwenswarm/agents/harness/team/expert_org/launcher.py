@@ -28,6 +28,20 @@ logger = logging.getLogger(__name__)
 _recovery_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
 
+def _expert_turn_language(spec: object) -> str:
+    """Team rail language is ``cn`` / ``en``.
+
+    A missing or unrecognized spec language follows this turn (session lock,
+    then preference), not a hard ``cn``.
+    """
+    from jiuwenswarm.common.i18n import resolved_runtime_language, to_runtime_language
+
+    mapped = to_runtime_language(getattr(spec, "language", None))
+    if mapped is not None:
+        return mapped
+    return resolved_runtime_language()
+
+
 @dataclass(frozen=True)
 class LaunchedExpertTeam:
     """Result of launching one expert Team (duck-typed for agent-core Protocol)."""
@@ -509,7 +523,7 @@ class JiuwenExpertTeamLauncher:
             try:
                 result = await self._interact_with_expert(
                     team_id, session_id, turn_inputs,
-                    channel_id=resolved_channel_id, language=getattr(spec, "language", "cn"),
+                    channel_id=resolved_channel_id, language=_expert_turn_language(spec),
                     origin_kind=origin_kind,
                 )
             except Exception:
@@ -545,7 +559,6 @@ class JiuwenExpertTeamLauncher:
             return False
         activation = None
         ran_turn = False
-        finalized = False
         round_id = str(request_id or "").strip() or f"org-{uuid.uuid4().hex}"
         frame_sequence = 0
         summary_key = turn_inputs.get("_org_summary_key") if isinstance(turn_inputs, dict) else None
@@ -573,7 +586,7 @@ class JiuwenExpertTeamLauncher:
                 if source == "org_expert_direct" and action_kind is RunActionKind.REJECT_RUNNING:
                     return bool(await self._interact_with_expert(
                         team_id, session_id, turn_inputs,
-                        channel_id=resolved_channel_id, language=getattr(spec, "language", "cn"),
+                        channel_id=resolved_channel_id, language=_expert_turn_language(spec),
                         origin_kind=origin_kind,
                     ))
                 reject_reason = (
@@ -620,18 +633,7 @@ class JiuwenExpertTeamLauncher:
                         "team.idle",
                         "team.completed",
                     }:
-                        finalized = True
-                        logger.info(
-                            "[ExpertTeamLauncher] org turn finalize team=%s session=%s "
-                            "source=%s trigger=%s",
-                            team_id,
-                            session_id,
-                            source,
-                            payload.get("event_type"),
-                        )
-                        diagnostics.mark(f"{payload.get('event_type')}_received_finalize_begin")
-                        await runtime.finalize(team_name=team_id, session_id=session_id)
-                        diagnostics.mark("finalize_end")
+                        # Close the stream before cleanup makes the team resumable.
                         break
                     diagnostics.phase = "stream_relay"
                     relayed = await self._relay_expert_chunk(
@@ -760,17 +762,24 @@ class JiuwenExpertTeamLauncher:
                     diagnostics.mark("history_flush_end")
                 finally:
                     if ran_turn and activation is not None:
-                        if not finalized:
-                            logger.info(
-                                "[ExpertTeamLauncher] org turn finalize team=%s session=%s "
-                                "source=%s trigger=finally",
+                        logger.info(
+                            "[ExpertTeamLauncher] org turn finalize team=%s session=%s "
+                            "source=%s trigger=finally",
+                            team_id,
+                            session_id,
+                            source,
+                        )
+                        diagnostics.mark("cleanup_finalize_begin")
+                        try:
+                            await runtime.finalize(team_name=team_id, session_id=session_id)
+                        except Exception:
+                            logger.warning(
+                                "[ExpertTeamLauncher] org turn finalize failed team=%s session=%s",
                                 team_id,
                                 session_id,
-                                source,
+                                exc_info=True,
                             )
-                            diagnostics.mark("cleanup_finalize_begin")
-                            await runtime.finalize(team_name=team_id, session_id=session_id)
-                            diagnostics.mark("cleanup_finalize_end")
+                        diagnostics.mark("cleanup_finalize_end")
                         current = await runtime.pool.get(team_id)
                         interact_gate = getattr(current, "interact_gate", None)
                         close_and_drain = getattr(interact_gate, "close_and_drain", None)
@@ -1066,11 +1075,13 @@ class JiuwenExpertTeamLauncher:
         """Base Team Spec from config, then AgentGroup overlay via assembly."""
         from jiuwenswarm.agents.harness.team.team_manager import TeamManager
         from jiuwenswarm.agents.swarm.assembly import enrich_team_spec_for_swarm
+        from jiuwenswarm.agents.swarm.config import resolve_team_config
         from jiuwenswarm.server.runtime.extension_package_manager import (
             resolve_agent_group_display_identity,
         )
 
-        spec = TeamManager.load_default_team_spec(session_id)
+        config_base = await resolve_team_config(session_id)
+        spec = TeamManager.load_default_team_spec(session_id, config_base=config_base)
         updates: dict[str, Any] = {"team_name": team_id, "lifecycle": "persistent"}
         metadata = dict(getattr(spec, "metadata", None) or {})
         metadata["agent_group_name"] = agent_group_name
@@ -1103,6 +1114,7 @@ class JiuwenExpertTeamLauncher:
             request_metadata={"mode": "team", "agent_group_name": agent_group_name},
             agent_group_name=agent_group_name,
             agent_group_package=agent_group_package,
+            config_base=config_base,
         )
         metadata = dict(getattr(spec, "metadata", None) or {})
         metadata["capabilities"] = list(

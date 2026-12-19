@@ -43,16 +43,33 @@ function normalizeNumber(value: unknown): number {
   return Number.isFinite(num) ? num : 0;
 }
 
+function statusErrorMessage(
+  payload: UpdateStatusPayload | null | undefined,
+  translate: (key: string) => string,
+): string | null {
+  const message = normalizeString(payload?.error);
+  if (!message) return null;
+  // A disabled updater is a normal state whose label is already localized.
+  // Render that label instead of leaking the backend's English-only message.
+  if (normalizeString(payload?.state) === 'disabled') {
+    return translate('updatePanel.states.disabled');
+  }
+  return message;
+}
+
 function formatBytes(bytes: number): string {
   if (bytes <= 0) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB'];
+  const displayDigits = (value: number, unitIndex: number): number =>
+    value >= 10 || unitIndex === 0 ? 0 : 1;
   let value = bytes;
   let unitIndex = 0;
-  while (value >= 1024 && unitIndex < units.length - 1) {
+  // 按取整后的数值判断进位：1023.999K 会显示成 1024K，取整后进一级才是 1M。
+  while (unitIndex < units.length - 1 && Number(value.toFixed(displayDigits(value, unitIndex))) >= 1024) {
     value /= 1024;
     unitIndex += 1;
   }
-  return `${value.toFixed(value >= 10 || unitIndex === 0 ? 0 : 1)} ${units[unitIndex]}`;
+  return `${value.toFixed(displayDigits(value, unitIndex))} ${units[unitIndex]}`;
 }
 
 function formatPublishedAt(value: string, locale: string): string {
@@ -99,7 +116,7 @@ export function UpdatePanel({ isConnected, request }: UpdatePanelProps) {
     try {
       const payload = await request<UpdateStatusPayload>('updater.get_status');
       setStatus(payload);
-      setError(normalizeString(payload?.error) || null);
+      setError(statusErrorMessage(payload, t));
       return payload;
     } catch (fetchError) {
       setError(fetchError instanceof Error ? fetchError.message : t('updatePanel.errors.loadFailed'));
@@ -107,13 +124,15 @@ export function UpdatePanel({ isConnected, request }: UpdatePanelProps) {
     }
   }, [request, t]);
 
-  const refreshConfig = useCallback(async () => {
+  const refreshConfig = useCallback(async (options?: { suppressError?: boolean }) => {
     try {
       const payload = await request<UpdaterConfigPayload>('updater.get_conf');
       setConfig(payload);
       return payload;
     } catch (fetchError) {
-      setError(fetchError instanceof Error ? fetchError.message : t('updatePanel.errors.loadConfigFailed'));
+      if (!options?.suppressError) {
+        setError(fetchError instanceof Error ? fetchError.message : t('updatePanel.errors.loadConfigFailed'));
+      }
       return null;
     }
   }, [request, t]);
@@ -130,7 +149,7 @@ export function UpdatePanel({ isConnected, request }: UpdatePanelProps) {
         return;
       }
       setStatus(payload);
-      setError(normalizeString(payload.error) || null);
+      setError(statusErrorMessage(payload, t));
     };
     window.addEventListener(UPDATER_STATUS_EVENT, handleUpdaterStatus);
     return () => {
@@ -164,13 +183,15 @@ export function UpdatePanel({ isConnected, request }: UpdatePanelProps) {
     try {
       const payload = await request<UpdateStatusPayload>('updater.check', { manual: true });
       setStatus(payload);
-      setError(normalizeString(payload?.error) || null);
+      const checkError = statusErrorMessage(payload, t);
+      setError(checkError);
+      await refreshConfig({ suppressError: Boolean(checkError) });
     } catch (checkError) {
       setError(checkError instanceof Error ? checkError.message : t('updatePanel.errors.checkFailed'));
     } finally {
       setChecking(false);
     }
-  }, [checking, isConnected, status, request, t]);
+  }, [checking, isConnected, refreshConfig, status, request, t]);
 
   const handleDownload = useCallback(async () => {
     if (desktopInstall === 'installing' || !isConnected) return;
@@ -179,7 +200,7 @@ export function UpdatePanel({ isConnected, request }: UpdatePanelProps) {
     try {
       const payload = await request<UpdateStatusPayload>('updater.download');
       setStatus(payload);
-      setError(normalizeString(payload?.error) || null);
+      setError(statusErrorMessage(payload, t));
     } catch (downloadError) {
       setError(downloadError instanceof Error ? downloadError.message : t('updatePanel.errors.downloadFailed'));
     }
@@ -226,7 +247,7 @@ export function UpdatePanel({ isConnected, request }: UpdatePanelProps) {
     try {
       const payload = await request<UpdateStatusPayload>('updater.upgrade');
       setStatus(payload);
-      setError(normalizeString(payload?.error) || null);
+      setError(statusErrorMessage(payload, t));
     } catch (upgradeError) {
       setError(upgradeError instanceof Error ? upgradeError.message : t('updatePanel.errors.upgradeFailed'));
     }
@@ -383,6 +404,7 @@ export function UpdatePanel({ isConnected, request }: UpdatePanelProps) {
           <div className="flex items-center justify-between gap-4">
             <div>
               <div className="text-sm font-semibold text-text" data-testid="update-panel-config-title">{t('updatePanel.configTitle')}</div>
+              <div className="mt-1 text-xs text-text-muted" data-testid="update-panel-config-hint">{t('updatePanel.configHint')}</div>
             </div>
             <button onClick={() => void handleResetSource()} className="btn secondary" disabled={resettingSource} data-testid="update-panel-restore-defaults-btn">
               {resettingSource ? t('common.loading') : t('updatePanel.restoreDefaults')}

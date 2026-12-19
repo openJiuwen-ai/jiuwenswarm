@@ -227,9 +227,11 @@ async def test_model_catalog_matches_adapter_buildability_and_global_indexes(
         }
 
     entries = [entry("usable-a"), entry("broken"), entry("usable-b")]
-    monkeypatch.setattr(config_module, "get_default_models", lambda: entries)
+    monkeypatch.setattr(config_module, "get_config", lambda: {"models": {"stream_idle_timeout": 180}})
+    monkeypatch.setattr(config_module, "get_default_models", lambda _config: entries)
 
     def build_model(client_config: dict, _model_config: dict) -> object:
+        assert client_config["stream_idle_timeout"] == 180
         if client_config["model_name"] == "broken":
             raise ValueError("not constructible")
         return object()
@@ -568,7 +570,13 @@ async def test_runtime_catalogs_require_one_started_lifecycle(
 
     await runtime.start()
     assert runtime.list_model_capabilities().models == ()
-    assert len(runtime.list_mode_capabilities().modes) == 4
+    assert [item.mode for item in runtime.list_mode_capabilities().modes] == [
+        "agent.work.normal",
+        "agent.work.plan",
+        "agent.code.normal",
+        "agent.code.plan",
+        "minimal",
+    ]
     assert (
         runtime.get_session(
             SessionGetInput(channel_id="process_cli", session_id="session_1")

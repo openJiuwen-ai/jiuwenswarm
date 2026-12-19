@@ -9,6 +9,7 @@ import asyncio
 import json
 import os
 import sys
+from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -16,10 +17,13 @@ from unittest.mock import AsyncMock
 from zipfile import ZipFile
 
 import pytest
+import pytest_asyncio
 from openjiuwen.core.events import Event
 
 from jiuwenswarm.channels.cli import extension as cli
 from jiuwenswarm.common import extension_cli as transport
+from jiuwenswarm.common.schema.agent import AgentRef, AgentRequest
+from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.extensions_v2.management import adapter as adapter_module
 from jiuwenswarm.extensions_v2.management.local_cli import handle
 from jiuwenswarm.extensions_v2.management.registry import ExtensionManager
@@ -83,6 +87,93 @@ async def test_cli_real_zip_install_reload_uninstall(tmp_path: Path, monkeypatch
     finally:
         await service.close()
         await manager.shutdown()
+
+
+@pytest_asyncio.fixture
+async def version_manager(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[ExtensionManager]:
+    """Run a local CLI endpoint and web adapter against the same temporary store."""
+    manager = ExtensionManager(tmp_path / "installed", report_path=tmp_path / "report.yaml")
+    await manager.init(make_bus())
+    monkeypatch.setattr(adapter_module, "get_extension_manager", lambda: manager)
+    monkeypatch.setattr("jiuwenswarm.extensions_v2.assembly.get_extension_manager", lambda: manager)
+    monkeypatch.setattr("jiuwenswarm.extensions_v2.assembly.get_webui_runtime", lambda: None)
+    monkeypatch.setattr(adapter_module, "resolve_install_dir", lambda: manager.install_dir)
+    examples = tmp_path / "examples"
+    examples.mkdir()
+    monkeypatch.setattr(adapter_module, "resolve_examples_dir", lambda: examples)
+    service = transport.LocalControl("agent_server", handle)
+    await service.start()
+    try:
+        yield manager
+    finally:
+        await service.close()
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_cli_installs_new_version_and_preserves_stored_copies(
+    tmp_path: Path, version_manager: ExtensionManager,
+) -> None:
+    manager = version_manager
+    archives = {}
+    for version in ("1.0.0", "1.0.1"):
+        source = write_package(tmp_path / f"source-{version}", version=version, module_source=METADATA_EXTENSION)
+        archives[version] = archive_package(source)
+        result, code = await invoke("install", str(archives[version]))
+        assert code == 0 and result["verification_status"] == "SUCCESS", result
+        assert result["version"] == version
+        assert Path(result["install_path"]) == manager.install_dir / PACKAGE_ID / version
+        observed = await manager.registry.context.bus.trigger(Event("test.event", {}))
+        assert observed[:2] == (PACKAGE_ID, version)
+    state, code = await invoke("query", PACKAGE_ID)
+    assert code == 0
+    assert {item["version"] for item in state["state"]["installed_packages"]} == {"1.0.0", "1.0.1"}
+    original = manager.install_dir / PACKAGE_ID / "1.0.0"
+    current = manager.install_dir / PACKAGE_ID / "1.0.1"
+    assert json.loads((original / "manifest.json").read_bytes())["enable"] is False
+    assert json.loads((current / "manifest.json").read_bytes())["enable"] is True
+    # The web version selector uses the adapter's install request with a version.
+    adapter = adapter_module.PackageManagementAdapter()
+    for version in ("1.0.0", "1.0.1"):
+        response = await adapter.handle(AgentRequest(
+            request_id="version-switch", channel_id="web",
+            req_method=ReqMethod.EXTENSIONS_V2_INSTALL,
+            params={"package_ids": [PACKAGE_ID], "version": version},
+            metadata={}, agent_ref=AgentRef.default(),
+        ))
+        assert response.ok, response
+        observed = await manager.registry.context.bus.trigger(Event("test.event", {}))
+        assert observed[:2] == (PACKAGE_ID, version)
+        assert manager.active_packages()[0].version == version
+    for version, archive in archives.items():
+        before = (manager.install_dir / PACKAGE_ID / version / "extension.py").read_bytes()
+        result, code = await invoke("install", str(archive))
+        assert code == 2 and result["error"]["code"] == "PACKAGE_ALREADY_PRESENT", result
+        assert (manager.install_dir / PACKAGE_ID / version / "extension.py").read_bytes() == before
+    assert manager.active_packages()[0].version == "1.0.1"
+
+
+@pytest.mark.asyncio
+async def test_cli_failed_new_version_keeps_previous_activation(
+    tmp_path: Path, version_manager: ExtensionManager,
+) -> None:
+    manager = version_manager
+    original = write_package(tmp_path / "original", version="1.0.0", module_source=METADATA_EXTENSION)
+    result, code = await invoke("install", str(archive_package(original)))
+    assert code == 0, result
+    broken = write_package(
+        tmp_path / "broken", version="1.0.1", module_source="raise RuntimeError('broken version')",
+    )
+    result, code = await invoke("install", str(archive_package(broken)))
+    assert code == 1 and result["operation_status"] == "FAILED", result
+    state, code = await invoke("query", PACKAGE_ID)
+    assert code == 0 and state["state"]["active"][0]["version"] == "1.0.0"
+    assert {item["version"] for item in state["state"]["installed_packages"]} == {"1.0.0"}
+    assert not (manager.install_dir / PACKAGE_ID / "1.0.1").exists()
+    observed = await manager.registry.context.bus.trigger(Event("test.event", {}))
+    assert observed[:2] == (PACKAGE_ID, "1.0.0")
 
 
 class Peer:
@@ -477,8 +568,9 @@ async def test_host_shutdown_drains_cli_requests_before_releasing_manager(
     service = Control("agent_server", blocked_query)
     await service.start()
     monkeypatch.setattr(assembly, "_LOCAL_CLI", service)
+    measurement = SimpleNamespace(close=AsyncMock())
     monkeypatch.setattr(assembly, "_ASSEMBLY", SimpleNamespace(
-        manager=manager, compact=SimpleNamespace(close=AsyncMock()),
+        manager=manager, compact=SimpleNamespace(close=AsyncMock()), measurement=measurement,
         authorization=SimpleNamespace(close=lambda: None),
         webui=SimpleNamespace(stop_state_refresh=AsyncMock(), shutdown=AsyncMock()),
     ))
@@ -491,6 +583,7 @@ async def test_host_shutdown_drains_cli_requests_before_releasing_manager(
         release.set()
         assert (await request)["ok"]
         await shutdown
+        measurement.close.assert_awaited_once_with()
         assert not manager.initialized
         assert transport.ENV_PREFIX + "AGENT_SERVER" not in os.environ
     finally:

@@ -9,7 +9,7 @@ from pathlib import Path
 from agent_gateway.common.model_selection import ModelSelection
 from agent_gateway.common.protocol_ids import is_valid_session_id
 from jiuwenswarm.common.model_errors import MODEL_GROUP_INVALID, ModelSelectionError
-from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 
 # The metadata writer publishes via tmp+rename and retries Windows sharing
 # violations up to this budget; a reader landing in that window gets Errno 13
@@ -70,11 +70,27 @@ def get_session_model_selection(session_id: str) -> ModelSelection | None:
         raise ModelSelectionError(MODEL_GROUP_INVALID, "cannot read the session's model selection") from exc
 
 
-def set_session_model_selection(session_id: str, selection: ModelSelection) -> None:
+def validate_model_mode(model_mode: object, selection_type: str | None) -> None:
+    """Validate the optional client selection policy without choosing a model."""
+    if model_mode is not None and (
+        not isinstance(model_mode, str) or model_mode not in ("auto", "manual")
+    ):
+        raise ValueError("model_mode must be auto or manual")
+    if model_mode is not None and selection_type != "model":
+        raise ValueError("model_mode requires a concrete model_selection of type model")
+
+
+def set_session_model_selection(
+    session_id: str, selection: ModelSelection, *, model_mode: str | None = None,
+) -> None:
     from jiuwenswarm.common.external_providers import provider
 
     session_id = str(session_id or "").strip()
     _metadata_path(session_id)  # Validate before entering the shared writer.
-    provider("session_metadata").update_session_model_selection(
-        session_id, selection.model_dump()
-    )
+    validate_model_mode(model_mode, selection.type)
+    if model_mode is None:
+        provider("session_metadata").update_session_model_selection(session_id, selection.model_dump())
+    else:
+        provider("session_metadata").update_session_model_selection(
+            session_id, selection.model_dump(), model_mode=model_mode,
+        )

@@ -19,15 +19,15 @@ from typing import Any, Iterator
 
 from agent_gateway.common.work_mode import SUPPORTED_WORK_MODES
 from jiuwenswarm.server.runtime.session.project_store import file_lock
+from jiuwenswarm.common import paths
 
 _HELD_LOCKS = threading.local()
 logger = logging.getLogger(__name__)
 
 
 def get_agent_sessions_dir() -> Path:
-    from jiuwenswarm.common import utils
 
-    return utils.get_agent_sessions_dir()
+    return paths.get_agent_sessions_dir()
 
 
 def get_agent_root_dir() -> Path:
@@ -164,6 +164,10 @@ def save_locked(kind: str, resource_id: str, value: dict) -> None:
             / f"{operation['operation_id']}.json",
             operation,
         )
+    if kind == "session":
+        from jiuwenswarm.server.runtime.session.project_index import mark_dirty
+
+        mark_dirty(resource_id)
     atomic_json(resource_path(kind, resource_id), value)
 
 

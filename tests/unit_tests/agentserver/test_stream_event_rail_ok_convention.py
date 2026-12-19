@@ -72,6 +72,18 @@ def test_ok_is_read_only_when_it_states_an_outcome(
         ({"exit_code": 0}, False),
         ({"exit_code": 2}, True),
         ({"returncode": "1"}, True),
+        ({"error": "Deferred tool must be found with tool_search."}, True),
+        ('{"error": "Timed out waiting for the memory write lock."}', True),
+        ({"error": ""}, None),
+        ({"error": "  "}, None),
+        ({"error": None}, None),
+        ({"error": {"message": "business data"}}, None),
+        ({"error": "business data", "count": 1}, None),
+        ({"success": True, "error": "business data"}, False),
+        ({"status": "pending", "data": {"error": "business data"}}, None),
+        ({"status": "complete", "result": {"error": "business data"}}, None),
+        ({"pending": True, "data": {"error": "business data"}}, None),
+        ({"status": "pending", "data": {"success": False}}, True),
         ({"stdout": "done"}, None),
         ({"data": {"success": False}}, True),
         ({"raw_output": {"exit_code": 1}}, True),
@@ -139,6 +151,8 @@ async def test_a_call_that_worked_is_emitted_as_a_call_that_worked() -> None:
 @pytest.mark.parametrize(
     ("target_result", "expected_success"),
     [
+        ({"error": "Timed out waiting for the memory write lock."}, False),
+        ('{"error": "Timed out waiting for the memory write lock."}', False),
         ({"success": False, "error": "AgentMemory add failed (server unavailable)."}, False),
         ({"status": "failed", "error": "Video ingestion failed."}, False),
         ({"status": "pending"}, True),
@@ -173,3 +187,19 @@ async def test_a_payload_without_ok_carries_no_verdict() -> None:
 
     assert "success" not in payload
     assert "is_error" not in payload
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("explicit_failure", [False, True], ids=["legacy-core", "fixed-core"])
+async def test_progressive_rejection_is_emitted_as_failure(explicit_failure: bool) -> None:
+    error = "Deferred tool 'agent_memory_conclude' must be found with tool_search before it can be called."
+    result = {"error": error}
+    if explicit_failure:
+        result["success"] = False
+
+    payload = await _emit(result, tool_name="agent_memory_conclude")
+
+    assert payload["success"] is False
+    assert payload["status"] == "error"
+    assert payload["is_error"] is True
+    assert payload["raw_output"]["error"] == error

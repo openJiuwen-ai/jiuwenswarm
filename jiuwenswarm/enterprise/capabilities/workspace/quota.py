@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import threading
@@ -525,6 +526,35 @@ def _evaluate_write(
     return QuotaGateDecision(allowed=True, status=snap.status, snapshot=snap)
 
 
+def _decode_match_expr(raw: Any) -> Any:
+    """Normalize a DB-stored match_expr into the form e2a.matches() expects.
+
+    e2a._parse_match_expr accepts a raw expression string, a JSON array string
+    (``"['expr1','expr2']"``) or a Python list. Manager persists single-clause
+    policies as a JSON string literal (``"\"bot_id in ('x')\""``) and multi-
+    clause policies as a JSON array string. The JSON array form is already
+    handled by e2a, but the JSON string literal form is not: ast.parse sees a
+    string constant and _validate_match_ast rejects it as "not a comparison",
+    so every JSON-encoded single-clause policy silently falls back to
+    local_default (issue #7427). Decode JSON string literals / arrays here so
+    matches() receives the raw expression.
+    """
+    if not isinstance(raw, str):
+        return raw
+    text = raw.strip()
+    if not text:
+        return raw
+    if text[0] not in ('"', '['):
+        return raw
+    try:
+        decoded = json.loads(text)
+    except json.JSONDecodeError:
+        return raw
+    if isinstance(decoded, (str, list)):
+        return decoded
+    return raw
+
+
 def _pick_policy(
     policies: list[dict[str, Any]],
     *,
@@ -545,9 +575,19 @@ def _pick_policy(
         if not bool(row.get("enabled", True)):
             continue
         try:
-            if not matches(row.get("match_expr"), identity):
+            if not matches(_decode_match_expr(row.get("match_expr")), identity):
                 continue
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            # match_expr evaluation rejects this policy (e.g. unknown name when
+            # the locked openjiuwen-e2a allowlist lacks a field). Log at debug
+            # so silent fallback to local_default stays observable instead of
+            # masking agent-level quota misconfigurations (issue #7427).
+            logger.debug(
+                "quota policy %s skipped: match_expr %r evaluation failed: %r",
+                row.get("policy_id"),
+                row.get("match_expr"),
+                exc,
+            )
             continue
         try:
             priority = int(row.get("priority", 0))

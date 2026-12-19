@@ -557,3 +557,132 @@ def test_register_custom_accepts_credential_safe_max_name(monkeypatch) -> None:
             "url": "http://127.0.0.1:59993/mcp",
         })
     assert result["name"] == name
+
+
+async def test_show_rejects_overlong_name_before_path_lookup() -> None:
+    """mcp.show rejects an over-long name before any package lookup."""
+    from jiuwenswarm.server.runtime.mcp import marketplace
+
+    with patch.object(registry, "get_mcp") as get:
+        with pytest.raises(ValueError, match="250 bytes"):
+            await marketplace.show_mcp_with_hub("x" * 1010)
+    get.assert_not_called()
+
+
+@pytest.mark.parametrize("name", ["../escape", "a/b", "a\\b", "a\0b", ".."])
+async def test_show_rejects_unsafe_path_name(name: str) -> None:
+    """Separators and dot segments are rejected before any filesystem access."""
+    from jiuwenswarm.server.runtime.mcp import marketplace
+
+    with patch.object(registry, "get_mcp") as get:
+        with pytest.raises(ValueError, match="invalid path characters"):
+            await marketplace.show_mcp_with_hub(name)
+    get.assert_not_called()
+
+
+def test_show_accepts_credential_safe_max_name(monkeypatch) -> None:
+    """The max name is still looked up normally (None when nothing matches)."""
+    from jiuwenswarm.server.runtime.mcp import state_store
+    name = "a" * registry._CUSTOM_MCP_NAME_MAX_BYTES
+    monkeypatch.setattr(state_store, "get_mcp_record", lambda *a, **kw: None)
+    with patch("jiuwenswarm.server.runtime.mcp.registry._resolve_package", return_value=None):
+        assert registry.get_mcp(name) is None
+
+
+def test_shared_name_validation_rejects_colon() -> None:
+    """Names used as filesystem path components must reject the colon character."""
+    with pytest.raises(ValueError, match="invalid path characters"):
+        registry.validate_mcp_name_path("hub:name")
+    with patch("jiuwenswarm.server.runtime.mcp.registry._resolve_package", return_value=None), \
+         patch(
+             "jiuwenswarm.server.runtime.mcp.state_store.get_mcp_record",
+             return_value=None,
+         ):
+        assert registry.get_mcp("hub:name") is None
+
+
+@pytest.mark.parametrize("entry", [registry.connect_mcp, registry.disconnect_mcp])
+def test_connect_disconnect_reject_overlong_name_before_path_lookup(entry) -> None:
+    """connect/disconnect reject an over-long name before the path lookup."""
+    with patch("jiuwenswarm.server.runtime.mcp.registry._resolve_package") as resolve:
+        with pytest.raises(ValueError, match="250 bytes"):
+            entry("x" * 1010)
+    resolve.assert_not_called()
+
+
+def _patch_custom_workspace(tmp_path: Path, monkeypatch) -> None:
+    from jiuwenswarm.server.runtime.mcp import credential as cred_mod
+    from jiuwenswarm.server.runtime.mcp import state_store
+    monkeypatch.setattr(registry, "get_workspace_dir", lambda: tmp_path)
+    monkeypatch.setattr(state_store, "get_workspace_dir", lambda: tmp_path)
+    monkeypatch.setattr(cred_mod, "get_workspace_dir", lambda: tmp_path)
+
+
+def test_connect_custom_prompts_for_missing_placeholder_tokens(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    """A custom MCP with ${VAR} placeholders prompts before probing — a
+    literal placeholder would only earn a 401 from the server."""
+    from jiuwenswarm.server.runtime.mcp import state_store
+    _patch_custom_workspace(tmp_path, monkeypatch)
+    monkeypatch.delenv("QICHACHA_API_KEY", raising=False)
+    state_store.upsert_mcp_record(
+        "qcc", {"name": "qcc", "transport": "streamable-http",
+                "url": "https://agent.qcc.com/mcp/company/stream",
+                "headers": {"Authorization": "${QICHACHA_API_KEY}"},
+                "server_id_scope": "mcp:qcc"},
+        state="registered",
+        integration_type="remote-mcp",
+    )
+    result = registry.connect_mcp("qcc")
+    assert result["credentials_required"] is True
+    assert result["required_tokens"] == ["QICHACHA_API_KEY"]
+    # Not flipped to connecting: the flow stops at the prompt.
+    assert state_store.get_mcp_record("qcc")["state"] == "registered"
+
+
+def test_connect_custom_proceeds_when_placeholder_token_stored(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    from jiuwenswarm.server.runtime.mcp import credential as cred_mod
+    from jiuwenswarm.server.runtime.mcp import state_store
+    _patch_custom_workspace(tmp_path, monkeypatch)
+    state_store.upsert_mcp_record(
+        "qcc", {"name": "qcc", "transport": "streamable-http",
+                "url": "https://agent.qcc.com/mcp/company/stream",
+                "headers": {"Authorization": "${QICHACHA_API_KEY}"},
+                "server_id_scope": "mcp:qcc"},
+        state="registered",
+        integration_type="remote-mcp",
+    )
+    cred_mod.CredentialStore(workspace_dir=tmp_path).save_token(
+        "qcc", "QICHACHA_API_KEY", "k",
+    )
+    result = registry.connect_mcp("qcc")
+    assert not result.get("credentials_required")
+    assert result["auth_required"] is False
+    assert state_store.get_mcp_record("qcc")["state"] == "connecting"
+
+
+def test_rollback_without_wiping_keeps_stored_tokens(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    """A transient probe failure (timeout/unreachable) must not destroy a
+    correct token; only an auth rejection wipes it."""
+    from jiuwenswarm.server.runtime.mcp import credential as cred_mod
+    from jiuwenswarm.server.runtime.mcp import state_store
+    _patch_custom_workspace(tmp_path, monkeypatch)
+    state_store.upsert_mcp_record(
+        "net-custom", {"name": "net-custom", "transport": "streamable-http",
+                       "url": "https://x", "server_id_scope": "mcp:net-custom"},
+        state="connecting",
+        integration_type="remote-mcp",
+    )
+    cred_mod.CredentialStore(workspace_dir=tmp_path).save_token(
+        "net-custom", "TOK", "good",
+    )
+    cred_file = tmp_path / "mcp" / "credentials" / "net-custom.json"
+    assert cred_file.is_file()
+    registry.rollback_failed_connect("net-custom", wipe_credentials=False)
+    assert state_store.get_mcp_record("net-custom")["state"] == "registered"
+    assert cred_file.is_file()

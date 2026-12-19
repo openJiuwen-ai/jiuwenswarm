@@ -29,6 +29,7 @@ from openjiuwen.core.foundation.tool import ToolCard, ToolExposure
 from openjiuwen.core.single_agent.interrupt.exception import ToolInterruptException
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
 from openjiuwen.harness.prompts import PromptAttachmentKind, PromptSection
+from openjiuwen.harness.prompts.prompt_attachment_manager import PROMPT_ATTACHMENT_REBUILD_CALLBACKS_KEY
 from openjiuwen.harness.prompts.sections.progressive_tool_rail import (
     render_deferred_tool_catalog_delta,
     render_deferred_tool_catalog_snapshot,
@@ -441,6 +442,12 @@ class ToolRetrievalPromptRail(DeepAgentRail):
             )
 
         await self._sync_deferred_tool_catalog(ctx, language=str(language))
+        callbacks = ctx.extra.setdefault(PROMPT_ATTACHMENT_REBUILD_CALLBACKS_KEY, {})
+
+        async def rebuild_catalog() -> None:
+            await self._sync_deferred_tool_catalog(ctx, language=str(language), force_rebuild=True)
+
+        callbacks[_CATALOG_ATTACHMENT_SECTION] = rebuild_catalog
         self._filter_deferred_from_inputs(ctx)
 
     def _build_disclosure_appendix(
@@ -659,6 +666,7 @@ class ToolRetrievalPromptRail(DeepAgentRail):
         ctx: AgentCallbackContext,
         *,
         language: str = "cn",
+        force_rebuild: bool = False,
     ) -> None:
         """Publish deferred-catalogue changes (added/updated/removed).
 
@@ -779,7 +787,12 @@ class ToolRetrievalPromptRail(DeepAgentRail):
         changed = bool(added or updated or removed)
         next_version = version + 1 if changed else version
 
-        if not initialized:
+        if force_rebuild:
+            version = next_version
+            content = render_deferred_tool_catalog_snapshot(current_tools, language=language, version=version)
+            mode = "snapshot"
+            next_delta_count = 0
+        elif not initialized:
             # The frozen prompt section is the baseline. If registration
             # changed between startup and the first model call, report that
             # difference as the first attachment; otherwise emit nothing.
@@ -852,6 +865,8 @@ class ToolRetrievalPromptRail(DeepAgentRail):
                 content_kind="text/markdown",
             )
         except Exception:
+            if force_rebuild:
+                raise
             logger.warning(
                 "[ToolRetrievalPromptRail] deferred-catalogue attachment failed",
                 exc_info=True,

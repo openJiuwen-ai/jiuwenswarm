@@ -140,3 +140,15 @@
     max-width: 100%;
   }
 }
+
+.settings-select__icon {
+  display: inline-flex;
+  margin-right: 8px;
+  vertical-align: middle;
+}
+
+.settings-select__icon img {
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
+}

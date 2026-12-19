@@ -57,7 +57,7 @@ def deployment_config() -> dict[str, Any]:
 def workspace_dir() -> Path:
     if _workspace_provider is not None:
         return _workspace_provider()
-    from jiuwenswarm.common.utils import get_user_workspace_dir
+    from jiuwenswarm.common.paths import get_user_workspace_dir
 
     return get_user_workspace_dir()
 
@@ -66,7 +66,7 @@ def infra_config_dir() -> Path:
     """clouddoc 状态文件落点（数据根 config/，系统区）。"""
     if _infra_config_provider is not None:
         return _infra_config_provider()
-    from jiuwenswarm.common.utils import get_config_dir
+    from jiuwenswarm.common.paths import get_config_dir
 
     return get_config_dir()
 
@@ -75,6 +75,6 @@ def agent_home_dir() -> Path:
     """domain/agent 家目录（业务区）：旧版 clouddoc_state.json 位置。"""
     if _agent_home_provider is not None:
         return _agent_home_provider()
-    from jiuwenswarm.common.utils import get_agent_home_dir
+    from jiuwenswarm.common.paths import get_agent_home_dir
 
     return get_agent_home_dir()

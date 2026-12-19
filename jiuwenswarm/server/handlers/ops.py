@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from typing import Any
 
 from jiuwenswarm.common.schema.agent import AgentResponse
@@ -45,12 +46,25 @@ async def _reset_requested_browser_runtime_if_available(
     display_mode = str(params.get("display_mode") or "").strip().lower()
     profile_name = str(params.get("profile_name") or "").strip()
     if callable(reset_runtime) and display_mode and profile_name:
-        return await reset_runtime(
-            browser_key=str(params.get("browser_key") or "").strip(),
+        browser_key = str(params.get("browser_key") or "").strip()
+        binary = str(params.get("browser_binary") or "").strip()
+        count = await reset_runtime(
+            browser_key=browser_key,
             profile_name=profile_name,
             display_mode=display_mode,
-            browser_binary=str(params.get("browser_binary") or "").strip(),
+            browser_binary=binary,
         )
+        # Gateway sends the old default identity when the global display mode
+        # or Chrome path changes. Reset owned chat instances in that mode only.
+        default_profile = (os.getenv("BROWSER_PROFILE_NAME") or "jiuwenclaw").strip()
+        if not browser_key and profile_name == default_profile:
+            from jiuwenswarm.agents.harness.common.session_browser import managed_session_keys
+
+            for key in managed_session_keys():
+                count += await reset_runtime(
+                    browser_key=key, profile_name=key, display_mode=display_mode, browser_binary=binary,
+                )
+        return count
     return await _reset_active_browser_runtimes_if_available(browser_move)
 
 

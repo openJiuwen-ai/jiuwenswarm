@@ -19,6 +19,7 @@ from jiuwenswarm.common.context_keys import (
     JIUWENSWARM_SKIP_A2UI_CONTEXT_KEY,
 )
 from jiuwenswarm.common.schema.agent import AgentRequest
+from jiuwenswarm.common.schema.chat_params import CHAT_PARAMS_RUN_KEY, ChatParamsSnapshot, encode_chat_params
 from jiuwenswarm.server.runtime.a2ui.config import A2UIConfig
 from jiuwenswarm.server.runtime.agent_adapter import interface as interface_module
 
@@ -33,6 +34,9 @@ class _FakePromptBuilder:
 
     def remove_section(self, name: str) -> None:
         self.sections.pop(name, None)
+
+    def has_section(self, name: str) -> bool:
+        return name in self.sections
 
 
 def _build_inputs(monkeypatch, request: AgentRequest) -> dict:
@@ -117,7 +121,7 @@ def test_request_context_preserves_existing_run_metadata(monkeypatch):
         "kind": "heartbeat",
         "context": {
             "session_id": "heartbeat-session",
-            "extra": {"existing": "kept"},
+            "extra": {"existing": "kept", "__jiuwenswarm_chat_send_source__": "permission_interrupt"},
         },
     }
     inputs = _build_inputs(
@@ -143,8 +147,12 @@ def test_request_context_preserves_existing_run_metadata(monkeypatch):
         "skills": [],
         JIUWENSWARM_CHANNEL_CONTEXT_KEY: "web",
         JIUWENSWARM_SKIP_A2UI_CONTEXT_KEY: True,
+        CHAT_PARAMS_RUN_KEY: {},
     }
-    assert original_run["context"]["extra"] == {"existing": "kept"}
+    assert original_run["context"]["extra"] == {
+        "existing": "kept",
+        "__jiuwenswarm_chat_send_source__": "permission_interrupt",
+    }
 
 
 def test_cron_context_keeps_channel_and_cron_payload(monkeypatch):
@@ -169,6 +177,30 @@ def test_cron_context_keeps_channel_and_cron_payload(monkeypatch):
         "cron": cron,
         "skills": [],
         JIUWENSWARM_CHANNEL_CONTEXT_KEY: "feishu",
+        CHAT_PARAMS_RUN_KEY: {},
+    }
+
+
+@pytest.mark.parametrize("trusted_params", [None, {"example.report": {"max_items": 3}}])
+def test_chat_params_replace_untrusted_run_extra_without_mutating_caller(monkeypatch, trusted_params):
+    original_run = {
+        "context": {"extra": {CHAT_PARAMS_RUN_KEY: {"stale": {"value": "untrusted"}}}},
+    }
+    request = AgentRequest(
+        request_id="params-reused-run", channel_id="web", session_id="session-a",
+        params={"query": "report", "mode": "code.normal", "run": original_run},
+    )
+    if trusted_params is not None:
+        request.trusted_chat_params = ChatParamsSnapshot(
+            request.request_id, request.session_id, request.channel_id, encode_chat_params(trusted_params),
+        )
+    inputs = _build_inputs(monkeypatch, request)
+    normalized = DeepAgent._normalize_inputs(None, inputs)
+    expected = trusted_params or {}
+    assert inputs["run"]["context"]["extra"][CHAT_PARAMS_RUN_KEY] == expected
+    assert normalized.run_context.extra[CHAT_PARAMS_RUN_KEY] == expected
+    assert original_run == {
+        "context": {"extra": {CHAT_PARAMS_RUN_KEY: {"stale": {"value": "untrusted"}}}},
     }
 
 

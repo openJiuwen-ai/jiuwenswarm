@@ -51,16 +51,16 @@ class DreamingConfig:
     def load(cls, mode: str = "code") -> "DreamingConfig":
         """Load configuration from the config.yaml memory.dreaming.{mode} or return enabled=False."""
         try:
-            from jiuwenswarm.common.config import get_config
+            from jiuwenswarm.common.config import coerce_config_bool, get_config
             raw = get_config().get("memory", {}).get("dreaming", {}).get(mode, {})
             if not isinstance(raw, dict):
                 raw = {}
             env_key = f"DREAMING_{mode.upper()}_ENABLED"
             env_val = os.getenv(env_key)
             if env_val is not None:
-                enabled = env_val.lower() in ("true", "1", "yes")
+                enabled = coerce_config_bool(env_val, False)
             else:
-                enabled = bool(raw.get("enabled", False))
+                enabled = coerce_config_bool(raw.get("enabled", False), False)
             interval = float(os.getenv(
                 "DREAMING_INTERVAL",
                 str(raw.get("interval_seconds", 14400.0)),
@@ -483,8 +483,8 @@ class Sweeper:
                 text = f.read_text(encoding="utf-8", errors="replace")
                 m = re.search(r'^name:\s*(.+)$', text, re.MULTILINE)
                 lines.append(f"- {m.group(1).strip()}" if m else f"- {f.stem}")
-            except Exception:
-                logger.warning("[dreaming] failed to read consolidated file %s: %s", f, exc_info=True)
+            except Exception as exc:
+                logger.warning("[dreaming] failed to read consolidated file %s: %s", f, exc)
                 continue
         return "\n".join(lines) if lines else empty_label
 
@@ -590,9 +590,8 @@ class Sweeper:
                 raw = path.read_text(encoding="utf-8")
                 data = json.loads(raw) if raw.strip() else {}
                 return data if isinstance(data, dict) else {}
-        except Exception:
-            logger.warning("[dreaming] failed to load checkpoint %s: %s", path, exc_info=True)
-            pass
+        except Exception as exc:
+            logger.warning("[dreaming] failed to load checkpoint %s: %s", path, exc)
         return {}
 
     def save_checkpoint(self) -> None:

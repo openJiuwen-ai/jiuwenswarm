@@ -537,6 +537,37 @@ async def test_cron_tools_missing_agentos_snapshot_still_forwards_mutations(
 
 
 @pytest.mark.asyncio
+async def test_agentos_cron_update_rebinds_project_without_snapshot(tmp_path, monkeypatch):
+    project_store = _setup_project_store(tmp_path, monkeypatch)
+    project_dir = tmp_path / "target-project"
+    project_dir.mkdir()
+    project = project_store.create_project("Target", str(project_dir))
+    monkeypatch.setenv("JIUWENSWARM_RUNTIME_PROFILE", "agentos")
+    monkeypatch.setattr(cron_tools_module, "_gateway_jobs_snapshots", {})
+    tools = CronTools()
+    existing = _make_job(user_id="user-a", work_mode="work")
+    send = AsyncMock(side_effect=[
+        {"data": existing.to_dict()},
+        {"data": {"id": existing.id, "project_id": project.project_id}},
+    ])
+    monkeypatch.setattr(tools, "_send", send)
+    token = tools.push_cron_route(CronToolRoute(request_id="req-rebind", user_id="user-a"))
+    try:
+        result = await tools.update_job(existing.id, {"project_dir": str(project_dir)})
+    finally:
+        tools.reset_cron_route(token)
+
+    assert result["project_id"] == project.project_id
+    assert [call.args for call in send.await_args_list] == [
+        ("get", {"job_id": existing.id}),
+        ("update", {
+            "job_id": existing.id,
+            "patch": {"project_id": project.project_id, "work_mode": "work"},
+        }),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_cron_tools_pending_scopes_recycled_after_ttl(tmp_path, monkeypatch) -> None:
     """pending scope 过期后由后续访问惰性回收，不随请求无限累积。"""
     tools, _ = _make_cron_tools(tmp_path, monkeypatch)

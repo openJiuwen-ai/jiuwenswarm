@@ -111,6 +111,7 @@ class AutoPermissionDeterministicMixin:
         original_user_intent: OriginalUserIntentEvidence | None,
         domain_route: DecisionRoute | None = None,
         recent_url_sources: tuple[Any, ...] = (),
+        guarded_fetch: bool = False,
     ) -> DecisionRoute:
         """Return the compact route proven equivalent to the legacy candidate gate."""
 
@@ -128,4 +129,5 @@ class AutoPermissionDeterministicMixin:
             original_user_intent=original_user_intent,
             domain_route=domain_route,
             recent_url_sources=recent_url_sources,
+            guarded_fetch=guarded_fetch,
         )

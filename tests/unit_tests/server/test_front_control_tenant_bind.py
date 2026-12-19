@@ -38,6 +38,7 @@ def _enterprise_history_request(session_id: str = "web_sid") -> AgentRequest:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("isolated_tenant_plane")
 async def test_front_history_stream_reads_enterprise_tenant_workspace(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -50,7 +51,7 @@ async def test_front_history_stream_reads_enterprise_tenant_workspace(
 
     def _load_query(params):
         seen["tenant_key"] = TenantContext.current_tenant_key()
-        seen["sessions_dir"] = str(utils.get_agent_sessions_dir())
+        seen["sessions_dir"] = str(paths.get_agent_sessions_dir())
         seen["session_id"] = params.get("session_id")
         return {
             "messages": [{"role": "user", "content": "hi"}],
@@ -103,6 +104,7 @@ async def test_front_history_stream_reads_enterprise_tenant_workspace(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("isolated_tenant_plane")
 async def test_front_session_list_binds_enterprise_tenant(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -115,7 +117,7 @@ async def test_front_session_list_binds_enterprise_tenant(
     async def _handle_session(request):
         _ = request
         seen["tenant_key"] = TenantContext.current_tenant_key()
-        seen["sessions_dir"] = str(utils.get_agent_sessions_dir())
+        seen["sessions_dir"] = str(paths.get_agent_sessions_dir())
         from types import SimpleNamespace
 
         return SimpleNamespace(
@@ -161,6 +163,7 @@ async def test_front_session_list_binds_enterprise_tenant(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("isolated_tenant_plane")
 async def test_front_history_stream_personal_keeps_default_layout(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -172,7 +175,7 @@ async def test_front_history_stream_personal_keeps_default_layout(
     def _load_query(_params):
         seen["tenant_key"] = TenantContext.current_tenant_key()
         seen["agent_root_cv"] = TenantContext.current_agent_root()
-        seen["sessions_dir"] = str(utils.get_agent_sessions_dir())
+        seen["sessions_dir"] = str(paths.get_agent_sessions_dir())
         return {
             "messages": [],
             "next_cursor": None,

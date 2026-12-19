@@ -84,6 +84,12 @@ function isPermissionFailureResult(result: string): boolean {
   return normalized.startsWith('[PERMISSION_DENIED]') || normalized.startsWith('[PERMISSION_REJECTED]') || normalized.startsWith('[PERMISSION_BLOCKED]');
 }
 
+function isErrorOnlyResult(value: unknown): boolean {
+  const record = asRecord(value);
+  return Boolean(record && Object.keys(record).length === 1 &&
+    typeof record.error === 'string' && record.error.trim());
+}
+
 function isFailureStatus(status: string): boolean {
   return ['error', 'failed', 'failure', 'rejected', 'denied', 'blocked'].includes(status.trim().toLowerCase());
 }
@@ -379,6 +385,10 @@ export function normalizeToolResultPayload(payload: UnknownPayload): NormalizedT
   const reviewer = normalizeReviewerMetadata(payload) ?? normalizeReviewerMetadata(toolResultPayload);
   const reviewerStatus = effectiveReviewerStatus(reviewer);
   const hasExplicitSuccess = typeof toolResultPayload.success === 'boolean';
+  // Older tool events carry only the structured error envelope, with no verdict.
+  const legacyErrorFailure = !hasExplicitSuccess && !status &&
+    [payload, toolResultPayload, rawOutputRecord, rawOutputData].every(item => item?.pending !== true) &&
+    isErrorOnlyResult(rawOutputRecord);
   const trustedApproval = reviewerStatus === 'approved' || reviewerStatus === 'deterministic_allow';
   // Old text-only failures have no approval identity; never infer a reviewer.
   const legacyMarkerFailure =
@@ -392,7 +402,7 @@ export function normalizeToolResultPayload(payload: UnknownPayload): NormalizedT
     : hasExplicitSuccess
       ? toolResultPayload.success === true && !timedOut
       : status ? !statusFailed : true;
-  const success = baseSuccess && !permissionFailure && !legacyMarkerFailure &&
+  const success = baseSuccess && !permissionFailure && !legacyMarkerFailure && !legacyErrorFailure &&
     !(reviewerStatus && !pending && isFailureStatus(status));
   const toolCallId = resolveToolCallId(toolResultPayload, payload);
   const summary =

@@ -57,12 +57,14 @@ def to_session_info(meta: dict[str, Any]) -> dict[str, Any]:
         ),
         "model": str(meta.get("model", "")),
         "model_selection": deepcopy(meta.get("model_selection")),
+        **({"model_mode": meta["model_mode"]} if meta.get("model_mode") in ("auto", "manual") else {}),
         "moa_enabled": meta.get("moa_enabled") is True,
         "work_mode": str(meta.get("work_mode") or DEFAULT_WEB_WORK_MODE),
         "history_path": str(meta.get("history_path", "")),
         "lifecycle_operation": meta.get("lifecycle_operation"),
         "execution_blocked": bool(meta.get("execution_blocked", False)),
         "stop_pending": bool(meta.get("stop_pending", False)),
+        "last_turn_error": deepcopy(meta.get("last_turn_error")),
         # 损坏 metadata 的会话在列表层被打标（见 get_all_sessions_metadata），
         # 投影必须透传，否则 Web/网关消费方永远拿不到，标记只在后端日志生效。
         "metadata_corrupted": bool(meta.get("metadata_corrupted", False)),

@@ -267,7 +267,7 @@ async def test_voice_import_failure_rolls_back_context_snapshot_and_cursor(store
     from openjiuwen.core.context_engine import ContextEngine, ContextEngineConfig
     from openjiuwen.core.context_engine.token.string_length_counter import StringLengthCounter
     from openjiuwen.core.foundation.llm import UserMessage
-    from jiuwenswarm.extensions.video_duplex.backend import conversation_context as sync
+    from jiuwenswarm.server.runtime.session import conversation_context as sync
 
     sid, path, write = stored
     write([user("typed input")])

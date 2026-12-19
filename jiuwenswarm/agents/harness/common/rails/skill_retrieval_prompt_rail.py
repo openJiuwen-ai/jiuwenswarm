@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -63,6 +64,7 @@ class SkillRetrievalPromptRail(DeepAgentRail):
         incremental_notice_max_chars: int | None = None,
         environment: SkillFS | None = None,
         config_base: dict[str, Any] | None = None,
+        owns_toolkit: bool = True,
     ) -> None:
         super().__init__()
         settings = toolkit.settings if toolkit is not None else build_model_discovery_settings(config_base)
@@ -75,6 +77,7 @@ class SkillRetrievalPromptRail(DeepAgentRail):
             raise ValueError("incremental_notice_max_chars must be positive")
         self._session_scope = session_scope
         self._source_toolkit = toolkit
+        self._owns_toolkit = owns_toolkit
         self._incremental_notice_max_chars = notice_max_chars
         self._candidate_budget_tokens = settings.prompt.candidate_budget_tokens
         self._prompt_skillfs: SkillFS | None = environment or (
@@ -133,7 +136,7 @@ class SkillRetrievalPromptRail(DeepAgentRail):
         self.system_prompt_builder = None
         self.attachment_manager = None
         self._prompt_skillfs = None
-        if self._source_toolkit is not None:
+        if self._owns_toolkit and self._source_toolkit is not None:
             self._source_toolkit.close()
         self._source_toolkit = None
         self._frozen_prompt_snapshot = None
@@ -251,7 +254,7 @@ class SkillRetrievalPromptRail(DeepAgentRail):
         try:
             reminder = consume_incremental_skill_reminder(
                 self._session_scope,
-                self._scan_selection_cards(),
+                await asyncio.to_thread(self._scan_selection_cards),
                 max_chars=self._incremental_notice_max_chars,
             )
         except Exception:

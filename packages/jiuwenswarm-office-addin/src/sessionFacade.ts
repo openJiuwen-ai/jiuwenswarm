@@ -43,6 +43,12 @@ export interface ResourceConversation {
 }
 
 /**
+ * Where a conversation's history goes on before the turns read: its cursor, and what was read of a turn begun
+ * before them.
+ */
+export interface EarlierTurns { cursor: string; partial: JsonObject[] }
+
+/**
  * The document's state a message carries (``text``), and ``sent``, which the app runs once ``chat.send`` took the
  * message: what the state lists as new (the user's changes, their decisions) is then told and not listed again.
  */
@@ -121,11 +127,27 @@ export class SessionFacade {
     return (await this.models()).active;
   }
 
-  /** The latest page of a conversation's history, oldest first, without reasoning text. */
-  async history(sessionId: SessionId): Promise<JsonObject[]> {
-    const response = await this.gateway.request('client.conversation.messages', { target_session_id: sessionId });
-    if (!Array.isArray(response.messages)) throw new Error('client.conversation.messages 未返回 messages');
-    return response.messages.filter(isRecord);
+  /**
+   * The latest turns of a conversation's history, or the turns before ``from``, oldest first and whole, without
+   * reasoning text; ``earlier`` is where the turns before them go on, if any. The history's pages end mid-turn, so
+   * they are read back to a message, and what was read of a turn begun before it waits for the next call.
+   */
+  async history(
+    sessionId: SessionId, from?: EarlierTurns,
+  ): Promise<{ messages: JsonObject[]; earlier?: EarlierTurns }> {
+    let records = from?.partial ?? [];
+    let cursor = from?.cursor;
+    for (;;) {
+      const response = await this.gateway.request('client.conversation.messages', {
+        target_session_id: sessionId, ...(cursor ? { cursor } : {}) });
+      if (!Array.isArray(response.messages)) throw new Error('client.conversation.messages 未返回 messages');
+      records = [...response.messages.filter(isRecord), ...records];
+      const next = response.next_cursor;
+      cursor = response.has_more === true && typeof next === 'string' ? next : undefined;
+      if (!cursor) return { messages: records };
+      const start = records.findIndex(record => record.role === 'user');
+      if (start >= 0) return { messages: records.slice(start), earlier: { cursor, partial: records.slice(0, start) } };
+    }
   }
 
   /**
@@ -148,15 +170,19 @@ export class SessionFacade {
           current: item.is_current === true }] as const] : [])));
   }
 
-  /** Answer the question a paused turn asks (``chat.ask_user_question``); the turn goes on. */
+  /**
+   * Answer the question a paused turn asks (``chat.ask_user_question``); the turn goes on, on ``modelName`` when
+   * given, as a signed-in account's model gets its credentials only on a request that names it.
+   */
   async answer(sessionId: SessionId, { requestId, interruptId, source }: {
     requestId: string; interruptId: string; source: string;
-  }, answers: JsonObject[]): Promise<void> {
+  }, answers: JsonObject[], modelName?: string): Promise<void> {
     await this.gateway.request('chat.send', {
       session_id: sessionId,
       query: '',
       mode: 'agent.work.normal',
       work_mode: 'work',
+      ...(modelName ? { model_name: modelName } : {}),
       request_id: requestId,
       answers,
       source,

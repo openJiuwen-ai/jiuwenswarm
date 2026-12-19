@@ -7,15 +7,17 @@ import { SettingsConfirmDialog } from '../../components';
 import { useMultimodalSettings } from '../../services/useMultimodalSettings';
 import {
   capabilitiesFor, MULTIMODAL_CAPABILITIES, multimodalErrorDetails, multimodalPurpose,
-  type MultimodalCapability, type MultimodalChange, type MultimodalConnection, type MultimodalModel, type MultimodalPurpose,
+  type ModelCapability, type MultimodalCapability, type MultimodalChange, type MultimodalConnection, type MultimodalModel, type MultimodalPurpose,
 } from '../../services/multimodalSettings';
 import { GenerationModelConfigDialog } from '../agent/GenerationModelConfigDialog';
 import { MediaModelConfigDialog } from '../agent/MediaModelConfigDialog';
 import { ModelConfigSaveCancelled } from '../agent/modelConfigDialogExtension';
 import { multimodalErrorMessage, MultimodalReferenceMessage } from './MultimodalSettingsFeedback';
+import { RealtimeModelDialog } from './RealtimeModelDialog';
 import { syncDisplayNameWithModelName } from './modelAdapters';
+import { realtimeSupportsImageInput } from '../../services/realtimeModelPresets';
 
-type Metadata = { display_name: string; purpose: MultimodalPurpose; capabilities: MultimodalCapability[] };
+type Metadata = { display_name: string; purpose: MultimodalPurpose; capabilities: ModelCapability[] };
 type Confirmation = {
   tools: MultimodalCapability[];
   activationTools: MultimodalCapability[];
@@ -23,9 +25,11 @@ type Confirmation = {
 };
 
 export function MultimodalModelDialog({
-  model, defaultCapability, enableToolOnSave, onClose,
+  model, defaultCapability, defaultPurpose, enableToolOnSave, onClose, onSaved,
 }: {
   model?: MultimodalModel;
+  defaultPurpose?: MultimodalPurpose;
+  onSaved?: (modelId: string) => Promise<void>;
   defaultCapability?: MultimodalCapability;
   enableToolOnSave?: boolean;
   onClose: () => void;
@@ -35,13 +39,15 @@ export function MultimodalModelDialog({
   const [modelId] = useState(() => model?.model_id ?? `mm_${generateUuidV4()}`);
   const form = useForm<Metadata>({ initialValues: {
     display_name: model?.display_name ?? '',
-    purpose: model?.purpose ?? (defaultCapability ? multimodalPurpose(defaultCapability) : 'understanding'),
-    capabilities: model?.capabilities ?? (defaultCapability ? [defaultCapability] : []),
+    purpose: model?.purpose ?? defaultPurpose ?? (defaultCapability ? multimodalPurpose(defaultCapability) : 'understanding'),
+    capabilities: model?.capabilities.length ? model.capabilities
+      : model?.purpose === 'realtime' ? ['realtime', 'realtime_vision']
+        : defaultPurpose === 'realtime' ? ['realtime'] : defaultCapability ? [defaultCapability] : [],
   } });
   const { hasUnsavedChanges } = useFormState(form);
   const values = form.getValues();
-  const nameSyncedFromModel = useRef(model?.connection.model_name ?? '');
-  const connection = useRef<Record<string, unknown>>({ ...model?.connection });
+  const nameSyncedFromModel = useRef(typeof model?.connection.model_name === 'string' ? model.connection.model_name : '');
+  const connection = useRef<Partial<MultimodalConnection>>({ ...model?.connection });
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const onDraftChange = useCallback((updates: Record<string, string>) => {
     const prefix = Object.keys(updates).find((key) => key.endsWith('_api_base'))?.replace(/_api_base$/, '');
@@ -71,12 +77,12 @@ export function MultimodalModelDialog({
   const items: FormItem<Metadata>[] = [
     {
       name: 'purpose', label: t('settingsPanel.multimodal.purpose'), component: 'select', required: true,
-      options: (['understanding', 'generation'] as const).map((purpose) => ({ value: purpose, label: t(`settingsPanel.multimodal.${purpose}`) })),
+      options: (['understanding', 'generation', 'realtime'] as const).map((purpose) => ({ value: purpose, label: t(`settingsPanel.multimodal.${purpose}`) })),
       onChange: (purpose) => {
         if (purpose === values.purpose) return;
         connection.current = {};
         nameSyncedFromModel.current = '';
-        form.setValues({ capabilities: [], display_name: '' });
+        form.setValues({ capabilities: purpose === 'realtime' ? ['realtime'] : [], display_name: '' });
         form.clearValidate();
       },
     },
@@ -85,9 +91,15 @@ export function MultimodalModelDialog({
       helpTips: t('settingsPanel.multimodal.capabilityHint'),
       render: ({ id, value, disabled, error, onChange, onBlur }) => (
         <Select id={id} multiple value={Array.isArray(value) ? value : []} disabled={disabled} invalid={Boolean(error)}
-          options={capabilitiesFor(values.purpose).map((tool) => ({ value: tool, label: t(`settingsPanel.multimodal.tools.${tool}`) }))}
+          options={capabilitiesFor(values.purpose).map((tool) => ({ value: tool, label: t(`settingsPanel.multimodal.tools.${tool}`), disabled: tool === 'realtime' }))}
           placeholder={t('settingsPanel.multimodal.selectCapabilities')}
-          onChange={(selected) => onChange(selected as MultimodalCapability[])}
+          onChange={(selected) => {
+            const next = (values.purpose === 'realtime' ? ['realtime', ...selected.filter((cap) => cap !== 'realtime')] : selected) as ModelCapability[];
+            onChange(next);
+            if (next.includes('realtime_vision') && !realtimeSupportsImageInput(connection.current)) {
+              form.setErrors({ capabilities: t('settingsPanel.multimodal.realtimeImageUnsupported') });
+            } else form.clearValidate('capabilities');
+          }}
           onBlur={onBlur} data-testid="settings-multimodal-capabilities-select" />
       ),
     },
@@ -150,7 +162,11 @@ export function MultimodalModelDialog({
             candidate.model_id !== modelId && candidate.display_name.trim() === value.trim(),
           ) ? t('settingsPanel.models.validation.aliasConflict') : undefined },
         ],
-        capabilities: [{ validator: (value) => Array.isArray(value) && value.length > 0 ? undefined : t('settingsPanel.multimodal.selectCapabilities') }],
+        capabilities: [
+          { validator: (value) => Array.isArray(value) && value.length > 0 ? undefined : t('settingsPanel.multimodal.selectCapabilities') },
+          { validator: (value) => Array.isArray(value) && value.includes('realtime_vision') && !realtimeSupportsImageInput(connection.current)
+            ? t('settingsPanel.multimodal.realtimeImageUnsupported') : undefined },
+        ],
       }} />
   );
   const extension = {
@@ -170,7 +186,26 @@ export function MultimodalModelDialog({
   const confirmsActivation = Boolean(confirmation?.activationTools.length);
   return (
     <>
-      {values.purpose === 'understanding' ? (
+      {values.purpose === 'realtime' ? (
+        <RealtimeModelDialog key="realtime" initialConnection={connection.current as Partial<MultimodalConnection>}
+          extension={extension}
+          titleKey={model ? 'settingsPanel.multimodal.edit' : 'settingsPanel.multimodal.add'}
+          onClose={onClose} onDraftChange={(value) => {
+            connection.current = value;
+            if (form.getValues().capabilities.includes('realtime_vision')) {
+              if (!realtimeSupportsImageInput(value)) form.setErrors({ capabilities: t('settingsPanel.multimodal.realtimeImageUnsupported') });
+              else form.clearValidate('capabilities');
+            }
+          }}
+          save={async (nextConnection) => {
+            if (!form.getValues().display_name.trim()) form.setFieldValue('display_name', nextConnection.model_name.trim());
+            if (!form.validate().valid) throw new ModelConfigSaveCancelled();
+            await saveWithConfirmation({ mode: model ? 'update' : 'create', model: {
+              model_id: modelId, ...form.getValues(), connection: nextConnection,
+            } });
+            if (onSaved) await onSaved(modelId);
+          }} />
+      ) : values.purpose === 'understanding' ? (
         <MediaModelConfigDialog key="understanding" modality="vision" config={config} enableOnSave={false}
           titleKey={model ? 'settingsPanel.multimodal.edit' : 'settingsPanel.multimodal.add'} extension={extension}
           save={save} onSaved={() => undefined} onClose={onClose} />

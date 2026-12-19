@@ -143,7 +143,7 @@ class TestChatSendParamsAndMcpUnion:
         assert iface.compute_chat_send_mcp_needed({"query": "hi", "mcp": ["x"]}) == ["x"]
         assert iface.compute_chat_send_mcp_needed({"query": "hi"}) == []
 
-    def test_restore_chat_equipment_params_from_session_metadata(
+    async def test_restore_chat_equipment_params_from_session_metadata(
         self, extension_workspace
     ) -> None:
         from jiuwenswarm.server.runtime.session import session_metadata
@@ -157,7 +157,7 @@ class TestChatSendParamsAndMcpUnion:
         )
         params = {"query": "continue"}
 
-        iface.restore_chat_send_equipment_params("saved-session", params)
+        await iface.restore_chat_send_equipment_params("saved-session", params)
 
         assert params == {
             "query": "continue",
@@ -166,21 +166,20 @@ class TestChatSendParamsAndMcpUnion:
             "mcp": ["filesystem"],
         }
 
+    @pytest.mark.parametrize("team", [{"mode": "team.code.normal"}, {"team": True}])
     @pytest.mark.parametrize("explicit,expected", [({}, ["maps"]), ({"mcp": []}, [])])
-    def test_restore_team_mcp_only(self, extension_workspace, explicit, expected) -> None:
+    async def test_restore_team_mcp_only(self, extension_workspace, team, explicit, expected) -> None:
         from jiuwenswarm.server.runtime.session import session_metadata
 
         session_metadata.save_session_equipment(
             "saved-team", agent_template_name="alpha", plugin_names=["beta"], mcp=["maps"],
         )
-        params = {"mode": "team.code.normal", **explicit}
+        params = {**team, **explicit}
 
-        assert _iface().restore_chat_send_equipment_params("saved-team", params) == {
-            "mode": "team.code.normal", "mcp": expected,
-        }
+        assert await _iface().restore_chat_send_equipment_params("saved-team", params) == {**team, "mcp": expected}
 
     @pytest.mark.parametrize("explicit", [{}, {"mcp": []}, {"mcp": ["maps"]}])
-    def test_restore_team_mcp_preserves_params_when_snapshot_read_fails(self, monkeypatch, caplog, explicit):
+    async def test_restore_team_mcp_preserves_params_when_snapshot_read_fails(self, monkeypatch, caplog, explicit):
         from jiuwenswarm.server.runtime.session import session_metadata
 
         read = Mock(side_effect=OSError("api_key=synthetic-snapshot-secret"))
@@ -188,7 +187,7 @@ class TestChatSendParamsAndMcpUnion:
         expected = {"mode": "team.code.normal", **explicit}
         params = expected.copy()
 
-        assert _iface().restore_chat_send_equipment_params("saved-team", params) == expected
+        assert await _iface().restore_chat_send_equipment_params("saved-team", params) == expected
         if explicit:
             read.assert_not_called()
         else:
@@ -343,6 +342,7 @@ class TestChatSendMountAndGates:
             "agent_template_name": "alpha",
             "plugin_names": ["beta"],
             "mcp": ["filesystem"],
+            "preset_mcp_applied": [],
         }
 
     async def test_hub_asset_uuids_are_copied_as_runtime_package_ids_before_gates(
@@ -521,6 +521,13 @@ class TestChatSendMountAndGates:
         adapter._instance.unload_extension.assert_not_called()
 
 
+@pytest.mark.parametrize("method", [ReqMethod.SESSION_EQUIPMENT_DEFAULTS_GET, ReqMethod.SESSION_EQUIPMENT_DEFAULTS_SET])
+def test_equipment_defaults_skip_session_setup(method: ReqMethod) -> None:
+    request = AgentRequest(request_id="r", channel_id="web", session_id="sess_gateway", req_method=method)
+    assert AgentWebSocketServer._is_stateless_method_request(request) is True
+    assert AgentRuntime._is_stateless_method_request(request) is True
+
+
 class TestPackageCatalogReqMethodRouting:
     """Catalog RPCs are stateless; install pending payload; uninstall unloads first."""
 
@@ -624,7 +631,13 @@ class TestPackageCatalogReqMethodRouting:
         )
 
         assert response.ok is True
-        assert response.payload == {envelope: expected}
+        if envelope == "packages":
+            # Plugin list carries the paged catalogue envelope; both aliases mirror the cards.
+            assert response.payload["items"] == expected
+            assert response.payload["packages"] == expected
+            assert response.payload["total"] == 1
+        else:
+            assert response.payload == {envelope: expected}
         wrapper.assert_awaited_once_with({"filter": "builtin+hub"})
 
     @pytest.mark.parametrize(
@@ -907,6 +920,21 @@ class TestPackageCatalogReqMethodRouting:
 
         assert response.ok is True
         assert calls == [(AGENT_TEMPLATES, "sales-expert")]
+
+
+@pytest.mark.asyncio
+async def test_group_install_reports_pending_connectors(monkeypatch):
+    iface = _iface()
+    pending = catalog.AgentGroupConnectorsPending(["crm", "mail"])
+    monkeypatch.setattr(catalog, "install_agent_group_with_hub", AsyncMock(side_effect=pending))
+    request = _req({"id": "group-a"}, method=ReqMethod.AGENT_GROUPS_INSTALL)
+    response = await iface.JiuWenSwarm().execute_message(request)
+    assert response.ok is False
+    assert response.payload["code"] == "AGENT_GROUP_CONNECTORS_PENDING"
+    assert response.payload["pending_connectors"] == ["crm", "mail"]
+    assert response.payload["detail_key"] == "agentManagement.group.states.connectorsPending"
+    assert response.payload["detail_params"] == {"connectors": "crm, mail"}
+
 
 @pytest.mark.asyncio
 async def test_missing_hub_expert_invalidates_catalog_and_returns_code(monkeypatch):

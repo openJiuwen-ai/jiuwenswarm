@@ -167,3 +167,68 @@ def test_send_file_zh_matches_design_template():
     assert t("tools.send_file.duplicate_skipped", language="zh") == (
         "文件已在本次会话发送过，跳过重复投递："
     )
+
+
+# ---------------------------------------------------------------------------
+# detect_query_language：会话语言跟随 query 的检测
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("Please immediately use Swarmflow to perform a demo.", "en"),
+        ("请立即使用 Swarmflow 执行一次端到端演示。", "zh"),
+        ("mixed: 这是一段以中文为主、夹带 Swarmflow/run_id 的 query", "zh"),
+        ("mostly english with 一个两个词 sprinkled in", "en"),
+        ("911", None),
+        ("...!!!", None),
+        ("", None),
+        (None, None),
+        (123, None),
+    ],
+)
+def test_detect_query_language(text, expected):
+    from jiuwenswarm.common.i18n import detect_query_language
+
+    assert detect_query_language(text) == expected
+
+
+def test_detect_query_language_technical_identifiers_stay_english():
+    """英文 query 里夹带中文产品名等少量 CJK 不翻转判定（阈值 25%）。"""
+    from jiuwenswarm.common.i18n import detect_query_language
+
+    # 必须真的含少量 CJK，否则测不到阈值逻辑（旧样本不含任何 CJK，属假绿）。
+    text = "Please run the 客户分析流程 workflow and report the result."
+    assert any("\u4e00" <= ch <= "\u9fff" for ch in text)
+    assert detect_query_language(text) == "en"
+
+
+# 56 letters: long enough, and at least five times a 4-character CJK instruction.
+_LONG_LATIN = "Please summarize the attached weather report in full detail today"
+_EN_INSTRUCTION_ZH_MATERIAL = "analysis this text" + ("雨" * 116)
+
+
+def test_instruction_span_ignores_pasted_material():
+    """长中文材料整段仍判 zh；切出的英文指令才判 en。"""
+    from jiuwenswarm.common.i18n import detect_query_language, instruction_span_for_detection
+
+    assert detect_query_language(_EN_INSTRUCTION_ZH_MATERIAL) == "zh"
+    assert instruction_span_for_detection(_EN_INSTRUCTION_ZH_MATERIAL) == "analysis this text"
+    assert detect_query_language("analysis this text") == "en"
+
+
+@pytest.mark.parametrize(
+    ("text", "span"),
+    [
+        ("分析一下 " + _LONG_LATIN, "分析一下"),
+        ("explain 国际化", "explain"),
+        ("请立即使用 Swarmflow 执行演示", "请立即使用 Swarmflow 执行演示"),
+        ("OK 好", "OK 好"),
+        ("好 " + _LONG_LATIN, "好 " + _LONG_LATIN),
+    ],
+)
+def test_instruction_span_for_detection(text, span):
+    from jiuwenswarm.common.i18n import instruction_span_for_detection
+
+    assert instruction_span_for_detection(text) == span

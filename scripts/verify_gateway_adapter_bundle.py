@@ -7,16 +7,32 @@ import os
 import sys
 import subprocess
 from importlib import import_module
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
+from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
+
+_EXTENSION_FILES = ("extension.yaml", "extension.py")
+_LEGACY_ADX_REQUIRED_ENV = "JIUWENSWARM_VERIFY_LEGACY_ADX"
+
+
+def gateway_distribution_name() -> str:
+    """The Git checkout and PyPI wheel use different distribution names."""
+    name = "agent-gateway"
+    try:
+        version(name)
+    except PackageNotFoundError:
+        name = "openjiuwen-agent-gateway"
+        version(name)
+    return name
 
 
 def verify_gateway_extensions() -> None:
     """Exercise the package's file-based loader without starting extensions."""
     package = import_module("agent_gateway")
     import_module("agent_gateway.app_gateway")
-    version("agent-gateway")
+    gateway_distribution_name()
     extension_loader = import_module("agent_gateway.extensions.loader").ExtensionLoader
 
     class VerificationLoader(extension_loader):
@@ -28,11 +44,13 @@ def verify_gateway_extensions() -> None:
 
     loader = VerificationLoader
     extension_dir = Path(package.__file__).resolve().parent / "extensions"
-    # These built-ins belong to the pinned Gateway dependency. Checking names
-    # explicitly prevents an empty/missing directory from passing verification.
-    for name in ("agentos", "runtime_management_extension"):
+    # The launcher detects legacy ADX in the installed dependency before examining the bundle.
+    expected_extensions = ["agentos", "runtime_management_extension"]
+    if os.environ.get(_LEGACY_ADX_REQUIRED_ENV) == "1":
+        expected_extensions.append("adx")
+    for name in expected_extensions:
         root = extension_dir / name
-        for filename in ("extension.yaml", "extension.py"):
+        for filename in _EXTENSION_FILES:
             if not (root / filename).is_file():
                 raise RuntimeError(f"Missing frozen Gateway extension resource: {root / filename}")
         if not loader.load_manifest(root):
@@ -61,6 +79,10 @@ def verify_gateway_adapter_bundle() -> None:
         "jiuwenswarm.gateway.channel_manager.web.rea_setup_handlers",
     ):
         import_module(module_name)
+    host_version = import_module("jiuwenswarm.common._build_config").VERSION
+    gateway_version = import_module("agent_gateway.common.version").__version__
+    if gateway_version != host_version:
+        raise RuntimeError(f"Frozen Gateway version {gateway_version} differs from host {host_version}")
     verify_gateway_extensions()
 
 
@@ -71,10 +93,19 @@ def run_isolated(executable: Path) -> int:
     # 安装的 agent_gateway / jiuwenswarm 将无法导入）。
     executable = Path(os.path.abspath(executable))
     script = Path(__file__).resolve()
+    gateway_spec = find_spec("agent_gateway")
+    if gateway_spec is None or not gateway_spec.submodule_search_locations:
+        raise RuntimeError("Cannot find the installed Gateway package to verify its frozen extensions")
+    require_adx = any(
+        (Path(package_dir) / "extensions" / "adx" / filename).is_file()
+        for package_dir in gateway_spec.submodule_search_locations
+        for filename in _EXTENSION_FILES
+    )
     with TemporaryDirectory(prefix="gateway-bundle-check-") as directory:
         root = Path(directory).resolve()
         (root / "config").mkdir(parents=True)
         env = os.environ.copy()
+        env[_LEGACY_ADX_REQUIRED_ENV] = "1" if require_adx else "0"
         env["JIUWENSWARM_DATA_DIR"] = str(root)
         env["JIUWENSWARM_HOME"] = str(root)
         env["AGENTOS_GATEWAY_LOG_DIR"] = str(root / "logs/agent")

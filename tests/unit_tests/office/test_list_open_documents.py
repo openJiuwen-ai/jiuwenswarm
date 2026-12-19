@@ -7,7 +7,10 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from jiuwenswarm.office.documents import ListOpenDocumentsTool
+from tests.unit_tests.office.conftest import EXCEL_PACKAGE, POWERPOINT_PACKAGE, WORD_PACKAGE
 
 
 async def _list(session_id: str) -> dict:
@@ -33,3 +36,13 @@ async def test_a_conversation_whose_document_closed_sees_none(attach_pane):
     attach_pane("deck-b", ["read_presentation_context"])
 
     assert await _list("deck-a") == {"current_document": "", "other_documents": []}
+
+
+@pytest.mark.parametrize("guidance", [
+    ListOpenDocumentsTool().card.description,
+    *((package / "persona" / f"{package.name}.md").read_text("utf-8")
+      for package in (POWERPOINT_PACKAGE, WORD_PACKAGE, EXCEL_PACKAGE)),
+], ids=["list_open_documents", "powerpoint", "word", "excel"])
+def test_a_task_sent_to_another_document_has_its_result_returned(guidance):
+    plain = guidance.replace("`", "")
+    assert "expect_reply: true" in plain or "expect_reply to true" in plain

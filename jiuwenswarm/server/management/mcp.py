@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import os
+import re
 import logging
 from typing import Any
 from typing import NamedTuple
@@ -20,6 +21,7 @@ from e2a.wire_codec import encode_agent_response_for_wire
 from jiuwenswarm.server.ws_send import send_wire_payload
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.agent import AgentResponse
+from jiuwenswarm.common.config import coerce_config_bool
 from jiuwenswarm.common.config import get_config
 from jiuwenswarm.common.config import get_config_yaml_mcp_servers
 from jiuwenswarm.common.config import get_mcp_server_config
@@ -29,6 +31,21 @@ from jiuwenswarm.common.config import set_mcp_server_enabled
 from jiuwenswarm.common.config import upsert_mcp_server
 
 logger = logging.getLogger(__name__)
+
+
+def _oauth_start_reason(message: str) -> str:
+    """Log only known diagnostics, never provider bodies or callback parameters."""
+    if message in {
+        "OAuth callback must be a loopback base URL",
+        "OAuth resource discovery failed",
+        "Advertised OAuth resource metadata is unavailable",
+        "OAuth resource metadata does not match the configured MCP URL",
+        "OAuth issuer mismatch",
+        "OAuth server does not support PKCE S256",
+        "OAuth client registration returned no client_id",
+    } or re.fullmatch(r"OAuth (?:metadata fetch|client registration) failed [(][0-9]{3}[)]", message):
+        return message
+    return "OAuth startup rejected"
 
 
 class McpUpsertTypes(NamedTuple):
@@ -58,6 +75,22 @@ _MCP_KEY_SENSITIVE_SUBSTRINGS = frozenset(
 class McpManagement:
     def __init__(self, host):
         self.host = host
+
+    def _enterprise_connector_manager(self) -> Any | None:
+        """Enterprise WebSocket list/show need the facade ConnectorSourceManager.
+
+        Personal edition ignores ``manager`` in marketplace list/show, so this
+        stays ``None`` outside enterprise.
+        """
+        from jiuwenswarm.enterprise import is_enterprise
+
+        if not is_enterprise():
+            return None
+        agent_manager = getattr(self.host, "_agent_manager", None)
+        ensure = getattr(agent_manager, "_ensure_connector_source_manager", None)
+        if not callable(ensure):
+            return None
+        return ensure()
 
     @staticmethod
     def _mask_sensitive_fields(payload: Any) -> Any:
@@ -134,6 +167,8 @@ class McpManagement:
                 return (True, "skipped: no url")
             payload["server_path"] = url
             params = {}
+            if server_payload.get("server_tls_verify") is False:
+                params["server_tls_verify"] = False
             if isinstance(server_payload.get("headers"), dict):
                 params["headers"] = {
                     str(k): str(v) for k, v in server_payload["headers"].items()
@@ -177,13 +212,17 @@ class McpManagement:
         rationale.
         """
         from jiuwenswarm.common.mcp_config import (
+            build_mcp_credential_resolver,
             build_mcp_server_config,
             preflight_mcp_server_reachable,
         )
 
         name = str(server_payload.get("name", "") or "").strip()
         transport = str(server_payload.get("transport", "") or "").strip().lower()
-        cfg = build_mcp_server_config(server_payload, server_id_scope="jiuwenswarm")
+        cfg = build_mcp_server_config(
+            server_payload, server_id_scope="jiuwenswarm",
+            credential_resolver=build_mcp_credential_resolver(name),
+        )
         if cfg is None:
             return (
                 False,
@@ -228,7 +267,9 @@ class McpManagement:
             raise ValueError("transport must be one of stdio|sse|http")
         payload: dict[str, Any] = {
             "name": name,
-            "enabled": bool(merged.get("enabled", True)),
+            # Missing key keeps the historical default (enabled); an explicit
+            # null stays disabled, matching the old bool() semantics.
+            "enabled": coerce_config_bool(merged.get("enabled", True), False),
             "transport": transport,
         }
         if transport == "stdio":
@@ -255,6 +296,8 @@ class McpManagement:
             headers = merged.get("headers")
             if isinstance(headers, dict):
                 payload["headers"] = {str(k): str(v) for k, v in headers.items()}
+            if "server_tls_verify" in merged:
+                payload["server_tls_verify"] = merged["server_tls_verify"] is not False
             timeout_s = merged.get("timeout_s")
             if isinstance(timeout_s, (int, float)):
                 payload["timeout_s"] = int(timeout_s)
@@ -339,12 +382,20 @@ class McpManagement:
             )
         if not probe_ok:
             logger.warning("[command.mcp] live-probe failed: %s", probe_reason)
+            from jiuwenswarm.common.mcp_config import (
+                PROBE_AUTH_REJECTED,
+                classify_probe_failure,
+            )
+
+            failure = classify_probe_failure(probe_reason)
             try:
                 from jiuwenswarm.server.runtime.mcp.registry import (
                     rollback_failed_connect,
                 )
 
-                rollback_failed_connect(name)
+                rollback_failed_connect(
+                    name, wipe_credentials=failure["code"] == PROBE_AUTH_REJECTED
+                )
             except Exception as rollback_exc:
                 logger.warning(
                     "[command.mcp] rollback '%s' failed: %s", name, rollback_exc
@@ -353,12 +404,7 @@ class McpManagement:
                 request_id=request.request_id,
                 channel_id=request.channel_id,
                 ok=False,
-                payload={
-                    "type": types.fail,
-                    "name": payload["name"],
-                    "error": probe_reason or "MCP live-connect probe failed",
-                    "code": "MCP_UNREACHABLE",
-                },
+                payload={**failure, "type": types.fail, "name": payload["name"]},
             )
         if not is_config_yaml:
             try:
@@ -452,7 +498,7 @@ class McpManagement:
                         logger.debug(
                             "[command.mcp] show tool_count from ToolMgr failed: %s", exc
                         )
-                    if tool_count == 0 and bool(item.get("enabled", True)):
+                    if tool_count == 0 and coerce_config_bool(item.get("enabled", True), False):
                         try:
                             tools = await host._fetch_mcp_tools_from_config(item)
                             tool_count = len(tools)
@@ -472,7 +518,7 @@ class McpManagement:
                     enabled_items = [
                         host._mask_sensitive_fields(item)
                         for item in get_mcp_servers()
-                        if bool(item.get("enabled", True))
+                        if coerce_config_bool(item.get("enabled", True), False)
                     ]
                     resp = AgentResponse(
                         request_id=request.request_id,
@@ -483,7 +529,7 @@ class McpManagement:
             elif action == "add":
                 server_payload = host._normalize_mcp_add_payload(params)
                 pre_check_failed = False
-                if bool(server_payload.get("enabled", True)):
+                if coerce_config_bool(server_payload.get("enabled", True), False):
                     _need_pre_check = False
                     _transport = (
                         str(server_payload.get("transport", "") or "").strip().lower()
@@ -541,7 +587,7 @@ class McpManagement:
                 try:
                     old_item = get_mcp_server_config(name)
                     if old_item is not None:
-                        old_enabled = bool(old_item.get("enabled", True))
+                        old_enabled = coerce_config_bool(old_item.get("enabled", True), False)
                 except Exception:
                     old_enabled = None
                 item = set_mcp_server_enabled(name, enabled)
@@ -614,7 +660,7 @@ class McpManagement:
             elif action == "update":
                 normalized = host._normalize_mcp_update_payload(params)
                 pre_check_failed = False
-                if bool(normalized.get("enabled", True)):
+                if coerce_config_bool(normalized.get("enabled", True), False):
                     _transport = (
                         str(normalized.get("transport", "") or "").strip().lower()
                     )
@@ -711,7 +757,7 @@ class McpManagement:
                 if not tools_info:
                     try:
                         config_entry = get_mcp_server_config(name)
-                        if config_entry and bool(config_entry.get("enabled", True)):
+                        if config_entry and coerce_config_bool(config_entry.get("enabled", True), False):
                             tools_info = await host._fetch_mcp_tools_from_config(
                                 config_entry
                             )
@@ -759,38 +805,58 @@ class McpManagement:
     async def _handle_mcp_list(
         self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock
     ) -> None:
-        """Handle ``mcp.list`` RPC: list marketplace MCPs (read-only).
-
-        filter: builtin(单机广场) | hub(企业远端广场) | local(我的)。
-        单机省略时由 marketplace 默认 builtin；企业必须显式 hub|local。
-        web 不转发此入口（网关本地已处理），保留只为语义对齐。
-        """
+        """Handle ``mcp.list`` RPC: list marketplace MCPs (read-only)."""
         host = self.host
         try:
-            from jiuwenswarm.server.runtime.mcp.marketplace import list_mcps_with_hub
+            from jiuwenswarm.server.runtime.mcp import marketplace_ops
 
-            params = request.params or {}
-            filter_val = str(params.get("filter") or "").strip().lower() or None
-            items = await list_mcps_with_hub(
-                filter_val,
-                cache_mode=params.get("cache_mode"),
-                refresh=params.get("refresh") is True,
-                query=str(params.get("query") or ""),
-                source_id=str(params.get("source_id") or "").strip() or None,
+            ok, payload = await marketplace_ops.execute_list(
+                request.params or {},
                 metadata=request.metadata if isinstance(request.metadata, dict) else None,
+                manager=self._enterprise_connector_manager(),
+                request=request,
             )
             resp = AgentResponse(
                 request_id=request.request_id,
                 channel_id=request.channel_id,
-                ok=True,
-                payload={
-                    "type": "list",
-                    "items": items,
-                    **({"cache": items.cache} if hasattr(items, "cache") else {}),
-                },
+                ok=ok,
+                payload=payload,
             )
         except Exception as exc:
             logger.exception("[AgentWebSocketServer] mcp.list failed: %s", exc)
+            resp = AgentResponse(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=False,
+                payload={
+                    "type": "internal_error",
+                    "error": str(exc),
+                    "code": "MCP_INTERNAL",
+                },
+            )
+        wire = host.services.encode_response(resp, response_id=request.request_id)
+        async with send_lock:
+            await host.services.send(ws, wire)
+
+    async def _handle_mcp_import_local(
+        self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock
+    ) -> None:
+        """Handle ``mcp.import_local``: validate and copy a connector package."""
+        host = self.host
+        try:
+            from jiuwenswarm.server.runtime.mcp import marketplace_ops
+
+            ok, payload = await marketplace_ops.execute_import_local(
+                request.params or {}
+            )
+            resp = AgentResponse(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=ok,
+                payload=payload,
+            )
+        except Exception as exc:
+            logger.exception("[AgentWebSocketServer] mcp.import_local failed: %s", exc)
             resp = AgentResponse(
                 request_id=request.request_id,
                 channel_id=request.channel_id,
@@ -821,6 +887,8 @@ class McpManagement:
                 name,
                 source_id=str(params.get("source_id") or "").strip() or None,
                 metadata=request.metadata if isinstance(request.metadata, dict) else None,
+                manager=self._enterprise_connector_manager(),
+                request=request,
             )
             if item is None:
                 raise KeyError(f"mcp '{name}' not found")
@@ -951,76 +1019,19 @@ class McpManagement:
     async def _handle_mcp_uninstall(
         self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock
     ) -> None:
-        """Disconnect and remove an installed Hub MCP package."""
+        """Disconnect and remove one or more connector packages."""
         host = self.host
         try:
-            from jiuwenswarm.server.runtime.mcp.marketplace import uninstall_hub_mcp
+            from jiuwenswarm.server.runtime.mcp import marketplace_ops
 
-            asset_id = str((request.params or {}).get("id") or "").strip()
-            item = await asyncio.to_thread(uninstall_hub_mcp, asset_id)
-            name = str(item.get("name") or "").strip()
-            applied = True
-            error_message = ""
-            agent_manager = getattr(host, "_agent_manager", None)
-            if item.get("removed", True) and agent_manager is not None and name:
-                try:
-                    await asyncio.wait_for(
-                        asyncio.shield(agent_manager.apply_mcp_change(name, "remove")),
-                        timeout=15.0,
-                    )
-                except asyncio.TimeoutError:
-                    applied = False
-                    error_message = "MCP unregister timed out (package removed; server will clear on next reload)"
-                    logger.warning(
-                        "[mcp] apply_mcp_change after Hub uninstall timed out for '%s'",
-                        name,
-                    )
-                except asyncio.CancelledError:
-                    logger.warning(
-                        "[mcp] apply_mcp_change after Hub uninstall CancelledError for '%s'",
-                        name,
-                    )
-                    raise
-                except Exception as reload_exc:
-                    applied = False
-                    error_message = str(reload_exc)
-                    logger.warning(
-                        "[mcp] apply_mcp_change after Hub uninstall failed: %s",
-                        reload_exc,
-                    )
-                try:
-                    agent_manager.clear_mcp_credentials(name)
-                except Exception as clear_exc:
-                    logger.warning(
-                        "[mcp] clear_mcp_credentials after Hub uninstall failed: %s",
-                        clear_exc,
-                    )
-                try:
-                    await agent_manager.refresh_skill_rails()
-                except Exception as skill_exc:
-                    logger.warning(
-                        "[mcp] refresh_skill_rails after Hub uninstall failed: %s",
-                        skill_exc,
-                    )
-            payload = {"type": "uninstalled", "item": item, "applied": applied}
-            if error_message:
-                payload["error"] = error_message
-            resp = AgentResponse(
-                request_id=request.request_id,
-                channel_id=request.channel_id,
-                ok=True,
-                payload=payload,
+            ok, payload = await marketplace_ops.execute_uninstall(
+                host, request.params or {}, request=request
             )
-        except (KeyError, ValueError) as exc:
             resp = AgentResponse(
                 request_id=request.request_id,
                 channel_id=request.channel_id,
-                ok=False,
-                payload={
-                    "type": "uninstall_failed",
-                    "error": str(exc),
-                    "code": "MCP_NOT_FOUND",
-                },
+                ok=ok,
+                payload=payload,
             )
         except Exception as exc:
             logger.exception("[AgentWebSocketServer] mcp.uninstall failed: %s", exc)
@@ -1043,7 +1054,11 @@ class McpManagement:
     ) -> dict[str, Any]:
         """Run the shared connect flow and return a frontend payload."""
         host = self.host
-        from jiuwenswarm.common.mcp_config import discard_probed_mcp
+        from jiuwenswarm.common.mcp_config import (
+            PROBE_AUTH_REJECTED,
+            classify_probe_failure,
+            discard_probed_mcp,
+        )
         from jiuwenswarm.server.runtime.mcp.registry import (
             connect_mcp,
             was_connect_cancelled,
@@ -1067,25 +1082,23 @@ class McpManagement:
             return {"type": "cancelled", "name": name}
         if not probe_ok:
             logger.warning("[mcp] probe failed for '%s': %s", name, probe_reason)
+            failure = classify_probe_failure(probe_reason)
             if rollback_on_probe_failure:
                 try:
                     from jiuwenswarm.server.runtime.mcp.registry import (
                         rollback_failed_connect,
                     )
 
-                    rollback_failed_connect(name)
+                    rollback_failed_connect(
+                        name, wipe_credentials=failure["code"] == PROBE_AUTH_REJECTED
+                    )
                 except Exception as rollback_exc:
                     logger.warning(
                         "[mcp] rollback failed-probe entry '%s' failed: %s",
                         name,
                         rollback_exc,
                     )
-            return {
-                "type": "connect_failed",
-                "error": "MCP live-connect probe failed",
-                "code": "MCP_UNREACHABLE",
-                "name": name,
-            }
+            return {"type": "connect_failed", **failure, "name": name}
         try:
             from jiuwenswarm.server.runtime.mcp.state_store import set_mcp_state
 
@@ -1260,13 +1273,14 @@ class McpManagement:
         """
         host = self.host
         from jiuwenswarm.server.runtime.mcp.oauth_flow import is_host_oauth_mcp
-        from jiuwenswarm.server.runtime.mcp.registry import CliConnectError
+        from jiuwenswarm.server.runtime.mcp.registry import (
+            CliConnectError,
+            validate_mcp_name_path,
+        )
 
         try:
             params = request.params or {}
-            name = str(params.get("name", "")).strip()
-            if not name:
-                raise ValueError("mcp name is required")
+            name = validate_mcp_name_path(str(params.get("name", "")))
             step_index = int(params.get("step_index", 0) or 0)
             if is_host_oauth_mcp(name):
                 result = await host._await_host_oauth_auth(name)
@@ -1281,7 +1295,7 @@ class McpManagement:
                         "type": "connect_failed",
                         "name": name,
                         "error": str(result.get("error", "")),
-                        "code": "MCP_AUTH_FAILED",
+                        "code": result.get("code") or "MCP_AUTH_FAILED",
                     },
                 )
             else:
@@ -1813,7 +1827,11 @@ class McpManagement:
     ) -> dict[str, Any]:
         """Poll locally stored OAuth credentials until the loopback callback lands."""
         host = self.host
-        from jiuwenswarm.common.mcp_config import discard_probed_mcp
+        from jiuwenswarm.common.mcp_config import (
+            PROBE_AUTH_REJECTED,
+            classify_probe_failure,
+            discard_probed_mcp,
+        )
         from jiuwenswarm.server.runtime.mcp.oauth_flow import load_oauth_credentials
         from jiuwenswarm.server.runtime.mcp.registry import (
             complete_host_oauth_auth,
@@ -1838,11 +1856,15 @@ class McpManagement:
                     logger.warning(
                         "[mcp] host OAuth probe failed for '%s': %s", name, probe_reason,
                     )
+                    failure = classify_probe_failure(probe_reason)
                     try:
                         from jiuwenswarm.server.runtime.mcp.registry import (
                             rollback_failed_connect,
                         )
-                        rollback_failed_connect(name)
+                        rollback_failed_connect(
+                            name,
+                            wipe_credentials=failure["code"] == PROBE_AUTH_REJECTED,
+                        )
                     except Exception as rollback_exc:  # noqa: BLE001
                         logger.warning(
                             "[mcp] rollback failed host-OAuth probe '%s': %s",
@@ -1851,7 +1873,8 @@ class McpManagement:
                     return {
                         "type": "auth_failed",
                         "name": name,
-                        "error": f"MCP '{name}' rejected the authorization token",
+                        "error": failure["error"],
+                        "code": failure["code"],
                     }
                 try:
                     from jiuwenswarm.server.runtime.mcp.state_store import (
@@ -1954,7 +1977,9 @@ class McpManagement:
                 )
                 return _ok({"record": record})
             if action == "state_set_enabled":
-                state_store.set_mcp_enabled(name, enabled=bool(params.get("enabled")))
+                state_store.set_mcp_enabled(
+                    name, enabled=coerce_config_bool(params.get("enabled"), False)
+                )
                 return _ok({})
             if action == "state_remove":
                 return _ok({"record": state_store.remove_mcp_record(name)})
@@ -1993,33 +2018,61 @@ class McpManagement:
     async def _command_mcp_oauth_callback(self, ws: Any, request: AgentRequest) -> AgentResponse:
         """``oauth_callback`` 的异步形态：换码经 to_thread 执行（见分发处注释）。
 
-        门控为**连接级身份**（P1 修正）：``X-Jiuwen-Gateway-Internal`` 握手
-        头部须携带与 ``JIUWENSWARM_GATEWAY_INTERNAL_TOKEN`` 一致的共享密
-        钥——头部在 WS 握手时绑定到连接，浏览器/任意客户端无法经请求
-        载荷伪造（channel_id 是载荷字段，不能作权限判据）。密钥未配置
-        时 fail-closed（内部 action 一律拒绝并给出运维指引）。
+        门控分两层，按 ``JIUWENSWARM_GATEWAY_INTERNAL_TOKEN`` 是否配置分层：
+
+        - 配置了共享密钥（企业部署）：**连接级强门控**（P1 修正）——
+          ``X-Jiuwen-Gateway-Internal`` 握手头部须携带一致密钥。头部在 WS
+          握手时绑定到连接，浏览器/任意客户端无法经请求载荷伪造
+          （channel_id 是载荷字段，不能作权限判据）。密钥不匹配时
+          fail-closed（内部 action 一律拒绝）。
+
+        - 未配置密钥（个人版默认部署）：放行到协议级校验。
+          ``complete_oauth_callback_async`` 自身就是 OAuth 回调的授权证据：
+          state（256bit 随机，查 pending flow + ``hmac.compare_digest``）、
+          一次性消费（pending→complete 后重放报 already completed）、
+          10 分钟 TTL、PKCE verifier 仅服务端持有（伪造 code 换不出 token）、
+          generation 防解绑后旧回调复活。伪造/重放的 callback 在该层被拒，
+          不会写入任何凭据。
+
+        Front/Worker 分离部署下，执行分发传入的 ``ws`` 是
+        ``WorkerGatewayBridge``（无 ``request_headers``）；连接级身份改由
+        supervisor 从协议连接握手头读出并经 IPC 信封（``gateway_internal``
+        字段）透传，Worker 侧以进程内属性 ``_gateway_internal_ticket`` 挂回
+        request 后在此比对（外部 wire JSON 无法构造该属性）。直连/兼容
+        路径 ``ws`` 即协议连接对象，仍走握手头直读。
         """
         host = self.host
         expected = os.getenv("JIUWENSWARM_GATEWAY_INTERNAL_TOKEN", "").strip()
-        headers = getattr(ws, "request_headers", None) or {}
-        provided = ""
-        try:
-            provided = str(headers.get("X-Jiuwen-Gateway-Internal", "") or "").strip()
-        except Exception:
+        if expected:
+            headers = getattr(ws, "request_headers", None) or {}
             provided = ""
-        if not expected or not provided or provided != expected:
-            logger.warning(
-                "[AgentWebSocketServer] oauth_callback rejected: gateway internal token mismatch"
-            )
-            return AgentResponse(
-                request_id=request.request_id,
-                channel_id=request.channel_id,
-                ok=False,
-                payload={
-                    "error": "gateway internal actions require a connection-level token "
-                    "(set JIUWENSWARM_GATEWAY_INTERNAL_TOKEN on both Gateway and AgentServer)",
-                    "code": "PERMISSION",
-                },
+            try:
+                provided = str(headers.get("X-Jiuwen-Gateway-Internal", "") or "").strip()
+            except Exception:
+                provided = ""
+            ticket = str(getattr(request, "_gateway_internal_ticket", "") or "").strip()
+            if ticket:
+                provided = ticket
+            if not provided or provided != expected:
+                logger.warning(
+                    "[AgentWebSocketServer] oauth_callback rejected: gateway internal token mismatch"
+                )
+                return AgentResponse(
+                    request_id=request.request_id,
+                    channel_id=request.channel_id,
+                    ok=False,
+                    payload={
+                        "error": "gateway internal actions require a connection-level token "
+                        "(set JIUWENSWARM_GATEWAY_INTERNAL_TOKEN on both Gateway and AgentServer)",
+                        "code": "PERMISSION",
+                    },
+                )
+        else:
+            # 个人版默认（未配密钥）：授权证据由协议层承担（见 docstring）。
+            # 不打 WARNING：合法回调是常态路径，协议层失败自有其日志。
+            logger.debug(
+                "[AgentWebSocketServer] oauth_callback admitted via protocol-level "
+                "validation (no gateway internal token configured)"
             )
         params = request.params if isinstance(request.params, dict) else {}
         try:
@@ -2076,6 +2129,11 @@ class McpManagement:
                 payload=payload,
             )
         except McpOAuthError as exc:
+            logger.warning(
+                "[AgentWebSocketServer] mcp.oauth.start failed for %s: %s",
+                name if re.fullmatch(r"[\w.-]{1,128}", name) else "<invalid>",
+                _oauth_start_reason(str(exc)),
+            )
             resp = AgentResponse(
                 request_id=request.request_id,
                 channel_id=request.channel_id,

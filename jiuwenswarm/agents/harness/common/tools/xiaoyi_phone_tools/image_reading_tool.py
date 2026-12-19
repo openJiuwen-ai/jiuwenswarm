@@ -18,7 +18,7 @@ import aiohttp
 
 from openjiuwen.core.foundation.tool import tool
 
-from jiuwenswarm.common.utils import logger
+from jiuwenswarm.common.paths import logger
 
 from .file_upload_helpers import XiaoyiObsUploadConfig, upload_local_file_public_url
 from .utils import ToolInputError

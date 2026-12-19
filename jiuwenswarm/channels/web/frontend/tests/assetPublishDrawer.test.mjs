@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import React, { act } from 'react';
 import { JSDOM } from 'jsdom';
 import i18next from 'i18next';
@@ -9,6 +10,7 @@ Object.assign(globalThis, {
   window: dom.window,
   document: dom.window.document,
   sessionStorage: dom.window.sessionStorage,
+  localStorage: dom.window.localStorage,
   CustomEvent: dom.window.CustomEvent,
   IS_REACT_ACT_ENVIRONMENT: true,
 });
@@ -20,6 +22,12 @@ const { AssetPublishHost } =
   await import('../node_modules/.cache/asset-publish-ui/components/AssetPublishDrawer/index.js');
 const { assetPublishApi, openAssetPublish } =
   await import('../node_modules/.cache/asset-publish-ui/services/assetPublishApi.js');
+const publishLocales = {};
+for (const language of ['en', 'zh']) {
+  const locale = JSON.parse(readFileSync(new URL(`../src/i18n/locales/${language}.json`, import.meta.url), 'utf8'));
+  i18next.addResourceBundle(language, 'translation', { assetPublish: locale.assetPublish });
+  publishLocales[language] = locale;
+}
 const tick = () =>
   act(async () => {
     await new Promise((r) => setTimeout(r, 0));
@@ -50,14 +58,60 @@ const draft = {
   version: '1.0.0',
 };
 const root = createRoot(document.getElementById('root'));
-test('all five RPCs send the current token and provider without frontend identity claims', async () => {
+test('Keycloak publishing sends a valid portal token only on commit and blocks expired credentials locally', async () => {
   const { webClient } = await import('../node_modules/.cache/asset-publish-ui/services/webClient.js');
   const original = webClient.request;
-  const calls = [];
+  const captured = [];
   webClient.request = async (method, params) => {
-    calls.push({ method, params });
+    captured.push({ method, params });
     return {};
   };
+  const setToken = (access_token) => {
+    localStorage.setItem('openjiuwen_federation', JSON.stringify({
+      token_type: 'Bearer', connection_id: 'company', user_id: 'portal-owner', access_token,
+    }));
+  };
+  const ref = { kind: 'skill', local_id: 'demo' };
+  const makeToken = (exp) => `header.${Buffer.from(JSON.stringify({ exp })).toString('base64url')}.signature`;
+  const validToken = makeToken(Math.floor(Date.now() / 1000) + 600);
+  try {
+    setToken('old-portal-token');
+    await assetPublishApi.describe(ref, 'keycloak');
+    await assetPublishApi.prepare(ref, defaults, '', false, 'keycloak');
+    setToken(validToken);
+    await assetPublishApi.commit('draft', 'request', 'keycloak');
+    await assetPublishApi.status('operation', 'keycloak');
+    await assetPublishApi.records(ref, 'keycloak');
+    assert.deepEqual(captured.map(({ params }) => params.auth), [
+      undefined, undefined,
+      { access_token: validToken, oauth_provider: 'keycloak', connection_id: 'company' },
+      undefined, undefined,
+    ]);
+    assert.doesNotMatch(JSON.stringify(captured), /portal-owner|old-portal-token|_publish_owner/);
+    for (const token of [makeToken(Math.floor(Date.now() / 1000) - 1), 'invalid-token']) {
+      setToken(token);
+      await assert.rejects(assetPublishApi.commit('draft', 'request', 'keycloak'), {
+        code: 'PUBLISH_CREDENTIAL_REQUIRED',
+      });
+    }
+    assert.equal(captured.length, 5);
+  } finally {
+    webClient.request = original;
+    localStorage.removeItem('openjiuwen_federation');
+  }
+});
+
+test('all five RPCs send the current token and provider without frontend identity claims', async (t) => {
+  const { webClient } = await import('../node_modules/.cache/asset-publish-ui/services/webClient.js');
+  const calls = [];
+  t.mock.method(webClient, 'request', async (method, params) => {
+    calls.push({ method, params });
+    return {};
+  });
+  t.after(() => {
+    sessionStorage.removeItem('marketplace_oauth_access_token');
+    sessionStorage.removeItem('marketplace_oauth_provider');
+  });
   sessionStorage.setItem('marketplace_oauth_access_token', 'token-one');
   sessionStorage.setItem('marketplace_oauth_provider', 'gitcode');
   const ref = { kind: 'skill', local_id: 'demo' };
@@ -82,8 +136,209 @@ test('all five RPCs send the current token and provider without frontend identit
   assert.equal(calls[4].params.auth.access_token, 'token-two');
   assert.equal(calls[4].params.auth.oauth_provider, 'github');
   assert.equal(calls[0].params.user_id, undefined);
-  webClient.request = original;
 });
+
+
+test('the enterprise publishing panel uses portal wording in Chinese and English', async () => {
+  const { webClient } = await import('../node_modules/.cache/asset-publish-ui/services/webClient.js');
+  const { request, getState } = webClient;
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  webClient.getState = () => 'ready';
+  webClient.request = async (method) => {
+    assert.ok(['marketplace.auth_mode', 'assets.publish.describe'].includes(method));
+    if (method === 'marketplace.auth_mode') return { auth_mode: 'keycloak' };
+    return description;
+  };
+  try {
+    await act(async () => root.render(React.createElement(AssetPublishHost)));
+    await act(async () => openAssetPublish({ kind: 'skill', local_id: 'demo' }));
+    for (const language of ['en', 'zh']) {
+      const locale = publishLocales[language];
+      await act(async () => i18next.changeLanguage(language));
+      const account = find('asset-publish-account-card');
+      assert.ok(account.textContent.includes(locale.assetPublish.auth.portalAccount));
+      assert.equal(find('asset-publish-portal-sign-in-required').textContent, locale.assetPublish.auth.signInRequired);
+      assert.equal(find('asset-publish-provider'), null);
+    }
+  } finally {
+    if (find('asset-publish-close')) await act(async () => find('asset-publish-close').click());
+    await act(async () => i18next.changeLanguage('en'));
+    webClient.request = request;
+    webClient.getState = getState;
+    delete window.__JIUWENSWARM_EDITION__;
+  }
+});
+
+test('an older Gateway without an auth mode endpoint keeps the OAuth publishing controls', async (t) => {
+  const { webClient } = await import('../node_modules/.cache/asset-publish-ui/services/webClient.js');
+  t.mock.method(webClient, 'getState', () => 'ready');
+  const request = t.mock.method(webClient, 'request', async (method) => {
+    if (method === 'marketplace.auth_mode') throw { code: 'METHOD_NOT_FOUND' };
+    assert.equal(method, 'assets.publish.describe');
+    return description;
+  });
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  try {
+    await act(async () => root.render(React.createElement(AssetPublishHost)));
+    await act(async () => openAssetPublish({ kind: 'skill', local_id: 'legacy-gateway' }));
+    await tick();
+    assert.ok(find('asset-publish-provider'));
+    assert.equal(find('asset-publish-account-card'), null);
+    assert.deepEqual(request.mock.calls.map(({ arguments: [method] }) => method), [
+      'marketplace.auth_mode', 'assets.publish.describe',
+    ]);
+  } finally {
+    if (find('asset-publish-close')) await act(async () => find('asset-publish-close').click());
+    delete window.__JIUWENSWARM_EDITION__;
+  }
+});
+
+test('missing Keycloak credentials unlock the drawer and preserve the draft and request ID without login', async (t) => {
+  const { EnterpriseContext } = await import('../node_modules/.cache/asset-publish-ui/services/enterpriseContext.js');
+  const { webClient } = await import('../node_modules/.cache/asset-publish-ui/services/webClient.js');
+  const locale = JSON.parse(readFileSync(new URL('../src/i18n/locales/en.json', import.meta.url), 'utf8'));
+  i18next.addResourceBundle('en', 'translation', { assetPublish: locale.assetPublish });
+  const user = { user_id: 'portal-owner', display_name: 'Portal user' };
+  const selected = { bot_id: 'bot', group_id: 'group', user_id: user.user_id, cluster_id: 'cluster' };
+  const payload = Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 600 })).toString('base64url');
+  const federation = JSON.stringify({
+    token_type: 'Bearer',
+    connection_id: 'company',
+    user_id: user.user_id,
+    access_token: `header.${payload}.signature`,
+  });
+  const oldRecord = { operation_id: 'previous', draft_id: 'previous-draft', execution_status: 'completed' };
+  const originalUrl = window.location.href;
+  const navigationErrors = [];
+  const captureNavigation = (error) => {
+    if (error.message.includes('navigation')) navigationErrors.push(error);
+  };
+  dom.virtualConsole.on('jsdomError', captureNavigation);
+  const openWindow = t.mock.method(window, 'open', () => null);
+  t.mock.method(webClient, 'getState', () => 'ready');
+  const stateHandlers = new Set();
+  t.mock.method(webClient, 'onStateChange', (handler) => {
+    stateHandlers.add(handler);
+    return () => stateHandlers.delete(handler);
+  });
+  let modeError;
+  const request = t.mock.method(webClient, 'request', async (method) => {
+    switch (method) {
+      case 'marketplace.auth_mode':
+        if (modeError) throw { code: modeError };
+        return { auth_mode: 'keycloak' };
+      case 'assets.publish.describe':
+        return { ...description, records: [oldRecord] };
+      case 'assets.publish.prepare':
+        return draft;
+      case 'assets.publish.commit':
+        return {
+          operation_id: 'submitted',
+          draft_id: draft.draft_id,
+          execution_status: 'completed',
+          result: { publish_result: 'pending_moderation', version: draft.version },
+        };
+      default:
+        assert.fail(`Unexpected request: ${method}`);
+    }
+  });
+  const commit = t.mock.method(assetPublishApi, 'commit');
+  const requestMethods = () => request.mock.calls.map(({ arguments: [method] }) => method);
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  localStorage.setItem('openjiuwen_federation', federation);
+  try {
+    await act(async () => root.render(
+      React.createElement(EnterpriseContext.Provider, { value: { user, selected } }, React.createElement(AssetPublishHost)),
+    ));
+    await act(async () => openAssetPublish({ kind: 'skill', local_id: 'credential-required' }));
+    await tick();
+    assert.equal(find('asset-publish-prepare').disabled, false);
+    await act(async () => find('asset-publish-prepare').click());
+    await tick();
+    assert.equal(find('asset-publish-commit').disabled, false);
+
+    for (const code of ['TIMEOUT', 'METHOD_NOT_FOUND']) {
+      modeError = code;
+      await act(async () => stateHandlers.forEach((handler) => handler('ready')));
+      assert.ok(find('asset-publish-review'));
+      assert.equal(find('asset-publish-commit').disabled, false);
+      assert.equal(find('asset-publish-provider'), null);
+    }
+
+    await act(async () => {
+      // Lose the portal credential after review, before the drawer resyncs its session state.
+      localStorage.removeItem('openjiuwen_federation');
+      find('asset-publish-commit').click();
+    });
+    assert.equal(find('asset-publish-error').textContent, locale.assetPublish.auth.signInRequired);
+    assert.equal(find('asset-publish-edit').disabled, false);
+    assert.equal(find('asset-publish-record').disabled, false);
+    assert.ok(find('asset-publish-review'));
+    assert.equal(find('asset-publish-provider'), null);
+    assert.equal(window.location.href, originalUrl);
+    assert.equal(openWindow.mock.callCount(), 0);
+    assert.deepEqual(navigationErrors, []);
+    const requestsBeforeCommit = [
+      'marketplace.auth_mode', 'assets.publish.describe', 'assets.publish.prepare',
+      'marketplace.auth_mode', 'marketplace.auth_mode',
+    ];
+    assert.deepEqual(requestMethods(), requestsBeforeCommit);
+    assert.equal(commit.mock.callCount(), 1);
+    const [draftId, requestId, mode] = commit.mock.calls[0].arguments;
+    assert.equal(draftId, draft.draft_id);
+    assert.equal(mode, 'keycloak');
+    assert.match(requestId, /^[a-f0-9-]{36}$/);
+
+    await act(async () => {
+      localStorage.setItem('openjiuwen_federation', federation);
+      window.dispatchEvent(new dom.window.Event('storage'));
+    });
+    assert.equal(find('asset-publish-commit').disabled, false);
+    await act(async () => find('asset-publish-commit').click());
+    assert.equal(commit.mock.callCount(), 2);
+    assert.deepEqual(commit.mock.calls[1].arguments, [draftId, requestId, 'keycloak']);
+    assert.deepEqual(requestMethods(), [...requestsBeforeCommit, 'assets.publish.commit']);
+    const [, submitted] = request.mock.calls.at(-1).arguments;
+    assert.equal(submitted.draft_id, draftId);
+    assert.equal(submitted.request_id, requestId);
+    assert.equal(find('asset-publish-result').dataset.variant, 'submitted');
+  } finally {
+    if (find('asset-publish-close')) await act(async () => find('asset-publish-close').click());
+    dom.virtualConsole.off('jsdomError', captureNavigation);
+    localStorage.removeItem('openjiuwen_federation');
+    delete window.__JIUWENSWARM_EDITION__;
+  }
+});
+
+test('Keycloak does not offer recovery for a SkillPack operation', async (t) => {
+  const { EnterpriseContext } = await import('../node_modules/.cache/asset-publish-ui/services/enterpriseContext.js');
+  const { webClient } = await import('../node_modules/.cache/asset-publish-ui/services/webClient.js');
+  const user = { user_id: 'portal-owner' };
+  const selected = { bot_id: 'bot', group_id: 'group', user_id: user.user_id, cluster_id: 'cluster' };
+  const paused = {
+    operation_id: 'paused-pack', execution_status: 'failed', stage: 'reauth_required',
+    error: { code: 'AUTH_REQUIRED' },
+  };
+  t.mock.method(webClient, 'getState', () => 'ready');
+  t.mock.method(assetPublishApi, 'authMode', async () => ({ auth_mode: 'keycloak' }));
+  t.mock.method(assetPublishApi, 'describe', async () => ({ ...description, records: [paused] }));
+  const commit = t.mock.method(assetPublishApi, 'commit');
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  try {
+    await act(async () => root.render(
+      React.createElement(EnterpriseContext.Provider, { value: { user, selected } }, React.createElement(AssetPublishHost)),
+    ));
+    await act(async () => openAssetPublish({ kind: 'skillpack', local_id: 'legacy-pack' }));
+    await act(async () => find('asset-publish-record').click());
+    assert.ok(find('asset-publish-result'));
+    assert.equal(find('asset-publish-retry-pack'), null);
+    assert.equal(commit.mock.callCount(), 0);
+  } finally {
+    if (find('asset-publish-close')) await act(async () => find('asset-publish-close').click());
+    delete window.__JIUWENSWARM_EDITION__;
+  }
+});
+
 test('app publishing previews the storefront identity and uses the default project requirement', async () => {
   const describe = assetPublishApi.describe;
   assetPublishApi.describe = async () => description;
@@ -97,10 +352,77 @@ test('app publishing previews the storefront identity and uses the default proje
     assert.equal(find('asset-publish-resource-version').textContent, 'v1.0.0');
     assert.equal(find('asset-publish-resource-description').textContent, 'Example');
     assert.equal(find('asset-publish-resource-id'), null);
+    // The distributed version is the registered one; the form cannot override it.
+    assert.equal(find('asset-publish-version').readOnly, true);
     assert.ok(document.querySelector('[data-testid="asset-publish-form-section"][data-variant="publish"]'));
     assert.equal(find('asset-publish-app-requires-project'), null);
   } finally {
     assetPublishApi.describe = describe;
+    if (find('asset-publish-close')) await act(async () => find('asset-publish-close').click());
+  }
+});
+
+test('an app version conflict directs the user to update the local registration', async () => {
+  const { describe, prepare } = assetPublishApi;
+  assetPublishApi.describe = async () => description;
+  assetPublishApi.prepare = async () => ({ ...draft, can_submit: false, errors: [{ code: 'VERSION_CONFLICT' }] });
+  try {
+    await act(async () => openAssetPublish({ kind: 'app', local_id: 'version-conflict-app' }));
+    await tick();
+    await act(async () =>
+      find('asset-publish-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })),
+    );
+    await tick();
+    const conflict = () => document.querySelector('[data-testid="asset-publish-review-item"][data-variant="errors-0"]');
+    assert.match(conflict().textContent, /re-register it before publishing a new version/);
+    assert.match(conflict().textContent, /enable overwrite in advanced settings/);
+    await act(async () => i18next.changeLanguage('zh'));
+    assert.match(conflict().textContent, /更新应用版本并重新登记/);
+    assert.match(conflict().textContent, /在高级设置中开启覆盖/);
+  } finally {
+    assetPublishApi.describe = describe;
+    assetPublishApi.prepare = prepare;
+    await act(async () => i18next.changeLanguage('en'));
+    if (find('asset-publish-close')) await act(async () => find('asset-publish-close').click());
+  }
+});
+
+test('an oversized app entry head gives a specific way to retry', async () => {
+  const { describe, prepare } = assetPublishApi;
+  assetPublishApi.describe = async () => description;
+  assetPublishApi.prepare = async () => { throw { code: 'APP_ENTRY_HEAD_TOO_LARGE' }; };
+  try {
+    await act(async () => openAssetPublish({ kind: 'app', local_id: 'oversized-head-app' }));
+    await tick();
+    await act(async () =>
+      find('asset-publish-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })),
+    );
+    await tick();
+    assert.match(find('asset-publish-error').textContent, /Shorten the head/);
+    await act(async () => i18next.changeLanguage('zh'));
+    assert.match(find('asset-publish-error').textContent, /请缩短 head/);
+  } finally {
+    assetPublishApi.describe = describe;
+    assetPublishApi.prepare = prepare;
+    await act(async () => i18next.changeLanguage('en'));
+    if (find('asset-publish-close')) await act(async () => find('asset-publish-close').click());
+  }
+});
+
+test('an invalid registered app version points at re-registration, not the locked field', async () => {
+  const describe = assetPublishApi.describe;
+  assetPublishApi.describe = async () => ({ ...description, defaults: { ...defaults, version: 'v1' } });
+  const fieldErrors = () => [...document.querySelectorAll('[data-testid="asset-publish-field-error"]')];
+  try {
+    await act(async () => openAssetPublish({ kind: 'app', local_id: 'invalid-version-app' }));
+    await tick();
+    assert.equal(find('asset-publish-version').readOnly, true);
+    assert.ok(fieldErrors().some((node) => /Re-register the app in the app market/.test(node.textContent)));
+    await act(async () => i18next.changeLanguage('zh'));
+    assert.ok(fieldErrors().some((node) => /重新登记应用/.test(node.textContent)));
+  } finally {
+    assetPublishApi.describe = describe;
+    await act(async () => i18next.changeLanguage('en'));
     if (find('asset-publish-close')) await act(async () => find('asset-publish-close').click());
   }
 });
@@ -360,7 +682,72 @@ test('Hub request rejection identifies Hub and gives actionable guidance', async
   assert.doesNotMatch(message, /hub_request_failed/i);
   await act(async () => find('asset-publish-close').click());
 });
+test('saved upload reasons follow the current language in personal and Keycloak publishing', async (t) => {
+  const { webClient } = await import('../node_modules/.cache/asset-publish-ui/services/webClient.js');
+  const { EnterpriseContext } = await import('../node_modules/.cache/asset-publish-ui/services/enterpriseContext.js');
+  t.mock.method(webClient, 'getState', () => 'ready');
+  t.mock.method(webClient, 'request', async (method) => {
+    assert.equal(method, 'marketplace.auth_mode');
+    return { auth_mode: 'keycloak' };
+  });
+  const savedAuth = ['marketplace_oauth_access_token', 'marketplace_oauth_provider']
+    .map((key) => [key, sessionStorage.getItem(key)]);
+  const record = { operation_id: 'upload', execution_status: 'failed', result: null };
+  t.mock.method(assetPublishApi, 'describe', async () => ({ ...description, records: [record] }));
+  t.mock.method(assetPublishApi, 'records', async () => ({ records: [record] }));
+  const portal = { user: { user_id: 'owner' }, selected: { bot_id: 'bot', group_id: 'group', cluster_id: 'cluster' } };
+  try {
+    for (const enterprise of [true, false]) {
+      if (enterprise) window.__JIUWENSWARM_EDITION__ = 'enterprise';
+      else {
+        delete window.__JIUWENSWARM_EDITION__;
+        sessionStorage.setItem('marketplace_oauth_access_token', 'test-token');
+        sessionStorage.setItem('marketplace_oauth_provider', 'gitcode');
+      }
+      await act(async () => root.render(
+        React.createElement(EnterpriseContext.Provider, { value: enterprise ? portal : null, key: String(enterprise) },
+          React.createElement(AssetPublishHost)),
+      ));
+      for (const [error, zh, en] of [
+        [{ code: 'invalid_plugin_config', detail_key: 'detailBytes', detail_params: { limit: '8192' } },
+          /详情描述超过 8192 字节/, /description exceeds 8192 bytes/],
+        [{ code: 'invalid_plugin_config', detail_key: 'configLength', detail_params: { field: 'display_name', limit: '64' } },
+          /display_name 不能超过 64 个字符/, /display_name must be at most 64 characters/],
+        [{ code: 'invalid_skill_md', detail_key: 'rolesMinimum', detail_params: { limit: '2' } },
+          /至少需要 2 个角色/, /at least 2 entries/],
+        [{ code: 'visibility_immutable' }, /不能修改 Skill 可见性/, /existing Skill visibility/],
+        [{ code: 'plugin_type_publish_disabled', http_status: 403 },
+          /不支持发布此资源类型/, /does not accept uploads of this resource type/],
+        [{ code: 'invalid_plugin_config', message: 'secret-value' }, /发布包配置无效/, /package configuration is invalid/],
+        [{ code: 'storage_error', message: 'secret-value' }, /存储文件失败/, /could not store the files/],
+      ]) {
+        record.error = error;
+        await act(async () => openAssetPublish({ kind: 'skill', local_id: 'demo' }));
+        await tick();
+        await act(async () => find('asset-publish-record').click());
+        for (const [language, expected] of [['zh', zh], ['en', en]]) {
+          await act(async () => i18next.changeLanguage(language));
+          const rendered = document.querySelector('.asset-publish-result-error').textContent;
+          assert.match(rendered, expected);
+          assert.doesNotMatch(rendered, /secret-value|{{|assetPublish\.|重新登录|sign in again/);
+        }
+        await act(async () => find('asset-publish-close').click());
+      }
+    }
+  } finally {
+    if (find('asset-publish-close')) await act(async () => find('asset-publish-close').click());
+    delete window.__JIUWENSWARM_EDITION__;
+    for (const [key, value] of savedAuth) {
+      if (value === null) sessionStorage.removeItem(key);
+      else sessionStorage.setItem(key, value);
+    }
+    await act(async () => i18next.changeLanguage('en'));
+    await act(async () => root.render(React.createElement(AssetPublishHost)));
+  }
+});
+
 test('record errors show the Hub guidance instead of the generic fallback', async () => {
+  await act(async () => i18next.changeLanguage('zh'));
   const record = {
     operation_id: 'hub-guidance',
     execution_status: 'failed',
@@ -378,6 +765,8 @@ test('record errors show the Hub guidance instead of the generic fallback', asyn
   await act(async () => find('asset-publish-record').click());
   const message = document.querySelector('.asset-publish-result-error').textContent;
   assert.equal(message, '发布新版本时不能修改 Skill 可见性，请沿用现有设置');
+  await act(async () => i18next.changeLanguage('en'));
+  assert.doesNotMatch(document.querySelector('.asset-publish-result-error').textContent, /可见性/);
   assert.doesNotMatch(message, /Retry or sign in again/);
   await act(async () => find('asset-publish-close').click());
 });
@@ -969,8 +1358,8 @@ test('paused SkillPack retries its persisted operation once without preparing or
     assetPublishApi.prepare = async () => { prepares++; return draft; };
     const commits = [];
     let finish;
-    assetPublishApi.commit = (draftId, requestId) => {
-      commits.push({ draftId, requestId });
+    assetPublishApi.commit = (draftId, requestId, mode) => {
+      commits.push({ draftId, requestId, mode });
       return new Promise((resolve) => { finish = resolve; });
     };
     await act(async () => openAssetPublish({ kind: 'skillpack', local_id: stage }));
@@ -986,6 +1375,7 @@ test('paused SkillPack retries its persisted operation once without preparing or
     });
     assert.equal(commits.length, 1);
     assert.equal(commits[0].draftId, paused.operation_id);
+    assert.equal(commits[0].mode, 'gitcode');
     assert.match(commits[0].requestId, /^[a-f0-9-]{36}$/);
     assert.equal(find('asset-publish-retry-pack').disabled, true);
     await act(async () => finish({ ...paused, execution_status: 'uploading', stage: 'waiting_member_review', error: null }));

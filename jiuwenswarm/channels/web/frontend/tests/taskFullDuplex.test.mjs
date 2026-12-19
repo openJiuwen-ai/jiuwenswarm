@@ -14,7 +14,9 @@ test('video duplex contributes a task action backed by the headless existing wor
   assert.match(entry, /applicationPluginTaskInputAction = TaskFullDuplexAction/);
   assert.match(entry, /applicationPluginTaskRuntime = TaskFullDuplexRuntime/);
   assert.match(action, /startTaskFullDuplex/);
-  assert.match(runtime, /<VideoLivePanel[\s\S]*headless/);
+  assert.match(runtime, /<VideoLivePanel/);
+  assert.doesNotMatch(entry, /export default VideoLivePanel/);
+  assert.doesNotMatch(panel, /<form|<button|<textarea|video-live-workspace/);
   assert.match(panel, /getDisplayMedia/);
   assert.match(panel, /pendingScreenAutostartRef/);
   assert.match(panel, /void startRealtime\(\)/);
@@ -48,8 +50,7 @@ test('task full-duplex Core Agent progress reuses the normal reasoning and tool 
   assert.match(runtime, /entry\.stage === ["']reasoning["']/);
   assert.match(runtime, /entry\.stage === ["']tool_call["']/);
   assert.match(runtime, /entry\.stage === ["']tool_result["']/);
-  assert.match(panel, /onCoreAgentProgress\?\.\(["']progress["'], payload\)/);
-  assert.match(panel, /onCoreAgentProgress\?\.\(["']completed["'], payload\)/);
+  assert.match(runtime, /onCoreAgentProgress=/);
 });
 
 test('task full-duplex assistant output reuses the native streaming message lifecycle', () => {
@@ -62,10 +63,10 @@ test('task full-duplex assistant output reuses the native streaming message life
   assert.match(chatPanel, /startStreaming\(sid, messageId, messageId\)/);
   assert.match(chatPanel, /updateMessage\(sid, messageId/);
   assert.match(chatPanel, /stopStreaming\(sid, messageId\)/);
-  assert.match(runtime, /onAssistantStream=\{\(update\)/);
-  assert.match(panel, /headless && onAssistantStream && responseId/);
-  assert.match(panel, /turnId: payload\.turn_id/);
-  assert.match(panel, /if \(!headless\) \{\s*const item = \{ id: \+\+chatSequenceRef\.current/);
+  assert.match(runtime, /onAssistantStream=\{async \(update\)/);
+  assert.match(panel, /onAssistantStream && responseId/);
+  assert.match(panel, /turnId: call\.inputId/);
+  assert.doesNotMatch(panel, /chatSequenceRef/);
   assert.doesNotMatch(panel, /streamingAnswerRef/);
   assert.doesNotMatch(panel, /const \[answer, setAnswer\]/);
 });
@@ -87,8 +88,8 @@ test('task Full-duplex creates a real session before starting and persists its t
 
   assert.match(types, /ensureSession: \(initialTitle\?: string\) => Promise<string \| null>/);
   assert.match(app, /ensureApplicationPluginSession/);
-  assert.match(action, /await ensureSession\(/);
-  assert.match(action, /startTaskFullDuplex\(readySessionId\)/);
+  assert.match(action, /startTaskFullDuplex\(sessionId, ensureSession\)/);
+
   assert.match(runtime, /video\.conversation\.append/);
   assert.match(runtime, /historyQueues/);
   assert.match(backend, /"video\.conversation\.append": _append_conversation/);
@@ -99,7 +100,8 @@ test('task full-duplex can share the screen again without restarting the voice r
   const panel = read('../../../extensions/video_duplex/frontend/VideoLivePanel/index.tsx');
   const action = read('../../../extensions/video_duplex/frontend/TaskFullDuplexAction.tsx');
   // With nothing shared, a reset would stop the voice transport and unbind the conversation.
-  assert.match(panel, /if \(source && source !== 'screen'\) \{\s*resetSource\(\);/);
+  const startScreen = panel.slice(panel.indexOf('const startScreen ='), panel.indexOf('const startRealtime ='));
+  assert.doesNotMatch(startScreen, /resetSource\(/);
   assert.match(panel, /startScreenSharing: async \(\) => \{\s*await startScreen\(\);/);
   assert.match(action, /onClick=\{startTaskDuplexScreenSharing\}/);
   assert.match(action, /data-testid="chat-panel-duplex-start-sharing"/);

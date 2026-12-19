@@ -10,14 +10,16 @@ import './DownloadPanel.css';
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB'];
+  const displayText = (value: number, unit: number): string =>
+    unit === 0 || value >= 100 ? Math.round(value).toString() : value.toFixed(1);
   let value = bytes;
   let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
+  // 按取整后的数值判断进位：1023.999K 会显示成 1024K，取整后进一级才是 1M。
+  while (unit < units.length - 1 && Number(displayText(value, unit)) >= 1024) {
     value /= 1024;
     unit += 1;
   }
-  const text = unit === 0 || value >= 100 ? Math.round(value).toString() : value.toFixed(1);
-  return `${text} ${units[unit]}`;
+  return `${displayText(value, unit)} ${units[unit]}`;
 }
 
 function formatRelativeTime(startTime: number, t: (key: string, options?: Record<string, unknown>) => string): string {

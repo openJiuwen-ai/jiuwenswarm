@@ -81,6 +81,7 @@ The primary surface for talking to JiuwenSwarm.
 **Input**
 
 - Type in the text box and send (e.g. Enter, depending on settings).
+- In a single-agent Web chat, sending a new message can replace a paused clarification question, including one from a restored session. Use the question card to answer it directly.
 
 **What you see**
 
@@ -133,10 +134,6 @@ The input area at the bottom of the chat page provides several controls:
 | **Model** | Switch the AI model (e.g. GLM-5.2) |
 
 ![Input area with controls](../assets/images/current-ui-en/14-Input-Area-Controls.png)
-
-In a web Agent conversation, use **Add file** to upload an `.eml` email or an Outlook `.msg` email. With a Linux or macOS server, you can ask the agent to summarize the message, identify its sender and date, or list attachment names. The 20 MiB limit applies to the whole file, including attachments. To analyze an attachment, save and upload it separately. If your server runs Windows, paste the message text into the chat.
-
-The MSG reader supports plain-text and HTML email bodies. For RTF-only or encrypted messages, open the message in Outlook and copy the readable text. Outlook contacts, calendar items and tasks saved as `.msg` are outside the scope of the email reader.
 
 ---
 

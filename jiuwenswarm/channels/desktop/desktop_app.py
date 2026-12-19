@@ -54,12 +54,13 @@ from jiuwenswarm.common.paths import (
     get_gateway_config_dir,
     get_updates_dir,
 )
-from jiuwenswarm.common.utils import (
-    ensure_gateway_config,
+from jiuwenswarm.common.paths import (
     get_user_workspace_dir,
     get_config_dir,
-    get_infra_data_dir,
     get_logs_dir,
+)
+from jiuwenswarm.common.utils import (
+    ensure_gateway_config,
     prepare_local_gateway_config,
     prepare_runtime_workspace,
     wait_for_pid_exit,
@@ -272,6 +273,13 @@ DATA_URL_EXPORT_SPECS = {
     # Trajectory panel exports (.trajectory.zip / .trajectory.jsonl). Keep in
     # sync with BLOB_EXPORT_SPECS in electron/main.cjs (contract test).
     "application/zip": _DataUrlExportSpec(
+        allowed_suffixes=frozenset({".zip"}),
+        allowed_parameters=frozenset(),
+        file_types=("ZIP Archive (*.zip)",),
+    ),
+    # Windows registry often maps .zip to this legacy alias, and the download
+    # response may carry it; treat it as the same archive format.
+    "application/x-zip-compressed": _DataUrlExportSpec(
         allowed_suffixes=frozenset({".zip"}),
         allowed_parameters=frozenset(),
         file_types=("ZIP Archive (*.zip)",),
@@ -1321,6 +1329,7 @@ class DesktopRuntime:
         self.processes: dict[str, subprocess.Popen[bytes]] = {}
         self.window = None
         self._lock = threading.Lock()
+        self._file_dialog_lock = threading.Lock()
         self._blob_save_lock = threading.Lock()
         self._blob_save_transfers: dict[str, _BlobSaveTransfer] = {}
         self._is_shutting_down = False
@@ -1601,6 +1610,11 @@ class DesktopRuntime:
         # in-flight upgrade restart (old gateway shutting down) can release
         # the lock before we fail.
         self._preflight_gateway_singleton()
+        from jiuwenswarm.extensions_v2.installation import prepare_for_launch
+
+        prepare_runtime_workspace()
+        ensure_gateway_config()
+        prepare_for_launch()
         os.environ["JIUWENSWARM_RECOVERY_SESSION_ID"] = self.recovery_session_id
         try:
             from jiuwenswarm.common.system_plugin_recovery import begin_system_plugin_recovery_session
@@ -1613,9 +1627,7 @@ class DesktopRuntime:
             )
         # 先起后台预读, 与后续子进程拉起/端口等待并行, 不阻塞 start_services.
         _warmup_page_cache_background()
-        # web 只需打包内的静态资源；先拉起它，使其冻结 EXE 导入与 Desktop
-        # 工作区准备重叠。Gateway 未就绪前 web 自身会保持代理重试，前端则按
-        # 既有逻辑重连，故无需等待后端再启动 web。
+        # Web can publish its own packages before either backend is ready.
         web_command = _build_child_command(
             "web",
             [
@@ -1634,10 +1646,6 @@ class DesktopRuntime:
         gateway_process: subprocess.Popen[bytes] | None = None
         recovery_process: subprocess.Popen[bytes] | None = None
         try:
-            # 在 Desktop 进程中只做一次工作区迁移/补齐，随后直接拉起
-            # AgentServer 与 Gateway。跳过 app supervisor 可省去一个冻结 EXE。
-            prepare_runtime_workspace()
-            ensure_gateway_config()
             recovery_process = self._start_managed_process(
                 "recovery", _build_child_command("recovery")
             )
@@ -2276,7 +2284,7 @@ class DesktopRuntime:
 
         download_dir = Path.home() / "Downloads"
         download_dir.mkdir(parents=True, exist_ok=True)
-        selected_paths = self.window.create_file_dialog(
+        selected_paths = self._open_native_file_dialog(
             webview.FileDialog.SAVE,
             directory=str(download_dir),
             save_filename=self._sanitize_filename(filename),
@@ -2288,13 +2296,37 @@ class DesktopRuntime:
             return Path(selected_paths)
         return Path(selected_paths[0])
 
+    def _open_native_file_dialog(self, dialog_type: Any, **kwargs: Any) -> Any:
+        if not self._file_dialog_lock.acquire(blocking=False):
+            logger.info("[desktop] native file dialog already open; ignore duplicate request")
+            return None
+        try:
+            window = self.window
+            native_window = getattr(window, "native", None)
+            if sys.platform == "win32" and getattr(native_window, "InvokeRequired", False):
+                from System import Action  # type: ignore[import-not-found]
+
+                selected_paths = None
+
+                def show_dialog() -> None:
+                    nonlocal selected_paths
+                    selected_paths = window.create_file_dialog(dialog_type, **kwargs)
+
+                # Bridge calls arrive on worker threads. WinForms shell dialogs
+                # must run on the STA thread that owns their parent window.
+                native_window.Invoke(Action(show_dialog))
+                return selected_paths
+            return window.create_file_dialog(dialog_type, **kwargs)
+        finally:
+            self._file_dialog_lock.release()
+
     def select_project_directory(self) -> str | None:
         if self.window is None or not hasattr(self.window, "create_file_dialog"):
             logger.error("[desktop] project directory picker unavailable")
             return None
 
         try:
-            selected_paths = self.window.create_file_dialog(
+            selected_paths = self._open_native_file_dialog(
                 webview.FileDialog.FOLDER,
                 directory=str(Path.home()),
                 allow_multiple=False,
@@ -2523,7 +2555,7 @@ class DesktopRuntime:
 
         start_dir = resolve_file_picker_initial_dir(initial_dir)
         try:
-            selected_paths = self.window.create_file_dialog(
+            selected_paths = self._open_native_file_dialog(
                 webview.FileDialog.OPEN,
                 directory=start_dir,
                 allow_multiple=bool(allow_multiple),
@@ -2569,7 +2601,7 @@ class DesktopRuntime:
 
         file_types = ("Executable files (*.exe)", "All files (*.*)") if sys.platform == "win32" else ()
         try:
-            selected_paths = self.window.create_file_dialog(
+            selected_paths = self._open_native_file_dialog(
                 webview.FileDialog.OPEN,
                 directory=initial_dir,
                 allow_multiple=False,

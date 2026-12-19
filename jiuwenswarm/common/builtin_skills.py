@@ -16,8 +16,8 @@ _APP_BUILDER_SKILL = "references/capabilities/workswarm-app-builder/SKILL.md"
 _APP_BUILDER_GUIDES = ("ai-roles.md", "single-npc.md")
 
 
-def builtin_catalog_name_conflict(skills_dir: Path, name: str) -> str | None:
-    """Return a conflict with the installed catalog or one of its capabilities."""
+def _catalog_name_conflict(skills_dir: Path, name: str, *, include_catalog: bool) -> str | None:
+    """Return a conflict with the installed catalog and optionally its own name."""
     if not name or name in {".", ".."} or any(char in name for char in ("/", "\\", ":")):
         return None
     catalog = skills_dir / BUILTIN_CATALOG_NAME
@@ -28,13 +28,79 @@ def builtin_catalog_name_conflict(skills_dir: Path, name: str) -> str | None:
         if catalog_root.parent != skills_dir.resolve():
             return None
         if (skills_dir / name).resolve() == catalog_root:
-            return f"技能 {name} 是内置总目录，不可覆盖"
+            return f"技能 {name} 是内置总目录，不可覆盖" if include_catalog else None
         capability = catalog / "references" / "capabilities" / name
         if not (capability / "SKILL.md").is_file() or not capability.resolve().is_relative_to(catalog_root):
             return None
     except (OSError, RuntimeError):
         return None
+    if include_catalog:
+        # 安装语境：内置能力已可用且不应被改名副本遮蔽，给出可执行的引导。
+        return builtin_capability_install_hint(name)
+    # 成员语境（总目录成员不可复制为独立技能）：保留原始限制文案。
     return f"技能 {name} 与内置子技能重名，请更换名称后安装"
+
+
+def builtin_capability_install_hint(name: str) -> str:
+    """Friendly, actionable hint for installing over a builtin capability.
+
+    The legacy conflict text ("请更换名称后安装") misleads users: builtin
+    capabilities are already usable through the catalog and must not be
+    shadowed by a renamed copy, so the right action is to use the capability
+    directly instead of installing anything.
+    """
+    return f"技能 {name} 是平台内置能力，无需安装，可直接在对话中使用"
+
+
+def builtin_catalog_name_conflict(skills_dir: Path, name: str) -> str | None:
+    """Return a conflict with the installed catalog or one of its capabilities."""
+    return _catalog_name_conflict(skills_dir, name, include_catalog=True)
+
+
+def builtin_catalog_member_conflict(skills_dir: Path, name: str) -> str | None:
+    """Return a conflict only when name belongs to the installed catalog.
+
+    Installing the catalog entry itself stays allowed so the catalog can be
+    materialized; catalog members must be used through that entry.
+    """
+    return _catalog_name_conflict(skills_dir, name, include_catalog=False)
+
+
+def list_installed_catalog_capabilities(catalog_dir: Path) -> list[str]:
+    """Return capability directory names shipped inside an installed catalog."""
+    names: list[str] = []
+    root = catalog_dir / "references" / "capabilities"
+    try:
+        if not root.is_dir():
+            return []
+        catalog_root = catalog_dir.resolve()
+        for child in root.iterdir():
+            if not child.is_dir() or child.is_symlink():
+                continue
+            if not (child / "SKILL.md").is_file():
+                continue
+            if not child.resolve().is_relative_to(catalog_root):
+                continue
+            names.append(child.name)
+    except (OSError, RuntimeError, ValueError):
+        return []
+    return sorted(names)
+
+
+def catalog_capability_available(skills_dir: Path, name: str) -> bool:
+    """The installed catalog already contains this capability directory."""
+    candidate = str(name or "").strip()
+    if not candidate or candidate in {".", ".."} or any(char in candidate for char in ("/", "\\", ":")):
+        return False
+    catalog = skills_dir / BUILTIN_CATALOG_NAME
+    try:
+        if not (catalog / "SKILL.md").is_file():
+            return False
+        if catalog.resolve().parent != skills_dir.resolve():
+            return False
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return candidate in list_installed_catalog_capabilities(catalog)
 
 
 def with_builtin_catalog(skills: list[str], skills_dir: Path) -> list[str]:

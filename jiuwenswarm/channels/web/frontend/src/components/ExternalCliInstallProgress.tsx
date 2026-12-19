@@ -53,14 +53,16 @@ export function useInstallStatusPolling(
 function formatBytes(value: number): string {
   if (!Number.isFinite(value) || value <= 0) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB'];
+  const displayDigits = (amount: number, unitIndex: number): number =>
+    amount >= 100 || unitIndex === 0 ? 0 : amount >= 10 ? 1 : 2;
   let amount = value;
   let unitIndex = 0;
-  while (amount >= 1024 && unitIndex < units.length - 1) {
+  // 按取整后的数值判断进位：1023.999K 会显示成 1024K，取整后进一级才是 1M。
+  while (unitIndex < units.length - 1 && Number(amount.toFixed(displayDigits(amount, unitIndex))) >= 1024) {
     amount /= 1024;
     unitIndex += 1;
   }
-  const digits = amount >= 100 || unitIndex === 0 ? 0 : amount >= 10 ? 1 : 2;
-  return `${amount.toFixed(digits)} ${units[unitIndex]}`;
+  return `${amount.toFixed(displayDigits(amount, unitIndex))} ${units[unitIndex]}`;
 }
 
 function formatEta(seconds: number): string {

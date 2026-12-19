@@ -342,7 +342,7 @@ def _parse_ratio(value: Any, default: float) -> float:
         return default
     try:
         ratio = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return ratio if 0.0 < ratio <= 1.0 else default
 
@@ -352,7 +352,7 @@ def _parse_non_negative_int(value: Any, default: int) -> int:
         return default
     try:
         parsed = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return parsed if parsed >= 0 else default
 

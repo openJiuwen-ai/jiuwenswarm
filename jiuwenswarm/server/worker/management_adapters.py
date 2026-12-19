@@ -33,6 +33,7 @@ _PROVIDERS = {
         "VoiceTaskServerAdapter",
         frozenset(
             {
+                ReqMethod.VIDEO_CONVERSATION_APPEND.value,
                 ReqMethod.VOICE_TASK_CHECKPOINT_ACK.value,
                 ReqMethod.VOICE_TASK_FILES.value,
                 ReqMethod.VOICE_SESSION_RECEIPTS.value,
@@ -271,9 +272,19 @@ class LazyAdapterRegistry:
                 kwargs["runtime_probe"] = self._host._execution_runtime
             elif key in {"config", "multimodal"}:
                 kwargs["on_config_saved"] = self._host._reload_after_config_save
+            elif key == "packages":
+                kwargs["on_packages_changed"] = self._reload_agents_after_package_change
             # Failed construction is intentionally not cached.
             self._instances[key] = factory(**kwargs)
         return self._instances[key]
+
+    async def _reload_agents_after_package_change(self) -> None:
+        """Rebuild what live agents take from packages; busy sessions reload on their next turn."""
+        from jiuwenswarm.common.config import get_config
+
+        await self._host._agent_manager.reload_agents_config(
+            get_config(), None, reload_scopes={"packages"}, force=True,
+        )
 
     def register(self, adapter: Any) -> None:
         self._overrides.update({method: adapter for method in adapter.methods})

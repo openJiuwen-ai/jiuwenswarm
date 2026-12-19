@@ -143,6 +143,17 @@ def test_rejects_literal_secret_in_environment_template(source, tmp_path, line):
         )
 
 
+def test_rejects_literal_secret_in_uppercase_environment_template(source, tmp_path):
+    (source / ".ENV.EXAMPLE").write_text("API_TOKEN=synthetic-private-value\n")
+    with pytest.raises(PackageBuildError, match="CREDENTIAL_VALUE"):
+        build_asset_package(
+            source,
+            PublishIdentity("skill", "test-skill", "1.0.0"),
+            {},
+            tmp_path / "out",
+        )
+
+
 def test_explicit_output_exclusion_keeps_other_business_files(source, tmp_path):
     output = source / "dist" / "result.zip"
     output.parent.mkdir()

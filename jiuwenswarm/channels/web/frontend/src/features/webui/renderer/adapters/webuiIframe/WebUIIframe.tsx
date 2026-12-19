@@ -5,7 +5,7 @@ import type { LocalizedText } from '../../../catalog/components/localizedText.ts
 import { useLocalizedText } from '../../useLocalizedText.ts';
 import { resolvePluginResourceURL } from '../../../resources/urls.ts';
 
-export function WebUIIframe({ node, context, appearance }: WebUIAdapterProps) {
+export function WebUIIframe({ node, context, hostStyle }: WebUIAdapterProps) {
   const active = useContentActivity();
   const p = node.props as {
     src?: LocalizedText;
@@ -26,8 +26,11 @@ export function WebUIIframe({ node, context, appearance }: WebUIAdapterProps) {
       minWidth={p.minWidth}
       permissions={p.permissions}
       active={active && context.connected}
-      className={appearance?.className}
-      style={appearance?.style}
+      packageId={context.packageId}
+      sessionId={context.sessionId}
+      messageBridge={context.messageBridge === true}
+      className={hostStyle?.className}
+      style={hostStyle?.style}
     />
   );
 }

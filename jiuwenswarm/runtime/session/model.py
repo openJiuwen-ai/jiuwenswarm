@@ -8,7 +8,10 @@ import asyncio
 import time
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from jiuwenswarm.common.schema.agent import AgentRequest
 
 TEAM_EXECUTION_CONTEXT_METADATA_KEY = "_team_execution_context"
 
@@ -22,18 +25,6 @@ TEAM_PAUSE_FENCE_REQUEST_IDS_PARAM = "_team_pause_fence_request_ids"
 # ``chat.send`` requests carrying this truthy param attach a response
 # subscription to an already-running Team Session without submitting input.
 from jiuwenswarm.common.schema.message import TEAM_ATTACH_ONLY_PARAM  # noqa: F401,E402  re-export
-
-
-class NoControlTargetError(RuntimeError):
-    """No execution of the Session can take an answer.
-
-    None waits on the interactions it names, or the same answer is already
-    being delivered.
-    """
-
-
-class AnswerInFlightError(NoControlTargetError):
-    """The same answer is already being delivered; that delivery settles what it answers."""
 
 
 class NoControlTargetError(RuntimeError):
@@ -108,6 +99,10 @@ class SessionWorkKind(str, Enum):
             SessionWorkKind.CHAT_UNARY,
             SessionWorkKind.CHAT_STREAM,
         }
+
+
+class ExecutionWaitKind(str, Enum):
+    USER_INPUT = "user_input"
 
 
 class SessionExecutionState(str, Enum):
@@ -210,8 +205,16 @@ class SessionExecutionHandle:
     cancellation_requested: bool = False
     task: asyncio.Task[Any] | None = field(default=None, repr=False)
     agent: Any = field(default=None, repr=False)
+    permission_delivery: AgentRequest | None = field(default=None, repr=False)
     terminal_event: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
     retain_owner_task: bool = field(default=False, repr=False)
+    user_input_ids: frozenset[str] = frozenset()
+
+    @property
+    def control_wait_kind(self) -> ExecutionWaitKind | None:
+        if self.waiting_control_ids and self.waiting_control_ids <= self.user_input_ids:
+            return ExecutionWaitKind.USER_INPUT
+        return None
 
     def snapshot(self) -> SessionExecutionSnapshot:
         return SessionExecutionSnapshot(
@@ -226,6 +229,7 @@ class SessionExecutionHandle:
             root_work_kind=self.root_work_kind,
             root_request_id=self.root_request_id,
             waiting_control_ids=self.waiting_control_ids,
+            wait_kind=self.control_wait_kind if self.state is SessionExecutionState.WAITING_FOR_CONTROL else None,
             answered_control_ids=self.answered_control_ids,
             state=self.state,
             created_at=self.created_at,
@@ -256,6 +260,7 @@ class SessionExecutionSnapshot:
     error: str | None
     cancellation_requested: bool
     answered_control_ids: frozenset[str] = frozenset()
+    wait_kind: ExecutionWaitKind | None = None
 
 
 @dataclass(frozen=True, slots=True)

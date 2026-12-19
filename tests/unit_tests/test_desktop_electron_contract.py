@@ -797,10 +797,16 @@ def test_frozen_entry_runtime_lookup_matches_bundled_layouts() -> None:
 def test_installers_recursively_pack_runtime_into_app_dir() -> None:
     """runtime 随 dist 递归进安装包; 两份 iss 都必须保留 recursesubdirs。"""
     assert re.search(
-        r'\{#BuildDistDirName\}\\\*".*recursesubdirs', _read(INSTALLER_PY_ISS), re.DOTALL
+        r'^Source: ".*\{#BuildDistDirName\}\\\*"; DestDir: "\{app\}"; Flags: .*\brecursesubdirs\b',
+        _read(INSTALLER_PY_ISS),
+        re.MULTILINE,
     ), "installer.iss 不再递归打包 dist 产物, runtime\node-runtime 将不会进 Python 安装包"
+    electron = _read(INSTALLER_ELECTRON_ISS)
+    assert r'#define ElectronPayload ProjectRoot + "\dist\" + MyAppName + "-Electron"' in electron
     assert re.search(
-        r'\{#MyAppName\}-Electron\\\*".*recursesubdirs', _read(INSTALLER_ELECTRON_ISS), re.DOTALL
+        r'^Source: "\{#ElectronPayload\}\\\*"; DestDir: "\{app\}"; Flags: .*\brecursesubdirs\b',
+        electron,
+        re.MULTILINE,
     ), "installer-electron.iss 不再递归打包 Electron 产物, resources\\backend\\runtime 将不会进安装包"
 
 

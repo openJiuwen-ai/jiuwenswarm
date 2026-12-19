@@ -10,7 +10,7 @@
  * 数据走 usePersonalContextStore；状态轮询 5s。
  */
 
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Loader2, PlayCircle, Plus, X } from 'lucide-react';
 import BackIcon from '../../assets/work-mode/arrow-left.svg?react';
@@ -31,6 +31,7 @@ import {
 import { requestSettingsModule } from '../../features/settings/settingsNavigation';
 import { toast } from '../../components/ui/Toast/toastStore';
 import { AddContentDrawer } from './AddContentDrawer';
+import { visionRunResultMessages } from './visionRunResult';
 import localFilesIcon from '../../assets/settings/channels/local-files.svg';
 import edgeBookmarksIcon from '../../assets/settings/channels/edge-bookmarks.svg';
 import zhihuIcon from '../../assets/settings/channels/zhihu.svg';
@@ -38,13 +39,12 @@ import toutiaoIcon from '../../assets/settings/channels/toutiao.svg';
 import feishuIcon from '../../assets/settings/channels/feishu.svg';
 import githubIcon from '../../assets/settings/channels/GitHub.svg';
 import gitcodeIcon from '../../assets/settings/channels/gitcode.png';
+import bilibiliIcon from '../../assets/pcs-bilibili.svg';
 import './ServicesPanel.css';
 
 const POLL_INTERVAL_MS = 5000;
 /** 图谱节点数刷新间隔：stream_graph 为全量流式拉取，开销大于轻量状态轮询，独立用更长周期。 */
 const GRAPH_REFRESH_INTERVAL_MS = 15000;
-/** 失败卡片最多逐条展示的失败项，其余用「另有 N 条」概括，避免长列表撑爆卡片。 */
-const MAX_VISIBLE_ITEM_ERRORS = 5;
 /** 后端 last_error_stage 的稳定标识，未知值统一回退到 unknown 文案。 */
 const FAILURE_STAGES = new Set(['scan', 'fetch', 'pipeline', 'publish', 'config', 'state', 'timeout', 'unknown']);
 
@@ -74,6 +74,7 @@ const PROVIDER_ICON: Record<FetchProvider, string> = {
   browser_bookmarks: edgeBookmarksIcon,
   zhihu_reader: zhihuIcon,
   toutiao_reader: toutiaoIcon,
+  bilibili: bilibiliIcon,
   feishu: feishuIcon,
   github: githubIcon,
   gitcode: gitcodeIcon,
@@ -132,6 +133,7 @@ export function PersonalContextServicesPanel({
     void loadAuthStatus('feishu').catch(() => {});
     void loadAuthStatus('github').catch(() => {});
     void loadAuthStatus('gitcode').catch(() => {});
+    void loadAuthStatus('bilibili').catch(() => {});
     const id = window.setInterval(() => batchRefresh().catch(() => {}), POLL_INTERVAL_MS);
     // 图谱节点数只在存在采集活动（运行中/停止中）时刷新，空闲期不拉图，避免全量
     // stream_graph 的高频开销；loadGraph 内部有 loadingGraph 防重入，不会并发串数据。
@@ -423,6 +425,7 @@ export function PersonalContextServicesPanel({
                     stopping={!!pendingWrites[`stop:${s.service_id}`]}
                     runBlockedReason={runBlockedReason}
                     isConnected={isConnected}
+                    localSpeechSelected={s.provider === 'bilibili' && authByProvider.bilibili?.transcription?.local_selected === true}
                     onRun={handleRun}
                     onStop={handleStop}
                     onToggle={handleToggle}
@@ -534,6 +537,7 @@ const ServiceCard = memo(function ServiceCard({
   stopping,
   runBlockedReason,
   isConnected,
+  localSpeechSelected,
   onRun,
   onStop,
   onToggle,
@@ -551,6 +555,7 @@ const ServiceCard = memo(function ServiceCard({
   stopping: boolean;
   runBlockedReason: string | null;
   isConnected: boolean;
+  localSpeechSelected: boolean;
   onRun: (id: string) => void;
   onStop: (id: string) => void;
   onToggle: (id: string, enabled: boolean) => void;
@@ -581,19 +586,23 @@ const ServiceCard = memo(function ServiceCard({
   const lastRunPartial = lastRunState === 'partial_succeeded';
   const lastRunCancelled = lastRunState === 'cancelled';
   const errorText = resultRun?.last_error ?? lastError;
-  // 失败提示只在非采集/非停止时展示：采集中旧失败标记不应残留（与 statusKey 优先级一致）
-  const showFailedHint = !isStopping && !isCollecting && lastRunFailed && !!errorText;
-  // #7008：失败不能只留一个悬停提示。阶段标识、业务错误码、扫描明细和逐项失败原因
+  // #7008：阶段标识、业务错误码、扫描明细和逐项失败原因
   // 都来自后端已本地化的运行记录，这里只负责展示，不回显内部原始错误文本。
   const failureStageRaw = resultRun?.last_error_stage ?? '';
   const failureStage = FAILURE_STAGES.has(failureStageRaw) ? failureStageRaw : '';
   const failureCode = resultRun?.last_error_code ?? '';
-  const itemErrors = (resultRun?.item_errors ?? []).slice(0, MAX_VISIBLE_ITEM_ERRORS);
-  const omittedItemErrors = resultRun
-    ? Math.max(resultRun.omitted_item_errors ?? 0, (resultRun.item_errors?.length ?? 0) - MAX_VISIBLE_ITEM_ERRORS)
-    : 0;
+  const itemErrors = resultRun?.item_errors ?? [];
+  const omittedItemErrors = resultRun?.omitted_item_errors ?? 0;
   const showFailureDetail = !isStopping && !isCollecting
-    && (showFailedHint || (resultRun?.failed_items ?? 0) > 0 || itemErrors.length > 0);
+    && (lastRunPartial || (lastRunFailed && !!errorText) || (resultRun?.failed_items ?? 0) > 0 || itemErrors.length > 0);
+  const failureDetailId = useId();
+  // Live progress has no run ID. Persisted history identifies the latest run across polling updates.
+  const failureRunKey = lastRun?.run_id ?? '';
+  const [expandedFailureRun, setExpandedFailureRun] = useState<string | null>(null);
+  const failureExpanded = showFailureDetail && expandedFailureRun === failureRunKey;
+  useEffect(() => {
+    setExpandedFailureRun(null);
+  }, [failureRunKey, isCollecting, isStopping, showFailureDetail]);
 
   const statusKey = isStopping
     ? 'stateStopping'
@@ -629,7 +638,9 @@ const ServiceCard = memo(function ServiceCard({
             : null,
         ].filter(Boolean).join(' · ')
     : '';
-  const usage = terminalRun && lastRunCompleted && resultRun.no_new_content !== true ? resultRun.token_usage : undefined;
+  const usage = terminalRun && (lastRunCompleted || lastRunPartial) && resultRun.no_new_content !== true
+    ? resultRun.token_usage
+    : undefined;
   let usageText = '';
   if (usage?.total_tokens === null || (usage?.total_tokens === 0 && usage.incomplete)) {
     usageText = t('personalContext.services.tokenUsageUnavailable');
@@ -638,15 +649,20 @@ const ServiceCard = memo(function ServiceCard({
     const amount = total >= 1000 ? `${Number((total / 1000).toFixed(1))}K` : String(total);
     usageText = t('personalContext.services.tokenUsage', { amount });
   }
-  const capacity = terminalRun ? resultRun.capacity_maintenance : undefined;
+  const capacity = terminalRun && resultRun.no_new_content !== true ? resultRun.capacity_maintenance : undefined;
   const resultText = [
     collectionResultText,
+    resultRun?.collection_coverage?.pending_items ? t('personalContext.bilibili.pendingItems', { count: resultRun.collection_coverage.pending_items }) : '',
+    resultRun?.collection_coverage?.incomplete_lanes?.length ? t('personalContext.bilibili.discoveryIncomplete') : '',
     capacity?.removed_count ? t('personalContext.services.capacityRemoved', { count: capacity.removed_count }) : '',
     capacity && capacity.status !== 'succeeded' ? t('personalContext.services.capacityIncomplete') : '',
     usageText,
   ].filter(Boolean).join(' · ');
 
   const percent = progress?.progress_percent;
+  const visionResultText = terminalRun
+    ? visionRunResultMessages(resultRun).map((message) => t(message.key, { count: message.count })).join(' · ')
+    : '';
   // 采集中即展示进度条（含 0%），避免后端尚未上报总量时进度条消失，让用户看到"采集中"进度占位。
   const hasProgress = activeRun && !runPending && typeof percent === 'number';
 
@@ -698,25 +714,25 @@ const ServiceCard = memo(function ServiceCard({
           <StatusIcon statusKey={statusKey} />
           <span
             className={`pc-services__status-text pc-services__status-text--${statusKey}`}
-            title={showFailedHint ? errorText : undefined}
             data-testid="personal-context-service-status"
             data-variant={statusKey}
           >
-            {statusKey === 'statePartial'
-              ? t('personalContext.services.statePartial', {
-                completed: resultRun?.completed_items ?? 0,
-                total: resultRun?.total_items ?? 0,
-                failed: resultRun?.failed_items ?? 0,
-              })
-              : t(`personalContext.services.${statusKey}`)}
+            {t(`personalContext.services.${statusKey}`)}
           </span>
-          {showFailedHint ? (
-            <svg className="pc-services__status-hint" viewBox="0 0 16 16" width="14" height="14" fill="none" role="img" aria-label={errorText}>
-              <title>{errorText}</title>
-              <path d="M8 1.5C4.41 1.5 1.5 4.41 1.5 8C1.5 11.59 4.41 14.5 8 14.5C11.59 14.5 14.5 11.59 14.5 8C14.5 4.41 11.59 1.5 8 1.5Z" fill="#F23030" />
-              <path d="M8 4.5L8 8.5" stroke="#FFFFFF" strokeWidth="1.6" strokeLinecap="round" />
-              <path d="M8 11L8 11.01" stroke="#FFFFFF" strokeWidth="1.8" strokeLinecap="round" />
-            </svg>
+          {showFailureDetail ? (
+            <button
+              type="button"
+              className="pc-services__details-toggle"
+              data-testid="personal-context-service-details-toggle"
+              aria-expanded={failureExpanded}
+              aria-controls={failureDetailId}
+              onClick={() => setExpandedFailureRun(failureExpanded ? null : failureRunKey)}
+            >
+              {t(failureExpanded ? 'personalContext.services.hideDetails' : 'personalContext.services.viewDetails')}
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M4 6L8 10L12 6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </button>
           ) : null}
           {hasProgress && (
             <>
@@ -768,8 +784,17 @@ const ServiceCard = memo(function ServiceCard({
       {resultText && (
         <div className="pc-services__result" data-testid="personal-context-service-result">{resultText}</div>
       )}
+      {terminalRun && resultRun.collection_coverage?.speech_configuration_required && (
+        <div className="pc-services__result" data-testid="personal-context-bilibili-speech-required">
+          {t(localSpeechSelected ? 'personalContext.bilibili.localSpeechRequired' : 'personalContext.bilibili.speechRequired')}{' '}
+          <button type="button" className="pc-services__action-link" data-testid="personal-context-bilibili-speech-settings"
+            onClick={() => requestSettingsModule(localSpeechSelected ? 'personalContext' : 'voice')}>
+            {t(localSpeechSelected ? 'personalContext.bilibili.prepareLocal' : 'personalContext.bilibili.speechSettings')}
+          </button>
+        </div>
+      )}
       {showFailureDetail && (
-        <div className="pc-services__failure" data-testid="personal-context-service-failure">
+        <div className="pc-services__failure" id={failureDetailId} hidden={!failureExpanded} data-testid="personal-context-service-failure">
           <div className="pc-services__failure-head">
             {failureStage ? (
               <span data-testid="personal-context-service-failure-stage">
@@ -794,11 +819,19 @@ const ServiceCard = memo(function ServiceCard({
               failed: resultRun?.failed_items ?? 0,
             })}
           </div>
-          {itemErrors.length > 0 && (
+          {service.provider === 'local_files' && lastRunFailed && failureStage === 'pipeline' && (
+            <div className="pc-services__failure-message">
+              {t('personalContext.services.failureFileUnknown')}
+            </div>
+          )}
+          {service.provider === 'local_files' && (itemErrors.length > 0 || omittedItemErrors > 0) && (
+            <div>{t('personalContext.services.quarantinedFiles')}</div>
+          )}
+          {(itemErrors.length > 0 || omittedItemErrors > 0) && (
             <ul className="pc-services__failure-items">
               {itemErrors.map((item) => (
                 <li key={`${item.item_ref}:${item.failed_at}`} className="pc-services__failure-item">
-                  <span className="pc-services__failure-item-ref" title={item.item_ref}>{item.item_ref}</span>
+                  <span className="pc-services__failure-item-ref">{item.item_ref}</span>
                   <span className="pc-services__failure-item-message">{item.message}</span>
                 </li>
               ))}
@@ -810,6 +843,9 @@ const ServiceCard = memo(function ServiceCard({
             </ul>
           )}
         </div>
+      )}
+      {visionResultText && (
+        <div className="pc-services__result" data-testid="personal-context-service-vision-result">{visionResultText}</div>
       )}
       {manualRunBlockedReason && !activeRun && (
         <div

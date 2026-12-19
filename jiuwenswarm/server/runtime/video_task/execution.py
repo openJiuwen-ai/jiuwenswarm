@@ -8,8 +8,8 @@ from openjiuwen.core.session.interaction.interactive_input import InteractiveInp
 from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY
 
 from jiuwenswarm.common.schema.message import ReqMethod
-from jiuwenswarm.extensions.video_duplex.backend.tasks.checkpoint import TaskCheckpoint
-from jiuwenswarm.extensions.video_duplex.backend.tasks.diagnostics import trace_task
+from jiuwenswarm.server.runtime.video_task.checkpoint import TaskCheckpoint
+from jiuwenswarm.server.runtime.video_task.diagnostics import trace_task
 from jiuwenswarm.server.runtime.agent_adapter.managed_subagent_control import (
     active_cua_executions,
     bind_managed_task_request,

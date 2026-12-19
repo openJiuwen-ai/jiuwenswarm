@@ -9,7 +9,7 @@ import pytest
 from jiuwenswarm.channels.process_cli.render import EventRenderer
 from jiuwenswarm.channels.process_cli import ui as ui_module
 from jiuwenswarm.channels.process_cli.ui import HumanRunUI, ProcessCliUI
-from jiuwenswarm.runtime.events import RuntimeEvent
+from jiuwenswarm.runtime.events import RuntimeEvent, TERMINAL_ERROR_EVENT_TYPES
 
 
 @pytest.mark.parametrize("output_format", ["human", "json", "jsonl"])
@@ -506,6 +506,28 @@ def test_human_renderer_displays_skills_list_without_chat_completion(
     assert "demo [local] · 示例技能" in text
     assert "执行完成 · 会话" not in text
     assert renderer.events == [event.to_dict()]
+
+
+@pytest.mark.parametrize("event_type", sorted(TERMINAL_ERROR_EVENT_TYPES))
+def test_human_renderer_marks_every_terminal_error_event_as_failed(
+    event_type: str,
+) -> None:
+    output = TtyBuffer()
+    renderer = EventRenderer("human", stdout=output, stderr=output)
+
+    renderer.render(
+        RuntimeEvent(
+            request_id="terminal-error-request",
+            channel_id="process_cli",
+            session_id="runtime-session",
+            payload={"event_type": event_type, "error": "EXECUTION_BROKEN"},
+        )
+    )
+
+    assert renderer.failed is True
+    text = output.getvalue()
+    assert "执行失败" in text
+    assert "EXECUTION_BROKEN" in text
 
 
 @pytest.mark.asyncio

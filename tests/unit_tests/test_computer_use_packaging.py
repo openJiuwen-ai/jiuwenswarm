@@ -3,6 +3,7 @@
 
 import ast
 import json
+import runpy
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -11,6 +12,41 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.mark.parametrize("child_declared, child_available", [(True, True), (True, False), (False, False), (False, True)])
+def test_windows_bundle_collects_child_session(tmp_path, monkeypatch, child_declared, child_available):
+    sdk = tmp_path / "sdk"
+    binaries = sdk / "os_adapter/windows/.build"
+    binaries.mkdir(parents=True)
+    driver = binaries / "computer-use-driver.exe"
+    for source in (driver, binaries / "computer-use-capture.exe", binaries / "Interop.NativeUIA.dll"):
+        source.touch()
+    child = binaries / "computer-use-child-session.exe"
+    relative_child = child.relative_to(sdk)
+    if child_available:
+        child.write_bytes(b"runtime")
+    files = {relative_child.as_posix(): {}} if child_declared else {}
+    (sdk / "backend.json").write_text(json.dumps({"files": files}), encoding="utf-8")
+
+    paths = ModuleType("computer_use.paths")
+    paths.repository_root = lambda: sdk
+    native = ModuleType("computer_use_native_tools.native")
+    native.build_native = lambda root: driver
+    monkeypatch.setitem(sys.modules, paths.__name__, paths)
+    monkeypatch.setitem(sys.modules, native.__name__, native)
+    bundle_data = runpy.run_path(str(ROOT / "scripts/build_computer_use.py"))["bundle_data"]
+    monkeypatch.setitem(bundle_data.__globals__, "sys", SimpleNamespace(platform="win32"))
+
+    if child_declared and not child_available:
+        with pytest.raises(FileNotFoundError, match=child.name):
+            bundle_data(tmp_path)
+        return
+
+    entries = bundle_data(tmp_path)
+    stage = tmp_path / "build/computer-use/resources"
+    install_dir = Path("computer_use/_resources") / relative_child.parent
+    assert ((str(stage / relative_child), str(install_dir)) in entries) is child_available
 
 
 def test_bundle_probe_runs_as_plain_python(monkeypatch, capsys):

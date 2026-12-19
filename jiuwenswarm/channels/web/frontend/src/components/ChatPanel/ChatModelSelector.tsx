@@ -1,9 +1,5 @@
 import { useEffect, useState } from 'react';
-import {
-  isConversationModelGroupBlocked,
-  supportsMultiModelCollaboration,
-} from '../../multi-session/state/conversationModelSelection';
-import { useMultiModelCollaborationEnabled } from '../../features/multiModelCollaboration/featureConfig';
+import { supportsMultiModelCollaboration } from '../../multi-session/state/conversationModelSelection';
 import { useTranslation } from 'react-i18next';
 import { requestSettingsModule } from '../../features/settings/settingsNavigation';
 import { selectionFromModel } from '../../features/settings/modules/models/modelGroupAdapters';
@@ -63,7 +59,9 @@ export default function ChatModelSelector({
   pickerPresentation?: ModelPickerPresentation;
   showWhenEmpty?: boolean;
 }): JSX.Element | null {
-  const disabled = disabledByParent || isEnterprise();
+  // 企业版允许在 Agent 模板下发的多默认模型间切换；仍禁止「添加模型」改配置。
+  const disabled = disabledByParent;
+  const enterpriseLocked = isEnterprise();
   const { t } = useTranslation();
   const models = useSessionStore((state) => state.chatAvailableModels);
   const modelGroups = useSessionStore((state) => state.availableModelGroups);
@@ -87,29 +85,23 @@ export default function ChatModelSelector({
   const setSelectedModelName = useSessionStore((state) => state.setSelectedModelName);
   const setSelectedModelSelection = useSessionStore((state) => state.setSelectedModelSelection);
   const [selectionError, setSelectionError] = useState('');
-  const mode = useSessionStore((state) => state.runtimes[boundSessionId ?? '']?.mode);
+  const mode = useSessionStore((state) =>
+    state.runtimes[boundSessionId ?? '']?.mode ?? (boundSessionId === NEW_CONVERSATION_ID ? 'agent' : undefined),
+  );
   const cronId = useSessionStore((state) =>
     state.currentSession?.session_id === boundSessionId
       ? state.currentSession.cron_id
       : state.sessions.find((session) => session.session_id === boundSessionId)?.cron_id,
   );
-  const collaborationEnabled = useMultiModelCollaborationEnabled();
   const singleAgent = supportsMultiModelCollaboration(mode, cronId);
   const groupsAllowed = allowModelGroups && modelGroupsOverride !== false && !cronId;
-  const includeModelGroups = groupsAllowed && (modelGroupsOverride ?? (!singleAgent || collaborationEnabled));
+  const includeModelGroups = groupsAllowed;
   const selectableGroups = groupsAllowed ? modelGroups : [];
-  const groupBlocked = isConversationModelGroupBlocked({
-    mode,
-    cronId,
-    selectedModelSelection,
-    collaborationEnabled,
-  });
 
   // Deleted/disabled model groups must fall back and be written back (#5424).
   useEffect(() => {
     if (selectedChildTeam) return;
     if (!boundSessionId || disabled) return;
-    if (groupBlocked && groupsAllowed) return;
     if (!selectedModelSelection) return;
     // Empty catalog means models.list has not arrived yet — not that the selection
     // was deleted. Clearing here races metadata restore on refresh (#5860).
@@ -137,7 +129,6 @@ export default function ChatModelSelector({
     boundSessionId,
     groupsAllowed,
     disabled,
-    groupBlocked,
     selectedModelSelection,
     selectedChildTeam,
     models,
@@ -146,7 +137,7 @@ export default function ChatModelSelector({
     t,
   ]);
 
-  // Preserve the saved stable choice, even if the feature or its catalog entry is unavailable.
+  // Preserve the saved stable choice until the catalog is available.
   const selected = resolveChatModelSelection(models, selectedModelName, defaultModelName);
   const inferredSelection =
     selectedModelSelection
@@ -161,7 +152,7 @@ export default function ChatModelSelector({
     : inferredSelection;
   const pickLocked = locked && !selectionUnavailable;
   const pickerSelection =
-    singleAgent && collaborationEnabled && healedSelection?.type === 'model_group'
+    singleAgent && healedSelection?.type === 'model_group'
       ? { type: 'model_group' as const, id: healedSelection.id }
       : healedSelection;
   const hasSelectableGroup =
@@ -190,7 +181,6 @@ export default function ChatModelSelector({
         value={selectedChildTeam?.execution_model_name ?? selected?.model_name ?? selectedModelName}
         selection={selectedChildTeam?.execution_model_selection ?? pickerSelection}
         includeModelGroups={includeModelGroups}
-        unavailableSelectionLabel={groupBlocked ? t('chat.modelSelector.selectOrdinaryModel') : undefined}
         onChange={(modelName) => {
           if (selectedChildTeam) return;
           if (!boundSessionId || disabled || pickLocked || useChatStore.getState().getRuntime(boundSessionId)?.isProcessing) return;
@@ -201,7 +191,7 @@ export default function ChatModelSelector({
           void persistSelection(next);
         }}
         disabled={disabled || pickLocked || Boolean(selectedChildTeam)}
-        onAddModel={disabled || pickLocked ? undefined : openModelSettings}
+        onAddModel={disabled || pickLocked || enterpriseLocked ? undefined : openModelSettings}
       />
       {selectionError ? (
         <div className="chat-model-selector__error" role="alert" data-testid={`${testIdPrefix}-error`}>

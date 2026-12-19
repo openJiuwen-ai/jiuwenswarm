@@ -5,7 +5,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from jiuwenswarm.server.runtime.agent_adapter.interface import _history_user_content
+from jiuwenswarm.server.runtime.session import session_history
 from jiuwenswarm.server.runtime.session.session_history import (
     collapse_file_content_blocks,
     _read_history_jsonl,
@@ -64,3 +67,21 @@ def test_read_history_jsonl_keeps_user_row_with_unicode_line_separator(tmp_path:
     assert "ask me" in rows[0]["content"]
     assert "<file-content" not in rows[0]["content"]
     assert "@C:\\t.txt" in rows[0]["content"]
+
+
+def test_session_history_readers_preserve_partial_read_error_policy(tmp_path, monkeypatch):
+    path = tmp_path / "history.jsonl"
+    first_row = {"role": "assistant"}
+
+    def failing_rows(_path):
+        yield first_row
+        raise OSError("history read interrupted")
+
+    monkeypatch.setattr(session_history, "get_read_history_path", lambda *_args, **_kwargs: path)
+    monkeypatch.setattr(session_history, "iter_history_jsonl_rows", failing_rows)
+
+    assert session_history.load_history_records("session") == []
+    streamed = session_history.iter_history_records("session")
+    assert next(streamed) == first_row
+    with pytest.raises(OSError, match="history read interrupted"):
+        next(streamed)

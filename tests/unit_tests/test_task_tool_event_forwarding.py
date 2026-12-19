@@ -11,6 +11,7 @@ mirroring, the running heartbeat, and the failure isolation of the emitter.
 from __future__ import annotations
 
 import asyncio
+import threading
 from types import SimpleNamespace
 from typing import Any, AsyncIterator
 
@@ -173,6 +174,23 @@ async def test_forwarding_emits_roster_and_activity_frames() -> None:
     assert activity["task_id"] == "sess_sub_browser_agent_ab12"
     assert activity["parent_session_id"] == "parent-sess-1"
     assert activity["seq"] == 1
+
+
+async def test_final_todo_result_follows_stream_and_precedes_completed_roster() -> None:
+    session = _RecordingSession()
+    todos = [{"id": "report", "content": "Report", "status": "completed"}]
+    task_tool = SimpleNamespace(final_todo_snapshot=todos)
+    subagent = _FakeSubagent([_tool_call_chunk()])
+    await _invoke_with_event_forwarding(task_tool, _consuming_original, subagent, _kwargs(session))
+
+    first, final = _activity_payloads(session)
+    assert final["seq"] == first["seq"] + 1
+    assert final["subagent_id"] == first["subagent_id"]
+    assert final["task_id"] == first["task_id"]
+    assert final["kind"] == "tool_result" and final["tool_name"] == "todo_write"
+    assert final["ok"] and final["todo_snapshot"] == todos
+    assert session.frames[-2].type == SUBAGENT_ACTIVITY_EVENT_TYPE
+    assert session.frames[-1].payload["subagent_updated"]["turn_outcome"] == "completed"
 
 
 async def test_forwarding_passes_chunks_through_unchanged() -> None:
@@ -343,16 +361,28 @@ async def test_proxy_delegates_unknown_attributes() -> None:
 
 
 def test_patch_applies_once_and_wraps_seam() -> None:
-    apply_task_tool_event_patch()
-    apply_task_tool_event_patch()
+    apply_task_tool_event_patch(lambda projection: None)
+    apply_task_tool_event_patch(lambda projection: None)
 
     assert TaskTool.roster_event_patch_applied is True
     assert TaskTool.roster_event_patch_mode == "dispatch_only"
     assert TaskTool._invoke_created_subagent.__name__ == "_invoke_created_subagent_with_events"
 
 
-async def test_managed_cua_delegation_can_be_cancelled_by_request_id() -> None:
+@pytest.mark.parametrize("stream_closed", [True, False])
+async def test_managed_cua_cancellation_survives_repeated_stop(stream_closed) -> None:
     session = _RecordingSession()
+    persisted = []
+    loop = asyncio.get_running_loop()
+    write_started = asyncio.Event()
+    release_write = threading.Event()
+
+    def persist(projection):
+        loop.call_soon_threadsafe(write_started.set)
+        assert release_write.wait(timeout=5)
+        persisted.append(projection)
+        return projection
+
     task_tool: Any = SimpleNamespace(started=asyncio.Event())
     binding = bind_managed_task_session("parent-sess-1", "managed-request-1")
     try:
@@ -362,34 +392,62 @@ async def test_managed_cua_delegation_can_be_cancelled_by_request_id() -> None:
                 _blocking_original,
                 _FakeSubagent(),
                 _kwargs(session, normalized_type="cua_agent"),
+                persist_roster_history=persist,
             )
         )
         await task_tool.started.wait()
+        session._always_fail = stream_closed
         assert has_active_cua("managed-request-1")
         assert cancel_cua_execution("managed-request-1") is True
+        await asyncio.wait_for(write_started.wait(), timeout=5)
+        invocation.cancel()
+        release_write.set()
         with pytest.raises(asyncio.CancelledError):
             await invocation
     finally:
+        release_write.set()
         unbind_managed_task_session(binding)
     assert not has_active_cua("managed-request-1")
+    assert session.write_attempts == 2
+    running, *terminal_frames = _roster_payloads(session)
+    if stream_closed:
+        assert not terminal_frames
+    else:
+        (terminal,) = terminal_frames
+        assert terminal["_persisted_roster"]["turn_outcome"] == "cancelled"
+    (cancelled,) = persisted
+    assert cancelled["subagent_id"] == running["subagent_id"]
+    assert cancelled["revision"] > running["revision"]
+    assert cancelled["status"] == "idle"
+    assert cancelled["turn_outcome"] == "cancelled"
 
 
 async def test_non_cua_delegation_is_not_registered_for_special_cancel() -> None:
     session = _RecordingSession()
-    task_tool: Any = SimpleNamespace()
+    task_tool: Any = SimpleNamespace(started=asyncio.Event())
+    persisted: list[dict[str, Any]] = []
     binding = bind_managed_task_session("parent-sess-1", "managed-request-2")
     try:
-        await _invoke_with_event_forwarding(
-            task_tool,
-            _consuming_original,
-            _FakeSubagent(),
-            _kwargs(session, normalized_type="browser_agent"),
+        invocation = asyncio.create_task(
+            _invoke_with_event_forwarding(
+                task_tool,
+                _blocking_original,
+                _FakeSubagent(),
+                _kwargs(session, normalized_type="browser_agent"),
+                persist_roster_history=persisted.append,
+            )
         )
+        await task_tool.started.wait()
+        assert not has_active_cua("managed-request-2")
+        assert cancel_cua_execution("managed-request-2") is False
+        invocation.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await invocation
     finally:
         unbind_managed_task_session(binding)
 
-    assert not has_active_cua("managed-request-2")
-    assert cancel_cua_execution("managed-request-2") is False
+    assert not persisted
+    assert _roster_payloads(session)[-1]["turn_outcome"] == "failed"
 
 
 async def test_managed_session_registers_cua_when_scheduler_drops_context() -> None:

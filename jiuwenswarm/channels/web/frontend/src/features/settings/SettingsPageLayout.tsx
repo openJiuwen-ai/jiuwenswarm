@@ -3,7 +3,12 @@ import { Check, CircleAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Loading } from '../../components/ui';
 import { SettingItemRenderer, SettingsConfirmDialog, SettingsSection } from './components';
-import type { SettingsAccessResult, SettingsModuleDefinition, SettingsPageDefinition } from './registry/types';
+import type {
+  SettingsAccessResult,
+  SettingsModuleDefinition,
+  SettingsPageDefinition,
+  SettingsSectionAccessNode,
+} from './registry/types';
 import { restrictSettingsAccess } from './registry/buildSettingsPageDefinition';
 import { usePluginSettings } from './registry/usePluginSettings';
 import { useSettingsServices } from './services/SettingsServicesProvider';
@@ -11,6 +16,8 @@ import { formatSettingsSaveError, InlineSaveFeedbackContext } from './services/s
 import { SettingsSourceProvider } from './services/SettingsSourceProvider';
 import type { SettingsModuleTarget } from './settingsNavigation';
 import './SettingsPage.css';
+
+const EMPTY_HIDDEN_SECTIONS: readonly SettingsSectionAccessNode[] = [];
 
 export type SettingsSidebarControls = {
   isActive: boolean;
@@ -20,7 +27,11 @@ export type SettingsSidebarControls = {
   onNavigate: () => void;
 };
 
-function visibleItems(definition: SettingsPageDefinition, module: SettingsModuleDefinition) {
+function visibleItems(
+  definition: SettingsPageDefinition,
+  module: SettingsModuleDefinition,
+  hiddenSections: ReadonlySet<string>,
+) {
   const moduleAccess = definition.accessPolicy.evaluate(
     { kind: 'module', moduleId: module.id },
     { compositionMode: definition.compositionMode },
@@ -39,6 +50,7 @@ function visibleItems(definition: SettingsPageDefinition, module: SettingsModule
     };
   const sections = module.sections
     .map((section) => {
+      if (hiddenSections.has(`${module.id}/${section.id}`)) return null;
       const sectionAccess = restrictSettingsAccess(
         moduleAccess,
         definition.accessPolicy.evaluate(
@@ -101,10 +113,12 @@ function SettingsItem({
 export function SettingsPageLayout({
   definition: baseDefinition,
   initialModuleId,
+  hiddenSections = EMPTY_HIDDEN_SECTIONS,
   sidebar,
 }: {
   definition: SettingsPageDefinition;
   initialModuleId?: SettingsModuleTarget;
+  hiddenSections?: readonly SettingsSectionAccessNode[];
   sidebar?: SettingsSidebarControls;
 }) {
   const { t } = useTranslation();
@@ -133,12 +147,16 @@ export function SettingsPageLayout({
     saveQueue.getSnapshot,
   );
   const inlineError = saveStatus.status === 'error' && saveStatus.operation !== null && inlineOperations.has(saveStatus.operation);
+  const hiddenSectionKeys = useMemo(
+    () => new Set(hiddenSections.map((section) => `${section.moduleId}/${section.sectionId}`)),
+    [hiddenSections],
+  );
   const availableModules = useMemo(
     () =>
       definition.modules
-        .map((module) => ({ module, visible: visibleItems(definition, module) }))
+        .map((module) => ({ module, visible: visibleItems(definition, module, hiddenSectionKeys) }))
         .filter(({ visible }) => visible.sections.length > 0),
-    [definition],
+    [definition, hiddenSectionKeys],
   );
   const active = availableModules.find(({ module }) => module.id === (activeModuleId ?? initialModuleId)) ?? availableModules[0];
   const onNavigate = sidebar?.peek ? sidebar.onNavigate : undefined;

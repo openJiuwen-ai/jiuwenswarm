@@ -8,6 +8,8 @@ This document details each configuration option in the JiuwenSwarm frontend pane
 
 ## 1. Configuration Entry
 
+In the non-enterprise edition, the model setup guide opens automatically after the first successful configuration read when `setup_guide_enabled` is enabled (the default). Clicking **Skip** or **Got it** saves the disabled state so the guide does not open automatically on later visits.
+
 Click **More** → **Configuration** in the left navigation bar to view and edit settings for models, third-party services, free search, and more. Click **Save** after changes; whether you need to wait for services to become ready depends on your deployment.
 
 ![Configuration Panel](../assets/images/current-ui-en/07-Configuration-Model-Tab.png)
@@ -19,6 +21,10 @@ The configuration panel is organized into three tabs:
 - **Other**: Third-party services, self-evolution, context compression, skill symphony, etc.
 
 > 💡 **Tip**: Model configuration (`api_base`, `api_key`, `model`, `model_provider`) is required; all other configurations are optional.
+
+### Project instructions
+
+Place `AGENTS.md` in the project directory or in the working directory assigned to the agent. JiuwenSwarm's native runtimes load the closest file within the bound workspace. Small edits append only the changed ranges. Long files and larger changes provide a revision and section index, with a bounded reader for the current revision. When context is compacted or the revision budget is spent, the active instructions are rebuilt from the workspace file. Existing Code instruction and project-memory files retain their own behavior.
 
 ---
 
@@ -42,6 +48,8 @@ JiuwenSwarm supports multiple model types to meet diverse scenario requirements:
 
 ### 2.2 Configuration Fields
 
+For Alibaba Cloud Model Studio image and video generation, enter the OpenAI-compatible or native base URL for your Token Plan or pay-as-you-go workspace. Generation uses the native `/api/v1` path on the configured host. Use a key and a generation model supported by your plan.
+
 Each model type supports the following parameters:
 
 | Field (frontend) | Backend field (config.yaml) | Description                  | Remarks                                                                                      |
@@ -56,6 +64,15 @@ Each model type supports the following parameters:
 > 💡 **Test Function**: The configuration panel provides a **Test button**. After filling in the model configuration, you can click "Test" to verify the API connection. The system will send a simple test request and display "Test Successful" if successful, or show error information otherwise.
 
 ![Model Configuration Tab](../assets/images/current-ui-en/07-Configuration-Model-Tab.png)
+
+#### Non-streaming model responses
+
+For a directly selected model in native single-agent chat, set `provider_streaming: false`
+under the existing `models.defaults[].model_client_config` entry in `config.yaml`.
+This option requires an OpenAI-compatible Chat Completions endpoint that accepts
+non-streaming requests. Each model response arrives in full before the agent emits
+its text. The agent still sends tool progress and completion events through the
+normal chat stream. The default is `true`.
 
 #### Configuration Examples
 
@@ -284,7 +301,7 @@ Common self-evolution settings are listed below:
 - The Skill page shows saved experience and its change details.
 - `/evolve <skill_name> [user_intent]` starts an immediate evolution review for the named Skill.
 
-> 💡 **Note**: `react.evolution.auto_save` remains an advanced YAML-only approval setting and is not shown in the frontend. With `auto_save=false`, Reviewer Feedback-driven Team Skill updates require approval. Explicit use of the general `skill-creator` or `swarmskill-creator` capability is independent from this automatic self-evolution switch.
+> 💡 **Note**: `react.evolution.auto_save` follows the permission profile: Full Access sets it to true, and Default permissions or Smart Approval sets it to false. With `auto_save=false`, Reviewer Feedback-driven Team Skill updates require approval. Explicit use of the general `skill-creator` or `swarmskill-creator` capability is independent from this automatic self-evolution switch.
 
 > ⚠️ **Upgrade note**: An upgrade synchronizes the configuration structure with the new template, but it does not translate values from legacy `enabled`, `auto_scan`, `skill_create`, or related environment variables into `skill_evolution`. If those capabilities were previously enabled, check this switch again after upgrading.
 
@@ -438,7 +455,7 @@ The user configuration is `~/.jiuwenswarm/config/config.yaml`. The `symphony` no
 
 ### Directories and rebuilding
 
-If `capability.sources` is omitted, Swarm uses the workspace `skills` directory. An explicit list replaces that default. An empty `storage.artifact_root` resolves to workspace `symphony/runtime`, overridable through `SYMPHONY_ARTIFACT_ROOT`. Collections with multiple directories or expert sources build their taxonomy under `taxonomy_collections/<scope_id>` inside that root. Existing single-Skill artifacts retain their paths.
+If `capability.sources` is omitted, Swarm uses the workspace `skills` directory and any existing `plugins/agent_templates/local` and `plugins/agent_templates/built_in` directories. An explicit list replaces these defaults. An empty `storage.artifact_root` resolves to workspace `symphony/runtime`, overridable through `SYMPHONY_ARTIFACT_ROOT`. Collections with multiple directories or expert sources build their taxonomy under `taxonomy_collections/<scope_id>` inside that root. Existing single-Skill artifacts retain their paths.
 
 Old top-level `paths`, `fingerprint`, `build`, `skill_retrieval`, `evolution` and model-backend nodes are rejected. Old signatures and layouts are not reused. Rebuild with the new configuration; old directories are neither migrated nor deleted automatically. Failed refreshes preserve the last published version; cancellation prevents publication.
 
@@ -450,6 +467,7 @@ Paths below are relative to `symphony`. Main-template values are explicit settin
 
 | Setting | Default / template | Purpose |
 |---|---|---|
+| `capability.scan.max_depth` | `1` | Capability directory scan depth. Set `null` to leave depth limited only by the scan budget. |
 | `capability.fingerprint.extraction.max_concurrency` / `batch_size` | omitted `1/1`, template `4/2` | Extraction; effective concurrency is capped by graph build concurrency |
 | `orchestration.build.max_concurrency` / `matching.batch_size` | omitted `1/12`, template `4/16` | Relation matching concurrency and batch size |
 | `orchestration.min_edge_confidence` | `0.5` | Shared graph build and planning threshold |
@@ -560,6 +578,10 @@ Generally, from highest to lowest: **values you save in the web Configuration UI
 
 ---
 
+### Enterprise link mTLS
+
+In an enterprise `full` deployment, `JIUWENSWARM_LINK_MTLS_MODE=enforce` uses mutual TLS for internal HTTP/SSE traffic. The user and management planes share Gateway port `19000`. When `enforce` is set, AgentServer requires an explicit edition. For the enterprise edition, AgentServer requires its TLS identity, and the user Web backend rejects WebSocket upgrades. Enterprise `off` and the personal edition follow their existing transport settings.
+
 ## 11. Skill Sync Configuration (Split Server / Client Deployment)
 
 When the Server and the Client are deployed separately, each side keeps its own skill library (`~/.jiuwenswarm/agent/workspace/skills/`). The skill sync API (`/skill-sync/*`: diff / package / apply) lets a client synchronize its local skills with the server. The capability is **off by default** and must be enabled explicitly.
@@ -653,6 +675,39 @@ files remain available on disk and queued records may drain during shutdown.
 Re-enabling the switch starts the writer again. Saving the file alone does not
 synchronously stop an idle process's provider or writer. Code shares the Agent
 lifecycle; it does not introduce a separate observability switch.
+
+## Starting local JiuwenBox from configuration
+
+Initialization copies the resource template to `config/config.yaml` in the data directory, which defaults to `~/.jiuwenswarm/config/config.yaml`. The template disables sandbox execution by default. Set `sandbox.enabled` to `true` in the new instance's config and restart Swarm.
+
+```yaml
+sandbox:
+  enabled: true
+  type: jiuwenbox
+  startup_mode: internal
+  url: http://127.0.0.1:8321
+  use_random_token: true
+```
+
+Swarm runs the JiuwenBox installed by `openjiuwen-security`. If `policy_file` is omitted, Windows uses the packaged `windows-policy.yaml` and Linux uses `code-agent-policy.yaml`. You can provide a packaged template name or an absolute path to a custom policy.
+
+In a managed Windows sandbox, `grep` uses ripgrep when it can run inside the sandbox. It checks paths configured through `OPENJIUWEN_RG` and `ICODE_RG`, as well as installed copies available to the sandbox. If none can run, it falls back to PowerShell `Select-String`. The `type` and `multiline` options require ripgrep.
+
+On Windows, Swarm shares its managed workspace by default. To share another directory, select it as the session project or set `JIUSWARM_SANDBOX_PROJECT_DIR`.
+
+The Windows service requires a Bearer token. The example generates one for the current Swarm process. To use a fixed token, set `use_random_token` to `false` and provide `sandbox.token`.
+
+Before starting a managed Windows sandbox, Swarm runs JiuwenBox's `win_setup ensure` with the effective policy. The same process applies when the configuration already enables the sandbox and when a user runs `/sandbox enable`. An unprivileged process requests administrator approval only if the account, network rules, or directory permissions need preparation. Swarm waits up to 180 seconds, including time for administrator approval. Cancellation, timeout, and setup failure prevent that startup and are reported in the startup log or the `/sandbox enable` response.
+
+For a normal stop on Windows, Swarm attempts to send `CTRL_BREAK_EVENT` so JiuwenBox can clean up its instances and permissions. If shutdown reaches the `atexit` fallback, Swarm calls `terminate()` on the child process, skipping JiuwenBox's normal cleanup. JiuwenBox attempts to reclaim stale ACLs on its next startup.
+
+To diagnose setup separately, run the official command from the Swarm repository with its synced environment.
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 -m jiuwenbox.supervisor.win_setup ensure --policy-path .\.venv\Lib\site-packages\jiuwenbox\configs\windows-policy.yaml
+```
+
+If using a custom policy, pass that same policy to the setup command. To disable local sandbox startup and execution, set `sandbox.enabled` to `false` and restart. Template sync preserves the sandbox mode, address, and explicit authentication settings of existing instances.
 
 ## Keeping sessions and SQLite trajectories indefinitely
 

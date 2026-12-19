@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any
@@ -22,7 +23,13 @@ from jiuwenswarm.extensions_v2.webui.constants import (
     SlotScope,
     slot_spec,
 )
-from jiuwenswarm.extensions_v2.webui.component_rules import COMPONENT_RULES, finite_number, validate_props
+from jiuwenswarm.extensions_v2.webui.component_rules import (
+    COMPONENT_RULES,
+    finite_number,
+    node_children,
+    validate_props,
+)
+from jiuwenswarm.extensions_v2.webui.forms import validate_forms
 from jiuwenswarm.extensions_v2.webui.models import (
     RenderFrame,
     RenderMode,
@@ -38,6 +45,10 @@ _SLOT_ROOT_COMPONENTS: Mapping[str, tuple[str, ...]] = {
     "task.function.main": ("Iframe",),
 }
 _ROOT_ONLY_COMPONENTS: frozenset[str] = frozenset({"Panel", "Iframe"})
+_MAX_OPEN_WHEN_ITEMS = 16
+_OPEN_WHEN_TOKEN_RE = re.compile(
+    r"^(?:file|(?:tool\.call|tool\.done|subagent):(?:\*|[A-Za-z0-9_.:/-]+\*?)|mode:[A-Za-z0-9_-]+)$"
+)
 
 
 def _fail(message: str, code: str = CODE_SCHEMA_ERROR) -> ValidationReport:
@@ -136,6 +147,8 @@ def validate_request(request: UiRenderInput) -> ValidationReport:
     if request.mode is RenderMode.CLEAR:
         if request.visible_when is not None:
             return _fail("clear mode must not include visible_when")
+        if request.open_when is not None:
+            return _fail("clear mode must not include open_when")
         return _OK
     binding = request.visible_when
     if binding is not None:
@@ -150,6 +163,23 @@ def validate_request(request: UiRenderInput) -> ValidationReport:
                 return _fail("visible_when key exceeds 128 UTF-8 bytes")
         except UnicodeError:
             return _fail("invalid visible_when key Unicode")
+    open_when = request.open_when
+    if open_when is not None:
+        if request.target.slot_id != "conversation.panel.right" or not request.target.package_id:
+            return _fail("open_when is only allowed for conversation.panel.right")
+        if not isinstance(open_when, (list, tuple)) or not (1 <= len(open_when) <= _MAX_OPEN_WHEN_ITEMS):
+            return _fail("invalid open_when trigger list")
+        for raw_token in open_when:
+            if not isinstance(raw_token, str):
+                return _fail("invalid open_when token")
+            token = raw_token.strip()
+            if not token or not _OPEN_WHEN_TOKEN_RE.match(token):
+                return _fail("invalid open_when token")
+            try:
+                if len(token.encode("utf-8")) > 128:
+                    return _fail("open_when token exceeds 128 UTF-8 bytes")
+            except UnicodeError:
+                return _fail("invalid open_when token Unicode")
     if request.root is None:
         return _fail("render tree is required for replace mode")
     report = validate_root(request.root)
@@ -170,6 +200,10 @@ def validate_root(root: RenderNode) -> ValidationReport:
     counter = _Counter()
     try:
         report = _validate_node(root, depth=1, counter=counter)
+        if report.ok:
+            error = validate_forms(root)
+            if error:
+                return _fail(error)
     except (ValueError, TypeError, RecursionError):
         return _fail("render tree contains invalid data")
     if not report.ok:
@@ -243,25 +277,18 @@ def _validate_node(node: RenderNode, *, depth: int, counter: _Counter) -> Valida
             return _fail("Divider title sources are mutually exclusive")
         if node.props.get("orientation") == "vertical":
             return _fail("vertical Divider cannot have a title")
-    if node.component == "Tabs":
-        for item in node.props["items"]:
-            for child in item.get("children", ()):
-                report = _validate_node(child, depth=depth + 1, counter=counter)
-                if not report.ok:
-                    return report
-
     if node.children:
         if not component_rule.get("children", False):
             return _fail(f"component {node.component} does not accept children")
-        for child in node.children:
-            child_components = component_rule.get("childComponents")
-            if child_components and (
-                not isinstance(child, RenderNode) or child.component not in child_components
-            ):
-                return _fail(f"invalid child component for {node.component}")
-            report = _validate_node(child, depth=depth + 1, counter=counter)
-            if not report.ok:
-                return report
+        child_components = component_rule.get("childComponents")
+        if child_components and any(
+            not isinstance(child, RenderNode) or child.component not in child_components for child in node.children
+        ):
+            return _fail(f"invalid child component for {node.component}")
+    for child in node_children(node):
+        report = _validate_node(child, depth=depth + 1, counter=counter)
+        if not report.ok:
+            return report
     return _OK
 
 

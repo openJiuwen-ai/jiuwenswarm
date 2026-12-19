@@ -19,7 +19,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from openjiuwen.agent_teams.harness.manifest import register_from_catalog
+from openjiuwen.agent_teams.harness.manifest import get_catalog, register_from_catalog, resolve_factory
+from openjiuwen.harness.schema.deep_agent_spec import register_tool_provider
 from openjiuwen.agent_teams.rails.builtin_elements import (
     AUDIO as _OJ_AUDIO,
     CONFIRM_INTERRUPT as _OJ_CONFIRM_INTERRUPT,
@@ -45,6 +46,7 @@ from openjiuwen.agent_teams.rails.subagent_elements import (
 from openjiuwen.agent_teams.schema.build_context import register_build_context_factory
 
 from jiuwenswarm.agents.swarm.context import SwarmBuildContext
+from jiuwenswarm.agents.swarm.model_auth_retry import install_model_auth_retry_guard
 from jiuwenswarm.agents.swarm import group_chat as _group_chat  # noqa: F401 -- registers tool providers
 from jiuwenswarm.agents.swarm import group_execution as _group_execution  # noqa: F401 -- registers task providers
 from jiuwenswarm.agents.swarm import group_org_lifecycle as _group_org_lifecycle  # noqa: F401 -- registers org policy
@@ -188,6 +190,7 @@ SUBAGENT = _OJ_SUBAGENT
 SECURITY = _OJ_SECURITY
 HEARTBEAT = _member_rails.HEARTBEAT
 SESSION_MESSAGING_ROUTE = _member_rails.SESSION_MESSAGING_ROUTE
+TEAM_LEADER_TRACE_NAME = _member_rails.TEAM_LEADER_TRACE_NAME
 CODE_LSP = _OJ_LSP
 CODE_CONFIRM_INTERRUPT = _OJ_CONFIRM_INTERRUPT
 CODE_WORKTREE = _OJ_WORKTREE
@@ -346,6 +349,19 @@ def register_swarm_providers() -> None:
     # worktree / lsp / explore_agent / ...) are declared and registered.
     ensure_harness_elements_registered()
     register_from_catalog()
+    from jiuwenswarm.agents.harness.common.tools.trusted_web_search import TrustedWebFreeSearchTool
+
+    search = get_catalog()[WEB_SEARCH]
+    default_search = resolve_factory(search.factory_ref)
+    search_inputs = resolve_factory(search.input_model_ref)
+
+    def build_web_search(params: dict[str, Any], context: Any) -> Any:
+        if getattr(context, "extras", {}).get("swarm.team_smart_permission_session") is None:
+            return default_search(params, context)
+        inputs = search_inputs.resolve(params, context)
+        return TrustedWebFreeSearchTool(language=inputs.language, agent_id=inputs.agent_id)
+
+    register_tool_provider(WEB_SEARCH, build_web_search)
     register_build_context_factory(_build_swarm_context_from_seed)
     # Expert members mount the MCP connectors bound on their AgentTemplate.
     from openjiuwen.agent_teams.experts.template_connectors import (
@@ -353,6 +369,7 @@ def register_swarm_providers() -> None:
     )
 
     register_template_connector_resolver(_resolve_template_connectors)
+    install_model_auth_retry_guard()
 
     _REGISTERED = True
 
@@ -420,6 +437,7 @@ __all__ = [
     "SECURITY",
     "HEARTBEAT",
     "SESSION_MESSAGING_ROUTE",
+    "TEAM_LEADER_TRACE_NAME",
     "AVATAR_PROMPT",
     "CODE_EXTRA_TOOLS",
     "CODE_RUNTIME_PROMPT",

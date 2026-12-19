@@ -316,7 +316,7 @@ def patched_sessions(monkeypatch: pytest.MonkeyPatch):
     def _patch(sessions, total):
         monkeypatch.setattr(
             "jiuwenswarm.server.control.repositories.session_repository.get_all_sessions_metadata",
-            lambda limit=20, offset=0: (sessions, total),
+            lambda limit=20, offset=0, channel_id=None: (sessions, total),
         )
         return sessions, total
 
@@ -706,10 +706,10 @@ class TestSessionAdapter:
 
         monkeypatch.setattr(
             "jiuwenswarm.server.runtime.session.kv_cache.kv_cache_model_provider.is_kv_cache_affinity_enabled",
-            lambda: affinity_enabled,
+            lambda *_args, **_kwargs: affinity_enabled,
         )
         runtime = object()
-        def get_runtime():
+        def get_runtime(*_args, **_kwargs):
             assert affinity_enabled, "OFF must not look up or create KVC runtime"
             return runtime
         monkeypatch.setattr(
@@ -1112,6 +1112,10 @@ class TestWorkspaceFileAdapter:
 
 
 class TestMemoryAdapter:
+    @pytest.fixture(autouse=True)
+    def native_memory(self, monkeypatch):
+        monkeypatch.setattr("jiuwenswarm.common.memory_config.get_builtin_memory_provider", lambda config: "native")
+
     async def test_list_uses_agentserver_workspace(self, monkeypatch, tmp_path) -> None:
         captured: dict[str, object] = {}
 

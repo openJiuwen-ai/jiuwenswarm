@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+from collections.abc import AsyncIterator
 from contextlib import aclosing
 
 import pytest
@@ -26,6 +27,62 @@ from jiuwenswarm.runtime.session.model import (
 from jiuwenswarm.agents.harness.code.rails.heartbeat.execution import SessionRunAdmission
 
 pytestmark = pytest.mark.unit
+
+
+def test_registry_commits_lifecycle_before_mutating_memory() -> None:
+    observed = []
+    registry = SessionExecutionRegistry(before_change=observed.append)
+    handle = SessionExecutionHandle(
+        execution_id="execution", session_id="session", request_id="request",
+        generation=1, work_kind=SessionWorkKind.CHAT_UNARY,
+    )
+    registry.register(handle)
+    registry.mark_running(handle)
+    registry.mark_terminal(handle, SessionExecutionState.SUCCEEDED)
+    assert [item.state for item in observed] == [
+        SessionExecutionState.QUEUED,
+        SessionExecutionState.RUNNING,
+        SessionExecutionState.SUCCEEDED,
+    ]
+
+    def reject(_snapshot) -> None:
+        raise OSError("state store unavailable")
+
+    registry.set_before_change(reject)
+    other = SessionExecutionHandle(
+        execution_id="other", session_id="session", request_id="other-request",
+        generation=1, work_kind=SessionWorkKind.CHAT_UNARY,
+    )
+    with pytest.raises(OSError, match="unavailable"):
+        registry.register(other)
+    assert registry.get("other") is None
+
+
+def test_team_resume_preserves_parked_state_on_commit_failure() -> None:
+    registry = SessionExecutionRegistry()
+    owner = SessionExecutionHandle(
+        execution_id="owner", session_id="session", request_id="first",
+        generation=1, work_kind=SessionWorkKind.TEAM_REQUEST,
+        team=TeamExecutionDetails(waiter_kind=TeamWaiterKind.PERSISTENT),
+    )
+    registry.register(owner)
+    registry.mark_running(owner)
+    registry.mark_waiting_for_input(owner)
+
+    def reject(_snapshot) -> None:
+        raise OSError("state store unavailable")
+
+    registry.set_before_change(reject)
+    with pytest.raises(OSError, match="unavailable"):
+        registry.resume_waiting_for_input(owner)
+    assert owner.state is SessionExecutionState.WAITING_FOR_INPUT
+
+    commits = []
+    registry.set_before_change(commits.append)
+    registry.resume_waiting_for_input(owner)
+    registry.resume_waiting_for_input(owner)
+    assert [item.state for item in commits] == [SessionExecutionState.RUNNING]
+    assert owner.state is SessionExecutionState.RUNNING
 
 
 async def _register(
@@ -500,6 +557,45 @@ async def test_stream_early_close_cancels_producer_and_waits_for_exit() -> None:
 
 
 @pytest.mark.asyncio
+async def test_cancel_timeout_logs_nested_stream_wait(caplog: pytest.LogCaptureFixture) -> None:
+    coordinator = RuntimeSessionCoordinator(cancel_timeout=0.01)
+    await _register(coordinator)
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def wait_for_backend() -> None:
+        started.set()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            await release.wait()
+
+    async def stream() -> AsyncIterator[str]:
+        await wait_for_backend()
+        yield "private response"
+
+    async def consume() -> None:
+        async for _ in coordinator.run_stream("session-a", "first", SessionWorkKind.CHAT_STREAM, stream):
+            pass
+
+    task = asyncio.create_task(consume())
+    try:
+        await asyncio.wait_for(started.wait(), timeout=3)
+        result = await coordinator.cancel_execution("session-a")
+        assert len(result.timed_out) == 1
+        message = next(record.message for record in caplog.records if "await_chain=" in record.message)
+        assert "request_id=first" in message
+        assert "await_chain=coordinator.py:" in message
+        assert ":produce -> " in message
+        assert ":wait_for_backend" in message
+        assert "private response" not in message
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+        await coordinator.close()
+
+
+@pytest.mark.asyncio
 async def test_cancel_timeout_keeps_resistant_execution_tracked() -> None:
     coordinator = RuntimeSessionCoordinator(cancel_timeout=0.01)
     await _register(coordinator)
@@ -528,6 +624,127 @@ async def test_cancel_timeout_keeps_resistant_execution_tracked() -> None:
     assert snapshot.cancellation_requested is True
     release.set()
     assert await running == "done"
+    await coordinator.close()
+
+
+@pytest.mark.asyncio
+async def test_producer_cascade_survives_consumer_double_cancel() -> None:
+    """二次取消不得切断兜底级联（R-088 串轮根因之一）。
+
+    消费者任务在级联 await 期间被再次取消时，裸 await 会被打断、producer 的
+    终态标记随之丢失。shield 保证级联转后台继续并完成终态登记；取消语义按
+    原样向上还原。
+    """
+    coordinator = RuntimeSessionCoordinator()
+    await _register(coordinator)
+    cascade_done = asyncio.Event()
+    original_cancel = coordinator.cancel_execution
+
+    async def slow_cancel(*args, **kwargs):
+        result = await original_cancel(*args, **kwargs)
+        # 拉长级联窗口，给二次取消留出确定的插入点
+        await asyncio.sleep(0.05)
+        cascade_done.set()
+        return result
+
+    coordinator.cancel_execution = slow_cancel  # type: ignore[method-assign]
+
+    async def source():
+        yield "first"
+        await asyncio.Event().wait()
+
+    async def consume() -> None:
+        async with aclosing(coordinator.run_stream(
+            "session-a", "request-1", SessionWorkKind.CHAT_STREAM, source,
+        )) as stream:
+            async for _item in stream:
+                pass
+
+    task = asyncio.create_task(consume())
+    for _ in range(100):
+        snapshot = coordinator.snapshot_session("session-a")
+        if snapshot is not None and snapshot.executions and snapshot.executions[-1].state is (
+            SessionExecutionState.RUNNING
+        ):
+            break
+        await asyncio.sleep(0.01)
+    assert snapshot is not None and snapshot.executions[-1].state is SessionExecutionState.RUNNING
+
+    task.cancel()  # 第一次取消：消费者进入 finally 兜底级联
+    await asyncio.sleep(0.01)  # 级联已在 slow_cancel 的 50ms 窗口内
+    task.cancel()  # 第二次取消：正好打断 shield await（历史切断点）
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert cascade_done.is_set() is False, "级联此刻应仍在后台窗口中"
+    await asyncio.wait_for(cascade_done.wait(), timeout=2)
+    snapshot = coordinator.snapshot_session("session-a")
+    assert snapshot is not None
+    assert snapshot.executions[-1].state is SessionExecutionState.CANCELLED, (
+        "二次取消后兜底级联仍必须完成终态登记"
+    )
+    await coordinator.close()
+
+
+@pytest.mark.asyncio
+async def test_cancel_queued_stream_wakes_consumer_instead_of_hanging() -> None:
+    """排队取消窗口（R-088 启动窗口变体）：produce 未启动时取消执行，消费者的
+    queue.get() 必须被终止项唤醒——否则 dispatch 挂死成 keepalive 僵尸。
+    A 占住 lane，B 排队；按 request_id 取消 B 不得波及 A。"""
+    coordinator = RuntimeSessionCoordinator()
+    await _register(coordinator)
+
+    started_a = asyncio.Event()
+
+    async def source_a():
+        yield "a-first"
+        started_a.set()
+        await asyncio.Event().wait()
+
+    a_iter = coordinator.run_stream(
+        "session-a", "req-a", SessionWorkKind.CHAT_STREAM, source_a
+    )
+    await anext(a_iter)
+    await started_a.wait()
+
+    b_done = asyncio.Event()
+    b_error: list[BaseException | None] = [None]
+
+    async def source_b():
+        yield "never"
+
+    async def consume_b() -> None:
+        try:
+            async with aclosing(coordinator.run_stream(
+                "session-a", "req-b", SessionWorkKind.CHAT_STREAM, source_b,
+            )) as stream:
+                async for _item in stream:
+                    pass
+        except BaseException as exc:  # noqa: BLE001 - 测试观察取消语义
+            b_error[0] = exc
+        finally:
+            b_done.set()
+
+    b_task = asyncio.create_task(consume_b())
+    snapshot = None
+    for _ in range(100):
+        snapshot = coordinator.snapshot_session("session-a")
+        execs = (
+            {item.request_id: item for item in snapshot.executions}
+            if snapshot is not None else {}
+        )
+        b_exec = execs.get("req-b")
+        if b_exec is not None and b_exec.state.value == "queued":
+            break
+        await asyncio.sleep(0.01)
+    assert b_exec is not None and b_exec.state.value == "queued"
+
+    result = await coordinator.cancel_execution("session-a", request_id="req-b")
+    assert result.cancelled == 1
+    await asyncio.wait_for(b_done.wait(), timeout=2), "消费者必须被唤醒而非挂死"
+    assert isinstance(b_error[0], asyncio.CancelledError)
+    assert started_a.is_set(), "按 request_id 取消不得波及运行中的 A"
+
+    await a_iter.aclose()
     await coordinator.close()
 
 
@@ -1474,6 +1691,54 @@ async def test_team_stream_receives_context_and_parks_persistent_owner() -> None
     await coordinator.close()
 
 
+@pytest.mark.asyncio
+async def test_team_round_park_commits_waiting_for_input_fact() -> None:
+    """Park must commit a durable waiting_for_input fact, not just mutate memory.
+
+    The team.idle lamp frame is unversioned and ignored by version-gated
+    consumers; the client converges only on the versioned idle frame that the
+    before_change sink publishes. A park that skips the commit leaves the
+    execution fact running forever (B_20261209 team 卡死).
+    """
+    coordinator = RuntimeSessionCoordinator()
+    await _register(coordinator)
+    release = asyncio.Event()
+    observed: list[SessionExecutionState] = []
+    coordinator._registry.set_before_change(lambda snapshot: observed.append(snapshot.state))
+
+    async def operation(context: TeamExecutionContext):
+        del context
+        yield "accepted"
+        await release.wait()
+
+    stream = coordinator.run_team_stream(
+        "session-a",
+        "team-request",
+        SessionWorkKind.TEAM_REQUEST,
+        operation,
+        channel_id="web",
+        details=TeamExecutionDetails(waiter_kind=TeamWaiterKind.PERSISTENT),
+    )
+    assert await anext(stream) == "accepted"
+
+    coordinator.mark_session_waiting_for_input("session-a", 1)
+    assert observed[-1] is SessionExecutionState.WAITING_FOR_INPUT
+
+    # A repeated park (team.idle followed by the EOF fallback) must be a
+    # no-op: already parked, no second fact commit, no extra revision bump.
+    observed.clear()
+    coordinator.mark_session_waiting_for_input("session-a", 1)
+    assert observed == []
+
+    coordinator.resume_waiting_for_input("session-a", 1)
+    coordinator.resume_waiting_for_input("session-a", 1)
+    assert observed == [SessionExecutionState.RUNNING]
+
+    release.set()
+    await stream.aclose()
+    await coordinator.close()
+
+
 def _team_interaction_ids(item: str) -> frozenset[str]:
     return frozenset({item.removeprefix("ask:")}) if item.startswith("ask:") else frozenset()
 
@@ -1572,6 +1837,39 @@ async def test_failed_team_control_answer_keeps_interaction_pending() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fail", [False, True])
+async def test_team_control_answer_after_idle_preserves_delivery_outcome(fail: bool) -> None:
+    coordinator = RuntimeSessionCoordinator()
+    await _register(coordinator)
+    release = asyncio.Event()
+    stream = await _start_team_request_waiting_on(coordinator, "call-1", release)
+    try:
+        coordinator.mark_session_waiting_for_input("session-a", 1)
+        assert _team_request_execution(coordinator).state is SessionExecutionState.WAITING_FOR_INPUT
+        assert not coordinator.has_control_target("session-a", "call-other")
+        assert not coordinator.has_control_target("session-other", "call-1")
+        assert coordinator.has_control_target("session-a", "call-1")
+
+        if fail:
+            with pytest.raises(RuntimeError, match="not delivered"):
+                await _answer_team_control(coordinator, "call-1", fail=True)
+        else:
+            await _answer_team_control(coordinator, "call-1")
+
+        expected_controls = frozenset({"call-1"}) if fail else frozenset()
+        assert _team_request_execution(coordinator).waiting_control_ids == expected_controls
+        release.set()
+        async for _ in stream:
+            pass
+        expected_state = SessionExecutionState.WAITING_FOR_CONTROL if fail else SessionExecutionState.SUCCEEDED
+        assert _team_request_execution(coordinator).state is expected_state
+    finally:
+        release.set()
+        await stream.aclose()
+        await coordinator.close()
+
+
+@pytest.mark.asyncio
 async def test_team_control_answer_only_releases_its_own_interaction() -> None:
     coordinator = RuntimeSessionCoordinator()
     await _register(coordinator)
@@ -1585,6 +1883,103 @@ async def test_team_control_answer_only_releases_its_own_interaction() -> None:
     release.set()
     await stream.aclose()
     await coordinator.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("parked", [False, True])
+@pytest.mark.parametrize("fail", [False, True])
+async def test_team_observer_does_not_own_broadcast_control(parked: bool, fail: bool) -> None:
+    coordinator = RuntimeSessionCoordinator()
+    await _register(coordinator)
+    release = asyncio.Event()
+    observer_release = asyncio.Event()
+    stream = await _start_team_request_waiting_on(coordinator, "call-1", release)
+
+    async def observe(_context: TeamExecutionContext):
+        yield "ask:call-1"
+        await observer_release.wait()
+
+    observer = coordinator.run_team_stream(
+        "session-a", "observer", SessionWorkKind.TEAM_REQUEST, observe,
+        details=TeamExecutionDetails(waiter_kind=TeamWaiterKind.PERSISTENT, observation_only=True),
+        interaction_ids=_team_interaction_ids,
+    )
+    try:
+        assert await anext(observer) == "ask:call-1"
+        snapshot = coordinator.snapshot_session("session-a")
+        observed = next(item for item in snapshot.executions if item.request_id == "observer")
+        assert observed.waiting_control_ids == frozenset()
+        if parked:
+            coordinator.mark_session_waiting_for_input("session-a", 1)
+        owner = _team_request_execution(coordinator)
+        recovered = coordinator.recoverable_control("session-a", "call-1", owner.execution_id)
+        assert recovered is not None and recovered.execution_id == owner.execution_id
+
+        if fail:
+            with pytest.raises(RuntimeError, match="not delivered"):
+                await _answer_team_control(coordinator, "call-1", fail=True)
+        else:
+            await _answer_team_control(coordinator, "call-1")
+        expected = frozenset({"call-1"}) if fail else frozenset()
+        assert _team_request_execution(coordinator).waiting_control_ids == expected
+        assert coordinator.unanswered_interactions("session-a") == expected
+        release.set()
+        async for _ in stream:
+            pass
+        expected_state = SessionExecutionState.WAITING_FOR_CONTROL if fail else SessionExecutionState.SUCCEEDED
+        assert _team_request_execution(coordinator).state is expected_state
+        observed_handle = coordinator._registry.get(observed.execution_id)
+        assert observed_handle.task is not None and not observed_handle.task.done()
+    finally:
+        release.set()
+        observer_release.set()
+        await observer.aclose()
+        await stream.aclose()
+        await coordinator.close()
+
+
+@pytest.mark.asyncio
+async def test_unary_team_observer_forwards_question_without_owning_it() -> None:
+    coordinator = RuntimeSessionCoordinator()
+    await _register(coordinator)
+
+    async def observe() -> str:
+        return "ask:call-1"
+
+    try:
+        result = await coordinator.run_unary(
+            "session-a", "observer", SessionWorkKind.TEAM_REQUEST, observe,
+            team=TeamExecutionDetails(waiter_kind=TeamWaiterKind.PERSISTENT, observation_only=True),
+            interaction_ids=_team_interaction_ids,
+        )
+        assert result == "ask:call-1"
+        assert not coordinator.unanswered_interactions("session-a")
+        assert not coordinator.has_control_target("session-a", "call-1")
+    finally:
+        await coordinator.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", [
+    SessionExecutionState.RUNNING,
+    SessionExecutionState.WAITING_FOR_INPUT,
+    SessionExecutionState.WAITING_FOR_CONTROL,
+])
+async def test_observation_only_execution_cannot_be_a_control_parent(state: SessionExecutionState) -> None:
+    coordinator = RuntimeSessionCoordinator()
+    await _register(coordinator)
+    observed = SessionExecutionHandle(
+        execution_id="observer", session_id="session-a", request_id="observer",
+        generation=1, work_kind=SessionWorkKind.TEAM_REQUEST, state=state,
+        team=TeamExecutionDetails(waiter_kind=TeamWaiterKind.PERSISTENT, observation_only=True),
+        waiting_control_ids=frozenset({"call-1"}),
+    )
+    coordinator._registry.register(observed)
+    try:
+        assert not coordinator.has_control_target("session-a", "call-1")
+        assert coordinator.recoverable_control("session-a", "call-1", observed.execution_id) is None
+    finally:
+        await coordinator.close()
 
 
 @pytest.mark.asyncio

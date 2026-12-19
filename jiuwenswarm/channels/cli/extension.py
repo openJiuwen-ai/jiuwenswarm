@@ -158,7 +158,11 @@ def read_state(payload: dict[str, Any]) -> dict[str, Any]:
     state = payload.get("state")
     if not isinstance(state, dict) or not isinstance(state.get("active"), list):
         raise ClientError("INVALID_RESPONSE", "查询响应缺少 active 状态，不能判断包是否生效。")
-    if not isinstance(state.get("installed"), list) or any(not isinstance(item, dict) for item in state["active"]):
+    if any(not isinstance(item, dict) for item in state["active"]):
+        raise ClientError("INVALID_RESPONSE", "查询响应中的包状态不完整。")
+    if not isinstance(state.get("installed"), list) or any(
+        not isinstance(item, str) for item in state["installed"]
+    ):
         raise ClientError("INVALID_RESPONSE", "查询响应中的包状态不完整。")
     if not isinstance(state.get("installed_packages", []), list):
         raise ClientError("INVALID_RESPONSE", "查询响应中的安装副本记录不合法。")
@@ -172,9 +176,10 @@ def active_record(state: dict[str, Any], package_id: str) -> dict[str, Any] | No
     return records[0] if records else None
 
 
-def has_installed_copy(state: dict[str, Any], package_id: str) -> bool:
+def has_installed_copy(state: dict[str, Any], package_id: str, *, version: str | None = None) -> bool:
     return any(
         isinstance(item, dict) and item.get("package_id") == package_id
+        and (version is None or item.get("version") == version)
         for item in state.get("installed_packages", [])
     )
 
@@ -312,14 +317,19 @@ async def perform(
             result.update(ok=True, status="SUCCESS")
             return 0
         record = active_record(before, package_id)
-        if action == "install" and (record or has_installed_copy(before, package_id)):
-            raise ClientError("PACKAGE_ALREADY_PRESENT", "已有同 ID 包或安装副本；请先确定更新方式，不会自动卸载或覆盖。")
+        if action == "install":
+            version = result["version"]
+            already_active = record is not None and record.get("version") == version
+            if already_active or has_installed_copy(before, package_id, version=version):
+                raise ClientError("PACKAGE_ALREADY_PRESENT", "已有同 ID、同版本的安装副本；请使用新版本 ZIP 或重载当前版本。")
+            params = {"paths": [result["server_path"]]}
+        else:
+            version = (record or {}).get("version")
+            params = {"package_id": package_id}
         if action == "reload" and record is None:
             raise ClientError("PACKAGE_NOT_ACTIVE", "包尚未激活，不能执行热重载。")
         if action == "uninstall" and record is None and not has_installed_copy(before, package_id):
             raise ClientError("PACKAGE_NOT_FOUND", "没有找到目标包或安装副本。")
-        version = result.get("version") if action == "install" else (record or {}).get("version")
-        params = {"paths": [result["server_path"]]} if action == "install" else {"package_id": package_id}
         try:
             payload = await client.request(action, params)
             if "reports" in payload:

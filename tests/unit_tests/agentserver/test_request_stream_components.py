@@ -6,13 +6,17 @@ from __future__ import annotations
 import asyncio
 import threading
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
 from agent_gateway.common.session_message import SESSION_MESSAGE_INTERNAL_KEY
+from jiuwenswarm.agents.harness.team.team_manager import TeamManager
 from jiuwenswarm.runtime.session.model import TEAM_EXECUTION_CONTEXT_METADATA_KEY
+from jiuwenswarm.server.runtime.agent_adapter.execution_driver import ExecutionDriver
 from jiuwenswarm.server.runtime.agent_adapter.history_committer import HistoryCommitter
 from jiuwenswarm.server.runtime.agent_adapter.request_context import RequestContext
+from jiuwenswarm.server.runtime.agent_adapter.stream_projection import StreamResponsePipeline
 from jiuwenswarm.server.runtime.agent_adapter.stream_projector import StreamProjector
 from jiuwenswarm.server.runtime.session.history_io import run_history_io
 
@@ -33,7 +37,9 @@ def test_request_context_normalizes_an_envelope_without_mutating_it():
         "metadata": {"cwd": " D:/cwd ", "scene": "params", TEAM_EXECUTION_CONTEXT_METADATA_KEY: "untrusted"},
     }
     metadata = {"scene": "envelope", "project_dir": "ignored", "other": True}
-    context = RequestContext.from_request(request(params, metadata), strip_debug=strip_debug)
+    context = RequestContext.from_request(
+        request(params, metadata), strip_debug=strip_debug, turn_language="en",
+    )
     assert context.query == "inspect"
     assert context.request_debug is True
     assert context.channel == "tui" and context.request_channel == ""
@@ -47,6 +53,14 @@ def test_request_context_normalizes_an_envelope_without_mutating_it():
     context.params["query"] = "request-local"
     context.trusted_dirs.append("another")
     assert params["query"] == "" and params["trusted_dirs"] == [" D:/safe ", 12, ""]
+
+
+def test_request_context_ignores_ui_language():
+    params = {"query": "hello", "ui_language": "zh"}
+    context = RequestContext.from_request(
+        request(params), strip_debug=strip_debug, turn_language="en",
+    )
+    assert context.language == "en"
 
 
 @pytest.mark.parametrize("extra", [{"team": True}, {SESSION_MESSAGE_INTERNAL_KEY: {"id": "m1"}}])
@@ -75,6 +89,70 @@ def make_committer(write, request_id="request"):
         write_record=write, decorate_web=decorate, decorate_heartbeat=decorate,
         decorate_cross_session=decorate, resolve_final_timestamp=timestamp,
     )
+
+
+@pytest.mark.asyncio
+async def test_closing_response_detaches_full_waiter_before_reasoning_write():
+    manager = TeamManager()
+    queue = asyncio.Queue(maxsize=1)
+    queue.put_nowait({"event_type": "chat.reasoning"})
+    history_started, release_history = asyncio.Event(), asyncio.Event()
+    release_admission = AsyncMock()
+    manager.begin_round("session", "request", terminal_armed=True, release_admission=release_admission)
+
+    async def produce():
+        manager.add_waiter("session", "request", queue)
+        try:
+            yield SimpleNamespace(payload={})
+            await asyncio.Future()
+        finally:
+            manager.remove_waiter("session", "request")
+
+    driver = ExecutionDriver(produce, capacity=1)
+
+    async def consume():
+        _, chunk = await driver.queue.get()
+        yield chunk
+
+    async def write(**record):
+        history_started.set()
+        await release_history.wait()
+
+    committer = make_committer(write)
+    committer.pending_reasoning_chunks.append("partial reasoning")
+    pipeline = SimpleNamespace(
+        driver=driver,
+        _consume=consume,
+        completion=SimpleNamespace(observe=lambda chunk: None),
+        cid="web",
+        projector=SimpleNamespace(team_a2ui_tasks={}),
+        history_committer=committer,
+        is_proactive_request=False,
+        _persist_undelivered_inputs=AsyncMock(),
+    )
+    stream = StreamResponsePipeline.run(pipeline)
+    await anext(stream)
+    terminal = asyncio.create_task(manager.broadcast_event("session", {
+        "event_type": "chat.processing_status",
+        "is_processing": False,
+        "is_complete": True,
+    }))
+    await asyncio.sleep(0)
+    closing = asyncio.create_task(stream.aclose())
+    try:
+        await asyncio.wait_for(history_started.wait(), timeout=2)
+        assert driver.done.is_set()
+        assert not manager.has_waiters("session")
+        assert not closing.done()
+        await asyncio.wait_for(terminal, timeout=2)
+        release_admission.assert_awaited_once()
+        assert not manager.is_round_active("session")
+    finally:
+        release_history.set()
+        await asyncio.wait_for(closing, timeout=2)
+        await asyncio.gather(terminal, return_exceptions=True)
+    assert not committer.pending_reasoning_chunks
+    pipeline._persist_undelivered_inputs.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -221,6 +299,117 @@ async def test_history_committer_preserves_reasoning_on_aborted_non_goal_stream(
     assert writes[0]["extra"]["reasoning_content"] == "unfinished reasoning"
     assert writes[0]["extra"]["reasoning_output_order"] == {"sequence": 4}
     assert committer.pending_final_chunks == ["unfinished answer"]
+
+
+@pytest.mark.asyncio
+async def test_history_committer_partial_final_marks_extra():
+    writes = []
+
+    async def write(**record):
+        writes.append(record)
+
+    committer = make_committer(write)
+    committer.note_durable_pending_final_delta("shown body", {})
+    await committer.persist_pending_final_text(partial=True)
+    assert len(writes) == 1 and writes[0]["event_type"] == "chat.final"
+    assert writes[0]["content"] == "shown body"
+    assert writes[0]["extra"].get("partial") is True
+    assert not committer.pending_final_chunks
+
+
+@pytest.mark.asyncio
+async def test_cancelled_non_goal_stream_persists_partial_final():
+    """Stop / disconnect cancel: keep already-shown body for history restore (#7693)."""
+    writes = []
+
+    async def write(**record):
+        writes.append(record)
+
+    async def produce():
+        yield SimpleNamespace(payload={"event_type": "chat.delta", "content": "12"})
+        await asyncio.Future()
+
+    driver = ExecutionDriver(produce, capacity=4)
+    committer = make_committer(write)
+    committer.note_durable_pending_final_delta("12", {})
+    committer.note_durable_pending_final_delta("34", {})
+    committer.note_durable_reasoning_delta({})
+    committer.pending_reasoning_chunks.append("think")
+
+    async def consume():
+        kind, chunk = await driver.queue.get()
+        assert kind == "chunk"
+        yield chunk
+        await asyncio.Future()
+
+    pipeline = SimpleNamespace(
+        driver=driver,
+        _consume=consume,
+        completion=SimpleNamespace(observe=lambda chunk: None, status="success"),
+        cid="web",
+        projector=SimpleNamespace(team_a2ui_tasks={}),
+        history_committer=committer,
+        is_proactive_request=False,
+        _persist_undelivered_inputs=AsyncMock(),
+    )
+    stream = StreamResponsePipeline.run(pipeline)
+    await anext(stream)
+    await stream.aclose()
+
+    assert driver.cancellation is not None
+    finals = [r for r in writes if r.get("event_type") == "chat.final"]
+    assert len(finals) == 1
+    assert finals[0]["content"] == "1234"
+    assert finals[0]["extra"].get("partial") is True
+    # Pending reasoning attaches onto the partial final (same as normal final path).
+    assert finals[0]["extra"].get("reasoning_content") == "think"
+    assert not committer.pending_final_chunks
+    assert pipeline.completion.status == "success"
+
+
+@pytest.mark.asyncio
+async def test_non_goal_stream_without_cancellation_skips_body_final():
+    """Error / clean end without producer cancel: do not treat half body as final."""
+    writes = []
+
+    async def write(**record):
+        writes.append(record)
+
+    async def produce():
+        yield SimpleNamespace(payload={"event_type": "chat.delta", "content": "x"})
+        return
+
+    driver = ExecutionDriver(produce, capacity=4)
+    committer = make_committer(write)
+    committer.note_durable_pending_final_delta("orphan half", {})
+    committer.note_durable_reasoning_delta({})
+    committer.pending_reasoning_chunks.append("reason only")
+
+    async def consume():
+        kind, chunk = await driver.queue.get()
+        assert kind == "chunk"
+        yield chunk
+        await driver.done.wait()
+
+    pipeline = SimpleNamespace(
+        driver=driver,
+        _consume=consume,
+        completion=SimpleNamespace(observe=lambda chunk: None),
+        cid="web",
+        projector=SimpleNamespace(team_a2ui_tasks={}),
+        history_committer=committer,
+        is_proactive_request=False,
+        _persist_undelivered_inputs=AsyncMock(),
+    )
+    stream = StreamResponsePipeline.run(pipeline)
+    await anext(stream)
+    # Producer finished normally; close must not set cancellation.
+    await stream.aclose()
+
+    assert driver.cancellation is None
+    assert not any(r.get("event_type") == "chat.final" for r in writes)
+    assert any(r.get("event_type") == "chat.reasoning" for r in writes)
+    assert committer.pending_final_chunks == ["orphan half"]
 
 
 class BlockBuffer:

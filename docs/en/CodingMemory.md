@@ -4,11 +4,33 @@ The bundled **Agent Memory** plugin provides memory for single-agent Work and Co
 
 ## Configuration
 
-In WorkSwarm personal edition, the memory plugin uses only the built-in HTTP service. WorkSwarm starts the authenticated listener on loopback during startup and stops it during shutdown. The plugin connects automatically; its detail page shows whether the service is running. SDK mode, custom service URLs and saved client API keys no longer apply. Enterprise does not start this single-identity listener.
+The WorkSwarm personal-edition memory plugin defaults to the agent-memory Local service. Run `uv sync` to install dependencies. JiuwenMemory is pinned to `4455e918216da24173f9b88f05a33a5b13d17fc6`, which provides Local credential validation, connection repair and model synchronization.
+
+New user configuration files set the following YAML boolean to `true`, enabling automatic connection. **This saves user prompts and final answers**, including ordinary conversations while the memory plugin is enabled. Set it to `false` to opt out. Existing user configuration values are preserved. Turning off the session's memory plugin stops recall and writeback for that session.
+
+```yaml
+memory:
+  builtin:
+    jiuwen:
+      mode: local
+      allow_capture_all: true
+```
+
+`allow_capture_all` must be the YAML boolean `true`; the string `"true"` does not authorize capture. When the installation ID or valid credentials are missing, startup initializes an empty memory home, creates or repairs the JiuwenSwarm installation, and merges `connection: local`, `install_id` and `project` into the user configuration, preserving other settings and comments. Existing valid credentials need no new consent; startup still validates them and completes the connection fields. Service outages and filesystem permission errors are reported as failures and do not trigger credential replacement.
+
+Automatic initialization requires a nonexistent or completely empty memory home. If any file, hidden file or empty subdirectory exists but `service.yaml` is missing, initialization stops. Restore the original `service.yaml` or point `JIUWEN_MEMORY_HOME` to a new empty directory; keep existing data. The default home is `%LOCALAPPDATA%\jiuwen-memory` on Windows and `~/.jiuwen-memory` elsewhere; `JIUWEN_MEMORY_HOME` overrides it. Automatic initialization stores documents under `memory/` within that home and uses local hashing embeddings.
+
+You can also initialize agent-memory manually, run `jiuwen-memory connect jiuwenswarm`, and apply its connection settings. Set `JIUWEN_SWARM_CONFIG` to your Swarm user configuration file to let that command write it directly. The installation ID identifies the authorized memory space. Without consent or a dependency supporting Local, chat continues and startup logs and the plugin detail page explain the required setup. The plugin discovers or starts the Local service when first used and releases its connection when closed.
+
+The first automatic initialization uses a lexical index. It includes hashing embedder configuration, with vector indexing disabled and no embedder injected into the SQLite index. Existing services retain their vector settings.
+
+Local memory uses the registered installation token and project. Automatic recall, writeback, and task tools share the current conversation ID. The legacy HTTP listener uses the configured `user_id` and `session_id`.
 
 `memory.plugin.default_enabled` controls the default for new sessions; existing sessions keep their saved choice. New sessions default to on regardless of legacy memory settings such as `memory.engine: none`. The listener starts independently of this setting. `modes.code.memory.enabled` still controls the separate `ProjectMemoryRail`. In `team.work` and `team.code`, `memory.builtin.provider=jiuwen` selects the plugin route and the session extension switch controls its use. `team.design` and an empty provider retain their original behavior.
 
-The service still reads model settings from `memory.builtin.jiuwen.sdk`, with overrides under `plugins.agent-memory-plugin.sdk`. This historical key configures server-side models, not an SDK connection. The repository template uses local hashing for embeddings. Model-based extraction requires a real LLM; without explicitly configured credentials, the service uses the default Swarm model.
+After the first Local connection and when the global default model changes, Swarm sends the default model name, endpoint, provider type and credentials to the Local service. Memory encrypts the credentials; explicit Portal overrides retain priority. Incomplete model settings skip synchronization. A synchronization failure keeps the valid memory connection; saving model settings again retries it. Session model selections do not trigger synchronization. Embeddings remain service-managed and are not rebuilt when the chat model changes.
+
+The legacy HTTP listener reads model settings from `memory.builtin.jiuwen.sdk`, with overrides under `plugins.agent-memory-plugin.sdk`. The Swarm template for that listener uses local hashing for embeddings and the default Swarm model when no LLM credentials are configured.
 
 ## Tools and Call Flow
 
@@ -19,7 +41,11 @@ The service still reads model settings from `memory.builtin.jiuwen.sdk`, with ov
 | Jiuwen | `agent_memory_coding_memory_edit` | `md_filename/old_text/new_text`; replace a unique match after reading |
 | Jiuwen | `agent_memory_coding_memory_search` | `query`, optional `top_k` (default 5, range 1–50); search only the current project |
 
-Normal Jiuwen turns read the user profile and retrieve project memories. Empty results or search failures fall back to reading the project's `MEMORY.md`. The Code plugin mounts on the main Agent only. When both the user message and assistant reply are nonempty, the completed turn queues `sync_turn`; heartbeat and cron tasks do not trigger this extraction. An error or an empty extraction does not confirm a saved memory.
+Normal Jiuwen turns read the user profile and retrieve project memories. Empty results or search failures fall back to reading the project's `MEMORY.md`. The Code plugin mounts on the main Agent only. When both the user message and assistant reply are nonempty, the completed turn queues `sync_turn`. Heartbeat and cron tasks skip this extraction. In Local mode, task-bound turns save task events and unbound turns save ordinary memory. The model can use `agent_memory_continuity_task` to find, view, create, bind, or unbind tasks.
+
+When a Work, Code, or Team memory plugin closes, it waits up to 10 seconds for background writes. It then cancels local tasks and waits for them to exit before closing the provider. Writes accepted by the built-in HTTP service can still finish. New plugin writes to the same memory scope wait for them.
+
+Call write or edit tools only when the user explicitly asks to save or change memory. A write response of `{"success": true}` means the service completed the call, including when extraction found no new entries. Successful searches return a list of hits, which can be empty. Failed calls return `success: false` with a reason.
 
 ## Identity and Storage
 

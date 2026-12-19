@@ -11,6 +11,7 @@ from .bridge import resolve_checkpoint_ack
 
 class VoiceTaskServerAdapter(GatewayAdapter):
     methods = frozenset({
+        ReqMethod.VIDEO_CONVERSATION_APPEND.value,
         ReqMethod.VOICE_TASK_CHECKPOINT_ACK.value, ReqMethod.VOICE_TASK_FILES.value,
         ReqMethod.VOICE_SESSION_RECEIPTS.value, ReqMethod.VOICE_TASK_PENDING_INTERRUPT.value,
     })
@@ -70,7 +71,11 @@ class VoiceTaskServerAdapter(GatewayAdapter):
         return {"card_state": state, "card_binding": binding, "pending": state == "pending"}
 
     async def handle(self, request):
-        if request.req_method == ReqMethod.VOICE_TASK_CHECKPOINT_ACK:
+        if request.req_method == ReqMethod.VIDEO_CONVERSATION_APPEND:
+            from jiuwenswarm.server.handlers.video_conversation import append_video_conversation_request
+
+            payload = await append_video_conversation_request(request)
+        elif request.req_method == ReqMethod.VOICE_TASK_CHECKPOINT_ACK:
             payload = {"accepted": resolve_checkpoint_ack(request)}
         elif request.req_method == ReqMethod.VOICE_TASK_PENDING_INTERRUPT:
             from jiuwenswarm.server.runtime.session.lifecycle import LifecycleError, guard
@@ -101,7 +106,7 @@ class VoiceTaskServerAdapter(GatewayAdapter):
             if (request.params or {}).get("interaction_id") or (request.params or {}).get("card_binding"):
                 payload.update(self._card_status(session, request.params))
         elif request.req_method == ReqMethod.VOICE_SESSION_RECEIPTS:
-            from jiuwenswarm.extensions.video_duplex.backend.session_receipts import configure
+            from jiuwenswarm.server.runtime.session.session_receipts import configure
 
             payload = await configure(request)
         else:
@@ -110,7 +115,7 @@ class VoiceTaskServerAdapter(GatewayAdapter):
             from jiuwenswarm.server.runtime.session.session_history import (
                 flush_pending_writes, load_history_records,
             )
-            from jiuwenswarm.extensions.video_duplex.backend.video_files import (
+            from jiuwenswarm.server.runtime.video_task.files import (
                 normalize_file_items,
             )
 

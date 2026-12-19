@@ -53,6 +53,46 @@ function currentMembers() {
   return useSessionStore.getState().runtimes[SESSION_ID].teamMembers;
 }
 
+test('a reopened owner recovers usable identities from a partial live roster', () => {
+  seedOwnerTeam();
+  const store = useSessionStore.getState();
+  const before = store.getRuntime(SESSION_ID);
+  store.addTeamMember(SESSION_ID, { member_id: 'joined', status: 'busy', timestamp: 1 });
+  applyTeamSnapshotToSession(SESSION_ID, 'owner-team', {
+    members_source: 'live',
+    members: [
+      { member_id: 'writer', name: 'Writer' },
+      { member_id: 'reviewer', status: 'ready' },
+      { member_id: 'joined', status: 'ready' },
+      { member_id: ' ' },
+      null,
+    ],
+    departed_members: [{ member_id: 'former', name: 'Former writer' }],
+  }, before);
+
+  assert.deepEqual(currentMembers().map(member => [member.member_id, member.status]).sort(), [
+    ['joined', 'busy'], ['reviewer', 'ready'], ['writer', ''],
+  ]);
+  assert.deepEqual(store.getRuntime(SESSION_ID).teamDepartedMembers.map(member => [member.name, member.status]),
+    [['Former writer', 'shut_down']]);
+});
+
+test('an unrecognized roster source enriches the owner without pruning or reviving cached members', () => {
+  seedOwnerTeam();
+  const store = useSessionStore.getState();
+  store.setTeamMembers(SESSION_ID, [{ id: 'w', member_id: 'writer', status: 'busy', timestamp: 1 }]);
+  store.setTeamDepartedMembers(SESSION_ID, [{ id: 'r', member_id: 'former', status: 'shut_down', timestamp: 1 }]);
+  const before = store.getRuntime(SESSION_ID);
+  applyTeamSnapshotToSession(SESSION_ID, 'owner-team', {
+    members_source: 'future-source',
+    members_live: true,
+    members: [{ member_id: 'new', status: 'ready' }, { member_id: 'former', status: 'ready' }],
+  }, before);
+
+  assert.deepEqual(currentMembers().map(member => member.member_id).sort(), ['new', 'writer']);
+  assert.deepEqual(store.getRuntime(SESSION_ID).teamDepartedMembers.map(member => member.member_id), ['former']);
+});
+
 test('snapshot replacement keeps mirrored workers that are not in the roster', () => {
   seedOwnerTeam();
   // Live projection built from team.member.spawned events: real member + two

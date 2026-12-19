@@ -13,9 +13,20 @@ from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.runtime.agent_adapter.interface import (
     JiuWenSwarm,
+    _current_goal_stream_terminal_snapshot,
+    _current_goal_stream_terminal_state,
+    _goal_stream_identity,
+    _goal_stream_session_adapter,
+    _goal_stream_terminal_identity_matches,
+    _goal_stream_terminal_state,
     _should_record_user_history,
+    _web_goal_stream_terminal_chunks,
 )
 from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+from jiuwenswarm.server.runtime.agent_adapter.stream_execution import (
+    StreamExecutionService,
+    _GoalStreamSettlement,
+)
 
 
 class _FakeGoals:
@@ -810,6 +821,334 @@ def test_stream_end_skips_final_when_already_emitted() -> None:
     )
 
 
+@pytest.mark.parametrize("status", ["paused", "completed", "blocked"])
+def test_goal_stream_terminal_state_accepts_explicit_terminal_status(status: str) -> None:
+    payload = {"goal": {"status": status}}
+
+    assert _goal_stream_terminal_state("goal.updated", payload) is True
+
+
+def test_goal_stream_terminal_state_distinguishes_active_clear_and_unrelated_events() -> None:
+    assert _goal_stream_terminal_state(
+        "goal.snapshot", {"goal": {"status": "active"}}
+    ) is False
+    assert _goal_stream_terminal_state("goal.updated", {"goal": None}) is True
+    assert _goal_stream_terminal_state(
+        "goal.updated", {"goal": {"status": "unknown"}}
+    ) is None
+    assert _goal_stream_terminal_state(
+        "chat.final", {"goal": {"status": "completed"}}
+    ) is None
+    assert _goal_stream_terminal_state("goal.updated", {}) is None
+
+
+def test_goal_stream_identity_reads_only_valid_goal_identity() -> None:
+    assert _goal_stream_identity({"goal": {"goal_id": "goal-1", "revision": 4}}) == (
+        "goal-1",
+        4,
+    )
+    assert _goal_stream_identity({"goal": None}) == (None, None)
+    assert _goal_stream_identity({"goal": {"goal_id": "goal-1", "revision": True}}) == (
+        "goal-1",
+        None,
+    )
+
+
+def test_goal_stream_terminal_identity_tracks_logical_goal_not_physical_request() -> None:
+    assert _goal_stream_terminal_identity_matches("goal-b", 4, "goal-b", 4)
+    assert _goal_stream_terminal_identity_matches("goal-b", 4, None, None)
+    assert not _goal_stream_terminal_identity_matches("goal-a", 4, "goal-b", 4)
+    assert not _goal_stream_terminal_identity_matches("goal-b", 3, "goal-b", 4)
+
+
+@pytest.mark.parametrize("action", ["set", "resume"])
+def test_web_goal_stream_terminal_chunks_include_goal_marker_and_processing_fallback(
+    action: str,
+) -> None:
+    request = AgentRequest(
+        request_id="goal-request",
+        channel_id="web",
+        session_id="session-1",
+        req_method=ReqMethod.COMMAND_GOAL,
+        params={"action": action, "objective": "ship", "mode": "agent"},
+    )
+
+    goal = {"goal_id": "goal-1", "status": "completed", "revision": 4}
+    chunks = _web_goal_stream_terminal_chunks(
+        request,
+        "session-1",
+        True,
+        goal=goal,
+        goal_id="goal-1",
+        goal_revision=4,
+    )
+
+    assert len(chunks) == 2
+    assert all(chunk.is_complete is False for chunk in chunks)
+    expected = {
+        "session_id": "session-1",
+        "request_id": "goal-request",
+        "goal": goal,
+        "goal_id": "goal-1",
+        "goal_revision": 4,
+        "is_processing": False,
+        "is_complete": True,
+        "goal_stream_terminal": True,
+    }
+    assert chunks[0].payload == {"event_type": "goal.updated", **expected}
+    assert chunks[1].payload == {"event_type": "chat.processing_status", **expected}
+
+
+@pytest.mark.parametrize(
+    ("method", "channel", "action", "terminal_state"),
+    [
+        (ReqMethod.CHAT_SEND, "web", "set", True),
+        (ReqMethod.COMMAND_GOAL, "tui", "set", True),
+        (ReqMethod.COMMAND_GOAL, "web", "get", True),
+        (ReqMethod.COMMAND_GOAL, "web", "pause", True),
+        (ReqMethod.COMMAND_GOAL, "web", "clear", True),
+        (ReqMethod.COMMAND_GOAL, "web", "resume", False),
+        (ReqMethod.COMMAND_GOAL, "web", "resume", None),
+    ],
+)
+def test_web_goal_stream_terminal_chunks_are_scoped_to_settled_web_set_or_resume(
+    method: ReqMethod,
+    channel: str,
+    action: str,
+    terminal_state: bool | None,
+) -> None:
+    request = AgentRequest(
+        request_id="goal-request",
+        channel_id=channel,
+        session_id="session-1",
+        req_method=method,
+        params={"action": action},
+    )
+
+    assert _web_goal_stream_terminal_chunks(
+        request,
+        "session-1",
+        terminal_state,
+        goal={"goal_id": "goal-1", "status": "completed", "revision": 4},
+        goal_id="goal-1",
+        goal_revision=4,
+    ) == ()
+
+
+@pytest.mark.parametrize("mode", ["team", "team.plan", "team.plan.code", "code.team"])
+def test_web_goal_stream_terminal_chunks_do_not_change_team_lifecycle(mode: str) -> None:
+    request = AgentRequest(
+        request_id="goal-request",
+        channel_id="web",
+        session_id="session-1",
+        req_method=ReqMethod.COMMAND_GOAL,
+        params={"action": "set", "mode": mode},
+    )
+
+    assert _web_goal_stream_terminal_chunks(
+        request,
+        "session-1",
+        True,
+        goal={"goal_id": "goal-1", "status": "completed", "revision": 4},
+        goal_id="goal-1",
+        goal_revision=4,
+    ) == ()
+
+
+def test_web_goal_stream_terminal_chunks_honor_explicit_team_flag() -> None:
+    request = AgentRequest(
+        request_id="goal-request",
+        channel_id="web",
+        session_id="session-1",
+        req_method=ReqMethod.COMMAND_GOAL,
+        params={"action": "set", "mode": "agent", "team": True},
+    )
+
+    assert _web_goal_stream_terminal_chunks(
+        request,
+        "session-1",
+        True,
+        goal={"goal_id": "goal-1", "status": "completed", "revision": 4},
+        goal_id="goal-1",
+        goal_revision=4,
+    ) == ()
+
+
+def test_current_goal_stream_terminal_state_rechecks_live_record() -> None:
+    goals = _FakeGoals()
+    goals.record = GoalRecord.create(session_id="session-1", objective="finish")
+    adapter = _adapter(goals)
+
+    assert _current_goal_stream_terminal_state(adapter, "session-1") is False
+
+    goals.record.status = GoalStatus.COMPLETED
+    assert _current_goal_stream_terminal_state(adapter, "session-1") is True
+    assert _current_goal_stream_terminal_snapshot(adapter, "session-1") == (
+        True,
+        goals.record.goal_id,
+        goals.record.revision,
+    )
+
+    goals.record = None
+    assert _current_goal_stream_terminal_state(adapter, "session-1") is True
+
+
+def test_current_goal_stream_terminal_state_is_unknown_without_live_manager() -> None:
+    adapter = SimpleNamespace(_is_session_scoped_adapter=True, _instance=SimpleNamespace())
+
+    assert _current_goal_stream_terminal_state(adapter, "session-1") is None
+
+
+def test_current_goal_stream_terminal_state_rejects_another_session_adapter() -> None:
+    goals = _FakeGoals()
+    goals.record = GoalRecord.create(session_id="session-1", objective="finish")
+    goals.record.status = GoalStatus.COMPLETED
+    adapter = _adapter(goals)
+    adapter._parent_session_id = "session-1"
+    adapter._session_adapter_key = lambda value: str(value or "default")
+
+    assert _current_goal_stream_terminal_state(adapter, "session-2") is None
+
+
+def test_retained_goal_stream_adapter_survives_root_cache_eviction() -> None:
+    goals = _FakeGoals()
+    goals.record = GoalRecord.create(session_id="session-1", objective="finish")
+    goals.record.status = GoalStatus.COMPLETED
+    child = _adapter(goals)
+    child._parent_session_id = "session-1"
+    child._session_adapter_key = lambda value: str(value or "default")
+    cached = {"session-1": child}
+    root = SimpleNamespace(
+        _is_session_scoped_adapter=False,
+        _get_cached_session_adapter=lambda session_id: cached.get(session_id),
+    )
+
+    retained = _goal_stream_session_adapter(root, "session-1")
+    cached.clear()
+
+    assert _goal_stream_session_adapter(root, "session-1") is None
+    assert retained is child
+    assert _current_goal_stream_terminal_state(retained, "session-1") is True
+
+
+def test_goal_stream_settlement_rechecks_live_identity_before_emission() -> None:
+    goals = _FakeGoals()
+    goals.record = GoalRecord.create(session_id="session-1", objective="finish")
+    goals.record.status = GoalStatus.COMPLETED
+    adapter = _adapter(goals)
+    request = AgentRequest(
+        request_id="goal-request",
+        channel_id="web",
+        session_id="session-1",
+        req_method=ReqMethod.COMMAND_GOAL,
+        params={"action": "set", "mode": "agent"},
+    )
+    ports = SimpleNamespace(
+        goal_stream_terminal_state=_goal_stream_terminal_state,
+        goal_stream_identity=_goal_stream_identity,
+        goal_stream_session_adapter=_goal_stream_session_adapter,
+        current_goal_stream_terminal_snapshot=_current_goal_stream_terminal_snapshot,
+        goal_stream_terminal_identity_matches=_goal_stream_terminal_identity_matches,
+        web_goal_stream_terminal_chunks=_web_goal_stream_terminal_chunks,
+    )
+    settlement = _GoalStreamSettlement(
+        request=request,
+        session_id="session-1",
+        adapter=adapter,
+        ports=ports,
+    )
+    goal = {
+        "goal_id": goals.record.goal_id,
+        "status": "completed",
+        "revision": goals.record.revision,
+    }
+
+    settlement.observe({"event_type": "goal.updated", "goal": goal})
+    chunks = settlement.terminal_chunks()
+
+    assert [chunk.payload["event_type"] for chunk in chunks] == [
+        "goal.updated",
+        "chat.processing_status",
+    ]
+    assert all(chunk.payload["goal_stream_terminal"] is True for chunk in chunks)
+    assert settlement.terminal_chunks() == ()
+
+
+def test_goal_stream_settlement_rejects_a_newer_live_revision() -> None:
+    goals = _FakeGoals()
+    goals.record = GoalRecord.create(session_id="session-1", objective="finish")
+    goals.record.status = GoalStatus.COMPLETED
+    adapter = _adapter(goals)
+    request = AgentRequest(
+        request_id="goal-request",
+        channel_id="web",
+        session_id="session-1",
+        req_method=ReqMethod.COMMAND_GOAL,
+        params={"action": "set", "mode": "agent"},
+    )
+    settlement = _GoalStreamSettlement(
+        request=request,
+        session_id="session-1",
+        adapter=adapter,
+        ports=SimpleNamespace(
+            goal_stream_terminal_state=_goal_stream_terminal_state,
+            goal_stream_identity=_goal_stream_identity,
+            goal_stream_session_adapter=_goal_stream_session_adapter,
+            current_goal_stream_terminal_snapshot=_current_goal_stream_terminal_snapshot,
+            goal_stream_terminal_identity_matches=_goal_stream_terminal_identity_matches,
+            web_goal_stream_terminal_chunks=_web_goal_stream_terminal_chunks,
+        ),
+    )
+    observed_revision = goals.record.revision
+    settlement.observe({
+        "event_type": "goal.updated",
+        "goal": {
+            "goal_id": goals.record.goal_id,
+            "status": "completed",
+            "revision": observed_revision,
+        },
+    })
+    goals.record.revision = observed_revision + 1
+
+    assert settlement.terminal_chunks() == ()
+
+
+async def test_stream_facade_injects_goal_settlement_ports(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+
+    async def fake_run(service, _request):
+        captured["ports"] = service._ports
+        if False:
+            yield None
+
+    monkeypatch.setattr(StreamExecutionService, "run", fake_run)
+    facade = JiuWenSwarm.__new__(JiuWenSwarm)
+    request = AgentRequest(
+        request_id="goal-request",
+        channel_id="web",
+        session_id="session-1",
+        req_method=ReqMethod.COMMAND_GOAL,
+        params={"action": "set", "mode": "agent"},
+    )
+
+    assert [chunk async for chunk in facade._process_message_stream(request)] == []
+    ports = captured["ports"]
+    assert ports.goal_stream_terminal_state is _goal_stream_terminal_state
+    assert ports.goal_stream_identity is _goal_stream_identity
+    assert ports.goal_stream_session_adapter is _goal_stream_session_adapter
+    assert (
+        ports.current_goal_stream_terminal_snapshot
+        is _current_goal_stream_terminal_snapshot
+    )
+    assert (
+        ports.goal_stream_terminal_identity_matches
+        is _goal_stream_terminal_identity_matches
+    )
+    assert ports.web_goal_stream_terminal_chunks is _web_goal_stream_terminal_chunks
+
+
 async def test_record_goal_set_history_writes_objective_flags(monkeypatch: pytest.MonkeyPatch) -> None:
     from collections import Counter
 
@@ -915,3 +1254,72 @@ async def test_record_goal_completed_history_is_idempotent(monkeypatch: pytest.M
         goal_payload={"goal_id": "g2", "status": "active"},
     )
     assert captured == []
+
+
+@pytest.mark.parametrize("field", ["error", "detail"])
+def test_execution_error_recovers_safe_reason_from_provider_failure(field):
+    payload = {"code": "round_execution_error", field: "ReadTimeout: Authorization: Bearer secret"}
+    chunk = {"type": "execution.error", "payload": payload}
+
+    for frame in (chunk, SimpleNamespace(**chunk)):
+        event = JiuWenSwarmDeepAdapter.parse_stream_chunk(frame)
+        assert event["message"] == "ReadTimeout"
+        assert event["code"] == "round_execution_error"
+        assert "secret" not in str(event)
+
+
+def test_execution_error_preserves_message_and_omits_unsafe_diagnostics():
+    payload = {"message": "Session expired", "detail": "ReadTimeout"}
+    frame = SimpleNamespace(type="execution.error", payload=payload)
+    assert JiuWenSwarmDeepAdapter.parse_stream_chunk(frame)["message"] == "Session expired"
+
+    frame.payload = {"detail": "Bearer secret"}
+    assert JiuWenSwarmDeepAdapter.parse_stream_chunk(frame)["message"] == "execution error"
+
+
+def test_task_failure_projects_the_same_safe_reason_for_sdk_and_dict_frames():
+    text = "RateLimitError: Authorization: Bearer secret"
+    payload = {"type": "task_failed", "data": [{"text": text}]}
+    sdk_payload = SimpleNamespace(type=SimpleNamespace(value="task_failed"), data=[SimpleNamespace(text=text)])
+    frames = [
+        {"type": "controller_output", "payload": payload},
+        SimpleNamespace(type="controller_output", payload=payload),
+        SimpleNamespace(type="controller_output", payload=sdk_payload),
+    ]
+    for frame in frames:
+        event = JiuWenSwarmDeepAdapter.parse_stream_chunk(frame)
+        assert event["event_type"] == "chat.error"
+        assert event["error"] == "RateLimitError"
+
+
+@pytest.mark.parametrize("text", [
+    "Tool execution timed out after 300s", "任务执行超时", "CLI timeout", "internal wrapper: CLI timeout",
+])
+def test_unrelated_timeout_is_not_a_model_failure(text):
+    payload = SimpleNamespace(type="task_failed", data=[SimpleNamespace(text=text)])
+    frame = SimpleNamespace(type="controller_output", payload=payload)
+    assert JiuWenSwarmDeepAdapter.parse_stream_chunk(frame)["error"] == text
+    event = JiuWenSwarmDeepAdapter.parse_stream_chunk({"type": "execution.error", "payload": {"detail": text}})
+    assert event["message"] == text
+
+
+@pytest.mark.parametrize(("language", "expected"), [("en", "Task failed"), ("zh", "任务执行失败")])
+def test_empty_task_failure_uses_configured_language(monkeypatch, language, expected):
+    from jiuwenswarm.enterprise.config import preferred_language
+    from jiuwenswarm.server.utils.stream_utils import parse_stream_chunk
+
+    monkeypatch.setattr(preferred_language, "resolve_team_notice_language", lambda: language)
+    frame = SimpleNamespace(type="controller_output", payload={"type": "task_failed", "data": []})
+    assert parse_stream_chunk(frame)["error"] == expected
+    assert JiuWenSwarmDeepAdapter.parse_stream_chunk(frame)["error"] == expected
+    assert JiuWenSwarmDeepAdapter.parse_stream_chunk(vars(frame))["error"] == expected
+
+
+@pytest.mark.parametrize(("detail", "expected"), [
+    ("[181001] model call failed, reason: busy Authorization: Bearer private", "busy"),
+    ("tool failed", "Runtime execution failed"),
+])
+def test_placeholder_only_recovers_model_diagnostics(detail, expected):
+    payload = {"message": "Runtime execution failed", "detail": detail}
+    event = JiuWenSwarmDeepAdapter.parse_stream_chunk({"type": "execution.error", "payload": payload})
+    assert event["message"] == expected

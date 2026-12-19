@@ -2,19 +2,23 @@
 
 from __future__ import annotations
 
-from typing import Protocol
+from typing import Protocol, TYPE_CHECKING
 import logging
+import sys
 from typing import Any
 from typing import Optional
 import asyncio
-import sys
 import time
+from weakref import WeakValueDictionary
+
+if TYPE_CHECKING:
+    from jiuwenswarm.server.runtime.team_recovery import TeamRecoveryService
 
 from agent_gateway.common.ws_limits import AGENT_WS_MAX_MESSAGE_BYTES
 
 from jiuwenswarm.server.worker.execution_support import _AppField
 from jiuwenswarm.common.sqlite_config import workspace_sqlite_journal_mode
-from jiuwenswarm.common.utils import get_user_workspace_dir
+from jiuwenswarm.common.paths import get_user_workspace_dir
 from jiuwenswarm.server.app_services import AppServices
 from jiuwenswarm.server.client_attachments import close_client_attachments
 from jiuwenswarm.server.client_attachments import set_conversation_access
@@ -42,10 +46,10 @@ from jiuwenswarm.server.runtime.session.session_message_store import SessionMess
 from jiuwenswarm.agents.harness.common.tools.acp_output_tools import (
     get_acp_output_manager,
 )
-from jiuwenswarm.common.utils import get_agent_root_dir
+from jiuwenswarm.common.paths import get_agent_root_dir
 from jiuwenswarm.common.config import get_config
 from jiuwenswarm.common.config import get_sandbox_endpoint
-from jiuwenswarm.common.config import get_sandbox_startup_mode_explicit
+from jiuwenswarm.common.config import is_internal_jiuwenbox_startup_enabled
 from jiuwenswarm.runtime.host_services import install_runtime_push_handler
 from jiuwenswarm.agents.harness.common.auto_harness import reset_harness_packages_state
 from jiuwenswarm.common.config import resolve_sandbox_api_token
@@ -166,13 +170,18 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
         # MCP Apps: patch MCPTool.invoke before any request can create MCP
         # tools (openjiuwen binds invoke per instance at construction).
         from jiuwenswarm.server.runtime.mcp.apps import apply_mcp_apps_patch
+        from jiuwenswarm.server.runtime.mcp.stdio_ownership import install_stdio_ownership_tracking
+
         apply_mcp_apps_patch()
+        install_stdio_ownership_tracking()
         self._host = host
         self._port = port
         self._server: Any = None
         # 当前 Gateway 连接，用于 send_push 主动推送
         self._current_ws: Any = None
         self._current_send_lock: asyncio.Lock | None = None
+        # A mode.get must wait for earlier mode.set requests, including runtime startup.
+        self._mode_request_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         # send_push 无连接告警限流：首条立即告警，之后按窗口汇总
         self._push_no_gateway_suppressed = 0
         self._push_no_gateway_warned_at: float | None = None
@@ -223,7 +232,9 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
         self._adapter_registry = LazyAdapterRegistry(self)
         self._tokenizer_service_instance = None
         self._jiuwenmate_web_instance = None
-        self._ensure_app_services().adapter_registry = self._adapter_registry
+        app_services = self._ensure_app_services()
+        app_services.adapter_registry = self._adapter_registry
+        app_services.asset_publish = self._publish_asset
         # Tokenizer downloads are best-effort background work. Context creation
         # is local-only and falls back to string length while these tasks run.
         self._tokenizer_warmup_tasks: set[asyncio.Task] = set()
@@ -254,6 +265,9 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
         self._sandbox_start_task: asyncio.Task[None] | None = None
         # checkpointer 后台预热任务 (start() 里 fire-and-forget, stop() 时 cancel)
         self._checkpointer_warmup_task: Optional[asyncio.Task] = None
+        # 首次 /v1/search 的索引冷启动一次, 放在启动后台而不是首条用户消息里
+        self._memory_warmup_task: Optional[asyncio.Task] = None
+        self._team_recovery_service: TeamRecoveryService | None = None
         self._team_session_reconcile_task: Optional[asyncio.Task] = None
         # MCP 连接缓存预热任务 (同上, 建 Runner.resource_mgr 供首轮对话命中)
         self._mcp_prewarm_task: Optional[asyncio.Task] = None
@@ -281,6 +295,9 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
             self._answer_calls_no_client_runs,
             self.send_push,
         )
+
+    def heartbeat_start(self, run_id: str) -> dict[str, Any] | None:
+        return self._heartbeat_runtime.execution.heartbeat_start(run_id)
 
     def spawn_background(self, coroutine: Any, *, name: str) -> asyncio.Task:
         """Keep finite management/notification work with this resource owner."""
@@ -600,7 +617,10 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                 await asyncio.gather(memory_start, return_exceptions=True)
                 raise
             except Exception as exc:  # noqa: BLE001
-                logger.warning("[AgentWebSocketServer] built-in memory HTTP startup failed (%s)", type(exc).__name__)
+                from jiuwenswarm.agents.harness.common.memory.local_connection import LocalMemoryConnectionError
+
+                diagnostic = str(exc) if isinstance(exc, LocalMemoryConnectionError) else type(exc).__name__
+                logger.warning("[AgentWebSocketServer] built-in memory startup failed: %s", diagnostic)
             retry_delay = 1.0
             while True:
                 try:
@@ -645,15 +665,53 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                 # Optional imports, downloads and recovery may start only after
                 # the required Runtime/Heartbeat initialization succeeded.
                 preparation.mark_minimum_ready()
+
+                from jiuwenswarm.server.runtime.managed_memory_http import (
+                    warm_bundled_memory_http,
+                )
+
+                async def _warm_memory_after_start() -> None:
+                    # Memory startup is optional; warm the index only once the
+                    # HTTP listener task has settled.
+                    try:
+                        await asyncio.shield(memory_start)
+                    except Exception:  # noqa: BLE001 - memory startup is optional
+                        # CancelledError derives from BaseException, so outer
+                        # cancellation still propagates instead of being caught.
+                        return
+                    await warm_bundled_memory_http()
+
+                self._memory_warmup_task = asyncio.create_task(
+                    _warm_memory_after_start(), name="memory-http-warmup",
+                )
+
                 from jiuwenswarm.enterprise.team.session_cleanup import (
                     bind_startup_sweep,
                     run_startup_sweep,
+                    wait_for_startup_sweep,
                 )
 
                 self._team_session_reconcile_task = asyncio.create_task(
                     run_startup_sweep(), name="team-session-reconcile",
                 )
                 bind_startup_sweep(self._team_session_reconcile_task)
+                from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
+                    publish_team_recovery,
+                    recover_interrupted_team,
+                )
+                from jiuwenswarm.server.runtime.team_recovery import TeamRecoveryService
+
+                async def restore_team(session_id: str, record: dict[str, Any]) -> None:
+                    await wait_for_startup_sweep()
+                    await self._runtime.recover_team_execution(
+                        session_id,
+                        record["recipe"]["channel_id"],
+                        f"recovery-{record['token']}",
+                        lambda generation: recover_interrupted_team(session_id, record, generation=generation),
+                    )
+
+                self._team_recovery_service = TeamRecoveryService(restore_team, publish_team_recovery)
+                self._team_recovery_service.start()
                 return
 
         self._checkpointer_warmup_task = asyncio.create_task(
@@ -709,9 +767,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                 "jiuwenswarm.common.auth.remote_config",
             ),
         )
-        # WS 监听已经开放, 现在按 config.yaml::sandbox 的 runtime.enabled +
-        # startup_mode 决定要不要自动把 jiuwenbox 子进程也拉起来。失败不阻塞
-        # 启动 (用户依然可以在 TUI 里跑 /sandbox enable 重试)。
+        # Prepare the configured local JiuwenBox without blocking Worker readiness.
         preparation.register("sandbox", self._bootstrap_internal_jiuwenbox)
         self._sandbox_start_task = preparation.start("sandbox")
 
@@ -787,61 +843,9 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
         return True
 
     async def _bootstrap_internal_jiuwenbox(self) -> bool | None:
-        """启动时按 ``config.yaml::sandbox`` 自动拉起 jiuwenbox 子进程。
-    
-        触发条件: ``config.yaml::sandbox.startup_mode`` **显式**写为 ``internal``。
-        这里刻意走 :func:`get_sandbox_startup_mode_explicit` 而不是
-        :func:`get_sandbox_startup_mode` —— 后者在字段缺失时默认回落到
-        ``internal``, 会让没在用沙箱的用户升级版本后突然多出 jiuwenbox 进程;
-        boot 阶段必须严格区分 "用户写过 internal" 和 "走默认值"。
-    
-        不再单独依赖 ``sandbox.enabled``:
-        - 老逻辑要 ``enabled=True`` AND ``startup_mode=internal`` 才拉, 但
-          ``enabled`` 是 ``/sandbox`` 命令的产物, 用户手改 yaml 设了 ``internal``
-          的话很容易漏配 ``enabled`` → boot 时一声不吭跳过, 体验差。
-        - 现在: 只要 ``startup_mode=internal`` 就拉; 成功后顺手把
-          ``sandbox.enabled`` 同步成 ``True``, ``/sandbox status`` 显示与实际
-          运行的 jiuwenbox 一致。
-        - ``/sandbox disable`` 仍然会停 jiuwenbox 并把 ``enabled`` 置 ``False``,
-          但**重启后会被本方法重新拉起** (因为 ``startup_mode`` 没改)。要让
-          disable 跨重启生效, 把 ``startup_mode`` 改为 ``external`` 或从 yaml
-          里删掉该字段即可。
-    
-        与 :meth:`_handle_sandbox_enable` 的其余差别:
-        - 不调用 ``agent_manager.recreate_agent``: 启动阶段还没有任何会话/agent
-          实例, 没东西需要重建; 后续会话首次进入时按现有 ``sandbox.url`` 直接装载。
-        - 严格 best-effort: 任何失败 (policy 缺失 / 端口/spawn 失败) 一律记
-          warning, 绝不让 agent-server 自身启动失败 (否则运维误配 yaml 会让整
-          产品起不来, 也无从修复)。
-        """
+        """Start the configured JiuwenBox service and persist its healthy endpoint."""
         try:
-            # 非 Linux 平台直接跳过 auto-start: jiuwenbox 依赖 bwrap / Landlock /
-            # 命名空间, Windows / macOS 起不来; 即便 spawn 成功后续 /sandbox 命
-            # 令也会被 :func:`_require_sandbox_supported` 拒掉, 留着只会浪费一
-            # 次失败的子进程启动。
-            if not sys.platform.startswith("linux"):
-                logger.info(
-                    "[AgentWebSocketServer] skipping jiuwenbox auto-start: "
-                    "/sandbox is only supported on Linux (current platform: %r)",
-                    sys.platform,
-                )
-                return
-            explicit_mode = get_sandbox_startup_mode_explicit()
-            if explicit_mode is None:
-                logger.info(
-                    "[AgentWebSocketServer] sandbox.startup_mode 未在 config.yaml "
-                    "中显式配置, skipping jiuwenbox auto-start (走默认 host 模式; "
-                    "如需 agent-server 自动拉起 jiuwenbox 子进程, 设置 "
-                    "sandbox.startup_mode: internal)"
-                )
-                return
-            if explicit_mode != "internal":
-                logger.info(
-                    "[AgentWebSocketServer] sandbox.startup_mode=%r, skipping "
-                    "jiuwenbox auto-start (external 模式由用户自行拉起 "
-                    "jiuwenbox-server)",
-                    explicit_mode,
-                )
+            if not is_internal_jiuwenbox_startup_enabled():
                 return
     
             # startup_mode=internal 已经定下来; 其余字段从归一后的 endpoint
@@ -849,13 +853,6 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
             endpoint = get_sandbox_endpoint()
             url = endpoint.get("url") or "http://127.0.0.1:8321"
             sandbox_type = endpoint.get("type") or "jiuwenbox"
-            # ADX 不需要本机 jiuwenbox 进程; 仅通过 config 启用 SysOperation。
-            if str(sandbox_type).strip().lower() == "adx-environment":
-                logger.info(
-                    "[AgentWebSocketServer] sandbox.type=adx-environment, skipping "
-                    "jiuwenbox auto-start (tool lifecycle is managed through ADX)"
-                )
-                return
             raw_policy = endpoint.get("policy_file") or ""
             effective_policy_file = raw_policy or DEFAULT_SANDBOX_POLICY_FILE
             policy_path = resolve_sandbox_policy_path(effective_policy_file)
@@ -863,8 +860,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                 logger.warning(
                     "[AgentWebSocketServer] sandbox auto-start skipped: "
                     "policy_file=%r 无法解析到一个存在的文件 "
-                    "(resolved=%s). 进 TUI 跑 /sandbox enable 重试或修复 "
-                    "config.yaml::sandbox.policy_file。",
+                    "(resolved=%s). 请检查 config.yaml::sandbox.policy_file。",
                     effective_policy_file,
                     policy_path,
                 )
@@ -905,7 +901,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                 stderr_tail = self._jiuwenbox_runner.get_stderr_tail(10)
                 logger.warning(
                     "[AgentWebSocketServer] jiuwenbox auto-start failed at "
-                    "%s:%d (policy=%s); 进 TUI 跑 /sandbox enable 重试。"
+                    "%s:%d (policy=%s); 请检查沙箱环境和 config.yaml。"
                     " stderr tail:\n%s",
                     host,
                     port,
@@ -931,10 +927,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                     exc,
                 )
     
-            # auto-start 成功 → ``runtime.enabled`` 同步为 True, 这样 /sandbox
-            # status / TUI 显示的状态跟真实运行的 jiuwenbox 对齐。如果用户上次
-            # /sandbox disable 留下了 False, 这里会被覆盖 —— 这是已知的、属于
-            # 上面 docstring 提到的 "disable 不跨重启" 语义的一部分。
+            # Record successful enablement for legacy configs without the flag.
             try:
                 update_sandbox_runtime({"enabled": True})
             except Exception as exc:  # noqa: BLE001
@@ -952,7 +945,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
         except Exception:  # noqa: BLE001
             logger.exception(
                 "[AgentWebSocketServer] jiuwenbox auto-start raised an "
-                "unexpected error; skipping (用户可在 TUI 里 /sandbox enable 重试)"
+                "unexpected error; check the sandbox environment and config.yaml"
             )
             return False
 
@@ -1033,6 +1026,19 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
 
     async def _stop_main_services(self) -> None:
         """Stop AgentServer-owned services before optional host cleanup."""
+        # Restarts used to drop in-flight turns: the websocket server's close()
+        # tears down established connections too, so the gateway reported
+        # "AgentServer WebSocket connection closed" mid-request. Close the
+        # listener first thing here, while the services an open turn still
+        # needs are alive, and drain below before those services go down.
+        from jiuwenswarm.server.worker.websocket_drain import (
+            close_for_drain,
+            drain_server,
+            wait_closed,
+        )
+
+        websocket_deadline = asyncio.get_running_loop().time() + 10.0
+        draining = self._server is not None and close_for_drain(self._server)
         # Runtime startup owns the preparation registry and heartbeat services.
         # Join it before releasing those resources, including a completed task
         # whose exception still needs to be retrieved.
@@ -1047,7 +1053,30 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                 pass
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[AgentWebSocketServer] checkpointer warmup stop failed: %s", exc)
+        memory_warmup = getattr(self, "_memory_warmup_task", None)
+        self._memory_warmup_task = None
+        if memory_warmup is not None:
+            if not memory_warmup.done():
+                memory_warmup.cancel()
+            try:
+                await memory_warmup
+            except asyncio.CancelledError:
+                pass
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[AgentWebSocketServer] memory warm-up stop failed: %s", exc)
+        if draining:
+            # The listener is already closed, so nothing new arrives; wait for
+            # the accepted turns before any of the services they still need is
+            # torn down below (client attachments, memory portal, background
+            # spawn, forks, session messages, scheduler).  Waiting later would
+            # only lengthen the stop path while the in-flight turn fails on a
+            # half-closed dependency.
+            await drain_server(self._server, deadline=websocket_deadline)
         close_client_attachments()
+        recovery = getattr(self, "_team_recovery_service", None)
+        if recovery is not None:
+            await recovery.close()
+            self._team_recovery_service = None
         await self._stop_recommendation_host()
         from jiuwenswarm.server.runtime.memory_portal import close_memory_portal_services
 
@@ -1173,8 +1202,11 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
         had_server = self._server is not None
         runtime_only = self._runtime_services_started and not had_server
         if had_server:
+            # Idempotent when close_for_drain already created the close task;
+            # needed as-is for the legacy bare close(), which only marks the
+            # server closed on this call.
             self._server.close()
-            await self._server.wait_closed()
+            await wait_closed(self._server, deadline=websocket_deadline)
             self._server = None
     
         closing_runtime = self._runtime
@@ -1191,6 +1223,9 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
         try:
             await closing_runtime.close()
             runtime_close_completed = True
+            policy_evolution = sys.modules.get("jiuwenswarm.server.runtime.moa_policy_evolution")
+            if policy_evolution is not None:
+                await policy_evolution.stop_policy_workers()
         except BaseException as exc:  # preserve cancellation until host cleanup
             if runtime_close_error is None:
                 runtime_close_error = exc
@@ -1323,6 +1358,23 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
             )
         return runtime
 
+    async def send_push_wire(self, wire: dict[str, Any]) -> bool:
+        """Send an encoded push through the currently bound sink and its lock."""
+        sink, lock = self._current_ws, self._current_send_lock
+        if sink is None or lock is None:
+            return False
+        async with lock:
+            # The binding may have changed while this push waited for the lock.
+            if sink is not self._current_ws or lock is not self._current_send_lock:
+                return False
+            sent_original = await self.services.send(sink, wire)
+        if not sent_original:
+            logger.warning(
+                "[AgentWebSocketServer] send_push 内容过大已降级为错误帧: channel_id=%s",
+                wire.get("channel", ""),
+            )
+        return sent_original
+
     async def send_push(self, msg) -> bool:
         """AgentServer 主动向 Gateway 推送消息。
     
@@ -1343,20 +1395,11 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
             logger.warning("[AgentWebSocketServer] send_push 编码失败: %s", e)
             return False
 
-        delivered = False
-        if self._current_ws is not None and self._current_send_lock is not None:
-            try:
-                async with self._current_send_lock:
-                    sent_original = await self.services.send(self._current_ws, wire)
-                if sent_original:
-                    delivered = True
-                else:
-                    logger.warning(
-                        "[AgentWebSocketServer] send_push 内容过大已降级为错误帧: channel_id=%s",
-                        msg.get("channel_id", ""),
-                    )
-            except Exception as e:
-                logger.warning("[AgentWebSocketServer] send_push WS 失败: %s", e)
+        try:
+            delivered = await self.send_push_wire(wire)
+        except Exception as e:
+            logger.warning("[AgentWebSocketServer] send_push WS 失败: %s", e)
+            delivered = False
 
         try:
             from jiuwenswarm.server.gateway_push.http_hub import get_http_push_hub

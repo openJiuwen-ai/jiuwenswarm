@@ -184,6 +184,14 @@ When an execution error occurs or the user expresses dissatisfaction, the system
 
 ---
 
+### Q: What does HISTORY_RESTORE_WRITE_TIMEOUT mean?
+
+Before restoring context, the service waits for previously queued history writes to finish processing. If they do not finish within 10 seconds, restoration stops rather than continuing with history that may be outdated. Check the service logs for history write errors and check disk health, then retry after the writer recovers. Normal conversations with an existing in-memory context skip this wait.
+
+### Q: What should I do when file preview fails in the expert marketplace?
+
+Previewing an uninstalled expert downloads its package from Hub. Transient connection failures are retried up to three attempts within one download timeout budget. If the error persists, check connectivity to Hub and the download host, then click **Retry** in the file list after connectivity recovers. Installing the expert is not required. Both expert details and file preview requests use a 90-second frontend timeout.
+
 ## More Help
 
 - **Documentation**: [docs/README_EN.md](../README_EN.md)

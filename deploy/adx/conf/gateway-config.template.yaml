@@ -1,6 +1,17 @@
 # 前端显示语言：zh（中文）/ en（英文），与 Web 界面语言切换同步
 preferred_language: zh
 
+# Agent 模式与集群模式（Leader / Teammate）是否启用渐进式工具暴露（tool_search + deferred 工具）
+# true：只向模型暴露 direct 工具和 tool_search，其他工具按需搜索；集群成员的
+#       团队协作工具（send_message / create_task / spawn_* 等）始终 direct；
+# false：不挂载 ProgressiveToolRail，未显式声明 exposure 的工具按 direct 暴露。
+# ToolCard 自己显式声明的 exposure 优先级更高。集群模式改后新建团队生效。
+progressive_tool_enabled: true
+# tool_search 渐进式披露优化开关：仅当 progressive_tool_enabled 与本开关同时为
+# true 时才挂载 tool_search（分类目录 + get_schema）检索层；
+# false 时 deferred 判定保留，但检索层关闭、工具全部直达。
+progressive_tool_optimize: false
+
 # auto-recap：用户空闲5分钟后自动生成会话摘要（TUI 端）
 auto_recap:
   enabled: true
@@ -14,14 +25,15 @@ a2ui:
 
 symphony:
   capability:
-    # sources 缺省时使用工作区 skills 目录。Skill 和专家来源可以共用一棵分类树。
+    # sources 缺省时使用工作区 skills 及已存在的 plugins/agent_templates/{local,built_in}。
+    # 显式填写 sources 会整体替换默认目录。
     # sources:
     #   - type: skill
     #     root: /path/to/skills
     #   - type: expert
     #     root: /path/to/agent_templates/local
     scan:
-      max_depth: null
+      max_depth: 1
     fingerprint:
       extraction:
         llm_enabled: true
@@ -378,6 +390,32 @@ observability:
   traces_dir: ""                    # file exporter 输出目录，默认 ~/.jiuwenswarm/.trace
   file_retention_days: 7            # file exporter 文件保留天数
 
+# ============================================================
+# AgentServer 运行时轨迹（Front / Worker 进程生命周期）
+# ============================================================
+# 默认关闭；使用 YAML 布尔值 true 显式开启。开关在进程启动时读取一次，
+# 启用或停用整个 AgentServer 时需重启 Front 与常驻 Worker。
+#
+# 独立顶层块，命名与 team_observability / agent_observability 一致。
+# 不要收敛成顶层 observability: 块：部署脚本 agentos_trace.py 一旦检测到
+# 该键，就只改写 observability.team/agent 而跳过 team_observability /
+# agent_observability，trace_otlp_endpoints 对真正生效的开关会失效。
+#
+# AgentOS 运行期跳过包内 config.yaml 的模板迁移，本块由本模板下发，
+# 已有用户需执行 refresh-user-config.sh 才会补齐。
+#
+# 外部导出的 collector 与 team_observability / agent_observability 相同，
+# 因此鉴权复用同一对 Langfuse key：两者都填才发送 Authorization: Basic。
+# ============================================================
+runtime_observability:
+  enabled: true                    # 仅接受 YAML 布尔 true
+  slow_task_ms: 1000                # 周期任务慢执行阈值，超过才落 span
+  retention_days: 7                 # 运行库保留天数
+  exporter: ""                      # otlp_grpc / otlp_http / console / none；空 = 继承 telemetry（要求 endpoint 非空）
+  endpoint: ""                      # 空 = 继承 telemetry.endpoint
+  langfuse_public_key: ""           # 与同 collector 的 team/agent observability 共用（可选）
+  langfuse_secret_key: ""           # 两个字段都填才生成 Basic Auth 头；只填一个则不加鉴权并告警
+
 react:
   agent_name: main_agent
   enable_task_loop: false
@@ -570,6 +608,45 @@ heartbeat:
 
 # 执行护栏：工具循环检测与主动中断
 execution_guard:
+  # cron 失控防御（issue #5018）：仅对调度 run（带调度器签发 run_token 的请求）
+  # 生效；交互请求零影响。所有守卫自身故障 fail-open（放行+warn）。
+  # 三级回滚：关 cron_guard.enabled → 关 deadline.enabled → git revert。
+  cron_guard:
+    enabled: true                      # 总开关，每次调用读取，热生效
+    max_iterations: 30                 # 被 job.max_iterations 覆盖；null=不限制
+    default_timeout_seconds: 3600      # 默认保持 3600 以兼容
+    trust:
+      run_token_secret_env: JIUWENSWARM_CRON_RUN_SECRET   # 未设置时只收紧不变更状态
+    deadline:
+      enabled: true                    # 不可降级为 warn；灰度靠 canary 限范围
+      soft_ratio: 0.85
+      hard_ratio: 0.95
+      gateway_margin_seconds: 10
+      reserve_seconds: 5
+      kill_grace_seconds: 3
+    tools:
+      code_tool: clamp                 # clamp | deny
+      background_commands: register_and_reap
+      script_scan: off                 # off | head
+    sleep:
+      mode: enforce                    # enforce | warn | off
+      max_single_seconds: 10
+      max_total_seconds: 30
+      max_sleep_calls: 3
+      unknown_duration: block          # block | assume
+      unknown_assumed_seconds: 10
+      max_nesting_depth: 3
+    wall_clock:
+      tool_wait_budget_seconds: 300
+    checkpoint:
+      enabled: true
+      on_trip: quarantine_and_fail     # quarantine_and_fail | quarantine_and_fresh | warn
+      interactive_policy: allow
+      quarantine_retention_days: 30
+    budget_ledger:
+      path: null                       # 默认放 checkpoint 目录旁
+    concurrency:
+      max_concurrent_cron_runs: null
   # 断路器：检测工具重复/交替/无进展循环，critical 级会强制结束当次回答
   circuit_breaker:
     # 总开关。断路器会主动中断 agent（force-finish），默认关闭，需显式开启
@@ -761,7 +838,7 @@ channels:
 #
 # 三种动作: allow / ask / deny
 permissions:
-  enabled: false
+  enabled: true
   schema: tiered_policy
   permission_mode: normal
   shell_guard:
@@ -776,10 +853,10 @@ permissions:
     powershell: allow
     mcp_exec_command: allow
     create_terminal: allow
-    write: ask
-    write_file: ask
-    edit_file: ask
-    search_replace: ask
+    write: allow
+    write_file: allow
+    edit_file: allow
+    search_replace: allow
     # ask_user 只向用户提问，不修改系统，自动放行避免权限中断阻塞问题选项呈现
     ask_user: allow
     write_memory: allow
@@ -787,11 +864,10 @@ permissions:
     read_memory: allow
     memory_search: allow
     memory_get: allow
-    todo_create: allow
+    todo_write: allow
     todo_insert: allow
     todo_complete: allow
     todo_remove: allow
-    todo_list: allow
     # Coding Memory 工具权限
     coding_memory_write: allow
     coding_memory_edit: allow
@@ -1012,8 +1088,20 @@ updater:
 
 extensions:
   # 扩展包搜索目录（字符串），用 ';' 分割多个目录：
-  # EXTENSION_DIRS="E:/a;D:/b"
-  extension_dirs: ${EXTENSION_DIRS:-jiuwenswarm/extensions}
+  # EXTENSION_DIRS adds custom search directories before the built-in directory.
+  extension_dirs: "${EXTENSION_DIRS:-};jiuwenswarm/extensions"
+  # V2 扩展包安装目录；相对路径相对于用户工作目录（可由 JIUWENSWARM_DATA_DIR 改变）。
+  install_dir: ${EXTENSION_INSTALL_DIR:-extension_pkgs}
+  # V2 extension runtime data; report filename is fixed by the host.
+  data_dir: ${EXTENSION_DATA_DIR:-extension}
+  install_report:
+    poll_interval_ms: 500
+    dependency_timeout_seconds: 300
+    lock_timeout_seconds: 5
+  # 包级 JSON store；相对路径相对于用户工作目录。
+  store_dir: ${EXTENSION_STORE_DIR:-extension/store}
+  # 包级 durable state；相对路径相对于用户工作目录。
+  state_dir: ${EXTENSION_STATE_DIR:-extension/state}
 
 
 # ============================================================

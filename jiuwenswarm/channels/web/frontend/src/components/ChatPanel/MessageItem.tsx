@@ -1,3 +1,4 @@
+import { MessageDeliveryInfo } from '../teamArea/MessageDeliveryInfo';
 import { gatewayFetch } from '../../services/gatewayFetch';
 import { GatewayImage, GatewayVideo, needsGatewayResource, downloadGatewayResource } from '../../features/webui/client/GatewayResources';
 /**
@@ -20,7 +21,12 @@ import {
   Volume2,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { contextCompressionElapsedText, contextCompressionInterruptedText, contextCompressionRunningText } from '../../utils/contextCompression';
+import {
+  contextCompressionElapsedText,
+  contextCompressionInterruptedText,
+  contextCompressionRunningText,
+  contextCompressionTerminalText,
+} from '../../utils/contextCompression';
 import { useContextCompressionElapsed } from '../../hooks/useCompressionElapsed';
 import {
   Message,
@@ -30,6 +36,7 @@ import {
   WebError,
 } from '../../types';
 import { StreamingContent } from './StreamingContent';
+import { CollapsibleMessage } from './CollapsibleMessage';
 import { FileDownloadMediaPreviewContext } from './FileDownloadMediaPreviewContext';
 import { useAdaptiveTooltip } from '../../hooks/useAdaptiveTooltip';
 import { ToolCallDisplay } from './ToolCallDisplay';
@@ -47,6 +54,7 @@ import clsx from 'clsx';
 import { MarkdownRenderer } from '../../components/MarkdownRenderer';
 import { isTeamP2PMessageToUser, parseTeamEventMessage } from './teamEventUtils';
 import { memberNameFromMessageId } from '../../features/teamLeaderMessages';
+import { MENTION_ESCAPE } from '../teamArea/memberConversation';
 import { TeamMemberAvatar } from '../TeamMemberAvatar';
 import { isTeamLeaderMember } from '../../utils/teamMemberAvatar';
 import { AgentAvatar } from '../AgentAvatar';
@@ -300,6 +308,7 @@ export function ContextCompressionLines({
   // 用户暂停/取消的压缩：SDK 发 cancelled/paused（reason=user_cancel/user_pause），
   // 按中断呈现中性文案，不进 failed 红色态。
   const interruptedText = contextCompressionInterruptedText(t, runtime?.status);
+  const terminalText = contextCompressionTerminalText(t, runtime?.status, runtime?.reason);
   const summaryItems = (finalSummary?.summaries ?? []).filter(Boolean);
   const detailText = summaryItems
     .map((item, index) => `${index + 1}. ${item}`)
@@ -319,7 +328,7 @@ export function ContextCompressionLines({
           <span className={clsx(isRunning && 'context-compression-running-text')}>
             {isRunning
               ? contextCompressionRunningText(t, runtime?.processor, runtime?.summary ?? '')
-              : interruptedText ?? runtime?.summary}
+              : terminalText ?? runtime?.summary}
           </span>
           {isRunning && runningElapsedSeconds !== undefined && (
             <span
@@ -383,7 +392,8 @@ function buildTeamMentionMatcher(
   if (!labels.length) return null;
   labels.sort((a, b) => b.length - a.length);
   const alternation = labels.map(escapeRegExp).join('|');
-  return { regex: new RegExp(`@(${alternation})`, 'g'), labelToMemberId };
+  // 成员输入栏转义过的 @（前缀 U+2060）只是正文文字，不算点名。
+  return { regex: new RegExp(`(?<!${MENTION_ESCAPE})@(${alternation})`, 'g'), labelToMemberId };
 }
 
 /** 把纯文本段里的 @成员 渲染成提及 chip；没有匹配器时原样返回文本。 */
@@ -588,6 +598,7 @@ interface MessageItemProps {
   showAvatar?: boolean;
   disableA2UIInteraction?: boolean;
   hideMeta?: boolean;
+  disableCollapse?: boolean;
   enableAssistantAvatar?: boolean;
   /** Explicit session-frozen identity override for Team leader rendering. */
   teamLeaderIdentityOverride?: TeamLeaderIdentity | null;
@@ -602,6 +613,7 @@ export const MessageItem = memo(function MessageItem({
   showAvatar = true,
   disableA2UIInteraction = false,
   hideMeta = false,
+  disableCollapse = false,
   enableAssistantAvatar = false,
   teamLeaderIdentityOverride,
   teamGroupIdentityOverride,
@@ -1014,6 +1026,7 @@ export const MessageItem = memo(function MessageItem({
 	                       {t('chat.teamBroadcastTarget')}
 	                     </span>
 	                   )}
+	                   <MessageDeliveryInfo event={event} />
 	                   <MarkdownMessageBody
 	                     content={event.content}
 	                     className="team-message-markdown team-message-markdown--inline" data-testid="chat-panel-team-event-card-body"
@@ -1217,9 +1230,14 @@ export const MessageItem = memo(function MessageItem({
               <>
                 {isUser ? (
                   hasDisplayText ? (
-                    <div className="chat-text" data-testid="chat-panel-message-text">
+                    <CollapsibleMessage
+                      length={displayContent.length}
+                      className="chat-text"
+                      testId="chat-panel-message-text"
+                      disableCollapse={disableCollapse}
+                    >
                       <span className="whitespace-pre-wrap">{renderRichContent(displayContent, mentionMatcher)}</span>
-                    </div>
+                    </CollapsibleMessage>
                   ) : null
                 ) : (
                   <A2UIMessageContent
@@ -1420,16 +1438,15 @@ export function FileDownloadList({
     return () => { cancelled = true; };
   }, [files]);
 
-  // 挂载时从 localStorage 恢复已保存的技能索引
+  // 按当前令牌重建已保存索引。同路径内容变化会换新 token，旧的「已保存」不能残留。
   useEffect(() => {
     const savedTokens = getSavedSkillTokens();
-    if (savedTokens.size === 0) return;
     const restored = new Set<number>();
     files.forEach((file, index) => {
       const token = resolveFileDownloadToken(file);
       if (token && savedTokens.has(token)) restored.add(index);
     });
-    if (restored.size > 0) setSavedIndex(restored);
+    setSavedIndex(restored);
   }, [files]);
 
   const handleDownload = async (file: FileDownloadItem, index: number) => {

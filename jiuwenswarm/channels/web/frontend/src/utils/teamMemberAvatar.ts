@@ -1,3 +1,5 @@
+import { normalizeTeamMemberId } from '../features/teamLeaderIdentity';
+export { isTeamLeaderMember, normalizeTeamMemberId } from '../features/teamLeaderIdentity';
 import teamLeaderAvatar from '../assets/teamleader.svg';
 import userInTeamAvatar from '../assets/user-in-team.svg';
 import teamAvatar2 from '../assets/Team-2.svg';
@@ -69,15 +71,6 @@ export interface ResolvedTeamMemberAvatar {
   backgroundColor?: string;
   /** 专家团成员的角标：swarmflow 专家节点与名册里的预定义成员同样佩戴，两种场景一个样。 */
   badge?: 'expert';
-}
-
-export function normalizeTeamMemberId(member?: string): string {
-  return member?.trim().toLowerCase().replace(/[\s-]+/g, '_') ?? '';
-}
-
-export function isTeamLeaderMember(member?: string): boolean {
-  const normalized = normalizeTeamMemberId(member);
-  return normalized === 'team_leader' || normalized === 'teamleader';
 }
 
 export function isUserMember(member?: string): boolean {

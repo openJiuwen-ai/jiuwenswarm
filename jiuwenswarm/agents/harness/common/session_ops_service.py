@@ -21,7 +21,10 @@ from typing import Any, TYPE_CHECKING
 from agent_gateway.common.session_message import SESSION_MESSAGE_ORIGIN
 
 from jiuwenswarm.common.stage_timer import async_stage
-from jiuwenswarm.common.utils import get_agent_sessions_dir, get_agent_workspace_dir
+from jiuwenswarm.common.paths import (
+    get_agent_sessions_dir,
+    get_agent_workspace_dir,
+)
 from jiuwenswarm.server.runtime.session import lifecycle as lc
 from jiuwenswarm.server.runtime.session.history_io import run_history_io
 from jiuwenswarm.server.runtime.session.history_replay import (
@@ -33,6 +36,7 @@ from jiuwenswarm.server.runtime.session.history_replay import (
 from jiuwenswarm.server.runtime.session.recovery_budget import LegacyGroupLimit, LegacyLimitSource
 from jiuwenswarm.server.runtime.session.session_history import (
     flush_history_writes,
+    flush_pending_writes,
     get_read_history_path,
     history_exists,
     load_history_records,
@@ -576,6 +580,18 @@ def fork_session(
                 raise
             logger.warning("fork: failed to add forked_from to history: %s", exc)
 
+    if not has_message_cutoff:
+        source_store = source_dir / "ptc_store" / "store.jsonl"
+        if source_store.exists():
+            try:
+                from jiuwenswarm.agents.harness.ptc.store.file_backend import copy_store_for_fork
+
+                copy_store_for_fork(source_store, target_dir / "ptc_store" / "store.jsonl")
+            except Exception:
+                if target_dir.resolve() == sessions_dir.resolve() / target_session_id:
+                    shutil.rmtree(target_dir, ignore_errors=True)
+                raise
+
     from jiuwenswarm.server.client_attachments.registry import conversation_app
     from jiuwenswarm.server.runtime.session.session_metadata import (
         _normalize_session_equipment_names,
@@ -700,7 +716,7 @@ def fork_session(
         for key, value in (session_equipment_override or {}).items():
             if key == "agent_template_name" and isinstance(value, str):
                 equipment[key] = value.strip()
-            elif key in ("plugin_names", "mcp"):
+            elif key in ("plugin_names", "mcp", "preset_mcp_applied"):
                 equipment[key] = _normalize_session_equipment_names(value)
         metadata["session_equipment"] = equipment
     source_app = conversation_app(source_meta)
@@ -894,8 +910,7 @@ def compact_partial_session(
         remaining = len(kept)
 
         WRITE_QUEUE.join()
-        with FILE_LOCK:
-            _write_records_to_path(history_path, kept)
+        write_history_records(session_id, kept)
     else:
         raise ValueError(f"unknown direction: {direction}")
 
@@ -947,7 +962,13 @@ def compact_partial_session(
     }
 
     WRITE_QUEUE.join()
-    with FILE_LOCK:
+    metadata = lc.raw_metadata(session_id)
+    with (
+        lc.resource_lock("project", lc.project_id_for(metadata)),
+        lc.resource_lock("session", session_id),
+        FILE_LOCK,
+    ):
+        lc.write_guard(session_id)
         existing = load_history_records(session_id) if history_path.exists() else []
         if not isinstance(existing, list):
             existing = []
@@ -1494,9 +1515,12 @@ def _build_context_messages_from_history(
                         resolve_preferred_language,
                     )
 
+                    saved_language = cross_session.get("framework_language")
+                    if not saved_language:
+                        saved_language = cross_session.get("language")
                     language = normalize_preferred_language(
-                        cross_session.get("language")
-                        if cross_session.get("language")
+                        saved_language
+                        if saved_language
                         else resolve_preferred_language()
                     )
                     content = render_cross_session_history_content(
@@ -1715,6 +1739,10 @@ async def warmup_session_context(
     ``history_snapshot`` is an optional request-local pre-read. Reuse requires
     the same owner, lifecycle generation, cutoff and unchanged history file;
     otherwise this function keeps its original on-disk read and filtering.
+
+    Restoration waits for previously queued history writes with the writer's
+    bounded barrier. A timeout raises HistoryReplayError before selecting a
+    checkpoint, pre-read snapshot or disk history; live contexts skip this wait.
     """
     react_agent = getattr(deep_agent, "react_agent", None)
     if react_agent is None:
@@ -1735,6 +1763,12 @@ async def warmup_session_context(
         # 内存上下文已存在（进程未重启 / 已 warmup / rewind 重建过）
         return True
 
+    if not await run_history_io(flush_pending_writes):
+        raise HistoryReplayError(
+            "Timed out waiting for queued history writes; retry after the writer recovers",
+            code="HISTORY_RESTORE_WRITE_TIMEOUT",
+        )
+
     from jiuwenswarm.server.runtime.session.context_snapshot import has_checkpoint_reference, restore_checkpoint_context
     from jiuwenswarm.server.runtime.session.recovery_budget import admit_context_recovery
 
@@ -1751,7 +1785,10 @@ async def warmup_session_context(
     if same_failed_prefix and not has_snapshot:
         logger.info("Reused overlapping legacy group limit: session=%s", session_id)
         raise LegacyGroupLimit(prior_limit)
-    if not has_snapshot and not await run_history_io(_has_recovery_prefix, session_id, boundary_request_id):
+    from jiuwenswarm.server.runtime.session.session_history import pending_history_records
+
+    if (not has_snapshot and not pending_history_records(session_id)
+            and not await run_history_io(_has_recovery_prefix, session_id, boundary_request_id)):
         return False
 
     async with admit_context_recovery(session_id):
@@ -1777,15 +1814,20 @@ async def _restore_history_prefix(
     session: Any, existing_context: Any, boundary_request_id: str,
     history_snapshot: SessionHistorySnapshot | None, refresh_existing: bool,
 ) -> bool:
+    from jiuwenswarm.server.runtime.session.session_history import (
+        pending_history_records, read_session_history_replay,
+    )
+
     replay_cursor = None
-    if history_snapshot is not None and await run_history_io(
+    if history_snapshot is not None and not pending_history_records(session_id) and await run_history_io(
         _history_snapshot_is_current, history_snapshot, session_id, boundary_request_id,
     ):
         history_records = list(history_snapshot.records)
         replay_cursor = history_snapshot.replay_cursor
     else:
         try:
-            batch = await run_history_io(read_history_replay, session_id,
+            reader = read_session_history_replay if pending_history_records(session_id) else read_history_replay
+            batch = await run_history_io(reader, session_id,
                                          before_request_id=boundary_request_id)
         except HistoryReplayError as exc:
             if exc.code != "HISTORY_RESTORE_LIMIT" or session is None:

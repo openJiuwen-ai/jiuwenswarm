@@ -155,6 +155,33 @@ async def test_create_list_update_and_owner_isolation(service):
         )
 
 
+async def test_swarmchat_discovers_group_after_slow_creation_without_parent_mtime_change(
+    service, tmp_path, monkeypatch,
+):
+    from jiuwenswarm.server.jiuwenmate.swarmchat import bridge as module
+
+    sessions = gs.get_agent_sessions_dir()
+    group_id = "group-slow"
+    (sessions / group_id).mkdir(parents=True)
+    parent_mtime = sessions.stat().st_mtime_ns
+    monkeypatch.setattr(module, "get_agent_sessions_dir", gs.get_agent_sessions_dir)
+    read = Mock(wraps=gs.read_group)
+    monkeypatch.setattr(module, "read_group", read)
+    manager = SimpleNamespace(db_path=tmp_path / "agents.sqlite3", reconcile_swarmchat_requests=AsyncMock())
+    bridge = module.ColleagueGroupBridge(manager)
+    try:
+        for _ in range(5):
+            await bridge.catch_up()
+        read.assert_not_called()
+
+        assert (await create(service, token="slow"))["group_id"] == group_id
+        assert sessions.stat().st_mtime_ns == parent_mtime
+        await bridge.catch_up()
+        read.assert_called_once_with(group_id)
+    finally:
+        await bridge.aclose()
+
+
 @pytest.mark.asyncio
 async def test_create_retry_conflict_and_invalid_definition(service):
     first = await create(service)
@@ -1288,14 +1315,16 @@ async def test_delete_cleans_runs_kept_under_the_outer_team_home(service, monkey
 
 @pytest.mark.asyncio
 async def test_auto_reply_defaults_and_settings_persist(service, monkeypatch):
+    from jiuwenswarm.server.runtime import group_auto_reply
     from jiuwenswarm.server.runtime import model_routing_registry as registry
 
+    monkeypatch.setattr(group_auto_reply, "AUTO_REPLY_FEATURE_ENABLED", True)
     group = await create(service, members=[
         {"kind": "agent_template", "id": "leader", "member_name": "writer"},
         {"kind": "agent_group", "id": "team", "member_name": "lab"},
     ])
     group_id = group["group_id"]
-    assert group["auto_reply"] == {"enabled": True, "model_selection": None}
+    assert group["auto_reply"] == {"enabled": False, "model_selection": None}
     assert "reply_rules" not in group
 
     async def update(**params):
@@ -1332,17 +1361,22 @@ async def test_auto_reply_defaults_and_settings_persist(service, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_groups_saved_before_auto_reply_judge_by_default(service):
+@pytest.mark.parametrize("saved_auto_reply", [None, {"enabled": True, "model_selection": None}])
+async def test_auto_reply_is_hidden_for_existing_groups(service, saved_auto_reply):
     group = await create(service, members=[{"kind": "agent_template", "id": "leader", "member_name": "writer"}])
     path = gs.group_path(group["group_id"])
     state = json.loads(path.read_text(encoding="utf-8"))
-    state.pop("auto_reply", None)
+    if saved_auto_reply is None:
+        state.pop("auto_reply", None)
+    else:
+        state["auto_reply"] = saved_auto_reply
     # A per-member rule saved by an earlier build is ignored: one group switch covers everyone.
     state["reply_rules"] = {"writer": "mention"}
     path.write_text(json.dumps(state), encoding="utf-8")
 
     restored = service.get(group["group_id"], user_id="owner", channel_id="web")
-    assert restored["auto_reply"] == {"enabled": True, "model_selection": None}
+    assert restored["auto_reply"] == {"enabled": False, "model_selection": None}
+    assert gs.read_group(group["group_id"])["auto_reply"] == (saved_auto_reply or restored["auto_reply"])
     assert "reply_rules" not in restored
     history = await service.history(group["group_id"], {}, user_id="owner", channel_id="web")
     assert history["auto_replies"] == {}
@@ -1521,3 +1555,132 @@ async def test_remove_colleague_invokes_canceller_and_marks_departed_history(ser
         content="请选方案 A 或 B", timestamp=1700000000000, mentions=[], attachments=[],
     )
     assert converted(updated, msg).sender_name == "小九 (已离群)"
+
+
+@pytest.mark.asyncio
+async def test_sync_group_roster_normalizes_model_name_for_model_group_pool(service):
+    group = await create(service)
+    state = gs.read_group(group["group_id"])
+    state["compiled"] = {
+        "expert-a": {
+            "member": {
+                "member_name": "expert-a",
+                "display_name": "Expert A",
+                "desc": "Normal expert",
+                "prompt": "be helpful",
+                "model_name": "legacy-single-model",
+            },
+        },
+        "cli-b": {
+            "member": {
+                "member_name": "cli-b",
+                "display_name": "CLI B",
+                "desc": "CLI expert",
+                "prompt": "use cli",
+                "model_name": "claude-sonnet",
+                "external_cli": {"cli_agent": "claude"},
+            },
+        },
+    }
+    allocated = []
+
+    def fake_allocate(model_name=None):
+        allocated.append(model_name)
+        return SimpleNamespace(model_name=model_name)
+
+    backend = SimpleNamespace(
+        conversation_mode="group_chat",
+        team_name=state["team_name"],
+        leader_member_name="team_leader",
+        teammate_mode="inprocess",
+        group_chat_spec=SimpleNamespace(predefined_members=[]),
+        is_model_group_pool=lambda: True,
+        allocate_model=fake_allocate,
+        db=SimpleNamespace(
+            initialize=AsyncMock(),
+            team=SimpleNamespace(get_team=AsyncMock(return_value=SimpleNamespace(team_name=state["team_name"]))),
+            member=SimpleNamespace(get_member=AsyncMock(return_value=None)),
+        ),
+        spawn_member=AsyncMock(return_value=SimpleNamespace(ok=True, reason="")),
+        spawn_external_cli_agent=AsyncMock(return_value=SimpleNamespace(ok=True, reason="")),
+        message_manager=SimpleNamespace(send_message=AsyncMock()),
+    )
+
+    await gs.sync_group_roster(state, backend)
+    assert allocated == ["*", "claude-sonnet"]
+
+
+def test_sync_child_model_config_aligns_private_team_with_outer_model_group():
+    from openjiuwen.agent_teams.schema.team import TeamRole
+    from jiuwenswarm.agents.swarm.group_chat import _sync_child_model_config
+
+    outer_entry = SimpleNamespace(model_copy=lambda deep=True: SimpleNamespace(model_name="*", api_provider="intelli_router"))
+    normal_member = SimpleNamespace(role_type=TeamRole.TEAMMATE, model_name="old-model")
+    cli_member = SimpleNamespace(role_type=TeamRole.EXTERNAL_CLI, model_name="claude-sonnet")
+    child = SimpleNamespace(
+        model_pool=[SimpleNamespace(model_name="old-model")],
+        model_pool_strategy="by_model_name",
+        model_router="stale-router",
+        model_intelli_router="stale-intelli",
+        leader=SimpleNamespace(model_name="old-model"),
+        predefined_members=[normal_member, cli_member],
+    )
+    backend = SimpleNamespace(
+        is_model_group_pool=lambda: True,
+        group_chat_spec=SimpleNamespace(
+            model_pool=[outer_entry],
+            model_pool_strategy="intelli_router",
+        ),
+    )
+
+    _sync_child_model_config(child, backend)
+    assert child.model_pool_strategy == "intelli_router"
+    assert len(child.model_pool) == 1 and child.model_pool[0].model_name == "*"
+    assert child.model_router is None and child.model_intelli_router is None
+    assert child.leader.model_name == "*"
+    assert normal_member.model_name == "*"
+    assert cli_member.model_name == "claude-sonnet"
+
+
+def test_sync_child_model_config_aligns_single_model_pool_and_skips_multi_entry_pool():
+    from openjiuwen.agent_teams.schema.team import TeamRole
+    from jiuwenswarm.agents.swarm.group_chat import _sync_child_model_config
+
+    single_entry = SimpleNamespace(model_name="new-model", model_copy=lambda deep=True: SimpleNamespace(model_name="new-model"))
+    normal_member = SimpleNamespace(role_type=TeamRole.TEAMMATE, model_name="old-model")
+    cli_member = SimpleNamespace(role_type=TeamRole.EXTERNAL_CLI, model_name="claude-sonnet")
+    child = SimpleNamespace(
+        model_pool=[SimpleNamespace(model_name="old-model")],
+        model_pool_strategy="by_model_name",
+        model_router="keep-router",
+        model_intelli_router="keep-intelli",
+        leader=SimpleNamespace(model_name="old-model"),
+        predefined_members=[normal_member, cli_member],
+    )
+    single_backend = SimpleNamespace(
+        is_model_group_pool=lambda: False,
+        group_chat_spec=SimpleNamespace(
+            model_pool=[single_entry],
+            model_pool_strategy="by_model_name",
+        ),
+    )
+
+    _sync_child_model_config(child, single_backend)
+    assert child.model_pool_strategy == "by_model_name"
+    assert len(child.model_pool) == 1 and child.model_pool[0].model_name == "new-model"
+    assert child.model_router == "keep-router" and child.model_intelli_router == "keep-intelli"
+    assert child.leader.model_name == "new-model"
+    assert normal_member.model_name == "new-model"
+    assert cli_member.model_name == "claude-sonnet"
+
+    # Multi-entry non-group pool leaves child config untouched.
+    multi_backend = SimpleNamespace(
+        is_model_group_pool=lambda: False,
+        group_chat_spec=SimpleNamespace(
+            model_pool=[SimpleNamespace(model_name="m1"), SimpleNamespace(model_name="m2")],
+            model_pool_strategy="round_robin",
+        ),
+    )
+    _sync_child_model_config(child, multi_backend)
+    assert child.model_pool_strategy == "by_model_name"
+    assert child.leader.model_name == "new-model"

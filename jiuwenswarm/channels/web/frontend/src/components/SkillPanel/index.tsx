@@ -23,13 +23,18 @@ import NewConversationIcon from '../../assets/new_conversation.svg?react';
 import SourceManagerIcon from '../../assets/skill-panel/source-manager.svg?react';
 import RefreshIcon from '../../assets/skill-panel/refresh.svg?react';
 import { PageCard, PageHeader, PageToolbar, PageToolbarSearch, Tabs, LoadingSpinner, EmptyState } from '../ui';
+import { ConfirmDialog } from '../common/ConfirmDialog';
 import { webRequest } from '../../services/webClient';
 import { installSkillWithPlan } from './SkillPackInstallPlan';
 import { SourceManagerModal } from '../../features/SourceManagerModal';
 import { SkillNetSearchModal } from '../../features/SkillNetSearchModal';
 import { ClawHubSearchModal } from '../../features/ClawHubSearchModal';
 import { TeamSkillsHubModal } from '../../features/TeamSkillsHubModal';
-import { normalizeSkillNetUrl, resolveMarketplaceInstalledLocalName } from '../../utils/skillNetUrl';
+import {
+  builtinCapabilityForMarketplaceSkill,
+  normalizeSkillNetUrl,
+  resolveMarketplaceInstalledLocalName,
+} from '../../utils/skillNetUrl';
 import { computeMySkills, filterEnabledMySkills } from '../../utils/mySkills';
 import { Switch } from '../Switch';
 import {
@@ -37,6 +42,7 @@ import {
   SKILLS_FETCH_TIMEOUT_REFRESH_MS,
   SKILLS_FETCH_TIMEOUT_NORMAL_MS,
   canUploadLocalSkill,
+  canPublishSkill,
   coerceStringList,
   getSourceLabel,
   isAdminManagedSkill,
@@ -47,6 +53,18 @@ import {
   shouldShowEnableSwitch,
   transformSkillContentImages,
 } from './skillPanelUtils';
+import {
+  BATCH_UNINSTALL_LIMIT,
+  BATCH_UNINSTALL_TIMEOUT_MS,
+  batchUninstallErrorKey,
+  buildBatchUninstallItems,
+  canSubmitBatchUninstall,
+  isBatchUninstallableSkill,
+  retainFailedBatchSkills,
+  skillBatchListKey,
+  visibleBatchUninstallableSkills,
+  type BatchUninstallResultItem,
+} from './skillBatchUninstall';
 import { FilterDropdown, MySkillGoTryButton, TopAnchorTooltip } from './SkillPanelWidgets';
 import { SkillToasts } from './SkillToasts';
 import { SkillGraphTab } from './SkillGraphTab';
@@ -60,6 +78,11 @@ import { useHubMarketplace, type MarketplaceSubView } from './useHubMarketplace'
 import { isEnterprise } from '../../edition';
 import { useEnterpriseContext } from '../../services/enterpriseContext';
 import { stageSkillZip } from '../../services/enterpriseSkillUpload';
+import {
+  SKILL_UPLOAD_TIMEOUT_MS,
+  uploadWithProgress,
+  type SkillUploadProgress,
+} from '../../services/skillUploadTransport';
 import {
   EnterpriseSkillSourcePanel,
   fetchEnterpriseSkillSources,
@@ -232,10 +255,20 @@ export function SkillPanel({
     enterpriseEdition,
     enterpriseContext?.selected?.allow_local_skill_upload,
   );
+  const allowSkillPublish = canPublishSkill(
+    enterpriseEdition,
+    enterpriseContext?.selected?.allow_skill_publish,
+  );
   const [activeTab, setActiveTab] = useState<'my' | 'marketplace' | 'graph'>('marketplace');
   const [marketplaceSubView, setMarketplaceSubView] = useState<MarketplaceSubView>('list');
   const [mySkillsSubTab, setMySkillsSubTab] = useState<MySkillsSubTab>('all');
   const [mySkillsKindFilter, setMySkillsKindFilter] = useState<MySkillsKindTab | null>(null);
+  const [batchSelecting, setBatchSelecting] = useState(false);
+  const [batchSelectedKeys, setBatchSelectedKeys] = useState<Set<string>>(() => new Set());
+  const [batchFailureReasons, setBatchFailureReasons] = useState<Record<string, string>>({});
+  const [batchConfirmOpen, setBatchConfirmOpen] = useState(false);
+  const [batchSubmitting, setBatchSubmitting] = useState(false);
+  const batchSubmitLock = useRef(false);
   const [marketplaceCategory, setMarketplaceCategory] = useState<(typeof MARKETPLACE_CATEGORIES)[number]>('all');
   const [detailTab, setDetailTab] = useState<'content' | 'files' | 'experience' | 'members'>('content');
   /** 企业版技能广场：按已接入技能源动态生成页签 */
@@ -261,6 +294,10 @@ export function SkillPanel({
   const [actionTarget, setActionTarget] = useState<string | null>(null);
   const [rebuildLoading, setRebuildLoading] = useState(false);
   const [knowledgeTaskCount, setKnowledgeTaskCount] = useState(0);
+  // 大包上传进度横幅与取消（#8133）：安装阶段不可取消，后端仍在继续。
+  const [uploadProgress, setUploadProgress] = useState<SkillUploadProgress | null>(null);
+  const [uploadMeta, setUploadMeta] = useState<{ fileName: string; sizeMb: string } | null>(null);
+  const uploadAbortRef = useRef<AbortController | null>(null);
 
   // 弹窗与浮层开关
   const [sourceModalOpen, setSourceModalOpen] = useState(false);
@@ -567,7 +604,11 @@ export function SkillPanel({
                   })
                 : `${data.detail || t('skills.errors.installFailed')}\n${t('skills.overwriteConfirm')}`;
             const overwrite = window.confirm(confirmText);
-            if (!overwrite) return;
+            if (!overwrite) {
+              // 同上：confirm 被浏览器拦截时静默返回 false，这里补可见反馈。
+              showMessage('info', t('skills.messages.overwriteCancelled'));
+              return;
+            }
             force = true;
             continue;
           }
@@ -757,7 +798,12 @@ export function SkillPanel({
   }, []);
 
   // 新建会话并将技能选中到输入框：只有集群技能进集群模式，其余（普通技能、技能包等）固定单 agent
-  const handleGoToChat = useCallback((skillName: string, skillType?: string, resetAttachmentDrafts = false) => {
+  const handleGoToChat = useCallback((
+    skillName: string,
+    skillType?: string,
+    resetAttachmentDrafts = false,
+    capability?: string,
+  ) => {
     window.dispatchEvent(
       new CustomEvent('jiuwen:new-conversation', {
         detail: {
@@ -765,6 +811,9 @@ export function SkillPanel({
           mode: skillType === 'swarm_skill' ? ('team' as const) : ('agent' as const),
           preserveDraft: true,
           resetAttachmentDrafts,
+          ...(capability
+            ? { metadata: { scene: 'use_builtin_capability', capability } }
+            : {}),
         },
       }),
     );
@@ -774,9 +823,15 @@ export function SkillPanel({
     (skill: MarketplacePluginItem) => {
       const localName = resolveMarketplaceInstalledLocalName(skill, skills, installedSkillNames);
       if (localName) {
+        const capability = builtinCapabilityForMarketplaceSkill(skill, localName);
         return {
           icon: <NewConversationIcon aria-hidden />,
-          onClick: () => handleGoToChat(localName, skill.plugin_type === 'swarmskill' ? 'swarm_skill' : undefined),
+          onClick: () => handleGoToChat(
+            localName,
+            skill.plugin_type === 'swarmskill' ? 'swarm_skill' : undefined,
+            false,
+            capability,
+          ),
           tooltip: t('skills.actions.goTry'),
         };
       }
@@ -853,23 +908,53 @@ export function SkillPanel({
   );
 
   const uploadTempFile = useCallback(
-    async (file: File): Promise<string> => {
+    async (
+      file: File,
+      options?: { onProgress?: (progress: SkillUploadProgress) => void; signal?: AbortSignal },
+    ): Promise<string> => {
       const form = new FormData();
       form.append('file', file);
-      const uploadResp = await gatewayFetch('/file-api/skills/upload-temp', { method: 'POST', body: form });
-      const uploadData = await uploadResp.json();
-      if (!uploadResp.ok || !uploadData.path) {
+      // XHR 直传 multipart：上传百分比 + 显式超时 + 可中止（#8133）。
+      options?.onProgress?.({ stage: 'uploading', percent: 0 });
+      const { status, json } = await uploadWithProgress('/file-api/skills/upload-temp', form, {}, {
+        onProgress: (percent) => options?.onProgress?.({ stage: 'uploading', percent }),
+        signal: options?.signal,
+        timeoutMs: SKILL_UPLOAD_TIMEOUT_MS,
+      });
+      const uploadData = (json ?? {}) as {
+        path?: string;
+        code?: string;
+        detail_key?: string;
+        detail_params?: Record<string, unknown>;
+      };
+      if (status < 200 || status >= 300 || !uploadData.path) {
         throw createUploadError(
           uploadData.code,
-          uploadResp.status,
+          status,
           uploadData.detail_key,
           uploadData.detail_params,
         );
       }
-      return uploadData.path as string;
+      return uploadData.path;
     },
     [createUploadError],
   );
+
+  /** 释放两阶段上传的临时文件；失败由服务端 TTL 兜底，不打断用户流程 */
+  const discardTempFile = useCallback(async (path: string) => {
+    try {
+      const response = await gatewayFetch('/file-api/skills/upload-discard', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path }),
+      });
+      if (!response.ok) {
+        console.warn(`discard skill upload failed: HTTP ${response.status}`);
+      }
+    } catch (error) {
+      console.warn('discard skill upload failed', error);
+    }
+  }, []);
 
   const confirmEnterpriseOverwrite = useCallback(
     (message: string) =>
@@ -887,6 +972,11 @@ export function SkillPanel({
     resolve?.(confirmed);
   }, []);
 
+  /** 取消进行中的读取/上传；落盘与安装阶段卡片不提供取消按钮。 */
+  const cancelSkillUpload = useCallback(() => {
+    uploadAbortRef.current?.abort();
+  }, []);
+
   /** 把已落到 Pod 的 ZIP 安装到 workspace；prepare 负责把文件送到 Pod。 */
   const importSkillPackage = useCallback(
     async (
@@ -894,9 +984,13 @@ export function SkillPanel({
       prepare: (file: File) => Promise<{ path: string; cleanup?: () => Promise<void> }>,
       confirmOverwrite?: (message: string) => boolean | Promise<boolean>,
     ) => {
+      const controller = new AbortController();
+      uploadAbortRef.current = controller;
       setActionTarget('import_local');
       setMessage(null);
       setMessageType(null);
+      setUploadMeta({ fileName: file.name, sizeMb: (file.size / (1024 * 1024)).toFixed(1) });
+      setUploadProgress({ stage: 'uploading', percent: 0 });
       let cleanup: (() => Promise<void>) | undefined;
       try {
         const prepared = await prepare(file);
@@ -905,6 +999,7 @@ export function SkillPanel({
 
         // Step 2: 通过 WebSocket / HTTP 调用 skills.import_upload
         const doImport = async (overwrite: boolean) => {
+          setUploadProgress({ stage: 'installing' });
           const data = await webRequest<{
             success: boolean;
             detail?: string;
@@ -919,6 +1014,8 @@ export function SkillPanel({
               path,
               overwrite,
             }),
+            // 大包解包安装可能超过默认 15s；与 file.import_url 同量级（#8133）。
+            { timeoutMs: 120_000 },
           );
           if (!data.success) {
             const err = new Error(data.detail || data.message || t('skills.errors.importFailed')) as Error & {
@@ -948,19 +1045,35 @@ export function SkillPanel({
             const overwrite = confirmOverwrite
               ? await confirmOverwrite(confirmMessage)
               : window.confirm(confirmMessage);
-            if (!overwrite) return;
+            if (!overwrite) {
+              // 浏览器拦截重复 confirm 时会静默返回 false，必须给出可见反馈，
+              // 避免“无成功也无失败”的静默卡死（改自真实故障复盘）。
+              showMessage('info', t('skills.messages.overwriteCancelled'));
+              return;
+            }
             data = await doImport(true);
           } else {
             throw error;
           }
         }
 
+        setUploadProgress(null);
+        setUploadMeta(null);
         showMessage('success', t('skills.messages.imported', { name: data.skill?.name || file.name }));
         await fetchSkills();
         if (data.skill?.name) {
           await fetchSkillDetail(data.skill.name);
         }
       } catch (error) {
+        // 用户主动取消：静默，进度卡片随 finally 清除。
+        // REQUEST_ABORTED 在 WS 通道仅来自用户 signal；AbortError 还需确认是自己的 controller 被 abort，
+        // 以排除上下文换代（重连/登录回跳/声明刷新）——后者给本地化提示，避免落回「无反应」。
+        const err = error as { name?: string; code?: string };
+        if (err?.name === 'AbortError' || err?.code === 'REQUEST_ABORTED') {
+          if (controller.signal.aborted) return;
+          showMessage('error', t('skills.errors.uploadInterrupted'));
+          return;
+        }
         const code = (error as Error & { code?: string }).code;
         if (code === 'SKILL_UPLOAD_LOCAL_SKILL_DISABLED') {
           showMessage('error', t('skills.errors.localSkillUploadDisabled'));
@@ -978,6 +1091,9 @@ export function SkillPanel({
             console.error('[skill-upload] cleanup failed', error);
           }
         }
+        setUploadProgress(null);
+        setUploadMeta(null);
+        uploadAbortRef.current = null;
         setActionTarget(null);
       }
     },
@@ -987,8 +1103,21 @@ export function SkillPanel({
   /** 上传技能 .zip 包：先上传到临时目录，再通过 WebSocket 调用 skills.import_upload */
   const handleSkillUpload = useCallback(
     (file: File) =>
-      importSkillPackage(file, async (picked) => ({ path: await uploadTempFile(picked) })),
-    [importSkillPackage, uploadTempFile],
+      importSkillPackage(file, async (picked) => {
+        const path = await uploadTempFile(picked, {
+          onProgress: setUploadProgress,
+          signal: uploadAbortRef.current?.signal,
+        });
+        return {
+          path,
+          cleanup: () => {
+            // 不等待释放请求，避免网络异常时把上传按钮的 loading 态拖住
+            void discardTempFile(path);
+            return Promise.resolve();
+          },
+        };
+      }),
+    [discardTempFile, importSkillPackage, uploadTempFile],
   );
 
   /** 企业版：把 ZIP 落到当前会话 uploads/ 后直接安装。 */
@@ -996,7 +1125,10 @@ export function SkillPanel({
     (file: File) =>
       importSkillPackage(
         file,
-        (picked) => stageSkillZip(webRequest, picked, sessionId),
+        (picked) => stageSkillZip(webRequest, picked, sessionId, {
+          onProgress: setUploadProgress,
+          signal: uploadAbortRef.current?.signal,
+        }),
         confirmEnterpriseOverwrite,
       ),
     [confirmEnterpriseOverwrite, importSkillPackage, sessionId],
@@ -1010,8 +1142,10 @@ export function SkillPanel({
       // 进度由常驻 knowledge banner 展示，避免被广场安装等其它 toast 覆盖。
       setMessage(null);
       setMessageType(null);
+      let filePath = '';
+      // 仅在 RPC 确认终态后才由前端释放临时文档；超时/断连等未确认终态交给 Agent 侧与 TTL。
+      let rpcSettled = false;
       try {
-        let filePath = '';
         let link = '';
 
         if (params.file) {
@@ -1046,6 +1180,8 @@ export function SkillPanel({
         };
 
         let data = await doCreate();
+        // 收到响应（成功或失败）即确认终态，此后源文档不再被本链路使用。
+        rpcSettled = true;
         if (!data.success) {
           const skillName = data.skill_name || data.skill?.name || '';
           if (data.code === 'SKILL_ALREADY_EXISTS' || data.code === 'SKILL_IMPORT_OVERWRITE_REQUIRED') {
@@ -1065,6 +1201,13 @@ export function SkillPanel({
       } catch (error) {
         console.error(error);
         const code = (error as { code?: string } | null)?.code;
+        // 传输层与网关层不确定码意味着 RPC 未必到达终态：前端超时（REQUEST_*）、
+        // WS 断连（WS_*）、上下文切换（CONTEXT_CHANGED_*），以及网关等待 Agent
+        // 响应超时/断连下发的 AGENT_SERVER_TIMEOUT / AGENT_SERVER_CONNECTION_CLOSED
+        // （对齐 commitSessionMode UNCERTAIN_CODES 与 office-addin conversationModel
+        // 先例）。此时 Agent 静默任务可能仍在按路径读取源文档，不在前端释放，交给
+        // Agent 侧终态清理与 24h TTL 兜底；其余错误（含服务端错误响应、上传失败）视为已终态。
+        if (!/^(REQUEST_|WS_|CONTEXT_CHANGED|AGENT_SERVER_)/.test(code ?? '')) rpcSettled = true;
         const payload = (error as { payload?: { skill_name?: string; code?: string } } | null)?.payload;
         const skillName = payload?.skill_name || '';
         if (
@@ -1082,6 +1225,10 @@ export function SkillPanel({
         }
         showErrorToast(error, 'skills.errors.importFailedHint');
       } finally {
+        // RPC 确认终态（收到响应，无论成败）后临时文档不再有保留价值；不等待释放请求，避免拖住 loading 态。
+        // 知识转技能没有“同名覆盖确认后复用同一路径重试”的流程，可安全释放；
+        // 超时/断连未确认终态时不在前端释放，避免删掉 Agent 静默任务仍在读取的源文档。
+        if (filePath && rpcSettled) void discardTempFile(filePath);
         let remaining = 0;
         setKnowledgeTaskCount((prev) => {
           remaining = Math.max(0, prev - 1);
@@ -1092,7 +1239,7 @@ export function SkillPanel({
         }
       }
     },
-    [uploadTempFile, fetchSkills, t, withSession, showMessage, setMessage, setMessageType],
+    [uploadTempFile, discardTempFile, fetchSkills, t, withSession, showMessage, setMessage, setMessageType],
   );
 
   const handleMarketplaceCategoryChange = useCallback(
@@ -1118,6 +1265,10 @@ export function SkillPanel({
       ) {
         invalidateHubFetch();
         setMarketplaceSubView('list');
+      }
+      if (activeTab === 'my' && nextKeyword !== search.trim()) {
+        setBatchSelectedKeys(new Set());
+        setBatchFailureReasons({});
       }
 
       setSearch(nextSearch);
@@ -1154,7 +1305,7 @@ export function SkillPanel({
 
   const handleUninstall = useCallback(
     async (pluginName: string) => {
-      if (!pluginName) return;
+      if (!pluginName || batchSubmitting || batchSelecting) return;
       const confirmed = window.confirm(t('skills.uninstallConfirm', { pluginName }));
       if (!confirmed) return;
 
@@ -1186,8 +1337,22 @@ export function SkillPanel({
         setActionTarget(null);
       }
     },
-    [fetchSkills, handleBackToList, t, withSession, showMessage, setMessage, setMessageType, showErrorToast],
+    [fetchSkills, handleBackToList, t, withSession, showMessage, setMessage, setMessageType, showErrorToast, batchSubmitting, batchSelecting],
   );
+
+  const exitBatchSelection = useCallback(() => {
+    setBatchSelecting(false);
+    setBatchConfirmOpen(false);
+    setBatchSelectedKeys(new Set());
+    setBatchFailureReasons({});
+  }, []);
+
+  useEffect(() => {
+    if (!batchSelecting) return;
+    if (activeTab !== 'my' || selectedSkill) {
+      exitBatchSelection();
+    }
+  }, [activeTab, batchSelecting, selectedSkill, exitBatchSelection]);
 
   // 2026-08-25：改用 utils/mySkills.ts 的共享 isSkillInstalled/filterEnabledMySkills，跟"手动创建
   // 插件"的"添加技能"弹窗（CreatePluginPage.tsx）共用同一份"已启用"判定规则，见该文件头注释。
@@ -1210,11 +1375,11 @@ export function SkillPanel({
         filtered = filtered.filter((s) => isLocalSkill(s));
         break;
       case 'user':
-        // 用户自装：广场等安装的 source_type=user；本地扫描/导入单独进「本地」页签
+        // 广场：从技能广场安装的 source_type=user；本地扫描/导入单独进「本地」页签
         filtered = filtered.filter((s) => s.source_type === 'user' && !isLocalSkill(s));
         break;
       default:
-        // 企业版「全部」：本地 > 用户自装 > 预置 > 内置
+        // 企业版「全部」：本地 > 广场 > 预置 > 内置
         if (enterpriseEdition) {
           const priority = (s: SkillItem) => {
             if (isLocalSkill(s)) return 0;
@@ -1293,6 +1458,111 @@ export function SkillPanel({
     () => kindSkills.filter((s) => isBuiltinSkill(s)),
     [kindSkills],
   );
+  const batchVisibleSkills = useMemo(
+    () => [...kindAddedSkills, ...kindBuiltinSkills],
+    [kindAddedSkills, kindBuiltinSkills],
+  );
+  const batchSelectableSkills = useMemo(
+    () => visibleBatchUninstallableSkills(batchVisibleSkills, enterpriseEdition),
+    [batchVisibleSkills, enterpriseEdition],
+  );
+  const batchSelectedSkills = useMemo(
+    () => batchSelectableSkills.filter((skill) => batchSelectedKeys.has(skillBatchListKey(skill))),
+    [batchSelectableSkills, batchSelectedKeys],
+  );
+  const batchAllVisibleSelected =
+    batchSelectableSkills.length > 0 &&
+    batchSelectableSkills.every((skill) => batchSelectedKeys.has(skillBatchListKey(skill)));
+
+  const toggleBatchSkill = useCallback((skill: SkillItem) => {
+    if (batchSubmitting || !isBatchUninstallableSkill(skill, enterpriseEdition)) return;
+    const key = skillBatchListKey(skill);
+    setBatchFailureReasons((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    setBatchSelectedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, [batchSubmitting, enterpriseEdition]);
+
+  const toggleBatchSelectAll = useCallback(() => {
+    if (batchSubmitting) return;
+    setBatchFailureReasons({});
+    if (batchAllVisibleSelected) {
+      setBatchSelectedKeys(new Set());
+      return;
+    }
+    setBatchSelectedKeys(new Set(batchSelectableSkills.map((skill) => skillBatchListKey(skill))));
+  }, [batchAllVisibleSelected, batchSelectableSkills, batchSubmitting]);
+
+  const handleBatchUninstall = useCallback(async () => {
+    if (batchSubmitLock.current || !canSubmitBatchUninstall(batchSelectedSkills.length)) return;
+    const selected = batchSelectedSkills;
+    const items = buildBatchUninstallItems(selected, installedSkillMap);
+    batchSubmitLock.current = true;
+    setBatchSubmitting(true);
+    try {
+      const data = await webRequest<{
+        success: boolean;
+        succeeded_count?: number;
+        failed_count?: number;
+        error_code?: string;
+        error_message?: string;
+        results?: BatchUninstallResultItem[];
+      }>(
+        'skills.uninstall_batch',
+        withSession({ items }),
+        { timeoutMs: BATCH_UNINSTALL_TIMEOUT_MS },
+      );
+      const results = Array.isArray(data.results) ? data.results : [];
+      if (results.length === 0) {
+        const key = batchUninstallErrorKey(data.error_code);
+        showMessage('error', t(key));
+        return;
+      }
+      await fetchSkills();
+      if (data.success) {
+        showMessage('success', t('skills.batchUninstall.success', { count: data.succeeded_count ?? results.length }));
+        exitBatchSelection();
+        return;
+      }
+      const failedSkills = retainFailedBatchSkills(selected, results, installedSkillMap);
+      const reasons: Record<string, string> = {};
+      for (const skill of failedSkills) {
+        const name = installedSkillMap.get(skill.name)?.plugin_name || skill.name;
+        const origin = String(skill.origin || '').trim();
+        const result = results.find(
+          (item) => item.name === name && String(item.origin || '').trim() === origin && !item.success,
+        );
+        const key = result?.detail_key || batchUninstallErrorKey(result?.error_code);
+        const translated = t(key);
+        reasons[skillBatchListKey(skill)] =
+          translated && translated !== key ? translated : result?.error_message || t('skills.batchUninstall.errors.failed');
+      }
+      setBatchSelecting(true);
+      setBatchSelectedKeys(new Set(failedSkills.map((skill) => skillBatchListKey(skill))));
+      setBatchFailureReasons(reasons);
+      showMessage('error', t('skills.batchUninstall.partial', {
+        succeeded: data.succeeded_count ?? 0,
+        failed: data.failed_count ?? failedSkills.length,
+      }));
+    } catch (error) {
+      console.error(error);
+      showMessage('error', t('skills.batchUninstall.unknown'));
+      await fetchSkills();
+      exitBatchSelection();
+    } finally {
+      batchSubmitLock.current = false;
+      setBatchSubmitting(false);
+      setBatchConfirmOpen(false);
+    }
+  }, [batchSelectedSkills, exitBatchSelection, fetchSkills, installedSkillMap, showMessage, t, withSession]);
 
   /** 判断技能是否为技能包（接口标记 skillpack，或技能名与所属插件名一致） */
   const isSkillPackage = useCallback(
@@ -1452,7 +1722,7 @@ export function SkillPanel({
         labelTags.push(t('skills.memberCountSuffix', { count: skill.member_count }));
       }
     }
-    // 仅真正的内置/预置/本地打标签；广场用户自装即使与内置同名也不标「内置」
+    // 仅真正的内置/预置/本地打标签；广场安装即使与内置同名也不标「内置」
     if (prebuiltCard) {
       labelTags.push(t('skills.mySkillsTabs.prebuilt'));
     } else if (builtinCard) {
@@ -1466,7 +1736,7 @@ export function SkillPanel({
     const actionContent = (
       <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
         <div className="page-card-actions-hover flex items-center gap-1.5">
-          {!adminManaged ? (
+          {!adminManaged && !batchSelecting ? (
             <div className="relative group">
               <button
                 type="button"
@@ -1477,6 +1747,24 @@ export function SkillPanel({
               </button>
               <div className="hidden group-hover:block">
                 <div className="dropdown-menu">
+                  {/* Keep parity with the detail menu: skillpack export is not supported by the asset adapter. */}
+                  {skill.skill_type !== 'skillpack' ? (
+                    <button
+                      onClick={
+                        exportingSkill
+                          ? undefined
+                          : (e: React.MouseEvent) => {
+                              e.stopPropagation();
+                              void handleExportSkill(skill.name, skill.skill_type);
+                            }
+                      }
+                      disabled={exportingSkill}
+                      className="flex items-center w-full px-3 py-2 text-xs text-left text-text hover:bg-secondary disabled:opacity-40 disabled:cursor-not-allowed"
+                      data-testid="skill-panel-my-skill-card-menu-export"
+                    >
+                      {t('skills.actions.exportSkill')}
+                    </button>
+                  ) : null}
                   <button
                     onClick={
                       isDisabled
@@ -1530,19 +1818,56 @@ export function SkillPanel({
       </div>
     );
 
+    const batchSelectable = isBatchUninstallableSkill(skill, enterpriseEdition);
+    const batchChecked = batchSelectedKeys.has(listKey);
     return (
-      <PageCard
-        key={listKey}
-        onClick={() => handleOpenSkill(skill.name)}
-        testId="skill-panel-my-skill-card"
-        variant={listKey}
-        avatar={{ name: displayName }}
-        title={displayName}
-        titleEnd={titleEndContent}
-        label={labelTags}
-        actionSlot={actionContent}
-        description={skill.description || t('skills.noDescription')}
-      />
+      <div key={listKey} className="min-w-0">
+        <div className="flex items-start gap-2">
+          {batchSelecting ? (
+            <input
+              type="checkbox"
+              className="mt-4 h-4 w-4 shrink-0"
+              checked={batchChecked}
+              disabled={!batchSelectable || batchSubmitting}
+              aria-label={displayName}
+              title={batchSelectable ? batchFailureReasons[listKey] : t('skills.batchUninstall.protectedHint')}
+              data-testid="skill-panel-my-skill-card-batch-checkbox"
+              data-variant={listKey}
+              onClick={(event) => event.stopPropagation()}
+              onChange={() => toggleBatchSkill(skill)}
+            />
+          ) : null}
+          <div className="min-w-0 flex-1">
+            <PageCard
+              onClick={() => {
+                if (batchSelecting) {
+                  toggleBatchSkill(skill);
+                  return;
+                }
+                handleOpenSkill(skill.name);
+              }}
+              selected={batchSelecting ? batchChecked : undefined}
+              testId="skill-panel-my-skill-card"
+              variant={listKey}
+              avatar={{ name: displayName }}
+              title={displayName}
+              titleEnd={titleEndContent}
+              label={labelTags}
+              actionSlot={actionContent}
+              description={skill.description || t('skills.noDescription')}
+            />
+          </div>
+        </div>
+        {batchFailureReasons[listKey] ? (
+          <p
+            className="mt-1 text-xs text-warn"
+            data-testid="skill-panel-my-batch-failure"
+            data-variant={listKey}
+          >
+            {batchFailureReasons[listKey]}
+          </p>
+        ) : null}
+      </div>
     );
   };
 
@@ -1648,8 +1973,13 @@ export function SkillPanel({
 
   const enterpriseSourceTabLabel = useCallback(
     (source: SourceDescriptor) => {
+      const configured = (source.display_name || '').trim();
+      // 工厂在未下发 display_name 时回落成 SwarmSkillHub，这时仍用产品文案。
+      const builtinFallback =
+        source.source_id === 'swarmskillhub' && configured === 'SwarmSkillHub';
+      if (configured && !builtinFallback) return configured;
       if (source.source_id === 'swarmskillhub') return t('skills.swarmskills.title');
-      return source.display_name || source.source_id;
+      return source.source_id;
     },
     [t],
   );
@@ -1662,6 +1992,7 @@ export function SkillPanel({
     [t],
   );
 
+  const graphRefreshDisabled = activeTab === 'graph' && (!isConnected || !symphonyEnabled || graphReading);
   const renderFixedHeader = () => (
     // 固定区（header/toolbar）：page-shell 限宽 1400px 居中，与下方滚动列共用内容线
     <div className="page-shell flex-none">
@@ -1690,11 +2021,9 @@ export function SkillPanel({
             }
           }}
           className={`flex items-center gap-2 py-1.5 rounded-lg text-sm text-text-weak ${
-            activeTab === 'graph' && graphReading
-              ? 'cursor-not-allowed opacity-70'
-              : 'hover:text-text'
+            graphRefreshDisabled ? 'cursor-not-allowed opacity-70' : 'hover:text-text'
           }`}
-          disabled={activeTab === 'graph' && graphReading}
+          disabled={graphRefreshDisabled}
           data-testid="skill-panel-refresh-btn"
         >
           <RefreshIcon className={`w-4 h-4 ${activeTab === 'graph' && graphReading ? 'animate-spin' : ''}`} />
@@ -1720,7 +2049,7 @@ export function SkillPanel({
         <div className="flex items-center gap-3" data-testid="skill-panel-toolbar-actions">
           {activeTab === 'my' && (
             <>
-              {/* 企业版：全部 / 企业预置 / 内置 / 用户自装 / 本地；个人版：全部 / 启用 / 禁用 / 内置 */}
+              {/* 企业版：全部 / 本地 / 广场 / 预置 / 内置；个人版：全部 / 启用 / 禁用 / 内置 */}
               <FilterDropdown
                 open={enableFilterOpen}
                 onToggle={(v) => {
@@ -1731,6 +2060,8 @@ export function SkillPanel({
                 onChange={(v) => {
                   setMySkillsSubTab(v as MySkillsSubTab);
                   setEnableFilterOpen(false);
+                  setBatchSelectedKeys(new Set());
+                  setBatchFailureReasons({});
                 }}
                 options={
                   enterpriseEdition
@@ -1764,6 +2095,21 @@ export function SkillPanel({
             />
           )}
           {/* 企业版不提供个人创建入口（上传 / 知识转技能 / 聊天创建） */}
+          {activeTab === 'my' && !batchSelecting && (
+            <button
+              type="button"
+              onClick={() => {
+                setBatchSelecting(true);
+                setBatchSelectedKeys(new Set());
+                setBatchFailureReasons({});
+              }}
+              disabled={listState !== 'success' || batchSubmitting}
+              className="inline-flex h-8 shrink-0 items-center justify-center rounded-[16px] border border-border px-3.5 text-sm text-text hover:border-border-hover disabled:cursor-not-allowed disabled:opacity-60"
+              data-testid="skill-panel-my-batch-enter"
+            >
+              {t('skills.batchUninstall.enter')}
+            </button>
+          )}
           {activeTab === 'my' && !enterpriseEdition && (
             <CreateSkillMenu
               open={createMenuOpen}
@@ -1845,7 +2191,7 @@ export function SkillPanel({
           actionTarget={actionTarget}
           onUpload={enterpriseEdition ? handleEnterpriseSkillUpload : handleSkillUpload}
           onClose={() => setUploadSkillModalOpen(false)}
-          onRejectFile={(reasonKey) => showMessage('error', t(reasonKey))}
+          onRejectFile={(reasonKey, params) => showMessage('error', t(reasonKey, params))}
         />
       )}
       {overwritePrompt && (
@@ -1863,6 +2209,35 @@ export function SkillPanel({
         />
       )}
       {synthesizeTooltip && <TopAnchorTooltip pos={synthesizeTooltip} text={t('skills.actions.synthesizeTooltip')} />}
+      {batchConfirmOpen ? (
+        <ConfirmDialog
+          title={t('skills.batchUninstall.confirmTitle')}
+          message={t('skills.batchUninstall.confirmMessage', {
+            count: batchSelectedSkills.length,
+            preview:
+              batchSelectedSkills.length > 5
+                ? t('skills.batchUninstall.previewMore', {
+                    names: batchSelectedSkills
+                      .slice(0, 5)
+                      .map((skill) => skill.display_name || skill.name)
+                      .join(t('skills.batchUninstall.nameSeparator')),
+                    count: batchSelectedSkills.length,
+                  })
+                : batchSelectedSkills
+                    .map((skill) => skill.display_name || skill.name)
+                    .join(t('skills.batchUninstall.nameSeparator')),
+          })}
+          confirmLabel={t('skills.batchUninstall.delete')}
+          loading={batchSubmitting}
+          loadingLabel={t('skills.batchUninstall.deleting')}
+          onConfirm={() => {
+            void handleBatchUninstall();
+          }}
+          onCancel={() => {
+            if (!batchSubmitting) setBatchConfirmOpen(false);
+          }}
+        />
+      ) : null}
     </>
   );
 
@@ -1874,6 +2249,9 @@ export function SkillPanel({
       messageType={messageType}
       cleanMessage={cleanMessage}
       onCloseMessage={() => setMessage(null)}
+      uploadProgress={uploadProgress}
+      uploadMeta={uploadMeta}
+      onCancelUpload={cancelSkillUpload}
     />
   );
 
@@ -1882,6 +2260,7 @@ export function SkillPanel({
     <SkillGraphTab
       isActive={isActive}
       isConnected={isConnected}
+      symphonyEnabled={symphonyEnabled}
       symphonySaving={symphonySaving}
       symphonyEnabledDraft={symphonyEnabledDraft}
       onUpdateSymphonyEnabled={(enabled) => void updateSymphonyEnabled(enabled)}
@@ -1940,6 +2319,7 @@ export function SkillPanel({
       {selectedSkill ? (
         <SkillDetailView
           mode="installed"
+          allowSkillPublish={allowSkillPublish}
           selectedSkill={selectedSkill}
           detailState={detailState}
           detailContent={detailContent}
@@ -1994,7 +2374,11 @@ export function SkillPanel({
                   aria-pressed={selected}
                   data-testid="skill-panel-my-kind-pill"
                   data-variant={kind}
-                  onClick={() => setMySkillsKindFilter(selected ? null : kind)}
+                  onClick={() => {
+                    setMySkillsKindFilter(selected ? null : kind);
+                    setBatchSelectedKeys(new Set());
+                    setBatchFailureReasons({});
+                  }}
                   className={`h-8 rounded-[8px] inline-flex items-center px-3 text-sm transition-colors cursor-pointer ${
                     selected
                       ? 'bg-accent/10 font-medium text-accent'
@@ -2050,6 +2434,54 @@ export function SkillPanel({
               )}
             </div>
           )}
+          {batchSelecting && !selectedSkill ? (
+            <div
+              className="page-shell sticky bottom-0 z-10 mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3"
+              data-testid="skill-panel-my-batch-bar"
+            >
+              <div className="flex min-w-0 flex-col gap-1">
+                <span className="text-sm text-text">
+                  {t('skills.batchUninstall.selected', { count: batchSelectedSkills.length })}
+                </span>
+                {batchSelectableSkills.length === 0 ? (
+                  <span className="text-xs text-text-muted">{t('skills.batchUninstall.emptySelectable')}</span>
+                ) : null}
+                {batchSelectedSkills.length > BATCH_UNINSTALL_LIMIT ? (
+                  <span className="text-xs text-warn">{t('skills.batchUninstall.limitHint')}</span>
+                ) : null}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={toggleBatchSelectAll}
+                  disabled={batchSubmitting || batchSelectableSkills.length === 0}
+                  aria-pressed={batchAllVisibleSelected}
+                  className="inline-flex h-8 items-center justify-center rounded-lg border border-border px-3 text-sm text-text hover:border-border-hover disabled:cursor-not-allowed disabled:opacity-60"
+                  data-testid="skill-panel-my-batch-select-all"
+                >
+                  {t('skills.batchUninstall.selectAll')}
+                </button>
+                <button
+                  type="button"
+                  onClick={exitBatchSelection}
+                  disabled={batchSubmitting}
+                  className="inline-flex h-8 items-center justify-center rounded-lg border border-border px-3 text-sm text-text hover:border-border-hover disabled:cursor-not-allowed disabled:opacity-60"
+                  data-testid="skill-panel-my-batch-cancel"
+                >
+                  {t('skills.batchUninstall.cancel')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBatchConfirmOpen(true)}
+                  disabled={batchSubmitting || !canSubmitBatchUninstall(batchSelectedSkills.length)}
+                  className="inline-flex h-8 items-center justify-center rounded-lg bg-danger px-3 text-sm text-text-inverse hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+                  data-testid="skill-panel-my-batch-delete"
+                >
+                  {t('skills.batchUninstall.delete')}
+                </button>
+              </div>
+            </div>
+          ) : null}
         </>
       )}
     </>

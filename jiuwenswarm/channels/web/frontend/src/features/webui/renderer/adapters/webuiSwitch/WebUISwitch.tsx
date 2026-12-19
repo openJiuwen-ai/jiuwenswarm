@@ -1,13 +1,14 @@
+import { clsx } from 'clsx';
 import { useEffect, useRef, useState } from 'react';
 import { Switch, type SwitchProps } from 'antd';
-import type { WebUIAdapterProps } from '../../types.ts';
+import { fieldAttributes, type WebUIAdapterProps } from '../../types.ts';
 import { useTranslation } from 'react-i18next';
 import type { PreferenceBinding } from '../../../catalog/components/appearance.ts';
 import { useClientPreference, writePreference } from '../../../client/preferences.ts';
 import type { LocalizedText } from '../../../catalog/components/localizedText.ts';
 import { useLocalizedText } from '../../useLocalizedText.ts';
 
-export function WebUISwitch({ node, context, emit, appearance }: WebUIAdapterProps) {
+export function WebUISwitch({ node, context, emit, hostStyle, fieldControl }: WebUIAdapterProps) {
   const { t } = useTranslation();
   const preference = node.props.preference as PreferenceBinding | undefined;
   const preferred = useClientPreference(context.packageId, preference);
@@ -15,7 +16,17 @@ export function WebUISwitch({ node, context, emit, appearance }: WebUIAdapterPro
   const preferenceSaved = useRef(true);
   const p = node.props as Pick<
     SwitchProps,
-    'checked' | 'defaultChecked' | 'disabled' | 'loading' | 'size' | 'checkedChildren' | 'unCheckedChildren'
+    | 'checked'
+    | 'defaultChecked'
+    | 'disabled'
+    | 'loading'
+    | 'size'
+    | 'checkedChildren'
+    | 'unCheckedChildren'
+    | 'className'
+    | 'style'
+    | 'classNames'
+    | 'styles'
   > & { ariaLabel?: LocalizedText };
   const ariaLabel = useLocalizedText(p.ariaLabel);
   const [checked, setChecked] = useState(p.checked ?? p.defaultChecked ?? false);
@@ -25,16 +36,19 @@ export function WebUISwitch({ node, context, emit, appearance }: WebUIAdapterPro
   useEffect(() => {
     if (p.checked === undefined) setChecked(p.defaultChecked ?? false);
   }, [p.checked, p.defaultChecked]);
-  const disabled = p.disabled || p.loading || !context.connected;
+  const disabled = !context.connected || p.loading ? true : p.disabled;
   return (
     <>
       <Switch
+        {...fieldAttributes(fieldControl)}
         data-testid="webui-switch"
         aria-label={ariaLabel}
-        checked={preference ? preferred : checked}
+        checked={fieldControl?.onChange ? fieldControl.checked : preference ? preferred : checked}
         disabled={disabled}
-        className={appearance?.className}
-        style={appearance?.style}
+        className={clsx(p.className, hostStyle?.className)}
+        style={{ ...p.style, ...hostStyle?.style }}
+        classNames={p.classNames}
+        styles={p.styles}
         loading={p.loading}
         size={p.size}
         checkedChildren={p.checkedChildren}
@@ -52,7 +66,8 @@ export function WebUISwitch({ node, context, emit, appearance }: WebUIAdapterPro
               return;
             }
           }
-          setChecked(next);
+          if (fieldControl?.onChange) fieldControl.onChange(next);
+          else setChecked(next);
           if (node.events['ui.change']) void emit('ui.change', { checked: next });
         }}
         onClick={(next) => {

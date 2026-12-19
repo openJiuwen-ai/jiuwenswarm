@@ -35,7 +35,7 @@ def isolated_lifecycle(monkeypatch, tmp_path):
 async def test_session_list_projects_web_payload(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         "jiuwenswarm.server.control.repositories.session_repository.get_all_sessions_metadata",
-        lambda limit=20, offset=0: (
+        lambda limit=20, offset=0, channel_id=None: (
             [{"session_id": "sess-1", "mode": "agent", "title": "one"}],
             1,
         ),
@@ -48,6 +48,33 @@ async def test_session_list_projects_web_payload(monkeypatch: pytest.MonkeyPatch
     assert response.ok is True
     assert response.payload["total"] == 1
     assert response.payload["sessions"][0]["session_id"] == "sess-1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "params, expected",
+    [
+        ({"channel": "acp"}, "acp"),
+        ({"channel": " ACP "}, "acp"),
+        ({"channel": ""}, None),
+        ({"channel": 1}, None),
+        ({}, None),
+    ],
+)
+async def test_session_list_forwards_channel_filter(monkeypatch, params, expected) -> None:
+    seen: list[str | None] = []
+
+    def scan(limit=20, offset=0, channel_id=None):
+        seen.append(channel_id)
+        return [], 0
+
+    monkeypatch.setattr(
+        "jiuwenswarm.server.control.repositories.session_repository.get_all_sessions_metadata",
+        scan,
+    )
+    response = await handle_session_request(_request(ReqMethod.SESSION_LIST, params))
+    assert response.ok is True
+    assert seen == [expected]
 
 
 @pytest.mark.asyncio

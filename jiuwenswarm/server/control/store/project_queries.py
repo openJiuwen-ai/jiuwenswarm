@@ -20,7 +20,7 @@ from agent_gateway.common.work_mode import (
 from jiuwenswarm.common.cron_session import (
     cron_session_matches_job,
 )
-from jiuwenswarm.server.runtime.session import project_store
+from jiuwenswarm.server.runtime.session import project_index, project_store
 from jiuwenswarm.server.runtime.session.lifecycle import projection as lifecycle_projection
 from jiuwenswarm.server.runtime.session.session_info import to_session_info
 from jiuwenswarm.server.runtime.session.session_metadata import (
@@ -124,6 +124,7 @@ def project_info_payload(
             "project_id": default_id,
             "name": "默认项目",
             "project_dir": "",
+            "directories": [],
             "pinned": False,
             "pin_order": 0,
             "is_default": True,
@@ -147,6 +148,9 @@ def project_info_payload(
         "project_id": project.project_id,
         "name": project.name,
         "project_dir": project.project_dir,
+        "additional_dirs": project.additional_dirs,
+        "edit_revision": project.edit_revision,
+        "directories": project_store.project_directories(project),
         "pinned": project.pinned,
         "pin_order": project.pin_order,
         "is_default": False,
@@ -185,21 +189,26 @@ def load_project_info(params: dict[str, Any]) -> tuple[dict[str, Any] | None, st
     if params.get("include_session_stats") is not False:
         all_projects = project_store.list_projects(include_hidden=True, cache_bust=True)
         visible_project_ids, removed_project_ids = split_project_ids(all_projects)
-        stats = {"session_count": 0, "last_message_at": None, "last_user_message_at": None}
-        for session in collect_all_sessions_metadata():
-            if session.get("channel_id") != "web" or session.get("pinned") or session.get("cron_id"):
-                continue
-            if attribute_session_project(
-                session, visible_project_ids, removed_project_ids
-            ) != project_id:
-                continue
-            stats["session_count"] += 1
-            for key in ("last_message_at", "last_user_message_at"):
-                value = session.get(key)
-                if isinstance(value, (int, float)) and not isinstance(value, bool):
-                    previous = stats.get(key)
-                    if previous is None or value > previous:
-                        stats[key] = value
+
+        def statistics(sessions: list[dict], _indexed: bool) -> dict[str, Any]:
+            stats = {"session_count": 0, "last_message_at": None, "last_user_message_at": None}
+            for session in sessions:
+                if session.get("channel_id") != "web" or session.get("pinned") or session.get("cron_id"):
+                    continue
+                if attribute_session_project(
+                    session, visible_project_ids, removed_project_ids
+                ) != project_id:
+                    continue
+                stats["session_count"] += 1
+                for key in ("last_message_at", "last_user_message_at"):
+                    value = session.get(key)
+                    if isinstance(value, (int, float)) and not isinstance(value, bool):
+                        previous = stats.get(key)
+                        if previous is None or value > previous:
+                            stats[key] = value
+            return stats
+
+        stats = project_index.query(collect_all_sessions_metadata, statistics)
 
     info = project_info_payload(project, default_id=default_id, stats=stats)
     return {"project": info, **info}, None, None
@@ -227,20 +236,25 @@ def load_pinned_sessions() -> dict[str, Any]:
     """
     all_projects = project_store.list_projects(include_hidden=True, cache_bust=True)
     _, removed_project_ids = split_project_ids(all_projects)
-    sessions = collect_all_sessions_metadata()
-    pinned = []
-    for session in sessions:
-        if not session.get("pinned"):
-            continue
-        if not pinned_session_admitted(
-            session.get("session_id"), session
-        ):
-            continue
-        if str(session.get("project_id") or "") in removed_project_ids:
-            continue
-        pinned.append(session)
-    pinned.sort(key=lambda session: int(session.get("pin_order", 0) or 0))
-    return {"sessions": [to_session_info(session) for session in pinned]}
+
+    def pinned_page(sessions: list[dict], indexed: bool) -> dict[str, Any]:
+        pinned = []
+        for session in sessions:
+            if not session.get("pinned"):
+                continue
+            if not pinned_session_admitted(
+                session.get("session_id"), session
+            ):
+                continue
+            if str(session.get("project_id") or "") in removed_project_ids:
+                continue
+            pinned.append(session)
+        pinned.sort(key=lambda session: int(session.get("pin_order", 0) or 0))
+        if indexed:
+            pinned = project_index.hydrate(pinned, pinned=True)
+        return {"sessions": [to_session_info(session) for session in pinned]}
+
+    return project_index.query(collect_all_sessions_metadata, pinned_page)
 
 
 def resolve_cron_binding(
@@ -335,24 +349,29 @@ def load_project_sessions(
         if project is None or project.hidden:
             return None, "project not found", "NOT_FOUND"
 
-    matched: list[dict[str, Any]] = []
-    for session in collect_all_sessions_metadata():
-        if session.get("pinned") or session.get("cron_id") or session.get("channel_id") != "web":
-            continue
-        if attribute_session_project(
-            session, visible_project_ids, removed_project_ids
-        ) != project_id:
-            continue
-        if not _session_matches_requested_work_mode(session, params.get("work_mode")):
-            continue
-        matched.append(session)
-    matched.sort(key=_session_recency_key, reverse=True)
-    total = len(matched)
-    page = matched[offset:offset + limit] if limit is not None else matched[offset:]
-    return {
-        "sessions": [to_session_info(session) for session in page],
-        "total": total,
-    }, None, None
+    def session_page(sessions: list[dict], indexed: bool) -> tuple[dict[str, Any], None, None]:
+        matched: list[dict[str, Any]] = []
+        for session in sessions:
+            if session.get("pinned") or session.get("cron_id") or session.get("channel_id") != "web":
+                continue
+            if attribute_session_project(
+                session, visible_project_ids, removed_project_ids
+            ) != project_id:
+                continue
+            if not _session_matches_requested_work_mode(session, params.get("work_mode")):
+                continue
+            matched.append(session)
+        matched.sort(key=_session_recency_key, reverse=True)
+        total = len(matched)
+        page = matched[offset:offset + limit] if limit is not None else matched[offset:]
+        if indexed:
+            page = project_index.hydrate(page)
+        return {
+            "sessions": [to_session_info(session) for session in page],
+            "total": total,
+        }, None, None
+
+    return project_index.query(collect_all_sessions_metadata, session_page)
 
 
 def load_project_cron_sessions(
@@ -370,67 +389,79 @@ def load_project_cron_sessions(
         project = project_store.get_project_by_id(project_id, cache_bust=True)
         if project is None or project.hidden:
             return None, "project not found", "NOT_FOUND"
-    matched: list[dict[str, Any]] = []
-    for session in collect_all_sessions_metadata():
-        if session.get("pinned"):
-            continue
-        stored_cron_id = str(session.get("cron_id") or "")
-        session_id = str(session.get("session_id") or "")
-        # 兜底：目录名符合 cron_*_{job_id} 约定但元数据缺 cron_id 的存量 team
-        # 执行会话。旧版 team 链路靠聊天准入的元数据同步隐式落 cron_id，链路被
-        # 跳过时任务照常执行、结果照常推送，但会话永远进不了本列表，还会以
-        # 普通会话身份泄漏进 project.get_sessions。命中即回写 cron_id 自愈
-        # （首次查询后自动从普通会话列表退场），并仅对空项目归属绕过过滤——名字里的
-        # job id 是比空 project_id 更强的归属信号，且前端只会在任务所属项目下
-        # 发起该查询。project_id 必须随 cron_id 一并回写：否则第二次查询起
-        # stored_cron_id 已有值、走正常路径并重新应用项目归属过滤，存量会话
-        # project_id 为空会被归到默认项目，任务挂在真实项目下时会话从本列表
-        # 二次消失（且已从普通会话列表退场，两头都看不到）。两字段在
-        # sync_session_request_metadata 中均为首次锁定语义，只写空值、不腐蚀
-        # 已有归属；与治本路径 session.create 带 job.project_id 对齐。
-        name_matched = bool(cron_id) and not stored_cron_id and cron_session_matches_job(
-            session_id, cron_id
-        )
-        if name_matched:
-            # 已有项目归属必须继续参与过滤；回写只补空值，不能将其他项目
-            # 的会话临时列出后又在下一次查询中隐藏。只有未绑定项目才迁移。
-            if str(session.get("project_id") or "").strip() and not cron_session_project_matches(
+
+    def cron_page(sessions: list[dict], indexed: bool) -> tuple[dict[str, Any], None, None]:
+        repaired: set[str] = set()
+        matched: list[dict[str, Any]] = []
+        for session in sessions:
+            if session.get("pinned"):
+                continue
+            stored_cron_id = str(session.get("cron_id") or "")
+            session_id = str(session.get("session_id") or "")
+            # 兜底：目录名符合 cron_*_{job_id} 约定但元数据缺 cron_id 的存量 team
+            # 执行会话。旧版 team 链路靠聊天准入的元数据同步隐式落 cron_id，链路被
+            # 跳过时任务照常执行、结果照常推送，但会话永远进不了本列表，还会以
+            # 普通会话身份泄漏进 project.get_sessions。命中即回写 cron_id 自愈
+            # （首次查询后自动从普通会话列表退场），并仅对空项目归属绕过过滤——名字里的
+            # job id 是比空 project_id 更强的归属信号，且前端只会在任务所属项目下
+            # 发起该查询。project_id 必须随 cron_id 一并回写：否则第二次查询起
+            # stored_cron_id 已有值、走正常路径并重新应用项目归属过滤，存量会话
+            # project_id 为空会被归到默认项目，任务挂在真实项目下时会话从本列表
+            # 二次消失（且已从普通会话列表退场，两头都看不到）。两字段在
+            # sync_session_request_metadata 中均为首次锁定语义，只写空值、不腐蚀
+            # 已有归属；与治本路径 session.create 带 job.project_id 对齐。
+            name_matched = bool(cron_id) and not stored_cron_id and cron_session_matches_job(
+                session_id, cron_id
+            )
+            if name_matched:
+                # 已有项目归属必须继续参与过滤；回写只补空值，不能将其他项目
+                # 的会话临时列出后又在下一次查询中隐藏。只有未绑定项目才迁移。
+                if str(session.get("project_id") or "").strip() and not cron_session_project_matches(
+                    session, project_id, visible_project_ids, removed_project_ids,
+                    cron_id=cron_id,
+                ):
+                    continue
+                if indexed:
+                    # Verify the legacy binding against the source before writing it.
+                    session = project_index.hydrate([session])[0]
+                try:
+                    sync_session_request_metadata(
+                        session_id=session_id,
+                        cron_id=cron_id,
+                        project_id=project_id,
+                        is_chat_turn=False,
+                    )
+                except (OSError, ValueError) as exc:
+                    logger.warning(
+                        "backfill cron_id via session name failed: session=%s cron_id=%s error=%s",
+                        session_id,
+                        cron_id,
+                        exc,
+                    )
+                session = {**session, "cron_id": cron_id}
+                repaired.add(session_id)
+            elif not stored_cron_id:
+                continue
+            if cron_id and session.get("cron_id") != cron_id:
+                continue
+            if not name_matched and not cron_session_project_matches(
                 session, project_id, visible_project_ids, removed_project_ids,
                 cron_id=cron_id,
             ):
                 continue
-            try:
-                sync_session_request_metadata(
-                    session_id=session_id,
-                    cron_id=cron_id,
-                    project_id=project_id,
-                    is_chat_turn=False,
-                )
-            except (OSError, ValueError) as exc:
-                logger.warning(
-                    "backfill cron_id via session name failed: session=%s cron_id=%s error=%s",
-                    session_id,
-                    cron_id,
-                    exc,
-                )
-            session = {**session, "cron_id": cron_id}
-        elif not stored_cron_id:
-            continue
-        if cron_id and session.get("cron_id") != cron_id:
-            continue
-        if not name_matched and not cron_session_project_matches(
-            session, project_id, visible_project_ids, removed_project_ids,
-            cron_id=cron_id,
-        ):
-            continue
-        matched.append(session)
-    matched.sort(key=_session_recency_key, reverse=True)
-    total = len(matched)
-    page = matched[offset:offset + limit] if limit is not None else matched[offset:]
-    return {
-        "sessions": [to_session_info(session) for session in page],
-        "total": total,
-    }, None, None
+            matched.append(session)
+        matched.sort(key=_session_recency_key, reverse=True)
+        total = len(matched)
+        page = matched[offset:offset + limit] if limit is not None else matched[offset:]
+        if indexed:
+            details = iter(project_index.hydrate([row for row in page if row["session_id"] not in repaired]))
+            page = [row if row["session_id"] in repaired else next(details) for row in page]
+        return {
+            "sessions": [to_session_info(session) for session in page],
+            "total": total,
+        }, None, None
+
+    return project_index.query(collect_all_sessions_metadata, cron_page)
 
 
 def load_project_list(
@@ -458,29 +489,34 @@ def load_project_list(
 
         projects = sync_design_display_names(projects)
     visible_project_ids, removed_project_ids = split_project_ids(all_projects)
-    stats: dict[str, dict[str, Any]] = {}
 
-    def stats_for(project_id: str) -> dict[str, Any]:
-        return stats.setdefault(
-            project_id,
-            {"session_count": 0, "last_message_at": None, "last_user_message_at": None},
-        )
+    def statistics(sessions: list[dict], _indexed: bool) -> dict[str, dict[str, Any]]:
+        stats: dict[str, dict[str, Any]] = {}
 
-    for session in collect_all_sessions_metadata():
-        if session.get("channel_id") != "web" or session.get("pinned") or session.get("cron_id"):
-            continue
-        owner = attribute_session_project(
-            session, visible_project_ids, removed_project_ids
-        )
-        if not owner:
-            continue
-        entry = stats_for(owner)
-        entry["session_count"] += 1
-        for key in ("last_message_at", "last_user_message_at"):
-            value = session.get(key)
-            if isinstance(value, (int, float)) and not isinstance(value, bool):
-                if entry[key] is None or value > entry[key]:
-                    entry[key] = value
+        def stats_for(project_id: str) -> dict[str, Any]:
+            return stats.setdefault(
+                project_id,
+                {"session_count": 0, "last_message_at": None, "last_user_message_at": None},
+            )
+
+        for session in sessions:
+            if session.get("channel_id") != "web" or session.get("pinned") or session.get("cron_id"):
+                continue
+            owner = attribute_session_project(
+                session, visible_project_ids, removed_project_ids
+            )
+            if not owner:
+                continue
+            entry = stats_for(owner)
+            entry["session_count"] += 1
+            for key in ("last_message_at", "last_user_message_at"):
+                value = session.get(key)
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    if entry[key] is None or value > entry[key]:
+                        entry[key] = value
+        return stats
+
+    stats = project_index.query(collect_all_sessions_metadata, statistics)
 
     zero = {"session_count": 0, "last_message_at": None, "last_user_message_at": None}
 

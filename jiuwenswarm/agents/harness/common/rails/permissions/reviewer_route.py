@@ -124,6 +124,7 @@ def reviewer_route(
     original_user_intent: OriginalUserIntentEvidence | None = None,
     domain_route: DecisionRoute | None = None,
     recent_url_sources: tuple[RecentUrlSource, ...] = (),
+    guarded_fetch: bool = False,
 ) -> DecisionRoute:
     """Return the single Host route for one already-policy-evaluated call."""
 
@@ -190,6 +191,8 @@ def reviewer_route(
             return _manual(url_decision.reason or "network_url_scope_rejected")
         source_kind = str(url_decision.evidence_summary.get("source_kind") or "")
         if source_kind == RECENT_FETCH_SOURCE:
+            if not guarded_fetch:
+                return DecisionRoute(ASK_LEVEL, "recent_search_fetch_guard_unverified", SEMANTIC_REVIEW_SOURCE)
             return DecisionRoute(
                 ALLOW_LEVEL,
                 "deterministic_readonly_public_web",

@@ -1,10 +1,56 @@
 """Regression checks for the frozen lazy-adapter startup gate."""
 from pathlib import Path
+from shutil import copytree
 from types import SimpleNamespace
 
 import pytest
 
 from scripts import verify_gateway_adapter_bundle as verifier
+from scripts.build_config import BuildConfigError, sync_gateway_build_config
+
+
+@pytest.fixture
+def gateway_archives():
+    module = ("agent_gateway.common._build_config", "old.py", "PYMODULE")
+    data = ("agent_gateway/common/_build_config.py", "old.py", "DATA")
+    return SimpleNamespace(pure=[module], datas=[data]), SimpleNamespace(pure=[module])
+
+
+@pytest.mark.parametrize("separator", ["/", "\\"])
+def test_sync_gateway_build_config_updates_both_archives_and_source(gateway_archives, separator):
+    main, mcp = gateway_archives
+    original = main.pure
+    other = ("other", "other.py", "PYMODULE")
+    main.pure.append(other)
+    name = main.datas[0][0].replace("/", separator)
+    main.datas = [(name, "old.py", "DATA")]
+
+    sync_gateway_build_config(main, mcp, Path("host.py"))
+
+    expected = ("agent_gateway.common._build_config", "host.py", "PYMODULE")
+    assert main.pure == [expected, other]
+    assert mcp.pure == [expected]
+    assert main.datas == [(name, "host.py", "DATA")]
+    assert original[0][1] == "old.py"
+
+
+@pytest.mark.parametrize("archive, field", [("main", "pure"), ("mcp", "pure"), ("main", "datas")])
+def test_sync_gateway_build_config_rejects_missing_entry(gateway_archives, archive, field):
+    main, mcp = gateway_archives
+    getattr({"main": main, "mcp": mcp}[archive], field).clear()
+    with pytest.raises(BuildConfigError) as error:
+        sync_gateway_build_config(*gateway_archives, Path("host.py"))
+    assert f"{archive}.{field}" in str(error.value)
+
+
+def test_gateway_distribution_name_accepts_pypi_wheel(monkeypatch):
+    def installed_version(name):
+        if name == "openjiuwen-agent-gateway":
+            return "0.1.1"
+        raise verifier.PackageNotFoundError(name)
+
+    monkeypatch.setattr(verifier, "version", installed_version)
+    assert verifier.gateway_distribution_name() == "openjiuwen-agent-gateway"
 
 
 def test_verifier_requires_a_frozen_process(monkeypatch):
@@ -23,6 +69,10 @@ def test_verifier_resolves_lazy_exports_before_backend_import(monkeypatch, missi
     def import_module(name):
         if name == "jiuwenswarm.server.runtime.gateway_adapter":
             return exports
+        if name == "jiuwenswarm.common._build_config":
+            return SimpleNamespace(VERSION="1.2.3.beta1")
+        if name == "agent_gateway.common.version":
+            return SimpleNamespace(__version__="1.2.3.beta1")
         imports.append(name)
     monkeypatch.setattr(verifier, "import_module", import_module)
     monkeypatch.setattr(verifier, "verify_gateway_extensions", lambda: imports.append("extensions"))
@@ -38,13 +88,30 @@ def test_verifier_resolves_lazy_exports_before_backend_import(monkeypatch, missi
         assert imports[-1] == "extensions"
 
 
-def test_spec_collects_lazy_gateway_adapters():
+def test_verifier_rejects_stale_gateway_version(monkeypatch):
+    monkeypatch.setattr(verifier.sys, "frozen", True, raising=False)
+    modules = {
+        "jiuwenswarm.server.runtime.gateway_adapter": SimpleNamespace(__all__=[]),
+        "jiuwenswarm.common._build_config": SimpleNamespace(VERSION="1.2.3.beta1"),
+        "agent_gateway.common.version": SimpleNamespace(__version__="1.2.2"),
+    }
+    monkeypatch.setattr(verifier, "import_module", modules.get)
+    with pytest.raises(RuntimeError, match="1[.]2[.]2 differs from host 1[.]2[.]3[.]beta1"):
+        verifier.verify_gateway_adapter_bundle()
+
+
+def test_spec_collects_lazy_gateway_modules():
     source = (Path(__file__).resolve().parents[2] / "scripts/jiuwenswarm.spec").read_text(encoding="utf-8")
     compact = "".join(source.split())
     assert 'collect_submodules("jiuwenswarm.server.runtime.gateway_adapter")' in compact
     assert compact.count("gateway_adapter_submodules=") == 1
     assert "+gateway_adapter_submodules" in compact
     assert '"jiuwenswarm.gateway.channel_manager.web.rea_setup_handlers",' in compact
+    assert '"jiuwenswarm.gateway.channel_manager.web.speech_handlers",' in compact
+    assert '"jiuwenswarm.common.service_errors",' in compact
+    assert '"jiuwenswarm.common.speech",' in compact
+    assert '"jiuwenswarm.runtime.tool_calls",' in compact
+    assert '"jiuwenswarm.server.runtime.video_task.files",' in compact
 
 
 def test_verifier_rejects_missing_rea_handler(monkeypatch):
@@ -67,6 +134,7 @@ def test_verifier_rejects_missing_rea_handler(monkeypatch):
 def gateway_extensions(tmp_path, monkeypatch):
     from agent_gateway.extensions.loader import ExtensionLoader
 
+    monkeypatch.delenv(verifier._LEGACY_ADX_REQUIRED_ENV, raising=False)
     for name in ("agentos", "runtime_management_extension"):
         root = tmp_path / "extensions" / name
         root.mkdir(parents=True)
@@ -132,6 +200,38 @@ def test_verifier_rejects_missing_registration_entry(gateway_extensions):
         verifier.verify_gateway_extensions()
 
 
+@pytest.mark.parametrize(
+    "source_file, bundled_adx",
+    [(None, False), ("extension.yaml", True), ("extension.py", False)],
+    ids=["current-gateway", "legacy-gateway", "missing-legacy-adx"],
+)
+@pytest.mark.filterwarnings("ignore:__package__ != __spec__.parent:ImportWarning")
+def test_launcher_checks_adx_against_installed_gateway(gateway_extensions, monkeypatch, tmp_path, source_file, bundled_adx):
+    installed = tmp_path / "installed"
+    if source_file:
+        adx = installed / "extensions" / "adx"
+        adx.mkdir(parents=True)
+        (adx / source_file).touch()
+    if bundled_adx:
+        copytree(gateway_extensions / "agentos", gateway_extensions / "adx")
+    monkeypatch.setattr(verifier, "find_spec", lambda _: SimpleNamespace(submodule_search_locations=[str(installed)]))
+    monkeypatch.setenv(verifier._LEGACY_ADX_REQUIRED_ENV, "0" if source_file else "1")
+
+    def run(args, *, env, **kwargs):
+        with monkeypatch.context() as child:
+            child.setenv(verifier._LEGACY_ADX_REQUIRED_ENV, env[verifier._LEGACY_ADX_REQUIRED_ENV])
+            if source_file and not bundled_adx:
+                with pytest.raises(RuntimeError, match=r"adx.*extension.yaml"):
+                    verifier.verify_gateway_extensions()
+            else:
+                verifier.verify_gateway_extensions()
+                assert ("agent_gateway.loaded_extension.adx" in verifier.sys.modules) == bundled_adx
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(verifier.subprocess, "run", run)
+    assert verifier.run_isolated(tmp_path / "workswarm.exe") == 0
+
+
 @pytest.mark.parametrize("exit_code", [0, 7])
 def test_launcher_isolates_before_windows_entry_imports(tmp_path, monkeypatch, caplog, exit_code):
     import sys
@@ -164,7 +264,7 @@ def test_launcher_isolates_before_windows_entry_imports(tmp_path, monkeypatch, c
         "    import traceback\n"
         "    Path(os.environ['JIUWENSWARM_DATA_DIR'], 'probe-error.log').write_text(traceback.format_exc(), encoding='utf-8')\n"
         "    raise\n"
-        "from jiuwenswarm.common.utils import get_user_workspace_dir\n"
+        "from jiuwenswarm.common.paths import get_user_workspace_dir\n"
         "from agent_gateway.common.paths import get_config_dir\n"
         "root = Path(os.environ['JIUWENSWARM_DATA_DIR'])\n"
         "assert get_user_workspace_dir() == root\n"
