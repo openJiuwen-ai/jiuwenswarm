@@ -71,7 +71,42 @@ let cdpPort = Number.isInteger(ELECTRON_CDP_PORT) && ELECTRON_CDP_PORT >= 1 && E
   ? ELECTRON_CDP_PORT
   : 0;
 
-function isPortAvailable(port) {
+// Loopback connects are accepted or refused immediately; the timeout only
+// matters for a listener that is LISTENING but no longer accept()ing, which
+// must still count as occupied.
+const PORT_PROBE_TIMEOUT_MS = 300;
+// Mirror desktop_app.is_port_available: Vite on Windows often binds [::1]
+// only, and `localhost` resolves there first, so an IPv4-only probe would
+// miss that listener.
+const PORT_PROBE_HOSTS = [BACKEND_HOST, '::1'];
+
+function connectProbe(host, port) {
+  return new Promise(resolve => {
+    const probe = nodeNet.createConnection({ host, port });
+    let settled = false;
+    const finish = connected => {
+      if (settled) return;
+      settled = true;
+      probe.destroy();
+      resolve(connected);
+    };
+    probe.setTimeout(PORT_PROBE_TIMEOUT_MS);
+    probe.once('connect', () => finish(true));
+    probe.once('timeout', () => finish(false));
+    probe.once('error', () => finish(false));
+  });
+}
+
+async function isPortAvailable(port) {
+  // A specific-address bind is not authoritative: Node sets SO_REUSEADDR on
+  // POSIX, and macOS lets 127.0.0.1:port bind next to a live wildcard
+  // listener on 0.0.0.0:port. Probe by connecting first - a peer that
+  // accepts is a real conflict no matter which address it bound.
+  for (const host of PORT_PROBE_HOSTS) {
+    if (await connectProbe(host, port)) return false;
+  }
+  // Nothing accepted: fall back to the bind probe so a stuck/zombie
+  // listener (LISTENING but not accept()ing) still reads as occupied.
   return new Promise(resolve => {
     const tester = nodeNet.createServer();
     tester.once('error', () => resolve(false));

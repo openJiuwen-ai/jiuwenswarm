@@ -214,9 +214,10 @@ def calculate_instance_ports(index: int) -> Dict[str, int]:
 # Whether a SO_REUSEADDR retry may be used to classify an EADDRINUSE failure.
 #
 # POSIX: SO_REUSEADDR lets a listener bind a port that only *connection* sockets
-# still reference (TIME_WAIT, FIN_WAIT_2), while the kernel keeps refusing when
-# another socket is actively LISTENING. That is exactly the distinction the
-# probe needs, so the retry is safe and informative here.
+# still reference (TIME_WAIT, FIN_WAIT_2). It also lets a specific-address bind
+# (127.0.0.1) succeed next to a live wildcard listener (0.0.0.0) on macOS, so a
+# successful retry must still be cross-checked against _connect_probe. What it
+# does not permit is binding the exact address of a live listener.
 #
 # Windows: SO_REUSEADDR also permits binding on top of a live listener, so a
 # retry would mask a genuine conflict and reproduce the 10048 crash. Never
@@ -236,17 +237,67 @@ _FAMILY_UNAVAILABLE_ERRNOS = frozenset(
     }
 )
 
+# Timeout for the connect probe that recognises a live listener. Loopback
+# connections are accepted or refused immediately; the timeout only matters for
+# a listener that is LISTENING but no longer accept()ing, which still counts as
+# occupied.
+_CONNECT_PROBE_TIMEOUT_SECONDS = 0.2
+
+
+def _connect_probe(host: str, port: int, family: int) -> bool | None:
+    """Check whether a live listener accepts TCP connections on ``host:port``.
+
+    A successful connect is the authoritative "this port is owned" signal when
+    the owner bound a wildcard address: on macOS, POSIX SO_REUSEADDR lets a
+    specific-address bind (127.0.0.1) succeed next to a live wildcard listener
+    (0.0.0.0), so a bind-based probe alone cannot see that conflict.
+
+    Args:
+        host: Host address to probe.
+        port: Port number to probe.
+        family: Address family to probe with.
+
+    Returns:
+        True if the connection was accepted, False if the port refused or
+        dropped it, None if this address family / host is unusable on the
+        machine.
+    """
+    try:
+        sock = socket.socket(family, socket.SOCK_STREAM)
+    except OSError:
+        return None
+    try:
+        sock.settimeout(_CONNECT_PROBE_TIMEOUT_SECONDS)
+        sock.connect((host, port))
+        return True
+    except OSError as exc:
+        winerr = getattr(exc, "winerror", None)
+        err = getattr(exc, "errno", None)
+        if winerr in (10022, 10049) or err in _FAMILY_UNAVAILABLE_ERRNOS:
+            return None
+        return False
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
+
 
 def _reuseaddr_bind_probe(host: str, port: int, family: int) -> bool:
     """Re-probe with SO_REUSEADDR to tell lingering sockets from real listeners.
 
     Called only after a plain bind failed with EADDRINUSE, and only on POSIX.
-    Succeeding here means nothing is LISTENING on the port - it is merely still
-    referenced by half-closed or TIME_WAIT connection sockets left behind by a
-    service that has already exited. Every service this launcher starts sets
-    SO_REUSEADDR itself (``ThreadingHTTPServer.allow_reuse_address`` for the web
-    / frontend server, asyncio's POSIX default under ``websockets.serve`` for
-    the Gateway and AgentServer), so such a port really is usable for them.
+    Succeeding here usually means nothing is LISTENING on the port - it is
+    merely still referenced by half-closed or TIME_WAIT connection sockets left
+    behind by a service that has already exited. Every service this launcher
+    starts sets SO_REUSEADDR itself
+    (``ThreadingHTTPServer.allow_reuse_address`` for the web / frontend server,
+    asyncio's POSIX default under ``websockets.serve`` for the Gateway and
+    AgentServer), so such a port really is usable for them.
+
+    On macOS the retry also succeeds next to a live wildcard listener, so the
+    bind result alone is not enough: a successful connect probe means a real
+    peer owns the port and it must stay occupied.
 
     Args:
         host: Host address to probe.
@@ -256,6 +307,8 @@ def _reuseaddr_bind_probe(host: str, port: int, family: int) -> bool:
     Returns:
         True if the port binds once SO_REUSEADDR is set, False otherwise.
     """
+    if _connect_probe(host, port, family) is True:
+        return False
     try:
         sock = socket.socket(family, socket.SOCK_STREAM)
     except OSError:
@@ -336,7 +389,10 @@ def is_port_available(host: str, port: int) -> bool:
     port unbindable by a plain bind for as long as that tab stayed open, and the
     next launch needlessly shifted the entire port group (5173 -> 6173, and
     every other service with it). A genuine listener still fails the retry, so
-    zombie detection is unaffected. See ``_reuseaddr_bind_probe``.
+    zombie detection is unaffected. On macOS the retry can also succeed next to
+    a live wildcard listener; ``_reuseaddr_bind_probe`` cross-checks with a
+    connect probe, so such a port still reads as occupied. See
+    ``_reuseaddr_bind_probe``.
 
     When ``host`` is IPv4 loopback / wildcard, also probes ``::1``: Vite on
     Windows often listens on ``[::1]:5173`` only. An IPv4-only probe would
