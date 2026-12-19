@@ -3,6 +3,7 @@
 import asyncio
 import importlib
 import json
+import logging
 import os
 import sys
 import threading
@@ -40,6 +41,7 @@ from jiuwenswarm.common.config_panel import config_set_handlers, models_handlers
 from jiuwenswarm.common.config_panel.config_set_handlers import (
     flatten_external_cli_agents_for_config_panel as _flatten_external_cli_agents_for_config_panel,
     flatten_modes_team_for_config_panel as _flatten_modes_team_for_config_panel,
+    flatten_swarmflow_for_config_panel as _flatten_swarmflow_for_config_panel,
     flatten_symphony_for_config_panel as _flatten_symphony_for_config_panel,
     inject_external_cli_publish_url as _inject_external_cli_publish_url,
 )
@@ -3390,6 +3392,41 @@ def test_config_panel_flatten_reads_symphony_enabled_and_skill_retrieval():
     assert "symphony_dynamic_graph_enabled" not in flat
     assert "symphony_orchestration_mode" not in flat
     assert "skill_retrieval_build_branching_factor" not in flat
+
+
+def test_config_panel_flatten_treats_string_false_as_disabled():
+    raw = {
+        "symphony": {"retrieval": {"enabled": "false"}},
+        "modes": {
+            "team": {
+                "alpha_team": {"team_name": "alpha_team", "enable_permissions": "false"},
+                "jiuwen_team": {
+                    "enable_swarmflow": "false",
+                    "worktree": {"enabled": "false"},
+                },
+            },
+        },
+    }
+
+    flat = _flatten_symphony_for_config_panel(raw)
+    flat.update(_flatten_swarmflow_for_config_panel(raw))
+    flat.update(_flatten_modes_team_for_config_panel(raw))
+
+    assert flat["skill_retrieval_enabled"] == "false"
+    assert flat["swarmflow_enabled"] == "false"
+    assert flat["swarmflow_worktree"] == "false"
+    assert flat["team_0_enable_permissions"] == "false"
+
+
+def test_config_panel_flatten_warns_on_unrecognized_boolean(caplog):
+    raw = {"modes": {"team": {"alpha_team": {"enable_permissions": "ture"}}}}
+
+    with caplog.at_level(logging.WARNING):
+        flat = _flatten_modes_team_for_config_panel(raw)
+
+    assert flat["team_0_enable_permissions"] == "false"
+    assert "team_0_enable_permissions" in caplog.text
+    assert "'ture'" in caplog.text
 
 
 @pytest.mark.asyncio
