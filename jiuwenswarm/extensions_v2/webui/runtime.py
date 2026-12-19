@@ -30,13 +30,21 @@ from jiuwenswarm.extensions_v2.webui.call_context import (
     bind_connection,
     current_connection,
 )
-from jiuwenswarm.extensions_v2.webui.constants import CLEAR_REASON_SHUTDOWN, SlotScope, WebUIEvent, slot_spec
+from jiuwenswarm.common.webui_resources import WebUIResourceLimitError
+from jiuwenswarm.extensions_v2.webui.constants import (
+    CLEAR_REASON_SHUTDOWN,
+    CODE_RESOURCE_LIMIT_EXCEEDED,
+    SlotScope,
+    WebUIEvent,
+    slot_spec,
+)
 from jiuwenswarm.extensions_v2.webui.contributions import WebUICatalogService
 from jiuwenswarm.extensions_v2.webui.core_handlers.action_core import build_action_core_handler
 from jiuwenswarm.extensions_v2.webui.core_handlers.render_core import build_render_core_handler, clear_frame
 from jiuwenswarm.extensions_v2.webui.models import (
     RenderFrame,
     RenderNode,
+    RenderStatus,
     RenderTarget,
     UiActionInput,
     UiActionOutput,
@@ -87,7 +95,7 @@ class WebUIRuntime:
         self.transport = transport
         self.registry = registry or ActiveRenderRegistry()
         self._catalog = catalog or WebUICatalogService(lambda: ())
-        self.resources = WebUIResourceService(self._catalog)
+        self.resources = WebUIResourceService(self._catalog, on_limit_error=self._record_limit_error)
         self._locate_workspace = workspace_locator
         self._ready_clients: dict[tuple[str, str], None] = {}
         self._connections: WeakValueDictionary[str, WebUIConnectionContext] = WeakValueDictionary()
@@ -102,6 +110,12 @@ class WebUIRuntime:
         self._state_stopped = False
         self._render_action: ContextVar[_RenderAction | None] = ContextVar("webui_render_action", default=None)
         self._render_has_input_tree: ContextVar[bool] = ContextVar("webui_render_has_input_tree", default=False)
+        self._limit_errors: ContextVar[list[WebUIResourceLimitError] | None] = ContextVar(
+            "webui_limit_errors", default=None
+        )
+        self._frame_delivered: ContextVar[list[bool] | None] = ContextVar(
+            "webui_frame_delivered", default=None
+        )
 
     def bind_state(self, states: JsonState, dependencies: StateDependencies) -> None:
         """Bind Core's state collector to delivered WebUI targets once."""
@@ -179,6 +193,28 @@ class WebUIRuntime:
         )
         return output if isinstance(output, UiRenderOutput) else None
 
+    def _record_limit_error(self, error: WebUIResourceLimitError) -> None:
+        errors = self._limit_errors.get()
+        if errors is not None:
+            errors.append(error)
+
+    async def _send_unhandled_limit_error(
+        self,
+        target: RenderTarget,
+        connection_id: str,
+        errors: list[WebUIResourceLimitError],
+        delivered: list[bool],
+    ) -> None:
+        if not errors or delivered:
+            return
+        bound, report = apply_slot_scope(target, connection_id)
+        if report.ok:
+            await self.transport.send_error(
+                bound,
+                CODE_RESOURCE_LIMIT_EXCEEDED,
+                errors[-1].user_message(),
+            )
+
     async def _render_with_route(
         self,
         request: UiRenderInput,
@@ -189,16 +225,29 @@ class WebUIRuntime:
         channel_id: str,
     ) -> object:
         dependencies = self._state_dependencies
-        with self._connection_scope(connection_id, user_id=user_id, channel_id=channel_id):
-            if dependencies is None:
-                return await self.bus.trigger(Event(WebUIEvent.RENDER.value, request), context)
-            target, _ = apply_slot_scope(request.target, connection_id)
-            with dependencies.collect(target.key):
-                token = self._render_has_input_tree.set(request.root is not None)
-                try:
-                    return await self.bus.trigger(Event(WebUIEvent.RENDER.value, request), context)
-                finally:
-                    self._render_has_input_tree.reset(token)
+        errors: list[WebUIResourceLimitError] = []
+        delivered: list[bool] = []
+        err_token = self._limit_errors.set(errors)
+        deliv_token = self._frame_delivered.set(delivered)
+        try:
+            with self._connection_scope(connection_id, user_id=user_id, channel_id=channel_id):
+                if dependencies is None:
+                    result = await self.bus.trigger(Event(WebUIEvent.RENDER.value, request), context)
+                else:
+                    target, _ = apply_slot_scope(request.target, connection_id)
+                    with dependencies.collect(target.key):
+                        token = self._render_has_input_tree.set(request.root is not None)
+                        try:
+                            result = await self.bus.trigger(Event(WebUIEvent.RENDER.value, request), context)
+                        finally:
+                            self._render_has_input_tree.reset(token)
+            if isinstance(result, UiRenderOutput) and result.status is RenderStatus.DELIVERED:
+                delivered.append(True)
+            await self._send_unhandled_limit_error(request.target, connection_id, errors, delivered)
+            return result
+        finally:
+            self._limit_errors.reset(err_token)
+            self._frame_delivered.reset(deliv_token)
 
     def _current_render_action(self, target_key: str) -> tuple[_RenderAction | None, bool]:
         task = asyncio.current_task()
@@ -257,6 +306,9 @@ class WebUIRuntime:
         ops: EventHandlerOps | None,
     ) -> None:
         """Commit reads only after the exact frame reached the transport."""
+        delivered = self._frame_delivered.get()
+        if delivered is not None:
+            delivered.append(True)
 
         action, automatic = self._current_render_action(request.target.key)
         instance = self.registry.get(request.target)
@@ -439,11 +491,18 @@ class WebUIRuntime:
         action = None
         if request.event_type != WebUIEvent.READY.value:
             action = _RenderAction(asyncio.current_task(), request.target.key)
+        errors: list[WebUIResourceLimitError] = []
+        delivered: list[bool] = []
         token = self._render_action.set(action)
+        err_token = self._limit_errors.set(errors)
+        deliv_token = self._frame_delivered.set(delivered)
         try:
             with self._connection_scope(connection_id, user_id=user_id, channel_id=channel_id):
                 output = await self.bus.trigger(Event(request.event_type, request), context)
+            await self._send_unhandled_limit_error(request.target, connection_id, errors, delivered)
         finally:
+            self._frame_delivered.reset(deliv_token)
+            self._limit_errors.reset(err_token)
             self._render_action.reset(token)
         return output if isinstance(output, UiActionOutput) else None
 

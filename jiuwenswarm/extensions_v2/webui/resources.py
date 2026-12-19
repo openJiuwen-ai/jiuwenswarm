@@ -6,31 +6,68 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
 import secrets
 import shutil
+import stat
 from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import TypeVar
+from typing import AsyncIterator, TypeVar
 from urllib.parse import quote
 
 from openjiuwen.core.events import EventHandlerOps
 
 from jiuwenswarm.common.webui_resources import (
+    MAX_CONCURRENT_READ_BYTES,
     MAX_RESOURCE_BYTES,
     MAX_RESOURCE_FILES,
     MAX_RESOURCE_SET_BYTES,
     RESOURCE_MIME_TYPES,
     RESOURCE_PREFIX,
+    WebUIResourceLimitError,
     decode_resource_route,
     encode_resource_route,
+    max_resource_bytes_for_path,
     resource_path,
 )
 from jiuwenswarm.extensions_v2.webui.call_context import current_connection
 from jiuwenswarm.extensions_v2.webui.contributions import WebUICatalogService
 
 _T = TypeVar("_T")
+_READ_CHUNK_BYTES = 64 * 1024
+
+
+class _ReadMemoryBudget:
+    """Bound aggregate in-flight bytes across concurrent WebUI resource reads."""
+
+    def __init__(self, max_bytes: int = MAX_CONCURRENT_READ_BYTES) -> None:
+        self._max_bytes = max(1, max_bytes)
+        self._in_flight = 0
+        self._peak_in_flight = 0
+        self._condition = asyncio.Condition()
+
+    @property
+    def peak_in_flight(self) -> int:
+        return self._peak_in_flight
+
+    @asynccontextmanager
+    async def reserve(self, size: int) -> AsyncIterator[None]:
+        requested = min(max(1, size), self._max_bytes)
+        async with self._condition:
+            while self._in_flight + requested > self._max_bytes and self._in_flight > 0:
+                await self._condition.wait()
+            self._in_flight += requested
+            if self._in_flight > self._peak_in_flight:
+                self._peak_in_flight = self._in_flight
+        try:
+            yield
+        finally:
+            async with self._condition:
+                self._in_flight = max(0, self._in_flight - requested)
+                self._condition.notify_all()
 
 
 @dataclass(slots=True)
@@ -72,8 +109,16 @@ class WebUIResourceDirectory:
 class WebUIResourceService:
     """Allocate output directories and serve registered files without generating content."""
 
-    def __init__(self, catalog: WebUICatalogService) -> None:
+    def __init__(
+        self,
+        catalog: WebUICatalogService,
+        *,
+        on_limit_error: Callable[[WebUIResourceLimitError], None] | None = None,
+        max_concurrent_read_bytes: int = MAX_CONCURRENT_READ_BYTES,
+    ) -> None:
         self._catalog = catalog
+        self._on_limit_error = on_limit_error
+        self._read_budget = _ReadMemoryBudget(max_concurrent_read_bytes)
         self._directory: TemporaryDirectory | None = None
         self._sets: dict[str, _Publication] = {}
         self._lock = asyncio.Lock()
@@ -81,6 +126,10 @@ class WebUIResourceService:
         self._closed_connections: set[str] = set()
         self._closed = False
         self._revoked_activations: dict[str, object] = {}
+
+    def _notify_limit_error(self, error: WebUIResourceLimitError) -> None:
+        if self._on_limit_error is not None:
+            self._on_limit_error(error)
 
     def _owner(self, ops: EventHandlerOps) -> tuple[str, int, str]:
         metadata = ops.package_metadata
@@ -172,7 +221,11 @@ class WebUIResourceService:
                 if not item.managed or not item.ready or not item.idle.is_set():
                     raise ValueError("Finish the WebUI directory write context before publishing")
                 if item.files is None:
-                    files = await _io(lambda: _snapshot_files(item.root))
+                    try:
+                        files = await _io(lambda: _snapshot_files(item.root))
+                    except WebUIResourceLimitError as exc:
+                        self._notify_limit_error(exc)
+                        raise
                     try:
                         self._owned(ops, resource_id)
                     except BaseException:
@@ -185,7 +238,12 @@ class WebUIResourceService:
                 package_id, generation, route = self._owner(ops)
                 record = self._catalog.active_package(package_id)
                 root = record.root / "assets"
-                await _io(lambda: _read_regular(root, path))
+                limit_bytes = max_resource_bytes_for_path(path, static_asset=True)
+                try:
+                    await _io(lambda: _validate_static_asset(root, path, max_bytes=limit_bytes))
+                except WebUIResourceLimitError as exc:
+                    self._notify_limit_error(exc)
+                    raise
                 if self._owner(ops) != (package_id, generation, route):
                     raise PermissionError("WebUI activation changed while reading an asset")
                 match = None
@@ -230,8 +288,8 @@ class WebUIResourceService:
             return False
         return session_id not in self._closed_sessions and connection_id not in self._closed_connections
 
-    async def read(self, resource_id: str, path: str, *, route: str) -> tuple[bytes, str]:
-        """Read registered files while enforcing ownership, activation and integrity."""
+    async def read_with_meta(self, resource_id: str, path: str, *, route: str) -> tuple[bytes, str, bool]:
+        """Read registered files with bounded concurrent memory and static-asset metadata."""
         resource_path(path)
         async with self._lock:
             item = self._sets.get(resource_id)
@@ -239,19 +297,50 @@ class WebUIResourceService:
                 raise FileNotFoundError("WebUI resource not found")
             if item.managed and (item.files is None or path not in item.files):
                 raise FileNotFoundError("WebUI resource not found")
+            root = item.root
+            managed = item.managed
+            expected_digest = item.files[path] if (managed and item.files is not None) else None
+
+        is_static_asset = not managed
+        max_bytes = max_resource_bytes_for_path(path, static_asset=is_static_asset)
+        scope = "static_asset" if is_static_asset else "resource_file"
+        try:
+            estimated_size = await _io(lambda: _validate_static_asset(root, path, max_bytes=max_bytes, scope=scope))
+        except WebUIResourceLimitError:
+            raise
+        except (ValueError, OSError) as exc:
+            raise FileNotFoundError("WebUI resource not found") from exc
+
+        async with self._read_budget.reserve(estimated_size):
+            async with self._lock:
+                if self._sets.get(resource_id) is not item or not self._active(item) or item.route != route:
+                    raise FileNotFoundError("WebUI resource not found")
             try:
-                data = await _io(lambda: _read_regular(item.root, path))
+                data = await _io(lambda: _read_regular(root, path, max_bytes=max_bytes, scope=scope))
+            except WebUIResourceLimitError:
+                raise
             except (ValueError, OSError) as exc:
                 raise FileNotFoundError("WebUI resource not found") from exc
-            if item.managed and hashlib.sha256(data).hexdigest() != item.files[path]:
+            async with self._lock:
+                if self._sets.get(resource_id) is not item or not self._active(item) or item.route != route:
+                    raise FileNotFoundError("WebUI resource not found")
+            if expected_digest is not None and hashlib.sha256(data).hexdigest() != expected_digest:
                 raise FileNotFoundError("WebUI resource changed after publication")
-            return data, RESOURCE_MIME_TYPES[Path(path).suffix.lower()]
+            return data, RESOURCE_MIME_TYPES[Path(path).suffix.lower()], is_static_asset
+
+    async def read(self, resource_id: str, path: str, *, route: str) -> tuple[bytes, str]:
+        """Read registered files while enforcing ownership, activation and integrity."""
+        try:
+            data, media_type, _ = await self.read_with_meta(resource_id, path, route=route)
+        except WebUIResourceLimitError as exc:
+            raise FileNotFoundError("WebUI resource not found") from exc
+        return data, media_type
 
     async def drop(self, *, package_id: str = "", session_id: str = "", connection_id: str = "",
                    generation: int | None = None) -> None:
         """Revoke a closed scope and wait for its active file writers before deleting output.
 
-        ``generation`` names the retired activation when a hot reload cleans up the
+        generation names the retired activation when a hot reload cleans up the
         previous one. The successor is already active then, so revoking whatever the
         catalog currently returns would permanently block the new activation.
         """
@@ -363,7 +452,7 @@ def _delete_directory(path: Path) -> None:
         shutil.rmtree(path)
 
 
-def _read_regular(root: Path, relative: str) -> bytes:
+def _resolve_regular_path(root: Path, relative: str) -> Path:
     if root.is_symlink() or not root.is_dir():
         raise ValueError("Invalid WebUI asset directory")
     path = root
@@ -373,11 +462,67 @@ def _read_regular(root: Path, relative: str) -> bytes:
             raise ValueError("WebUI asset symlinks are not allowed")
     if not path.is_file() or not path.resolve().is_relative_to(root.resolve()):
         raise ValueError("WebUI asset is outside its directory")
+    return path
+
+
+def _validate_static_asset(
+    root: Path,
+    relative: str,
+    *,
+    max_bytes: int = MAX_RESOURCE_BYTES,
+    scope: str = "static_asset",
+) -> int:
+    path = _resolve_regular_path(root, relative)
     with path.open("rb") as stream:
-        data = stream.read(MAX_RESOURCE_BYTES + 1)
-    if len(data) > MAX_RESOURCE_BYTES:
-        raise ValueError("WebUI resource exceeds 1 MiB")
-    return data
+        st = os.fstat(stream.fileno())
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError("WebUI asset is outside its directory")
+    if st.st_size > max_bytes:
+        raise WebUIResourceLimitError(
+            relative_path=relative,
+            actual_bytes=st.st_size,
+            limit_bytes=max_bytes,
+            scope=scope,
+        )
+    return st.st_size
+
+
+def _read_regular(
+    root: Path,
+    relative: str,
+    *,
+    max_bytes: int = MAX_RESOURCE_BYTES,
+    scope: str = "resource_file",
+) -> bytes:
+    path = _resolve_regular_path(root, relative)
+    with path.open("rb") as stream:
+        st = os.fstat(stream.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError("WebUI asset is outside its directory")
+        if st.st_size > max_bytes:
+            raise WebUIResourceLimitError(
+                relative_path=relative,
+                actual_bytes=st.st_size,
+                limit_bytes=max_bytes,
+                scope=scope,
+            )
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            remaining = max_bytes + 1 - total
+            chunk = stream.read(min(_READ_CHUNK_BYTES, remaining))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise WebUIResourceLimitError(
+                    relative_path=relative,
+                    actual_bytes=max(total, st.st_size),
+                    limit_bytes=max_bytes,
+                    scope=scope,
+                )
+            chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def _snapshot_files(root: Path) -> dict[str, str]:
@@ -393,10 +538,15 @@ def _snapshot_files(root: Path) -> dict[str, str]:
             raise ValueError("WebUI resource paths differ only by case")
         if len(files) >= MAX_RESOURCE_FILES:
             raise ValueError("WebUI resource directory exceeds 64 files")
-        data = _read_regular(root, relative)
+        data = _read_regular(root, relative, max_bytes=MAX_RESOURCE_BYTES, scope="resource_file")
         total += len(data)
         if total > MAX_RESOURCE_SET_BYTES:
-            raise ValueError("WebUI resource directory exceeds 4 MiB")
+            raise WebUIResourceLimitError(
+                relative_path="",
+                actual_bytes=total,
+                limit_bytes=MAX_RESOURCE_SET_BYTES,
+                scope="resource_directory",
+            )
         files[relative] = hashlib.sha256(data).hexdigest()
     if not files:
         raise ValueError("WebUI resource directory is empty")

@@ -594,3 +594,300 @@ async def test_writer_misuse_is_rejected_while_scope_cleanup_is_waiting(tmp_path
         assert not directory.path.exists()
     finally:
         await service.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("filename,size", [
+    ("molstar.js", 3_962_863),
+    ("bundle-4m.js", 4 * 1024 * 1024),
+    ("exact-limit.js", 5 * 1024 * 1024),
+    ("theme-4m.css", 4 * 1024 * 1024),
+    ("exact-limit.css", 5 * 1024 * 1024),
+])
+async def test_packaged_static_large_js_and_css_assets_are_supported(tmp_path, monkeypatch, filename, size):
+    from jiuwenswarm.common.webui_resources import MAX_STATIC_RESOURCE_BYTES_ENV
+    monkeypatch.delenv(MAX_STATIC_RESOURCE_BYTES_ENV, raising=False)
+    service, ops, record, records = _service(tmp_path)
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    payload = b"/*" + b"x" * (size - 4) + b"*/"
+    (assets / filename).write_bytes(payload)
+    try:
+        url = await service.asset_url(ops, filename)
+        resource_id, path, route = _parts(url)
+        data, media_type, is_static = await service.read_with_meta(resource_id, path, route=route)
+        assert len(data) == size and data == payload
+        assert is_static is True
+        expected_mime = "text/javascript; charset=utf-8" if filename.endswith(".js") else "text/css; charset=utf-8"
+        assert media_type == expected_mime
+        # Uninstalling / revoking the package invalidates previously issued large static URLs.
+        await service.drop(package_id="pkg.demo")
+        with pytest.raises(FileNotFoundError):
+            await service.read(resource_id, path, route=route)
+    finally:
+        await service.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_static_asset_limit_plus_one_reports_clear_reason_without_leaking_paths(tmp_path, monkeypatch):
+    from jiuwenswarm.common.webui_resources import (
+        MAX_STATIC_RESOURCE_BYTES,
+        MAX_STATIC_RESOURCE_BYTES_ENV,
+        RESOURCE_PREFIX,
+        WebUIResourceLimitError,
+    )
+    monkeypatch.delenv(MAX_STATIC_RESOURCE_BYTES_ENV, raising=False)
+    service, ops, record, records = _service(tmp_path)
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    over_js = MAX_STATIC_RESOURCE_BYTES + 1
+    over_html = MAX_RESOURCE_BYTES + 1
+    (assets / "oversized.js").write_bytes(b"x" * over_js)
+    (assets / "oversized.html").write_bytes(b"x" * over_html)
+    (assets / "exact.html").write_bytes(b"x" * MAX_RESOURCE_BYTES)
+    try:
+        with pytest.raises(WebUIResourceLimitError) as exc_js:
+            await service.asset_url(ops, "oversized.js")
+        msg_js = exc_js.value.user_message()
+        assert "oversized.js" in msg_js
+        assert f"{over_js:,}" in msg_js
+        assert f"{MAX_STATIC_RESOURCE_BYTES:,}" in msg_js
+        assert "Split" in msg_js
+        assert str(tmp_path) not in msg_js
+        assert RESOURCE_PREFIX not in msg_js
+
+        # Non-JS/CSS static assets remain capped at 1 MiB.
+        assert await service.asset_url(ops, "exact.html")
+        with pytest.raises(WebUIResourceLimitError) as exc_html:
+            await service.asset_url(ops, "oversized.html")
+        assert "oversized.html" in exc_html.value.user_message()
+        assert exc_html.value.limit_bytes == MAX_RESOURCE_BYTES
+    finally:
+        await service.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_static_asset_limit_env_override_and_clamping(tmp_path, monkeypatch):
+    from jiuwenswarm.common.webui_resources import (
+        MAX_STATIC_RESOURCE_BYTES,
+        MAX_STATIC_RESOURCE_BYTES_ENV,
+        WebUIResourceLimitError,
+        static_resource_limit_bytes,
+    )
+    monkeypatch.setenv(MAX_STATIC_RESOURCE_BYTES_ENV, str(2 * 1024 * 1024))
+    assert static_resource_limit_bytes() == 2 * 1024 * 1024
+    service, ops, record, records = _service(tmp_path)
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (assets / "ok.js").write_bytes(b"x" * (2 * 1024 * 1024))
+    (assets / "too-big.js").write_bytes(b"x" * (2 * 1024 * 1024 + 1))
+    try:
+        assert await service.asset_url(ops, "ok.js")
+        with pytest.raises(WebUIResourceLimitError) as exc:
+            await service.asset_url(ops, "too-big.js")
+        assert exc.value.limit_bytes == 2 * 1024 * 1024
+    finally:
+        await service.shutdown()
+
+    monkeypatch.setenv(MAX_STATIC_RESOURCE_BYTES_ENV, "1")
+    assert static_resource_limit_bytes() == MAX_RESOURCE_BYTES
+    monkeypatch.setenv(MAX_STATIC_RESOURCE_BYTES_ENV, str(MAX_STATIC_RESOURCE_BYTES * 10))
+    assert static_resource_limit_bytes() == MAX_STATIC_RESOURCE_BYTES
+    monkeypatch.setenv(MAX_STATIC_RESOURCE_BYTES_ENV, "invalid")
+    assert static_resource_limit_bytes() == MAX_STATIC_RESOURCE_BYTES
+
+
+@pytest.mark.asyncio
+async def test_dynamic_directory_total_overflow_and_static_traversal_symlinks_rejected(tmp_path):
+    from jiuwenswarm.common.webui_resources import MAX_RESOURCE_SET_BYTES, WebUIResourceLimitError
+    service, ops, record, records = _service(tmp_path)
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    outside = tmp_path / "outside.js"
+    outside.write_bytes(b"secret")
+    try:
+        # Dynamic generated directory total > 4 MiB still fails with structured limit error.
+        with pytest.raises(WebUIResourceLimitError) as exc_dir:
+            await _publish(service, ops, {f"{i}.js": b"x" * MAX_RESOURCE_BYTES for i in range(5)})
+        assert exc_dir.value.scope == "resource_directory"
+        assert exc_dir.value.limit_bytes == MAX_RESOURCE_SET_BYTES
+        assert service._sets == {}
+
+        # Out-of-bounds paths rejected.
+        for bad_path in ("../outside.js", "/etc/passwd", "sub/../outside.js", "notes.txt"):
+            with pytest.raises(ValueError, match="Invalid WebUI resource path"):
+                await service.asset_url(ops, bad_path)
+
+        # Symlink inside static assets/ rejected.
+        try:
+            (assets / "link.js").symlink_to(outside)
+        except OSError as error:
+            if getattr(error, "winerror", None) == 1314:
+                pytest.skip("Windows test account cannot create symbolic links")
+            raise
+        with pytest.raises(ValueError, match="symlinks"):
+            await service.asset_url(ops, "link.js")
+    finally:
+        await service.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_large_static_reads_respect_memory_budget(tmp_path, monkeypatch):
+    from jiuwenswarm.common.webui_resources import MAX_STATIC_RESOURCE_BYTES_ENV
+    monkeypatch.delenv(MAX_STATIC_RESOURCE_BYTES_ENV, raising=False)
+    record = SimpleNamespace(package_id="pkg.demo", root=tmp_path, version="1.0.0", generation=1)
+    records = [record]
+    budget = 5 * 1024 * 1024
+    service = WebUIResourceService(
+        WebUICatalogService(lambda: records),
+        max_concurrent_read_bytes=budget,
+    )
+    ops = SimpleNamespace(
+        package_metadata=PackageMetadata("pkg.demo", "1.0.0", tmp_path),
+        session_context=SessionContext("s1", metadata={"user_id": "u1"}),
+    )
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    size = 4 * 1024 * 1024
+    payload = b"//" + b"m" * (size - 2)
+    (assets / "molstar.js").write_bytes(payload)
+    try:
+        url = await service.asset_url(ops, "molstar.js")
+        resource_id, path, route = _parts(url)
+        results = await asyncio.gather(
+            *(service.read_with_meta(resource_id, path, route=route) for _ in range(4))
+        )
+        assert all(len(data) == size and is_static for data, _, is_static in results)
+        assert service._read_budget.peak_in_flight <= budget
+    finally:
+        await service.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_adapter_returns_static_asset_flag_and_resource_too_large_error(tmp_path, monkeypatch):
+    from jiuwenswarm.common.webui_resources import MAX_STATIC_RESOURCE_BYTES, MAX_STATIC_RESOURCE_BYTES_ENV
+    from jiuwenswarm.extensions_v2 import assembly
+    monkeypatch.delenv(MAX_STATIC_RESOURCE_BYTES_ENV, raising=False)
+    service, ops, record, records = _service(tmp_path)
+    monkeypatch.setattr(assembly, "get_webui_runtime", lambda: SimpleNamespace(resources=service))
+    adapter = WebUIDispatchAdapter()
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    script = assets / "molstar.js"
+    script.write_bytes(b"x" * 3_962_863)
+    try:
+        url = await service.asset_url(ops, "molstar.js")
+        resource_id, path, _ = _parts(url)
+        ok_resp = await adapter.handle(AgentRequest(
+            "read-1", channel_id="web", req_method=ReqMethod.WEBUI_RESOURCE_READ,
+            user_id="u1", session_id="s1",
+            params={"resource_id": resource_id, "path": path, "connection_id": ""},
+        ))
+        assert ok_resp.ok is True
+        assert ok_resp.payload["static_asset"] is True
+        assert ok_resp.payload["media_type"] == "text/javascript; charset=utf-8"
+
+        # If the asset grows past the limit before read, adapter returns RESOURCE_TOO_LARGE safely.
+        script.write_bytes(b"x" * (MAX_STATIC_RESOURCE_BYTES + 1))
+        err_resp = await adapter.handle(AgentRequest(
+            "read-2", channel_id="web", req_method=ReqMethod.WEBUI_RESOURCE_READ,
+            user_id="u1", session_id="s1",
+            params={"resource_id": resource_id, "path": path, "connection_id": ""},
+        ))
+        assert err_resp.ok is False
+        assert err_resp.payload["code"] == "RESOURCE_TOO_LARGE"
+        assert "molstar.js" in err_resp.payload["error"]
+        assert str(tmp_path) not in err_resp.payload["error"]
+        assert resource_id not in err_resp.payload["error"]
+    finally:
+        await service.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_runtime_emits_user_visible_error_when_handler_hits_resource_limit(tmp_path, monkeypatch):
+    from openjiuwen.core.events import Event, ExtensionEventBus, HandlerLevel
+    from jiuwenswarm.common.webui_resources import MAX_STATIC_RESOURCE_BYTES, MAX_STATIC_RESOURCE_BYTES_ENV
+    from jiuwenswarm.extensions_v2.webui.constants import CODE_RESOURCE_LIMIT_EXCEEDED
+    from jiuwenswarm.extensions_v2.webui.models import RenderTarget, UiActionInput
+    from jiuwenswarm.extensions_v2.webui.runtime import WebUIRuntime
+    from jiuwenswarm.extensions_v2.webui.transport import RenderTransport
+
+    monkeypatch.delenv(MAX_STATIC_RESOURCE_BYTES_ENV, raising=False)
+    pushed: list[dict] = []
+
+    class _Push:
+        async def send_push(self, msg: dict) -> bool:
+            pushed.append(msg)
+            return True
+
+    record = SimpleNamespace(package_id="pkg.demo", root=tmp_path, version="1.0.0", generation=1)
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (assets / "huge.js").write_bytes(b"x" * (MAX_STATIC_RESOURCE_BYTES + 1))
+
+    bus = ExtensionEventBus()
+    runtime = WebUIRuntime(
+        bus=bus,
+        transport=RenderTransport(push=_Push()),
+        catalog=WebUICatalogService(lambda: (record,)),
+    )
+    runtime.register_events()
+    await bus.trigger(Event("ops.build", None))
+
+    async def failing_ready(event, ops, next_handler):
+        await ops.ui.asset_url("huge.js")
+        return await next_handler(event)
+
+    bus.register_event_handler(
+        "ui.ready",
+        failing_ready,
+        {"target.package_id": "pkg.demo"},
+        HandlerLevel.USER,
+        package_metadata=PackageMetadata("pkg.demo", "1.0.0", tmp_path),
+    )
+
+    try:
+        action = UiActionInput(
+            event_type="ui.ready",
+            target=RenderTarget(
+                session_id="s1",
+                slot_id="conversation.panel.right",
+                package_id="pkg.demo",
+                instance_key="viewer",
+            ),
+            payload={},
+        )
+        await runtime.dispatch(action, user_id="u1", channel_id="web")
+        error_frames = [
+            msg["payload"] for msg in pushed
+            if msg.get("payload", {}).get("event_type") == "webui.render.error"
+        ]
+        assert len(error_frames) == 1
+        frame = error_frames[0]
+        assert frame["code"] == CODE_RESOURCE_LIMIT_EXCEEDED
+        assert "huge.js" in frame["message"]
+        assert str(tmp_path) not in frame["message"]
+    finally:
+        await runtime.resources.shutdown()
+
+def test_inspect_package_static_assets_reports_oversized_files(tmp_path, monkeypatch):
+    from jiuwenswarm.common.webui_resources import (
+        MAX_STATIC_RESOURCE_BYTES,
+        MAX_STATIC_RESOURCE_BYTES_ENV,
+        inspect_package_static_assets,
+    )
+    monkeypatch.delenv(MAX_STATIC_RESOURCE_BYTES_ENV, raising=False)
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (assets / "ok-molstar.js").write_bytes(b"x" * 3_962_863)
+    (assets / "too-big.js").write_bytes(b"x" * (MAX_STATIC_RESOURCE_BYTES + 1))
+    (assets / "too-big.html").write_bytes(b"x" * (MAX_RESOURCE_BYTES + 1))
+
+    diagnostics = inspect_package_static_assets(tmp_path)
+    by_path = {item.relative_path: item for item in diagnostics}
+    assert set(by_path) == {"too-big.js", "too-big.html"}
+    assert by_path["too-big.js"].actual_bytes == MAX_STATIC_RESOURCE_BYTES + 1
+    assert by_path["too-big.js"].limit_bytes == MAX_STATIC_RESOURCE_BYTES
+    assert "too-big.js" in by_path["too-big.js"].message
+    assert "Split" in by_path["too-big.js"].suggestion
+    assert by_path["too-big.html"].limit_bytes == MAX_RESOURCE_BYTES
