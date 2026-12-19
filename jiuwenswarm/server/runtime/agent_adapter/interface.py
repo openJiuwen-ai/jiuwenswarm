@@ -4266,9 +4266,11 @@ class JiuWenSwarm:
                     error_type = (
                         type(data).__name__ if isinstance(data, BaseException) else ""
                     )
-                    from jiuwenswarm.server.utils.stream_utils import build_chat_error_event
+                    from jiuwenswarm.server.utils.stream_utils import (
+                        build_chat_error_event_for_exception,
+                    )
 
-                    error_payload = build_chat_error_event(data, str(data))
+                    error_payload = build_chat_error_event_for_exception(data, str(data))
                     if error_type:
                         error_payload["error_type"] = error_type
                     self._append_history_record(
