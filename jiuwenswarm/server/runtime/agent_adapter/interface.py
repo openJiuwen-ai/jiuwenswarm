@@ -414,26 +414,40 @@ def restore_chat_send_equipment_params_sync(
     team/assembly resolution in ``agents/swarm/config.py`` that already runs
     inside ``asyncio.to_thread``.
 
-    ``seed_defaults=False`` keeps only the snapshot backfill. The team
-    assembly path uses it: defaults do not apply to team sessions (SDD-0030
-    §2.5), and that path never persists a snapshot, so seeding there could
-    not be "once" nor opted out of.
+    Team chat only restores the MCP selection. Team assembly passes
+    ``seed_defaults=False`` to restore all equipment from the snapshot
+    without applying global defaults (SDD-0030 §2.5).
     """
     if not session_id:
         return params
     mode = str(params.get("mode") or "").strip().lower()
-    if mode == "auto_harness" or is_team_runtime_mode(mode):
+    if mode == "auto_harness":
+        return params
+    team_mode = is_team_params(params)
+    if team_mode and "mcp" in params:
         return params
     from jiuwenswarm.server.runtime.session.session_metadata import (
         get_session_equipment,
     )
 
-    saved = get_session_equipment(session_id)
-    for key in ("agent_template_name", "plugin_names", "mcp"):
+    try:
+        saved = get_session_equipment(session_id)
+    except Exception as exc:  # noqa: BLE001
+        if not team_mode:
+            raise
+        logger.warning(
+            "[TeamAdapter] failed to restore team MCP selection: session_id=%s error_type=%s",
+            session_id,
+            type(exc).__name__,
+        )
+        return params
+    fields = ("mcp",) if team_mode else ("agent_template_name", "plugin_names", "mcp")
+    for key in fields:
         if key not in params and key in saved:
             value = saved[key]
             params[key] = list(value) if isinstance(value, list) else value
-    if seed_defaults and not saved and "mcp" not in params:
+    use_global_defaults = seed_defaults and not team_mode
+    if use_global_defaults and not saved and "mcp" not in params:
         from jiuwenswarm.common.config import get_default_equipment_mcp_names
 
         default_mcp = get_default_equipment_mcp_names()
