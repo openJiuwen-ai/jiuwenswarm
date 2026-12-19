@@ -144,6 +144,13 @@ async def test_init_failure_evicts_cache_for_retry(tmp_path):
     # 先于 wait 完成, 无需固定 sleep 依赖调度时序
     with pytest.raises(RuntimeError, match="injected init failure"):
         await asyncio.wait_for(fail_task, timeout=5.0)
+    # await 该 Task 只保证协程返回, done callback 是 call_soon 派发, 与
+    # wait 的唤醒可能发生一次调度跳变; 这里让出事件循环直到剔除生效,
+    # 不再假设回调已经跑完（CPU 被占满时原写法会偶发假红）。
+    for _ in range(400):
+        if m._SSAS_BACKEND_CACHE.get(key) is None:
+            break
+        await asyncio.sleep(0.005)
     assert m._SSAS_BACKEND_CACHE.get(key) is None
     # 剔除契约: 初始化失败仅剔除缓存, 不主动关闭 backend(其可能由
     # _ensure_initialized 兜底自愈, 已装配 rail 代理仍持有引用)
