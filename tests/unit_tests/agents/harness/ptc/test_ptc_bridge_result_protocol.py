@@ -70,6 +70,14 @@ def test_mcp_nested_business_result_field_is_not_unwrapped_twice() -> None:
     assert _unwrap_tool_result(raw, tool_name=MCP_TOOL) == {"result": "business-field"}
 
 
+def test_local_mcp_named_tools_keep_business_json_shapes() -> None:
+    raw_text = '{"exit_code":0,"stdout":"ok","stderr":""}'
+    raw_mapping = {"result": "business-field", "url": "https://example.test"}
+
+    assert _unwrap_tool_result(raw_text, tool_name="mcp_exec_command") == raw_text
+    assert _unwrap_tool_result(raw_mapping, tool_name="mcp_fetch_webpage") == raw_mapping
+
+
 def test_mcp_call_tool_result_object_projects_structured_content() -> None:
     raw = SimpleNamespace(
         isError=False,

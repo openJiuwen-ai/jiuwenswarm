@@ -77,10 +77,15 @@ def _is_plan_blocked_exception(exc: BaseException) -> bool:
     return getattr(exc, "code", None) in {"PLAN_MODE_BLOCKED", "PLAN_READONLY"}
 
 
+_LOCAL_MCP_TOOL_NAMES = frozenset(
+    {"mcp_exec_command", "mcp_fetch_webpage", "mcp_free_search", "mcp_paid_search"}
+)
+
+
 def _is_mcp_tool_name(tool_name: str) -> bool:
     """Recognize model-facing MCP tools without importing AgentCore types."""
     normalized = str(tool_name or "").strip().lower()
-    return normalized.startswith(("mcp_", "mcp__"))
+    return normalized.startswith(("mcp_", "mcp__")) and normalized not in _LOCAL_MCP_TOOL_NAMES
 
 
 def _decode_json_text(value: str) -> Any:

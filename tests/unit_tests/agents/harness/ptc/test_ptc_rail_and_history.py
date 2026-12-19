@@ -692,6 +692,8 @@ def test_ptc_prompts_enforce_batching_concurrency_session_discovery_and_single_r
     assert "helpers.mapConcurrentStream" in zh_prompt
     assert "all-or-nothing semantics" in en_prompt
     assert "保留部分成功结果" in zh_prompt
+    assert "all-or-nothing batches" in en_desc
+    assert "all-or-nothing 语义" in zh_desc
     assert "items.slice(i, i + 8)" not in en_prompt
     assert "items.slice(i, i + 8)" not in zh_prompt
 
