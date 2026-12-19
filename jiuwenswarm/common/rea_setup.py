@@ -2041,6 +2041,31 @@ def _component_artifact(component: dict[str, Any]) -> dict[str, Any]:
     return artifact
 
 
+def _artifact_matches_manifest(path: Path, artifact: dict[str, Any]) -> bool:
+    """Whether the given file is exactly the artifact the manifest expects.
+
+    A local file is only reusable when its size and SHA-256 match the manifest;
+    a same-named older release or a truncated download must be re-downloaded.
+    """
+    expected_sha256 = str(artifact.get("sha256") or "").strip().lower()
+    if not expected_sha256:
+        return False
+    try:
+        if not path.is_file():
+            return False
+        size = path.stat().st_size
+        expected_size = artifact.get("size_bytes")
+        if size <= 0 or (isinstance(expected_size, int) and size != expected_size):
+            return False
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except OSError:
+        return False
+    return digest.hexdigest() == expected_sha256
+
+
 def _extract_zip_safely(archive: Path, destination: Path) -> None:
     destination.mkdir(parents=True, exist_ok=True)
     root = destination.resolve()
@@ -3075,6 +3100,15 @@ def _configured_component(
                 ready, _reason = _cutter_bridge_readiness(Path(value).expanduser())
                 if not ready:
                     return False, values, value
+            if component_id == "jadx" and not value.startswith(("http://", "https://")):
+                # A configured path only counts when it is the pinned build;
+                # otherwise the status page keeps advertising a broken bridge.
+                try:
+                    artifact = _component_artifact(component)
+                except RuntimeError:
+                    return False, values, value
+                if not _artifact_matches_manifest(Path(value).expanduser(), artifact):
+                    return False, values, value
             return True, values, value
         return False, values, value or None
     if component_id == "wabt":
@@ -3233,13 +3267,22 @@ def _reuse_existing_component(
                     "REA_CAPINFOS_COMMAND": str(capinfos),
                 }, "installed"
     if component_id == "jadx":
+        component = _manifest_components().get(component_id, {})
+        try:
+            artifact = _component_artifact(component)
+        except RuntimeError:
+            artifact = {}
+        version = str(artifact.get("version") or "")
         runtime_env = _base_process_env() | (extra_env or {})
-        candidate = str(runtime_env.get("REA_JADX_MCP_JAR") or "").strip()
-        if not candidate:
+        candidates: list[Path] = []
+        configured = str(runtime_env.get("REA_JADX_MCP_JAR") or "").strip()
+        if configured:
+            candidates.append(Path(configured).expanduser())
+        else:
             cached = Path.home() / ".rea" / "tools" / "jadx-headless-mcp-0.7.1-all.jar"
             if cached.is_file():
-                candidate = str(cached)
-        if not candidate:
+                candidates.append(cached)
+        if not candidates:
             roots = (
                 workspace_path / "rea" / "tools" / "jadx",
                 Path.home() / ".rea" / "tools",
@@ -3260,12 +3303,12 @@ def _reuse_existing_component(
                     if root == downloads
                     else "**/jadx-headless-mcp*.jar"
                 )
-                found = next(iter(sorted(root.glob(pattern), reverse=True)), None)
-                if found is not None:
-                    candidate = str(found)
-                    break
-        if candidate and Path(candidate).expanduser().is_file():
-            return {"REA_JADX_MCP_JAR": str(Path(candidate).expanduser().resolve())}, "0.7.1"
+                # Every candidate is checked: the newest name may be a stale or
+                # unrelated jar while an older download is the pinned build.
+                candidates.extend(sorted(root.glob(pattern), reverse=True))
+        for candidate in candidates:
+            if _artifact_matches_manifest(candidate, artifact):
+                return {"REA_JADX_MCP_JAR": str(candidate.resolve())}, version
     if component_id in {"adb", "apktool"}:
         env_key = "REA_ADB_PATH" if component_id == "adb" else "REA_APKTOOL_COMMAND"
         runtime_env = _base_process_env() | (extra_env or {})
