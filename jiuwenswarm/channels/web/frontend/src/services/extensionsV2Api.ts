@@ -159,6 +159,8 @@ function reportFailure(
 export const EXTENSION_PACKAGE_BUSY = 'EXTENSION_PACKAGE_BUSY';
 export const EXTENSION_HOST_VERSION_TOO_LOW = 'EXTENSION_HOST_VERSION_TOO_LOW';
 export const EXTENSION_HOST_VERSION_MISSING = 'EXTENSION_HOST_VERSION_MISSING';
+// Client-only signal. The server identifies a cancelled operation by its ID.
+export const CONFLICT_INSTALL_CANCELLED = 'CONFLICT_INSTALL_CANCELLED';
 
 function failureError(failure: { message: string; code?: string }): Error {
   const error = new Error(failure.message);
@@ -197,6 +199,10 @@ function validIssue(issue: SystemPluginConflict): boolean {
       && (bundle.staged === undefined || typeof bundle.staged === 'boolean'));
 }
 
+function pluginLocale(): 'zh' | 'en' {
+  return i18n.language.startsWith('en') ? 'en' : 'zh';
+}
+
 async function readConflictSnapshot(locale: 'zh' | 'en') {
   const payload = (await readPluginState('extensions.v2.query', {
     conflicts: true,
@@ -231,7 +237,7 @@ async function waitForConflictInstall(payload: SystemPluginReportPayload | null,
   const deadline = Date.now() + INSTALL_TIMEOUT_MS;
   while (Date.now() < deadline) {
     await new Promise((resolve) => window.setTimeout(resolve, 2000));
-    const locale = i18n.language.startsWith('en') ? 'en' : 'zh';
+    const locale = pluginLocale();
     let snapshot;
     try {
       snapshot = await readConflictSnapshot(locale);
@@ -241,7 +247,10 @@ async function waitForConflictInstall(payload: SystemPluginReportPayload | null,
     if (targets.some(({ package_id, version, operation_id }) => operation_id
       ? snapshot.cancelled.includes(operation_id)
       : (cancelledConflictInstalls.get(`${package_id}\0${version}`) ?? 0) >= started)) {
-      throw new Error(i18n.t('connectorMarket.systemPlugin.conflictInstallCancelled'));
+      throw failureError({
+        code: CONFLICT_INSTALL_CANCELLED,
+        message: i18n.t('connectorMarket.systemPlugin.conflictInstallCancelled'),
+      });
     }
     const states = await Promise.all(targets.map(async ({ package_id, version }) => {
       // An existing copy of this version can still show its previous state while staged.
@@ -355,7 +364,7 @@ export const systemPluginApi = {
         {
           package_ids: [packageId],
           ...(version ? { version } : {}),
-          locale: i18n.language.startsWith('en') ? 'en' : 'zh',
+          locale: pluginLocale(),
         },
         { timeoutMs: INSTALL_TIMEOUT_MS },
       )) as SystemPluginReportPayload | null;
@@ -380,7 +389,7 @@ export const systemPluginApi = {
     try {
       const result = (await webRequest(
         'extensions.v2.import',
-        { path, locale: i18n.language.startsWith('en') ? 'en' : 'zh' },
+        { path, locale: pluginLocale() },
         { timeoutMs: INSTALL_TIMEOUT_MS },
       )) as SystemPluginReportPayload | null;
       throwReportFailure(result, 'IMPORT_FAILED');
@@ -394,7 +403,7 @@ export const systemPluginApi = {
     try {
       const result = (await webRequest(
         'extensions.v2.uninstall',
-        { package_id: packageId, ...(version ? { version } : {}) },
+        { package_id: packageId, ...(version ? { version } : {}), locale: pluginLocale() },
         { timeoutMs: INSTALL_TIMEOUT_MS },
       )) as SystemPluginReportPayload | null;
       throwReportFailure(result, 'UNINSTALL_FAILED');
@@ -407,7 +416,7 @@ export const systemPluginApi = {
     try {
       const result = (await webRequest(
         'extensions.v2.uninstall',
-        { package_ids: ids },
+        { package_ids: ids, locale: pluginLocale() },
         { timeoutMs: INSTALL_TIMEOUT_MS },
       )) as { results?: SystemPluginBatchResult[] } | null;
       if (!Array.isArray(result?.results)) throw new Error('INVALID_MANAGEMENT_RESPONSE');
@@ -434,8 +443,7 @@ export const systemPluginApi = {
     try {
       const result = (await webRequest(
         'extensions.v2.set_enabled',
-        { package_id: packageId, enable, ...(version ? { version } : {}),
-          locale: i18n.language.startsWith('en') ? 'en' : 'zh' },
+        { package_id: packageId, enable, ...(version ? { version } : {}), locale: pluginLocale() },
         { timeoutMs: TOGGLE_TIMEOUT_MS },
       )) as SystemPluginReportPayload | null;
       if (result?.pending_conflict) {
@@ -453,7 +461,7 @@ export const systemPluginApi = {
     try {
       const result = (await webRequest(
         'extensions.v2.set_enabled',
-        { package_ids: ids, enable },
+        { package_ids: ids, enable, locale: pluginLocale() },
         { timeoutMs: INSTALL_TIMEOUT_MS },
       )) as { results?: SystemPluginBatchResult[] } | null;
       if (!Array.isArray(result?.results)) throw new Error('INVALID_MANAGEMENT_RESPONSE');

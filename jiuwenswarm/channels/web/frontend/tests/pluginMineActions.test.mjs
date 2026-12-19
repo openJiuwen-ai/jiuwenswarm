@@ -72,6 +72,7 @@ await build({
       builder.onLoad({ filter: /.*/, namespace: 'action-api' }, ({ path }) => ({
         contents: path === 'extensionsV2Api'
           ? `export const EXTENSION_PACKAGE_BUSY = 'EXTENSION_PACKAGE_BUSY';
+          export const CONFLICT_INSTALL_CANCELLED = 'CONFLICT_INSTALL_CANCELLED';
           export const EXTENSION_HOST_VERSION_TOO_LOW = 'EXTENSION_HOST_VERSION_TOO_LOW';
           export const EXTENSION_HOST_VERSION_MISSING = 'EXTENSION_HOST_VERSION_MISSING';
           export const systemPluginApi = {
@@ -960,6 +961,10 @@ for (const [choice, expected] of [
     resetState();
     const state = globalThis.systemPluginActionState;
     state.detailCache['target-asset'] = activeHandoverDetail();
+    globalThis.systemPluginActionApi.show = async packageId => {
+      assert.equal(packageId, 'target-plugin');
+      return { active: true, installedVersion: '1.0.0', versionStates: [{ version: '1.0.0', status: 'active' }] };
+    };
     const order = [];
     state.install = async (id, version) => { order.push(['install', id, version]); return { ok: true }; };
     state.uninstall = async (...args) => { order.push(['uninstall', ...args]); return { ok: true, detail: 'updated' }; };
@@ -972,6 +977,31 @@ for (const [choice, expected] of [
       await act(async () => button.click());
     });
     assert.deepEqual(order, expected);
+  });
+}
+
+for (const status of ['disabled', 'standby', 'unavailable', 'active', 'partial']) {
+  test(`preserve the installed version when the fallback status is ${status} but no switch is confirmed`, async () => {
+    await i18next.changeLanguage('zh');
+    resetState();
+    const state = globalThis.systemPluginActionState;
+    state.detailCache['target-asset'] = activeHandoverDetail();
+    let removals = 0;
+    state.uninstall = async () => { removals += 1; return { ok: true, detail: 'updated' }; };
+    globalThis.systemPluginActionApi.show = async () => {
+      if (status === 'unavailable') throw new Error('unreachable');
+      // The local selection still points to 2.0.0, even if a version row disagrees.
+      return { ...activeHandoverDetail(), versionStates: [{ version: '1.0.0', status }] };
+    };
+    await render(SystemPluginDetailPage, { id: 'target-asset', onBack() {} }, async host => {
+      const uninstall = host.querySelector('[data-testid="connector-market-system-plugin-detail-uninstall"]');
+      await act(async () => uninstall.click());
+      await act(async () => document.querySelector('[data-testid="connector-market-confirm-secondary"]').click());
+      const button = document.querySelector('[data-testid="connector-market-system-plugin-uninstall-fallback-enable"]');
+      await act(async () => button.click());
+      assert.equal(removals, 0);
+      assert.match(globalThis.connectorToastCalls.at(-1).content, /保留.*2\.0\.0/);
+    });
   });
 }
 
@@ -1119,6 +1149,9 @@ test('system plugin bundle uninstall hands over to another installed version', a
     kind: 'bundle', overallStatus: 'enabled', systemPlugins: [], source: 'local', origin: 'user',
   };
   const order = [];
+  globalThis.systemPluginActionApi.show = async () => ({
+    active: true, installedVersion: '1.0.0', versionStates: [{ version: '1.0.0', status: 'partial' }],
+  });
   state.install = async (id, version) => { order.push(['install', id, version]); return { ok: true }; };
   state.uninstall = async (...args) => { order.push(['uninstall', ...args]); return { ok: true, detail: 'updated' }; };
   await render(SystemPluginDetailPage, { id: 'demo.suite', onBack() {} }, async host => {
@@ -1271,6 +1304,33 @@ for (const [language, question, effect] of [
       await act(async () => dialog.querySelector('[data-testid="connector-market-confirm-cancel"]').click());
       assert.equal(document.body.contains(dialog), false);
       assert.deepEqual(calls.systemInstall, []);
+    });
+  });
+}
+
+for (const cancelled of [true, false]) {
+  test(`a conflict choice keeps the running version selected (cancelled: ${cancelled})`, async () => {
+    await i18next.changeLanguage('zh');
+    resetState();
+    const state = globalThis.systemPluginActionState;
+    state.detailCache['theme.pkg'] = themeDetail([
+      { version: '2.0.0', status: 'disabled' },
+      { version: '2.2.2', status: 'active' },
+    ]);
+    state.install = async () => cancelled
+      ? { ok: false, code: 'CONFLICT_INSTALL_CANCELLED', error: 'cancelled' }
+      : { ok: true };
+    globalThis.systemPluginActionApi.show = async () => state.detailCache['theme.pkg'];
+    await render(SystemPluginDetailPage, { id: 'theme.pkg', onBack() {} }, async host => {
+      const trigger = host.querySelector('[data-testid="connector-market-system-plugin-detail-versions"]');
+      await act(async () => trigger.click());
+      await act(async () => document.querySelector('[data-testid="ui-select-option"][data-variant="2.0.0"]').click());
+      await act(async () => document.querySelector('[data-testid="connector-market-confirm-ok"]').click());
+      assert.match(trigger.textContent, /2\.2\.2/);
+      const notice = globalThis.connectorToastCalls.at(-1);
+      assert.equal(notice.variant, 'info');
+      assert.match(notice.content, /保留.*2\.2\.2/);
+      assert.doesNotMatch(notice.content, /加载失败|CONFLICT_INSTALL_CANCELLED/);
     });
   });
 }

@@ -711,7 +711,17 @@ The workspace loads ordinary page plugins after receiving the initial service co
 
 Each launch automatically attempts at most one `application.splash`. The host selects the first WebUI declaration in ascending order of `order`, package ID and view ID, then registers its package and dependencies early. The workspace reuses those registrations and exposes the remaining views and settings only after configuration. If no WebUI splash is declared, the first enabled Gateway provider in the effective order is selected. Failure, skipping, or timeout ends the attempt. Manual previews and theme layering are unchanged.
 
-After a user installs, enables, disables, reloads, or uninstalls a plugin in My Extensions, the current window checks the published index and applies any changes on the same page. Mounted views are retained when the publication is unchanged. A WebUI plugin waiting for a dependency may finish publishing in the background after the dependency is installed. Once publication succeeds, WebSocket windows that have signaled readiness automatically read the index again on the same page. Other windows check when the user enters another workspace section or reopens the app.
+After a user installs, enables, disables, reloads, or uninstalls a plugin in My Extensions, the current window checks the published index and applies any changes on the same page. Mounted views are retained when the publication is unchanged.
+
+When you uninstall a version and switch to another, the workspace removes the original only after it confirms that the replacement is active. If another plugin still needs the version you want to disable or remove, the message identifies which plugin to disable first. When you restore a system plugin snapshot, the host checks dependencies again and publishes the restored selection. Open pages update when they reconnect.
+
+New WebUI plugins are enabled by default. The host saves the user's choice in the installation record, so `manifest.json` needs no `enable` field. Dependencies must belong to the `webui` domain. At startup, installation, or reactivation, the [conflict dialog](../docs/designs/system-plugin-conflict-detection.md) reports incompatible host versions, missing or disabled dependencies, dependency version mismatches, and cycles. If you disable a plugin, you must enable it again after fixing the dependency. If you discard a conflicting upgrade, the previous version keeps running.
+
+Before installing a marketplace package or switching to an installed copy, the host checks the ID and version in the manifest against the selection. A mismatch stops the entire batch. Once the checks pass, the host publishes dependencies first and returns results in request order.
+
+The host waits in the background only when a selected, compatible dependency is still loading. Once publication succeeds, WebSocket windows that have signaled readiness automatically read the index again on the same page. Other windows check when the user enters another workspace section or reopens the app.
+
+Enterprise Edition skips WebUI plugins and still checks backend plugins. It preserves WebUI installation records and unfinished operations for review when you switch back to Personal Edition.
 
 When the full index confirms that a plugin has been disabled or uninstalled, the browser immediately stops sending it events. If several packages leave together, the browser unregisters consumers before their dependencies. Running handlers can finish cleanup, but their old `ops` can no longer update the page or write to storage. Use `ops.page.signal` to cancel pending work. Re-enabling the plugin does not restore access for old handlers.
 
