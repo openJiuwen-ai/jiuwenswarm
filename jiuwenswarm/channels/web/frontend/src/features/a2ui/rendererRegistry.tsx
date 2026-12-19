@@ -9,6 +9,7 @@ import { MultipleChoiceWithDefaults } from './MultipleChoiceWithDefaults';
 import { SliderWithDefaults } from './SliderWithDefaults';
 import { TextFieldWithDefaults } from './TextFieldWithDefaults';
 import { TextWithDefaults } from './TextWithDefaults';
+import { ChartWithDefaults } from './chart/ChartWithDefaults';
 
 export interface A2UIRendererProps {
   surfaceId: string;
@@ -37,6 +38,9 @@ function applyOverrides() {
   });
   a2uiV08Registry.register('TextField', {
     component: TextFieldWithDefaults,
+  });
+  a2uiV08Registry.register('Chart', {
+    component: ChartWithDefaults,
   });
 }
 
