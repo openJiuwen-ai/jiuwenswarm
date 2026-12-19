@@ -21,6 +21,7 @@ import {
   FormEvent,
   Fragment,
   type CSSProperties,
+  type ReactNode,
   type RefObject,
   type SVGProps,
 } from 'react';
@@ -112,6 +113,7 @@ import {
   materializeComposerSkills,
   readComposerSkillPositions,
   readComposerText,
+  replaceComposerDraftText,
   splitComposerSlashChip,
 } from './composerDraftHydrate';
 import {
@@ -439,9 +441,11 @@ interface InputAreaProps {
    * 真的空闲，空闲才会真正发送，不会重复触发。
    */
   onDrainTaskQueueIfIdle?: (sessionId: string) => void;
+  workContextActions?: ReactNode;
 }
 
 export type InputAreaHandle = {
+  replaceDraft: (text: string) => void;
   appendLocalFilePicks: (picks: LocalFilePick[]) => void;
 };
 
@@ -894,6 +898,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     onRefreshGoal,
     onClearGoal,
     onDrainTaskQueueIfIdle,
+    workContextActions,
   },
   ref,
 ) {
@@ -2633,8 +2638,21 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     ref,
     () => ({
       appendLocalFilePicks: acceptExternalLocalFilePicks,
+      replaceDraft(text) {
+        const editor = inputRef.current;
+        if (!editor) return;
+        replaceComposerDraftText(editor, text);
+        clearSelectedSkills(NEW_CONVERSATION_ID);
+        useChatStore.getState().setInputValue(NEW_CONVERSATION_ID, readComposerText(editor), []);
+        setComposerSuggestion(null);
+        savedRangeRef.current = null;
+        editor.focus();
+        const selection = editor.ownerDocument.getSelection();
+        selection?.selectAllChildren(editor);
+        selection?.collapseToEnd();
+      },
     }),
-    [acceptExternalLocalFilePicks],
+    [acceptExternalLocalFilePicks, clearSelectedSkills],
   );
 
   useEffect(() => {
@@ -6234,6 +6252,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                 {workMode === 'code' ? (
                   <CodeBranchSelector project={displayedProject} disabled={isProcessing} compact />
                 ) : null}
+                {workContextActions}
                 {projectDirError && !workDialogOpen ? (
                   <div className="app-toast-wrapper app-toast-wrapper--top-center">
                     <div

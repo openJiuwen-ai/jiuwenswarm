@@ -4699,6 +4699,11 @@
   gap: 8px;
 }
 
+/* 页内插件把品牌名和欢迎语都留空时，标题行不占位置 */
+.chat-welcome__heading:empty {
+  display: none;
+}
+
 /* 视口 ≤930px 时缩小欢迎标题字号（原为 JS 断点 isMdDown/900px 控制，2026-09-03 改为 CSS 媒体查询并上调阈值） */
 @media (max-width: 930px) {
   .chat-welcome__heading {

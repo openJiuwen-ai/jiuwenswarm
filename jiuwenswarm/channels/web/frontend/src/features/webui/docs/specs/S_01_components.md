@@ -1,6 +1,6 @@
 # WebUI 组件规则规约
 
-最近修订：2026-12-17。关联实现：[F_01](../features/F_01_antd-components.md)、[F_02](../features/F_02_client-capabilities.md)。
+最近修订：2026-12-19。关联实现：[F_01](../features/F_01_antd-components.md)、[F_02](../features/F_02_client-capabilities.md)。
 
 ## 范围与适用条件
 
@@ -12,7 +12,7 @@
 各端支持范围、属性、默认值及事件数据以 [S_17 组件属性规约](../../../../../../../../extensions_v2/docs/specs/S_17_webui-component-props.md) 为准。
 
 槽位目录包含应用范围的 `application.entry`、`application.sidebar.footer`、`application.menu`、`application.menu.main`、`application.background`、`application.splash`、`application.appearance`、`task.function` 与 `task.function.main`；
-其余 9 个槽位默认使用会话范围，设置槽位也允许显式应用范围。
+各槽位的作用域和容量见[槽位目录](../../../../../../../../resources/extensions_v2/webui/slots.json)。会话列表前后图标的上下文见[页面组合](S_03_page-composition.md#会话列表标题)。
 
 ## 表单、菜单与应用插槽
 
@@ -97,7 +97,7 @@ Box supports bounded dimensions, spacing, backgrounds and responsive visibility.
   适配器校验目标包的槽位贡献；包、实例、会话身份不做字符串强制转换。
   同一宿主切换目标时，先释放旧挂载，再登记新挂载，随后才向匹配的插件发送 `ui.ready`。页内视图可以立即提交首帧。
   Runtime 按槽位挂载记录校验页内绘制目标。视图地址只用于区分自身画面和插件新增实例，不授予绘制权限。
-  已挂载的页内会话视图在 `ui.ready` 成功后可通过 [registerWsEventHandler](../../../../../../../../extensions_v2/webui/README.md#订阅当前会话的-websocket-事件) 接收当前会话的 WebSocket 事件。订阅随挂载生效，不依赖实例首帧，清屏和替换内容不撤销订阅。
+  除只接收会话行摘要的列表图标槽位外，已挂载的页内会话视图在 `ui.ready` 成功后可通过 [registerWsEventHandler](../../../../../../../../extensions_v2/webui/README.md#订阅当前会话的-websocket-事件) 接收当前会话的 WebSocket 事件。订阅随挂载生效，不依赖实例首帧，清屏和替换内容不撤销订阅。
   订阅按事件名和会话 ID 匹配。连接断开时，旧连接的待投递事件失效，正在执行的回调失去写权限。仍挂载的视图在重连后沿用原订阅。
 - C-10：插件 registry 保留已下发树的只读快照，后续原始字典修改不改变已声明事件。
   门禁只保证进入事件链时有效，不锁住 Handler 的整个执行期。

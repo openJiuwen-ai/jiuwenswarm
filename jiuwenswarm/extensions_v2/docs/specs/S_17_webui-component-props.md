@@ -3,7 +3,7 @@
 | 项目 | 约定 |
 | --- | --- |
 | 维护范围 | 插件侧声明、AgentServer / Gateway 后端校验、Web 前端校验与渲染 |
-| 最近修订 | 2026-12-17 |
+| 最近修订 | 2026-12-19 |
 | 适用协议 | `webui-tree`，`schema_version=1`；本文件修订不等于自动升级 wire 版本 |
 | 相关设计与验证记录 | [F_01 组件目录与渲染适配](../../../channels/web/frontend/src/features/webui/docs/features/F_01_antd-components.md) |
 | 相邻行为契约 | [S_01 组件运行与交互](../../../channels/web/frontend/src/features/webui/docs/specs/S_01_components.md) |
@@ -124,6 +124,12 @@ Tabs 隐藏页签的节点也计入整树预算。更小的组件字段限制优
 | ApplicationSurface | 不允许 | Gateway 应用形态与 WebUI 域（浏览器里运行的页内包）使用；只能作为 application.presentation 的树根 |
 | Tabs | 不允许 | 内容必须放在 items[].children |
 | 其余已实现组件 | 不允许 | 包括 Button、Text、Iframe、文件组件和媒体组件 |
+
+页内插件必须在清单中显式声明输入区视图的 `scope`。输入框下方的 `conversation.input.below` 在新会话欢迎页使用 `draft`，在已有会话中使用 `session`。工作栏右侧的 `conversation.input.footer.actions` 仅在新会话工作栏显示时挂载，作用域为 `draft`。显示名额见[槽位目录](../../../resources/extensions_v2/webui/slots.json)。
+草稿只在当前页面内生效，`ops.page.sessionId` 为 `undefined`。插件可用 `ops.page.workMode` 决定内容。仅输入框下方的草稿视图可调用 `ops.conversationInput.setDraft(text)` 用纯文本（字符串，最多 32768 个 UTF-16 码元）替换输入框内容，同时清空已选技能和技能位置，保留附件，不发送消息。输入框尚未挂载时调用不产生效果，已失效的调用会被拒绝。草稿不接收服务端帧，也不向服务端发送就绪通知。
+
+页内插件可在会话列表标题前后使用 `conversation.list.item.prefix` 和 `conversation.list.item.suffix`。
+每处显示一个 Icon 或关闭预览的 Image，禁止绑定交互。会话行上下文与布局见[页面组合](../../../channels/web/frontend/src/features/webui/docs/specs/S_03_page-composition.md)。
 
 Panel / Iframe 只能作为允许其使用的槽位的树根。
 `conversation.panel.right` 的根白名单为 Panel / Iframe，二者的 title 同时作为右侧页签名称，可选的 icon 作为页签图标。
@@ -1014,7 +1020,7 @@ TextArea 可作为表单字段。独立 TextArea 通过 `ui.change` 上报全文
 | 菜单 / 任务主页面：application.menu.main、task.function.main | [App.tsx](../../../channels/web/frontend/src/App.tsx)、[WebUINavigation.tsx](../../../channels/web/frontend/src/features/webui/react/WebUINavigation.tsx)：WebUINavigationHost / WebUIPageHost | 普通树与 Iframe 专用根、页面切换 |
 | 右侧页签：conversation.panel.right | [ToolPanel/index.tsx](../../../channels/web/frontend/src/components/ToolPanel/index.tsx)、[ExpandedPanel.tsx](../../../channels/web/frontend/src/components/teamArea/ExpandedPanel.tsx)、[useWebUIPanels.tsx](../../../channels/web/frontend/src/features/webui/react/useWebUIPanels.tsx)、[useWebUIPluginPanelTabs.tsx](../../../channels/web/frontend/src/features/webui/react/useWebUIPluginPanelTabs.tsx)、[WebUIPluginPanelHome.tsx](../../../channels/web/frontend/src/features/webui/react/WebUIPluginPanelHome.tsx)、[panelNavigation.ts](../../../channels/web/frontend/src/features/webui/client/panelNavigation.ts)、[hostPanelSignals.ts](../../../channels/web/frontend/src/features/webui/client/hostPanelSignals.ts) | Panel / Iframe 的 title 与 icon、实例级 visible_when 与 open_when、加号空白页签、选择后原地转插件页、宿主打开队列与同会话去重、页签关闭与相邻回退、空态、贡献消失裁剪、滚动与隐藏生命周期 |
 | 聊天标题和操作：conversation.header.title.after、conversation.header.actions | [ChatPanel/index.tsx](../../../channels/web/frontend/src/components/ChatPanel/index.tsx) | 文案、图标、Button 与 Dropdown |
-| 聊天输入区：conversation.input.above、conversation.input.below | [ChatPanel/index.tsx](../../../channels/web/frontend/src/components/ChatPanel/index.tsx) | 输入、选择、禁用、草稿和局部布局 |
+| 聊天输入区：conversation.input.above、conversation.input.below、conversation.input.footer.actions | [ChatPanel/index.tsx](../../../channels/web/frontend/src/components/ChatPanel/index.tsx) | 输入、选择、禁用、草稿和局部布局 |
 | 消息与轮次：message.assistant.meta、conversation.turn.footer.actions、conversation.session.content.after | [MessageItem.tsx](../../../channels/web/frontend/src/components/ChatPanel/MessageItem.tsx) | 消息归属、轮次操作、状态与事件参数 |
 | 设置页：application.settings | [SettingsPageLayout.tsx](../../../channels/web/frontend/src/features/settings/SettingsPageLayout.tsx) | 表单组件、共享布局与滚动 |
 | 扩展设置（Gateway 包经共享目录，S_18） | [usePluginSettings.tsx](../../../channels/web/frontend/src/features/settings/registry/usePluginSettings.tsx) | 插件菜单按 location 合成，例如排在“扩展”之后；表单组件、FileImport、共享布局与滚动 |

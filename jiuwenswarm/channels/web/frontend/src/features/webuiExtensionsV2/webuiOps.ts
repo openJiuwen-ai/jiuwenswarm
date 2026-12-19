@@ -139,7 +139,7 @@ const platformMethods: PlatformMethods = {
       await call.run(apply && (() => apply(appearance)));
     },
   },
-  composer: {
+  conversationInput: {
     setDraft: async (call, text) => {
       if (typeof text !== 'string' || text.length > 32768) throw new Error('Invalid WebUI draft');
       const { setDraft } = call.invocation;
