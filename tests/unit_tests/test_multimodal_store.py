@@ -322,6 +322,19 @@ def test_unknown_schema_and_malformed_yaml_are_not_reinitialized(catalogue):
         assert path.read_text() == content
 
 
+def test_damaged_saved_catalogue_error_names_the_field_without_values(catalogue):
+    path, store = catalogue
+    state = {
+        "schema_version": 1,
+        "models": None,
+        "tools": {tool: {"model_id": None, "enabled": False} for tool in CAPABILITIES},
+    }
+    path.write_text(yaml.safe_dump({"multimodal": state}))
+    with pytest.raises(MultimodalError, match="MM_CONFIG_READ_FAILED: models=not_a_list") as error:
+        store.read()
+    assert error.value.payload["field_errors"] == [{"field": "models", "key": "not_a_list"}]
+
+
 def test_config_apply_preserves_catalogue(catalogue):
     _, store = catalogue
     store.initialize()
