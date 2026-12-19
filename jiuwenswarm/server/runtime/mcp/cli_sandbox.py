@@ -29,6 +29,7 @@ until the process exits:
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import os
 import re
@@ -557,13 +558,20 @@ def _run_sync(coro: Any) -> Any:
     ``CliDriver.install`` is normally reached through ``asyncio.to_thread``
     (no loop in this thread) but some callers hold a loop; in that case drive
     the coroutine from a worker thread instead of nesting loops.
+
+    The worker branch must carry the caller's contextvars over: a bare
+    ``pool.submit(asyncio.run, coro)`` starts the coroutine in a fresh
+    thread context, so ContextVars set on the loop thread (TenantContext,
+    per-request state) are invisible inside *coro* and tenant-scoped paths
+    resolve against the wrong (default) tenant.
     """
     try:
         asyncio.get_running_loop()
     except RuntimeError:
         return asyncio.run(coro)
+    ctx = contextvars.copy_context()
     with ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, coro).result()
+        return pool.submit(ctx.run, asyncio.run, coro).result()
 
 
 __all__ = [
