@@ -66,6 +66,28 @@ def _coerce_file_list(files: list[dict[str, Any]] | dict[str, Any] | None) -> li
     return items
 
 
+def enterprise_files_known_bytes(files: list[dict[str, Any]] | dict[str, Any] | None) -> int:
+    """本次仍需下载的附件大小合计。
+
+    已带本地有效路径的条目不计入（其字节数已包含在现有用量里，再计
+    会重复判超限）；未提供大小的按 0 计。仅用于下载前满额预判。
+    """
+    total = 0
+    for item in _coerce_file_list(files):
+        if not isinstance(item, dict):
+            continue
+        url = str(item.get("url") or item.get("uri") or "").strip()
+        if not url or not url.startswith(("http://", "https://")):
+            continue
+        path = str(item.get("path") or "").strip()
+        if path and Path(path).is_file():
+            continue
+        size = item.get("size")
+        if isinstance(size, (int, float)) and size > 0:
+            total += int(size)
+    return total
+
+
 def _resolve_download_filename(file_info: dict[str, Any]) -> str:
     name = (
         str(file_info.get("name") or file_info.get("filename") or "").strip()
