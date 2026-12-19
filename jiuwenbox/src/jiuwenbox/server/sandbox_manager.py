@@ -147,6 +147,7 @@ from jiuwenbox.server.runtime.errors import (
     SandboxCreateError,
     SandboxNotFoundError,
     SandboxStateError,
+    SandboxUnavailableError,
 )
 
 RUNTIME_PROCESS = "process"
@@ -183,6 +184,23 @@ def normalize_sandbox_runtime(sandbox_runtime: str | None) -> str:
 
 configure_logging()
 logger = logging.getLogger(__name__)
+
+
+def sandbox_unavailable_reason(runtime: object) -> str | None:
+    """Return why ``runtime`` cannot create sandboxes, else ``None``.
+
+    Shared by the create path and ``/health`` so both reach the same verdict
+    for runtimes that expose a non-string ``check_available`` result: only a
+    non-empty string counts as a real reason. Runtimes without the hook, or
+    returning ``None``, are treated as available.
+    """
+    probe = getattr(runtime, "check_available", None)
+    if not callable(probe):
+        return None
+    reason = probe()
+    if isinstance(reason, str) and reason:
+        return reason
+    return None
 
 
 @dataclass(frozen=True)
@@ -1142,6 +1160,16 @@ class SandboxManager:
                         )
                     self.policy_engine.validate_conch_policy(policy)
                 ref.runtime = runtime_name
+                # Reject before any policy artifact is written when the runtime
+                # that will actually serve this request cannot start. The
+                # runtime is resolved first (including the policy-driven
+                # ``lite`` branch above) so non-bwrap runtimes are not probed
+                # for ``bwrap``; the failure rolls the registration back.
+                unavailable_reason = sandbox_unavailable_reason(
+                    self._runtime_for(ref),
+                )
+                if unavailable_reason:
+                    raise SandboxUnavailableError(unavailable_reason)
                 self._policies[sandbox_id] = policy
                 policy_path = self.policy_engine.policies_dir / f"{sandbox_id}_sandbox_policy.yaml"
         except Exception as exc:
