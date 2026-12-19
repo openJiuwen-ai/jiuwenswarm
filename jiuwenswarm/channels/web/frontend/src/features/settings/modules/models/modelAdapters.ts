@@ -146,12 +146,14 @@ export function findVendorPreset(catalog: VendorPresetMap, selection: string): V
   );
 }
 
-/** Normalize the draft after capabilities load or the model changes; never persist it here. */
+/**
+ * Normalize the draft after capabilities load or the model changes; never persist it here.
+ *
+ * A custom endpoint has no catalog capability to check a hand-typed level against, so
+ * the draft keeps it as is; the backend validates it against core on save.
+ */
 export function reconcileModelReasoning(draft: ModelDraft, catalog: VendorPresetMap): ModelDraft {
-  if (!catalog.reasoning) return draft;
-  if (draft.vendor_selection === CUSTOM_VENDOR_SELECTION) {
-    return draft.reasoning_level ? { ...draft, reasoning_level: '' } : draft;
-  }
+  if (!catalog.reasoning || draft.vendor_selection === CUSTOM_VENDOR_SELECTION) return draft;
   const capability = resolveModelReasoning(
     catalog,
     findVendorPreset(catalog, draft.vendor_selection),
@@ -260,7 +262,7 @@ export function createModelDraft(model: ModelEntry | undefined, catalog: VendorP
     model_input_mode: preset ? 'options' : 'manual',
     api_key: model.api_key,
     api_base: model.api_base,
-    reasoning_level: vendorSelection === CUSTOM_VENDOR_SELECTION ? '' : (model.reasoning_level ?? ''),
+    reasoning_level: model.reasoning_level ?? '',
     context_window_tokens: contextWindowTokens,
     max_tokens: model.max_tokens === undefined
       ? defaultOutputTokens(protocol, model.model_name)
@@ -284,6 +286,8 @@ export function applyVendorSelection(draft: ModelDraft, selection: string, catal
   }
 
   if (selection === CUSTOM_VENDOR_SELECTION) {
+    // The level stays visible in its text field; the new model name decides whether it
+    // is still supported, and the backend checks that on save.
     return {
       ...draft, kv_cache_affinity: false,
       vendor_selection: selection,
@@ -291,7 +295,6 @@ export function applyVendorSelection(draft: ModelDraft, selection: string, catal
       model_input_mode: 'manual',
       api_key: '',
       api_base: '',
-      reasoning_level: '',
     };
   }
 
@@ -359,7 +362,7 @@ export function modelDraftToEntry(
     api_key: draft.api_key.trim(),
     api_base: draft.api_base.trim(),
     model_provider: existing?.model_provider ?? '',
-    reasoning_level: normalizedDraft.reasoning_level,
+    reasoning_level: normalizedDraft.reasoning_level.trim(),
     context_window_tokens: resolveDraftContextWindowTokens(draft.context_window_tokens),
     max_tokens: resolveModelMaxTokens(draft, existing),
     is_default: draft.is_default,

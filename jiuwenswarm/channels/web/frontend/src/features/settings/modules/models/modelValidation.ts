@@ -98,15 +98,17 @@ export function validateModelDraft(
     else if (!apiKey && !hasUnchangedApiKey) errors.api_key = t('config.modelList.apiKeyRequired');
   }
 
-  const reasoning = value.vendor_selection === CUSTOM_VENDOR_SELECTION
-    ? null
-    : resolveModelReasoning(catalog, preset, modelName, value.protocol);
   if (!catalog.reasoning) {
     errors.reasoning_level = t('settingsPanel.models.validation.reasoningUnavailable');
-  } else if (reasoning && !isReasoningLevelSupported(value.reasoning_level, reasoning)) {
-    errors.reasoning_level = t('settingsPanel.models.validation.reasoningUnsupported', {
-      value: value.reasoning_level,
-    });
+  } else if (value.vendor_selection !== CUSTOM_VENDOR_SELECTION) {
+    // A custom endpoint's level is typed by hand: the backend checks it against core
+    // on save, so no catalog capability is applied here.
+    const reasoning = resolveModelReasoning(catalog, preset, modelName, value.protocol);
+    if (reasoning && !isReasoningLevelSupported(value.reasoning_level, reasoning)) {
+      errors.reasoning_level = t('settingsPanel.models.validation.reasoningUnsupported', {
+        value: value.reasoning_level,
+      });
+    }
   }
 
   const identity = normalizeEditingIdentity(editingSelf);
