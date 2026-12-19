@@ -1416,6 +1416,17 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const hittOptionEnabled = useTeamSessionOptionEnabled('hitt');
   const sessionTeamDispatchMode = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamDispatchMode);
   const teamDispatchScheduled = resolveTeamDispatchMode(sessionTeamDispatchMode) === 'scheduled';
+  // Metadata can count the first user message before team.runtime_ready binds the profile.
+  // Only a binding locks the editor, so keep this display fallback separate.
+  const firstTeamPermission = useSessionStore((s) => {
+    if (
+      !showTeamPermissionStatus || httpReadOnly || !isProcessing || teamDispatchScheduled || planActive ||
+      !activeSession || (activeSession.message_count !== 0 && activeSession.message_count !== 1) ||
+      activeSession.team_name || activeSession.cron_id || activeSession.agent_group_name
+    ) return null;
+    const selection = s.runtimes[activeSession.session_id]?.permissionSelection;
+    return selection && !selection.bound_team_name ? selection.profile : null;
+  });
   // 调度模式/启动即建队与 swarmflow 相互独立（后端解析也无耦合），只共享
   // 「忙态 + 建队后冻结」这把锁；swarmflow 的企业门禁走入口隐藏（菜单项
   // 渲染条件），不通过置灰锁表达，也不外溢到这两个开关。
@@ -5701,7 +5712,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                     ))}
                     teamSmartSupported={isTeamMode}
                     permissionProfile={permissionProfile}
-                    selectedTeamPermission={boundTeamPermission ?? null}
+                    selectedTeamPermission={boundTeamPermission ?? firstTeamPermission}
                     onSavePermission={onSavePermission}
                     controlPending={permissionControlPending}
                     retryNeeded={(activeSessionId === NEW_CONVERSATION_ID || pendingPermissionChange) && !permissionControlPending}

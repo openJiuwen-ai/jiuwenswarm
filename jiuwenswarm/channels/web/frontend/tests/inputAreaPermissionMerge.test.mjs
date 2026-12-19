@@ -1375,6 +1375,49 @@ for (const workMode of ['work', 'code']) {
   });
 }
 
+test('first Team send shows the server selection until the final binding supersedes it', async () => {
+  await mount({ mode: 'team', profile: 'default' }, async ({ sessionId, props, render, saved }) => {
+    const store = useSessionStore.getState();
+    const original = store.currentSession;
+    const session = { session_id: sessionId, mode: 'team', message_count: 0 };
+    const trigger = () => byId('chat-panel-permission-selector-trigger');
+    try {
+      await act(async () => {
+        store.setCurrentSession(session);
+        store.setTeamDispatchMode(sessionId, 'autonomous');
+      });
+      props.isProcessing = true;
+      await render();
+      assert.equal(trigger().dataset.variant, 'unknown');
+      await act(async () => store.setSessionPermissionSelection(sessionId, { profile: 'full_access', revision: 0 }));
+      assert.equal(trigger().dataset.variant, 'full_access');
+      await click(trigger());
+      const choices = [...document.querySelectorAll('[data-testid="chat-panel-permission-selector-option"]')];
+      assert.equal(choices.length, 3);
+      assert.ok(choices.every((choice) => choice.disabled));
+      await click(trigger());
+      props.isProcessing = false;
+      await render();
+      assert.notEqual(trigger().dataset.variant, 'full_access');
+      props.isProcessing = true;
+      await render();
+      assert.equal(trigger().dataset.variant, 'full_access');
+      await act(async () => store.setCurrentSession({ ...session, message_count: 1 }));
+      assert.equal(trigger().dataset.variant, 'full_access');
+      await act(async () => store.setCurrentSession({ ...session, message_count: 2 }));
+      assert.equal(trigger().dataset.variant, 'unknown');
+      await act(async () => store.setCurrentSession({ ...session, team_name: 'old-team', message_count: 1 }));
+      assert.equal(trigger().dataset.variant, 'unknown');
+      props.boundTeamPermission = 'default';
+      await render();
+      assert.equal(trigger().dataset.variant, 'default');
+      assert.deepEqual(saved, []);
+    } finally {
+      await act(async () => store.setCurrentSession(original));
+    }
+  });
+});
+
 test('an existing Team keeps its selected profile while all choices are read-only', async () => {
   await mount({ mode: 'team', profile: 'default' }, async ({ saved, sessionId, props, render }) => {
     await act(async () => useWorkspaceStore.setState({ workMode: 'work' }));
