@@ -1009,11 +1009,14 @@ export function MarketplacePage({
                   showBuiltin={!enterpriseEdition && mineBuiltinSupported}
                   showPreset={enterpriseEdition}
                 />
-                <CatalogSortSelect
-                  value={effectiveSortValue}
-                  onChange={setSortValue}
-                  showRanking={topTab !== 'my'}
-                />
+                {/* 企业版连接器广场 / 我的扩展不展示排序入口。 */}
+                {!enterpriseEdition && (
+                  <CatalogSortSelect
+                    value={effectiveSortValue}
+                    onChange={setSortValue}
+                    showRanking={topTab !== 'my'}
+                  />
+                )}
               </>
             ) : null}
             <PageToolbarSearch
@@ -1104,13 +1107,15 @@ export function MarketplacePage({
                             onRegisterCustomMcp();
                           }}
                         />
-                        <MenuItem
-                          label={t('connectorMarket.create.uploadMcp')}
-                          onClick={() => {
-                            setCreateMenuOpen(false);
-                            onCreateWithUpload('mcp');
-                          }}
-                        />
+                        {!enterpriseEdition && (
+                          <MenuItem
+                            label={t('connectorMarket.create.uploadMcp')}
+                            onClick={() => {
+                              setCreateMenuOpen(false);
+                              onCreateWithUpload('mcp');
+                            }}
+                          />
+                        )}
                       </>
                     )}
                   </div>
