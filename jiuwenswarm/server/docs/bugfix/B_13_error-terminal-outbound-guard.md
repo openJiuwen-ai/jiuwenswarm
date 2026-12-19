@@ -126,3 +126,7 @@ final 出站的路径（held flush、流末合成）执行，final 即覆盖 err
 - `max_recovery_attempts` 键与 agent-core !4142 的绑定已闭环：!4142 合入
   dev-stable 后，本 MR 同步升级 uv.lock pin（97ca9bc → f8fa86555），
   键与字段同批合入，无先行落地窗口问题。
+- 后续变更（2026-12-17）：上文“4 个键”中的 `overthinking_progress_min_novelty`
+  已随 agent-core 思考循环整改删除（novelty 机制整体移除，部署模板同步删键）；
+  其余 3 个键保留为兼容字段，`overthinking_progress_exempt` 与
+  `semantic_deadlock_progress_exempt` 为 AND 门控。本归档其余结论不变。
