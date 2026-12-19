@@ -404,6 +404,86 @@ test('names the archive entries when the package has no presentation part', asyn
   );
 });
 
+test('honours the slide-level showMasterSp flag when compositing master shapes', async () => {
+  const titleShape = `<p:sp><p:nvSpPr><p:cNvPr id="2" name="Slide title"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+    <p:spPr><a:xfrm><a:off x="914400" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"/></p:spPr>
+    <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Slide title</a:t></a:r></a:p></p:txBody></p:sp>`;
+  const slide = showMasterSp =>
+    `<p:sld xmlns:p="p" xmlns:a="a" showMasterSp="${showMasterSp}"><p:cSld name="Slide ${showMasterSp}"><p:spTree>
+    <p:nvGrpSpPr/><p:grpSpPr/>${titleShape}
+  </p:spTree></p:cSld></p:sld>`;
+  const layoutRelationship =
+    '<Relationships xmlns="r"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/></Relationships>';
+  const archive = presentationArchive([slide('1'), slide('0')], {
+    'ppt/slides/_rels/slide1.xml.rels': layoutRelationship,
+    'ppt/slides/_rels/slide2.xml.rels': layoutRelationship,
+    'ppt/slideLayouts/slideLayout1.xml':
+      '<p:sldLayout xmlns:p="p"><p:cSld><p:spTree><p:nvGrpSpPr/><p:grpSpPr/></p:spTree></p:cSld></p:sldLayout>',
+    'ppt/slideLayouts/_rels/slideLayout1.xml.rels':
+      '<Relationships xmlns="r"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/></Relationships>',
+    'ppt/slideMasters/slideMaster1.xml': `<p:sldMaster xmlns:p="p" xmlns:a="a"><p:cSld><p:spTree>
+      <p:nvGrpSpPr/><p:grpSpPr/>
+      <p:sp><p:nvSpPr><p:cNvPr id="2" name="Master watermark"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+        <p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"/></p:spPr>
+        <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Master watermark</a:t></a:r></a:p></p:txBody></p:sp>
+    </p:spTree></p:cSld></p:sldMaster>`,
+  });
+  const presentation = await parsePresentation(await archive.generateAsync({ type: 'arraybuffer' }));
+  const shownNames = presentation.slides[0].nodes.map(node => node.name);
+  const hiddenNames = presentation.slides[1].nodes.map(node => node.name);
+  assert.ok(shownNames.includes('Master watermark'), 'showMasterSp="1" keeps the master shape');
+  assert.ok(shownNames.includes('Slide title'));
+  assert.ok(hiddenNames.includes('Slide title'));
+  assert.ok(!hiddenNames.includes('Master watermark'), 'showMasterSp="0" hides the master shape');
+});
+
+test('honours the layout-level showMasterSp flag unless the slide overrides it', async () => {
+  const shape = name =>
+    `<p:sp><p:nvSpPr><p:cNvPr id="2" name="${name}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+    <p:spPr><a:xfrm><a:off x="914400" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"/></p:spPr>
+    <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>${name}</a:t></a:r></a:p></p:txBody></p:sp>`;
+  const slide = showMasterSp =>
+    `<p:sld xmlns:p="p" xmlns:a="a"${showMasterSp === undefined ? '' : ` showMasterSp="${showMasterSp}"`}><p:cSld name="Slide"><p:spTree>
+    <p:nvGrpSpPr/><p:grpSpPr/>${shape('Slide title')}
+  </p:spTree></p:cSld></p:sld>`;
+  const layoutRelationship =
+    '<Relationships xmlns="r"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/></Relationships>';
+  const layoutMasterRelationship =
+    '<Relationships xmlns="r"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/></Relationships>';
+  const deck = (layoutShowMasterSp, slideShowMasterSp) => {
+    const layoutAttribute = layoutShowMasterSp === undefined ? '' : ` showMasterSp="${layoutShowMasterSp}"`;
+    return presentationArchive([slide(slideShowMasterSp)], {
+      'ppt/slides/_rels/slide1.xml.rels': layoutRelationship,
+      'ppt/slideLayouts/slideLayout1.xml': `<p:sldLayout xmlns:p="p" xmlns:a="a"${layoutAttribute}><p:cSld><p:spTree>
+        <p:nvGrpSpPr/><p:grpSpPr/>${shape('Layout art')}
+      </p:spTree></p:cSld></p:sldLayout>`,
+      'ppt/slideLayouts/_rels/slideLayout1.xml.rels': layoutMasterRelationship,
+      'ppt/slideMasters/slideMaster1.xml': `<p:sldMaster xmlns:p="p" xmlns:a="a"><p:cSld><p:spTree>
+        <p:nvGrpSpPr/><p:grpSpPr/>${shape('Master watermark')}
+      </p:spTree></p:cSld></p:sldMaster>`,
+    });
+  };
+  const names = async (layoutShowMasterSp, slideShowMasterSp) => {
+    const archive = deck(layoutShowMasterSp, slideShowMasterSp);
+    const presentation = await parsePresentation(await archive.generateAsync({ type: 'arraybuffer' }));
+    return presentation.slides[0].nodes.map(node => node.name);
+  };
+
+  const byDefault = await names(undefined, undefined);
+  assert.ok(byDefault.includes('Master watermark'), 'with neither slide nor layout setting showMasterSp the master shape is shown');
+  assert.ok(byDefault.includes('Layout art'));
+  assert.ok(byDefault.includes('Slide title'));
+
+  const hidden = await names('0', undefined);
+  assert.ok(!hidden.includes('Master watermark'), 'layout showMasterSp="0" hides the master shape');
+  assert.ok(hidden.includes('Layout art'), 'layout showMasterSp="0" keeps the layout shape');
+  assert.ok(hidden.includes('Slide title'));
+  assert.ok(!(await names(' FALSE ', undefined)).includes('Master watermark'), 'layout " FALSE " hides the master shape');
+  assert.ok((await names('1', undefined)).includes('Master watermark'), 'layout "1" keeps the master shape');
+  assert.ok((await names('0', '1')).includes('Master watermark'), 'a slide-level "1" overrides the layout');
+  assert.ok(!(await names('1', '0')).includes('Master watermark'), 'a slide-level "0" overrides the layout');
+});
+
 test('logs why a slide could not be read instead of dropping the reason', async t => {
   const warn = t.mock.method(console, 'warn');
   const archive = presentationArchive([
