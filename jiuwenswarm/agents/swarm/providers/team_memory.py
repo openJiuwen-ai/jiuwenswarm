@@ -16,6 +16,7 @@ from openjiuwen.harness.rails.base import DeepAgentRail
 from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import _initial_sdk_media_globals
 from jiuwenswarm.agents.harness.common.memory.plugin import (
     MEMORY_PLUGIN_ID,
+    external_memory_options,
     host_memory_context,
     team_memory_plugin_enabled,
 )
@@ -24,6 +25,7 @@ from jiuwenswarm.agents.swarm.context import SwarmBuildContext
 from jiuwenswarm.common.team_memory_binding import (
     resolve_expert_memory_subject,
     uses_jiuwen_team_memory,
+    uses_enterprise_work_team,
 )
 from jiuwenswarm.extensions.sdk.plugin_runtime import PluginRuntimeServices
 
@@ -79,9 +81,11 @@ class TeamMemoryPluginMount(DeepAgentRail):
         self._rail: Any = None
         self._lock = asyncio.Lock()
         self._close_pending = False
+        self._connection_id: tuple[str, ...] | None = None
 
     def _enabled(self) -> bool:
-        return team_memory_plugin_enabled(self._context.session_id, self._context.config or {})
+        ctx = self._context
+        return team_memory_plugin_enabled(ctx.session_id, ctx.config or {}, ctx.mode)
 
     async def before_invoke(self, ctx: Any) -> None:
         async with self._lock:
@@ -89,16 +93,27 @@ class TeamMemoryPluginMount(DeepAgentRail):
                 if not self._enabled():
                     await self._close_rail()
                     return
-                if self._close_pending or getattr(self._rail, "closing", False):
+                connection_id = None
+                if uses_enterprise_work_team(self._context.mode):
+                    options = external_memory_options(self._context.config or {})
+                    if not options:
+                        logger.warning("[TeamMemory] tenant HTTP connection unavailable")
+                        await self._close_rail()
+                        return
+                    connection_id = tuple(options[k] for k in ("base_url", "scope_id", "space", "user_id"))
+                if (self._close_pending or getattr(self._rail, "closing", False)
+                        or connection_id != self._connection_id):
                     await self._close_rail()
                     if self._rail is not None or not self._enabled():
                         return
             except Exception as exc:
                 logger.warning("[TeamMemory] plugin selection failed: %s", type(exc).__name__)
+                await self._close_rail()
                 return
             try:
                 if self._rail is None or self._rail.closed:
                     self._rail = _build_plugin_rail(self._context, ctx.agent, self._enabled)
+                    self._connection_id = connection_id
                 if ctx.agent not in self._rail.attached_agents:
                     await ctx.agent.register_rail(self._rail)
             except Exception as exc:
@@ -118,6 +133,7 @@ class TeamMemoryPluginMount(DeepAgentRail):
             logger.warning("[TeamMemory] plugin cleanup failed: %s", type(exc).__name__)
         else:
             self._rail = None
+            self._connection_id = None
             self._close_pending = False
 
 

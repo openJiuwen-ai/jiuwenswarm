@@ -22,7 +22,7 @@ from jiuwenswarm.common.memory_config import (
     external_memory_enabled,
     uses_personal_memory_service,
 )
-from jiuwenswarm.common.team_memory_binding import uses_jiuwen_team_memory
+from jiuwenswarm.common.team_memory_binding import uses_jiuwen_team_memory, uses_enterprise_work_team
 from jiuwenswarm.enterprise import is_enterprise
 from jiuwenswarm.runtime.request import resolve_agent_request_mode
 
@@ -108,11 +108,15 @@ def supported_team_memory_session(params: dict[str, Any]) -> bool:
     return uses_jiuwen_team_memory(get_config(), mode.canonical_mode)
 
 
-def team_memory_plugin_enabled(session_id: str, config: dict[str, Any]) -> bool:
+def _team_memory_service_enabled(mode: str) -> bool:
+    return uses_personal_memory_service() or (uses_enterprise_work_team(mode) and external_memory_enabled())
+
+
+def team_memory_plugin_enabled(session_id: str, config: dict[str, Any], mode: str) -> bool:
     from jiuwenswarm.server.runtime.extension_package_manager import is_plugin_allowed
     from jiuwenswarm.server.runtime.session.session_metadata import get_session_equipment
 
-    if not uses_personal_memory_service() or not is_plugin_allowed(MEMORY_PLUGIN_ID):
+    if not _team_memory_service_enabled(mode) or not is_plugin_allowed(MEMORY_PLUGIN_ID):
         return False
     saved = get_session_equipment(session_id, cache_bust=True)
     if "plugin_names" in saved:
@@ -199,9 +203,10 @@ def memory_plugin_default_enabled() -> bool:
 def memory_plugin_selected_by_default(params: dict[str, Any]) -> bool:
     from jiuwenswarm.server.runtime.extension_package_manager import is_plugin_allowed
 
-    supported = supported_memory_session(params) or (
-        uses_personal_memory_service() and supported_team_memory_session(params)
-    )
+    supported = supported_memory_session(params)
+    if not supported:
+        mode = resolve_request_mode(params, resolve_agent_request_mode).canonical_mode
+        supported = _team_memory_service_enabled(mode) and uses_jiuwen_team_memory(get_config(), mode)
     return supported and memory_plugin_default_enabled() and is_plugin_allowed(MEMORY_PLUGIN_ID)
 
 

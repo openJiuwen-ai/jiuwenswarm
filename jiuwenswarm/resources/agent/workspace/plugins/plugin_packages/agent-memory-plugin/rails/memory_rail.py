@@ -215,7 +215,14 @@ class MemoryRailFactory(DeepAgentRail):
         host = runtime.require("memory_context")
         config = mutable_config(runtime.host_config)
         memory_config = config.setdefault("memory", {})
-        memory_config.setdefault("builtin", {})["jiuwen"] = mutable_config(runtime.options)
+        settings = mutable_config(runtime.options)
+        if runtime.profile != "team":
+            from jiuwenswarm.common.memory_config import external_memory_enabled
+            from jiuwenswarm.enterprise import is_enterprise
+
+            if is_enterprise() and external_memory_enabled():
+                settings["session_id"] = runtime.session_id
+        memory_config.setdefault("builtin", {})["jiuwen"] = settings
         is_code = runtime.profile == "code"
         is_team = runtime.profile == "team"
         if is_team:

@@ -10,10 +10,19 @@ from urllib.parse import quote
 from agent_gateway.common.mode_matrix import deprecate_mode, is_team_mode
 from openjiuwen.core.common.run_context import RunContext, RunContextInput
 
+from jiuwenswarm.common.edition import is_enterprise
 from jiuwenswarm.common.memory_config import get_builtin_memory_provider
 
 
+def uses_enterprise_work_team(mode: str) -> bool:
+    """Work clusters use the Team profile over tenant-authenticated HTTP."""
+    return is_enterprise() and deprecate_mode(mode).startswith("team.work.")
+
+
 def uses_jiuwen_team_memory(config: dict, mode: str) -> bool:
+    # Keep legacy memory disabled even when the tenant service is unavailable.
+    if uses_enterprise_work_team(mode):
+        return True
     normalized = deprecate_mode(mode)
     return (get_builtin_memory_provider(config) == "jiuwen" and is_team_mode(normalized)
             and not normalized.startswith("team.design"))
