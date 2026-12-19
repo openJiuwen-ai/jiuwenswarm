@@ -88,7 +88,7 @@ const {
   WebUIBackgroundHost,
   ApplicationPresentationHost, SystemPluginRecoverySettings,
   setFavicon, WebUIAppearanceHost, appearanceModule, splashModule, brandModule, WebUISplashGate, SplashGateContext,
-  WelcomeHeading, WelcomeMascot, BEE_ANIMATION_DURATION, SidebarBrandLogo,
+  NeutralBrand, WelcomeHeading, WelcomeMascot, BEE_ANIMATION_DURATION, SidebarBrandLogo,
   WebUIExtensionView, WebUIRegistry, useChatStore, SidebarFooterProvider,
 } = await import('../node_modules/.cache/webui-components/components.mjs');
 
@@ -6734,7 +6734,7 @@ function firstPaint() {
       window, document, window.localStorage, window.sessionStorage);
     return {
       kept: neutral.isConnected,
-      name: neutral.querySelector('.workswarm-neutral__name').textContent,
+      name: neutral.querySelector('.workswarm-neutral__name')?.textContent ?? null,
       logo: neutral.querySelector('img').getAttribute('src'),
       title: document.title,
       icon: icon.getAttribute('href'),
@@ -6766,6 +6766,13 @@ test('the first-paint script keeps the neutral layer for the appearance wait and
         kept: true, name: 'Acme', logo: '/extension-assets/pkg.logo/g1/logo.svg', title: 'Acme',
         icon: '/extension-assets/pkg.logo/g1/icon.png', iconType: 'image/png',
       });
+      window.localStorage.setItem(splashModule.APPEARANCE_IDENTITY_KEY, JSON.stringify({ name: '' }));
+      const unnamed = firstPaint();
+      assert.deepEqual([unnamed.kept, unnamed.name, unnamed.title], [true, null, ''],
+        'a recorded empty name shows no name in the layer or in the tab');
+      window.localStorage.setItem(splashModule.APPEARANCE_IDENTITY_KEY, JSON.stringify({
+        name: 'Acme', logo: '/extension-assets/pkg.logo/g1/logo.svg', favicon: '/extension-assets/pkg.logo/g1/icon.png',
+      }));
       window.localStorage.setItem(splashModule.APPEARANCE_EXPECTED_KEY, '0');
       const removed = firstPaint();
       assert.deepEqual([removed.kept, removed.title, removed.icon], [false, 'Acme', '/extension-assets/pkg.logo/g1/icon.png'],
@@ -6834,9 +6841,12 @@ test('home-page brand spots show host defaults without an appearance', async () 
 test('page appearance parts preserve the Gateway boundary and reject invalid resources and selectors', () => {
   const src = '/extension-assets/pkg.theme/g2/idle.webp';
   const mascot = { src, hoverSrc: src, hoverMs: 30000, playOn: 'enter' };
-  const welcome = { heading: { zh: '欢迎', en: 'Welcome' } };
+  // A page package may leave the brand name and the welcome text empty.
+  const identity = { name: '' };
+  const welcome = { default: { zh: '', en: '' } };
   const surfaces = { sidebar: { backgroundImage: 'linear-gradient(45deg, red, blue)', backgroundSize: 'cover' } };
   const change = {
+    identity,
     welcome,
     mascot,
     colors: { surfaces },
@@ -6845,12 +6855,21 @@ test('page appearance parts preserve the Gateway boundary and reject invalid res
   const validate = (value) => appearanceModule.validateAppearance(value, 'page');
   assert.deepEqual(validate(change), change);
   assert.equal(appearanceModule.validateAppearance({ mascot }), null);
+  assert.equal(appearanceModule.validateAppearance({ identity }), null);
+  assert.equal(appearanceModule.validateAppearance({ welcome }), null);
+  assert.equal(
+    appearanceModule.readAppearanceFrame({
+      revision: 1,
+      parts: { identity: { package_id: 'pkg', value: identity } },
+    }),
+    null,
+  );
   assert.equal(
     appearanceModule.readAppearanceFrame({ revision: 1, parts: { welcome: { package_id: 'pkg', value: welcome } } }),
     null,
   );
   for (const invalid of [
-    { welcome: { heading: { zh: ' ' } } },
+    { welcome: { heading: { zh: '欢迎', en: 'Welcome' } } },
     { mascot: { ...mascot, hoverMs: 30001 } },
     { mascot: { src, playOn: 'enter' } },
     { mascot: { ...mascot, playOn: 'mount' } },
@@ -6882,7 +6901,7 @@ test('page appearance parts preserve the Gateway boundary and reject invalid res
     assert.equal(validate(invalid), null, JSON.stringify(invalid));
 });
 
-test('a page heading replaces the whole line and entry playback ignores ordinary rerenders', async () => {
+test('a page package may leave out the brand name or the welcome text; entry playback ignores ordinary rerenders', async () => {
   const view = await renderBrandSpots(splashTransport({}));
   const language = i18n.language;
   const src = '/extension-assets/pkg.theme/g2/idle.webp';
@@ -6891,10 +6910,12 @@ test('a page heading replaces the whole line and entry playback ignores ordinary
     await act(async () => i18n.changeLanguage('en'));
     await act(async () =>
       view.runtime.setLocalAppearance('view', 'pkg.theme', 0, {
-        welcome: { heading: { zh: '欢迎', en: 'Welcome' } },
+        identity: { name: '' },
+        welcome: { default: { zh: '欢迎', en: 'Welcome' } },
         mascot: { src, hoverSrc, hoverMs: 500, playOn: 'enter' },
       }),
     );
+    assert.equal(view.query('chat-panel-welcome-heading-brand'), null, 'an empty brand name is not shown');
     assert.equal(view.query('heading').textContent, 'Welcome');
     assert.equal(view.query('chat-panel-welcome-banner').getAttribute('src'), hoverSrc);
     await act(async () => new Promise((resolve) => setTimeout(resolve, 550)));
@@ -6903,12 +6924,55 @@ test('a page heading replaces the whole line and entry playback ignores ordinary
     const img = view.query('chat-panel-welcome-banner');
     await act(async () => img.dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true })));
     assert.equal(img.getAttribute('src'), src);
+    // An empty welcome text leaves the brand name alone; an empty name and text leave the line empty.
+    await act(async () =>
+      view.runtime.setLocalAppearance('view', 'pkg.theme', 0, {
+        identity: null,
+        welcome: { default: { zh: '', en: '' } },
+      }),
+    );
+    assert.equal(view.query('chat-panel-welcome-heading-suffix'), null, 'an empty welcome text is not shown');
+    assert.equal(view.query('chat-panel-welcome-heading-brand').textContent, 'WorkSwarm');
+    await act(async () => view.runtime.setLocalAppearance('view', 'pkg.theme', 0, { identity: { name: '' } }));
+    assert.equal(view.query('heading').childElementCount, 0, 'nothing is shown when both texts are empty');
     await act(async () => view.runtime.setLocalAppearance('view', 'pkg.theme', 0, null));
-    assert.equal(view.query('chat-panel-welcome-heading-line'), null);
+    assert.deepEqual(view.heading(), ['WorkSwarm', '轻松解决工作每个问题！'], 'withdrawn parts return to the host');
   } finally {
     await view.unmount();
     await i18n.changeLanguage(language);
   }
+});
+
+test('an empty brand name from a page package hides the name on the splash layer and in the tab', async () => {
+  await withBrandRecords(async () => {
+    const runtime = createWebUIRuntime({ transport: splashTransport({}), catalog: componentCatalog });
+    runtime.start();
+    const preparation = appearanceModule.createAppearancePreparation({ runtime, timers: fakeTimers() });
+    preparation.finish();
+    const container = document.createElement('div'); document.body.append(container);
+    const root = createRoot(container);
+    const title = document.title;
+    const splashName = () => container.querySelector('[data-testid="webui-splash-neutral-name"]');
+    try {
+      await act(async () => root.render(createElement(WebUIProvider, { runtime, registry: componentRendererRegistry },
+        createElement(brandModule.AppearanceBrandContext.Provider, { value: preparation },
+          createElement(NeutralBrand), createElement(WebUIAppearanceHost)))));
+      assert.equal(splashName().textContent, 'WorkSwarm', 'without a name the host brand shows');
+      assert.equal(document.title, 'WorkSwarm');
+      await act(async () => runtime.setLocalAppearance('view', 'pkg.theme', 0, { identity: { name: '' } }));
+      assert.equal(splashName(), null, 'a name the package left empty is not shown');
+      assert.equal(document.title, '', 'the tab shows no brand name either');
+      await act(async () => runtime.setLocalAppearance('view', 'pkg.theme', 0, null));
+      assert.equal(splashName().textContent, 'WorkSwarm', 'the host brand returns when the package withdraws');
+      assert.equal(document.title, 'WorkSwarm');
+    } finally {
+      await act(async () => root.unmount());
+      document.title = title;
+      container.remove();
+      preparation.dispose();
+      runtime.dispose();
+    }
+  });
 });
 
 test('home-page brand spots follow the identity, welcome and mascot parts and fall back on errors', async () => {

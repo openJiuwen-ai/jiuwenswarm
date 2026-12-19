@@ -34,10 +34,10 @@ Box 的背景图默认居中且不重复。`style.backgroundSize` 优先于顶�
 页内插件在 `application.appearance` 声明视图，调用 `ops.appearance.apply` 按部件设置或撤回外观。资源使用本包的 `ops.assets.url`。同一部件整体替换，卸载后释放。Gateway 快照仍按 Gateway 原有协议接收。
 
 - `colors.surfaces` 可按 `sidebar`（导航栏与会话侧栏）和 `newConversation`（新会话）分别配置背景。允许字符串属性 `backgroundColor`、`backgroundImage`、`backgroundSize`、`backgroundPosition`、`backgroundRepeat`。图片支持单个本包 URL、原生渐变或 none。不能通过 CSS 变量或其他间接方式加载图片。
-- `welcome.heading` 指定本地化的完整标题。省略时使用品牌名称及当前模式的欢迎语。整行高亮由 `highlightScope` 决定。
+- 页内插件可以把品牌名 `identity.name`、欢迎语 `welcome.default` 和 `welcome.modes` 中的文字设为空字符串，为空的部分不显示；都为空时整行不显示。未设置时使用品牌名称及当前模式的欢迎语。品牌名为空时，启动页和浏览器标签也不显示名字。高亮规则不变：`highlight` 默认只给品牌名上色，`highlightScope` 为 `line` 时整行上色。服务端下发的外观仍要求这些文字至少有一个字符。
 - `mascot.src` 是静态图。`hoverSrc` 与 `hoverMs` 成对提供，时长为 500 至 30000 毫秒的整数。有动画时可指定 `playOn`，默认 hover，enter 表示欢迎区域进入可见状态时播放一次。
 - `replyAvatar` 支持 default、generating、done、error、question、cancelled。`subagentAvatar` 支持 default、running、done、error、cancelled。`teamMemberAvatars` 为数组，每项支持 default、running、done、error、question、cancelled、restarting、dormant、shutdown。各状态对应图片地址，未配置时依次使用同一项的 default 和原生展示。
-- 团队头像优先匹配精确 `memberId`，其次匹配 `role: "leader"`。同一项最多指定其中一种，同一标识或角色不得重复。两者都省略的项组成普通队员头像池，按成员 ID 稳定分配。负责人、用户、人类成员、CLI 和专家不参与池分配。头像只影响展示。静态历史使用记录自身的身份，未指定会话时不从当前会话读取负责人 ID。
+- 团队头像优先匹配精确 `memberId`，其次匹配 `role: "leader"`。同一项最多指定其中一种，同一标识或角色不得重复。两者都省略的项组成普通队员头像池，按成员 ID 稳定分配。负责人、用户、人类成员、CLI 和专家不参与池分配。头像只影响展示。静态历史使用记录自身的身份：负责人 ID、任务素材和 @成员 名册都取自它所属的会话，未指定会话时不从当前打开的会话读取。
 
 ## 会话列表标题
 
@@ -47,7 +47,7 @@ Box 的背景图默认居中且不重复。`style.backgroundSize` 优先于顶�
 
 ## English contract summary
 
-Page plugins contribute workspace backgrounds, a localized heading, mascot playback and status portraits through `application.appearance`. Removing a contribution restores the underlying appearance. A portrait changes only the image displayed for an existing state.
+Page plugins contribute workspace backgrounds, optional brand and welcome text, mascot playback and status portraits through `application.appearance`. A page plugin may leave the brand name or the welcome text empty; an empty part is not shown, and an empty brand name is also left out of the splash layer and the tab title. Removing a contribution restores the underlying appearance. A portrait changes only the image displayed for an existing state.
 
 The conversation list offers one non-interactive Icon or Image before and after the title. A page view receives the row summary in `input.session` on `ui.ready`. Changing the summary replaces the mount. List views do not receive session WebSocket events or send server ready requests.
 

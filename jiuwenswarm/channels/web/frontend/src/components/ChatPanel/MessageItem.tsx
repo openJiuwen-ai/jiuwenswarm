@@ -513,7 +513,9 @@ function messageActorMemberId(message: Message): string {
  */
 function MentionReplyPending({ messageId, content }: { messageId: string; content: string }) {
   const { t } = useTranslation();
-  const conversationId = useOrganizationConversationKey(useChatStore((s) => s.activeSessionId));
+  // A detached history is not waiting for anyone; it never borrows the open conversation.
+  const timeline = useContext(TimelineAvatar);
+  const conversationId = useOrganizationConversationKey(useChatStore((s) => (timeline ? null : s.activeSessionId)));
   const teamMembers = useSessionStore((s) => s.runtimes[conversationId ?? '']?.teamMembers);
   const messages = useChatStore((s) => s.runtimes[conversationId ?? '']?.messages);
   const isProcessing = useChatStore((s) => Boolean(s.runtimes[conversationId ?? '']?.isProcessing));
@@ -678,12 +680,13 @@ export const MessageItem = memo(function MessageItem({
     ? resolveOrganizationTeamLabel(sourceTeam, [], message.sourceTeamId) : '';
   // 任务素材（@名称 引用）：素材存在后端，历史消息里只有 @名称 文本。
   // 渲染用户气泡时按名称解析成缩略图，这样刷新/重进会话依然能看到素材。
-  const sessionAssets = useSessionAssetsStore(selectSessionAssets(activeSessionId));
+  // 静态历史只读取所属会话的素材，没有所属会话时不借用当前打开的会话。
+  const sessionAssets = useSessionAssetsStore(selectSessionAssets(identitySessionId));
   const sessionTeamLeaderIdentity = useConversationLeaderIdentity(timeline ? null : activeSessionId);
   const teamLeaderIdentity = teamLeaderIdentityOverride ?? sessionTeamLeaderIdentity;
   // @成员提及：用户气泡内高亮 chip 与「待回复」占位气泡共用一份名册匹配器
   // （成员名按 显示名/member_id 双轨、最长优先匹配，见 buildTeamMentionMatcher）。
-  const mentionConversationId = useOrganizationConversationKey(activeSessionId);
+  const mentionConversationId = useOrganizationConversationKey(identitySessionId);
   const teamMembers = useSessionStore((s) => s.runtimes[mentionConversationId ?? '']?.teamMembers);
   const mentionMatcher = useMemo(
     () =>

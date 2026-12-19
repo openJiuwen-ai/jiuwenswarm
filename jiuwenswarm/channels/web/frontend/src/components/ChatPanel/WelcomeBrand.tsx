@@ -11,7 +11,6 @@ import beeFlyingIcon from '../../assets/bee-flying.webp';
 import beeStaticIcon from '../../assets/bee-static.png';
 import {
   DEFAULT_BRAND_NAME,
-  localizedText,
   parseColor,
   readableHighlight,
   useAppearancePart,
@@ -56,38 +55,36 @@ function useHighlightStyle(highlight: readonly string[] | undefined): CSSPropert
   }, [highlight, background]);
 }
 
-/** A package heading, or a brand name and a per-mode suffix. */
+/** The brand name and the per-mode welcome text; a page package may leave either of them empty. */
 export function WelcomeHeading({ workMode }: { workMode: string }) {
   const { t, i18n } = useTranslation();
   const identity = useBrandIdentity();
   const welcome = useAppearancePart('welcome');
   const highlight = useHighlightStyle(welcome?.highlight);
-  const lineHighlight = welcome?.highlightScope === 'line' ? highlight : undefined;
-  const heading = localizedText(welcome?.heading, i18n.language);
-  if (heading !== null) {
-    return (
-      <span data-testid="chat-panel-welcome-heading-line" style={lineHighlight}>
-        {heading}
-      </span>
-    );
-  }
-
+  // The second half takes the same colour only when the package asks for the whole line.
+  const suffixStyle = welcome?.highlightScope === 'line' ? highlight : undefined;
+  const brand = identity?.name ?? DEFAULT_BRAND_NAME;
   const suffix = welcomeSuffix(welcome ?? undefined, workMode, i18n.language)
     ?? t(workMode === 'design' ? 'chat.welcomeSuffix.design' : 'chat.welcomeSuffix.work');
+  if (brand === '' && suffix === '') return null;
 
   return (
     <>
-      <span className="chat-welcome__heading-highlight" data-testid="chat-panel-welcome-heading-brand"
-        data-variant={highlight ? 'custom' : 'default'} style={highlight}>
-        {identity?.name ?? DEFAULT_BRAND_NAME}
-      </span>
-      <span
-        data-testid="chat-panel-welcome-heading-suffix"
-        data-variant={lineHighlight ? 'custom' : 'default'}
-        style={lineHighlight}
-      >
-        {suffix}
-      </span>
+      {brand !== '' && (
+        <span className="chat-welcome__heading-highlight" data-testid="chat-panel-welcome-heading-brand"
+          data-variant={highlight ? 'custom' : 'default'} style={highlight}>
+          {brand}
+        </span>
+      )}
+      {suffix !== '' && (
+        <span
+          data-testid="chat-panel-welcome-heading-suffix"
+          data-variant={suffixStyle ? 'custom' : 'default'}
+          style={suffixStyle}
+        >
+          {suffix}
+        </span>
+      )}
     </>
   );
 }

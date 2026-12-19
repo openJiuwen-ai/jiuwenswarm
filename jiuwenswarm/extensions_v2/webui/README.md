@@ -576,7 +576,8 @@ zip -r ../webui-quickstart-1.0.0.zip manifest.json assets
 registrar.view('theme', {});
 registrar.registerEventHandler('ui.ready', (_, ops) => ops.appearance.apply({
   colors: { surfaces: { sidebar: { backgroundImage: 'linear-gradient(90deg, #eef2ff, #fff)' } } },
-  welcome: { heading: { zh: '欢迎回来', en: 'Welcome back' } },
+  identity: { name: '' },
+  welcome: { default: { zh: '欢迎回来', en: 'Welcome back' } },
   teamMemberAvatars: [{ role: 'leader', default: ops.assets.url('assets/leader.svg') }],
 }), { viewId: 'theme' });
 

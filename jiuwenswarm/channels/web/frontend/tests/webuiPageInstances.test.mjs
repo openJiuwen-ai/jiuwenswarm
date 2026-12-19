@@ -1262,7 +1262,7 @@ test('page appearances verify every asset before replacing parts and withdraw on
         const src=ops.assets.url('assets/picture.svg');
         await ops.appearance.apply({
           colors:{surfaces:{sidebar:{backgroundImage:'url("'+src+'")'},newConversation:{backgroundColor:'red'}}},
-          welcome:{heading:{zh:'你好',en:'Hello'}},mascot:{src,hoverSrc:src,hoverMs:30000,playOn:'enter'},
+          identity:{name:''},welcome:{default:{zh:'你好',en:'Hello'}},mascot:{src,hoverSrc:src,hoverMs:30000,playOn:'enter'},
           replyAvatar:{done:src},subagentAvatar:{default:src},teamMemberAvatars:[{role:'leader',default:src}]
         });
         const other='/extension-assets/another/pkg/icon.svg';
@@ -1296,7 +1296,8 @@ test('page appearances verify every asset before replacing parts and withdraw on
   );
   await until(() => page.plugins['pkg.appearance'].rejected.length === 4, 'foreign assets refused');
   const parts = runtime.getAppearance().parts;
-  assert.equal(parts.welcome.value.heading.en, 'Hello');
+  assert.equal(parts.identity.value.name, '', 'an empty brand name is kept as declared');
+  assert.equal(parts.welcome.value.default.en, 'Hello');
   assert.equal(parts.mascot.value.hoverMs, 30000);
   assert.equal(parts.teamMemberAvatars.value[0].role, 'leader');
   assert.ok(parts.colors.value.surfaces.sidebar.backgroundImage.includes(parts.replyAvatar.value.done));

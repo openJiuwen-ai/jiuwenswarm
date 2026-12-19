@@ -69,6 +69,7 @@ export type WebUILocalizedText = Readonly<Partial<Record<'zh' | 'en', string>>>;
 
 /** Brand name, logo and tab icon; `favicon` is already filled from `logo` when omitted. */
 export interface WebUIIdentity {
+  /** A page package may set an empty name to leave it out of the welcome line. */
   name?: string;
   logo?: string;
   favicon?: string;
@@ -77,9 +78,8 @@ export interface WebUIIdentity {
 /** What the welcome highlight colours: the brand name only, or the whole line. */
 export type WebUIHighlightScope = 'brand' | 'line';
 
-/** A complete heading or the second half of the existing welcome line. */
+/** The second half of the welcome line; a page package may leave a text empty to leave it out. */
 export interface WebUIWelcome {
-  heading?: WebUILocalizedText;
   default?: WebUILocalizedText;
   modes?: Readonly<Partial<Record<WebUIWelcomeMode, WebUILocalizedText>>>;
   /** One colour, or two for a left-to-right gradient; the host adjusts them for contrast. */
@@ -257,12 +257,21 @@ function text(value: unknown, limit: number): string | null {
   return length > 0 && length <= limit && !LINE_BREAKING.test(trimmed) ? trimmed : null;
 }
 
-function localized(value: unknown, limit: number): WebUILocalizedText | null {
+/**
+ * Text that a page package may leave out: a blank string then stands for a part the host does not show.
+ * A Gateway value keeps the rule that text has at least one character.
+ */
+function optionalText(value: unknown, limit: number, page = false): string | null {
+  if (page && typeof value === 'string' && value.trim() === '') return '';
+  return text(value, limit);
+}
+
+function localized(value: unknown, limit: number, page = false): WebUILocalizedText | null {
   if (!isPlainObject(value) || Object.keys(value).length === 0 || !onlyKeys(value, LANGUAGES)) return null;
   const result: Partial<Record<'zh' | 'en', string>> = {};
   for (const language of LANGUAGES) {
     if (!(language in value)) continue;
-    const item = text(value[language], limit);
+    const item = optionalText(value[language], limit, page);
     if (item === null) return null;
     result[language] = item;
   }
@@ -276,11 +285,11 @@ export function validImage(value: unknown): value is string {
   return IMAGE_SUFFIXES.some((suffix) => path.endsWith(suffix));
 }
 
-export function validateIdentity(value: unknown): WebUIIdentity | null {
+export function validateIdentity(value: unknown, page = false): WebUIIdentity | null {
   if (!isPlainObject(value) || Object.keys(value).length === 0 || !onlyKeys(value, ['name', 'logo', 'favicon'])) return null;
   const result: { -readonly [K in keyof WebUIIdentity]: WebUIIdentity[K] } = {};
   if ('name' in value) {
-    const name = text(value.name, MAX_NAME_CHARS);
+    const name = optionalText(value.name, MAX_NAME_CHARS, page);
     if (name === null) return null;
     result.name = name;
   }
@@ -301,19 +310,13 @@ export function validateWelcome(value: unknown, page = false): WebUIWelcome | nu
   if (
     !isPlainObject(value) ||
     Object.keys(value).length === 0 ||
-    !onlyKeys(value, ['heading', 'default', 'modes', 'highlight', 'highlightScope'])
+    !onlyKeys(value, ['default', 'modes', 'highlight', 'highlightScope'])
   ) {
     return null;
   }
   const result: { -readonly [K in keyof WebUIWelcome]: WebUIWelcome[K] } = {};
-  if ('heading' in value) {
-    if (!page) return null;
-    const item = localized(value.heading, MAX_WELCOME_CHARS);
-    if (item === null) return null;
-    result.heading = item;
-  }
   if ('default' in value) {
-    const item = localized(value.default, MAX_WELCOME_CHARS);
+    const item = localized(value.default, MAX_WELCOME_CHARS, page);
     if (item === null) return null;
     result.default = item;
   }
@@ -323,7 +326,7 @@ export function validateWelcome(value: unknown, page = false): WebUIWelcome | nu
     const items: Partial<Record<WebUIWelcomeMode, WebUILocalizedText>> = {};
     for (const mode of WELCOME_MODES) {
       if (!(mode in modes)) continue;
-      const item = localized(modes[mode], MAX_WELCOME_CHARS);
+      const item = localized(modes[mode], MAX_WELCOME_CHARS, page);
       if (item === null) return null;
       items[mode] = item;
     }

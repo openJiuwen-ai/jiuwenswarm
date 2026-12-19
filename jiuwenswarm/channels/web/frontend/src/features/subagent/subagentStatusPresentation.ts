@@ -40,9 +40,10 @@ function outcomeAvatarState(agent: AvatarStatus) {
   return agent.closed_reason === 'completed' || agent.turn_outcome === 'completed' ? 'done' : 'default';
 }
 
+/** The portrait keeps the outcome of the latest turn until the next one starts. */
 export function subagentAvatarState(agent: AvatarStatus) {
   if (agent.status === 'running') return 'running';
-  return agent.status === 'idle' ? 'default' : outcomeAvatarState(agent);
+  return outcomeAvatarState(agent);
 }
 
 /** Roster state describes the latest turn only. Returning to idle does not erase that turn's outcome. */

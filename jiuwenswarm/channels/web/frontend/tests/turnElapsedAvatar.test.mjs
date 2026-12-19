@@ -493,7 +493,7 @@ test('user, team leader, pooled teammate and subagent select independent picture
     );
     assert.equal(await src({ member: 'unknown', avatarRole: 'subagent', avatarState: 'default' }), url('subagent'));
     assert.notEqual(await src({ member: 'team_leader', avatarRole: 'host' }), url('director'));
-    assert.equal(subagentAvatarState({ status: 'idle', turn_outcome: 'completed' }), 'default');
+    assert.equal(subagentAvatarState({ status: 'idle', turn_outcome: 'completed' }), 'done');
     assert.equal(subagentAvatarState({ status: 'closed', closed_reason: 'failed' }), 'error');
     assert.equal(subagentAvatarState({ status: 'closed', closed_reason: 'cancelled' }), 'cancelled');
   } finally {
@@ -502,9 +502,11 @@ test('user, team leader, pooled teammate and subagent select independent picture
   }
 });
 
-test('the current subagent turn uses its outcome even with output, independently of its idle roster portrait', () => {
+test('an idle subagent keeps the outcome of its latest turn in its roster portrait and in the turn row', () => {
   const agent = { status: 'idle', turn_outcome: 'failed', closed_reason: null };
-  assert.equal(subagentAvatarState(agent), 'default');
+  assert.equal(subagentAvatarState(agent), 'error');
+  assert.equal(subagentAvatarState({ ...agent, turn_outcome: 'cancelled' }), 'cancelled');
+  assert.equal(subagentAvatarState({ ...agent, turn_outcome: null }), 'default');
   assert.equal(subagentTurnAvatarState(agent, true, true), 'error');
   assert.equal(subagentTurnAvatarState({ ...agent, turn_outcome: 'cancelled' }, true, true), 'cancelled');
   assert.equal(subagentTurnAvatarState({ ...agent, turn_outcome: 'completed' }, true, false), 'done');
@@ -559,5 +561,60 @@ test('role-only leader rows use the owning team ID while an explicit sender keep
     await act(async () => root.unmount());
     useTeamSelectorStore.setState(previous, true);
     runtime.dispose();
+  }
+});
+
+test('a detached history resolves @members from its own conversation and never from the open one', async (t) => {
+  enableBrowserStyles(t);
+  const runtime = createWebUIRuntime({ transport: createMockTransport(), catalog: componentCatalog });
+  const originalStore = useChatStore.getState();
+  const previousSessions = useSessionStore.getState();
+  const id = 'mention-history';
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const draw = (sessionId) =>
+    act(async () =>
+      root.render(
+        createElement(
+          A2UIProvider,
+          null,
+          createElement(
+            WebUIProvider,
+            { runtime, registry: componentRendererRegistry },
+            createElement(ChatTimelineList, {
+              messages: [{
+                id: 'request', role: 'user', content: '请 @team-leader 看一下',
+                timestamp: new Date().toISOString(),
+              }],
+              sessionId,
+              mode: 'team',
+              staticTimeline: true,
+              virtualized: false,
+            }),
+          ),
+        ),
+      ),
+    );
+  const chips = () => container.querySelectorAll('[data-testid="chat-panel-message-mention-chip"]').length;
+  try {
+    useChatStore.getState().ensureRuntime(id);
+    useChatStore.getState().setActiveSessionId(id);
+    await act(async () => {
+      useSessionStore.getState().ensureRuntime(id);
+      useSessionStore.getState().setTeamMembers(id, [
+        { id: 'lead-row', member_id: 'team-leader', role: 'leader', status: 'idle', timestamp: Date.now() },
+      ]);
+    });
+    runtime.start();
+    await draw(undefined);
+    assert.equal(chips(), 0, 'a history without its conversation does not borrow the open conversation');
+    await draw(id);
+    assert.equal(chips(), 1, 'a history names the members of the conversation it belongs to');
+  } finally {
+    await act(async () => root.unmount());
+    runtime.dispose();
+    useChatStore.setState(originalStore, true);
+    useSessionStore.setState(previousSessions, true);
   }
 });
