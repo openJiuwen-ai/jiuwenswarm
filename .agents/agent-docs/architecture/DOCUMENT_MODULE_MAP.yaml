@@ -2224,7 +2224,7 @@ documents:
         targets: []
         reason: 测试、夹具、脚本、使用文档或部署配置属于辅助范围；按仓库既定边界保留代码域，不为这些物理目录新增业务模块。业务功能已明确时只在文档级关联。
   specs/jiuwenswarm/server/runtime/agent_adapter/S_06_tool-call-timeouts.md:
-    source_sha256: a61a01d5144478d0143dc8028b12fc9dd826ef10e825266c0295c12203804abd
+    source_sha256: 8b0096516ab4351893b9c49d79b0cd8d4c4eaa7c23731203408a28ef53886c70
     references:
       jiuwenswarm/common:
         disposition: mapped
