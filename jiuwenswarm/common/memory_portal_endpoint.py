@@ -40,6 +40,25 @@ def _process_started(process: psutil.Process) -> str:
     return str(process.create_time())
 
 
+def _record_owner_is_live(record: dict) -> bool:
+    """Whether the process that published this record is still running.
+
+    ``read_portal_port`` refuses a record whose owner is gone, while
+    ``PortalEndpoint.is_current`` only compared port and generation: a
+    registration left behind by a dead publisher still looked current, and the
+    Portal kept being handed that dead port until the host restarted (#8400).
+    """
+    pid = record.get("pid")
+    if type(pid) is not int or pid <= 0:
+        return False
+    try:
+        owner = psutil.Process(pid)
+        if _process_started(owner) != record.get("started"):
+            return False
+        return owner.status() != psutil.STATUS_ZOMBIE
+    except (psutil.Error, OSError, IndexError):
+        return False
+
 @dataclass(frozen=True)
 class PortalEndpoint:
     path: Path
@@ -52,6 +71,7 @@ class PortalEndpoint:
         return (
             record.get("port") == self.port
             and record.get("generation") == self.generation
+            and _record_owner_is_live(record)
         )
 
     def remove(self) -> None:
@@ -93,15 +113,7 @@ def publish_portal_endpoint(port: int) -> PortalEndpoint:
 def read_portal_port() -> int | None:
     """Reject malformed records and stale/reused owner PIDs on every request."""
     record = _read_record(_endpoint_path())
-    port, pid = record.get("port"), record.get("pid")
+    port = record.get("port")
     if type(port) is not int or not 0 < port < 65536:
         return None
-    if type(pid) is not int or pid <= 0:
-        return None
-    try:
-        owner = psutil.Process(pid)
-        if _process_started(owner) == record.get("started") and owner.status() != psutil.STATUS_ZOMBIE:
-            return port
-    except (psutil.Error, OSError, IndexError):
-        pass
-    return None
+    return port if _record_owner_is_live(record) else None
