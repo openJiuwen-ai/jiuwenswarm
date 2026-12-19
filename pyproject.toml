@@ -79,6 +79,7 @@ dependencies = [
     "jsonschema>=4.20,<5",
     "gitcode-api>=1.2.20,<2",
     "numpy>=1.24.0,<3",
+    "onnxruntime>=1.19,<2",
     "tree-sitter>=0.25.0,<0.26.0",
     "tree-sitter-bash>=0.25.0,<0.26.0",
     "playwright>=1.40,<2",
