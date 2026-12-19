@@ -384,6 +384,37 @@ async def handle_project_sessions_lifecycle(ctx: RequestContext) -> None:
     )
 
 
+async def handle_cron_sessions_delete(ctx: RequestContext) -> None:
+    """删除某个定时任务的执行会话。企业版 HTTP 与 WS lifecycle 共用归档服务。"""
+    from jiuwenswarm.server.runtime.session import lifecycle as lc
+    from jiuwenswarm.server.runtime.session.session_archive import SessionArchiveService
+
+    request = ctx.request
+    params = request.params if isinstance(request.params, dict) else {}
+    service = SessionArchiveService(ctx.services.execution_runtime())
+    try:
+        payload = await service.delete_cron_sessions(
+            params.get("cron_id"), request.channel_id or ""
+        )
+        ok = True
+    except lc.LifecycleError as exc:
+        ok = False
+        payload = {"code": exc.code, "error": str(exc), **exc.details}
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("cron.sessions.delete failed")
+        ok = False
+        payload = {"code": "INTERNAL_ERROR", "error": str(exc)}
+    await ctx.sink.send_response(
+        AgentResponse(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            ok=ok,
+            payload=payload,
+            metadata=request.metadata,
+        )
+    )
+
+
 async def _handle_session_lifecycle_action(
     ctx: RequestContext, *, action: str
 ) -> None:

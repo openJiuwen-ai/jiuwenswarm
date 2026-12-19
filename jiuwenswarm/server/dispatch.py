@@ -83,6 +83,7 @@ from jiuwenswarm.server.handlers.sandbox import handle_command_sandbox
 from jiuwenswarm.server.handlers.schedule import handle_schedule_request
 from jiuwenswarm.server.handlers.skills import handle_skills_request
 from jiuwenswarm.server.handlers.session import (
+    handle_cron_sessions_delete,
     handle_history_append_record,
     handle_history_get,
     handle_project_sessions_lifecycle,
@@ -241,6 +242,7 @@ HANDLERS: dict[ReqMethod, Handler] = {
     ReqMethod.SESSION_ARCHIVED_LIST: handle_session_archived_list,
     ReqMethod.PROJECT_SESSIONS_ARCHIVE: handle_project_sessions_lifecycle,
     ReqMethod.PROJECT_SESSIONS_DELETE_ARCHIVED: handle_project_sessions_lifecycle,
+    ReqMethod.CRON_SESSIONS_DELETE: handle_cron_sessions_delete,
     ReqMethod.SESSION_REBIND_PROJECT: handle_session_rebind_project,
     ReqMethod.SESSION_SWITCH: handle_session_switch,
     ReqMethod.SESSION_PLAN_STATUS: handle_session_plan_status,
