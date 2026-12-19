@@ -17,7 +17,7 @@ import io
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from openjiuwen.core.foundation.tool import tool
 
@@ -136,6 +136,85 @@ def _build_markdown_table(rows: list[list[str]]) -> str:
     return "\n".join(lines)
 
 
+# Page render modes for ``_fit_page_output``.
+_PAGE_FULL = "full"  # the whole requested page fits
+_PAGE_ROWS_CUT = "rows_cut"  # trailing whole rows were dropped
+_PAGE_ROW_CUT = "row_cut"  # even the first row did not fit and is shown truncated
+
+
+def _truncated_page_note(max_chars: int, end_row: int, next_start_row: int) -> str:
+    """Build the paging note used when ``max_chars`` cut a page short."""
+    return (
+        f"\n\n[Note: Output limited by max_chars={max_chars}; this page stops at row {end_row}. "
+        f"Call `read_spreadsheet` with `start_row={next_start_row}` to read the next rows.]"
+    )
+
+
+def _oversized_row_note(max_chars: int, row: int, has_more_rows: bool) -> str:
+    """Build the note used when a single row (with the header) exceeds ``max_chars``."""
+    if max_chars < _MAX_CHARS_CEILING:
+        return (
+            f"\n\n[Note: Row {row} does not fit in max_chars={max_chars} and is shown truncated. "
+            f"Call `read_spreadsheet` with `start_row={row}` and a larger `max_chars` "
+            f"(up to {_MAX_CHARS_CEILING}) to read it in full.]"
+        )
+    # Already at the ceiling: re-reading the same row can never succeed, so move on.
+    note = (
+        f"\n\n[Note: Row {row} does not fit in max_chars={max_chars} (the maximum) "
+        "and cannot be shown in full."
+    )
+    if has_more_rows:
+        note += f" Call `read_spreadsheet` with `start_row={row + 1}` to read the next rows."
+    return note + "]"
+
+
+def _row_cut_suffix(end_row: int, mode: str) -> str:
+    """Return the summary suffix flagging a row that is not fully shown."""
+    return f", row {end_row} truncated" if mode == _PAGE_ROW_CUT else ""
+
+
+def _fit_page_output(
+    render: Callable[[int, str], tuple[str, str]],
+    row_count: int,
+    max_chars: int,
+) -> str:
+    """Render a page that fits ``max_chars`` by dropping whole trailing rows.
+
+    Args:
+        render: Builds ``(body, notes)`` for the first ``k`` rows of the page in the
+            given page mode (``_PAGE_FULL``, ``_PAGE_ROWS_CUT`` or ``_PAGE_ROW_CUT``).
+        row_count: Number of data rows in the requested page.
+        max_chars: Output character budget.
+
+    Returns:
+        The full page when it fits; otherwise the longest row prefix that fits, whose
+        summary and paging note describe exactly the rows shown.
+    """
+    body, notes = render(row_count, _PAGE_FULL)
+    if len(body) + len(notes) <= max_chars:
+        return body + notes
+
+    # Output length grows with the number of rows, so binary-search the largest fit.
+    best = ""
+    low, high = 1, row_count - 1
+    while low <= high:
+        mid = (low + high) // 2
+        body, notes = render(mid, _PAGE_ROWS_CUT)
+        if len(body) + len(notes) <= max_chars:
+            best = body + notes
+            low = mid + 1
+        else:
+            high = mid - 1
+    if best:
+        return best
+
+    # Not even one row fits: show it cut, and ask for a larger budget instead of
+    # pointing past a row that was never shown in full.
+    body, notes = render(1, _PAGE_ROW_CUT)
+    marker = f"\n\n[Output truncated at {max_chars} chars.]"
+    return body[:max(0, max_chars - len(marker) - len(notes))] + marker + notes
+
+
 def _decode_csv_bytes(path: Path) -> str:
     """Read and decode CSV bytes using standard encodings."""
     raw_data = path.read_bytes()
@@ -205,24 +284,33 @@ def _read_csv(path: Path, req: ReadSpreadsheetRequest) -> str:
             f"[Note: start_row={req.start_row} is beyond the last data row. "
             f"The last page starts at start_row={total_data_count}.]"
         )
-    has_more_rows = (start_idx + len(paged_rows)) < total_data_count
-    next_start_row = start_idx + len(paged_rows) + 1
 
-    table_md = _build_markdown_table([header] + paged_rows)
-    end_row = start_idx + len(paged_rows) if paged_rows else start_idx + 1
-    showing_info = f"rows {start_idx + 1}-{end_row} of {total_data_count}"
-    output = f"**File: {path.name} (CSV, Showing {showing_info})**\n\n{table_md}"
+    def render(shown: int, mode: str) -> tuple[str, str]:
+        rows = paged_rows[:shown]
+        has_more_rows = (start_idx + len(rows)) < total_data_count
+        next_start_row = start_idx + len(rows) + 1
 
-    if has_more_rows:
-        output += (
-            f"\n\n[Note: Additional rows available. Call `read_spreadsheet` with "
-            f"`start_row={next_start_row}` to read the next page.]"
+        table_md = _build_markdown_table([header] + rows)
+        end_row = start_idx + len(rows) if rows else start_idx + 1
+        showing_info = (
+            f"rows {start_idx + 1}-{end_row} of {total_data_count}"
+            f"{_row_cut_suffix(end_row, mode)}"
         )
+        body = f"**File: {path.name} (CSV, Showing {showing_info})**\n\n{table_md}"
 
-    if len(output) > req.max_chars:
-        output = output[:req.max_chars] + f"\n\n[Output truncated at {req.max_chars} chars.]"
+        notes = ""
+        if mode == _PAGE_ROW_CUT:
+            notes = _oversized_row_note(req.max_chars, end_row, has_more_rows)
+        elif mode == _PAGE_ROWS_CUT:
+            notes = _truncated_page_note(req.max_chars, end_row, next_start_row)
+        elif has_more_rows:
+            notes = (
+                f"\n\n[Note: Additional rows available. Call `read_spreadsheet` with "
+                f"`start_row={next_start_row}` to read the next page.]"
+            )
+        return body, notes
 
-    return output
+    return _fit_page_output(render, len(paged_rows), req.max_chars)
 
 
 def _stream_excel_page(
@@ -298,26 +386,36 @@ def _format_excel_output(
             f"[Note: start_row={req.start_row} is beyond the last data row. "
             f"The last page starts at start_row={max(1, total_rows)}.]"
         )
-    table_md = _build_markdown_table([header] + data_rows)
-    next_start_row = target_start + len(data_rows)
-    end_row = target_start + len(data_rows) - 1 if data_rows else target_start
     total_suffix = f" of {total_rows}" if total_rows is not None else ""
-    summary = (
-        f"**File: {file_name} | Sheet: {active_sheet_name} "
-        f"(Showing rows {target_start}-{end_row}{total_suffix})**\n{sheets_nav}"
-    )
-    output = f"{summary}\n\n{table_md}"
 
-    if has_more_rows:
-        output += (
-            f"\n\n[Note: Additional rows available in sheet '{active_sheet_name}'. "
-            f"Call `read_spreadsheet` with `start_row={next_start_row}` to inspect more.]"
+    def render(shown: int, mode: str) -> tuple[str, str]:
+        rows = data_rows[:shown]
+        table_md = _build_markdown_table([header] + rows)
+        next_start_row = target_start + len(rows)
+        end_row = target_start + len(rows) - 1 if rows else target_start
+        summary = (
+            f"**File: {file_name} | Sheet: {active_sheet_name} "
+            f"(Showing rows {target_start}-{end_row}{total_suffix}"
+            f"{_row_cut_suffix(end_row, mode)})**\n{sheets_nav}"
         )
-    if len(sheetnames) > 1 and not req.sheet_name:
-        output += "\n[Tip: Pass `sheet_name` to read data from other available sheets.]"
-    if len(output) > req.max_chars:
-        output = output[:req.max_chars] + f"\n\n[Output truncated at {req.max_chars} chars.]"
-    return output
+        body = f"{summary}\n\n{table_md}"
+
+        notes = ""
+        if mode == _PAGE_ROW_CUT:
+            more_after_shown = shown < len(data_rows) or has_more_rows
+            notes = _oversized_row_note(req.max_chars, end_row, more_after_shown)
+        elif mode == _PAGE_ROWS_CUT:
+            notes = _truncated_page_note(req.max_chars, end_row, next_start_row)
+        elif has_more_rows:
+            notes = (
+                f"\n\n[Note: Additional rows available in sheet '{active_sheet_name}'. "
+                f"Call `read_spreadsheet` with `start_row={next_start_row}` to inspect more.]"
+            )
+        if len(sheetnames) > 1 and not req.sheet_name:
+            notes += "\n[Tip: Pass `sheet_name` to read data from other available sheets.]"
+        return body, notes
+
+    return _fit_page_output(render, len(data_rows), req.max_chars)
 
 
 def _read_excel(path: Path, req: ReadSpreadsheetRequest) -> str:
