@@ -11530,7 +11530,8 @@ class JiuWenSwarmDeepAdapter:
             AGENT_EXTRA_TOOLS=path.to.module1;path.to.module2
 
         Each module must expose a ``register_tools()`` function that returns
-        a list of Tool instances. Only honored under enterprise edition.
+        a list of Tool instances. Honored on any deployment — the env var
+        itself is the opt-in (unset means no-op).
 
         Results are cached per module for the process lifetime: session-scoped
         adapters rebuild per session, and extra tools register process-shared
@@ -11539,10 +11540,6 @@ class JiuWenSwarmDeepAdapter:
         since stateless registrations are never torn down). Failures are not
         cached, so a transient failure retries on the next build.
         """
-        from jiuwenswarm.enterprise import is_enterprise
-
-        if not is_enterprise():
-            return []
         env_value = os.getenv("AGENT_EXTRA_TOOLS", "").strip()
         if not env_value:
             return []
