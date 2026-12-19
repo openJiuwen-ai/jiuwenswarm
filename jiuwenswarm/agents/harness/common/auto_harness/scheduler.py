@@ -25,6 +25,12 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# One-time tasks keep a stale (already due) next_run_time, so an unexpected
+# failure that only resets the status to "pending" gets re-picked by the
+# scheduling loop every 60 seconds forever. After this many consecutive
+# unexpected failures the task is marked "failed" and left to the user.
+_MAX_CONSECUTIVE_FAILURES = 3
+
 
 def _sync_append_log(log_path: Path, line: str) -> None:
     """Synchronous append+flush for log file — called via asyncio.to_thread."""
@@ -139,6 +145,11 @@ class Scheduler:
                 await exec_task
             except asyncio.CancelledError:
                 pass
+            except Exception:
+                # A store write failure in the execution's finally block ends
+                # the exec task with an arbitrary exception; keep stopping the
+                # remaining executions and clear the registry below.
+                logger.exception("[Scheduler] Execution for task %s failed on stop", task_id)
 
         self._running_executions.clear()
 
@@ -193,6 +204,11 @@ class Scheduler:
             await exec_task
         except asyncio.CancelledError:
             logger.info("[Scheduler] CancelledError caught for task %s", task_id)
+        except Exception:
+            # A store write failure in the execution's finally block ends the
+            # exec task with an arbitrary exception; still release the entry
+            # below and record the cancelled history.
+            logger.exception("[Scheduler] Execution for task %s failed on cancel", task_id)
 
         # Remove from running dict (before adding execution record to avoid race)
         self._running_executions.pop(task_id, None)
@@ -290,13 +306,74 @@ class Scheduler:
     async def _run_scheduled_task(self, task: dict[str, Any]) -> None:
         """Run one scheduled task, recording only slow or failed runs."""
         start_ns = time.monotonic_ns()
+        task_id = task.get("task_id")
         try:
             await self._execute_scheduled_task(task)
-        except Exception:
+        except Exception as exc:
             self._record_task(start_ns, failed=True)
+            if task_id:
+                # Last line of defense for the disk-side gate: a store write
+                # failure inside _execute_scheduled_task's teardown can leave
+                # the task stuck at "running". trigger_immediate's status
+                # check and the scheduling loop's pending filter keep
+                # refusing it even after the registry entry is released
+                # below, and reconcile_task_statuses preserves a
+                # terminal-event-less "running" task across restarts, so
+                # reset the status best-effort. The reset is capped: the
+                # consecutive failure count is persisted on the task and
+                # after _MAX_CONSECUTIVE_FAILURES the task is marked "failed"
+                # with the error preserved — an uncapped pending reset would
+                # have the loop re-pick a one-time task (whose stale
+                # next_run_time is already due) every 60 seconds forever.
+                try:
+                    prior = self._task_store.get_task(task_id) or {}
+                    failures = int(prior.get("consecutive_failures") or 0) + 1
+                    update: dict[str, Any] = {
+                        "current_execution_id": None,
+                        "consecutive_failures": failures,
+                        "last_error": str(exc)[:500],
+                    }
+                    if failures >= _MAX_CONSECUTIVE_FAILURES:
+                        update["status"] = "failed"
+                        logger.error(
+                            "[Scheduler] Task %s: %s consecutive unexpected failures, marking task as failed",
+                            task_id, failures,
+                        )
+                    else:
+                        update["status"] = "pending"
+                    await self._task_store.update_task(task_id, update)
+                except Exception:  # noqa: BLE001 - never mask the original failure
+                    logger.exception(
+                        "[Scheduler] Task %s: failed to reset task status after an unexpected execution failure",
+                        task_id,
+                    )
             raise
         else:
             self._record_task(start_ns, failed=False)
+            if task_id:
+                # A successful run clears the persisted failure streak so a
+                # later isolated failure starts counting from zero.
+                try:
+                    prior = self._task_store.get_task(task_id)
+                    if prior and prior.get("consecutive_failures"):
+                        await self._task_store.update_task(
+                            task_id, {"consecutive_failures": 0}
+                        )
+                except Exception:  # noqa: BLE001 - counter maintenance is best-effort
+                    logger.exception(
+                        "[Scheduler] Task %s: failed to clear the consecutive failure counter",
+                        task_id,
+                    )
+        finally:
+            if task_id:
+                # The pop inside _execute_scheduled_task's teardown is skipped
+                # when a store write raises past it; drop the entry here so
+                # one failed run cannot keep the in-memory gates (the running
+                # registry and trigger_immediate's first check) refusing the
+                # task. The disk-side "pending" gate is handled by the
+                # isolated teardown writes and the reset in the except branch
+                # above.
+                self._running_executions.pop(task_id, None)
 
     @staticmethod
     def _record_task(start_ns: int, *, failed: bool) -> None:
@@ -445,38 +522,56 @@ class Scheduler:
                     final_status = "failed"
                     error_msg = result["error"]
 
-            # Record execution
+            # Record execution — a store write failure here must not skip the
+            # status reset below. The on-disk task was already set to
+            # "running" when the execution started; if the reset were skipped,
+            # trigger_immediate's status check and the scheduling loop's
+            # pending filter would keep refusing the task even after the
+            # registry entry is released, and reconcile_task_statuses
+            # preserves a terminal-event-less "running" task across restarts.
             completed_at = datetime.now(timezone.utc)
-            await self._task_store.add_execution_record(task_id, {
-                "execution_id": execution_id,
-                "started_at": started_at.isoformat(),
-                "completed_at": completed_at.isoformat(),
-                "status": final_status,
-                "error": error_msg,
-                "log_path": str(log_path),
-            })
+            try:
+                await self._task_store.add_execution_record(task_id, {
+                    "execution_id": execution_id,
+                    "started_at": started_at.isoformat(),
+                    "completed_at": completed_at.isoformat(),
+                    "status": final_status,
+                    "error": error_msg,
+                    "log_path": str(log_path),
+                })
+            except Exception:  # noqa: BLE001 - teardown persistence is best-effort
+                logger.exception(
+                    "[Scheduler] Task %s execution %s: failed to record execution history",
+                    task_id, execution_id,
+                )
 
             # Update next run time if not cancelled
-            if final_status != "cancelled":
-                is_one_time = task.get("is_one_time", False)
-                if is_one_time:
-                    await self._task_store.update_task(task_id, {
-                        "status": final_status,
-                        "current_execution_id": None,
-                    })
-                    logger.info("[Scheduler] One-time task %s finished with status: %s", task_id, final_status)
+            try:
+                if final_status != "cancelled":
+                    is_one_time = task.get("is_one_time", False)
+                    if is_one_time:
+                        await self._task_store.update_task(task_id, {
+                            "status": final_status,
+                            "current_execution_id": None,
+                        })
+                        logger.info("[Scheduler] One-time task %s finished with status: %s", task_id, final_status)
+                    else:
+                        next_run = completed_at + timedelta(hours=interval_hours)
+                        await self._task_store.update_task(task_id, {
+                            "status": "pending",
+                            "current_execution_id": None,
+                            "next_run_time": next_run.isoformat(),
+                        })
                 else:
-                    next_run = completed_at + timedelta(hours=interval_hours)
                     await self._task_store.update_task(task_id, {
-                        "status": "pending",
+                        "status": "cancelled",
                         "current_execution_id": None,
-                        "next_run_time": next_run.isoformat(),
                     })
-            else:
-                await self._task_store.update_task(task_id, {
-                    "status": "cancelled",
-                    "current_execution_id": None,
-                })
+            except Exception:  # noqa: BLE001 - teardown persistence is best-effort
+                logger.exception(
+                    "[Scheduler] Task %s execution %s: failed to reset task status after %s",
+                    task_id, execution_id, final_status,
+                )
 
             # Remove from running dict
             self._running_executions.pop(task_id, None)
