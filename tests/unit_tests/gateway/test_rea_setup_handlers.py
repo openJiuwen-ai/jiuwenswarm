@@ -124,6 +124,106 @@ def test_transition_steps_marks_running_and_completed_phases() -> None:
     assert job["current_step_id"] == "component_jadx_download"
 
 
+def test_parallel_component_progress_keeps_other_components_running() -> None:
+    job = {
+        "job_id": "job-parallel",
+        "kind": "enhanced",
+        "status": "running",
+        "percent": 30,
+        "steps": rea_setup_handlers._enhanced_steps(
+            [
+                {
+                    "id": "java",
+                    "label": "Java",
+                    "install_mode": "managed",
+                    "auto_install": True,
+                },
+                {
+                    "id": "ghidra",
+                    "label": "Ghidra",
+                    "install_mode": "managed",
+                    "auto_install": True,
+                },
+            ]
+        ),
+        "current_step_id": None,
+        "updated_at": 1,
+    }
+    rea_setup_handlers._JOBS["job-parallel"] = job
+    java_download = next(
+        step for step in job["steps"] if step["id"] == "component_java_download"
+    )
+    java_download["status"] = "running"
+
+    try:
+        rea_setup_handlers._update_progress(
+            "job-parallel",
+            "component_ghidra_connect",
+            40,
+            "Ghidra connecting",
+            None,
+        )
+
+        steps = {step["id"]: step for step in job["steps"]}
+        # Java is still downloading in its own worker thread; a Ghidra progress
+        # callback must not mark it succeeded.
+        assert steps["component_java_download"]["status"] == "running"
+        assert steps["component_ghidra_planning"]["status"] == "succeeded"
+        assert steps["component_ghidra_connect"]["status"] == "running"
+    finally:
+        rea_setup_handlers._JOBS.pop("job-parallel", None)
+
+
+def test_job_level_stage_closes_running_component_steps() -> None:
+    job = {
+        "job_id": "job-finalize",
+        "kind": "enhanced",
+        "status": "running",
+        "percent": 80,
+        "steps": rea_setup_handlers._enhanced_steps(
+            [
+                {
+                    "id": "java",
+                    "label": "Java",
+                    "install_mode": "managed",
+                    "auto_install": True,
+                },
+                {
+                    "id": "ghidra",
+                    "label": "Ghidra",
+                    "install_mode": "managed",
+                    "auto_install": True,
+                },
+            ]
+        ),
+        "current_step_id": None,
+        "updated_at": 1,
+    }
+    rea_setup_handlers._JOBS["job-finalize"] = job
+    java_verified = next(
+        step for step in job["steps"] if step["id"] == "component_java_verified"
+    )
+    # A component verified callback only moves its step from pending to
+    # running; the job-level verification stage is what closes it.
+    java_verified["status"] = "running"
+
+    try:
+        rea_setup_handlers._update_progress(
+            "job-finalize",
+            "verifying_mcp",
+            90,
+            "Verifying REA MCP",
+            None,
+        )
+
+        steps = {step["id"]: step for step in job["steps"]}
+        # Job-level events (no component id) must still close leftover running
+        # component steps from earlier component callbacks.
+        assert steps["component_java_verified"]["status"] == "succeeded"
+    finally:
+        rea_setup_handlers._JOBS.pop("job-finalize", None)
+
+
 def test_parallel_component_progress_never_moves_backwards() -> None:
     job = {
         "job_id": "job-1",
