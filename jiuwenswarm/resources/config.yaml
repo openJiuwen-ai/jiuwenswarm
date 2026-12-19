@@ -1147,8 +1147,8 @@ execution_guard:
       enabled: true                    # 不可降级为 warn；灰度靠 canary 限范围
       soft_ratio: 0.85
       hard_ratio: 0.95
-      gateway_margin_seconds: 10
-      reserve_seconds: 5
+      gateway_margin_seconds: 10       # consumed by clamp_deadlines: soft-to-hard reserve (proportionally capped)
+      reserve_seconds: 5               # L-WD watchdog owned (hard-deadline enforcement); not consumed by clamp_deadlines
       kill_grace_seconds: 3
     tools:
       code_tool: clamp                 # clamp | deny
