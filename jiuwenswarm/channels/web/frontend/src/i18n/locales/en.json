@@ -4750,6 +4750,7 @@
       "teamSkill": "Team skill",
       "nonTeamSkill": "Non-team skill",
       "sourceTimeout": "The online source search timed out",
+      "unsupportedSource": "This online source does not support search. Please choose another source.",
       "sourceStatus": {
         "success": "Available ({{count}})",
         "error": "Unavailable",
@@ -5295,6 +5296,7 @@
         "saveTokenFailed": "Failed to save token",
         "searchFailed": "Search failed",
         "downloadFailed": "Download failed",
+        "skillMdNotFound": "The download is incomplete or the package is missing SKILL.md. Please retry.",
         "tokenNotConfigured": "ClawHub CLI Token not configured. Please configure it first.",
         "skillAlreadyInstalled": "This skill is already installed",
         "httpError": "Request failed. Please check your token or try again later if you've been making frequent requests."
@@ -5313,7 +5315,16 @@
       },
       "errors": {
         "searchFailed": "Search failed",
-        "installFailed": "Install failed"
+        "installFailed": "Install failed",
+        "deleteFailed": "Delete failed. Please try again later.",
+        "publishFailed": "Publish failed. Please try again later."
+      }
+    },
+    "swarmskillshub": {
+      "errors": {
+        "detailNotFound": "Skill details were not found.",
+        "detailFailed": "Failed to load skill details. Please try again later.",
+        "recommendFailed": "Failed to load recommended skills. Please try again later."
       }
     },
     "marketplacesAvailable": "Available marketplaces: {{names}}",

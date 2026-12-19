@@ -239,3 +239,38 @@ test('免费模型额度标签写明展示的是剩余额度', () => {
   assert.equal(zh.settingsPanel.freeModels.quotaLabel, '剩余额度');
   assert.equal(en.settingsPanel.freeModels.quotaLabel, 'Remaining quota');
 });
+
+test('后端 detail_key 下发的文案在 zh / en 中都存在', () => {
+  const zh = flattenKeys(JSON.parse(locales.zh));
+  const en = flattenKeys(JSON.parse(locales.en));
+  const backendDir = path.resolve(ROOT, '..', '..', '..');
+  const skipped = new Set(['node_modules', '__pycache__', '.git', 'dist', 'build', 'htmlcov']);
+  const missing = new Set();
+
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!skipped.has(entry.name)) walk(full);
+        continue;
+      }
+      if (!entry.name.endsWith('.py')) continue;
+      const text = readFileSync(full, 'utf8');
+      // 后端通过 detail_key / detail_key= 下发前端文案键，前端直接 t(key)。
+      for (const match of text.matchAll(/detail_key["']?\s*[:=]\s*["']([A-Za-z][\w]*(?:\.[\w]+)+)["']/g)) {
+        const key = match[1];
+        if (!zh.has(key) || !en.has(key)) {
+          missing.add(`${path.relative(backendDir, full)}: ${key}`);
+        }
+      }
+    }
+  };
+  walk(backendDir);
+
+  const sorted = [...missing].sort();
+  assert.deepEqual(
+    sorted,
+    [],
+    '这些 detail_key 在语言包里缺失，界面会直接显示 key 原文：\n' + sorted.join('\n'),
+  );
+});
