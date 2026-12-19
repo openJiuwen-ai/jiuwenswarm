@@ -13441,7 +13441,18 @@ class JiuWenSwarmDeepAdapter:
     def _installed_permission_profile(self) -> str:
         if self._enable_auto_permission:
             return "automatic"
-        return "default" if self._permission_rail is not None else "full_access"
+        rail = self._permission_rail
+        if rail is None:
+            return "full_access"
+        if not self._allows_session_permission_selection():
+            return "default"
+
+        # Full access can retain a rail for always-on checks such as host_guard.
+        snapshot = rail.installed_permission_config()
+        enabled = snapshot.get("enabled") if isinstance(snapshot, dict) else None
+        if not isinstance(enabled, bool):
+            raise RuntimeError("permission_rail_snapshot_invalid")
+        return "default" if enabled else "full_access"
 
     def session_permission_status(self, session_id: str) -> dict[str, Any] | None:
         """Expose only existing session installation and work state to Host controls."""
