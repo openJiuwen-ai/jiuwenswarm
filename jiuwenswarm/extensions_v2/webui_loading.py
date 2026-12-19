@@ -9,7 +9,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from agent_gateway.common.extension_packages import builtin_ids, builtin_members
+from agent_gateway.common.extension_packages import STATE_VERSION, builtin_ids, builtin_members
 from openjiuwen.core.extension.errors import ExtensionFailure
 from openjiuwen.core.extension.manifest import load_manifest
 from openjiuwen.core.extension.schema.manifest import Manifest
@@ -20,7 +20,8 @@ from jiuwenswarm.extensions_v2.manifest_io import DOMAIN_WEBUI
 logger = logging.getLogger(__name__)
 
 
-def _webui_roots(data: dict[str, Any], install_dir: Path) -> list[tuple[Path, Manifest]]:
+def webui_roots(data: dict[str, Any], install_dir: Path) -> list[tuple[Path, Manifest]]:
+    """Read only roots accepted into the current installation snapshot."""
     reserved = builtin_ids(data)
     roots = [
         install_dir / item["package_id"] / item["version"] for item in data.get("packages", ())
@@ -41,5 +42,8 @@ async def publish_webui_packages(data: dict[str, Any]) -> None:
     from jiuwenswarm.extensions_v2.management.containers import load_webui_installed
 
     install_dir = resolve_install_dir()
-    roots = await asyncio.to_thread(_webui_roots, data, install_dir)
+    # Prepared workspaces resolve the current snapshot inside the publication lifecycle.
+    roots = None
+    if data.get("schema_version") != STATE_VERSION:
+        roots = await asyncio.to_thread(webui_roots, data, install_dir)
     await load_webui_installed(install_dir, roots, set(), recovery_dir=resolve_extension_data_dir())
