@@ -73,10 +73,23 @@ _SENSITIVE_KW_LITERALS = _expand_sensitive_kw_literals(_SENSITIVE_KW)
 
 _KV_SENSITIVE_PATTERN = re.compile(
     rf'(?i)(?P<prefix>["\']?[\w.-]{{0,128}}(?:{_SENSITIVE_KW})[\w.-]{{0,128}}["\']?\s*[:=]\s*)'
-    # 值：引号串，或非 JSON 结构起始的标量（避免把 `"credentials": {` 整段吃掉）。
-    r'(?P<val>"[^"]*"|\'[^\']*\'|[^,\s"\'\}\]\{\[]+)'
+    # 值：引号串；或认证方案 + 凭据（含 Digest 的多参数列表）；或裸标量（避免把
+    # `"credentials": {` 整段吃掉）。RFC 7235 的方案是任意 token，因此不封闭词表
+    # （Bearer/Basic/Token/Digest/Negotiate/NTLM...）；方案后的凭据与参数一并掩码，
+    # 避免只掩码方案词而把真实凭据留在日志里。凭据既可能是裸标量，也可能被引号包裹
+    # （`Bearer "eyJ..."`），单独列一支，避免在引号处截断后只剩方案被掩码。
+    r'(?P<val>"[^"\r\n]*"|\'[^\'\r\n]*\''
+    r'|(?P<scheme>[A-Za-z][A-Za-z0-9_-]{0,31})\s+'
+    r'(?P<cred>[A-Za-z0-9_-]+\s*=\s*(?:"[^"\r\n]*"|\'[^\'\r\n]*\'|[^,\s"\'\}\]\{\[]+)'
+    r'|"[^"\r\n]*"|\'[^\'\r\n]*\'|[^,\s"\'\}\]\{\[]+)'
+    r'(?:\s*,\s*[A-Za-z0-9_-]+\s*=\s*(?:"[^"\r\n]*"|\'[^\'\r\n]*\'|[^,\s"\'\}\]\{\[]+))*'
+    r'|[^,\s"\'\}\]\{\[]+)'
 )
 _KV_SENSITIVE_REPLACEMENT = rf"\g<prefix>{DEFAULT_REPLACEMENT}"
+# 认证方案前缀：``Bearer <credential>`` 中的方案词。指纹只取凭据本体，
+# 与 common/utils.py 的 _BEARER_SENSITIVE_PATTERN、前端 vite.config.ts 的
+# “仅令牌本体”口径一致，保证同一凭据在不同层脱敏后指纹仍可关联。
+_AUTH_SCHEME_PREFIX_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,31}\s+(.+)$")
 
 
 def _fingerprint_match(match: re.Match[str]) -> str:
@@ -97,6 +110,18 @@ def _fingerprint_match(match: re.Match[str]) -> str:
             if len(val) >= 2 and val[0] == val[-1] and val[0] in "'\""
             else val
         )
+        if "authorization" in prefix.lower():
+            cred = groups.get("cred")
+            if cred:
+                raw = (
+                    cred[1:-1]
+                    if len(cred) >= 2 and cred[0] == cred[-1] and cred[0] in "'\""
+                    else cred
+                )
+            else:
+                scheme_prefix = _AUTH_SCHEME_PREFIX_PATTERN.match(raw)
+                if scheme_prefix:
+                    raw = scheme_prefix.group(1)
         if is_already_masked(raw):
             return match.group(0)
         return f"{prefix}{masked_with_fp(raw)}"

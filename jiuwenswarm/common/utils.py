@@ -3452,6 +3452,16 @@ _NAMED_SENSITIVE_KEY_PATTERN = re.compile(
 # 匹配 Authorization Bearer 令牌，保留 "Bearer " 前缀，仅掩码后面的令牌值。
 # 分组：1) "Bearer " 前缀；2) 令牌值本体（用于算指纹）。
 _BEARER_SENSITIVE_PATTERN = re.compile(r"(?i)\b(Bearer\s+)([A-Za-z0-9\-._~+/]+=*)")
+# 匹配 authorization 头的完整值：``Authorization: <scheme> <credential>``。
+# 方案词按 RFC 7235 视为任意 token（Bearer/Basic/Token/Digest/Negotiate 等），
+# 值未加引号时取到行尾——否则只掩码方案词，方案后的凭据（不透明令牌、base64、
+# Digest 参数）会原样落盘。指纹取方案后的凭据本体，与 _BEARER_SENSITIVE_PATTERN、
+# 前端 vite.config.ts 的“仅令牌本体”口径一致，保证跨层指纹可关联。
+_AUTH_HEADER_PATTERN = re.compile(
+    r"(?i)(?<![A-Za-z0-9])(authorization)(\s*[:=]\s*)([A-Za-z][A-Za-z0-9_-]*)(\s+)"
+)
+# 认证方案前缀：``Bearer <credential>`` 中的方案词，仅用于把指纹归一到凭据本体。
+_AUTH_SCHEME_PREFIX_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,31}\s+(.+)$")
 # 匹配命令行 flag 后跟明文凭证值（如 args=['--token', 'xxx', '--api-key', 'yyy']）：
 # ``--token VALUE`` / ``--api-key VALUE`` 不是 KV 语法，KV 正则覆盖不到，单列一条。
 # 覆盖三种形态：``--token VALUE``（空格）、``--token=VALUE``、``'--token', 'VALUE'``
@@ -3668,6 +3678,12 @@ def _sanitize_log_value(value: Any, *, mask_values: bool = False) -> Any:
             # Reuse the existing key classifier without letting quotes/escapes in
             # actual values change the matching boundaries.
             sensitive = mask_values or _NAMED_SENSITIVE_KEY_PATTERN.search(str(key)) is not None
+            if sensitive and not safe_outcome and isinstance(item, str):
+                if "authorization" in str(key).lower():
+                    # 指纹只取方案词后的凭据本体，与 authorization 头路径保持一致。
+                    scheme_prefix = _AUTH_SCHEME_PREFIX_PATTERN.match(item)
+                    if scheme_prefix:
+                        item = scheme_prefix.group(1)
             if key in _TOKEN_COUNT_KEYS and _is_plain_number(item):
                 sensitive = False
             result[_sanitize_plain_log_text(str(key))] = _sanitize_log_value(
@@ -3703,6 +3719,42 @@ def _is_plain_number(value: Any) -> bool:
     return _is_plain_int(value) or isinstance(value, float)
 
 
+def _mask_authorization_value(text: str) -> str:
+    """把 authorization 头的「方案 + 凭据」整体掩码，指纹取方案后的凭据本体。
+
+    值未加引号时按行截断（header 风格日志一行一个头）；加了引号时取到配对引号，
+    避免把后续字段一起吃进掩码。
+    """
+    chunks: list[str] = []
+    copy_from = 0
+    for match in _AUTH_HEADER_PATTERN.finditer(text):
+        if match.start() < copy_from:
+            continue
+        cursor = match.end()
+        if cursor < len(text) and text[cursor] in "\"'":
+            quote = text[cursor]
+            end = text.find(quote, cursor + 1)
+            if end < 0:
+                end = len(text)
+            body = text[cursor + 1:end]
+            value_end = end + 1 if end < len(text) else end
+        else:
+            end = text.find("\n", cursor)
+            if end < 0:
+                end = len(text)
+            body = text[cursor:end].rstrip("\r")
+            value_end = end
+        if not body:
+            continue
+        chunks.append(text[copy_from:match.start()])
+        chunks.append(f"{match.group(1)}{match.group(2)}{_masked_with_fp(body)}")
+        copy_from = value_end
+    if not chunks:
+        return text
+    chunks.append(text[copy_from:])
+    return "".join(chunks)
+
+
 def _sanitize_plain_log_text(text: str) -> str:
     if not text:
         return text
@@ -3720,6 +3772,8 @@ def _sanitize_plain_log_text(text: str) -> str:
 
     masked = protected
     masked = _DATA_IMAGE_PATTERN.sub("data:image/*;base64,******", masked)
+    # authorization 头先整体处理：方案词 + 凭据/参数一次掩码，避免 KV 规则只掩码方案词。
+    masked = _mask_authorization_value(masked)
     # _KV_SENSITIVE_PATTERN: 组1=键名, 组2=分隔符, 组4=值（组3/5 为可选引号）。
     masked = _KV_SENSITIVE_PATTERN.sub(
         lambda m: f"{m.group(1)}{m.group(2)}{_masked_with_fp(m.group(4))}", masked
