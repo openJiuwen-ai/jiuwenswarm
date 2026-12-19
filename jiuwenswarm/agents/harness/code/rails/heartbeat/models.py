@@ -96,6 +96,10 @@ DEFAULT_MAX_RUNS: int = 12
 DEFAULT_CONCURRENCY_POLICY: str = CONCURRENCY_SKIP
 DEFAULT_SESSION_DELETED_POLICY: str = SESSION_DELETED_DISABLE
 MIN_INTERVAL_SECONDS: int = 60
+# Retry delay after skipping one due run because the session was busy: a short
+# backoff instead of jumping to the next full interval, so a 60s busy window no
+# longer costs a whole interval (measured 25+ minutes for long-interval jobs).
+DEFAULT_BUSY_SKIP_RETRY_SECONDS: float = 300.0
 
 # 名称最大长度,对齐 Cron 的 CRON_JOB_NAME_MAX_LENGTH。
 HEARTBEAT_NAME_MAX_LENGTH: int = 64

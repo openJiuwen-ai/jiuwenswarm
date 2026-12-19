@@ -272,6 +272,11 @@ async def test_min_interval_enforced(ctrl: HeartbeatController) -> None:
         })
 
 
+async def test_busy_skip_retry_seconds_must_be_positive(ctrl: HeartbeatController) -> None:
+    with pytest.raises(ValueError, match="busy_skip_retry_seconds"):
+        ctrl.set_limits({"busy_skip_retry_seconds": 0})
+
+
 async def test_max_active_jobs_per_session_enforced(ctrl: HeartbeatController, monkeypatch) -> None:
     ctrl.set_limits({"max_active_jobs_per_session": 2, "max_active_jobs_global": 100,
                      "min_interval_seconds": 60})

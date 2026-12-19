@@ -304,6 +304,7 @@ heartbeat:
     default_session_deleted_policy: disable
     execution_timeout_seconds: 300
     user_preemption_timeout_seconds: 10
+    busy_skip_retry_seconds: 300
 
 health_check:
   # 探活间隔（秒）
