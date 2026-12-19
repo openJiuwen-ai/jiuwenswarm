@@ -16,7 +16,9 @@ from openjiuwen.harness.security.permission_engine.models import (
     PermissionConfirmResponse, PermissionLevel, PermissionMatch, PermissionResult,
 )
 from jiuwenswarm.common.behavior_security import BehaviorSecurityBridge
-from jiuwenswarm.server.runtime.runtime_guard_bridge import RuntimeApprovalRequests, WindowsGuardExecution
+from jiuwenswarm.server.runtime.runtime_guard_bridge import (
+    RuntimeApprovalRequests, WindowsGuardExecution, _approval_subject,
+)
 from jiuwenswarm.server.runtime.runtime_guard_context import RuntimeGuardContext
 from jiuwenswarm.server.runtime.runtime_guard_dispatch import approval_card, resolve_runtime_reply, RuntimeReplyStatus
 from jiuwenswarm.server.runtime.runtime_guard_policy import git_replay_plan, SessionResourceGrants
@@ -672,6 +674,17 @@ async def test_multi_resource_approval_remembers_only_resources_that_still_need_
         await bridge.close()
 
 
+def test_same_path_write_delete_stays_in_approval_subject():
+    target = "C:/outside/delete-me.txt"
+    subject = {"kind": "file", "accesses": [(target, "write"), (target, "delete")]}
+    result = PermissionResult(PermissionLevel.ASK, targets=(
+        PermissionMatch("file", target, PermissionLevel.ASK, "", operation="write"),
+    ))
+    approved = _approval_subject(subject, result, False)
+    assert approved["accesses"] == [(target, "write"), (target, "delete")]
+    assert any(action == "delete" for _path, action in approved["accesses"])
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("trigger", ["clarify", "unavailable"])
 @pytest.mark.parametrize("remember", ["once", "session", "permanent"])
@@ -844,10 +857,11 @@ async def test_outside_delete_uses_only_fresh_execution_receipt_and_not_write_po
         assert await execution.check_file_batch(123, [(str(target), 2)],
                                                 event_name="file_write", event_arguments=str(target))
         assert cards == []
-        assert await execution.check_file_batch(123, [(str(target), 8)],
+        assert await execution.check_file_batch(123, [(str(target), 10)],
                                                 event_name="file_delete", event_arguments=str(target))
         assert len(cards) == 1 and cards[0]["resource"]["can_remember"] is False
-        assert await execution.check_file_batch(123, [(str(target), 8)],
+        assert set(cards[0]["resource"]["accesses"]) == {(str(target), "write"), (str(target), "delete")}
+        assert await execution.check_file_batch(123, [(str(target), 10)],
                                                 event_name="file_delete", event_arguments=str(target))
         assert len(cards) == 1
         execution.persist.assert_not_called()

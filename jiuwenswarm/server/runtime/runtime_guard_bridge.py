@@ -56,8 +56,10 @@ _TRUSTED_SHELL_IMAGES = {
 }
 _POLICY_PROBE_CONTENT = b"# PowerShell test file to determine AppLocker lockdown mode "
 _POLICY_PROBE_NAME = re.compile(r"__PSScriptPolicyTest_[a-z0-5]{8}\.[a-z0-5]{3}\.(?:ps1|psm1)$", re.IGNORECASE)
-_POLICY_PROBE_ASK_RULES = {"immutable_project_execution_config", "del_guard:outside_workspace_delete", "file_guard:defaults",
-                           "immutable_project_execution_config|del_guard:outside_workspace_delete"}
+_POLICY_PROBE_ASK_RULES = {
+    "immutable_project_execution_config", "del_guard:outside_workspace_delete", "file_guard:defaults",
+    "immutable_project_execution_config|del_guard:outside_workspace_delete",
+}
 
 
 class RuntimeApprovalRequests:
@@ -291,13 +293,15 @@ def _approval_subject(subject, result, compound_operation):
     if (compound_operation or subject.get("kind") != "file" or len(accesses) <= 1
             or subject.get(LINKED_FILE_IDENTITIES) or not result.targets):
         return subject
+    # FileGuard evaluates deletion on the write axis. Normalize both sides so a
+    # native write+delete request cannot hide the delete from the approval card.
     pending = {
-        (os.path.normcase(target.target), target.operation)
+        (os.path.normcase(target.target), "write" if target.operation == "delete" else target.operation)
         for target in result.targets if target.permission == PermissionLevel.ASK
     }
     selected = [
         (path, action) for path, action in accesses
-        if (os.path.normcase(path), action) in pending
+        if (os.path.normcase(path), "write" if action == "delete" else action) in pending
     ]
     if not selected or len(selected) == len(accesses):
         return subject
@@ -1259,7 +1263,8 @@ class WindowsGuardExecution:
                 for key in keys:
                     self.native_decision_grants.pop(key, None)
                 return self._resource_decision(pid, subject, version, result, True, "native_decision_reuse")
-        if self.operation_decision is not None and event_name is not None and not trusted_image_load and probe_evidence is None:
+        if (self.operation_decision is not None and event_name is not None
+                and not trusted_image_load and probe_evidence is None):
             # Each real operation is observed once, before confirmation. Rechecks
             # inside _approve deliberately do not create a second event.
             local_result = result
