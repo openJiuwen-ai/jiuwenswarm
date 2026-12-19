@@ -213,6 +213,22 @@ def _structured_error_code(source: Any) -> str | None:
     return None
 
 
+def build_chat_error_event_for_exception(
+    exc: BaseException,
+    message: Any | None = None,
+) -> dict[str, Any]:
+    """Build a ``chat.error`` event preserving structured attributes on ``exc``."""
+    text = str(exc) if message is None else message
+    code = getattr(exc, "code", None)
+    if not isinstance(code, str) or not code.strip():
+        return build_chat_error_event(exc, text)
+    source: dict[str, Any] = {"code": code}
+    details = getattr(exc, "details", None)
+    if isinstance(details, dict):
+        source["error_details"] = details
+    return build_chat_error_event(source, text)
+
+
 def build_chat_error_event(source: Any, message: Any) -> dict[str, Any]:
     """Assemble a ``chat.error`` event, forwarding structured error metadata.
 
