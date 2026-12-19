@@ -225,6 +225,16 @@ export function WebUIInstanceContent({
       onError={(error) => onFailure(revision, frameId, error)}
     >
       <WebUIVisibleInstance frame={frame}>
+        {instance.error ? (
+          <div
+            className="webui-instance-error"
+            data-testid="webui-instance-error"
+            data-variant={instance.error.code}
+            role="alert"
+          >
+            {instance.error.message || instance.error.code}
+          </div>
+        ) : null}
         {renderedTree}
         <WebUIRenderConfirmation revision={revision} frameId={frameId} onDisplay={onDisplay} />
       </WebUIVisibleInstance>

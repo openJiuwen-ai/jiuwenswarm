@@ -100,6 +100,14 @@ def _ordinary_copies(install_dir: Path) -> list[tuple[Path, Manifest]]:
             manifest = load_manifest(root, require_domain=True)
             manager.validate_manifest(manifest)
             if root == install_dir / manifest.package_id / manifest.version:
+                from jiuwenswarm.common.webui_resources import inspect_package_static_assets
+                for diagnostic in inspect_package_static_assets(root):
+                    logger.warning(
+                        "[ExtensionsV2] Package %s@%s has oversized WebUI static asset: %s",
+                        manifest.package_id,
+                        manifest.version,
+                        diagnostic.message,
+                    )
                 found.append((root, manifest))
         except ExtensionFailure:
             logger.warning("Skipping invalid ordinary package at %s", root, exc_info=True)

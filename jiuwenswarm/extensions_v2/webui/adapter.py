@@ -12,7 +12,7 @@ from typing import Any
 
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
-from jiuwenswarm.common.webui_resources import encode_resource_route
+from jiuwenswarm.common.webui_resources import WebUIResourceLimitError, encode_resource_route
 from jiuwenswarm.extensions_v2.webui.constants import (
     CODE_CHANNEL_UNSUPPORTED,
     CODE_CONNECTION_REQUIRED,
@@ -60,12 +60,26 @@ class WebUIDispatchAdapter(GatewayAdapter):
                 return build_error_response(request, "Invalid WebUI resource request", code=CODE_SCHEMA_ERROR)
             route = encode_resource_route(request.user_id or "", request.session_id or "", params["connection_id"])
             try:
-                data, media_type = await runtime.resources.read(params["resource_id"], params["path"], route=route)
+                if hasattr(runtime.resources, "read_with_meta"):
+                    data, media_type, is_static_asset = await runtime.resources.read_with_meta(
+                        params["resource_id"], params["path"], route=route
+                    )
+                else:
+                    data, media_type = await runtime.resources.read(
+                        params["resource_id"], params["path"], route=route
+                    )
+                    is_static_asset = False
+            except WebUIResourceLimitError as exc:
+                return build_error_response(request, exc.user_message(), code="RESOURCE_TOO_LARGE")
             except (ValueError, FileNotFoundError):
                 return build_error_response(request, "WebUI resource not found", code="NOT_FOUND")
             return AgentResponse(
                 request_id=request.request_id, channel_id=request.channel_id, ok=True,
-                payload={"data": base64.b64encode(data).decode("ascii"), "media_type": media_type},
+                payload={
+                    "data": base64.b64encode(data).decode("ascii"),
+                    "media_type": media_type,
+                    "static_asset": is_static_asset,
+                },
             )
 
         trusted_connection = str(metadata.get("ws_id") or "").strip()
