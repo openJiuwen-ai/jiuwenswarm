@@ -11620,11 +11620,13 @@ class JiuWenSwarmDeepAdapter:
                     continue
                 if isinstance(rails, (list, tuple)):
                     extra_rails.extend(rails)
+                    loaded_count = len(rails)
                 else:
                     extra_rails.append(rails)
+                    loaded_count = 1
                 logger.info(
                     "[JiuWenSwarmDeepAdapter] Loaded %d rail(s) from '%s'",
-                    len(rails or []),
+                    loaded_count,
                     module_path,
                 )
             except Exception as exc:

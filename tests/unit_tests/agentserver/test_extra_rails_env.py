@@ -96,6 +96,7 @@ def register_rails():
     )
     monkeypatch.setenv("AGENT_EXTRA_RAILS", name)
     rails = JiuWenSwarmDeepAdapter._load_extra_rails_from_env()
+    # 回归锁：单对象形态曾被日志行 len(rails or []) 误抛 TypeError 整体跳过。
     assert len(rails) == 1 and rails[0].name == "solo_rail"
 
 
