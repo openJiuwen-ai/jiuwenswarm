@@ -1154,6 +1154,45 @@ async def models_list_handler(
         await channel.send_response(ws, req_id, ok=False, error=str(exc), code="INTERNAL_ERROR")
 
 
+def _persist_session_model_choice(session_id: Any, model_name: Any) -> None:
+    """Remember a defaults-model switch on the session itself.
+
+    Switching to a ``models.defaults`` entry only reorders the config and
+    reloads it; the session keeps whatever model it recorded last.  A channel
+    request without an explicit ``model_name`` then falls back to that recorded
+    value (``interface_deep._requested_model_name``), so the fresh default never
+    takes effect: the picker shows the new model while every call still uses the
+    old one.  Persist the choice so the session and the config agree.
+    """
+    sid = str(session_id or "").strip()
+    name = str(model_name or "").strip()
+    if not sid or not name:
+        return
+    try:
+        from jiuwenswarm.server.runtime.session.session_metadata import (
+            get_session_metadata,
+            update_session_metadata,
+            update_session_model_selection,
+        )
+
+        metadata = get_session_metadata(sid, cache_bust=True, enable_writeback=False)
+        if isinstance(metadata, dict) and isinstance(metadata.get("model_selection"), dict):
+            # A stable selection outranks the legacy name and would keep winning.
+            update_session_model_selection(sid, None)
+        update_session_metadata(
+            session_id=sid,
+            model=name,
+            touch_last_message_at=False,
+            cache_bust=True,
+            sync_write=True,
+        )
+        logger.info("[cli command.model] 会话模型已记录: session=%s model=%s", sid, name)
+    except Exception as exc:  # noqa: BLE001 - switching must not fail on bookkeeping
+        logger.warning(
+            "[cli command.model] 记录会话模型失败: session=%s model=%s err=%s", sid, name, exc
+        )
+
+
 async def command_model_handler(
     channel: Any,
     ws: Any,
@@ -2006,6 +2045,7 @@ async def command_model_handler(
         return
     logger.info("[cli command.model] 切换，已更新 models.defaults 首位: %s", target)
     _target_model_name = _switch_result.get("name", target)
+    _persist_session_model_choice(session_id, _target_model_name)
 
     # 先回包再执行 Agent 热重载（与 config.set 保持一致），
     # 避免 WebSocket 长时间无响应、CLI 误以为无反馈 / 超时。
