@@ -5,7 +5,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 类型 / 编号 | spec / S_02 |
-| 最近修订 | 2026-12-16 |
+| 最近修订 | 2026-12-19 |
 | 所属模块 | `extensions_v2/management/adapter.py` |
 | 特性依据 | [F_09](../features/F_09_backend-management-requests.md)、[F_10](../features/F_10_management-failure-recovery.md)、[F_35](../features/F_35_system-plugin-recovery.md) |
 
@@ -106,7 +106,8 @@ Gateway 不实现本地读取，`files` 与 `file.read` 始终转发给 AgentSer
 | `package_type` | 是 | Core | 固定为 `extension` |
 | `package.id`、`package.version` | 是 | Core | 包标识与版本 |
 | `extensions[]` | 后端域 | Core | `id`、`runtime=backend`、`module`；模块文件须位于包内。WebUI 独立包省略此字段 |
-| `package.domain` | 是 | Core / 宿主 | `gateway` 归 Gateway，`agentserver` 归 AgentServer，`webui` 由 WebUI 发布器处理 |
+| `package.domain` | 独立包、组合包成员 | Core / 宿主 | `gateway` 归 Gateway，`agentserver` 归 AgentServer。`webui` 由 WebUI 发布器处理，仅支持独立包 |
+| `is_bundle`、`members[].path` | 组合包根 | Core / 宿主 | 根声明 `is_bundle: true` 和成员相对路径，不声明 `package.domain` 或 `extensions`。各成员独立声明后端运行域 |
 | `frontend` | WebUI 域 | WebUI 发布器 | `entry` 指向包内 `assets/` 下的 `.js` 或 `.mjs` |
 | `enable` | 否 | Core / 宿主 | 是否登记该包 Handler。缺失按 `true`；受管副本会补写为 `true`，`false` 时保留文件但不生效 |
 | `expose` | 否 | 宿主 | 本地预设扫描用；为 `true` 才出现在本地插件广场 |
@@ -304,7 +305,7 @@ EXE、DMG 使用现有后端程序的 `extension` 分发，参数与结果使用
 
 | 命令参数 | 语义 |
 | --- | --- |
-| `install <ZIP>` | 读取最终 ZIP 的 ID、版本与 `package.domain`，再交给对应的运行宿主安装 |
+| `install <ZIP>` | 仅接受独立 `agentserver` 或 `gateway` 包。读取最终 ZIP 的 ID、版本与 `package.domain`，交给对应宿主。独立 `webui` 包和组合包使用第 3 节的 Web 命令 |
 | `query [package_id]` | 无包 ID 时合并两个宿主的状态；有包 ID 时按包归属查询 |
 | `reload <package_id>` | 按包归属从安装副本重载 |
 | `uninstall <package_id>` | 按包归属卸载包或未生效副本 |
