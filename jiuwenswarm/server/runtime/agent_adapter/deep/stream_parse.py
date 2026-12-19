@@ -742,6 +742,11 @@ def _parse_stream_chunk(
                     result["todo_meta"] = payload["todo_meta"]
                 return result
 
+            if (chunk_type in ("task.start", "task.complete", "task.update")
+                    and isinstance(payload, dict) and payload.get("source") == "todo"):
+                from jiuwenswarm.common.flash_task_snapshot import flash_task_payload
+                return flash_task_payload(chunk_type, payload)
+
             if chunk_type == "task.start":
                 if isinstance(payload, dict):
                     return {

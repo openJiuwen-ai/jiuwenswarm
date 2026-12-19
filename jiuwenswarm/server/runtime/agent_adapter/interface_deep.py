@@ -19967,6 +19967,15 @@ class JiuWenSwarmDeepAdapter:
                 foreign_output = False
                 if chunk_type == "llm_output":
                     foreign_output = _is_foreign_stream_source(chunk.payload)
+                if chunk_type in ("todo_close_drop", "flash_todo_hold_check") and isinstance(chunk.payload, dict):
+                    ticket = chunk.payload.get("flash_drop")
+                    if ticket:
+                        confirm = getattr(self._task_planning_rail, "confirm_answer_drop", None)
+                        if not callable(confirm) or not confirm(ticket, todo_close_hold.armed):
+                            # Late drop, or a commit frame already released this answer.
+                            continue
+                        if chunk_type == "flash_todo_hold_check":
+                            continue
                 close_action = todo_close_hold.decide(
                     chunk_type, foreign=foreign_output,
                 )

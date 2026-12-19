@@ -149,6 +149,7 @@ _BACKLOG_QUERY_MARKERS = (
     "记个待办",
     "提醒我",
 )
+_BACKLOG_ACTION = re.compile("|".join(map(re.escape, _BACKLOG_QUERY_MARKERS)))
 _EXECUTE_NOW_MARKERS = (
     "现在就做",
     "马上做",
@@ -270,7 +271,13 @@ def is_backlog_todo_query(query: str) -> bool:
         return False
     if _contains_any(text, _EXECUTE_NOW_MARKERS):
         return False
-    return _contains_any(text, _BACKLOG_QUERY_MARKERS)
+    # 只看首个待办动作之前的要求。「开发一个支持添加待办的网页」是执行任务，
+    # 「添加一个待办：明天开发网页」仍然是提醒。
+    action = _BACKLOG_ACTION.search(text)
+    if not action:
+        return False
+    prefix = text[:action.start()]
+    return not _contains_any(prefix, ("支持", "实现", "设计", "开发", "做一个", "写一个"))
 
 
 def user_query_drops_reminder(query: str) -> bool:

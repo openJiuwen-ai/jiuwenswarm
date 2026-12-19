@@ -474,3 +474,55 @@ def test_rail_execution_load_excludes_persistent(tmp_path: Path) -> None:
     assert [item["id"] for item in display] == ["reminder", "current"]
     rail._todo_map = rail._build_map_from_todo_items(execution)  # pylint: disable=protected-access
     assert rail._pick_task_id_for_binding() == "current"  # pylint: disable=protected-access
+
+
+def test_backlog_marker_in_software_requirement_is_not_a_reminder():
+    assert not is_backlog_todo_query("做一个支持添加待办的网页")
+    assert not is_backlog_todo_query("设计一个提醒我喝水的应用")
+    assert is_backlog_todo_query("添加一个待办：明天开发网页")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["delete", "cancel", "update"])
+@pytest.mark.parametrize("ambiguous", [True, False])
+async def test_partial_title_requires_a_single_named_reminder(action, ambiguous):
+    named = _persistent("task_1", "后天下午3点提交测试报告")
+    other = _persistent("task_2", "明早提交测试报告" if ambiguous else "明早提交预算")
+    held = [named, other]
+    tool = _modify_tool(held)
+    session = _State()
+    remember_turn_user_query(session, "把提交测试报告这个待办删了")
+    # 模型只传一个 ID 也不能消除用户原话中的歧义。
+    payload = {"action": action, "ids": [named.id]}
+    if action == "update":
+        payload = {"action": action, "todos": [{"id": named.id, "status": "deleted"}]}
+    await tool.invoke(payload, session=session)
+    saved = {item.id: item.status for item in held}
+    assert saved[other.id] == TodoStatus.PENDING
+    if ambiguous:
+        assert saved[named.id] == TodoStatus.PENDING
+    elif action == "cancel":
+        assert saved[named.id] == TodoStatus.CANCELLED
+    else:
+        assert named.id not in saved
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("query", "deleted"), [
+    ("把提交测试报告这个待办删了请实际调用 todo 的 list 核实。", True),
+    ("请把‘提交测试报告’这条提醒删除，再查一下。", True),
+    ("把提交测试报告这个待办删了会怎么样？", False),
+    ("先别把提交测试报告这个待办删了", False),
+    ("把提交测试报告这个待办删了，先不要执行", False),
+    ("把报告这个待办删了", False),
+    ("把提交测试报告这个待办删了", True),
+])
+@pytest.mark.parametrize("title", ["提交测试报告", "后天下午3点提交测试报告"])
+async def test_short_title_authorizes_only_the_requested_reminder(query, deleted, title):
+    named = _persistent("report", title)
+    other = _persistent("unrelated", "周五交预算")
+    held = [named, other]
+    session = _State()
+    remember_turn_user_query(session, query)
+    await _modify_tool(held).invoke({"action": "delete", "ids": [named.id, other.id]}, session=session)
+    assert [row.id for row in held] == ([other.id] if deleted else [named.id, other.id])

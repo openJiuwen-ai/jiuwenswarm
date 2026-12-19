@@ -106,16 +106,19 @@ def partition_by_receipt(
     return missing, outdated
 
 
-def send_request_paths(tool_args: Any) -> list[str]:
-    """从 ``send_file_to_user`` 入参里取出文件路径（容忍 JSON 字符串与单值）。"""
+def send_request_args(tool_args: Any) -> dict:
+    """路径和目标须来自同一次解析，兼容工具回调的 JSON 字符串入参。"""
     if isinstance(tool_args, str):
         try:
             tool_args = json.loads(tool_args)
         except ValueError:
-            return []
-    if not isinstance(tool_args, dict):
-        return []
-    raw = tool_args.get("abs_file_path_list")
+            return {}
+    return tool_args if isinstance(tool_args, dict) else {}
+
+
+def send_request_paths(tool_args: Any) -> list[str]:
+    """从 send_file_to_user 入参里取出文件路径。"""
+    raw = send_request_args(tool_args).get("abs_file_path_list")
     if isinstance(raw, str):
         raw = [raw]
     if not isinstance(raw, list):
@@ -281,6 +284,7 @@ __all__ = [
     "parse_delivery_check",
     "partition_by_receipt",
     "path_key",
+    "send_request_args",
     "send_request_paths",
     "undelivered_notice",
 ]
