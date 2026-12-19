@@ -62,20 +62,17 @@ reach outside the standard library to load the daemon.
 
 from __future__ import annotations
 
-import contextlib
-import datetime
 import errno
-import json
-import logging
 import os
 import socket
 import struct
 import sys
 import threading
 import time
-from collections.abc import Iterator, Mapping, MutableMapping
-from dataclasses import dataclass
-from typing import Any
+
+# Deferred stdlib imports: sandbox creation waits for this module to execute
+# and reach its ready marker, so heavy modules (logging, dataclasses, typing,
+# json, datetime, contextlib) are loaded after the marker or on first use.
 
 # These constants are duplicated from ``daemon_ipc`` so the in-sandbox
 # daemon does not need to import the package; the script is mounted at
@@ -106,7 +103,68 @@ MAX_FILE_BYTES = 256 * 1024 * 1024
 ACCEPT_TIMEOUT_SECONDS = 1.0
 SHUTDOWN_DRAIN_TIMEOUT_SECONDS = 30.0
 
-logger = logging.getLogger("jiuwenbox.sandbox_daemon")
+_logger = None
+_logger_lock = threading.Lock()
+
+
+def _get_logger():
+    """Return the daemon logger, importing logging on first use.
+
+    ``logging`` pulls in traceback/re and costs several milliseconds at cold
+    start; a healthy daemon emits no log line on its startup hot path.
+    """
+    global _logger
+    if _logger is not None:
+        return _logger
+    with _logger_lock:
+        if _logger is not None:
+            return _logger
+        import logging
+
+        class _MillisecondFormatter(logging.Formatter):
+            """stdlib-only copy of the server formatter; this module cannot import jiuwenbox."""
+
+            def formatTime(self, record: logging.LogRecord, datefmt: str | None = None) -> str:
+                formatted = time.strftime(
+                    datefmt or "%Y-%m-%d %H:%M:%S",
+                    self.converter(record.created),
+                )
+                return f"{formatted}.{int(record.msecs):03d}"
+
+        handler = logging.StreamHandler(sys.stderr)
+        handler.setFormatter(
+            _MillisecondFormatter(
+                "[%(asctime)s] %(levelname)s %(name)s: %(message)s",
+                datefmt="%Y-%m-%d %H:%M:%S",
+            )
+        )
+        logging.basicConfig(level=logging.INFO, handlers=[handler])
+        _logger = logging.getLogger("jiuwenbox.sandbox_daemon")
+        return _logger
+
+
+class _LazyLogger:
+    """Resolve the real logger only when a message is actually emitted."""
+
+    __slots__ = ()
+
+    @staticmethod
+    def __getattr__(name):
+        return getattr(_get_logger(), name)
+
+
+logger = _LazyLogger()
+
+_json_module_cache = None
+
+
+def _json_module():
+    """Return the json module, importing it on first protocol use."""
+    global _json_module_cache
+    if _json_module_cache is None:
+        import json as json_module
+        _json_module_cache = json_module
+    return _json_module_cache
 
 
 def _recv_exact(sock: socket.socket, n: int) -> bytes:
@@ -141,8 +199,8 @@ def _recv_frame(sock: socket.socket, max_size: int) -> bytes:
     return _recv_exact(sock, size)
 
 
-def _send_response(sock: socket.socket, response: dict[str, Any]) -> None:
-    body = json.dumps(response, ensure_ascii=False).encode("utf-8")
+def _send_response(sock: socket.socket, response: dict[str, object]) -> None:
+    body = _json_module().dumps(response, ensure_ascii=False).encode("utf-8")
     _send_frame(sock, body)
 
 
@@ -153,8 +211,8 @@ def _exec_response(
     stderr: str = "",
     started: bool = True,
     error: str | None = None,
-) -> dict[str, Any]:
-    response: dict[str, Any] = {
+) -> dict[str, object]:
+    response: dict[str, object] = {
         "v": PROTOCOL_VERSION,
         "ok": started,
         "exit_code": exit_code,
@@ -166,11 +224,11 @@ def _exec_response(
     return response
 
 
-def _stringify_command(command: list[Any]) -> list[str]:
+def _stringify_command(command: list[object]) -> list[str]:
     return [str(item) for item in command]
 
 
-def _normalize_env(env: Any) -> dict[str, str | None] | None:
+def _normalize_env(env: object) -> dict[str, str | None] | None:
     if env is None:
         return None
     if not isinstance(env, dict):
@@ -179,7 +237,7 @@ def _normalize_env(env: Any) -> dict[str, str | None] | None:
 
 
 def apply_env_overrides(
-    environ: MutableMapping[str, str], overrides: Mapping[str, str | None],
+    environ: dict[str, str], overrides: dict[str, str | None],
 ) -> None:
     """Apply exec env overrides in place; a None value deletes the variable.
 
@@ -264,7 +322,7 @@ class DaemonState:
             return True
 
 
-def _handle_exec(conn: socket.socket, header: dict[str, Any], state: DaemonState) -> None:
+def _handle_exec(conn: socket.socket, header: dict[str, object], state: DaemonState) -> None:
     """Run a single user command and stream the result back to ``conn``."""
     try:
         command = header.get("command")
@@ -305,7 +363,7 @@ def _handle_exec(conn: socket.socket, header: dict[str, Any], state: DaemonState
 
         merged_env = build_child_env(env_override)
 
-        proc_kwargs: dict[str, Any] = {
+        proc_kwargs: dict[str, object] = {
             "stdin": subprocess.PIPE if stdin_size else subprocess.DEVNULL,
             "stdout": subprocess.PIPE,
             "stderr": subprocess.PIPE,
@@ -547,21 +605,37 @@ _FASTPATH_LOGIN_ENV_ALLOWED = frozenset(("PWD", "OLDPWD", "SHLVL", "_"))
 # Module names already resident in the interpreter. A script directory that
 # shadows one of these would import differently under a warm fork worker than
 # under a fresh interpreter, so those requests fall back.
-_FASTPATH_RESIDENT_MODULES = frozenset(sys.modules) | frozenset(
-    ("json", "os", "select", "signal", "socket", "struct", "sys", "time",
-     "traceback", "builtins", "base64", "encodings", "codecs", "io", "abc")
+# Explicit transitive dependencies of the fork worker's imports
+# (builtins/json/os/select/signal/socket/struct/sys/time/traceback/types).
+# Heavy modules are no longer imported at daemon load time, so a bare
+# ``sys.modules`` snapshot would miss these and silently weaken the shadow
+# guard in ``_fastpath_shadow_conflict``.
+_FASTPATH_WORKER_RESIDENT_MODULES = (
+    "re", "_sre", "enum", "functools", "collections", "itertools",
+    "keyword", "operator", "heapq", "bisect", "linecache", "token",
+    "tokenize", "_tokenize", "string", "textwrap", "warnings", "weakref",
+    "copyreg", "contextlib", "types", "array", "math", "reprlib",
+    "selectors", "stat", "errno", "genericpath", "posixpath", "zipimport",
+    # json imports its C accelerator this way in the fork worker.
+    "_json",
 )
+_FASTPATH_RESIDENT_MODULES = frozenset(sys.modules) | frozenset(
+    (
+        "json", "os", "select", "signal", "socket", "struct", "sys", "time",
+        "traceback", "builtins", "base64", "encodings", "codecs", "io", "abc",
+    )
+) | frozenset(_FASTPATH_WORKER_RESIDENT_MODULES)
 
 _FASTPATH_PROBE_LOCK = threading.Lock()
-_FASTPATH_PROBE_CACHE: dict[str, Any] = {}
+_FASTPATH_PROBE_CACHE: dict[str, object] = {}
 # Resolved on first use, after ``shutil`` is imported. The login-env probe
 # needs an absolute bash path rather than a bare ``"bash"`` lookup (G.EDV.05).
 _BASH_BIN: str | None = None
 _DEFERRED_MODULES_LOADED = False
 # Bound here so ``global shutil, subprocess`` names exist before the first exec.
 # The heavy imports stay deferred until after the ready marker.
-shutil: Any = None
-subprocess: Any = None
+shutil: object = None
+subprocess: object = None
 
 
 def _load_deferred_modules() -> None:
@@ -739,7 +813,7 @@ def _fastpath_login_env_safe() -> bool:
             timeout=10,
         )
         if probe.returncode == 0:
-            login_env = json.loads(probe.stdout.decode("utf-8", "replace"))
+            login_env = _json_module().loads(probe.stdout.decode("utf-8", "replace"))
             base_env = dict(os.environ)
             # The listener fd var is the daemon's own plumbing. It must be
             # dropped from BOTH sides: the daemon always has it set, so the
@@ -797,7 +871,7 @@ def _fastpath_script_plan(
     words: list[str],
     cwd: str,
     interp_token: str,
-) -> dict[str, Any] | None:
+) -> dict[str, object] | None:
     """Build the execution plan for ``<python> <script>.py [args]``."""
     script_token = words[1]
     # No interpreter flags: the token right after the interpreter must be the
@@ -827,8 +901,8 @@ def _fastpath_script_plan(
 
 def _fastpath_plan(
     command: list[str],
-    header: dict[str, Any],
-) -> dict[str, Any] | None:
+    header: dict[str, object],
+) -> dict[str, object] | None:
     """Decide how (or whether) ``command`` can run on the fast path.
 
     Returns a plan dict for the worker, or ``None`` to fall back.
@@ -1347,7 +1421,7 @@ class FastPathStats:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._data: dict[str, Any] = {
+        self._data: dict[str, object] = {
             "requests": 0,
             "hits": 0,
             "fallbacks": 0,
@@ -1404,7 +1478,7 @@ class FastPathStats:
             self._data["breaker_state"] = state
             self._data["breaker_failures"] = failures
 
-    def snapshot(self) -> dict[str, Any]:
+    def snapshot(self) -> dict[str, object]:
         with self._lock:
             return dict(self._data)
 
@@ -1422,7 +1496,7 @@ class FastPathStats:
             return
         try:
             with open(FASTPATH_STATS_PATH, "wb") as fh:
-                fh.write(json.dumps(self.snapshot()).encode("utf-8"))
+                fh.write(_json_module().dumps(self.snapshot()).encode("utf-8"))
             self._last_write = now
             self._dirty = False
         except Exception:  # pragma: no cover - diagnostics must not break exec
@@ -1484,7 +1558,6 @@ class FastPathExecUncertain(RuntimeError):
         self.reason = reason
 
 
-@dataclass(frozen=True)
 class _FastPathRequest:
     """One fast-path code payload or script plan, bundled for the worker.
 
@@ -1493,12 +1566,23 @@ class _FastPathRequest:
     ``_DaemonExecCall`` pattern in ``server/runtime/process.py``.
     """
 
-    code: str | None
-    stdin_bytes: bytes | None
-    workdir: str | None
-    env_overrides: dict[str, str] | None
-    timeout: float | None
-    plan: dict[str, Any] | None = None
+    __slots__ = ("code", "env_overrides", "plan", "stdin_bytes", "timeout", "workdir")
+
+    def __init__(
+        self,
+        code: str | None,
+        stdin_bytes: bytes | None,
+        workdir: str | None,
+        env_overrides: dict[str, str] | None,
+        timeout: float | None,
+        plan: dict[str, object] | None = None,
+    ) -> None:
+        self.code = code
+        self.stdin_bytes = stdin_bytes
+        self.workdir = workdir
+        self.env_overrides = env_overrides
+        self.timeout = timeout
+        self.plan = plan
 
 
 class ForkServerPool:
@@ -1711,7 +1795,7 @@ class ForkServerPool:
         # the tuple members into single-char names.
         self._workers = [entry for entry in self._workers if entry[0] is not proc]
 
-    def submit(self, request: _FastPathRequest) -> dict[str, Any]:
+    def submit(self, request: _FastPathRequest) -> dict[str, object]:
         """Send one code payload or script plan to a worker and return its JSON response.
 
         Raises ``FastPathUnavailable`` (a ``RuntimeError``) when the fast
@@ -1735,7 +1819,7 @@ class ForkServerPool:
         timeout = request.timeout
         plan = request.plan
 
-        header: dict[str, Any] = {
+        header: dict[str, object] = {
             "code": code,
             "stdin_size": len(stdin_bytes or b""),
             "timeout": timeout,
@@ -1815,14 +1899,14 @@ class ForkServerPool:
         try:
             sock.settimeout((timeout or 305.0) + 5.0)
             dispatched = True  # dispatch begins here: about to send the header
-            _send_frame(sock, json.dumps(header).encode("utf-8"))
+            _send_frame(sock, _json_module().dumps(header).encode("utf-8"))
             if stdin_bytes:
                 sock.sendall(struct.pack(">I", len(stdin_bytes)))
                 sock.sendall(stdin_bytes)
             else:
                 sock.sendall(struct.pack(">I", 0))
             resp_bytes = _recv_frame(sock, _FASTPATH_MAX_FRAME)
-            response = json.loads(resp_bytes.decode("utf-8"))
+            response = _json_module().loads(resp_bytes.decode("utf-8"))
         except Exception as exc:  # worker became unusable
             logger.warning("fork fastpath worker failed: %s", exc)
             try:
@@ -1881,7 +1965,7 @@ _FORK_POOL = ForkServerPool()
 def _try_fastpath_exec(
     conn: socket.socket,
     command: list[str],
-    header: dict[str, Any],
+    header: dict[str, object],
     stdin_bytes: bytes,
 ) -> bool:
     """Route an eligible exec to the ForkServer.
@@ -1990,7 +2074,7 @@ def _fastpath_shutdown() -> None:
     _FORK_POOL.shutdown()
 
 
-def _os_error_response(exc: OSError, fallback: str = "io_error") -> dict[str, Any]:
+def _os_error_response(exc: OSError, fallback: str = "io_error") -> dict[str, object]:
     """Build a JSON-friendly description of an ``OSError`` from a file op."""
     return {
         "v": PROTOCOL_VERSION,
@@ -2001,7 +2085,7 @@ def _os_error_response(exc: OSError, fallback: str = "io_error") -> dict[str, An
     }
 
 
-def _handle_write_file(conn: socket.socket, header: dict[str, Any]) -> None:
+def _handle_write_file(conn: socket.socket, header: dict[str, object]) -> None:
     """Write a file on behalf of box-server, no child process involved.
 
     The daemon already runs inside the sandbox PID/mount/user namespaces
@@ -2090,7 +2174,7 @@ def _handle_write_file(conn: socket.socket, header: dict[str, Any]) -> None:
     _send_response(conn, {"v": PROTOCOL_VERSION, "ok": True})
 
 
-def _handle_read_file(conn: socket.socket, header: dict[str, Any]) -> None:
+def _handle_read_file(conn: socket.socket, header: dict[str, object]) -> None:
     """Read a file in-process and stream it back as a single frame.
 
     Matches the safety properties of the previous ``base64 -w 0 -- $path``
@@ -2203,9 +2287,11 @@ def _list_dir_entries(
     max_depth: int | None,
     include_files: bool,
     include_dirs: bool,
-) -> list[dict[str, Any]]:
+) -> list[dict[str, object]]:
     """Build the ``items`` payload for a list_dir response."""
-    items: list[dict[str, Any]] = []
+    import datetime
+
+    items: list[dict[str, object]] = []
     pending: list[tuple[str, int]] = [(root, 0)]
     while pending:
         current, depth = pending.pop()
@@ -2247,7 +2333,7 @@ def _list_dir_entries(
     return items
 
 
-def _handle_list_dir(conn: socket.socket, header: dict[str, Any]) -> None:
+def _handle_list_dir(conn: socket.socket, header: dict[str, object]) -> None:
     """List a directory tree from the daemon process."""
     path = header.get("path")
     if not isinstance(path, str) or not path:
@@ -2328,11 +2414,13 @@ def _handle_list_dir(conn: socket.socket, header: dict[str, Any]) -> None:
     )
 
 
-@dataclass
 class _BgJob:
-    job_id: str
-    command: list[str]
-    proc: subprocess.Popen
+    __slots__ = ("command", "job_id", "proc")
+
+    def __init__(self, job_id: str, command: list[str], proc: object) -> None:
+        self.job_id = job_id
+        self.command = command
+        self.proc = proc
 
 
 _bg_jobs: dict[str, _BgJob | object] = {}
@@ -2372,8 +2460,8 @@ def _bg_job_response(
     started: bool = True,
     error: str | None = None,
     stderr: str = "",
-) -> dict[str, Any]:
-    response: dict[str, Any] = {
+) -> dict[str, object]:
+    response: dict[str, object] = {
         "v": PROTOCOL_VERSION,
         "ok": ok,
         "job_id": job_id,
@@ -2391,7 +2479,7 @@ def _bg_job_response(
     return response
 
 
-def _handle_exec_background(conn: socket.socket, header: dict[str, Any]) -> None:
+def _handle_exec_background(conn: socket.socket, header: dict[str, object]) -> None:
     try:
         job_id = header.get("job_id")
         if not isinstance(job_id, str) or not job_id.strip():
@@ -2437,7 +2525,7 @@ def _handle_exec_background(conn: socket.socket, header: dict[str, Any]) -> None
 
             # Only creation-time host redirects opt into inherited descriptors.
             # Synchronous exec still captures its own output through pipes.
-            proc_kwargs: dict[str, Any] = {
+            proc_kwargs: dict[str, object] = {
                 "stdin": subprocess.PIPE if stdin_size else subprocess.DEVNULL,
                 "stdout": None if inherit_stdout else subprocess.DEVNULL,
                 "stderr": None if inherit_stderr else subprocess.DEVNULL,
@@ -2507,7 +2595,7 @@ def _handle_exec_background(conn: socket.socket, header: dict[str, Any]) -> None
         )
 
 
-def _handle_bg_status(conn: socket.socket, header: dict[str, Any]) -> None:
+def _handle_bg_status(conn: socket.socket, header: dict[str, object]) -> None:
     job_id = header.get("job_id")
     if not isinstance(job_id, str) or not job_id.strip():
         _send_response(
@@ -2539,7 +2627,7 @@ def _handle_bg_status(conn: socket.socket, header: dict[str, Any]) -> None:
     _send_response(conn, _bg_job_response(ok=True, job_id=job_id, job=job))
 
 
-def _handle_bg_kill(conn: socket.socket, header: dict[str, Any]) -> None:
+def _handle_bg_kill(conn: socket.socket, header: dict[str, object]) -> None:
     job_id = header.get("job_id")
     if not isinstance(job_id, str) or not job_id.strip():
         _send_response(
@@ -2662,8 +2750,8 @@ def _handle_connection(conn: socket.socket, state: DaemonState) -> None:
             # ``OSError`` already covers ``ConnectionError`` (G.ERR.09).
             return
         try:
-            header = json.loads(header_bytes.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            header = _json_module().loads(header_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, _json_module().JSONDecodeError) as exc:
             _send_response(
                 conn,
                 {
@@ -2718,9 +2806,8 @@ def _handle_connection(conn: socket.socket, state: DaemonState) -> None:
         state.end_request()
 
 
-@contextlib.contextmanager
-def _adopted_listener() -> Iterator[socket.socket]:
-    """Recover the host-bound listener fd that box-server passed in.
+class _AdoptedListener:
+    """Context manager recovering the host-bound listener fd box-server passed in.
 
     Box-server creates the Unix listening socket on its own filesystem and
     passes the resulting fd to bubblewrap via ``subprocess.Popen(pass_fds=...)``.
@@ -2730,38 +2817,52 @@ def _adopted_listener() -> Iterator[socket.socket]:
     standard library accept loop works without re-binding (which Landlock
     would forbid, since the launcher applies the policy filesystem ruleset
     before exec'ing the daemon).
-
-    Exposed as a context manager so resource acquisition (wrapping the
-    pre-bound fd in a Python socket object) and release (closing that
-    socket) live in the same lexical scope, satisfying the resource-pair
-    requirement (G.PRM.03).
     """
-    raw = os.environ.get(LISTENER_FD_ENV)
-    if raw is None:
-        raise RuntimeError(
-            f"{LISTENER_FD_ENV} is not set; box-server must hand the daemon "
-            "a pre-bound control listener fd",
-        )
-    try:
-        fd = int(raw)
-    except ValueError as exc:
-        raise RuntimeError(
-            f"{LISTENER_FD_ENV}={raw!r} is not an integer",
-        ) from exc
 
-    listener = socket.socket(
-        family=socket.AF_UNIX,
-        type=socket.SOCK_STREAM,
-        fileno=fd,
-    )
-    try:
-        listener.settimeout(ACCEPT_TIMEOUT_SECONDS)
-        yield listener
-    finally:
+    __slots__ = ("_listener",)
+
+    def __init__(self) -> None:
+        self._listener: socket.socket | None = None
+
+    def __enter__(self) -> socket.socket:
+        raw = os.environ.get(LISTENER_FD_ENV)
+        if raw is None:
+            raise RuntimeError(
+                f"{LISTENER_FD_ENV} is not set; box-server must hand the daemon "
+                "a pre-bound control listener fd",
+            )
         try:
-            listener.close()
+            fd = int(raw)
+        except ValueError as exc:
+            raise RuntimeError(
+                f"{LISTENER_FD_ENV}={raw!r} is not an integer",
+            ) from exc
+
+        listener = socket.socket(
+            family=socket.AF_UNIX,
+            type=socket.SOCK_STREAM,
+            fileno=fd,
+        )
+        try:
+            listener.settimeout(ACCEPT_TIMEOUT_SECONDS)
         except OSError:
-            pass
+            listener.close()
+            raise
+        self._listener = listener
+        return listener
+
+    def __exit__(self, *_exc: object) -> None:
+        listener = self._listener
+        self._listener = None
+        if listener is not None:
+            try:
+                listener.close()
+            except OSError:
+                pass
+
+
+def _adopted_listener() -> _AdoptedListener:
+    return _AdoptedListener()
 
 
 def _accept_loop(listener: socket.socket, state: DaemonState) -> None:
@@ -2784,37 +2885,16 @@ def _accept_loop(listener: socket.socket, state: DaemonState) -> None:
         thread.start()
 
 
-class _MillisecondFormatter(logging.Formatter):
-    """stdlib-only copy of the server formatter; this module cannot import jiuwenbox."""
-
-    def formatTime(self, record: logging.LogRecord, datefmt: str | None = None) -> str:
-        formatted = time.strftime(
-            datefmt or "%Y-%m-%d %H:%M:%S",
-            self.converter(record.created),
-        )
-        return f"{formatted}.{int(record.msecs):03d}"
-
-
 def main() -> int:
-    handler = logging.StreamHandler(sys.stderr)
-    handler.setFormatter(
-        _MillisecondFormatter(
-            "[%(asctime)s] %(levelname)s %(name)s: %(message)s",
-            datefmt="%Y-%m-%d %H:%M:%S",
-        )
-    )
-    logging.basicConfig(level=logging.INFO, handlers=[handler])
     state = DaemonState()
     if _fastpath_enabled():
         # Idle-recycle background thread; runs only when the feature is on.
         _FORK_POOL.start_reaper()
     try:
         with _adopted_listener() as listener:
-            logger.info(
-                "sandbox daemon adopted listener fd; entering accept loop",
-            )
             # Create polls this marker. Write the fd directly so a block
-            # buffer cannot hold JIUWENBOX_DAEMON_READY.
+            # buffer cannot hold JIUWENBOX_DAEMON_READY. Logging and the
+            # deferred command modules are imported only after this point.
             os.write(sys.stderr.fileno(), b"JIUWENBOX_DAEMON_READY\n")
             _load_deferred_modules()
             try:
