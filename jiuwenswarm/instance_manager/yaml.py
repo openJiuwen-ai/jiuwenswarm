@@ -112,6 +112,18 @@ def _validate_yaml_structure(data: Any, path: Path) -> dict:
     instances_data = data.get("instances")
     if instances_data is None:
         data["instances"] = {}
+    elif not isinstance(instances_data, dict):
+        raise InstancesYamlError(
+            f"Invalid 'instances' structure: expected a mapping (dict), "
+            f"got {type(instances_data).__name__}\n"
+            f"  Path: {path}\n"
+            f"  'instances' must be a mapping (dict) of instance names to "
+            f"their configuration, e.g.\n"
+            f"    instances:\n"
+            f"      alice: {{}}\n"
+            f"  Use 'instances: {{}}' for an empty registry "
+            f"(an empty list [] is not a valid mapping)."
+        )
 
     return data
 

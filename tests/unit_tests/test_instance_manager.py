@@ -1032,6 +1032,54 @@ class TestInstancesYamlError:
                 load_instances_yaml()
             assert "'workspace' must be a string" in str(exc_info.value)
 
+    @staticmethod
+    def test_instances_empty_list(tmp_path):
+        """An empty list for 'instances' raises InstancesYamlError."""
+        yaml_path = tmp_path / "instances.yaml"
+        yaml_path.write_text("instances: []\n", encoding="utf-8")
+        with patch(
+            "jiuwenswarm.instance_manager.yaml.get_instances_yaml_path",
+            return_value=yaml_path,
+        ):
+            with pytest.raises(InstancesYamlError) as exc_info:
+                load_instances_yaml()
+            message = str(exc_info.value)
+            assert "'instances' must be a mapping" in message
+            assert str(yaml_path) in message
+
+    @staticmethod
+    def test_instances_string(tmp_path):
+        """A string for 'instances' raises InstancesYamlError."""
+        yaml_path = tmp_path / "instances.yaml"
+        yaml_path.write_text("instances: foo\n", encoding="utf-8")
+        with patch(
+            "jiuwenswarm.instance_manager.yaml.get_instances_yaml_path",
+            return_value=yaml_path,
+        ):
+            with pytest.raises(InstancesYamlError) as exc_info:
+                load_instances_yaml()
+            message = str(exc_info.value)
+            assert "'instances' must be a mapping" in message
+            assert str(yaml_path) in message
+
+    @staticmethod
+    def test_instances_list_of_entries(tmp_path):
+        """A list of instance entries raises InstancesYamlError."""
+        yaml_path = tmp_path / "instances.yaml"
+        yaml_path.write_text(
+            "instances:\n  - name: x\n",
+            encoding="utf-8",
+        )
+        with patch(
+            "jiuwenswarm.instance_manager.yaml.get_instances_yaml_path",
+            return_value=yaml_path,
+        ):
+            with pytest.raises(InstancesYamlError) as exc_info:
+                load_instances_yaml()
+            message = str(exc_info.value)
+            assert "'instances' must be a mapping" in message
+            assert str(yaml_path) in message
+
 
 class TestInstanceLock:
     """Test InstanceLock concurrency control."""
