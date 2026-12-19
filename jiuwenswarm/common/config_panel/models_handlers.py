@@ -47,9 +47,9 @@ from jiuwenswarm.common.config import (
 )
 from jiuwenswarm.common.credentials.resolver import is_reference, resolve_credential_ref
 from jiuwenswarm.common.security.security_gateway import (
+    encrypt_model_api_key,
     get_security_gateway_crypto_provider,
     is_secret_reference,
-    record_id_for_model_api_key,
 )
 from jiuwenswarm.common.context_window import (
     DEFAULT_CONTEXT_WINDOW_TOKENS,
@@ -504,11 +504,12 @@ def _merge_models_for_replace_all(
             if is_reference(str(item["api_key"] or "")) or is_secret_reference(item["api_key"]):
                 new_mcc["api_key"] = item["api_key"]
             elif item.get("api_key_provided", True) and not _values_match(item["api_key"], resolved_mcc.get("api_key")):
-                new_mcc["api_key"] = _encrypt_model_api_key(
-                    crypto,
+                new_mcc["api_key"] = encrypt_model_api_key(
                     item["api_key"],
-                    str(model_id or ""),
-                    str(item.get("api_base") or new_mcc.get("api_base") or ""),
+                    crypto=crypto,
+                    model_id=str(model_id or ""),
+                    api_base=str(item.get("api_base") or new_mcc.get("api_base") or ""),
+                    field_path="models.defaults.model_client_config.api_key",
                 )
         else:
             # New entry — frontend payload is the source of truth.
@@ -520,11 +521,12 @@ def _merge_models_for_replace_all(
                         item["api_key"]
                         if is_reference(str(item["api_key"] or ""))
                         or is_secret_reference(item["api_key"])
-                        else _encrypt_model_api_key(
-                            crypto,
+                        else encrypt_model_api_key(
                             item["api_key"],
-                            str(model_id or ""),
-                            str(item.get("api_base") or ""),
+                            crypto=crypto,
+                            model_id=str(model_id or ""),
+                            api_base=str(item.get("api_base") or ""),
+                            field_path="models.defaults.model_client_config.api_key",
                         )
                     ),
                     "model_name": item["model_name"],
@@ -624,24 +626,6 @@ def _get_crypto_provider() -> Any:
         return get_crypto_provider()
     except Exception:  # noqa: BLE001
         return None
-
-
-def _encrypt_model_api_key(
-    crypto: Any, value: str, model_id: str = "", api_base: str = ""
-) -> str:
-    """Encrypt one model api_key, preserving the stable vault record id."""
-    if crypto is None or not value:
-        return value
-    if getattr(crypto, "supports_record_ids", False) and model_id:
-        resolved_api_base = resolve_env_vars(str(api_base or "")) if api_base else ""
-        return crypto.encrypt(
-            value,
-            record_id=record_id_for_model_api_key(model_id),
-            model_id=model_id,
-            api_base=str(resolved_api_base or ""),
-            field_path="models.defaults.model_client_config.api_key",
-        )
-    return crypto.encrypt(value)
 
 
 def build_models_defaults_from_frontend(raw_models: Any) -> list[dict[str, Any]]:

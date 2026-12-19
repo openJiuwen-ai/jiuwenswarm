@@ -119,6 +119,76 @@ def _model_api_key_record_ids(model_id: str) -> tuple[str, ...]:
     return (canonical,)
 
 
+MEDIA_MODEL_SECTIONS = ("image_gen",)
+PROJECTED_MEDIA_MODEL_SECTIONS = ("video", "audio", "vision")
+BOUND_MODEL_SECTIONS = ("defaults", "default", "agentos") + MEDIA_MODEL_SECTIONS
+
+
+def record_id_for_media_api_key(section: str) -> str:
+    """Return the vault record id for one media model section's api_key.
+
+    Media sections keep a separate namespace and a ``section`` metadata key so
+    a chat model whose manual ``model_id`` happens to equal ``video`` can never
+    read or overwrite the media section's record.
+    """
+    if section not in MEDIA_MODEL_SECTIONS:
+        raise ValueError(f"unknown media model section: {section!r}")
+    return f"{RECORD_NAMESPACE}/media/{section}/api_key"
+
+
+def _media_api_key_record_ids(section: str) -> tuple[str, ...]:
+    return (record_id_for_media_api_key(section),)
+
+
+def canonical_media_api_key_reference(section: str) -> str:
+    return reference_for_record(record_id_for_media_api_key(section))
+
+
+def is_media_model_api_key_reference(value: Any, section: str) -> bool:
+    return is_secret_reference(value) and value == canonical_media_api_key_reference(section)
+
+
+def _record_ids_for_binding(model_id: str, media_section: str) -> tuple[str, ...]:
+    if media_section:
+        return _media_api_key_record_ids(media_section)
+    return _model_api_key_record_ids(model_id)
+
+
+def _record_id_for_binding(model_id: str, media_section: str) -> str:
+    return record_id_for_media_api_key(media_section) if media_section else record_id_for_model_api_key(model_id)
+
+
+def _binding_meta(model_id: str, media_section: str, api_base: str, field_path: str) -> dict[str, Any]:
+    if media_section:
+        meta: dict[str, Any] = {"section": media_section}
+    else:
+        meta = {"model_id": model_id}
+    meta["api_base_hash"] = api_base_hash(api_base)
+    meta["field_path"] = field_path
+    return meta
+
+
+def _decrypt_legacy_for_migration(value: str) -> str:
+    """Decrypt a legacy ciphertext with the old provider before vault storage.
+
+    Plaintext keys and unavailable/failed legacy providers keep the original
+    value, matching the read path's fallback semantics.
+    """
+    try:
+        from jiuwenswarm.common import config as config_module
+
+        crypto = config_module.get_crypto_provider()
+    except Exception:  # noqa: BLE001 - optional legacy extension
+        return value
+    if crypto is None:
+        return value
+    try:
+        decrypted = crypto.decrypt(value)
+    except Exception:  # noqa: BLE001 - not legacy ciphertext
+        return value
+    return decrypted if isinstance(decrypted, str) and decrypted else value
+
+
 def canonical_api_base(api_base: str) -> str:
     """Normalize a model api_base for binding.
 
@@ -287,14 +357,18 @@ def get_secret(
     expected_model_id: str = "",
     expected_api_base: str = "",
     api_base_check: str = "strict",
+    media_section: str = "",
 ) -> str:
     """Resolve an ``sg://`` reference to plaintext.
 
-    When ``expected_model_id`` is given, the record must carry matching
-    ``model_id`` metadata.  ``api_base_check`` controls the endpoint binding:
-    ``"strict"`` (default, config loading) requires ``api_base_hash`` to match;
-    ``"allow_missing"`` (migration) accepts a legacy record without that hash;
-    ``"ignore"`` (explicit migration rebind) skips the endpoint check.
+    When ``expected_model_id`` or ``media_section`` is given, the record must
+    carry matching identity metadata (``model_id`` or ``section``).  The media
+    sections live under their own record namespace so a chat account whose
+    ``model_id`` equals a section name cannot read or overwrite them.
+    ``api_base_check`` controls the endpoint binding: ``"strict"`` (default,
+    config loading) requires ``api_base_hash`` to match; ``"allow_missing"``
+    (migration) accepts a legacy record without that hash; ``"ignore"``
+    (explicit migration rebind) skips the endpoint check.
 
     Raises:
         SecretStoreUnavailableError: the package or vault is unavailable.
@@ -306,6 +380,8 @@ def get_secret(
     record_id = reference[len(REFERENCE_PREFIX):]
     if not record_id:
         raise SecretNotFoundError(f"empty security-gateway reference ({field_path or '<unknown field>'})")
+    if media_section and expected_model_id:
+        raise ValueError("expected_model_id and media_section are mutually exclusive")
     try:
         from security_gateway.vault import NotFoundError
     except Exception as exc:  # noqa: BLE001 - optional dependency
@@ -320,7 +396,17 @@ def get_secret(
         )
 
     candidate_ids = [record_id]
-    if expected_model_id:
+    if media_section:
+        allowed_ids = _media_api_key_record_ids(media_section)
+        if record_id not in allowed_ids:
+            raise SecretBindingError(
+                f"security-gateway record {record_id!r} is not bound to "
+                f"media section {media_section!r} ({field_path or '<unknown field>'})"
+            )
+        for candidate in allowed_ids:
+            if candidate not in candidate_ids:
+                candidate_ids.append(candidate)
+    elif expected_model_id:
         allowed_ids = _model_api_key_record_ids(expected_model_id)
         if record_id not in allowed_ids:
             raise SecretBindingError(
@@ -344,11 +430,14 @@ def get_secret(
         raise SecretNotFoundError(
             f"security-gateway record {record_id!r} does not exist ({field_path or '<unknown field>'})"
         )
-    if expected_model_id:
+    if media_section or expected_model_id:
         if api_base_check not in ("strict", "allow_missing", "ignore"):
             raise ValueError(f"unknown api_base_check mode: {api_base_check!r}")
         meta = _record_meta(record)
-        model_matches = str(meta.get("model_id") or "") == expected_model_id
+        if media_section:
+            model_matches = str(meta.get("section") or "") == media_section
+        else:
+            model_matches = str(meta.get("model_id") or "") == expected_model_id
         meta_api_base_hash = str(meta.get("api_base_hash") or "")
         if api_base_check == "ignore":
             api_base_matches = True
@@ -430,6 +519,7 @@ def resolve_secret_reference(
     field_path: str = "",
     expected_model_id: str = "",
     expected_api_base: str = "",
+    media_section: str = "",
 ) -> str:
     """Resolve a reference for the configuration read path.
 
@@ -444,6 +534,7 @@ def resolve_secret_reference(
             field_path=field_path,
             expected_model_id=expected_model_id,
             expected_api_base=expected_api_base,
+            media_section=media_section,
         )
     except Exception as exc:  # noqa: BLE001 - configuration reads must stay usable
         logger.warning(
@@ -488,6 +579,7 @@ class SecurityGatewayCryptoProvider:
             field_path=str(kwargs.get("field_path") or ""),
             expected_model_id=str(kwargs.get("model_id") or ""),
             expected_api_base=str(kwargs.get("api_base") or ""),
+            media_section=str(kwargs.get("media_section") or ""),
         )
 
 
@@ -506,7 +598,59 @@ def get_security_gateway_crypto_provider() -> "SecurityGatewayCryptoProvider | N
     return _PROVIDER
 
 
-def _iter_model_entries(data: dict[str, Any]) -> Iterator[dict[str, Any]]:
+def _binding_client(
+    entry: dict[str, Any], media_section: str, *, create: bool = False
+) -> dict[str, Any] | None:
+    if media_section:
+        for key in ("model_config", "model_client_config"):
+            client = entry.get(key)
+            if isinstance(client, dict):
+                return client
+        if create:
+            client = {}
+            entry["model_client_config"] = client
+            return client
+        return None
+    client = entry.get("model_client_config")
+    if isinstance(client, dict):
+        return client
+    if create:
+        client = {}
+        entry["model_client_config"] = client
+        return client
+    return None
+
+
+def _set_binding_api_key(entry: dict[str, Any], media_section: str, value: str) -> None:
+    if media_section:
+        updated = False
+        for key in ("model_config", "model_client_config"):
+            client = entry.get(key)
+            if isinstance(client, dict):
+                client["api_key"] = value
+                updated = True
+        if not updated:
+            entry["model_client_config"] = {"api_key": value}
+        return
+    client = entry.get("model_client_config")
+    if not isinstance(client, dict):
+        client = {}
+        entry["model_client_config"] = client
+    client["api_key"] = value
+
+
+def _iter_model_bindings(
+    data: dict[str, Any],
+) -> Iterator[tuple[str, dict[str, Any], str, str]]:
+    """Yield ``(binding_id, entry, field_path, media_section)`` for supported models.
+
+    ``defaults`` / ``default`` / ``agentos`` use the entry's persistent
+    ``model_id`` and have ``media_section == ""``.  The media sections are
+    single-object sections without a ``model_id``; their section name is the
+    user-facing id (``set-model-api-key --model-id video``) and is also
+    returned as ``media_section`` so callers use the separate media record
+    namespace and ``section`` metadata.
+    """
     models = data.get("models")
     if not isinstance(models, dict):
         return
@@ -518,15 +662,62 @@ def _iter_model_entries(data: dict[str, Any]) -> Iterator[dict[str, Any]]:
             continue
         for entry in entries:
             if isinstance(entry, dict):
-                yield entry
+                yield (
+                    str(entry.get("model_id") or "").strip(),
+                    entry,
+                    f"models.{section}.model_client_config.api_key",
+                    "",
+                )
+    for section in MEDIA_MODEL_SECTIONS:
+        entry = models.get(section)
+        if isinstance(entry, dict):
+            yield (
+                section,
+                entry,
+                f"models.{section}.model_client_config.api_key",
+                section,
+            )
+
+
+def encrypt_model_api_key(
+    value: str,
+    *,
+    crypto: Any,
+    model_id: str = "",
+    api_base: str = "",
+    field_path: str = "",
+) -> str:
+    """Shared encryption entry point for model api_keys.
+
+    Kept pure with respect to the crypto provider: callers pass the provider
+    they already resolved so existing test seams stay intact.
+    """
+    if crypto is None or not value:
+        return value
+    if getattr(crypto, "supports_record_ids", False) and model_id:
+        resolved_api_base = ""
+        if api_base:
+            from jiuwenswarm.common import config as config_module
+
+            resolved_api_base = config_module.resolve_env_vars(str(api_base))
+        return crypto.encrypt(
+            value,
+            record_id=record_id_for_model_api_key(model_id),
+            model_id=model_id,
+            api_base=str(resolved_api_base or ""),
+            field_path=field_path,
+        )
+    return crypto.encrypt(value)
 
 
 def set_model_api_key(model_id: str, api_key: str) -> str:
     """Write one model api_key to the vault and update its config entry.
 
-    The config entry is identified by its stable ``model_id``; the function
-    refuses to create an orphan vault record for an id that does not exist in
-    the configuration.
+    The config entry is identified by its stable ``model_id``; media sections
+    use their section name (``video``/``audio``/``vision``/``image_gen``).
+    The function refuses to create an orphan vault record for an id that does
+    not exist in the configuration, and refuses ambiguous duplicate ids that
+    would require one record to carry two different ``api_base`` bindings.
     """
     model_id = str(model_id or "").strip()
     api_key = str(api_key or "").strip()
@@ -537,37 +728,50 @@ def set_model_api_key(model_id: str, api_key: str) -> str:
 
     from jiuwenswarm.common import config as config_module
 
-    reference = reference_for_record(record_id_for_model_api_key(model_id))
-    matches = [
-        entry for entry in _iter_model_entries(config_module.get_config_raw())
-        if str(entry.get("model_id") or "").strip() == model_id
-    ]
+    matches: list[tuple[dict[str, Any], str, str, str, str]] = []
+    for candidate_id, entry, field_path, media_section in _iter_model_bindings(
+        config_module.get_config_raw()
+    ):
+        if candidate_id != model_id:
+            continue
+        client = _binding_client(entry, media_section)
+        raw_api_base = client.get("api_base", "") if isinstance(client, dict) else ""
+        resolved_base = str(config_module.resolve_env_vars(str(raw_api_base or "")) or "")
+        record_id = _record_id_for_binding(candidate_id, media_section)
+        matches.append((entry, field_path, resolved_base, record_id, media_section))
     if not matches:
+        if model_id in PROJECTED_MEDIA_MODEL_SECTIONS:
+            raise ValueError(
+                f"models.{model_id}.api_key is managed by the multimodal catalogue; "
+                "set it through multimodal settings/.env instead"
+            )
         raise ValueError(f"model_id not found in config.yaml: {model_id}")
+    target_record_ids = {record_id for _entry, _path, _base, record_id, _media in matches}
+    if len(target_record_ids) > 1:
+        raise ValueError(
+            f"model_id matches multiple config entries with different bindings: {model_id}"
+        )
+    if len({resolved for _entry, _path, resolved, _record_id, _media in matches}) > 1:
+        raise ValueError(
+            f"model_id matches multiple config entries with different api_base: {model_id}"
+        )
 
-    client = matches[0].get("model_client_config")
-    raw_api_base = client.get("api_base", "") if isinstance(client, dict) else ""
-    api_base = str(config_module.resolve_env_vars(str(raw_api_base or "")) or "")
+    api_base = matches[0][2]
+    target_record_id = matches[0][3]
+    target_media_section = matches[0][4]
+    reference = reference_for_record(target_record_id)
     put_secret(
-        record_id_for_model_api_key(model_id),
+        target_record_id,
         api_key,
-        meta={
-            "model_id": model_id,
-            "api_base_hash": api_base_hash(api_base),
-            "field_path": "models.*.model_client_config.api_key",
-        },
+        meta=_binding_meta(model_id, target_media_section, api_base, matches[0][1]),
     )
 
     def _mutate(data: dict[str, Any]) -> dict[str, Any] | None:
         changed = False
-        for entry in _iter_model_entries(data):
-            if str(entry.get("model_id") or "").strip() != model_id:
+        for candidate_id, entry, _field_path, media_section in _iter_model_bindings(data):
+            if candidate_id != model_id or media_section != target_media_section:
                 continue
-            client = entry.get("model_client_config")
-            if not isinstance(client, dict):
-                client = {}
-                entry["model_client_config"] = client
-            client["api_key"] = reference
+            _set_binding_api_key(entry, media_section, reference)
             changed = True
         return data if changed else None
 
@@ -580,36 +784,52 @@ def _ensure_bound_model_ids(models: Any) -> bool:
     if not isinstance(models, dict):
         return False
     changed = False
-    for section in ("defaults", "agentos"):
+    for section in ("defaults", "agentos", "default"):
         entries = models.get(section)
+        if isinstance(entries, dict):
+            entries = [entries]
         if not isinstance(entries, list):
             continue
         for entry in entries:
             if isinstance(entry, dict) and not str(entry.get("model_id") or "").strip():
                 entry["model_id"] = f"mdl_{uuid.uuid4().hex}"
                 changed = True
-    legacy = models.get("default")
-    if isinstance(legacy, dict) and not str(legacy.get("model_id") or "").strip():
-        legacy["model_id"] = f"mdl_{uuid.uuid4().hex}"
-        changed = True
     return changed
 
 
 def _warn_uncovered_model_sections(models: Any) -> None:
     if not isinstance(models, dict):
         return
+    for section in PROJECTED_MEDIA_MODEL_SECTIONS:
+        entry = models.get(section)
+        if not isinstance(entry, dict):
+            continue
+        for client_key in ("model_config", "model_client_config"):
+            client = entry.get(client_key)
+            if not isinstance(client, dict):
+                continue
+            value = client.get("api_key")
+            if _is_migratable_api_key(value) or is_secret_reference(value):
+                logger.warning(
+                    "security-gateway: models.%s.api_key is managed by the multimodal "
+                    "catalogue and was not migrated",
+                    section,
+                )
+                break
     for section, entry in models.items():
-        if section in ("defaults", "default", "agentos"):
+        if section in BOUND_MODEL_SECTIONS or section in PROJECTED_MEDIA_MODEL_SECTIONS:
             continue
         if not isinstance(entry, dict):
             continue
-        client = entry.get("model_client_config")
-        if isinstance(client, dict) and _is_migratable_api_key(client.get("api_key")):
-            logger.warning(
-                "security-gateway: models.%s.api_key is outside the bound model "
-                "sections and was not migrated",
-                section,
-            )
+        for client_key in ("model_client_config", "model_config"):
+            client = entry.get(client_key)
+            if isinstance(client, dict) and _is_migratable_api_key(client.get("api_key")):
+                logger.warning(
+                    "security-gateway: models.%s.api_key is outside the supported model "
+                    "sections and was not migrated",
+                    section,
+                )
+                break
 
 
 def _is_migratable_api_key(value: Any) -> bool:
@@ -640,43 +860,49 @@ def migrate_model_api_keys(
 
     if dry_run:
         data = config_module.get_config_raw()
-        _warn_uncovered_model_sections(data.get("models") if isinstance(data, dict) else None)
+        models = data.get("models") if isinstance(data, dict) else None
+        _warn_uncovered_model_sections(models)
+        # Mirror the execution path's id assignment on this in-memory copy so
+        # ``--dry-run`` counts match the real run without touching config.yaml.
+        _ensure_bound_model_ids(models)
         migrated = 0
         rebound = 0
-        for entry in _iter_model_entries(data):
-            client = entry.get("model_client_config")
+        for model_id, entry, field_path, media_section in _iter_model_bindings(data):
+            client = _binding_client(entry, media_section)
             if not isinstance(client, dict):
                 continue
+            if not model_id:
+                model_id = f"mdl_{uuid.uuid4().hex}"
+                entry["model_id"] = model_id
             key = client.get("api_key")
             if _is_migratable_api_key(key):
                 migrated += 1
             elif is_secret_reference(key):
-                model_id = str(entry.get("model_id") or "").strip()
-                if model_id:
-                    expected_refs = {
-                        reference_for_record(rid)
-                        for rid in _model_api_key_record_ids(model_id)
-                    }
-                    if key in expected_refs:
-                        api_base = str(
-                            config_module.resolve_env_vars(
-                                str(client.get("api_base") or "")
-                            )
-                            or ""
+                expected_refs = {
+                    reference_for_record(rid)
+                    for rid in _record_ids_for_binding(model_id, media_section)
+                }
+                if key in expected_refs:
+                    api_base = str(
+                        config_module.resolve_env_vars(
+                            str(client.get("api_base") or "")
                         )
-                        try:
-                            get_secret(
-                                key,
-                                field_path="models.*.model_client_config.api_key",
-                                expected_model_id=model_id,
-                                expected_api_base=api_base,
-                                api_base_check=(
-                                    "ignore" if rebind_api_base else "allow_missing"
-                                ),
-                            )
-                        except Exception:  # noqa: BLE001 - not rebindable in this mode
-                            continue
-                        rebound += 1
+                        or ""
+                    )
+                    try:
+                        get_secret(
+                            key,
+                            field_path=field_path,
+                            expected_model_id="" if media_section else model_id,
+                            media_section=media_section,
+                            expected_api_base=api_base,
+                            api_base_check=(
+                                "ignore" if rebind_api_base else "allow_missing"
+                            ),
+                        )
+                    except Exception:  # noqa: BLE001 - not rebindable in this mode
+                        continue
+                    rebound += 1
         return {"migrated": migrated, "rebound": rebound, "dry_run": True}
 
     migrated = 0
@@ -691,11 +917,10 @@ def migrate_model_api_keys(
         # Keep the reference stable: a missing model_id is created before the
         # record id is derived, so later reads use the same id.
         changed = _ensure_bound_model_ids(models) or changed
-        for entry in _iter_model_entries(data):
-            client = entry.get("model_client_config")
+        for model_id, entry, field_path, media_section in _iter_model_bindings(data):
+            client = _binding_client(entry, media_section)
             if not isinstance(client, dict):
                 continue
-            model_id = str(entry.get("model_id") or "").strip()
             if not model_id:
                 model_id = f"mdl_{uuid.uuid4().hex}"
                 entry["model_id"] = model_id
@@ -703,15 +928,17 @@ def migrate_model_api_keys(
             api_base = str(
                 config_module.resolve_env_vars(str(client.get("api_base") or "")) or ""
             )
-            meta = {
-                "model_id": model_id,
-                "api_base_hash": api_base_hash(api_base),
-                "field_path": "models.*.model_client_config.api_key",
-            }
+            record_id = _record_id_for_binding(model_id, media_section)
+            meta = _binding_meta(model_id, media_section, api_base, field_path)
             key = client.get("api_key")
             if _is_migratable_api_key(key):
-                client["api_key"] = put_secret(
-                    record_id_for_model_api_key(model_id), key, meta=meta
+                plaintext_key = (
+                    _decrypt_legacy_for_migration(str(key))
+                    if media_section
+                    else str(key)
+                )
+                _set_binding_api_key(
+                    entry, media_section, put_secret(record_id, plaintext_key, meta=meta)
                 )
                 migrated += 1
                 changed = True
@@ -720,7 +947,7 @@ def migrate_model_api_keys(
                 continue
             expected_refs = {
                 reference_for_record(rid)
-                for rid in _model_api_key_record_ids(model_id)
+                for rid in _record_ids_for_binding(model_id, media_section)
             }
             if key not in expected_refs:
                 logger.warning(
@@ -732,8 +959,9 @@ def migrate_model_api_keys(
             try:
                 plaintext = get_secret(
                     key,
-                    field_path="models.*.model_client_config.api_key",
-                    expected_model_id=model_id,
+                    field_path=field_path,
+                    expected_model_id="" if media_section else model_id,
+                    media_section=media_section,
                     expected_api_base=api_base,
                     api_base_check=api_base_mode,
                 )
@@ -744,11 +972,9 @@ def migrate_model_api_keys(
                     exc,
                 )
                 continue
-            canonical_ref = put_secret(
-                record_id_for_model_api_key(model_id), plaintext, meta=meta
-            )
-            if key != canonical_ref:
-                client["api_key"] = canonical_ref
+            canonical_ref = put_secret(record_id, plaintext, meta=meta)
+            if key != canonical_ref or media_section:
+                _set_binding_api_key(entry, media_section, canonical_ref)
             rebound += 1
             changed = True
         return data if changed else None

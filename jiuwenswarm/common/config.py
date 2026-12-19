@@ -44,9 +44,11 @@ from jiuwenswarm.common.model_config_validation import (
 from jiuwenswarm.common.observability_config import migrate_legacy_observability_config
 from jiuwenswarm.common.security.base_crypto import get_crypto_provider
 from jiuwenswarm.common.security.security_gateway import (
+    MEDIA_MODEL_SECTIONS,
+    encrypt_model_api_key,
     get_security_gateway_crypto_provider,
+    is_media_model_api_key_reference,
     is_secret_reference,
-    record_id_for_model_api_key,
     resolve_secret_reference,
 )
 from jiuwenswarm.common.runtime_model_config import apply_runtime_model_config
@@ -79,27 +81,62 @@ def _model_crypto_provider():
     return get_crypto_provider()
 
 
-_BOUND_MODEL_SECTIONS = ("defaults", "default", "agentos")
+_BOUND_MODEL_SECTIONS = ("defaults", "default", "agentos") + MEDIA_MODEL_SECTIONS
+
+
+def _is_model_api_key_leaf(path: str) -> bool:
+    return path.endswith(".model_client_config.api_key") or path.endswith(".model_config.api_key")
+
+
+def _media_model_section_for_path(field_path: str | tuple) -> str:
+    path = ".".join(field_path) if isinstance(field_path, tuple) else str(field_path or "")
+    if not _is_model_api_key_leaf(path):
+        return ""
+    for section in MEDIA_MODEL_SECTIONS:
+        if path.startswith(f"models.{section}."):
+            return section
+    return ""
 
 
 def _is_model_api_key_field_path(field_path: str | tuple) -> bool:
-    """Whether a leaf belongs to the model sections covered by binding.
+    """Whether a leaf belongs to a bound model section's api_key field.
 
-    ``models.video`` / ``audio`` / ``vision`` / ``image_gen`` are consumed by
-    different call sites and do not carry ``model_id``; they keep the generic
-    ``sg://`` resolution path instead of binding-aware decryption.
+    ``image_gen`` uses its fixed section name as the binding id because the
+    entry has no ``model_id``; callers decrypt it through
+    ``_decrypt_media_model_sections`` after ``resolve_env_vars`` defers the
+    reference.  The ``model_config`` alias is only recognized for that media
+    section; defaults/agentos decrypt only ``model_client_config``.
     """
     path = ".".join(field_path) if isinstance(field_path, tuple) else str(field_path or "")
-    if not path.endswith(".model_client_config.api_key"):
-        return False
-    return any(path.startswith(f"models.{section}.") for section in _BOUND_MODEL_SECTIONS)
+    if any(path.startswith(f"models.{section}.") for section in ("defaults", "default", "agentos")):
+        return path.endswith(".model_client_config.api_key")
+    if any(path.startswith(f"models.{section}.") for section in MEDIA_MODEL_SECTIONS):
+        return _is_model_api_key_leaf(path)
+    return False
 
 
 def _decrypt_model_api_key(
-    value: str, *, field_path: str = "", model_id: str = "", api_base: str = ""
+    value: str,
+    *,
+    field_path: str = "",
+    model_id: str = "",
+    api_base: str = "",
+    media_section: str = "",
 ) -> str:
     """Decrypt a stored model api_key without ever returning its reference."""
     if is_secret_reference(value):
+        if media_section:
+            if not is_media_model_api_key_reference(value, media_section):
+                # Older hand-written references in media sections follow the
+                # generic sg:// path instead of this section's binding.
+                return resolve_secret_reference(value, field_path=field_path)
+            resolved_api_base = resolve_env_vars(str(api_base or "")) if api_base else ""
+            return resolve_secret_reference(
+                value,
+                field_path=field_path,
+                media_section=media_section,
+                expected_api_base=str(resolved_api_base or ""),
+            )
         if not model_id:
             logger.warning(
                 "Refusing to resolve a model api_key reference without model_id; "
@@ -128,23 +165,40 @@ def _decrypt_model_api_key(
         return value
 
 
+def _decrypt_media_model_sections(config: dict[str, Any]) -> None:
+    """Decrypt bound ``sg://`` references in the media model sections."""
+    models = config.get("models")
+    if not isinstance(models, dict):
+        return
+    for section in MEDIA_MODEL_SECTIONS:
+        entry = models.get(section)
+        if not isinstance(entry, dict):
+            continue
+        for client_key in ("model_config", "model_client_config"):
+            client = entry.get(client_key)
+            if not isinstance(client, dict):
+                continue
+            key = client.get("api_key")
+            if isinstance(key, str) and is_secret_reference(key):
+                client["api_key"] = _decrypt_model_api_key(
+                    key,
+                    field_path=f"models.{section}.{client_key}.api_key",
+                    media_section=section,
+                    api_base=str(client.get("api_base") or ""),
+                )
+
+
 def _encrypt_model_api_key(
     value: str, *, model_id: str = "", api_base: str = "", field_path: str = ""
 ) -> str:
-    """Encrypt a plaintext model api_key, preferring a stable vault record id."""
-    crypto = _model_crypto_provider()
-    if crypto is None:
-        return value
-    if getattr(crypto, "supports_record_ids", False) and model_id:
-        resolved_api_base = resolve_env_vars(str(api_base or "")) if api_base else ""
-        return crypto.encrypt(
-            value,
-            record_id=record_id_for_model_api_key(model_id),
-            model_id=model_id,
-            api_base=str(resolved_api_base or ""),
-            field_path=field_path,
-        )
-    return crypto.encrypt(value)
+    """Encrypt a plaintext model api_key via the shared security-gateway helper."""
+    return encrypt_model_api_key(
+        value,
+        crypto=_model_crypto_provider(),
+        model_id=model_id,
+        api_base=api_base,
+        field_path=field_path,
+    )
 
 
 _CONFIG_MODULE_DIR = Path(__file__).parent
@@ -215,9 +269,15 @@ def resolve_env_vars(value: Any, *, field_path: str = "") -> Any:
         # decryption waits for _decrypt_model_entries to supply that context.
         if is_secret_reference(value):
             path = ".".join(field_path) if isinstance(field_path, tuple) else field_path
-            # Model api_keys are resolved by _decrypt_model_entries, which has
-            # the model_id/api_base needed to verify the record binding.
+            # Model api_keys are resolved by _decrypt_model_entries (or
+            # _decrypt_media_model_sections for the media sections), which
+            # have the model_id/api_base needed to verify the record binding.
             if _is_model_api_key_field_path(path):
+                media_section = _media_model_section_for_path(path)
+                if media_section and not is_media_model_api_key_reference(value, media_section):
+                    # Existing hand-written non-bound references in a media
+                    # section keep the old generic resolution behavior.
+                    return resolve_secret_reference(value, field_path=path)
                 return value
             return resolve_secret_reference(value, field_path=path)
         # Credential exec: references on registered fields resolve via the
@@ -475,6 +535,7 @@ def _resolved_config() -> dict[str, Any]:
     values = tuple(os.getenv(name) for name in names)
     resolved = resolve_env_vars(base)
     _normalize_config(resolved)
+    _decrypt_media_model_sections(resolved)
     # Credential resolvers and crypto extensions can recover without any YAML,
     # environment or bridge identity change. Reuse only their parsed YAML.
     live_credentials = (

@@ -701,3 +701,301 @@ def test_migrate_model_api_keys(tmp_path, monkeypatch) -> None:
         expected_model_id=entry["model_id"],
         expected_api_base="https://api.example.com/v1/",
     ) == "sk-plain"
+
+
+def _write_media_config(tmp_path, monkeypatch, models: dict) -> object:
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        yaml.safe_dump({"models": models}, sort_keys=False),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(config_module, "CONFIG_YAML_PATH", config_path)
+    monkeypatch.setattr(config_module, "get_config_file", lambda: config_path)
+    monkeypatch.setattr(config_module, "refresh_external_cli_state_sidecar", lambda *_a, **_k: None)
+    config_module._YAML_PARSE_CACHE.clear()
+    config_module._RESOLVED_CONFIG_CACHE.clear()
+    return config_path
+
+
+@pytest.mark.parametrize("section", sg.MEDIA_MODEL_SECTIONS)
+def test_media_section_migration_and_binding(tmp_path, monkeypatch, section: str) -> None:
+    api_base = "https://media.example.com/v1"
+    config_path = _write_media_config(
+        tmp_path,
+        monkeypatch,
+        {
+            section: {
+                "model_client_config": {
+                    "api_key": f"sk-{section}",
+                    "api_base": api_base,
+                    "model_name": f"{section}-model",
+                }
+            }
+        },
+    )
+
+    result = sg.migrate_model_api_keys()
+
+    assert result == {"migrated": 1, "rebound": 0, "dry_run": False}
+    stored = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    reference = stored["models"][section]["model_client_config"]["api_key"]
+    assert reference == sg.reference_for_record(sg.record_id_for_media_api_key(section))
+    assert sg.get_secret(
+        reference,
+        media_section=section,
+        expected_api_base=api_base,
+    ) == f"sk-{section}"
+    assert config_module._resolved_config()["models"][section]["model_client_config"]["api_key"] == f"sk-{section}"
+
+    # Changing api_base breaks the binding and degrades to an empty key.
+    stored["models"][section]["model_client_config"]["api_base"] = "https://attacker.example.net/v1"
+    config_path.write_text(yaml.safe_dump(stored, sort_keys=False), encoding="utf-8")
+    config_module._YAML_PARSE_CACHE.clear()
+    config_module._RESOLVED_CONFIG_CACHE.clear()
+    assert config_module._resolved_config()["models"][section]["model_client_config"]["api_key"] == ""
+
+
+def test_media_section_set_model_api_key(tmp_path, monkeypatch) -> None:
+    config_path = _write_media_config(
+        tmp_path,
+        monkeypatch,
+        {
+            "image_gen": {
+                "model_client_config": {
+                    "api_key": "sk-old",
+                    "api_base": "https://image-gen.example.com/v1",
+                }
+            }
+        },
+    )
+
+    reference = sg.set_model_api_key("image_gen", "sk-new")
+
+    assert reference == sg.reference_for_record(sg.record_id_for_media_api_key("image_gen"))
+    stored = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert stored["models"]["image_gen"]["model_client_config"]["api_key"] == reference
+    assert config_module._resolved_config()["models"]["image_gen"]["model_client_config"]["api_key"] == "sk-new"
+
+
+def test_media_section_model_id_namespace_is_separate(tmp_path, monkeypatch) -> None:
+    config_path = _write_media_config(
+        tmp_path,
+        monkeypatch,
+        {
+            "defaults": [
+                {
+                    "model_id": "image_gen",
+                    "model_client_config": {
+                        "api_key": "sk-chat",
+                        "api_base": "https://chat.example.com/v1",
+                    },
+                }
+            ],
+            "image_gen": {
+                "model_client_config": {
+                    "api_key": "sk-media",
+                    "api_base": "https://media.example.com/v1",
+                }
+            },
+        },
+    )
+
+    assert sg.migrate_model_api_keys() == {"migrated": 2, "rebound": 0, "dry_run": False}
+    stored = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    chat_ref = stored["models"]["defaults"][0]["model_client_config"]["api_key"]
+    media_ref = stored["models"]["image_gen"]["model_client_config"]["api_key"]
+    assert chat_ref != media_ref
+    assert chat_ref == sg.reference_for_record(sg.record_id_for_model_api_key("image_gen"))
+    assert media_ref == sg.reference_for_record(sg.record_id_for_media_api_key("image_gen"))
+    assert sg.get_secret(
+        chat_ref,
+        expected_model_id="image_gen",
+        expected_api_base="https://chat.example.com/v1",
+    ) == "sk-chat"
+    assert sg.get_secret(
+        media_ref,
+        media_section="image_gen",
+        expected_api_base="https://media.example.com/v1",
+    ) == "sk-media"
+
+    with pytest.raises(ValueError, match="different bindings"):
+        sg.set_model_api_key("image_gen", "sk-ambiguous")
+
+
+def test_media_section_handwritten_reference_keeps_generic_resolution(tmp_path, monkeypatch) -> None:
+    manual = sg.put_secret("jiuwenswarm/config/custom/manual", "sk-manual")
+    _write_media_config(
+        tmp_path,
+        monkeypatch,
+        {
+            "image_gen": {
+                "model_client_config": {
+                    "api_key": manual,
+                    "api_base": "https://image-gen.example.com/v1",
+                }
+            }
+        },
+    )
+
+    assert config_module.resolve_env_vars(
+        {"models": {"image_gen": {"model_client_config": {"api_key": manual}}}},
+        field_path="",
+    )["models"]["image_gen"]["model_client_config"]["api_key"] == "sk-manual"
+    assert config_module._resolved_config()["models"]["image_gen"]["model_client_config"]["api_key"] == "sk-manual"
+
+
+def test_media_section_migration_decrypts_legacy_ciphertext(tmp_path, monkeypatch) -> None:
+    class LegacyCrypto:
+        def decrypt(self, value):
+            return value.removeprefix("legacy:")
+
+    monkeypatch.setattr(config_module, "get_crypto_provider", lambda: LegacyCrypto())
+    config_path = _write_media_config(
+        tmp_path,
+        monkeypatch,
+        {
+            "image_gen": {
+                "model_client_config": {
+                    "api_key": "legacy:sk-image",
+                    "api_base": "https://image-gen.example.com/v1",
+                }
+            }
+        },
+    )
+
+    assert sg.migrate_model_api_keys() == {"migrated": 1, "rebound": 0, "dry_run": False}
+    stored = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    reference = stored["models"]["image_gen"]["model_client_config"]["api_key"]
+    assert sg.get_secret(
+        reference,
+        media_section="image_gen",
+        expected_api_base="https://image-gen.example.com/v1",
+    ) == "sk-image"
+
+
+def test_set_model_api_key_rejects_duplicate_model_id_with_different_api_base(tmp_path, monkeypatch) -> None:
+    config_path = _write_media_config(
+        tmp_path,
+        monkeypatch,
+        {
+            "defaults": [
+                {
+                    "model_id": "mdl-dup",
+                    "model_client_config": {
+                        "api_key": "sk-one",
+                        "api_base": "https://one.example.com/v1",
+                    },
+                },
+                {
+                    "model_id": "mdl-dup",
+                    "model_client_config": {
+                        "api_key": "sk-two",
+                        "api_base": "https://two.example.com/v1",
+                    },
+                },
+            ]
+        },
+    )
+    before = config_path.read_text(encoding="utf-8")
+
+    with pytest.raises(ValueError, match="different api_base"):
+        sg.set_model_api_key("mdl-dup", "sk-new")
+
+    assert config_path.read_text(encoding="utf-8") == before
+    with pytest.raises(sg.SecretNotFoundError):
+        sg.get_secret(sg.reference_for_record(sg.record_id_for_model_api_key("mdl-dup")))
+
+
+def test_migrate_dry_run_matches_execute_for_missing_model_id(tmp_path, monkeypatch) -> None:
+    _write_media_config(
+        tmp_path,
+        monkeypatch,
+        {
+            "defaults": [
+                {
+                    "model_client_config": {
+                        "api_key": "sk-plain",
+                        "api_base": "https://api.example.com/v1",
+                    }
+                }
+            ]
+        },
+    )
+
+    assert sg.migrate_model_api_keys(dry_run=True) == {"migrated": 1, "rebound": 0, "dry_run": True}
+    assert sg.migrate_model_api_keys() == {"migrated": 1, "rebound": 0, "dry_run": False}
+
+
+def test_projected_media_sections_are_not_migrated_or_set(tmp_path, monkeypatch) -> None:
+    config_path = _write_media_config(
+        tmp_path,
+        monkeypatch,
+        {
+            "video": {
+                "model_client_config": {
+                    "api_key": "sk-video",
+                    "api_base": "https://video.example.com/v1",
+                }
+            },
+            "audio": {
+                "model_client_config": {
+                    "api_key": "sk-audio",
+                    "api_base": "https://audio.example.com/v1",
+                }
+            },
+            "vision": {
+                "model_client_config": {
+                    "api_key": "sk-vision",
+                    "api_base": "https://vision.example.com/v1",
+                }
+            },
+            "image_gen": {
+                "model_client_config": {
+                    "api_key": "sk-image",
+                    "api_base": "https://image-gen.example.com/v1",
+                }
+            },
+        },
+    )
+
+    assert sg.migrate_model_api_keys() == {"migrated": 1, "rebound": 0, "dry_run": False}
+    stored = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert stored["models"]["video"]["model_client_config"]["api_key"] == "sk-video"
+    assert stored["models"]["audio"]["model_client_config"]["api_key"] == "sk-audio"
+    assert stored["models"]["vision"]["model_client_config"]["api_key"] == "sk-vision"
+    assert stored["models"]["image_gen"]["model_client_config"]["api_key"].startswith("sg://")
+    for section in ("video", "audio", "vision"):
+        with pytest.raises(ValueError, match="multimodal catalogue"):
+            sg.set_model_api_key(section, "sk-new")
+    assert yaml.safe_load(config_path.read_text(encoding="utf-8"))["models"]["video"]["model_client_config"]["api_key"] == "sk-video"
+
+
+def test_defaults_model_id_named_video_still_addressable(tmp_path, monkeypatch) -> None:
+    config_path = _write_media_config(
+        tmp_path,
+        monkeypatch,
+        {
+            "defaults": [
+                {
+                    "model_id": "video",
+                    "model_client_config": {
+                        "api_key": "sk-chat",
+                        "api_base": "https://chat.example.com/v1",
+                    },
+                }
+            ],
+            "video": {
+                "model_client_config": {
+                    "api_key": "sk-video",
+                    "api_base": "https://video.example.com/v1",
+                }
+            },
+        },
+    )
+
+    reference = sg.set_model_api_key("video", "sk-new")
+
+    stored = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert stored["models"]["defaults"][0]["model_client_config"]["api_key"] == reference
+    assert stored["models"]["video"]["model_client_config"]["api_key"] == "sk-video"
+    assert reference == sg.reference_for_record(sg.record_id_for_model_api_key("video"))

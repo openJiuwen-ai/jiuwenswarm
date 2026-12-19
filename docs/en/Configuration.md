@@ -151,10 +151,19 @@ api_key: sg://jiuwenswarm/config/models/<model_id>/api_key
 
 The reference is resolved when the configuration is loaded, so readers still
 receive plaintext. The current scope is
-`models.defaults/default/agentos.*.model_client_config.api_key`; other
-configuration fields (including `models.video/audio/vision/image_gen`) keep
-their existing encryption behavior. Migration warns when those sections still
-hold plaintext keys.
+`models.defaults/default/agentos.*.model_client_config.api_key` plus
+`models.image_gen.model_client_config.api_key` (and its
+`model_config.api_key` alias). `image_gen` has no `model_id` and uses the fixed
+binding ID `image_gen`, e.g.
+`jiuwenswarm-secrets set-model-api-key --model-id image_gen`; migration
+encrypts its plaintext key as well. `models.video/audio/vision` are managed by
+the multimodal catalogue (`multimodal`), which persists their credentials in
+the catalogue and `.env`; this change does not migrate them. Migration warns
+and skips plaintext or `sg://` values in those sections, and
+`set-model-api-key` rejects those three IDs; use the multimodal catalogue's
+own credential handling for them. Other configuration fields keep their
+existing encryption behavior; migration warns (but does not rewrite) plaintext
+keys in unsupported sections.
 
 - **Enable**: new installs default to
   `JIUWENSWARM_SECURITY_GATEWAY_ENABLED=1`; existing deployments can add that
@@ -179,11 +188,12 @@ hold plaintext keys.
   skipped.
 - **Settings page**: the edit dialog echoes the reference itself (`sg://...`),
   never the resolved plaintext; saving without edits preserves the reference.
-- **Model/endpoint binding**: the vault record stores `model_id` and a hash of
-  the normalized `api_base`. Loading requires both to match; changing
-  `api_base` or pointing another model's reference at this entry degrades to
-  an empty key instead of sending the secret to a new endpoint. After a
-  legitimate `api_base` change, run `set-model-api-key` again to rebind.
+- **Model/endpoint binding**: the vault record stores `model_id` (`image_gen`
+  uses the fixed ID `image_gen`) and a hash of the normalized `api_base`.
+  Loading requires both to match; changing `api_base` or pointing another
+  model's reference at this entry degrades to an empty key instead of sending
+  the secret to a new endpoint. After a legitimate `api_base` change, run
+  `set-model-api-key` again to rebind.
 - **Gateway scope**: this phase resolves references in AgentServer and the
   configuration panel; the Gateway configuration copy does not resolve
   `sg://` yet, matching the existing `exec:` transition state.
