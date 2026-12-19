@@ -149,6 +149,19 @@ By default, tools ask for approval before they run. If you would rather not conf
 
 > For detailed operation guide, see: [Quick Start](https://gitcode.com/openJiuwen/jiuwenswarm/blob/develop/docs/en/Quickstart.md)
 
+### Headless / One-Shot Execution (`jiuwenswarm-process` & SDKs)
+
+For cron jobs, CI pipelines, or embedding JiuwenSwarm as a component inside another program without starting Gateway or AgentServer, use the one-shot Process CLI (`jiuwenswarm-process`) or the thin Python/TypeScript SDKs:
+
+```bash
+# Non-interactive one-shot JSON execution (exits when complete)
+jiuwenswarm-process --run-json - <<'EOF'
+{"schema_version": "0.1", "type": "run", "input": "Explain the purpose of this project without changing files."}
+EOF
+```
+
+It supports per-invocation `permissions.tools` (`allow` / `ask` / `deny`), `output_schema` JSON validation, `max_turns`, `max_budget_usd`, and session resume via the request document's `session_id` (use `--session` only with direct prompt invocations, not `--run-json`). See [One-shot Process CLI](https://gitcode.com/openJiuwen/jiuwenswarm/blob/develop/docs/en/Process_CLI_Machine.md), [Model Connection Flags](https://gitcode.com/openJiuwen/jiuwenswarm/blob/develop/docs/en/Process_CLI_Model.md), and [Process SDKs](https://gitcode.com/openJiuwen/jiuwenswarm/blob/develop/sdks/README.md).
+
 ## Channels
 
 Enable a channel from the **Web UI**, or in `config.yaml` with `enabled: true` and the credentials for that platform, and you can talk to the same agent from an app you already have open.
@@ -174,6 +187,7 @@ Full index: [Documentation](https://gitcode.com/openJiuwen/jiuwenswarm/blob/deve
 - Memory: [Memory](https://gitcode.com/openJiuwen/jiuwenswarm/blob/develop/docs/en/Memory.md) · [Task Memory](https://gitcode.com/openJiuwen/jiuwenswarm/blob/develop/docs/en/TaskMemory.md) · [Coding Memory](https://gitcode.com/openJiuwen/jiuwenswarm/blob/develop/docs/en/CodingMemory.md)
 - Automation: [Scheduled Tasks](https://gitcode.com/openJiuwen/jiuwenswarm/blob/develop/docs/en/ScheduledTasks.md)
 - Terminal: [Quick Start (TUI)](https://gitcode.com/openJiuwen/jiuwenswarm/blob/develop/docs/en/Quickstart_tui.md) · [Slash Commands](https://gitcode.com/openJiuwen/jiuwenswarm/blob/develop/docs/en/SlashCommands.md) · [SwarmFlow (TUI)](https://gitcode.com/openJiuwen/jiuwenswarm/blob/develop/docs/en/TUISwarmFlowGuide.md)
+- Headless & SDKs: [Process CLI (Machine JSON)](https://gitcode.com/openJiuwen/jiuwenswarm/blob/develop/docs/en/Process_CLI_Machine.md) · [Process CLI (Model Flags)](https://gitcode.com/openJiuwen/jiuwenswarm/blob/develop/docs/en/Process_CLI_Model.md) · [Python / TypeScript SDKs](https://gitcode.com/openJiuwen/jiuwenswarm/blob/develop/sdks/README.md)
 - Extend and integrate: [MCP Configuration](https://gitcode.com/openJiuwen/jiuwenswarm/blob/develop/docs/en/MCPConfiguration.md) · [A2A](https://gitcode.com/openJiuwen/jiuwenswarm/blob/develop/docs/en/A2A.md) · [E2A Protocol](https://gitcode.com/openJiuwen/jiuwenswarm/blob/develop/docs/en/E2A-protocol.md)
 
 ## Latest Updates
