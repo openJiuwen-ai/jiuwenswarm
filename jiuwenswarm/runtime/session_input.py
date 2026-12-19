@@ -10,6 +10,19 @@ from typing import Any
 _STEER_IMAGE_FIELDS = frozenset({"type", "path", "filename", "mime_type", "size_bytes"})
 _STEER_IMAGE_MIME_TYPES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
 
+# Request keys that carry uploaded attachments. The steer-image validator and
+# the waiting-question free-text conversion both have to refuse such requests,
+# so the set lives here instead of being restated in each caller
+# (CR-10451-R3-001).
+ATTACHMENT_PARAM_KEYS: tuple[str, ...] = (
+    "files",
+    "attachments",
+    "images",
+    "image_files",
+    "audio_files",
+    "video_files",
+)
+
 
 class SessionInputMode(str, Enum):
     STEER = "steer"
@@ -61,7 +74,7 @@ def resolve_session_input_mode(params: Any) -> SessionInputMode | None:
 
 def validate_steer_image_references(params: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     """Validate the reference-only wire shape without touching the filesystem."""
-    for key in ("images", "image_files", "files", "attachments", "audio_files", "video_files"):
+    for key in ATTACHMENT_PARAM_KEYS:
         if params.get(key):
             raise ValueError("steering accepts uploaded image references only; send other attachments as a queued task")
     raw_items = params.get("media_items")
