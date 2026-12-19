@@ -73,6 +73,7 @@ class SessionAssembler:
         execution_request: AgentRequest | None = None,
         external_harness_binding: dict[str, Any] | None = None,
         moa_enabled: bool | None = None,
+        moa_model_enabled: bool | None = None,
         model_selection: Any = None,
         moa_can_access: Callable[[str, str], bool] | None = None,
         retain_moa_snapshot: bool = False,
@@ -89,6 +90,8 @@ class SessionAssembler:
             raise RuntimeError("session assembler is closing")
         if moa_enabled is not None and not isinstance(moa_enabled, bool):
             raise ValueError("moa_enabled must be a boolean")
+        if moa_model_enabled is not None and not isinstance(moa_model_enabled, bool):
+            raise ValueError("moa_model_enabled must be a boolean")
         if owner._is_session_scoped_adapter:
             owner._touch_session_adapter(session_id)
             return owner
@@ -216,6 +219,9 @@ class SessionAssembler:
                         "请新建会话后切换专家或运行时"
                     )
             effective_moa = False
+            effective_failover = False
+            failover_fingerprint = None
+            resolved_intent = None
             is_external_harness = (
                 (
                     isinstance(external_harness_binding, dict)
@@ -231,7 +237,10 @@ class SessionAssembler:
                 metadata = get_session_metadata(sid)
                 from agent_gateway.common.model_selection import ModelSelection
                 from jiuwenswarm.server.runtime.moa_runtime import (
-                    effective_moa_enabled, resolve_authorized_moa_group, resolve_moa_settings,
+                    resolve_authorized_moa_group, resolve_moa_settings,
+                )
+                from jiuwenswarm.server.runtime.model_group_failover import (
+                    resolve_model_group_failover, resolve_model_group_mode,
                 )
 
                 # Explicit stable selections win; legacy ordinary names are also an
@@ -247,6 +256,13 @@ class SessionAssembler:
                 selection = ModelSelection.model_validate(raw_selection) if raw_selection is not None else None
                 if selection is not None and selection.type == "model_group" and owner._is_cron_execution_session(sid):
                     raise ValueError("Scheduled task sessions only support a single model")
+                explicit_intent = moa_model_enabled
+                persisted_intent = metadata.get("moa_model_enabled")
+                resolved_intent = (
+                    explicit_intent if isinstance(explicit_intent, bool)
+                    else persisted_intent if isinstance(persisted_intent, bool)
+                    else None
+                )
                 mode = owner._session_instance_mode
                 previous_selection = metadata.get("model_selection")
                 previous_type = previous_selection.get("type") if isinstance(previous_selection, dict) else None
@@ -273,14 +289,22 @@ class SessionAssembler:
                     or existing._has_live_root_permission_owner(sid)  # pylint: disable=protected-access
                 )
                 if busy:
-                    effective_moa = getattr(existing, "_moa_enabled", False)
+                    existing_moa = bool(getattr(existing, "_moa_enabled", False))
+                    existing_failover_runtime = getattr(existing, "_model_group_failover", None)
+                    existing_mode = (
+                        "moa" if existing_moa
+                        else "failover" if existing_failover_runtime is not None
+                        else "none"
+                    )
+                    effective_moa = existing_moa
+                    effective_failover = existing_mode == "failover"
                     installed_selection = existing._collaboration_model_selection  # pylint: disable=protected-access
                     legacy_model_requested = selection is None and bool(model_name)
                     can_normalize_legacy_model = (
                         legacy_model_requested
                         and not switches_to_login_model
                         and installed_selection is not None
-                        and not getattr(existing, "_moa_enabled", False)
+                        and existing_mode == "none"
                     )
                     if can_normalize_legacy_model:
                         # Compare legacy transport choices using the same routing as execution.
@@ -307,7 +331,7 @@ class SessionAssembler:
                         # A child built from an ordinary model name and a later
                         # stable reference to that same model are not a switch.
                         installed_selection = selection
-                    if selection is not None and not getattr(existing, "_moa_enabled", False):
+                    if selection is not None and existing_mode == "none":
                         # Ordinary routing can apply a stable model after the child
                         # was built. Compare with that actual model, not its initial selection.
                         suffix = f":{selection.route_id}" if selection.route_id else ""
@@ -316,27 +340,47 @@ class SessionAssembler:
                         if cached is not None and cached[1] is getattr(existing, "_last_resolved_model", None):
                             installed_selection = selection
                     explicit_switch = model_selection is not None or bool(model_name)
-                    changes_moa_runtime = effective_moa and selection != installed_selection
-                    if not effective_moa and explicit_switch and not retain_moa_snapshot:
-                        changes_moa_runtime = effective_moa_enabled(
-                            self._configuration(), raw_selection, mode=mode,
-                            is_cron=owner._is_cron_execution_session(sid),
+                    target_selection = selection if explicit_switch else installed_selection
+                    target_mode = resolve_model_group_mode(
+                        self._configuration(), target_selection, mode=mode,
+                        is_cron=owner._is_cron_execution_session(sid),
+                        moa_model_enabled=resolved_intent,
+                    )
+                    changes_group_runtime = (
+                        target_mode != existing_mode
+                        or (
+                            existing_mode != "none"
+                            and explicit_switch
+                            and selection != installed_selection
                         )
-                    if not retain_moa_snapshot and explicit_switch and changes_moa_runtime:
+                    )
+                    if not retain_moa_snapshot and changes_group_runtime:
                         logger.warning(
                             "[JiuWenSwarm] model switch rejected on busy session: session_id=%s "
-                            "requested=%s model_name=%s installed=%s",
+                            "requested=%s model_name=%s installed=%s mode=%s->%s",
                             sid,
                             selection,
                             model_name,
                             installed_selection,
+                            existing_mode,
+                            target_mode,
                         )
                         raise RuntimeError("Model selection cannot change while the session is executing")
                     # Preserve snapshots for MoA work and passive lookups.
                     # Ordinary requests keep their request-scoped model selection.
-                    if effective_moa or not explicit_switch:
+                    if existing_mode != "none" or not explicit_switch:
                         selection = installed_selection
                     moa_fingerprint = getattr(existing, "_moa_fingerprint", None)
+                    if effective_failover:
+                        failover_runtime = existing_failover_runtime
+                        failover_fingerprint = getattr(failover_runtime, "fingerprint", None)
+                        if selection is not None and moa_can_access is not None:
+                            resolve_authorized_moa_group(
+                                existing._instance_overrides.get("moa_config_snapshot")  # pylint: disable=protected-access
+                                or self._configuration(),
+                                selection,
+                                can_access=moa_can_access,
+                            )
                     if effective_moa and moa_can_access is not None:
                         # Read the same-class child's installed snapshot, not global settings.
                         resolve_authorized_moa_group(
@@ -354,21 +398,42 @@ class SessionAssembler:
                         from jiuwenswarm.server.runtime.model_routing_registry import ModelSelectionResolver
 
                         selection = ModelSelectionResolver(ModelCatalog(moa_snapshot)).restore(selection)
-                    effective_moa = effective_moa_enabled(
+                    group_mode = resolve_model_group_mode(
                         moa_snapshot, selection, mode=mode,
                         is_cron=owner._is_cron_execution_session(sid),
+                        moa_model_enabled=resolved_intent,
                     )
+                    effective_moa = group_mode == "moa"
+                    effective_failover = group_mode == "failover"
                     if effective_moa:
                         _, _, moa_fingerprint = resolve_moa_settings(
                             moa_snapshot, selection,
                             **({"can_access": moa_can_access} if moa_can_access is not None else {}),
                         )
+                    elif effective_failover:
+                        failover_runtime = resolve_model_group_failover(
+                            moa_snapshot, selection,
+                            **({"can_access": moa_can_access} if moa_can_access is not None else {}),
+                        )
+                        failover_fingerprint = failover_runtime.fingerprint
                     else:
                         moa_snapshot = None
-                if not busy or not effective_moa:
+                fixed_group_mode = effective_moa or effective_failover
+                if not busy or not fixed_group_mode:
                     if model_selection is not None and selection is not None:
                         from jiuwenswarm.server.runtime.session.session_metadata import update_session_model_selection
-                        update_session_model_selection(sid, selection.model_dump())
+                        update_session_model_selection(
+                            sid, selection.model_dump(),
+                            **(
+                                {"moa_model_enabled": moa_model_enabled}
+                                if moa_model_enabled is not None else {}
+                            ),
+                        )
+                    elif not busy and selection is not None and moa_model_enabled is not None:
+                        from jiuwenswarm.server.runtime.session.session_metadata import update_session_model_selection
+                        update_session_model_selection(
+                            sid, selection.model_dump(), moa_model_enabled=moa_model_enabled,
+                        )
                     elif selection is None and (switches_from_group or switches_to_login_model):
                         from jiuwenswarm.server.runtime.session.session_metadata import (
                             switch_session_to_legacy_model,
@@ -376,10 +441,17 @@ class SessionAssembler:
 
                         metadata = switch_session_to_legacy_model(sid, model_name)
                 if existing is not None and not busy:
-                    if (
+                    existing_failover_runtime = getattr(existing, "_model_group_failover", None)
+                    existing_effective_failover = existing_failover_runtime is not None
+                    existing_failover_fingerprint = getattr(existing_failover_runtime, "fingerprint", None)
+                    model_changed = (
                         effective_moa != getattr(existing, "_moa_enabled", False)
                         or moa_fingerprint != getattr(existing, "_moa_fingerprint", None)
-                    ):
+                    )
+                    failover_changed = effective_failover != existing_effective_failover
+                    if effective_failover and failover_fingerprint != existing_failover_fingerprint:
+                        failover_changed = True
+                    if model_changed or failover_changed:
                         # Rebuild under the same lock used for session creation, then
                         # restore disk history before the next turn can enter.
                         await existing.cleanup()
@@ -586,9 +658,13 @@ class SessionAssembler:
                 config = {**(config or {}), "project_dir": permission_project_dir}
             client_app = conversation_app(metadata)
             config = {**(config or {}), "cron_execution": cron_execution, "moa_enabled": effective_moa,
+                      "moa_model_enabled": resolved_intent is not False,
                       "moa_model_selection": selection.model_dump() if selection is not None else None,
                       "left_out_capabilities": client_app.leaves_out if client_app else frozenset()}
             if moa_snapshot is not None:
+                # Freeze model-group inputs for both MoA and failover children;
+                # the adapter still resolves the three-state mode before
+                # deciding whether any MoA runtime is built.
                 config["moa_config_snapshot"] = moa_snapshot
                 config["moa_can_access"] = moa_can_access
             # 企业版正常路径：与 AgentManager 建根实例相同，create_instance 的

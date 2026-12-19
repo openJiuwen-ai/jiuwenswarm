@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
+from typing import Any
 
 from agent_gateway.common.model_selection import ModelSelection
 from agent_gateway.common.protocol_ids import is_valid_session_id
@@ -82,15 +83,20 @@ def validate_model_mode(model_mode: object, selection_type: str | None) -> None:
 
 def set_session_model_selection(
     session_id: str, selection: ModelSelection, *, model_mode: str | None = None,
+    moa_model_enabled: bool | None = None,
 ) -> None:
     from jiuwenswarm.common.external_providers import provider
 
     session_id = str(session_id or "").strip()
     _metadata_path(session_id)  # Validate before entering the shared writer.
+    if moa_model_enabled is not None and not isinstance(moa_model_enabled, bool):
+        raise ValueError("moa_model_enabled must be a boolean")
     validate_model_mode(model_mode, selection.type)
-    if model_mode is None:
-        provider("session_metadata").update_session_model_selection(session_id, selection.model_dump())
-    else:
-        provider("session_metadata").update_session_model_selection(
-            session_id, selection.model_dump(), model_mode=model_mode,
-        )
+    kwargs: dict[str, Any] = {}
+    if model_mode is not None:
+        kwargs["model_mode"] = model_mode
+    if moa_model_enabled is not None:
+        kwargs["moa_model_enabled"] = moa_model_enabled
+    provider("session_metadata").update_session_model_selection(
+        session_id, selection.model_dump(), **kwargs,
+    )

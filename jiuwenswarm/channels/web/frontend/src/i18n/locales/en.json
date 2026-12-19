@@ -3443,6 +3443,10 @@
     "completed": "Completed",
     "cancelled": "Cancelled"
   },
+  "moaModel": {
+    "toggleLabel": "MoA",
+    "busyHint": "Cannot change MoA while a reply is in progress"
+  },
   "plan": {
     "toolbarTag": "Plan",
     "toggleLabel": "Plan Mode",
