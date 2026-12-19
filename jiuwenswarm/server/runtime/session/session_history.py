@@ -1537,7 +1537,8 @@ def _tool_stats_empty() -> dict[str, Any]:
 # depending on whether a cached state exists).
 #   1: ``success=False`` / ``status == "error"`` only.
 #   2: plain prefixed rail rejections (``[PERMISSION_DENIED]`` ...) count as failed.
-_TOOL_STATS_RULES_VERSION = 2
+#   3: business rejection (``applied=false`` / ``status=rejected``) counts as failed.
+_TOOL_STATS_RULES_VERSION = 3
 
 
 def _tool_stats_reset_state() -> dict[str, Any]:
@@ -1580,9 +1581,43 @@ _TOOL_STATS_FAILURE_PREFIXES = (
 )
 
 
+def _tool_stats_frame_has_error_message(record: dict[str, Any]) -> bool:
+    """帧级 error_message / error 非空即失败（覆盖 result 只有展示文本的形状）。"""
+    for key in ("error_message", "error"):
+        value = record.get(key)
+        if isinstance(value, str) and value.strip() and value.strip().lower() != "none":
+            return True
+    return False
+
+
+def _tool_stats_has_business_failure(result: Any) -> bool:
+    """只对 dict / JSON 对象查业务拒绝态，不把裸文本启发式扩进统计。"""
+    value = result
+    if isinstance(value, str):
+        text = value.strip()
+        if not text or text[0] not in "{[":
+            return False
+        try:
+            value = json.loads(text)
+        except (TypeError, ValueError):
+            return False
+    if not isinstance(value, dict):
+        return False
+    from jiuwenswarm.agents.harness.common.tool_result_schema import (
+        business_failure_signal,
+    )
+
+    return business_failure_signal(value)[0]
+
+
 def _tool_stats_is_failed(result: Any, status: Any) -> bool:
     if status == "error":
         return True
+    try:
+        if _tool_stats_has_business_failure(result):
+            return True
+    except Exception:  # noqa: BLE001 - 统计不得中断会话主流程
+        pass
     text = result if isinstance(result, str) else (
         json.dumps(result, ensure_ascii=False) if result is not None else "")
     head = text[:30]
@@ -1679,7 +1714,10 @@ def _tool_stats_scan_once(session_id: str, sessions_root: str | None) -> None:
                 continue
             name = name or str(rec.get("tool_name") or "unknown")
             stats["total"] += 1
-            if _tool_stats_is_failed(rec.get("result"), rec.get("status")):
+            failed = _tool_stats_is_failed(
+                rec.get("result"), rec.get("status")
+            ) or _tool_stats_frame_has_error_message(rec)
+            if failed:
                 stats["failed"] += 1
                 bucket = by_tool.setdefault(name, {"success": 0, "failed": 0})
                 bucket["failed"] += 1

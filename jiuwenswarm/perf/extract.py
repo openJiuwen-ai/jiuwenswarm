@@ -6,6 +6,11 @@ import json
 import logging
 from typing import Any
 
+from jiuwenswarm.agents.harness.common.tool_result_schema import (
+    business_failure_signal,
+    normalize_tool_result,
+)
+
 logger = logging.getLogger(__name__)
 
 _OK_STATUS_VALUES = frozenset({"ok", "success", "succeeded", "completed", "skipped"})
@@ -167,23 +172,33 @@ def _looks_like_success_text(text: str) -> bool:
     return False
 
 
+def _explicit_error_text(err: Any) -> str | None:
+    if not err:
+        return None
+    text = str(err).strip()
+    if not text or text.lower() == "none" or _looks_like_success_text(text):
+        return None
+    return text[:512]
+
+
 def _extract_explicit_error_field(result: Any) -> str | None:
     """Read only explicit error fields —never treat informational message as failure."""
     if result is None:
         return None
     if isinstance(result, dict):
-        err = result.get("error")
-        if err:
-            text = str(err).strip()
-            if text and not _looks_like_success_text(text):
-                return text[:512]
+        for key in ("error", "error_message"):
+            text = _explicit_error_text(result.get(key))
+            if text:
+                return text
         return None
     if hasattr(result, "error"):
-        err = getattr(result, "error", None)
-        if err:
-            text = str(err).strip()
-            if text and not _looks_like_success_text(text):
-                return text[:512]
+        text = _explicit_error_text(getattr(result, "error", None))
+        if text:
+            return text
+    if hasattr(result, "error_message"):
+        text = _explicit_error_text(getattr(result, "error_message", None))
+        if text:
+            return text
     return None
 
 
@@ -191,14 +206,22 @@ def tool_status_from_result(result: Any) -> str:
     if result is None:
         return "ok"
 
+    if isinstance(result, str):
+        # 权限 / 参数拒绝等裸文本失败由统一归一器识别；未命中时继续走原有
+        # execution error / timeout / traceback 文本启发式。
+        if normalize_tool_result(result)["status"] != "success":
+            return "error"
+
     if isinstance(result, dict):
+        if business_failure_signal(result)[0]:
+            return "error"
+        if _extract_explicit_error_field(result):
+            return "error"
         if "success" in result:
             return "ok" if bool(result["success"]) else "error"
         status = _normalize_status(result.get("status"))
         if status is not None:
             return status
-        if _extract_explicit_error_field(result):
-            return "error"
         return "ok"
 
     if hasattr(result, "success"):

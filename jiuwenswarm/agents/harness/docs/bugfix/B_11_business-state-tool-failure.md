@@ -44,20 +44,17 @@ PPT 轮次里 `invoke_tool("apply_ops", ...)` 返回：
   同口径——**全部单项失败才算失败**（部分成功是真实业务语义，混合批量结果不能整体判失败，
   否则会被计入 `tool_failure_loop`）。同一层显式 `success=true` 优先（与 `has_failure_signal`
   的 success 优先序一致），包装器的 success 不掩盖内层失败——两个消费方都逐层下探同一组键。
-- 判定分层，顶层保持保守：`normalize_tool_result` **不改**业务态映射（S1 不变量），只让
-  `_unwrap_tool_failure` 与 `_infer_tool_result_error` 在**每一层信封**上查
-  `business_failure_signal`，因此 `{"result": "<json text>"}` 这类包装能被剥开。
+- 判定分层，顶层保留字符串启发式：`_unwrap_tool_failure` 直接以 `normalize_tool_result`
+  的结论为准（含结构化信封失败与操作键门控的业务拒绝），`_infer_tool_result_error` 的顶层
+  判定后，嵌套层复用同一组门控（`_nested_business_failure` +
+  `_envelope_structural_failure` + 直接 `data` dict 的 `_is_failure_payload`）。
   下探键统一为 `result` / `data` / `raw_output` / `rawOutput`（`data` 是 openjiuwen
   `ToolOutput` 的载荷键），两 rail 不得各用一套键；**任一键命中失败即失败**，同一层里干净的
   兄弟信封不能掩盖被拒载荷。
-- `_infer_tool_result_error` 改为"嵌套优先、`success` 兜底"：先判 `success=false` / `is_error` /
-  `ok=false` / `status` / `exit_code` / 业务拒绝态，再递归 `result` / `data` / `raw_output` / `rawOutput`
-  （字符串值只有 JSON / 失败前缀 / 短文本才做全文判定），最后才用 `success=true` 收尾。
-  字符串已成功解析为 dict/list 时直接返回结构化结论，不再对序列化原文套全文正则——否则正文里
-  恰好提到 `exit code: 1` / `success: False` 的成功结果会被误标失败。
-- 嵌套字符串做**有界扫描**：JSON 文本、`MCP error` / `[ERROR]` / `[TOOL_NOT_AVAILABLE]` 前缀、
-  或 ≤500 字符的短文本才进入全文判定。`invoke_tool` 的 `result` 常是目标工具的完整正文
-  （文件内容、日志），对任意长正文套 `exit code` / `success: False` 正则会误报。
+- `_infer_tool_result_error`：顶层先判 `success=false` / `is_error` / `ok=false` / `status` /
+  `exit_code` / 业务拒绝态，再按归一器同一组门控检查嵌套信封，最后才用 `success=true` 收尾。
+  已成功解析为 dict/list 的字符串直接返回结构化结论，不再对序列化原文套全文正则；嵌套裸文本
+  和列表属于业务数据，不重新套用顶层失败启发式（业务拒绝仍只认含操作键的载荷）。
 - `normalize_tool_result` 的文本路径新增 `MCP error` 前缀（失败独有，成功输出不会以其开头），
   `error_code=mcp_tool_error`，与 MCP 补偿层同名。
 
@@ -91,3 +88,16 @@ PPT 轮次里 `invoke_tool("apply_ops", ...)` 返回：
   本次只保证模型侧、失败统计与 wire 帧 `is_error` 正确；UI 闭环需 relay-claw 改动。
 - 业务态白名单只收 `rejected / denied / blocked`。若后续出现新的"成功 RPC + 失败业务态"
   词表（如 `aborted`），按 S_08 N10 的准入标准评估后加入，不要放宽成模糊匹配。
+
+## 后续修订
+
+归一器现在把业务拒绝写成工具级 `status=error` + `error_code=business_rejected`，供
+tool_stats / perf / `tool_result` 帧消费，取代本文"顶层不改业务态映射"的早期决策。S1 的
+约束范围收窄为 a2a forwarded/cancelled、deepresearch kind 等**任务态**不得映射为工具
+`status`。归一器在 `data` 与 `result` / `raw_output` 信封上识别结构化失败
+（`success=false` / `status=error` 等），业务拒绝仍只对含 `applied` / `failures` / `errors`
+的载荷判失败且不扫描列表，避免把域数据里的业务字段误判为失败。
+`ToolResultErrorDetector.has_error` 复用同一组下探函数（`_envelope_structural_failure` +
+`_nested_business_failure`）并识别单独 `error` / `error_message` 矛盾，与归一器的信封判定面一致；
+`_unwrap_tool_failure` 与 `_infer_tool_result_error` 复用同一组嵌套门控，不重新扫描嵌套裸文本
+或列表。
