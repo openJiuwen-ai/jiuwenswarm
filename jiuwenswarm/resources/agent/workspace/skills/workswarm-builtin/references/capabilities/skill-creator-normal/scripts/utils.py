@@ -17,7 +17,7 @@ def parse_skill_md(skill_path: Path) -> tuple[str, str, str]:
     Raises:
         ValueError: If SKILL.md is missing frontmatter.
     """
-    content = (skill_path / "SKILL.md").read_text()
+    content = (skill_path / "SKILL.md").read_text(encoding="utf-8")
     lines = content.split("\n")
 
     if lines[0].strip() != "---":

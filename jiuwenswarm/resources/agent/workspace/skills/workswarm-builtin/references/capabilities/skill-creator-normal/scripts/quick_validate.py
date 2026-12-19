@@ -31,7 +31,10 @@ def validate_skill(skill_path: Path | str) -> tuple[bool, str]:
         return False, "SKILL.md not found"
 
     # Read and validate frontmatter
-    content = skill_md.read_text()
+    try:
+        content = skill_md.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return False, "SKILL.md must be saved as UTF-8"
     if not content.startswith("---"):
         return False, "No YAML frontmatter found"
 
@@ -218,7 +221,7 @@ def main() -> None:
         sys.exit(1)
 
     valid, message = validate_skill(sys.argv[1])
-    logger.info("%s", message)
+    logger.log(logging.INFO if valid else logging.ERROR, "%s", message)
     sys.exit(0 if valid else 1)
 
 
