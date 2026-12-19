@@ -21,6 +21,10 @@ from openjiuwen.core.foundation.llm import AssistantMessage, ToolCall
 from openjiuwen.core.single_agent.rail.base import ToolCallInputs
 from openjiuwen.harness.schema.task import TodoStatus
 
+from jiuwenswarm.agents.harness.common.rails.task_execution_rail import (
+    SKILL_TURBO_OUTER_TODO_ACTIVE_EXTRA_KEY,
+)
+
 
 class _FakeSession:
     def __init__(self) -> None:
@@ -86,6 +90,57 @@ def _events_since(session: _FakeSession, start: int) -> list[str]:
 
 def _payload(session: _FakeSession, index: int) -> dict:
     return session.payloads[index]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("statuses", "expected"),
+    [
+        ({}, False),
+        ({"prep": TodoStatus.IN_PROGRESS, "outline": TodoStatus.PENDING}, True),
+        ({"outline": TodoStatus.PENDING}, True),
+        ({"outline": TodoStatus.COMPLETED}, False),
+    ],
+)
+async def test_turbo_receives_unfinished_outer_todo_state(statuses, expected) -> None:
+    rail, _ = _rail(statuses)
+    session = _FakeSession()
+    await rail.before_invoke(SimpleNamespace())
+    if statuses:
+        await rail.after_tool_call(_todo_ctx(session, "create"))
+    before = list(session.events)
+    ctx = _work_ctx(session, "skill_acceleration_exec")
+    await rail.before_tool_call(ctx)
+    assert ctx.extra[SKILL_TURBO_OUTER_TODO_ACTIVE_EXTRA_KEY] is expected
+    other = _work_ctx(session)
+    await rail.before_tool_call(other)
+    assert SKILL_TURBO_OUTER_TODO_ACTIVE_EXTRA_KEY not in other.extra
+    assert session.events == before
+
+
+@pytest.mark.asyncio
+async def test_turbo_ignores_persistent_reminders_after_last_step_completes() -> None:
+    rail, _ = _rail({})
+    session = _FakeSession()
+    await rail.before_invoke(SimpleNamespace())
+    reminder = {"id": "remind", "content": "提醒", "status": "pending", "meta_data": {"persistent": True}}
+    for status, expected in (("in_progress", True), ("completed", False)):
+        rows = [reminder, {"id": "prep", "content": "准备", "status": status}]
+        await rail._apply_rows(session, rows, rail._todo_rows)
+        ctx = _work_ctx(session, "skill_acceleration_exec")
+        await rail.before_tool_call(ctx)
+        assert ctx.extra[SKILL_TURBO_OUTER_TODO_ACTIVE_EXTRA_KEY] is expected
+
+
+@pytest.mark.asyncio
+async def test_turbo_loads_prior_todos_only_on_resume() -> None:
+    rail, _ = _rail({"outline": TodoStatus.IN_PROGRESS})
+    session = _FakeSession()
+    for query, expected in (("继续", True), ("新建文档", False)):
+        await rail.before_invoke(SimpleNamespace(inputs=SimpleNamespace(query=query)))
+        ctx = _work_ctx(session, "skill_acceleration_exec")
+        await rail.before_tool_call(ctx)
+        assert ctx.extra[SKILL_TURBO_OUTER_TODO_ACTIVE_EXTRA_KEY] is expected
 
 
 @pytest.mark.asyncio
