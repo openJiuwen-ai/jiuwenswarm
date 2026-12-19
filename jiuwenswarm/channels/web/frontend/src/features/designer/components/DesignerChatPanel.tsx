@@ -41,6 +41,7 @@ import { isDesignerPreviewGraph } from '../designerBootstrapGraph';
 import { designerChatStopControl, isDesignerChatStoppable, isDesignerModelMenuLocked } from '../designerGraphLock';
 import { useDesignerRunStore } from '../designerRunStore';
 import { useDesignerStore } from '../designerStore';
+import type { DesignerExecutionGraph } from '../executionGraphTypes';
 import { useDesignerUiStore } from '../designerUiStore';
 import { designerAssetPreviewUrl } from '../designerAssetUrl';
 import {
@@ -154,9 +155,17 @@ function MentionKindIcon({ type }: { type: string }) {
 const EMPTY_MESSAGES: Message[] = [];
 
 export function DesignerChatPanel() {
-  const { t } = useTranslation();
   const domainGraph = useDesignerStore((state) => state.domainGraph);
   const sessionId = String(domainGraph?.metadata?.session_id ?? '').trim() || null;
+  // Remount transient controls (attachments, mentions and pending actions) on session changes.
+  return <DesignerSessionChat key={sessionId} sessionId={sessionId} domainGraph={domainGraph} />;
+}
+
+function DesignerSessionChat({ sessionId, domainGraph }: {
+  sessionId: string | null;
+  domainGraph: DesignerExecutionGraph | null;
+}) {
+  const { t } = useTranslation();
   const messages = useChatStore((state) =>
     sessionId ? state.runtimes[sessionId]?.messages ?? EMPTY_MESSAGES : EMPTY_MESSAGES,
   );
@@ -177,8 +186,22 @@ export function DesignerChatPanel() {
   const toggleChatSidebar = useDesignerUiStore((state) => state.toggleChatSidebar);
   const bodyRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [draft, setDraft] = useState('');
+  const [unboundDraft, setUnboundDraft] = useState('');
+  const draft = useChatStore((state) => sessionId ? state.runtimes[sessionId]?.inputValue ?? '' : unboundDraft);
+  const setDraft = useCallback((value: string) => {
+    if (sessionId) useChatStore.getState().setInputValue(sessionId, value);
+    else setUnboundDraft(value);
+  }, [sessionId]);
   const [attachments, setAttachments] = useState<ComposerDraft[]>([]);
+  const pendingAttachments = useRef(attachments);
+  useLayoutEffect(() => {
+    pendingAttachments.current = attachments;
+  }, [attachments]);
+  useEffect(() => () => {
+    for (const item of pendingAttachments.current) {
+      if (item.previewUrl?.startsWith('blob:')) URL.revokeObjectURL(item.previewUrl);
+    }
+  }, []);
   const [attachError, setAttachError] = useState('');
   const [sending, setSending] = useState(false);
   const [stopPending, setStopPending] = useState(false);
@@ -307,7 +330,7 @@ export function DesignerChatPanel() {
         el.setSelectionRange(next.caret, next.caret);
       });
     },
-    [atMenu, draft],
+    [atMenu, draft, setDraft],
   );
 
   const onDraftChange = useCallback((event: ChangeEvent<HTMLTextAreaElement>) => {
@@ -315,7 +338,7 @@ export function DesignerChatPanel() {
     setDraft(value);
     const token = detectMentionQuery(value, event.target.selectionStart ?? value.length, allMentionOptions);
     setAtMenu(token ? { ...token, index: 0 } : null);
-  }, [allMentionOptions]);
+  }, [allMentionOptions, setDraft]);
 
   useEffect(() => {
     const el = bodyRef.current;
@@ -415,7 +438,9 @@ export function DesignerChatPanel() {
           setAttachError(map[converted.error] || t('designer.chat.unsupported'));
           return;
         }
-        setDraft('');
+        if (!sessionId || useChatStore.getState().runtimes[sessionId]?.inputValue === draft) {
+          setDraft('');
+        }
         attachments.forEach((item) => {
           if (item.previewUrl?.startsWith('blob:')) URL.revokeObjectURL(item.previewUrl);
         });
@@ -444,7 +469,7 @@ export function DesignerChatPanel() {
       .finally(() => {
         setSending(false);
       });
-  }, [attachments, blockedProblem, chatBusy, domainGraph, draft, selectedModelName, sessionId, t]);
+  }, [attachments, blockedProblem, chatBusy, domainGraph, draft, selectedModelName, sessionId, setDraft, t]);
 
   const handleStop = useCallback(() => {
     if (!sessionId || stopPending) return;
