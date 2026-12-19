@@ -1755,6 +1755,9 @@ async def uninstall_container(
         # Keep a tombstone; the Gateway removes the directory and records in its
         # post-response sync (or at startup) after the runtime is idle.
         await _tombstone_bundle_version(store, record.bundle_id, record.version)
+        await _cleanup_uninstalled_bundle_data(
+            manager, store, record, excluding_bundle=(record.bundle_id, record.version),
+        )
         return {"reports": [_success_report(record.bundle_id)], "bundle": None}
     root = bundle_version_dir(manager.install_dir, record.bundle_id, record.version)
     if root.exists():
@@ -1767,7 +1770,49 @@ async def uninstall_container(
     if bundle_dir.is_dir() and not any(bundle_dir.iterdir()):
         await asyncio.to_thread(_remove_directory, bundle_dir)
     await asyncio.to_thread(_refresh_bundle_statuses, store, record.bundle_id)
+    await _cleanup_uninstalled_bundle_data(manager, store, record)
     return {"reports": [_success_report(record.bundle_id)], "bundle": None}
+
+
+def _has_remaining_package_copy(
+    store: ExtensionInstallState,
+    package_id: str,
+    *,
+    excluding_bundle: tuple[str, str] | None = None,
+) -> bool:
+    """Return whether another non-uninstalling standalone or bundle copy still owns package_id."""
+
+    for item in store.packages():
+        if item.package_id == package_id and item.status not in {"failed", "uninstalling"}:
+            return True
+    for bundle in store.bundles():
+        if excluding_bundle is not None and (bundle.bundle_id, bundle.version) == excluding_bundle:
+            continue
+        if bundle.status in {"failed", "uninstalling"}:
+            continue
+        if any(member.package_id == package_id for member in bundle.member_records):
+            return True
+    return False
+
+
+async def _cleanup_uninstalled_bundle_data(
+    manager: Any,
+    store: ExtensionInstallState,
+    record: ExtensionBundleRecord,
+    *,
+    excluding_bundle: tuple[str, str] | None = None,
+) -> None:
+    """Delete durable state/store for AgentServer members with no remaining installed copy."""
+
+    cleanup = getattr(manager, "cleanup_package_data", None)
+    if cleanup is None:
+        return
+    for member in record.member_records:
+        if member.domain != DOMAIN_AGENT_SERVER:
+            continue
+        if _has_remaining_package_copy(store, member.package_id, excluding_bundle=excluding_bundle):
+            continue
+        await cleanup(member.package_id)
 
 
 async def _tombstone_bundle_version(

@@ -12,8 +12,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import shutil
-from collections.abc import Awaitable, Callable, Mapping, Sequence
-from contextlib import ExitStack
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from pathlib import Path
 
@@ -67,6 +67,56 @@ logger = logging.getLogger(__name__)
 CODE_MANAGER_NOT_INITIALIZED = "EXTENSION_MANAGER_NOT_INITIALIZED"
 
 
+class _PreservableJsonState(JsonState):
+    """JsonState that skips durable-data deletion during non-uninstall deactivations."""
+
+    def __init__(self, directory: Path) -> None:
+        super().__init__(directory)
+        self._preserved_packages: dict[str, int] = {}
+
+    @contextmanager
+    def preserve_package(self, package_id: str) -> Iterator[None]:
+        self._preserved_packages[package_id] = self._preserved_packages.get(package_id, 0) + 1
+        try:
+            yield
+        finally:
+            remaining = self._preserved_packages.get(package_id, 0) - 1
+            if remaining > 0:
+                self._preserved_packages[package_id] = remaining
+            else:
+                self._preserved_packages.pop(package_id, None)
+
+    async def cleanup_package(self, package_id: str, *, reason: str = "uninstall") -> None:
+        if reason == "uninstall" and self._preserved_packages.get(package_id, 0) > 0:
+            return
+        await super().cleanup_package(package_id, reason=reason)
+
+
+class _PreservableJsonStore(JsonStore):
+    """JsonStore that skips durable-data deletion during non-uninstall deactivations."""
+
+    def __init__(self, directory: Path) -> None:
+        super().__init__(directory)
+        self._preserved_packages: dict[str, int] = {}
+
+    @contextmanager
+    def preserve_package(self, package_id: str) -> Iterator[None]:
+        self._preserved_packages[package_id] = self._preserved_packages.get(package_id, 0) + 1
+        try:
+            yield
+        finally:
+            remaining = self._preserved_packages.get(package_id, 0) - 1
+            if remaining > 0:
+                self._preserved_packages[package_id] = remaining
+            else:
+                self._preserved_packages.pop(package_id, None)
+
+    async def cleanup_package(self, package_id: str, *, reason: str = "uninstall") -> None:
+        if reason == "uninstall" and self._preserved_packages.get(package_id, 0) > 0:
+            return
+        await super().cleanup_package(package_id, reason=reason)
+
+
 class ExtensionManager:
     """Stable host entry; all control-plane work is delegated to ``Registry``."""
 
@@ -86,8 +136,8 @@ class ExtensionManager:
         self._poll_interval = poll_interval
         self._dependency_timeout = dependency_timeout
         self._lock_timeout = lock_timeout
-        self._store = JsonStore(store_dir) if store_dir is not None else None
-        self._states = JsonState(state_dir) if state_dir is not None else None
+        self._store = _PreservableJsonStore(store_dir) if store_dir is not None else None
+        self._states = _PreservableJsonState(state_dir) if state_dir is not None else None
         self._state_dependencies = StateDependencies() if self._states is not None else None
         self._registry = Registry()
         self._operation_lock = asyncio.Lock()
@@ -136,6 +186,39 @@ class ExtensionManager:
         """Return the collector shared by Core state Ops and the WebUI host."""
 
         return self._state_dependencies
+
+    @contextmanager
+    def _preserve_package_data(self, package_id: str) -> Iterator[None]:
+        """Keep durable state/store intact while unloading a package without uninstalling it."""
+        with ExitStack() as stack:
+            if self._states is not None:
+                stack.enter_context(self._states.preserve_package(package_id))
+            if self._store is not None:
+                stack.enter_context(self._store.preserve_package(package_id))
+            yield
+
+    async def cleanup_package_data(self, package_id: str) -> None:
+        """Delete durable state/store data after the last installed copy is uninstalled."""
+        if self._states is not None:
+            await self._states.cleanup_package(package_id, reason="uninstall")
+            if self._state_dependencies is not None:
+                self._state_dependencies.drop_package(package_id)
+        if self._store is not None:
+            await self._store.cleanup_package(package_id, reason="uninstall")
+
+    def _has_other_installed_copy(self, package_id: str, *, excluding_root: Path) -> bool:
+        """Return whether another standalone or bundle copy still owns package_id."""
+        if any(root != excluding_root for root in self._accepted_versions(package_id)):
+            return True
+        if any(root != excluding_root for root in self._standalone_versions(package_id)):
+            return True
+        store = ExtensionInstallState.for_install_dir(self.install_dir)
+        for bundle in store.bundles():
+            if bundle.status in {"failed", "uninstalling"}:
+                continue
+            if any(member.package_id == package_id for member in bundle.member_records):
+                return True
+        return False
 
     async def init(
         self,
@@ -568,7 +651,8 @@ class ExtensionManager:
                         "This plugin is no longer available."
                         if locale.startswith("en") else "这个插件已不存在，请重新选择。"
                     )
-                report = await _disable_installed_package(context_for(self._bus), self._bus, manifest)
+                with self._preserve_package_data(package_id):
+                    report = await _disable_installed_package(context_for(self._bus), self._bus, manifest)
                 if report.status != "SUCCESS":
                     raise ConflictChoiceError(
                         "Could not disable this plugin. Please try again."
@@ -773,9 +857,15 @@ class ExtensionManager:
                 manifest, "uninstall", retained_active=retained, removal_root=root,
             )
             await service.validate_operation(token, manifest, "uninstall")
+            has_other_copy = self._has_other_installed_copy(package_id, excluding_root=root)
+            was_active_target = active is not None and active.version == version and _resolves_to(active.root, root)
             with service.operation_scope(token):
-                if active is not None and active.version == version and _resolves_to(active.root, root):
-                    report = await _deactivate_keep_copy(context, self._bus, manifest)
+                if was_active_target:
+                    if has_other_copy:
+                        with self._preserve_package_data(package_id):
+                            report = await _deactivate_keep_copy(context, self._bus, manifest)
+                    else:
+                        report = await _deactivate_keep_copy(context, self._bus, manifest)
                 if report is None or report.status == "SUCCESS":
                     await _retry_copy_removal(
                         lambda: self._remove_standalone_copy(package_id, version, root)
@@ -813,6 +903,8 @@ class ExtensionManager:
             raise ExtensionFailure(StatusCode.EXTENSION_LOAD_FAILED, reason="uninstall produced no report")
         if report.status == "SUCCESS":
             self._accepted_roots.discard(root)
+            if not was_active_target and not has_other_copy:
+                await self.cleanup_package_data(package_id)
         return report
 
     def _stored_copy_candidates(self, package_id: str, version: str) -> list[Path]:
@@ -991,11 +1083,12 @@ class ExtensionManager:
         previous = active.version if active is not None else ""
         if active is not None:
             context = context_for(self._bus)
-            report = await _disable_installed_package(
-                context,
-                self._bus,
-                self._registry.package_manager.read_manifest(active.root, require_domain=False),
-            )
+            with self._preserve_package_data(package_id):
+                report = await _disable_installed_package(
+                    context,
+                    self._bus,
+                    self._registry.package_manager.read_manifest(active.root, require_domain=False),
+                )
             if report.status != "SUCCESS":
                 return report
         if stored.is_dir():
@@ -1214,7 +1307,8 @@ class ExtensionManager:
                 previous_generation=active.generation,
                 current_generation=active.generation,
             )
-        report = await _disable_installed_package(context_for(self._bus), self._bus, manifest)
+        with self._preserve_package_data(package_id):
+            report = await _disable_installed_package(context_for(self._bus), self._bus, manifest)
         if report.status == "SUCCESS":
             await self._notify_inactive(package_id)
             _record_recovery_change(
@@ -1252,7 +1346,11 @@ class ExtensionManager:
             target = active.root if active is not None else self._standalone_target(package_id, version)
             if target is None:
                 return _not_installed(package_id, operation="enable" if enabled else "disable")
-            report = await self._registry.set_enabled(package_id, enabled, root=target)
+            if not enabled:
+                with self._preserve_package_data(package_id):
+                    report = await self._registry.set_enabled(package_id, enabled, root=target)
+            else:
+                report = await self._registry.set_enabled(package_id, enabled, root=target)
         if report.status == "SUCCESS" and not enabled:
             await self._notify_inactive(package_id)
         if report.status == "SUCCESS":
