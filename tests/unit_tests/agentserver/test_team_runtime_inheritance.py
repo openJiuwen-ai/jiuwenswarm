@@ -70,6 +70,27 @@ def test_team_context_processor_rail_includes_symphony_retrieval_compactor() -> 
     )
 
 
+def test_team_context_processor_rail_defaults_compressor_streaming() -> None:
+    rail = _build_context_processor_rail(
+        {
+            "context_engine_config": {
+                "dialogue_compressor_config": {"min_target_context_ratio": 0.1},
+                "current_round_compressor_config": {
+                    "keep_recent_messages": 4,
+                    "use_streaming": False,
+                },
+                "round_level_compressor_config": {"keep_recent_messages": 0},
+            }
+        }
+    )
+
+    assert rail is not None
+    processors = dict(rail._user_processors)
+    assert processors["DialogueCompressor"]["use_streaming"] is True
+    assert processors["CurrentRoundCompressor"]["use_streaming"] is False
+    assert processors["RoundLevelCompressor"]["use_streaming"] is True
+
+
 def test_filter_inheritable_ability_cards_includes_extended_swarm_tools():
     main_agent = SimpleNamespace(
         ability_manager=_FakeAbilityManager(

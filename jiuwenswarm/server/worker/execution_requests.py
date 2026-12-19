@@ -788,6 +788,12 @@ class ExecutionRequests:
             if request.req_method == ReqMethod.COMMAND_COMPACT_PARTIAL:
                 await self._handle_command_compact_partial(ws, request, send_lock)
                 return
+            if request.req_method == ReqMethod.COMMAND_COMPACT_STATUS:
+                from jiuwenswarm.server.context import build_ws_request_context
+                from jiuwenswarm.server.dispatch import try_dispatch
+
+                await try_dispatch(build_ws_request_context(self, ws, request, send_lock))
+                return
             if request.req_method == ReqMethod.COMMAND_CONTEXT:
                 await self._handle_command_context(ws, request, send_lock)
                 return

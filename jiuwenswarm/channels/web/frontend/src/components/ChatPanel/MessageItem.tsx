@@ -638,6 +638,7 @@ export const MessageItem = memo(function MessageItem({
     commandName,
     commandInput,
     commandOutput,
+    isCompactTaskStatus,
     agentTemplateName,
     crossSession,
   } = message;
@@ -889,6 +890,8 @@ export const MessageItem = memo(function MessageItem({
     // slash 命令输出按命令类型路由：compact 使用时间线分隔条，
     // 其余命令退回通用文本；isCommandOutput 标记不会影响其他 system 消息。
     if (isCommandOutput) {
+      // 任务状态记录只用于恢复压缩任务进度，不作对话展示。
+      if (isCompactTaskStatus) return null;
       const newlineIdx = content.indexOf('\n');
       const command = commandInput ?? (newlineIdx >= 0 ? content.slice(0, newlineIdx) : content);
       const output = commandOutput ?? (newlineIdx >= 0 ? content.slice(newlineIdx + 1).trim() : '');

@@ -153,7 +153,9 @@ async def test_handle_command_compact_records_history_and_pushes_usage_on_noop(
         "context_max": 262144,
     }
     ctx, send_push, send_response = _build_compact_context(
-        compress_context=AsyncMock(return_value={"result": "noop", "stats": None}),
+        compress_context=AsyncMock(
+            return_value={"result": "noop", "stats": None, "state": {"status": "noop"}}
+        ),
         get_context_usage_event=AsyncMock(return_value=usage_payload),
     )
 
@@ -170,6 +172,35 @@ async def test_handle_command_compact_records_history_and_pushes_usage_on_noop(
     resp = send_response.await_args.args[0]
     assert resp.ok is True
     assert resp.payload["result"] == "noop"
+
+
+@pytest.mark.asyncio
+async def test_handle_command_compact_reports_failed_state_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorded, compact_recorded = _patch_compact_side_effects(monkeypatch)
+    get_usage = AsyncMock()
+    ctx, send_push, send_response = _build_compact_context(
+        compress_context=AsyncMock(
+            return_value={
+                "result": "noop",
+                "stats": None,
+                "state": {"status": "failed", "error": "provider timeout"},
+            }
+        ),
+        get_context_usage_event=get_usage,
+    )
+
+    await commands_module.handle_command_compact(ctx)
+
+    get_usage.assert_not_awaited()
+    send_push.assert_not_awaited()
+    assert recorded == []
+    assert compact_recorded == []
+    send_response.assert_awaited_once()
+    resp = send_response.await_args.args[0]
+    assert resp.ok is False
+    assert resp.payload["error"] == "provider timeout"
 
 
 @pytest.mark.asyncio
@@ -315,3 +346,32 @@ async def test_ws_server_handle_command_compact_failed_skips_usage_snapshot_rebu
     assert wire_sent[0]["response_kind"] == "e2a.complete"
     assert wire_sent[0]["provenance"]["details"]["ok"] is True
     assert wire_sent[0]["body"]["result"]["result"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_ws_server_handle_command_compact_reports_failed_state_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    get_usage = AsyncMock()
+    server, wire_sent, recorded, compact_recorded, request = _build_ws_server_for_compact(
+        monkeypatch,
+        compress_context=AsyncMock(
+            return_value={
+                "result": "noop",
+                "stats": None,
+                "state": {"status": "failed", "error": "provider timeout"},
+            }
+        ),
+        get_context_usage_event=get_usage,
+    )
+
+    await server._handle_command_compact(ws=object(), request=request, send_lock=asyncio.Lock())
+
+    get_usage.assert_not_awaited()
+    server.send_push.assert_not_awaited()
+    assert recorded == []
+    assert compact_recorded == []
+    assert len(wire_sent) == 1
+    assert wire_sent[0]["provenance"]["details"]["ok"] is False
+    assert wire_sent[0]["body"]["message"] == "provider timeout"
+    assert wire_sent[0]["body"]["details"]["error"] == "provider timeout"
