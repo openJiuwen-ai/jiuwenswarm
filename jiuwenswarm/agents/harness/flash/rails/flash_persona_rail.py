@@ -11,11 +11,15 @@ from openjiuwen.harness.rails.base import DeepAgentRail
 
 from jiuwenswarm.agents.harness.flash.prompt.content.persona import (
     PersonaIntroSection,
+    _ARTIFACT_PRESENTATION_CN,
+    _ARTIFACT_PRESENTATION_EN,
     _IDENTITY_BLOCKS_CN,
     _IDENTITY_BLOCKS_EN,
     _INTRO_NAME,
     _INTRO_TITLE_CN,
     _INTRO_TITLE_EN,
+    _NAME_ARTIFACT_PRESENTATION,
+    _PRIO_ARTIFACT_PRESENTATION,
     _PRIO_ENV_RESIDUAL,
     _SECTION_IDENTITY,
     _build_env_residual_entity,
@@ -36,10 +40,35 @@ _PERSONA_DERIVED_NAMES: tuple[str, ...] = (
     "workspace_model",       # 200
     "output_placement",      # 220
     "execution_principles",  # 400
-    "artifact_format",       # 420
-    "file_delivery",         # 460
+    "artifact_presentation",  # 530（420 + 460 合并）
     "runtime_environment",   # 1001（Python 库与权限）
 )
+
+
+# raw identity 里已并入 530 的 420/460 块头（守卫回退路径剥除用）。
+_ARTIFACT_MERGE_HEADERS_CN = ("## 产物格式偏好", "## 文件发送")
+_ARTIFACT_MERGE_HEADERS_EN = ("## Artifact Format Preference", "## Sending Files")
+
+
+def _strip_merged_artifact_blocks(content: str, language: str) -> str:
+    """把 raw identity 里已并入 530 的 420/460 块剥掉（守卫回退路径用）。
+
+    ``_split_identity`` 命中守卫（标题缺失/乱序）时走回退，raw identity 可能仍带
+    420/460 旧正文（含与 530 冲突的旧 target_channels 默认描述）。420 与 460 是
+    identity 的最后两块，这里按「最早出现的块头」截断到文末，只保留其之前的内容；
+    两者标题均不存在则不截（原样返回）。
+    """
+    if not content:
+        return content
+    headers = _ARTIFACT_MERGE_HEADERS_CN if language == "cn" else _ARTIFACT_MERGE_HEADERS_EN
+    start = -1
+    for header in headers:
+        idx = content.find(header)
+        if idx >= 0 and (start < 0 or idx < start):
+            start = idx
+    if start < 0:
+        return content
+    return content[:start].rstrip() + "\n"
 
 
 class FlashPersonaRail(DeepAgentRail):
@@ -118,12 +147,23 @@ class FlashPersonaRail(DeepAgentRail):
             elif name == "runtime_environment":
                 text = _build_env_residual_entity(text, language)
                 priority = _PRIO_ENV_RESIDUAL
+            # 420 产物格式偏好 / 460 文件发送 → 已并入 530 产物展示，不再单独注入。
+            elif name in ("artifact_format", "file_delivery"):
+                continue
             section_type = PersonaIntroSection if name == _INTRO_NAME else PromptSection
             builder.add_section(section_type(
                 name=name,
                 content={language: text},
                 priority=priority,
             ))
+        # 530 产物展示：420 + 460 合并后的硬编码正文（独立于 identity 拆分内容）。
+        builder.add_section(PromptSection(
+            name=_NAME_ARTIFACT_PRESENTATION,
+            content={
+                language: _ARTIFACT_PRESENTATION_CN if language == "cn" else _ARTIFACT_PRESENTATION_EN,
+            },
+            priority=_PRIO_ARTIFACT_PRESENTATION,
+        ))
         # 静态段从 registry 拿：020/210 无条件注入；200/220/400 依赖 identity 拆分，
         # 源段存在才 add（保留 _rewrite_workspace 的存在性守卫语义）。
         ctx = PromptRenderContext(lang=language)
@@ -140,8 +180,28 @@ class FlashPersonaRail(DeepAgentRail):
         if self._applied_builder is builder and self._fallback_language == language:
             return
         self.restore(builder)
+        # 420/460 已并入 530：回退时仍注入 530（意见一/意见二修正对回退路径同样生效），
+        # 并把 raw identity 里的 420/460 块剥掉，避免旧正文（如 target_channels 默认描述）
+        # 与 530 冲突。
+        identity_section = self._get_section(builder, _SECTION_IDENTITY)
+        if identity_section is not None:
+            stripped = _strip_merged_artifact_blocks(
+                self._extract_content(identity_section, builder), language
+            )
+            content = getattr(identity_section, "content", None)
+            if isinstance(content, dict):
+                content[language] = stripped
+            else:
+                identity_section.content = stripped
         for section in _render_persona(PromptRenderContext(lang=language)):
             builder.add_section(section)
+        builder.add_section(PromptSection(
+            name=_NAME_ARTIFACT_PRESENTATION,
+            content={
+                language: _ARTIFACT_PRESENTATION_CN if language == "cn" else _ARTIFACT_PRESENTATION_EN,
+            },
+            priority=_PRIO_ARTIFACT_PRESENTATION,
+        ))
         self._applied_builder = builder
         self._fallback_language = language
         logger.warning(

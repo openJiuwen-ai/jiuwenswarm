@@ -46,7 +46,7 @@ _ANCHORS_CN = dict(
     # 末句消歧：总则「内部操作（读文件、搜索、整理）可放心执行」与 120 的「不得曲解为
     # 整理/归档」字面相反——把「整理/归档」限定为用户文件，内部数据目录的整理属内部操作。
     deletion_merge=(
-        "\n- 用户要求“删除”文件时，默认优先移入系统回收站（即为合规的软删除）；"
+        "\n- 用户要求“删除”文件时，"
         "除大文件触发上述第 2 步同卷软删除回退外，不得擅自将“删除”指令曲解为业务上的"
         "“整理/归档”而移入用户的归档或已处理文件夹。"
         "此处的“整理/归档”仅指移动用户的文件；对 Agent 内部数据目录的整理属于内部操作，不适用本限制。"
@@ -85,8 +85,7 @@ _ANCHORS_EN = dict(
     uncertainty_heading="# Uncertainty and Failure",
     # 120 归并：relay [记忆纠正规则] 第 6 条「删除=回收站即合规」并入 120（§七）。
     deletion_merge=(
-        "\n- When the user asks to \"delete\" a file, moving it to the recycle bin is "
-        "compliant soft deletion by default; apart from the same-volume soft-delete "
+        "\n- When the user asks to \"delete\" a file, apart from the same-volume soft-delete "
         "fallback in step 2 above (for large files), do not reinterpret a \"delete\" "
         "instruction as business \"organize/archive\" and move it into the user's "
         "archive or processed folder. Here \"organize/archive\" refers only to moving "

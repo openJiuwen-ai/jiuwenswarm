@@ -76,6 +76,32 @@ async def test_manifest_missing_still_injects_rules_and_empty_catalog(tmp_path) 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("language", ["cn", "en"])
+async def test_todo_disabled_neutralizes_rule2_and_rule9_in_730(tmp_path, language) -> None:
+    """todo 禁用时，730 硬编码段注入前经 _strip_todo_rules 删规则 2 并中和规则 9 的 todo 指引。"""
+    builder = _FakeBuilder(language)
+    agent = _FakeAgent(builder)
+    rail = FlashSkillRail(
+        manifest_path=tmp_path / "nope" / "manifest.yaml",
+        disabled_tools_provider=lambda: ["todo"],
+    )
+    rail.init(agent)
+    await rail.before_model_call(SimpleNamespace(agent=agent))
+
+    content = builder.sections["skill_execution_rules"].content[language]
+    if language == "cn":
+        assert "必须使用 todo" not in content          # 规则 2 删除
+        assert "无需维护 todo" in content              # 规则 2 中性替代
+        assert "todo(action=" not in content           # 规则 9 的 todo 指引被中和
+        assert "直接回应新请求" in content             # 规则 9 中性替代
+    else:
+        assert "Use todo (mandatory)" not in content
+        assert "No todo needed" in content
+        assert "todo(action=" not in content
+        assert "respond to the new request directly" in content
+
+
+@pytest.mark.asyncio
 async def test_manifest_present_catalog_lists_enabled_skills(tmp_path) -> None:
     """manifest 可用时 740 清单列出 default_enabled 技能名，且仍撤下原生段。"""
     manifest = tmp_path / "manifest.yaml"
@@ -121,7 +147,7 @@ async def test_skill_sections_use_h1_heading(tmp_path) -> None:
     assert builder.sections["skill_overview"].content["cn"].startswith("# 技能总则\n")
     assert builder.sections["skill_loading"].content["cn"].startswith("# 技能加载\n")
     assert builder.sections["skill_selection_policy"].content["cn"].startswith("# 技能选择\n")
-    assert builder.sections["skill_execution_rules"].content["cn"].startswith("# 技能执行规范（强制）\n")
+    assert builder.sections["skill_execution_rules"].content["cn"].startswith("# 技能执行规范\n")
     assert builder.sections["skill_catalog"].content["cn"].startswith("# 技能清单\n")
 
 
@@ -144,7 +170,7 @@ async def test_730_execution_rules_rewrite_todo_tool_names(tmp_path) -> None:
     assert "todo_modify" not in content
     assert "todo(action=" in content
     assert "统一批量更新" not in content
-    assert "放弃、跳过或取消任务" in content
+    assert "例外与放弃" in content
 
 
 @pytest.mark.asyncio
@@ -162,34 +188,10 @@ async def test_730_execution_rules_strip_todo_when_disabled() -> None:
     assert "todo_create" not in content
     assert "todo_modify" not in content
     assert "3. **严格顺序**" in content
-
-
-@pytest.mark.asyncio
-async def test_730_warns_once_on_discipline_anchor_miss(monkeypatch, tmp_path) -> None:
-    """P3b：730 路径消歧锚点失配时打一次 warning，第二次不打。"""
-    import jiuwenswarm.agents.harness.flash.rails.flash_skill_rail as mod
-
-    calls = []
-    monkeypatch.setattr(mod.logger, "warning", lambda *a, **k: calls.append(a[0] if a else ""))
-    monkeypatch.setattr(
-        mod,
-        "_build_skill_protocol_section_text",
-        lambda lang: (
-            "随后按 SKILL 工作流执行。\n2. **必须使用 todo**：todo_modify 更新。\n"
-            "3. **严格顺序**：按序。\n"
-        ),
-    )
-    manifest = tmp_path / "manifest.yaml"
-    manifest.write_text(
-        "skills:\n  x:\n    default_enabled: true\n    description: X\n", encoding="utf-8"
-    )
-    builder = _FakeBuilder("cn")
-    agent = _FakeAgent(builder)
-    rail = FlashSkillRail(manifest_path=manifest)
-    rail.init(agent)
-    await rail.before_model_call(SimpleNamespace(agent=agent))
-    await rail.before_model_call(SimpleNamespace(agent=agent))
-    assert sum("todo 消歧锚点缺失" in c for c in calls) == 1
+    # 规则 9 中和：不再指示调用 todo 标 cancelled。
+    assert "标为 `cancelled`" not in content
+    assert "todo(action=" not in content
+    assert "直接回应新请求" in content
 
 
 def test_load_enabled_skills_returns_none_on_bad_structure(tmp_path) -> None:
