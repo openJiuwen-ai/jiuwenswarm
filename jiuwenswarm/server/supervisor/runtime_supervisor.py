@@ -766,8 +766,41 @@ class RuntimeSupervisor:
             try:
                 await asyncio.wait_for(self._wait_for_current_ipc(), timeout=self._connect_timeout)
             except asyncio.TimeoutError:
+                logger.warning(
+                    "[Supervisor] runtime worker IPC not published within %.1fs; "
+                    "recovering (recovery_reason=ipc_publish_timeout)",
+                    self._connect_timeout,
+                )
+                self._ipc_ready.clear()
+                # Serialize connection/process mutations with the supervise loop
+                # (same contract as recover_from_failed): it may be inside
+                # _bring_up/_connect_resident when this timeout fires. Closing the
+                # IPC or retiring the owned Worker wakes _supervise_sessions, which
+                # is the single place that counts restarts and marks RUNTIME_WARMING
+                # — so this path must not schedule a restart itself.
+                async with self._session_lock:
+                    conn = self._conn
+                    if conn is not None:
+                        self._conn = None
+                        self._validated_conn = None
+                        try:
+                            await conn.close()
+                        except Exception:  # noqa: BLE001
+                            logger.debug("[Supervisor] ipc close during warm timeout failed", exc_info=True)
+                    elif self._owns_process:
+                        retired = False
+                        try:
+                            retired = await self._terminate_failed_worker()
+                        except Exception:  # noqa: BLE001
+                            logger.warning("[Supervisor] warm-timeout worker retire failed", exc_info=True)
+                        if not retired:
+                            logger.warning(
+                                "[Supervisor] warm-timeout worker retirement refused; "
+                                "leaving runtime in WARMING for operator recovery",
+                            )
                 await self._emit_error(ws, request, send_lock, "runtime worker IPC is still warming",
-                                       code="RUNTIME_WARMING")
+                                       code="RUNTIME_WARMING",
+                                       recovery_reason="ipc_publish_timeout")
                 return
         if self._stopping or self._closing or self._terminating:
             await self._emit_error(ws, request, send_lock, "AgentServer is shutting down", code="RUNTIME_DRAINING")
@@ -2631,6 +2664,7 @@ class RuntimeSupervisor:
         code: str = "WORKER_CLOSED",
         persist_worker_error: bool = True,
         history_revision: int | None = 0,
+        recovery_reason: str | None = None,
     ) -> None:
         logger.warning("[Supervisor] request_rejected request_id=%s session_id=%s channel_id=%s code=%s",
                        request.request_id, request.session_id, request.channel_id, code)
@@ -2653,6 +2687,7 @@ class RuntimeSupervisor:
             channel_id=request.channel_id,
             ok=False,
             payload={"error": error, "code": code, "session_id": request.session_id,
+                     **({"recovery_reason": recovery_reason} if recovery_reason else {}),
                      **failure_identity},
             metadata=request.metadata,
             agent_ref=request.agent_ref,
