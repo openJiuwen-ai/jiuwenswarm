@@ -71,9 +71,10 @@ test('docked composer reserves exactly what it covers, and nothing once collapse
   assert.equal(trajectoryComposerClearance(false, false, 148), 0);
 });
 
-test('diagnosis selection and the diagnosis page keep the composer closed', () => {
+test('diagnosis selection, diagnosis page, and read-only archive replay keep the composer closed', () => {
   assert.equal(trajectoryComposerPolicy('trajectory', false), 'available');
   assert.equal(trajectoryComposerPolicy('trajectory', true), 'locked');
+  assert.equal(trajectoryComposerPolicy('trajectory', false, true), 'hidden');
   assert.equal(trajectoryComposerPolicy('diagnosis', false), 'hidden');
   assert.equal(trajectoryComposerPolicy('diagnosis', true), 'hidden');
 });
