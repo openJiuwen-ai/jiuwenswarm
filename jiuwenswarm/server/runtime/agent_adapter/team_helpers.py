@@ -2659,6 +2659,19 @@ async def process_team_message_stream(
             request_metadata.setdefault(
                 "enable_routing", request.params.get("enable_routing") is True
             )
+            # 会话血缘：relay handoff 派发随 params 下发主会话 engine session id
+            # （团队根 span → openjiuwen.session.parent_id）。params 未带时显式
+            # 清掉信封 metadata 同键注入（外部 metadata 同键不可信）。
+            _params_parent_session = request.params.get("parent_session_id")
+            if isinstance(_params_parent_session, str) and _params_parent_session.strip():
+                request_metadata["parent_session_id"] = _params_parent_session.strip()
+            else:
+                logger.debug(
+                    "team handoff without parent_session_id: relay did not resolve main engine session "
+                    "(params key absent); team root span will not carry openjiuwen.session.parent_id"
+                )
+                request_metadata.pop("parent_session_id", None)
+
         # 外部记忆上报键：OfficeAce 记忆 pc-threads/{thread_id}/messages 用业务
         # 对话 ID（请求顶层属性，由 relay chat.send 透传）。成员 rail 拿不到
         # adapter 的 session 绑定镜像，随 build_context_seed 带到成员侧，由

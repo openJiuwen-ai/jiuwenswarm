@@ -26,6 +26,7 @@ from jiuwenswarm.telemetry.metrics import TelemetryMetrics
 from jiuwenswarm.telemetry.provider import ProviderBundle, build_provider_bundle
 from jiuwenswarm.telemetry.request_context import TraceBindingRegistry
 from jiuwenswarm.telemetry.session import SessionTelemetry, get_session_telemetry
+from jiuwenswarm.telemetry.span_identity import install_identity_span_processor
 from jiuwenswarm.telemetry.span_registry import SpanRegistryProcessor
 
 
@@ -261,6 +262,12 @@ class TelemetryRuntime:
             self._set_status("traces", False, install_error)
             return None
         self._set_status("registry", True)
+        if not install_identity_span_processor(provider):
+            # Traces still flow without identity attributes; reflux stitching
+            # (claw_version / os.*) degrades loudly instead of silently.
+            _LOGGER.warning(
+                "identity span processor not installed; reflux spans will miss claw_version/os attributes",
+            )
         self._set_status("traces", True)
         self._tracer_provider = provider
         self._span_registry = span_registry

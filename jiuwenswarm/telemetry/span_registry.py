@@ -87,6 +87,25 @@ class SpanRegistryProcessor(SpanProcessor):
                 sequence=self._next_sequence_locked(),
             )
             self._limit_trace_attributes_locked()
+            targets = [
+                entry.span for key, entry in self._spans.items() if key[0] == trace_id
+            ]
+        # Backfill spans of this trace that started before the binding so
+        # request-scope values (mode, session identity) also reach them while
+        # they are still recording. Existing span values are never overwritten.
+        for span in targets:
+            if not span.is_recording():
+                continue
+            existing = span.attributes
+            for key, value in attributes.items():
+                if not _has_value(value):
+                    continue
+                if existing is not None and _has_value(existing.get(key)):
+                    continue
+                try:
+                    span.set_attribute(key, value)
+                except (TypeError, ValueError):
+                    continue
 
     def find(self, trace_id: int, span_id: int) -> Span | None:
         with self._lock:
