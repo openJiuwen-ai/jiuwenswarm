@@ -1419,6 +1419,7 @@ generated: true
 | [B_20261207_0902_swarm-request-latency](jiuwenswarm/server/runtime/session/B_20261207_0902_swarm-request-latency.md) | B | 修复请求中的重复记忆读取、会话装配与 checkpoint 等待 | kdgmpw | 无独立 D：Issue 7860 沿用输入接纳和原生 checkpoint 恢复契约，收缩前台工作量。 |
 | [B_20261208_1200_cron-command-replayed-on-chat-reopen](jiuwenswarm/server/worker/B_20261208_1200_cron-command-replayed-on-chat-reopen.md) | B | 重开聊天使已撤销的定时提醒重新出现 | Song Haoran | 无独立 D：修复会话恢复时重复投递定时命令的实际故障。 |
 | [B_20261214_1425_session-burst-backpressure](jiuwenswarm/server/ipc/B_20261214_1425_session-burst-backpressure.md) | B | 多会话冷恢复与响应转发突发拥塞 | douran | 无独立 D：复用现有 Worker 准入和 IPC 接收窗口，删除启动、冷恢复与转发阶段的重复限制，未单独立项设计。 |
+| [B_20261218_0958_team-quota-dispatch](jiuwenswarm/server/worker/B_20261218_0958_team-quota-dispatch.md) | B | 企业版团队配额查询未到达配额处理器 | xiaoxd16 | 无独立 D：恢复已有团队配额查询的请求分发，沿用现有协议和配额规则。 |
 
 <a id="module-packages-jiuwenswarm-office-addin"></a>
 
