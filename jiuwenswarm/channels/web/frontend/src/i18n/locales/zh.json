@@ -9,7 +9,6 @@
   "webuiExtensions": {
     "startupFailed": "无法加载本次部署的工作台扩展。",
     "packageInUse": "有工作台扩展正在使用，变更尚未在此页面生效。",
-    "actionFailed": "扩展未能完成此操作。",
     "retry": "重试"
   },
   "pluginReplacement": {

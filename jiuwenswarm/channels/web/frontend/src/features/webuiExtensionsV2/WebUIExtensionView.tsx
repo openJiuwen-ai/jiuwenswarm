@@ -5,14 +5,18 @@ import { componentCatalog } from '../webui/catalog/componentCatalog';
 import { webUIInstanceKey, type WebUINormalizedNode, type WebUINormalizedTarget } from '../webui/contracts/normalized';
 import { WebUIInstanceView } from '../webui/react/WebUIInstanceView';
 import { useOptionalWebUIAppContext } from '../webui/react/WebUIProvider';
-import { validateAppearance, type WebUIAppearanceChange } from '../webui/appearance/appearance';
+import { appearanceAssets, validateAppearance, type WebUIAppearanceChange } from '../webui/appearance/appearance';
 import { componentRendererRegistry } from '../webui/renderer/adapters/componentRegistry';
 import type { WebUIStyleOverrides } from '../webui/renderer/types';
-import { WebUIPageInstanceError, type WebUIRuntime } from '../webui/runtime/types';
-import type { Locale } from './extensionSdkTypes';
+import type { WebUIRuntime } from '../webui/runtime/types';
+import type { ConversationListItemContext, Locale } from './extensionSdkTypes';
 import { combineSignals } from './combineSignals';
 import {
-  pageCaller, pageInvocation, pageSource, retainViewAddress, type PageContext, type PageHostBindings,
+  pageCaller,
+  pageInvocation,
+  retainViewAddress,
+  type PageContext,
+  type PageHostBindings,
 } from './pageInstances';
 import { subscribeWsEvents } from './pageWsEvents';
 import type { Invocation } from './webuiOps';
@@ -27,6 +31,7 @@ interface WebUIExtensionViewProps {
   bindings?: Bindings;
   target?: WebUINormalizedTarget;
   sessionKey?: string;
+  listItem?: ConversationListItemContext;
   className?: string;
   style?: CSSProperties;
   styles?: WebUIStyleOverrides;
@@ -63,9 +68,25 @@ export function WebUIExtensionView(props: WebUIExtensionViewProps) {
   return <ExtensionMount key={contextKey} {...props} locale={locale} />;
 }
 
-function ExtensionMount({ registry, view, bindings, target: mountedTarget, sessionKey, className, style, styles, selected,
-  container, onActivate, onFrame, onFrameStatus, onReadySettled, mountOnly = false,
-  locale }: WebUIExtensionViewProps & {
+function ExtensionMount({
+  registry,
+  view,
+  bindings,
+  target: mountedTarget,
+  sessionKey,
+  listItem,
+  className,
+  style,
+  styles,
+  selected,
+  container,
+  onActivate,
+  onFrame,
+  onFrameStatus,
+  onReadySettled,
+  mountOnly = false,
+  locale,
+}: WebUIExtensionViewProps & {
   locale: Locale;
 }) {
   const app = useOptionalWebUIAppContext();
@@ -80,7 +101,7 @@ function ExtensionMount({ registry, view, bindings, target: mountedTarget, sessi
   // Register every address during layout: a ready handler may also draw into a sibling view.
   const target = ownTarget(view, mountedTarget, bindings?.sessionId);
   useLayoutEffect(() => {
-    if (runtime) return retainViewAddress(registry, target);
+    if (runtime) return retainViewAddress(registry, target, () => current.current.bindings);
   }, [registry, view, sessionKey, runtime]);
 
   // Slot owners are replaced during layout. Only then may ui.ready submit the first frame.
@@ -92,9 +113,9 @@ function ExtensionMount({ registry, view, bindings, target: mountedTarget, sessi
 
     const updateAppearance = componentCatalog.getSlot(target.slotId)?.declarationOnly && view.declaration
       ? (config?: WebUIAppearanceChange | null) => {
-        const change = config == null ? null : validateAppearance(config);
+        const change = config == null ? null : validateAppearance(config, 'page');
         if (config != null && !change) throw new Error('Invalid WebUI appearance');
-        const assets = [change?.identity?.logo, change?.identity?.favicon, change?.mascot?.src, change?.mascot?.hoverSrc];
+        const assets = change ? appearanceAssets(change) : [];
         const ownURLs = new Set(view.activation.extension.resources.map(view.activation.assetUrl));
         if (assets.some((url) => url && !ownURLs.has(url.split(/[?#]/, 1)[0]))) {
           throw new Error('WebUI appearance must use its own package assets');
@@ -108,7 +129,6 @@ function ExtensionMount({ registry, view, bindings, target: mountedTarget, sessi
     // Host capabilities follow the latest bindings of this mount, for the view and for what it renders.
     const host: PageHostBindings = {
       get workMode() { return current.current.bindings?.workMode; },
-      get setDraft() { return current.current.bindings?.setDraft; },
       ...(updateAppearance ? {
         applyAppearance: async (config?: WebUIAppearanceChange | null) => {
           signal.throwIfAborted();
@@ -116,37 +136,30 @@ function ExtensionMount({ registry, view, bindings, target: mountedTarget, sessi
         },
       } : {}),
     };
-    // The functions below are hoisted, so they read the runtime through a reference that the
-    // guard above has already proved to exist.
-    const pageRuntime = runtime;
     const context: PageContext = { registry, runtime, view, host };
-    const source = pageSource(context, true);
-
-    function reportStartupFailure(error: unknown) {
-      // Nothing is shown for a view that is gone or whose action is over.
-      if (signal.aborted || (error instanceof DOMException && error.name === 'AbortError')
-        || (error instanceof WebUIPageInstanceError && error.code === 'SLOT_FULL')) return;
-      pageRuntime.reportPageStartupFailure(target, source);
-      current.current.onFrameStatus?.('failed');
-    }
-
     const caller = pageCaller(context, target);
     let unsubscribeWsEvents: (() => void) | undefined;
     void registry
-      .ready(view, pageInvocation(caller, signal))
+      .ready(view, pageInvocation(caller, signal), listItem)
       .then(() => {
         if (events && !signal.aborted && view.wsEventTypes.length) {
           unsubscribeWsEvents = subscribeWsEvents(events, caller, signal);
         }
       })
-      .catch(reportStartupFailure)
+      .catch(() => {
+        if (signal.aborted) return;
+        // Stop unfinished ready tasks before releasing the frame they could otherwise recreate.
+        controller.abort();
+        runtime.reportPageStartupFailure(target);
+        current.current.onFrameStatus?.('failed');
+      })
       .finally(() => current.current.onReadySettled?.(view));
 
     return () => {
       controller.abort();
       unsubscribeWsEvents?.();
     };
-  }, [registry, view, mountId, locale, sessionKey, runtime, events]);
+  }, [registry, view, mountId, locale, sessionKey, runtime, events, listItem]);
 
   return !mountOnly && runtime ? (
     <OwnFrame runtime={runtime} view={view} target={target}

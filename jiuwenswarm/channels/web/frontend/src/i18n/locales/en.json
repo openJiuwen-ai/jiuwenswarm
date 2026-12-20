@@ -9,7 +9,6 @@
   "webuiExtensions": {
     "startupFailed": "The workspace extensions could not be loaded.",
     "packageInUse": "A workspace extension is in use. The change is pending on this page.",
-    "actionFailed": "The extension could not complete this action.",
     "retry": "Retry"
   },
   "pluginReplacement": {
