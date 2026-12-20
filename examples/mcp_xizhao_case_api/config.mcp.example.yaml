@@ -1,0 +1,20 @@
+# 合并到 ~/.jiuwenswarm/config/config.yaml 的 mcp.servers 列表
+# 注意把 command / args / cwd 改为你本机的实际路径；<...> 为占位符，请勿提交真实令牌
+mcp:
+  servers:
+    - name: xizhao-case-api
+      enabled: true
+      transport: stdio
+      command: "python"
+      # -X utf8 与下面的 PYTHONIOENCODING / PYTHONUTF8 任选其一即可，建议同时配置（Windows 必填）
+      args: ["-X", "utf8", "<repo>/examples/mcp_xizhao_case_api/connector_mcp.py"]
+      cwd: "<repo>/examples/mcp_xizhao_case_api"
+      env:
+        XIZHAO_BASE: "http://127.0.0.1:8766"
+        XIZHAO_SYNC_TOKEN: "<X-Sync-Token>"
+        XIZHAO_USER: "admin"
+        XIZHAO_PASSWORD: "<password>"
+        # Windows 下必填：MCP 客户端按 UTF-8 严格解码子进程 stdout，而管道默认 GBK/CP936
+        PYTHONIOENCODING: "utf-8"
+        PYTHONUTF8: "1"
+      timeout_s: 60
