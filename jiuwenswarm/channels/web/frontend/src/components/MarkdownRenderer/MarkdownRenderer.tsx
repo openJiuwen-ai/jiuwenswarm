@@ -1,7 +1,7 @@
 import { createContext, useContext, useMemo, type AnchorHTMLAttributes, type HTMLAttributes, type MouseEvent } from 'react';
 import ReactMarkdown from 'react-markdown';
 import rehypeSlug from 'rehype-slug';
-import remarkGfm from 'remark-gfm';
+import { REMARK_GFM_PLUGINS } from '../../utils/remarkGfmConfig';
 import type { Element as HastElement } from 'hast';
 import { unescapeLiteralNewlines } from '../../utils/finalContent';
 import { getFencedCodeBlock } from './codeBlocks/fencedCode';
@@ -108,7 +108,7 @@ export function MarkdownRenderer({ content, className, testId, onLinkClick, inPa
       <MarkdownContentLinesContext.Provider value={contentLines}>
         <MarkdownStreamingContext.Provider value={isStreaming}>
           <MarkdownLinkPolicyContext.Provider value={{ onLinkClick, inPageAnchors }}>
-            <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSlug]} components={MARKDOWN_COMPONENTS}>
+            <ReactMarkdown remarkPlugins={REMARK_GFM_PLUGINS} rehypePlugins={[rehypeSlug]} components={MARKDOWN_COMPONENTS}>
               {markdown}
             </ReactMarkdown>
           </MarkdownLinkPolicyContext.Provider>
