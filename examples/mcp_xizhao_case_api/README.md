@@ -51,7 +51,7 @@ jiuwenswarm-start all          # Web UI http://localhost:5173；AgentServer 1809
 
 - **连接失败 `Cancelled via cancel scope` / 日志出现 `UnicodeDecodeError`**：见上文 Windows UTF-8 编码说明；
 - **工具列表为空**：检查 `transport: stdio`、`command` 是否可执行、`args` 里的脚本路径是否为绝对路径；
-- **MCP 调用超时**：服务端 `request` 方法默认超时 30s，可在 `mcp.servers[]` 设置 `timeout_s` 调大。
+- **MCP 调用超时**：连接器内部每次 HTTP 请求默认 30s 超时（`XizhaoCaseConnector(timeout=...)`）；`mcp.servers[].timeout_s`（示例 60s）是 MCP 客户端等待工具调用的超时，可按需调大。
 
 ---
 
