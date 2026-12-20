@@ -171,7 +171,10 @@
     "clientOperationError": "无法执行浏览器操作。",
     "clientConfigurationError": "无法启用浏览器扩展能力。",
     "settingsLoadFailed": "无法加载插件设置，请重新进入设置页面。",
-    "settingsContributionError": "部分插件设置无法显示，请检查插件的设置位置配置。"
+    "settingsContributionError": "部分插件设置无法显示，请检查插件的设置位置配置。",
+    "resourceLimitExceeded": "WebUI 资源“{{path}}”超过 {{limit}} 上限（{{actual_bytes}} 字节 > {{limit_bytes}} 字节）。请将打包文件拆分为更小的分块或减小资源体积。",
+    "resourceLimitExceededUnnamed": "WebUI 资源超过 {{limit}} 上限（{{actual_bytes}} 字节 > {{limit_bytes}} 字节）。请将打包文件拆分为更小的分块或减小资源体积。",
+    "resourceDirectoryLimitExceeded": "WebUI 资源目录总量超过 {{limit}} 上限（{{actual_bytes}} 字节 > {{limit_bytes}} 字节）。请减小生成内容的总大小，或将较大的静态脚本移入插件包的 assets/ 目录。"
   },
   "nav": {
     "chat": "对话",

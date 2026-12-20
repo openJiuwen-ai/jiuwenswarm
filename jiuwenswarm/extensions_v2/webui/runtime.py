@@ -209,10 +209,13 @@ class WebUIRuntime:
             return
         bound, report = apply_slot_scope(target, connection_id)
         if report.ok:
+            error = errors[-1]
             await self.transport.send_error(
                 bound,
                 CODE_RESOURCE_LIMIT_EXCEEDED,
-                errors[-1].user_message(),
+                error.user_message(),
+                detail_key=error.detail_key,
+                detail_params=error.detail_params(),
             )
 
     async def _render_with_route(

@@ -764,6 +764,76 @@ async def test_concurrent_large_static_reads_respect_memory_budget(tmp_path, mon
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_count", [2, 3])
+async def test_read_budget_is_released_when_reader_is_cancelled_repeatedly(cancel_count):
+    from jiuwenswarm.extensions_v2.webui.resources import _ReadMemoryBudget
+
+    budget = _ReadMemoryBudget(max_bytes=1024)
+    entered = asyncio.Event()
+    hold = asyncio.Event()
+
+    async def reader():
+        async with budget.reserve(512):
+            entered.set()
+            await hold.wait()
+
+    task = asyncio.create_task(reader())
+    await entered.wait()
+    assert budget._in_flight == 512
+
+    # Hold the budget lock so the cancelled reader's release has to wait for it.
+    await budget._condition.acquire()
+    try:
+        task.cancel("cancel-1")
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not task.done()
+        # Cancel again while the release is blocked on the lock.
+        await _cancel_repeatedly(task, cancel_count - 1)
+        assert not task.done()
+    finally:
+        budget._condition.release()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert budget._in_flight == 0
+
+    # A later read that needs the whole budget must not wait forever.
+    async def full_read():
+        async with budget.reserve(1024):
+            return budget._in_flight
+
+    assert await asyncio.wait_for(full_read(), timeout=1) == 1024
+    assert budget._in_flight == 0
+
+
+def test_resource_limit_error_exposes_i18n_detail_key_and_params():
+    from jiuwenswarm.common.webui_resources import WebUIResourceLimitError
+
+    static = WebUIResourceLimitError(
+        relative_path="huge.js", actual_bytes=5 * 1024 * 1024 + 1, limit_bytes=5 * 1024 * 1024, scope="static_asset",
+    )
+    assert static.detail_key == "webui.resourceLimitExceeded"
+    assert static.detail_params() == {
+        "path": "huge.js",
+        "actual_bytes": 5 * 1024 * 1024 + 1,
+        "limit_bytes": 5 * 1024 * 1024,
+        "limit": "5 MiB",
+        "scope": "static_asset",
+    }
+    unnamed = WebUIResourceLimitError(relative_path="", actual_bytes=2, limit_bytes=1)
+    assert unnamed.detail_key == "webui.resourceLimitExceededUnnamed"
+    directory = WebUIResourceLimitError(
+        relative_path="", actual_bytes=5, limit_bytes=4, scope="resource_directory",
+    )
+    assert directory.detail_key == "webui.resourceDirectoryLimitExceeded"
+    assert directory.detail_params()["scope"] == "resource_directory"
+    # user_message() stays available as the fallback text.
+    assert "huge.js" in static.user_message()
+
+
+@pytest.mark.asyncio
 async def test_adapter_returns_static_asset_flag_and_resource_too_large_error(tmp_path, monkeypatch):
     from jiuwenswarm.common.webui_resources import MAX_STATIC_RESOURCE_BYTES, MAX_STATIC_RESOURCE_BYTES_ENV
     from jiuwenswarm.extensions_v2 import assembly
@@ -799,6 +869,14 @@ async def test_adapter_returns_static_asset_flag_and_resource_too_large_error(tm
         assert "molstar.js" in err_resp.payload["error"]
         assert str(tmp_path) not in err_resp.payload["error"]
         assert resource_id not in err_resp.payload["error"]
+        assert err_resp.payload["detail_key"] == "webui.resourceLimitExceeded"
+        assert err_resp.payload["detail_params"] == {
+            "path": "molstar.js",
+            "actual_bytes": MAX_STATIC_RESOURCE_BYTES + 1,
+            "limit_bytes": MAX_STATIC_RESOURCE_BYTES,
+            "limit": "5 MiB",
+            "scope": "static_asset",
+        }
     finally:
         await service.shutdown()
 
@@ -867,6 +945,11 @@ async def test_runtime_emits_user_visible_error_when_handler_hits_resource_limit
         assert frame["code"] == CODE_RESOURCE_LIMIT_EXCEEDED
         assert "huge.js" in frame["message"]
         assert str(tmp_path) not in frame["message"]
+        assert frame["detail_key"] == "webui.resourceLimitExceeded"
+        assert frame["detail_params"]["path"] == "huge.js"
+        assert frame["detail_params"]["actual_bytes"] == MAX_STATIC_RESOURCE_BYTES + 1
+        assert frame["detail_params"]["limit_bytes"] == MAX_STATIC_RESOURCE_BYTES
+        assert frame["detail_params"]["scope"] == "static_asset"
     finally:
         await runtime.resources.shutdown()
 

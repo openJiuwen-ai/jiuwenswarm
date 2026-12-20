@@ -89,6 +89,9 @@ export interface WebUIPageSource {
 export interface WebUIInstanceError {
   code: string;
   message: string;
+  /** Frontend i18n key for the message; message stays the fallback when the key cannot be translated. */
+  detailKey?: string;
+  detailParams?: Record<string, string | number | boolean>;
 }
 
 export interface WebUIRenderFailure {

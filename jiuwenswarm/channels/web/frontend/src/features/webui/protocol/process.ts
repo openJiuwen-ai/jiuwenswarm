@@ -241,12 +241,25 @@ export function processErrorFrame(
   if (input.message !== undefined && typeof input.message !== 'string') {
     return protocolReject('SCHEMA_ERROR', 'error message must be a string');
   }
+  // Optional translation hint. A malformed hint is dropped rather than failing the frame,
+  // so the fallback message is still shown.
+  const detailKey = readNonEmptyString(input.detail_key);
+  const detailParams: Record<string, string | number | boolean> = {};
+  if (detailKey && isRecord(input.detail_params)) {
+    for (const [name, value] of Object.entries(input.detail_params)) {
+      if (typeof value === 'string' || typeof value === 'boolean'
+        || (typeof value === 'number' && Number.isFinite(value))) {
+        detailParams[name] = value;
+      }
+    }
+  }
   return protocolOk({
     kind: 'error',
     target: target.value,
     revision,
     code,
     message: typeof input.message === 'string' ? input.message : '',
+    ...(detailKey ? { detailKey, detailParams } : {}),
   });
 }
 

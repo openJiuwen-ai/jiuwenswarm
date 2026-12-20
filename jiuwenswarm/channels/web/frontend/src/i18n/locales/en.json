@@ -171,7 +171,10 @@
     "clientOperationError": "Unable to execute the browser operation.",
     "clientConfigurationError": "Unable to activate browser extension capabilities.",
     "settingsLoadFailed": "Unable to load plugin settings. Reopen Settings to try again.",
-    "settingsContributionError": "Some plugin settings could not be displayed. Check the plugin's settings locations."
+    "settingsContributionError": "Some plugin settings could not be displayed. Check the plugin's settings locations.",
+    "resourceLimitExceeded": "WebUI resource '{{path}}' exceeds {{limit}} ({{actual_bytes}} bytes > {{limit_bytes}} bytes). Split the bundle into smaller chunks or reduce the asset size.",
+    "resourceLimitExceededUnnamed": "A WebUI resource exceeds {{limit}} ({{actual_bytes}} bytes > {{limit_bytes}} bytes). Split the bundle into smaller chunks or reduce the asset size.",
+    "resourceDirectoryLimitExceeded": "The WebUI resource directory exceeds {{limit}} ({{actual_bytes}} bytes > {{limit_bytes}} bytes). Reduce the total generated output size or move large static scripts into the package assets/ directory."
   },
   "nav": {
     "chat": "Chat",

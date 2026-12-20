@@ -17,6 +17,7 @@ from jiuwenswarm.extensions_v2.webui.constants import (
     CODE_CHANNEL_UNSUPPORTED,
     CODE_CONNECTION_REQUIRED,
     CODE_NO_CONTRIBUTION,
+    CODE_RESOURCE_TOO_LARGE,
     CODE_SCHEMA_ERROR,
     CODE_SESSION_MISMATCH,
     CODE_WEBUI_DISABLED,
@@ -70,7 +71,12 @@ class WebUIDispatchAdapter(GatewayAdapter):
                     )
                     is_static_asset = False
             except WebUIResourceLimitError as exc:
-                return build_error_response(request, exc.user_message(), code="RESOURCE_TOO_LARGE")
+                return build_error_response(
+                    request,
+                    exc.user_message(),
+                    code=CODE_RESOURCE_TOO_LARGE,
+                    extra={"detail_key": exc.detail_key, "detail_params": exc.detail_params()},
+                )
             except (ValueError, FileNotFoundError):
                 return build_error_response(request, "WebUI resource not found", code="NOT_FOUND")
             return AgentResponse(

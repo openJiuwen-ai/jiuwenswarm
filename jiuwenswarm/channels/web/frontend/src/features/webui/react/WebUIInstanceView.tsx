@@ -9,7 +9,7 @@ import type { WebUINormalizedNode } from '../contracts/normalized.ts';
 import { WebUISchemaRenderer } from '../renderer/SchemaRenderer.tsx';
 import { createComponentStateStore } from '../renderer/componentState.ts';
 import type { WebUIRendererRegistry, WebUIStyleOverrides } from '../renderer/types.ts';
-import type { WebUIInstanceSnapshot, WebUINodeBinding, WebUIRuntime } from '../runtime/types.ts';
+import type { WebUIInstanceError, WebUIInstanceSnapshot, WebUINodeBinding, WebUIRuntime } from '../runtime/types.ts';
 import { WebUIInstanceErrorBoundary } from './WebUIInstanceErrorBoundary.tsx';
 import { browserClientCapabilities } from '../client/browserClient.ts';
 import { requestPanelOpen } from '../client/panelNavigation.ts';
@@ -97,6 +97,31 @@ function useOnScreen(): () => boolean {
     };
   }, []);
   return useCallback(() => alive.current, []);
+}
+
+/** Translate an instance error by its detail key, falling back to the backend message or the code. */
+function useInstanceErrorText(): (error: WebUIInstanceError) => string {
+  const { t, i18n } = useTranslation();
+  return (error) => {
+    const fallback = error.message || error.code;
+    if (!error.detailKey || !i18n.exists(error.detailKey)) return fallback;
+    const translated = t(error.detailKey, { ...(error.detailParams ?? {}), defaultValue: fallback });
+    return typeof translated === 'string' && translated ? translated : fallback;
+  };
+}
+
+function InstanceErrorBanner({ error }: { error: WebUIInstanceError }) {
+  const errorText = useInstanceErrorText();
+  return (
+    <div
+      className="webui-instance-error"
+      data-testid="webui-instance-error"
+      data-variant={error.code}
+      role="alert"
+    >
+      {errorText(error)}
+    </div>
+  );
 }
 
 function PageActionFailure() {
@@ -192,16 +217,7 @@ export function WebUIInstanceContent({
   if (!instance) return null;
   if (!frame) {
     if (!instance.error) return null;
-    return (
-      <div
-        className="webui-instance-error"
-        data-testid="webui-instance-error"
-        data-variant={instance.error.code}
-        role="alert"
-      >
-        {instance.error.message || instance.error.code}
-      </div>
-    );
+    return <InstanceErrorBanner error={instance.error} />;
   }
 
   const revision = frame.revision;
@@ -225,16 +241,7 @@ export function WebUIInstanceContent({
       onError={(error) => onFailure(revision, frameId, error)}
     >
       <WebUIVisibleInstance frame={frame}>
-        {instance.error ? (
-          <div
-            className="webui-instance-error"
-            data-testid="webui-instance-error"
-            data-variant={instance.error.code}
-            role="alert"
-          >
-            {instance.error.message || instance.error.code}
-          </div>
-        ) : null}
+        {instance.error ? <InstanceErrorBanner error={instance.error} /> : null}
         {renderedTree}
         <WebUIRenderConfirmation revision={revision} frameId={frameId} onDisplay={onDisplay} />
       </WebUIVisibleInstance>

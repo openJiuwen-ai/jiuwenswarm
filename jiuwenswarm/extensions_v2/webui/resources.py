@@ -65,9 +65,13 @@ class _ReadMemoryBudget:
         try:
             yield
         finally:
-            async with self._condition:
-                self._in_flight = max(0, self._in_flight - requested)
-                self._condition.notify_all()
+            # Release even when the reader is cancelled repeatedly while waiting for the lock.
+            await complete_before_cancel(self._release(requested))
+
+    async def _release(self, requested: int) -> None:
+        async with self._condition:
+            self._in_flight = max(0, self._in_flight - requested)
+            self._condition.notify_all()
 
 
 @dataclass(slots=True)

@@ -56,7 +56,11 @@ export function createWebUIInstance({
   }
 
   function setError(frame: WebUINormalizedErrorFrame, connected: boolean): void {
-    const error = { code: frame.code, message: frame.message };
+    const error = {
+      code: frame.code,
+      message: frame.message,
+      ...(frame.detailKey ? { detailKey: frame.detailKey, detailParams: frame.detailParams ?? {} } : {}),
+    };
     if (snapshot) snapshot = { ...snapshot, target: frame.target, connected, error };
     else {
       const localFrameId = ++frameSequence;

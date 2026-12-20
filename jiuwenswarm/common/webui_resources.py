@@ -22,6 +22,10 @@ MAX_STATIC_RESOURCE_BYTES = 5 * 1024 * 1024
 MAX_STATIC_RESOURCE_BYTES_ENV = "JIUWENSWARM_WEBUI_MAX_STATIC_RESOURCE_BYTES"
 STATIC_LARGE_ASSET_SUFFIXES = frozenset({".js", ".css"})
 MAX_CONCURRENT_READ_BYTES = 16 * 1024 * 1024
+# Frontend i18n keys (webui.* in the web locale files) for resource limit errors.
+DETAIL_KEY_RESOURCE_LIMIT_EXCEEDED = "webui.resourceLimitExceeded"
+DETAIL_KEY_RESOURCE_LIMIT_EXCEEDED_UNNAMED = "webui.resourceLimitExceededUnnamed"
+DETAIL_KEY_RESOURCE_DIRECTORY_LIMIT_EXCEEDED = "webui.resourceDirectoryLimitExceeded"
 RESOURCE_MIME_TYPES = {
     ".html": "text/html; charset=utf-8",
     ".css": "text/css; charset=utf-8",
@@ -89,6 +93,25 @@ class WebUIResourceLimitError(ValueError):
             else "Reduce the total generated output size or move large static scripts into package assets/."
         )
         super().__init__(self.user_message())
+
+    @property
+    def detail_key(self) -> str:
+        """Return the frontend i18n key describing this limit error."""
+        if self.scope == "resource_directory":
+            return DETAIL_KEY_RESOURCE_DIRECTORY_LIMIT_EXCEEDED
+        if not self.relative_path:
+            return DETAIL_KEY_RESOURCE_LIMIT_EXCEEDED_UNNAMED
+        return DETAIL_KEY_RESOURCE_LIMIT_EXCEEDED
+
+    def detail_params(self) -> dict[str, str | int]:
+        """Return interpolation parameters for ``detail_key`` without URLs, tokens, or local paths."""
+        return {
+            "path": self.relative_path,
+            "actual_bytes": self.actual_bytes,
+            "limit_bytes": self.limit_bytes,
+            "limit": format_byte_limit(self.limit_bytes),
+            "scope": self.scope,
+        }
 
     def user_message(self) -> str:
         """Return a safe user-facing explanation without URLs, tokens, or local paths."""
