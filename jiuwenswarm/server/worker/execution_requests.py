@@ -42,7 +42,11 @@ from jiuwenswarm.server.interrupt_intent import (
 from jiuwenswarm.common.request_ext import lift_from_metadata
 from jiuwenswarm.common.request_ext import reset_ext
 from jiuwenswarm.runtime.client_tools import ClientToolAnswerMismatch
-from jiuwenswarm.runtime.interaction import USER_INTERACTION_EVENTS, expired_permission_card_payload
+from jiuwenswarm.runtime.interaction import (
+    USER_INTERACTION_EVENTS,
+    InteractionAnswerError,
+    expired_permission_card_payload,
+)
 from jiuwenswarm.runtime.session.model import AnswerInFlightError, NoControlTargetError
 from jiuwenswarm.server.client_attachments import CLIENT_ATTACH_REQ_METHODS
 from jiuwenswarm.server.client_attachments import handle_client_attach_request
@@ -1188,9 +1192,9 @@ class ExecutionRequests:
                     describe_ws_exception(e),
                 ),
             )
-        except ClientToolAnswerMismatch as e:
+        except (ClientToolAnswerMismatch, InteractionAnswerError) as e:
             logger.info(
-                "[AgentWebSocketServer] client tool results refused: request_id=%s: %s",
+                "[AgentWebSocketServer] answer refused: request_id=%s: %s",
                 request.request_id,
                 e,
             )

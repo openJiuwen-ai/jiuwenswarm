@@ -15,6 +15,7 @@ from contextlib import asynccontextmanager
 from jiuwenswarm.common.request_ext import reset_ext, set_current
 from jiuwenswarm.common.schema.agent import AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
+from jiuwenswarm.runtime.interaction import InteractionAnswerError
 from jiuwenswarm.server.context import RequestContext, bind_request_tenant
 
 logger = logging.getLogger(__name__)
@@ -71,12 +72,14 @@ async def _request_scope(ctx: RequestContext):
         reset_ext(token)
 
 
-def _error_response(ctx: RequestContext, exc: BaseException) -> AgentResponse:
+def _error_response(
+    ctx: RequestContext, exc: BaseException, *, code: str = "INTERNAL_ERROR"
+) -> AgentResponse:
     return AgentResponse(
         request_id=ctx.request.request_id,
         channel_id=ctx.request.channel_id,
         ok=False,
-        payload={"code": "INTERNAL_ERROR", "error": str(exc)},
+        payload={"code": code, "error": str(exc)},
         metadata=ctx.request.metadata,
     )
 
@@ -86,6 +89,9 @@ async def invoke_unary(ctx: RequestContext, handler: Handler) -> None:
     try:
         async with _request_scope(ctx):
             await handler(ctx)
+    except InteractionAnswerError as exc:
+        ctx.sink.status_code = 400
+        await ctx.sink.send_response(_error_response(ctx, exc, code=exc.code))
     except Exception as exc:
         logger.exception(
             "[AgentHTTPServer] request failed: request_id=%s",

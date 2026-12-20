@@ -10,6 +10,7 @@ paired ``chat.ask_user_answer`` history record behind.
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -32,6 +33,8 @@ from jiuwenswarm.runtime.session.model import (
     TeamExecutionDetails,
     TeamWaiterKind,
 )
+
+from tests.unit_tests.runtime.test_runtime_service import FakeAgentManager
 
 pytestmark = pytest.mark.unit
 
@@ -196,7 +199,9 @@ async def _waiting_runtime(monkeypatch, *controls: str):
     coordinator = RuntimeSessionCoordinator()
     await _register(coordinator)
     stream, release = await _start_team_question(coordinator, *controls)
-    runtime = AgentRuntime(session_coordinator=coordinator, initializer=AsyncMock())
+    runtime = AgentRuntime(
+        agent_manager=FakeAgentManager(), session_coordinator=coordinator, initializer=AsyncMock()
+    )
     dispatch = AsyncMock(return_value=[])
     monkeypatch.setattr(runtime, "_invoke_started", dispatch)
     try:
@@ -224,6 +229,54 @@ async def test_run_scoped_question_requires_run_id_before_dispatch(monkeypatch, 
         request.params["run_id"] = "wf_1"
         await runtime.invoke(request, trigger_hook=False)
         dispatch.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_missing_run_id_returns_http_bad_request(monkeypatch) -> None:
+    import httpx
+
+    from jiuwenswarm.server.agent_http_routes import build_http_app
+    from jiuwenswarm.server.app_services import AppServices
+
+    request = _reply_request()
+    del request.params["run_id"]
+    async with _waiting_runtime(monkeypatch, INTERACTION_ID) as (runtime, coordinator, dispatch):
+        services = AppServices()
+        services.runtime = runtime
+        services.agent_manager = runtime.agent_manager
+        transport = httpx.ASGITransport(app=build_http_app(services))
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                f"/api/v1/chat/{SESSION_ID}/actions/swarmflow-reply",
+                json=request.params,
+            )
+
+        assert response.status_code == 400
+        assert response.json()["error"]["code"] == "INTERACTION_BAD_REQUEST"
+        dispatch.assert_not_awaited()
+        assert coordinator.unanswered_interactions(SESSION_ID) == frozenset({INTERACTION_ID})
+
+
+@pytest.mark.asyncio
+async def test_missing_run_id_returns_websocket_bad_request(monkeypatch) -> None:
+    from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
+
+    request = _reply_request()
+    del request.params["run_id"]
+    async with _waiting_runtime(monkeypatch, INTERACTION_ID) as (runtime, coordinator, dispatch):
+        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+        server._session_message_service = None
+        server._session_stream_tasks = {}
+        server._execution_runtime = lambda: runtime
+        server._trigger_before_chat_request_hook = AsyncMock()
+        socket = SimpleNamespace(send=AsyncMock())
+        await server.dispatch_parsed_request(socket, request, asyncio.Lock())
+
+        reply = json.loads(socket.send.await_args.args[0])
+        assert reply["status"] == "failed"
+        assert reply["body"]["details"]["code"] == "INTERACTION_BAD_REQUEST"
+        dispatch.assert_not_awaited()
+        assert coordinator.unanswered_interactions(SESSION_ID) == frozenset({INTERACTION_ID})
 
 
 @pytest.mark.asyncio

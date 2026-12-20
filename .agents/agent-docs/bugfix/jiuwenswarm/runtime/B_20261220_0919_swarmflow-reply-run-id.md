@@ -4,8 +4,12 @@ title: SwarmFlow 审批回复漏填运行编号时误报成功
 type: B
 modules:
   - jiuwenswarm/runtime
+  - jiuwenswarm/server
+  - jiuwenswarm/server/worker
 files:
   - jiuwenswarm/runtime/service.py
+  - jiuwenswarm/server/http_invoke.py
+  - jiuwenswarm/server/worker/execution_requests.py
   - tests/unit_tests/runtime/test_swarmflow_human_reply.py
 designs: []
 design_note: 沿用已有的运行级回复路由和交互参数错误，保留旧版会话级回复。
@@ -21,6 +25,12 @@ author_email: xiaoxundong@huawei.com
 
 ## 修复与验证
 
-运行时在分发前检查当前会话未答的问题。若只有带运行编号的问题匹配 `correlation_id`，回复和跳过都需要提供提问事件里 `swarmflow_meta.run_id` 的值。缺失或空白时返回交互参数错误，保留问题供重试。相同轮次存在旧版问题或没有匹配记录时，保留原投递路径。
+运行时在分发前检查当前会话未答的问题。若只有带运行编号的问题匹配 `correlation_id`，回复和跳过都需要提供提问事件里 `swarmflow_meta.run_id` 的值。缺失或空白时，运行时抛出 `InteractionAnswerError`，保留问题供重试。相同轮次存在旧版问题或没有匹配记录时，保留原投递路径。
 
 回归用例通过真实会话协调器登记待答问题。修复前，漏填、空串、空白和并发运行下的无编号跳过都进入了分发。修复后这四种输入均在分发前被拒绝，补回编号可再次提交。另检查了旧版与新版同名问题共存、无关轮次两种兼容场景。
+
+## 传输层回包
+
+只在运行时拒绝请求时，HTTP 会把参数错误包装为 500 和 `INTERNAL_ERROR`，WebSocket 的失败帧也会丢失错误码。两条路径现在显式处理 `InteractionAnswerError`。HTTP 非流式接口返回 400，`error.code` 为 `INTERACTION_BAD_REQUEST`。WebSocket 失败帧的 `body.details.code` 使用同一错误码。
+
+测试用进程内 HTTP 客户端请求实际的审批回复路由，并从 WebSocket 分发入口捕获序列化后的失败帧。两条用例都检查错误码、待答问题和未分发状态。

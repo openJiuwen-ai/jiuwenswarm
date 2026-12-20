@@ -1149,6 +1149,7 @@ generated: true
 | [B_20261214_2030_trajectory_window_integration](jiuwenswarm/observability/B_20261214_2030_trajectory_window_integration.md) | B | #2691 JiuwenSwarm 轨迹回收接入与 SQLite 去重 | zhanglongmin | 无独立 D：本文记录 JiuwenSwarm 会话回收接入、SQLite 消息去重和待验证项。 |
 | [B_20261216_1459_plan-approval-wait](jiuwenswarm/server/runtime/session/B_20261216_1459_plan-approval-wait.md) | B | 单 Agent 计划审批等待时持续显示处理中 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D_20261207_1057_session-execution-state-boundaries/design.md) |
 | [B_20261216_1750_oauth-callback-gate-personal-default](jiuwenswarm/server/B_20261216_1750_oauth-callback-gate-personal-default.md) | B | 个人版未配共享密钥时 OAuth 回调被内部 token 门控恒拒，授权闭环卡在 wait_auth 超时 | dufengyang | [D-20261215-1106-qcc-mcp-oauth](../designs/proposals/D-20261215-1106-qcc-mcp-oauth/design.md) |
+| [B_20261220_0919_swarmflow-reply-run-id](jiuwenswarm/runtime/B_20261220_0919_swarmflow-reply-run-id.md) | B | SwarmFlow 审批回复漏填运行编号时误报成功 | xiaoxd16 | 无独立 D：沿用已有的运行级回复路由和交互参数错误，保留旧版会话级回复。 |
 
 <a id="module-jiuwenswarm-server-control"></a>
 
@@ -1423,6 +1424,7 @@ generated: true
 | [B_20261208_1200_cron-command-replayed-on-chat-reopen](jiuwenswarm/server/worker/B_20261208_1200_cron-command-replayed-on-chat-reopen.md) | B | 重开聊天使已撤销的定时提醒重新出现 | Song Haoran | 无独立 D：修复会话恢复时重复投递定时命令的实际故障。 |
 | [B_20261214_1425_session-burst-backpressure](jiuwenswarm/server/ipc/B_20261214_1425_session-burst-backpressure.md) | B | 多会话冷恢复与响应转发突发拥塞 | douran | 无独立 D：复用现有 Worker 准入和 IPC 接收窗口，删除启动、冷恢复与转发阶段的重复限制，未单独立项设计。 |
 | [B_20261218_0958_team-quota-dispatch](jiuwenswarm/server/worker/B_20261218_0958_team-quota-dispatch.md) | B | 企业版团队配额查询未到达配额处理器 | xiaoxd16 | 无独立 D：恢复已有团队配额查询的请求分发，沿用现有协议和配额规则。 |
+| [B_20261220_0919_swarmflow-reply-run-id](jiuwenswarm/runtime/B_20261220_0919_swarmflow-reply-run-id.md) | B | SwarmFlow 审批回复漏填运行编号时误报成功 | xiaoxd16 | 无独立 D：沿用已有的运行级回复路由和交互参数错误，保留旧版会话级回复。 |
 
 <a id="module-packages-jiuwenswarm-office-addin"></a>
 
