@@ -1258,3 +1258,121 @@ def test_missing_file_with_copy_skip_returns_neutral_error_notice(tmp_path, monk
     assert "已合并同内容副本" in result
     assert "尚未创建的报告.docx" in result
     assert server.send_push.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["flash", "deep"])
+@pytest.mark.parametrize("delivered", [0, 1])
+async def test_parallel_skip_is_not_a_delivery_receipt(tmp_path, monkeypatch, mode, delivered):
+    """同一请求内第二路被去重，只有第一路推送成功才能登记回执。"""
+    from openjiuwen.core.single_agent.rail.base import ToolCallInputs
+
+    from jiuwenswarm.agents.harness.common.rails import deep_artifact_delivery_rail as delivery
+    from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import record_turn_artifacts
+    from jiuwenswarm.agents.harness.common.tools import send_file_to_user as sender
+    from jiuwenswarm.agents.harness.flash.rails.flash_artifact_delivery_rail import FlashArtifactDeliveryRail
+
+    session_id, request_id = "parallel-guard", "request-guard"
+    report = tmp_path / "report.pdf"
+    report.write_bytes(b"report")
+    path = str(report)
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def push(_message):
+        started.set()
+        await asyncio.wait_for(release.wait(), 10)
+        return delivered
+
+    server = _install_push_server(monkeypatch, send_push=AsyncMock(side_effect=push))
+    monkeypatch.setattr(delivery, "_is_contract_governed", lambda: False)
+    session = types.SimpleNamespace(get_session_id=lambda: session_id)
+    ctx = types.SimpleNamespace(session=session, extra={}, inputs=types.SimpleNamespace(query="生成并发送报告"))
+    guard = FlashArtifactDeliveryRail() if mode == "flash" else delivery.DeepArtifactDeliveryRail()
+    await guard.before_invoke(ctx)
+    record_turn_artifacts(ctx, "write_file", [path])
+    state = guard._state(ctx)
+    state.wanted = [path]
+
+    async def send(call_id):
+        toolkit = SendFileToolkit(request_id=request_id, session_id=session_id, channel_id="web")
+        result = await toolkit.send_file(path)
+        inputs = ToolCallInputs(
+            tool_name="send_file_to_user", tool_call=types.SimpleNamespace(id=call_id),
+            tool_args={"abs_file_path_list": [path]}, tool_result=result,
+        )
+        await guard.after_tool_call(types.SimpleNamespace(session=session, extra=dict(ctx.extra), inputs=inputs))
+        return result
+
+    token = sender.set_send_file_request_context(request_id=request_id, session_id=session_id, channel_id="web")
+    try:
+        with patch("jiuwenswarm.server.runtime.session.session_history.append_history_record"):
+            first = asyncio.create_task(send("first"))
+            try:
+                await asyncio.wait_for(started.wait(), 10)
+                skipped = await send("second")
+                receipts_while_pending = dict(state.receipts)
+            finally:
+                release.set()
+                await first
+        assert "同内容副本" in skipped
+        assert server.send_push.await_count == 1
+        assert not receipts_while_pending
+        await guard.after_invoke(ctx)
+        if delivered:
+            assert state.receipts and not state.undelivered and not state.notice
+        else:
+            assert not state.receipts
+            assert state.undelivered == [{"path": path, "reason": "send_failed"}]
+            assert path in state.notice
+            assert await sender.resolve_delivery_candidates([path], session=session) == [path]
+    finally:
+        sender.reset_send_file_request_context(token)
+
+
+@pytest.mark.asyncio
+async def test_delivery_guard_checks_each_file_against_the_sending_request(tmp_path, monkeypatch):
+    from openjiuwen.core.single_agent.rail.base import ToolCallInputs
+
+    from jiuwenswarm.agents.harness.common.rails import deep_artifact_delivery_rail as delivery
+    from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import record_turn_artifacts
+    from jiuwenswarm.agents.harness.common.tools import send_file_to_user as sender
+    from jiuwenswarm.server.runtime.skill_turbo.execution_contract import capture_delivery
+
+    sid = "partial-delivery"
+    session = types.SimpleNamespace(get_session_id=lambda: sid)
+    ctx = types.SimpleNamespace(session=session, extra={}, inputs=types.SimpleNamespace(query="交付报告"))
+    guard = delivery.DeepArtifactDeliveryRail()
+    await guard.before_invoke(ctx)
+    monkeypatch.setattr(delivery, "_is_contract_governed", lambda: False)
+    paths = [str(tmp_path / name) for name in ("sent.pdf", "failed.pdf", "missing.pdf")]
+    for path in paths:
+        with open(path, "wb") as stream:
+            stream.write(path.encode())
+    record_turn_artifacts(ctx, "write_file", paths)
+    state = guard._state(ctx)
+    state.wanted = paths
+    token = sender.set_send_file_request_context(request_id="current", session_id=sid)
+    try:
+        # The capture describes all attempted files, but only the first transfer succeeded.
+        receipt = await capture_delivery(paths[:2], sid)
+        sent_version = delivery.file_version(paths[0])
+        _mark_files_sent(sid, paths[:1], receipt, request_id="current", targets=("web",))
+        previous = sender.set_send_file_request_context(request_id="other", session_id=sid)
+        try:
+            assert not sender.confirmed_delivery_versions(paths, session=session)
+        finally:
+            sender.reset_send_file_request_context(previous)
+        assert not sender.confirmed_delivery_versions(paths, session=session, target_channels=["feishu"])
+        (tmp_path / "sent.pdf").write_bytes(b"modified after push")
+        inputs = ToolCallInputs(
+            tool_name="send_file_to_user", tool_call=types.SimpleNamespace(id="batch"),
+            tool_args=json.dumps({"abs_file_path_list": paths[:2], "target_channels": ["web"]}),
+        )
+        await guard.after_tool_call(types.SimpleNamespace(session=session, extra=ctx.extra, inputs=inputs))
+        assert state.receipts == {delivery.path_key(paths[0]): sent_version}
+        await guard.after_invoke(ctx)
+        assert {row["path"]: row["reason"] for row in state.undelivered} == {
+            paths[0]: "version_updated", paths[1]: "send_failed", paths[2]: "not_attempted",
+        }
+    finally:
+        sender.reset_send_file_request_context(token)

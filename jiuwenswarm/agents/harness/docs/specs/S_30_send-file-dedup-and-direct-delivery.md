@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_30 / send-file-dedup-and-direct-delivery |
 | 关联模块 | `jiuwenswarm/agents/harness/common/tools/send_file_to_user.py`（`_SENT_FILE_PATHS_BY_SESSION` / `_SENT_CONTENT_BY_SESSION` / `_INFLIGHT_CONTENT_BY_SESSION` / `_partition_sent_files` / `_collapse_same_content_paths` / `resolve_delivery_candidates`）、`jiuwenswarm/agents/harness/common/rails/artifact_delivery.py`（交付判定的纯函数与模型调用）、`jiuwenswarm/agents/harness/common/rails/deep_artifact_delivery_rail.py`（交付守卫，Flash / Deep 共用）、`jiuwenswarm/agents/harness/flash/rails/flash_artifact_delivery_rail.py`（Flash 组合类）、`jiuwenswarm/agents/harness/common/prompt/prompt_builder.py`（文件发送提示） |
-| 最近一次修订日期 | 2026-12-18 |
+| 最近一次修订日期 | 2026-12-19 |
 | 关联 bugfix | [[B_21]]（文件身份去重 + 同请求单次投递闸）、[[B_25]]（已投递文件改名后补发）、[[B_26]]（同内容异名副本收敛 + 并发预占/失败释放） |
 
 ## 范围 / 边界
@@ -115,13 +115,15 @@ Code 没有交付守卫，也没有系统直发。
 - **候选集**：本回合产物登记 − 推送回执。回执 = `send_file_to_user` 真实送达的
   「路径 + 发送时版本指纹 `(size, mtime_ns)`」；候选解析复用 `resolve_delivery_candidates`
   （台账已送达 / 同请求已投递 / 不存在的文件不计入）。
+- **逐文件回执**（[[B_32]]）　`confirmed_delivery_versions` 在本会话成功表中核对请求、文件身份及显式目标覆盖，版本取自发送时的回执。批量文件采样记录本身不能证明其中任一项已送达。候选集还会排除进行中的预占和同内容副本，禁止根据候选差集登记成功。
+- **逐文件尝试**　记录当前回合实际调用发送工具的路径，内部提醒不记为尝试。对仍应交付的候选，按路径区分发送失败和未尝试。只有当前缺失项中仍有尝试后未确认送达的文件，才允许消耗第二次提醒。
 - **过程文件排除**：`_work/` 下的技能运行暂存文件（契约 / IR / 回执 / 校验报告）在
   本回合存在非 `_work` 候选时不进候选集；整轮产物都在 `_work` 时保留，避免用户确实
   要求在该目录产出时静默漏交付。按文件名 / 后缀排除中间产物不在本规约内。
 - **判定调用**：独立模型调用 `max_tokens=2048`；思考档位按 `common.thinking` 厂商白名单
   下发——仅「始终思考」族（GLM-5.3 / Kimi K3）带 `reasoning_effort="low"`（reasoning
   计入输出预算），非推理模型（gpt-4o 等）不带该参数，避免端点 400 导致判定恒降级；
-  用户原文取自 invoke 入参并镜像到会话态，供判定提示词与收尾核对回读。
+  用户原文由 FlashTodoRail 解包保存，Deep 则由 DeepArtifactDeliveryRail 保存。公共守卫读取会话态用于判定，不再覆盖 Todo 已提取的正文。
 - **提醒**：模型给出纯文本结尾且存在未送达候选时，做一次交付判定；`deliver` ∪ `missing`
   内的未送达路径非空则挂 HOLD 并丢弃该正文，补一条合成的 `send_file_to_user` 调用
   （id 前缀 `artifact-delivery-nudge-`）。该调用在 `before_tool_call` 被拦下并标记

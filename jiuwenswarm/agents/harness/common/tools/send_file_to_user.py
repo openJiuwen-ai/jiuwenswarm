@@ -823,7 +823,7 @@ class SendFileToolkit:
             return None
 
     @staticmethod
-    def _normalize_target_channels(target_channels: Any) -> list[str]:
+    def normalize_target_channels(target_channels: Any) -> list[str]:
         """Normalize target_channels into a list of non-empty strings.
 
         Accepts a single string, a JSON array string, or a native list.
@@ -875,7 +875,7 @@ class SendFileToolkit:
             Success message or error description.
         """
         route = self._resolve_route()
-        target_channel_list = SendFileToolkit._normalize_target_channels(target_channels)
+        target_channel_list = SendFileToolkit.normalize_target_channels(target_channels)
         if target_channel_list:
             logger.info(
                 "[SendFileToolkit] send_file target_channels=%s session_id=%s",
@@ -1601,6 +1601,34 @@ def _registry_session_id(session: Any = None) -> str:
         if session_id:
             return session_id
     return "default"
+
+
+def confirmed_delivery_versions(
+    paths: list[str], *, session: Any, target_channels: Any = None,
+) -> dict[str, tuple[int, int]]:
+    """只读本请求真正投递的文件版本。并发预占、内容副本过滤都不产生回执。"""
+    request_id = _current_send_request_id(session)
+    if not request_id:
+        return {}
+    sid = _session_ledger_key(_registry_session_id(session))
+    sent = _SENT_FILE_PATHS_BY_SESSION.get(sid) or {}
+    marks = _SENT_FILE_DELIVERY_REQUESTS_BY_SESSION.get(sid) or {}
+    origins = _SENT_FILE_KEY_ORIGIN_PATHS_BY_SESSION.get(sid) or {}
+    delivered = _SENT_FILE_DELIVERY_TARGETS_BY_SESSION.get(sid) or {}
+    targets = tuple(SendFileToolkit.normalize_target_channels(target_channels))
+    versions = {}
+    for path in paths:
+        keys = _file_keys(path)
+        if not _same_request_gate_hit(marks, origins, keys, request_id):
+            continue
+        if not _targets_covered(delivered, keys, targets):
+            continue
+        # 批量回执可包含发送失败项，必须先确认该路径在成功表中登记。
+        receipt = next((sent[k] for k in keys if k in sent and marks.get(k) == request_id), None)
+        record = _find_record_by_identity(getattr(receipt, "files", None), keys)
+        if record and isinstance(record.get("size"), int) and isinstance(record.get("mtime_ns"), int):
+            versions[path] = (record["size"], record["mtime_ns"])
+    return versions
 
 
 async def resolve_delivery_candidates(paths: list[str], *, session: Any = None) -> list[str]:

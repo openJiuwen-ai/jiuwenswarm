@@ -8,7 +8,7 @@
 | 编号 / slug | S_01 / todo-storage-and-toolchain |
 | 关联模块（jiuwenswarm 仓） | `jiuwenswarm/agents/harness/common/tools/todo_resume.py`、`todo_compat.py`、`todo_toolkits.py`；装配点 `jiuwenswarm/server/runtime/agent_adapter/interface_deep.py`（`install_todo_modify_compat_patch` 模块级调用） |
 | 关联模块（agent-core 仓，跨仓契约） | `openjiuwen/harness/tools/todo.py`（主链四工具）、`openjiuwen/harness/schema/task.py`（`TodoItem` / `TodoStatus`）、`openjiuwen/harness/workspace/workspace.py`（workspace 布局中的 `todo` 目录） |
-| 最近一次修订日期 | 2026-12-01 |
+| 最近一次修订日期 | 2026-12-18 |
 | 关联 feature | 暂无 |
 
 ## 范围 / 边界
@@ -46,7 +46,7 @@
 - **N5（代际 token 单向流）**：agent-core 侧对 token 只做三件事——读（`_session_generation_token`）、打标（create/update/append/insert 写入条目）、过滤（list 视图）——**从不 bump**。bump 唯一入口是 `todo_resume.bump_todo_generation_token`（uuid4 → `session.update_state`），生产者是 agent_adapter 的 prepare hook（fresh 非续跑轮才 bump；resume 轮保持原 token，见 `openjiuwen/harness/tools/todo.py` 模块头跨仓契约注释）。
 - **N6（fail-open）**：无 `get_state` 的 session、state 里无 token、token 非字符串、条目未打标——四种情况全部放行不过滤。任何代际过滤代码不得把"缺信息"当"旧代"处理。
 - **N7（完整事务与条件发布）**：todo_store.transact 按实际 fs 后端与规范路径确定同对象锁，覆盖完整读改写；不同工具实例仍协调，不同对象不共用长持业务锁。文件端比较 exists/hash 并 atomic_replace；冲突最多三次，重算意图且不换绑 plan；结果未知不重放。TodoLockManager 保留兼容接口，不替代事务。
-- **N8（reminder 不可被无关轮删除）**：`meta_data.persistent = true` 的条目（用户口述待办），仅当本轮 query 有删除意图**且**点名该条（id 或 content ≥4 字符的子串命中）或明确全清时才允许删除/取消；无删除意图的轮次一律保留。判定函数 `_keep_persistent_reminder`。
+- **N8（保护个人提醒）**：删除、取消及等价状态更新均由 `_protected_reminder_ids` 对修改前的全表判定。用户要明确删除、取消提醒，并提供完整 ID 或正文（至少 4 字符），或明确清空全部提醒。「把提交测试报告这个待办删了」允许省略日期，标题至少 4 字，且只能匹配一条提醒。仅凭模型选中的 ID 不能消除歧义。见 [[B_29]]。
 - **N9（触碰即归当前代）**：`update` / `append` / `insert_*` 写入的条目在 token 非空时重打当前 token（"复活/改写的条目对当前轮可见"）；`update` 把条目置为 `in_progress` 时同步摘除 persistent 标记（reminder 进入执行地图）。
 - **N10（I/O 走 SysOperation）**：`load_todos` / `save_todos` 一律经 `SysOperation.fs()` 的 `read_file` / `write_file`（沙箱模式下文件落在沙箱内），不做本地 `os.path` 存在性预检查。变体 `TodoToolkit` 是例外（裸 `open`，仅非沙箱场景）。
 
@@ -93,7 +93,7 @@
 `CompatibleTodoModifyTool` 自身三处重写：
 
 - `invoke`：读 `TURN_USER_QUERY_KEY` 存入 `_TURN_QUERY` ContextVar（跟调用走不挂实例，防并发串轮），finally reset
-- `_delete_todos` / `_cancel_todos`：命中 id 的条目先过 `_keep_persistent_reminder`（N8），保留的在返回消息中报告 `Kept N reminder(s)`
+- `_delete_todos` / `_cancel_todos`：先计算 `_protected_reminder_ids`（N8），过滤受保护的 ID，保留的在返回消息中报告 `Kept N reminder(s)`
 - `_update_todos`：与主链的差异——`todos` 非列表、id 缺失、id 未找到**直接 raise**（主链是聚合错误继续）；`"canceled"` 归一为 `"cancelled"`；`status ∈ {"deleted", "delete"}` 视为物理删除、`"cancelled"` 视为取消（客户端把删除写成 update payload 的兼容形态）；drop 意图的条目过 N8 保护；置 `in_progress` 时 `clear_persistent_todo`；token 重打与主链对齐；最终消息由 updated / deleted / kept 三段拼接
 
 ### 词汇层（`todo_resume.py`，纯函数无 I/O）
@@ -103,7 +103,7 @@
 | `bump_todo_generation_token(session) -> str` | 生成 uuid4 写 state 并返回（N5 唯一 bump 点） |
 | `get_todo_generation_token(session) -> str \| None` | fail-open 读 |
 | `is_resume_user_query(query) -> bool` | 6 个 `_RESUME_QUERY_PATTERNS` 正则（继续/重试/continue 系列 + 宽松式"继续…任务/工作/执行/完成/做/跑/吧"）；query 去标点后 **超过 32 字符直接不判 resume**；显式重规划短语（如"从头开始"）不匹配 |
-| `is_backlog_todo_query(query) -> bool` | 命中 7 条 `_BACKLOG_QUERY_MARKERS`（"添加一个待办"…"提醒我"）且不命中 6 条 `_EXECUTE_NOW_MARKERS`（"现在就做"…"立即执行"） |
+| `is_backlog_todo_query(query) -> bool` | 命中 7 条 `_BACKLOG_QUERY_MARKERS`（"添加一个待办"…"提醒我"）且不命中 6 条 `_EXECUTE_NOW_MARKERS`（"现在就做"…"立即执行"）。排除首个待办动作前含开发、设计、支持等功能要求的场景 |
 | `user_query_drops_reminder(query) / user_query_drops_all_reminders(query)` | 删除意图 = 命中 10 条 `_REMINDER_DROP_PHRASES` 之一，或（命中 10 个 `_REMINDER_DROP_VERBS` 之一 **且** 命中 2 个 `_REMINDER_DROP_NOUNS` 之一）；全清 = 有删除意图且命中 9 条 `_REMINDER_DROP_ALL_MARKERS` 之一 |
 | `is_persistent_todo / mark_persistent_todo / clear_persistent_todo` | `meta_data["persistent"] is True`（严格 `is True`）的读 / 写 / 摘 |
 | `filter_todos_for_execution(items, token)` | 执行地图视图：代际过滤（re-export 自 common）**再剔除 reminders** |
