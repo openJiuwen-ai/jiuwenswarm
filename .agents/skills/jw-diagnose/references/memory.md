@@ -4,6 +4,8 @@
 
 Use `observe --scenario memory --duration 3600 --interval 10` for an authorized one-hour test, or choose the requested duration. Record startup, warm-up, repeated **equal** batches, session completion, cleanup and idle recovery. Use fresh snapshots or narrower windows at those boundaries. Compare within each process identity. Include Worker children. Sum RSS only as a rough upper bound because mappings may be shared. Prefer USS or PSS where supported. Counters in a snapshot may be unavailable on some platforms.
 
+When the journal has rotated, use `coverage.workers[].windows` on full replay for the observed minimum RSS and sample count per five-minute window. Compare the same identity across comparable idle periods. A rising minimum alone cannot identify a leak.
+
 Normalize growth by elapsed time, completed cases and retained business state. Check available host memory, swap and disk traffic. A short rising series is a lead. Require repeatability and evidence that retained allocations or resources outlive their owner before confirming a leak.
 
 | Pattern | Follow-up |

@@ -60,6 +60,7 @@ def test_freeze_and_replay_burst(data: Path):
     assert "首次触发现场" in invoke(data, *args, "--lang", "zh", text=True)
     assert "First incident" in invoke(data, *args, "--lang", "en", text=True)
     frozen = invoke(data, *args)
+    assert "coverage" in result and "coverage" not in frozen
     assert frozen["samples"] == result["samples"]
     assert frozen["events"][0]["worker_loop_beat_age"] == 9
 
@@ -572,12 +573,17 @@ def test_default_launch_soak_and_overhead(tmp_path: Path):
             assert {"launcher", "app", "agentserver", "worker", "gateway", "web"} <= {
                 row["role"] for row in report["runtime"]
             }
+            coverage = report["coverage"]
+            assert coverage["requested_seconds"] == seconds
+            assert coverage["sampled_seconds"] >= seconds - 1
+            assert coverage["workers"] and 0 < coverage["retained_samples"] <= coverage["samples"]
             assert report["observer"]["rss_peak"] < 100 * 1024**2
             assert report["observer"]["cpu_pct_one_core"] <= 2.0
             for lang in ("en", "zh"):
                 saved = invoke(root, "report", "--diagnosis-id", report["diagnosis_id"], "--lang", lang)
                 assert saved["window"] == report["window"]
                 assert saved["observer"] == report["observer"]
+                assert saved["coverage"] == coverage
         finally:
             if target.poll() is None:
                 children.update(owner.children(recursive=True))

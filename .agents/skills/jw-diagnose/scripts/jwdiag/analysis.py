@@ -219,6 +219,8 @@ def analyze(data: dict) -> dict:
         details["incident"] = data["incident"]
     if data.get("observer"):
         details["observer"] = data["observer"]
+    if data.get("coverage"):
+        details["coverage"] = data["coverage"]
     return {**details, "diagnosis_id": data.get("manifest", {}).get("diagnosis_id"),
             "session_id": data.get("session_id"), "request_id": data.get("request_id"),
             "window": [data["since"], data["until"]], "counts": dict(counts), "gaps": dict(data["gaps"]),

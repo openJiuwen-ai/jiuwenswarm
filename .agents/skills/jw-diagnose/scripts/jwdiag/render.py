@@ -402,6 +402,48 @@ def markdown(result: dict, lang: str) -> str:
         cost = result["observer"]
         lines.append(tr("Collector sample loop", "采集循环开销") +
                      f"  {cost['seconds']} s · CPU {cost['cpu_pct_one_core']}% · RSS {size(cost['rss_peak'])}")
+    if result.get("coverage"):
+        coverage = result["coverage"]
+        lines.append("## " + tr("Whole deployment across the collection", "全程部署观测"))
+        lines.append(tr("Sampled / requested time", "采样跨度 / 计划时长") +
+                     f"  {coverage.get('sampled_seconds', 0)} / {coverage['requested_seconds']} s")
+        lines.append(tr("Retained / collected samples", "保留 / 已采样本") +
+                     f"  {coverage['retained_samples']} / {coverage['samples']} · " +
+                     tr("Retained since", "保留起点") + " " + clock(coverage["retained_since"]))
+        lines.append(tr("Longest sample interval", "最长采样间隔") +
+                     f"  {coverage['max_gap_seconds']} s · " + tr("Late intervals", "超时采样间隔数") +
+                     f" {coverage['late_intervals']} · " + tr("Samples without a Worker", "未观测到 Worker 的样本") +
+                     f" {coverage['no_worker_samples']}")
+        extrema = {
+            "cpu_pct": tr("Peak host CPU", "主机 CPU 峰值"),
+            "memory_available": tr("Minimum available memory", "最低可用内存"),
+            "read_bytes_per_second": tr("Peak disk read rate", "磁盘读取速率峰值"),
+            "write_bytes_per_second": tr("Peak disk write rate", "磁盘写入速率峰值"),
+            "program_free": tr("Minimum free space on program volume", "程序盘最低剩余空间"),
+            "data_free": tr("Minimum free space on data volume", "数据盘最低剩余空间"),
+            "temp_free": tr("Minimum free space on temporary volume", "临时目录所在盘最低剩余空间"),
+            "logs_free": tr("Minimum free space on log volume", "日志盘最低剩余空间"),
+        }
+        for key, point in coverage["extrema"].items():
+            value = point["value"]
+            display = f"{value}%" if key == "cpu_pct" else size(value)
+            if key.endswith("_per_second"):
+                display += "/s"
+            lines.append(f"- {extrema.get(key, key)}  {display} · " + clock(point["timestamp"]))
+        if coverage["trigger_samples"]:
+            lines.append(tr("Samples by trigger", "各触发条件的样本数") + "  " +
+                         " · ".join(f"{key} × {count}" for key, count in coverage["trigger_samples"].items()))
+        if coverage["worker_evictions"]:
+            lines.append(tr("Worker summaries evicted", "Worker 汇总淘汰次数") + f"  {coverage['worker_evictions']}")
+        for worker in coverage["workers"]:
+            lines.append(f"- {worker['identity']} · " + tr("First / peak / last RSS", "首次 / 峰值 / 末次 RSS") +
+                         "  " + " / ".join(size(worker[k]) for k in ("rss_first", "rss_peak", "rss_last")))
+            if len(worker["windows"]) > 1:
+                lines.append("  - " + tr("Recent five-minute RSS minima", "近期每五分钟最低 RSS") + "  " +
+                             " · ".join(f"+{w['offset_seconds']}s {size(w['rss_min'])} (n={w['samples']})"
+                                        for w in worker["windows"][-6:]))
+        lines.append(tr("Detailed findings use retained samples. Check window counts before inferring growth.",
+                        "详细分析使用保留的样本。判断增长前请核对各时间段的样本数。"))
     if result.get("incident"):
         info = result["incident"]
         lines.append("## " + tr("First incident", "首次触发现场") + "  " + clock(info["timestamp"]))
