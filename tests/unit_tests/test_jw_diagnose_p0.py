@@ -463,7 +463,7 @@ def test_prelaunch_probe_captures_cpu_allocations_tasks_and_sockets(data: Path):
     for root in (module, module.parent, module.parent.parent):
         (root / "__init__.py").touch()
     (module / "main.py").write_text("""
-import asyncio, socket, time
+import asyncio, os, socket, time
 from pathlib import Path
 
 async def main():
@@ -472,7 +472,9 @@ async def main():
     until = time.monotonic() + 4
     while time.monotonic() < until:
         pass
-    while not list(Path("../probes").glob("heap-*-0.json")):
+    # Poll the exact file. Directory iteration can add a transient descriptor to the baseline.
+    probes = Path("../probes")
+    while not (probes / f"heap-{os.getpid()}-0.json").is_file():
         await asyncio.sleep(0.1)
     await asyncio.sleep(0.3)
     allocations = [bytearray(2000000) for _ in range(4)]
@@ -483,7 +485,7 @@ async def main():
         sock.listen()
     tasks = [asyncio.create_task(asyncio.sleep(60)) for _ in range(10)]
     try:
-        while not list(Path("../probes").glob("heap-*-1.json")):
+        while not (probes / f"heap-{os.getpid()}-1.json").is_file():
             await asyncio.sleep(0.1)
     finally:
         for handle in files + connections:
