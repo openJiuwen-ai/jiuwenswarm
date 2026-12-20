@@ -57,8 +57,7 @@ def main():
         try:
             conn.login(u, p)
         except Exception as e:  # 自动登录失败不阻断服务，后续工具调用会返回具体错误
-            sys.stderr.write("xizhao-case-api: auto login failed: %s
-" % e)
+            sys.stderr.write("xizhao-case-api: auto login failed: %s\n" % e)
 
     def out(obj):
         sys.stdout.write(json.dumps(obj, ensure_ascii=False) + '\n')
