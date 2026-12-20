@@ -46,6 +46,29 @@ mcp:
 
 `servers` 字段使用 YAML 列表。省略或留空时按空列表处理。
 
+### Windows 下 stdio MCP 子进程的 UTF-8 编码（常见坑）
+
+MCP 客户端按 UTF-8 严格解码子进程 stdout。Windows 下 Python 子进程的 stdout 管道默认使用系统代码页（GBK/CP936），服务端一旦输出中文（工具描述、工具结果等），客户端会抛 `UnicodeDecodeError`，表现为连接/注册失败（例如 `mcp server add failed ... Cancelled via cancel scope`）。
+
+在 `mcp.servers[].env` 显式指定 UTF-8，或在 `args` 中加 `-X utf8` 即可：
+
+```yaml
+mcp:
+  servers:
+    - name: my-python-tool
+      enabled: true
+      transport: stdio
+      command: python
+      args: ["-X", "utf8", "path/to/server.py"]
+      env:
+        PYTHONIOENCODING: "utf-8"
+        PYTHONUTF8: "1"
+```
+
+服务端也可以在启动时调用 `sys.stdout.reconfigure(encoding="utf-8")`（兼容各平台）。
+
+完整可运行示例：[`examples/mcp_xizhao_case_api/`](../../examples/mcp_xizhao_case_api/README.md) —— 纯标准库实现，将本地 REST 服务封装为 stdio MCP 服务（10 个工具），并给出在集群模式（TeamLeader + Teammates）中挂载调用的实测配置。
+
 ---
 
 ## 字段说明
@@ -157,6 +180,7 @@ mcp:
 
 - [浏览器工具](浏览器.md) — 浏览器 MCP 运行时详细配置
 - [配置说明](配置信息.md) — 完整配置参考
+- [MCP 示例：xizhao-case-api（纯标准库 stdio MCP 服务）](../../examples/mcp_xizhao_case_api/README.md) — 外部系统接入示例与 Windows UTF-8 编码说明
 ---
 
 ## 返回导航
