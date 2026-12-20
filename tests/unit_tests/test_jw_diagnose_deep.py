@@ -41,11 +41,11 @@ def _span(db: sqlite3.Connection, key: str, start: float, messages: str, rid: st
               "gen_ai.tool.definitions": json.dumps([{"description": PRIVATE}]),
               "gen_ai.system_instructions": json.dumps([{"type": "text", "content": PRIVATE}]),
               "openjiuwen.request.id": rid, "gen_ai.conversation.id": "s"}
-    span = {"traceId": "a", "spanId": key, "name": "llm.call",
+    span = {"traceId": "1" * 32, "spanId": key, "name": "llm.call",
             "attributes": [{"key": k, "value": {"stringValue": v}} for k, v in values.items()]}
     blob = zlib.compress(json.dumps({"resourceSpans": [{"scopeSpans": [{"spans": [span]}]}]}).encode())
     db.execute("INSERT INTO otlp_span_records VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-               ("s", "a", key, None, rid, "run", int(start * 1e9), int(start * 1e9) + 1000000, 0, subject, blob))
+               ("s", "1" * 32, key, None, rid, "run", int(start * 1e9), int(start * 1e9) + 1000000, 0, subject, blob))
 
 
 def _tool_message(response: str) -> dict:
@@ -103,3 +103,82 @@ def test_model_trace_corruption_isolated_and_duplicate_results_unattributed(data
     assert "messages" not in corrupt and valid["messages"] == 1 and not valid["matches"]
     assert result["gaps"]["model_input_unavailable"] == 2 and result["gaps"]["model_input_limit"] == 1
     assert sum(e["type"] == "session.span" for e in result["events"]) == 4
+
+
+def test_team_message_receipts_publish_failure_and_interrupt_are_distinct(data: Path):
+    mid = "00000000-0000-4000-8000-000000000001"
+    bid = "00000000-0000-4000-8000-000000000002"
+    tid = "00000000-0000-4000-8000-000000000003"
+    put_session(data, "s", [
+        {"event_type": "team.message", "timestamp": 1, "request_id": "r",
+         "event": {"type": "team.message.p2p", "message_id": mid, "from_member": "alice", "to_member": "leader",
+                   "content": PRIVATE}},
+        {"event_type": "team.message", "timestamp": 2, "request_id": "r", "message_id": bid,
+         "event": {"type": "team.message.broadcast", "content": PRIVATE}},
+        {"event_type": "team.task", "timestamp": 3, "request_id": "r",
+         "event": {"type": "team.task.completed", "task_id": tid, "status": "completed", "title": PRIVATE}},
+    ])
+    suffix = hashlib.blake2s(b"s", digest_size=8).hexdigest()
+    db = sqlite3.connect(data / "profile/.agent_teams/team.db")
+    db.execute(f"CREATE TABLE team_message_{suffix}(team_name,message_id,from_member_name,to_member_name,"
+               "timestamp,broadcast,is_read,meta)")
+    meta = json.dumps({"delivery_feedback": {"leader": {"handled": True, "text": PRIVATE},
+                                              "alice": {"mode": PRIVATE}}})
+    db.executemany(f"INSERT INTO team_message_{suffix} VALUES(?,?,?,?,?,?,?,?)", [
+        ("alpha", mid, "alice", "leader", 10, 0, 0, None), ("alpha", bid, "alice", None, 11, 1, 0, meta),
+    ])
+    db.commit()
+    db.close()
+    folder = data / "logs/run"
+    folder.mkdir()
+    prefix = "2026-01-01 12:00:00,000 | team | - | "
+    lines = [f"ERROR | Failed to publish message event for {mid}: {PRIVATE}",
+             f"INFO | [leader] deferring mailbox message {mid} until pending interrupt is resolved",
+             f"DEBUG | Broadcast event published: {bid}",
+             f"INFO | Task {tid} completed",
+             f"DEBUG | Published: Task completed event for {tid}",
+             "DEBUG | task trigger detected, nudging idle agent: member_name=leader",
+             "INFO | Task task-1 completed"]
+    (folder / "jiuwen.log").write_text("".join(prefix + line + "\n" for line in lines))
+    args = ["session", "--session-id", "s", "--request-id", "r"]
+    result = invoke(data, *args)
+    handoffs = result["execution"]["team_handoffs"]
+    assert not handoffs["wake_signals"]
+    direct, broadcast, task = handoffs["paths"]
+    assert direct["read"] is False
+    assert [s["stage"] for s in direct["steps"]] == [
+        "team.message.p2p", "team.message_publish_failed", "team.message_deferred",
+    ]
+    assert broadcast["handled"] == {"leader": True} and "read" not in broadcast
+    assert task["steps"][0]["status"] == "completed" and task["steps"][-1]["stage"] == "team.task_published"
+    assert {"team_publish", "team_deferred"} <= {item["code"] for item in result["observations"]}
+    assert "广播处理回执  leader 是" in invoke(data, *args, "--lang", "zh", text=True)
+    assert "Read at collection  no" in invoke(data, *args, "--lang", "en", text=True)
+
+
+def test_wake_signals_require_trace_and_ambiguous_task_cannot_choose_request(data: Path):
+    tid = "00000000-0000-4000-8000-000000000003"
+    put_session(data, "s", [
+        {"event_type": "team.task", "timestamp": i, "request_id": rid,
+         "event": {"type": "team.task.updated", "task_id": tid}} for i, rid in enumerate(("r", "other"), 1)
+    ])
+    db = _trace(data)
+    _span(db, "test", 4, "[]")
+    trace = "1" * 32
+    db.commit()
+    db.close()
+    folder = data / "logs/core"
+    folder.mkdir()
+    prefix = "2026-01-01 12:00:00,000 | team | "
+    (folder / "jiuwen.log").write_text(
+        f"{prefix}{trace} | DEBUG | task trigger detected, nudging idle agent: member_name=leader\n"
+        f"{prefix}{trace} | DEBUG | [leader] scheduled dispatch: board event TaskCompletedEvent observed, no nudge\n"
+        f"{prefix}- | INFO | Woke member alice for a message from leader\n"
+        f"{prefix}- | INFO | Task {tid} completed\n"
+    )
+    result = invoke(data, "session", "--session-id", "s", "--request-id", "r")
+    handoffs = result["execution"]["team_handoffs"]
+    assert [row["stage"] for row in handoffs["wake_signals"]] == ["team.board_nudge", "team.scheduled_board"]
+    assert len(handoffs["paths"][0]["steps"]) == 1
+    all_rows = invoke(data, "session", "--session-id", "s")
+    assert len(all_rows["execution"]["team_handoffs"]["paths"][0]["steps"]) == 3

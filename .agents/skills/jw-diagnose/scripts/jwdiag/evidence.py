@@ -14,6 +14,7 @@ from agent_gateway.common.protocol_ids import is_valid_session_id
 from jiuwenswarm.common import paths
 
 from jwdiag.application import enrich_history, skill_profile
+from jwdiag.team import signal
 from jwdiag.host import log_files, log_sources, mapping, read_yaml
 
 
@@ -112,6 +113,10 @@ def parse_log(text: str, source: str, ref: str) -> dict | None:
     if clock is None and match:
         clock = timestamp(match.group(1))
     item = {"source": source, "ref": ref, "timestamp": clock}
+    if source in ("core", "core_run"):
+        team = signal(message)
+        if team:
+            return {**item, **team}
     if "runtime diagnostics: " in message:
         data = json_object(message.partition("runtime diagnostics: ")[2])
     if "worker_loop_beat_age" in data or ("ipc" in data and "observed_at" in data):
@@ -272,6 +277,16 @@ def history_rows(data: dict, sid: str, line: int) -> list[dict]:
     item.update(source="history", type=kind, session_id=sid, ref=f"history.jsonl#{line}",
                 timestamp=timestamp(data.get("timestamp")))
     enrich_history(item, data)
+    if kind in ("team.task", "team.message", "team.message.p2p", "team.message.broadcast"):
+        inner = mapping(data.get("event"))
+        name = label(inner.get("type") or data.get("type"))
+        if name and name.startswith("team."):
+            item["team_event"] = name
+        for original, key in (("message_id", "message_id"), ("task_id", "task_id"), ("status", "status"),
+                              ("from_member", "sender"), ("to_member", "recipient")):
+            value = label(inner.get(original) or data.get(original))
+            if value:
+                item[key] = value
     if kind == "chat.tool_result":
         item["rendered"] = "rendered_result" in data
     if kind == "chat.tool_call":

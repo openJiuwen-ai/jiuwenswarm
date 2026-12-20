@@ -135,6 +135,11 @@ def analyze(data: dict) -> dict:
                     signals["ambiguous_tool"].append(ref)
                 else:
                     signals["orphan_result"].append(ref)
+        if event.get("source") in ("core", "core_run"):
+            if kind in ("team.task_publish_failed", "team.message_publish_failed"):
+                signals["team_publish"].append(ref)
+            if kind == "team.message_deferred":
+                signals["team_deferred"].append(ref)
         if event.get("lock_wait_seconds", 0) >= 1:
             signals["gateway_lock"].append(ref)
         if event.get("ws_send_seconds", 0) >= 1:

@@ -5,6 +5,10 @@
 from datetime import datetime, timezone
 
 MESSAGES = {
+    "team_publish": ("Core reported a Team event publication failure. Check subsequent mailbox or board activity.",
+                     "Core 记录了团队事件发布失败，请核对后续收件箱或看板活动。"),
+    "team_deferred": ("A pending interrupt deferred mailbox delivery. Check resumption and subsequent attempts.",
+                      "待处理中断延后了收件箱投递，请检查恢复与后续投递。"),
     "skill_omitted": ("Skill prompt branches omitted. Check selection before inferring invocation.",
                       "Skill 提示中有分支被省略，请核对检索和实际调用记录。"),
     "skill_stale": ("The session used a stale skill index snapshot.", "该会话的 Skill 索引快照已过期。"),
@@ -545,6 +549,22 @@ def markdown(result: dict, lang: str) -> str:
                     after = boundary.get("after", {}).get("tokens_used", "?")
                     lines.append("  - " + tr("Windows around compaction", "压缩前后观测窗口") +
                                  f"  {before} → {after} · {boundary['ref']}")
+        handoffs = execution.get("team_handoffs")
+        if handoffs:
+            lines.append("## " + tr("Team messages, task events and wake signals", "团队消息、任务事件与唤醒信号"))
+            for path in handoffs["paths"][-16:]:
+                lines.append("- " + (path.get("message_id") or path["task_id"]))
+                for step in path["steps"]:
+                    lines.append(f"  - {step['stage']} · {step.get('recipient', '')} · {step['ref']}")
+                if "read" in path:
+                    lines.append("  - " + tr("Read at collection", "采集时已读") + "  " + switch(path["read"]))
+                if path.get("broadcast"):
+                    receipt = " · ".join(f"{who} {switch(flag)}" for who, flag in path["handled"].items())
+                    lines.append("  - " + tr("Broadcast handled", "广播处理回执") + "  " + (receipt or "?"))
+            for wake in handoffs["wake_signals"][-8:]:
+                lines.append(f"- {wake['stage']} · {wake.get('recipient', '?')} · {wake['ref']}")
+            lines.append(tr("A wake signal or receipt alone cannot confirm model consumption.",
+                            "仅凭唤醒信号或回执无法确认模型已消费消息。"))
         team = execution.get("team_snapshot", {})
         if team:
             lines.append("## " + tr("Team snapshot at collection", "采集时的团队快照"))

@@ -16,6 +16,7 @@ from jwdiag.evidence import LogReader, read_session, selection
 from jwdiag.host import capabilities, competition, discover, external_load, sample, space
 from jwdiag.incident import Incident, triggers
 from jwdiag.readiness import enrich, log_bounds
+from jwdiag.team import link_team
 from jwdiag.transport import correlate
 from jwdiag.stores import runtime_spans, session_spans, team_state
 
@@ -279,6 +280,7 @@ def scope(data: dict, sid: str | None, request: str | None, since: float, until:
         raise ValueError("window")
     events = [e for e in data["events"] if in_window(e, start, stop)]
     correlate(events)
+    link_team(events, data.get("session", {}))
     events = selection(events, sid, request)
     refs = {e["ref"] for e in events if e.get("source") == "history"}
     for event in events:
