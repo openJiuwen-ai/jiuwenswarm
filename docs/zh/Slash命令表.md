@@ -391,6 +391,7 @@ SwarmFlow 专用命令；完整流程见 **[TUI 使用 SwarmFlow 指南](TUI使�
   - `/teamskills publish <path> --version <x.y.z> [--id <skill_id>] [--file <zip>] (--token <t>|--system-token <t>) [--market-url <url>] [--force] [--version-desc <text>]`
   - `/teamskills delete <skill_id> [--version <x.y.z|all>] (--token <t>|--system-token <t>) [--market-url <url>]`
 - 行为：
+  - `validate --type skill` 对普通 Skill 的发布名称进行预检：`SKILL.md` 的 `name` 最多 64 个字符，只允许小写英文字母和数字，分段之间可用单个短横线。此规则不改变本地导入。
   - `list` 仅列出当前本地可见已安装技能（并展示 `type`，区分 `skill` 与 `teamskills`）；
   - `search` 仅用于 TeamSkills Hub 市场搜索；
   - `config` 用于持久化 TeamSkills Hub 地址与 token（写入配置并尽量即时生效）；

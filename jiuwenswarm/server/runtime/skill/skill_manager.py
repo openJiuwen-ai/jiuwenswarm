@@ -49,6 +49,7 @@ from jiuwenswarm.common.builtin_skills import (
     catalog_capability_available,
     list_installed_catalog_capabilities,
 )
+from jiuwenswarm.common.i18n import t
 from jiuwenswarm.common.paths import (
     get_agent_root_dir,
     get_agent_skills_dir,
@@ -56,6 +57,7 @@ from jiuwenswarm.common.paths import (
 )
 from jiuwenswarm.common.utils import is_package_installation
 from jiuwenswarm.enterprise import is_enterprise
+from jiuwenswarm.enterprise.config.preferred_language import configured_preferred_language
 from jiuwenswarm.extensions.sdk.skill_source import (
     ArtifactDescriptor,
     DownloadPolicy,
@@ -174,6 +176,9 @@ ERROR_SKILLHUB_PUBLISH_FAILED = "SKILLHUB_PUBLISH_FAILED"
 ERROR_SKILLHUB_DETAIL_NOT_FOUND = "SKILLHUB_DETAIL_NOT_FOUND"
 ERROR_SKILLHUB_DETAIL_FAILED = "SKILLHUB_DETAIL_FAILED"
 ERROR_SKILL_OPERATION_UNSUPPORTED = "SKILL_OPERATION_UNSUPPORTED"
+
+_HUB_PUBLISH_NAME_MAX_LENGTH = 64
+_HUB_PUBLISH_NAME_PATTERN = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 
 _DETAIL_KEY_SKILLHUB_DETAIL_NOT_FOUND = "skills.swarmskillshub.errors.detailNotFound"
 _DETAIL_KEY_SKILLHUB_DETAIL_FAILED = "skills.swarmskillshub.errors.detailFailed"
@@ -4642,6 +4647,10 @@ class SkillManager:
         skill_type = str(
             params.get("skill_type") or params.get("plugin_type") or params.get("type") or ""
         ).strip().lower()
+        # An explicit type takes precedence. In auto mode, exclude both swarm kinds.
+        is_ordinary_skill = skill_type == "skill" or (
+            skill_type != "teamskills" and str(meta.get("kind", "")).strip() not in {"swarm-skill", "team-skill"}
+        )
         if skill_type not in {"teamskills", "skill"}:
             skill_type = "teamskills" if str(meta.get("kind", "")).strip() == "team-skill" else "skill"
 
@@ -4680,12 +4689,27 @@ class SkillManager:
                 "errors": errors,
             }
 
+        skill_name = str(meta.get("name", "")).strip()
+        # Hub publishing names are stricter than names accepted for local imports.
+        if is_ordinary_skill and (
+            len(skill_name) > _HUB_PUBLISH_NAME_MAX_LENGTH
+            or not _HUB_PUBLISH_NAME_PATTERN.fullmatch(skill_name)
+        ):
+            return {
+                "success": False,
+                "detail": t(
+                    "skills.hub_publish.invalid_name",
+                    language=configured_preferred_language(),
+                    max_length=_HUB_PUBLISH_NAME_MAX_LENGTH,
+                ),
+            }
+
         return {
             "success": True,
             "path": str(skill_root),
             "skill_file": str(skill_md),
             "skill_type": skill_type,
-            "name": str(meta.get("name", "")).strip(),
+            "name": skill_name,
             "warnings": [],
         }
 
