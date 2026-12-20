@@ -56,8 +56,9 @@ def main():
     if u and p:
         try:
             conn.login(u, p)
-        except Exception:
-            pass
+        except Exception as e:  # 自动登录失败不阻断服务，后续工具调用会返回具体错误
+            sys.stderr.write("xizhao-case-api: auto login failed: %s
+" % e)
 
     def out(obj):
         sys.stdout.write(json.dumps(obj, ensure_ascii=False) + '\n')
@@ -70,6 +71,8 @@ def main():
         try:
             req = json.loads(line)
         except Exception:
+            continue
+        if not isinstance(req, dict):
             continue
         mid = req.get('id')
         method = str(req.get('method') or '')
@@ -84,9 +87,10 @@ def main():
         elif method == 'tools/list':
             out({'jsonrpc': '2.0', 'id': mid, 'result': {'tools': TOOLS}})
         elif method == 'tools/call':
-            pr = req.get('params') or {}
+            pr = req.get('params') if isinstance(req.get('params'), dict) else {}
             name = str(pr.get('name') or '')
-            args = pr.get('arguments') or {}
+            raw_args = pr.get('arguments')
+            args = raw_args if isinstance(raw_args, dict) else {}
             try:
                 if name == 'request':
                     res = conn.request(args.get('method', 'GET'), args.get('path', '/ping'),
