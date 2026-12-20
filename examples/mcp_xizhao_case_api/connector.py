@@ -25,6 +25,7 @@
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import sys
@@ -79,6 +80,12 @@ class XizhaoCaseConnector:
             raise ConnectorError(f"HTTP {e.code} {method} {path}: {raw[:300]}") from e
         except urllib.error.URLError as e:
             raise ConnectorError(f"无法连接服务 {url}: {e.reason}") from e
+        except TimeoutError as e:
+            raise ConnectorError(f"请求超时 {method.upper()} {path}（{self.timeout:g}s）") from e
+        except OSError as e:
+            raise ConnectorError(f"请求失败 {method.upper()} {path}: {e}") from e
+        except http.client.HTTPException as e:
+            raise ConnectorError(f"HTTP 协议错误 {method.upper()} {path}: {e}") from e
         if not raw.strip():
             return {}
         try:
@@ -161,7 +168,7 @@ def _self_test() -> int:
     import threading
     from http.server import BaseHTTPRequestHandler, HTTPServer
 
-    state = {"token_ok": False, "sync_ok": False, "last_path": ""}
+    state = {"token_ok": False, "last_path": ""}
 
     class MockHandler(BaseHTTPRequestHandler):
         def log_message(self, *a):  # noqa: D401
@@ -273,7 +280,7 @@ def _self_test() -> int:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="犀照刑侦办案 API 连接器（openJiuwen Connector）")
-    ap.add_argument("--base", default=os.environ.get("XIZHAO_BASE_URL", DEFAULT_BASE))
+    ap.add_argument("--base", default=os.environ.get("XIZHAO_BASE") or os.environ.get("XIZHAO_BASE_URL") or DEFAULT_BASE)
     ap.add_argument("--token", default=os.environ.get("XIZHAO_SYNC_TOKEN", ""))
     ap.add_argument("--user", default="")
     ap.add_argument("--password", default="")
@@ -287,6 +294,10 @@ def main(argv=None) -> int:
     ap.add_argument("--rounds", type=int, default=1)
     ap.add_argument("--title", default="")
     ap.add_argument("--priority", default="normal")
+    ap.add_argument("--method", default="GET")
+    ap.add_argument("--path", default="/ping")
+    ap.add_argument("--params-json", default="", help="request 动作：查询参数 JSON 对象")
+    ap.add_argument("--body-json", default="", help="request 动作：请求体 JSON 对象")
     ap.add_argument("--self-test", action="store_true")
     a = ap.parse_args(argv)
     if a.self_test:
@@ -314,6 +325,10 @@ def main(argv=None) -> int:
             out = c.add_todo(a.case, a.title or a.message, priority=a.priority)
         elif a.action == "usage":
             out = c.usage(a.case)
+        elif a.action == "request":
+            params = json.loads(a.params_json) if a.params_json else None
+            body = json.loads(a.body_json) if a.body_json else None
+            out = c.request(a.method, a.path, params=params, body=body)
         else:
             out = c.health()
         print(json.dumps(out, ensure_ascii=False, indent=2)[:4000])
