@@ -182,3 +182,73 @@ def test_wake_signals_require_trace_and_ambiguous_task_cannot_choose_request(dat
     assert len(handoffs["paths"][0]["steps"]) == 1
     all_rows = invoke(data, "session", "--session-id", "s")
     assert len(all_rows["execution"]["team_handoffs"]["paths"][0]["steps"]) == 3
+
+
+def _protocol(data: Path, rows: list[str]) -> dict:
+    log = data / "logs/agent/agent_server.log"
+    log.write_text("".join(f"2025-02-01 01:01:{i:02d}.000 {row}\n" for i, row in enumerate(rows)))
+    return invoke(data, "timeline", "--request-id", "r")
+
+
+def test_false_finish_flag_without_forward_failure_and_cancel(data: Path):
+    result = _protocol(data, [
+        "[Worker] dispatch cancelled: request_id=r generation=1",
+        "[Worker] request_finished request_id=r dispatch_id=d generation=1 ok=True delivered_to_gateway=False",
+        "[Supervisor] completed dispatch_id=d request_id=r generation=1 ok=True delivered_to_gateway=False",
+        f"[Supervisor] dispatch_future_settled request_id=r dispatch_id=d ok=True delivered=False code=None "
+        f"error='request_id={PRIVATE} ok=False delivered=True'",
+    ])
+    route, = result["transport"]["routes"]
+    assert route["outcomes"]["dispatch"]["state"] == "cancelled"
+    assert route["outcomes"]["receipt"]["state"] == "unconfirmed"
+    assert route["outcomes"]["forwarding"]["state"] == route["outcomes"]["client"]["state"] == "unknown"
+    assert route["first_deviation"] is None
+    assert not any(item["code"] in ("terminal_conflict", "forward_rejected") for item in result["observations"])
+    assert "完成时未确认投递" in invoke(data, "timeline", "--request-id", "r", "--lang", "zh", text=True)
+
+
+def test_delivery_rejection_and_recovery_keep_dispatches_separate(data: Path):
+    result = _protocol(data, [
+        "[Worker] wire_sent request_id=r dispatch_id=first wire_id=A generation=1 sequence=1 requires_ack=True",
+        "[Supervisor] delivery_rejected request_id=r dispatch_id=first wire_id=A generation=1 sequence=1",
+        "[Worker] delivery_ack_received wire_id=A generation=1 delivered=False requires_ack=True",
+        "[Worker] request_finished request_id=r dispatch_id=first generation=1 ok=True delivered_to_gateway=False",
+        "[Supervisor] wire_delivered request_id=r dispatch_id=retry sequence=1 generation=2",
+        "[Supervisor] completed dispatch_id=retry request_id=r generation=2 ok=True delivered_to_gateway=True",
+        "[Client] render_failed request_id=r dispatch_id=retry generation=2",
+    ])
+    first, retry = result["transport"]["routes"]
+    assert first["outcomes"]["dispatch"]["state"] == "ok"
+    assert first["outcomes"]["forwarding"]["state"] == "rejected"
+    assert first["outcomes"]["wire_ack"]["state"] == "negative" and first["missing_ack"] == 0
+    assert first["outcomes"]["client"]["state"] == "unknown"
+    assert retry["outcomes"]["client"]["state"] == "failed"
+    assert retry["outcomes"]["wire_ack"]["state"] == "unknown"
+    assert {item["code"] for item in result["observations"]} >= {"forward_rejected", "client_failure"}
+    assert "Frame forwarding  forwarded" in invoke(data, "timeline", "--request-id", "r", "--lang", "en", text=True)
+
+
+def test_conflicting_completion_and_positive_ack_cannot_prove_rendering(data: Path):
+    result = _protocol(data, [
+        "[Worker] wire_sent request_id=r dispatch_id=d wire_id=A generation=2 sequence=1 requires_ack=True",
+        "[Supervisor] wire_filtered reason=duplicate_sequence request_id=r dispatch_id=d sequence=1",
+        "[Worker] delivery_ack_received wire_id=A generation=2 delivered=True requires_ack=True",
+        "[Worker] request_finished request_id=r dispatch_id=d generation=2 ok=True delivered_to_gateway=True",
+        "[Supervisor] dispatch_future_settled request_id=r dispatch_id=d ok=False delivered=False",
+    ])
+    outcomes = result["transport"]["routes"][0]["outcomes"]
+    assert outcomes["dispatch"]["state"] == outcomes["receipt"]["state"] == "conflict"
+    assert outcomes["wire_ack"]["state"] == "positive"
+    assert outcomes["forwarding"]["state"] == outcomes["client"]["state"] == "unknown"
+    assert any(item["code"] == "terminal_conflict" for item in result["observations"])
+
+
+def test_supervisor_timeout_keeps_local_generation_out_of_worker_identity(data: Path):
+    result = _protocol(data, [
+        "[Worker] request_finished request_id=r dispatch_id=d generation=2 ok=True delivered_to_gateway=False",
+        "[Supervisor] Gateway forwarding timed out; request_id=r timeout=10.0s generation=99",
+    ])
+    route, = result["transport"]["routes"]
+    assert route["generation"] == 2 and result["events"][-1]["supervisor_generation"] == 99
+    assert route["first_deviation"]["stage"] == "supervisor.gateway_timeout"
+    assert any(item["code"] == "wire_rejected" for item in result["observations"])
