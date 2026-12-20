@@ -298,10 +298,11 @@ def scope(data: dict, sid: str | None, request: str | None, since: float, until:
         raise ValueError("window")
     if request or sid != recorded or start > data["since"] or stop < data["until"]:
         data.pop("coverage", None)
-    events = [e for e in data["events"] if in_window(e, start, stop)]
-    correlate(events)
-    link_team(events, data.get("session", {}))
-    events = selection(events, sid, request)
+    # An earlier attempt or another session can make a sparse ID ambiguous even outside this window.
+    correlate(data["events"])
+    link_team(data["events"], data.get("session", {}))
+    selected = selection(data["events"], sid, request)
+    events = [e for e in selected if in_window(e, start, stop)]
     refs = {e["ref"] for e in events if e.get("source") == "history"}
     for event in events:
         if event.get("model_input"):

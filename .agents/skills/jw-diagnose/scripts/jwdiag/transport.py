@@ -155,7 +155,7 @@ def _attempt(rows: list[dict], leads: list[dict]) -> dict:
         channel = row.get("connection_id")
         progress[kind] += 1
         if (kind in {"worker.wire_sent", "supervisor.wire_delivered"}
-                and isinstance(seq, int) and row["timestamp"] is not None):
+                and isinstance(seq, int) and row.get("timestamp") is not None):
             before = sequences.get((kind, channel))
             if before and seq != before[0] + 1:
                 code = "duplicate" if seq == before[0] else "reordered" if seq < before[0] else "gap"
@@ -170,7 +170,7 @@ def _attempt(rows: list[dict], leads: list[dict]) -> dict:
                 or kind.endswith(("_rejected", "_failed", "_not_delivered", "_not_sent", "_retained", "_ignored"))
                 or row.get("status_code", 0) >= 400 or row.get("reason") == "duplicate_sequence"):
             issues.append({"kind": row.get("reason", kind), "stage": kind, "refs": [ref]})
-        if row["timestamp"] is None:
+        if row.get("timestamp") is None:
             continue
         if kind in pairs:
             for start in pairs[kind]:
@@ -220,7 +220,7 @@ def communication(events: list[dict], samples: list[dict], leads: list[dict]) ->
                 "front.", "worker.", "supervisor.", "gateway.", "web.",
                 "socket.", "client.", "http.", "websocket.", "sse.", "ipc.")):
             attempts[tuple(event.get(k) for k in CONTEXT)].append(event)
-        if kind == "supervisor.diagnostics" and event["timestamp"] is not None:
+        if kind == "supervisor.diagnostics" and event.get("timestamp") is not None:
             worker = event.get("worker_instance") or event.get("worker_pid") or event.get("pid")
             if worker is not None and "generation" in event:
                 diagnostics[worker, event["generation"]].append(event)
