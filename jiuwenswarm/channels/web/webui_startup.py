@@ -11,6 +11,7 @@ import stat
 import time
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
+from dataclasses import replace
 from html import escape
 from pathlib import Path
 from threading import Event
@@ -269,7 +270,7 @@ def wait_for_webui_startup(root: Path, timeout: float) -> dict | None:
 
 
 def _installed_splash_candidate(install_dir: Path) -> bool:
-    """Read only manifests. Core and the publisher validate assets and dependencies at activation."""
+    """Select splash providers from scoped manifests without opening package assets."""
     from types import SimpleNamespace
 
     from agent_gateway.common.extension_packages import PreparedPackages
@@ -277,16 +278,21 @@ def _installed_splash_candidate(install_dir: Path) -> bool:
     from openjiuwen.core.extension import ExtensionFailure, PackageManager
     from openjiuwen.core.extension.manifest import parse_manifest_mapping
 
-    from jiuwenswarm.extensions_v2.manifest_io import DOMAIN_WEBUI, WebUIStartupCandidates
-    from jiuwenswarm.server.runtime.marketplace.extension_install_state import ExtensionInstallState
+    from jiuwenswarm.common.version import get_runtime_version
+    from jiuwenswarm.extensions_v2.manifest_io import DOMAIN_WEBUI, legacy_webui_enabled
+    from jiuwenswarm.extensions_v2.webui_loading import select_webui_roots, webui_startup_plan
 
-    choices = WebUIStartupCandidates(ExtensionInstallState.for_install_dir(install_dir).packages())
     selection = PreparedPackages(install_dir)
-    roots = [
-        root for root in PackageManager(install_dir).list_installed()
-        if root.parent.parent == install_dir and root.parent.name not in selection.reserved
-    ]
-    roots.extend(root for root, member in selection.roots if member["domain"] == DOMAIN_WEBUI)
+    legacy_enabled = None
+    if selection.prepared:
+        roots = select_webui_roots(selection, selection.state.read())
+    else:
+        from jiuwenswarm.server.runtime.marketplace.extension_install_state import ExtensionInstallState
+
+        legacy_enabled = legacy_webui_enabled(ExtensionInstallState.for_install_dir(install_dir).packages())
+        roots = tuple(PackageManager(install_dir).list_installed())
+    manifests = []
+    providers = set()
     for root in roots:
         try:
             raw = json.loads(_read_scoped_file(root, Path("manifest.json")))
@@ -294,14 +300,25 @@ def _installed_splash_candidate(install_dir: Path) -> bool:
             if not isinstance(package, dict) or package.get("domain") != DOMAIN_WEBUI or raw.get("extensions"):
                 continue
             manifest = parse_manifest_mapping(raw, root, require_domain=True)
-            if manifest.package_id not in selection.reserved:
-                if root != install_dir / manifest.package_id / manifest.version or not choices.eligible(manifest):
+            if manifest.package_id in selection.reserved:
+                enabled = True
+            else:
+                if root != install_dir / manifest.package_id / manifest.version:
                     continue
+                enabled = legacy_enabled(manifest) if legacy_enabled else selection.enabled(root, manifest)
+                if not isinstance(enabled, bool):
+                    continue
+            if legacy_enabled and not enabled:
+                continue
+            manifests.append(replace(manifest, enable=enabled))
             if BrowserBridge.splash_declaration(SimpleNamespace(ui=raw.get("ui"))) is not None:
-                return True
-        except (ExtensionFailure, ValueError):
+                providers.add((manifest.package_id, manifest.version))
+        except (ExtensionFailure, FileNotFoundError, ValueError):
             continue
-    return False
+    if not providers:
+        return False
+    plan = webui_startup_plan(manifests, get_runtime_version())
+    return any((item.package_id, item.version) in providers for item in plan.ordered)
 
 
 def webui_splash_candidates(root: Path) -> bool | None:
