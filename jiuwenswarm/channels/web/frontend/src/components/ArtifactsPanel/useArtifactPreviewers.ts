@@ -1,59 +1,51 @@
 import { useCallback, useEffect, useState } from 'react';
 import { webClient } from '../../services/webClient';
 import {
+  createArtifactPreviewersCatalogStore,
   fetchArtifactPreviewers,
   type ArtifactPreviewCatalog,
   type ArtifactPreviewerInfo,
+  type ArtifactPreviewersSnapshot,
 } from './artifactPreviewers';
 
-let cachedCatalog: ArtifactPreviewCatalog = { revision: '', previewers: [], errors: {} };
-let inFlightFetch: Promise<ArtifactPreviewCatalog> | null = null;
-const listeners = new Set<(catalog: ArtifactPreviewCatalog) => void>();
-
-function notifyListeners(catalog: ArtifactPreviewCatalog) {
-  cachedCatalog = catalog;
-  for (const listener of listeners) {
-    listener(catalog);
-  }
-}
+const catalogStore = createArtifactPreviewersCatalogStore(() => fetchArtifactPreviewers(webClient));
 
 export async function refreshArtifactPreviewersCatalog(): Promise<ArtifactPreviewCatalog> {
-  if (inFlightFetch) return inFlightFetch;
-  inFlightFetch = fetchArtifactPreviewers(webClient)
-    .then((catalog) => {
-      notifyListeners(catalog);
-      return catalog;
-    })
-    .finally(() => {
-      inFlightFetch = null;
-    });
-  return inFlightFetch;
+  return catalogStore.refresh();
 }
 
 export function useArtifactPreviewers(): {
   previewers: ArtifactPreviewerInfo[];
+  loadFailed: boolean;
+  loaded: boolean;
   refresh: () => Promise<ArtifactPreviewCatalog>;
 } {
-  const [catalog, setCatalog] = useState<ArtifactPreviewCatalog>(cachedCatalog);
+  const [state, setState] = useState<ArtifactPreviewersSnapshot>(catalogStore.getSnapshot());
 
   useEffect(() => {
-    listeners.add(setCatalog);
-    void refreshArtifactPreviewersCatalog();
+    const unsubscribe = catalogStore.subscribe(setState);
+    setState(catalogStore.getSnapshot());
+    void catalogStore.refresh();
     const offInstalled = webClient.on('extensions.v2.installed', () => {
-      void refreshArtifactPreviewersCatalog();
+      void catalogStore.refresh();
     });
-    const offState = webClient.onStateChange((state) => {
-      if (state === 'ready') {
-        void refreshArtifactPreviewersCatalog();
+    const offState = webClient.onStateChange((connectionState) => {
+      if (connectionState === 'ready') {
+        void catalogStore.refresh();
       }
     });
     return () => {
-      listeners.delete(setCatalog);
+      unsubscribe();
       offInstalled();
       offState();
     };
   }, []);
 
-  const refresh = useCallback(() => refreshArtifactPreviewersCatalog(), []);
-  return { previewers: catalog.previewers, refresh };
+  const refresh = useCallback(() => catalogStore.refresh(), []);
+  return {
+    previewers: state.catalog.previewers,
+    loadFailed: state.loadFailed,
+    loaded: state.loaded,
+    refresh,
+  };
 }

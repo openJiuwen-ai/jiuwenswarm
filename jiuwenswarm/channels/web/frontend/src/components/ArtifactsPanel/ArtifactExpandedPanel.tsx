@@ -35,7 +35,7 @@ export function ArtifactExpandedPanel({
   const lang = i18n.language || 'en';
   const activeSessionId = useChatStore((s) => s.activeSessionId) ?? '';
   const webuiContext = useOptionalWebUIAppContext();
-  const { previewers } = useArtifactPreviewers();
+  const { previewers, loadFailed: previewersLoadFailed, refresh: refreshPreviewers } = useArtifactPreviewers();
   const artifacts = useSessionArtifacts();
   // 素材（session assets）不一定在消息产物里：只有走过 send_file_to_user 的才会进
   // buildArtifacts。点素材时先把它登记进 registry，这里查不到列表就回退查 registry，
@@ -284,6 +284,8 @@ export function ArtifactExpandedPanel({
             matchedPreviewers={matchedPreviewers}
             launchingHandlerId={launchingHandlerId}
             launchError={launchError}
+            previewersLoadFailed={previewersLoadFailed}
+            onRetryLoadPreviewers={() => void refreshPreviewers()}
             onOpenWithPreviewer={(p) => void handleOpenWithPreviewer(p)}
             onRetryPreviewer={handleRetryPreviewer}
             onDismissLaunchError={() => setLaunchError(null)}

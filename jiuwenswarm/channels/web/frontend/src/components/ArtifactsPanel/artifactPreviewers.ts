@@ -270,17 +270,99 @@ export function parseArtifactPreviewCatalog(raw: unknown): ArtifactPreviewCatalo
   return { revision, previewers, errors };
 }
 
+export class ArtifactPreviewCatalogLoadError extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message);
+    this.name = 'ArtifactPreviewCatalogLoadError';
+    if (options && 'cause' in options) {
+      (this as { cause?: unknown }).cause = options.cause;
+    }
+  }
+}
+
+/**
+ * Load the previewer catalog. A failed load throws instead of returning an empty
+ * catalog, so callers can tell "loading failed" apart from "no previewers installed"
+ * and never cache a transient failure as "format not supported".
+ */
 export async function fetchArtifactPreviewers(
   client: Pick<WebUIClientLike, 'request'>,
 ): Promise<ArtifactPreviewCatalog> {
+  let response: unknown;
   try {
-    const response = await client.request<unknown>(WEBUI_DISPATCH_METHOD, {
+    response = await client.request<unknown>(WEBUI_DISPATCH_METHOD, {
       event: ARTIFACT_PREVIEWERS_LIST_EVENT,
     });
-    return parseArtifactPreviewCatalog(response);
-  } catch {
-    return { revision: '', previewers: [], errors: {} };
+  } catch (err: unknown) {
+    throw new ArtifactPreviewCatalogLoadError(
+      err instanceof Error && err.message ? err.message : 'Failed to load artifact previewers',
+      { cause: err },
+    );
   }
+  if (!isRecord(response) || !Array.isArray(response.previewers)) {
+    throw new ArtifactPreviewCatalogLoadError('Invalid artifact previewer catalog response');
+  }
+  return parseArtifactPreviewCatalog(response);
+}
+
+export interface ArtifactPreviewersSnapshot {
+  catalog: ArtifactPreviewCatalog;
+  /** True when the latest catalog load failed; `catalog` keeps the last successful result. */
+  loadFailed: boolean;
+  /** True once at least one catalog load succeeded. */
+  loaded: boolean;
+}
+
+export interface ArtifactPreviewersCatalogStore {
+  getSnapshot(): ArtifactPreviewersSnapshot;
+  subscribe(listener: (snapshot: ArtifactPreviewersSnapshot) => void): () => void;
+  refresh(): Promise<ArtifactPreviewCatalog>;
+}
+
+/**
+ * Shared previewer-catalog cache. A failed load marks `loadFailed` and keeps the
+ * last successful catalog, so a transient failure is never cached as an empty
+ * catalog ("format not supported"); the next refresh (retry) can recover.
+ */
+export function createArtifactPreviewersCatalogStore(
+  load: () => Promise<ArtifactPreviewCatalog>,
+): ArtifactPreviewersCatalogStore {
+  let snapshot: ArtifactPreviewersSnapshot = {
+    catalog: { revision: '', previewers: [], errors: {} },
+    loadFailed: false,
+    loaded: false,
+  };
+  let inFlight: Promise<ArtifactPreviewCatalog> | null = null;
+  const listeners = new Set<(snapshot: ArtifactPreviewersSnapshot) => void>();
+  const update = (next: ArtifactPreviewersSnapshot) => {
+    snapshot = next;
+    for (const listener of listeners) listener(snapshot);
+  };
+  return {
+    getSnapshot: () => snapshot,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    refresh() {
+      if (inFlight) return inFlight;
+      inFlight = load()
+        .then((catalog) => {
+          update({ catalog, loadFailed: false, loaded: true });
+          return catalog;
+        })
+        .catch(() => {
+          update({ ...snapshot, loadFailed: true });
+          return snapshot.catalog;
+        })
+        .finally(() => {
+          inFlight = null;
+        });
+      return inFlight;
+    },
+  };
 }
 
 export async function closeArtifactPreviewRef(options: {
@@ -366,14 +448,37 @@ export async function openArtifactWithPreviewer(options: {
         ? (response.file_ref as unknown as ArtifactPreviewFileRefPayload)
         : undefined,
     };
-    if (receipt.accepted && runtime) {
-      requestHostPanelOpen(runtime, {
-        sessionId,
-        slotId,
-        packageId: previewer.package_id,
-        instanceKey,
-        panelId: `${previewer.package_id}|${instanceKey}`,
-      });
+    if (receipt.accepted && runtime !== undefined) {
+      // The host returns false when the target panel is not mounted/registered yet
+      // (or the runtime is missing). Do not report a silent success: release the
+      // issued read-only ref and surface a retryable delivery failure.
+      let panelOpened = false;
+      try {
+        panelOpened = runtime
+          ? requestHostPanelOpen(runtime, {
+              sessionId,
+              slotId,
+              packageId: previewer.package_id,
+              instanceKey,
+              panelId: `${previewer.package_id}|${instanceKey}`,
+            })
+          : false;
+      } catch {
+        panelOpened = false;
+      }
+      if (!panelOpened) {
+        const refId = receipt.file_ref?.ref_id;
+        if (refId) {
+          await closeArtifactPreviewRef({ client, sessionId, refId });
+        }
+        return {
+          event: ARTIFACT_PREVIEW_OPEN_EVENT,
+          accepted: false,
+          status: 'error',
+          code: 'DELIVERY_FAILED',
+          message: 'The preview panel is not ready to open',
+        };
+      }
     }
     return receipt;
   } catch (err: unknown) {

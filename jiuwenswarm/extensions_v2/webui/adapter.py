@@ -318,9 +318,15 @@ class WebUIDispatchAdapter(GatewayAdapter):
         session_id = raw_session_id.strip() or str(request.session_id or "").strip()
         if request.session_id and session_id != request.session_id:
             return build_error_response(request, "session_id mismatch", code=CODE_SESSION_MISMATCH)
-        slot_id = str(raw_target.get("slot_id") or "").strip()
-        package_id = str(raw_target.get("package_id") or "").strip()
-        instance_key = str(raw_target.get("instance_key") or "").strip()
+        if any(not isinstance(value, str) for value in raw_target.values()):
+            return build_error_response(request, "target fields must be strings", code=CODE_SCHEMA_ERROR)
+        if set(raw_target) - {"session_id", "slot_id", "package_id", "instance_key", "scope"}:
+            return build_error_response(request, "unknown target fields", code=CODE_SCHEMA_ERROR)
+        if "session_id" in raw_target and raw_target["session_id"].strip() != session_id:
+            return build_error_response(request, "session_id mismatch", code=CODE_SESSION_MISMATCH)
+        slot_id = raw_target.get("slot_id", "").strip()
+        package_id = raw_target.get("package_id", "").strip()
+        instance_key = raw_target.get("instance_key", "").strip()
         handler_id = str(payload.get("handler_id") or "").strip()
         artifact = payload.get("artifact")
         if not session_id or not slot_id or not package_id or not handler_id or not isinstance(artifact, dict):
@@ -337,6 +343,38 @@ class WebUIDispatchAdapter(GatewayAdapter):
         target, report = apply_slot_scope(target)
         if not report.ok:
             return build_error_response(request, report.message, code=report.code or CODE_SCHEMA_ERROR)
+
+        # Same contribution gate as the generic dispatch path, plus the previewer
+        # declaration itself: only an active web.artifact.previewer whose target_slot
+        # is the requested slot (and whose target_panel is the requested instance,
+        # when one is named) may receive a file reference.
+        catalog = runtime.catalog().current()
+        declared = next(
+            (
+                item
+                for item in catalog.artifact_previewers()
+                if item.package_id == target.package_id and item.handler_id == handler_id
+            ),
+            None,
+        )
+        if (
+            not catalog.allows_target(target.slot_id, target.package_id, scope=target.resolved_scope)
+            or declared is None
+            or declared.target_slot != target.slot_id
+            or (instance_key and declared.target_panel and instance_key != declared.target_panel)
+        ):
+            return AgentResponse(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=True,
+                payload={
+                    "event": WebUIEvent.ARTIFACT_PREVIEW_OPEN.value,
+                    "accepted": False,
+                    "status": "no_contribution",
+                    "code": CODE_NO_CONTRIBUTION,
+                },
+                metadata=request.metadata,
+            )
         raw_timeout = payload.get("timeout_seconds", DEFAULT_PREVIEW_TIMEOUT_SECONDS)
         timeout_seconds = float(raw_timeout) if isinstance(raw_timeout, (int, float)) and not isinstance(raw_timeout, bool) else DEFAULT_PREVIEW_TIMEOUT_SECONDS
         try:

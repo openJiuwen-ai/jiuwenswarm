@@ -2898,6 +2898,7 @@
     "pluginPreviewOpen": "Open",
     "pluginPreviewOpening": "Opening…",
     "pluginPreviewRetry": "Retry",
+    "pluginPreviewCatalogLoadFailed": "Failed to load the list of plugin previewers, so it is unknown whether this file can be previewed by a plugin. Retry or download the file.",
     "pluginPreviewOtherOptions": "Or try another previewer:",
     "pluginPreviewErrorTitle": "Plugin preview failed",
     "pluginPreviewTimeout": "Previewer “{{name}}” timed out. Retry or download the file instead.",

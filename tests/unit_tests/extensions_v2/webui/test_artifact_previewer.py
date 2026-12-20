@@ -29,12 +29,14 @@ from jiuwenswarm.extensions_v2.webui.constants import (
     CODE_FILE_TOO_LARGE,
     CODE_FILE_UNAVAILABLE,
     CODE_FILE_VERSION_MISMATCH,
+    CODE_NO_CONTRIBUTION,
     CODE_PERMISSION_DENIED,
     CODE_PLUGIN_INACTIVE,
     CODE_PREVIEW_TIMEOUT,
     CODE_REF_EXPIRED,
     CODE_REF_INVALID,
     CODE_REF_REVOKED,
+    CODE_SCHEMA_ERROR,
     CODE_SESSION_MISMATCH,
     WebUIEvent,
 )
@@ -749,3 +751,176 @@ async def test_oversize_missing_timeout_handler_error_and_repeated_open_close_cl
     assert runtime.artifact_previews.active_ref_count() == 1
     await runtime.drop_session('s1')
     assert runtime.artifact_previews.active_ref_count() == 0
+
+
+async def _build_preview_adapter(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    records_ref: list[ActivePackageRecord],
+) -> tuple[WebUIDispatchAdapter, WebUIRuntime, list[str]]:
+    from jiuwenswarm.extensions_v2 import assembly
+
+    workspace = tmp_path / 'ws'
+    workspace.mkdir(exist_ok=True)
+    (workspace / '1UBQ.pdb').write_bytes(b'ATOM 1 N MET A 1\n')
+
+    bus = ExtensionEventBus()
+    catalog = WebUICatalogService(lambda: tuple(records_ref))
+
+    async def _locate(session_id: str, channel_id: str) -> object:
+        del session_id, channel_id
+        return SimpleNamespace(status='ready', cwd=str(workspace), project_root=str(workspace))
+
+    runtime = WebUIRuntime(
+        bus=bus,
+        transport=_StubTransport(),
+        catalog=catalog,
+        workspace_locator=_locate,
+    )
+    runtime.artifact_previews = ArtifactPreviewRefService(catalog)
+    runtime.register_events()
+    await bus.trigger(Event(OPS_BUILD_EVENT_TYPE, None))
+
+    delivered: list[str] = []
+
+    async def _plugin_handler(event: Event, ops: Any, next_handler: Any) -> UiActionOutput:
+        del ops
+        del next_handler
+        delivered.append(str(event.event_input.payload.get('handler_id')))
+        return UiActionOutput(accepted=True, status='handled')
+
+    bus.register_event_handler(
+        WebUIEvent.ARTIFACT_PREVIEW_OPEN.value,
+        _plugin_handler,
+        {},
+        HandlerLevel.USER,
+    )
+    monkeypatch.setattr(assembly, 'get_webui_runtime', lambda: runtime)
+    return WebUIDispatchAdapter(), runtime, delivered
+
+
+def _preview_open_request(
+    request_id: str,
+    target: Any,
+    *,
+    handler_id: str = 'sd-pdb',
+) -> AgentRequest:
+    return AgentRequest(
+        request_id=request_id,
+        channel_id='web',
+        session_id='s1',
+        user_id='u1',
+        req_method=ReqMethod.WEBUI_DISPATCH,
+        params={
+            "event": WebUIEvent.ARTIFACT_PREVIEW_OPEN.value,
+            "session_id": "s1",
+            "target": target,
+            "payload": {"handler_id": handler_id, "artifact": {"name": "1UBQ.pdb", "path": "1UBQ.pdb"}},
+        },
+        metadata={"ws_id": "ws-1"},
+    )
+
+
+@pytest.mark.asyncio
+async def test_preview_open_validates_target_contribution_and_previewer_slot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review fix 3: preview open applies the generic target/contribution gate before issuing refs."""
+    sd_pkg = _write_package(
+        tmp_path,
+        'pkg.sd',
+        ui_items=[
+            _panel_slot_item('sd'),
+            {
+                "type": "web.slot.contribution",
+                "id": "sd-below",
+                "slot": "conversation.input.below",
+                "renderer": {"kind": "webui-tree"},
+            },
+            {
+                "type": "web.artifact.previewer",
+                "id": "sd-pdb",
+                "displayName": "SD",
+                "extensions": ["pdb"],
+                "targetPanel": "sd",
+            },
+        ],
+    )
+    other_pkg = _write_package(
+        tmp_path,
+        'pkg.other',
+        ui_items=[_panel_slot_item('other')],
+    )
+    records: list[ActivePackageRecord] = [sd_pkg, other_pkg]
+    adapter, runtime, delivered = await _build_preview_adapter(tmp_path, monkeypatch, records)
+
+    def assert_schema_error(resp: AgentResponse) -> None:
+        assert resp.ok is False
+        assert resp.payload['code'] == CODE_SCHEMA_ERROR
+
+    def assert_no_contribution(resp: AgentResponse) -> None:
+        assert resp.ok is True
+        assert resp.payload['accepted'] is False
+        assert resp.payload['status'] == 'no_contribution'
+        assert resp.payload['code'] == CODE_NO_CONTRIBUTION
+        assert 'file_ref' not in resp.payload
+
+    # 1. Invalid raw_target: non-string field, unknown field, non-object target, target session mismatch.
+    assert_schema_error(await adapter.handle(_preview_open_request(
+        'r-nonstr', {"slot_id": "conversation.panel.right", "package_id": "pkg.sd", "instance_key": 7},
+    )))
+    assert_schema_error(await adapter.handle(_preview_open_request(
+        'r-unknown', {"slot_id": "conversation.panel.right", "package_id": "pkg.sd", "connection_id": "x"},
+    )))
+    assert_schema_error(await adapter.handle(_preview_open_request('r-notdict', "conversation.panel.right")))
+    mismatch = await adapter.handle(_preview_open_request(
+        'r-sess', {"slot_id": "conversation.panel.right", "package_id": "pkg.sd", "session_id": "s2"},
+    ))
+    assert mismatch.ok is False
+    assert mismatch.payload['code'] == CODE_SESSION_MISMATCH
+
+    # 2. Disallowed target: package has no contribution in the requested slot / package unknown.
+    assert_no_contribution(await adapter.handle(_preview_open_request(
+        'r-noslot', {"slot_id": "conversation.panel.right", "package_id": "pkg.other", "instance_key": "other"},
+        handler_id='other-pdb',
+    )))
+    assert_no_contribution(await adapter.handle(_preview_open_request(
+        'r-nopkg', {"slot_id": "conversation.panel.right", "package_id": "pkg.missing"},
+    )))
+
+    # 3. Mismatched target_slot: the previewer targets conversation.panel.right, not input.below.
+    assert_no_contribution(await adapter.handle(_preview_open_request(
+        'r-slot', {"slot_id": "conversation.input.below", "package_id": "pkg.sd", "instance_key": "sd-below"},
+    )))
+    # Mismatched target panel.
+    assert_no_contribution(await adapter.handle(_preview_open_request(
+        'r-panel', {"slot_id": "conversation.panel.right", "package_id": "pkg.sd", "instance_key": "elsewhere"},
+    )))
+    # Handler that is not a declared previewer of this package.
+    assert_no_contribution(await adapter.handle(_preview_open_request(
+        'r-handler', {"slot_id": "conversation.panel.right", "package_id": "pkg.sd", "instance_key": "sd"},
+        handler_id='not-declared',
+    )))
+
+    assert runtime.artifact_previews.active_ref_count() == 0
+    assert delivered == []
+
+    # 4. Valid request still opens and issues exactly one ref.
+    ok_resp = await adapter.handle(_preview_open_request(
+        'r-ok', {"slot_id": "conversation.panel.right", "package_id": "pkg.sd", "instance_key": "sd"},
+    ))
+    assert ok_resp.ok is True
+    assert ok_resp.payload['accepted'] is True, ok_resp.payload
+    assert ok_resp.payload['file_ref']['handler_id'] == 'sd-pdb'
+    assert runtime.artifact_previews.active_ref_count() == 1
+    ref_id = ok_resp.payload['file_ref']['ref_id']
+    runtime.artifact_previews.revoke_reference(ref_id)
+
+    # 5. Inactive previewer: once the plugin is disabled/uninstalled it is no longer active.
+    records.remove(sd_pkg)
+    assert_no_contribution(await adapter.handle(_preview_open_request(
+        'r-inactive', {"slot_id": "conversation.panel.right", "package_id": "pkg.sd", "instance_key": "sd"},
+    )))
+    assert runtime.artifact_previews.active_ref_count() == 0
+    assert delivered == ['sd-pdb']

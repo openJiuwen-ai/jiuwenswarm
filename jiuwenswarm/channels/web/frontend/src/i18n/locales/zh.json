@@ -2898,6 +2898,7 @@
     "pluginPreviewOpen": "打开",
     "pluginPreviewOpening": "正在打开…",
     "pluginPreviewRetry": "重试",
+    "pluginPreviewCatalogLoadFailed": "预览器列表加载失败，无法判断此文件是否支持插件预览，请重试或下载后查看。",
     "pluginPreviewOtherOptions": "或尝试其他预览器：",
     "pluginPreviewErrorTitle": "插件预览失败",
     "pluginPreviewTimeout": "预览器“{{name}}”响应超时，请重试或下载后查看。",

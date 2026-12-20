@@ -112,16 +112,20 @@ function PluginPreviewerChooser({
   matchedPreviewers,
   launchingHandlerId,
   launchError,
+  previewersLoadFailed = false,
   onOpenWithPreviewer,
   onRetryPreviewer,
+  onRetryLoadPreviewers,
   onDownload,
 }: {
   artifact: PreviewArtifact;
   matchedPreviewers: readonly ArtifactPreviewerInfo[];
   launchingHandlerId?: string | null;
   launchError?: ArtifactPreviewLaunchError | null;
+  previewersLoadFailed?: boolean;
   onOpenWithPreviewer?: (previewer: ArtifactPreviewerInfo) => void;
   onRetryPreviewer?: () => void;
+  onRetryLoadPreviewers?: () => void;
   onDownload?: () => void;
 }) {
   const { t, i18n } = useTranslation();
@@ -192,6 +196,37 @@ function PluginPreviewerChooser({
   }
 
   if (matchedPreviewers.length === 0) {
+    // A failed catalog load is not "no previewer supports this format": show the
+    // load error with a retry action instead of the unsupported-format notice.
+    if (previewersLoadFailed) {
+      return (
+        <div
+          className="flex h-full min-h-[240px] flex-col items-center justify-center px-6"
+          data-testid="artifact-previewers-load-error"
+        >
+          <div className="w-full max-w-md rounded-lg border border-border bg-secondary p-4 text-sm text-text">
+            <div className="flex items-start gap-2 text-text-strong">
+              <AlertCircle size={16} className="mt-0.5 shrink-0 text-amber-500" />
+              <p className="min-w-0 flex-1 text-xs text-text-muted">{t('artifacts.pluginPreviewCatalogLoadFailed')}</p>
+            </div>
+            <div className="mt-4 flex flex-wrap items-center gap-2">
+              {onRetryLoadPreviewers && (
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:opacity-90"
+                  data-testid="artifact-previewers-load-retry"
+                  onClick={onRetryLoadPreviewers}
+                >
+                  <RotateCcw size={13} />
+                  {t('artifacts.pluginPreviewRetry')}
+                </button>
+              )}
+              <DownloadFallbackButton onDownload={onDownload} label={t('artifacts.download')} />
+            </div>
+          </div>
+        </div>
+      );
+    }
     return (
       <Notice action={<DownloadFallbackButton onDownload={onDownload} label={t('artifacts.download')} />}>
         {t('artifacts.previewUnsupported')}
@@ -366,8 +401,10 @@ export function FilePreview({
   matchedPreviewers = [],
   launchingHandlerId = null,
   launchError = null,
+  previewersLoadFailed = false,
   onOpenWithPreviewer,
   onRetryPreviewer,
+  onRetryLoadPreviewers,
   onDismissLaunchError,
   onDownload,
 }: {
@@ -376,8 +413,10 @@ export function FilePreview({
   matchedPreviewers?: readonly ArtifactPreviewerInfo[];
   launchingHandlerId?: string | null;
   launchError?: ArtifactPreviewLaunchError | null;
+  previewersLoadFailed?: boolean;
   onOpenWithPreviewer?: (previewer: ArtifactPreviewerInfo) => void;
   onRetryPreviewer?: () => void;
+  onRetryLoadPreviewers?: () => void;
   onDismissLaunchError?: () => void;
   onDownload?: () => void;
 }) {
@@ -392,8 +431,10 @@ export function FilePreview({
         matchedPreviewers={matchedPreviewers}
         launchingHandlerId={launchingHandlerId}
         launchError={launchError}
+        previewersLoadFailed={previewersLoadFailed}
         onOpenWithPreviewer={onOpenWithPreviewer}
         onRetryPreviewer={onRetryPreviewer}
+        onRetryLoadPreviewers={onRetryLoadPreviewers}
         onDownload={onDownload}
       />
     );
@@ -461,7 +502,36 @@ export function FilePreview({
       break;
   }
 
-  if (!launchError) return <>{nativeContent}</>;
+  if (!launchError) {
+    if (previewersLoadFailed && matchedPreviewers.length === 0) {
+      return (
+        <div className="flex h-full min-h-0 flex-col gap-2">
+          <div
+            className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-secondary px-3 py-2 text-xs text-text"
+            data-testid="artifact-previewers-load-error-banner"
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <AlertCircle size={14} className="shrink-0 text-amber-500" />
+              <span className="min-w-0">{t('artifacts.pluginPreviewCatalogLoadFailed')}</span>
+            </div>
+            {onRetryLoadPreviewers && (
+              <button
+                type="button"
+                className="inline-flex items-center gap-1 rounded border border-border px-2 py-0.5 text-xs hover:bg-[var(--color-tool-tab-active-bg)]"
+                data-testid="artifact-previewers-load-retry"
+                onClick={onRetryLoadPreviewers}
+              >
+                <RotateCcw size={12} />
+                {t('artifacts.pluginPreviewRetry')}
+              </button>
+            )}
+          </div>
+          <div className="min-h-0 flex-1 overflow-hidden">{nativeContent}</div>
+        </div>
+      );
+    }
+    return <>{nativeContent}</>;
+  }
 
   const lang = i18n.language || 'en';
   const reason = resolveLaunchErrorReason(launchError, t, lang);

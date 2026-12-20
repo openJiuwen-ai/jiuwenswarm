@@ -337,3 +337,181 @@ test('Scenario 4: oversize, missing/corrupted, timeout, handler error, and repea
     assert.equal(activeRefs.size, 0);
   }
 });
+
+test('Review fix 1: failed previewer catalog load is not cached as empty and retry recovers', async () => {
+  const { createArtifactPreviewersCatalogStore } = await import(
+    '../node_modules/.cache/artifact-previewers/artifactPreviewers.js'
+  );
+
+  // A rejected dispatch rejects instead of resolving to an empty catalog.
+  await assert.rejects(
+    fetchArtifactPreviewers({
+      async request() {
+        throw new Error('gateway not ready');
+      },
+    }),
+    /gateway not ready/,
+  );
+  // A malformed (non-catalog) response is a load failure too.
+  await assert.rejects(
+    fetchArtifactPreviewers({
+      async request() {
+        return { ok: false, code: 'INTERNAL_ERROR' };
+      },
+    }),
+  );
+  // A genuinely empty catalog is still a successful result.
+  const empty = await fetchArtifactPreviewers({
+    async request() {
+      return { revision: 'rev-empty', previewers: [], errors: {} };
+    },
+  });
+  assert.deepEqual(empty.previewers, []);
+
+  let attempt = 0;
+  const store = createArtifactPreviewersCatalogStore(async () => {
+    attempt += 1;
+    if (attempt === 1) {
+      return fetchArtifactPreviewers({
+        async request() {
+          throw new Error('session not connected');
+        },
+      });
+    }
+    return fetchArtifactPreviewers({
+      async request() {
+        return { revision: 'rev-2', previewers: [SD_PDB], errors: {} };
+      },
+    });
+  });
+  const seen = [];
+  store.subscribe((snap) => seen.push({ failed: snap.loadFailed, loaded: snap.loaded, count: snap.catalog.previewers.length }));
+
+  await store.refresh();
+  let snap = store.getSnapshot();
+  assert.equal(snap.loadFailed, true, 'failed load is surfaced as an error state');
+  assert.equal(snap.loaded, false, 'failed load is not recorded as a loaded catalog');
+
+  // Retry succeeds and clears the error state.
+  await store.refresh();
+  snap = store.getSnapshot();
+  assert.equal(snap.loadFailed, false);
+  assert.equal(snap.loaded, true);
+  assert.deepEqual(snap.catalog.previewers.map((p) => p.handler_id), ['sd-pdb']);
+  assert.deepEqual(seen, [
+    { failed: true, loaded: false, count: 0 },
+    { failed: false, loaded: true, count: 1 },
+  ]);
+});
+
+test('Review fix 1b: transient refresh failure keeps the last successful previewer catalog', async () => {
+  const { createArtifactPreviewersCatalogStore } = await import(
+    '../node_modules/.cache/artifact-previewers/artifactPreviewers.js'
+  );
+  let fail = false;
+  const store = createArtifactPreviewersCatalogStore(async () => {
+    if (fail) throw new Error('temporary disconnect');
+    return { revision: 'rev-ok', previewers: [SD_PDB, MOLSTAR_PDB], errors: {} };
+  });
+  await store.refresh();
+  assert.equal(store.getSnapshot().catalog.previewers.length, 2);
+  fail = true;
+  await store.refresh();
+  const snap = store.getSnapshot();
+  assert.equal(snap.loadFailed, true);
+  assert.equal(snap.loaded, true);
+  assert.equal(snap.catalog.previewers.length, 2, 'previous catalog is kept on refresh failure');
+  fail = false;
+  await store.refresh();
+  assert.equal(store.getSnapshot().loadFailed, false);
+});
+
+test('Review fix 2: requestHostPanelOpen returning false yields accepted:false and revokes the issued ref', async () => {
+  const activeRefs = new Set();
+  const closed = [];
+  let seq = 0;
+  const client = {
+    async request(_method, params) {
+      if (params.event === ARTIFACT_PREVIEW_OPEN_EVENT) {
+        const refId = `ref-panel-${++seq}`;
+        activeRefs.add(refId);
+        return {
+          event: ARTIFACT_PREVIEW_OPEN_EVENT,
+          accepted: true,
+          status: 'handled',
+          file_ref: {
+            ref_id: refId,
+            token: `tok-${seq}`,
+            name: '1UBQ.pdb',
+            mime_type: 'chemical/x-pdb',
+            size: 128,
+            file_hash: 'hash-1',
+            file_version: 'ver-1',
+            expires_at: Date.now() / 1000 + 180,
+            package_id: SD_PDB.package_id,
+            handler_id: SD_PDB.handler_id,
+            read_only: true,
+          },
+        };
+      }
+      if (params.event === ARTIFACT_PREVIEW_CLOSE_EVENT) {
+        closed.push(params.payload.ref_id);
+        const existed = activeRefs.delete(params.payload.ref_id);
+        return { event: ARTIFACT_PREVIEW_CLOSE_EVENT, accepted: true, status: existed ? 'revoked' : 'noop', revoked: existed };
+      }
+      throw new Error(`unexpected event: ${params.event}`);
+    },
+  };
+
+  // Target slot not mounted yet -> requestHostPanelOpen returns false.
+  const notReadyRuntime = {
+    getScopeSnapshot() {
+      return { mounted: false };
+    },
+    getInstance() {
+      return undefined;
+    },
+  };
+  const rejected = await openArtifactWithPreviewer({
+    client,
+    runtime: notReadyRuntime,
+    sessionId: 's1',
+    artifact: { id: 'a1', name: '1UBQ.pdb', path: '1UBQ.pdb' },
+    previewer: SD_PDB,
+  });
+  assert.equal(rejected.accepted, false);
+  assert.equal(rejected.code, 'DELIVERY_FAILED');
+  assert.equal(normalizePreviewErrorCode(rejected.code, rejected.status), 'delivery_failed');
+  assert.equal(rejected.file_ref, undefined);
+  assert.deepEqual(closed, ['ref-panel-1']);
+  assert.equal(activeRefs.size, 0, 'issued ref is revoked when the panel cannot open');
+
+  // Host runtime missing (passed as null) is also a delivery failure and releases the ref.
+  const noRuntime = await openArtifactWithPreviewer({
+    client,
+    runtime: null,
+    sessionId: 's1',
+    artifact: { id: 'a1', name: '1UBQ.pdb', path: '1UBQ.pdb' },
+    previewer: SD_PDB,
+  });
+  assert.equal(noRuntime.accepted, false);
+  assert.equal(noRuntime.code, 'DELIVERY_FAILED');
+  assert.equal(activeRefs.size, 0);
+
+  // Runtime that throws while inspecting panel state is treated as not opened, ref released.
+  const throwingRuntime = {
+    getScopeSnapshot() {
+      throw new Error('runtime disposed');
+    },
+  };
+  const threw = await openArtifactWithPreviewer({
+    client,
+    runtime: throwingRuntime,
+    sessionId: 's1',
+    artifact: { id: 'a1', name: '1UBQ.pdb', path: '1UBQ.pdb' },
+    previewer: SD_PDB,
+  });
+  assert.equal(threw.accepted, false);
+  assert.equal(activeRefs.size, 0);
+  assert.equal(closed.length, 3);
+});
