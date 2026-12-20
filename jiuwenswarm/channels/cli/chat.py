@@ -51,6 +51,10 @@ from jiuwenswarm.channels.cli.events import (
     needs_user_input,
 )
 from jiuwenswarm.channels.cli.render import HumanRenderer, JsonRenderer, JsonlRenderer
+from jiuwenswarm.common.swarmflow_reply import (
+    build_swarmflow_reply_params,
+    is_swarmflow_human_source,
+)
 from jiuwenswarm.common.version import get_runtime_version_label
 
 logger = logging.getLogger(__name__)
@@ -850,7 +854,21 @@ async def _run_interactive_loop(
                     )
 
                     try:
-                        if source in INTERRUPT_RESUME_SOURCES and request_id:
+                        if is_swarmflow_human_source(source):
+                            # SwarmFlow human turns listen on the run's thin
+                            # reply route rather than chat.user_answer.
+                            await client.send_request({
+                                "type": "req",
+                                "id": f"answer-{uuid_module.uuid4().hex[:12]}",
+                                "method": "chat.swarmflow_reply",
+                                "is_stream": False,
+                                "params": build_swarmflow_reply_params(
+                                    request["params"]["session_id"],
+                                    payload,
+                                    answers,
+                                ),
+                            })
+                        elif source in INTERRUPT_RESUME_SOURCES and request_id:
                             # Interrupt resume: send via chat.send (streaming)
                             # to resume the paused agent task. Using
                             # chat.user_answer here would NOT resume the task.

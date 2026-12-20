@@ -30,6 +30,10 @@ from jiuwenswarm.channels.process_cli.persistence import flush_session_writes
 from jiuwenswarm.channels.process_cli.render import EventRenderer
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
+from jiuwenswarm.common.swarmflow_reply import (
+    build_swarmflow_reply_params,
+    is_swarmflow_human_source,
+)
 from jiuwenswarm.runtime.session_provisioner import (
     SessionCreateInput,
     SessionDescriptor,
@@ -543,6 +547,23 @@ def _answer_request(
 ) -> tuple[AgentRequest, bool]:
     payload = interaction.payload or {}
     source = str(payload.get("source") or "")
+    if is_swarmflow_human_source(source):
+        return (
+            AgentRequest(
+                request_id=_new_request_id("answer"),
+                channel_id=original.channel_id,
+                session_id=original.session_id,
+                req_method=ReqMethod.CHAT_SWARMFLOW_REPLY,
+                is_stream=False,
+                timestamp=time.time(),
+                params=build_swarmflow_reply_params(
+                    original.session_id,
+                    payload,
+                    answers,
+                ),
+            ),
+            False,
+        )
     interaction_request_id = str(payload.get("request_id") or "")
     interrupt_id = str(payload.get("interrupt_id") or "")
     resume = source in INTERRUPT_RESUME_SOURCES and bool(interaction_request_id)
@@ -673,7 +694,11 @@ async def _consume(
 
         if live_input is not None:
             live_input.resume_after_event()
-        for answer_event in await client.answer_interaction(answer_request):
+        if answer_request.req_method == ReqMethod.CHAT_SWARMFLOW_REPLY:
+            answer_events = await client.invoke(answer_request)
+        else:
+            answer_events = await client.answer_interaction(answer_request)
+        for answer_event in answer_events:
             if live_input is not None:
                 if (
                     answer_event.event_type in INTERACTION_EVENTS
