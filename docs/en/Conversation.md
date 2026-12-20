@@ -29,6 +29,8 @@ The conversation page is JiuwenSwarm's core interaction interface. It is not onl
 | **Tool Orchestration** | Automatically choose and combine suitable tools to complete tasks |
 | **Result Feedback** | Clearly present the execution process and final results |
 
+Select **Copy code** in the upper-right corner of a code block to copy just that block with its indentation intact. While a reply is streaming, the button copies the code shown so far.
+
 **Context and cumulative tokens**
 
 Click the context bubble at the bottom right of the chat to view context occupancy, the reported KV hit rate, and cumulative tokens for the current session. The Skills category measures skill-related system-prompt sections separately from other system instructions. Totals are grouped into “Main Agent” (the Leader in team mode) and “Subagents / team members”, each showing cumulative input and output tokens in K (1K = 1,000 tokens), with one decimal place.

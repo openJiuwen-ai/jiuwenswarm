@@ -163,6 +163,7 @@ export const A2UIMessageContent = memo(function A2UIMessageContent({
               key={part.key}
               content={part.text}
               className="chat-markdown"
+              copyCodeBlocks={!disableInteraction}
               isStreaming={isStreaming}
             />
           );

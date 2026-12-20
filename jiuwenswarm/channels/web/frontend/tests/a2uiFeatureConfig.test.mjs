@@ -55,6 +55,7 @@ function createI18n() {
     resources: {
       en: {
         translation: {
+          diagram: { copyCode: 'Copy code', copied: 'Copied', copyFailed: 'Copy failed' },
           a2ui: {
             generating: 'Generating A2UI interface...',
             unavailable: 'A2UI unavailable',
@@ -144,6 +145,52 @@ test('mounted A2UI messages switch between text and interactive rendering immedi
   } finally {
     await act(async () => root.unmount());
     setA2UIFeatureEnabled(true);
+    restoreDom();
+  }
+});
+
+test('chat copies only the selected code block, including streamed edits and intentional whitespace', async () => {
+  const restoreDom = installDom();
+  const root = createRoot(document.getElementById('root'));
+  const i18n = createI18n();
+  const writes = [];
+  navigator.clipboard = { writeText: async text => writes.push(text) };
+  const render = (content, disableInteraction = false) =>
+    act(async () => {
+      const message = createElement(A2UIMessageContent, {
+        content,
+        messageId: 'copy',
+        isStreaming: true,
+        disableInteraction,
+      });
+      root.render(
+        createElement(A2UIProvider, { onAction: () => undefined }, createElement(I18nextProvider, { i18n }, message)),
+      );
+    });
+  const markdown = '`inline`\n\n```js\n  a < b && c  \n\tfoo()\n\n```\n\n```\nstart';
+  const buttons = () => document.querySelectorAll('button[aria-label="Copy code"]');
+  try {
+    await render(markdown);
+    assert.equal(buttons().length, 2);
+    await act(async () => buttons()[0].click());
+    const statuses = document.querySelectorAll('[role="status"]');
+    assert.equal(statuses[0].textContent, 'Copied');
+    assert.equal(statuses[1].textContent, '');
+
+    await render(markdown + '\n  end\n```\n\n```mermaid\ngraph TD');
+    assert.equal(buttons().length, 2);
+    await act(async () => buttons()[1].click());
+    assert.deepEqual(writes, ['  a < b && c  \n\tfoo()\n', 'start\n  end']);
+
+    navigator.clipboard.writeText = async () => {
+      throw new Error('denied');
+    };
+    await act(async () => buttons()[1].click());
+    assert.equal(document.querySelectorAll('[role="status"]')[1].textContent, 'Copy failed');
+    await render(markdown, true);
+    assert.equal(buttons().length, 0);
+  } finally {
+    await act(async () => root.unmount());
     restoreDom();
   }
 });
