@@ -206,15 +206,20 @@ def preferred_worker(processes: list[dict]) -> str | None:
     return candidates[0] if len(candidates) == 1 else None
 
 
-def discover() -> list[dict]:
-    """Match the default launcher, workspace-bound services and independently resident Worker."""
+def discover(excluded: set[int] | None = None) -> list[dict]:
+    """Match current services and all their Worker descendants, optionally skipping unrelated PIDs."""
     roles = {}
     endpoints = {}
     parents = {}
-    for proc in psutil.process_iter(["pid", "ppid", "name"]):
-        info = proc.info
-        parents[proc.pid] = info.get("ppid")
-        name = (info.get("name") or "").lower()
+    for proc in psutil.process_iter():
+        if excluded and proc.pid in excluded:
+            continue
+        try:
+            with proc.oneshot():
+                parents[proc.pid] = optional(proc.ppid)
+                name = proc.name().lower()
+        except OS_ERRORS:
+            continue
         if "python" not in name and "jiuwenswarm" not in name:
             continue
         try:

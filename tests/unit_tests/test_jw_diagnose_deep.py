@@ -9,7 +9,9 @@ import time
 import zlib
 from pathlib import Path
 
-from tests.unit_tests.test_jw_diagnose import PRIVATE, data, invoke, put_session
+import pytest
+
+from tests.unit_tests.test_jw_diagnose import PRIVATE, SCRIPTS, data, invoke, put_session
 
 
 def _trace(data: Path) -> sqlite3.Connection:
@@ -252,3 +254,89 @@ def test_supervisor_timeout_keeps_local_generation_out_of_worker_identity(data: 
     assert route["generation"] == 2 and result["events"][-1]["supervisor_generation"] == 99
     assert route["first_deviation"]["stage"] == "supervisor.gateway_timeout"
     assert any(item["code"] == "wire_rejected" for item in result["observations"])
+
+
+def test_six_hour_rollover_keeps_early_peaks_and_separates_worker_births(data: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    from jwdiag import capture
+
+    class Clock:
+        seconds = 0.0
+
+        def monotonic(self) -> float:
+            return self.seconds
+
+        def time(self) -> float:
+            return 1700000000 + self.seconds
+
+        def sleep(self, seconds: float) -> None:
+            self.seconds += seconds
+            if 1200 <= self.seconds < 1201:
+                self.seconds += 600
+
+    clock = Clock()
+    scans = []
+
+    def discover(excluded: set[int] | None = None) -> list[dict]:
+        scans.append((int(clock.seconds), sorted(excluded or set())))
+        return [{"pid": 42}]
+
+    def sample(detailed: bool, identities: list) -> dict:
+        stamp = int(clock.seconds)
+        worker = {"role": "worker", "identity": "42@1" if stamp < 7200 else "42@2",
+                  "pid": 42, "rss": (100 if stamp < 7200 else 5) * 1024**2, "cpu_seconds": 1}
+        system = {"cpu_pct": 96 if stamp < 1 else 3, "memory_pct": 33, "memory_available": 1024**3,
+                  "free_bytes": {"data": 1024**3}, "disk": {"read_bytes": stamp * 10}}
+        missing = 20 <= stamp < 21
+        return {"timestamp": clock.time(), "monotonic": clock.seconds, "processes": [] if missing else [worker],
+                "system": system, "not_sampled": int(missing)}
+
+    monkeypatch.setattr(capture, "time", clock)
+    monkeypatch.setattr(capture, "sample", sample)
+    monkeypatch.setattr(capture, "discover", discover)
+    monkeypatch.setattr(capture.psutil, "pids", lambda: [42, 99] if clock.seconds < 1 else [42, 99, 100])
+    monkeypatch.setattr(capture, "capabilities", lambda: {
+        "collector": {"python": "test"}, "core_config": "missing", "core_level": None, "logs": [], "tools": {},
+        "runtime_trace_configured": False, "session_trace_configured": False,
+    })
+    monkeypatch.setattr(capture, "log_bounds", lambda: {})
+    monkeypatch.setattr(capture, "runtime_spans", lambda gaps, since: [])
+    monkeypatch.setattr(capture, "external_load", lambda exclude: [])
+    monkeypatch.setattr(capture, "space", lambda root: 1024**3)
+    monkeypatch.setattr(capture.LogReader, "poll", lambda self, first: [])
+    root = data / "diagnostics/jw-diagnose"
+    run = capture.collect(root, 21600, 1, 2, None, "memory", 0)
+    args = ["report", "--diagnosis-id", run]
+    report = invoke(data, *args)
+    coverage = report["coverage"]
+    assert report["gaps"]["segments_evicted"] > 1
+    assert scans[:4] == [(0, []), (5, [99]), (10, [99]), (15, [])]
+    assert any(stamp in (20, 21) and not excluded for stamp, excluded in scans)
+    assert coverage["no_worker_samples"] >= 1
+    assert coverage["sampled_seconds"] == 21600
+    assert coverage["samples"] > 20000 and coverage["retained_samples"] == report["samples"] < 6000
+    assert coverage["max_gap_seconds"] == 601 and coverage["late_intervals"] == 1
+    assert coverage["extrema"]["cpu_pct"]["value"] == 96 and report["system"]["peak_cpu_pct"] == 3
+    assert coverage["trigger_samples"]["host_cpu"] >= 1
+    first, second = coverage["workers"]
+    assert first["identity"] == "42@1" and second["identity"] == "42@2"
+    assert first["rss_peak"] > second["rss_peak"]
+    assert 1500 not in {row["offset_seconds"] for row in first["windows"]}
+    assert "全程部署观测" in invoke(data, *args, "--lang", "zh", text=True)
+    assert "Retained / collected samples" in invoke(data, *args, "--lang", "en", text=True)
+    for bounds in (["--since", "1700021000"], ["--request-id", "missing"], ["--incident"]):
+        assert "coverage" not in invoke(data, *args, *bounds)
+
+
+def test_coverage_is_bounded_and_counter_reset_does_not_create_io_peak(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    from jwdiag.coverage import Coverage
+
+    coverage = Coverage(1, 60)
+    for i in range(20):
+        coverage.record({"monotonic": i, "timestamp": 100 + i, "system": {
+            "cpu_pct": 2, "free_bytes": {"data": None}, "disk": {"read_bytes": 99 - i},
+        }, "processes": [{"role": "worker", "identity": f"42@{i}", "rss": 1}]})
+    stats = coverage.summary()
+    assert len(stats["workers"]) == 16 and stats["worker_evictions"] == 4
+    assert set(stats["extrema"]) == {"cpu_pct"}

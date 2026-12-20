@@ -12,6 +12,7 @@ from pathlib import Path
 
 import psutil
 
+from jwdiag.coverage import Coverage
 from jwdiag.evidence import LogReader, read_session, selection
 from jwdiag.host import capabilities, competition, discover, external_load, sample, space
 from jwdiag.incident import Incident, triggers
@@ -124,8 +125,11 @@ def collect(
     reserve = min(budget * 1024**2 // 3, 4 * 1024**2) if duration else 0
     journal = Journal(directory, budget * 1024**2 - reserve)
     incident = Incident(directory, reserve, window)
+    coverage = Coverage(interval, duration)
     previous = {}
     next_discovery = 0
+    next_full_scan = 0
+    excluded = set()
     identities = []
     burst_until = 0
     outsiders = []
@@ -147,11 +151,19 @@ def collect(
             if detailed:
                 next_detail = now + 15
             if now >= next_discovery:
-                identities = discover()
+                if now >= next_full_scan or not identities:
+                    # Take the inventory first so a racing arrival remains eligible at the next refresh.
+                    previous_pids = set(psutil.pids())
+                    identities = discover()
+                    excluded = previous_pids - {p["pid"] for p in identities}
+                    next_full_scan = now + 15
+                else:
+                    excluded.intersection_update(psutil.pids())
+                    identities = discover(excluded)
                 next_discovery = now + (5 if identities else 2)
             current = sample(detailed, identities)
-            if current["not_sampled"]:
-                next_discovery = 0
+            if current["not_sampled"] or len(current["processes"]) < len(previous.get("processes", [])):
+                next_discovery = next_full_scan = 0
             enrich(current["processes"], probe_dir)
             if detailed:
                 candidates = external_load({p["pid"] for p in current["processes"]})
@@ -168,6 +180,7 @@ def collect(
                     if not detailed and next_detail - now < 12:
                         next_detail = now
             if duration:
+                coverage.record(current)
                 incident.record(current, events, reasons)
             previous = current
             journal.append({"sample": current})
@@ -208,7 +221,7 @@ def collect(
             "cpu_pct_one_core": round(100 * (sum(observer.cpu_times()[:2]) - start_cpu) / elapsed, 3)}
     write_new(directory / "end.json", encode({
         "ended": time.time(), "gaps": reader.gaps, "incident": incident.meta, "observer": cost,
-        "log_bounds": log_bounds(),
+        "log_bounds": log_bounds(), "coverage": coverage.summary() if duration else None,
     }))
     return run
 
@@ -263,7 +276,12 @@ def replay(root: Path, run: str, incident: bool = False) -> dict:
         info["since"] = max(info["since"], min([samples[0]["timestamp"], *stamps]))
         end["ended"] = min(end.get("ended", time.time()), max([samples[-1]["timestamp"], *stamps]))
     caps["log_bounds"] = end.get("log_bounds", {})
+    coverage = None if incident else end.get("coverage")
+    if coverage:
+        coverage["retained_samples"] = len(samples)
+        coverage["retained_since"] = samples[0]["timestamp"] if samples else None
     return {"manifest": info, "capabilities": caps, "session": summary, "samples": list(samples),
+            "coverage": coverage,
             "incident": end.get("incident"), "observer": end.get("observer"),
             "events": list(events), "gaps": gaps, "since": info["since"], "until": end.get("ended", time.time())}
 
@@ -278,6 +296,8 @@ def scope(data: dict, sid: str | None, request: str | None, since: float, until:
     start, stop = max(since, data["since"]), min(until, data["until"])
     if start > stop:
         raise ValueError("window")
+    if request or sid != recorded or start > data["since"] or stop < data["until"]:
+        data.pop("coverage", None)
     events = [e for e in data["events"] if in_window(e, start, stop)]
     correlate(events)
     link_team(events, data.get("session", {}))
