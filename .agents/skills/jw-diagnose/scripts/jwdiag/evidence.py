@@ -68,6 +68,7 @@ def fields(data: dict) -> dict:
         if value:
             result[key] = value
     if data.get("reason") in ("duplicate_sequence", "wrong_generation", "route_replaced", "no_ipc",
+                              "stale_generation", "ipc_detached", "no_pending_waiter", "invalid_payload",
                               "send_failed", "connection_changed", "delivery_generation_changed", "retired_stream",
                               "ipc_send_failed", "sender_returned_false", "unknown_wire", "generation_mismatch"):
         result["reason"] = data["reason"]
@@ -107,6 +108,8 @@ def parse_log(text: str, source: str, ref: str) -> dict | None:
     """Keep provenance and allowlisted fields even for diagnostics wrapped by a logger."""
     data = json_object(text) if text.startswith("{") else {}
     message = data.get("message") if isinstance(data.get("message"), str) else text
+    if "[Supervisor] dispatch_future_settled " in message:
+        message = message.partition(" error=")[0]
     mark = MARK.search(message)
     match = STAMP.match(text.lstrip("["))
     clock = timestamp(data.get("timestamp", data.get("observed_at", data.get("time"))))
@@ -144,8 +147,19 @@ def parse_log(text: str, source: str, ref: str) -> dict | None:
         return item
     if mark:
         item["type"] = f"{mark.group(1).lower()}.{mark.group(2)[:64]}"
+        for raw, name in (
+            ("[Worker] dispatch cancelled:", "worker.dispatch_cancelled"),
+            ("[Worker] dispatch failed:", "worker.dispatch_failed"),
+            ("[Supervisor] Gateway forwarding timed out;", "supervisor.gateway_timeout"),
+            ("[Supervisor] dropped worker wire; Gateway forward failed", "supervisor.gateway_failed"),
+        ):
+            if message.startswith(raw, mark.start()):
+                item["type"] = name
+                break
         values = dict(PAIR.findall(message))
         item.update(fields(values))
+        if item["type"] == "supervisor.gateway_timeout" and "generation" in item:
+            item["supervisor_generation"] = item.pop("generation")
         if item["type"] == "front.slow" and "slow Gateway send" in message:
             for key in ("lock_wait", "ws_send"):
                 item.update(fields({key + "_seconds": values.get(key, "").removesuffix("s")}))

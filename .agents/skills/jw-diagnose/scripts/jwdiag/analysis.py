@@ -8,7 +8,7 @@ from collections import Counter, defaultdict
 from jwdiag.application import OWNER, execution
 from jwdiag.comparison import compare_stages
 from jwdiag.runtime import inspect_runtime
-from jwdiag.transport import communication
+from jwdiag.transport import communication, delivery_signal
 
 
 def finding(code: str, refs: list[str], subject: str = "") -> dict:
@@ -165,8 +165,9 @@ def analyze(data: dict) -> dict:
             signals["front_lag"].append(ref)
         if any(event.get(k, 0) > 0 for k in ("forward_queued", "send_pending", "receive_pending", "pending_messages")):
             signals["queued"].append(ref)
-        if event.get("delivered_to_gateway") is False:
-            signals["delivery"].append(ref)
+        delivery = delivery_signal(event)
+        if delivery:
+            signals[delivery].append(ref)
         if kind in {"chat.error", "worker.failed", "worker.unresponsive", "worker.ipc_lost", "dump.fault"} or (
             event.get("ok") is False or event.get("severity") in {"ERROR", "CRITICAL", "WORKER_CLOSED", "MemoryError"}
         ):

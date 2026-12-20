@@ -6,6 +6,8 @@ import json
 from collections import deque
 from pathlib import Path
 
+from jwdiag.transport import delivery_signal
+
 
 def triggers(previous: dict, current: dict, events: list[dict]) -> list[str]:
     reasons = set()
@@ -25,8 +27,9 @@ def triggers(previous: dict, current: dict, events: list[dict]) -> list[str]:
             reasons.add("loop")
         if event.get("event_loop_lag_seconds", 0) >= 1:
             reasons.add("front_lag")
-        if event.get("delivered_to_gateway") is False or event.get("delivered") is False:
-            reasons.add("delivery")
+        delivery = delivery_signal(event)
+        if delivery:
+            reasons.add(delivery)
         if event["type"] in {"worker.failed", "worker.unresponsive", "worker.ipc_lost", "dump.fault"}:
             reasons.add("error")
         if max(event.get(key, 0) for key in ("send_pending", "receive_pending", "forward_queued")) >= 8:

@@ -76,8 +76,16 @@ MESSAGES = {
     "queued": (
         "Pending frames were observed. Check queue direction and progress across samples before inferring backpressure.",
         "观察到排队消息。请对照多次采样的队列方向和消费进度，再判断是否存在背压。"),
-    "delivery": ("Delivery to Gateway failed. Check route, connection and dispatch generation.",
-                 "向 Gateway 投递失败。请检查路由、连接和调度代次。"),
+    "wire_rejected": ("A frame failed forwarding or received a negative ACK. Check the route and later replay.",
+                      "发现帧转发失败或否定回执，请核对路由及后续重放。"),
+    "delivery": ("Delivery unconfirmed at completion. Check cancellation, later ACKs and explicit forwarding errors.",
+                 "完成时未确认投递，请检查取消记录、后续回执及明确的转发错误。"),
+    "terminal_conflict": ("Terminal records disagree. Verify dispatch and generation before assigning the failure.",
+                          "终态记录相互矛盾，请先核对调度编号与代次再判断故障位置。"),
+    "forward_rejected": ("Dispatch reported success but forwarding failed for at least one frame. Check the route and replay.",
+                         "调度结果为成功，但至少一帧转发失败。请检查路由与重放记录。"),
+    "client_failure": ("Forwarding and a client rendering failure were both observed. Check client event identity and state.",
+                       "同次请求观察到转发成功和客户端渲染失败，请核对客户端事件标识与状态。"),
     "error": ("Error or unsuccessful completion observed. Trace the earliest deviation before this result.",
               "观察到错误或失败终态。请回溯这一结果之前最早的行为偏差。"),
     "wait": ("Pending tasks or waiters found. Confirm owners and repeated lack of progress before diagnosing deadlock.",
@@ -486,6 +494,18 @@ def markdown(result: dict, lang: str) -> str:
         for route in transport["routes"][-12:]:
             lines.append(f"- {route['request_id']} · {route.get('dispatch_id', '?')} · "
                          + tr("Generation", "代次") + f" {route.get('generation', '?')} · {route['last_observed']}")
+            outcomes = route.get("outcomes")
+            if outcomes:
+                states = {"unknown": "未知", "ok": "成功", "failed": "失败", "positive": "肯定",
+                          "negative": "否定", "unconfirmed": "未确认", "mixed": "有成功也有失败",
+                          "conflict": "冲突", "cancelled": "已取消", "rendered": "已渲染",
+                          "forwarded": "已转发", "rejected": "转发失败"}
+                for name, title in (("dispatch", tr("Dispatch", "调度")), ("receipt", tr("Receipt at completion", "完成时回执")),
+                                    ("forwarding", tr("Frame forwarding", "帧转发")), ("wire_ack", tr("Wire ACK", "帧回执")),
+                                    ("client", tr("Client rendering", "客户端渲染"))):
+                    state = outcomes[name]["state"]
+                    detail = " · ".join([states[state] if zh else state, *outcomes[name]["refs"]])
+                    lines.append(f"  - {title}  {detail}")
             for hop in route["hops"][:16]:
                 lines.append(f"  - {hop['from']} → {hop['to']}  {hop['ms']} ms  " + " · ".join(hop["refs"]))
     if transport.get("queues") or transport.get("credit_rates"):

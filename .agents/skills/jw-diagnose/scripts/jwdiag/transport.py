@@ -16,6 +16,7 @@ BOUNDARIES = (
     ("worker.wire_sent", "supervisor.wire_delivered"),
     ("worker.wire_sent", "worker.delivery_ack_received"),
     ("worker.completion_sent", "supervisor.completed"),
+    ("supervisor.completed", "supervisor.dispatch_future_settled"),
     ("supervisor.completed", "front.request_returned"),
     ("supervisor.wire_delivered", "gateway.response_received"),
     ("gateway.response_sent", "web.response_received"),
@@ -61,6 +62,78 @@ def correlate(events: list[dict]) -> None:
                             row.setdefault(key, next(iter(candidates)))
 
 
+TERMINALS = {"worker.request_finished", "worker.completion_sent", "supervisor.completed",
+             "supervisor.dispatch_future_settled"}
+FORWARD_FAILURE = {"supervisor.wire_not_delivered", "supervisor.delivery_rejected",
+                   "supervisor.gateway_timeout", "supervisor.gateway_failed"}
+
+
+def delivery_signal(event: dict) -> str | None:
+    kind = event["type"]
+    if kind in FORWARD_FAILURE or (kind == "worker.delivery_ack_received" and event.get("delivered") is False):
+        return "wire_rejected"
+    if (event.get("delivered_to_gateway") is False
+            or kind == "supervisor.dispatch_future_settled" and event.get("delivered") is False):
+        return "delivery"
+    return None
+
+
+def _outcomes(rows: list[dict], leads: list[dict]) -> dict:
+    """Separate terminal flags, observed frame forwarding and client evidence per attempt."""
+    facts = defaultdict(dict)
+    cancelled = None
+    for row in rows:
+        kind = row["type"]
+        ref = row["ref"]
+        if kind in TERMINALS:
+            if type(row.get("ok")) is bool:
+                facts["dispatch"].setdefault(row["ok"], ref)
+            key = "delivered" if kind == "supervisor.dispatch_future_settled" else "delivered_to_gateway"
+            if type(row.get(key)) is bool:
+                facts["receipt"].setdefault(row[key], ref)
+        elif kind == "worker.dispatch_cancelled":
+            cancelled = ref
+        elif kind == "worker.dispatch_failed":
+            facts["dispatch"].setdefault(False, ref)
+        elif kind == "supervisor.wire_delivered" and row.get("via") != "http_push":
+            facts["forwarding"].setdefault(True, ref)
+        elif kind in FORWARD_FAILURE:
+            facts["forwarding"].setdefault(False, ref)
+        elif kind == "worker.delivery_ack_received" and type(row.get("delivered")) is bool:
+            facts["wire_ack"].setdefault(row["delivered"], ref)
+        elif kind in ("client.rendered", "client.render_failed"):
+            facts["client"].setdefault(kind == "client.rendered" and row.get("ok") is not False, ref)
+    if not facts and not cancelled:
+        return {}
+    result = {}
+    for name, yes, no in (
+        ("dispatch", "ok", "failed"), ("receipt", "positive", "unconfirmed"),
+        ("forwarding", "forwarded", "rejected"), ("wire_ack", "positive", "negative"),
+        ("client", "rendered", "failed"),
+    ):
+        values = facts[name]
+        state = "unknown"
+        if len(values) == 2:
+            state = "conflict" if name in ("dispatch", "receipt") else "mixed"
+        elif values:
+            state = yes if True in values else no
+        result[name] = {"state": state, "refs": list(values.values())}
+    if cancelled:
+        dispatch = result["dispatch"]
+        dispatch["state"] = "conflict" if False in facts["dispatch"] else "cancelled"
+        dispatch["refs"].append(cancelled)
+    conflicts = [ref for entry in result.values() if entry["state"] == "conflict" for ref in entry["refs"]]
+    if conflicts:
+        leads.append({"code": "terminal_conflict", "refs": conflicts, "subject": rows[0]["request_id"]})
+    elif result["dispatch"]["state"] == "ok" and False in facts["forwarding"]:
+        leads.append({"code": "forward_rejected", "refs": [facts["dispatch"][True], facts["forwarding"][False]],
+                      "subject": rows[0]["request_id"]})
+    if True in facts["forwarding"] and False in facts["client"]:
+        leads.append({"code": "client_failure", "refs": [facts["forwarding"][True], facts["client"][False]],
+                      "subject": rows[0]["request_id"]})
+    return result
+
+
 def _attempt(rows: list[dict], leads: list[dict]) -> dict:
     context = {k: rows[0][k] for k in CONTEXT if k in rows[0]}
     history = {}
@@ -92,7 +165,8 @@ def _attempt(rows: list[dict], leads: list[dict]) -> dict:
             sent[wire] = ref
         if kind == "worker.delivery_ack_received" and wire:
             acked.add(wire)
-        if (row.get("delivered") is False or row.get("delivered_to_gateway") is False or row.get("ok") is False
+        if ((kind not in TERMINALS and row.get("delivered") is False) or row.get("ok") is False
+                or kind in FORWARD_FAILURE
                 or kind.endswith(("_rejected", "_failed", "_not_delivered", "_not_sent", "_retained", "_ignored"))
                 or row.get("status_code", 0) >= 400 or row.get("reason") == "duplicate_sequence"):
             issues.append({"kind": row.get("reason", kind), "stage": kind, "refs": [ref]})
@@ -127,7 +201,7 @@ def _attempt(rows: list[dict], leads: list[dict]) -> dict:
     if issues:
         leads.append({"code": "transport", "refs": issues[0]["refs"],
                       "subject": f"{context['request_id']} {issues[0]['stage']} {issues[0]['kind']}"})
-    return {**context, "hops": hops[:80], "first_deviation": issues[0] if issues else None,
+    return {**context, "outcomes": _outcomes(rows, leads), "hops": hops[:80], "first_deviation": issues[0] if issues else None,
             "issues": issues[:20], "missing_ack": len(missing), "acked": len(acked),
             "progress": dict(progress), "last_observed": rows[-1]["type"], "ref": rows[-1]["ref"]}
 
