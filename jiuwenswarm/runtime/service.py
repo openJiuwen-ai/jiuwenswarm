@@ -740,6 +740,33 @@ class AgentRuntime:
             if not self._session_coordinator.has_control_target(session_id, request_id):
                 await self._clear_pending_interaction(session_id, request_id)
 
+    def _validate_swarmflow_reply(self, request: AgentRequest) -> None:
+        """Keep a run-scoped answer off the legacy session-wide reply topic."""
+        if request.req_method is not ReqMethod.CHAT_SWARMFLOW_REPLY:
+            return
+        params = request.params if isinstance(request.params, dict) else {}
+        correlation_id = params.get("correlation_id")
+        run_id = params.get("run_id")
+        if not correlation_id or (isinstance(run_id, str) and run_id.strip()):
+            return
+
+        session_id = params.get("session_id") or request.session_id or "default"
+        pending = self._session_coordinator.unanswered_interactions(session_id)
+        # A legacy turn may coexist with a scoped turn using the same correlation.
+        if not pending or f"swarmflow:{correlation_id}" in pending:
+            return
+
+        from openjiuwen.agent_teams.schema.events import parse_swarmflow_human_reply_target
+
+        from jiuwenswarm.runtime.interaction import InteractionAnswerError
+
+        for target in pending:
+            if not target.startswith("swarmflow:"):
+                continue
+            run, corr = parse_swarmflow_human_reply_target(target.removeprefix("swarmflow:"))
+            if run and corr == correlation_id:
+                raise InteractionAnswerError("run_id is required for this SwarmFlow reply")
+
     async def _settle_swarmflow_reply(
         self, request: AgentRequest, response: AgentResponse
     ) -> None:
@@ -2229,6 +2256,7 @@ class AgentRuntime:
                 return [attachment_completion]
             self._validate_permission_answer(request)
             self._validate_answer_source(request)
+            self._validate_swarmflow_reply(request)
             token = set_runtime_context(self, manager)
             try:
                 work_kind = self.session_work_kind(request)

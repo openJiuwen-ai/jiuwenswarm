@@ -10,6 +10,7 @@ paired ``chat.ask_user_answer`` history record behind.
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -17,6 +18,7 @@ import pytest
 
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
+from jiuwenswarm.runtime.interaction import InteractionAnswerError
 from jiuwenswarm.runtime.service import AgentRuntime
 from jiuwenswarm.runtime.session import (
     RuntimeSessionCoordinator,
@@ -187,6 +189,71 @@ async def test_answered_interaction_ignores_an_unknown_control() -> None:
         release.set()
         await stream.aclose()
         await coordinator.close()
+
+
+@asynccontextmanager
+async def _waiting_runtime(monkeypatch, *controls: str):
+    coordinator = RuntimeSessionCoordinator()
+    await _register(coordinator)
+    stream, release = await _start_team_question(coordinator, *controls)
+    runtime = AgentRuntime(session_coordinator=coordinator, initializer=AsyncMock())
+    dispatch = AsyncMock(return_value=[])
+    monkeypatch.setattr(runtime, "_invoke_started", dispatch)
+    try:
+        yield runtime, coordinator, dispatch
+    finally:
+        release.set()
+        await stream.aclose()
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("run_id", [None, "", "  "])
+async def test_run_scoped_question_requires_run_id_before_dispatch(monkeypatch, run_id) -> None:
+    request = _reply_request()
+    if run_id is None:
+        del request.params["run_id"]
+    else:
+        request.params["run_id"] = run_id
+    async with _waiting_runtime(monkeypatch, INTERACTION_ID) as (runtime, coordinator, dispatch):
+        with pytest.raises(InteractionAnswerError, match="run_id is required"):
+            await runtime.invoke(request, trigger_hook=False)
+
+        dispatch.assert_not_awaited()
+        assert coordinator.unanswered_interactions(SESSION_ID) == frozenset({INTERACTION_ID})
+        request.params["run_id"] = "wf_1"
+        await runtime.invoke(request, trigger_hook=False)
+        dispatch.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_skip_cannot_guess_between_runs_with_the_same_question(monkeypatch) -> None:
+    controls = (INTERACTION_ID, "swarmflow:wf_2:review:host:0")
+    request = _reply_request()
+    del request.params["run_id"]
+    del request.params["answer"]
+    request.params["skip"] = True
+    async with _waiting_runtime(monkeypatch, *controls) as (runtime, coordinator, dispatch):
+        with pytest.raises(InteractionAnswerError, match="run_id is required"):
+            await runtime.invoke(request, trigger_hook=False)
+        dispatch.assert_not_awaited()
+        assert coordinator.unanswered_interactions(SESSION_ID) == frozenset(controls)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "controls",
+    [
+        ("swarmflow:review:host:0", INTERACTION_ID),
+        ("swarmflow:wf_1:other:host:0", OTHER_INTERACTION_ID),
+    ],
+)
+async def test_legacy_or_unrelated_question_keeps_unscoped_reply(monkeypatch, controls) -> None:
+    request = _reply_request()
+    del request.params["run_id"]
+    async with _waiting_runtime(monkeypatch, *controls) as (runtime, _, dispatch):
+        await runtime.invoke(request, trigger_hook=False)
+        dispatch.assert_awaited_once()
 
 
 @pytest.mark.asyncio
