@@ -184,6 +184,8 @@ def test_wake_signals_require_trace_and_ambiguous_task_cannot_choose_request(dat
     assert len(handoffs["paths"][0]["steps"]) == 1
     all_rows = invoke(data, "session", "--session-id", "s")
     assert len(all_rows["execution"]["team_handoffs"]["paths"][0]["steps"]) == 3
+    narrowed = invoke(data, "session", "--session-id", "s", "--request-id", "other", "--since", "2")
+    assert "team.task_completed" not in narrowed["counts"]
 
 
 def _protocol(data: Path, rows: list[str]) -> dict:
@@ -340,3 +342,36 @@ def test_coverage_is_bounded_and_counter_reset_does_not_create_io_peak(monkeypat
     stats = coverage.summary()
     assert len(stats["workers"]) == 16 and stats["worker_evictions"] == 4
     assert set(stats["extrema"]) == {"cpu_pct"}
+
+
+def test_narrow_window_keeps_ambiguous_dispatch_and_session_ids_unassigned(data: Path):
+    log = data / "logs/agent/agent_server.log"
+    rows = [
+        {"timestamp": 1, "event_type": "worker.request_received", "request_id": "r", "dispatch_id": "first",
+         "session_id": "s", "generation": 1},
+        {"timestamp": 2, "event_type": "worker.request_received", "request_id": "r", "dispatch_id": "retry",
+         "session_id": "s", "generation": 2},
+        {"timestamp": 3, "event_type": "front.request_returned", "request_id": "r"},
+        {"timestamp": 1, "event_type": "worker.request_received", "request_id": "shared", "session_id": "other"},
+        {"timestamp": 2, "event_type": "worker.request_received", "request_id": "shared", "session_id": "s"},
+        {"timestamp": 3, "event_type": "worker.completion_sent", "request_id": "shared"},
+    ]
+    log.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    put_session(data, "s", [])
+    result = invoke(data, "session", "--session-id", "s", "--since", "2")
+    assert "worker.completion_sent" not in result["counts"]
+    returned, = [row for row in result["events"] if row["type"] == "front.request_returned"]
+    assert "dispatch_id" not in returned and "generation" not in returned
+    assert all(row["timestamp"] >= 2 for row in result["events"])
+
+
+def test_untimed_protocol_evidence_preserves_outcomes_without_latency(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    from jwdiag.transport import communication
+
+    rows = [
+        {"type": "worker.runtime_dispatch_started", "request_id": "r", "ref": "a"},
+        {"type": "worker.request_finished", "request_id": "r", "ref": "b", "ok": True},
+    ]
+    route, = communication(rows, [], [])["routes"]
+    assert not route["hops"] and route["outcomes"]["dispatch"]["state"] == "ok"
