@@ -1030,6 +1030,8 @@ def _enqueue_write(
     pin 字段视图仅在落盘窗口内短暂陈旧;worker 落盘失败时主动失效该
     session 的缓存条目,后续读退化为磁盘读,不会长期陈旧。
     """
+    if session_id == "__prewarm___session":
+        return  # The reserved prewarm id is intentionally not a valid user directory.
     root_s = _coalesce_write_sessions_root(sessions_root)
     cache_key = _metadata_cache_key(session_id, root_s)
     # 立即更新缓存,确保后续读取能看到最新状态

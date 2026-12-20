@@ -129,6 +129,7 @@ def build_checkpointer_conf(
     *,
     tenant_scope: tuple[str, str] | None = None,
     config: dict[str, Any] | None = None,
+    create_root: bool = True,
 ) -> dict[str, Any]:
     """Build backend-specific ``CheckpointerConfig.conf`` without leaking foreign keys.
 
@@ -182,7 +183,8 @@ def build_checkpointer_conf(
             yaml_conf["max_segment_events"] = env_max_events
 
         try:
-            root.mkdir(parents=True, exist_ok=True)
+            if create_root:
+                root.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             if legacy_sqlite_path(base_dir).is_file():
                 raise CheckpointMigrationError(f"cannot prepare JSONL migration root {root}: {exc}") from exc
@@ -290,6 +292,32 @@ def _normalize_jsonl_root_key(conf: dict[str, Any]) -> str:
     return str(Path(str(raw_root)).expanduser().resolve())
 
 
+def _jsonl_paths(conf: dict[str, Any], base_dir: Path | None) -> tuple[str, Path, bool]:
+    root_key = _normalize_jsonl_root_key(conf)
+    try:
+        source = legacy_sqlite_path(base_dir if base_dir is not None else Path(root_key)).resolve()
+        return root_key, source, source.is_file()
+    except OSError as exc:
+        raise CheckpointMigrationError(f"cannot locate legacy checkpoint for JSONL root {root_key}: {exc}") from exc
+
+
+def inspect_default_jsonl(base: Path) -> tuple[dict[str, Any], tuple[str, Path, bool], bool]:
+    """Resolve mounted paths off the event loop. Never open a session or migrate here."""
+    conf = build_checkpointer_conf("jsonl", base, create_root=False)
+    paths = _jsonl_paths(conf, base)
+    return conf, paths, Path(paths[0]).is_dir()
+
+
+async def prepare_default_jsonl(inspected=None) -> Any:
+    """Use the same migration gate and handle pool as the adapter."""
+    if inspected is None:
+        inspected = await asyncio.to_thread(inspect_default_jsonl, Path(get_checkpoint_dir()))
+    conf, paths, root_exists = inspected
+    if not root_exists:
+        await asyncio.to_thread(Path(conf["root"]).mkdir, parents=True, exist_ok=True)
+    return await _reuse_jsonl(conf, *paths)
+
+
 async def create_or_reuse_checkpointer(
     checkpoint_type: str,
     conf: dict[str, Any],
@@ -321,26 +349,23 @@ async def create_or_reuse_checkpointer(
                         _OWNED_SQLITE_CHECKPOINTERS[id(close)] = close
         return checkpointer
 
-    root_key = _normalize_jsonl_root_key(conf)
-    if not root_key:
+    if not str(conf.get("root") or "").strip():
         return await CheckpointerFactory.create(
             CheckpointerConfig(type=cp_type, conf=conf),
         )
+    return await _reuse_jsonl(conf, *_jsonl_paths(conf, base_dir))
 
+
+async def _reuse_jsonl(conf: dict[str, Any], root_key: str, source: Path, source_exists: bool) -> Any:
     loop = asyncio.get_running_loop()
     incoming_opts = {key: value for key, value in conf.items() if key != "root"}
     root = Path(root_key)
-    try:
-        source = legacy_sqlite_path(base_dir if base_dir is not None else root).resolve()
-        source_exists = source.is_file()
-    except OSError as exc:
-        raise CheckpointMigrationError(f"cannot locate legacy checkpoint for JSONL root {root}: {exc}") from exc
     incoming_opts["legacy_source"] = source
     incoming_opts["legacy_source_exists"] = source_exists
 
     async def create_ready_jsonl() -> Any:
         checkpointer = await CheckpointerFactory.create(
-            CheckpointerConfig(type=cp_type, conf={**conf, "root": root_key}),
+            CheckpointerConfig(type="jsonl", conf={**conf, "root": root_key}),
         )
         if source_exists:
             from jiuwenswarm.server.runtime.agent_adapter.deep.checkpoint_migration import (

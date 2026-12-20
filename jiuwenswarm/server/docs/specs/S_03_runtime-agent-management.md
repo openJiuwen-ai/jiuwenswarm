@@ -8,9 +8,12 @@
 | 编号 / slug | S_03 / runtime-agent-management |
 | 关联模块 | jiuwenswarm/server/runtime/{agent_manager.py, tenant_agent_pool.py, agent_warm_pool.py, agent_adapter/, a2ui/, debug_trace/, session/, skill/, workspace/, agent_config_service.py, prewarm.py, proactive_adapter.py, team_binding_store.py, team_entity_store.py, team_snapshot_refresh.py} |
 | 最近一次修订日期 | 2026-12-21 |
-| 关联 feature | F_08_checkpointer-jsonl-backend.md |
+| 关联 feature | F_08_checkpointer-jsonl-backend.md、[F_11 默认会话的首轮准备](../features/F_11_chat-startup.md) |
 
 ## 范围 / 边界
+
+默认 OfficeClaw 流式对话可在请求前钩子期间只读检查路径。钩子通过且租户、存储配置仍匹配后，
+才能迁移和预读 JSONL。临时会话和交互任务使用适配器绑定的检查点。预取任务随请求结束清理。
 
 ### 本规约管什么
 

@@ -520,6 +520,8 @@ def history_exists(
     *,
     subagent_id: str | None = None,
 ) -> bool:
+    if session_id == "__prewarm___session":
+        return False
     return get_read_history_path(
         session_id,
         sessions_root=sessions_root,
@@ -1313,6 +1315,8 @@ def append_history_record(
 ) -> None:
     """向指定 session 的 history.json 追加一条 JSONL 记录（可合并事件先缓冲）。"""
     sid = (session_id or "default").strip() or "default"
+    if sid == "__prewarm___session":
+        return  # Synthetic startup turns have no user-visible transcript.
     if _is_ephemeral_heartbeat_session(sid):
         logger.debug("skip heartbeat session history: session_id=%s event_type=%s", sid, event_type)
         return

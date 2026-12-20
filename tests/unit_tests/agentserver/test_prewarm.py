@@ -361,6 +361,62 @@ def _patch_phase3(monkeypatch: pytest.MonkeyPatch, *, jiuwen_exc=None, create_ex
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("enabled", "mode", "mock_model", "expected"), [
+    (True, "agent", True, "flash"),
+    (False, "agent", True, "agent"),
+    (True, "code", True, "code"),
+    (True, "agent", False, "agent"),
+])
+async def test_direct_warmup_uses_flash_only_for_default_mock(
+    monkeypatch, enabled, mode, mock_model, expected,
+):
+    from jiuwenswarm.server.runtime import prewarm
+
+    agent = _patch_phase3(monkeypatch)
+    source = {"flash": {"enabled": enabled}, "models": {"defaults": [_entry()]}}
+    monkeypatch.setattr(prewarm, "get_config", lambda: source)
+    await warmup_deep_agent_query(mode=mode, mock_model=mock_model)
+    assert agent.create_instance.await_args.kwargs["mode"] == expected
+    request = agent.process_message.await_args.args[0]
+    assert request.params["mode"] == expected
+    assert request.params["log_as_user"] is False
+    model = agent.create_instance.await_args.kwargs["config_base"]["models"]["defaults"][0]
+    if mock_model:
+        assert model["model_client_config"]["model_name"]
+        assert model["model_client_config"]["client_provider"] == "warmup"
+        assert model["model_client_config"]["api_key"] != "stub"
+    assert source["models"]["defaults"][0] == _entry()
+
+
+@pytest.mark.asyncio
+async def test_failed_query_response_is_not_success(monkeypatch):
+    fake = _patch_phase3(monkeypatch)
+    fake.process_message.return_value = MagicMock(ok=False)
+    with patch("jiuwenswarm.server.runtime.prewarm.logger") as log:
+        await warmup_deep_agent_query()
+    assert "error response" in log.warning.call_args.args[0]
+    assert all("query ok" not in call.args[0] for call in log.info.call_args_list)
+
+
+def test_internal_warmup_never_reads_or_queues_user_history(monkeypatch, tmp_path):
+    from jiuwenswarm.server.runtime.session import session_history, session_metadata
+
+    sid = "__prewarm___session"
+    monkeypatch.setattr(session_history, "get_read_history_path", MagicMock(side_effect=AssertionError))
+    assert not session_history.history_exists(sid)
+    monkeypatch.setattr(session_history, "_WRITE_QUEUE", MagicMock())
+    monkeypatch.setattr(session_metadata, "_METADATA_QUEUE", MagicMock())
+    session_history.append_history_record(
+        session_id=sid, channel_id="__prewarm__", request_id="prewarm-x", role="assistant",
+        content="warmup ok", timestamp=1, sessions_root=tmp_path,
+    )
+    session_metadata._enqueue_write(sid, {}, sessions_root=tmp_path)
+    assert not session_history._WRITE_QUEUE.mock_calls
+    assert not session_metadata._METADATA_QUEUE.mock_calls
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.asyncio
 async def test_phase3_skipped_on_enterprise(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
     # 不应再走到 JiuWenSwarm 构造；若误导入/调用会在本地环境炸 import。

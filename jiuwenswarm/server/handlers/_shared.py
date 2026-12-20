@@ -190,7 +190,7 @@ def resolve_agent_request_mode(
     ``mode=flash``。注入由函数最前面的 guard 完成，只命中 agent 类请求（agent /
     plan / fast / 空，且 work_mode 非 code）；``code`` / ``team`` / 显式 flash 等
     其余路径不受影响，下面走原归一化逻辑。置 false（默认）时维持原 ``agent`` 行为。
-    OfficeClaw 前台入口传入 ``allow_flash_default=False``，仅接受显式选型。
+    OfficeClaw 普通对话沿用全局开关，中断恢复沿用原会话归属。
 
     注：cron / heartbeat / proactive 等后台流水线若发 agent 类 mode，同样会被
     归到 flash——flash 保留 filesystem / bash / skill / 子代理能力，裁掉
@@ -341,8 +341,12 @@ def resolve_request_runtime_mode(
     if mode_text in _PLAN_MODE_TOKENS and not restoring_plan:
         if not _request_allows_plan_entry(request, params):
             params = {**params, "mode": mode_text.split(".", 1)[0]}
+    # 临时放开 OfficeClaw 普通请求的 Flash 默认选型，避免中断恢复切换宿主。
+    allow_flash_default = not (
+        explicit_officeclaw and TenantAgentPool._is_interrupt_resume_request(request)
+    )
     legacy_resolver = partial(
-        resolve_agent_request_mode, allow_flash_default=not explicit_officeclaw,
+        resolve_agent_request_mode, allow_flash_default=allow_flash_default,
     )
     resolved = resolve_request_mode(params, legacy_resolver, work_mode=work_mode)
     # Web composition and new canonical modes bypass the legacy Flash guard.
@@ -351,7 +355,7 @@ def resolve_request_runtime_mode(
     if resolved.canonical_mode in {"agent", NEW_AGENT_WORK_NORMAL}:
         default_mode, _, _ = resolve_agent_request_mode(
             "agent", work_mode=resolved.work_mode,
-            allow_flash_default=not explicit_officeclaw,
+            allow_flash_default=allow_flash_default,
         )
         if default_mode == "flash":
             resolved = replace(

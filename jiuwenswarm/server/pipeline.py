@@ -9,6 +9,8 @@ import dataclasses
 import logging
 import sys
 import time
+from contextlib import AsyncExitStack, asynccontextmanager
+from contextvars import copy_context
 from typing import Any
 
 from openjiuwen.core.common.logging import server_logger
@@ -145,6 +147,85 @@ async def _trigger_before_chat_request_hook(request: AgentRequest) -> None:
     emit_timing("before_chat_done", request_id=request.request_id, session_id=request.session_id)
 
 
+def _default_office_chat(request: AgentRequest) -> bool:
+    if request.req_method != ReqMethod.CHAT_SEND or not request.is_stream or request.channel_id != "officeclaw":
+        return False
+    from jiuwenswarm.edition import is_enterprise
+    from jiuwenswarm.server.runtime.tenant_agent_pool import TenantAgentPool
+
+    if is_enterprise() or not str(request.session_id or "").strip():
+        return False
+    try:
+        ids = TenantAgentPool.extract_ids(request)
+    except ValueError:
+        return False
+    return (
+        ids == ("default", "default", "default")
+        and not TenantAgentPool._is_cron_session_request(request)
+        and not TenantAgentPool._is_interrupt_resume_request(request)
+        and TenantAgentPool.require_officeclaw_agent(request) is None
+    )
+
+
+@asynccontextmanager
+async def _chat_scope(request: AgentRequest):
+    """Overlap mounted storage setup with hooks. Keep the hook in the caller's context."""
+    if not _default_office_chat(request):
+        await _trigger_before_chat_request_hook(request)
+        yield
+        return
+
+    from openjiuwen.core.session.checkpointer import CheckpointerFactory
+    from jiuwenswarm.common.mcp_config import prefetch_request_mcp_tools
+    from jiuwenswarm.server.runtime.agent_adapter.deep import checkpoint_db
+    from jiuwenswarm.server.runtime.chat_startup import cold_chat
+
+    async with AsyncExitStack() as stack:
+        tasks = []
+
+        async def drain():
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+        stack.push_async_callback(drain)
+        setup = None
+        if checkpoint_db.get_configured_checkpoint_type() == "jsonl":
+            base = checkpoint_db.get_checkpoint_dir()
+            # Submit now so synchronous hook work also overlaps the read-only path checks.
+            setup = asyncio.get_running_loop().run_in_executor(
+                None, copy_context().run, checkpoint_db.inspect_default_jsonl, base,
+            )
+            tasks.append(setup)
+        await _trigger_before_chat_request_hook(request)
+        if not _default_office_chat(request):
+            yield
+            return
+        owner = await stack.enter_async_context(cold_chat(request))
+        await stack.enter_async_context(prefetch_request_mcp_tools(request))
+        if setup is not None and checkpoint_db.get_configured_checkpoint_type() == "jsonl":
+            cp = None
+            try:
+                inspected = await setup
+                conf = checkpoint_db.build_checkpointer_conf(
+                    "jsonl", base, tenant_scope=("default", "default"), create_root=False,
+                )
+                # Custom roots may resolve differently for the tenant and process.
+                if checkpoint_db.get_checkpoint_dir() == base and inspected[0] == conf:
+                    cp = await checkpoint_db.prepare_default_jsonl(inspected)
+            except (OSError, ValueError, checkpoint_db.CheckpointMigrationError):
+                # The adapter still performs normal validation and migration before serving.
+                logger.warning("Skipping speculative JSONL setup", exc_info=True)
+            if cp is not None:
+                owner.update(base=base, conf=inspected[0], checkpointer=cp)
+                stack.enter_context(CheckpointerFactory.use_checkpointer(cp))
+                preload = getattr(cp, "preload_session", None)
+                if preload is not None:
+                    # pre_run joins through the handle lock, never a second file lock.
+                    tasks.append(asyncio.create_task(preload(request.session_id.strip())))
+        yield
+
+
 async def _consume_runtime_approval_reply(ctx: RequestContext, request: AgentRequest) -> bool:
     """消费 DLL 运行时审批应答；True 表示请求已处理，不再进入 Agent 分发。
 
@@ -264,16 +345,14 @@ async def dispatch_parsed_request(
                 )
                 request.metadata = metadata
 
-            await _trigger_before_chat_request_hook(request)
-
-            # 表驱动分发dispatch.py：命中即返回；未命中落到下方默认路径agent去调用。
-            if await dispatch_with_context(ctx, request):
-                return
-            await _ensure_auto_team_binding_for_chat(ctx, request)
-            if request.is_stream:
-                await _handle_stream(ctx, request)
-            else:
-                await _handle_unary(ctx, request)
+            async with _chat_scope(request):
+                if await dispatch_with_context(ctx, request):
+                    return
+                await _ensure_auto_team_binding_for_chat(ctx, request)
+                if request.is_stream:
+                    await _handle_stream(ctx, request)
+                else:
+                    await _handle_unary(ctx, request)
         except asyncio.CancelledError:
             # 流式任务被 interrupt 取消，属正常路径，记一条 info 即可 —— 但**必须重抛**。
             #

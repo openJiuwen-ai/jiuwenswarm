@@ -197,6 +197,78 @@ async def settled(state):
     assert state.callbacks == count, "cleanup left a cancellation callback loop"
 
 
+def _cold_request(kind):
+    return SimpleNamespace(
+        request_id="cold",
+        params={"request_mcp_servers": {"mcpServers": {"test": config(kind)}}},
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["streamable-http", "sse"])
+async def test_late_profile_uses_one_connection_and_skips_registry(transport, patched, kind):
+    from jiuwenswarm.server.runtime.agent_adapter import interface_deep as deep
+
+    request = _cold_request(kind)
+    request.session_id = "test-session"
+    servers = request.params.pop("request_mcp_servers")
+    adapter = object.__new__(deep.JiuWenSwarmDeepAdapter)
+    adapter._instance = None
+    adapter._resolve_shadow_safe_tool_name = lambda name, *args, **kwargs: name
+    buffers = deep._RequestMcpToolBuffers()
+    async with mcp_config.prefetch_request_mcp_tools(request):
+        servers["mcpServers"]["registry"] = config(kind)
+        request.params.update(request_mcp_servers=servers, mcp_server_list=[" registry "])
+        await adapter._append_request_mcp_server_tools(request, {"test": config(kind)}, buffers, "")
+        assert mcp_config.take_request_mcp_discovery("cold", "registry", config(kind)) is None
+        try:
+            worker = await buffers.pending_tools[0][0]._acquire_mcp_session()
+            mcp_config.start_request_mcp_discovery(request)
+            assert mcp_config.take_request_mcp_discovery("cold", "test", config(kind)) is None
+            assert (await asyncio.wait_for(worker.call_tool("echo", {}), 1)).content[0].text == "ok"
+            assert transport.connects == 1
+        finally:
+            await mcp_config.release_request_scoped_mcp_sessions("cold")
+    await settled(transport)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["streamable-http", "sse"])
+@pytest.mark.parametrize("changed", [False, True])
+async def test_cold_request_transfers_only_matching_discovery_worker(transport, patched, kind, changed):
+    async with mcp_config.prefetch_request_mcp_tools(_cold_request(kind)):
+        task = mcp_config.take_request_mcp_discovery("cold", "test", config(kind))
+        tools, params = await asyncio.wait_for(task, 2)
+        assert [tool["name"] for tool in tools] == ["echo"]
+        assert ("cold", "test") not in mcp_config._request_scoped_mcp_sessions
+        if changed:
+            params["auth_headers"]["X-Other"] = "new"
+        try:
+            worker = await mcp_config.acquire_request_scoped_mcp_session("cold", "test", params)
+            assert (await asyncio.wait_for(worker.call_tool("echo", {}), 1)).content[0].text == "ok"
+            assert transport.connects == (2 if changed else 1)
+        finally:
+            await mcp_config.release_request_scoped_mcp_sessions("cold")
+    await settled(transport)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["streamable-http", "sse"])
+@pytest.mark.parametrize("phase", ["normal", "connect-error", "connect-hang", "list-hang"])
+async def test_cold_request_cleanup_without_registration(transport, patched, kind, phase):
+    transport.phase = phase
+    async with mcp_config.prefetch_request_mcp_tools(_cold_request(kind)):
+        if phase.endswith("hang"):
+            started = transport.entered if phase == "connect-hang" else transport.calls
+            await asyncio.wait_for(started.wait(), 1)
+        else:
+            task = mcp_config.take_request_mcp_discovery("cold", "test", config(kind))
+            tools, params = await asyncio.wait_for(task, 2)
+            assert bool(tools and params) == (phase == "normal")
+    assert ("cold", "test") not in mcp_config._request_scoped_mcp_sessions
+    await settled(transport)
+
+
 def test_foreign_task_exit_reproduces_anyio_error():
     # 故意破坏作用域的测试放子进程，不能污染 pytest 的事件循环。
     code = """

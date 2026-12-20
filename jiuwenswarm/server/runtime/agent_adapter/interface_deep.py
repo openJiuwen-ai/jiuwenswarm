@@ -43,6 +43,7 @@ from openjiuwen.core.foundation.tool import ToolCard, McpServerConfig
 from openjiuwen.core.common.logging import server_logger
 from openjiuwen.core.runner import Runner
 from openjiuwen.core.session.checkpointer import CheckpointerFactory
+from openjiuwen.core.session.checkpointer.jsonl import JsonlCheckpointer
 from openjiuwen.core.single_agent import AgentCard, ReActAgentConfig
 from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY
 from openjiuwen.core.sys_operation import (
@@ -882,6 +883,8 @@ from jiuwenswarm.common.mcp_config import (
     release_request_scoped_mcp_sessions,
     revoke_live_office_claw_allowlist,
     set_agent_office_claw_tool_ids,
+    start_request_mcp_discovery,
+    take_request_mcp_discovery,
     unregister_live_office_claw_tool_instance,
     validate_office_claw_mcp_config,
     _positive_timeout_s,
@@ -1821,6 +1824,11 @@ class JiuWenSwarmDeepAdapter:
             return self._checkpointer
         return CheckpointerFactory.get_checkpointer()
 
+    def _jsonl_scope(self):
+        """A pooled agent's supervisor and temporary sessions must use the rail's handle pool."""
+        cp = getattr(self, "_checkpointer", None)
+        return CheckpointerFactory.use_checkpointer(cp) if isinstance(cp, JsonlCheckpointer) else nullcontext()
+
     def _new_session_scoped_adapter(
         self,
         session_id: str,
@@ -2547,6 +2555,8 @@ class JiuWenSwarmDeepAdapter:
 
         sid = _session_adapter_key(session_id)
         lock = self._session_adapter_lock(sid)
+        if request is not None:
+            start_request_mcp_discovery(request)
         emit_timing("session_prepare_start", request_id=getattr(request, "request_id", None), session_id=sid)
         lock_requested_at = time.monotonic()
         background_reloading = sid in self._prepared_reloading_sessions()
@@ -4131,11 +4141,14 @@ class JiuWenSwarmDeepAdapter:
         *,
         skip_office_claw: bool = False,
     ) -> str:
+        # A tool profile can inject connectors only when it acquires the session lifecycle.
+        start_request_mcp_discovery(request)
         for server_name, server_config in request_mcp_servers.items():
             if server_name == "office-claw" and skip_office_claw:
                 continue
             try:
-                tool_defs, params = await list_request_mcp_server_tools(server_name, server_config)
+                pending = take_request_mcp_discovery(request.request_id, server_name, server_config)
+                tool_defs, params = await (pending or list_request_mcp_server_tools(server_name, server_config))
             except Exception as exc:
                 logger.warning(
                     "[JiuWenSwarmDeepAdapter] request-scoped MCP connector discovery failed: "
@@ -5465,6 +5478,14 @@ class JiuWenSwarmDeepAdapter:
                 else:
                     checkpoint_path = Path(get_checkpoint_dir())
                     tenant_scope = None
+                if checkpoint_type == "jsonl" and tenant_scope in (None, ("default", "default")):
+                    from jiuwenswarm.server.runtime.chat_startup import prepared_checkpointer
+
+                    prepared = prepared_checkpointer(checkpoint_path, tenant_scope)
+                    if prepared is not None:
+                        self._checkpointer = prepared
+                        self._bind_checkpointer_to_rails()
+                        return
 
                 conf = build_checkpointer_conf(
                     checkpoint_type,
@@ -11356,6 +11377,14 @@ class JiuWenSwarmDeepAdapter:
                 # 动态加载用户自定义的 Rail 扩展
                 await self.load_user_rails()
                 self._register_extension_tools()
+                if (mode == "flash" and self._is_session_scoped_adapter and bootstrap_request is not None
+                        and self._external_memory_rail is None):
+                    from jiuwenswarm.server.runtime.chat_startup import prepare_cloud_recall
+
+                    try:
+                        prepare_cloud_recall(self, bootstrap_request)
+                    except Exception:
+                        logger.warning("Cloud recall warmup skipped", exc_info=True)
             finally:
                 reset_permissions_agent_base(token_perm_agent)
         finally:
@@ -13067,11 +13096,12 @@ class JiuWenSwarmDeepAdapter:
             raise RuntimeError("DeepAgent instance is not initialized")
         from openjiuwen.core.session.agent import create_agent_session
 
-        session = create_agent_session(
-            session_id=session_id,
-            card=getattr(self._instance, "card", None),
-        )
-        await session.pre_run(inputs={})
+        with self._jsonl_scope():
+            session = create_agent_session(
+                session_id=session_id,
+                card=getattr(self._instance, "card", None),
+            )
+            await session.pre_run(inputs={})
         emit_timing("session_pre_run_done", session_id=session_id)
         # Bind env overlay and session id so the DeepAgent supervisor task
         # (created by start() via asyncio.create_task) copies them. One
@@ -13081,7 +13111,8 @@ class JiuWenSwarmDeepAdapter:
         log_bind = bind_log_session(session_id)
         ns_token, overlay_token, wk_token = self._bind_request_env_overlay()
         try:
-            await self._instance.start(session=session)
+            with self._jsonl_scope():
+                await self._instance.start(session=session)
             logger.info(
                 "[JiuWenSwarmDeepAdapter] start completed: session_id=%s",
                 session_id,
@@ -13740,8 +13771,10 @@ class JiuWenSwarmDeepAdapter:
                 return
 
         from openjiuwen.core.session.agent import create_agent_session
-        session = create_agent_session(session_id=session_id, card=self._instance.card)
-        await session.pre_run(inputs=None)
+        with self._jsonl_scope():
+            session = create_agent_session(session_id=session_id, card=self._instance.card)
+            await session.pre_run(inputs=None)
+        read_only = False
         try:
             # 哨兵：已有其他恢复机制注入则跳过。经 SessionFlagProxy 同时查
             # 临时 session（磁盘态）与运行时 session（in-memory 态），避免
@@ -13765,6 +13798,7 @@ class JiuWenSwarmDeepAdapter:
                         file_exc,
                     )
             if not paused:
+                read_only = True
                 return
 
             state = self._instance.load_state(session)
@@ -13805,7 +13839,10 @@ class JiuWenSwarmDeepAdapter:
                 exc_info=True,
             )
         finally:
-            await session.post_run()
+            if read_only and isinstance(getattr(self, "_checkpointer", None), JsonlCheckpointer):
+                await session.close_stream()
+            else:
+                await session.post_run()
 
     async def prepare_interrupt_resume_for_request(self, request: AgentRequest) -> None:
         """On agent.plan continue/resume: inject todo resume guidance when active todos exist."""
@@ -13819,9 +13856,10 @@ class JiuWenSwarmDeepAdapter:
         # _interaction_session 是 before_invoke 实际读取的运行时 session，
         # 透传让哨兵标志落在 before_invoke 看得到的地方。
         runtime_session = getattr(self._instance, "_interaction_session", None)
-        await prepare_interrupt_resume_for_request(
-            self, request, runtime_session=runtime_session
-        )
+        with self._jsonl_scope():
+            await prepare_interrupt_resume_for_request(
+                self, request, runtime_session=runtime_session
+            )
 
     async def prepare_stale_todo_cleanup_for_new_request(self, request: AgentRequest) -> bool:
         """Bump the todo generation token before a fresh non-resume user turn."""
@@ -13835,11 +13873,12 @@ class JiuWenSwarmDeepAdapter:
         # _interaction_session 是 before_invoke 实际读取的运行时 session。
         # 把它透传给清理逻辑，让 generation token 落在广播层看得到的地方。
         runtime_session = getattr(self._instance, "_interaction_session", None)
-        return await prepare_stale_todo_cleanup_for_request(
-            request,
-            agent_card=self._instance.card,
-            runtime_session=runtime_session,
-        )
+        with self._jsonl_scope():
+            return await prepare_stale_todo_cleanup_for_request(
+                request,
+                agent_card=self._instance.card,
+                runtime_session=runtime_session,
+            )
 
     async def _freeze_checkpoint_before_abort(
         self,
@@ -13930,8 +13969,9 @@ class JiuWenSwarmDeepAdapter:
 
         try:
             from openjiuwen.core.session.agent import create_agent_session
-            session = create_agent_session(session_id=session_id, card=self._instance.card)
-            await session.pre_run(inputs=None)
+            with self._jsonl_scope():
+                session = create_agent_session(session_id=session_id, card=self._instance.card)
+                await session.pre_run(inputs=None)
             # 清理/落终态统一走 flag proxy：临时 session（post_agent_execute
             # 落盘 checkpointer）与运行时 _interaction_session（内存态）同时
             # 生效——这些标志标记时均经 proxy 双写，只清临时 session 会在
@@ -21194,8 +21234,9 @@ class JiuWenSwarmDeepAdapter:
             return False
         try:
             from openjiuwen.core.session.agent import create_agent_session
-            session = create_agent_session(session_id=session_id, card=self._instance.card)
-            await session.pre_run(inputs=None)
+            with self._jsonl_scope():
+                session = create_agent_session(session_id=session_id, card=self._instance.card)
+                await session.pre_run(inputs=None)
             try:
                 runtime_session = getattr(self._instance, "_interaction_session", None)
                 proxy = build_flag_proxy(session, runtime_session)

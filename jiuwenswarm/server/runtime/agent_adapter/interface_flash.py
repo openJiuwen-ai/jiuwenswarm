@@ -13,9 +13,8 @@ config.yaml。父类只提供通用工具工厂与生命周期扩展点，不感
 一致：CodeAdapter 把 ``_FIXED_RAIL_NAMES`` / ``_is_code_agent`` 等定义硬编码为
 类常量，flash 同样把行为开关、keep 白名单与工具面裁剪作为类常量/override。
 
-部署组合提示：OfficeClaw 交互请求由 Relay 显式发送 ``mode=flash`` 选型，
-不再由 ``flash.enabled`` 将普通 Agent 请求自动转换为 Flash；其它渠道和后台
-来源沿用各自的既有路由策略。具体准入与会话续接由 ``_shared`` 的模式解析负责。
+部署组合提示：OfficeClaw 普通办公请求也可通过 ``flash.enabled`` 默认使用 Flash。
+Relay 仍可显式发送 ``mode=flash``。具体准入与会话续接由 ``_shared`` 的模式解析负责。
 flash 白名单包含 ``_context_overflow_recovery_rail``（仅上下文溢出兜底，
 正常路径零开销）与 ``_llm_retry_rail``（不保留时工厂回退 SDK 原版 rail，
 重试耗尽没有用户可见错误），其余健壮性 rail 不保留，长文档 / 弱网任务的容错

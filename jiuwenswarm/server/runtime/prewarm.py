@@ -80,8 +80,18 @@ def _build_warmup_config_base() -> dict[str, Any]:
     cfg = deepcopy(get_config())
     models = cfg.setdefault("models", {})
     # defaults 列表（新格式）。setdefault 确保缺失时回写，避免 mock 不生效。
-    for entry in models.get("defaults", []) or []:
-        entry.setdefault("model_client_config", {})["client_provider"] = "warmup"
+    if not models.get("defaults"):
+        models["defaults"] = [deepcopy(models.get("default") or {})]
+    for entry in models["defaults"]:
+        client = entry.setdefault("model_client_config", {})
+        # Empty deployment placeholders would skip this entry and select a real provider.
+        client.update(
+            client_provider="warmup",
+            model_name=client.get("model_name") or "warmup",
+            api_base="https://warmup.invalid",
+            api_key="warmup",
+            custom_headers={},
+        )
     # legacy 单条目
     default_mc = models.get("default", {})
     if isinstance(default_mc.get("model_client_config"), dict):
@@ -277,6 +287,10 @@ async def warmup_deep_agent_query(
 
     # 阶段3a：创建临时 DeepAgent（独立临时实例，不经 AgentManager）。
     config_base = _build_warmup_config_base() if mock_model else get_config()
+    # Cloud launchers also call this entry point directly, bypassing AgentWebSocketServer.
+    flash = config_base.get("flash")
+    if mock_model and mode == "agent" and isinstance(flash, dict) and flash.get("enabled") is True:
+        mode = "flash"
     agent: Any = None
     t0 = time.perf_counter()
     try:
@@ -297,12 +311,15 @@ async def warmup_deep_agent_query(
         channel_id=channel_id,
         session_id=f"{channel_id}_session",
         req_method=ReqMethod.CHAT_SEND,
-        params={"query": query, "mode": mode},
+        params={"query": query, "mode": mode, "log_as_user": False},
         timestamp=time.time(),
     )
     t0 = time.perf_counter()
     try:
-        await asyncio.wait_for(agent.process_message(request), timeout=timeout_s)
+        response = await asyncio.wait_for(agent.process_message(request), timeout=timeout_s)
+        if getattr(response, "ok", None) is False:
+            logger.warning("[Prewarm] stage=3b query returned an error response, mode=%s", mode)
+            return
         logger.info(
             "[Prewarm] stage=3b name=query ok elapsed_ms=%.1f",
             (time.perf_counter() - t0) * 1000,
