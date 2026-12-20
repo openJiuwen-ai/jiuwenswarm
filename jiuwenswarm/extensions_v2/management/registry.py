@@ -12,7 +12,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import shutil
-from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
+from typing import Any
 from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -30,6 +31,7 @@ from openjiuwen.core.extension import (
     PackageResourceCleanup,
     Registry,
 )
+from openjiuwen.core.extension.bundle import bundle_version_dir
 from openjiuwen.core.extension.data import JsonState, JsonStore, StateDependencies
 from openjiuwen.core.extension.data.files import run_file_operation
 from openjiuwen.core.extension.conflicts import (
@@ -60,19 +62,112 @@ from jiuwenswarm.extensions_v2.event_types.session_start import SessionStartOutp
 from jiuwenswarm.extensions_v2.event_types.session_surface import RenderSurface
 from jiuwenswarm.extensions_v2.management.session_start import SessionStartGate
 from jiuwenswarm.extensions_v2.manifest_io import DOMAIN_AGENT_SERVER, DOMAIN_GATEWAY, DOMAIN_WEBUI
-from jiuwenswarm.server.runtime.marketplace.extension_install_state import ExtensionInstallRecord, ExtensionInstallState
+from jiuwenswarm.server.runtime.marketplace.extension_install_state import (
+    ExtensionInstallRecord,
+    ExtensionInstallState,
+    bundle_copy_exists,
+    record_copy_exists,
+)
 
 logger = logging.getLogger(__name__)
 
 CODE_MANAGER_NOT_INITIALIZED = "EXTENSION_MANAGER_NOT_INITIALIZED"
 
 
-class _PreservableJsonState(JsonState):
-    """JsonState that skips durable-data deletion during non-uninstall deactivations."""
+def has_remaining_package_copy(
+    install_dir: Path,
+    store: ExtensionInstallState,
+    package_id: str,
+    *,
+    excluding_root: Path | None = None,
+    excluding_bundle: tuple[str, str] | None = None,
+    accepted_roots: Iterable[Path] = (),
+) -> bool:
+    """Return whether another installed copy still owns ``package_id``.
 
-    def __init__(self, directory: Path) -> None:
-        super().__init__(directory)
-        self._preserved_packages: dict[str, int] = {}
+    Shared by standalone version uninstalls (``registry``) and bundle uninstalls
+    (``containers``) so both decide durable state/store deletion the same way.
+    A copy counts while it still exists on disk, whatever its ledger status:
+    ``failed`` only means loading failed, and host-materialized copies may have
+    no ledger row at all. Copies already being uninstalled (``uninstalling``
+    rows, the bundle passed as ``excluding_bundle``) do not count.
+    """
+
+    install_dir = Path(install_dir).expanduser().resolve()
+    excluded_root = Path(excluding_root).resolve() if excluding_root is not None else None
+    bundles = store.bundles()
+
+    def is_other_root(root: Path) -> bool:
+        return excluded_root is None or root.resolve() != excluded_root
+
+    def is_removed_bundle_root(root: Path) -> bool:
+        root = root.resolve()
+        for bundle in bundles:
+            removed = bundle.status == "uninstalling" or (
+                excluding_bundle is not None and (bundle.bundle_id, bundle.version) == excluding_bundle
+            )
+            if removed and root.is_relative_to(bundle_version_dir(install_dir, bundle.bundle_id, bundle.version)):
+                return True
+        return False
+
+    # Standalone copies and host-materialized copies on disk, with or without a ledger row.
+    package_dir = install_dir / package_id
+    if package_dir.is_dir():
+        for path in package_dir.iterdir():
+            if path.is_dir() and has_manifest(path) and is_other_root(path):
+                return True
+    for root in accepted_roots:
+        root = Path(root)
+        if not is_other_root(root) or not root.is_dir() or not has_manifest(root):
+            continue
+        if is_removed_bundle_root(root):
+            continue
+        if root.parent.name == package_id:
+            return True
+        try:
+            matches = load_manifest(root).package_id == package_id
+        except Exception:  # an unreadable manifest is not a usable copy
+            logger.debug("[ExtensionsV2] could not read manifest of accepted root %s", root, exc_info=True)
+            matches = False
+        if matches:
+            return True
+    for item in store.packages():
+        if item.package_id != package_id or item.status == "uninstalling":
+            continue
+        item_root = Path(item.install_path) if item.install_path else install_dir / item.package_id / item.version
+        if is_other_root(item_root) and record_copy_exists(item, install_dir):
+            return True
+    for bundle in bundles:
+        if excluding_bundle is not None and (bundle.bundle_id, bundle.version) == excluding_bundle:
+            continue
+        if bundle.status == "uninstalling":
+            continue
+        members = [
+            member for member in bundle.member_records
+            if member.package_id == package_id and member.status != "uninstalling"
+        ]
+        if not members or not bundle_copy_exists(bundle, install_dir):
+            continue
+        bundle_root = bundle_version_dir(install_dir, bundle.bundle_id, bundle.version)
+        if any(
+            (Path(member.root) if member.root else bundle_root / "plugins" / member.package_id).is_dir()
+            for member in members
+        ):
+            return True
+    return False
+
+
+class _PreserveTrackingMixin:
+    """Track packages whose durable data must survive a non-uninstall deactivation.
+
+    Shared by the ``JsonState`` and ``JsonStore`` wrappers so both keep the same
+    preserve semantics.
+    """
+
+    _preserved_packages: dict[str, int]
+
+    def _init_preserve_tracking(self) -> None:
+        self._preserved_packages = {}
 
     @contextmanager
     def preserve_package(self, package_id: str) -> Iterator[None]:
@@ -86,33 +181,34 @@ class _PreservableJsonState(JsonState):
             else:
                 self._preserved_packages.pop(package_id, None)
 
+    def _preserve_blocks_cleanup(self, package_id: str, reason: str) -> bool:
+        return reason == "uninstall" and self._preserved_packages.get(package_id, 0) > 0
+
+
+class _PreservableJsonState(_PreserveTrackingMixin, JsonState):
+    """JsonState that skips durable-data deletion during non-uninstall deactivations."""
+
+    def __init__(self, directory: Path, *args: Any, **kwargs: Any) -> None:
+        # Forward every base constructor argument (e.g. ``max_bytes``) unchanged.
+        super().__init__(directory, *args, **kwargs)
+        self._init_preserve_tracking()
+
     async def cleanup_package(self, package_id: str, *, reason: str = "uninstall") -> None:
-        if reason == "uninstall" and self._preserved_packages.get(package_id, 0) > 0:
+        if self._preserve_blocks_cleanup(package_id, reason):
             return
         await super().cleanup_package(package_id, reason=reason)
 
 
-class _PreservableJsonStore(JsonStore):
+class _PreservableJsonStore(_PreserveTrackingMixin, JsonStore):
     """JsonStore that skips durable-data deletion during non-uninstall deactivations."""
 
-    def __init__(self, directory: Path) -> None:
-        super().__init__(directory)
-        self._preserved_packages: dict[str, int] = {}
-
-    @contextmanager
-    def preserve_package(self, package_id: str) -> Iterator[None]:
-        self._preserved_packages[package_id] = self._preserved_packages.get(package_id, 0) + 1
-        try:
-            yield
-        finally:
-            remaining = self._preserved_packages.get(package_id, 0) - 1
-            if remaining > 0:
-                self._preserved_packages[package_id] = remaining
-            else:
-                self._preserved_packages.pop(package_id, None)
+    def __init__(self, directory: Path, *args: Any, **kwargs: Any) -> None:
+        # Forward every base constructor argument unchanged.
+        super().__init__(directory, *args, **kwargs)
+        self._init_preserve_tracking()
 
     async def cleanup_package(self, package_id: str, *, reason: str = "uninstall") -> None:
-        if reason == "uninstall" and self._preserved_packages.get(package_id, 0) > 0:
+        if self._preserve_blocks_cleanup(package_id, reason):
             return
         await super().cleanup_package(package_id, reason=reason)
 
@@ -208,17 +304,13 @@ class ExtensionManager:
 
     def _has_other_installed_copy(self, package_id: str, *, excluding_root: Path) -> bool:
         """Return whether another standalone or bundle copy still owns package_id."""
-        if any(root != excluding_root for root in self._accepted_versions(package_id)):
-            return True
-        if any(root != excluding_root for root in self._standalone_versions(package_id)):
-            return True
-        store = ExtensionInstallState.for_install_dir(self.install_dir)
-        for bundle in store.bundles():
-            if bundle.status in {"failed", "uninstalling"}:
-                continue
-            if any(member.package_id == package_id for member in bundle.member_records):
-                return True
-        return False
+        return has_remaining_package_copy(
+            self.install_dir,
+            ExtensionInstallState.for_install_dir(self.install_dir),
+            package_id,
+            excluding_root=excluding_root,
+            accepted_roots=self._accepted_roots,
+        )
 
     async def init(
         self,
@@ -904,7 +996,17 @@ class ExtensionManager:
         if report.status == "SUCCESS":
             self._accepted_roots.discard(root)
             if not was_active_target and not has_other_copy:
-                await self.cleanup_package_data(package_id)
+                # The copy is already deleted and the SUCCESS report committed; a
+                # durable-data cleanup failure must not turn this uninstall into a failure.
+                try:
+                    await self.cleanup_package_data(package_id)
+                except Exception:  # best-effort cleanup after a completed uninstall
+                    logger.warning(
+                        "[ExtensionsV2] durable state/store cleanup failed after uninstalling %s@%s",
+                        package_id,
+                        version,
+                        exc_info=True,
+                    )
         return report
 
     def _stored_copy_candidates(self, package_id: str, version: str) -> list[Path]:

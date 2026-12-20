@@ -56,7 +56,7 @@ from agent_gateway.common.extension_packages import (
 )
 from jiuwenswarm.common.version import get_runtime_version
 from jiuwenswarm.extensions_v2.builtin_packages import stage_package
-from jiuwenswarm.extensions_v2.management.registry import _record_recovery_change
+from jiuwenswarm.extensions_v2.management.registry import _record_recovery_change, has_remaining_package_copy
 from jiuwenswarm.extensions_v2.manifest_io import (
     DOMAIN_AGENT_SERVER,
     DOMAIN_GATEWAY,
@@ -1774,27 +1774,6 @@ async def uninstall_container(
     return {"reports": [_success_report(record.bundle_id)], "bundle": None}
 
 
-def _has_remaining_package_copy(
-    store: ExtensionInstallState,
-    package_id: str,
-    *,
-    excluding_bundle: tuple[str, str] | None = None,
-) -> bool:
-    """Return whether another non-uninstalling standalone or bundle copy still owns package_id."""
-
-    for item in store.packages():
-        if item.package_id == package_id and item.status not in {"failed", "uninstalling"}:
-            return True
-    for bundle in store.bundles():
-        if excluding_bundle is not None and (bundle.bundle_id, bundle.version) == excluding_bundle:
-            continue
-        if bundle.status in {"failed", "uninstalling"}:
-            continue
-        if any(member.package_id == package_id for member in bundle.member_records):
-            return True
-    return False
-
-
 async def _cleanup_uninstalled_bundle_data(
     manager: Any,
     store: ExtensionInstallState,
@@ -1807,12 +1786,31 @@ async def _cleanup_uninstalled_bundle_data(
     cleanup = getattr(manager, "cleanup_package_data", None)
     if cleanup is None:
         return
+    accepted_roots = getattr(manager, "accepted_roots", None)
+    roots = tuple(accepted_roots()) if callable(accepted_roots) else ()
     for member in record.member_records:
         if member.domain != DOMAIN_AGENT_SERVER:
             continue
-        if _has_remaining_package_copy(store, member.package_id, excluding_bundle=excluding_bundle):
+        if has_remaining_package_copy(
+            manager.install_dir,
+            store,
+            member.package_id,
+            excluding_bundle=excluding_bundle,
+            accepted_roots=roots,
+        ):
             continue
-        await cleanup(member.package_id)
+        # The bundle copy and its records are already removed (or tombstoned); a
+        # durable-data cleanup failure must not turn this uninstall into an error.
+        try:
+            await cleanup(member.package_id)
+        except Exception:  # best-effort cleanup after a completed uninstall
+            logger.warning(
+                "[ExtensionsV2] durable state/store cleanup failed after uninstalling bundle %s@%s member %s",
+                record.bundle_id,
+                record.version,
+                member.package_id,
+                exc_info=True,
+            )
 
 
 async def _tombstone_bundle_version(
