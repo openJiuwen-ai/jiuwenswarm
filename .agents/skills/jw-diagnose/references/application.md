@@ -39,6 +39,12 @@ Inspect `execution.model_calls` for the newest 100 recorded inference inputs. Th
 
 The helper verifies the exact session digest, schema, session ID and producer checksum before showing the Skill snapshot. It projects budget, entry counts, stale index state and omitted branches. Check the same turn's actual tool calls and context parts before asserting a Skill was loaded. Candidate descriptions and raw model inputs are excluded. Team data is a point-in-time snapshot across the session even with a request filter. Inspect unresolved dependencies, unread direct messages and broadcasts newer than an observed member cursor separately. Missing cursors and truncated tables cannot establish consumption.
 
+### Team delivery and wakeup
+
+Read `execution.team_handoffs` beside the team snapshot. The helper links default Core Team log records to session history or the scoped Team tables by message or task UUID. A matching session trace can anchor a wake signal without a UUID. A member name or nearby timestamp is insufficient. Request-level links need an unambiguous request. Direct read flags and explicit per-recipient broadcast `handled` receipts describe the snapshot. Missing broadcast feedback stays unknown. The high-water mark is separate.
+
+Follow message publication, interrupt deferral, attempted delivery and read evidence independently. A failed publish can leave a durable message. A board completion can notify the Leader without any mailbox row. Autonomous dispatch can nudge an idle agent. Scheduled dispatch observes the event without that nudge and may inject a task digest directly. A subtask need not get its own digest. Verify later execution independently. Check the effective Worker Core log path, formatter and level before interpreting silence. The default deployment may suppress Team DEBUG and INFO records even when a log file exists.
+
 ## Local precedents
 
 Add `--related` to `session`, `analyze` or `report` for local bugfix and spec candidates. The lookup uses supported observation codes and compound terms in the repository's current indexes. It returns existing paths, matching codes and original evidence references without copying document bodies. Read the relevant records and verify the same preconditions and running code. A match cannot establish recurrence. Replay uses the current checkout for this optional lookup.

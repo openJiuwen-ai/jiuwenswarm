@@ -8,6 +8,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from jwdiag.host import mapping
+from jwdiag.team import paths as team_paths
 
 PARTS = ("system_prompt", "tools", "skills", "messages", "memory")
 OWNER = ("session_id", "request_id", "subagent_id", "member_name", "context_owner_id", "execution_session_id")
@@ -110,6 +111,9 @@ def execution(events: list[dict], session: dict) -> dict:
             calls.append(call)
     if calls:
         result["model_calls"] = calls[-100:]
+    handoffs = team_paths(events, session.get("team", {}))
+    if handoffs["paths"] or handoffs["wake_signals"]:
+        result["team_handoffs"] = handoffs
     if session.get("team"):
         result["team_snapshot"] = _team(session["team"])
     for identity, rows in list(owners.items())[-100:]:

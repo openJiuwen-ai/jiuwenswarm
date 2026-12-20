@@ -70,6 +70,10 @@ def team_state(sid: str, team: str, gaps: Counter) -> dict:
             for table, columns in tables.items():
                 # Identifiers are compile-time constants or a fixed-size hex digest.
                 order = "ORDER BY timestamp DESC" if table.startswith("team_message_") else ""
+                if table.startswith("team_message_"):
+                    keys = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+                    if "meta" in keys:
+                        columns += ", CASE WHEN length(meta)<=65536 THEN meta END AS meta, length(meta)>65536 AS oversized"
                 try:
                     rows = db.execute(f"SELECT {columns} FROM {table} WHERE team_name=? {order} LIMIT 101",
                                       (team,)).fetchall()
@@ -78,10 +82,23 @@ def team_state(sid: str, team: str, gaps: Counter) -> dict:
                     continue
                 if len(rows) > 100:
                     gaps["team_limit"] += 1
-                state[table] = [
-                    {key: value if isinstance(value, int) else label(value) for key, value in dict(row).items()}
-                    for row in rows[:100]
-                ]
+                state[table] = []
+                for row in rows[:100]:
+                    values = dict(row)
+                    raw = values.pop("meta", None)
+                    if values.pop("oversized", False):
+                        gaps["team_limit"] += 1
+                    item = {k: v if isinstance(v, int) else label(v) for k, v in values.items()}
+                    if item.get("broadcast") == 1 and isinstance(raw, str):
+                        meta = json_object(raw)
+                        feedback = mapping(meta.get("delivery_feedback"))
+                        if len(feedback) > 100:
+                            gaps["team_limit"] += 1
+                        item["handled"] = {
+                            member: receipt["handled"] for member, receipt in list(feedback.items())[:100]
+                            if label(member) and type(mapping(receipt).get("handled")) is bool
+                        }
+                    state[table].append(item)
     except (OSError, sqlite3.Error):
         gaps["team_unavailable"] += 1
     return state
