@@ -73,7 +73,9 @@ def in_window(event: dict, since: float, until: float) -> bool:
 def business(sid: str, gaps: Counter) -> tuple[dict, list[dict]]:
     summary, rows, missing = read_session(sid)
     gaps.update(missing)
-    rows.extend(session_spans(sid, gaps))
+    rows.extend(session_spans(sid, gaps, rows))
+    for row in rows:
+        row.pop("_rendered", None)
     if summary.get("team_name"):
         summary["team"] = team_state(sid, summary["team_name"], gaps)
     return summary, rows
@@ -278,6 +280,11 @@ def scope(data: dict, sid: str | None, request: str | None, since: float, until:
     events = [e for e in data["events"] if in_window(e, start, stop)]
     correlate(events)
     events = selection(events, sid, request)
+    refs = {e["ref"] for e in events if e.get("source") == "history"}
+    for event in events:
+        if event.get("model_input"):
+            model = event["model_input"]
+            model["matches"] = [m for m in model["matches"] if m["ref"] in refs]
     events.sort(key=lambda e: (e["timestamp"] is None, e["timestamp"] or 0))
     if not events and (sid or request):
         data["gaps"]["no_correlated_events"] += 1

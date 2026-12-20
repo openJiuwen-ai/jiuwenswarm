@@ -121,6 +121,8 @@ GAPS = {
     "team_limit": ("Team query capped", "团队查询达到上限"),
     "team_unavailable": ("Team database unavailable", "无法读取团队数据库"),
     "team_table_unavailable": ("Team tables unavailable", "无法查询部分团队表"),
+    "model_input_limit": ("Trace input decoding budget reached", "轨迹输入解析达到限额"),
+    "model_input_unavailable": ("Trace payload or model input unavailable", "轨迹载荷或模型输入不可用"),
     "session_trace_absent": ("Session trace not found", "未找到会话轨迹"),
     "session_trace_unavailable": ("Session trace unreadable", "会话轨迹不可读"),
     "runtime_unavailable": ("Runtime trace unreadable", "运行轨迹不可读"),
@@ -509,6 +511,19 @@ def markdown(result: dict, lang: str) -> str:
                              f"  {profile.get('entry_count', '?')} / {profile.get('total_count', '?')}")
                 lines.append(tr("Omitted branches", "省略分支") + f"  {profile.get('omitted_branch_count', '?')}")
         execution = result.get("execution", {})
+        if execution.get("model_calls"):
+            lines.append("## " + tr("Recorded model inputs", "轨迹记录的模型输入"))
+            for call in execution["model_calls"][-12:]:
+                lines.append(f"- {call.get('request_id') or '?'} · {call.get('subject') or '?'} · {call['ref']}")
+                lines.append("  - " + tr("Messages / system blocks / tools / tool responses", "消息 / 系统块 / 工具 / 工具响应") +
+                             "  " + " / ".join(str(call.get(key, "?")) for key in
+                                              ("messages", "system_blocks", "tools", "tool_responses")))
+                for match in call["matches"]:
+                    comparison = tr("ID matched", "调用 ID 匹配")
+                    if "same_text" in match:
+                        comparison = (tr("Recorded texts match", "记录文本一致") if match["same_text"]
+                                      else tr("Recorded texts differ", "记录文本不同"))
+                    lines.append(f"  - {match['tool_call_id']} · {comparison} · {match['ref']}")
         if execution.get("turns"):
             lines.append("## " + tr("Requests and context windows", "请求与上下文窗口"))
             for turn in execution["turns"][-16:]:

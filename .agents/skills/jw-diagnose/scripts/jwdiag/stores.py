@@ -17,6 +17,7 @@ from jiuwenswarm.common import paths
 
 from jwdiag.evidence import fields, json_object, label, timestamp
 from jwdiag.host import mapping, read_yaml
+from jwdiag.model_input import InputReader, LIMIT
 
 
 @contextmanager
@@ -86,7 +87,7 @@ def team_state(sid: str, team: str, gaps: Counter) -> dict:
     return state
 
 
-def session_spans(sid: str, gaps: Counter) -> list[dict]:
+def session_spans(sid: str, gaps: Counter, history: list[dict]) -> list[dict]:
     root = paths.get_user_workspace_dir()
     _, config = read_yaml(root / "config" / "config.yaml")
     custom = mapping(config.get("trajectory_ui")).get("db_path")
@@ -100,21 +101,31 @@ def session_spans(sid: str, gaps: Counter) -> list[dict]:
         return []
     try:
         with reader(path) as db:
+            columns = {row[1] for row in db.execute("PRAGMA table_info(otlp_span_records)")}
+            subject = "execution_subject_id" if "execution_subject_id" in columns else "NULL"
+            payload = "NULL AS payload, 0 AS oversized"
+            if "raw_json" in columns:
+                payload = (f"CASE WHEN length(raw_json)<={LIMIT} THEN raw_json END AS payload, "
+                           f"length(raw_json)>{LIMIT} AS oversized")
             rows = db.execute(
-                "SELECT trace_id, span_id, parent_span_id, request_id, run_id, start_time_unix_nano, "
-                "end_time_unix_nano, has_error FROM otlp_span_records WHERE session_id=? "
-                "ORDER BY start_time_unix_nano DESC LIMIT 501", (sid,),
-            ).fetchall()
-        if len(rows) > 500:
-            gaps["trace_limit"] += 1
-        result = []
-        for row in rows[:500]:
-            event = fields(dict(row))
-            start = int(row["start_time_unix_nano"])
-            event.update(source="trajectory", type="session.span", session_id=sid, timestamp=start / 1e9,
-                         duration_ms=(int(row["end_time_unix_nano"]) - start) / 1e6, ok=not row["has_error"],
-                         ref=f"{path.name}#{event.get('span_id')}")
-            result.append(event)
+                "SELECT trace_id, span_id, parent_span_id, session_id, request_id, run_id, start_time_unix_nano, "
+                f"end_time_unix_nano, has_error, {subject} AS subject, {payload} "
+                "FROM otlp_span_records WHERE session_id=? ORDER BY start_time_unix_nano DESC LIMIT 501", (sid,),
+            )
+            inputs = InputReader(db, history, gaps)
+            result = []
+            for row in rows:
+                if len(result) == 500:
+                    gaps["trace_limit"] += 1
+                    break
+                event = fields(dict(row))
+                start = int(row["start_time_unix_nano"])
+                event.update(source="trajectory", type="session.span", session_id=sid, timestamp=start / 1e9,
+                             duration_ms=(int(row["end_time_unix_nano"]) - start) / 1e6, ok=not row["has_error"],
+                             ref=f"{path.name}#{event.get('span_id')}")
+                if "raw_json" in columns:
+                    inputs.attach(event, row)
+                result.append(event)
         return result
     except (OSError, sqlite3.Error, TypeError, ValueError, OverflowError):
         gaps["session_trace_unavailable"] += 1

@@ -103,6 +103,13 @@ def execution(events: list[dict], session: dict) -> dict:
         if event.get("source") == "history":
             owners[tuple(event.get(key) for key in OWNER)].append(event)
     result = {"turns": [], "owner_count": len(owners)}
+    calls = []
+    for event in events:
+        if event.get("source") == "trajectory" and "model_input" in event:
+            call = dict(event["model_input"], ref=event["ref"], request_id=event.get("request_id"))
+            calls.append(call)
+    if calls:
+        result["model_calls"] = calls[-100:]
     if session.get("team"):
         result["team_snapshot"] = _team(session["team"])
     for identity, rows in list(owners.items())[-100:]:
