@@ -20,7 +20,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import { REMARK_GFM_PLUGINS } from '../../utils/remarkGfmConfig';
 import { isEnterprise } from '../../edition';
 import { webRequest } from '../../services/webClient';
 import { useChatStore } from '../../stores';
@@ -353,7 +353,7 @@ export function SkillApprovalCard({ onSubmit, card }: SkillApprovalCardProps) {
           ) : (
             /* 回退：渲染后端下发的 markdown 版卡片 */
             <div className="prose prose-sm max-w-none prose-headings:font-semibold prose-headings:text-sm prose-ul:my-1 prose-li:my-0 prose-li:pl-1">
-              <ReactMarkdown remarkPlugins={[remarkGfm]}>{question?.question ?? ''}</ReactMarkdown>
+              <ReactMarkdown remarkPlugins={REMARK_GFM_PLUGINS}>{question?.question ?? ''}</ReactMarkdown>
             </div>
           )}
         </div>

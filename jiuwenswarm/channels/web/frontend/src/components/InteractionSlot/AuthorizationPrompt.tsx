@@ -14,7 +14,7 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import { REMARK_GFM_PLUGINS } from '../../utils/remarkGfmConfig';
 import { ShieldCheck, ChevronDown } from 'lucide-react';
 import { useChatStore } from '../../stores';
 import type { AskUserQuestionPayload, Question, QuestionOption, UserAnswer } from '../../types';
@@ -199,11 +199,11 @@ export function AuthorizationPrompt({ pending, onSubmit }: AuthorizationPromptPr
               {count > 1 && q.header && (
                 <div className="auth-prompt__body-header">{q.header}</div>
               )}
-              <ReactMarkdown remarkPlugins={[remarkGfm]}>{q.question}</ReactMarkdown>
+              <ReactMarkdown remarkPlugins={REMARK_GFM_PLUGINS}>{q.question}</ReactMarkdown>
             </div>
           ))
         ) : (
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>{firstLine(primary.question)}</ReactMarkdown>
+          <ReactMarkdown remarkPlugins={REMARK_GFM_PLUGINS}>{firstLine(primary.question)}</ReactMarkdown>
         )}
       </div>
     </div>

@@ -3,7 +3,7 @@
 import { useMemo } from 'react';
 import type { CSSProperties } from 'react';
 import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import { REMARK_GFM_PLUGINS } from '../../utils/remarkGfmConfig';
 import {
   classMapToString,
   stylesToObject,
@@ -59,7 +59,7 @@ export function TextWithDefaults({
   return (
     <div className="a2ui-text" style={hostWeightStyle(node.weight)}>
       <section className={classes} style={textStyle}>
-        <ReactMarkdown remarkPlugins={[remarkGfm]}>
+        <ReactMarkdown remarkPlugins={REMARK_GFM_PLUGINS}>
           {textValue}
         </ReactMarkdown>
       </section>
