@@ -153,6 +153,11 @@ def _scan_sessions(
     ``mode_prefix`` 按 metadata.json 的 ``mode`` 字段做前缀过滤，默认 ``"agent"``
     只扫 agent 类会话（含 agent-plan 等）。传 ``None`` 扫全部会话。
     """
+    from jiuwenswarm.server.runtime.session.session_metadata import (
+        _is_internal_session_dir,
+        _is_internal_session_metadata,
+    )
+
     sessions_dir = get_agent_sessions_dir()
     if not sessions_dir.exists():
         return []
@@ -160,7 +165,7 @@ def _scan_sessions(
     summaries: list[SessionSummary] = []
 
     for session_dir in sessions_dir.iterdir():
-        if not session_dir.is_dir() or session_dir.name.startswith("heartbeat"):
+        if not session_dir.is_dir() or _is_internal_session_dir(session_dir.name):
             continue
 
         meta_path = session_dir / "metadata.json"
@@ -189,6 +194,8 @@ def _scan_sessions(
         )
         meta = get_session_metadata(session_id, enable_writeback=False)
         if not isinstance(meta, dict) or not meta:
+            continue
+        if _is_internal_session_metadata(meta):
             continue
 
         # Filter by session mode (agent / code / team ...) — 默认只扫 agent 类会话
