@@ -46,6 +46,29 @@ mcp:
 
 The `servers` field is a YAML list. An omitted or blank value is treated as an empty list.
 
+### UTF-8 encoding for stdio MCP subprocesses on Windows (common pitfall)
+
+The MCP client decodes subprocess stdout strictly as UTF-8. On Windows, a Python subprocess's stdout pipe defaults to the system code page (GBK/CP936). As soon as the server emits non-ASCII text (tool descriptions, tool results, etc.), the client raises `UnicodeDecodeError` and the connection/registration fails (e.g. `mcp server add failed ... Cancelled via cancel scope`).
+
+Set UTF-8 explicitly in `mcp.servers[].env`, or pass `-X utf8` in `args`:
+
+```yaml
+mcp:
+  servers:
+    - name: my-python-tool
+      enabled: true
+      transport: stdio
+      command: python
+      args: ["-X", "utf8", "path/to/server.py"]
+      env:
+        PYTHONIOENCODING: "utf-8"
+        PYTHONUTF8: "1"
+```
+
+The server can also call `sys.stdout.reconfigure(encoding="utf-8")` at startup to work on all platforms.
+
+Full runnable example: [`examples/mcp_xizhao_case_api/`](../../examples/mcp_xizhao_case_api/README.md) — a standard-library-only stdio MCP server wrapping a local REST service (10 tools), with the exact configuration verified in a real cluster-mode (Leader + Teammates) run.
+
 ---
 
 ## Field Reference
@@ -157,3 +180,4 @@ See [Browser Tools](Browser.md) for details.
 
 - [Browser Tools](Browser.md) — Browser MCP runtime detailed configuration
 - [Configuration](Configuration.md) — Full configuration reference
+- [MCP example: xizhao-case-api (standard-library stdio MCP server)](../../examples/mcp_xizhao_case_api/README.md) — external system integration template and Windows UTF-8 notes
