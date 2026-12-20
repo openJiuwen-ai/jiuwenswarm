@@ -25,6 +25,8 @@ Find the last verified normal step, the earliest demonstrated deviation, and how
 | Wrong answer, failed use case, tools, Team, Skill or context | `session --session-id ID`, optionally with `--test-report FILE` for JUnit or Web E2E failures and `--related` for local precedents | [Application behavior](references/application.md) |
 | Existing capture, two runs, offline evidence | `analyze` or `compare`. Inspect stage differences and per-role metrics. Use `report --save` for charts. | [Collections and replay](references/collections.md) |
 
+When a tool result seems missing, compare `execution.model_calls` with the referenced history rows. Report input evidence separately from token counts and provider delivery.
+
 A normal snapshot reads existing evidence. For an authorized reproduction needing internal stacks, read [preparation](references/preparation.md) before launch. Pass the same private `--probe-dir` to the observer. Replay the first frozen window with `analyze --diagnosis-id RUN --incident`. Inspect the rest of the run separately. For repeatable memory experiments use [the heap harness](references/memory.md). Do not run any launch command from a diagnostic result without checking its scope and arguments.
 
 Read only the relevant guides. Avoid collecting the whole application for one failed assertion. For a fresh failure obtain the expected behavior, actual outcome, approximate time and test identity from the request and existing artifacts. Ask only when ambiguity affects attribution.

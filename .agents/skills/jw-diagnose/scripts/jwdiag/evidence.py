@@ -343,6 +343,8 @@ def read_session(sid: str) -> tuple[dict, list[dict], Counter]:
                     gaps["invalid_history"] += 1
                     continue
                 for row in history_rows(record, sid, line):
+                    if row["type"] == "chat.tool_result" and isinstance(record.get("rendered_result"), str):
+                        row["_rendered"] = hashlib.sha256(record["rendered_result"].encode("utf-8", "replace")).digest()
                     counts[row["type"]] += 1
                     if len(events) == events.maxlen:
                         gaps["history_limit"] += 1
