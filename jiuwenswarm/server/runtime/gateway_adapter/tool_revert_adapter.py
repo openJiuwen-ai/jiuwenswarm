@@ -68,14 +68,15 @@ class ToolRevertAdapter(GatewayAdapter):
             return self._ok(request, {"enabled": False})
         entry = runtime.get_session(session_id)
         method = request.req_method.value if isinstance(request.req_method, ReqMethod) else str(request.req_method)
-        if method == ReqMethod.REVERT_ROUNDS.value:
-            return await self._rounds(request, entry)
-        if entry is None:
-            return build_error_response(request, _NO_ROUND, code="REVERT_UNAVAILABLE")
-        if entry.manager is None or entry.unavailable or entry.deleting:
-            reason = "the session is being deleted" if entry.deleting else entry.unavailable
-            return build_error_response(request, reason, code="REVERT_UNAVAILABLE")
+        if method != ReqMethod.REVERT_ROUNDS.value:  # The list explains these itself.
+            if entry is None:
+                return build_error_response(request, _NO_ROUND, code="REVERT_UNAVAILABLE")
+            if entry.manager is None or entry.unavailable or entry.deleting:
+                reason = "the session is being deleted" if entry.deleting else entry.unavailable
+                return build_error_response(request, reason, code="REVERT_UNAVAILABLE")
         try:
+            if method == ReqMethod.REVERT_ROUNDS.value:
+                return await self._rounds(request, entry)
             if method == ReqMethod.REVERT_PLAN.value:
                 plan = await entry.manager.plan_revert(entry.records_id(), _op_ids(params.get("op_ids")))
                 return self._ok(request, {"plan": runtime.model_view(plan)})

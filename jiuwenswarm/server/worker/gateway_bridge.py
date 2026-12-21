@@ -145,7 +145,8 @@ class WorkerGatewayBridge:
         try:
             async with self.publication_lock(self.events.publication_scope(payload, dispatch_id)):
                 generation = self._holder.generation
-                if critical and _REQUEST_GENERATION.get() not in {None, generation}:
+                # A reply belongs to the connection its request came on; a cron command goes on the current one.
+                if critical and not cron_command and _REQUEST_GENERATION.get() not in {None, generation}:
                     raise ConnectionError("response delivery connection was replaced")
                 if replayable:
                     frame = self.events.append(payload, dispatch_id)
