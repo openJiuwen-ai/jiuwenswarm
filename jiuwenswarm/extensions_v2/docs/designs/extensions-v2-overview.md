@@ -203,7 +203,7 @@ Web前端只呈现平台允许的组件、动作和样式。独立 Ops 不会自
 | 核对协作流程、完成依据与数据归属 | 架构[第 5 节](extensions-v2-architecture.md#5-模块协作与处理流程)、[第 6 节](extensions-v2-architecture.md#6-状态事件与完成条件)、[第 7 节](extensions-v2-architecture.md#7-数据管理与保存规则) |
 | 查找前提、待确认的设计内容和参考来源 | 架构[第 12.2 节](extensions-v2-architecture.md#122-未验证前提与待确认问题)、[第 12.3 节](extensions-v2-architecture.md#123-参考依据与文档分工) |
 
-包管理门面的当前契约见[门面规约](../specs/S_01_extension-management-facade.md)，包管理与 WebUI 方案见[F_02](../features/F_02_control-plane.md)至[F_08](../features/F_08_frontend-render.md)，开发计划见[特性开发计划](extensions-v2-development-plan.md)。后续按[模块规范](../../AGENTS.md)分别维护定稿契约、实施与验证证据、任务与进度；概览同步整体结论。
+包管理门面的当前契约见[门面规约](../specs/S_01_extension-management-facade.md)，包管理与 WebUI 方案见[F_02](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_control-plane.md)至[F_08](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_frontend-render.md)，开发计划见[特性开发计划](extensions-v2-development-plan.md)。后续按[模块规范](../../AGENTS.md)分别维护定稿契约、实施与验证证据、任务与进度；概览同步整体结论。
 
 
 ## 2026-10-31 七项会话查询事件化
@@ -212,4 +212,4 @@ Web前端只呈现平台允许的组件、动作和样式。独立 Ops 不会自
 
 ## 按域安装与报告接入
 
-[F_32](../features/F_32_domain-install-report.md)记录按域加载、共享安装报告及其验证。AgentServer 的实现目录和启动入口保持不变。
+[F_32](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_domain-install-report.md)记录按域加载、共享安装报告及其验证。AgentServer 的实现目录和启动入口保持不变。

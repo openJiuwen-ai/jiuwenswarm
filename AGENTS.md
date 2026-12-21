@@ -121,7 +121,7 @@ grep -rl "<session_id>" "<root>/profile/agent/sessions" "<root>/profile/runtime_
 - `jw-testing`：独立撰写转测资料，本地输出 `designs/testing/`，不进入设计索引。
 - `project-maintainer`：按需维护项目知识库。
 
-实际资产位于 `.agents/agent-docs/` 的 `designs/`、`specs/`、`features/`、`bugfix/`。
+实际资产位于 `.agents/agent-docs/` 的 `designs/`、`specs/`、`feature-impl/`、`bugfix/`。
 新设计使用 `D-YYYYMMDD-HHMM-<slug>`，feature / bugfix 使用 `F_` / `B_` 加 `YYYYMMDD_HHMM` 和主题。
 时间采用 Asia/Singapore、精确到分钟，历史编号不调整。新模块关联使用已登记的逻辑模块 ID，代码范围填 files；旧路径声明随对应类型批次迁移。
 流程、模板和索引工具见各技能；现有与迁入设计从 `.agents/agent-docs/designs/README.md` 进入。
@@ -135,7 +135,7 @@ core 的底层设计/spec 继续在 core 维护，不因依赖关系复制到本
 | 类型 | 用途 | 位置 |
 |---|---|---|
 | D | 开发前方案、取舍与真实评审/确认 | `designs/proposals/` → `active/` → `archive/`，保留 D/SDD 标识 |
-| F | 实际实施、开发决策、设计偏差、验证与遗留 | 新文件直接放 `features/F_YYYYMMDD_HHMM_<slug>.md`，不再分模块子目录 |
+| F | 实际实施、开发决策、设计偏差、验证与遗留 | 新文件直接放 `feature-impl/F_YYYYMMDD_HHMM_<slug>.md`，不再分模块子目录 |
 | B | 故障现象、根因、修复决策与回归证据 | `bugfix/<module>/B_YYYYMMDD_HHMM_<slug>.md` |
 | S | 当前有效契约、接口、状态与不变量 | `specs/<module>/S_NN_<slug>.md`，沿用已有编号 |
 
@@ -167,3 +167,5 @@ M 固定使用 `architecture/<模块父链>/overview.md` 和 `architecture.md`�
 architecture/INDEX.md 仅导航实际存在的模块概览与架构文档，不为无文档模块生成空页面。
 生成与只读校验复用 `sync_documents.py`，保留 develop 的作者与邮箱规则。
 未迁移类型继续通过现有路径查阅，跨仓 imports 仅在实际引用外仓模块时读取。
+
+F 新记录与存量记录统一平铺于 `feature-impl/`，旧位置由直接迁移映射和固定 Git 来源追溯。

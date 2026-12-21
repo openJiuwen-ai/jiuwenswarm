@@ -1,6 +1,6 @@
 # session.send 规约
 
-最近修订：2026-11-02。关联特性：[F_25](../features/F_25_session-send.md)。本次开发契约，验收状态统一见[开发计划 EXTV2-23](../designs/extensions-v2-development-plan.md#extv2-23-跨会话发送前扩展)。
+最近修订：2026-11-02。关联特性：[F_25](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_session-send.md)。本次开发契约，验收状态统一见[开发计划 EXTV2-23](../designs/extensions-v2-development-plan.md#extv2-23-跨会话发送前扩展)。
 
 ## 1. 范围与依据
 
@@ -33,4 +33,4 @@ USER 异常/非法输入输出沿用 Core 的故障隔离，不等同于业务�
 
 ## 6. 关联与验证索引
 
-接收契约见 [S_14](S_14_session-receive.md)；逐字段、完整链路、用户包与实际验证见 [F_25](../features/F_25_session-send.md)。
+接收契约见 [S_14](S_14_session-receive.md)；逐字段、完整链路、用户包与实际验证见 [F_25](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_session-send.md)。

@@ -212,7 +212,7 @@
 - **开工硬前置：** 已有 EXTV2-03 门面和 E2A 底座，不依赖本轮其他条目。
 - **验收标准：** EXTV2-09-V-01 四类请求到达同一门面；V-02 非法输入及不可用运行时返回关联错误；V-03 热重载成功换代、失败保留旧 Handler；V-04 Gateway 完整交接参数、身份和回执。
 - **独立验证：** 后端使用 `tests/unit_tests/extensions_v2/management/test_management_adapter.py`；Web 命令使用请求替身独立验证，并回归既有命令注册表。
-- **特性文档：** [F_09](../features/F_09_backend-management-requests.md)。
+- **特性文档：** [F_09](../../../../.agents/agent-docs/feature-impl/F_20261023_extensions-v2_backend-management-requests.md)。
 
 本次命令工作按下表细化，均归 F_09，不按命令新建 feature；状态与负责人在第 4 节维护。
 
@@ -232,7 +232,7 @@
 - **开工硬前置：** 已有 EXTV2-03，可用请求适配器替身独立验证，不依赖前端或本轮其他条目。
 - **验收标准：** EXTV2-10-V-01 发布失败进入 Core 回滚且无半套 Handler；V-02 正常失败不补查；V-03 无 Report 时仅查询、不重试；V-04 查询失败及取消不误删原有包和来源。
 - **独立验证：** `tests/unit_tests/extensions_v2/management/test_management_recovery.py`。
-- **特性文档：** [F_10](../features/F_10_management-failure-recovery.md)。
+- **特性文档：** [F_10](../../../../.agents/agent-docs/feature-impl/F_20261023_extensions-v2_management-failure-recovery.md)。
 
 ### EXTV2-11 管理写操作串行
 
@@ -241,7 +241,7 @@
 - **开工硬前置：** 已有 EXTV2-03，不依赖本轮其他条目。
 - **验收标准：** EXTV2-11-V-01 写操作不重叠；V-02 排队取消无副作用；V-03 失败后锁可继续使用；V-04 回调可查询或发起管理请求而不发生锁重入等待。
 - **独立验证：** `tests/unit_tests/extensions_v2/management/test_management_serialization.py`。
-- **特性文档：** [F_11](../features/F_11_management-serialization.md)。
+- **特性文档：** [F_11](../../../../.agents/agent-docs/feature-impl/F_20261023_extensions-v2_management-serialization.md)。
 
 ### EXTV2-12 停机撤销与上下文释放
 
@@ -250,22 +250,22 @@
 - **开工硬前置：** 已有 EXTV2-03，不依赖本轮其他条目。
 - **验收标准：** EXTV2-12-V-01 依赖链逆序撤销；V-02 BUSY 与失败包保留记录和视图；V-03 成功后解除上下文，重新装配使用新 Bus；V-04 安装副本与独立包不误删。
 - **独立验证：** `tests/unit_tests/extensions_v2/management/test_management_shutdown.py`。
-- **特性文档：** [F_12](../features/F_12_management-shutdown.md)。
+- **特性文档：** [F_12](../../../../.agents/agent-docs/feature-impl/F_20261023_extensions-v2_management-shutdown.md)。
 
 ### EXTV2-13 会话工作区查询
 
 - **目标与范围：** 提供 `ops.session.cwd()`、`ops.session.root()`；在现有用量事件真实入口绑定执行目录与项目根快照，供当次 Handler 查询。
 - **责任与契约：** [S_03](../specs/S_03_session-workspace-ops.md) 为唯一契约来源；能力和 Build Handler 放在 `handler_ops/`，登记接入 bootstrap，事实采集留在回合宿主入口。
 - **开工硬前置：** 已有 EXTV2-01 的装配、EXTV2-05 的 Ops Build 接线与原生回合用量触发点，不依赖本轮管理增强项。
-- **验收标准：** [F_13 cwd 验收](../features/F_13_session-cwd.md#6-验收与未决问题) 和 [F_19 root 验收](../features/F_19_session-root.md#6-验收与未决问题)；目录差异、缺失、非法值、并发与嵌套隔离、真实包装载和现有功能回归均须验证。
+- **验收标准：** [F_13 cwd 验收](../../../../.agents/agent-docs/feature-impl/F_20261026_extensions-v2_session-cwd.md#6-验收与未决问题) 和 [F_19 root 验收](../../../../.agents/agent-docs/feature-impl/F_20261031_extensions-v2_session-root.md#6-验收与未决问题)；目录差异、缺失、非法值、并发与嵌套隔离、真实包装载和现有功能回归均须验证。
 - **独立验证：** `tests/unit_tests/extensions_v2/test_session_ops.py`、`test_context_usage.py`；真实模型和网络联调单独记录。
 - **前端与联合交付：** 本特性不增加前端入口；Worker 内扩展包可以独立验证，不据此完成 M1～M3。
-- **特性文档：** [F_13 cwd](../features/F_13_session-cwd.md) 与 [F_19 root](../features/F_19_session-root.md) 分别维护一个 Ops / Event；仍对应同一 Server PR-01 交付。
+- **特性文档：** [F_13 cwd](../../../../.agents/agent-docs/feature-impl/F_20261026_extensions-v2_session-cwd.md) 与 [F_19 root](../../../../.agents/agent-docs/feature-impl/F_20261031_extensions-v2_session-root.md) 分别维护一个 Ops / Event；仍对应同一 Server PR-01 交付。
 
 ### EXTV2-14 会话主模型查询
 
 - **目标与范围：** 提供只读 `ops.session.model()`，派发 session.model 并返回优先运行快照的模型名字符串；保存资料仅在有名称时提供回退；不创建、切换或调用模型。
-- **责任与契约：** [S_04](../specs/S_04_session-model-ops.md)；事实来源及验证见 [F_14](../features/F_14_session-model.md)。
+- **责任与契约：** [S_04](../specs/S_04_session-model-ops.md)；事实来源及验证见 [F_14](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_session-model.md)。
 - **开工硬前置：** 已有装配与共享 Ops Builder；不依赖项目 Git 查询。
 - **验收标准与独立验证：** F_14 的运行快照、保存选择、缺失、白名单、隔离与示例验证；`test_session_model_ops.py` 和原生 Adapter 回归。
 - **前端与联合交付：** 无新增前端入口，不据此完成 M1～M3。对应 Server PR-02。
@@ -275,16 +275,16 @@
 - **目标与范围：** 提供只读 `ops.session.repo()`，派发 session.repo，由可信 cwd 返回 root/remote/internal/name，linked worktree 的 root 对齐主工作树；不执行 Git 写入。
 - **责任与契约：** [S_05](../specs/S_05_session-repo-ops.md)；Ops 登记沿用 session Builder，Git 业务读取位于 `server/runtime/session/session_repo.py`。
 - **开工硬前置：** EXTV2-13 的可信 cwd 与共享 session Ops 接线；不以 EXTV2-14 的模型资料为前提。
-- **验收标准：** [F_15 第 6 节](../features/F_15_session-repo.md#6-验收与未决问题) 的真实子目录、worktree、detached / unborn、缺失、错误、超时、并发隔离、用户包装载与原生入口验证。
+- **验收标准：** [F_15 第 6 节](../../../../.agents/agent-docs/feature-impl/F_20261027_extensions-v2_session-repo.md#6-验收与未决问题) 的真实子目录、worktree、detached / unborn、缺失、错误、超时、并发隔离、用户包装载与原生入口验证。
 - **独立验证：** `tests/unit_tests/extensions_v2/test_session_repo_ops.py`。
 - **前端与联合交付：** 新增同名查询 Event/CORE；不新增前端入口；不据此完成 M1～M3。对应 Server PR-03。
 
 ### EXTV2-16 会话历史读写与追加前扩展
 
 - **目标与范围：** 提供只读 `ops.session.messages()`（同名查询事件、最近 4096 项消息数组）、写入 `ops.session.append(note)` 和追加前事件 `session.append`；输入为完整消息视图及独立 door/origin/uuid，受控改写文本后由 CORE 实际落盘并返回 message/uuid/history_record。接入原可等待主历史、原生 BaseMessage 适配和 history.append_record RPC；不驱动 Agent、不同步改写活跃模型上下文，不新增前端入口。
-- **责任与契约：** [S_06](../specs/S_06_session-history-ops.md)；[F_16](../features/F_16_session-append.md) 说明追加事件/方法，[F_18](../features/F_18_session-messages.md) 独立说明只读历史查询（本 PR 新增文档编号，交付任务不拆分）；事件 / Handler / Ops 登记在 Extensions V2，记录构造、分页及写入服务留在 Server 历史模块。agent-core 不改造，EventBus 只在 Worker。
+- **责任与契约：** [S_06](../specs/S_06_session-history-ops.md)；[F_16](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_session-append.md) 说明追加事件/方法，[F_18](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_session-messages.md) 独立说明只读历史查询（本 PR 新增文档编号，交付任务不拆分）；事件 / Handler / Ops 登记在 Extensions V2，记录构造、分页及写入服务留在 Server 历史模块。agent-core 不改造，EventBus 只在 Worker。
 - **开工硬前置：** 已有 EXTV2-01 装配、EXTV2-05 共享 Ops Builder、宿主绑定的有效 SessionContext 和原历史服务；不依赖 cwd / model / repo 能力。
-- **验收标准：** 用户包实际加载并调用两项 Ops；改写 / 显式拒绝 / 真写回执与原入口生效；稳定分页、重试去重与冲突、跨会话 / 包隔离、取消 / 失败 / generation 拒绝；已有历史回归和真实 Worker 链路。范围及证据入口见 [F_16 追加验收](../features/F_16_session-append.md#6-验收与未决问题) 与 [F_18 查询验收](../features/F_18_session-messages.md#6-验收与未决问题)。
+- **验收标准：** 用户包实际加载并调用两项 Ops；改写 / 显式拒绝 / 真写回执与原入口生效；稳定分页、重试去重与冲突、跨会话 / 包隔离、取消 / 失败 / generation 拒绝；已有历史回归和真实 Worker 链路。范围及证据入口见 [F_16 追加验收](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_session-append.md#6-验收与未决问题) 与 [F_18 查询验收](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_session-messages.md#6-验收与未决问题)。
 - **独立验证：** `tests/unit_tests/extensions_v2/test_session_history_ops.py` 与 `test_session_history_messages.py`；追加字段和迁移见 F_16，查询字段见 F_18。
 - **前端与联合交付：** 历史可通过既有读取入口恢复，本次不主动渲染 UI，不据此完成 M1～M3。对应 Server PR-04。
 
@@ -292,11 +292,11 @@
 
 - **目标与独立验收：** 新增共享只读 `ops.session.turns()` 和 `ops.session.usage()`；两项派发同名查询事件，前者统计已提交原生用户输入，后者返回 context/rateLimits/可选 cost，未知数字不伪造。验证多会话、重复记录、工具/模型活动、空值与零值、历史恢复、宿主快照、用户包调用与卸载。
 - **必要前置：** 既有 `ops.build`、可信 SessionContext、平台历史和原生用量事实；不依赖追加调用作为查询前置，不新增 session.measure。
-- **代码与契约：** [F_17 usage](../features/F_17_session-usage.md)、[F_20 turns](../features/F_20_session-turns.md)、[S_07](../specs/S_07_session-usage-ops.md)；平台统计放 server/runtime/session，Ops 放 handler_ops/session_ops.py。
+- **代码与契约：** [F_17 usage](../../../../.agents/agent-docs/feature-impl/F_20261028_extensions-v2_session-usage.md)、[F_20 turns](../../../../.agents/agent-docs/feature-impl/F_20261031_extensions-v2_session-turns.md)、[S_07](../specs/S_07_session-usage-ops.md)；平台统计放 server/runtime/session，Ops 放 handler_ops/session_ops.py。
 
 ### EXTV2-22 七项只读查询事件化
 
-- **逐项特性文档：** [cwd](../features/F_13_session-cwd.md)；[root](../features/F_19_session-root.md)；[model](../features/F_14_session-model.md)；[repo](../features/F_15_session-repo.md)；[messages](../features/F_18_session-messages.md)；[turns](../features/F_20_session-turns.md)；[usage](../features/F_17_session-usage.md)。每篇只维护一个 Ops 与同名 Event，共享协议由 S_08 维护，历史实施证据归入本计划的 EXTV2-22 历史验证记录。
+- **逐项特性文档：** [cwd](../../../../.agents/agent-docs/feature-impl/F_20261026_extensions-v2_session-cwd.md)；[root](../../../../.agents/agent-docs/feature-impl/F_20261031_extensions-v2_session-root.md)；[model](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_session-model.md)；[repo](../../../../.agents/agent-docs/feature-impl/F_20261027_extensions-v2_session-repo.md)；[messages](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_session-messages.md)；[turns](../../../../.agents/agent-docs/feature-impl/F_20261031_extensions-v2_session-turns.md)；[usage](../../../../.agents/agent-docs/feature-impl/F_20261028_extensions-v2_session-usage.md)。每篇只维护一个 Ops 与同名 Event，共享协议由 S_08 维护，历史实施证据归入本计划的 EXTV2-22 历史验证记录。
 - **编号登记：** 查询特性基线为 F_01～F_20，PR !99 生命周期特性接续为 F_21～F_24；查询规约基线为 S_01～S_08，PR !99 生命周期规约接续为 S_09（start）、S_10（end）、S_11（attach）、S_12（detach）。维护者刘瑜；新旧编号见[文档编号映射](#extv2-22-文档编号映射)。原 F_27 公共说明文件撤出 designs，共享协议由 S_08 维护，历史编号继续保留追溯。
 - **范围：** cwd/root/model/repo/messages/turns/usage 七个同名查询事件、代理与默认 CORE；字段以 Claude 为主，同步既有用户示例和详细字段文档。
 - **依赖：** 已合入的 Core Bus/Builder 和平台读取服务；不依赖未合入生命周期 PR，不增加 Front/Supervisor EventBus。
@@ -307,30 +307,30 @@
 
 - **目标与范围：** session.start 按 Worker 内包激活实例最多一次通知尝试；原生 chat.send unary/stream 在实际模型/目录绑定后、Agent 输入前等待门，不按每轮或重连重复。
 - **必要前置：** 既有 Bus/Registry/Runtime 激活事实、共享 Ops、原生输入边界；宿主在注册 `session.start` Handler 时绑定包匹配条件，不依赖 Core 调用级 handler_ids 或 PR04 !83、PR05 !90 的功能与提交。
-- **责任与契约：** [F_21](../features/F_21_session-start.md) / [S_09](../specs/S_09_session-start.md)；事件/CORE/Manager 门、注册期包绑定归 Server，Core 保持通用 matcher。
+- **责任与契约：** [F_21](../../../../.agents/agent-docs/feature-impl/F_20261028_extensions-v2_session-start.md) / [S_09](../specs/S_09_session-start.md)；事件/CORE/Manager 门、注册期包绑定归 Server，Core 保持通用 matcher。
 - **验收：** 多包/新包/重载/卸载重装、并发首输入、失败/取消/重入、防伪、原始 Ops 上下文、原生输入前调用顺序、实际 ZIP 与真实 Worker/模型链路。
 - **范围：** 无新 Ops、Team/Harness 入口、额外 Agent 输入或前端；保留现有进度编号，新增 EXTV2-18 对应 Server PR06。
 
 ### EXTV2-19 主会话结束通知与用户资源清理
 
 - **目标与范围：** 交付 `session.end`，在主会话真实运行结束时通知 USER 保存状态、释放资源；覆盖 Runtime 资源清理与正常停机，历史独立保留。普通回合完成、切页和 Supervisor 临时断连不触发。归入 10/30 第一批会话状态，Server PR10。
-- **责任与契约：** [S_10](../specs/S_10_session-end.md)、[F_22](../features/F_22_session-end.md)。event_types 只定义/校验/注册，event_handlers 默认 CORE 确认通知，Server 固定运行结束参与者实际 trigger；原 Runtime 继续唯一执行资源释放，通知不自动删除历史。
+- **责任与契约：** [S_10](../specs/S_10_session-end.md)、[F_22](../../../../.agents/agent-docs/feature-impl/F_20261029_extensions-v2_session-end.md)。event_types 只定义/校验/注册，event_handlers 默认 CORE 确认通知，Server 固定运行结束参与者实际 trigger；原 Runtime 继续唯一执行资源释放，通知不自动删除历史。
 - **必要前置：** 现有 Worker EventBus/Registry/Ops Build 与 Runtime 会话代次/固定结束参与者协议；不依赖未合入 PR04/05/06 或 Core !110。不与 session.start 按包激活实例一一配对。
-- **验收标准：** 真实用户包、回执/目标保护、并发重复、错误/超时/取消、默认释放顺序、KVC 发布共存、跨会话/Team 排除、回合/切页非触发、历史保留、同 ID 新代次、卸载前通知与真实 Worker 接线；证据唯一入口见 [F_22 第 6 节](../features/F_22_session-end.md#6-验收与未决问题)。
+- **验收标准：** 真实用户包、回执/目标保护、并发重复、错误/超时/取消、默认释放顺序、KVC 发布共存、跨会话/Team 排除、回合/切页非触发、历史保留、同 ID 新代次、卸载前通知与真实 Worker 接线；证据唯一入口见 [F_22 第 6 节](../../../../.agents/agent-docs/feature-impl/F_20261029_extensions-v2_session-end.md#6-验收与未决问题)。
 - **独立验证：** `test_session_end.py` 及 Runtime/Worker 结束与删除回归。不新增 Ops、前端入口或 Team 接线。
 
 ### EXTV2-20 界面与主会话关联建立通知
 
 - **目标与范围：** 交付 session.attach，复用现有 Web 的 view_id 和 Runtime 创建/切换提交事实，在 Worker 确认新关联后通知用户；归入 10/30 第一批会话状态，Server PR08。
-- **责任与契约：** [S_11](../specs/S_11_session-attach.md)、[F_23](../features/F_23_session-attach.md)。类型/校验/注册在 event_types，CORE 只确认关联；平台关联表和 trigger 在 Server 通知模块。Runtime 仅组合固定 foreground 观察者，不依赖 EventBus。
+- **责任与契约：** [S_11](../specs/S_11_session-attach.md)、[F_23](../../../../.agents/agent-docs/feature-impl/F_20261029_extensions-v2_session-attach.md)。类型/校验/注册在 event_types，CORE 只确认关联；平台关联表和 trigger 在 Server 通知模块。Runtime 仅组合固定 foreground 观察者，不依赖 EventBus。
 - **必要前置：** 现有 Worker EventBus/Registry/Ops Build、Runtime 提交和 Web view_id；不依赖未合入 PR04/05/06/10 或 Core !110。无新增 Ops、前端请求或 Team 适配。
-- **验收标准：** 真实用户包、提交时点、两视图/切换/重放/稳定重连、输入回执保护、失效/缺失目标、超时/取消、KVC 共存、卸载与真实 Front/Supervisor/Worker；证据见 [F_23 第 6 节](../features/F_23_session-attach.md#6-验收与未决问题)。
+- **验收标准：** 真实用户包、提交时点、两视图/切换/重放/稳定重连、输入回执保护、失效/缺失目标、超时/取消、KVC 共存、卸载与真实 Front/Supervisor/Worker；证据见 [F_23 第 6 节](../../../../.agents/agent-docs/feature-impl/F_20261029_extensions-v2_session-attach.md#6-验收与未决问题)。
 - **独立验证：** test_session_attach.py、test_session_attach_provisioner.py。关联表在本 Runtime 内复用，PR08/11 原同 PR !95 开发，现随 Server !99 交付，解除文档为 F_24 / S_12，不将 ui.ready 或 Gateway 连接解释为 attach。
 
 ### EXTV2-21 界面与主会话关联解除通知
 
 - **目标与范围：** 交付 session.detach；PR11 复用 PR08 关联表，原在同一 PR !95 开发，现随 Server !99 交付，特性文档保持独立。归入 10/30 第一批会话状态。
-- **责任与契约：** [S_12](../specs/S_12_session-detach.md)、[F_24](../features/F_24_session-detach.md)。平台先替换/移除一个 channel+view 的匹配关联，Worker EventBus 再通知；USER 清理自己的旧 attachment，默认 CORE 确认事实。
+- **责任与契约：** [S_12](../specs/S_12_session-detach.md)、[F_24](../../../../.agents/agent-docs/feature-impl/F_20261029_extensions-v2_session-detach.md)。平台先替换/移除一个 channel+view 的匹配关联，Worker EventBus 再通知；USER 清理自己的旧 attachment，默认 CORE 确认事实。
 - **必要前置：** EXTV2-20 的平台关联身份与旧 SessionContext；无新 Ops，不依赖 PR04/05/06/10 或 Core !110。新增 Server 显式 session.detach 请求，补现有 Web 转发表，不修改前端页面。
 - **验收标准：** 两视图隔离、切换顺序、重复/并发和过期身份、重连不误删、字段/回执保护、超时/取消、原会话/历史保持、用户卸载与真实 Front/Supervisor/Worker；结果见 F_24 第 6 节。
 - **边界：** 不将断线/隐藏推断为关闭；页面关闭接入者显式请求。不提供 surfaces Ops、session.end 联动或跨重启持久关联表。
@@ -357,10 +357,10 @@
 
 | 历史编号与文件 | 当前编号与文件 | 特性 |
 | --- | --- | --- |
-| `F_22_session-start.md` | [F_21_session-start.md](../features/F_21_session-start.md) | session.start |
-| `F_24_session-end.md` | [F_22_session-end.md](../features/F_22_session-end.md) | session.end |
-| `F_25_session-attach.md` | [F_23_session-attach.md](../features/F_23_session-attach.md) | session.attach |
-| `F_26_session-detach.md` | [F_24_session-detach.md](../features/F_24_session-detach.md) | session.detach |
+| `F_22_session-start.md` | [F_21_session-start.md](../../../../.agents/agent-docs/feature-impl/F_20261028_extensions-v2_session-start.md) | session.start |
+| `F_24_session-end.md` | [F_22_session-end.md](../../../../.agents/agent-docs/feature-impl/F_20261029_extensions-v2_session-end.md) | session.end |
+| `F_25_session-attach.md` | [F_23_session-attach.md](../../../../.agents/agent-docs/feature-impl/F_20261029_extensions-v2_session-attach.md) | session.attach |
+| `F_26_session-detach.md` | [F_24_session-detach.md](../../../../.agents/agent-docs/feature-impl/F_20261029_extensions-v2_session-detach.md) | session.detach |
 
 
 #### 生命周期规约编号迁移
@@ -380,10 +380,10 @@
 
 | 历史编号 | 当前编号与文件 | 特性 |
 | --- | --- | --- |
-| `F_21` | [F_17_session-usage.md](../features/F_17_session-usage.md) | session.usage / ops.session.usage |
-| `F_23` | [F_18_session-messages.md](../features/F_18_session-messages.md) | session.messages / ops.session.messages |
-| `F_28` | [F_19_session-root.md](../features/F_19_session-root.md) | session.root / ops.session.root |
-| `F_29` | [F_20_session-turns.md](../features/F_20_session-turns.md) | session.turns / ops.session.turns |
+| `F_21` | [F_17_session-usage.md](../../../../.agents/agent-docs/feature-impl/F_20261028_extensions-v2_session-usage.md) | session.usage / ops.session.usage |
+| `F_23` | [F_18_session-messages.md](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_session-messages.md) | session.messages / ops.session.messages |
+| `F_28` | [F_19_session-root.md](../../../../.agents/agent-docs/feature-impl/F_20261031_extensions-v2_session-root.md) | session.root / ops.session.root |
+| `F_29` | [F_20_session-turns.md](../../../../.agents/agent-docs/feature-impl/F_20261031_extensions-v2_session-turns.md) | session.turns / ops.session.turns |
 
 查询规约基线归整为 S_01～S_08，S_01～S_06 保留，以下两个文件替代旧文件：
 
@@ -416,21 +416,21 @@ python -m pytest -q -o addopts= --asyncio-mode=auto --no-cov tests/unit_tests/ag
 
 ### EXTV2-23 跨会话发送前扩展
 
-- **特性与契约：** [F_25 session.send](../features/F_25_session-send.md)、[S_13](../specs/S_13_session-send.md)。沿用本轮确认的连续编号基线；!99 的 F_21～F_24、S_09～S_12 保留，新增接续 F_25/F_26、S_13/S_14，旧迁移表仅作历史别名追溯。
+- **特性与契约：** [F_25 session.send](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_session-send.md)、[S_13](../specs/S_13_session-send.md)。沿用本轮确认的连续编号基线；!99 的 F_21～F_24、S_09～S_12 保留，新增接续 F_25/F_26、S_13/S_14，旧迁移表仅作历史别名追溯。
 - **范围：** 在既有 SessionMessageService 完成归属校验后触发源会话发送链，允许正文改写或显式拒绝；放行由 CORE 接入目标 receive 和原持久队列。Claude send 尚为 reserved，本地字段和差异明确写入特性。
 - **必要前置：** 已合入的 Worker EventBus/Registry/Builder，本轮基于已合入 !99 的平台继续接入，不新增 Core API。
 - **验证入口：** 新增投递测试、相关回归及独立进程 ZIP/磁盘元数据/SQLite/后台回调/卸载证据见 F_25 第 6 节；状态和负责人统一见第 4 节。
 
 ### EXTV2-24 跨会话接收入队前扩展
 
-- **特性与契约：** [F_26 session.receive](../features/F_26_session-receive.md)、[S_14](../specs/S_14_session-receive.md)。
+- **特性与契约：** [F_26 session.receive](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_session-receive.md)、[S_14](../specs/S_14_session-receive.md)。
 - **范围：** 目标持久消息入队前触发 receive，origin/text/event 和 consumed 对齐 Claude 2.1.277；仅接入现有持久跨会话服务，不以类型枚举宣称其它渠道已实现。具体字段和案例在 feature 维护，不在 designs 另建文档。
 - **必要前置：** EXTV2-23 的原服务调用封装；与发送同 PR 交付，两份独立 feature/spec。
 - **验证入口：** 接收改写/消费、目标上下文和取消边界见 F_26 第 6 节；与发送共用同一组证据，不重复计数，状态和负责人统一见第 4 节。
 
 ### EXTV2-25 store 持久化接入
 
-- **特性与契约：** [F_27 store 持久化](../features/F_27_store-persistence.md)；宿主门面契约见 [S_01](../specs/S_01_extension-management-facade.md)。接续现有编号：F_27；不新增独立 S 编号。
+- **特性与契约：** [F_27 store 持久化](../../../../.agents/agent-docs/feature-impl/F_20261102_extensions-v2_store-persistence.md)；宿主门面契约见 [S_01](../specs/S_01_extension-management-facade.md)。接续现有编号：F_27；不新增独立 S 编号。
 - **范围：** 宿主注入 `extension/store` 目录、装配 Core JsonStore、卸载/停机清理回调与调试包；CRUD 与文件契约由 Core 维护。
 - **必要前置：** EXTV2-03 管理门面；依赖本地/已合入的 agent-core store 能力。
 - **验证入口：** 见 F_27 第 4～5 节；状态和负责人统一见第 4 节。
@@ -438,7 +438,7 @@ python -m pytest -q -o addopts= --asyncio-mode=auto --no-cov tests/unit_tests/ag
 
 - **实现目录：** `session_compaction/dispatch.py` 与 `session_compaction/service.py`；事件定义、CORE 入口、Ops 登记沿用原目录，主流程仍未接入。
 
-- **特性文档：** [F_28 session.compact / ops.session.compact](../features/F_28_session-compact.md)。按 session.append 七节结构说明字段、调用链、用户案例；当前按用户要求收缩为接口阶段，主流程接入注释保留。
+- **特性文档：** [F_28 session.compact / ops.session.compact](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_session-compact.md)。按 session.append 七节结构说明字段、调用链、用户案例；当前按用户要求收缩为接口阶段，主流程接入注释保留。
 - **Core 联合方案：** `D-20261103-1156-session-compaction-events`，位于 Core `.agents/agent-docs/designs/active/` 同名目录。2026-11-03 用户选择先完成完整 Core＋Server 方案，确认后开发；随后用户明确批准开发；完整实现验收作为历史保留；本轮用户明确要求只交付 Ops/Event 与 Handler 链，真实压缩暂不接入，Core 与 Server 分仓更新。
 - **范围：** 保留 compact Ops、同名事件、字段/校验和 USER→可选 BUILTIN→CORE 链；原生引擎绑定、手动/自动/溢出桥接与预计算调度已注释。生产 Ops 报 COMPACT_NOT_INTEGRATED；完整链只在独立受控绑定中验证。恢复主流程须重新完成真实业务验收，不介入 ui.render。
 - **硬依赖：** 新 Core 压缩前 Hook、Processor 安全候选/延迟副作用、Extension Runtime 当前包调用有效性校验；依赖 Core 新版本，不能作为 Server-only 功能交付。与 send/receive 或七查询无新增运行时硬依赖。
@@ -446,21 +446,21 @@ python -m pytest -q -o addopts= --asyncio-mode=auto --no-cov tests/unit_tests/ag
 
 ### EXTV2-33 用户消息 prompt.context 事件接入
 
-- **特性/规约：** [F_34 prompt.context](../features/F_34_prompt-context.md)、[S_20](../specs/S_20_prompt-context.md)；依据 `D:/wiki/extension/2026-11-03-jiuwenswarm-prompt-context-event-design.md`。
+- **特性/规约：** [F_34 prompt.context](../../../../.agents/agent-docs/feature-impl/F_20261104_extensions-v2_prompt-context.md)、[S_20](../specs/S_20_prompt-context.md)；依据 `D:/wiki/extension/2026-11-03-jiuwenswarm-prompt-context-event-design.md`。
 - **范围：** 注册 `prompt.context` 事件和恒等 CORE；在 AgentServer unary/stream、非空 session、`CHAT_SEND`、外部用户来源请求的异步输入构造中准备完整 context blocks，team/team mode/group-chat 同样生效，等待事件后绑定到 `UserTurn`；投影 `currentDate`、`interactionContext`、未知 blocks 和 `instructionFiles`。补充、control、retry、`auto_harness`、A2UI、内部/跨 session 路径旁路。
 - **兼容决策：** `UserTurn.render()` 保持同步纯渲染；同步 `build_inputs()` 保留为 legacy / 测试入口；其它入口即使共用异步 helper，也不因本事件改变原有行为；不修改 openjiuwen 或 Events 内部实现。
 - **验证：** prompt.context、AgentServer 集成和 UserTurn 专项覆盖普通、team/group chat 生效路径与旁路矩阵；相关回归和当前限制见 F_34 第 7 节；Ruff、mypy 和 formatter 按仓库协作约束未执行。
 
 ### EXTV2-27 会话凭据授权句柄
 
-- **特性与规约：** [F_29 session.authorize / ops.session.authorize](../features/F_29_session-authorize.md)、[S_16](../specs/S_16_session-authorize.md)。沿用已登记的授权编号，负责人刘瑜。
+- **特性与规约：** [F_29 session.authorize / ops.session.authorize](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_session-authorize.md)、[S_16](../specs/S_16_session-authorize.md)。沿用已登记的授权编号，负责人刘瑜。
 - **范围：** 无参 Ops；同名事件空输入、value/deny 输出；宿主显式绑定 Anthropic/OpenAI 凭据，签发绑定原调用包、会话与激活代次的不透明 handle。
 - **边界：** 平台尚未自动采集真实凭据；未绑定时返回 None。HTTP 消费、OAuth 和登录流程另行接入。
 - **验证入口：** F_29 第 6 节与 tests/unit_tests/extensions_v2/test_session_authorize.py；状态见第 4 节。
 
 ### EXTV2-29 Server 斜杠命令执行扩展
 
-- **特性与规约：** [F_30 server.run_command](../features/F_30_server-run-command.md)、[S_17](../specs/S_17_server-run-command.md)，负责人刘瑜。EXTV2-27 与 F_29 / S_16 已由目标分支合入 [authorize !114](https://gitcode.com/huenrui_/jiuwenswarm/pull/114)；EXTV2-28 历史上已用于 compact，新增任务不复用它。
+- **特性与规约：** [F_30 server.run_command](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_server-run-command.md)、[S_17](../specs/S_17_server-run-command.md)，负责人刘瑜。EXTV2-27 与 F_29 / S_16 已由目标分支合入 [authorize !114](https://gitcode.com/huenrui_/jiuwenswarm/pull/114)；EXTV2-28 历史上已用于 compact，新增任务不复用它。
 - **范围：** 保留项目事件名，对齐 Claude command.run 的 command/args/origin/presentation 和 text/context/ref；USER 可改写参数、接管或加工文字，CORE 一次执行原生命令，最终备注写入模型上下文。
 - **接入：** Worker DeepAdapter 原生文本命令入口；Gateway 本地命令、独立 command.* RPC 和命令 Ops/目录不在当前触发覆盖内。
 - **验证入口：** F_30 第 6 节、事件/适配测试及可安装 server_run_command 示例；不依赖 authorize PR。
@@ -562,7 +562,7 @@ flowchart LR
 | EXTV2-04 包归属与 Handler 发布 | 特性 / 本期 | 纳入 | 第 2 节范围 | 高 | A / M1 | 未排期 | 待验收 | 李雷 | — | 整包发布与可信包身份已实现，7 项单测通过；在途计数待对端接线 | 2026-10-22 |
 | EXTV2-05 平台事件、能力注册与业务触发 | 特性 / 本期 | 纳入 | 第 2 节范围 | 高 | B / M1、M3 | 未排期 | 进行中 | 李雷 | — | 事件注册与 ops.ui.render 已实现；真实业务触发待接入 | 2026-10-22 |
 | EXTV2-06 渲染服务与下行帧 | 特性 / 本期 | 纳入 | 第 2 节范围 | 高 | B / M1、M2 | 未排期 | 进行中 | 李雷 | — | 校验、实例登记与下发已实现，6 项运行时用例通过；重连重发待补 | 2026-10-22 |
-| EXTV2-07 界面项声明、挂载与上行交互 | 特性 / 本期 | 纳入 | 第 2 节范围 | 高 | B / M1、M2 | 未排期 | 待验收 | 李雷 | — | 支持组件事件、包与槽位归属校验，以及 Handler 执行前的实例、版本和交互数据校验，见 [F_07](../features/F_07_ui-contributions.md) | 2026-10-30 |
+| EXTV2-07 界面项声明、挂载与上行交互 | 特性 / 本期 | 纳入 | 第 2 节范围 | 高 | B / M1、M2 | 未排期 | 待验收 | 李雷 | — | 支持组件事件、包与槽位归属校验，以及 Handler 执行前的实例、版本和交互数据校验，见 [F_07](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_ui-contributions.md) | 2026-10-30 |
 | EXTV2-08 前端槽位渲染与复杂面板 | 特性 / 本期 | 纳入 | 第 2 节范围 | 高 | C / M1、M2 | 未排期 | 进行中 | 李雷 | — | WebUI 运行时底座（协议校验、实例管理、React 宿主与传输适配）已实现，四组模块用例 50 项与旧 store 10 项通过；生产页面入口未接入，加载态与真实联调待补 | 2026-10-30 |
 | EXTV2-M1 最小真实闭环 | 节点 / 本期 | 纳入 | EXTV2-04、06、07、08 的约定子范围 | 高 | A、B、C | 未排期 | 待开始 | 李雷 | — | — | — |
 | EXTV2-M2 生命周期与恢复闭环 | 节点 / 本期 | 纳入 | EXTV2-03、06、07、08 的约定子范围 | 中 | A、B、C | 未排期 | 待开始 | 李雷 | — | — | — |
@@ -609,7 +609,7 @@ EXTV2-09 追加命令的进度如下，原后端验证记录继续保留。
 | EXTV2-09-C05 热重载命令 | 完成 | 李志远 | API 映射、包 ID 与操作结果展示、失败保留旧 Handler 及安装副本修改生效通过 |
 | EXTV2-09-C06 失败与回归 | 完成 | 李志远 | 未知结果和核对错误完整传递，超时不重试；后端 181 项、Web 86 项回归及 Vite 打包通过 |
 
-命令子项按第 2 节的独立验证范围完成；验证命令和限制见 [F_09](../features/F_09_backend-management-requests.md#6-结论与遗留)。
+命令子项按第 2 节的独立验证范围完成；验证命令和限制见 [F_09](../../../../.agents/agent-docs/feature-impl/F_20261023_extensions-v2_backend-management-requests.md#6-结论与遗留)。
 浏览器真实操作和网络部署联调未执行，不纳入本次通过结论，也不据此完成原 M1～M3。
 
 ## 附录 A. 迁移与接入安排
@@ -634,18 +634,18 @@ EXTV2-09 追加命令的进度如下，原后端验证记录继续保留。
 
 ## EXTV2-32 AgentServer 按域启动与共享安装报告
 
-负责人：李志远。状态：完成。内容包括 AgentServer 的按域加载、安装报告配置、CLI 查询、页面展示、示例和测试。2026-11-06 的 Extensions V2 全量回归为 1133 项通过、2 项跳过，Web 命令 69 项通过。设计和验收见 [F_32](../features/F_32_domain-install-report.md)。
+负责人：李志远。状态：完成。内容包括 AgentServer 的按域加载、安装报告配置、CLI 查询、页面展示、示例和测试。2026-11-06 的 Extensions V2 全量回归为 1133 项通过、2 项跳过，Web 命令 69 项通过。设计和验收见 [F_32](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_domain-install-report.md)。
 
 ## EXTV2-34 系统插件启用状态
 
-负责人：李志远。状态：完成。内容包括可选 manifest `enable`、安装副本默认值、按状态加载、系统插件目录与详情页开关。接口和验证见 [F_34](../features/F_34_system-plugin-enable.md)。
+负责人：李志远。状态：完成。内容包括可选 manifest `enable`、安装副本默认值、按状态加载、系统插件目录与详情页开关。接口和验证见 [F_34](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_system-plugin-enable.md)。
 
 ## EXTV2-35 系统插件还原
 
 负责人：李志远。状态：完成。内容包括跨启动保留最多 50 条系统插件状态记录、设置页内嵌的独立回环恢复页、
 还原后自动重启 AgentServer 和 Gateway 的边界，以及源码、Wheel、EXE、DMG 和 Electron 启动入口。接口、状态规则和验证见
-[F_35](../features/F_35_system-plugin-recovery.md)。
+[F_35](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_system-plugin-recovery.md)。
 
 ## 会话运行状态查询（2026-12-07）
 
-负责人：刘瑜。新增 `ops.session.state()` / `session.state`，复用既有 Runtime 快照与公共查询链；本项不包含会话标签。实现、完整调用链、输入输出填写说明、可安装命令示例和验证记录见 [F_20261207_1540_session-state](../../../../.agents/agent-docs/features/F_20261207_1540_session-state.md)，当前契约见 [S_22](../../../../.agents/agent-docs/specs/jiuwenswarm/extensions_v2/S_22_session-state.md)。S_21 已由在途配置扩展占用，沿用编号、不重排历史文档。开发与验证状态以该特性记录为准。
+负责人：刘瑜。新增 `ops.session.state()` / `session.state`，复用既有 Runtime 快照与公共查询链；本项不包含会话标签。实现、完整调用链、输入输出填写说明、可安装命令示例和验证记录见 [F_20261207_1540_session-state](../../../../.agents/agent-docs/feature-impl/F_20261207_1540_session-state.md)，当前契约见 [S_22](../../../../.agents/agent-docs/specs/jiuwenswarm/extensions_v2/S_22_session-state.md)。S_21 已由在途配置扩展占用，沿用编号、不重排历史文档。开发与验证状态以该特性记录为准。

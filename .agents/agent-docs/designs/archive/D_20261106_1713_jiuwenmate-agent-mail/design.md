@@ -74,7 +74,7 @@ source_plan: ../../../development-plans/P_20261029_jiuwenmate.md#plan-D-20261106
 
 | 实施单元 | 当前代码输入 | 适用边界 |
 | --- | --- | --- |
-| [F_25](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_25_agent-mail.md) | 本地 Agent Mail provider、运行时服务和工具提供员工级 CLI 环境、授权状态及邮件操作入口。 | 目录与进程隔离不代表操作系统 Keychain 已按员工隔离；真实邮箱授权及写操作不能凭组件测试宣称通过。 |
+| [F_25](../../../feature-impl/F_20261023_jiuwenmate-agent-mail_agent-mail.md) | 本地 Agent Mail provider、运行时服务和工具提供员工级 CLI 环境、授权状态及邮件操作入口。 | 目录与进程隔离不代表操作系统 Keychain 已按员工隔离；真实邮箱授权及写操作不能凭组件测试宣称通过。 |
 
 ## 4. 总体方案与设计取舍
 
@@ -131,7 +131,7 @@ LocalAgentMailRuntime 使用固定版本 CLI，在按 namespace/agent 派生的�
 
 | 实施单元 | 实施记录与独立边界 | 现有回归入口 |
 | --- | --- | --- |
-| F_25 | [F_25 JiuwenMate 员工 Agent Mail 本地接入：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_25_agent-mail.md) | [test_agent_mail_local_provider.py](../../../../../tests/unit_tests/server/jiuwenmate/test_agent_mail_local_provider.py)、[test_agent_mail_runtime.py](../../../../../tests/unit_tests/server/jiuwenmate/test_agent_mail_runtime.py) |
+| F_25 | [F_25 JiuwenMate 员工 Agent Mail 本地接入：实施与决策记录](../../../feature-impl/F_20261023_jiuwenmate-agent-mail_agent-mail.md) | [test_agent_mail_local_provider.py](../../../../../tests/unit_tests/server/jiuwenmate/test_agent_mail_local_provider.py)、[test_agent_mail_runtime.py](../../../../../tests/unit_tests/server/jiuwenmate/test_agent_mail_runtime.py) |
 
 最低开发前置是取得本专题实际消费的已有 DTO、可信上下文、配置或端口，可用可控时钟、存储和平台替身独立验证本职责。真实模型、应用凭据或平台条件只在相应联合验收中要求；不把所有关联专题互相列为必须等待的开工条件。
 
@@ -173,7 +173,7 @@ LocalAgentMailRuntime 使用固定版本 CLI，在按 namespace/agent 派生的�
 
 ### 2026-11-07 生命周期校准
 
-依据用户本次授权，核对[既有开发计划](../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md)中的 JM-25 及 [F_25_agent-mail](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_25_agent-mail.md)，仅校准已有专题的管理阶段。本地 CLI、授权状态、邮箱资料核对及工具已有实现和本地验证；F_25 明确腾讯 OAuth 与真实邮箱读写待人工验收，尚无整个专题的交付确认。
+依据用户本次授权，核对[既有开发计划](../../../../../jiuwenswarm/server/jiuwenmate/docs/designs/jiuwenmate-development-plan.md)中的 JM-25 及 [F_25_agent-mail](../../../feature-impl/F_20261023_jiuwenmate-agent-mail_agent-mail.md)，仅校准已有专题的管理阶段。本地 CLI、授权状态、邮箱资料核对及工具已有实现和本地验证；F_25 明确腾讯 OAuth 与真实邮箱读写待人工验收，尚无整个专题的交付确认。
 
 实际实施已发生，迁入 active，status 为 in-development；等待验收或交付确认不自动等于 on-hold，本次没有新的暂停决定。原作者、created、历史确认和验证事实保留；不补 approved-date、验收日期或评审人。本次未重跑业务测试，也未重新执行平台验收；2026-11-06 的 draft 记录保留为当日事实，当前阶段以 frontmatter 为准。
 
@@ -187,7 +187,7 @@ LocalAgentMailRuntime 使用固定版本 CLI，在按 namespace/agent 派生的�
 
 | 原实施标识 | 历史设计输入 | 实际实施与证据 |
 | --- | --- | --- |
-| F_25_agent-mail | [F_25_agent-mail.md](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_25_agent-mail.md#%E8%83%8C%E6%99%AF%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_25 JiuwenMate 员工 Agent Mail 本地接入：实施与决策记录](../../../../../jiuwenswarm/server/jiuwenmate/docs/features/F_25_agent-mail.md) |
+| F_25_agent-mail | [F_25_agent-mail.md](../../../feature-impl/F_20261023_jiuwenmate-agent-mail_agent-mail.md#%E8%83%8C%E6%99%AF%E4%B8%8E%E8%8C%83%E5%9B%B4) | [F_25 JiuwenMate 员工 Agent Mail 本地接入：实施与决策记录](../../../feature-impl/F_20261023_jiuwenmate-agent-mail_agent-mail.md) |
 
 开发交接以本目标、现行契约、第 5 节权威边界和第 8 节通过条件为依据；需要决策的目标变化先确认。本文不授权功能实现、提交、推送、平台操作或 PR；实际结果和未覆盖范围继续由关联 F 记录。
 

@@ -1,6 +1,6 @@
 # session.receive 规约
 
-最近修订：2026-11-02。关联特性：[F_26](../features/F_26_session-receive.md)。本次开发契约，验收状态见[开发计划 EXTV2-24](../designs/extensions-v2-development-plan.md#extv2-24-跨会话接收入队前扩展)。
+最近修订：2026-11-02。关联特性：[F_26](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_session-receive.md)。本次开发契约，验收状态见[开发计划 EXTV2-24](../designs/extensions-v2-development-plan.md#extv2-24-跨会话接收入队前扩展)。
 
 ## 1. 范围与依据
 
@@ -35,4 +35,4 @@ SessionReceiveInput 包含 SessionReceiveOrigin、text、可选 SessionReceiveEv
 
 ## 6. 关联与验证索引
 
-发送契约见 [S_13](S_13_session-send.md)；用户案例、完整调用链、字段解释和实际验证见 [F_26](../features/F_26_session-receive.md)。
+发送契约见 [S_13](S_13_session-send.md)；用户案例、完整调用链、字段解释和实际验证见 [F_26](../../../../.agents/agent-docs/feature-impl/F_extensions-v2_session-receive.md)。

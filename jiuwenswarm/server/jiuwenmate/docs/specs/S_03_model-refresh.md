@@ -7,7 +7,7 @@
 | 编号 / slug | S_03 / model-refresh |
 | 修订日期 | 2026-11-04 |
 | 关联模块 | AgentServer 模型配置保存、JiuwenMateWebAdapter、Gateway Web 代理、模型设置页面 |
-| 关联 feature | [F_02](../features/F_02_colleague-management.md) |
+| 关联 feature | [F_02](../../../../../.agents/agent-docs/feature-impl/F_20261013_jiuwenmate-employee-config-and-connections_colleague-management.md) |
 
 ## 1. 范围与适用条件
 
@@ -62,4 +62,4 @@
 - 保存回执、串行合并、代次、状态代理与关闭：`tests/unit_tests/server/jiuwenmate/test_model_refresh.py`。
 - 真实 SQLite 发布、草稿及配置来源：`tests/unit_tests/server/test_config_adapter_permission_reload.py`、`test_persistent_agent_service.py`。
 - 页面轮询与失败提示：前端 `tests/modelRefreshStatus.test.mjs`。
-- 命令、执行结果及未验证范围统一见 [F_02 第 8 节](../features/F_02_colleague-management.md#8-验证设计执行记录与结论)。
+- 命令、执行结果及未验证范围统一见 [F_02 第 8 节](../../../../../.agents/agent-docs/feature-impl/F_20261013_jiuwenmate-employee-config-and-connections_colleague-management.md#8-验证设计执行记录与结论)。

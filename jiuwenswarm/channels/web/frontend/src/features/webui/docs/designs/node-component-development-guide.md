@@ -1,7 +1,7 @@
 # WebUI 渲染节点组件开发模板
 
 最近修订于 2026-12-16。本文面向新增 WebUI 渲染节点组件的开发者。示例中的 `Meter` 仅用于演示接入流程。
-新增事件类型、槽位和 Ops 分别见[内置事件开发模板](../../../../../../../../extensions_v2/docs/designs/builtin-event-development-guide.md)与[F_07 界面项与交互](../../../../../../../../extensions_v2/docs/features/F_07_ui-contributions.md)。
+新增事件类型、槽位和 Ops 分别见[内置事件开发模板](../../../../../../../../extensions_v2/docs/designs/builtin-event-development-guide.md)与[F_07 界面项与交互](../../../../../../../../../.agents/agent-docs/feature-impl/F_extensions-v2_ui-contributions.md)。
 
 设计、开发、测试和检视都应先按 [S_17 的职责边界](../../../../../../../../extensions_v2/docs/specs/S_17_webui-component-props.md#宿主与插件的职责边界)判断问题归属。
 例如，插件需要在选择菜单项后关闭气泡并打开编辑窗，就由插件在同一次重绘中更新两者的 `open`。
@@ -263,7 +263,7 @@ export function createComponentRendererRegistry() {
 - `docs/specs/S_01_components.md`：组件清单、必要时新增不变量（C-NN）、限制与验证入口。
 - `docs/features/F_01_antd-components.md`：组件范围与数量、模块职责、渲染与外观行为、验证入口。
 - `extensions_v2/webui/README.md`：插件可用的组件列表与写法（组件对插件开放时）。
-- 涉及槽位根组件时同步 [F_07](../../../../../../../../extensions_v2/docs/features/F_07_ui-contributions.md) 与 [F_08](../../../../../../../../extensions_v2/docs/features/F_08_frontend-render.md)。
+- 涉及槽位根组件时同步 [F_07](../../../../../../../../../.agents/agent-docs/feature-impl/F_extensions-v2_ui-contributions.md) 与 [F_08](../../../../../../../../../.agents/agent-docs/feature-impl/F_extensions-v2_frontend-render.md)。
 - 更新各文档的"最近修订"日期。
 
 ### 3.8 完成后检查清单
@@ -319,7 +319,7 @@ uv run pytest tests/unit_tests/extensions_v2/webui/test_webui_events.py
 相关文档：
 
 - [S_01 组件规则](../specs/S_01_components.md)
-- [F_01 WebUI 组件目录与渲染适配](../features/F_01_antd-components.md)
-- [F_08 前端渲染](../../../../../../../../extensions_v2/docs/features/F_08_frontend-render.md)
+- [F_01 WebUI 组件目录与渲染适配](../../../../../../../../../.agents/agent-docs/feature-impl/F_webui_antd-components.md)
+- [F_08 前端渲染](../../../../../../../../../.agents/agent-docs/feature-impl/F_extensions-v2_frontend-render.md)
 - [扩展 V2 WebUI 插件用法](../../../../../../../../extensions_v2/webui/README.md)
 - [内置事件开发模板](../../../../../../../../extensions_v2/docs/designs/builtin-event-development-guide.md)
