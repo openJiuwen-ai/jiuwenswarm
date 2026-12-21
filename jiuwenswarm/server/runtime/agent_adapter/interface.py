@@ -2944,7 +2944,7 @@ class JiuWenSwarm:
         return await self._get_management_requests()._handle_skilldev_request(request)
 
     async def _handle_mcp_request(self, request: AgentRequest) -> AgentResponse | None:
-        """Handle enterprise mcp.* plaza / connect RPCs before _ensure_adapter."""
+        """Handle mcp.* marketplace and connection RPCs before _ensure_adapter."""
         from types import SimpleNamespace as _SNS
 
         from jiuwenswarm.server.runtime.mcp.ops_dispatch import (
@@ -2959,7 +2959,14 @@ class JiuWenSwarm:
         params = dict(request.params) if isinstance(request.params, dict) else {}
         metadata = request.metadata if isinstance(request.metadata, dict) else None
         manager = self._ensure_connector_source_manager()
-        services = _SNS(agent_manager=self)
+        # Catalog reads use the facade ConnectorSourceManager. Live-agent
+        # side effects (credential sync, unregister, skill-rail refresh) must
+        # fan out through the request-bound AgentManager. The stateless
+        # Runtime fallback is a bare JiuWenSwarm with no adapter, so using
+        # ``self`` here would silently skip those updates.
+        from jiuwenswarm.runtime.context import get_current_agent_manager
+
+        services = _SNS(agent_manager=get_current_agent_manager() or self)
 
         try:
             ok, payload = await execute_mcp_method(
