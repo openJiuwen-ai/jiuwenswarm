@@ -1,7 +1,7 @@
 {
   "package_type": "extension",
   "schemaVersion": 1,
-  "package": {"id": "example.session-metadata", "domain": "agentserver", "version": "1.0.0"},
+  "package": {"id": "example.session-metadata", "domain": "agentserver", "version": "1.0.1"},
   "display": {
     "name": {"zh": "会话属性查询示例", "en": "Session properties example"},
     "description": {

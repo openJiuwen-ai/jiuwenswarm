@@ -117,4 +117,5 @@ CORE 沿用已有读取服务，不调用迁移写回逻辑。保存的元数据
 - 安装[示例插件](../../../examples/extensions_v2/session_metadata/README.md)，在 A 添加 `review` 标签，在 A、B、A 依次发送 `/session_metadata`，检查绑定 ID、标签及 `surfaces`。移除标签后重查应为空。
 - 实际 Web Gateway、Front 和 Worker 联调验证了 A → B → A 的隔离。生命周期插件在 `session.start` 和 `session.attach` 中可读到当前资料。唯一界面离开后在 `session.detach` 中读取原会话，关联类型为 `[]`。普通对话使用本地模型协议模拟服务。
 - [插件安装和结果测试](../../../tests/unit_tests/extensions_v2/test_session_metadata.py)覆盖无归属信息、归属冲突、返回副本、界面去重与移除。[公共链测试](../../../tests/unit_tests/extensions_v2/test_session_query_events.py)覆盖同名事件和 USER 拒绝。
+- `/session_metadata` 的命令 Handler 直接处理查询异常，避免命令被当作普通消息交给模型。在 AgentServer 安装示例后通过 Gateway 发送命令，其他插件明确拒绝时返回 `{"error":"DENIED"}`，存储的 `tags` 为 `null` 时返回 `{"error":"METADATA_UNAVAILABLE"}`。两次命令均未产生模型请求。
 - 当前只读已提交的资料，读取本身不写回。发送命令的正常对话记录仍可能更新标题、最近消息时间和计数。

@@ -18,7 +18,7 @@ from jiuwenswarm.extensions_v2.event_types.session_queries import SessionQueryEr
 from jiuwenswarm.runtime.session_lifecycle import (
     SessionDescriptor, SessionForegroundEvent, SessionKind, SessionLifecycleTarget,
 )
-from jiuwenswarm.server.runtime.commands.run_command_events import dispatch_server_run_command
+from jiuwenswarm.server.runtime.commands.run_command_events import NativeCommandResult, dispatch_server_run_command
 from jiuwenswarm.server.runtime.session import session_history, session_metadata
 from jiuwenswarm.server.runtime.session.attach_notifications import ExtensionSessionAttachParticipant
 from jiuwenswarm.server.runtime.session.query_metadata import read_session_metadata_view
@@ -55,15 +55,17 @@ def test_metadata_uses_bound_session_and_returns_public_copy(saved):
 
 
 async def _properties(bus, sid):
+    execute = AsyncMock(return_value=NativeCommandResult(None))
     result = await dispatch_server_run_command(
         bus, SessionContext(sid), command="session_metadata", args="", origin=CommandOrigin("composer"),
-        execute=AsyncMock(), record_context=AsyncMock(),
+        execute=execute, record_context=AsyncMock(),
     )
+    execute.assert_not_awaited()
     return json.loads(result.output.text)
 
 
-@pytest.mark.asyncio
-async def test_installed_plugin_reads_session_properties_across_views(saved, tmp_path, monkeypatch):
+@pytest.fixture
+async def installed(tmp_path, monkeypatch):
     monkeypatch.setattr(assembly, "_ASSEMBLY", None)
     monkeypatch.setattr(assembly, "resolve_install_dir", lambda: tmp_path / "installed")
     monkeypatch.setattr(assembly, "resolve_install_report_path", lambda: tmp_path / "report.yaml")
@@ -79,22 +81,46 @@ async def test_installed_plugin_reads_session_properties_across_views(saved, tmp
                 if path.is_file():
                     package.write(path, path.name)
         assert (await host.manager.install([archive]))[0].status == "SUCCESS"
-        descriptor = SessionDescriptor(session_id="session-a", channel_id="web", mode="agent.work.normal",
-                                       work_mode="work")
-        target = SessionLifecycleTarget(descriptor, SessionKind.AGENT)
-        for view, surface in (("one", "desktop"), ("two", "desktop"), ("cli", "terminal")):
-            participant.associations.commit(
-                SessionForegroundEvent(target, view, True), SessionContext("session-a"), surface=surface,
-            )
-        value = await _properties(host.bus, "session-a")
-        assert value["session_id"] == value["metadata"]["session_id"] == "session-a"
-        assert value["metadata"]["tags"] == ["review"]
-        assert value["surfaces"] == ["terminal", "desktop"]
-        assert value["version"]["version"] == version.get_runtime_version()
-        assert value["version"]["base"] == version.VERSION
-        participant.associations.forget_view("web", "cli")
-        assert (await _properties(host.bus, "session-a"))["surfaces"] == ["desktop"]
-        other = await _properties(host.bus, "session-b")
-        assert other["session_id"] == "session-b" and other["metadata"] is None and other["surfaces"] == []
+        yield host.bus, participant.associations
     finally:
         await assembly.shutdown_extensions()
+
+
+@pytest.mark.asyncio
+async def test_installed_plugin_reads_session_properties_across_views(saved, installed):
+    bus, associations = installed
+    descriptor = SessionDescriptor(session_id="session-a", channel_id="web", mode="agent.work.normal",
+                                   work_mode="work")
+    target = SessionLifecycleTarget(descriptor, SessionKind.AGENT)
+    for view, surface in (("one", "desktop"), ("two", "desktop"), ("cli", "terminal")):
+        associations.commit(
+            SessionForegroundEvent(target, view, True), SessionContext("session-a"), surface=surface,
+        )
+    value = await _properties(bus, "session-a")
+    assert value["session_id"] == value["metadata"]["session_id"] == "session-a"
+    assert value["metadata"]["tags"] == ["review"]
+    assert value["surfaces"] == ["terminal", "desktop"]
+    assert value["version"]["version"] == version.get_runtime_version()
+    assert value["version"]["base"] == version.VERSION
+    associations.forget_view("web", "cli")
+    assert (await _properties(bus, "session-a"))["surfaces"] == ["desktop"]
+    other = await _properties(bus, "session-b")
+    assert other["session_id"] == "session-b" and other["metadata"] is None and other["surfaces"] == []
+
+
+@pytest.mark.asyncio
+async def test_metadata_command_handles_denial_without_fallback(saved, installed):
+    bus, _ = installed
+
+    async def deny(event, ops, next_handler):
+        return {"deny": "private policy reason"}
+
+    bus.register_event_handler("session.metadata", deny, {})
+    assert await _properties(bus, "session-a") == {"error": "DENIED"}
+
+
+@pytest.mark.asyncio
+async def test_metadata_command_handles_invalid_tags_without_fallback(saved, installed):
+    bus, _ = installed
+    saved.write_text('{"session_id":"session-a","tags":null}', encoding="utf-8")
+    assert await _properties(bus, "session-a") == {"error": "METADATA_UNAVAILABLE"}
