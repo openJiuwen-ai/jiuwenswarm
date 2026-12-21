@@ -6132,6 +6132,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                 revealSessionId={activeNav === 'chat' ? appEditSessionToReveal : null}
                 onSessionRevealed={handleAppEditSessionRevealed}
                 onNew={(options) => requestSessionNavigation('new', options)}
+                onRestartPluginPage={() => setWebUIPageRefreshKey((key) => key + 1)}
                 onSelect={requestSessionNavigation}
                 onSelectDesignSession={handleSelectDesignSession}
                 activeDesignSessionId={route.kind === 'design-project' ? route.sessionId : undefined}

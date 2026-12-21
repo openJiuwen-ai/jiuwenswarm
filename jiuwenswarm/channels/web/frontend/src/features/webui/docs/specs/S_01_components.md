@@ -42,7 +42,7 @@
 - application.sidebar.footer 是应用级 list 槽位，不依赖聊天 session；最多显示 3 个实例，优先显示有效帧，在左侧图标栏底部排列，每个实例最大宽度与侧栏一致、最大高度为 48px，超出内容由实例自身裁剪，宿主为底部保留 12px 间距。侧栏导航区高度不足时独立滚动，footer 位于该滚动区之外，始终完整显示。
 - conversation.input.model.before 是会话级 list 槽位，位于输入框下方工具栏的模型选择器左侧；横向排列、最多显示 3 个实例，优先显示有效帧，超出宽度由槽位容器裁剪以避免挤压模型名与发送按钮。录音态通过 CSS 隐藏容器，不卸载槽位实例。
 - task.mode.menu 是应用级 list 槽位，只接受 ModeItem 根（槽位规则 strictRoot），位于任务侧边栏顶部模式切换下拉菜单的内置模式项（工作 / Code / 设计 / ACP）下方并与之平级，不设分割线。宿主直接复用内置模式项的 DOM 与样式渲染图标、标题、副标题与右侧勾选态，顶部触发器同步显示当前选中的模式标题；点击启用项后收起菜单、按标准 `webui.dispatch` 派发 `ui.click`（若节点声明），并以同包同 `instanceKey` 打开应用级 `task.mode.main` 主页面（保留左侧会话栏）。
-- task.mode.main 是应用级 single 槽位（`keep-mounted`），与 `task.function.main` 一致，允许 Iframe 专用根与普通组件树。
+- task.mode.main 是应用级 single 槽位（`keep-mounted`），与 `task.function.main` 一致，允许 Iframe 专用根与普通组件树。主页面沿用左侧会话栏；在自定义模式主页面点击“新建任务”时重载当前插件页面而不离开该模式。主侧栏与 peek 侧栏共享同一份 `task.mode.menu` 挂载和模式项；已匹配到当前目标后若对应 ModeItem 消失，主页面关闭并回到会话列表。Iframe 根在主页面中隐藏宿主工具栏以铺满工作区。
 - application.background 是 Gateway 应用级单实例槽位，只接受 MediaSurface 根（槽位规则 strictRoot）。WebUIBackgroundHost 在应用根部全窗口底层挂载该槽位，不接收输入与焦点；宿主策略与消息协议见 [Gateway S_07](../../../../../../../../gateway/extensions_v2/docs/specs/S_07_media-surface.md)。
 - `application.splash` 只接受 MediaSurface 根，由 WebUISplashGate 播放。每个启动标识最多自动尝试一次，门控开放前 `application.entry` 对话框不弹出。优先使用本轮 WebUI 发布清单，按 `order`、包 ID、视图 ID 升序选取第一项。只有未选中 WebUI 开场时才使用 Gateway 的有效提供者列表，保留停用、自定义顺序和无自定义时的配色优先规则，只取第一项。原有手动预览与主题规则不变。
 - 页面已有本轮索引地址时直接读取其声明。否则 `/extension-splash/hint` 的 `webuiCandidates` 只决定是否等待发布，明确无候选不等待，未知最多等待 3 秒，有候选的发现与准备阶段总计最多 30 秒。候选不授权加载未发布资源。选定前发布通知使旧查询失效，选定后失败、跳过、超时均结束本轮开场。选中包和依赖按发布顺序提前注册，同一激活的普通视图与设置项等配置就绪再开放，不重复注册。

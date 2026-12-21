@@ -4,7 +4,7 @@ import type { LocalizedText } from '../catalog/components/localizedText.ts';
 import { preferenceVersion, readInstanceVisibility, subscribePreferences } from '../client/preferences.ts';
 import type { WebUINormalizedTarget } from '../contracts/normalized.ts';
 import { resolveLocalizedText } from '../renderer/useLocalizedText.ts';
-import type { WebUIMountHandle } from '../runtime/types.ts';
+import type { WebUIMountHandle, WebUIRuntime } from '../runtime/types.ts';
 import { useOptionalWebUIAppContext } from './WebUIProvider.tsx';
 import type { ExtensionContext } from '../../webuiExtensionsV2/extensionSdkTypes';
 import { WebUIExtensionSlot, useWebUIExtensionContext } from '../../webuiExtensionsV2/WebUIExtensionRoot';
@@ -30,9 +30,37 @@ const noopSubscribe = (): (() => void) => () => undefined;
 const emptySnapshot = () => '';
 const noItems: readonly WebUIModeMenuItem[] = Object.freeze([]);
 
+interface SharedModeMenuOwner {
+  handle: WebUIMountHandle;
+  consumers: number;
+}
+
+const modeMenuOwners = new WeakMap<WebUIRuntime, SharedModeMenuOwner>();
+
+function acquireModeMenuOwner(runtime: WebUIRuntime): WebUIMountHandle {
+  const existing = modeMenuOwners.get(runtime);
+  if (existing) {
+    existing.consumers += 1;
+    return existing.handle;
+  }
+  const handle = runtime.mountSlot('', TASK_MODE_MENU_SLOT, { scope: 'application' });
+  modeMenuOwners.set(runtime, { handle, consumers: 1 });
+  void handle.notifyReady();
+  return handle;
+}
+
+function releaseModeMenuOwner(runtime: WebUIRuntime, handle: WebUIMountHandle): void {
+  const existing = modeMenuOwners.get(runtime);
+  if (!existing || existing.handle !== handle) return;
+  existing.consumers -= 1;
+  if (existing.consumers > 0) return;
+  modeMenuOwners.delete(runtime);
+  handle.release();
+}
+
 /**
- * Mounts the application-scoped `task.mode.menu` slot and exposes structured `ModeItem`
- * declarations for the host mode switcher to render with native menu DOM and styles.
+ * Shares one application-scoped `task.mode.menu` mount per runtime and exposes structured
+ * `ModeItem` declarations for the host mode switcher to render with native menu DOM and styles.
  */
 export function useWebUIModeItems({
   enabled = true,
@@ -94,12 +122,11 @@ export function useWebUIModeItems({
         aliveRef.current = false;
       };
     }
-    const owner = runtime.mountSlot('', TASK_MODE_MENU_SLOT, { scope: 'application' });
+    const owner = acquireModeMenuOwner(runtime);
     setHandle(owner);
-    void owner.notifyReady();
     return () => {
       aliveRef.current = false;
-      owner.release();
+      releaseModeMenuOwner(runtime, owner);
     };
   }, [runtime, enabled]);
 

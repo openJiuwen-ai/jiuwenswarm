@@ -810,7 +810,7 @@ export function ConversationSidebar({
     items: pluginModeItems,
     activateItem: activatePluginModeItem,
     localViews: pluginModeLocalViews,
-  } = useWebUIModeItems({ enabled: !enterprise && !peek, workMode });
+  } = useWebUIModeItems({ enabled: !enterprise, workMode });
 
   const activePluginModeItem = useMemo(
     () => (

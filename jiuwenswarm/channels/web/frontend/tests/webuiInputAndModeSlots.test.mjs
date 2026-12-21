@@ -538,6 +538,99 @@ test('ConversationSidebar peek instance does not mount task.mode.menu twice', as
   }
 });
 
+test('ConversationSidebar restarts the plugin page from both main and peek new-task actions', async () => {
+  const previousWorkspace = useWorkspaceStore.getState();
+  window.__JIUWENSWARM_EDITION__ = 'personal';
+  useWorkspaceStore.setState({ workMode: 'work', projects: [], pinnedSessions: [], loadProjects: async () => true });
+
+  try {
+    await withWebUI(async ({ transport, runtime, registry, root }) => {
+      const activePage = {
+        scope: 'application',
+        sessionId: '',
+        slotId: 'task.mode.main',
+        packageId: 'pkg.dataswarm',
+        instanceKey: 'data-analysis',
+      };
+      let newCalls = 0;
+      let restartCalls = 0;
+      const sidebarProps = {
+        activeSessionId: null,
+        onNew: () => {
+          newCalls += 1;
+        },
+        onRestartPluginPage: () => {
+          restartCalls += 1;
+        },
+        onSelect: noop,
+        onOpenCron: noop,
+        isCronActive: false,
+      };
+
+      await act(async () => {
+        root.render(
+          createElement(
+            I18nextProvider,
+            { i18n },
+            createElement(
+              WebUIProvider,
+              { runtime, registry },
+              createElement(
+                WebUISlotProvider,
+                { sessionId: null, activePage },
+                createElement(
+                  'div',
+                  null,
+                  createElement(ConversationSidebar, { key: 'main', ...sidebarProps, peek: false }),
+                  createElement(ConversationSidebar, { key: 'peek', ...sidebarProps, peek: true }),
+                ),
+              ),
+            ),
+          ),
+        );
+      });
+
+      await act(async () => {
+        transport.injectRenderFrame({
+          target: {
+            scope: 'application',
+            slot_id: 'task.mode.menu',
+            package_id: 'pkg.dataswarm',
+            instance_key: 'data-analysis',
+          },
+          schema_version: 1,
+          revision: 1,
+          mode: 'replace',
+          root: {
+            component: 'ModeItem',
+            props: { title: { zh: '数据分析', en: 'Data Analysis' } },
+            events: { 'ui.click': { id: 'mode.dataswarm' } },
+          },
+        });
+      });
+
+      const labels = [...document.querySelectorAll('[data-testid="multi-session-work-mode-label"]')];
+      assert.deepEqual(
+        labels.map((label) => label.textContent),
+        ['数据分析', '数据分析'],
+        'main and peek sidebars must share the active custom mode display',
+      );
+
+      const newTaskButtons = [...document.querySelectorAll('[data-testid="multi-session-new-conversation-button"]')];
+      assert.equal(newTaskButtons.length, 2);
+      await act(async () => newTaskButtons[0].click());
+      await act(async () => newTaskButtons[1].click());
+
+      assert.equal(restartCalls, 2, 'new task in a custom mode must reload the plugin page');
+      assert.equal(newCalls, 0, 'new task in a custom mode must not navigate away to chat');
+    });
+  } finally {
+    useWorkspaceStore.setState(previousWorkspace, true);
+    delete window.__JIUWENSWARM_EDITION__;
+    localStorage.clear();
+  }
+});
+
 test('ConversationSidebar closes the plugin page when its task.mode.main target disappears', async () => {
   const previousWorkspace = useWorkspaceStore.getState();
   window.__JIUWENSWARM_EDITION__ = 'personal';
