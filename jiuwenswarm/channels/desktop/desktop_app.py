@@ -581,6 +581,7 @@ def _build_child_env(
     if name == "gateway":
         prepare_local_gateway_config(env)
         env.setdefault("JIUWENSWARM_GATEWAY_CONFIG_DIR", str(get_gateway_config_dir()))
+        env.setdefault("AGENT_GATEWAY_APP_DISPLAY_NAME", DISPLAY_NAME)
     # 桌面锁定: 仅 web 静态服务的对话页面入口需要校验 token,
     # 其他子进程不注入, API/WS 保持原有访问规则。
     if desktop_token and name == "web":
