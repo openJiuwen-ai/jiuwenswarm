@@ -2633,7 +2633,8 @@
   gap: 8px;
   padding: 0 4px;
   border-radius: 0 0 24px 24px;
-  background: var(--color-action-secondary);
+  /* 与输入框外层同一表面：默认即次要操作区底色，主题背景下随外层一起透明 */
+  background: var(--color-chat-composer-context-surface);
 }
 
 .chat-work-select {
@@ -2652,7 +2653,7 @@
   padding: 0 12px;
   border: 0;
   border-radius: 8px;
-  background: var(--color-action-secondary);
+  background: var(--color-chat-composer-context-surface);
   color: var(--color-text-primary);
   font-size: 12px;
   line-height: 18px;
