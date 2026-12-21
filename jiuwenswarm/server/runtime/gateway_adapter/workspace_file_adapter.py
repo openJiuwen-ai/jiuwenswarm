@@ -28,8 +28,9 @@ import mimetypes
 import os
 import stat
 import tempfile
+import threading
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Final
 
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
@@ -76,6 +77,25 @@ _VERIFIED_DOWNLOAD_CHUNK_MAX_BYTES: Final[int] = 512 * 1024
 #: 由 ``/file-api/download`` 分块拉取，避免单帧 PayloadTooBig 打断内部 WS。
 _WORKSPACE_E2A_INLINE_MAX_BYTES: Final[int] = 4 * 1024 * 1024
 _WORKSPACE_DOWNLOAD_TOKEN_TTL_SECONDS: Final[int] = 600
+#: ``file.upload_chunk`` 服务端认领的上传目标记忆时长与容量上限。
+_UPLOAD_CHUNK_TRACK_TTL_SECONDS: Final[int] = 3600
+_UPLOAD_CHUNK_TRACK_MAX_ENTRIES: Final[int] = 4096
+
+
+def _validate_upload_rel_path(rel_path: str) -> bool:
+    """只允许写入 uploads 目录，拒绝配置/密钥和越界路径。"""
+    if not rel_path or rel_path.startswith("/") or "\\" in rel_path or ":" in rel_path:
+        return False
+    parts = PurePosixPath(rel_path).parts
+    if not parts or any(part in ("", ".", "..") for part in parts):
+        return False
+    if any(part.lower() in {"config", "logs"} for part in parts):
+        return False
+    if not any(part.lower() == "uploads" for part in parts[:-1]):
+        return False
+    if any(part.lower().startswith(".env") for part in parts):
+        return False
+    return True
 
 
 def _workspace_e2a_inline_max_bytes() -> int:
@@ -209,6 +229,11 @@ def _resolve_within_workspace(raw: str | None, base: Path) -> Path | None:
 
 class WorkspaceFileAdapter(GatewayAdapter):
     """工作区与文件域适配器：media/document/path/upload/file_import/im_file_persist。"""
+
+    def __init__(self) -> None:
+        self._upload_lock = threading.Lock()
+        # (session_id, upload_id) -> (resolved target path, rel_path, created_at)
+        self._upload_targets: dict[tuple[str, str], tuple[Path, str, float]] = {}
 
     methods: frozenset[str] = frozenset(
         {
@@ -654,7 +679,7 @@ class WorkspaceFileAdapter(GatewayAdapter):
         is_final = bool(params.get("final", False))
         if not upload_id or not rel_path or not isinstance(raw_chunk, str):
             return build_error_response(request, "upload_id, target_rel_path and data are required", code="BAD_REQUEST")
-        if rel_path.startswith("/") or ".." in rel_path.split("/"):
+        if not _validate_upload_rel_path(rel_path):
             return build_error_response(request, "invalid_target_path", code="BAD_REQUEST")
         try:
             chunk = base64.b64decode(raw_chunk, validate=True)
@@ -663,21 +688,47 @@ class WorkspaceFileAdapter(GatewayAdapter):
         if not chunk:
             return build_error_response(request, "data is empty", code="BAD_REQUEST")
 
-        target = (
-            Path(resolved_path).resolve(strict=False)
-            if resolved_path
-            else (get_user_workspace_dir() / rel_path).resolve(strict=False)
-        )
-        if not is_path_within_user_dirs(str(target)):
+        key = (request.session_id or "", upload_id)
+        now = time.monotonic()
+        expected_target = (get_user_workspace_dir() / rel_path).resolve(strict=False)
+        if not is_path_within_user_dirs(str(expected_target)):
             return build_error_response(request, "path_outside_workspace", code="BAD_REQUEST")
+        with self._upload_lock:
+            self._upload_targets = {
+                item_key: item
+                for item_key, item in self._upload_targets.items()
+                if now - item[2] < _UPLOAD_CHUNK_TRACK_TTL_SECONDS
+            }
+            tracked = self._upload_targets.get(key)
+        if tracked is None:
+            if resolved_path:
+                # 首块必须由服务端根据 target_rel_path 分配目标，拒绝客户端直接指定。
+                return build_error_response(request, "invalid_resolved_path", code="BAD_REQUEST")
+            target = expected_target
+        else:
+            target = tracked[0]
+            if resolved_path and Path(resolved_path).resolve(strict=False) != target:
+                return build_error_response(request, "invalid_resolved_path", code="BAD_REQUEST")
+            if not is_path_within_user_dirs(str(target)):
+                return build_error_response(request, "path_outside_workspace", code="BAD_REQUEST")
         try:
-            if not resolved_path:
+            if tracked is None:
                 # 首块用独占创建（O_EXCL）认领同名去重槽位：并发首块
                 # check-then-write 会写进同一路径互相覆盖。后续块 append 到
-                # 本上传已认领的 resolved_path，无同名竞态。
+                # 本上传已认领的目标，无同名竞态。
                 target = await asyncio.to_thread(atomic_write_unique, target, chunk)
+                if not is_final:
+                    with self._upload_lock:
+                        self._upload_targets[key] = (target, rel_path, now)
+                        while len(self._upload_targets) > _UPLOAD_CHUNK_TRACK_MAX_ENTRIES:
+                            self._upload_targets.pop(next(iter(self._upload_targets)))
             else:
+                if target.is_symlink():
+                    return build_error_response(request, "invalid_target_path", code="BAD_REQUEST")
                 await asyncio.to_thread(_append_upload_chunk, target, chunk)
+                if is_final:
+                    with self._upload_lock:
+                        self._upload_targets.pop(key, None)
             size = target.stat().st_size
         except OSError as exc:
             logger.warning("[WorkspaceFileAdapter] file.upload_chunk write failed: %s", exc)
