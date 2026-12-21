@@ -153,6 +153,9 @@ async def test_background_question_keeps_session_control_until_answered():
     agent = object()
 
     async def ask() -> bool:
+        # The worker routes versioned processing status frames by execution channel.
+        [execution] = runtime.get_session_snapshot(sid).executions
+        assert execution.channel_id == "web"
         event = RuntimeEvent(rid, "web", sid, {"event_type": "chat.ask_user_question", "request_id": "question"})
         return await runtime.record_background_interaction(event)
 

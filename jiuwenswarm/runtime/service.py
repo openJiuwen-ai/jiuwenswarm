@@ -1223,6 +1223,7 @@ class AgentRuntime:
 
         return await self._session_coordinator.run_unary(
             session_id, request_id, SessionWorkKind.BACKGROUND_NOTIFICATION, run,
+            channel_id="web",
         )
 
     async def record_background_interaction(self, event: RuntimeEvent) -> bool:
