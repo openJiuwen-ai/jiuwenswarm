@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
@@ -22,7 +22,7 @@ from jiuwenswarm.gateway.channel_manager.web.web_method_register.long_horizon im
     run_long_horizon_stage_action,
 )
 
-NOW = datetime(2026, 9, 16, 12, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
+SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 
 class FakeCron:
@@ -93,17 +93,21 @@ def web_context(workspace, fake_cron):
     )
 
 
-def _seed_due_task(workspace) -> LongHorizonTask:
+def _seed_due_task(workspace, *, pending_overdue: bool = False) -> LongHorizonTask:
+    # The inbox compares pending stages against the real clock on every RPC.
+    now = datetime.now(SHANGHAI)
+    release = now + timedelta(days=-1 if pending_overdue else 15)
+    created = release - timedelta(days=31)
     task = LongHorizonTask(
         id="lhc_webrpc001",
         title="年度发布",
         kind="generic",
-        anchor=Anchor(type="date", month=12, day=20, timezone="Asia/Shanghai"),
+        anchor=Anchor(type="date", month=release.month, day=release.day, timezone="Asia/Shanghai"),
         recurrence="once",
         status="active",
         exec_session_id="longhorizon_lhc_webrpc001",
-        created_at=NOW.isoformat(),
-        updated_at=NOW.isoformat(),
+        created_at=created.isoformat(),
+        updated_at=now.isoformat(),
         brief="目标、约束、交付物和关键背景。",
         stages=[
             LongHorizonStage(
@@ -113,7 +117,7 @@ def _seed_due_task(workspace) -> LongHorizonTask:
                 hint="整理清单",
                 plan="整理发布清单并标记负责人。",
                 status="due",
-                due_at=datetime(2026, 9, 1, 9, 0, tzinfo=timezone.utc).isoformat(),
+                due_at=(release - timedelta(days=30)).astimezone(timezone.utc).isoformat(),
                 cron_job_id="lh-lhc_webrpc001-lhs_stage001",
                 snooze_until="",
                 conclusion="",
@@ -125,7 +129,7 @@ def _seed_due_task(workspace) -> LongHorizonTask:
                 hint="",
                 plan="逐项核对清单并输出检查结论。",
                 status="pending",
-                due_at=datetime(2026, 12, 20, 9, 0, tzinfo=timezone.utc).isoformat(),
+                due_at=release.astimezone(timezone.utc).isoformat(),
                 cron_job_id="lh-lhc_webrpc001-lhs_stage002",
                 snooze_until="",
                 conclusion="",
@@ -145,6 +149,14 @@ async def test_inbox_rpc_returns_due_stages(web_context, workspace):
     assert len(response["inbox"]) == 1
     assert response["inbox"][0]["stage"]["id"] == "lhs_stage001"
     assert response["inbox"][0]["task"]["id"] == "lhc_webrpc001"
+
+
+@pytest.mark.asyncio
+async def test_inbox_rpc_includes_overdue_pending_stage(web_context, workspace):
+    _seed_due_task(workspace, pending_overdue=True)
+    response = await run_long_horizon_inbox(web_context, {})
+    assert response["success"] is True
+    assert sorted(item["stage"]["id"] for item in response["inbox"]) == ["lhs_stage001", "lhs_stage002"]
 
 
 @pytest.mark.asyncio
