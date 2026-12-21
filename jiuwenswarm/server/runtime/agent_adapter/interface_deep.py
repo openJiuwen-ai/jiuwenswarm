@@ -26,7 +26,7 @@ import time
 import uuid
 import weakref
 from collections import Counter
-from contextlib import AbstractContextManager, aclosing, nullcontext
+from contextlib import AbstractContextManager, ExitStack, aclosing, nullcontext
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -17752,6 +17752,7 @@ class JiuWenSwarmDeepAdapter:
         perf_context_initialized = False
         image_files_token = None
         _run_span: Any = None
+        _run_context = ExitStack()
         collected_content: list[str] = []
         error_text: str | None = None
         interaction_stream = None
@@ -17931,6 +17932,9 @@ class JiuWenSwarmDeepAdapter:
                 request_id=request.request_id,
                 mode=_resolve_observability_mode(request.params),
             )
+            from jiuwenswarm.telemetry.request_context import bind_run_request
+
+            bind_run_request(_run_context, _run_span)
             attach_goal = _wants_attach_goal(request.params)
             dispatch_mode = _resolve_input_dispatch_mode(request.params)
             if attach_goal:
@@ -18122,6 +18126,7 @@ class JiuWenSwarmDeepAdapter:
                 cleanup_steps.append(
                     ("run_span", lambda: close_agent_run_span(_run_span, session_id=session_id))
                 )
+            cleanup_steps.append(("run_context", _run_context.close))
             if image_files_token is not None:
                 from jiuwenswarm.agents.harness.common.multimodal import (
                     reset_current_multimodal_image_files,
@@ -19248,6 +19253,7 @@ class JiuWenSwarmDeepAdapter:
         stream_consumer_cancelled = False
         image_files_token = None
         _run_span: Any = None
+        _run_context = ExitStack()
         _debug_logger = None
         _debug_trace_token = None  # reset token for the ContextVar-bound logger
         interaction_stream = None
@@ -19502,6 +19508,9 @@ class JiuWenSwarmDeepAdapter:
                 request_id=rid,
                 mode=_resolve_observability_mode(request.params),
             )
+            from jiuwenswarm.telemetry.request_context import bind_run_request
+
+            bind_run_request(_run_context, _run_span)
             _otel_trace_id = ""
             _otel_span_id = ""
             if _run_span is not None:
@@ -20650,6 +20659,7 @@ class JiuWenSwarmDeepAdapter:
                 cleanup_steps.append(
                     ("run_span", lambda: close_agent_run_span(_run_span, session_id=session_id))
                 )
+            cleanup_steps.append(("run_context", _run_context.close))
             if _debug_logger is not None:
                 cleanup_steps.append(("debug_logger", _debug_logger.flush))
             if _debug_trace_token is not None:

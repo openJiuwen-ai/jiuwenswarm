@@ -450,6 +450,18 @@ async def _join_connection_tasks(tasks: list[asyncio.Task]) -> None:
     await asyncio.gather(*tasks, return_exceptions=True)
 
 
+async def _drain_external_memory() -> None:
+    """Finish background memory writes before the process releases telemetry."""
+    # Never import an unused rail at shutdown. Older agent-core versions have no drain hook.
+    module = sys.modules.get("openjiuwen.harness.rails.memory.external_memory_rail")
+    drain = getattr(module, "drain_external_memory", None)
+    if drain is not None:
+        try:
+            await drain()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[AgentWebSocketServer] external memory drain failed: %s", type(exc).__name__)
+
+
 class AgentWebSocketServer:
     """Gateway 与 AgentServer 之间的 WebSocket 服务端（单例）.
 
@@ -1370,7 +1382,10 @@ class AgentWebSocketServer:
     async def stop(self) -> None:
         """停止 WebSocket 服务端."""
         try:
-            await self._stop_main_services()
+            try:
+                await self._stop_main_services()
+            finally:
+                await _drain_external_memory()
         finally:
             try:
                 handlers = getattr(self, "_rsi_handlers", None)

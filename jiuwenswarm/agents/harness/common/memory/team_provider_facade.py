@@ -21,7 +21,11 @@ block, breaker and timeout behaviour stay identical to the single-agent mount.
 from __future__ import annotations
 
 import logging
-from typing import Any
+from contextlib import suppress
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from openjiuwen.core.memory.external.recorder import Recorder
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +70,10 @@ def is_team_internal_query(text: str | None) -> bool:
 class TeamScopedProviderFacade:
     """Delegate-all provider facade folding team role policy into two flags."""
 
-    def __init__(self, inner: Any, *, allow_prefetch: bool, allow_sync: bool) -> None:
+    def __init__(
+        self, inner: Any, *, allow_prefetch: bool, allow_sync: bool, recorder: Recorder | None = None,
+    ) -> None:
+        self._recorder = recorder
         self._inner = inner
         self._allow_prefetch = bool(allow_prefetch)
         self._allow_sync = bool(allow_sync)
@@ -94,6 +101,11 @@ class TeamScopedProviderFacade:
     @property
     def is_initialized(self) -> bool:
         return bool(getattr(self._inner, "is_initialized", False))
+
+    @property
+    def supports_memory_observability(self) -> bool:
+        """仅显式声明支持的插件才能接收 recorder，避免旧插件将其作为配置序列化。"""
+        return getattr(self._inner, "supports_memory_observability", False) is True
 
     def is_available(self) -> bool:
         return self._inner.is_available()
@@ -124,13 +136,21 @@ class TeamScopedProviderFacade:
     # Behaviour folding — the two role-scoped flags
     # ------------------------------------------------------------------
 
+    def _record_skip(self, reason: str) -> None:
+        # Rail 只能看到包装方法正常返回。标明策略跳过，避免误判为插件已查询或写入。
+        if self._recorder is not None:
+            with suppress(Exception):
+                self._recorder.add_event("jiuwen.memory.skipped", {f"jiuwen.memory.{reason}": True})
+
     async def prefetch(self, query: str, **kwargs: Any) -> str:
         if is_team_internal_query(query):
+            self._record_skip("internal_message")
             # 内部协调消息（成员汇报/任务板/收束提示）不作检索 query——省一次外呼，
             # 也避免平台提示词污染召回文本。不更新 _last_human_query（非用户消息）。
             logger.debug("[TeamExternalMemory] prefetch skipped: internal team message")
             return ""
         if not self._allow_prefetch:
+            self._record_skip("prefetch_disabled")
             return ""
         # 真实用户文本经过 prefetch：更新缓存（每轮覆盖，防串扰的关键）。
         self._last_human_query = query
@@ -138,6 +158,7 @@ class TeamScopedProviderFacade:
 
     async def sync_turn(self, user_msg: str, assistant_msg: str, **kwargs: Any) -> None:
         if not self._allow_sync:
+            self._record_skip("sync_disabled")
             # 成员/leader_sync=false：恒不上报，debug 级留排障线索。
             logger.debug("[TeamExternalMemory] member sync_turn suppressed (not leader)")
             return
@@ -147,6 +168,7 @@ class TeamScopedProviderFacade:
             # 收束提示文本后上报，得到 (用户消息, 最终汇总) 完整配对。
             real_query = self._last_human_query
             if not real_query:
+                self._record_skip("missing_user_message")
                 # 防御：辩论一定由用户消息发起，缓存为空说明异常——跳过
                 # 而非用空串上报（宁缺勿错）。
                 logger.warning(
@@ -162,6 +184,7 @@ class TeamScopedProviderFacade:
             await self._inner.sync_turn(real_query, assistant_msg, **kwargs)
             return
         if is_team_internal_query(user_msg):
+            self._record_skip("internal_message")
             # 其他内部消息（team-inbound / team-event）：不上报。
             # 成员汇报的 assistant 侧也没有高价值信息（leader 的
             # "收到/已了解"类反应），整体跳过。
