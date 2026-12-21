@@ -8,6 +8,12 @@ import { useAdaptiveTooltip } from '../../hooks/useAdaptiveTooltip';
 import { useChatStore, type ChatRuntime } from '../../stores/chatStore';
 import { ACP_SESSION_LIMIT_MAX, useAcpSessionStore } from '../../stores/acpSessionStore';
 import { webClient } from '../../services/webClient';
+import { NotificationBell } from '../../components/NotificationBell';
+import { scheduleNotificationRefresh } from '../../stores/notificationStore';
+import {
+  SESSION_UNREAD_CHANGED_EVENT,
+  SESSION_UNREAD_KEY,
+} from '../../features/notifications/unreadDots';
 import {
   PROJECT_SESSION_PAGE_SIZE,
   useWorkspaceStore,
@@ -65,7 +71,8 @@ const pluginTaskStyles: WebUIStyleOverrides = {
   Box: { unstyled: true, className: 'flex min-w-0 flex-col gap-2' },
 };
 
-const UNREAD_KEY = 'jiuwenswarm_session_unread';
+// 会话未读 localStorage key 统一引用 unreadDots 的导出常量（单一事实源）。
+const UNREAD_KEY = SESSION_UNREAD_KEY;
 const RELATIVE_TIME_REFRESH_MS = 60_000;
 const ACP_SESSION_REFRESH_MS = 10_000;
 
@@ -905,6 +912,13 @@ export function ConversationSidebar({
     return () => window.clearInterval(timer);
   }, []);
 
+  // 通知删除/已读时同步清未读蓝点：外部改 localStorage 后派发事件，这里重读。
+  useEffect(() => {
+    const handler = () => setUnreadSessions(loadUnreadSessions());
+    window.addEventListener(SESSION_UNREAD_CHANGED_EVENT, handler);
+    return () => window.removeEventListener(SESSION_UNREAD_CHANGED_EVENT, handler);
+  }, []);
+
   const viewedSessionId = getViewedSessionId(designCanvasOpen, activeSessionId, activeDesignSessionId);
 
   useEffect(() => {
@@ -986,6 +1000,9 @@ export function ConversationSidebar({
     previousProcessing.current = snapshot;
     if (completedInBackground.length > 0) {
       setUnreadSessions((current) => new Set([...current, ...completedInBackground]));
+      // 蓝点出现的同刻：完成通知已在服务端落库，去抖拉一次让铃铛角标
+      // 与蓝点同步，不等下一拍 30s 轮询。
+      scheduleNotificationRefresh();
     }
   }, [observedSidebarSessions, runtimes, viewedSessionId]);
 
@@ -1385,6 +1402,10 @@ export function ConversationSidebar({
                 )}
               </div>
             ) : null}
+            {/* 顶行右端：通知铃铛（完成/中止/失败通知入口，面板向下弹出） */}
+            <div className="conversation-sidebar__mode-bell">
+              <NotificationBell />
+            </div>
             {onToggleCollapse && !hideCollapseButton && (
               <button
                 type="button"
