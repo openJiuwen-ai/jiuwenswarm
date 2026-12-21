@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -19,13 +19,18 @@ class _FakeFront:
         self.port = port
         self.readiness = Readiness()
         self.forwarder = object()
+        self.router = object()
         self.events: list[str] = []
 
     async def start(self) -> None:
+        self.events.append("front_start")
+        self.activate_control()
+
+    def activate_control(self) -> None:
         self.readiness.mark_transport_ready()
         self.readiness.mark_control_ready()
         self.readiness.mark_runtime_warming()
-        self.events.append("front_start")
+        self.events.append("activate_control")
 
     async def stop(self) -> None:
         self.events.append("front_stop")
@@ -55,6 +60,9 @@ async def test_run_does_not_delete_agent_teams_directory(
 ) -> None:
     removed_paths: list[Path] = []
     fake_front = _FakeFront("127.0.0.1", 18092)
+    http_enabled = edition == "enterprise" and mtls_mode == "enforce"
+    start_http = AsyncMock(return_value=http_enabled)
+    monkeypatch.setattr("jiuwenswarm.server.agent_http_server.start_http_if_enabled", start_http)
     events = []
     caller = asyncio.current_task()
     info = Mock(wraps=app_agentserver.logger.info)
@@ -94,6 +102,8 @@ async def test_run_does_not_delete_agent_teams_directory(
 
     await app_agentserver._run("127.0.0.1", 18092)
 
+    start_http.assert_awaited_once_with(fake_front.router)
+    assert fake_front.events.count("activate_control") == int(should_listen or http_enabled)
     assert events == ["worker_started", "detached"]
     assert "attach" in fake_front.events
     assert "front_stop" in fake_front.events
@@ -144,8 +154,8 @@ def test_configure_openjiuwen_logging_uses_writable_workspace_logs(
         captured.update(config)
 
     home = tmp_path / "home"
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_config_dir", lambda: tmp_path / "config")
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_logs_dir", lambda: tmp_path / "infra" / "logs")
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_config_dir", lambda: tmp_path / "config")
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_logs_dir", lambda: tmp_path / "infra" / "logs")
     monkeypatch.setenv("JIUWENSWARM_HOME", str(home))
     monkeypatch.setattr(
         "openjiuwen.core.common.logging.log_config.configure_log_config",
@@ -173,8 +183,8 @@ def test_configure_openjiuwen_logging_prefers_workspace_yaml(
     def _fake_configure_log(path: str) -> None:
         called["path"] = path
 
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_config_dir", lambda: tmp_path / "config")
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_logs_dir", lambda: tmp_path / "infra" / "logs")
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_config_dir", lambda: tmp_path / "config")
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_logs_dir", lambda: tmp_path / "infra" / "logs")
     monkeypatch.setattr(
         "openjiuwen.core.common.logging.log_config.configure_log",
         _fake_configure_log,
@@ -194,8 +204,8 @@ def test_configure_openjiuwen_logging_failure_is_non_fatal(
         _ = config
         raise RuntimeError("Read-only file system: '/logs'")
 
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_config_dir", lambda: tmp_path / "config")
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_logs_dir", lambda: tmp_path / "infra" / "logs")
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_config_dir", lambda: tmp_path / "config")
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_logs_dir", lambda: tmp_path / "infra" / "logs")
     monkeypatch.setattr(
         "openjiuwen.core.common.logging.log_config.configure_log_config",
         _boom,
@@ -221,8 +231,8 @@ def test_configure_openjiuwen_logging_falls_back_when_yaml_config_raises(
     def _capture_configure_log_config(config: dict[str, Any]) -> None:
         captured.update(config)
 
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_config_dir", lambda: tmp_path / "config")
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_logs_dir", lambda: tmp_path / "infra" / "logs")
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_config_dir", lambda: tmp_path / "config")
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_logs_dir", lambda: tmp_path / "infra" / "logs")
     monkeypatch.setattr(
         "openjiuwen.core.common.logging.log_config.configure_log",
         _broken_configure_log,
@@ -254,8 +264,8 @@ def test_configure_openjiuwen_logging_uses_harness_and_keeps_front_log_dir(
     def _forbid_yaml(_path: str) -> None:
         raise AssertionError("logging.yaml must not load when harness column is present")
 
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_config_dir", lambda: config_dir)
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_logs_dir", lambda: tmp_path / "infra" / "logs")
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_config_dir", lambda: config_dir)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_logs_dir", lambda: tmp_path / "infra" / "logs")
     monkeypatch.setattr(
         "openjiuwen.core.common.logging.log_config.configure_log",
         _forbid_yaml,
@@ -289,7 +299,7 @@ def test_configure_openjiuwen_logging_keeps_yaml_when_harness_column_is_empty(
     def _forbid_fallback(_config: dict[str, Any]) -> None:
         raise AssertionError("empty harness must keep logging.yaml")
 
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_config_dir", lambda: config_dir)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_config_dir", lambda: config_dir)
     monkeypatch.setattr(
         "openjiuwen.core.common.logging.log_config.configure_log",
         lambda path: called.__setitem__("path", path),
@@ -321,7 +331,7 @@ def test_configure_openjiuwen_logging_ignores_harness_memory_without_column(
     def _forbid_fallback(_config: dict[str, Any]) -> None:
         raise AssertionError("fallback must not run")
 
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_config_dir", lambda: config_dir)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_config_dir", lambda: config_dir)
     monkeypatch.setattr(
         "openjiuwen.core.common.logging.log_config.configure_log",
         lambda path: called.__setitem__("path", path),

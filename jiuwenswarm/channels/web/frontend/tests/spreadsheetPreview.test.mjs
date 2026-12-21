@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import ExcelJS from 'exceljs';
@@ -258,6 +259,53 @@ test('parses workbook sheets, formatting, merges and cached formula results', as
   const themeStyle = parsed.styles[themeCell.styleId];
   assert.equal(themeStyle.color, '#000000');
   assert.equal(themeStyle.backgroundColor, '#FFFFFF');
+});
+
+for (const date1904 of [false, true]) {
+  test(`preserves workbook date and time in a non-UTC timezone (date1904=${date1904})`, async () => {
+    const source = new ExcelJS.Workbook();
+    source.properties.date1904 = date1904;
+    const sheet = source.addWorksheet('Schedule');
+    const date = new Date('2026-12-02T20:30:00.000Z');
+    sheet.getCell('A1').value = date;
+    sheet.getCell('B1').value = { formula: 'A1', result: date };
+    sheet.getCell('A1').numFmt = 'yyyy-mm-dd hh:mm';
+    sheet.getCell('B1').numFmt = 'yyyy-mm-dd hh:mm';
+    sheet.getCell('C1').value = 13.75 / 24;
+    sheet.getCell('C1').numFmt = 'hh:mm';
+
+    // Load SSF in a separate process so its date epoch is initialized in the test timezone.
+    const parserUrl = new URL('../node_modules/.cache/spreadsheet-preview/spreadsheetWorkbookParser.js', import.meta.url);
+    const script = `
+      import { readFileSync } from 'node:fs';
+      const { parseSpreadsheetWorkbook } = await import(process.argv[1]);
+      const workbook = await parseSpreadsheetWorkbook(readFileSync(0));
+      console.log(JSON.stringify(workbook.sheets[0].rows[0].cells.map(cell => cell.text)));
+    `;
+    const output = execFileSync(process.execPath, ['--input-type=module', '-e', script, parserUrl.href], {
+      env: { ...process.env, TZ: 'Asia/Shanghai' },
+      input: await source.xlsx.writeBuffer(),
+      encoding: 'utf8',
+    });
+    assert.deepEqual(JSON.parse(output), ['2026-12-02 20:30', '2026-12-02 20:30', '13:45']);
+  });
+}
+
+test('preserves Excel dates around the 1900 leap-day boundary', async () => {
+  const source = new ExcelJS.Workbook();
+  source.properties.date1904 = false;
+  const sheet = source.addWorksheet('1900 dates');
+
+  // Write the raw serials so the fixture exercises ExcelJS's read conversion.
+  for (const [index, serial] of [1, 59, 60, 61].entries()) {
+    const row = sheet.addRow([serial, { formula: `A${index + 1}`, result: serial }]);
+    row.getCell(1).numFmt = 'yyyy-mm-dd';
+    row.getCell(2).numFmt = 'yyyy-mm-dd';
+  }
+
+  const parsed = await parseSpreadsheetWorkbook(await source.xlsx.writeBuffer());
+  const dates = ['1900-01-01', '1900-02-28', '1900-02-29', '1900-03-01'];
+  assert.deepEqual(parsed.sheets[0].rows.map(row => row.cells.map(cell => cell.text)), dates.map(date => [date, date]));
 });
 
 test('uses the shared Office font stack for unavailable workbook fonts', async () => {

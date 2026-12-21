@@ -24,25 +24,61 @@ function checkProps(name, input = {}) {
 }
 
 test('catalog contains the supported components', () => {
-  assert.deepEqual(componentCatalog.listComponents().map((rule) => rule.name).sort(), [
-    'ApplicationSurface', 'Avatar', 'Box', 'Button', 'Card', 'Divider', 'Dropdown', 'Empty', 'FileImport', 'FilePreview', 'FileTree', 'Form', 'Form.Item', 'Icon',
-    'Iframe', 'Image', 'Input', 'MediaSurface', 'Panel', 'Select', 'Slider', 'Switch', 'Tabs', 'Tag', 'Text', 'TreeSelect',
-  ].sort());
+  assert.deepEqual(
+    componentCatalog
+      .listComponents()
+      .map((rule) => rule.name)
+      .sort(),
+    [
+      'ApplicationSurface',
+      'Avatar',
+      'Box',
+      'Button',
+      'Card',
+      'Checkbox',
+      'Divider',
+      'Dropdown',
+      'Empty',
+      'FileImport',
+      'FilePreview',
+      'FileTree',
+      'Form',
+      'Form.Item',
+      'Icon',
+      'Iframe',
+      'Image',
+      'Input',
+      'Input.Password',
+      'MediaSurface',
+      'Modal',
+      'Panel',
+      'Popover',
+      'Select',
+      'Slider',
+      'Switch',
+      'Tabs',
+      'Tag',
+      'Text',
+      'TextArea',
+      'Title',
+      'TreeSelect',
+    ].sort(),
+  );
   assert.deepEqual(componentCatalog.getSlot('application.entry'), {
     id: 'application.entry',
     display: 'single',
-    scope: 'application',
+    scopes: ['application'],
   });
   assert.deepEqual(componentCatalog.getSlot('application.sidebar.footer'), {
     id: 'application.sidebar.footer',
     display: 'list',
-    scope: 'application',
+    scopes: ['application'],
     maxVisible: 3,
   });
   assert.deepEqual(componentCatalog.getSlot('application.background'), {
     id: 'application.background',
     display: 'single',
-    scope: 'application',
+    scopes: ['application'],
     rootComponents: ['MediaSurface'],
     strictRoot: true,
     rerender: 'keep-mounted',
@@ -53,12 +89,24 @@ test('catalog contains the supported components', () => {
     assert.equal(componentCatalog.getSlot(slotId).rerender, 'keep-mounted', slotId);
   }
   assert.equal(componentCatalog.getSlot('conversation.input.above').rerender, undefined);
+  assert.deepEqual(componentCatalog.getSlot('conversation.input.below'), {
+    id: 'conversation.input.below',
+    display: 'list',
+    scopes: ['session', 'draft'],
+    maxVisible: 2,
+  });
+  assert.deepEqual(componentCatalog.getSlot('conversation.input.footer.actions'), {
+    id: 'conversation.input.footer.actions',
+    display: 'list',
+    scopes: ['draft'],
+    maxVisible: 3,
+  });
   assert.equal(componentCatalog.getSlot('conversation.header.title.after').maxVisible, 2);
   assert.equal(componentCatalog.getSlot('conversation.header.actions').maxVisible, 3);
   assert.deepEqual(componentCatalog.getSlot('application.splash'), {
     id: 'application.splash',
     display: 'single',
-    scope: 'application',
+    scopes: ['application'],
     rootComponents: ['MediaSurface'],
     strictRoot: true,
   });
@@ -67,12 +115,12 @@ test('catalog contains the supported components', () => {
   assert.deepEqual(componentCatalog.getSlot('application.menu'), {
     id: 'application.menu',
     display: 'list',
-    scope: 'application',
+    scopes: ['application'],
   });
   assert.deepEqual(componentCatalog.getSlot('application.menu.main'), {
     id: 'application.menu.main',
     display: 'single',
-    scope: 'application',
+    scopes: ['application'],
     rootComponents: ['Iframe'],
     rerender: 'keep-mounted',
   });
@@ -120,7 +168,12 @@ test('Icon keeps its leaf contract and rejects blank accessible labels', () => {
 
 test('Box keeps source layout defaults and supports column direction', () => {
   assert.deepEqual(checkProps('Box').value, {
-    direction: 'row', gap: 'md', align: 'stretch', justify: 'start', wrap: false,
+    direction: 'row',
+    gap: 'md',
+    align: 'stretch',
+    justify: 'start',
+    wrap: false,
+    backgroundFit: 'cover',
   });
   assert.equal(checkProps('Box', { direction: 'column', gap: 'none', flex: 2 }).error, undefined);
   assert.equal(componentCatalog.getComponent('Box').allowChildren, true);
@@ -144,6 +197,7 @@ for (const [index, [name, props]] of valid.entries()) {
 }
 
 test('preparation preserves explicit false and empty values and uses source defaults', () => {
+  assert.deepEqual(checkProps('TextArea').value, {});
   assert.equal(checkProps('Switch', { checked: false, defaultChecked: true }).value.checked, false);
   assert.deepEqual(checkProps('TreeSelect', { treeData: [], multiple: true, value: [] }).value.value, []);
   assert.equal(checkProps('Select', { options: [], mode: 'tags' }).value.showSearch, true);
@@ -164,7 +218,7 @@ test('TreeSelect accepts eight levels and rejects excessive depth and total opti
 });
 
 const eventCases = [
-  ['Button', 'ui.click', {}, { value: 12 }],
+  ['Button', 'ui.click', {}, { value: {} }],
   ['Input', 'ui.change', { value: '北京', isComposing: false }, { value: '北京' }],
   ['Input', 'ui.press_enter', { value: '' }, { value: null }],
   ['Switch', 'ui.change', { checked: false }, { checked: 'false' }],
@@ -185,7 +239,17 @@ for (const [name, event, validData, invalidData] of eventCases) {
 }
 
 test('component event sets retain the source restrictions', () => {
-  assert.deepEqual(WEBUI_COMPONENT_EVENTS, ['ui.click', 'ui.change', 'ui.press_enter', 'ui.search', 'ui.clear', 'ui.select']);
+  assert.deepEqual(WEBUI_COMPONENT_EVENTS, [
+    'ui.click',
+    'ui.change',
+    'ui.values_change',
+    'ui.press_enter',
+    'ui.search',
+    'ui.clear',
+    'ui.select',
+    'ui.ok',
+    'ui.cancel',
+  ]);
   assert.deepEqual(Object.keys(componentCatalog.getComponent('Select').events), ['ui.change', 'ui.select', 'ui.search', 'ui.clear']);
   assert.equal(componentCatalog.getComponent('Input').events['ui.clear'], undefined);
   assert.equal(componentCatalog.getComponent('Iframe').events, undefined);
@@ -195,7 +259,7 @@ test('component event sets retain the source restrictions', () => {
 
 test('size aliases normalize consistently and compact components reject large sizes', () => {
   const cases = [
-    ['Text', {}], ['Button', {}], ['Input', {}], ['Select', { options: [] }],
+    ['Text', {}], ['Button', {}], ['Input', {}], ['Input.Password', {}], ['Select', { options: [] }],
     ['TreeSelect', { treeData: [] }], ['Tabs', { items: [] }], ['Divider', {}], ['Avatar', { src: '/logo.svg' }],
     ['Icon', { name: 'search' }],
   ];

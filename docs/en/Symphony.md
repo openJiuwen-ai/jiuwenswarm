@@ -190,6 +190,8 @@ On startup after an upgrade, the application imports the last published legacy S
 
 Configuration upgrades are saved even if the graph import fails. An interrupted import retries on the next startup. Incompatible storage is logged and skipped.
 
+When a personal workspace moves to the `profile/` layout, startup updates the graph binding if both paths refer to the same default skill directory. If you already upgraded to 0.2.11, install the fixed build and restart. You can then run a full build and retain previously published graph versions.
+
 #### How to read the skill graph
 
 | Element | Description |
@@ -310,6 +312,8 @@ After seeing the route, you can respond in one of these ways:
 #### Inspect expert assignments
 
 In expert orchestration, open the subagent details to see the task, requirements, deliverables, and acceptance criteria for that node. Each deliverable uses the name and format declared in the task graph. The subagent checks its work against the acceptance criteria before submitting it.
+
+When a subagent successfully submits its deliverables through `symphony_submit_outputs`, Symphony marks the single in-progress item on that subagent's list as complete. Pending items stay pending. Once saved, the updated progress appears in both task details and session history.
 
 ---
 

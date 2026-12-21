@@ -9,7 +9,16 @@ from openai.resources.chat.completions import AsyncCompletions
 from openjiuwen.core.foundation.llm.model_clients.openai_model_client import OpenAIModelClient
 
 from agent_gateway.common.model_selection import ResolvedModel, ResolvedModelGroup, ResolvedRoute
+from openjiuwen.core.foundation.llm.reasoning_profiles import find_reasoning_profile
+
 from jiuwenswarm.server.runtime.model_compiler_adapter import compile_model_selection
+
+
+def _zhipu_glm53_can_disable_thinking() -> bool:
+    """GLM-5.3 on Zhipu always thinks once its profile drops the off option."""
+    profile = find_reasoning_profile("zhipu", "GLM-5.3")
+    options = () if profile is None else profile.capability.options
+    return "off" in options
 
 
 def _model(request_defaults: dict[str, Any]) -> ResolvedModel:
@@ -67,9 +76,14 @@ def test_compiled_reasoning_reaches_sdk_as_provider_controls(
     # Validate against the real SDK signature without sending a model request.
     signature(AsyncCompletions.create).bind(None, **params)
     assert "reasoning_level" not in params
-    if expected is not None:
+    if expected is None:
+        return
+    extra_body = params.get("extra_body") or {}
+    if expected["mode"] == "disabled" and not _zhipu_glm53_can_disable_thinking():
+        assert "thinking" not in extra_body
+    else:
         expected_type = "disabled" if expected["mode"] == "disabled" else "enabled"
-        assert params["extra_body"]["thinking"]["type"] == expected_type
+        assert extra_body["thinking"]["type"] == expected_type
 
 
 @pytest.mark.parametrize("routed", [False, True])
@@ -95,8 +109,11 @@ def test_group_reasoning_overrides_are_normalized_before_core_merges(
     if routed:
         deployments = compiled.model_client_config.intelli_router.deployments
         request = deployments[0].request_defaults
-        expected_type = "disabled" if override else "enabled"
-        assert request["thinking"]["type"] == expected_type
+        if override and not _zhipu_glm53_can_disable_thinking():
+            assert "thinking" not in request
+        else:
+            expected_type = "disabled" if override else "enabled"
+            assert request["thinking"]["type"] == expected_type
         assert "reasoning" not in request
     else:
         request = compiled.model_request_config.model_dump(exclude_none=True)

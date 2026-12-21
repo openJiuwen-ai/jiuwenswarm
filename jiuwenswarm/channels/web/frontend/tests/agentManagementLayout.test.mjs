@@ -165,6 +165,73 @@ test('expert catalog renders inside the standard page shell and toolbar', async 
   assert.match(markup, /data-testid="agent-management-search"[^>]*class="relative flex-shrink-0"/);
 });
 
+test('expert editor confirms only changed drafts and preserves edits when the switch is declined', async () => {
+  const { AgentManagementPanel, webClient } =
+    await import('../node_modules/.cache/agent-management-layout/AgentManagementPanel.mjs');
+  const { createRoot } = await import('react-dom/client');
+  const { Simulate } = await import('react-dom/test-utils');
+  const { act } = React;
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  const originalRequest = webClient.request;
+  const originalConfirm = window.confirm;
+  const originalActEnvironment = globalThis.IS_REACT_ACT_ENVIRONMENT;
+  const originalResizeObserver = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const expert = {
+    id: 'local-reviewer', displayName: 'Existing reviewer', displayDescription: 'Already saved',
+    source: 'local', installed: true, capabilities: { canEdit: true },
+  };
+  webClient.request = async method => {
+    if (method === 'agent_templates.list') return { templates: [expert] };
+    if (method === 'agent_templates.show') return { template: expert };
+    return {};
+  };
+  let confirms = 0;
+  let allowSwitch = false;
+  window.confirm = () => { confirms += 1; return allowSwitch; };
+  const find = id => container.querySelector(`[data-testid="${id}"]`);
+  const click = async id => {
+    const target = find(id);
+    assert.ok(target, id);
+    await act(async () => target.click());
+  };
+  const openEditor = async () => {
+    await click('agent-card');
+    await click('agent-management-detail-edit-btn');
+  };
+  try {
+    const navigationRequest = { requestId: 1, target: 'agent' };
+    await act(async () => root.render(React.createElement(AgentManagementPanel, { key: 'clean', navigationRequest })));
+    await openEditor();
+    assert.equal(find('agent-editor-name').value, 'Existing reviewer');
+    await click('agent-editor-group-tab');
+    assert.equal(confirms, 0);
+    assert.ok(find('agent-group-editor-form'));
+
+    await act(async () => root.render(React.createElement(AgentManagementPanel, { key: 'dirty', navigationRequest })));
+    await openEditor();
+    const name = find('agent-editor-name');
+    await act(async () => Simulate.change(name, { target: { value: 'Unsaved reviewer' } }));
+    await click('agent-editor-group-tab');
+    assert.equal(confirms, 1);
+    assert.equal(find('agent-editor-name').value, 'Unsaved reviewer');
+    allowSwitch = true;
+    await click('agent-editor-group-tab');
+    assert.equal(confirms, 2);
+    assert.ok(find('agent-group-editor-form'));
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    webClient.request = originalRequest;
+    window.confirm = originalConfirm;
+    globalThis.IS_REACT_ACT_ENVIRONMENT = originalActEnvironment;
+    globalThis.ResizeObserver = originalResizeObserver;
+  }
+});
+
 for (const detailStatus of ['loading', 'error']) {
   test(`expert ${detailStatus} keeps the back bar outside the centered content`, async () => {
     const { DefinitionDetailPage } =
@@ -896,7 +963,7 @@ test('uncertain install errors are classified as transport failures', () => {
     assert.match(installOutcomeSource, new RegExp(`'${code}',`));
   }
   assert.doesNotMatch(installOutcomeSource, /'WS_NOT_READY',/);
-  assert.match(installOutcomeSource, /return INSTALL_TRANSPORT_ERROR_CODES\.has\(code\);/);
+  assert.match(installOutcomeSource, /return INSTALL_TRANSPORT_ERROR_CODES\.has\(String\(code\)\.trim\(\)\);/);
   // The fallback code must not be reintroduced as a blanket-uncertain rule:
   // it also wraps codeless backend rejections, which are definite verdicts.
   assert.doesNotMatch(installOutcomeSource, /agent_management_request_failed/);
@@ -1628,4 +1695,32 @@ test('uninstall success surfaces a top-right global toast (#7799)', () => {
     const messages = locale === 'zh' ? zhLocale : enLocale;
     assert.match(messages.agentManagement.states.uninstallSuccess, /\{\{name\}\}/);
   }
+});
+
+test('expert upload installs route queued settles back to the dialog (#8103)', () => {
+  // 上传流程标记 origin 并跟踪 queued 结果：连接器未就绪时窗口保持打开，
+  // 等连接续跑落定，而不是按成功收口。
+  const uploadStart = panelSource.indexOf('const handleUpload =');
+  assert.ok(uploadStart > 0);
+  assert.ok(panelSource.indexOf("origin: 'upload',", uploadStart) > uploadStart);
+  assert.ok(panelSource.indexOf("installQueued = outcome === 'queued';", uploadStart) > uploadStart);
+  // queued 时跳过立即刷新：导入的专家等落定再出现，避免背景列表回滚闪现
+  assert.ok(panelSource.indexOf('if (!installQueued) await loadCatalog();', uploadStart) > uploadStart);
+  assert.match(panelSource, /if \(installQueued\) \{[\s\S]*?\} else if \(installFailed\) \{/);
+  // 连接续跑落定接回上传对话框：成功关窗提示，失败写精确原因，专家确定
+  // 失败回滚导入、结果未知保留。
+  const retryStart = panelSource.indexOf('const retryInstallAfterConnect =');
+  assert.ok(panelSource.indexOf('const failQueuedUploadInstall =') < retryStart);
+  assert.match(panelSource, /if \(job\.origin === 'upload'\) finishUploadSuccess\(job\.id\);/);
+  assert.match(
+    panelSource,
+    /if \(job\.origin === 'upload'\) await failQueuedUploadInstall\(job, friendly, isUncertainInstallError\(error\)\);/,
+  );
+  const settleSlice = panelSource.slice(
+    panelSource.indexOf('const settlePendingInstall ='),
+    panelSource.indexOf('const installFlow ='),
+  );
+  assert.match(settleSlice, /const uncertain = isUncertainTransportCode\(errorCode\);/);
+  assert.match(settleSlice, /await failQueuedUploadInstall\(job, friendly, uncertain\);/);
+  assert.match(settleSlice, /setUploadDialogOpen\(false\);\s*\n\s*setGroupUploadDialogOpen\(false\);\s*\n\s*await loadCatalog\(\);/);
 });

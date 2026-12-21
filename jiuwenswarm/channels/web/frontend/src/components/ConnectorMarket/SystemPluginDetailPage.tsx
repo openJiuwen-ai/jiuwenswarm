@@ -11,7 +11,8 @@ import { systemPluginApi } from '../../services/extensionsV2Api';
 import { useSystemPluginStore } from '../../stores/systemPluginStore';
 import { toast } from '../ui/Toast/toastStore';
 import { localizedText } from '../../types/localized';
-import type { SystemPluginMember, SystemPluginVersionState } from '../../types/systemPlugin';
+import { formatUpdateTime } from '../../features/equipmentMarketplace';
+import type { SystemPluginDetail, SystemPluginMember, SystemPluginVersionState } from '../../types/systemPlugin';
 import UninstallIcon from '../../assets/agent-management/uninstall.svg?react';
 import PromptSendIcon from '../../assets/agent-management/prompt-send.svg?react';
 import BackIcon from '../../assets/work-mode/arrow-left.svg?react';
@@ -54,6 +55,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
   const setEnabled = useSystemPluginStore((s) => s.setEnabled);
   const [loading, setLoading] = useState(!detail);
   const [failed, setFailed] = useState(false);
+  const [pendingDetail, setPendingDetail] = useState<SystemPluginDetail | null>(null);
   const [confirmUninstall, setConfirmUninstall] = useState(false);
   const [uninstallFallback, setUninstallFallback] = useState<string | null>(null);
   const [fallbackVersion, setFallbackVersion] = useState('');
@@ -157,6 +159,12 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
   }, [id, loadDetail, resetPanes]);
 
   useEffect(() => {
+    if (!pendingDetail || pendingDetail === detail) return;
+    setPendingDetail(null);
+    if (!detail) (onDeleted ?? onBack)();
+  }, [pendingDetail, detail, onDeleted, onBack]);
+
+  useEffect(() => {
     if (selectedVersion !== null || !detail) return;
     const installed = detail.installedVersion || (detail.installed ? detail.version : '');
     versionRef.current = installed && (detail.versions ?? []).includes(installed)
@@ -231,6 +239,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
   }
 
   const title = localizedText(detail.displayName, i18n.language);
+  const updatedAt = formatUpdateTime(detail.updateTime, i18n.language);
   const description = localizedText(detail.displayDescription, i18n.language);
   const details = localizedText(detail.details, i18n.language);
   const readme = localizedText(detail.readme, i18n.language);
@@ -246,9 +255,11 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
           : t('connectorMarket.systemPlugin.statusInstalled');
   const source = detail.source === 'hub'
     ? t('connectorMarket.systemPlugin.sourceHub')
-    : detail.source === 'local'
-      ? t('connectorMarket.systemPlugin.sourceLocal')
-      : '';
+    : detail.source === 'builtin'
+      ? t('connectorMarket.sourceFilter.builtin')
+      : detail.source === 'local'
+        ? t('connectorMarket.systemPlugin.sourceLocal')
+        : '';
   const busyBlocked = busy || loading || versionLoading || installCheckPending;
   // 与 agent 插件详情页一致：安装（含冲突预检）期间按钮显示“安装中…”。
   const installing = installCheckPending || !!installingIds[packageId] || !!installingIds[id];
@@ -444,7 +455,8 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
       // 详情页的开关跟随当前查看的版本：多版本下不指定版本会命中“最新安装版本”，
       // 出现切到老版本后开关却操作新版本的问题。
       const result = await setEnabled(packageId, enable, isBundle ? currentVersion : undefined);
-      if (result.ok) await loadDetail(id, currentVersion);
+      if (result.ok && result.pendingConflict) setPendingDetail(detail);
+      else if (result.ok) await loadDetail(id, currentVersion);
       return result;
     });
   }
@@ -614,6 +626,16 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
         >
           <p>{description || '—'}</p>
         </DetailSection>
+
+        {updatedAt && (
+          <DetailSection
+            testId="connector-market-system-plugin-detail-update-time"
+            titleTestId="connector-market-system-plugin-detail-update-time-title"
+            title={t('connectorMarket.detail.updateTime')}
+          >
+            <p>{updatedAt}</p>
+          </DetailSection>
+        )}
 
         {readme && (
           <DetailSection

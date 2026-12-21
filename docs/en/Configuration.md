@@ -8,6 +8,8 @@ This document details each configuration option in the JiuwenSwarm frontend pane
 
 ## 1. Configuration Entry
 
+In the non-enterprise edition, the model setup guide opens automatically after the first successful configuration read when `setup_guide_enabled` is enabled (the default). Clicking **Skip** or **Got it** saves the disabled state so the guide does not open automatically on later visits.
+
 Click **More** → **Configuration** in the left navigation bar to view and edit settings for models, third-party services, free search, and more. Click **Save** after changes; whether you need to wait for services to become ready depends on your deployment.
 
 ![Configuration Panel](../assets/images/current-ui-en/07-Configuration-Model-Tab.png)
@@ -19,6 +21,10 @@ The configuration panel is organized into three tabs:
 - **Other**: Third-party services, self-evolution, context compression, skill symphony, etc.
 
 > 💡 **Tip**: Model configuration (`api_base`, `api_key`, `model`, `model_provider`) is required; all other configurations are optional.
+
+### Project instructions
+
+Place `AGENTS.md` in the project directory or in the working directory assigned to the agent. JiuwenSwarm's native runtimes load the closest file within the bound workspace. Small edits append only the changed ranges. Long files and larger changes provide a revision and section index, with a bounded reader for the current revision. When context is compacted or the revision budget is spent, the active instructions are rebuilt from the workspace file. Existing Code instruction and project-memory files retain their own behavior.
 
 ---
 
@@ -41,6 +47,8 @@ JiuwenSwarm supports multiple model types to meet diverse scenario requirements:
 > 💡 **Tip**: The default model is essential for system operation and must be configured correctly. Video, audio, vision, and image generation models are optional; configure them only when multimodal capabilities are needed. The image generation model is not shown in the frontend configuration panel yet; configure it via the main config (`models.image_gen`) or environment variables (`IMAGE_GEN_API_BASE`, etc.).
 
 ### 2.2 Configuration Fields
+
+For Alibaba Cloud Model Studio image and video generation, enter the OpenAI-compatible or native base URL for your Token Plan or pay-as-you-go workspace. Generation uses the native `/api/v1` path on the configured host. Use a key and a generation model supported by your plan.
 
 Each model type supports the following parameters:
 
@@ -307,6 +315,7 @@ TTSE is independent of Skill-body evolution and is controlled by `react.ttse` (a
 |---------|------|---------|-------------|
 | **Enable TTSE** | `react.ttse.enabled` | `false` | Mount `TTSERail` (Host skips if agent-core lacks it); also auto-acquires the observability provider for trajectory capture |
 | **Induce** | `react.ttse.evolve_enabled` | `true` | Induce FACT/TIP from trajectories |
+| **Self-check interval** | `react.ttse.review_interval` | `5` | Ordinary task iterations between self-checks; values below 1 fall back to 5 |
 | **Inject** | `react.ttse.inject_enabled` | `true` | Inject system-prompt guidance |
 | **Auto-dream** | `react.ttse.dream_enabled` | `true` | Silent bank hygiene |
 | **Embedding** | `react.ttse.embedding.*` | `${EMBED_*}` | Optional; hybrid recall when all three resolve |
@@ -667,6 +676,39 @@ files remain available on disk and queued records may drain during shutdown.
 Re-enabling the switch starts the writer again. Saving the file alone does not
 synchronously stop an idle process's provider or writer. Code shares the Agent
 lifecycle; it does not introduce a separate observability switch.
+
+## Starting local JiuwenBox from configuration
+
+Initialization copies the resource template to `config/config.yaml` in the data directory, which defaults to `~/.jiuwenswarm/config/config.yaml`. The template disables sandbox execution by default. Set `sandbox.enabled` to `true` in the new instance's config and restart Swarm.
+
+```yaml
+sandbox:
+  enabled: true
+  type: jiuwenbox
+  startup_mode: internal
+  url: http://127.0.0.1:8321
+  use_random_token: true
+```
+
+Swarm runs the JiuwenBox installed by `openjiuwen-security`. If `policy_file` is omitted, Windows uses the packaged `windows-policy.yaml` and Linux uses `code-agent-policy.yaml`. You can provide a packaged template name or an absolute path to a custom policy.
+
+In a managed Windows sandbox, `grep` uses ripgrep when it can run inside the sandbox. It checks paths configured through `OPENJIUWEN_RG` and `ICODE_RG`, as well as installed copies available to the sandbox. If none can run, it falls back to PowerShell `Select-String`. The `type` and `multiline` options require ripgrep.
+
+On Windows, Swarm shares its managed workspace by default. To share another directory, select it as the session project or set `JIUSWARM_SANDBOX_PROJECT_DIR`.
+
+The Windows service requires a Bearer token. The example generates one for the current Swarm process. To use a fixed token, set `use_random_token` to `false` and provide `sandbox.token`.
+
+Before starting a managed Windows sandbox, Swarm runs JiuwenBox's `win_setup ensure` with the effective policy. The same process applies when the configuration already enables the sandbox and when a user runs `/sandbox enable`. An unprivileged process requests administrator approval only if the account, network rules, or directory permissions need preparation. Swarm waits up to 180 seconds, including time for administrator approval. Cancellation, timeout, and setup failure prevent that startup and are reported in the startup log or the `/sandbox enable` response.
+
+For a normal stop on Windows, Swarm attempts to send `CTRL_BREAK_EVENT` so JiuwenBox can clean up its instances and permissions. If shutdown reaches the `atexit` fallback, Swarm calls `terminate()` on the child process, skipping JiuwenBox's normal cleanup. JiuwenBox attempts to reclaim stale ACLs on its next startup.
+
+To diagnose setup separately, run the official command from the Swarm repository with its synced environment.
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 -m jiuwenbox.supervisor.win_setup ensure --policy-path .\.venv\Lib\site-packages\jiuwenbox\configs\windows-policy.yaml
+```
+
+If using a custom policy, pass that same policy to the setup command. To disable local sandbox startup and execution, set `sandbox.enabled` to `false` and restart. Template sync preserves the sandbox mode, address, and explicit authentication settings of existing instances.
 
 ## Keeping sessions and SQLite trajectories indefinitely
 

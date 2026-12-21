@@ -34,7 +34,10 @@ def trusted_session_user(session_id: str) -> str:
 def _local_web_workspace(session_id: str) -> str:
     """Resolve an anonymous desktop session only inside its personal Host root."""
     from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
-    from jiuwenswarm.common.utils import get_agent_root_dir, get_agent_sessions_dir
+    from jiuwenswarm.common.paths import (
+        get_agent_root_dir,
+        get_agent_sessions_dir,
+    )
     from jiuwenswarm.enterprise.edition import is_enterprise
     from jiuwenswarm.server.runtime.session import lifecycle
 
@@ -65,7 +68,7 @@ def _local_web_workspace(session_id: str) -> str:
 
 def _is_personal_flow(flow_root: Path | None) -> bool:
     """Legacy anonymous traces have no origin binding outside managed storage."""
-    from jiuwenswarm.common.utils import get_agent_root_dir
+    from jiuwenswarm.common.paths import get_agent_root_dir
 
     if flow_root is None:
         return False

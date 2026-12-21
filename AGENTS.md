@@ -55,14 +55,25 @@ PR 面向 `develop`，遵循 `.gitcode/` 模板，说明问题、变更与测试
 
 - **Web UI**：label / tip / placeholder / toast / 错误 / a11y 等走 `react-i18next`；同 PR 更新 `jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json` 与 `en.json`。细则见前端 `AGENTS.md`。
 - **Web 业务 RPC / `chat.error` 等经前端渲染的报错**：异常携带 `detail_key`（可选 `detail_params`），在用户边界透传。不要在抛异常处调用 `t()`（无请求语言上下文）。`detail_params` 只作诊断，不把绝对路径或凭据拼进展示文案。前端细则见 `channels/web/frontend/AGENTS.md`。
-- **AgentServer 工具回显 / 中断 / 团队等用户可见句**：`from jiuwenswarm.common.i18n import t`，并传入解析后的 `language=`（或该调用点既有约定）；企业入口用 `resolve_preferred_language()`，开源与其它入口按现有调用链解析。同 PR 更新 `jiuwenswarm/common/i18n/catalog/zh.yaml` 与 `en.yaml`。
+- **`chat.notice` 等前端原样展示的 `content`**：当前由 AgentServer 按正确语种拼句后再下发；配额 / 操作反馈跟界面语（`resolve_team_notice_language`），不要在回合 memo 重绑后仍读 `resolve_preferred_language()`。长期可迁 `detail_key` + 前端 i18n，未迁前勿当 `chat.error` 处理。
+- **AgentServer 工具回显 / 中断 / 团队等用户可见句**：`from jiuwenswarm.common.i18n import t`；`language=` 跟回合/会话锁，勿用 `resolve_team_notice_language`。同 PR 更新 `jiuwenswarm/common/i18n/catalog/zh.yaml` 与 `en.yaml`。
+- **模型可见 prompt / rail / tool description / 上传头与引用块等协议展示句**：跟回合/会话锁，不跟界面语；catalog `t(language=)` 或模块内 cn/en 字典 + `resolved_runtime_language()`，同变更集双语。解析方与发出方同改；只约束本次触及，非全仓迁移。
 - **插件 / 市场展示字段**：双语对象含 `zh` 与 `en`，前端用既有 `localizedText`。
 
-本仓当前强制范围是 Web UI、AgentServer catalog 与插件双语字段。TUI / IM / Desktop 若新增终端用户可见句，原则同上，但不假装本批规则已覆盖其资源栈。
+### 语言分轨（选错入口即串语）
 
-不强制走双语栈：品牌 / 产品专有名、协议与哨兵字面量、面向模型的 prompt / tool description、内部日志与诊断串、测试夹具、非展示常量。
+- **界面语**：驱动 Web UI 与原样展示的配额 / 操作反馈 notice；来源 `ui_language` / 设置偏好（`configured_preferred_language`）。检测不出语言时，作为框架语的最后兜底。
+- **回合语言 + 团队会话锁**：`resolve_turn_language_state`（模型语言偏好 → 团队锁 → query 检测 → 界面语）。`session_language` 只在团队会话落盘。非团队每轮按检测结果换框架语，不读旧锁。供 lead-in、会话正文旁白、模型可见句。
+- **模型语言偏好**（企业版 `model_response_language`，`auto` / `zh` / `en`）：AgentServer 入口（`_request_language_context`）每个请求读一次：该用户保存过的值；没有则取管理面写下的集群默认（同一张表 `user_id` 为 `__default__` 的记录）；再没有为 `auto`。生效为 `zh` / `en` 时，无团队锁则本轮框架语与信封一起变成该语种；已有团队锁则只改最终回复。`auto` 不进入该分支。请求参数里没有对应字段，发送方不需要读取或携带它。个人版不读。
+- **系统类回合**（cron / heartbeat / 跨会话）：与用户回合共用决议函数和入口读取。模型语言偏好为 `zh` / `en` 时信封用该语种；否则信封跟随框架语（内容检测，检测不出用界面语）。
+- **码表**：界面 / 偏好 / catalog / 回合决议用 `zh`/`en`；harness / rail / agent-core 运行时用 `cn`/`en`。跨过去必须经 `to_runtime_language()`（`zh`→`cn`），禁止混写。
+- 入口重绑回合 memo 后，`resolve_preferred_language()` 读到的是回合语，**不能**再当「界面/配置偏好」用。
 
-验证：触及前端 locale / 相关 UI 时可跑 `npm run test:i18n-locales`（仅重复键与少数 OWNED 前缀对称，不能证明全仓双语齐全；同 PR 改两侧 JSON 仍是义务）；触及 catalog / `t()` 时跑 `tests/unit_tests/common/test_i18n_*.py`。
+本仓当前强制范围是 Web UI、AgentServer catalog、插件双语字段，以及本次触及的模型可见 prompt / rail / tool 描述与协议展示句（非全仓迁移）。TUI / IM / Desktop 若新增终端用户可见句，原则同上，但不假装本批规则已覆盖其资源栈。
+
+不强制走双语栈：品牌 / 产品专有名、协议**码**（如 `[PERMISSION_DENIED]`，码后说明句仍跟决议语）、内部日志与诊断串、测试夹具、非展示常量。上传头 / 引用块等哨兵展示句不在此列。
+
+验证：触及前端 locale / 相关 UI 时可跑 `npm run test:i18n-locales`（仅重复键与少数 OWNED 前缀对称，不能证明全仓双语齐全；同 PR 改两侧 JSON 仍是义务）；触及 catalog / `t()` 时跑 `tests/unit_tests/common/test_i18n_*.py`；触及语种决议 / notice 语种时跑 `tests/unit_tests/enterprise/test_preferred_language_memo.py`（或更窄 `-k`）。
 
 ## 运行时数据位置
 
@@ -73,6 +84,7 @@ PR 面向 `develop`，遵循 `.gitcode/` 模板，说明问题、变更与测试
   - `metadata.json`：`mode`、`team_name`、`session_team_dispatch_mode`（autonomous / scheduled）、`model_selection`、`work_mode` 等会话级事实。
   - `history.jsonl`：每行一条事件。`chat.tool_call` 带 `tool_call.arguments` 与 `reasoning_content`；`chat.tool_result` 的 `rendered_result` 就是模型实际看到的工具返回文本；另有 `team.task`（看板事件）、`context.usage`、`chat.final`。
   - 归档会话在 `<root>/profile/agent/sessions_archived/`。
+- **项目会话索引** `<root>/profile/agent/sessions_index/`（企业版为 `<root>/profile/profile_{tk}/agent/sessions_index/`）：agent 子树下可重建的派生数据。跨进程锁保护分片和 `meta.json` 清单，`dirty/` 存放待刷新会话的变更令牌。
 - **会话运行态** `<root>/profile/runtime_state/<session_id>.yaml`（企业版租户在 `<root>/profile/profile_{tk}/runtime_state/`，随工作空间/租户隔离；当前模型、可用模型、语言、git 上下文；自 config/ 迁出），同目录 `<session_id>.<digest>.skill-retrieval.json` 是 skill 检索预算快照。
 - **团队数据** `<root>/profile/.agent_teams/`（企业版租户在 `<root>/profile/profile_{tk}/.agent_teams/`，按租户隔离）：
   - `team.db`：所有团队的成员名册、任务、消息（SQLite，由 agent-core `openjiuwen.agent_teams` 维护）。
@@ -111,7 +123,7 @@ grep -rl "<session_id>" "<root>/profile/agent/sessions" "<root>/profile/runtime_
 
 实际资产位于 `.agents/agent-docs/` 的 `designs/`、`specs/`、`features/`、`bugfix/`。
 新设计使用 `D-YYYYMMDD-HHMM-<slug>`，feature / bugfix 使用 `F_` / `B_` 加 `YYYYMMDD_HHMM` 和主题。
-时间采用 Asia/Singapore、精确到分钟，历史编号不调整。模块使用真实仓库相对路径，跨仓模块保留完整路径。
+时间采用 Asia/Singapore、精确到分钟，历史编号不调整。新模块关联使用已登记的逻辑模块 ID，代码范围填 files；旧路径声明随对应类型批次迁移。
 流程、模板和索引工具见各技能；现有与迁入设计从 `.agents/agent-docs/designs/README.md` 进入。
 core 的底层设计/spec 继续在 core 维护，不因依赖关系复制到本仓。提交、推送和 PR 遵循既有授权规则。
 
@@ -139,3 +151,19 @@ python .agents/skills/jw-design/scripts/sync_documents.py --document <本次新�
 
 执行 Python 前按本仓要求初始化环境；--document 只处理指定文档；批量维护用可重复的 --scope 指明文档根内的实际文件或子目录。省略两者时仅刷新索引，不清理或重署源文档作者。写入前阻断选中资料/实际输出的错误及本次新造成的引用问题；无关未改资料的既有断链仍由全仓 --check 报告。工具维护根总索引及 D/F/B/S 分类索引，F 平铺后通过作者、模块、文件和关联 D 定位，不手工改索引。
 这项同步是写作收尾，不安装 watcher/Git hook，不授权提交；检视阶段保持候选只读。转测资料继续由 jw-testing 独立管理，不进入正式索引。
+
+## 模块概览与架构
+
+业务模块登记在 `.agents/agent-docs/architecture/MODULES.yaml`，各仓独立维护。
+MODULES.yaml 只定义模块标识、名称、职责、parent 与必要的跨仓 imports。
+逻辑关联和代码范围在源文档 modules/files 中维护，不从目录推断所属模块。
+M 固定使用 `architecture/<模块父链>/overview.md` 和 `architecture.md`，不进入 D 生命周期。
+总索引每篇文档只列一次，展示逻辑模块、代码路径及来源和文档的映射；分类索引保留原有分组。
+旧声明优先复用带固定 Git 来源的 DOCUMENT_MODULE_MAP.yaml，明确标注历史登记映射；未覆盖或有歧义时保留待映射。
+源文档原声明不改，不补造当前代码归属；不额外生成每模块 INDEX.md。
+已核实的文档级关联和辅助/治理范围的不适用结论写入过渡映射的 documents，限定具体路径与原声明，保留代码路径；源文档指纹变化后重新核对。
+企业专属职责统一关联 enterprise 下的逻辑子模块；混合文档通过 documents.associations 叠加企业关联，保留原公共关联。
+外仓业务范围明确标为“外仓引用”，保留来源仓库和原路径，不标为辅助、不编造未提供的外仓模块 ID。跨仓新模块仅兼容已核实指纹的旧登记；损坏、身份错误或未核实的对端登记仍报错。
+architecture/INDEX.md 仅导航实际存在的模块概览与架构文档，不为无文档模块生成空页面。
+生成与只读校验复用 `sync_documents.py`，保留 develop 的作者与邮箱规则。
+未迁移类型继续通过现有路径查阅，跨仓 imports 仅在实际引用外仓模块时读取。

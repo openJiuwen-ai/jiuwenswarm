@@ -21,10 +21,12 @@ from openjiuwen.core.extension.data.json_values import valid_package_id
 from openjiuwen.core.extension.errors import ExtensionFailure
 from openjiuwen.core.extension.versions import parse_version
 
+from agent_gateway.common.extension_packages import STATE_VERSION, collision_message, masked_packages
 from jiuwenswarm.extensions_v2.management.containers import bundle_overall_status
 from jiuwenswarm.extensions_v2.manifest_io import (
     DOMAIN_AGENT_SERVER,
     DOMAIN_GATEWAY,
+    DOMAIN_WEBUI,
     has_manifest,
     package_domain,
     read_manifest_document,
@@ -205,7 +207,7 @@ def entry_from_root(root: Path) -> MarketEntry | None:
     package = document["package"]
     if is_bundle_document(document):
         try:
-            spec = read_bundle_spec(root)
+            spec = read_bundle_spec(root, validate_dependencies=False, conflict_detection=True)
         except ExtensionFailure:
             return None
         return MarketEntry(
@@ -478,6 +480,18 @@ def project_detail(
         # The standalone index excludes member roots; a member shown under its
         # own id takes its installed facts from the container that records it.
         detail.update(member)
+    version_states = _version_states(store, entry.package_id, entry.is_bundle)
+    if entry.domain == DOMAIN_WEBUI and install_dir is not None:
+        # Core does not report these roots. Only offer versions whose managed
+        # copy has the expected package id, version, and domain on disk.
+        available = []
+        for version_state in version_states:
+            version = version_state["version"]
+            copy = _installed_entry(entry.package_id, install_dir, version)
+            if copy is not None and copy.domain == DOMAIN_WEBUI and copy.version == version:
+                available.append(version_state)
+        version_states = available
+        detail["versions"] = merge_versions([entry.version], [state["version"] for state in version_states])
     detail.update(
         {
             "details": _localized(display.get("details"), ""),
@@ -485,7 +499,7 @@ def project_detail(
             "preview": _preview_image(entry.root),
             "events": _entry_events(entry, display),
             "systemPlugins": _system_plugins(entry, store, bundle_record),
-            "versionStates": _version_states(store, entry.package_id, entry.is_bundle),
+            "versionStates": version_states,
         }
     )
     return detail
@@ -634,6 +648,9 @@ def _summary(
             # instead of jumping to the newest copy on disk.
             installed_version_value = last_active
     recorded = _record(store, entry.package_id, installed_version_value) if store is not None else None
+    if recorded is not None and not record_copy_exists(recorded, install_dir):
+        # A failed uninstall or manual delete leaves the row behind; follow the copy.
+        recorded = None
     if store is not None and entry.domain == DOMAIN_GATEWAY:
         # The Gateway owns these copies; its record decides which version runs.
         # Trust it only while the copy exists: a manual delete leaves a stale
@@ -658,7 +675,10 @@ def _summary(
     if claim is not None and not _root_on_disk(claim.root):
         # A stale active row can outlive a manually deleted copy.
         claim = None
-    if recorded is not None:
+    data = store.shared.read() if store is not None else {}
+    if recorded is not None and data.get("schema_version") == STATE_VERSION:
+        enabled = recorded.enabled and recorded.status not in {"standby", "uninstalling"}
+    elif recorded is not None:
         if recorded.status == "failed":
             enabled = False
         elif recorded.install_path and _has_live_claim(recorded, claim):
@@ -667,7 +687,7 @@ def _summary(
             # Only a loaded copy counts as enabled. A standby copy must not keep
             # the list switch on while the detail page already shows it off.
             enabled = False
-        elif entry.domain == DOMAIN_GATEWAY:
+        elif entry.domain in {DOMAIN_GATEWAY, DOMAIN_WEBUI}:
             enabled = bool(recorded.enabled)
         else:
             enabled = _enabled(entry, managed_root)
@@ -704,6 +724,12 @@ def _summary(
         overall = "enabled" if enabled else "disabled"
     else:
         overall = "enabled" if enabled else "disabled"
+    conflict = masked_packages(data).get(entry.package_id) if installed else None
+    description = _localized(display.get("description"), "")
+    if conflict:
+        active = enabled = False
+        overall = "failed"
+        description = {language: collision_message(conflict, language) for language in ("zh", "en")}
     return {
         "id": entry.package_id,
         "packageId": entry.package_id,
@@ -716,10 +742,12 @@ def _summary(
         "installedVersion": installed_version_value,
         "versions": versions,
         "displayName": _localized(display.get("name"), entry.package_id),
-        "displayDescription": _localized(display.get("description"), ""),
+        "displayDescription": description,
         "tags": _localized_list(display.get("tags")),
+        "category": _category(display),
+        "update_time": _update_time(entry, origin_record, bundle_record),
         "avatar": _avatar(entry.root, display),
-        "source": "hub" if origin == "hub" else "local",
+        "source": _source(origin),
         "origin": origin,
         "kind": "bundle" if entry.is_bundle else "plugin",
         "membersCount": len(entry.members) if entry.is_bundle else 1,
@@ -728,6 +756,43 @@ def _summary(
         "active": active,
         "enabled": enabled,
     }
+
+
+def _source(origin: str) -> str:
+    """Map the precise install origin to the public 2.0 source enum."""
+
+    if origin == "hub":
+        return "hub"
+    if origin == "preset":
+        return "builtin"
+    return "local"
+
+
+def _category(display: Mapping[str, Any]) -> str:
+    value = display.get("category")
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _update_time(
+    entry: MarketEntry,
+    origin_record: ExtensionInstallRecord | None = None,
+    bundle_record: ExtensionBundleRecord | None = None,
+) -> int:
+    """Content update time: Hub record first, then manifest value and file mtime."""
+
+    from jiuwenswarm.server.runtime.marketplace.listing import normalize_timestamp
+
+    for record in (origin_record, bundle_record):
+        value = getattr(record, "update_time", 0) if record is not None else 0
+        if isinstance(value, int) and value > 0:
+            return value
+    parsed = normalize_timestamp(entry.document.get("update_time"))
+    if parsed:
+        return parsed
+    try:
+        return (entry.root / "manifest.json").stat().st_mtime_ns // 1_000_000
+    except OSError:
+        return 0
 
 
 def _installed_containers(

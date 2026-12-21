@@ -21,11 +21,15 @@ import os
 import time
 import shutil
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections import defaultdict, deque
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+from uuid import uuid4
 
 from openjiuwen.core.common.exception.codes import StatusCode
 from openjiuwen.core.events import Event
@@ -39,13 +43,26 @@ from openjiuwen.core.extension.bundle import (
     read_bundle_json,
     read_bundle_spec,
 )
+from openjiuwen.core.extension.data.files import run_file_operation
 from openjiuwen.core.extension.errors import operation_error
-from openjiuwen.core.extension.manifest import parse_manifest_mapping
-from openjiuwen.core.extension.package_manager import PackageManager
-from openjiuwen.core.extension.versions import specifier_matches
+from openjiuwen.core.extension.manifest import load_manifest, parse_manifest_mapping
+from openjiuwen.core.extension.package_manager import PackageManager, _assert_no_symlinks
+from openjiuwen.core.extension.schema.manifest import Manifest
+from openjiuwen.core.extension.selection import build_startup_plan, resolve_install_set
+from openjiuwen.core.extension.versions import parse_version, specifier_matches
 
+from agent_gateway.common.extension_packages import (
+    STATE_VERSION, PreparedPackages, builtin_ids, builtin_members, bundle_blocked, check_ids,
+)
 from jiuwenswarm.common.version import get_runtime_version
-from jiuwenswarm.extensions_v2.manifest_io import DOMAIN_AGENT_SERVER, DOMAIN_GATEWAY
+from jiuwenswarm.extensions_v2.builtin_packages import stage_package
+from jiuwenswarm.extensions_v2.management.registry import _record_recovery_change
+from jiuwenswarm.extensions_v2.manifest_io import (
+    DOMAIN_AGENT_SERVER,
+    DOMAIN_GATEWAY,
+    DOMAIN_WEBUI,
+    WebUIStartupCandidates,
+)
 from jiuwenswarm.server.runtime.marketplace.extension_install_state import (
     ActiveInstance,
     BundleMemberRecord,
@@ -53,6 +70,7 @@ from jiuwenswarm.server.runtime.marketplace.extension_install_state import (
     ExtensionBundleRecord,
     ExtensionInstallRecord,
     ExtensionInstallState,
+    _retired,
     bundle_copy_exists,
     record_copy_exists,
 )
@@ -60,6 +78,8 @@ from jiuwenswarm.server.runtime.marketplace.extension_install_state import (
 logger = logging.getLogger(__name__)
 
 _KNOWN_DOMAINS = frozenset({DOMAIN_GATEWAY, DOMAIN_AGENT_SERVER})
+_STANDALONE_DOMAINS = _KNOWN_DOMAINS | {DOMAIN_WEBUI}
+_WEBUI_LIFECYCLE = asyncio.Lock()
 _BUNDLE_ACTIVE_STATES = {"active", "partial", "failed", "disabled"}
 #: How long one install waits for the Gateway to report a member result. The
 #: Gateway reloads on its 0.5 s sync tick; a broken host must fail the install
@@ -83,6 +103,8 @@ class ContainerOutcome:
     members: list[dict[str, Any]]
     overall_status: str
     error: str = ""
+    conflict_pending: bool = False
+    conflict_operation_id: str = ""
 
     def projection(self) -> dict[str, Any]:
         return {
@@ -108,6 +130,7 @@ async def install_sources(
     require_all_members: bool = False,
     discard_on_failure: bool = True,
     reject_installed: bool = False,
+    resume: bool = False,
 ) -> list[ContainerOutcome]:
     """Materialize every source, then load this host's members.
 
@@ -115,6 +138,13 @@ async def install_sources(
     installed; uploaded archives set it so the same package is not accepted twice.
     """
 
+    if not resume:
+        pending = await preflight_conflicts(
+            manager, sources, origin=origin, asset_id=asset_id, version=version,
+            preempt=preempt, reject_installed=reject_installed, discard_on_failure=discard_on_failure,
+        )
+        if pending is not None:
+            return pending
     await asyncio.to_thread(reject_batch_cycles, Path(manager.install_dir), store, sources)
     outcomes: list[ContainerOutcome] = []
     for source in sources:
@@ -125,9 +155,108 @@ async def install_sources(
                 require_all_members=require_all_members,
                 discard_on_failure=discard_on_failure,
                 reject_installed=reject_installed,
+                resume=resume,
             )
         )
     return outcomes
+
+
+async def preflight_conflicts(
+    manager: Any, sources: Sequence[Path], *, origin: str, asset_id: str, version: str,
+    preempt: bool, reject_installed: bool, discard_on_failure: bool,
+    origins: Mapping[Path, tuple[str, str]] | None = None,
+    workflow: str = "container",
+) -> list[ContainerOutcome] | None:
+    """Validate source identity and let Core diagnose before any store mutation."""
+    preflight = getattr(manager, "preflight_containers", None)
+    if preflight is None:
+        return None
+    manager.require_install_ready()
+    opened_sources: list[_Opened] = []
+    policy = PreparedPackages(manager.install_dir)
+    prepared: list[tuple[Path, Sequence[tuple[Any, Path]], dict[str, str]]] = []
+    projections: list[tuple[str, str, str]] = []
+    has_backend = False
+    store = ExtensionInstallState.for_install_dir(manager.install_dir)
+    try:
+        for source in sources:
+            try:
+                opened = await asyncio.to_thread(_open_source, Path(source))
+                opened_sources.append(opened)
+                root = opened.root
+                document = read_bundle_json(root)
+                if document is None:
+                    return None
+                bundle = is_bundle_document(document)
+                if bundle:
+                    spec = read_bundle_spec(root, validate_dependencies=False, conflict_detection=True)
+                    check_ids((spec.bundle_id, *(item.package_id for item in spec.members)), policy.reserved)
+                    # The container has no on/off switch. Its own host constraint
+                    # is an installation prerequisite, independent of members.
+                    ensure_stored_host_requirement(root, spec.bundle_id)
+                    _reject_bundle_identity_conflicts(store, spec)
+                    if reject_installed and store.get_bundle(spec.bundle_id, spec.version) is not None:
+                        return None
+                    members = tuple((load_manifest(member.root, require_domain=True), member.root)
+                                    for member in spec.members)
+                    projections.append((spec.bundle_id, spec.version, "bundle"))
+                else:
+                    manifest = load_manifest(root, require_domain=True)
+                    check_ids((manifest.package_id,), policy.reserved)
+                    if store.get_bundle(manifest.package_id) is not None:
+                        return None
+                    _reject_domain_conflict(store, manifest.package_id, manifest.domain or "")
+                    _reject_digest_conflict(
+                        store, manifest.package_id, manifest.version, _package_digest(root),
+                        webui_source=root if manifest.domain == DOMAIN_WEBUI else None,
+                        target=Path(manager.install_dir) / manifest.package_id / manifest.version,
+                    )
+                    if reject_installed and store.get(manifest.package_id, manifest.version) is not None:
+                        return None
+                    members = ((manifest, root),)
+                    projections.append((manifest.package_id, manifest.version, "package"))
+                if policy.prepared:
+                    members = tuple(
+                        (replace(item, enable=policy.install_enabled(path, item)), path) for item, path in members
+                    )
+                if version and projections[-1][1] != version:
+                    return None
+                domains = _KNOWN_DOMAINS if bundle else _STANDALONE_DOMAINS
+                for member, _ in members:
+                    if member.domain not in domains:
+                        return None
+                    if member.domain in _KNOWN_DOMAINS:
+                        has_backend = True
+                source_origin, source_asset = origin, asset_id
+                if origins:
+                    source_origin, source_asset = origins.get(Path(source), (origin, asset_id))
+                prepared.append((root, members, {
+                    "workflow": workflow, "origin": source_origin,
+                    "asset_id": source_asset, "version": version,
+                    "preempt": str(preempt).lower(),
+                    "reject_installed": str(reject_installed).lower(),
+                    "discard_on_failure": str(discard_on_failure).lower(),
+                }))
+            except ExtensionFailure:
+                # Invalid candidates follow the ordinary installation failure path.
+                return None
+        # A WebUI-only request has no backend candidate. A mixed batch must still be checked as a unit.
+        if not has_backend:
+            return None
+        operation_ids = await preflight(prepared)
+        if not operation_ids:
+            return None
+        outcomes = []
+        for (package_id, source_version, kind), operation_id in zip(projections, operation_ids, strict=True):
+            outcomes.append(ContainerOutcome(
+                container_id=package_id, version=source_version, kind=kind,
+                reports=[], members=[], overall_status="pending", conflict_pending=True,
+                conflict_operation_id=operation_id,
+            ))
+        return outcomes
+    finally:
+        for opened in opened_sources:
+            await asyncio.to_thread(opened.close)
 
 
 async def _install_one(
@@ -143,6 +272,7 @@ async def _install_one(
     require_all_members: bool = False,
     discard_on_failure: bool = True,
     reject_installed: bool = False,
+    resume: bool = False,
 ) -> ContainerOutcome:
     opened = await asyncio.to_thread(_open_source, source)
     try:
@@ -167,10 +297,16 @@ async def _install_one(
                 discard_on_failure=discard_on_failure,
                 reject_installed=reject_installed,
             )
-        return await _install_single(
-            manager, store, root, document, origin=origin, asset_id=asset_id, timeout=timeout,
-            require_all_members=require_all_members,
-        )
+        manifest = parse_manifest_mapping(document, root, require_domain=True)
+        policy = PreparedPackages(manager.install_dir)
+        check_ids((manifest.package_id,), policy.reserved)
+        if policy.prepared:
+            manifest = replace(manifest, enable=policy.install_enabled(root, manifest))
+        async with _WEBUI_LIFECYCLE if manifest.domain == DOMAIN_WEBUI else nullcontext():
+            return await _install_single(
+                manager, store, root, manifest, origin=origin, asset_id=asset_id, timeout=timeout,
+                reject_installed=reject_installed, require_all_members=require_all_members, resume=resume,
+            )
     finally:
         await asyncio.to_thread(opened.close)
 
@@ -191,15 +327,22 @@ def _open_source(source: Path) -> _Opened:
     path = Path(source).expanduser().resolve()
     if path.is_dir():
         return _Opened(None, path)
-    manager = PackageManager(path.parent)
     try:
-        opened = manager.open_source(path)
+        opened = stage_package(path)
     except ExtensionFailure as exc:
         raise ExtensionFailure(
             StatusCode.EXTENSION_SOURCE_INVALID,
             reason=f"cannot open install source: {exc.message}",
         ) from exc
     return _Opened(opened, opened.root)
+
+
+def _bundle_switches(policy: PreparedPackages, spec: BundleSpec) -> BundleSpec:
+    """Resolve member choices from a staged operation or the existing installation."""
+    return replace(spec, members=tuple(
+        replace(member, enable=policy.enabled(member.root, load_manifest(member.root)))
+        for member in spec.members
+    ))
 
 
 async def _install_bundle(
@@ -215,7 +358,13 @@ async def _install_bundle(
     discard_on_failure: bool = False,
     reject_installed: bool = False,
 ) -> ContainerOutcome:
-    spec = await asyncio.to_thread(read_bundle_spec, root)
+    policy = PreparedPackages(manager.install_dir)
+    spec = await asyncio.to_thread(
+        read_bundle_spec, root, validate_dependencies=not policy.prepared, conflict_detection=True,
+    )
+    check_ids((spec.bundle_id, *(member.package_id for member in spec.members)), policy.reserved)
+    if policy.prepared:
+        spec = _bundle_switches(policy, spec)
     unknown = sorted({member.domain for member in spec.members} - _KNOWN_DOMAINS)
     if unknown:
         raise ExtensionFailure(
@@ -440,6 +589,8 @@ async def _activate_bundle_member(
     """Activate, stand by or defer one member according to the package-id claim."""
 
     package_id = member.package_id
+    if not member.enable:
+        return _success_report(package_id), True
     claim = store.active_instance(package_id)
     exact_active = (
         claim is not None
@@ -555,7 +706,12 @@ async def _wait_gateway_member(
     while time.monotonic() < deadline:
         record = store.get_bundle_member(spec.bundle_id, spec.version, package_id)
         if record is None:
-            break
+            # A concurrent replacement of the shared state can look like a
+            # missing member on Windows. Confirm once before rolling back.
+            await asyncio.sleep(min(_GATEWAY_MEMBER_POLL, max(0.0, deadline - time.monotonic())))
+            record = store.get_bundle_member(spec.bundle_id, spec.version, package_id)
+            if record is None:
+                break
         if record.active and record.status == "active":
             return _success_report(package_id), True
         if record.status == "failed":
@@ -640,32 +796,43 @@ async def _discard_failed_standalone(
         await asyncio.to_thread(_remove_directory, package_dir)
 
 
+def _is_installed_copy(
+    record: ExtensionInstallRecord, domain: str, root: Path, target: Path,
+) -> bool:
+    """Match the requested source to the registered copy in the managed directory."""
+    if record.domain != domain or not record.install_path:
+        return False
+    return root.resolve() == target.resolve() == Path(record.install_path).resolve()
+
+
 async def _install_single(
     manager: Any,
     store: ExtensionInstallState,
     root: Path,
-    document: Mapping[str, Any],
+    manifest: Manifest,
     *,
     origin: str,
     asset_id: str,
     timeout: float,
+    reject_installed: bool,
     require_all_members: bool = False,
+    resume: bool = False,
 ) -> ContainerOutcome:
-    manifest = parse_manifest_mapping(document, root, require_domain=True)
     package_id = manifest.package_id
     version = manifest.version
     domain = (manifest.domain or "").strip().lower()
-    if domain not in _KNOWN_DOMAINS:
+    if domain not in _STANDALONE_DOMAINS:
         raise ExtensionFailure(
             StatusCode.EXTENSION_DOMAIN_MISMATCH,
             reason=f"unsupported package domain: {domain}",
         )
-    if domain == DOMAIN_GATEWAY:
+    if manifest.enable and domain == DOMAIN_GATEWAY:
         # AgentServer copies go through Core's resolve step, which applies the
         # same rule; Gateway copies skip it and would otherwise load unchecked.
         _ensure_host_requirement(package_id, manifest.requires_host)
     requires = tuple((item.package_id, item.version) for item in manifest.requires_packages)
-    _reject_single_cycle(package_id, requires, store, Path(manager.install_dir))
+    if manifest.enable:
+        _reject_single_cycle(package_id, requires, store, Path(manager.install_dir))
     if store.get_bundle(package_id) is not None:
         raise ExtensionFailure(
             StatusCode.EXTENSION_PACKAGE_EXISTS,
@@ -674,11 +841,18 @@ async def _install_single(
         )
     _reject_domain_conflict(store, package_id, domain)
     digest = await asyncio.to_thread(_package_digest, root)
-    await asyncio.to_thread(
-        _reject_digest_conflict, store, package_id, version, digest,
-    )
-
     target = Path(manager.install_dir) / package_id / version
+    record = store.get(package_id, version)
+    if record is not None and _is_installed_copy(record, domain, root, target):
+        # The installed copy may have been edited or had its enable flag
+        # changed. Preserve the original fingerprint, including an unknown one.
+        digest = record.digest
+    else:
+        await asyncio.to_thread(
+            _reject_digest_conflict, store, package_id, version, digest,
+            webui_source=root if domain == DOMAIN_WEBUI else None, target=target,
+        )
+
     claim = store.active_instance(package_id)
     same_owner = claim is not None and claim.kind == "standalone"
     same_version_standalone = (
@@ -687,8 +861,11 @@ async def _install_single(
         and claim.version == version
     )
     if same_version_standalone and target.is_dir():
-        reports = [
-            ActivationReport(
+        # The Gateway can claim the version before its runtime has loaded it.
+        if not reject_installed and record is not None and _is_active_record(record):
+            report = _success_report(package_id)
+        else:
+            report = ActivationReport(
                 "",
                 package_id,
                 "install",
@@ -701,17 +878,16 @@ async def _install_single(
                     display_name=manifest.display_name or package_id,
                 ),
             )
-        ]
         return ContainerOutcome(
             container_id=package_id,
             version=version,
             kind="package",
-            reports=reports,
+            reports=[report],
             members=[_standalone_member_state(store, package_id, version, domain)],
             overall_status="enabled",
         )
     same_version = claim is not None and claim.version == version
-    if not same_owner and same_version:
+    if not same_owner and same_version and manifest.enable:
         # An identical version owned by another instance stays a soft standby
         # record: the copy is installed and enabled but never loaded twice.
         await _store_standby_single(
@@ -727,13 +903,37 @@ async def _install_single(
             overall_status="partial",
         )
 
-    state = _dependency_state(requires, store)
+    if not manifest.enable and domain != DOMAIN_WEBUI:
+        await _store_standby_single(
+            manager, store, root, package_id, version,
+            domain=domain, origin=origin, asset_id=asset_id, status="disabled", digest=digest,
+        )
+        await asyncio.to_thread(store.mark, package_id, version=version, enabled=False,
+                                active=False, status="disabled")
+        return ContainerOutcome(
+            container_id=package_id, version=version, kind="package",
+            reports=[_success_report(package_id)],
+            members=[_standalone_member_state(store, package_id, version, domain)],
+            overall_status="disabled",
+        )
+
+    enabled = manifest.enable or (domain == DOMAIN_WEBUI and record is not None)
+    state = _dependency_state(requires, store) if enabled else "ready"
     if state == "failed":
         raise ExtensionFailure(
             StatusCode.EXTENSION_DEPENDENCY_NOT_MET,
             package_id=package_id,
             reason="dependency not met",
         )
+    if domain == DOMAIN_WEBUI:
+        pending = state == "waiting"
+        outcome = await run_file_operation(partial(
+            _install_webui, manager, store, root, manifest,
+            origin=origin, asset_id=asset_id, digest=digest, enabled=enabled, pending=pending,
+        ))
+        if pending:
+            _schedule_single_retry(manager, package_id, version, requires, timeout)
+        return outcome
     if state == "waiting":
         await _store_standby_single(
             manager, store, root, package_id, version,
@@ -781,7 +981,10 @@ async def _install_single(
                 await asyncio.to_thread(accept, package_id, version)
             reports = [await manager.enable_version(package_id, version)]
         else:
-            reports = list(await manager.install([root]))
+            if resume and hasattr(manager, "install_preflighted_source"):
+                reports = list(await manager.install_preflighted_source(root))
+            else:
+                reports = list(await manager.install([root]))
         ok = bool(reports) and getattr(reports[0], "status", "") == "SUCCESS"
         if not ok:
             await asyncio.to_thread(
@@ -863,6 +1066,418 @@ async def _install_single(
     )
 
 
+def _webui_publisher():
+    from jiuwenswarm.extensions_v2.management.webui_package_manager import WebUIPackageManager
+
+    from jiuwenswarm.common.paths import get_user_workspace_dir
+
+    return WebUIPackageManager(get_user_workspace_dir())
+
+
+def _validate_webui(root: Path) -> None:
+    try:
+        _webui_publisher().validate_source(root)
+    except (OSError, ValueError) as exc:
+        raise ExtensionFailure(StatusCode.EXTENSION_MANIFEST_INVALID, reason=str(exc)) from exc
+
+
+def _is_active_record(record: ExtensionInstallRecord) -> bool:
+    return record.active and record.enabled and record.status == "active"
+
+
+def matches_webui_copy(item: ExtensionInstallRecord, package_id: str | None, version: str = "") -> bool:
+    """Match WebUI copies, with None selecting all IDs and an empty version selecting all versions."""
+    if item.domain != DOMAIN_WEBUI or (package_id is not None and item.package_id != package_id):
+        return False
+    return not version or item.version == version
+
+
+def _webui_install_order(records: Iterable[ExtensionInstallRecord]) -> list[str]:
+    """Order IDs by their first recorded install; unrecorded discoveries come last."""
+    ordered = sorted(records, key=lambda item: (not item.installed_at, item.installed_at, item.package_id))
+    return list(dict.fromkeys(item.package_id for item in ordered))
+
+
+def _builtin_webui(data: Mapping[str, Any]) -> dict[str, ExtensionInstallRecord]:
+    """Project WebUI roots for the publisher only. Never write these rows into user records."""
+    return {
+        item["package_id"]: ExtensionInstallRecord(
+            item["package_id"], item["version"], "preset", domain=DOMAIN_WEBUI, install_path=str(root),
+        )
+        for root, item in builtin_members(data) if item["domain"] == DOMAIN_WEBUI
+    }
+
+
+def _publish_webui(
+    store: ExtensionInstallState, record: ExtensionInstallRecord, operation: str,
+    commit: Callable[[Sequence[ExtensionInstallRecord]], None], *, uninstall_version: str = "",
+) -> None:
+    from jiuwenswarm.extensions_v2.management.webui_package_manager import (
+        PreparedWebUIPackage,
+        WebUIPackageError,
+        prepare_webui_package,
+    )
+
+    target = record.package_id
+    data = store.shared.read()
+    reserved = builtin_ids(data)
+    check_ids((target,), reserved)
+    records = [item for item in store.packages() if item.domain == DOMAIN_WEBUI and item.package_id not in reserved]
+    records.extend(_builtin_webui(data).values())
+    if operation == "uninstall":
+        records = [item for item in records if not matches_webui_copy(item, target, uninstall_version)]
+    selected = {item.package_id: item for item in records if _is_active_record(item)}
+    requires_target = operation in {"install", "enable", "reload"}
+    if requires_target:
+        selected[target] = record
+    elif operation == "disable":
+        selected.pop(target, None)
+
+    try:
+        prepared: dict[str, PreparedWebUIPackage] = {}
+        failures: dict[str, str] = {}
+        for package_id, item in selected.items():
+            try:
+                package = prepare_webui_package(Path(item.install_path))
+                manifest = package.package.manifest
+                if manifest.package_id != package_id or manifest.version != item.version:
+                    raise WebUIPackageError("WebUI selected root does not match the V2 record")
+                prepared[package_id] = package
+            except (ExtensionFailure, OSError, ValueError) as exc:
+                if package_id in reserved or (requires_target and package_id == target):
+                    raise
+                failures[package_id] = exc.message if isinstance(exc, ExtensionFailure) else str(exc)
+
+        # Follow dependencies of broken copies only. The ordinary resolver still
+        # rejects invalid selections caused by the requested operation itself.
+        dependents: dict[str, list[str]] = defaultdict(list)
+        for package_id, package in prepared.items():
+            for requirement in package.package.manifest.requires_packages:
+                dependents[requirement.package_id].append(package_id)
+        broken = deque(failures)
+        while broken:
+            dependency = broken.popleft()
+            for package_id in dependents[dependency]:
+                if package_id in failures:
+                    continue
+                reason = f"WebUI dependency {dependency} could not be published"
+                if requires_target and package_id == target:
+                    raise ExtensionFailure(
+                        StatusCode.EXTENSION_DEPENDENCY_NOT_MET, package_id=target, reason=reason,
+                    )
+                failures[package_id] = reason
+                broken.append(package_id)
+
+        updates = tuple(
+            replace(selected[package_id], active=False, status="failed", error=reason)
+            for package_id, reason in failures.items()
+        )
+        for package_id in failures:
+            prepared.pop(package_id, None)
+        _webui_publisher().publish_prepared(
+            prepared, commit=lambda: commit(updates), installed=_webui_install_order(records),
+            reactivate=target if operation == "reload" else None,
+        )
+    except (OSError, ValueError) as exc:
+        raise ExtensionFailure(StatusCode.EXTENSION_LOAD_FAILED, reason=str(exc)) from exc
+
+    for item in updates:
+        logger.warning("[ExtensionsV2] could not publish %s@%s: %s", item.package_id, item.version, item.error)
+
+
+async def load_webui_installed(
+    install_dir: Path, roots: Sequence[tuple[Path, Manifest]], backend_ids: set[str], *, recovery_dir: Path,
+) -> list[ActivationReport]:
+    """Publish the WebUI part of the V2 startup snapshot without importing code."""
+    async with _WEBUI_LIFECYCLE:
+        return await run_file_operation(partial(_load_webui_installed, install_dir, roots, backend_ids, recovery_dir))
+
+
+def _load_webui_installed(
+    install_dir: Path, roots: Sequence[tuple[Path, Manifest]], backend_ids: set[str], recovery_dir: Path,
+) -> list[ActivationReport]:
+    from jiuwenswarm.extensions_v2.management.webui_package_manager import (
+        PreparedWebUIPackage,
+        WebUIPackageError,
+        prepare_webui_package,
+    )
+
+    publisher = _webui_publisher()
+    store = ExtensionInstallState.for_install_dir(install_dir)
+    package_store = PackageManager(install_dir, domain=DOMAIN_WEBUI)
+    data = store.shared.read()
+    reserved = builtin_ids(data)
+    builtin = _builtin_webui(data)
+    for item in builtin.values():
+        package_store.register_managed_root(
+            item.package_id, item.version, Path(item.install_path), read_only_store=Path(data["builtin_install_dir"]),
+        )
+    stored = [item for item in store.packages() if item.package_id not in reserved]
+    choices = WebUIStartupCandidates(stored)
+    existing = choices.existing
+    backend_ids = backend_ids | {item.package_id for item in stored if item.domain and item.domain != DOMAIN_WEBUI}
+    discovered = {}
+    candidates: dict[str, list[Manifest]] = defaultdict(list)
+    reports = []
+    for root, manifest in roots:
+        package_id, version = manifest.package_id, manifest.version
+        try:
+            if package_id in builtin:
+                expected = Path(builtin[package_id].install_path)
+            else:
+                if package_id in reserved:
+                    continue
+                if package_id in backend_ids or store.get_bundle(package_id) is not None:
+                    raise ExtensionFailure(StatusCode.EXTENSION_DUPLICATE_PACKAGE_ID, package_id=package_id)
+                _reject_domain_conflict(store, package_id, DOMAIN_WEBUI)
+                expected = install_dir / package_id / version
+            package_store.require_managed_root(root)
+            package_store.validate_manifest(manifest)
+            if root != expected or manifest.is_bundle:
+                raise ExtensionFailure(
+                    StatusCode.EXTENSION_MANIFEST_INVALID, reason="WebUI manifest does not match its V2 install path",
+                )
+        except ExtensionFailure as exc:
+            reports.append(_failure_report(package_id, exc.message))
+            logger.warning("[ExtensionsV2] cannot discover %s@%s: %s", package_id, version, exc.message)
+            continue
+
+        record = existing.get((package_id, version))
+        discovered[package_id, version] = record or ExtensionInstallRecord(
+            package_id=package_id, version=version, domain=DOMAIN_WEBUI, origin="user", install_path=str(root),
+        )
+        if package_id in builtin or choices.eligible(manifest):
+            candidates[package_id].append(replace(manifest, enable=True))
+
+    plan = build_startup_plan(tuple(item for versions in candidates.values() for item in versions), ())
+    compatible = resolve_install_set(plan.ordered, (), publisher.host_version)
+    updates: dict[tuple[str, str], ExtensionInstallRecord] = {}
+    prepared: dict[str, PreparedWebUIPackage] = {}
+
+    def fail(record: ExtensionInstallRecord, message: str) -> None:
+        updates[record.package_id, record.version] = replace(
+            record, active=False, enabled=True, status="failed", error=message,
+        )
+        logger.warning("[ExtensionsV2] could not publish %s@%s: %s", record.package_id, record.version, message)
+        reports.append(_failure_report(record.package_id, message))
+
+    for rejection in (*plan.rejected, *compatible.rejected):
+        manifest = max(candidates[rejection.package_id], key=lambda item: parse_version(item.version))
+        record = discovered[manifest.package_id, manifest.version]
+        if record.status == "pending" and rejection.error.status is StatusCode.EXTENSION_DEPENDENCY_NOT_MET:
+            # The existing recovery task resumes this install and handles failed or late dependencies.
+            continue
+        fail(record, rejection.error.message)
+
+    for manifest in compatible.ordered:
+        package_id = manifest.package_id
+        key = package_id, manifest.version
+        try:
+            if any(dep.package_id not in prepared for dep in manifest.requires_packages):
+                raise WebUIPackageError("A WebUI dependency could not be prepared")
+            if package_id in builtin:
+                root = Path(builtin[package_id].install_path)
+            else:
+                root = install_dir / package_id / manifest.version
+            digest = _package_digest(root)
+            item = prepare_webui_package(root)
+            if replace(item.package.manifest, enable=True) != manifest:
+                raise WebUIPackageError("WebUI manifest changed after startup discovery")
+        except (ExtensionFailure, OSError, ValueError) as exc:
+            message = exc.message if isinstance(exc, ExtensionFailure) else str(exc)
+            fail(discovered[key], message)
+            continue
+        prepared[package_id] = item
+        updates[key] = replace(
+            discovered[key], install_path=str(root), digest=digest,
+            active=True, enabled=True, status="active", error="",
+        )
+
+    for key, record in existing.items():
+        if key in updates or (record.status == "pending" and key in discovered):
+            continue
+        if record.package_id in prepared and (record.active or record.enabled):
+            updates[key] = _retired(record)
+        elif record.active:
+            fail(record, "The active WebUI package was not found in the startup selection")
+    for key, record in discovered.items():
+        if key not in existing and key not in updates:
+            updates[key] = replace(record, enabled=False, active=False, status="disabled")
+
+    def commit() -> None:
+        store.upsert_many(tuple(row for row in updates.values() if row.package_id not in reserved))
+
+    try:
+        publisher.publish_prepared(prepared, commit=commit, installed=_webui_install_order(discovered.values()))
+    except Exception as exc:  # noqa: BLE001 - publication failure must not prevent backend startup
+        logger.exception("[ExtensionsV2] could not commit the WebUI startup publication")
+        reports.extend(_failure_report(package_id, str(exc)) for package_id in prepared)
+    else:
+        resumed = []
+        for package_id, item in prepared.items():
+            report = _success_report(package_id)
+            reports.append(report)
+            previous = existing.get((package_id, item.package.manifest.version))
+            if previous is not None and previous.status == "pending":
+                resumed.append(report)
+        _record_recovery_change(install_dir, recovery_dir, "install", resumed)
+    return reports
+
+
+def _install_webui(
+    manager: Any, store: ExtensionInstallState, root: Path,
+    manifest: Manifest, *, origin: str, asset_id: str, digest: str, enabled: bool, pending: bool,
+) -> ContainerOutcome:
+    _validate_webui(root)
+    package_id, version = manifest.package_id, manifest.version
+    package_store = PackageManager(Path(manager.install_dir), domain=DOMAIN_WEBUI)
+    policy = PreparedPackages(manager.install_dir)
+    if policy.prepared:
+        package_store.switches = policy
+    target = package_store.version_dir(package_id, version)
+    current = store.get(package_id, version)
+    if current is not None and current.active:
+        raise ExtensionFailure(
+            StatusCode.EXTENSION_PACKAGE_EXISTS, package_id=package_id, display_name=package_id,
+        )
+    copied = not target.is_dir()
+    if copied:
+        copy_manifest = replace(manifest, enable=False) if pending else manifest
+        target = package_store.copy_into_store(root, copy_manifest)
+    record = ExtensionInstallRecord(
+        package_id=package_id, version=version, domain=DOMAIN_WEBUI, origin=origin,
+        asset_id=asset_id, install_path=str(target), digest=digest,
+    )
+    try:
+        if pending:
+            if not copied and not policy.prepared:
+                _write_enable_flag(target, False)
+            store.upsert(replace(record, active=False, enabled=True, status="pending"))
+            reports = []
+            overall_status = "pending"
+        else:
+            reports = _finish_webui_install(manager, store, record, enabled=enabled)
+            overall_status = "enabled" if enabled else "disabled"
+    except BaseException:
+        if copied:
+            package_store.remove_installed(package_id, version, missing_ok=True)
+        raise
+    return ContainerOutcome(
+        package_id, version, "package", reports,
+        [_standalone_member_state(store, package_id, version, DOMAIN_WEBUI)],
+        overall_status,
+    )
+
+
+def _finish_webui_install(
+    manager: Any, store: ExtensionInstallState, record: ExtensionInstallRecord, *, enabled: bool,
+) -> list[ActivationReport]:
+    """Commit an install from its existing copy when it no longer needs to wait."""
+    if enabled:
+        if _dependency_state(_requirements(Path(record.install_path)), store) != "ready":
+            raise ExtensionFailure(
+                StatusCode.EXTENSION_DEPENDENCY_NOT_MET, package_id=record.package_id, reason="dependency not met",
+            )
+        _publish_webui(store, record, "install", lambda updates: store.activate_with_updates(record, updates))
+    else:
+        store.upsert(replace(record, active=False, enabled=False, status="disabled"))
+    reports = [_success_report(record.package_id)]
+    _record_recovery_change(manager.install_dir, manager.report_path.parent, "install", reports)
+    return reports
+
+
+async def apply_webui_action(
+    manager: Any, store: ExtensionInstallState, package_id: str, operation: str, version: str = "",
+) -> dict[str, Any]:
+    """Apply an existing V2 management action to the WebUI domain."""
+    async with _WEBUI_LIFECYCLE:
+        reports = await run_file_operation(partial(
+            _apply_webui_action, manager, store, package_id, operation, version,
+        ))
+    return {"reports": reports}
+
+
+def _apply_webui_action(
+    manager: Any, store: ExtensionInstallState,
+    package_id: str, operation: str, version: str,
+) -> list[ActivationReport]:
+    if operation in {"enable", "disable"} and not version:
+        copies = (item for item in store.packages() if matches_webui_copy(item, package_id))
+        record = max(copies, key=lambda item: (item.active, item.installed_at), default=None)
+    else:
+        record = store.get(package_id, version)
+    if record is None or record.domain != DOMAIN_WEBUI:
+        raise ExtensionFailure(StatusCode.EXTENSION_LOAD_FAILED, reason="WebUI version is not installed")
+    reports = [ActivationReport("", package_id, operation, "SUCCESS", None, None)]
+    if operation == "reload" and not record.active:
+        if record.status == "disabled" and not record.enabled and record_copy_exists(record, manager.install_dir):
+            return reports
+        raise ExtensionFailure(StatusCode.EXTENSION_LOAD_FAILED, reason="WebUI version is not active")
+    if operation in {"enable", "reload", "install"}:
+        if _dependency_state(_requirements(Path(record.install_path)), store) != "ready":
+            raise ExtensionFailure(
+                StatusCode.EXTENSION_DEPENDENCY_NOT_MET, package_id=package_id, reason="dependency not met",
+            )
+
+        def commit_selection(updates: Sequence[ExtensionInstallRecord]) -> None:
+            if operation != "reload" and not record.active:
+                store.activate_with_updates(record, updates)
+            else:
+                store.upsert_many(updates)
+
+        _publish_webui(store, record, operation, commit_selection)
+    elif operation == "disable":
+        disabled = []
+        for item in store.packages():
+            if not matches_webui_copy(item, package_id):
+                continue
+            pending_or_enabled = item.enabled or item.status == "pending"
+            if item.version == record.version or item.active or pending_or_enabled:
+                disabled.append(replace(item, active=False, enabled=False, status="disabled", error=""))
+        _publish_webui(store, record, operation, lambda updates: store.upsert_many((*disabled, *updates)))
+    else:
+        _uninstall_webui(manager, store, record, version)
+    if operation != "reload":
+        _record_recovery_change(manager.install_dir, manager.report_path.parent, operation, reports)
+    return reports
+
+
+def _uninstall_webui(
+    manager: Any, store: ExtensionInstallState, record: ExtensionInstallRecord, version: str,
+) -> None:
+    """Stage removals so the publication and managed copies can be rolled back together."""
+    package_id = record.package_id
+    copies = [item for item in store.packages() if matches_webui_copy(item, package_id, version)]
+    package_store = PackageManager(Path(manager.install_dir))
+    quarantined: list[tuple[Path, Path]] = []
+
+    def remove(updates: Sequence[ExtensionInstallRecord]) -> None:
+        try:
+            for item in copies:
+                original = package_store.version_dir(package_id, item.version)
+                if not original.exists():
+                    continue
+                original = package_store.require_managed_root(original)
+                staged = original.parent / f".removing-{uuid4().hex}"
+                original.rename(staged)
+                quarantined.append((original, staged))
+            store.remove_with_updates(package_id, version, updates)
+        except BaseException:
+            for original, staged in reversed(quarantined):
+                try:
+                    staged.rename(original)
+                except OSError as exc:
+                    logger.error("[ExtensionsV2] could not restore %s from %s: %s", original, staged, exc)
+            raise
+
+    _publish_webui(store, record, "uninstall", remove, uninstall_version=version)
+    for _, staged in quarantined:
+        try:
+            shutil.rmtree(staged)
+        except OSError as exc:
+            logger.warning("[ExtensionsV2] could not remove the uninstalled WebUI copy %s: %s", staged, exc)
+
+
 async def _store_standby_single(
     manager: Any,
     store: ExtensionInstallState,
@@ -885,7 +1500,8 @@ async def _store_standby_single(
             await asyncio.to_thread(_copy_tree, opened.root, target)
         finally:
             await asyncio.to_thread(opened.close)
-    await asyncio.to_thread(_write_enable_flag, target, False)
+    if store.shared.read().get("schema_version") != STATE_VERSION:
+        await asyncio.to_thread(_write_enable_flag, target, False)
     await asyncio.to_thread(
         _seed_single, store, package_id, version,
         domain=domain, origin=origin, asset_id=asset_id,
@@ -920,14 +1536,20 @@ def _write_enable_flag(root: Path, enabled: bool) -> None:
 async def recover_containers(manager: Any) -> None:
     """Reconcile container member instances with what this process actually loaded."""
 
+    if getattr(manager, "startup_pending", False):
+        return
+
     store = ExtensionInstallState.for_install_dir(manager.install_dir)
     install_dir = Path(manager.install_dir)
+    policy = PreparedPackages(install_dir)
     active_pairs: set[tuple[str, str]] = set()
     for record in store.bundles():
         for member in record.member_records:
             if member.active:
                 active_pairs.add((member.package_id, member.version))
     for record in store.bundles():
+        if bundle_blocked(record, policy.reserved):
+            continue
         if not record.active:
             for member in record.member_records:
                 if member.active and (member.package_id, member.version) not in active_pairs:
@@ -1008,6 +1630,8 @@ async def recover_containers(manager: Any) -> None:
                 _retry_timeout(),
             )
     for package in store.packages():
+        if package.package_id in policy.reserved or (policy.prepared and package.domain == DOMAIN_WEBUI):
+            continue
         if (
             package.status == "failed"
             and package.enabled
@@ -1021,7 +1645,7 @@ async def recover_containers(manager: Any) -> None:
             )
             continue
         if (
-            package.domain == DOMAIN_AGENT_SERVER
+            package.domain in {DOMAIN_AGENT_SERVER, DOMAIN_WEBUI}
             and package.enabled
             and package.status == "pending"
         ):
@@ -1077,11 +1701,12 @@ def register_active_managed_roots(manager: Any) -> None:
     register = getattr(manager, "register_managed_root", None)
     if register is None:
         return
+    policy = PreparedPackages(manager.install_dir)
     for record in store.bundles():
-        if not record.active:
+        if not record.active or bundle_blocked(record, policy.reserved):
             continue
         for member in record.member_records:
-            if member.domain != DOMAIN_AGENT_SERVER or not member.active:
+            if member.domain not in _KNOWN_DOMAINS or not member.active:
                 continue
             claim = store.active_instance(member.package_id)
             if not _claim_owns_member(claim, record, member):
@@ -1093,7 +1718,10 @@ def register_active_managed_roots(manager: Any) -> None:
             if not root.is_dir():
                 continue
             try:
-                register(member.package_id, member.version, root)
+                if member.domain == DOMAIN_AGENT_SERVER:
+                    register(member.package_id, member.version, root)
+                else:
+                    manager.register_peer_startup_root(member.package_id, member.version, root)
             except Exception:  # noqa: BLE001 - one bad member must not block startup
                 logger.warning(
                     "[ExtensionsV2] managed root %s@%s could not be registered",
@@ -1115,7 +1743,9 @@ async def uninstall_container(
 
     _cancel_retry(f"{record.bundle_id}@{record.version}")
     if record.active or any(member.active for member in record.member_records):
-        await _deactivate_bundle_members(manager, store, record)
+        failure = await _deactivate_bundle_members(manager, store, record)
+        if failure is not None:
+            return {"reports": [failure], "bundle": _container_projection(record, store)}
     for member in record.member_records:
         await promote_same_version_standby(
             manager, store, member.package_id, member.version,
@@ -1126,11 +1756,13 @@ async def uninstall_container(
         # post-response sync (or at startup) after the runtime is idle.
         await _tombstone_bundle_version(store, record.bundle_id, record.version)
         return {"reports": [_success_report(record.bundle_id)], "bundle": None}
+    root = bundle_version_dir(manager.install_dir, record.bundle_id, record.version)
+    if root.exists():
+        if root.is_symlink() or root.resolve().parent.parent != Path(manager.install_dir).resolve():
+            raise ValueError("Invalid managed bundle directory")
+        await asyncio.to_thread(shutil.rmtree, root)
     await asyncio.to_thread(store.remove_bundle_members, record.bundle_id, record.version)
     await asyncio.to_thread(store.remove_bundle, record.bundle_id, record.version)
-    await asyncio.to_thread(
-        _remove_directory, bundle_version_dir(manager.install_dir, record.bundle_id, record.version),
-    )
     bundle_dir = Path(manager.install_dir) / record.bundle_id
     if bundle_dir.is_dir() and not any(bundle_dir.iterdir()):
         await asyncio.to_thread(_remove_directory, bundle_dir)
@@ -1171,23 +1803,74 @@ async def apply_container_action(
     """Apply enable/reload to the selected bundle version and persist both domains."""
 
     install_dir = Path(manager.install_dir)
+    policy = PreparedPackages(install_dir)
+    check_ids((record.bundle_id, *(member.package_id for member in record.members)), policy.reserved)
     if action == "set_enabled" and enable is True:
         current = store.get_bundle(record.bundle_id, record.version) or record
-        # Enabling a bundle means every member is active; a partial or inactive
-        # version goes through the same atomic activation as a fresh install.
+        # Use the same conflict check and activation as a fresh install.
+        # Only legacy workspaces force every member on when re-enabling a bundle.
         if not record.active or bundle_overall_status(current, store) != "enabled":
             root = bundle_version_dir(install_dir, record.bundle_id, record.version)
-            spec = await asyncio.to_thread(read_bundle_spec, root)
-            outcome = await _install_bundle(
-                manager, store, root, origin=record.origin, asset_id=record.asset_id,
-                timeout=_retry_timeout(), preempt=True,
-                require_all_members=require_all_members,
-            )
+            if policy.prepared:
+                pending = await preflight_conflicts(
+                    manager, [root], origin=record.origin, asset_id=record.asset_id,
+                    version=record.version, preempt=True, reject_installed=False,
+                    discard_on_failure=False, workflow="enable_bundle",
+                )
+                if pending is not None:
+                    return {"reports": [], "pending_conflict": True}
+                outcome = await _install_bundle(
+                    manager, store, root, origin=record.origin, asset_id=record.asset_id, timeout=_retry_timeout(),
+                    preempt=True, require_all_members=require_all_members, discard_on_failure=False,
+                )
+                if outcome.overall_status == "failed":
+                    if not current.active:
+                        store.deactivate_bundle(current.bundle_id, current.version)
+                    store.upsert_bundle(current)
+                return {"reports": list(outcome.reports), "bundle": outcome.projection()}
+            # Preflight a temporary copy with all members enabled. The installed
+            # manifests remain unchanged while the user chooses how to resolve it.
+            with tempfile.TemporaryDirectory(prefix="extension-enable-") as temporary:
+                candidate = Path(temporary) / "bundle"
+                await asyncio.to_thread(_assert_no_symlinks, root)
+                await asyncio.to_thread(shutil.copytree, root, candidate)
+                candidate_spec = read_bundle_spec(candidate, validate_dependencies=False, conflict_detection=True)
+                for member in candidate_spec.members:
+                    await asyncio.to_thread(_write_enable_flag, member.root, True)
+                pending = await preflight_conflicts(
+                    manager, [candidate], origin=record.origin, asset_id=record.asset_id,
+                    version=record.version, preempt=True, reject_installed=False,
+                    discard_on_failure=False, workflow="enable_bundle",
+                )
+                if pending is not None:
+                    return {"reports": [], "pending_conflict": True}
+            # Disabling active AgentServer members persists enable=false in
+            # their manifests. A bundle enable targets every member, so turn
+            # those managed copies back on before validating dependencies.
+            member_roots = [root / member.path for member in candidate_spec.members]
+            previous_flags = [load_manifest(path, require_domain=True).enable for path in member_roots]
+            for path in member_roots:
+                await asyncio.to_thread(_write_enable_flag, path, True)
+            try:
+                outcome = await _install_bundle(
+                    manager, store, root, origin=record.origin, asset_id=record.asset_id,
+                    timeout=_retry_timeout(), preempt=True,
+                    require_all_members=require_all_members,
+                )
+            except Exception:
+                for path, was_enabled in zip(member_roots, previous_flags):
+                    await asyncio.to_thread(_write_enable_flag, path, was_enabled)
+                raise
+            if outcome.overall_status == "failed":
+                for path, was_enabled in zip(member_roots, previous_flags):
+                    await asyncio.to_thread(_write_enable_flag, path, was_enabled)
             return {"reports": list(outcome.reports), "bundle": outcome.projection()}
         return {"reports": [_success_report(record.bundle_id)], "bundle": _container_projection(current, store)}
     if action == "set_enabled" and enable is False:
         if record.active or any(member.active for member in record.member_records):
-            await _deactivate_bundle_members(manager, store, record)
+            failure = await _deactivate_bundle_members(manager, store, record)
+            if failure is not None:
+                return {"reports": [failure], "bundle": _container_projection(record, store)}
         await asyncio.to_thread(_refresh_bundle_statuses, store, record.bundle_id)
         for member in record.member_records:
             await promote_same_version_standby(
@@ -1260,7 +1943,7 @@ def bundle_overall_status(record: ExtensionBundleRecord | None, store: Extension
         return "enabled"
     if failed and enabled == 0:
         return "failed"
-    if pending or standby or failed:
+    if any((enabled, pending, standby, failed)):
         return "partial"
     if installed == total:
         return "disabled"
@@ -1271,11 +1954,25 @@ def bundle_overall_status(record: ExtensionBundleRecord | None, store: Extension
 _RETRY_TASKS: dict[str, asyncio.Task[None]] = {}
 
 
+def _matches_dependency(version: str, spec: str) -> bool:
+    """A malformed version or constraint cannot satisfy a dependency."""
+    try:
+        return specifier_matches(version, spec)
+    except ValueError:
+        return False
+
+
 def _dependency_state(requires: Sequence[tuple[str, str]], store: ExtensionInstallState) -> str:
     """Return ready / waiting / failed from the active instance of each package id."""
 
     waiting = False
+    roots = {item["package_id"]: item for _, item in builtin_members(store.shared.read())} if requires else {}
     for package_id, spec in requires:
+        if package_id in roots:
+            # Core checks the live process and version; WebUI checks its published dependencies.
+            if not _matches_dependency(roots[package_id]["version"], spec):
+                return "failed"
+            continue
         claim = store.active_instance(package_id)
         if claim is None:
             failed = any(
@@ -1300,16 +1997,51 @@ def _dependency_state(requires: Sequence[tuple[str, str]], store: ExtensionInsta
         if record is None or not record.active or status != "active":
             waiting = True
             continue
-        try:
-            if not specifier_matches(claim.version, spec):
-                return "failed"
-        except ValueError:
+        if not _matches_dependency(claim.version, spec):
             return "failed"
     return "waiting" if waiting else "ready"
 
 
-async def _notify_ui(package_ids: Sequence[str]) -> None:
-    """Refresh mounted WebUI slots after a background member load."""
+async def resume_bundle_enable(manager: Any, store: ExtensionInstallState, candidate: Path) -> list[str]:
+    """Apply the selected member flags and restore the installed flags if activation fails."""
+    spec = read_bundle_spec(candidate, validate_dependencies=False, conflict_detection=True)
+    record = store.get_bundle(spec.bundle_id, spec.version)
+    if record is None:
+        raise ValueError("The bundle awaiting activation is no longer available.")
+    installed = bundle_version_dir(manager.install_dir, spec.bundle_id, spec.version)
+    if store.shared.read().get("schema_version") == STATE_VERSION:
+        outcome = await _install_bundle(
+            manager, store, candidate, origin=record.origin, asset_id=record.asset_id,
+            timeout=_retry_timeout(), preempt=True, discard_on_failure=False,
+        )
+        if outcome.overall_status == "failed":
+            if not record.active:
+                store.deactivate_bundle(record.bundle_id, record.version)
+            store.upsert_bundle(record)
+            raise ValueError("The bundle could not be enabled after resolving its conflict.")
+        return [member.package_id for member in spec.members]
+    flags = []
+    for member in spec.members:
+        target = installed / member.path
+        flags.append((target, load_manifest(target).enable))
+    try:
+        for member, (target, _) in zip(spec.members, flags, strict=True):
+            set_manifest_enable(target, load_manifest(member.root).enable)
+        outcome = await _install_bundle(
+            manager, store, installed, origin=record.origin, asset_id=record.asset_id,
+            timeout=_retry_timeout(), preempt=True,
+        )
+        if outcome.overall_status == "failed":
+            raise ValueError("The bundle could not be enabled after resolving its conflict.")
+    except BaseException:
+        for target, enabled in flags:
+            set_manifest_enable(target, enabled)
+        raise
+    return [member.package_id for member in spec.members]
+
+
+async def notify_ui(package_ids: Sequence[str], *, domain: str = DOMAIN_AGENT_SERVER) -> None:
+    """Notify existing WebUI connections after a successful background activation."""
 
     if not package_ids:
         return
@@ -1318,7 +2050,10 @@ async def _notify_ui(package_ids: Sequence[str]) -> None:
 
         runtime = get_webui_runtime()
         if runtime is not None:
-            await runtime.notify_packages_changed(list(package_ids))
+            if domain == DOMAIN_WEBUI:
+                await runtime.notify_publication_changed()
+            else:
+                await runtime.notify_packages_changed(list(package_ids))
     except Exception:  # noqa: BLE001 - notification failure does not undo the load
         logger.warning("[ExtensionsV2] package change UI notification failed", exc_info=True)
 
@@ -1403,7 +2138,7 @@ def _schedule_bundle_retry(manager: Any, spec: BundleSpec, timeout: float) -> No
                         manager, store, spec, member, root, timeout=timeout, preempt=False,
                     )
                     if outcome is not None and outcome[1]:
-                        await _notify_ui([member.package_id])
+                        await notify_ui([member.package_id])
                 await asyncio.to_thread(refresh_container_status, store, spec.bundle_id, spec.version)
                 if not waiting:
                     return
@@ -1415,7 +2150,8 @@ def _schedule_bundle_retry(manager: Any, spec: BundleSpec, timeout: float) -> No
                 if record is not None and record.status == "pending":
                     await asyncio.to_thread(
                         store.mark_bundle_member, spec.bundle_id, spec.version,
-                        member.package_id, enabled=False, active=False, status="failed",
+                        member.package_id, active=False, status="failed",
+                        enabled=None if store.shared.read().get("schema_version") == STATE_VERSION else False,
                         error="dependency timeout",
                     )
                     await _emit_outcome(spec, member, False, "dependency timeout")
@@ -1439,9 +2175,37 @@ def _schedule_single_retry(
     if task is not None and not task.done():
         return
     record = ExtensionInstallState.for_install_dir(manager.install_dir).get(package_id, version)
-    if record is None or record.domain != DOMAIN_AGENT_SERVER:
+    if record is None or record.domain not in {DOMAIN_AGENT_SERVER, DOMAIN_WEBUI}:
         # Gateway-domain packages are loaded and retried by the Gateway runtime.
         return
+    webui = record.domain == DOMAIN_WEBUI
+
+    async def retry_webui(
+        store: ExtensionInstallState, *, expired: bool = False,
+    ) -> Literal["waiting", "published", "finished"]:
+        async with _WEBUI_LIFECYCLE:
+            current = store.get(package_id, version)
+            if current is None or current.domain != DOMAIN_WEBUI:
+                return "finished"
+            if not current.enabled or current.status != "pending":
+                return "finished"
+            error = "dependency timeout"
+            if not expired:
+                state = _dependency_state(requires, store)
+                if state == "waiting":
+                    return "waiting"
+                error = "dependency not met"
+                if state == "ready":
+                    try:
+                        await run_file_operation(partial(
+                            _finish_webui_install, manager, store, current, enabled=True,
+                        ))
+                    except ExtensionFailure as exc:
+                        error = exc.message
+                    else:
+                        return "published"
+            await run_file_operation(partial(_mark_failed, store, package_id, version, error))
+            return "finished"
 
     async def loop() -> None:
         deadline = time.monotonic() + max(0.1, timeout)
@@ -1451,6 +2215,13 @@ def _schedule_single_retry(
             while time.monotonic() < deadline:
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, 5.0)
+                if webui:
+                    result = await retry_webui(store)
+                    if result == "waiting":
+                        continue
+                    if result == "published":
+                        await notify_ui([package_id], domain=DOMAIN_WEBUI)
+                    return
                 record = store.get(package_id, version)
                 if record is None or record.domain != DOMAIN_AGENT_SERVER:
                     return
@@ -1489,16 +2260,17 @@ def _schedule_single_retry(
                         domain=DOMAIN_AGENT_SERVER, origin="user", asset_id="",
                         install_path=str(root),
                     )
-                    await _notify_ui([package_id])
+                    await notify_ui([package_id])
                 else:
                     await asyncio.to_thread(
                         _mark_failed, store, package_id, version,
                         _report_error(report) if report is not None else "no report",
                     )
                 return
-            await asyncio.to_thread(
-                _mark_failed, store, package_id, version, "dependency timeout",
-            )
+            if webui:
+                await retry_webui(store, expired=True)
+            else:
+                await asyncio.to_thread(_mark_failed, store, package_id, version, "dependency timeout")
         finally:
             if _RETRY_TASKS.get(key) is asyncio.current_task():
                 _RETRY_TASKS.pop(key, None)
@@ -1630,7 +2402,9 @@ def _activate_single(
 
 
 def _mark_failed(store: ExtensionInstallState, package_id: str, version: str, error: str) -> None:
-    store.mark(package_id, version=version, active=False, enabled=False, status="failed", error=error)
+    # Failure to load is not a user's request to turn the selected copy off.
+    enabled = None if store.shared.read().get("schema_version") == STATE_VERSION else False
+    store.mark(package_id, version=version, active=False, enabled=enabled, status="failed", error=error)
 
 
 def _active_package_record(manager: Any, package_id: str) -> Any:
@@ -1703,6 +2477,7 @@ def _package_digest(root: Path) -> str:
 
 def _reject_digest_conflict(
     store: ExtensionInstallState, package_id: str, version: str, digest: str,
+    *, webui_source: Path | None, target: Path,
 ) -> None:
     """Reject replacing one standalone instance with different bytes under the same version.
 
@@ -1711,25 +2486,36 @@ def _reject_digest_conflict(
     versions with different content.
     """
 
-    if not digest:
-        return
-    install_dir = store.path.resolve().parents[1]
-    for record in store.packages():
-        if record.package_id != package_id or record.version != version:
-            continue
-        existing = record.digest
-        if not existing:
-            root = Path(record.install_path) if record.install_path else install_dir / package_id / version
-            existing = _package_digest(root) if root.is_dir() else ""
-        if existing and existing != digest:
-            raise ExtensionFailure(
-                StatusCode.EXTENSION_PACKAGE_EXISTS,
-                msg=(
-                    f"standalone {package_id}@{version} is already installed with different content"
-                ),
-                package_id=package_id,
-                display_name=package_id,
-            )
+    if webui_source is not None and target.is_dir():
+        # The ledger's historical digest covers Python sources. Compare the actual browser
+        # copies, including those installed before a browser release existed.
+        PackageManager(target.parent.parent).require_managed_root(target)
+        different = _webui_install_content(webui_source) != _webui_install_content(target)
+    else:
+        record = store.get(package_id, version)
+        if record is None or not digest:
+            return
+        root = Path(record.install_path) if record.install_path else target
+        existing = record.digest or (_package_digest(root) if root.is_dir() else "")
+        different = bool(existing and existing != digest)
+    if different:
+        raise ExtensionFailure(
+            StatusCode.EXTENSION_PACKAGE_EXISTS,
+            msg=f"standalone {package_id}@{version} is already installed with different content",
+            package_id=package_id,
+            display_name=package_id,
+        )
+
+
+def _webui_install_content(root: Path) -> tuple[dict, dict[str, str]]:
+    from jiuwenswarm.extensions_v2.management.webui_package_manager import prepare_webui_package
+
+    try:
+        prepared = prepare_webui_package(root)
+    except (OSError, ValueError) as exc:
+        raise ExtensionFailure(StatusCode.EXTENSION_MANIFEST_INVALID, reason=str(exc)) from exc
+    # Enable is a management setting and can be rewritten by restore or dependency waiting.
+    return {key: value for key, value in prepared.package.document.items() if key != "enable"}, prepared.hashes
 
 
 def _reject_domain_conflict(
@@ -1946,20 +2732,24 @@ async def _deactivate_bundle_members(
     manager: Any,
     store: ExtensionInstallState,
     record: ExtensionBundleRecord,
-) -> None:
+) -> ActivationReport | None:
     """Disable every member instance of one bundle version, keeping all roots."""
 
     _cancel_retry(f"{record.bundle_id}@{record.version}")
-    for member in record.member_records:
+    # Stop dependents first. A failed release must leave its registration
+    # and files intact, especially when the user requested an uninstall.
+    remaining = {member.package_id: member for member in record.member_records}
+    while remaining:
+        required: set[str] = set()
+        for active in manager.active_packages():
+            if active.package_id in remaining:
+                required.update(requirement.package_id for requirement in active.requires_packages)
+        key = next((key for key in remaining if key not in required), next(iter(remaining)))
+        member = remaining.pop(key)
         if member.active and member.domain == DOMAIN_AGENT_SERVER:
-            try:
-                await manager.disable_version(member.package_id, member.version)
-            except Exception:  # noqa: BLE001 - one member must not block the switch
-                logger.warning(
-                    "[ExtensionsV2] member %s could not be disabled",
-                    member.package_id,
-                    exc_info=True,
-                )
+            report = await manager.disable_version(member.package_id, member.version)
+            if report.status != "SUCCESS":
+                return report
         unregister = getattr(manager, "unregister_managed_root", None)
         if unregister is not None and member.root:
             await asyncio.to_thread(
@@ -1974,11 +2764,17 @@ async def _deactivate_bundle_members(
             version=member.version,
         )
     await asyncio.to_thread(store.deactivate_bundle, record.bundle_id, record.version)
+    if store.shared.read().get("schema_version") == STATE_VERSION:
+        # The bundle switch controls activation. Keep the member switches for re-enabling.
+        store.upsert_bundle_members(record.bundle_id, record.version, [
+            replace(item, active=False, status="disabled") for item in record.member_records
+        ])
     current = store.get_bundle(record.bundle_id, record.version)
     if current is not None:
         await asyncio.to_thread(
             store.upsert_bundle, replace(current, status="disabled", active=False),
         )
+    return None
 
 
 def _active_identical_member(
@@ -2274,7 +3070,7 @@ def _reject_host_version_mismatch(bundle_root: Path, spec: BundleSpec) -> None:
     """
 
     targets = [(Path(bundle_root), spec.bundle_id)]
-    targets.extend((member.root, member.package_id) for member in spec.members)
+    targets.extend((member.root, member.package_id) for member in spec.members if member.enable)
     for root, package_id in targets:
         ensure_stored_host_requirement(root, package_id)
 
@@ -2316,6 +3112,7 @@ def reject_batch_cycles(
 ) -> None:
     """Reject a cycle formed by packages and bundle members installed in one request."""
 
+    policy = PreparedPackages(install_dir)
     pending: dict[str, set[str]] = {}
     for source in sources:
         try:
@@ -2327,19 +3124,23 @@ def reject_batch_cycles(
             if document is None:
                 continue
             if is_bundle_document(document):
-                spec = read_bundle_spec(opened.root)
+                spec = read_bundle_spec(opened.root, validate_dependencies=not policy.prepared, conflict_detection=True)
+                if policy.prepared:
+                    spec = _bundle_switches(policy, spec)
                 for member in spec.members:
                     pending.setdefault(member.package_id, set()).update(
-                        dependency for dependency, _ in member.requires
+                            dependency for dependency, _ in member.requires if member.enable
                     )
                 continue
             manifest = parse_manifest_mapping(document, opened.root, require_domain=True)
+            if policy.prepared:
+                manifest = replace(manifest, enable=policy.install_enabled(opened.root, manifest))
         except (ExtensionFailure, OSError, TypeError, ValueError):
             continue
         finally:
             opened.close()
         pending.setdefault(manifest.package_id, set()).update(
-            dependency.package_id for dependency in manifest.requires_packages
+                dependency.package_id for dependency in manifest.requires_packages if manifest.enable
         )
     for package_id in pending:
         seen: set[str] = set()

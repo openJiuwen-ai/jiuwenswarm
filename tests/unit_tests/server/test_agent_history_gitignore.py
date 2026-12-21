@@ -2,9 +2,12 @@ import asyncio
 import subprocess
 import threading
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from jiuwenswarm.enterprise.config.preferred_language import bind_preferred_language_memo
 from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
 from jiuwenswarm.server.utils.diff_service import DiffService
 
@@ -13,43 +16,116 @@ def _git(repo: Path, *args: str) -> None:
     subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True)
 
 
+def _schedule_runtime_state(adapter, *, language: str) -> None:
+    adapter._schedule_runtime_state_write(
+        mode="agent",
+        language=language,
+        channel="web",
+        session_id="web_runtime_state",
+        project_dir=None,
+    )
+
+
 @pytest.mark.asyncio
 async def test_runtime_state_git_probe_is_non_blocking_and_coalesced(monkeypatch):
+    """A second schedule while the git probe is in flight does not run."""
     adapter = JiuWenSwarmDeepAdapter()
     started = threading.Event()
     release = threading.Event()
-    calls = 0
+    languages: list[str] = []
 
-    def _slow_write(**_kwargs) -> None:
-        nonlocal calls
-        calls += 1
+    def _write(**kwargs) -> None:
+        languages.append(kwargs["language"])
         started.set()
         assert release.wait(timeout=5)
 
-    monkeypatch.setattr(adapter, "_write_runtime_state", _slow_write)
-    adapter._schedule_runtime_state_write(
-        mode="agent",
-        language="zh",
-        channel="web",
-        session_id="web_runtime_state",
-        project_dir=None,
-    )
+    monkeypatch.setattr(adapter, "_write_runtime_state", _write)
+    _schedule_runtime_state(adapter, language="cn")
     await asyncio.wait_for(asyncio.to_thread(started.wait), timeout=1)
     first_task = adapter._runtime_state_write_task
     assert first_task is not None and not first_task.done()
-
-    adapter._schedule_runtime_state_write(
-        mode="agent",
-        language="zh",
-        channel="web",
-        session_id="web_runtime_state",
-        project_dir=None,
-    )
+    _schedule_runtime_state(adapter, language="en")
     assert adapter._runtime_state_write_task is first_task
-    assert calls == 1
-
     release.set()
     await asyncio.wait_for(first_task, timeout=1)
+    assert languages == ["cn"]
+
+
+def _stub_runtime_config_adapter(monkeypatch, tmp_path):
+    from jiuwenswarm.server.runtime.agent_adapter import interface_deep
+
+    default_workspace = tmp_path / "workspace"
+    default_workspace.mkdir()
+    internal = tmp_path / "internal"
+    internal.mkdir()
+    monkeypatch.setenv("JIUWENSWARM_TASKS_DIR", str(tmp_path / "tasks"))
+    monkeypatch.setenv("JIUWENSWARM_TASK_REGISTRY_DIR", str(tmp_path / "registry"))
+    monkeypatch.setattr(
+        interface_deep,
+        "get_default_project_session_workspace_dir",
+        lambda sid: default_workspace,
+    )
+    adapter = JiuWenSwarmDeepAdapter()
+    adapter._instance = SimpleNamespace(ability_manager=SimpleNamespace(add=lambda *_a, **_k: None))
+    adapter._workspace_dir = str(internal)
+    adapter._project_dir = None
+    adapter._config_base_cache = {"preferred_language": "zh"}
+    adapter._runtime_prompt_rail = MagicMock()
+    monkeypatch.setattr(
+        adapter,
+        "_sync_a4p_tools_for_runtime",
+        lambda config, channel_id, session_id, *, request_id: None,
+    )
+    monkeypatch.setattr(adapter, "_update_rails_for_mode", AsyncMock())
+    monkeypatch.setattr(adapter, "_set_user_interaction_enabled", AsyncMock())
+    monkeypatch.setattr(adapter, "_update_tools_for_mode", AsyncMock())
+    monkeypatch.setattr(adapter, "_update_session_tools", AsyncMock())
+    monkeypatch.setattr(adapter, "_refresh_acp_runtime_tools", lambda *args: None)
+    prompt_calls: list[tuple[str, str]] = []
+
+    def _record_prompt(mode, language):
+        prompt_calls.append((mode, language))
+
+    scheduled: list[dict] = []
+
+    def _record_schedule(**kwargs):
+        scheduled.append(kwargs)
+
+    monkeypatch.setattr(adapter, "_update_prompt_for_mode", _record_prompt)
+    monkeypatch.setattr(adapter, "_schedule_runtime_state_write", _record_schedule)
+    return adapter, prompt_calls, scheduled
+
+
+@pytest.mark.asyncio
+async def test_prepare_runtime_config_skips_runtime_state_write(monkeypatch, tmp_path):
+    adapter, prompt_calls, scheduled = _stub_runtime_config_adapter(monkeypatch, tmp_path)
+    await adapter._apply_runtime_config(
+        adapter._RuntimeConfig(session_id="s1", mode="agent.work.normal"),
+        bind_request=False,
+    )
+    assert scheduled == []
+    adapter._runtime_prompt_rail.set_language.assert_called_once()
+    assert prompt_calls
+    assert prompt_calls[0][0] == "agent.work.normal"
+
+
+@pytest.mark.asyncio
+async def test_bound_runtime_config_writes_session_language(monkeypatch, tmp_path):
+    adapter, prompt_calls, scheduled = _stub_runtime_config_adapter(monkeypatch, tmp_path)
+    with bind_preferred_language_memo(
+        user_id="user1",
+        language="zh",
+        session_language="en",
+        preference_language="zh",
+    ):
+        await adapter._apply_runtime_config(
+            adapter._RuntimeConfig(session_id="s1", mode="agent.work.normal"),
+            bind_request=True,
+        )
+    assert len(scheduled) == 1
+    assert scheduled[0]["language"] == "en"
+    adapter._runtime_prompt_rail.set_language.assert_called_once_with("en")
+    assert prompt_calls[-1] == ("agent.work.normal", "en")
 
 
 @pytest.mark.asyncio

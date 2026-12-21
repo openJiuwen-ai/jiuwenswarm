@@ -76,8 +76,17 @@ class _TestableJiuWenSwarmDeepAdapter(JiuWenSwarmDeepAdapter):
 
 
 class _FakeSession:
+    def __init__(self) -> None:
+        self._state: dict[str, object] = {}
+
     def get_session_id(self) -> str:
         return "sess1"
+
+    def get_state(self, key: str) -> object | None:
+        return self._state.get(key)
+
+    def update_state(self, data: dict[str, object]) -> None:
+        self._state.update(data)
 
 
 class _FakeAgent:
@@ -1238,7 +1247,7 @@ def test_runtime_prompt_leaves_extension_package_query_to_the_builtin_skill(lang
 
 @pytest.mark.asyncio
 async def test_runtime_dynamic_sections_go_to_prompt_attachment_when_manager_available(tmp_path, monkeypatch):
-    monkeypatch.setattr(_utils_mod, "get_config_dir", lambda: tmp_path)
+    monkeypatch.setattr(swarm_paths, "get_config_dir", lambda: tmp_path)
     builder = SystemPromptBuilder(language="en")
     agent = _FakeAgent(builder)
     runtime_rail = RuntimePromptRail(language="en", channel="web")
@@ -1285,6 +1294,131 @@ async def test_runtime_dynamic_sections_go_to_prompt_attachment_when_manager_ava
     assert "Always respond in English" not in prompt
     assert "# Browser Tool Policy" not in prompt
     assert "## Browser Agent Routing Rules" not in prompt
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("language", "timestamp_label"),
+    [("en", "Current request time: "), ("cn", "当前请求时间：")],
+)
+@pytest.mark.parametrize("grouped", [False, True])
+async def test_runtime_setting_attachment_carries_current_external_user_timestamp(
+    language,
+    timestamp_label,
+    grouped,
+    tmp_path,
+    monkeypatch,
+):
+    import json
+
+    from openjiuwen.core.foundation.llm.schema.message import UserMessage
+
+    from jiuwenswarm.server.runtime.a2ui import integration as a2ui_integration
+    from jiuwenswarm.server.runtime.agent_adapter.user_turn import UserTurn
+
+    monkeypatch.setattr(swarm_paths, "get_config_dir", lambda: tmp_path)
+    monkeypatch.setattr(
+        a2ui_integration,
+        "_get_runtime_a2ui_config",
+        lambda: SimpleNamespace(enabled=False),
+    )
+    turn = UserTurn(
+        text="What time is it?",
+        channel="web",
+        language=language,
+        files={},
+        origin_kind="external_user_authored",
+    )
+    query = turn.render()
+    envelope = json.loads(query[query.index("{"):])
+    builder = SystemPromptBuilder(language=language)
+    agent = _FakeAgent(builder)
+    agent.prompt_attachment_manager.group_after_user_message = grouped
+    runtime_rail = RuntimePromptRail(language=language, channel="web")
+    runtime_rail.init(agent)
+    context = SimpleNamespace(get_messages=lambda with_history=False: [UserMessage(content=query)])
+    ctx = AgentCallbackContext(
+        agent=agent,
+        inputs=None,
+        session=_FakeSession(),
+        context=context,
+        extra={},
+    )
+
+    await runtime_rail.before_model_call(ctx)
+
+    runtime = await _runtime_attachment_content(agent, "runtime.setting")
+    assert f"{timestamp_label}{envelope['timestamp']}" in runtime
+
+    sections = {
+        item.section: item.content
+        for item in await agent.prompt_attachment_manager.collect_for_session("sess1")
+    }
+    platform = "Platform:" if language == "en" else "当前平台:"
+    if grouped:
+        assert platform in sections["runtime.environment"]
+        assert timestamp_label not in sections["runtime.environment"]
+        assert platform not in runtime
+    else:
+        assert "runtime.environment" not in sections
+        assert platform in runtime
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language", ["en", "cn"])
+async def test_user_origin_attachment_reuses_equal_metadata_and_updates_after_query(language):
+    from openjiuwen.core.context_engine import ContextEngine
+    from openjiuwen.core.context_engine.schema.config import ContextEngineConfig
+    from openjiuwen.core.foundation.llm.schema.message import UserMessage
+
+    from jiuwenswarm.server.runtime.agent_adapter.user_turn import UserTurn
+
+    turn = UserTurn(
+        text="first question", channel="web", language=language, files={},
+        origin_kind="external_user_authored",
+    )
+    agent = _FakeAgent(SystemPromptBuilder(language=language))
+    agent.context_engine = ContextEngine(ContextEngineConfig(enable_openrouter_model_context_window_tokens=False))
+    manager = agent.prompt_attachment_manager
+    manager.group_after_user_message = True
+    context = await agent.context_engine.create_context("sess1")
+    ctx = AgentCallbackContext(agent=agent, inputs=None, session=_FakeSession(), context=context, extra={})
+    rail = RuntimePromptRail(language=language, channel="web")
+    rail.init(agent)
+    rail._refresh_dynamic_attachments = AsyncMock(return_value={})
+
+    async def send(rendered):
+        await context.add_messages(UserMessage(content=rendered))
+        await rail.before_model_call(ctx)
+        return await manager.sync_to_context(context, "sess1")
+
+    initial = await send(turn.render())
+    assert initial is not None
+    assert ("# User Request Origin" if language == "en" else "# 用户请求来源") in initial.content
+    assert "type: user input" in initial.content
+    assert "origin_kind: external_user_authored" in initial.content
+    window = await context.get_context_window(run_processors=False)
+    question, attachment = window.context_messages
+    assert question.content == "first question"
+    assert "origin_kind: external_user_authored" in attachment.content
+    assert context.get_messages()[0].content != question.content
+
+    assert await send(turn.with_text("second question").render()) is None
+    window = await context.get_context_window(run_processors=False)
+    assert window.context_messages[-1].content == "second question"
+
+    automated = UserTurn(text="cron task", channel="cron", language=language, files={}).render()
+    delta = await send(automated)
+    assert delta is not None
+    assert "`runtime.user_origin`" in delta.content
+    window = await context.get_context_window(run_processors=False)
+    assert window.context_messages[-2].content == automated
+    assert window.context_messages[0].content == question.content
+
+    added = await send(turn.with_text("third question").render())
+    assert added is not None and "origin_kind: external_user_authored" in added.content
+    window = await context.get_context_window(run_processors=False)
+    assert window.context_messages[-2].content == "third question"
 
 
 @pytest.mark.parametrize(
@@ -1460,6 +1594,45 @@ async def test_a4p_guidance_is_cleared_without_interactive_authorizer(monkeypatc
         assert "A4P Intent Authorization" in restored
 
 
+@pytest.mark.asyncio
+async def test_a4p_web_update_refreshes_existing_code_adapter(tmp_path, monkeypatch):
+    from jiuwenswarm.agents.harness.common.a4p import rpc, runtime
+    from jiuwenswarm.common import config
+    from jiuwenswarm.common.schema.agent import AgentRequest, ReqMethod
+    from jiuwenswarm.server.runtime.agent_adapter.interface_code import JiuwenSwarmCodeAdapter
+
+    path = tmp_path / "config.yaml"
+    path.write_text("a4p: {enabled: false}\n", encoding="utf-8")
+    monkeypatch.setattr(config, "CONFIG_YAML_PATH", path)
+    monkeypatch.setattr(config, "get_config_file", lambda: path)
+    monkeypatch.setattr(rpc, "is_enterprise", lambda: False)
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: False)
+    monkeypatch.setattr(runtime, "_runtime", None)
+    adapter = object.__new__(JiuwenSwarmCodeAdapter)
+    adapter._config_base_cache = config.get_config()
+
+    for enabled in (True, False):
+        response = await rpc.dispatch_a4p_request(
+            AgentRequest(
+                request_id="settings",
+                channel_id="web",
+                req_method=ReqMethod.A4P_CONFIG_UPDATE,
+                params={"enabled": enabled},
+            )
+        )
+        assert response.ok, response.payload
+        assert response.payload == {"enabled": enabled}
+        assert adapter._a4p_runtime_config()["a4p"]["enabled"] is enabled
+
+
+def test_a4p_runtime_config_keeps_enterprise_switch(monkeypatch):
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: True)
+    monkeypatch.setattr(interface_module, "get_config", lambda: {"a4p": {"enabled": False}})
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter._config_base_cache = {"a4p": {"enabled": True}}
+    assert adapter._a4p_runtime_config()["a4p"]["enabled"] is True
+
+
 @pytest.mark.parametrize("channel,permissions", [
     ("tui", {}),
     ("web", "cron"),
@@ -1498,11 +1671,21 @@ def test_deep_adapter_exposes_a4p_tool_only_for_interactive_web(monkeypatch, cha
         )
     )
     try:
-        adapter._sync_a4p_tools_for_runtime(
-            {"a4p": {"enabled": True}},
-            "web",
-            "session-1",
-        )
+        from jiuwenswarm.agents.harness.common.a4p.runtime import is_a4p_preauthorization_active
+
+        monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: False)
+        adapter._config_base_cache = {"a4p": {"enabled": True}, "permissions": {"enabled": True}}
+        live = {"permissions": {"enabled": False}}
+        monkeypatch.setattr(interface_module, "get_config", lambda: live)
+        for enabled in (True, False, True):
+            live["a4p"] = {"enabled": enabled}
+            config = adapter._a4p_runtime_config()
+            adapter._sync_a4p_tools_for_runtime(config, "web", "session-1")
+            assert is_a4p_preauthorization_active(config) is enabled
+            assert is_a4p_preauthorization_active(session_id="session-1") is enabled
+            assert adapter._a4p_tools_registered is enabled
+            assert bool(adapter._tool_cards) is enabled
+            assert adapter._config_base_cache["a4p"]["enabled"] is True
         assert adapter._a4p_tools_registered is True
         assert [card.name for card in adapter._tool_cards] == [
             "request_a4p_intent_authorization"
@@ -1578,7 +1761,7 @@ async def test_cron_a4p_scope_is_injected_as_runtime_attachment(monkeypatch, cha
 
 @pytest.mark.asyncio
 async def test_child_runtime_rail_keeps_its_own_model_after_a_parent_switch(tmp_path, monkeypatch):
-    monkeypatch.setattr(_utils_mod, "get_config_dir", lambda: tmp_path)
+    monkeypatch.setattr(swarm_paths, "get_config_dir", lambda: tmp_path)
     parent = _FakeAgent(SystemPromptBuilder(language="en"))
     child = _FakeAgent(SystemPromptBuilder(language="en"))
     parent_rail = RuntimePromptRail(language="en", channel="web")
@@ -1614,7 +1797,7 @@ async def test_child_runtime_rail_keeps_its_own_model_after_a_parent_switch(tmp_
 
 @pytest.mark.asyncio
 async def test_runtime_attachment_request_mode_wins_over_localized_snapshot(tmp_path, monkeypatch):
-    monkeypatch.setattr(_utils_mod, "get_config_dir", lambda: tmp_path)
+    monkeypatch.setattr(swarm_paths, "get_config_dir", lambda: tmp_path)
     builder = SystemPromptBuilder(language="cn")
     agent = _FakeAgent(builder)
     runtime_rail = RuntimePromptRail(language="cn", channel="web")
@@ -1647,7 +1830,7 @@ async def test_runtime_attachment_request_mode_wins_over_localized_snapshot(tmp_
 
 @pytest.mark.asyncio
 async def test_runtime_attachment_tracks_request_mode_change(tmp_path, monkeypatch):
-    monkeypatch.setattr(_utils_mod, "get_config_dir", lambda: tmp_path)
+    monkeypatch.setattr(swarm_paths, "get_config_dir", lambda: tmp_path)
     builder = SystemPromptBuilder(language="en")
     agent = _FakeAgent(builder)
     runtime_rail = RuntimePromptRail(language="en", channel="web")
@@ -1839,7 +2022,7 @@ def test_sandbox_main_agent_registers_todo_without_conditional_write(profile):
 
 @pytest.mark.asyncio
 async def test_runtime_attachment_tracks_live_code_agent_mode(tmp_path, monkeypatch):
-    monkeypatch.setattr(_utils_mod, "get_config_dir", lambda: tmp_path)
+    monkeypatch.setattr(swarm_paths, "get_config_dir", lambda: tmp_path)
     runtime_state = tmp_path / "runtime_state" / "default.yaml"
     runtime_state.parent.mkdir(parents=True, exist_ok=True)
     runtime_state.write_text(
@@ -2404,7 +2587,7 @@ async def test_runtime_prompt_language_output_prefers_rail_language_over_runtime
         "model: test-model\nmode: team.plan\nlanguage: en\nchannel: tui\n",
         encoding="utf-8",
     )
-    monkeypatch.setattr(_utils_mod, "get_config_dir", lambda: config_dir)
+    monkeypatch.setattr(swarm_paths, "get_config_dir", lambda: config_dir)
 
     builder = SystemPromptBuilder(language="cn")
     agent = _FakeAgent(builder)
@@ -2431,7 +2614,7 @@ async def test_runtime_prompt_language_output_prefers_rail_language_over_runtime
     assert "Always respond in English." not in prompt
     # Runtime context is attached separately and rendered by the attachment
     # manager, rather than being part of the main system-prompt sections.
-    assert "当前语言：cn" in rendered
+    assert "框架语言（仅界面与文案；回复语言以 preferred_response_language 和本轮指令为准）：cn" in rendered
 
 
 @pytest.mark.parametrize("language", ["cn", "en"])

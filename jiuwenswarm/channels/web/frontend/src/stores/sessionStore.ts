@@ -1,3 +1,4 @@
+import type { ApplicationFailure } from '../applicationPlugins/applicationFailure';
 /**
  * 会话状态管理（多 session 版本）
  *
@@ -5,10 +6,18 @@
  */
 
 import { create } from 'zustand';
+import type { AutoReviewerMetadata, ToolResult } from '../types';
 import { mergeTeamTaskProgress } from './teamTaskNormalize';
-import { upsertTeamMemberExecutionEvent } from '../features/teamMemberExecutionMerge';
+import {
+  createExecutionEventStore,
+  executionEventStoreFromList,
+  executionEventStoreToList,
+  upsertExecutionEventStore,
+  type ExecutionEventStore,
+} from '../features/teamMemberExecutionMerge';
 import i18n from '../i18n';
 import { parseModelSelection } from '../features/settings/modules/models/modelGroupAdapters';
+import { findModelBySelectionName } from '../features/free-models/loginModelName';
 import {
   buildConversationModelPayload,
 } from '../multi-session/state/conversationModelSelection';
@@ -20,6 +29,7 @@ import {
 import { parseSessionTokenUsageSnapshot } from '../types/sessionTokenUsage';
 import {
   Session,
+  type PermissionSelection,
   AgentMode,
   ModelEntry,
   ModelGroup,
@@ -67,6 +77,10 @@ const LEGACY_MODEL_STORAGE_KEY = 'jiuwenclaw_last_legacy_model';
 const AGENT_SELECTION_STORAGE_KEY = 'jiuwenclaw_agent_selection';
 const AGENT_GROUP_SELECTION_STORAGE_KEY = 'jiuwenclaw_agent_group_selection';
 const TRANSIENT_NEW_CONVERSATION_ID = 'new';
+// 持久层里顶替专家 id 的哨兵值：待解绑（clear）意图必须落盘，否则页面刷新后会读回
+// keep，下一条消息省略 agent_template_name 时后端会从旧快照回填已删除的专家。
+// 专家 id 来自目录（uuid / runtimePackageName），不会与该哨兵撞值。
+const AGENT_SELECTION_CLEAR_SENTINEL = '__agent_selection_cleared__';
 
 /**
  * Enterprise config.get boolean contract parsers (shared with the regression
@@ -226,11 +240,11 @@ function restoreNewConversationSelection(
   // changes it. Historical sessions heal via ChatModelSelector / session restore.
   if (runtime.selectedModelSelection?.type === 'model_group') return runtime;
   const legacyName = loadLastLegacyModelName();
-  const legacyModel = models.find((model) => model.model_name === legacyName);
+  const legacyModel = findModelBySelectionName(models, legacyName);
   if (legacyName && (legacyModel || models.length === 0)) {
     return {
       ...runtime,
-      selectedModelName: legacyName,
+      selectedModelName: legacyModel?.model_name ?? legacyName,
       selectedModelSelection: legacyModel?.model_id ? { type: 'model', id: legacyModel.model_id } : null,
     };
   }
@@ -277,9 +291,9 @@ function loadAgentSelectionIntent(sessionId: string): AgentSelectionIntent {
     const parsed: unknown = JSON.parse(stored);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { kind: 'keep' };
     const selectedId = (parsed as Record<string, unknown>)[sessionId];
-    return typeof selectedId === 'string' && selectedId.trim()
-      ? { kind: 'select', id: selectedId }
-      : { kind: 'keep' };
+    if (typeof selectedId !== 'string' || !selectedId.trim()) return { kind: 'keep' };
+    if (selectedId.trim() === AGENT_SELECTION_CLEAR_SENTINEL) return { kind: 'clear' };
+    return { kind: 'select', id: selectedId };
   } catch {
     return { kind: 'keep' };
   }
@@ -306,6 +320,11 @@ function saveAgentSelectionIntent(sessionId: string, intent: AgentSelectionInten
       : {};
     if (intent.kind === 'select' && intent.id.trim()) {
       selections[sessionId] = intent.id;
+    } else if (intent.kind === 'clear') {
+      // clear 不能落成"删除记录"：刷新后 loadAgentSelectionIntent 会读回 keep，
+      // 待解绑意图丢失，后端继续挂着已删除的专家。写成哨兵让意图活过刷新，
+      // 发送成功消费回 keep 时再由 clearAgentSelectionIntent 清掉。
+      selections[sessionId] = AGENT_SELECTION_CLEAR_SENTINEL;
     } else {
       delete selections[sessionId];
     }
@@ -325,6 +344,38 @@ function sameAgentSelectionIntent(
 ): boolean {
   if (left.kind !== right.kind) return false;
   return left.kind !== 'select' || right.kind === 'select' && left.id === right.id;
+}
+
+// 专家被删除后清理持久层里所有指向它的会话选择；未挂载的会话运行时会在
+// loadAgentSelectionIntent 时从这份存储复活选择，所以必须在这里一并清掉。
+// 「使用/快捷输入」入口写入的选择 id 是 runtimePackageName，持久层里两种标识都可能出现。
+function clearStoredAgentSelectionsForAgent(identities: string[]): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const stored = localStorage.getItem(AGENT_SELECTION_STORAGE_KEY);
+    if (!stored) return;
+    const parsed: unknown = JSON.parse(stored);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+    const selections = { ...(parsed as Record<string, unknown>) };
+    let changed = false;
+    for (const [sessionId, value] of Object.entries(selections)) {
+      if (typeof value === 'string' && identities.includes(value.trim())) {
+        // 改写成待解绑哨兵而不是删除记录：该会话挂的就是被删专家，删除记录会让
+        // 重启后的会话读回 keep，发送时后端从旧快照回填已删除专家而报错；写哨兵
+        // 则复活成 clear，下一次发送显式携带空串解绑。
+        selections[sessionId] = AGENT_SELECTION_CLEAR_SENTINEL;
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    if (Object.keys(selections).length === 0) {
+      localStorage.removeItem(AGENT_SELECTION_STORAGE_KEY);
+    } else {
+      localStorage.setItem(AGENT_SELECTION_STORAGE_KEY, JSON.stringify(selections));
+    }
+  } catch {
+    // Browser storage can be unavailable in private/restricted contexts.
+  }
 }
 
 function clearStoredAgentGroupSelection(sessionId: string): void {
@@ -426,6 +477,22 @@ export function normalizeAgentMode(mode: unknown): AgentMode {
   return 'agent';
 }
 
+export function readSessionPermissionSelection(selection?: PermissionSelection): PermissionSelection | undefined {
+  if (!selection || !Number.isSafeInteger(selection.revision) || selection.revision < 0) return;
+  if (selection.profile === 'default' || selection.profile === 'automatic' || selection.profile === 'full_access') {
+    return selection;
+  }
+}
+
+function mergeSessionPermissionSelection(
+  saved: PermissionSelection | null | undefined,
+  incoming: PermissionSelection | null | undefined,
+): PermissionSelection | null | undefined {
+  const selection = readSessionPermissionSelection(incoming ?? undefined);
+  if (selection && (!saved || selection.revision > saved.revision)) return selection;
+  return saved === undefined && incoming === null ? null : saved;
+}
+
 function normalizeSession(session: Session): Session {
   return {
     ...session,
@@ -460,6 +527,7 @@ export function resolveEffectiveModel(
       (m) => m.alias === displayed || m.model_name === displayed,
     ) ??
     chatAvailableModels.find((m) => (m.alias || m.model_name) === displayed) ??
+    findModelBySelectionName(chatAvailableModels, displayed) ??
     chatAvailableModels[0]
   );
 }
@@ -494,15 +562,66 @@ export function resolveConfiguredModelName(
   )?.model_name ?? null;
 }
 
-function dedupeTeamMemberExecutionEvents(
-  events: TeamMemberExecutionEvent[]
-): TeamMemberExecutionEvent[] {
-  // 列表是“新事件在前”；倒序逐条并入，保留与实时追加一致的去重规则。
-  let deduped: TeamMemberExecutionEvent[] = [];
-  for (const event of [...events].reverse()) {
-    deduped = upsertTeamMemberExecutionEvent(deduped, event, Number.MAX_SAFE_INTEGER);
+const executionEventsListCache = new WeakMap<ExecutionEventStore, TeamMemberExecutionEvent[]>();
+
+function materializeExecutionEvents(executionStore: ExecutionEventStore): TeamMemberExecutionEvent[] {
+  const cached = executionEventsListCache.get(executionStore);
+  if (cached !== undefined) return cached;
+  const list = executionEventStoreToList(executionStore);
+  executionEventsListCache.set(executionStore, list);
+  return list;
+}
+
+const sessionRuntimePrototype: Record<string, unknown> = Object.defineProperty(
+  {},
+  'teamMemberExecutionEvents',
+  {
+    enumerable: false,
+    configurable: true,
+    get(this: SessionRuntime): TeamMemberExecutionEvent[] {
+      return materializeExecutionEvents(this.teamMemberExecutionStore);
+    },
+  },
+);
+
+function attachExecutionEventsPrototype(runtime: SessionRuntime): SessionRuntime {
+  Object.setPrototypeOf(runtime, sessionRuntimePrototype);
+  return runtime;
+}
+
+function cloneRuntimeWithExecutionStore(
+  runtime: SessionRuntime,
+  executionStore: ExecutionEventStore,
+): SessionRuntime {
+  // `teamMemberExecutionEvents` is inherited from `sessionRuntimePrototype`
+  // (non-enumerable), so object spreads (`{ ...runtime, X }`) across runtime
+  // updates never trigger the getter or materialize the full list.
+  const nextRuntime: SessionRuntime = {
+    ...runtime,
+    teamMemberExecutionStore: executionStore,
+  };
+  delete (nextRuntime as Partial<SessionRuntime>).teamMemberExecutionEvents;
+  return attachExecutionEventsPrototype(nextRuntime);
+}
+
+function normalizeRuntimesExecutionPrototype(
+  runtimes: Record<string, SessionRuntime>,
+): Record<string, SessionRuntime> {
+  for (const runtime of Object.values(runtimes)) {
+    if (!runtime || !runtime.teamMemberExecutionStore) continue;
+    if (Object.getPrototypeOf(runtime) !== sessionRuntimePrototype) {
+      delete (runtime as Partial<SessionRuntime>).teamMemberExecutionEvents;
+      Object.setPrototypeOf(runtime, sessionRuntimePrototype);
+    }
   }
-  return deduped;
+  return runtimes;
+}
+
+function resolveRuntimeExecutionStore(runtime: SessionRuntime): ExecutionEventStore {
+  if (runtime.teamMemberExecutionStore) {
+    return runtime.teamMemberExecutionStore;
+  }
+  return executionEventStoreFromList(runtime.teamMemberExecutionEvents ?? []);
 }
 
 interface MemoryUsage {
@@ -555,6 +674,8 @@ function isRunningTeamBoardStatus(status: TeamTaskStatus): boolean {
 }
 
 export interface TeamTask {
+  /** Technical diagnostics supplied by application tasks, separate from their summary. */
+  failure?: ApplicationFailure;
   task_id: string;
   title?: string;
   content?: string;
@@ -647,6 +768,10 @@ export interface TeamMemberExecutionEvent {
   content?: string;
   tool_name?: string;
   tool_call_id?: string;
+  tool_request_id?: string;
+  tool_reviewer?: AutoReviewerMetadata;
+  tool_result?: ToolResult;
+  tool_update_only?: boolean;
   tool_arguments?: unknown;
   tool_success?: boolean;
   tool_output?: unknown;
@@ -672,6 +797,7 @@ export interface AppMarketPreview {
  * 原 B 类全局字段全部迁移到这里，按 session 隔离。
  */
 export interface SessionRuntime {
+  permissionSelection?: PermissionSelection | null;
   appMarketPreview?: AppMarketPreview;
   mode: AgentMode;
   selectedModelName: string | null;
@@ -692,6 +818,7 @@ export interface SessionRuntime {
   teamConnectionPresentation: TeamConnectionPresentation | null;
   teamLeaderMemberIds: string[];
   teamHumanShareCommands: HumanShareCommand[];
+  teamMemberExecutionStore: ExecutionEventStore;
   teamMemberExecutionEvents: TeamMemberExecutionEvent[];
   teamMemberContextCompression: Record<string, TeamMemberContextCompressionState>;
   teamHistoryMessages: Message[];
@@ -720,8 +847,7 @@ export interface SessionRuntime {
   draftDisabledPlugins: string[];
   enabledMcps: string[];
   /**
-   * 已经做过默认打开决定的预置连接器。在这份名单里的保持用户留下的开关；
-   * 不在名单里的新预置连接器仍默认打开。
+   * 用户已经拨过开关的预置连接器。名单本身不负责打开；是否注册只看 enabledMcps。
    */
   appliedPresetMcps: string[];
   /** 是否已从后端快照恢复，或已由用户在本地明确修改。 */
@@ -791,7 +917,7 @@ function createEmptyRuntime(
   availableModelGroups: ModelGroup[] = [],
 ): SessionRuntime {
   const legacyName = sessionId === TRANSIENT_NEW_CONVERSATION_ID ? loadLastLegacyModelName() : null;
-  const legacyModel = availableModels.find((model) => model.model_name === legacyName);
+  const legacyModel = findModelBySelectionName(availableModels, legacyName);
   const restoreLegacyName = Boolean(legacyName && (legacyModel || availableModels.length === 0));
   const restoredSelection = sessionId === TRANSIENT_NEW_CONVERSATION_ID
     ? resolveNewConversationModelSelection(availableModels, availableModelGroups, loadLastModelSelection())
@@ -799,11 +925,13 @@ function createEmptyRuntime(
   const restoredModel = restoredSelection?.type === 'model'
     ? availableModels.find((model) => model.model_id === restoredSelection.id)
     : null;
-  return {
+  const runtime: SessionRuntime = {
     // Only the new-conversation draft inherits the last selected mode.
     // Existing Sessions restore their own mode from backend metadata.
     mode: sessionId === TRANSIENT_NEW_CONVERSATION_ID ? loadModeFromStorage() : DEFAULT_MODE,
-    selectedModelName: restoreLegacyName ? legacyName : restoredModel?.model_name ?? null,
+    selectedModelName: restoreLegacyName
+      ? legacyModel?.model_name ?? legacyName
+      : restoredModel?.model_name ?? null,
     selectedModelSelection: restoreLegacyName
       ? legacyModel?.model_id ? { type: 'model', id: legacyModel.model_id } : null
       : restoredSelection,
@@ -819,6 +947,7 @@ function createEmptyRuntime(
     teamConnectionPresentation: sessionId ? loadTeamConnectionPresentation(sessionId) : null,
     teamLeaderMemberIds: [],
     teamHumanShareCommands: [],
+    teamMemberExecutionStore: createExecutionEventStore(),
     teamMemberExecutionEvents: [],
     teamMemberContextCompression: {},
     teamHistoryMessages: [],
@@ -842,6 +971,8 @@ function createEmptyRuntime(
     workflowRuns: [],
     taskProgressEstimates: {},
   };
+  delete (runtime as Partial<SessionRuntime>).teamMemberExecutionEvents;
+  return attachExecutionEventsPrototype(runtime);
 }
 
 interface SessionState {
@@ -941,10 +1072,13 @@ interface SessionState {
   /** 输入栏智能体选择：选择、清空或恢复为不修改 */
   setAgentSelectionIntent: (sessionId: string, intent: AgentSelectionIntent) => void;
   clearAgentSelectionIntent: (sessionId: string, expectedIntent?: AgentSelectionIntent) => void;
+  /** 专家（Agent 定义）被删除时，按定义 id 与 runtimePackageName 双标识级联清理所有会话里的引用 */
+  clearAgentSelectionForAgent: (identities: string[]) => void;
   setAgentGroupSelectionIntent: (sessionId: string, intent: AgentGroupSelectionIntent) => void;
   clearAgentGroupSelectionIntent: (sessionId: string, expectedIntent?: AgentGroupSelectionIntent) => void;
   setAgentGroupBinding: (sessionId: string, groupId: string | null) => void;
   setAgentGroupBindingPending: (sessionId: string, groupId: string | null) => void;
+  setSessionPermissionSelection: (sessionId: string, selection: PermissionSelection | null) => void;
   setTeamLeaderIdentity: (sessionId: string, identity: TeamLeaderIdentity | null) => void;
   setTeamGroupIdentity: (sessionId: string, identity: AgentGroupIdentity | null) => void;
   /** 本会话启用插件：追加（去重） */
@@ -965,11 +1099,9 @@ interface SessionState {
    * 默认 MCP 集整体初始化 enabledMcps 并标记 hydrated——之后首条消息会带显式数组
    * （语义与后端第三级回填等价，所见即所发）。只在未 hydrate 的会话上调用：已 hydrate
    * 说明后端快照已恢复或用户已手动改过，整体替换会覆盖用户选择。
-   * 企业预置连接器会以 hydrate:false 先写入 enabledMcps；预填时保留这些已打开的预置。
-   * 没有预置时结果与只写默认集相同。
    */
   prefillDefaultMcps: (sessionId: string, mcpNames: string[]) => void;
-  /** 记下这个预置连接器已经做过默认打开决定，之后不再自动打开。 */
+  /** 记下用户拨过这个预置连接器的开关。 */
   markPresetMcpApplied: (sessionId: string, mcpName: string) => void;
   /** 用后端的会话级装备快照恢复插件/MCP选择。 */
   restoreSessionEquipment: (
@@ -1038,7 +1170,23 @@ interface SessionState {
   ) => Promise<void>;
 }
 
-export const useSessionStore = create<SessionState>((set, get) => ({
+export const useSessionStore = create<SessionState>((rawSet, get) => {
+  const set: typeof rawSet = (partial, replace) => {
+    if (typeof partial === 'function') {
+      return rawSet((state) => {
+        const next = partial(state);
+        if (next && next !== state && next.runtimes) {
+          normalizeRuntimesExecutionPrototype(next.runtimes);
+        }
+        return next;
+      }, replace as never);
+    }
+    if (partial && 'runtimes' in partial && partial.runtimes) {
+      normalizeRuntimesExecutionPrototype(partial.runtimes);
+    }
+    return rawSet(partial, replace as never);
+  };
+  return {
   currentSession: null,
   sessions: [],
   isConnected: false,
@@ -1076,8 +1224,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     // 企业 default_enabled=true 的镜像：欢迎页 runtime 创建即开（UI 与后端
     // 生效缺省一致）。不置 touched——用户未表态，chat.send 仍省略字段，
     // 后端 default_enabled 档照常生效；用户拨关即固化（touched=true）。
+    // 仅 team 模式镜像：swarmflow 是团队能力（开关入口 isTeamMode 门卫、
+    // 执行在后端 team 侧），agent 模式镜像为开只会让「动态工作流」标签
+    // 凭空出现在单 agent 会话上并压制计划模式。
     if (
       sessionId === TRANSIENT_NEW_CONVERSATION_ID
+      && runtime.mode === 'team'
       && runtime.swarmflowAllowed !== false
       && state.swarmflowDefaultEnabled
     ) {
@@ -1181,6 +1333,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       const nextAgentGroupBinding = sessionGroupBinding || baseRuntime.agentGroupBinding;
       const nextRuntime: SessionRuntime = {
         ...baseRuntime,
+        permissionSelection: mergeSessionPermissionSelection(
+          baseRuntime.permissionSelection, normalizedSession.permission_selection,
+        ),
         mode: normalizedSession.mode || baseRuntime.mode,
         selectedModelSelection: Object.prototype.hasOwnProperty.call(normalizedSession, 'model_selection')
           ? parseModelSelection(normalizedSession.model_selection)
@@ -1216,6 +1371,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
 
   updateSession: (sessionId, updates) => {
+    const selection = readSessionPermissionSelection(updates.permission_selection);
+    if (selection) get().setSessionPermissionSelection(sessionId, selection);
     const normalizedUpdates =
       Object.prototype.hasOwnProperty.call(updates, 'mode')
         ? { ...updates, mode: normalizeAgentMode((updates as { mode?: unknown }).mode) }
@@ -1263,6 +1420,21 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       // 切离 team 模式时自动关闭 swarmflow
       const closingSwarmflow =
         runtime.mode === 'team' && normalizedMode !== 'team' && runtime.enableSwarmflow;
+      // 进入 team 模式时按企业 default_enabled 镜像为开（未表态且门禁放行）：
+      // 镜像只在 team 模式生效（swarmflow 是团队能力，agent 模式不点亮），
+      // 与 ensureRuntime / fetchConfig 兜底同一契约——不置 touched，chat.send
+      // 省略字段走后端 default_enabled 档。仅限欢迎页草稿：非欢迎页 runtime
+      // 初值恒为 'agent'（createEmptyRuntime），恢复时序 setMode('team') 会
+      // 形成虚假的 agent→team 转换，凭空点亮已有会话的开关；其启用态由
+      // App.tsx 恢复链路的快照分支（带 team 守卫）权威恢复，显式关闭态
+      // 不会被这里的镜像翻转。企业版已有历史会话本就锁模式，此限定不损失
+      // 合法场景。
+      const mirroringSwarmflow =
+        sessionId === TRANSIENT_NEW_CONVERSATION_ID
+        && runtime.mode !== 'team' && normalizedMode === 'team'
+        && runtime.swarmflowTouched !== true
+        && runtime.swarmflowAllowed !== false
+        && state.swarmflowDefaultEnabled;
       return {
         runtimes: {
           ...state.runtimes,
@@ -1282,6 +1454,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             ...(closingSwarmflow
               ? { enableSwarmflow: false, swarmflowBudget: null }
               : {}),
+            ...(mirroringSwarmflow ? { enableSwarmflow: true } : {}),
           },
         },
       };
@@ -1885,6 +2058,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       // Keep the visible selection after a successful send; only a clear intent is
       // consumed after the server has applied the detach request.
       if (runtime.agentSelectionIntent.kind === 'select') return state;
+      // 解绑已随消息（agent_template_name: ''）生效：消费回 keep 的同时清掉持久层
+      // 里的待解绑哨兵，否则下次刷新会把 clear 读回来，之后每条消息都带空串解绑。
+      saveAgentSelectionIntent(sessionId, { kind: 'keep' });
       return {
         runtimes: {
           ...state.runtimes,
@@ -1892,6 +2068,78 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         },
       };
     });
+  },
+
+  clearAgentSelectionForAgent: (identities) => {
+    const normalized = [...new Set(identities.map((id) => id.trim()).filter(Boolean))];
+    if (normalized.length === 0) return;
+    set((state) => {
+      const next: typeof state.runtimes = {};
+      let changed = false;
+      for (const [sessionId, runtime] of Object.entries(state.runtimes)) {
+        const intent = runtime.agentSelectionIntent;
+        const equipment = runtime.metadata?.session_equipment;
+        const equipmentAgent = typeof equipment === 'object' && equipment !== null
+          ? (equipment as { agent_template_name?: unknown }).agent_template_name
+          : undefined;
+        const equipmentMatches = typeof equipmentAgent === 'string'
+          && normalized.includes(equipmentAgent.trim());
+        const intentMatches = intent.kind === 'select'
+          && normalized.includes(intent.id.trim());
+        if (!intentMatches && !equipmentMatches) {
+          next[sessionId] = runtime;
+          continue;
+        }
+        // 待发送的选择优先于旧快照：用户已明确改选别的专家（select B）但还没发送时，
+        // 不能因为快照里还挂着被删的 A 就把当前选择覆盖成 clear——那会把刚选的
+        // B 一并清掉。只把 metadata 里的旧引用同步成 B，保持与待发送载荷一致；
+        // 下一条消息会显式携带 B，后端快照随之替换，A 不会再被回填。
+        if (!intentMatches && intent.kind === 'select') {
+          let pendingMetadata = runtime.metadata;
+          if (typeof equipment === 'object' && equipment !== null) {
+            pendingMetadata = {
+              ...runtime.metadata,
+              session_equipment: {
+                ...(equipment as Record<string, unknown>),
+                agent_template_name: intent.id.trim(),
+              },
+            };
+          }
+          next[sessionId] = { ...runtime, metadata: pendingMetadata };
+          changed = true;
+          continue;
+        }
+        // 与输入栏芯片的手动移除按钮同语义：置为 clear，下一次 chat.send 显式下发
+        // agent_template_name: '' 解除后端对该专家的挂载（发送成功后由
+        // clearAgentSelectionIntent 消费回 keep）。置 keep 不够：后端会继续挂着
+        // 已删除的专家。intent 为 keep 但 equipment 里仍引用该专家的会话
+        // （如恢复时被目录守卫跳过回填的会话）也要一并进入待解除状态。
+        saveAgentSelectionIntent(sessionId, { kind: 'clear' });
+        // runtime.metadata 会随每次 chat.send 回传（useWebSocket requestMetadata，
+        // 排在 agentSelectionPayload 之后），必须同步抹掉里面的 agent_template_name，
+        // 否则已删除的专家会被每条消息重新上传给后端。
+        let nextMetadata = runtime.metadata;
+        if (typeof equipment === 'object' && equipment !== null) {
+          nextMetadata = {
+            ...runtime.metadata,
+            session_equipment: {
+              ...(equipment as Record<string, unknown>),
+              agent_template_name: '',
+            },
+          };
+        }
+        next[sessionId] = {
+          ...runtime,
+          agentSelectionIntent: { kind: 'clear' },
+          metadata: nextMetadata,
+        };
+        changed = true;
+      }
+      return changed ? { runtimes: next } : state;
+    });
+    // 未挂载会话的持久化选择也要清掉：loadAgentSelectionIntent 复活一条指向已删除
+    // 专家的 select 会让下一次发送携带不存在的 id。
+    clearStoredAgentSelectionsForAgent(normalized);
   },
 
   setAgentGroupSelectionIntent: (sessionId, intent) => {
@@ -1969,6 +2217,18 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       };
     });
   },
+
+  setSessionPermissionSelection: (sessionId, selection) => {
+    set((state) => {
+      const runtime = state.runtimes[sessionId] ?? createEmptyRuntime(sessionId);
+      const permissionSelection = mergeSessionPermissionSelection(runtime.permissionSelection, selection);
+      if (permissionSelection === runtime.permissionSelection) return state;
+      return {
+        runtimes: { ...state.runtimes, [sessionId]: { ...runtime, permissionSelection } },
+      };
+    });
+  },
+
 
   setTeamLeaderIdentity: (sessionId, identity) => {
     set((state) => {
@@ -2121,19 +2381,14 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       const runtime = state.runtimes[sessionId] ?? createEmptyRuntime(sessionId);
       // 已 hydrate 的会话不动：后端快照恢复或用户手动修改都优先于全局默认。
       if (runtime.extensionsHydrated) return state;
-      // 用户手动修改都会把 hydrate 置位，所以未 hydrate 时已有的名字只可能来自企业预置
-      // 连接器的默认打开（addEnabledMcp hydrate:false）。默认集仍是初始选择；已打开的
-      // 预置另保留。没有预置时与直接赋默认集相同。空默认集由调用方拦截——空默认集不预填
+      // 空默认集由调用方拦截——空默认集不预填
       // （保持省略字段 → 后端回填在发送时活读取默认，晚于面板打开的新增默认仍能生效）。
-      const applied = new Set(runtime.appliedPresetMcps ?? []);
-      const presetKept = runtime.enabledMcps.filter((name) => applied.has(name));
-      const enabledMcps = Array.from(new Set([...names, ...presetKept]));
       return {
         runtimes: {
           ...state.runtimes,
           [sessionId]: {
             ...runtime,
-            enabledMcps,
+            enabledMcps: names,
             extensionsHydrated: true,
           },
         },
@@ -2185,8 +2440,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         extensionsHydrated: true,
       };
       if (Object.prototype.hasOwnProperty.call(equipment, 'preset_mcp_applied')) {
-        // 关闭预置只先记在内存里。后端还没这条决定时快照是 []，直接覆盖会让
-        // 随后的默认打开把刚关掉的预置重新打开。已决定的名字两边都保留。
+        // 用户拨过的预置先记在内存里。快照里还没有这条记录时是 []，直接覆盖会丢掉
+        // 这次还没落盘的拨动。已记下的名字两边都保留。
         next.appliedPresetMcps = normalize([
           ...(runtime.appliedPresetMcps ?? []),
           ...(Array.isArray(equipment.preset_mcp_applied) ? equipment.preset_mcp_applied : []),
@@ -2360,10 +2615,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     set((state) => {
       const runtime = state.runtimes[sessionId];
       if (!runtime) return state;
+      const nextStore = executionEventStoreFromList(events);
       return {
         runtimes: {
           ...state.runtimes,
-          [sessionId]: { ...runtime, teamMemberExecutionEvents: dedupeTeamMemberExecutionEvents(events).slice(0, 300) },
+          [sessionId]: cloneRuntimeWithExecutionStore(runtime, nextStore),
         },
       };
     });
@@ -2373,13 +2629,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     set((state) => {
       const runtime = state.runtimes[sessionId];
       if (!runtime) return state;
+      const currentStore = resolveRuntimeExecutionStore(runtime);
+      const nextStore = upsertExecutionEventStore(currentStore, event);
       return {
         runtimes: {
           ...state.runtimes,
-          [sessionId]: {
-            ...runtime,
-            teamMemberExecutionEvents: upsertTeamMemberExecutionEvent(runtime.teamMemberExecutionEvents, event),
-          },
+          [sessionId]: cloneRuntimeWithExecutionStore(runtime, nextStore),
         },
       };
     });
@@ -2772,4 +3027,5 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     });
     if (sessionId === TRANSIENT_NEW_CONVERSATION_ID && selection) cacheLastModelSelection(selection);
   },
-}));
+  };
+});

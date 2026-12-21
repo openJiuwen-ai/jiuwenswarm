@@ -43,6 +43,7 @@ import {
   computeSessionStatus,
   findActiveIterationIndex,
   findWorkflowAgent,
+  resolveWaitingAgentQuestion,
   summarizeVerifyVotes,
   isForkSessionNode,
   forkParentDisplay,
@@ -883,21 +884,11 @@ export function SwarmflowGraphView({
     if (agent.status === 'waiting_for_human') {
       const runId = (node.data?.runId as string) ?? '';
       void (async () => {
-        let question = agent.human_prompt?.trim();
-        if (!question && agent.detail_pending === true) {
-          const lookup = findWorkflowAgent(runs, runId, agent.id);
-          if (lookup) {
-            await useSessionStore.getState()
-              .loadAgentDetail(sessionId, runId, lookup.phase.id, agent.id)
-              .catch(() => undefined);
-            const refreshed = findWorkflowAgent(
-              useSessionStore.getState().runtimes[sessionId]?.workflowRuns ?? [],
-              runId,
-              agent.id,
-            );
-            question = refreshed?.agent.human_prompt?.trim();
-          }
-        }
+        const question = await resolveWaitingAgentQuestion(
+          agent,
+          () => findWorkflowAgent(useSessionStore.getState().runtimes[sessionId]?.workflowRuns ?? [], runId, agent.id),
+          phaseId => useSessionStore.getState().loadAgentDetail(sessionId, runId, phaseId, agent.id),
+        );
         const corr = agent.correlation_id ?? agent.id;
         const run = runs.find((candidate) => candidate.id === runId);
         const payload: AskUserQuestionPayload = {

@@ -2311,3 +2311,194 @@ def test_missed_started_latches_executor_from_later_event():
     ))
     assert state.executor == "team-leader"
     assert delta["executor"] == "team-leader"
+
+
+# ---------------------------------------------------------------------------
+# Pure-Python phases driven by explicit phase() progress events
+# ---------------------------------------------------------------------------
+
+def test_phase_event_activates_and_completes_planned_python_only_phases():
+    """Planned pure-Python phases advance planned -> running -> completed via phase() events."""
+    state = WorkflowRunState()
+    state.apply(_make_progress(
+        "workflow_started",
+        workflow_name="repro",
+        phases=[
+            PhasePlan(title="准备数据"),
+            PhasePlan(title="模型汇总"),
+            PhasePlan(title="生成报告"),
+        ],
+    ))
+
+    d1 = state.apply(_make_progress("phase", phase="准备数据"))
+    assert d1 is not None
+    assert [p.status for p in state.phases] == ["running", "planned", "planned"]
+
+    d2 = state.apply(_make_progress("phase", phase="模型汇总"))
+    assert d2 is not None
+    assert [p.status for p in state.phases] == ["completed", "running", "planned"]
+
+    state.apply(_make_progress("agent_started", phase="模型汇总", label="summarizer", agent_id="a1"))
+    state.apply(_make_progress("agent_completed", phase="模型汇总", label="summarizer", agent_id="a1", outcome="ok"))
+
+    d3 = state.apply(_make_progress("phase", phase="生成报告"))
+    assert d3 is not None
+    assert [p.status for p in state.phases] == ["completed", "completed", "running"]
+
+    state.apply(_make_progress("workflow_completed", text="Workflow completed"))
+    assert [p.status for p in state.phases] == ["completed", "completed", "completed"]
+
+
+def test_phase_event_keeps_unreached_conditional_branch_planned():
+    """A planned conditional phase whose phase() never ran stays planned on completion."""
+    state = WorkflowRunState()
+    state.apply(_make_progress(
+        "workflow_started",
+        workflow_name="conditional",
+        phases=[
+            PhasePlan(title="准备数据"),
+            PhasePlan(title="深度诊断"),
+            PhasePlan(title="生成报告"),
+        ],
+    ))
+    state.apply(_make_progress("phase", phase="准备数据"))
+    state.apply(_make_progress("phase", phase="生成报告"))
+    state.apply(_make_progress("workflow_completed", text="Workflow completed"))
+    assert [p.status for p in state.phases] == ["completed", "planned", "completed"]
+
+
+def test_phase_event_attributes_workflow_failure_to_active_python_phase():
+    """If a pure-Python phase fails, that running phase becomes failed while later phases stay planned."""
+    state = WorkflowRunState()
+    state.apply(_make_progress(
+        "workflow_started",
+        workflow_name="fail-python",
+        phases=[
+            PhasePlan(title="准备数据"),
+            PhasePlan(title="生成报告"),
+        ],
+    ))
+    state.apply(_make_progress("phase", phase="准备数据"))
+    state.apply(_make_progress("workflow_failed", text="boom"))
+    assert [p.status for p in state.phases] == ["failed", "planned"]
+
+
+def test_phase_event_does_not_seal_previous_phase_with_running_agents():
+    """A concurrent phase() call must not seal a prior phase whose agents are still running."""
+    state = WorkflowRunState()
+    state.apply(_make_progress(
+        "workflow_started",
+        workflow_name="parallel-phases",
+        phases=[
+            PhasePlan(title="分支A"),
+            PhasePlan(title="分支B"),
+        ],
+    ))
+    state.apply(_make_progress("phase", phase="分支A"))
+    state.apply(_make_progress("agent_started", phase="分支A", label="w1", agent_id="a1"))
+
+    d2 = state.apply(_make_progress("phase", phase="分支B"))
+    assert d2 is not None
+    assert [p.status for p in state.phases] == ["running", "running"]
+
+
+def test_phase_event_ignores_non_planned_or_paused_run():
+    """Repeated phase() on an active/completed card does not flap, and paused runs block activation."""
+    state = WorkflowRunState()
+    state.apply(_make_progress(
+        "workflow_started",
+        workflow_name="guards",
+        phases=[PhasePlan(title="P"), PhasePlan(title="Q")],
+    ))
+    assert state.apply(_make_progress("phase", phase="P")) is not None
+    assert state.apply(_make_progress("phase", phase="P")) is None
+
+    state.apply(_make_progress("workflow_paused"))
+    assert state.apply(_make_progress("phase", phase="Q")) is None
+    assert state.phases[1].status == "planned"
+
+
+def test_phase_event_reactivates_paused_python_phase_after_resume():
+    """After pause→resume, a replayed phase() reactivates a paused pure-Python phase."""
+    state = WorkflowRunState()
+    state.apply(_make_progress(
+        "workflow_started",
+        workflow_name="resume-python",
+        phases=[PhasePlan(title="准备数据"), PhasePlan(title="生成报告")],
+    ))
+    state.apply(_make_progress("phase", phase="准备数据"))
+    assert [p.status for p in state.phases] == ["running", "planned"]
+
+    assert state.pause_if_running() is True
+    assert [p.status for p in state.phases] == ["paused", "planned"]
+
+    # Simulate cold-start restore where transient _last_phase is cleared before resume.
+    state._last_phase = None
+    state.apply(_make_progress("workflow_started", workflow_name="resume-python"))
+    assert state.status == "running"
+
+    resumed_delta = state.apply(_make_progress("phase", phase="准备数据"))
+    assert resumed_delta is not None
+    assert [p.status for p in state.phases] == ["running", "planned"]
+
+    next_delta = state.apply(_make_progress("phase", phase="生成报告"))
+    assert next_delta is not None
+    assert [p.status for p in state.phases] == ["completed", "running"]
+
+
+def test_phase_event_does_not_seal_parent_with_live_child_phase():
+    """A parent phase owning an active child sub-workflow must not be sealed early."""
+    state = WorkflowRunState()
+    state.apply(_make_progress(
+        "workflow_started",
+        workflow_name="nested-child",
+        phases=[
+            PhasePlan(title="父阶段"),
+            PhasePlan(title="并行阶段"),
+            PhasePlan(title="收尾阶段"),
+        ],
+    ))
+    state.apply(_make_progress("phase", phase="父阶段"))
+    state.apply(WorkflowProgress(
+        kind="phase",
+        phase="subflow",
+        phase_type="child",
+        nested_phase="▸ subflow #0",
+        parent_phase="父阶段",
+    ))
+
+    # Child is still running: entering another top-level phase must NOT seal 父阶段.
+    state.apply(_make_progress("phase", phase="并行阶段"))
+    author_statuses = [p.status for p in state.phases if p.phase_type != "child"]
+    assert author_statuses == ["running", "running", "planned"]
+
+    # Once the child reaches terminal status, sealing 父阶段 on phase transition is allowed.
+    child = next(p for p in state.phases if p.phase_type == "child")
+    child.status = "completed"
+    state._last_phase = state.phases[0]
+    state.apply(_make_progress("phase", phase="收尾阶段"))
+    author_statuses = [p.status for p in state.phases if p.phase_type != "child"]
+    assert author_statuses == ["completed", "running", "running"]
+
+
+def test_has_live_child_phases_handles_positional_fallback_child():
+    """A child card with parent_phase=None still blocks sealing its fallback author parent."""
+    state = WorkflowRunState()
+    state.apply(_make_progress(
+        "workflow_started",
+        workflow_name="fallback-child",
+        phases=[PhasePlan(title="父阶段")],
+    ))
+    state.apply(_make_progress("phase", phase="父阶段"))
+    state.apply(WorkflowProgress(
+        kind="phase",
+        phase="subflow",
+        phase_type="child",
+        nested_phase="▸ subflow #0",
+        parent_phase=None,
+    ))
+    assert state._has_live_child_phases(state.phases[0]) is True
+
+    child = next(p for p in state.phases if p.phase_type == "child")
+    child.status = "completed"
+    assert state._has_live_child_phases(state.phases[0]) is False

@@ -2,6 +2,7 @@
 
 """Exercise native model transport through both Swarm construction paths."""
 
+import json
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -213,9 +214,13 @@ async def test_react_stream_keeps_tool_round_and_answer(requests: list[dict[str,
         message["role"] == "tool" and message["tool_call_id"] == "call-weather"
         for message in requests[1]["messages"]
     )
-    assert [frame.payload["content"] for frame in frames if frame.type == "llm_output"] == [
-        "I will check.", "It is sunny in Beijing.",
-    ]
-    [answer] = [frame.payload for frame in frames if frame.type == "answer"]
+    outputs = [frame for frame in frames if frame.type in {"llm_output", "answer"}]
+    assert [frame.type for frame in outputs] == ["llm_output", "llm_output", "llm_output", "answer"]
+    intro, tool_delta, reply, answer = (frame.payload for frame in outputs)
+    assert intro["content"] == "I will check."
+    [call] = tool_delta["tool_calls"]
+    assert (call["id"], call["name"]) == ("call-weather", "weather")
+    assert json.loads(call["arguments"]) == {"city": "Beijing"}
+    assert reply["content"] == "It is sunny in Beijing."
     assert answer["result_type"] == "answer"
-    assert answer["output"] == "It is sunny in Beijing."
+    assert answer["output"] == reply["content"]

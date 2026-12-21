@@ -9,7 +9,7 @@ import { build } from 'esbuild';
 
 // AddContentDrawer 自定义日期缺陷（B-M1）行为测试：
 // 手输自由文本（如 "abc"）过去会走到 toISOString() 抛 RangeError（提交静默失败）；
-// 修复后 submitBlocked 门禁收紧，非法日期按钮禁用并在提交尝试后就近显示字段错误。
+// 日期错误在首次输入时可见，并同步拦截保存。
 
 const frontend = fileURLToPath(new URL('../', import.meta.url));
 const output = new URL('../node_modules/.cache/personal-context-daterange/', import.meta.url);
@@ -95,10 +95,13 @@ async function withDrawer(run) {
 }
 
 // 通过日历弹窗把手输起始日期改成给定值并确认关闭（advanced 区须先展开一次）。
-async function retypeStartDate(document, change, value) {
+async function retypeStartDate(document, change, value, errorKey) {
   await act(async () => document.querySelector('[data-testid="personal-context-date-range"]').click());
   const startInput = document.querySelector('[data-testid="personal-context-calendar-start-input"]');
   await change(startInput, value);
+  const error = document.getElementById('personal-context-calendar-range-error');
+  assert.equal(error?.textContent, errorKey);
+  if (errorKey) assert.equal(startInput.getAttribute('aria-describedby'), error.id);
   await act(async () => document.querySelector('.pc-drawer__calendar-confirm').click());
 }
 
@@ -111,36 +114,38 @@ test('a hand-typed invalid date disables submit before toISOString can throw', a
 
     // "abc" 在修复前的基线上会进入 handleSubmit 并在 dateToStartRFC3339 的
     // toISOString() 处抛 RangeError（unhandled rejection、提交无反应）。
-    await retypeStartDate(document, change, 'abc');
+    await retypeStartDate(document, change, 'abc', 'personalContext.addContent.dateRangeInvalid');
     assert.equal(submit.disabled, true, 'non-date text must block submit');
     assert.equal(submissions.length, 0);
   });
 });
 
-test('after a submit attempt, an invalid date range shows a linked field error until corrected', async () => {
+test('a reversed date range shows a linked field error before any submit and recovers on correction', async () => {
   await withDrawer(async ({ document, change, submissions }) => {
     const submit = document.querySelector('.pc-drawer__foot-btn--primary');
     const rangeButton = () => document.querySelector('[data-testid="personal-context-date-range"]');
 
-    // 先在合法状态下点一次提交让 submitAttempted 置位（后续错误可见的前提）。
     await act(async () => document.querySelector('.pc-drawer__advanced-toggle').click());
-    await act(async () => submit.click());
-    assert.equal(submissions.length, 1, 'a well-formed edit reaches the store stub');
 
-    await retypeStartDate(document, change, 'abc');
+    await retypeStartDate(document, change, '2027-01-01', 'personalContext.addContent.dateRangeReversed');
     const hint = document.getElementById('personal-context-date-range-error');
     assert.ok(hint, 'invalid custom range must render the field error');
     assert.ok(hint.classList.contains('pc-drawer__field-error'));
     assert.equal(hint.getAttribute('data-testid'), 'personal-context-date-range-error');
-    assert.equal(hint.textContent, 'personalContext.addContent.dateRangeInvalid');
+    assert.equal(hint.textContent, 'personalContext.addContent.dateRangeReversed');
     assert.equal(rangeButton().getAttribute('aria-invalid'), 'true');
     assert.equal(rangeButton().getAttribute('aria-describedby'), 'personal-context-date-range-error');
+    assert.equal(submit.disabled, true);
+    await act(async () => submit.click());
+    assert.equal(submissions.length, 0);
 
     // 改回合法日期后错误消除、提交恢复可用。
     await retypeStartDate(document, change, '2026-12-08');
     assert.equal(document.getElementById('personal-context-date-range-error'), null);
     assert.notEqual(rangeButton().getAttribute('aria-invalid'), 'true');
     assert.equal(submit.disabled, false);
+    await act(async () => submit.click());
+    assert.equal(submissions.length, 1);
   });
 });
 

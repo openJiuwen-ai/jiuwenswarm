@@ -20,7 +20,8 @@ from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.front.event_forwarder import EventForwarder
 from jiuwenswarm.server.gateway_push.wire import build_server_push_wire
 from jiuwenswarm.server.ipc.protocol import (
-    KIND_REQUEST, KIND_REQUEST_DONE, KIND_SNAPSHOT, KIND_SUBSCRIBE, KIND_WIRE, dump_agent_request,
+    KIND_CANCEL, KIND_REQUEST, KIND_REQUEST_DONE, KIND_REQUEST_DONE_ACK, KIND_SNAPSHOT, KIND_SUBSCRIBE, KIND_WIRE,
+    dump_agent_request,
 )
 from jiuwenswarm.server.lifecycle import Readiness
 from jiuwenswarm.server.supervisor import runtime_supervisor as supervisor_module
@@ -77,14 +78,144 @@ def _front(conn):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("transport", ["tcp", "resident"])
-async def test_failed_completions_release_retention_without_ipc_reconnect(transport, tmp_path, monkeypatch):
-    """Production IPC/dispatch with a controlled Runtime and default queue limits."""
+@pytest.mark.parametrize("sessions", [20, 50])
+async def test_forwarding_pressure_uses_ipc_window_and_preserves_order(transport, sessions, tmp_path):
+    from tests.unit_tests.agentserver.test_ipc_control_isolation import _negotiate, _reply
+    from tests.unit_tests.agentserver.test_stream_heartbeat import _pair
+
+    release = asyncio.Event()
+
+    class SlowGateway(Gateway):
+        async def send(self, raw):
+            await release.wait()
+            await super().send(raw)
+
+    async with _pair(transport, tmp_path) as (worker, front):
+        await _negotiate(worker, front)
+        _reply(worker)
+        supervisor = _front(front)
+        gateway = SlowGateway()
+        route = (gateway, asyncio.Lock())
+        loop = asyncio.get_running_loop()
+        for index in range(sessions):
+            supervisor._routes[str(index)] = route
+            supervisor._pending[str(index)] = loop.create_future()
+
+        async def produce():
+            for sequence in range(20):
+                for key in supervisor._pending:
+                    await worker.send({"kind": KIND_WIRE, "generation": 1, "dispatch_id": key,
+                                       "payload": {"request_id": key, "sequence": sequence, "is_stream": True}})
+            for key in supervisor._pending:
+                await worker.send({"kind": KIND_REQUEST_DONE, "generation": 1, "dispatch_id": key,
+                                   "request_id": key, "ok": True, "delivered": True})
+
+        pump = asyncio.create_task(supervisor._pump())
+        sending = asyncio.create_task(produce())
+        try:
+            # One frame is in the writer. Eight slots remain for control traffic.
+            await _until(lambda: sending.done() or (
+                supervisor._forward_queue is not None and supervisor._forward_queue.qsize() == 247
+            ))
+            assert not sending.done()
+            await asyncio.wait_for(front.send({"kind": KIND_CANCEL, "generation": 1, "request_id": "cancel"}), 1)
+            assert (await asyncio.wait_for(worker.recv(), 1))["kind"] == KIND_CANCEL
+            supervisor._worker_instance = "worker"
+            supervisor._completion_acks["previous"] = "worker"
+            await asyncio.wait_for(worker.send({
+                "kind": KIND_REQUEST_DONE_ACK, "generation": 1, "dispatch_id": "previous",
+                "worker_instance": "worker", "acknowledged": True,
+            }), 1)
+            snapshot = supervisor._queries["query"] = loop.create_future()
+            await asyncio.wait_for(worker.send({
+                "kind": KIND_SNAPSHOT, "generation": 1, "query_id": "query", "payload": {"cursor": 7},
+            }), 1)
+            assert await asyncio.wait_for(snapshot, 1) == {"cursor": 7}
+            assert not supervisor._completion_acks
+            assert (await front.probe_heartbeat(1., correlated=True)).state == "received"
+            assert not sending.done()
+            assert not any(future.done() for future in supervisor._pending.values())
+            release.set()
+            await asyncio.wait_for(sending, 10)
+            results = await asyncio.wait_for(asyncio.gather(*supervisor._pending.values()), 10)
+            assert all(result["ok"] for result in results)
+            assert [(frame["request_id"], frame["sequence"]) for frame in gateway.frames] == [
+                (str(index), seq) for seq in range(20) for index in range(sessions)
+            ]
+            await _until(lambda: worker._credits._tx_messages == 256 and worker._credits._tx_bytes == 64 * 1024 * 1024)
+        finally:
+            release.set()
+            supervisor._stopping = True
+            sending.cancel()
+            pump.cancel()
+            await asyncio.gather(sending, pump, return_exceptions=True)
+            await supervisor._cancel_side_tasks()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transport", ["tcp", "resident"])
+async def test_forward_credits_return_after_discard_failure_and_writer_stop(transport, tmp_path):
+    from tests.unit_tests.agentserver.test_ipc_control_isolation import _negotiate
+    from tests.unit_tests.agentserver.test_stream_heartbeat import _pair
+
+    blocked = asyncio.Event()
+
+    class GatewayStub:
+        async def send(self, raw):
+            if json.loads(raw)["request_id"] == "fail":
+                raise ConnectionError("simulated send failure")
+            blocked.set()
+            await asyncio.Event().wait()
+
+    async with _pair(transport, tmp_path) as (worker, front):
+        await _negotiate(worker, front)
+        supervisor = _front(front)
+        route = (GatewayStub(), asyncio.Lock())
+        supervisor._routes.update(fail=route, slow=route)
+        failure = supervisor._pending["fail"] = asyncio.get_running_loop().create_future()
+        pump = asyncio.create_task(supervisor._pump())
+
+        async def send(key, generation=1):
+            await worker.send({"kind": KIND_WIRE, "dispatch_id": key, "generation": generation,
+                               "payload": {"request_id": key}})
+
+        try:
+            await send("stale", generation=0)
+            await send("unrouted")
+            await send("fail")
+            assert (await asyncio.wait_for(failure, 2))["code"] == "GATEWAY_FORWARD_FAILED"
+            await send("slow")
+            await asyncio.wait_for(blocked.wait(), 2)
+            # Exceed the old 16 MiB cutoff with individually valid frames.
+            for _ in range(4):
+                await worker.send({
+                    "kind": KIND_WIRE, "dispatch_id": "slow", "generation": 1,
+                    "payload": {"request_id": "slow", "text": "x" * (4 * 1024 * 1024)},
+                })
+            await _until(lambda: supervisor._forward_queue.qsize() == 4 and front._receiving_since)
+            assert "slow" in supervisor._routes
+            # Cancelling a pending PipeConnection.recv closes the transport.
+            # Wake the pump normally to observe credits returned on a live pipe.
+            supervisor._stopping = True
+            await send("wake", generation=0)
+            await asyncio.wait_for(pump, 2)
+        finally:
+            pump.cancel()
+            await asyncio.gather(pump, return_exceptions=True)
+        assert supervisor._forward_queue is None
+        await _until(lambda: worker._credits._tx_messages == 256 and worker._credits._tx_bytes == 64 * 1024 * 1024)
+        assert worker._reader_error is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transport", ["tcp", "resident"])
+async def test_abandoned_completions_release_retention_without_ipc_reconnect(transport, tmp_path, monkeypatch):
+    """Reclaim abandoned completions even when the Gateway writer is blocked."""
     from tests.unit_tests.agentserver.test_ipc_control_isolation import _negotiate, _reply
     from tests.unit_tests.agentserver.test_stream_heartbeat import _pair
     from jiuwenswarm.server.worker.service import _read_session
 
     monkeypatch.setattr(supervisor_module, "_FORWARD_TIMEOUT", 120.)
-    assert supervisor_module._FORWARD_QUEUE_SIZE == 256
     executed = []
     blocked, release = asyncio.Event(), asyncio.Event()
 
@@ -115,15 +246,19 @@ async def test_failed_completions_release_retention_without_ipc_reconnect(transp
         receiver = asyncio.create_task(_read_session(worker, dispatcher))
         pump = asyncio.create_task(supervisor._pump())
 
-        async def request(index):
+        async def request(index: int, *, abandoned: bool = False):
             dispatch_id = f"retained-{index}"
             request = replace(_request(), request_id=dispatch_id)
             future = asyncio.get_running_loop().create_future()
             supervisor._pending[dispatch_id] = future
+            if abandoned:
+                future.cancel()
             supervisor._routes[dispatch_id] = (Gateway(), asyncio.Lock())
             try:
                 await front.send({"kind": KIND_REQUEST, "generation": 1, "dispatch_id": dispatch_id,
                                   "request_id": dispatch_id, "payload": dump_agent_request(request)})
+                if abandoned:
+                    return
                 return await asyncio.wait_for(future, 5)
             finally:
                 supervisor._pending.pop(dispatch_id, None)
@@ -131,17 +266,14 @@ async def test_failed_completions_release_retention_without_ipc_reconnect(transp
 
         try:
             await _until(lambda: supervisor._forward_queue is not None)
-            for index in range(257):
-                await worker.send({"kind": KIND_WIRE, "generation": 1, "request_id": "blocker",
-                                   "payload": {"request_id": "blocker", "index": index}})
-                if index == 0:
-                    await asyncio.wait_for(blocked.wait(), 2)
-            await _until(lambda: supervisor._forward_queue.full())
+            await worker.send({"kind": KIND_WIRE, "generation": 1, "request_id": "blocker",
+                               "payload": {"request_id": "blocker", "index": 0}})
+            await asyncio.wait_for(blocked.wait(), 2)
             for index in range(2048):
-                result = await request(index)
-                assert result["code"] == "GATEWAY_FORWARD_FAILED"
-                assert result["ok"] is False
-            await _until(lambda: not supervisor._completion_acks)
+                await request(index, abandoned=True)
+                if (index + 1) % 64 == 0:
+                    await _until(lambda: len(executed) == index + 1 and not supervisor._completion_acks
+                                 and not any(r.awaiting_completion_ack for r in bridge.events.records.values()))
             heartbeat = await front.probe_heartbeat(1., correlated=True)
             retained = len(bridge.events.records)
             waiting = sum(record.awaiting_completion_ack for record in bridge.events.records.values())
@@ -154,7 +286,7 @@ async def test_failed_completions_release_retention_without_ipc_reconnect(transp
             await _until(lambda: not supervisor._completion_acks)
             evidence = {"transport": transport, "retained_after_pressure": retained,
                         "awaiting_completion_ack": waiting, "heartbeat": heartbeat.state,
-                        "generation": supervisor._generation, "forward_queue_limit": 256,
+                        "generation": supervisor._generation, "abandoned_requests": 2048,
                         "next_request": accepted, "runtime_invocations": len(executed),
                         "pending_requests": len(supervisor._pending),
                         "inflight_streams": len(supervisor._streams),
@@ -894,11 +1026,11 @@ async def test_real_worker_resumes_original_stream_once(
     if credit_stall:
         handle = supervisor._handle
 
-        async def pause_business_consumer(message, *, received_at=None):
+        async def pause_business_consumer(message, *, received_at=None, credit=0):
             if message.get("kind") == KIND_WIRE and (message.get("payload") or {}).get("index") == 5:
                 consumer_paused.set()
                 await consumer_release.wait()
-            await handle(message, received_at=received_at)
+            return await handle(message, received_at=received_at, credit=credit)
 
         monkeypatch.setattr(supervisor, "_handle", pause_business_consumer)
     if record_churn:

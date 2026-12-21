@@ -13,6 +13,7 @@ import hashlib
 import os
 import tempfile
 import time
+import uuid
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -94,7 +95,7 @@ class _FakeAdapter:
 def workspace(tmp_path, monkeypatch):
     root = tmp_path / "ws"
     root.mkdir()
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_workspace_dir", lambda: root)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_workspace_dir", lambda: root)
     return root
 
 
@@ -114,8 +115,12 @@ def agent_source(tmp_path):
 
 
 def _stage_upload(zip_name: str, entries: dict[str, str], *, root_name: str | None = "my-expert") -> Path:
-    """把测试 zip 放进受控上传根，模拟 upload-temp 的产物布局。"""
-    upload_dir = assets_upload_root() / "fake-upload"
+    """把测试 zip 放进受控上传根，模拟 upload-temp 的产物布局。
+
+    子目录名沿用 store_staged_package 的 uuid4().hex 落位命名：服务端导入
+    终态自清理按该命名校验，测试夹具与真实布局一致才能验证回收行为。
+    """
+    upload_dir = assets_upload_root() / uuid.uuid4().hex
     upload_dir.mkdir(parents=True, exist_ok=True)
     zip_path = upload_dir / zip_name
     with zipfile.ZipFile(zip_path, "w") as archive:
@@ -160,15 +165,20 @@ def test_registered_kinds_keep_order(isolated_registry):
 
 
 def test_export_happy_path(workspace, isolated_registry, agent_source, monkeypatch):
+    """个人版导出走路径 token，并标记 PURPOSE_ASSET_EXPORT 短时效。"""
     captured: dict = {}
 
     def fake_download_info(file_path, file_name, session_id="", expires_in=None, user_id="", purpose=""):
         captured.update(
-            file_path=file_path, file_name=file_name,
-            session_id=session_id, expires_in=expires_in, purpose=purpose,
+            file_path=file_path,
+            file_name=file_name,
+            session_id=session_id,
+            expires_in=expires_in,
+            purpose=purpose,
         )
         return {"download_url": f"/file-api/download?token=fake&path={file_path}"}
 
+    monkeypatch.setattr("jiuwenswarm.enterprise.is_enterprise", lambda: False)
     monkeypatch.setattr(service, "build_file_download_info", fake_download_info)
     isolated_registry.register_asset_adapter(_FakeAdapter(source_dir=agent_source))
 
@@ -194,6 +204,120 @@ def test_export_happy_path(workspace, isolated_registry, agent_source, monkeypat
         assert archive.namelist() == ["my-expert/README.md", "my-expert/expert.json"]
 
 
+def test_export_enterprise_uses_verified_download(
+    workspace, isolated_registry, agent_source, monkeypatch
+):
+    """企业版导出登记 verified download，不签发路径 token。"""
+    captured: dict = {}
+
+    def fake_verified(zip_path, filename, *, session_id="", user_id="", expires_in=0):
+        captured.update(
+            zip_path=zip_path,
+            filename=filename,
+            session_id=session_id,
+            expires_in=expires_in,
+        )
+        return {"download_url": f"/file-api/download?token=verified&path={zip_path}"}
+
+    monkeypatch.setattr("jiuwenswarm.enterprise.is_enterprise", lambda: True)
+    monkeypatch.setattr(service, "_build_verified_export_download_info", fake_verified)
+    isolated_registry.register_asset_adapter(_FakeAdapter(source_dir=agent_source))
+
+    payload = service.export_asset(
+        {"kind": "agent_template", "local_id": "my-expert", "version": "1.2.0"},
+        session_id="sess-ent",
+        user_id="u-1",
+    )
+
+    assert payload["filename"] == "my-expert-1.2.0.zip"
+    assert captured["filename"] == "my-expert-1.2.0.zip"
+    assert captured["session_id"] == "sess-ent"
+    assert captured["expires_in"] == service.EXPORT_DOWNLOAD_EXPIRES_S
+    assert payload["download_url"].startswith("/file-api/download?token=verified")
+
+
+def test_build_verified_export_download_info_commits_staged_asset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """verified 导出：stage → build → commit；成功路径不 revoke。"""
+    zip_path = tmp_path / "pack.zip"
+    zip_path.write_bytes(b"zip-bytes")
+    fake_asset = SimpleNamespace(asset_id="staged-1")
+    calls: list[tuple] = []
+
+    class _FakeOwner:
+        def stage(self, source_path, *, file_name, expires_at):
+            calls.append(("stage", source_path, file_name, expires_at))
+            return fake_asset
+
+        def commit(self, asset):
+            calls.append(("commit", asset))
+
+        def revoke(self, asset):
+            calls.append(("revoke", asset))
+
+    monkeypatch.setattr(service, "get_verified_download_asset_owner", lambda: _FakeOwner())
+    monkeypatch.setattr(
+        service,
+        "build_verified_asset_download_info",
+        lambda asset, filename, session_id="", user_id="": {
+            "download_url": "/file-api/download?token=v1",
+            "download_token": "v1",
+        },
+    )
+
+    info = service._build_verified_export_download_info(
+        zip_path,
+        "pack.zip",
+        session_id="sess-v",
+        user_id="u-v",
+        expires_in=120,
+    )
+
+    assert info["download_url"] == "/file-api/download?token=v1"
+    assert [name for name, *_ in calls] == ["stage", "commit"]
+    assert calls[0][1] == zip_path
+    assert calls[0][2] == "pack.zip"
+    assert calls[0][3] > time.time()
+    assert calls[1][1] is fake_asset
+
+
+def test_build_verified_export_download_info_revokes_when_commit_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """commit 失败时 revoke 清理 staged 资产，并原样上抛。"""
+    zip_path = tmp_path / "pack.zip"
+    zip_path.write_bytes(b"zip-bytes")
+    fake_asset = SimpleNamespace(asset_id="staged-2")
+    calls: list[tuple] = []
+
+    class _FakeOwner:
+        def stage(self, source_path, *, file_name, expires_at):
+            calls.append(("stage", source_path))
+            return fake_asset
+
+        def commit(self, asset):
+            calls.append(("commit", asset))
+            raise RuntimeError("commit boom")
+
+        def revoke(self, asset):
+            calls.append(("revoke", asset))
+
+    monkeypatch.setattr(service, "get_verified_download_asset_owner", lambda: _FakeOwner())
+    monkeypatch.setattr(
+        service,
+        "build_verified_asset_download_info",
+        lambda *a, **k: {"download_url": "/u", "download_token": "t"},
+    )
+
+    with pytest.raises(RuntimeError, match="commit boom"):
+        service._build_verified_export_download_info(zip_path, "pack.zip")
+
+    assert [name for name, *_ in calls] == ["stage", "commit", "revoke"]
+    assert calls[1][1] is fake_asset
+    assert calls[2][1] is fake_asset
+
+
 def test_export_includes_adapter_extra_files(
     workspace, isolated_registry, agent_source, monkeypatch
 ):
@@ -205,7 +329,7 @@ def test_export_includes_adapter_extra_files(
         captured.update(file_path=file_path)
         return {"download_url": "/file-api/download?token=fake"}
 
-    monkeypatch.setattr(service, "build_file_download_info", fake_download_info)
+    monkeypatch.setattr(service, "_build_export_download_info", fake_download_info)
     (agent_source / "README.md").unlink()  # 模拟本地创建包：源内无 README
     readme = "# 示例专家\n\n示例描述\n".encode("utf-8")
     isolated_registry.register_asset_adapter(
@@ -233,7 +357,7 @@ def test_export_filename_prefers_display_name(
         captured.update(file_path=file_path)
         return {"download_url": "/file-api/download?token=fake"}
 
-    monkeypatch.setattr(service, "build_file_download_info", fake_download_info)
+    monkeypatch.setattr(service, "_build_export_download_info", fake_download_info)
     isolated_registry.register_asset_adapter(
         _FakeAdapter(source_dir=agent_source, display_name="测试专家")
     )
@@ -264,7 +388,7 @@ def test_export_filename_version_and_display_name_matrix(
         captured.update(file_path=file_path, file_name=file_name)
         return {"download_url": "/file-api/download?token=fake"}
 
-    monkeypatch.setattr(service, "build_file_download_info", fake_download_info)
+    monkeypatch.setattr(service, "_build_export_download_info", fake_download_info)
 
     def export(display_name: str, version: str | None) -> str:
         isolated_registry.register_asset_adapter(
@@ -313,7 +437,7 @@ def test_export_filename_truncates_overlong_display_name(
         captured.update(file_path=file_path, file_name=file_name)
         return {"download_url": "/file-api/download?token=fake"}
 
-    monkeypatch.setattr(service, "build_file_download_info", fake_download_info)
+    monkeypatch.setattr(service, "_build_export_download_info", fake_download_info)
     long_name = "专" * 200  # 600 字节 UTF-8，远超文件名单段上限
     isolated_registry.register_asset_adapter(
         _FakeAdapter(source_dir=agent_source, display_name=long_name, version="1.0.0")
@@ -338,7 +462,7 @@ def test_export_filename_truncates_overlong_display_name(
 
 def test_export_prunes_stale_entries(workspace, isolated_registry, agent_source, monkeypatch):
     monkeypatch.setattr(
-        service, "build_file_download_info",
+        service, "_build_export_download_info",
         lambda *a, **kw: {"download_url": "/file-api/download?token=fake"},
     )
     stale = assets_export_root() / "stale-export"
@@ -395,7 +519,7 @@ def test_export_token_failure_cleans_export_dir(workspace, isolated_registry, ag
     def boom(*args, **kwargs):
         raise RuntimeError("token backend down")
 
-    monkeypatch.setattr(service, "build_file_download_info", boom)
+    monkeypatch.setattr(service, "_build_export_download_info", boom)
     isolated_registry.register_asset_adapter(_FakeAdapter(source_dir=agent_source))
     with pytest.raises(RuntimeError):
         service.export_asset({"kind": "agent_template", "local_id": "my-expert"})
@@ -414,7 +538,7 @@ def test_import_happy_path_sniffed_kind(workspace, isolated_registry):
     isolated_registry.register_asset_adapter(adapter)
     before = _new_import_workdirs()
 
-    payload = service.import_asset({"path": str(zip_path)})
+    payload = service.import_asset({"path": zip_path.as_posix()})
 
     assert payload == {
         "kind": "agent_template",
@@ -432,7 +556,7 @@ def test_import_explicit_kind_skips_sniff(workspace, isolated_registry):
     zip_path = _stage_upload("pkg.zip", {"data.txt": "x"}, root_name="pkg")
     adapter = _FakeAdapter(marker="expert.json")
     isolated_registry.register_asset_adapter(adapter)
-    payload = service.import_asset({"path": str(zip_path), "kind": "agent_templates"})
+    payload = service.import_asset({"path": zip_path.as_posix(), "kind": "agent_templates"})
     assert payload["kind"] == "agent_template"
     assert payload["id"] == "pkg"
 
@@ -443,7 +567,7 @@ def test_import_rejects_path_outside_upload_root(workspace, isolated_registry, t
         archive.writestr("my-expert/expert.json", "{}")
     isolated_registry.register_asset_adapter(_FakeAdapter())
     with pytest.raises(AssetError) as excinfo:
-        service.import_asset({"path": str(outside)})
+        service.import_asset({"path": outside.as_posix()})
     assert excinfo.value.code == AssetErrorCode.UNSAFE_PATH
 
 
@@ -453,7 +577,7 @@ def test_import_rejects_symlinked_path(workspace, isolated_registry):
     link.symlink_to(real)
     isolated_registry.register_asset_adapter(_FakeAdapter())
     with pytest.raises(AssetError) as excinfo:
-        service.import_asset({"path": str(link)})
+        service.import_asset({"path": link.as_posix()})
     assert excinfo.value.code == AssetErrorCode.UNSAFE_PATH
 
 
@@ -464,7 +588,7 @@ def test_import_rejects_missing_or_non_zip(workspace, isolated_registry):
     isolated_registry.register_asset_adapter(_FakeAdapter())
     for bad in (upload_dir / "gone.zip", upload_dir / "notes.txt"):
         with pytest.raises(AssetError) as excinfo:
-            service.import_asset({"path": str(bad)})
+            service.import_asset({"path": bad.as_posix()})
         assert excinfo.value.code == AssetErrorCode.INVALID_PACKAGE
 
 
@@ -476,7 +600,7 @@ def test_import_rejects_multi_root_package(workspace, isolated_registry):
         archive.writestr("b/f.txt", "2")
     isolated_registry.register_asset_adapter(_FakeAdapter())
     with pytest.raises(AssetError) as excinfo:
-        service.import_asset({"path": str(zip_path)})
+        service.import_asset({"path": zip_path.as_posix()})
     assert excinfo.value.code == AssetErrorCode.INVALID_PACKAGE
 
 
@@ -488,7 +612,7 @@ def test_import_zipslip_raises_internal_code_for_entry_convergence(workspace, is
     isolated_registry.register_asset_adapter(_FakeAdapter())
     before = _new_import_workdirs()
     with pytest.raises(SafeArchiveError) as excinfo:
-        service.import_asset({"path": str(zip_path)})
+        service.import_asset({"path": zip_path.as_posix()})
     assert excinfo.value.code == "UNSAFE_PATH"
     # 失败路径同样回收临时工作目录
     assert _new_import_workdirs() == before
@@ -497,7 +621,7 @@ def test_import_zipslip_raises_internal_code_for_entry_convergence(workspace, is
 def test_import_unsupported_kind_hint(workspace, isolated_registry):
     zip_path = _stage_upload("p.zip", {"manifest.json": "{}"})
     with pytest.raises(AssetError) as excinfo:
-        service.import_asset({"path": str(zip_path), "kind": "plugin"})
+        service.import_asset({"path": zip_path.as_posix(), "kind": "plugin"})
     assert excinfo.value.code == AssetErrorCode.INVALID_PACKAGE
 
 
@@ -505,7 +629,7 @@ def test_import_sniff_no_match(workspace, isolated_registry):
     zip_path = _stage_upload("p.zip", {"unknown.bin": "x"})
     isolated_registry.register_asset_adapter(_FakeAdapter(marker="expert.json"))
     with pytest.raises(AssetError) as excinfo:
-        service.import_asset({"path": str(zip_path)})
+        service.import_asset({"path": zip_path.as_posix()})
     assert excinfo.value.code == AssetErrorCode.INVALID_PACKAGE
 
 
@@ -515,8 +639,29 @@ def test_import_conflict_propagates(workspace, isolated_registry):
         _FakeAdapter(conflict_code=AssetErrorCode.ALREADY_EXISTS)
     )
     with pytest.raises(AssetError) as excinfo:
-        service.import_asset({"path": str(zip_path)})
+        service.import_asset({"path": zip_path.as_posix()})
     assert excinfo.value.code == AssetErrorCode.ALREADY_EXISTS
+
+
+def test_import_terminal_state_discards_staged_package(workspace, isolated_registry):
+    # 成功终态后服务端自清理暂存子目录（与 skills.import_upload 服务端
+    # 终态回收同构），不再依赖前端 discard 或 TTL
+    zip_path = _stage_upload("pkg.zip", {"expert.json": "{}"})
+    staged_dir = zip_path.parent
+    isolated_registry.register_asset_adapter(_FakeAdapter())
+    service.import_asset({"path": zip_path.as_posix()})
+    assert not staged_dir.exists()
+
+
+def test_import_failure_discards_staged_package(workspace, isolated_registry):
+    # 业务失败终态（无 manifest）同样回收暂存子目录；前端超时/断连不释放
+    # 暂存包时由本清理兜底，不再残留到 TTL
+    zip_path = _stage_upload("pkg.zip", {"data.txt": "x"})
+    staged_dir = zip_path.parent
+    isolated_registry.register_asset_adapter(_FakeAdapter(marker="expert.json"))
+    with pytest.raises(AssetError):
+        service.import_asset({"path": zip_path.as_posix()})
+    assert not staged_dir.exists()
 
 
 # --------------------------------------------------------------- stage_local
@@ -654,7 +799,7 @@ def test_handler_export_ok(workspace, isolated_registry, agent_source, monkeypat
         captured.update(kwargs)
         return {"download_url": "/file-api/download?token=fake"}
 
-    monkeypatch.setattr(service, "build_file_download_info", fake_download_info)
+    monkeypatch.setattr(service, "_build_export_download_info", fake_download_info)
     isolated_registry.register_asset_adapter(_FakeAdapter(source_dir=agent_source))
     ctx = _make_ctx(
         {"kind": "agent_template", "local_id": "my-expert"},
@@ -715,7 +860,7 @@ def test_handler_import_ok_and_error(workspace, isolated_registry):
 
     zip_path = _stage_upload("my-expert.zip", {"expert.json": "{}"})
     isolated_registry.register_asset_adapter(_FakeAdapter())
-    ctx = _make_ctx({"path": str(zip_path)})
+    ctx = _make_ctx({"path": zip_path.as_posix()})
     _run(handle_assets_import(ctx))
     response = ctx.sink.responses[0]
     assert response.ok is True
@@ -740,7 +885,7 @@ def test_service_roundtrip_export_then_import(workspace, isolated_registry, agen
         captured["file_path"] = file_path
         return {"download_url": "/file-api/download?token=fake"}
 
-    monkeypatch.setattr(service, "build_file_download_info", fake_download_info)
+    monkeypatch.setattr(service, "_build_export_download_info", fake_download_info)
     adapter = _FakeAdapter(source_dir=agent_source)
     isolated_registry.register_asset_adapter(adapter)
 
@@ -753,7 +898,7 @@ def test_service_roundtrip_export_then_import(workspace, isolated_registry, agen
     staged_zip = staged / exported["filename"]
     staged_zip.write_bytes(Path(captured["file_path"]).read_bytes())
 
-    payload = service.import_asset({"path": str(staged_zip)})
+    payload = service.import_asset({"path": staged_zip.as_posix()})
     assert payload == {
         "kind": "agent_template",
         "id": "my-expert",
@@ -794,7 +939,7 @@ def test_ws_adapter_export_then_import(workspace, isolated_registry, agent_sourc
         captured.update(kwargs)
         return {"download_url": "/file-api/download?token=fake"}
 
-    monkeypatch.setattr(service, "build_file_download_info", fake_download_info)
+    monkeypatch.setattr(service, "_build_export_download_info", fake_download_info)
     isolated_registry.register_asset_adapter(_FakeAdapter(source_dir=agent_source))
     swarm = interface_module.JiuWenSwarm()
 
@@ -820,7 +965,7 @@ def test_ws_adapter_export_then_import(workspace, isolated_registry, agent_sourc
     staged_zip.write_bytes(Path(captured["file_path"]).read_bytes())
 
     resp = _run(swarm._handle_assets_package_request(
-        _make_ws_request(ReqMethod.ASSETS_IMPORT, {"path": str(staged_zip)})
+        _make_ws_request(ReqMethod.ASSETS_IMPORT, {"path": staged_zip.as_posix()})
     ))
     assert resp.ok is True
     assert resp.payload == {
@@ -842,7 +987,7 @@ def test_runtime_asset_transfer_does_not_create_session(
     from jiuwenswarm.server.runtime.session import session_metadata
 
     monkeypatch.setattr(
-        service, "build_file_download_info",
+        service, "_build_export_download_info",
         lambda *args, **kwargs: {"download_url": "/file-api/download?token=fake"},
     )
     adapter = _FakeAdapter(source_dir=agent_source)

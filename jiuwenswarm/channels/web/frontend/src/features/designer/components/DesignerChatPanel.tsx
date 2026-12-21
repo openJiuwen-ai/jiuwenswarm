@@ -2,6 +2,7 @@ import { FileText, Film, Image as ImageIcon, LoaderCircle, Music, PanelRight, Sq
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -49,15 +50,14 @@ import {
   insertMention,
   isPreviewableMention,
   mentionOptions,
+  revealMentionOption,
 } from '../designerMentions';
 import DesignerModelSelector from './DesignerModelSelector';
 import {
   DESIGNER_REF_LIMITS,
   designerReferenceKindFromMime,
-  designerReferencePreviewUrl,
   filesToBootstrapReferences,
   type DesignerReferenceKind,
-  type DesignerStoredReference,
 } from '../designerReferences';
 
 type ComposerDraft = {
@@ -91,12 +91,22 @@ export function DesignerEmptyState({
   );
 }
 
+/** A reference chip's kind spans both file-attachment kinds (image/video/audio)
+ * and canvas node types (adds text/table) -- a mentioned node can be any of
+ * them (#8056). */
+type ReferenceChipItem = {
+  kind: string;
+  filename: string;
+  previewUrl?: string | null;
+  id?: string;
+};
+
 function ReferenceChips({
   items,
   onRemove,
   removeLabel,
 }: {
-  items: Array<DesignerStoredReference & { previewUrl?: string | null; id?: string }>;
+  items: ReferenceChipItem[];
   onRemove?: (id: string) => void;
   removeLabel?: string;
 }) {
@@ -105,10 +115,16 @@ function ReferenceChips({
     <ul className="designer-chat-panel__refs" data-testid="designer-chat-panel-refs">
       {items.map((item, index) => {
         const key = item.id || `${item.kind}-${item.filename}-${index}`;
-        const preview = item.previewUrl || designerReferencePreviewUrl(item);
+        const preview = item.previewUrl;
         return (
           <li key={key} className="designer-chat-panel__ref" data-kind={item.kind}>
-            {preview ? <img src={preview} alt="" /> : <span>{item.kind}</span>}
+            {preview ? (
+              <img src={preview} alt="" />
+            ) : (
+              <span className="designer-chat-panel__at-thumb" aria-hidden>
+                <MentionKindIcon type={item.kind} />
+              </span>
+            )}
             <em title={item.filename}>{item.filename}</em>
             {onRemove && item.id ? (
               <button
@@ -168,6 +184,7 @@ export function DesignerChatPanel() {
   const [stopPending, setStopPending] = useState(false);
   const stopControl = designerChatStopControl({ canStop, stopPending });
   const [atMenu, setAtMenu] = useState<{ start: number; query: string; index: number } | null>(null);
+  const atMenuRef = useRef<HTMLUListElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   // Safari can fire compositionend before the keydown that confirms a candidate.
   const composingRef = useRef(false);
@@ -268,6 +285,10 @@ export function DesignerChatPanel() {
     () => (atMenu ? filterMentionOptions(allMentionOptions, atMenu.query) : []),
     [allMentionOptions, atMenu],
   );
+  useLayoutEffect(() => {
+    if (atMenu && atMenuRef.current) revealMentionOption(atMenuRef.current, atMenu.index);
+  }, [atMenu, atCandidates]);
+
   const draftMentions = useMemo(
     () => collectMentionedNodes(domainGraph, draft).filter(isPreviewableMention),
     [domainGraph, draft],
@@ -310,7 +331,6 @@ export function DesignerChatPanel() {
     if (canStop) return;
     if (stopRequestedRef.current) {
       stopRequestedRef.current = false;
-      useDesignerRunStore.getState().applyLeaderActivity(null);
     }
     setStopPending(false);
   }, [canStop]);
@@ -575,7 +595,7 @@ export function DesignerChatPanel() {
         {draftMentions.length > 0 ? (
           <ReferenceChips
             items={draftMentions.map((item) => ({
-              kind: item.type === 'video' ? 'video' : 'image',
+              kind: item.type,
               filename: item.label,
               previewUrl: item.type === 'image' ? designerAssetPreviewUrl(item.uri) : null,
             }))}
@@ -620,7 +640,7 @@ export function DesignerChatPanel() {
         {/* Canvas chat sidebar: hide attach control; landing prompt keeps its own attach UI. */}
         <div className="designer-chat-panel__composer-box">
           {atMenu && atCandidates.length > 0 ? (
-            <ul className="designer-chat-panel__at-menu" role="listbox" data-testid="designer-chat-panel-at-menu">
+            <ul ref={atMenuRef} className="designer-chat-panel__at-menu" role="listbox" data-testid="designer-chat-panel-at-menu">
               {atCandidates.map((item, index) => {
                 const preview = item.type === 'image' ? designerAssetPreviewUrl(item.uri) : null;
                 return (

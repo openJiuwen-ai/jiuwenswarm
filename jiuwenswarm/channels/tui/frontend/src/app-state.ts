@@ -376,6 +376,7 @@ export class CliPiAppState {
   private historyFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private toolTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
   private historyRequestToken = 0;
+  private sessionProjectDir: string | undefined;
   /** history.get 流返回的分页总数；由 `history.message` 事件帧的 `total_pages` 持续刷新。 */
   private historyTotalPages: number | null = null;
   /** 各页 done 事件的 resolver；restoreHistory 循环拉取时按 page_idx 等待。 */
@@ -1272,10 +1273,12 @@ export class CliPiAppState {
       removeTrustedDir: removeTrustedDir,
       clearTrustedDirs: clearTrustedDirs,
       setCurrentProjectDir: (dir: string) => {
+        this.sessionProjectDir = dir;
         setCurrentProjectDir(dir);
         setCurrentCwd(dir);
       },
       getCurrentProjectDir: getCurrentProjectDir,
+      getSessionProjectDir: () => this.sessionProjectDir,
       getWorkspaceDir: () => getCurrentCwd() || process.cwd(),
       enterConfigEditor: undefined, // AppScreen injects the real handler when executing slash commands.
       enterFileViewer: undefined, // AppScreen injects the real handler when executing slash commands.
@@ -1566,13 +1569,13 @@ export class CliPiAppState {
         method,
         ...(isStream ? { is_stream: true } : {}),
         params: {
-          ...params,
           ...(method === "session.create" && params.session_id === undefined
             ? {}
             : { session_id: (params.session_id as string | undefined) ?? this.sessionId }),
           ...(trustedDirs.length > 0 ? { trusted_dirs: trustedDirs } : {}),
           ...(projectDir ? { project_dir: projectDir } : {}),
           ...(cwd ? { cwd } : {}),
+          ...params,
         },
       });
     };
@@ -1603,13 +1606,13 @@ export class CliPiAppState {
         id,
         method,
         {
-          ...params,
           ...(method === "session.create" && params.session_id === undefined
             ? {}
             : { session_id: params.session_id ?? this.sessionId }),
           ...(trustedDirs.length > 0 ? { trusted_dirs: trustedDirs } : {}),
           ...(projectDir ? { project_dir: projectDir } : {}),
           ...(cwd ? { cwd } : {}),
+          ...params,
         },
         timeoutMs ?? 30000,
       );
@@ -2564,6 +2567,23 @@ export class CliPiAppState {
       clearTimeout(this.historyFlushTimer);
       this.historyFlushTimer = null;
     }
+
+    let metadata: { mode?: string; project_dir?: string };
+    try {
+      metadata = await this.request("session.get_metadata", { session_id: targetSessionId });
+    } catch (error) {
+      if (requestToken !== this.historyRequestToken) return;
+      const message = this.preferredLanguage === "zh"
+        ? "无法读取会话信息，历史未恢复。请重新连接或恢复该会话后重试。"
+        : "Session details could not be loaded; history was not restored. Reconnect or resume the session and retry.";
+      throw new Error(message, { cause: error });
+    }
+    if (requestToken !== this.historyRequestToken) return;
+    const restoredMode = metadata.mode ? normalizeToClientMode(metadata.mode) : undefined;
+    if (restoredMode) this.setMode(restoredMode);
+    this.sessionProjectDir = metadata.project_dir ?? "";
+    setCurrentProjectDir(this.sessionProjectDir);
+    setCurrentCwd(this.sessionProjectDir);
 
     // 本地 channel 对 `history.get` 的 ack 里只有 `accepted: true` / `session_id` / `page_idx`，
     // 真正的消息和分页元数据通过 `history.message` 事件流异步到达；这里先处理本地 ack 返回里

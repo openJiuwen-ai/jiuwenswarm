@@ -427,7 +427,8 @@ export function buildAppScreenLines(snapshot: AppSnapshot, options: ScreenLayout
     // 但键盘路由仍被其占据（隐形模态吞键）。这里把 question 卡的尾部
     // 提示行搬进截断结果，保证卡在屏幕上至少可见一行。
     const overflow = fixedLines.length - height;
-    if (overflow > 0 && options.questionLines.length > 0 && overflow >= options.questionLines.length) {
+    const questionEnd = fixedLinesBeforeBtw.length - btwLoadingLines.length;
+    if (options.questionLines.length > 0 && overflow >= questionEnd) {
       const questionTail = options.questionLines[options.questionLines.length - 1];
       const clipped = fixedLines.slice(-height);
       clipped[0] = questionTail;

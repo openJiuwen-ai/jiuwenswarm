@@ -35,7 +35,10 @@ from jiuwenswarm.common.schema.designer_graph import (
     utc_now_ms,
 )
 from jiuwenswarm.common.schema.message import EventType, ReqMethod
-from jiuwenswarm.common.utils import get_agent_root_dir, get_agent_sessions_dir
+from jiuwenswarm.common.paths import (
+    get_agent_root_dir,
+    get_agent_sessions_dir,
+)
 from jiuwenswarm.server.runtime.design import RunCoordinator
 from jiuwenswarm.server.runtime.design.context import get_graph_coordinator
 from jiuwenswarm.server.runtime.designer.graph_store import DesignerGraphStore
@@ -365,7 +368,11 @@ def sync_design_display_name(project: Any) -> Any:
                 renamed = project_store.rename_project(project_id, renamed_name)
                 if renamed is not None:
                     return renamed
-            except (project_store.ProjectNameConflict, ValueError):
+            except (
+                project_store.ProjectDirConflict,
+                project_store.ProjectNameConflict,
+                ValueError,
+            ):
                 logger.debug(
                     "Design project %s kept its name; %r is taken",
                     project_id,

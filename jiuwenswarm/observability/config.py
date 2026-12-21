@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from jiuwenswarm.common.config import get_config
-from jiuwenswarm.common.utils import get_user_workspace_dir
+from jiuwenswarm.common.paths import get_user_workspace_dir
 
 DEFAULT_QUEUE_SIZE = 4096
 DEFAULT_BATCH_SIZE = 64

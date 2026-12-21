@@ -25,7 +25,7 @@ class _FakeRail:
         self.snapshots: list[dict[str, Any]] = []
         self._fail_on = fail_on
 
-    async def _run_ttse_induction(self, trajectory: Any, ctx: Any, snapshot: dict[str, Any]) -> None:
+    async def induce_from_external_snapshot(self, snapshot: dict[str, Any]) -> None:
         if self._fail_on is not None and snapshot["ttse_task_query"] == self._fail_on:
             raise RuntimeError("induction failed")
         self.snapshots.append(snapshot)

@@ -106,9 +106,9 @@ def test_openjiuwen_config_uses_harness_level(
     monkeypatch.setattr(policy_reload, "_harness_log_level", "DEBUG")
     root = tmp_path / "root"
     (root / "config").mkdir(parents=True)
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_root_dir", lambda: root)
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_env_file", lambda: root / ".env")
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_logs_dir", lambda: tmp_path / "logs")
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_root_dir", lambda: root)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_env_file", lambda: root / ".env")
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_logs_dir", lambda: tmp_path / "logs")
     monkeypatch.setattr(
         "jiuwenswarm.common.media_capability_config.migrate_media_capability_switches",
         lambda *_args, **_kwargs: None,
@@ -153,9 +153,9 @@ def test_openjiuwen_config_defaults_to_info_without_harness(
     monkeypatch.setattr(policy_reload, "_harness_log_level", None)
     root = tmp_path / "root"
     (root / "config").mkdir(parents=True)
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_root_dir", lambda: root)
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_env_file", lambda: root / ".env")
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_logs_dir", lambda: tmp_path / "logs")
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_root_dir", lambda: root)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_env_file", lambda: root / ".env")
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_logs_dir", lambda: tmp_path / "logs")
     monkeypatch.setattr(
         "jiuwenswarm.common.media_capability_config.migrate_media_capability_switches",
         lambda *_args, **_kwargs: None,
@@ -199,8 +199,8 @@ def test_logging_yaml_used_only_without_harness_column(
     config_dir.mkdir(parents=True)
     yaml_path = config_dir / "logging.yaml"
     yaml_path.write_text("logging:\n  level: WARNING\n", encoding="utf-8")
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_root_dir", lambda: root)
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_env_file", lambda: root / ".env")
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_root_dir", lambda: root)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_env_file", lambda: root / ".env")
     monkeypatch.setattr(
         "jiuwenswarm.common.media_capability_config.migrate_media_capability_switches",
         lambda *_args, **_kwargs: None,
@@ -242,9 +242,9 @@ def test_harness_column_overrides_logging_yaml(
     config_dir = root / "config"
     config_dir.mkdir(parents=True)
     (config_dir / "logging.yaml").write_text("logging:\n  level: WARNING\n", encoding="utf-8")
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_root_dir", lambda: root)
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_env_file", lambda: root / ".env")
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_logs_dir", lambda: tmp_path / "logs")
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_root_dir", lambda: root)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_env_file", lambda: root / ".env")
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_logs_dir", lambda: tmp_path / "logs")
     monkeypatch.setattr(
         "jiuwenswarm.common.media_capability_config.migrate_media_capability_switches",
         lambda *_args, **_kwargs: None,
@@ -296,8 +296,8 @@ def test_empty_harness_column_keeps_logging_yaml(
     config_dir.mkdir(parents=True)
     yaml_path = config_dir / "logging.yaml"
     yaml_path.write_text("logging:\n  level: WARNING\n", encoding="utf-8")
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_root_dir", lambda: root)
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_env_file", lambda: root / ".env")
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_root_dir", lambda: root)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_env_file", lambda: root / ".env")
     monkeypatch.setattr(
         "jiuwenswarm.common.media_capability_config.migrate_media_capability_switches",
         lambda *_args, **_kwargs: None,
@@ -337,9 +337,9 @@ class _LevelProbe:
 def _stub_worker_openjiuwen_config(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     root = tmp_path / "root"
     (root / "config").mkdir(parents=True)
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_root_dir", lambda: root)
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_env_file", lambda: root / ".env")
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_logs_dir", lambda: tmp_path / "logs")
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_root_dir", lambda: root)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_env_file", lambda: root / ".env")
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_logs_dir", lambda: tmp_path / "logs")
     monkeypatch.setattr(
         "jiuwenswarm.common.media_capability_config.migrate_media_capability_switches",
         lambda *_args, **_kwargs: None,

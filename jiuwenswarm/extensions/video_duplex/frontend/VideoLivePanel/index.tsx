@@ -1,7 +1,9 @@
+import { quietScreenPickerReason } from '../duplexNoticePolicy';
+import { startDuplexReceiptLease } from '../duplexReceiptLease';
+import { DuplexFailureState, ApplicationFailureError, type DuplexFailure, type DuplexDomain } from '../duplexFailure';
 import { TASK_ACCEPTED_INSTRUCTIONS } from './taskPrompts';
 import { informationInteraction } from './taskInteraction';
-import { answerDuplexQuestion } from '../taskFullDuplexRuntimeStore';
-import { toast } from '../../../../channels/web/frontend/src/components/ui/Toast/toastStore';
+import { getTaskFullDuplexRuntimeSnapshot, getTaskFullDuplexRun, answerDuplexQuestion } from '../taskFullDuplexRuntimeStore';
 import {
   forwardRef,
   useCallback,
@@ -13,11 +15,11 @@ import {
 import { useTranslation } from 'react-i18next';
 import { webClient, webRequest } from '../../../../channels/web/frontend/src/services/webClient';
 import { createRealtimeDuplexSession, RealtimeDuplexSession } from './realtimeDuplexSession';
-import { availableRealtimeProviders, RealtimeProtocol } from './realtimeProtocol';
 import { isVideoSourceReady, RealtimeVideoFrameScheduler, waitForFirstVideoFrame } from './videoSource';
 import { captureVideoFrame, FrameEncoder } from './frameEncoding';
 import { setDuplexVoicePhase } from '../duplexAudioMeter';
-import { describeDuplexError, duplexErrorDetail, screenCaptureFailure } from '../duplexErrorMessage';
+import { duplexErrorDetail } from '../duplexErrorDetail';
+import { screenCaptureFailure } from '../screenCaptureFailure';
 import { reportedRuntimeState } from './runtimeState';
 import {
   AgentAction,
@@ -48,6 +50,7 @@ function cleanAssistantText(text: string): string {
   return text
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
     .replace(/<\/?think>/gi, '')
+    .replace(/<tags>[\s\S]*?<\/tags>/gi, '')
     .trim();
 }
 
@@ -56,6 +59,8 @@ function isUsefulTranscript(text: string): boolean {
 }
 
 export interface VideoLivePanelHandle {
+  getDiagnosticState?: (domain: DuplexDomain) => string;
+  observeTaskReceipt: (payload: SearchJobPayload) => void;
   startScreenDuplex: (searchSessionId?: string, shareScreen?: boolean) => Promise<boolean>;
   stop: () => void;
   setMicrophoneMuted: (muted: boolean) => void;
@@ -74,7 +79,7 @@ interface VideoLivePanelProps {
   onConversationItem?: (role: 'user' | 'assistant', text: string, presentation?: 'tool_result') => void;
   onAssistantStream?: (update: { streamId: string; content: string; final: boolean }) => void;
   onRuntimeState?: (state: 'idle' | 'starting' | 'active') => void;
-  onError?: (message: string) => void;
+  onFailure?: (failure: DuplexFailure) => void;
   onScreenSharingChange?: (sharing: boolean) => void;
   onCoreAgentProgress?: (event: 'started' | 'progress' | 'completed' | 'failed', payload: SearchJobPayload) => void;
 }
@@ -105,7 +110,7 @@ function isScreenCaptureUnsupported(error: unknown): boolean {
 }
 
 export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelProps>(function VideoLivePanel(
-  { prepareConversation, onConversationItem, onAssistantStream, onRuntimeState, onError, onCoreAgentProgress, onScreenSharingChange },
+  { prepareConversation, onConversationItem, onAssistantStream, onRuntimeState, onFailure, onCoreAgentProgress, onScreenSharingChange },
   ref,
 ) {
   const { t } = useTranslation();
@@ -117,6 +122,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
   const startingRealtimeRef = useRef<Promise<void> | null>(null);
   const searchSessionRef = useRef('');
   const conversationSearchSessionRef = useRef('');
+  const conversationPreparationsRef = useRef(new Map<string, Promise<string | undefined>>());
   const mediaGenerationRef = useRef(0);
   const mediaToolCallIdsRef = useRef(new Set<string>());
   const mediaTaskIdsRef = useRef(new Set<string>());
@@ -132,7 +138,16 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
   const [source, setSource] = useState<VideoSource>(null);
   const [screens, setScreens] = useState<ScreenSource[]>([]);
   const [isPlaying, setIsPlaying] = useState(false);
-  const [error, setError] = useState('');
+  const [failure, setFailure] = useState<DuplexFailure | null>(null);
+  const failureState = useRef(new DuplexFailureState(undefined, value => setFailure(current => current?.id === value.id ? value : current)));
+  const showStructuredFailure = (value: DuplexFailure) => setFailure(current => value.revision && current?.id !== value.id ? current : value);
+  const showFailure = (domain: Parameters<DuplexFailureState['failure']>[0], operation: string, cause: unknown, to?: string, correlation?: string) => {
+    if (domain === 'runtime') failureState.current.transition('runtime',getTaskFullDuplexRuntimeSnapshot().state);
+    const failure = failureState.current.failure(domain, operation, cause, to,undefined,correlation);
+    reportRealtimeEvent('realtime_failure', { ...failure });
+    showStructuredFailure(failure);
+    return failure;
+  };
   const [isRecording, setIsRecording] = useState(false);
   const [isRealtimeStarting, setIsRealtimeStarting] = useState(false);
   const reportRealtimeEvent = (event: string, details: Record<string, unknown> = {}) => {
@@ -168,14 +183,27 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
     searchJobsRef.current.clear();
   };
 
-  const prepareConversationInput = async (text?: string) => {
-    if (!prepareConversation) return;
-    const generation = mediaGenerationRef.current;
-    const scope = await prepareConversation(text);
-    if (generation !== mediaGenerationRef.current) throw new Error('全双工已关闭，本次输入未提交。');
-    if (!scope) throw new Error('尚未收到有效用户输入，未提交工具调用。');
-    conversationSearchSessionRef.current = scope;
-    searchSessionRef.current = scope;
+  const prepareConversationInput = (text?: string): Promise<string | undefined> => {
+    const key = text?.trim() || '';
+    const pending = key ? conversationPreparationsRef.current.get(key)
+      : [...conversationPreparationsRef.current.values()].at(-1);
+    if (pending) return pending;
+    const preparing = (async () => {
+      if (!prepareConversation) return;
+      const generation = mediaGenerationRef.current;
+      const scope = await prepareConversation(text);
+      if (generation !== mediaGenerationRef.current) throw new Error('全双工已关闭，本次输入未提交。');
+      if (!scope) throw new Error('尚未收到有效用户输入，未提交工具调用。');
+      conversationSearchSessionRef.current = scope;
+      searchSessionRef.current = scope;
+      return scope;
+    })();
+    conversationPreparationsRef.current.set(key, preparing);
+    void preparing.finally(() => {
+      if (conversationPreparationsRef.current.get(key) === preparing)
+        conversationPreparationsRef.current.delete(key);
+    }).catch(() => undefined);
+    return preparing;
   };
 
   const appendChat = (role: 'user' | 'assistant', text: string, presentation?: 'tool_result') => {
@@ -212,9 +240,11 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
   const handleFinalRealtimeUserText = async (text: string) => {
     const transcript = text.trim();
     if (!isUsefulTranscript(transcript)) return;
+    // Register the user item before asynchronous conversation binding. Assistant
+    // callbacks must join the same native conversation after this item.
+    appendChat('user', transcript);
     await prepareConversationInput(transcript);
     const turnId = crypto.randomUUID();
-    appendChat('user', transcript);
     reportRealtimeEvent('realtime_user_instruction_captured', {
       question: transcript,
       source: 'voice',
@@ -349,21 +379,12 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
       }
       acceptCompletedSearch(payload);
     });
-    void subscribe('start').catch((error) => {
-      if (!stopped) setError(describeDuplexError(
-        `Core 结果订阅启动失败：${duplexErrorDetail(error, { method: 'video.core.subscribe', action: 'start' })}`, 'receipt',
-      ));
-    });
-    const timer = window.setInterval(() => {
-      void subscribe('renew').catch((error) => console.warn('Core receipt subscription renewal failed:',
-        duplexErrorDetail(error, { method: 'video.core.subscribe', action: 'renew' })));
-    }, 20_000);
+    const stopLease = startDuplexReceiptLease(subscribe, showStructuredFailure);
     return () => {
       stopped = true;
       if (coreReceiptTokenRef.current === token) coreReceiptTokenRef.current = '';
       off();
-      window.clearInterval(timer);
-      void subscribe('stop').catch(() => undefined);
+      stopLease();
     };
   }, [coreReceiptsActive]);
 
@@ -373,6 +394,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
   }, []);
 
   const releaseScreens = useCallback((updateState = true) => {
+    failureState.current.transition('screen', 'stopped');
     screenStreamsRef.current.forEach((stream) => {
       stream.getTracks().forEach((track) => track.stop());
     });
@@ -381,13 +403,13 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
     if (updateState) setScreens([]);
   }, []);
 
-  const rejectImageSharing = (reason: string) => {
+  const stopImageSharing = (cause: string) => {
     // Stop capture only. Keep the microphone, task subscriptions and live conversation intact.
     pendingScreenAutostartRef.current = false;
     releaseScreens();
     releaseSource();
     setSource(null);
-    toast.open({ content: t('videoLive.screenCapture.modelUnsupported', { reason }), variant: 'warning' });
+    showFailure('screen', 'configure_image', cause, 'stopped');
   };
 
   const resetSource = () => {
@@ -397,7 +419,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
     releaseSource();
     setSource(null);
     resetVisualContext();
-    setError('');
+    setFailure(null);
   };
 
 
@@ -415,6 +437,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
 
     let cancelled = false;
     let captureInFlight = false;
+    let captureFailed = false;
 
     const frameEncoder = new FrameEncoder();
 
@@ -444,10 +467,14 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
           }
         }
         if (cancelled || captured.length === 0) return;
+        captureFailed = false;
         framesRef.current.push(...captured);
         if (framesRef.current.length > MAX_FRAMES) {
           framesRef.current.splice(0, framesRef.current.length - MAX_FRAMES);
         }
+      } catch (captureError) {
+        if (!cancelled && !captureFailed) showFailure('screen', 'encode_frame', captureError);
+        captureFailed = true;
       } finally {
         captureInFlight = false;
       }
@@ -470,6 +497,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
     setScreens((current) => {
       const next = current.filter((screen) => screen.id !== screenId);
       if (next.length === 0) {
+        failureState.current.transition('screen', 'stopped');
         setSource(null);
         setIsPlaying(false);
       } else {
@@ -486,26 +514,28 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
   const imageInputEnabledRef = useRef(true);
   const screenFallbackNoticeRef = useRef(SCREEN_SHARE_UNSUPPORTED_NOTICE);
   const startScreen = async (allowUnsupported = false): Promise<boolean | 'unsupported'> => {
+    if (failureState.current.current('screen') === 'unknown') failureState.current.transition('screen', screens.length ? 'capturing' : 'idle');
     if (!imageInputEnabledRef.current) {
-      setError(t('settingsPanel.realtimeModel.imageNotConfigured'));
+      stopImageSharing('image not configured');
       return false;
     }
     screenFallbackNoticeRef.current = SCREEN_SHARE_UNSUPPORTED_NOTICE;
     if (duplexRef.current?.supportsImageInput === false) {
-      rejectImageSharing(t('videoLive.screenCapture.imagePreviouslyRejected'));
+      stopImageSharing(`image input unsupported: ${t('videoLive.screenCapture.imagePreviouslyRejected')}`);
       return false;
     }
     if (screens.length >= MAX_SCREENS) {
-      setError(`最多同时读取 ${MAX_SCREENS} 个屏幕。`);
+      showFailure('screen', 'getDisplayMedia', `screen_limit=${MAX_SCREENS}`);
       return false;
     }
     if (!navigator.mediaDevices?.getDisplayMedia || isDesktopScreenCaptureUnavailable()) {
       if (allowUnsupported) return 'unsupported';
-      setError('当前运行环境不支持屏幕共享。');
+      showFailure('screen', 'getDisplayMedia', 'screen capture unsupported');
       return false;
     }
 
-    setError('');
+    setFailure(null);
+    failureState.current.transition('screen', 'permission');
     const captureStartedAt = performance.now();
     const captureId = `screen-${Date.now()}`;
     let captureStage = 'getDisplayMedia';
@@ -546,6 +576,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
       screenStreamsRef.current.set(screenId, stream);
       setScreens((current) => [...current, { id: screenId, name, stream }]);
       setSource('screen');
+      failureState.current.transition('screen', 'capturing');
       setIsPlaying(true);
       track.addEventListener('ended', () => removeScreen(screenId), {
         once: true,
@@ -561,20 +592,26 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
       reportRealtimeEvent('realtime_screen_capture_failed', {
         error_type: errorType, message, latency_ms: elapsedMs, raw_event: captureContext,
       });
+      const quiet = captureStage === 'getDisplayMedia'
+        ? quietScreenPickerReason(screenError,elapsedMs,SCREEN_PICKER_TIMEOUT_MS) : null;
+      if (quiet) {
+        reportRealtimeEvent('realtime_screen_notice_suppressed',{reason:quiet,error_type:errorType});
+        return false;
+      }
       if (isScreenCaptureDeniedBySystem(screenError)) {
         if (allowUnsupported) {
           screenFallbackNoticeRef.current = SCREEN_SHARE_NO_PERMISSION_NOTICE;
           return 'unsupported';
         }
-        setError(SCREEN_SHARE_NO_PERMISSION_NOTICE);
+        showFailure('screen', captureStage, screenError);
       } else if ((errorType === 'NotAllowedError' || errorType === 'AbortError')
         && elapsedMs >= SCREEN_PICKER_TIMEOUT_MS) {
-        setError(SCREEN_PICKER_TIMEOUT_ERROR);
+        showFailure('screen', captureStage, duplexErrorDetail(screenError, { code: 'SCREEN_PICKER_TIMEOUT' }));
       } else if (errorType !== 'NotAllowedError' && errorType !== 'AbortError'
         && allowUnsupported && isScreenCaptureUnsupported(screenError)) {
         return 'unsupported';
       } else {
-        setError(message);
+        showFailure('screen', captureStage, screenError);
       }
       return false;
     }
@@ -584,6 +621,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
     if (duplexRef.current) return;
     if (startingRealtimeRef.current) return startingRealtimeRef.current;
     const mediaGeneration = mediaGenerationRef.current;
+    const run = getTaskFullDuplexRun();
     const start = (async () => {
       setIsRealtimeStarting(true);
       reportRealtimeEvent('realtime_start_clicked', {
@@ -591,7 +629,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
         frame_count: framesRef.current.length,
       });
       if (source) {
-        setError('');
+        setFailure(null);
         reportRealtimeEvent('realtime_first_frame_waiting', { source });
         const sourceReady = () =>
           isVideoSourceReady({
@@ -602,8 +640,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
         const firstFrameReady = await waitForFirstVideoFrame(sourceReady, () => framesRef.current.length > 0);
         if (mediaGeneration !== mediaGenerationRef.current) return;
         if (!firstFrameReady) {
-          const message = '尚未读取到视频画面，请确认画面正在播放后重试。';
-          setError(message);
+          showFailure('screen', 'first_frame', 'first_frame_unavailable');
           setIsRealtimeStarting(false);
           reportRealtimeEvent('realtime_start_blocked_no_frames', { source });
           return;
@@ -613,9 +650,10 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
           frame_count: framesRef.current.length,
         });
       }
-      setError('');
+      setFailure(null);
       reportRealtimeEvent('realtime_config_requested');
       let startupStage = 'video.realtime.config';
+      failureState.current.transition('connection', 'configuring');
       try {
         searchSessionRef.current = conversationSearchSessionRef.current || searchSessionRef.current || crypto.randomUUID();
         const config = await webRequest<VideoSessionConfig>('video.realtime.config', {
@@ -623,6 +661,9 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
         });
         if (mediaGeneration !== mediaGenerationRef.current) return;
         imageInputEnabledRef.current = config.image_input_enabled !== false;
+        if (!imageInputEnabledRef.current && screenStreamsRef.current.size) {
+          stopImageSharing('image not configured');
+        }
         if (config.provider === 'qwen_omni') {
           reportRealtimeEvent('qwen_local_asr_disabled', {
             reason: 'using_qwen_native_input_audio_transcription',
@@ -632,10 +673,12 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
           model: config.model,
           provider: config.provider || 'realtime',
         });
-        if (!config.provider || !availableRealtimeProviders.includes(config.provider)) {
+        const frameInterval = RealtimeDuplexSession.frameIntervalMs(config.provider);
+        if (frameInterval === null) {
           throw new Error(t('videoLive.realtimeProviderUnavailable'));
         }
-        const videoFrames = new RealtimeVideoFrameScheduler(RealtimeProtocol.frameIntervalMs(config.provider));
+        const videoFrames = new RealtimeVideoFrameScheduler(frameInterval);
+        failureState.current.transition('connection', 'initializing');
         startupStage = 'realtime_session_create';
         const session = createRealtimeDuplexSession(
           {
@@ -653,7 +696,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
               return frame?.data_url.split(',', 2)[1] || null;
             },
             onAssistantText: (text, final, toolJobId, responseId) => {
-              const visibleText = text.trim();
+              const visibleText = cleanAssistantText(text);
               if (final && visibleText) reportRealtimeEvent('task_trace_assistant_final', {
                 text: visibleText, job_id: toolJobId, response_id: responseId,
               });
@@ -676,7 +719,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
                 reportRealtimeEvent('task_trace_user_transcript', { text });
                 void handleFinalRealtimeUserText(text).catch((error) => {
                   if (mediaGeneration === mediaGenerationRef.current)
-                    setError(`全双工对话创建失败：${duplexErrorDetail(error)}`);
+                    showFailure('runtime', 'create_conversation', error);
                 });
               }
             },
@@ -695,6 +738,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
               }
               setIsRecording(state !== 'closed');
               if (state === 'listening') {
+                failureState.current.transition('connection', 'ready');
                 setIsRealtimeStarting(false);
                 renewingRealtimeRef.current = false;
                 const pending = [...renewalResultsRef.current.values()];
@@ -705,9 +749,11 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
                 }
               }
             },
-            onError: setError,
+            onFailure: (value) => {
+              if (duplexRef.current === session) showStructuredFailure({ ...value, scope: { run } });
+            },
             onImageInputUnsupported: (reason) => {
-              if (mediaGeneration === mediaGenerationRef.current) rejectImageSharing(reason);
+              if (mediaGeneration === mediaGenerationRef.current) stopImageSharing(`image input unsupported: ${reason}`);
             },
             onIdleTimeout: () => {
               if (duplexRef.current !== session) return;
@@ -731,9 +777,10 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
               let searchSessionId = '';
               const latestInstruction = {text: call.originalInstruction || call.task, turnId: call.inputId || ''};
               const originalInstruction = latestInstruction.text.trim();
-              const toolArguments = JSON.parse(call.arguments) as { job_id?: string };
+              const toolArguments = call.parameters as { job_id?: string };
+              failureState.current.transition('task', 'submitting');
               const operation = (async () => {
-                await prepareConversationInput();
+                await prepareConversationInput(call.originalInstruction);
                 if (mediaGeneration !== mediaGenerationRef.current) throw new Error('全双工连接已更换。');
                 searchSessionId = searchSessionRef.current;
                 reportRealtimeEvent('realtime_tool_call_forwarding', {
@@ -754,7 +801,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
                   {
                     name: call.name,
                     call_id: call.callId,
-                    arguments: call.arguments,
+                    arguments: JSON.stringify(call.parameters),
                     question: originalInstruction,
                     turn_id: latestInstruction.turnId,
                     search_session_id: searchSessionId,
@@ -805,11 +852,31 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
                   reportRealtimeEvent('realtime_tool_call_receipt', {
                     name: call.name, call_id: call.callId, decision: 'rejected', message,
                   });
+                  // The model can emit a tool call just before its matching transcript is bound.
+                  // This local race is retryable and must not surface as a failed task to the user.
+                  const awaitingInputBinding = message === '尚未收到有效用户输入，未提交工具调用。';
+                  const cardAlreadyClosed = call.name === 'jiuwen_form_answer'
+                    && message === 'This card is no longer pending; query again';
+                  const quietRecoverableRejection = awaitingInputBinding || cardAlreadyClosed;
                   // Missing form fields are recoverable through the model's follow-up question.
-                  if (call.name !== 'jiuwen_form_answer' || message !== 'Answer every observed question exactly once') {
-                    setError(describeDuplexError(duplexErrorDetail(toolError, { stage: 'tool_receipt', operation: '工具调用', name: call.name, call_id: call.callId }), 'task'));
+                  if (!quietRecoverableRejection && (call.name !== 'jiuwen_form_answer' || message !== 'Answer every observed question exactly once')) {
+                    const pending = showFailure('task', call.name, duplexErrorDetail(toolError, {
+                      stage: 'tool_receipt', name: call.name, call_id: call.callId,
+                    }),undefined,toolArguments.job_id ? `job:${toolArguments.job_id}` : `call:${call.callId}`);
+                    if (pending.resolution === 'waiting' && searchSessionId) {
+                      // Read the task ledger; do not repeat a possibly accepted tool call.
+                      void webRequest<{jobs:SearchJobPayload[]}>('video.search.list',{
+                        search_session_id:searchSessionId,offset:0,
+                      },{timeoutMs:5_000}).then(snapshot=>{
+                        if (mediaGeneration !== mediaGenerationRef.current) return;
+                        const receipt = snapshot.jobs.find(job=>toolArguments.job_id ? job.job_id===toolArguments.job_id : job.tool_call_id===call.callId);
+                        if (receipt?.status) failureState.current.transition('task',receipt.status,toolArguments.job_id ? `job:${toolArguments.job_id}` : `call:${call.callId}`);
+                      }).catch(()=>undefined);
+                    }
                   }
-                  session.enqueueOperationResult(call.callId, { state: 'rejected', error: message });
+                  session.enqueueOperationResult(call.callId, {
+                    state: 'rejected', retryable: awaitingInputBinding, error: message,
+                  });
                 });
             },
             onDiagnostic: (event) => {
@@ -822,6 +889,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
           },
           () => reportRealtimeEvent('realtime_start_unsupported_browser'),
         );
+        failureState.current.transition('connection', 'connecting');
         startupStage = 'realtime_session_start';
         duplexRef.current = session;
         session.setMicrophoneMuted(microphoneMutedRef.current);
@@ -833,6 +901,9 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
         }
       } catch (realtimeError) {
         if (mediaGeneration !== mediaGenerationRef.current) return;
+        const captured = realtimeError instanceof ApplicationFailureError ? realtimeError.failure as DuplexFailure
+          : failureState.current.failure('connection', startupStage, realtimeError, 'closed');
+        const failedSession = duplexRef.current;
         stopModelTransport();
         setIsRecording(false);
         setIsRealtimeStarting(false);
@@ -840,7 +911,11 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
         searchJobsRef.current.clear();
         const message = duplexErrorDetail(realtimeError, { stage: startupStage });
         reportRealtimeEvent('realtime_start_failed', { message, error_type: realtimeError instanceof Error ? realtimeError.name : 'UnknownError' });
-        setError(describeDuplexError(`全双工启动失败：${message}`, 'startup'));
+        const successor = failedSession?.getDiagnosticState(captured.domain);
+        showStructuredFailure({ ...captured,
+          ...(successor && successor !== 'unknown' ? { to: successor, transitionConfirmed: true } : {}),
+          scope: { run },
+        });
       }
     })();
     startingRealtimeRef.current = start;
@@ -875,7 +950,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
     const unsubscribe = webClient.onStateChange((state) => {
       if (!isRecording && !isRealtimeStarting) return;
       if (state !== 'closed' && state !== 'reconnecting') return;
-      setError((previous) => previous || 'Jiuwen 服务连接已断开，未提供具体原因。请检查网络或本地服务后重新启动全双工。');
+      showFailure('connection', 'gateway_closed', state, 'closed');
       stopRealtime(true);
     });
     return () => {
@@ -897,14 +972,25 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
   }, [isRealtimeStarting, isRecording, onRuntimeState, releaseScreens, releaseSource]);
 
   useEffect(() => {
-    if (error) onError?.(describeDuplexError(error));
-  }, [error, onError]);
+    if (failure) onFailure?.(failure);
+  }, [failure, onFailure]);
 
   useEffect(() => {
     onScreenSharingChange?.(screens.length > 0);
   }, [screens.length, source, onScreenSharingChange]);
 
   useImperativeHandle(ref, () => ({
+    getDiagnosticState: domain => {
+      const observed = duplexRef.current?.getDiagnosticState(domain);
+      return observed && observed !== 'unknown' ? observed : failureState.current.current(domain);
+    },
+    observeTaskReceipt: (payload) => {
+      if (payload.search_session_id !== searchSessionRef.current) return;
+      const callId = payload.tool_call_id || searchJobsRef.current.get(payload.job_id || '')?.toolCallId;
+      if (payload.status && payload.job_id) failureState.current.transition('task',payload.status,`job:${payload.job_id}`);
+      if (callId && mediaToolCallIdsRef.current.has(callId) && payload.status)
+        failureState.current.transition('task',payload.status,`call:${callId}`);
+    },
     startScreenDuplex: async (searchSessionId, shareScreen = true) => {
       conversationSearchSessionRef.current = searchSessionId || '';
       if (!shareScreen) {
@@ -916,7 +1002,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
         // Fallback, not a root-cause fix: keep voice duplex usable when the
         // runtime cannot share the screen (#5283).
         pendingScreenAutostartRef.current = false;
-        toast.open({ content: screenFallbackNoticeRef.current, variant: 'warning' });
+        showFailure('screen', 'getDisplayMedia', screenFallbackNoticeRef.current);
         await startRealtime();
         return Boolean(duplexRef.current);
       }
@@ -963,6 +1049,9 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
       if (!duplexRef.current) return;
       if (!mediaTaskIdsRef.current.has(payload.job_id || '')
         && (!payload.tool_call_id || !mediaToolCallIdsRef.current.has(payload.tool_call_id))) return;
+      const callId = payload.tool_call_id || searchJobsRef.current.get(payload.job_id || '')?.toolCallId;
+      if (callId && payload.status) failureState.current.transition('task',payload.status,`call:${callId}`);
+      if (payload.job_id && payload.status) failureState.current.transition('task',payload.status,`job:${payload.job_id}`);
       if (payload.status === 'cancelled') {
         if (payload.tool_call_id) duplexRef.current?.cancelToolTask(payload.job_id || '', payload.tool_call_id);
         searchJobsRef.current.delete(payload.job_id || '');
@@ -995,7 +1084,10 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
               }
               screenVideoRefs.current.set(screen.id, node);
               if (node.srcObject !== screen.stream) node.srcObject = screen.stream;
-              void node.play().catch(() => undefined);
+              void node.play().catch((playError) => {
+                if (screenVideoRefs.current.get(screen.id) === node)
+                  showFailure('screen', 'preview_play', playError);
+              });
             }}
             autoPlay
             muted

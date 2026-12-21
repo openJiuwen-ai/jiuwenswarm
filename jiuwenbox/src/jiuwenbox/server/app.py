@@ -32,6 +32,7 @@ from jiuwenbox.server.policy_reader import PolicyReader
 from jiuwenbox.server.proxy_manager import ProxyManager
 from jiuwenbox.server.policy_engine import PolicyValidationError
 from jiuwenbox.server.runtime.process import enable_child_subreaper
+from jiuwenbox.supervisor.cgroup import cleanup_orphaned_cgroups
 from jiuwenbox.supervisor.network import cleanup_orphaned_uplinks
 
 # Operator-facing env: when set, the audit JSONL is persisted to this
@@ -75,6 +76,18 @@ async def _cleanup_orphaned_sandbox_network(reason: str) -> None:
         await asyncio.to_thread(cleanup_orphaned_uplinks, reason=reason)
     except Exception:  # noqa: BLE001
         logger.exception("orphan network cleanup (%s) failed", reason)
+
+
+async def _cleanup_orphaned_sandbox_cgroups(reason: str) -> None:
+    """Sweep leftover ``/sys/fs/cgroup/.../jiuwenbox/<id>`` dirs from a crash.
+
+    Best-effort: a failure here must not abort startup. Workers set
+    ``JIUWENBOX_SKIP_ORPHAN_NET_CLEANUP`` and skip this sweep.
+    """
+    try:
+        await asyncio.to_thread(cleanup_orphaned_cgroups, reason=reason)
+    except Exception:  # noqa: BLE001
+        logger.exception("orphan cgroup cleanup (%s) failed", reason)
 
 
 _sandbox_manager: SandboxManager | None = None
@@ -314,6 +327,7 @@ async def lifespan(_application: FastAPI):
         # from a previous ungraceful stop are not. Sweep them before any new
         # sandbox can collide with a stale ``jbx-*`` name or occupy a /30.
         await _cleanup_orphaned_sandbox_network("startup")
+        await _cleanup_orphaned_sandbox_cgroups("startup")
         _sandbox_manager = _build_sandbox_manager(policy_reader=policy_reader)
         # Wire the SIGCHLD-driven zombie reaper onto the running uvicorn
         # loop. Failure is non-fatal: the manager logs and the server keeps

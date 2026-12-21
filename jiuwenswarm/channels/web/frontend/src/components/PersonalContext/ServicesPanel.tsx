@@ -31,6 +31,7 @@ import {
 import { requestSettingsModule } from '../../features/settings/settingsNavigation';
 import { toast } from '../../components/ui/Toast/toastStore';
 import { AddContentDrawer } from './AddContentDrawer';
+import { visionRunResultMessages } from './visionRunResult';
 import localFilesIcon from '../../assets/settings/channels/local-files.svg';
 import edgeBookmarksIcon from '../../assets/settings/channels/edge-bookmarks.svg';
 import zhihuIcon from '../../assets/settings/channels/zhihu.svg';
@@ -38,6 +39,7 @@ import toutiaoIcon from '../../assets/settings/channels/toutiao.svg';
 import feishuIcon from '../../assets/settings/channels/feishu.svg';
 import githubIcon from '../../assets/settings/channels/GitHub.svg';
 import gitcodeIcon from '../../assets/settings/channels/gitcode.png';
+import bilibiliIcon from '../../assets/pcs-bilibili.svg';
 import './ServicesPanel.css';
 
 const POLL_INTERVAL_MS = 5000;
@@ -72,6 +74,7 @@ const PROVIDER_ICON: Record<FetchProvider, string> = {
   browser_bookmarks: edgeBookmarksIcon,
   zhihu_reader: zhihuIcon,
   toutiao_reader: toutiaoIcon,
+  bilibili: bilibiliIcon,
   feishu: feishuIcon,
   github: githubIcon,
   gitcode: gitcodeIcon,
@@ -130,6 +133,7 @@ export function PersonalContextServicesPanel({
     void loadAuthStatus('feishu').catch(() => {});
     void loadAuthStatus('github').catch(() => {});
     void loadAuthStatus('gitcode').catch(() => {});
+    void loadAuthStatus('bilibili').catch(() => {});
     const id = window.setInterval(() => batchRefresh().catch(() => {}), POLL_INTERVAL_MS);
     // 图谱节点数只在存在采集活动（运行中/停止中）时刷新，空闲期不拉图，避免全量
     // stream_graph 的高频开销；loadGraph 内部有 loadingGraph 防重入，不会并发串数据。
@@ -421,6 +425,7 @@ export function PersonalContextServicesPanel({
                     stopping={!!pendingWrites[`stop:${s.service_id}`]}
                     runBlockedReason={runBlockedReason}
                     isConnected={isConnected}
+                    localSpeechSelected={s.provider === 'bilibili' && authByProvider.bilibili?.transcription?.local_selected === true}
                     onRun={handleRun}
                     onStop={handleStop}
                     onToggle={handleToggle}
@@ -532,6 +537,7 @@ const ServiceCard = memo(function ServiceCard({
   stopping,
   runBlockedReason,
   isConnected,
+  localSpeechSelected,
   onRun,
   onStop,
   onToggle,
@@ -549,6 +555,7 @@ const ServiceCard = memo(function ServiceCard({
   stopping: boolean;
   runBlockedReason: string | null;
   isConnected: boolean;
+  localSpeechSelected: boolean;
   onRun: (id: string) => void;
   onStop: (id: string) => void;
   onToggle: (id: string, enabled: boolean) => void;
@@ -645,12 +652,17 @@ const ServiceCard = memo(function ServiceCard({
   const capacity = terminalRun && resultRun.no_new_content !== true ? resultRun.capacity_maintenance : undefined;
   const resultText = [
     collectionResultText,
+    resultRun?.collection_coverage?.pending_items ? t('personalContext.bilibili.pendingItems', { count: resultRun.collection_coverage.pending_items }) : '',
+    resultRun?.collection_coverage?.incomplete_lanes?.length ? t('personalContext.bilibili.discoveryIncomplete') : '',
     capacity?.removed_count ? t('personalContext.services.capacityRemoved', { count: capacity.removed_count }) : '',
     capacity && capacity.status !== 'succeeded' ? t('personalContext.services.capacityIncomplete') : '',
     usageText,
   ].filter(Boolean).join(' · ');
 
   const percent = progress?.progress_percent;
+  const visionResultText = terminalRun
+    ? visionRunResultMessages(resultRun).map((message) => t(message.key, { count: message.count })).join(' · ')
+    : '';
   // 采集中即展示进度条（含 0%），避免后端尚未上报总量时进度条消失，让用户看到"采集中"进度占位。
   const hasProgress = activeRun && !runPending && typeof percent === 'number';
 
@@ -772,6 +784,15 @@ const ServiceCard = memo(function ServiceCard({
       {resultText && (
         <div className="pc-services__result" data-testid="personal-context-service-result">{resultText}</div>
       )}
+      {terminalRun && resultRun.collection_coverage?.speech_configuration_required && (
+        <div className="pc-services__result" data-testid="personal-context-bilibili-speech-required">
+          {t(localSpeechSelected ? 'personalContext.bilibili.localSpeechRequired' : 'personalContext.bilibili.speechRequired')}{' '}
+          <button type="button" className="pc-services__action-link" data-testid="personal-context-bilibili-speech-settings"
+            onClick={() => requestSettingsModule(localSpeechSelected ? 'personalContext' : 'voice')}>
+            {t(localSpeechSelected ? 'personalContext.bilibili.prepareLocal' : 'personalContext.bilibili.speechSettings')}
+          </button>
+        </div>
+      )}
       {showFailureDetail && (
         <div className="pc-services__failure" id={failureDetailId} hidden={!failureExpanded} data-testid="personal-context-service-failure">
           <div className="pc-services__failure-head">
@@ -822,6 +843,9 @@ const ServiceCard = memo(function ServiceCard({
             </ul>
           )}
         </div>
+      )}
+      {visionResultText && (
+        <div className="pc-services__result" data-testid="personal-context-service-vision-result">{visionResultText}</div>
       )}
       {manualRunBlockedReason && !activeRun && (
         <div

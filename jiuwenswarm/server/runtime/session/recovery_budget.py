@@ -57,9 +57,8 @@ async def serialize_adapter_assembly(lock: asyncio.Lock):
 
 
 class _RecoveryBudget:
-    def __init__(self, capacity: int, max_waiters: int, wait_seconds: float) -> None:
+    def __init__(self, capacity: int, wait_seconds: float) -> None:
         self._capacity = capacity
-        self._max_waiters = max_waiters
         self._wait_seconds = wait_seconds
         self._active = 0
         self._waiters: deque[Future] = deque()
@@ -77,8 +76,6 @@ class _RecoveryBudget:
             if self._active < self._capacity:
                 self._active += 1
                 return
-            if len(self._waiters) >= self._max_waiters:
-                raise HistoryReplayError("Context recovery queue is full; retry later", code="HISTORY_RESTORE_BUSY")
             waiter = Future()
             self._waiters.append(waiter)
             position = len(self._waiters)
@@ -110,7 +107,7 @@ class _RecoveryBudget:
             self._release_locked()
 
 
-_budget = _RecoveryBudget(capacity=2, max_waiters=16, wait_seconds=60)
+_budget = _RecoveryBudget(capacity=2, wait_seconds=60)
 _owner = ContextVar("context_recovery_budget_owner", default=None)
 
 

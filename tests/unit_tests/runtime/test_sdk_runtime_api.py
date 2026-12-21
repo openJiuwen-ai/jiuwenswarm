@@ -227,9 +227,11 @@ async def test_model_catalog_matches_adapter_buildability_and_global_indexes(
         }
 
     entries = [entry("usable-a"), entry("broken"), entry("usable-b")]
-    monkeypatch.setattr(config_module, "get_default_models", lambda: entries)
+    monkeypatch.setattr(config_module, "get_config", lambda: {"models": {"stream_idle_timeout": 180}})
+    monkeypatch.setattr(config_module, "get_default_models", lambda _config: entries)
 
     def build_model(client_config: dict, _model_config: dict) -> object:
+        assert client_config["stream_idle_timeout"] == 180
         if client_config["model_name"] == "broken":
             raise ValueError("not constructible")
         return object()

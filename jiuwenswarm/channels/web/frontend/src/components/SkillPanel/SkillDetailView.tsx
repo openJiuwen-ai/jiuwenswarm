@@ -28,7 +28,7 @@ import {
   type FilePreviewTreeNode,
 } from '../ui';
 import { Switch } from '../Switch';
-import { resolveMarketplaceInstalledLocalName } from '../../utils/skillNetUrl';
+import { builtinCapabilityForMarketplaceSkill, resolveMarketplaceInstalledLocalName } from '../../utils/skillNetUrl';
 import { isEnterprise } from '../../edition';
 import {
   formatSkillVersionLabel,
@@ -144,6 +144,8 @@ interface SkillDetailCommonProps {
 
 export interface InstalledSkillDetailViewProps extends SkillDetailCommonProps {
   mode: 'installed';
+  /** 当前模板是否允许发布 Skill；企业版默认 false */
+  allowSkillPublish?: boolean;
   selectedSkill: SkillDetail;
   detailContent: string;
   detailTab: 'content' | 'files' | 'experience' | 'members';
@@ -190,14 +192,14 @@ export interface HubSkillDetailViewProps extends SkillDetailCommonProps {
   hubSkill: MarketplacePluginItem;
   hubDetail: HubSkillDetail | null;
   /** 本地技能列表：按 origin 判定广场条目是否已安装（SKILL.md name 可能 ≠ slug） */
-  localSkills: Array<{ name: string; origin?: string | null }>;
+  localSkills: Array<{ name: string; origin?: string | null; catalog_capabilities?: readonly string[] }>;
   installedSkillNames: ReadonlySet<string>;
   /** 广场详情页签（内容详情 / 包含技能，仅技能包显示"包含技能"） */
   hubDetailTab: 'content' | 'members';
   setHubDetailTab: (tab: 'content' | 'members') => void;
   actionTarget: string | null;
   onInstallHubSkill: (skill: MarketplacePluginItem) => void;
-  onGoToChat: (skillName: string, skillType?: string) => void;
+  onGoToChat: (skillName: string, skillType?: string, resetAttachmentDrafts?: boolean, capability?: string) => void;
   onBackToHubDetail: () => void;
 }
 
@@ -286,6 +288,7 @@ export function SkillDetailView(props: SkillDetailViewProps) {
       setHubDetailTab,
     } = props;
     const localName = resolveMarketplaceInstalledLocalName(hubSkill, localSkills, installedSkillNames);
+    const capability = builtinCapabilityForMarketplaceSkill(hubSkill, localName);
     const isInstalled = Boolean(localName);
     const installing = actionTarget === `install:${hubSkill.identifier || hubSkill.asset_id}`;
     // 当前广场条目是否为技能包（用于显示"包含技能"页签）
@@ -303,7 +306,12 @@ export function SkillDetailView(props: SkillDetailViewProps) {
       <div className="flex items-center gap-2 flex-shrink-0">
         {isInstalled && localName ? (
           <button
-            onClick={() => onGoToChat(localName, hubSkill.plugin_type === 'swarmskill' ? 'swarm_skill' : undefined)}
+            onClick={() => onGoToChat(
+              localName,
+              hubSkill.plugin_type === 'swarmskill' ? 'swarm_skill' : undefined,
+              false,
+              capability,
+            )}
             className="flex items-center justify-center rounded-[16px] text-sm text-control-emphasis bg-card border border-control-emphasis hover:bg-secondary/30 whitespace-nowrap"
             style={{ height: '32px', padding: '0 24px' }}
             data-testid={`${tid}-go-try-btn`}
@@ -410,7 +418,11 @@ export function SkillDetailView(props: SkillDetailViewProps) {
   const enterpriseEdition = isEnterprise();
   const adminManaged = isAdminManagedSkill(selectedSkill, enterpriseEdition);
   const showEnableSwitch = shouldShowEnableSwitch(selectedSkill, enterpriseEdition);
-  const showPublish = shouldShowSkillPublish(selectedSkill, enterpriseEdition);
+  const showPublish = shouldShowSkillPublish(
+    selectedSkill,
+    enterpriseEdition,
+    props.allowSkillPublish,
+  );
   const enterpriseVersionLabel = formatSkillVersionLabel(selectedSkill, {
     allowVersionId: true,
   });

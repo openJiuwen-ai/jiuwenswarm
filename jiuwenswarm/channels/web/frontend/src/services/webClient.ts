@@ -24,6 +24,7 @@ import { useChatStore } from '../stores/chatStore';
 import { browserClientCapabilities } from '../features/webui/client/browserClient.ts';
 import { shouldReportWorkerInterruption } from '../features/interruptSettleGuard';
 import { connectionRetryDelay } from './connectionRetry';
+import { createRequestIdGenerator } from './requestId';
 
 type RuntimeResumeQuery = ReturnType<RuntimeResume['queries']>[number];
 type RuntimeRecoveryMetadata = Pick<Session, 'status' | 'is_processing'> & { runtime?: Record<string, unknown> };
@@ -170,10 +171,14 @@ class WebClient {
   private manualClose = false;
   private connectPromise: Promise<void> | null = null;
   private lastConnectOptions: WebConnectOptions = {};
-  private requestSeq = 0;
+  private readonly nextRequestId = createRequestIdGenerator();
   private readonly sessionEventGate = createSessionEventGate((event) => {
     this.dispatchEventNow(event);
   });
+
+  // Subscriptions survive reconnects. Frames and their handlers belong to one socket.
+  private frameLifetime?: AbortController;
+  readonly onSessionFrame = this.sessionEventGate.onSessionFrame;
 
   getState(): WebConnectionState {
     return this.state;
@@ -234,8 +239,21 @@ class WebClient {
     this.connectPromise = new Promise<void>((resolve, reject) => {
       const ws = new WebSocket(url);
       this.ws = ws;
-      const rejectClosedConnection = () =>
+      this.frameLifetime = new AbortController();
+      // 连接尝试只允许结算一次：open / error / close 三者存在竞态（某些失败形态只有
+      // close 没有 error），若 onclose 不结算 connectPromise，ensureReady 的调用方会
+      // 永久挂起且不触发任何超时——表现为上传/请求“无成功也无失败”的静默卡死。
+      let settled = false;
+      const settleOpen = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      const rejectClosedConnection = () => {
+        if (settled) return;
+        settled = true;
         reject(this.createWebError(i18n.t('network.connectionClosed'), 'WS_CLOSED', undefined, false));
+      };
 
       ws.onopen = () => {
         if (this.ws !== ws) {
@@ -249,7 +267,7 @@ class WebClient {
         this.reconnectAttempts = 0;
         this.updateState('ready');
         this.connectPromise = null;
-        resolve();
+        settleOpen();
         if (this.connectedOnce) void this.resumeExecutions();
         this.connectedOnce = true;
       };
@@ -270,7 +288,8 @@ class WebClient {
         });
         const error = this.createWebError(i18n.t('network.wsError'), 'WS_ERROR', undefined, true);
         this.connectPromise = null;
-        if (this.state !== 'ready') {
+        if (this.state !== 'ready' && !settled) {
+          settled = true;
           reject(error);
         }
       };
@@ -300,6 +319,9 @@ class WebClient {
             true,
           ),
         );
+        // 本 socket 的连接尝试尚未结算时（close 先于 open/error 的失败形态），
+        // 必须在这里结算 connectPromise，避免调用方永久挂起。
+        rejectClosedConnection();
         if (this.manualClose || closeEvent.code === 1000) {
           this.updateState('closed');
           return;
@@ -453,6 +475,8 @@ class WebClient {
         if (
           metadata &&
           (runtime?.recovery_pending === true ||
+            (Array.isArray(runtime?.dispatches) && runtime.dispatches.some(dispatch =>
+              Array.isArray(dispatch?.pending_interactions) && dispatch.pending_interactions.length > 0)) ||
             (runtime?.is_processing === true && typeof runtime.worker_instance === 'string') ||
             (this.resumeRetryTimers.has(params.session_id) &&
               runtime?.is_processing === false && runtime.history_required === true))
@@ -618,7 +642,7 @@ class WebClient {
 
     if (!this.runtimeResume.observe(message)) return;
     this.resolveRuntimeAcceptedPending(message);
-    this.dispatchEvent(message);
+    this.sessionEventGate.dispatch(message, this.frameLifetime?.signal);
   }
 
   private normalizeIncoming(input: unknown): WsResponse | WsEvent | null {
@@ -682,40 +706,6 @@ class WebClient {
     return this.resumeRequests.has(sessionId) || this.resumeRetryTimers.has(sessionId);
   }
 
-  async reconcileIdleExecution(sessionId: string): Promise<void> {
-    const local = useChatStore.getState().getRuntime(sessionId);
-    if (!local?.foregroundIsProcessing) return;
-    const socket = this.ws;
-    const owner = this.resumeOwner;
-    const turnRevision = local.turnRevision;
-    const isCurrent = () => {
-      const current = useChatStore.getState().getRuntime(sessionId);
-      return this.ws === socket && this.resumeOwner === owner && this.state === 'ready' &&
-        current?.turnRevision === turnRevision && current.foregroundIsProcessing &&
-        !this.isRecoveringExecution(sessionId);
-    };
-    if (!isCurrent()) return;
-
-    const readMetadata = () => this.request<RuntimeRecoveryMetadata>('session.get_metadata', {
-      session_id: sessionId,
-    }, { skipExecutionRecovery: true });
-    let metadata: RuntimeRecoveryMetadata;
-    try {
-      metadata = await readMetadata();
-    } catch (error) {
-      if ((error as WebError | undefined)?.code !== 'REQUEST_TIMEOUT') throw error;
-      if (!isCurrent()) return;
-      metadata = await readMetadata();
-    }
-    if (!isCurrent() || metadata?.runtime?.recovery_pending === true ||
-        metadata?.runtime?.is_processing !== false) return;
-    this.dispatchEvent({
-      type: 'event',
-      event: 'chat.processing_status',
-      payload: { session_id: sessionId, is_processing: false, runtime_recovery_revision: turnRevision },
-    });
-  }
-
   private recoverSessionExecution(
     sessionId: string,
     workerInstance: string,
@@ -772,12 +762,12 @@ class WebClient {
       (useChatStore.getState().getRuntime(sessionId)?.turnRevision ?? 0) === turnRevision;
     const shouldRetry = () =>
       isCurrent() && useChatStore.getState().getRuntime(sessionId)?.foregroundIsProcessing;
-    const retry = () => {
-      if (!shouldRetry()) return;
+    const retry = (serverPending = false) => {
+      if (!isCurrent() || (!serverPending && !shouldRetry())) return;
       const delay = retryDelayMs === 0 ? MIN_RECOVERY_RETRY_MS : Math.min(retryDelayMs * 2, MAX_RECOVERY_RETRY_MS);
       const timer = window.setTimeout(() => {
         this.resumeRetryTimers.delete(sessionId);
-        if (!shouldRetry()) return;
+        if (!isCurrent() || (!serverPending && !shouldRetry())) return;
         const latest = this.runtimeResume.queries().find((item) => item.session_id === sessionId);
         void this.resumeExecutions([latest ?? query], delay);
       }, delay);
@@ -820,27 +810,10 @@ class WebClient {
             await new Promise<void>((resolve) => window.setTimeout(resolve, delay));
             continue;
           }
-          retry();
+          retry(true);
           return metadata;
         }
         const localRuntime = useChatStore.getState().getRuntime(sessionId);
-        const missingTerminal = runtime.is_processing === false && localRuntime?.foregroundIsProcessing === true;
-        const segments = localRuntime?.reasoningSegments;
-        const lastReasoning = segments?.[segments.length - 1];
-        if (typeof runtime.is_processing === 'boolean') {
-          this.dispatchEvent({
-            type: 'event',
-            event: 'chat.processing_status',
-            payload: {
-              session_id: sessionId,
-              is_processing: runtime.is_processing,
-              runtime_recovery_revision: turnRevision,
-              ...(missingTerminal && lastReasoning && !lastReasoning.closed
-                ? { timestamp: lastReasoning.updatedAt }
-                : {}),
-            },
-          });
-        }
         const dispatches = Array.isArray(runtime.dispatches) ? runtime.dispatches : [];
         // A worker-instance mismatch invalidates the resume cursor and requires
         // a history reload, but an idle session was not interrupted. Treat the
@@ -861,24 +834,22 @@ class WebClient {
             },
           });
         }
-        if (runtime.history_required === true) {
-          for (const dispatch of dispatches) {
-            const interactions = Array.isArray(dispatch.pending_interactions) ? dispatch.pending_interactions : [];
-            for (const interaction of interactions) {
-              if (typeof interaction.event_type === 'string') {
-                this.dispatchEvent({
-                  type: 'event',
-                  event: interaction.event_type,
-                  payload: { ...interaction, session_id: query.session_id },
-                });
-              }
+        for (const dispatch of dispatches) {
+          const interactions = Array.isArray(dispatch.pending_interactions) ? dispatch.pending_interactions : [];
+          for (const interaction of interactions) {
+            if (typeof interaction.event_type === 'string') {
+              this.dispatchEvent({
+                type: 'event',
+                event: interaction.event_type,
+                payload: { ...interaction, session_id: query.session_id },
+              });
             }
           }
         }
-        if (runtime.history_required === true || missingTerminal) {
+        if (runtime.history_required === true) {
           console.info('[WebClient] history.refresh_requested', JSON.stringify({
             session_id: sessionId, turn_revision: turnRevision,
-            reason: runtime.history_required === true ? 'replay_expired_or_worker_changed' : 'missing_terminal',
+            reason: 'replay_expired_or_worker_changed',
             worker_instance: runtime.worker_instance,
           }));
           this.dispatchEvent({
@@ -1018,6 +989,10 @@ class WebClient {
 
   private updateState(state: WebConnectionState): void {
     this.state = state;
+    if (state !== 'ready') {
+      this.frameLifetime?.abort();
+      this.frameLifetime = undefined;
+    }
     // 重连成功后若始终收不到声明，由宿主在超时后整页刷新，避免导航请求永久被
     // CLIENT_DECLARATIONS_REQUIRED 拦截；断开期间不启动该计时。
     if (state === 'ready') browserClientCapabilities.armDeclarationTimeout();
@@ -1053,9 +1028,7 @@ class WebClient {
   }
 
   private generateRequestId(): string {
-    this.requestSeq += 1;
-    const stamp = Date.now().toString(36);
-    return `req_${stamp}_${this.requestSeq}`;
+    return this.nextRequestId();
   }
 
   private createWebError(

@@ -1,6 +1,10 @@
 import test, { after } from 'node:test';
+import { dedupeSessionMetadataRequest, metadataRequestKey } from '../src/services/sessionMetadataDedup.ts';
+
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
 import ts from 'typescript';
 import { loadCallback } from './loadProductionCallback.mjs';
 import { JSDOM } from 'jsdom';
@@ -15,6 +19,41 @@ after(() => {
   globalThis.window = previousWindow;
   globalThis.document = previousDocument;
   bootstrapDom.window.close();
+});
+
+await build({
+  stdin: {
+    contents: readFileSync(new URL('./fixtures/teamOrganizationExports.ts', import.meta.url), 'utf8') + `
+export { ProcessListCard } from '../../src/components/teamArea/ProcessListCard';
+export { buildProcessItems } from '../../src/components/teamArea/shared';
+export { normalizeToolResultPayload } from '../../src/features/tool-events/toolEventNormalizer';
+export { humanMemberDeliveries } from '../../src/features/humanMemberDeliveries';
+export { AgentDetailModal } from '../../src/components/teamArea/AgentDetailModal';
+
+export { memberToolResultFields, resolveMemberToolOwner, mergeRestoredExecutionEvents, upsertTeamMemberExecutionEvent } from '../../src/features/teamMemberExecutionMerge';
+`,
+    resolveDir: fileURLToPath(new URL('./fixtures/', import.meta.url)),
+    sourcefile: 'teamOrganizationExports.ts',
+    loader: 'ts',
+  },
+  bundle: true,
+  packages: 'external',
+  platform: 'node',
+  format: 'esm',
+  jsx: 'automatic',
+  define: { 'import.meta.env': '{}' },
+  loader: { '.svg': 'dataurl', '.png': 'dataurl', '.css': 'empty' },
+  outfile: 'node_modules/.cache/team-organization/organization.mjs',
+  plugins: [{
+    name: 'svg-test',
+    setup(builder) {
+      builder.onResolve({ filter: /\.svg\?react$/ }, ({ path }) => ({ path, namespace: 'svg-test' }));
+      builder.onLoad({ filter: /.*/, namespace: 'svg-test' }, () => ({
+        contents: "export default 'svg';",
+        loader: 'js',
+      }));
+    },
+  }],
 });
 
 const {
@@ -60,6 +99,13 @@ const {
   isOrganizationOwnerStopped,
   expertProcessingSnapshot,
   MemberToolEventProjector,
+  ProcessListCard,
+  AgentDetailModal,
+  buildProcessItems,
+  memberToolResultFields,
+  resolveMemberToolOwner,
+  normalizeToolResultPayload,
+  humanMemberDeliveries,
 } = await import('../node_modules/.cache/team-organization/organization.mjs');
 
 test('child member tools populate isolated process panels without duplicating Owner or Leader events', async () => {
@@ -77,7 +123,20 @@ test('child member tools populate isolated process panels without duplicating Ow
   webClient.getState = () => 'disconnected';
   webClient.onStateChange = () => () => {};
   const root = createRoot(document.getElementById('root'));
-  function Probe() { useOrganizationEvents(); return null; }
+  function Probe() {
+    useOrganizationEvents();
+    const events = useSessionStore((store) => store.runtimes['session::expert']?.teamMemberExecutionEvents);
+    const items = buildProcessItems('solution_architect', [], [], [], events ?? [], (key) => key);
+    return React.createElement(React.Fragment, null,
+      React.createElement(ProcessListCard, { items, expandedIds: new Set(items.map(item => item.id)) }),
+      React.createElement(AgentDetailModal, {
+        agentName: 'solution_architect',
+        state: { activeKey: 'activity', sections: [{ key: 'activity', label: 'Activity', icon: '', accent: 'blue', activity: [] }] },
+        callRecordsSource: { sessionId: 'session::expert', memberId: 'solution_architect' },
+        onClose() {},
+      }),
+    );
+  }
   const payload = (team, member, id) => ({
     session_id: 'session', team_id: team, member_name: member, role: 'teammate',
     source: 'org_expert_background', request_id: 'round', timestamp: 1_700_000_000,
@@ -86,6 +145,15 @@ test('child member tools populate isolated process panels without duplicating Ow
   const emit = (event, value) => callbacks.get(event)({ payload: value });
   try {
     await act(async () => root.render(React.createElement(Probe)));
+    const reviewFrame = (member, metadata) => ({
+      ...payload('expert', member, 'shared-id'), tool_call: undefined,
+      tool_name: 'claim_task', tool_call_id: 'shared-id', reviewer_metadata: metadata,
+    });
+    const waiting = { reviewer_status: 'manual', decision_source: 'auto_reviewer' };
+    const denied = { final_reviewer_status: 'denied', decision_source: 'manual_approval' };
+    await act(async () => emit('chat.tool_update', reviewFrame('solution_architect', waiting)));
+    assert.equal(document.querySelectorAll('[data-testid="team-area-process-item"]').length, 0);
+    assert.equal(document.querySelector('[data-testid="team-area-swarmflow-detail-modal-call-records-count"]').textContent, '0');
     await act(async () => {
       emit('chat.tool_call', payload('expert', 'solution_architect', 'shared-id'));
       emit('chat.tool_call', payload('expert', 'solution_architect', 'shared-id'));
@@ -97,6 +165,11 @@ test('child member tools populate isolated process panels without duplicating Ow
           tool_name: 'claim_task', tool_call_id: 'shared-id', result: 'claimed', success: true,
         });
       }
+      emit('chat.tool_result', {
+        ...reviewFrame('solution_architect', denied), result: 'denied', success: false,
+      });
+      emit('chat.tool_update', reviewFrame('solution_architect', waiting));
+      emit('chat.tool_result', { ...reviewFrame('solution_architect', waiting), status: 'pending' });
       emit('chat.tool_call', { ...payload('expert', 'team_leader', 'leader-id'), role: 'leader' });
       emit('chat.tool_call', { ...payload('owner', 'owner-member', 'owner-id'), source: 'org_root_background' });
       emit('chat.tool_result', {
@@ -114,7 +187,17 @@ test('child member tools populate isolated process panels without duplicating Ow
     const call = events.find(event => event.member_id === 'solution_architect' && event.kind === 'tool_call');
     const result = events.find(event => event.kind === 'tool_result');
     assert.equal(call.tool_call_id, result.tool_call_id);
-    assert.equal(result.content, 'claimed');
+    assert.equal(result.tool_result.result, 'denied');
+    assert.equal(result.tool_result.reviewer.decision_source, 'manual_approval');
+    assert.equal(result.tool_result.success, false);
+    assert.equal(result.tool_result.pending, undefined);
+    const cards = document.querySelectorAll('[data-testid="chat-panel-auto-reviewer-details"]');
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].querySelector('[data-testid="chat-panel-auto-reviewer-badge"]').getAttribute('data-variant'), 'denied');
+    const modal = document.querySelector('[data-testid="team-area-swarmflow-detail-modal"]');
+    await act(async () => modal.querySelector('[data-testid="team-area-swarmflow-detail-modal-call-records-header"]').click());
+    await act(async () => modal.querySelector('[data-testid="team-area-process-item-toggle"]').click());
+    assert.equal(modal.querySelector('[data-testid="chat-panel-auto-reviewer-badge"]').getAttribute('data-variant'), 'denied');
     assert.deepEqual(runtimes['session::other-child'].teamMemberExecutionEvents.map(event => event.member_id),
       ['researcher', 'researcher']);
     assert.equal(runtimes.session.teamMemberExecutionEvents.length, 0);
@@ -131,6 +214,85 @@ test('child member tools populate isolated process panels without duplicating Ow
     delete globalThis.window;
     delete globalThis.document;
   }
+});
+
+test('ordinary Team result callback merges review transitions that share the generic dedup key', () => {
+  const source = ts.createSourceFile('useWebSocket.ts',
+    readFileSync(new URL('../src/hooks/useWebSocket.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
+  let callback;
+  function visit(node) {
+    if (ts.isCallExpression(node) && node.expression.getText(source) === 'webClient.on'
+        && node.arguments[0]?.text === 'chat.tool_result') {
+      callback = node.arguments[1].getText(source);
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  assert.ok(callback);
+  const bindings = {
+    useSessionStore,
+    normalizeToolResultPayload,
+    memberToolResultFields,
+    resolveMemberToolOwner,
+    resolveEventSessionId: (payload) => payload.session_id,
+    shouldDropDuplicatedEvent: () => true,
+    memberEventTimestampMs: (payload) => payload.timestamp,
+    stableEventId: (...parts) => JSON.stringify(parts),
+    stringifyCompact: String,
+    isRecord: (value) => Boolean(value && typeof value === 'object'),
+    isReplayedFrame: () => true,
+    t: (key) => key,
+  };
+  const { outputText } = ts.transpileModule(`const callback = ${callback};`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+  });
+  const onResult = new Function(...Object.keys(bindings), `${outputText}\nreturn callback;`)(...Object.values(bindings));
+
+  const store = useSessionStore.getState();
+  const session = 'approval-dedupe';
+  store.ensureRuntime(session);
+  useSessionStore.setState((state) => ({
+    runtimes: { ...state.runtimes, [session]: { ...state.runtimes[session], mode: 'team' } },
+  }));
+  const send = (member_name, extras) => onResult({ payload: {
+    session_id: session, member_name, role: 'teammate', request_id: 'round', timestamp: 1_700_000_000_000,
+    tool_call_id: 'same-id', tool_name: 'bash', ...extras,
+  } });
+  const waiting = { status: 'pending', success: true, reviewer_metadata: { reviewer_status: 'manual' } };
+  send('worker', waiting);
+  send('worker', { success: false, reviewer_metadata: { final_reviewer_status: 'denied', decision_source: 'manual_approval' } });
+  send('worker', waiting);
+  send('worker', { success: true });
+  send('second', { success: true, reviewer_metadata: { final_reviewer_status: 'approved', decision_source: 'auto_reviewer' } });
+  const rows = store.getRuntime(session).teamMemberExecutionEvents;
+  assert.equal(rows.length, 2);
+  const worker = rows.find(item => item.member_id === 'worker');
+  assert.equal(worker.tool_result.reviewer.final_reviewer_status, 'denied');
+  assert.equal(worker.tool_result.success, false);
+  assert.equal(worker.tool_result.pending, undefined);
+  assert.equal(rows.find(item => item.member_id === 'second').tool_result.success, true);
+  assert.equal(resolveMemberToolOwner(rows, { request_id: 'round' }, 'same-id'), undefined);
+  assert.equal(resolveMemberToolOwner(rows, { role: 'leader' }, 'same-id'), undefined);
+});
+
+test('normalized Team results still project confirmed deliveries to human members', () => {
+  const call = {
+    kind: 'tool_call', member_id: 'writer', tool_name: 'send_message', tool_call_id: 'msg-call',
+    tool_arguments: { targets: ['reader', 'designer'], content: 'Review report' },
+  };
+  const raw_output = { data: { type: 'multicast', delivered: ['reader'] } };
+  const payload = { tool_name: 'send_message', tool_call_id: 'msg-call', success: false, raw_output };
+  const result = {
+    kind: 'tool_result', member_id: 'writer', tool_call_id: 'msg-call', timestamp: 1_700_000_000_000,
+    tool_output: raw_output, ...memberToolResultFields(payload, normalizeToolResultPayload(payload)),
+  };
+  const participants = ['reader', 'designer'].map(member_id => ({ member_id, mode: 'human' }));
+  const confirmed = humanMemberDeliveries([call, result], participants);
+  assert.equal(confirmed.length, 1);
+  assert.equal(JSON.parse(confirmed[0].content.slice('team.event:'.length)).event.to_member, 'reader');
+  assert.deepEqual(humanMemberDeliveries([call, {
+    ...result, tool_result: { ...result.tool_result, pending: true },
+  }], participants), []);
 });
 
 test('history restores member tools by Team and preserves legacy behavior when organization UI is disabled', () => {
@@ -1104,7 +1266,15 @@ test('composer rejects new input for an unavailable selected team without affect
   assert.equal(evaluate(false, 'expert'), false);
   const bindings = { agentGroupUnavailable: false, organizationTeamUnavailable: true, isCompactRunning: false,
     hasPendingQuestion: false, hasRunningAgent: false, landingSubmitting: false };
-  assert.equal(new Function(...Object.keys(bindings), `return ${disabled};`)(...Object.values(bindings)), true);
+  Object.assign(bindings, { submittingSessions: new Set(), activeSessionId: 'session', NEW_CONVERSATION_ID: 'new' });
+  const isDisabled = () => new Function(...Object.keys(bindings), `return ${disabled};`)(...Object.values(bindings));
+  assert.equal(isDisabled(), true);
+  bindings.organizationTeamUnavailable = false;
+  assert.equal(isDisabled(), false);
+  bindings.submittingSessions.add('another-session');
+  assert.equal(isDisabled(), false, 'another conversation handoff does not lock this composer');
+  bindings.submittingSessions.add('session');
+  assert.equal(isDisabled(), true, 'this conversation keeps its payload locked during handoff');
 });
 
 test('settings load and save immediately gate the Team selector; failed saves preserve the flag', async () => {
@@ -1660,6 +1830,35 @@ test('late snapshots cannot overwrite the newly selected Team', async () => {
   );
 });
 
+test('periodic refresh keeps the empty organization message mounted until an organization is bound', async (t) => {
+  const interval = t.mock.method(globalThis, 'setInterval', () => undefined);
+  const emptySnapshot = { organization: null, tasks: [] };
+  let resolveSnapshot;
+  await withOrganizationPanel(
+    (method) => {
+      if (method === 'team.list') return ownerList;
+      if (method === 'agent_groups.list') return { agentGroups: [] };
+      return new Promise((resolve) => { resolveSnapshot = resolve; });
+    },
+    async ({ calls }) => {
+      const refresh = interval.mock.calls.findLast(({ arguments: args }) => args[1] === 10_000).arguments[0];
+      const emptyMessage = () => document.querySelector('[data-testid="team-area-org-info-empty"]');
+      await act(async () => resolveSnapshot(emptySnapshot));
+      const initial = emptyMessage();
+      assert.ok(initial);
+      await act(async () => refresh());
+      assert.equal(calls.filter(call => call.method === 'org.snapshot').length, 2);
+      assert.ok(emptyMessage() === initial, 'Keep the empty message visible while polling');
+      await act(async () => resolveSnapshot(emptySnapshot));
+      assert.ok(emptyMessage() === initial, 'An empty response should preserve the same message');
+      await act(async () => refresh());
+      await act(async () => resolveSnapshot(boundSnapshot));
+      assert.ok(!emptyMessage());
+      assert.ok(document.querySelector('[data-testid="team-area-org-info-details"]'));
+    },
+  );
+});
+
 test('periodic refresh is deduplicated while pending and timers are removed when disabled', async () => {
   const originalInterval = globalThis.setInterval;
   const originalClearInterval = globalThis.clearInterval;
@@ -1692,6 +1891,58 @@ test('periodic refresh is deduplicated while pending and timers are removed when
         assert.equal(timers.size, 0);
         assert.equal(listeners.size, 0);
         await act(async () => resolveSnapshot(boundSnapshot));
+      },
+    );
+  } finally {
+    globalThis.setInterval = originalInterval;
+    globalThis.clearInterval = originalClearInterval;
+  }
+});
+
+test('periodic refresh after an error keeps the error banner visible until retry succeeds', async () => {
+  const originalInterval = globalThis.setInterval;
+  const originalClearInterval = globalThis.clearInterval;
+  const timers = new Map();
+  globalThis.setInterval = (callback) => {
+    const id = Symbol();
+    timers.set(id, callback);
+    return id;
+  };
+  globalThis.clearInterval = (id) => timers.delete(id);
+  let snapshotCalls = 0;
+  let resolveRetry;
+  try {
+    await withOrganizationPanel(
+      (method) => {
+        if (method === 'team.list') return ownerList;
+        if (method === 'agent_groups.list') return { agentGroups: [] };
+        snapshotCalls += 1;
+        if (snapshotCalls === 1) return Promise.reject(new Error('请求超时'));
+        return new Promise((resolve) => {
+          resolveRetry = resolve;
+        });
+      },
+      async () => {
+        assert.equal(
+          document.querySelector('[data-testid="team-area-org-info-error"]')?.textContent,
+          '请求超时',
+        );
+        assert.equal(document.querySelector('[data-testid="team-area-org-info-status"]'), null);
+        await act(async () => {
+          timers.values().next().value();
+        });
+        assert.equal(snapshotCalls, 2);
+        assert.equal(
+          document.querySelector('[data-testid="team-area-org-info-error"]')?.textContent,
+          '请求超时',
+        );
+        assert.equal(document.querySelector('[data-testid="team-area-org-info-status"]'), null);
+        await act(async () => resolveRetry(boundSnapshot));
+        assert.equal(document.querySelector('[data-testid="team-area-org-info-error"]'), null);
+        assert.equal(
+          document.querySelector('[data-testid="team-area-org-info-org-name"] span:last-child')?.textContent,
+          'Bound organization',
+        );
       },
     );
   } finally {
@@ -2003,7 +2254,7 @@ test('disabled UI has no organization event subscriptions; disabling unsubscribe
     assert.deepEqual(subscriptions.map((entry) => entry.name).sort(), [
       'session.deleted', 'session.archived', 'chat.delta', 'chat.reasoning',
       'chat.final', 'chat.error', 'chat.processing_status', 'chat.interrupt_result',
-      'org.turn_completed', 'chat.tool_call', 'chat.tool_result', 'team.task', 'team.member', 'team.message', 'team.model_changed',
+      'org.turn_completed', 'chat.tool_call', 'chat.tool_result', 'chat.tool_update', 'team.task', 'team.member', 'team.message', 'team.model_changed',
     ].sort());
     assert.ok(subscriptions.some((entry) => entry.name === 'chat.processing_status'));
     assert.ok(subscriptions.some((entry) => entry.name === 'org.turn_completed'));
@@ -2761,6 +3012,8 @@ for (const newerAction of ['child-progress', 'owner-input']) {
     const response = new Promise(resolve => { complete = resolve; });
     const refresh = loadCallback('App.tsx', 'fetchSessionMetadata', {
       useChatStore, request: async () => response, sessionIdRef: { current: 'other-session' },
+      browserClientCapabilities: { getEpoch: () => 0 },
+      dedupeSessionMetadataRequest, metadataRequestKey,
       upsertSessionMetadata() {}, useWorkspaceStore: { getState: () => ({ upsertSession() {} }) },
       setProcessing: chat.setProcessing, setThinking: chat.setThinking,
       isOrganizationOwnerStopped, setOrganizationOwnerStopped, organizationOwnerStateRevision,
@@ -2844,6 +3097,95 @@ test('expert group messages and task transitions arrive offscreen, deduplicate a
     dom.window.close();
     delete globalThis.window;
     delete globalThis.document;
+  }
+});
+
+test('SwarmFlow task progress survives enabling Organization and restoring an empty owner snapshot', async () => {
+  seed();
+  const original = webClient.request;
+  const records = ['completed', 'cancelled'].map((status, index) => ({
+    session_id: 'session', role: 'assistant', timestamp: 1700000000000 + index,
+    event_type: 'team.task',
+    event: {
+      type: `team.task.${status}`, team_id: 'travel-guide', workflow_run_id: 'wf_1',
+      task_id: `wf_1:step-${index}`, title: `Step ${index}`, status,
+    },
+  }));
+  webClient.request = async method => {
+    if (method === 'team.history.get') return { records, has_more: false };
+    return { members: [], tasks: [] };
+  };
+  try {
+    for (const enabled of [false, true, false, true]) {
+      setTeamOrganizationUiEnabled(enabled);
+      const state = await loadTeamHistoryPanelState('session');
+      assert.deepEqual(state.tasks.map(task => task.status), ['completed', 'cancelled']);
+      assert.equal(state.taskEvents.length, 2);
+      assert.deepEqual(state.taskTimeline.map(item => item.type), ['team.task.completed', 'team.task.cancelled']);
+      assert.equal(state.organizationTeamStates, undefined);
+    }
+  } finally {
+    webClient.request = original;
+    setTeamOrganizationUiEnabled(false);
+  }
+});
+
+test('workflow history preserves explicit and known expert identities without creating a team for the flow', () => {
+  seed();
+  setTeamOrganizationUiEnabled(true);
+  const task = {
+    type: 'team.task.completed', team_id: 'travel-guide', workflow_run_id: 'wf_1',
+    task_id: 'wf_1:step', title: 'Publish', status: 'completed',
+  };
+  const base = { session_id: 'session', role: 'assistant', event_type: 'team.task', timestamp: 1700000000000 };
+  try {
+    const state = parseOrganizationHistoryPanelRecords([
+      { ...base, event: task },
+      { ...base, event_payload: { team_id: 'expert', event: { ...task, task_id: 'wf_1:scoped' } } },
+      { ...base, event: { ...task, team_id: 'expert', task_id: 'known' } },
+      { ...base, team_id: 'offline', event: { ...task, task_id: 'offline-task' } },
+    ], 'session');
+    assert.deepEqual(state.tasks.map(item => item.task_id), ['wf_1:step']);
+    assert.deepEqual(state.organizationTeamStates.expert.tasks.map(item => item.task_id), ['wf_1:scoped', 'known']);
+    assert.equal(state.organizationTeamStates.offline.tasks[0].task_id, 'offline-task');
+  } finally {
+    setTeamOrganizationUiEnabled(false);
+  }
+});
+
+test('workflow replay keeps the same task and member ownership before and after team.list', () => {
+  seed();
+  setTeamOrganizationUiEnabled(true);
+  const previousSession = useSessionStore.getState().currentSession;
+  const runtimes = useTeamSelectorStore.getState().runtimes;
+  const base = { session_id: 'session', role: 'assistant', timestamp: 1700000000000 };
+  const task = { type: 'team.task.completed', workflow_run_id: 'wf_1', status: 'completed' };
+  const member = { type: 'team.member.spawned', workflow_run_id: 'wf_1', status: 'busy' };
+  const records = [
+    { ...base, event_type: 'team.task', event: { ...task, team_id: 'expert', task_id: 'real-task' } },
+    { ...base, event_type: 'team.member', event: { ...member, team_id: 'expert', member_id: 'real-worker' } },
+    { ...base, event_type: 'team.task', source: 'org_root_background',
+      event: { ...task, team_id: 'travel-guide', task_id: 'wf_1:step' } },
+    { ...base, event_type: 'team.member', source: 'org_root_background',
+      event: { ...member, team_id: 'travel-guide', member_id: 'wf_1:worker' } },
+  ];
+  try {
+    useSessionStore.setState({ currentSession: { session_id: 'session', team_name: 'owner' } });
+    for (const teams of [{}, runtimes]) {
+      useTeamSelectorStore.setState({ runtimes: teams });
+      const state = parseOrganizationHistoryPanelRecords(records, 'session');
+      assert.deepEqual(Object.keys(state.organizationTeamStates), ['expert']);
+      const expert = state.organizationTeamStates.expert;
+      assert.deepEqual(expert.tasks.map(item => item.task_id), ['real-task']);
+      assert.deepEqual(expert.taskTimeline.map(item => item.task_id), ['real-task']);
+      assert.deepEqual(expert.members.map(item => item.member_id), ['real-worker']);
+      assert.deepEqual(state.tasks.map(item => item.task_id), ['wf_1:step']);
+      assert.deepEqual(state.members.map(item => item.member_id), ['wf_1:worker']);
+    }
+  } finally {
+    useTeamSelectorStore.setState({ runtimes });
+    useSessionStore.setState({ currentSession: previousSession });
+    setTeamOrganizationUiEnabled(false);
   }
 });
 
@@ -3180,4 +3522,36 @@ test('live expert responses reach Owner once and history restore uses the same m
     delete globalThis.window;
     delete globalThis.document;
   }
+});
+
+test('untagged Leader tool updates cannot inherit a teammate from a bare call id', () => {
+  const rows = [{ member_id: 'worker', kind: 'tool_call', tool_call_id: 'shared', tool_request_id: 'child-request' }];
+  assert.equal(resolveMemberToolOwner(rows, {}, 'shared'), undefined);
+  assert.equal(resolveMemberToolOwner(rows, { request_id: 'leader-request' }, 'shared'), undefined);
+  assert.equal(resolveMemberToolOwner(rows, { request_id: 'child-request' }, 'shared'), 'worker');
+  assert.equal(resolveMemberToolOwner(rows, { role: 'teammate', member_name: 'worker' }, 'shared'), 'worker');
+  assert.equal(resolveMemberToolOwner(rows, { role: 'leader', member_name: 'worker' }, 'shared'), undefined);
+  assert.equal(resolveMemberToolOwner(rows, { rid: 'child-request' }, 'shared'), undefined);
+  assert.equal(resolveMemberToolOwner(rows, { execution_id: 'child-request' }, 'shared'), undefined);
+  assert.equal(resolveMemberToolOwner(rows, { role: 'teammate', member_name: 'worker', rid: 'child-request' }, 'shared'), 'worker');
+});
+
+test('batch restoration preserves live merge semantics for tools, finals and streaming identities', async () => {
+  const { mergeRestoredExecutionEvents, upsertTeamMemberExecutionEvent } =
+    await import('../node_modules/.cache/team-organization/organization.mjs');
+  const history = Array.from({ length: 2000 }, (_, i) => ({
+    id: `history-${i}`, member_id: `worker-${i % 2}`, kind: 'tool_call', tool_call_id: `call-${i}`,
+    timestamp: 10000 - i, tool_reviewer: { reviewer_status: 'manual' },
+  }));
+  history.unshift({ id: 'final', member_id: 'worker', kind: 'final', timestamp: 100, content: 'finished' });
+  const live = [
+    { ...history[1], id: 'live-tool', timestamp: 20000, tool_reviewer: { final_reviewer_status: 'approved' } },
+    { id: 'stream', member_id: 'worker', kind: 'final', timestamp: 110, content: 'finished', replayed: true },
+    { id: 'stream', member_id: 'worker', kind: 'final', timestamp: 109, content: 'fin' },
+  ];
+  let expected = [];
+  for (const event of [...history].reverse().concat([...live].reverse())) {
+    expected = upsertTeamMemberExecutionEvent(expected, event, Number.MAX_SAFE_INTEGER);
+  }
+  assert.deepEqual(mergeRestoredExecutionEvents(history, live), expected);
 });

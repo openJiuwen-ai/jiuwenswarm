@@ -94,6 +94,22 @@ def test_upsert_preserves_omitted_secret_and_encrypts_rotation(catalog_state, mo
     assert saved["model_client_config"]["api_key"] == "enc:new"
 
 
+def test_new_model_does_not_depend_on_config_template(catalog_state, monkeypatch):
+    def missing_template():
+        raise RuntimeError("template not found")
+
+    monkeypatch.setattr("jiuwenswarm.common.paths.find_config_template_path", missing_template)
+    saved = config_module.upsert_model_resource({
+        "model_id": "mdl_no_template", "model_client_config": {
+            "model_name": "new-model", "client_provider": "OpenAI",
+            "api_base": "https://example.com/v1", "api_key": "test-key",
+        },
+    })
+
+    assert saved["model_id"] == "mdl_no_template"
+    assert any(entry["model_id"] == "mdl_no_template" for entry in catalog_state["models"]["defaults"])
+
+
 def test_upsert_honours_explicit_non_default_on_singleton_group(catalog_state):
     """#6853: is_default:false must survive the models.upsert round trip."""
     saved = config_module.upsert_model_resource({
@@ -398,7 +414,7 @@ async def test_corrupt_session_does_not_block_delete(tmp_path, monkeypatch, cont
     directory = tmp_path / "broken-session"
     directory.mkdir()
     (directory / "metadata.json").write_text(content, encoding="utf-8")
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_agent_sessions_dir", lambda: tmp_path)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_agent_sessions_dir", lambda: tmp_path)
     monkeypatch.setattr("jiuwenswarm.common.model_catalog.get_config", lambda: {"models": {
         "defaults": [{"model_id": "mdl_a", "model_client_config": {"model_name": "a"}}],
     }})
@@ -418,8 +434,8 @@ async def test_corrupt_session_does_not_block_delete(tmp_path, monkeypatch, cont
 def test_corrupt_cron_reference_file_returns_explicit_error(tmp_path, monkeypatch):
     path = tmp_path / "cron.json"
     path.write_text('{"jobs":', encoding="utf-8")
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_agent_sessions_dir", lambda: tmp_path / "sessions")
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_cron_jobs_path", lambda: path)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_agent_sessions_dir", lambda: tmp_path / "sessions")
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_cron_jobs_path", lambda: path)
     with pytest.raises(ModelSelectionError) as caught:
         ModelCatalog({"models": {}}).find_references(ModelSelection(type="model", id="mdl_a"))
     assert caught.value.code == "MODEL_RUNTIME_UNAVAILABLE"
@@ -549,7 +565,7 @@ async def test_enterprise_session_selection_rejects_unknown_template_id(monkeypa
         lambda session_id, selection: persisted.append((session_id, selection)),
     )
     monkeypatch.setattr(
-        "jiuwenswarm.common.utils.get_agent_sessions_dir",
+        "jiuwenswarm.common.paths.get_agent_sessions_dir",
         lambda: tmp_path / "sessions",
     )
     channel = SimpleNamespace(send_response=AsyncMock())

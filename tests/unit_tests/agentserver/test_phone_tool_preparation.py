@@ -142,6 +142,8 @@ async def test_phone_capability_gates_tool_registration(
         _set_multimodal_runtime_state=lambda tools: None,
         _skill_retrieval_tools_enabled_for_runtime=lambda _: False,
         _tool_retrieval_tools_enabled_for_runtime=lambda _: False,
+        # AGENT_EXTRA_TOOLS 扩展挂载点：本测试不声明该 env，桩为空操作。
+        _append_extra_tool_cards=lambda tool_cards: None,
     )
 
     adapter._get_tool_cards_sync = lambda agent_id: (

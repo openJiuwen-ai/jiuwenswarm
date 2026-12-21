@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { transformSync } from 'esbuild';
 
 const source = readFileSync(new URL('../src/components/AgentManagementPanel/index.tsx', import.meta.url), 'utf8');
 const announce = source
@@ -104,4 +105,132 @@ test('uninstalled AgentGroup disables the composer inline without a modal', () =
   );
   assert.match(inputArea, /const composerDisabled =\s*agentGroupUnavailable/);
   assert.match(inputArea, /t\('chat\.placeholderAgentGroupDeleted'\)/);
+});
+
+async function createGroup(installError) {
+  const calls = [];
+  const client = readFileSync(new URL('../src/features/agentManagement/client.ts', import.meta.url), 'utf8');
+  const extract = client.slice(
+    client.indexOf('function extractPendingConnectors('),
+    client.indexOf('function mergeTeamMarketplaceSkillOptions('),
+  );
+  const create = source.slice(
+    source.indexOf('  const handleGroupCreate ='),
+    source.indexOf('  const requestDeleteAgent ='),
+  );
+  const context = {
+    Error,
+    AgentManagementError: Error,
+    groupDraft: { id: 'demo', name: 'Review' },
+    groupClient: {
+      listGroups: async () => [],
+      createGroup: async draft => ({ id: draft.id }),
+      installGroup: async id => {
+        calls.push(['install', id]);
+        if (installError) throw installError;
+      },
+    },
+    formatActionError: error => error.message,
+    t: (key, params) => [key, params?.name, params?.connectors].filter(Boolean).join(':'),
+  };
+  for (const name of [
+    'setGroupSaving', 'setGroupCreateError', 'setActionNotice', 'loadGroups', 'setGroupMineQuery',
+    'setGroupInstallationFilter', 'setMineKind', 'setView', 'announceAgentGroupAvailability', 'showActionNotice',
+  ]) {
+    context[name] = value => calls.push([name, value]);
+  }
+  const code = transformSync(`${extract}\n${create}\nhandleGroupCreate();`, { loader: 'ts' }).code;
+  await vm.runInNewContext(code, context);
+  return calls;
+}
+
+test('a saved group with pending connectors remains visible for installation without a second creation', async () => {
+  const structured = Object.assign(new Error('pending'), {
+    code: 'AGENT_GROUP_CONNECTORS_PENDING',
+    payload: { pending_connectors: ['crm', 'mail'] },
+  });
+  for (const failure of [structured, new Error('connector not connected: crm, mail')]) {
+    const calls = await createGroup(failure);
+    assert.deepEqual(calls.filter(([name]) => name === 'setGroupCreateError'), [['setGroupCreateError', null]]);
+    assert.equal(calls.some(([name]) => name === 'announceAgentGroupAvailability'), false);
+    assert.deepEqual(calls.slice(-7), [
+      ['loadGroups', 'mine'],
+      ['setGroupMineQuery', ''],
+      ['setGroupInstallationFilter', 'all'],
+      ['setMineKind', 'group'],
+      ['setView', 'mine'],
+      ['showActionNotice', 'agentManagement.group.states.createdPending:Review:crm, mail'],
+      ['setGroupSaving', false],
+    ]);
+  }
+});
+
+test('only a successful automatic installation announces the created group', async () => {
+  const calls = await createGroup();
+  assert.deepEqual(calls.filter(([name]) => ['install', 'announceAgentGroupAvailability'].includes(name)), [
+    ['install', 'demo'],
+    ['announceAgentGroupAvailability', 'demo'],
+  ]);
+  assert.deepEqual(calls.at(-2), ['showActionNotice', 'agentManagement.group.states.createSuccess:Review']);
+  const failed = await createGroup(new Error('install failed'));
+  assert.deepEqual(failed.at(-2), ['setGroupCreateError', 'install failed']);
+  assert.equal(failed.some(([name]) => ['announceAgentGroupAvailability', 'showActionNotice'].includes(name)), false);
+});
+
+async function uploadGroup(pending, installError) {
+  const calls = [];
+  const context = {
+    actionNoticeTimerRef: { current: null },
+    t: (key, params) => params?.connectors ? `${key}:${params.connectors}` : key,
+    importAssetFromPath: async (path, kind) => ({ kind, id: 'demo', pending_connectors: pending }),
+    groupClient: {
+      installGroup: async id => {
+        calls.push(['install', id]);
+        if (installError) throw installError;
+      },
+    },
+    formatActionError: error => error.message,
+  };
+  for (const name of [
+    'setActionNotice', 'setUploadError', 'setGroupUploadError', 'setMineKind', 'setGroupMineQuery',
+    'loadGroups', 'announceAgentGroupAvailability', 'showActionError', 'showActionSuccess',
+    'setUploadDialogOpen', 'setGroupUploadDialogOpen', 'setGroupInstallationFilter', 'setView',
+  ]) {
+    context[name] = value => calls.push([name, value]);
+  }
+  const upload = source
+    .slice(source.indexOf('  const handleUpload ='), source.indexOf('  const goBackToCatalog ='))
+    .replace("(path: string, kind: 'agent' | 'group')", '(path, kind)');
+  await vm.runInNewContext(`${upload}\nhandleUpload('demo.zip', 'group')`, context);
+  return calls;
+}
+
+test('pending group dependencies keep the upload dialog open and the imported team visible', async () => {
+  const calls = await uploadGroup(['crm', 'mail']);
+  assert.ok(calls.some(([name, value]) => name === 'setGroupInstallationFilter' && value === 'all'));
+  assert.ok(calls.some(([name, value]) => name === 'loadGroups' && value === 'mine'));
+  const error = calls.findLast(([name]) => name === 'setGroupUploadError');
+  assert.equal(error[1], 'agentManagement.group.states.connectorsPending:crm, mail');
+  for (const name of ['install', 'announceAgentGroupAvailability', 'showActionSuccess', 'setGroupUploadDialogOpen']) {
+    assert.equal(calls.some(([action]) => action === name), false, name);
+  }
+});
+
+test('an install rejection after import clears the installed-only filter for retry', async () => {
+  const calls = await uploadGroup(undefined, new Error('connector not connected: crm'));
+  assert.ok(calls.some(([name, value]) => name === 'setGroupInstallationFilter' && value === 'all'));
+  assert.ok(calls.some(([name, value]) => name === 'loadGroups' && value === 'mine'));
+  assert.deepEqual(calls.at(-1), ['setGroupUploadError', 'connector not connected: crm']);
+  assert.equal(calls.some(([name]) => name === 'announceAgentGroupAvailability'), false);
+});
+
+test('a ready group is installed once before announcing availability and closing the upload dialog', async () => {
+  const calls = await uploadGroup(undefined);
+  assert.equal(calls.some(([name]) => name === 'setGroupInstallationFilter'), false);
+  const actions = ['install', 'announceAgentGroupAvailability', 'setGroupUploadDialogOpen'];
+  assert.deepEqual(calls.filter(([name]) => actions.includes(name)), [
+    ['install', 'demo'],
+    ['announceAgentGroupAvailability', 'demo'],
+    ['setGroupUploadDialogOpen', false],
+  ]);
 });

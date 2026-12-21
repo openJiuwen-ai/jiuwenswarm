@@ -156,10 +156,17 @@ export interface JiuwenMateWireSettings {
   capabilities: JiuwenMateWireCapabilities;
 }
 
+export interface JiuwenMatePlaceholderModel {
+  alias: string;
+  index: number;
+  reasonKey: 'placeholder' | 'incomplete' | 'invalid';
+}
+
 export interface JiuwenMateModelCatalog {
   models: JiuwenMateModelOption[];
   defaultModelId: string;
   defaultModelLabel: string;
+  placeholderModels?: JiuwenMatePlaceholderModel[];
 }
 
 export interface JiuwenMatePublishedVersion {
@@ -606,8 +613,16 @@ export function toModelCatalog(value: unknown): JiuwenMateModelCatalog {
       ...(text(model.vendor_key) ? { vendorKey: text(model.vendor_key) } : {}),
     }];
   });
+  const placeholderModels = (Array.isArray(wire.placeholder_models) ? wire.placeholder_models : []).flatMap((item) => {
+    const row = record(item);
+    const alias = text(row.alias);
+    const reasonKey = text(row.reason_key);
+    if (!alias || !['placeholder', 'incomplete', 'invalid'].includes(reasonKey)) return [];
+    return [{ alias, index: Number(row.index) || 0, reasonKey } as JiuwenMatePlaceholderModel];
+  });
   return {
     models,
+    placeholderModels,
     defaultModelId: text(wire.current_selection),
     defaultModelLabel: text(wire.current_display_name),
   };
@@ -752,10 +767,18 @@ export function latestSharedFiles(requests: readonly { files: readonly JiuwenMat
 export function formatSharedFileSize(size: number): string {
   if (!Number.isFinite(size) || size < 0) return '0 B';
   if (size < 1024) return `${size} B`;
-  const scaled = size < 1024 * 1024 ? size / 1024 : size / (1024 * 1024);
-  const unit = size < 1024 * 1024 ? 'KB' : 'MB';
-  const digits = scaled < 10 ? 1 : 0;
-  return `${Number(scaled.toFixed(digits))} ${unit}`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  const digits = (value: number): number => (value < 10 ? 1 : 0);
+  let value = size / 1024;
+  let unit = 0;
+  // 按取整后的显示值判断进位：1023.99 KB 四舍五入后是 1024 KB，应显示为 1 MB。
+  let display = Number(value.toFixed(digits(value)));
+  while (unit < units.length - 1 && display >= 1024) {
+    value /= 1024;
+    unit += 1;
+    display = Number(value.toFixed(digits(value)));
+  }
+  return `${display} ${units[unit]}`;
 }
 
 function toSharedFiles(value: unknown): JiuwenMateSharedFile[] {

@@ -1,4 +1,4 @@
-# Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
+# Copyright (c) Huawei Technologies Co., Ltd. 2025-2026. All rights reserved.
 
 """Heartbeat domain controller owned by the AgentServer Rail runtime.
 
@@ -15,7 +15,6 @@ from __future__ import annotations
 import logging
 import math
 import time
-from dataclasses import replace
 from typing import Any
 
 from jiuwenswarm.agents.harness.code.rails.heartbeat.execution import (
@@ -415,8 +414,6 @@ class HeartbeatController:
                 session_id=existing.session_id, schedule=new_sched
             )
 
-        # 任何影响调度的更新都必须基于当前时间重算，禁止沿用旧 schedule 的 due time。
-        now = time.time()
         target_enabled = patch.get("enabled", existing.enabled)
         if target_enabled and not existing.enabled:
             activation_schedule = HeartbeatSchedule.from_dict(
@@ -428,33 +425,11 @@ class HeartbeatController:
                 schedule=activation_schedule,
                 exclude_job_id=existing.id,
             )
-        schedule_changed = "schedule" in patch or "timezone" in patch
-        terminal_job_reactivated = existing.status in {
-            "completed",
-            "expired",
-            "disabled",
-        }
-        if target_enabled and (schedule_changed or terminal_job_reactivated):
-            raw_schedule = patch.get("schedule")
-            if raw_schedule is None:
-                raw_schedule = existing.schedule.to_dict()
-                if "timezone" in patch and raw_schedule.get("type") == "cron":
-                    # ``to_dict`` always persists the old cron timezone, which
-                    # would otherwise shadow a timezone-only patch.
-                    raw_schedule = {**raw_schedule, "timezone": str(patch["timezone"])}
-            merged_sched = HeartbeatSchedule.from_dict(
-                raw_schedule,
-                default_timezone=str(patch.get("timezone") or existing.timezone),
-            )
-            next_run_at = self._scheduler.compute_next_run(
-                replace(existing, schedule=merged_sched), now
-            )
-            if next_run_at is None:
-                raise ValueError("schedule has no future run; update run_at before enabling")
-            patch["next_run_at"] = next_run_at
-            patch["schedule"] = merged_sched.to_dict()
-
-        updated = await self._store.update_job(str(job_id), patch)
+        updated = await self._store.update_job(
+            str(job_id),
+            patch,
+            compute_next_run=self._scheduler.compute_next_run,
+        )
         await self._scheduler.reload()
         return updated.to_dict()
 

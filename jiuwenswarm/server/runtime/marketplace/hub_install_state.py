@@ -47,6 +47,8 @@ class HubInstallRecord:
     installed_at: str
     package_id: str = ""
     source_id: str = OPENJIUWEN_HUB_SOURCE_ID
+    #: Hub content update time (Unix ms); 0 for older ledgers or assets without one.
+    update_time: int = 0
 
     @classmethod
     def from_dict(cls, value: dict) -> "HubInstallRecord | None":
@@ -73,10 +75,13 @@ class HubInstallRecord:
             package_id = fields["asset_id"]
         # CMS-V-05 / I-05: old ledgers without source_id backfill to default Hub.
         source_id = normalize_install_source_id(value.get("source_id"))
+        raw_update_time = value.get("update_time")
+        update_time = raw_update_time if isinstance(raw_update_time, int) and raw_update_time > 0 else 0
         return cls(
             kind=raw_kind,
             package_id=package_id.strip(),
             source_id=source_id,
+            update_time=update_time,
             **fields,
         )
 

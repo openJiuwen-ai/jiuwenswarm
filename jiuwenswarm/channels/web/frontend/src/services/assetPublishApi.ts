@@ -1,4 +1,5 @@
 import { webRequest } from './webClient';
+import { getValidFederationToken } from '../auth/manager/userLogin';
 import { getStoredOAuthProvider, getStoredOAuthToken } from '../utils/gitcodeOAuth';
 import type {
   AssetReference,
@@ -7,28 +8,45 @@ import type {
   PublishMetadata,
   PublishRecord,
 } from '../types/assetPublish';
-function request<T>(method: string, params: Record<string, unknown>) {
+export type PublishAuthMode = 'gitcode' | 'keycloak';
+
+function request<T>(method: string, params: Record<string, unknown>, authMode: PublishAuthMode = 'gitcode') {
+  let auth;
+  if (authMode === 'keycloak' && method === 'commit') {
+    const federation = getValidFederationToken();
+    if (!federation) return Promise.reject({ code: 'PUBLISH_CREDENTIAL_REQUIRED' });
+    auth = {
+      access_token: federation.access_token,
+      oauth_provider: 'keycloak',
+      connection_id: federation.connection_id,
+    };
+  } else if (authMode === 'gitcode') {
+    auth = { access_token: getStoredOAuthToken(), oauth_provider: getStoredOAuthProvider() };
+  }
   return webRequest<T>(
     `assets.publish.${method}`,
     {
       ...params,
-      auth: { access_token: getStoredOAuthToken(), oauth_provider: getStoredOAuthProvider() },
+      ...(auth ? { auth } : {}),
     },
     { timeoutMs: 75_000 },
   );
 }
 export const assetPublishApi = {
-  describe: (ref: AssetReference) => request<PublishDescription>('describe', ref),
-  prepare: (ref: AssetReference, metadata: PublishMetadata, targetAssetId: string, force: boolean) =>
+  authMode: () => webRequest<{ auth_mode: PublishAuthMode }>('marketplace.auth_mode', {}, { timeoutMs: 8000 }),
+  describe: (ref: AssetReference, authMode?: PublishAuthMode) => request<PublishDescription>('describe', ref, authMode),
+  prepare: (ref: AssetReference, metadata: PublishMetadata, targetAssetId: string, force: boolean, authMode?: PublishAuthMode) =>
     request<PublishDraft>('prepare', {
       ...ref,
       metadata: { ...metadata, tags: metadata.tags.filter(Boolean) },
       ...(targetAssetId.trim() ? { target_asset_id: targetAssetId.trim() } : {}),
       force,
-    }),
-  commit: (draftId: string, requestId: string) =>
-    request<PublishRecord>('commit', { draft_id: draftId, request_id: requestId }),
-  status: (operationId: string) => request<PublishRecord>('status', { operation_id: operationId }),
-  records: (ref: AssetReference) => request<{ records: PublishRecord[] }>('records', ref),
+    }, authMode),
+  commit: (draftId: string, requestId: string, authMode?: PublishAuthMode) =>
+    request<PublishRecord>('commit', { draft_id: draftId, request_id: requestId }, authMode),
+  status: (operationId: string, authMode?: PublishAuthMode) =>
+    request<PublishRecord>('status', { operation_id: operationId }, authMode),
+  records: (ref: AssetReference, authMode?: PublishAuthMode) =>
+    request<{ records: PublishRecord[] }>('records', ref, authMode),
 };
 export { openAssetPublish } from '../features/assetPublishEvents';

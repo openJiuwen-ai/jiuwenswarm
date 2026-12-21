@@ -1,6 +1,6 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Work and Code report the routed template without renaming the running Agent."""
+"""Work and Code report the selected resource without renaming the running Agent."""
 
 from contextlib import ExitStack, contextmanager
 from contextvars import Context
@@ -94,7 +94,8 @@ def _policy(name, bot_id="selected-bot"):
     return EffectiveEnterpriseConfig(
         routing=RoutingContext(group_id="", bot_id=bot_id, user_id=""),
         resource_id=bot_id,
-        agent_template={"template_name": name},
+        instance_agent_resource={"resource_id": bot_id, "resource_name": name},
+        agent_template={"template_name": "shared-config-template"},
     )
 
 
@@ -302,12 +303,11 @@ def test_other_modes_keep_their_own_name(tracer, params):
 
 @pytest.mark.parametrize("policy,routed_bot", [
     (None, "selected-bot"),
-    (_policy("  "), "selected-bot"),
-    (_policy(None), "selected-bot"),
+    (_policy(42), "selected-bot"),
     (_policy("另一个模板", bot_id="other-bot"), "selected-bot"),
     (_policy("模板甲"), ""),
 ])
-def test_missing_or_mismatched_template_falls_back_for_this_turn(tracer, policy, routed_bot):
+def test_missing_or_mismatched_resource_falls_back_for_this_turn(tracer, policy, routed_bot):
     adapter, rail = _adapter(JiuwenSwarmCodeAdapter, "configured")
     request = _request("code")
     adapter._enterprise_config = _policy("模板甲")
@@ -320,6 +320,34 @@ def test_missing_or_mismatched_template_falls_back_for_this_turn(tracer, policy,
         request.params.update({"bot_id": "other-bot", "agent_name": "伪造名称"})
         adapter._set_main_agent_trace_name(request, current)
         assert rail.resolve_agent_name(adapter._instance) == adapter._instance.card.name == "configured"
+
+
+@pytest.mark.parametrize("row,expected", [
+    (None, "main_agent"),
+    ({"resource_id": "other", "resource_name": "wrong"}, "main_agent"),
+    ({"resource_id": "selected-bot", "resource_name": "  "}, "selected-bot"),
+    ({"resource_id": "selected-bot", "resource_name": None}, "selected-bot"),
+])
+def test_only_matching_resource_rows_follow_the_catalog_fallback(tracer, row, expected):
+    adapter, rail = _adapter(JiuWenSwarmDeepAdapter)
+    request = _request("agent")
+    request.metadata["ext"] = {"_jiuwen_trace_agent_name": {"bot_id": "selected-bot", "name": "untrusted"}}
+    adapter._enterprise_config = _policy("unused")
+    adapter._enterprise_config.instance_agent_resource = row
+    with _root(tracer) as span:
+        adapter._set_main_agent_trace_name(request, span)
+        assert rail.resolve_agent_name(adapter._instance) == expected
+
+
+def test_two_resources_sharing_one_config_keep_their_names(tracer):
+    adapter, rail = _adapter(JiuWenSwarmDeepAdapter)
+    request = _request("agent")
+    for bot, name in (("bot-a", "Sales A"), ("bot-b", "Sales B")):
+        request.metadata["routing"]["bot_id"] = bot
+        adapter._enterprise_config = _policy(name, bot_id=bot)
+        with _root(tracer) as span:
+            adapter._set_main_agent_trace_name(request, span)
+            assert rail.resolve_agent_name(adapter._instance) == name
 
 
 @pytest.mark.parametrize("metadata", [None, {}, {"routing": {}}])

@@ -23,8 +23,11 @@ from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY
 from openjiuwen.harness.rails.context_engineer.context_processor_rail import ContextProcessorRail
 from openjiuwen.harness.schema.build_context import BuildContext
 from openjiuwen.harness.schema.deep_agent_spec import SysOperationSpec
-from openjiuwen.harness.tools import BashTool, ReadFileTool, SkillTool
+from openjiuwen.harness.tools import (
+    BashTool, EditFileTool, GlobTool, GrepTool, ReadFileTool, SkillTool, WriteFileTool,
+)
 
+from jiuwenswarm.agents.harness.common.rails.agents_md_prompt_rail import AgentsMdPromptRail
 from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import build_permission_rail
 from jiuwenswarm.agents.harness.common.rails.permissions.auto_config import is_auto_permission_enabled
 from jiuwenswarm.agents.harness.common.rails.permissions.owner_scopes import (
@@ -59,7 +62,7 @@ from jiuwenswarm.common.model_routing_registry import ModelExecutionContext, Mod
 from jiuwenswarm.common.opencode_go import inject_session_into_selection, resolve_scope
 from jiuwenswarm.common.runtime_workspace import bind_session_runtime_workspace, resolve_bound_runtime_workspace_paths
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse, AgentResponseChunk
-from jiuwenswarm.common.utils import get_agent_workspace_dir
+from jiuwenswarm.common.paths import get_agent_workspace_dir
 from jiuwenswarm.runtime.checkpointer import ensure_persistent_checkpointer
 from jiuwenswarm.server.runtime.agent_adapter.sysop_builder import create_local_sysop_card, create_sandbox_sysop_card
 from jiuwenswarm.server.runtime.agent_adapter.permission_rail_group import PERMISSION_RAIL_TYPES
@@ -86,6 +89,7 @@ class _MinimalSession:
     sandboxed: bool
     permission_queue: RootPermissionQueue
     permission: Any
+    agents_md: AgentsMdPromptRail
     trusted_history: list[Any] = field(default_factory=list)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     task: asyncio.Task | None = None
@@ -242,6 +246,7 @@ class MinimalAdapter:
             session_selection=stored,
             legacy_model_name=str(params.get("model_name") or "").strip() or None,
             can_access=self._model_selection_can_access,
+            single_agent_stream_defaults=True,
         ))
         identity = hashlib.sha256(resolved.model_dump_json().encode()).hexdigest()
         scope = resolve_scope(sid)
@@ -264,7 +269,7 @@ class MinimalAdapter:
             ),
         )
         # Compression remains active; optional recall tools/instructions would
-        # exceed this profile's three tools and one-sentence system prompt.
+        # exceed this profile's file tools and one-sentence system prompt.
         return config.model_copy(update={
             "enable_reload": False,
             "compression_recall_config": config.compression_recall_config.model_copy(update={"enabled": False}),
@@ -376,10 +381,16 @@ class MinimalAdapter:
             tools = [BashTool(operation, language="en"),
                      ReadFileTool(operation, language="en", enable_image_multimodal=True),
                      SkillTool(operation, get_skills=self._skills, language="en")]
-            tools[0].card.description = BASH_DESCRIPTION
-            tools[1].card.description = READ_FILE_DESCRIPTION
+            # Keep the Windows shell-search fallback used by the release branch.
+            search_tool = "bash" if os.name == "nt" else "grep"
+            tools[0].card.description = BASH_DESCRIPTION.format(search_tool=search_tool)
+            tools[1].card.description = READ_FILE_DESCRIPTION.format(search_tool=search_tool)
             tools[1].card.input_params["properties"]["limit"]["description"] = READ_FILE_LIMIT_DESCRIPTION
             tools[2].card.description = SKILL_TOOL_DESCRIPTION
+            tools.append(EditFileTool(operation, language="en"))
+            if search_tool == "grep":
+                tools.append(GrepTool(operation, language="en"))
+            tools.extend([GlobTool(operation, language="en"), WriteFileTool(operation, language="en")])
             try:
                 permission = self._permission_rail(model=model, sid=sid, paths=paths, operation=operation,
                                                    channel=request.channel_id or "web")
@@ -387,7 +398,8 @@ class MinimalAdapter:
                 Runner.resource_mgr.remove_sys_operation(card.id)
                 raise
             queue = RootPermissionQueue()
-            rails = [attachments, self._compression_rail(),
+            agents_md = AgentsMdPromptRail()
+            rails = [attachments, agents_md, self._compression_rail(),
                      RootPermissionQueueRail(queue),
                      RootContextRail(root_permission_queue=queue, sys_operation=operation, sandboxed=sandboxed),
                      RootPermissionCompletionRail(queue),
@@ -429,7 +441,7 @@ class MinimalAdapter:
                     Runner.resource_mgr.remove_sys_operation(card.id)
                 raise
             state = _MinimalSession(
-                agent, paths, card.id, attachments, identity, operation, sandboxed, queue, permission,
+                agent, paths, card.id, attachments, identity, operation, sandboxed, queue, permission, agents_md,
             )
             self._sessions[sid] = state
             self._instance = agent
@@ -479,6 +491,9 @@ class MinimalAdapter:
                 paths = resolve_bound_runtime_workspace_paths(
                     state.paths, project_dir=inputs.get("project_dir"),
                     workspace_dir=inputs.get("workspace_dir"), cwd=inputs.get("cwd"),
+                )
+                state.agents_md.bind_workspace(
+                    cwd=str(paths.cwd), project_dir=str(paths.project_root),
                 )
                 if str(paths.cwd) != state.attachments.cwd:
                     state.attachments.cwd = str(paths.cwd)

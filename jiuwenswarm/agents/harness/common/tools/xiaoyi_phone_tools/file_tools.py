@@ -23,7 +23,7 @@ import aiohttp
 
 from openjiuwen.core.foundation.tool import tool
 
-from jiuwenswarm.common.utils import logger
+from jiuwenswarm.common.paths import logger
 from .utils import (
     ToolInputError,
     execute_device_command,

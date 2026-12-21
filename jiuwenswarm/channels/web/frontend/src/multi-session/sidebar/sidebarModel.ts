@@ -76,6 +76,10 @@ export function formatSessionTime(
     : { year: 'numeric', month: 'short', day: 'numeric' });
 }
 
+export function isSessionProcessing(runtime: RuntimeLike | undefined, sessionProcessing: boolean): boolean {
+  return Boolean(runtime?.isProcessing || sessionProcessing);
+}
+
 export function getSessionErrorMessage(
   runtime: RuntimeLike | undefined,
   sessionProcessing = false,
@@ -83,7 +87,7 @@ export function getSessionErrorMessage(
 ): string | null {
   const liveError = runtime?.error || runtime?.executionError;
   if (liveError) return liveError;
-  if (sessionProcessing || runtime?.isProcessing || runtime?.pendingQuestions?.length) return null;
+  if (isSessionProcessing(runtime, sessionProcessing) || runtime?.pendingQuestions?.length) return null;
 
   const failure = session?.last_turn_error;
   const failureAt = typeof failure?.timestamp === 'number' ? failure.timestamp * 1000 : 0;
@@ -113,7 +117,7 @@ export function getSessionIndicator(
 ): SessionIndicator {
   if (sessionError) return 'error';
   if (runtime?.pendingQuestions?.[0]) return 'waiting';
-  if (runtime?.isProcessing || sessionProcessing) return 'processing';
+  if (isSessionProcessing(runtime, sessionProcessing)) return 'processing';
   if (unread) return 'unread';
   return 'time';
 }

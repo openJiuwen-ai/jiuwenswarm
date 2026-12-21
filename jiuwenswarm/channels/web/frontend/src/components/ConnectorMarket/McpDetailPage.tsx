@@ -1,5 +1,6 @@
 import { openAssetPublish } from '../../features/assetPublishEvents';
 import { canShowAssetPublish } from '../../features/assetPublishState';
+import { formatUpdateTime } from '../../features/equipmentMarketplace';
 import { isEnterprise } from '../../edition';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -118,7 +119,7 @@ export function McpDetailPage({
   onUseExample,
   onEdit,
 }: McpDetailPageProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const connector = useConnectorStore((s) => {
     const personalLists = [s.builtinConnectors, s.connectors, s.myConnectors];
     if (!isEnterprise()) {
@@ -420,7 +421,11 @@ export function McpDetailPage({
     setBusy(true);
     let ok = false;
     try {
-      ok = isHub ? await uninstallPackage(connectorId) : await deleteConnectorAction(runtimeName);
+      ok = isHub
+        // Only a source the card itself declares may narrow the uninstall: the
+        // plaza's selected source is unrelated to a connector installed from "mine".
+        ? await uninstallPackage(connectorId, { sourceId: connectorSourceId })
+        : await deleteConnectorAction(runtimeName);
     } finally {
       confirmActionRef.current = false;
       setBusy(false);
@@ -430,6 +435,8 @@ export function McpDetailPage({
       onBack();
     }
   }
+
+  const updatedAt = formatUpdateTime(connector.updateTime, i18n.language);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="connector-market-mcp-detail">
@@ -488,7 +495,7 @@ export function McpDetailPage({
               )}
               {/* 自定义 MCP 才能编辑（source==='customize'，built_in 没有可改的连接配置）——放在
               解绑左边，和"卸载/解绑的左边一个小编辑按键"的产品要求对齐。 */}
-              {isCustomize && onEdit && (
+              {isCustomize && connector.editable !== false && onEdit && (
                 <button
                   type="button"
                   className="detail-action"
@@ -658,6 +665,16 @@ export function McpDetailPage({
         >
           <p>{detail?.description ?? connector.description ?? ''}</p>
         </DetailSection>
+
+        {updatedAt && (
+          <DetailSection
+            testId="connector-market-mcp-detail-update-time"
+            titleTestId="connector-market-mcp-detail-update-time-title"
+            title={t('connectorMarket.detail.updateTime')}
+          >
+            <p>{updatedAt}</p>
+          </DetailSection>
+        )}
 
         {detail?.examples && detail.examples.length > 0 && (
           <DetailSection

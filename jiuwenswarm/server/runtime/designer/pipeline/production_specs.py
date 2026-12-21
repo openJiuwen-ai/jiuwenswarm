@@ -147,67 +147,6 @@ def build_production_specs(
     return text
 
 
-_SPATIAL_LOCK_KEYS = {
-    "setting",
-    "architecture",
-    "static_rule",
-    "crowd_rule",
-    "light",
-    "lighting_lock",
-    "landmarks",
-    "landmark_placements",
-    "landmark_rule",
-    "forbid_bleed",
-}
-
-
-def leaf_lock_packet(
-    *,
-    role: str,
-    clip_index: int = 0,
-    analysis: dict[str, Any] | None = None,
-    meta: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Per-node lock packet injected into leaf agent JSON context."""
-    a = analysis if isinstance(analysis, dict) else {}
-    m = meta if isinstance(meta, dict) else {}
-    style = (
-        a.get("style_lock")
-        if isinstance(a.get("style_lock"), dict)
-        else m.get("style_lock") if isinstance(m.get("style_lock"), dict) else {}
-    )
-    spatial = (
-        a.get("spatial_lock")
-        if isinstance(a.get("spatial_lock"), dict)
-        else m.get("spatial_lock") if isinstance(m.get("spatial_lock"), dict) else {}
-    )
-    shots = {
-        int(s.get("clip_index") or 0): s
-        for s in (a.get("clips") or [])
-        if isinstance(s, dict)
-    }
-    shot = shots.get(int(clip_index or 0)) if clip_index else None
-    shot = shot if isinstance(shot, dict) else {}
-    bible = str(m.get("production_specs") or a.get("production_specs") or "").strip()
-    if not bible:
-        bible = build_production_specs(a, user_prompt=str(m.get("user_prompt") or ""))
-    return {
-        "must_read_before_tools": True,
-        "role": str(role or ""),
-        "clip_index": int(clip_index or 0) or None,
-        "style_lock": style,
-        "spatial_lock": {k: v for k, v in (spatial or {}).items() if k in _SPATIAL_LOCK_KEYS},
-        "speech_line": str(shot.get("speech_line") or ""),
-        "motion_detail": str(shot.get("motion_detail") or ""),
-        "wardrobe_lock": str(shot.get("wardrobe_lock") or ""),
-        "camera_framing_rule": str(shot.get("camera_framing_rule") or ""),
-        "on_camera_cast_ids": list(shot.get("on_camera_cast_ids") or shot.get("character_ids") or []),
-        "off_camera_cast_ids": list(shot.get("off_camera_cast_ids") or []),
-        "blocking": shot.get("blocking") if isinstance(shot.get("blocking"), dict) else {},
-        "production_specs_excerpt": bible,
-    }
-
-
 def append_specs_to_markdown(md: str, bible: str) -> str:
     body = (md or "").rstrip()
     b = (bible or "").strip()

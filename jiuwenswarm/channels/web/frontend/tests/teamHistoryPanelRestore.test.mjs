@@ -8,6 +8,37 @@ const {
   parseTeamHistoryPanelRecords,
 } = await import('../node_modules/.cache/team-history-panel/teamHistoryPanelRestore.mjs');
 
+test('member history preserves the Bash review and independently reports execution status', () => {
+  const common = { mode: 'team', role: 'teammate', session_id: 'session-1', member_name: 'worker' };
+  const args = { command: 'printf SMART_CARD_ONCE >> smart-card-probe.txt' };
+  const cases = [
+    ['auto', { final_reviewer_status: 'approved', decision_source: 'auto_reviewer' }, undefined, true],
+    ['failed-after-allow', { final_reviewer_status: 'approved', decision_source: 'manual_approval' }, 'error', false],
+    ['denied', { final_reviewer_status: 'denied', decision_source: 'manual_approval' }, undefined, false],
+    ['pending', { reviewer_status: 'manual' }, 'pending', true],
+    ['timeout', undefined, 'timeout', false],
+    ['legacy', undefined, undefined, true],
+  ];
+  const records = cases.flatMap(([id, reviewer, status, success], index) => [
+    { ...common, event_type: 'chat.tool_call', timestamp: 1_700_000_000_000 + index,
+      tool_call: { id, name: 'bash', arguments: args } },
+    { ...common, event_type: 'chat.tool_result', timestamp: 1_700_000_001_000 + index,
+      tool_name: 'bash', tool_call_id: id, status, success, reviewer_metadata: reviewer },
+  ]);
+  const { executionEvents } = parseTeamHistoryPanelRecords(records, 'session-1');
+  for (const [id, reviewer, status, success] of cases) {
+    const call = executionEvents.find(event => event.tool_call_id === id && event.kind === 'tool_call');
+    const result = executionEvents.find(event => event.tool_call_id === id && event.kind === 'tool_result');
+    assert.deepEqual(call.tool_arguments, args);
+    assert.equal(result.tool_result.reviewer?.final_reviewer_status, reviewer?.final_reviewer_status);
+    assert.equal(result.tool_result.reviewer?.reviewer_status, reviewer?.reviewer_status);
+    assert.equal(result.tool_result.reviewer?.decision_source, reviewer?.decision_source);
+    assert.equal(result.tool_result.success, success);
+    assert.equal(Boolean(result.tool_result.pending), status === 'pending');
+    assert.equal(Boolean(result.tool_result.timedOut), status === 'timeout');
+  }
+});
+
 function spawnRecord() {
   return {
     mode: 'team',
@@ -29,7 +60,7 @@ test('historical send_message retains arguments and confirmed partial multicast 
   ], 'session-1');
   assert.deepEqual(state.executionEvents.find(event => event.kind === 'tool_call').tool_arguments, args);
   const result = state.executionEvents.find(event => event.kind === 'tool_result');
-  assert.equal(result.tool_success, false);
+  assert.equal(result.tool_result?.success, false);
   assert.deepEqual(result.tool_output, output);
 });
 
@@ -49,7 +80,7 @@ test('historical tool results without an explicit verdict follow the live normal
     record('failed-status', { tool_result: { tool_name: 'bash', tool_call_id: 'failed-status', status: 'error', result: 'boom' } }),
     record('explicit', { tool_result: { tool_name: 'bash', tool_call_id: 'explicit', success: false, result: 'denied' } }),
   ], 'session-1');
-  const verdict = (id) => state.executionEvents.find((event) => event.kind === 'tool_result' && event.tool_call_id === id)?.tool_success;
+  const verdict = (id) => state.executionEvents.find((event) => event.kind === 'tool_result' && event.tool_call_id === id)?.tool_result?.success;
   assert.equal(verdict('ok'), true);
   assert.equal(verdict('failed-status'), false);
   assert.equal(verdict('explicit'), false);
@@ -518,4 +549,16 @@ test('snapshot merge keeps history progress_frozen when snapshot omits it', () =
   assert.equal(merged.progress_frozen, true);
   assert.equal(merged.progress_frozen_at, 1_500);
   assert.equal(merged.timestamp, 2_000);
+});
+
+test('history preserves unknown execution state and does not replace known execution state with lifecycle status', () => {
+  const state = parseTeamHistoryPanelRecords([
+    memberEventRecord({ type: 'team.member.registered', member_id: 'legacy', status: 'idle' }),
+    memberEventRecord({ type: 'team.member.registered', member_id: 'writer', status: 'busy', execution_status: 'running' }),
+    memberEventRecord({ type: 'team.member.status_changed', member_id: 'writer', new_status: 'ready' }),
+    { mode: 'team', role: 'teammate', member_name: 'writer', event_type: 'chat.tool_call', timestamp: 1_700_000_001_000,
+      tool_call: { name: 'read_file', arguments: {} } },
+  ], 'session-1');
+  assert.equal(state.members.find(member => member.member_id === 'legacy').execution_status, undefined);
+  assert.equal(state.members.find(member => member.member_id === 'writer').execution_status, 'running');
 });

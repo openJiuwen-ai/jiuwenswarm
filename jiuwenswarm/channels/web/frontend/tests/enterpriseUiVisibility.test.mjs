@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { after, test } from 'node:test';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -54,7 +55,11 @@ const vite = await createServer({
       return code.replace("import.meta.glob<BundledPluginModule>('../../../../../extensions/*/frontend/index.tsx', { eager: true })", '{}');
     },
   }],
-  resolve: { dedupe: ['react', 'react-dom', 'react-i18next', 'i18next', 'zustand'] },
+  resolve: {
+    dedupe: ['react', 'react-dom', 'react-i18next', 'i18next', 'zustand'],
+    // vite.config.ts resolves @webui-resources, but this harness disables the config file.
+    alias: { '@webui-resources': fileURLToPath(new URL('../../../../resources/extensions_v2/webui', import.meta.url)) },
+  },
   cacheDir: 'node_modules/.cache/enterprise-ui-visibility/vite',
   server: { middlewareMode: true, hmr: false, watch: null },
   define: { 'import.meta.env.DEV': false },
@@ -282,6 +287,27 @@ function renderToolPanel(props = {}) {
     setSingleAgentPanelSelectedArtifactId: noop, setSingleAgentPanelSelectedSubagentId: noop,
     ...props,
   });
+}
+
+for (const edition of ['enterprise', 'personal']) {
+  for (const mode of ['agent', 'team']) {
+    test(`${edition} ${mode} keeps native tabs and only offers WebUI tabs in personal edition`, () =>
+      withChatTools(edition, async ({ render, byId }) => {
+        const sid = `panel-${edition}-${mode}`;
+        useChatStore.getState().ensureRuntime(sid);
+        useSessionStore.getState().ensureRuntime(sid);
+        useSessionStore.getState().setMode(sid, mode);
+        useChatStore.getState().setActiveSessionId(sid);
+        await render(renderToolPanel({ teamAreaExpanded: true, singleAgentPanelExpanded: true }));
+        assert.ok(byId('tool-panel-tab'));
+        const add = byId('tool-panel-tab-add');
+        assert.equal(Boolean(add), edition === 'personal');
+        if (add) {
+          await act(async () => add.click());
+          assert.ok(byId('webui-panel-home-title'));
+        }
+      }));
+  }
 }
 
 test('reopening a promoted team shows the roster before any tasks or member events', () =>

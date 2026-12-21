@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -378,7 +379,16 @@ def test_run_debug_happy_path(debug_root: Path, caplog: pytest.LogCaptureFixture
     assert executed[0] == ["/usr/bin/npm", "install"]
     assert executed[1] == ["/usr/bin/npm", "run", "build"]
     assert executed[2] == ["/usr/bin/uv", "sync"]
-    assert executed[3] == [sys.executable, "-m", "jiuwenswarm.start_services", "all"]
+    expected_executable = getattr(sys, "_base_executable", sys.executable)
+    if os.name != "nt" or not Path(expected_executable).is_file():
+        expected_executable = sys.executable
+    expected_service_command = [
+        expected_executable,
+        "-m",
+        "jiuwenswarm.start_services",
+        "all",
+    ]
+    assert executed[3] == expected_service_command
 
     # npm steps run inside the frontend project, uv sync at the repo root.
     assert calls[0][1] == str(debug_launcher.WEB_DEV_DIR)
@@ -462,9 +472,28 @@ def test_run_debug_skip_build_omits_npm_steps(debug_root: Path):
 
     executed = [cmd for cmd, _cwd in calls]
     assert executed[0] == ["/usr/bin/uv", "sync"]
-    assert executed[1] == [sys.executable, "-m", "jiuwenswarm.start_services", "all"]
+    expected_executable = getattr(sys, "_base_executable", sys.executable)
+    if os.name != "nt" or not Path(expected_executable).is_file():
+        expected_executable = sys.executable
+    expected_service_command = [
+        expected_executable,
+        "-m",
+        "jiuwenswarm.start_services",
+        "all",
+    ]
+    assert executed[1] == expected_service_command
     assert not any("npm" in part for cmd in executed for part in cmd)
     assert read_debug_state() is not None
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_ptc_native_build_uses_shared_runtime_switch(
+    monkeypatch: pytest.MonkeyPatch,
+    enabled: bool,
+):
+    monkeypatch.setattr(debug_launcher, "is_ptc_enabled", lambda: enabled)
+
+    assert debug_launcher._ptc_native_build_enabled() is enabled
 
 
 def test_run_debug_syncs_extras_for_enabled_external_cli_agents(debug_root: Path):

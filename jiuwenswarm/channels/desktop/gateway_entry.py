@@ -1,6 +1,6 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Start the desktop Gateway with Swarm's local configuration defaults."""
+"""Start the Gateway with Swarm workspace and system package preparation."""
 
 import os
 
@@ -18,7 +18,9 @@ def main() -> None:
     os.environ.update(env)
 
     from agent_gateway.app_gateway import main as gateway_main
+    from jiuwenswarm.extensions_v2.installation import prepare_for_launch
 
+    prepare_for_launch()
     gateway_main()
 
 

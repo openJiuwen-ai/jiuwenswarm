@@ -1,3 +1,5 @@
+import { useLayoutEffect, type RefObject } from 'react';
+
 /**
  * Agreement between the application-form floating launcher and page controls.
  *
@@ -21,4 +23,20 @@ export function subscribePresentationLauncherObstacles(handler: () => void): () 
   if (typeof window === 'undefined') return () => {};
   window.addEventListener(PRESENTATION_LAUNCHER_OBSTACLE_EVENT, handler);
   return () => window.removeEventListener(PRESENTATION_LAUNCHER_OBSTACLE_EVENT, handler);
+}
+
+export function usePresentationLauncherObstacle(ref: RefObject<HTMLElement>): void {
+  useLayoutEffect(() => {
+    notifyPresentationLauncherObstacles();
+    const element = ref.current;
+    const observer = element && typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(notifyPresentationLauncherObstacles)
+      : null;
+    if (element) observer?.observe(element);
+    return () => {
+      observer?.disconnect();
+      // Layout cleanup runs before React removes the obstacle from the DOM.
+      queueMicrotask(notifyPresentationLauncherObstacles);
+    };
+  }, [ref]);
 }

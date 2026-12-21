@@ -21,7 +21,12 @@ import {
   Volume2,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { contextCompressionElapsedText, contextCompressionInterruptedText, contextCompressionRunningText } from '../../utils/contextCompression';
+import {
+  contextCompressionElapsedText,
+  contextCompressionInterruptedText,
+  contextCompressionRunningText,
+  contextCompressionTerminalText,
+} from '../../utils/contextCompression';
 import { useContextCompressionElapsed } from '../../hooks/useCompressionElapsed';
 import {
   Message,
@@ -31,6 +36,7 @@ import {
   WebError,
 } from '../../types';
 import { StreamingContent } from './StreamingContent';
+import { CollapsibleMessage } from './CollapsibleMessage';
 import { FileDownloadMediaPreviewContext } from './FileDownloadMediaPreviewContext';
 import { useAdaptiveTooltip } from '../../hooks/useAdaptiveTooltip';
 import { ToolCallDisplay } from './ToolCallDisplay';
@@ -49,7 +55,7 @@ import { MarkdownRenderer } from '../../components/MarkdownRenderer';
 import { isTeamP2PMessageToUser, parseTeamEventMessage } from './teamEventUtils';
 import { memberNameFromMessageId } from '../../features/teamLeaderMessages';
 import { MENTION_ESCAPE } from '../teamArea/memberConversation';
-import { TeamMemberAvatar } from '../TeamMemberAvatar';
+import { TeamLeaderAvatar, TeamMemberAvatar, TimelineAvatar } from '../TeamMemberAvatar';
 import { isTeamLeaderMember } from '../../utils/teamMemberAvatar';
 import { AgentAvatar } from '../AgentAvatar';
 import { fileArtifactId } from '../ArtifactsPanel';
@@ -64,7 +70,7 @@ import { fileDownloadHead, prepareFileDownload } from '../../services/fileDownlo
 import { useAgentCatalogStore } from '../../stores/agentCatalogStore';
 import skillPackageIcon from '../../assets/skill.svg';
 import { webRequest } from '../../services/webClient';
-import { conversationKey, useChatStore } from '../../stores/chatStore';
+import { conversationKey, parseConversationKey, useChatStore } from '../../stores/chatStore';
 import { useTeamSelectorStore } from '../../stores/teamSelectorStore';
 import { resolveOrganizationTeamIdentity, resolveOrganizationTeamLabel } from '../../features/teamOrganization/teamIdentity';
 import {
@@ -139,7 +145,7 @@ function CompactCommandDivider({ output }: { output: string }) {
 }
 
 export function TeamMemberMessageFrame({
-  member,
+  member: actor,
   showAvatar = true,
   children,
   contentClassName,
@@ -156,9 +162,13 @@ export function TeamMemberMessageFrame({
   sourceTeamId?: string;
 }) {
   const { i18n } = useTranslation();
-  const sessionId = useChatStore((s) => s.activeSessionId);
+  const timeline = useContext(TimelineAvatar);
+  const sessionId = useChatStore((s) => (timeline ? null : s.activeSessionId));
+  const member = actor ?? 'team_leader';
   const selectedConversation = useOrganizationConversationKey(sessionId);
-  const activeSessionId = sourceTeamId ? conversationKey(sessionId ?? '', sourceTeamId) : selectedConversation;
+  const owner = timeline?.conversationId ?? selectedConversation;
+  const activeSessionId =
+    sourceTeamId && owner ? conversationKey(parseConversationKey(owner).sessionId, sourceTeamId) : owner;
   const teamMembers = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamMembers);
   // 头像旁的成员名：leader 使用显式 session identity，否则固定 Jiuwen；其他成员
   // 使用名册 display name，查不到退回 member_id。
@@ -190,10 +200,17 @@ export function TeamMemberMessageFrame({
       {/* 与单 agent 的 assistant-row 一致：无头像时整列不渲染，正文直接对齐最左边。 */}
       {showAvatar ? (
         <div className="team-member-message__header" data-testid="chat-panel-team-member-message-header">
-          {actorIdentity ? (
-            <AgentAvatar identityOverride={actorIdentity} alt="" />
+          {actor === undefined ? (
+            <TeamLeaderAvatar
+              conversationId={activeSessionId}
+              originalFace={actorIdentity && <AgentAvatar identityOverride={actorIdentity} alt="" />}
+            />
           ) : (
-            <TeamMemberAvatar member={member} />
+            <TeamMemberAvatar
+              member={member}
+              conversationId={activeSessionId}
+              originalFace={actorIdentity && <AgentAvatar identityOverride={actorIdentity} alt="" />}
+            />
           )}
           {memberName ? <span className="chat-avatar-name">{memberName}</span> : null}
         </div>
@@ -206,7 +223,7 @@ export function TeamMemberMessageFrame({
 }
 
 function TeamLeaderPlainTextMessage({
-  member = 'team_leader',
+  member,
   content,
   renderTextActions,
   messageId,
@@ -302,6 +319,7 @@ export function ContextCompressionLines({
   // 用户暂停/取消的压缩：SDK 发 cancelled/paused（reason=user_cancel/user_pause），
   // 按中断呈现中性文案，不进 failed 红色态。
   const interruptedText = contextCompressionInterruptedText(t, runtime?.status);
+  const terminalText = contextCompressionTerminalText(t, runtime?.status, runtime?.reason);
   const summaryItems = (finalSummary?.summaries ?? []).filter(Boolean);
   const detailText = summaryItems
     .map((item, index) => `${index + 1}. ${item}`)
@@ -321,7 +339,7 @@ export function ContextCompressionLines({
           <span className={clsx(isRunning && 'context-compression-running-text')}>
             {isRunning
               ? contextCompressionRunningText(t, runtime?.processor, runtime?.summary ?? '')
-              : interruptedText ?? runtime?.summary}
+              : terminalText ?? runtime?.summary}
           </span>
           {isRunning && runningElapsedSeconds !== undefined && (
             <span
@@ -495,7 +513,9 @@ function messageActorMemberId(message: Message): string {
  */
 function MentionReplyPending({ messageId, content }: { messageId: string; content: string }) {
   const { t } = useTranslation();
-  const conversationId = useOrganizationConversationKey(useChatStore((s) => s.activeSessionId));
+  // A detached history is not waiting for anyone; it never borrows the open conversation.
+  const timeline = useContext(TimelineAvatar);
+  const conversationId = useOrganizationConversationKey(useChatStore((s) => (timeline ? null : s.activeSessionId)));
   const teamMembers = useSessionStore((s) => s.runtimes[conversationId ?? '']?.teamMembers);
   const messages = useChatStore((s) => s.runtimes[conversationId ?? '']?.messages);
   const isProcessing = useChatStore((s) => Boolean(s.runtimes[conversationId ?? '']?.isProcessing));
@@ -591,6 +611,7 @@ interface MessageItemProps {
   showAvatar?: boolean;
   disableA2UIInteraction?: boolean;
   hideMeta?: boolean;
+  disableCollapse?: boolean;
   enableAssistantAvatar?: boolean;
   /** Explicit session-frozen identity override for Team leader rendering. */
   teamLeaderIdentityOverride?: TeamLeaderIdentity | null;
@@ -605,6 +626,7 @@ export const MessageItem = memo(function MessageItem({
   showAvatar = true,
   disableA2UIInteraction = false,
   hideMeta = false,
+  disableCollapse = false,
   enableAssistantAvatar = false,
   teamLeaderIdentityOverride,
   teamGroupIdentityOverride,
@@ -640,22 +662,31 @@ export const MessageItem = memo(function MessageItem({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const { tooltip, handlers: tooltipHandlers } = useAdaptiveTooltip({ placement: 'top' });
   const activeSessionId = useChatStore((state) => state.activeSessionId);
-  const sourceTeam = useTeamSelectorStore((state) => state.runtimes[activeSessionId ?? '']?.teams
-    .find((team) => team.team_id === message.sourceTeamId));
-  const sourceGroupSnapshot = useSessionStore((state) => message.sourceTeamId
-    ? state.runtimes[conversationKey(activeSessionId ?? '', message.sourceTeamId)]?.teamGroupIdentity : null);
+  const timeline = useContext(TimelineAvatar);
+  const identitySessionId = timeline
+    ? parseConversationKey(timeline.conversationId).sessionId
+    : (activeSessionId ?? '');
+  const sourceTeam = useTeamSelectorStore((state) =>
+    state.runtimes[identitySessionId]?.teams.find((team) => team.team_id === message.sourceTeamId),
+  );
+  const sourceGroupSnapshot = useSessionStore((state) =>
+    message.sourceTeamId
+      ? state.runtimes[conversationKey(identitySessionId, message.sourceTeamId)]?.teamGroupIdentity
+      : null,
+  );
   const sourceGroupIdentity = message.sourceTeamId
     ? resolveOrganizationTeamIdentity(sourceTeam, [], sourceGroupSnapshot) : null;
   const sourceTeamLabel = message.sourceTeamId
     ? resolveOrganizationTeamLabel(sourceTeam, [], message.sourceTeamId) : '';
   // 任务素材（@名称 引用）：素材存在后端，历史消息里只有 @名称 文本。
   // 渲染用户气泡时按名称解析成缩略图，这样刷新/重进会话依然能看到素材。
-  const sessionAssets = useSessionAssetsStore(selectSessionAssets(activeSessionId));
-  const sessionTeamLeaderIdentity = useConversationLeaderIdentity(activeSessionId);
+  // 静态历史只读取所属会话的素材，没有所属会话时不借用当前打开的会话。
+  const sessionAssets = useSessionAssetsStore(selectSessionAssets(identitySessionId));
+  const sessionTeamLeaderIdentity = useConversationLeaderIdentity(timeline ? null : activeSessionId);
   const teamLeaderIdentity = teamLeaderIdentityOverride ?? sessionTeamLeaderIdentity;
   // @成员提及：用户气泡内高亮 chip 与「待回复」占位气泡共用一份名册匹配器
   // （成员名按 显示名/member_id 双轨、最长优先匹配，见 buildTeamMentionMatcher）。
-  const mentionConversationId = useOrganizationConversationKey(activeSessionId);
+  const mentionConversationId = useOrganizationConversationKey(identitySessionId);
   const teamMembers = useSessionStore((s) => s.runtimes[mentionConversationId ?? '']?.teamMembers);
   const mentionMatcher = useMemo(
     () =>
@@ -1054,7 +1085,6 @@ export const MessageItem = memo(function MessageItem({
 	       return (
 	         <TeamLeaderPlainTextMessage
 	           renderTextActions={renderTextActions}
-	           member="team_leader"
 	           content={messageContent || (isStreaming ? t('chat.receiving') : '')}
 	           messageId={id}
 	           timestamp={timestamp}
@@ -1162,7 +1192,7 @@ export const MessageItem = memo(function MessageItem({
           {role === 'assistant' && agentTemplateName ? (
             <AgentAvatar agentId={agentTemplateName} alt="" />
           ) : (
-            <TeamMemberAvatar member="team_leader" />
+            <TeamLeaderAvatar />
           )}
         </div>
       ) : null}
@@ -1221,9 +1251,14 @@ export const MessageItem = memo(function MessageItem({
               <>
                 {isUser ? (
                   hasDisplayText ? (
-                    <div className="chat-text" data-testid="chat-panel-message-text">
+                    <CollapsibleMessage
+                      length={displayContent.length}
+                      className="chat-text"
+                      testId="chat-panel-message-text"
+                      disableCollapse={disableCollapse}
+                    >
                       <span className="whitespace-pre-wrap">{renderRichContent(displayContent, mentionMatcher)}</span>
-                    </div>
+                    </CollapsibleMessage>
                   ) : null
                 ) : (
                   <A2UIMessageContent

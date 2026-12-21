@@ -119,6 +119,7 @@ async def test_background_proxy_remains_available_and_adjusts_same_execution(pri
     await worker
     assert run.store.get(key)["status"] == "completed"
     assert run.store.get(key)["presentation"] == "message"
+    assert key not in gc._private_run_tools
 
 
 @pytest.mark.asyncio
@@ -174,6 +175,7 @@ async def test_cancel_waits_for_private_stream_cleanup_and_preserves_card(privat
     assert result.success and result.data["status"] == "cancelled"
     assert stopped.is_set()
     assert run.store.get(accepted.data["execution_id"])["cancellation_reason"] == "No longer needed"
+    assert accepted.data["execution_id"] not in gc._private_run_tools
     assert run.manager.get_stream_task(private_session(run, accepted)) is None
     run.backend.append_group_message.assert_not_awaited()
     assert not gc._results and not gc._private_runs
@@ -488,6 +490,25 @@ async def test_run_binds_the_assigned_task_and_runs_other_tasks_beside_it(privat
 
 
 @pytest.mark.asyncio
+async def test_member_removal_releases_failed_run_handle(private_run, service, monkeypatch):
+    run = private_run
+
+    async def stream(child, inputs, *, session):
+        yield SimpleNamespace(payload={"event_type": "team.error"})
+
+    monkeypatch.setattr(gc.Runner, "run_agent_team_streaming", stream)
+    accepted = await run.proxy.invoke({"run_id": "failed", "task": "Research"})
+    record = await wait_worker(run, accepted)
+    assert record["status"] == "failed"
+    assert record["execution_id"] in gc._private_run_tools
+    await service.remove_member(
+        run.context.session_id, {"member_name": "advisor", "client_request_id": "remove-advisor"},
+        user_id="owner", channel_id="web", request_id="remove",
+    )
+    assert record["execution_id"] not in gc._private_run_tools
+
+
+@pytest.mark.asyncio
 async def test_group_delete_stops_worker_even_before_run_ticket_is_written(private_run, service, monkeypatch):
     run = private_run
 
@@ -501,6 +522,7 @@ async def test_group_delete_stops_worker_even_before_run_ticket_is_written(priva
     result = await service.delete(run.context.session_id, user_id="owner", channel_id="web")
     assert result["deleted"]
     assert worker.done()
+    assert accepted.data["execution_id"] not in gc._private_run_tools
     assert gs.read_group(run.context.session_id) is None
 
 
@@ -1018,6 +1040,215 @@ async def test_idle_after_the_reminder_falls_back_to_the_reply_with_output_files
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("submission", ["reply", "no_board", "explicit"])
+async def test_pausing_private_team_twice_keeps_original_work_until_delivery(
+    private_run, monkeypatch, tmp_path, submission,
+):
+    from jiuwenswarm.agents.swarm.group_task_control import control_execution_task
+
+    run = private_run
+    group = gs.read_group(run.context.session_id)
+    ready = asyncio.Event()
+    ending = asyncio.Event()
+    sessions = []
+    board = []
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    backend = SimpleNamespace(task_manager=SimpleNamespace(list_tasks=AsyncMock(return_value=board)))
+
+    async def pause(*, team_name, session_id):
+        ending.set()
+        return True
+
+    async def stream(child, inputs, *, session):
+        sessions.append(session)
+        key = next(t.params["key"] for t in child.agents["leader"].tools if t.type == gc.COMPLETE_RUN)
+        current = gc._private_runs[key]
+        current["outputs_dir"] = str(outputs)
+        if submission != "no_board":
+            current["backend"] = backend
+        execution_id = current["execution_id"]
+        if len(sessions) == 1:
+            assert (await gc.BeginTeamTask(key).invoke({"execution_id": execution_id})).success
+            board.append(SimpleNamespace(
+                task_id="report", status="in_progress", updated_at=int(current["started_at"] * 1000) + 1,
+            ))
+            report = outputs / "research.md"
+            report.write_text("Research", encoding="utf-8")
+            os.utime(report, (current["started_at"] + 0.001,) * 2)
+            yield SimpleNamespace(type="message", payload={
+                "event_type": "team.task", "event": {"task_id": "report", "status": "in_progress"},
+            })
+        if len(sessions) == 3:
+            tool = gc.CompleteTeamRun(key, backend)
+            interim = await tool.invoke({"execution_id": execution_id, "result": "Still editing."})
+            assert not interim.success
+            board.clear()
+            yield SimpleNamespace(type="message", payload={
+                "event_type": "team.task", "event": {"task_id": "report", "status": "completed"},
+            })
+            await submit_private(child)
+            return
+        yield _leader("llm_output", content="Waiting for the compiler.")
+        ready.set()
+        await ending.wait()
+        if submission == "explicit":
+            await submit_private(child)
+
+    monkeypatch.setattr(gc.Runner, "run_agent_team_streaming", stream)
+    monkeypatch.setattr(gc.Runner, "pause_agent_team", pause)
+    accepted = await run.proxy.invoke({"run_id": "one", "task": "Write report"})
+    eid = accepted.data["execution_id"]
+    for _ in range(2):
+        await asyncio.wait_for(ready.wait(), 3)
+        paused = await control_execution_task(group, execution_id=eid, action="stop")
+        assert paused["status"] == "paused" and paused["tasks"] == {"report": "paused"}
+        assert run.store.get(eid)["result"] is None
+        run.backend.append_group_message.assert_not_awaited()
+        duplicate = await run.proxy.invoke({"run_id": "one", "task": "Write report"})
+        assert duplicate.data["status"] == "paused"
+        assert run.manager.get_stream_task(private_session(run, accepted)) is None
+        ready.clear()
+        ending.clear()
+        resumed = await control_execution_task(group, execution_id=eid, action="resume")
+        assert resumed["tasks"] == {"report": "in_progress"}
+    record = await wait_worker(run, accepted)
+    assert sessions == [record["team_session_id"]] * 3
+    assert record["status"] == "completed" and record["tasks"] == {"report": "completed"}
+    assert posted_errors(run) == ["Final"]
+    assert [item["name"] for item in record["attachments"]] == ["research.md"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raises", [False, True])
+async def test_rejected_team_pause_leaves_retryable_card_after_worker_exits(private_run, monkeypatch, raises):
+    from jiuwenswarm.agents.swarm.group_task_control import control_execution_task
+
+    run = private_run
+    group = gs.read_group(run.context.session_id)
+    ready = asyncio.Event()
+    release = asyncio.Event()
+
+    async def stream(child, inputs, *, session):
+        if ready.is_set():
+            await submit_private(child)
+            return
+        ready.set()
+        await release.wait()
+        yield _leader("llm_output", content="Incomplete")
+
+    async def reject_pause(*, team_name, session_id):
+        if release.is_set():
+            return True
+        release.set()
+        await asyncio.wait_for(asyncio.shield(run.manager.get_stream_task(session_id)), 3)
+        if raises:
+            raise RuntimeError("pause unavailable")
+        return False
+
+    monkeypatch.setattr(gc.Runner, "run_agent_team_streaming", stream)
+    monkeypatch.setattr(gc.Runner, "pause_agent_team", reject_pause)
+    accepted = await run.proxy.invoke({"run_id": "failed-stop", "task": "Research"})
+    eid = accepted.data["execution_id"]
+    await asyncio.wait_for(ready.wait(), 3)
+    await run.store.update(eid, tasks={"draft": "completed", "review": "in_progress"})
+    with pytest.raises(gs.GroupError) as exc:
+        await control_execution_task(group, execution_id=eid, action="stop")
+    assert exc.value.code == "GROUP_BUSY"
+    assert eid not in gc._execution_workers
+    assert run.store.get(eid)["status"] == "interrupted"
+    assert run.store.get(eid)["tasks"] == {"draft": "completed", "review": "interrupted"}
+    run.backend.append_group_message.assert_not_awaited()
+    await control_execution_task(group, execution_id=eid, action="retry")
+    assert (await wait_worker(run, accepted))["status"] == "completed"
+    assert posted_errors(run) == ["Final"]
+    assert eid not in gc._private_run_tools
+
+
+@pytest.mark.asyncio
+async def test_resume_waits_for_previous_worker_and_keeps_session_ownership(private_run, monkeypatch):
+    from jiuwenswarm.agents.swarm.group_task_control import control_execution_task
+
+    run = private_run
+    group = gs.read_group(run.context.session_id)
+    started, release, resumed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def stream(child, inputs, *, session):
+        if not started.is_set():
+            started.set()
+            await release.wait()
+            raise RuntimeError("superseded")
+        resumed.set()
+        yield _leader("llm_output", content="Final")
+
+    monkeypatch.setattr(gc.Runner, "run_agent_team_streaming", stream)
+    accepted = await run.proxy.invoke({"run_id": "race-resume", "task": "Research"})
+    eid = accepted.data["execution_id"]
+    session = private_session(run, accepted)
+    await asyncio.wait_for(started.wait(), 3)
+    old_worker = run.manager.get_stream_task(session)
+    await run.store.reopen(eid, status="paused", phase="paused", pause_subtasks=True)
+    await asyncio.wait_for(control_execution_task(group, execution_id=eid, action="resume"), 2)
+    new_worker = gc._execution_workers[eid]
+    assert gc._session_tails[session] is new_worker
+    assert new_worker is not old_worker
+    assert run.manager.get_stream_task(session) is old_worker
+    assert not resumed.is_set()
+    release.set()
+    await asyncio.wait_for(new_worker, 3)
+    assert resumed.is_set() and old_worker.done()
+    assert run.store.get(eid)["status"] == "completed"
+    assert posted_errors(run) == ["Final"]
+    assert session not in gc._session_tails
+    assert eid not in gc._execution_workers
+    assert eid not in gc._private_run_tools
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("before_update", [True, False])
+async def test_team_pause_during_publication_discards_staged_result(private_run, monkeypatch, before_update):
+    from jiuwenswarm.agents.swarm.group_task_control import control_execution_task
+
+    run = private_run
+    group = gs.read_group(run.context.session_id)
+    publishing = asyncio.Event()
+    stopped = asyncio.Event()
+    original = GroupExecutions.publish
+    replies = iter(["Progress note", "Final report"])
+
+    async def stream(child, inputs, *, session):
+        yield _leader("llm_output", content=next(replies))
+
+    async def pause(*, team_name, session_id):
+        if before_update and not publishing.is_set():
+            publishing.set()
+            await stopped.wait()
+        elif publishing.is_set():
+            stopped.set()
+        return True
+
+    async def publish(self, record, action):
+        await original(self, record, action)
+        if record["phase"] == "publishing" and not publishing.is_set():
+            publishing.set()
+            await stopped.wait()
+
+    monkeypatch.setattr(gc.Runner, "run_agent_team_streaming", stream)
+    monkeypatch.setattr(gc.Runner, "pause_agent_team", pause)
+    monkeypatch.setattr(GroupExecutions, "publish", publish)
+    accepted = await run.proxy.invoke({"run_id": "race", "task": "Write report"})
+    eid = accepted.data["execution_id"]
+    await asyncio.wait_for(publishing.wait(), 3)
+    paused = await control_execution_task(group, execution_id=eid, action="stop")
+    assert paused["status"] == "paused"
+    assert run.store.get(eid)["result"] is None
+    run.backend.append_group_message.assert_not_awaited()
+    await control_execution_task(group, execution_id=eid, action="resume")
+    assert (await wait_worker(run, accepted))["status"] == "completed"
+    assert posted_errors(run) == ["Final report"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stream_ends", [False, True])
 async def test_text_fallback_does_not_complete_unfinished_tasks(private_run, monkeypatch, stream_ends):
     run = private_run
@@ -1237,6 +1468,9 @@ async def test_cancelling_queued_continuations_keeps_the_rest_behind_the_running
     class Store:
         def __init__(self, session_id):
             pass
+
+        def read(self):
+            return dict(records)
 
         def get(self, execution_id):
             if execution_id not in records:

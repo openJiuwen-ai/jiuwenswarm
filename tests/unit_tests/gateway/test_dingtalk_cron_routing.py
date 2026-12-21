@@ -6,16 +6,16 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-from agent_gateway.cron.dingtalk_routing import (
+from agent_gateway.runtime.cron.dingtalk_routing import (
     build_dingtalk_cron_session_id_from_context,
     encode_dingtalk_cron_session_id,
     is_usable_dingtalk_staff_id,
     parse_dingtalk_cron_session_id,
     resolve_dingtalk_push_metadata,
 )
-from agent_gateway.cron.models import CronRunState
+from agent_gateway.runtime.cron.models import CronRunState
 from agent_gateway.cron.scheduler import CronSchedulerService
-from agent_gateway.cron.store import CronJobStore
+from agent_gateway.runtime.cron.store import CronJobStore
 
 from jiuwenswarm.agents.harness.common.tools.cron.cron_runtime import (
     _CronToolsCronBackend,
