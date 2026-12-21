@@ -561,7 +561,8 @@ async def test_flash_terminal_error_fields(monkeypatch, event, code, reason):
     request = NS(request_id="r", channel_id="officeclaw")
     frames = [chunk async for chunk in adapter.process_message_stream_impl(request, {})]
     assert len(frames) == 2 and frames[0].payload == event and frames[-1].is_complete
-    assert (frames[0].payload.get("error_type") or frames[0].payload.get("code")) == event.get("error_type", event.get("code"))
+    error_type = frames[0].payload.get("error_type") or frames[0].payload.get("code")
+    assert error_type == event.get("error_type", event.get("code"))
 
 
 @pytest.mark.asyncio

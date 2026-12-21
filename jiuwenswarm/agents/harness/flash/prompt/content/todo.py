@@ -48,7 +48,8 @@ _TODO_DISCIPLINE_EN = """# todo Discipline
 - The task has several stages with a real sequence or dependency between them, spans multiple rounds of tool calls, and visibility into overall progress is genuinely useful
 
 **When NOT to create:**
-- Keep personal reminders and scheduled sends out of the plan. Plan only work requested now. Never claim a reminder was set.
+- Keep personal reminders and scheduled sends out of the plan. Plan only work requested now. \
+Never claim a reminder was set.
 - The task is simple: a one-off question, a single action, or a few straightforward steps that can be completed directly
 - Executing directly is more efficient than planning first
 - The user's intent is only to list a plan or checklist with no request to carry out the work this turn — present the list in your reply as text or a table; do not call the todo tool

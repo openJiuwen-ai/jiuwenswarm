@@ -338,6 +338,13 @@ class FlashTodoRail(DeepAgentRail):
             return None
         return plan.summary()
 
+    def owns_callback(self, ctx, *, bind: bool = False) -> bool:
+        """Check callback ownership without exposing the current plan to the turn guard."""
+        return not self._expired(ctx, bind=bind)
+
+    def has_open_segments(self) -> bool:
+        return bool(self._plan and self._plan.opened)
+
     def _expired(self, ctx, *, bind: bool = False) -> bool:
         if self._task_events_enabled is None:
             return False
@@ -587,7 +594,11 @@ class FlashTodoRail(DeepAgentRail):
             response.metadata[_NOTICE_KEY] = suffix
         if response.content.endswith(suffix):
             return
-        response.content += suffix
+        await self.append_answer_suffix(ctx, suffix)
+
+    async def append_answer_suffix(self, ctx, suffix: str) -> None:
+        """Keep the saved answer and its streamed text in sync."""
+        ctx.inputs.response.content += suffix
         await self._write_control(ctx.session, "llm_output", {"content": suffix, "result_type": "answer"})
 
     async def before_tool_call(self, ctx) -> None:
@@ -1317,7 +1328,7 @@ class FlashTodoRail(DeepAgentRail):
         return (not self._waiting_or_stopped(ctx) and ctx.session is not None
                 and self._task_events_enabled is not False
                 and bool(self._unfinished_todos)
-                and self._has_rounds_to_close_and_reply(ctx))
+                and self.has_rounds_to_close_and_reply(ctx))
 
     @staticmethod
     def _waiting_or_stopped(ctx) -> bool:
@@ -1326,7 +1337,7 @@ class FlashTodoRail(DeepAgentRail):
         get_state = getattr(getattr(ctx, "session", None), "get_state", None)
         return callable(get_state) and bool(get_state(INTERRUPTION_KEY))
 
-    def _has_rounds_to_close_and_reply(self, ctx) -> bool:
+    def has_rounds_to_close_and_reply(self, ctx) -> bool:
         iteration = int(getattr(ctx.inputs, "react_iteration", 0) or 0)
         react = getattr(self._agent, "_react_agent", None)
         max_iterations = getattr(getattr(react, "_config", None), "max_iterations", None)

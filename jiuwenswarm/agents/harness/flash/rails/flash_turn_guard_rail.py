@@ -78,7 +78,9 @@ class FlashTurnGuardRail(FlashArtifactDeliveryRail):
             workspace = get_effective_request_workspace_dir() or getattr(
                 getattr(self.todo, "workspace", None), "root_path", "",
             )
-            turn_extra(ctx)[DELIVERY_SUMMARY_EXTRA_KEY] = _Delivery(request_id=request_id, workspace=str(workspace or ""))
+            turn_extra(ctx)[DELIVERY_SUMMARY_EXTRA_KEY] = _Delivery(
+                request_id=request_id, workspace=str(workspace or ""),
+            )
         except BaseException:
             _end_turn(ctx)
             raise
@@ -88,13 +90,13 @@ class FlashTurnGuardRail(FlashArtifactDeliveryRail):
         _end_turn(ctx)
 
     def _active(self, ctx, *, bind=False):
-        return self.todo is not None and not self.todo._expired(ctx, bind=bind) and not _turn_cancelled()
+        return self.todo is not None and self.todo.owns_callback(ctx, bind=bind) and not _turn_cancelled()
 
     async def before_model_call(self, ctx):
         if not self._active(ctx, bind=True) or self._waiting_or_stopped(ctx):
             return
-        plan = self.todo._plan
-        await self.todo.arm_close(ctx, hold_reply=bool((plan and plan.opened) or self._registered(ctx)))
+        hold_reply = self.todo.has_open_segments() or bool(self._registered(ctx))
+        await self.todo.arm_close(ctx, hold_reply=hold_reply)
 
     async def after_model_call(self, ctx):
         if self._active(ctx):
@@ -152,7 +154,25 @@ class FlashTurnGuardRail(FlashArtifactDeliveryRail):
             return
         await super().after_tool_call(ctx)
         if isinstance(ctx.inputs, ToolCallInputs):
-            TurnFinalizerRail._record_tool_trace(ctx)
+            TurnFinalizerRail.record_tool_trace(ctx)
+
+    @staticmethod
+    def _recovery_paths(wanted, missing, state, versions):
+        eligible = []
+        for path in wanted:
+            if path not in missing or path_key(path) in state.attempted:
+                continue
+            if not _safe_artifact(path, state.workspace):
+                continue
+            version = versions[path]
+            if version is not None and file_version(path) == version:
+                eligible.append(path)
+        return eligible
+
+    def _can_recover(self, ctx, gate, state):
+        if state.versions or not gate.held:
+            return False
+        return self._send_tool_available(ctx) and self.todo.has_rounds_to_close_and_reply(ctx)
 
     async def check_delivery(self, ctx, gate):
         state = self._state(ctx)
@@ -175,6 +195,9 @@ class FlashTurnGuardRail(FlashArtifactDeliveryRail):
                 return False
             if check is None:
                 logger.warning("Flash delivery decision unavailable request=%s", state.request_id)
+                # Registration alone cannot establish delivery intent or authorize a retry.
+                known = state.attempted.union(path_key(p) for p in state.wanted)
+                wanted = [p for p in candidates if path_key(p) in known]
             elif not check.exempt:
                 wanted = check.wanted(candidates)
                 missing = set(check.deliver).intersection(check.missing)
@@ -184,18 +207,14 @@ class FlashTurnGuardRail(FlashArtifactDeliveryRail):
         # A missing receipt is not a negative acknowledgement. Never resend a timed-out,
         # denied, in-flight or previously attempted delivery on a guessed route.
         channel = self._channel(ctx, state)
-        eligible = [
-            p for p in wanted if p in missing and path_key(p) not in state.attempted
-            and _safe_artifact(p, state.workspace)
-            and versions[p] is not None and file_version(p) == versions[p]
-        ]
-        if (eligible and channel and not state.versions and gate.held
-                and self._send_tool_available(ctx) and self.todo._has_rounds_to_close_and_reply(ctx)):
+        eligible = self._recovery_paths(wanted, missing, state, versions)
+        if eligible and channel and self._can_recover(ctx, gate, state):
             call = ToolCall(
                 id=_RECOVERY_PREFIX + uuid.uuid4().hex[:12], type="function", name=DELIVERY_NUDGE_TOOL_NAME,
                 arguments=json.dumps({"abs_file_path_list": eligible}, ensure_ascii=False),
             )
             if await gate.replace_with_delivery(ctx.session, response, call):
+                state.wanted = wanted
                 state.versions = {p: versions[p] for p in eligible}
                 state.channel = channel
                 state.recovery_id = call.id
@@ -210,7 +229,6 @@ class FlashTurnGuardRail(FlashArtifactDeliveryRail):
             names = "、".join(Path(p).name for p in unresolved)
             suffix = f"\n\n以下文件尚未确认送达：{names}。"
             if suffix.strip() not in response.content:
-                response.content += suffix
-                await self.todo._write_control(ctx.session, "llm_output", {"content": suffix, "result_type": "answer"})
+                await self.todo.append_answer_suffix(ctx, suffix)
             logger.warning("Flash file delivery unconfirmed request=%s count=%d", state.request_id, len(unresolved))
         return False

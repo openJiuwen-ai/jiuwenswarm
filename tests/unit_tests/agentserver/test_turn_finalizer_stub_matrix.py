@@ -586,6 +586,12 @@ async def test_todo_then_real_delivery_uses_one_tool_call_and_no_notice(monkeypa
         await rig.stop()
 
 
+def _assert_flash_delivery_end(turn: _Turn):
+    assert "chat.system_notice" not in turn.types and "turn.complete" not in turn.types
+    assert turn.stream_ended and turn.types.count("chat.final") == 1
+    assert not turn.pushed
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("scenario", [
     "local_only", "draft", "asking_confirmation", "invalid", "only_missing", "changed", "attempted", "no_route",
@@ -617,13 +623,78 @@ async def test_flash_delivery_never_guesses_or_retries(monkeypatch, tmp_path, sc
             steps.append(("tools", [("send_file_to_user", {"abs_file_path_list": paths})]))
         turn = await rig.turn([*steps, _text("报告已生成。")])
         assert send.call_count == int(scenario == "attempted")
-        assert "chat.system_notice" not in turn.types and "turn.complete" not in turn.types
-        assert turn.types.count("chat.final") == 1
-        assert not turn.pushed
+        _assert_flash_delivery_end(turn)
         if scenario in ("only_missing", "changed", "attempted", "no_route"):
             assert "尚未确认送达" in turn.answer
         else:
             assert turn.answer == "报告已生成。"
+    finally:
+        await rig.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confirmed", [False, True])
+async def test_flash_unavailable_check_only_reports_unconfirmed_attempts(monkeypatch, tmp_path, confirmed):
+    from jiuwenswarm.agents.harness.common.rails import deep_artifact_delivery_rail as delivery
+    from jiuwenswarm.agents.harness.flash.rails import flash_turn_guard_rail as guard
+
+    send = Mock(return_value="OK" if confirmed else "[ERROR]: offline")
+    rig = _Rig(monkeypatch, tmp_path, extra_tools=[_Tool("send_file_to_user", send)])
+    report = str(rig.workspace / "report.pdf")
+    draft = str(rig.workspace / "draft.pdf")
+    check = AsyncMock(return_value=None)
+    monkeypatch.setattr(delivery, "call_delivery_check_model", check)
+    monkeypatch.setattr(guard, "_is_contract_governed", lambda: False)
+    monkeypatch.setattr(
+        delivery, "confirmed_delivery_versions",
+        lambda paths, **kw: {report: delivery.file_version(report)} if confirmed else {},
+    )
+    await rig.start()
+    try:
+        turn = await rig.turn([
+            ("tools", [("bash", {"path": report, "marker": True, "content": "report"})]),
+            ("tools", [("bash", {"path": draft, "marker": True, "content": "draft"})]),
+            ("tools", [("send_file_to_user", {"abs_file_path_list": [report]})]),
+            _text("文件已生成。"),
+        ], query="发送报告，草稿仅保存在本地。")
+        check.assert_awaited_once()
+        candidates = json.loads(check.await_args.args[2])["candidates"]
+        assert {item["path"] for item in candidates} == ({draft} if confirmed else {report, draft})
+        send.assert_called_once_with({"abs_file_path_list": [report]})
+        assert turn.answer == "文件已生成。" + ("" if confirmed else "\n\n以下文件尚未确认送达：report.pdf。")
+        _assert_flash_delivery_end(turn)
+    finally:
+        await rig.stop()
+
+
+@pytest.mark.asyncio
+async def test_flash_unavailable_recheck_keeps_prior_delivery_decision(monkeypatch, tmp_path):
+    from jiuwenswarm.agents.harness.common.rails import deep_artifact_delivery_rail as delivery
+    from jiuwenswarm.agents.harness.flash.rails import flash_turn_guard_rail as guard
+
+    send = Mock(return_value="OK")
+    rig = _Rig(monkeypatch, tmp_path, extra_tools=[_Tool("send_file_to_user", send)])
+    report = str(rig.workspace / "report.pdf")
+    appendix = str(rig.workspace / "appendix.pdf")
+    decision = json.dumps({"deliver": [report, appendix], "missing": [report], "skip_reason": "none"})
+    check = AsyncMock(side_effect=[decision, None])
+    monkeypatch.setattr(delivery, "call_delivery_check_model", check)
+    monkeypatch.setattr(guard, "_is_contract_governed", lambda: False)
+    monkeypatch.setattr(
+        delivery, "confirmed_delivery_versions", lambda paths, **kw: {report: delivery.file_version(report)},
+    )
+    await rig.start()
+    try:
+        turn = await rig.turn([
+            ("tools", [("bash", {"path": report, "marker": True, "content": "report"})]),
+            ("tools", [("bash", {"path": appendix, "marker": True, "content": "appendix"})]),
+            _text("文件已生成。"),
+            _text("报告已发送。"),
+        ], query="发送报告和附录。")
+        assert check.await_count == 2
+        send.assert_called_once_with({"abs_file_path_list": [report]})
+        assert turn.answer == "报告已发送。\n\n以下文件尚未确认送达：appendix.pdf。"
+        _assert_flash_delivery_end(turn)
     finally:
         await rig.stop()
 
