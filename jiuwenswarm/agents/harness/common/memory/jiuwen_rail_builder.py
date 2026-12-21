@@ -164,11 +164,12 @@ def get_jiuwen_builtin_mode(config: Optional[Dict[str, Any]] = None) -> str:
 
 
 def resolve_jiuwen_memory_mode(settings: Mapping[str, Any]) -> str:
-    """Resolve Local, explicit mode, legacy URL, then the SDK default."""
-    if settings.get("connection") == "local":
-        return "local"
+    """Resolve legacy transports without activating the retained Local code."""
     mode = str(settings.get("mode") or os.environ.get("JIUWEN_MEMORY_MODE", "")).strip().lower()
-    if mode in {"local", "http", "sdk"}:
+    if mode == "local" or (not mode and settings.get("connection") == "local"):
+        # Match the pre-Local host settings; the bundled plugin resolves HTTP.
+        return "sdk"
+    if mode in {"http", "sdk"}:
         return mode
     if mode:
         logger.warning("[JiuwenRailBuilder] unknown jiuwen mode %r, falling back to sdk", mode)

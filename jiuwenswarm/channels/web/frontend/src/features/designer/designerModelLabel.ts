@@ -6,6 +6,7 @@
 // nothing is configured, so entries without a model name are skipped.
 
 import type { ModelEntry } from '../../types';
+import { findModelBySelectionName } from '../free-models/loginModelName';
 
 function usableDesignModels(models: ModelEntry[] | null | undefined): ModelEntry[] {
   return (Array.isArray(models) ? models : []).filter(
@@ -34,6 +35,7 @@ export function resolveDesignerDisplayedModel(
   const wanted = selectedModelName || defaultModelName;
   return usable.find((model) => model.alias === wanted || model.model_name === wanted)
     ?? usable.find((model) => (model.alias || model.model_name) === wanted)
+    ?? findModelBySelectionName(usable, wanted)
     ?? usable[0]
     ?? null;
 }
